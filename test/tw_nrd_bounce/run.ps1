@@ -22,6 +22,7 @@ $mutants = @(
   @('P3', 'light_bounce_trace.hlsli', 'direction += dot(light, NRD_LUMINANCE) * share * front;', 'direction += light.g * share * front;'),
   @('P3', 'light_bounce_trace.hlsli', '3.f * LB.units_per_metre', '3.f'),  # right in a battle, 25 times too far on the campaign map
   @('P3', 'light_bounce_trace.hlsli', 'mul(direction / luminance, (float3x3)inv_view)', 'direction / luminance'),
+  @('P3', 'light_bounce_trace.hlsli', 'if (center.lit_alike && abs(dot(front, center_face)) < 0.1f) continue;', ''),  # a leaf lights itself
   @('P3b', 'nrd\light_bounce_nrd_resolve.hlsl', 'const float2 at = float2(pixel) / LB.scale;', 'const float2 at = max((float2(pixel) + 0.5f) / LB.scale - 0.5f, 0.f);'),  # the rays' place
   @('G', 'nrd\light_bounce_nrd_guides.hlsl', '(before.xy / before.w - now.xy / now.w)', '(now.xy / now.w - before.xy / before.w)'),
   @('G', 'nrd\light_bounce_nrd_guides.hlsl', '(moved / LB.scale)', 'moved'),
@@ -33,7 +34,10 @@ $mutants = @(
   @('H3', 'light_bounce_nrd.hpp', 'frame.index, frame.restart, grid_,', 'frame.index, frame.restart, {grid_[0] / 2, grid_[1] / 2},'),
   @('H3', 'light_bounce_nrd.hpp', 'frame.units_per_metre, quarter_,', '1.f, quarter_,'),
   @('H4', 'light_bounce_nrd.hpp', 'context->CSSetConstantBuffers(CAMERA_SLOT, static_cast<UINT>(game_constants.size()), game_constants.data());', ''),
-  @('H5', 'nrd\light_bounce_nrd_texels.hlsl', 'length(LoadGeometry(texel.xy, 0u, 0u).position)', 't_sh0.Load(texel).w'),  # NRD's own alpha
+  @('H5', 'nrd\light_bounce_nrd_texels.hlsl', 'length(geometry.position)', 't_sh0.Load(texel).w'),  # NRD's own alpha
+  @('H5', 'nrd\light_bounce_nrd_texels.hlsl', 'BouncePackedSurface(geometry.normal, MaterialId(stencil))', 'float4(BouncePackedNormal(geometry.normal), 0.f, MaterialId(stencil) / 3.f)'),  # the view's axes
+  @('H5', 'nrd\light_bounce_nrd_texels.hlsl', 'id.xy * (uint)LB.scale', 'id.xy'),
+  @('H5', 'nrd\light_bounce_nrd_texels.hlsl', 'MaterialId(stencil)', '0.f'),
   @('H1', 'light_bounce_nrd.hpp', 'frame.units_per_metre, screen_motion, settings, error);', 'frame.units_per_metre, screen_motion, [&] { nrd::ReblurSettings off = settings; off.diffusePrepassBlurRadius = off.minBlurRadius = off.maxBlurRadius = 0.f; return off; }(), error);'),  # no passes over neighbours
   @('D3', 'light_bounce_nrd.hpp', '(frame.msaa ? resolve_msaa_ : resolve_)', 'resolve_')
 )

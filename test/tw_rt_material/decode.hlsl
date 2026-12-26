@@ -43,16 +43,27 @@ cbuffer Parameters : register(b0) {
   float tree_end;
   float4 blend_scale[9];
   float4 blend_constant[17];
+  float2 grass_alpha;
+  float grass_fade;
+  float padding;
+  float4 shroud_bounds;
+  float2 shroud_inset;
+  float shroud;
+  uint shroud_wraps;
 };
 
 // Every role's texture: slices 0 to 37 by MATERIAL_MAP_*, then the two decal arrays' 16 each.
 Texture2DArray<float4> maps : register(t0);
 SamplerState game_sampler : register(s0);
+Texture2D<float4> shroud_map : register(t1);  // the game's own: A8
+SamplerState shroud_clamp : register(s1);
+SamplerState shroud_wrap : register(s2);
 
 struct TestInputs {
   float4 Sample(uint map, float3 place, float unit_level);
   float4 BlendScale(uint index) { return blend_scale[index]; }
   float4 BlendConstant(uint index) { return blend_constant[index]; }
+  float ShroudSight(float2 uv) { return (shroud_wraps != 0u) ? shroud_map.SampleLevel(shroud_wrap, uv, 0.f).w : shroud_map.SampleLevel(shroud_clamp, uv, 0.f).w; }
 };
 
 #include "../../src/games/twattila/dlaa_helper/rt_material.hlsli"
@@ -124,6 +135,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   frame.rain = rain != 0u;
   frame.rain_gloss = rain_gloss;
   frame.rain_specular = rain_specular;
+  frame.grass_fade = grass_fade;
+  frame.shroud.enabled = shroud > 0.5f;
+  frame.shroud.bounds = shroud_bounds;
+  frame.shroud.inset = shroud_inset;
 
   MaterialDraw draw;
   draw.unlit = unlit != 0u;
@@ -143,6 +158,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   draw.grass_middle = grass_middle;
   draw.grass_middle_normal = grass_middle_normal;
   draw.grass_near = grass_near.xyz;
+  draw.grass_alpha = grass_alpha;
   draw.tree_camera = tree_camera;
   draw.tree_range = float2(tree_begin, tree_end);
 
@@ -207,6 +223,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float2 uv_off = burns ? abs(FireUv(decoded.fire_form, hit.uv.xy) - fire_uv) : 0.f;
     result.normal = float4(max(uv_off.x, uv_off.y), decoded.fade, burns ? 1.f : 0.f, 0.f);
   } else if (levels) {
+    result.normal.x = float(counts[0]);  // B3
     for (i = 0u; i < min(counts[0], min(counts[1], counts[2])); ++i) {
       const float2 across = read_places[READS + i].xy - read_places[i].xy;
       const float2 down = read_places[2u * READS + i].xy - read_places[i].xy;
@@ -219,7 +236,6 @@ void main(uint3 id : SV_DispatchThreadID) {
       result.colour.y = max(result.colour.y, abs(hit.level - level));
       result.colour.z += 1.f;
     }
-    result.normal.x = counts[0];
   } else {
     if (mutant == MUTANT_REFLECTANCE) decoded.reflectance = 1.f;
     const MaterialSurface surface = MaterialSurfaceOf(form, decoded);

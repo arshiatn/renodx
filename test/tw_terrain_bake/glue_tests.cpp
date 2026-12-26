@@ -271,9 +271,9 @@ static bool IsBaked(const std::optional<terrain::FrameOutput>& output) {
   return output && output->size != 0 && output->sums[0] && output->levels.front().half_width == terrain::FIRST_HALF_WIDTH;
 }
 
-// The frame's hits against its picture without shroud, drawn after the hand-over.
+// The frame's hits against its picture, drawn after the hand-over: both in the campaign's fog of war.
 static Result CompareHits(const View& view, const terrain::FrameOutput& output, const Options& options, uint32_t join) {
-  SetWeather(0.f, false, false);
+  SetWeather(0.f, false, true);
   DrawGame(view, options);
   const terrain::Bake& bake = terrain::internal::runtime.bake;
   ProbeConstants constants = HitConstants(bake, join);
@@ -532,7 +532,8 @@ int main(int count, char** arguments) {
   bar("the next frame is baked", IsBaked(output) && output->size == size && output->generation == 1 && runtime.bake.draws > 0);
   Require(IsBaked(output), "a baked frame");
   const uint32_t draws = runtime.bake.draws;
-  bar("(i) through the hooks", say("through the hooks", CompareHits(view_a, *output, {}, 0x4EF8E3EA)));
+  const Result through_hooks = CompareHits(view_a, *output, {}, 0x4EF8E3EA);
+  bar("(i) through the hooks", say("through the hooks", through_hooks));
   {
     // What the hits above read: this frame's own copies, not the buffers that the game goes on writing.
     const auto& constants = output->inputs.constants;
@@ -551,7 +552,10 @@ int main(int count, char** arguments) {
     bar("the join's constants are handed over as they were at its draw", handed != 0 && maps != 0 && same && stays);
     terrain::FrameOutput without = *output;
     without.inputs.maps[0].Reset();
-    if (!planted) Control("a map of the join's left out: colour", !CompareHits(view_a, without, {}, 0x4EF8E3EA).all_ground.ColourPasses());
+    if (!planted) Control("a map of the join's left out: colour", !CompareHits(view_a, without, {}, 0x4EF8E3EA).all_ground.IsTwinOf(through_hooks.all_ground));
+    without = *output;
+    without.inputs.maps.back().Reset();
+    if (!planted) Control("the fog of war's map left out: colour", !CompareHits(view_a, without, {}, 0x4EF8E3EA).all_ground.IsTwinOf(through_hooks.all_ground));
   }
   bar("nothing is baked after the hand-over", runtime.bake.draws == draws);
   bar("the rocks' blends come by their depth draws", output->rock_blends == std::vector<uint32_t>(rocks.size(), ALL_ADD));
@@ -595,6 +599,54 @@ int main(int count, char** arguments) {
     if (global_layer) bar("78D5A2EC's blend word is handed over", output && output->global_blends == ALL_ADD && output->join == (terrain::JOIN_GLOBAL_BLEND | terrain::JOIN_RAIN_CONSTANTS));
   }
   bar("and is gone in a frame without it", output && output->global_blends == terrain::NO_LAYER);
+
+  // 4b. The sea bed's own number of its texture: its draw's buffer, not the join's, whose shaders do not read it; kept while the bed is out of the
+  // picture, gone after a frame without a join.
+  {
+    const auto draw_bed = [&](float slice) {
+      const ComPtr<ID3D11Buffer> of_the_join = buffers.at("ps_texture_array_cb");
+      std::vector<uint8_t> contents = ReadConstants(of_the_join.Get());
+      contents.resize(std::max<size_t>(contents.size(), 405 * 16));
+      std::memcpy(contents.data() + (404 * 16), &slice, sizeof(slice));
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(contents.size()), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = contents.data()};
+      ComPtr<ID3D11Buffer> own;
+      CHECK_HR(device->CreateBuffer(&desc, &data, own.GetAddressOf()));
+      buffers["ps_texture_array_cb"] = own;
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+      Bind(Game(0x6ECB6C09), &tiles.front().mesh);
+      Bind(Game(terrain::SEA_FLOOR[0]), nullptr);
+      IssueDraw(tiles.front().mesh.index_count, true);
+      buffers["ps_texture_array_cb"] = of_the_join;
+    };
+    const auto number = [&]() {
+      if (!output || !output->sea) return -1.f;
+      float value = 0.f;
+      std::memcpy(&value, ReadConstants(output->sea.Get()).data() + (404 * 16), sizeof(value));
+      return value;
+    };
+    GameFrame(view_a);
+    output = HandOver();
+    Present();
+    const float before = number();
+    GameFrame(view_a);
+    draw_bed(3.f);
+    output = HandOver();
+    Present();
+    const float drawn = number();
+    GameFrame(view_a);
+    output = HandOver();
+    Present();
+    const float kept = number();
+    Present();
+    GameFrame(view_a);
+    output = HandOver();
+    Present();
+    const float gone = number();
+    std::printf("  the sea bed's number: %g, drawn with 3: %g, not drawn: %g, after a frame without a join: %g\n", before, drawn, kept, gone);
+    bar("the sea bed's number is its own draw's, kept while the ground is drawn", before == -1.f && drawn == 3.f && kept == 3.f && gone == -1.f);
+    Require(baked_again(), "a baked frame");
+  }
 
   // 5. Another camera's terrain draws: a water reflection's.
   SetMainCamera(view_a, false);

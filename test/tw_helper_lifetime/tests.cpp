@@ -22,6 +22,7 @@
 #include <thread>
 #include <tuple>
 #include <vector>
+#include <DirectXPackedVector.h>
 #include <wincodec.h>
 
 #pragma comment(lib, "ole32.lib")
@@ -105,6 +106,7 @@ extern "C" __declspec(dllexport) const char* const NAME = "TW helper lifetime te
 std::atomic<unsigned> exit_lines = 0;
 std::mutex exit_line_mutex;
 std::string last_exit_line;
+std::array<std::string, 12> last_lines;  // the newest warnings, for a failed check's report
 std::string last_rescue_line;
 std::string last_no_answer_line;
 std::atomic<unsigned> still_waits_lines = 0;
@@ -112,6 +114,8 @@ std::atomic<unsigned> slow_start_lines = 0;  // WarmAhead's "still starts"
 std::string last_slow_start_line;
 std::atomic<unsigned> stuck_lines = 0;  // the watcher ended the helper for GPU work that did not move for 30 s
 std::atomic<unsigned> outside_job_lines = 0;
+// Prepare's "still works on the last textures after 1 s", counted apart: it comes when other programs fill the card.
+std::atomic<unsigned> busy_card_lines = 0;
 std::atomic<unsigned> still_ending_lines = 0;  // StopSession's "the helper is still ending": its 5 s wait ran out (R-2322 Y29)
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const char* message) {
   const std::unique_lock lock(exit_line_mutex);
@@ -142,7 +146,11 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const 
   if (std::strstr(message, "the helper is still ending") != nullptr) {
     ++still_ending_lines;
   }
-  if (level <= 2) ++warnings;
+  if (std::strstr(message, "still works on the last textures after 1 s") != nullptr) {
+    ++busy_card_lines;
+    return;
+  }
+  if (level <= 2) last_lines[warnings++ % last_lines.size()] = message;
 }
 
 // The watcher's exit line for an end: one more than `before`, with the exit code `code` and whether the
@@ -177,6 +185,13 @@ void Check(bool passed, const char* message) {
   if (passed) return;
   if (check_status != nullptr) strcpy_s(*check_status, message);
   std::fprintf(stderr, "FAIL: %s (Win32 %lu)\n", message, GetLastError());
+  {
+    const std::unique_lock lock(exit_line_mutex);
+    const unsigned count = warnings.load();
+    for (unsigned line = count - std::min(count, static_cast<unsigned>(last_lines.size())); line < count; ++line) {
+      std::fprintf(stderr, "  logged %u: %s\n", line + 1, last_lines[line % last_lines.size()].c_str());
+    }
+  }
   TerminateProcess(GetCurrentProcess(), 1);
   std::abort();
 }
@@ -643,8 +658,11 @@ std::string ReadHelperLog() {
 // trace, a Light Bounce and a reflections request: the helper lives through them (without the zeros after the view, both v20
 // builds of 12-20 faulted at rt_di_flags), those before MASKS_VERSION get no reflections, the later ones the cube's; then
 // this addon's block with the game's environment: the cube's size, count and refusal (Start::cube); then without it:
-// RT_REFLECTION_WHOLE refused on its R8_UNORM specular occlusion, said once (Start::r8_whole, R-2322 Y19).
-int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts) {
+// RT_REFLECTION_WHOLE refused on its R8_UNORM specular occlusion, said once (Start::r8_whole, R-2322 Y19). `sky_map` instead: the
+// sky's map in the paths alone (Start::sky_map, R-2383).
+// `narrow` (R-2783) instead: one start on D3D12's debug layer with the set's colour, and the picture before what is see-through, in
+// R11G11B10F (Start::narrow): not one message of the layer about what the helper does with them (layer_lines: its one notice apart).
+int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts, bool narrow = false, bool sky_map = false) {
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
@@ -697,6 +715,13 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // requests with RT_REFLECTION_WHOLE and RT_REFLECTIONS_RAW, no cube: kept, the bit would run the whole form (Ray
     // Reconstruction the one denoiser), so the form that ran tells a refusal from its log line alone.
     bool r8_whole = false;
+    // R-2783: PrepareOptions::color_format R11G11B10F with RR_EXTRA_COLOR_BEFORE; two frames of a trace, a path-traced Light Bounce (it
+    // reads last frame's colour) and Ray Reconstruction with that picture.
+    bool narrow = false;
+    // R-2383 3A: after a trace, Light Bounces with Path-Traced Ambient and the sky's forms (RT_RESTIR_SKY_FORM_SHIFT) over a floor
+    // that sees the sky alone, the sun texture's cube another colour in some: the floor has each frame's own sky, the map is made
+    // once, each new form said, the light cache started anew with it, no pass refused.
+    bool sky_map = false;
   };
   std::vector<long> cold_blocks;
   std::vector<long> warm_blocks;
@@ -721,6 +746,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                             (start.warm_delay_ms != 0) ? std::to_wstring(start.warm_delay_ms).c_str() : nullptr);
     SetEnvironmentVariableW(L"RENODX_TW_TEST_BRIDGE_VERSION",
                             (start.bridge_version != 0) ? std::to_wstring(start.bridge_version).c_str() : nullptr);
+    SetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", start.narrow ? L"1" : nullptr);
     bridge_api::first_answer_ms = start.first_answer_ms;
     // A harness's wait shorter than the late warm-ahead: the first request unanswered, the helper off.
     const bool off = start.first_answer_ms != 0 && start.warm_delay_ms > start.first_answer_ms;
@@ -730,11 +756,25 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     const bool first_ray_tracing = start.ray_tracing && !start.upgrade;
     // An older addon's block has the environment and its R16_FLOAT occlusion too: RT_REFLECTION_WHOLE is asked of each.
     Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, first_guides, first_ray_tracing, DXGI_FORMAT_UNKNOWN, first_ray_tracing, start.upscaler,
-                              bridge_api::FG_BACKEND_DLSS, 0, false, {.environment = start.cube || start.bridge_version != 0}),
+                              bridge_api::FG_BACKEND_DLSS, (start.narrow ? 1u << bridge_api::RR_EXTRA_COLOR_BEFORE : 0u), false,
+                              {.color_format = (start.narrow ? DXGI_FORMAT_R11G11B10_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT),
+                               .environment = start.cube || start.bridge_version != 0}),
           "the set published (the helper started)");
     // An add-on older than the cut-outs' own masks (MASKS_VERSION) gets no rays: the helper says so, and answers the rest.
     const bool too_old_for_rays = start.bridge_version != 0 && start.bridge_version < bridge_api::MASKS_VERSION;
     const bool traced = start.ray_tracing && !too_old_for_rays;
+    const auto read_log = ReadHelperLog;
+    // The debug layer's lines in the helper's log, without its notice that a newer CheckFeatureSupport exists (#989): it comes with every
+    // format (test/tw_rt_pt/gpu.hpp leaves it out too).
+    const auto layer_lines = [](const std::string& text) {
+      constexpr const char* MARK = "[TW ray tracing] D3D12: ";
+      constexpr const char* NOTICE = "[TW ray tracing] D3D12: WARNING #989: ";
+      std::vector<std::string> lines;
+      for (size_t found = text.find(MARK); found != std::string::npos; found = text.find(MARK, found + 1)) {
+        if (text.compare(found, std::strlen(NOTICE), NOTICE) != 0) lines.push_back(text.substr(found, text.find('\n', found) - found));
+      }
+      return lines;
+    };
     if (start.second_set) {
       Check(bridge_api::Prepare(game.device.Get(), width, height, start.guides, start.ray_tracing, DXGI_FORMAT_UNKNOWN, start.ray_tracing, start.upscaler),
             "a second set at once");
@@ -901,6 +941,32 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         }
         Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after the cube's requests");
       }
+      if (start.narrow) {
+        // A wrong view (the control's) is told once the set is open, or with the device it took along: no path reads it then, and the
+        // count of messages below fails.
+        const auto told = [&] { return !layer_lines(read_log()).empty(); };
+        const bool opened = Reached([&] {
+          bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height});
+          get_past();
+          return told() || read_log().find("Ray tracing opened in") != std::string::npos;
+        }, bridge.process);
+        Check(opened, "the rays opened once made");
+        bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height});
+        get_past();
+        const bool refused = told();
+        for (uint32_t frame = 1; frame <= 2 && !refused; ++frame) {
+          bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = frame, .width = width, .height = height});
+          get_past();
+          bridge_api::TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width / 2,
+                                                       .bounce_height = height / 2, .scale = 2, .path_flags = bridge_api::RT_PATH_TRACING, .guides = true});
+          get_past();
+          Check(bridge_api::Evaluate(game.context.Get(), width, height, 0.f, 0.f, false, 0, &reconstruction, nullptr,
+                                     {.extra_written = 1u << bridge_api::RR_EXTRA_COLOR_BEFORE}),
+                "Ray Reconstruction evaluated on the narrow set");
+          get_past();
+        }
+        Check(refused || WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after the narrow set's requests");
+      }
       if (start.r8_whole) {
         bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = 1, .width = width, .height = height});
         get_past();
@@ -913,6 +979,79 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         }
         Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after RT_REFLECTION_WHOLE on an R8_UNORM occlusion");
       }
+      if (start.sky_map) {
+        bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = 1, .width = width, .height = height});
+        get_past();
+        // A floor two metres under the eye in the picture's corner; the scene is empty, so every ray from it meets the sky alone.
+        constexpr UINT FLOOR = 512;
+        std::vector<std::array<float, 4>> floor(size_t{FLOOR} * FLOOR);
+        for (UINT y = 0; y < FLOOR; ++y) {
+          for (UINT x = 0; x < FLOOR; ++x) {
+            const float across = (static_cast<float>(x) - 256.f) * 0.01f;
+            const float away = 3.f + (static_cast<float>(FLOOR - y) * 0.01f);
+            floor[(size_t{y} * FLOOR) + x] = {across, -2.f, away, std::sqrt((across * across) + 4.f + (away * away))};
+          }
+        }
+        const D3D11_BOX corner = {.right = FLOOR, .bottom = FLOOR, .back = 1};
+        bridge_api::BeforeSharedWrites(game.context.Get());
+        game.context->UpdateSubresource(bridge.rt_positions.texture.Get(), 0, &corner, floor.data(), FLOOR * 16, 0);
+        D3D11_TEXTURE2D_DESC kept = {};
+        bridge.rt_bounce.texture->GetDesc(&kept);
+        Check(kept.Format == DXGI_FORMAT_R16G16B16A16_FLOAT, "the Light Bounce's texture has the format this test reads");
+        kept.Usage = D3D11_USAGE_STAGING;
+        kept.BindFlags = 0;
+        kept.MiscFlags = 0;
+        kept.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging;
+        Check(SUCCEEDED(game.device->CreateTexture2D(&kept, nullptr, &staging)), "the Light Bounce's copy");
+        // The game's scale, texel 4's w: the Game's Look has it, NVIDIA's form does not.
+        constexpr float SCALE = 1.44f;
+        // An open floor gets the game's own ambient from above in the Game's Look whatever its map holds (EnvReceiver takes the map's own
+        // light out again), so a map a frame late shows in the last two alone: NVIDIA's form under a sky of one colour, that colour.
+        struct Asked {
+          uint32_t form;
+          float blue;  // of the light from above
+          bool one_colour;
+        };
+        uint32_t frame = 1;
+        for (const Asked& asked : {Asked{1, 2.f, false}, {1, 2.f, false}, {1, 3.f, false}, {0, 3.f, false}, {1, 3.f, false}, {2, 2.f, true}, {2, 3.f, true}}) {
+          const std::array<float, 4> above = {1.f, 1.5f, asked.blue, 1.f};
+          std::array<std::array<float, 4>, 6> colours;
+          colours.fill(asked.one_colour ? above : std::array<float, 4>{0.5f, 0.75f, 1.f, 1.f});
+          colours[1][3] = SCALE;
+          colours[2] = above;
+          const D3D11_BOX box = {.left = 3, .right = 9, .bottom = 1, .back = 1};
+          bridge_api::BeforeSharedWrites(game.context.Get());
+          game.context->UpdateSubresource(bridge.rt_sun.texture.Get(), 0, &box, colours.data(), sizeof(colours), 0);
+          Check(bridge_api::TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width / 2,
+                                                             .bounce_height = height / 2, .scale = 2,
+                                                             .path_flags = bridge_api::RT_PATH_TRACING | bridge_api::RT_PATH_AMBIENT | bridge_api::RT_PATH_KEPT_CUBE
+                                                                           | bridge_api::RT_PATH_SHARC,
+                                                             .path_samples = 8,
+                                                             .restir_flags = asked.form << bridge_api::RT_RESTIR_SKY_FORM_SHIFT}),
+                "the Light Bounce answered");
+          game.context->CopyResource(staging.Get(), bridge.rt_bounce.texture.Get());
+          get_past();
+          D3D11_MAPPED_SUBRESOURCE mapped = {};
+          Check(SUCCEEDED(game.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "the Light Bounce read");
+          std::array<double, 3> share = {};  // of the light the floor should have
+          for (UINT y = 64; y < 192; ++y) {
+            const auto* row = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
+            for (UINT x = 64; x < 192; ++x) {
+              for (size_t channel = 0; channel < 3; ++channel) {
+                share[channel] += DirectX::PackedVector::XMConvertHalfToFloat(row[(x * 4) + channel]) / (16384.0 * above[channel] * ((asked.form == 2) ? 1.f : SCALE));
+              }
+            }
+          }
+          game.context->Unmap(staging.Get(), 0);
+          std::printf("  %s: frame %u, form %u: %.4f %.4f %.4f of its sky\n", start.name, frame, asked.form, share[0], share[1], share[2]);
+          std::fflush(stdout);
+          // 2 %: BC6U's ten-bit ends lie up to 3 % apart, so a sky of one colour is stored up to 1.5 % off; 131,072 paths' noise is .1 %.
+          Check(std::ranges::all_of(share, [](double part) { return std::abs(part - 1.) <= 0.02; }), "the open floor has this frame's sky (2 %)");
+          ++frame;
+        }
+        Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after the sky map's requests");
+      }
     } else if (!start.idle_release) {
       // The warm done before the unload ends the helper.
       Reached([&] { return ReadHelperLog().find("Warmed ahead (the helper's start): ") != std::string::npos; }, bridge.process);
@@ -922,6 +1061,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     SetEnvironmentVariableW(L"RENODX_TW_REPLAYABLE", nullptr);
     SetEnvironmentVariableW(L"RENODX_TW_TEST_WARM_DELAY_MS", nullptr);
     SetEnvironmentVariableW(L"RENODX_TW_TEST_BRIDGE_VERSION", nullptr);
+    SetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", nullptr);
     if (off) {
       // Its helper was ended unanswered: its log's lines are the control's, not checked.
       std::printf("PASS: real helper, %s: first request unanswered after %ld ms, the helper off\n", start.name,
@@ -931,6 +1071,14 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     const std::string log = ReadHelperLog();
     const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
+    // Before the failures below: a refused view can take the device along, and the control must fail here.
+    if (start.narrow) {
+      const std::vector<std::string> messages = layer_lines(log);
+      for (size_t index = 0; index < std::min<size_t>(messages.size(), 5); ++index) std::printf("  %s: %s\n", start.name, messages[index].c_str());
+      std::printf("  %s: %zu messages of the debug layer\n", start.name, messages.size());
+      Check(!has("no D3D12 debug layer"), "the debug layer there (D3D12\\d3d12SDKLayers.dll beside the helper)");
+      Check(messages.empty(), "the debug layer silent on an R11G11B10F colour");
+    }
     for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "Ray Reconstruction needs", "could not be", "removed", "Fault ",
                                 "Stopped", "failed"}) {
       if (has(failure)) std::fprintf(stderr, "%s: the helper's log has \"%s\":\n%s\n", start.name, failure, log.c_str());
@@ -962,6 +1110,23 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       Check(first != std::string::npos && said.find("(a cube of 1024 in 512 x 512 x 6, format 10") != std::string::npos
                 && log.find(refusal, first + 1) == std::string::npos,
             "the cube's size and count taken, a cube larger than the add-on's slices refused once");
+    }
+    if (start.sky_map) {
+      const auto count = [&](const char* text) {
+        size_t lines = 0;
+        for (size_t found = log.find(text); found != std::string::npos; found = log.find(text, found + 1)) ++lines;
+        return lines;
+      };
+      const size_t made = count("[TW ray tracing] The sky's map: made in ");
+      const size_t on = count("[TW ray tracing] The paths' sky: form 1.");
+      const size_t without = count("[TW ray tracing] The paths' sky: form 0.");
+      const size_t refused = count("[TW ray tracing] The sky's map stays out of the rays (");
+      const size_t nvidia = count("[TW ray tracing] The paths' sky: form 2.");
+      const size_t caches = count("[TW ray tracing] sharc: scale ");
+      std::printf("  %s: made %zu, form 1 said %zu, form 0 said %zu, form 2 said %zu, refused %zu, the light cache started %zu times (lines)\n", start.name, made, on, without, nvidia,
+                  refused, caches);
+      Check(made == 1 && on == 2 && without == 1 && nvidia == 1 && refused == 0, "the sky's map made once, its form said at each change");
+      Check(caches == 4, "the light cache starts empty at each new form");
     }
     if (start.cube || start.r8_whole || (start.bridge_version != 0 && traced)) {
       // R-2322 Y19 / Y24 / Y28 (the coordinator's ruling (a)): on an R8_UNORM specular occlusion RT_REFLECTION_WHOLE refused
@@ -1098,6 +1263,16 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     run({.name = "the answers' own 20 s wait, the warm-ahead 25 s late", .first_answer_ms = 20000,
          .warm_delay_ms = 25000});
     std::puts("PASS: real helper, the warm-ahead late: the game goes on, then answered; a harness waits");
+    return 0;
+  }
+  if (narrow) {
+    run({.name = "an R11G11B10F colour on the debug layer", .narrow = true});
+    std::puts("PASS: real helper, an R11G11B10F colour and picture before particles: the rays' debug layer silent, Ray Reconstruction answered");
+    return 0;
+  }
+  if (sky_map) {
+    run({.name = "this addon's block with the sky's map", .sky_map = true});
+    std::puts("PASS: real helper, the sky's map: an open floor has each frame's own sky, the map made once, the light cache empty at each new form");
     return 0;
   }
   if (old_hosts) {
@@ -1509,11 +1684,13 @@ int main(int argc, char** argv) {
   if (argc > 2 && std::strcmp(argv[2], "rescue") == 0) return RescueStub(argc, argv);
   // --real [<cold starts> <warm starts> [<remakes>] [delayed]] (2 + 2; GA4: 20 + 20; remakes: each of 1534.2's three arms,
   // by default one per 20 cold or warm starts, at least one; delayed: the three late warm-ahead starts alone), or --real
-  // old (the older addons' blocks, then this one's with and without the environment) or cards (CardsTest): the real helper next
-  // to this exe.
+  // old (the older addons' blocks, then this one's with and without the environment), cards (CardsTest), narrow (an R11G11B10F
+  // colour on the debug layer) or sky (the sky's map): the real helper next to this exe.
   if (argc > 1 && std::strcmp(argv[1], "--real") == 0) {
     if (argc == 3 && std::strcmp(argv[2], "old") == 0) return RealHelper(0, 0, 0, false, true);
     if (argc == 3 && std::strcmp(argv[2], "cards") == 0) return CardsTest();
+    if (argc == 3 && std::strcmp(argv[2], "narrow") == 0) return RealHelper(0, 0, 0, false, false, true);
+    if (argc == 3 && std::strcmp(argv[2], "sky") == 0) return RealHelper(0, 0, 0, false, false, false, true);
     const bool delayed = argc > 4 && std::strcmp(argv[argc - 1], "delayed") == 0;
     const int counts = argc - (delayed ? 3 : 2);
     if (counts == 0) return RealHelper(2, 2, 1, false, false);
@@ -1530,7 +1707,7 @@ int main(int argc, char** argv) {
       const unsigned remakes = (counts == 3) ? numbers[2] : (numbers[0] + numbers[1]) / 20;
       return RealHelper(numbers[0], numbers[1], std::max(1u, remakes), delayed, false);
     }
-    std::fputs("usage: --real [<cold starts> <warm starts> [<remakes>] [delayed]] | --real old | --real cards\n", stderr);
+    std::fputs("usage: --real [<cold starts> <warm starts> [<remakes>] [delayed]] | --real old | --real cards | --real narrow\n", stderr);
     return 2;
   }
   if (argc > 1 && std::strcmp(argv[1], "--missing") != 0) return HelperStub(argv);
@@ -1762,6 +1939,7 @@ int main(int argc, char** argv) {
         && std::strcmp(bridge.shared->status, "written by the helper during Prepare") == 0,
         "helper-owned fields written during Prepare survive its publication");
   Check(bridge_api::Prepare(device, 32, 32), "smaller set");
+  // An exchange publishes two sets: an empty one (the old set goes first), then the new one.
   Check(bridge.shared->generation == 3 && bridge.shared->rt_positions == 0 && bridge.shared->diffuse_albedo == 0
         && bridge.shared->rt_reflection == 0 && bridge.shared->fg_frame == 0 && bridge.shared->color != 0,
         "a set without guides, ray tracing and frames clears their handles");
@@ -1803,7 +1981,18 @@ int main(int argc, char** argv) {
   SetEnvironmentVariableW(L"RENODX_TW_DI_NO_SURFACE", L"1");
   Check(torch_di_set() && di_handles() == std::array{false, true, true}, "RENODX_TW_DI_NO_SURFACE=1: no light surface, both DI textures");
   SetEnvironmentVariableW(L"RENODX_TW_DI_NO_SURFACE", nullptr);
+  // The sun's share out of the torches' memory and its colour (PrepareOptions::sun_share, sun_share_tint): with those textures alone.
+  const auto share_set = [&](bool torch_di) {
+    return bridge_api::Prepare(device, 32, 32, true, true, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
+                               {.torch_di = torch_di, .sun_share = true, .sun_share_tint = true});
+  };
+  const auto share_handles = [&] { return std::array{bridge.shared->rt_sun_share != 0, bridge.shared->rt_sun_share_tint != 0}; };
+  Check(share_set(true) && share_handles() == std::array{true, true}, "the sun's share and its colour published with Path-Traced Torch Light's set");
+  Check(share_set(false) && share_handles() == std::array{false, false}, "no share of the sun without Path-Traced Torch Light");
+  Check(share_set(true) && share_handles() == std::array{true, true}, "the sun's share published again");
   bridge_api::Release(true);
+  Check(share_handles() == std::array{false, false} && !bridge.rt_sun_share.texture && !bridge.rt_sun_share_tint.texture,
+        "the empty set clears the sun's share and its colour");
   Check(di_handles() == std::array{false, false, false} && !bridge.rt_light_surface.texture && !bridge.rt_di_light[0].texture,
         "the empty set clears Path-Traced Torch Light's handles and lets its textures go");
   // The textures one effect alone fills (PrepareOptions::bounce, light_mask, tint): a host that does not name them has all four, each
@@ -1865,9 +2054,11 @@ int main(int argc, char** argv) {
     CheckClosed();
   }
   const DWORD after = settled_handles();
+  // A leak comes back with every reload of its kind; the rarest kind, with a set, ran 5 times. A full PC's own few (the threads of D3D11 and
+  // of the driver come and go: the same program was red once and 387 -> 387 four minutes later) are fewer.
   std::printf("  handles before %lu, after 20 reloads %lu\n", before, after);
   // Said here, counted at the end: the cases below say theirs all the same.
-  const bool handles_kept = before == after;
+  const bool handles_kept = after < before + 5;
   std::puts(handles_kept ? "PASS: 20 reloads, natural/forced exit, joined watcher, idempotence" : "FAIL: repeated reload does not leak handles");
 
   // A helper that stops before it is ready: its own reason, said once, however often the game asks again.
@@ -2010,12 +2201,36 @@ int main(int argc, char** argv) {
     return bridge_api::Evaluate(game.context.Get(), 16, 16, 0.f, 0.f, true, HEALTHY);
   };
   Check(evaluate() && !bridge_api::DlssRefused(), "DLSS not refused");
-  block->dlss_refused = 1;
+  block->dlss_refused = bridge_api::DLSS_REFUSED_START;
   const unsigned warned = warnings.load();
   Check(evaluate() && bridge_api::DlssRefused() && warnings == warned + 1, "DLSS refused: FSR in its place, one line");
   block->dlss_refused = 0;
   Check(evaluate() && bridge_api::DlssRefused() && warnings == warned + 1, "and it stays so");
-  bridge.dlss_refused = false;
+  Check(bridge_api::DlssRefused({.preset = 1}) && bridge_api::DlssRefused({.upscaler = 1}) && evaluate() && bridge_api::DlssRefused(),
+        "whatever the player chooses");
+  bridge.dlss_refusal.refused = 0;
+  // A feature refused (RULED 12-25): FSR in its place until the player's choice or the output size is another one; the helper hears of it.
+  const bridge_api::DlssChoice chosen = {.preset = 11, .quality = 0.5f};
+  Check(!bridge_api::DlssRefused(chosen), "DLSS not refused again");
+  const auto refused_again = [&](const bridge_api::DlssChoice& choice) {
+    block->dlss_refused = bridge_api::DLSS_REFUSED_FEATURE;
+    const unsigned before = warnings.load();
+    bool all = evaluate() && warnings == before + 1;
+    for (int frame = 0; frame < 3; ++frame) all = bridge_api::DlssRefused(choice) && evaluate() && all;
+    return all && warnings == before + 1 && block->dlss_refused == bridge_api::DLSS_REFUSED_FEATURE;
+  };
+  Check(refused_again(chosen), "a feature refused: FSR in its place, one line, the helper's word stays");
+  bridge_api::DlssChoice last = chosen;
+  for (const bridge_api::DlssChoice& next : {bridge_api::DlssChoice{.preset = 12, .quality = 0.5f}, bridge_api::DlssChoice{.preset = 12, .quality = 1.f},
+                                             bridge_api::DlssChoice{.ray_reconstruction = 2, .preset = 12, .quality = 1.f},
+                                             bridge_api::DlssChoice{.upscaler = bridge_api::UPSCALER_FSR, .ray_reconstruction = 2, .preset = 12, .quality = 1.f}}) {
+    Check(!bridge_api::DlssRefused(next) && block->dlss_refused == bridge_api::DLSS_REFUSED_FEATURE, "another choice: DLSS is asked for again");
+    Check(evaluate() && block->dlss_refused == 0 && !bridge_api::DlssRefused(next), "the helper hears of it with the next request");
+    Check(refused_again(next), "refused there too: FSR again, one line");
+    last = next;
+  }
+  bridge.dlss_refusal.output = {17, 16};
+  Check(evaluate() && block->dlss_refused == 0 && !bridge_api::DlssRefused(last), "another output size: asked for again");
   // The card can't trace rays: said once, the settings without them for the session; a start on its way is no refusal.
   strncpy_s(block->rt_status, "Ray tracing starts: its device is being made", _TRUNCATE);
   Check(evaluate() && !bridge_api::RaysRefused(), "ray tracing's start is no refusal");
@@ -2489,6 +2704,6 @@ int main(int argc, char** argv) {
   stop_held = true;
   held_thread.join();
   Check(held_calls.empty() && game.device->GetDeviceRemovedReason() == S_OK, "no call left held, the game's device alive");
-  std::printf("%u waits held until their value was there\n", held_waits);
+  std::printf("%u waits held until their value was there, %u exchanges waited 1 s for a busy card\n", held_waits, busy_card_lines.load());
   return handles_kept ? 0 : 1;
 }

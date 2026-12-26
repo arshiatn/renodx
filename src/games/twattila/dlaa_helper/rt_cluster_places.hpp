@@ -18,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+#include "./rt_compact_draws.h"
+
 // Where a frame's ray tracing clusters (CLASes) lie, each at its real size (R-2514): the numbers rt_d3d12.hpp records with,
 // in plain C++, so that test/tw_cluster_places can prove them without a graphics card (a CLAS written at a wrong place can
 // hang one). NVIDIA's form: each template's size is asked once without corners, a running sum gives its instances their
@@ -39,13 +41,41 @@ inline constexpr uint64_t RoomBytes(uint64_t explicit_answer, uint32_t count) {
 // cluster_args_ (and the sway's copy): the template arguments, the places, the arguments of the clusters built from triangles, each for
 // the whole room, so one count holds both runs however they share it [NV: vk_tessellated_clusters 6cebbf7
 // renderer_raytrace_clusters_tess.cpp:290-301, :693, :727]. The room grows once a request, before the compact pass writes any of them.
+// Behind them, for `repairs` clusters with a garbage triangle, what rt_compact writes to build them from their triangles: the count,
+// the places, the arguments, the lists, the corners.
 struct ArgumentsLayout {
   uint32_t room = 0;
+  uint32_t repairs = 0;
 
   [[nodiscard]] constexpr uint64_t Places() const { return uint64_t{room} * 32; }
   [[nodiscard]] constexpr uint64_t Built() const { return uint64_t{room} * 40; }
-  [[nodiscard]] constexpr uint64_t Bytes() const { return uint64_t{room} * 104; }
+  [[nodiscard]] constexpr uint64_t Repairs() const { return uint64_t{room} * RT_CLUSTER_ARGS_BYTES; }
+  [[nodiscard]] constexpr uint64_t RepairPlaces() const { return Repairs() + RT_REPAIR_COUNT_BYTES; }
+  [[nodiscard]] constexpr uint64_t RepairArguments() const { return RepairPlaces() + (uint64_t{repairs} * RT_REPAIR_PLACE_BYTES); }
+  [[nodiscard]] constexpr uint64_t RepairLists() const { return RepairArguments() + (uint64_t{repairs} * RT_REPAIR_ARGS_BYTES); }
+  [[nodiscard]] constexpr uint64_t RepairCorners() const { return RepairLists() + (uint64_t{repairs} * RT_REPAIR_LIST_BYTES); }
+  [[nodiscard]] constexpr uint64_t Bytes() const {
+    return ((repairs != 0) ? RepairCorners() + (uint64_t{repairs} * RT_REPAIR_CORNERS_BYTES) : Repairs());
+  }
 };
+
+// The clusters with a garbage triangle that a room can repair: at first and a step more at a time, and the most, 54 MB of clusters and
+// arguments [OURS OP-326: the three numbers].
+inline constexpr uint32_t REPAIR_STEP = 256;
+inline constexpr uint32_t REPAIRS_MOST = 4096;
+
+// The repairs wanted from now on, `wanted` before, `live` in the room now: a request with room for `had` asked for `asked`. Past three
+// quarters a step more; an answer older than the last growth doesn't count [NV: vk_lod_clusters 5da505b scene_streaming.cpp:2640-2683
+// tryGrowClas, a fixed step up to a most; :542-551, :2644-2647, :2676-2680].
+inline constexpr uint32_t GrownRepairs(uint32_t wanted, uint32_t live, uint32_t had, uint32_t asked) {
+  if (had != live || uint64_t{asked} * 4 <= uint64_t{live} * 3) return wanted;
+  return std::min(live + REPAIR_STEP, REPAIRS_MOST);
+}
+
+// Whether the worker's room is put in: the request may have grown past it meanwhile, and neither part may shrink.
+inline constexpr bool RoomIsMore(const ArgumentsLayout& made, const ArgumentsLayout& live) {
+  return made.room >= live.room && made.repairs >= live.repairs && (made.room != live.room || made.repairs != live.repairs);
+}
 
 // Each of a set's clusters' first block in one instance, and the instance's blocks. `asked`: from the driver's sizes, else
 // every cluster has the driver's most.
@@ -116,8 +146,7 @@ void TakeSizes(std::vector<SizeRequest>* asked, std::span<const uint32_t> sizes,
 
 // What a request asks for, counted before anything grows or is placed [NV: vk_animated_clusters 497b6d0
 // renderer_raytrace_clusters.cpp:836-851, :900-903, the sum of all sizes, then the room, then the addresses]. An upper bound:
-// what a full pool or the clusters' limit leaves out later is counted too (Record cuts the bytes to that limit). Captured grass is
-// counted from the first capture on that may find no room for its UVs.
+// what the vertex buffer or the clusters' limit leaves out later is counted too (Record cuts the bytes to that limit).
 struct RequestCount {
   struct Blocks {
     uint64_t clusters = 0;
@@ -127,9 +156,8 @@ struct RequestCount {
   uint64_t templated = 0;
   uint64_t built = 0;     // the draws' from triangles
   uint64_t captured = 0;  // the captures', from triangles too
-  uint64_t masked_triangles = 0;  // of the alpha-tested draws, then of the captures up to the one being counted
-  Blocks placed = {};             // the templated draws' without a still copy
-  Blocks swaying = {};            // and those' with one
+  Blocks placed = {};     // the templated draws' without a still copy
+  Blocks swaying = {};    // and those' with one
 
   void AddDraw(const ClusterPlaces& places, uint64_t clusters, uint32_t instances, bool from_templates, bool still_copy) {
     if (!from_templates) {
@@ -146,13 +174,8 @@ struct RequestCount {
     }
   }
 
-  // `grass`: alpha-tested, in no cluster while its UVs find room in the slot's `uvs`; without them it loses its alpha test and
-  // becomes clusters. The UVs go out in the captures' order behind the draws', so what was asked up to it (`masked_triangles`, its own
-  // among them) says whether it can miss them.
-  void AddCapture(uint32_t triangles, uint32_t cluster_triangles, bool grass, uint64_t uvs) {
-    if (grass && masked_triangles * 3 <= uvs) return;
-    captured += (triangles + cluster_triangles - 1) / cluster_triangles;
-  }
+  // Not smoke, the cards only the sun meets or alpha-tested grass: they are in no cluster (rt_d3d12.hpp CapturePart).
+  void AddCapture(uint32_t triangles, uint32_t cluster_triangles) { captured += (triangles + cluster_triangles - 1) / cluster_triangles; }
 };
 
 inline constexpr uint32_t CLUSTER_STEP = 8192;
@@ -178,27 +201,42 @@ inline constexpr uint32_t SecondRoom(uint64_t wanted, uint32_t limit) { return E
 
 // No memory for what a thing asked for: that thing alone waits, 60 frames at first, twice as many after each further refusal (3,840 at
 // most), then asks again; memory for it sets the count to 0 [NV: RTX Remix a437ee8 rtx_geometry_initializer.cpp:190-194, :215-224, :226,
-// rtx_asset_replacer.h:86-87]. Meanwhile a smaller room is still of use to what nothing stands in for: half of the refused growth, in whole
-// steps, then half of that; those tries don't lengthen the wait.
-// [OURS OP-431: under what is needed, as soldiers come in one by one; half of the growth, one size a request; after NV: RTX Remix
-// dxvk_memory.cpp:666-667, whose smaller sizes come at once and never go under the need]
+// rtx_asset_replacer.h:86-87]. Meanwhile the room grows by one fixed step a frame for what nothing stands in for, until a step is refused:
+// what came stays, also under what is needed, as soldiers come in one by one [NV: vk_lod_clusters 5da505b scene_streaming.cpp:519-550,
+// :2640-2666, scene_streaming_utils.cpp:252-271, docs/clas_allocation.md:15-24, a step for the newest finished request of a frame. Her step
+// is 128 MiB of CLASes (ClusterBudget::STEP_BYTES); the count of clusters, which she never grows, takes CLUSTER_STEP (OP-431)]. The steps
+// change nothing about the wait.
 struct AllocationRetry {
-  uint32_t frame = 0;  // the first that may ask again
+  uint32_t frame = 0;  // the first that may ask for all of it again
   uint32_t failures = 0;
-  uint32_t most = 0;  // the largest room still asked for while it waits
+  uint32_t step_frame = 0;  // while it waits: the first that may ask for a step
 
   [[nodiscard]] constexpr bool Waits(uint32_t now) const { return static_cast<int32_t>(frame - now) > 0; }
   constexpr void Refused(uint32_t now, uint32_t room, uint32_t asked) {
-    if (!Waits(now)) {
-      frame = now + (60u << std::min(failures, 6u));
-      ++failures;
+    if (Waits(now)) {
+      step_frame = frame;
+      return;
     }
-    most = room + ((std::max(asked, room) - room) / 2 / CLUSTER_STEP * CLUSTER_STEP);
+    frame = now + (60u << std::min(failures, 6u));
+    ++failures;
+    step_frame = ((asked > room + CLUSTER_STEP) ? (now + 1) : frame);
   }
-  // The most to ask for now: all of `limit`, or while it waits the smaller room that is left to try.
-  [[nodiscard]] constexpr uint32_t Limit(uint32_t now, uint32_t room, uint32_t limit) const { return (Waits(now) ? std::max(room, most) : limit); }
-  // A room came. During the wait it is only a part of what was asked, so the count stays.
-  constexpr void Given(uint32_t now) { failures = (Waits(now) ? failures : 0); }
+  // The most to ask for now: all of `limit`, or while it waits the next step.
+  [[nodiscard]] constexpr uint32_t Limit(uint32_t now, uint32_t room, uint32_t limit) const {
+    if (!Waits(now)) return limit;
+    return (static_cast<int32_t>(step_frame - now) > 0) ? room : std::min(room + CLUSTER_STEP, limit);
+  }
+  // Whether the worker's refused room of `asked` clusters was a step of this wait: not one for more repaired clusters alone, and not one that
+  // a request has made itself since. Those end no steps.
+  [[nodiscard]] constexpr bool RefusedStep(uint32_t now, uint32_t room, uint32_t asked) const { return Waits(now) && asked > room; }
+  // A room came. During the wait it is only a part of what was asked: the count stays, and the next step is the next frame's.
+  constexpr void Given(uint32_t now) {
+    if (Waits(now)) {
+      step_frame = now + 1;
+    } else {
+      failures = 0;
+    }
+  }
 };
 
 // The room a request asks for `wanted` clusters. `needed`: those nothing stands in for, of which none may be out while the card has
@@ -250,7 +288,7 @@ inline constexpr ClusterMemory MemoryFor(const RequestCount& count, const Cluste
           .needed_waiting = placed_waiting * most_bytes};
 }
 
-// Where a request's runs start in clas_, in bytes: the clusters built from triangles (one IMPLICIT batch, its size known before the
+// Where a request's runs start in clas_, in bytes: behind `front_bytes` (the repaired clusters) those built from triangles (one IMPLICIT batch, its size known before the
 // draws are placed), the templates' instances of the draws without RT_UNIT, then the RT_UNIT ones, the open end. The first two starts
 // are known before the draw loop, the last one behind it. Each run's blocks count from its own start.
 struct ClusterStarts {
@@ -403,6 +441,9 @@ inline constexpr std::array<std::string_view, 6> STEP_NAMES = {"map", "write", "
 inline constexpr std::string_view STEP_MARK = "RT step ";
 inline constexpr std::string_view STEP_ALL = "all";    // a WAIT on every buffer (a UAV barrier without a resource)
 inline constexpr std::string_view STEP_CLAS = "clas";  // clas_: no write in a request may meet an earlier one of it
+// But the repaired clusters', over the empty ones the templates' call wrote there, behind a wait [OURS OP-326].
+inline constexpr std::string_view STEP_EMPTIED = "emptied";
+inline constexpr std::string_view STEP_REPAIRED = "repaired";
 inline constexpr std::string_view STEP_TEMPLATES = "templates";
 // They rest in NON_PIXEL_SHADER_RESOURCE: a transition lies between a read and a write of them, not only at a copy.
 inline constexpr std::array<std::string_view, 3> STEP_SHADER_RESOURCES = {"cluster_args", "sway_args", "template_offsets"};

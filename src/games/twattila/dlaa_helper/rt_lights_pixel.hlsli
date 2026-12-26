@@ -25,6 +25,7 @@
   TileClear(index);
   TileBoxClear(index);
   GroupMemoryBarrierWithGroupSync();
+  fade_pixel = id.xy;
   const bool inside = id.x < width && id.y < height;
   const float4 position = inside ? positions[id.xy] : 0.f;
   const bool surface = position.w > 0.f;

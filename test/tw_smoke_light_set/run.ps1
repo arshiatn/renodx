@@ -1,4 +1,4 @@
-# Smoke Light's four arrays: when the add-on makes them and gives them back (tests.cpp). amd64, Attila 64's page. rt_scene.hpp includes
+# Smoke Light's six arrays and two tables: when the add-on makes them and gives them back (tests.cpp). amd64, Attila 64's page. rt_scene.hpp includes
 # the add-on's embedded shaders: build renodx-twattila first (build\twattila.include).
 # -Step build (inside build_lock): the test, four mutants of the rule (rt_core.hpp StoresSmokeLight), one of the new arrays' clear
 # (dlaa_bridge.hpp Prepare) and one of the row's greying (rt_scene.hpp) in a copy of the headers.

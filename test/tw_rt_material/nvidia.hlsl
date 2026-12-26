@@ -24,6 +24,7 @@ struct TestInputs {
   float4 Sample(uint map, float3 place, float unit_level);
   float4 BlendScale(uint index) { return 0.f; }
   float4 BlendConstant(uint index) { return 0.f; }
+  float ShroudSight(float2 uv) { return 1.f; }
 };
 #define MATERIAL_INPUTS TestInputs
 #include "../../src/games/twattila/dlaa_helper/rt_material.hlsli"
@@ -230,6 +231,7 @@ void Guards(uint3 id : SV_DispatchThreadID) {
   draw.grass_middle = float4(100.f, 1.f, 0.f, 0.f);
   draw.grass_near = float3(100.f, 1.f, 0.f);
   draw.grass_far_scale = 100.f;
+  draw.grass_alpha = float2(0.f, 1.f);
   MaterialPoint hit = (MaterialPoint)0;
   hit.uv.z = 1.f;
   hit.normal = float3(0.f, 1.f, 0.f);

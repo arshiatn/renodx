@@ -1687,6 +1687,7 @@ int main() {
     const auto trace_taken = [&] {
       const bool traced_before = [&] {
         const std::unique_lock lock(runtime.mutex);
+        runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
         return runtime.traced_frame == runtime.frame;
       }();
       const size_t answered_before = answered.load();

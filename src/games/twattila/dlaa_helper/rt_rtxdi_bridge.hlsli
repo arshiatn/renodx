@@ -300,8 +300,9 @@ RWTexture2D<float4> di_light[2] : register(u82);  // slm, skinlm: the game's two
 RWTexture2D<float4> di_origin[2] : register(u84);
 
 // The DI pixel's surface at `pixel` (this trace's, or the last's: its position and light surface; this trace's camera
-// [OURS: RTXDI FullSample gives the last surface the last view (RAB_Surface.hlsli:133, :146-149); a panning camera's light
-// moves by -0.01 % (+-0.04), by -0.16 % (+-0.09) at edges, R-2379] and tile members, a stated bias), else an empty one:
+// [NV: RTXDI MinimalSample RAB_Surface.hlsli:86; RTX Remix RtxdiApplicationBridge.slangh:1026-1066; FullSample has the last one
+// there: a panning camera's light moves by -0.01 % (+-0.04), by -0.16 % (+-0.09) at edges, R-2379] and tile members, a stated
+// bias), else an empty one:
 // off the screen, sky, no point-light model, or not a DI pixel in that trace (its light history's word not DI_PIXEL_WORD:
 // its reservoirs were not written). Its rays start where that pixel's own rays started (di_origin, written by that trace's
 // rt_di_initial): RTXDI's "visibility computed in the same way" for the spatial neighbours' bias rays as for the
@@ -463,8 +464,8 @@ RTXDI_RuntimeParameters DiRuntimeParameters() {
 // spatial radius 30, two neighbours after a disocclusion too (rtx_options.cpp:289); no boiling filter (:307): the first pick and the
 // neighbours are FullSample's set, whole.
 // Not taken from FullSample: its final ray's answer kept in the reservoir (ShadingHelpers.hlsli:95), which only sets with
-// reuse_final_ray or skip_fresh_history_ray read (none runs); the picked place and brightness for its denoisers' confidence
-// (TemporalResampling.hlsl:82, ShadeSamples.hlsl:78), an input of NRD that no pass here takes (nrd_d3d12.hpp).
+// reuse_final_ray or skip_fresh_history_ray read (none runs); the history pick's place for its denoisers' confidence
+// (TemporalResampling.hlsl:82): rt_di_gradient.hlsl's blocks lie on the last picture's pixels and look nothing up.
 // `rng`: the pass's own, one number of it drawn where the rule for a turned surface runs.
 RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surface surface, inout RTXDI_RandomSamplerState rng) {
   RTXDI_DITemporalResamplingParameters parameters = di_settings.temporalResamplingParams;
@@ -518,20 +519,24 @@ RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
 #endif
   return parameters;
 }
-// The pixel's motion to where the last trace's camera saw its surface (pixel centres), and its depth's change (0:
-// behind that camera). Ours: the camera's motion only (RTXDI takes the application's full motion vectors), as every
+// The motion of a pixel's surface since the last trace in render pixels (x right, y down): both cameras' own places of the point,
+// each without its jitter, and its depth's change (0: behind the last camera). Not taken from the pixel: that holds this picture's
+// jitter, which Attila's rows do not (rt_camera.hlsli jitter_words).
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/GBufferHelpers.hlsli:31-59 GetMotionVector; the same sum by two matrices
+// without offset [NV: RTXPT Rtxpt\Shaders\SampleConstantBuffer.h:116-132 ComputeMotionVector].
+// Ours: the camera's motion only (RTXDI takes the application's full motion vectors), as every
 // helper history reprojects (rt_camera.hlsli SeenByLastTrace, the Light Bounce's reuse): the game's object motion (t16, the
 // denoisers', the bounce's and AO's) is not sent to the DI request yet (R-2381). A moved unit's surface fails the temporal pass's depth / normal tests
 // (DiTemporalParameters) and takes fresh samples: less reuse there, no stale light (fa1_ U1 measures it).
 // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/TemporalResampling.hlsli:29: the camera's motion only, not the game's
 // object motion (R-2381).
-float3 DiMotion(uint2 pixel, RAB_Surface surface) {
+float3 DiMotion(RAB_Surface surface) {
   const float4 clip = ClipOf(surface.position, previous_view_projection);
   // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/TemporalResampling.hlsli:29: behind the last camera no motion; the
   // fallback finds it.
   if (!(clip.w > 0.f)) return 0.f;
-  const float2 seen = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) - 0.5f;
-  return float3(seen - float2(pixel), clip.w - ClipOf(surface.position, view_projection).w);
+  return float3(UnshearedScreen(surface.position, previous_view_projection) - UnshearedScreen(surface.position, view_projection),
+                clip.w - ClipOf(surface.position, view_projection).w);
 }
 
 #endif

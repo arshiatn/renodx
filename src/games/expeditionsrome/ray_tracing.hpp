@@ -107,11 +107,15 @@ constexpr uint32_t LIGHT_DIRECTION = 5;
 // The base pass AO (BasePassAO, ps 192686A0: the scene colour so far, emissive and the baked light, x lerp(1, AO, the
 // static fraction)), the first reader of the AO; Unreal's AO passes before it: the setups 73FDC01C / FB43A251, the levels
 // 2491478D / A45907DE, the final pass ao00 31A1C68C / ao01 BD381E21 (run_epic_173834: 0.97 ms at 4K DLAA with the rays);
-// then the same passes with fewer samples, for levels that ask for a lower quality: 79A13949 / 55663184, the final one with
-// levels 0D066F00 / EBACB737 and without B8250076 / 4A442C07.
+// then the same passes with fewer samples, for levels that ask for a lower quality (0-3 of 4): the levels 79A13949 / 55663184
+// (0), 0BE02F3E / F6987920 (1), F812B167 / 9634A481 (2; 3 is 4's), the final one with levels EBACB737 (0), CA99DB5D (1),
+// 98FFDD73 (2), 0D066F00 (3) and without 4A442C07 (0), DA1B49DC (1), FA5B705F (2, a post process volume's default of 50),
+// B8250076 (3).
 constexpr uint32_t BASE_PASS_AO_SHADER = 0x192686A0;
-constexpr std::array<uint32_t, 12> GAME_AO_SHADERS = {0x73FDC01C, 0xFB43A251, 0x2491478D, 0xA45907DE, 0x31A1C68C, 0xBD381E21,
-                                                      0x79A13949, 0x55663184, 0x0D066F00, 0xEBACB737, 0xB8250076, 0x4A442C07};
+constexpr std::array<uint32_t, 20> GAME_AO_SHADERS = {0x73FDC01C, 0xFB43A251, 0x2491478D, 0xA45907DE, 0x31A1C68C, 0xBD381E21,
+                                                      0x79A13949, 0x55663184, 0x0D066F00, 0xEBACB737, 0xB8250076, 0x4A442C07,
+                                                      0x0BE02F3E, 0xF6987920, 0xF812B167, 0x9634A481, 0xCA99DB5D, 0x98FFDD73,
+                                                      0xDA1B49DC, 0xFA5B705F};
 // Unreal's capsule shadows (the soft round ones under characters) of a directional light: the compute pass that finds them
 // (its rays go along one direction, cb0[9]; a torch's, 5825A4C5, go toward a position, cb0[10]), then their tiles' draw into
 // the light attenuation (its vertex shader: the pixel shader is another one at half resolution).
@@ -995,6 +999,18 @@ inline void Release(reshade::api::device* device) {
   if (state.device.Get() == reinterpret_cast<ID3D11Device*>(device->get_native())) {
     state.device.Reset();
     state.private_state.Reset();
+    state.fullscreen.Reset();
+    state.guides.Reset();
+    state.shadow.Reset();
+    state.ambient.Reset();
+    state.reflection.Reset();
+    state.occlude_alpha.Reset();
+    state.guides_constants.Reset();
+    state.prepare.Reset();
+    state.resolve.Reset();
+    state.apply.Reset();
+    state.add.Reset();
+    state.bounce_constants.Reset();
     state.ambient_target = {};
     state.scene_view = {};
     state.prepared = {};

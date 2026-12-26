@@ -18,7 +18,7 @@ void main(uint3 t : SV_DispatchThreadID) {
   uint inside = 0u;
   const float3 normal = float3(0.f, 1.f, 0.f);
   const float3 direction = RefCosineDirection(normal, float2(RefRandom(t.xy, 0u, 0u), RefRandom(t.xy, 0u, 1u)));
-  const float3 light = RefIncoming(0.f, direction, normal, RefFarRange(), false, false, false, t.xy, 0u, overflow, cut, inside);
+  const float3 light = RefIncoming(0.f, direction, normal, RefFarRange(), false, false, t.xy, 0u, overflow, cut, inside);
   InterlockedAdd(texel_counts[0], 1u);
   if (any(light != 0.f)) InterlockedAdd(texel_counts[1], 1u);
   if (overflow != 0u) InterlockedAdd(texel_counts[2], overflow);

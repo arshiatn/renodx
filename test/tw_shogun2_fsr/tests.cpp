@@ -142,6 +142,7 @@ int main(int argc, char** argv) {
   helper = false;
   twshogun2::game_dlss::RequestScale(0.5f);
   const float scale = twshogun2::game_dlss::UpdateFeature();
+  twshogun2::game_dlss::SetFrameScaled(true);  // as the present before this frame
   description = Frame(1);
   result = dispatch(nullptr, &description);
   const auto jitter = description.Get<std::array<float, 2>>(JITTER);

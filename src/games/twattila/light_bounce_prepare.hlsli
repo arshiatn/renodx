@@ -34,11 +34,32 @@
 #include "./light_bounce_history.hlsli"
 #include "./stored_float.hlsli"
 
+// LIGHT_BOUNCE_LIGHT_KEPT (light_bounce_keep): the light alone, after the frame's first standard sun draw, for the next frame's trace.
+// LIGHT_BOUNCE_LIGHT_MOVED (light_bounce_prepare_moved, before the first sun draw): t40 is that kept light of the last frame, at the
+// place each texel had then: the four texels and weights of its history (light_bounce_history.hlsli), as three.js r188 (MIT) moves last
+// frame's picture once before its march, each texel tested by its depth (BounceLightTaps). No texel of that depth: no light, its sectors
+// stay covered (as SSRT3 reads them).
+// LIGHT_BOUNCE_MASK (light_bounce_prepare_mask, beside it): the geometry alone, for a march that takes no light.
 Texture2D<float4> t_light : register(t40);  // a copy of the light buffer as the game's sun light left it
+#if defined(BOUNCE_OWN_MOTION)
+#define PREPARED_NORMAL(texel) BounceViewNormal((texel) * scale)
+#endif
 
+#if defined(LIGHT_BOUNCE_LIGHT_KEPT)
+void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0) {
+#elif defined(LIGHT_BOUNCE_MASK)
+void main(float4 v0 : SV_Position0, out uint2 o1 : SV_Target1) {
+#else
 void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : SV_Target1) {
+#endif
   const int scale = (int)LB.scale;
   const int2 texel = int2(v0.xy) * scale;
+#if defined(LIGHT_BOUNCE_LIGHT_MOVED)
+  float3 light = 0.f;
+  uint light_width, light_height;
+  gbuffer_depth.GetDimensions(light_width, light_height);
+  const int2 light_last = int2(light_width, light_height) - 1;
+#else
   // A size no multiple of the scale: the last texels' pixels past the buffer read black (a darker last row or column).
   uint light_width, light_height;
   t_light.GetDimensions(light_width, light_height);
@@ -78,15 +99,46 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
 #else
   light /= scale * scale;
 #endif
+#endif
+#if defined(LIGHT_BOUNCE_LIGHT_KEPT)
+  o0 = NearestHalf(float4(light, 0.f));
+#else
   const float depth = BounceDepth(texel);
+#if !defined(LIGHT_BOUNCE_MASK)
   const float3 position = BounceViewPositionAt(texel, depth);
+#if defined(LIGHT_BOUNCE_LIGHT_MOVED)
+  [branch]
+  if (LB.light_known > 0.f) {
+    const int2 moved_texel = int2(v0.xy);
+    const BounceTaps moved =
+        BounceLightTaps(BounceTapsAt(texel, depth, position, BounceViewNormal(texel), BOUNCE_MEAN_NORMAL(PREPARED_NORMAL, moved_texel)));
+    [unroll]
+    for (uint tap = 0u; tap < 4u; ++tap) {
+      light += t_light.Load(int3(moved.base + int2(tap & 1u, tap >> 1), 0)).rgb * moved.weights[tap];
+    }
+    light = (moved.sum > 0.010001455f) ? light / moved.sum : 0.f;
+  }
+#endif
   [branch]
   if (LB.bounces > 0.f) {
+#if defined(BOUNCE_OWN_MOTION)
+    const int2 trace_texel = int2(v0.xy);
+    float4 history_sh;
+    float history_zonal;
+    const BounceTaps taps =
+        BounceLightTaps(BounceTapsAt(texel, depth, position, BounceViewNormal(texel), BOUNCE_MEAN_NORMAL(PREPARED_NORMAL, trace_texel)));
+    float4 history = BounceHistory(taps, false, history_sh, history_zonal);
+    // Its share below by the distance alone, as before the material was asked: by the strict weight every blade beside one of the four that
+    // showed the ground lost a part of its second bounce (a fifth to a half of it over a meadow, new texels in each frame).
+    history.a = dot(taps.placed, 1.f);
+#else
     const float4 history = BounceHistory(position);
+#endif
     [flatten]
     if (history.a > 0.010001455f) light += BounceDiffuseAlbedo(texel) * history.rgb * (LB.bounces * saturate(2.f * history.a));
   }
   o0 = float4(NearestR11G11B10(light), 0.f);
+#endif
 
   // The normal octahedron-encoded, 16 bits per axis.
   float3 normal = BounceViewNormal(texel);
@@ -109,4 +161,5 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
   if (normal.z < 0.f) octahedron = (1.f - abs(octahedron.yx)) * ((octahedron >= 0.f) ? 1.f : -1.f);
   const uint2 encoded = uint2(round(saturate(octahedron * 0.5f + 0.5f) * 65535.f));
   o1 = uint2(asuint(depth), encoded.x | (encoded.y << 16));
+#endif
 }

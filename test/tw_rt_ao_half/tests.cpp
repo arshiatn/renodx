@@ -35,7 +35,8 @@
 // a step (T-2's list) in the final images; else the scene is void.
 // CONTROLS, each must fail the bar somewhere, or the test is void: MUTANTS below, the history taken on each frame that must
 // have none, the two sets never swapped.
-// rt_ao_half.exe <repository> <folder of dxcompiler.dll and dxil.dll>
+// And without the card, first: when the helper starts its denoisers' and the upscaler's histories again (ResetRules).
+// rt_ao_half.exe <repository> <folder of dxcompiler.dll and dxil.dll>, or "rules": those lines alone
 #include <d3d12.h>
 #include <d3d12shader.h>
 #include <dxcapi.h>
@@ -508,9 +509,80 @@ struct Verdict {
   std::array<uint64_t, STEP_PARTS.size()> at_parts = {};  // texels whose value stands at STEP_PARTS
 };
 
+// The denoisers' reset (AoDenoisingOf, and main.cpp's for the upscaler) over made-up requests, no graphics card. A line each.
+bool ResetRules() {
+  struct Request {
+    bool ao, half, nrd, reblur, reconstructed;
+  };
+  const auto chosen = [](const Request& request) {
+    bridge::Shared shared;
+    shared.rt_flags = (request.ao ? bridge::RT_AMBIENT_OCCLUSION : 0u) | (request.nrd ? bridge::RT_NRD : 0u) | (request.reblur ? bridge::RT_AO_REBLUR : 0u)
+                      | (request.reconstructed ? bridge::RT_RECONSTRUCTED : 0u);
+    shared.rt_scene_flags = request.half ? bridge::RT_SCENE_AO_HALF : 0u;
+    return twattila::dlaa_helper::AoDenoisingOf(shared, false);
+  };
+  const auto changed = [&](const Request& before, const Request& after) { return chosen(before) != chosen(after); };
+  bool pass = true;
+  const auto judge = [&](bool held, const char* what) {
+    std::printf("%s reset: %s\n", held ? "PASS" : "FAIL", what);
+    pass = pass && held;
+  };
+
+  // The Denoiser row's bit: RT_NRD, under Ray Reconstruction RT_AO_REBLUR; the AO's own: none, Half's, NRD's, the built-in one.
+  const auto denoiser_bit = [](const Request& request) { return request.reconstructed ? request.reblur : request.nrd; };
+  const auto own = [&](const Request& request) {
+    if (!request.ao) return 0;
+    if (request.half) return 1;
+    return denoiser_bit(request) ? 2 : 3;
+  };
+  const auto request_of = [](uint32_t bits) {
+    return Request{.ao = (bits & 1) != 0, .half = (bits & 2) != 0, .nrd = (bits & 4) != 0, .reblur = (bits & 8) != 0, .reconstructed = (bits & 16) != 0};
+  };
+  uint32_t wrong = 0;
+  for (uint32_t pair = 0; pair < 32 * 32; ++pair) {
+    const Request before = request_of(pair % 32);
+    const Request after = request_of(pair / 32);
+    const bool expected = before.reconstructed != after.reconstructed || denoiser_bit(before) != denoiser_bit(after) || own(before) != own(after);
+    wrong += (changed(before, after) != expected) ? 1u : 0u;
+  }
+  judge(wrong == 0, "all pairs: exactly with Ray Reconstruction, the Denoiser row or the AO's own denoiser");
+  judge(changed({}, {.nrd = true}) && changed({.nrd = true}, {}), "the Denoiser row, no rays' AO");
+  judge(changed({.ao = true, .half = true}, {.ao = true, .half = true, .nrd = true}), "the Denoiser row, the rays' AO at Half Resolution");
+  bool kept = true;
+  for (const Request& request : {Request{}, Request{.ao = true}, Request{.ao = true, .half = true}}) {
+    Request before = request;
+    before.reconstructed = true;
+    Request after = before;
+    after.nrd = true;
+    kept = kept && !changed(before, after);
+  }
+  judge(kept, "under Ray Reconstruction RT_NRD alone: none");
+
+  // main.cpp's own lines: a request of the rays, and an upscale that takes the reset.
+  std::optional<twattila::dlaa_helper::AoDenoising> ao_denoising;
+  bool ao_denoiser_reset = false;
+  const auto trace = [&](const Request& request) {
+    const twattila::dlaa_helper::AoDenoising asked = chosen(request);
+#include "main_change.inc"
+  };
+  const auto upscale = [&] {
+#include "main_take.inc"
+    return denoiser_changed;
+  };
+  trace({.ao = true});
+  const bool at_start = upscale();
+  trace({.ao = true, .nrd = true});
+  trace({.ao = true, .nrd = true});
+  const bool at_switch = upscale();
+  const bool after_it = upscale();
+  judge(!at_start && at_switch && !after_it, "the upscaler's: a switch, a frame not upscaled, one reset at the next upscale");
+  return pass;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string(argv[1]) == "rules") return ResetRules() ? 0 : 1;
   if (argc < 3) {
     std::printf("usage: rt_ao_half.exe <repository> <dxc folder>\n");
     return 2;
@@ -894,7 +966,7 @@ int main(int argc, char** argv) {
   std::array<Pass, 2> passes;
   CHECK(build({}, &passes));
   std::printf("the half step is %g of a step wide on each side\n", TIE);
-  bool pass = true;
+  bool pass = ResetRules();
   for (const Play play : {Play::CAMERA, Play::MOTION, Play::TURNED}) {
     const Verdict verdict = run_play(play, passes, {}, true);
     CHECK(verdict.ran);

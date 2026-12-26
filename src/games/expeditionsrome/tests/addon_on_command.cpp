@@ -88,6 +88,8 @@ int main() {
                        MISMATCHED_INPUT,
                        EXCESSIVE_SOURCE_PADDING,
                        BAD_TARGET,
+                       TARGET_PAST_PADDING,
+                       HISTORY_WITHOUT_PADDING,
                        BAD_CONSTANTS,
                        BAD_OUTPUT_RECT,
                        BAD_JITTER,
@@ -100,6 +102,7 @@ int main() {
       Fault fault = Fault::NONE;
       bool enters = true;
       bool validated = true;
+      std::array<uint32_t, 2> output = {3840, 2160};
     };
     constexpr std::array CASES = {
         Case{.label = "Ultra native hash Custom 71", .hash = 0x29C140B2u, .percentage = 71},
@@ -143,27 +146,35 @@ int main() {
         Case{.label = "Wrong output extent", .hash = 0x201C3D3Du, .percentage = 85, .fault = Fault::BAD_TARGET, .enters = false, .validated = false},
         Case{.label = "Unsupported temporal CB origin", .hash = 0x29C140B2u, .percentage = 85, .fault = Fault::BAD_CONSTANTS, .validated = false},
         Case{.label = "Wrong dispatch extent", .hash = 0x201C3D3Du, .percentage = 85, .fault = Fault::BAD_DISPATCH, .enters = false, .validated = false},
+        // A screen that does not divide by 4: Unreal pads the TAA output (2194x1234: 2196x1236), and the shader's history size
+        // (constant 20) is the texture's, its output view (22, 23) the picture's.
+        Case{.label = "Padded output Performance 50", .hash = 0xCCB4A156u, .percentage = 50, .mode = AAMode::DLSS_PERFORMANCE, .output = {2194, 1234}},
+        Case{.label = "Padded output DLAA", .hash = 0x29C140B2u, .percentage = 100, .mode = AAMode::DLAA, .output = {1366, 768}},
+        Case{.label = "Padded output, history size without the padding", .hash = 0xCCB4A156u, .percentage = 50, .mode = AAMode::DLSS_PERFORMANCE, .fault = Fault::HISTORY_WITHOUT_PADDING, .validated = false, .output = {2194, 1234}},
+        Case{.label = "Output texture past the padding", .hash = 0xCCB4A156u, .percentage = 50, .mode = AAMode::DLSS_PERFORMANCE, .fault = Fault::TARGET_PAST_PADDING, .enters = false, .validated = false, .output = {2194, 1234}},
         Case{.label = "Off ignores candidate", .hash = 0x29C140B2u, .percentage = 85, .mode = AAMode::OFF, .enters = false, .validated = false},
     };
-    constexpr std::array<uint32_t, 2> OUTPUT = {3840, 2160};
     for (const auto& test : CASES) {
+      const std::array<uint32_t, 2>& output_size = test.output;
+      const uint32_t past = (test.fault == Fault::TARGET_PAST_PADDING ? 4u : 0u);
+      const std::array<uint32_t, 2> target_size = {((output_size[0] + 3) / 4 * 4) + past, ((output_size[1] + 3) / 4 * 4) + past};
       context->ClearState();
       Reset();
       requested_mode.store(test.mode);
       state.device = &device;
-      state.width = OUTPUT[0];
-      state.height = OUTPUT[1];
+      state.width = output_size[0];
+      state.height = output_size[1];
       state.last_mode = test.mode;
       ++state.frame;
       const std::array<uint32_t, 2> active = {
-          (OUTPUT[0] * test.percentage + 99) / 100,
-          (OUTPUT[1] * test.percentage + 99) / 100,
+          (output_size[0] * test.percentage + 99) / 100,
+          (output_size[1] * test.percentage + 99) / 100,
       };
       const std::array<uint32_t, 2> allocated = {
           (active[0] + 3) / 4 * 4 + (test.fault == Fault::EXCESSIVE_SOURCE_PADDING ? 12u : 0u),
           (active[1] + 3) / 4 * 4,
       };
-      if (test.percentage == 33 && test.fault == Fault::NONE) {
+      if (test.percentage == 33 && test.fault == Fault::NONE && output_size[0] == 3840) {
         expect(active == std::array<uint32_t, 2>{1268, 713}
                    && allocated == std::array<uint32_t, 2>{1268, 716},
                std::string(test.label) + ": fixture matches captured active input and padded source");
@@ -171,15 +182,18 @@ int main() {
       std::array<std::array<float, 4>, 27> taa = {};
       std::array<std::array<float, 4>, 130> view = {};
       taa[19] = {static_cast<float>(allocated[0]), static_cast<float>(allocated[1]), 0, 0};
-      taa[20] = {static_cast<float>(OUTPUT[0]), static_cast<float>(OUTPUT[1]), 0, 0};
-      taa[22] = taa[20];
-      taa[23] = {0, 0, static_cast<float>(OUTPUT[0]), static_cast<float>(OUTPUT[1])};
+      taa[22] = {static_cast<float>(output_size[0]), static_cast<float>(output_size[1]), 0, 0};
+      taa[20] = {static_cast<float>(target_size[0]), static_cast<float>(target_size[1]), 0, 0};
+      if (test.fault == Fault::HISTORY_WITHOUT_PADDING) {
+        taa[20] = taa[22];
+      }
+      taa[23] = {0, 0, static_cast<float>(output_size[0]), static_cast<float>(output_size[1])};
       if (test.fault == Fault::BAD_OUTPUT_RECT) {
         taa[23][2] -= 4.f;
       }
       taa[24][0] = (test.fault == Fault::BAD_CONSTANTS ? 1.f : 0.f);
       taa[25] = {static_cast<float>(active[0]), static_cast<float>(active[1]), 0, 0};
-      taa[26] = {.125f, .2777778f, static_cast<float>(active[0]) / OUTPUT[0], static_cast<float>(OUTPUT[0]) / active[0]};
+      taa[26] = {.125f, .2777778f, static_cast<float>(active[0]) / output_size[0], static_cast<float>(output_size[0]) / active[0]};
       view[122] = {2 * taa[26][0] / active[0], -2 * taa[26][1] / active[1], 0, 0};
       if (test.fault == Fault::BAD_JITTER) {
         view[122][0] += .01f;
@@ -236,8 +250,8 @@ int main() {
       ComPtr<ID3D11Texture2D> target;
       ComPtr<ID3D11UnorderedAccessView> output;
       const D3D11_TEXTURE2D_DESC target_desc = {
-          .Width = OUTPUT[0] - (test.fault == Fault::BAD_TARGET ? 4u : 0u),
-          .Height = OUTPUT[1],
+          .Width = target_size[0] - (test.fault == Fault::BAD_TARGET ? 4u : 0u),
+          .Height = target_size[1],
           .MipLevels = 1,
           .ArraySize = 1,
           .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -252,8 +266,8 @@ int main() {
 
       Context command = {
           .cmd_list = &command_list,
-          .arguments = {.group_count_x = (OUTPUT[0] + 7) / 8 - (test.fault == Fault::BAD_DISPATCH ? 1u : 0u),
-                        .group_count_y = (OUTPUT[1] + 7) / 8,
+          .arguments = {.group_count_x = (output_size[0] + 7) / 8 - (test.fault == Fault::BAD_DISPATCH ? 1u : 0u),
+                        .group_count_y = (output_size[1] + 7) / 8,
                         .group_count_z = 1},
           .matched_shader_hash = test.hash,
       };
@@ -277,19 +291,19 @@ int main() {
         // accepted and queued the candidate (its fatal latch is clear on entry).
         auto& runtime = *frame->runtime;
         runtime.device = device.native;
-        runtime.width = OUTPUT[0];
-        runtime.height = OUTPUT[1];
+        runtime.width = output_size[0];
+        runtime.height = output_size[1];
         runtime.render_width = active[0];
         runtime.render_height = active[1];
         runtime.mode = test.mode;
         runtime.temporal_shader_hash = test.hash;
-        runtime.temporal_upscaling = active != OUTPUT;
+        runtime.temporal_upscaling = active != output_size;
         result.post_callback(command, result.post_data);
         expect(frame->values_validated == test.validated && !frame->committed,
                std::string(test.label) + ": actual post-callback validates dimensions without SDK or commit");
         if (test.validated) {
           expect(frame->render_width == active[0] && frame->render_height == active[1]
-                     && frame->temporal_upscaling == (active != OUTPUT),
+                     && frame->temporal_upscaling == (active != output_size),
                  std::string(test.label) + ": preparation convention follows active size, never shader identity");
         }
         expect(!runtime.private_state && !runtime.prepare_shader && !runtime.merged.resource,

@@ -5,21 +5,25 @@
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-param([string]$Bin = '', [string]$Dump = '', [string]$Lock = '', [switch]$NoLock)
+# -BuildOnly / -RunOnly: one half (a build slot is not held while the run waits for its ticket).
+param([string]$Bin = '', [string]$Dump = '', [string]$Lock = '', [switch]$NoLock, [switch]$BuildOnly, [switch]$RunOnly)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_reference'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
-$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
-& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder, one a worktree.
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_reference'
 $testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 if ($Dump -ne '') { New-Item -ItemType Directory -Force -Path $Dump | Out-Null }
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:rt_reference.exe /link d3d12.lib dxgi.lib dxguid.lib
-if ($LASTEXITCODE -ne 0) { throw 'Reference sampler test compile failed' }
+if (-not $RunOnly) {
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:rt_reference.exe /link d3d12.lib dxgi.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'Reference sampler test compile failed' }
+}
+if ($BuildOnly) { return }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {

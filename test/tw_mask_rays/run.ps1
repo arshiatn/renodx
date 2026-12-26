@@ -1,7 +1,7 @@
 # The helper's alpha test and micromaps on the game's own masks (tests.cpp has the bars), over the real bridge with the real helper.
 # amd64, on the card, 3840 x 2160. -Step build: shaders and exe (the build queue's part), -Helper: the folder of a built helper
 # (dlaa_helper\build.ps1), copied beside the test. -Step run -Cells: names, comma-separated ("ramp fault": with the planted fault), under the ticket the caller holds.
-param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Cells = 'gpu,cpu,moving,below,still,ramp,rewrite,waiting,grass,hundred,late,start,idle')
+param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Cells = 'gpu,cpu,moving,below,still,ramp,rewrite,waiting,grass,hundred,late,start,idle,sides')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)

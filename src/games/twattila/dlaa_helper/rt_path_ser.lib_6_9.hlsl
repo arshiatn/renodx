@@ -13,9 +13,13 @@
 // reorder without [reordercoherent] and a REORDER_SCOPE barrier (hlsl-specs 0027): hold it, or do as NEE-AT's votes do
 // (rt_neeat.hlsli NEEAT_VOTES).
 #define PATH_ROULETTE  // rt_path.hlsli RouletteEnds
+#define SMOKE_READ  // the smoke on the first ray's way, as rt_path.cs_6_5.hlsl's
+#define SMOKE_LIT
+#define SMOKE_LIT_BOUNCE
 #include "./rt_path.hlsli"
 
 [shader("raygeneration")]
 void PathTraceRayGen() {
+  fade_pixel = DispatchRaysIndex().xy;
   PathTraceTexel(DispatchRaysIndex().xy);
 }

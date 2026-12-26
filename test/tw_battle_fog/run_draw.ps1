@@ -25,7 +25,7 @@ if ($Step -ne 'run') {
       @("  }`n$bind", "    if (!BindFogShadows(native)) return {};`n  }`n"),
       @('constants = {lighting.Get(), fog.Get(), objects.constants.Get()};', 'constants = {fog.Get(), lighting.Get(), objects.constants.Get()};'),
       @('if (wanted && runtime.fog_numbers_frame != runtime.frame && ', 'if (wanted && '),
-      @('wanted = (runtime.settings.reflections && runtime.settings.reflection_fog) || internal::TorchReal();', 'wanted = (runtime.settings.reflections && runtime.settings.reflection_fog);'))[$Fault - 1]
+      @('runtime.settings.reflection_fog) || internal::TorchReal()', 'runtime.settings.reflection_fog)'))[$Fault - 1]
     $text = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\rt_scene.hpp')).Replace("`r`n", "`n")
     if ($text.Split([string[]]@($from), [StringSplitOptions]::None).Count -ne 2) { throw "-Fault ${Fault}: its line is not in rt_scene.hpp once" }
     $text = $text.Replace($from, $to).Replace('#include "./', '#include "src/games/twattila/').Replace('#include "../../', '#include "src/')

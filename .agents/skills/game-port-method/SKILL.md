@@ -19,14 +19,14 @@ How the maintainer's ports are planned and checked, whatever the engine. This fi
 
 | File | Read when |
 |---|---|
-| [references/shader-census.md](references/shader-census.md) | Steps 1 and 2: the shader map (commands, columns, rules), the coverage verdicts, the other whole-dump checks |
+| [references/shader-census.md](references/shader-census.md) | Steps 1 and 2: where each game keeps its shaders, the shader map (commands, columns, rules), the second map (cuts, motion, patterns), the coverage verdicts, the other whole-dump checks |
 | [references/rt-pt-parts.md](references/rt-pt-parts.md) | Planning or porting any ray tracing or path tracing: each part, NVIDIA's form, what it needs from the game, the denoiser's inputs |
 | [references/official-way.md](references/official-way.md) | Any design: which form is the default, how to cite it, when an own form is allowed, parked forms, guards |
 | [references/measurement.md](references/measurement.md) | Any test, gate, reference, profile or bench, and the maintainer's test list |
 | [references/agents-tools.md](references/agents-tools.md) | Working on the maintainer's PC: builds, GPU queue, scratch files, worktrees, reviews, hand-backs |
 | [references/helper-bridge.md](references/helper-bridge.md) | The D3D12 helper process, device removal, resource clones, the fast draw dispatch |
 | [references/hdr-review-rules.md](references/hdr-review-rules.md) | Before any tone mapper, LUT, bloom, hue, gamma or PsychoV change, any page 1 row or preset |
-| [references/engines.md](references/engines.md) | Unreal Engine 4, CryEngine, D3D9, Divinity; where shader sources come from; decompiler traps |
+| [references/engines.md](references/engines.md) | Unreal Engine 4, CryEngine, D3D9, Divinity; where shader sources come from; where the upscaler sits; decompiler traps |
 | [references/addon-split.md](references/addon-split.md) | Deciding between one add-on and two |
 | [references/hdr-only-snapshot.md](references/hdr-only-snapshot.md) | Releasing any HDR add-on |
 | [scripts/shader_audit.py](scripts/shader_audit.py) | Tales of Arise and Expeditions: Rome only (no other game has rules in it: use the shader map): one ledger row per shader with its motion, render-scale and ray-caster verdicts; its core is frozen, a change goes through the coordinator; usage and exit codes at the top of the file, rules in `scripts/audit_rules/` |

@@ -31,38 +31,76 @@ namespace tw_rt_pt {
 
 class LastSceneLight {
   using Rows = std::array<Row4, 6>;  // a pixel's (last_scene.hlsl)
+  static constexpr const char* HAZE_FORGOTTEN = "MUTANT_HAZE_NOT_ANEW";  // a planted fault: the light traced anew has no haze on its way
+  // T-1's haze takes a fifth of the light on every part past the kept point, from the first nanometre of it on: the kept point's place is
+  // off by up to a millimetre on the ground of 120 m (last_scene.hlsl PtNoteStep), as much as tw_haze::HALF's fog needs to come up. A fifth
+  // and no half: every part the haze halves leaves half as many long paths to judge.
+  static constexpr tw_haze::Fog THIN_HAZE = {{{3.f, 3.f, 3.f, 1e30f}, {0.2f, 0.f, 0.f, 0.f}, {1e9f, 0.f, 1.f, tw_haze::FOG_MARK}}};
 
  public:
   explicit LastSceneLight(Stage* stage) : stage_(stage) {}
 
-  // T-1.
-  bool StoredLight() {
-    const View view = {.name = "last_still", .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES};
-    for (const std::string fault : {"LAB_KEPT_WAY_TRACED", "MUTANT_REPLAY_PLACE"}) {
+  // T-1. `sized`: which light has a size, so that its light comes from the path's own point of it: none, the lamps as real torches, the
+  // same picked as with torch cells, or a sun of 5 degrees.
+  enum class Sized : uint8_t { NONE,
+                               LAMPS,
+                               LAMPS_BY_CELLS,
+                               SUN };
+  // None of them once more through the game's haze on every part past the kept point. It leaves few paths with two and more surfaces past
+  // that point: 60 starts, or a path or two whose rounded point sees past another edge decide over 999 of 1,000.
+  bool StoredLight(Sized sized = Sized::NONE) { return StoredLight(sized, std::nullopt) && (sized != Sized::NONE || StoredLight(sized, THIN_HAZE)); }
+  bool StoredLight(Sized sized, const std::optional<tw_haze::Fog>& haze) {
+    const bool cells = sized == Sized::LAMPS_BY_CELLS;
+    const bool spheres = cells || sized == Sized::LAMPS;
+    const View view = {.name = (sized == Sized::SUN) ? "last_still_sun" : cells ? "last_still_cells" : (spheres ? "last_still_torch" : (haze ? "last_still_haze" : "last_still")), .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES, .spheres = spheres, .cells = cells, .sun_degrees = (sized == Sized::SUN) ? 5.f : 0.f, .haze = haze};
+    const std::vector<std::string> builds = (sized != Sized::NONE) ? std::vector<std::string>{"LAB_KEPT_WAY_TRACED", "CONTROL_POINT_FRONT", "MUTANT_POINT_SURFACE", "MUTANT_POINT_DRAW_LOST"}
+                                                                   : std::vector<std::string>{"LAB_KEPT_WAY_TRACED", haze ? HAZE_FORGOTTEN : "MUTANT_REPLAY_PLACE"};
+    for (const std::string& fault : builds) {
       Tally first;  // paths of last frame, by class
       Tally older;
       constexpr std::array<const char*, 4> NAMES = {"a lamp", "the sun", "the sky", "through a leaf"};
       Tally head_on;
-      for (uint32_t start = 0; start < (fault.starts_with("MUTANT") ? 4u : 12u); ++start) {
-        const bool ran = Each(view, fault, start, 10, [&](uint32_t, const Rows& rows) {
+      const bool good = fault == "LAB_KEPT_WAY_TRACED";
+      const uint32_t judged_light = (sized == Sized::SUN) ? 1 : 0;
+      uint64_t gone = 0;  // the judged light's paths whose light traced anew is 0
+      // A path takes one light a surface: a class that is short of its 1,000 paths gets three times the starts, never another bar.
+      const uint32_t least = good ? (haze ? 60 : 12) : 4;
+      const auto is_short = [&] {
+        return (sized != Sized::NONE && first[NAMES[judged_light]].count < 1'000) || (fault.starts_with("LAB") && std::ranges::any_of(first, [](const auto& entry) { return entry.second.count < 1'000; }));
+      };
+      for (uint32_t start = 0; start < least || (start < 3 * least && is_short()); ++start) {
+        const bool ran = Each(view, fault, start, 10, [&](uint32_t number, const Rows& rows) {
           const Kept kept(rows);
           if (!kept.anew || !(rows[2][1] > 0.f)) return;
           if (kept.age > 1) return older["age 2 and more"].Add(rows[1][0] <= 1e-6f, rows[1][0]);
-          const bool good = rows[1][0] <= rows[1][1];
-          first[(kept.past == 0) ? NAMES[kept.light] : (kept.past == 1) ? "one surface on" : "two and more on"].Add(good, rows[1][0]);
+          const bool holds = rows[1][0] <= rows[1][1];
+          first[(kept.past == 0) ? NAMES[kept.light] : (kept.past == 1) ? "one surface on" : "two and more on"].Add(holds, rows[1][0]);
+          if (good && !holds) {
+            std::printf("     off%s: start %u, frame %u, %s, %d surfaces past the point%s: %.2e, allowed %.2e; the light anew is %.4f of the stored\n", haze ? " through haze" : "", start, number, NAMES[kept.light], kept.past, kept.through_leaf ? ", through a leaf" : "", rows[1][0], rows[1][1], rows[3][3]);
+          }
+          gone += (kept.past == 0 && kept.light == judged_light && rows[1][0] == 1.f) ? 1 : 0;
           if (kept.past > 0) {
             head_on["further on, as if every hit were met head on"].Add(rows[1][0] <= rows[3][2], rows[1][0]);
           }
           if (kept.through_leaf) {
-            first[NAMES[3]].Add(good, rows[1][0]);
+            first[NAMES[3]].Add(holds, rows[1][0]);
           }
         });
         if (!ran) return false;
       }
-      const bool good = fault == "LAB_KEPT_WAY_TRACED";
-      Check(good ? Whole(first, 6) : Missed(first), std::format("T-1 {}: light traced anew against the stored, paths of last frame:{} (report:{})", good ? "as built" : fault, Told(first), Told(head_on)));
+      // Without the haze anew every path past the point has other light.
+      const Count one_on = first["one surface on"];
+      const bool found = Missed(first) && (fault != HAZE_FORGOTTEN || one_on.off * 10 >= one_on.count * 9);
+      Check(good ? Whole(first, 6) : found, std::format("T-1{} {}: light traced anew against the stored, paths of last frame:{} (report:{})", haze ? " through haze" : "", good ? "as built" : fault, Told(first), Told(head_on)));
       if (good) {
-        Check(Whole(older, 1), std::format("T-1: paths traced anew before, 1e-6:{}", Told(older)));
+        Check(Whole(older, 1), std::format("T-1{}: paths traced anew before, 1e-6:{}", haze ? " through haze" : "", Told(older)));
+      }
+      if (sized != Sized::NONE) {
+        // Any other point is another light for nearly every path; a lost draw is a point no try had.
+        const Count light = first[NAMES[judged_light]];
+        const double share = static_cast<double>(light.off) / static_cast<double>(std::max<uint64_t>(light.count, 1));
+        const bool as_forecast = good ? share <= 0.001 : share >= 0.9;
+        Check(light.count >= 1'000 && as_forecast, std::format("T-1 {}{} {}: {:.2f} % of {} paths at {} have other light, {} of them none", spheres ? "spheres" : "a disk", cells ? ", torch cells' picks," : "", fault, 100. * share, light.count, NAMES[judged_light], gone));
       }
     }
     return true;
@@ -92,6 +130,13 @@ class LastSceneLight {
     if (part == "body_last_way_eye") return Ways("T-2c an eye that moves", Walk(true), "");
     if (part == "body_last_way_step") return Ways("T-2c an eye that moves", Walk(true), "MUTANT_LAST_STEP_0");
     if (part == "body_last_way") return Ways("T-2 a walking box", Walk(false), "");
+    if (part == "body_last_way_torch" || part == "body_last_way_cells") {
+      View walk = Walk(false);
+      walk.spheres = true;
+      walk.cells = part == "body_last_way_cells";
+      walk.name = walk.cells ? "last_cells" : "last_torch";
+      return Ways(walk.cells ? "T-2 a walking box, lamps as spheres, torch cells' picks" : "T-2 a walking box, lamps as spheres", walk, "");
+    }
     const auto fault = wrong.find(part);
     return fault != wrong.end() && Ways("T-2 a walking box", Walk(false), fault->second);
   }
@@ -186,6 +231,13 @@ class LastSceneLight {
     }
     if (fault.starts_with("MUTANT")) {
       form.module_defines.emplace_back("LAB_KEPT_WAY_TRACED");
+    }
+    // T-1 needs the paths' true age: the spatial pass starts a neighbour's path at 0 again, though earlier frames have lit it anew.
+    if (view.name.starts_with("last_still")) {
+      form.module_defines.emplace_back("MUTANT_KEEP_AGE");
+    }
+    if (fault == HAZE_FORGOTTEN) {
+      form.changes = {{"rt_pt_reservoir.hlsli", "throughput *= FogBetween(from.position, surface_point.position, false).left;", ""}};
     }
     return stage_->Play(view, form, start, frames, [](uint32_t, Chain*) { return true; }, [&](uint32_t number, Chain*) {
       if (number < JUDGED_FROM) return true;

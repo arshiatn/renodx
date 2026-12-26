@@ -4,6 +4,13 @@
 
 - Fixed: with **NVIDIA's NRD** as the denoiser, the ray-traced sun shadows and ambient occlusion follow the fine surface detail of
   the frame they are traced for, as in NVIDIA's own sample. (Not run in game.)
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
+- Fixed: with the upscaler off and frame generation off, the video memory of the add-on's DLSS, FSR or XeSS is given back. Before,
+  it stayed taken until the game was restarted. (Not run in game.)
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Screen-Space Shadows, the Light Bounce (GT-VBGI),
   Game's GI Under the Open Sky, Auto Thickness, Texture LOD Bias on All Textures and NVIDIA Reflex on, and Ray-Traced Shadow
   Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
@@ -13,6 +20,8 @@
   turned away from keeps its shadow. Use the add-on and `renodx-tw-dlaa64.exe` of one download together: with an older helper
   things behind the camera can lose a twin's shadow, and shadows of things that are gone can stay for a while.
   Tests: `test/tw_object_places` (the list of things against RTX Remix's rule), `test/tw_unreal_meshes` (plants beside them).
+- Changed: with the launch option `-d3d12`, `-dx12`, `-vulkan` or `-opengl` the add-on stays off and says so in ReShade.log: it is
+  for Direct3D 11. Before, the game could freeze there. (Not run in game.)
 
 The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain proxy. Built from the
 Expeditions: Rome mod: its CombineLUTs is the same UE 4.21 shader (only two HDR output-device branches differ),
@@ -54,8 +63,9 @@ render sizes that are no multiple of 4 keep HDR; Hue Clip Emulation no longer tu
 (at the default 70 bright skies change a little: check one against SDR); PsychoV31's backup curve follows Exposure too;
 Sun Haze at 0 leaves no black pixels; the two Recommended buttons set Video AutoHDR to 0.2.
 
-Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Path Tracing's ReSTIR GI (Ray Tracing
-in the Helper too) now uses RTXDI's Basic bias correction; its row stays hidden. About 0.2 ms heavier. The denoiser is
+Balanced ReSTIR Light is Ray Traced by default (built only, not run in game): Path Tracing's ReSTIR GI (Ray Tracing in the
+Helper too) uses RTXDI's ray traced bias correction, as RTX Remix at its High and Ultra quality: bounce light right beside
+objects is no longer a little dark. A little heavier than Basic. Its row stays hidden. The denoiser is
 unchanged: Ray Reconstruction when it is on, NRD when it is off (row hidden).
 
 Broken pixels (2026-12-25; built, not run in game): one broken pixel could stay as a growing black or bright spot in Global
@@ -67,7 +77,7 @@ Illumination and reflections. Fixed.
 |---|---|
 | SDR | The game's native SDR tonemapper. The original UNORM clip and dither are emulated, then the scene is scaled by Paper White. **SDR Tonemapper** (v13): the game's (UE's legacy tonemapper, default, bit-exact) or UE Filmic: UE's film curve with its gamut expansion, as `r.TonemapperFilm=1` would (`UseFilmCurve` in `lutbuilder.hlsli`, SDR only; HDR keeps the game's curve as its reference). |
 | HDR (UE Extended) | Default. marat569's UE Filmic Extended (RenoDX UE Extended) at its defaults (`ue_extended.hlsli`, as in Expeditions: Rome v17): blue correction 0.6 with its exact inverse, film black clip 0, the film curve below mid gray and its tangent above, 37.5% back to the curve, the game's post grade (incl. fades), then a per-channel C-infinity shoulder to Peak. Optional grading sliders (Advanced) run PsychoV31 grading before the curve; all at 1 they are skipped. **Base Curve** (v9): the game's curve (default) or UE Filmic. Tales most likely uses UE's legacy tonemapper (`bUseMobileTonemapper`, `cb0[35].w == 0`; ATN saw UE Extended and PsychoV31 identical before v7, when UE Extended fell back to PsychoV31 there). Game's: that legacy curve (UE4's FilmPostProcess) extended: identical up to its highlight segment (Cm1), then its midtone line continued, 37.5% back to the stock curve like UE Extended's Blend Factor 50, then UE Extended's display mapping; closest to SDR. Its linear continuation keeps fire's channel ratios (pinkish), so UE Extended has its own **Highlight Hue Shift** (same function as PsychoV31's: hue toward the game's SDR curve above mid gray), one per base curve since v16 (ATN): legacy 0.17 (0.35 was too orange), UE Filmic 0.30 (`ext_filmic_highlight_hue_shift`, the last shared.h field). UE Filmic: what RenoDX's UE Extended addon always uses (its lutbuilder notes: ignore the mobile/legacy path), with the game's film settings: deeper shadows than this game's SDR. **Highlight Hue Shift** default 0.24 (v16, ATN). A note above each Hue Shift slider: fire too pink or too orange? Change it. Recommended preset (v16): PsychoV31, Video AutoHDR 0.25, Motion Blur and Film Grain 0. |
-| HDR (PsychoV31) | Recommended. The artist's grading (white balance, color grading, fades) and PsychoV31 only, anchored on the game's mid gray. **Highlight Hue Shift** (0-1, default 0.24 since v16; like ATN's Attila PsychoV30 slider): above mid gray (fully from scene white) the hue is turned toward the game's SDR curve's per-channel hue (OkLab, V31's brightness and chroma kept), so fire is orange/yellow like SDR instead of pinkish. V31's own hue weights only shift where its shoulder compresses. **Game Shadows** (the game's toe below mid gray) is commented out (ATN: shadows looked like SDR / Extended, colors desaturated). |
+| HDR (PsychoV31) | The artist's grading (white balance, color grading, fades) and PsychoV31 only, anchored on the game's mid gray. **Highlight Hue Shift** (0-1, default 0.57; like ATN's Attila PsychoV30 slider): above mid gray (fully from scene white) the hue is turned toward the game's SDR curve's per-channel hue (OkLab, V31's brightness and chroma kept), so fire is orange/yellow like SDR instead of pinkish. V31's own hue weights only shift where its shoulder compresses. **Game Shadows** (the game's toe below mid gray) is commented out (ATN: shadows looked like SDR / Extended, colors desaturated). |
 | HDR (PsychoV35) | Recommended (2026-11-12). Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`), anchored on the game curve's mid gray; Hue Clip Emulation (default 70) toward the game's curve on each channel, clipped; its post grade and gamut fit (V35's Gamut Compression) after it. Recommended (Vanilla shadows): V35 Shadows 0.5. Hue Clip default from test/tw_psychov35 part 5 (WARP): its kind of stock curve on the scene, PsychoV35 right after, the OkLab hue error against the per-channel SDR clip where it clips; not measured on this game's own chain (UE's film curve). Built only, not run in game. |
 
 **No Expand Gamut in HDR** (UE's fake wide gamut for the SDR clip oversaturates in HDR; UE Extended forces it
@@ -126,7 +136,8 @@ request is no fallback to tell apart.
 
 ## Open
 
-- Untested in game. Order of the passes after the tonemapper (SMAA, upscale, menu background) to be traced.
+- Order of the passes after the tonemapper (SMAA, upscale, menu background) to be traced.
+
 v19: sky banding (ATN: in SDR too). The DLAA addon's pixel trace showed Bandai's scene color is R11G11B10 (6 / 6 / 5
 mantissa bits; r.SceneColorFormat 4 has no effect): the sky (Unreal's sky sphere material, ps 0x11039AD5, a gradient
 computed from constants, no banded texture) is written to it, then two fullscreen passes (ps 0x2483CE26, 0x381F5A30)

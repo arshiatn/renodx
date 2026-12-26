@@ -26,6 +26,7 @@ NRD_PAIR_BIT PAIR_ADD = 16u;          // the paths are added to the torches; off
 NRD_PAIR_BIT PAIR_PACK = 32u;         // NRD's packing, its view depth and normal; off: plain light and metres
 NRD_PAIR_BIT PAIR_R11G11B10 = 64u;    // the finish: the addon's light texture is R11G11B10, else R16G16B16A16
 NRD_PAIR_BIT PAIR_COMPRESSED = 128u;  // the paths' hit distance is compressed already (rt_path.hlsli NRD_HIT_CLAMP), else metres
+NRD_PAIR_BIT PAIR_SQUARED_LOBE = 256u;  // the reflections' lobe is rr_specular.hlsli's squared_lobe, its narrowest the guides' least
 
 #undef NRD_PAIR_BIT
 #if defined(__cplusplus)

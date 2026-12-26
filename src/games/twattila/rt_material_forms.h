@@ -9,6 +9,7 @@
 #define SRC_GAMES_TWATTILA_RT_MATERIAL_FORMS_H_
 
 #ifdef __cplusplus
+#include <array>
 #include <cstdint>
 #endif
 
@@ -29,6 +30,9 @@
 #define MATERIAL_KIND_CAMPAIGN_PLANT 11u
 #define MATERIAL_KIND_CAMPAIGN_TREE  12u
 #define MATERIAL_KIND_BLEND          13u
+// A rock that adds its colour, normal and weight to the ground's sums (MATERIAL_KIND_RIGID's layers): the game's join of the ground finishes
+// its material (rt_material_hits.hlsli). 14 stays free for water.
+#define MATERIAL_KIND_ROCK           15u
 
 #define MATERIAL_FACTION      0x10u    // a colour mask and three faction colours
 #define MATERIAL_BODY         0x20u    // a unit's skin: no colours of its own, a fourth faction colour over it
@@ -51,6 +55,7 @@
 #define MATERIAL_NO_CLIP      0x400000u  // a unit's writer that cuts, but not by its colour map
 #define MATERIAL_SAMPLES      0x800000u  // a unit's MSAA build: its alpha is the shaded one, blood and fire fill the holes
 #define MATERIAL_CAMERA_CUT   0x1000000u  // The Dawnless Days' far trees whose card is gone where the camera is near the tree
+#define MATERIAL_SHROUD       0x4000000u  // the campaign's fog of war over its colour (0x2000000 is another branch's)
 // For the wiring of MATERIAL_CAMERA_CUT: tree_camera = tree_billboard_constants byte 52 (3 floats), tree_range = bytes 64 and 68. The
 // camera is the one of the card's last draw, on purpose: the game's own card-or-tree choice goes with that draw. The cut must run in
 // the candidate's alpha test (with DIFFUSE, DISSOLVE, BURNT), the decode comes after the hit is taken. It moves with the camera, so no
@@ -93,8 +98,8 @@
 
 // A texture in a material's record: its number (HIT_TEXTURE_COUNT), how the game's sampler of the same name (the decal arrays':
 // s_decal_diffuse, s_decal_normal) addresses it, D3D's mode - 1 (wrap, mirror, clamp, border) for U, then V, and an array's
-// layers. The four address bits number a sampler of the helper's sampler heap, U = number & 3, V = number >> 2 [NV: Remix, each
-// material's sampler out of a heap]: SamplerDescriptorHeap[], shader model 6.6. (D3D12 has no arrays of static samplers.)
+// layers. The four address bits are a pair of modes, U = number & 3, V = number >> 2 [NV: Remix keeps each material's sampler]: a
+// hit picks among the static samplers by them (rt_scene.hlsli SAMPLE_ADDRESSED; D3D12 has no arrays of static samplers).
 #define MATERIAL_TEXTURE_NUMBER 0xFFFFu
 #define MATERIAL_ADDRESS_SHIFT  16u
 #define MATERIAL_SAMPLERS       16u
@@ -110,6 +115,7 @@
 #define MATERIAL_CONSTANT_TREE_TINTS              7u
 #define MATERIAL_CONSTANT_LEAF_TINTS              9u
 #define MATERIAL_CONSTANT_CAMPAIGN_TREE_FADE      10u
+#define MATERIAL_CONSTANT_GRASS_ALPHA             11u
 #define MATERIAL_CONSTANT_GRASS_FAR_ADDITION      12u
 #define MATERIAL_CONSTANT_GRASS_FAR_SCALE         13u
 #define MATERIAL_CONSTANT_CLOTH_FRONT_COLOUR      14u
@@ -120,8 +126,35 @@
 #define MATERIAL_CONSTANT_BLEND_SCALES_BUFFER     19u
 #define MATERIAL_CONSTANT_HEIGHT_BUFFER           20u
 
+// The ground's at a hit (dlaa_helper/rt_terrain_join.hlsli): the registers of its buffer. The levels, a frame's words (the join's form + 1, 0:
+// the game drew none; the whole-map layer's blends), its textures in TERRAIN_MAP_* order as a material's (PackMaterialTexture), then the
+// game's constants, each buffer of TERRAIN_CONSTANTS_* as long as the join reads it. The add-on sends the last part as it is here.
+#define GROUND_LEVELS             0u  // 8
+#define GROUND_FRAME              8u
+#define GROUND_MAPS               9u  // 4
+#define GROUND_MAP_COUNT          14u
+#define GROUND_MAP_GLOBAL_BLEND   12u  // these two are read at their largest mip alone
+#define GROUND_MAP_SHROUD         13u
+#define GROUND_CONSTANTS          13u
+#define GROUND_CONSTANTS_CAMERA   30u  // camera_VS_PS
+#define GROUND_CONSTANTS_WEATHER  4u
+#define GROUND_CONSTANTS_HEIGHT   6u
+#define GROUND_CONSTANTS_SURFACE  8u
+#define GROUND_CONSTANTS_ARRAY    405u  // to g_sea_texture_index
+#define GROUND_CONSTANTS_MAPPING  2048u
+#define GROUND_CONSTANTS_GLOBAL   32u
+#define GROUND_CONSTANTS_SHROUD   5u  // g_shroud_enabled, the world's bounds, .., the inset
+#define GROUND_CONSTANT_REGISTERS 2538u  // of all eight
+#define GROUND_REGISTERS          (GROUND_CONSTANTS + GROUND_CONSTANT_REGISTERS)
+
 #ifdef __cplusplus
 namespace twattila::rt_material {
+
+constexpr std::array<uint32_t, 8> GROUND_BUFFER_REGISTERS = {GROUND_CONSTANTS_CAMERA, GROUND_CONSTANTS_WEATHER, GROUND_CONSTANTS_HEIGHT, GROUND_CONSTANTS_SURFACE,
+                                                             GROUND_CONSTANTS_ARRAY, GROUND_CONSTANTS_MAPPING, GROUND_CONSTANTS_GLOBAL, GROUND_CONSTANTS_SHROUD};
+static_assert(GROUND_CONSTANTS_CAMERA + GROUND_CONSTANTS_WEATHER + GROUND_CONSTANTS_HEIGHT + GROUND_CONSTANTS_SURFACE + GROUND_CONSTANTS_ARRAY
+                  + GROUND_CONSTANTS_MAPPING + GROUND_CONSTANTS_GLOBAL + GROUND_CONSTANTS_SHROUD
+              == GROUND_CONSTANT_REGISTERS);
 
 // D3D's sampler when the game binds none clamps; mirror-once lies nearest to clamp.
 constexpr uint32_t MaterialAddress(uint32_t mode) { return mode >= 1u && mode <= 4u ? mode - 1u : 2u; }

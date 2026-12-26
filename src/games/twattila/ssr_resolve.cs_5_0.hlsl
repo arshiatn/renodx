@@ -154,6 +154,8 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 group : SV_GroupID, uint2 loc
   history_uv += (float2(pixel) + 0.5f) * g_inverse_size - uv;
 #endif
   const bool valid = g_reset == 0.f && before.w > 0.f && all(history_uv >= 0.f) && all(history_uv <= 1.f);
-  const float3 history = clamp(t_history.SampleLevel(s_linear, history_uv * g_size * g_texture_inverse_size, 0).rgb, low, high);
+  // Within the frame's part of the texture: below 100 % the texels past g_size hold no frame.
+  const float3 history = clamp(
+      t_history.SampleLevel(s_linear, clamp(history_uv * g_size, 0.5f, g_size - 0.5f) * g_texture_inverse_size, 0).rgb, low, high);
   t_rw_result[pixel] = float4(lerp(current, history, valid ? g_history_weight : 0.f), 1.f);
 }

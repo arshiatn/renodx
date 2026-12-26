@@ -19,15 +19,30 @@
 # compiled here from this tree with the build's flags, no add-on build is read. -CompileOnly / -RunOnly: build without
 # running, run what stands in -OutDir (so no build slot is held while the run waits for the GPU). -Fxc / -ClangCl: the
 # compilers (the build cache's). On the GPU 17 s, peak private bytes 7.3 GB (12-22).
+# -Multisampled: the game's MSAA builds alone (parts E and M; -Game twattila), compiled here from this tree as -Whole's are.
+# -Fault: the same with one place changed ($faults below): it has to fail in the lines named there and in no other.
 param([string]$Game = 'twthronesofbritannia', [string]$GameShaders = '', [string]$Built = '', [string]$Older = '', [string]$OutDir = '',
       [string]$Lock = '', [string]$Reference = '', [string]$Today = '', [switch]$NoLock,
-      [switch]$Whole, [switch]$CompileOnly, [switch]$RunOnly, [string]$Fxc = 'D:\Dev\renodx\bin\fxc.exe',
+      [switch]$Whole, [switch]$Multisampled, [ValidateSet('', 'place', 'order', 'twice')][string]$Fault = '', [switch]$CompileOnly, [switch]$RunOnly, [string]$Fxc = 'D:\Dev\renodx\bin\fxc.exe',
       [string]$ClangCl = 'C:\Program Files\LLVM\bin\clang-cl.exe')
 # SSR Quality's, Effects at Output Resolution's, Sharp Ray-Traced Reflections' and the reflections' occlusion floats in b13
 # (the game's shared.h).
 $settings = if ($Game -eq 'twattila') { @(56, 84, 102, 103) } else { @(41, 67, 92, 93) }
 $ErrorActionPreference = 'Stop'
 if ($Whole -and $Game -ne 'twattila') { throw '-Whole: only Attila has the whole reflections (-Game twattila)' }
+if ($Fault) { $Multisampled = $true }
+if ($Multisampled -and ($Whole -or $Game -ne 'twattila')) { throw '-Multisampled, -Fault: Attila''s, a run of their own (-Game twattila, no -Whole)' }
+# Each place stands once in ssr06 and once in ssr07.
+$faults = @{
+  # The AO read at the reflection's own pixel, not at the render pixel.
+  place = @{ Old = 'RtOccludedEnvironment(v0.xy / g_buffers_scale, r2.xyz)'; New = 'RtOccludedEnvironment(v0.xy, r2.xyz)'; Fails = 'g_buffers_scale 0\.5: M \(a\)'; Lines = 4 }
+  # The AO on the reflection after the march, what was met too.
+  order = @{ Old = "  if (((int)r3.y & 4) == 0) r2.xyz = RtOccludedEnvironment(v0.xy / g_buffers_scale, r2.xyz);`n"; New = ''
+             Then = "  r0.z = (int)r3.y & 4;`n"; Before = "  if (((int)r3.y & 4) == 0) o0.xyz = RtOccludedEnvironment(v0.xy / g_buffers_scale, o0.xyz);`n"
+             Fails = 'M \(b\)'; Lines = 8 }
+  # The game's AO on the reflection as well.
+  twice = @{ Old = @{ ssr06 = ' && !environment_occluded'; ssr07 = ' || environment_occluded' }; New = ''; Fails = 'M \(e\)'; Lines = 8 }
+}
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($GameShaders -eq '') { $GameShaders = "D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_${Game}_pack\cso" }
 if ($Built -eq '') { $Built = Join-Path $repairRoot "build32\$Game.include\embed" }
@@ -37,24 +52,29 @@ if ($Today -eq '') { $Today = Join-Path $twTools "testbin\tw1_1116\today_$Game" 
 $testRoot = Join-Path $repairRoot 'test\tw_thrones_ssr'
 $testBuild = Join-Path $(if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build' }) 'tw_thrones_ssr_test_amd64'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
-$wholeShaders = Join-Path $testBuild 'whole'
+# The shaders compiled here.
+$ownShaders = Join-Path $testBuild $(if ($Whole) { 'whole' } else { "msaa$Fault" })
+if ($Multisampled) { $Built = $ownShaders }
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 # -RunOnly takes only a build of the sources as they are now (the exe's, with -Whole also part R's shaders').
 . (Join-Path $PSScriptRoot '..\source_stamp.ps1')
-$stamp = Join-Path $testBuild $(if ($Whole) { 'sources_whole.txt' } else { 'sources.txt' })
+$stamp = Join-Path $testBuild $(if ($Whole) { 'sources_whole.txt' } elseif ($Multisampled) { "sources_msaa$Fault.txt" } else { 'sources.txt' })
 $sources = @($PSCommandPath, (Join-Path $testRoot 'tests.cpp'))
 if ($Whole) {
   $sources += (Get-ChildItem -Path (Join-Path $twattila 'shaders\*') -Include 'reflections_blur_*.hlsl', 'ssr0[0-5]_*.hlsl').FullName + ('reflection_pixel.hlsli', 'rt_reflection.hlsli', 'rt_reflection_blur.hlsli', 'rr_specular.hlsli' | ForEach-Object { Join-Path $twattila $_ })
 }
+if ($Multisampled) {
+  $sources += (Get-ChildItem -Path (Join-Path $twattila 'shaders\*') -Include 'ssr0[67]_*.hlsl').FullName
+}
 if ($RunOnly) { Assert-SourceStamp $stamp $sources } else { Remove-Item -LiteralPath $stamp -ErrorAction SilentlyContinue }
-if ($Whole -and -not $RunOnly) {
-  New-Item -ItemType Directory -Force -Path $wholeShaders | Out-Null
+if (($Whole -or $Multisampled) -and -not $RunOnly) {
+  New-Item -ItemType Directory -Force -Path $ownShaders | Out-Null
   function Build-Shader([string]$Name, [string]$Target, [string]$Text) {
-    $source = Join-Path $wholeShaders "$Name.hlsl"
+    $source = Join-Path $ownShaders "$Name.hlsl"
     [System.IO.File]::WriteAllText($source, $Text)
     $shaderArguments = @($source, '/T', $Target, '/I', $twattila, '/I', (Join-Path $twattila 'shaders'), '/D', "__SHADER_TARGET_MAJOR=$($Target[3])",
                          '/D', "__SHADER_TARGET_MINOR=$($Target[5])", '/DNDEBUG', '/Gec', '/nologo', '/O3', '/Qstrip_reflect', '/E', 'main',
-                         '/Fo', (Join-Path $wholeShaders "$Name.cso"))
+                         '/Fo', (Join-Path $ownShaders "$Name.cso"))
     # fxc's warnings go to stderr, which Windows PowerShell would turn into errors here.
     $ErrorActionPreference = 'Continue'
     $log = & $Fxc @shaderArguments 2>&1
@@ -65,6 +85,25 @@ if ($Whole -and -not $RunOnly) {
   foreach ($part in 'if (traced.a > RT_MATERIAL_MARK) return 0.f;', '(rt_reflection_flags.y & 2u) != 0u') {
     if ($reflectionInclude.Split([string[]]@($part), 'None').Count -ne 2) { throw "Not there exactly once in rt_reflection.hlsli: $part" }
   }
+}
+if ($Multisampled -and -not $RunOnly) {
+  foreach ($file in @(@('ssr06', '0x5724C43A', '0x1469E169'), @('ssr07', '0x42F48C08', '0x97F6C9FC'))) {
+    $text = [System.IO.File]::ReadAllText((Join-Path $twattila "shaders\$($file[0])_$($file[1]).ps_5_0.hlsl")).Replace("`r`n", "`n")
+    if ($Fault) {
+      $change = $faults[$Fault]
+      $old = if ($change.Old -is [string]) { $change.Old } else { $change.Old[$file[0]] }
+      foreach ($place in @($old, $change.Then) -ne $null) {
+        if ($text.Split([string[]]@($place), 'None').Count -ne 2) { throw "Not there exactly once in $($file[0]): $place" }
+      }
+      $text = $text.Replace($old, $change.New)
+      if ($change.Then) { $text = $text.Replace($change.Then, $change.Before + $change.Then) }
+    }
+    # The game's Shader Model 4.1 build is the same file.
+    Build-Shader $file[1] 'ps_5_0' $text
+    Build-Shader $file[2] 'ps_4_1' $text
+  }
+}
+if ($Whole -and -not $RunOnly) {
   # Each: the text that must be there exactly once, and what the variant has in its place.
   $variants = [ordered]@{
     limit = @('RtTracedHere(rt_pixel, r0.y)', 'r0.y <= RT_REFLECTION_ROUGH_LIMIT')
@@ -93,22 +132,22 @@ if ($Whole -and -not $RunOnly) {
     $include = '#include "./ssr0([01])_0x[0-9A-F]{8}\.ps_5_0\.hlsl"'
     if ([regex]::Matches($text, $include).Count -ne 1) { throw "$file does not include ssr00 or ssr01 once" }
     $source = "ssr0$([regex]::Match($text, $include).Groups[1].Value)"
-    Build-Shader "$name.today" $file.Split('.')[1] ([System.IO.File]::ReadAllText((Join-Path $wholeShaders "$source.today.hlsl")))
+    Build-Shader "$name.today" $file.Split('.')[1] ([System.IO.File]::ReadAllText((Join-Path $ownShaders "$source.today.hlsl")))
   }
   $blurInclude = [System.IO.File]::ReadAllText((Join-Path $twattila 'rt_reflection_blur.hlsli')).Replace("`r`n", "`n")
   foreach ($blur in @(@('x', 'x_0xAEA114D4'), @('y', 'y_0xEAF8F13B'), @('y_half', 'y_half_0x81D33CEF'))) {
     $text = [System.IO.File]::ReadAllText((Join-Path $twattila "shaders\reflections_blur_$($blur[1]).ps_4_0.hlsl")).Replace("`r`n", "`n")
     Build-Shader $blur[0] 'ps_4_0' $text
     # The pixels without light left in the taps; the rays' light read as if the view filled the texture; the occlusion on it.
-    $faults = @(@('empty', '#include "../rt_reflection_blur.hlsli"', $blurInclude.Replace('return RT_BLUR_LIT;', 'return RT_BLUR_GAME;')),
+    $plants = @(@('empty', '#include "../rt_reflection_blur.hlsli"', $blurInclude.Replace('return RT_BLUR_LIT;', 'return RT_BLUR_GAME;')),
                 @('share', 'rt_reflection.Load(int3(', 'rt_reflection.Load(int3(2.f * '))
-    if ($blur[0] -eq 'y_half') { $faults += , @('occlusion', "    r3.y = 1.f;`n", '') }
-    if ($blur[0] -eq 'x') { $faults += , @('material', 'o0.xyz = 0.f;', 'o0.xyz = t_rt_reflection.Load(int3(rt_pixel, 0)).rgb;') }
-    if ($blur[0] -ne 'x') { $faults += , @('ground', '#include "../rt_reflection_blur.hlsli"', $blurInclude.Replace(' && !games_water', '')) }
-    foreach ($fault in $faults) {
-      $faulty = $text.Replace($fault[1], $fault[2])
-      if ($faulty -eq $text -or ($fault[0] -in 'empty', 'ground' -and $fault[2] -eq $blurInclude)) { throw "Not there: $($blur[0]) $($fault[0])" }
-      Build-Shader "$($blur[0]).$($fault[0])" 'ps_4_0' $faulty
+    if ($blur[0] -eq 'y_half') { $plants += , @('occlusion', "    r3.y = 1.f;`n", '') }
+    if ($blur[0] -eq 'x') { $plants += , @('material', 'o0.xyz = 0.f;', 'o0.xyz = t_rt_reflection.Load(int3(rt_pixel, 0)).rgb;') }
+    if ($blur[0] -ne 'x') { $plants += , @('ground', '#include "../rt_reflection_blur.hlsli"', $blurInclude.Replace(' && !games_water', '')) }
+    foreach ($plant in $plants) {
+      $faulty = $text.Replace($plant[1], $plant[2])
+      if ($faulty -eq $text -or ($plant[0] -in 'empty', 'ground' -and $plant[2] -eq $blurInclude)) { throw "Not there: $($blur[0]) $($plant[0])" }
+      Build-Shader "$($blur[0]).$($plant[0])" 'ps_4_0' $faulty
     }
   }
 }
@@ -128,7 +167,8 @@ if ($CompileOnly) {
 $arguments = @($GameShaders, $Built, $settings[0], $settings[1], $settings[2], $settings[3])
 $arguments += $(if ($Older -ne '') { $Older } else { '-' })
 $arguments += @($Reference, $Today)
-if ($Whole) { $arguments += $wholeShaders }
+if ($Whole) { $arguments += $ownShaders }
+if ($Multisampled) { $arguments += @('-', 'msaa') }
 $lockModule = Join-Path $twTools 'lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {
@@ -142,8 +182,20 @@ if ($NoLock) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  & (Join-Path $testBuild 'thrones_ssr.exe') @arguments | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Game.txt")
-  if ($LASTEXITCODE -ne 0) { throw 'Thrones SSR test failed' }
+  & (Join-Path $testBuild 'thrones_ssr.exe') @arguments | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Game.txt") | Tee-Object -Variable lines
+  $code = $LASTEXITCODE
+  if ($Fault) {
+    # The lines but the last one, the verdict.
+    $failed = @($lines -match '^FAIL' -notmatch '^FAIL \(B a smoke bar')
+    $seen = @($failed -match $faults[$Fault].Fails).Count
+    if ($code -eq 0 -or $seen -ne $faults[$Fault].Lines -or $failed.Count -ne $seen) {
+      throw "The fault '$Fault': $seen of $($faults[$Fault].Lines) lines failed as they must, $($failed.Count - $seen) others"
+    }
+    "The fault '$Fault' was seen: $seen lines, no other"
+  } elseif ($code -ne 0) {
+    throw 'Thrones SSR test failed'
+  }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
 }
+exit 0  # a planted fault ended its program with an error, as it must

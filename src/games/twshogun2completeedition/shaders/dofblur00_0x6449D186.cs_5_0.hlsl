@@ -7,7 +7,7 @@ void main(uint3 dispatch_thread_id : SV_DispatchThreadID)
   const uint2 vpos = dispatch_thread_id.xy;
   float2 screen_size;
   t_blur_output.GetDimensions(screen_size.x, screen_size.y);
-  const float2 rendered = floor(screen_size * RenderScale());
+  const float2 rendered = floor(screen_size * RenderScale() + 0.5f);
   if (any(float2(vpos) >= rendered)) return;
 
   const float2 uv = (vpos + 0.5f) / screen_size;

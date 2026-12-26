@@ -21,8 +21,8 @@ uint4 EmitterBehaviour(float emitter)
   return behaviour_mask[min((uint)emitter, 511u)];
 }
 
-// Whether an emitter draws diffuse slice 1 (sparks / rain / snow) or slice 7 (blood / desert storm / fog), the lit
-// particles' own test (shaders/vfx00*: behaviour_mask's x 0x20000, its y the diffuse slice; the add-on's VFX Brightness
+// Whether an emitter draws diffuse slice 1 (glow_cells_a: sparks, rain, snow) or 7 (flame_cells_v1: blood mist, sandstorm)
+// of a battle's 25; the campaign map loads fewer pictures, their numbers there are not known. The lit particles' own test (shaders/vfx00*: behaviour_mask's x 0x20000, its y the diffuse slice; the add-on's VFX Brightness
 // rows vfxsnow / vfxweather).
 bool DiffuseSlice1Or7(float emitter)
 {

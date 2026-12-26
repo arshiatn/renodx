@@ -41,8 +41,9 @@ static_assert(FIRST_TARGET + TARGETS <= dxbc::FACE_TARGET);
 constexpr std::array<DXGI_FORMAT, TARGETS> FORMATS = {DXGI_FORMAT_R32G32B32A32_UINT, DXGI_FORMAT_R32G32_UINT};
 constexpr float NOT_DRAWN = 0.f;  // DRAWN's depth where nothing was drawn: the camera's near plane, on which nothing stands
 
-// Ropes, nets and sail edges, with their Shader Model 4 twins. The other rows take part once their light is ours.
-constexpr std::array<uint32_t, 3> ROPES = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C};
+// Ropes, nets and sail edges, with their Shader Model 4 twins, then The Dawnless Days' builds of the three. The other rows take part
+// once their light is ours.
+constexpr std::array<uint32_t, 6> ROPES = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C, 0x6C661E5D, 0x6C704B8B, 0x4EEF7085};
 // Far soldiers' flat pictures: cards turned to the camera, whose plane is no surface of what they show (surface_targets.hpp FaceMark
 // has their G-buffer siblings).
 constexpr uint32_t FLAT_SOLDIER = 0x96FA7D8D;

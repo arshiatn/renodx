@@ -1,6 +1,7 @@
 // ROME REMASTERED autoexposure00 - Feral's auto exposure (compute, one thread), after the 64-bin histogram of the
 // scene's natural log luminance (2B9B88C3 per 16 x 16 tile, 3C355C35 summed: trace 40 L6476-6478); ResolveMainColor
-// (B72063D6, resolve.hlsli) reads u2 at its t1.
+// (B72063D6, resolve.hlsli) reads u2 at its t1. The battle's; the campaign map's is autoexposure01, the same but for the
+// first bin, which it leaves out of the pixels and the walk (FIRST_BIN 1).
 // Stock: between the low and high shares of the pixels (cb0[1].z / .w) the weighted mean of the bins' centres (log
 // luminance from cb0[1].y to cb0[1].x) -> the average L; x = (1.03 - 2 / (log10(L + 1) + 2)) / L, this frame's alone.
 // The luminance at the high share (between its bin and the next) is the bright level, approached from last frame's
@@ -9,6 +10,10 @@
 // mean found with the cap itself (4 steps from the stock one): Pharaoh's cap of a sample at the average x
 // 2^Sensitivity, on the histogram's bins. The bright level stays the game's. Off, and in SDR: the game's code.
 // RECONSTRUCTED FROM THE ASSEMBLY (the decompiler gave no source); literals by their bits.
+
+#ifndef FIRST_BIN
+#define FIRST_BIN 0
+#endif
 
 cbuffer cb0 : register(b0) {
   float4 cb0[3];
@@ -35,7 +40,7 @@ void Meter(float pixels, float range, float cap, out float weight, out float sum
   bool in_window = false;
   bool done = false;
   uint before = 0u;
-  for (uint bin = 0u; bin < 64u && !done; ++bin) {
+  for (uint bin = FIRST_BIN; bin < 64u && !done; ++bin) {
     const uint count = t2[bin];
     const uint through = count + before;
     const float through_pixels = (float)through;
@@ -80,7 +85,11 @@ void Meter(float pixels, float range, float cap, out float weight, out float sum
 
 [numthreads(1, 1, 1)]
 void main() {
-  const float pixels = (float)(asuint(cb0[0].y) * asuint(cb0[0].x));
+  uint pixel_count = asuint(cb0[0].y) * asuint(cb0[0].x);
+#if FIRST_BIN
+  pixel_count -= t2[0];
+#endif
+  const float pixels = (float)pixel_count;
   const float range = cb0[1].x - cb0[1].y;
   float weight;
   float sum;

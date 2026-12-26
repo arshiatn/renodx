@@ -2,8 +2,11 @@
 // toward the sky's. Fog & Sky Smoothing (twattila/sky_smooth.hlsli), Fog Strength (SI.fog_strength). Fog Shadows: the
 // sun-lit colour x the sun's visibility along the camera's ray, plus the torches' and fires' light along it (already in
 // the game's light: rt_host.local_light_scale) (twattila/rt_scene.hpp InstallFogShadows, rt_fog.hlsli; unbound: the game's).
+// FOG_PER_SAMPLE: battlefog01's (the game's MSAA), which leaves no ray tracing and no render scale.
 #include "../shared.h"
+#if !defined(FOG_PER_SAMPLE)
 #include "../../twattila/rt_fog.hlsli"
+#endif
 #include "../../twattila/sky_smooth.hlsli"
 
 cbuffer camera : register(b0)
@@ -38,18 +41,30 @@ cbuffer fog_VS_PS : register(b2)
 }
 
 SamplerState s_sky_s : register(s0);
-SamplerState gbuffer_channel_4_sampler_s : register(s1);
 TextureCube<float4> t_sky : register(t0);
+#if defined(FOG_PER_SAMPLE)
+Texture2DMS<float4> gbuffer_channel_4_texture_ms : register(t1);
+#else
+SamplerState gbuffer_channel_4_sampler_s : register(s1);
 Texture2D<float4> gbuffer_channel_4_texture : register(t1);
+#endif
 
 void main(
   float4 v0 : SV_Position0,
+#if defined(FOG_PER_SAMPLE)
+  uint sample_index : SV_SampleIndex0,
+#endif
   out float4 o0 : SV_Target0)
 {
   float4 r0, r1;
 
+#if defined(FOG_PER_SAMPLE)
+  r0.xy = ((v0.xy + g_vpos_texel_offset) * g_screen_size.zw) * float2(2, -2) + float2(-1, 1);
+  r0.z = gbuffer_channel_4_texture_ms.Load(int2(v0.xy), sample_index).x;
+#else
   r0.xy = ((v0.xy - g_viewport_origin.xy + g_vpos_texel_offset) * g_viewport_dimensions.zw) * float2(2, -2) + float2(-1, 1);
   r0.z = gbuffer_channel_4_texture.SampleLevel(gbuffer_channel_4_sampler_s, (v0.xy + g_vpos_texel_offset) * g_screen_size.zw, 0).x;
+#endif
   r0.w = 1;
   r1.x = dot(r0.xyzw, inv_view_projection._m00_m10_m20_m30);
   r1.y = dot(r0.xyzw, inv_view_projection._m01_m11_m21_m31);
@@ -77,7 +92,13 @@ void main(
   if (SI.sky_smooth != 0.f && o0.w > 0.f && sky_blend > 0.f) {
     sky = SkySmooth(t_sky, s_sky_s, r1.xwz);
   }
-  const float3 sun_lit = sun_colour.xyz * g_volume_fog_colour.xyz * 1.5 * abs(sun_direction.y) * RtFogSun(v0.xy);
+  float3 sun_lit = sun_colour.xyz * g_volume_fog_colour.xyz * 1.5 * abs(sun_direction.y);
+#if !defined(FOG_PER_SAMPLE)
+  sun_lit *= RtFogSun(v0.xy);
+#endif
   const float sun_lit_scale = (0 < g_hdr_on) ? 0.00999999978 : 1;
-  o0.xyz = sky_blend * (sky - sun_lit * sun_lit_scale) + sun_lit * sun_lit_scale + RtFogLights(v0.xy);
+  o0.xyz = sky_blend * (sky - sun_lit * sun_lit_scale) + sun_lit * sun_lit_scale;
+#if !defined(FOG_PER_SAMPLE)
+  o0.xyz += RtFogLights(v0.xy);
+#endif
 }

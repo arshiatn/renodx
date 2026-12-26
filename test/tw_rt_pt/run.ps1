@@ -6,17 +6,18 @@
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Agility: the folder of the Agility SDK's D3D12Core.dll,
 # which the _omm form of the leaves with holes needs (without it Windows' own D3D12, and that form is not run). -Out: the
 # programs' folder. -Hard: the most seconds the card may take for a part. -Parts: some of the card's parts (a,b; default $every). -BuildOnly: the programs only (in a build slot); -NoBuild: the tests with the programs as they are (so no build
-# slot waits for the card).
-param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 300, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6)
+# slot waits for the card). -Other: another tree whose initial pass gives the same light (part level).
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 300, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6, [string]$Other = '')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
-$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'dark', 'odd'
+$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'dark', 'lights', 'level', 'leaf', 'water', 'haze', 'odd'
 $Parts = if ($Parts) { Get-PartNames $Parts $every } else { $every }
 $Parts = @($Parts | ForEach-Object { $_; if ($_ -eq 'shine') { 'shine_large' } })
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 if ($Rtxdi -eq '') { $Rtxdi = Join-Path $repairRoot 'build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd' }
 if ($Agility -eq '') { $Agility = Join-Path $repairRoot 'build\downloads\agility\1.621.0\extracted\build\native\bin\x64' }
+if ($Other -ne '') { $Other = (Resolve-Path -LiteralPath $Other).Path }
 # Test programs only in the maintainer's excluded folder, one a worktree.
 if ($Out -eq '') { $Out = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_pt') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -43,7 +44,7 @@ foreach ($program in 'rt_pt', 'rt_pt_control') {
 }
 '=== rt_pt on the graphics card'
 . (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
-$runs = @($Parts | ForEach-Object { @{ Exe = Join-Path $Out $(switch ($_) { 'odd' { 'rt_pt_odd.exe' } 'shine_large' { 'rt_pt_large.exe' } default { 'rt_pt.exe' } }); Arguments = $repairRoot, $Bin, "$Rtxdi\Include", $_; Note = "tw_rt_pt $_ (GPU), limit $Hard s" } })
+$runs = @($Parts | ForEach-Object { $part = $_; @{ Exe = Join-Path $Out $(switch ($_) { 'odd' { 'rt_pt_odd.exe' } 'shine_large' { 'rt_pt_large.exe' } default { 'rt_pt.exe' } }); Arguments = @($repairRoot, $Bin, "$Rtxdi\Include", $_) + @($Other | Where-Object { $_ -and $part -eq 'level' }); Note = "tw_rt_pt $_ (GPU), limit $Hard s" } })
 $index = 0
 Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 2 -RamGb 2 -Minutes ($Hard / 60) -Script $PSCommandPath | ForEach-Object {
   $part = $Parts[$index++]
@@ -52,4 +53,4 @@ Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 2 -RamGb 2 -Minutes ($Hard
   if ($_.Code -ne 0) { throw "ReSTIR PT module test failed ($part)" }
 }
 $open = @(Select-String -LiteralPath ($Parts | ForEach-Object { Join-Path $Out "rt_pt_$_.txt" }) -Pattern '^FAIL \(open').Count
-"RT PT: every counted gate PASS$(if ($open) { "; $open open FAIL above, not counted, waits for a ruling" })"
+"RT PT: every counted gate PASS$(if ($open) { "; $open open FAIL above, not counted: each line says why" })"

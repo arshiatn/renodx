@@ -61,9 +61,9 @@ RWTexture2D<float4> ref_candidate_previous : register(u65);
 RWTexture2D<float4> ref_candidate_last : register(u66);
 // The reference's: the current group's sum, Welford's mean and M2 over the group means, each group's mean (grids up to
 // 1920 x 1080), the aux counts (x the primary surfaces met, twice those off their pixel (RefPrimary), y the rays past a cap or an
-// overflow, z the paths cut at the
-// vertex cap, w REF_REFLECT's samples above the horizon, REF_PATHS's and REF_REFLECT_LIGHT's inside hits: RefNearest's
-// `inside`, counted always, each ending its path only with REF_INSIDE_DARK).
+// overflow, z the paths cut at the vertex cap (the variant `sun`, which has no paths: 1/512ths of the sun's visible share), w
+// REF_REFLECT's samples above the horizon, REF_PATHS's and REF_REFLECT_LIGHT's inside hits: RefNearest's `inside`, counted always, each
+// ending its path only with REF_INSIDE_DARK; the variant `sun`: its draws whose ray left from behind the first triangle, RefFromBehind).
 RWTexture2D<float4> ref_group_sum : register(u67);
 RWTexture2D<float4> ref_mean : register(u68);
 RWTexture2D<float4> ref_m2 : register(u69);
@@ -128,13 +128,14 @@ static const uint REF_BATCH = 16u;
 // A slice's variants (its word's low byte): `full` (the effect's integral, the reference's own start and the game's values),
 // `same_start` (the effect's own start and normal: isolates everything after the start), `furnace` (every surface albedo
 // ref_parameters[0].x, lit by ref_parameters[0].y, no sun, sky or lights: G1), `lout` (the light leaving each texel's own
-// surface under the screen route's cut: G5), `contact` (`full` with the helper's ContactShade on the first ray: the model
-// variant that tells that named model delta from the estimator, I2), `same_route` (`contact` with the helper's route model:
-// a surface the screen or the cache knows sends their light, an unseen one its sun (one ray to the centre) and its first
+// surface under the screen route's cut: G5), `contact` (`full`: the helper's fade of a near hit it stood for is gone; its number stays for the
+// scripts that name it), `same_route` (`full` with the helper's route model:
+// a surface the screen or the cache knows sends their light, an unseen one its sun (one ray to a point of its disk) and its first
 // 32 lights and goes on path_bounces surfaces; the last surface's own sun and lights, then one more ray (RTXPT; R-1815,
 // rt_path.hlsli PATH_SEGMENT; CONTROL_PATH_TAIL_KEPT: ending as its base colour x KeptShade); past the first vertex the sky
-// is SkyLight's x SkyCalibration at the surface left; the design's 1.2: the candidate against it is the estimator alone,
-// `contact` against it the routes' model), `contact_sky` (`contact` with the helper's sky past the first vertex,
+// is SkyLight's x SkyCalibration at the surface left; the design's 1.2: the candidate against it is the estimator alone, with the
+// player's firefly filter off (RENODX_TW_TEST_MIDDLE_GREY=0; this picture has none),
+// `full` against it the routes' model), `contact_sky` (`full` with the helper's sky past the first vertex,
 // PathRadiance's SkyLight x SkyCalibration: the sky model alone, Kept Cube's or the learned scale's).
 static const uint REF_FULL = 0u;
 static const uint REF_SAME_START = 1u;
@@ -475,7 +476,7 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, uint ins
       break;
     }
     const uint record_index = query.CandidateInstanceID() + query.CandidateGeometryIndex();
-    if (!AlphaPasses(record_index, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics())) continue;
+    if (!CANDIDATE_PASSES(query)) continue;
     const uint record_flags = records[record_index].z >> 16;
     if ((flags & CLOTH_LIGHT) != 0u && (record_flags & RECORD_THIN) != 0u) {
       transmittance *= ThinFilter(record_flags, 1.f).x;
@@ -488,8 +489,7 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, uint ins
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) cards;
   cards.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
   while (cards.Proceed()) {
-    const uint record_index = cards.CandidateInstanceID() + cards.CandidateGeometryIndex();
-    if (AlphaPasses(record_index, cards.CandidatePrimitiveIndex(), cards.CandidateTriangleBarycentrics())) cards.CommitNonOpaqueTriangleHit();
+    if (CANDIDATE_PASSES(cards)) cards.CommitNonOpaqueTriangleHit();
   }
   return (cards.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : transmittance;
 }
@@ -518,6 +518,24 @@ static uint ref_cap_far_leaks = 0u;
 
 #if defined(REF_GRASS_HITS)
 static uint ref_met_instance = 0u;  // the instance RefNearest's last hit lies on
+#endif
+
+#if defined(RT_HIT_MATERIALS)
+// What READ_HIT_MATERIAL asks of RefNearest's last hit.
+struct RefMet {
+  uint instance_id;  // its record: the geometry's index is in it
+  uint instance_index;
+  uint primitive_index;
+  float2 barycentrics;
+  float3x4 object_to_world;
+  uint CommittedInstanceID() { return instance_id; }
+  uint CommittedInstanceIndex() { return instance_index; }
+  uint CommittedGeometryIndex() { return 0u; }
+  uint CommittedPrimitiveIndex() { return primitive_index; }
+  float2 CommittedTriangleBarycentrics() { return barycentrics; }
+  float3x4 CommittedObjectToWorld3x4() { return object_to_world; }
+};
+static RefMet ref_met = (RefMet)0;
 #endif
 
 bool RefNearest(float3 origin, float3 direction, float range, uint instances, out float hit_distance, out uint record_index, out float3 hit_normal,
@@ -562,6 +580,13 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(),
                                   direction);
   hit_normal = surface_point.face_normal;
+#if defined(RT_HIT_MATERIALS)
+  ref_met.instance_id = record_index;
+  ref_met.instance_index = query.CommittedInstanceIndex();
+  ref_met.primitive_index = query.CommittedPrimitiveIndex();
+  ref_met.barycentrics = query.CommittedTriangleBarycentrics();
+  ref_met.object_to_world = query.CommittedObjectToWorld3x4();
+#endif
   inside = !query.CommittedTriangleFrontFace() && ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == 0u;
   return true;
 }
@@ -703,6 +728,7 @@ float3 RefCubeCosineMean(float3 normal) {
 float3 RefSky(float3 direction, float3 normal) {
   if (sun[uint2(3, 0)].w == 0.f) return light_kept[0].rgb;
   if (RefBreak() == REF_BREAK_NOCAL) return AmbientCube(direction);
+  if (env_fit[0].form != 0u) return EnvEval(direction, 0.f) * EnvReceiver(normal, OpenSky(normal));
   return AmbientCube(direction) * OpenSky(normal) / max(RefCubeCosineMean(normal), 1e-6f);
 }
 
@@ -712,18 +738,25 @@ float3 RefSunLight() {
   return (given.w != 0.f) ? given.rgb : light_kept[1].rgb;
 }
 
-// The sun's visibility from a surface: one point of its disk (radius sun_cone, by `u`) through RefSunTransmittance. With a mask
-// given by name: from the surface the screen shows each blade once, as the player's sun shadows; from a path's hit (`path_hit`)
-// the path's own rays, a leaf blocks. [NV: RTXPT's shadow ray at a hit, one mask, alpha tests only (PathTracerBridgeDonut.hlsli:119-142);
-// the helper's paths the same, rt_path.hlsli SunReaches.] Without a name: every blade and its still copy too, as before.
-float RefSunVisibility(float3 surface, float3 normal, float2 u, bool path_hit, inout uint overflow) {
+// The direction to one point of the sun's disk (radius sun_cone, by `u`; 0 without a sun): the surface's angle and the ray both take it.
+// [NV: RTXPT IntroHitLighting.hlsli:84-112.] The angle to the disk's middle read up to 13 % too dark inside half shadows at 3 degrees (R-2985).
+float3 RefSunPoint(float2 u) {
   const float4 toward_sun = sun[uint2(0, 0)];
-  if (toward_sun.w == 0.f || dot(normal, toward_sun.xyz) <= 0.f) return 0.f;
+#if MUTANT_REF_SURFACE_LIGHT != 1  // tests only (test/tw_rt_reference): a sky without a sun still aims
+  if (toward_sun.w == 0.f) return 0.f;
+#endif
   float3 tangent;
   float3 bitangent;
   RefBasis(toward_sun.xyz, tangent, bitangent);
   const float2 disk = RefConcentricDisk(u) * (sun_cone * ((RefBreak() == REF_BREAK_CONE2) ? 2.f : 1.f));
-  const float3 direction = normalize(toward_sun.xyz + tangent * disk.x + bitangent * disk.y);
+  return normalize(toward_sun.xyz + tangent * disk.x + bitangent * disk.y);
+}
+
+// The visibility of the sun's point in `direction` (RefSunPoint) from a surface, through RefSunTransmittance. With a mask
+// given by name: from the surface the screen shows each blade once, as the player's sun shadows; from a path's hit (`path_hit`)
+// the path's own rays, a leaf blocks. [NV: RTXPT's shadow ray at a hit, one mask, alpha tests only (PathTracerBridgeDonut.hlsli:119-142);
+// the helper's paths the same, rt_path.hlsli SunReaches.] Without a name: every blade and its still copy too, as before.
+float RefSunVisibility(float3 surface, float3 normal, float3 direction, bool path_hit, inout uint overflow) {
   if (dot(normal, direction) <= 0.f) return 0.f;
   const bool as_path = path_hit && RefMask() != REF_MASK_UNSET;
 #if defined(MUTANT_REF_HIT_SUN)  // tests only (test/tw_rt_reference): the path hit's sun ray meets every blade and its still copy
@@ -815,11 +848,23 @@ float3 RefArriving(bool whole, uint index, float3 surface, float3 normal, out fl
 #define REF_ROUTE_WHOLE false
 #endif
 
+// Whether a light in `direction` stands on the far side of the triangle `face` (its normal on the start's side; 0: one start): its ray then
+// leaves from behind it. [NV: Falcor MinimalPathTracer.rt.slang:277, the side of the triangle's own normal; RTXPT takes the shading normal's
+// side (PathTracerNEE.hlsli:173-190).] The player's sun ray does the same (rt_camera.hlsli PixelSunStart, R-2609). A leaf whose triangle
+// faces away while its drawn normal is lit would block itself from the near side; a solid is blocked by its own far side.
+bool RefFromBehind(float3 face, float3 direction) {
+#if MUTANT_REF_SURFACE_LIGHT == 2  // tests only: every ray from the camera's side
+  return false;
+#else
+  return dot(face, direction) < 0.f;
+#endif
+}
+
 // Every local light's direct light at a surface (pbrt's sum over all lights, each with its own ray; `whole`: all of them, in
 // `full`; else the paths' first 32 of b4's, `same_route` without the cells): the game's falloff by LightArriving, RefLightReaches' ray
 // (`u` its disk point with `on_disk` and REF_LIGHT_DISK; REF_DIRECT's exact sum passes false: every light's centre). A real torch
-// with `on_disk` is a sphere, REF_LIGHT_DISK set or not: RefRealPoint's point.
-float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
+// with `on_disk` is a sphere, REF_LIGHT_DISK set or not: RefRealPoint's point. A ray starts at `surface`, or `behind` it (RefFromBehind).
+float3 RefLights(float3 surface, float3 behind, float3 face, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
   float3 total = 0.f;
   const uint count = whole ? REF_WHOLE_COUNT : min(light_count, 32u);
   [loop]
@@ -835,12 +880,39 @@ float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2
       arriving = RefArriving(whole, index, surface, normal, direction, light_distance);
     }
     if (all(arriving <= 0.f)) continue;
+    const float3 start = RefFromBehind(face, direction) ? behind : surface;
     // The fog asks the torch's kind, not `real`: REF_DIRECT's sum takes a real torch by its centre, and through the same fog.
-    if (RefLightReaches(index, surface, direction, light_distance, on_disk && !real, u, overflow)) {
+    if (RefLightReaches(index, start, direction, light_distance, on_disk && !real, u, overflow)) {
       total += arriving * TorchFogLeft(RefReal(whole, index), surface + direction * light_distance, surface);
     }
   }
   return total;
+}
+float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
+  return RefLights(surface, surface, 0.f, normal, whole, on_disk, u, overflow);
+}
+
+// The direct light arriving at a texel's own surface (the variants `lout`, `sun`, `torches`): a point of the sun's disk (`with_sun`), every
+// local light (`with_lights`). `front` and `behind`: the starts on the two sides of its triangle, `face` the triangle's normal on
+// `front`'s side. `sun_share`: how much of the sun's disk this draw sees (0 or 1, or what thin cloth lets through).
+float3 RefSurfaceLight(float3 front, float3 behind, float3 face, float3 normal, bool with_sun, bool with_lights, float2 u, out float sun_share,
+                       inout uint overflow) {
+  float3 arriving = 0.f;
+  sun_share = 0.f;
+  if (with_sun) {
+    const float3 toward_sun = RefSunPoint(u);
+    sun_share = RefSunVisibility(RefFromBehind(face, toward_sun) ? behind : front, normal, toward_sun, false, overflow);
+#if MUTANT_REF_SURFACE_LIGHT == 3  // tests only: the angle to the disk's middle
+    arriving = RefSunLight() * max(dot(normal, sun[uint2(0, 0)].xyz), 0.f) * sun_share;
+#else
+    arriving = RefSunLight() * max(dot(normal, toward_sun), 0.f) * sun_share;
+#endif
+#if MUTANT_REF_SURFACE_LIGHT == 4  // tests only: the share with the angle in it
+    sun_share *= max(dot(normal, toward_sun), 0.f);
+#endif
+  }
+  if (with_lights && (path_flags & PATH_LOCAL_LIGHTS) != 0u) arriving += RefLights(front, behind, face, normal, true, true, u, overflow);
+  return arriving;
 }
 
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)
@@ -903,21 +975,28 @@ float RefTransmittance(uint record_index) {
 
 // The light leaving a surface at `hit` (normal `normal` facing the ray that met it, `record_index`'s flags) by its own
 // emission, as the game's model gives it (`full`): its base colour (HitColour, frozen) x the sun's light (from behind it
-// through a leaf or a sheet at their transmittance: the design's 1.3) and every local light's; the furnace's a x E. Its
+// through a leaf or a sheet at their transmittance: the design's 1.3) and every local light's alike; the furnace's a x E. Its
 // rays start at RTXPT's start on the light's face side (`hit`'s face normal and error scale, R-1974).
 float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 albedo, bool furnace, float2 u, inout uint overflow) {
   if (furnace) return albedo * ref_parameters[0].y;
   const float transmittance = RefTransmittance(record_index);
-  const float3 toward_sun = sun[uint2(0, 0)].xyz;
+  const float3 toward_sun = RefSunPoint(u);
+#if MUTANT_REF_SURFACE_LIGHT == 5  // tests only: a hit's angle to the disk's middle
+  const float n_dot_l = dot(normal, sun[uint2(0, 0)].xyz);
+#else
   const float n_dot_l = dot(normal, toward_sun);
+#endif
   const float3 front = LeavingOrigin(hit.position, hit.face_normal, hit.error_scale);
   float3 emitted = 0.f;
   if (n_dot_l > 0.f) {
-    emitted = RefSunLight() * n_dot_l * RefSunVisibility(front, normal, u, true, overflow);
+    emitted = RefSunLight() * (n_dot_l * (1.f - transmittance)) * RefSunVisibility(front, normal, toward_sun, true, overflow);
   } else if (transmittance > 0.f) {
-    emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale), -normal, u, true, overflow);
+    emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale), -normal, toward_sun, true, overflow);
   }
-  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(front, normal, true, true, u, overflow);
+  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) {
+    emitted += (1.f - transmittance) * RefLights(front, normal, true, true, u, overflow);
+    if (transmittance > 0.f) emitted += transmittance * RefLights(LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale), -normal, true, true, u, overflow);
+  }
   return albedo * emitted;
 }
 
@@ -930,14 +1009,16 @@ float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 alb
 // ends it with no light there.
 // The first ray reaches `first_range` (the integral's), the rest RefFarRange. The variant `first_sky` ends at the first ray's
 // answer, `bounce` leaves the sky out of it. (REF_REFLECT never misses at vertex 0: its met test has asked the same ray, so no
-// reflection reads PATH_AMBIENT.) `contact`: the
-// first ray's hit's light (and all beyond it) x ContactShade (the `contact` variant). `helper_sky`: past the first vertex
+// reflection reads PATH_AMBIENT.) `helper_sky`: past the first vertex
 // the sky as the helper's paths take it (PathRadiance: SkyLight x SkyCalibration at the surface left; `contact_sky`).
-float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, bool furnace, bool contact, bool helper_sky,
+float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float first_range, bool furnace, bool helper_sky,
                    uint2 texel, uint sample_index, inout uint overflow, inout uint cut, inout uint inside) {
   float3 radiance = 0.f;
   float3 throughput = 1.f;
   float3 leaving_normal = origin_normal;
+#if defined(PATH_CONE)
+  PathCone cone = path_start;
+#endif
   [loop]
   for (uint vertex = 0u; vertex < REF_MAX_VERTICES; ++vertex) {
     const uint dimension = 8u + vertex * 8u;
@@ -973,7 +1054,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
         sky_seen = !blocked;
       }
       if (sky_seen) {
-        radiance += throughput * ((helper_sky && vertex > 0u) ? SkyLight(direction, KeptShade()) * SkyCalibration(leaving_normal) : RefSky(direction, leaving_normal));
+        radiance += throughput * ((helper_sky && vertex > 0u) ? SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(leaving_normal) : RefSky(direction, leaving_normal));
       }
       break;
     }
@@ -983,10 +1064,19 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
       if ((ref_word & REF_INSIDE_DARK) != 0u) break;
     }
     const float3 hit = surface_point.position;
-    if (contact && vertex == 0u) throughput *= ContactShade(hit_distance);
+    // The haze on every part, the first too (rt_path.hlsli FogBetween): rt_reference.cs_6_5.hlsl adds none of its own.
+    const FogOnWay fog = FogBetween(origin, hit, vertex == 0u);
+    radiance += throughput * fog.light;
+    throughput *= fog.left;
+#if defined(RT_HIT_MATERIALS)
+    ConeReaches(hit_distance, cone);
+    const HitMaterial material = READ_HIT_MATERIAL(ref_met, surface_point, direction, cone);
+    const float3 albedo = furnace ? ref_parameters[0].xxx : material.surface.base_colour;
+#else
     const float3 albedo = furnace ? ref_parameters[0].xxx : HitColour(hit, normal);
+#endif
     const float2 sun_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
-    radiance += throughput * RefEmitted(surface_point, normal, record_index, albedo, furnace, sun_point, overflow);
+    radiance += throughput * RefEmitted(surface_point, SHADING_NORMAL(normal), record_index, albedo, furnace, sun_point, overflow);
     throughput *= albedo;
     if (vertex + 1u >= REF_ROULETTE_FROM) {
       // Variance only, mean kept: a kept path divided by its survival (src: pbrt-v4 PathIntegrator's max-component rule;
@@ -1002,13 +1092,17 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     // Through a leaf or a sheet at its transmittance (the helper's model, 1.3): the path goes on from behind it.
     const float transmittance = furnace ? 0.f : RefTransmittance(record_index);
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
-    leaving_normal = through ? -normal : normal;
+    leaving_normal = through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal);
 #if defined(CONTROL_REF_VERTEX_OFFSET)
     origin = RefOffset(hit, leaving_normal);
 #else
     origin = LeavingOrigin(hit, through ? -surface_point.face_normal : surface_point.face_normal, surface_point.error_scale);
 #endif
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
+#if defined(PATH_CONE)
+    const float scatter_share = through ? transmittance : (1.f - transmittance);
+    cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
+#endif
   }
   return radiance;
 }
@@ -1016,9 +1110,8 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 // `same_route`'s light arriving at `origin` along `direction`: the helper's route model (rt_path.hlsli PathRadiance's, the
 // design's 1.2) with the reference's own numbers, starts and uncapped visibility. An escape: the sky as SkyLight x
 // SkyCalibration at the surface the ray left (the first ray's at `origin_normal`, blocked by grass within
-// GRASS_AMBIENT_RANGE); a hit x ContactShade on
-// the first ray; a surface the screen shows (or the cache knows, but CACHE_RELEARN of them, from a cell's size away)
-// sends HitLight's; an unseen one SunLit's (its one ray to the sun's centre) and its first TORCH_LIGHT_COUNT lights
+// GRASS_AMBIENT_RANGE); a surface the screen shows (or the cache knows, but CACHE_RELEARN of them, from a cell's size away)
+// sends HitLight's; an unseen one SunLit's (its one ray to a point of the sun's disk) and its first TORCH_LIGHT_COUNT lights
 // (where UnseenLight takes them: their exact sum, LocalLights' two picks' mean or T2's TorchLight) and goes on
 // path_bounces surfaces: the last surface's own sun and lights, then one more ray (RTXPT; R-1815, rt_path.hlsli
 // PATH_SEGMENT: its miss the sky, its hit HitLight without relearn, else nothing; CONTROL_PATH_TAIL_KEPT and
@@ -1033,6 +1126,9 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
   float3 throughput = 1.f;
   float3 leaving_normal = 0.f;  // past the first vertex: the surface the ray left
   const float3 shade = KeptShade();
+#if defined(PATH_CONE)
+  PathCone cone = path_start;
+#endif
   const bool unseen_lights = (path_flags & PATH_LOCAL_LIGHTS) != 0u
                              && !(SunLightGiven() && (path_flags & (PATH_LIGHT | PATH_LIGHT_FINAL)) == PATH_LIGHT && !TORCH_LIGHT_IN_PATHS);
   [loop]
@@ -1050,21 +1146,29 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : bounce_range, NO_GRASS_SMOKE, hit_distance, record_index, normal, surface_point,
                     solid_inside, overflow)) {
       if (vertex > 0u) {
-        radiance += throughput * SkyLight(direction, shade) * SkyCalibration(leaving_normal);
+        radiance += throughput * SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal);
       } else if ((path_flags & PATH_AMBIENT) != 0u && !RefBlocked(origin, direction, min(first_range, GRASS_AMBIENT_RANGE), GRASS_STILL, overflow)) {
-        radiance += SkyLight(direction, shade) * SkyCalibration(origin_normal);
+        radiance += SkyLight(direction, shade, 0.f) * SkyCalibration(origin_normal);
       }
       break;
     }
     const float3 hit = surface_point.position;
-    if (vertex == 0u) throughput *= ContactShade(hit_distance);
+    const FogOnWay fog = FogBetween(origin, hit, vertex == 0u);  // RefIncoming's
+    radiance += throughput * fog.light;
+    throughput *= fog.left;
 #if defined(PATH_SEGMENT)
     const bool relearn = vertex <= path_bounces && RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #else
     const bool relearn = RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #endif
+    const float transmittance = RefTransmittance(record_index);
+#if defined(CONTROL_THIN_SEEN)
+    const bool lit_there = false;
+#else
+    const bool lit_there = transmittance > 0.f && vertex <= path_bounces && SeenLightRelit();  // rt_path.hlsli ThinHitLitThere
+#endif
     float3 light_there;
-    if (HitLight(hit, GlobalPlace(hit), normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
+    if (!lit_there && HitLight(hit, GlobalPlace(hit), normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)
       overflow += ref_seen_overflow;
       ref_seen_overflow = 0u;
@@ -1075,13 +1179,21 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
 #if defined(PATH_SEGMENT)
     if (vertex > path_bounces) break;  // the extra segment's hit: the screen's or the cache's answer above, else nothing
 #endif
-    const float3 albedo = HitAlbedo(hit, normal);
-    const float transmittance = RefTransmittance(record_index);
+#if defined(RT_HIT_MATERIALS)
+    ConeReaches(hit_distance, cone);
+    const HitMaterial material = READ_HIT_MATERIAL(ref_met, surface_point, direction, cone);
+    const float3 albedo = material.surface.base_colour;
+#else
+    const float3 albedo = lit_there ? HitColour(hit, normal) : HitAlbedo(hit, normal);
+#endif
     const float3 front = LeavingOrigin(hit, surface_point.face_normal, surface_point.error_scale);
-    float3 emitted = SunLit(front, LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale), normal, albedo, transmittance, -1.f);
+    const float3 behind = LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale);
+    float3 emitted = SunLit(front, behind, SHADING_NORMAL(normal), albedo, transmittance, -1.f,
+                            float2(RefRandom(texel, sample_index, dimension + 4u), RefRandom(texel, sample_index, dimension + 7u)));
     if (unseen_lights) {
       const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
-      emitted += albedo * RefLights(front, normal, REF_ROUTE_WHOLE, true, light_point, overflow);
+      emitted += (1.f - transmittance) * albedo * RefLights(front, SHADING_NORMAL(normal), REF_ROUTE_WHOLE, true, light_point, overflow);
+      if (transmittance > 0.f) emitted += transmittance * albedo * RefLights(behind, -SHADING_NORMAL(normal), REF_ROUTE_WHOLE, true, light_point, overflow);
     }
 #if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3)
     if (vertex == path_bounces) {
@@ -1097,9 +1209,13 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     radiance += throughput * emitted;
     throughput *= albedo;
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
-    leaving_normal = through ? -normal : normal;
+    leaving_normal = through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal);
     origin = LeavingOrigin(hit, through ? -surface_point.face_normal : surface_point.face_normal, surface_point.error_scale);
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
+#if defined(PATH_CONE)
+    const float scatter_share = through ? transmittance : (1.f - transmittance);
+    cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
+#endif
   }
   return radiance;
 }

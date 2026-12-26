@@ -22,6 +22,7 @@
 
 #include "./dxbc.hpp"
 #include "./output_bindings.hpp"
+#include "./rt_rock_key.hpp"
 
 #ifdef TWATTILA_HIT_MATERIALS
 #include <atomic>
@@ -99,6 +100,7 @@ enum class Pass : uint8_t {
   GLOBAL_LAYER,  // under all layers, from the camera's ray: not baked, the hits work it out (AddTerrainGlobalLayer)
   ROCK,
   JOIN,
+  SEA,  // the sea's bed: not baked, the hits read its texture's number from its own constants
 };
 
 struct Shader {
@@ -106,6 +108,9 @@ struct Shader {
   Pass pass = {};
   uint32_t join = 0;
 };
+// The sea floor's pixel shaders, sorted: ground that no level holds, they write a finished pixel (rt_terrain_join.hlsli ReadTerrainSeaFloor).
+constexpr auto SEA_FLOOR = std::to_array<uint32_t>({0x11866356, 0x331434C5});
+
 // By pixel shader; which of its draws are the terrain's on the screen, its vertex shader's constants tell (IsBaked). The
 // shadow maps draw the same tiles with other pixel shaders (E03429AE, F6E184C0).
 constexpr auto SHADERS = std::to_array<Shader>({
@@ -134,6 +139,8 @@ constexpr auto SHADERS = std::to_array<Shader>({
     {.hash = 0xDB48F972, .pass = Pass::JOIN, .join = JOIN_PAGES | JOIN_RAIN_CONSTANTS},
     {.hash = 0x7A90748A, .pass = Pass::JOIN, .join = JOIN_GLOBAL_BLEND | JOIN_RAIN_CONSTANTS},
     {.hash = 0xC4631712, .pass = Pass::JOIN, .join = JOIN_GLOBAL_MESH},
+    {.hash = SEA_FLOOR[0], .pass = Pass::SEA},
+    {.hash = SEA_FLOOR[1], .pass = Pass::SEA},
 });
 
 // What a hit's join reads of the game's, in the order of rt_terrain_join.hlsli's TERRAIN_CONSTANTS_* and TERRAIN_MAP_*; the maps' names
@@ -146,7 +153,10 @@ constexpr auto JOIN_CONSTANTS = std::to_array<std::string_view>({
     "ps_texture_array_cb",
     "ps_mapping_array",
     "ps_global_blend_mapping_array",
+    "shroud_PS",
 });
+constexpr size_t JOIN_TEXTURE_ARRAY = 4;
+static_assert(JOIN_CONSTANTS[JOIN_TEXTURE_ARRAY] == "ps_texture_array_cb");
 constexpr auto JOIN_MAPS = std::to_array<std::string_view>({
     "far_diffuse_map",
     "far_normal_map",
@@ -161,6 +171,7 @@ constexpr auto JOIN_MAPS = std::to_array<std::string_view>({
     "normal_array",
     "lf_normal_map",
     "global_blend",
+    "shroud",
 });
 // Null: the game's shaders of this frame do not bind it, and that form of the join does not read it.
 struct JoinInputs {
@@ -174,7 +185,6 @@ constexpr uint32_t NO_SLOT = UINT32_MAX;
 struct Places {
   uint32_t camera = NO_SLOT;      // camera_VS_PS
   uint32_t height_map = NO_SLOT;  // vs_height_map_cb
-  uint32_t shroud = NO_SLOT;      // shroud_PS
   uint32_t depth = NO_SLOT;       // the texture s_depth_map
   bool by_camera = false;         // it reads view_projection: a vertex shader that places its vertices on the screen
   std::array<uint32_t, JOIN_CONSTANTS.size()> join_constants = {};
@@ -191,7 +201,6 @@ inline std::optional<Places> ReadPlaces(std::span<const uint8_t> code) {
   Places places = {
       .camera = slot("camera_VS_PS", dxbc::Reflection::KIND_CONSTANT_BUFFER),
       .height_map = slot("vs_height_map_cb", dxbc::Reflection::KIND_CONSTANT_BUFFER),
-      .shroud = slot("shroud_PS", dxbc::Reflection::KIND_CONSTANT_BUFFER),
       .depth = slot("s_depth_map", dxbc::Reflection::KIND_TEXTURE),
       .by_camera = std::ranges::any_of(reflection->variables, [](const dxbc::Reflection::Variable& variable) {
         return variable.used && variable.name == "view_projection";
@@ -225,20 +234,6 @@ struct Level {
   float sign = 1.f;  // -1: north down, where the game's own view is mirrored that way (the tiles and boxes cull one side)
 };
 
-// A rock's draw, the same in the depth pass (which ray tracing's capture sees) and in the pass that has its material and blend state.
-struct RockKey {
-  std::array<ID3D11Buffer*, 4> vertex_buffers = {};
-  std::array<UINT, 4> offsets = {};
-  ID3D11Buffer* index_buffer = nullptr;
-  UINT index_offset = 0;
-  UINT first = 0;
-  UINT count = 0;
-  INT base_vertex = 0;
-  UINT first_instance = 0;
-  UINT instances = 0;
-
-  bool operator==(const RockKey&) const = default;
-};
 struct Rock {
   RockKey key;
   uint32_t blend = 0;
@@ -286,7 +281,6 @@ struct Bake {
   std::array<ComPtr<ID3D11Buffer>, LEVELS> cameras;
   ComPtr<ID3D11Buffer> camera_runs;
   ComPtr<ID3D11Buffer> camera;
-  ComPtr<ID3D11Buffer> shroud_off;
   // The game's rasterizer states (none bound: null) and their twins without the depth clip.
   std::vector<std::pair<ComPtr<ID3D11RasterizerState>, ComPtr<ID3D11RasterizerState>>> unclipped;
 
@@ -610,22 +604,6 @@ template <typename DrawAgain>
     bake->camera = game_vertex_camera;
   }
 
-  ComPtr<ID3D11Buffer> game_shroud;
-  if (pixel.shroud != NO_SLOT) context->PSGetConstantBuffers(pixel.shroud, 1, game_shroud.GetAddressOf());
-  if (game_shroud) {
-    // The shroud is the player's sight, not the ground's colour: off for a hit (g_shroud_enabled, byte 0, alone in its register).
-    D3D11_BUFFER_DESC shroud_desc = {};
-    game_shroud->GetDesc(&shroud_desc);
-    D3D11_BUFFER_DESC kept_desc = {};
-    if (bake->shroud_off) bake->shroud_off->GetDesc(&kept_desc);
-    if (kept_desc.ByteWidth != shroud_desc.ByteWidth) {
-      const std::vector<uint8_t> zeros(shroud_desc.ByteWidth);
-      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = zeros.data()};
-      const D3D11_BUFFER_DESC off_desc = {.ByteWidth = shroud_desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      if (FAILED(device->CreateBuffer(&off_desc, &initial, bake->shroud_off.ReleaseAndGetAddressOf()))) return fail();
-    }
-  }
-
   // [OURS] Nothing is cut off at the depth range's ends, which are the ground's: a layer's box reaches over it and shows its top only, and
   // new ground outside the heights known so far stays whole for the frames until they are read. Remix's range has no such ends near.
   ComPtr<ID3D11RasterizerState> game_rasterizer;
@@ -683,7 +661,6 @@ template <typename DrawAgain>
   context->RSSetViewports(1, &viewport);
   context->RSSetScissorRects(1, &scissor);
   context->RSSetState(unclipped->second.Get());
-  if (game_shroud) context->PSSetConstantBuffers(pixel.shroud, 1, bake->shroud_off.GetAddressOf());
   for (uint32_t level = 0; level < bake->level_count; ++level) {
     context->VSSetConstantBuffers(vertex.camera, 1, bake->cameras[level].GetAddressOf());
     if (pixel.camera != NO_SLOT) context->PSSetConstantBuffers(pixel.camera, 1, bake->cameras[level].GetAddressOf());
@@ -707,7 +684,6 @@ template <typename DrawAgain>
   context->RSSetState(game_rasterizer.Get());
   context->VSSetConstantBuffers(vertex.camera, 1, game_vertex_camera.GetAddressOf());
   if (pixel.camera != NO_SLOT) context->PSSetConstantBuffers(pixel.camera, 1, game_pixel_camera.GetAddressOf());
-  if (game_shroud) context->PSSetConstantBuffers(pixel.shroud, 1, game_shroud.GetAddressOf());
   return true;
 }
 
@@ -746,40 +722,13 @@ inline uint32_t ReadBlends(ID3D11DeviceContext* context) {
   return blends;
 }
 
-// `first`, `count`, `base_vertex`, `first_instance`, `instances`: the draw's; what is bound completes it.
-inline RockKey ReadRockKey(ID3D11DeviceContext* context, RockKey draw) {
-  std::array<ComPtr<ID3D11Buffer>, 4> vertex_buffers;
-  std::array<UINT, 4> strides = {};
-  std::array<ID3D11Buffer*, 4> bound = {};
-  context->IAGetVertexBuffers(0, static_cast<UINT>(bound.size()), bound.data(), strides.data(), draw.offsets.data());
-  ComPtr<ID3D11Buffer> index_buffer;
-  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-  context->IAGetIndexBuffer(index_buffer.GetAddressOf(), &format, &draw.index_offset);
-  if (const auto game = vertex_fetch::GameIndexBuffer({.buffer = index_buffer.Get(), .format = format, .offset = draw.index_offset}); game.buffer != index_buffer.Get()) {
-    index_buffer = game.buffer;
-    format = game.format;
-    draw.index_offset = game.offset;
-  }
-  // Compared within the frame only, never followed: the references go back.
-  for (size_t slot = 0; slot < bound.size(); ++slot) {
-    draw.vertex_buffers[slot] = bound[slot];
-    vertex_buffers[slot].Attach(bound[slot]);
-  }
-  draw.index_buffer = index_buffer.Get();
-  return draw;
-}
-
 // A captured rock's blending among the frame's material draws. The game fills the instances of its depth and its material pass on their
 // own, so the two draws may lie at other places of their buffers: then the same mesh's, which has the same material and state
 // (`by_mesh`). BLENDS_UNKNOWN: no material draw of it.
 inline uint32_t FindRockBlends(std::span<const Rock> rocks, const RockKey& key, bool* by_mesh) {
   *by_mesh = false;
   if (const auto rock = std::ranges::find(rocks, key, &Rock::key); rock != rocks.end()) return rock->blend;
-  const auto rock = std::ranges::find_if(rocks, [&](const Rock& other) {
-    return other.key.vertex_buffers[0] == key.vertex_buffers[0] && other.key.offsets[0] == key.offsets[0] && other.key.index_buffer == key.index_buffer
-           && other.key.index_offset == key.index_offset && other.key.first == key.first && other.key.count == key.count
-           && other.key.base_vertex == key.base_vertex;
-  });
+  const auto rock = std::ranges::find_if(rocks, [&](const Rock& other) { return other.key.SameMesh(key); });
   if (rock == rocks.end()) return BLENDS_UNKNOWN;
   *by_mesh = true;
   return rock->blend;
@@ -864,7 +813,11 @@ struct Runtime {
   std::vector<Rock> rocks;            // this frame's
 
   std::array<ComPtr<ID3D11Buffer>, JOIN_CONSTANTS.size()> join_copies;  // the constants of `join_inputs`
-  ID3D11Device* join_device = nullptr;                                  // theirs; compared only
+  // JOIN_TEXTURE_ARRAY's constants as the last draw of the sea's bed had them: kept while the ground is drawn, the bed may be out of the picture.
+  ComPtr<ID3D11Buffer> sea;
+  uint64_t sea_frame = 0;
+  std::array<ComPtr<ID3D11Buffer>, JOIN_CONSTANTS.size()> sea_copies;
+  ID3D11Device* join_device = nullptr;  // the copies'; compared only
 
   std::array<uint32_t, static_cast<size_t>(Fault::COUNT)> faults = {};
 };
@@ -897,6 +850,8 @@ inline void FreeBake() {
 inline void FreeJoin() {
   runtime.join_inputs = {};
   runtime.join_copies = {};
+  runtime.sea.Reset();
+  runtime.sea_copies = {};
   runtime.join_device = nullptr;
 }
 
@@ -926,6 +881,9 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   runtime.rocks.clear();
   runtime.global_blends = NO_LAYER;
   runtime.join_inputs = {};  // the game's textures are its own again
+  if (runtime.frame >= runtime.join_frame + RETAIN_FRAMES) {
+    runtime.sea.Reset();  // no ground in the last frame: the next may be another map's
+  }
   if (runtime.bake.size != 0 && runtime.frame >= runtime.begun_frame + RETAIN_FRAMES) {
     FreeBake();
   }
@@ -1006,17 +964,24 @@ void AfterDraw(Context& command, const void*) {
     auto& bake = runtime.bake;
     const std::unique_lock lock(runtime.mutex);
     if (runtime.size == 0) return;
-    const auto read_join_inputs = [&]() {
+    // `only_array`: of the constants JOIN_TEXTURE_ARRAY's alone, and no map.
+    const auto read_inputs = [&](bool only_array, std::array<ComPtr<ID3D11Buffer>, JOIN_CONSTANTS.size()>* copies, JoinInputs* inputs) {
       if (!pixel) {
-        internal::NoteFault(Fault::SHADER, std::format("the shader {:08X} of the terrain's join was not seen when it was made: left out.", pixel_hash));
+        internal::NoteFault(Fault::SHADER, std::format("the shader {:08X} of the terrain's join or the sea's bed was not seen when it was made: left out.", pixel_hash));
         return false;
       }
       if (runtime.join_device != device.Get()) {
         internal::FreeJoin();
         runtime.join_device = device.Get();
       }
-      if (ReadJoinInputs(device.Get(), context, *pixel, &runtime.join_copies, &runtime.join_inputs)) return true;
-      internal::NoteFault(Fault::CONSTANTS, "a copy of the join's constants could not be made: no terrain material in that frame.");
+      Places places = *pixel;
+      if (only_array) {
+        places.join_constants.fill(NO_SLOT);
+        places.join_constants[JOIN_TEXTURE_ARRAY] = pixel->join_constants[JOIN_TEXTURE_ARRAY];
+        places.join_maps.fill(NO_SLOT);
+      }
+      if (ReadJoinInputs(device.Get(), context, places, copies, inputs)) return true;
+      internal::NoteFault(Fault::CONSTANTS, "a copy of the join's or the sea bed's constants could not be made: no terrain material in that frame.");
       return false;
     };
     switch (shader->pass) {
@@ -1098,7 +1063,7 @@ void AfterDraw(Context& command, const void*) {
       }
       case Pass::GLOBAL_LAYER:
       case Pass::ROCK: {
-        if (shader->pass == Pass::GLOBAL_LAYER && !read_join_inputs()) return;
+        if (shader->pass == Pass::GLOBAL_LAYER && !read_inputs(false, &runtime.join_copies, &runtime.join_inputs)) return;
         const uint32_t blends = ReadBlends(context);
         if ((blends & BLENDS_UNKNOWN) != 0) {
           internal::NoteFault(Fault::BLEND, std::format("{:08X}'s blend state is none that we know ({:06o}): its own colour and normal replace the ground's.", pixel_hash, blends));
@@ -1121,10 +1086,19 @@ void AfterDraw(Context& command, const void*) {
       }
       case Pass::JOIN:
         // After the whole-map layer: what both bind is the join's.
-        if (!read_join_inputs()) return;
+        if (!read_inputs(false, &runtime.join_copies, &runtime.join_inputs)) return;
         runtime.join = shader->join;
         runtime.join_frame = runtime.frame;
         return;
+      case Pass::SEA: {
+        // The number of its texture: no join reads that field, so the join's buffer need not have it.
+        if (runtime.sea_frame == runtime.frame) return;
+        JoinInputs inputs;
+        if (!read_inputs(true, &runtime.sea_copies, &inputs)) return;
+        runtime.sea = inputs.constants[JOIN_TEXTURE_ARRAY];
+        runtime.sea_frame = runtime.frame;
+        return;
+      }
     }
   }
 }
@@ -1147,6 +1121,7 @@ struct FrameOutput {
   std::array<Level, LEVELS> levels;  // half width 0: not there; the first: nothing baked, every hit takes the join's form for a place without layers
   uint32_t join = NO_JOIN;
   JoinInputs inputs;  // of the join, and of the whole-map layer where `global_blends` is one
+  ComPtr<ID3D11Buffer> sea;  // JOIN_TEXTURE_ARRAY's constants, the sea bed's own; null: not drawn since the ground came
   uint32_t global_blends = NO_LAYER;
   std::vector<uint32_t> rock_blends;  // of each of `captured_rocks`
 };
@@ -1165,7 +1140,7 @@ inline std::optional<FrameOutput> EndFrame(std::span<const RockKey> captured_roc
   JoinInputs inputs = std::exchange(runtime.join_inputs, {});
   const uint32_t held_generation = std::exchange(runtime.held_generation, 0);
   if (runtime.size == 0 || runtime.join_frame != runtime.frame) return {};
-  FrameOutput output = {.join = runtime.join, .inputs = std::move(inputs), .global_blends = global_blends};
+  FrameOutput output = {.join = runtime.join, .inputs = std::move(inputs), .sea = runtime.sea, .global_blends = global_blends};
   if (runtime.bake.size != 0 && runtime.begun_frame == runtime.frame) {
     output.sums = runtime.bake.sums;
     output.generation = runtime.generation;
@@ -1180,7 +1155,7 @@ inline std::optional<FrameOutput> EndFrame(std::span<const RockKey> captured_roc
     if (by_mesh) {
       internal::NoteFault(Fault::ROCK_BY_MESH, "a rock's depth and material draws have other instances: paired by the mesh.");
     } else if (output.rock_blends.back() == BLENDS_UNKNOWN) {
-      internal::NoteFault(Fault::ROCK_ALONE, "a rock without a material draw that we know: its own colour and normal alone.");
+      internal::NoteFault(Fault::ROCK_ALONE, "a rock without a material draw that we know: the rays give it the ground's material.");
     }
   }
   return output;

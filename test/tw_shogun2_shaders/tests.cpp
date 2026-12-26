@@ -16,7 +16,7 @@
 // 11. rt_capture_cascade_cloth / imposter / tree / far_tree / unit through Pharaoh's outside-view geometry shaders against the
 //     game's 0x8A00A1D4 / 0xE3DA20D4 / 0x5851CA62 / 0x6F20485E / 0x30C453EE / 0xA22FA941, sail / rope against 0xA42F9EDE /
 //     0xF7EDF855 / 0x4E3EE717, wind / weighted / grass / far_tree_3k / banner against 0xEDCD8445 / 0x1E0425DE / 0xF6CBD06E /
-//     0x63E273F4 / 0x40E181C2 (TestCascadeLeaves).
+//     0x63E273F4 / 0x40E181C2 (TestCascadeLeaves), under an input layout made against the game's shader, as in the game.
 // 12. rt_capture_cascade_tree_leaves' fade against the game's leaf shadow pass 0x5851CA62 + 0xA97EF2E0 (TestLeafFade).
 // 13. Coloured Shadows, the rays' AO and (Rays Replace Shadow Maps) sun visibility in place of the game's in
 //     shaders/sunlight00-03 (TestSunTint).
@@ -671,12 +671,13 @@ static const D3D11_INPUT_ELEMENT_DESC IMPOSTER_LAYOUT[] = {
 
 // One output (`semantic`, `components` of it) of a vertex shader for each of `vertices` (points), streamed out; its
 // constants at b0.., rt_sun at t0. With `geometry`: that geometry shader's output instead (`vertices` a triangle list), its
-// constants at b0.
+// constants at b0. With `layout_code`: the input layout made against that shader, the game's, as it is bound in the game.
 template <typename Vertex>
 static std::vector<std::array<float, 4>> StreamOut(const void* code, size_t size, const char* semantic, UINT index, BYTE components,
                                                    std::span<const D3D11_INPUT_ELEMENT_DESC> layout, const std::vector<Vertex>& vertices,
                                                    std::span<ID3D11Buffer* const> constants, ID3D11ShaderResourceView* sun,
-                                                   std::span<const BYTE> geometry = {}, ID3D11Buffer* geometry_constants = nullptr) {
+                                                   std::span<const BYTE> geometry = {}, ID3D11Buffer* geometry_constants = nullptr,
+                                                   std::span<const char> layout_code = {}) {
   const D3D11_SO_DECLARATION_ENTRY entry = {.Stream = 0, .SemanticName = semantic, .SemanticIndex = index, .StartComponent = 0,
                                             .ComponentCount = components, .OutputSlot = 0};
   const UINT stride = 16;
@@ -686,7 +687,8 @@ static std::vector<std::array<float, 4>> StreamOut(const void* code, size_t size
   ComPtr<ID3D11VertexShader> vertex;
   device->CreateVertexShader(code, size, nullptr, vertex.GetAddressOf());
   ComPtr<ID3D11InputLayout> input;
-  device->CreateInputLayout(layout.data(), static_cast<UINT>(layout.size()), code, size, input.GetAddressOf());
+  device->CreateInputLayout(layout.data(), static_cast<UINT>(layout.size()), layout_code.empty() ? code : layout_code.data(),
+                            layout_code.empty() ? size : layout_code.size(), input.GetAddressOf());
   const auto count = static_cast<UINT>(vertices.size());
   const D3D11_BUFFER_DESC vertex_desc = {.ByteWidth = count * static_cast<UINT>(sizeof(Vertex)), .Usage = D3D11_USAGE_DEFAULT,
                                          .BindFlags = D3D11_BIND_VERTEX_BUFFER};
@@ -1831,8 +1833,8 @@ static void TestCascadeLeaf(const std::string& games, const std::string& folder,
   const bool faces = corners == CascadeCorners::card_faces;
   const bool with_uv = corners != CascadeCorners::world;
   const auto [game_code, capture] = Shaders(games, folder, name, capture_name);
-  const auto run = [&](const void* code, size_t size, const char* semantic, UINT index, BYTE components) {
-    return StreamOut(code, size, semantic, index, components, layout, vertices, constants, vertex_view);
+  const auto run = [&, &game_layout = game_code](const void* code, size_t size, const char* semantic, UINT index, BYTE components) {
+    return StreamOut(code, size, semantic, index, components, layout, vertices, constants, vertex_view, {}, nullptr, game_layout);
   };
   const auto game_world = run(game_code.data(), game_code.size(), "SV_POSITION", 0, 4);
   // A far card's TEXCOORD1: the UV, the atlas view and the blend toward the next.
@@ -1876,7 +1878,7 @@ static void TestCascadeLeaf(const std::string& games, const std::string& folder,
     const auto view_buffer = Constants(registers.data(), sizeof(registers));
     const auto streamed = StreamOut(capture->GetBufferPointer(), capture->GetBufferSize(), "SV_POSITION", 0, 4, layout, vertices, constants,
                                     vertex_view, with_uv ? std::span<const BYTE>(__rt_outside_view_leaf) : std::span<const BYTE>(__rt_outside_view_world),
-                                    view_buffer.Get());
+                                    view_buffer.Get(), game_code);
     for (size_t triangle = 0; triangle * 3 < vertices.size(); ++triangle) {
       std::array<std::array<float, 4>, 3> clip = {};
       for (size_t corner = 0; corner < 3; ++corner) {
@@ -3917,7 +3919,9 @@ int main(int argc, char** argv) {
   const std::string games = std::string(argv[1]) + "/src/games";
   if (argc > 4 && std::strlen(argv[4]) != 8) {
     const std::string part = argv[4];
-    if (part == "13") {
+    if (part == "11") {
+      TestCascadeLeaves(games, argv[3]);
+    } else if (part == "13") {
       TestSunTint(games);
     } else if (part == "14") {
       TestAutoExposure(games, argv[3]);
@@ -3930,7 +3934,7 @@ int main(int argc, char** argv) {
     } else if (part == "22") {
       TestAmbientIntoGame(games);
     } else {
-      std::printf("no part %s by itself (13, 14, 17, 19, 21, 22)\n", part.c_str());
+      std::printf("no part %s by itself (11, 13, 14, 17, 19, 21, 22)\n", part.c_str());
       return 2;
     }
     std::printf(failures == 0 ? "PART %s PASS\n" : "PART %s FAILED: %d\n", part.c_str(), failures);

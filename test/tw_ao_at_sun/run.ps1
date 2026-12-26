@@ -7,9 +7,12 @@
 # addon.cpp are read from its text at the run, so -Step run with the tree's own build does for them.
 # -Game twrome2 or twthronesofbritannia: that add-on's builds and rows (-Include: its build's folder) on the same recorded frames;
 # -Revision: that commit's addon.cpp text (the one before the change: it has to fail).
+# -Part one_mask: one_mask.hpp's rows instead (one march for GT-VBAO and the Light Bounce), Attila alone; its -Include must have that march's
+# shaders (light_bounce_trace_mask); no dumps read. Its faults are those from "late" on, each with the rows it needs alone.
 # -Step build | run | all. The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 param([ValidateSet('twattila', 'twrome2', 'twthronesofbritannia')][string]$Game = 'twattila', [string]$Revision = '', [string]$Tree = '', [string]$Include = '', [string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock,
-  [string]$Recordings = 'D:\Dev\d11_dumps', [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out')][string]$Fault = '',
+  [string]$Recordings = 'D:\Dev\d11_dumps', [ValidateSet('', 'one_mask')][string]$Part = '',
+  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'half_reader', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise', 'msaa', 'cut', 'switched')][string]$Fault = '',
   [string[]]$Dumps = @('D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\thrones\attila_blood_cso'),
     (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso')))
 $ErrorActionPreference = 'Stop'
@@ -31,8 +34,45 @@ $faults = @{
   torch = @{ File = 'addon.cpp'; Old = '\{\.shader_hash = 0x485F33D7, \.ao_slot = 7\},'; New = '{.shader_hash = 0x6426B042, .ao_slot = 4},'; Fails = 'T14' }
   # One of The Dawnless Days' cut-outs not listed.
   cut_out = @{ File = 'addon.cpp'; Old = '0x0056B78C, '; New = ''; Fails = "T13 the dump's \d+ rigid" }
+  # The half-size reflection pass below 100 % left out of the readers.
+  half_reader = @{ File = 'ao_readers.hpp'; Old = 'MainOrHalfViewport\(native\)'; New = 'MainViewport(native)'; Fails = 'T10 the environment pass at half size' }
+
+  # one_mask: the open share of the frame before.
+  late = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'ao_at_sun.hpp'; Old = 'runtime\.drawn = light_bounce::TraceBefore\(native, draw, objects\.target\.Get\(\)\);'
+    New = 'static std::array<ComPtr<ID3D11Texture2D>, 2> late; ComPtr<ID3D11Device> of; native->GetDevice(of.GetAddressOf()); D3D11_TEXTURE2D_DESC as = {}; objects.texture->GetDesc(&as); for (auto& one : late) { if (!one) of->CreateTexture2D(&as, nullptr, one.GetAddressOf()); } runtime.drawn = light_bounce::TraceBefore(native, draw, objects.target.Get()); native->CopyResource(late[0].Get(), objects.texture.Get()); native->CopyResource(objects.texture.Get(), late[1].Get()); std::swap(late[0], late[1]);'
+    Fails = 'O2 ' }
+  # The sun draw asks only whether the game's pass ran.
+  pass = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'ao_at_sun.hpp'; Old = 'return runtime\.game_pass_ran && !light_bounce::SharesMask\(\);'; New = 'return runtime.game_pass_ran;'; Fails = 'O1 ' }
+  # The pass left out by its first hook: the rays' hook behind it never runs.
+  bypass = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'ao_pass.hpp'; Old = '(runtime\.open_frame = internal::runtime\.frame;\r?\n\s+)return \{\};'; New = '$1return {.bypass = true};'; Fails = 'O7 ' }
+  # The blurs of a small view's pass white, as the main one's.
+  blurs = @{ Part = 'one_mask'; Rows = 'small'; File = 'ao_pass.hpp'; Old = '  runtime\.open_frame = UINT64_MAX;  // the blurs after it are of this pass\r?\n'; New = ''; Fails = "O5 \w+: a small view's" }
+  # No march before the sun draws, never refused.
+  missed = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = 'refusal->refused = refusal->refused \|\| refusal->missed >= 2u;'; New = ''; Fails = 'O11 ' }
+  # Plants: the march's planes without the stencil; the marks not asked for.
+  stencil = @{ Part = 'one_mask'; Rows = 'plants'; File = 'light_bounce.hpp'; Old = 'inputs\[FRAMES_VIEW\] = stencil;'; New = 'inputs[FRAMES_VIEW] = nullptr;'; Fails = 'O6 \w+: \d+ of the prepared' }
+  marks = @{ Part = 'one_mask'; Rows = 'plants'; File = 'light_bounce.hpp'; Old = 'material_id::SetMarks\(material_id::MARKS_HISTORY, true\);'; New = ''; Fails = 'O6 \w+: under Ray' }
+  # The open share not told as this frame's GT-VBAO; a torch's Game's Look without it; its view not kept.
+  noted = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'ao_at_sun.hpp'; Old = 'ao_pass::NoteOurs\(objects\.texture\.Get\(\), objects\.view\.Get\(\), view_size\);'; New = ''; Fails = 'O(3|10) ' }
+  look = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'rt_scene.hpp'; Old = 'open_share = \(left_white \? ao_pass::GtvbaoView\(native\) : nullptr\);'; New = 'open_share = nullptr;'; Fails = 'O3 \w+, SSAO on: a torch' }
+  view = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'ao_pass.hpp'; Old = 'runtime\.ao_picture = picture_view;'; New = ''; Fails = 'O3 ' }
+  # At 100 % a small view's pass white too; the torches ask for the last pass, not the main view's.
+  small = @{ Part = 'one_mask'; Rows = 'small'; File = 'ao_pass.hpp'; Old = 'if \(viewport\.Width == static_cast<float>\(view_size\[0\]\) && viewport\.Height == static_cast<float>\(view_size\[1\]\)\) \{'; New = '{'; Fails = "O5 \w+: a small view's" }
+  white = @{ Part = 'one_mask'; Rows = 'small'; File = 'ao_pass.hpp'; Old = 'return internal::runtime\.white_frame == internal::runtime\.frame;'; New = 'return internal::runtime.open_frame == internal::runtime.frame;'; Fails = 'O5 \w+: the main view' }
+  # The mask alone: its memory given back each present with the Light Bounce off; the bounce's saved radius; the bounce's own textures; one
+  # noise for every frame under Ray Reconstruction at Full.
+  freed = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'light_bounce.hpp'; Old = 'const bool beside_bounce = settings\.strength > 0\.f && !runtime\.rays;'; New = '$0 if (settings.strength <= 0.f) runtime.mask = {};'; Fails = 'O4 alone' }
+  radius = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = '\.radius = \(beside_bounce \? settings\.radius : \(rows\.radius \* runtime\.sliders\.units_per_metre\)\),'; New = '.radius = settings.radius,'; Fails = 'O8 ' }
+  objects = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'light_bounce.hpp'; Old = 'auto& objects = \(mask \? runtime\.mask : runtime\.objects\);'; New = 'auto& objects = runtime.objects;'; Fails = 'O(4|9) alone' }
+  noise = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = '\.frame = \(white \? white_noise : \('; New = '.frame = (false ? white_noise : ('; Fails = 'O12 alone: under Ray Reconstruction at Full' }
+  # The game's MSAA forgotten when a row changes; the history kept through a camera cut.
+  msaa = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = '\r?\n\s+\|\| runtime\.mask_light\[3\] > 1u;'; New = ';'; Fails = 'O11 alone: another row while' }
+  cut = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = '(// In both of the frame''s marches\.\r?\n)\s+settings\.history = 0\.f;'; New = '$1'; Fails = 'O14 ' }
+  # Switched off in a battle, the march's textures stay.
+  switched = @{ Part = 'one_mask'; Rows = 'switch'; File = 'light_bounce.hpp'; Old = '&& objects\.form == form\r?\n'; New = "&& (objects.form == form || objects.form == Form::SHARED)`n"; Fails = 'O15 shared: switched off' }
 }
-if ($Fault -and $Game -ne 'twattila') { throw 'tw_ao_at_sun: the faults are for Attila alone' }
+if (($Fault -or $Part) -and $Game -ne 'twattila') { throw 'tw_ao_at_sun: the faults and -Part are for Attila alone' }
+if ($Fault -and "$($faults[$Fault].Part)" -ne $Part) { throw "tw_ao_at_sun: the fault '$Fault' is of -Part '$($faults[$Fault].Part)'" }
 if ($Fault) {
   $copy = Join-Path $Out "tree_$Fault"
   foreach ($folder in 'src\games\twattila', 'src\shaders', 'src\utils', 'src\mods', 'test\tw_particle_history') {
@@ -45,8 +85,12 @@ if ($Fault) {
   [IO.File]::WriteAllText($file, [regex]::Replace($text, $faults[$Fault].Old, $faults[$Fault].New))
   $Tree = $copy
 }
-$exe = Join-Path $Out 'ao_at_sun.exe'
+$exe = Join-Path $Out $(if ($Part) { "$Part$Fault.exe" } else { 'ao_at_sun.exe' })
 $defines = @(switch ($Game) { 'twattila' { '/DRENODX_TW_TRACED_GI_FORM' } 'twrome2' { '/DAO_GAME_ROME2' } 'twthronesofbritannia' { '/DAO_GAME_THRONES' } })
+if ($Part) {
+  $defines += '/DAO_ONE_MASK'
+  $Dumps = @(if ($Fault) { $faults[$Fault].Rows })
+}
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null

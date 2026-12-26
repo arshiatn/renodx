@@ -11,6 +11,7 @@
 
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
+  fade_pixel = pixel;
   const uint2 size = uint2(bounce_width, bounce_height);
   if (any(pixel >= size)) return;
   const RTXDI_ReservoirBufferParameters buffer = g_Const.restirPT.reservoirBuffer;

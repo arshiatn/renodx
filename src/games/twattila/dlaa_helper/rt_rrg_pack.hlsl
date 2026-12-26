@@ -163,7 +163,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
   // The lobe's too, as AMD reads it ("Linear Roughness", ffx_denoiser.h normals) and as the specular albedo beside it was made with.
   const float held = guides ? HeldShare(guide_roughness[pixel].xxx).x : 1.f;
-  const float roughness = !guides ? 1.f : (((rrg.flags & RRG_LOBE_GUIDE) != 0u) ? max(held, sqrt(LEAST_REFLECT_ALPHA)) : sqrt(ReflectAlphaOf(held, squared_lobe)));
+  const float roughness = !guides ? 1.f : (((rrg.flags & RRG_LOBE_GUIDE) != 0u) ? max(held, sqrt(ReflectAlphaOf(0.f, squared_lobe))) : sqrt(ReflectAlphaOf(held, squared_lobe)));
 #endif
 #if defined(RRG_REFLECT)
   // With the game's environment a pixel holds its rays' light or, too rough for them, the occlusion alone (rt_path.hlsli

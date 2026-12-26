@@ -25,11 +25,15 @@ inline constexpr GUID SDK_CONFIGURATION = {0x7cda6aca, 0xa03e, 0x49c8, {0x94, 0x
 // D3D12SDKPath: UTF-8, relative to the exe]. Not the folder's full path in the PC's code page: Windows does not find "D:\M\u00FCller\..." by it.
 inline constexpr const char* AGILITY_SDK_PATH = ".\\D3D12\\";
 
-// The test harnesses' device losses: `variable`=<n> (0: none) removes a device at the n-th call its owner counts, as a
-// GPU hang removes it (main.cpp makes a new one). RENODX_TW_TEST_DEVICE_REMOVAL: Ray Reconstruction's evaluations;
-// RENODX_TW_TEST_FG_DEVICE_REMOVAL: frame generation's presents (Streamline's or FSR's / XeSS's).
-// RENODX_TW_TEST_RAYS_DEVICE_REMOVAL: ray tracing's devices, right after each is made.
-inline long TestRemovalAt(const wchar_t* variable) {
+// The test harnesses' faults: `variable`=<n> (0: none), the n-th call its owner counts. A device removed there, as a GPU hang
+// removes it (main.cpp makes a new one): RENODX_TW_TEST_DEVICE_REMOVAL, Ray Reconstruction's evaluations;
+// RENODX_TW_TEST_FG_DEVICE_REMOVAL, frame generation's presents (Streamline's or FSR's / XeSS's);
+// RENODX_TW_TEST_RAYS_DEVICE_REMOVAL, ray tracing's devices, right after each is made. A creation refused as for want of
+// video memory: RENODX_TW_TEST_DLSS_CREATE_FAILS, RENODX_TW_TEST_RR_CREATE_FAILS (RENODX_TW_TEST_DLSS_CREATE_FAILS_WIDTH=<w>: each one
+// at that input width). An evaluation of DLSS that fails: RENODX_TW_TEST_DLSS_EVALUATION_FAILS. No size of NVIDIA's below 100 % at an
+// output width: RENODX_TW_TEST_DLSS_NO_SIZE_WIDTH=<w>. No fault, but numbers that can be compared: RENODX_TW_TEST_FSR_FIXED_TIME=1, FSR's
+// frame time the same at each frame.
+inline long TestCallAt(const wchar_t* variable) {
   std::array<wchar_t, 16> value = {};
   if (GetEnvironmentVariableW(variable, value.data(), static_cast<DWORD>(value.size())) == 0) return 0;
   return std::wcstol(value.data(), nullptr, 10);

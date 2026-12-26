@@ -18,6 +18,142 @@ Texture2D<float4> t_history : register(t41);
 Texture2D<float4> t_history_sh : register(t58);
 Texture2D<float> t_history_zonal : register(t59);
 
+#if defined(BOUNCE_OWN_MOTION)
+// BOUNCE_OWN_MOTION (the entries that define it first): where the texel was comes from its thing's own motion where that is known
+// (BounceOwnMotion), else from the camera's; and "the same surface" is NVIDIA's test, NRD's, by the distance from the camera, the facing, the
+// last frame's normal and its material [NV: NRD REBLUR_TemporalAccumulation.cs.hlsl:171-292, Common.hlsli:248, :271, :324, :356, :605].
+// NRD's depth is the view depth, ours the distance, both sides of the comparison alike.
+// Of the last frame's texels, as t_history's: xy the world normal (BouncePackedNormal), w BounceMaterial / 3 [NV: NRD.hlsli
+// NRD_FrontEnd_PackNormalAndRoughness, R10G10B10A2].
+Texture2D<float4> t_history_surface : register(t60);
+
+float2 BouncePackedNormal(float3 normal) {
+  float2 octahedron = normal.xy / (abs(normal.x) + abs(normal.y) + abs(normal.z));
+  if (normal.z < 0.f) octahedron = (1.f - abs(octahedron.yx)) * ((octahedron >= 0.f) ? 1.f : -1.f);
+  return saturate(octahedron * 0.5f + 0.5f);
+}
+
+float3 BounceUnpackedNormal(float2 packed) {
+  const float2 octahedron = packed * 2.f - 1.f;
+  float3 normal = float3(octahedron, 1.f - abs(octahedron.x) - abs(octahedron.y));
+  normal.xy += (normal.xy >= 0.f) ? -saturate(-normal.z) : saturate(-normal.z);
+  return normalize(normal);
+}
+
+// A texel of t_history_surface: `normal` in view space, `material` BounceMaterial's.
+float4 BouncePackedSurface(float3 normal, float material) {
+  return float4(BouncePackedNormal(BounceWorldDirection(normal)), 0.f, material / 3.f);
+}
+
+// The mean of the texel's and its left, upper and upper left neighbours' normals, not normalized [NV: NRD :92-108 Navg, "needs to be
+// unnormalized", :195 "yes, Navg"]. `NORMAL_AT(texel)`: the pass's own.
+#define BOUNCE_MEAN_NORMAL(NORMAL_AT, texel)                                                                   \
+  (0.25f * (NORMAL_AT(texel) + NORMAL_AT(max((texel) - int2(1, 0), 0)) + NORMAL_AT(max((texel) - int2(0, 1), 0)) \
+            + NORMAL_AT(max((texel) - int2(1, 1), 0))))
+
+// The last frame's 4 texels around where this one was: bilinear, each only where it held the same surface.
+struct BounceTaps {
+  int2 base;
+  float4 weights;  // of base + (0, 0), (1, 0), (0, 1), (1, 1)
+  float sum;       // 0: none
+  float4 placed;   // the same, asked of the distance alone (BounceLightTaps)
+};
+
+// `pixel`, `depth`: the full-size pixel the texel's geometry is of and its depth buffer value; `position`, `normal`, `mean_normal`: in
+// view space. Plants and cloth (BOUNCE_STRAND), whose texels are of another blade or thread each frame, take NRD's test for strands (:228-239;
+// its sample's 0.1, NRDSample.cpp:3477). A texel of another material never counts [NV: :279-283; the sample asks it of all materials for
+// diffuse light, NRDSample.cpp:532, :550]: the grass a soldier leaves, whose limit is the wide one, takes none of his light.
+BounceTaps BounceTapsAt(int2 pixel, float depth, float3 position, float3 normal, float3 mean_normal) {
+  const float3 previous = BouncePrevious(position);
+  float2 place = previous.xy;
+  float2 motion;
+  // The motion holds no change of the distance (OP-257): `previous.z` stays the camera's, as NRD fills it in for a motion in two
+  // dimensions (:149-150).
+  if (BounceOwnMotion(pixel, depth, motion)) place = float2(pixel) + 0.5f + motion + float2(LB.jitter_change_x, LB.jitter_change_y);
+
+  const float distance = length(position);
+  const float2 viewport = BounceViewportSize();
+  // How far the point moved on the screen, in texels, less the camera's turn (`turned`: a point so far along the same ray that no step moves
+  // it): the longer of the camera's step alone and of that with the thing's own way [NV: :217-220, both ComputeParallaxInPixels; before a
+  // still camera the first is 0 on whatever walks].
+  const float2 turned = BouncePrevious(position * 1e4f).xy;
+  const float parallax = max(length(turned - previous.xy), length(turned - place)) / LB.scale;
+  const float facing = lerp(abs(dot(normal, position)) / distance, 1.f, saturate(parallax / 30.f));
+  const float slack = (1.f + LB.jitter_delta) * LB.scale / viewport.y;
+  float share = 0.01f + slack;
+  const uint material = BounceMaterial(pixel);
+  if (material == BOUNCE_STRAND) {
+    const float moved = saturate(parallax);
+    share = lerp(0.25f, 0.1f + slack, moved * moved * (3.f - 2.f * moved));
+  }
+  // The view's height (its shorter side) at the point's distance x the share, more where the surface is seen at a flat angle.
+  const float tolerance = min(viewport.x, viewport.y) / BouncePixelsPerMetre(distance) * saturate(share / max(0.05f, facing));
+  // Within 89 degrees; while the camera hardly moves, a quarter less of the cosine (its pattern of jitter meets other bumps).
+  const float least_cosine = 0.017452406f - 0.25f * saturate(1.f - parallax / 0.25f);
+  const float3 world_normal = BounceWorldDirection(mean_normal);
+
+  // The last frame's view may have had another size, whose texels stay in the texture beyond a smaller one's [NV: :190, :253 gRectSizePrev].
+  const float2 last_viewport = BounceLastViewportSize();
+  const float2 last_texels = ceil(last_viewport / LB.scale);
+  [flatten]
+  if (any(last_viewport != viewport)) place *= last_viewport / viewport;
+  const float2 coordinate = (place - 0.5f) / LB.scale;
+  const int2 base = int2(floor(coordinate));
+  const float2 blend = coordinate - base;
+  BounceTaps taps;
+  taps.base = base;
+  taps.weights = 0.f;
+  taps.placed = 0.f;
+  [unroll]
+  for (uint index = 0u; index < 4u; ++index) {
+    const int2 tap = int2(index & 1u, index >> 1);
+    const int3 texel = int3(base + tap, 0);
+    const float last_distance = t_history.Load(texel).a;
+    const float4 last_surface = t_history_surface.Load(texel);
+    const float2 weights = (tap == 1) ? blend : (1.f - blend);
+    const bool there = last_distance > 0.f && all(float2(texel.xy) < last_texels) && abs(last_distance - previous.z) <= tolerance;
+    const bool same = there && dot(BounceUnpackedNormal(last_surface.xy), world_normal) > least_cosine
+                      && uint(last_surface.w * 3.f + 0.5f) == material;
+    taps.weights[index] = same ? (weights.x * weights.y) : 0.f;
+    taps.placed[index] = there ? (weights.x * weights.y) : 0.f;
+  }
+  taps.sum = dot(taps.weights, 1.f);
+  return taps;
+}
+
+// The last frame's picture read as light: where none of the four held the same surface, those of its distance alone. The strict question
+// first, then one without it [NV: RTXDI GI/TemporalResampling.hlsli:69-119 enableFallbackSampling, on by default]; whoever reads the last
+// frame as light asks no material [NV: NRD-Sample RaytracingShared.hlsli:1384 ReprojectIrradiance; three.js ReprojectedBeautyNode.js].
+// Between blades of grass the material alone, under the jitter of a still camera, refuses all four for 3 to 19 % of the blades, others in
+// each frame. Never for a history that is kept (the resolve, the trace).
+BounceTaps BounceLightTaps(BounceTaps taps) {
+  if (taps.sum <= 0.010001455f) {
+    taps.weights = taps.placed;
+    taps.sum = dot(taps.placed, 1.f);
+  }
+  return taps;
+}
+
+// The bounce there; alpha: the weight of the texels that held the same surface (0: none).
+float4 BounceHistory(BounceTaps taps, bool directional, out float4 sh, out float zonal) {
+  float3 sum = 0.f;
+  float4 sh_sum = 0.f;
+  float zonal_sum = 0.f;
+  [unroll]
+  for (uint index = 0u; index < 4u; ++index) {
+    const int3 texel = int3(taps.base + int2(index & 1u, index >> 1), 0);
+    sum += t_history.Load(texel).rgb * taps.weights[index];
+    [branch]
+    if (directional) {
+      sh_sum += t_history_sh.Load(texel) * taps.weights[index];
+      zonal_sum += t_history_zonal.Load(texel) * taps.weights[index];
+    }
+  }
+  sh = (taps.sum > 0.f) ? sh_sum / taps.sum : 0.f;
+  zonal = (taps.sum > 0.f) ? zonal_sum / taps.sum : 0.f;
+  return (taps.sum > 0.f) ? float4(sum / taps.sum, taps.sum) : 0.f;
+}
+#else
 float4 BounceHistory(float3 view_position, bool directional, out float4 sh, out float zonal) {
   const float3 previous = BouncePrevious(view_position);
   const float2 coordinate = (previous.xy - 0.5f) / LB.scale;
@@ -56,5 +192,6 @@ float4 BounceHistory(float3 view_position) {
   float zonal;
   return BounceHistory(view_position, false, sh, zonal);
 }
+#endif
 
 #endif  // SRC_GAMES_TWATTILA_LIGHT_BOUNCE_HISTORY_HLSLI_

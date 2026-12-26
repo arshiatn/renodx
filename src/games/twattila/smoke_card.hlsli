@@ -53,6 +53,7 @@ struct SmokeCard
   float glow;
   float sun;         // the share of the sun's light it takes on, a mean over all sides
   float own_light;   // the strength of the light of its own colour
+  bool other_rule;   // the game lights it by its older rule (ps_lighting_legacy_params.x)
 };
 
 // `toward` the viewer, `right` and `up` its axes across it, left-handed as the game's camera: up = cross(right, toward).
@@ -135,6 +136,7 @@ SmokeCard ReadSmokeCard(uint index, float3 toward, float3 right, float3 up)
   const float thickness = max(phases * lighting.x * size.x, 1e-3f);
   card.sun = lerp(phase, 1.f, (1.f - exp(-thickness)) / thickness);
   card.own_light = lit ? max(legacy.z, 0.f) : 1.f;
+  card.other_rule = lit && legacy.x != 0.f;
   card.glow = lit ? max(lighting.y, 0.f) : 0.f;
   card.slice = behaviour.y;
   card.cell = cards[first];

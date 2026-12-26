@@ -13,6 +13,7 @@
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   const uint2 texel = GiPixel(id.xy);
   if (texel.x >= bounce_width || texel.y >= bounce_height) return;
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(texel), false);

@@ -19,9 +19,13 @@
 // The ambient occlusion (GT-VBAO) and Global Illumination (GT-VBGI, the Light Bounce) settings of every Total War
 // addon: the same keys, presets and tooltips (each game's shader_injection names the bindings the same; their section
 // names and tints: settings_pages.hpp). ATN's presets: ambient occlusion Faster / Recommended / Heavier, Global
-// Illumination Faster (Recommended) / Heavier (More accurate); the defaults are the recommended ones (Global
-// Illumination off).
+// Illumination Faster (Recommended) / Heavier (More accurate), in 64-bit Attila (EVERY_TEXEL) Faster / Recommended / Heavier (More
+// accurate); the defaults are the recommended ones (Global Illumination off).
 namespace twattila::lighting_settings {
+
+// Whether the Light Bounce traces every texel each frame by default and Checkerboard is the cheaper choice, as NVIDIA's ambient occlusion [NV: RTXPT
+// 1.9.0 AORenderer.cpp ComputeGTAO]: the builds whose history follows what moves on its own.
+constexpr bool EVERY_TEXEL = light_bounce::internal::OWN_MOTION_BUILT;
 
 // Global Illumination's Fast MSAA: the games with MSAA have its setting.
 template <typename ShaderInjection>
@@ -94,6 +98,26 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
     };
   };
   const auto ao_enabled = [data] { return data->ssao_mode >= 1.f; };
+  // While one march gives GT-VBAO and the Light Bounce (light_bounce.hpp SharesBounce) it takes the ambient occlusion's Resolution and
+  // Strength, the rest is the Light Bounce's; beside a march of the Light Bounce's own the reach alone is (SharesReach). Thickness is both's
+  // always.
+  const auto ao_search_enabled = [data] { return data->ssao_mode >= 1.f && !light_bounce::SharesBounce(); };
+  const auto ao_reach_enabled = [data] { return data->ssao_mode >= 1.f && !light_bounce::SharesReach(); };
+  const auto follows = [](std::string tooltip, const char* text) {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    if (light_bounce::internal::one_mask >= 1) {
+      tooltip.append("\n").append(text);
+    }
+#endif
+    return tooltip;
+  };
+  constexpr const char* FOLLOWS_GI = "Follows Global Illumination while both are on (not with NRD).";
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  const bool mask_alone = light_bounce::internal::one_mask >= 3;
+#else
+  constexpr bool mask_alone = false;
+#endif
+  const char* const reach_follows_gi = (mask_alone ? "Follows Global Illumination while both are on." : FOLLOWS_GI);
   const auto gi_enabled = [data] { return data->light_bounce_strength > 0.f; };
   // NVIDIA's NRD denoises the screen-space search's light: its own history, no Checkerboard.
   const auto by_nrd = [data, traced] {
@@ -124,7 +148,7 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
   if constexpr (HAS_SKY_LIGHT<ShaderInjection>) {
     ao_defaults.emplace_back("ssao_sky", 0.f);
   }
-  // Faster (Recommended) with Global Illumination off.
+  // The recommended ones with Global Illumination off.
   Values gi_defaults = {
       {"light_bounce_strength", 0.f},
       {"light_bounce_radius", 20.f},
@@ -134,7 +158,7 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
       {"light_bounce_temporal", 1.f},
       {"light_bounce_denoise", 1.f},
       {"light_bounce_multi_bounce", 0.f},
-      {"light_bounce_checkerboard", 1.f},
+      {"light_bounce_checkerboard", (EVERY_TEXEL ? 0.f : 1.f)},
       {"light_bounce_backface", (light_bounce::internal::PLANES_BUILT ? 1.f : 0.f)},
       {"light_bounce_auto_thickness", 1.f},
   };
@@ -242,11 +266,11 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .default_value = default_of("ssao_radius"),
           .label = "Radius",
           .section = AO_SECTION,
-          .tooltip = "How far it reaches. Larger: wider shading, heavier (raise Quality with it).",
+          .tooltip = follows("How far it reaches. Larger: wider shading, heavier (raise Quality with it).", reach_follows_gi),
           .min = 0.25f,
           .max = 30.f,
           .format = "%.2f m",
-          .is_enabled = ao_enabled,
+          .is_enabled = ao_reach_enabled,
       },
       new Setting{
           .key = "ssao_thickness",
@@ -268,9 +292,9 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .default_value = default_of("ssao_quality"),
           .label = "Quality",
           .section = AO_SECTION,
-          .tooltip = "Samples per direction. More: thin things still count at a large Radius. Heavier.",
+          .tooltip = follows("Samples per direction. More: thin things still count at a large Radius. Heavier.", FOLLOWS_GI),
           .labels = sample_labels,
-          .is_enabled = ao_enabled,
+          .is_enabled = ao_search_enabled,
       },
       new Setting{
           .key = "ssao_directions",
@@ -279,9 +303,9 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .default_value = default_of("ssao_directions"),
           .label = "Directions",
           .section = AO_SECTION,
-          .tooltip = "Directions searched around each pixel. More: less noise, heavier.",
+          .tooltip = follows("Directions searched around each pixel. More: less noise, heavier.", FOLLOWS_GI),
           .labels = {"1", "2", "4", "8"},
-          .is_enabled = ao_enabled,
+          .is_enabled = ao_search_enabled,
       },
       new Setting{
           .key = "ssao_resolution",
@@ -290,15 +314,17 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .default_value = default_of("ssao_resolution"),
           .label = "Resolution",
           .section = AO_SECTION,
-          .tooltip = "Lower: faster, softer; thin things (grass, spears) get less shading.",
+          .tooltip = follows("Lower: faster, softer; thin things (grass, spears) get less shading.",
+                             (mask_alone ? "3/4 counts as Half." : "3/4 counts as Half with Global Illumination on.")),
           .labels = (AO_SCALES ? std::vector<std::string>{"Full", "3/4", "Half", "1/4"}
                                       : std::vector<std::string>{"Full", "Half"}),
           .is_enabled = ao_enabled,
       },
       toggle("ssao_auto_thickness", &data->ssao_auto_thickness, "Auto Thickness", AO_SECTION,
-             "Guesses each object's thickness from its width, Thickness as the least:\n"
-             "spears stay thin, walls and hills block fully.",
-             ao_enabled),
+             follows("Guesses each object's thickness from its width, Thickness as the least:\n"
+                     "spears stay thin, walls and hills block fully.",
+                     reach_follows_gi),
+             ao_reach_enabled),
   });
   if constexpr (HAS_SKY_LIGHT<ShaderInjection>) {
     settings->push_back(toggle("ssao_sky", &data->ssao_sky, "Sky Light Through Openings (Experimental)", AO_SECTION,
@@ -308,15 +334,15 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
   }
   if constexpr (AO_EXACT_DEPTH) {
     settings->push_back(toggle("ssao_exact_depth", &data->ssao_exact_depth, "Exact Depth Samples (Experimental)", AO_SECTION,
-                               EXACT_DEPTH_TOOLTIP, ao_enabled));
+                               follows(EXACT_DEPTH_TOOLTIP, FOLLOWS_GI), ao_search_enabled));
   }
   if constexpr (AO_SCALES) {
     settings->insert(settings->end(), {
         toggle("ssao_temporal", &data->ssao_temporal, "Temporal Smoothing", AO_SECTION,
-               "Averages the last frames: less noise.\nNot used under Ray Reconstruction at Full resolution.", ao_enabled),
+               follows("Averages the last frames: less noise.\nNot used under Ray Reconstruction at Full resolution.", FOLLOWS_GI), ao_search_enabled),
         toggle("ssao_denoise", &data->ssao_denoise, "Denoiser", AO_SECTION,
-               "Smooths the noise along surfaces, never across edges.\nNot used under Ray Reconstruction at Full resolution.",
-               ao_enabled),
+               follows("Smooths the noise along surfaces, never across edges.\nNot used under Ray Reconstruction at Full resolution.", FOLLOWS_GI),
+               ao_search_enabled),
     });
   } else if constexpr (AO_TEMPORAL) {
     settings->insert(settings->end(), {
@@ -350,15 +376,26 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
                    "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.\n"
                    "Not used under Ray Reconstruction.",
                    gi_enabled);
+  settings->push_back(new Setting{
+      .value_type = SettingValueType::TEXT,
+      .label = "",
+      .section = AO_SECTION,
+  });
+  if constexpr (EVERY_TEXEL) {
+    settings->push_back(new Setting{
+        .value_type = SettingValueType::BUTTON,
+        .label = "Faster",
+        .section = GI_SECTION,
+        .group = "gi-presets",
+        .tooltip = "Strength 1, Radius 20 m, quarter resolution, Quality Ultra (32), Checkerboard.",
+        .tint = GI_TINT,
+        .on_change = preset(gi_defaults, {{"light_bounce_strength", 1.f}, {"light_bounce_checkerboard", 1.f}}),
+    });
+  }
   settings->insert(settings->end(), {
       new Setting{
-          .value_type = SettingValueType::TEXT,
-          .label = "",
-          .section = AO_SECTION,
-      },
-      new Setting{
           .value_type = SettingValueType::BUTTON,
-          .label = "Faster (Recommended)",
+          .label = (EVERY_TEXEL ? "Recommended" : "Faster (Recommended)"),
           .section = GI_SECTION,
           .group = "gi-presets",
           .tooltip = "Strength 1, Radius 20 m, quarter resolution, Quality Ultra (32).",
@@ -414,9 +451,9 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .default_value = default_of("light_bounce_resolution"),
           .label = "Resolution",
           .section = GI_SECTION,
-          .tooltip = "Lower: much faster, softer.",
+          .tooltip = follows("Lower: much faster, softer.", "Follows Ambient Occlusion while both are on (not with NRD)."),
           .labels = {"Full", "Half", "Quarter", "Eighth"},
-          .is_enabled = gi_enabled,
+          .is_enabled = [data] { return data->light_bounce_strength > 0.f && !light_bounce::SharesBounce(); },
       },
       new Setting{
           .key = "light_bounce_quality",
@@ -441,7 +478,8 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .is_enabled = search_enabled,
       },
       toggle("light_bounce_temporal", &data->light_bounce_temporal, "Temporal Smoothing", GI_SECTION,
-             "Averages the last frames: much less noise. Off: the noise stands still.",
+             "Averages the last frames: much less noise. Off: the noise stands still.\n"
+             "Not used under Ray Reconstruction.",
              [gi_enabled, by_nrd] { return gi_enabled() && !by_nrd(); }),
       denoiser_row,
       new Setting{
@@ -456,9 +494,10 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .is_enabled = gi_enabled,
       },
       toggle("light_bounce_checkerboard", &data->light_bounce_checkerboard, "Checkerboard", GI_SECTION,
-             "Half the screen traced each frame, the rest kept from the last frames.\n"
-             "About 2x faster; can lag a little behind fast motion.\n"
-             "Not used under Ray Reconstruction.",
+             follows("Half the screen traced each frame, the rest kept from the last frames.\n"
+                     "Faster; can lag a little behind fast motion.\n"
+                     "Not used under Ray Reconstruction.",
+                     "Ambient Occlusion follows it while both are on (not with NRD)."),
              [data, traced, by_nrd] {
                return data->light_bounce_strength > 0.f && data->light_bounce_temporal != 0.f && !(traced && traced()) && !by_nrd();
              }),

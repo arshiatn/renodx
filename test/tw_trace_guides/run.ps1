@@ -4,6 +4,8 @@
 # src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
 # T5: the new build's "T5 frame k" lines equal the base's (Ray-Traced AO off: the bytes as before); C5: the control
 # run's frame 3 line differs from the base's and its other five equal (else T5 does not discriminate: FAIL).
+# And once with RENODX_TW_SKIN_STENCIL, Rome II's and Thrones' form of the host code (material_id.hpp), over Thrones' own
+# aa_rr_guides: every bar but N1, T5's lines not compared.
 # -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
 # not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those alone.
@@ -43,14 +45,35 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Set-Location -LiteralPath $OutDir
 
 # `$Root`: the src folders' root first (its src\games\twattila\anti_aliasing.hpp), then this tree (the test's headers).
-function Build-Test([string]$Root, [string]$Exe, [bool]$New) {
-  $define = if ($New) { '/DTW_TRACE_GUIDES_NEW=1' } else { '/DTW_TRACE_GUIDES_BASE=1' }
+# `$Embed`: a folder whose embed\shaders.h goes before the add-on's (Write-Embed). `$Skin`: Rome II's and Thrones' form.
+function Build-Test([string]$Root, [string]$Exe, [bool]$New, [string]$Embed = $Root, [bool]$Skin = $false) {
+  $define = @(if ($New) { '/DTW_TRACE_GUIDES_NEW=1' } else { '/DTW_TRACE_GUIDES_BASE=1' })
+  if ($Skin) { $define += '/DRENODX_TW_SKIN_STENCIL=1' }
   & python -I -B $buildLock run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX `
-    /DWIN32=1 $define -Wno-deprecated-declarations /I $Root /I $repairRoot /I $Include /I "$external\reshade" `
+    /DWIN32=1 $define -Wno-deprecated-declarations /I $Embed /I $Root /I $repairRoot /I $Include /I "$external\reshade" `
     /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$Exe" `
     /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib `
     d3dcompiler.lib dxguid.lib | Out-Host
   return $LASTEXITCODE
+}
+
+# $Folder\embed\shaders.h: the add-on's embedded shaders with $Shader, compiled from $Source, before them: its own header then sees
+# its guard set. False: it did not compile.
+function Write-Embed([string]$Folder, [string]$Shader, [string]$Source) {
+  $embed = Join-Path $Folder 'embed'
+  New-Item -ItemType Directory -Force -Path $embed | Out-Null
+  & (Join-Path $repairRoot 'bin\fxc.exe') /nologo /T cs_5_0 /E main /O3 /Fo "$embed\$Shader.cso" $Source | Out-Host
+  if ($LASTEXITCODE -ne 0) { return $false }
+  [IO.File]::WriteAllText((Join-Path $embed 'shaders.h'), @"
+#pragma once
+#include <cstdint>
+#include <span>
+#define __${Shader}_EMBED_FILE
+inline constexpr std::uint8_t __${Shader}_base[] = { $([IO.File]::ReadAllBytes("$embed\$Shader.cso") -join ',') };
+inline constexpr std::span<const std::uint8_t> __${Shader}{__${Shader}_base};
+#include "$($Include.Replace('\', '/'))/embed/shaders.h"
+"@)
+  return $true
 }
 
 # A program's run: its output lines (also shown) and exit code.
@@ -71,6 +94,11 @@ $newExe = Join-Path $OutDir 'trace_guides.exe'
 $baseExe = Join-Path $OutDir 'trace_guides_base.exe'
 if ((Build-Test $repairRoot $newExe $true) -ne 0) { throw 'tests.cpp did not build (this tree)' }
 if ((Build-Test $Base $baseExe $false) -ne 0) { throw 'tests.cpp did not build (the base)' }
+$skinExe = Join-Path $OutDir 'trace_guides_skin.exe'
+$skinRoot = Join-Path $OutDir 'skin'
+$skinShader = Join-Path $repairRoot 'src\games\twthronesofbritannia\aa_rr_guides.cs_5_0.hlsl'
+if (-not (Write-Embed $skinRoot 'aa_rr_guides' $skinShader)) { throw "Thrones' aa_rr_guides did not compile" }
+if ((Build-Test $repairRoot $skinExe $true $skinRoot $true) -ne 0) { throw 'tests.cpp did not build (RENODX_TW_SKIN_STENCIL)' }
 
 # The mutants: file under src\games\twattila, the text replaced (exactly once), its replacement, the bars meant to kill it.
 $mutantList = @(
@@ -146,7 +174,13 @@ $mutantList = @(
   # What glows: Ray Reconstruction's own guide not bound; bound for G-1's scratch textures too.
   @{ Name = 'M26'; File = 'anti_aliasing.hpp'; Kills = 'E1'; Old = '    guides[6] = bridge.rr_diffuse_albedo.uav.Get();'; New = '' },
   @{ Name = 'M27'; File = 'anti_aliasing.hpp'; Kills = 'E1'
-     Old = "  } else if (drawn_depth == nullptr && bridge.rr_diffuse_albedo.uav) {`n"; New = "  }`n  if (drawn_depth == nullptr && bridge.rr_diffuse_albedo.uav) {`n" }
+     Old = "  } else if (drawn_depth == nullptr && bridge.rr_diffuse_albedo.uav) {`n"; New = "  }`n  if (drawn_depth == nullptr && bridge.rr_diffuse_albedo.uav) {`n" },
+  # Rome II's and Thrones' form: no stencil bound, no sun bound, the old depth texture held.
+  @{ Name = 'M28'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Skin = $true
+     Old = '      material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get()),'; New = '      nullptr,' },
+  @{ Name = 'M29'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Skin = $true; Old = ', dlaa_bridge::bridge.rt_sun.srv.Get()};'; New = ', nullptr};' },
+  @{ Name = 'M30'; File = 'anti_aliasing.hpp'; Kills = 'K4'; Skin = $true
+     Old = "    material_id::state = {};  // else a resize's old depth texture stays held`n"; New = '' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
@@ -160,9 +194,11 @@ $failed = @()
 $new = Invoke-Test $newExe @()
 $controlRun = Invoke-Test $newExe @('control')
 $baseRun = Invoke-Test $baseExe @()
+$skinRun = Invoke-Test $skinExe @()
 if ($new.Code -ne 0) { $failed += "this tree's run: exit $($new.Code)" }
 if ($controlRun.Code -ne 0) { $failed += "the control run: exit $($controlRun.Code)" }
 if ($baseRun.Code -ne 0) { $failed += "the base's run: exit $($baseRun.Code)" }
+if ($skinRun.Code -ne 0) { $failed += "the run of Rome II's and Thrones' form: exit $($skinRun.Code)" }
 $t5 = { param($run) @($run.Lines | Where-Object { $_ -match '^T5 frame \d' }) }
 $newT5, $controlT5, $baseT5 = (& $t5 $new), (& $t5 $controlRun), (& $t5 $baseRun)
 if ($baseT5.Count -ne 6 -or $newT5.Count -ne 6 -or $controlT5.Count -ne 6) {
@@ -189,26 +225,14 @@ if ($Mutants) {
     if (-not $text.Contains($old) -and $text.Contains($old.Replace("`n", "`r`n"))) { $old, $new = $old.Replace("`n", "`r`n"), $new.Replace("`n", "`r`n") }
     if (([regex]::Matches($text, [regex]::Escape($old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
     [IO.File]::WriteAllText($file, $text.Replace($old, $new))
-    # The add-on's embedded shaders with the changed one before them: its own header then sees its guard set.
     $embed = Join-Path $mirror 'embed'
     if (Test-Path -LiteralPath $embed) { Remove-Item -LiteralPath $embed -Recurse -Force -Confirm:$false }
-    if ($mutant.Shader) {
-      $shader = $mutant.Shader
-      New-Item -ItemType Directory -Force -Path $embed | Out-Null
-      & (Join-Path $repairRoot 'bin\fxc.exe') /nologo /T cs_5_0 /E main /O3 /Fo "$embed\$shader.cso" (Join-Path $mirror "src\games\twattila\$shader.cs_5_0.hlsl") | Out-Host
-      if ($LASTEXITCODE -ne 0) { $failed += "$($mutant.Name): its shader did not compile"; continue }
-      [IO.File]::WriteAllText((Join-Path $embed 'shaders.h'), @"
-#pragma once
-#include <cstdint>
-#include <span>
-#define __${shader}_EMBED_FILE
-inline constexpr std::uint8_t __${shader}_base[] = { $([IO.File]::ReadAllBytes("$embed\$shader.cso") -join ',') };
-inline constexpr std::span<const std::uint8_t> __${shader}{__${shader}_base};
-#include "$($Include.Replace('\', '/'))/embed/shaders.h"
-"@)
+    if ($mutant.Shader -and -not (Write-Embed $mirror $mutant.Shader (Join-Path $mirror "src\games\twattila\$($mutant.Shader).cs_5_0.hlsl"))) {
+      $failed += "$($mutant.Name): its shader did not compile"
+      continue
     }
     $exe = Join-Path $OutDir "trace_guides_$($mutant.Name).exe"
-    if ((Build-Test $mirror $exe $true) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
+    if ((Build-Test $mirror $exe $true $(if ($mutant.Skin) { $skinRoot } else { $mirror }) ([bool]$mutant.Skin)) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
     $run = Invoke-Test $exe @()
     $kills = @($mutant.Kills -split ' ')
     $killed = @($run.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
@@ -220,5 +244,5 @@ if ($failed.Count) {
   $failed | ForEach-Object { "FAIL $_" }
   throw 'TRACE GUIDES: failed'
 }
-'TRACE GUIDES: ALL PASSED (this tree, the control, the base; T5 equal, C5 discriminates)'
+'TRACE GUIDES: ALL PASSED (this tree, the control, the base, the form of Rome II and Thrones; T5 equal, C5 discriminates)'
 exit 0  # the last planted fault ended its program with an error, as it must

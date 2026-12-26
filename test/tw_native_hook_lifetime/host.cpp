@@ -25,6 +25,8 @@ static float scaled_value = 10.f;
 static float reset_value = 10.f;
 static uint8_t flag_value = 0;
 static float constant_value = 10.f;
+constexpr int32_t WHOLE_GAME_VALUE = 123456789;
+static int32_t whole_value = WHOLE_GAME_VALUE;
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   CHECK(argc == 2);
@@ -46,6 +48,8 @@ int main(int argc, char** argv) {
   *mapped_value = 10.f;
   auto mapped = reinterpret_cast<int (*)(float*, int)>(GetProcAddress(module, "MappedValue"));
   CHECK(mapped != nullptr && mapped(mapped_value, 0) == 0);
+  auto whole = reinterpret_cast<int (*)(int32_t*, int32_t, int)>(GetProcAddress(module, "WholeNumber"));
+  CHECK(whole != nullptr && whole(&whole_value, WHOLE_GAME_VALUE, 0) == 0);
   CHECK(install(reinterpret_cast<void*>(distance_call), reinterpret_cast<void*>(&Scrub)) == 1);
   invoke_distance(nullptr, nullptr, out.data(), 0, 0, 0, 0);
   CHECK(out[0] == 20.f);
@@ -68,6 +72,8 @@ int main(int argc, char** argv) {
   CHECK(engine_values(&scaled_value, &reset_value, &flag_value, &constant_value, 1) == 0);
   mapped = reinterpret_cast<int (*)(float*, int)>(GetProcAddress(module, "MappedValue"));
   CHECK(mapped != nullptr && mapped(mapped_value, 1) == 0);
+  whole = reinterpret_cast<int (*)(int32_t*, int32_t, int)>(GetProcAddress(module, "WholeNumber"));
+  CHECK(whole != nullptr && whole(&whole_value, WHOLE_GAME_VALUE, 1) == 0);
   if (stage != 0)
     CHECK(reactivate());
   else
@@ -75,5 +81,5 @@ int main(int argc, char** argv) {
   CHECK(remove(0) == 0);
   CHECK(FreeLibrary(module));
   CHECK((GetModuleHandleW(L"native_hooks_test.dll") != nullptr) == (stage != 0));
-  std::printf("PASS stage %d: actual callbacks/Detours, host unload, retained records, retry and reload, engine values kept across an image that saw no frame\n", stage);
+  std::printf("PASS stage %d: actual callbacks/Detours, host unload, retained records, retry and reload, engine values kept across an image that saw no frame, a whole number over 2^24 exact\n", stage);
 }

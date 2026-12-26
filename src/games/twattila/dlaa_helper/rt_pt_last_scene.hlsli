@@ -44,7 +44,7 @@ void PtShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTXDI_PTHy
   } else if (path.rcVertexLength == path.pathLength && !RTXDI_ConnectsToNeeLight(path)) {
     // The sky is the point (HybridShiftTraceRays.slang:301-308, branch 1): read again, EscapedSky's product, no ray.
     const float3 direction = normalize(EyePlace(path.translatedWorldPosition) - PT_LEAVING_PLACE(surface));
-    path.radiance = SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);
+    path.radiance = SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);
   }
 }
 

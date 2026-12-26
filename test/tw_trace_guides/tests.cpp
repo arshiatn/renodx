@@ -12,7 +12,8 @@
 //    main_focal (not watched, anti_aliasing.hpp OnSunDraw's first test) none of it. (12-19: the bar before R-700 wanted no
 //    camera noted under SMAA.)
 // K3 the one-sample and main-view tests: a 4-sample depth, or a depth not at the display's size: no keep.
-// K4 the release: held over a present after a frame that kept them; gone (kept_depth 0) after a frame without a sun draw.
+// K4 the release: held over a present after a frame that kept them; gone (kept_depth 0) after a frame without a sun draw. In Rome II's and
+//    Thrones' form so is the depth-stencil texture whose stencil the guides read (12-25, bar before its data).
 // T2 the trace point: the game's copy of channel 4 this frame (OnCopyResource), TraceGuides on the copy: the bridge's four
 //    guides' FNV-1a digests equal WriteGuides' from this frame's G-buffer into scratch textures; guides_frame this frame,
 //    sun_guides_frame not; a sun draw after it without a guides reader writes nothing (digests unchanged).
@@ -69,6 +70,8 @@
 // N1 (12-23) the session's first 3D frame, before anything prepared anti_aliasing's device: a sun light draw the Light Bounce's
 //    composite takes writes that frame's lighting models (material_id.hpp) with the game's device; one it does not take
 //    writes none.
+// Built with RENODX_TW_SKIN_STENCIL besides (12-25): Rome II's and Thrones' form of the same host code, over Thrones' aa_rr_guides; every
+//    bar but N1, whose plane only Attila writes.
 // tests.exe [control]: the exit code is the failures' count (0: all passed).
 #include <windows.h>
 
@@ -89,7 +92,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef TW_TRACE_GUIDES_NEW
+#if defined(TW_TRACE_GUIDES_NEW) && !defined(RENODX_TW_SKIN_STENCIL)
 #define RENODX_TW_TRACED_GI_FORM  // as Attila's 64-bit add-on
 #endif
 #include "../tw_device.hpp"
@@ -382,7 +385,7 @@ int main(int argc, char** argv) {
   };
   const aa::Settings dlaa = {.method = aa::Method::DLAA};
   present(dlaa);
-#ifdef TW_TRACE_GUIDES_NEW
+#ifdef RENODX_TW_TRACED_GI_FORM
   // N1.
   CHECK("N1", runtime.objects.device == nullptr);
   sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
@@ -461,9 +464,15 @@ int main(int argc, char** argv) {
   // K4: held over the present.
   present(dlaa);
   CHECK("K4", kept_views() == gbuffer.Bound() && kept_depth() == depth_id && runtime.gbuffer_frame + 1 == runtime.frame);
+#ifdef RENODX_TW_SKIN_STENCIL
+  CHECK("K4", twattila::material_id::state.depth == gbuffer.depth.texture);  // T5's guides read it
+#endif
   // K4: a frame without a sun draw, then the present: released.
   present(dlaa);
   CHECK("K4", runtime.guides_gbuffer[0] == nullptr && runtime.guides_gbuffer[3] == nullptr && kept_depth() == 0);
+#ifdef RENODX_TW_SKIN_STENCIL
+  CHECK("K4", twattila::material_id::state.depth == nullptr);
+#endif
   // K2: SMAA with main_focal (watched): kept, the camera noted, not a temporal method's depth and main camera.
   present({.method = aa::Method::SMAA, .main_focal = true});
   const auto* main_camera_before = runtime.main_camera;
@@ -1076,7 +1085,9 @@ int main(int argc, char** argv) {
   }
 #endif
   std::printf(failures == 0 ? "TRACE GUIDES (%s): ALL PASSED\n" : "TRACE GUIDES (%s): %d FAILED\n",
-#ifdef TW_TRACE_GUIDES_NEW
+#if defined(RENODX_TW_SKIN_STENCIL)
+              "skin by the stencil",
+#elif defined(TW_TRACE_GUIDES_NEW)
               control ? "new, control" : "new",
 #else
               "base",

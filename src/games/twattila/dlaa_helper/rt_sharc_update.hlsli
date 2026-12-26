@@ -18,17 +18,22 @@
 #include SHARC_ROOM  // tests only (test/tw_sharc_update): a room of known own light, colour and sky, by formula
 #endif
 
-static const uint SHARC_BOUNCES = 4u;        // hits after the start, the last one stored too [NV: RXi:954, :967]
+// Hits after the start, the last one stored too [NV: RXi:954, :967]: 4 with a path a 4 x 4 block, 2 at a number of records a frame, as her
+// levels' light bounces are [NV: path_state.slangh:251-263, rtx_options.cpp:433, :491, :513]; at depth 3 4 there too (rt_d3d12.hpp).
+static const uint SHARC_BOUNCES = (sharc_grid >> 26u) & 7u;
+
+// This frame's records, for the host's SharcTarget (rt_sharc_host.hpp): counted where sharc_grid's last bit asks.
+RWStructuredBuffer<uint> sharc_records : register(u186);
 
 // The render pixel whose path updates the cache from block `cell` this frame: Remix's lattice, one jitter a frame for every
 // block, the host's [NV: RXg:33-38]; SHARC_RANDOM_PIXEL: a random one of each block.
 uint2 SharcUpdatePixel(uint2 cell) {
+  const float2 block = float2(width, height) / float2(sharc_grid & 0x1FFFu, (sharc_grid >> 13u) & 0x1FFFu);
   if ((sharc_flags & SHARC_RANDOM_PIXEL) != 0u) {
     const float2 random = float2(Random(uint4(cell, frame, DIM_SHARC_PICK)), Random(uint4(cell, frame, DIM_SHARC_PICK + 1u)));
-    return cell * sharc_downscale + min(uint2(random * sharc_downscale), sharc_downscale - 1u);
+    return uint2((float2(cell) + random) * block);
   }
-  const float2 size = float2(width, height);
-  return uint2((float2(cell) + sharc_jitter) * (size / ceil(size / sharc_downscale)));
+  return uint2((float2(cell) + sharc_jitter) * block);
 }
 
 // Light handed back to the surface met before (none: as it is): at most sharc_too_bright means of its voxel (0, or a voxel
@@ -72,10 +77,12 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
   float3 leaving_normal = 0.f;
   float3 throughput = 1.f;
   float3 arriving = 0.f;
-#if defined(PATH_NEEAT)
   // The path tracer's cone, from the camera on, its pixel and a throughput of 1 [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:347-359 the
   // training runs the same path tracer; PathTracerSHaRC.hlsli:159-168]. These paths never vote (rt_neeat.hlsli, Build).
+#if defined(PATH_FIREFLY) || defined(RT_HIT_MATERIALS)
   PathCone cone = CameraCone();
+#endif
+#if defined(PATH_FIREFLY)
   path_place.pixel = pixel;
 #endif
   [loop]
@@ -89,11 +96,14 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
       if (vertex != 0u) {
 #if defined(SHARC_ROOM)
-        const float3 sky = SharcInput(RoomSky());
+        float3 sky = SharcInput(RoomSky());
 #else
-        // [OURS until R-2383 phase 2: the sky a path meets times the shades learned from the screen (light_kept). Remix reads the
-        // scene's own sky light; the helper is not given the game's before that phase.]
-        const float3 sky = SharcInput(SkyLight(direction, shade) * SkyCalibration(leaving_normal));
+        // The map's MIP 0 at every vertex [NV: dxvk-remix integrator_indirect.slangh:386, whose update this is; RTXPT
+        // Rtxpt\Shaders\IntroSample\SHaRCUpdate.hlsl:144].
+        float3 sky = SharcInput(SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal));
+#endif
+#if defined(PATH_FIREFLY)
+        sky *= FireflyShare(sky, cone.firefly_k);  // as in the paths (rt_path.hlsli EscapedSky), at the training paths' threshold
 #endif
         arriving += throughput * sky;
         if (writes) {
@@ -108,13 +118,18 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
                                                        query.CommittedObjectToWorld3x4(), direction);
     const float3 position = surface_point.position;
     const float3 normal = surface_point.face_normal;
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY) || defined(RT_HIT_MATERIALS)
     ConeReaches(query.CommittedRayT(), cone);
+#endif
+#if defined(PATH_FIREFLY)
     path_place.cone = cone;
 #endif
     const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
 #if defined(SHARC_ROOM)
     const float3 colour = RoomColour(position);
+#elif defined(RT_HIT_MATERIALS)
+    const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
+    const float3 colour = material.surface.base_colour;
 #else
     const float3 colour = HitColour(position, normal);
     // A cell the rays still ask for stays (rt_path.hlsli CACHE_ROOM) [NV: Binder, Fricke, Keller 2019 3.4.3: evicted is what was
@@ -153,12 +168,25 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
 #endif
     }
 #endif
+    // The haze on this part: its own light to every surface before it, then its dimming, then the hit's light, RTX Remix's order [NV:
+    // RXu:206-213]. A cell's light is clear up to its reader: that part is the reader's. Not through SharcUpdateHit's own light, whose
+    // weight has the dimming in it already; no SharcLimited (Remix has none on it).
+    if (vertex != 0u) {
+      const FogOnWay fog = FogBetween(origin, position, false);
+      const float3 haze = SharcInput(fog.light);
+      arriving += throughput * haze;
+      throughput *= fog.left;
+      if (writes && (path_flags & PATH_REFLECT_FOG) != 0u) {
+        SharcUpdateMiss(sharc, state, haze);  // adds light, counts no sample
+        SharcSetThroughput(state, fog.left);
+      }
+    }
     float3 own = 0.f;
     if (vertex != 0u || whole) {
 #if defined(SHARC_ROOM)
       own = SharcInput(RoomLight(position));
 #else
-      own = SharcInput(UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), normal,
+      own = SharcInput(UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), SHADING_NORMAL(normal),
                                    colour, transmittance, uint4(seed, DIM_SHARC_LIGHTS + vertex * 2u)));
 #endif
     }
@@ -166,6 +194,11 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     if (writes) {
       const float3 handed = SharcLimited(state, own);
       const SharcHitData hit = MakeSharcHit(position, normal, whole ? 0.f : handed, SharcDemodulation(colour));
+      if ((sharc_grid >> 31u) != 0u) {
+        // Every surface before it is added, one atomic a wave [NV: RXu:143-159, :307-311].
+        const uint adding = WaveActiveCountBits(true);
+        if (WaveIsFirstLane()) InterlockedAdd(sharc_records[0], adding);
+      }
       if (!SharcUpdateHit(sharc, state, hit, whole ? handed : 0.f, Random(uint4(seed, DIM_SHARC_HIT + vertex * 2u)))) break;
       SharcSetThroughput(state, colour);
     }
@@ -174,11 +207,11 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     // [OURS until R-2386: a leaf or cloth passes a fixed share of the paths to its far side (SurfaceTransmittance), as the paths
     // that read the cache do. Remix asks the hit's material, which the ray scene's records do not hold.]
     const bool through = transmittance > 0.f && Random(uint4(seed, DIM_SHARC_THROUGH + vertex * 2u)) < transmittance;
-    leaving_normal = through ? -normal : normal;
-    origin = LeavingOrigin(position, leaving_normal, surface_point.error_scale);
+    leaving_normal = through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal);
+    origin = LeavingOrigin(position, through ? -normal : normal, surface_point.error_scale);
     direction = CosineDirection(leaving_normal, Random(uint4(seed, DIM_SHARC_DIRECTION + vertex * 2u)),
                                 Random(uint4(seed, DIM_SHARC_DIRECTION + vertex * 2u + 1u)));
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY) || defined(RT_HIT_MATERIALS)
     const float scatter_share = through ? transmittance : (1.f - transmittance);
     cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
 #endif

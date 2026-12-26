@@ -258,6 +258,9 @@ bool MotionPreviousPlacement(float4 rows[3], out float4 previous[3], out uint4 p
   }
   // The campaign's animals: their poses at the frame's end are not what they drew with (rainbow motion, jittering under DLAA,
   // ATN's debug37): this frame's pose at last frame's place [OURS: until their bones are recorded at the draw, R-2322c N3].
+  // Left for 32-bit, the other games, a start's first draws and SoldierMotion=old: 64-bit Attila copies each page at the draw that
+  // reads it (soldier_motion.hpp TakePage) and skins its people and animals with last frame's copy, on the campaign map too
+  // (soldier_pixels.cs), as NVIDIA's Donut keeps a skinned mesh's last places (skinning_cs.hlsl:94-99).
   if (motion_unit.z != 0u) previous_bones = 0u;
   return found;
 }

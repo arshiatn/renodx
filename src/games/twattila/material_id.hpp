@@ -24,9 +24,9 @@
 #include "./pass_timing.hpp"
 
 // The frame's lighting models, a byte a pixel: the stencil the game's sun light draws test. Stencil: the game's own, as the
-// passes read it that have its targets off (Ray Reconstruction's guides, the Light Bounce's prepare) [NV: RTXPT's 8-bit
-// shader id in its G-buffer, GBufferBindings.hlsli:30, :41-46, :61-63: read per pixel, no copy]. Write: a copy of it, for the
-// Light Bounce's composite alone (light_bounce.hpp material_id_of).
+// passes read it that have its targets off (Ray Reconstruction's guides, the Light Bounce's prepare; Rome II's and Thrones' too:
+// RENODX_TW_SKIN_STENCIL) [NV: RTXPT's 8-bit shader id in its G-buffer, GBufferBindings.hlsli:30, :41-46, :61-63: read per
+// pixel, no copy]. Write: a copy of it, for the Light Bounce's composite alone (light_bounce.hpp material_id_of).
 // The add-on marks what each draw is in two bits the game leaves free (InstallMarks), for NRD's material id and for the screen-space
 // Light Bounce, which asks whether a surface is lit alike from both sides (light_bounce_planes): the draw knows its material, as
 // NRD-Sample's does [NV: TraceOpaque.cs.hlsl:56-59], and one stencil bit written by the vegetation's own draws is how Crysis 3 kept it
@@ -58,10 +58,11 @@ constexpr UINT MARK_UNIT = 0x20;              // soldiers and animals
 constexpr UINT MARK_STRAND_ONE_SIDED = 0x30;  // branches, cloth (also skinned as a unit): NRD's strandMaterialID, each side its own light
 constexpr UINT TAKES_DECALS = 0x80;
 // Who asks for the marks (SetMarks), a bit each. NRD reads every one, the helper's for the rays and the add-on's for the Light Bounce;
-// the Light Bounce's Back-Face Rejection asks for MARK_STRAND alone.
+// the Light Bounce's Back-Face Rejection asks for MARK_STRAND alone, its history (light_bounce_history.hlsli) for every one.
 constexpr uint32_t MARKS_RAYS = 1;
 constexpr uint32_t MARKS_LIGHT_BOUNCE = 2;
 constexpr uint32_t MARKS_BACKFACE = 4;
+constexpr uint32_t MARKS_HISTORY = 8;
 static std::atomic_uint32_t marks_wanted = 0;
 
 // A plant's, sheet's or soldier's draw writes its mark (MarkedShader) beside the game's reference, which is put back after it.
@@ -149,6 +150,7 @@ inline ID3D11ShaderResourceView* Stencil(ID3D11Device* device, ID3D11ShaderResou
   return (state.multisampled == multisampled) ? state.stencil.Get() : nullptr;
 }
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
 // This frame's plane over the view's `size` pixels, once a frame: at the first main view's sun draw, where no guides pass
 // writes it beside its own. False: no stencil to read.
 inline bool Write(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11ShaderResourceView* depth, const std::array<UINT, 2>& size) {
@@ -187,6 +189,7 @@ inline bool Write(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11Shade
   state.written = true;
   return true;
 }
+#endif
 
 // This frame's plane (null: not written yet): light_bounce::internal::material_id_of.
 inline ID3D11ShaderResourceView* View() {

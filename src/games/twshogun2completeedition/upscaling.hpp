@@ -77,6 +77,7 @@ struct BridgeUse {
   uint32_t frame_backend = twattila::dlaa_bridge::FG_BACKEND_DLSS;
   uint32_t debug_view = 0;  // the Upscaling Debug View: 1 the motion the upscaler gets
   bool dlss_square_root = false;  // DLSS Square Root (Experimental): the scene's square root into presets L and M
+  twattila::dlaa_bridge::DlssChoice dlss_choice;
 };
 
 namespace internal {
@@ -148,13 +149,13 @@ inline bool AsksRayReconstruction(const BridgeUse& use) {
 
 }  // namespace internal
 
-// Each present: what the bridge serves this frame. FSR in DLSS's place when DLSS could not start on this GPU (the
-// helper's answer, latched until the game restarts; not saved, so DLSS comes back once it can: Attila's AaSettings). A
-// use without Ray Reconstruction takes the bridge's flag down: the game's DLSS reaches no evaluation to do it, and the
-// set stays there (no dlaa_bridge Release), so the Light Bounce and the AO filter would keep it until a restart (their
-// Updates run before this one: from the next present).
+// Each present: what the bridge serves this frame. FSR in DLSS's place while the helper refuses DLSS (not saved, so DLSS comes
+// back once it can: Attila's AaSettings). A use without Ray Reconstruction takes the bridge's flag down: the game's DLSS
+// reaches no evaluation to do it, and the set stays there while a ray-traced effect is on (addon.cpp OnPresent), so the Light Bounce
+// and the AO filter would keep it (their Updates run before this one: from the next present).
 inline void SetUse(BridgeUse use) {
-  if (use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1 && twattila::dlaa_bridge::DlssRefused()) {
+  const bool dlss_refused = twattila::dlaa_bridge::DlssRefused(use.dlss_choice);
+  if (use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1 && dlss_refused) {
     use.upscaler = twattila::dlaa_bridge::UPSCALER_FSR + 1;
     use.ray_reconstruction = 0;
   }

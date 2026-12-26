@@ -16,7 +16,11 @@ Texture2D<float4> depth : register(t1);
 #endif
 Texture2D<float> occlusion : register(t2);
 StructuredBuffer<SmokeView> view : register(t3);
+#ifdef SMOKE_MAP_SHARE
+RWTexture2D<float> dimmed : register(u0);  // 1 - K (rt_sun_share.cs): below 0 where the pixel's one pick was the sun
+#else
 RWTexture2D<unorm float> dimmed : register(u0);
+#endif
 SamplerState linear_clamp : register(s0);
 
 cbuffer camera_VS_PS : register(b0)

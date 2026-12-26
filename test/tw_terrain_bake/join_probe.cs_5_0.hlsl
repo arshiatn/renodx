@@ -5,10 +5,15 @@ cbuffer Camera : register(b0) { float4 camera[30]; }
 cbuffer Weather : register(b1) { float4 weather[4]; }
 cbuffer Height : register(b2) { float4 height[6]; }
 cbuffer Surface : register(b3) { float4 surface[8]; }
+#ifdef HITS
+cbuffer Array : register(b4) { float4 array_constants[405]; }  // to g_sea_texture_index
+#else
 cbuffer Array : register(b4) { float4 array_constants[404]; }
+#endif
 cbuffer Mapping : register(b5) { float4 mapping[2048]; }
 cbuffer GlobalMapping : register(b6) { float4 global_mapping[32]; }
-cbuffer Probe : register(b7) {
+cbuffer ShroudPs : register(b7) { float4 shroud_ps[5]; }
+cbuffer Probe : register(b8) {
   float4 probe_levels[8];
   float4 probe_ranges[8];  // x: the depth's top, y: its height
   uint2 probe_size;
@@ -22,6 +27,7 @@ cbuffer Probe : register(b7) {
 
 #define FLAG_ROCK_NORMAL_WEIGHTED 1u  // planted
 #define FLAG_EMPTY_THROUGH_SUMS   2u  // planted
+#define FLAG_ROCK                 4u  // HITS: a rock's three targets lie over the sums, a texel a place
 
 Texture2DArray<float4> level_sums[3] : register(t0);
 Texture2D<float4> maps[9] : register(t3);  // TERRAIN_MAP_FAR_DIFFUSE .. SNOW_NORMALS
@@ -35,12 +41,14 @@ Texture2D<float> linear_depth : register(t27);
 Texture2D<float4> surfaces : register(t28);  // the geometric normal, the class
 Texture2D<float4> rock_targets[3] : register(t29);
 StructuredBuffer<float4> places : register(t32);
+Texture2D<float4> shroud_map : register(t33);  // the game's own: the sight in its alpha
 SamplerState wrapped : register(s0);
 SamplerState clamped : register(s1);
 
 RWTexture2D<float4> differences : register(u0);  // base colour, normal (degrees), gloss, reflectance
 RWTexture2D<float4> notes : register(u1);        // class, height error, the ground's steepness, the third target
 RWStructuredBuffer<float4> point_differences : register(u2);
+RWStructuredBuffer<float4> hit_answers : register(u3);
 
 struct Inputs {
   uint unused;
@@ -52,7 +60,8 @@ struct Inputs {
       case 3u: return surface[index];
       case 4u: return array_constants[index];
       case 5u: return mapping[index];
-      default: return global_mapping[index];
+      case 6u: return global_mapping[index];
+      default: return shroud_ps[index];
     }
   }
   float4 Sample(uint map, float3 place, float level) {
@@ -97,6 +106,7 @@ struct Inputs {
     return level_sums[2].SampleLevel(clamped, place, 0.f);
   }
   float4 Level(uint level) { return probe_levels[level]; }
+  float ShroudSight(float2 uv) { return shroud_map.SampleLevel(clamped, uv, 0.f).w; }
 };
 #define TERRAIN_INPUTS Inputs
 #include "../../src/games/twattila/dlaa_helper/rt_terrain_join.hlsli"
@@ -118,7 +128,37 @@ float4 MaterialHash(TerrainMaterial material) {
 }
 #endif
 
-#ifndef POINTS
+#if defined(HITS)
+// test/tw_placed_materials cells ground and rock: the join's whole answer at given places. w: the footprint, negative on the sea's bed.
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  uint count;
+  uint stride;
+  places.GetDimensions(count, stride);
+  if (id.x >= count) return;
+  Inputs inputs = (Inputs)0;
+  TerrainHit hit;
+  hit.world = places[id.x].xyz;
+  hit.footprint = abs(places[id.x].w);
+  TerrainMaterial material = (TerrainMaterial)0;
+  if (places[id.x].w < 0.f) {
+    ReadTerrainSeaFloor(inputs, hit, material);
+  } else {
+    TerrainSums sums = AddTerrainGlobalLayer(inputs, hit, probe_global_blends, ReadTerrainSums(inputs, hit.world.xz));
+    if ((probe_flags & FLAG_ROCK) != 0u) {
+      TerrainSums rock;
+      rock.colour = rock_targets[0][uint2(id.x, 0u)];
+      rock.normal = rock_targets[1][uint2(id.x, 0u)];
+      rock.gloss = rock_targets[2][uint2(id.x, 0u)];
+      sums = AddTerrainTargets(sums, rock, probe_rock_blends);
+    }
+    material = JoinTerrain(inputs, probe_join, sums, hit);
+  }
+  hit_answers[3u * id.x] = float4(material.colour, material.gloss);
+  hit_answers[(3u * id.x) + 1u] = float4(material.normal, material.reflectance);
+  hit_answers[(3u * id.x) + 2u] = float4(material.specular, 0.f);
+}
+#elif !defined(POINTS)
 float LevelDepth(uint level, int2 texel) {
   float depth = 0.f;
   [unroll] for (uint index = 0u; index < 8u; ++index) {

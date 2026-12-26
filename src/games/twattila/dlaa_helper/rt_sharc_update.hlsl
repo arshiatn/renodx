@@ -3,8 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// SHaRC Radiance Cache's update: one path (rt_sharc_update.hlsli) from one render pixel of each sharc_downscale x
-// sharc_downscale block. It runs once the sun's light is known (light_kept[1]: with the game's sun light the learned shade
+// SHaRC Radiance Cache's update: one path (rt_sharc_update.hlsli) from one render pixel of each block of sharc_grid. It runs once the sun's light is known (light_kept[1]: with the game's sun light the learned shade
 // light_kept[0] is never solved).
 // Builds (build.ps1, with NVIDIA's SHaRC 1.8.3 headers): cs_6_9 with OPACITY_MICROMAPS (_omm) and cs_6_6 without, at
 // SHARC_PROPAGATION_DEPTH 2, SHaRC's default and RTX Remix's, and 3 with SHARC_RESAMPLING_DEPTH_MIN 2, RTXPT's pair (_d3r2:
@@ -16,6 +15,7 @@
 [numthreads(8, 8, 1)]
 void main(uint3 cell : SV_DispatchThreadID) {
   const uint2 pixel = SharcUpdatePixel(cell.xy);
+  fade_pixel = pixel;
   if (any(pixel >= uint2(width, height)) || light_kept[1].w <= 0.f) return;
   CacheUpdatePath(pixel, uint3(pixel, frame), view_projection, Camera(), true);
 }

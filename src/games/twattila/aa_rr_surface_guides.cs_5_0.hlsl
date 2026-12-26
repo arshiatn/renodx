@@ -43,7 +43,7 @@ void main(uint3 id : SV_DispatchThreadID)
   const ForwardSurface surface = UnpackForwardSurface(t_material[id.xy], drawn);
   const float game_roughness = (g_reflection_squared_lobe != 0u) ? GlossRoughness(1.f - surface.roughness) : surface.roughness;
   const float linear_roughness =
-      (game_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlphaOf(game_roughness, g_reflection_squared_lobe != 0u));
+      ReflectsAsMirror(game_roughness, g_reflection_squared_lobe != 0u) ? 0.f : sqrt(ReflectAlphaOf(game_roughness, g_reflection_squared_lobe != 0u));
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
   const float n_dot_v = dot(surface.normal, normalize(g_camera_position - on_ray.xyz / on_ray.w));
@@ -52,7 +52,7 @@ void main(uint3 id : SV_DispatchThreadID)
   const float3 diffuse = lerp(diffuse_albedo[id.xy].rgb, surface.albedo * (1.f - surface.reflectance), cover);
   diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(diffuse, specular), 1.f);
   specular_albedo[id.xy] = float4(specular, 1.f);
-  normals[id.xy] = float4(surface.normal, 0.f);
+  normals[id.xy] = float4(surface.normal, -2.f);  // drawn since, as aa_rr_guides.cs_5_0.hlsl's
   roughness[id.xy] = lerp(roughness[id.xy], linear_roughness, cover);
   specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(linear_roughness);
 }

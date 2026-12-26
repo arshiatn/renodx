@@ -19,6 +19,7 @@ static const float GI_BOIL_REFLECTIONS = 0.35f;  // [REF RTXPT Rtxpt\RTXDI\Rtxdi
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
+  fade_pixel = id.xy;
   // Every thread reaches the boiling filter's barriers: past the edge and in the sky with an empty reservoir.
   const uint2 texel = GiPixel(id.xy);
   const bool inside = texel.x < bounce_width && texel.y < bounce_height;
@@ -51,9 +52,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   if (gi_boil_strength > 0.f) reservoir = filtered;
   if (!inside) return;
   StoreGiReservoir(reservoir, id.xy, GI_TEMPORAL_OUTPUT);
-  // Reflection Reuse "From ReSTIR GI" (rt_path.hlsli ReflectPixel) divides ContactShade out of the surfaces' samples, the
-  // other builds' paths having it in their light; the sky's are none (their hit's normal 0). Nothing after it holds a bright
-  // sample back there [RTX Remix takes those out of its reservoirs too: restir_gi_final_shading.comp.slang:107-111], so its copy is
+  // Reflection Reuse "From ReSTIR GI" (rt_path.hlsli ReflectPixel) reads the surfaces' samples here; the sky's are none (their
+  // hit's normal 0). Nothing after it holds a bright sample back there [RTX Remix takes those out of its reservoirs too: restir_gi_final_shading.comp.slang:107-111], so its copy is
   // the filtered one, as NVIDIA's one reservoir lights the reflections too [NV: RTXDI FullSample GI\TemporalResampling.hlsl:58-65,
   // GI\FinalShading.hlsl:78, :122; RTXPT GITemporalResampling.hlsl:101-112, GIFinalShading.hlsl:35].
   Reservoir shown = (Reservoir)0;
@@ -61,7 +61,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   if (filtered.weightSum > 0.f && !GiSampleIsSky(sample_distance)) {
     shown.hit = filtered.position;
     shown.hit_normal = filtered.normal;
-    shown.light = GiLightAt(surface, filtered.radiance, sample_distance) * ContactShade(sample_distance);
+    shown.light = GiLightAt(surface, filtered.radiance, sample_distance);
     shown.weight = filtered.weightSum;
     shown.count = (float)filtered.M;
   }

@@ -23,6 +23,7 @@
 #include <format>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <shared_mutex>
 #include <span>
@@ -255,6 +256,12 @@ class PageWriter {
       list_ready_ = true;  // Fill had to wait: the pages still have this list's bytes, and nothing new goes over them before it went
       return;
     }
+    if (next_pages_ && next_pages_->serial == next_open_) {
+      pages_ = std::move(*next_pages_);  // the helper has its own hold on those before, for the lists that are out
+      next_pages_.reset();
+      next_asked_ = 0;
+      renodx::utils::log::i(std::format("[Total War] Hit materials: from now on pages of kinds {:#x}.", pages_.kinds));
+    }
     Again(std::exchange(list_, {}));  // of a frame whose request never went out
     shelves_ = {};
     waited_ = false;
@@ -268,6 +275,7 @@ class PageWriter {
       releases_.erase(releases_.begin(), released);
       WriteTextures();
       ReadHashes();
+      NextPages();
     }
     context_ = nullptr;
     list_ready_ = true;
@@ -320,7 +328,9 @@ class PageWriter {
     input.serial = ++serial_;
     input.epoch = epoch_;
     input.route = route_;
-    input.pages_serial = pages_serial_;
+    input.pages_serial = pages_.serial;
+    input.next_serial = (next_pages_ ? next_pages_->serial : 0);
+    input.next_kinds = (next_pages_ ? next_pages_->kinds : 0);
     input.game_bytes = GameBytes();
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
     if (test_game_bytes_ != 0) {
@@ -336,7 +346,7 @@ class PageWriter {
     input.relation_count = static_cast<uint32_t>(std::min<size_t>(new_relations_.size(), MAX_RELATIONS));
     std::copy_n(new_relations_.begin(), input.relation_count, input.relations.begin());
     sent_ = std::move(list_);
-    sent_.pages_serial = pages_serial_;
+    sent_.pages_serial = pages_.serial;
     sent_.relations.assign(new_relations_.begin(), new_relations_.begin() + input.relation_count);
     new_relations_.erase(new_relations_.begin(), new_relations_.begin() + input.relation_count);
     list_ = {};
@@ -394,6 +404,7 @@ class PageWriter {
   uint32_t test_wrong_probe_ = PAGE_KINDS;  // route (b)'s probe of this kind goes with one wrong byte
   std::function<bool()> test_late_;  // whether a hash is not there yet: the test's word in place of the card's
   uint64_t test_game_bytes_ = 0;  // 0: this process's
+  uint32_t test_untaken_ = 0;     // lists the helper did not take
   [[nodiscard]] uint64_t TestMerged() const { return merged_; }
   [[nodiscard]] bool TestOff() const { return route_known_ && route_ == ROUTE_NONE; }
 #endif
@@ -443,6 +454,21 @@ class PageWriter {
     bool hashing = false;
     std::vector<uint32_t> partners;  // the ids it has a relation with, either way round
   };
+  struct Closes {
+    using pointer = HANDLE;
+    void operator()(HANDLE handle) const { CloseHandle(handle); }
+  };
+  struct Page {
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> uav;
+    std::unique_ptr<HANDLE, Closes> handle;  // held as long as the page: an object's name ends with its last handle
+  };
+  struct PageSet {
+    std::array<Page, PAGE_KINDS> pages;
+    uint32_t serial = 0;
+    uint32_t kinds = 0;  // bits 1 << PageKind: there is one
+  };
   struct List {
     std::vector<Define> defines;
     std::vector<Run> runs;
@@ -473,7 +499,7 @@ class PageWriter {
     for (uint32_t layer = 0; layer < textures_[id].layers; ++layer) std::atomic_ref(textures_[id + layer].last_used).store(frame_, std::memory_order_relaxed);
   }
 
-  static constexpr uint32_t WithRole(uint32_t known, uint32_t flags) { return ((known | flags) & DEFINE_KEEP_TOP) | (known & flags & DEFINE_ONE_CHANNEL); }
+  static constexpr uint32_t WithRole(uint32_t known, uint32_t flags) { return ((known | flags) & (DEFINE_KEEP_TOP | DEFINE_EVERY_MIP)) | (known & flags & DEFINE_ONE_CHANNEL); }
 
   // A texture opaque at first and a cut-out later keeps its mip 0 from then on, as Remix's "can be made non-demotable after it
   // was first seen" [RX rtx_texture_manager.cpp:932-934]; one channel is enough only while every role reads one.
@@ -528,14 +554,70 @@ class PageWriter {
     }
     // New memory is zeroed; `bytes` last, which the helper checks.
     serial_ = block_->to_helper.serial;
-    pages_serial_ = block_->to_helper.pages_serial;
+    last_serial_ = std::max({last_serial_, block_->to_helper.pages_serial, block_->to_helper.next_serial});
     epoch_ = block_->to_helper.epoch + 1;  // told with the first list: one of before a Reset may still be read
     block_->version = BLOCK_VERSION;
     block_->bytes = sizeof(Block);
     return true;
   }
 
-  // The route's pages, shared with the helper. Route (a) first, (b) where (a)'s pages or their probe fail, else none.
+  // Pages of `kinds` (bits 1 << PageKind), shared with the helper by name; one that can not be made is not among the set's.
+  PageSet SharePages(uint32_t kinds) {
+    PageSet set = {.serial = ++last_serial_};
+    for (uint32_t kind = 0; kind < PAGE_KINDS; ++kind) {
+      if ((kinds & (1u << kind)) == 0) continue;
+      // By the decode pass: all pages of route (b), on route (a) an A8 texture's (CopyMip).
+      const bool written = route_ == ROUTE_DECODED || kind == PAGE_DECODED_R8;
+      const D3D11_TEXTURE2D_DESC desc = {.Width = PAGES[kind].width, .Height = PAGES[kind].height, .MipLevels = 1, .ArraySize = 1, .Format = PAGES[kind].format,
+                                         .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                         .BindFlags = D3D11_BIND_SHADER_RESOURCE | (written ? static_cast<UINT>(D3D11_BIND_UNORDERED_ACCESS) : 0u),
+                                         .MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED};
+      // The two typeless pages by their own format on either route: a view of a typeless one can't be made.
+      const DXGI_FORMAT read_format = (kind == PAGE_DECODED_R8 ? DXGI_FORMAT_R8_UINT : (kind == PAGE_DECODED_RGBA8 ? DXGI_FORMAT_R8G8B8A8_UINT : desc.Format));
+      const CD3D11_SHADER_RESOURCE_VIEW_DESC srv(D3D11_SRV_DIMENSION_TEXTURE2D, read_format, 0, 1);
+      const CD3D11_UNORDERED_ACCESS_VIEW_DESC uav(D3D11_UAV_DIMENSION_TEXTURE2D, read_format);
+      Page page;
+      HANDLE handle = nullptr;
+      Microsoft::WRL::ComPtr<IDXGIResource1> resource;
+      if (FAILED(device_->CreateTexture2D(&desc, nullptr, page.texture.GetAddressOf()))
+          || FAILED(device_->CreateShaderResourceView(page.texture.Get(), &srv, page.srv.GetAddressOf()))
+          || (written && FAILED(device_->CreateUnorderedAccessView(page.texture.Get(), &uav, page.uav.GetAddressOf())))
+          || FAILED(page.texture.As(&resource))
+          || FAILED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, PageName(GetCurrentProcessId(), set.serial, kind).c_str(),
+                                                 &handle))) {
+        continue;
+      }
+      page.handle.reset(handle);
+      set.pages[kind] = std::move(page);
+      set.kinds |= 1u << kind;
+    }
+    return set;
+  }
+
+  // The probes went over a page of every kind; from then on there is one where a texture needs it [NV: NVRHI d3d12-upload.cpp:137-163: a chunk
+  // is made when none that is there takes the bytes], and the block kinds, which nearly all of a game's textures are. The helper opens the
+  // next set beside the lists that still use this one, so that no list waits.
+  void NextPages() {
+    if (pages_.kinds == kinds_wanted_) {
+      next_pages_.reset();
+      return;
+    }
+    if (next_asked_ == kinds_wanted_) {
+      if (++next_lists_ < PROBE_LISTS) return;  // on its way, or it could not be made a moment ago
+      if (!std::exchange(next_late_logged_, true)) {
+        renodx::utils::log::w(std::format("[Total War] Hit materials: pages of kinds {:#x} did not come in {} lists, kinds {:#x} are there; asked for again (said once).",
+                                          kinds_wanted_, PROBE_LISTS, pages_.kinds));
+      }
+    }
+    next_asked_ = kinds_wanted_;
+    next_lists_ = 0;
+    next_pages_.reset();
+    if (PageSet next = SharePages(kinds_wanted_); next.kinds == kinds_wanted_) {
+      next_pages_ = std::move(next);
+    }
+  }
+
+  // The route's pages, one of every kind for the probes. Route (a) first, (b) where (a)'s pages or their probe fail, else none.
   bool MakePages() {
     D3D11_FEATURE_DATA_D3D11_OPTIONS options = {};
     D3D11_FEATURE_DATA_D3D11_OPTIONS5 options5 = {};
@@ -549,31 +631,13 @@ class PageWriter {
     if (route_ == ROUTE_NONE) {
       route_ = ROUTE_BYTES;
     }
+    uint32_t kinds = 0;
+    for (uint32_t kind = 0; kind < PAGE_KINDS; ++kind) kinds |= (OnRoute(kind, route_) ? 1u << kind : 0u);
     ClosePages();
-    ++pages_serial_;
-    for (uint32_t kind = 0; kind < PAGE_KINDS; ++kind) {
-      if (!OnRoute(kind, route_)) continue;
-      const bool decoded = route_ == ROUTE_DECODED;
-      const D3D11_TEXTURE2D_DESC desc = {.Width = PAGES[kind].width, .Height = PAGES[kind].height, .MipLevels = 1, .ArraySize = 1, .Format = PAGES[kind].format,
-                                         .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
-                                         .BindFlags = D3D11_BIND_SHADER_RESOURCE | (decoded ? static_cast<UINT>(D3D11_BIND_UNORDERED_ACCESS) : 0u),
-                                         .MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED};
-      // The two typeless pages by their own format on either route: a view of a typeless one can't be made.
-      const DXGI_FORMAT read_format = (kind == PAGE_DECODED_R8 ? DXGI_FORMAT_R8_UINT : (kind == PAGE_DECODED_RGBA8 ? DXGI_FORMAT_R8G8B8A8_UINT : desc.Format));
-      const CD3D11_SHADER_RESOURCE_VIEW_DESC srv(D3D11_SRV_DIMENSION_TEXTURE2D, read_format, 0, 1);
-      const CD3D11_UNORDERED_ACCESS_VIEW_DESC uav(D3D11_UAV_DIMENSION_TEXTURE2D, read_format);
-      Page& page = pages_[kind];
-      Microsoft::WRL::ComPtr<IDXGIResource1> resource;
-      const bool made = SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, page.texture.GetAddressOf()))
-                        && SUCCEEDED(device_->CreateShaderResourceView(page.texture.Get(), &srv, page.srv.GetAddressOf()))
-                        && (!decoded || SUCCEEDED(device_->CreateUnorderedAccessView(page.texture.Get(), &uav, page.uav.GetAddressOf())))
-                        && SUCCEEDED(page.texture.As(&resource))
-                        && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
-                                                                  PageName(GetCurrentProcessId(), pages_serial_, kind).c_str(), &page_handles_[kind]));
-      if (!made) {
-        NextRoute(std::format("a page of kind {} could not be shared", kind));
-        return false;
-      }
+    pages_ = SharePages(kinds);
+    if (pages_.kinds != kinds) {
+      NextRoute(std::format("pages of kinds {:#x} could not be shared", kinds & ~pages_.kinds));
+      return false;
     }
     pages_made_ = true;
     probing_ = true;
@@ -584,11 +648,8 @@ class PageWriter {
 
   void ClosePages() {
     pages_ = {};
-    for (HANDLE& handle : page_handles_) {
-      if (handle != nullptr) {
-        CloseHandle(std::exchange(handle, nullptr));
-      }
-    }
+    next_pages_.reset();
+    next_asked_ = 0;
   }
 
   void EndRoute(const std::string& reason) {
@@ -676,8 +737,10 @@ class PageWriter {
     return ((define.flags & DEFINE_ONE_CHANNEL) != 0) ? PAGE_DECODED_R8 : PAGE_DECODED_RGBA8;
   }
 
-  // The next place of `size` on a page, shelf by shelf; false: no room this frame.
+  // The next place of `size` on a page, shelf by shelf; false: no room this frame, or no page of this kind yet (NextPages).
   bool Place(PageKind kind, Box size, std::array<uint32_t, 2>* place) {
+    kinds_wanted_ |= 1u << kind;
+    if ((pages_.kinds & (1u << kind)) == 0) return false;
     Shelf shelf = shelves_[kind];
     if (shelf.x + size.width > PAGES[kind].width) {
       shelf = {.y = shelf.y + shelf.height};
@@ -704,7 +767,9 @@ class PageWriter {
     const uint32_t width = texture.define.size & 0xFFFFu;
     const uint32_t height = texture.define.size >> 16u;
     const uint32_t unit_texels = PAGES[kind].unit_texels;
-    if (route_ == ROUTE_BYTES) {
+    const auto format = static_cast<DXGI_FORMAT>(texture.define.view_format);
+    // A copy out of A8 into the R8 page would be dropped without a word: another format group.
+    if (route_ == ROUTE_BYTES && format != DXGI_FORMAT_A8_UNORM) {
       const D3D11_BOX box = {part[0] * unit_texels, part[1] * unit_texels, 0, std::min((part[0] + size.width) * unit_texels, Side(width, mip)),
                              std::min((part[1] + size.height) * unit_texels, Side(height, mip)), 1};
       Microsoft::WRL::ComPtr<ID3D11Resource> source;
@@ -714,13 +779,12 @@ class PageWriter {
       D3D11_TEXTURE2D_DESC desc = {};
       source_texture->GetDesc(&desc);
       const Source from = (texture.sources.empty() ? Source{} : texture.sources.front());
-      context_->CopySubresourceRegion(pages_[kind].texture.Get(), 0, place[0], place[1], 0, source.Get(),
+      context_->CopySubresourceRegion(pages_.pages[kind].texture.Get(), 0, place[0], place[1], 0, source.Get(),
                                       D3D11CalcSubresource(from.base_mip + mip, from.first_layer + texture.layer, desc.MipLevels), (whole ? nullptr : &box));
       return;
     }
-    const bool srgb = IsSrgb(static_cast<DXGI_FORMAT>(texture.define.view_format));
-    Dispatch((texture.array_view ? DECODE_ARRAY : DECODE), texture.views.front().Get(), pages_[kind].uav.Get(),
-             {part[0], part[1], mip, texture.layer, place[0], place[1], size.width, size.height, (srgb ? 1u : 0u)}, size);
+    Dispatch((texture.array_view ? DECODE_ARRAY : DECODE), texture.views.front().Get(), pages_.pages[kind].uav.Get(),
+             {part[0], part[1], mip, texture.layer, place[0], place[1], size.width, size.height, (IsSrgb(format) ? 1u : 0u) | (format == DXGI_FORMAT_A8_UNORM ? 2u : 0u)}, size);
   }
 
   enum Pass : uint32_t { DECODE, DECODE_ARRAY, HASH, HASH_UNORM, PASSES };
@@ -888,6 +952,7 @@ class PageWriter {
         continue;
       }
       const PageKind kind = KindOf(texture.define);
+      if ((pages_.kinds & (1u << kind)) == 0) continue;  // its page is on its way (NextPages): the other slots go on
       const auto& shape = PAGES[kind];
       const Box units = MipUnits(texture.define.size & 0xFFFFu, texture.define.size >> 16u, 0, shape.unit_texels);
       const uint32_t across = (units.width + shape.width - 1) / shape.width;
@@ -898,7 +963,7 @@ class PageWriter {
         std::array<uint32_t, 2> place = {};
         if (!Place(kind, size, &place)) return;
         CopyMip(texture, kind, 0, place, size, part, across * down == 1);
-        Dispatch(((kind == PAGE_BGRA8 || kind == PAGE_BGRX8) ? HASH_UNORM : HASH), pages_[kind].srv.Get(), hashes_uav_.Get(),
+        Dispatch(((kind == PAGE_BGRA8 || kind == PAGE_BGRX8) ? HASH_UNORM : HASH), pages_.pages[kind].srv.Get(), hashes_uav_.Get(),
                  {place[0], place[1], size.width, size.height, part[0], part[1], slot}, size);
       }
       job.done = true;
@@ -1116,16 +1181,19 @@ class PageWriter {
     }
     const List sent = std::exchange(sent_, {});
     if (output.serial != serial_) {
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+      ++test_untaken_;
+#endif
       ++lists_without_masks_;
       Again(sent);
       return;
     }
+    next_open_ = output.next_open;
     budget_bytes_ = output.budget_bytes;
     used_bytes_ = output.used_bytes;
     if (probing_) {
-      if (sent.pages_serial != pages_serial_) return;  // an answer about the route before: RGBA8 and R8 are probed on both
-      uint32_t asked = 0;
-      for (uint32_t kind = 0; kind < PAGE_KINDS; ++kind) asked |= (OnRoute(kind, route_) ? 1u << kind : 0u);
+      if (sent.pages_serial != pages_.serial) return;  // an answer about the route before: RGBA8 and R8 are probed on both
+      const uint32_t asked = pages_.kinds;
       uint32_t passed = output.probe_passed;
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
       if (test_refused_route_ == route_) {
@@ -1153,6 +1221,7 @@ class PageWriter {
       if ((passed & asked) == asked) {
         probing_ = false;
         route_known_ = true;
+        kinds_wanted_ = (route_ == ROUTE_DECODED ? 1u << PAGE_DECODED_R8 : (1u << PAGE_BLOCK_64) | (1u << PAGE_BLOCK_128));
       } else {
         NextRoute("a page's bytes came out different");
       }
@@ -1254,11 +1323,6 @@ class PageWriter {
     MasksWanted();
   }
 
-  struct Page {
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
-    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> uav;
-  };
   struct HashReadback {
     Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
     std::vector<uint32_t> slots;
@@ -1286,9 +1350,14 @@ class PageWriter {
   bool probes_sent_ = false;
   uint32_t probe_lists_ = 0;  // read since then
   uint32_t probe_waits_ = 0;  // those that said there was no memory for a probe
-  std::array<Page, PAGE_KINDS> pages_;
-  std::array<HANDLE, PAGE_KINDS> page_handles_ = {};  // held as long as the pages: an object's name ends with its last handle
-  uint32_t pages_serial_ = 0;
+  PageSet pages_;
+  std::optional<PageSet> next_pages_;  // until the helper has them open too
+  uint32_t last_serial_ = 0;           // of any pages
+  uint32_t kinds_wanted_ = 0;          // bits 1 << PageKind: a texture asked for a place on such a page
+  uint32_t next_asked_ = 0;            // the kinds a next set was made for, or could not be
+  uint32_t next_lists_ = 0;            // since then
+  bool next_late_logged_ = false;
+  uint32_t next_open_ = 0;             // the helper's word
   std::array<Shelf, PAGE_KINDS> shelves_;
   bool waited_ = false;
 

@@ -6,6 +6,8 @@
 //   vertex shader's behaviours too), another picture array: round puffs, no particle lost.
 // geometry: 4096 particles through the game's geometry shader 0x6B5F2587 (the sun as its camera) and through smoke_cards_list:
 //   the same cards across the sun, the same places in the picture, the same ones left out. Its planted fault: a mirrored card.
+//   Below 100 % (R-3191; written before its data) the map's shade is written in the view's own 8 x 8 groups and nowhere else. CONTROL: at
+//   100 % it is written everywhere.
 // faults (a program with a changed copy of rt_core.hpp, run.ps1): the second buffer always from its start, a picture's slot read
 //   wrong, the cards on without their behaviours, a draw with another picture array left out, two buffers refused, and that without
 //   the outputs' second making: each caught by the check it is meant for.
@@ -600,6 +602,37 @@ void Geometry() {
   };
   auto puffs = list_puffs();
   const auto view = ReadView<std::array<float, 16>>(objects.view_srv.Get(), 1)[0];
+  // How many texels of the shade keep a mark, in the groups of a 20 x 12 view and past them.
+  const auto marks_left = [&](UINT render_width, UINT render_height) {
+    constexpr std::array<FLOAT, 4> MARK = {0.25f, 0.25f, 0.25f, 0.25f};
+    context->ClearUnorderedAccessViewFloat(objects.dimmed_uav.Get(), MARK.data());
+    twattila::frame_history::render_width = render_width;
+    twattila::frame_history::render_height = render_height;
+    list_puffs();
+    twattila::frame_history::render_width = 0;
+    twattila::frame_history::render_height = 0;
+    ComPtr<ID3D11Resource> shade;
+    objects.dimmed_srv->GetResource(shade.GetAddressOf());
+    const D3D11_TEXTURE2D_DESC desc = {.Width = 64, .Height = 64, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16_UNORM, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Texture2D> copy;
+    Must(device->CreateTexture2D(&desc, nullptr, copy.GetAddressOf()), "the shade's copy");
+    context->CopyResource(copy.Get(), shade.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Must(context->Map(copy.Get(), 0, D3D11_MAP_READ, 0, &mapped), "map the shade");
+    std::array<int, 2> left = {};
+    for (UINT y = 0; y < desc.Height; ++y) {
+      const auto* row = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
+      for (UINT x = 0; x < desc.Width; ++x) left[(x < 24 && y < 16) ? 0 : 1] += (row[x] == 16384) ? 1 : 0;
+    }
+    context->Unmap(copy.Get(), 0);
+    return left;
+  };
+  constexpr int PAST = (64 * 64) - (24 * 16);
+  const auto below = marks_left(20, 12);
+  Check(below[0] == 0 && below[1] == PAST, std::format("a 20 x 12 view of 64 x 64: {} texels of its groups not written (bar 0), {} past them left alone (bar {})", below[0], below[1], PAST));
+  const auto whole = marks_left(0, 0);
+  Check(whole[0] == 0 && whole[1] == 0, std::format("CONTROL at 100 % {} texels are not written (bar 0)", whole[0] + whole[1]));
   const float* right = &view[0];
   const float* up = &view[4];
   const float* toward = &view[8];

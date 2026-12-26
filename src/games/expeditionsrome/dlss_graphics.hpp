@@ -29,7 +29,6 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <numeric>
 #include <shared_mutex>
 #include <span>
 #include <string>
@@ -87,26 +86,22 @@ struct ModeSettings {
   const char* name;
   float minimum_scale;
   float maximum_scale;
-  float live_percentage = 0;  // live render scale; Custom uses its slider
+  float live_percentage = 0;  // the share of the output it draws without a size of NVIDIA's; Custom uses its slider
+  // NVIDIA's own size for it (dlaa_bridge::RENDER_SIZES_*); none for Ultra Quality and Custom, shares of ours.
+  uint32_t nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_MODES;
 };
 
 constexpr std::array<ModeSettings, 8> AA_MODES = {{
     {.label = "Off (game TAA)", .name = "Off", .minimum_scale = 0, .maximum_scale = 0},
     {.label = "Native AA (100%)", .name = "Native AA", .minimum_scale = 1, .maximum_scale = 1, .live_percentage = 100},
-    // Live: UE renders ceil(size * percentage / 100); 66.66 and 33.33 give exactly 2560x1440 and 1280x720 at 4K.
-    {.label = "Quality (~67%)", .name = "Quality", .minimum_scale = .64f, .maximum_scale = .70f, .live_percentage = 66.66f},
-    {.label = "Balanced (~58%)", .name = "Balanced", .minimum_scale = .56f, .maximum_scale = .60f, .live_percentage = 58},
-    {.label = "Performance (50%)", .name = "Performance", .minimum_scale = .50f, .maximum_scale = .52f, .live_percentage = 50},
+    {.label = "Quality (~67%)", .name = "Quality", .minimum_scale = .64f, .maximum_scale = .70f, .live_percentage = 200.f / 3.f, .nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_QUALITY},
+    {.label = "Balanced (~58%)", .name = "Balanced", .minimum_scale = .56f, .maximum_scale = .60f, .live_percentage = 58, .nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_BALANCED},
+    {.label = "Performance (50%)", .name = "Performance", .minimum_scale = .50f, .maximum_scale = .52f, .live_percentage = 50, .nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_PERFORMANCE},
     {.label = "Custom (1-100%)", .name = "Custom", .minimum_scale = .01f, .maximum_scale = 1},
-    {.label = "Ultra Performance (~33%)", .name = "Ultra Performance", .minimum_scale = .32f, .maximum_scale = .35f, .live_percentage = 33.33f},
+    {.label = "Ultra Performance (~33%)", .name = "Ultra Performance", .minimum_scale = .33f, .maximum_scale = .35f, .live_percentage = 100.f / 3.f, .nvidia_mode = twattila::dlaa_bridge::RENDER_SIZES_ULTRA_PERFORMANCE},
     // Not an NVIDIA SDK mode: the common 77%.
     {.label = "Ultra Quality (77%)", .name = "Ultra Quality", .minimum_scale = .74f, .maximum_scale = .80f, .live_percentage = 77},
 }};
-
-// UE pads its render-size buffers to multiples of 4 (8 in later versions: switched to once seen). DLSS render sizes
-// are whole units of the output's aspect ratio in those multiples: the view fills its buffer and both axes get exactly
-// the same scale (no custom-scale shimmer; ATN, Shogun 2).
-static std::atomic<uint32_t> buffer_multiple = 4;
 
 // UE reuses 29C140B2/201C3D3D with reduced inputs at high screen percentages.
 // A shader hash identifies the compute contract, not the active render scale. From the seventh on (seen in the shader
@@ -344,11 +339,13 @@ constexpr auto GRAPHICS_SETTINGS = std::to_array<GraphicsSetting>({
     {"Shadow quality", L"r.Shadow.FadeResolution", "Distant object shadow fade", Better::LOWER, {KEEP, KEEP, KEEP, KEEP, 32.f},
      "Resolution at which distant objects' shadows fade out (smaller: later)."},
     {"Lighting and reflections", L"r.AmbientOcclusionLevels", "Ambient occlusion levels", Better::HIGHER, {KEEP, KEEP, 3.f, 3.f, KEEP},
-     "Detail levels of the ambient occlusion (shading in corners); 3 is the most."},
+     "Detail levels of the game's ambient occlusion (shading in corners); 3 is the most. GT-VBAO and ray-traced\n"
+     "ambient occlusion need it above 0 (the game's Post Processing at Low: 0) and look the same at every level."},
     {"Lighting and reflections", L"r.AmbientOcclusionMipLevelFactor", "Ambient occlusion detail (0: full)", Better::LOWER, {KEEP, .4f, .2f, 0.f, KEEP},
      "Detail of the ambient occlusion (0: full)."},
     {"Lighting and reflections", L"r.AOQuality", "Distance field ambient occlusion quality", Better::HIGHER, {KEEP, KEEP, 2.f, 2.f, KEEP},
-     "Quality of the large-scale (distance field) ambient occlusion."},
+     "Quality of the large-scale (distance field) ambient occlusion. No effect under GT-VBAO, ray-traced or\n"
+     "path-traced ambient occlusion."},
     {"Lighting and reflections", L"r.SSR.Quality", "Screen-space reflections", Better::HIGHER, {KEEP, 3.f, 4.f, 4.f, KEEP},
      "Quality of reflections on shiny surfaces."},
     // -1 (the game's): the post process volume's limit; 1: every roughness. Changes the look (ATN: wanted from Extreme).
@@ -385,14 +382,15 @@ constexpr auto GRAPHICS_SETTINGS = std::to_array<GraphicsSetting>({
     // In no preset but Max: they change the game's look (ATN's old Engine.ini had them). EXACT: the game's value
     // or this one. (Its distance field shadows / AO, contact and capsule shadows: the game has them at 1.)
     {OPTIONAL_GROUP, L"r.AmbientOcclusionMaxQuality", "Ambient occlusion at its highest quality", Better::EXACT, {KEEP, KEEP, KEEP, KEEP, -100.f},
-     "-100: ambient occlusion at its highest quality even where a level asks for less (100: the level's own)."},
+     "-100: the game's ambient occlusion at its highest quality even where a level asks for less (100: the level's\n"
+     "own). No effect under GT-VBAO or ray-traced ambient occlusion."},
     {OPTIONAL_GROUP, L"r.LensFlareQuality", "Lens flare quality", Better::EXACT, {KEEP, KEEP, KEEP, KEEP, 3.f},
      "3: higher quality (bokeh-shaped) lens flares; the game uses 2."},
     // UE 4.23's screen-space global illumination: one cvar (no r.SSGI.Enable / HalfRes in this exe). Registered with 0
     // (off, the game's); the renderer draws it while the value is above 0 and clamps the quality to 1..4.
     {OPTIONAL_GROUP, L"r.SSGI.Quality", "Screen-space global illumination", Better::EXACT, {KEEP, KEEP, KEEP, KEEP, 4.f},
      "Light bounces off nearby surfaces onto others (Unreal's own, screen-space). Brighter shade, slower.\n"
-     "1-4: rays per pixel (4: least noise).",
+     "1-4: rays per pixel (4: least noise). No effect while Global Illumination on Graphics 1 of 2 is on (the default).",
      {1.f, KEEP, KEEP}},
     // In no preset (a load-time trade-off, not quality): read when an area's shaders load.
     {"Loading", L"r.CreateShadersOnLoad", "Shaders on load", Better::EXACT, {KEEP, KEEP, KEEP, KEEP, 1.f},
@@ -570,6 +568,9 @@ struct Frame {
   uint64_t frame = 0;
   uint32_t width = 0;
   uint32_t height = 0;
+  // The TAA output's texture: the size above, or that rounded up to 4 pixels (Unreal's buffers), the picture at its top left.
+  uint32_t target_width = 0;
+  uint32_t target_height = 0;
   uint32_t source_width = 0;
   uint32_t source_height = 0;
   uint32_t render_width = 0;
@@ -686,7 +687,8 @@ inline bool Evaluate(Frame* frame, bool replace) {
       || render_width > frame->source_width || render_height > frame->source_height
       || std::floor(render_width) != render_width || std::floor(render_height) != render_height
       || taa[19][0] != frame->source_width || taa[19][1] != frame->source_height
-      || taa[20][0] != width || taa[20][1] != height || taa[22][0] != width || taa[22][1] != height
+      // The history's texture (the last output's: the shader samples it at uv x c20.xy - 0.5), then the picture in it.
+      || taa[20][0] != frame->target_width || taa[20][1] != frame->target_height || taa[22][0] != width || taa[22][1] != height
       || taa[23] != std::array<float, 4>{0, 0, width, height}
       || taa[24][0] != 0 || taa[24][1] != 0
       || !std::isfinite(taa[26][2]) || !std::isfinite(taa[26][3])
@@ -724,11 +726,6 @@ inline bool Evaluate(Frame* frame, bool replace) {
     SetStatus("Stock TAA: unsupported scale/layout for " + ModeName(frame->mode) + "; keep Fast or Ultra TAA and Temporal Upscaling ON below 100%",
               frame->generation);
     return false;
-  }
-  if (frame->temporal_upscaling && (frame->source_width != frame->render_width || frame->source_height != frame->render_height)
-      && buffer_multiple.exchange(8) != 8) {
-    renodx::utils::log::i("[Rome AA] The game pads ", frame->render_width, "x", frame->render_height, " to ",
-                          frame->source_width, "x", frame->source_height, ": render sizes in multiples of 8 from now on.");
   }
   for (uint32_t row = 118; row < 122; ++row) {
     for (const float value : view[row]) {
@@ -850,6 +847,10 @@ inline bool Evaluate(Frame* frame, bool replace) {
     const std::shared_lock lock(state.mutex);
     if (frame->generation != state.generation || frame->frame != state.frame || requested_mode.load() != frame->mode) return false;
   }
+  if (talesofarise::upscaling::AskOptimalSize(context, AA_MODES[static_cast<size_t>(frame->mode)].nvidia_mode, {frame->render_width, frame->render_height})) {
+    SetStatus("Stock TAA: waiting for NVIDIA's render size", frame->generation);
+    return false;
+  }
   const auto use = talesofarise::upscaling::Use();
   const bool nvidia_model = use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1;
   // UE's camera (row vectors, around the camera: the translated world) in metres, as everything the helper gets (the rays'
@@ -943,7 +944,7 @@ inline bool Evaluate(Frame* frame, bool replace) {
       context->CSSetShaderResources(0, 4, merge_inputs);
       context->CSSetUnorderedAccessViews(0, 1, merge_outputs, nullptr);
       context->Dispatch((frame->width + 7) / 8, (frame->height + 7) / 8, 1);
-      context->CopyResource(frame->target.Get(), runtime.merged.resource.Get());
+      context->CopySubresourceRegion(frame->target.Get(), 0, 0, 0, 0, runtime.merged.resource.Get(), 0, nullptr);
     }
   }
   runtime.performance.End(context);
@@ -1146,7 +1147,12 @@ constexpr auto OnCommand = [](Context& command) -> renodx::utils::command_action
       || uav.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || FAILED(target_resource.As(&frame->target))) return unsupported_texture();
   D3D11_TEXTURE2D_DESC target_desc = {};
   frame->target->GetDesc(&target_desc);
-  if (target_desc.Width != frame->width || target_desc.Height != frame->height || target_desc.MipLevels != 1
+  // A screen that does not divide by 4 (4K at 175% Windows scaling, 2194x1234: 2196x1236). The game's own pass writes nothing
+  // past the picture either (its shader tests c23.zw).
+  frame->target_width = target_desc.Width;
+  frame->target_height = target_desc.Height;
+  if ((target_desc.Width != frame->width && target_desc.Width != (frame->width + 3) / 4 * 4)
+      || (target_desc.Height != frame->height && target_desc.Height != (frame->height + 3) / 4 * 4) || target_desc.MipLevels != 1
       || target_desc.ArraySize != 1 || target_desc.SampleDesc.Count != 1
       || target_desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT
       || frame->target == frame->resources[0]) return unsupported_texture();
@@ -1402,32 +1408,12 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     }
   }
 
-  // The mode's render size: whole units of the output's aspect ratio, sides in buffer multiples (16:9 at 4K: 64x36,
-  // 60 steps), nearest to its scale. UE renders ceil(size * percentage / 100): the percentage written is a quarter
-  // pixel below the exact size. 0: the game's own.
+  // The mode's render size (engine_scale.hpp RenderPercentage). 0: the game's own.
   float render_percentage = 0.f;
   if (mode != AAMode::OFF && width != 0 && height != 0) {
-    const float scale = (mode == AAMode::DLSS_CUSTOM ? live.custom : AA_MODES[static_cast<size_t>(mode)].live_percentage) / 100.f;
-    const uint32_t multiple = buffer_multiple.load();
-    const uint32_t divisor = std::gcd(width, height);
-    const uint32_t units = std::lcm(multiple / std::gcd(multiple, width / divisor), multiple / std::gcd(multiple, height / divisor));
-    const uint32_t unit_width = width / divisor * units;
-    const uint32_t unit_height = height / divisor * units;
-    std::array<uint32_t, 2> render_size = {width, height};
-    if (scale < 1.f && unit_height * 20 <= height) {
-      const auto count = std::clamp(static_cast<uint32_t>(std::lround(scale * static_cast<float>(height / unit_height))), 1u, height / unit_height);
-      render_size = {count * unit_width, count * unit_height};
-    } else if (scale < 1.f) {
-      // No unit of 5% or finer (unusual aspect ratios): each side on its own.
-      const auto side = [&](uint32_t size) {
-        return std::clamp(static_cast<uint32_t>(std::lround(scale * static_cast<float>(size) / static_cast<float>(multiple))) * multiple, multiple, size);
-      };
-      render_size = {side(width), side(height)};
-    }
-    render_percentage = (render_size == std::array<uint32_t, 2>{width, height}
-                   ? 100.f
-                   : 100.f * std::min(static_cast<float>(render_size[0]) / static_cast<float>(width), static_cast<float>(render_size[1]) / static_cast<float>(height))
-                         - 25.f / static_cast<float>(std::max(width, height)));
+    const float percentage = (mode == AAMode::DLSS_CUSTOM ? live.custom : AA_MODES[static_cast<size_t>(mode)].live_percentage);
+    render_percentage = talesofarise::engine_scale::RenderPercentage(
+        {width, height}, percentage / 100.f, talesofarise::upscaling::OptimalSize(AA_MODES[static_cast<size_t>(mode)].nvidia_mode));
   }
 
   // Live render scale: find r.ScreenPercentage once, then keep it at the mode's value.
@@ -1601,8 +1587,15 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   const bool gtvbao = ao_method_constant != nullptr && *ao_method_constant >= 1.f;
   const bool our_ao = gtvbao || (ray_tracing_installed && (ray_tracing_settings.ambient_occlusion || ray_tracing_settings.path_ambient));
   bool wrote = false;
-  const bool upscaling = live.controlling && render_percentage > 0.f && render_percentage < 100.f;
-  const float render_scale = (upscaling ? render_percentage / 100.f : 1.f);
+  // Live Render Scale's share of the output; without it (the game's Screen Percentage) the last temporal pass's.
+  float render_scale = 1.f;
+  const auto input_width = static_cast<uint32_t>(seen_input.load());
+  if (live.controlling && render_percentage > 0.f) {
+    render_scale = std::min(render_percentage / 100.f, 1.f);
+  } else if (mode != AAMode::OFF && input_width != 0 && input_width < width) {
+    render_scale = static_cast<float>(input_width) / static_cast<float>(width);
+  }
+  const bool upscaling = render_scale < 1.f;
   for (size_t index = 0; graphics.available && index < GRAPHICS_SETTINGS.size(); ++index) {
     auto& entry = graphics.entries[index];
     if (entry.cvar.values[0] == nullptr) continue;
@@ -1826,7 +1819,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                   "In its place, also setting the game's render scale: DLSS: NVIDIA's (RTX), the best. FSR: AMD's, FSR 4 on\n"
                   "Radeon RX 6000 and newer, else 3.1. XeSS: Intel's, any GPU.\n"
                   "Every ray-traced effect needs an upscaler. Needs renodx-tw-dlaa64.exe and its DLLs in the game folder.",
-    .in_game_aa_note = "In-game Anti-Aliasing must be Fast or Ultra with Temporal Upscaling on for DLSS, FSR and XeSS.",
+    .in_game_aa_note = "In-game Anti-Aliasing must be Fast or Ultra with Temporal Upscaling on, dynamic resolution off, for DLSS,\n"
+                       "FSR and XeSS.",
     .reset_tooltip = "Everything on this page but Anti-Aliasing and Upscaling at its default: Bend Screen-Space Shadows and\n"
                      "GT-VBGI, the game's ambient occlusion and reflections.",
     .no_rays_tooltip = "No ray tracing: Bend Screen-Space Shadows and GT-VBGI, the game's ambient occlusion and reflections. The\n"
@@ -1971,10 +1965,8 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
           .default_value = 1.f,
           .label = "Live Render Scale",
           .section = TOOLS_SECTION,
-          .tooltip = "DLSS sets the game's render scale (Screen Percentage) from the Upscaling Mode, at once: DLAA 100%, Ultra\n"
-                     "Quality 77%, Quality 66.66%, Balanced 58%, Performance 50%, Ultra Performance 33.33%, Custom its row.\n"
-                     "Off: set Screen Percentage in the game's menu (it stops at 50%). The game's Anti-Aliasing Off puts its\n"
-                     "own value back.",
+          .tooltip = "The Upscaling Mode sets the game's render scale (Screen Percentage), at once. Off: set Screen Percentage in\n"
+                     "the game's menu (it stops at 50%). Anti-Aliasing at Game's TAA puts the game's own value back.",
           .is_visible = upscaling,
       },
       new Setting{
@@ -1984,8 +1976,8 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
           .default_value = 1.f,
           .label = "Replace the Game's TAA Pass (Faster)",
           .section = TOOLS_SECTION,
-          .tooltip = "DLSS writes straight into the game's TAA output and the game's TAA pass is skipped. Off: the game's TAA\n"
-                     "runs first and DLSS is merged with its alpha.",
+          .tooltip = "The upscaler's picture replaces the game's TAA, whose pass is skipped. Off: the game's TAA runs first and\n"
+                     "keeps its alpha.",
           .is_visible = upscaling,
       },
       // What the upscaler did (the timings measured only while this is drawn).
@@ -2076,7 +2068,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
   });
 
   // Graphics 2 of 2: the presets (every setting but shaders on load gets the preset's value, KEEP: the game's, so none keeps
-  // an older choice; contact shadows only in Game's own and Max), then each group's settings in its own section with their
+  // an older choice; contact shadows on only in Max), then each group's settings in its own section with their
   // saved choices.
   talesofarise::graphics_table::Prepare(GRAPHICS_SECTION, GRAPHICS_SETTINGS, graphics.entries);
   const auto apply_preset = [](size_t preset_index) {
@@ -2106,11 +2098,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
       entry.choice = (found == entry.choices.end() ? 0 : static_cast<int>(found - entry.choices.begin()) + 1);
       talesofarise::graphics_table::SaveChoice(GRAPHICS_SECTION, entry);
     }
-    if (preset_index == 0) {
-      renodx::utils::settings::UpdateSettings({{"ContactShadowsLength", 0.f}});
-    } else if (preset_index == MAX_PRESET) {
-      renodx::utils::settings::UpdateSettings({{"ContactShadowsLength", CONTACT_SHADOWS_MAX * 100.f}});
-    }
+    renodx::utils::settings::UpdateSettings({{"ContactShadowsLength", (preset_index == MAX_PRESET ? CONTACT_SHADOWS_MAX * 100.f : 0.f)}});
   };
   settings->push_back(new Setting{.value_type = SettingValueType::TEXT,
                                   .label = "Applied live; a preset never lowers the game's own settings.",
@@ -2161,7 +2149,9 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
                      "edges. 0: off. Off while ray-traced sun shadows or Bend Screen-Space Shadows are on. Max preset: 3%.",
           .max = 10.f,
           .format = "%.1f%%",
-          .is_enabled = [] { return screen_space_shadows_rows.enabled == 0.f; },
+          .is_enabled = [] {
+            return screen_space_shadows_rows.enabled == 0.f && !(ray_tracing_installed && ray_tracing_settings.sun_shadows);
+          },
       });
     }
   }
@@ -2319,6 +2309,10 @@ inline void Uninstall() {
       if (entry.controlling) entry.cvar.Set(entry.game_value);
       entry.controlling = false;
     }
+    if (live.controlling && live.finder.phase() == talesofarise::engine_scale::Finder::Phase::FOUND) {
+      live.finder.Set(live.game_value);
+    }
+    live.controlling = false;
     graphics.console.Refresh();
     RestoreTextureLodBias();
     for (auto& patch : jitter_position_patches) talesofarise::code_patch::ApplyCodePatch(&patch, false);

@@ -38,6 +38,7 @@ class SceneTest {
 
   void RunHoles() {
     if (!picture_->Create()) return Check(false, "Holes: the picture's scene");
+    MovesAsStill();
     TemporalTest temporal(picture_);
     SpatialTest spatial(picture_);
     for (const LeafForm form : {LeafForm::ALPHA_TESTED, LeafForm::MICROMAPS}) {
@@ -66,29 +67,60 @@ class SceneTest {
   }
 
  private:
-  // A pass at a time from the same input, the _omm kernel and the plain one: the leaves' squares are wholly solid or wholly
-  // clear, so both forms' rays have the same hits, and a pixel's path the same light (T-2's limits: two shader models are two
-  // compilations of the same float math). Control: every micromap state solid.
-  void FormsAgree() {
-    struct Pass {
-      const char* name;
-      size_t lit = 0;
-      size_t off = 0;
-      double plain = 0.;
-      double other = 0.;
-      void Add(const std::vector<Stored>& by_alpha_test, const std::vector<Stored>& by_micromaps) {
-        for (size_t pixel = 0; pixel < by_alpha_test.size(); ++pixel) {
-          const double a = by_alpha_test[pixel].Luminance();
-          const double b = by_micromaps[pixel].Luminance();
-          if (!(a > 0.) && !(b > 0.)) continue;
-          ++lit;
-          off += (std::abs(a - b) > 0.01 * std::max(a, b)) ? 1 : 0;
-          plain += a;
-          other += b;
-        }
+  // The stored paths' light of one kind of leaves against another's, pixel by pixel.
+  struct Pass {
+    const char* name;
+    const char* against = "the plain form's";
+    size_t lit = 0;
+    size_t off = 0;
+    double plain = 0.;
+    double other = 0.;
+    void Add(const std::vector<Stored>& known, const std::vector<Stored>& tested) {
+      for (size_t pixel = 0; pixel < known.size(); ++pixel) {
+        const double a = known[pixel].Luminance();
+        const double b = tested[pixel].Luminance();
+        if (!(a > 0.) && !(b > 0.)) continue;
+        ++lit;
+        off += (std::abs(a - b) > 0.01 * std::max(a, b)) ? 1 : 0;
+        plain += a;
+        other += b;
       }
-      std::string Text() const { return std::format("{}: {} of {} lit paths have other light than the plain form's ({:.3f} %), all together {:.6f} of it", name, off, lit, 100. * static_cast<double>(off) / static_cast<double>(std::max<size_t>(lit, 1)), other / plain); }
-    };
+    }
+    // T-2's limits: two shader models are two compilations of the same float math.
+    bool Agrees() const { return lit >= 300 && off * 200 <= lit && std::abs((other / plain) - 1.) <= 0.005; }
+    std::string Text() const { return std::format("{}: {} of {} lit paths have other light than {} ({:.3f} %), all together {:.6f} of it", name, off, lit, against, 100. * static_cast<double>(off) / static_cast<double>(std::max<size_t>(lit, 1)), other / plain); }
+  };
+
+  // New paths past leaves with slanted holes that move, their corners and UVs the scene's vertices (rt_scene.hlsli MovingVertices), against
+  // the same leaves as a still mesh: the same hits. Control: two of the moving ones' UVs swapped (MUTANT_UVS_SWAPPED).
+  void MovesAsStill() {
+    Pass moving{.name = "moving leaves", .against = "still ones'"};
+    Pass swapped{.name = "moving leaves with two UVs swapped", .against = "still ones'"};
+    for (uint32_t repeat = 0; repeat < 4; ++repeat) {
+      Chain chain(picture_);
+      chain.frame.lean = false;
+      chain.Restart(900 + (repeat * 8));
+      const auto paths = [&](uint32_t sheet, const std::vector<std::string>& defines) {
+        picture_->more_defines = defines;
+        const bool run = picture_->HangSheet(sheet) && chain.Pass("", {"PICTURE_GBUFFER"}) && chain.Pass("rt_pt_initial.hlsl", {});
+        picture_->more_defines.clear();
+        if (run) return picture_->Reservoirs(chain.Slot());
+        Check(false, "Holes: the leaves' paths");
+        return std::vector<Stored>(PICTURE_PIXELS);
+      };
+      if (!picture_->HangSheet(SLANTED_LEAVES) || !chain.Paths(second_)) return Check(false, "Holes: the still leaves");
+      const std::vector<Stored> still = paths(SLANTED_LEAVES, {});
+      moving.Add(still, paths(MOVING_LEAVES, {}));
+      swapped.Add(still, paths(MOVING_LEAVES, {"MUTANT_UVS_SWAPPED"}));
+    }
+    Check(moving.Agrees(), "Holes, " + moving.Text());
+    Check(swapped.off * 100 >= swapped.lit, "Holes control, " + swapped.Text());
+    if (!picture_->HangSheet(0)) Check(false, "Holes: the sheet down");
+  }
+
+  // A pass at a time from the same input, the _omm kernel and the plain one: the leaves' squares are wholly solid or wholly
+  // clear, so both forms' rays have the same hits, and a pixel's path the same light. Control: every micromap state solid.
+  void FormsAgree() {
     Pass fresh{.name = "the new paths"};
     Pass solid{.name = "every state solid"};
     Pass temporal{.name = "the temporal pass"};
@@ -123,7 +155,7 @@ class SceneTest {
       spatial.Add(shared[0], shared[1]);
     }
     for (const Pass& pass : {fresh, temporal, spatial}) {
-      Check(pass.lit >= 300 && pass.off * 200 <= pass.lit && std::abs((pass.other / pass.plain) - 1.) <= 0.005, "Holes, the _omm form, " + pass.Text());
+      Check(pass.Agrees(), "Holes, the _omm form, " + pass.Text());
     }
     Check(solid.off * 100 >= solid.lit, "Holes control, " + solid.Text());
     if (!picture_->TakeForm(LeafForm::ALPHA_TESTED) || !picture_->HangSheet(0)) Check(false, "Holes: the sheet down");
@@ -186,8 +218,13 @@ class SceneTest {
       empty += (after[pixel].Luminance() > 0.f) ? 0 : 1;
     }
     const std::string text = std::format("{}: {} pixels keep an old path; {} of the {} with history end without light, {} of their new paths had none", test, box.kept, empty, box.found, own_empty);
-    if (metres < 6. || (box.kept < 100 && step > 0.)) {
-      std::printf("%s %s\n", (metres < 6.) ? "    " : "FAIL (open, not counted)", text.c_str());
+    if (metres < 6.) {
+      std::printf("     %s\n", text.c_str());
+    } else if (box.kept < 100 && step > 0.) {
+      // NVIDIA's shipped pass itself: it asks from last frame's surface, which now lies inside the box, through this frame's scene [NV:
+      // RTXDI-Library PT/TemporalResampling.hlsli:244, :353; RTXDI FullSample RAB_VisibilityTest.hlsli:148-151]. The bar waits for last
+      // frame's scene in this pass (-D PT_BODY_POINTS=3 with PT_LAST_SCENE, Falcor's option for moving scenes; R-2735).
+      std::printf("FAIL (open, not counted) %s: NVIDIA's shipped form, until last frame's scene is there (R-2735)\n", text.c_str());
     } else {
       Check(box.kept >= 100, text);
     }

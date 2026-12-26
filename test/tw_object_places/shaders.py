@@ -34,8 +34,10 @@ for name, kernel, change in BUILDS:
 if (out / "kept_boxes.cso").read_bytes() != (out / "kept_boxes_base.cso").read_bytes():
     sys.exit("B16 FAIL: rt_kept_boxes is not the bytes it was")
 print("B16 PASS rt_kept_boxes is the bytes it was")
+# And the last one where a mesh without room was forgotten (parent.yaml): B27 and S27 must fail over it.
 core = "src/games/twattila/rt_core.hpp"
-(out / "rt_core_base.hpp").write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{BASE}:{core}"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
-(out / "base.yaml").write_text(json.dumps({"version": 0, "case-sensitive": "false", "use-external-names": "false", "roots": [
-    {"name": (repo / core).parent.resolve().as_posix(), "type": "directory", "contents": [
-        {"name": "rt_core.hpp", "type": "file", "external-contents": (out / "rt_core_base.hpp").resolve().as_posix()}]}]}, indent=1), encoding="utf-8")
+for name, commit in (("base", BASE), ("parent", "405fd55fc")):
+    (out / f"rt_core_{name}.hpp").write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{commit}:{core}"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
+    (out / f"{name}.yaml").write_text(json.dumps({"version": 0, "case-sensitive": "false", "use-external-names": "false", "roots": [
+        {"name": (repo / core).parent.resolve().as_posix(), "type": "directory", "contents": [
+            {"name": "rt_core.hpp", "type": "file", "external-contents": (out / f"rt_core_{name}.hpp").resolve().as_posix()}]}]}, indent=1), encoding="utf-8")

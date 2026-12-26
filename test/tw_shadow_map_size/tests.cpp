@@ -17,6 +17,8 @@
 //    half copies over the game's 2048 / 1024 targets give the game's result to the bit at 0.5 and the 4 x 4 deepest at 0.25,
 //    the kept maps' copy the game's result halved / quartered; a caster drawn with the game's calls is read where the fog
 //    reads it (uv x the constants' size).
+// 7. The rows at the start: each decides the maps' size only where the page shows it, Shadow Maps Under Rays under the rays' sun
+//    shadows, Shadow Map Size without them, whatever is saved in the other.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -42,6 +44,11 @@ namespace size = twwarhammer3::shadow_map_size;
 
 static std::mutex log_mutex;
 static std::vector<std::string> log_lines;
+// A module with ReShade's names, where the add-on's events would go: parts 1 to 6 call them themselves.
+extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+static int registered_events = 0;
+extern "C" __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event, void*) { ++registered_events; }
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
   const std::unique_lock lock(log_mutex);
   log_lines.emplace_back(message);
@@ -695,6 +702,30 @@ int main(int argc, char** argv) {
       size::OnDestroyResource(nullptr, {reinterpret_cast<uint64_t>(made_map.texture.Get())});
     }
     size::made_size = LARGER;
+  }
+
+  // 7.
+  {
+    struct Start {
+      float larger;
+      float smaller;
+      bool rays;
+      uint32_t made;
+    };
+    uint32_t wrong = 0;
+    for (const Start& start : {Start{0.f, 0.f, false, 4096}, Start{0.f, 0.f, true, 4096}, Start{1.f, 0.f, false, 8192}, Start{1.f, 0.f, true, 4096},
+                               Start{0.f, 1.f, true, 2048}, Start{0.f, 2.f, true, 1024}, Start{0.f, 2.f, false, 4096}, Start{1.f, 2.f, true, 1024},
+                               Start{1.f, 2.f, false, 8192}}) {
+      size::row = start.larger;
+      size::smaller_row = start.smaller;
+      registered_events = 0;
+      size::Install(start.rays);
+      const bool right = size::made_size == start.made && (registered_events != 0) == (start.made != GAME);
+      std::printf("start: Shadow Map Size %g, Shadow Maps Under Rays %g, rays %d: maps %u (want %u), %d events%s\n", start.larger, start.smaller, start.rays ? 1 : 0,
+                  size::made_size, start.made, registered_events, (right ? "" : " WRONG"));
+      wrong += (right ? 0u : 1u);
+    }
+    CHECK(wrong == 0);
   }
   std::printf("PASS\n");
   return 0;

@@ -75,6 +75,18 @@ struct Texture {
   ComPtr<ID3D11UnorderedAccessView> uav;
 };
 
+// The ground's material at the frame's hits (rt_material_table.hpp TakeGround; Shared::rt_ground_sums on).
+struct GroundRequest {
+  std::array<ID3D11Texture2D*, RT_GROUND_SUMS> sums = {};  // of `generation`; null: there are none
+  bool send_sums = false;                                  // the helper holds none of them
+  uint32_t generation = 0;
+  uint32_t size = 0;
+  uint32_t join = 0;  // the form + 1; 0: no material
+  uint32_t blends = 0;
+  std::array<std::array<float, 4>, RT_GROUND_LEVELS> levels = {};
+  std::array<uint32_t, RT_GROUND_MAPS> maps = {};
+};
+
 // The materials of a frame's placed draws (rt_material_table.hpp; Shared::rt_vertex_values on).
 struct MaterialRequest {
   uint64_t vertex_values = 0;
@@ -85,8 +97,11 @@ struct MaterialRequest {
   std::span<const RtMaterial> materials;
   std::span<const std::array<uint8_t, RT_CONSTANT_ROW_BYTES>> places;
   std::span<const RtSurface> surfaces;
+  uint64_t moving_values = 0;
+  std::span<const RtSurface> moving_surfaces;  // RT_SURFACES + 1 on
   std::span<const uint32_t> capture_surfaces;  // as TraceRequest::captures
   std::span<const uint32_t> capture_values;
+  GroundRequest ground;
 };
 
 // A ray tracing request (rt_scene.hpp): its flags and settings, the frame's new captures (a leaf's opacity mask slice
@@ -94,6 +109,7 @@ struct MaterialRequest {
 struct TraceRequest {
   uint32_t flags = 0;  // RT_SUN_SHADOWS, RT_AMBIENT_OCCLUSION
   uint32_t kept_frames = 0;  // Shared::rt_kept_frames
+  uint32_t room_cut = 0;  // Shared::rt_room_cut
   float ambient_range = 2.f;
   uint32_t ambient_rays = 2;
   float sun_softness = 0.f;  // the sun's angular radius in degrees (0: hard shadows)
@@ -129,9 +145,12 @@ struct TraceRequest {
   bool lobe_guide = false;   // RT_SCENE_RAY_REGENERATION's trace and Light Bounce: the guides' roughness is RT_REFLECTION_LOBE_GUIDE's
   uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
   std::span<const RtLight> all_lights;  // v46, Torch and Fire Lights "All": RT_LISTED_LIGHTS at most; empty: only `lights`
-  bool lights_for_smoke = false;        // v75: all_lights are for the smoke's store alone (RT_LIST_SMOKE)
+  bool lights_for_smoke = false;        // v75: all_lights are for the smoke's store and the fog march alone (RT_LIST_SMOKE)
   float middle_grey = 0.f;              // Shared::rt_middle_grey
-  uint32_t volume_quality = RT_VOLUME_AUTO;  // Shared::rt_volume_quality, with RT_DI_LIGHT_VOLUME_SMOKE
+  uint32_t volume_quality = RT_VOLUME_AUTO;  // Shared::rt_volume_quality, with RT_DI_LIGHT_VOLUME_SMOKE or RT_DI_LIGHT_VOLUME
+  std::span<const RtLight> air_lights;       // Shared::rt_air_lights, RT_MAX_LIGHTS at most
+  float smoke_torch_light = 0.f;             // Shared::rt_volume_fill
+  float smoke_brightness = 1.f;              // Shared::rt_smoke_brightness
   MaterialRequest materials;            // v77
 };
 
@@ -158,6 +177,11 @@ struct BounceRequest {
   float sharc_scene_scale = 0.f;  // Shared::rt_sharc_scene_scale (0: the helper's)
   bool guides = false;
   uint32_t restir_flags = 0;  // Shared::rt_restir_flags: RT_RESTIR_*
+  // The shine and mirrors in the shared paths (RT_REFLECTION_UNIFIED) and their cube: ReflectRequest's fields.
+  uint32_t reflection_flags = 0;
+  uint32_t environment_size = 0;
+  uint32_t environment_count = 0;
+  float strength = 1.f;       // Shared::rt_bounce_strength
 };
 
 // A DI request (v35, Path-Traced Torch Light; the addon's at the frame's first main-view light draw, after its light-surface
@@ -208,7 +232,7 @@ struct FrameRequest {
   HWND window = nullptr;
   uint32_t multiplier = 0;
   bool reflex_boost = false;
-  uint32_t frame_limit = 0;  // Reflex's, rendered frames per second (0: none)
+  uint32_t frame_limit = 0;  // Reflex's or Xe Low Latency's, frames per second (0: none)
   uint32_t preset = 0;       // NVIDIA's A-C as 1-3 (0: the driver's)
   bool hud_recomposition = false;
   uint32_t debug_view = 0;  // 1 the HUD-less image, 2 the UI layer tinted (0: off)
@@ -248,25 +272,35 @@ struct PrepareOptions {
   // `bridge.depth`'s: R32_FLOAT, or R16_FLOAT (anti_aliasing.hpp's test switch) [NV: ibid. 3.3, "any format with one
   // channel in it"].
   DXGI_FORMAT depth_format = DXGI_FORMAT_R32_FLOAT;
+  // `bridge.color`'s and, one format for both, the colour before the see-through things' (RR_EXTRA_COLOR_BEFORE) [NV: DLSS-RR
+  // Integration Guide 310.9.16 3.4.11].
+  DXGI_FORMAT color_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
   bool fg_haze = false;           // `bridge.fg_haze` (Shared::fg_haze), with DLSS's, FSR's or Auto's frame generation
   bool glow_guide = false;        // `bridge.rr_diffuse_albedo` (Shared::rr_diffuse_albedo), with the guides
   bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment) and an R16_FLOAT `rt_specular`, with the reflections
+  bool fog_sky = false;           // `bridge.rt_environment` with slices 6 to 11: the cube the game's fog reads
   bool specular_f0 = false;       // `bridge.specular_f0` (Shared::specular_f0), with the guides and ray tracing
   // Path-Traced Torch Light's (dlaa_bridge.h RT_DI_LIGHTS), with ray tracing: `bridge.rt_light_surface` and
   // `bridge.rt_di_light`. RENODX_TW_DI_NO_SURFACE=1 (test switch) leaves the light surface out (handle 0: the helper runs
   // no DI, rt_di_ok reads 0).
   bool torch_di = false;
+  // With `torch_di`: `bridge.rt_sun_share` (Shared::rt_sun_share, RT_DI_SUN), and with Coloured Shadows its colour, `bridge.rt_sun_share_tint`.
+  bool sun_share = false;
+  bool sun_share_tint = false;
   bool geo_normal = false;  // `bridge.rt_geo_normal` (Shared::rt_geo_normal), with ray tracing
   bool fog_smoke = false;  // `bridge.rt_smoke_map` and `bridge.rt_smoke_views` (Fog Shadows with Smoke Shadows), with ray tracing
   bool fsr_masks = false;  // `bridge.fsr_masks` (Shared::fsr_masks), with FSR
   // Late light's (Shared::rt_late_depth and the three after it), with ray tracing: `bridge.rt_late_*`.
   bool late_light = false;
   bool water_lobe = false;  // `bridge.rt_water_lobe` (Far Water From Waves), with ray tracing
-  // `bridge.rt_volume_light` and `bridge.rt_volume_age` (torch light for smoke), with ray tracing: their cells across and down
-  // (VolumeCells; 0: none).
-  std::array<uint32_t, 2> volume_cells = {};
+  // `bridge.rt_volume_light` and the three after it (torch light for smoke), with ray tracing: the store's cells across and down
+  // and its slices (VolumeCells; 0: none).
+  std::array<uint32_t, 3> volume_cells = {};
+  // Without those: `bridge.rt_volume_light` and `bridge.rt_volume_age` for the sun's share alone. Its cells are counted in the set's own pixels,
+  // so that no step of the upscaler makes the set anew [OURS OP-460: RTX Remix counts render pixels, rtx_global_volumetrics.cpp:827-845].
+  bool volume_sun = false;
   // With ray tracing, what an effect alone fills (off: handle 0, the helper runs that effect not at all): `bridge.rt_light` and
   // `bridge.rt_bounce` (the Light Bounce's and the reflections'), `bridge.rt_light_mask` (the local lights'), `bridge.rt_tint`
   // (Coloured Shadows'). 174 MB at 4K.
@@ -276,6 +310,7 @@ struct PrepareOptions {
   // The textures the pixels' places take turns in (`bridge.rt_places`, TakePlaces), with ray tracing: 2, or 3 with the water's own
   // places; 1: `bridge.rt_positions` alone, last frame's copied in the helper.
   uint32_t places = 1;
+  bool fog_march = false;  // `bridge.rt_fog_march` (Fog Light), with ray tracing
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -350,6 +385,31 @@ struct SetAsked {
   bool operator==(const SetAsked&) const = default;
 };
 
+// What the player chose that asks for a DLSS feature of its own, beside the output size.
+struct DlssChoice {
+  uint32_t upscaler = UPSCALER_DLSS;  // or the game's own number for it
+  uint32_t ray_reconstruction = 0;
+  uint32_t preset = 0;
+  float quality = 0.f;  // the render scale, or the game's own number of the mode
+  bool operator==(const DlssChoice&) const = default;
+};
+
+// DLSS refused (the helper's dlss_refused): FSR in its place. Asked for again only once the player's choice or the output size is
+// another one [NV: RTX Remix a437ee8 rtx_dlss.cpp:200-215 changes the player's upscaler itself, so it too waits for the player].
+struct DlssRefusal {
+  std::shared_mutex mutex;  // the settings' thread reads and writes it too
+  uint32_t refused = 0;     // DLSS_REFUSED_*
+  bool ask_again = false;   // told with the next request
+  DlssChoice choice;        // the last one told while DLSS was not refused
+  std::array<UINT, 2> output = {};
+  std::string text;         // the player's: why
+
+  void AskAgain() {
+    refused = 0;
+    ask_again = true;
+  }
+};
+
 struct Bridge {
   Watchdog watchdog;
   // The last evaluation ran Ray Reconstruction: the addon's own denoisers (Light Bounce, AO filter, the reflections'
@@ -363,9 +423,7 @@ struct Bridge {
   // asks as a use, so the rays' would keep its memory for the session (main.cpp: rr_used).
   bool reconstruction_dropped = false;
   bool rr_refused = false;  // the helper's last word on it (logged when it changes)
-  // DLSS could not start on this GPU (the helper's dlss_refused): FSR in its place until the game restarts (DlssRefused;
-  // read by the settings' thread too).
-  std::atomic<bool> dlss_refused = false;
+  DlssRefusal dlss_refusal;
   // This graphics card or its driver has no DirectX Raytracing 1.1 (NO_RAY_TRACING): the settings run without rays (RaysRefused).
   std::atomic<bool> rays_refused = false;
   // The colour last written into `color` is the light's square root (the upscaler's input for L, M, Ray Reconstruction): the
@@ -406,6 +464,8 @@ struct Bridge {
   RtMaterialData* material_data = nullptr;
   uint32_t material_generation = 0;  // whose materials the mapping holds, and how many
   uint32_t material_count = 0;
+  uint32_t ground_generation = 0;  // the ground's sums that went to the helper last, and the request's frame
+  uint32_t ground_frame = 0;
   bool started = false;
   bool failed = false;
   // Fresh helpers started after GPU resets this game session (HELPER_EXIT_RESTART; Shutdown keeps both) and the next
@@ -456,9 +516,13 @@ struct Bridge {
   // v68, PrepareOptions::fog_smoke's: the smoke's maps for the fog (no views here: smoke_map.hpp makes its own) and their places.
   Texture rt_smoke_map;
   Texture rt_smoke_views;
-  // v75, PrepareOptions::volume_cells': torch light for smoke, two sets, and their age.
+  // v75, PrepareOptions::volume_cells': torch light for smoke, two sets, and their age; v87: the same light without its shadows and the
+  // torches it came from. volume_sun's: the first two alone.
   std::array<Texture, 2> rt_volume_light;
   std::array<Texture, 2> rt_volume_age;
+  std::array<Texture, 2> rt_volume_all;
+  std::array<Texture, 2> rt_volume_torches;
+  Texture rt_fog_march;   // PrepareOptions::fog_march's
   Texture rt_tint;        // v19: Coloured Shadows' filter (as rt_visibility)
   // The reflections' (v8, made when they are on): the reflected light and the specular occlusion out; Ray
   // Reconstruction's specular hit distance (v17), written by this frame's reflections, ray-traced or the screen-space
@@ -470,6 +534,9 @@ struct Bridge {
   Texture rr_hit_distance;
   bool hit_distance_written = false;
   bool normals_bent = false;  // this frame's whole reflections put their lobes' normals into `normals`, the water's among them
+  // The frame of this frame's traced bounce request with RT_REFLECTION_UNIFIED, for Evaluate (its caller counts other frames than
+  // the requests'); UINT32_MAX: none, or the picture does not show those paths' shine.
+  uint32_t unified_frame = UINT32_MAX;
   // D-17 F1 (R-684): Prepare's `hit_distance_fill`; the texture holds what a pixel without a traced reflection gets: all
   // RR_SKY_HIT_DISTANCE (cleared by Evaluate) or, 64-bit Attila, by its roughness (anti_aliasing WriteGuides), until a reflections
   // request may have written it.
@@ -478,6 +545,9 @@ struct Bridge {
   // PrepareOptions::torch_di's (v32 fields): the light surface the add-on packs, the two DI textures the helper writes.
   Texture rt_light_surface;
   std::array<Texture, 2> rt_di_light;
+  // PrepareOptions::sun_share's and sun_share_tint's (v67 fields), cleared by the add-on, written by the helper.
+  Texture rt_sun_share;
+  Texture rt_sun_share_tint;
   // PrepareOptions::late_light's (v72 fields): the late surfaces the add-on draws, the sun on them the helper writes. Empty where they
   // could not be made (the set is whole without them).
   struct DrawnTexture : Texture {
@@ -1208,6 +1278,9 @@ struct SharedSet {
   uint64_t rt_smoke_views = 0;
   std::array<uint64_t, 2> rt_volume_light = {};
   std::array<uint64_t, 2> rt_volume_age = {};
+  std::array<uint64_t, 2> rt_volume_all = {};
+  std::array<uint64_t, 2> rt_volume_torches = {};
+  uint64_t rt_fog_march = 0;
   uint64_t rt_tint = 0;
   uint64_t rt_reflection = 0;
   uint64_t rt_specular = 0;
@@ -1283,6 +1356,9 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_smoke_views = set.rt_smoke_views;
   std::ranges::copy(set.rt_volume_light, shared.rt_volume_light);
   std::ranges::copy(set.rt_volume_age, shared.rt_volume_age);
+  std::ranges::copy(set.rt_volume_all, shared.rt_volume_all);
+  std::ranges::copy(set.rt_volume_torches, shared.rt_volume_torches);
+  shared.rt_fog_march = set.rt_fog_march;
   shared.rt_tint = set.rt_tint;
   shared.rt_reflection = set.rt_reflection;
   shared.rt_specular = set.rt_specular;
@@ -1410,8 +1486,8 @@ inline auto SetTextures() {
                                         &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_places[1], &bridge.rt_places[2], &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
                                         &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
                                         &bridge.rt_smoke_map, &bridge.rt_smoke_views,
-                                        &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1],
-                                        &bridge.rt_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.specular_f0, &bridge.rr_hit_distance,
+                                        &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1], &bridge.rt_volume_all[0], &bridge.rt_volume_all[1], &bridge.rt_volume_torches[0], &bridge.rt_volume_torches[1], &bridge.rt_fog_march,
+                                        &bridge.rt_tint, &bridge.rt_sun_share, &bridge.rt_sun_share_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.specular_f0, &bridge.rr_hit_distance,
                                         &bridge.rt_light_surface, &bridge.rt_di_light[0], &bridge.rt_di_light[1], &bridge.rr_extra_textures[0],
                                         &bridge.rr_extra_textures[1], &bridge.rr_extra_textures[2], &bridge.fsr_masks[0], &bridge.fsr_masks[1],
                                         &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze,
@@ -1467,6 +1543,9 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_smoke_views = {};
   bridge.rt_volume_light = {};
   bridge.rt_volume_age = {};
+  bridge.rt_volume_all = {};
+  bridge.rt_volume_torches = {};
+  bridge.rt_fog_march = {};
   bridge.rt_tint = {};
   bridge.rt_reflection = {};
   bridge.rt_specular = {};
@@ -1475,6 +1554,8 @@ inline void Release(bool tell_helper = false) {
   bridge.rr_hit_distance = {};
   bridge.rt_light_surface = {};
   bridge.rt_di_light = {};
+  bridge.rt_sun_share = {};
+  bridge.rt_sun_share_tint = {};
   bridge.rt_late_depth = {};
   bridge.rt_late_surface = {};
   bridge.rt_late_visibility = {};
@@ -1505,6 +1586,7 @@ inline void Release(bool tell_helper = false) {
   bridge.reflections = false;
   bridge.hit_distance_written = false;
   bridge.normals_bent = false;
+  bridge.unified_frame = UINT32_MAX;
   bridge.hit_distance_fill = false;
   bridge.hit_distance_filled = false;
   if (bridge.opening.active) {
@@ -1607,8 +1689,11 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fg_haze = options.fg_haze && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
   options.glow_guide = options.glow_guide && guides;
   options.environment = options.environment && reflections;
+  options.fog_sky = options.fog_sky && options.environment;
   options.specular_f0 = options.specular_f0 && guides && ray_tracing;
   options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
+  options.sun_share = options.sun_share && options.torch_di;
+  options.sun_share_tint = options.sun_share_tint && options.sun_share;
   options.geo_normal = options.geo_normal && ray_tracing;
   options.fog_smoke = options.fog_smoke && ray_tracing;
   options.fsr_masks = options.fsr_masks && upscaler == UPSCALER_FSR;
@@ -1617,8 +1702,10 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.light_mask = (options.light_mask || RecorderAsked()) && ray_tracing;
   options.tint = (options.tint || RecorderAsked()) && ray_tracing;
   options.water_lobe = options.water_lobe && ray_tracing;
+  options.fog_march = options.fog_march && ray_tracing;
   if (!ray_tracing) {
     options.volume_cells = {};
+    options.volume_sun = false;
   }
   // A recording's state holds the helper's own copies.
   options.places = ((ray_tracing && !RecorderAsked()) ? options.places : 1u);
@@ -1697,6 +1784,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   const bool exchange = bridge.width != 0 && bridge.device == device && bridge.fence && bridge.fence->GetCompletedValue() != UINT64_MAX;
   PrepareOptions standing = bridge.options;
   standing.volume_cells = options.volume_cells;
+  standing.volume_sun = options.volume_sun;
   // Nothing but the inputs' size differs: what does not depend on it stays (`lasting`) [NV: RTX Remix, ibid.: the groups of its images].
   bool keeps = exchange && bridge.width == width && bridge.height == height && bridge.guides == guides && bridge.ray_tracing == ray_tracing
                && bridge.fg_format == fg_format && bridge.reflections == reflections && bridge.upscaler == upscaler
@@ -1733,6 +1821,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_smoke_views = {};
     bridge.rt_volume_light = {};
     bridge.rt_volume_age = {};
+    bridge.rt_volume_all = {};
+    bridge.rt_volume_torches = {};
+    bridge.rt_fog_march = {};
     bridge.rt_tint = {};
     bridge.rt_reflection = {};
     bridge.rt_specular = {};
@@ -1741,6 +1832,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rr_hit_distance = {};
     bridge.rt_light_surface = {};
     bridge.rt_di_light = {};
+    bridge.rt_sun_share = {};
+    bridge.rt_sun_share_tint = {};
     bridge.rt_late_depth = {};
     bridge.rt_late_surface = {};
     bridge.rt_late_visibility = {};
@@ -1754,6 +1847,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.hit_distance_written = false;
     bridge.normals_bent = false;
     bridge.hit_distance_filled = false;
+    bridge.unified_frame = UINT32_MAX;
     bridge.fg_frame.Reset();
     bridge.fg_hudless.Reset();
     bridge.fg_frame_rtv.Reset();
@@ -1960,10 +2054,14 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     return *shared_handle != 0;
   };
   const auto make_extra = [&] {
-    static constexpr std::array<DXGI_FORMAT, RR_EXTRA_INPUTS> FORMATS = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
-                                                                         DXGI_FORMAT_R16_FLOAT};
+    const std::array<DXGI_FORMAT, RR_EXTRA_INPUTS> formats = {DXGI_FORMAT_R16G16B16A16_FLOAT, options.color_format, DXGI_FORMAT_R16_FLOAT};
     for (size_t index = 0; index < RR_EXTRA_INPUTS; ++index) {
-      if ((rr_extra & (1u << index)) != 0u && !make(FORMATS[index], &bridge.rr_extra_textures[index], &shared.rr_extra[index])) return false;
+      // The colour before the see-through things is a target too: anti_aliasing.hpp OnDrawnBeforeTransparency draws into it.
+      const UINT more_bind_flags = (index == RR_EXTRA_COLOR_BEFORE ? D3D11_BIND_RENDER_TARGET : 0u);
+      if ((rr_extra & (1u << index)) != 0u
+          && !make(formats[index], &bridge.rr_extra_textures[index], &shared.rr_extra[index], 0, 0, nullptr, 1, more_bind_flags)) {
+        return false;
+      }
     }
     return true;
   };
@@ -1998,7 +2096,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     motion_share = DXGI_FORMAT_R16G16_FLOAT;
     motion_made = make(motion_share, &bridge.motion, &shared.motion);
   }
-  const bool made = motion_made && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.color, &shared.color)
+  const bool made = motion_made && make(options.color_format, &bridge.color, &shared.color)
                     && make(options.depth_format, &bridge.depth, &shared.depth)
                     && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.output, &shared.output, width, height)
                     && (!guides
@@ -2027,13 +2125,15 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                             && make(options.environment ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R8_UNORM, &bridge.rt_specular, &shared.rt_specular)
                             && (!options.environment
                                 || make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_environment, &shared.rt_environment, RT_ENVIRONMENT_SIZE, RT_ENVIRONMENT_SIZE,
-                                        nullptr, 6))))
+                                        nullptr, options.fog_sky ? 12 : 6))))
                     && (!(reflections || hit_distance_fill)
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.rr_hit_distance, &shared.rr_hit_distance))
                     && (!options.torch_di
                         || ((!make_light_surface || make(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_light_surface, &shared.rt_light_surface))
                             && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_di_light[0], &shared.rt_di_light[0])
                             && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_di_light[1], &shared.rt_di_light[1])))
+                    && (!options.sun_share || make(DXGI_FORMAT_R16G16_FLOAT, &bridge.rt_sun_share, &shared.rt_sun_share))
+                    && (!options.sun_share_tint || make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.rt_sun_share_tint, &shared.rt_sun_share_tint))
                     && make_extra()
                     && (!options.exposure_texture
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.dlss_exposure_texture, &shared.dlss_exposure_texture, 1, 1))
@@ -2044,8 +2144,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && (!options.fg_haze
                         || make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.fg_haze, &shared.fg_haze, (width + 1) / 2, (height + 1) / 2))
                     && (fg_format == DXGI_FORMAT_UNKNOWN
-                        || (make_frame(&bridge.fg_frame, &bridge.fg_frame_rtv, &shared.fg_frame)
-                            && make_frame(&bridge.fg_hudless, &bridge.fg_hudless_rtv, &shared.fg_hudless)))
+                        || (make_frame(std::addressof(bridge.fg_frame), std::addressof(bridge.fg_frame_rtv), &shared.fg_frame)
+                            && make_frame(std::addressof(bridge.fg_hudless), std::addressof(bridge.fg_hudless_rtv), &shared.fg_hudless)))
                     && SUCCEEDED(device->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(bridge.fence.GetAddressOf())))
                     && SUCCEEDED(bridge.fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &fence_handle));
   // The smoke's maps for the helper's fog and, first, their places; without either the fog has no smoke over it, so a failure
@@ -2075,26 +2175,53 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       renodx::utils::log::w("[Total War] Fog Shadows: the smoke's maps could not be shared: no shade of the smoke in the fog.");
     }
   }
-  // Torch light for smoke: all four or none, no set lost over them (the smoke then keeps the brightest torches).
-  if (made && options.volume_cells[0] != 0) {
-    const auto [across, down] = options.volume_cells;
+  // Light for smoke: all eight (a store of the sun alone: all four) or none, no set lost over them (the smoke then keeps the brightest
+  // torches, and the sun's shadow of the surface behind it).
+  if (made && (options.volume_cells[0] != 0 || options.volume_sun)) {
+    const bool sun_alone = options.volume_cells[0] == 0;
+    const auto [across, down, slices] = (sun_alone ? VolumeCells(RT_VOLUME_MEDIUM, width, height) : options.volume_cells);
     const size_t transferred_before = transferred_count;
     bool shared_all = true;
     for (size_t set = 0; set < 2; ++set) {
       shared_all = shared_all
-                   && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_volume_light[set], &shared.rt_volume_light[set], across, down, nullptr, RT_VOLUME_SLICES)
-                   && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_volume_age[set], &shared.rt_volume_age[set], across, down, nullptr, RT_VOLUME_SLICES);
+                   && make((sun_alone ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT), &bridge.rt_volume_light[set], &shared.rt_volume_light[set],
+                           across, down, nullptr, slices)
+                   && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_volume_age[set], &shared.rt_volume_age[set], across, down, nullptr, slices);
+      if (sun_alone) continue;
+      shared_all = shared_all
+                   && make(DXGI_FORMAT_R16G16_FLOAT, &bridge.rt_volume_all[set], &shared.rt_volume_all[set], across, down, nullptr, slices)
+                   && make(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_volume_torches[set], &shared.rt_volume_torches[set], RT_SMOKE_TABLE_WIDTH, RT_SMOKE_TABLE_HEIGHT);
     }
     if (!shared_all) {
       bridge.rt_volume_light = {};
       bridge.rt_volume_age = {};
+      bridge.rt_volume_all = {};
+      bridge.rt_volume_torches = {};
       shared.rt_volume_light = {};
       shared.rt_volume_age = {};
+      shared.rt_volume_all = {};
+      shared.rt_volume_torches = {};
       // The helper is not told of these: its handles alone would hold their memory for the session.
       internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
       transferred_count = transferred_before;
-      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the brightest torches.", across, down,
-                                        RT_VOLUME_SLICES));
+      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the {}.", across, down, slices,
+                                        (sun_alone ? "sun's shadow of what stands behind it" : "brightest torches")));
+    }
+  }
+  // The fog march's picture: no set lost over it (the older fog pass goes on), and none of it left where it was not made whole.
+  if (made && options.fog_march) {
+    const size_t transferred_before = transferred_count;
+    if (make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_fog_march, &shared.rt_fog_march, (input_width + 1) / 2, (input_height + 1) / 2)) {
+      ComPtr<ID3D11DeviceContext> context;
+      device->GetImmediateContext(context.GetAddressOf());
+      constexpr std::array<float, 4> NOT_MARCHED = {0.f, 0.f, 0.f, -1.f};
+      context->ClearUnorderedAccessViewFloat(bridge.rt_fog_march.uav.Get(), NOT_MARCHED.data());
+    } else {
+      bridge.rt_fog_march = {};
+      shared.rt_fog_march = 0;
+      internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
+      transferred_count = transferred_before;
+      renodx::utils::log::w("[Total War] Fog Light: its picture could not be made: the fog keeps its simple light.");
     }
   }
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
@@ -2350,7 +2477,10 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   if (bridge.deferred != 0 && !Queued(context4->Wait(bridge.fence.Get(), std::exchange(bridge.deferred, 0)))) return false;
   const bool traces = kind >= TRACE_SCENE && kind <= TRACE_LATE;
   bool trace_motion = false;
-  if (traces) {
+  // The reflections and the late surfaces read the motion for NRD or AMD's denoiser alone (rt_d3d12.hpp NrdMotion), and neither runs beside
+  // Ray Reconstruction: not written for them then [NV: NVIDIA-RTX/godot 49a825d render_forward_clustered.cpp:2110, 2509, the motion made for a
+  // reader alone]. A recording keeps it: its takes are played with either denoiser.
+  if (traces && (!bridge.reconstructing || RecorderAsked() || (kind != TRACE_REFLECTIONS && kind != TRACE_LATE))) {
     if (const BeforeTrace write = before_trace.load(); write != nullptr) {
       trace_motion = write(context);
     }
@@ -2367,6 +2497,12 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
     shared.ray_reconstruction = 0;
   }
   shared.rt_places_now = bridge.places_turn.now;
+  {
+    const std::unique_lock lock(bridge.dlss_refusal.mutex);
+    if (std::exchange(bridge.dlss_refusal.ask_again, false)) {
+      shared.dlss_refused = 0;
+    }
+  }
   fill(&shared);
   // Another upscaler, preset or size than the last evaluation's: the helper makes its feature inside this request, where they were
   // let go its device and runtime too. Waited for, with an opening's time: a steady request would hold the next one instead, 20 s at
@@ -2470,6 +2606,8 @@ inline void TakePlaces(uint32_t frame, bool water = false, bool kept = false) {
   bridge.rt_positions = bridge.rt_places[water ? turn.TakeWater(bridge.places_count, frame, kept) : turn.TakeGround(bridge.places_count, frame)];
 }
 
+constexpr uint32_t GROUND_RESEND_FRAMES = 8;
+
 // This frame's ray tracing (its inputs written on `context` before this: the vertex texture's captures, the positions,
 // the sun) in the helper into `bridge.rt_visibility` / `rt_ambient`, which the game's GPU then waits for; false: nothing
 // traced this frame.
@@ -2481,6 +2619,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_places_last = ((bridge.places_turn.ground.frame == request.frame) ? bridge.places_turn.trace_last : RT_PLACES_NONE);
     shared->rt_flags = request.flags;
     shared->rt_kept_frames = request.kept_frames;
+    shared->rt_room_cut = request.room_cut;
     shared->rt_ambient_range = request.ambient_range;
     shared->rt_ambient_rays = request.ambient_rays;
     shared->rt_sun_softness = request.sun_softness;
@@ -2497,6 +2636,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_di_flags = request.di_flags;
     shared->rt_frame = request.frame;
     shared->rt_volume_quality = request.volume_quality;
+    shared->rt_volume_fill = std::bit_cast<uint32_t>(request.smoke_torch_light);
+    shared->rt_smoke_brightness = request.smoke_brightness;
     shared->rt_width = request.width;
     shared->rt_height = request.height;
     shared->rt_capture_count = static_cast<uint32_t>(std::min<size_t>(request.captures.size(), RT_CAPTURES));
@@ -2522,6 +2663,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     }
     shared->rt_light_total = (bridge.light_data != nullptr) ? count : 0u;
     shared->rt_light_flags = (bridge.light_data == nullptr) ? 0u : (request.lights_for_smoke ? RT_LIST_SMOKE : RT_LIST_WHOLE);
+    shared->rt_air_light_count = static_cast<uint32_t>(std::min<size_t>(request.air_lights.size(), RT_MAX_LIGHTS));
+    std::copy_n(request.air_lights.begin(), shared->rt_air_light_count, shared->rt_air_lights);
     shared->rt_middle_grey = request.middle_grey;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];
@@ -2537,7 +2680,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     // The helper copies the tables before it answers (dlaa_helper/main.cpp), so they are free to write again here. A material stays as
     // it is under its number: only the new ones go in.
     const MaterialRequest& materials = request.materials;
-    const bool has_materials = bridge.material_data != nullptr && !materials.surfaces.empty();
+    const bool has_materials = bridge.material_data != nullptr && !(materials.surfaces.empty() && materials.moving_surfaces.empty());
     if (has_materials) {
       auto& data = *bridge.material_data;
       if (std::exchange(bridge.material_generation, materials.material_generation) != materials.material_generation) {
@@ -2549,6 +2692,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       bridge.material_count = count;
       std::memcpy(data.places, materials.places.data(), std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS) * RT_CONSTANT_ROW_BYTES);
       std::copy_n(materials.surfaces.begin(), std::min<size_t>(materials.surfaces.size(), RT_SURFACES), data.surfaces);
+      std::copy_n(materials.moving_surfaces.begin(), std::min<size_t>(materials.moving_surfaces.size(), RT_MOVING_SURFACES), data.surfaces + RT_SURFACES);
     }
     shared->rt_vertex_values = materials.vertex_values;
     shared->rt_instance_values = materials.instance_values;
@@ -2558,12 +2702,48 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_material_count = has_materials ? bridge.material_count : 0u;
     shared->rt_place_row_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS)) : 0u;
     shared->rt_surface_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.surfaces.size(), RT_SURFACES)) : 0u;
+    shared->rt_moving_surface_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.moving_surfaces.size(), RT_MOVING_SURFACES)) : 0u;
+    shared->rt_moving_values = materials.moving_values;
     std::fill_n(shared->rt_capture_surfaces, shared->rt_capture_count, 0u);
     std::fill_n(shared->rt_capture_values, shared->rt_capture_count, RT_NO_CORNERS);
     if (has_materials) {
       std::copy_n(materials.capture_surfaces.begin(), std::min<size_t>(materials.capture_surfaces.size(), shared->rt_capture_count), shared->rt_capture_surfaces);
       std::copy_n(materials.capture_values.begin(), std::min<size_t>(materials.capture_values.size(), shared->rt_capture_count), shared->rt_capture_values);
     }
+    // The ground's sums as handles made for the helper. A request it never took left its handles: they are closed first. The same ones again
+    // only after GROUND_RESEND_FRAMES: the helper opens them on its own thread, and says so with a later answer.
+    const GroundRequest& ground = materials.ground;
+    if (shared->rt_ground_sums[0] != 0) {
+      internal::CloseInHelper(shared->rt_ground_sums);
+    }
+    std::ranges::fill(shared->rt_ground_sums, 0ull);
+    if (ground.send_sums && ground.size != 0
+        && (ground.generation != bridge.ground_generation || request.frame - bridge.ground_frame >= GROUND_RESEND_FRAMES)) {
+      std::array<uint64_t, RT_GROUND_SUMS> sent = {};
+      for (size_t sum = 0; sum < sent.size(); ++sum) {
+        ComPtr<IDXGIResource1> resource;
+        HANDLE handle = nullptr;
+        if (SUCCEEDED(ground.sums[sum]->QueryInterface(IID_PPV_ARGS(resource.GetAddressOf())))
+            && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, nullptr, &handle))) {
+          sent[sum] = internal::ShareWithHelper(handle);
+        }
+      }
+      if (std::ranges::find(sent, 0ull) == sent.end()) {
+        std::ranges::copy(sent, shared->rt_ground_sums);
+      } else {
+        for (const uint64_t& handle : sent) {
+          if (handle != 0) internal::CloseInHelper(std::span(&handle, 1));
+        }
+      }
+      bridge.ground_generation = ground.generation;
+      bridge.ground_frame = request.frame;
+    }
+    shared->rt_ground_generation = ground.generation;
+    shared->rt_ground_size = ground.size;
+    shared->rt_ground_join = ground.join;
+    shared->rt_ground_blends = ground.blends;
+    for (size_t level = 0; level < ground.levels.size(); ++level) std::ranges::copy(ground.levels[level], shared->rt_ground_levels[level]);
+    std::ranges::copy(ground.maps, shared->rt_ground_maps);
     shared->rt_new_set_count = 0;
     uint32_t offset = 0;
     for (size_t index = 0; index < std::min({request.new_sets.size(), request.new_set_data.size(), size_t{RT_NEW_SETS}}); ++index) {
@@ -2737,8 +2917,9 @@ inline ClusterSetData MakeClusterSet(std::span<const uint32_t> indices, std::spa
 // The ray-traced Light Bounce (its prepared light copied into `bridge.rt_light` on `context` before this) in the helper
 // into `bridge.rt_bounce`, which the game's GPU then waits for; false: not traced.
 inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& request) {
+  bridge.unified_frame = UINT32_MAX;
   if (!bridge.ray_tracing || !bridge.rt_bounce.texture) return false;
-  return internal::Request(context, TRACE_BOUNCE, [&](Shared* shared) {
+  const bool traced = internal::Request(context, TRACE_BOUNCE, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 2;
     shared->rt_places_last = bridge.places_turn.ForPaths(request.frame);
@@ -2761,13 +2942,24 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     shared->rt_sharc_scene_scale = request.sharc_scene_scale;
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
     shared->rt_restir_flags = request.restir_flags;
+    // The guide's unit stays as the frame's trace or the last reflections said it: AMD's denoiser reads it at this request too (the
+    // helper's RrgRequestOf).
+    shared->rt_reflection_flags = request.reflection_flags | (shared->rt_reflection_flags & RT_REFLECTION_LOBE_GUIDE);
+    shared->rt_environment_size = request.environment_size;
+    shared->rt_environment_count = request.environment_count;
+    shared->rt_bounce_strength = request.strength;
   });
+  if (traced && (request.reflection_flags & RT_REFLECTION_UNIFIED) != 0u) bridge.unified_frame = request.frame;
+  return traced;
 }
 
 // The reflections and specular occlusion (v8; the guides written on `context` before this) in the helper into
 // `bridge.rt_reflection` / `rt_specular`, which the game's GPU then waits for; false: not traced.
 inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest& request) {
-  if (!bridge.ray_tracing || !bridge.rt_reflection.texture) return false;
+  if (!bridge.ray_tracing || !bridge.rt_reflection.texture) {
+    bridge.unified_frame = UINT32_MAX;
+    return false;
+  }
   const bool traced = internal::Request(context, TRACE_REFLECTIONS, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 3;
@@ -2799,6 +2991,9 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
   if ((request.flags & RT_REFLECTIONS_RAW) != 0u) {
     bridge.hit_distance_filled = false;
   }
+  // Refused: the game's own reflections stand in the picture, so the paths' records of what a mirror shows are not for this frame. Not
+  // whole: this request traced the land itself, over the paths' shine.
+  if (!traced || (request.reflection_flags & RT_REFLECTION_WHOLE) == 0u) bridge.unified_frame = UINT32_MAX;
   return traced;
 }
 
@@ -2853,6 +3048,36 @@ inline uint32_t RayTracingDevice() {
   return (bridge.shared != nullptr) ? bridge.shared->rt_device : 0u;
 }
 
+// What the helper had no room for among the still meshes (dlaa_bridge.h rt_room and the fields behind it).
+struct RoomAnswer {
+  uint32_t frame = 0;  // the entries of every trace up to this one have been read
+  uint32_t back = 0;
+  bool no_structures = false;
+  std::array<uint32_t, 3> left = {};
+  std::array<uint32_t, 2> run = {};
+  std::array<uint32_t, 3> coming = {};
+  std::vector<RtRefused> refused;  // since the last call
+};
+// The mirror of the helper's writing: the frame first, so that every entry up to it is in what is read behind it. False: no helper.
+inline bool ReadRoom(RoomAnswer* answer) {
+  if (bridge.shared == nullptr) return false;
+  Shared& shared = *bridge.shared;
+  answer->frame = std::atomic_ref(shared.rt_room_frame).load(std::memory_order_acquire);
+  const uint32_t room = std::atomic_ref(shared.rt_room).load(std::memory_order_acquire);
+  const auto told = [](uint32_t* word) { return std::atomic_ref(*word).load(std::memory_order_relaxed); };
+  answer->back = told(&shared.rt_room_back);
+  answer->no_structures = (room & RT_ROOM_NO_STRUCTURES) != 0;
+  for (size_t kind = 0; kind < answer->left.size(); ++kind) answer->left[kind] = told(&shared.rt_room_left[kind]);
+  for (size_t kind = 0; kind < answer->run.size(); ++kind) answer->run[kind] = told(&shared.rt_room_run[kind]);
+  for (size_t kind = 0; kind < answer->coming.size(); ++kind) answer->coming[kind] = told(&shared.rt_room_coming[kind]);
+  const uint32_t written = room >> RT_ROOM_REFUSED_SHIFT;
+  uint32_t read = shared.rt_refused_read;
+  if (read == written) return true;
+  for (; read != written; read = (read + 1) & RT_ROOM_COUNT) answer->refused.push_back(shared.rt_refused[read % RT_REFUSED]);
+  std::atomic_ref(shared.rt_refused_read).store(read, std::memory_order_release);
+  return true;
+}
+
 // The triangles the helper left out of the scene so far (far off or stretched: garbage) and the last capture's key.
 inline std::pair<uint32_t, uint64_t> RayTracingLeftOut() {
   return (bridge.shared != nullptr) ? std::pair{bridge.shared->rt_left_out, bridge.shared->rt_left_out_key} : std::pair{0u, uint64_t{0}};
@@ -2872,6 +3097,13 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     }
     return false;
   }
+  auto& refusal = bridge.dlss_refusal;
+  {
+    const std::unique_lock lock(refusal.mutex);
+    if (refusal.refused == DLSS_REFUSED_FEATURE && refusal.output != std::array{bridge.width, bridge.height}) {
+      refusal.AskAgain();
+    }
+  }
   // D-17 F1: Ray Reconstruction without this frame's reflections gets "infinitely far" (the RT path's own value where
   // no ray met anything), cleared on the game's context after the helper's last reads, before the request's signal
   // (the helper's RR waits for it), only when the texture does not already hold it.
@@ -2887,6 +3119,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   const bool evaluated = internal::Request(context, EVALUATE, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 0;
+    shared->rt_frame = bridge.unified_frame;
     shared->width = input_width;
     shared->height = input_height;
     shared->output_width = bridge.width;
@@ -2913,6 +3146,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   });
   bridge.hit_distance_written = false;
   bridge.normals_bent = false;
+  bridge.unified_frame = UINT32_MAX;
   // Asked for and refused (Pharaoh's folder had no nvngx_dlssd.dll; a size, preset or evaluation NVIDIA does not take): the
   // rays denoise and shadow as without it (raw into plain DLSS otherwise). A helper's answer comes with the request or,
   // steady, before the next; its status begins with the reason.
@@ -2926,10 +3160,17 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   }
   bridge.reconstructing = evaluated && ray_reconstruction != nullptr && bridge.guides && !refused;
   bridge.reconstruction_answered = evaluated;
-  // DLSS could not start (helpers that write it; older ones leave 0): latched, as nothing brings the DLL back while the
-  // game runs.
-  if (bridge.shared != nullptr && bridge.shared->dlss_refused != 0 && !bridge.dlss_refused.exchange(true)) {
-    renodx::utils::log::w("[Total War] DLSS could not start (", bridge.status, "): FSR runs in its place until the game restarts.");
+  // DLSS does not run (helpers that write it; older ones leave 0).
+  if (bridge.shared != nullptr && bridge.shared->dlss_refused != 0) {
+    const std::unique_lock lock(refusal.mutex);
+    if (refusal.refused == 0 && !refusal.ask_again) {
+      refusal.refused = bridge.shared->dlss_refused;
+      refusal.output = {bridge.width, bridge.height};
+      refusal.text = (refusal.refused == DLSS_REFUSED_FEATURE
+                          ? std::format("DLSS does not run ({}): FSR is tried in its place. Another upscaling mode, preset or resolution tries DLSS again.", bridge.status)
+                          : std::format("DLSS could not start ({}) and stays off until the game restarts: FSR is tried in its place.", bridge.status));
+      renodx::utils::log::w("[Total War] ", refusal.text);
+    }
   }
   internal::LatchRaysRefused();
   if (bridge.shared != nullptr) {
@@ -2947,6 +3188,13 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     }
   }
   return evaluated;
+}
+
+// The helper is up and answers requests (Request's test; its first minute on a cold driver it does not).
+inline bool HelperAnswers() {
+  if (bridge.failed || bridge.watchdog.failed.load() || bridge.shared == nullptr) return false;
+  const uint32_t ready = std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire);
+  return ready != 0 && ready != READY_WARMING;
 }
 
 // A request for NGX's render sizes at the set's output size, for `features` (bits 1 << RENDER_SIZES_*): they are known
@@ -2977,9 +3225,29 @@ inline std::optional<std::array<RenderSizes, RENDER_SIZES_MODES>> NgxRenderSizes
   return sizes;
 }
 
-// DLSS could not start on this GPU (no nvngx_dlss.dll, NGX or the driver): the settings run FSR in its place.
+// Whether the settings run FSR in DLSS's place; each call tells the player's choice, whatever upscaler it is.
+inline bool DlssRefused(const DlssChoice& choice) {
+  auto& refusal = bridge.dlss_refusal;
+  const std::unique_lock lock(refusal.mutex);
+  if (refusal.refused == DLSS_REFUSED_FEATURE && choice != refusal.choice) {
+    refusal.AskAgain();
+  }
+  if (refusal.refused == 0) {
+    refusal.choice = choice;
+  }
+  return refusal.refused != 0;
+}
+
+// The same without a word of the choice (feature_settings.hpp Reconstructing, the pages' rows).
 inline bool DlssRefused() {
-  return bridge.dlss_refused.load(std::memory_order_relaxed);
+  const std::shared_lock lock(bridge.dlss_refusal.mutex);
+  return bridge.dlss_refusal.refused != 0;
+}
+
+// The pages' line: why DLSS does not run (empty: it does). Whether FSR took its place says the status below it.
+inline std::string DlssRefusalText() {
+  const std::shared_lock lock(bridge.dlss_refusal.mutex);
+  return (bridge.dlss_refusal.refused != 0) ? bridge.dlss_refusal.text : std::string();
 }
 
 // This graphics card or its driver can not trace rays: the settings run the effects without them.

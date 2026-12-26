@@ -29,7 +29,7 @@ $detours = Join-Path $external 'Detours\lib.X64\detours.lib'
 if (-not (Test-Path -LiteralPath $detours)) { throw "No ${detours}: build the $Game target first" }
 $libraries = @('d3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'user32.lib', 'advapi32.lib', 'ole32.lib', 'shell32.lib', $detours)
 $names = Get-ChildItem -LiteralPath (Join-Path $source 'tests') -Filter '*.cpp' | ForEach-Object { $_.BaseName }
-if ($Tests) { $names = Get-PartNames $Tests $names } else { $names = $names | Where-Object { $_ -ne 'nrd_runs' } }  # needs the helper beside its exe: by hand (its header)
+if ($Tests) { $names = Get-PartNames $Tests $names } else { $names = $names | Where-Object { $_ -notin 'nrd_runs', 'asked_sizes' } }  # they need the helper beside its exe: by hand (its header)
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $lockLoaded = -not $NoLock -and -not $CompileOnly -and (Test-Path -LiteralPath $lockModule)
 if ($lockLoaded) { Import-Module $lockModule -Force }

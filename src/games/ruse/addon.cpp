@@ -50,6 +50,7 @@
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/reflex.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "../twattila/settings_pages.hpp"
 #include "./bridge.hpp"
 #include "./bridge_replay.hpp"
@@ -92,7 +93,7 @@ bool readable_depth_enabled = false;
 struct GenerationSliders {
   float frame_generation = 0.f;  // off, 2x-6x, Dynamic
   float reflex = 1.f;            // off, on, on + boost
-  float frame_limit = 0.f;       // rendered frames per second (0: none)
+  float frame_limit = 0.f;       // frames per second (0: none)
   float hud_recomposition = 1.f;
   float hud_recomposition_xess = 0.f;  // XeSS's own, Attila's
   float preset = 0.f;            // the driver's, A, B, C
@@ -235,7 +236,7 @@ void OnDestroyGenerationDevice(reshade::api::device* device) {
 // shaders' texel size too, in the frame's controls as well (latched before the camera pass).
 void ChangeRenderSize(IDirect3DDevice9* host, UINT width, UINT height) {
   if (width == ruse::bridge::state.width && height == ruse::bridge::state.height) return;
-  ruse::ray_tracing::ReleaseHost();
+  ruse::ray_tracing::ReleaseHost(host);
   ruse::bridge::SetRenderSize(host, width, height);
   for (auto* injection : {&shader_injection, &frame_injection}) {
     injection->rays_texel_x = 1.f / static_cast<float>(std::max(width, 1u));
@@ -549,7 +550,7 @@ void OnDestroyGameSwapchain(reshade::api::swapchain* swapchain, bool) {
   // survive a Reset).
   const bool game_ends = swapchain->get_device() == ruse::bridge::state.host_device;
   if (game_ends) {
-    ruse::ray_tracing::ReleaseHost();
+    ruse::ray_tracing::ReleaseHost(reinterpret_cast<IDirect3DDevice9*>(swapchain->get_device()->get_native()));
     ruse::bridge::Release();
     ruse::bridge::state.game_samples = 0;  // its depths are made again after the Reset
   }
@@ -714,6 +715,11 @@ void OnPresentFrame(
     }
   }
   ruse::ray_tracing::CloseSpriteLayers(presenting_host);
+  // For the replay below: the bridge's present ends the frame this camera is told by.
+  std::array<double, 16> view_projection = {};
+  std::array<double, 16> inverse_view_projection = {};
+  const bool camera_known = ruse::bridge::state.camera_valid
+                            && ruse::bridge::FindCamera(ruse::bridge::state.camera, &view_projection, &inverse_view_projection);
   ruse::bridge::OnPresent(presenting_host);
   const float multiplier = generation_sliders.frame_generation;
   twattila::frame_generation::Update({
@@ -766,8 +772,7 @@ void OnPresentFrame(
   }
   {
     const twattila::rt_scene::internal::CpuTime timed(ruse::ray_tracing::Timed(&ruse::ray_tracing::state.steps.replay));
-    ruse::replay::Replay(ruse::bridge::state.camera_valid ? std::span<const float>(ruse::bridge::state.camera).subspan(16, 16)
-                                                         : std::span<const float>());
+    ruse::replay::Replay(camera_known ? std::span<const double>(inverse_view_projection) : std::span<const double>());
   }
   // For the units' motion every frame; with the rays alone only for a try that takes them: no replay work while they don't
   // trace.
@@ -985,7 +990,7 @@ void BuildRuntimeData() {
           .label = "Peak",
           .section = "General",
           .tooltip = "Target highlight peak in nits. The final HDR composite is limited to this value.",
-          .min = 400.f,
+          .min = 100.f,
           .max = 10000.f,
           .is_visible = []() { return HasHDRScene() && IsHdrOutput(); },
       },
@@ -1353,7 +1358,7 @@ void ConfigureAddon() {
         .setting = static_cast<int>(setting->GetValue()),
         .first_start_without_hdr = []() { ApplyDefaultLook(0.f); },
         .first_start_key = "rendering_mode",
-        .recommended_preset = &ApplyPsychoRecommended,
+        .recommended_preset = []() { ApplyDefaultLook(4.f); },
         .log_name = "[R.U.S.E.]",
     });
     settings.push_back(setting);
@@ -1545,6 +1550,18 @@ void ConfigureAddon() {
       });
     }
     settings.push_back(dlss_preset);
+    settings.push_back(new renodx::utils::settings::Setting{
+        .value_type = renodx::utils::settings::SettingValueType::CUSTOM,
+        .section = AA_SECTION,
+        .on_draw = [] {
+          ImGui::TextWrapped("%s", twattila::dlaa_bridge::DlssRefusalText().c_str());
+          return false;
+        },
+        .is_visible = [] {
+          return ruse::bridge::state.enabled && ruse::bridge::state.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS
+                 && !twattila::dlaa_bridge::DlssRefusalText().empty();
+        },
+    });
     // The game's MSAA off under ours (Option.ini MainRTAA: RUSE.exe's anti-aliasing list at rva 0x1083AFC pairs 1, 2, 4,
     // 8, 8.5, 16, 16.5 with "1x", "2x", "4x", "8x CSAA", "8x MSAA", "16x CSAA", "16x MSAA"), for the game's next start
     // (it reads the file before its device); its value back with Game's.
@@ -1678,6 +1695,7 @@ void ConfigureAddon() {
           .section = AA_SECTION,
           .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                      "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
+                     "With XeSS's Frame Generation or DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                      "0: off. The lowest cap is 20.",
           .min = 0.f,
           .max = 240.f,
@@ -2304,6 +2322,8 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::reshade_present>(OnReShadePresent);
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  // Generic Depth stays on here: on D3D9 it makes the game's depth surfaces readable, as Readable Scene Depth does.
+  twattila::reshade_addons::TurnOffOnce({twattila::reshade_addons::EFFECT_RUNTIME_SYNC});
   // Scripted runs (RENODX_TW_SET / SHOT / PROFILE or renodx_test_hooks.txt next to the exe; the proxy's runtime answers):
   // nothing without them. Their "trace" key writes the renodx_trace_now file Frame Trace polls for.
   twattila::test_hooks::Install(&settings, true, "[R.U.S.E.]");

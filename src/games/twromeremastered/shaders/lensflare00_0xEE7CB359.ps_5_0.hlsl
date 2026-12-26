@@ -20,9 +20,10 @@ void main(
     out float4 o0 : SV_TARGET0) {
   float4 flare = t0.Sample(s0_s, v1.xy);
   flare.w *= cb7[4].x;
-  if (cb7[4].y >= flare.w) discard;
-
+  // At slider 0 no draw at all: the dither below is sized for 1 + the flare, so it would stay as grain.
   float lensflare = (HDR >= 0.5f) ? SI.lensflare : 1.f;
+  if (cb7[4].y >= flare.w || lensflare == 0.f) discard;
+
   float3 color = flare.xyz * flare.w * lensflare + 1.f;
 
   // stock triangular dither at R11G11B10 precision

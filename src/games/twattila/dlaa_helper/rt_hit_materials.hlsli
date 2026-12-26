@@ -3,15 +3,16 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The placed draws' materials for a ray's hit (rt_hit_material_data.hpp; R-2386), space 5: a hit's place in the TLAS finds its entry
+// The draws' materials for a ray's hit (rt_hit_material_data.hpp; R-2386), space 5: a hit's place in the TLAS finds its entry
 // [NV: Donut DonutGeometryHelpers.hlsli:146, RTXPT FastHitShaders.hlsl:43-49], the entry its surface (one a draw [NV: dxvk-remix
-// rtx_accel_manager.cpp:1080, :1612]), the surface its material and the draw's constants, the triangle its corners.
+// rtx_accel_manager.cpp:1080, :1612]), the surface its material and the draw's constants, the triangle its corners. What moves is captured as
+// drawn, many draws in one BLAS: there the hit's record finds the surface and the entry (RECORD_ENTRY).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_HIT_MATERIALS_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_HIT_MATERIALS_HLSLI_
 
 #include "../rt_material_forms.h"
 
-// Of an instance of the TLAS.
+// Of an instance of the TLAS, or of an instance of a draw that is captured as drawn.
 struct HitEntry {
   uint4 instance[4];  // rt_material_inputs.hpp's INSTANCE words
   uint surface;       // 0: none; HIT_SURFACE_BESIDE: hit_own_surfaces, the same index; else a number in hit_surfaces
@@ -25,7 +26,14 @@ struct HitSurface {
   uint blend;  // MATERIAL_KIND_BLEND: its place in hit_blends + 1; 0: none
   uint flags;  // HIT_DRAW_*
   uint layout;  // the mesh's, rt_material_inputs.hpp Layout: its corners' words, whatever the material's kind (MATERIAL_KIND_FLOOR lies on any)
-  uint padding[4];
+  // MATERIAL_KIND_ROCK: how its targets join the ground's sums, for rt_terrain_join.hlsli AddTerrainTargets; with layout 0 and
+  // TERRAIN_BLENDS_UNKNOWN: a rock that had no material draw.
+  uint rock_blends;
+  // Of what is captured as drawn, 0 for a placed draw's: its first corner's place in the scene's vertices and in hit_moving_values, where they stand
+  // in the same order, and an instance's corners.
+  uint first_vertex;
+  uint first_value;
+  uint instance_corners;
   uint constants[24];  // by the material's kind: HIT_CONSTANT_*
 };
 static const uint HIT_DRAW_UNLIT = 1u;
@@ -39,13 +47,14 @@ static const uint HIT_CONSTANT_GRASS_NEAR = 4u;
 static const uint HIT_CONSTANT_GRASS_MIDDLE_NORMAL = 7u;
 static const uint HIT_CONSTANT_GRASS_FAR_ADDITION = 9u;
 static const uint HIT_CONSTANT_GRASS_FAR_SCALE = 10u;
+static const uint HIT_CONSTANT_GRASS_ALPHA = 12u;
 // MATERIAL_KIND_CLOTH, _SAIL, _IMPOSTER and _CAMPAIGN_TREE.
 static const uint HIT_CONSTANT_CLOTH_FRONT = 0u;
 static const uint HIT_CONSTANT_CLOTH_BACK = 3u;
 static const uint HIT_CONSTANT_SAIL_SCALE = 6u;
 static const uint HIT_CONSTANT_GAMMA = 7u;
 static const uint HIT_CONSTANT_CAMPAIGN_TREE_FADE = 8u;
-// MATERIAL_KIND_RIGID and _UNIT.
+// MATERIAL_KIND_RIGID, _UNIT and _ROCK.
 static const uint HIT_CONSTANT_FACTION = 0u;  // four colours
 static const uint HIT_CONSTANT_DECAL_RECT = 12u;
 static const uint HIT_CONSTANT_TILE_INTERVAL = 16u;
@@ -69,6 +78,11 @@ struct HitBlend {
 struct HitCorners {
   uint4 words[6];  // low, high
 };
+// The same of one corner.
+struct HitCorner {
+  uint4 low;
+  uint4 high;
+};
 
 // The trace's.
 struct HitFrame {
@@ -81,18 +95,29 @@ struct HitFrame {
   uint weather;  // the game's g_weather_type is a whole number: 1 rain
   float rain_gloss;
   float rain_specular;
-  uint padding[5];
+  float grass_fade;  // 1 / Grass Height Distance - 1
+  float level_bias;  // rt_material.hlsli MaterialLevelBias of the frame's display and render sizes
+  uint padding[3];
 };
 static const uint HIT_NO_ENTRIES = 0xFFFFFFFFu;
 
 #if !defined(HIT_MATERIALS_WRITTEN)
-StructuredBuffer<HitEntry> hit_entries : register(t0, space5);  // two halves, the last trace's at HitFrame::entries_first
+StructuredBuffer<HitEntry> hit_entries : register(t0, space5);  // two halves, the last trace's at HitFrame::entries_first, then what moves'
+StructuredBuffer<uint2> hit_words : register(t1, space5);        // with RECORD_ENTRY, by record: its surface's number, its first entry
 StructuredBuffer<HitSurface> hit_own_surfaces : register(t21, space5);
 StructuredBuffer<HitBlend> hit_blends : register(t16, space5);
 StructuredBuffer<HitCorners> hit_corners : register(t4, space5);  // at a still triangle's place in position_pool
 StructuredBuffer<HitFrame> hit_frame : register(t8, space5);
+StructuredBuffer<HitCorner> hit_moving_values : register(t26, space5);
 #endif
 StructuredBuffer<HitMaterialRecord> hit_materials : register(t3, space5);
+
+// Which kind's words the corners of a layout (rt_material_inputs.hpp Layout) hold; 0: none.
+static const uint HIT_LAYOUTS = 14u;
+static const uint HIT_LAYOUT_KINDS[HIT_LAYOUTS] = {
+    0u, MATERIAL_KIND_RIGID, MATERIAL_KIND_BLEND, MATERIAL_KIND_BRANCH, MATERIAL_KIND_LEAF, MATERIAL_KIND_UNIT, MATERIAL_KIND_GRASS, MATERIAL_KIND_CLOTH,
+    MATERIAL_KIND_SAIL, MATERIAL_KIND_ROPE, MATERIAL_KIND_IMPOSTER, MATERIAL_KIND_BILLBOARD, MATERIAL_KIND_CAMPAIGN_PLANT, MATERIAL_KIND_CAMPAIGN_TREE,
+};
 
 #if defined(MATERIAL_INPUTS)
 // The draw's constants as rt_material.hlsli reads them.
@@ -110,7 +135,7 @@ MaterialDraw HitMaterialDraw(HitSurface surface, uint form) {
   draw.unlit = (surface.flags & HIT_DRAW_UNLIT) != 0u;
   draw.dissolves = (surface.flags & HIT_DRAW_DISSOLVES) != 0u;
   draw.untextured = (surface.flags & HIT_DRAW_UNTEXTURED) != 0u;
-  if (kind == MATERIAL_KIND_RIGID || kind == MATERIAL_KIND_UNIT) {
+  if (kind == MATERIAL_KIND_RIGID || kind == MATERIAL_KIND_UNIT || kind == MATERIAL_KIND_ROCK) {
     draw.faction[0] = values[0].xyz;
     draw.faction[1] = float3(values[0].w, values[1].xy);
     draw.faction[2] = float3(values[1].zw, values[2].x);
@@ -127,6 +152,7 @@ MaterialDraw HitMaterialDraw(HitSurface surface, uint form) {
     draw.grass_middle_normal = float2(values[1].w, values[2].x);
     draw.grass_far_addition = values[2].y;
     draw.grass_far_scale = values[2].zw;
+    draw.grass_alpha = values[3].xy;
   } else {
     draw.cloth_front = values[0].xyz;
     draw.cloth_back = float3(values[0].w, values[1].xy);

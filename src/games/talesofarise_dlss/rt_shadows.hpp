@@ -2319,7 +2319,7 @@ inline bool Trace(ID3D11DeviceContext* context) {
       std::clamp(bounce_rays.load(std::memory_order_relaxed), 1u, 16u),
       std::bit_cast<uint32_t>(strength),
       std::bit_cast<uint32_t>(cone),
-      pt ? std::clamp(path_bounces.load(std::memory_order_relaxed), 1u, 8u) : 0u,
+      pt ? std::min(path_bounces.load(std::memory_order_relaxed), 8u) : 0u,
       pt ? std::clamp(path_samples.load(std::memory_order_relaxed), 1u, 8u) : 1u,
       std::bit_cast<uint32_t>(internal::REFLECTION_RANGE),
       0u,

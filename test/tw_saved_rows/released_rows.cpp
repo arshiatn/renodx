@@ -1,9 +1,9 @@
 // The rows a player of Attila v2.0 to v2.5.7 has saved, through the clears of rt_scene.hpp AppendSettings and settings_pages.hpp
 // ClearSavedSunSoftness, the real page (graphics_page.hpp Apply) and the settings' own load, over a fake ReShade.ini in this
 // process. Every released default and the released RT/PT preset's values go to this version's defaults, once, in all three presets;
-// any other value, and the same value chosen after the update, stays. TRACED_GI_FORM: the 64-bit Attila's 1000 m Light Bounce,
-// where no value up to 50 m stays (behind such a ray's end the open sky comes in); without it 50 m is the default and a player's
-// own 30 m stays. run.ps1's control: the clear of that range left out, must fail. The exit code is the failures' count.
+// any other value, and the same value chosen after the update, stays. TRACED_GI_FORM: the 64-bit Attila, whose Light Bounce Range in
+// metres has no row any more: whatever is saved there, its rays start at the Range row's "No limit"; without it 50 m is the default and
+// a player's own 30 m stays. run.ps1's control: the smoke quality's second clear left out, must fail. The exit code is the failures' count.
 #define ImTextureID ImU64
 #if defined(TRACED_GI_FORM)
 #define TWATTILA_HIT_MATERIALS
@@ -57,7 +57,7 @@ __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char* secti
 }
 
 // One start of the add-on. The rows keep pointers into what is made here: it stays until the process ends.
-static void Start() {
+static twattila::rt_scene::Sliders* Start() {
   auto& sliders = *new feature::AaSliders{};
   auto& shadows = *new feature::SssSliders{};
   auto& rays = *new twattila::rt_scene::Sliders{};
@@ -75,9 +75,13 @@ static void Start() {
   bindings.ssr_hierarchical = &others[2];
   bindings.every_row = false;
   bindings.rays_sheets_unselfed = &rays.sheets_unselfed;
+#if defined(TRACED_GI_FORM)
+  bindings.unified = true;  // as its add-on
+#endif
   page::Apply(rows, bindings);
   settings::settings = rows;
   settings::LoadGlobalSettings();
+  return &rays;
 }
 
 struct Row {
@@ -93,18 +97,15 @@ int main() {
     std::printf("%s: %s\n", (passed ? "PASS" : "FAIL"), what.c_str());
     failures += (passed ? 0 : 1);
   };
-#if defined(TRACED_GI_FORM)
-  const Row range = {.key = "RayTracedLightBounceRange", .released = {10.f, 50.f, 30.f}, .now = 1000.f, .own = 200.f};
-#else
-  const Row range = {.key = "RayTracedLightBounceRange", .released = {10.f}, .now = 50.f, .own = 30.f};
-#endif
   const std::vector<Row> rows = {
-      range,
+#if !defined(TRACED_GI_FORM)
+      {.key = "RayTracedLightBounceRange", .released = {10.f}, .now = 50.f, .own = 30.f},
+#endif
       {.key = "RayTracedShadowSoftness", .released = {0.5f, 0.75f}, .now = 0.2666f, .own = 1.5f},
       {.key = "RayTracedSmokeQuality", .released = {1.f, 2.f}, .now = 0.f, .own = 4.f},
       {.key = "RayTracedLightBounceRays", .released = {4.f}, .now = 1.f, .own = 2.f},
       {.key = "RayTracedLightBounceResolution", .released = {1.f}, .now = 0.f, .own = 2.f},
-      {.key = "PathTracingBounces", .released = {2.f}, .now = 1.f, .own = 1.f},  // the row ends at 2
+      {.key = "PathTracingBounces", .released = {2.f}, .now = 1.f, .own = 1.f},  // the row ends at 4
       {.key = "RayTracedSheetsUnselfed", .released = {0.f}, .now = 1.f, .own = 1.f},
   };
   const std::string global = settings::global_name;
@@ -131,6 +132,16 @@ int main() {
       check(stands(0, row.key, released), key + std::to_string(released) + ", chosen after the update: stays");
     }
   }
+#if defined(TRACED_GI_FORM)
+  for (const float saved : {10.f, 50.f, 200.f, 1000.f}) {
+    config.clear();
+    save(0, "RayTracedLightBounceRange", saved);
+    const auto* const rays = Start();
+    check(stands(0, "PathTracedUnifiedRange", 0.f) && settings::FindSetting("RayTracedLightBounceRange") == nullptr
+              && twattila::rt_scene::SettingsOf(*rays, {}, 1.f).light_bounce_range == 1.0e6f,
+          "RayTracedLightBounceRange " + std::to_string(saved) + ": the rays start at No limit");
+  }
+#endif
   config.clear();
   Start();
   for (const Row& row : rows) {

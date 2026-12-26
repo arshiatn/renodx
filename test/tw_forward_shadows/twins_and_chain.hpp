@@ -14,7 +14,7 @@
 //   battle's plane and river at the shadow's end, and once more on the whole light), 3. the caustics, 4. Grass Height
 //   Distance's fade (grass_fade.hpp, its ten sun-lit rows), 5. the in-draw motion's targets, made from what the others left,
 //   where the shader takes them.
-//   On the processor, every row: none empty, the 10 waters take the caustics with our patch and without, a shader takes the
+//   On the processor, every row: none empty, the 12 waters take the caustics with our patch and without, a shader takes the
 //   motion's targets with our patch exactly when it does without, and on the whole light each read of the sun's colour gets the
 //   factor it gets when our patch is alone.
 //   On the card: made (every last shader taken); nothing bound (the last shader = view_share's output, 0 values differ on three
@@ -225,7 +225,7 @@ int Chain(const std::map<uint32_t, std::filesystem::path>& files, const std::set
   using twattila::forward_census::ForwardFamily;
   using twattila::forward_census::ForwardKind;
   constexpr uint32_t MOTION_REGISTER = 10;
-  constexpr uint32_t CAUSTIC_ROWS = 10;
+  constexpr uint32_t CAUSTIC_ROWS = 12;
   constexpr uint32_t GRASS_ROWS = 10;  // sun-lit ones of the fade's 13 shaders
   constexpr float V = 0.25f;  // tells every strength of a rule from the others
   // The chain as the add-on makes it, `with_ours` or without our patch.

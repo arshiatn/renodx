@@ -5,7 +5,10 @@
 
 #pragma once
 
+#include <array>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -27,8 +30,13 @@ constexpr float LIGHT_SOFTNESS_DEFAULT = 0.04f;
 #else
 constexpr float LIGHT_SOFTNESS_DEFAULT = 0.25f;
 #endif
-// Torch Light: 0 Real, 1 Game's Look. The one constant of the row's default and the presets.
+// Torch Light: 0 Real, 1 Game's Look. The one constant of the row's default and the presets. 64-bit Attila: RTX Remix's sphere lights
+// [NV: dxvk-remix rtx_light_utils.cpp:122-182] with RTXPT's shine [NV: BxDF.hlsli:285-309] (ATN 2026-12-22).
+#if defined(RT_LIGHT_LIST)
+constexpr float TORCH_LIGHT_DEFAULT = 0.f;
+#else
 constexpr float TORCH_LIGHT_DEFAULT = 1.f;
+#endif
 constexpr float TORCH_BRIGHTNESS_DEFAULT = 100.f;
 
 // What Ray-Traced Smoke Shadow Quality starts at, its row and this preset alike (ATN 2026-12-23): true, the smoke's shadow map
@@ -56,15 +64,17 @@ inline const Values RAYS_PRESET = {
     {"RayTracedFarTreeShadows", 1.f},
     {"RayTracedBannerLight", 1.f},
     {"RayTracedSheetsUnselfed", 1.f},
+#if !defined(RENODX_TW_TRACED_GI_FORM)  // no such row there: rt_scene.hpp PathsBringSky
     {"RayTracedPathKeptCube", 1.f},
+#endif
     {"RayTracingDenoiser", 1.f},
     {"RayTracedLightGlow", 1.f},
     {"RayTracedGrassSway", 1.f},
     {"RayTracedSwayRange", 50.f},
     {"RayTracedOffScreenSway", 1.f},
     {"RayTracedGrassShadowRange", 0.f},
+#if !defined(RENODX_TW_TRACED_GI_FORM)  // NVIDIA's path tracer has no sky rays of their own: the paths always bring the sky
     {"RayTracedPathAmbient", 1.f},
-#if !defined(RENODX_TW_TRACED_GI_FORM)  // NVIDIA's path tracer has no sky rays of their own: the paths bring the sky
     {"RayTracedPathSkyApart", 1.f},
 #endif
     // Ray Traced: RTX Remix's High and Ultra check every share with a ray, its Medium and Low do not [NV: dxvk-remix
@@ -72,6 +82,7 @@ inline const Values RAYS_PRESET = {
     {"RayTracedReuseBalanced", 2.f},
 #if defined(RENODX_TW_TRACED_GI_FORM)
     {"RayTracedSharc", 1.f},  // NVIDIA's default, as the row's (rt_scene.hpp SHARC_DEFAULT)
+    {"RayTracedSharcUpdates", 1.f},  // RTX Remix's High (ATN 12-17); the row's own default is its Ultra
     {"RayTracedPathTorchLight", 1.f},  // NVIDIA's too (rt_scene.hpp PATH_TORCH_LIGHT_DEFAULT)
 #endif
     {"RayTracedLightBounce", 2.f},
@@ -79,7 +90,7 @@ inline const Values RAYS_PRESET = {
     {"RayTracedLightBounceRays", 1.f},
     {"RayTracedLightBounceResolution", 0.f},
 #if defined(RENODX_TW_TRACED_GI_FORM)
-    {"RayTracedLightBounceRange", 1000.f},  // [NV: RTXPT RTGI.hlsl:108 TMax]: past a ray's end the open sky is seen
+    {"PathTracedUnifiedRange", 0.f},  // both forms' Range: no limit, ATN's word for every preset [NV: RTXPT 1.9.0 IndirectPathTracer.hlsl:93 TMax]
 #else
     {"RayTracedLightBounceRange", 50.f},
 #endif
@@ -98,5 +109,52 @@ inline const Values RAYS_PRESET = {
     {"RayTracedFogShadows", 1.f},
     {"RayTracedPointLightShadows", 1.f},  // Warhammer III's own row
 };
+
+// RT/PT Quality (graphics_page.hpp): what each of its levels writes, High the RT/PT button's. The names and the row's form are RTX
+// Remix's [NV: dxvk-remix rtx_options.cpp:366-566], each value its own source's.
+enum QualityLevel : int { LEVEL_NONE, LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA };
+struct LevelRow {
+  std::string_view key;
+  std::array<float, 4> values;  // Low, Medium, High, Ultra
+  // The row is older than the table it joined: every saved slot names it. Never for a row that RT/PT writes away from its default.
+  bool stood = false;
+};
+struct LevelTable {
+  int number;
+  std::span<const LevelRow> rows;
+};
+
+// ATN's choice, this one line: Low switches Ray Reconstruction off [NV: "Beyond the High-End", slides 14, 18, 60: an 8 GB RTX 3060
+// with NRD, DLSS and half-size rays; Isaac Lab 2.2.0 performance.kit]. False: on at every level [NV: dxvk-remix rtx_options.h:513,
+// RTXPT CommandLine.h:51]; what only pays without it (half-size bounce, effects at the render size, Basic sharing) goes with it.
+constexpr bool LOW_WITHOUT_RAY_RECONSTRUCTION = true;
+
+// The two rows that a level does not simply write (graphics_page.hpp FitsLevel, WriteLevel).
+constexpr std::string_view RECONSTRUCTION_ROW = "AntiAliasingRayReconstruction";
+constexpr std::string_view REFLECTIONS_ROW = "RayTracedReflections";
+
+// Table 1. Which rows make up Low, and which step stands at which level: [OURS OP-434: no program's list can be taken whole].
+// Numbers, not RAYS_PRESET's: a released table stays as it is when the button changes (a test holds the newest High to the button).
+inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
+    {RECONSTRUCTION_ROW, {LOW_WITHOUT_RAY_RECONSTRUCTION ? 0.f : 2.f, 2.f, 2.f, 2.f}},  // 0: off, else on
+    {"RayTracedLightBounceResolution", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 1.f : 0.f, 0.f, 0.f, 0.f}},  // [NV: the same talk, slides 60, 61]
+    {"AntiAliasingEffectsAtOutput", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 0.f : 1.f, 1.f, 1.f, 1.f}},  // on, it takes the half size back
+    {REFLECTIONS_ROW, {0.f, 1.f, 1.f, 1.f}},  // graphics_page.hpp WriteLevel: only where they are rays, back only where Low took them
+    {"RayTracedReuseBalanced", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 1.f : 2.f, 1.f, 2.f, 2.f}},  // [NV: dxvk-remix rtx_options.cpp:440, :502, :521]
+    {"PathTracingBounces", {0.f, 1.f, 1.f, 2.f}},  // [NV: RTXPT SampleUI.cpp:54-81], one less than hers: the surfaces past the first
+    {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},  // [NV: RTXDI FullSample UserInterface.cpp:366-426]
+    {"RayTracedSharcUpdates", {0.f, 0.f, 1.f, 2.f}},  // [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.cpp:104-131], hers has no Low
+    // [NV: RTXDI FullSample UserInterface.cpp:190-327]: Ultra her Ultra. Below it the torches' own set until Fast and Medium are in and High's
+    // Unbiased is held against it by picture (R-3267).
+    {"RayTracedTorchQuality", {0.f, 0.f, 0.f, 2.f}},
+});
+
+// Every released table stays, the newest first: a saved level is held against the one it was written with (graphics_page.hpp
+// RunLevelRule). A number stands for a release, not for a commit. The default of a row in here changes through a new table, never
+// through ClearSavedRows: that runs first and turns a saved level into Custom (only a value that no table holds may go that way). The
+// last, 0: the seven rows that stood before the levels, as the RT/PT button wrote them then, so that its saved picture is taken for High
+// and gets what is new: a new row goes behind them.
+inline constexpr std::array LEVEL_TABLES = {LevelTable{.number = 1, .rows = LEVEL_ROWS_1},
+                                            LevelTable{.number = 0, .rows = std::span(LEVEL_ROWS_1).first(7)}};
 
 }  // namespace twattila::graphics_page

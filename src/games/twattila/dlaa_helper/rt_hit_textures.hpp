@@ -154,12 +154,18 @@ class HitTextures {
       for (uint32_t kind = 0; kind < POOLS; ++kind) {
         uint64_t& bytes = pools_[kind].chunk_bytes;
         bytes = CHUNK_BYTES[kind];
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+        if (kind == POOL_LARGE && test_large_chunk_ != 0) {
+          bytes = test_large_chunk_;
+        }
+#endif
         while (bytes * CHUNKS_ON_A_CARD > desc.DedicatedVideoMemory && bytes > SMALL_POOL_BYTES) bytes /= 2;
         pools_[kind].spare_bytes = bytes / SPARE_PARTS[kind];
       }
-      // Everything the kernel gives memory for, on a thread of its own [OURS: Remix makes and frees its chunks on the thread that
-      // allocates, dxvk_memory.cpp:658-661, :833; here that thread answers the game's frame, and one chunk of 320 MiB takes 5 to
-      // 17 ms to make and up to 16 to let go of (test/tw_hit_textures, cell memory, beside other jobs)].
+      // Everything the kernel gives memory for, on a thread of its own [NV: RTXTS FeedbackManager.cpp:469 "should ideally be called
+      // asynchronously"; Remix makes and frees its chunks on the thread that allocates, dxvk_memory.cpp:658-661, :833]: here that
+      // thread answers the game's frame, and one chunk of 320 MiB took 5 to 17 ms to make and up to 16 to let go of
+      // (test/tw_hit_textures, cell memory, beside other jobs).
       worker_ = std::jthread([this](const std::stop_token& stop) {
         const auto open = [this] {
           while (readbacks_.size() < READBACKS) {
@@ -186,15 +192,18 @@ class HitTextures {
           const auto page_order = std::exchange(page_order_, {});
           lock.unlock();
           if (page_order) {
-            PageSet set = {.serial = page_order->serial, .route = page_order->route};
+            PageSet set = {.serial = page_order->serial};
             for (uint32_t kind = 0; kind < hit_textures::PAGE_KINDS; ++kind) {
-              if (set.route == hit_textures::ROUTE_NONE || !hit_textures::OnRoute(kind, set.route)) continue;
+              if ((page_order->kinds & (1u << kind)) == 0) continue;
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
               if (fault_ == HitTextureFault::PAGES_NOT_OPENED) continue;
 #endif
               HANDLE handle = nullptr;
               if (FAILED(device_->OpenSharedHandleByName(hit_textures::PageName(game_process_, set.serial, kind).c_str(), GENERIC_ALL, &handle))) continue;
-              device_->OpenSharedHandle(handle, IID_PPV_ARGS(set.pages[kind].GetAddressOf()));  // null where it fails: the probes tell
+              // Null where it fails: the probes tell, or the add-on goes on with the pages it has.
+              if (SUCCEEDED(device_->OpenSharedHandle(handle, IID_PPV_ARGS(set.pages[kind].GetAddressOf())))) {
+                set.kinds |= 1u << kind;
+              }
               CloseHandle(handle);
             }
             lock.lock();
@@ -344,7 +353,7 @@ class HitTextures {
     for (const Pool& pool : pools_) ahead += (pool.asked ? pool.chunk_bytes : 0);
     for (uint32_t kind = 0; kind < POOLS; ++kind) {
       const Pool& pool = pools_[kind];
-      if (!pool.ahead || pool.asked || pool.free_bytes >= pool.spare_bytes || ShortWith(ahead + pool.chunk_bytes)) continue;
+      if (!materials_ || !pool.ahead || pool.asked || pool.free_bytes >= pool.spare_bytes || ShortWith(ahead + pool.chunk_bytes)) continue;
       AskForHeap(kind, 0);
       ahead += pool.chunk_bytes;
     }
@@ -361,6 +370,7 @@ class HitTextures {
     }
     output.probe_done = probe_done_;
     output.probe_passed = probe_passed_;
+    output.next_open = next_open_;
     output.textures = resident_count_;
     output.budget_bytes = budget_;
     output.used_bytes = Used();
@@ -479,6 +489,7 @@ class HitTextures {
   HitTextureFault fault_ = HitTextureFault::NONE;
   uint64_t test_budget_ = 0;                // 0: the card's
   uint64_t test_card_ = 0;                  // 0: this one's
+  uint64_t test_large_chunk_ = 0;           // 0: CHUNK_BYTES'; before the first Open
   uint32_t test_failed_makes_ = 0;          // NO_MEMORY_AT_FIRST: so many so far
   uint32_t test_freed_in_flight_ = 0;       // frees before the fence passed the last list that may read them
   std::vector<float> test_make_ms_;         // each texture made and let go of, on the frame's path
@@ -571,20 +582,25 @@ class HitTextures {
 
   static constexpr uint64_t TABLE_BYTES = uint64_t{HIT_TEXTURE_COUNT + 1u} * sizeof(HitTextureEntry);
   static constexpr uint64_t FEEDBACK_BYTES = uint64_t{HIT_TEXTURE_COUNT + 1u} * HIT_TEXTURE_FEEDBACK_LEVELS * sizeof(uint32_t);
-  static constexpr uint64_t TRANSIT_BYTES = 32ull << 20;  // between a page and the textures: the largest page whole
+  static constexpr uint64_t TRANSIT_BYTES = 16ull << 20;  // between a page and the textures: the largest page whole
+  static_assert(std::ranges::all_of(hit_textures::PAGES, [](const hit_textures::PageShape& page) { return uint64_t{page.width} * page.height * page.unit_bytes <= TRANSIT_BYTES; }));
   static constexpr uint64_t UNIT = D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT;  // 4 KiB, a place's smallest step in a heap
   static constexpr uint32_t READBACKS = 6;  // made ahead; more if more lists than that are in flight
   // The textures' memory: Remix's chunks [RX dxvk_memory.cpp:617-684 tryAllocFromType], one kind for textures up to 256 KiB
   // [RX dxvk_memory.h:390; .cpp:449-455 DxvkMemoryFlag::Small] and one for the rest, a texture as large as a chunk in a heap of
-  // its own [RX :635-648].
+  // its own [RX :635-648]. The large ones are as large as RTXTS's, whose heaps hold streamed textures alone as these do [NV: RTXTS
+  // src/main.cpp:813, 1024 tiles; D3D12MA's own default for placed textures is the same, D3D12MemAlloc.cpp:147]: Remix's 320 MiB
+  // [RX dxvk_options.cpp:64] are shared with everything else it has on the card.
   enum PoolKind : uint32_t { POOL_LARGE, POOL_SMALL, POOLS };
-  static constexpr std::array<uint64_t, POOLS> CHUNK_BYTES = {320ull << 20, 16ull << 20};  // [RX dxvk_options.cpp:64; dxvk_memory.cpp:862-865]
+  static constexpr std::array<uint64_t, POOLS> CHUNK_BYTES = {64ull << 20, 16ull << 20};  // the small ones' [RX dxvk_memory.cpp:862-865]
   static constexpr uint64_t SMALL_POOL_BYTES = 256ull << 10;
   static constexpr uint64_t CHUNKS_ON_A_CARD = 15;  // smaller chunks on a card that holds fewer [RX dxvk_memory.cpp:877-880]
   static constexpr uint32_t CHUNK_TRIES = 6;        // half as large each time there is no memory [RX dxvk_memory.cpp:666]
-  // The next chunk is asked for when less than this is free, but none while memory is short [OURS: Remix makes it in the frame
-  // that finds no room; here another thread does (Open), so it has to be asked for before]: about what two lists can take, of
-  // the large ones twice 16 changes of 2048 x 2048 BC3 (5.4 MiB each), of the small ones twice 32 first textures of 256 KiB.
+  // While the hits' materials stream, the next chunk is asked for when less than this is free, but none while memory is short: more than
+  // the pages bring in a list. Another thread makes it (Open), so it has to be asked for before [NV: Advanced API Performance, Memory and
+  // Resources; RTXTS FeedbackManager.cpp:469 asks for that thread, but makes it in the frame that finds no room, as Remix does]. The
+  // cut-outs' masks alone come once, at a scene's start: theirs is asked for by the texture that finds no room (Make), so no chunk of
+  // them stands empty.
   static constexpr std::array<uint64_t, POOLS> SPARE_PARTS = {2, 1};  // of a chunk
   // [OURS OP-364: Remix has 8 for its own materials (RX rtx_texture_manager.cpp:56); the game's rigid ones read up to 13 others.]
   static constexpr uint32_t RELATED_PER_TEXTURE = 16;
@@ -625,7 +641,7 @@ class HitTextures {
   };
   struct PageSet {
     uint32_t serial = 0;
-    uint32_t route = hit_textures::ROUTE_NONE;
+    uint32_t kinds = 0;  // bits 1 << PageKind: asked for; those that are open
     std::array<ComPtr<ID3D12Resource>, hit_textures::PAGE_KINDS> pages;
   };
   struct Stored {
@@ -648,6 +664,7 @@ class HitTextures {
     DXGI_FORMAT typeless = DXGI_FORMAT_UNKNOWN;
     DXGI_FORMAT view = DXGI_FORMAT_UNKNOWN;
     bool keep_top = false;
+    bool every_mip = false;  // DEFINE_EVERY_MIP
     bool released = false;
     Stored now;
     uint32_t version = 0;
@@ -1036,22 +1053,42 @@ class HitTextures {
     worker_wakes_.notify_one();
   }
 
-  // The add-on's pages, opened by the worker (up to 4 ms). False: not yet; this list is not taken, so the add-on sends it again.
+  // The add-on's pages, opened by the worker (up to 4 ms). False: not yet; this list is not taken, so the add-on sends it again. The set that
+  // is to follow is opened meanwhile: the list that comes with it finds it here (`next_open`).
   bool OpenPages(const hit_textures::ToHelper& input) {
-    if (input.pages_serial == pages_serial_) return true;
+    const bool there = input.pages_serial == pages_serial_;
+    PageSet order = {.serial = input.next_serial, .kinds = input.next_kinds};
+    if (!there) {
+      order = {.serial = input.pages_serial};
+      for (uint32_t kind = 0; kind < hit_textures::PAGE_KINDS; ++kind) order.kinds |= (hit_textures::OnRoute(kind, input.route) ? 1u << kind : 0u);
+    }
     std::optional<PageSet> opened;
+    bool ordered = false;
     {
       const std::scoped_lock lock(worker_mutex_);
-      if (opened_pages_ && opened_pages_->serial == input.pages_serial) {
+      if (opened_pages_ && opened_pages_->serial != order.serial) {
+        // Opened for a change that does not come (the add-on wants other kinds since, or could not make them): no list read them.
+        for (auto& page : opened_pages_->pages) {
+          if (page) {
+            let_go_.push_back(std::move(page));
+          }
+        }
+        opened_pages_.reset();
+        ordered = true;
+      }
+      const bool is_open = opened_pages_.has_value();
+      next_open_ = (there && is_open && opened_pages_->kinds == order.kinds) ? order.serial : 0;
+      if (!there && is_open) {
         opened = std::exchange(opened_pages_, {});
-      } else if (std::exchange(pages_asked_, input.pages_serial) != input.pages_serial) {
-        page_order_ = {.serial = input.pages_serial, .route = input.route};
+      } else if (order.serial != 0 && std::exchange(pages_asked_, order.serial) != order.serial) {
+        page_order_ = std::move(order);
+        ordered = true;
       }
     }
-    if (!opened) {
+    if (ordered) {
       worker_wakes_.notify_one();
-      return false;
     }
+    if (there || !opened) return there;
     pages_serial_ = opened->serial;
     ForgetProbes();
     for (uint32_t kind = 0; kind < hit_textures::PAGE_KINDS; ++kind) {
@@ -1129,6 +1166,7 @@ class HitTextures {
       texture.released = false;
       // Opaque at first and a cut-out later: from then on it keeps its mip 0 [RX rtx_texture_manager.cpp:932-934].
       texture.keep_top = texture.keep_top || (define.flags & hit_textures::DEFINE_KEEP_TOP) != 0;
+      texture.every_mip = texture.every_mip || (define.flags & hit_textures::DEFINE_EVERY_MIP) != 0;
       if (texture.mips != 0) continue;  // drawn again after its release, or in another role: its copy is still here
       const auto view = static_cast<DXGI_FORMAT>(define.view_format);
       texture.width = define.size & 0xFFFFu;
@@ -1138,7 +1176,7 @@ class HitTextures {
         const auto family = hit_textures::FamilyOf(view);
         texture.kind = family.kind;
         texture.typeless = family.typeless;
-        texture.view = view;
+        texture.view = (view == DXGI_FORMAT_A8_UNORM ? DXGI_FORMAT_R8_UNORM : view);
       } else if ((define.flags & hit_textures::DEFINE_ONE_CHANNEL) != 0) {
         texture.kind = hit_textures::PAGE_DECODED_R8;
         texture.typeless = DXGI_FORMAT_R8_TYPELESS;
@@ -1192,7 +1230,7 @@ class HitTextures {
     for (uint32_t mip = texture->load.first; mip < texture->mips; ++mip) {
       const auto units = hit_textures::MipUnits(texture->width, texture->height, mip, shape.unit_texels);
       const uint32_t parts = hit_textures::Units(units.width, shape.width) * hit_textures::Units(units.height, shape.height);
-      texture->missing_parts[mip] = UINT64_MAX >> (64u - parts);  // at most 8 x 8: 16384 texels in pages of 2048
+      texture->missing_parts[mip] = UINT64_MAX >> (64u - parts);  // at most 64: 16384 x 16384 texels in pages of 4 Mi texels
     }
   }
 
@@ -1357,7 +1395,9 @@ class HitTextures {
     const uint64_t free = std::min(left_by_windows, left_on_card);
     constexpr std::array<std::array<uint64_t, 2>, 6> LIMITS = {{{6, 512}, {8, 1024}, {10, 2048}, {12, 3072}, {16, 4096}, {24, 6144}}};  // GiB, MiB
     const auto limit = std::ranges::find_if(LIMITS, [&](const auto& row) { return card <= ((row[0] * 1024) + 512) * MIB; });
-    budget_ = std::max(std::min((free + Used()) / 2, (limit != LIMITS.end()) ? (*limit)[1] * MIB : card / 4), 32 * MIB);
+    // An opacity source has all of its mips always, paid before the budget [RX rtx_texture_streaming.h:61; .cpp:352-353 requestAllMips]: never
+    // below what they take whole, so that a full card cuts materials, not the holes of leaves and fences.
+    budget_ = std::max({std::min((free + Used()) / 2, (limit != LIMITS.end()) ? (*limit)[1] * MIB : card / 4), 32 * MIB, fixed_bytes_ + other_bytes_ + tops_room_});
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
     if (test_budget_ != 0) {
       budget_ = test_budget_;
@@ -1390,6 +1430,9 @@ class HitTextures {
   void Decide() {
     uint64_t largest = 0;    // a raise's new texture
     uint64_t kept_tops = 0;  // what the opacity sources still lack
+    uint64_t tops = 0;       // what they take whole
+    uint64_t least = 0;      // the others' smallest mips, which no cut takes
+    uint64_t largest_top = 0;
     largest_cut_ = 0;
     std::vector<uint32_t> gone;  // in their order
     for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
@@ -1418,8 +1461,16 @@ class HitTextures {
       }
       if (!record.canDemote) {
         kept_tops += record.bytesForMips[record.mipLevels] - record.bytesForMips[record.residentMips];
+        tops += record.bytesForMips[record.mipLevels];
+        largest_top = std::max(largest_top, record.bytesForMips[record.mipLevels]);
+      } else {
+        least += record.bytesForMips[record.loaderMinMips];
       }
       DescribeSamples(id, &record);
+      // "Without sampler feedback, a texture in the scene needs all its mips: only the budget decides" [RX rtx_texture_manager.cpp:924-929].
+      if (texture.every_mip && record.inScene) {
+        record.sampledNeedMips = record.mipLevels;
+      }
     }
     if (!gone.empty()) {
       for (auto& list : related_) {
@@ -1430,6 +1481,9 @@ class HitTextures {
     // :1172-1178), this one may not (W2)]: else a full one lets no raise start any more, whose old texture is still there
     // while its new one loads.
     const uint64_t apart = fixed_bytes_ + other_bytes_ + largest + largest_cut_ + kept_tops;
+    // Beside them every other texture's smallest mips, which are paid before the budget too [RX rtx_texture_streaming.cpp:335 minMipsBytes],
+    // and one raise and one cut, as above.
+    tops_room_ = (tops != 0 ? tops + least + largest_top + largest_cut_ : 0);
     LARGE_INTEGER now = {};
     QueryPerformanceCounter(&now);
     double seconds = static_cast<double>(now.QuadPart - started_.QuadPart) / static_cast<double>(frequency_.QuadPart);
@@ -1451,8 +1505,10 @@ class HitTextures {
         std::ranges::count_if(textures_, [this](const Texture& texture) { return (texture.now.resource || texture.load.resource) && Changing(texture); }));
     for (const Pool& pool : pools_) changes += (pool.waiting && !Changing(textures_[pool.waiting->id])) ? 1u : 0u;
     raises_.clear();
+    materials_ = false;
     for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
       Texture& texture = textures_[id];
+      materials_ = materials_ || (texture.mips != 0 && !texture.keep_top);
       if (!texture.now.resource || std::ranges::binary_search(touched_, id)) continue;
       const uint32_t requested = policy_.m_texturesByStamp[id].requestedMips;
       uint32_t first = (requested != 0 ? std::min(texture.mips - requested, texture.minimum_first) : texture.minimum_first);  // 0: out of the budget
@@ -1806,6 +1862,7 @@ class HitTextures {
   uint32_t game_process_ = 0;
   uint32_t pages_serial_ = 0;
   uint32_t pages_asked_ = 0;
+  uint32_t next_open_ = 0;
   std::array<ComPtr<ID3D12Resource>, hit_textures::PAGE_KINDS> pages_;
   std::array<uint64_t, hit_textures::PAGE_KINDS> page_bytes_ = {};
   std::vector<Readback> readbacks_;
@@ -1827,6 +1884,7 @@ class HitTextures {
   uint32_t short_tops_ = 0;
   uint64_t largest_cut_ = 0;  // the reserve below the budget: the largest new texture a cut can make
   uint64_t budget_ = 0;
+  uint64_t tops_room_ = 0;  // what the opacity sources need of it (Decide)
   uint64_t other_bytes_ = 0;
   uint64_t fixed_bytes_ = 0;        // the buffers and the pages
   uint64_t stored_bytes_ = 0;       // the textures', the retired ones too
@@ -1838,6 +1896,7 @@ class HitTextures {
   uint64_t shared_bytes_ = 0;
   uint64_t card_used_ = 0;          // by all programs; where nobody says, by this process and the game
   uint64_t card_limit_ = UINT64_MAX;  // memory is short above it
+  bool materials_ = false;            // a texture that is no cut-out's mask is there (Change)
 
   // One list's.
   std::vector<hit_textures::Want> wants_;  // those a block had no room for go with the next one

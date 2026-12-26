@@ -31,8 +31,11 @@ constexpr std::array<uint32_t, 2> BATTLE_WATER = {0xC9FBACCB, 0x2E9F5935};
 // The battle's waters that late_light.hpp alone gives a shadow: the game keeps its own bytes, no draw of theirs binds t49, and only the
 // draw in full shadow reads it. Without a shadow map of their own the placed water meshes, also the plane below Water Quality Ultra
 // and with the game's shadows off (2E69BF8E), and the river with them off, in Shader Model 4.1 and 4.0. Then the sea: Water Quality
-// High and Ultra (2BD86A89, whose shadow map is empty under Shadows Only), Medium, Low, and with the game's shadows off its two.
-constexpr std::array<uint32_t, 8> LATE_WATER = {0x2E69BF8E, 0x52228234, 0x5CB9A865, 0x2BD86A89, 0x108F6C71, 0x301DB1B5, 0x6583F5D8, 0x33758F15};
+// High and Ultra (2BD86A89, whose shadow map is empty under Shadows Only), Medium, Low, and with the game's shadows off its two; Medium's
+// and Low's Shader Model 4.1 builds (BEFDC3F9, 333ECE21: the same instructions; the game's setting gfx_shadermodel 2 binds them). Last the
+// campaign map's lakes, which the game never shadows.
+constexpr std::array<uint32_t, 11> LATE_WATER = {0x2E69BF8E, 0x52228234, 0x5CB9A865, 0x2BD86A89, 0x108F6C71,
+                                                 0x301DB1B5, 0x6583F5D8, 0x33758F15, 0xBEFDC3F9, 0x333ECE21, 0x197D701E};
 
 // The campaign map's sea in all its builds, the whole of the sun's light at once (one visibility on the whole light sample:
 // RTXPT PathTracerNEE.hlsli, Remix integrator_direct.slangh). t49 is the sea's own: rt_positions lifts the campaign's pixels
@@ -45,9 +48,9 @@ constexpr std::array<uint32_t, 9> CAMPAIGN_SEA = {
 
 // The census's other sun-lit rows are neither patched nor hooked, the light stays the game's:
 // - units, buildings, leaves: the rays start behind them, not on their own surface (R-2409 part B);
-// - the battle's other 20 waters: the open sea's three surfaces and the builds for cards below Shader Model 5 (R-2722), nothing binds them;
-// - the campaign's 3 rivers (179AFACB, 1B25BD46, 8A7CEE80): painted into a map overlay, whose pixels are not the view's;
-// - the campaign's lake (197D701E): nothing shows that it lies at the sea's height, so t49 may be its bed's.
+// - the battle's other 18 waters: the open sea's three surfaces (R-2722: nothing binds them) and the builds with a shadow map of their own
+//   that the game's setting gfx_shadermodel 1 and 2 binds (R-3127, open);
+// - the campaign's 3 rivers (179AFACB, 1B25BD46, 8A7CEE80): painted into a map overlay, whose pixels are not the view's.
 static_assert(
     [] {
       const auto known = [](uint32_t hash) {

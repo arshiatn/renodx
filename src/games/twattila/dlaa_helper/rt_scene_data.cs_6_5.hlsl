@@ -4,17 +4,30 @@
  */
 
 // The Total War ray tracing's scene data (dlaa_helper/rt_d3d12.hpp), after the request's vertices reach D3D12: per
-// captured triangle a leaf's UVs (rt_scene_data.hlsli), and each capture's record (the first triangle's
-// thread): where its UVs and triangles are, its opacity mask and flags, the alpha cut-off; a moving one's place of its
-// corners, a still one's corners. Captures
-// without a place (first slot ~0) are left out. As Tales of Arise's 0x7A1E0D19. Grass Ray Tracing Range: grass
+// captured triangle a still one's corners and a still leaf's UVs (rt_scene_data.hlsli), and each capture's record (the first
+// triangle's thread): where its UVs and corners are, its opacity mask and flags, the alpha cut-off; a moving one's place of its
+// corners. Captures without a place (first triangle ~0) are left out. As Tales of Arise's 0x7A1E0D19. Grass Ray Tracing Range: grass
 // captured as drawn (every frame: Rome II's, WH1's, WH2's) goes empty past it, a triangle at its first vertex (placed
-// and compact grass: rt_compact.cs_6_5.hlsl). What is left out of a structure updated in place becomes a point (CAPTURE_UPDATED).
-// Build (build.ps1): dxc -T cs_6_5 -Fh rt_scene_data.h -Vn RT_SCENE_DATA.
+// and compact grass: rt_compact.cs_6_5.hlsl). What is left out of a structure updated in place becomes a point (CAPTURE_UPDATED),
+// and what is left out of a cluster too, inside it (LeftOutInCluster).
+// With RT_HIT_MATERIALS each capture that brings a surface its records' word and its instances' entries (rt_hit_materials.hlsli).
+// Build (build.ps1): dxc -T cs_6_5 -Fh rt_scene_data.h -Vn RT_SCENE_DATA, and with -D RT_HIT_MATERIALS -Fh rt_scene_data_materials.h
+// -Vn RT_SCENE_DATA_MATERIALS.
 #define SCENE_GROUP 64
 #define SCENE_POSITIONS
 #include "./rt_scene_data.hlsli"
 #include "./rt_sway.hlsli"
+
+#if defined(RT_HIT_MATERIALS)
+#define HIT_MATERIALS_WRITTEN
+#include "./rt_hit_materials.hlsli"
+
+RWStructuredBuffer<HitEntry> entries_written : register(u0, space5);
+RWStructuredBuffer<uint2> hit_words_written : register(u2, space5);
+StructuredBuffer<HitSurface> hit_surfaces : register(t2, space5);
+StructuredBuffer<uint4> hit_instance_values : register(t14, space5);  // four an instance
+static const uint NO_INSTANCE_VALUES = 0xFFFFFFFFu;                   // dlaa_bridge.h RT_NO_CORNERS
+#endif
 
 static const uint CAPTURE_INSTANCED = 8u;  // dlaa_bridge.h RT_INSTANCED
 static const uint CAPTURE_GRASS = 64u;     // RT_GRASS
@@ -24,8 +37,10 @@ static const uint CAPTURE_SUN_ONLY = 128u;  // RT_SUN_ONLY (sprite soldiers and 
 // point is active and may become any other: a left-out one's three vertices go to one place.
 static const uint CAPTURE_UPDATED = 0x80000000u;
 
-// Per capture, three each: first vertex, vertex count, its triangles' first slot, UV offset; record, its mask's id | flags << 16, its first
-// triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off.
+// Per capture, three each: first vertex, vertex count, its record's first triangle, UV offset (NO_UVS: it moves); record, its mask's id | flags << 16, its first
+// triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off, then the
+// triangles of each of its clusters << 16 (0: it is not built from clusters) with RECORD_ENTRY's surface's number in hit_surfaces below them,
+// and with RECORD_ENTRY its first entry and its first instance's values (NO_INSTANCE_VALUES: none).
 StructuredBuffer<uint4> capture_table : register(t8);
 
 cbuffer Dispatch : register(b1) {
@@ -43,6 +58,30 @@ cbuffer Camera : register(b2) {
 // By their bits: a compiler may take a float for a number.
 bool AnyNaN(uint3 bits) {
   return any((bits & 0x7FFFFFFFu) > 0x7F800000u);
+}
+
+// Whether the triangle whose corners start at vertex `first` is one of the game's, and its first corner's bits.
+bool TriangleStands(uint first, float longest_edge, out uint3 corner) {
+  corner = vertices_written.Load3(first * 16u);
+  if (GarbageCorner(asfloat(corner))) return false;
+  return !GarbageTriangle(asfloat(corner), asfloat(vertices_written.Load3((first + 1u) * 16u)), asfloat(vertices_written.Load3((first + 2u) * 16u)), longest_edge);
+}
+
+// Where triangle `own` of a cluster becomes a point when it is left out (the cluster's first vertex and triangles). A cluster built from
+// triangles with a NaN in it can lose others that stand (R-2939: 17 of 29,166 rays), so a point [NV: vk_tessellated_clusters 6cebbf7
+// README.md:335-339, tessellation_combined.glsl:33-37: collapsed onto a corner of the same cluster, never hit, the others stay;
+// DirectX-Specs Raytracing2.md:261, two equal positions]. On a corner of a triangle that stands the cluster's box stays as it was: its own
+// first corner (cut, or past the range), for garbage and what came empty that of the cluster's first that stands. The camera's place would
+// draw the cluster out to the camera, for every ray between. Another group may have stored its points already: they give the same answer.
+// A cluster without one that stands stays empty (NaN): it has nothing to lose.
+uint3 LeftOutInCluster(uint own, uint first, uint triangles, float longest_edge) {
+  uint3 corner;
+  if (TriangleStands(own, longest_edge, corner)) return corner;
+  [loop]
+  for (uint other = 0u; other < triangles; ++other) {
+    if (TriangleStands(first + (other * 3u), longest_edge, corner)) return corner;
+  }
+  return INACTIVE;
 }
 
 [numthreads(SCENE_GROUP, 1, 1)]
@@ -93,13 +132,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
       } else {
         float3 fourth;
         left_out_triangle = WriteTriangle(thread.x, vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low,
-                                          capture.z + local, masked ? capture.w + local * 3u : NO_UVS, (placement.w & CAPTURE_DYNAMIC) == 0u, fourth);
-        // What the game cuts off a soldier: left out as DXR has it (in a BLAS: Raytracing.md "Inactive primitives and instances"; in a cluster built
-        // from triangles: Raytracing2.md "non-participating", an x that is no number).
+                                          ((placement.w & CAPTURE_DYNAMIC) == 0u) ? capture.z + local : NO_SLOT,
+                                          (masked && capture.w != NO_UVS) ? capture.w + local * 3u : NO_UVS, fourth);
+        // What the game cuts off a soldier: left out as DXR has it (in a BLAS: Raytracing.md "Inactive primitives and instances"; in a cluster:
+        // LeftOutInCluster).
         left_out_triangle = left_out_triangle || (Severs(placement.w, masked) && NothingLeft(CutCorners(fourth, masked), masked));
         // A puff's square (rt_smoke's CORNERS: its middle halves the side its two triangles share) as large as its disc gives
-        // shade (SmokeReach); its corners keep their UVs.
-        if (((placement.y >> 16) & RECORD_SMOKE) != 0u && !left_out_triangle) {
+        // shade (SmokeReach); its corners keep their UVs. A card with the game's picture stays whole.
+        if (((placement.y >> 16) & RECORD_SMOKE) != 0u && ((placement.y >> 16) & RECORD_SMOKE_CARDS) == 0u && !left_out_triangle) {
           const float3 middle = 0.5f * (asfloat(vertices_written.Load3(vertex.x * 16u))
                                         + asfloat(vertices_written.Load3((((local & 1u) == 0u) ? vertex.z : vertex.y) * 16u)));
           const float reach = SmokeReach(abs(UnpackUv(vertices_written.Load(vertex.x * 16u + 12u))).x - 1.f);
@@ -109,14 +149,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
             vertices_written.Store3(place, asuint(lerp(middle, asfloat(vertices_written.Load3(place)), reach)));
           }
         }
-        // One that came empty (the add-on's, under strips and tessellated terrain) is no garbage, but no triangle for an update.
-        if (updated) {
-          const uint staged = thread.x * 9u;
-          left_out_triangle = left_out_triangle
-                              || AnyNaN(uint3(staged_positions[staged], staged_positions[staged + 1u], staged_positions[staged + 2u]))
-                              || AnyNaN(uint3(staged_positions[staged + 3u], staged_positions[staged + 4u], staged_positions[staged + 5u]))
-                              || AnyNaN(uint3(staged_positions[staged + 6u], staged_positions[staged + 7u], staged_positions[staged + 8u]));
-        }
+      }
+      const uint cluster_triangles = capture_table[low * 3u + 2u].y >> 16;
+      if (left_out_triangle && cluster_triangles != 0u) {
+        const uint before = local - (local % cluster_triangles);
+        left_out_at = LeftOutInCluster(vertex.x, capture.x + (before * 3u), min(cluster_triangles, (capture.y / 3u) - before),
+                                       ((placement.w & CAPTURE_TERRAIN) == 0u) ? MAX_PART : MAX_EDGE);
       }
       if (local == 0u) {
         records_written[placement.x] = uint4(capture.w, capture.z, placement.y,
@@ -125,6 +163,25 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
           position_pool_written.Store2(CORNER_PLACES_OFFSET + placement.x * 8u, uint2(capture.x, CORNERS_IN_ORDER));
         }
       }
+#if defined(RT_HIT_MATERIALS)
+      [branch] if (((placement.y >> 16) & RECORD_ENTRY) != 0u) {
+        const uint3 word = uint3(capture_table[low * 3u + 2u].y & 0xFFFFu, capture_table[low * 3u + 2u].zw);
+        const uint corners = hit_surfaces[word.x].instance_corners;
+        if (local == 0u) hit_words_written[placement.x] = word.xy;
+        // An instance's first triangle's thread writes its entry; its rows stand behind all corners, four texels each.
+        if ((local * 3u) % corners == 0u) {
+          const uint instance = local * 3u / corners;
+          HitEntry entry = (HitEntry)0;
+          entry.surface = word.x;
+          if (word.z != NO_INSTANCE_VALUES) {
+            uint i;
+            for (i = 0u; i < 4u; ++i) entry.instance[i] = hit_instance_values[(word.z + instance) * 4u + i];
+            for (i = 0u; i < 3u; ++i) entry.rows[i] = asfloat(vertices_written.Load4((capture.x + capture.y + instance * 4u + i) * 16u));
+          }
+          entries_written[word.y + instance] = entry;
+        }
+      }
+#endif
     }
   }
   AllMemoryBarrierWithGroupSync();  // the staged words and the vertices (StoreEmpty)

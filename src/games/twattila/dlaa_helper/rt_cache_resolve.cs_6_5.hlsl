@@ -4,8 +4,9 @@
  */
 
 // The helper's radiance cache, resolved (rt_path.hlsli; after the fill, before the paths): each cell seen this frame
-// moves CACHE_BLEND of the way toward this frame's mean (a new one takes it), its sums cleared, with the guides its
-// owner's base colour written (rt_cache_fill: the lowest texel that added to it); cells whose light and
+// moves CACHE_BLEND of the way toward this frame's mean (a new one takes it), its sums cleared; with the guides its
+// owner's base colour is written (rt_cache_fill: the lowest texel that added to it), also where no light was worked out
+// (CACHE_BASES_ONLY: its old light goes, CacheLookup then finds none and a hit lights itself); cells whose light and
 // base colour went unseen and unasked for CACHE_LIFETIME frames, fewer in a full cache (CACHE_ROOM), are dropped. The first
 // thread solves the learned lighting from this frame's sums (the line through them), blends it into the kept one and clears
 // the sums.
@@ -13,7 +14,7 @@
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_cache_resolve.h -Vn RT_CACHE_RESOLVE.
 #include "./rt_path.hlsli"
 
-RWByteAddressBuffer cache_owners : register(u0, space1);  // rt_cache_fill's (~texel; a cell with one has sums), cleared here; CACHE_ROOM's
+RWByteAddressBuffer cache_owners : register(u0, space1);  // rt_cache_fill's (~texel), cleared here; CACHE_ROOM's
 
 void SolveLightFit() {
   const float count = (float)light_fit[0];
@@ -70,8 +71,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const uint2 carried = cache_albedo[entry];
   if (carried.x != 0u && (carried.x >> 24) == 0u) cache_albedo[entry] = uint2(carried.x | (255u << 24), carried.y);
   const uint count = cache_sums[entry * 4u + 3u];
+  const uint owner = cache_owners.Load(entry * 4u);
   float4 kept = cache_radiance[entry];
-  const float unseen = (count != 0u) ? 0.f : max((float)frame + 1.f - max(kept.w, (float)cache_albedo[entry].y), 0.f);
+  float unseen = (count != 0u) ? 0.f : max((float)frame + 1.f - max(kept.w, (float)cache_albedo[entry].y), 0.f);
   if (count != 0u) {
     const float3 mean = float3(cache_sums[entry * 4u], cache_sums[entry * 4u + 1u], cache_sums[entry * 4u + 2u]) / (CACHE_SCALE * count);
     kept = float4((kept.w > 0.f) ? lerp(kept.rgb, mean, CACHE_BLEND) : mean, (float)frame + 1.f);
@@ -80,14 +82,23 @@ void main(uint3 id : SV_DispatchThreadID) {
     cache_sums[entry * 4u + 1u] = 0u;
     cache_sums[entry * 4u + 2u] = 0u;
     cache_sums[entry * 4u + 3u] = 0u;
+#if !defined(MUTANT_OLD_LIGHT_STAYS)  // tests only
+  } else if (owner != 0u && kept.w > 0.f) {
+    cache_radiance[entry] = 0.f;  // seen, its light not worked out: no old light for a pass that asks later
+#endif
+  }
+#if defined(MUTANT_BASE_BY_LIGHT)  // tests only
+  const bool owned = owner != 0u && count != 0u;
+#else
+  const bool owned = owner != 0u;
+#endif
+  if (owned) {
     // Its base colour from its owner's pixel (the guides' at the fill's bounce texel).
-    const uint owner = cache_owners.Load(entry * 4u);
-    if (owner != 0u) {
-      const uint2 cell = uint2(~owner % bounce_width, ~owner / bounce_width);
-      const uint3 bytes = (uint3)(saturate(guide_albedo[min(cell * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].rgb) * 255.f + 0.5f);
-      cache_albedo[entry] = uint2(bytes.r | (bytes.g << 8) | (bytes.b << 16) | (255u << 24), frame + 1u);
-      cache_owners.Store(entry * 4u, 0u);
-    }
+    const uint2 cell = uint2(~owner % bounce_width, ~owner / bounce_width);
+    const uint3 bytes = (uint3)(saturate(guide_albedo[min(cell * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].rgb) * 255.f + 0.5f);
+    cache_albedo[entry] = uint2(bytes.r | (bytes.g << 8) | (bytes.b << 16) | (255u << 24), frame + 1u);
+    cache_owners.Store(entry * 4u, 0u);
+    unseen = 0.f;  // its base colour was asked for in this frame
   } else if (unseen > min(CACHE_LIFETIME, (float)cache_owners.Load(CACHE_ROOM))) {
     cache_keys[entry] = 0u;
     cache_radiance[entry] = 0.f;

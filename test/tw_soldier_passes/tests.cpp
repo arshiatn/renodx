@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -339,6 +340,8 @@ struct Scene {
   bool as_the_game = false;  // the raster's sums in float32 from the map's origin, as the game's vertex shader's
   int timed = 0;  // the pixels' pass alone this many times in the last frame: Seen::milliseconds, nothing else judged
   double away = 1.;  // times the recorded battle's place (0.92 km from the origin)
+  float campaign = 0.f;  // the campaign map: its figures' metre in units (frame_history.hpp campaign_figure_metre), 0: a battle
+  bool in_place = false;  // nobody walks, only the bones move: a man or an animal that waits on the map
 };
 
 struct Seen {
@@ -497,7 +500,7 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
   for (uint32_t i = 0; i < scene.ranks * scene.ranks; ++i) {
     const double group = (i / scene.ranks) / 10 * 0.7;
     soldiers.push_back({.x = ((i % scene.ranks) - (scene.ranks / 2.)) * scene.spacing + (unit(random) * 0.2), .z = (i / scene.ranks) * scene.spacing + (unit(random) * 0.2),
-                        .heading = group, .speed = 1.2 + group, .phase = unit(random) * 6.28});
+                        .heading = group, .speed = (scene.in_place ? 0. : 1.2 + group), .phase = unit(random) * 6.28});
   }
   constexpr double STEP = 1. / 60.;
   const auto poses = [&](double time) {
@@ -694,7 +697,7 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       // The records as far as this part's draws took them.
       records.sides[records.index].count = draws[last_draw - 1].first_record + draws[last_draw - 1].records;
       const sm::FrameDraws frame_draws = {.frame = frame, .draws = std::span(draws).first(last_draw), .records = &records, .pages = &pages,
-                                          .time_step = static_cast<float>(time - time_before)};
+                                          .time_step = static_cast<float>(time - time_before), .campaign = std::bit_cast<uint32_t>(scene.campaign)};
       Check(sm::LookUp(device.Get(), context.Get(), frame_draws, {}, &passes), "look-up");
       const auto resolve = [&] {
         Check(sm::ResolvePixels(device.Get(), context.Get(), frame_draws, std::as_bytes(std::span(&view, 1)), {scene.width, scene.height},
@@ -1006,6 +1009,14 @@ int main(int argc, char** argv) try {
   game_far_vertex.name = "battle 2 km from the map's origin seen from 100 m, the vertex number, drawn as the game draws";
   game_far_vertex.by_primitive = false;
 
+  // The campaign map (R-2322c N3): its people and animals move their legs by last frame's bones as a battle's soldiers do, walking and waiting.
+  Scene map_walk = game_primitive;
+  map_walk.name = "campaign map, figures walk, drawn as the game draws";
+  map_walk.campaign = 1.f;
+  Scene map_wait = map_walk;
+  map_wait.name = "campaign map, figures wait, only their bones move, drawn as the game draws";
+  map_wait.in_place = true;
+
   // "price", not judged: the pixels' pass at 4K with and without what the live check says of a triangle on its edge, in turn.
   if (price) {
     for (const Scene* of : {&near_primitive, &near_by, &by_primitive, &battle}) {
@@ -1032,13 +1043,13 @@ int main(int argc, char** argv) try {
   }
   if (provoking) {
     for (Scene* scene : {&battle, &by_primitive, &near_by, &near_primitive, &in_two, &with_depth, &primitive_depth, &near_depth, &as_drawn, &game_primitive, &game_near, &game_far, &game_vertex, &game_near_vertex,
-                         &game_far_vertex}) {
+                         &game_far_vertex, &map_walk, &map_wait}) {
       scene->by_primitive = true;
       scene->by_provoking = true;
       scene->provoking_as_vertex = name == "provoking_as_vertex";
     }
   }
-  for (const Scene& scene : {battle, by_primitive, near_by, near_primitive, in_two, with_depth, primitive_depth, near_depth, as_drawn, game_primitive, game_near, game_far, game_vertex, game_near_vertex, game_far_vertex}) JudgeMotion(scene, bench.Run(scene, changes));
+  for (const Scene& scene : {battle, by_primitive, near_by, near_primitive, in_two, with_depth, primitive_depth, near_depth, as_drawn, game_primitive, game_near, game_far, game_vertex, game_near_vertex, game_far_vertex, map_walk, map_wait}) JudgeMotion(scene, bench.Run(scene, changes));
   const Seen rest = bench.Run(still, changes, 4).back();
   std::printf("%s: %zu soldier pixels, known %zu\n", still.name.c_str(), rest.pixels, rest.known);
   Bar(rest.known > rest.pixels * 9 / 10 && rest.moved == 0, Say("B-ZERO: %zu of the known are not exactly 0 (0)", rest.moved));

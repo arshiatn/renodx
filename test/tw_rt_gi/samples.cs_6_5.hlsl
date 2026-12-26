@@ -76,7 +76,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   Reservoir made;
   made.light = (sample_kind == SAMPLE_GIVEN) ? given_light : 1.f;
   if (faces) {
-    made.light = SkyLight(direction, 1.f);
+    made.light = SkyLight(direction, 1.f, 0.f);
   } else if (sky) {
     made.light /= SkyCalibration(up);
   }
@@ -90,6 +90,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   } else if (sample_kind == SAMPLE_STRIPS) {
     made.light = (frac(made.hit.x / 4.f) < 0.5f) ? STRIP_LIGHTS[0] : STRIP_LIGHTS[1];
   }
+  made.hit = GlobalPlace(made.hit);
   made.weight = (sample_kind == SAMPLE_NONE) ? 0.f : RTXDI_PI / max(dot(up, direction), 1e-6f);
   made.count = 1.f;
   StoreReservoir(reuse_samples[1u - REUSE_SET], reuse_data[1u - REUSE_SET], id.xy, made, 0.f);

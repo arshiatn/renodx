@@ -10,7 +10,8 @@
 // contains source code provided by NVIDIA Corporation.
 // DI_PAIR (R-2412, NVIDIA's NRD cleans the torches with the paths): the light in two parts without the material's colours
 // into the denoiser's own two inputs, raw, with the metres to the picked point; rt_nrd_front.hlsl NRD_FRONT_PAIR packs them
-// [NV: RTXDI FullSample ShadeSamples.hlsl:53-88, ShadingHelpers.hlsli:54-122 (ShadeSurfaceWithLightSample)].
+// [NV: RTXDI FullSample ShadeSamples.hlsl:53-88, ShadingHelpers.hlsli:54-122 (ShadeSurfaceWithLightSample)]. And how bright each part
+// is, for NRD's history confidence (rt_di_gradient.hlsl).
 // With the sun in the memory (DI_SUN) its share of each pixel into sun_share, for the game's own sun draw: K = the exact ray of
 // the picked point of its disk times RTXDI's weight, a ratio estimator [Heitz, Hill, McGuire, "Combining Analytic Direct
 // Illumination and Stochastic Shadows", I3D 2018 (NVIDIA Research); NV: NRD README.md, shadows of many lights: sum(L x S) /
@@ -29,6 +30,7 @@
 #if defined(DI_PAIR)
 RWTexture2D<float4> pair_diffuse : register(u120);   // the matte light, metres to the light's picked point (0: no light)
 RWTexture2D<float4> pair_specular : register(u121);  // the shine over its colour, the same metres
+RWTexture2D<float2> torch_luminance[2] : register(u170);  // DiPairLight's brightness, 0 without light: this trace's at DiParity()
 #else
 // x K, the game's sun light's factor in place of its shadow; y V, how much of the sun arrives (sky: both 1).
 RWTexture2D<float2> sun_share : register(u128);
@@ -83,6 +85,7 @@ void DiStore(uint2 pixel, uint model, float3 light) {
 // reservoir's light times its weight, behind a final visibility ray.
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   SceneRayFlags();
   if (id.x >= width || id.y >= height) return;
   if (all(id.xy == 0u)) {
@@ -93,6 +96,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
 #if defined(DI_PAIR)
   float4 matte = 0.f, shine = 0.f;
+  float2 brightness = 0.f;
 #else
   float3 light = 0.f;
   RAB_LightSample kept = RAB_EmptyLightSample();
@@ -103,27 +107,23 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (RTXDI_IsValidDIReservoir(reservoir)) {
       const RAB_LightInfo picked = RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false);
       const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(picked, surface, RTXDI_GetDIReservoirSampleUV(reservoir));
-      const float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
+      float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
 #if !defined(DI_PAIR)
       kept = light_sample;
       kept_weight = weight;
 #endif
       if (light_sample.light != RTXDI_InvalidLightIndex && light_sample.light != SUN_LIGHT && weight > 0.f
           && RAB_GetConservativeVisibility(surface, light_sample)) {
+        // Before the lobes' cut [NV: dxvk-remix integrator_direct.slangh:234, :556-559]; the sun's share (kept_weight, StoreSun) has
+        // its own smoke ray.
+        weight *= TorchSmokeLeft(surface.origin, light_sample.position, uint4(id.xy, frame, DIM_SMOKE_TORCH));
         const DiLocalLight torch = DiLightOf(light_sample.light, false);
         // With the fog between the lamp's point and here, before each lobe is cut [NV: dxvk-remix integrator_direct.slangh:234, :557-559].
         const float reaching = weight * TorchFogLeft(torch.real, light_sample.position, surface.position);
 #if defined(DI_PAIR)
-        DiLight(surface.texel, surface.position, torch, light_sample.position, matte.rgb, shine.rgb);
-        if (torch.real) {
-          // Each lobe as the picture gets it, the material's colour in it, is cut to TORCH_SAMPLE_MOST [NV: dxvk-remix
-          // integrator_direct.slangh:556-559].
-          matte.rgb *= TorchSampleShare(matte.rgb * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * reaching);
-          shine.rgb *= TorchSampleShare(shine.rgb * reaching);
-        }
-        const float light_distance = distance(surface.position, light_sample.position);
-        matte = float4(DiKept(matte.rgb * reaching), light_distance);
-        shine = float4(DiKept(shine.rgb * reaching / TwPointLightShineColour(DiLightSurface(surface.texel, surface.position))), light_distance);
+        DiPairLight(surface.texel, surface.position, light_sample.light, false, light_sample.position, reaching, sun[uint2(1, 0)].xyz, matte.rgb, shine.rgb,
+                    brightness);
+        matte.w = shine.w = distance(surface.position, light_sample.position);
 #else
         if (torch.real) {
           // Each lobe is cut alone [NV: dxvk-remix integrator_direct.slangh:556-559].
@@ -140,6 +140,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(DI_PAIR)
   pair_diffuse[id.xy] = matte;
   pair_specular[id.xy] = shine;
+  torch_luminance[DiParity()][id.xy] = brightness;
 #else
   DiStore(id.xy, surface.texel.w & 0xFFu, light);
   if ((di_flags & DI_SUN) != 0u) StoreSun(id.xy, surface, kept, kept_weight);

@@ -189,6 +189,11 @@ struct Fade {
 
 std::atomic<bool> helper_stop = false;
 
+// No tracked state: the pixel shader the draw binds is the game's own.
+struct UntrackedList : mock::CommandList {
+  void get_private_data(const uint8_t[16], uint64_t* data) const override { *data = 0; }
+};
+
 class Game {
  public:
   explicit Game(std::span<const std::string> folders) : folders_(folders.begin(), folders.end()) {
@@ -568,6 +573,7 @@ class Game {
   }
   Sent Trace(const place_card::View& view, const Vector& position) {
     auto& runtime = core::internal::runtime;
+    runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
     core::Trace(context_.Get(), nullptr, CameraOf(view, position));
     {
       const std::unique_lock lock(runtime.mutex);
@@ -736,7 +742,7 @@ class Game {
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext> context_;
   mock::Device proxy_;
-  mock::CommandList commands_;
+  UntrackedList commands_;
   std::vector<std::vector<uint16_t>> mesh_indices_;
   ComPtr<ID3D11Buffer> vertex_buffer_;
   ComPtr<ID3D11Buffer> index_buffer_;

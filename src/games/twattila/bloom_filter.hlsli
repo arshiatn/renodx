@@ -16,7 +16,9 @@
 
 #ifndef BLOOM_SAMPLE_ONLY
 // The high pass of every source pixel the bloom texel at `target_pixel` (SV_Position plus the game's texel offset)
-// covers, averaged (at most 8 x 8; one where the target is the source's size: the stock tap).
+// covers, averaged (one where the target is the source's size: the stock tap) [NV: dx12_forest_ray_tracing
+// shaders/postprocess/compositing.comp.hlsl:629-690: the bright part of each full-size pixel of the block, then their mean];
+// ours is the limit of 8 x 8 pixels a texel (OP-414).
 float4 BloomHighPassAveraged(Texture2D<float4> source, float2 target_pixel, float2 target_recip_size, float cutoff) {
   uint2 size;
   source.GetDimensions(size.x, size.y);
@@ -35,7 +37,9 @@ float4 BloomHighPassAveraged(Texture2D<float4> source, float2 target_pixel, floa
 }
 #endif
 
-// The bloom at `uv` (the screen's), a cubic B-spline over the 4 x 4 texels around it: smooth at any scale.
+// The bloom at `uv` (the screen's), a cubic B-spline over the 4 x 4 texels around it: smooth at any scale [REF: Sigg and
+// Hadwiger, "Fast Third-Order Texture Filtering", GPU Gems 2, chapter 20; for this same read Godot's bicubic glow,
+// tonemap.glsl:266-329].
 float4 SampleBloomSmooth(Texture2D<float4> bloom, float2 uv) {
   uint2 size;
   bloom.GetDimensions(size.x, size.y);

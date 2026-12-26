@@ -23,6 +23,7 @@
 #include <format>
 #include <initializer_list>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <string>
 #include <unordered_set>
@@ -272,13 +273,46 @@ inline void WaitProxy(ID3D11Device* proxy, ID3D11DeviceContext* context) {
   }
 }
 
-// W3 with the GPU Sync row: the destination's GPU waits for the source's writes (a KMT fence each way), else (no fences,
-// or a signal or wait refused) the CPU drains the source's queue. D3D9 to the proxy's D3D11 (HandToProxy) and back.
+// Both fences gone, their queues empty first: gpu_fence's rule, no fence goes while a queue may still use it. `context`: null once the
+// proxy's device has gone.
+inline void ReleaseFences(IDirect3DDevice9* host, ID3D11DeviceContext* context) {
+  if (context != nullptr) {
+    ComPtr<ID3D11Device> proxy;
+    context->GetDevice(proxy.GetAddressOf());
+    WaitProxy(proxy.Get(), context);
+  }
+  WaitHost(host);
+  state.host_fence.reset();
+  state.proxy_fence.reset();
+}
+
+// GPU Sync off until the bridge is made again (Ready: after a Reset or another render size): gpu_fence threw, which no caller of a
+// hand-over catches, or refused a signal or a wait, which it would log again at every hand-over.
+inline void StopGpuSync(IDirect3DDevice9* host, ID3D11DeviceContext* context, const std::string& reason) {
+  reshade::log::message(reshade::log::level::warning,
+                        ("[R.U.S.E.] Anti-aliasing: GPU sync stopped (" + reason + "): the CPU waits").c_str());
+  ReleaseFences(host, context);
+}
+
+// W3 with the GPU Sync row: the destination's GPU waits for the source's writes (a KMT fence each way) [NV: KickstartRT
+// SDK_Reference.md:390-431: its two devices' queues wait on fences, the CPU never], else (no fences, or a signal or wait refused)
+// the CPU drains the source's queue. D3D9 to the proxy's D3D11 (HandToProxy) and back.
 inline void HandToProxy(IDirect3DDevice9* host, ID3D11DeviceContext* context) {
   ComPtr<IDirect3DDevice9Ex> host_ex;
-  if (state.host_fence != nullptr && SUCCEEDED(host->QueryInterface(IID_PPV_ARGS(host_ex.GetAddressOf())))) {
-    const uint64_t value = renodx::utils::gpu_fence::QueueSignal(host_ex.Get(), state.host_fence.get());
-    if (value != renodx::utils::gpu_fence::NO_SIGNAL && renodx::utils::gpu_fence::QueueWait(context, state.host_fence.get(), value)) return;
+  ComPtr<IDirect3DQuery9> query;
+  // D3D9's work so far goes to the card first (GetData's flush, no wait): the signal enters the queue at once, past what the
+  // runtime still holds back (gpu_fence.hpp QueueSignal), and D3D11 would read an earlier frame's writes.
+  if (state.host_fence != nullptr && SUCCEEDED(host->QueryInterface(IID_PPV_ARGS(host_ex.GetAddressOf())))
+      && SUCCEEDED(host->CreateQuery(D3DQUERYTYPE_EVENT, query.GetAddressOf())) && SUCCEEDED(query->Issue(D3DISSUE_END))
+      && SUCCEEDED(query->GetData(nullptr, 0, D3DGETDATA_FLUSH))) {
+    std::string refused = "a signal or a wait refused";
+    try {
+      const uint64_t value = renodx::utils::gpu_fence::QueueSignal(host_ex.Get(), state.host_fence.get());
+      if (value != renodx::utils::gpu_fence::NO_SIGNAL && renodx::utils::gpu_fence::QueueWait(context, state.host_fence.get(), value)) return;
+    } catch (const std::exception& error) {
+      refused = error.what();
+    }
+    StopGpuSync(host, context, refused);
   }
   WaitHost(host);
 }
@@ -286,8 +320,17 @@ inline void HandToProxy(IDirect3DDevice9* host, ID3D11DeviceContext* context) {
 inline void HandToHost(ID3D11Device* proxy, ID3D11DeviceContext* context, IDirect3DDevice9* host) {
   ComPtr<IDirect3DDevice9Ex> host_ex;
   if (state.proxy_fence != nullptr && SUCCEEDED(host->QueryInterface(IID_PPV_ARGS(host_ex.GetAddressOf())))) {
-    const uint64_t value = renodx::utils::gpu_fence::QueueSignal(context, state.proxy_fence.get());
-    if (value != renodx::utils::gpu_fence::NO_SIGNAL && renodx::utils::gpu_fence::QueueWait(host_ex.Get(), state.proxy_fence.get(), value)) return;
+    std::string refused = "a signal or a wait refused";
+    try {
+      const uint64_t value = renodx::utils::gpu_fence::QueueSignal(context, state.proxy_fence.get());
+      // As the helper's requests (dlaa_bridge.hpp): the D3D9 queue waits for this signal, and the present waits for that queue on
+      // the CPU (Wait for Each Frame Copy). One D3D11 still held back would never come.
+      context->Flush();
+      if (value != renodx::utils::gpu_fence::NO_SIGNAL && renodx::utils::gpu_fence::QueueWait(host_ex.Get(), state.proxy_fence.get(), value)) return;
+    } catch (const std::exception& error) {
+      refused = error.what();
+    }
+    StopGpuSync(host, context, refused);
   }
   WaitProxy(proxy, context);
 }
@@ -393,14 +436,18 @@ inline const char* UpscalerName() {
 
 // The helper's set on the proxy's device (the first starts the helper), frame generation's frames in the format its
 // present saw (none while it is off) and its backend the helper's choice; again each evaluation (made again when the
-// format changes). FSR in DLSS's place when DLSS could not start on this GPU (the helper's answer, latched until the game
-// restarts; not saved, so DLSS comes back once it can: Attila's AaSettings).
+// format changes). FSR in DLSS's place while the helper refuses DLSS (not saved, so DLSS comes back once it can: Attila's
+// AaSettings).
 inline bool PrepareHelper(ID3D11Device* proxy) {
+  // The game owns its scale (its Render size reduction): refused at one, asked for again at another.
+  const bool dlss_refused = twattila::dlaa_bridge::DlssRefused({.upscaler = state.upscaler,
+                                                                .preset = state.dlss_preset,
+                                                                .quality = static_cast<float>(state.width) / static_cast<float>(state.display_width)});
   return twattila::dlaa_bridge::Prepare(
       proxy, state.display_width, state.display_height, state.guides && !twattila::dlaa_bridge::RaysRefused(), state.ray_tracing,
       twattila::frame_generation::Format(), state.reflections,
-      ((state.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS && twattila::dlaa_bridge::DlssRefused()) ? twattila::dlaa_bridge::UPSCALER_FSR
-                                                                                                          : state.upscaler),
+      ((state.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS && dlss_refused) ? twattila::dlaa_bridge::UPSCALER_FSR
+                                                                                        : state.upscaler),
       twattila::dlaa_bridge::FG_BACKEND_AUTO);
 }
 
@@ -417,7 +464,8 @@ inline std::array<float, 4> ProjectionTerms(std::span<const double, 16> view_pro
 }
 
 // A matrix's inverse in doubles (rows, Gauss-Jordan). False: singular.
-inline bool Invert(std::span<const float, 16> matrix, std::array<double, 16>* inverse) {
+template <std::ranges::random_access_range Matrix>
+inline bool Invert(const Matrix& matrix, std::array<double, 16>* inverse) {
   std::array<std::array<double, 8>, 4> rows = {};
   for (int row = 0; row < 4; ++row) {
     for (int column = 0; column < 4; ++column) rows[row][column] = matrix[(row * 4) + column];
@@ -444,17 +492,6 @@ inline bool Invert(std::span<const float, 16> matrix, std::array<double, 16>* in
   return true;
 }
 
-// This frame's camera from the camera pass's inverse view-projection (c4-c7, rows acting on column vectors): the
-// view-projection (its inverse) and the eye, where it sends w to 0 (the inverse's third column). False: singular.
-inline bool CurrentCamera(std::array<double, 16>* view_projection, std::array<double, 3>* eye) {
-  const auto inverse = std::span<const float>(state.camera).subspan<16, 16>();
-  if (!Invert(inverse, view_projection)) return false;
-  const double eye_w = inverse[14];
-  if (std::abs(eye_w) < 1e-30) return false;
-  *eye = {inverse[2] / eye_w, inverse[6] / eye_w, inverse[10] / eye_w};
-  return true;
-}
-
 // Whether two cameras are one: the near and the far plane's corners through the inverse of one and the rows of the other come
 // back within 0.01 in NDC, about 100 times what the game's float inverse is off in the recorded frames (0.00011). Half the near
 // plane is 0.5.
@@ -478,6 +515,53 @@ inline bool SameCamera(std::span<const float, 16> rows, const std::array<double,
   return true;
 }
 
+// This frame's camera (rows acting on column vectors): the rows its scene was drawn with and their inverse, in doubles [NV: Donut
+// TemporalAntiAliasingPass.cpp:224-225 inverts the view that drew]. The camera pass's c4-c7 (`camera`) are the game's own float
+// inverse: near 2e6 units it puts a place 10 to 53 units off, another way in each frame (the two recorded ones), and a pixel 0.03
+// to 0.155 px: only where nothing with a camera was drawn this frame, or its first draw had another one. Never through floats
+// again: rounded, the exact inverse is as far off as the game's. False: singular (`inverse` is there all the same).
+inline bool FindCamera(const std::array<float, 36>& camera, std::array<double, 16>* view_projection, std::array<double, 16>* inverse) {
+  std::copy_n(camera.begin() + 16, 16, inverse->begin());
+  if (std::array<double, 16> drawn = {};
+      state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, *inverse) && Invert(state.scene_rows, &drawn)) {
+    *inverse = drawn;
+    std::ranges::copy(state.scene_rows, view_projection->begin());
+    return true;
+  }
+  return Invert(*inverse, view_projection);
+}
+
+// FindCamera's of this frame, and the eye, where the view-projection sends w to 0 (the inverse's third column). `inverse`: null
+// for a caller that doesn't need it. False: singular.
+inline bool CurrentCamera(std::array<double, 16>* view_projection, std::array<double, 3>* eye, std::array<double, 16>* inverse = nullptr) {
+  std::array<double, 16> found = {};
+  if (!FindCamera(state.camera, view_projection, &found)) return false;
+  const double eye_w = found[14];
+  if (std::abs(eye_w) < 1e-30) return false;
+  *eye = {found[2] / eye_w, found[6] / eye_w, found[10] / eye_w};
+  if (inverse != nullptr) {
+    *inverse = found;
+  }
+  return true;
+}
+
+// Where each pixel of a depth lies, as an offset from the eye in metres (rt_core.hpp Camera::pixel_offsets): the inverse's rows less
+// the eye times its w row, clip x and y moved back by `shift` (the draws' jitter and D3D9's half pixel, a w), for 1 - depth: near 1
+// the w row cancels, and 1 - depth is exact in float32. In doubles; the world's own numbers (near 2e6) never meet a float.
+inline std::array<float, 16> PixelOffsets(const std::array<double, 16>& inverse, const std::array<double, 3>& eye, const std::array<double, 2>& shift) {
+  std::array<float, 16> offsets = {};
+  for (size_t row = 0; row < 4; ++row) {
+    std::array<double, 4> values = {};
+    for (size_t k = 0; k < 4; ++k) {
+      values[k] = (row < 3 ? (inverse[(row * 4) + k] - (inverse[12 + k] * eye[row])) * HELPER_METRES : inverse[12 + k]);
+    }
+    values[3] += values[2] - (shift[0] * values[0]) - (shift[1] * values[1]);
+    values[2] = -values[2];
+    std::ranges::transform(values, offsets.begin() + (row * 4), [](double value) { return static_cast<float>(value); });
+  }
+  return offsets;
+}
+
 // The camera pass's constants (0x88292FC6's c0-c8) as it draws, last frame's view-projection (c0-c3) replaced by the rows
 // last frame was drawn with: with a camera that stands the game's own is 10 float steps off them (0.005 pixel at 80 m), and
 // the motion is to where the last picture has each pixel [NV: Donut TemporalAntiAliasingPass.cpp:214, :224-225 viewPrevious,
@@ -496,18 +580,13 @@ inline void NoteCameraPass() {
   state.camera_valid = true;
 }
 
-// This frame's clip to last frame's (rows acting on column vectors): last frame's view-projection (`camera` c0-c3) x the
-// inverse of the rows this frame's scene was drawn with [NV: Donut TemporalAntiAliasingPass.cpp:224-225 inverts the view that
-// drew], composed in doubles, so no float position passes through the world (near 2e6 units: a float round trip there moved
-// the prepare pass's motion up to 0.16 px at 3840 wide, tw_ruse_bridge 4). The camera pass's c4-c7 are the game's own float
-// inverse, 0.03 to 0.155 px off: only where nothing with a camera was drawn this frame, or its first draw had another one.
+// This frame's clip to last frame's (rows acting on column vectors): last frame's view-projection (`camera` c0-c3) x this
+// frame's inverse (FindCamera), composed in doubles, so no float position passes through the world (near 2e6 units: a float round
+// trip there moved the prepare pass's motion up to 0.16 px at 3840 wide, tw_ruse_bridge 4).
 inline std::array<float, 16> ClipToPreviousClip(const std::array<float, 36>& camera) {
+  std::array<double, 16> view_projection = {};
   std::array<double, 16> inverse = {};
-  std::copy_n(camera.begin() + 16, 16, inverse.begin());
-  if (std::array<double, 16> drawn = {};
-      state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, inverse) && Invert(state.scene_rows, &drawn)) {
-    inverse = drawn;
-  }
+  FindCamera(camera, &view_projection, &inverse);
   std::array<float, 16> clip_to_previous_clip = {};
   for (size_t row = 0; row < 4; ++row) {
     for (size_t column = 0; column < 4; ++column) {
@@ -945,8 +1024,13 @@ inline void OnPushConstants(uint32_t layout_param, uint32_t first, uint32_t coun
 // The bridge's objects on both devices (its passes, the shared textures at its size, the fences) with either device, and
 // at the game's swap chain's end (a D3D9 Reset ends it, not the device: the size may change); Ready makes them again.
 inline void Release() {
-  state.host_fence.reset();
-  state.proxy_fence.reset();
+  if (state.host_fence != nullptr) {
+    ComPtr<ID3D11DeviceContext> context;
+    if (auto* proxy = renodx::utils::device_proxy::proxy_device_reshade; proxy != nullptr) {
+      reinterpret_cast<ID3D11Device*>(proxy->get_native())->GetImmediateContext(context.GetAddressOf());
+    }
+    ReleaseFences(reinterpret_cast<IDirect3DDevice9*>(state.host_device->get_native()), context.Get());
+  }
   state.color = {};
   state.depth = {};
   state.motion = {};

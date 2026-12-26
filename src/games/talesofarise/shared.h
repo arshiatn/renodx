@@ -65,7 +65,7 @@ struct ShaderInjectData {
   float ssao_thickness;        // GT-VBAO: metres behind each depth sample (more far away)
   float ssao_directions;       // GT-VBAO: 2^this directions around the view
   float ssao_quality;          // GT-VBAO: 8 x 2^this samples per side of a direction
-  float ssao_frame;            // GT-VBAO: its noise's frame, 0-63
+  float ssao_frame;            // GT-VBAO: its noise's frame (BitmaskNoise turns every 64)
 
   // PsychoV35 (Rendering Mode 3): Musa's (twattila/psycho35.hlsli), its own sliders as V31's, appended.
   float hue_clip;                  // Hue Clip Emulation, 0 - 1

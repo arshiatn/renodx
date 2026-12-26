@@ -31,6 +31,7 @@
 #define PT_MINIMUM_THROUGHPUT ((float)((probe_mode >> 27) & 15u) * 0.01f)
 #define PT_ROULETTE_CONTINUE (((probe_mode >> 31) != 0u) ? 0.8f : 1.f)
 #define PT_FIRST_SKY true  // the first ray's sky too goes back onto its own surface
+#define PT_SKY_READ true
 // -D PT_LAB_SHINE: every surface with F0 0.04; its shine's paths go back onto their own surface too.
 #if defined(PT_LAB_SHINE)
 #define PT_SHINE_ON true
@@ -39,6 +40,7 @@
 #endif
 #define PT_GUIDE_F0(pixel) float3(0.2314f, 0.2314f, 0.2314f)
 #define PT_MIRROR_BOUNCES 1u
+#define PT_TORCH_TRIES 4u
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/HybridShift.hlsli"
@@ -74,6 +76,7 @@ float ErrorScaleAt(float3 position, float3 normal) {
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   if (id.x >= bounce_width || id.y >= bounce_height) return;
   probe_running = true;  // ProbeKind(): the probe mode's kind (the furnace's, PATH_BOUNCES's reference depth)
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(min(id.xy * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), false);

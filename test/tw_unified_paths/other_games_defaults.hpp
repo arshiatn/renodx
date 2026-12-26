@@ -6,7 +6,7 @@
 // What the other games' ray tracing rows and RT/PT preset held before Attila 64's took NVIDIA's forms as defaults (at 253518fd9, printed by
 // unified_paths.exe with an argument): the preset's values, then each row's default and start value. Since then, for every game: the smoke's
 // shadow map as Smoke Shadow Quality's default (rays_preset.hpp SMOKE_MAP_BY_DEFAULT), and the rows Torch Light + Torch Brightness + Smoke Light +
-// Shine on Rough Surfaces (hidden where the reflections are not whole).
+// Torch Light Quality + Shine on Rough Surfaces (hidden where the reflections are not whole).
 struct OtherGamesDefault {
   std::string list;
   std::string key;
@@ -74,6 +74,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedLightRatioFollow", 0.f, 0.f},
     {"row", "RayTracedPathTorchLight", 0.f, 0.f},
     {"row", "RayTracedTorchDi", 0.f, 0.f},
+    {"row", "RayTracedTorchQuality", 0.f, 0.f},
     {"row", "RayTracedTorchLight", 1.f, 1.f},
     {"row", "RayTracedTorchBrightness", 100.f, 100.f},
     {"row", "RayTracedSpriteShadows", 1.f, 0.f},
@@ -94,6 +95,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedAOQuarter", 0.f, 0.f},
     {"row", "RayTracedPathSkyApart", 0.f, 0.f},
     {"row", "RayTracedPathKeptCube", 0.f, 0.f},
+    {"row", "RayTracedBouncePt", 0.f, 0.f},
     {"row", "RayTracedLightBounceRays", 1.f, 1.f},
     {"row", "RayTracedLightBounceResolution", 0.f, 0.f},
     {"row", "RayTracedLightBounceRange", 50.f, 50.f},
@@ -101,6 +103,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedSharc", 0.f, 0.f},
     {"row", "RayTracedSharcDepth", 0.f, 0.f},
     {"row", "RayTracedSharcDetail", 2.f, 2.f},
+    {"row", "RayTracedSharcUpdates", 2.f, 2.f},
     {"row", "RayTracedReuseLean", 1.f, 1.f},
     {"row", "RayTracedReuseNear", 1.f, 1.f},
     {"row", "RayTracedReuseBalanced", 2.f, 2.f},

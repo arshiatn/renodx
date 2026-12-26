@@ -54,7 +54,8 @@
 // - The maps' radius and start on whole steps [OURS OP-173: they come out of a float matrix and are cut into slices, both
 //   moved a little each frame]; fitted to the view without the upscaler's jitter, as Donut's (View.cpp:83).
 // - Faded at the end nearest the sun too [OURS OP-172: Donut's far fade (shadows.hlsli:61-62) mirrored, these maps end there].
-// - A slice's light is read at its far edge (smoke_map_read.hlsli SmokeSliceLight, OP-174).
+// - A slice's light is read at its far edge (smoke_map_read.hlsli SmokeSliceLight), as in the slides' parent [NVIDIA: GPU
+//   Gems 2, chapter 23].
 namespace twattila::smoke_map {
 
 using Microsoft::WRL::ComPtr;
@@ -77,6 +78,8 @@ namespace internal {
 
 // SetCardShaders' (empty: round puffs alone).
 static SplatShaders card_shaders;
+// SetShareShader's (empty: no sun out of the torches' memory in this game).
+static std::span<const uint8_t> share_shader;
 
 constexpr UINT MAPS = 4;      // smoke_map_read.hlsli SMOKE_MAPS
 constexpr UINT MAP_TILE = 8;  // smoke_map.hlsli SMOKE_MAP_TILE
@@ -121,6 +124,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> carry;
   ComPtr<ID3D11ComputeShader> apply;
   ComPtr<ID3D11ComputeShader> apply_ms;
+  ComPtr<ID3D11ComputeShader> apply_share;
   SplatSet discs;
   SplatSet cards;  // empty: refused, or no card shaders
   ComPtr<ID3D11Buffer> settings;
@@ -144,8 +148,12 @@ struct DeviceObjects {
   std::array<UINT, 2> shade_size = {};  // made or refused
   AskAgain shade_again;
   AskAgain late_again;
+  AskAgain share_again;
   ComPtr<ID3D11UnorderedAccessView> dimmed_uav;
   ComPtr<ID3D11ShaderResourceView> dimmed_srv;
+  // The same for the draws that take the sun's share out of the torches' memory (rt_scene::Occlusion: 1 - K, below 0 too).
+  ComPtr<ID3D11UnorderedAccessView> share_uav;
+  ComPtr<ID3D11ShaderResourceView> share_srv;
   // OnSurface's: the sun draws' camera (the game writes its own buffer again within a frame) and its own t49.
   ComPtr<ID3D11Buffer> kept_camera;
   ComPtr<ID3D11UnorderedAccessView> late_uav;
@@ -163,6 +171,7 @@ struct Runtime {
   uint64_t frame = 0;
   uint64_t computed_frame = UINT64_MAX;
   bool dimmed = false;  // this frame's t49 is the map's (computed_frame)
+  bool shared = false;  // and `share_srv` is this frame's
   uint32_t forms_told = 0;  // MakeMap's log lines: a bit a kind of puff and of map
   DeviceObjects objects;
 };
@@ -220,6 +229,7 @@ inline bool MakeObjects(ID3D11Device* device) {
                     && compute(__smoke_map_setup, &objects.setup)
                     && compute(__smoke_map_carry, &objects.carry)
                     && compute(__smoke_map_apply, &objects.apply) && compute(__smoke_map_apply_ms, &objects.apply_ms)
+                    && (share_shader.empty() || compute(share_shader, &objects.apply_share))
                     && splat_set({.list = __smoke_map_list, .vertex = __smoke_map_splat_vs, .geometry = __smoke_map_splat_gs, .pixel = __smoke_map_splat},
                                  32, &objects.discs)
                     && SUCCEEDED(device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()))
@@ -258,9 +268,10 @@ inline bool MakeViews(ID3D11Device* device, ID3D11Texture2D* map, UINT layers, C
 }
 
 // A t49 with the smoke in it, `width` x `height`, and its views.
-inline bool MakeShade(ID3D11Device* device, UINT width, UINT height, ComPtr<ID3D11UnorderedAccessView>* write, ComPtr<ID3D11ShaderResourceView>* read) {
+inline bool MakeShade(ID3D11Device* device, UINT width, UINT height, ComPtr<ID3D11UnorderedAccessView>* write, ComPtr<ID3D11ShaderResourceView>* read,
+                      DXGI_FORMAT format = DXGI_FORMAT_R16_UNORM) {
   const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1,
-                                     .Format = DXGI_FORMAT_R16_UNORM, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                     .Format = format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
                                      .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
   ComPtr<ID3D11Texture2D> texture;
   return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()))
@@ -283,6 +294,21 @@ inline void Run(ID3D11DeviceContext* native, const char* name, ID3D11ComputeShad
   }
   native->CSSetShaderResources(0, 4, NO_VIEWS.data());
   native->CSSetUnorderedAccessViews(0, 2, NO_UAVS.data(), KEEP_COUNTS.data());
+}
+
+// This frame's smoke once more: on the surfaces of `depth`, multiplied into `occlusion` (null: none), into `shade`. The maps, their
+// places and the settings are still Occlusion's of this frame (MakeForFog runs at the trace, before it).
+inline void ApplyAgain(ID3D11DeviceContext* native, ID3D11DeviceContext1* context1, const char* name, ID3D11ComputeShader* shader,
+                       ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* occlusion, ID3D11UnorderedAccessView* shade) {
+  const auto& objects = runtime.objects;
+  ComPtr<ID3DDeviceContextState> game_state;
+  context1->SwapDeviceContextState(objects.state.Get(), game_state.GetAddressOf());
+  const std::array<ID3D11Buffer*, 3> constants = {objects.kept_camera.Get(), nullptr, objects.settings.Get()};
+  native->CSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+  native->CSSetSamplers(0, 1, objects.linear_clamp.GetAddressOf());
+  const auto render = frame_history::RenderSize(objects.width, objects.height);  // the view alone: no reader looks past its last group
+  Run(native, name, shader, {objects.map_srv.Get(), depth, occlusion, objects.view_srv.Get()}, {shade}, (render[0] + 7) / 8, (render[1] + 7) / 8, 1);
+  context1->SwapDeviceContextState(game_state.Get(), nullptr);
 }
 
 // A map's passes' names, as Time Each Pass shows them.
@@ -370,9 +396,16 @@ inline void SetCardShaders(const SplatShaders& shaders) {
   internal::card_shaders = shaders;
 }
 
+// smoke_map_apply_share, of an add-on whose sun can be in the torches' memory (rt_scene::Host::sun_share_code): before the first sun draw.
+inline void SetShareShader(std::span<const uint8_t> code) {
+  internal::share_shader = code;
+}
+
 // A patched sun draw's occlusion (screen_space_shadows::SetSmokeOcclusion): `occlusion` (Bend's or the rays', null: none)
 // with the smoke in it, or null (off, or no particles last frame: `occlusion` as it is). `depth`: the G-buffer's depth
-// channel, the draw's own.
+// channel, the draw's own. The sun's share out of the torches' memory (rt_scene::Occlusion) gets the smoke in a texture of its own:
+// a fixed factor at the lit surface, after the pick [NVIDIA: the same slides, "Step 4: Sample from PSM"]; everything else, whichever
+// draw comes first, reads the exact ray's with the smoke (Dimmed).
 inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11ShaderResourceView* occlusion, const light_bounce::SunDraw& draw,
                                            ID3D11ShaderResourceView* depth) {
   // rt_scene's lock before this module's own, as at the trace (MakeForFog).
@@ -380,6 +413,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   ComPtr<ID3D11Buffer> behaviours;
   rt_scene::internal::ParticleCards cards;
   UINT particle_count = 0;
+  ComPtr<ID3D11ShaderResourceView> exact;  // the exact ray's occlusion, where `occlusion` is the share
   {
     auto& scene = rt_scene::internal::runtime;
     const std::shared_lock scene_lock(scene.mutex);
@@ -389,14 +423,43 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
       cards = scene.particle_stream.cards;
       particle_count = scene.particles;
     }
+    if (occlusion != nullptr && occlusion == scene.objects.sun_occlusion_srv.Get()) exact = scene.objects.occlusion_srv;
   }
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   auto& objects = runtime.objects;
   if (runtime.sliders.strength <= 0.f) return nullptr;
-  if (runtime.computed_frame == runtime.frame) return runtime.dimmed ? objects.dimmed_srv.Get() : nullptr;
+  // The share with this frame's smoke in it; null (the share as it is) where that can't be made.
+  const auto dimmed_share = [&]() -> ID3D11ShaderResourceView* {
+    if (runtime.shared) return objects.share_srv.Get();
+    ComPtr<ID3D11DeviceContext1> share_context;
+    if (!objects.apply_share || !objects.kept_camera || FAILED(native->QueryInterface(IID_PPV_ARGS(share_context.GetAddressOf())))) return nullptr;
+    if (!objects.share_srv) {
+      if (objects.share_again.Waits(runtime.frame)) return nullptr;
+      if (!internal::MakeShade(objects.device.Get(), objects.width, objects.height, std::addressof(objects.share_uav), std::addressof(objects.share_srv),
+                                DXGI_FORMAT_R16_FLOAT)) {
+        if (objects.share_again.Failed(runtime.frame)) {
+          renodx::utils::log::w("[Total War] Smoke shadows: could not create the sun's share through them; none on it until it can.");
+        }
+        return nullptr;
+      }
+      objects.share_again = {};
+    }
+    // Not bound for the pixel shaders while written.
+    ID3D11ShaderResourceView* none = nullptr;
+    native->PSSetShaderResources(screen_space_shadows::internal::MASK_SLOT, 1, &none);
+    internal::ApplyAgain(native, share_context.Get(), "smoke_map_apply_share", objects.apply_share.Get(), depth, occlusion, objects.share_uav.Get());
+    runtime.shared = true;
+    return objects.share_srv.Get();
+  };
+  if (runtime.computed_frame == runtime.frame) {
+    if (!runtime.dimmed) return nullptr;
+    if (exact) return dimmed_share();
+    return objects.dimmed_srv.Get();
+  }
   runtime.computed_frame = runtime.frame;
   runtime.dimmed = false;
+  runtime.shared = false;
 
   ComPtr<ID3D11Buffer> game_camera;
   ComPtr<ID3D11Buffer> lighting;
@@ -454,11 +517,14 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     if (std::exchange(objects.shade_size, size) != size) {
       objects.shade_again = {};
       objects.late_again = {};
+      objects.share_again = {};
     }
     if (objects.shade_again.Waits(runtime.frame)) return nullptr;
     objects.width = 0;
     objects.dimmed_uav.Reset();
     objects.dimmed_srv.Reset();
+    objects.share_uav.Reset();
+    objects.share_srv.Reset();
     objects.late_uav.Reset();
     objects.late_srv.Reset();
     if (!internal::MakeShade(device.Get(), depth_desc.Width, depth_desc.Height, std::addressof(objects.dimmed_uav),
@@ -473,6 +539,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     objects.height = depth_desc.Height;
   }
 
+  ID3D11ShaderResourceView* const plain = (exact ? exact.Get() : occlusion);
   const bool pictured = cards.ready && objects.cards.list;
   // Pass dump (test only): the inputs and the outputs before (and after). Its list's order differs run to run
   // (InterlockedAdd): the replay takes its result as an input.
@@ -491,7 +558,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     pass_dump::Resource(native, "smoke.camera", game_camera.Get());
     pass_dump::Resource(native, "smoke.lighting", lighting.Get());
     pass_dump::Resource(native, "smoke.depth", depth);
-    pass_dump::Resource(native, "smoke.occlusion", occlusion);
+    pass_dump::Resource(native, "smoke.occlusion", plain);
     pass_dump::Resource(native, "smoke.view", objects.view_srv.Get());
     pass_dump::Resource(native, "smoke.splats", (pictured ? objects.cards : objects.discs).srv.Get());
     pass_dump::Resource(native, "smoke.arguments", objects.arguments.Get());
@@ -529,10 +596,11 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     apply = objects.apply_ms.Get();
   }
   internal::Run(native, apply_name, apply,
-      {objects.map_srv.Get(), depth, occlusion, objects.view_srv.Get()}, {objects.dimmed_uav.Get()},
-      (objects.width + 7) / 8, (objects.height + 7) / 8, 1);
+      {objects.map_srv.Get(), depth, plain, objects.view_srv.Get()}, {objects.dimmed_uav.Get()},
+      (render[0] + 7) / 8, (render[1] + 7) / 8, 1);  // the view alone: no reader looks past its last group
   context1->SwapDeviceContextState(game_state.Get(), nullptr);
   runtime.dimmed = true;
+  if (exact) return dimmed_share();
   return objects.dimmed_srv.Get();
 }
 
@@ -565,15 +633,7 @@ inline ID3D11ShaderResourceView* OnSurface(ID3D11DeviceContext* native, ID3D11Sh
     }
     objects.late_again = {};
   }
-  ComPtr<ID3DDeviceContextState> game_state;
-  context1->SwapDeviceContextState(objects.state.Get(), game_state.GetAddressOf());
-  // The maps, their places and the settings are still Occlusion's of this frame (MakeForFog runs at the trace, before it).
-  const std::array<ID3D11Buffer*, 3> constants = {objects.kept_camera.Get(), nullptr, objects.settings.Get()};
-  native->CSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
-  native->CSSetSamplers(0, 1, objects.linear_clamp.GetAddressOf());
-  internal::Run(native, "smoke_map_apply_late", objects.apply.Get(), {objects.map_srv.Get(), depth, nullptr, objects.view_srv.Get()},
-                {objects.late_uav.Get()}, (objects.width + 7) / 8, (objects.height + 7) / 8, 1);
-  context1->SwapDeviceContextState(game_state.Get(), nullptr);
+  internal::ApplyAgain(native, context1.Get(), "smoke_map_apply_late", objects.apply.Get(), depth, nullptr, objects.late_uav.Get());
   return objects.late_srv.Get();
 }
 
@@ -642,6 +702,10 @@ inline void Update(const Sliders& sliders) {
     objects.fog_rtv.Reset();
     objects.fog_uav.Reset();
   }
+  if (!dlaa_bridge::bridge.rt_sun_share.texture) {
+    objects.share_uav.Reset();
+    objects.share_srv.Reset();
+  }
   if (sliders.strength > 0.f) return;
   if (fog_map) {
     objects.map_quality = {};
@@ -652,6 +716,8 @@ inline void Update(const Sliders& sliders) {
     objects.shade_size = {};
     objects.dimmed_uav.Reset();
     objects.dimmed_srv.Reset();
+    objects.share_uav.Reset();
+    objects.share_srv.Reset();
     objects.late_uav.Reset();
     objects.late_srv.Reset();
   } else {

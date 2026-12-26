@@ -17,6 +17,8 @@
 //    Both with Smooth Half-Size Particles and with Particle Edges by Depth alone.
 // 7. Rows off: the game's shader stays bound, nothing captured. The composite with a writable depth target on the depth the
 //    upsample reads: the game's composite (one log line); read-only: ours.
+// 12. Particles at Half Resolution: a sharp draw waits for the half layer's only if the last frame had one; where it never comes the
+//     sprites stay sharp, where it stops one frame's are lost.
 // Attila (particle_layer.hpp's callbacks with mock ReShade objects):
 // 8. Over, premultiplied and added particles through the layer: within one R11G11B10 rounding of the blend math away from the
 //    quads' edges; a subtract or destination-colour blend stays at full size (one log line), and the frame's later draws.
@@ -531,6 +533,40 @@ static void TestResolve() {
 // ---- Warhammer III: the composite through vfx_particles.hpp's callbacks.
 namespace vfx = twwarhammer3::vfx_particles;
 using IndirectContext = action::CommandContext<action::IndirectArguments>;
+
+// 12.
+static void TestHeldDraw() {
+  vfx::internal::BindDevice(device.Get());
+  frame_history::Target sharp_target;
+  frame_history::Target half_target;
+  REQUIRE(frame_history::MakeTarget(device.Get(), 128, 64, DXGI_FORMAT_R16G16B16A16_FLOAT, &sharp_target));
+  REQUIRE(frame_history::MakeTarget(device.Get(), 64, 32, DXGI_FORMAT_R16G16B16A16_FLOAT, &half_target));
+  constexpr std::array<uint32_t, 8> NOTHING = {};
+  const D3D11_SUBRESOURCE_DATA zeros = {.pSysMem = NOTHING.data()};
+  const D3D11_BUFFER_DESC params_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC arguments_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS};
+  ComPtr<ID3D11Buffer> params;
+  ComPtr<ID3D11Buffer> arguments_buffer;
+  REQUIRE(SUCCEEDED(device->CreateBuffer(&params_desc, &zeros, params.GetAddressOf())));
+  REQUIRE(SUCCEEDED(device->CreateBuffer(&arguments_desc, &zeros, arguments_buffer.GetAddressOf())));
+  const action::IndirectArguments arguments = {.buffer = {reinterpret_cast<uint64_t>(arguments_buffer.Get())}, .draw_count = 1};
+  vfx::internal::HeldDraw held;
+  const auto draw = [&](const frame_history::Target& target) {
+    context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+    context->VSSetConstantBuffers(7, 1, params.GetAddressOf());
+    return vfx::internal::HoldOrReplay(arguments, context.Get(), &held);
+  };
+  // Per frame: does the game draw a half layer, is the sharp draw held.
+  constexpr std::array<std::pair<bool, bool>, 7> FRAMES = {{{true, false}, {true, true}, {false, true}, {false, false}, {false, false}, {true, false}, {true, true}}};
+  for (size_t frame = 0; frame < FRAMES.size(); ++frame) {
+    const auto& [half_layer, wanted] = FRAMES[frame];
+    const bool waits = draw(sharp_target);
+    std::printf("12. frame %zu, %s half layer: the sharp draw waits %d (want %d)\n", frame + 1, (half_layer ? "with a" : "without a"), waits ? 1 : 0, wanted ? 1 : 0);
+    CHECK(waits == wanted);
+    if (half_layer) CHECK(!draw(half_target) && !held.arguments);
+  }
+  context->ClearState();
+}
 
 struct CompositeInputs {
   UINT width = 64;
@@ -1510,6 +1546,7 @@ int main(int argc, char** argv) {
   TestResolve();
 #ifdef PARTICLE_TEST_WH3
   TestComposite(dump);
+  TestHeldDraw();
 #else
   TestLayer();
 #endif

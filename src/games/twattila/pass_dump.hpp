@@ -42,6 +42,7 @@
 #include "../../utils/log.hpp"
 #include "../../utils/path.hpp"
 #include "../../utils/settings.hpp"
+#include "./output_bindings.hpp"
 #include "./vertex_fetch.hpp"
 
 // Pass dump (test only; the D3D11 pass speed round, d3d11_pass_speed.md 3.2): the inputs and outputs of the add-on's own
@@ -340,7 +341,9 @@ inline bool ReadNow(ID3D11DeviceContext* native, ID3D11Resource* resource, D3D11
   native->GetDevice(device.GetAddressOf());
   const UINT whole_rows = subresource->rows;
   const size_t row_bytes = size_t{subresource->row_bytes} * subresource->depth;
-  const UINT block = (whole_rows == 0) ? 1 : std::max(1u, subresource->height / whole_rows);
+  // A block compressed texture's sides are whole blocks, its last mips' (2 x 2, 1 x 1) staging too.
+  const UINT block = reshade::api::format_is_block_compressed(static_cast<reshade::api::format>(staging_format)) ? 4 : 1;
+  const auto whole_blocks = [block](UINT texels) { return (texels + block - 1) / block * block; };
   const UINT strip_rows = (depth || dimension != D3D11_RESOURCE_DIMENSION_TEXTURE2D)
                               ? whole_rows
                               : std::clamp(static_cast<UINT>(STRIP_BYTES / std::max<size_t>(row_bytes, 1)), 1u, whole_rows);
@@ -355,7 +358,7 @@ inline bool ReadNow(ID3D11DeviceContext* native, ID3D11Resource* resource, D3D11
       made = device->CreateBuffer(&staging_desc, nullptr, buffer.GetAddressOf());
       staging = buffer;
     } else if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE3D) {
-      const D3D11_TEXTURE3D_DESC staging_desc = {.Width = subresource->width, .Height = subresource->height, .Depth = subresource->depth, .MipLevels = 1,
+      const D3D11_TEXTURE3D_DESC staging_desc = {.Width = whole_blocks(subresource->width), .Height = whole_blocks(subresource->height), .Depth = subresource->depth, .MipLevels = 1,
                                                  .Format = staging_format, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
       ComPtr<ID3D11Texture3D> texture;
       made = device->CreateTexture3D(&staging_desc, nullptr, texture.GetAddressOf());
@@ -367,7 +370,8 @@ inline bool ReadNow(ID3D11DeviceContext* native, ID3D11Resource* resource, D3D11
       made = device->CreateTexture1D(&staging_desc, nullptr, texture.GetAddressOf());
       staging = texture;
     } else {
-      const D3D11_TEXTURE2D_DESC staging_desc = {.Width = subresource->width, .Height = std::min(subresource->height, rows * block), .MipLevels = 1,
+      const D3D11_TEXTURE2D_DESC staging_desc = {.Width = whole_blocks(subresource->width),
+                                                 .Height = std::min(whole_blocks(subresource->height), rows * block), .MipLevels = 1,
                                                  .ArraySize = 1, .Format = staging_format, .SampleDesc = {.Count = 1},
                                                  .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
       ComPtr<ID3D11Texture2D> texture;
@@ -529,6 +533,8 @@ inline size_t Snapshot(ID3D11DeviceContext* native, ID3D11Resource* resource, bo
     copy->staging_bytes += size_t{subresource.row_bytes} * subresource.rows * subresource.depth;
   }
   frame.bytes += copy->staging_bytes;
+  // The game's predicate skips copies as it skips draws: the staging would keep older bytes.
+  const PredicateOff predicate_off(native);
   bool copied = copy->subresources.empty();
   if constexpr (sizeof(void*) == 4) {
     // x86: read at once (the address space has no room for a whole frame's staging).
@@ -1076,6 +1082,10 @@ inline void Work() {
       failed = std::format("manifest rename: {}", error.message());
     }
     write_file(frame->folder / "uses.tsv", "# frame\tspan\tstem\tkind\tslot\tresource\n" + frame->uses);
+    if (const auto done = frame->folder / "done.txt";
+        failed.empty() && !write_file(done, std::format("{} events, {} copies\n", frame->event_count, frame->copies.size()))) {
+      std::filesystem::remove(done, error);  // a cut one
+    }
     if (!failed.empty()) {
       Log(std::format("frame {} FAILED ({}): no done.txt, {}", frame->present, failed, renodx::utils::path::ToUtf8(frame->folder)));
       if (frame->disk_floor) {
@@ -1083,12 +1093,14 @@ inline void Work() {
         unchecked_bytes = DISK_CHECK_BYTES;
       }
     } else {
-      write_file(frame->folder / "done.txt", std::format("{} events, {} copies\n", frame->event_count, frame->copies.size()));
       Log(std::format("frame {} done ({} events, {} copies, {})", frame->present, frame->event_count, frame->copies.size(), renodx::utils::path::ToUtf8(frame->folder)));
     }
     if (!frame->draws) {
-      const std::unique_lock lock(state.queue_mutex);
-      state.queued_bytes -= frame->bytes;
+      {
+        const std::unique_lock lock(state.queue_mutex);
+        state.queued_bytes -= frame->bytes;
+      }
+      state.queue_room.notify_one();
     }
   }
   state.worker_idle_exit.store(true);

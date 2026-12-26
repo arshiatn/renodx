@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -87,10 +88,16 @@ struct State {
   std::vector<Command> commands;
   std::unordered_map<const void*, std::string> targets;  // described once, while they live
   uint32_t presents_waited = 0;
-  std::string status = "Not run yet.";
+  std::string status = "Not run yet.";  // how the last run ended (tw_pass_timing reads it)
   std::string prefix;  // the file's name before _pass_timing.txt (Install)
 };
 static State state;
+
+// A run that ends without its file: why, in ReShade.log too (the button has no text of its own).
+inline void EndWithoutFile(std::string why) {
+  state.status = std::move(why);
+  renodx::utils::log::w("[Total War] Time Each Pass, no file saved: ", state.status);
+}
 
 inline ID3D11DeviceContext* ImmediateContext(reshade::api::command_list* cmd_list) {
   // The timed frame's draws on another API's device (the port's other routes) are not D3D11 contexts.
@@ -190,7 +197,7 @@ inline void Write(ID3D11DeviceContext* context, const D3D11_QUERY_DATA_TIMESTAMP
   std::vector<uint64_t> ticks(count + 1);
   for (size_t index = 0; index <= count; ++index) {
     if (context->GetData(state.stamps[index].Get(), &ticks[index], sizeof(uint64_t), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
-      state.status = "A timestamp was missing: run it again.";
+      EndWithoutFile("A timestamp was missing: run it again.");
       return;
     }
   }
@@ -255,7 +262,13 @@ inline void Write(ID3D11DeviceContext* context, const D3D11_QUERY_DATA_TIMESTAMP
   std::wstring exe(32768, L'\0');
   exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
   const auto path = std::filesystem::path(exe).parent_path() / (prefix + "_pass_timing.txt");
-  std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  file << text;
+  file.close();
+  if (!file) {
+    EndWithoutFile(std::format("{} could not be written.", renodx::utils::path::ToUtf8(path)));
+    return;
+  }
   const std::string commands_saved = (state.unstamped == 0 ? std::format("{} commands", count)
                                                            : std::format("first {} of {} commands", count, count + state.unstamped));
   state.status = std::format("Saved: {:.2f} ms, {}, {}.", total, commands_saved, path.filename().string());
@@ -339,11 +352,6 @@ inline void Request() {
   internal::state.status = "Waiting for the next frame.";
 }
 
-inline std::string Status() {
-  const std::lock_guard lock(internal::state.mutex);
-  return internal::state.status;
-}
-
 // Each present (before it; the add-on's first present event, Install's): starts a requested frame's count, makes the
 // stamps the counted frame needs (STAMPS_A_PRESENT a present), starts the timed frame once they exist, ends it, reads its
 // stamps once the GPU passed them.
@@ -373,7 +381,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
       const D3D11_QUERY_DESC disjoint_desc = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
       if (!state.disjoint && FAILED(device->CreateQuery(&disjoint_desc, state.disjoint.GetAddressOf()))) {
         state.phase = Phase::IDLE;
-        state.status = "No timestamps on this GPU.";
+        internal::EndWithoutFile("No timestamps on this GPU.");
         return;
       }
       state.counted = 0;
@@ -399,7 +407,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
       const bool out_of_queries = (state.stamps.size() < chunk_end);
       if (out_of_queries && state.stamps.empty()) {
         state.phase = Phase::IDLE;
-        state.status = "No timestamps on this GPU.";
+        internal::EndWithoutFile("No timestamps on this GPU.");
         return;
       }
       // More next present, unless the device makes no more: then the frame is timed with what exists.
@@ -432,13 +440,13 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
       D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
       if (context->GetData(state.disjoint.Get(), &clock, sizeof(clock), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
         if (clock.Disjoint != FALSE) {
-          state.status = "The GPU's clock changed during the frame: run it again.";
+          internal::EndWithoutFile("The GPU's clock changed during the frame: run it again.");
         } else {
           internal::Write(context, clock, state.prefix);
         }
         state.phase = Phase::IDLE;
       } else if (++state.presents_waited > internal::WAIT_PRESENTS) {
-        state.status = "The GPU gave no times: run it again.";
+        internal::EndWithoutFile("The GPU gave no times: run it again.");
         state.phase = Phase::IDLE;
       }
       if (state.phase == Phase::IDLE) state.targets.clear();
@@ -461,7 +469,7 @@ inline void OnDestroyDevice(reshade::api::device* destroyed) {
     if (native != state.device.Get()) return;
   }
   if (state.phase != internal::Phase::IDLE) {
-    state.status = "The game's device went away during the run: run it again.";
+    internal::EndWithoutFile("The game's device went away during the run: run it again.");
   }
   state.in_frame.store(false);
   state.phase = internal::Phase::IDLE;

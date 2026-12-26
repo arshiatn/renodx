@@ -18,7 +18,9 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NEEAT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NEEAT_HLSLI_
 
+#if !defined(PATH_FIREFLY) || defined(PATH_NEEAT)  // the picks' (below): the filter alone draws no number
 #include "Rtxdi/Utils/RandomSamplerState.hlsli"
+#endif
 
 // What LightSampler.hlsli needs from outside: STATIC_ASSERT (NVIDIA's own Config.h), its debug cross, and its Luminance
 // under another name (rt_scene.hlsli has one).
@@ -60,6 +62,15 @@ static const float neeat_firefly = neeat_firefly_training;
 static const float neeat_firefly = neeat_firefly_threshold;
 #endif
 
+// What RTXPT's firefly filter leaves of a light a path meets, `light` before the path's throughput, at `path_k`, the path's part of the
+// threshold there: the sky's (rt_path.hlsli EscapedSky, rt_sharc_update.hlsli), the sun's at a hit (HitSunLight). By the mean of its
+// channels [NV: PathTracer.hlsli:312-316, PathTracerHandleHit.hlsli:345-352, its own function]. NeeatWeight cuts a torch's samples.
+float FireflyShare(float3 light, float path_k) {
+  return (neeat_firefly == 0.f) ? 1.f : FireflyFilterShort(Average(light), neeat_firefly, path_k);
+}
+
+// The rest is the picks': not in a build that picks its torches by the light grid (PATH_FIREFLY alone).
+#if !defined(PATH_FIREFLY) || defined(PATH_NEEAT)
 #if defined(RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT)
 static const uint NEEAT_CANDIDATES = RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT;
 #else
@@ -184,5 +195,6 @@ float NeeatWeight(LightSampler light_sampler, NeeatPick pick, NeeatPath path, in
   const float firefly_k = ComputeNewScatterFireflyFilterK((lpfloat)path.firefly_k, pick.chance * pick.point_chance, 1.f);
   return weight * FireflyFilterShort(Average(light), neeat_firefly, firefly_k);
 }
+#endif  // PATH_NEEAT
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NEEAT_HLSLI_

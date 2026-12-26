@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <format>
 #include <limits>
 #include <numeric>
@@ -37,6 +38,11 @@ class BodyPlays {
 
   bool Run() {
     if (part_ == "body_last_light") return LastSceneLight(stage_).StoredLight();
+    if (part_ == "body_last_light_torch") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::LAMPS);
+    if (part_ == "body_last_light_cells") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::LAMPS_BY_CELLS);
+    if (part_ == "body_last_light_sun") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::SUN);
+    if (part_ == "body_last_torch") return LastSceneTorches();
+    if (part_ == "body_last_proof") return LastSceneProof();
     if (part_.starts_with("body_last_way")) return LastSceneLight(stage_).WayBack(part_);
     if (part_ == "body_last_rays") return LastSceneLight(stage_).Rays();
     if (part_ == "body_last") return LastScene();
@@ -338,13 +344,58 @@ class BodyPlays {
     return Tell(walk, 36) && Judged(walk, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5 body=5", 4 * STARTS, 2 * STARTS) && Tell(horse, 36)
            && Judged(horse, Anew(), {36}, "bar=BODY within=5 ahead=5 behind=5", 4 * STARTS, 2 * STARTS) && Judged(horse, today, {36}, "bar=BODY whole=.01 ahead=5 behind=5 expect=FAIL");
   }
-  // A frame without last frame's scene is form A, in the other words: M-1 and M-4 beside form A's own plays of the same starts, its paths
-  // leaving the surface point as form A's do.
+  // M-1's walk with the lamps alone, as spheres.
+  static View WalkingTorches() {
+    View walk = OneLight(false);
+    walk.name = "body_torch";
+    walk.spheres = true;
+    return walk;
+  }
+  // M-1: the half shadows of real torches, in the light that comes back from what they light.
+  bool LastSceneTorches() {
+    const View walk = WalkingTorches();
+    Form front = Anew();
+    front.name = "front";
+    front.module_defines.emplace_back("CONTROL_POINT_FRONT");
+    return Tell(walk, 36) && Judged(walk, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5 body=5", 4 * STARTS, 2 * STARTS)
+           && Judged(walk, front, {36}, "bar=BODY report=1", 4 * STARTS, 2 * STARTS);
+  }
+  // Every pick's point asked again from the number that is stored for it, by the own picks and by the torch cells': where another point
+  // comes out, the light is Picture::proof_gain times as strong. One shader with the gains 1 and 1000, so no rounding of its own: from the
+  // stored number (PT_POINT_PROOF=0) the pictures' sums keep their bytes; from the next draw's (2) at least 90 % of the lit ones can not,
+  // as all light here is the lamps'.
+  bool LastSceneProof() {
+    for (const bool cells : {false, true}) {
+      View walk = WalkingTorches();
+      walk.cells = cells;
+      for (const std::string proof : {"PT_POINT_PROOF=0", "PT_POINT_PROOF=2"}) {
+        Form form = Anew();
+        form.module_defines.push_back(proof);
+        std::array<std::vector<Row4>, 2> sums;
+        for (size_t strong = 0; strong < 2; ++strong) {
+          stage_->Shown()->proof_gain = (strong != 0) ? 1000 : 1;
+          stage_->ClearSum();
+          if (!stage_->Play(walk, form, 0, 4, [this](uint32_t, Chain* chain) { return stage_->AddToSum(*chain); })) return false;
+          sums[strong] = stage_->Sum();
+        }
+        size_t lit = 0;
+        size_t other = 0;
+        for (size_t entry = 0; entry < sums[0].size(); ++entry) {
+          const Row4& plain = sums[0][entry];
+          lit += (plain[0] + plain[1] + plain[2] > 0.f) ? 1 : 0;
+          other += (std::memcmp(&plain, &sums[1][entry], sizeof(Row4)) != 0) ? 1 : 0;
+        }
+        Check(lit != 0 && ((proof == "PT_POINT_PROOF=0") ? other == 0 : other * 10 >= lit * 9),
+              std::format("the lamps' points from their stored numbers, {} picks, {}: {} sums have other bytes, {} of {} are lit", cells ? "the torch cells'" : "the own", proof, other, lit, sums[0].size()));
+      }
+    }
+    return true;
+  }
+  // A frame without last frame's scene is form A, in the other words: M-1 and M-4 beside form A's own plays of the same starts.
   bool LastSceneMissing() {
     const View walk = Walking("body_walk", WALK);
     const View wall = Wall();
-    Form off = Anew(false);
-    off.module_defines.emplace_back("CONTROL_SURFACE_PLACE");
+    const Form off = Anew(false);
     bool ran = Tell(walk, 36) && Judged(walk, Bodies(), {36}, "bar=BODY report=1") && Judged(walk, off, {36}, BESIDE);
     for (const uint32_t frame : WALL_FRAMES) ran = ran && Tell(wall, frame, 0., -1.);
     return ran && Judged(wall, Bodies(), WALL_FRAMES, "bar=BODY report=1") && Judged(wall, off, WALL_FRAMES, BESIDE);

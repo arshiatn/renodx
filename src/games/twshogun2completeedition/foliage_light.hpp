@@ -139,7 +139,12 @@ inline void OnShadowPass(reshade::api::command_list* cmd_list, UINT depth_slot, 
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   const std::unique_lock lock(state.mutex);
   state.on = foliage_light > 0.f;
-  if (!state.on || native == nullptr || !state.constants) return;
+  if (!state.on) {
+    // The row turned off: let go (made again when it is turned on).
+    internal::ReleaseObjects();
+    return;
+  }
+  if (native == nullptr || !state.constants) return;
   ComPtr<ID3D11ShaderResourceView> depth;
   native->CSGetShaderResources(depth_slot, 1, depth.GetAddressOf());
   ComPtr<ID3D11DeviceContext1> native1;

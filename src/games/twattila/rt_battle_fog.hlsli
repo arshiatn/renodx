@@ -2,9 +2,27 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  */
+/*
+ * Parts of this file come from NVIDIA's forest ray tracing sample (dx12_forest_ray_tracing 86e32b7, fog_march_segment.h), changed:
+ * BattleFogStretch, with the ends of the game's own fog.
+ * SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
 // Attila's battle fog (shaders/battlefog00) along a light path that is not the camera's straight ray: what the helper's
-// reflections put between a pixel and what its ray met (dlaa_helper/rt_path.hlsli ThroughFog), and what it takes of a real
+// paths put between a surface and what its ray met (dlaa_helper/rt_path.hlsli FogBetween), and what it takes of a real
 // torch's light on the way to what it lights (dlaa_helper/rt_camera.hlsli TorchFogLeft). The curve and the colour are
 // the game's own; its numbers stand in the sun texture's texels 10 to 12 (rt_fog_numbers.cs_5_0.hlsl), texel 12's w the
 // mark. A reader asks the mark, never the numbers' age: the add-on takes it away when the fog is gone (rt_core.hpp Trace).
@@ -48,9 +66,31 @@ float2 BattleFogOf(float4 a, float4 b, float4 c, float way, float across, float 
   return float2(FogOfStrength(saturate(clear * clear * (3.f - 2.f * clear) * amount), c.z), amount);
 }
 
+// The stretch of a camera ray that can hold any of the game's fog (x from, y to, in the game's units, as BattleFogOf's; `level`
+// and `climb`: how far level and up a unit of the ray goes); x >= y: none. Outside it the curve moves by at most e^-12 [NV: dx12_forest_ray_tracing
+// fog_march_segment.h:62-117, Apache-2.0; hers from her fog's ceiling, here the distance fog's start and the height fog's top].
+float2 BattleFogStretch(float4 a, float4 b, float4 c, float way, float level, float eye_height, float climb) {
+  float2 stretch = float2(way, 0.f);
+  if (b.w > 0.f) stretch = float2(max(-b.z / b.y, 0.f), max(1.f / max(level * c.x, 1e-9f), (12.f - b.z) / b.y));
+  const float over = eye_height - a.w;
+  if (b.x > 0.f && (over < 0.f || climb < 0.f)) {
+    stretch.x = min(stretch.x, max(over, 0.f) / max(-climb, 1e-9f));
+    stretch.y = max(stretch.y, (climb > 0.f) ? -over / climb : way);
+  }
+  return clamp(stretch, 0.f, way);
+}
+
+// The fog march's alpha (dlaa_helper/rt_fog_march.hlsl): the sun's share of the fog on the ray, 0 to 1. Under 0 this frame's ray had no fog:
+// -0.25 to -0.75 the share an older frame saw there, FOG_MARCH_NO_DATA none yet. Whoever filters it takes an older value only where no
+// texel of this frame is beside it [NV: NRD REBLUR_HitDistReconstruction.cs.hlsl:129-133, a sample without data has no weight].
+static const float FOG_MARCH_NO_DATA = -1.f;
+float OldFogShare(float share) { return -0.25f - 0.5f * share; }
+float FogShareOf(float stored) { return (stored < 0.f) ? saturate(-0.5f - 2.f * stored) : stored; }
+
 #if !defined(BATTLE_FOG_CURVE_ONLY)  // battlefog00 and 01 (shader models 4.0, 4.1) want the curve alone; cube arrays start at 4.1
-// The light a ray brings from `hit` to `origin` (a point the camera sees) through the game's fog: dimmed, and the fog's own
-// light added, both without the fog's shadows; a ray that meets nothing takes none (the caller's) [NV: dx12_forest_ray_tracing
+// The game's fog on a ray's way from `hit` to `origin`: rgb the fog's own light, w what is left of the light beyond it (the ray
+// brings light x w + rgb), both without the fog's shadows. `camera`: the eye, where it sees `origin`; else `origin` itself, the way
+// alone (a path's later parts). A ray that meets nothing: `hit` at the far plane (rt_path.hlsli SkyThroughFog) [NV: dx12_forest_ray_tracing
 // raytrace_beauty_gi.rgen.hlsl:1190-1206; haze_guide.h:186-205].
 // NVIDIA's haze is an exponential, the game's no: what is left on the ray is what the game leaves over the whole way over
 // what it takes from the camera to `origin` anyway (its own fog draw, after the reflections) [OURS: forced by the game's
@@ -61,26 +101,26 @@ float2 BattleFogOf(float4 a, float4 b, float4 c, float way, float across, float 
 // within 10 m. BATTLE_FOG_NEAREST_HIT (tests): NVIDIA's number as it stands, in the battle's units (metres; on the campaign
 // map 10 units are 250 m).
 // `sky`: the fog's own cube; none bound: no haze, not a black one.
-float3 ThroughBattleFog(float4 a, float4 b, float4 c, float3 light_there, float3 camera, float3 origin, float3 hit,
-                        TextureCubeArray<float3> sky, SamplerState sky_sampler) {
+float4 BattleFogOnWay(float4 a, float4 b, float4 c, float3 camera, float3 origin, float3 hit, TextureCubeArray<float3> sky,
+                      SamplerState sky_sampler) {
   const float3 before = origin - camera;
   const float3 leg = hit - origin;
   const float leg_length = length(leg);
   uint side, height, cubes;
   sky.GetDimensions(side, height, cubes);
-  if (side == 0u) return light_there;
+  if (side == 0u) return float4(0.f, 0.f, 0.f, 1.f);
 #if defined(BATTLE_FOG_NEAREST_HIT)
-  if (leg_length < BATTLE_FOG_NEAREST_HIT) return light_there;
+  if (leg_length < BATTLE_FOG_NEAREST_HIT) return float4(0.f, 0.f, 0.f, 1.f);
 #endif
   const float front = BattleFogOf(a, b, c, length(before), length(before.xz), origin.y).x;
   const float2 whole = BattleFogOf(a, b, c, length(before) + leg_length, length(before.xz) + length(leg.xz), hit.y);
   // [OURS] 1 / 1024, against a division by 0: where the game's fog hides the water itself, nothing of the ray is seen.
   const float left = (1.f - whole.x) / max(1.f - front, 1.f / 1024.f);
-  if (left >= 1.f) return light_there;
+  if (left >= 1.f) return float4(0.f, 0.f, 0.f, 1.f);
   // The cube as the game's fog reads it: nothing below the horizon. (Without the add-on's Sky Smoothing: the copy the helper
   // gets is a mean of the cube's texels anyway.)
   const float3 sky_light = sky.SampleLevel(sky_sampler, float4(leg.x, max(leg.y, 0.f), leg.z, 0.f), 0.f);
-  return light_there * left + lerp(a.rgb, sky_light, saturate(2.f * whole.y * c.y)) * (1.f - left);
+  return float4(lerp(a.rgb, sky_light, saturate(2.f * whole.y * c.y)) * (1.f - left), left);
 }
 
 #endif  // !defined(BATTLE_FOG_CURVE_ONLY)

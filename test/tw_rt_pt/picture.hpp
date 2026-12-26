@@ -9,7 +9,8 @@
 // away, level or tilted (level, a point's height takes no rounding from its triangle's size). The box is an instance of its
 // own, so that it can move between two frames; or there are more of it, each with a whole pose (PlaceBodies). HangSheet: a sheet of cloth (or sail) or of leaves, 1.2 m high along the
 // view between the two halves of the ground, through which a share of the paths passes; or leaves with holes, squares of
-// 0.3 m, solid or clear, which the kernels find by their alpha test or, in their _omm form, as known micromap states.
+// 0.3 m, solid or clear, which the kernels find by their alpha test or, in their _omm form, as known micromap states; or the same
+// squares with slanted holes, still or as clusters that move.
 // CreateUnderSky: the scenes whose light from the sky alone has a known answer (sky.hpp).
 
 #pragma once
@@ -30,11 +31,14 @@
 #include <utility>
 #include <vector>
 
+#include <Rtxdi/ReGIR/ReGIRParameters.h>
 #include <Rtxdi/RtxdiUtils.h>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
+#include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "../../src/games/twattila/hit_textures.h"
+#include "../tw_haze_curve.hpp"
 #include "./gpu.hpp"
 
 namespace tw_rt_pt {
@@ -97,17 +101,27 @@ struct PathConstants {
 inline constexpr uint32_t LEAVES = 1;
 inline constexpr uint32_t CLOTH = 2;
 inline constexpr uint32_t HOLED_LEAVES = 4;
+// The same squares, every corner with a UV of its own (slanted holes; for the alpha test alone): a still mesh, its corners and UVs in the
+// pools, and four clusters that move, both read from the scene's vertices.
+inline constexpr uint32_t SLANTED_LEAVES = 8;
+inline constexpr uint32_t MOVING_LEAVES = 16;
 // How the kernels see the holes. MICROMAPS_SOLID: every state solid, a control.
 enum class LeafForm : uint8_t { ALPHA_TESTED,
                                 MICROMAPS,
                                 MICROMAPS_SOLID };
 
 // CreateUnderSky's scenes. WALL: a wall 4 m high along z at x 0 on the ground. HOUSE: the corner of two walls 12 m high at
-// x 0 (z above 0) and z 0 (x under 0), on the ground. RIDGE: two roof planes that meet at 45 degrees along z, no ground.
+// x 0 (z above 0) and z 0 (x under 0), on the ground. RIDGE: two roof planes that meet at 45 degrees along z, no ground. GRASS: a mat of it
+// 0.1 m above the ground (x -4 to 0, z 0 to 7), met only by the rays that ask for grass.
+// With `grass` in WALL or HOUSE a level plate of GRASS_SIDE from GRASS_CORNER on, which only the rays that ask for grass meet.
 enum class SkyScene : uint8_t { OPEN,
+                                GRASS,
                                 WALL,
                                 HOUSE,
                                 RIDGE };
+
+inline constexpr std::array<float, 3> GRASS_CORNER = {-6.f, 0.2f, 6.f};
+inline constexpr float GRASS_SIDE = 4.f;
 
 struct LightConstants {
   std::array<Row4, 128> lights = {};
@@ -118,6 +132,9 @@ struct LightConstants {
   std::array<Row4, 128> light_colours = {};
   std::array<uint8_t, 128> light_previous = {};
   std::array<uint8_t, 128> light_kinds = {};
+  // The torch cells' first words, zeros behind them: an onion without layers, which every surface lies outside of. RTXDI's pick for a
+  // surface there is one of the whole list, each as likely.
+  ReGIR_CommonParameters regir = {.cellSize = 1.f};
 };
 
 // A torch of the whole list (rt_scene.hlsli ListedLight) and the room of a trace's half of it.
@@ -200,6 +217,8 @@ class Picture {
   // the lamps out of the paths unless Torch Light in Path-Traced GI (the row, off by default) is on.
   bool game_sun_given = false;
   bool torch_light_in_paths = false;
+  bool torch_cells = false;  // the paths pick their lamps as with Torch Light's cells (rt_path.hlsli PickTorchLight), not by their own picks
+  uint32_t proof_gain = 0;   // what PT_POINT_PROOF multiplies the light of a wrong point by
   // This frame's lamps in the order opposite to the last frame's, and b4's map from one list to the other.
   bool lamps_turned = false;
   bool lamps_mapped = true;
@@ -217,22 +236,33 @@ class Picture {
   // Every place the shaders read stands from the camera (PathConstants' eye.w 1), the scene from here on from `scene_eye`; last frame's
   // from its own camera. Not told: from the map's origin.
   std::optional<Row4> scene_eye;
+  // How far this frame's (xy) and the last frame's picture (zw) is drawn beside its camera's rows, pixels, x right, y down.
+  Row4 jitter_beside = {};
   bool lamps_lit = true;
   bool sun_up = true;
+  std::array<float, 3> sun_direction = {0.36f, 0.8f, 0.48f};
   // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
   // it the sky is the learned shade.
   std::optional<std::array<float, 6>> sky_cube;
+  std::array<Row4, 5> leg_fog = {};                    // the sun texture's from texel 9 on (rt_leg_fog.hlsli); texel 0's w 0: none known
   std::vector<std::string> more_defines;               // every kernel's, on top of its own
   Row4 hit_colour = {0.40f, 0.36f, 0.30f, 1.f};        // the base colour of the paths' hits off the screen; before Create*
   // The module's passes are built with these too (not the picture's own).
   std::vector<std::string> module_defines;
+  std::vector<TextChange> changes;    // and with these planted faults
+  std::optional<tw_haze::Fog> haze;  // the game's battle fog on every part of the paths (its sky's share 0: a black cube is enough)
+  float bare_sky = 0.f;               // of the fog's cube, which is the sky without its clouds; before Create*
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
+  uint32_t path_bounces = 1;  // PathConstants'
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
   void LightWithRealTorches(bool real) {
     lamp_kind_ = real ? twattila::dlaa_bridge::RT_LIGHT_REAL : 0;
     lamp_radius_ = real ? 1.5f : 0.f;
   }
+  // The lamps' radius alone, metres; and the sun as a disk of this angular radius (0: a direction).
+  void SizeLamps(float radius) { lamp_radius_ = radius; }
+  void LightWithSoftSun(float degrees) { sun_cone_ = std::tan(degrees * 3.14159265f / 180.f); }
 
   Picture(Gpu* gpu, std::string repository, std::string include)
       : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
@@ -250,15 +280,33 @@ class Picture {
     Quad({0.f, 0.f, -4.f}, {0.f, SHEET_HEIGHT, 0.f}, {0.f, 0.f, 12.f});
     holed_triangle_ = ClusterTriangle();
     constexpr float SQUARE = 0.3f;
-    for (uint32_t row = 0; row < 4; ++row) {
-      for (uint32_t column = 0; column < 40; ++column) {
+    std::vector<uint32_t> slanted_uvs;
+    // Neither the first vertex nor the first byte: a place read wrongly gives other corners.
+    leaf_vertices_.assign(LEAF_FIRST_VERTEX, {});
+    leaf_bytes_.assign(LEAF_FIRST_BYTE, 0);
+    for (uint32_t row = 0; row < LEAF_ROWS; ++row) {
+      for (uint32_t column = 0; column < LEAF_COLUMNS; ++column) {
         Quad({0.f, static_cast<float>(row) * SQUARE, -4.f + (static_cast<float>(column) * SQUARE)}, {0.f, SQUARE, 0.f}, {0.f, 0.f, SQUARE});
         const bool clear = ((column * column) + (3 * row * column) + (5 * row)) % 7 < 3;
         // One place of the alpha texture for the whole square, as two halves: its solid part's middle or its clear one's.
         uvs_.insert(uvs_.end(), 6, DirectX::PackedVector::XMConvertFloatToHalf(clear ? 0.75f : 0.25f) | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(0.5f)} << 16));
         micromap_states_.insert(micromap_states_.end(), 2, static_cast<int32_t>(clear ? D3D12_RAYTRACING_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT : D3D12_RAYTRACING_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE));
+        // Quad's six vertices are the square's corners 0, 1, 2, 0, 2, 3: once with a UV each, once as four vertices and their bytes.
+        constexpr std::array<uint8_t, 6> CORNERS = {0, 1, 2, 0, 2, 3};
+        constexpr std::array<std::array<float, 2>, 4> UP_ALONG = {{{0.f, 0.f}, {1.f, 0.f}, {1.f, 1.f}, {0.f, 1.f}}};
+        for (size_t vertex = 0; vertex < CORNERS.size(); ++vertex) {
+          const auto& [up, along] = UP_ALONG[CORNERS[vertex]];
+          const float u = (0.13f * static_cast<float>(column)) + (0.29f * static_cast<float>(row)) + (0.35f * up) + (0.9f * along);
+          slanted_uvs.push_back(DirectX::PackedVector::XMConvertFloatToHalf(u) | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(0.5f)} << 16));
+          leaf_bytes_.push_back(static_cast<uint8_t>((column * 4) + CORNERS[vertex]));
+          if (vertex == 3 || vertex == 4) continue;
+          const float* place = corners_.data() + corners_.size() - 18 + (vertex * 3);
+          leaf_vertices_.push_back({std::bit_cast<uint32_t>(place[0]), std::bit_cast<uint32_t>(place[1]), std::bit_cast<uint32_t>(place[2]), slanted_uvs.back()});
+        }
       }
     }
+    slanted_uv_ = static_cast<uint32_t>(uvs_.size());
+    uvs_.insert(uvs_.end(), slanted_uvs.begin(), slanted_uvs.end());
     return Fill();
   }
 
@@ -286,7 +334,18 @@ class Picture {
     return Fill();
   }
 
-  bool CreateUnderSky(SkyScene scene) {
+  // A plate of 0.1 m at the map's origin, facing up, and beside it a wall that sees it (z 0.15, 0.3 m wide and high), clear of light from
+  // within 9 degrees of straight up. `edge`: a half plane 5 m up, from x -20 to there.
+  bool CreatePlate(std::optional<float> edge) {
+    Quad({-0.05f, 0.f, -0.05f}, {0.f, 0.f, 0.1f}, {0.1f, 0.f, 0.f});
+    Quad({-0.15f, 0.f, 0.15f}, {0.f, 0.3f, 0.f}, {0.3f, 0.f, 0.f});
+    if (edge) {
+      Quad({-20.f, 5.f, -20.f}, {0.f, 0.f, 40.f}, {20.f + *edge, 0.f, 0.f});
+    }
+    return Fill();
+  }
+
+  bool CreateUnderSky(SkyScene scene, bool grass = false) {
     constexpr float FAR_AWAY = 3000.f;
     if (scene == SkyScene::RIDGE) {
       constexpr Vector DOWN = {0.92387953f * 60.f, -0.38268343f * 60.f, 0.f};
@@ -294,11 +353,23 @@ class Picture {
       return Fill();
     }
     Quad({-FAR_AWAY, 0.f, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
-    if (scene == SkyScene::WALL) {
+    if (scene == SkyScene::GRASS) {
+      constexpr uint32_t GRASS_STILL_COPIES = 0x20;  // rt_scene.hlsli GRASS_STILL's
+      box_triangle_ = ClusterTriangle();
+      Quad({-4.f, 0.1f, 0.f}, {0.f, 0.f, 7.f}, {4.f, 0.f, 0.f});
+      sheet_triangle_ = holed_triangle_ = ClusterTriangle();
+      body_mask_ = GRASS_STILL_COPIES;
+    } else if (scene == SkyScene::WALL) {
       Quad({0.f, 0.f, -FAR_AWAY}, {0.f, 4.f, 0.f}, {0.f, 0.f, 2.f * FAR_AWAY});
     } else if (scene == SkyScene::HOUSE) {
       Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {0.f, 0.f, 60.f});
       Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {-60.f, 0.f, 0.f});
+    }
+    if (grass) {
+      box_triangle_ = ClusterTriangle();
+      Quad(GRASS_CORNER, {0.f, 0.f, GRASS_SIDE}, {GRASS_SIDE, 0.f, 0.f});
+      sheet_triangle_ = holed_triangle_ = ClusterTriangle();
+      body_mask_ = 0x20;  // the still blades' (rt_scene.hlsli GRASS_STILL's own bit)
     }
     return Fill();
   }
@@ -324,32 +395,40 @@ class Picture {
     }
     std::string name = file;
     for (const std::string& define : defines) name += " " + define;
+    for (const TextChange& change : changes) name += " " + change.from + change.to;
     auto kernel = kernels_.find(name);
     if (kernel == kernels_.end()) {
       Kernel compiled;
-      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled)) return false;
+      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled, file.empty() ? std::vector<TextChange>{} : changes)) return false;
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
-    sun[0] = {0.36f, 0.8f, 0.48f, sun_up ? 1.f : 0.f};
+    sun[0] = {sun_direction[0], sun_direction[1], sun_direction[2], sun_up ? 1.f : 0.f};
     sun[1] = scene_eye ? Row4{} : now.eye;
     if (game_sun_given) sun[2] = {3.f, 2.8f, 2.4f, 1.f};
     if (sky_cube) {
       for (size_t side = 0; side < 6; ++side) sun[3 + side] = {(*sky_cube)[side], (*sky_cube)[side], (*sky_cube)[side], 1.f};  // w: known (3), the scale (4), Attila's normal (6)
+    }
+    std::ranges::copy(leg_fog, sun.begin() + 9);
+    if (haze) {
+      std::ranges::copy(*haze, sun.begin() + tw_haze::FOG_TEXEL);
     }
     gpu_->Fill(sun_.Get(), 0, sun.data(), 16);
     constexpr uint32_t PATH_TRACING = 1;
     constexpr uint32_t PATH_GUIDES = 64;
     constexpr uint32_t PATH_LIGHT = 256;
     constexpr uint32_t PATH_LOCAL_LIGHTS = 8192;
+    constexpr uint32_t PATH_REFLECT_FOG = 16384;
     constexpr uint32_t PATH_AMBIENT = 262144;
     constexpr uint32_t PATH_KEEP_LIGHT = 524288;
     constexpr uint32_t PATH_SUN_LIGHT = 2097152;
     constexpr uint32_t LIGHTS_IN_PATHS = 128;
+    constexpr uint32_t LIGHTS_REGIR = 512;
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
-                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u),
-                                 .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u,
+                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u),
+                                 .path_bounces = path_bounces,
+                                 .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u),
                                  .probe_mode = probe_mode};
     std::vector<uint8_t> path_bytes(1024);
     std::array<float, 3> stands = {};
@@ -367,6 +446,8 @@ class Picture {
       const std::array<Row4, 3> places = {{{stands[0], stands[1], stands[2], 1.f}, step, step}};  // rt_camera.hlsli eye, history_step, trace_step
       std::memcpy(path_bytes.data() + 256, places.data(), sizeof(places));
     }
+    const std::array<Row4, 3> jitters = {{{jitter_beside[0], jitter_beside[1], 0.f, 0.f}, {jitter_beside[2], jitter_beside[3], 0.f, 0.f}, jitter_beside}};
+    std::memcpy(path_bytes.data() + 304, jitters.data(), sizeof(jitters));  // rt_camera.hlsli jitter, last_jitter, jitter_words
     std::memcpy(path_bytes.data(), &paths, sizeof(paths));
     LightConstants lights;
     lights.light_count = lamps_lit ? 3 : 0;
@@ -393,7 +474,7 @@ class Picture {
     if (lamps_before) {
       for (uint32_t lamp = 0; lamp < lights.light_count; ++lamp) {
         ListedTorch& torch = listed_written_[LISTED_ROOM + (lamps_before->turned ? 2 - lamp : lamp)];
-        torch = {.place = lights.lights[lamp], .colour = {lights.light_colours[lamp][0], lights.light_colours[lamp][1], lights.light_colours[lamp][2]}};
+        torch = {.place = lights.lights[lamp], .colour = {lights.light_colours[lamp][0], lights.light_colours[lamp][1], lights.light_colours[lamp][2]}, .kind = lamp_kind_};
         for (size_t axis = 0; axis < 3; ++axis) {
           torch.place[axis] += lamps_before->shift[axis] - lamp_shift[axis] - stood[axis];
           torch.colour[axis] *= (lamp_power[lamp] > 0.f) ? lamps_before->power[lamp] / lamp_power[lamp] : 1.f;
@@ -415,7 +496,7 @@ class Picture {
       maps_written_[LISTED_ROOM + lights.light_previous[lamp]] = lamp;
     }
     constexpr uint32_t LEAF_MICROMAPS = 128;  // rt_scene.hlsli
-    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, 0, 0, std::bit_cast<uint32_t>(lamp_radius_)};
+    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, std::bit_cast<uint32_t>(sun_cone_), 0, std::bit_cast<uint32_t>(lamp_radius_), 0, 0, proof_gain};
     const auto texture = [](const ComPtr<ID3D12Resource>& resource) { return Bound{.resource = resource.Get(), .format = resource->GetDesc().Format}; };
     std::map<std::string, Bound> bound = {
         {"scene", {.resource = top_.Get()}},
@@ -423,11 +504,15 @@ class Picture {
         {"picture_positions", texture(positions_)},
         {"previous_positions", texture(previous_positions_)},
         {"sun", texture(sun_)},
+        {"fog_sky", texture(fog_sky_)},
         {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = RECORDS}},
         {"uv_pool", {.resource = uv_pool_.Get(), .elements = static_cast<UINT>(uvs_.size())}},
         {"hit_texture_table", {.resource = mask_table_.Get(), .elements = 2, .stride = sizeof(HitTextureEntry)}},
         {"hit_texture_views", texture(alpha_)},
-        {"position_pool", {.resource = pool_.Get(), .elements = static_cast<UINT>(corners_.size() + cluster_corners_.size())}},
+        {"position_pool", (moving_leaves_ != nullptr) ? Bound{.resource = position_pool_.Get(), .elements = static_cast<UINT>(POSITION_POOL_BYTES / 4)}
+                                                      : Bound{.resource = pool_.Get(), .elements = static_cast<UINT>(corners_.size() + cluster_corners_.size())}},
+        {"scene_vertices", {.resource = scene_vertices_.Get(), .elements = static_cast<UINT>(std::max<size_t>(leaf_vertices_.size(), 1) * 4)}},
+        {"cluster_sets", {.resource = cluster_sets_.Get(), .elements = static_cast<UINT>(std::max<size_t>(leaf_bytes_.size() / 4, 1))}},
         {"guide_normals", texture(guide_normals_)},
         {"picture_normals", texture(guide_normals_)},
         {"guide_albedo", texture(guide_albedo_)},
@@ -496,9 +581,7 @@ class Picture {
   }
   // The box as `pose` has it (its axes kept) as a compact cluster: its corners written anew at their places in the world, behind the
   // meshes' (PLACED_TRIANGLES of a build that reads last frame's), under one of two records in turn. With the next PlaceBodies.
-  static constexpr uint32_t CLUSTER_RECORD = 5;
-  static constexpr uint32_t RECORDS = CLUSTER_RECORD + 2;
-  uint32_t ClusterTriangle() const { return static_cast<uint32_t>(corners_.size() / 9); }
+  uint32_t ClusterTriangle() const { return Triangles(); }
   uint32_t ClusterRecord() const { return CLUSTER_RECORD + cluster_turn_; }
   bool WriteCluster(const BodyPose& pose) {
     const uint32_t count = sheet_triangle_ - box_triangle_;
@@ -517,12 +600,13 @@ class Picture {
   }
   static constexpr uint32_t NEXT_TRIANGLE_RECORD = 4;  // tests only: the box's, one triangle on
 
-  // The sheet hung up as LEAVES, CLOTH or HOLED_LEAVES, or taken down (0).
   void DropCluster() {
     cluster_ = nullptr;
     cluster_corners_.clear();
   }
+  // The sheet hung up as one of the kinds above, or taken down (0).
   bool HangSheet(uint32_t sheet) {
+    if (sheet == MOVING_LEAVES && moving_leaves_ == nullptr && !BuildMovingLeaves()) return false;
     sheet_ = sheet;
     SetRecords();
     return BuildTopLevel();
@@ -618,6 +702,8 @@ class Picture {
     return values;
   }
 
+  uint32_t Triangles() const { return static_cast<uint32_t>(corners_.size() / 9); }
+
   // Two triangles, in records' order: position_pool's corners (rt_scene.hlsli).
   void Quad(const Vector& corner, const Vector& along, const Vector& across) {
     const auto add = [](const Vector& a, const Vector& b) { return Vector{a[0] + b[0], a[1] + b[1], a[2] + b[2]}; };
@@ -647,6 +733,10 @@ class Picture {
     const ComPtr<ID3D12Resource> kept_upload = gpu_->Upload(kept.data(), sizeof(kept));
     gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, kept_upload.Get(), 0, sizeof(kept));
     sun_ = gpu_->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    fog_sky_ = gpu_->Texture(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);  // the fog's cube; without one there is no haze
+    const uint16_t bare = DirectX::PackedVector::XMConvertFloatToHalf(bare_sky);
+    const std::array<uint16_t, 4> bare_texel = {bare, bare, bare, 0};
+    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(fog_sky_.Get(), side, bare_texel.data(), 8);
     slice_ = twattila::dlaa_helper::PtSizesOf(PICTURE_WIDTH, PICTURE_HEIGHT).slice_reservoirs;
     reservoirs_ = gpu_->Writable(uint64_t{slice_} * 3 * 64);
     rows_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 6 * 16);
@@ -689,8 +779,13 @@ class Picture {
 
   static constexpr uint32_t HOLED_MASK = 1;  // the leaves with holes' mask: its id in the table of hit textures
   void SetRecords() {
-    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED_MASK | (LEAVES << 16), std::bit_cast<uint32_t>(0.5f)}, {0, box_triangle_ + 1, 0, 0}}};
-    records[ClusterRecord()] = {0, ClusterTriangle(), 0, 0};
+    constexpr uint32_t HOLED = HOLED_MASK | (LEAVES << 16);
+    const auto cutoff = std::bit_cast<uint32_t>(0.5f);
+    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED, cutoff}, {0, box_triangle_ + 1, 0, 0}, {slanted_uv_, holed_triangle_, HOLED, cutoff}}};
+    for (uint32_t row = 0; row < LEAF_ROWS; ++row) {
+      records[MOVING_RECORD + row] = {0xFFFFFFFFu, twattila::dlaa_helper::CORNER_STATIC_TRIANGLES + (row * LEAF_COLUMNS * 2), HOLED, cutoff};
+    }
+    records[ClusterRecord()] = {0, Triangles(), 0, 0};
     records_ = gpu_->Upload(records.data(), sizeof(records));
   }
 
@@ -719,17 +814,44 @@ class Picture {
     return Build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry}, target);
   }
 
+  // MOVING_LEAVES: a cluster (a geometry of one mesh) a row of squares. Its vertices with their UVs are the scene's, its triangles bytes in the
+  // sets, and where both begin stands at its record's place behind the still corners (rt_corner_places.h).
+  bool BuildMovingLeaves() {
+    leaf_bytes_.resize((leaf_bytes_.size() + 11) / 4 * 4);  // two whole words are read around a triangle's three bytes
+    scene_vertices_ = gpu_->Upload(leaf_vertices_.data(), leaf_vertices_.size() * sizeof(leaf_vertices_[0]));
+    cluster_sets_ = gpu_->Upload(leaf_bytes_.data(), leaf_bytes_.size());
+    std::array<std::array<uint32_t, 2>, LEAF_ROWS> places = {};
+    std::array<D3D12_RAYTRACING_GEOMETRY_DESC, LEAF_ROWS> clusters = {};
+    for (uint32_t row = 0; row < LEAF_ROWS; ++row) {
+      places[row] = {LEAF_FIRST_VERTEX + (row * LEAF_COLUMNS * 4), LEAF_FIRST_BYTE + (row * LEAF_COLUMNS * 6)};
+      clusters[row] = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+                       .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
+                       .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
+                                     .VertexCount = LEAF_COLUMNS * 6,
+                                     .VertexBuffer = {.StartAddress = vertices_->GetGPUVirtualAddress() + (uint64_t{holed_triangle_ + (row * LEAF_COLUMNS * 2)} * 36), .StrideInBytes = 12}}};
+    }
+    position_pool_ = gpu_->Buffer(POSITION_POOL_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+    if (position_pool_ == nullptr) return false;
+    const ComPtr<ID3D12Resource> upload = gpu_->Upload(places.data(), sizeof(places));
+    gpu_->List()->CopyBufferRegion(position_pool_.Get(), 0, vertices_.Get(), 0, corners_.size() * 4);
+    gpu_->List()->CopyBufferRegion(position_pool_.Get(), twattila::dlaa_helper::CORNER_PLACES_OFFSET + (MOVING_RECORD * 8), upload.Get(), 0, sizeof(places));
+    return gpu_->Execute() && Build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = LEAF_ROWS, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = clusters.data()}, &moving_leaves_);
+  }
+
   // The scene's meshes, each with its record's number as its instance's (`records`).
   bool BuildTopLevel() {
     instances_.clear();
     for (size_t mesh = 0; mesh <= HOLED_MESH; ++mesh) {
       const bool holed = mesh == HOLED_MESH;
-      const ComPtr<ID3D12Resource>& built = bottom_[holed ? mesh + static_cast<size_t>(form_) : mesh];
-      if (built == nullptr || (mesh == 2 && sheet_ != LEAVES && sheet_ != CLOTH) || (holed && sheet_ != HOLED_LEAVES)) continue;
-      // The leaves' mask: rt_scene.hlsli LEAVES.
-      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = static_cast<UINT>(mesh), .InstanceMask = holed ? 4u : 1u, .AccelerationStructure = built->GetGPUVirtualAddress()};
+      const bool moving = holed && sheet_ == MOVING_LEAVES;
+      const bool slanted = holed && sheet_ == SLANTED_LEAVES;
+      const ComPtr<ID3D12Resource>& built = moving ? moving_leaves_ : bottom_[holed ? mesh + static_cast<size_t>(form_) : mesh];
+      if (built == nullptr || (mesh == 2 && sheet_ != LEAVES && sheet_ != CLOTH) || (holed && sheet_ != HOLED_LEAVES && !moving && !slanted)) continue;
+      // The holed leaves' mask: rt_scene.hlsli LEAVES.
+      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = moving ? MOVING_RECORD : (slanted ? SLANTED_RECORD : static_cast<UINT>(mesh)), .InstanceMask = holed ? 4u : 1u, .AccelerationStructure = built->GetGPUVirtualAddress()};
       for (size_t axis = 0; axis < 3; ++axis) instance.Transform[axis][axis] = 1.f;
       if (mesh == BODY_INSTANCE) {
+        instance.InstanceMask = body_mask_;
         for (const BodyPose& body : bodies_) {
           std::memcpy(instance.Transform, body.rows.data(), sizeof(instance.Transform));
           instances_.push_back(instance);
@@ -763,7 +885,19 @@ class Picture {
   std::vector<float> corners_;
   std::vector<float> cluster_corners_;  // WriteCluster's
   uint32_t cluster_turn_ = 0;
-  std::vector<uint32_t> uvs_;             // the leaves with holes'
+  std::vector<uint32_t> uvs_;             // the leaves with holes', then SLANTED_LEAVES'
+  uint32_t slanted_uv_ = 0;               // where they begin
+  static constexpr uint32_t LEAF_ROWS = 4;
+  static constexpr uint32_t LEAF_COLUMNS = 40;
+  static constexpr uint32_t LEAF_FIRST_VERTEX = 3;
+  static constexpr uint32_t LEAF_FIRST_BYTE = 5;
+  static constexpr uint32_t SLANTED_RECORD = NEXT_TRIANGLE_RECORD + 1;
+  static constexpr uint32_t MOVING_RECORD = SLANTED_RECORD + 1;  // MOVING_LEAVES' first cluster's
+  static constexpr uint32_t CLUSTER_RECORD = MOVING_RECORD + LEAF_ROWS;  // WriteCluster's, one of two in turn
+  static constexpr uint32_t RECORDS = CLUSTER_RECORD + 2;
+  static constexpr uint64_t POSITION_POOL_BYTES = twattila::dlaa_helper::CORNER_PLACES_OFFSET + (uint64_t{RECORDS} * 8);
+  std::vector<std::array<uint32_t, 4>> leaf_vertices_;  // MOVING_LEAVES'
+  std::vector<uint8_t> leaf_bytes_;
   std::vector<int32_t> micromap_states_;  // a triangle's
   std::map<std::string, Kernel> kernels_;  // a pass's by its file and defines
   uint32_t slice_ = 0;
@@ -773,15 +907,18 @@ class Picture {
   uint32_t sheet_ = 0;           // HangSheet's; 0: not there
   LeafForm form_ = LeafForm::ALPHA_TESTED;
   std::vector<BodyPose> bodies_ = {BodyPose{}};
+  uint32_t body_mask_ = 1;  // which rays meet them: the solids'
   std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances_;  // the TLAS's
   static constexpr size_t HOLED_MESH = 3;           // and its record; built once a LeafForm from here on
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;
-  ComPtr<ID3D12Resource> vertices_, records_, kept_light_, sun_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
+  ComPtr<ID3D12Resource> moving_leaves_, position_pool_, scene_vertices_, cluster_sets_;  // MOVING_LEAVES' (BuildMovingLeaves)
+  ComPtr<ID3D12Resource> vertices_, records_, kept_light_, sun_, fog_sky_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
   ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, reflection_, hit_distance_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
   uint8_t lamp_kind_ = 0;
   float lamp_radius_ = 0.f;
+  float sun_cone_ = 0.f;
   ComPtr<ID3D12Resource> offsets_buffer_, selection_, uv_pool_, alpha_, mask_table_, torch_list_, torch_maps_;
   ListedTorch* listed_written_ = nullptr;
   uint32_t* maps_written_ = nullptr;

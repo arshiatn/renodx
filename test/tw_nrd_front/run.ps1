@@ -54,6 +54,9 @@ $mutants = @(
   @('no flags BOUNCE.hit_distance', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, ReblurHitDistanceParameters(), 1.f)', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, float3(1.f, 0.1f, 20.f), 1.f)'),
   @('BOUNCE.compressed.hit_distance', '((bounce_guides & 2u) != 0u) ? hit_distance[packed_id]', '(false) ? hit_distance[packed_id]'),  # compressed twice
   @('no flags BOUNCE.compressed.normal', '(bounce_guides & 1u) != 0u', 'bounce_guides != 0u'),
+  @('BOUNCE.colourless', 'const bool left_out = traced_texel && position.w > 0.f && bounce[packed_id].w <= 0.f;', 'const bool left_out = false;'),  # a texel without a base colour goes in as a black one
+  @('BOUNCE.view_z', 'traced_texel && position.w > 0.f && bounce[packed_id].w <= 0.f;', 'traced_texel && all(bounce[packed_id].rgb <= 0.f);'),  # a dark one left out
+  @('BOUNCE_FINISH.field2.refused', 'position.w > 0.f && bounce[packed_id].w <= 0.f;', 'position.w > 0.f && bounce[id.xy].w <= 0.f;'),  # asked beside the packed place
   @('BOUNCE.radiance', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[packed_id].rgb, bounce_hit, true)', 'float4(bounce[packed_id].rgb, bounce_hit)'),
   @('AMBIENT.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', '((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position))'),
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormal(pixel, position), -SurfaceNormal(pixel, position))'),  # turned by the depth's normal alone
@@ -108,12 +111,18 @@ $mutants = @(
   # The pair (R-2412); F<n>: the brief's planted faults.
   @('PAIR.both.view_z', 'const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  //', 'const float depth = position.w;  //'),
   @('PAIR.both.matte_distance', 'lerp(paths_hit, torch_hit, share)', 'lerp(torch_hit, paths_hit, share)'),  # F4
+  @('PAIR.both.colourless_id', '  if (colourless) guide_texel.a = METAL_MATERIAL;', ''),  # no base colour: mixed as ground
+  @('PAIR.both.view_z', ' && (pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) == 0u)', ')'),  # left out with its torches' shine
+  @('PAIR.paths.view_z', ' || (pack && colourless && (pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) == 0u)', ''),
+  @('PAIR.torches.normal_id', '(pair_flags & PAIR_PATHS) != 0u && position.w > 0.f && bounce[pixel].w <= 0.f', 'position.w > 0.f && bounce[pixel].w <= 0.f'),  # an old bounce asked
   @('PAIR.both.matte_distance', '1e-6f), 0.5f);', '1e-6f), 1.f);'),  # F5
   @('PAIR.both_four.matte', 'paths.rgb + torch.rgb;', 'paths.rgb + torch.rgb * pair_strength;'),  # F6
   @('PAIR.both.matte', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(matte, hit, true)', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(paths.rgb, hit, true) + float4(torch.rgb, 0.f)'),  # F7
   @('PAIR.both.shine_distance', 'paths_metres : shine.w, depth, roughness)', 'paths_metres : shine.w, depth, 1.f)'),  # F8
-  @('PAIR.no_guides.roughness', 'GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA)) : 1.f', 'max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA))'),  # F21
-  @('PAIR.both.roughness', 'max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA))', 'saturate(guide_roughness[pixel])'),
+  @('PAIR.no_guides.roughness', 'GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, (pair_flags & PAIR_SQUARED_LOBE) != 0u))) : 1.f', 'max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, (pair_flags & PAIR_SQUARED_LOBE) != 0u)))'),  # F21
+  @('PAIR.both.roughness', 'max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, (pair_flags & PAIR_SQUARED_LOBE) != 0u)))', 'saturate(guide_roughness[pixel])'),
+  @('PAIR.both.roughness', '(pair_flags & PAIR_SQUARED_LOBE) != 0u', 'true'),  # one narrowest lobe for both
+  @('PAIR.squared_lobe.roughness', '(pair_flags & PAIR_SQUARED_LOBE) != 0u', 'false'),
   @('PAIR.torches_no_pack.matte_distance', '(paths.w > 0.f) ? paths_metres : torch.w', 'paths_metres'),
   @('PAIR.no_add.shine', '(added || (pair_flags & PAIR_PATHS_SHINE) != 0u)', '((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u)'),
   @('PAIR.rect.matte', 'id.x >= pair_width || id.y >= pair_height', 'id.x >= pair_height || id.y >= pair_height'),

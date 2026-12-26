@@ -5,6 +5,8 @@
 // RtSettings default, the bit's term) and dlaa_bridge.h (128, the helper's value).
 // Radiance Cache Detail's saved choice keeps its meaning (R-2380): in every game with the row its labels are SharcSceneScale's
 // numbers in their order, 35, 40, 50 as always, and this add-on's row starts at 50, RTX Remix's and the helper's.
+// Tales of Arise's own rays have no light cache: it hides every row of the cache that the shared page has. They take Path Tracing Bounces
+// as the row says it, 0 too.
 // CONTROL: each rule against a mutant (the row on by default, the bit without SHaRC, the choices turned round) must fail.
 // tests.exe <repository>: exit 0 when every check passes and every CONTROL fails.
 #include <cstdio>
@@ -52,7 +54,7 @@ bool SceneRules(const std::string& scene) {
   const std::string_view row = std::string_view(scene).substr(key, next - key);
   return row.find(".default_value = 0.f,") != std::string_view::npos && row.find(".labels = {\"2\", \"3\"},") != std::string_view::npos
          && row.find("sliders->sharc != 0.f") != std::string_view::npos && Count(scene, SLIDER) == 1 && Count(scene, INTO_SETTINGS) == 1
-         && Count(scene, READY) == 3;
+         && Count(scene, READY) == 4;
 }
 
 bool CoreRules(const std::string& core) {
@@ -72,6 +74,18 @@ bool DetailRow(const std::string& file, std::string_view key, std::string_view n
 constexpr std::string_view DETAIL_SCALES = "std::array{35.f, 40.f, dlaa_bridge::RT_SHARC_SCENE_SCALE}";
 constexpr std::string_view DETAIL_KEY = ".key = \"RayTracedSharcDetail\",";
 constexpr std::string_view DETAIL_CHOICE = "ray_choice(\"RayTracedSharcDetail\"";
+
+// The keys of the cache's rows in rt_scene.hpp, each once in the list of rows that Tales of Arise hides.
+bool TalesHides(const std::string& scene, const std::string& tales) {
+  constexpr std::string_view ROW = ".key = \"RayTracedSharc";
+  size_t rows = 0;
+  for (size_t at = scene.find(ROW); at != std::string::npos; at = scene.find(ROW, at + 1), ++rows) {
+    const size_t key = scene.find('"', at);
+    if (Count(tales, scene.substr(key, scene.find(',', key) + 1 - key)) != 1) return false;
+  }
+  return rows == 4;
+}
+constexpr std::string_view TALES_BOUNCES = "pt ? std::min(path_bounces.load(std::memory_order_relaxed), 8u) : 0u,";
 
 }  // namespace
 
@@ -117,5 +131,12 @@ int main(int argc, char** argv) {
   const bool control_detail = !detail(Replaced(scene, "{\"35\", \"40\", \"50\"}", "{\"50\", \"40\", \"35\"}"), core)
                               && !detail(scene, Replaced(core, DETAIL_SCALES, "std::array{dlaa_bridge::RT_SHARC_SCENE_SCALE, 40.f, 35.f}"));
   std::printf("%s CONTROL: its choices or their numbers turned round %s (must fail)\n", control_detail ? "PASS" : "FAIL", control_detail ? "fail" : "PASS");
-  return (bit_ok && scene_ok && core_ok && controls_ok && detail_ok && others_ok && control_detail) ? 0 : 1;
+  const std::string tales = ReadFile(repository + "/src/games/talesofarise/dlss_graphics.hpp");
+  const std::string tales_rays = ReadFile(repository + "/src/games/talesofarise_dlss/rt_shadows.hpp");
+  const bool tales_ok = TalesHides(scene, tales) && Count(tales_rays, TALES_BOUNCES) == 1;
+  std::printf("%s Tales of Arise: the light cache's four rows hidden, 0 bounces taken\n", tales_ok ? "PASS" : "FAIL");
+  const bool control_tales = !TalesHides(scene, Replaced(tales, "\"RayTracedSharcUpdates\",", ""))
+                             && Count(Replaced(tales_rays, TALES_BOUNCES, "pt ? std::clamp(path_bounces.load(std::memory_order_relaxed), 1u, 8u) : 0u,"), TALES_BOUNCES) != 1;
+  std::printf("%s CONTROL: one of them forgotten, 0 read as 1: %s (must fail)\n", control_tales ? "PASS" : "FAIL", control_tales ? "fail" : "PASS");
+  return (bit_ok && scene_ok && core_ok && controls_ok && detail_ok && others_ok && control_detail && tales_ok && control_tales) ? 0 : 1;
 }

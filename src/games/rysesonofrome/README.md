@@ -2,14 +2,20 @@
 
 The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain proxy.
 
+## Next release: notes draft
+
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
+
 ## Rendering modes
 
 | Mode | What it does |
 |---|---|
 | SDR | The game's native tonemapper (Hable / Uncharted 2 filmic) and color chart, scaled by Paper White. |
 | HDR (Extended) | Default. UC2 Extended (Musa/Jon) on the game's Hable: Hable up to its knee (third derivative root), its tangent above it, per channel (Hue Correction, fix29-41, removed in fix42: it moved hues by 0-3 degrees, the knee is low and the tangent above it keeps the channels' ratios); above 1 each channel rolls off to Peak on its own (Neutwo, fix32), as SDR clips each channel, so bright fire gets a yellow / white core. Until fix31 the brightest channel rolled off and the color kept its saturation: bright fire stayed a flat salmon orange ([1, 0.47, 0.25] at its core; PsychoV31 [1, 0.87, 0.77], SDR white). No "colors from SDR" since fix28 (below). |
-| HDR (PsychoV31) | Recommended preset (with Film Grain 0, Motion Blur (Camera) 0, Motion Blur (Objects) 1, Video Highlights 0.25). PsychoV31 replaces Hable, anchored on Hable's mid gray. Exposure, bloom, saturation / color balance, sun shafts and the color chart stay. Falls back to target-only, then Extended, where V31 returns black. |
-| HDR (PsychoV35) | Recommended (2026-11-12). Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`), anchored on Hable's mid gray; Hue Clip Emulation (default 80) toward Hable on each channel, clipped; V31's highlight and fire hue shifts not used. Contrast 1.15, Shadows 1.35, Saturation 1 by default (rows, Reset, Recommended; shared.h RYSE_V35_*): the game's grey within 4.8 % at 0.05 - 15 nits and its chroma within 4.7 %, Musa's own 2.05x the game's grey at 0.1 nits (test/tw_ryse_tonemap, level B: assumed time-of-day constants; the frame trace logs tonemap00's PER_BATCH for level A). Recommended (with Deeper Shadows) changes V31 only. Hue Clip default from test/tw_psychov35 part 5 (WARP): its kind of stock curve on the scene, PsychoV35 right after, the OkLab hue error against the per-channel SDR clip where it clips; not measured on this game's own chain (Hable on each channel). Built only, not run in game. |
+| HDR (PsychoV31) | PsychoV31 replaces Hable, anchored on Hable's mid gray. Exposure, bloom, saturation / color balance, sun shafts and the color chart stay. Falls back to target-only, then Extended, where V31 returns black. |
+| HDR (PsychoV35) | Recommended (2026-11-12). Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`), anchored on Hable's mid gray; Hue Clip Emulation (default 80) toward Hable on each channel, clipped; V31's highlight and fire hue shifts not used. Contrast 1.15, Shadows 1.35, Saturation 1 by default (rows, Reset, Recommended; shared.h RYSE_V35_*): the game's grey within 4.8 % at 0.05 - 15 nits and its chroma within 4.7 %, Musa's own 2.05x the game's grey at 0.1 nits (test/tw_ryse_tonemap, level B: assumed time-of-day constants; the frame trace logs tonemap00's PER_BATCH for level A). Hue Clip default from test/tw_psychov35 part 5 (WARP): its kind of stock curve on the scene, PsychoV35 right after, the OkLab hue error against the per-channel SDR clip where it clips; not measured on this game's own chain (Hable on each channel). Built only, not run in game. |
 
 **Removed in fix28: "colors from SDR" (Extended).** Until fix27, Extended pulled its color toward SDR's:
 `MatchSDRColor` scaled the SDR color (Hable, saturated) to the HDR luminance and kept the HDR color only for
@@ -159,14 +165,14 @@ main menu was black/posterized (fixed above, not yet seen in game).
 
 ## Known limits
 
-- One tonemapper permutation in 540 dumped shaders; CryEngine may still compile others.
+- Two tonemapper permutations among the 6421 shaders the game ships (0xB9B672AA, 0xC3970136), both replaced.
 - Untested: UI gamma (Scaleform), supersampling and Native Upscaling off paths, other AA
   permutations, the color chart behavior past white in HDR, stock passes that read sRGB views.
 - DevKit together with this add-on hangs at start unless this add-on loads first (file name
   sorted before the DevKit's, e.g. `0renodx-rysesonofrome.addon64`, `1renodx-devkit.addon64`).
 - Rendering Resolution 50% + Supersampling 1.5x: black scene with an engine error
   ('$StereoL' render target vs depth surface size). Same without the add-on (game bug).
-- `0x437BA5AF` (4-layer blend by a per-pixel amount, maybe DOF) is not replaced: not seen in a frame yet.
+- `0x437BA5AF` is the composite of the game's screen-space reflections: not replaced, nothing to do there.
 - Extra sliders: Bloom, Vignette, Sun Shafts, Lens Flares, Chromatic Aberration, Film Grain,
   Sharpening (default 0), Motion Blur (Camera), Motion Blur (Objects), Depth of Field, Video Highlights
   (+ Video Dithering) (HDR only).
@@ -621,3 +627,11 @@ Contact Shadows on feet, armour folds and stones; Specular Anti-Aliasing on armo
 
 Broken pixels (2026-12-25; built, not run in game): one broken pixel could stay as a growing black or bright spot in Global
 Illumination and reflections. Fixed.
+
+Rows and memory (2026-12-24; not run in game):
+Fixed: Reset, SDR and both Recommended presets turn Natural Skin Light off (it stayed on).
+Fixed: AO Thickness can be moved while the Light Bounce uses it.
+Fixed: a graphics setting stays ours after several level loads (it could be left alone as refused until a restart).
+Changed: Contact Shadows and Specular Anti-Aliasing give their textures back when off (about 41 and 66 MB at 4K).
+Changed: the Graphics page also says that its settings need the game's Temporal Anti-Aliasing.
+To check in game: Natural Skin Light on, then Reset: Off. Draw distance 2x and four checkpoint loads: Advanced still shows both values.

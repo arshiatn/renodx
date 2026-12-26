@@ -5,6 +5,15 @@
 - Fixed: with **NVIDIA's NRD** as the denoiser, the ray-traced sun shadows and ambient occlusion follow the fine surface detail of
   the frame they are traced for, as in NVIDIA's own sample. A surface turned away from the sun gets no sun ray, except where the
   game still lights it: leaves, and the sun's glint on things that face the sun. (Not run in game.)
+- Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
+- Fixed: with the game's own DLSS, frame generation off and every ray-traced effect off, the video memory of the add-on's DLSS, FSR
+  or XeSS is given back. Before, it stayed taken until the game was restarted. (Not run in game.)
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
+- Fixed: with the game's own **Anti-Aliasing** at **MLAA**, edges of bright things stopped at UI Brightness in HDR, and very
+  strong colours could change along edges. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
@@ -13,7 +22,10 @@
 - Changed: **GT-VBAO** ambient occlusion is cleaned up the way NVIDIA's own sample does it: **Temporal Smoothing** and
   **Denoiser** are on by default, without the fixed blur it always had. Both off: its plain result, with its noise. Under Ray
   Reconstruction at Full resolution neither runs, as NVIDIA asks. Temporal Edge Fix is gone: it belonged to the old smoothing.
-  (Tested on an RTX 5090, not run in game.)
+  Its smoothing now follows moving soldiers, banners, grass and leaves by the game's own motion vectors, as NVIDIA's does; ships,
+  sails and ropes too while DLSS or FSR runs. Thin moving things keep no old shadow. (Tested on an RTX 5090, not run in game.)
+- Fixed: with ray tracing, the shadows and reflections of **sails, cloth and banners** wave with them; they stood still. The campaign
+  map's flags keep theirs at every Units Ray Tracing Range. (Tested on an RTX 5090, not run in game.)
 - Changed: **Steadier water reflections (Experimental)** (off by default) takes lone bright or dark dots out of calm water the way
   NVIDIA's denoiser does. (Not run in game.)
 - Fixed: one broken pixel could stay as a growing black or bright spot (Global Illumination, reflections).
@@ -134,7 +146,7 @@ Not to be fixed here: the campaign's crash on quitting (2026-11-14) is the game'
 
 ### Shared round 2 (2026-11-17; built only, not run in game)
 
-- New: **Exact Depth Samples (Experimental, off)**, under GT-VBAO's More Options: each sample takes the depth at its own
+- New: **Exact Depth Samples (Experimental, off)**, in the Ambient Occlusion section: each sample takes the depth at its own
   place between pixels (where the four pixels around it lie on one plane), so open ground seen at a low angle no longer
   shades itself. Off: the nearest pixel's depth, as before. `tw_gtvbao_exact` (WARP, a flat view-space plane): off the
   build before's bits; on 0.9865 -> 0.9994 mean (14251 values).
@@ -175,7 +187,7 @@ Not to be fixed here: the campaign's crash on quitting (2026-11-14) is the game'
   tracing.
 - New: **Time Each Pass (One Frame)** under the anti-aliasing's More Options, as Attila's.
 - Changed: **Lean ReSTIR Reuse on by default** (ATN): Attila's Nsight at 4K 2.72 -> 1.02 ms for the reuse, the same
-  picture in the quality scorer. Path tracing SER's tooltip says what the tests found: slower.
+  picture in the quality scorer. Path tracing SER's tooltip says what the tests found (since then: faster in forests, about the same elsewhere).
 - Changed: RT/PT writes the one list every game's RT/PT writes (128 torch and fire shadow lights now) plus Shogun 2's
   own rows.
 - Fixed: one AO method: GT-VBAO is off under Path-Traced AO too (it stayed on there), and comes back without the rays.
@@ -258,20 +270,18 @@ white), the proxy decodes and scales by UI.
 |---|---|
 | SDR | Stock, at Paper White. |
 | HDR (Extended) | Default (v3). marat569's UE Filmic Extended as in Expeditions: Rome / Tales of Arise, on the game's curve (no RRT or blue correction: the game has none): the curve below mid gray, its tangent at mid gray above, 37.5% back to the curve, the game's grading, then above Paper White a per-channel roll-off to Peak (AP1; until 2026-12-22 a shoulder from the curve's mid gray). Same as SDR up to about scene 0.5. v1-v2: the curve's shoulder asymptote raised to Peak (fire about 300 nits: too little). |
-| HDR (PsychoV31) | PsychoV31 on the white-balanced scene, anchored on the curve's mid gray (0.087), its contrast x the curve's log-log slope there (1.40: the game's darker shadows; v1-v2 used 1, gray), then the game's grading. Recommended (bloom 0.5). |
+| HDR (PsychoV31) | PsychoV31 on the white-balanced scene, anchored on the curve's mid gray (0.087), its contrast x the curve's log-log slope there (1.40: the game's darker shadows; v1-v2 used 1, gray), then the game's grading. |
 | HDR (PsychoV35) | Recommended (2026-11-12). Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`), anchored as V31 on the curve's mid gray with each map's contrast; Hue Clip Emulation (default 70) toward the game's curve on each AP1 channel, clipped; the game's grading after it. Hue Clip default from test/tw_psychov35 part 5 (WARP): its kind of stock curve on the scene, PsychoV35 right after, the OkLab hue error against the per-channel SDR clip where it clips; not measured on this game's own chain (UE's film curve). Built only, not run in game. |
 
 Both HDR modes: the game's gamma (menu Gamma / 10 = g_gamma_output, 2.0 by default) shown as SDR shows it, x^(2.2 /
 gamma) below 1, its tangent above (v1-v2 left it out: HDR mid tones 25-35% brighter than SDR); the menu's Brightness
-/ 10 (g_brightness) at 10 (x 1) in every mode since v4 (ATN: the menu's 5-20, 12 by default, is an exposure;
-Exposure and Paper White replace it); limit to Peak in BT.2020.
+/ 10 (g_brightness) at 10 (x 1) in every mode on an HDR display since v4 (ATN: the menu's 5-20, 12 by default, is an exposure;
+Exposure and Paper White replace it), Rendering Mode SDR on an SDR display takes the menu's; limit to Peak in BT.2020.
 
 Extra (HDR, v4): Bloom (the tonemap's bloom target), Lens Flares (hdr_lenseflare's ghosts and lenseflare's sun flare
 sprites), Vignette (lenseflare ps30_vignette, game option Vignette), Heat Haze (the tonemap's distortion offsets, game
-option Distortion Effects), Radial Blur (its strength and brightening). The game has no film grain, sharpening, motion
-blur, god rays or chromatic aberration. Not yet: depth of field (depthoffield.hlsl cs_coc_bokeh_high / low 0xB25F26C7
-/ 0xB333A1B3: scale the circle of confusion), battle fog (battlefog.hlsl extinction 0xA61D2853 / inscattering
-0x4355E897, needs fog.hlsl), the sun (sun.hlsl 0x3E33E81A).
+option Distortion Effects), Depth of Field, Battle Fog, Sun. The game has no film grain, sharpening, motion
+blur, god rays or chromatic aberration.
 
 The game's constants (data.pack `*.lighting`, LZ4: `<TONE_MAPPING ... film_slope='0.88' film_toe='0.5'
 film_shoulder='0.13'/'0.14' film_black_clip='0' film_white_clip='0.04'>`): with the toe's comma operator mid gray 0.18 ->
@@ -703,7 +713,9 @@ glow meshes, point lights, distortion via Heat Haze) except rigidburning / rigid
 - Menu figures (clan leaders, generals: variantweightedvtf / rigidstandard ps30_main_ui, 0xF45347E8 / 0xA406D4BE)
   turned see-through (ATN debug22): the UI target is 8-bit in the game, upgraded to 16-bit here, and the first writes
   alpha 2 for lit pixels (and both colours above 1). Their output is clamped as the 8-bit target did. (Their other two
-  permutations, variantrigid / variantweighted, already write 0-1.)
+  permutations, variantrigid / variantweighted, already write 0-1.) Since 2026-12-24 only on a target the game made with 8 or 10
+  bits (menu_figures.hpp): the game holds 0xA406D4BE's bytes a second time for see-through things in the scene, whose highlights
+  a clamp would cut. Naval battles draw it into the interface's 8-bit target: clamped there as before.
 - Campaign map below 100% (ATN debug22: roads moving with the camera, in the wrong place): the map overlay (roads,
   borders, rivers) is drawn into a 4800x2700 target at its full size for the whole view, but sunlight02 / 03 and the
   campaign water (waterplane campaign high / medium / ultra 0xF7103E54, low 0x630BA7A4) read it at the projected
@@ -826,7 +838,7 @@ glow meshes, point lights, distortion via Heat Haze) except rigidburning / rigid
   orthographic matrix), then a 24-sample comparison filter that wide (1-24 texels). Vogel disks turned per pixel (a
   still pattern since 2026-12-22; by the frame too only under Ray Reconstruction, shadow_noise_frame).
 - DLSS addon: Shadows > "Sun shadow softness (PCSS, experimental)", 0-5 degrees (the real sun 0.5), 0 the game's filter
-  (default; in no preset). ReShade.ini [Shogun 2 DLSS] SunShadowSoftness.
+  (default; Graphics 2 of 2's two buttons set it back to 0). ReShade.ini SunShadowSoftness.
 - GPU test (tools\shogun2\pcss_test.cpp, run on the src\games\twattila folder): fully shadowed and fully lit away
   from a caster's edge; penumbra 3 texels near the caster, 15 far from it; the same with reversed depth.
 
@@ -1003,7 +1015,7 @@ Checked against the game's own shaders (data\shaders.pack: bytecode and source):
 - Settings in the DLSS addon's overlay ("Ray Tracing"; ReShade.ini [Shogun 2 DLSS] RayTraced* / PathTracing*), read
   here; restart after turning on the first effect. Needs an RTX GPU and the Total War helper (renodx-tw-dlaa64.exe,
   D3D12\D3D12Core.dll) next to the addons (ray_tracing.hpp, twattila/rt_core.hpp).
-- The scene: every G-buffer draw of the main view (rt0-2 RGBA16F and the depth) streamed out through the game's own
+- The scene: every G-buffer draw of the main view (rt0-2, the add-on's RGBA16F copies of the game's 10- and 8-bit targets, and the depth) streamed out through the game's own
   vertex shaders (leaves alpha-tested against their diffuse alpha, units every frame), the camera from camera_VS_PS's
   uploads.
 - At the frame's first sun light draw: the sun and the trace. Ray-traced sun shadows and ambient occlusion reach
@@ -1308,7 +1320,7 @@ In-game Anti-aliasing: DLSS. The overlay tab "Shogun 2 DLSS" shows what the game
 ### v1 result (debug1), v2
 
 The hooks work (3840x2160 -> 3840x2160). The game passes jitter 0 to DLSS (camera +0x28 +0x394 / +0x398 x the
-size x 0.5 / -0.5, +0x1ad1745). Frame order: shadows (4096), G-buffer (rt0-2 RGBA16F + D24S8 at 3840x2160),
+size x 0.5 / -0.5, +0x1ad1745). Frame order: shadows (4096), G-buffer (rt0-2 RGBA16F, the HDR add-on's upgrade, + D24S8 at 3840x2160),
 lighting / screen-space compute (some at 1920x1080), fog, transparents, depth of field (compute), DLSS, bloom
 (1920 / 960), auto exposure, tonemap + flares + vignette, UI into its own target (and unit cards at 237x237), UI
 resolve: everything before DLSS is the 3D image, everything after it stays at the display size. The shaders already
@@ -1378,7 +1390,7 @@ projection). If the game's inverse matrices leave it out, every world position r
 lights, fog) sits at the unjittered pixel centre: no subpixel detail for DLSS and, at 33%, 3x the clip error (acne).
 v8 checked each scaled camera upload (inv_projection x projection == the jitter's translation -> fold it in). debug7
 log: "kept" (identity: the game's inverses already have the jitter). Removed in v9; the softer shadows / rock stripes at
-33% have another cause (open).
+33% have another cause (the game's pass reads the next pixel: sss02, HDR add-on v10).
 
 ### v10: texture LOD bias only in the main view
 

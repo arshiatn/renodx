@@ -22,7 +22,14 @@ Texture2D<float4> t_resolved : register(t40);  // the resolve's output (alpha: i
 Texture2D<float4> t_resolved_sh : register(t56);  // the resolve's (g, w)
 Texture2D<float> t_resolved_zonal : register(t57);  // the resolve's zonal amplitude
 
+#if defined(LIGHT_BOUNCE_OPEN)
+Texture2D<float> t_resolved_open : register(t66);  // the open share, smoothed with the bounce's weights
+#endif
+
 void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
+#if defined(LIGHT_BOUNCE_OPEN)
+          , out float o3 : SV_Target3
+#endif
 #if defined(LIGHT_BOUNCE_DIRECTIONAL)
           , out float4 o1 : SV_Target1, out float o2 : SV_Target2) {
 #else
@@ -33,6 +40,10 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   const int2 texel = int2(v0.xy);
   const float4 center = t_resolved.Load(int3(texel, 0));
   o0 = center;
+#if defined(LIGHT_BOUNCE_OPEN)
+  o3 = t_resolved_open.Load(int3(texel, 0));
+  float open = o3;
+#endif
   o1 = 0.f;
   o2 = 0.f;
   const bool directional = BOUNCE_DIRECTIONAL;
@@ -45,7 +56,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   const BounceGeometry geometry = LoadGeometry(texel, 0u, 0u);
   // Off this texel's plane by 2% of its distance: another surface.
   const float tolerance = 0.02f * center.a;
-  const float turn = frac(LB.frame * 0.618034f) * 6.2831853f;
+  const float turn = frac(((uint)abs(LB.frame) % 4096u) * 0.618034f) * 6.2831853f;  // below 0 under Ray Reconstruction (the trace)
   // Directional: this texel's light.
   const float center_y = dot(center.rgb, BITMASK_SH_LUMINANCE);
   float4 sum = float4(center.rgb, 1.f);
@@ -76,8 +87,14 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
       zonal_sum += other_zonal * weight;
     }
     sum += float4(light, 1.f) * weight;
+#if defined(LIGHT_BOUNCE_OPEN)
+    open += t_resolved_open.Load(int3(other_texel, 0)) * weight;
+#endif
   }
   o0.rgb = sum.rgb / sum.a;
+#if defined(LIGHT_BOUNCE_OPEN)
+  o3 = open / sum.a;
+#endif
   [branch]
   if (directional) {
     const BitmaskShLight pinned = BitmaskShPinned(sh_sum.xyz / sum.a, zonal_sum / sum.a, geometry.normal);

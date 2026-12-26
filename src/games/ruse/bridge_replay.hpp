@@ -54,11 +54,15 @@ using Microsoft::WRL::ComPtr;
 
 constexpr UINT STREAM_OUTPUT_BYTES = 64u << 20;  // 4 M clip positions a frame
 constexpr UINT STREAMS = 4;
-// A placement's model is the camera pass's inverse view-projection (0x88292FC6's c4-c7) x the draw's camera rows: that float
-// inverse at world coordinates near 2e6 is a few units off, differently as the camera moves, so a placement keeps its
-// place while its translation stays within PLACE_TOLERANCE world units; unseen for PLACE_RELEASE_FRAMES it is forgotten
-// [OURS: the game names no object, its draws are told apart by where they are].
+// A placement's model is the camera's inverse (bridge.hpp FindCamera: of the rows that drew) x the draw's camera rows: the same
+// numbers in every frame for what stands. The game's own float inverse is 7 to 33 units off here, one shift for all draws of a
+// frame and another one as the camera moves (42 units between the two recorded frames): beyond PLACE_TOLERANCE all that stands
+// was new at once. Unseen for PLACE_RELEASE_FRAMES a placement is forgotten. The game names no object: its draws are told apart
+// by where they are [NV: dxvk-remix rtx_draw_call_tracker.cpp:263-321, uniqueObjectDistance].
 constexpr double PLACE_TOLERANCE = 32.0;
+// [NV: dxvk-remix lets an instance go one frame after it was last seen: rtx_options.h:631 numFramesToKeepInstances,
+// rtx_draw_call_tracker.cpp:559. OURS (OP-129): 600 frames, or PLACE_STILL_FRAMES for a place seen in one frame alone (a moving
+// unit's); a still mesh hangs on its placement and would be captured as drawn again.]
 constexpr uint64_t PLACE_RELEASE_FRAMES = 600;
 // A rigid draw at its placement this many frames since it was made is still: a static mesh for ray tracing (CaptureScene);
 // before, and a draw that moves on more than PLACE_TOLERANCE in that time (2 units a frame), it is captured as drawn.
@@ -224,7 +228,7 @@ struct State {
   std::vector<Draw> previous;
   std::vector<float> previous_constants;
   std::vector<uint64_t> previous_written;  // log_motion's: the game's writes to each one's vertex buffers until then
-  std::array<float, 16> previous_inverse = {};
+  std::array<double, 16> previous_inverse = {};
   bool previous_valid = false;
   // The proxy's objects (made on the first replay).
   std::unordered_map<uint32_t, std::pair<ComPtr<ID3D11VertexShader>, ComPtr<ID3D11GeometryShader>>> shaders;
@@ -576,9 +580,9 @@ inline ID3D11Buffer* GetBuffer(ID3D11Device* device, ID3D11DeviceContext* contex
 }
 
 // A4 at the game's present: this frame's recorded draws, each rigid one given its placement (`inverse_view_projection`:
-// the camera pass's c4-c7, rows; empty: unknown, none placed); those not placed in an earlier frame through their replay
+// bridge.hpp FindCamera's, rows; empty: unknown, none placed); those not placed in an earlier frame through their replay
 // shaders into `positions` (triangles of clip positions in draw order), the proxy's state as it was after.
-inline void Replay(std::span<const float> inverse_view_projection) {
+inline void Replay(std::span<const double> inverse_view_projection) {
   auto* proxy_reshade = renodx::utils::device_proxy::proxy_device_reshade;
   state.ground_declaration = 0;
   if (!state.enabled || proxy_reshade == nullptr || state.draws.empty()) {
@@ -600,7 +604,7 @@ inline void Replay(std::span<const float> inverse_view_projection) {
     for (int row = 0; row < 3; ++row) {
       for (int column = 0; column < 4; ++column) {
         for (int k = 0; k < 4; ++k) {
-          model[(row * 4) + column] += static_cast<double>(inverse_view_projection[(row * 4) + k]) * camera[(k * 4) + column];
+          model[(row * 4) + column] += inverse_view_projection[(row * 4) + k] * camera[(k * 4) + column];
         }
       }
     }
@@ -642,7 +646,10 @@ inline void Replay(std::span<const float> inverse_view_projection) {
   if ((state.frame % 64) == 0) {
     std::erase_if(state.placements, [](const auto& entry) {
       const auto& [key, candidates] = entry;
-      return std::ranges::all_of(candidates, [](const Placement& placement) { return placement.frame + PLACE_RELEASE_FRAMES < state.frame; });
+      // Seen in one frame alone, a moving unit's (its matrix is in the key): it doesn't come back.
+      return std::ranges::all_of(candidates, [](const Placement& placement) {
+        return placement.frame + (placement.frame == placement.made_frame ? PLACE_STILL_FRAMES : PLACE_RELEASE_FRAMES) < state.frame;
+      });
     });
   }
   if (state.log_next && state.motion) {

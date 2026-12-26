@@ -19,7 +19,7 @@
 
 #include "../dlaa_bridge.h"
 
-// Recorder builds' check of the placed draws' materials (test/tw_placed_materials): RENODX_TW_TEST_HIT_READ names a mapping of the
+// Recorder builds' check of the draws' materials (test/tw_placed_materials): RENODX_TW_TEST_HIT_READ names a mapping of the
 // test's, a HitReadBlock. Each trace whose frame it asks for sends its rays into the scene just built and gives back what a hit reads there.
 namespace twattila::dlaa_helper {
 
@@ -28,7 +28,7 @@ struct HitReadRay {
   std::array<float, 3> origin = {};
   float reach = 0.f;
   std::array<float, 3> direction = {};
-  uint32_t ring = 0;
+  uint32_t ring = 0;  // rt_hit_decoded.hlsl's: 1: asked as of last frame's scene; more: the cone's angle, a float's bits
 };
 struct HitReadAnswer {
   std::array<uint32_t, 4> hit = {};
@@ -40,7 +40,10 @@ struct HitReadAnswer {
   uint32_t blend = 0;
   uint32_t flags = 0;
   uint32_t layout = 0;
-  std::array<uint32_t, 4> surface_padding = {};
+  uint32_t rock_blends = 0;
+  uint32_t first_vertex = 0;  // of what is captured as drawn, as the two below
+  uint32_t first_value = 0;
+  uint32_t instance_corners = 0;
   std::array<uint32_t, 24> constants = {};
   dlaa_bridge::RtMaterial record;
   std::array<std::array<uint32_t, 8>, 3> corners = {};
@@ -48,12 +51,29 @@ struct HitReadAnswer {
   uint32_t entries_first = 0;  // the frame's
   std::array<float, 3> camera = {};
   std::array<float, dlaa_bridge::RT_FRAME_VALUES> frame_values = {};
-  std::array<uint32_t, 5> frame_padding = {};
+  float level_bias = 0.f;
+  std::array<uint32_t, 3> frame_padding = {};
   std::array<float, 4> texel = {};
   std::array<uint32_t, 4> texture = {};
   std::array<float, 4> fine = {};
 };
-static_assert(sizeof(HitReadRay) == 32 && sizeof(HitReadAnswer) == 1056);
+// rt_hit_decoded.hlsl's: the hit as the paths read it.
+struct HitReadDecoded {
+  std::array<float, 24> result = {};  // tw_rt_material/bench.hpp Result
+  std::array<float, 3> face = {};
+  uint32_t state = 0;  // HIT_READ_*
+  std::array<float, 3> shading = {};
+  uint32_t form = 0;
+  std::array<uint32_t, 3> unused = {};
+  uint32_t met_numbers = 0;  // of HIT_READ_NUMBERS pixels, how many meet something along the ray
+  std::array<uint32_t, 4> finest = {};  // the finest mip there of the colour map, the normal map, slice 2 of each decal array; UINT32_MAX: none
+};
+constexpr uint32_t HIT_READ_NUMBERS = 4096;
+constexpr uint32_t HIT_READ_MET = 1;
+constexpr uint32_t HIT_READ_THERE = 2;
+constexpr uint32_t HIT_READ_MISSING = 4;
+constexpr uint32_t HIT_READ_ASKED = 8;  // a ray had to ask the alpha test
+static_assert(sizeof(HitReadRay) == 32 && sizeof(HitReadAnswer) == 1056 && sizeof(HitReadDecoded) == 160);
 
 constexpr uint32_t HIT_READ_RAYS = 256;
 struct HitReadBlock {
@@ -62,7 +82,8 @@ struct HitReadBlock {
   uint32_t planted = 0;  // HIT_READ_HALF_*
   uint32_t answered_frame = 0;  // written last
   uint32_t ring_first = 0;      // that trace's first surface in the ring
-  std::array<uint32_t, 3> padding = {};
+  uint32_t decoded = 0;         // 1: the answers are HitReadDecoded, one behind the other
+  std::array<uint32_t, 2> padding = {};
   std::array<HitReadRay, HIT_READ_RAYS> rays;
   std::array<HitReadAnswer, HIT_READ_RAYS> answers;
 };
@@ -72,7 +93,7 @@ constexpr uint32_t HIT_READ_HALF_ODD = 2;
 
 class HitReadTest {
  public:
-  // The mapping's block if this trace's frame is asked for. `buffer`, `pso`: RtScene12's Buffer and MakePso for this pass.
+  // The mapping's block if this trace's frame is asked for. `buffer`, `pipeline`: RtScene12's Buffer, and MakePso for this pass (0) and for rt_hit_decoded (1).
   template <typename MakeBuffer, typename MakePipeline>
   bool Asked(uint32_t frame, const MakeBuffer& buffer, const MakePipeline& pipeline) {
     if (!looked_) {
@@ -86,7 +107,7 @@ class HitReadTest {
       rays_ = buffer(sizeof(HitReadBlock::rays), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       answers_ = buffer(sizeof(HitReadBlock::answers), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       readback_ = buffer(sizeof(HitReadBlock::answers), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-      if (!rays_ || !answers_ || !readback_ || !pipeline(&pipeline_) || FAILED(rays_->Map(0, nullptr, &rays_data_)) || FAILED(readback_->Map(0, nullptr, &readback_data_))) {
+      if (!rays_ || !answers_ || !readback_ || !pipeline(0, &pipelines_[0]) || !pipeline(1, &pipelines_[1]) || FAILED(rays_->Map(0, nullptr, &rays_data_)) || FAILED(readback_->Map(0, nullptr, &readback_data_))) {
         block_ = nullptr;
       }
     }
@@ -101,7 +122,7 @@ class HitReadTest {
     std::memcpy(rays_data_, block_->rays.data(), count_ * sizeof(HitReadRay));
     const uint32_t half = (frame + (block_->planted == HIT_READ_HALF_ODD ? 1u : 0u)) & 1u;
     const std::array<uint32_t, 2> constants = {count_, block_->planted != 0 ? half * capacity : 0xFFFFFFFEu};
-    list->SetPipelineState(pipeline_.Get());
+    list->SetPipelineState(pipelines_[block_->decoded != 0 ? 1 : 0].Get());
     list->SetComputeRootShaderResourceView(rays_root, rays_->GetGPUVirtualAddress());
     list->SetComputeRootUnorderedAccessView(answers_root, answers_->GetGPUVirtualAddress());
     list->SetComputeRoot32BitConstants(constants_root, static_cast<UINT>(constants.size()), constants.data(), 0);
@@ -132,7 +153,7 @@ class HitReadTest {
   uint32_t ring_first_ = 0;
   void* rays_data_ = nullptr;
   void* readback_data_ = nullptr;
-  Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline_;
+  std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, 2> pipelines_;
   Microsoft::WRL::ComPtr<ID3D12Resource> rays_;
   Microsoft::WRL::ComPtr<ID3D12Resource> answers_;
   Microsoft::WRL::ComPtr<ID3D12Resource> readback_;

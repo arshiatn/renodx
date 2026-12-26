@@ -15,7 +15,7 @@ struct LightBounceConstants {
   float slices;     // directions around the view vector
   float scale;      // a trace texel covers scale x scale pixels (1 full, 2 half, 4 quarter, 8 eighth resolution)
   float history;    // share of the last frames' bounce kept (0: none; Temporal Smoothing off or Ray Reconstruction)
-  float frame;      // the noise's frame, 0-63
+  float frame;      // the noise's frame, 0-63 (Ryse 0-4095); below 0: white noise of frame -frame (Ray Reconstruction)
   float bounces;    // Multi-Bounce: the last frame's bounce x albedo the prepare adds to the light, its share (0: off)
   float checkerboard;  // 1: with history, every other 16 x 16 block of texels traced each frame
   float backface;        // 1: light from a surface's back side rejected (GT-VBGI's option)
@@ -44,8 +44,22 @@ struct LightBounceConstants {
   // The view's units a metre (the campaign map's scale; 1: a battle, every other engine) [NV: RTX Remix raytrace_args.h:426
   // metersToWorldUnitScale: a length given in metres x it].
   float units_per_metre;
+  // What the game's sun draw does to all of its light at its end, done to the light the apply adds (its BOUNCE_LAST_STEPS; 0: nothing):
+  // with SunDraw::overlay_slot light_bounce_overlay.hlsli's BOUNCE_OVERLAY_READ, else SunDraw::last_steps.
+  float last_steps;
+  float open_strength;    // LIGHT_BOUNCE_OPEN: the ambient occlusion row's Strength (light_bounce_open)
+#if defined(__cplusplus) || defined(BOUNCE_OWN_MOTION)
+  // The drawn pictures' jitter, the last frame's less this one's, in render pixels (x right, y down): what a motion without it lacks to
+  // the place in the last frame's picture; and the longer of the two in texels [NV: NRD InstanceImpl.cpp:468 m_JitterDelta].
+  float jitter_change_x;
+  float jitter_change_y;
+  float jitter_delta;
+  float light_known;      // LIGHT_BOUNCE_OPEN: 1; 0 before the sun draw of a frame without last frame's light (the first, a camera cut)
   // To a multiple of 16 bytes (D3D11 refuses other constant buffer sizes); plain floats (an HLSL array pads each one).
   float padding1;
+  float padding2;
+  float padding3;
+#endif
 };
 
 #ifdef __cplusplus

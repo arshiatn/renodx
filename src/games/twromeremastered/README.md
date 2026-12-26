@@ -2,9 +2,17 @@
 
 ## Next release: notes draft
 
-- Changed: settings saved at an old standard value move to the new one once: Texture LOD Bias on All Textures and
-  NVIDIA Reflex on, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
+- Changed: settings saved at an old standard value move to the new one once: NVIDIA Reflex on, Ray-Traced AO Range
+  50 m (was 6 m), Ray-Traced Shadow Softness.
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: Settings preset Off shows the game's own picture. The graphics rows stay as you set them.
+- New: **Texture LOD Bias** has its row (More Options, while DLSS, FSR or XeSS runs). It was always on Sharper.
+- Fixed: Modded Auto Exposure now works on the campaign map too.
+- Fixed: Peak goes down to 100 nits (was 400), Lens Flare at 0 leaves no faint noise, Reset also resets Video Dithering.
 
 Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastered.addon64`.
 
@@ -58,10 +66,10 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastere
 - Changed: **Ray-Traced AO Range** defaults to NVIDIA's 50 m (was 6 m; a row saved at 6 m is cleared once; 6 m and
   less stay on the row) and goes up to NVIDIA's 200 m (was 10 m; older helpers stop at 100 m).
 
-### Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
+### Balanced ReSTIR Light Ray Traced by default (built only, not run in game)
 
-- Unchanged here (no Path-Traced Global Illumination): only the hidden Balanced ReSTIR Light row's default (Basic)
-  changes; a row saved at Off is cleared once.
+- Unchanged here (no Path-Traced Global Illumination): only the hidden Balanced ReSTIR Light row's default (Ray Traced)
+  changes; a row saved at an old default (Off, later Basic) is cleared once.
 
 ### Open items G04 (2026-11-22; built only, not run in game)
 
@@ -84,6 +92,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastere
   histogram of the scene's log luminance): each bin's value in the metered average at most the average x 2^Sensitivity,
   so a large bright sky or fire darkens the picture less. The bright level the tone mapper's white point follows stays
   the game's. Off and in SDR: the game's output to the bit.
+- The campaign map's shader (0x957AC07D, without the histogram's first bin) since 2026-12-24.
 - Proven offline: test/tw_romer_auto_exposure (WARP, the game's 0x6A1D2178 against the add-on's: off in every mode and
   SDR on 0 bits apart in 1200 runs over 200 histograms; the walk read from the assembly within 4e-6; on, the capped
   mean within 4e-6; each with a CONTROL). A battle-like histogram (ground, sky, a fire tail): on lifts the exposure
@@ -223,7 +232,7 @@ Not done (the Upscaling Debug View, Softer Away from the Caster and Bend's Debug
   with fire.
 - GT-VBAO, Global Illumination, reflections, the Warscape engine pages: not in this game (proof in the table).
 
-## v13 (2026-11-14, ATN's 67% / 50% runs; built only, not run in game; installed: INSTALLED_PLACEHOLDER)
+## v13 (2026-11-14, ATN's 67% / 50% runs; built only, not run in game)
 
 - Fixed (safe side): ATN's 67% run reset the TW helper's ray tracing device twice within seconds of a battle's start
   (0x887A0006, sun shadows + AO on; then off until a restart), none in 1.5 min of the campaign map before. Not Ray
@@ -249,7 +258,7 @@ Test (ATN): a battle with Ray-Traced Sun Shadows + AO at Battle Objects Tested: 
 Solid, then All (one each, a restart after a reset): which one resets. DLAA (rays off) at 67% and 50%: sharp at 4K, no
 shake; the log's DLSS line; the helper's "Upscaling: DLSS ... to 3840 x 2160".
 
-## v12 (2026-11-14, crash fix; built only, not run in game; installed: INSTALLED_PLACEHOLDER)
+## v12 (2026-11-14, crash fix; built only, not run in game)
 
 - Fixed: changing Resolution Scale in game crashed (ATN 10:22, crash_1022.dmp: exe + 0x6ee594, an AddRef on a null
   view). The game rebuilds its swap chain in the format its back buffer's view reports, which the HDR upgrade made

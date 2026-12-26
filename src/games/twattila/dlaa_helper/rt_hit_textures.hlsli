@@ -31,18 +31,29 @@ static void CountHitTexture(uint id, float unit_level) {
   InterlockedAdd(hit_texture_feedback[(id * HIT_TEXTURE_FEEDBACK_LEVELS) + level], 1u, before);
 }
 
-// False: nothing of it is on the card yet (or `id` is HIT_TEXTURE_NONE): `value` stays, the caller's own for that role. Coarser
-// than asked while the finer mips are on their way: the level clamps to the finest one held.
-static bool ReadHitTexture(uint id, SamplerState texture_sampler, float2 uv, float unit_level, inout float4 value) {
+// Where texture `id` lies, the game's texture's size and mips, and what a unit level takes to be a level of what the card holds of it.
+// False: nothing of it is there yet (or `id` is HIT_TEXTURE_NONE).
+static bool HeldHitTexture(uint id, out uint descriptor, out float2 size, out uint mips, out float own_level) {
   const HitTextureEntry entry = hit_texture_table[id];
-  if (entry.mips == 0u) {
-    // Row 0: how many reads found nothing (its first level).
-    if (id != HIT_TEXTURE_NONE) CountHitTexture(HIT_TEXTURE_NONE, -float(HIT_TEXTURE_REFERENCE_SIZE_LOG2));
-    return false;
-  }
-  const float2 size = float2(entry.size & 0xFFFFu, entry.size >> 16u);
-  const float level = unit_level + (0.5f * log2(size.x * size.y));
-  value = hit_texture_views[NonUniformResourceIndex(entry.descriptor)].SampleLevel(texture_sampler, uv, max(level - float(entry.first_mip), 0.f));
+  descriptor = entry.descriptor;
+  size = float2(entry.size & 0xFFFFu, entry.size >> 16u);
+  mips = entry.mips;
+  own_level = (0.5f * log2(size.x * size.y)) - float(entry.first_mip);
+  if (entry.mips != 0u) return true;
+  // Row 0: how many reads found nothing (its first level).
+  if (id != HIT_TEXTURE_NONE) CountHitTexture(HIT_TEXTURE_NONE, -float(HIT_TEXTURE_REFERENCE_SIZE_LOG2));
+  return false;
+}
+
+// False (HeldHitTexture): `value` stays, the caller's own for that role. Coarser than asked while the finer mips are on their way: the
+// level clamps to the finest one held.
+static bool ReadHitTexture(uint id, SamplerState texture_sampler, float2 uv, float unit_level, inout float4 value) {
+  uint descriptor;
+  float2 size;
+  uint mips;
+  float own_level;
+  if (!HeldHitTexture(id, descriptor, size, mips, own_level)) return false;
+  value = hit_texture_views[NonUniformResourceIndex(descriptor)].SampleLevel(texture_sampler, uv, max(unit_level + own_level, 0.f));
   return true;
 }
 

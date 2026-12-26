@@ -17,3 +17,6 @@ $flags = @("--target=$triple", '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '
 if ($LASTEXITCODE -ne 0) { throw 'History cut test compile failed' }
 & (Join-Path $testBuild 'tw_history_cut.exe')
 if ($LASTEXITCODE -ne 0) { throw 'History cut test failed' }
+# R-2941: every add-on with such a history asks for the cut under every anti-aliasing method.
+& python -I -B (Join-Path $testRoot 'wiring.py') $repairRoot --faults
+if ($LASTEXITCODE -ne 0) { throw 'An add-on does not ask for the camera cut' }

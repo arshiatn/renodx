@@ -31,7 +31,7 @@ void main(uint3 t : SV_DispatchThreadID) {
   const float3 origin = RefOffset(position.xyz, wall_normal);
   const float3 to_light = lights[0].xyz - origin;
   const bool light_seen = RefLightReaches(0u, origin, normalize(to_light), length(to_light), false, 0.f, overflow);
-  const bool sun_seen = RefSunVisibility(origin, wall_normal, 0.f, false, overflow) > 0.f;
+  const bool sun_seen = RefSunVisibility(origin, wall_normal, RefSunPoint(0.f), false, overflow) > 0.f;
   uint counts[COUNTS] = {1u, first == 0u ? 1u : 0u, first == 1u ? 1u : 0u, first == 2u ? 1u : 0u, light_seen ? 1u : 0u, sun_seen ? 1u : 0u, overflow,
                          0u, 0u, 0u, 0u, 0u, 0u, 0u};
 #if defined(REF_GRASS_HITS)
@@ -42,7 +42,7 @@ void main(uint3 t : SV_DispatchThreadID) {
   counts[11] = ref_grass_hits[REF_RAY_SUN].y;
   counts[12] = ref_grass_hits[REF_RAY_SUN].z;
 #endif
-  counts[13] = (RefSunVisibility(origin, wall_normal, 0.f, true, overflow) > 0.f) ? 1u : 0u;  // after the counts above: its rays are not in them
+  counts[13] = (RefSunVisibility(origin, wall_normal, RefSunPoint(0.f), true, overflow) > 0.f) ? 1u : 0u;  // after the counts above: its rays are not in them
   for (uint index = 0u; index < COUNTS; ++index) {
     if (counts[index] != 0u) InterlockedAdd(column_counts[column * COUNTS + index], counts[index]);
   }

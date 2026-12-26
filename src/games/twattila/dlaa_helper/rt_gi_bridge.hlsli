@@ -151,10 +151,18 @@ bool GiSampleIsSky(float sample_distance) {
 // A sample's light as it arrives at `surface`. The sky's, stored by its direction alone [REF RTXPT PathTracer.hlsli:256-275], by the
 // receiver's own SkyCalibration (the game's ambient at its normal). 0 from a surface past the receiver's reach, for its own rays
 // bring the sky from there [OURS: rt_path.hlsli ReuseTarget's rule; NVIDIA's paths have no reach]. Every other sample's arrives
-// whole, also from right beside the receiver (NVIDIA's: no ContactShade).
+// whole, also from right beside the receiver, as NVIDIA's.
 float3 GiLightAt(RAB_Surface surface, float3 light, float sample_distance) {
   if (GiSampleIsSky(sample_distance)) return light * SkyCalibration(surface.normal);
   return (sample_distance > FirstRange()) ? 0.f : light;
+}
+// `GiLightAt` through the game's haze on the way to this surface, each reader's own: the reservoirs keep the light clear [NV: what is left
+// of the light on a part stands in the target function, Lin et al. 2021, Volumetric ReSTIR; ReSTIR course 2023, 6.7]. A black sample with
+// haze before it still brings light. Not for rt_gi_temporal.hlsl's copy: the reflections put the haze on that light themselves.
+float3 GiLightShown(RAB_Surface surface, float3 light, float3 direction, float sample_distance) {
+  const float3 there = GiLightAt(surface, light, sample_distance);
+  if (GiSampleIsSky(sample_distance) || sample_distance > FirstRange()) return there;
+  return ThroughFog(there, surface.position, surface.position + direction * sample_distance);
 }
 
 // How far before its sample a visibility ray ends, in metres [REF RTXDI Samples\FullSample\Shaders\LightingPasses\
@@ -169,7 +177,7 @@ bool GiSampleVisible(RAB_Surface surface, float3 direction, float sample_distanc
   if (GiSampleIsSky(sample_distance)) {
     return !SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && FirstSkyOpen(surface.position, direction, FirstRange());
   }
-  return !SURFACE_OCCLUDED(surface.position, direction, max(0.f, sample_distance - GI_VISIBILITY_END));
+  return !SURFACE_OCCLUDED(surface.position, direction, max(0.f, sample_distance - GI_VISIBILITY_END * UnitsPerMetre()));
 }
 bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
   const float3 to_sample = EyePlace(sample_position) - surface.position;
@@ -210,7 +218,7 @@ float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_r
 #endif
   const float3 to_sample = EyePlace(sample_position) - surface.position;
   const float sample_distance = length(to_sample);
-  return max(0.f, Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(surface, sample_radiance, sample_distance)));
+  return max(0.f, Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightShown(surface, sample_radiance, to_sample / sample_distance, sample_distance)));
 }
 
 // [REF RtxdiApplicationBridge.hlsli:785-795.]

@@ -12,6 +12,8 @@
 // from the sun draw's G-buffer depth (AO_FILTER_MS: multisampled, sample 0) and camera (in Attila's layout).
 // AO_FILTER_TILE (Shogun 2): NVIDIA's filter and history (ao_denoise.hlsli) on the AO pass's own result, whose noise is their tile
 // (AO_TILE_NOISE); without it the older smoothing on the game's texture, until each game's port.
+// AO_FILTER_GAME_MOTION (its resolve): each pixel's own motion where the game or the add-on's redraws know it [NV: RTXPT
+// AOTemporalUpscale.hlsl:91-99, a motion for every pixel and no clamp].
 #include "./stored_float.hlsli"
 
 cbuffer camera_VS_PS : register(b0)
@@ -60,6 +62,12 @@ RWTexture2D<float4> u_output : register(u0);  // the resolve: this frame's histo
 Texture2D<float2> t_ao : register(t3);        // the AO and its distance: the pass's for the denoise, the denoise's for the resolve
 RWTexture2D<float2> u_history : register(u1);  // the resolve: this frame's history (u0 the sun draws' AO, the denoise's the filtered AO)
 RWTexture2D<unorm float> u_game_ao : register(u2);  // the resolve: the game's own target (R8), for its readers after the sun draws
+#endif
+#ifdef AO_FILTER_GAME_MOTION
+#include "./motion.hlsli"
+Texture2D<float2> t_game_velocity : register(t4);  // the game's G-buffer: rendered pixels, this frame minus last, y up, no jitter
+Texture2D<float4> t_game_flags : register(t5);     // its flags x 255 in alpha; unbound (0) where the velocity is not there
+Texture2D<uint2> t_object_motion : register(t6);   // object_motion.hpp's redraws (MotionTexel); unbound: none
 #endif
 
 float FilterDepth(int2 texel)
@@ -123,6 +131,23 @@ void FilterDenoise(int2 texel)
   u_output[texel] = float4(AoSpatialFilter(texel, FilterViewTexels()), 0.f, 0.f);
 }
 
+#ifdef AO_FILTER_GAME_MOTION
+// The pixel's own motion in RTXPT's form (pixels, last minus this frame, y down). False: only the camera's is known.
+bool FilterOwnMotion(int2 pixel, inout float2 motion)
+{
+  const uint2 redrawn = t_object_motion.Load(int3(pixel, 0));
+  if (MotionTexelWritten(redrawn) && MotionDepthMatches(MotionTexelDepth(redrawn), FilterDepth(pixel))) {
+    motion = MotionTexelMotion(redrawn);
+    return true;
+  }
+  // 1: lit, 4: wrote its velocity. Banner plates (0xAF424ECB) set 4 alone and write none (what was drawn behind them, or 0, stands there).
+  if ((uint(round(t_game_flags.Load(int3(pixel, 0)).w * 255.f)) & 5u) != 5u) return false;
+  const float2 velocity = t_game_velocity.Load(int3(pixel, 0));
+  motion = float2(-velocity.x, velocity.y);
+  return true;
+}
+#endif
+
 // The history and the upsample in one, at every pixel; the AO texel's own pixel writes the next history too [NV: RTXPT
 // AOTemporalUpscale.hlsl:33-185]. Into the sun draws' AO and into the game's own target, which its other draws read (NVIDIA's goes
 // into the G-buffer, so every light reads one AO: AOTemporalUpscale.hlsl:166-172).
@@ -143,11 +168,16 @@ void FilterResolve(int2 pixel)
     if (before.w > 0.f) {
       motion = ((before.xy / before.w - previous_camera_jitter) - (now.xy / now.w - camera_jitter)) * float2(0.5f, -0.5f) * g_filter_size;
     }
+    bool own_motion = false;
+#ifdef AO_FILTER_GAME_MOTION
+    own_motion = FilterOwnMotion(pixel, motion);
+#endif
     AoHistoryPoint history;
     history.valid = g_filter_history != 0.f && all(isfinite(motion));
     history.previous_point = pixel + 0.5f + motion;
+    // [OURS OP-257: the game's velocity and the redraws hold no change of depth; NVIDIA's is motionVec.z]
     history.expected = length(world - previous_camera_position);
-    history.clamped = true;  // [OURS OP-079, OP-078: only the camera's motion is known here (ao_denoise.hlsli AoHistoryClamp)]
+    history.clamped = !own_motion;  // [OURS OP-079, OP-078: held where nothing says how the pixel moved (ao_denoise.hlsli AoHistoryClamp)]
     value = AoAccumulate(pixel + 0.5f, distance, g_filter_scale, size, FilterViewTexels(), history);
   }
   u_output[pixel] = value;

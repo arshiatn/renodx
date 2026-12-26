@@ -141,6 +141,17 @@ inline void OnPresent(bool dlss_running) {
   twattila::object_motion::SetActive(dlss_running && internal::enabled.load(std::memory_order_relaxed));
 }
 
+// This frame's redraws so far (motion.hlsli MotionTexel, at the display's size): ready at the sun light draws, since a moving
+// object is drawn again right after its own draw. Null: nothing moved, or no upscaler runs.
+inline ComPtr<ID3D11ShaderResourceView> Redrawn() {
+  uint64_t frame = 0;
+  {
+    const std::shared_lock lock(internal::state.mutex);
+    frame = internal::state.frame;
+  }
+  return twattila::object_motion::Target(frame).redrawn;
+}
+
 // Before the game's DLSS runs: the frame's rigid objects matched, and its object motion merged into the motion vectors
 // DLSS gets (`eval`'s replaced).
 inline void OnEvaluate(ID3D11DeviceContext* context, NVSDK_NGX_D3D11_DLSS_Eval_Params* eval) {

@@ -15,6 +15,7 @@
 //    sun mapping. At a sun draw the game's view is held (no other view can get its address) until the next present.
 // 3. The AO pass, settings of 20 bytes against a page that cannot be read: the buffer at b13 holds them and zeros; the
 //    game's shader, b13 and targets are back after the draw.
+//    OWN: what the Light Bounce's history asks of anti_aliasing.hpp at that camera (OwnMotionNow; run.ps1 -Mutants T6, T7).
 // 1-3 also leave early once or more each (a target that is multisampled or not alone, no depth, a depth of another size,
 //    no camera) with every reference count as before: a regression check, the headers before these fixes pass it too.
 // 4. A shader that the device refuses: the game's draw as it was, one line in the log with the HRESULT over 3 draws, no
@@ -39,7 +40,8 @@
 //    over the AO scale (2224 x 1251; 1668 x 939 at 4/3), not the target's. Another view of the whole target makes them its size once: the
 //    same textures over the next two frames of both views; another 3D size makes them that size again. Temporal Smoothing off lets the
 //    histories go, Ray Reconstruction at Full all of them, in Update, before any draw. And the AO of the view is bit for bit the same over
-//    two depths that differ past the view alone (depth_levels.hpp's last blocks take their texels there).
+//    two depths that differ past the view alone (depth_levels.hpp's last blocks take their texels there), without and with Exact Depth
+//    Samples, at 32 steps a side: the first lies about 10 pixels away, on the depth itself. CONTROL (12-26): the setting changes the AO.
 // 9. (12-25, OLD50 S1's other half, OP-425; written before its data) The same edge in twwarhammer2/bitmask_ao.hlsli (Warhammer I to III, Troy,
 //    Pharaoh, Shogun 2) and depth_levels.hlsli's clamp (RTXPT's, rounded down). A 5 x 5 picture in an 8 x 8 depth, Level 1 with texels kept
 //    past the picture: a sample at the edge gets the level's last texel inside, that one's own place and depth, within 1e-4. And
@@ -409,6 +411,25 @@ void TestReflections(reshade::api::command_list* cmd_list, reshade::api::device*
       if (from_eye) other_rows += settings.inverse_view_projection != inverse || settings.previous_view_projection != previous_uploaded || inverse == std::array<float, 16>{};
     }
     Check(wrong == 0 && other_rows == 0, "1 V16 the resolve's cameras from this frame's eye over 10 frames (wanted 0 0 1 1 0 0 1, b0 an older upload 0, 0 1): %zu wrong, %zu with other rows (bar 0, 0)", wrong, other_rows);
+
+    // The Light Bounce's own motion (OwnMotionNow) at that camera: the last frame's jitter less this one's (clip per w, y up) and
+    // object_motion::Targets' first three views in order; without this frame's camera nothing.
+    auto& moving = twattila::object_motion::internal::state.objects;
+    moving.motion_srv = depth.srv;
+    moving.drawn_motion_srv = at_t10.srv;
+    moving.drawn_depth_srv = targets[0].srv;
+    moving.motion_frame = aa::runtime.frame;
+    const auto told = twattila::anti_aliasing::OwnMotionNow(context.Get(), camera.Get());
+    aa::runtime.uploads[0].frame = aa::runtime.frame - 1;
+    const auto untold = twattila::anti_aliasing::OwnMotionNow(context.Get(), camera.Get());
+    const bool views = told.views[0] == depth.srv && told.views[1] == at_t10.srv && told.views[2] == targets[0].srv;
+    Check(views && told.jitter_change == std::array<float, 2>{-0.0001f - 0.0003f, 0.0004f + 0.0002f} && !untold.views[0] && untold.jitter_change == std::array<float, 2>{},
+          "1 OWN the Light Bounce's own motion: its three views in order %d, the jitter's change %g %g (bar -0.0004 0.0006); without this frame's camera none: %d", views ? 1 : 0, told.jitter_change[0],
+          told.jitter_change[1], untold.views[0] ? 0 : 1);
+    moving.motion_srv.Reset();
+    moving.drawn_motion_srv.Reset();
+    moving.drawn_depth_srv.Reset();
+    moving.motion_frame = UINT64_MAX;
     aa::camera_watched = false;
     aa::runtime.camera = {};
     aa::runtime.previous_camera = {};
@@ -1000,7 +1021,10 @@ void TestTargets(mock::CommandList* cmd_list) {
         "8 Temporal Smoothing off: the histories alone go: %s; Ray Reconstruction at Full: %d textures before, %d after its Update, %d after its draw (bar 4, 0, 0); %d refusals said (0)",
         histories_gone ? "yes" : "NO", static_cast<int>(before), static_cast<int>(after), static_cast<int>(there()), refused);
 
-  // Boxes of 48 x 48 pixels, 9 to 11 m away, in the view; past it one wall, then a nearer one. Without and with Exact Depth Samples.
+  // Boxes of 48 x 48 pixels, 9 to 11 m away, in the view; past it one wall, then a nearer one. Without and with Exact Depth Samples,
+  // which only the samples nearer than 16 pixels read: at 8 steps a side the first lies about 37 away.
+  settings.ssao_quality = 2.f;
+  std::vector<float> without_exact;
   for (const float exact : {0.f, 1.f}) {
     settings.ssao_exact_depth = exact;
     present(false, 1.f, false, false, RENDER);
@@ -1029,6 +1053,15 @@ void TestTargets(mock::CommandList* cmd_list) {
     Check(apart == 0 && dark > size_t{RENDER[0]} * RENDER[1] / 10,
           "8 two depths that differ past the view alone, Exact Depth Samples %s: the AO of %zu of its %u pixels differs (bar 0), %zu are below 0.95 (bar a tenth)",
           (exact != 0.f) ? "on" : "off", apart, RENDER[0] * RENDER[1], dark);
+    if (exact == 0.f) {
+      without_exact = std::move(pictures[0]);
+    } else {
+      size_t changed = 0;
+      for (size_t index = 0; index < without_exact.size(); ++index) {
+        changed += std::memcmp(&pictures[0][index], &without_exact[index], 4) != 0;
+      }
+      Check(changed > 0, "CONTROL 8 Exact Depth Samples change the AO of %zu pixels (above 0)", changed);
+    }
   }
   bridge.reconstructing = false;
   twattila::frame_history::render_width = 0;
