@@ -112,6 +112,20 @@ $faults = @(
   @('M74', 21, 'light_bounce_prepare_ms_sky.ps_5_0.hlsl', '#define BOUNCE_SKY_DEPTH 1.f', '', 'light_bounce_prepare_ms_sky'),
   @('M75', 22, $bounce, '.Width = part(trace_viewport.Width, prepared_desc.Width),', '.Width = static_cast<FLOAT>(std::max(1u, prepared_desc.Width >> level)),'),
   @('M76', 22, $bounce, '(static_cast<UINT>(view) + (1u << level) - 1u) >> level)', 'static_cast<UINT>(view) >> level)'),
+  # The painted overlay. WIRING, a value from the wrong place: the composite without its texture, with the frame's last draw's read mode, with the
+  # game's constants as they are at the run's end, with it on the wrong entry; an empty slot taken for an overlay; the view's part not told.
+  @('M78', 23, $bounce, 'inputs[OVERLAY_VIEW_SLOT - VIEWS_SLOT] = run.overlay.view.Get();', 'inputs[OVERLAY_VIEW_SLOT - VIEWS_SLOT] = nullptr;'),
+  @('M79', 23, $bounce, '  settings.last_steps = run.overlay.read;', ''),
+  # The composite's read mode left in the settings of the sun draw that ended its run.
+  @('M66', 23, $bounce, 'LightBounceConstants settings = runtime.settings;', 'LightBounceConstants& settings = runtime.settings;'),
+  @('M80', 23, $bounce, 'OVERLAY_CONSTANTS_SLOT, 1, objects.run_overlay.GetAddressOf());', 'OVERLAY_CONSTANTS_SLOT, 1, run.overlay.constants.GetAddressOf());'),
+  @('M81', 23, $bounce, 'run.constants.overlay_entries = 1u << index;', 'run.constants.overlay_entries = 1u;'),
+  @('M82', 23, $bounce, ' && !(run.overlay.view && overlay.view)', ''),
+  @('M83', 23, $bounce, 'if (overlay_desc.Width == 1 && overlay_desc.Height == 1) {', 'if (false) {'),
+  @('M62', 23, $bounce, '      native->PSSetSamplers(internal::OVERLAY_SAMPLER_SLOT, 1, game_overlay_sampler.GetAddressOf());', ''),
+  @('M63', 23, $bounce, 'DisplaySized(overlay.view.Get()) ? 2.f : 1.f)', 'DisplaySized(overlay.view.Get()) ? 1.f : 1.f)'),
+  @('M64', 23, 'light_bounce_composite.cs_5_0.hlsl', '? LB.last_steps : 0.f;', '? 0.f : LB.last_steps;', 'light_bounce_composite'),
+  @('M65', 23, 'light_bounce_overlay.hlsli', 'weight * (1.f - alpha)', 'weight * alpha', 'light_bounce_composite'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',

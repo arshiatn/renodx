@@ -7,6 +7,8 @@
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
   with "AMD FSR Ray Regeneration"). If anything looks wrong, set Ray Tracing Denoiser to NRD. If AMD's code stops the helper, the mod goes
   back to NRD by itself. Nothing changes on other cards.
+- Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
+  land's own light showed in them. (Not run in game.)
 - Fixed: in Rendering Mode **SDR**, **SMAA T2x** finds edges in the dark, and **DLSS** at **DLSS Input** After, Square Root keeps the
   very darkest tones, as in HDR. (Not run in game.)
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.

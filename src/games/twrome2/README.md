@@ -24,6 +24,8 @@
   did, on the finished picture. (Not run in game.)
 - Fixed: below 100 % render scale the god rays start at the sun, and the heat haze under the High depth of field is as wide as at
   100 %. (Not run in game.)
+- Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
+  land's own light showed in them. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Fixed: **Torch and Fire Shadows** also takes the torches that throw the game's own shadows, the ones near units in night
