@@ -11953,7 +11953,7 @@ class RtScene12 {
     const bool passes = asked && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
     const bool sun_asked = (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0;
     const bool with_sun = passes && decided.sun && sun_asked;
-    if (passes && decided.sun != sun_asked) {
+    if (passes && decided.sun != sun_asked && !decided.sun_left_out) {
       SaySunMissing(decided.sun ? "RT_DI_SUN in its DI request" : "a trace that decided it");
     }
     if (!with_sun) {
@@ -15941,6 +15941,15 @@ class RtScene12 {
       room = FreeVideoRoom();
       room.bytes = std::min(room.bytes, room_last);
     }
+    // What the set needs beside its own bytes: for the sun, what its memory still has to make, else that would take the set's room back once
+    // the set stands, and again.
+    uint64_t sun_bytes = 0;
+#if defined(RENODX_RTXDI_DI)
+    if (version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0 && positions_) {
+      const D3D12_RESOURCE_DESC size = positions_->GetDesc();
+      sun_bytes = DiMissingBytes(true, true, rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off));
+    }
+#endif
     const auto say = [&](std::string_view what) {
       slow_report_ += std::format("{}[TW ray tracing] Last frame's scene: {} at trace {} ({} MB, {} MB free).\n{}", (slow_report_.empty() ? "" : "\n"), what, scene_,
                                   LastSceneBytes() >> 20, room.bytes >> 20, MemoryLine(memory_adapter_.Get(), "last frame's scene"));
@@ -16080,7 +16089,7 @@ class RtScene12 {
       last_scene_refused_ = true;
     } else if (!second.tlas && wanted && !asked_back && worker_free && !placed_growing_.valid() && !LastSceneLeaving()) {
       // Not while a placed room is on its way: begun with one top level it would land beside two.
-      last_scene_refused_ = room.bytes < LastSceneBytes() + VIDEO_ROOM_KEPT;
+      last_scene_refused_ = room.bytes < LastSceneBytes() + sun_bytes + VIDEO_ROOM_KEPT;
       if (!last_scene_refused_) {
 #if defined(RENODX_NVAPI_CLUSTERS)
         const SceneSet sized = (clusters_ ? SizeLastSceneClusters() : SceneSet{});
@@ -24252,7 +24261,11 @@ class RtScene12 {
     if (sun_asked && di_refusal_.failures == 0) {
       last_scene_user_frame_ = frame;
     }
-    const bool local_lights = (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_mask_ && (lights_sent || sun_asked || last_torch);
+    // In the memory only while last frame's scene stands: against this frame's alone a leaving shadow would keep 2.8 to 3.9 % of its light
+    // back (R-2545). Without it the game draws the sun with the exact ray, as without the memory. The user's mark above goes by what was
+    // asked, or the scene would never be made by day.
+    const bool sun_in = sun_asked && scenes_kept_ == 2;
+    const bool local_lights = (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_mask_ && (lights_sent || sun_in || last_torch);
 #if defined(RENODX_REGIR)
     // The step of the smoke's store of torch light and of the fog's light cells.
     const uint32_t smoke_light_quality = ((version >= dlaa_bridge::RT_VOLUME_VERSION && shared.rt_volume_quality >= dlaa_bridge::RT_VOLUME_LOW
@@ -25072,7 +25085,7 @@ class RtScene12 {
     // sun in the torches' memory (RT_DI_SUN) the frame is RTXDI's.
     const bool whole_list = di_asked && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty();
 #if defined(RENODX_NEEAT)
-    bool neeat = whole_list && !unified_ready && !sun_asked && !di_nrd_asked && EnsureNeeat(shared.rt_width, shared.rt_height, slot);
+    bool neeat = whole_list && !unified_ready && !sun_in && !di_nrd_asked && EnsureNeeat(shared.rt_width, shared.rt_height, slot);
     if (neeat) neeat_wanted_frame_ = frame;
 #else
     constexpr bool neeat = false;
@@ -25094,14 +25107,14 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
     // Its own memory, made at the first trace that needs it: a frame without a torch needs none. Without it rt_lights draws the torches,
     // and it is tried again later (EnsureDi).
-    const bool di_memory = di_asked && (listed_lights_ != 0 || sun_asked || last_torch) && EnsureDi(list, !neeat, di_layout, frame);
+    const bool di_memory = di_asked && (listed_lights_ != 0 || sun_in || last_torch) && EnsureDi(list, !neeat, di_layout, frame);
     if (di_memory) {
       di_decided_frame_ = frame;
     }
     bool di = di_memory;
     // The sun's rays' starts, made while it is in the memory (given back after HISTORY_FRAMES without it: ExpireHistory). Their views
     // are written over the null ones: no list on the GPU may still read those [NV: RTXDI FullSample SceneRenderer.cpp:613-616].
-    bool di_sun = di && sun_asked;
+    bool di_sun = di && sun_in;
     if (const uint64_t sun_bytes = (di_sun ? DiMissingBytes(true, true, di_layout) : 0u); sun_bytes != 0) {
       if (di_sun_refusal_.Waits(sun_bytes, frame)) {
         di_sun = false;
@@ -25362,6 +25375,7 @@ class RtScene12 {
                    .last_places = last_places_,
                    .copy_positions = positions_to_di,
                    .sun = di_sun,
+                   .sun_left_out = sun_asked && !sun_in,
                    .last_scene = last_scene,
                    .nrd = di_nrd_asked,
                    .view = {.view_projection = EyeRows(shared.rt_view_projection),
@@ -31254,6 +31268,7 @@ class RtScene12 {
     ComPtr<ID3D12Resource> last_places;
     bool copy_positions = false;  // H2: its positions' copy over the last ones, and ambient_frame_, are Di's
     bool sun = false;             // every surface pixel has a memory for the sun (RT_DI_SUN)
+    bool sun_left_out = false;    // asked for, but last frame's scene does not stand: nothing is missing
     D3D12_GPU_VIRTUAL_ADDRESS last_scene = 0;  // the last trace's top level for the temporal pass (0: this frame's scene)
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
     bool nrd = false;  // RT_DI_NRD: every surface pixel has a memory, and the pair takes the light

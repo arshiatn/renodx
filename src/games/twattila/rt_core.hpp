@@ -842,8 +842,7 @@ namespace internal {
 
 // The sun as one more light of the torches' memory in frames of unified path tracing (dlaa_bridge.h RT_DI_SUN; R-2545) [NV: RTXDI
 // FullSample SceneRenderer.cpp:1120-1140, LightingPasses.cpp:680-690]. False until ALL of these are in:
-// 1. last frame's scene for the temporal ray (R-2520): its steps K1, K2, K3 (no last scene, no sun in the memory) and K5 (the
-//    add-on's RT_SCENE_KEEP_LAST);
+// 1. last frame's scene for the temporal ray (R-2520; K1, K2, K3 and K5 are in): its rows on the card;
 // 2. the question for room before the sun's memory is made;
 // 3. the first surface's sky in the same memory: the sun alone costs the memory and four passes by day for one light and gives no
 //    better picture than the exact ray;
