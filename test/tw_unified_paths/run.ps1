@@ -344,11 +344,11 @@ $mutants = @(
   @{ N = 151; Gate = 30; File = 'rt_core.hpp'; What = 'ReSTIR PT announced only behind its first bounce'; Anchor = 'return runtime.settings.bounce_pt'
      Edit = 'return (runtime.settings.bounce_pt && (tw_unified_mutant != 151 || runtime.bounce_pt_ask_frame != UINT64_MAX))' },
   # The whole mode in a set's first trace (R-2987).
-  @{ N = 185; Gate = 0; File = 'rt_core.hpp'; What = 'the whole mode not announced before Ray Reconstruction has answered'; Anchor = '|| (runtime.settings.unified && runtime.settings.path_tracing && !dlaa_bridge::bridge.reconstruction_answered && '
-     Edit = '|| (tw_unified_mutant != 185 && runtime.settings.unified && (runtime.settings.path_tracing || tw_unified_mutant == 187) && (!dlaa_bridge::bridge.reconstruction_answered || tw_unified_mutant == 186) && ' },
-  # 186's and 187's edit is mutant 185's line.
-  @{ N = 186; Gate = 0; File = 'rt_core.hpp'; What = 'still announced once it is asked'; Anchor = '|| tw_unified_mutant == 186)'; Edit = '|| tw_unified_mutant == 186)' },
-  @{ N = 187; Gate = 0; File = 'rt_core.hpp'; What = 'announced without path tracing'; Anchor = '|| tw_unified_mutant == 187)'; Edit = '|| tw_unified_mutant == 187)' },
+  @{ N = 197; Gate = 0; File = 'rt_core.hpp'; What = 'the whole mode not announced before Ray Reconstruction has answered'; Anchor = '|| (runtime.settings.unified && runtime.settings.path_tracing && !dlaa_bridge::bridge.reconstruction_answered && '
+     Edit = '|| (tw_unified_mutant != 197 && runtime.settings.unified && (runtime.settings.path_tracing || tw_unified_mutant == 199) && (!dlaa_bridge::bridge.reconstruction_answered || tw_unified_mutant == 198) && ' },
+  # 198's and 199's edit is mutant 197's line.
+  @{ N = 198; Gate = 0; File = 'rt_core.hpp'; What = 'still announced once it is asked'; Anchor = '|| tw_unified_mutant == 198)'; Edit = '|| tw_unified_mutant == 198)' },
+  @{ N = 199; Gate = 0; File = 'rt_core.hpp'; What = 'announced without path tracing'; Anchor = '|| tw_unified_mutant == 199)'; Edit = '|| tw_unified_mutant == 199)' },
   @{ N = 134; Gate = 31; File = 'rt_scene.hpp'; What = 'no way back'; Anchor = 'bounce_pt && internal::bounce_pt_full.load(std::memory_order_relaxed);'
      Edit = 'bounce_pt && (internal::bounce_pt_full.load(std::memory_order_relaxed) || tw_unified_mutant == 134);' },
   @{ N = 135; Gate = 31; File = 'rt_core.hpp'; What = 'room again, and nobody asks'; Anchor = '} else if (runtime.bounce_pt_short && !runtime.unified_no_room) {'
