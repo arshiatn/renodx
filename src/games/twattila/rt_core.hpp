@@ -312,6 +312,7 @@ struct Settings {
   // Path-Traced Torch Light (bridge RT_DI_LIGHTS, with Ray Reconstruction or ReSTIR PT's NRD, and the lights traced; Host::torch_di_ask's
   // hosts): the torches' and fires' direct light from RTXDI's sampled rays where many overlap. Experimental, off.
   bool torch_di = false;
+  bool keep_last_scene = true;  // Keep Last Frame's Scene (bridge RT_SCENE_KEEP_LAST)
   uint32_t torch_quality = 0;  // Torch Light Quality, the bridge's number (RT_DI_TORCH_QUALITY_SHIFT)
   // Torch Light "Real" (dlaa_bridge.h RT_LIGHT_REAL; torch_falloff.hlsli): every torch a sphere light as RTX Remix makes one, its
   // light without an end, so with all_lights. `torch_brightness`: on each torch's colour, 1 as Remix ships
@@ -7382,6 +7383,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)
                      | ((runtime.keep_seen && (host.moving_indexed != nullptr || host.unreal != nullptr || host.object_engine != nullptr)) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)
                      | (kept_cut ? dlaa_bridge::RT_SCENE_CAMERA_CUT : 0u)
+                     // Whether anything needs it now or not: the helper gives the scene back at once for a row that is off, after 600 frames
+                     // for one that nobody asks.
+                     | ((runtime.settings.keep_last_scene && host.torch_di_ask != nullptr) ? dlaa_bridge::RT_SCENE_KEEP_LAST : 0u)
                      | (runtime.settings.ray_regeneration ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u),
       .lobe_guide = runtime.settings.ray_regeneration && host.lobe_roughness_guide,
       // At every camera cut the torch light's history, ReSTIR PT's, the denoisers' and SHaRC's cache start again [NV: DLSS Programming Guide

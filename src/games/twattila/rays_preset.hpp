@@ -58,6 +58,7 @@ inline const Values RAYS_PRESET = {
     {"RayTracedLightSoftness", LIGHT_SOFTNESS_DEFAULT},
     {"RayTracedTorchLight", TORCH_LIGHT_DEFAULT},
     {"RayTracedTorchBrightness", TORCH_BRIGHTNESS_DEFAULT},
+    {"RayTracedKeepLastScene", 1.f},
     {"RayTracedLightImportance", 1.f},
     {"RayTracedLightCount", 2.f},
     {"RayTracedSpriteShadows", 1.f},

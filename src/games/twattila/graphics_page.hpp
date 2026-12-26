@@ -1563,6 +1563,25 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .is_visible = more_lights,
         });
         page.Add(new Setting{
+            .key = "RayTracedKeepLastScene",
+            .binding = &b.rt->keep_last_scene,
+            .value_type = SettingValueType::BOOLEAN,
+            .default_value = 1.f,
+            .label = "Keep Last Frame's Scene",
+            .section = section,
+            .tooltip = "Remembers where everything stood one frame ago, as NVIDIA's RTXDI does.\n"
+                       "Moving shadows leave much less of a trail in torch light.\n"
+                       "Uses about 0.6 to 3.2 GB of video memory. Turns itself off when memory runs low.\n"
+                       "Not used with Torch Light at Real or Torch and Fire Shadow Lights at All, unless Global Illumination is ReSTIR PT.",
+            .labels = {"Off", "On"},
+            .is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction(), unified_on()); },
+            .is_visible = more_torches,
+        });
+        page.Add(Note("Keep Last Frame's Scene waits: not enough free video memory.", section, WARNING_TINT, [b, ray_reconstruction, unified_on, more_torches] {
+          return more_torches() && b.rt->keep_last_scene != 0.f && TorchQualityActs(b, ray_reconstruction(), unified_on()) && dlaa_bridge::bridge.shared != nullptr
+                 && (std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_relaxed) & dlaa_bridge::RT_DI_OK_SHORT_HISTORY) != 0u;
+        }));
+        page.Add(new Setting{
             .key = "RayTracedTorchQuality",
             .binding = &b.rt->torch_quality,
             .value_type = SettingValueType::INTEGER,
