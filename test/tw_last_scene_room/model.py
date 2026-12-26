@@ -1,6 +1,8 @@
 """The second set of last frame's scene as a state machine (rt_d3d12.hpp DecideLastScene, Record's choice, GiveLastSceneBack), without a card:
-300 made-up battles of 400 traces, crowds that grow and leave, a card that is short, refused growths, a row that goes off. Each trace asks
-the rules below; each planted fault must break one. A copy of the C++ by hand: change both.
+300 made-up battles of 400 traces, crowds that grow and leave or a view that jumps, a card that is short or refuses heaps, growths of the first
+set that are refused at once or a few traces later on a worker, clusters without a size, a placed room on its way, committed buffers, a row that
+goes off, a user that leaves. And the sun by day after a refused torches' memory (Day). Each trace asks the rules below; each planted fault must
+break one. A copy of the C++ by hand: change both. Not in it: the sun's own bytes in the set's need, the GPU's fence.
   python -I model.py    0: no rule broken and every fault found
 """
 import random
@@ -8,11 +10,19 @@ import sys
 
 STEP, HEAP, FLOOR, KEPT, HISTORY = 128, 64, 512, 896, 600  # MB, frames
 FAULTS = ('no choice by bytes', 'no choice by room', 'last scene kept behind the late turn', 'a new one while the first is short', 'a step counts at its first heap',
-          'the last trace of a set left out of its hold', 'kept though no frame fits', 'first set grows in the second one\'s turn', 'no backoff')
+          'the last trace of a set left out of its hold', 'kept though no frame fits', 'first set grows in the second one\'s turn', 'no backoff',
+          'given back while a larger room is coming', 'a frame that fits ends a refused step\'s wait', 'a refused step says short memory', 'the line stays though the frames fit',
+          'a new one while the first grows', 'heap parts without tiled memory', 'sized before its clusters are counted', 'sized while sizes are missing',
+          'a new one while a placed room is coming', 'kept though nobody asks')
+DAY_FAULT = 'the sun asks no more after a refusal'
 
 
 def parts(first, last):
     return [(at, min(last - at, HEAP)) for at in range(first, last, HEAP)]
+
+
+def grown_room(room, wanted):  # rt_cluster_places.hpp GrownRoom, in 1,024 clusters
+    return room if wanted * 4 <= room * 3 else (max(room * 3 // 2, wanted * 4 // 3) + 7) // 8 * 8
 
 
 class Battle:
@@ -35,17 +45,37 @@ class Battle:
         self.asked_back = -9
         self.short = False      # the first set's growth was refused and is still needed
         self.bytes = 0          # clusters_bytes_wanted_
+        self.wanted_room = 0    # clusters_wanted_, the last request's
         self.stuck = r.random() < .25  # this card never gives the first set more
         self.unused_since = 0
         self.given_in_short = 0
         self.no_answer = (r.randint(50, 350) if r.random() < .3 else 10**9)  # from here the driver answers no question about sizes
+        self.plants = r.random() < .5  # what outgrows the room has a still copy: the room is the worker's (grow_now), not the request's
+        self.room_coming = None        # cluster_growing_: {'room', 'wait'}
+        self.crowded = False
+        self.refuses = (r.randint(20, 300) if r.random() < .3 else 10**9)  # from here the card refuses the second set's heaps for 150 traces
+        self.step_refused = False      # last_scene_step_refused_
+        self.answer = False            # last_scene_refused_, what the page says
+        self.tiled = r.random() > .15  # else committed buffers: no heaps to place, each step a new pair beside the old
+        self.counted = False           # clusters_bytes_wanted_ has a value
+        self.unsized = 0               # the last request's clusters without a size; an opening has them
+        self.unsized_until = r.randint(0, 40)
+        self.placed = None             # placed_growing_: traces until it lands
+        self.capacity = 0
+        self.user = -9                 # last_scene_user_frame_
+        self.growing = None            # clas_growing_: {'need', 'wait'}, the first set's growth ahead of need
+        self.room_short = False        # ClusterRoomRefused
+        self.room_failures = self.room_again = 0
+        self.owed = False              # the rule's own: a growth of the first set was refused and is needed still
+        self.begun = self.thrown = self.begun_owed = 0
+        self.refusals = self.refused_until = 0  # the rule's own count: RTX Remix's wait (rtx_geometry_initializer.cpp:190-224)
 
     def rule(self, holds, what):
         if not holds:
             self.broken.append(f'trace {self.scene}: {what}')
 
     def free(self):
-        used = self.first['mapped'] + sum(size for _, size in self.held)
+        used = self.first['mapped'] + sum(size for _, size, _ in self.held)
         used += self.second['heaps'] if self.second else 0
         used += self.coming['heaps'] if self.coming else 0
         return self.card - used
@@ -54,57 +84,116 @@ class Battle:
         have = self.second or {'mapped': 0, 'room': 0}
         return max(have['mapped'], min((self.bytes + 2 * STEP - 1) // STEP * STEP, self.limit)), self.first['room']
 
+    def parts(self, first, last):  # HeapParts
+        return parts(first, last) if self.tiled or self.fault == 'heap parts without tiled memory' else []
+
+    def step_bytes(self, first, last):  # LastSceneStepBytes
+        return len(parts(first, last)) * HEAP if self.tiled else last
+
+    def make(self, step, mapped, room, new, heaps):
+        self.rule(self.scene >= self.refused_until, 'the card is asked again before a refusal\'s wait is over')
+        self.rule(self.counted, 'a set is sized before its clusters are counted')
+        self.rule(not self.unsized, 'a set is sized while its clusters wait for theirs')
+        self.rule(step or self.placed is None, 'a set is begun that the placed room on its way makes useless')
+        self.coming = {'step': step, 'mapped': mapped, 'room': room, 'parts': new, 'done': 0, 'wait': self.r.randint(0, 5), 'heaps': heaps, 'back': False,
+                       'capacity': self.capacity}
+        if not step:
+            self.begun += 1
+            self.begun_owed += self.owed
+            self.rule(self.begun_owed <= 1, 'more than one new set for one refused growth of the first')
+
     def decide(self, row):
         frame, room, goes = self.scene, self.free(), False
         asked = self.asked_back + 2 >= frame
-        free_worker = self.coming is None and (self.failures == 0 or self.again <= frame)
+        if not row:
+            self.counted = False
+        wanted = row and self.user == frame - 1
+        free_worker = (self.coming is None and (self.counted or self.fault == 'sized before its clusters are counted')
+                       and (not self.unsized or self.fault == 'sized while sizes are missing') and (self.failures == 0 or self.again <= frame))
+        first_growing = (self.room_coming is not None or self.growing is not None) and self.fault != 'a new one while the first grows'
+        self.answer = self.answer and wanted
 
         def later():
             self.again = frame + (60 << min(self.failures, 6))
             self.failures += 1
 
         if self.second:
-            goes = not row or asked or room < FLOOR
+            used = self.user + HISTORY >= frame or self.fault == 'kept though nobody asks'
+            goes = not row or not used or asked or room < FLOOR
+            self.answer = wanted if goes else self.answer
             self.given_in_short += goes and asked and self.short
             self.rule(self.given_in_short <= 1, 'given back again and again for one refused growth')
             mapped, clusters = self.sized()
             if not goes:
-                need = len(parts(self.second['mapped'], mapped)) * HEAP
+                need = self.step_bytes(self.second['mapped'], mapped)
                 if free_worker and (mapped > self.second['mapped'] or clusters > self.second['room']) and room >= need + KEPT:
-                    self.coming = {'step': True, 'mapped': mapped, 'room': clusters, 'parts': parts(self.second['mapped'], mapped), 'done': 0, 'wait': self.r.randint(0, 5), 'heaps': need}
-                elif self.small >= 2 and self.coming is None and self.fault != 'kept though no frame fits':
-                    goes = True
+                    self.make(True, mapped, clusters, self.parts(self.second['mapped'], mapped), need)
+                elif (self.small >= 2 and self.coming is None and not self.unsized and self.fault != 'kept though no frame fits'
+                      and (self.room_coming is None or self.fault == 'given back while a larger room is coming')):
+                    self.rule(self.room_coming is None, 'given back though a larger room is coming')
+                    goes, self.answer = True, wanted
                     if self.fault != 'no backoff':
                         later()
         if self.coming:
             c = self.coming
             c['bad'] = c.get('bad', False) or not row or asked
             c['wait'] -= 1
-            if c['wait'] < 0:
+            if c['wait'] < 0 and not c['back'] and self.refuses <= self.scene < self.refuses + 150 and (c['parts'] or not self.tiled):
+                # The worker comes back with nothing: CreateHeap refused, whatever the card's own number says.
+                self.coming = None
+                self.answer = wanted and (goes or not self.second or self.small != 0 or self.fault == 'a refused step says short memory')
+                self.step_refused = self.second is not None
+                self.refused_until = frame + (60 << min(self.refusals, 6))
+                self.refusals += 1
+                later()
+            elif c['wait'] < 0:
+                c['back'] = True
                 if c['step'] and goes:
                     pass  # with the set
-                elif c['bad'] or room < FLOOR or (c['step'] and not self.second):
-                    self.held.append((self.scene - 1, c['heaps']))
+                elif c['bad'] or room < FLOOR or (not self.second if c['step'] else c['capacity'] != self.capacity):
+                    self.held.append((self.scene - 1, c['heaps'], True))
+                    self.thrown += not c['step']
                     self.coming = None
                 else:
                     if c['done'] < len(c['parts']):
+                        self.rule(self.tiled, 'a heap gets its place that nobody made')
                         c['done'] += 1
                     if c['done'] == len(c['parts']) or (self.fault == 'a step counts at its first heap' and c['step']):
                         self.rule(c['done'] == len(c['parts']), 'a set counts memory that no heap has')
                         have = self.second or {'mapped': 0, 'heaps': 0, 'scene': 0, 'whole': False}
-                        self.rule(sum(size for _, size in c['parts']) == c['mapped'] - have['mapped'], 'the parts are not the bytes')
+                        self.rule(not self.tiled or sum(size for _, size in c['parts']) == c['mapped'] - have['mapped'], 'the parts are not the bytes')
+                        if not self.tiled and c['step']:
+                            self.held.append((self.scene, have['heaps'], False))
+                            have = {**have, 'heaps': 0}
                         self.made += not c['step']
                         self.second = {**have, 'mapped': c['mapped'], 'room': c['room'], 'heaps': have['heaps'] + c['heaps']}
                         self.coming, self.small, self.unused_since = None, 0, 0
-        elif not self.second and row and not asked and free_worker and not self.held and (not self.short or self.fault == 'a new one while the first is short'):
+                        self.answer = self.step_refused = False
+                        self.refusals = 0
+        elif not self.second and wanted and (self.short or self.room_short) and self.fault != 'a new one while the first is short':
+            self.answer = True
+        elif (not self.second and wanted and not asked and free_worker and not first_growing and not any(last for _, _, last in self.held)
+              and (self.placed is None or self.fault == 'a new one while a placed room is coming')):
             mapped, clusters = self.sized()
-            need = len(parts(0, mapped)) * HEAP
-            if room >= need + KEPT:
-                self.coming = {'step': False, 'mapped': mapped, 'room': clusters, 'parts': parts(0, mapped), 'done': 0, 'wait': self.r.randint(0, 5), 'heaps': need}
+            need = self.step_bytes(0, mapped)
+            self.answer = room < need + KEPT
+            if not self.answer:
+                self.make(False, mapped, clusters, self.parts(0, mapped), need)
+        self.rule(not (self.answer and self.second and not goes and self.small == 0), 'the page says short memory while the frames fit the set')
         self.kept = 2 if self.second and not goes else 1
         return goes
 
-    def trace(self, row, wanted_bytes, wanted_room):
+    # The first set got its growth, or the card refused it.
+    def grown(self, need):
+        if not self.stuck and self.free() >= need:
+            self.first['mapped'] += need
+            self.short, self.owed, self.first_failures, self.given_in_short, self.begun_owed = False, False, 0, 0, 0
+        else:
+            self.first_again = self.scene + (60 << min(self.first_failures, 6))
+            self.first_failures += 1
+            self.short, self.owed, self.asked_back = True, True, self.scene
+
+    def trace(self, row, wanted_bytes, wanted_room, asks=True):
         self.scene += 1
         before = self.kept == 2
         last = (self.first, self.second)[self.turn]
@@ -116,58 +205,133 @@ class Battle:
             if self.coming and self.coming['step']:
                 heaps += self.coming['heaps']
                 self.coming = None
-            self.held.append((self.scene - (1 if self.fault == 'the last trace of a set left out of its hold' else 0), heaps))
+            self.held.append((self.scene - (1 if self.fault == 'the last trace of a set left out of its hold' else 0), heaps, True))
             self.rule(self.held[-1][0] >= self.scene, 'memory let go while its scene can still be asked')
             self.second = None
         gone = [thing for thing in self.held if thing[0] + self.kept <= self.scene]
         self.held = [thing for thing in self.held if thing not in gone]
-        if gone and self.asked_back >= 0:
-            self.first_failures = 0
-        # Record: the turn, the choice, the first set's growth.
+        if any(last for _, _, last in gone) and self.asked_back >= 0:  # EndClusterWaits
+            self.first_failures = self.room_failures = 0
+            self.short = self.room_short = False
+        # Record: the turn, the worker's room, the choice, the first set's growth.
         self.turn = 1 - self.turn if self.kept == 2 else 0
+        if self.room_coming:
+            self.room_coming['wait'] -= 1
+            if self.room_coming['wait'] < 0 and self.stuck:
+                self.room_coming = None
+                self.room_again = self.scene + (60 << min(self.room_failures, 6))
+                self.room_failures += 1
+                self.room_short, self.asked_back = True, self.scene
+            elif self.room_coming['wait'] < 0:
+                self.first['room'], self.room_coming = max(self.first['room'], self.room_coming['room']), None
+                self.room_failures = 0
+        if self.placed is not None:
+            self.placed -= 1
+            if self.placed < 0:
+                self.placed, self.capacity = None, self.capacity + 1
+        elif self.r.random() < .01:
+            self.placed = self.r.randint(0, 3)
+        waits = self.room_failures != 0 and self.scene < self.room_again
+        if self.crowded and not waits and self.room_coming is None and grown_room(self.first['room'], self.wanted_room) > self.first['room']:
+            self.room_coming = {'room': grown_room(self.first['room'], self.wanted_room), 'wait': self.r.randint(0, 3)}
+        self.wanted_room = wanted_room
         no_answer = self.no_answer <= self.scene < self.no_answer + 200
-        self.bytes = self.bytes if no_answer else wanted_bytes
+        if self.scene > self.unsized_until and self.r.random() < .004:
+            self.unsized_until = self.scene + self.r.randint(1, 20)
+        self.unsized = self.scene <= self.unsized_until
+        at_most = wanted_bytes * (2 if self.unsized else 1)
+        if row and not no_answer:
+            self.bytes, self.counted = at_most, True
         late = False
         if self.turn == 1:
             second = self.second
-            if no_answer or (second['room'] < wanted_room and self.fault != 'no choice by room') or (second['mapped'] < min(wanted_bytes, self.limit) and self.fault != 'no choice by bytes'):
+            if no_answer or (second['room'] < wanted_room and self.fault != 'no choice by room') or (second['mapped'] < min(at_most, self.limit) and self.fault != 'no choice by bytes'):
                 self.small += 1
                 late, self.turn = True, 0
                 second['whole'], second['scene'] = False, 0
                 if self.fault != 'last scene kept behind the late turn':
                     self.valid = False
             else:
-                self.small = self.failures = 0
+                self.small = 0
+                self.answer = self.answer and self.fault == 'the line stays though the frames fit'
+                if not self.step_refused or self.fault == 'a frame that fits ends a refused step\'s wait':
+                    self.failures = 0
+        if self.growing:
+            self.growing['wait'] -= 1
+            if self.growing['wait'] < 0:
+                self.growing = self.grown(self.growing['need'])
         if self.turn == 0 or self.fault == "first set grows in the second one's turn":
             self.rule(self.turn == 0, 'the first set grew in the other one\'s turn')
             need = min((wanted_bytes + STEP - 1) // STEP * STEP, self.limit) - self.first['mapped']
-            self.first['room'] = max(self.first['room'], wanted_room)
+            if not self.plants:
+                self.first['room'] = max(self.first['room'], wanted_room)  # inside the request; plants stand still until the worker's comes
             if need <= 0:
-                self.short, self.given_in_short = False, 0
-            elif self.first_failures == 0 or self.scene >= self.first_again:
-                if not self.stuck and self.free() >= need:
-                    self.first['mapped'] += need
-                    self.short, self.first_failures, self.given_in_short = False, 0, 0
+                self.short, self.owed, self.given_in_short, self.begun_owed = False, False, 0, 0
+            elif self.growing is None and (self.first_failures == 0 or self.scene >= self.first_again):
+                if self.plants:
+                    self.growing = {'need': need, 'wait': self.r.randint(0, 2)}
                 else:
-                    self.first_again = self.scene + (60 << min(self.first_failures, 6))
-                    self.first_failures += 1
-                    self.short, self.asked_back = True, self.scene
+                    self.grown(need)
+        self.crowded = wanted_room * 4 > self.first['room'] * 3
+        self.room_short = self.room_short and self.crowded
         written = (self.first, self.second)[self.turn]
         self.rule(not (self.valid and written['scene'] == self.scene - 1), 'the scene that is asked was built over')
         if self.turn == 1:
             self.rule(written['mapped'] >= min(wanted_bytes, self.limit) and written['room'] >= wanted_room, 'something is left out because of the second set')
         written.update(scene=self.scene, whole=True)
         self.rule(self.free() >= 0 or self.second is None or self.scene - self.asked_back < 3, 'the card is over its end')
-        # While a step is on its way it may: a crowd that grows by more than a heap a trace is caught up with when it stops growing.
-        self.unused_since = self.unused_since + 1 if self.second and late and not self.coming else 0
-        self.rule(self.unused_since <= 2, 'a set stands that no frame can use and no step is coming')
+        # While a step or a larger room is on its way it may: a crowd that grows by more than a heap a trace is caught up with when it stops growing.
+        self.unused_since = self.unused_since + 1 if self.second and late and not self.coming and not self.room_coming and not self.unsized else 0
+        self.rule(self.unused_since <= 2, 'a set stands that no frame can use and nothing is coming')
+        self.user = self.scene if asks else self.user
+        self.rule(not self.second or self.user + HISTORY + 1 >= self.scene, 'a set stands that nobody asked for 600 traces')
 
 
-def run(fault, battles, traces=400):
+class Day:
+    """The sun alone, no torch: RTXDI's memory is refused until trace `free`, then there. It asks for the kept scene (the mark), the scene stands a few
+    traces later, only then EnsureDi is asked, and each refusal waits twice as long (MemoryRefusal)."""
+
+    def __init__(self, seed, fault):
+        r = random.Random(seed)
+        self.free, first, making = r.choice((40, 200, 700, 2000)), r.randint(5, 30), r.randint(1, 6)
+        failures = until = made = 0
+        user, stands, self.back, self.due, self.begun = -9, False, None, None, 0
+        for at in range(first, 8000):
+            if at == self.free:
+                self.due = max(until, at) + making + 2
+            stands = stands and user + HISTORY >= at
+            if stands or user != at - 1:
+                made = 0
+            else:
+                made += 1
+                self.begun += made == 1
+                stands = made > making
+            waits = failures != 0 and at < until
+            if not waits if fault != DAY_FAULT else failures == 0:
+                user = at
+            if stands and not waits:
+                if at >= self.free:
+                    self.back = at
+                    break
+                until, failures = at + (60 << min(failures, 6)), failures + 1
+        self.failures = failures
+
+    def broken(self):
+        if self.back is None:
+            return f'the memory is free from trace {self.free} on and the sun never comes back'
+        if self.back > self.due:
+            return f'the sun is back at trace {self.back}, due at {self.due}'
+        return f'{self.begun} sets begun for {self.failures} refusals' if self.begun > self.failures + 1 else None
+
+
+def run(fault, battles, counts=None):
     broken = []
     for seed in range(battles):
         battle = Battle(seed, fault)
-        crowd, target, row = 100, 100, True
+        # A third each: a crowd that comes into view, one that grows slowly (a step is due while the frames still fit), a view that jumps.
+        crowd, target, row, most = 100, 100, True, (90, 3, 5000)[seed % 3]
+        # Every tenth: whoever asks for the scene leaves for longer than it is kept.
+        traces = 1200 if seed % 10 == 9 else 400
         for at in range(traces):
             if battle.r.random() < .02:
                 target = battle.r.choice((100, 300, 900, 1800, 3500, 5000))
@@ -175,23 +339,38 @@ def run(fault, battles, traces=400):
                 row = not row
             if battle.r.random() < .01:
                 battle.card = max(battle.card + battle.r.choice((-2500, -900, 900, 2500)), battle.first['mapped'])
-            crowd += max(min(target - crowd, 90), -300)
-            battle.trace(row, crowd, 8 * ((crowd // 40) + 1))
+            crowd += max(min(target - crowd, most), -max(most, 300))
+            battle.trace(row, crowd, 8 * ((crowd // 40) + 1), traces == 400 or not 200 < at < 1000)
         # Made and given back again and again: every start needs a reason, and most battles have a handful.
-        battle.rule(battle.made <= 8, f'made {battle.made} times')
+        battle.rule(battle.made <= traces // 50, f'made {battle.made} times')
+        if counts is not None:
+            counts.append((battle.stuck, battle.begun, battle.thrown))
         broken += [f'battle {seed}, {line}' for line in battle.broken[:3]]
+        if fault and broken:
+            break  # one is enough to have found it
     return broken
 
 
 def main():
-    broken = run(None, 300)
+    counts = []
+    broken = run(None, 300, counts)
+    days = [Day(seed, None).broken() for seed in range(300)]
+    broken += [f'day {seed}, {line}' for seed, line in enumerate(days) if line]
     print('\n'.join(broken[:12]))
+    for stuck in (True, False):
+        begun, thrown = ([row[at] for row in counts if row[0] == stuck] for at in (1, 2))
+        print(f"{'the card refuses the first set' if stuck else 'the card gives'}: {len(begun)} battles, new sets begun {sum(begun) / len(begun):.2f} each (most {max(begun)}), "
+              f'thrown away as they came {sum(thrown) / len(thrown):.2f} (most {max(thrown)})')
     missed = []
     for fault in FAULTS:
-        found = run(fault, 300)
+        found = run(fault, 6000)  # up to: some need a crowd that leaves in the very trace a step is refused
         print(f'planted: {fault}: {found[0] if found else "NOT FOUND"}')
         missed += [] if found else [fault]
-    print(f"{'FAIL' if broken or missed else 'PASS'} last scene's room: {len(broken)} rules broken in 300 battles, {len(FAULTS) - len(missed)} of {len(FAULTS)} planted faults found")
+    found = next((line for line in (Day(seed, DAY_FAULT).broken() for seed in range(300)) if line), None)
+    print(f'planted: {DAY_FAULT}: {found or "NOT FOUND"}')
+    missed += [] if found else [DAY_FAULT]
+    faults = len(FAULTS) + 1
+    print(f"{'FAIL' if broken or missed else 'PASS'} last scene's room: {len(broken)} rules broken in 300 battles and 300 days, {faults - len(missed)} of {faults} planted faults found")
     return 1 if broken or missed else 0
 
 
