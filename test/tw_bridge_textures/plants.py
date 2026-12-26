@@ -45,8 +45,8 @@ PLANTS = {
     "old_texture_stays": ([(BRIDGE, "\n    bridge.rt_tint = {};\n", "\n")], [r"2 .*rt_tint: the add-on holds it, the block does not name it", r"3 \d+ of \d+ other shapes", r"3 the smallest set"]),
     "views_left": ([(BRIDGE, "&bridge.rt_volume_torches[1], &bridge.rt_fog_march,", "&bridge.rt_volume_torches[1],")],
                    [r"1 .*rt_fog_march: not in SetTextures", r"1 .*\d+ of \d+ handles", r"3 \d+ of \d+ other shapes", r"3 the smallest set", r"3 let go"]),
-    # More handles than a set has room for.
-    "table_full": ([(BRIDGE, "    if (transferred_count == transferred.size()) {\n", "    if (transferred_count == 40) {\n")], [r"1 .*not made: ", r"[123] "]),
+    # More handles than a set has room for: no set at all, so part 4 finds that reason in place of its own.
+    "table_full": ([(BRIDGE, "    if (transferred_count == transferred.size()) {\n", "    if (transferred_count == 40) {\n")], [r"1 .*not made: ", r"[1234] "]),
     # A set that can not be made: the log without what was refused, the refused one asked for again by the clock, the helper's own status on the page.
     "reason_left_out": ([(BRIDGE, 'renodx::utils::log::w("[Total War] ", bridge.status, unmade);', 'renodx::utils::log::w("[Total War] ", bridge.status);')],
                         [r"4 a refused format: the log", r"4 no video memory: the log", r"4 another error: the log"]),
