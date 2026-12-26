@@ -84,8 +84,8 @@ struct PtConstants {
   // RTXDI_MAX_FLOAT32, unless the player's row shortens them.
   float reach;
   uint32_t flags;  // PT_*
-  // How many bounces a perfect mirror's paths may have more. Only the first draw can be a mirror's (the paths' own surfaces are matte),
-  // so one is used. src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:372, :390, :408.
+  // How many bounces a perfect mirror's paths may have more: with the hits' materials every draw can be a mirror's, without them only the
+  // first one, so one is used. src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:372, :390, :408.
   uint32_t extra_mirror_bounces;
   uint32_t torch_tries;  // of the one light a path's surface takes: how many torches it chooses among
 };

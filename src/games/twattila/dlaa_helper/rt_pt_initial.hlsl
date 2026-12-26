@@ -16,6 +16,9 @@
 // first ray brings it (PT_SKY_FIRST), as NRD-Sample's misses.
 // With PT_LOBES the reflections' texture starts here at no light, its share 1, or 2 with the Fresnel in it (the composite's marks), and
 // the hit distance at the path's own first segment: the reflections' pass leaves these pixels alone then.
+#if defined(RT_HIT_MATERIALS) && !defined(PT_MATTE)
+#define PT_PICTURE_KEPT  // its first paths leave what the pixel's mirrors show (pt_psr_picture)
+#endif
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
@@ -35,6 +38,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     }
     return;
   }
+#if defined(PT_PICTURE_KEPT)
+  if (PT_PSR_ON) pt_psr_picture[pixel] = 0.f;
+#endif
   const RTXDI_PathTracerRandomContext random = RTXDI_InitializePathTracerRandomContext(
       pixel, g_Const.runtime.frameIndex, RTXDI_PT_GENERATE_INITIAL_SAMPLES_RANDOM_SEED, RTXDI_PT_GENERATE_INITIAL_SAMPLES_REPLAY_RANDOM_SEED);
   RTXDI_PTInitialSamplingRuntimeParameters parameters = RTXDI_EmptyPTInitialSamplingRuntimeParameters();

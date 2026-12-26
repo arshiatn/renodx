@@ -23,7 +23,17 @@ RWTexture2D<float4> pt_psr_motion : register(u148);    // xy pixels to last fram
 RWTexture2D<float4> pt_psr_normal : register(u149);    // the normal as the mirrors show it, the roughness
 RWTexture2D<uint> pt_psr_albedo : register(u150);      // the base colour, linear, 11, 11 and 10 bits
 RWTexture2D<uint> pt_psr_specular : register(u151);    // the specular albedo, the same
+#if defined(RT_HIT_MATERIALS)
+// What stands for the pixel in the reuse (PtPictureOf): the first surface behind its mirrors that is no lone mirror itself, its normal as
+// they show it and the way there from the pixel's surface (metres), 0 where none is met. The initial pass writes it at every pixel, and no
+// draw changes it, while the record above goes on or ends by one: polished stone's shine is a mirror's draw too.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/GenerateInitialSamples.hlsl:83-89 (a plane of its own beside the
+// record, u_NeighborSelectionGBuffer; its view depth is made by the reader, who has the pixel's ray); where it ends: spec:rtxpt@303b408:
+// Rtxpt/Shaders/PathTracer/PathTracerDenoisingLayersHandleHit.hlsli:119, :186, :273.
+RWTexture2D<float4> pt_psr_picture : register(u183);
+#else
 RWTexture2D<float> pt_psr_depth : register(u183);      // Matched ReSTIR Neighbours alone (else null): the picture's view depth
+#endif
 #define PT_PSR_STAMP float((g_Const.runtime.frameIndex & 0x7FFFFFu) + 1u)
 
 struct PtPsr {

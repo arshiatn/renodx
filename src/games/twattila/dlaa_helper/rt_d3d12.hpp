@@ -9690,7 +9690,7 @@ class RtScene12 {
           const PtKernel final_shading = (lobes ? PT_FINAL : PT_FINAL_MATTE);
           const PtKernel select = (lobes ? PT_SELECT : PT_SELECT_MATTE);
           // No picture shows a frame without the shine that runs its code all the same: the log names what runs.
-          const PipelineSet& pt_kernels = ((HitsReadMaterials() && !pt_material_set_.pipelines.empty()) ? pt_material_set_ : pt_set_);
+          const PipelineSet& pt_kernels = (PtReadsMaterials() ? pt_material_set_ : pt_set_);
           if (std::string ran = std::format("{} {} {}{}", PT_KERNELS[initial].stem, PT_KERNELS[temporal].stem, PT_KERNELS[spatial].stem,
                                             (&pt_kernels == &pt_material_set_) ? " with materials" : "");
               ran != pt_ran_) {
@@ -14389,7 +14389,7 @@ class RtScene12 {
   static constexpr DXGI_FORMAT PT_DUP_MAP_FORMAT = DXGI_FORMAT_R8G8_UNORM;
   static constexpr DXGI_FORMAT PT_SMOOTHED_FORMAT = DXGI_FORMAT_R16_FLOAT;
   static constexpr UINT PT_RESERVOIR_BYTES = 64;
-  // What the mirrors show (rt_pt_psr.hlsli): 32 bytes a pixel, and 2 more with Matched ReSTIR Neighbours.
+  // What the mirrors show (rt_pt_psr.hlsli): 32 bytes a pixel, and 2 more with Matched ReSTIR Neighbours, or 8 with the hits' materials.
   static constexpr std::array<DXGI_FORMAT, PsrShare::COUNT> PT_PSR_FORMATS = {DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_UINT,
                                                                                DXGI_FORMAT_R32_UINT};
   // Its views, null where a resource is not there.
@@ -14417,7 +14417,7 @@ class RtScene12 {
     for (UINT plane = 0; plane < pt_psr_.size(); ++plane) {
       Written(pt_psr_[plane].Get(), PT_PSR_FORMATS[plane], PT_PSR_PLANES + plane);
     }
-    Written(pt_psr_depth_.Get(), DXGI_FORMAT_R16_FLOAT, PT_PSR_DEPTH);
+    Written(pt_psr_depth_.Get(), pt_psr_depth_ ? pt_psr_depth_->GetDesc().Format : DXGI_FORMAT_R16_FLOAT, PT_PSR_DEPTH);
 #if defined(RENODX_PT_REUSE_TESTS)
     const auto structured = [&](const ComPtr<ID3D12Resource>& buffer, UINT bytes, UINT descriptor) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
@@ -16147,10 +16147,19 @@ class RtScene12 {
 #endif
     if (bytes >= pt_refused_bytes_) return false;
     const uint64_t pixels = uint64_t{width} * height;
-    const uint64_t psr_bytes = pixels * (passes.select ? 34 : 32);  // rt_pt_psr.hlsli
+    // rt_pt_psr.hlsli: pt_psr_picture where the hits' materials are read, pt_psr_depth where Matched ReSTIR Neighbours alone asks.
+    const bool picture = PtReadsMaterials();
+    const DXGI_FORMAT depth_format = picture ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R16_FLOAT;
+    const bool depth_kept = picture || passes.select;
+    if (pt_psr_depth_ && (!depth_kept || pt_psr_depth_->GetDesc().Format != depth_format)) {
+      if (!WaitFor(own_value_)) return false;  // lists that ran may read it still
+      pt_psr_depth_.Reset();
+      WritePtViews();
+    }
+    const uint64_t psr_bytes = pixels * (32 + (picture ? 8 : (passes.select ? 2 : 0)));
     const bool maps = passes.duplication_map || passes.smoothed_map;
     const bool sized = pt_size_ == std::array{width, height};
-    const auto psr_lacks = [&] { return !pt_psr_[0] || (passes.select && !pt_psr_depth_); };
+    const auto psr_lacks = [&] { return !pt_psr_[0] || (depth_kept && !pt_psr_depth_); };
     bool psr = mirrors && bytes + psr_bytes < pt_psr_refused_bytes_;
     if (sized && static_cast<bool>(pt_selection_) == passes.select && static_cast<bool>(pt_dup_map_) == maps && !(psr && psr_lacks())) return true;
     // One table for every slot: its views change once the GPU is past every list that may read them, and what they named goes then.
@@ -16160,7 +16169,6 @@ class RtScene12 {
     }
     if (!passes.select) {
       pt_selection_.Reset();
-      pt_psr_depth_.Reset();
     }
     if (!maps) {
       pt_sample_ids_.Reset();
@@ -16208,7 +16216,7 @@ class RtScene12 {
              && std::ranges::all_of(pt_previous_surface_, [&](auto& plane) { return texture(std::addressof(plane), DXGI_FORMAT_R32_UINT); })
              && (!maps || (texture(std::addressof(pt_sample_ids_), DXGI_FORMAT_R32_UINT) && texture(std::addressof(pt_dup_map_), PT_DUP_MAP_FORMAT)
                            && std::ranges::all_of(pt_smoothed_, [&](auto& map) { return texture(std::addressof(map), PT_SMOOTHED_FORMAT); })))
-             && (!psr || (psr_planes() && (!passes.select || texture(std::addressof(pt_psr_depth_), DXGI_FORMAT_R16_FLOAT))))
+             && (!psr || (psr_planes() && (!depth_kept || texture(std::addressof(pt_psr_depth_), depth_format))))
 #if defined(RENODX_PT_REUSE_TESTS)
              // A new buffer holds zeros (no D3D12_HEAP_FLAG_CREATE_NOT_ZEROED): the truth's sum starts there.
              && (test.reuse.partners == 0
@@ -22783,6 +22791,10 @@ class RtScene12 {
   }
   // Whether the rays' hits read the materials: the scene keeps what it has of them while the row is off, for its next frame on.
   [[nodiscard]] bool HitsReadMaterials() const { return materials_on_ && hit_materials_.Made(); }
+#if defined(RENODX_UNIFIED_PT_MODULE)
+  // Whether ReSTIR PT runs its kernels that read them: once they are made.
+  [[nodiscard]] bool PtReadsMaterials() const { return HitsReadMaterials() && !pt_material_set_.pipelines.empty(); }
+#endif
   // `own`, or while the hits read the placed draws' materials its twin whose hits read them (build.ps1 DxcMaterials), made at its first
   // need. Builds apart, as NVIDIA's sample compiles its passes anew for a material feature [NV: RTXPT 303b408 PTPipelineBaker.cpp:571].
   ID3D12PipelineState* WithMaterials(ID3D12PipelineState* own) {

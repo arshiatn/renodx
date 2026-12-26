@@ -127,7 +127,8 @@ struct PtFrame {
 };
 
 // The path lengths' room in a reservoir (rt_pt_reservoir.hlsli Data2.w, -D PT_BODY_POINTS=3): 4 bits. SetPtQuality's most bounces, 8, and
-// MakePtConstants' maxRcVertexLength, and a mirror's one bounce more (RAB_PathTrace).
+// MakePtConstants' maxRcVertexLength, and a mirror's one bounce more (RAB_PathTrace; these builds never read the hits' materials, whose
+// mirrors may take the whole budget).
 static_assert(8 + 3 + 1 + 1 < 16);
 
 // A light point's number in a reservoir (rt_pt_reservoir.hlsli Data0.y, -D PT_BODY_POINTS=3): 4 bits. The tries', then 13 newcomers, 14 the
