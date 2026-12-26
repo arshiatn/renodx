@@ -8,6 +8,15 @@ function Write-ChangedText([string]$Source, [string]$Out, [string]$Old, [string]
   [IO.File]::WriteAllText($Out, $text.Replace($Old, $New.Replace("`r`n", "`n")))
 }
 
+# clang's words that put `$Changed` in the place of this tree's `$Source` (its file overlay, `$Changed`.yaml): a planted fault without a copy of the
+# folder. Each fault has files of its own, so the programs can be compiled in any order and side by side.
+function Get-OverlayWords([string]$Source, [string]$Changed) {
+  $entry = [ordered]@{ version = 0; 'case-sensitive' = 'false'; 'use-external-names' = $false
+                       roots = @([ordered]@{ name = $Source; type = 'file'; 'external-contents' = $Changed }) }
+  [IO.File]::WriteAllText("$Changed.yaml", (ConvertTo-Json $entry -Depth 5))
+  '-Xclang', '-ivfsoverlay', '-Xclang', "$Changed.yaml"
+}
+
 # Torch and Fire Shadows' pick (sss_lights.cs_5_0.hlsl of `$Twattila`) with the score it had before NVIDIA's, as `$Out`: what the
 # tests hold against older commits' picks. Compiled with /I `$Twattila and its two forms' defines.
 function Write-LightsWithOldScore([string]$Twattila, [string]$Out) {

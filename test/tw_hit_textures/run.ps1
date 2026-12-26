@@ -9,8 +9,10 @@
 # than five resets in a minute. `life` and its faults life:rows and life:value: -Kind exclusive.
 # `cell@fault`: a fault planted in the text of the add-on's or the helper's header ($Faults), an exe of its own in a folder of its name,
 # whose cell must fail (exit 1).
+# build_cache: side by side
 param([ValidateSet('build', 'table', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 360, [int]$Threads = 4, [switch]$Validate, [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force -Path "$out\embed" | Out-Null
@@ -52,18 +54,14 @@ if ($Step -eq 'build') {
   if ($LASTEXITCODE -ne 0) { throw 'compile failed' }
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /clang:-fno-access-control /DNOMINMAX /DWIN32=1 /DRENODX_TW_TEST_HIT_TEXTURES -Wno-missing-field-initializers /I $root "$PSScriptRoot\table.cpp" "$root\src\games\twattila\dlaa_helper\remix\rtx_texture_streaming.cpp" /Fe:table.exe /link /OPT:REF /OPT:ICF user32.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'compile failed: table.cpp' }
-  Copy-Item -Force "$out\hit_textures.exe" "$out\renodx-tw-dlaa64.exe"  # the bridge starts its helper by this name beside itself
   $twattila = "$root\src\games\twattila"
   foreach ($fault in $Faults) {
-    $changed = "$out\$($fault.Name)\src\games\twattila"
-    New-Item -ItemType Directory -Force -Path "$changed\dlaa_helper" | Out-Null
-    foreach ($folder in '', '\dlaa_helper') { Copy-Item -Force "$twattila$folder\*.h", "$twattila$folder\*.hpp" "$changed$folder" }
-    $text = [IO.File]::ReadAllText("$twattila\$($fault.File)")
-    if (([regex]::Matches($text, [regex]::Escape($fault.From))).Count -ne 1) { throw "$($fault.File) has no single '$($fault.From)'" }
-    [IO.File]::WriteAllText("$changed\$($fault.File)", $text.Replace($fault.From, $fault.To))
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /clang:-fno-access-control /DNOMINMAX /DWIN32=1 /DRENODX_TW_TEST_HIT_TEXTURES -Wno-missing-field-initializers /I "$out\$($fault.Name)" /I $root /I $out /I $twattila /I "$twattila\dlaa_helper" /I "$root\external\reshade" /I "$root\external\reshade\include" /I "$root\external\frozen\include" /I "$root\external\Detours\include" /I "$root\external\gtl\include" "$PSScriptRoot\tests.cpp" "$twattila\dlaa_helper\remix\rtx_texture_streaming.cpp" "/Fo:$out\$($fault.Name)\" "/Fe:$($fault.Name)\hit_textures.exe" /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib dxguid.lib
+    $changed = "$out\$($fault.Name)\$(Split-Path -Leaf $fault.File)"
+    New-Item -ItemType Directory -Force -Path "$out\$($fault.Name)" | Out-Null
+    Write-ChangedText "$twattila\$($fault.File)" $changed $fault.From $fault.To
+    $overlay = Get-OverlayWords "$twattila\$($fault.File)" $changed
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /clang:-fno-access-control /DNOMINMAX /DWIN32=1 /DRENODX_TW_TEST_HIT_TEXTURES -Wno-missing-field-initializers @overlay /I $root /I $out /I "$root\external\reshade" /I "$root\external\reshade\include" /I "$root\external\frozen\include" /I "$root\external\Detours\include" /I "$root\external\gtl\include" "$PSScriptRoot\tests.cpp" "$twattila\dlaa_helper\remix\rtx_texture_streaming.cpp" "/Fe:$($fault.Name)\hit_textures.exe" /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib dxguid.lib
     if ($LASTEXITCODE -ne 0) { throw "compile failed: $($fault.Name)" }
-    Copy-Item -Force "$out\$($fault.Name)\hit_textures.exe" "$out\$($fault.Name)\renodx-tw-dlaa64.exe"
   }
   exit 0
 }
@@ -80,7 +78,9 @@ try {
   Set-Location -LiteralPath $out
   foreach ($cell in $(if ($Cells) { $Cells -split ',' } else { & "$out\hit_textures.exe" list; $Faults | ForEach-Object { "$($_.Cell)@$($_.Name)" } })) {
     $asked, $planted = $cell -split '@'
-    $process = Start-Process -FilePath $(if ($planted) { "$out\$planted\hit_textures.exe" } else { "$out\hit_textures.exe" }) -ArgumentList $asked -PassThru -NoNewWindow -RedirectStandardOutput "$out\$($cell -replace ':', '_').txt" -RedirectStandardError "$out\$($cell -replace ':', '_').err.txt"
+    $folder = if ($planted) { "$out\$planted" } else { $out }
+    Copy-Item -Force "$folder\hit_textures.exe" "$folder\renodx-tw-dlaa64.exe"  # the bridge starts its helper by this name beside itself
+    $process = Start-Process -FilePath "$folder\hit_textures.exe" -ArgumentList $asked -PassThru -NoNewWindow -RedirectStandardOutput "$out\$($cell -replace ':', '_').txt" -RedirectStandardError "$out\$($cell -replace ':', '_').err.txt"
     $null = $process.Handle
     if (-not $process.WaitForExit($LimitSeconds * 1000)) { $process.Kill(); $process.WaitForExit(); "$cell : STOPPED at $LimitSeconds s"; ++$failed; break }
     Get-Content "$out\$($cell -replace ':', '_').txt"

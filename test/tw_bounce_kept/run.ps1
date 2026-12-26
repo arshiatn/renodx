@@ -3,11 +3,10 @@
 # PATH_KEEP_LIGHT pinned to dlaa_bridge.h's PATH_KEEP_LIGHT_FRAMES), then the tests on the GPU at 4K under a SHARED ticket
 # of tools\tw's GPU lock: bounce_kept.exe once without RENODX_TW_BOUNCE_STEP (parts 1-2 on the
 # player's path, P4 skipped) and once with it (P4, the readout), the rest with it. -Mutants: each mutant
-# applied to a copy of src in the test folder (the worktree is never written), its static bars and its exe's run; each
+# is a changed copy of its one file in the test folder (the worktree is never written), its static bars and its exe's run; each
 # must fail with a FAIL line naming one of its Kills bars (the tests' CHECKs and the static bars name theirs), else NOT
 # KILLED; one that does not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those mutants alone (chunks:
-# the src copy, about 70 MB, is mirrored by robocopy: only changed files written after the first run; each mutant's exe
-# deleted after its run). The controls C1 (does not build) and C2 (M24 meant
+# each mutant's exe is deleted after its run). The controls C1 (does not build) and C2 (M24 meant
 # for P3 alone) run only when -Only names them, and each must fail the run.
 # Needs a twattila build's include folder (rt_scene.hpp's embedded shaders): -Include, by default build\twattila.include
 # (the x64 build's; the x86 test takes the same byte arrays); and for tests_ryse.exe (amd64 only) Ryse's, -RyseInclude,
@@ -18,7 +17,9 @@
 # held while the run waits for its ticket).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [string]$RyseInclude = '',
       [switch]$Mutants, [string[]]$Only = @(), [switch]$DebugLayer, [string]$OutDir = '', [switch]$SkipBuild)
+# build_cache: side by side
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($RyseInclude -eq '') { $RyseInclude = Join-Path $repairRoot 'build\rysesonofrome.include' }
@@ -27,26 +28,27 @@ $testRoot = Join-Path $repairRoot 'test\tw_bounce_kept'
 $external = Join-Path $repairRoot 'external'
 $ryse = ($Architecture -eq 'amd64')
 
-# B7 and R-907's pins: the static bars over a source root (the worktree, or a mutant's copy). Returns the failed bars' lines.
-function Test-StaticBars([string]$Root) {
-  $games = Join-Path $Root 'src\games'
+# B7 and R-907's pins: the static bars over the worktree, with `$Changed` in the place of a mutant's `$File`. Returns the failed bars' lines.
+function Test-StaticBars([string]$File = '', [string]$Changed = '') {
+  $games = Join-Path $repairRoot 'src\games'
+  $at = { param($name) if ($File -and $name -eq $File) { $Changed } else { Join-Path $games $name } }
   $code = { param($file) @(Get-Content -LiteralPath $file | Where-Object { $_ -notmatch '^\s*//' }) }
   $count = { param($lines, $pattern) @($lines | Where-Object { $_ -match $pattern }).Count }
   $failed = @()
   $headers = @(Get-ChildItem -Path (Join-Path $games 'twattila'), (Join-Path $games 'rysesonofrome'), (Join-Path $games 'twshogun2completeedition') -Filter *.hpp)
-  $old = ($headers | ForEach-Object { & $count (& $code $_.FullName) 'bounced_frame \+ 1' } | Measure-Object -Sum).Sum
+  $old = ($headers | ForEach-Object { & $count (& $code (& $at $_.FullName.Substring($games.Length + 1))) 'bounced_frame \+ 1' } | Measure-Object -Sum).Sum
   if ($old -ne 0) { $failed += "B7 'bounced_frame + 1' lines: $old (want 0)" }
-  $core = & $code (Join-Path $games 'twattila\rt_core.hpp')
+  $core = & $code (& $at 'twattila\rt_core.hpp')
   if ((& $count $core 'applied_bounce_frame \+ 1 >=') -ne 1) { $failed += "B7 'applied_bounce_frame + 1 >=' lines: want 1" }
   $lately = & $count $core 'RaysBounceLately\(\)'
   if ($lately -ne 3) { $failed += "B7 'RaysBounceLately()' lines: $lately (want 3: its definition, Update's answer, Trace)" }
   if ((& $count $core 'HELD_AFTER_SKY_FRAMES = 15;') -ne 1) { $failed += "R-907 'HELD_AFTER_SKY_FRAMES = 15;' lines: want 1" }
   foreach ($file in 'twattila\rt_core.hpp', 'twattila\light_bounce.hpp', 'rysesonofrome\light_bounce.hpp') {
-    $held = & $count (& $code (Join-Path $games $file)) 'bool\* held'
+    $held = & $count (& $code (& $at $file)) 'bool\* held'
     if ($held -ne 1) { $failed += "R-907 $file 'bool* held' lines: $held (want 1)" }
   }
   foreach ($file in 'twattila\light_bounce.hpp', 'rysesonofrome\light_bounce.hpp') {
-    $lines = & $code (Join-Path $games $file)
+    $lines = & $code (& $at $file)
     $field = & $count $lines 'bool traced_rays = false;'
     $reset = & $count $lines '^\s*objects\.traced_rays = false;'
     $argument = & $count $lines 'objects\.traced_rays, &held(\);|,)'
@@ -59,8 +61,8 @@ function Test-StaticBars([string]$Root) {
     }
   }
   # The readout's tile (r907fx2): light_bounce.hpp STEP_TILE = the shader's STEP_THREADS x STEP_TEXELS.
-  $stepTile = [regex]::Match((Get-Content -LiteralPath (Join-Path $games 'twattila\light_bounce.hpp') -Raw), 'constexpr UINT STEP_TILE = (\d+);')
-  $stepShader = Get-Content -LiteralPath (Join-Path $games 'twattila\light_bounce_step.cs_5_0.hlsl') -Raw
+  $stepTile = [regex]::Match((Get-Content -LiteralPath (& $at 'twattila\light_bounce.hpp') -Raw), 'constexpr UINT STEP_TILE = (\d+);')
+  $stepShader = Get-Content -LiteralPath (& $at 'twattila\light_bounce_step.cs_5_0.hlsl') -Raw
   $stepThreads = [regex]::Match($stepShader, '#define STEP_THREADS (\d+)')
   $stepTexels = [regex]::Match($stepShader, '#define STEP_TEXELS (\d+)')
   if (-not ($stepTile.Success -and $stepThreads.Success -and $stepTexels.Success) -or
@@ -69,7 +71,7 @@ function Test-StaticBars([string]$Root) {
   }
   # The step's roundings: STEP_RELATIVE's count = STEP_TEXELS^2 adds in a thread + log2(STEP_THREADS^2) tree levels
   # (an 8 x 8 split keeps STEP_TILE 64 but rounds 70 times).
-  $stepRelative = [regex]::Match((Get-Content -LiteralPath (Join-Path $games 'twattila\light_bounce.hpp') -Raw), 'constexpr double STEP_RELATIVE = (\d+)\.0 / 16777216\.0;')
+  $stepRelative = [regex]::Match((Get-Content -LiteralPath (& $at 'twattila\light_bounce.hpp') -Raw), 'constexpr double STEP_RELATIVE = (\d+)\.0 / 16777216\.0;')
   if ($stepThreads.Success -and $stepTexels.Success) {
     $groupThreads = [int]$stepThreads.Groups[1].Value * [int]$stepThreads.Groups[1].Value
     $levels = [Math]::Log($groupThreads, 2)
@@ -78,15 +80,15 @@ function Test-StaticBars([string]$Root) {
       $failed += "R-907 step roundings: STEP_RELATIVE $($stepRelative.Groups[1].Value) x 2^-24, the shader's $($stepTexels.Groups[1].Value)^2 + log2($groupThreads) = $roundings (want equal)"
     }
   }
-  $shown = & $count (& $code (Join-Path $games 'rysesonofrome\light_bounce.hpp')) 'history_shown'
+  $shown = & $count (& $code (& $at 'rysesonofrome\light_bounce.hpp')) 'history_shown'
   if ($shown -ne 4) { $failed += "R-907 Ryse history_shown lines: $shown (want 4: field, reset, input, set)" }
-  if ((& $count (& $code (Join-Path $games 'twattila\rt_scene.hpp')) '\|\| !PathsReplaceAmbient\(\)\) return \{\};') -ne 1) {
+  if ((& $count (& $code (& $at 'twattila\rt_scene.hpp')) '\|\| !PathsReplaceAmbient\(\)\) return \{\};') -ne 1) {
     $failed += "B7 OnPathAmbientDraw's PathsReplaceAmbient(): want 1"
   }
   # SHOULD 2: the add-on's keep ends within the helper's learned-light keep, one value (dlaa_bridge.h) for both.
-  $bridge = Get-Content -LiteralPath (Join-Path $games 'twattila\dlaa_bridge.h') -Raw
+  $bridge = Get-Content -LiteralPath (& $at 'twattila\dlaa_bridge.h') -Raw
   $match = [regex]::Match($bridge, 'constexpr uint32_t PATH_KEEP_LIGHT_FRAMES = (\d+);')
-  $helper = & $code (Join-Path $games 'twattila\dlaa_helper\rt_d3d12.hpp')
+  $helper = & $code (& $at 'twattila\dlaa_helper\rt_d3d12.hpp')
   $keeps = @($helper | ForEach-Object { [regex]::Matches($_, 'path_ambient_frame_ \+ (\d+) >= frame') } | ForEach-Object { $_.Groups[1].Value })
   if (-not $match.Success -or $keeps.Count -ne 3 -or @($keeps | Where-Object { $_ -ne $match.Groups[1].Value }).Count -ne 0) {
     $failed += "helper pin: PATH_KEEP_LIGHT_FRAMES $($match.Groups[1].Value), the helper's keeps: $($keeps -join ', ') (want 3: the own sky's history, the light kept, its age; each that value)"
@@ -94,12 +96,12 @@ function Test-StaticBars([string]$Root) {
   # R-1652: the games whose own passes call TraceLightBounce (tests.cpp part 7 plays their two orders).
   $once = { param($file, $lines, $texts) foreach ($text in $texts) { $found = & $count $lines ([regex]::Escape($text)); if ($found -ne 1) { "S7 $file '$text' lines: $found (want 1)" } } }
   foreach ($game in 'divinity2originalsindefinitive', 'divinityoriginalsinenhanced') {
-    $lines = & $code (Join-Path $games "$game\ray_tracing.hpp")
+    $lines = & $code (& $at "$game\ray_tracing.hpp")
     $failed += @(& $once $game $lines @('bounce.traced_rays, &held)', 'bounce.resolved[shown]', 'bounce.resolved_positions[shown]', '(history_continues ? 1.f : 0.f)', '(held ? previous : current)',
                                        'history_stands && paths_sky == bounce.paths_sky', 'bounce.traced_rays = false;'))
     if ((& $count $lines 'PathsBringSky') -ne 0) { $failed += "S7 $game PathsBringSky: want none" }
   }
-  $lines = & $code (Join-Path $games 'expeditionsrome\ray_tracing.hpp')
+  $lines = & $code (& $at 'expeditionsrome\ray_tracing.hpp')
   $failed += @(& $once 'expeditionsrome' $lines @('(history_continues ? 1.f : 0.f)', 'paths_sky = runtime.path_ambient_on', 'state.resolved_index = current',
                                                 'state.resolved_frame + 1 == frame && paths_sky == state.resolved_sky'))
   $sky = @($lines | Select-String -SimpleMatch 'paths_sky = runtime.path_ambient_on' | ForEach-Object { $_.LineNumber })
@@ -108,7 +110,7 @@ function Test-StaticBars([string]$Root) {
   return $failed
 }
 
-$static = @(Test-StaticBars $repairRoot)
+$static = @(Test-StaticBars)
 if ($static.Count -ne 0) { $static | ForEach-Object { Write-Host "FAIL $_" }; throw 'Bounce kept static bars failed' }
 Write-Host 'B7 static bars, R-907 pins and the helper pin: ok'
 
@@ -119,11 +121,11 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Set-Location -LiteralPath $OutDir
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
-# `$Source`: tests.cpp (twattila's embedded shaders) or tests_ryse.cpp (Ryse's).
-function Build-Test([string]$Root, [string]$Source, [string]$Exe) {
+# `$Source`: tests.cpp (twattila's embedded shaders) or tests_ryse.cpp (Ryse's). `$Overlay`: clang's words for a mutant's changed file.
+function Build-Test([string]$Source, [string]$Exe, [string[]]$Overlay = @()) {
   $embed = if ($Source -eq 'tests_ryse.cpp') { $RyseInclude } else { $Include }
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 `
-    -Wno-deprecated-declarations /I $Root /I $repairRoot /I $embed /I "$external\reshade" /I "$external\frozen\include" `
+    -Wno-deprecated-declarations @Overlay /I $repairRoot /I $embed /I "$external\reshade" /I "$external\frozen\include" `
     /I "$external\Detours\include" /I "$external\gtl\include" "$testRoot\$Source" "/Fe:$Exe" /link /OPT:REF /OPT:ICF `
     "$external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib | Out-Host
   return $LASTEXITCODE
@@ -278,37 +280,28 @@ if ($SkipBuild) {
 } else {
   $runs = @(@{ Name = 'test'; Exe = $testExe; Static = @(); Step = ''; Expect = 'Part 4: skipped' },
             @{ Name = 'test'; Exe = $testExe; Static = @(); Step = '1'; Expect = "Part 4: the readout's frame" })
-  if ((Build-Test $repairRoot 'tests.cpp' $testExe) -ne 0) { throw 'Bounce kept test compile failed' }
+  if ((Build-Test 'tests.cpp' $testExe) -ne 0) { throw 'Bounce kept test compile failed' }
   if ($ryse) {
     $runs += @{ Name = 'test'; Exe = (Join-Path $OutDir 'bounce_kept_ryse.exe'); Static = @(); Step = '1'; Expect = 'BOUNCE KEPT RYSE PASS' }
-    if ((Build-Test $repairRoot 'tests_ryse.cpp' $runs[2].Exe) -ne 0) { throw 'Bounce kept Ryse test compile failed' }
+    if ((Build-Test 'tests_ryse.cpp' $runs[2].Exe) -ne 0) { throw 'Bounce kept Ryse test compile failed' }
   }
   if ($Mutants) {
-    $copy = Join-Path $OutDir 'mutant_root'
-    # Mirrored (a file left mutated by a cut run differs in size or time, so robocopy writes it back); exit 8+ = failed.
-    & robocopy (Join-Path $repairRoot 'src') (Join-Path $copy 'src') /MIR /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Host
-    if ($LASTEXITCODE -ge 8) { throw "mutant src mirror failed (robocopy $LASTEXITCODE)" }
     foreach ($mutant in $mutantList) {
       $source = if ($mutant.Exe) { $mutant.Exe } else { 'tests.cpp' }
       if ($source -eq 'tests_ryse.cpp' -and -not $ryse) { continue }
-      $file = Join-Path $copy "src\games\$($mutant.File)"
-      $original = [IO.File]::ReadAllText($file)
-      $text = $original.Replace("`r`n", "`n")
+      $file = Join-Path $repairRoot "src\games\$($mutant.File)"
+      $text = [IO.File]::ReadAllText($file).Replace("`r`n", "`n")
       foreach ($edit in @(@($mutant.Old, $mutant.New), @($mutant.Old2, $mutant.New2))) {
         if ($null -eq $edit[0]) { continue }
         $found = ([regex]::Matches($text, [regex]::Escape($edit[0]))).Count
         if ($found -ne 1) { throw "mutant $($mutant.Name): its text found $found times in $($mutant.File)" }
         $text = $text.Replace($edit[0], $edit[1])
       }
-      [IO.File]::WriteAllText($file, $text)
-      try {
-        $exe = Join-Path $OutDir "bounce_kept_$($mutant.Name).exe"
-        $static = @(Test-StaticBars $copy)
-        $built = Build-Test $copy $source $exe
-        $runs += @{ Name = $mutant.Name; Exe = $(if ($built -eq 0) { $exe } else { '' }); Static = $static; Kills = $mutant.Kills; Step = '1' }
-      } finally {
-        [IO.File]::WriteAllText($file, $original)
-      }
+      $changed = Join-Path $OutDir "$($mutant.Name)_$(Split-Path -Leaf $file)"
+      [IO.File]::WriteAllText($changed, $text)
+      $exe = Join-Path $OutDir "bounce_kept_$($mutant.Name).exe"
+      $built = Build-Test $source $exe (Get-OverlayWords $file $changed)
+      $runs += @{ Name = $mutant.Name; Exe = $(if ($built -eq 0) { $exe } else { '' }); Static = @(Test-StaticBars $mutant.File $changed); Kills = $mutant.Kills; Step = '1' }
     }
   }
   $runs | Export-Clixml -LiteralPath $plan

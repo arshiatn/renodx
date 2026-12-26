@@ -8,6 +8,7 @@
 # numbers come from are looked up in it ('' or no such folder: said, not checked).
 param([string]$Nrd = '', [string]$Sample = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nvsdk\newest_1221\NRD-Sample_1222'),
       [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '')
+# build_cache: side by side
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $sampleCommit = 'a4f1be9'
@@ -207,13 +208,14 @@ Set-Content -LiteralPath (Join-Path $testBuild 'rt_recorder_build.h') -Value '#p
 # The helper's header and the settings it takes in, one text for the mutants.
 $between = "`n//// nrd_d3d12.hpp`n"
 $text = [IO.File]::ReadAllText((Join-Path $root 'src\games\twattila\nrd_settings.hpp')).Replace("`r`n", "`n") + $between + [IO.File]::ReadAllText($header).Replace("`r`n", "`n")
-$helperCopy = Join-Path $testBuild 'dlaa_helper'  # beside the settings' copy, as in the tree
-New-Item -ItemType Directory -Force -Path $helperCopy | Out-Null
 
-# The test over `source` as the two headers, as `name`.exe.
+# The test over `source` as the two headers, in a folder of their own as they lie in the tree, as `name`.exe.
 function Build-Header([string]$source, [string]$name) {
+  $copy = Join-Path $testBuild $name
+  $helperCopy = Join-Path $copy 'dlaa_helper'
+  New-Item -ItemType Directory -Force -Path $helperCopy | Out-Null
   $settings, $helper = $source.Split([string[]]@($between), [StringSplitOptions]::None)
-  [IO.File]::WriteAllText((Join-Path $testBuild 'nrd_settings.hpp'), $settings)
+  [IO.File]::WriteAllText((Join-Path $copy 'nrd_settings.hpp'), $settings)
   [IO.File]::WriteAllText((Join-Path $helperCopy 'nrd_d3d12.hpp'), $helper)
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /Od /MT /DNOMINMAX -I $helperCopy -I $testBuild -I (Split-Path $header) -I (Split-Path $PSScriptRoot) "-imsvc$Nrd" "$PSScriptRoot\tests.cpp" "/Fe:$name.exe" /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'NRD settings test compile failed' }
