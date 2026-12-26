@@ -5,7 +5,6 @@ an error about our own builds, in any play, that KNOWN does not explain; a play 
 before it. A warning is a find to read, not red.
 """
 import collections
-import filecmp
 import pathlib
 import re
 import sys
@@ -66,9 +65,14 @@ def files(name):
     return sorted(path.name for pattern in ("output_*.bin", "digest_*.txt") for path in (folder / name).glob(pattern))
 
 
+# Without an output's head (rt_recording.h FileHeader, 96 bytes): its last field names the helper's build, which no other helper shares.
+def content(name, file):
+    return (folder / name / file).read_bytes()[96 if file.startswith("output_") else 0:]
+
+
 def same(a, b):
     names = files(a)
-    return bool(names) and names == files(b) and all(filecmp.cmp(folder / a / name, folder / b / name, shallow=False) for name in names)
+    return bool(names) and names == files(b) and all(content(a, name) == content(b, name) != b"" for name in names)
 
 
 on_rows = ["on"] + [f"on_{index}" for index in range(1, recordings)]
