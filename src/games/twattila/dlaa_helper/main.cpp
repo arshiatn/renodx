@@ -1201,15 +1201,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   Recorder recorder = {.at = record_number(L"RENODX_TW_RECORD_AT", UINT32_MAX), .frames = record_frames};
   const std::filesystem::path record_marker = std::filesystem::path(folder) / L"renodx_record_now";
   // A recorder's line into the helper's log and <folder>\recorder.log (kept when the helper's log is not: another process
-  // holding it, a helper started again).
-  const auto say = [&](const std::string& line) {
-    LogWithTime(line.c_str());
-    SYSTEMTIME now;
+  // holding it, a helper started again). It never throws: `record`'s handler writes its line where no memory was left.
+  const std::filesystem::path record_log = record_folder / L"recorder.log";
+  const auto write_line = [&record_log](const char* line) {
+    LogWithTime(line);
+    SYSTEMTIME now = {};
     GetLocalTime(&now);
+    if (FILE* const file = _wfsopen(record_log.c_str(), L"a", _SH_DENYNO); file != nullptr) {
+      std::fprintf(file, "%02d:%02d:%02d pid %lu %s\n", now.wHour, now.wMinute, now.wSecond, GetCurrentProcessId(), line);
+      std::fclose(file);
+    }
+  };
+  const auto say = [&](const std::string& line) {
     std::error_code ignored;
     std::filesystem::create_directories(record_folder, ignored);
-    std::ofstream(record_folder / L"recorder.log", std::ios::app)
-        << std::format("{:02}:{:02}:{:02} pid {} {}\n", now.wHour, now.wMinute, now.wSecond, GetCurrentProcessId(), line);
+    write_line(line.c_str());
   };
   // A throw on its way (no memory at the commit limit: the snapshot, the start, a line's words; a request's own stays
   // in RecordRequest) never ends the helper (R-2222b): its line, a start on its way given up (its folder gets no
@@ -1274,7 +1280,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       std::array<char, 512> line = {};  // no std::format: its words may find no memory either
       std::snprintf(line.data(), line.size(), "[TW recorder] A recorder step failed (%s)%s.", error.what(),
                     starting ? "; the recording's start given up" : "");
-      LogWithTime(line.data());
+      write_line(line.data());
       if (starting) {
         recorder.at = UINT32_MAX;
         recorder.waits = 0;

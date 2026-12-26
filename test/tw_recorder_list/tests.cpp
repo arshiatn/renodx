@@ -62,7 +62,10 @@ int main() {
   scene.test_failed_close_ = true;
   expect(!scene.Read(false) && scene.notes_ == 1, "a list that could not be closed fails its reader, with a note");
   expect(scene.Read(false), "and the next one runs");
-  expect(scene.own_value_ == 5 && scene.own_fence_->GetCompletedValue() == 5, "five lists were submitted, none of those given up");
+  scene.test_failed_close_ = true;
+  expect(!scene.Read(true) && scene.Read(false) && scene.notes_ == 1, "a failed Close asked for on a list given up does not fail the next one");
+  // Record's micromap builds count these values (R-2349): one for each of the six lists run or not closed and the four given up.
+  expect(scene.own_value_ == 10 && scene.own_fence_->GetCompletedValue() == 10, "every list signalled its fence value, those given up too");
   std::printf("%s: %d checks failed\n", (failed == 0) ? "PASS" : "FAIL", failed);
   return (failed == 0) ? 0 : 1;
 }

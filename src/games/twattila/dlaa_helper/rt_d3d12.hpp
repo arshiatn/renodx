@@ -5059,7 +5059,7 @@ class RtScene12 {
     PlayStamp("sets queued");
     const bool loaded = why->empty() && list != nullptr && flush(false);
     if (!loaded) {
-      if (why->empty()) *why = "the player's GPU work failed";
+      if (why->empty()) *why = "a list of the player's uploads could not be made or run";
       return false;
     }
     load_rooms_[LOAD_LIST] = {};  // the state's lists are done: their memory goes before the inputs come
@@ -6243,7 +6243,7 @@ class RtScene12 {
       list->ResourceBarrier(2, copied.data());
     }
     if (!RunRecorderList(list) || (!vram && readbacks.size() != saved->size())) {
-      *why = vram ? "the snapshot's copies failed" : "the snapshot's read-backs failed (no memory)";
+      *why = vram ? "the snapshot's copies failed" : "the snapshot's read-backs failed (no memory, or their list did not run)";
       return false;
     }
     for (size_t index = 0; index < readbacks.size(); ++index) {
@@ -16797,7 +16797,7 @@ class RtScene12 {
           "{}[TW player] {}: the recording's history {}.", slow_report_.empty() ? "" : "\n", name,
           restored ? std::format("taken (its last frame {}, this one {}: {})", last, frame,
                                  (frame == last + 1 || frame == last) ? "continues" : "RESTARTS")
-                   : "NOT taken: " + why);
+                   : "NOT taken: " + (why.empty() ? std::string("its command list could not be made or run") : why));
       recorded.reset();
     }
 #endif
@@ -26034,12 +26034,16 @@ class RtScene12 {
 
   // For a holder of recorder lists that can fail or unwind before it submits one (a recording's copies, a play's uploads):
   // its open list closed unrun, so the next RecorderList can reset it (left open, every later one is refused). Made after
-  // the read-backs and uploads, it goes before them (R-2222b, R-2303c).
+  // the read-backs and uploads, it goes before them (R-2222b, R-2303c). Its fence value is signalled as a submitted
+  // list's is (SubmitRecorderList), and the test's failed Close asked for on it goes with it (R-2349).
   struct UnsubmittedList {
     RtScene12* scene = nullptr;
     ~UnsubmittedList() {
       if (std::exchange(scene->recorder_list_open_, false)) {
         scene->recorder_list_->Close();
+        scene->test_failed_close_ = false;
+        scene->queue_->Signal(scene->own_fence_.Get(), ++scene->own_value_);
+        scene->recorder_value_ = scene->own_value_;
       }
     }
   };
@@ -26844,7 +26848,8 @@ class RtScene12 {
     // the bug back.
     throw;
 #else
-    Note("a request of frame {} could not be recorded ({}); ", shared.rt_frame, error.what());
+    // The frame its files are named by (`named` above).
+    Note("a request of frame {} could not be recorded ({}); ", shared.rt_frame - recording_.name_shift, error.what());
 #endif
   }
 #endif
