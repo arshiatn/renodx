@@ -9100,7 +9100,9 @@ class RtScene12 {
         // reflections request's at the render pixels: none), with the game's sun light kept (PATH_SUN_LIGHT below).
         const std::array<uint32_t, 3> sky_size = {render_pixels ? width : shared.rt_bounce_width, render_pixels ? height : shared.rt_bounce_height,
                                                   render_pixels ? 1u : std::max(shared.rt_bounce_scale, 1u)};
-        const bool sky_history = history_valid_ && sky_frame_ != UINT32_MAX && sky_frame_ + 1 >= frame && sky_size_ == sky_size;
+        // Not at a cut: ScreenSky's last try is this pixel's place without a test, another view's sky then [NV: RTXDI-Library
+        // GI/TemporalResampling.hlsli:76-80 has it too, and RTXPT Sample.cpp:2324-2325 makes that whole pass anew at a reset].
+        const bool sky_history = history_valid_ && sky_frame_ != UINT32_MAX && sky_frame_ + 1 >= frame && sky_size_ == sky_size && !SceneReset(shared);
         const bool sky_history_read = own_sky_[0] && sky_history && path_ambient_frame_ != UINT32_MAX && path_ambient_frame_ + 2 >= frame && path_sun_light_;
         const bool previous_read = !whole_outputs || (requested & dlaa_bridge::RT_REFLECTIONS_OWN) != 0 || !(light_frame_ == frame || final_light) || sky_history_read;
         // Where the add-on's textures take turns the water has one of its own, and `last_places_` is last frame's: no copy, but of a
@@ -14514,6 +14516,9 @@ class RtScene12 {
     }();
     if (std::string_view(fault.data()) == "votes") neeat_.state.Forget();
 #endif
+    // A cut's first trace has no votes [NV: RTXPT Sample.cpp:2136-2141 ResetFeedback with ResetRealtimeCaches; when: RTX Remix a437ee8
+    // rtx_context.cpp:423, :1494 and rtx_nee_cache.cpp:161, its light cache emptied at a camera cut].
+    if (SceneReset(shared)) neeat_.state.Forget();
     // Its first trace after a gap has no last list (NeeatState::StartsOver).
     auto* to_previous = reinterpret_cast<uint32_t*>(slot->neeat_data + Neeat12::TO_PREVIOUS_OFFSET);
     if (neeat_.state.StartsOver(frame, shared.rt_width, shared.rt_height)) {

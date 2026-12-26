@@ -457,7 +457,8 @@ RTXDI_RuntimeParameters DiRuntimeParameters() {
 // out; Remix's Ray Reconstruction preset too, rtx_options.cpp:285).
 // The history of a surface that the last camera saw flatter is dropped by chance [NV: RTX Remix
 // shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:995-1023, on by default (rtx_rtxdi_rayquery.h:81)]: a length of 0
-// counts the old sample 0 times. Its place counts as still until the torches know an object's motion (R-2381).
+// counts the old sample 0 times. Its place counts as still, where Remix takes the surface's own last one (prevVirtualWorldPosition): DiMotion
+// has the way to it, the last view's inverse is not here (R-2381).
 // Not taken from Remix: its search of eight looks within 5 pixels, each permuted (RTXDI's nine within 4, the first permuted, stand in NVIDIA's
 // unmodified function); a reservoir the final ray finds blocked thrown out (integrator_direct.slangh:536-544: only right where every
 // ray sees the same things, rt_di_presets.hpp drop_blocked_light); the last frame's best light a candidate more (rtx_rtxdi_rayquery.h:55);

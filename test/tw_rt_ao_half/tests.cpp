@@ -34,7 +34,8 @@
 // a step (T-2's list) in the final images; else the scene is void.
 // CONTROLS, each must fail the bar somewhere, or the test is void: MUTANTS below, the history taken on each frame that must
 // have none, the two sets never swapped.
-// And without the card, first: when the helper starts its denoisers' and the upscaler's histories again, and who does at a cut (ResetRules).
+// And without the card, first: when the helper starts its denoisers' and the upscaler's histories again, who does at a cut, and which
+// readers of the shared motion are told that its z is the change of the view depth (ResetRules).
 // rt_ao_half.exe <repository> <folder of dxcompiler.dll and dxil.dll>, or "rules": those lines alone
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -65,6 +66,8 @@
 #include "../../src/games/twattila/dlaa_bridge.h"
 #include "../../src/games/twattila/dlaa_helper/camera_rows.hpp"
 #include "../../src/games/twattila/dlaa_helper/nrd_d3d12.hpp"
+#include "../../src/games/twattila/dlaa_helper/rt_reuse_bits.h"
+#include "../../src/games/twattila/dlaa_helper/rt_rrg_constants.h"
 #include "../tw_device.hpp"
 #include "./rtxpt_ao.hpp"
 
@@ -103,7 +106,8 @@ struct HostRule {
   }
 };
 
-// Who starts again at a camera cut by the add-on's words (RT_SCENE_RESET, RT_DI_RESET): BeginRrg's line and ReSTIR GI's.
+// Who starts again at a camera cut by the add-on's words (RT_SCENE_RESET, RT_DI_RESET): BeginRrg's line, ReSTIR GI's, Path-Traced
+// Ambient's kept sky and NEE-AT's lists.
 struct CutRule {
 #include "host_scene_reset.inc"  // SceneReset
 
@@ -126,6 +130,113 @@ struct CutRule {
     uint32_t flags = 0;
 #include "host_gi_history.inc"
     return flags != 0;
+  }
+
+  static bool SkyGoesOn(const dlaa_bridge::Shared& shared) {
+    constexpr bool history_valid_ = true;
+    constexpr uint32_t frame = 7;
+    constexpr uint32_t sky_frame_ = 6;
+    constexpr std::array<uint32_t, 3> sky_size = {1920, 1080, 2};
+    constexpr std::array<uint32_t, 3> sky_size_ = sky_size;
+#include "host_sky_history.inc"
+    return sky_history;
+  }
+
+  // Its state's own rule is tw_rt_neeat's (part 1); here a trace after a whole one, unless the host makes it forget.
+  struct Neeat12 {
+    static constexpr size_t TO_PREVIOUS_OFFSET = 0;
+  };
+  struct Neeat {
+    struct State {
+      bool forgotten = false;
+      void Forget() { forgotten = true; }
+      bool StartsOver(uint32_t, uint32_t, uint32_t) const { return forgotten; }
+    } state;
+  };
+  static bool NeeatGoesOn(const dlaa_bridge::Shared& shared) {
+    constexpr uint32_t frame = 7;
+    constexpr uint32_t NO_MATCHING_LIGHT = 0xFFFFFFFFu;
+    std::array<uint32_t, 3> last_torches = {0, 1, 2};
+    const uint32_t listed_lights_ = static_cast<uint32_t>(last_torches.size());
+    struct {
+      uint8_t* neeat_data;
+    } upload = {.neeat_data = reinterpret_cast<uint8_t*>(last_torches.data())};
+    const auto* slot = &upload;
+    Neeat neeat_;
+#include "host_neeat_cut.inc"
+    return std::ranges::find(last_torches, NO_MATCHING_LIGHT) == last_torches.end();
+  }
+};
+
+#include "di_bits.inc"  // DI_OBJECT_MOTION, DI_OBJECT_DEPTH
+
+// Which readers of the shared motion hear, each by its own request's line, that its z holds the change of the view depth.
+struct DepthRule {
+  struct Heard {
+    bool motion = false;
+    bool depth = false;
+    bool operator==(const Heard&) const = default;
+  };
+
+  // The shared motion texture: its format, and that it is there.
+  struct Motion {
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    ID3D12Resource* Get() const { return reinterpret_cast<ID3D12Resource*>(uintptr_t{64}); }
+    const Motion* operator->() const { return this; }
+    D3D12_RESOURCE_DESC GetDesc() const { return {.Format = format}; }
+  };
+  Motion motion_;
+  std::array<ID3D12Resource*, 1> bounce_motion_views_ = {motion_.Get()};  // named already
+
+#include "host_nrd_motion.inc"    // NrdMotion
+#include "host_motion_depth.inc"  // MotionHasDepth
+  ID3D12Resource* NamedMotion(const dlaa_bridge::Shared& shared) const { return NrdMotion(shared); }
+
+  Heard ReservoirPt(const dlaa_bridge::Shared& shared) const {
+    ID3D12Resource* const gi_motion = NrdMotion(shared);
+    struct {
+      bool game_motion;
+      bool game_depth;
+    } pt_frame;
+#include "host_pt_motion.inc"
+    return {.motion = pt_frame.game_motion, .depth = pt_frame.game_depth};
+  }
+
+  Heard ReservoirGi(const dlaa_bridge::Shared& shared) const {
+    ID3D12Resource* const gi_motion = NrdMotion(shared);
+    const uint32_t roles = 0u
+#include "host_gi_motion.inc"
+        ;
+    return {.motion = (roles & GI_OBJECT_MOTION) != 0, .depth = (roles & GI_OBJECT_DEPTH) != 0};
+  }
+
+  Heard ReservoirDi(const dlaa_bridge::Shared& shared) const {
+    constexpr bool passes = true;
+    struct {
+      ID3D12PipelineState* neeat = nullptr;
+      std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures;
+      std::array<uint32_t, 3> di_pass = {};
+    } decided;
+#include "host_di_motion.inc"
+    return {.motion = (decided.di_pass[2] & DI_OBJECT_MOTION) != 0, .depth = (decided.di_pass[2] & DI_OBJECT_DEPTH) != 0};
+  }
+
+  Heard AmbientFilter(const dlaa_bridge::Shared& shared) const {
+#include "host_ao_motion.inc"  // ao_moved, ao_motion_depth
+    const uint32_t form = HostRule().Run(shared, 7, ao_moved, ao_motion_depth)[18];
+    return {.motion = (form & HostRule::AO_FORM_MOTION) != 0, .depth = (form & HostRule::AO_FORM_MOTION_DEPTH) != 0};
+  }
+
+  Heard Rrg(const dlaa_bridge::Shared& shared) const {
+    constexpr bool lobe_guide = false;
+    constexpr bool rrg_squared_lobe_ = false;
+    ID3D12Resource* const moved = NrdMotion(shared);
+    struct {
+      uint32_t flags;
+    } request = {
+#include "host_rrg_flags.inc"
+    };
+    return {.motion = (request.flags & RRG_GAME_MOTION) != 0, .depth = (request.flags & RRG_GAME_DEPTH) != 0};
   }
 };
 
@@ -606,6 +717,28 @@ bool ResetRules() {
   judge(CutRule::Rrg(*cut_trace) && CutRule::Rrg(*cut_after_di) && CutRule::Rrg(*cut_before_its_word) && !CutRule::Rrg(*no_cut) && !CutRule::Rrg(*cut_before_its_word, 31),
         "AMD's denoisers at a cut, in every request of its frame");
   judge(!CutRule::GiGoesOn(*cut_after_di) && CutRule::GiGoesOn(*no_cut), "ReSTIR GI's history ends at a cut");
+  judge(!CutRule::SkyGoesOn(*cut_after_di) && CutRule::SkyGoesOn(*no_cut), "Path-Traced Ambient's kept sky ends at a cut");
+  judge(!CutRule::NeeatGoesOn(*cut_after_di) && CutRule::NeeatGoesOn(*no_cut), "NEE-AT's lists and votes end at a cut");
+
+  // The motion's z: told in a texture of four channels, told in one of two, not told, no motion.
+  using twattila::dlaa_helper::DepthRule;
+  const auto hears = [&words](DepthRule::Heard (DepthRule::*reader)(const bridge::Shared&) const) {
+    const auto told = words(bridge::RT_SCENE_TRACE_MOTION | bridge::RT_SCENE_MOTION_DEPTH, 0u);
+    const auto untold = words(bridge::RT_SCENE_TRACE_MOTION, 0u);
+    const auto no_motion = words(bridge::RT_SCENE_MOTION_DEPTH, 0u);
+    const DepthRule four = {.motion_ = {.format = DXGI_FORMAT_R16G16B16A16_FLOAT}};
+    const DepthRule four_whole = {.motion_ = {.format = DXGI_FORMAT_R32G32B32A32_FLOAT}};
+    const DepthRule two = {.motion_ = {.format = DXGI_FORMAT_R16G16_FLOAT}};
+    constexpr DepthRule::Heard WHOLE = {.motion = true, .depth = true};
+    constexpr DepthRule::Heard FLAT = {.motion = true, .depth = false};
+    return (four.*reader)(*told) == WHOLE && (four_whole.*reader)(*told) == WHOLE && (two.*reader)(*told) == FLAT && (four.*reader)(*untold) == FLAT
+           && (four.*reader)(*no_motion) == DepthRule::Heard{};
+  };
+  judge(hears(&DepthRule::ReservoirPt), "ReSTIR PT hears of the motion's depth");
+  judge(hears(&DepthRule::ReservoirGi), "ReSTIR GI hears of the motion's depth");
+  judge(hears(&DepthRule::ReservoirDi), "ReSTIR DI hears of the motion's depth");
+  judge(hears(&DepthRule::AmbientFilter), "the ambient filter hears of the motion's depth");
+  judge(hears(&DepthRule::Rrg), "AMD's pack hears of the motion's depth");
 
   // main.cpp's own lines: a request of the rays, and an upscale that takes the reset.
   std::optional<twattila::dlaa_helper::AoDenoising> ao_denoising;
