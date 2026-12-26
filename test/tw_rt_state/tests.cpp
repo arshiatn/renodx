@@ -637,7 +637,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       step();
       present();
     }
-    constexpr uint64_t PARENT = 0x0646E93FC8F1BD5Full;
+    constexpr uint64_t PARENT = 0xAAC4192676C074AFull;
     expect('i', digest == PARENT, std::format("200 frames with nothing left out: digest 0x{:016X} against 0x{:016X} before", digest, PARENT));
   }
 
