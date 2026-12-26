@@ -53,9 +53,9 @@
 //              NVIDIA's denoiser, whose motion and its z go through the helper's own shaders (rt_nrd_front.hlsl). write=1 first, the motion in two
 //              channels. depth=untold: four, a z 3 m off, the bit off: the pictures but the bounce to the byte the same. The bars, on the sixth
 //              frame's ambient and bounce (the mean difference beside the mean): nothing moves by itself, so the right z is the camera's own change
-//              to half a float's rounding: at most 0.1 % from it, told, not told or once more. fault=depth: that z 3 m off, at least ten times that
-//              in each of them. It must fail. CHANGED after the first runs (3 % and 10 % were guesses): the right z gave 0.000 %, 3 m off 1.96 %
-//              in the pair's light, which is that clean without a history; the hybrid's bounce was black, for it had no sky.
+//              to half a float's rounding: at most 0.1 % from it, told, not told or once more. fault=depth: that z 3 m off, at least 1 % in each
+//              of them and more than 10 % in the bounce. It must fail. The sixth frame's sky and sun are twice as bright: a kept history still shows
+//              the light before, a lost one the new light. (Under one light a picture without its history was 1.96 % away, only noisier.)
 //              nrd=1 pair=1 (R-2381): the unified path tracing in place of the ambient occlusion and that bounce: ReSTIR PT's light at the render
 //              size by the one denoiser that torches and paths share (rt_d3d12.hpp RunPair), under a sky brighter on one side. No reflections.
 //              Every row but write=1 is held against that one's bounce, by the bars above.
@@ -529,6 +529,12 @@ int main(int argc, char** argv) {
         bridge.places_turn.trace_last = bridge.places_turn.now;
       }
       cut = ((pair && step == 0) ? RT_DI_RESET : 0u);  // how many frames the pipelines took leaves nothing behind
+      if (denoised && step == 5) {
+        for (size_t texel = 2; texel < 9; ++texel) {
+          for (size_t channel = 0; channel < 3; ++channel) sun_texels[texel][channel] *= 2.f;
+        }
+        fill(bridge.rt_sun.texture.Get(), sun_texels.data(), sizeof(sun_texels));
+      }
       Check(trace_turn(), "the trace");
       named("the trace", step, last_ground);
       Check(bounce(), "the Light Bounce");
@@ -591,7 +597,7 @@ int main(int argc, char** argv) {
         }
         std::printf("  the view depth's change %s: the ambient occlusion %.3f %%, the bounce %.3f %% from the camera's own\n", (depth_told ? "told" : "not told"), 100.0 * away[0], 100.0 * away[1]);
         if (depth_off) {
-          Check(*std::min_element(away.begin() + first, away.end()) < 0.01, "a z 3 m off, told by every picture");
+          Check(*std::min_element(away.begin() + first, away.end()) < 0.01 || away[1] <= 0.1, "a z 3 m off, told by every picture");
           std::printf("NOT SEEN: a z 3 m off\n");
           return 0;
         }
