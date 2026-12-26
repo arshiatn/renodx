@@ -45,11 +45,20 @@ static const unsigned int RT_LIGHT_TABLE_SCATTER = 5u;  // a thread a torch
 // (0 to 127, 255 none), never 254.
 static const unsigned int RT_LIGHT_LIST_MARKER = 0xFEFEFEFEu;
 
-// The bucket of the cell floor(position) (its coordinates as two's complement).
+// The bucket of the cell floor(position) (its coordinates as two's complement): the 32-bit xxHash of its three numbers
+// [NV: vk_gltf_renderer ec55fd4 shaders/caustics_grid.h.slang:32-35, nvpro_core2 nvshaders/random.h.slang:43-54].
 inline unsigned int RtLightTableBucket(unsigned int x, unsigned int y, unsigned int z) {
-  unsigned int hash = (x * 0x9E3779B1u) ^ (y * 0x85EBCA77u) ^ (z * 0xC2B2AE3Du);
-  hash ^= hash >> 15;
-  return ((hash * 0x2C1B3C6Du) >> 7) & (RT_LIGHT_TABLE_BUCKETS - 1u);
+  const unsigned int prime_2 = 2246822519u;
+  const unsigned int prime_3 = 3266489917u;
+  const unsigned int prime_4 = 668265263u;
+  const unsigned int prime_5 = 374761393u;
+  unsigned int hash = z + prime_5 + (x * prime_3);
+  hash = ((hash << 17) | (hash >> 15)) * prime_4;
+  hash += y * prime_3;
+  hash = ((hash << 17) | (hash >> 15)) * prime_4;
+  hash = (hash ^ (hash >> 15)) * prime_2;
+  hash = (hash ^ (hash >> 13)) * prime_3;
+  return (hash ^ (hash >> 16)) & (RT_LIGHT_TABLE_BUCKETS - 1u);
 }
 
 #endif  // SRC_GAMES_TWATTILA_RT_LIGHT_TABLE_H_

@@ -196,6 +196,10 @@ void OnTable(const std::filesystem::path& cache, const std::string& log) {
     context->Unmap(read.Get(), 0);
     return words;
   };
+  // NVIDIA's cell number, by a port of its own.
+  const auto bucket_of = [](int x, int y, int z) { return RtLightTableBucket(static_cast<uint32_t>(x), static_cast<uint32_t>(y), static_cast<uint32_t>(z)); };
+  Report(bucket_of(0, 0, 0) == 46457 && bucket_of(1, 2, 3) == 59262 && bucket_of(-1, -1, -1) == 41477 && bucket_of(17, 3, -5) == 57210 && bucket_of(203, 3, -152) == 29145,
+         "the cells' buckets are NVIDIA's");
   const std::vector<Light> town = Town(9576);
   std::vector<Light> heap(32768, {17.f, 3.f, -5.f, 4.f});  // on a corner of 8 cells
   heap[0] = {-40.5f, 3.5f, 2.5f, 4.f};
