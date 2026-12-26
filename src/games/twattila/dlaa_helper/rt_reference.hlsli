@@ -260,7 +260,7 @@ float RefFarRange() {
 }
 
 static const float REF_PI = 3.14159265f;
-// The unified path tracer's bounces past its last for mirrors (rt_pt_host.hpp PtFrame::mirror_bounces, what the helper sends).
+// The unified path tracer's bounces past its last for mirrors: Medium's number (rt_pt_host.hpp PtFrame::mirror_bounces; Fast sends 1, Ultra 16).
 static const uint REF_MIRROR_BOUNCES = 4u;
 static const uint REF_MAX_VERTICES = 32u;  // a path's vertex cap (its paths cut there are counted)
 static const uint REF_ROULETTE_FROM = 3u;  // Russian roulette after this many vertices
@@ -744,10 +744,6 @@ float3 RefSunLight() {
   return (given.w != 0.f) ? given.rgb : light_kept[1].rgb;
 }
 
-// The sun's visibility from a surface: one point of its disk (radius sun_cone, by `u`) through RefSunTransmittance. With a mask
-// given by name: from the surface the screen shows each blade once, as the player's sun shadows; from a path's hit (`path_hit`)
-// the path's own rays, a leaf blocks. [NV: RTXPT's shadow ray at a hit, one mask, alpha tests only (PathTracerBridgeDonut.hlsli:119-142);
-// the helper's paths the same, rt_path.hlsli SunReaches.] Without a name: every blade and its still copy too, as before.
 // RefSunVisibility's point: the direction to it.
 float3 RefSunPoint(float3 toward_sun, float2 u) {
   float3 tangent;
@@ -756,6 +752,11 @@ float3 RefSunPoint(float3 toward_sun, float2 u) {
   const float2 disk = RefConcentricDisk(u) * (sun_cone * ((RefBreak() == REF_BREAK_CONE2) ? 2.f : 1.f));
   return normalize(toward_sun + tangent * disk.x + bitangent * disk.y);
 }
+
+// The sun's visibility from a surface: one point of its disk (radius sun_cone, by `u`) through RefSunTransmittance. With a mask
+// given by name: from the surface the screen shows each blade once, as the player's sun shadows; from a path's hit (`path_hit`)
+// the path's own rays, a leaf blocks. [NV: RTXPT's shadow ray at a hit, one mask, alpha tests only (PathTracerBridgeDonut.hlsli:119-142);
+// the helper's paths the same, rt_path.hlsli SunReaches.] Without a name: every blade and its still copy too, as before.
 float RefSunVisibility(float3 surface, float3 normal, float2 u, bool path_hit, inout uint overflow) {
   const float4 toward_sun = sun[uint2(0, 0)];
   if (toward_sun.w == 0.f || dot(normal, toward_sun.xyz) <= 0.f) return 0.f;
@@ -1012,9 +1013,12 @@ float3 RefEmitted(SurfacePoint hit, MaterialSlot slot, float3 view, bool furnace
   if (furnace) return slot.base * ref_parameters[0].y;
   const float3 front = LeavingOrigin(hit.position, hit.face_normal, hit.error_scale);
   const float3 behind = LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale);
-  const float3 toward_sun = RefSunPoint(sun[uint2(0, 0)].xyz, u);
-  float3 emitted = RefSunLight() * SlotValue(slot, view, toward_sun);
-  if (any(emitted > 0.f)) emitted *= RefSunVisibility(SlotStart(slot, toward_sun, front, behind), toward_sun, u, true, overflow);
+  float3 emitted = 0.f;
+  if (sun[uint2(0, 0)].w != 0.f) {  // without a sun its point has no direction
+    const float3 toward_sun = RefSunPoint(sun[uint2(0, 0)].xyz, u);
+    emitted = RefSunLight() * SlotValue(slot, view, toward_sun);
+    if (any(emitted > 0.f)) emitted *= RefSunVisibility(SlotStart(slot, toward_sun, front, behind), toward_sun, u, true, overflow);
+  }
   if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(front, behind, slot, view, true, u, overflow);
   return emitted;
 }
