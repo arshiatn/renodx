@@ -293,17 +293,24 @@ void PartHost(const Paths& paths) {
   // [NV: Sample.cpp:2202-2208] the preset's strength x grey x 1,000 / sqrt(0.18).
   const NeeatFrame unfiltered = NeeatState().Begin(ViewOf(1, 200, 100, 1), NO_FILTER);
   const NeeatFrame no_grey = NeeatState().Begin(ViewOf(1, 200, 100, 1, 0.f), {});
-  bool thresholds_right = unfiltered.firefly_threshold == 0.f && unfiltered.firefly_training == 0.f && no_grey.firefly_threshold == 0.f && no_grey.firefly_training == 0.f;
+  const FireflyThresholds ungreyed = FireflyThresholdsOf(BALANCED, 0.f);
+  bool thresholds_right = unfiltered.firefly_threshold == 0.f && unfiltered.firefly_training == 0.f && no_grey.firefly_threshold == 0.f && no_grey.firefly_training == 0.f && ungreyed.paths == 0.f && ungreyed.training == 0.f;
+  bool swapped_seen = true;
   std::string thresholds;
   constexpr std::array<double, NEEAT_PICKS.size()> THRESHOLDS = {424.2641, 84.8528, 42.4264, 21.2132, 4.2426, 84.8528};
   for (uint32_t mode = 0; mode < THRESHOLDS.size(); ++mode) {
     const NeeatFrame filtered = NeeatState().Begin(ViewOf(1, 200, 100, 1, 0.18f, mode), {});
     const float threshold = filtered.firefly_threshold;
     // SHaRC's training paths: 0.50 in every mode.
-    thresholds_right = thresholds_right && std::abs(threshold - THRESHOLDS[mode]) < 1e-3 && std::abs(filtered.firefly_training - 212.1320) < 1e-3;
+    const auto right = [&](float paths, float training) { return std::abs(paths - THRESHOLDS[mode]) < 1e-3 && std::abs(training - 212.1320) < 1e-3; };
+    // What the paths get without NEE-AT's lists.
+    const FireflyThresholds alone = FireflyThresholdsOf(mode, 0.18f);
+    thresholds_right = thresholds_right && right(threshold, filtered.firefly_training) && right(alone.paths, alone.training);
+    swapped_seen = swapped_seen && !right(alone.training, alone.paths);
     thresholds += std::format(" {:.4f}", threshold);
   }
-  Report(thresholds_right, "1 the firefly filter is on by default, its threshold at a middle grey of 0.18 by the DLSS mode:" + thresholds + "; SHaRC's training 212.1320 in each; 0 with the filter off or no grey");
+  Report(thresholds_right, "1 the firefly filter is on by default, its threshold at a middle grey of 0.18 by the DLSS mode:" + thresholds + "; SHaRC's training 212.1320 in each; 0 with the filter off or no grey; the same without the lists");
+  Report(swapped_seen, "1 fault the_paths_and_the_training_swapped");
   const auto starts_over = [](const NeeatFrame& frame) {
     return frame.control.LastFrameTemporalFeedbackAvailable == 0 && frame.control.HistoricTotalLightCount == 0 && frame.control.BakerConstants.UpdateCounter == 1 && frame.control.GlobalFeedbackUseWeight == 0.f;
   };
@@ -345,8 +352,17 @@ void PartHost(const Paths& paths) {
            "      const bool by_frame = true;\n#else\n",
            "      const bool by_frame = (reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u;\n#else\n"},
       Rule{"a build picks the torches at its hits in one way alone", "rt_path.hlsli",
-           "#if defined(PATH_NEEAT)\n  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);\n#else\n",
-           "#if defined(PATH_NEEAT)\n  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);\n#endif\n"},
+           "#if defined(PATH_NEEAT)\n  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);\n#else\n",
+           "#if defined(PATH_NEEAT)\n  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);\n#endif\n"},
+      Rule{"its votes know the share of a leaf's light, front or back", "rt_path.hlsli",
+           "    const float3 side = LitSide(position, normal, transmittance, real ? light_point : torch.place.xyz, share);\n",
+           "    const float3 side = normal;\n    share = 1.f;\n"},
+      Rule{"a real torch's vote too", "rt_path.hlsli",
+           "RealListedLightArriving(torch, position, side, light_point, direction, light_distance) * share;\n",
+           "RealListedLightArriving(torch, position, normal, light_point, direction, light_distance);\n"},
+      Rule{"its ray leaves a leaf on the light's side", "rt_path.hlsli",
+           "LightReaches(LitFrom(surface, behind, normal, transmittance, to_light), to_light / max(light_distance, 1e-6f), light_distance)",
+           "LightReaches(surface, to_light / max(light_distance, 1e-6f), light_distance)"},
       Rule{"a request without its lists runs the light grid's builds", "rt_d3d12.hpp",
            "          if (!neeat_paths || found == neeat_twins_.end()) return own;\n",
            "          if (found == neeat_twins_.end()) return own;\n"},

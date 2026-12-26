@@ -151,7 +151,7 @@ bool GiSampleIsSky(float sample_distance) {
 // A sample's light as it arrives at `surface`. The sky's, stored by its direction alone [REF RTXPT PathTracer.hlsli:256-275], by the
 // receiver's own SkyCalibration (the game's ambient at its normal). 0 from a surface past the receiver's reach, for its own rays
 // bring the sky from there [OURS: rt_path.hlsli ReuseTarget's rule; NVIDIA's paths have no reach]. Every other sample's arrives
-// whole, also from right beside the receiver (NVIDIA's: no ContactShade).
+// whole, also from right beside the receiver, as NVIDIA's.
 float3 GiLightAt(RAB_Surface surface, float3 light, float sample_distance) {
   if (GiSampleIsSky(sample_distance)) return light * SkyCalibration(surface.normal);
   return (sample_distance > FirstRange()) ? 0.f : light;

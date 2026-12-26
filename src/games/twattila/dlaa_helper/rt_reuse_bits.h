@@ -6,7 +6,7 @@
 // PathConstants::reuse_tests' bits (tests: the RENODX_TW_REUSE_* switches, rt_d3d12.hpp; the bisection of ReSTIR GI's bias
 // rising with the rays), the one list rt_path.hlsli and rt_d3d12.hpp include (C++: twattila::dlaa_helper's constants).
 // ReuseTexel merges no neighbours (_NO_SPATIAL); PathTraceTexel validates no history (_NO_VALIDATE); ReuseTexel leaves Own
-// Sky Rays' sky out (_NO_SKY); ContactShade 1 (_NO_CONTACT: CONTACT_RANGE 0, the raw paths' too); HitLight's
+// Sky Rays' sky out (_NO_SKY); HitLight's
 // SeenDiffuseLight picks keyed by the frame as well (_SEEN_LIGHTS_FRAME). PT DI step 2's suspects (G0, each its own switch):
 // _SPATIAL_CLAMP the receiver-unit W clamp after the spatial Finish too; _SKY_DIRECTION a neighbour's sky sample (a point at
 // its first ray's reach) moved as a direction; _NO_JACOBIAN_CUT no 0.1-10 cut; _HISTORY_PLAIN the history cap without the
@@ -43,7 +43,6 @@ namespace twattila::dlaa_helper {
 RT_REUSE_BIT REUSE_TEST_NO_SPATIAL = 1u;
 RT_REUSE_BIT REUSE_TEST_NO_VALIDATE = 2u;
 RT_REUSE_BIT REUSE_TEST_NO_SKY = 4u;
-RT_REUSE_BIT REUSE_TEST_NO_CONTACT = 8u;
 RT_REUSE_BIT REUSE_TEST_SEEN_LIGHTS_FRAME = 16u;
 RT_REUSE_BIT REUSE_TEST_SPATIAL_CLAMP = 32u;
 RT_REUSE_BIT REUSE_TEST_SKY_DIRECTION = 64u;

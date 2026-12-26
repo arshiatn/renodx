@@ -124,6 +124,7 @@ struct Seen {
 
   bool Valid(size_t pixel) const { return rows[pixel * 6][3] > 0.f; }
   const Row4& Position(size_t pixel) const { return rows[pixel * 6]; }  // w its view depth
+  const Row4& Start(size_t pixel) const { return rows[(pixel * 6) + 1]; }  // where its rays leave
   float Roughness(size_t pixel) const { return rows[(pixel * 6) + 1][3]; }
   const Row4& Normal(size_t pixel) const { return rows[(pixel * 6) + 3]; }
   const Row4& Albedo(size_t pixel) const { return rows[(pixel * 6) + 5]; }

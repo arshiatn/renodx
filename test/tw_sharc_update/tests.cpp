@@ -29,11 +29,13 @@
 // 7. A hit's normal under turned, stretched and mirrored instances (turned.hlsl).
 // 8. SHaRC's own rule against old light (SHARC_ENABLE_FADE_ACCELERATION, off as NVIDIA ships it, R-2843): how fast a light that goes
 //    out leaves the voxels, and that the helper leaves it off while steady light does not keep its mean under it.
+// 9. The sun's size (R-2764) and RTXPT's firefly filter on the sky (R-2780) in the update's three builds: a plate behind a straight
+//    edge, an open floor, an open box.
 // 0. (alone) Two frames of both loops, the resolve and the reader in the box, under D3D12's debug layer with GPU-based validation: the first
 //    run of a changed shader. No message.
 // Each of `faults` must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <scratch folder> [part 3's triangles, nine
-// floats each; -: made up over a battlefield's size] [parts, all: 12345678]
+// floats each; -: made up over a battlefield's size] [parts, all: 123456789] [RTXPT's shader folder, part 9's]
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -50,9 +52,11 @@
 #include <numbers>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include "../tw_ray_scene.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
 
 #include <DirectXPackedVector.h>
@@ -62,6 +66,7 @@
 #include "../part_names.hpp"
 
 using namespace twattila::dlaa_helper;
+using namespace tw_ray_scene;
 using gpu::ComPtr;
 
 namespace {
@@ -85,22 +90,6 @@ bool Report(bool passed, const std::string& what) {
   return passed;
 }
 
-using Vector = std::array<float, 3>;
-float Dot(const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
-Vector Cross(const Vector& a, const Vector& b) { return {(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])}; }
-Vector Minus(const Vector& a, const Vector& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
-Vector Sized(const Vector& a, float length) {
-  const float scale = length / std::sqrt(Dot(a, a));
-  return {a[0] * scale, a[1] * scale, a[2] * scale};
-}
-using Triangle = std::array<Vector, 3>;
-double Area(const Triangle& triangle) {
-  const Vector face = Cross(Minus(triangle[1], triangle[0]), Minus(triangle[2], triangle[0]));
-  return 0.5 * std::sqrt(static_cast<double>(Dot(face, face)));
-}
-Vector Middle(const Triangle& triangle) {
-  return {(triangle[0][0] + triangle[1][0] + triangle[2][0]) / 3.f, (triangle[0][1] + triangle[1][1] + triangle[2][1]) / 3.f, (triangle[0][2] + triangle[1][2] + triangle[2][2]) / 3.f};
-}
 // Each triangle in four, the new corners on the ball of `radius` (0: flat).
 std::vector<Triangle> Split(const std::vector<Triangle>& from, float radius) {
   std::vector<Triangle> triangles;
@@ -206,50 +195,6 @@ std::vector<Triangle> MakeBox(bool open = false) {
   quad({0.6f, 0.013f, 0.6f}, {1.4f, 0.013f, 0.6f}, {1.4f, 0.013f, 1.4f}, {0.6f, 0.013f, 1.4f});
   if (open) quad({0.f, y, 0.f}, {x, y, 0.f}, {x, y, z}, {0.f, y, z});  // OUTSIDE's cloth
   return triangles;
-}
-
-struct Scene {
-  ComPtr<ID3D12Resource> positions;
-  ComPtr<ID3D12Resource> blas;
-  ComPtr<ID3D12Resource> instances;
-  ComPtr<ID3D12Resource> tlas;
-  UINT words = 0;
-};
-// `cloth`: the first triangle of the second mesh (0: one mesh).
-Scene BuildScene(gpu::Device* gpu, const std::vector<Triangle>& triangles, uint32_t cloth = 0) {
-  Scene scene;
-  scene.words = static_cast<UINT>(triangles.size() * 9);
-  scene.positions = gpu->Buffer(triangles.size() * sizeof(Triangle));
-  gpu->Write(scene.positions.Get(), triangles.data(), triangles.size() * sizeof(Triangle));
-  gpu->Finish();
-  const auto build = [&](const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs) {
-    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes = {};
-    gpu->device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &sizes);
-    const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = sizes.ResultDataMaxSizeInBytes, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
-    ComPtr<ID3D12Resource> built;
-    if (FAILED(gpu->device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nullptr, IID_PPV_ARGS(&built)))) gpu::Fail("ray structure");
-    const ComPtr<ID3D12Resource> scratch = gpu->Buffer(sizes.ScratchDataSizeInBytes);
-    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC work = {.DestAccelerationStructureData = built->GetGPUVirtualAddress(), .Inputs = inputs, .ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress()};
-    gpu->list->BuildRaytracingAccelerationStructure(&work, 0, nullptr);
-    gpu->Finish();
-    return built;
-  };
-  const auto mesh = [&](size_t first, size_t last) {
-    return D3D12_RAYTRACING_GEOMETRY_DESC{.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-                                          .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
-                                          .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
-                                                        .VertexCount = static_cast<UINT>((last - first) * 3),
-                                                        .VertexBuffer = {.StartAddress = scene.positions->GetGPUVirtualAddress() + (first * sizeof(Triangle)), .StrideInBytes = 12}}};
-  };
-  const size_t split = (cloth != 0) ? cloth : triangles.size();
-  const std::array<D3D12_RAYTRACING_GEOMETRY_DESC, 2> meshes = {mesh(0, split), mesh(split, triangles.size())};
-  scene.blas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = (cloth != 0) ? 2u : 1u, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = meshes.data()});
-  D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = 1, .AccelerationStructure = scene.blas->GetGPUVirtualAddress()};
-  instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
-  scene.instances = gpu->Upload(&instance, sizeof(instance));
-  scene.tlas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = scene.instances->GetGPUVirtualAddress()});
-  return scene;
 }
 
 // The numbers of one of NVIDIA's programs (rt_camera.hlsli), its update's depth, and the frames until its cache rests.
@@ -525,9 +470,6 @@ uint64_t ParentOf(uint64_t key) {
   return parent;
 }
 
-using Changes = std::vector<std::pair<std::string, std::string>>;  // in one file's text, each once
-using Files = std::map<std::string, Changes>;
-
 struct Fault {
   const char* name;
   Changes changes;  // in rt_sharc_update.hlsli
@@ -564,7 +506,7 @@ std::string Text(char cell, const Reading& reading) {
 
 int main(int argc, char** argv) {
   if (argc < 6) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <SHaRC include> <scratch folder> [triangles or -] [parts]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <SHaRC include> <scratch folder> [triangles or -] [parts] [RTXPT Shaders]\n");
     return 2;
   }
   const std::string repository = argv[1];
@@ -572,10 +514,11 @@ int main(int argc, char** argv) {
   const std::string sharc = argv[4];
   const std::string scratch = argv[5];
   const std::string triangles_file = (argc > 6) ? argv[6] : "-";
-  const std::string parts = (argc > 7) ? argv[7] : "12345678";
+  const std::string parts = (argc > 7) ? argv[7] : "123456789";
+  const std::string rtxpt = (argc > 8) ? argv[8] : "";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
-  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8"});
+  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"});
   const bool validated = parts == "0";
   if (!validated && parts.find('0') != std::string::npos) gpu::Fail("part 0 (the debug layer) runs alone: -Parts 0");
   if (validated) {
@@ -588,30 +531,9 @@ int main(int argc, char** argv) {
   const auto begun = std::chrono::steady_clock::now();
   const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count(); };
 
-  const auto text_of = [](const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    std::erase(text, '\r');
-    if (text.empty()) gpu::Fail("no " + path.string());
-    return text;
-  };
-  int variants = 0;
-  // A folder of its own with copies of the helper's `files`, changed; what they include and is not there comes from the helper's.
-  const auto copy_of = [&](const Files& files) {
-    const std::string folder = std::format("{}\\variant_{}", scratch, variants++);
-    std::filesystem::remove_all(folder);  // an earlier run of other parts left its own changed files here
-    CreateDirectoryA(folder.c_str(), nullptr);
-    for (const auto& [name, changes] : files) {
-      std::string text = text_of(std::filesystem::path(helper) / name);
-      for (const auto& [from, to] : changes) {
-        const size_t at = text.find(from);
-        if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) gpu::Fail("not once in " + name + ": " + from);
-        text.replace(at, from.size(), to);
-      }
-      std::ofstream(std::filesystem::path(folder) / name, std::ios::binary) << text;
-    }
-    return folder;
-  };
+  constexpr auto text_of = TextOf;
+  Variants variants(helper, scratch);
+  const auto copy_of = [&](const Files& files) { return variants.Copy(files); };
   // A copy of NVIDIA's headers that keeps the resolved means as 32-bit floats, not 16-bit: what that rounding does.
   const std::string sharc_wide = scratch + "\\sharc_wide";
   std::filesystem::create_directories(sharc_wide);
@@ -622,13 +544,15 @@ int main(int argc, char** argv) {
     }
     std::ofstream(std::filesystem::path(sharc_wide) / header.path().filename(), std::ios::binary) << text;
   }
-  // The shipped update, `changes` made in its text and `more` in the files it includes, its rooms by formula or its own light.
-  const auto update_of = [&](const Changes& changes, uint32_t depth, bool by_formula, bool wide = false, Files more = {}) {
+  // The shipped update, `changes` made in its text and `more` in the files it includes, its rooms by formula or its own light, `build`'s
+  // flags more.
+  const auto update_of = [&](const Changes& changes, uint32_t depth, bool by_formula, bool wide = false, Files more = {}, const std::vector<std::string>& build = {}) {
     more["rt_sharc_update.hlsl"] = {};
     more["rt_sharc_update.hlsli"] = changes;
     const std::string folder = copy_of(more);
     std::vector<std::string> flags = {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", wide ? sharc_wide : sharc, "-D", "SHARC", "-D", "SHARC_UPDATE=1", "-D", std::format("SHARC_PROPAGATION_DEPTH={}", depth)};
     if (depth == 3) flags.insert(flags.end(), {"-D", "SHARC_ENABLE_CACHE_RESAMPLING=1", "-D", "SHARC_RESAMPLING_DEPTH_MIN=2"});
+    flags.insert(flags.end(), build.begin(), build.end());
     if (by_formula) flags.insert(flags.end(), {"-D", "SHARC_ROOM=\"" + own + "\\room.hlsli\""});
     return gpu.Compile(folder + "\\rt_sharc_update.hlsl", "main", flags);
   };
@@ -921,7 +845,7 @@ int main(int argc, char** argv) {
     std::vector<std::pair<const char*, gpu::Pass>> torch_faults;
     torch_faults.push_back(lit_fault("the torch a point, not a sphere", "rt_path.hlsli", "= LightPoint(surface, place, light_size, random, ", "= LightPoint(surface, place, 0.f, random, "));
     std::vector<std::pair<const char*, gpu::Pass>> outside_faults;
-    outside_faults.push_back(lit_fault("the sun left out", "rt_path.hlsli", "float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f);", "float3 emitted = 0.f;"));
+    outside_faults.push_back(lit_fault("the sun left out", "rt_path.hlsli", "float3 emitted = HitSunLight(surface, behind, normal, albedo, transmittance, -1.f, light_seed);", "float3 emitted = 0.f;"));
     outside_faults.push_back(lit_fault("the first torch only", "rt_path.hlsli", "index < min(light_count, 32u)", "index < min(light_count, 1u)"));
     outside_faults.push_back(lit_fault("a torch's odds not put back", "rt_path.hlsli", "weight = total / max(pick.weight, 1e-30f);", "weight = 1.f;"));
     const std::string update_file = "rt_sharc_update.hlsli";
@@ -1300,7 +1224,8 @@ int main(int argc, char** argv) {
       std::string fault;
     };
     const std::string host = text_of(helper + "\\rt_d3d12.hpp") + text_of(helper + "\\rt_path.hlsli") + text_of(helper + "\\..\\rt_core.hpp") + text_of(helper + "\\..\\rt_scene.hpp")
-                             + text_of(helper + "\\..\\anti_aliasing.hpp");
+                             + text_of(helper + "\\..\\anti_aliasing.hpp") + text_of(helper + "\\build.ps1")
+                             + text_of(helper + "\\rt_gi_temporal.hlsl");
     const std::vector<Rule> rules = {
         {"100 frames kept", "uint32_t sharc_frames = 100;", "uint32_t sharc_frames = 10;"},
         {"a voxel goes after 64 frames", "uint32_t sharc_stale_frames = 64;", "uint32_t sharc_stale_frames = 32;"},
@@ -1367,6 +1292,32 @@ int main(int argc, char** argv) {
          "    internal::Trace(native, depth.Get(), camera.Get());\n  }\n"},
         {"the paths ask for it, ReSTIR PT's only for the reflections", "| ((runtime.settings.sharc && (runtime.settings.reflections || !runtime.unified_runs))\n",
          "| ((runtime.settings.sharc && runtime.settings.reflections)\n"},
+        {"the paths get the sun's size", "          std::bit_cast<uint32_t>(std::tan(((version >= 6) ? std::clamp(shared.rt_sun_softness, 0.f, 5.000012f) : 0.f) * 3.14159265f / 180.f)),\n", "          0u,\n"},
+        {"the firefly thresholds of the player's DLSS mode, without a word on torches",
+         "#if defined(RENODX_NEEAT)\n"
+         "        // Not by NEE-AT's lists: the sky and the sun a path meets are filtered without a torch in sight too [NV: RTXPT\n"
+         "        // Rtxpt\\Sample.cpp:2271 in every frame].\n"
+         "        const FireflyThresholds firefly = FireflyThresholdsOf(NeeatMode(shared, version), MiddleGrey(shared, version));\n"
+         "        constants.neeat_firefly_threshold = firefly.paths;\n"
+         "        constants.neeat_firefly_training = firefly.training;\n"
+         "#endif\n",
+         "        const FireflyThresholds firefly = FireflyThresholdsOf(dlaa_bridge::RENDER_SIZES_DLAA, MiddleGrey(shared, version));\n"
+         "        if (neeat_paths) {\n"
+         "          constants.neeat_firefly_threshold = firefly.training;\n"
+         "          constants.neeat_firefly_training = firefly.paths;\n"
+         "        }\n"},
+        {"NEE-AT's own at the same mode", "                      .dlss_mode = NeeatMode(shared, version),\n", "                      .dlss_mode = dlaa_bridge::RENDER_SIZES_DLAA,\n"},
+        {"and the same grey", "                      .middle_grey = MiddleGrey(shared, version)};\n", "                      .middle_grey = shared.rt_middle_grey};\n"},
+        {"the scene's grey is asked for wherever rays bring light", "  aa->middle_grey = settings.path_tracing || settings.reflections || aa->torch_di;\n", "  aa->middle_grey = aa->torch_di;\n"},
+        {"and noted then", "                          && (settings.middle_grey || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));\n",
+         "                          && (settings.torch_di || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));\n"},
+        {"the game's environment in rough shine is cut too, a mirror's not",
+         "        if (!mirror) environment_light *= FireflyShare(environment_light, path_start.firefly_k);\n",
+         "        environment_light *= FireflyShare(environment_light, path_start.firefly_k);\n"},
+        {"no fade of a near hit in the samples the reflections read", "    shown.light = GiLightAt(surface, filtered.radiance, sample_distance);\n",
+         "    shown.light = GiLightAt(surface, filtered.radiance, sample_distance) * saturate(sample_distance / 0.3f);\n"},
+        {"the update without torches is built with the filter", "$own = if ($file -eq 'rt_sharc_update' -and $compile -eq 'Dxc') { $firefly } else { @() }\n", "$own = @()\n"},
+        {"every build that lights a hit too", "function DxcHits {\n  Dxc @firefly @args\n", "function DxcHits {\n  Dxc @args\n"},
         {"a new scene gives the buffers back", "set.bytes_hash = 0;\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n",
          "set.bytes_hash = 0;\n"},
     };
@@ -1631,6 +1582,113 @@ int main(int argc, char** argv) {
     Report(allowed(sources), std::format("the helper leaves the fade rule off or steady light keeps its mean under it ({})", steady ? "it does" : "it does not"));
     if (!steady) Report(!allowed(sources + "#define SHARC_ENABLE_FADE_ACCELERATION 1\n"), "fault \"the rule on\" caught");
     closed_cache.Show({});
+  }
+  if (parts.find('9') != std::string::npos) {
+    // The builds a player's helper has (build.ps1): without torches, with the light grid's, with NEE-AT's.
+    const std::vector<std::string> filter = {"-D", "PATH_FIREFLY", "-D", "TARGET_D3D12", "-I", rtxpt};
+    std::vector<std::string> grid = filter;
+    grid.insert(grid.end(), {"-D", "PATH_REGIR", "-D", "RTXPT_SKIP_NEEAT_FEEDBACK=1", "-D", "RTXPT_NEE_FULL_SAMPLE_COUNT=1"});
+    std::vector<std::string> lists = grid;
+    lists.insert(lists.end(), {"-D", "PATH_NEEAT"});
+    const std::array<std::pair<const char*, const std::vector<std::string>*>, 3> builds = {{{"without torches", &filter}, {"with the light grid's torches", &grid}, {"with NEE-AT's", &lists}}};
+    // 32-bit means: light that every sample brings alike loses up to 3 % in NVIDIA's 16-bit ones (part 1).
+    gpu::Pass wide_resolve = resolve_of({}, true);
+    const auto quad = [](const Vector& a, const Vector& b, const Vector& c, const Vector& d) { return std::array{Triangle{a, b, c}, Triangle{a, c, d}}; };
+    const auto wall = [&](float from, float to, float side, float z) { return quad({from, -side, z}, {to, -side, z}, {to, side, z}, {from, side, z}); };
+    Numbers numbers = REMIX;
+    numbers.too_bright = 0.f;
+
+    // The sun as RTXPT's disk: a plate of 0.1 m that faces it, 5 m behind the straight edge of a half plane, 0.22 m on the dark side of
+    // the hard shadow's line. At a half angle of 5 degrees the disk is 0.4374 m wide there: a share of (acos(q) - q sqrt(1 - q^2)) / pi,
+    // q = 0.22 / 0.4374, of it lights the plate.
+    constexpr float PLATE = 1.05f;
+    const float cone = std::tan(5.f * std::numbers::pi_v<float> / 180.f);
+    const auto plate = wall(-0.05f, 0.05f, 0.05f, PLATE);
+    const auto edge = wall(-20.f, 0.22f, 20.f, PLATE - 5.f);
+    const std::vector<Triangle> open_plate(plate.begin(), plate.end());
+    std::vector<Triangle> behind_edge = open_plate;
+    behind_edge.insert(behind_edge.end(), edge.begin(), edge.end());
+    const Lamps sun_ahead = {.to_sun = {0.f, 0.f, -1.f}, .sun = 1.f};
+    const Scene open_plate_scene = BuildScene(&gpu, open_plate);
+    const Scene behind_edge_scene = BuildScene(&gpu, behind_edge);
+    Cache open_plate_cache(&gpu, &open_plate_scene, sun_ahead, true);
+    Cache behind_edge_cache(&gpu, &behind_edge_scene, sun_ahead, true);
+    Numbers whole = numbers;
+    whole.flags = SHARC_WHOLE_LIGHT;  // the plate's own light is in its voxels then
+    const auto lit = [&](Cache* cache, gpu::Pass* update, float sun_cone) {
+      cache->Start(update, &wide_resolve, {}, whole);
+      gpu.Set(update, "Settings", "sun_cone", sun_cone);
+      frame = 128 * 5000;
+      settle(cache, 100);
+      Voxels voxels = cache->Read();
+      std::erase_if(voxels, [](const auto& voxel) { return std::abs(PlaceOf(voxel.first).Middle(SCALE)[2] - PLATE) > 0.3f; });
+      return Voxel{.light = Mean(voxels), .samples = Samples(voxels)};
+    };
+    const auto disk_share = [&](gpu::Pass* update, float sun_cone) {
+      const Voxel shaded = lit(&behind_edge_cache, update, sun_cone);
+      return Voxel{.light = shaded.light / std::max(lit(&open_plate_cache, update, sun_cone).light, 1e-6), .samples = shaded.samples};
+    };
+    const auto on_share = [](const Voxel& share) { return std::abs(share.light - 0.194) <= 0.02 && share.samples >= 3600.0; };
+    std::vector<gpu::Pass> updates;
+    for (const auto& [name, build] : builds) {
+      updates.push_back(update_of({}, REMIX.depth, false, true, {}, *build));
+      const Voxel share = disk_share(&updates.back(), cone);
+      Report(on_share(share), std::format("the update {}: a plate 0.22 m behind a hard shadow's line gets {:.4f} of a sun of 5 degrees, known 0.194 ({:.0f} draws)", name, share.light, share.samples));
+      const double size = (lit(&open_plate_cache, &updates.back(), cone).light / lit(&open_plate_cache, &updates.back(), 0.f).light) - 1.0;
+      Report(std::abs(size) <= 0.005, std::format("the update {}: in the open that sun against one of size 0: {:+.2f} %, by hand -0.19 %", name, 100 * size));
+    }
+    {
+      const Voxel share = disk_share(updates.data(), 0.f);
+      Report(!on_share(share), std::format("fault \"the update is given size 0\" caught: {:.4f}, worked out before 0", share.light));
+    }
+    struct SunFault {
+      const char* name;
+      const char* file;
+      std::pair<std::string, std::string> change;
+      double known;
+    };
+    for (const SunFault& fault : {SunFault{"a disk twice as wide", "rt_sun_point.hlsli", {"DiskPoint(centre, sun_cone, uv)", "DiskPoint(centre, 2.f * sun_cone, uv)"}, 0.342},
+                                  SunFault{"the ray goes to the sun's middle", "rt_path.hlsli", {"if (!SunReaches(surface, behind, normal, toward_sun)) return 0.f;", "if (!SunReaches(surface, behind, normal, centre.xyz)) return 0.f;"}, 0.0}}) {
+      Files files = {{"rt_path.hlsli", {}}};
+      files[fault.file].push_back(fault.change);
+      gpu::Pass update = update_of({}, REMIX.depth, false, true, files, filter);
+      const Voxel share = disk_share(&update, cone);
+      Report(!on_share(share), std::format("fault \"{}\" caught: {:.4f}, worked out before {:.3f}", fault.name, share.light, fault.known));
+    }
+
+    // RTXPT's firefly filter on the sky. A floor alone under a sky of 1: at a training threshold of 1 a path's sky is cut to the filter's
+    // part of it for that ray, whose mean over a matt surface's rays is 0.7746 (RTXPT's formula summed). In the open box every path's sky
+    // is cut, so half the threshold is half the light. The other paths' threshold stands at 7 all the while.
+    const auto floor = wall(-1.f, 1.f, 1.f, 2.05f);
+    const Scene floor_scene = BuildScene(&gpu, {floor.begin(), floor.end()});
+    const Scene open_box_scene = BuildScene(&gpu, MakeBox(true));
+    const Lamps white_sky = {.sky = 1.f};
+    Cache floor_cache(&gpu, &floor_scene, white_sky, true);
+    Cache open_box_cache(&gpu, &open_box_scene, white_sky, true);
+    const auto under_sky = [&](Cache* cache, gpu::Pass* update, float training) {
+      cache->Start(update, &wide_resolve, {}, numbers);
+      for (gpu::Pass* pass : {update, &wide_resolve}) gpu.Set(pass, "Paths", "sharc_radiance_scale", 10000.f);
+      gpu.Set(update, "Paths", "neeat_firefly_threshold", 7.f);
+      gpu.Set(update, "Paths", "neeat_firefly_training", training);
+      frame = 128 * 6000;
+      settle(cache, 200);
+      return Mean(cache->Read());
+    };
+    const auto kept_share = [&](gpu::Pass* update) { return under_sky(&floor_cache, update, 1.f) / under_sky(&floor_cache, update, 0.f); };
+    const auto on_filter = [](double share) { return std::abs((share / 0.7746) - 1.0) <= 0.01; };
+    for (size_t index = 0; index < builds.size(); ++index) {
+      const double share = kept_share(&updates[index]);
+      Report(on_filter(share), std::format("the update {}: the firefly filter leaves {:.4f} of an open floor's sky, known 0.7746", builds[index].first, share));
+      const double ratio = under_sky(&open_box_cache, &updates[index], 0.8f) / under_sky(&open_box_cache, &updates[index], 0.4f);
+      Report(std::abs((ratio / 2.0) - 1.0) <= 0.001, std::format("the update {}: the open box at twice the threshold has {:.4f} times the light, known 2", builds[index].first, ratio));
+    }
+    for (const auto& [name, own_change, files] : {std::tuple<const char*, Changes, Files>{"the share without the ray's part", {{"FireflyShare(sky, cone.firefly_k)", "FireflyShare(sky, 1.f)"}}, {}},
+                                                  {"the training paths take the other paths' threshold", {}, {{"rt_path.hlsli", {}}, {"rt_neeat.hlsli", {{"neeat_firefly = neeat_firefly_training;", "neeat_firefly = neeat_firefly_threshold;"}}}}}}) {
+      gpu::Pass update = update_of(own_change, REMIX.depth, false, true, files, filter);
+      const double share = kept_share(&update);
+      Report(!on_filter(share), std::format("fault \"{}\" caught: {:.4f}, worked out before 1", name, share));
+    }
+    std::printf("[%.1f s]\n", seconds());
   }
   std::printf("%d failure(s), %.1f s\n", failures, seconds());
   return (failures == 0) ? 0 : 1;

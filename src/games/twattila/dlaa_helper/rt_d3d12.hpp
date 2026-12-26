@@ -5624,7 +5624,16 @@ class RtScene12 {
         Paths(*block, version, request.header.request == 3);
     }
     if (Lost()) {
-      *report = std::format("the device was lost at {}", request.path.filename().string());
+      // Lost() also stands for a wait that ran out on a live device (WaitFor): a crowded card, not a removed one.
+      const HRESULT reason = RemovedReason();
+      std::string why = "a request could not be recorded on a live device";
+      if (FAILED(reason)) {
+        why = std::format("removed, reason 0x{:08X}", static_cast<uint32_t>(reason));
+      } else if (timed_out_) {
+        why = std::format("not removed: the GPU did not finish within {} ms, fence {} of {}", std::max(FENCE_TIMEOUT, test_fence_wait_ms),
+                          stall_.completed, stall_.wanted);
+      }
+      *report = std::format("the device was lost at {} ({})", request.path.filename().string(), why);
       return false;
     }
     return true;
@@ -8279,7 +8288,9 @@ class RtScene12 {
           std::clamp(shared.rt_bounce_rays, 1u, 32u),
           shared.rt_width,
           shared.rt_height,
-          0u,
+          // The sun's size at the paths' hits (rt_path.hlsli SunLit), with every denoiser and beside the game's own shadow maps: the
+          // trace's formula, whose word is 0 without Ray-Traced Sun Shadows.
+          std::bit_cast<uint32_t>(std::tan(((version >= 6) ? std::clamp(shared.rt_sun_softness, 0.f, 5.000012f) : 0.f) * 3.14159265f / 180.f)),
           1u,
           0u,
           std::bit_cast<uint32_t>(nrd_reach),  // rt_scene.hlsli ReblurHitDistanceParameters
@@ -8962,8 +8973,8 @@ class RtScene12 {
           }
           return false;
         }();
-        // RENODX_TW_REUSE_NO_SPATIAL / _NO_VALIDATE / _NO_SKY / _NO_CONTACT / _SEEN_LIGHTS_FRAME (tests, read once): ReSTIR GI's
-        // parts left out (the last two the raw paths' too); _SPATIAL_CLAMP / _SKY_DIRECTION / _NO_JACOBIAN_CUT / _HISTORY_PLAIN /
+        // RENODX_TW_REUSE_NO_SPATIAL / _NO_VALIDATE / _NO_SKY / _SEEN_LIGHTS_FRAME (tests, read once): ReSTIR GI's
+        // parts left out (the last the raw paths' too); _SPATIAL_CLAMP / _SKY_DIRECTION / _NO_JACOBIAN_CUT / _HISTORY_PLAIN /
         // _NEIGHBOUR_VISIBILITY / _JACOBIAN_SATURATE its bias suspects (PT DI step 2's G0); RENODX_TW_REUSE_BIAS=0 / 2 the spatial
         // merge's bias correction, 1 / M / Raytraced (G1; Basic unset or 1), 3 its pairwise MIS (step 5's G2); _BOIL the boiling filter's pass, _BOIL_PLANT its test texel;
         // _RTXDI (the reference build) RTXDI's spatial resampling in the reuse's place, its bias correction RENODX_TW_REUSE_BIAS's;
@@ -8986,7 +8997,7 @@ class RtScene12 {
         static const uint32_t reuse_tests = [] {
           uint32_t tests = 0;
           for (const auto& [name, bit] : {std::pair{L"RENODX_TW_REUSE_NO_SPATIAL", REUSE_TEST_NO_SPATIAL}, std::pair{L"RENODX_TW_REUSE_NO_VALIDATE", REUSE_TEST_NO_VALIDATE},
-                                          std::pair{L"RENODX_TW_REUSE_NO_SKY", REUSE_TEST_NO_SKY}, std::pair{L"RENODX_TW_REUSE_NO_CONTACT", REUSE_TEST_NO_CONTACT},
+                                          std::pair{L"RENODX_TW_REUSE_NO_SKY", REUSE_TEST_NO_SKY},
                                           std::pair{L"RENODX_TW_REUSE_SEEN_LIGHTS_FRAME", REUSE_TEST_SEEN_LIGHTS_FRAME},
                                           std::pair{L"RENODX_TW_REUSE_SPATIAL_CLAMP", REUSE_TEST_SPATIAL_CLAMP}, std::pair{L"RENODX_TW_REUSE_SKY_DIRECTION", REUSE_TEST_SKY_DIRECTION},
                                           std::pair{L"RENODX_TW_REUSE_NO_JACOBIAN_CUT", REUSE_TEST_NO_JACOBIAN_CUT}, std::pair{L"RENODX_TW_REUSE_HISTORY_PLAIN", REUSE_TEST_HISTORY_PLAIN},
@@ -9127,12 +9138,6 @@ class RtScene12 {
             // (rt_path.hlsli REUSE_SUSPECTS; the tests pipelines' choice stays the environment's). Tied to the bias mode:
             // [OURS: no measurement; R-1847's PIC-REF picks].
             .reuse_tests = reuse_tests | (history_rtxdi ? REUSE_TEST_NO_VALIDATE : 0u)
-                           // A texel's own paths under Ray Reconstruction (nothing shared, RTXPT's form there): their light whole, also
-                           // from right beside their start (no ContactShade, as RTXPT and rt_gi_bridge.hlsli; R-2614 measured this form).
-                           // ReSTIR PT's frames under Ray Reconstruction too, on purpose (rt_rtxdi_pt_bridge.hlsli: its target and its first
-                           // bounce): RTXDI's Full Sample has no such factor. Its light gates (G-6, G-8) run again in this form before
-                           // the mode is switched on; G-3 (a) and G-5 ran in it (RENODX_TW_REUSE_NO_CONTACT=1).
-                           | ((path_traced && !reuse && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? REUSE_TEST_NO_CONTACT : 0u)
                            | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
             // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: RT_SHARC_SCENE_SCALE),
@@ -9440,8 +9445,7 @@ class RtScene12 {
         // ReSTIR GI in RTXDI's own form (R-2377; rt_gi_bridge.hlsli) at the ReSTIR rows' defaults: Lean, Near and Balanced ReSTIR
         // Light on (Basic, or Ray Traced: RTXDI's two bias corrections), Matched ReSTIR Neighbours off, Bounce History Check not
         // kajiya's (ATN Q43). Any other pick keeps rt_path.hlsli's fused reuse, as does what RTXDI's form has no place for: the lights
-        // the reuse carries, the unified mode, the probe, a swapped stem and the reuse's test switches (but the mode's arms, and
-        // ContactShade's: this form has none, only the reflections' copy of its samples).
+        // the reuse carries, the unified mode, the probe, a swapped stem and the reuse's test switches (but the mode's arms).
         constexpr uint32_t GI_ROWS = dlaa_bridge::RT_PATH_REUSE_LEAN | dlaa_bridge::RT_PATH_REUSE_NEAR | dlaa_bridge::RT_PATH_REUSE_BALANCED;
         constexpr uint32_t GI_OTHER_TESTS = (REUSE_TEST_NO_SPATIAL | REUSE_TEST_NO_VALIDATE | REUSE_TEST_NO_SKY | REUSE_TEST_SEEN_LIGHTS_FRAME | REUSE_SUSPECT_BITS
                                              | REUSE_TEST_BOIL | REUSE_TEST_BOIL_PLANT | REUSE_TEST_RTXDI);
@@ -9495,10 +9499,11 @@ class RtScene12 {
           slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI in RTXDI's passes: {}.", (slow_report_.empty() ? "" : "\n"), GI_MODES[gi_mode]);
         }
 #if defined(RENODX_NEEAT)
-        if (neeat_paths) {
-          constants.neeat_firefly_threshold = neeat_thresholds_[0];
-          constants.neeat_firefly_training = neeat_thresholds_[1];
-        }
+        // Not by NEE-AT's lists: the sky and the sun a path meets are filtered without a torch in sight too [NV: RTXPT
+        // Rtxpt\Sample.cpp:2271 in every frame].
+        const FireflyThresholds firefly = FireflyThresholdsOf(NeeatMode(shared, version), MiddleGrey(shared, version));
+        constants.neeat_firefly_threshold = firefly.paths;
+        constants.neeat_firefly_training = firefly.training;
 #endif
         std::memcpy(slot.paths_data, &constants, sizeof(constants));
         list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
@@ -12389,7 +12394,7 @@ class RtScene12 {
     uint32_t previous_square_root = 0;  // RT_PATH_COLOR_SQUARE_ROOT
     uint32_t previous_positions_slice = 0;  // kept_positions_' slice with last frame's
     uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*: the mode (RT_PATH_LIGHTS_IN_BOUNCE 1, with RT_PATH_LIGHT_RATIO 3), the ratio's set and validity
-    uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests; RT_PATH_REUSE_BALANCED's kept light; no ContactShade where Ray Reconstruction takes the own paths)
+    uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests; RT_PATH_REUSE_BALANCED's kept light)
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
     // SHaRC's other numbers (rt_camera.hlsli): RTX Remix's but the fixed point [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-140],
     // its read gate too (cone 0; RTXPT's is 3.5 [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:60], an arm). RENODX_TW_SHARC_NUMBERS over them.
@@ -13376,6 +13381,21 @@ class RtScene12 {
     return made;
   }
 
+  // The scene's middle grey the add-on sent (NeeatView::middle_grey; 0: none yet, no firefly filter).
+  // RENODX_TW_TEST_MIDDLE_GREY=<value> (tests): in its place; 0: no firefly filter.
+  static float MiddleGrey(const dlaa_bridge::Shared& shared, uint32_t version) {
+#if defined(RENODX_RECORDER)
+    static const std::optional<float> test_grey = [] {
+      std::array<char, 32> value = {};
+      return (GetEnvironmentVariableA("RENODX_TW_TEST_MIDDLE_GREY", value.data(), static_cast<DWORD>(value.size())) != 0)
+                 ? std::optional(std::strtof(value.data(), nullptr))
+                 : std::nullopt;
+    }();
+    if (test_grey) return *test_grey;
+#endif
+    return (version >= 46 ? shared.rt_middle_grey : 0.f);
+  }
+
   // The frame's row of rt_neeat_host.hpp NEEAT_PICKS: NVIDIA's mode for its size (ngx_mode.hpp FrameNgxMode).
   // RENODX_TW_TEST_DLSS_MODE=<RENDER_SIZES_*> (tests): that row.
   uint32_t NeeatMode(const dlaa_bridge::Shared& shared, uint32_t version) const {
@@ -13434,24 +13454,14 @@ class RtScene12 {
                       .height = shared.rt_height,
                       .lights = listed_lights_,
                       .camera = ((eye_[3] != 0.f) ? std::array<float, 3>{} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{})),
-                      .middle_grey = (version >= 46 ? shared.rt_middle_grey : 0.f)};
+                      .middle_grey = MiddleGrey(shared, version)};
     std::memcpy(view.view_projection.data(), rows.data(), sizeof(rows));
     // The clip depth at the camera itself: -near x far / (far - near), or that above 0 where the near plane is 1.
     view.reversed_depth = (rows[8] * view.camera[0]) + (rows[9] * view.camera[1]) + (rows[10] * view.camera[2]) + rows[11] > 0.f;
-#if defined(RENODX_RECORDER)
-    // RENODX_TW_TEST_MIDDLE_GREY=<value> (tests): in place of the add-on's; 0: no firefly filter.
-    static const std::optional<float> test_grey = [] {
-      std::array<char, 32> value = {};
-      return (GetEnvironmentVariableA("RENODX_TW_TEST_MIDDLE_GREY", value.data(), static_cast<DWORD>(value.size())) != 0)
-                 ? std::optional(std::strtof(value.data(), nullptr))
-                 : std::nullopt;
-    }();
-    view.middle_grey = test_grey.value_or(view.middle_grey);
-#endif
     const NeeatFrame lists = neeat_.state.Begin(view, NeeatSettings{});
     std::memcpy(slot->neeat_data, &lists.control, sizeof(lists.control));
-    neeat_thresholds_ = {lists.firefly_threshold, lists.firefly_training};
-    std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), neeat_thresholds_.data(), sizeof(neeat_thresholds_));
+    const std::array<float, 2> thresholds = {lists.firefly_threshold, lists.firefly_training};
+    std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), thresholds.data(), sizeof(thresholds));
     Mark(list, L"NEE-AT lists");
     ID3D12Resource* const motion = NamedMotion(shared);
     D3D12_RESOURCE_BARRIER motion_read = Transition(motion, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -15767,10 +15777,12 @@ class RtScene12 {
   static constexpr uint32_t REF_LIGHT_DISK = 1u << 15;  // rt_reference.hlsli's
   static constexpr uint32_t REF_REFLECT_LIGHT = 1u << 16;  // rt_reference.hlsli's
   // meta.json's light_set: the id of RefIncoming's light set (rt_reference.hlsli REF_REFLECT_LIGHT), REF_PATHS' and
-  // REF-RL's; a change of RefEmitted or RefSky is a new id (d_u9n_psr_1217.md 9.1: T3 judges equal-set pairs only).
-  static constexpr const char* REF_LIGHT_SET = "ref_paths_2";
+  // REF-RL's; every change of the light, a start or a mask of the exact picture is a new id, one a merge (d_u9n_psr_1217.md 9.1: T3 judges
+  // equal-set pairs only). 1: to 12-23, three light models under one id (leaves and cloth in the sun's ray, real torches); 2: whole
+  // reflections about the lobe's own normal; 3: the sun's angle by its drawn point, the pixel's sun and torch rays from their light's side.
+  static constexpr const char* REF_LIGHT_SET = "ref_paths_3";
   // REF-RL's where the request had the game's environment: a draw that meets nothing brings it (EnvironmentLight).
-  static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_2_environment";
+  static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_3_environment";
   // The lab census built into rt_reference.cs_6_5.hlsl's ref_aux lanes (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli;
   // one at a time, the shader refuses two): meta.json's "census_built" and the run's note, so a reader never decodes one
   // census as another (gap and grass_set: the paths' runs only).
@@ -16117,7 +16129,7 @@ class RtScene12 {
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
           "  \"sharc_scene_scale\": {},\n"
-          "  \"direct\": {},\n  \"light_disk\": {},\n  \"light_set\": \"{}\",\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"census_built\": \"{}\",\n"
+          "  \"direct\": {},\n  \"light_disk\": {},\n  \"sun_share_unit\": 512,\n  \"light_set\": \"{}\",\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"census_built\": \"{}\",\n"
           "  \"mask\": \"{}\",\n  \"grass_albedo\": \"guessed\",\n  \"off_pixel\": \"{}\",\n  \"no_end\": {},\n  \"drawn_normal\": {},\n{}{}"
           "  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
           "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n  \"bands\": {},\n"
@@ -28094,7 +28106,6 @@ class RtScene12 {
   uint32_t neeat_frame_ = UINT32_MAX;
   uint32_t neeat_wanted_frame_ = UINT32_MAX;
   NeeatPickCounts neeat_picks_ = {};
-  std::array<float, 2> neeat_thresholds_ = {};
   // The builds that light a hit, by the light grid's: their twins that pick the torches there by NEE-AT alone (build.ps1 DxcHits). Builds
   // apart, not a branch: a frame without torches runs none of NEE-AT's code [NV: RTXPT 303b408a Rtxpt/Sample.cpp:1313-1326 PT_NEE_ENABLED].
   // A twin's pipeline is taken or made at its first need (Paths' hits_build; Initialize makes most ahead). One that failed, or the swapped

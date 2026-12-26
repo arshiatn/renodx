@@ -68,6 +68,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 #endif
     if (!hit) {
+#if defined(PATH_FIREFLY)
+      path_place.cone = cone;
+#endif
       float3 sky;
       if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky;
       break;
@@ -79,7 +82,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     const float3 position = surface_point.position;
     const float3 normal = surface_point.face_normal;
     ConeReaches(ray_length, cone);
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY)
     path_place.cone = cone;
     path_place.throughput = throughput;
 #endif
