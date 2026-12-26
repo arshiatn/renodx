@@ -1,4 +1,4 @@
-"""The cluster BLASes in one buffer, as a model of what may go wrong with their addresses (rt_d3d12.hpp cluster_blases_, address_places).
+"""The cluster BLASes in one buffer, as a model of what may go wrong with their addresses (rt_d3d12.hpp SceneSet::cluster_blases, address_places).
 
 A frame has up to three runs of clusters, an argument each. They are built in one call, placed by the driver as it likes, or after a refused
 call in one call each into slices of the buffer. A driver may write nothing for an argument without a cluster. The top level then has to

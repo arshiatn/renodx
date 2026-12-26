@@ -12744,6 +12744,9 @@ class RtScene12 {
         part.need += cluster_room_bytes_[index] * clusters / cluster_room_;
       }
     }
+    // With the second set's, held for last frame's scene.
+    parts[5].held += scene_sets_[1].budget.mapped;
+    parts[9].held += scene_sets_[1].blases_bytes;
     return parts;
   }
   // The static BLASes' pools (BlasPlace): chunks of 32 MB in 256-byte units; a BLAS past 8 MB takes a buffer of its own.
@@ -14660,7 +14663,7 @@ class RtScene12 {
   // A buffer, or a BLAS's place in a pool (`units` past 0), let go once the GPU is past request `value`.
   struct Release {
     uint64_t value = 0;
-    std::vector<ComPtr<ID3D12Heap>> heaps;  // `resource`'s own: they outlive it
+    std::vector<ComPtr<ID3D12Heap>> heaps;  // `resource`'s own, kept as long as it
     ComPtr<ID3D12Resource> resource;
     uint32_t pool = 0;
     uint32_t chunk = 0;
@@ -15812,16 +15815,17 @@ class RtScene12 {
     const SceneSet& first = scene_sets_[0];
     const SceneSet& second = scene_sets_[1];
     SceneSet sized;
-    sized.budget = {.mapped = std::max(second.budget.mapped, std::min((clusters_bytes_wanted_ + (STEP * 2) - 1) / STEP * STEP, first.budget.limit)),
+    sized.budget = {.mapped = std::max(second.budget.mapped, std::min((clusters_bytes_wanted_.value_or(0) + (STEP * 2) - 1) / STEP * STEP, first.budget.limit)),
                     .limit = first.budget.limit};
     sized.blases_bytes = std::max(second.blases_bytes, Align(first.blases_bytes, POOL_MAP_STEP_BYTES));
     sized.cluster_room = cluster_room_;
     sized.cluster_blas_inputs = first.cluster_blas_inputs;
     return sized;
   }
-  // The parts that bring a set's clusters from the bytes of `from` to those of `to`, a heap each.
-  static std::vector<HeapPart> HeapParts(const SceneSet& from, const SceneSet& to) {
+  // The parts that bring a set's clusters from the bytes of `from` to those of `to`, a heap each. None with committed buffers: those come whole.
+  [[nodiscard]] std::vector<HeapPart> HeapParts(const SceneSet& from, const SceneSet& to) const {
     std::vector<HeapPart> parts;
+    if (!tiled_pools_) return parts;
     for (const bool structures : {false, true}) {
       const auto end = static_cast<uint32_t>((structures ? to.blases_bytes : to.budget.mapped) / POOL_TILE_BYTES);
       for (auto first = static_cast<uint32_t>((structures ? from.blases_bytes : from.budget.mapped) / POOL_TILE_BYTES); first < end; first += POOL_HEAP_TILES) {
@@ -15901,7 +15905,9 @@ class RtScene12 {
     last_scene_user_frame_ = UINT32_MAX;
     last_scene_asked_back_frame_ = UINT32_MAX;
     last_scene_failures_ = 0;
+    last_scene_step_refused_ = false;
     last_scene_small_ = 0;
+    clusters_bytes_wanted_.reset();
   }
   // Mega Geometry's room was refused and the scene is short of it now.
   [[nodiscard]] bool ClusterRoomRefused() const {
@@ -15930,10 +15936,19 @@ class RtScene12 {
     const uint64_t room_last = std::exchange(video_room_last_, UINT64_MAX);
     const bool row = version >= 24 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_KEEP_LAST) != 0 && !ChecksPlaces() && ptlas_ == nullptr;
     last_scene_row_ = row;
+    if (!row) {
+      clusters_bytes_wanted_.reset();
+    }
     const bool asked_back = placed_waits_ || PtWantsRoom(frame) || (last_scene_asked_back_frame_ != UINT32_MAX && last_scene_asked_back_frame_ + 2 >= frame);
     SceneSet& second = scene_sets_[1];
     // The first set's own growth was refused: a second one made now would be asked back at its next try, and again.
     const bool first_short = scene_sets_[0].budget.refused || ClusterRoomRefused();
+    // So with a growth still on its worker: whether the card refuses it is known in this trace's Record, behind this choice.
+#if defined(RENODX_NVAPI_CLUSTERS)
+    const bool first_growing = cluster_growing_.valid() || clas_growing_.valid();
+#else
+    constexpr bool first_growing = false;
+#endif
     // Made only for a user in the trace before (the frame its set was built for); an idle row then costs nothing.
     const bool wanted = row && last_scene_user_frame_ != UINT32_MAX && last_scene_user_frame_ == scene_sets_[scene_turn_].frame;
     VideoRoom room;
@@ -15988,11 +16003,12 @@ class RtScene12 {
       last_scene_again_frame_ = frame + (60u << std::min(last_scene_failures_, 6u));
       ++last_scene_failures_;
     };
-    // The next worker's turn: its clusters' sizes are all back (else at their most, an opening's many times what they need), and a failure's
-    // wait is over.
-    const bool worker_free = !LastSceneOnItsWay() && clusters_unsized_ == 0 && room.card
+    // The next worker's turn: its clusters are counted, their sizes all back (else at their most, an opening's many times what they need), and
+    // a failure's wait is over.
+    const bool worker_free = !LastSceneOnItsWay() && (!clusters_ || clusters_bytes_wanted_) && clusters_unsized_ == 0 && room.card
                              && (last_scene_failures_ == 0 || static_cast<int32_t>(last_scene_again_frame_ - frame) <= 0);
-    // The page's answer: wanted, and no memory for it. As it is while the set only waits (sizes, a placed room, memory on its way out).
+    // The page's answer: wanted, and no memory for it. As it is while the set only waits (sizes, a growth of the first set's, a placed room,
+    // memory on its way out).
     last_scene_refused_ = last_scene_refused_ && wanted;
     bool goes = false;
     if (second.tlas) {
@@ -16008,8 +16024,8 @@ class RtScene12 {
         if (worker_free && (sized.budget.mapped > second.budget.mapped || sized.cluster_room > second.cluster_room)
             && room.bytes >= LastSceneStepBytes(second, sized) + VIDEO_ROOM_KEPT) {
           make(sized, HeapParts(second, sized), 0);
-        } else if (last_scene_small_ >= 2 && !LastSceneOnItsWay() && clusters_unsized_ == 0) {
-          // Two traces in a row went into the first set and no step is coming that would change it.
+        } else if (last_scene_small_ >= 2 && !LastSceneOnItsWay() && clusters_unsized_ == 0 && !cluster_growing_.valid()) {
+          // Two traces in a row went into the first set, and neither a step nor a larger room that would bring one is coming.
           goes = true;
           last_scene_refused_ = wanted;
           try_later();
@@ -16027,7 +16043,9 @@ class RtScene12 {
         last_scene_coming_ = last_scene_making_.get();
         last_scene_mapped_ = 0;
         if (!last_scene_coming_) {
-          last_scene_refused_ = wanted;
+          // A refused step takes nothing from a set that still holds the frames.
+          last_scene_step_refused_ = second.tlas != nullptr;
+          last_scene_refused_ = wanted && (goes || !last_scene_step_refused_ || last_scene_small_ != 0);
           try_later();
           say("could not be made");
         }
@@ -16078,6 +16096,7 @@ class RtScene12 {
           }
           last_scene_coming_.reset();
           last_scene_refused_ = false;
+          last_scene_step_refused_ = false;
           last_scene_small_ = 0;
           if (!clusters_) {
             last_scene_failures_ = 0;
@@ -16087,7 +16106,7 @@ class RtScene12 {
       }
     } else if (!second.tlas && wanted && first_short) {
       last_scene_refused_ = true;
-    } else if (!second.tlas && wanted && !asked_back && worker_free && !placed_growing_.valid() && !LastSceneLeaving()) {
+    } else if (!second.tlas && wanted && !asked_back && worker_free && !first_growing && !placed_growing_.valid() && !LastSceneLeaving()) {
       // Not while a placed room is on its way: begun with one top level it would land beside two.
       last_scene_refused_ = room.bytes < LastSceneBytes() + sun_bytes + VIDEO_ROOM_KEPT;
       if (!last_scene_refused_) {
@@ -21235,7 +21254,11 @@ class RtScene12 {
           if (!take_turn(0)) return skip(NO_TOP_LEVEL);
         } else {
           last_scene_small_ = 0;
-          last_scene_failures_ = 0;
+          last_scene_refused_ = false;
+          // A refused step's wait ends with a step that comes, not with a frame that fits [NV: dxvk-remix rtx_geometry_initializer.cpp:216-224].
+          if (!last_scene_step_refused_) {
+            last_scene_failures_ = 0;
+          }
         }
       }
     }
@@ -21262,7 +21285,7 @@ class RtScene12 {
     // The most that can come in until a refused growth finds memory: the room.
     const uint32_t clusters_most = ((cluster_needed_retry_.failures != 0) ? cluster_room_ : cluster_limit_);
     // The later draws' of the meshes let in, and those without a still copy to come (built from triangles, with the captures' behind them;
-    // from templates): clusters, and blocks in clas_.
+    // from templates): clusters, and blocks in the set's clas.
     uint64_t promised_clusters = 0;
     uint64_t promised_blocks = 0;
     std::array<uint64_t, 2> owed_clusters = {request_count.captured, 0};
@@ -24215,6 +24238,10 @@ class RtScene12 {
     lights_sent = lights_sent || (!SentLights(shared, version).empty() && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0);
 #endif
 #if defined(RENODX_RTXDI_DI)
+    // RTXDI's reservoir layout at the shared textures' size (one set's: the history keeps it at any render size).
+    const D3D12_RESOURCE_DESC di_size = positions_->GetDesc();
+    const RTXDI_ReservoirBufferParameters di_layout =
+        rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(di_size.Width), di_size.Height, rtxdi::CheckerboardMode::Off);
 #if defined(RENODX_NRD_PAIR)
     // NVIDIA's NRD on the torches' light (dlaa_bridge.h RT_DI_NRD).
     const bool di_nrd_asked = version >= dlaa_bridge::RT_BOUNCE_STRENGTH_VERSION && (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0
@@ -24252,18 +24279,20 @@ class RtScene12 {
                     : !sun_share_                                             ? "the texture for its share"
                                                                               : "the DI pipelines");
     }
+    // Not while the torches' memory waits after a refusal (EnsureDi, the same question): nothing reads last frame's scene then, and it takes
+    // room (a trace that runs the passes marks itself). The wait over, the scene is asked for again and with it that memory: by day nothing
+    // else asks for it.
+    if (sun_asked && !di_refusal_.Waits(DiMissingBytes(true, false, di_layout), frame)) {
+      last_scene_user_frame_ = frame;
+    }
 #else
     constexpr bool sun_asked = false;
     constexpr bool last_torch = false;
 #endif
-    // Not while the torches' memory is refused: nothing reads last frame's scene then, and it takes room (a trace that runs the passes
-    // marks itself).
-    if (sun_asked && di_refusal_.failures == 0) {
-      last_scene_user_frame_ = frame;
-    }
-    // In the memory only while last frame's scene stands: against this frame's alone a leaving shadow would keep 2.8 to 3.9 % of its light
+    // In the memory only while last frame's scene is kept: against this frame's alone a leaving shadow would keep 2.8 to 3.9 % of its light
     // back (R-2545). Without it the game draws the sun with the exact ray, as without the memory. The user's mark above goes by what was
-    // asked, or the scene would never be made by day.
+    // asked, or the scene would never be made by day. It stays in for the traces in which the kept scene is not the last frame's (the second
+    // set too small, an eye that jumped): those ask this frame's, and nothing is reset.
     const bool sun_in = sun_asked && scenes_kept_ == 2;
     const bool local_lights = (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_mask_ && (lights_sent || sun_in || last_torch);
 #if defined(RENODX_REGIR)
@@ -24373,7 +24402,7 @@ class RtScene12 {
     const bool tint_guides = tint && guide_albedo_ && shared.rt_guides != 0;
     if (tint) textures.emplace_back(tint_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 #if defined(RENODX_RTXDI_DI)
-    if (static bool said = false; sun_asked && tint && !sun_share_tint_ && !std::exchange(said, true)) {
+    if (static bool said = false; sun_in && tint && !sun_share_tint_ && !std::exchange(said, true)) {
       slow_report_ += std::format("{}[TW ray tracing] The sun in the torches' memory has no texture for its colour (rt_sun_share_tint): no Coloured Shadows with it.",
                                   slow_report_.empty() ? "" : "\n");
     }
@@ -25058,10 +25087,6 @@ class RtScene12 {
     }
     const bool di_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && lights_kept
                           && lights_di_pipelines_[0] && light_surface_ && di_light_[1];
-    // RTXDI's reservoir layout at the shared textures' size (one set's: the history keeps it at any render size).
-    const D3D12_RESOURCE_DESC di_size = positions_->GetDesc();
-    const RTXDI_ReservoirBufferParameters di_layout =
-        rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(di_size.Width), di_size.Height, rtxdi::CheckerboardMode::Off);
 #else
     [[maybe_unused]] constexpr bool di_asked = false;
 #endif
@@ -30198,13 +30223,14 @@ class RtScene12 {
   bool last_scene_refused_ = false;                                // wanted, and the card has too little room for it (RT_DI_OK_SHORT_HISTORY)
   bool last_scene_row_ = false;                                    // the player's row is on in this trace
   uint32_t last_scene_small_ = 0;                                  // traces in a row whose clusters the second set could not hold
-  uint64_t clusters_bytes_wanted_ = 0;  // the last request's, all of them, those without a size at their most (while the row is on)
+  std::optional<uint64_t> clusters_bytes_wanted_;  // the last request's, all of them, those without a size at their most (none: not counted since the row is on)
   uint64_t clusters_unsized_ = 0;       // and how many of those there were
   bool last_scene_unwanted_ = false;         // its row went off or its memory was asked back meanwhile
   uint32_t last_scene_user_frame_ = UINT32_MAX;        // the last frame a trace decided RTXDI's temporal pass or the sun's (UINT32_MAX: never)
   uint32_t last_scene_asked_back_frame_ = UINT32_MAX;  // the last frame something lacked memory beside it
   uint64_t last_scene_ended_ = 0;                      // the trace that ended the last of its memory
   uint32_t last_scene_failures_ = 0;
+  bool last_scene_step_refused_ = false;  // the last try was for a step of the standing set, and the card gave no memory
   uint32_t last_scene_again_frame_ = 0;
   uint64_t video_room_last_ = UINT64_MAX;  // the last request's reading (ReadVideoRoom)
   ComPtr<ID3D12Resource> tlas_scratch_;
@@ -30348,7 +30374,7 @@ class RtScene12 {
   AllocationRetry cluster_ahead_retry_;
   bool cluster_exact_next_ = false;  // the worker's next room: the second try's (SecondRoom), whatever cluster_ahead_retry_ waits for
   uint32_t cluster_room_ = MAX_CLUSTERS;   // room for them now (ClusterRoom: grown while a frame fills 3/4 of it)
-  // Of them, the clusters with a garbage triangle it can repair, what it is to have (GrownRepairs), one's bytes in clas_.
+  // Of them, the clusters with a garbage triangle it can repair, what it is to have (GrownRepairs), one's bytes in a set's clas.
   uint32_t cluster_repairs_ = 0;
   uint32_t cluster_repairs_wanted_ = REPAIR_STEP;
   uint32_t bad_clusters_out_ = 0;  // left out whole in the last request that answered
@@ -30394,7 +30420,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> zero_block_;
   ComPtr<ID3D12Resource> set_pool_;
   // The cluster templates (TEMPLATE_POOL_BYTES, template_bytes_ each, a set's together), a request's builds' places, the
-  // instantiated CLASes' share of clas_.
+  // instantiated CLASes' share of a set's clas.
   ComPtr<ID3D12Resource> templates_;
   ComPtr<ID3D12Resource> template_destinations_;
   ComPtr<ID3D12Resource> template_sizes_;  // AskTemplateSizes' answers, copied to the slot's
