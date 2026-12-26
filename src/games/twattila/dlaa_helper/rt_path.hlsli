@@ -4798,6 +4798,16 @@ bool FollowsWaves(uint2 pixel, float3 view) {
   return WaterLobeWords(pixel).x != 0u && view.y > 0.f;
 }
 
+// Merge for Own ReSTIR's texels: a black sample is taken while the sum is 0 [NV: RTXDI-Library GI/Reservoir.hlsli:223, 0 <= 0], so that
+// a reservoir of black samples has a place, and what tests one by its place treats it as a lit one.
+void MergeWithPlace(inout Reservoir reservoir, Reservoir other, float weight, float random) {
+  if (reservoir.weight <= 0.f) {
+    reservoir.hit = other.hit;
+    reservoir.hit_normal = other.hit_normal;
+  }
+  Merge(reservoir, other, weight, random);
+}
+
 // The render pixel an Own ReSTIR texel stands for this frame: one of its 2 x 2, a different one each frame.
 uint2 ReservoirPixel(uint2 texel) {
   return min(texel * 2u + uint2(frame & 1u, (frame >> 1) & 1u), uint2(width, height) - 1u);
@@ -4861,7 +4871,7 @@ void ReflectReservoirTexel(uint2 id) {
 #endif
       candidate.count = 1.f;
       candidate.weight = 0.f;
-      Merge(reservoir, candidate, Luminance(candidate.light), Random(uint4(pixel, frame, DIM_TEXEL_MERGE)));
+      MergeWithPlace(reservoir, candidate, Luminance(candidate.light), Random(uint4(pixel, frame, DIM_TEXEL_MERGE)));
     }
   }
   uint2 previous_pixel;
@@ -4887,7 +4897,7 @@ void ReflectReservoirTexel(uint2 id) {
 #endif
     previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)));
     if (previous.count > 0.f && LobeDensity(origin, normal, view, alpha, EyePlace(previous.hit)) > 0.f) {
-      Merge(reservoir, previous, previous.weight * previous.count, Random(uint4(pixel, frame, DIM_TEXEL_MERGE + 1u)));
+      MergeWithPlace(reservoir, previous, previous.weight * previous.count, Random(uint4(pixel, frame, DIM_TEXEL_MERGE + 1u)));
     }
   }
   reservoir.weight = (reservoir.count > 0.f) ? reservoir.weight / reservoir.count : 0.f;
@@ -5422,7 +5432,6 @@ void ReflectPixel(uint2 id) {
     for (uint index = 0u; index <= REFLECT_NEIGHBOURS; ++index) {
       if (counts[index] <= 0.f) continue;
       const Reservoir other = LoadReservoir(reflect_samples[set], reflect_data[set], texels[index]);
-      if (other.weight <= 0.f) continue;
       const float jacobian = ReuseJacobian(other, receivers[index], origin);
       if (!(jacobian > 0.1f && jacobian < 10.f)) continue;
       float densities = 0.f;
@@ -5446,7 +5455,13 @@ void ReflectPixel(uint2 id) {
     }
     const float3 to_hit = EyePlace(combined.hit) - origin;
     const float hit_distance = length(to_hit);
-    if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
+    // A reservoir of black samples counts as a lit one does, above beside those and here where all are black (weight_sum 0): left out, the
+    // light came out too bright wherever a part of the lobe meets black [NV: RTXDI-Library GI/Reservoir.hlsli:217, :245-248, M counts and
+    // is valid without a weight; RTXDI FullSample GI/FinalShading.hlsl:83-85].
+    if (counted > 0.f
+        && (weight_sum <= 0.f
+            || (combined.weight > 0.f && hit_distance > 1e-3f
+                && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))))) {
 #if defined(SMOKE_LIT)
       const float3 reused = combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted);  // fog and smoke are in it
 #else

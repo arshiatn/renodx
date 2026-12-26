@@ -63,7 +63,8 @@ if (-not $NoBuild) {
       $text = $text.Replace($old, $faults[$name][$index + 1])
     }
     Copy-Header $text 'reflex_copy'
-    & $clang @flags /I $testBuild /DREFLEX_COPY "$PSScriptRoot\tests.cpp" "/Fe:fault_$name.exe" @libraries
+    # The sender's faults (pings_*) are P3's, which the marker cases do not have.
+    & $clang @flags /I $testBuild /DREFLEX_COPY $(if ($name -like 'pings_*') { '/DREFLEX_COPY_WINDOWS' }) "$PSScriptRoot\tests.cpp" "/Fe:fault_$name.exe" @libraries
     if ($LASTEXITCODE -ne 0) { throw "fault ${name}: compile failed" }
   }
   if ($Before) {

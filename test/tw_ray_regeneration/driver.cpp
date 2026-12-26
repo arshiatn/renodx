@@ -22,8 +22,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -48,6 +50,8 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 int failures = 0;
+std::string skipped;                 // the cells that judged nothing, for the last line
+std::atomic<bool> throwing = false;  // the stand-in throws as AMD's code does (MOCK_THROWS)
 std::filesystem::path folder;
 
 void Line(bool good, const std::string& text) {
@@ -55,6 +59,15 @@ void Line(bool good, const std::string& text) {
   std::printf("%s %s\n", (good ? "PASS" : "FAIL"), text.c_str());
   // A changed copy is caught by its first failure (run.ps1 -Mutants).
   if (!good && GetEnvironmentVariableA("RENODX_RRG_FIRST_FAILURE", nullptr, 0) != 0) TerminateProcess(GetCurrentProcess(), 1);
+}
+
+// What nobody catches ends the helper (terminate, abort), on whichever thread: a failed line while the stand-in throws. At any other time it
+// stays a crash, which counts for nothing.
+void Aborted(int /*signal*/) {
+  if (!throwing) return;
+  std::printf("FAIL what AMD's code throws ends the helper: nobody caught it\n");
+  std::fflush(stdout);
+  TerminateProcess(GetCurrentProcess(), 1);
 }
 
 // What went wrong in a run, by name.
@@ -218,6 +231,7 @@ void RecordedCells() {
   std::ifstream file(path, std::ios::binary);
   if (!file) {
     std::printf("SKIPPED recorded: no recordings.tiles in the test's folder (recording.py makes it)\n");
+    skipped += ", recorded SKIPPED";
     return;
   }
   const auto recorded = std::make_unique<Recorded>();
@@ -1530,6 +1544,7 @@ void PlantedCells(Card* card) {
 void ErrorCells(Card* card) {
   const Cell cell = {.name = "errors", .frames = 60};
   for (const int32_t code : {1, 3, 7, MOCK_THROWS}) {
+    throwing = code == MOCK_THROWS;
     Ran ran = Run(card, cell, {.versions = 1, .create_at = 1, .create_code = code});
     Line(ran.faults.empty() && ran.shown == 0 && mock.state->creates == 1 && Count(ran.lines, "is off at") == 1, std::format("create gives {}: NRD, one line, no second try ({}; {} creates)", code, Told(ran.faults), mock.state->creates));
     ran = Run(card, cell, {.dispatch_context = 1, .dispatch_at = 1, .dispatch_code = code});
@@ -1539,6 +1554,7 @@ void ErrorCells(Card* card) {
     Line(ran.faults.empty() && ran.shown > 20 && mock.state->dispatches == 40 && mock.state->creates == 1 && Count(ran.lines, "is off for") == 1,
          std::format("the 40th dispatch gives {}: NRD in the same frame, one line ({}; shown {})", code, Told(ran.faults), ran.shown));
   }
+  throwing = false;
   Ran ran = Run(card, cell, {.versions = 1, .create_at = 1, .create_code = 0});
   Line(ran.faults.empty() && ran.shown == 0 && Has(ran.lines, "it made no context"), std::format("a create that gives OK and no context: NRD ({})", Told(ran.faults)));
   ran = Run(card, cell, {.default_code = 3});
@@ -2309,6 +2325,7 @@ int wmain(int argc, wchar_t** argv) {
   folder = std::filesystem::absolute((mode == L"child" || mode == L"removed") ? argv[2] : argv[1]);
   if (mode == L"child") return Child(argc, argv);
   if (mode == L"removed") return Removed();
+  std::signal(SIGABRT, Aborted);
   std::vector<std::wstring> names;
   for (int index = 2; index < argc; ++index) names.emplace_back(argv[index]);
   const auto wanted = [&](const wchar_t* name) { return names.empty() || std::ranges::find(names, name) != names.end(); };
@@ -2336,7 +2353,7 @@ int wmain(int argc, wchar_t** argv) {
     timed(L"host", [&] { HostCells(card); });
   }
   timed(L"children", ChildCells);
-  std::printf("%s: %d failed\n", (failures == 0 ? "ALL PASS" : "FAILED"), failures);
+  std::printf("%s: %d failed%s\n", (failures == 0 ? "ALL PASS" : "FAILED"), failures, skipped.c_str());
   std::fflush(stdout);
   TerminateProcess(GetCurrentProcess(), (failures == 0 ? 0 : 1));  // the libraries' threads are not joined
   return 1;

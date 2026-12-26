@@ -112,6 +112,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_ssr_shared.hpp"
 
 #include "src/games/twattila/dlaa_bridge.hpp"
 #include "src/games/twattila/dlaa_helper/rt_hit_read.hpp"
@@ -253,6 +254,7 @@ class Scene {
   std::optional<std::vector<UINT>> rock_materials;  // the instances of the rocks' material draws; not set: one for each depth draw, as many
   uint32_t sea_tile = TILES;             // the tile that is the sea's bed; before the first trace
   uint32_t steep_tile = TILES;           // the tile that rises by STEEP a metre along x; before the first trace
+  bool keeps_undrawn = true;             // false: what the trace before drew and this one does not is gone at once (kept_frames 1 keeps it for one trace more)
   bool micromaps = false;                // Opacity Micromaps are on
   bool shows_leaf = false;               // a masked leaf's square at x 904, and mask words with every bit of how a mask is read
   static constexpr float STEEP = 1.7320508f;
@@ -555,7 +557,8 @@ class Scene {
     std::ranges::sort(drawn);
     const auto repeated = std::ranges::unique(drawn);
     drawn.erase(repeated.begin(), repeated.end());
-    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | bridge_api::RT_DRAWN_PLACED | (micromaps ? bridge_api::RT_MICROMAPS : 0u),
+    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | bridge_api::RT_DRAWN_PLACED | (micromaps ? bridge_api::RT_MICROMAPS : 0u)
+                                                                        | (keeps_undrawn ? 0u : bridge_api::RT_NO_KEPT),
                                                                .kept_frames = kept_frames,
                                                                .frame = frame,
                                                                .width = WIDTH,
@@ -1141,9 +1144,9 @@ struct WriterCase {
       constants[alpha->second.slot][alpha->second.offset / 4] = 0;
       constants[alpha->second.slot][(alpha->second.offset / 4) + 1] = std::bit_cast<uint32_t>(1.f);
     }
-    // The far trees' cut by the camera is step S4b's: whole here.
+    // The far trees' cut by the camera is step S4b's: whole here, for the camera is farther off than its end.
     for (const std::string_view name : {"g_billboard_cull_distance_begin", "g_billboard_cull_distance_end"}) {
-      if (const auto found = shader.variables.find(name); found != shader.variables.end()) constants[found->second.slot][found->second.offset / 4] = std::bit_cast<uint32_t>(name.ends_with("begin") ? 1000.f : 1001.f);
+      if (const auto found = shader.variables.find(name); found != shader.variables.end()) constants[found->second.slot][found->second.offset / 4] = std::bit_cast<uint32_t>(name.ends_with("begin") ? 0.f : 1.f);
     }
     given = {.hash = writer.hash, .layout = shader.layout, .corners = made.vertex, .places = given.places, .is_rock = (form & MATERIAL_KIND) == MATERIAL_KIND_ROCK};
     const auto parameters = decode_bench::Bench::MakeParameters(shader, made, constants);
@@ -1245,6 +1248,7 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
   scene->grass_whole = true;
   scene->surfaces.grass_fade = -1.f;
   scene->kept_frames = 1;
+  scene->keeps_undrawn = false;  // the case before stands on in some of the next one's rays, whose textures are there at once
   std::array<uint32_t, material::LAYOUT_COUNT> layouts = {};
   uint32_t failed = 0;
   uint32_t asked = 0;
@@ -1383,11 +1387,12 @@ class Ground {
     context_ = scene->context;
     MakeSums(1);
     MakeMaps(false);
-    const std::string path = (std::filesystem::path(__FILE__).parent_path().parent_path() / "tw_terrain_bake" / "join_probe.cs_5_0.hlsl").string();
+    const std::filesystem::path path = std::filesystem::path(__FILE__).parent_path().parent_path() / "tw_terrain_bake" / "join_probe.cs_5_0.hlsl";
+    tw_ssr_test::RelativeInclude includes(path.parent_path());
     const D3D_SHADER_MACRO macros[] = {{"HITS", "1"}, {}};
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
-    if (const HRESULT result = D3DCompileFromFile(std::filesystem::path(path).c_str(), macros, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
+    if (const HRESULT result = D3DCompileFromFile(path.c_str(), macros, &includes, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
       End(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "the join's probe does not compile", result);
     }
     Check(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &probe_), "the join's probe");

@@ -165,8 +165,8 @@ stays at least 1.
 - **NVIDIA's Halton (2, 3) jitter for DLAA and every DLSS scale**, 8 x (output / input)^2 positions, any length: UE's
   own is Halton only while it upscales and stops at 255 positions (below 18% it repeated early), and at 100% (DLAA) a
   Gaussian of r.TemporalAASamples positions. Every path of UE's jitter setup ends at the TemporalJitterPixels store
-  (exe+0x1369279, pattern `F3 0F 11 BF .. .. 00 00 48 8D 9F .. .. 00 00 F3 44 0F 11 87 .. .. 00 00 F3 0F 58 FF`): while
-  DLAA / DLSS is on (render size known: DLAA or the live scale), a 5-byte jump (one atomic 8-byte store) leads to a
+  (exe+0x1369279 in the Steam build of November 2026; the pattern `JITTER_STORE` fits that of 14 December too): while
+  DLAA / DLSS is on (render size known: DLAA or the live scale), a 5-byte jump (one atomic store of 8 or 16 bytes) leads to a
   block next to the code that loads the addon's sample into xmm7 / xmm8, stores x as the game did and jumps back. Off
   or unload puts the game's bytes back.
 - **Effects at output resolution (Recommended, on by default)**: while DLSS renders below 100%, settings sized in
@@ -291,9 +291,11 @@ this exe (`engine_cvars.hpp`, `GRAPHICS_SETTINGS` in `addon.cpp`, 47 settings).
   turns negative, `Halton(position + 1 <= 0)` is 0 and the jitter stops for 127
   of every 256 frames: the image pulses. **Jitter fix** (always while the addon
   is loaded, restored on unload): both loads (the jitter setup, exe+0x1368EC0,
-  and `GetCurrentTemporalAASampleIndex`, exe+0x132D120 in the Steam build) read
-  it unsigned (`0F BE` -> `0F B6`, one byte each, patterns
-  `JITTER_POSITION_LOADS`; identical for up to 128 positions). Then the pattern
+  and `GetCurrentTemporalAASampleIndex`, exe+0x132D120 in the Steam build of
+  November 2026) read
+  it unsigned (`0F BE` -> `0F B6`, one byte each; the second, `JITTER_POSITION_GETTER`,
+  tells the position's offset, by which both are found, so a new build's other
+  registers do not matter; identical for up to 128 positions). Then the pattern
   is right down to about 18%; below that it is shorter than NVIDIA wants (800
   at 10%) and repeats too soon (255 frames). The warning shows below 18% (25%
   if the fix was not found). Advanced shows the measured **Game jitter

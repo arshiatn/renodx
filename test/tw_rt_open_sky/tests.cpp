@@ -162,7 +162,9 @@
 //    light, its own 0.4, 0.85. Planted: the rays that met nothing without their smoke; the smoke's rays asked in the scene of solids.
 // 28. The same smoke in a reused reflection's light: every ray meets the wall, half of it black. Reflection Reuse from ReSTIR GI (the wall's
 //    light read again) and Own ReSTIR with its history: 0.4 x 0.5 + 0.6 + 0.5 = 1.3 within 1 %, in the fog 0.85. Planted: the smoke
-//    not kept with the light; the fog paid twice.
+//    not kept with the light; the fog paid twice. And under the wall's black half, 25 m and more from the white one, where most of Own
+//    ReSTIR's reservoirs are black: the light of the rays without a reuse within 10 %. Planted: a black reservoir without a place, one
+//    not counted beside lit ones, none counted where all are black.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -3502,7 +3504,8 @@ int main(int argc, char** argv) {
     const Scene far_scene = build_scene(far_away);
     // `held` (a texel's reservoir: W 1) through ReuseTexel over the frames: the bounce's red at the texels `measured`
     // picks, their largest and mean.
-    const auto reuse_run = [&](Pass* pass, const Scene& around, const std::vector<Held>& held, float bounce_range, uint32_t reuse_tests, const auto& measured) {
+    const auto reuse_run = [&](Pass* pass, const Scene& around, const std::vector<Held>& held, float bounce_range, uint32_t reuse_tests, const auto& measured,
+                               const std::array<float, 4>& eye = {}) {
       std::vector<std::array<float, 4>> samples(held.size());
       std::vector<std::array<uint32_t, 4>> data(held.size());
       for (size_t texel = 0; texel < held.size(); ++texel) {
@@ -3531,6 +3534,7 @@ int main(int argc, char** argv) {
       set_float(pass, "Paths", "bounce_range", bounce_range);
       set_float(pass, "Paths", "sky_range", bounce_range);
       set_uint(pass, "Paths", "reuse_tests", reuse_tests);
+      set_constant(pass, "Paths", "eye", eye.data(), sizeof(eye));
       Stats stats;
       double largest = 0.0;
       for (uint32_t frame = 1; frame <= REUSE_FRAMES; ++frame) {
@@ -3623,13 +3627,7 @@ int main(int argc, char** argv) {
       changes->change = &end_in_units;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse_in_units));
       changes->change = nullptr;
-      const auto on_map = [&](Pass* pass, const Scene& around) {
-        const std::array<float, 4> eye = {0.f, 0.f, 0.f, 0.04f};
-        set_constant(pass, "Paths", "eye", eye.data(), sizeof(eye));
-        const auto light = reuse_run(pass, around, held, 8.f, 0u, all);
-        set_constant(pass, "Paths", "eye", std::array<float, 4>{}.data(), sizeof(eye));
-        return light;
-      };
+      const auto on_map = [&](Pass* pass, const Scene& around) { return reuse_run(pass, around, held, 8.f, 0u, all, {0.f, 0.f, 0.f, 0.04f}); };
       const auto map_shaded = on_map(&reuse, map_plate_scene);
       const auto map_open = on_map(&reuse, far_scene);
       const auto map_control = on_map(&reuse_in_units, map_plate_scene);
@@ -4646,17 +4644,32 @@ int main(int argc, char** argv) {
     if (!holds) ++failures;
     // One lookup of a triangle's corners (rt_scene.hlsli TriangleCorners): the pool holds still meshes' alone. The drop's meshes are those.
     // Three more in rt_scene.hlsli are last frame's scene's (SceneCorners, a lab build's alone): a still mesh's corners there too.
-    std::string readers;
-    for (const auto& entry : std::filesystem::directory_iterator(repository + "\\src\\games\\twattila\\dlaa_helper")) {
-      if (!entry.path().extension().string().starts_with(".hlsl")) continue;
-      std::ifstream shader(entry.path());
-      const std::string text((std::istreambuf_iterator<char>(shader)), std::istreambuf_iterator<char>());
-      size_t loads = 0;
-      for (size_t at = text.find("position_pool.Load"); at != std::string::npos; at = text.find("position_pool.Load", at + 1)) ++loads;
-      if (loads != 0) readers += entry.path().filename().string() + " " + std::to_string(loads) + ", ";
-    }
-    const bool one_lookup = readers == "rt_drop.cs_6_5.hlsl 1, rt_scene.hlsli 7, ";
-    std::printf("%s 13 the corners' readers: %s\n", one_lookup ? "PASS" : "FAIL", readers.c_str());
+    // Behind the corners the pool says where a moving record's vertices are (rt_corner_places.h): MovingVertices reads that, and the two
+    // readers of a hit's material, whose values of what moves lie by the vertex. CONTROL: the material's read made one of a corner.
+    const auto readers = [&](const std::string& from, const std::string& to) {
+      std::array<std::string, 2> names;  // of a corner; of a record's place
+      for (const auto& entry : std::filesystem::directory_iterator(repository + "\\src\\games\\twattila\\dlaa_helper")) {
+        if (!entry.path().extension().string().starts_with(".hlsl")) continue;
+        std::ifstream shader(entry.path());
+        std::string text((std::istreambuf_iterator<char>(shader)), std::istreambuf_iterator<char>());
+        if (const size_t planted = text.find(from); planted != std::string::npos) text.replace(planted, from.size(), to);
+        std::array<size_t, 2> loads = {};
+        for (size_t at = text.find("position_pool.Load"); at != std::string::npos; at = text.find("position_pool.Load", at + 1)) {
+          ++loads[std::string_view(text).substr(text.find('(', at)).starts_with("(CORNER_PLACES_OFFSET + ") ? 1 : 0];
+        }
+        for (size_t kind = 0; kind < loads.size(); ++kind) {
+          if (loads[kind] != 0) names[kind] += entry.path().filename().string() + " " + std::to_string(loads[kind]) + ", ";
+        }
+      }
+      return names;
+    };
+    const std::string material_read = "position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u)";
+    const std::array<std::string, 2> shipped = readers(material_read, material_read);
+    const std::array<std::string, 2> faulty = readers(material_read, "position_pool.Load(records[record_index].y * 36u)");
+    const std::string corner_readers = "rt_drop.cs_6_5.hlsl 1, rt_scene.hlsli 6, ";
+    const bool one_lookup = shipped[0] == corner_readers && shipped[1] == "rt_hit_read.hlsl 1, rt_material_hits.hlsli 1, rt_scene.hlsli 1, " && faulty[0] != corner_readers;
+    std::printf("%s 13 the corners' readers: %sthe places' readers: %sCONTROL a corner read for a hit's material: %s\n", one_lookup ? "PASS" : "FAIL", shipped[0].c_str(),
+                shipped[1].c_str(), faulty[0].c_str());
     if (!one_lookup) ++failures;
   }
 
@@ -6069,6 +6082,7 @@ int main(int argc, char** argv) {
       bool smoke_scene = true;     // false: the smoke's rays in the scene of solids
       ID3D12Resource* floor = nullptr;  // its roughness; none: 0.3, 0.35 for a reuse
       uint32_t brightness = 0;          // smoke_store's step of VFX Brightness
+      bool dark = false;                // the wall half black without a reuse too; judged under that half alone, 25 m from the white one
     };
     // The mean light the composite shows on those pixels, over eight frames.
     const auto shown = [&](Pass* reflect, Pass* reservoir, const SmokeRun& run) {
@@ -6083,7 +6097,7 @@ int main(int argc, char** argv) {
                                                         {"hit_texture_views", picture.Get()},
                                                         {"positions", positions_texture.Get()},
                                                         {"previous_positions", positions_texture.Get()},
-                                                        {"previous_color", (reused ? half_white_texture : white_texture).Get()},
+                                                        {"previous_color", ((reused || run.dark) ? half_white_texture : white_texture).Get()},
                                                         {"light", half_white_texture.Get()},
                                                         {"sun", (run.fog ? fog_sun : clear_sun).Get()},
                                                         {"guide_normals", normals_texture.Get()},
@@ -6140,7 +6154,7 @@ int main(int argc, char** argv) {
         if (frame <= warm) continue;
         const std::vector<uint8_t> texels = read((whole ? reflection_texture : accumulated_texture).Get(), 16);
         for (uint32_t y = TOP; y < BOTTOM; ++y) {
-          for (uint32_t x = LEFT; x < RIGHT; ++x) {
+          for (uint32_t x = LEFT; x < (run.dark ? (WIDTH / 2) - 50 : RIGHT); ++x) {
             std::array<float, 4> texel;
             std::memcpy(texel.data(), texels.data() + (((size_t{y} * WIDTH) + x) * 16), 16);
             light.Add(whole ? texel[1] : (double{texel[1]} * texel[3]) + (ENVIRONMENT * (1.0 - texel[3])));  // rt_reflection.hlsli RtReflection
@@ -6231,6 +6245,30 @@ int main(int argc, char** argv) {
     expect("28 a flame in Reflection Reuse", &whole_form, nullptr, {.scene = &flame_wall, .flags = REUSE}, 0.5);
     expect("28 a flame in Own ReSTIR", &share_form, &own_reservoirs, {.scene = &flame_wall, .flags = PATH_REFLECT_OWN}, 0.5);
     expect("28 a flame in Own ReSTIR", &share_form, &flame_kept, {.scene = &flame_wall, .flags = PATH_REFLECT_OWN}, 0.5, "a flame in the samples");
+    // By calculation 0.0039 of the light there; both sides' noise 2 %, each fault 1.7 times as much light and more.
+    Pass no_place;
+    Pass black_not_counted;
+    Pass all_black_not_counted;
+    CHECK(build(&no_place, L"REFLECT_RESERVOIR", {{"rt_path.hlsli", "    reservoir.hit = other.hit;\n    reservoir.hit_normal = other.hit_normal;\n  }\n  Merge(", "  }\n  Merge("}}));
+    CHECK(build(&black_not_counted, L"REFLECT", {{"rt_path.hlsli", "      const float jacobian = ReuseJacobian(other, receivers[index], origin);\n",
+                                                  "      if (other.weight <= 0.f) continue;\n      const float jacobian = ReuseJacobian(other, receivers[index], origin);\n"}}));
+    CHECK(build(&all_black_not_counted, L"REFLECT", {{"rt_path.hlsli", "        && (weight_sum <= 0.f\n", "        && (false\n"}}));
+    const Stats rays_alone = shown(&share_form, nullptr, {.scene = &flame_wall, .floor = rougher_floor.Get(), .dark = true});
+    struct Dark {
+      const char* fault;
+      Pass* reflect;
+      Pass* reservoir;
+    };
+    for (const Dark& dark : {Dark{nullptr, &share_form, &own_reservoirs}, Dark{"a black reservoir without a place", &share_form, &no_place},
+                             Dark{"black reservoirs not counted beside lit ones", &black_not_counted, &own_reservoirs},
+                             Dark{"none counted where all are black", &all_black_not_counted, &own_reservoirs}}) {
+      const Stats light = shown(dark.reflect, dark.reservoir, {.scene = &flame_wall, .flags = PATH_REFLECT_OWN, .dark = true});
+      const bool close = light.count > 0.0 && rays_alone.Mean() > 0.0 && std::abs((light.Mean() / rays_alone.Mean()) - 1.0) <= 0.1;
+      const bool passed = light.count > 0.0 && close == (dark.fault == nullptr);
+      std::printf("%s 28 Own ReSTIR under the black half%s%s: %.5f +- %.5f against the rays' alone %.5f +- %.5f\n", passed ? "PASS" : "FAIL", (dark.fault != nullptr) ? ", CONTROL " : "",
+                  (dark.fault != nullptr) ? dark.fault : "", light.Mean(), light.Error(), rays_alone.Mean(), rays_alone.Error());
+      if (!passed) ++failures;
+    }
   }
 
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");

@@ -28,7 +28,7 @@ if (Test-Path -LiteralPath $beforeRoot) { Remove-Item -LiteralPath $beforeRoot -
 New-Item -ItemType Directory -Force -Path $beforeRoot | Out-Null
 & git -C $repairRoot archive --format=tar -o (Join-Path $BuildDir 'before.tar') $Before src/games/twrome2 src/games/twattila src/shaders
 if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
-& tar.exe -xf (Join-Path $BuildDir 'before.tar') -C $beforeRoot
+& (Join-Path $env:SystemRoot 'System32\tar.exe') -xf (Join-Path $BuildDir 'before.tar') -C $beforeRoot
 if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 $fxc = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe'
 foreach ($shader in $shaders) {

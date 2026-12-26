@@ -1954,11 +1954,11 @@ static void TestLeftovers(const std::string& before_folder) {
     twattila::frame_history::render_width = 0;
     twattila::frame_history::render_height = 0;
     CHECK(runtime.debug_frame == runtime.frame);
-    const auto halves = ReadTexture<uint16_t>(picture.texture.Get());
+    const auto halves = ReadTexture<std::array<uint16_t, 4>>(picture.texture.Get());
     size_t red = 0;
     for (UINT y = 0; y < render_height; ++y) {
       for (UINT x = 0; x < render_width; ++x) {
-        const uint16_t* texel = &halves[((size_t{y} * WIDTH) + x) * 4];
+        const auto& texel = halves[(size_t{y} * WIDTH) + x];
         // Halves of the same sign compare as their bits; 0.02 apart at least.
         const auto value = [](uint16_t half) {
           return (half < 0x400) ? 0.f : std::ldexp(1.f + (static_cast<float>(half & 0x3FF) / 1024.f), (half >> 10) - 15);
