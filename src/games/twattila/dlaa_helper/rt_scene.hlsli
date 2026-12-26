@@ -465,13 +465,14 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint4 record = SCENE_RECORD(record_index);
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return StandsAt(record, record_index, primitive, barycentrics);
+  // No mip: its texture is not on the card yet, a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013; falcor2
+  // intersector.slang:72]. Asked in the last line: a branch here kept the UVs waiting for this read, one wait more for every
+  // candidate; RTXPT has the texture's number in the record and no such wait (DonutBridgeCommon.hlsli:117-122). Such a row names the
+  // empty view (rt_hit_textures.hpp MakeViews).
+  const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
   const uint first = record.x + primitive * 3u;
   const uint3 packed_uvs = uint3(uv_pool[first], uv_pool[first + 1u], uv_pool[first + 2u]);
   if (any(packed_uvs == RT_SEVERED_UV)) return false;  // [OURS OP-313 TEMP: the whole triangle]
-  const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
-  // Its texture is not on the card yet: a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013; falcor2
-  // intersector.slang:72].
-  if (mask.mips == 0u) return true;
   float2 uv = UnpackUv(packed_uvs.x) * (1.f - barycentrics.x - barycentrics.y)
               + UnpackUv(packed_uvs.y) * barycentrics.x + UnpackUv(packed_uvs.z) * barycentrics.y;
   const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(mask.descriptor)];
@@ -505,7 +506,7 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const float2 pair = ((channel & 2u) != 0u) ? texel.zw : texel.xy;
   const float value = ((channel & 1u) != 0u) ? pair.y : pair.x;
   const float cutoff = asfloat(record.w & ~RECORD_SEVERED);
-  return ((record_flags & RECORD_KEPT_BELOW) != 0u) ? (value <= cutoff) : (value >= cutoff);
+  return or(mask.mips == 0u, select((record_flags & RECORD_KEPT_BELOW) != 0u, value <= cutoff, value >= cutoff));
 }
 
 #define CANDIDATE_PASSES(query) \
