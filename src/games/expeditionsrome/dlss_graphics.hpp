@@ -201,9 +201,11 @@ static bool attached = false;
 // (8 * (output / input)^2: below 25% scale) it turns negative and Halton(position + 1 <= 0) is 0, so the jitter stops
 // for 127 of every 256 frames: DLSS pulses blurry/sharp. Loaded unsigned (movsx -> movzx), the pattern is right up to
 // UE's cap of 255 positions (below 18% it repeats early). Applied while the addon is loaded.
+// Open in these patterns and in JITTER_STORE's: what differs between the game's builds of November and of 14 December 2026 (a
+// register, the byte before a function).
 constexpr std::array<std::string_view, 2> JITTER_POSITION_LOADS = {
-    "44 0F BE B6 ?? ?? 00 00 41 FF C6 45 3B F4",  // the jitter setup: load, +1, wrap at the pattern length
-    "CC 0F BE 81 ?? ?? 00 00 C3",                  // FSceneViewState::GetCurrentTemporalAASampleIndex
+    "44 0F BE B6 ?? ?? 00 00 41 FF C6 45 3B ??",  // the jitter setup: load, +1, wrap at the pattern length
+    "?? 0F BE 81 ?? ?? 00 00 C3 CC",               // FSceneViewState::GetCurrentTemporalAASampleIndex
 };
 constexpr size_t SIGNED_LOAD_OPCODE = 2;  // 0F BE (movsx) -> 0F B6 (movzx)
 static std::array<talesofarise::code_patch::CodePatch, JITTER_POSITION_LOADS.size()> jitter_position_patches;
@@ -212,12 +214,12 @@ static std::array<talesofarise::code_patch::CodePatch, JITTER_POSITION_LOADS.siz
 // for DLAA, at least 32 under Ray Reconstruction), any length. UE's own: Halton only while it upscales and at most 255 positions (below 18% it repeats
 // early); at 100% a Gaussian of r.TemporalAASamples positions, denser in the middle. Every path of the jitter setup
 // ends at
-//   movss [rdi + TemporalJitterPixels.x], xmm7; lea rbx, [rdi + ...]; movss [rdi + TemporalJitterPixels.y], xmm8
+//   movss [rdi + TemporalJitterPixels.x], xmm7; lea <a register>, [rdi + ...]; movss [rdi + TemporalJitterPixels.y], xmm8
 // and the projection jitter follows from xmm7 / xmm8. While an AA mode is on and the render size is known, the first
 // 5 bytes jump to a block next to the code (rip-relative reach) that loads the addon's sample (written every present)
-// into xmm7 / xmm8, stores x as the game did and jumps back; the jump is one atomic store (one aligned 8-byte block).
+// into xmm7 / xmm8, stores x as the game did and jumps back; the jump is one atomic store (one aligned block of 8 or 16 bytes).
 constexpr std::string_view JITTER_STORE =
-    "F3 0F 11 BF ?? ?? 00 00 48 8D 9F ?? ?? 00 00 F3 44 0F 11 87 ?? ?? 00 00 F3 0F 58 FF";
+    "F3 0F 11 BF ?? ?? 00 00 48 8D ?? ?? ?? 00 00 F3 44 0F 11 87 ?? ?? 00 00 F3 0F 58 FF";
 constexpr size_t JITTER_STORE_SIZE = 8;  // movss [rdi + disp32], xmm7
 constexpr size_t JUMP_SIZE = 5;          // jmp rel32
 // src: NVIDIA's DLSS-RR integration guide 3.6 (at least 32 phases under Ray Reconstruction), as
