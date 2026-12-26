@@ -39,6 +39,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "../../src/games/twattila/hit_textures.h"
 #include "../tw_haze_curve.hpp"
+#include "../tw_smoke_scene.hpp"
 #include "./gpu.hpp"
 
 namespace tw_rt_pt {
@@ -95,7 +96,8 @@ struct PathConstants {
   uint32_t reuse_tests = 0;
   std::array<uint32_t, 16> others = {};
   uint32_t probe_mode = 0;  // word 61
-  std::array<uint32_t, 2> padding = {};
+  uint32_t bounce_field = 0;
+  uint32_t smoke_store = 0;
 };
 // HangSheet's sheets. rt_scene.hlsli RECORD_MASKED (leaves without holes: their triangles are opaque) and RECORD_THIN.
 inline constexpr uint32_t LEAVES = 1;
@@ -254,6 +256,7 @@ class Picture {
   float bare_sky = 0.f;               // of the fog's cube, which is the sky without its clouds; before Create*
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
   uint32_t path_bounces = 1;  // PathConstants'
+  uint32_t smoke_store = 0;   // rt_camera.hlsli's: whether a pass meets PutSmoke's cards, and what lights them
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
   void LightWithRealTorches(bool real) {
@@ -429,7 +432,8 @@ class Picture {
                                  .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u),
                                  .path_bounces = path_bounces,
                                  .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u),
-                                 .probe_mode = probe_mode};
+                                 .probe_mode = probe_mode,
+                                 .smoke_store = smoke_store};
     std::vector<uint8_t> path_bytes(1024);
     std::array<float, 3> stands = {};
     std::array<float, 3> stood = {};
@@ -578,6 +582,23 @@ class Picture {
     added["smoke_scene"] = {.resource = last_.top.Get()};
     added["records_last"] = {.resource = last_.records.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = RECORDS};
     added["corners_last"] = {.resource = last_.moving_corners.Get(), .elements = static_cast<UINT>(std::max<size_t>(cluster_corners_.size(), 9))};
+  }
+  // The smoke's cards for the passes from here on: their boxes in a structure of their own, their corners and words behind the scene's in its
+  // pools. The scene is one mesh (CreateRoom, CreateUnderSky's OPEN): its record is the first there.
+  void PutSmoke(const std::vector<tw_test::SmokeCard>& cards) {
+    std::vector<tw_test::Place> solids(corners_.size() / 3);
+    std::memcpy(solids.data(), corners_.data(), corners_.size() * sizeof(float));
+    smoke_ = tw_test::MakeSmokeScene(
+        gpu_->Device(), gpu_->List(), solids, cards, sun_direction, [&](const void* data, size_t bytes) { return gpu_->Upload(data, bytes); },
+        [&](uint64_t bytes, bool structure) {
+          return structure ? gpu_->Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) : gpu_->Writable(bytes);
+        },
+        [&] { gpu_->Execute(); });
+    const auto corners = static_cast<UINT>(solids.size() + (cards.size() * 6));
+    added["smoke_scene"] = {.resource = smoke_.tlas.Get()};
+    added["records"] = {.resource = smoke_.records.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 2};
+    added["uv_pool"] = {.resource = smoke_.uv_pool.Get(), .elements = corners};
+    added["position_pool"] = {.resource = smoke_.position_pool.Get(), .elements = corners * 3};
   }
   // The box as `pose` has it (its axes kept) as a compact cluster: its corners written anew at their places in the world, behind the
   // meshes' (PLACED_TRIANGLES of a build that reads last frame's), under one of two records in turn. With the next PlaceBodies.
@@ -882,6 +903,7 @@ class Picture {
   std::string include_;
   std::vector<std::string> shared_defines_ = {"UNIFIED_PT", "PATH_REGIR"};  // every pass's
   Scene last_;
+  tw_test::SmokeScene smoke_;
   std::vector<float> corners_;
   std::vector<float> cluster_corners_;  // WriteCluster's
   uint32_t cluster_turn_ = 0;
