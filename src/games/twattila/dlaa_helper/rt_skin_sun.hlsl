@@ -31,8 +31,8 @@ static const float SKIN_SUN_UNIT = 8.f;
 // the risk of sampling other meshes"].
 static const float SKIN_ENTRY_REACH = 0.1f;
 
-// Skin that the sun lights. CONTROL_SKIN_SUN_ALL=<times> (tests: the recorded takes are older than the marks): every surface, its
-// profile and its reach that many times as wide.
+// Skin that the sun lights. CONTROL_SKIN_SUN_ALL=<times> (test/tw_skin_sun/plays.py: the recorded takes are older than the marks): every
+// surface, its profile that many times as wide.
 #if defined(CONTROL_SKIN_SUN_ALL)
 static const float SKIN_SCALE = CONTROL_SKIN_SUN_ALL;
 bool IsSkin(uint2 pixel) { return any(guide_normals[pixel].xyz != 0.f); }
@@ -50,7 +50,7 @@ uint2 SkinPixelAt(uint2 pixel, float3 beside, out bool found) {
   if (any(uv < 0.f) || any(uv >= 1.f)) return pixel;
   const uint2 shown = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
   const float4 place = positions[shown];
-  if (place.w <= 0.f || !IsSkin(shown) || distance(place.xyz, beside) > SKIN_ENTRY_REACH * SKIN_SCALE * UnitsPerMetre()) return pixel;
+  if (place.w <= 0.f || !IsSkin(shown) || distance(place.xyz, beside) > SKIN_ENTRY_REACH * UnitsPerMetre()) return pixel;
   found = true;
   return shown;
 }
