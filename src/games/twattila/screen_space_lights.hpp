@@ -22,6 +22,7 @@
 #include "../../utils/log.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
+#include "./output_bindings.hpp"
 #include "./pass_timing.hpp"
 #include "./screen_space_shadows.hpp"
 
@@ -123,6 +124,9 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
   if (!runtime.settings.enabled || runtime.settings.lights == 0 || objects.device.Get() != device.Get() || !objects.bend_extended[0]) {
     return false;
   }
+  // The game's predicate can be on at a light draw, and it skips updates, copies, clears and dispatches too: the lights' copy would
+  // keep an older frame's bytes, the frame's march would be left out.
+  const PredicateOff predicate_off(native);
   // Their objects on the screen-space shadows' device, made when first needed.
   if (!lights.shader) {
     if (lights.again.Waits(runtime.frame)) return false;
