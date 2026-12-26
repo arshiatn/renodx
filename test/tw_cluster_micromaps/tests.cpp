@@ -16,8 +16,8 @@
 //
 // NVIDIA has no sample of cluster templates with micromaps. The calls follow the contract in nvapi.h (R620 51e5aae4), the two halves
 // NVIDIA's samples:
-// - nvapi.h:20991 ALLOW_OMM on every operation that builds or reads such an object, :21205 the template's fields (array, 32-bit index
-//   list), :19931 the special indices;
+// - nvapi.h:20991 ALLOW_OMM on every operation that builds or reads such an object, so not on the build of the two clusters from triangles,
+//   which have none; :21205 the template's fields (array, 32-bit index list), :19931 the special indices;
 // - clusters with micromaps, built from triangles: dx12_forest_ray_tracing forest_dx12_clusters.cpp:454-461, :480-495;
 // - templates, without micromaps: RTXMG cluster_tessellator.cpp:401-570, dx12_forest_ray_tracing
 //   terrain_tessellation_table_dx12.cpp:524-549;
@@ -32,6 +32,7 @@
 //   turned   the triangles' corners begin at the second one, the masks don't
 //   bare     the templates get no micromaps
 //   dropped  RAY_FLAG_FORCE_OMM_2_STATE is not sent
+//   loose    the asked cluster built from triangles is opaque
 // A planted run is right (exit 0) when every row the fault changes is red, answers as that fault's own table says, and all else is green.
 #include "../tw_rt_pt/gpu.hpp"
 
@@ -56,9 +57,14 @@ enum class Plant { NONE,
                    LATE,
                    TURNED,
                    BARE,
-                   DROPPED };
-constexpr std::array<std::pair<std::string_view, Plant>, 5> PLANTS = {
-    {{"mask", Plant::MASK}, {"late", Plant::LATE}, {"turned", Plant::TURNED}, {"bare", Plant::BARE}, {"dropped", Plant::DROPPED}}};
+                   DROPPED,
+                   LOOSE };
+constexpr std::array<std::pair<std::string_view, Plant>, 6> PLANTS = {{{"mask", Plant::MASK},
+                                                                            {"late", Plant::LATE},
+                                                                            {"turned", Plant::TURNED},
+                                                                            {"bare", Plant::BARE},
+                                                                            {"dropped", Plant::DROPPED},
+                                                                            {"loose", Plant::LOOSE}}};
 
 // What a cluster is made of. masks: its first entry in the index list (MASKED alone).
 struct Source {
@@ -182,7 +188,9 @@ uint32_t MicroState(uint32_t micromap, uint32_t micro, Plant plant) {
 Answer Expected(const RayPlace& ray, bool two_states, Plant plant) {
   const Source& source = SourceOf(ray.cluster);
   const uint32_t met = (ray.cluster * MOST_TRIANGLES) + ray.triangle + 1;
-  const Kind kind = (plant == Plant::BARE && source.kind == Kind::MASKED) ? Kind::ASKED : source.kind;
+  const Kind kind = (plant == Plant::BARE && source.kind == Kind::MASKED)  ? Kind::ASKED
+                    : (plant == Plant::LOOSE && ray.cluster >= INSTANCES) ? Kind::SOLID
+                                                                          : source.kind;
   if (kind != Kind::MASKED) return {met, (kind == Kind::ASKED) ? 1u : 0u};
   const int32_t index = MaskIndex(source.masks + ray.triangle + ((plant == Plant::LATE) ? 1 : 0));
   auto state = static_cast<uint32_t>(-1 - index);
@@ -501,7 +509,8 @@ class Scene {
   }
 
   // Templates, their instances, the clusters built from triangles and the BLAS with the helper's inputs and arguments (rt_d3d12.hpp:
-  // template_inputs_, instantiate_inputs_, clas_inputs_, cluster_blas_inputs_, allow_micromaps, TemplateArguments; rt_compact WriteCluster).
+  // template_inputs_, instantiate_inputs_, clas_inputs_, cluster_blas_inputs_, allow_micromaps, WithoutMicromaps, TemplateArguments; rt_compact
+  // WriteCluster).
   bool Clusters(Plant plant, ComPtr<ID3D12Resource>* blas) {
     const std::vector<uint8_t> template_corners = CornerLists(plant == Plant::TURNED);
     const std::vector<uint8_t> loose_corners = CornerLists(false);
@@ -533,6 +542,7 @@ class Scene {
     instance_inputs.type = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_TYPE_INSTANTIATE_CLUSTER_TEMPLATES;
     ClusterInputs loose_inputs = template_inputs;
     loose_inputs.type = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_TYPE_BUILD_CLAS_FROM_TRIANGLES;
+    loose_inputs.flags = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_TRACE;
     ClusterInputs blas_inputs = {
         .flags = instance_inputs.flags,
         .type = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_TYPE_BUILD_BLAS_FROM_CLAS,
@@ -579,19 +589,29 @@ class Scene {
     std::array<ClusterArguments, LOOSE.size()> loose = {};
     for (uint32_t index = 0; index < loose.size(); ++index) {
       const uint32_t cluster = INSTANCES + index;
+      Source source = LOOSE[index];
+      if (plant == Plant::LOOSE) source.kind = Kind::SOLID;
       loose[index] = {
           .clusterId = cluster,
-          .triangleCount = LOOSE[index].triangles,
-          .vertexCount = CornerCount(LOOSE[index]),
+          .triangleCount = source.triangles,
+          .vertexCount = CornerCount(source),
           .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
-          .baseGeometryIndexAndFlags = cluster | GeometryFlag(LOOSE[index]),
+          .baseGeometryIndexAndFlags = cluster | GeometryFlag(source),
           .indexBufferStride = 1,
           .vertexBufferStride = sizeof(DrawnCorner),
-          .indexBuffer = loose_corner_buffer->GetGPUVirtualAddress() + CornerListPlace(LOOSE[index]),
+          .indexBuffer = loose_corner_buffer->GetGPUVirtualAddress() + CornerListPlace(source),
           .vertexBuffer = DrawnAddress(cluster),
       };
     }
     std::vector<uint64_t> loose_addresses;
+    // With the flag, as they were built before: for their bytes alone, no structure takes these.
+    ClusterInputs flagged_inputs = loose_inputs;
+    flagged_inputs.flags = template_inputs.flags;
+    ComPtr<ID3D12Resource> flagged;
+    if (!Operate("clusters from triangles with the micromaps' flag", flagged_inputs, static_cast<uint32_t>(loose.size()), NVAPI_D3D12_RAYTRACING_CLAS_BYTE_ALIGNMENT, loose.data(), sizeof(loose),
+                 &flagged, &loose_addresses)) {
+      return false;
+    }
     if (!Operate("clusters from triangles", loose_inputs, static_cast<uint32_t>(loose.size()), NVAPI_D3D12_RAYTRACING_CLAS_BYTE_ALIGNMENT, loose.data(), sizeof(loose), &loose_, &loose_addresses)) return false;
     cluster_addresses.insert(cluster_addresses.end(), loose_addresses.begin(), loose_addresses.end());
     const ComPtr<ID3D12Resource> cluster_list = gpu_->Upload(cluster_addresses.data(), cluster_addresses.size() * 8);
@@ -622,8 +642,8 @@ std::vector<char> Read(const std::string& path) {
   return {std::istreambuf_iterator<char>(file), {}};
 }
 
-// The micro-triangles' order is the OMM SDK's, and every planted fault changes answers, in the finer micromaps too: or its run on the card
-// could not turn red.
+// The micro-triangles' order is the OMM SDK's, and every planted fault changes answers, in the finer micromaps too (`loose`: beside them
+// alone): or its run on the card could not turn red.
 int Tables() {
   int bad = 0;
   // Every micro-triangle's number times its middle's place, summed: the same sum over bird.h's index2dbary.
@@ -646,7 +666,8 @@ int Tables() {
     const RayCount four = ChangedBy(plant, false);
     const RayCount two = ChangedBy(plant, true);
     const bool in_four = plant != Plant::DROPPED;
-    const bool good = two.fine != 0 && two.all > two.fine && (four.fine != 0) == in_four && (four.all > four.fine) == in_four;
+    const bool in_masks = plant != Plant::LOOSE;
+    const bool good = (two.fine != 0) == in_masks && two.all > two.fine && (four.fine != 0) == (in_four && in_masks) && (four.all > four.fine) == in_four;
     std::printf("%s planted '%s' changes %u of %zu rays with 4 states, %u with 2 (in the finer micromaps %u and %u)\n", good ? "ok  " : "FAIL", name.data(), four.all,
                 RAYS.size(), two.all, four.fine, two.fine);
     bad += good ? 0 : 1;

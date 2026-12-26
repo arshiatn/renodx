@@ -1,7 +1,7 @@
 # Do rays read the leaf masks (opacity micromaps) of clusters made from templates, as all grass has them (tests.cpp)? Three steps:
 #   -Step build    the shaders and the program (in a build slot)
 #   -Step tables   each planted fault changes answers: no graphics card
-#   -Step card     nine small runs, about 2 s each: both NVAPI options with D3D12's debug layer, both without, five planted faults that must
+#   -Step card     ten small runs, about 2 s each: both NVAPI options with D3D12's debug layer, both without, six planted faults that must
 #                  be caught; after the first that does not end well nothing further is run. One shared ticket of the maintainer's GPU lock.
 #                  -Alone: the very first run has the card to itself (a new driver, a changed build of the structures).
 # Without -Step: all three. -Bin: the folder of dxc.exe, dxcompiler.dll and dxil.dll; -Downloads: build\downloads (NVAPI R620 and the
@@ -63,16 +63,16 @@ if ($Step -in '', 'card') {
       $script:record = if ($Alone) {
         Enter-GpuLock -Script $PSCommandPath -Note 'tw_cluster_micromaps, the first run alone, 2 s' -SettleS 0 2>$null
       } else {
-        Enter-GpuLock -Script $PSCommandPath -Note 'tw_cluster_micromaps, 9 small runs, about 20 s' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1 2>$null
+        Enter-GpuLock -Script $PSCommandPath -Note 'tw_cluster_micromaps, 10 small runs, about 20 s' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1 2>$null
       }
     }
     $all = @(@('layer_1', @('1'), $true), @('layer_2', @('2'), $true), @('plain_1', @('1'), $false), @('plain_2', @('2'), $false)) +
-      @(foreach ($plant in 'mask', 'late', 'turned', 'bare', 'dropped') { , @("plant_$plant", @('1', $plant), $false) })
+      @(foreach ($plant in 'mask', 'late', 'turned', 'bare', 'dropped', 'loose') { , @("plant_$plant", @('1', $plant), $false) })
     foreach ($each in $all) {
       if ($Alone -and $hasLock -and $each[0] -eq 'layer_2') {
         Exit-GpuLock -Record $script:record 2>$null | Out-Null
         $script:record = $null
-        $script:record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_cluster_micromaps, 8 small runs, about 20 s' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1 2>$null
+        $script:record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_cluster_micromaps, 9 small runs, about 20 s' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1 2>$null
       }
       # After the first that does not end well nothing further runs: the card may be lost.
       if (-not (& $run $each[0] $each[1] $each[2])) {
@@ -85,5 +85,5 @@ if ($Step -in '', 'card') {
     if ($script:record) { Exit-GpuLock -Record $script:record 2>$null | Out-Null }
   }
   if ($failed) { throw "Cluster micromaps test failed: $failed; the runs behind it were left out" }
-  'Cluster micromaps: PASS (both options, with and without the debug layer; 5 planted faults caught)'
+  'Cluster micromaps: PASS (both options, with and without the debug layer; 6 planted faults caught)'
 }
