@@ -1981,6 +1981,21 @@ int main(int argc, char** argv) {
   SetEnvironmentVariableW(L"RENODX_TW_DI_NO_SURFACE", L"1");
   Check(torch_di_set() && di_handles() == std::array{false, true, true}, "RENODX_TW_DI_NO_SURFACE=1: no light surface, both DI textures");
   SetEnvironmentVariableW(L"RENODX_TW_DI_NO_SURFACE", nullptr);
+  // The sky's texture without the reflections (the haze on the Light Bounce's paths): published with ray tracing alone, 12 slices with
+  // the fog's cube, else 6; the reflections' two stay away. Without ray tracing none.
+  const auto sky_set = [&](bool ray_tracing, bool fog_sky) {
+    return bridge_api::Prepare(device, 32, 32, true, ray_tracing, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
+                               {.environment = true, .fog_sky = fog_sky});
+  };
+  const auto sky_slices = [&] {
+    D3D11_TEXTURE2D_DESC desc = {};
+    if (bridge.shared->rt_environment != 0 && bridge.rt_environment.texture) bridge.rt_environment.texture->GetDesc(&desc);
+    return desc.ArraySize;
+  };
+  Check(sky_set(true, true) && bridge.options.fog_sky && sky_slices() == 12 && bridge.shared->rt_reflection == 0 && bridge.shared->rt_specular == 0,
+        "the sky's texture and the fog's cube without the reflections");
+  Check(sky_set(true, false) && !bridge.options.fog_sky && sky_slices() == 6, "that set without the fog's cube");
+  Check(sky_set(false, true) && !bridge.options.fog_sky && sky_slices() == 0, "no sky without ray tracing");
   // The sun's share out of the torches' memory and its colour (PrepareOptions::sun_share, sun_share_tint): with those textures alone.
   const auto share_set = [&](bool torch_di) {
     return bridge_api::Prepare(device, 32, 32, true, true, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,

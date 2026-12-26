@@ -4,7 +4,8 @@
 # it ships unless tw_unified_mutant names that mutant, so one program holds them all.
 # Two programs: unified_paths.exe as the other games share the headers, unified_paths_attila64.exe with RENODX_TW_TRACED_GI_FORM and RT_LIGHT_LIST; in
 # the second addon.cpp's own chain of 64-bit settings revisions runs, cut out of the file (attila64_revisions.hpp),
-# and its lines of the traced light's strength (attila64_strength.hpp) and of the water's guide (attila64_water_guide.hpp).
+# and its lines of the traced light's strength (attila64_strength.hpp), of the water's guide (attila64_water_guide.hpp) and of when the
+# haze's row is not grey (attila64_haze_row.hpp).
 # The run is on the GPU, under a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it), never on the
 # software device. -BuildOnly: compile, do not run. -OutDir: the program's folder (two runs beside each other).
 param([string]$Include = '', [switch]$NoLock, [switch]$BuildOnly, [string]$OutDir = '')
@@ -367,10 +368,10 @@ $mutants = @(
   # Gates 33 and 34: Attila 64's program alone. The bounce's request for the shine (R-2060): 170 to 172 are what the helper asks for (WIRING).
   @{ N = 170; Gate = 33; File = 'rt_core.hpp'; What = 'the shine asked with one of its two bits'; Anchor = '(dlaa_bridge::RT_SHINE_IN_PATHS | (runtime.settings.reflection_material ?'
      Edit = '((tw_unified_mutant == 170 ? dlaa_bridge::RT_REFLECTION_UNIFIED : dlaa_bridge::RT_SHINE_IN_PATHS) | ((runtime.settings.reflection_material || tw_unified_mutant == 192) ?' },
-  @{ N = 171; Gate = 33; File = 'rt_core.hpp'; What = 'without the cube''s side'; Anchor = '.environment_size = shine ? runtime.environment_size : 0u,'
-     Edit = '.environment_size = (shine && tw_unified_mutant != 171) ? runtime.environment_size : 0u,' },
-  @{ N = 172; Gate = 33; File = 'rt_core.hpp'; What = 'without the count of its copies'; Anchor = '.environment_count = shine ? runtime.environment_count : 0u,'
-     Edit = '.environment_count = (shine && tw_unified_mutant != 172) ? runtime.environment_count : 0u,' },
+  @{ N = 171; Gate = 33; File = 'rt_core.hpp'; What = 'without the cube''s side'; Anchor = '.environment_size = shine ? runtime.environment_size : (haze ? runtime.fog_sky_size : 0u),'
+     Edit = '.environment_size = (shine && tw_unified_mutant != 171) ? runtime.environment_size : ((haze && tw_unified_mutant != 222) ? runtime.fog_sky_size : 0u),' },
+  @{ N = 172; Gate = 33; File = 'rt_core.hpp'; What = 'without the count of its copies'; Anchor = '.environment_count = (shine || haze) ? runtime.environment_count : 0u,'
+     Edit = '.environment_count = ((shine && tw_unified_mutant != 172) || (haze && !shine && tw_unified_mutant != 223)) ? runtime.environment_count : 0u,' },
   @{ N = 173; Gate = 33; File = 'rt_core.hpp'; What = 'asked behind reflections that were not whole'; Anchor = '&& runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture'
      Edit = '&& (runtime.reflect_whole || tw_unified_mutant == 173) && (runtime.reflected_frame + 1 >= runtime.frame || tw_unified_mutant == 174) && (bridge.specular_f0.texture || tw_unified_mutant == 175)' },
   # 174 and 175: their edit is mutant 173's line.
@@ -398,7 +399,7 @@ $mutants = @(
      Edit = '.reflection_samples = (reflections_unified && tw_unified_mutant != 183) ? 1u :' },
   @{ N = 184; Gate = 33; File = 'rt_core.hpp'; What = 'the haze with a cube of another side'
      Anchor = 'const bool haze = shine && runtime.settings.reflection_fog && runtime.fog_sky_size == runtime.environment_size'
-     Edit = 'const bool haze = (shine || tw_unified_mutant == 191) && (runtime.settings.reflection_fog || tw_unified_mutant == 193) && (runtime.fog_sky_size == runtime.environment_size || tw_unified_mutant == 184)' },
+     Edit = 'const bool haze = (shine || tw_unified_mutant != 191) && (runtime.settings.reflection_fog || tw_unified_mutant == 193) && (runtime.fog_sky_size != 0 || tw_unified_mutant == 224) && (!shine || runtime.fog_sky_size == runtime.environment_size || tw_unified_mutant == 184)' },
   @{ N = 185; Gate = 33; File = 'rt_core.hpp'; What = 'the fog''s cube of the frame before last'; Anchor = "if (haze) {`n    ++runtime.environment_count;"
      Edit = "if (haze && tw_unified_mutant != 185) {`n    ++runtime.environment_count;" },
   @{ N = 186; Gate = 33; File = 'rt_core.hpp'; What = 'the haze of a fog drawn long ago'; Anchor = "&& runtime.fog_sky_frame + 1 >= runtime.frame;`n  if (haze"
@@ -412,9 +413,9 @@ $mutants = @(
      Edit = '|| (settings.reflections_unified && tw_unified_mutant != 189));' },
   @{ N = 190; Gate = 33; File = 'addon.cpp water'; What = 'the row''s own guide under the paths'' water'; Anchor = 'aa_settings.water_guide = rt_settings.reflections_unified'
      Edit = 'aa_settings.water_guide = (rt_settings.reflections_unified && tw_unified_mutant != 190)' },
-  # 191 and 193: their edit is mutant 184's line; 192's is 170's.
-  @{ N = 191; Gate = 33; File = 'rt_core.hpp'; What = 'the haze on the matte paths alone'; Anchor = '(shine || tw_unified_mutant == 191)'
-     Edit = '(shine || tw_unified_mutant == 191)' },
+  # 191, 193 and 224: their edit is mutant 184's line; 192's is 170's, 222's 171's, 223's 172's.
+  @{ N = 191; Gate = 33; File = 'rt_core.hpp'; What = 'no haze on the matte paths alone'; Anchor = '(shine || tw_unified_mutant != 191)'
+     Edit = '(shine || tw_unified_mutant != 191)' },
   @{ N = 192; Gate = 33; File = 'rt_core.hpp'; What = 'NVIDIA''s material at Game''s Look'; Anchor = '(runtime.settings.reflection_material || tw_unified_mutant == 192)'
      Edit = '(runtime.settings.reflection_material || tw_unified_mutant == 192)' },
   @{ N = 193; Gate = 33; File = 'rt_core.hpp'; What = 'the haze with its row off'; Anchor = '(runtime.settings.reflection_fog || tw_unified_mutant == 193)'
@@ -425,7 +426,24 @@ $mutants = @(
      Edit = 'return unified_on() && (ray_reconstruction() || tw_unified_mutant == 195) && (ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196) && rt_scene::internal::WholeReflections();' },
   # 196's edit is mutant 195's line.
   @{ N = 196; Gate = 34; File = 'graphics_page.hpp'; What = 'the row with the reflections off'; Anchor = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)'
-     Edit = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)' }
+     Edit = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)' },
+  # The haze on the matte paths alone: 222 and 223 are what the helper asks for (WIRING).
+  @{ N = 222; Gate = 33; File = 'rt_core.hpp'; What = 'the haze alone without its cube''s side'; Anchor = '(haze && tw_unified_mutant != 222)'
+     Edit = '(haze && tw_unified_mutant != 222)' },
+  @{ N = 223; Gate = 33; File = 'rt_core.hpp'; What = 'the haze alone without the count of its copies'; Anchor = '(haze && !shine && tw_unified_mutant != 223)'
+     Edit = '(haze && !shine && tw_unified_mutant != 223)' },
+  @{ N = 224; Gate = 33; File = 'rt_core.hpp'; What = 'the haze without a cube'; Anchor = '(runtime.fog_sky_size != 0 || tw_unified_mutant == 224)'
+     Edit = '(runtime.fog_sky_size != 0 || tw_unified_mutant == 224)' },
+  @{ N = 225; Gate = 33; File = 'rt_core.hpp'; What = 'no haze in the Rays step'; Anchor = '.path_flags = (haze ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u)'
+     Edit = '.path_flags = ((haze && (runtime.settings.path_tracing || tw_unified_mutant != 225)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u)' },
+  @{ N = 226; Gate = 33; File = 'rt_scene.hpp'; What = 'no room for the fog''s cube without the reflections'; Anchor = '(aa->whole_reflections || (settings.light_bounce && settings.reflection_fog));'
+     Edit = '(aa->whole_reflections || (settings.light_bounce && (settings.reflection_fog || tw_unified_mutant == 227) && tw_unified_mutant != 226));' },
+  @{ N = 227; Gate = 33; File = 'rt_scene.hpp'; What = 'room for it with the row off'; Anchor = '(settings.reflection_fog || tw_unified_mutant == 227)'
+     Edit = '(settings.reflection_fog || tw_unified_mutant == 227)' },
+  @{ N = 228; Gate = 34; File = 'graphics_page.hpp'; What = 'the haze''s row gone with the reflections'; Anchor = 'return rays() || (b.unified && gi_traced());'
+     Edit = 'return rays() || (b.unified && gi_traced() && tw_unified_mutant != 228);' },
+  @{ N = 229; Gate = 34; File = 'addon.cpp haze'; What = 'it grey without them'; Anchor = '|| rt_sliders.light_bounce != 0.f)'
+     Edit = '|| (rt_sliders.light_bounce != 0.f && tw_unified_mutant != 229))' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'
@@ -471,6 +489,11 @@ if ($last -lt 0 -or -not $addon.Substring($last).StartsWith("`n  }`n#endif`n  tw
 $first = $addon.IndexOf('    aa_settings.water_guide = ', [StringComparison]::Ordinal)
 if ($first -lt 0) { throw 'addon.cpp: the water''s guide not found' }
 [IO.File]::WriteAllText((Join-Path $testBuild 'attila64_water_guide.hpp'), (Edit-Lines $addon.Substring($first, $addon.IndexOf(';', $first) - $first + 1) 'addon.cpp water'), $utf8)
+# The line that says when the haze's row is not grey.
+$first = $addon.IndexOf('.key = "RayTracedReflectionFog",', [StringComparison]::Ordinal)
+$first = if ($first -lt 0) { -1 } else { $addon.IndexOf('return ', $addon.IndexOf('.is_enabled = [] { ', $first, [StringComparison]::Ordinal), [StringComparison]::Ordinal) }
+if ($first -lt 0) { throw 'addon.cpp: the haze''s row not found' }
+[IO.File]::WriteAllText((Join-Path $testBuild 'attila64_haze_row.hpp'), (Edit-Lines $addon.Substring($first, $addon.IndexOf(';', $first) - $first + 1) 'addon.cpp haze'), $utf8)
 $list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`", $(([bool]$_.AttilaOnly).ToString().ToLower()))" }) -join ' '
 [IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_unified_mutant = 0;`ninline bool tw_more_options_open = false;`n#define UNIFIED_MUTANTS(X) $list`ninline constexpr int ATTILA64_REVISIONS[] = {$($numbers -join ', ')};`n", $utf8)
 

@@ -778,6 +778,10 @@ static PageRows& Page(bool with_river_mirror = true, bool fresh = false) {
     for (const auto& [key, binding] : {std::pair{"ssao_mode", &rows.ssao_mode}, std::pair{"light_bounce_strength", &rows.strength}}) {
       rows.settings.push_back(new renodx::utils::settings::Setting{.key = key, .binding = binding, .label = key, .section = feature::AA_SECTION});
     }
+    // addon.cpp's own row, in Attila 64 alone.
+    if (ATTILA64) {
+      rows.settings.push_back(new renodx::utils::settings::Setting{.key = "RayTracedReflectionFog", .binding = &rows.rays.reflection_fog, .label = "Fog", .section = feature::AA_SECTION});
+    }
     auto& bindings = rows.bindings;
     bindings.aa = &rows.aa;
     bindings.sss = &rows.shadows;
@@ -1725,6 +1729,8 @@ static bool ShineInPaths(Scene* scene) {
     std::optional<Words> bounce;
     std::optional<Words> reflect;
     bool reset = false;  // the picture's history thrown away
+    bool fog_room = false;  // Configure asked the set for the fog's cube
+    uint32_t copies = 0;  // of the cube, before the bounce
   };
   const auto frame = [&](const In& in) {
     scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
@@ -1734,7 +1740,7 @@ static bool ShineInPaths(Scene* scene) {
     if (!in.reconstructing) bridge.reconstructing = false;
     bridge.reset_next = {};
     Present(scene);
-    Out out = {.reset = bridge.reset_next[bridge_api::EVALUATE]};
+    Out out = {.reset = bridge.reset_next[bridge_api::EVALUATE], .fog_room = guides.fog_sky, .copies = runtime.environment_count};
     bridge.reconstructing = in.reconstructing;
     TraceAt(scene, Place::AMBIENT_OCCLUSION);
     last([&] { runtime.sun_frame = runtime.frame; });
@@ -1820,9 +1826,13 @@ static bool ShineInPaths(Scene* scene) {
   sliders.reflection_fog = 0.f;
   EXPECT(!hazy(frame({})));
   sliders.reflection_fog = 1.f;
-  // No haze on the matte paths alone: its row is the reflections'.
+  // Without the shine the haze lies on the matte paths alone, with the fog's own side; an old fog, or one whose cube was not copied, on none.
+  const auto matte = [&](const Out& out, uint32_t side) {
+    return out.bounce && out.bounce->reflections == 0u && hazy(out) && out.bounce->cube == side && out.bounce->cube_count == out.copies + 1 && out.fog_room;
+  };
   frame({.cube = false});
   fog_drawn(SIDE);
+  EXPECT(matte(frame({}), SIDE));
   EXPECT(asks_none(frame({})) && asks(steady()));
 
   // Own Pass: the reflections' own rows again, Ray Reconstruction from the beginning, once.
@@ -1833,12 +1843,32 @@ static bool ShineInPaths(Scene* scene) {
   EXPECT(scene->settings.water_steady && scene->settings.water_soft && scene->settings.reflection_graze && scene->settings.reflection_samples == 4u);
   EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) == 0u);
   EXPECT(!frame({}).reset);
+  fog_drawn(SIDE);
+  EXPECT(matte(frame({}), SIDE));
   sliders.unified_reflections = 0.f;
   const Out back = frame({});
   EXPECT(back.reset && asks(back) && !frame({}).reset);
   // Reflections off, NRD in Ray Reconstruction's place, ReSTIR GI.
   sliders.reflections = 0.f;
   EXPECT(asks_none(frame({})) && !scene->settings.reflections_unified);
+  // There the fog's draw takes the battles' side (rt_scene.hpp OnFogDraw), here any; the Rays step has the haze too.
+  fog_drawn(4 * SIDE);
+  EXPECT(matte(frame({.pass = false}), 4 * SIDE));
+  fog_drawn(0);
+  EXPECT(asks_none(frame({.pass = false})));
+  sliders.reflection_fog = 0.f;
+  fog_drawn(4 * SIDE);
+  const Out row_off = frame({.pass = false});
+  EXPECT(asks_none(row_off) && !row_off.fog_room);
+  sliders.reflection_fog = 1.f;
+  sliders.light_bounce = 1.f;
+  frame({.pass = false});
+  fog_drawn(4 * SIDE);
+  EXPECT(matte(frame({.pass = false}), 4 * SIDE) && !scene->settings.path_tracing);
+  sliders.light_bounce = 0.f;
+  EXPECT(!frame({.pass = false}).fog_room);
+  sliders.light_bounce = 2.f;
+  frame({.pass = false});
   sliders.reflections = 1.f;
   aa_sliders.ray_reconstruction = 0.f;
   sliders.denoiser = 1.f;
@@ -1846,10 +1876,14 @@ static bool ShineInPaths(Scene* scene) {
   frame({.reconstructing = false});
   const Out nrd = frame({.reconstructing = false});
   EXPECT(asks_none(nrd) && scene->settings.unified && !scene->settings.reflections_unified && scene->settings.water_soft);
+  fog_drawn(SIDE);
+  EXPECT(matte(frame({.reconstructing = false}), SIDE));
   aa_sliders.ray_reconstruction = 1.f;
   sliders.unified = 0.f;
   steady();
   EXPECT(asks_none(frame({})) && !scene->settings.reflections_unified);
+  fog_drawn(SIDE);
+  EXPECT(matte(frame({}), SIDE));
 
   // addon.cpp's own line: under the shared paths' water NVIDIA's guide, else the row's.
   const auto guide = [&](bool shares, float row) {
@@ -1867,14 +1901,27 @@ static bool ShineRows(Scene* /*scene*/) {
   static constexpr std::array<uint8_t, 1> ANY_COPY = {};
   constexpr std::array TAKEN = {"RayTracedReflectionSamples", "RayTracedWaterSteady", "RayTracedWaterSoft"};
   constexpr const char* ROW = "PathTracedUnifiedReflections";
+  constexpr const char* HAZE = "RayTracedReflectionFog";
   PageRows& rows = Page();
   const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& { return **std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key); };
   const auto shown = [&](const char* key) { return row(key).is_visible == nullptr || row(key).is_visible(); };
   const auto copy = std::exchange(core::internal::host.environment_copy, std::span<const uint8_t>(ANY_COPY));
   const bool water_pass = std::exchange(core::internal::water_pass, true);
+  // addon.cpp's own line: when the haze's row is not grey.
+  const auto haze_enabled = [&rt_sliders = rows.rays, &aa_sliders = rows.aa]() -> bool {
+#include "attila64_haze_row.hpp"
+  };
   const auto passes = [&]() -> bool {
     rows.aa.ray_reconstruction = 1.f;
-    rows.rays.reflections = 1.f;
+    // The haze's row: with the reflections or a traced Light Bounce.
+    for (const float reflections : {0.f, 1.f}) {
+      rows.rays.reflections = reflections;
+      for (const int bounce : {page::GI_OFF, page::GI_RAYS, page::GI_PATHS, page::GI_UNIFIED}) {
+        page::ChooseGi(rows.bindings, bounce);
+        const bool there = reflections != 0.f || bounce != page::GI_OFF;
+        EXPECT(shown(HAZE) == there && haze_enabled() == there);
+      }
+    }
     page::ChooseGi(rows.bindings, page::GI_UNIFIED);
     page::ChooseAo(rows.bindings, page::AO_PATHS);
     EXPECT(row(ROW).default_value == 0.f && row(ROW).labels.size() == 2 && *row(ROW).binding == 0.f && shown(ROW) && std::ranges::none_of(TAKEN, shown));
@@ -2629,8 +2676,8 @@ static constexpr std::array<Gate, 35> GATES = {{
     {"T25 the Light Bounce alone by ReSTIR PT: its words", WithTorches<BouncePtWords>, ATTILA64},
     {"T26 refused: the player's rows come back", WithTorches<BouncePtRefused>, ATTILA64},
     {"T27 the denoiser changed in a running battle", WithTorches<BouncePtSwitched>, ATTILA64},
-    {"T28 shine, mirrors and water in the paths", ShineInPaths, ATTILA64},
-    {"T29 their row", ShineRows, ATTILA64},
+    {"T28 shine, mirrors, water and haze in the paths", ShineInPaths, ATTILA64},
+    {"T29 their rows", ShineRows, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {

@@ -724,6 +724,75 @@ size_t JudgeCopy(ID3D11ComputeShader* shader, DXGI_FORMAT format, UINT side, UIN
   return off;
 }
 
+// The copy of the cube the game's fog reads (rt_scene.hpp OnFogDraw's constants): texels off. `cube_side` x `cube_side` x 6, each texel
+// its own place, at 256 a side into slices 6 to 11 of a 512 x 512 x 12 texture; slices 0 to 5 and the texels past the side untouched.
+size_t JudgeFogCopy(ID3D11ComputeShader* shader, UINT cube_side) {
+  constexpr UINT SIDE = 256;
+  constexpr UINT COPY_SIDE = 512;
+  constexpr UINT FACES = 6;
+  constexpr Float4 UNTOUCHED = {7.f, 7.f, 7.f, 7.f};
+  std::vector<Float4> texels(size_t{cube_side} * cube_side * FACES);
+  std::array<D3D11_SUBRESOURCE_DATA, FACES> initial;
+  for (UINT face = 0; face < FACES; ++face) {
+    Float4* of_face = texels.data() + (size_t{face} * cube_side * cube_side);
+    for (UINT at = 0; at < cube_side * cube_side; ++at) of_face[at] = {(at % cube_side) + 0.5f, (at / cube_side) + 0.5f, face + 1.f, 0.f};
+    initial[face] = {.pSysMem = of_face, .SysMemPitch = cube_side * static_cast<UINT>(sizeof(Float4))};
+  }
+  D3D11_TEXTURE2D_DESC desc = {.Width = cube_side, .Height = cube_side, .MipLevels = 1, .ArraySize = FACES, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                               .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE,
+                               .BindFlags = D3D11_BIND_SHADER_RESOURCE, .MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE};
+  ComPtr<ID3D11Texture2D> cube;
+  Must(device->CreateTexture2D(&desc, initial.data(), cube.GetAddressOf()), "CreateTexture2D the fog's cube");
+  const D3D11_SHADER_RESOURCE_VIEW_DESC faces = {.Format = desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
+                                                 .Texture2DArray = {.MipLevels = 1, .ArraySize = FACES}};
+  ComPtr<ID3D11ShaderResourceView> cube_view;
+  Must(device->CreateShaderResourceView(cube.Get(), &faces, cube_view.GetAddressOf()), "CreateShaderResourceView the fog's cube");
+  desc = {.Width = COPY_SIDE, .Height = COPY_SIDE, .MipLevels = 1, .ArraySize = 2 * FACES, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+  ComPtr<ID3D11Texture2D> copy;
+  Must(device->CreateTexture2D(&desc, nullptr, copy.GetAddressOf()), "CreateTexture2D both copies");
+  ComPtr<ID3D11UnorderedAccessView> copy_view;
+  Must(device->CreateUnorderedAccessView(copy.Get(), nullptr, copy_view.GetAddressOf()), "CreateUnorderedAccessView both copies");
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  Must(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()), "CreateTexture2D staging of both copies");
+  const std::array<UINT, 4> constants = {SIDE, cube_side, FACES, 1};
+  const ComPtr<ID3D11Buffer> buffer = MakeConstants(constants.data(), sizeof(constants));
+  context->ClearState();
+  context->ClearUnorderedAccessViewFloat(copy_view.Get(), UNTOUCHED.data());
+  context->CSSetShader(shader, nullptr, 0);
+  context->CSSetShaderResources(0, 1, cube_view.GetAddressOf());
+  context->CSSetUnorderedAccessViews(0, 1, copy_view.GetAddressOf(), nullptr);
+  context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
+  context->Dispatch(SIDE / 8, SIDE / 8, 1);
+  context->CopyResource(staging.Get(), copy.Get());
+
+  // A larger cube: the mean of the places in the texel's block. A smaller one: its texel there.
+  const auto place = [cube_side](UINT at) {
+    return (cube_side >= SIDE) ? ((at + 0.5f) * float(cube_side / SIDE)) : (float(at * cube_side / SIDE) + 0.5f);
+  };
+  size_t off = 0;
+  for (UINT slice = 0; slice < 2 * FACES; ++slice) {
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Must(context->Map(staging.Get(), slice, D3D11_MAP_READ, 0, &mapped), "Map both copies");
+    for (UINT y = 0; y < COPY_SIDE; ++y) {
+      const auto* row = reinterpret_cast<const Half4*>(static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
+      for (UINT x = 0; x < COPY_SIDE; ++x) {
+        const bool written = slice >= FACES && x < SIDE && y < SIDE;
+        const Float4 expected = written ? Float4{place(x), place(y), float(slice - FACES) + 1.f, 1.f} : UNTOUCHED;
+        for (int channel = 0; channel < 4; ++channel) {
+          const float allowed = (written && channel < 2) ? (expected[channel] / 1024.f) : 0.f;  // a half float's step
+          off += (std::abs(XMConvertHalfToFloat(row[x][channel]) - expected[channel]) <= allowed) ? 0 : 1;
+        }
+      }
+    }
+    context->Unmap(staging.Get(), slice);
+  }
+  return off;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -787,17 +856,21 @@ int main(int argc, char** argv) {
         failures += right ? 0 : 1;
       }
     }
-    for (const std::string& name : {"copy", "copy.face", "copy.side", "copy.seen_one", "copy.seen_face"}) {
+    for (const std::string& name : {"copy", "copy.face", "copy.side", "copy.seen_one", "copy.seen_face", "copy.block", "copy.first", "copy.slice", "copy.small"}) {
       const std::vector<char> code = ReadFile(our_folder + name + ".cso");
       ComPtr<ID3D11ComputeShader> shader;
       Must(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()), name);
       const size_t battle = JudgeCopy(shader.Get(), DXGI_FORMAT_R11G11B10_FLOAT, 256, 1);
       const size_t odd = JudgeCopy(shader.Get(), DXGI_FORMAT_R11G11B10_FLOAT, 100, 2);
       const size_t campaign = JudgeCopy(shader.Get(), DXGI_FORMAT_BC1_UNORM, 512, 0);
-      const bool clean = battle + odd + campaign == 0;
+      // The fog's own cube: 1024 a side in battle, 1 on the campaign map, and one between.
+      const size_t fog_battle = JudgeFogCopy(shader.Get(), 1024);
+      const size_t fog_campaign = JudgeFogCopy(shader.Get(), 1);
+      const size_t fog_small = JudgeFogCopy(shader.Get(), 100);
+      const bool clean = battle + odd + campaign + fog_battle + fog_campaign + fog_small == 0;
       const bool right = clean == (name == "copy");
-      std::printf("%s B4 %s: R11G11B10F 256 %zu off, 100 %zu off, BC1 512 %zu off%s\n", right ? "PASS" : "FAIL", name.c_str(), battle,
-                  odd, campaign, (name == "copy") ? "" : " (a control)");
+      std::printf("%s B4 %s: R11G11B10F 256 %zu off, 100 %zu off, BC1 512 %zu off; the fog's cube 1024 %zu off, 1 %zu off, 100 %zu off%s\n",
+                  right ? "PASS" : "FAIL", name.c_str(), battle, odd, campaign, fog_battle, fog_campaign, fog_small, (name == "copy") ? "" : " (a control)");
       failures += right ? 0 : 1;
     }
     std::printf("peak private bytes %.2f GB\n", tw_test::PrivateGb(true));
