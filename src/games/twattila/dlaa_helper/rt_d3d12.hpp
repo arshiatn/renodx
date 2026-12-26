@@ -2071,6 +2071,11 @@ class RtScene12 {
       add_query_ahead(RT_LIGHTS_TORCH, RT_LIGHTS_TORCH_OMM);
       add_query_ahead(RT_LIGHTS_BOUNCE_TORCH, RT_LIGHTS_BOUNCE_TORCH_OMM);
       add_query_ahead(RT_SMOKE_LIGHT, RT_SMOKE_LIGHT_OMM);
+      add_query_ahead(RT_FOG_MARCH, RT_FOG_MARCH_OMM);
+      add_query_ahead(RT_FOG_CELLS_PICK, RT_FOG_CELLS_PICK_OMM);
+      add_query_ahead(RT_FOG_CELLS_WALK, RT_FOG_CELLS_WALK_OMM);
+      add_query_ahead(RT_FOG_CELLS_LAST, RT_FOG_CELLS_LAST_OMM);
+      add_query_ahead(RT_FOG_CELLS_NEIGHBOURS, RT_FOG_CELLS_NEIGHBOURS_OMM);
 #endif
 #if defined(RENODX_RTXDI_DI)
       add_query_ahead(RT_LIGHTS_DI, RT_LIGHTS_DI_OMM);
@@ -19515,7 +19520,7 @@ class RtScene12 {
 #endif
 #if defined(RENODX_REGIR)
   static constexpr uint32_t FOG_CELL_SLICES = 128;  // rt_fog_cells.hlsli
-  // The light cells' four passes, made at the first request with real torches; false: one failed (not tried again).
+  // The light cells' four passes, made ahead and taken at the first request with real torches; false: one failed (not tried again).
   bool MakeFogCellPasses() {
     if (fog_march_failed_) return false;
     const auto make = [&](size_t pass, const auto& plain, const auto& micromapped) {
@@ -23851,7 +23856,8 @@ class RtScene12 {
                                            && shared.rt_volume_quality <= dlaa_bridge::RT_VOLUME_ULTRA)
                                               ? shared.rt_volume_quality
                                               : smoke_light_auto_);
-    // NVIDIA's fog march (v90), its pipeline, the last frame's copy and the pair of its torches' light without shadows made at its first request.
+    // NVIDIA's fog march (v90), its pipeline (made ahead) taken, the last frame's copy and the pair of its torches' light without shadows
+    // made at its first request.
     bool march = version >= dlaa_bridge::RT_FOG_MARCH_VERSION && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME) != 0
                  && (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0 && fog_march_ && !fog_march_failed_ && !fog_march_refused_;
     // Its torches: real ones, from the light cells, of 16 render pixels a side at Ultra, 32, 64 and 128 below [NV: dxvk-remix a437ee8
