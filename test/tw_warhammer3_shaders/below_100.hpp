@@ -17,7 +17,7 @@
 //    of two (at 2227 alone, at 1920 on none); without its stop at the left and top (wrapping); the read without a bend not held; held one pixel
 //    inside in place of the last drawn texel's middle (at 2227 alone, at 1920 on none).
 // D. THE DEPTH READS: marker, decal and force field at 50% x 33% and at 50%: the bits of the game's shader in a target as large as the view. CONTROL: the
-//    game's own there differ. PLANTED: z and w swapped (at 50% x 33% alone), the two constants swapped. All five at 100 % (3840 x 2160, 3440 x
+//    game's own there differ. PLANTED: z and w swapped, the two constants swapped. All five at 100 % (3840 x 2160, 3440 x
 //    1440, 2560 x 1440): the game's bits.
 // E. THE DRAW: at 100 % the game's own shader is bound (campaign sea, battle water, a river), below it ours, and the game's again after it; a
 //    device's end takes its copies. PLANTED: the viewport one pixel smaller is no 100 %.
@@ -697,15 +697,32 @@ static void Test(const std::string& pack) {
                     below->view.width, below->view.height, ours, control, seed, components, constants);
         CHECK(ours == 0, "%08X: %zu pixels", hash, ours);
         CHECK(control >= enough, "%08X: CONTROL no set of constants shows the depth behind", hash);
-        CHECK((components >= enough) == (below == &stretched) && constants >= enough, "%08X: PLANTED %zu %zu", hash, components, constants);
+        CHECK(components >= enough && constants >= enough, "%08X: PLANTED %zu %zu", hash, components, constants);
       }
     }
   }
   for (const Size size : {TARGET, Size{3440, 1440}, Size{2560, 1440}}) {
     const Screen whole = MakeScreen(camera, size, size, Undrawn::FAR_PURPLE);
     for (const uint32_t hash : DEPTH_READS) {
-      const size_t other = OtherBits(Draw(moved[hash], games[hash], hash, camera, whole, 0), Draw(games[hash], games[hash], hash, camera, whole, 0), size);
-      std::printf("depth behind %08X at 100 %%, %u x %u: %zu pixels not the game's bits\n", hash, size.width, size.height, other);
+      // Each shader three times, in turn: at 3840 x 2160 one run of this program had 4,560 pixels of 7973A4E1 apart, the same draws again none.
+      const Targets reference = Draw(games[hash], games[hash], hash, camera, whole, 0);
+      size_t other = 0;
+      size_t game_again = 0;
+      for (int round = 0; round < 3; ++round) {
+        const Targets ours = Draw(moved[hash], games[hash], hash, camera, whole, 0);
+        const size_t apart = OtherBits(ours, reference, size);
+        other += apart;
+        game_again += OtherBits(Draw(games[hash], games[hash], hash, camera, whole, 0), reference, size);
+        for (size_t slot = 0, shown = 0; apart != 0 && slot < ours.size(); ++slot) {
+          for (size_t at = 0; at < ours[slot].size() && shown < 6; ++at) {
+            if (std::bit_cast<uint32_t>(ours[slot][at]) == std::bit_cast<uint32_t>(reference[slot][at])) continue;
+            std::printf("  round %d, target %zu, pixel %zu, %zu, part %zu: %.9g, the game's %.9g\n", round, slot, (at / 4) % size.width, (at / 4) / size.width, at % 4, ours[slot][at], reference[slot][at]);
+            shown += 1;
+            at += 4 * 499;
+          }
+        }
+      }
+      std::printf("depth behind %08X at 100 %%, %u x %u: %zu pixels not the game's bits in three draws; the game's own again: %zu\n", hash, size.width, size.height, other, game_again);
       CHECK(other == 0, "%08X at 100 %%: %zu pixels", hash, other);
     }
   }

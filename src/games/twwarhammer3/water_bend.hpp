@@ -188,6 +188,9 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, const BedRead& 
         {instruction(dxbc::OP_MUL, {XY, PLACE, XYXX, UV, 0x00208046, 0, SCREEN_SIZE}),
          instruction(dxbc::OP_MUL, {XY, PLACE, XYXX, PLACE, 0x00208AE6, 0, VIEWPORT_DIMENSIONS})});
   }
+  // `mul still, v0.xy, g_screen_size.zw`: the uv that no wave has bent.
+  const Lanes still = {.first = read.still_swizzle & 3, .second = (read.still_swizzle >> 2) & 3};
+  if (!only(instruction(dxbc::OP_MUL, {still.Mask(), read.still, INPUT | still.Pair(0), 0, CONSTANT | still.Pair(2), 0, SCREEN_SIZE}))) return {};
   bool held = false;
   for (size_t at = 2, length = 0; at < tokens.size(); at += length) {
     length = dxbc::Length(tokens, at);
