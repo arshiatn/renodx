@@ -57,7 +57,8 @@
 // 15. (12-23, R-2898) The rays' bounce at Full with NRD on: after three frames of independent noise the frame shows this frame's
 //     trace bit for bit, with a history share of 0.95 asked for (NRD-Sample Composition.cs.hlsl:74: one load of the denoised light).
 //     Without NRD, and at Half, the resolve's average over frames stays: most texels differ from the trace. The rays gone for a frame behind
-//     such a bounce: the screen-space trace bit for bit, with that share and Checkerboard asked for.
+//     such a bounce: the screen-space trace bit for bit and none of its blocks left to the history, with that share and Checkerboard asked
+//     for; the rays back, and the paths' sky beginning in their bounce (held): that bounce alone.
 // 16. (12-23, R-2899) The prepared light of a texel with a surface in its block is the mean of those surfaces, at Half and at
 //     Quarter, whether or not its own place (the block's first pixel) is the sky, within 3.2 % (its 10-bit channel's largest
 //     step), with a sky ten times as bright in 3 of 10 pixels.
@@ -1798,6 +1799,7 @@ void Faces() {
 // ---- 15. NRD's finished bounce ----
 std::vector<Half4> rays_bounce;  // what the made-up rays give (Finished)
 bool rays_miss = false;
+bool rays_held = false;  // the paths' sky begins in their bounce: this frame shows the last one's
 bool host_forgets = false;  // what the module says of its history (SunDraw::forgets_rays)
 void Finished() {
   auto& runtime = module::runtime;
@@ -1810,9 +1812,14 @@ void Finished() {
     D3D11_TEXTURE2D_DESC desc;
     traced->GetDesc(&desc);
     native->UpdateSubresource(traced, 0, nullptr, rays_bounce.data(), desc.Width * 8, 0);
-    *held = false;
+    *held = rays_held;
     return true;
   });
+  const auto new_noise = [] {
+    for (Half4& texel : rays_bounce) {
+      for (size_t channel = 0; channel < 3; ++channel) texel[channel] = packed::XMConvertFloatToHalf(Uniform(0.02f, 1.f));
+    }
+  };
   struct Route {
     const char* name;
     bool nrd;
@@ -1831,9 +1838,7 @@ void Finished() {
     for (int frame = 0; frame < 3; ++frame) {
       ++runtime.frame;
       runtime.settings.history = module::HISTORY_SHARE;  // as Update asks for it every frame
-      for (Half4& texel : rays_bounce) {
-        for (size_t channel = 0; channel < 3; ++channel) texel[channel] = packed::XMConvertFloatToHalf(Uniform(0.02f, 1.f));
-      }
+      new_noise();
       twattila::material_id::state = {};
       SetFrame(scene, light);
       Sun sun = ALL;
@@ -1849,9 +1854,16 @@ void Finished() {
     Bar(15, host_forgets == route.nrd, Text("%s: the module says its history %s the rays' bounce", route.name, host_forgets ? "forgets" : "keeps"));
     if (!route.nrd) continue;
     // The rays miss the next frame and come back in the one after: the screen-space trace in their place has nothing of their bounce in it,
-    // and theirs then nothing of the stand-in's.
-    for (const bool miss : {true, false}) {
-      rays_miss = miss;
+    // and theirs then nothing of the stand-in's. Then the paths' sky begins in their bounce: nothing of the one without it.
+    struct Turn {
+      const char* name;
+      bool miss;
+      bool held;
+    };
+    for (const Turn& turn : {Turn{"then a miss", true, false}, Turn{"then traced again", false, false}, Turn{"then with the paths' sky", false, true}}) {
+      rays_miss = turn.miss;
+      rays_held = turn.held;
+      new_noise();
       ++runtime.frame;
       runtime.settings.history = module::HISTORY_SHARE;
       runtime.settings.checkerboard = 1.f;
@@ -1864,10 +1876,14 @@ void Finished() {
       const auto alone = Read<Half4>(objects.traced.texture.Get());
       const auto resolved = Read<Half4>(objects.history[objects.history_index].texture.Get());
       size_t mixed = 0;
-      for (size_t index = 0; index < alone.size(); ++index) mixed += resolved[index] != alone[index] ? 1 : 0;
-      Bar(15, objects.traced_rays != miss && mixed == 0,
-          Text("%s, %s: %zu of %zu texels with the other's bounce in them (none wanted)", route.name, miss ? "then a miss" : "then traced again", mixed, alone.size()));
+      for (size_t index = 0; index < alone.size(); ++index) {
+        // The trace itself copies a Checkerboard block's history, its distance below 0 (light_bounce_trace.hlsli).
+        mixed += (resolved[index] != alone[index] || (alone[index][3] & 0x8000u) != 0u) ? 1 : 0;
+      }
+      Bar(15, objects.traced_rays != turn.miss && mixed == 0,
+          Text("%s, %s: %zu of %zu texels with the last bounce in them (none wanted)", route.name, turn.name, mixed, alone.size()));
     }
+    rays_held = false;
     runtime.settings.checkerboard = 0.f;
   }
   module::ray_traced_trace.store(nullptr);
