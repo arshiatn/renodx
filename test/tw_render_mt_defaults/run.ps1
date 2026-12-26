@@ -111,7 +111,7 @@ Check ($text.Contains('const auto moved = std::ranges::find(settings, "FewerCons
        -and -not $text.Contains('{"FewerConstantUploads", "FewerDriverWaits"}') `
        -and -not ($text -match '"FewerDriverWaits"[^\n]*&renodx::utils::settings::Setting::key')) 'FewerConstantUploads alone moved to section CPU on the port (no find of FewerDriverWaits)'
 $fcu = Block '.key = "FewerConstantUploads",' "`n      },"
-Check ($fcu.Contains('.label = (ATTILA64 ? "Fewer Constant Uploads (Experimental, restart)" : "Fewer Constant Uploads (Experimental)"),')) 'FewerConstantUploads label: (Experimental, restart) on the port, (Experimental) on 32-bit'
+Check ($fcu.Contains('.label = (ATTILA64 ? "Fewer Constant Uploads (restart)" : "Fewer Constant Uploads (Experimental)"),')) 'FewerConstantUploads label: (restart) on the port, (Experimental) on 32-bit'
 Check ($fcu.Contains('.section = "Graphics (Experimental)",')) 'FewerConstantUploads 32-bit section Graphics (Experimental) unchanged'
 Check ($text -match 'if constexpr \(ATTILA64\) \{\s*twattila::graphics_page::ClearSavedRows\(1, \{"FewerConstantUploads"\}, "Attila64SettingsRevision"\);') 'FewerConstantUploads cleared once on the port (Attila64SettingsRevision 1)'
 $port_clear = $text.IndexOf('ClearSavedRows(1, {"FewerConstantUploads"}, "Attila64SettingsRevision");', [StringComparison]::Ordinal)
@@ -150,7 +150,7 @@ $gc = Block 'const auto game_code = std::ranges::find(settings, "FasterGameCpuCo
 Check ($gc.Contains('game_code_row->label = "Faster Game CPU Code (restart)";') -and $gc.Contains('game_code_row->section = CPU_SECTION;') `
        -and $gc.Contains('game_code_row->is_visible = [] { return GameCodeRowShown(PluginRow::GAME_CODE); };') `
        -and $gc.Contains('.label = RESTART_NOW,') -and $gc.Contains('return row->is_visible() && twattila::attila64_plugin_link::GameCodePending();')) 'FasterGameCpuCode on the CPU page: (restart) label, shown by its row, restart note'
-Check ($gc.Contains("game_code_row->tooltip = `"Faster versions of some of the game's own CPU code (sprite soldiers), same results.\n`"`n                             `"+ Less CPU time in big battles. - Patches the game's code: if the game crashes, try it Off.`";")) 'FasterGameCpuCode port tooltip (what it does, then + and -)'
+Check ($gc.Contains("game_code_row->tooltip = `"Faster versions of some of the game's own CPU code, same results. Many rows below need it.\n`"`n                             `"+ Less CPU time in big battles. - Patches the game's code: if the game crashes, try it Off.`";")) 'FasterGameCpuCode port tooltip (what it does, then + and -)'
 Check ($text -match 'MirrorRestartValues\(loader_frame_cap_row != 0\.f, static_cast<int>\(shadow_map_size\),\s+SteadyShadowMaps\(rt_settings\), engine_code_row != 0\.f\);') 'FasterGameCpuCode mirrored for the next start'
 Check ((Read-Source 'graphics_page.hpp') -match '(?s)\.key = "FasterGameCpuCode",.{0,300}?\.label = "Faster Game CPU Code",') 'FasterGameCpuCode 32-bit label unchanged'
 # R-038 (the 64-bit port only): the big battle fix is the engine plugin's animation pages row, a row and key of its own
@@ -187,10 +187,10 @@ Check ($text -match '(?m)^constexpr bool BATTLE_STEP_ROW_MEASURED = true;') 'BAT
 Check ($text -match '(?m)^constexpr float EFFECTS_ON_ALL_CORES_DEFAULT = 1\.f;' -and $text -match '(?m)^float effects_on_all_cores_row = EFFECTS_ON_ALL_CORES_DEFAULT;') 'EffectsOnAllCores starts at EFFECTS_ON_ALL_CORES_DEFAULT = 1 (Automatic)'
 $eac = Block '.key = "EffectsOnAllCores",' "`n    });"
 Check ($eac.Contains('.binding = &effects_on_all_cores_row,') -and $eac.Contains('.default_value = EFFECTS_ON_ALL_CORES_DEFAULT,') `
-       -and $eac.Contains('.label = "Effects on All Cores (Experimental)",')) 'EffectsOnAllCores default EFFECTS_ON_ALL_CORES_DEFAULT, label (Experimental)'
+       -and $eac.Contains('.label = "Effects on All Cores",')) 'EffectsOnAllCores default EFFECTS_ON_ALL_CORES_DEFAULT, label without (Experimental)'
 # Multithreaded Collisions (PK8 Stage B 14): shown since the 12-06 batch (G-E1), its default the plugin's (On, ATN 12-06); no CORE_SPLIT write while hidden.
 Check ($text -match '(?m)^constexpr bool CONTACT_SPLIT_ROW_MEASURED = true;' -and $text.Contains('constexpr float MULTITHREADED_COLLISIONS_DEFAULT = (twattila::attila64_plugin_link::CONTACT_SPLIT_DEFAULT ? 1.f : 0.f);') -and $text -match '(?m)^float multithreaded_collisions_row = MULTITHREADED_COLLISIONS_DEFAULT;') 'MultithreadedCollisions shown, starts at the plugin default'
-Check ($text -match '(?s)\.key = "MultithreadedCollisions",.{0,200}?\.default_value = MULTITHREADED_COLLISIONS_DEFAULT,') 'MultithreadedCollisions default the plugin''s'
+Check ($text -match '(?s)\.key = "MultithreadedCollisions",.{0,200}?\.default_value = MULTITHREADED_COLLISIONS_DEFAULT,\s+\.label = "Multithreaded Collisions",') 'MultithreadedCollisions default the plugin''s, label without (Experimental)'
 Check ($text.Contains('(CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt),')) 'MultithreadedCollisions written to the plugin (link Update) only once measured'
 # Battle Hand-over (P8, the port only): shown since the 12-14 batch (R-1866, ATN 12-15), its default the plugin's (On);
 # its row in KNOWN_ROWS once measured (the mask goes with the flag); no CORE_HAND_OVER_POINT write while not measured.

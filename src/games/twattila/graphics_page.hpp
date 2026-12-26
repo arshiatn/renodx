@@ -96,8 +96,9 @@ struct Texts {
       "While the upscaler renders below 100%, ambient occlusion, Light Bounce, reflections and shadow softness\n"
       "keep their 100% detail. Looks better, can cost some performance.";
   const char* dlss_preset_tooltip =
-      "NVIDIA's models: K the first transformer, M the second, L the sharpest (default).\n"
-      "NVIDIA's: K at DLAA, Quality and Balanced, M at Performance, L at Ultra Performance.";
+      "K: the fastest. M: sharper, a little slower. L (default): the sharpest, the slowest.\n"
+      "RTX 20 / 30: M takes about twice as long as K, L nearly three times.\n"
+      "NVIDIA's: K at 100%, Quality and Balanced, M at Performance, L at Ultra Performance.";
   const char* reflections_tooltip =
       "Reflections on water, armour and metal. Need in-game Screen Space Reflections on.\n"
       "Game's SSR: the original. FidelityFX SSSR: AMD's hierarchical ray march, exact, no gaps, reaching\n"
@@ -111,11 +112,9 @@ struct Texts {
 
 inline constexpr Texts ATTILA_TEXTS = {
     .aa_labels = {"Off", "SMAA", "CMAA2", "SMAA T2x", "TAA", "DLSS", "FSR", "XeSS"},
-    .aa_tooltip = "Smooths jagged edges. Turn the in-game anti-aliasing off.\n"
-                  "SMAA: catches more edges. CMAA2: sharper, keeps more fine detail.\n"
-                  "SMAA T2x: SMAA with two frames blended. TAA: blends frames, best on grass, softer.\n"
-                  "DLSS: NVIDIA's (RTX), the best. FSR: AMD's, FSR 4 on Radeon RX 6000 and newer, else 3.1. XeSS: Intel's, any GPU.\n"
-                  "Every ray-traced effect needs an upscaler. Needs renodx-tw-dlaa64.exe and its DLLs in the game folder.",
+    .aa_tooltip = "Smooths jagged edges; turn the in-game anti-aliasing off. SMAA, CMAA2: sharp. SMAA T2x, TAA: steadier, softer.\n"
+                  "Upscalers: DLSS (NVIDIA RTX, the best), FSR (AMD's, any GPU; FSR 4 from Radeon RX 6000 on), XeSS (Intel's, any GPU).\n"
+                  "Every ray-traced effect needs an upscaler. Upscalers need renodx-tw-dlaa64.exe and its DLLs in the game folder.",
     .reset_tooltip = "Everything on this page but Anti-Aliasing and Upscaling back to the game's: its SSAO, SSR and water.\n"
                      "The rest at its default.",
     .no_rays_tooltip = "Bend Screen-Space Shadows (Length 480), FidelityFX SSSR, GT-VBAO and GT-VBGI at their Recommended\n"
@@ -785,17 +784,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "DLSS Input (Experimental)",
           .section = section,
-          .tooltip = "Where DLSS runs. Before Tone Mapping: NVIDIA's way.\n"
-                     "Square Root: steadier dark tones with presets L, M and Ray Reconstruction.",
+          .tooltip = "Where DLSS runs. Before Tone Mapping: NVIDIA's way. After: on the tone-mapped picture.\n"
+                     "Square Root: steadier dark tones than Linear with presets L, M and Ray Reconstruction.",
           .labels = {"Before Tone Mapping", "After, Linear", "After, Square Root"},
           .is_visible = dlss,
       });
     }
     page.Take({.match = "AntiAliasingRayReconstruction", .section = section, .shown = dlss, .label = "DLSS Ray Reconstruction",
-               .tooltip = "NVIDIA's denoiser for ray tracing in place of DLSS's usual model: much less noise in everything\n"
-                          "ray-traced. Runs only while something is ray-traced. Needs nvngx_dlssd.dll next to nvngx_dlss.dll."});
+               .tooltip = "NVIDIA's denoiser for everything ray-traced: much less noise, heavier than DLSS alone. Rests without ray tracing.\n"
+                          "NVIDIA's Default: the preset NVIDIA picks. F: the one the RT/PT button sets.\n"
+                          "Needs nvngx_dlssd.dll next to nvngx_dlss.dll."});
     page.Take({.match = "FrameGeneration", .section = section, .shown = upscaling, .label = "Frame Generation (Experimental)",
-               .tooltip = "Frames shown per rendered frame. V-Sync works with it; off: less input lag.\n"
+               .tooltip = "Frames shown per rendered frame: smoother, with a little more input lag. V-Sync works with it; off: less lag.\n"
                           "Needs a windowed or borderless game.\n"
                           "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc."});
     page.Add(new Setting{
@@ -1140,10 +1140,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedLightSteady", .section = section, .shown = more_lights, .more_tooltip = not_with_torch_di,
                .enabled = own_torch_rays});
     page.Take({.match = "RayTracedLightCount", .section = section, .shown = more_torches,
-               .more_tooltip = (b.torch_di ? "\nWith Path-Traced Torch Light and Torch and Fire Shadows from Path Tracing both on, about a fifth fewer\n"
-                                             "torches keep ray-traced shadows.\n"
-                                             "All needs Path-Traced Torch Light or ReSTIR PT, else it is 128.\n"
-                                             "With real torches in use (Torch Light): all of them."
+               .more_tooltip = (b.torch_di ? "\nAll needs Path-Traced Torch Light or ReSTIR PT, else it is 128.\n"
+                                             "With real torches in use (Torch Light): all of them, whatever this says."
                                            : ""),
                .enabled = torches_work});
     page.Take({.match = "RayTracedLightRange", .section = section, .shown = more_torches,
@@ -1311,7 +1309,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Keep Buildings and Trees Out of View (Experimental)",
           .section = section,
           .tooltip = "Buildings and trees behind the camera keep their shadows and reflections.\n"
-                     "Needs TAA or an upscaler. Off: they leave a few seconds after you look away.",
+                     "Off: they leave a few seconds after you look away.\n"
+                     "Needs Object Motion Vectors (Anti-Aliasing, More Options).",
+          .is_enabled = [b] { return feature_settings::AaSettings(*b.aa).object_motion; },
           .is_visible = more(&more_shadows, ray_traced),
       });
     }
@@ -1433,7 +1433,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .binding = b.rays_untraced_casters,
           .value_type = SettingValueType::BOOLEAN,
           .default_value = *b.rays_untraced_casters,
-          .label = "Rarer Objects in the Rays (Experimental)",
+          .label = (*b.rays_untraced_casters != 0.f ? "Rarer Objects in the Rays" : "Rarer Objects in the Rays (Experimental)"),
           .section = section,
           .tooltip = b.texts->untraced_casters_tooltip,
           .is_visible = more_rays,
@@ -1448,7 +1448,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Hit Materials (Experimental)",
           .section = section,
           .tooltip = "Rays get the game's own materials for buildings, trees and grass. The picture does not use them yet.",
-          .is_visible = more_rays,
+          .is_visible = [] { return false; },  // until a picture uses them (its key works, for tests)
       });
     }
     if (b.rays_start_past != nullptr) {
@@ -1791,7 +1791,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = 0.f,
         .label = "Short Ray Light Fix (Experimental)",
         .section = section,
-        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
+        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground.\n"
+                   "Little or no effect with SHaRC Radiance Cache on: it already does this. Costs a little.\n"
                    "Turns Shader Execution Reordering off.",
         .labels = {"Off", "On"},
         .is_visible = more_reuse,
@@ -1933,8 +1934,14 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         },
     });
     page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});
-    page.Take({.match = "RayTracedGpuMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps: GPU Baking", .dxr12 = true});
-    page.Take({.match = "RayTracedFastLeafShadows", .section = section, .shown = more_rt_rows, .label = "Fast Leaf Shadows", .dxr12 = true});
+    page.Take({.match = "RayTracedGpuMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps: GPU Baking",
+               .tooltip = "Opacity Micromaps baked on the graphics card (NVIDIA's way) instead of CPU threads:\n"
+                          "frees the CPU, and new grass's and leaves' shadows settle sooner.",
+               .dxr12 = true});
+    page.Take({.match = "RayTracedFastLeafShadows", .section = section, .shown = more_rt_rows, .label = "Fast Leaf Shadows",
+               .tooltip = "With Opacity Micromaps (Leaves) on, rays no longer test each leaf's and blade's exact cut-out:\n"
+                          "faster shadows under trees and in fields, but coarser and darker.",
+               .dxr12 = true});
     if (b.placed_objects != nullptr) {
       page.Add(new Setting{
           .key = "RayTracedPlacedObjects",
@@ -1964,6 +1971,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "Record Ray Tracing Profile (30 s)", .section = section, .shown = more_rt_rows});
     page.Take({.match = "Check AO Guides (One Frame)", .section = section, .shown = more_rt_rows});
     page.Take({.match = "Time Each Pass (One Frame)", .section = section, .shown = more_rt_rows, .only_some_games = true});
+    page.Take({.match = "Forward Census (One Frame)", .section = section, .shown = more_rt_rows, .only_some_games = true});
+    // At Strength 0 the Global Illumination slider says Off by itself (GiMethodOf).
+    page.Take({.match = "Light Bounce (Lighting) is off: the Ray-Traced Light Bounce does nothing without it.", .section = section,
+               .shown = [] { return false; }, .only_some_games = true});
     page.Take({.match = "RayTracedDebugLog", .section = section, .shown = more_rt_rows});
     if (b.pixel_trace != nullptr) {
       b.pixel_trace->section = section;

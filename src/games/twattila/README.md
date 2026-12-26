@@ -150,6 +150,8 @@
 - Bug reports: turn **Log Details** on (Ray Tracing, More Options), close the game, start it again, play until it happens, then
   send `ReShade.log` and `renodx-tw-dlaa64.log`. Switched on while the game runs, part of the log is missing.
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
+- NVIDIA: leave **Threaded optimization** in the NVIDIA Control Panel at Auto, for all programs and for attila64.exe. Off may cost
+  fps in big battles (not measured). `renodx-tw-dlaa64.log` says what it stands at; the mod never changes it.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 - Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
   foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
@@ -221,7 +223,7 @@
 
 ## Dev, soldiers out of view (2026-12-23; 64-bit; built only, not installed, not run in game)
 
-- New, on at 100 m with ray tracing: **Soldiers Out of View (Experimental)**: soldiers, horses, elephants and siege engines
+- New, on at 100 m with ray tracing: **Soldiers Out of View**: soldiers, horses, elephants and siege engines
   just outside the picture still cast shadows, show in reflections and bounce light. Off, 50 m, 100 m, 200 m or All (100 m is
   what Epic suggests for Unreal Engine's ray tracing). Ships are not in it yet. When a big battle fills the ray scene's room for
   soldiers, the distance shrinks by itself, and it doesn't grow while grass, trees and walls fill the scene; those in the
@@ -277,7 +279,7 @@
 
 ## Dev, rarer objects in the rays (2026-12-22; 64-bit; built only, not installed, not run in game)
 
-- Changed: **Rarer Objects in the Rays (Experimental)** is on by default: moving ropes and objects the game tessellates cast
+- Changed: **Rarer Objects in the Rays** is on by default: moving ropes and objects the game tessellates cast
   shadows again with ray-traced sun shadows (the game's own shadow map stays empty then). A saved Off is cleared once.
 
 ## Dev, soldiers' motion per pixel (2026-12-22; 64-bit; built only, not installed, not run in game)
@@ -381,7 +383,8 @@
   thread has less to do in big battles. Needs a restart.
 - New, on, same picture: **Pack Only Drawn Soldiers** (the game no longer prepares soldiers for views it does not draw)
   and **Skip Mouse Picking Lists** (a second list of all soldiers that nothing uses is not filled). Less for the main
-  thread to do in big battles, not measured in the game yet. Each needs a restart.
+  thread to do in big battles; the first gave more fps in our big test battle, the second is not measured alone. Each
+  needs a restart.
 - Changed: **Cached Particle Count**, on now: effect particles are counted on another CPU thread, so it no longer needs the
   game's Distortion option to help. The main thread has less to do in big battles. Needs a restart.
 - New: **Faster New Particles** and **Effects by Kind**, both on: together less effect work in fires with arrow volleys.
@@ -454,10 +457,10 @@
 
 ## Dev, Ray Reconstruction behind smoke and fire (2026-12-22; 64-bit; built only, not installed, not run in game)
 
-- New: **Picture Before Particles (Experimental)**, on by default, in Ray Reconstruction's options: **Ray Reconstruction** also
+- New: **Picture Before Particles**, on by default, in Ray Reconstruction's options: **Ray Reconstruction** also
   gets the picture without smoke, fire and the other see-through things (NVIDIA's input for it), for less ghosting behind
   them. Works with **DLSS Input** Before Tone Mapping, where the game draws its battle fog. Takes up to about 66 MB of video memory at
-  4K (133 MB before).
+  4K.
 
 ## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not installed, not run in game)
 
@@ -670,7 +673,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 ## Dev, 64-bit defaults from the 11-28 tests (2026-11-28; built only, not installed, not run in game)
 
 - New (64-bit): Keep Render Core Free is on by default.
-- New (64-bit): Effects on All Cores (Experimental) is Automatic by default.
+- New (64-bit): Effects on All Cores is Automatic by default.
 - New (64-bit): Faster Battle Step is shown in the menu (on by default).
 - New (64-bit): the update resets a saved Keep Render Core Free and Effects on All Cores once, so every preset gets
   the new defaults; set them again if you had chosen otherwise.
@@ -681,7 +684,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 
 ## Dev, Fewer Constant Uploads on the 64-bit port (2026-11-27; built only, not installed, not run in game)
 
-- New (64-bit): **Fewer Constant Uploads (Experimental, restart)** is on by default on the port (a saved Off is cleared
+- New (64-bit): **Fewer Constant Uploads (restart)** is on by default on the port (a saved Off is cleared
   once); ReShade.log once `[Total War] Fewer Constant Uploads: on.`. Fewer Driver Waits is hidden and off on the port.
   32-bit unchanged.
 - Measured on NVIDIA only (RTX 5090; `test/tw_injection_buffers` case 8, 540 draws at 3840x2160, median us a frame):

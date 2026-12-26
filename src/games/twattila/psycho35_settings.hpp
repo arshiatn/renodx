@@ -35,10 +35,16 @@ std::vector<renodx::utils::settings::Setting*> Rows(Injection* injection, bool (
     };
   };
   return {
-      slider("v35_exposure", &injection->v35_exposure, "Exposure", ""),
-      slider("v35_highlights", &injection->v35_highlights, "Highlights", ""),
-      slider("v35_shadows", &injection->v35_shadows, "Shadows", ""),
-      slider("v35_contrast", &injection->v35_contrast, "Contrast", "1 = PsychoV35's own."),
+      slider("v35_exposure", &injection->v35_exposure, "Exposure",
+             "Brightness of the whole picture, before bright parts are fitted to Peak. 1 = unchanged, 0 = black."),
+      slider("v35_highlights", &injection->v35_highlights, "Highlights",
+             "Brightness of bright areas, the brightest change the most. 1 = unchanged.\n"
+             "0 = down to a quarter, 2 = up to four times (never above Peak)."),
+      slider("v35_shadows", &injection->v35_shadows, "Shadows",
+             "Brightness of dark areas, the darkest change the most. 1 = unchanged.\n"
+             "0 = down to a quarter, 2 = up to four times brighter."),
+      slider("v35_contrast", &injection->v35_contrast, "Contrast",
+             "Contrast around mid gray: higher = darker shadows, brighter highlights. 1 = PsychoV35's own."),
       slider("v35_highlight_contrast", &injection->v35_highlight_contrast, "Highlight Contrast",
              "Contrast above mid gray. 1 = PsychoV35's own."),
       slider("v35_shadow_contrast", &injection->v35_shadow_contrast, "Shadow Contrast",
@@ -49,20 +55,21 @@ std::vector<renodx::utils::settings::Setting*> Rows(Injection* injection, bool (
           .default_value = 0.f,
           .label = "Flare",
           .section = "PsychoV35",
-          .tooltip = "Deepens the darkest shadows. 0 = off.",
+          .tooltip = "Deepens the darkest shadows. 0 = off; hardly visible below 0.5.",
           .max = 1.f,
           .format = "%.2f",
           .is_enabled = shown,
           .parse = [](float value) { return 0.1f * std::pow(value, 10.f); },
           .is_visible = shown,
       },
-      slider("v35_saturation", &injection->v35_saturation, "Saturation / Purity", "1 = PsychoV35's own."),
+      slider("v35_saturation", &injection->v35_saturation, "Saturation / Purity",
+             "Strength of the colors. 0 = black and white, 1 = PsychoV35's own, 2 = strongest."),
       slider("v35_dechroma", &injection->v35_dechroma, "Dechroma",
              "Very bright colors fade toward white, as if overexposed. 0 = off.", 1.f, 0.f),
       slider("v35_roll_off", &injection->v35_roll_off, "Highlight Roll-off",
              "How soon highlights start to compress toward Peak. 0 = latest, 1 = default, 2 = soonest."),
       slider("v35_gamut_compression", &injection->v35_gamut_compression, "Gamut Compression",
-             "Pulls colors your display can't show back inside its color space.\n"
+             "Pulls colors outside the HDR signal (BT.2020; on SDR output BT.709) back inside it.\n"
              "0 = off (the display clips them), 1 = full (default).",
              1.f, 1.f),
       new Setting{

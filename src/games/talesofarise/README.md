@@ -63,8 +63,9 @@ render sizes that are no multiple of 4 keep HDR; Hue Clip Emulation no longer tu
 (at the default 70 bright skies change a little: check one against SDR); PsychoV31's backup curve follows Exposure too;
 Sun Haze at 0 leaves no black pixels; the two Recommended buttons set Video AutoHDR to 0.2.
 
-Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Path Tracing's ReSTIR GI (Ray Tracing
-in the Helper too) now uses RTXDI's Basic bias correction; its row stays hidden. About 0.2 ms heavier. The denoiser is
+Balanced ReSTIR Light is Ray Traced by default (built only, not run in game): Path Tracing's ReSTIR GI (Ray Tracing in the
+Helper too) uses RTXDI's ray traced bias correction, as RTX Remix at its High and Ultra quality: bounce light right beside
+objects is no longer a little dark. A little heavier than Basic. Its row stays hidden. The denoiser is
 unchanged: Ray Reconstruction when it is on, NRD when it is off (row hidden).
 
 Broken pixels (2026-12-25; built, not run in game): one broken pixel could stay as a growing black or bright spot in Global

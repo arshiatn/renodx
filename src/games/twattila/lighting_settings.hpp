@@ -441,7 +441,8 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .is_enabled = search_enabled,
       },
       toggle("light_bounce_temporal", &data->light_bounce_temporal, "Temporal Smoothing", GI_SECTION,
-             "Averages the last frames: much less noise. Off: the noise stands still.",
+             "Averages the last frames: much less noise. Off: the noise stands still.\n"
+             "Not used under Ray Reconstruction.",
              [gi_enabled, by_nrd] { return gi_enabled() && !by_nrd(); }),
       denoiser_row,
       new Setting{

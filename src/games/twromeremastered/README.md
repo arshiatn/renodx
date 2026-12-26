@@ -66,10 +66,10 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastere
 - Changed: **Ray-Traced AO Range** defaults to NVIDIA's 50 m (was 6 m; a row saved at 6 m is cleared once; 6 m and
   less stay on the row) and goes up to NVIDIA's 200 m (was 10 m; older helpers stop at 100 m).
 
-### Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
+### Balanced ReSTIR Light Ray Traced by default (built only, not run in game)
 
-- Unchanged here (no Path-Traced Global Illumination): only the hidden Balanced ReSTIR Light row's default (Basic)
-  changes; a row saved at Off is cleared once.
+- Unchanged here (no Path-Traced Global Illumination): only the hidden Balanced ReSTIR Light row's default (Ray Traced)
+  changes; a row saved at an old default (Off, later Basic) is cleared once.
 
 ### Open items G04 (2026-11-22; built only, not run in game)
 

@@ -460,7 +460,8 @@ void BuildRuntimeData() {
         .default_value = 203.f,
         .label = "Paper White",
         .section = "General",
-        .tooltip = "Brightness of the scene/game.",
+        .tooltip = "Brightness of the game's white in nits: the whole picture gets brighter or darker with it.\n"
+                   "203 = the HDR standard.",
         .min = 1.f,
         .max = 500.f,
         // .format = "%.2f",
@@ -473,7 +474,7 @@ void BuildRuntimeData() {
         .default_value = 203.f,
         .label = "UI",
         .section = "General",
-        .tooltip = "Brightness of UI and HUD in nits.",
+        .tooltip = "Brightness of the interface's white in nits.",
         .min = 1.f,
         .max = 500.f,
         // .format = "%.2f",
@@ -508,7 +509,8 @@ void BuildRuntimeData() {
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
         .label = "Reset to default",
         .group = "preset-line-1",
-        .tooltip = "Resets all image tuning to HDR defaults while preserving Peak, Paper White, UI brightness, Settings Mode, and output encoding.",
+        .tooltip = "The HDR defaults: PsychoV35, the game's own bloom and effect brightness. Stays as it is: Peak, Paper White,\n"
+                   "UI, Output, Video Dithering, the particle rows and the other pages.",
         .on_change = []() {
           ApplyHDRPreset(3.f, 1.f, 1.00f, 1.f, 0.f, 1.f, 1.f, 1.f, 1.f, 0.f);
         },
@@ -525,7 +527,8 @@ void BuildRuntimeData() {
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
         .label = "Recommended: All Conditions",
         .group = "preset-line-1",
-        .tooltip = "Balanced recommendation intended to work across all weather and lighting conditions. Display calibration is preserved.",
+        .tooltip = "For every weather: little bloom, Modded Auto Exposure, fire and smoke 2.3 times as bright, snow, rain and\n"
+                   "sparks 1.5 times. Peak, Paper White and UI stay.",
         .on_change = []() {
           ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 2.3f, 1.0f, 1.5f, 2.f, 0.2f);
         },
@@ -534,7 +537,8 @@ void BuildRuntimeData() {
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
         .label = "Recommended: Day/Dry/Rain",
         .group = "preset-line-2",
-        .tooltip = "Recommendation for daytime scenes and dry weather. Display calibration is preserved.",
+        .tooltip = "For days and rain: as All Conditions, but fire and smoke 4.4 times as bright, blood and storm fog twice.\n"
+                   "Peak, Paper White and UI stay.",
         .on_change = []() {
           ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 4.4f, 2.f, 1.5f, 2.f, 0.2f);
         },
@@ -543,7 +547,8 @@ void BuildRuntimeData() {
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
         .label = "Recommended: Night/Snow/Fog",
         .group = "preset-line-2",
-        .tooltip = "Recommendation for fog, snow, and nighttime scenes. Display calibration is preserved.",
+        .tooltip = "For nights, snow and fog: as All Conditions, but fire and smoke 1.8 times as bright, blood and storm fog\n"
+                   "0.7 times. Peak, Paper White and UI stay.",
         .on_change = []() {
           ApplyHDRPreset(3.f, 1.f, 1.00f, 0.1f, 1.f, 1.8f, 0.7f, 1.5f, 2.f, 0.2f);
         },
@@ -568,6 +573,8 @@ void BuildRuntimeData() {
         .default_value = 1.0f,
         .label = "Highlights",
         .section = "Psycho V30",
+        .tooltip = "Brightness above mid gray. 1 = unchanged, 2 = much brighter.\n"
+                   "Below 0.4 very bright light, of any color, comes out darker than less bright light.",
         .min = 0.00f,
         .max = 2.00f,
         .format = "%.2f",
@@ -581,6 +588,7 @@ void BuildRuntimeData() {
         .default_value = 1.0f,
         .label = "Saturation / Purity",
         .section = "Psycho V30",
+        .tooltip = "Strength of the colors. 0 = black and white, 1 = unchanged, 2 = strongest.",
         .min = 0.00f,
         .max = 2.00f,
         .format = "%.2f",
@@ -594,6 +602,8 @@ void BuildRuntimeData() {
         .default_value = 1.0f,
         .label = "Shadows",
         .section = "Psycho V30",
+        .tooltip = "Brightness of dark areas. 1 = unchanged, 2 = much brighter.\n"
+                   "Below 0.5 near-black turns black, near 0 the darkest spots turn gray.",
         .min = 0.00f,
         .max = 2.00f,
         .format = "%.2f",
@@ -607,6 +617,7 @@ void BuildRuntimeData() {
         .default_value = 1.0f,
         .label = "Contrast",
         .section = "Psycho V30",
+        .tooltip = "Contrast around mid gray: higher = darker shadows, brighter highlights. 1 = unchanged.",
         .min = 0.00f,
         .max = 2.00f,
         .format = "%.2f",
@@ -620,6 +631,7 @@ void BuildRuntimeData() {
         .default_value = 1.0f,
         .label = "Cone Response Exponent",
         .section = "Psycho V30",
+        .tooltip = "A second Contrast that changes the colors too: higher = stronger colors. 1 = unchanged.",
         .min = 0.00f,
         .max = 2.00f,
         .format = "%.2f",
@@ -641,10 +653,16 @@ void BuildRuntimeData() {
         .is_visible = IsPsychoV30Mode,
     },
     // PsychoV31 ///////////////////////////////////////////////////////////////////////////////////
-    v31_slider("v31_exposure", &shader_injection.v31_exposure, "Exposure", ""),
-    v31_slider("v31_highlights", &shader_injection.v31_highlights, "Highlights", ""),
-    v31_slider("v31_shadows", &shader_injection.v31_shadows, "Shadows", ""),
-    v31_slider("v31_contrast", &shader_injection.v31_contrast, "Contrast", "1 = PsychoV31's own."),
+    v31_slider("v31_exposure", &shader_injection.v31_exposure, "Exposure",
+               "Brightness of the whole picture, before bright parts are fitted to Peak. 1 = unchanged, 0 = black."),
+    v31_slider("v31_highlights", &shader_injection.v31_highlights, "Highlights",
+               "Brightness of bright areas, the brightest change the most. 1 = unchanged.\n"
+               "0 = down to a quarter, 2 = up to four times (never above Peak)."),
+    v31_slider("v31_shadows", &shader_injection.v31_shadows, "Shadows",
+               "Brightness of dark areas, the darkest change the most. 1 = unchanged.\n"
+               "0 = down to a quarter, 2 = up to four times brighter."),
+    v31_slider("v31_contrast", &shader_injection.v31_contrast, "Contrast",
+               "Contrast around mid gray: higher = darker shadows, brighter highlights. 1 = PsychoV31's own."),
     v31_slider("v31_highlight_contrast", &shader_injection.v31_highlight_contrast, "Highlight Contrast",
                "Contrast above mid gray. 1 = PsychoV31's own."),
     v31_slider("v31_shadow_contrast", &shader_injection.v31_shadow_contrast, "Shadow Contrast",
@@ -662,13 +680,14 @@ void BuildRuntimeData() {
         .parse = [](float value) { return std::pow(value, 5.f); },
         .is_visible = IsPsychoV31Mode,
     },
-    v31_slider("v31_saturation", &shader_injection.v31_saturation, "Saturation / Purity", "1 = PsychoV31's own."),
+    v31_slider("v31_saturation", &shader_injection.v31_saturation, "Saturation / Purity",
+               "Strength of the colors. 0 = black and white, 1 = PsychoV31's own, 2 = strongest."),
     v31_slider("v31_dechroma", &shader_injection.v31_dechroma, "Dechroma",
                "Very bright colors fade toward white, as if overexposed. 0 = off.", 1.f, 0.f),
     v31_slider("v31_roll_off", &shader_injection.v31_roll_off, "Highlight Roll-off",
                "How soon highlights start to compress toward Peak. 0 = latest, 1 = default, 2 = soonest."),
     v31_slider("v31_gamut_compression", &shader_injection.v31_gamut_compression, "Gamut Compression",
-               "Pulls colors your display can't show back inside its color space.\n"
+               "Pulls colors outside the color space of the row below back inside it.\n"
                "0 = off (the display clips them), 1 = full (default).",
                1.f, 1.f),
     new renodx::utils::settings::Setting{
@@ -680,7 +699,7 @@ void BuildRuntimeData() {
         .section = "PsychoV31",
         .tooltip = "The color space colors are fitted into.\n"
                    "BT.2020: the whole HDR signal (default).\n"
-                   "Display P3: what most HDR monitors and TVs show. BT.709: SDR colors.",
+                   "Display P3: what most HDR monitors and TVs show. BT.709: SDR colors, always so with Output SDR.",
         .labels = {"BT.709", "BT.2020", "Display P3"},
         .is_enabled = [] { return IsPsychoV31Mode() && IsHdrOutput(); },
         // PsychoV31's modes: 0 BT.709, 1 BT.2020, 3 Display P3.
@@ -711,7 +730,7 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Bloom",
         .section = "Extra",
-        .tooltip = "Bloom multiplier.",
+        .tooltip = "The glow around bright things. 0 = off, 1 = the game's, 2 = twice as strong.",
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
@@ -722,7 +741,7 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Lensflare",
         .section = "Extra",
-        .tooltip = "Lensflare multiplier.",
+        .tooltip = "Brightness of the sun's lens flares. 0 = off, 1 = the game's.",
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
@@ -744,7 +763,8 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Depth of Field",
         .section = "Extra",
-        .tooltip = "Multiplier on depth of field blur. Needs in-game Depth of Field on.",
+        .tooltip = "How strong the game's Depth of Field blurs. 0 = no blur, 1 = the game's.\n"
+                   "Needs in-game Depth of Field on.",
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
@@ -755,7 +775,8 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Distortion",
         .section = "Extra",
-        .tooltip = "Multiplier on Distortion. Needs in-game setting on.",
+        .tooltip = "How strong the game's heat haze bends the picture. 0 = none, 1 = the game's.\n"
+                   "Needs in-game Distortion on.",
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
@@ -840,8 +861,8 @@ void BuildRuntimeData() {
         .default_value = 0.0f,
         .label = "Modded Auto Exposure",
         .section = "Extra (Experimental)",
-        .tooltip = "Fire, sparks and sun glints darken the whole picture less. Nothing gets darker.\n"
-                   "Nights with fire stay as bright as without it. By day, views without much sky get up to about twice as bright.",
+        .tooltip = "By day, fire, sparks and sun glints darken the whole picture less. Nothing gets darker.\n"
+                   "Views without much sky get up to about twice as bright. Nights with fire look the same as with Off.",
         .labels = {"Off (Game's)", "On"},
     },
     // VFX //////////////////////////////////////////////////////////////////////////////////////
@@ -852,7 +873,7 @@ void BuildRuntimeData() {
         .default_value = 1.0f,
         .label = "VFX Brightness: Flame, Dust, Clouds & Smoke",
         .section = "Extra (Experimental)",
-        .tooltip = "Brightness of smoke, clouds, dust, and flame. This does not boost the inner fire color.",
+        .tooltip = "Brightness of fire, smoke, dust and clouds. 1 = the game's; the Recommended buttons use 1 to 4.4.",
         .min = 1.0f,
         .max = 30.0f,
         .format = "%.1f",
@@ -864,7 +885,8 @@ void BuildRuntimeData() {
         .default_value = 1.0f,
         .label = "VFX Brightness: Blood Splash & desert storm & Fog",
         .section = "Extra (Experimental)",
-        .tooltip = "Brightness of blood splashes and the camera-following fog used by snowstorms and sandstorms. Recommmendation is max 0.5 in storm/fog.",
+        .tooltip = "Brightness of blood splashes and of the fog around the camera in snowstorms and sandstorms.\n"
+                   "1 = the game's. Recommended in storms and fog: 0.5 to 0.7.",
         .min = 0.01f,
         .max = 30.0f,
         .format = "%.2f",
@@ -876,7 +898,7 @@ void BuildRuntimeData() {
         .default_value = 1.0f,
         .label = "VFX Brightness: Snowflakes, Rain & Fire Sparks",
         .section = "Extra (Experimental)",
-        .tooltip = "Brightness of snow, rain, fire sparks and probably more. Recommmendation is max 5.",
+        .tooltip = "Brightness of falling snow, rain and fire sparks. 1 = the game's. Recommended: 5 at most.",
         .min = 0.01f,
         .max = 30.0f,
         .format = "%.2f",
@@ -888,7 +910,8 @@ void BuildRuntimeData() {
         .default_value = 1.0f,
         .label = "Unit/Building Indicator Brightness",
         .section = "Extra (Experimental)",
-        .tooltip = "Brightness of selected highlight indicators, particularly useful at night.",
+        .tooltip = "Brightness of the markers on units and buildings. 0 = none, 1 = the game's.\n"
+                   "Lower it when they glare at night. Not in Rendering Mode SDR.",
         .min = 0.0f,
         .max = 2.0f,
         .format = "%.1f",
@@ -913,7 +936,7 @@ void BuildRuntimeData() {
         .label = "Particle Resolution",
         .section = "Extra (Experimental)",
         .tooltip = "Smoke, fire and dust drawn at half or a quarter of the render's size.\n"
-                   "Much faster in big fires and smoke, softer particles.",
+                   "Much faster in big fires and smoke, softer particles. Does nothing with in-game MSAA.",
         .labels = {"Full", "Half", "Quarter"},
     },
     new renodx::utils::settings::Setting{
@@ -935,7 +958,7 @@ void BuildRuntimeData() {
         .default_value = 0.f,
         .label = "Smooth Half-Size Particles",
         .section = "Extra (Experimental)",
-        .tooltip = "Half-size smoke, fire and dust keep clean edges against units and flicker less.\n"
+        .tooltip = "Smoke, fire and dust at Half or Quarter flicker less, fine smoke looks softer.\n"
                    "Small cost.",
         .labels = {"Off", "On"},
         .is_enabled = [] { return twattila::particle_layer::half_resolution_row != 0.f; },
@@ -1734,7 +1757,7 @@ constexpr auto MOTION_SHADERS = WithTwins<8, &twattila::anti_aliasing::MotionSha
 // models' material) and the flags the CPU moves (rigidcommon from a dynamic vertex buffer, drawn from both sides or by the
 // capture-point flag's pixel shaders) as thin cloth.
 float rays_banner_light_row = 0.f;
-// Rarer Objects in the Rays (Experimental): the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row). On in the 64-bit
+// Rarer Objects in the Rays: the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row). On in the 64-bit
 // game: the sun's shadow map stays empty while the rays shadow the sun, so without the row they cast nothing (32-bit too: frozen, left off).
 float rays_untraced_casters_row = (ATTILA64 ? 1.f : 0.f);
 // The capture-point flag: rigidstandard's ps30_gbuffer_alpha_test with vs 347F3DD9 (a pixel trace and names.tsv: level A), its
@@ -1751,7 +1774,7 @@ float engine_code_row = 1.f;
 // Water Ray Reconstruction Guide (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
 // Settings::water_guide in the row's order (WATER_GUIDE_NVIDIA, _CONSTANT, _FADED, _WATER_ONLY).
 float water_guide_row = 0.f;
-// Picture Before Particles (Experimental, 64-bit only; the same rows): anti_aliasing.hpp Settings::color_before_transparency.
+// Picture Before Particles (64-bit only; the same rows): anti_aliasing.hpp Settings::color_before_transparency.
 float color_before_row = 1.f;
 // Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
 // 1: R16G16_FLOAT.
@@ -1767,7 +1790,7 @@ void SharpenFrame(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sha
 float render_lists_row = 1.f;
 // Faster Job Wake-Ups (Experimental, off; graphics_page-style row below): engine_code.hpp's job system sites.
 float job_wakeups_row = 0.f;
-// Fewer Constant Uploads (Experimental; on on the 64-bit port, off on 32-bit): mods::shader::use_native_d3d11_injection
+// Fewer Constant Uploads (on on the 64-bit port; 32-bit: Experimental, off): mods::shader::use_native_d3d11_injection
 // (once used, the game's device keeps it: Off after a restart).
 float fewer_constant_uploads_row = (ATTILA64 ? 1.f : 0.f);
 // Fewer Driver Waits (Experimental, off): buffer_pool.hpp, the game's constant buffers through one ring (Off after a
@@ -1785,7 +1808,7 @@ constexpr bool RENDER_CORE_ROW_MEASURED = true;
 // (attila64_plugin_link::Update).
 constexpr float KEEP_BATTLE_CORE_DEFAULT = (twattila::attila64_plugin_link::BATTLE_CORE_DEFAULT ? 1.f : 0.f);
 float keep_battle_core_row = KEEP_BATTLE_CORE_DEFAULT;
-// Effects on All Cores (the port only, Experimental): 0 Off, 1 Automatic, 2 On, the 64-bit engine plugin's two effect
+// Effects on All Cores (the port only): 0 Off, 1 Automatic, 2 On, the 64-bit engine plugin's two effect
 // core_wanted bits (attila64_plugin_link::Update). Automatic by default (ATN 11-28, after the batch's PK9 starts).
 constexpr float EFFECTS_ON_ALL_CORES_DEFAULT = 1.f;
 float effects_on_all_cores_row = EFFECTS_ON_ALL_CORES_DEFAULT;
@@ -1804,7 +1827,7 @@ float faster_battle_step_row = FASTER_BATTLE_STEP_DEFAULT;
 // until then: the row and its status line show only once S-C measured it (true since the 11-28 batch), and the
 // add-on writes the plugin's default until then.
 constexpr bool BATTLE_STEP_ROW_MEASURED = true;
-// Multithreaded Collisions (the port only, Experimental): the 64-bit engine plugin's contact split, its CORE_SPLIT
+// Multithreaded Collisions (the port only): the 64-bit engine plugin's contact split, its CORE_SPLIT
 // core_wanted bit (attila64_plugin_link::Update). Its default is the plugin's: On (ATN 12-06 after the batch's G-E1,
 // +7 % battle steps for about 2 % fps; PK8 Stage B 14 had Off).
 constexpr float MULTITHREADED_COLLISIONS_DEFAULT = (twattila::attila64_plugin_link::CONTACT_SPLIT_DEFAULT ? 1.f : 0.f);
@@ -3380,7 +3403,9 @@ void ConfigureAddon() {
           .label = "Reset",
           .section = "Graphics (Experimental)",
           .group = "graphics-presets",
-          .tooltip = "Every setting of this page back to its default.",
+          .tooltip = (ATTILA64 ? "Every setting of this page back to its default, and Shadow Map Size and Steady Shadow Maps on\n"
+                                 "Graphics 1 of 2 too."
+                               : "Every setting of this page back to its default, and Shadow Map Size on Graphics 1 of 2 too."),
           .on_change = preset(graphics_defaults, {}),
       },
   });
@@ -3469,7 +3494,8 @@ void ConfigureAddon() {
                                 "Lower: cheaper battles with many dead.",
                                 1.f, 0.05f),
       tw::engine_tweaks::Slider(&unit_animation, "GraphicsUnitAnimation", "Unit Animation Distance",
-                                "How far soldiers move on their own (beyond it they copy their neighbours' moves).\n"
+                                "How far standing and marching soldiers move on their own (beyond it they copy their\n"
+                                "neighbours' moves). Most fighting and shooting soldiers always do, at any distance.\n"
                                 "Higher: heavier for the CPU.",
                                 4.f, 0.1f),
       tw::engine_tweaks::Slider(&facial_animation, "GraphicsFacialAnimation", "Facial Animation Distance",
@@ -3484,16 +3510,19 @@ void ConfigureAddon() {
       tw::engine_tweaks::Slider(&footstep_effects, "GraphicsFootstepEffects", "Footstep Effects Distance",
                                 "How far soldiers' footsteps kick up dust. Higher: heavier.", 4.f, 0.1f),
       tw::engine_tweaks::Slider(&object_detail, "GraphicsObjectDetail", "Model Detail Distance",
-                                "Battle: trees and other objects keep their detailed versions farther away.", 8.f),
+                                "Battle: trees and other objects keep their detailed versions farther away. Higher: heavier.", 8.f),
       tw::engine_tweaks::Slider(&building_detail, "GraphicsBuildingDetail", "Building Detail Distance",
-                                "Battle: buildings keep their detailed versions farther away. From the next battle.",
+                                "Battle: buildings keep their detailed versions farther away. Higher: heavier for the\n"
+                                "CPU, most of all in cities. From the next battle.",
                                 8.f),
       tw::engine_tweaks::Slider(&campaign_trees, "GraphicsCampaignDetail", "Campaign Tree Detail Distance",
-                                "Campaign map: trees keep their detail farther away.", 4.f),
+                                "Campaign map: trees keep their detail farther away. Higher: heavier.", 4.f),
       tw::engine_tweaks::Slider(&campaign_plants, "GraphicsCampaignPlants", "Campaign Plant Detail Distance",
-                                "Campaign map: plants keep their detail farther away. From the next campaign load.", 4.f),
+                                "Campaign map: plants keep their detail farther away. Higher: heavier. From the next\n"
+                                "campaign load.",
+                                4.f),
       tw::engine_tweaks::Slider(&campaign_props, "GraphicsCampaignProps", "Campaign Prop Distance",
-                                "Campaign map: props are drawn farther away.", 4.f),
+                                "Campaign map: props are drawn farther away. Higher: heavier.", 4.f),
       new renodx::utils::settings::Setting{
           .key = "GraphicsShadowMapSize",
           .binding = &shadow_map_size,
@@ -3523,7 +3552,7 @@ void ConfigureAddon() {
           // plugin patches at its init only and checks the game's bytes itself (as Shadow Map Size above).
           .tooltip = std::string("With ray-traced shadows: the game prepares 2 shadow cascades, as at Shadows Medium, instead of 4.\n"
                                  "The rays shadow instead; faster in forests. ")
-                     + (ATTILA64 ? "Applies after a restart, turning the rays' shadows off too."
+                     + (ATTILA64 ? "Applies after a restart.\nTurn the rays' shadows off later: restart again to get all 4 back."
                                  : "On, off and the rays' shadows off apply after a restart\n"
                                    "or a change of the game's Shadows option. Locked by UI 4K Mod Compatibility."),
           .labels = {"Off", "On"},
@@ -3556,7 +3585,7 @@ void ConfigureAddon() {
           .binding = &fewer_constant_uploads_row,
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
           .default_value = (ATTILA64 ? 1.f : 0.f),
-          .label = (ATTILA64 ? "Fewer Constant Uploads (Experimental, restart)" : "Fewer Constant Uploads (Experimental)"),
+          .label = (ATTILA64 ? "Fewer Constant Uploads (restart)" : "Fewer Constant Uploads (Experimental)"),
           .section = "Graphics (Experimental)",
           .tooltip = "The mod's shader settings go to the GPU once a frame instead of before every draw:\n"
                      "less waiting on the graphics driver on the render thread. Same results.\n"
@@ -3747,7 +3776,7 @@ void ConfigureAddon() {
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
           // On by default on the 64-bit port (ATN 12-07); the 32-bit games keep it off.
           .default_value = (ATTILA64 ? 1.f : 0.f),
-          .label = "Skip the Game's Shadow Map Work (Experimental)",
+          .label = (ATTILA64 ? "Skip the Game's Shadow Map Work" : "Skip the Game's Shadow Map Work (Experimental)"),
           .section = "Graphics (Experimental)",
           .tooltip = "With ray-traced shadows: the game stops preparing most of the shadow map draws the rays replace.\n"
                      "Less CPU time in forests and big battles.",
@@ -3813,7 +3842,8 @@ void ConfigureAddon() {
             .label = "Big Battle Animation Room",
             .section = "Graphics (Experimental)",
             .tooltip = "In huge fights the game runs out of room to animate every soldier: some soldiers and their\n"
-                       "shadows stretch and jump around. More room fixes it. More video memory. Applies after a restart.",
+                       "shadows stretch and jump around, sooner with Unit Animation Distance above 1x. More room fixes it.\n"
+                       "More video memory. Applies after a restart.",
             .labels = {"Game's", "16", "32", "64"},
         });
     // pkgb 4.5, one row (B3). Its default is Grass Detail Distance's, today's look: never another one before gate GB8
@@ -3935,7 +3965,7 @@ void ConfigureAddon() {
       .key = "WaterCaustics",
       .binding = &twattila::water_effects::water_caustics,
       .default_value = (water_light_shown ? 1.f : 0.5f),
-      .label = "Water Caustics (Experimental)",
+      .label = "Water Caustics",
       .section = twattila::feature_settings::AA_SECTION,
       .tooltip = (water_light_shown ? "Sunlight bent by the waves onto the beds of rivers, lakes and shallow seas in battles.\n1: as in nature. 0: off."
                                     : "Rippling light on river, lake and shallow sea beds in battles. 0: off."),
@@ -4088,8 +4118,9 @@ void ConfigureAddon() {
         .binding = &color_before_row,
         .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
         .default_value = 1.f,
-        .label = "Picture Before Particles (Experimental)",
-        .tooltip = "Less ghosting behind smoke and fire with Ray Reconstruction.\nNeeds DLSS Input: Before Tone Mapping.",
+        .label = "Picture Before Particles",
+        .tooltip = "Less ghosting behind smoke and fire with Ray Reconstruction. Up to 66 MB of video memory at 4K.\n"
+                   "Needs DLSS Input: Before Tone Mapping.",
         .labels = {"Off", "On"},
         .is_enabled = [] { return aa_sliders.dlss_input == 0.f; },
     });
@@ -4193,9 +4224,10 @@ void ConfigureAddon() {
         .binding = &soldiers_out_of_view_row,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
         .default_value = twattila::soldier_reach::DEFAULT_PLACE,
-        .label = "Soldiers Out of View (Experimental)",
+        .label = "Soldiers Out of View",
         .section = "Graphics (Experimental)",
-        .tooltip = "Soldiers beside and behind the camera still cast shadows and show in reflections.",
+        .tooltip = "Battles: soldiers up to this far outside the picture still cast shadows and show in reflections.\n"
+                   "Farther: heavier. In very big battles the distance shrinks by itself.",
         .labels = {"Off", "50 m", "100 m", "200 m", "All"},
     });
     // Shadow Map Size's restart note, right after its row and in its section (the plugin patches the sizes at the next
@@ -4409,7 +4441,7 @@ void ConfigureAddon() {
         .binding = &effects_on_all_cores_row,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
         .default_value = EFFECTS_ON_ALL_CORES_DEFAULT,
-        .label = "Effects on All Cores (Experimental)",
+        .label = "Effects on All Cores",
         .section = CPU_SECTION,
         .tooltip = "Runs battle effects on all CPU cores. Automatic: only where many are active.\n"
                    "+ Higher fps in big battles. - Small effect details can change; more CPU threads busy.",
@@ -4507,9 +4539,9 @@ void ConfigureAddon() {
         .key = "MultithreadedCollisions",
         .binding = &multithreaded_collisions_row,
         .default_value = MULTITHREADED_COLLISIONS_DEFAULT,
-        .label = "Multithreaded Collisions (Experimental)",
+        .label = "Multithreaded Collisions",
         .tooltip = "Checks soldier collisions on more CPU threads. Same battle results.\n"
-                   "+ Faster big battles, together with Collision Prefetch. - More CPU threads busy.",
+                   "+ Faster big battles, together with Collision Prefetch. - A siege can lose a little fps.",
         .plugin_row = PluginRow::CONTACT_SPLIT,
         .lane_shift = plugin::ENGINE_SPLIT_SHIFT,
         .texts = &CONTACT_SPLIT_TEXTS,
@@ -4546,7 +4578,7 @@ void ConfigureAddon() {
     settings.erase(game_code);
     game_code_row->label = "Faster Game CPU Code (restart)";
     game_code_row->section = CPU_SECTION;
-    game_code_row->tooltip = "Faster versions of some of the game's own CPU code (sprite soldiers), same results.\n"
+    game_code_row->tooltip = "Faster versions of some of the game's own CPU code, same results. Many rows below need it.\n"
                              "+ Less CPU time in big battles. - Patches the game's code: if the game crashes, try it Off.";
     game_code_row->is_visible = [] { return GameCodeRowShown(PluginRow::GAME_CODE); };
     cpu_rows.insert(cpu_rows.end(),
@@ -4808,7 +4840,7 @@ void ConfigureAddon() {
         .binding = &object_list_sort_row,
         .default_value = FASTER_SCENERY_LIST_SORT_DEFAULT,
         .label = "Faster Scenery List Sort (restart)",
-        .tooltip = "Sorts the draw lists of buildings, props, trees, cloth and ground decals. Needs Faster Game CPU Code.\n"
+        .tooltip = "Sorts the lists of buildings, props, trees, cloth and ground decals faster. Needs Faster Game CPU Code.\n"
                    "+ A little higher fps in big battles with the faster pools, same picture. - Uses a little more memory.",
         .plugin_row = PluginRow::GAME_CODE,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::OBJECT_LIST_SORT,
@@ -4872,7 +4904,7 @@ void ConfigureAddon() {
         .default_value = PACK_DRAWN_ONLY_ROW_DEFAULT,
         .label = "Pack Only Drawn Soldiers (restart)",
         .tooltip = "The game also prepares soldiers for views it is not drawing right now. Skip them.\n"
-                   "+ Same picture, less main-thread time in big battles. - Not measured in the game yet.",
+                   "+ Higher fps in big battles, same picture. - Not measured in small battles.",
         .plugin_row = PluginRow::BONE_FLUSH,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PACK_DRAWN_ONLY,
     });
@@ -4948,8 +4980,7 @@ void ConfigureAddon() {
         .binding = &effect_types_row,
         .default_value = EFFECT_TYPES_ROW_DEFAULT,
         .label = "Effects by Kind (restart)",
-        .tooltip = "Uses all CPU cores only for kinds of effects with many copies, in any battle.\n"
-                   "Needs Effects on All Cores: Automatic.\n"
+        .tooltip = "Uses all CPU cores only for kinds of effects with many copies at once. Needs Effects on All Cores: Automatic.\n"
                    "+ Less effect work in fires with arrow volleys, together with Faster New Particles.\n"
                    "- More CPU threads busy.",
         .plugin_row = PluginRow::PARALLEL_EFFECTS,
