@@ -520,7 +520,7 @@ foreach ($build in @(@('', @()), @('_nearest', @('-D', 'NRD_AO_HIT_DISTANCE'))))
   Dxc -nologo -T cs_6_5 -E main -O3 -D LATE_SURFACE @own -Fh "$out\rt_late_sun$($build[0]).h" -Vn "RT_LATE_SUN$($build[0].ToUpper())" "$PSScriptRoot\rt_late_sun.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 -D LATE_SURFACE -D OPACITY_MICROMAPS @own -Fh "$out\rt_late_sun$($build[0])_omm.h" -Vn "RT_LATE_SUN$($build[0].ToUpper())_OMM" "$PSScriptRoot\rt_late_sun.hlsl"
 }
-foreach ($shader in @(@('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_COMPACT'), @('rt_place', 'RT_PLACE'), @('rt_kept_boxes', 'RT_KEPT_BOXES'),
+foreach ($shader in @(@('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_COMPACT'), @('rt_place', 'RT_PLACE'), @('rt_kept_boxes', 'RT_KEPT_BOXES'), @('rt_smoke_boxes', 'RT_SMOKE_BOXES'),
                       @('rt_omm_uvs', 'RT_OMM_UVS'), @('rt_omm_mask', 'RT_OMM_MASK'), @('rt_sway', 'RT_SWAY'), @('rt_probe', 'RT_PROBE'))) {
   $counts = if ($env:RENODX_TW_RECORDER_BUILD -and $shader[0] -eq 'rt_compact') { @('-D', 'COUNT_CUTS') } else { @() }
   Dxc -nologo -T cs_6_5 -E main -O3 @counts -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"

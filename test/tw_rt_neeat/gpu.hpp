@@ -188,7 +188,8 @@ class Device {
     return texels;
   }
 
-  Pass Compile(const std::string& path, const std::string& entry, const std::vector<std::string>& flags) {
+  // `includes`: the caller's own way to the files (faults planted in them); null: as they are.
+  Pass Compile(const std::string& path, const std::string& entry, const std::vector<std::string>& flags, IDxcIncludeHandler* includes = nullptr) {
     Pass pass;
     ComPtr<IDxcBlobEncoding> source;
     Check(utils_->LoadFile(std::wstring(path.begin(), path.end()).c_str(), nullptr, &source), "no " + path);
@@ -198,7 +199,7 @@ class Device {
     for (const std::wstring& argument : wide) arguments.push_back(argument.c_str());
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
-    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes_.Get(), IID_PPV_ARGS(&result));
+    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), (includes != nullptr) ? includes : includes_.Get(), IID_PPV_ARGS(&result));
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
     if (FAILED(status)) {

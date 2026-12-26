@@ -131,10 +131,10 @@ $mutants = @(
   @{ N = 52; Gate = 21; File = 'rt_core.hpp'; What = 'smoke''s own torches without their colours'; Anchor = 'air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0]'
      Edit = 'if (tw_host_mutant != 52) air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0]' },
   @{ N = 53; Gate = 21; What = 'the smoke''s store not asked after the last torch' },
-  @{ N = 54; Gate = 22; File = 'rt_scene.hpp'; What = 'the store without an answer that stands'; Anchor = 'if (written == 0 || frame - written > dlaa_bridge::RT_VOLUME_ANSWER_FRAMES) return {};'
-     Edit = 'if (tw_host_mutant != 54 && (written == 0 || frame - written > dlaa_bridge::RT_VOLUME_ANSWER_FRAMES)) return {};' },
-  @{ N = 55; Gate = 22; File = 'rt_scene.hpp'; What = 'the store''s other set'; Anchor = 'const uint32_t set = frame & 1u;'
-     Edit = 'const uint32_t set = (tw_host_mutant == 55 ? ~frame : frame) & 1u;' },
+  @{ N = 54; Gate = 22; File = 'rt_core.hpp'; What = 'the store without an answer that stands'; Anchor = 'return written != 0 && request.frame - written <= dlaa_bridge::RT_VOLUME_ANSWER_FRAMES;'
+     Edit = 'return tw_host_mutant == 54 || (written != 0 && request.frame - written <= dlaa_bridge::RT_VOLUME_ANSWER_FRAMES);' },
+  @{ N = 55; Gate = 22; File = 'rt_scene.hpp'; What = 'the store''s other set'; Anchor = 'const uint32_t set = static_cast<uint32_t>(runtime.frame) & 1u;'
+     Edit = 'const uint32_t set = static_cast<uint32_t>(tw_host_mutant == 55 ? ~runtime.frame : runtime.frame) & 1u;' },
   @{ N = 56; Gate = 22; File = 'rt_scene.hpp'; What = 'the store in a frame that did not ask for it'; Anchor = 'if (runtime.smoke_light_frame != runtime.frame || '
      Edit = 'if ((tw_host_mutant != 56 && runtime.smoke_light_frame != runtime.frame) || ' },
   @{ N = 57; Gate = 22; File = 'rt_scene.hpp'; What = 'the game''s sampler not put back'; Anchor = 'post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());'
@@ -153,6 +153,12 @@ $mutants = @(
   @{ N = 64; Gate = 19; File = 'rt_core.hpp'; What = 'rule 2: a radius alone changed not written'; Anchor = 'if (std::exchange(objects.real_light_row, row) != row) {'
      Edit = 'if (const auto before = std::exchange(objects.real_light_row, row); (tw_host_mutant == 64) ? (before[0] != row[0]) : (before != row)) {' },
   @{ N = 65; Gate = 19; What = 'rule 2: the radius in metres on the campaign map' },
+  @{ N = 66; Gate = 22; File = 'rt_core.hpp'; What = 'the sun by the torches'' answer'; Anchor = 'smoke_sun_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_sun_frame)'
+     Edit = 'smoke_sun_ask && answered(tw_host_mutant == 66 ? &dlaa_bridge::bridge.shared->rt_volume_frame : &dlaa_bridge::bridge.shared->rt_volume_sun_frame)' },
+  @{ N = 67; Gate = 22; File = 'rt_core.hpp'; What = 'the sun''s own store read as the torches'''; Anchor = '(smoke_sun_alone ? 8u : 0u)'
+     Edit = '((smoke_sun_alone && tw_host_mutant != 67) ? 8u : 0u)' },
+  @{ N = 68; Gate = 22; File = 'rt_core.hpp'; What = 'the sun asked without Ray-Traced Shadows'; Anchor = 'const bool smoke_sun_ask = StoresSmokeSun(runtime.settings) && '
+     Edit = 'const bool smoke_sun_ask = (StoresSmokeSun(runtime.settings) || tw_host_mutant == 68) && ' },
   # The sun in the torches' memory (81 to 95: other branches hold 58 to 80).
   @{ N = 81; Gate = 23; File = 'torch_di_host.hpp'; What = 'no checks at the sun draws'; Anchor = '.sun_checks = sun.checks,'
      Edit = '.sun_checks = sun.checks && tw_host_mutant != 81,' },

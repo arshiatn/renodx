@@ -518,6 +518,8 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
       aa->volume_cells = dlaa_bridge::VolumeCells(settings.smoke_light, across, down);
     }
   }
+  // Without that store the sun's share for smoke gets one of its own.
+  aa->volume_sun = internal::smoke_light_installed && internal::StoresSmokeSun(settings) && aa->ray_tracing && !internal::StoresSmokeLight(settings);
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
                              RayTracedLightBouncePerPixel(aa->ray_reconstruction));
@@ -555,6 +557,9 @@ inline const Host TW_HOST = {
     .trace_guides = anti_aliasing::TraceGuides,
 #if __has_include(<embed/rt_positions_eye.h>)
     .positions_code = __rt_positions_eye,  // a game without the shader keeps rt_positions
+#endif
+#if defined(_WIN64) && __has_include(<embed/rt_smoke_cards.h>)
+    .smoke_cards_code = __rt_smoke_cards,  // Attila's: no other game's stream holds the cards
 #endif
 };
 
@@ -2603,7 +2608,8 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
 // Attila's and Thrones' particles (particle_vfx_main: one vertex a particle, a geometry shader makes its quad; vs50_main
 // A7F257B5 at Shader Model 5, vs40_main A3966664 at 4 / 4.1: the same outputs, its sorted list a texture, test/tw_attila_builds
 // S) and the main pass's lit pixel shaders: ps_main_high_quality by the game's shadow mode (gather, fetch4, pcf, software,
-// none: smoke and dust) and shader model, ps_main (torch and fire smoke). Fire's glow is added, the overlay pass's.
+// none) and shader model, ps_main without a shadow map. A draw holds every lit emitter, fires too, and has one of the two: 324 of
+// 345 recorded frames have the first, none has ps_main. Fire's glow is added, the overlay pass's.
 constexpr std::array<uint32_t, 2> PARTICLE_VERTEX_SHADER_HASHES = {0xA7F257B5, 0xA3966664};
 constexpr std::array<SmokeVertexShader, 2> PARTICLE_VERTEX_SHADERS = {{{.hash = PARTICLE_VERTEX_SHADER_HASHES[0], .behaviours_at_cb3 = true},
                                                                        {.hash = PARTICLE_VERTEX_SHADER_HASHES[1], .behaviours_at_cb3 = true}}};
@@ -2790,7 +2796,8 @@ inline void InstallSkyCover() {
 
 // Attila's forward passes reading the sun's shadow map (ReShade.log 2026-10-28: lit everywhere under Ray-Traced Shadows
 // Only): two of the game's (patched: screen_space_shadows::PatchForwardShadows) and the particles' (shaders/vfx00, which
-// reads t49 itself); with them the particles' other path (shaders/vfx01: no shadows, the traced lights at b9 alone).
+// reads t49 itself); with them the particles' other path (shaders/vfx01: no shadow map, the traced lights at b9,
+// in Attila 64 the store's shares: InstallSmokeLight).
 // The campaign's sea too (waterplane ps30_campaign: high to ultra, low; ATN's debug37: lit in the rays' shadows). The
 // game's (FORWARD_SHADOW_READERS) are patched at their shadow's end in Attila 64 (G1 S2), the particles' at each
 // comparison.
@@ -2877,9 +2884,9 @@ inline void InstallShadowReaders(std::span<const uint32_t> shader_hashes, bool m
   }
 }
 
-// A lit particle's draw (rt_smoke_light.hlsli), after OnShadowReaderDraw gave it the torches' b9: the store of torch light in space
-// where this frame's trace writes it, else nothing at b10 (the shader's sign for the brightest torches). The answer to this
-// frame's request is still on its way: one of the last frames' stands for it (dlaa_bridge.h RT_DI_LIGHT_VOLUME_SMOKE).
+// A lit particle's draw (rt_smoke_light.hlsli), after OnShadowReaderDraw gave it the torches' b9 and the surfaces' shadow at t49: the
+// store of light in space where this frame's trace writes it, else nothing at b10 (the shader's sign for the brightest torches and
+// t49). What of the store counts, the trace has written there (rt_core.hpp SmokeLightView).
 constexpr auto OnSmokeLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   static thread_local ComPtr<ID3D11SamplerState> game_sampler;
   auto* native = internal::NativeContext(command.cmd_list);
@@ -2888,13 +2895,11 @@ constexpr auto OnSmokeLightDraw = []<typename Context>(Context& command) -> reno
     const std::shared_lock lock(internal::runtime.mutex);
     const auto& runtime = internal::runtime;
     const auto& bridge = dlaa_bridge::bridge;
-    if (runtime.smoke_light_frame != runtime.frame || !bridge.rt_volume_light[0].srv || bridge.shared == nullptr) return {};
-    const uint32_t written = std::atomic_ref(bridge.shared->rt_volume_frame).load(std::memory_order_acquire);
-    const auto frame = static_cast<uint32_t>(runtime.frame);
-    if (written == 0 || frame - written > dlaa_bridge::RT_VOLUME_ANSWER_FRAMES) return {};
-    const uint32_t set = frame & 1u;
-    native->PSSetShaderResources(43, 1, bridge.rt_volume_light[set].srv.GetAddressOf());
-    native->PSSetShaderResources(45, 1, bridge.rt_volume_age[set].srv.GetAddressOf());
+    if (runtime.smoke_light_frame != runtime.frame || !bridge.rt_volume_light[0].srv) return {};
+    const uint32_t set = static_cast<uint32_t>(runtime.frame) & 1u;
+    const std::array<ID3D11ShaderResourceView*, 3> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_torches[set].srv.Get(),
+                                                            bridge.rt_volume_all[set].srv.Get()};
+    native->PSSetShaderResources(43, static_cast<UINT>(store.size()), store.data());
     native->PSSetConstantBuffers(10, 1, runtime.objects.smoke_light_constants.GetAddressOf());
     // The game's own sampler goes back after the draw.
     native->PSGetSamplers(11, 1, game_sampler.ReleaseAndGetAddressOf());
@@ -2903,10 +2908,9 @@ constexpr auto OnSmokeLightDraw = []<typename Context>(Context& command) -> reno
   return {.post_callback = [](Context& post, const void*) {
     auto* post_native = internal::NativeContext(post.cmd_list);
     if (post_native == nullptr) return;
-    ID3D11ShaderResourceView* const no_view = nullptr;
+    const std::array<ID3D11ShaderResourceView*, 3> no_views = {};
     ID3D11Buffer* const no_buffer = nullptr;
-    post_native->PSSetShaderResources(43, 1, &no_view);
-    post_native->PSSetShaderResources(45, 1, &no_view);
+    post_native->PSSetShaderResources(43, static_cast<UINT>(no_views.size()), no_views.data());
     post_native->PSSetConstantBuffers(10, 1, &no_buffer);
     post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());
     game_sampler.Reset();
@@ -3196,7 +3200,11 @@ inline void Uninstall() {
 // The strength of the smoke's map (smoke_map.hpp) under these settings, and the particles streamed for it: without the rays'
 // sun the map's own row, `strength`; with it the rays bring the smoke, but at Smoke Shadow Quality's Shadow Map it does in their
 // place: one read a pixel at any number of particles [NVIDIA: Particle Shadow Mapping, Bavoil and Jansen, GDC 2013].
+// Either way torches that shade by rays pay for the smoke before them: its cards go to the helper for those rays alone.
 inline float SmokeMapStrength(Settings* settings, float strength) {
+  settings->smoke_cards = (settings->sun_shadows ? settings->smoke_shadows : strength > 0.f)
+                          && ((settings->torch_di && settings->local_lights) || internal::SmokeInPaths(*settings))
+                          && std::ranges::any_of(internal::smoke_vertex_shaders, &SmokeVertexShader::cards);
   if (settings->sun_shadows) {
     const bool from_map = settings->smoke_shadows && settings->smoke_quality == 0;
     settings->smoke_shadows = settings->smoke_shadows && !from_map;
@@ -3473,7 +3481,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = "How finely torches light smoke and dust, with their shadows.\n"
                      "Simple: only the 32 brightest torches, no shadows.\n"
-                     "Ultra needs up to 510 MB of graphics memory.\n"
+                     "Ultra needs up to 1.2 GB of video memory at 4K.\n"
                      "Rests while Path-Traced Torch Light or ReSTIR PT lights the torches for Real.",
           .labels = {"Simple", "Auto", "Low", "Medium", "High", "Ultra"},
           .is_enabled = [sliders, aa] {
@@ -3849,7 +3857,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Ray-Traced Smoke Shadows (Experimental)",
           .section = section,
-          .tooltip = "Smoke and dust dim the ray-traced sunlight they drift through (with Ray-Traced Shadows).",
+          .tooltip = "Smoke and dust dim the ray-traced sunlight they drift through (with Ray-Traced Shadows).\n"
+                     "Also dims Path-Traced Torch Light behind smoke (64-bit Attila).",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
           .is_visible = [] { return internal::smoke_shadows_installed; },
@@ -4140,6 +4149,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                        "Heavier in wet or night scenes.",
 #else
             .tooltip = "Reflections on armour, metal and water from rays: what is off screen or hidden shows too.\n"
+                       "With Smoke Shadows on, smoke shows in them too, fire in smooth ones (64-bit Attila).\n"
                        "Needs DLAA or an upscaler, renodx-tw-dlaa64.exe and in-game Screen Space Reflections on.",
 #endif
             .labels = {"Off", "On"},

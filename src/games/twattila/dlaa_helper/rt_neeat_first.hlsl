@@ -56,6 +56,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
       if (!DiVisible(origin, pick.light_point)) continue;
       pick.arriving *= TorchFogLeft(DiLightOf(pick.light, false).real, pick.light_point, first.surface.position);
+      pick.arriving *= TorchSmokeLeft(origin, pick.light_point, uint4(id.xy, frame, DIM_SMOKE_TORCH + ray));
       light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
     }
   }

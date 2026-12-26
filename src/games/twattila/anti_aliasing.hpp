@@ -212,7 +212,8 @@ struct Settings {
   bool water_lobe = false;  // Far Water From Waves' texture in the set (dlaa_bridge PrepareOptions::water_lobe)
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
   // Torch light for smoke in the set, its cells (dlaa_bridge PrepareOptions::volume_cells; rt_scene.hpp Configure).
-  std::array<uint32_t, 2> volume_cells = {};
+  std::array<uint32_t, 3> volume_cells = {};
+  bool volume_sun = false;  // the sun's share for smoke alone (PrepareOptions::volume_sun)
   uint32_t volume_quality = 0;  // its quality (RT_VOLUME_*; 0: none), for the cells of `render_size_inputs`
   // The shared inputs at the size the game draws at, below 100 % before the tone mapper (dlaa_bridge PrepareOptions::input_size;
   // Update, SetWillChange, OnReshadePresent). Off: the display's size.
@@ -2160,6 +2161,7 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
        .volume_cells = (settings.render_size_inputs && settings.volume_quality != 0 && BeforeToneMap(settings))
                            ? dlaa_bridge::VolumeCells(settings.volume_quality, runtime.input_size[0], runtime.input_size[1])
                            : settings.volume_cells,
+       .volume_sun = settings.volume_sun,
        .bounce = settings.bounce_textures,
        .light_mask = settings.light_mask,
        .tint = settings.tint,

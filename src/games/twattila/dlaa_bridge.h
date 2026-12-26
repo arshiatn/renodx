@@ -60,6 +60,11 @@ namespace twattila::dlaa_bridge {
 // v85 (no bytes, R-2783): the colour, and the picture before what is see-through with it, may be R11G11B10F. An older helper would read
 // them as RGBA16F: refused.
 // v86 (R-2386): the ground's material at a ray's hit, at the block's end (rt_ground_sums), with the campaign's fog of war (R-2670).
+// v87 (R-2930): the store's light without its shadows and the torches each set was lit by, at the block's end (rt_volume_all).
+// v88 (no bytes): a smoke capture's corners can hold the particles' pictures (RT_SMOKE_CARDS). An older helper would read them as
+// discs: refused.
+// v89 (R-2991): the sun's share in the smoke's store of light, or in one of its own, at the block's end (rt_volume_sun_frame), and the
+// brightness of the smoke in reflections (rt_smoke_brightness).
 // v94 (R-2386): the surfaces of what moves, behind the placed draws' in <name>_materials, whose layout changes with it, and
 // the values of its corners, at the block's end (rt_moving_values).
 constexpr uint32_t VERSION = 94;
@@ -199,6 +204,25 @@ constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
 constexpr uint32_t RT_DI_TORCH_QUALITY_SHIFT = 16;
 constexpr uint32_t RT_VOLUME_ANSWER_FRAMES = 7;  // the oldest answer taken
 constexpr uint32_t RT_VOLUME_VERSION = 75;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t RT_SMOKE_TORCHES_VERSION = 87;  // its own landing's number; a later one moves VERSION alone
+// The sun's share at the store's points (v89, a trace request's): beside the torches' light, or alone in arrays of two channels
+// (R16G16_FLOAT). The helper answers in rt_volume_sun_frame, never in rt_volume_frame: an older helper leaves no share there.
+constexpr uint32_t RT_DI_LIGHT_VOLUME_SUN = 32768;
+constexpr uint32_t RT_VOLUME_SUN_VERSION = 89;  // its own landing's number; a later one moves VERSION alone
+// Shared::rt_volume_torches, the torches a set of the store was lit by, for the smoke's own sum at its own place: four words a
+// texel. Row 0: texel 0 the frame, the entries, the torches, 1 for a whole table; texel 1 the eye (x, y, z as float bits), 0; texel 2
+// the ground grid's corner (x, z as float bits), 0, 0. Then, each from a row of its own, the grid's starts (dlaa_helper/
+// rt_light_list.hpp MakeTorchGrid), the frame's list as it stands (RtLight, places from the eye, two texels each) and the grid's
+// entries. rt_smoke_light.hlsli holds copies of the two rows (test/tw_smoke_light reads by them).
+constexpr uint32_t RT_SMOKE_TABLE_WIDTH = 1024;
+constexpr uint32_t RT_SMOKE_TABLE_HEIGHT = 192;
+constexpr uint32_t RT_SMOKE_START_ROW = 1;
+constexpr uint32_t RT_SMOKE_TORCH_ROW = 8;
+constexpr uint32_t RT_SMOKE_ENTRY_ROW = 72;
+constexpr uint32_t RT_SMOKE_ROW_WORDS = RT_SMOKE_TABLE_WIDTH * 4;
+constexpr uint32_t RT_SMOKE_ENTRIES = (RT_SMOKE_TABLE_HEIGHT - RT_SMOKE_ENTRY_ROW) * RT_SMOKE_ROW_WORDS;
+static_assert((RT_SMOKE_ENTRY_ROW - RT_SMOKE_TORCH_ROW) * RT_SMOKE_ROW_WORDS * sizeof(uint32_t) == RT_LISTED_LIGHTS * sizeof(RtLight),
+              "the table holds the whole list");
 // Shared::rt_volume_quality and rt_volume_auto: RTX Remix's four steps and its choice by the graphics card [NV: dxvk-remix a437ee8
 // rtx_global_volumetrics.cpp:202-208, rtx_gpu_profile.cpp:176-233].
 constexpr uint32_t RT_VOLUME_AUTO = 0;
@@ -206,14 +230,16 @@ constexpr uint32_t RT_VOLUME_LOW = 1;
 constexpr uint32_t RT_VOLUME_MEDIUM = 2;
 constexpr uint32_t RT_VOLUME_HIGH = 3;
 constexpr uint32_t RT_VOLUME_ULTRA = 4;
-// The store's slices [NV: the same .cpp:202-208, 48 in every quality step] and its reach behind the near plane in
-// metres [NV: a setting of each game (.h:106), to be raised where the store ends inside the picture; 800: Attila's smoke].
-constexpr uint32_t RT_VOLUME_SLICES = 48;
+// The store's reach behind the near plane in metres [NV: a setting of each game (.h:106), to be raised where the store ends inside the
+// picture; 800: Attila's smoke].
 constexpr float RT_VOLUME_RANGE = 800.f;
-// The store's cells across and down at `quality` (not Auto): one for 32, 16, 8 or 4 render pixels each way.
-constexpr std::array<uint32_t, 2> VolumeCells(uint32_t quality, uint32_t width, uint32_t height) {
-  const uint32_t pixels = 64u >> quality;
-  return {(width + pixels - 1) / pixels, (height + pixels - 1) / pixels};
+// The store's cells across and down and its slices at `quality` (not Auto): one cell for 32, 32, 16 or 8 render pixels each way. Low is RTX
+// Remix's own [NV: the same .cpp:202-208, 32, 16, 8 or 4 pixels, always 48 slices, over 20 m; .cpp:211 asks for a choice a game]. The steps
+// above it have 256 slices and fewer cells across [OURS OP-444: over 800 m a slice of 48 is 17 to 33 m thick where Attila's smoke stands,
+// and lies through walls].
+constexpr std::array<uint32_t, 3> VolumeCells(uint32_t quality, uint32_t width, uint32_t height) {
+  const uint32_t pixels = (quality <= RT_VOLUME_MEDIUM) ? 32u : (64u >> (quality - 1));
+  return {(width + pixels - 1) / pixels, (height + pixels - 1) / pixels, (quality <= RT_VOLUME_LOW) ? 48u : 256u};
 }
 // Where the store begins, for the helper and the add-on alike: the near plane of a camera's registers (rows 0 to 3), the view depth
 // at which clip z = slope x w + offset reaches the near end of the depth range (0; reversed: 1). 0: none inside the store.
@@ -534,6 +560,10 @@ constexpr uint32_t RT_ROOM_REFUSED_SHIFT = 2;
 constexpr uint32_t RT_ROOM_COUNT = UINT32_MAX >> RT_ROOM_REFUSED_SHIFT;
 // With RT_TERRAIN: the bed of the sea (R-2931), whose shader writes its own colour and no weighted layers: no terrain bake holds it.
 constexpr uint32_t RT_SEA_FLOOR = 262144;
+// With RT_SMOKE: the corners' w hold smoke_words.hlsli, the game's own picture of each particle, in place of a disc's UV.
+constexpr uint32_t RT_SMOKE_CARDS = 16384;
+// With RT_SMOKE: no triangles for the sun, it has the smoke's map.
+constexpr uint32_t RT_SMOKE_NOT_SUN = 32768;
 // Request flags.
 constexpr uint32_t RT_SUN_SHADOWS = 1;
 constexpr uint32_t RT_AMBIENT_OCCLUSION = 2;
@@ -1316,16 +1346,17 @@ struct Shared {
   float rt_capture_cutoffs[RT_CAPTURES] = {};
   float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};
   // v75, torch light for smoke (RT_DI_LIGHT_VOLUME_SMOKE; dlaa_helper/rt_smoke_light.hlsl). The addon's: the two sets, texture arrays
-  // of VolumeCells x RT_VOLUME_SLICES: the light (RGBA16F: rgb the torches' as a white wall facing them shows it, a the sun's
-  // share), its age in frames (R8_UNORM, a share of 128); 0: none. And the step asked (RT_VOLUME_*).
+  // of VolumeCells' cells and slices: the light (RGBA16F: r the brightness of the torches' as a white wall facing them shows it, g and b
+  // its colour as Co and Cg, a the average of the sun's samples, each 0 or 1; or R16G16_FLOAT, a store of the sun alone: x that average, y
+  // the share of frames with a sample), its age in frames (R8_UNORM, a share of 128); 0: none. And the step asked (RT_VOLUME_*).
   uint64_t rt_volume_light[2] = {};
   uint64_t rt_volume_age[2] = {};
   uint32_t rt_volume_quality = 0;
   // The helper's: what Auto is on this graphics card (RT_VOLUME_LOW to _ULTRA; 0: not known yet), and the last frame it wrote a set
-  // in (0: none).
+  // with the torches in it (0: none).
   uint32_t rt_volume_auto = 0;
   uint32_t rt_volume_frame = 0;
-  uint32_t rt_volume_fill = 0;
+  uint32_t rt_volume_fill = 0;  // from v89 the addon's: a float's bits, the level of the torches' light on smoke x Torch Glow
   // v76. The addon's: the G-buffer's specular F0 (R8G8B8A8_UNORM at the textures' size; 0: none): rgb the strength Ray
   // Reconstruction's guide takes, ^(1 / 2.2), the water's 0.02 too; a 1 where the water was drawn over it; 0 on the sky.
   uint64_t specular_f0 = 0;
@@ -1389,6 +1420,14 @@ struct Shared {
   // The helper's: the number of the textures it holds (0: none; RT_GROUND_REFUSED).
   uint32_t rt_ground_held = 0;
   uint32_t rt_ground_padding = 0;  // the block ends on 8 bytes
+  // v87. The addon's, beside rt_volume_light's two sets: the brightness of the torches at the same points without their shadows, averaged
+  // alike (R16G16_FLOAT, the light's size; y the share of frames with a sample of the sun), and the torches (R32G32B32A32_UINT,
+  // RT_SMOKE_TABLE_WIDTH x RT_SMOKE_TABLE_HEIGHT); 0: none, as in a store of the sun alone.
+  uint64_t rt_volume_all[2] = {};
+  uint64_t rt_volume_torches[2] = {};
+  // v89. The helper's: the last frame it wrote a set with the sun's share in it (0: none).
+  uint32_t rt_volume_sun_frame = 0;
+  float rt_smoke_brightness = 0.f;  // the addon's: VFX Brightness of smoke and flames, for those that reflections and the paths meet
   // v94, the materials of what moves: how many surfaces it has this frame, and the stream-output buffer of its corners' values (as
   // rt_vertex_values, under the same rt_values_generation).
   uint32_t rt_moving_surface_count = 0;
@@ -1477,7 +1516,9 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
   if (version >= 94) return sizeof(Shared);
-  if (version >= 86) return offsetof(Shared, rt_moving_surface_count);
+  if (version >= 89) return offsetof(Shared, rt_moving_surface_count);
+  if (version >= 87) return offsetof(Shared, rt_volume_sun_frame);  // v88: no bytes
+  if (version >= 86) return offsetof(Shared, rt_volume_all);
   if (version >= 84) return offsetof(Shared, rt_ground_sums);  // v85: no bytes
   if (version >= 83) return offsetof(Shared, rt_room);
   if (version >= 82) return offsetof(Shared, rt_places);
@@ -1584,7 +1625,11 @@ static_assert(offsetof(Shared, rt_refused) == offsetof(Shared, rt_room_cut) + si
 static_assert(SharedBytes(85) == offsetof(Shared, rt_refused) + sizeof(Shared::rt_refused),
               "v86 starts right after v84's block in both builds");
 static_assert(SharedBytes(86) == offsetof(Shared, rt_ground_padding) + sizeof(uint32_t),
-              "v94 starts right after v86's block in both builds");
+              "v87 starts right after v86's block in both builds");
+static_assert(SharedBytes(88) == offsetof(Shared, rt_volume_torches) + sizeof(Shared::rt_volume_torches),
+              "v89 starts right after v87's block in both builds");
+static_assert(SharedBytes(89) == offsetof(Shared, rt_smoke_brightness) + sizeof(float),
+              "v94 starts right after v89's block in both builds");
 static_assert(sizeof(Shared) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");

@@ -15,6 +15,17 @@
     && !defined(UNIFIED_PT)
 #define PATH_ROULETTE
 #endif
+// The smoke on the first ray's way (rt_smoke_rays.hlsli SmokeAlong): the Light Bounce's paths, the reflections and Own ReSTIR's
+// reservoirs; flames, and what glows in a picture, in the reflections of smooth surfaces alone (ReflectPixel): their torches light the
+// scene already [NV: Quake II RTX f2526e9 indirect_lighting.rgen:237-244: effects for the specular bounce ray alone, their lights are
+// sampled beside them; RTXDI FullSample BrdfRayTracing.hlsl:206-209].
+#if defined(PATH_ROULETTE) || defined(REFLECT) || defined(REFLECT_RESERVOIR)
+#define SMOKE_READ
+#define SMOKE_LIT
+#if !defined(REFLECT) && !defined(REFLECT_RESERVOIR)
+#define SMOKE_LIT_BOUNCE
+#endif
+#endif
 #include "./rt_path.hlsli"
 
 [numthreads(8, 8, 1)]

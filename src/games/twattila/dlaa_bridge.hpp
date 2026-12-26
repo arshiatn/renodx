@@ -148,6 +148,8 @@ struct TraceRequest {
   bool lights_for_smoke = false;        // v75: all_lights are for the smoke's store alone (RT_LIST_SMOKE)
   float middle_grey = 0.f;              // Shared::rt_middle_grey
   uint32_t volume_quality = RT_VOLUME_AUTO;  // Shared::rt_volume_quality, with RT_DI_LIGHT_VOLUME_SMOKE
+  float smoke_torch_light = 0.f;             // Shared::rt_volume_fill
+  float smoke_brightness = 1.f;              // Shared::rt_smoke_brightness
   MaterialRequest materials;            // v77
 };
 
@@ -291,9 +293,12 @@ struct PrepareOptions {
   // Late light's (Shared::rt_late_depth and the three after it), with ray tracing: `bridge.rt_late_*`.
   bool late_light = false;
   bool water_lobe = false;  // `bridge.rt_water_lobe` (Far Water From Waves), with ray tracing
-  // `bridge.rt_volume_light` and `bridge.rt_volume_age` (torch light for smoke), with ray tracing: their cells across and down
-  // (VolumeCells; 0: none).
-  std::array<uint32_t, 2> volume_cells = {};
+  // `bridge.rt_volume_light` and the three after it (torch light for smoke), with ray tracing: the store's cells across and down
+  // and its slices (VolumeCells; 0: none).
+  std::array<uint32_t, 3> volume_cells = {};
+  // Without those: `bridge.rt_volume_light` and `bridge.rt_volume_age` for the sun's share alone. Its cells are counted in the set's own pixels,
+  // so that no step of the upscaler makes the set anew [OURS OP-460: RTX Remix counts render pixels, rtx_global_volumetrics.cpp:827-845].
+  bool volume_sun = false;
   // With ray tracing, what an effect alone fills (off: handle 0, the helper runs that effect not at all): `bridge.rt_light` and
   // `bridge.rt_bounce` (the Light Bounce's and the reflections'), `bridge.rt_light_mask` (the local lights'), `bridge.rt_tint`
   // (Coloured Shadows'). 174 MB at 4K.
@@ -508,9 +513,12 @@ struct Bridge {
   // v68, PrepareOptions::fog_smoke's: the smoke's maps for the fog (no views here: smoke_map.hpp makes its own) and their places.
   Texture rt_smoke_map;
   Texture rt_smoke_views;
-  // v75, PrepareOptions::volume_cells': torch light for smoke, two sets, and their age.
+  // v75, PrepareOptions::volume_cells': torch light for smoke, two sets, and their age; v87: the same light without its shadows and the
+  // torches it came from. volume_sun's: the first two alone.
   std::array<Texture, 2> rt_volume_light;
   std::array<Texture, 2> rt_volume_age;
+  std::array<Texture, 2> rt_volume_all;
+  std::array<Texture, 2> rt_volume_torches;
   Texture rt_tint;        // v19: Coloured Shadows' filter (as rt_visibility)
   // The reflections' (v8, made when they are on): the reflected light and the specular occlusion out; Ray
   // Reconstruction's specular hit distance (v17), written by this frame's reflections, ray-traced or the screen-space
@@ -1266,6 +1274,8 @@ struct SharedSet {
   uint64_t rt_smoke_views = 0;
   std::array<uint64_t, 2> rt_volume_light = {};
   std::array<uint64_t, 2> rt_volume_age = {};
+  std::array<uint64_t, 2> rt_volume_all = {};
+  std::array<uint64_t, 2> rt_volume_torches = {};
   uint64_t rt_tint = 0;
   uint64_t rt_reflection = 0;
   uint64_t rt_specular = 0;
@@ -1341,6 +1351,8 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_smoke_views = set.rt_smoke_views;
   std::ranges::copy(set.rt_volume_light, shared.rt_volume_light);
   std::ranges::copy(set.rt_volume_age, shared.rt_volume_age);
+  std::ranges::copy(set.rt_volume_all, shared.rt_volume_all);
+  std::ranges::copy(set.rt_volume_torches, shared.rt_volume_torches);
   shared.rt_tint = set.rt_tint;
   shared.rt_reflection = set.rt_reflection;
   shared.rt_specular = set.rt_specular;
@@ -1468,7 +1480,7 @@ inline auto SetTextures() {
                                         &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_places[1], &bridge.rt_places[2], &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
                                         &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
                                         &bridge.rt_smoke_map, &bridge.rt_smoke_views,
-                                        &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1],
+                                        &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1], &bridge.rt_volume_all[0], &bridge.rt_volume_all[1], &bridge.rt_volume_torches[0], &bridge.rt_volume_torches[1],
                                         &bridge.rt_tint, &bridge.rt_sun_share, &bridge.rt_sun_share_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.specular_f0, &bridge.rr_hit_distance,
                                         &bridge.rt_light_surface, &bridge.rt_di_light[0], &bridge.rt_di_light[1], &bridge.rr_extra_textures[0],
                                         &bridge.rr_extra_textures[1], &bridge.rr_extra_textures[2], &bridge.fsr_masks[0], &bridge.fsr_masks[1],
@@ -1525,6 +1537,8 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_smoke_views = {};
   bridge.rt_volume_light = {};
   bridge.rt_volume_age = {};
+  bridge.rt_volume_all = {};
+  bridge.rt_volume_torches = {};
   bridge.rt_tint = {};
   bridge.rt_reflection = {};
   bridge.rt_specular = {};
@@ -1683,6 +1697,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.water_lobe = options.water_lobe && ray_tracing;
   if (!ray_tracing) {
     options.volume_cells = {};
+    options.volume_sun = false;
   }
   // A recording's state holds the helper's own copies.
   options.places = ((ray_tracing && !RecorderAsked()) ? options.places : 1u);
@@ -1761,6 +1776,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   const bool exchange = bridge.width != 0 && bridge.device == device && bridge.fence && bridge.fence->GetCompletedValue() != UINT64_MAX;
   PrepareOptions standing = bridge.options;
   standing.volume_cells = options.volume_cells;
+  standing.volume_sun = options.volume_sun;
   // Nothing but the inputs' size differs: what does not depend on it stays (`lasting`) [NV: RTX Remix, ibid.: the groups of its images].
   bool keeps = exchange && bridge.width == width && bridge.height == height && bridge.guides == guides && bridge.ray_tracing == ray_tracing
                && bridge.fg_format == fg_format && bridge.reflections == reflections && bridge.upscaler == upscaler
@@ -1797,6 +1813,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_smoke_views = {};
     bridge.rt_volume_light = {};
     bridge.rt_volume_age = {};
+    bridge.rt_volume_all = {};
+    bridge.rt_volume_torches = {};
     bridge.rt_tint = {};
     bridge.rt_reflection = {};
     bridge.rt_specular = {};
@@ -2148,26 +2166,37 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       renodx::utils::log::w("[Total War] Fog Shadows: the smoke's maps could not be shared: no shade of the smoke in the fog.");
     }
   }
-  // Torch light for smoke: all four or none, no set lost over them (the smoke then keeps the brightest torches).
-  if (made && options.volume_cells[0] != 0) {
-    const auto [across, down] = options.volume_cells;
+  // Light for smoke: all eight (a store of the sun alone: all four) or none, no set lost over them (the smoke then keeps the brightest
+  // torches, and the sun's shadow of the surface behind it).
+  if (made && (options.volume_cells[0] != 0 || options.volume_sun)) {
+    const bool sun_alone = options.volume_cells[0] == 0;
+    const auto [across, down, slices] = (sun_alone ? VolumeCells(RT_VOLUME_MEDIUM, width, height) : options.volume_cells);
     const size_t transferred_before = transferred_count;
     bool shared_all = true;
     for (size_t set = 0; set < 2; ++set) {
       shared_all = shared_all
-                   && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_volume_light[set], &shared.rt_volume_light[set], across, down, nullptr, RT_VOLUME_SLICES)
-                   && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_volume_age[set], &shared.rt_volume_age[set], across, down, nullptr, RT_VOLUME_SLICES);
+                   && make((sun_alone ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT), &bridge.rt_volume_light[set], &shared.rt_volume_light[set],
+                           across, down, nullptr, slices)
+                   && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_volume_age[set], &shared.rt_volume_age[set], across, down, nullptr, slices);
+      if (sun_alone) continue;
+      shared_all = shared_all
+                   && make(DXGI_FORMAT_R16G16_FLOAT, &bridge.rt_volume_all[set], &shared.rt_volume_all[set], across, down, nullptr, slices)
+                   && make(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_volume_torches[set], &shared.rt_volume_torches[set], RT_SMOKE_TABLE_WIDTH, RT_SMOKE_TABLE_HEIGHT);
     }
     if (!shared_all) {
       bridge.rt_volume_light = {};
       bridge.rt_volume_age = {};
+      bridge.rt_volume_all = {};
+      bridge.rt_volume_torches = {};
       shared.rt_volume_light = {};
       shared.rt_volume_age = {};
+      shared.rt_volume_all = {};
+      shared.rt_volume_torches = {};
       // The helper is not told of these: its handles alone would hold their memory for the session.
       internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
       transferred_count = transferred_before;
-      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the brightest torches.", across, down,
-                                        RT_VOLUME_SLICES));
+      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the {}.", across, down, slices,
+                                        (sun_alone ? "sun's shadow of what stands behind it" : "brightest torches")));
     }
   }
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
@@ -2582,6 +2611,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_di_flags = request.di_flags;
     shared->rt_frame = request.frame;
     shared->rt_volume_quality = request.volume_quality;
+    shared->rt_volume_fill = std::bit_cast<uint32_t>(request.smoke_torch_light);
+    shared->rt_smoke_brightness = request.smoke_brightness;
     shared->rt_width = request.width;
     shared->rt_height = request.height;
     shared->rt_capture_count = static_cast<uint32_t>(std::min<size_t>(request.captures.size(), RT_CAPTURES));

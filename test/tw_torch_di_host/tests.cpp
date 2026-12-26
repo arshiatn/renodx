@@ -212,6 +212,7 @@ struct FrameIn {
   bool traced = true;             // a frame without a trace: false
   bool store = false;             // Smoke Light: its list is taken in where the rows want it, as the game's light draws do
   int answered = -1;              // the helper's last answer on Smoke Light's store, so many frames before this one (-1: none)
+  int answered_sun = -1;          // the same on the sun's share in it
   uint32_t sun_draws = 0;         // the main view's, before the light draws; 2: the game's unlit model's between them
   ID3D11Predicate* predicate = nullptr;  // the game's over the light draws, skipping them where its result is FALSE
   ID3D11Predicate* sun_predicate = nullptr;  // the same over the sun draws
@@ -237,8 +238,10 @@ struct FrameOut {
   float smoke_glow = 0.f;
   std::array<std::array<float, 4>, bridge_api::RT_ALL_LIGHTS> smoke_list = {};
   std::array<std::array<float, 4>, 2> smoke_colours = {};  // its first two
-  std::array<const void*, 4> store_bound = {};  // the smoke's draw: the store's light and age (t43, t45), its camera (b10), s11
-  std::array<const void*, 4> store_after = {};  // the same after the draw
+  uint32_t store_state = 0;                                // the word its shader reads first (rt_smoke_light.hlsli rt_fog_state.x)
+  // The smoke's draw: the store's light, its torches and the light without shadows (t43 to t45), its camera (b10), s11.
+  std::array<const void*, 5> store_bound = {};
+  std::array<const void*, 5> store_after = {};  // the same after the draw
   bool composited = false;
   std::vector<uint8_t> kinds;                 // the request's lights'
   std::vector<bridge_api::RtLight> all;       // the whole list as sent
@@ -299,6 +302,10 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     aa::internal::OnCopyResource(&scene->cmd_list, {reinterpret_cast<uint64_t>(scene->depth.Get())}, {reinterpret_cast<uint64_t>(scene->depth_copy.Get())});
   }
   FrameOut out;
+  // What the trace finds of the helper's answers to the frames before.
+  const auto answer = [&](int ago) { return (ago < 0) ? 0u : static_cast<uint32_t>(runtime.frame) - static_cast<uint32_t>(ago); };
+  std::atomic_ref(bridge.shared->rt_volume_frame).store(answer(in.answered));
+  std::atomic_ref(bridge.shared->rt_volume_sun_frame).store(answer(in.answered_sun));
   refused_kind.store(in.refuse);
   {
     const std::unique_lock lock(runtime.mutex);
@@ -439,20 +446,39 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
       }
     }
     // Then the store's own callback, another sampler of the game's at s11.
-    std::atomic_ref(bridge.shared->rt_volume_frame).store((in.answered < 0) ? 0u : static_cast<uint32_t>(runtime.frame) - static_cast<uint32_t>(in.answered));
     context->PSSetSamplers(11, 1, scene->game_sampler.GetAddressOf());
     const auto bound = [&] {
-      std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
+      std::array<ComPtr<ID3D11ShaderResourceView>, 3> views;
       ComPtr<ID3D11Buffer> camera;
       ComPtr<ID3D11SamplerState> sampler;
-      context->PSGetShaderResources(43, 1, &views[0]);
-      context->PSGetShaderResources(45, 1, &views[1]);
+      for (UINT slot = 0; slot < views.size(); ++slot) context->PSGetShaderResources(43 + slot, 1, &views[slot]);
       context->PSGetConstantBuffers(10, 1, &camera);
       context->PSGetSamplers(11, 1, &sampler);
-      return std::array<const void*, 4>{views[0].Get(), views[1].Get(), camera.Get(), sampler.Get()};
+      return std::array<const void*, 5>{views[0].Get(), views[1].Get(), views[2].Get(), camera.Get(), sampler.Get()};
     };
     const auto drawn = core::OnSmokeLightDraw(smoke);
     out.store_bound = bound();
+    if (out.store_bound[3] != nullptr) {
+      ComPtr<ID3D11Buffer> camera;
+      context->PSGetConstantBuffers(10, 1, &camera);
+      D3D11_BUFFER_DESC desc = {};
+      camera->GetDesc(&desc);
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.MiscFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      ComPtr<ID3D11Buffer> read;
+      ComPtr<ID3D11Device> device;
+      context->GetDevice(&device);
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      if (SUCCEEDED(device->CreateBuffer(&desc, nullptr, &read))) {
+        context->CopyResource(read.Get(), camera.Get());
+        if (SUCCEEDED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+          std::memcpy(&out.store_state, mapped.pData, sizeof(out.store_state));
+          context->Unmap(read.Get(), 0);
+        }
+      }
+    }
     if (drawn.post_callback != nullptr) drawn.post_callback(smoke, drawn.post_data);
     out.store_after = bound();
   }
@@ -597,60 +623,90 @@ static bool RangeKeepsSmoke(Scene* scene) {
 }
 
 // The smoke's own draw (OnSmokeLightDraw) around a switch and a lost helper device. It has this frame's set of the store, the camera it
-// was made with and our sampler only where this frame's trace asked for the store and one of the helper's last RT_VOLUME_ANSWER_FRAMES
-// answers stands, and gives all of it back. Else b9's torches alone light it: before the first answer, after a lost device (the new
-// scene has answered nothing), at Simple, at Real with the set's arrays still there, and at Game's Look before the set has them.
+// was made with and our sampler only where this frame's trace asked for the torches' light or the sun's share in it and one of the helper's last
+// RT_VOLUME_ANSWER_FRAMES answers on that part stands, and gives all of it back; the shader's word names the parts that do. Else b9's torches
+// alone light it and the surface's shadow stands for the sun's: before the first answer, after a lost device (the new scene has answered
+// nothing), at Game's Look before the set has the arrays. At Simple and at Real the sun's share has a store of its own once the set has it.
 static bool SmokeDraw(Scene* scene) {
   auto& bridge = bridge_api::bridge;
   const auto& objects = core::internal::runtime.objects;
   constexpr uint32_t QUALITY = bridge_api::RT_VOLUME_HIGH;
   constexpr int LAST = bridge_api::RT_VOLUME_ANSWER_FRAMES;
+  enum Arrays { NONE, BOTH, SUN_ALONE };
   struct Step {
-    bool row;       // Smoke Light at High, else Simple
-    bool real;      // Torch Light
-    bool arrays;    // the set has them
-    int answered;   // the helper's last answer, frames ago
-    bool store;     // the draw has the store
+    bool row;         // Smoke Light at High, else Simple
+    bool real;        // Torch Light
+    Arrays arrays;    // what the set has
+    int answered;     // the helper's last answer, frames ago
+    int sun;          // the same on the sun's share
+    uint32_t state;   // the draw's word: 2 the torches, 4 the sun, 8 the sun alone in the arrays; 0: it has no store
+    bool shadows = true;  // Ray-Traced Shadows
+    bool cards = false;   // the smoke's cards and a Light Bounce that meets them: without the rays' sun its share is stored for them
   };
-  static constexpr std::array<Step, 13> STEPS = {{
-      {true, false, true, -1, false},
-      {true, false, true, 3, true},
-      {true, false, true, 3, true},  // the other set
-      {true, false, true, LAST, true},
-      {true, false, true, LAST + 1, false},
-      {true, false, true, -1, false},  // the device lost: a new scene
-      {true, false, true, 1, true},
-      {false, false, true, 1, false},
-      {true, false, true, 1, true},
-      {true, true, true, 1, false},    // to Real, the set not made again yet
-      {true, false, false, 1, false},  // back to Game's Look, the arrays not made yet
-      {true, false, true, -1, false},
-      {true, false, true, 0, true},
+  static constexpr std::array<Step, 26> STEPS = {{
+      {true, false, BOTH, -1, -1, 0},
+      {true, false, BOTH, 3, -1, 2},  // a helper that knows no sun in it
+      {true, false, BOTH, 3, 3, 6},   // the other set
+      {true, false, BOTH, LAST, LAST, 6},
+      {true, false, BOTH, LAST + 1, LAST, 4},
+      {true, false, BOTH, LAST, LAST + 1, 2},
+      {true, false, BOTH, LAST + 1, LAST + 1, 0},
+      {true, false, BOTH, -1, -1, 0},  // the device lost: a new scene
+      {true, false, BOTH, 1, 1, 6},
+      {true, false, BOTH, 1, 1, 2, false},
+      {true, false, BOTH, 1, 1, 6, false, true},
+      {false, false, BOTH, 1, 1, 0},   // to Simple, the set not made again yet: other cells than these
+      {false, false, NONE, 1, 1, 0},
+      {false, false, SUN_ALONE, 1, 1, 12},
+      {false, false, SUN_ALONE, 1, 1, 12},  // the other set
+      {false, false, SUN_ALONE, 1, LAST + 1, 0},
+      {false, false, SUN_ALONE, 1, -1, 0},
+      {false, false, SUN_ALONE, 1, 1, 0, false},
+      {false, false, SUN_ALONE, 1, 1, 12, false, true},
+      {true, false, SUN_ALONE, 1, 1, 12},  // back to High, the set not made again yet
+      {true, false, BOTH, 1, 1, 6},
+      {true, true, BOTH, 1, 1, 4},    // to Real, the set not made again yet
+      {true, true, SUN_ALONE, 1, 1, 12},
+      {true, false, NONE, 1, 1, 0},   // back to Game's Look, the arrays not made yet
+      {true, false, BOTH, -1, -1, 0},
+      {true, false, BOTH, 0, 0, 6},
   }};
-  const std::array<const void*, 4> none = {nullptr, nullptr, nullptr, scene->game_sampler.Get()};
-  const auto make = [&](bool made) {
-    bridge.options.volume_cells = made ? bridge_api::VolumeCells(QUALITY, WIDTH, HEIGHT) : std::array<uint32_t, 2>{};
+  const std::array<const void*, 5> none = {nullptr, nullptr, nullptr, nullptr, scene->game_sampler.Get()};
+  const auto make = [&](Arrays arrays) {
+    bridge.options.volume_cells = (arrays == BOTH) ? bridge_api::VolumeCells(QUALITY, WIDTH, HEIGHT) : std::array<uint32_t, 3>{};
+    bridge.options.volume_sun = arrays == SUN_ALONE;
+    const auto texture = [&](bool there, DXGI_FORMAT format) { return there ? MakeTexture(scene->device.Get(), format) : bridge_api::Texture{}; };
     for (size_t set = 0; set < 2; ++set) {
-      bridge.rt_volume_light[set] = made ? MakeTexture(scene->device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT) : bridge_api::Texture{};
-      bridge.rt_volume_age[set] = made ? MakeTexture(scene->device.Get(), DXGI_FORMAT_R8_UNORM) : bridge_api::Texture{};
+      bridge.rt_volume_light[set] = texture(arrays != NONE, (arrays == BOTH) ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
+      bridge.rt_volume_age[set] = texture(arrays != NONE, DXGI_FORMAT_R8_UNORM);
+      bridge.rt_volume_all[set] = texture(arrays == BOTH, DXGI_FORMAT_R16G16_FLOAT);
+      bridge.rt_volume_torches[set] = texture(arrays == BOTH, DXGI_FORMAT_R32G32B32A32_UINT);
     }
   };
   scene->settings.torch_di = false;
   RunFrame(scene, {.store = true});  // its torches are the next frame's
   bool ok = true;
-  for (const Step& step : STEPS) {
+  for (size_t index = 0; index < STEPS.size(); ++index) {
+    const Step& step = STEPS[index];
     make(step.arrays);
     scene->settings.smoke_light = step.row ? QUALITY : 0u;
-    const FrameOut frame = RunFrame(scene, {.real = step.real, .store = true, .answered = step.answered});
+    scene->settings.sun_shadows = step.shadows;
+    scene->settings.smoke_cards = step.cards;
+    const FrameOut frame = RunFrame(scene, {.ratio = step.cards, .real = step.real, .store = true, .answered = step.answered, .answered_sun = step.sun});
     const Request* asked = Asked(frame, 1);
     const size_t set = core::internal::runtime.frame & 1u;
-    const std::array<const void*, 4> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_age[set].srv.Get(), objects.smoke_light_constants.Get(),
-                                              objects.linear_clamp.Get()};
-    ok = ok && asked != nullptr && ((asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u) == (step.row && !step.real && step.arrays);
-    ok = ok && frame.store_bound == (step.store ? store : none) && frame.store_after == none;
-    ok = ok && frame.smoke_lights && frame.smoke_count == LIGHTS;
+    const std::array<const void*, 5> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_torches[set].srv.Get(), bridge.rt_volume_all[set].srv.Get(),
+                                              objects.smoke_light_constants.Get(), objects.linear_clamp.Get()};
+    const uint32_t wanted = (step.row && !step.real && step.arrays == BOTH) ? bridge_api::RT_DI_LIGHT_VOLUME_SMOKE : 0u;
+    const uint32_t wanted_sun = ((step.shadows || step.cards) && (step.arrays == SUN_ALONE || (step.arrays == BOTH && step.row))) ? bridge_api::RT_DI_LIGHT_VOLUME_SUN : 0u;
+    const bool right = asked != nullptr && (asked->di_flags & (bridge_api::RT_DI_LIGHT_VOLUME_SMOKE | bridge_api::RT_DI_LIGHT_VOLUME_SUN)) == (wanted | wanted_sun)
+                       && frame.store_bound == ((step.state != 0) ? store : none) && frame.store_after == none && frame.store_state == step.state
+                       && frame.smoke_lights && frame.smoke_count == LIGHTS;
+    if (!right) std::printf("  step %zu: asked %x, the draw's word %u (%u wanted)\n", index, (asked != nullptr) ? asked->di_flags : 0u, frame.store_state, step.state);
+    ok = ok && right;
   }
-  make(false);
+  make(NONE);
+  bridge.options.volume_sun = false;
   return ok;
 }
 

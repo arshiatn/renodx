@@ -155,6 +155,9 @@ struct Settings {
   // Smoke Light: the step of the store of torch light in space the smoke reads (dlaa_bridge.h RT_VOLUME_LOW to _ULTRA, Auto's already
   // the helper's answer); 0: none, the brightest torches of the frame (rt_smoke_light.hlsli).
   uint32_t smoke_light = 0;
+  // For the smoke that reflections and the paths meet, from addon.cpp: Stronger Torch Light on Smoke, VFX Brightness of smoke and flames.
+  bool strong_smoke_torches = false;
+  float smoke_brightness = 1.f;
   // The Light Bounce's light found with rays (light_bounce.hpp's trace replaced; it needs the Light Bounce on).
   bool light_bounce = false;
   uint32_t light_bounce_rays = 4;
@@ -334,6 +337,7 @@ struct Settings {
   // Smoke shadows: the lit particles drawn since the last trace (InstallSmokeShadows' shaders: smoke and dust) dim the
   // ray-traced sun, a frame late (CaptureParticles, rt_smoke).
   bool smoke_shadows = false;
+  bool smoke_cards = false;  // the smoke's cards for the rays that do not go to the sun (SmokeMapStrength)
   // Ray-Traced Smoke Shadow Quality: 0, Shadow Map: no smoke in the rays, its shadow read from the smoke's map (rt_scene.hpp
   // SmokeMapStrength); from 1, Rays: Medium, the smoke's room (MAX_SMOKE_QUADS); 4 and 5, Extreme and Maximum: twice and four
   // times Ultra's particles too, and at Maximum the fog's smoke by rays. A ray counts every particle it meets (R-854).
@@ -793,6 +797,8 @@ struct Host {
   // from `view_projection` and `jitter_clip` (frame_history::UploadedRowsFromEye). For a host whose rows are, to the bit, those
   // the depth was drawn with, and whose depth is 0 near. Empty: from the map's origin, through inverse_view_projection.
   std::span<const uint8_t> positions_code;
+  // rt_smoke_cards.cs_5_0.hlsl, in rt_smoke's place where the stream holds the particles' cards (ParticleCards). Empty: discs.
+  std::span<const uint8_t> smoke_cards_code;
   // With them: the surface each opaque draw wrote (object_motion.hpp Target's `drawn_depth`, its word and view depth, and `drawn_face`, its triangle's
   // normal), no target any more. Null, or without a view depth: the places come from the depth alone, and no normal goes to the helper.
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> (*drawn_surface)(ID3D11DeviceContext* native) = nullptr;
@@ -1120,10 +1126,13 @@ struct DeviceObjects {
   ComPtr<ID3D11DepthStencilState> no_depth;
   // Smoke Shadows: rt_smoke's quads from the lit particles (ParticleStream) and its count of those taken.
   ComPtr<ID3D11ComputeShader> smoke_shader;
+  ComPtr<ID3D11ComputeShader> smoke_cards_shader;  // Host::smoke_cards_code
   ComPtr<ID3D11Buffer> smoke_quads;
   ComPtr<ID3D11UnorderedAccessView> smoke_quads_uav;
   ComPtr<ID3D11Buffer> smoke_quads_read;  // that count read back
+  bool other_smoke_said = false;          // the log has the particles of the game's other light rule
   bool smoke_read_waiting = false;
+  uint32_t smoke_cards_said = 0;  // a bit a state of Settings::smoke_cards that the log has
   float smoke_least = SMOKE_LEAST;  // raised while more want a quad than there is room for
   // The sun's occlusion for the patched sun shaders (the display's size).
   ComPtr<ID3D11Texture2D> occlusion;
@@ -1956,7 +1965,7 @@ struct Runtime {
   // The frame the sun texture's texels 10 to 13 were written in (OnFogDraw). A whole frame without a fog draw: Trace takes their
   // mark away, so a reader asks the mark, never the age.
   uint64_t fog_numbers_frame = UINT64_MAX;
-  uint64_t smoke_light_frame = UINT64_MAX;  // the frame whose trace asked for the store of torch light for smoke
+  uint64_t smoke_light_frame = UINT64_MAX;  // the frame whose trace asked for the store of light for smoke and may count on a part of it
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
@@ -2113,6 +2122,14 @@ inline bool TorchShines() {
   }();
   return !game;
 }
+
+// Whether the rays of the Light Bounce or of the reflections meet the smoke (dlaa_helper/rt_smoke_rays.hlsli SmokeAlong). The unified path
+// tracer's own paths do not: with it alone the cards are made for nothing.
+inline bool SmokeInPaths(const Settings& settings) { return (settings.light_bounce && settings.path_tracing) || settings.reflections; }
+
+// Whether the sun's share is stored for the smoke: with the rays' sun, and without it for the smoke that such a ray meets, or it would
+// stand in full sun behind a wall [NV: RTX Remix's store always runs, dxvk-remix a437ee8 rtx_global_volumetrics.cpp:869-871].
+inline bool StoresSmokeSun(const Settings& settings) { return settings.sun_shadows || (settings.smoke_cards && SmokeInPaths(settings)); }
 
 // Whether smoke gets the store of torch light in space: the set makes its arrays (Configure) and each trace asks for it. Not
 // without the torches, nor with Torch Light at Real, whose light has no end and waits for the fog's light cells: the smoke keeps
@@ -2663,10 +2680,10 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const auto compute = [&](std::span<const uint8_t> code, ComPtr<ID3D11ComputeShader>* shader, std::string_view name) {
     return created(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()), name);
   };
-  const D3D11_BUFFER_DESC quads_desc = {.ByteWidth = 4, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
-  const D3D11_BUFFER_DESC quads_read_desc = {.ByteWidth = 4, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  const D3D11_BUFFER_DESC quads_desc = {.ByteWidth = 8, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+  const D3D11_BUFFER_DESC quads_read_desc = {.ByteWidth = 8, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
   D3D11_UNORDERED_ACCESS_VIEW_DESC quads_view = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
-  quads_view.Buffer.NumElements = 1;
+  quads_view.Buffer.NumElements = 2;
   const D3D11_BUFFER_DESC captured_desc = {.ByteWidth = MAX_VERTICES * 16, .Usage = D3D11_USAGE_DEFAULT,
                                            .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE};
   D3D11_SHADER_RESOURCE_VIEW_DESC captured_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
@@ -2766,6 +2783,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
                  && created(device->CreateBuffer(&boxes_desc, nullptr, objects.boxes.GetAddressOf()), "the meshes' boxes")
                  && created(device->CreateUnorderedAccessView(objects.boxes.Get(), &boxes_view, objects.boxes_uav.GetAddressOf()), "the meshes' boxes' view")))
          && compute(__rt_smoke, &objects.smoke_shader, "rt_smoke")
+         && (host.smoke_cards_code.empty() || compute(host.smoke_cards_code, &objects.smoke_cards_shader, "rt_smoke_cards"))
          && created(device->CreateBuffer(&quads_desc, nullptr, objects.smoke_quads.GetAddressOf()), "the smoke's count")
          && created(device->CreateUnorderedAccessView(objects.smoke_quads.Get(), &quads_view, objects.smoke_quads_uav.GetAddressOf()),
                     "the smoke's count's view")
@@ -6707,15 +6725,28 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     // For the fog's maps below: the rays' quads take the particles.
     const UINT smoke_particles = (runtime.particles_frame + 1 >= runtime.frame ? runtime.particles : 0);
     // Smoke Shadows: the lit particles streamed out since the last trace, those with opacity as quads facing the sun after
-    // the captures (rt_smoke; its second dispatch empties the quads left): a capture whose particles dim the helper's sun rays.
+    // the captures (rt_smoke; its second dispatch empties the quads left): a capture whose particles dim the helper's sun rays,
+    // or with the smoke's map in their place (RT_SMOKE_NOT_SUN) the torches', the paths' and the reflections' alone.
+    // With the game's own picture of each particle, which the helper holds as it holds the masks (0 until it does: discs).
+    const bool cards = objects.smoke_cards_shader && runtime.particle_stream.cards.ready;
     const UINT smoke_room = MAX_SMOKE_QUADS << (std::max(runtime.settings.smoke_quality, 1u) - 1u);
     const UINT smoke_quads = std::min(runtime.particles, smoke_room);
-    if (runtime.settings.smoke_shadows && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
+    // For the torches alone only while they shade by rays: the last trace asked it (Ray Reconstruction on, a torch in the view).
+    const bool cards_for_rays = runtime.settings.smoke_cards && (runtime.di_frame + 1 == runtime.frame || SmokeInPaths(runtime.settings));
+    uint32_t picture = HIT_TEXTURE_NONE;
+    if ((runtime.settings.smoke_shadows || (cards_for_rays && cards)) && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
         && runtime.captures.size() < dlaa_bridge::RT_CAPTURES && runtime.captured_vertices + (smoke_quads * 6) <= MAX_VERTICES) {
+      if (cards) {
+        picture = hit_textures::pages.Use(runtime.particle_stream.cards.pictures.Get(), hit_textures::DEFINE_KEEP_TOP);
+        if (!hit_textures::pages.Keep(picture)) {
+          picture = HIT_TEXTURE_NONE;
+        }
+      }
       const auto smoke_pass = [&](UINT particles, UINT items) {
-        const std::array<uint32_t, 5> smoke = {runtime.captured_vertices, particles, dlaa_bridge::RT_TRANSFER_WIDTH, smoke_quads,
-                                               std::bit_cast<uint32_t>(objects.smoke_least * RangeScale() * RangeScale())};
-        Dispatch(native, objects.smoke_shader.Get(), {runtime.particle_stream.srv.Get(), dlaa_bridge::bridge.rt_sun.srv.Get()},
+        const std::array<uint32_t, 6> smoke = {runtime.captured_vertices, particles, dlaa_bridge::RT_TRANSFER_WIDTH, smoke_quads,
+                                               std::bit_cast<uint32_t>(objects.smoke_least * RangeScale() * RangeScale()), picture};
+        Dispatch(native, (cards ? objects.smoke_cards_shader : objects.smoke_shader).Get(),
+                 {runtime.particle_stream.srv.Get(), dlaa_bridge::bridge.rt_sun.srv.Get(), (cards ? runtime.particle_stream.cards.srv.Get() : nullptr)},
                  {dlaa_bridge::bridge.rt_vertices.uav.Get(), objects.smoke_quads_uav.Get()}, smoke.data(), sizeof(smoke), (items + 63) / 64, 1);
       };
       constexpr std::array<UINT, 4> NO_QUADS = {};
@@ -6723,7 +6754,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       // 2026-11-03: 70-84 K wanted a quad under volleys, burning houses' shadows pulsed).
       D3D11_MAPPED_SUBRESOURCE quads_read = {};
       if (objects.smoke_read_waiting && SUCCEEDED(native->Map(objects.smoke_quads_read.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &quads_read))) {
-        const uint32_t wanted = *static_cast<const uint32_t*>(quads_read.pData);
+        const uint32_t wanted = static_cast<const uint32_t*>(quads_read.pData)[0];
+        // The game's other rule for a lit particle's light: the rays light those by the first (dlaa_helper/rt_smoke_lit.hlsli).
+        if (const uint32_t others = static_cast<const uint32_t*>(quads_read.pData)[1]; others != 0 && !std::exchange(objects.other_smoke_said, true)) {
+          renodx::utils::log::i(std::format("[Total War] Smoke: {} of {} particles are lit by the game's older rule, in the paths and reflections by its usual one.", others, wanted));
+        }
         native->Unmap(objects.smoke_quads_read.Get(), 0);
         objects.smoke_read_waiting = false;
         runtime.costs.most_smoke_quads = std::max(runtime.costs.most_smoke_quads, wanted);
@@ -6735,25 +6770,40 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         }
       }
       native->ClearUnorderedAccessViewUint(objects.smoke_quads_uav.Get(), NO_QUADS.data());
-      // The particles' behaviours at b3 for rt_smoke's diffuse slice 1 / 7 test (smoke_slices.hlsli); the game's b3 put back
-      // after both passes (both declare b3), as FlushBatch puts back its b2-b3.
-      ComPtr<ID3D11Buffer> game_behaviours;
-      native->CSGetConstantBuffers(3, 1, game_behaviours.GetAddressOf());
-      native->CSSetConstantBuffers(3, 1, runtime.particle_stream.behaviours.GetAddressOf());
+      // The particles' behaviours at b3 for rt_smoke's diffuse slice 1 / 7 test (smoke_slices.hlsli), the cards' own tables behind
+      // them (smoke_card.hlsli b4 to b6); the game's put back after both passes (both declare them), as FlushBatch puts back its b2-b3.
+      const std::array<ID3D11Buffer*, 4> tables = {runtime.particle_stream.behaviours.Get(), runtime.particle_stream.cards.translation.Get(),
+                                                   runtime.particle_stream.cards.legacy.Get(), runtime.particle_stream.cards.lighting.Get()};
+      const UINT table_count = (cards ? static_cast<UINT>(tables.size()) : 1u);
+      BoundSlots<ID3D11Buffer, 4> game_tables;
+      native->CSGetConstantBuffers(3, table_count, game_tables.data());
+      native->CSSetConstantBuffers(3, table_count, tables.data());
       smoke_pass(runtime.particles, runtime.particles);
       smoke_pass(0, smoke_quads);
-      native->CSSetConstantBuffers(3, 1, game_behaviours.GetAddressOf());
+      native->CSSetConstantBuffers(3, table_count, game_tables.data());
       if (!objects.smoke_read_waiting) {
         native->CopyResource(objects.smoke_quads_read.Get(), objects.smoke_quads.Get());
         objects.smoke_read_waiting = true;
       }
       runtime.captures.push_back({.key = SMOKE_KEY, .first_vertex = runtime.captured_vertices, .vertex_count = smoke_quads * 6,
-                                  .flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_SMOKE});
+                                  .flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_SMOKE
+                                           | (cards ? dlaa_bridge::RT_SMOKE_CARDS : 0u) | (runtime.settings.smoke_shadows ? 0u : dlaa_bridge::RT_SMOKE_NOT_SUN)});
       runtime.masks.emplace_back();
       runtime.captured_vertices += smoke_quads * 6;
       runtime.dynamic_vertices += smoke_quads * 6;
       runtime.capture_corners += smoke_quads * 6;
-      runtime.particles = 0;
+      // The smoke's maps (its own, the fog's) read the particles after the trace.
+      if (runtime.settings.smoke_shadows) {
+        runtime.particles = 0;
+      }
+    }
+    if (cards_for_rays && smoke_quads != 0) {
+      const uint32_t state = (!cards ? 0u : (picture == HIT_TEXTURE_NONE ? 1u : 2u));
+      if ((objects.smoke_cards_said & (1u << state)) == 0u) {
+        objects.smoke_cards_said |= 1u << state;
+        constexpr std::array<std::string_view, 3> STATES = {"no cards from this stream", "on, no picture yet: round puffs", "on"};
+        renodx::utils::log::i(std::format("[Total War] Smoke on torch light and in the paths and reflections: {}.", STATES[state]));
+      }
     }
     if (host.object_engine != nullptr) {
       object_places::TakeReadbacks(native);
@@ -7066,12 +7116,23 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   std::ranges::transform(runtime.masks, mask_cutoffs.begin(), &Mask::cutoff);
   // Torch light for smoke into the set's arrays, made for this render size (Configure). In every frame: after the last torch the
   // store's light fades [NV: RTX Remix's volume pass always runs, dxvk-remix a437ee8 rtx_global_volumetrics.cpp:869-871].
-  const std::array<uint32_t, 2> smoke_light_cells = dlaa_bridge::VolumeCells(std::max(runtime.settings.smoke_light, dlaa_bridge::RT_VOLUME_LOW),
-                                                                             render_size[0], render_size[1]);
+  std::array<uint32_t, 3> smoke_light_cells = dlaa_bridge::VolumeCells(std::max(runtime.settings.smoke_light, dlaa_bridge::RT_VOLUME_LOW),
+                                                                       render_size[0], render_size[1]);
   const bool smoke_light_ask = StoresSmokeLight(runtime.settings) && runtime.eye[3] != 0.f
                                && objects.smoke_light_constants && dlaa_bridge::bridge.rt_volume_light[0].texture
                                && dlaa_bridge::bridge.light_data != nullptr  // no room for the list: the store would lack torches b9 has
                                && dlaa_bridge::bridge.options.volume_cells == smoke_light_cells;
+  // The sun's share at the same points, in every frame with its rays [NV: the same, :869-871]: beside the torches (or in their arrays without
+  // them: no room for their list), or in a store of its own, whose cells the set gave it.
+  const bool smoke_sun_alone = dlaa_bridge::bridge.options.volume_sun && dlaa_bridge::bridge.rt_volume_light[0].texture;
+  if (smoke_sun_alone) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    dlaa_bridge::bridge.rt_volume_light[0].texture->GetDesc(&desc);
+    smoke_light_cells = {desc.Width, desc.Height, desc.ArraySize};
+  }
+  const bool smoke_sun_ask = StoresSmokeSun(runtime.settings) && runtime.eye[3] != 0.f && objects.smoke_light_constants
+                             && dlaa_bridge::bridge.rt_volume_light[0].texture
+                             && (smoke_sun_alone || dlaa_bridge::bridge.options.volume_cells == smoke_light_cells);
   const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
                                        camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
   // Torch and Fire Lights "All", or Smoke Light: every torch (light_history), past the range row and the 128; none with both off.
@@ -7183,11 +7244,15 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .di_flags = ((di_ask || sun_ask) ? (dlaa_bridge::RT_DI_LIGHTS | (runtime.settings.torch_quality << dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT)) : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
                   | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u)
+                  | (smoke_sun_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SUN : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
       .all_lights = listed_lights,
       .lights_for_smoke = !ListedWhole(runtime.settings),
       .middle_grey = middle_grey::latest.load(std::memory_order_relaxed),
       .volume_quality = runtime.settings.smoke_light,
+      // rt_smoke_light.hlsli SMOKE_TORCH_LEVEL, or 1 / (4 pi), as the lit particles' own shaders pick it.
+      .smoke_torch_light = (runtime.settings.strong_smoke_torches ? 0.886226925f : 0.0795774683f) * runtime.settings.light_glow,
+      .smoke_brightness = runtime.settings.smoke_brightness,
 #ifdef TWATTILA_HIT_MATERIALS
       .materials = rt_material::surfaces.Request(),
 #endif
@@ -7224,17 +7289,25 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }
   }
   const bool counts = traced && ((!masks_wait && !runtime.sets_wait) || TracedLately());
-  runtime.smoke_light_frame = ((counts && smoke_light_ask) ? runtime.frame : UINT64_MAX);
-  if (counts && smoke_light_ask) {
+  // The answer to this frame's request is still on its way: one of the last frames' stands for it, the torches' and the sun's each for itself
+  // (dlaa_bridge.h RT_DI_LIGHT_VOLUME_SMOKE, _SUN).
+  const auto answered = [&](uint32_t* last_written) {
+    const uint32_t written = std::atomic_ref(*last_written).load(std::memory_order_acquire);
+    return written != 0 && request.frame - written <= dlaa_bridge::RT_VOLUME_ANSWER_FRAMES;
+  };
+  const bool smoke_torches_there = counts && smoke_light_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_frame);
+  const bool smoke_sun_there = counts && smoke_sun_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_sun_frame);
+  runtime.smoke_light_frame = ((smoke_torches_there || smoke_sun_there) ? runtime.frame : UINT64_MAX);
+  if (smoke_torches_there || smoke_sun_there) {
     struct SmokeLightView {  // rt_smoke_light.hlsli rt_fog_view
       std::array<uint32_t, 4> state;
       std::array<float, 4> grid;
       std::array<std::array<float, 4>, 3> rows;
       std::array<uint32_t, 4> cells;
-    } view = {.state = {2u, 0u, 0u, request.frame},
-              .grid = {dlaa_bridge::VolumeNear(request.view_projection.data()), dlaa_bridge::RT_VOLUME_RANGE, dlaa_bridge::RT_VOLUME_SLICES,
-                       1.f / dlaa_bridge::RT_VOLUME_SLICES},
-              .cells = {smoke_light_cells[0], smoke_light_cells[1], dlaa_bridge::RT_VOLUME_SLICES, 0u}};
+    } view = {.state = {(smoke_torches_there ? 2u : 0u) | (smoke_sun_there ? 4u : 0u) | (smoke_sun_alone ? 8u : 0u), 0u, 0u, request.frame},
+              .grid = {dlaa_bridge::VolumeNear(request.view_projection.data()), dlaa_bridge::RT_VOLUME_RANGE, static_cast<float>(smoke_light_cells[2]),
+                       1.f / static_cast<float>(smoke_light_cells[2])},
+              .cells = {smoke_light_cells[0], smoke_light_cells[1], smoke_light_cells[2], 0u}};
     static_assert(sizeof(view) == 96, "objects.smoke_light_constants' bytes");
     for (size_t row = 0; row < view.rows.size(); ++row) {
       std::copy_n(request.view_projection.begin() + ((row == 2) ? 12 : (row * 4)), 4, view.rows[row].begin());

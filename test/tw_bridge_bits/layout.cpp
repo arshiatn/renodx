@@ -37,7 +37,10 @@ static_assert(offsetof(Shared, rt_vertex_values) == 1170072 && offsetof(Shared, 
 static_assert(SharedBytes(78) == 1178312);
 static_assert(SharedBytes(86) == 1182744);
 static_assert(offsetof(Shared, rt_ground_sums) == 1182512 && offsetof(Shared, rt_ground_maps) == 1182680 && offsetof(Shared, rt_ground_held) == 1182736);
-static_assert(SharedBytes(94) == 1182760 && offsetof(Shared, rt_moving_values) == 1182752);
+static_assert(SharedBytes(87) == 1182776 && offsetof(Shared, rt_volume_all) == 1182744 && offsetof(Shared, rt_volume_torches) == 1182760);
+static_assert(SharedBytes(88) == 1182776);
+static_assert(SharedBytes(89) == 1182784 && offsetof(Shared, rt_volume_sun_frame) == 1182776 && offsetof(Shared, rt_smoke_brightness) == 1182780);
+static_assert(SharedBytes(94) == 1182800 && offsetof(Shared, rt_moving_values) == 1182792);
 static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, rt_volume_quality) == 1170048 && offsetof(Shared, rt_volume_frame) == 1170056);
 static_assert(SharedBytes(79) == 1178320 && offsetof(Shared, rt_water_lobe) == 1178312);
 static_assert(SharedBytes(81) == 1178328 && offsetof(Shared, rr_diffuse_albedo) == 1178320);

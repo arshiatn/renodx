@@ -13,7 +13,7 @@
 // 0. rt_di_temporal's DXIL traces the temporal bias ray (a TraceRayInline in this trace's scene, t0, and one in the last
 //    trace's, t15: the pixel's ray origin is rt_di_initial's, di_origin, so no StartPast of its own; none when
 //    RTXDI_ALLOWED_BIAS_CORRECTION is left undefined and the pass compiles 1/M alone); no other
-//    pass asks t15.
+//    pass asks t15, but the shading for its two smoke rays.
 // 4. The temporal pass (DI_HISTORY, spatial off) over a last trace whose surface no light reaches (10 km beside the
 //    picture, so a still one, not a body that moved: SurfaceGone; the light places the same; its reservoirs empty with
 //    M 20, as after a disocclusion's fallback, which count as RTX Remix's 4): ray traced and basic bias correction keep
@@ -846,8 +846,8 @@ int main(int argc, char** argv) {
     uint32_t others = 0;  // the other passes' rays not in this trace's scene
     for (const size_t pass : {0, 2, 3}) {
       const std::array<uint32_t, 3> rays = rays_by_scene(passes[pass].disassembly);
-      // The shading's one ray at the last scene's register is the smoke's (SMOKE_READ).
-      others += ((pass == 3) ? ((rays[1] == 1) ? 0 : 1) : rays[1]) + rays[2] + (rays[0] == 0 ? 1 : 0);
+      // The shading's two rays at the last scene's register are the smoke's (SMOKE_READ): the sun's and the torch's (TorchSmokeLeft).
+      others += ((pass == 3) ? ((rays[1] == 2) ? 0 : 1) : rays[1]) + rays[2] + (rays[0] == 0 ? 1 : 0);
     }
     const bool part0 = temporal == BIAS_RAY && others == 0;
     std::printf("%s 0 temporal bias ray built: rt_di_temporal's rays %u in this trace's scene, %u in the last's, %u elsewhere (2, 2, 0: "

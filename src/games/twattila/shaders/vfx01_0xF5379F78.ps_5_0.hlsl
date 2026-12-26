@@ -14,7 +14,8 @@
 //   VfxReflectionBrightness, VfxSoftParticleStrength, VfxOpacity,
 //   VfxOverallBrightness, VfxFogAmount, VfxFogBrightness.
 // VfxShadowStrength belongs to the same shared control block but is intentionally
-// unused here: this alternate-quality shader contains no particle-shadow path.
+// unused here: the stock shader has no particle shadows; the sun's share out of the
+// smoke's store of light (SmokeSunWithoutMap) is whole.
 // VfxFireBrightness is retained in shared.h only to preserve the existing
 // injection-buffer layout; this shader now groups all non-weather VFX under
 // VfxBaseBrightness.
@@ -233,6 +234,8 @@ void main(
       r5.xyz = lerp(float3(0,0,1), r5.xyz, VfxNormalStrength);
     }
     if (r0.z != 0) {
+      // No kind has the game's shadow map here: each as vfx00's without it.
+      const float sun_share = SmokeSunWithoutMap(v4.xyz, behaviour_mask[r0.x].x, ps_lighting_legacy_params[r0.x].z);
       r0.y = (uint)ps_lighting_legacy_params[r0.x].x;
       r0.z = cmp(r4.w < 0.200000003);
       r0.w = cmp(0 < g_hdr_on);
@@ -262,11 +265,11 @@ void main(
         r0.z = v5.w * r0.z + 1;
         r9.xyz = ps_lighting_params[r0.x].yyy * r3.xyz;
         r10.xyz = r9.xyz * r0.zzz;
-        r10.xyz = sun_colour.xyz * r10.xyz;
+        r10.xyz = sun_colour.xyz * (r10.xyz * sun_share);
         r11.xyz = ambient_cube_tb[0].xyz * r6.xxx;
         // Torches and fires light the smoke near them (ray tracing's local lights, rt_scene.hpp binds them; this path
         // lights with the sun's colour as it is, no phase function: theirs too).
-        r11.xyz += SmokeTorchLight(v4.xyz, v0.xy, 1.f);
+        r11.xyz += SmokeTorchLight(v4.xyz, 1.f);
         r9.xyz = r11.xyz * r9.xyz;
         r9.xyz = r9.xyz * r6.zzz;
         r9.xyz = r10.xyz * r6.zzz + r9.xyz;
@@ -320,10 +323,10 @@ void main(
         r0.y = r0.y / r0.z;
         r0.z = 1 + -r1.x;
         r0.y = r0.y * r0.z + r1.x;
-        r6.xyw = r0.yyy * sun_colour.xyz + r6.xyw;
+        r6.xyw = (r0.yyy * sun_share) * sun_colour.xyz + r6.xyw;
         // Torches and fires light the smoke near them (ray tracing's local lights, isotropic: 1 / 4 pi, as the sun's
         // phase functions here).
-        r6.xyw += SmokeTorchLight(v4.xyz, v0.xy, 0.0795774683f);
+        r6.xyw += SmokeTorchLight(v4.xyz, 0.0795774683f);
         r7.xyz = r6.xyw * r6.zzz;
         r6.xyz = -r6.xyw * r6.zzz + ps_lighting_legacy_params[r0.x].zzz;
         r0.yzw = r0.www * r6.xyz + r7.xyz;

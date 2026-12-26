@@ -49,6 +49,8 @@ static const uint DI_LIGHT_R11G11B10 = 32u;
 // The sun is one more light of the memory (bridge RT_DI_SUN, R-2545): SUN_LIGHT, the solid ray for every pick, the exact ray
 // for the shading alone (rt_sun_light.hlsli).
 static const uint DI_SUN = 256u;
+// The smoke's cards stand as boxes in `smoke_scene` (rt_d3d12.hpp smoke_boxes_built): the torches' final rays pay for them.
+static const uint DI_SMOKE = 32768u;
 // The last trace's scene is bound whole at `scene_previous`: the temporal bias ray asks it
 // (rt_d3d12.hpp; R-2520: not set before the host keeps that scene; t15 is bound in every list that runs these passes, set or not).
 static const uint DI_LAST_SCENE = 512u;

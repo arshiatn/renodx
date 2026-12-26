@@ -1385,6 +1385,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (version >= twattila::dlaa_bridge::GROUND_VERSION) {
       std::atomic_ref(shared->rt_ground_held).store(scene->GroundHeld(), std::memory_order_release);
     }
+    if (version >= twattila::dlaa_bridge::RT_VOLUME_SUN_VERSION) {
+      std::atomic_ref(shared->rt_volume_sun_frame).store(scene->SmokeSunFrame(), std::memory_order_release);
+    }
     if (version >= 32) {
       uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
 #if defined(RENODX_RRG)
@@ -2691,6 +2694,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= twattila::dlaa_bridge::RT_BODIES_VERSION) keep({shared->rt_bodies_texture});
       if (version >= twattila::dlaa_bridge::RT_VOLUME_VERSION) {
         keep({shared->rt_volume_light[0], shared->rt_volume_light[1], shared->rt_volume_age[0], shared->rt_volume_age[1]});
+      }
+      if (version >= twattila::dlaa_bridge::RT_SMOKE_TORCHES_VERSION) {
+        keep({shared->rt_volume_all[0], shared->rt_volume_all[1], shared->rt_volume_torches[0], shared->rt_volume_torches[1]});
       }
       if (version >= 76) keep({shared->specular_f0});
       if (version >= twattila::dlaa_bridge::RT_WATER_LOBE_VERSION) keep({shared->rt_water_lobe});

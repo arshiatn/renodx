@@ -2653,6 +2653,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // Theirs once they shadow the sun: where the rays can not run, these stay.
   sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);
   twattila::screen_space_shadows::Update(swapchain, sss_settings);
+  rt_settings.strong_smoke_torches = ATTILA64 && shader_injection.smoke_torch_level != 0.f;
+  rt_settings.smoke_brightness = shader_injection.vfxbasebrightness;
   // The rays bring their own smoke; at Smoke Shadow Quality's Shadow Map it comes from the map.
   auto smoke_map_settings = smoke_map_sliders;
   smoke_map_settings.strength = twattila::rt_scene::SmokeMapStrength(&rt_settings, smoke_map_settings.strength);

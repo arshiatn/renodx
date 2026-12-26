@@ -156,6 +156,13 @@
 //    many bounces, in doubles, within 1 % (exactly 0 at F0 0), marked 2; the water's strip and a request without the bit keep every byte.
 //    Then the built-in filter's pair (divided out before the filter, multiplied in after it) within 2 %, and the specular albedo
 //    Ray Reconstruction gets by the bent normal within 1/255, only where the normal was bent and never on water. Each has planted faults.
+// 27. Smoke on the reflections' own rays: a floor of roughness 0.3 whose rays meet a white wall or, half of them, nothing (the
+//    game's environment, 0.2), one wide card of smoke before all of it (opacity 0.6, light 1, glow 0.5): the shown reflection, in the
+//    share's form and in the whole one, is (0.4 x (1 + 0.2) / 2) + 0.6 + 0.5 = 1.34 within 1 %; through a fog that leaves half of every way's
+//    light, its own 0.4, 0.85. Planted: the rays that met nothing without their smoke; the smoke's rays asked in the scene of solids.
+// 28. The same smoke in a reused reflection's light: every ray meets the wall, half of it black. Reflection Reuse from ReSTIR GI (the wall's
+//    light read again) and Own ReSTIR with its history: 0.4 x 0.5 + 0.6 + 0.5 = 1.3 within 1 %, in the fog 0.85. Planted: the smoke
+//    not kept with the light; the fog paid twice.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -184,6 +191,8 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <random>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -192,8 +201,10 @@
 #include "../tw_changed_includes.hpp"
 #include "../tw_device.hpp"
 #include "../tw_haze_curve.hpp"
+#include "../tw_planted.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
+#include "../tw_smoke_scene.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -392,6 +403,9 @@ struct Fault {
   Fault(const Mutation* one) : mutation(one) {}
   Fault(std::vector<Edit> some) : edits(std::move(some)) {}
   Fault(std::vector<tw_test::TextChange> some) : texts(std::move(some)) {}
+  Fault(const std::vector<tw_test::Planted>& some) : texts(some.size()) {
+    std::ranges::transform(some, texts.begin(), [](const tw_test::Planted& one) { return tw_test::TextChange{one.file, one.from, one.to}; });
+  }
   const Mutation* mutation = nullptr;
   std::vector<Edit> edits;
   std::vector<tw_test::TextChange> texts;
@@ -709,7 +723,8 @@ int main(int argc, char** argv) {
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     return SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&pass->heap)));
   };
-  // The views: `bound` by name (a texture, or for an acceleration structure its TLAS), the rest null of their kind; the
+  // The views: `bound` by name (a texture, or for an acceleration structure its TLAS; an array's elements all the same, or one by
+  // one as name[0], name[1]), the rest null of their kind; the
   // cbuffers as zeros (set with set_constant). A `bound` name the shader does not have ends the test.
   const auto bind_pass = [&](Pass* pass, const std::map<std::string, ID3D12Resource*>& bound) {
     size_t matched = 0;
@@ -721,9 +736,10 @@ int main(int argc, char** argv) {
       D3D12_SHADER_INPUT_BIND_DESC bind = {};
       pass->reflection->GetResourceBindingDesc(index, &bind);
       if (bind.Type == D3D_SIT_SAMPLER) continue;
-      const auto found = bound.find(bind.Name);
+      const bool one_by_one = bound.contains(bind.Name + std::string("[0]"));
+      const auto found = bound.find(bind.Name + std::string(one_by_one ? "[0]" : ""));
       ID3D12Resource* resource = (found != bound.end()) ? found->second : nullptr;
-      if (found != bound.end()) ++matched;
+      if (found != bound.end()) matched += one_by_one ? bind.BindCount : 1u;
       const UINT components = ((bind.uFlags & D3D_SIF_TEXTURE_COMPONENTS) >> 2) + 1;
       DXGI_FORMAT format = DXGI_FORMAT_R32G32B32A32_FLOAT;
       if (bind.ReturnType == D3D_RETURN_TYPE_UINT) {
@@ -737,6 +753,7 @@ int main(int argc, char** argv) {
       }
       if (resource != nullptr && resource->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D) format = resource->GetDesc().Format;
       for (UINT element = 0; element < std::max(bind.BindCount, 1u); ++element) {
+        if (one_by_one) resource = bound.at(bind.Name + ("[" + std::to_string(element) + "]"));
         if (bind.Type == D3D_SIT_CBUFFER) {
           ID3D12ShaderReflectionConstantBuffer* cbuffer = pass->reflection->GetConstantBufferByName(bind.Name);
           D3D12_SHADER_BUFFER_DESC cbuffer_desc = {};
@@ -5877,6 +5894,343 @@ int main(int argc, char** argv) {
                   hidden_gate->open, nowhere_gate->open, behind_gate->open, hidden_gate->past_edge, any_history->open, edge->past_edge);
       if (!searched) ++failures;
     }
+  }
+
+  // 27, 28. Smoke on the reflections' rays. The camera far off, so that every pixel sees the floor alike; the floor half a metre a
+  // pixel in the picture's lower half, the wall 40 m over it in the upper half, ten times as wide: what the paths look a hit up in.
+  {
+    constexpr uint32_t PATH_REFLECTIONS = 2u;
+    constexpr uint32_t PATH_HISTORY_VALID = 8u;
+    constexpr uint32_t PATH_GUIDES = 64u;
+    constexpr uint32_t PATH_LIGHT = 256u;
+    constexpr uint32_t PATH_REFLECT_WHOLE = 2048u;
+    constexpr uint32_t PATH_REFLECT_FOG = 16384u;
+    constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;
+    constexpr uint32_t PATH_REFLECT_REUSE = 4194304u;
+    constexpr uint32_t PATH_REFLECT_OWN = 8388608u;
+    constexpr uint32_t PATH_REFLECT_OWN_HISTORY = 16777216u;
+    constexpr uint32_t PATH_REFLECT_PARITY = 33554432u;
+    constexpr uint32_t PATH_LIGHT_FINAL = 67108864u;
+    constexpr uint32_t PATH_SQUARED_LOBE = 536870912u;
+    constexpr uint32_t SMOKE_STORE_BOXES = 32u;
+    constexpr double ENVIRONMENT = 0.2;
+    constexpr float WALL_HEIGHT = 40.f;
+    constexpr float EVERYWHERE = 2.0e6f;  // a place whose depth takes any hit for it
+    const Vec3 camera = {0.0, 2000.0, -2000.0};
+    // Rows of clip = dot((place, 1), row): the floor over clip y -1 to 0, the wall over 0 to 1 with w 10.
+    const std::array<std::array<float, 4>, 4> view = {{{1.f / 960.f, 0.f, 0.f, 0.f}, {0.f, 5.5f / WALL_HEIGHT, -0.5f / 270.f, -0.5f}, {0.f, 0.f, 0.f, 1.f}, {0.f, 9.f / WALL_HEIGHT, 0.f, 1.f}}};
+    const auto floor_place = [](uint32_t x, uint32_t y) {
+      return std::array<float, 2>{((static_cast<float>(x) + 0.5f) / WIDTH * 1920.f) - 960.f, ((2.f * (static_cast<float>(y) + 0.5f) / HEIGHT) - 1.5f) * 540.f};
+    };
+    std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT, {0.f, WALL_HEIGHT, 0.f, EVERYWHERE});
+    std::vector<std::array<float, 4>> normals(positions.size(), {0.f, -1.f, 0.f, 0.f});
+    std::vector<std::array<uint16_t, 4>> half_white(positions.size());
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+      for (uint32_t x = 0; x < WIDTH; ++x) {
+        const size_t index = (size_t{y} * WIDTH) + x;
+        if (x >= WIDTH / 2) half_white[index] = {0x3C00, 0x3C00, 0x3C00, 0x3C00};
+        if (y < HEIGHT / 2) continue;
+        const auto [across, along] = floor_place(x, y);
+        const Vec3 to_camera = {camera.x - across, camera.y, camera.z - along};
+        positions[index] = {across, 0.f, along, static_cast<float>(std::sqrt(Dot(to_camera, to_camera)))};
+        normals[index] = {0.f, 1.f, 0.f, 0.f};
+      }
+    }
+    const auto filled = [&](DXGI_FORMAT format, const auto& texels, uint32_t width = WIDTH, uint32_t height = HEIGHT) {
+      ComPtr<ID3D12Resource> made = texture(width, height, format);
+      fill(made.Get(), texels.data(), sizeof(texels[0]));
+      return made;
+    };
+    const auto positions_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, positions);
+    const auto normals_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, normals);
+    const auto rough_floor = filled(DXGI_FORMAT_R32_FLOAT, std::vector<float>(positions.size(), 0.3f));
+    // A flame's picture whole, half of it and none [Quake II RTX: 1 - smoothstep(0.16, 0.2, roughness)].
+    const auto smooth_floor = filled(DXGI_FORMAT_R32_FLOAT, std::vector<float>(positions.size(), 0.1f));
+    const auto half_floor = filled(DXGI_FORMAT_R32_FLOAT, std::vector<float>(positions.size(), 0.18f));
+    const auto rougher_floor = filled(DXGI_FORMAT_R32_FLOAT, std::vector<float>(positions.size(), 0.35f));  // a lobe both reuses take
+    const auto white_texture = filled(DXGI_FORMAT_R16G16B16A16_FLOAT, std::vector<std::array<uint16_t, 4>>(positions.size(), {0x3C00, 0x3C00, 0x3C00, 0x3C00}));
+    const auto half_white_texture = filled(DXGI_FORMAT_R16G16B16A16_FLOAT, half_white);
+    CHECK(execute());
+    // The sun texture: straight up, dark; the camera; the fog (rt_leg_fog.hlsli): at once as thick as can be, blended by half.
+    std::vector<std::array<float, 4>> sun(16);
+    sun[0] = {0.f, 1.f, 0.f, 0.f};
+    sun[1] = {static_cast<float>(camera.x), static_cast<float>(camera.y), static_cast<float>(camera.z), 1.f};
+    const auto clear_sun = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, sun, 16, 1);
+    sun[9] = {0.4f, 0.4f, 0.4f, 1.f};
+    sun[10] = {1.f, 0.f, 0.f, 1.0e6f};
+    sun[11] = {0.f, 0.f, 0.f, 0.5f};
+    sun[13] = {0.f, 0.f, 1.f, 1.f};
+    const auto fog_sun = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, sun, 16, 1);
+    namespace lobe_weight = twattila::dlaa_helper::lobe_weight;
+    const auto table_texture = texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16_UNORM);
+    fill(table_texture.Get(), lobe_weight::TEXELS.data(), 2);
+    CHECK(execute());
+    // The environment: a cube of 0.2.
+    ComPtr<ID3D12Resource> cube;
+    {
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = 4, .Height = 4, .DepthOrArraySize = 6, .MipLevels = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                        .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+      CHECK(SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&cube))));
+      for (UINT face = 0; face < 6; ++face) {
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+        uint64_t total = 0;
+        device->GetCopyableFootprints(&desc, face, 1, 0, &footprint, nullptr, nullptr, &total);
+        staging.push_back(upload(std::vector<float>(total / 4, static_cast<float>(ENVIRONMENT)).data(), total));
+        const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = cube.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = face};
+        const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = staging.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+      }
+      CHECK(execute());
+    }
+    // The wall over x > 0 alone, and all over; each with one card 20 m up, whose picture is white and blocks 6 / 11: what it blocks 0.6,
+    // what glows in it 0.5. A ray under the wall and its mirror picture across x = 0 are as likely: half of them all meet it.
+    struct Smoked {
+      Scene solids;
+      tw_test::SmokeScene smoke;
+    };
+    const auto smoked = [&](bool half, float own_light = 1.f) {
+      std::vector<std::array<float, 3>> wall;
+      quad(&wall, {half ? 5000.0 : 0.0, WALL_HEIGHT, 0.0}, {half ? 5000.0 : 10000.0, 0.0, 0.0}, {0.0, 0.0, 10000.0});
+      const tw_test::SmokeCard card = {.middle = {0.f, 0.5f * WALL_HEIGHT, 0.f}, .side = {9000.f, 0.f, 0.f}, .up = {0.f, 0.f, 9000.f}, .opacity = 1.1f, .own_light = own_light, .glow = 1.f, .picture = 1u};
+      Smoked made = {.solids = build_scene(wall)};
+      made.smoke = tw_test::MakeSmokeScene(
+          device.Get(), list.Get(), wall, {&card, 1}, {0.f, 1.f, 0.f}, upload,
+          [&](uint64_t size, bool structure) {
+            return buffer(size, D3D12_HEAP_TYPE_DEFAULT, structure ? D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE : D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+          },
+          execute);
+      return made;
+    };
+    const Smoked half_wall = smoked(true);
+    const Smoked whole_wall = smoked(false);
+    const Smoked flame_wall = smoked(false, 40.f);
+    const double FLAME = std::exp2(21.0 / 4.0);  // 40 in the words' steps
+    const std::vector<tw_test::Planted> always = {{"rt_path.hlsli", "1.f - smoothstep(0.16f, 0.2f, sqrt(alpha))", "1.f"}};
+    // A flame that still covers what it no longer lights.
+    const std::vector<tw_test::Planted> dark_flame = {{"rt_smoke_rays.hlsli", "if (flame && flames <= 0.f) continue;", ""},
+                                                      {"rt_smoke_rays.hlsli", "      shown *= flames;\n", ""},
+                                                      {"rt_smoke_rays.hlsli", "SmokeLit(origin, direction, along, smoke, min(texel.rgb, texel.a) * weighed, glowing, density)",
+                                                       "((flame ? flames : 1.f) * SmokeLit(origin, direction, along, smoke, min(texel.rgb, texel.a) * weighed, glowing, density))"}};
+    const std::array<std::array<uint32_t, 4>, 2> pictures = {{{}, {0u, 0u, 1u, 1u | (1u << 16)}}};  // hit_textures.h HitTextureEntry
+    const auto picture_table = upload(pictures.data(), sizeof(pictures));
+    const auto picture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, std::vector<std::array<float, 4>>{{1.f, 1.f, 1.f, 6.f / 11.f}}, 1, 1);
+    const auto accumulated_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const auto meta_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
+    const auto reflection_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const auto open_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
+    const auto origins_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const auto samples_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const auto data_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
+    const std::array<ComPtr<ID3D12Resource>, 2> own_samples = {texture(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R32G32B32A32_FLOAT), texture(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R32G32B32A32_FLOAT)};
+    const std::array<ComPtr<ID3D12Resource>, 2> own_data = {texture(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R32G32B32A32_UINT), texture(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R32G32B32A32_UINT)};
+    // The floor's pixels judged: 400 m either way across x = 0, 100 m along; the smoke, the wall and the picture of it go far past them.
+    constexpr uint32_t LEFT = (WIDTH / 2) - 800;
+    constexpr uint32_t RIGHT = (WIDTH / 2) + 800;
+    constexpr uint32_t TOP = (HEIGHT * 3 / 4) - 200;
+    constexpr uint32_t BOTTOM = (HEIGHT * 3 / 4) + 200;
+    // ReSTIR GI's reservoirs for them, as the Light Bounce stores them: one ray with a cosine's density, the wall's light through the smoke
+    // without its glow, W pi over the cosine.
+    std::mt19937 rng(2207);
+    const auto fill_reservoirs = [&]() {
+      std::uniform_real_distribution<double> range(0.0, 1.0);
+      constexpr double START = 2.8;
+      std::vector<std::array<float, 4>> origins(positions.size());
+      std::vector<std::array<float, 4>> samples(positions.size());
+      std::vector<std::array<uint32_t, 4>> data(positions.size());
+      for (uint32_t y = TOP; y < BOTTOM; ++y) {
+        for (uint32_t x = LEFT; x < RIGHT; ++x) {
+          const size_t index = (size_t{y} * WIDTH) + x;
+          const auto [across, along] = floor_place(x, y);
+          const double across_ray = range(rng);
+          const double angle = 2.0 * PI * range(rng);
+          const double cosine = std::sqrt(1.0 - across_ray);
+          const double reach = (WALL_HEIGHT - START) / cosine;
+          const double hit_across = across + (reach * std::sqrt(across_ray) * std::cos(angle));
+          origins[index] = {across, static_cast<float>(START), along, 1.f};
+          samples[index] = {static_cast<float>(hit_across), WALL_HEIGHT, static_cast<float>(along + (reach * std::sqrt(across_ray) * std::sin(angle))), static_cast<float>(PI / cosine)};
+          const uint32_t light = (hit_across > 0.0) ? 0x3C00u : 0x38CDu;  // halves of 1 and 0.6
+          data[index] = {light | (light << 16), light | (1u << 16), 0x80010000u, 0x7FFF0000u};  // M 1, the normals down and up
+        }
+      }
+      fill(origins_texture.Get(), origins.data(), 16);
+      fill(samples_texture.Get(), samples.data(), 16);
+      fill(data_texture.Get(), data.data(), 16);
+      const bool done = execute();
+      staging.clear();
+      return done;
+    };
+    struct SmokeRun {
+      const Smoked* scene;
+      uint32_t flags = 0;
+      bool fog = false;
+      bool smoke = true;           // smoke_store's boxes
+      bool smoke_scene = true;     // false: the smoke's rays in the scene of solids
+      ID3D12Resource* floor = nullptr;  // its roughness; none: 0.3, 0.35 for a reuse
+      uint32_t brightness = 0;          // smoke_store's step of VFX Brightness
+    };
+    // The mean light the composite shows on those pixels, over eight frames.
+    const auto shown = [&](Pass* reflect, Pass* reservoir, const SmokeRun& run) {
+      const bool whole = (run.flags & PATH_REFLECT_WHOLE) != 0u;
+      const bool reused = (run.flags & (PATH_REFLECT_REUSE | PATH_REFLECT_OWN)) != 0u;
+      const auto bind = [&](Pass* pass) {
+        std::map<std::string, ID3D12Resource*> bound = {{"scene", run.scene->solids.tlas.Get()},
+                                                        {"position_pool", run.scene->smoke.position_pool.Get()},
+                                                        {"records", run.scene->smoke.records.Get()},
+                                                        {"uv_pool", run.scene->smoke.uv_pool.Get()},
+                                                        {"hit_texture_table", picture_table.Get()},
+                                                        {"hit_texture_views", picture.Get()},
+                                                        {"positions", positions_texture.Get()},
+                                                        {"previous_positions", positions_texture.Get()},
+                                                        {"previous_color", (reused ? half_white_texture : white_texture).Get()},
+                                                        {"light", half_white_texture.Get()},
+                                                        {"sun", (run.fog ? fog_sun : clear_sun).Get()},
+                                                        {"guide_normals", normals_texture.Get()},
+                                                        {"guide_roughness", (run.floor != nullptr) ? run.floor : (reused ? rougher_floor : rough_floor).Get()},
+                                                        {"environment", cube.Get()},
+                                                        {"reflect_lobe_weight", table_texture.Get()},
+                                                        {"surface_origins", origins_texture.Get()},
+                                                        {"reuse_samples", samples_texture.Get()},
+                                                        {"reuse_data", data_texture.Get()},
+                                                        {"reflect_samples[0]", own_samples[0].Get()},
+                                                        {"reflect_samples[1]", own_samples[1].Get()},
+                                                        {"reflect_data[0]", own_data[0].Get()},
+                                                        {"reflect_data[1]", own_data[1].Get()},
+                                                        {"specular_accumulated", accumulated_texture.Get()},
+                                                        {"specular_meta", meta_texture.Get()},
+                                                        {"reflection", reflection_texture.Get()},
+                                                        {"specular_open", open_texture.Get()}};
+        if (run.smoke_scene) bound["smoke_scene"] = run.scene->smoke.tlas.Get();
+        // The three builds name different ones of them.
+        std::erase_if(bound, [&](const auto& each) {
+          D3D12_SHADER_INPUT_BIND_DESC desc = {};
+          return FAILED(pass->reflection->GetResourceBindingDescByName(each.first.substr(0, each.first.find('[')).c_str(), &desc));
+        });
+        bind_pass(pass, bound);
+      };
+      std::vector<Pass*> passes;
+      if (reservoir != nullptr) passes.push_back(reservoir);
+      passes.push_back(reflect);
+      for (Pass* pass : passes) bind(pass);
+      constexpr uint32_t FRAMES = 8;
+      const uint32_t warm = (reservoir != nullptr) ? 4 : 0;
+      Stats light;
+      for (uint32_t frame = 1; frame <= warm + FRAMES; ++frame) {
+        if ((run.flags & PATH_REFLECT_REUSE) != 0u && !fill_reservoirs()) return light;
+        for (Pass* pass : passes) {
+          set_uint(pass, "Settings", "width", WIDTH);
+          set_uint(pass, "Settings", "height", HEIGHT);
+          set_uint(pass, "Settings", "frame", frame);
+          set_constant(pass, "Paths", "view_projection", view.data(), sizeof(view));
+          set_constant(pass, "Paths", "previous_view_projection", view.data(), sizeof(view));
+          set_uint(pass, "Paths", "path_flags", PATH_REFLECTIONS | PATH_GUIDES | PATH_HISTORY_VALID | PATH_SQUARED_LOBE | run.flags | (run.fog ? PATH_REFLECT_FOG : 0u)
+                                                    | (((frame & 1u) != 0u && reservoir != nullptr) ? PATH_REFLECT_PARITY : 0u) | ((frame > 1 && reservoir != nullptr) ? PATH_REFLECT_OWN_HISTORY : 0u));
+          set_uint(pass, "Paths", "path_samples", 1);
+          set_uint(pass, "Paths", "path_bounces", 1);
+          set_uint(pass, "Paths", "bounce_width", WIDTH);
+          set_uint(pass, "Paths", "bounce_height", HEIGHT);
+          set_uint(pass, "Paths", "bounce_scale", 1);
+          set_float(pass, "Paths", "bounce_range", 1.0e4f);
+          set_float(pass, "Paths", "sky_range", 1.0e4f);
+          set_float(pass, "Paths", "reflection_range", 1.0e4f);
+          set_uint(pass, "Paths", "smoke_store", run.smoke ? (SMOKE_STORE_BOXES | (run.brightness << 6)) : 0u);
+          if (!dispatch(pass, (pass == reservoir) ? WIDTH / 2 : WIDTH, (pass == reservoir) ? HEIGHT / 2 : HEIGHT)) return light;
+        }
+        if (frame <= warm) continue;
+        const std::vector<uint8_t> texels = read((whole ? reflection_texture : accumulated_texture).Get(), 16);
+        for (uint32_t y = TOP; y < BOTTOM; ++y) {
+          for (uint32_t x = LEFT; x < RIGHT; ++x) {
+            std::array<float, 4> texel;
+            std::memcpy(texel.data(), texels.data() + (((size_t{y} * WIDTH) + x) * 16), 16);
+            light.Add(whole ? texel[1] : (double{texel[1]} * texel[3]) + (ENVIRONMENT * (1.0 - texel[3])));  // rt_reflection.hlsli RtReflection
+          }
+        }
+      }
+      return light;
+    };
+    const auto expect = [&](const char* name, Pass* reflect, Pass* reservoir, const SmokeRun& run, double expected, const char* fault = nullptr) {
+      const Stats light = shown(reflect, reservoir, run);
+      const bool close = light.count > 0.0 && std::abs((light.Mean() / expected) - 1.0) <= 0.01;
+      const bool passed = light.count > 0.0 && close == (fault == nullptr);
+      std::printf("%s %s%s%s%s: %.4f +- %.4f against %.4f\n", passed ? "PASS" : "FAIL", name, run.fog ? ", in fog" : "", (fault != nullptr) ? ", CONTROL " : "", (fault != nullptr) ? fault : "",
+                  light.Mean(), light.Error(), expected);
+      if (!passed) ++failures;
+    };
+    const auto build = [&](Pass* pass, const wchar_t* form, const std::vector<tw_test::Planted>& faults = {}) {
+      std::vector<std::wstring> defines = {(std::wstring(form) == L"REFLECT_RESERVOIR") ? L"REFLECT_RESERVOIR" : L"REFLECT"};
+      if (std::wstring(form) == L"REFLECT_WHOLE_FORM") defines.emplace_back(form);
+      return make_pass(L"rt_path.cs_6_5.hlsl", defines, pass, faults);
+    };
+    Pass share_form;
+    Pass whole_form;
+    Pass own_reservoirs;
+    CHECK(build(&share_form, L"REFLECT"));
+    CHECK(build(&whole_form, L"REFLECT_WHOLE_FORM"));
+    CHECK(build(&own_reservoirs, L"REFLECT_RESERVOIR"));
+    constexpr uint32_t WHOLE = PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT;
+    for (Pass* pass : {&share_form, &whole_form}) {
+      const uint32_t flags = (pass == &whole_form) ? WHOLE : 0u;
+      const char* const name = (pass == &whole_form) ? "27 smoke in the reflections, the whole form" : "27 smoke in the reflections, the share's form";
+      expect((std::string(name) + ", no smoke").c_str(), pass, nullptr, {.scene = &half_wall, .flags = flags, .smoke = false}, 0.6);
+      // Half the rays meet the wall (1), half the environment (0.2): x 0.4, the card's 0.6, and what glows in it as far as this roughness shows it.
+      expect(name, pass, nullptr, {.scene = &half_wall, .flags = flags}, 0.84);
+      expect(name, pass, nullptr, {.scene = &half_wall, .flags = flags, .fog = true}, 0.6);
+      expect(name, pass, nullptr, {.scene = &half_wall, .flags = flags, .smoke_scene = false}, 0.84, "the scene of solids asked for smoke");
+      const std::string smooth = std::string(name) + ", a smooth floor";
+      expect(smooth.c_str(), pass, nullptr, {.scene = &half_wall, .flags = flags, .floor = smooth_floor.Get()}, 1.34);
+      expect(smooth.c_str(), pass, nullptr, {.scene = &half_wall, .flags = flags, .fog = true, .floor = smooth_floor.Get()}, 0.85);
+      expect((std::string(name) + ", roughness 0.18").c_str(), pass, nullptr, {.scene = &half_wall, .flags = flags, .floor = half_floor.Get()}, 1.09);
+      // VFX Brightness 4 (its half 2,048 past 1's): both colours of the card x 4.
+      expect((smooth + ", smoke four times as bright").c_str(), pass, nullptr, {.scene = &half_wall, .flags = flags, .floor = smooth_floor.Get(), .brightness = 256u}, 0.24 + (1.1 * 4.0));
+      // A flame: whole, half, not there.
+      expect((smooth + ", a flame").c_str(), pass, nullptr, {.scene = &flame_wall, .flags = flags, .floor = smooth_floor.Get()}, 0.4 + (0.6 * FLAME) + 0.5);
+      expect((std::string(name) + ", roughness 0.18, a flame").c_str(), pass, nullptr, {.scene = &flame_wall, .flags = flags, .floor = half_floor.Get()}, 0.7 + (0.3 * FLAME) + 0.25);
+      expect((std::string(name) + ", a flame").c_str(), pass, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0);
+      const wchar_t* const form = (pass == &whole_form) ? L"REFLECT_WHOLE_FORM" : L"REFLECT";
+      Pass faded_never;
+      Pass shading_flame;
+      CHECK(build(&faded_never, form, always));
+      CHECK(build(&shading_flame, form, dark_flame));
+      expect(name, &faded_never, nullptr, {.scene = &half_wall, .flags = flags}, 0.84, "what glows whole at every roughness");
+      expect((std::string(name) + ", a flame").c_str(), &faded_never, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0, "flames whole at every roughness");
+      expect((std::string(name) + ", a flame").c_str(), &shading_flame, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0, "a flame that shades and does not light");
+      Pass missed;
+      CHECK(build(&missed, (pass == &whole_form) ? L"REFLECT_WHOLE_FORM" : L"REFLECT",
+                  {{"rt_path.hlsli", "gathered += (material_weight * smoke) * environment_light;", "gathered += material_weight * environment_light;"},
+                   {"rt_path.hlsli", "        smoke_sum += material_weight * smoke_light;\n      } else {\n        smoke_sum += weight * smoke_light;\n        smoke_covers += weight * (1.f - smoke);\n", "      } else {\n"}}));
+      expect(name, &missed, nullptr, {.scene = &half_wall, .flags = flags}, 0.84, "the rays that met nothing without their smoke");
+    }
+
+    const std::vector<tw_test::Planted> not_kept = {
+        {"rt_path.hlsli", "light_now = ThroughSmoke(bounce ? light_now : ThroughFog(light_now, origin, hit), origin, to_hit / hit_distance, hit_distance);", "light_now = ThroughFog(light_now, origin, hit);"},
+        {"rt_path.hlsli", "candidate.light = ThroughSmoke(ThroughFog(sample_light, origin, origin + direction * first_distance), origin, direction, first_distance);",
+         "candidate.light = ThroughFog(sample_light, origin, origin + direction * first_distance);"},
+        {"rt_path.hlsli", "if (read_again) reused_light = ThroughSmoke(reused_light, origin, to_hit / hit_distance, hit_distance);", ""}};
+    const std::vector<tw_test::Planted> fog_twice = {{"rt_path.hlsli", "const float3 reused = combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted);  // fog and smoke are in it",
+                                                      "const float3 reused = ThroughFog(combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted), origin, EyePlace(combined.hit));"}};
+    constexpr uint32_t REUSE = WHOLE | PATH_REFLECT_REUSE | PATH_LIGHT | PATH_LIGHT_FINAL;
+    const char* const reuse_name = "28 smoke in Reflection Reuse";
+    const char* const own_name = "28 smoke in Own ReSTIR";
+    Pass whole_not_kept;
+    Pass own_not_kept;
+    Pass own_fog_twice;
+    CHECK(build(&whole_not_kept, L"REFLECT_WHOLE_FORM", not_kept));
+    CHECK(build(&own_not_kept, L"REFLECT_RESERVOIR", not_kept));
+    CHECK(build(&own_fog_twice, L"REFLECT", fog_twice));
+    expect(reuse_name, &whole_form, nullptr, {.scene = &whole_wall, .flags = REUSE}, 0.8);
+    expect(reuse_name, &whole_form, nullptr, {.scene = &whole_wall, .flags = REUSE, .fog = true}, 0.6);
+    expect(reuse_name, &whole_not_kept, nullptr, {.scene = &whole_wall, .flags = REUSE}, 0.8, "the light read again without its smoke");
+    expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 0.8);
+    expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.6);
+    expect(own_name, &share_form, &own_not_kept, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 0.8, "the smoke not kept with the sample");
+    expect(own_name, &own_fog_twice, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.6, "the fog paid twice");
+    // No flame where a reservoir's light goes, neither its light nor its shade: the wall, half of it black, as without smoke.
+    Pass flame_kept;
+    CHECK(build(&flame_kept, L"REFLECT_RESERVOIR", {{"rt_smoke_rays.hlsli", "inout float3 smoke_light, float flames = 0.f) {", "inout float3 smoke_light, float flames = 1.f) {"}}));
+    expect("28 a flame in Reflection Reuse", &whole_form, nullptr, {.scene = &flame_wall, .flags = REUSE}, 0.5);
+    expect("28 a flame in Own ReSTIR", &share_form, &own_reservoirs, {.scene = &flame_wall, .flags = PATH_REFLECT_OWN}, 0.5);
+    expect("28 a flame in Own ReSTIR", &share_form, &flame_kept, {.scene = &flame_wall, .flags = PATH_REFLECT_OWN}, 0.5, "a flame in the samples");
   }
 
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
