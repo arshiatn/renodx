@@ -7692,7 +7692,7 @@ class RtScene12 {
     // rt_di_ok's clear of the trace request's own values, the frame's first request's; RT_DI_OK_LIGHTS is the last DI
     // request's (Di): kept here, cleared by Record when this trace decides no DI (a trace skipped or failed before it decides
     // keeps it). The Light Bounce and reflections requests (Paths) only OR their values in. Never a store: a steady DI
-    // answer's publish reads the word between requests.
+    // answer's publish reads the word between requests. RT_DI_OK_SHORT_HISTORY is this request's own, but changes where it is decided.
     // ReSTIR PT's answer is the last Light Bounce request's too, unless this trace does not ask the mode; the hybrid's Light Bounce
     // (R-2801) asks it by itself: pt_asked_hybrid_, which goes below once two traces in a row had none before them.
 #if defined(CONTROL_PT_ANSWER_CLEARED)  // tests only: the hybrid's answer cleared by every trace
@@ -7703,7 +7703,7 @@ class RtScene12 {
     if (!std::exchange(fog_march_ran_, false)) {
       fog_march_runs_ = 0;
     }
-    di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS | dlaa_bridge::RT_DI_OK_SUN
+    di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS | dlaa_bridge::RT_DI_OK_SUN | dlaa_bridge::RT_DI_OK_SHORT_HISTORY
                      | ((version >= 32 && pt_answer_stands)
                             ? (dlaa_bridge::RT_DI_OK_UNIFIED_PATHS | dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM)
                             : 0u));
@@ -8067,6 +8067,11 @@ class RtScene12 {
     ++scene_;
     const bool last_scene_kept_before = scenes_kept_ == 2;
     const bool last_scene_goes = DecideLastScene(shared, version);
+    if (last_scene_refused_) {
+      di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_SHORT_HISTORY);
+    } else {
+      di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_SHORT_HISTORY);
+    }
     // The last trace's scene is whole and stands from the frame before: ray traced last frame, not cleared, kept [NV: dxvk-remix
     // rtx_scene_manager.cpp:819]. From here on it can only fall.
     const SceneSet& last_set = scene_sets_[scene_turn_];
@@ -15978,11 +15983,14 @@ class RtScene12 {
     // wait is over.
     const bool worker_free = !LastSceneOnItsWay() && clusters_unsized_ == 0 && room.card
                              && (last_scene_failures_ == 0 || static_cast<int32_t>(last_scene_again_frame_ - frame) <= 0);
+    // The page's answer: wanted, and no memory for it. As it is while the set only waits (sizes, a placed room, memory on its way out).
+    last_scene_refused_ = last_scene_refused_ && wanted;
     bool goes = false;
     if (second.tlas) {
       const bool used = last_scene_user_frame_ != UINT32_MAX && last_scene_user_frame_ + HISTORY_FRAMES >= frame;
       goes = !row || !used || asked_back || room.bytes < VIDEO_ROOM_FLOOR;
       if (goes) {
+        last_scene_refused_ = wanted;
         say(!row ? "given back, its row is off" : (!used ? "given back, nobody asks it" : "given back for its memory"));
       }
 #if defined(RENODX_NVAPI_CLUSTERS)
@@ -15994,6 +16002,7 @@ class RtScene12 {
         } else if (last_scene_small_ >= 2 && !LastSceneOnItsWay() && clusters_unsized_ == 0) {
           // Two traces in a row went into the first set and no step is coming that would change it.
           goes = true;
+          last_scene_refused_ = wanted;
           try_later();
           say("given back for its memory, it has no room for the clusters");
         }
@@ -16009,6 +16018,7 @@ class RtScene12 {
         last_scene_coming_ = last_scene_making_.get();
         last_scene_mapped_ = 0;
         if (!last_scene_coming_) {
+          last_scene_refused_ = wanted;
           try_later();
           say("could not be made");
         }
@@ -16058,6 +16068,7 @@ class RtScene12 {
             second = std::move(set);
           }
           last_scene_coming_.reset();
+          last_scene_refused_ = false;
           last_scene_small_ = 0;
           if (!clusters_) {
             last_scene_failures_ = 0;
@@ -16065,15 +16076,19 @@ class RtScene12 {
           say(step ? "its clusters have more room" : "kept from now on");
         }
       }
-    } else if (!second.tlas && wanted && !asked_back && worker_free && !first_short && !placed_growing_.valid() && !LastSceneLeaving()
-               && room.bytes >= LastSceneBytes() + VIDEO_ROOM_KEPT) {
+    } else if (!second.tlas && wanted && first_short) {
+      last_scene_refused_ = true;
+    } else if (!second.tlas && wanted && !asked_back && worker_free && !placed_growing_.valid() && !LastSceneLeaving()) {
       // Not while a placed room is on its way: begun with one top level it would land beside two.
+      last_scene_refused_ = room.bytes < LastSceneBytes() + VIDEO_ROOM_KEPT;
+      if (!last_scene_refused_) {
 #if defined(RENODX_NVAPI_CLUSTERS)
-      const SceneSet sized = (clusters_ ? SizeLastSceneClusters() : SceneSet{});
-      make(sized, HeapParts({}, sized), scene_sets_[scene_turn_].tlas->GetDesc().Width);
+        const SceneSet sized = (clusters_ ? SizeLastSceneClusters() : SceneSet{});
+        make(sized, HeapParts({}, sized), scene_sets_[scene_turn_].tlas->GetDesc().Width);
 #else
-      make({}, {}, scene_sets_[scene_turn_].tlas->GetDesc().Width);
+        make({}, {}, scene_sets_[scene_turn_].tlas->GetDesc().Width);
 #endif
+      }
     }
     scenes_kept_ = ((second.tlas && !goes) ? 2 : 1);
     return goes;
@@ -30166,6 +30181,7 @@ class RtScene12 {
   std::future<std::unique_ptr<LastSceneMade>> last_scene_making_;  // the second set or its step on its worker (null: no memory)
   std::unique_ptr<LastSceneMade> last_scene_coming_;               // back from it, its heaps getting their places one a trace
   size_t last_scene_mapped_ = 0;                                   // those that have theirs
+  bool last_scene_refused_ = false;                                // wanted, and the card has too little room for it (RT_DI_OK_SHORT_HISTORY)
   bool last_scene_row_ = false;                                    // the player's row is on in this trace
   uint32_t last_scene_small_ = 0;                                  // traces in a row whose clusters the second set could not hold
   uint64_t clusters_bytes_wanted_ = 0;  // the last request's, all of them, those without a size at their most (while the row is on)
