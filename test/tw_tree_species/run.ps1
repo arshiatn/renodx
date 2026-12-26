@@ -5,7 +5,7 @@ param([ValidateSet('build', 'run', 'all')][string]$Step = 'all', [Parameter(Mand
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
-$faults = [ordered]@{ species = ''; picture_only = '/DRENODX_TW_TEST_TREE_PICTURE_ONLY'; no_seasons = '/DRENODX_TW_TEST_TREE_NO_SEASONS'; no_offset = '/DRENODX_TW_TEST_TREE_NO_OFFSET'; upright_only = '/DRENODX_TW_TEST_TREE_UPRIGHT_ONLY' }
+$faults = [ordered]@{ species = ''; picture_only = '/DRENODX_TW_TEST_TREE_PICTURE_ONLY'; no_seasons = '/DRENODX_TW_TEST_TREE_NO_SEASONS'; no_offset = '/DRENODX_TW_TEST_TREE_NO_OFFSET'; upright_only = '/DRENODX_TW_TEST_TREE_UPRIGHT_ONLY'; last_mod_wins = '/DRENODX_TW_TEST_TREE_LAST_MOD_WINS' }
 New-Item -ItemType Directory -Force -Path "$out\embed" | Out-Null
 if ($Step -ne 'run') {
   $ErrorActionPreference = 'Continue'
@@ -26,7 +26,7 @@ if ($Step -ne 'run') {
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $bad = 0
 # The cell, the exe, whether it must pass (a planted fault must not).
-$cells = @(, @('species', $true, @('small', "$out\small"))) + @(, @('picture_only', $false, @('small', "$out\small_fault"))) + @(, @('species', $true, @('hash'))) `
+$cells = @(, @('species', $true, @('small', "$out\small"))) + @(, @('picture_only', $false, @('small', "$out\small_fault"))) + @(, @('last_mod_wins', $false, @('small', "$out\small_last"))) + @(, @('species', $true, @('hash'))) `
   + @(, @('species', $true, (@('packs') + $Packs))) + @(, @('species', $true, (@('facts') + $Packs))) + @(, @('upright_only', $false, (@('facts') + $Packs)))
 foreach ($dump in $Dumps) {
   $cells += @(, @('species', $true, (@('dump', $dump) + $Packs))) + @(, @('no_seasons', $false, (@('dump', $dump) + $Packs))) + @(, @('no_offset', $false, (@('dump', $dump) + $Packs))) `

@@ -79,14 +79,22 @@ class Packs {
     std::unordered_map<std::string, Entry> files;  // by lower-case path
   };
 
-  // `folder`: the game's. Its data packs, then those of the launcher's list, later ones over earlier ones. A mod's pack that lies in
-  // data and is not in the list is switched off (or another launcher loads it): the first `off` of the answer, which only stand in for what
-  // no loaded pack has (Index).
-  static std::vector<std::filesystem::path> Find(const std::filesystem::path& folder, size_t* off) {
-    const auto data = folder / "data";
+  // The list of the player's mods, in the game's folder. The 64-bit Attila's exe lies in a folder of its own below that one, which is its
+  // working folder, and it reads a list of its own: its packs first, then the player's.
+  static std::filesystem::path List(const std::filesystem::path& exe_folder, const std::filesystem::path& working_folder) {
+    std::error_code error;
+    return (std::filesystem::is_directory(exe_folder / "data", error) ? exe_folder / "used_mods.txt" : working_folder / "used_mods_64.txt");
+  }
+
+  // The data packs of the game's folder and those of its `mod_list`, the one whose files win last, as the game has it: a movie pack over a
+  // mod over a patch over the release, and of two mods the one that stands FIRST in the list. A mod's pack that lies in data and is not in
+  // the list is switched off (or another launcher loads it): the first `off` of the answer, which only stand in for what no loaded pack has
+  // (Index).
+  static std::vector<std::filesystem::path> Find(const std::filesystem::path& mod_list, size_t* off) {
+    const auto data = mod_list.parent_path() / "data";
     std::vector<std::filesystem::path> folders = {data};
     std::vector<std::filesystem::path> mods;
-    std::ifstream list(folder / "used_mods.txt");
+    std::ifstream list(mod_list);
     for (std::string line; std::getline(list, line);) {
       const size_t open = line.find('"');
       const size_t close = line.rfind('"');
@@ -125,7 +133,12 @@ class Packs {
     *off = static_cast<size_t>(std::ranges::count(ranked | std::views::keys, 0u));
     std::vector<std::filesystem::path> paths;
     std::ranges::copy(ranked | std::views::values, std::back_inserter(paths));
+#ifdef RENODX_TW_TEST_TREE_LAST_MOD_WINS  // tw_tree_species' planted fault
     std::ranges::copy(mods, std::back_inserter(paths));
+#else
+    const auto movies = std::ranges::count_if(ranked | std::views::keys, [](uint32_t rank) { return rank > 4; });
+    paths.insert(paths.end() - movies, mods.rbegin(), mods.rend());
+#endif
     return paths;
   }
 
@@ -169,10 +182,11 @@ class Packs {
     std::ranges::transform(*path, path->begin(), [](char letter) { return letter == '/' ? '\\' : static_cast<char>(std::tolower(static_cast<unsigned char>(letter))); });
   }
 
-  // A picture a model file of `pack` names: from the same pack, else from the last one that has it. A loaded pack's never comes from one that
-  // is switched off: the weather mod, lying in data unused, gave 28 of the game's trees its own autumn leaves.
+  // A picture a model file of `pack` names: from the last pack that has it, as the game does (a mod can repaint another's tree); for a pack
+  // that is switched off from itself first. A loaded pack's never comes from one that is switched off: the weather mod, lying in data unused,
+  // gave 28 of the game's trees its own autumn leaves.
   [[nodiscard]] const Entry* Search(const std::string& path, size_t pack) const {
-    if (const auto found = packs[pack].files.find(path); found != packs[pack].files.end()) return &found->second;
+    if (const auto found = packs[pack].files.find(path); !packs[pack].on && found != packs[pack].files.end()) return &found->second;
     for (const auto& other : packs | std::views::reverse) {
       if (packs[pack].on && !other.on) continue;
       if (const auto found = other.files.find(path); found != other.files.end()) return &found->second;
@@ -904,15 +918,16 @@ class Species {
     block_->trees = {};
     block_->version = BLOCK_VERSION;
     if (index_) return;  // read before a Reset
-    auto game = folder;
-    if (game.empty()) {
+    auto mod_list = folder / "used_mods.txt";
+    if (folder.empty()) {
       std::wstring path(32768, L'\0');
       path.resize(GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size())));
-      game = std::filesystem::path(path).parent_path();
+      std::error_code error;
+      mod_list = Packs::List(std::filesystem::path(path).parent_path(), std::filesystem::current_path(error));
     }
-    Submit(0, [game, named = packs](Job* job) {
+    Submit(0, [mod_list, named = packs](Job* job) {
       size_t off = 0;
-      const auto paths = (named.empty() ? Packs::Find(game, &off) : named);
+      const auto paths = (named.empty() ? Packs::Find(mod_list, &off) : named);
       job->index = std::make_shared<const Index>(paths, [job] { return job->stopped.load(std::memory_order_relaxed); }, off);
     });
   }
