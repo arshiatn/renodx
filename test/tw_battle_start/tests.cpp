@@ -995,13 +995,23 @@ int RunCase(std::string_view name) {
     // at every size (RENODX_TW_TEST_RR_CREATE_FAILS_WIDTH=960 or -1); the settings ask for it all the time, the set stays. The frames' size as the
     // add-on takes it after the tone mapper (anti_aliasing.hpp Update: below 100 % only behind a frame that had an upscaler), so 100 % comes
     // between the refused ones. Each refused size is asked for twice, then DLSS has every frame and the player is told why; behind a pause of
-    // over 10 s, the next battle, the same once more.
+    // over 10 s, the next battle, the same once more. Added 12-26 20:3x, before any run: a third battle, behind a pause in which other requests
+    // go on, each with the last evaluation's word in the block, as frame generation's presents while the game loads.
     std::array<wchar_t, 8> width = {};
     GetEnvironmentVariableW(L"RENODX_TW_TEST_RR_CREATE_FAILS_WIDTH", width.data(), static_cast<DWORD>(width.size()));
     const unsigned asked = (width[0] == L'-' ? 4 : 2);  // two sizes, or one
     menus.Tell(WARM_DLSS | WARM_RECONSTRUCTION, "both runtimes made in the menus");
     menus.guides = true;
-    for (unsigned battle = 1; battle <= 2; ++battle) {
+    for (unsigned battle = 1; battle <= 3; ++battle) {
+      if (battle == 2) {
+        menus.PresentFor(15000);
+      } else if (battle == 3) {
+        unsigned answered = 0;
+        for (const auto paused = Clock::now(); MsSince(paused) < 15000.0;) {
+          if (menus.Frame([&] { return AskRenderSizes(menus.game.context.Get(), 1u << RENDER_SIZES_DLSS); })) ++answered;
+        }
+        Check(answered > 100, "the other requests go on");
+      }
       bool ran = false;
       const auto dlss_instead = [&] {
         menus.input_percent = (ran ? 50 : 100);
@@ -1014,9 +1024,10 @@ int RunCase(std::string_view name) {
       for (unsigned frame = 0; frame < 60; ++frame) all = dlss_instead() && all;
       const unsigned refusals = Lines("Ray Reconstruction could not be created");
       std::printf("  battle %u: DLSS in its place from frame %u on, %u creations refused so far; %s\n", battle, frames, refusals, bridge.status.c_str());
-      Check(refusals == asked * battle, (battle == 1 ? "each refused size asked for twice, not again" : "asked for again behind the pause, twice"));
+      Check(refusals == asked * battle, (battle == 1   ? "each refused size asked for twice, not again"
+                                         : battle == 2 ? "asked for again behind the pause, twice"
+                                                       : "and behind a pause in which other requests go on"));
       Check(all && bridge.status.find("not enough video memory") != std::string::npos, "DLSS has every frame behind it, the player is told why");
-      menus.PresentFor(15000);
     }
     Check(Lines(RECONSTRUCTION_MADE) == 1 && !bridge.failed && bridge.restarts == 0, "its runtime stays, the same helper");
     return end();

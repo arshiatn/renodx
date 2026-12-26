@@ -277,10 +277,10 @@ class RayReconstruction12 {
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
   [[nodiscard]] bool Lost() const { return FAILED(RemovedReason()); }
   [[nodiscard]] const std::string& Status() const { return status_; }
-  // The same for this key: why it was refused, also when another size ran since.
+  // The same for this key: why it was refused, also when another size ran since (not where D3D12 stopped behind it).
   [[nodiscard]] const std::string& Status(const Key& key) const {
     const auto refusal = refused_.find(key);
-    return (refusal != refused_.end()) ? refusal->second : status_;
+    return (!failed_ && refusal != refused_.end()) ? refusal->second : status_;
   }
 
   // NVIDIA's runtime lets go of this device (its feature and parameters first). The D3D12 objects stay for the destructor,
@@ -322,7 +322,7 @@ class RayReconstruction12 {
     refused_[key] = status;
     status_ = std::move(status);
     reshade::log::message(reshade::log::level::warning,
-                          std::format("[TW DLAA helper] {}: DLSS runs instead until its sizes or preset change.", status_).c_str());
+                          std::format("[TW DLAA helper] {}: DLSS runs instead until its sizes or preset change, or a pause of over 10 s.", status_).c_str());
   }
 
   // The request's commands into the slot's list (the feature made again when its size, mode or preset changes); false:
