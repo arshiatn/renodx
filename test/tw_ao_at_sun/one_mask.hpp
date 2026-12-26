@@ -207,6 +207,7 @@ void SunLight(const View& view, bool ssao, Seen* seen, const void* skipped_callb
   const std::array<ID3D11ShaderResourceView*, 2> surface = {view.normal.srv.Get(), view.colour.srv.Get()};
   context->PSSetShaderResources(0, 2, surface.data());
   context->PSSetShader(reads_ao.Get(), nullptr, 0);
+  TakeMessages("what came before a sun draw");  // whole: behind the draw the word on target 1 can be left out
   Bindings before = Bound();
   Command(SUN, QUAD, [&] {
     seen->ambient = AtSlot(twattila::screen_space_shadows::internal::AMBIENT_SLOT);
