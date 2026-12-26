@@ -1483,8 +1483,8 @@ void Twin() {
   };
   // A present: `seen` the game's own light buffer the frame's sun draws went to.
   const auto present = [&](ID3D11Texture2D* seen) {
-    runtime.light_seen = seen;
-    runtime.light_device = device;
+    module::seen_light.light = seen;
+    module::seen_light.device = device;
     bounce::Update(nullptr, {});
   };
   constexpr Float4 LATER = {2.5f, 0.375f, 6.f, 1.f};
@@ -1591,20 +1591,22 @@ void Twin() {
     Bar(8, told == asked && !module::twin_coming.load(), "a twin that comes is told from the light's draw to the present");
     ComPtr<ID3D11RenderTargetView> bound;
     context->OMGetRenderTargets(1, &bound, nullptr);
-    Bar(8, (runtime.twin.texture == clone.texture) == asked && !runtime.twin.refused && !runtime.objects.device && !runtime.light_device
+    Bar(8, (runtime.twin.texture == clone.texture) == asked && !runtime.twin.refused && !runtime.objects.device && !module::seen_light.device
                && bound == (asked ? clone.rtv : light.rtv) && all(read_again(asked ? clone : light), LATER),
         asked ? "the Light Bounce off, the torches' light: the twin on, with the light" : "per draw: the torches ask for no twin");
     context->OMSetRenderTargets(1, clone.rtv.GetAddressOf(), nullptr);
     bounce::TorchesJoinLight(context.Get());
-    Bar(8, runtime.light_seen == nullptr && !module::twin_coming.load(), "torches into the twin: nothing new asked");
+    Bar(8, module::seen_light.light == nullptr && !module::twin_coming.load(), "torches into the twin: nothing new asked");
     if (asked) {
       const module::LightTwin twin = std::exchange(runtime.twin, {.original = light.texture.Get(), .refused = true});
+      module::seen_light.refused = light.texture.Get();  // as Update leaves it
       context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), nullptr);
       bounce::TorchesJoinLight(context.Get());
       Bar(8, !module::twin_coming.load(), "a refused light buffer: no twin to wait for");
       runtime.twin = twin;
-      runtime.light_seen = nullptr;
-      runtime.light_device.Reset();
+      module::seen_light.light = nullptr;
+      module::seen_light.device.Reset();
+      module::seen_light.refused = nullptr;
     }
     module::composite_form.store(before_form);
   }

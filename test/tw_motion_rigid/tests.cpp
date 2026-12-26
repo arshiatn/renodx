@@ -113,18 +113,21 @@
 // of the line this exe's header has changed]
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <DirectXPackedVector.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -135,6 +138,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -4465,6 +4469,79 @@ static void TestSoldierNumbers() {
     }
     Check(made == VERSIONS && fetch_layout && order_layout && apart == 0, "T-NUMBERS one input layout for all shaders that read their vertices",
           std::format("{} of {} versions made, {} times another layout", made, VERSIONS, apart));
+#if !defined(MOTION_RIGID_BASE)  // run.ps1 -Base: an older object_motion.hpp has no FreeObjects
+    // ReShade holds the device's lock over a present, and a job's create call waits for it: what a present lets go of never waits for a job. Here another
+    // thread holds the lock (2 s at most: one that waits comes back, and is seen), a job stands at its create call, and what a present calls must be back
+    // before the lock is; with the lock gone, a later call lets go of it.
+    namespace pi = twattila::provoking_index;
+    const auto present_waits = [&](const char* name, const std::function<void()>& ask_job, const std::function<void()>& let_go, const std::function<bool()>& held) {
+      ComPtr<ID3D11Multithread> device_lock;
+      Require(SUCCEEDED(context.As(&device_lock)), "the device's lock");
+      const BOOL was_protected = device_lock->SetMultithreadProtected(TRUE);
+      std::promise<void> locked;
+      std::promise<void> back;
+      std::thread present([&, back_in_time = back.get_future()] {
+        device_lock->Enter();
+        locked.set_value();
+        back_in_time.wait_for(std::chrono::seconds(2));
+        device_lock->Leave();
+      });
+      locked.get_future().wait();
+      ask_job();
+      Sleep(200);  // the job to its create call
+      const auto start = std::chrono::steady_clock::now();
+      let_go();
+      const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+      const bool kept = held();
+      back.set_value();
+      present.join();
+      for (const auto later = std::chrono::steady_clock::now(); held() && std::chrono::steady_clock::now() - later < std::chrono::seconds(5);) {
+        let_go();
+        Sleep(1);
+      }
+      device_lock->SetMultithreadProtected(was_protected);
+      Check(took < 1000 && kept && !held(), std::string("T-NUMBERS a present does not wait for a job: ") + name,
+            std::format("back after {} ms, {} while the job was at work, {} after it", took, (kept ? "kept" : "gone"), (held() ? "still there" : "gone")));
+    };
+    const auto make_state = [] {
+      constexpr D3D11_RASTERIZER_DESC DESC = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+      ComPtr<ID3D11RasterizerState> made_state;
+      device->CreateRasterizerState(&DESC, made_state.GetAddressOf());
+    };
+    auto& objects = om::internal::state.objects;
+    objects.device = device;
+    objects.soldiers.shaders = std::make_unique<numbers::NumberShaders>();
+    numbers::PrepareNumberShaders(device.Get(), nullptr, objects.soldiers.shaders.get());
+    numbers::AddNumberShader(hosts[UNITS].game_code, objects.soldiers.shaders.get());
+    present_waits("the soldiers' shaders, anti-aliasing off",
+                  [&] { numbers::AskFetch(said, sizeof(Vertex), sizeof(Instance), objects.soldiers.shaders.get(), objects.soldiers.shaders->untrimmed.back()); }, om::FreeObjects,
+                  [&] { return objects.device != nullptr; });
+    objects.device = device;
+    present_waits("the index check's job, anti-aliasing off", [&] { pi::internal::StartJob(make_state); }, om::FreeObjects, [&] { return pi::internal::state.worker != nullptr; });
+    pi::internal::state.device = device.Get();
+    present_waits("the index check's job, refused", [&] { pi::internal::StartJob(make_state); },
+                  [] {
+                    pi::Refuse("test");
+                    pi::Step(device.Get(), context.Get(), false);
+                  },
+                  [] { return pi::internal::state.worker != nullptr; });
+    pi::End();
+    const uint32_t own_vendor = twattila::dlaa_bridge::gpu_vendor.exchange(0x10DE);
+    fast::internal::state.device = device.Get();
+    present_waits("NVIDIA's geometry shaders, stopped",
+                  [&] {
+                    fast::internal::state.phase = fast::internal::Phase::MAKING;
+                    fast::internal::state.work = std::make_unique<fast::internal::Work>();
+                    fast::internal::StartWork(fast::internal::state.work.get(), [make_state](fast::internal::Work*) { make_state(); });
+                  },
+                  [] {
+                    fast::internal::Stop("test");
+                    fast::Step(device.Get(), context.Get());
+                  },
+                  [] { return fast::internal::state.work != nullptr; });
+    fast::internal::state = {};
+    twattila::dlaa_bridge::gpu_vendor.store(own_vendor);
+#endif
   }
   const std::vector<Run> arms = {{.name = "by the vertex number", .soldiers = by_vertex},
                                  {.name = "behind a geometry shader", .soldiers = by_card},

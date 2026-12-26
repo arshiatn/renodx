@@ -169,7 +169,9 @@ $mutants = @(
   @{ N = 94; Gate = 26; File = 'rt_core.hpp'; What = 'the share of the old set kept'; Anchor = "  objects.sun_occlusion.Reset();`n  objects.sun_occlusion_srv.Reset();"
      Edit = "  if (tw_host_mutant != 94) objects.sun_occlusion.Reset();`n  objects.sun_occlusion_srv.Reset();" },
   @{ N = 95; Gate = 26; File = 'rt_core.hpp'; What = 'an occlusion of the display''s size'; Anchor = "      .Width = dlaa_bridge::bridge.input_width,`n      .Height = dlaa_bridge::bridge.input_height,`n      .MipLevels = 1,`n      .ArraySize = 1,`n      .Format = format,"
-     Edit = "      .Width = (tw_host_mutant == 95 ? dlaa_bridge::bridge.width : dlaa_bridge::bridge.input_width),`n      .Height = dlaa_bridge::bridge.input_height,`n      .MipLevels = 1,`n      .ArraySize = 1,`n      .Format = format," }
+     Edit = "      .Width = (tw_host_mutant == 95 ? dlaa_bridge::bridge.width : dlaa_bridge::bridge.input_width),`n      .Height = dlaa_bridge::bridge.input_height,`n      .MipLevels = 1,`n      .ArraySize = 1,`n      .Format = format," },
+  @{ N = 96; Gate = 27; File = 'light_bounce.hpp'; What = 'the light told under the Light Bounce''s lock'; Anchor = '  internal::SeeLight(device.Get(), light.Get(), desc);'
+     Edit = "  std::unique_lock bounce_lock(internal::runtime.mutex, std::defer_lock);`n  if (tw_host_mutant == 96) bounce_lock.lock();`n  internal::SeeLight(device.Get(), light.Get(), desc);" }
 )
 # Not mutants: what the tests hold still, off unless a gate says so.
 $switches = @(

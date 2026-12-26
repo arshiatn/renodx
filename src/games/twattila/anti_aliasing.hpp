@@ -56,7 +56,6 @@
 #include "./output_bindings.hpp"
 #endif
 #include "./object_motion.hpp"
-#include "./provoking_index.hpp"
 #include "./reflex.hpp"
 #include "./smaa/AreaTex.h"
 #include "./smaa/SearchTex.h"
@@ -3647,19 +3646,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   object_motion::SetSurfaceTargets(object_motion_on && Upscales(settings.method) && settings.ray_reconstruction
                                    && !surface_guides_shader.empty());
   object_motion::ClearMotionTargets();
-  // Its anti-aliasing gone, nothing bound in the game's draws: its memory back (made again with its next draw; the views'
-  // zeros as before its first). Not in SetActive: Shogun 2's DLSS calls that each present.
-  if (!object_motion_on && !object_motion::internal::targets_kept.load(std::memory_order_relaxed)
-      && !object_motion::internal::bindings_kept.load(std::memory_order_relaxed)) {
-    const std::unique_lock lock(object_motion::internal::state.mutex);
-    if (object_motion::internal::state.objects.device) {
-      object_motion::internal::state.objects = {};
-      // No present steps it from here on: it holds none of the game's index buffers. A refusal stays (Begin).
-      provoking_index::internal::Release();
-      for (auto& view : object_motion::internal::drawn_target_views) {
-        view.store(0, std::memory_order_relaxed);
-      }
-    }
+  // Its anti-aliasing gone. Not in SetActive: Shogun 2's DLSS calls that each present.
+  if (!object_motion_on) {
+    object_motion::FreeObjects();
   }
   frame_generation::Update({
       .multiplier = (Upscales(settings.method) ? settings.frame_generation : 0u),

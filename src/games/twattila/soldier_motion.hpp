@@ -397,6 +397,7 @@ struct NumberShaders {
   ComPtr<ID3D11InputLayout> order_layout;     // likewise: vertex_fetch::ORDER_LAYOUT, for Fetch::with_order
   bool ordered = false;                       // set before the first draw
   PTP_WORK worker = nullptr;     // none: made on the game's thread
+  std::atomic_uint32_t at_work = 0;  // jobs given to `worker`, not yet through: object_motion.hpp FreeObjects
 
   NumberShaders() = default;
   NumberShaders(const NumberShaders&) = delete;
@@ -478,14 +479,26 @@ inline bool MakeWanted(NumberShaders* shaders) {
   return true;
 }
 
+// One more job for the worker, if there is one.
+inline void AskWorker(NumberShaders* shaders) {
+  if (shaders->worker == nullptr) return;
+  ++shaders->at_work;
+  SubmitThreadpoolWork(shaders->worker);
+}
+
 }  // namespace internal
 
 inline void PrepareNumberShaders(ID3D11Device* device, uint32_t (*ask)(std::span<const uint8_t>), NumberShaders* shaders) {
   shaders->device = device;
   shaders->ask = ask;
   if ((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) == 0) {
-    shaders->worker = CreateThreadpoolWork([](PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) { internal::MakeWanted(static_cast<NumberShaders*>(context)); },
-                                           shaders, nullptr);
+    shaders->worker = CreateThreadpoolWork(
+        [](PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
+          NumberShaders* const own = static_cast<NumberShaders*>(context);
+          internal::MakeWanted(own);
+          --own->at_work;  // nothing of the device behind this
+        },
+        shaders, nullptr);
   }
 }
 
@@ -515,9 +528,7 @@ inline NumberShaders::Version& TakeVersion(size_t vertex_shader, const dxbc::Par
       const std::unique_lock lock(shaders->mutex);
       shaders->wanted.push_back(&version);
     }
-    if (shaders->worker != nullptr) {
-      SubmitThreadpoolWork(shaders->worker);
-    }
+    internal::AskWorker(shaders);
   } else if (known->state.load(std::memory_order_acquire) == NumberShaders::State::READY) {
     return *known;
   }
@@ -538,9 +549,7 @@ inline GameWay AskFetch(const std::shared_ptr<const InputLayout>& layout, UINT v
       const std::unique_lock lock(shaders->mutex);
       shaders->fetches_wanted.push_back(version);
     }
-    if (shaders->worker != nullptr) {
-      SubmitThreadpoolWork(shaders->worker);
-    }
+    internal::AskWorker(shaders);
     return GameWay::NOT_READY;
   }
   const auto& fetch = *version->fetch;

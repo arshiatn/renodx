@@ -18,9 +18,11 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -918,11 +920,11 @@ static bool AsksForTwin(Scene* scene) {
   namespace bounce = twattila::light_bounce::internal;
   bounce::composite_form.store(bounce::FORM_COMPOSITE);
   const auto seen = [&](const FrameIn& in) {
-    bounce::runtime.light_seen = nullptr;
+    bounce::seen_light.light = nullptr;
     const bool lit = Lit(RunFrame(scene, in));
     ComPtr<ID3D11Resource> target;
     scene->target->GetResource(&target);
-    return std::pair{lit, bounce::runtime.light_seen == static_cast<ID3D11Texture2D*>(target.Get()) && bounce::runtime.light_device == scene->device};
+    return std::pair{lit, bounce::seen_light.light == static_cast<ID3D11Texture2D*>(target.Get()) && bounce::seen_light.device == scene->device};
   };
   RunFrame(scene, {});
   const auto lit = seen({});
@@ -1434,7 +1436,31 @@ RWTexture2DArray<uint> slices : register(u0);
   return ok;
 }
 
-static constexpr std::array<Gate, 27> GATES = {{
+// The lock order: a sun draw holds the Light Bounce's lock and takes the rays' in it (light_bounce.hpp OnSunDraw), so the torches' pass, under
+// the rays', never waits for the Light Bounce's: a frame of torches while another thread holds that one, as a sun draw there would. Broken,
+// both would stand for ever; here the other thread lets go after 2 s, so that the gate fails and the run goes on. In the composite form, where the
+// torches tell the light (SeeLight).
+static bool LocksOneWay(Scene* scene) {
+  namespace bounce = twattila::light_bounce::internal;
+  bounce::composite_form.store(bounce::FORM_COMPOSITE);
+  RunFrame(scene, {});
+  std::promise<void> held;
+  std::promise<void> drawn;
+  bool in_time = false;
+  std::thread sun([&] {
+    const std::unique_lock lock(bounce::runtime.mutex);
+    held.set_value();
+    in_time = drawn.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+  });
+  held.get_future().wait();
+  const bool lit = Lit(RunFrame(scene, {}));
+  drawn.set_value();
+  sun.join();
+  bounce::composite_form.store(bounce::FORM_PER_DRAW);
+  return lit && in_time;
+}
+
+static constexpr std::array<Gate, 28> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -1462,6 +1488,7 @@ static constexpr std::array<Gate, 27> GATES = {{
     {"sun draws the game's predicate skips: our passes run; the share as an occlusion", SunShareUnderPredicate},
     {"the smoke's shadow map on the sun's share and on the exact ray's", SmokeMapOnShare},
     {"the sun in the torches' memory beside the shared set's own size", SunBesideRenderSize},
+    {"the torches' pass while the Light Bounce's lock is held elsewhere", LocksOneWay},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.

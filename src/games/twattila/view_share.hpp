@@ -24,6 +24,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -962,32 +963,39 @@ inline void OnDestroyPipeline(const renodx::utils::pipeline::PipelineInfo& info)
 }
 
 // cb12 for a patched (or render_scale) shader's draw / dispatch: `values` (xy the draw's share, zw the frame's), for
-// the compute, pixel or (the addon's render_scale vertex shaders) vertex stage.
+// the compute, pixel or (the addon's render_scale vertex shaders) vertex stage. No call on the context under the lock:
+// Direct3D destroys what the game let go of inside one, on this thread, and those destroy events take the lock
+// (OnDestroyPipeline).
 inline void Bind(ID3D11DeviceContext* native, const std::array<float, 4>& values, reshade::api::pipeline_stage stage) {
-  const std::unique_lock lock(runtime.mutex);
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
-  if (runtime.device != device) {
-    runtime.device = device;
-    runtime.constants.Reset();
+  ComPtr<ID3D11Buffer> constants;
+  bool uploaded = false;
+  {
+    const std::shared_lock lock(runtime.mutex);
+    if (runtime.device == device) {
+      constants = runtime.constants;
+      uploaded = (constants && values == runtime.uploaded);
+    }
   }
-  if (!runtime.constants) {
+  if (!constants) {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    if (FAILED(device->CreateBuffer(&desc, nullptr, runtime.constants.GetAddressOf()))) return;
-    runtime.uploaded = {};
+    if (FAILED(device->CreateBuffer(&desc, nullptr, constants.GetAddressOf()))) return;
   }
-  if (values != runtime.uploaded) {
-    native->UpdateSubresource(runtime.constants.Get(), 0, nullptr, values.data(), 0, 0);
-    runtime.uploaded = values;
+  if (!uploaded) {
+    native->UpdateSubresource(constants.Get(), 0, nullptr, values.data(), 0, 0);
   }
-  ID3D11Buffer* buffer = runtime.constants.Get();
   if (stage == reshade::api::pipeline_stage::compute_shader) {
-    native->CSSetConstantBuffers(SLOT, 1, &buffer);
+    native->CSSetConstantBuffers(SLOT, 1, constants.GetAddressOf());
   } else if (stage == reshade::api::pipeline_stage::vertex_shader) {
-    native->VSSetConstantBuffers(SLOT, 1, &buffer);
+    native->VSSetConstantBuffers(SLOT, 1, constants.GetAddressOf());
   } else {
-    native->PSSetConstantBuffers(SLOT, 1, &buffer);
+    native->PSSetConstantBuffers(SLOT, 1, constants.GetAddressOf());
   }
+  const std::unique_lock lock(runtime.mutex);
+  runtime.device.Swap(device);  // another device's go after the lock
+  runtime.constants.Swap(constants);
+  runtime.uploaded = values;
   runtime.bound = true;
 }
 
@@ -1141,13 +1149,13 @@ inline void Update(ID3D11DeviceContext* context, bool scaled, const std::array<u
   internal::display_width.store(display[0], std::memory_order_relaxed);
   internal::display_height.store(display[1], std::memory_order_relaxed);
   if (scaled || context == nullptr) return;
-  const std::unique_lock lock(internal::runtime.mutex);
-  if (!internal::runtime.bound) return;
+  std::unique_lock lock(internal::runtime.mutex);
+  if (!std::exchange(internal::runtime.bound, false)) return;
+  lock.unlock();  // as in Bind
   ID3D11Buffer* none = nullptr;
   context->PSSetConstantBuffers(internal::SLOT, 1, &none);
   context->CSSetConstantBuffers(internal::SLOT, 1, &none);
   context->VSSetConstantBuffers(internal::SLOT, 1, &none);
-  internal::runtime.bound = false;
 }
 
 // The game's hash of a shader this module patched as the game created it (`code`: the code it gave the game, or another

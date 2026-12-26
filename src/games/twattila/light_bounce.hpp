@@ -505,8 +505,6 @@ struct Runtime {
   std::span<const SunDraw> draws;  // Install's
   Run run;
   LightTwin twin;
-  ID3D11Texture2D* light_seen = nullptr;  // the game's own light buffer behind a main view's sun draw or torch light since the last present
-  ComPtr<ID3D11Device> light_device;      // and its device
   bool fallback_logged = false;
 #endif
 };
@@ -517,6 +515,18 @@ inline float PowerOfTwo(float exponent, float most) {
 }
 
 static Runtime runtime;
+
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// The game's own light buffer behind a main view's sun draw or torch light since the last present, for its twin (Update). A lock of its own,
+// the last one taken: the torches tell it under the rays' lock (rt_core.hpp TorchDiLightDraw), which OnSunDraw takes with Runtime's held.
+struct SeenLight {
+  std::shared_mutex mutex;
+  ID3D11Texture2D* light = nullptr;  // the game's, not held
+  ComPtr<ID3D11Device> device;       // its device
+  const ID3D11Texture2D* refused = nullptr;  // LightTwin's, where that is refused (Update): no twin comes for it
+};
+static SeenLight seen_light;
+#endif
 
 // Our Denoiser smooths the bounce the frame shows: not one NRD cleaned (the rays'; below Full its resolve over frames stays, NRD's
 // texels are coarser). The screen-space trace that stands in for rays that gave none is no signal of NRD's.
@@ -978,18 +988,24 @@ inline bool EndRun(ID3D11DeviceContext* native) {
 inline void DropRun() {
   runtime.run = {};
   runtime.twin = {};
-  runtime.light_seen = nullptr;
-  runtime.light_device.Reset();
+  std::unique_lock seen_lock(seen_light.mutex);
+  seen_light.light = nullptr;
+  seen_light.refused = nullptr;
+  const ComPtr<ID3D11Device> gone = std::exchange(seen_light.device, nullptr);  // let go without that lock
+  seen_lock.unlock();
   run_pending.store(false, std::memory_order_relaxed);
   run_camera.store(nullptr, std::memory_order_relaxed);
 }
 
-// A main view's `light` drawn into: the next present's SwitchTwin takes it where it is the game's R11G11B10_FLOAT. Under the lock.
+// A main view's `light` drawn into: the next present's SwitchTwin takes it where it is the game's R11G11B10_FLOAT. Takes
+// SeenLight's lock alone: the torches call it under the rays'.
 inline void SeeLight(ID3D11Device* device, ID3D11Texture2D* light, const D3D11_TEXTURE2D_DESC& desc) {
   if (composite_form.load(std::memory_order_relaxed) != FORM_PER_DRAW && desc.SampleDesc.Count == 1 && desc.Format == DXGI_FORMAT_R11G11B10_FLOAT) {
-    runtime.light_seen = light;
-    runtime.light_device = device;
-    twin_coming.store(!(runtime.twin.refused && runtime.twin.original == light), std::memory_order_relaxed);
+    ComPtr<ID3D11Device> seen = device;  // the last one goes without the lock
+    const std::unique_lock lock(seen_light.mutex);
+    seen_light.light = light;
+    seen_light.device.Swap(seen);
+    twin_coming.store(light != seen_light.refused, std::memory_order_relaxed);
   }
 }
 
@@ -1180,7 +1196,6 @@ inline void TorchesJoinLight(ID3D11DeviceContext* native) {
   light->GetDesc(&desc);
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
-  const std::unique_lock lock(internal::runtime.mutex);
   internal::SeeLight(device.Get(), light.Get(), desc);
 }
 
@@ -2154,9 +2169,11 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   if (const ComPtr<ID3D11DeviceContext> context = internal::runtime.run.context; context) {
     internal::EndRun(context.Get());
   }
-  ID3D11Texture2D* const light = std::exchange(internal::runtime.light_seen, nullptr);
+  std::unique_lock seen_lock(internal::seen_light.mutex);
+  ID3D11Texture2D* const light = std::exchange(internal::seen_light.light, nullptr);
+  const ComPtr<ID3D11Device> light_device = std::exchange(internal::seen_light.device, nullptr);
   internal::twin_coming.store(false, std::memory_order_relaxed);
-  const ComPtr<ID3D11Device> light_device = std::exchange(internal::runtime.light_device, nullptr);
+  seen_lock.unlock();
   if (internal::runtime.twin.texture && internal::alpha_reader.load(std::memory_order_relaxed) != nullptr) {
     internal::TakeTwinBack(true);
     renodx::utils::log::i("[Total War] Light Bounce: the light buffer is R11G11B10 again: the game made a blend that reads its alpha.");
@@ -2165,6 +2182,10 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     ComPtr<ID3D11DeviceContext> context;
     light_device->GetImmediateContext(context.GetAddressOf());
     internal::SwitchTwin(context.Get(), light_device.Get(), light);
+  }
+  {
+    const std::unique_lock lock(internal::seen_light.mutex);
+    internal::seen_light.refused = internal::runtime.twin.refused ? internal::runtime.twin.original : nullptr;
   }
   internal::takes_runs.store(internal::composite_form.load(std::memory_order_relaxed) == internal::FORM_COMPOSITE
                                  && sliders.strength > 0.f && internal::runtime.twin.texture,
