@@ -1119,9 +1119,8 @@ struct SurfaceHit {
 #else
 #define SURFACE_TAKE_CENSUS(hit, query)
 #endif
-// X13 (rt_path.hlsli PathRadiance): in the SER build TraceSurface also hands back the committed hit's HitObject,
-// for MaybeReorderThread (CONTROL_SER_FIRST_HINT: not, today's bytes).
-#if defined(PATH_REORDER) && !defined(CONTROL_SER_FIRST_HINT)
+// In the sorted builds TraceSurface also hands back the committed hit's HitObject, for PATH_SORT.
+#if defined(PATH_REORDER)
 #define SURFACE_HIT_OBJECT
 #define SURFACE_TAKE_HIT_OBJECT(query) hit_object = dx::HitObject::FromRayQuery(query);
 #else
@@ -1188,6 +1187,47 @@ SurfaceHit TraceSurface(RayDesc ray) {
   query.Proceed();
 #else
 #define TRACE_SURFACE(query, ray) TRACE_SURFACE_TESTED(query, ray)
+#endif
+
+// Shader execution reordering at the surface TRACE_SURFACE's `query` met (PATH_REORDER: the builds as ray generation shaders), after
+// a miss was shaded in place [NV: RTXPT 303b408 Rtxpt/Shaders/PathTracerSample.hlsl:127-156]. `ends`: the path stops at this
+// surface, whatever it finds [NV: :148 isTerminatingAtNextBounce, PathTracerHandleHit.hlsli:396-414, :480-493]. A value written to
+// a texture before it is not read back after it (hlsl-specs 0027, "Memory coherence and visibility"): hold it.
+// dev: no shader table index (NV: SERUtils.hlsli:50, the hit's material shader), for every hit is shaded here, by no hit shader;
+// hlsl-specs 0027 asks no valid record of a hit object from a RayQuery then. One statement, two or none: always in braces after an `if`.
+// CONTROL_SER_NO_REORDER (tests): none; CONTROL_SER_NO_HINT (tests): the hit alone [NV: RTXPT_DISABLE_SER_TERMINATION_HINT].
+// CONTROL_SER_TOLD (tests, not with NO_REORDER): a wrong `ends` or a sort at another place changes no light; here such a path shows 7.
+// SER_CHECK(2u) stands at the exits that `ends` names and nowhere else: an exit found out after the sort (the cache's answer, a draw
+// that keeps nothing) could not be told, and has none.
+#if defined(PATH_REORDER) && defined(CONTROL_SER_TOLD)
+static uint ser_told = 0u;  // this vertex: 0 not sorted, 1 told that the path goes on, 2 told that it ends
+static bool ser_wrong = false;
+#define SER_BEGIN ser_told = 0u;
+#define SER_TELL(ends) ser_told = (ends) ? 2u : 1u;
+#define SER_CHECK(told) ser_wrong = ser_wrong || ser_told != (told);
+#define SER_MARK(light) if (ser_wrong) light = 7.f;
+#else
+#define SER_BEGIN
+#define SER_TELL(ends)
+#define SER_CHECK(told)
+#define SER_MARK(light)
+#endif
+#if !defined(PATH_REORDER) || defined(CONTROL_SER_NO_REORDER)
+#define PATH_SORT(ends)
+#define PATH_SORT_BY_HIT
+#else
+#if defined(SURFACE_HIT_OBJECT)
+#define PATH_HIT_OBJECT query_object
+#else
+#define PATH_HIT_OBJECT dx::HitObject::FromRayQuery(query)
+#endif
+// Where every path goes on: no hint bit [NV: SER white paper (2022), "Using coherence hint bits judiciously"].
+#define PATH_SORT_BY_HIT SER_TELL(false) dx::MaybeReorderThread(PATH_HIT_OBJECT, 0u, 0u);
+#if defined(CONTROL_SER_NO_HINT)
+#define PATH_SORT(ends) SER_TELL(ends) dx::MaybeReorderThread(PATH_HIT_OBJECT, 0u, 0u);
+#else
+#define PATH_SORT(ends) SER_TELL(ends) dx::MaybeReorderThread(PATH_HIT_OBJECT, (ends) ? 1u : 0u, 1u);
+#endif
 #endif
 
 // A normal's octahedral fold onto [-1, 1]^2 and its unfold (src: Cigolle et al. 2014, "A Survey of Efficient

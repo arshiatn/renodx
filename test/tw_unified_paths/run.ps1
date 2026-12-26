@@ -91,11 +91,11 @@ $mutants = @(
      Edit = '((runtime.settings.sharc && (tw_unified_mutant != 66 || runtime.settings.reflections || !runtime.unified_runs)) ? dlaa_bridge::RT_PATH_SHARC : 0u)' },
   @{ N = 30; Gate = 26; File = 'graphics_page.hpp'; What = 'Steady Bounce Light without its own greying'; Anchor = 'return feature_settings::Upscaling(*b.aa) && not_unified();'
      Edit = 'return (feature_settings::Upscaling(*b.aa) || tw_unified_mutant == 30) && not_unified();' },
-  @{ N = 31; Gate = 7; File = 'rt_scene.hpp'; What = 'reordering greyed by a row that does not run'; Anchor = '!asked.path_short_range && !asked.sharc'
-     Edit = '(tw_unified_mutant == 31 ? sliders->path_short_range == 0.f : !asked.path_short_range) && (!asked.sharc || tw_unified_mutant == 98)' },
+  @{ N = 31; Gate = 7; File = 'rt_scene.hpp'; What = 'reordering greyed by Short Ray Light Fix'; Anchor = '(!asked.unified || (asked.sharc && asked.reflections))'
+     Edit = '(tw_unified_mutant != 31 || !asked.path_short_range) && (!asked.unified || (asked.sharc && asked.reflections) || tw_unified_mutant == 98)' },
   # 98's edit is mutant 31's line.
-  @{ N = 98; Gate = 7; File = 'rt_scene.hpp'; What = 'reordering clickable while SHaRC runs'; Anchor = '(!asked.sharc || tw_unified_mutant == 98)'
-     Edit = '(!asked.sharc || tw_unified_mutant == 98)' },
+  @{ N = 98; Gate = 7; File = 'rt_scene.hpp'; What = 'reordering clickable where the mode sorts nothing'; Anchor = '(asked.sharc && asked.reflections) || tw_unified_mutant == 98'
+     Edit = '(asked.sharc && asked.reflections) || tw_unified_mutant == 98' },
   @{ N = 32; Gate = 5; File = 'rt_core.hpp'; What = 'the late line in every frame'; Anchor = 'if (!runtime.unified_late_logged && GetTickCount64()'
      Edit = 'if ((!runtime.unified_late_logged || tw_unified_mutant == 32) && GetTickCount64()' },
   # 28's edit is mutant 4's line.

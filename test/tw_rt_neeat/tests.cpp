@@ -373,9 +373,8 @@ void PartHost(const Paths& paths) {
            "          note_neeat_twin();\n          return true;\n", "          return true;\n"},
       Rule{"a swapped stem keeps every hit on the light grid", "rt_d3d12.hpp",
            "&& !neeat_twin_failed_ && neeat_swapped_.empty();", "&& !neeat_twin_failed_;"},
-      Rule{"Path Tracing SER runs the libraries that pick as the request does", "rt_d3d12.hpp",
-           "ser_paths = std::addressof((ser_paths == std::addressof(path_ser_)) ? path_ser_neeat_ : nrd_path_ser_neeat_);",
-           "ser_paths = std::addressof((ser_paths == std::addressof(path_ser_)) ? path_ser_ : nrd_path_ser_);"},
+      Rule{"a sorted pass is the twin of the build that would run", "rt_d3d12.hpp",
+           "sorted_twins_.find(own); found != sorted_twins_.end()", "sorted_twins_.begin(); found != sorted_twins_.end()"},
       Rule{"its seed takes the frame then", "rt_path.hlsli",
            "asuint(hit_key.z) ^ (by_frame ? frame * 2654435769u : 0u), DIM_SEEN_LIGHTS)",
            "asuint(hit_key.z), DIM_SEEN_LIGHTS)"},
@@ -395,12 +394,12 @@ void PartHost(const Paths& paths) {
   // Every pass that lights a hit asks which of its two builds this request needs.
   for (const auto& [before, build, after] : std::initializer_list<std::array<const char*, 3>>{
            {"SetPipelineState(", "cache_fill_pipeline_.Get()", ");"},
-           {"SetPipelineState(", "update_state.Get()", ");"},
+           {"dispatch_hits(", "update_state.Get()", ", sharc_grid.blocks[0], sharc_grid.blocks[1]);"},
            {"SetPipelineState(unified ? unified_probe : ", "path_probe_pipeline_.Get()", ");"},
            {"SetPipelineState(", "path_probe_pipeline_.Get()", ");"},
            {"SetPipelineState(", "path_tests_pipeline_.Get()", ");"},
-           {"SetPipelineState(", "path_state", ");"},
-           {"SetPipelineState(unified_gi ? gi_state(path_state) : ", "path_state", ");"},
+           {"set_light_size(shared.rt_light_size);\n          dispatch_hits(", "path_state", ", paths_width, shared.rt_bounce_height);"},
+           {"} else if (path_traced) {\n          dispatch_hits(", "path_state", ", paths_width, shared.rt_bounce_height);"},
            {"SetPipelineState(", "reflect_build(reservoir_pipeline)", ");"},
            {"SetPipelineState(", "reflect_build(reflect_state)", ");"},
        }) {

@@ -411,7 +411,7 @@ static const uint REUSE_MAX_AGE = 30u;
 // candidate as before), CONTROL_SUN_TURN_GRADIENT (X20, rt_trace.cs_6_5.hlsl: the sun spots' turn as gradient noise
 // under RR too), CONTROL_TURNS_SWAPPED (R-2015, rt_trace.cs_6_5.hlsl and rt_lights_pixel.hlsli: the AO's and the
 // torches' turns in the other form each way);
-// CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
+// CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
 // CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_REFLECT_REUSE_DISTANCE (ReflectPixel: the reservoir's
 // distance joins the rays' nearest), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
 // (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
@@ -2230,6 +2230,13 @@ static float3 roulette_colour;
 static float nrd_reach = 0.f;
 static float nrd_first_hit = 1e30f;
 #endif
+// PATH_SORT's: a hit past the last lit one, or of a path the roulette ended, is the path's last. It gives what is known there or
+// nothing; where SHaRC knows it without its own light (not SHARC_WHOLE_LIGHT) its sun and torch rays still run.
+#if defined(PATH_ROULETTE)
+#define PATH_ENDS_HERE (vertex > PATH_BOUNCES || roulette_ended)
+#else
+#define PATH_ENDS_HERE (vertex > PATH_BOUNCES)
+#endif
 #if defined(SHARC)
 #include "./rt_sharc_path.hlsli"
 #else
@@ -2267,6 +2274,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
   [loop]
   for (uint vertex = 0u; vertex <= PATH_VERTICES; ++vertex) {
+    SER_BEGIN
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
@@ -2282,39 +2290,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 #endif
-    // Shader execution reordering (DXR 1.2, rt_path_ser.lib_6_9.hlsl) at every surface a path meets (X13): the hit as
-    // a HitObject (HitObject::FromRayQuery of the query that committed it) plus a 1-bit hint; a miss runs in place. The
-    // bit: the surface is off the screen (the projection alone), so it takes the unseen route (its own sun and lights,
-    // the path going on) where an on-screen hit mostly ends on the screen's light. Every thread keeps its own path: the
-    // same light as without it.
-    // src: RTXPT PathTracerSample.hlsl:152-154 (MaybeReorderThread(hit, hint, 1) at every bounce, a miss shaded inline
-    // before it) and SERUtils.hlsli:43-52 (FromRayQuery); hlsl-specs 0027 "HitObject::FromRayQuery",
-    // "MaybeReorderThread with HitObject and coherence hint". No code copied. src: this repo's
-    // talesofarise/rt_path.hlsli:40-48 and :101 (REORDER: FromRayQuery + MaybeReorderThread(hit, hint, 4) at a
-    // path's first hit, the hint from its instance).
-    // dev: RTXPT sets the hit group's shader table index (its materials' closest-hit records); ours has no hit group
-    // records, and a HitObject from a RayQuery with none set needs no valid record (0027 "MaybeReorderThread with
-    // HitObject"), so the sort is the hit's own (implementation-defined); the hint is ours, the unseen route's branch.
-    // CONTROL_SER_FIRST_HINT: the hint alone at a path's first surface, no HitObject (before X13).
-#if defined(PATH_REORDER) && defined(CONTROL_SER_FIRST_HINT)
-    if (vertex == 0u && hit) {
-      const float4 clip = ClipOf(origin + direction * query.CommittedRayT(), view_projection);
-      const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
-      dx::MaybeReorderThread((clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) ? 1u : 0u, 1u);
-    }
-#elif defined(PATH_REORDER)
-    if (hit) {
-      const float4 clip = ClipOf(origin + direction * query.CommittedRayT(), view_projection);
-      const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
-#if defined(SURFACE_HIT_OBJECT)
-      const dx::HitObject hit_object = query_object;  // rt_scene.hlsli TRACE_SURFACE's (TraceSurface's out)
-#else
-      const dx::HitObject hit_object = dx::HitObject::FromRayQuery(query);  // TRACE_SURFACE's RayQuery itself
-#endif
-      dx::MaybeReorderThread(hit_object, (clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) ? 1u : 0u, 1u);
-    }
-#endif
     if (!hit) {
+      SER_CHECK(0u)
 #if defined(PATH_PROBE)
       if (ProbeFurnace()) {
         probe_left = probe_grazed ? 2u : 1u;
@@ -2333,6 +2310,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       }
       break;
     }
+    PATH_SORT(PATH_ENDS_HERE)
     if (vertex == 0u) first_distance = query.CommittedRayT();
 #if defined(PATH_CONE)
     ConeReaches(query.CommittedRayT(), cone);
@@ -2402,12 +2380,18 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #if defined(PATH_SEGMENT)
     // The extra segment's hit: SHaRC's answer above (RTXPT's), the screen's or the own cache's (ours, existing: HitLight's
     // routes at every hit), else nothing (no NEE, no emission, no next ray).
-    if (vertex > PATH_BOUNCES) break;
+    if (vertex > PATH_BOUNCES) {
+      SER_CHECK(2u)
+      break;
+    }
 #endif
 #if defined(PATH_ROULETTE)
     // The boost is in the unseen record's throughput too, so the own cache's deposit below stays this surface's light: an
     // ended path records nothing here.
-    if (roulette_ended) break;
+    if (roulette_ended) {
+      SER_CHECK(2u)
+      break;
+    }
     throughput *= roulette_boost;
     roulette_boost = 1.f;
 #if defined(PATH_NEEAT)
@@ -2562,6 +2546,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     PathCensusStart(leaving_normal, direction);
     nee_census_on = false;
 #endif
+    SER_CHECK(1u)
   }
   // The first unseen surface's light feeds the cache (AddUnseenLight; the group slot read only where it adds).
 #if defined(UNSEEN_IN_GROUP)
@@ -2578,6 +2563,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #else
   AddUnseenLight(unseen, shade.w, unseen_position, unseen_normal, unseen_throughput, radiance, radiance_before);
 #endif
+  SER_MARK(radiance)
   return radiance;
 }
 #endif

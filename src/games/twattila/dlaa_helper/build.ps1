@@ -25,20 +25,30 @@ if (-not (Test-Path "$root\build\downloads")) {
 # BakeCutoff, NOISE_SEED_TERM: the harness seeds' IGN term, rt_scene.hlsli and rt_d3d12.hpp RENODX_TW_NOISE_SEED): every
 # shader and the helper built with them, an A / B or lab helper of its own (tests only, never a player's).
 $control_defines = @($env:RENODX_TW_CONTROL_DEFINES -split ' ' | Where-Object { $_ } | ForEach-Object { '-D', $_ })
+# RENODX_TW_STRICT_FLOAT set: IEEE floats in every shader (-Gis), so that two builds of the same code can be told equal byte for byte.
+$strict_float = @(if ($env:RENODX_TW_STRICT_FLOAT) { '-Gis' })
 # Said loudly, and marked in the output folder (CONTROL_BUILD.txt; a release / pack step refuses a folder that has it).
 Remove-Item "$out\CONTROL_BUILD.txt" -ErrorAction SilentlyContinue
-if ($control_defines) {
-  Write-Warning "CONTROL BUILD (tests only, never a player's): $env:RENODX_TW_CONTROL_DEFINES"
-  Set-Content -Path "$out\CONTROL_BUILD.txt" -Value "CONTROL BUILD (tests only): $env:RENODX_TW_CONTROL_DEFINES"
+if ($control_defines -or $strict_float) {
+  Write-Warning "CONTROL BUILD (tests only, never a player's): $env:RENODX_TW_CONTROL_DEFINES $strict_float"
+  Set-Content -Path "$out\CONTROL_BUILD.txt" -Value "CONTROL BUILD (tests only): $env:RENODX_TW_CONTROL_DEFINES $strict_float"
 }
 # A shader that fails to compile fails the build (no helper with an older shader header). Each -Fh header's array name (-Vn)
 # is kept by its file name for kernels.cpp below. RENODX_SHADER_CACHE set (lab builds only, never a release): the folder of
 # a caching dxc.exe that gives the compiler's own bytes.
 $kernels = [ordered]@{}
+# Shader Execution Reordering: the DXR 1.2 builds that also get a sorted twin, _ser (DxcSorted): the Light Bounce's paths and SHaRC's update,
+# as RTXPT sorts its path tracer and that tracer's SHaRC training pass, not its reflection pass [NV: RTXPT Rtxpt\Shaders\PathTracerSample.hlsl
+# :142-155, Rtxpt\Sharc\SharcIntegration.cpp:345-346, Rtxpt\Shaders\IntroSample\RTReflections.hlsl:82].
+$sorted_builds = '^(rt_path(_sharc)?(_one|_gi)?(_rows|_nrd)?|rt_sharc_update(_d3r2)?(_regir)?)_omm(_neeat)?(_materials)?\.h$'
+$sorted_twins = [Collections.Generic.List[string]]::new()
+Remove-Item "$out\rt_path_ser*.h" -ErrorAction SilentlyContinue  # their names before
 function Dxc {
-  & $(if ($env:RENODX_SHADER_CACHE) { "$env:RENODX_SHADER_CACHE\dxc.exe" } else { "$root\bin\dxc.exe" }) @args @control_defines
+  & $(if ($env:RENODX_SHADER_CACHE) { "$env:RENODX_SHADER_CACHE\dxc.exe" } else { "$root\bin\dxc.exe" }) @args @control_defines @strict_float
   if ($LASTEXITCODE -ne 0) { throw "dxc failed (exit $LASTEXITCODE): $($args -join ' ')" }
-  $kernels[[IO.Path]::GetFileName($args[[Array]::IndexOf($args, '-Fh') + 1])] = $args[[Array]::IndexOf($args, '-Vn') + 1]
+  $header = [IO.Path]::GetFileName($args[[Array]::IndexOf($args, '-Fh') + 1])
+  $kernels[$header] = $args[[Array]::IndexOf($args, '-Vn') + 1]
+  if ($header -match $sorted_builds) { DxcSorted @args }
 }
 # NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/RTXDI-Library: commit
 # b67f61cd0bfa6792acbf5429bb29a68ee5cdd808) for ReSTIR GI's boiling filter and PT DI when it sits unmodified in
@@ -89,6 +99,14 @@ function Twin($arguments, $ending) {
   $arguments[[Array]::IndexOf($arguments, '-Vn') + 1] += $ending.ToUpper()
   $arguments
 }
+# A compute build's sorted twin: the same defines and PATH_REORDER, as a library with a ray generation shader (rt_d3d12.hpp Sorted).
+function DxcSorted {
+  $twin = (Twin @($args) '_ser') -replace '^cs_6_9$', 'lib_6_9' -replace '\\rt_path\.cs_6_5\.hlsl$', '\rt_path_ser.lib_6_9.hlsl'
+  $entry = [Array]::IndexOf($twin, '-E')
+  $twin = @($twin[0..($entry - 1)]) + @($twin[($entry + 2)..($twin.Count - 1)])
+  Dxc -D PATH_REORDER @twin
+  $sorted_twins.Add([IO.Path]::GetFileName($twin[[Array]::IndexOf($twin, '-Fh') + 1]))
+}
 # A build whose paths' hits have a surface, and _materials: the hits read the game's own textures and constants (RT_HIT_MATERIALS: rt_material_hits.hlsli;
 # rt_d3d12.hpp WithMaterials runs it while the scene has them).
 $material_twins = [Collections.Generic.List[string]]::new()
@@ -100,8 +118,8 @@ function DxcMaterials {
   $material_twins.Add([IO.Path]::GetFileName($twin[[Array]::IndexOf($twin, '-Fh') + 1]))
 }
 function DxcHits {
-  # The test rows and Path Tracing SER have no materials; the cache fill's cells keep a surface's mean colour.
-  $compile = if ($args -contains 'PATH_TEST_ROWS' -or $args -contains 'PATH_REORDER' -or $args[-1] -like '*\rt_cache_fill.cs_6_5.hlsl') { 'Dxc' } else { 'DxcMaterials' }
+  # The test rows have no materials; the cache fill's cells keep a surface's mean colour.
+  $compile = if ($args -contains 'PATH_TEST_ROWS' -or $args[-1] -like '*\rt_cache_fill.cs_6_5.hlsl') { 'Dxc' } else { 'DxcMaterials' }
   & $compile @firefly @args
   if (-not $neeat_paths) { return }
   $twin = Twin @($args) '_neeat'
@@ -162,7 +180,7 @@ DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MIC
 # (REUSE_BALANCED_RAYTRACED: G1 Raytraced; its Basic is the plain builds since R-1940) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections, of their one sample a pixel and of
 # Own ReSTIR's reservoirs (rt_path.hlsli BACK_FACING_COSINE at 0.05, RTXPT's; the builds above keep 1e-3).
 # The test rows' twins (PATH_TEST_ROWS: Sky Light at Path End and Short Ray Light Fix, rt_path.hlsli): of the paths, of
-# their one ray a texel and of every reflection build above (with SHaRC its paths' below), made on the first request
+# their one ray a texel and of every reflection build above (not of SHaRC's: rt_d3d12.hpp paths_read_sharc), made on the first request
 # that asks (rt_d3d12.hpp rows_twins_), so every other build stays hab's code.
 # RENODX_TW_REFERENCE_BUILD set: ReSTIR GI's test switches' too (REUSE_TESTS: the paths and the
 # reuse with PT DI step 2's suspects and bias correction, rt_path.hlsli REUSE_SUSPECTS; tests only, a player's helper has none).
@@ -313,10 +331,6 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
   $recorder_include = @("-imsvc$root\external\json\single_include")
 }
 Dxc -nologo -T cs_6_0 -E main -O3 -Fh "$out\fg_ui.h" -Vn FG_UI "$PSScriptRoot\fg_ui.cs_6_0.hlsl"
-# Path Tracing SER's paths built as the compute ones: the general build, the one of one ray a texel and its ReSTIR GI one (GI_RTXDI).
-DxcHits -nologo -T lib_6_9 -O3 @regir -D OPACITY_MICROMAPS -D PATH_REORDER -Fh "$out\rt_path_ser.h" -Vn RT_PATH_SER "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
-DxcHits -nologo -T lib_6_9 -O3 @regir -D OPACITY_MICROMAPS -D PATH_REORDER -D PATH_ONE_SAMPLE -Fh "$out\rt_path_ser_one.h" -Vn RT_PATH_SER_ONE "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
-DxcHits -nologo -T lib_6_9 -O3 @regir -D OPACITY_MICROMAPS -D PATH_REORDER -D PATH_ONE_SAMPLE -D GI_RTXDI -Fh "$out\rt_path_ser_gi.h" -Vn RT_PATH_SER_GI "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
 # NVIDIA's SHaRC 1.8.3 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/SHARC: its untagged main commit 4e21b585 "v1.8.3";
 # 1.6.5 was a release) for SHaRC Radiance Cache: fetched into build\downloads\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585 when
 # missing, unmodified with NVIDIA's licence (never committed here), its headers compiled into the paths' SHaRC variants
@@ -366,10 +380,7 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   $sharc_reflect += @(@('rt_path.cs_6_5', 'SHARC_QUERY=1 REFLECT_RESERVOIR', 'rt_reflect_reservoir_sharc', 'RT_REFLECT_RESERVOIR_SHARC'),
                       @('rt_path.cs_6_5', 'SHARC_QUERY=1 REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f', 'rt_reflect_reservoir_graze_sharc', 'RT_REFLECT_RESERVOIR_GRAZE_SHARC'))
   foreach ($sharc_shader in $sharc_reflect + @(@('rt_path.cs_6_5', 'SHARC_QUERY=1', 'rt_path_sharc', 'RT_PATH_SHARC'), @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_sharc_one', 'RT_PATH_SHARC_ONE'),
-                              @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_TEST_ROWS', 'rt_path_sharc_rows', 'RT_PATH_SHARC_ROWS'),
-                              @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE PATH_TEST_ROWS', 'rt_path_sharc_one_rows', 'RT_PATH_SHARC_ONE_ROWS'),
                               @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE GI_RTXDI', 'rt_path_sharc_gi', 'RT_PATH_SHARC_GI'),
-                              @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE GI_RTXDI PATH_TEST_ROWS', 'rt_path_sharc_gi_rows', 'RT_PATH_SHARC_GI_ROWS'),
                               @('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update', 'RT_SHARC_UPDATE'),
                               @('rt_sharc_update', "SHARC_UPDATE=1 $sharc_depth_3", 'rt_sharc_update_d3r2', 'RT_SHARC_UPDATE_D3R2'),
                               @('rt_sharc_resolve', '', 'rt_sharc_resolve', 'RT_SHARC_RESOLVE'))) {
@@ -686,7 +697,6 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
     $own = $rays[1]
     DxcHits -nologo -T cs_6_5 -E main -O3 @regir -D NRD_HIT_CLAMP @own -Fh "$out\rt_path$($rays[0])_nrd.h" -Vn "RT_PATH$($rays[0].ToUpper())_NRD" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
     DxcHits -nologo -T cs_6_9 -E main -O3 @regir -D NRD_HIT_CLAMP @own -D OPACITY_MICROMAPS -Fh "$out\rt_path$($rays[0])_nrd_omm.h" -Vn "RT_PATH$($rays[0].ToUpper())_NRD_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-    DxcHits -nologo -T lib_6_9 -O3 @regir -D NRD_HIT_CLAMP @own -D OPACITY_MICROMAPS -D PATH_REORDER -Fh "$out\rt_path_ser$($rays[0])_nrd.h" -Vn "RT_PATH_SER$($rays[0].ToUpper())_NRD" "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
     if (Test-Path "$sharc\include\SharcCommon.h") {
       DxcSharc rt_path.cs_6_5 "rt_path_sharc$($rays[0])_nrd" "RT_PATH_SHARC$($rays[0].ToUpper())_NRD" -D SHARC_QUERY=1 -D NRD_HIT_CLAMP @own @regir
     }
@@ -852,6 +862,10 @@ public static class ShaderHeaders {
   WriteTwins 'rt_neeat_twins.h' 'pick the torches by NEE-AT' '_neeat' ([ordered]@{ NEEAT_TWINS = @($kernels.Keys | Where-Object { $_ -match '_neeat\.h$' }) })
   WriteTwins 'rt_material_twins.h' "read the game's own materials" '_materials' ([ordered]@{ MATERIAL_TWINS = @($material_twins -notlike 'rt_pt_*')
                                                                                               PT_MATERIAL_TWINS = @($material_twins -like 'rt_pt_*') })
+  WriteTwins 'rt_sorted_twins.h' 'are sorted (Shader Execution Reordering)' '_ser' ([ordered]@{ SORTED_TWINS = @($sorted_twins) })
+  # Their names in the same order, for the log.
+  [IO.File]::AppendAllText("$out\kernels\rt_sorted_twins.h", "namespace twattila::dlaa_helper {`ninline constexpr const char* SORTED_TWIN_NAMES[] = {`n" +
+    -join ($sorted_twins | ForEach-Object { "    `"$($_ -replace '\.h$', '')`",`n" }) + "};`n}  // namespace twattila::dlaa_helper`n")
   & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /c /O2 /MT /EHsc /Gw /Brepro -D_ITERATOR_DEBUG_LEVEL=0 -Wno-c23-extensions "/clang:-ffile-prefix-map=$out=out" "$out\kernels.cpp" "/Fo$out/"
   if ($LASTEXITCODE -ne 0) { throw "kernels.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
   & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @($regir_cpp -notlike '*.cpp') "/I$out\kernels" "/I$out" "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" "/Fo$out/"

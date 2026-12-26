@@ -1791,7 +1791,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Hit Materials (Experimental)",
           .section = section,
-          .tooltip = "Rays see the game's own textures on buildings, trees and grass. Costs some fps. Path Tracing SER is off with it.",
+          .tooltip = "Rays see the game's own textures on buildings, trees and grass. Costs some fps.",
           .is_visible = [] { return false; },  // until a picture uses them (its key works, for tests)
       });
     }
@@ -2181,8 +2181,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     const auto traced_by_paths = [b] { return GiMethodOf(b) >= GI_FIRST_PATHS; };
     const auto more_paths = more(&more_gi, traced_by_paths);
     const auto more_reuse = more(&more_gi, unless_restir_pt(path_gi));
-    // Not with ReSTIR PT: its passes and the reflections are compute shaders, which nothing reorders.
-    page.Take({.match = "RayTracedPathSer", .section = section, .shown = more(&more_gi, unless_restir_pt(traced_by_paths)), .label = "Shader Execution Reordering", .dxr12 = true});
+    // With ReSTIR PT too: SHaRC's own rays are sorted there; its passes and the reflections are compute shaders, which nothing reorders.
+    page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_paths, .label = "Shader Execution Reordering", .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache",
                .more_tooltip = (b.unified ? "\nWith ReSTIR PT: for the reflections, and the colours of what is off screen." : ""), .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
@@ -2199,9 +2199,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = 0.f,
         .label = "Short Ray Light Fix (Experimental)",
         .section = section,
-        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground.\n"
-                   "Little or no effect with SHaRC Radiance Cache on: it already does this. Costs a little.\n"
-                   "Turns Shader Execution Reordering off.",
+        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
+                   "No effect with SHaRC Radiance Cache on: it already does this.",
         .labels = {"Off", "On"},
         .is_visible = more_reuse,
     });

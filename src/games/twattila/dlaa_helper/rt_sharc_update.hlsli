@@ -87,6 +87,7 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
 #endif
   [loop]
   for (uint vertex = 0u; vertex <= SHARC_BOUNCES + 1u; ++vertex) {
+    SER_BEGIN
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
@@ -94,6 +95,7 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     ray.TMax = SHARC_RAY_LENGTH;
     TRACE_SURFACE(query, ray)
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+      SER_CHECK(0u)
       if (vertex != 0u) {
 #if defined(SHARC_ROOM)
         float3 sky = SharcInput(RoomSky());
@@ -112,7 +114,14 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
       }
       break;
     }
-    if (vertex > SHARC_BOUNCES) break;
+    if (vertex > SHARC_BOUNCES) {
+      SER_CHECK(0u)
+      break;
+    }
+    // Not the camera's own hit [NV: RTXPT PathTracerHandleHit.hlsli:165-166]; every hit from here on is lit and stored: no end to tell.
+    if (vertex != 0u) {
+      PATH_SORT_BY_HIT
+    }
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     const SurfacePoint surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
                                                        query.CommittedObjectToWorld3x4(), direction);
@@ -215,7 +224,11 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     const float scatter_share = through ? transmittance : (1.f - transmittance);
     cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
 #endif
+    SER_CHECK((vertex != 0u) ? 1u : 0u)
   }
+#if defined(PATH_REORDER) && defined(CONTROL_SER_TOLD)
+  if (ser_wrong && writes) SharcUpdateMiss(sharc, state, SharcLimited(state, 1.f));
+#endif
   return arriving;
 }
 

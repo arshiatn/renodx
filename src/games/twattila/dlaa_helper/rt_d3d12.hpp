@@ -123,11 +123,8 @@
 #include "rt_path_nrd_omm.h"               // dxc -Fh (build.ps1)
 #include "rt_path_one_nrd.h"               // dxc -Fh (build.ps1)
 #include "rt_path_one_nrd_omm.h"           // dxc -Fh (build.ps1)
-#include "rt_path_ser_nrd.h"               // dxc -Fh (build.ps1)
-#include "rt_path_ser_one_nrd.h"           // dxc -Fh (build.ps1)
 #include "rt_path_gi_nrd.h"                // dxc -Fh (build.ps1)
 #include "rt_path_gi_nrd_omm.h"            // dxc -Fh (build.ps1)
-#include "rt_path_ser_gi_nrd.h"            // dxc -Fh (build.ps1)
 #include "rt_nrd_front_REFLECT.h"          // dxc -Fh (build.ps1)
 #include "rt_nrd_front_REFLECT_OCCLUSION.h"   // dxc -Fh (build.ps1)
 #include "rt_nrd_front_SUN.h"              // dxc -Fh (build.ps1)
@@ -156,12 +153,10 @@
 #include "rt_path_gi_omm.h"       // dxc -Fh (build.ps1)
 #include "rt_path_gi_rows.h"      // dxc -Fh (build.ps1)
 #include "rt_path_gi_rows_omm.h"  // dxc -Fh (build.ps1)
-#include "rt_path_ser_gi.h"       // dxc -Fh (build.ps1)
-#include "rt_path_ser.h"          // dxc -Fh (build.ps1)
-#include "rt_path_ser_one.h"      // dxc -Fh (build.ps1)
 #include "rt_place.h"             // dxc -Fh (build.ps1)
 #include "rt_place_materials.h"   // dxc -Fh (build.ps1)
 #include "rt_material_twins.h"    // build.ps1 DxcMaterials' pairs
+#include "rt_sorted_twins.h"      // build.ps1 DxcSorted's pairs and their names
 #include "rt_material_draws.h"    // dxc -Fh (build.ps1)
 #include "rt_kept_boxes.h"        // dxc -Fh (build.ps1)
 #include "rt_smoke_boxes.h"       // dxc -Fh (build.ps1)
@@ -267,14 +262,8 @@
 #include "rt_path_sharc_omm.h"
 #include "rt_path_sharc_one.h"
 #include "rt_path_sharc_one_omm.h"
-#include "rt_path_sharc_rows.h"
-#include "rt_path_sharc_rows_omm.h"
-#include "rt_path_sharc_one_rows.h"
-#include "rt_path_sharc_one_rows_omm.h"
 #include "rt_path_sharc_gi.h"
 #include "rt_path_sharc_gi_omm.h"
-#include "rt_path_sharc_gi_rows.h"
-#include "rt_path_sharc_gi_rows_omm.h"
 #if defined(RENODX_NRD)
 #include "rt_path_sharc_nrd.h"
 #include "rt_path_sharc_nrd_omm.h"
@@ -626,8 +615,7 @@
 // cache and the learned lighting for what the screen never saw), and a third request traces reflections and specular
 // occlusion. All run as compute shaders (DXR 1.2's shader execution reordering made each pass slower in the harness at
 // 640 x 360 to 4K, with and without clutter in view: the paths' hits need lookups, not divergent shading); Path Tracing
-// SER (Experimental, v105) runs the paths as ray generation shaders that reorder at every surface hit (rt_path_ser)
-// for tests in the game's cities. With
+// SER runs the paths and SHaRC's update as ray generation shaders that reorder at every surface hit. With
 // NVAPI's cluster operations (RTX Mega Geometry; set RENODX_TW_NO_CLUSTERS to turn them off) the units are built each
 // frame as clusters (CLAS) into one cluster BLAS instead of the refitted BLAS; compact draws (bridge v16: a draw's
 // vertices streamed once each, its cluster set sent once and kept in a pool) become clusters on the GPU
@@ -1218,6 +1206,16 @@ class RtScene12 {
              // The masks' samplers out of the heap [spec: HLSL_SM_6_6_DynamicResources.md "Device Capability"].
              && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &binding, sizeof(binding)))
              && binding.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
+    // Whether the driver really sorts at MaybeReorderThread, which may do nothing [DirectX-Specs d3d/Raytracing.md:1276-1305]. The Windows
+    // SDK's d3d12.h (10.0.28000) has no OPTIONS22 yet: number and struct from the Agility SDK 1.621.0's d3d12.h:2774, :3351-3357.
+    struct {
+      BOOL ShaderExecutionReorderingActuallyReorders;
+      BOOL CreateByteOffsetViewsSupported;
+      UINT Max1DDispatchSize;
+      UINT Max1DDispatchMeshSize;
+    } options22 = {};
+    reorders_ = dxr12_ && SUCCEEDED(device_->CheckFeatureSupport(static_cast<D3D12_FEATURE>(65), &options22, sizeof(options22)))
+                && options22.ShaderExecutionReorderingActuallyReorders != FALSE;
     // SHaRC's shaders: 64-bit atomics on its buffers (shader model 6.6) and 16-bit types.
     D3D12_FEATURE_DATA_SHADER_MODEL sharc_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_6};
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 sharc_int64 = {};
@@ -2201,6 +2199,8 @@ class RtScene12 {
       neeat_twins_.clear();
 #endif
       material_twins_.clear();
+      sorted_twins_.clear();
+      reorders_ = false;
       if (dxr12_reported) {
         make_ahead();  // the DXR 1.1 builds of all of them
       }
@@ -2532,21 +2532,6 @@ class RtScene12 {
                       && MakePso(RT_BODY_LINKS, sizeof(RT_BODY_LINKS), &body_links_pipeline_)
                       && (!clusters_ || MakePso(RT_COMPACT_BODIES, sizeof(RT_COMPACT_BODIES), &compact_bodies_pipeline_));
 #endif
-    // DXR 1.2: the paths as ray generation shaders for Path Tracing SER (none: their compute shaders).
-    if (dxr12_) {
-      MakeSerPaths({RT_PATH_SER, RT_PATH_SER_ONE, RT_PATH_SER_GI}, std::addressof(path_ser_));
-#if defined(RENODX_NEEAT)
-      MakeSerPaths({RT_PATH_SER_NEEAT, RT_PATH_SER_ONE_NEEAT, RT_PATH_SER_GI_NEEAT}, std::addressof(path_ser_neeat_));
-#endif
-#if defined(RENODX_NRD)
-      if (path_ser_.general) {
-        MakeSerPaths({RT_PATH_SER_NRD, RT_PATH_SER_ONE_NRD, RT_PATH_SER_GI_NRD}, std::addressof(nrd_path_ser_));
-#if defined(RENODX_NEEAT)
-        MakeSerPaths({RT_PATH_SER_NRD_NEEAT, RT_PATH_SER_ONE_NRD_NEEAT, RT_PATH_SER_GI_NRD_NEEAT}, std::addressof(nrd_path_ser_neeat_));
-#endif
-      }
-#endif
-    }
     if (clusters_ && !MakePso(std::data(RT_SWAY), std::size(RT_SWAY), &sway_pipeline_)) sway_pipeline_.Reset();
 #if defined(RENODX_PATH_PROBE)
     if (!(dxr12_ ? MakePso(std::data(RT_PATH_PROBE_OMM), std::size(RT_PATH_PROBE_OMM), &path_probe_pipeline_)
@@ -2840,7 +2825,7 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(nullptr, nullptr, &uvs_written, Descriptor(UNUSED_U5));
     WriteNullPathDescriptors();
     status_ = std::format("Ray tracing ready ({}{}{}; {}{})", dxr12_ ? "DXR 1.2: opacity micromaps" : "DXR 1.1",
-                          std::string(path_ser_.general ? ", shader execution reordering" : "") + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: " + sharc_failed_))
+                          std::string(reorders_ ? ", shader execution reordering" : (dxr12_ ? ", the driver sorts no rays" : "")) + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: " + sharc_failed_))
                               + (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
 #if defined(RENODX_REGIR) && defined(RENODX_SHARC)
                               // pd3c_ Nit 2: the paths then take T2's lights while the SHaRC update takes LocalLights'.
@@ -4144,7 +4129,7 @@ class RtScene12 {
         nvapi("ptlas_buffers", [](RtScene12* scene) { return scene->ptlas_buffers_.data(); }, 2),
         nvapi("ptlas_scratch", [](RtScene12* scene) { return std::addressof(scene->ptlas_scratch_); }),
         buffer("vertices_copy", [](RtScene12* scene) { return std::addressof(scene->vertices_); }),
-        buffer("path_ser_table", [](RtScene12* scene) { return std::addressof(scene->path_ser_.table); }),
+        buffer("path_ser_table", [](RtScene12* scene) { return std::addressof(scene->sorted_table_); }),
     };
   }
 
@@ -9215,7 +9200,11 @@ class RtScene12 {
         // The test rows (Sky Light at Path End, Short Ray Light Fix): the paths' and reflections' PATH_TEST_ROWS twins, made
         // on the first request that asks (the developer's rows: not made ahead, a cold shader cache compiles them here), then
         // swapped in while a request asks and out while one does not; a failed build: the rows off, said once.
-        bool test_rows = !rows_failed_ && (requested & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
+        // Not where the paths read SHaRC: they light a first surface by its own light at any distance [NV: RTX Remix
+        // integrator_indirect.slangh:938-951], all the fix does within 0.3 m (with rt_path.hlsli's fused reuse they take the screen's, and
+        // never knew the fix). So the paths' NRD builds run beside the row, too.
+        const bool paths_read_sharc = !reflections && sharc_path_pipeline_ && !sharc_refused_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0;
+        bool test_rows = !rows_failed_ && !paths_read_sharc && (requested & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
         if (test_rows) {
           const std::chrono::steady_clock::time_point rows_started = std::chrono::steady_clock::now();
           size_t rows_made = 0;
@@ -9589,6 +9578,91 @@ class RtScene12 {
         };
         // And reads what it hits as this frame's scene has it.
         const auto hits_build = [&](ID3D12PipelineState* own) { return WithMaterials(torches_build(own)); };
+        // Shader Execution Reordering (bridge v18): the paths and SHaRC's update by the sorted twin of whichever build of theirs runs.
+        const bool sorts = reorders_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
+        // A pass that lights hits, a texel or block a ray: `own`'s 8 x 8 groups, or its sorted twin [NV: RTXPT
+        // Rtxpt/Sharc/SharcIntegration.cpp:447-455]. The twin is made on a compiler thread from the first request that asks; until it is
+        // ready, where it could not be made and where `own` has none (a test build, a swapped stem) `own` runs, the same picture
+        // [NV: RTXPT PTPipelineBaker.cpp:571, :725-740: a variant is made off the frame's thread and used once ready].
+        const auto dispatch_hits = [&](ID3D12PipelineState* own, uint32_t hits_width, uint32_t hits_height) {
+          SortedTwin* twin = nullptr;
+          if (sorts) {
+            if (const auto found = sorted_twins_.find(own); found != sorted_twins_.end()) {
+              twin = &found->second;
+            } else if (!std::exchange(unsorted_said_, true)) {
+              slow_report_ += std::format("{}[TW ray tracing] Shader Execution Reordering: a build that runs has no sorted twin (a test build or a swapped stem).",
+                                          (slow_report_.empty() ? "" : "\n"));
+            }
+          }
+          if (twin != nullptr && !std::exchange(twin->asked, true)) {
+            if (!sorted_table_) {
+              sorted_table_ = Buffer(SORTED_RECORD * std::size(SORTED_TWINS), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+              if (sorted_table_ && FAILED(sorted_table_->Map(0, nullptr, reinterpret_cast<void**>(&sorted_records_)))) {
+                sorted_table_.Reset();
+              }
+            }
+            if (sorted_table_) {
+              twin->making = std::async(std::launch::async, [this, index = twin->index] {
+                ComPtr<ID3D12StateObject> made;
+                OnCompilerThreads(1, [&](size_t) {
+                  const std::span<const unsigned char> code = SORTED_TWINS[index].second;
+                  D3D12_EXPORT_DESC ray_generation = {.Name = L"SortedRayGen"};
+                  const D3D12_DXIL_LIBRARY_DESC library = {.DXILLibrary = {.pShaderBytecode = code.data(), .BytecodeLength = code.size()},
+                                                           .NumExports = 1,
+                                                           .pExports = &ray_generation};
+                  // No TraceRay: nothing is carried [dev: RTXPT's path payload].
+                  const D3D12_RAYTRACING_SHADER_CONFIG shader_config = {.MaxPayloadSizeInBytes = 4, .MaxAttributeSizeInBytes = 8};
+                  const D3D12_RAYTRACING_PIPELINE_CONFIG1 pipeline_config = {.MaxTraceRecursionDepth = 1,
+                                                                             .Flags = D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS};
+                  const D3D12_GLOBAL_ROOT_SIGNATURE global = {.pGlobalRootSignature = root_signature_.Get()};
+                  const std::array<D3D12_STATE_SUBOBJECT, 4> subobjects = {{
+                      {.Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, .pDesc = &library},
+                      {.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, .pDesc = &shader_config},
+                      {.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1, .pDesc = &pipeline_config},
+                      {.Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, .pDesc = &global},
+                  }};
+                  const D3D12_STATE_OBJECT_DESC state_desc = {.Type = D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,
+                                                              .NumSubobjects = static_cast<UINT>(subobjects.size()),
+                                                              .pSubobjects = subobjects.data()};
+                  ComPtr<ID3D12StateObjectProperties> properties;
+                  if (FAILED(device_->CreateStateObject(&state_desc, IID_PPV_ARGS(made.GetAddressOf()))) || FAILED(made.As(&properties))) {
+                    made.Reset();
+                    return;
+                  }
+                  if (const void* identifier = properties->GetShaderIdentifier(ray_generation.Name); identifier != nullptr) {
+                    std::memcpy(sorted_records_ + (SORTED_RECORD * index), identifier, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
+                  } else {
+                    made.Reset();
+                  }
+                });
+                return made;
+              });
+            } else if (!std::exchange(unsorted_said_, true)) {
+              slow_report_ += std::format("{}[TW ray tracing] Shader Execution Reordering: no memory for its table, the compute builds run.",
+                                          (slow_report_.empty() ? "" : "\n"));
+            }
+          }
+          // Waited for in the lock step (a recording, a play), as the modes' pipelines (TakePipelines).
+          if (twin != nullptr && twin->making.valid() && (Lockstep() || twin->making.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+            twin->state = twin->making.get();
+            slow_report_ += std::format("{}[TW ray tracing] Shader Execution Reordering: {} {}", (slow_report_.empty() ? "" : "\n"), SORTED_TWIN_NAMES[twin->index],
+                                        (twin->state ? "runs." : "could not be made: its compute build runs."));
+          }
+          if (twin != nullptr && twin->state) {
+            list->SetPipelineState1(twin->state.Get());
+            const D3D12_DISPATCH_RAYS_DESC rays = {
+                .RayGenerationShaderRecord = {.StartAddress = sorted_table_->GetGPUVirtualAddress() + (SORTED_RECORD * twin->index),
+                                              .SizeInBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES},
+                .Width = hits_width,
+                .Height = hits_height,
+                .Depth = 1,
+            };
+            list->DispatchRays(&rays);
+          } else {
+            list->SetPipelineState(own);
+            list->Dispatch((hits_width + 7) / 8, (hits_height + 7) / 8, 1);
+          }
+        };
         // Their soft shadows under Ray Reconstruction: the lights' radius (rt_path.hlsli ReuseTexel's rays to their disk).
         // SHaRC's passes take it with every denoiser (rt_path.hlsli HitTorchLight), and real torches (kind bit RT_LIGHT_REAL; a frame's have
         // one form) and NEE-AT's in every pass: they are spheres [NV: RTXPT PolymorphicLight.hlsli:107].
@@ -10726,9 +10800,8 @@ class RtScene12 {
               const auto to_count = Transition(sharc_records_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
               list->ResourceBarrier(1, &to_count);
             }
-            list->SetPipelineState(hits_build(update_state.Get()));
             set_light_size(shared.rt_light_size);
-            list->Dispatch((sharc_grid.blocks[0] + 7) / 8, (sharc_grid.blocks[1] + 7) / 8, 1);
+            dispatch_hits(hits_build(update_state.Get()), sharc_grid.blocks[0], sharc_grid.blocks[1]);
             set_light_size(carried_light_size);
             list->ResourceBarrier(1, &uav_barrier);
             list->SetPipelineState(sharc_resolve_pipeline_.Get());
@@ -10786,12 +10859,8 @@ class RtScene12 {
 #endif
         ProfileStamp(list, slot_index, 0);
         Mark(list, L"path tracing");
-        // With Path Tracing SER (bridge v18) the paths' ray generation shaders.
-        // Not with the test rows: their compute twins (SER only regroups the same paths). Nor in the unified mode's GI (no SER
-        // twin yet): its compute paths.
-        const SerPaths* ser_paths = std::addressof(path_ser_);
 #if defined(RENODX_NRD)
-        // NRD's Light Bounce takes the paths' NRD builds (with SER its own library alone: not made, their compute twins).
+        // NRD's Light Bounce takes the paths' NRD builds.
         // Not beside AMD, which takes a ray's own distance: theirs is compressed for REBLUR (rt_path.hlsli NRD_HIT_CLAMP). ReSTIR PT
         // leaves its own first ray's, uncompressed (PT_NRD).
 #if defined(CONTROL_PT_NRD_COMPRESSED)  // tests only: its metres read as compressed numbers
@@ -10799,26 +10868,7 @@ class RtScene12 {
 #else
         const bool nrd_paths = nrd_light && !rrg_runs && !unified_gi && !test_rows && !pt_module;
 #endif
-        if (nrd_paths) {
-          ser_paths = std::addressof(nrd_path_ser_);
-        }
 #endif
-#if defined(RENODX_NEEAT)
-        if (neeat_paths) {
-          const bool made_without = ser_paths->general != nullptr;
-          ser_paths = std::addressof((ser_paths == std::addressof(path_ser_)) ? path_ser_neeat_ : nrd_path_ser_neeat_);
-          if (made_without && !ser_paths->general && (requested & dlaa_bridge::RT_PATH_SER) != 0 && !std::exchange(neeat_ser_said_, true)) {
-            slow_report_ += std::format("{}[TW ray tracing] Path Tracing SER: its paths that pick torches by NEE-AT failed: their compute builds run.", (slow_report_.empty() ? "" : "\n"));
-          }
-        }
-#endif
-        // SHaRC's paths are compute builds alone (below): with it their own NRD twins, not SER's.
-        const bool ser_ready = !sharc && !unified_gi && !test_rows && (gi_rtxdi ? ser_paths->gi : ser_paths->general) && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
-        // Its libraries have no build that reads the materials: the compute ones, which have.
-        const bool ser = ser_ready && !HitsReadMaterials();
-        if (ser_ready && !ser && path_traced && !std::exchange(material_ser_said_, true)) {
-          slow_report_ += std::format("{}[TW ray tracing] Path Tracing SER: off while the hits read the game's materials: the paths' compute builds run.", (slow_report_.empty() ? "" : "\n"));
-        }
         // One ray a texel: its own build (the same picture in fewer registers).
         const ComPtr<ID3D12PipelineState>* path_build = std::addressof(path_pipeline_);
         if (sharc) {
@@ -10831,8 +10881,8 @@ class RtScene12 {
         }
         ID3D12PipelineState* path_state = path_build->Get();
 #if defined(RENODX_NRD)
-        bool nrd_build = nrd_paths && ser;
-        if (nrd_paths && !ser) {
+        bool nrd_build = false;
+        if (nrd_paths) {
           // Its build for NRD (nrd_path_twins_), taken at its first use; `path_build` itself where that failed (said).
           const auto twin = std::ranges::find(nrd_path_twins_, path_build, &NrdPathTwin::own);
           if (twin != nrd_path_twins_.end() && !std::exchange(twin->tried, true)) {
@@ -11010,33 +11060,14 @@ class RtScene12 {
           list->SetPipelineState(hits_build(path_tests_pipeline_.Get()));
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         } else if (path_traced && sharc) {
-          list->SetPipelineState(hits_build(path_state));
           set_light_size(shared.rt_light_size);
-          list->Dispatch((paths_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
+          dispatch_hits(hits_build(path_state), paths_width, shared.rt_bounce_height);
           set_light_size(carried_light_size);
-        } else if (path_traced && ser) {
-          // One ray a texel: its own build, as the compute paths'.
-          ID3D12StateObject* state = ser_paths->general.Get();
-          uint64_t record = 0;
-          if (gi_rtxdi) {
-            state = ser_paths->gi.Get();
-            record = PATH_SER_RECORD * 2;
-          } else if (constants.samples == 1 && ser_paths->one) {
-            state = ser_paths->one.Get();
-            record = PATH_SER_RECORD;
-          }
-          list->SetPipelineState1(state);
-          const D3D12_DISPATCH_RAYS_DESC rays = {
-              .RayGenerationShaderRecord = {.StartAddress = ser_paths->table->GetGPUVirtualAddress() + record,
-                                            .SizeInBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES},
-              .Width = paths_width,
-              .Height = shared.rt_bounce_height,
-              .Depth = 1,
-          };
-          list->DispatchRays(&rays);
-        } else if (path_traced) {
-          list->SetPipelineState(unified_gi ? gi_state(path_state) : hits_build(path_state));
+        } else if (path_traced && unified_gi) {
+          list->SetPipelineState(gi_state(path_state));
           list->Dispatch((paths_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
+        } else if (path_traced) {
+          dispatch_hits(hits_build(path_state), paths_width, shared.rt_bounce_height);
         } else if (fills_cache) {
           Mark(list, L"bounce");
           list->SetPipelineState(bounce_pipeline);
@@ -12467,6 +12498,9 @@ class RtScene12 {
     if (cluster_growing_.valid()) cluster_growing_.wait();
     if (clas_growing_.valid()) clas_growing_.wait();
 #endif
+    for (auto& [own, twin] : sorted_twins_) {
+      if (twin.making.valid()) twin.making.wait();
+    }
     // The unified mode's and ReSTIR PT's pipeline workers use the device: done before the scene's device goes (a removed device held by
     // a running worker would block the next scene's, A10.2). Side by side, so one pipeline's time.
     unified_stop_ = true;
@@ -27200,57 +27234,8 @@ class RtScene12 {
     }
   }
 
-  // Path Tracing SER's state objects (the general build, the one of one ray a texel, ReSTIR GI's in RTXDI's form) and their
-  // records in `table`, PATH_SER_RECORD apart in that order. All null where the general one fails.
-  struct SerPaths {
-    ComPtr<ID3D12StateObject> general;
-    ComPtr<ID3D12StateObject> one;
-    ComPtr<ID3D12StateObject> gi;
-    ComPtr<ID3D12Resource> table;
-  };
-  void MakeSerPaths(const std::array<std::span<const unsigned char>, 3>& codes, SerPaths* paths) {
-    const D3D12_EXPORT_DESC ray_generation = {.Name = L"PathTraceRayGen"};
-    const D3D12_RAYTRACING_SHADER_CONFIG shader_config = {.MaxPayloadSizeInBytes = 4, .MaxAttributeSizeInBytes = 8};
-    const D3D12_RAYTRACING_PIPELINE_CONFIG1 pipeline_config = {.MaxTraceRecursionDepth = 1,
-                                                               .Flags = D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS};
-    const D3D12_GLOBAL_ROOT_SIGNATURE global = {.pGlobalRootSignature = root_signature_.Get()};
-    const std::array<ComPtr<ID3D12StateObject>*, 3> states = {&paths->general, &paths->one, &paths->gi};
-    uint8_t* records = nullptr;
-    paths->table = Buffer(PATH_SER_RECORD * states.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-    if (!paths->table || FAILED(paths->table->Map(0, nullptr, reinterpret_cast<void**>(&records)))) {
-      paths->table.Reset();
-      return;
-    }
-    programs_.fetch_add(uint64_t{states.size()} << 32);
-    // As Initialize's pipelines (each thread writes only its own state and record).
-    OnCompilerThreads(states.size(), [&](size_t index) {
-      const D3D12_DXIL_LIBRARY_DESC library = {.DXILLibrary = {.pShaderBytecode = codes[index].data(), .BytecodeLength = codes[index].size()},
-                                               .NumExports = 1,
-                                               .pExports = const_cast<D3D12_EXPORT_DESC*>(&ray_generation)};
-      const std::array<D3D12_STATE_SUBOBJECT, 4> subobjects = {{
-          {.Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, .pDesc = &library},
-          {.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, .pDesc = &shader_config},
-          {.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1, .pDesc = &pipeline_config},
-          {.Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, .pDesc = &global},
-      }};
-      const D3D12_STATE_OBJECT_DESC state_desc = {.Type = D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,
-                                                  .NumSubobjects = static_cast<UINT>(subobjects.size()),
-                                                  .pSubobjects = subobjects.data()};
-      ComPtr<ID3D12StateObjectProperties> properties;
-      if (SUCCEEDED(device_->CreateStateObject(&state_desc, IID_PPV_ARGS(states[index]->GetAddressOf())))
-          && SUCCEEDED(states[index]->As(&properties)) && properties->GetShaderIdentifier(L"PathTraceRayGen") != nullptr) {
-        std::memcpy(records + (PATH_SER_RECORD * index), properties->GetShaderIdentifier(L"PathTraceRayGen"), D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
-      } else {
-        states[index]->Reset();
-      }
-      programs_.fetch_add(1);
-    });
-    paths->table->Unmap(0, nullptr);
-    if (!paths->general) *paths = {};
-  }
-
   // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
-  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, neeat_twins_ and material_twins_ for a
+  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, neeat_twins_, material_twins_ and sorted_twins_ for a
   // build that has a twin and slow_report_ for a caller without `result`: none of the worker's); the RECORDER build keeps its DXIL. `result`
   // (optional): CreateComputePipelineState's HRESULT, for a caller that names it.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
@@ -27263,6 +27248,9 @@ class RtScene12 {
 #endif
       if (const auto twin = TwinOf(MATERIAL_TWINS, code); !twin.empty()) {
         material_twins_.insert_or_assign(state->Get(), HitTwin{.code = twin});
+      }
+      if (const auto twin = std::ranges::find_if(SORTED_TWINS, [&](const auto& pair) { return pair.first.data() == code; }); twin != std::end(SORTED_TWINS)) {
+        sorted_twins_.insert_or_assign(state->Get(), SortedTwin{.own = *state, .index = static_cast<size_t>(twin - std::begin(SORTED_TWINS))});
       }
     };
 #if defined(RENODX_RECORDER)
@@ -30499,10 +30487,21 @@ class RtScene12 {
   bool whole_r8_said_ = false;       // RT_REFLECTION_WHOLE refused on an R8_UNORM specular occlusion said (Y19)
   bool filter_whole_tried_ = false;  // reflect_filter_whole_pipeline_ tried (the first R16_FLOAT occlusion's request, d7hc N2)
   bool whole_ran_said_ = false;      // the form the first request that asked RT_REFLECTION_WHOLE ran, said (R-2322 Y24 / Y28)
-  // Path Tracing SER (DXR 1.2; null: unavailable): the paths' ray generation shaders, the general build's and the one of
-  // one ray a texel's (PATH_ONE_SAMPLE), ReSTIR GI's in RTXDI's form (GI_RTXDI), their records PATH_SER_RECORD apart.
-  SerPaths path_ser_;
-  static constexpr uint64_t PATH_SER_RECORD = D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT;
+  // Shader Execution Reordering: whether the driver sorts, and the sorted twins (build.ps1 DxcSorted) of the paths' and SHaRC's update's builds by the
+  // build that runs (Paths' dispatch_hits), each one's record at its place in the table.
+  struct SortedTwin {
+    ComPtr<ID3D12PipelineState> own;  // the key, kept: no later pipeline gets its address
+    size_t index = 0;  // in SORTED_TWINS
+    ComPtr<ID3D12StateObject> state;
+    std::future<ComPtr<ID3D12StateObject>> making;
+    bool asked = false;
+  };
+  static constexpr uint64_t SORTED_RECORD = D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT;
+  bool reorders_ = false;
+  bool unsorted_said_ = false;
+  std::unordered_map<ID3D12PipelineState*, SortedTwin> sorted_twins_;
+  ComPtr<ID3D12Resource> sorted_table_;
+  uint8_t* sorted_records_ = nullptr;
   // SHaRC Radiance Cache (rt_sharc.hlsli; null pipelines: unavailable): the paths' SHaRC variants (the general one and
   // the one of one ray a texel, PATH_ONE_SAMPLE), its update and resolve,
   // its buffers (SHARC_ENTRIES each of SHARC_STRIDES: the keys, a frame's sums, the resolved light; made at first use and
@@ -30725,7 +30724,6 @@ class RtScene12 {
   };
   std::unordered_map<ID3D12PipelineState*, HitTwin> material_twins_;  // WithMaterials
   bool material_hits_said_ = false;
-  bool material_ser_said_ = false;
   bool hit_materials_refused_ = false;
   bool materials_on_ = false;  // the last trace's request
   bool material_pools_refused_ = false;  // by the last trace: RefuseHitMaterials waits for its list
@@ -30799,11 +30797,6 @@ class RtScene12 {
   std::set<std::string> neeat_swapped_;
   bool neeat_twin_failed_ = false;
   bool neeat_hits_said_ = false;
-  bool neeat_ser_said_ = false;
-  SerPaths path_ser_neeat_;  // Path Tracing SER's
-#if defined(RENODX_NRD)
-  SerPaths nrd_path_ser_neeat_;
-#endif
   uint64_t neeat_refused_pixels_ = UINT64_MAX;
   std::array<uint32_t, 4> neeat_said_ = {};
 #endif
@@ -31011,11 +31004,6 @@ class RtScene12 {
       {.code = RT_REFLECT_RESERVOIR_GRAZE_ROWS, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_ROWS_OMM, .state = &reflect_reservoir_graze_pipeline_},
       {.code = RT_REFLECT_WHOLE_ROWS, .code_omm = RT_REFLECT_WHOLE_ROWS_OMM, .state = &reflect_whole_pipeline_},
       {.code = RT_REFLECT_ONE_WHOLE_ROWS, .code_omm = RT_REFLECT_ONE_WHOLE_ROWS_OMM, .state = &reflect_one_whole_pipeline_},
-#if defined(RENODX_SHARC)
-      {.code = RT_PATH_SHARC_ROWS, .code_omm = RT_PATH_SHARC_ROWS_OMM, .state = &sharc_path_pipeline_},
-      {.code = RT_PATH_SHARC_ONE_ROWS, .code_omm = RT_PATH_SHARC_ONE_ROWS_OMM, .state = &sharc_path_one_pipeline_},
-      {.code = RT_PATH_SHARC_GI_ROWS, .code_omm = RT_PATH_SHARC_GI_ROWS_OMM, .state = &sharc_path_gi_pipeline_},
-#endif
   };
 #if defined(RENODX_SHARC)
   // The reflections' builds that read SHaRC, by the build each stands for (build.ps1).
@@ -31062,7 +31050,6 @@ class RtScene12 {
       {.code = RT_PATH_SHARC_GI_NRD, .code_omm = RT_PATH_SHARC_GI_NRD_OMM, .own = &sharc_path_gi_pipeline_},
 #endif
   };
-  SerPaths nrd_path_ser_;  // Path Tracing SER's
   // Whether the last Light Bounce request NRD denoised left its light's own direction (`direction_written`): SH mode's pick.
   bool nrd_direction_written_ = true;
   uint32_t nrd_lights_frame_ = UINT32_MAX;  // the last one that asked for Torch and Fire Light in the Light Bounce

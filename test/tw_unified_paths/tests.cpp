@@ -902,18 +902,27 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.light_ratio = 1.f;
   EXPECT(with_game_torches && !range_at_real && !paths_at_real);
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
-  // SHaRC's paths have no reordered builds: the cache alone greys Shader Execution Reordering.
+  // In the mode SHaRC's update alone is sorted, and it runs for the reflections: without either the row is greyed.
+  const float reflections_before = std::exchange(rows.rays.reflections, 1.f);
   rows.rays.sharc = 1.f;
-  EXPECT(!enabled("RayTracedPathSer"));
+  const bool sorts_with_both = enabled("RayTracedPathSer");
+  rows.rays.reflections = 0.f;
+  const bool sorts_without_reflections = enabled("RayTracedPathSer");
+  rows.rays.reflections = 1.f;
   rows.rays.sharc = 0.f;
-  // Short Ray Light Fix does not run in the mode: a saved one greys Shader Execution Reordering at ReSTIR GI alone.
+  EXPECT(sorts_with_both && !sorts_without_reflections && !enabled("RayTracedPathSer"));
+  rows.rays.sharc = 1.f;
+  // Short Ray Light Fix has sorted builds of its own: on or saved, it greys Shader Execution Reordering nowhere.
   rows.rays.path_short_range = 1.f;
   const bool reorders_in_the_mode = enabled("RayTracedPathSer");
   page::ChooseGi(rows.bindings, page::GI_PATHS);
   page::ChooseAo(rows.bindings, page::AO_PATHS);
-  const bool reorders_without = enabled("RayTracedPathSer");
+  const bool reorders_with_short_rays = enabled("RayTracedPathSer");
   rows.rays.path_short_range = 0.f;
-  EXPECT(reorders_in_the_mode && !reorders_without && enabled("RayTracedPathSer"));
+  const bool reorders_with_sharc = enabled("RayTracedPathSer");
+  rows.rays.sharc = 0.f;
+  EXPECT(reorders_in_the_mode && reorders_with_short_rays && reorders_with_sharc && enabled("RayTracedPathSer"));
+  rows.rays.reflections = reflections_before;
   rows.rays.sharc = core::Sliders{}.sharc;
   // Without an upscaler no path is traced, whatever the slider's place.
   rows.aa.method = 0.f;
