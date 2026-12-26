@@ -128,6 +128,8 @@ A new field in a shared constants block reaches the hosts that upload that block
 
 **New callback on the sun draws**: say where in the run order it lands and why. Registration order is run order.
 
+**A mesh drawn twice at equal depth** (leaves, grass, sea): the same vertex shader in both draws, or `mad()` for each of the game's mads; `precise` splits them.
+
 **New caster family or capture row**: its line in the census of [rt-scene.md](references/rt-scene.md), with which pass draws it, its budget, its overflow answer, a log line and a harness stress mode. [scripts/caster_census.py](scripts/caster_census.py) `--whole-dump` lists every caster VS the scene doesn't hold, traces or not; on campaign and battle traces it lists what they drew and the scene misses.
 
 **Replacing or skipping a game pass** (AO, GI, shadow maps, fog march, SSR): readers by resource handle in traces at 100% and 50%; every term the output multiplies; per-frame or kept across frames; never switch a render stage's engine value back on live ([game-facts.md](references/game-facts.md) traps); exactly one method, enforced at load and at present. See [ao-gi.md](references/ao-gi.md).
