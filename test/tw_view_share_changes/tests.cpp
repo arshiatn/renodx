@@ -10,7 +10,8 @@
 //    the chain on the new code gives the old chain's bits.
 // 3. 33% against the game at 100% (beyond 8 px of the view's edges, 1e-5 relative): the new patch is no further apart than
 //    the base's (the CONTROL: the base's own count, listed per shader). Render-space textures (G-buffer, depth, scene: by
-//    name, and the region slots) random pictures top-left of a 3x texture, their edge texels beyond; whole textures and the
+//    name, and the region slots) random pictures top-left of a 3x texture, their edge texels beyond (another colour beyond a
+//    water refraction that its pass does not draw whole); whole textures and the
 //    rest the same random picture at both scales; integers 1, other constants random, matrices identity-like.
 // Each game: its RENDER_SCALE_READS rows are read (never 0), and Warhammer to Pharaoh bend as many whole pictures as counted, both
 //    passes that make them drawn whole.
@@ -167,12 +168,14 @@ static std::vector<Texel> Picture(UINT width, UINT height, uint32_t seed) {
   return picture;
 }
 
-// `picture` (W x H) in the top-left of a `scale` times larger texture, its edge texels beyond it.
-static std::vector<Texel> Screen(const std::vector<Texel>& picture, UINT scale) {
+// `picture` (W x H) in the top-left of a `scale` times larger texture, beyond it its edge texels or another colour (`undrawn`).
+static std::vector<Texel> Screen(const std::vector<Texel>& picture, UINT scale, bool undrawn) {
   const UINT width = W * scale, height = H * scale;
   std::vector<Texel> texels(size_t{width} * height);
   for (UINT y = 0; y < height; ++y) {
-    for (UINT x = 0; x < width; ++x) texels[size_t{y} * width + x] = picture[std::min(y, H - 1) * W + std::min(x, W - 1)];
+    for (UINT x = 0; x < width; ++x) {
+      texels[size_t{y} * width + x] = (undrawn && (x >= W || y >= H)) ? Texel{4.f, 4.f, 4.f, 4.f} : picture[std::min(y, H - 1) * W + std::min(x, W - 1)];
+    }
   }
   return texels;
 }
@@ -293,7 +296,8 @@ static bool MakeFrame(const std::vector<uint8_t>& code, Frame* frame) {
   return frame->targets != 0;
 }
 
-// `shader` at `scale` (the view top-left of a scale-times target), cb12 `share` (none: unbound).
+// `shader` at `scale` (the view top-left of a scale-times target), cb12 `share` (none: unbound), the `whole` pictures drawn whole. The
+// water refraction's picture that is not has another colour beyond the view: nothing draws or clears there in the games' frames.
 static Result Run(const Frame& frame, ID3D11PixelShader* shader, UINT scale, const float* share, uint64_t region_slots,
                   const std::vector<std::string>& whole) {
   const UINT target_width = W * scale, target_height = H * scale;
@@ -330,7 +334,7 @@ static Result Run(const Frame& frame, ID3D11PixelShader* shader, UINT scale, con
         });
         const auto picture = Picture(W, H, texture_seed);
         const bool render_space = !shadow && !whole_texture && (((region_slots >> bind.BindPoint) & 1) != 0 || std::regex_search(name, RENDER_SPACE));
-        views[bind.BindPoint] = (render_space && scale != 1) ? Texture(Screen(picture, scale), W * scale, H * scale, 1, false, false)
+        views[bind.BindPoint] = (render_space && scale != 1) ? Texture(Screen(picture, scale, name.find("refraction") != std::string::npos), W * scale, H * scale, 1, false, false)
                                                              : Texture(picture, W, H, 1, false, shadow);
         break;
       }
@@ -569,7 +573,7 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
     const auto cso = dumps / (std::string("dump_shader_") + game + "_pack") / "cso";
     std::vector<std::string> whole;
     if (text.find("view_share::WHOLE_TEXTURES,") != std::string::npos) whole.assign(view_share_patch::WHOLE_TEXTURES.begin(), view_share_patch::WHOLE_TEXTURES.end());
-    // The base read these at the draw's share: its pictures are apart from 100% here.
+    // The base read these at the draw's share, from a pass that drew the view's corner.
     const std::vector<std::string> base_whole = whole;
     if (text.find("view_share::REFRACTION_TEXTURES,") != std::string::npos) whole.assign(view_share_patch::REFRACTION_TEXTURES.begin(), view_share_patch::REFRACTION_TEXTURES.end());
     std::vector<std::string> target_sizes;
@@ -604,6 +608,9 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
     uint32_t shaders = 0, changed = 0, fixed = 0, better = 0, same = 0, worse = 0, unreached = 0;
     uint32_t bent = 0;  // shaders that bend a whole picture
     const int game_failures = failures;
+    // The names count on their passes drawn whole (RegionRead::whole; the refraction has two passes): without them the pictures are the corner's.
+    const auto whole_passes = std::ranges::count_if(region_rows, [](const std::string& row) { return Field(row, "whole", 0) != 0; });
+    const std::vector<std::string> drawn_whole = (whole_passes >= 2) ? whole : std::vector<std::string>();
     for (const auto& entry : std::filesystem::directory_iterator(cso)) {
       const std::string file = entry.path().filename().string();
       if (file.find(".ps_") == std::string::npos || !file.ends_with(".cso")) continue;
@@ -730,8 +737,8 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
         }
       }
       // 3.
-      const uint64_t old_apart = Apart(at100, Run(frame, old_shader.Get(), S, share.data(), slots, whole), 1e-5, true);
-      const uint64_t new_apart = Apart(at100, Run(frame, new_shader.Get(), S, share.data(), slots, whole), 1e-5, true);
+      const uint64_t old_apart = Apart(at100, Run(frame, old_shader.Get(), S, share.data(), slots, base_whole), 1e-5, true);
+      const uint64_t new_apart = Apart(at100, Run(frame, new_shader.Get(), S, share.data(), slots, drawn_whole), 1e-5, true);
       const char* verdict = "SAME";
       if (new_apart > old_apart) {
         verdict = "WORSE";
@@ -755,7 +762,6 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
     // Every water that bends the refraction's picture (counted in the listings by two readers), and both its passes drawn whole: the
     // names without the passes would show the bed 1 / share too large.
     constexpr std::array<std::pair<std::string_view, uint32_t>, 4> BENT_WATERS = {{{"twwarhammer", 28}, {"twwarhammer2", 65}, {"twtroy", 54}, {"twpharaohdynasties", 72}}};
-    const auto whole_passes = std::ranges::count_if(region_rows, [](const std::string& row) { return Field(row, "whole", 0) != 0; });
     bool tables_ok = !region_rows.empty();
     for (const auto& [name, count] : BENT_WATERS) {
       if (name == game_name && only_hash == nullptr) tables_ok = tables_ok && bent == count && whole_passes == 2;
