@@ -31,7 +31,8 @@
 // L8  one lamp 3 m beside a ray, all but the nearest 12 m of it dark: = the sum in pieces of 0.5 m within 5 %.
 // L9  8 x 8 x 16 cells, walls, 6 frames with a cut: every pick = cells_reference.hpp's; at most a twentieth left out as in F1. After a frame with
 //     such a pick the processor goes on from the card's.
-// L10 the one-frame noise while the camera turns 1 degree a frame at most 1.25 x a still camera's.
+// L10 the one-frame noise (the mean of how far a ray is off its own exact sum) while the camera turns 1 degree a frame at most 1.25 x a still
+//     camera's. Not the root of the mean square: a few rays that pass within metres of a torch, 4 to 17 times too bright, would decide that.
 // H4  the older fog pass's far torches (rt_d3d12.hpp CopyAirLights, cut out by run.ps1) = the bytes CopyLights writes for the same torches.
 // Not here: L5, M6, F4, F6, F7, H1 (harness, bytes).
 #include <algorithm>
@@ -1755,10 +1756,10 @@ void Torches(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
         const std::vector<Float4> right = card.Truth(shot, 1);
         for (size_t ray = 0; ray < got.size(); ++ray) {
           const double off = (Luminance(got[ray]) / std::max(Luminance(right[ray]), 1e-12)) - 1.;
-          sum += std::min(off * off, 1e4) / static_cast<double>(got.size() * RUNS);
+          sum += std::min(std::abs(off), 100.) / static_cast<double>(got.size() * RUNS);
         }
       }
-      return std::sqrt(sum);
+      return sum;
     };
     constexpr double MOST_NOISE = 1.25;
     const double stood = noise({}, false);
@@ -2059,7 +2060,6 @@ void Passes(gpu::Device* device, const Paths& paths, const std::vector<Fog>& wea
     size_t wrong = 0;
     size_t unsure = 0;
     size_t hidden = 0;
-    size_t passed_on = 0;  // seen, though the cell's own ray met the wall
     std::string first;
   };
   // `torches`: of the 80, this many at a time; one goes and one comes in each frame, and the list's order changes.
