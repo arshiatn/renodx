@@ -1791,13 +1791,14 @@ float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
 }
 
 // The screen's light a reflection's ray takes whole at a hit, `light_there`: what RTXPT's firefly filter leaves of it at this ray's part of
-// the threshold, not where only mirrors sent it on (the cone's roughness 0). Threshold and part [NV: RTXPT 303b408a PathTracer.hlsli:312-316,
-// PathTracerHelpers.hlsli:187-212]; one cut on all the light a hit sends back [NV: RTXDI fdbd9b3 FullSample ShadeSecondarySurfaces.hlsl:130-135;
-// RTXPT IntroSample\IntroPathTracer.hlsl:300-304] [OURS: the two together. RTXPT cuts each light sample of a hit by itself
-// (PathTracerNEE.hlsli:249-260), which the game's finished light no longer has apart].
-// Only with REFLECT_SEEN_FIREFLY, which no player's build has: it waits for the maintainer's word (R-2780). At Ultra Performance the threshold
-// lies under a sunlit white wall in nearly half of Attila's weathers, each at its darkest. Without the game's environment in the rays (Reflection Reuse and Own ReSTIR,
-// whose samples are read again whole) nothing is cut.
+// the threshold, not where only mirrors sent it on (the cone's roughness 0). One cut on the sum of what a hit gives off, at the arriving ray's part,
+// before the throughput [NV: RTXPT 303b408a PathTracerHandleHit.hlsli:299-352, PathTracerHelpers.hlsli:187-212; one cut a hit too: RTXDI fdbd9b3
+// FullSample ShadeSecondarySurfaces.hlsl:130-135, RTXPT IntroSample\IntroPathTracer.hlsl:300-304] [OURS: the screen's finished light counts as what
+// the hit gives off. The light samples in it, each cut by itself at RTXPT (PathTracerNEE.hlsli:249-260), nobody can tell apart any more].
+// Only with REFLECT_SEEN_FIREFLY, which no player's build has: it waits for the maintainer's word (R-2780). All it ever cuts is on the screen, so the
+// game's white point has it: at Ultra Performance a cut starts at 1.9 x that point or later, so glints of a few pixels; a sunlit white wall only in
+// weathers whose white point ends at 10 or less (34 of 648). Without the game's environment in the rays nothing is cut: the split form, Reflection
+// Reuse and Own ReSTIR, whose samples are read again whole.
 float3 SeenLightKept(float3 light_there) {
 #if defined(REFLECT_SEEN_FIREFLY) && defined(REFLECT_WHOLE_FORM) && defined(PATH_FIREFLY)
   if ((path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && path_place.cone.roughness > 0.f) return light_there * FireflyShare(light_there, path_place.cone.firefly_k);
