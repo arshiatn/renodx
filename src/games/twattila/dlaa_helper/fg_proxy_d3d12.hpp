@@ -755,7 +755,7 @@ class ProxyFrameGeneration12 {
     out_of_memory_ = false;
     // Test switch: RENODX_TW_TEST_FG_STARTS_REFUSED=<n>: this process's first n starts lack memory, the first for its thread, the second
     // for its DXGI factory, the others for FSR's queues; start n + 1 goes on, start n + 2 gets a queue of a kind Windows refuses.
-    static const long test_refusals = TestRemovalAt(L"RENODX_TW_TEST_FG_STARTS_REFUSED");
+    static const long test_refusals = TestCallAt(L"RENODX_TW_TEST_FG_STARTS_REFUSED");
     static long test_starts = 0;
     const long test_start = (test_refusals > 0 ? ++test_starts : 0);
     const auto make = [this, test_start, window = window_.window] {
