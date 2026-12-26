@@ -1,6 +1,6 @@
 """Do the cluster BLASes' addresses reach their instances at the right moment? Reads the helper's source; nothing runs.
 
-The driver places the cluster BLASes in one buffer (rt_d3d12.hpp cluster_blases_), rt_sway's MODE_ADDRESSES writes their addresses into
+The driver places the cluster BLASes in one buffer (rt_d3d12.hpp SceneSet::cluster_blases), rt_sway's MODE_ADDRESSES writes their addresses into
 the instances. Most mistakes there can not be tried on the card: a top level that is given a wrong address can lose the device. So each
 stands here as a planted fault, a change of the text that a rule has to name.
   python -I order.py [<dlaa_helper folder>]    0: the source keeps every rule and every planted fault is named; 1: else
@@ -19,7 +19,7 @@ ORDERS = {
     'the zeros go in before every build': (
         'std::memset(data + CLUSTER_DESTINATION_OFFSET, 0, CLUSTER_BLASES * 8);',
         'list->CopyBufferRegion(cluster_destination_.Get(), 0, slot->clusters.Get(), CLUSTER_DESTINATION_OFFSET, CLUSTER_BLASES * 8);',
-        'build_blases(cluster_blas_inputs_, blas_desc.indirectArgCount, 0, 0)'),
+        'build_blases(write_set->cluster_blas_inputs, blas_desc.indirectArgCount, 0, 0)'),
     'the driver has written before they are read': (
         'say_refused(2048, ', 'list->ResourceBarrier(1, &uav_barrier);', 'if (cluster_sizes_ && slot->size_counts.written) {', 'units_clustered = cluster_built[0]',
         'const auto place_cluster_blases = '),
@@ -41,12 +41,12 @@ RULES = {
     'the driver places them': 'TYPE_BUILD_BLAS_FROM_CLAS,\n          .mode = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_MODE_IMPLICIT_DESTINATIONS,',
     'the buffer is asked for one argument more': '.maxArgCount = CLUSTER_RUNS,',
     'the buffer holds the whole room': '        blas_info.resultDataMaxSizeInBytes,\n    };',
-    'the batch writes from its start': '.batchResultData = cluster_blases_->GetGPUVirtualAddress(),',
+    'the batch writes from its start': '.batchResultData = write_set->cluster_blases->GetGPUVirtualAddress(),',
     'a place belongs to an argument': 'address_places[blas_arguments[blas]] = ',
     'only for a structure that was built': 'if (!cluster_built[blas] || instance_count >= CPU_INSTANCES) continue;',
     'at the address of its instance': 'offsetof(D3D12_RAYTRACING_INSTANCE_DESC, AccelerationStructure)',
     'a slice is asked for its own clusters': 'slice.clasDesc = {.maxTotalClasCount = run_clusters, .maxClasCountPerArg = run_clusters};',
-    'a slice ends in the buffer': 'start + needed.resultDataMaxSizeInBytes <= cluster_room_bytes_[4]',
+    'a slice ends in the buffer': 'start + needed.resultDataMaxSizeInBytes <= write_set->blases_bytes',
     'a slice is built with the inputs it was asked with': 'fits ? build_blases(slice, 0, arg, start) : NVAPI_INSUFFICIENT_BUFFER',
     'partitioned: the drawn grass keeps its own': 'if (units_clustered && at >= MAX_INSTANCES && at < SMOKE_PLACE) {',
     'partitioned: one no longer wanted goes': ': written.flags != UINT32_MAX;',
@@ -68,8 +68,8 @@ FAULTS = {
     'asked for three arguments': ('.maxArgCount = CLUSTER_RUNS,', '.maxArgCount = CLUSTER_BLASES,'),
     'place by structure': ('address_places[blas_arguments[blas]] = ', 'address_places[blas] = '),
     'place though refused': ('if (!cluster_built[blas] || instance_count', 'if (instance_count'),
-    'a slice past the buffer': (' && start + needed.resultDataMaxSizeInBytes <= cluster_room_bytes_[4]', ''),
-    "a slice at the room's limits": ('build_blases(slice, 0, arg, start)', 'build_blases(cluster_blas_inputs_, 0, arg, start)'),
+    'a slice past the buffer': (' && start + needed.resultDataMaxSizeInBytes <= write_set->blases_bytes', ''),
+    "a slice at the room's limits": ('build_blases(slice, 0, arg, start)', 'build_blases(write_set->cluster_blas_inputs, 0, arg, start)'),
     'the drawn grass overwritten': (' && at < SMOKE_PLACE) {\n            address_places', ') {\n            address_places'),
     'the old inactive rule': (': written.flags != UINT32_MAX;', ': (written.flags != UINT32_MAX && written.blas != 0);'),
     'partitioned: the pass before the copy of its writes': (PARTITIONED, '', 'copy(PTLAS_WRITES_OFFSET, ', PARTITIONED + '\n        copy(PTLAS_WRITES_OFFSET, '),
