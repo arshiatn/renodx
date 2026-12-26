@@ -107,7 +107,7 @@ static std::array<double, 4> Times(const std::array<double, 4>& v, const Matrix&
   return result;
 }
 
-static Matrix Times(const Matrix& a, const Matrix& b) {
+static Matrix Product(const Matrix& a, const Matrix& b) {
   Matrix result = {};
   for (int row = 0; row < 4; ++row) result[row] = Times(a[row], b);
   return result;
@@ -293,8 +293,8 @@ static Frame MakeFrame(const Scene& scene) {
   view[3] = Times({-eye[0], -eye[1], -eye[2], 0.}, view);
   view[3][3] = 1.;
   const Matrix inverse_projection = {{{1. / across, 0., 0., 0.}, {0., -1. / upright, 0., 0.}, {0., 0., 0., 1. / near_term}, {0., 0., 1., -M22 / near_term}}};
-  frame.view_projection = Times(view, frame.projection);
-  frame.inverse = Times(inverse_projection, inverse_view);
+  frame.view_projection = Product(view, frame.projection);
+  frame.inverse = Product(inverse_projection, inverse_view);
 
   frame.depth.resize(static_cast<size_t>(frame.width) * frame.height);
   std::vector<float> target(static_cast<size_t>(W) * H, 0.f);
@@ -661,6 +661,7 @@ struct Ground {
   double distance;
   double pitch;
   double metres;  // the torch's from the middle
+  double reach;
   int directions;
   int pixels;  // half the square judged
 };
@@ -672,7 +673,7 @@ static double DarkGround(const std::string& shader, const Ground& ground, double
   size_t dark = 0;
   size_t lit = 0;
   for (int direction = 0; direction < ground.directions; ++direction) {
-    const auto left = Left(shader, frame, Around(frame, 360. * direction / ground.directions, ground.metres, .5), rect);
+    const auto left = Left(shader, frame, Around(frame, 360. * direction / ground.directions, ground.metres, .5, ground.reach), rect);
     dark += Dark(left);
     lit += std::ranges::count_if(left, [](float value) { return value >= 0.f; });
   }
@@ -683,7 +684,7 @@ static double DarkGround(const std::string& shader, const Ground& ground, double
 static void TestGround() {
   constexpr double MOST = .01;
   std::printf("2. Bare ground: no pixel dark\n");
-  constexpr std::array<Ground, 5> GROUNDS = {{{10., 30., 3., 12, 40}, {45., 8., 3., 12, 40}, {144., 8., 3., 12, 40}, {300., 15., 3., 12, 40}, {600., 10., 3., 12, 40}}};
+  constexpr std::array<Ground, 5> GROUNDS = {{{10., 30., 3., 200., 12, 40}, {45., 8., 3., 200., 12, 40}, {144., 8., 3., 200., 12, 40}, {300., 15., 3., 200., 12, 40}, {600., 10., 3., 200., 12, 40}}};
   double worst_fault = 0.;
   for (const Ground& ground : GROUNDS) {
     const double full = DarkGround("own_0", ground, 1.);
@@ -693,7 +694,7 @@ static void TestGround() {
     Judge(full <= MOST && less <= MOST, Text("%3.0f m, %2.0f degrees: %.4f %% dark, at 67 %% %.4f %% (fault A %.2f %%)", ground.distance, ground.pitch, full, less, fault));
   }
   Judge(worst_fault > MOST, Text("fault A (the smoothed depth left out) breaks it: %.2f %%", worst_fault));
-  constexpr Ground FAR_GROUND = {600., 60., 30., 36, 20};
+  constexpr Ground FAR_GROUND = {600., 60., 30., 60., 36, 20};
   for (const double share : {1., 2. / 3.}) {
     const double dark = DarkGround("own_0", FAR_GROUND, share);
     const double fault = DarkGround("B_0", FAR_GROUND, share);
