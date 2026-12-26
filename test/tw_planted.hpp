@@ -16,14 +16,19 @@ constexpr uint64_t Id(std::string_view name) {
   return hash;
 }
 
-// Set before the statics behind it, some of which hold a fault.
-inline const uint64_t now = [] {
-  for (int at = 1; at + 1 < __argc; ++at) {
-    if (std::string_view(__argv[at]) == "--planted") return Id(__argv[at + 1]);
-  }
-  return uint64_t{0};
-}();
+// A function's own static: some faults stand in a static of the header's, and clang-cl starts an inline variable BEHIND all of them (half_motion was never
+// in, 12-26).
+inline uint64_t Now() {
+  static const uint64_t now = [] {
+    for (int at = 1; at + 1 < __argc; ++at) {
+      if (std::string_view(__argv[at]) == "--planted") return Id(__argv[at + 1]);
+    }
+    return uint64_t{0};
+  }();
+  return now;
+}
 
 }  // namespace planted
 
-#define PLANTED(name) (planted::now == std::integral_constant<uint64_t, planted::Id(#name)>::value)
+// Never beside std::is_constant_evaluated(): `const bool all = ...` is worked out while compiling where it can be, without the fault.
+#define PLANTED(name) (planted::Now() == std::integral_constant<uint64_t, planted::Id(#name)>::value)

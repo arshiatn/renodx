@@ -186,6 +186,11 @@ Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -Minutes 15 -VramGb 3 -RamGb 3 -Sc
   if ($index -lt 0) {
     $_.Lines | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
     if ($_.Code -ne 0) { throw 'NRD front test failed' }
+    # Each mutant's row stands in the whole run (a layout's speaks only when it is wrong): the run of 12-26 said PASS without parts 6 to 10.
+    $good = @($_.Lines | Where-Object { $_.StartsWith('ok   ') } | ForEach-Object { ($_ -split ':')[0].Substring(5) })
+    "$($good.Count) rows of parts 6 to 10 hold"
+    $silent = @($mutants | ForEach-Object { $_[0] } | Where-Object { -not $_.EndsWith('.layout') -and $good -cnotcontains $_ } | Sort-Object -Unique)
+    if ($silent.Count -ne 0) { throw "NRD front: the whole run never asked $($silent -join ', ')" }
   } else {
     [IO.File]::WriteAllLines((Join-Path $testBuild 'last_mutants.txt'), [string[]]$_.Lines)
     # Each fault's lines, between its "== FAULT" and its "== CODE"; one the program never came to has none.

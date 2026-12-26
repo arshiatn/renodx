@@ -1647,6 +1647,7 @@ int main(int argc, char** argv) {
     }
     return (unsound == 0) ? 0 : 1;
   }
+  if (const int code = parts(); code != 0) return code;
 
   for (const bool control : {false, true}) {
     const auto with = [&](const wchar_t* signal) {
