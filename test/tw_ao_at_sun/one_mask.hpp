@@ -6,8 +6,8 @@
 //    there the pass and both blurs are left out, the AO target and the blurs' are white.
 // O2 a frame after another picture (Temporal Smoothing off) has that picture's own open share, not the last one's.
 // O3 behind the sun draw the slot is the game's again. A torch: NVIDIA's look a texel of 1, Game's Look the open share with a clamp sampler
-//    where the pass is white, and the game's own picture with the in-game SSAO off. The reflections' environment (t46): the open share, by the
-//    very view the sun draws have (none made a draw).
+//    where the pass is white, and the game's own picture with the in-game SSAO off, also in the frame it is switched off in. The reflections'
+//    environment (t46): the open share, by the very view the sun draws have (none made a draw).
 // O4 no texture of ours made after the second frame.
 // O5 a small view at 100 % with an AO pass and blurs of its own, before or after the main view's: its picture and its blurs as without the
 //    march; the main one's still white, and a torch's Game's Look still the open share.
@@ -143,6 +143,7 @@ void NewBattle() {
   runtime.share_refusal = {};
   runtime.mask_refusal = {};
   runtime.mask_light = {};
+  runtime.mask_seen_frame = UINT64_MAX;
   runtime.frame = 6000;
   marks::state = {};
 }
@@ -343,6 +344,16 @@ void TestPictures(const View& view, const View& other) {
             AtSlot(46) == seen.open_view ? 1 : 0);
       context->ClearState();
     }
+    {
+      NewBattle();
+      asked.ssao = true;
+      OneFrame(view, asked);
+      asked.ssao = false;
+      OneFrame(view, asked);
+      const Torch look = TorchRead(view, false, true);
+      Check(look.view == view.scene.white.srv, "O3 %s, SSAO switched off in a battle: a torch with Game's Look reads the game's own: %d", name, (look.view == view.scene.white.srv) ? 1 : 0);
+      context->ClearState();
+    }
 
     // O2.
     asked.ssao = true;
@@ -475,6 +486,7 @@ void TestAlone(const View& view) {
   // O8: the shared march with the Light Bounce's rows at the occlusion's.
   {
     std::array<std::vector<std::vector<uint16_t>>, 2> open;
+    std::array<std::array<std::vector<std::array<uint32_t, 2>>, 2>, 2> surfaces;  // the prepared geometry and planes
     for (const bool shared : {true, false}) {
       Asked asked = alone;
       asked.strength = (shared ? 1.f : 0.f);
@@ -486,10 +498,21 @@ void TestAlone(const View& view) {
       Require(static_cast<bool>(objects.traced_open.srv), "the march's open share");
       open[shared ? 0 : 1].push_back(Read<uint16_t>(objects.traced_open.srv.Get(), &size));
       open[shared ? 0 : 1].push_back(Read<uint16_t>(objects.history_open[objects.history_index].srv.Get(), &size));
+      surfaces[shared ? 0 : 1] = {Read<std::array<uint32_t, 2>>(objects.prepared_geometry.level_srvs[0].Get(), &size),
+                                  Read<std::array<uint32_t, 2>>(objects.prepared_planes.level_srvs[0].Get(), &size)};
     }
     size_t apart = 0;
-    for (size_t picture = 0; picture < open[0].size(); ++picture) apart += Differing(open[0][picture], open[1][picture]);
-    Check(apart == 0, "O8 alone: %zu texels of four frames' open share, the last trace's and the last resolve's apart from the shared march's (bar 0)", apart);
+    std::string each;
+    for (size_t picture = 0; picture < open[0].size(); ++picture) {
+      apart += Differing(open[0][picture], open[1][picture]);
+      each += " " + std::to_string(Differing(open[0][picture], open[1][picture]));
+    }
+    std::array<size_t, 2> places = {};
+    for (size_t picture = 0; picture < places.size(); ++picture) {
+      for (size_t texel = 0; texel < surfaces[0][picture].size(); ++texel) places[picture] += (surfaces[0][picture][texel] != surfaces[1][picture][texel]) ? 1 : 0;
+    }
+    Check(apart == 0, "O8 alone: %zu texels of four frames' open share, the last trace's and the last resolve's apart from the shared march's (bar 0): each%s; of the geometry %zu, of the planes %zu",
+          apart, each.c_str(), places[0], places[1]);
   }
   // O9.
   {
