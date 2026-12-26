@@ -10,7 +10,7 @@
 // T4 A camera jump is in that frame's trace word at both places a trace starts (the ambient occlusion pass, the sun draw),
 //    once; none in steady frames; with the mode and the torch light off the camera is noted there too (SHaRC's cache starts again).
 // T5 What the page's line reads: getting ready, running, path tracing without it, not asked; and the log's one line once its
-//    time to get ready is over. SHaRC's cache asked where something reads it: not by ReSTIR PT without the reflections.
+//    time to get ready is over. SHaRC's cache asked by ReSTIR PT too, with and without the reflections: it keeps the colours off the screen.
 // T6 Every move between the Global Illumination slider's places, after every ambient occlusion method: the place asked for,
 //    path-traced AO with ReSTIR PT, its key 0 elsewhere; another AO method falls back to ReSTIR GI; a game without the place.
 // T7 The page in the mode: the rows it takes over greyed, those it never reads hidden, its own three shown; at ReSTIR GI, and in
@@ -543,12 +543,12 @@ static bool State(Scene* scene) {
   BounceFrame(scene, {});  // its bounce runs ReSTIR PT, which the next frame reads
   BounceFrame(scene, {});
   EXPECT(core::UnifiedStateNow() == RUNS);
-  const bool for_nobody = cache_asked();
+  const bool for_colours = cache_asked();
   scene->settings.reflections = true;
   const bool for_reflections = cache_asked();
   scene->settings.reflections = false;
   scene->settings.sharc = false;
-  EXPECT(!for_nobody && for_reflections);
+  EXPECT(for_colours && for_reflections);
   paths_run.store(false);
   BounceFrame(scene, {});
   BounceFrame(scene, {});

@@ -7034,9 +7034,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      | ((runtime.path_ambient_on && (sun_colour != 0 || sun_light_written.load(std::memory_order_relaxed)))
                                                             ? dlaa_bridge::RT_PATH_SUN_LIGHT : 0u)
                                                      | (runtime.settings.path_ser ? dlaa_bridge::RT_PATH_SER : 0u)
-                                                     // ReSTIR PT's paths read no cache: while it runs, only the reflections need it filled.
-                                                     | ((runtime.settings.sharc && (runtime.settings.reflections || !runtime.unified_runs))
-                                                            ? dlaa_bridge::RT_PATH_SHARC : 0u)
+                                                     // While ReSTIR PT runs too, whose paths read none of its light: its update's hits keep the base colours of what is
+                                                     // off the screen (dlaa_helper/rt_sharc_update.hlsli), which they read until R-2386.
+                                                     | (runtime.settings.sharc ? dlaa_bridge::RT_PATH_SHARC : 0u)
                                                      | (runtime.settings.reuse_lean ? dlaa_bridge::RT_PATH_REUSE_LEAN : 0u)
                                                      | (runtime.settings.reuse_near ? dlaa_bridge::RT_PATH_REUSE_NEAR : 0u)
                                                      | ((runtime.settings.reuse_balanced != 0) ? dlaa_bridge::RT_PATH_REUSE_BALANCED : 0u)

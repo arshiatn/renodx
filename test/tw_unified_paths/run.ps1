@@ -83,8 +83,8 @@ $mutants = @(
      Edit = '"PathTracingBounces", .section = section, .shown = [path_gi, unified_on] { return path_gi() && (tw_unified_mutant == 27 || !unified_on()); },' },
   @{ N = 65; Gate = 1; File = 'rt_scene.hpp'; What = 'the mode''s own Bounces not sent'; Anchor = '.path_bounces = unified ? '
      Edit = '.path_bounces = (unified && tw_unified_mutant != 65) ? ' },
-  @{ N = 66; Gate = 5; File = 'rt_core.hpp'; What = 'SHaRC''s cache filled for nobody'; Anchor = '(runtime.settings.reflections || !runtime.unified_runs)'
-     Edit = '(runtime.settings.reflections || !runtime.unified_runs || tw_unified_mutant == 66)' },
+  @{ N = 66; Gate = 5; File = 'rt_core.hpp'; What = 'the colours off the screen forgotten in ReSTIR PT without reflections'; Anchor = '(runtime.settings.sharc ? dlaa_bridge::RT_PATH_SHARC : 0u)'
+     Edit = '((runtime.settings.sharc && (tw_unified_mutant != 66 || runtime.settings.reflections || !runtime.unified_runs)) ? dlaa_bridge::RT_PATH_SHARC : 0u)' },
   @{ N = 30; Gate = 7; File = 'graphics_page.hpp'; What = 'Steady Bounce Light without its own greying'; Anchor = 'return feature_settings::Upscaling(*b.aa) && not_unified();'
      Edit = 'return (feature_settings::Upscaling(*b.aa) || tw_unified_mutant == 30) && not_unified();' },
   @{ N = 31; Gate = 7; File = 'rt_scene.hpp'; What = 'reordering greyed by a row that does not run'; Anchor = '!asked.path_short_range && !asked.sharc'
