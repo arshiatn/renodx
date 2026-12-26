@@ -12,7 +12,7 @@
 # -Step time (the quiet window's job, after -Step build; no agent beside it): both passes' GPU time on the hardware GPU at
 # 4K (tests.exe --time, no bar: the cost reported) under an exclusive ticket of tools\tw's GPU lock, log time.log there.
 # -Step time -DryRun: tests.exe --time-dry (a shared ticket, numbers meaningless), log time_dry.log.
-param([ValidateSet('build', 'run', 'all', 'time')][string]$Step = 'all', [string]$GateBase = 'a213382b8', [string]$ControlBase = '50a59ee90',
+param([ValidateSet('build', 'run', 'all', 'time')][string]$Step = 'all', [string]$GateBase = '1ba11a4b7', [string]$ControlBase = '50a59ee90',
       [switch]$DryRun, [string]$OutDir = '', [switch]$NoLock)
 $ExpectedMinutes, $LimitSeconds = 2, 300
 $GateFiles = '^src/games/twattila/sss_(soft|view|sun|setup|upsample)[^/]*\.hlsli?$'
