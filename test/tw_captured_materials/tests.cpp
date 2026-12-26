@@ -801,16 +801,32 @@ int main(int argc, char** arguments) {
     Bar(std::format("a rope with {} behind two alike has a surface of its own", by).c_str(),
         captures == 2 && shared.rt_moving_surface_count == 2 && run_own(0, std::span(three).first(2), wrapped, true) && run_own(1, {&other, 1}, look, shader == ROPES_AT));
   }
+  // Where a frame has no room for sizes, a rope's capture says none, and its length alone parts the next one from it.
   present();
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.other_captures = bridge_api::RT_CAPTURES;
+  }
+  Object shorter = three[2];
+  shorter.corners -= 1;
   size_t three_captures = strip(three[0], ROPES_AT, wrapped);
   three_captures += strip(three[1], ROPES_AT, wrapped);
+  three_captures += strip(shorter, ROPES_AT, wrapped);
+  trace();
+  Bar("nor does a shorter rope go on where a frame has no room for sizes",
+      three_captures == 2 && shared.rt_moving_surface_count == 2 && material_data.surfaces[bridge_api::RT_SURFACES].instance_corners == (three[0].corners - 2) * 3
+          && material_data.surfaces[bridge_api::RT_SURFACES + 1].instance_corners == (shorter.corners - 2) * 3);
+  present();
+  three_captures = strip(three[0], ROPES_AT, wrapped);
+  three_captures += strip(three[1], ROPES_AT, wrapped);
   {
-    // The two tests that no draw of this game's comes to alone: another length parts its captures too, and what takes instances' values its corners.
+    // The two tests that no draw above comes to alone: another length parts its captures too, and what takes instances' values its corners. A rope one
+    // triangle shorter: as many of its corners as the two hold are two ropes as well, so its instances' values would follow theirs.
     const std::unique_lock lock(runtime.mutex);
     const material::Surfaces::Look look = {.layout = material::Layout::ROPE, .material = material::surfaces.Request().moving_surfaces.back().material};
     const uint32_t corners = (three[0].corners - 2) * 3;
     const auto goes_on = [&](uint32_t instance_corners) { return material::surfaces.MovingGoesOn(look, *material::surfaces.ShadersOf(ROPE_SHADER), instance_corners, runtime.captures); };
-    Bar("a surface is shared by equal lengths alone", goes_on(corners) && !goes_on(corners / 2));
+    Bar("a surface is shared by equal lengths alone", goes_on(corners) && !goes_on(corners - 3));
     material::surfaces.TakeInstances(1);
     Bar("and not over instances' values that are another's", !goes_on(corners));
   }
