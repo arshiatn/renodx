@@ -1724,6 +1724,7 @@ void GuidesTests(const fs::path& parents_guides) {
   // F10: the late guides (aa_rr_late_guides) over a white bed 1.5 m deep in clear water: their diffuse albedo is the bed's weight.
   auto& bed = runtime.objects.water_bed;
   bed.frame = runtime.frame;
+  bed.river_frame = runtime.frame;  // its lighting constants are a river draw's: without it the bed has no share
   for (auto& texture : bed.textures) texture.srv = scene.white;
   bed.textures[0].srv = scene.bed_depth;
   constexpr double CLEAR = 0.99;  // of a metre
