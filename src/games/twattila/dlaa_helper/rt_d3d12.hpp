@@ -9778,7 +9778,7 @@ class RtScene12 {
 #if defined(RENODX_NEEAT)
                                 | (neeat_paths ? ((neeat_picks_.candidates << LIGHTS_NEEAT_CANDIDATES_SHIFT) | (neeat_picks_.rays << LIGHTS_NEEAT_RAYS_SHIFT)) : 0u)
 #endif
-                                | ((shine_in_paths && !water_kernel) ? LIGHTS_SHINE_IN_PATHS : 0u)
+                                | (shine_in_paths ? LIGHTS_SHINE_IN_PATHS : 0u)
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
                                 | (rays_step ? LIGHTS_ONE_RAY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)

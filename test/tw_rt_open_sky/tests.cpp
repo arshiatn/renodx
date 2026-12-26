@@ -114,6 +114,10 @@
 //    CONTROL_REFLECT_NORMAL_SHINING (only where it shines), and the normals as they came (the pass left out). A blade one pixel wide,
 //    both pixels beside it half as far again from the eye: no plane is known there, the normal is only pulled toward the eye from
 //    n.v 0.05 [NV: RTXPT ShadingData.hlsli:220-227]. CONTROL CONTROL_PLANE_ACROSS_GAPS (a plane built across the gap).
+//    Behind ReSTIR PT's shine the same pull alone on what is marked grass, leaves or cloth and shines, as its lobes there, and what does not
+//    shine to the bit as it came: Ray Reconstruction gets the normal the light was drawn about [NV: RTXDI FullSample FinalShading.hlsl:206,
+//    one for both]. The helper's own line gives the word (shine_word.hpp, run.ps1). PLANTED FAULTS: soldiers taken for the plants; what
+//    does not shine bent all the same; and in the WIRING, no word where the paths' own water runs.
 // 19. The occlusion where no ray draws the reflection, for a host that asks for rays round the normal (LIGHTS_OCCLUSION_NORMAL;
 //    RTXPT v1.9.0 RTAOTrace.hlsl:63-93: one cosine-weighted ray round the normal, 50 m): upright armour 1.5 m, a wall 4 m and
 //    15 m over open ground, ground 15 m and 60 m before a wall 10 m high and at the foot of an endless one, each seen 35 degrees
@@ -205,6 +209,7 @@
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
 #include "../tw_smoke_scene.hpp"
+#include "shine_word.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -2019,6 +2024,75 @@ int main(int argc, char** argv) {
           if (!passed) ++failures;
         }
         if (sideways) continue;
+        // ReSTIR PT's shine: `told` by the helper's word for this frame, NRD's id 2 where it shines gets the pull alone, what does not shine nothing.
+        std::vector<std::array<uint8_t, 4>> f0(tilted.size(), {59, 59, 59, 0});  // 0.04, coded 1 / 2.2
+        for (uint32_t index = 0; index < f0.size(); ++index) {
+          if (dull(index % WIDTH, index / WIDTH)) f0[index] = {};
+        }
+        ComPtr<ID3D12Resource> marked_f0_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+        fill(marked_f0_texture.Get(), f0.data(), 4);
+        CHECK(execute());
+        const Mutation soldiers = {L"rt_reflect_normal.cs_6_5.hlsl", "NrdMaterialId(guide.a) == 2.f", "NrdMaterialId(guide.a) == 3.f"};
+        const Mutation matte_bent = {L"rt_reflect_normal.cs_6_5.hlsl", "if (in_paths && !any(specular_f0_guide[id].rgb > 0.f)) return;", ""};
+        Pass normals_strand;
+        Pass normals_soldiers;
+        Pass normals_matte_bent;
+        CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &normals_strand));
+        CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &normals_soldiers, &soldiers));
+        CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &normals_matte_bent, &matte_bent));
+        struct StrandArm {
+          const char* name;
+          Pass* pass;
+          uint32_t word;
+          bool told;
+          bool fault = false;  // must fail
+        };
+        for (const StrandArm& arm : {StrandArm{"ReSTIR PT's shine, its own water", &normals_strand, shine_word::Shipped(true, true), true},
+                                     StrandArm{"ReSTIR PT's shine, the reflections' water", &normals_strand, shine_word::Shipped(true, false), true},
+                                     StrandArm{"the reflections' own shine", &normals_strand, shine_word::Shipped(false, false), false},
+                                     StrandArm{"PLANTED FAULT soldiers taken for the plants", &normals_soldiers, shine_word::Shipped(true, true), true, true},
+                                     StrandArm{"PLANTED FAULT what does not shine bent all the same", &normals_matte_bent, shine_word::Shipped(true, true), true, true},
+                                     StrandArm{"PLANTED FAULT in the wiring, no word beside the paths' own water", &normals_strand, shine_word::Planted(true, true), true, true}}) {
+          ComPtr<ID3D12Resource> written_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+          fill(written_texture.Get(), tilted.data(), 16);
+          CHECK(execute());
+          bind_pass(arm.pass, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"specular_f0_guide", marked_f0_texture.Get()}, {"guide_normals_written", written_texture.Get()}});
+          set_uint(arm.pass, "Settings", "width", WIDTH);
+          set_uint(arm.pass, "Settings", "height", HEIGHT);
+          set_uint(arm.pass, "Paths", "lights_in_bounce", arm.word);
+          set_constant(arm.pass, "Paths", "view_projection", from_above.data(), sizeof(from_above));
+          CHECK(dispatch(arm.pass, WIDTH, HEIGHT));
+          const std::vector<uint8_t> written = read(written_texture.Get(), 16);
+          std::array<size_t, 3> off = {};     // of the bend, of the pull alone, of the normal as it came
+          std::array<size_t, 3> pixels = {};  // where the bend and the pull alone differ
+          size_t alpha_wrong = 0;
+          for (uint32_t y = 0; y < HEIGHT; ++y) {
+            for (uint32_t x = 0; x < WIDTH; ++x) {
+              if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
+              if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
+              const size_t index = size_t{y} * WIDTH + x;
+              std::array<float, 4> got = {};
+              std::memcpy(got.data(), written.data() + (index * 16), 16);
+              const Vec3 normal = Normalize({tilted[index][0], tilted[index][1], tilted[index][2]});
+              const Vec3 view = Normalize({camera.x - positions[index][0], camera.y - positions[index][1], camera.z - positions[index][2]});
+              const Vec3 bent = bend(normal, view);
+              const Vec3 pulled = Normalize(mix(normal, 1.0, view, std::max(0.0, 0.0501 - Dot(normal, view)) / 1.05));
+              const size_t marked = (std::fmod(tilted[index][3], 4.f) == 2.f) ? 1 : 0;
+              const size_t kind = !arm.told ? 0 : (dull(x, y) ? 2 : marked);
+              const Vec3& expected = (kind == 0) ? bent : pulled;
+              const bool right = (kind == 2) ? (std::memcmp(got.data(), tilted[index].data(), 12) == 0)
+                                             : (std::max({std::abs(got[0] - expected.x), std::abs(got[1] - expected.y), std::abs(got[2] - expected.z)}) <= 2.0 / 1024.0);
+              pixels[kind] += (Dot(bent, pulled) < 0.9999) ? 1 : 0;
+              off[kind] += right ? 0 : 1;
+              alpha_wrong += (got[3] != tilted[index][3]) ? 1 : 0;
+            }
+          }
+          const bool holds = off[0] == 0 && off[1] == 0 && off[2] == 0 && alpha_wrong == 0;
+          const bool passed = holds != arm.fault && pixels[0] > 1000 && (pixels[1] > 1000) == arm.told && (pixels[2] > 1000) == arm.told;
+          std::printf("%s 18 %s: %zu pixels off the bend, %zu off the pull alone, %zu without shine changed (bend and pull differ at %zu / %zu / %zu), %zu alphas changed\n",
+                      passed ? "PASS" : "FAIL", arm.name, off[0], off[1], off[2], pixels[0], pixels[1], pixels[2], alpha_wrong);
+          if (!passed) ++failures;
+        }
         Pass normals_gaps;
         CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM", L"CONTROL_PLANE_ACROSS_GAPS"}, &normals_gaps));
         std::vector<std::array<float, 4>> blades = positions;
