@@ -48,6 +48,7 @@
 #include "./spatial.hpp"
 #include "./temporal.hpp"
 #include "./water.hpp"
+#include "./weak.hpp"
 
 using namespace twattila::dlaa_helper;
 using namespace tw_rt_pt;
@@ -1047,7 +1048,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | dark | lights | level [another tree] | leaf | water | haze | odd | shine_large [set of seeds: 0, 1, ...]]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | dark | lights | level [another tree] | leaf | water | haze | weak | odd | shine_large [set of seeds: 0, 1, ...]]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -1057,7 +1058,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "lights", "level", "leaf", "water", "haze"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "lights", "level", "leaf", "water", "haze", "weak"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1098,6 +1099,7 @@ int main(int argc, char** argv) {
       if (wanted("leaf")) LeafTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("water")) WaterTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("haze")) ShineTest(&gpu, argv[1], argv[3], 0).RunHaze();
+      if (wanted("weak")) WeakTest(&gpu, argv[1], argv[3]).Run();
       for (const std::string scene : {"holes", "nearing"}) {
         if (wanted(scene)) {
           Picture picture(&gpu, argv[1], argv[3]);

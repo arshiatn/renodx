@@ -39,6 +39,7 @@ class BodyPlays {
   bool Run() {
     if (part_ == "body_last_light") return LastSceneLight(stage_).StoredLight();
     if (part_ == "body_last_light_torch") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::LAMPS);
+    if (part_ == "body_last_light_weak") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::LAMPS_WEAK);
     if (part_ == "body_last_light_cells") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::LAMPS_BY_CELLS);
     if (part_ == "body_last_light_sun") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::SUN);
     if (part_ == "body_last_torch") return LastSceneTorches();

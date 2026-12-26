@@ -32,6 +32,8 @@ namespace tw_rt_pt {
 class LastSceneLight {
   using Rows = std::array<Row4, 6>;  // a pixel's (last_scene.hlsl)
   static constexpr const char* HAZE_FORGOTTEN = "MUTANT_HAZE_NOT_ANEW";  // a planted fault: the light traced anew has no haze on its way
+  static constexpr const char* ROLL_FORGOTTEN = "MUTANT_ROLL_NOT_IN_ODDS";  // a planted fault: a kept path's odds do not know its light's roll
+  static constexpr const char* WEAK_VIEW = "last_still_weak";
   // T-1's haze takes a fifth of the light on every part past the kept point, from the first nanometre of it on: the kept point's place is
   // off by up to a millimetre on the ground of 120 m (last_scene.hlsl PtNoteStep), as much as tw_haze::HALF's fog needs to come up. A fifth
   // and no half: every part the haze halves leaves half as many long paths to judge.
@@ -41,19 +43,22 @@ class LastSceneLight {
   explicit LastSceneLight(Stage* stage) : stage_(stage) {}
 
   // T-1. `sized`: which light has a size, so that its light comes from the path's own point of it: none, the lamps as real torches, the
-  // same picked as with torch cells, or a sun of 5 degrees.
+  // same picked as with torch cells, the same with a roll before a weak lamp's shadow ray (rt_path.hlsli WEAK_RAY) and a limit that makes nearly
+  // all of them weak, or a sun of 5 degrees.
   enum class Sized : uint8_t { NONE,
                                LAMPS,
                                LAMPS_BY_CELLS,
+                               LAMPS_WEAK,
                                SUN };
   // None of them once more through the game's haze on every part past the kept point. It leaves few paths with two and more surfaces past
   // that point: 60 starts, or a path or two whose rounded point sees past another edge decide over 999 of 1,000.
   bool StoredLight(Sized sized = Sized::NONE) { return StoredLight(sized, std::nullopt) && (sized != Sized::NONE || StoredLight(sized, THIN_HAZE)); }
   bool StoredLight(Sized sized, const std::optional<tw_haze::Fog>& haze) {
     const bool cells = sized == Sized::LAMPS_BY_CELLS;
-    const bool spheres = cells || sized == Sized::LAMPS;
-    const View view = {.name = (sized == Sized::SUN) ? "last_still_sun" : cells ? "last_still_cells" : (spheres ? "last_still_torch" : (haze ? "last_still_haze" : "last_still")), .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES, .spheres = spheres, .cells = cells, .sun_degrees = (sized == Sized::SUN) ? 5.f : 0.f, .haze = haze};
-    const std::vector<std::string> builds = (sized != Sized::NONE) ? std::vector<std::string>{"LAB_KEPT_WAY_TRACED", "CONTROL_POINT_FRONT", "MUTANT_POINT_SURFACE", "MUTANT_POINT_DRAW_LOST"}
+    const bool weak = sized == Sized::LAMPS_WEAK;
+    const bool spheres = cells || weak || sized == Sized::LAMPS;
+    const View view = {.name = (sized == Sized::SUN) ? "last_still_sun" : cells ? "last_still_cells" : weak ? WEAK_VIEW : (spheres ? "last_still_torch" : (haze ? "last_still_haze" : "last_still")), .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES, .spheres = spheres, .cells = cells, .sun_degrees = (sized == Sized::SUN) ? 5.f : 0.f, .haze = haze};
+    const std::vector<std::string> builds = weak ? std::vector<std::string>{"LAB_KEPT_WAY_TRACED", ROLL_FORGOTTEN} : (sized != Sized::NONE) ? std::vector<std::string>{"LAB_KEPT_WAY_TRACED", "CONTROL_POINT_FRONT", "MUTANT_POINT_SURFACE", "MUTANT_POINT_DRAW_LOST"}
                                                                    : std::vector<std::string>{"LAB_KEPT_WAY_TRACED", haze ? HAZE_FORGOTTEN : "MUTANT_REPLAY_PLACE"};
     for (const std::string& fault : builds) {
       Tally first;  // paths of last frame, by class
@@ -100,7 +105,7 @@ class LastSceneLight {
         const Count light = first[NAMES[judged_light]];
         const double share = static_cast<double>(light.off) / static_cast<double>(std::max<uint64_t>(light.count, 1));
         const bool as_forecast = good ? share <= 0.001 : share >= 0.9;
-        Check(light.count >= 1'000 && as_forecast, std::format("T-1 {}{} {}: {:.2f} % of {} paths at {} have other light, {} of them none", spheres ? "spheres" : "a disk", cells ? ", torch cells' picks," : "", fault, 100. * share, light.count, NAMES[judged_light], gone));
+        Check(light.count >= 1'000 && as_forecast, std::format("T-1 {}{} {}: {:.2f} % of {} paths at {} have other light, {} of them none", spheres ? "spheres" : "a disk", cells ? ", torch cells' picks," : weak ? ", a roll before the weak ones' rays," : "", fault, 100. * share, light.count, NAMES[judged_light], gone));
       }
     }
     return true;
@@ -235,6 +240,13 @@ class LastSceneLight {
     // T-1 needs the paths' true age: the spatial pass starts a neighbour's path at 0 again, though earlier frames have lit it anew.
     if (view.name.starts_with("last_still")) {
       form.module_defines.emplace_back("MUTANT_KEEP_AGE");
+    }
+    if (view.name == WEAK_VIEW) {
+      form.module_defines.emplace_back("RENODX_TW_WEAK_RAY=1");
+      form.changes = {{"rt_path.hlsli", "WEAK_RAY_LIGHT = 1e-4f;", "WEAK_RAY_LIGHT = 3.f;"}};
+      if (fault == ROLL_FORGOTTEN) {
+        form.changes.push_back({"rt_rtxdi_pt_bridge.hlsli", "    factor /= ray_chance;", ""});
+      }
     }
     if (fault == HAZE_FORGOTTEN) {
       form.changes = {{"rt_pt_reservoir.hlsli", "throughput *= FogBetween(from.position, surface_point.position, false).left;", ""}};

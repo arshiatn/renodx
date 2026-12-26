@@ -1380,6 +1380,43 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   const std::string not_told = Faulty(paths, "rt_path.hlsli", "leaf_not_told", {{"NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);", "NeeatTorchLight(surface, normal, albedo, light_seed);"}, {"\"../rt_leg_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_leg_fog.hlsli")) + "\""}});
   run(leaf_pass("LeafPick", not_told), 0.25f, 128, 1, "at a cloth, not told of it", "leaf_not_told");
 
+  // The roll before a weak torch's shadow ray (rt_path.hlsli WEAK_RAY), the limit so high that most torches are weak: the light holds its mean.
+  surface_name = "a cloth a path meets, a roll before the weak torches' rays, ";
+  const auto rolled = [&](const std::string& name, Changes changes, const std::string& limit) {
+    changes.insert(changes.end(), {{"WEAK_RAY_LIGHT = 1e-4f;", "WEAK_RAY_LIGHT = " + limit + ";"}, {"#if defined(RENODX_TW_WEAK_RAY) && !defined(PATH_PROBE)", "#define RENODX_TW_WEAK_RAY 1\n#if defined(RENODX_TW_WEAK_RAY) && !defined(PATH_PROBE)"}, {"\"../rt_leg_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_leg_fog.hlsli")) + "\""}, {"\"../material_id.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\material_id.hlsli")) + "\""}});
+    return Faulty(paths, "rt_path.hlsli", name, changes);
+  };
+  const std::string weak_limit = "100.f";
+  const std::string counted = "    pick.arriving /= ray_chance;";
+  run(leaf_pass("LeafPick", rolled("weak", {}, weak_limit)), 0.25f, 1536, 1, "5 looked at, 1 ray");
+  run(leaf_pass("LeafPick", rolled("weak_not_counted", {{counted, ""}}, weak_limit)), 0.25f, 128, 1, "a weak torch that got its ray counts once", "weak_not_counted");
+  run(leaf_pass("LeafPick", rolled("weak_other_light", {{counted, "    pick.arriving /= min(1.f, 4.f * ray_chance);"}}, weak_limit)), 0.25f, 128, 1, "the roll by a quarter of the light it is counted by", "weak_other_light");
+  // With a limit of 0 every torch gets its ray, and no other number moves: the same light to the bit.
+  const auto same_light = [&](const std::string& path_file_with) {
+    std::array<gpu::Pass, 2> passes = {leaf_pass("LeafPick", path_file), leaf_pass("LeafPick", path_file_with)};
+    uint32_t apart = 0;
+    for (uint32_t frame = 0; frame < 16; ++frame) {
+      std::array<Picture, 2> light;
+      for (size_t build = 0; build < passes.size(); ++build) {
+        gpu::Device::Set(&passes[build], "Settings", "light_size", 0.25f);
+        gpu::Device::Set(&passes[build], "Settings", "frame", frame);
+        gpu::Device::Set(&passes[build], "Paths", "lights_in_bounce", 128u | (3u << 16) | (2u << 19));  // 3 looked at, 2 rays: the second's picks come behind the first's roll
+        lists.state.Forget();
+        lists.Trace(1, torches, NO_FILTER);
+        gpu::Device::Set(&passes[build], "Paths", "neeat_firefly_threshold", lists.frame.firefly_threshold);
+        gpu->Dispatch(&passes[build], W / 8, H / 8, 1);
+        gpu->Execute();
+        light[build] = picture();
+      }
+      for (uint32_t pixel = 0; pixel < W * H; ++pixel) apart += (light[0][0][pixel] != light[1][0][pixel] || light[0][1][pixel] != light[1][1][pixel] || light[0][2][pixel] != light[1][2][pixel]) ? 1 : 0;
+    }
+    return apart;
+  };
+  const uint32_t moved = same_light(rolled("weak_none", {}, "0.f"));
+  Report(moved == 0, std::format("5 a limit of 0: {} pixels of 16 frames have other light than without the roll", moved));
+  const uint32_t moved_by_stream = same_light(rolled("weak_own_numbers", {{"    if (ray_chance == 0.f) continue;", "    NeeatRandom(rng);\n    if (ray_chance == 0.f) continue;"}}, "0.f"));
+  Report(moved_by_stream > 0, std::format("5 fault weak_own_numbers, the roll from the picks' stream: {} pixels have other light", moved_by_stream));
+
   // A torch of 25 cm 3 m away: each point on its sphere, on this side, the mean direction (1 + cos of its edge) / 2 along the axis.
   listed_torches[0] = {1.f + 2.f, 1.f, 2.f + 2.f, 5.f};
   gpu->Write(list_buffer.Get(), listed_torches.data(), sizeof(listed_torches));
