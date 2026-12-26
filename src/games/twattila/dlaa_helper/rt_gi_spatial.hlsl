@@ -9,7 +9,11 @@
 // Build (build.ps1): dxc -T cs_6_5 -I <RTXDI>\Include -Fh rt_gi_spatial.h -Vn RT_GI_SPATIAL (no ray: no micromap twin); -D GI_BIAS_RAYTRACED
 // -Vn RT_GI_SPATIAL_RAYTRACED, with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_GI_SPATIAL_RAYTRACED_OMM.
 #include "./rt_gi_bridge.hlsli"
+#define RTXDI_LoadGIReservoir     GiLoadReservoir
+#define RTXDI_CombineGIReservoirs GiCombineReservoirs
 #include "Rtxdi/GI/SpatialResampling.hlsli"
+#undef RTXDI_LoadGIReservoir
+#undef RTXDI_CombineGIReservoirs
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -19,7 +23,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(texel), false);
   RTXDI_GIReservoir reservoir = RTXDI_EmptyGIReservoir();
   if (RAB_IsSurfaceValid(surface)) {
-    reservoir = RTXDI_LoadGIReservoir(GiReservoirParameters(), id.xy, GI_ARRAY(GI_SPATIAL_INPUT));
+    reservoir = RTXDI_LoadGIReservoir(GiReservoirParameters(), id.xy, GI_ARRAY(GI_SPATIAL_INPUT), gi_own_fade);
+    gi_fade = gi_own_fade;
+    gi_own_next = RTXDI_IsValidGIReservoir(reservoir);
     RTXDI_RandomSamplerState rng = GiSampler(texel, DIM_GI_SPATIAL);
     reservoir = RTXDI_GISpatialResampling(texel, surface, GI_ARRAY(GI_SPATIAL_INPUT), reservoir, rng, GiRuntimeParameters(), GiReservoirParameters(),
                                           gi_spatial);

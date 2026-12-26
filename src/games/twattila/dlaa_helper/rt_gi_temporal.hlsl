@@ -11,7 +11,11 @@
 // Build (build.ps1): dxc -T cs_6_5 -I <RTXDI>\Include -Fh rt_gi_temporal.h -Vn RT_GI_TEMPORAL (no ray: no micromap twin); -D GI_BIAS_RAYTRACED
 // -Vn RT_GI_TEMPORAL_RAYTRACED, with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_GI_TEMPORAL_RAYTRACED_OMM.
 #include "./rt_gi_bridge.hlsli"
+#define RTXDI_LoadGIReservoir     GiLoadReservoir
+#define RTXDI_CombineGIReservoirs GiCombineReservoirs
 #include "Rtxdi/GI/TemporalResampling.hlsli"
+#undef RTXDI_LoadGIReservoir
+#undef RTXDI_CombineGIReservoirs
 #include "./rt_pt_boiling.hlsli"
 #include "Rtxdi/GI/BoilingFilter.hlsli"
 
@@ -20,6 +24,7 @@ static const float GI_BOIL_REFLECTIONS = 0.35f;  // [REF RTXPT Rtxpt\RTXDI\Rtxdi
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   fade_pixel = id.xy;
+  gi_own_fade = gi_fade = GiFadeBits(FadeNumber());  // the paths' dispatch has the same index
   // Every thread reaches the boiling filter's barriers: past the edge and in the sky with an empty reservoir.
   const uint2 texel = GiPixel(id.xy);
   const bool inside = texel.x < bounce_width && texel.y < bounce_height;
@@ -43,6 +48,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
       RTXDI_RandomSamplerState rng = GiSampler(texel, DIM_GI_TEMPORAL);
       RTXDI_GITemporalResamplingParameters parameters = gi_temporal;
       parameters.maxReservoirAge *= (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);
+      gi_own_next = RTXDI_IsValidGIReservoir(reservoir);
       reservoir = RTXDI_GITemporalResampling(texel, surface, GiMotion(texel, surface), GI_ARRAY(GI_TEMPORAL_INPUT), reservoir, rng, GiRuntimeParameters(),
                                              GiReservoirParameters(), parameters);
     }

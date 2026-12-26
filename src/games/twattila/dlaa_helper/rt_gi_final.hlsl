@@ -86,7 +86,9 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
   const uint2 texel = GiPixel(id.xy);
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(texel), false);
   RTXDI_GIReservoir reservoir = RTXDI_EmptyGIReservoir();
-  if (RAB_IsSurfaceValid(surface)) reservoir = RTXDI_LoadGIReservoir(GiReservoirParameters(), id.xy, GI_ARRAY(GI_FINAL_INPUT));
+  uint kept_fade = 0u;
+  if (RAB_IsSurfaceValid(surface)) reservoir = RTXDI_LoadGIReservoir(GiReservoirParameters(), id.xy, GI_ARRAY(GI_FINAL_INPUT), kept_fade);
+  fade_number = GiFadeOf(kept_fade);  // the last ray asks for the kept sample
 #if defined(CONTROL_GI_FRESH)
   // Tests: a texel whose weight is over 10 / 0.7 - 9 times its group's mean shows its own path's sample, at most 15 times as heavy as
   // the one it replaces [OURS: ReSTIR PT's firefly replacement carried to ReSTIR GI; REF RTXDI-Library Include\Rtxdi\PT\
@@ -97,6 +99,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
     if (weight > GroupMean(group_index, weight, weight > 0.f) * (10.f / 0.7f - 9.f)) {
       const float replaced_weight_sum = reservoir.weightSum;
       reservoir = GiInitialReservoir(texel);
+      fade_number = -1.f;  // its own path's
       reservoir.weightSum = min(reservoir.weightSum, 15.f * replaced_weight_sum);
     }
   }

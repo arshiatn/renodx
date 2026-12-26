@@ -525,14 +525,19 @@ bool StandsAt(uint4 record, uint record_index, uint primitive, float2 barycentri
 
 float Random(uint4 lanes);  // below, with its hash
 
-// The number that says whether a pixel's rays meet a thing that is fading: one a pixel and frame for all things and rays [NV: dxvk-remix
+// The number that says whether a pixel's rays meet a thing that is fading: one a pixel and frame for all things and new rays [NV: dxvk-remix
 // a437ee8 opaque_surface_material_interaction.slangh:567-573, :600; noise.slangh:149-157, :173-180, :227-242: blue noise at the dispatch's own
 // index, moved by the 1033rd place of the R2 sequence, a place on with every cycle of its frames (64 there; 8 of our table), as n / 256]. So both sides of a closed wall ask the same
 // one, and it lets through 1 - its share, not the square of that.
 static const uint DIM_FADE = 58u << 12;  // of the numbers at DIM_PATH_DIRECTION: where the masks are not made, and the reference's
 static uint2 fade_pixel = 0u;   // every kernel whose rays ask sets it first: its dispatch's own index
 static uint fade_sample = 0u;  // the reference's sample + 1: it takes many in one frame
+// Reuse asks for another path's sample: with the number that path was made with, for a path's random picks are part of it and go with
+// it [NV: Lin et al. 2022, "Generalized Resampled Importance Sampling", 7.6 (a reconnection takes the picks of the path it moves), 8.1
+// (a number taken over changes no density)]. Under 0: a new ray, the pixel's own.
+static float fade_number = -1.f;
 float FadeNumber() {
+  if (fade_number >= 0.f) return fade_number;
   uint mask_width;
   uint mask_height;
   uint mask_slices;

@@ -41,6 +41,30 @@ RWBuffer<float2> gi_offsets : register(u103);  // GI's own plain low-discrepancy
 #define RTXDI_NEIGHBOR_OFFSETS_BUFFER gi_offsets
 #include "Rtxdi/GI/Reservoir.hlsli"
 
+// The number that let a sample's path past the things that fade goes with the sample, and every ray that asks for the sample takes it
+// [NV: Lin et al. 2022, "Generalized Resampled Importance Sampling", 7.4 (ReSTIR GI is the reconnection at the first hit), 7.6 (it takes
+// the path's random picks over), 8.2 (the reservoir holds what the move needs)]. In the field RTXDI leaves to the application
+// [NV: GI\Reservoir.hlsli:62-65]; its 16 bits tell the mask's n / 256 from every share of 255. [OURS OP-543: the paper's picks are lobes,
+// not things that fade.]
+static uint gi_own_fade = 0u;     // the pass's input's
+static uint gi_loaded_fade = 0u;  // the reservoir's loaded last
+static uint gi_fade = 0u;         // the chosen sample's
+static bool gi_own_next = false;  // the library merges its input next, before any it loaded
+uint GiFadeBits(float number) { return (uint)(number * 65536.f) << 16; }
+float GiFadeOf(uint bits) { return (float)(bits >> 16) / 65536.f; }
+
+// The library's load and merge under these names in its two resampling files (rt_gi_temporal, rt_gi_spatial). It loads a reservoir right
+// before it merges it, but the temporal one before the input: gi_own_next.
+RTXDI_GIReservoir GiLoadReservoir(RTXDI_ReservoirBufferParameters parameters, uint2 position, uint reservoir_array) {
+  return RTXDI_LoadGIReservoir(parameters, position, reservoir_array, gi_loaded_fade);
+}
+bool GiCombineReservoirs(inout RTXDI_GIReservoir reservoir, const RTXDI_GIReservoir added, float random, float target) {
+  const bool taken = RTXDI_CombineGIReservoirs(reservoir, added, random, target);
+  if (taken) gi_fade = gi_own_next ? gi_own_fade : gi_loaded_fade;
+  gi_own_next = false;
+  return taken;
+}
+
 // rt_d3d12.hpp GiPass: the library's parameter blocks as rtxdi::ReSTIRGIContext gives them.
 cbuffer GiPass : register(b2) {
   RTXDI_GITemporalResamplingParameters gi_temporal;
@@ -186,6 +210,8 @@ bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
 }
 #if defined(GI_BIAS_RAYTRACED)
 bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) {
+  // Asked for the chosen sample alone, after the last merge.
+  fade_number = GiFadeOf(gi_fade);
   return GiSampleVisible(surface, sample_position);
 }
 // The rule of RTX Remix's direct light without last frame's scene [REF dxvk-remix src/dxvk/shaders/rtx/algorithm/rtxdi/
@@ -200,6 +226,8 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) 
 static RAB_Surface gi_today;       // the pass's own texel's, set by its main
 static bool gi_history_moved;  // the history whose target was asked for last
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface previous_surface, float3 sample_position) {
+  // Asked for the chosen sample alone, after the last merge.
+  fade_number = GiFadeOf(gi_fade);
   if (gi_history_moved) return GiSampleVisible(surface, sample_position);
   return GiSampleVisible(previous_surface, sample_position);
 }
@@ -287,7 +315,7 @@ void StoreGiReservoir(RTXDI_GIReservoir reservoir, uint2 texel, uint role) {
   if (!all(isfinite(float4(reservoir.position, reservoir.weightSum))) || !all(isfinite(reservoir.radiance)) || !all(isfinite(reservoir.normal))) {
     reservoir = RTXDI_EmptyGIReservoir();
   }
-  RTXDI_StoreGIReservoir(reservoir, GiReservoirParameters(), texel, GI_ARRAY(role));
+  RTXDI_StoreGIReservoir(reservoir, gi_fade, GiReservoirParameters(), texel, GI_ARRAY(role));
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_GI_BRIDGE_HLSLI_
