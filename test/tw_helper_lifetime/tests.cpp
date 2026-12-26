@@ -2217,6 +2217,23 @@ int main(int argc, char** argv) {
   Check(evaluate() && bridge_api::DlssRefused(reconstructs) && bridge_api::DlssRefused({.preset = 1}) && bridge_api::DlssRefused(reconstructs)
             && bridge_api::DlssRefused({.ray_reconstruction = 1, .preset = 2}) && evaluate() && bridge_api::DlssRefused(),
         "neither can start: not asked again, whatever the player chooses");
+  // A new set's first frame can have none of Ray Reconstruction's guides yet: DLSS alone is asked there, and its refusal ends nothing.
+  const bridge_api::RayReconstruction reconstructed = {};
+  bridge.dlss_refusal.refused = 0;
+  bridge.guides = true;
+  block->dlss_refused = bridge_api::DLSS_REFUSED_START;
+  Check(!bridge_api::DlssRefused(reconstructs) && evaluate() && !bridge_api::DlssRefused(reconstructs) && evaluate() && block->dlss_refused == 0
+            && !bridge_api::DlssRefused(reconstructs),
+        "one frame without Ray Reconstruction's guides: DLSS's refusal ends nothing");
+  block->dlss_refused = bridge_api::DLSS_REFUSED_START;
+  HookContext(game.context4.Get());
+  Check(bridge_api::Evaluate(game.context.Get(), 16, 16, 0.f, 0.f, true, HEALTHY, &reconstructed) && block->dlss_refused == 0 && !bridge_api::DlssRefused(reconstructs),
+        "nor does its word where it comes late, behind a frame with them");
+  block->dlss_refused = bridge_api::DLSS_REFUSED_START;
+  Check(evaluate() && !bridge_api::DlssRefused(reconstructs) && evaluate(), "another frame without them, a frame with them between");
+  block->dlss_refused = bridge_api::DLSS_REFUSED_START;
+  Check(evaluate() && bridge_api::DlssRefused(reconstructs), "a second one in a row: refused");
+  bridge.guides = false;
   bridge.dlss_refusal.refused = 0;
   // A feature refused (RULED 12-25): FSR in its place until the player's choice or the output size is another one; the helper hears of it.
   const bridge_api::DlssChoice chosen = {.preset = 11, .quality = 0.5f};

@@ -400,6 +400,7 @@ struct DlssRefusal {
   std::shared_mutex mutex;  // the settings' thread reads and writes it too
   uint32_t refused = 0;     // DLSS_REFUSED_*
   bool ask_again = false;   // told with the next request
+  bool spared = false;      // the last one of DLSS alone was a frame without Ray Reconstruction's guides (Evaluate)
   DlssChoice choice;        // the last one told while DLSS was not refused
   std::array<UINT, 2> output = {};
   std::string text;         // the player's: why
@@ -3100,6 +3101,9 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   auto& refusal = bridge.dlss_refusal;
   {
     const std::unique_lock lock(refusal.mutex);
+    if (ray_reconstruction != nullptr) {
+      refusal.spared = false;
+    }
     if (refusal.refused == DLSS_REFUSED_FEATURE && refusal.output != std::array{bridge.width, bridge.height}) {
       refusal.AskAgain();
     }
@@ -3116,7 +3120,9 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     context->ClearUnorderedAccessViewFloat(bridge.rr_hit_distance.uav.Get(), SKY.data());
     bridge.hit_distance_filled = true;
   }
+  bool asked = false;
   const bool evaluated = internal::Request(context, EVALUATE, [&](Shared* shared) {
+    asked = true;
     shared->fg_request = 0;
     shared->rt_request = 0;
     shared->rt_frame = bridge.unified_frame;
@@ -3134,6 +3140,8 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
       shared->ray_reconstruction_preset = ray_reconstruction->preset;
       std::copy_n(ray_reconstruction->world_to_view.begin(), 16, shared->world_to_view);
       std::copy_n(ray_reconstruction->view_to_clip.begin(), 16, shared->view_to_clip);
+      // The helper writes it where DLSS is asked alone, or behind a refused Ray Reconstruction: an earlier frame's late word is not this one's.
+      shared->dlss_refused = 0;
     }
     if (view_to_clip != nullptr) std::copy_n(view_to_clip->begin(), 16, shared->view_to_clip);
     shared->rr_hit_distance_written =
@@ -3161,15 +3169,22 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   bridge.reconstructing = evaluated && ray_reconstruction != nullptr && bridge.guides && !refused;
   bridge.reconstruction_answered = evaluated;
   // DLSS does not run (helpers that write it; older ones leave 0).
-  if (bridge.shared != nullptr && bridge.shared->dlss_refused != 0) {
+  if (asked && bridge.shared != nullptr && bridge.shared->dlss_refused != 0) {
     const std::unique_lock lock(refusal.mutex);
     if (refusal.refused == 0 && !refusal.ask_again) {
-      refusal.refused = bridge.shared->dlss_refused;
-      refusal.output = {bridge.width, bridge.height};
-      refusal.text = (refusal.refused == DLSS_REFUSED_FEATURE
-                          ? std::format("DLSS does not run ({}): FSR is tried in its place. Another upscaling mode, preset or resolution tries DLSS again.", bridge.status)
-                          : std::format("DLSS could not start ({}) and stays off until the game restarts: FSR is tried in its place.", bridge.status));
-      renodx::utils::log::w("[Total War] ", refusal.text);
+      // Ray Reconstruction is chosen, and this frame went without it: a new set's first one can have none of its guides yet (anti_aliasing.hpp
+      // Apply). What DLSS alone was refused there says nothing about it. A second such frame in a row counts.
+      if (ray_reconstruction == nullptr && bridge.guides && refusal.choice.ray_reconstruction != 0 && !refusal.spared) {
+        refusal.spared = true;
+        refusal.AskAgain();
+      } else {
+        refusal.refused = bridge.shared->dlss_refused;
+        refusal.output = {bridge.width, bridge.height};
+        refusal.text = (refusal.refused == DLSS_REFUSED_FEATURE
+                            ? std::format("DLSS does not run ({}): FSR is tried in its place. Another upscaling mode, preset or resolution tries DLSS again.", bridge.status)
+                            : std::format("DLSS could not start ({}) and stays off until the game restarts: FSR is tried in its place.", bridge.status));
+        renodx::utils::log::w("[Total War] ", refusal.text);
+      }
     }
   }
   internal::LatchRaysRefused();

@@ -113,6 +113,9 @@ struct Menus {
   uint32_t preset = 12;  // DLSS's
   float exposure = 0.f;
   bridge_api::RayReconstruction reconstruction = RECONSTRUCTION;
+  bool guides_late = false;    // a set's first frame has none of its guides yet, as the add-on's after the tone mapper (anti_aliasing.hpp Apply)
+  uint32_t guided_set = 0;     // the set that had that frame
+  unsigned bare_refusals = 0;  // those frames DLSS was refused in
   double longest_present = 0.0;
   double longest_request = 0.0;
   unsigned evaluated = 0;
@@ -166,9 +169,12 @@ struct Menus {
   bool Evaluate(bool reconstruct) {
     return Frame([&] {
       const std::array<UINT, 2> size = {(input[0] != 0 ? input[0] : width * input_percent / 100), (input[1] != 0 ? input[1] : height * input_percent / 100)};
-      return bridge_api::Evaluate(game.context.Get(), size[0], size[1], 0.f, 0.f, evaluated++ == 0, preset,
-                                  (reconstruct ? &reconstruction : nullptr), (upscaler != bridge_api::UPSCALER_DLSS ? &PROJECTION : nullptr),
-                                  {.exposure = exposure});
+      const bool bare = guides_late && reconstruct && bridge_api::HelperAnswers() && std::exchange(guided_set, bridge_api::bridge.sets) != bridge_api::bridge.sets;
+      const bool ran = bridge_api::Evaluate(game.context.Get(), size[0], size[1], 0.f, 0.f, evaluated++ == 0, preset,
+                                            (reconstruct && !bare ? &reconstruction : nullptr), (upscaler != bridge_api::UPSCALER_DLSS ? &PROJECTION : nullptr),
+                                            {.exposure = exposure});
+      if (bare && bridge_api::bridge.shared != nullptr && bridge_api::bridge.shared->dlss_refused != 0) ++bare_refusals;
+      return ran;
     });
   }
   bool EvaluateSoon(bool reconstruct, const char* what) {
@@ -923,6 +929,8 @@ int RunCase(std::string_view name) {
     // R-3340 (bars of 12-26 06:5x, before any run): nvngx_dlss.dll missing (the helper's test switch), Ray Reconstruction's own DLL there,
     // and NVIDIA's runtime refuses Ray Reconstruction's first creation: FSR has every frame and NVIDIA is not asked again, until the player
     // picks another size: Ray Reconstruction is back, no restart. DLSS alone can not start then; Ray Reconstruction chosen again has every frame.
+    // Added 12-26 07:1x, before any run: the first frame of each of its three sets goes without its guides, so the helper tries DLSS there,
+    // which can not start: that ends nothing.
     SetEnvironmentVariableW(L"RENODX_TW_TEST_NO_DLSS", L"1");
     SetEnvironmentVariableW(L"RENODX_TW_TEST_RR_CREATE_FAILS", L"1");
     menus.width = 3840;
@@ -931,6 +939,7 @@ int RunCase(std::string_view name) {
     menus.preset = PRESET_K;
     menus.reconstruction = reconstruction_f;
     menus.input = {1920, 1080};
+    menus.guides_late = true;
     DlssChoice choice = {.ray_reconstruction = 2, .preset = PRESET_K, .quality = 0.5f};
     const auto refused = [&](const char* what) {
       menus.upscaler = UPSCALER_DLSS;
@@ -972,6 +981,8 @@ int RunCase(std::string_view name) {
     menus.upscaler = UPSCALER_DLSS;
     runs("Ray Reconstruction beside a DLSS that can not start");
     Check(bridge.shared->dlss_refused == 0 && Lines("Ray Reconstruction could not be created") == 1, "nothing refused since");
+    std::printf("  %u first frames without guides, DLSS refused in each\n", menus.bare_refusals);
+    Check(menus.bare_refusals == 3, "each set's first frame went without Ray Reconstruction, DLSS refused there");
     Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
     return end();
   }

@@ -35,8 +35,9 @@ param(
   [switch]$RunOnly,
   # Planted instead of the whole run (built from a copy of the headers, the repository untouched): guide_format, the bridge's specular
   # albedo guide in 8 bits; reconstruction_latched, a DLSS that could not start keeps Ray Reconstruction off too, whatever is chosen
-  # later; reconstruction_loops, it is asked for with every choice that has it. The test must stop at its own line.
-  [ValidateSet('', 'guide_format', 'reconstruction_latched', 'reconstruction_loops')][string]$Fault = ''
+  # later; reconstruction_loops, it is asked for with every choice that has it; reconstruction_first_frame, a frame without its guides
+  # counts at once. The test must stop at its own line.
+  [ValidateSet('', 'guide_format', 'reconstruction_latched', 'reconstruction_loops', 'reconstruction_first_frame')][string]$Fault = ''
 )
 $ErrorActionPreference = 'Stop'
 # renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
@@ -61,6 +62,8 @@ $faults = @{
                              'FAIL: Ray Reconstruction chosen: asked for though DLSS could not start')
   reconstruction_loops = @(' && refusal.choice.ray_reconstruction == 0)) {', ')) {',
                            'FAIL: neither can start: not asked again, whatever the player chooses')
+  reconstruction_first_frame = @('refusal.choice.ray_reconstruction != 0 && !refusal.spared)', 'refusal.choice.ray_reconstruction != 0 && false)',
+                                 "FAIL: one frame without Ray Reconstruction's guides: DLSS's refusal ends nothing")
 }
 if ($Fault) { $sourceRoot = Join-Path $testBuild 'source' }
 if (-not $RunOnly) {
