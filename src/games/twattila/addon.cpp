@@ -384,9 +384,11 @@ void BuildRuntimeData() {
   for (const uint32_t hash : {0x37FA1283u, 0x177AC333u, 0xF0153CB5u, 0x1125AA01u, 0x2C002375u}) {
     custom_shaders[hash].on_drawn = twattila::anti_aliasing::OnOutputEffectDrawn;
   }
-  // The far trees' cards in the sun shadow maps (trees00_0xF5545825): 64-bit only, like the steady maps.
+  // The far trees' cards in the sun shadow maps (trees00_0xF5545825, The Dawnless Days' trees01_0xE801920D): 64-bit only, like the
+  // steady maps.
   if constexpr (!ATTILA64) {
     custom_shaders.erase(0xF5545825);
+    custom_shaders.erase(0xE801920D);
   }
   // The sun disc (sun00_0x72799792): the main view's jitter, 64-bit (the frozen 32-bit add-on keeps the game's shader).
   // RENODX_TW_TEST_SUN_JITTER, any value (its cost A/B only; unset as players get it): the game's shader.
@@ -1404,7 +1406,7 @@ struct ShaderTwin {
   uint32_t game = 0;
   uint32_t twin = 0;
 };
-constexpr std::array<ShaderTwin, 36> TDD_TWINS = {{
+constexpr std::array<ShaderTwin, 39> TDD_TWINS = {{
     // weightedcommon vs30_main, main_4_bones, main_dismember, main_4_bones_dismember (shader models 3, 4.1)
     {.game = 0x5F9CD405, .twin = 0xDC9FBA4A},
     {.game = 0x0ECFE74C, .twin = 0x76682C60},
@@ -1445,6 +1447,10 @@ constexpr std::array<ShaderTwin, 36> TDD_TWINS = {{
     {.game = 0x88CBA801, .twin = 0x348F6F8C},
     {.game = 0x8CE99E1F, .twin = 0x10109427},
     {.game = 0xF2C2DE70, .twin = 0xF411ABD8},
+    // rigidui3dalphashared ps30_alpha_blend_3dui_dynamic_hdr (shader models 3, 4.1, 5)
+    {.game = 0x274B8CD1, .twin = 0xE9A5753D},
+    {.game = 0x0124E91B, .twin = 0xAA201AB1},
+    {.game = 0xAFA39BBE, .twin = 0x0AF71080},
 }};
 
 // No hash twice in `rows` (HASH: the rows' hash member, or the row itself).
@@ -1572,7 +1578,7 @@ constexpr auto SCENE_POINTS_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x000
 // The materials of the engine's 3D UI layer, which it draws into the lit scene between the first reader above and the tone
 // mapper, and the unit indicators' three builds (5775146F, 6A1F6AEE, B3283044), in case that layer draws them too: nothing is
 // drawn there in 499 frame traces. anti_aliasing.hpp OnLateSceneDraw.
-constexpr auto SCENE_LATE_DRAWS = WithTwins<0>(std::array<uint32_t, 12>{
+constexpr auto SCENE_LATE_DRAWS = WithTwins<3>(std::array<uint32_t, 12>{
     0x0124E91B, 0x02EAFEAD, 0x03B081BA, 0x18E61789, 0x274B8CD1, 0x5775146F, 0x6A1F6AEE, 0x9BA9C52B, 0x9BC45B7A, 0xAFA39BBE,
     0xB3283044, 0xD5428B97});
 // Drawn into the lit scene after the fog and no see-through layer over a solid surface, so in Ray Reconstruction's picture
@@ -2246,7 +2252,7 @@ constexpr auto OnExposureDumpDraw = []<typename Context>(Context& command) -> re
   return {};
 };
 
-// TDD_TWINS: 36 distinct pairs, no twin one of their game hashes, every twin in a table (WithTwins checks each table
+// TDD_TWINS: 39 distinct pairs, no twin one of their game hashes, every twin in a table (WithTwins checks each table
 // for a hash twice).
 static_assert(DistinctHashes<&ShaderTwin::game>(TDD_TWINS) && DistinctHashes<&ShaderTwin::twin>(TDD_TWINS));
 static_assert(std::ranges::all_of(TDD_TWINS, [](const ShaderTwin& pair) {
@@ -2258,7 +2264,8 @@ static_assert(std::ranges::all_of(TDD_TWINS, [](const ShaderTwin& pair) {
              || listed(MOTION_SHADERS, &twattila::anti_aliasing::MotionShader::hash)
              || listed(RENDER_SCALE_READS, &twattila::view_share::RegionRead::shader_hash)
              || listed(FLAG_PIXEL_SHADERS, std::identity{}) || listed(FLAG_PIXEL_SHADERS_MS, std::identity{})
-             || listed(CAMPAIGN_SHADERS, std::identity{}) || listed(GRASS_FADE_SHADERS, std::identity{}));
+             || listed(CAMPAIGN_SHADERS, std::identity{}) || listed(GRASS_FADE_SHADERS, std::identity{})
+             || listed(SCENE_LATE_DRAWS, std::identity{}));
 }));
 
 // Grass Dump (graphics_hooks.hpp): the grass draws' instance rows in the two frames after the dumped scrub update.
@@ -2345,7 +2352,7 @@ constexpr auto SEA_BEND = (ATTILA64 ? twattila::water_effects::Bend::SEA : twatt
 const bool water_light_shown = ATTILA64 && (twattila::water_light::SHOWN || GetEnvironmentVariableW(L"RENODX_TW_WATER_LIGHT", nullptr, 0) != 0);
 
 // The campaign's rivers (1B25BD46) are no water in the view: painted into a map overlay, nothing under them to see.
-constexpr std::array<twattila::water_effects::WaterShader, 15> WATER_SHADERS = {{
+constexpr std::array<twattila::water_effects::WaterShader, 18> WATER_SHADERS = {{
     {.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND},  // battle river
     {.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND},  // battle plane, Water Quality Ultra
     {.hash = 0x2E69BF8E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND},  // placed water meshes; the plane below Ultra
@@ -2362,6 +2369,10 @@ constexpr std::array<twattila::water_effects::WaterShader, 15> WATER_SHADERS = {
     {.hash = 0x33758F15, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},
     {.hash = 0xE928D4B8, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .bed_depth_slot = 4, .sea_slot = 3, .bend = SEA_BEND},
     {.hash = 0xA140EFBA, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .bed_depth_slot = 4, .sea_slot = 3},
+    // Shader Model 4.1 (the game's setting gfx_shadermodel 2): the same instructions as 108F6C71, 301DB1B5 and 450F6992.
+    {.hash = 0xBEFDC3F9, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = SEA_BEND},  // battle sea, medium
+    {.hash = 0x333ECE21, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},  // battle sea, low
+    {.hash = 0x370647E9, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .bed_depth_slot = 4, .sea_slot = 3},  // campaign sea, low
 }};
 
 // The port's other renderers (its OpenGL fallback, a D3D12 route) are left alone: this add-on's handlers are D3D11-only

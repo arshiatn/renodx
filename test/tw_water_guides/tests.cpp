@@ -46,8 +46,8 @@
 //    wave's normal, PatchWaveNormal.) B9's bar over ALL the water but 16 pixels at the view's border, folded rays too; the river
 //    and the sea at DLSS 50 % as well, with view_share's patch and the refraction drawn whole. A bend of >= 2 pixels (rivers
 //    where alpha is 1; median; 1 at DLSS 50 %), else VOID. B17 the views of the game kept for a frame go with its device.
-// B19 (12-22) PatchWaveNormal on all 15 water shaders, with and without the caustics' patch: made by the device; the lines
-//    added before the bend, the temps and o1's last write apart, the disassembly is the game's line for line; the four that
+// B19 (12-22) PatchWaveNormal on all 18 water shaders, with and without the caustics' patch: made by the device; the lines
+//    added before the bend, the temps and o1's last write apart, the disassembly is the game's line for line; the six that
 //    bend nothing are refused.
 // B20 a frame without a water draw and without a rope draw: the late pass does not run, and its run would change no byte; a
 //    water draw (under Water Only too, which keeps no bed) or a rope draw alone brings it. B21 at DLSS 50 % the bed's three
@@ -1319,7 +1319,7 @@ std::vector<water::WaterShader> WaterTable(const std::filesystem::path& game_sha
       std::printf("  %08X names b%u, t%u, b%u, the table b%u, t%u, b%u\n", shader.hash, named[0], named[1], named[2], shader.lighting_slot, shader.bed_depth_slot, shader.sea_slot);
     }
   }
-  Bar(table.size() == 15 && wrong == 0, false, std::format("B9 the table of the game's water draws: {} rows, {} off the shaders' own bindings", table.size(), wrong));
+  Bar(table.size() == 18 && wrong == 0, false, std::format("B9 the table of the game's water draws: {} rows, {} off the shaders' own bindings", table.size(), wrong));
   return table;
 }
 

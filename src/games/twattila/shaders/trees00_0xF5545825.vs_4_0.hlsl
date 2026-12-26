@@ -74,7 +74,8 @@ void main(
   r0.z = abs(r0.x) * -0.0187292993 + 0.0742610022;
   r0.z = r0.z * abs(r0.x) + -0.212114394;
   r0.z = r0.z * abs(r0.x) + 1.57072878;
-  r0.w = 1.0 + -abs(r0.x);
+  // RenoDX: rounding can take the game's own below 0 for a card that stands in the light's line; its root was then no number.
+  r0.w = max(0.0, 1.0 + -abs(r0.x));
   r0.x = asfloat(cmp(r0.x < -r0.x) ? ~0u : 0u);
   r0.w = sqrt(r0.w);
   r1.x = r0.z * r0.w;

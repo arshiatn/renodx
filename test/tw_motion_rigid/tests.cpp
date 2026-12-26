@@ -200,7 +200,7 @@ static mock::Device mock_device;
 static mock::CommandList cmd_list;
 static std::string shader_folder;
 static std::string dump_folder;
-static std::string rope_folder;  // 0xDF98CBDF.ps_5_0's .cso and decompiled .hlsl (TestSurface)
+static std::string rope_folder;  // the .cso and decompiled .hlsl of each of ROPE_SHADERS (TestSurface)
 
 // ---------------------------------------------------------------------------------------------------------------- shaders
 
@@ -5116,22 +5116,37 @@ static Matrix Inverse(const Matrix& matrix) {
 //            L2  the four guides within 1 step (their formats'; the normal 1e-3) of the terms in double from that surface
 //                where the draw is the final surface, 0 bytes changed elsewhere (nothing drawn, or something nearer).
 //            L7  switched off: no texture. Also none bound for the next moving draw, nor for a draw that blends.
-static void TestSurface() {
+//            Then the same with The Dawnless Days' three builds, but for L8 (the targets' clears, no shader's).
+struct RopeShader {
+  const char* file = "";
+  size_t first_cube = 0;   // its first cube texture's slot
+  const char* lit = "";    // its first line of lighting, decompiled
+  const char* surface = "";  // normal and gloss, colour and reflectance, specular colour there
+};
+constexpr std::array<RopeShader, 4> ROPE_SHADERS = {{
+    {.file = "0xDF98CBDF.ps_5_0", .first_cube = 7, .lit = "r4.xyz = -camera_position.xyz + v1.xyz;",
+     .surface = "  o1 = float4(asfloat(r3.xyz), asfloat(r0.x)); o2 = float4(asfloat(r1.xyz), asfloat(r0.y)); o3 = float4(asfloat(r2.xyz), 1.f);\n"},
+    {.file = "0x6C661E5D.ps_5_0", .first_cube = 6, .lit = "r4.xyz = -camera_position.xyz + v1.xyz;",
+     .surface = "  o1 = float4(asfloat(r3.xyz), asfloat(r0.x)); o2 = float4(asfloat(r1.xyz), asfloat(r0.y)); o3 = float4(asfloat(r2.xyz), 1.f);\n"},
+    {.file = "0x4EEF7085.ps_4_1", .first_cube = 6, .lit = "r4.xyz = -camera_position.xyz + v1.xyz;",
+     .surface = "  o1 = float4(asfloat(r3.xyz), asfloat(r0.x)); o2 = float4(asfloat(r1.xyz), asfloat(r0.y)); o3 = float4(asfloat(r2.xyz), 1.f);\n"},
+    {.file = "0x6C704B8B.ps_4_0", .first_cube = 6, .lit = "r3.xyz = -camera_position.xyz + v1.xyz;",
+     .surface = "  o1 = float4(asfloat(r2.yzw), asfloat(r2.x)); o2 = float4(asfloat(r0.xyw), asfloat(r0.z)); o3 = float4(asfloat(r1.xyz), 1.f);\n"},
+}};
+static void TestSurface(const RopeShader& rope) {
   namespace se = twattila::surface_export;
-  const int failures_before = failures;
-  const std::string folder = rope_folder + "\\0xDF98CBDF.ps_5_0.";
+  std::printf("T-SURFACE %s\n", rope.file);
+  const std::string folder = rope_folder + "\\" + rope.file + ".";
   auto rope_code = Load(folder + "cso");
   std::ifstream source(folder + "hlsl", std::ios::binary);
   std::string truth_text{std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
-  Require(!rope_code.empty() && !truth_text.empty(), "0xDF98CBDF.ps_5_0.cso and its decompiled .hlsl (run.ps1 -Rope)");
+  Require(!rope_code.empty() && !truth_text.empty(), "the rope shader named above: its .cso and decompiled .hlsl (run.ps1 $Rope)");
   // Its material alone: cut before its first line of lighting.
-  const size_t lit = truth_text.find("r4.xyz = -camera_position.xyz + v1.xyz;");
+  const size_t lit = truth_text.find(rope.lit);
   const std::string one_target = "out float4 o0 : SV_Target0";
   const size_t target_at = truth_text.find(one_target);
   Require(lit != std::string::npos && target_at != std::string::npos, "the decompiled shader's form");
-  truth_text = truth_text.substr(0, lit)
-               + "  o1 = float4(asfloat(r3.xyz), asfloat(r0.x)); o2 = float4(asfloat(r1.xyz), asfloat(r0.y));\n"
-                 "  o3 = float4(r2.xyz, 1.f); o4 = v0.z;\n}\n";
+  truth_text = truth_text.substr(0, lit) + rope.surface + "  o4 = v0.z;\n}\n";
   truth_text.replace(target_at, one_target.size(),
                      "out float4 o0 : SV_Target4, out float4 o1 : SV_Target0, out float4 o2 : SV_Target1, out float4 o3 : SV_Target2, "
                      "out float o4 : SV_Target3");
@@ -5159,7 +5174,7 @@ static void TestSurface() {
   // Its textures (noise; half of the colour's alpha under its cut-out), samplers and constants.
   std::array<ComPtr<ID3D11ShaderResourceView>, 9> views;
   for (size_t slot = 0; slot < views.size(); ++slot) {
-    const bool cube = slot >= 7;
+    const bool cube = slot >= rope.first_cube;
     constexpr UINT SIDE = 64;
     std::vector<uint32_t> noise(size_t{SIDE} * SIDE * 6);
     std::ranges::generate(noise, random);
@@ -5563,7 +5578,7 @@ static void TestSurface() {
   // finished draw, 352 draws each way behind one to three other pictures of the same submission (alone in it none is lost in
   // either order): cleared at the present, as the add-on does, and once more right before the draw, as it did before
   // (printed: which cards lose some is not ours to demand). Two places in turn: what stands writes no motion of its own.
-  if (control_header.empty()) {
+  if (control_header.empty() && &rope == ROPE_SHADERS.data()) {
     struct Plane {
       ID3D11Texture2D* texture;
       ID3D11RenderTargetView* rtv;
@@ -5662,13 +5677,17 @@ static void TestSurface() {
   }
   om::SetSurfaceTargets(false);
   Check(objects.surface.textures[0] == nullptr, "T-SURFACE switched off again: its memory back");
+  std::swap(game_pixel_shader, rope_shader);
+  std::swap(game_pixel_code, rope_code);
+}
+static void TestSurfaces() {
+  const int failures_before = failures;
+  for (const RopeShader& rope : ROPE_SHADERS) TestSurface(rope);
   if (!control_header.empty()) {
     const bool caught = failures != failures_before;
     failures = failures_before;
     Check(caught, "CONTROL T-SURFACE " + control_header + " must fail");
   }
-  std::swap(game_pixel_shader, rope_shader);
-  std::swap(game_pixel_code, rope_code);
 }
 
 #include "./cards.hpp"
@@ -5730,7 +5749,7 @@ int main(int argc, char** argv) try {
       {"banner", TestBanner}, {"grass", TestGrass}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"scale", TestScale}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
-      {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test}, {"provoking_same", provoking::TestSame},
+      {"surface", TestSurfaces}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test}, {"provoking_same", provoking::TestSame},
   };
   if (only != "all") {
     std::vector<std::string> names;

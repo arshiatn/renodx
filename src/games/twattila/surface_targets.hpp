@@ -111,9 +111,10 @@ inline bool Listed(uint32_t hash) { return std::ranges::binary_search(SHADERS, h
 inline bool Plant(uint32_t hash) { return std::ranges::binary_search(PLANTS, hash); }
 
 // What a shader writes in place of its triangle's normal (dxbc.hpp FACE_MARKS), 0: the normal. Both are cards turned to the camera or the sun, whose
-// plane is no surface of what they show: the six far trees', the three flat soldiers'.
+// plane is no surface of what they show: the eight far trees' (the game's four and The Dawnless Days' four), the three flat soldiers'.
 constexpr uint32_t FaceMark(uint32_t hash) {
-  constexpr std::array<uint32_t, 6> FAR_TREES = {0x14CB6E11u, 0x3A7472C5u, 0xBD3C1E56u, 0xC4457EC4u, 0xCECDA82Au, 0xE0D24DBBu};
+  constexpr std::array<uint32_t, 8> FAR_TREES = {0x14CB6E11u, 0x24CAE10Bu, 0x3A7472C5u, 0xBD3C1E56u,
+                                                 0xC4457EC4u, 0xCCA54CBDu, 0xCECDA82Au, 0xE0D24DBBu};
   constexpr std::array<uint32_t, 3> FLAT_SOLDIERS = {0x85C25FF9u, 0xACAE1C55u, 0xF0A6A81Fu};
   if (std::ranges::binary_search(FAR_TREES, hash)) return dxbc::FACE_FAR_TREE;
   if (std::ranges::binary_search(FLAT_SOLDIERS, hash)) return dxbc::FACE_FLAT_SOLDIER;

@@ -12,7 +12,8 @@
  * C9: no sea inside a ship: the game's stencil volumes and the sea's own test, in the states of the recorded frames.
  * C10: full shadow is the game's own shader without a sun, and the fog in front of the water keeps its sun.
  *   tests.exe <the game's shader files; The Dawnless Days' after a ";"> <src/games/twattila> bars | faults | time
- * Then R1 to R4, the ropes, nets and sail edges (the solid group): its three builds, the game's own bytes, into an RGBA16F texture.
+ * Then R1 to R4, the ropes, nets and sail edges (the solid group): the game's three builds and The Dawnless Days', their own bytes,
+ * into an RGBA16F texture.
  * PLANTED: built with run.ps1's changed copy of late_light.hpp, whose places ask Planted().
  */
 
@@ -82,8 +83,8 @@ constexpr std::array<View, 2> VIEWS = {FULL, QUALITY};
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 
-// addon.cpp's rows of WATER_SHADERS (run.ps1 checks the ten lines).
-constexpr std::array<twattila::water_effects::WaterShader, 10> WATER = {{
+// addon.cpp's rows of WATER_SHADERS (run.ps1 checks the twelve lines).
+constexpr std::array<twattila::water_effects::WaterShader, 12> WATER = {{
     {.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = twattila::water_effects::Bend::RIVER},
     {.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = twattila::water_effects::Bend::RIVER},
     {.hash = 0x2E69BF8E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = twattila::water_effects::Bend::RIVER},
@@ -94,6 +95,8 @@ constexpr std::array<twattila::water_effects::WaterShader, 10> WATER = {{
     {.hash = 0x301DB1B5, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},
     {.hash = 0x6583F5D8, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = twattila::water_effects::Bend::SEA},
     {.hash = 0x33758F15, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},
+    {.hash = 0xBEFDC3F9, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = twattila::water_effects::Bend::SEA},
+    {.hash = 0x333ECE21, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},
 }};
 
 // One of the waters: its builds, and a vertex shader with the game's output signature.
@@ -119,7 +122,7 @@ enum : size_t { RIVER,
                 PLANE,
                 SEA = 5,
                 SEA_MEDIUM };
-std::array<Water, 10> waters = {{{.name = "river", .pixel_hash = 0x2E9F5935, .vertex_hash = 0x07E1944B, .river = true},
+std::array<Water, 12> waters = {{{.name = "river", .pixel_hash = 0x2E9F5935, .vertex_hash = 0x07E1944B, .river = true},
                                  {.name = "plane", .pixel_hash = 0xC9FBACCB, .vertex_hash = 0xAFFFF9EC},
                                  {.name = "placed water", .pixel_hash = 0x2E69BF8E, .vertex_hash = 0x50CBD3EA, .target = "ps_4_0", .shadow_map = false},
                                  {.name = "river, shadows off", .pixel_hash = 0x52228234, .vertex_hash = 0x07E1944B, .target = "ps_4_1", .river = true, .shadow_map = false},
@@ -128,12 +131,16 @@ std::array<Water, 10> waters = {{{.name = "river", .pixel_hash = 0x2E9F5935, .ve
                                  {.name = "sea, medium", .pixel_hash = 0x108F6C71, .vertex_hash = 0xAB20418F, .shadow_map = false, .sea = true},
                                  {.name = "sea, low", .pixel_hash = 0x301DB1B5, .vertex_hash = 0xAB20418F, .shadow_map = false, .sea = true},
                                  {.name = "sea, shadows off", .pixel_hash = 0x6583F5D8, .vertex_hash = 0xAB20418F, .target = "ps_4_0", .shadow_map = false, .sea = true},
-                                 {.name = "sea, low, shadows off", .pixel_hash = 0x33758F15, .vertex_hash = 0xAB20418F, .target = "ps_4_0", .shadow_map = false, .sea = true}}};
+                                 {.name = "sea, low, shadows off", .pixel_hash = 0x33758F15, .vertex_hash = 0xAB20418F, .target = "ps_4_0", .shadow_map = false, .sea = true},
+                                 {.name = "sea, medium, 4.1", .pixel_hash = 0xBEFDC3F9, .vertex_hash = 0xAB20418F, .target = "ps_4_1", .shadow_map = false, .sea = true},
+                                 {.name = "sea, low, 4.1", .pixel_hash = 0x333ECE21, .vertex_hash = 0xAB20418F, .target = "ps_4_1", .shadow_map = false, .sea = true}}};
 
-// The ropes' three builds (Shader Model 5, 4.1, 4.0): the game draws with its own bytes.
+// The ropes' three builds (Shader Model 5, 4.1, 4.0), then The Dawnless Days': the game draws with its own bytes.
 struct Rope {
   uint32_t pixel_hash = 0;
   const char* target = "";
+  size_t shader_model_5 = 0;  // where in `ropes` its Shader Model 5 build is
+  UINT first_cube = 7;        // its first cube map's slot
   std::vector<uint8_t> today_code;
   std::vector<uint8_t> whole_light_code;
   std::vector<uint8_t> fog_shadowed_code;  // a fault's: every read of the sun's colour, the fog's too
@@ -141,7 +148,12 @@ struct Rope {
   ComPtr<ID3D11PixelShader> whole_light;
   ComPtr<ID3D11PixelShader> surface;  // with surface_export's targets
 };
-std::array<Rope, 3> ropes = {{{.pixel_hash = 0xDF98CBDF, .target = "ps_5_0"}, {.pixel_hash = 0xB9B8931C, .target = "ps_4_1"}, {.pixel_hash = 0x330D72E3, .target = "ps_4_0"}}};
+std::array<Rope, 6> ropes = {{{.pixel_hash = 0xDF98CBDF, .target = "ps_5_0"},
+                              {.pixel_hash = 0xB9B8931C, .target = "ps_4_1"},
+                              {.pixel_hash = 0x330D72E3, .target = "ps_4_0"},
+                              {.pixel_hash = 0x6C661E5D, .target = "ps_5_0", .shader_model_5 = 3, .first_cube = 6},
+                              {.pixel_hash = 0x4EEF7085, .target = "ps_4_1", .shader_model_5 = 3, .first_cube = 6},
+                              {.pixel_hash = 0x6C704B8B, .target = "ps_4_0", .shader_model_5 = 3, .first_cube = 6}}};
 constexpr uint32_t ROPE_VERTEX_HASH = 0x347F3DD9;
 
 struct Texture {
@@ -1789,10 +1801,11 @@ bool MakeWaters(const std::filesystem::path& dumps) {
   return true;
 }
 
-bool MakeRopes(const std::filesystem::path& dumps) {
+bool MakeRopes(std::span<const std::filesystem::path> dumps) {
   using twattila::screen_space_shadows::internal::Patch;
   for (auto& rope : ropes) {
-    std::ifstream file(dumps / std::format("0x{:08X}.{}.cso", rope.pixel_hash, rope.target), std::ios::binary);
+    const auto& folder = (rope.shader_model_5 == 0 ? dumps.front() : dumps.back());
+    std::ifstream file(folder / std::format("0x{:08X}.{}.cso", rope.pixel_hash, rope.target), std::ios::binary);
     rope.today_code.assign(std::istreambuf_iterator<char>(file), {});
     if (rope.today_code.empty()) return false;
     // As KeepWholeLight makes it.
@@ -1821,6 +1834,7 @@ struct RopeScene {
   ComPtr<ID3D11Buffer> zeros, no_sun;
   ComPtr<ID3D11VertexShader> vertex_shader;
   Mesh net;
+  UINT first_cube = 7;  // of the rope that is drawn
 };
 RopeScene rope_scene;
 void BindRope(int fog, bool sun) {
@@ -1856,7 +1870,8 @@ void BindRope(int fog, bool sun) {
   context->PSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
   auto* const map = scene.inputs[2].Get();
   auto* const sky = scene.inputs[1].Get();
-  const std::array<ID3D11ShaderResourceView*, 9> views = {map, map, map, map, scene.inputs[0].Get(), map, map, sky, sky};
+  std::array<ID3D11ShaderResourceView*, 9> views = {map, map, map, map, scene.inputs[0].Get(), map, map, sky, sky};
+  std::fill(views.begin() + rope_scene.first_cube, views.end(), sky);
   context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
   std::array<ID3D11SamplerState*, 9> samplers;
   samplers.fill(scene.linear.Get());
@@ -1998,7 +2013,7 @@ Result RopeNoAnswer(const Rope& rope, decltype(HostState::answer) answer) {
   result.text += std::format(" the mix against what it found: {}", mixed.text);
   return result;
 }
-// R4: a twin's surface for Ray Reconstruction's guides (surface_export.hpp) is the Shader Model 5 build's, each value within 0.004.
+// R4: a twin's surface for Ray Reconstruction's guides (surface_export.hpp) is that of its own Shader Model 5 build, each value within 0.004.
 Result RopeSurface(const Rope& rope) {
   MakeScene(FULL);
   namespace surface_export = twattila::surface_export;
@@ -2020,7 +2035,7 @@ Result RopeSurface(const Rope& rope) {
     for (size_t target = 0; target < targets.size(); ++target) read[target] = Read<std::array<float, 4>>(targets[target].texture.Get());
     return read;
   };
-  const auto want = surface(ropes[0]);
+  const auto want = surface(ropes.at(rope.shader_model_5));
   const auto got = surface(rope);
   std::array<double, surface_export::TARGETS> most = {};
   std::array<float, surface_export::TARGETS> brightest = {};
@@ -2084,10 +2099,12 @@ void Report(const char* bar, const std::string& cell, const Result& result, bool
 void Ropes() {
   late_light::Release();
   for (const auto& rope : ropes) {
+    rope_scene.first_cube = rope.first_cube;
     for (const View& view : VIEWS) Report("R1", std::format("ropes {:08X}, {}", rope.pixel_hash, view.name), RopeMiddle(view, rope), false);
     Report("R2", std::format("ropes {:08X} in full shadow", rope.pixel_hash), RopeShadow(rope), false);
     Report("R4", std::format("ropes {:08X}, the guides' surface", rope.pixel_hash), RopeSurface(rope), false);
   }
+  rope_scene.first_cube = ropes[0].first_cube;
   Report("R3", "ropes, no answer in this frame", RopeNoAnswer(ropes[0], HostState::NONE), false);
   Report("R3", "ropes, an answer without a traced pixel", RopeNoAnswer(ropes[0], HostState::ALPHA_0), false);
   Report("R3", "ropes: an answer all in shadow taken for none", RopeNoAnswer(ropes[0], HostState::GIVEN), true);
@@ -2362,8 +2379,8 @@ int main(int argc, char** argv) {
   sea_above = Grid({0, 0}, 0.4, 0.05, 1.0, 60.0, 0.9);
   raft = Grid({0, 0}, 1.0, 0.0, 6.0, 30.0, 0.25);
   box = Grid({0, 0}, 1.6, 0.0, 5.0, 12.0, 0.2);
-  if (!MakeRopes(dumps.front())) {
-    std::printf("SETUP: the ropes' three shaders are not read, patched or made\n");
+  if (!MakeRopes(dumps)) {
+    std::printf("SETUP: the ropes' shaders are not read, patched or made\n");
     return 2;
   }
   if (std::string_view(argv[3]) == "bars") Bars(dumps);
