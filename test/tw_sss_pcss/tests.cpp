@@ -1325,7 +1325,7 @@ void NearestTheSun(const Scene& scene, const Pose& pose, const Vector& sun, floa
   });
 }
 
-// One cell of --march: a sun, a camera, a scene and a disk (N\sbns\bars.md, written before any data).
+// One cell of --march: a sun, a camera, a scene and a disk. Its bars were written before any data (R-2391).
 struct MarchCell {
   std::string sun;
   std::string camera;

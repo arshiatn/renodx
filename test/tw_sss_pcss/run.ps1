@@ -14,7 +14,7 @@
 # -Step time -DryRun: tests.exe --time-dry (a shared ticket, numbers meaningless), log time_dry.log.
 # -Step march (after -Step build, under a shared ticket): tests.exe --march, log march.log: the pass behind the add-on's own march (sss_setup,
 # sss_bend_extended_find) with its first shadowing sample as the blocker against its last one (BEND_SSS_FIND_LAST, R-2391).
-param([ValidateSet('build', 'run', 'all', 'time', 'march')][string]$Step = 'all', [string]$GateBase = 'a213382b8', [string]$ControlBase = '50a59ee90',
+param([ValidateSet('build', 'run', 'all', 'time', 'march')][string]$Step = 'all', [string]$GateBase = '1ba11a4b7', [string]$ControlBase = '50a59ee90',
       [switch]$DryRun, [string]$OutDir = '', [switch]$NoLock)
 $ExpectedMinutes, $LimitSeconds = 2, 300
 $GateFiles = '^src/games/twattila/sss_(soft|view|sun|setup|upsample)[^/]*\.hlsli?$'
