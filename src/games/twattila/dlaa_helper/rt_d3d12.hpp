@@ -24664,7 +24664,14 @@ class RtScene12 {
 #else
     constexpr bool neeat = false;
 #endif
-    bool lights_all = whole_list && (neeat || EnsureTorchCells());
+#if defined(RENODX_RTXDI_DI)
+    // While the torches' memory waits for its next look (EnsureDi, the same question) nobody picks from the cells here: not made, else
+    // every trace makes them and the next one gives them back.
+    const bool cells_idle = whole_list && !neeat && di_refusal_.Waits(DiMissingBytes(true, false, di_layout), frame);
+#else
+    constexpr bool cells_idle = false;
+#endif
+    bool lights_all = whole_list && (neeat || cells_idle || EnsureTorchCells());
     KeepListedLights(list, shared, version, frame, !di_asked || lights_all, slot);
     lights_all = lights_all && listed_whole_;
 #if defined(RENODX_NEEAT)
