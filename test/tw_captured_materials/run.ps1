@@ -25,6 +25,9 @@ $Faults = @(
         'known != runtime.known.end() && known->second.held.materials.size() < 2 && !rt_material::surfaces.Hold(&known->second.held, rt_material::surfaces.MaterialOfWord(placement.surface))')) },
   # Nobody holds the textures of a material whose draw is gone.
   @{ Name = 'walk'; Cell = 'stays'; From = 'for (const uint32_t material : seen.held.materials) materials_kept = rt_material::surfaces.KeepAll(material) && materials_kept;'; To = '' },
+  # A mesh that lost a texture of its material taken for another one at its address; a waiting one's draw whose material nobody holds.
+  @{ Name = 'another_mesh'; Cell = 'lost'; From = "      seen.reshaped = true;  // still this mesh: it stands until it is captured again`n"; To = '' },
+  @{ Name = 'waits_unheld'; Cell = 'waits'; From = 'if (surface.number != 0 && !runtime.captured_keys.contains(key) && '; To = 'if (surface.number != 0 && !known->second.gone && ' },
   # No colour map is an empty slot, which a hit reads as black: a full table's record, a shader without one.
   @{ Name = 'black_record'; Cell = 'full'; File = 'rt_material_table.hpp'; From = 'records_.push_back({.textures = {MATERIAL_TEXTURE_NUMBER}});'; To = 'records_.emplace_back();' },
   @{ Name = 'black_floor'; Cell = 'grey'; File = 'rt_material_table.hpp'; From = 'if (floor && slot == NO_SLOT) {'; To = 'if (false) {' },

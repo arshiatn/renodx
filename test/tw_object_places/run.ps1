@@ -3,8 +3,9 @@
 # -OutDir: where the programs go. -Step build / run: the one alone; build makes a second program with the planted faults (faults.py).
 # -Step streams_build / streams: B16's draws of Total War (streams.cpp) alone, before and after; both and build and run have them, too.
 # -Step places: the run without them.
+# -Step room: B27 and S27 alone (R-3017), over the rt_core.hpp before them, where both must fail, and now.
 # -Bars: some of the bars. The run holds a shared ticket of tools/tw's GPU lock (tw_run_on_card.ps1); -NoLock: the caller holds it.
-param([string]$Shaders = '', [string]$OutDir = '', [ValidateSet('both', 'build', 'run', 'faults', 'streams_build', 'streams', 'places')][string]$Step = 'both', [string[]]$Bars = @(), [string]$Dxc = '', [switch]$NoLock)
+param([string]$Shaders = '', [string]$OutDir = '', [ValidateSet('both', 'build', 'run', 'faults', 'streams_build', 'streams', 'places', 'room')][string]$Step = 'both', [string[]]$Bars = @(), [string]$Dxc = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Shaders -eq '') { $Shaders = Join-Path $root 'build\rysesonofrome.include' }
@@ -34,6 +35,12 @@ if ($Step -in 'both', 'build') {
   if ($LASTEXITCODE -ne 0) { throw 'Object places test compile failed' }
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @common /DPLANTED -Xclang -ivfsoverlay -Xclang "$build\overlay.yaml" "$PSScriptRoot\tests.cpp" /Foobject_places_faults.obj /Fe:object_places_faults.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'Object places test with the planted faults: compile failed' }
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @common /DPLANTED -Xclang -ivfsoverlay -Xclang "$build\overlay.yaml" "$PSScriptRoot\streams.cpp" /Foobject_streams_faults.obj /Fe:object_streams_faults.exe @libraries
+  if ($LASTEXITCODE -ne 0) { throw 'Object streams test with the planted faults: compile failed' }
+  foreach ($name in @('tests', 'places'), @('streams', 'streams')) {
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @common /DSTREAMS_PARENT -Xclang -ivfsoverlay -Xclang "$build\parent.yaml" "$PSScriptRoot\$($name[0]).cpp" "/Foobject_$($name[1])_parent.obj" "/Fe:object_$($name[1])_parent.exe" @libraries
+    if ($LASTEXITCODE -ne 0) { throw "Object $($name[1]) test over the rt_core.hpp before R-3017: compile failed" }
+  }
 }
 if ($Step -in 'both', 'run', 'streams') {
   Invoke-OnCard -Exe (Join-Path $build 'object_streams_base.exe') -Arguments 'streams_base.log' -Minutes 4 -VramGb 2 -RamGb 3 -NoLock:$NoLock
@@ -45,6 +52,13 @@ if ($Step -in 'both', 'run', 'places') {
   Invoke-OnCard -Exe (Join-Path $build 'object_places.exe') -Arguments $Bars -Minutes 6 -VramGb 2 -RamGb 3 -NoLock:$NoLock
   if ($LASTEXITCODE -ne 0) { throw 'Object places test failed' }
 }
+if ($Step -in 'both', 'run', 'room') {
+  foreach ($one in @('object_places_parent.exe', @('B27'), 1), @('object_streams_parent.exe', @('rooms'), 1), @('object_places.exe', @('B27'), 0), @('object_streams.exe', @('rooms'), 0)) {
+    Invoke-OnCard -Exe (Join-Path $build $one[0]) -Arguments $one[1] -Minutes 6 -VramGb 2 -RamGb 3 -NoLock:$NoLock
+    if ($LASTEXITCODE -ne $one[2]) { throw "No room: $($one[0]) ended with $LASTEXITCODE, wanted $($one[2])" }
+  }
+  $global:LASTEXITCODE = 0
+}
 if ($Step -in 'both', 'faults') {
   $unseen = 0
   $lines = @('0 all nothing planted') + @(& python -I "$PSScriptRoot\faults.py" --list)
@@ -52,7 +66,12 @@ if ($Step -in 'both', 'faults') {
     $number, $bar, $what = $line -split ' ', 3
     # Nothing planted: every bar, so that none is red without its fault.
     $arguments = @('fault', $number) + $(if ($bar -ne 'all') { @($bar) } else { @() })
-    $said = @(Invoke-OnCard -Exe (Join-Path $build 'object_places_faults.exe') -Arguments $arguments -Minutes 6 -VramGb 2 -RamGb 3 -NoLock:$NoLock)
+    $exe = 'object_places_faults.exe'
+    if ($bar -eq 'S27') {
+      $exe = 'object_streams_faults.exe'
+      $arguments = @('rooms', 'fault', $number)
+    }
+    $said = @(Invoke-OnCard -Exe (Join-Path $build $exe) -Arguments $arguments -Minutes 6 -VramGb 2 -RamGb 3 -NoLock:$NoLock)
     $caught = $LASTEXITCODE -eq 1 -and @($said -match "^$bar\s+FAIL").Count -ne 0
     $good = if ($number -eq '0') { $LASTEXITCODE -eq 0 } else { $caught }
     # 104 is the driver's own fault, told only: a later driver may have it no more.

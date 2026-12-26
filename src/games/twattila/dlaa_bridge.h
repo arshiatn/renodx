@@ -56,12 +56,14 @@ namespace twattila::dlaa_bridge {
 // v81 (R-3078): Ray Reconstruction's own diffuse albedo guide where surfaces glow, at the block's end (rr_diffuse_albedo).
 // v82 (R-2535): an empty set that another one follows, at the block's end (set_exchange).
 // v83: the pixels' places in textures that take turns, at the block's end (rt_places).
-constexpr uint32_t VERSION = 83;
+// v84 (R-3017): what the helper has no room for among the still meshes, at the block's end (rt_room).
+constexpr uint32_t VERSION = 84;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t ROOM_VERSION = 84;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -472,6 +474,22 @@ constexpr uint32_t RT_UNIT = 2048;
 // A draw whose corners' fourth number says what the game cuts off (a soldier's lost arm; rt_capture.hlsli RtSevered): below 0 on a solid
 // part, RT_SEVERED_UV on an alpha-tested one. Other draws have UV halves or 1 there (older helpers ignore it).
 constexpr uint32_t RT_SEVERED = 1048576;  // not 4096: RT_MADE (swaying grass made in the helper) has it in the same word
+// A still mesh's (v84): it does not stand under its key yet. What does (its buffers went, their address came back) is another mesh: a
+// refused capture takes that one out, too [OURS OP-352: one bit of Dawn's {id, generation} (src/dawn/wire/server/ObjectStorage.h:247-252);
+// a capture that finds room replaces the old mesh anyway].
+constexpr uint32_t RT_NEW_MESH = 8388608;
+// A still capture the helper found no room for (v84).
+struct RtRefused {
+  uint64_t key = 0;
+  uint32_t frame = 0;   // the rt_frame that brought it
+  uint32_t stands = 0;  // 1: a mesh stands under this key all the same (the one before it, or this one from an earlier capture)
+};
+constexpr uint32_t RT_REFUSED = 256;  // a power of two; the helper holds more until these are read
+// Shared::rt_room, above them how many entries of rt_refused are written.
+constexpr uint32_t RT_ROOM_NO_MATERIALS = 1;   // not set yet (R-2988)
+constexpr uint32_t RT_ROOM_NO_STRUCTURES = 2;  // no video memory for a still mesh's structure
+constexpr uint32_t RT_ROOM_REFUSED_SHIFT = 2;
+constexpr uint32_t RT_ROOM_COUNT = UINT32_MAX >> RT_ROOM_REFUSED_SHIFT;
 // Request flags.
 constexpr uint32_t RT_SUN_SHADOWS = 1;
 constexpr uint32_t RT_AMBIENT_OCCLUSION = 2;
@@ -1294,6 +1312,18 @@ struct Shared {
   uint64_t rt_places[2] = {};
   uint32_t rt_places_now = 0;
   uint32_t rt_places_last = 0;
+  // v84. The helper's answer after each trace [NV: RTXMG rtxmg/cluster_lod/streaming.cpp:20-37: the memory's owner decides, a refusal is
+  // counted, never fatal, and told a few frames later]. rt_room: RT_ROOM_*, above them how many entries it has written into rt_refused.
+  uint32_t rt_room = 0;
+  uint32_t rt_refused_read = 0;     // the addon's: how many it has read
+  uint32_t rt_room_frame = 0;       // the rt_frame all entries go up to; written behind them
+  uint32_t rt_trace_frame = 0;      // the rt_frame of the last trace request the helper is done with, traced or not
+  uint32_t rt_room_back = 0;        // what the traces up to this rt_frame let go of still meshes is back, their structures too
+  uint32_t rt_room_left[3] = {};    // free: still meshes' records, triangles, alpha-tested corners
+  uint32_t rt_room_run[2] = {};     // the longest free run of the last two: a mesh above it finds no place
+  uint32_t rt_room_coming[3] = {};  // the three of rt_room_left on their way back
+  uint32_t rt_room_cut = 0;         // the addon's: a placed mesh not drawn for more frames than this goes with this trace (0: none); the others' kept instances stay
+  RtRefused rt_refused[RT_REFUSED] = {};
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1376,7 +1406,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 83) return sizeof(Shared);
+  if (version >= 84) return sizeof(Shared);
+  if (version >= 83) return offsetof(Shared, rt_room);
   if (version >= 82) return offsetof(Shared, rt_places);
   if (version >= 81) return offsetof(Shared, set_exchange);
   if (version >= 79) return offsetof(Shared, rr_diffuse_albedo);
@@ -1474,7 +1505,11 @@ static_assert(SharedBytes(81) == offsetof(Shared, rr_diffuse_albedo) + sizeof(ui
               "v82 starts right after v81's block in both builds");
 static_assert(SharedBytes(82) == offsetof(Shared, set_exchange_end) + sizeof(uint32_t),
               "v83 starts right after v82's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_places_last) + sizeof(uint32_t),
+static_assert(SharedBytes(83) == offsetof(Shared, rt_places_last) + sizeof(uint32_t),
+              "v84 starts right after v83's block in both builds");
+static_assert(offsetof(Shared, rt_refused) == offsetof(Shared, rt_room_cut) + sizeof(uint32_t),
+              "no padding before v84's entries in the 32- and 64-bit builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_refused) + sizeof(Shared::rt_refused),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

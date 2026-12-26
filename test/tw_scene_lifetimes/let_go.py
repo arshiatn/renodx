@@ -26,7 +26,7 @@ TAKES = [(re.compile(takes), hold and re.compile(hold), before, after) for takes
     (r'\b(?:idle|second|scene_sets_\[\w+\]) = \{\};', HOLD, 3, 0),
     (r'\bmeshes_\.(?:erase|clear)\(', r'\bReleaseMesh\(', 4, 0),
     (r'\bsets_\.(?:erase|clear)\(', r'\bfree_set\(', 4, 0),
-    (r'\berase_if\(meshes_,', r'\bReleaseMesh\(', 0, 7),
+    (r'\berase_if\(meshes_,', r'\bReleaseMesh\(', 0, 9),
     (r'\berase_if\(sets_,', r'\bfree_set\(', 0, 7),
 )]
 # Micromap arrays no list built: in no scene.

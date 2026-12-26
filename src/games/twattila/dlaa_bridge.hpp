@@ -94,6 +94,7 @@ struct MaterialRequest {
 struct TraceRequest {
   uint32_t flags = 0;  // RT_SUN_SHADOWS, RT_AMBIENT_OCCLUSION
   uint32_t kept_frames = 0;  // Shared::rt_kept_frames
+  uint32_t room_cut = 0;  // Shared::rt_room_cut
   float ambient_range = 2.f;
   uint32_t ambient_rays = 2;
   float sun_softness = 0.f;  // the sun's angular radius in degrees (0: hard shadows)
@@ -2481,6 +2482,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_places_last = ((bridge.places_turn.ground.frame == request.frame) ? bridge.places_turn.trace_last : RT_PLACES_NONE);
     shared->rt_flags = request.flags;
     shared->rt_kept_frames = request.kept_frames;
+    shared->rt_room_cut = request.room_cut;
     shared->rt_ambient_range = request.ambient_range;
     shared->rt_ambient_rays = request.ambient_rays;
     shared->rt_sun_softness = request.sun_softness;
@@ -2851,6 +2853,36 @@ inline bool HelperInstalled() {
 // The helper's ray tracing device count (a new device after a GPU fault or hang: its scene empty).
 inline uint32_t RayTracingDevice() {
   return (bridge.shared != nullptr) ? bridge.shared->rt_device : 0u;
+}
+
+// What the helper had no room for among the still meshes (dlaa_bridge.h rt_room and the fields behind it).
+struct RoomAnswer {
+  uint32_t frame = 0;  // the entries of every trace up to this one have been read
+  uint32_t back = 0;
+  bool no_structures = false;
+  std::array<uint32_t, 3> left = {};
+  std::array<uint32_t, 2> run = {};
+  std::array<uint32_t, 3> coming = {};
+  std::vector<RtRefused> refused;  // since the last call
+};
+// The mirror of the helper's writing: the frame first, so that every entry up to it is in what is read behind it. False: no helper.
+inline bool ReadRoom(RoomAnswer* answer) {
+  if (bridge.shared == nullptr) return false;
+  Shared& shared = *bridge.shared;
+  answer->frame = std::atomic_ref(shared.rt_room_frame).load(std::memory_order_acquire);
+  const uint32_t room = std::atomic_ref(shared.rt_room).load(std::memory_order_acquire);
+  const auto told = [](uint32_t* word) { return std::atomic_ref(*word).load(std::memory_order_relaxed); };
+  answer->back = told(&shared.rt_room_back);
+  answer->no_structures = (room & RT_ROOM_NO_STRUCTURES) != 0;
+  for (size_t kind = 0; kind < answer->left.size(); ++kind) answer->left[kind] = told(&shared.rt_room_left[kind]);
+  for (size_t kind = 0; kind < answer->run.size(); ++kind) answer->run[kind] = told(&shared.rt_room_run[kind]);
+  for (size_t kind = 0; kind < answer->coming.size(); ++kind) answer->coming[kind] = told(&shared.rt_room_coming[kind]);
+  const uint32_t written = room >> RT_ROOM_REFUSED_SHIFT;
+  uint32_t read = shared.rt_refused_read;
+  if (read == written) return true;
+  for (; read != written; read = (read + 1) & RT_ROOM_COUNT) answer->refused.push_back(shared.rt_refused[read % RT_REFUSED]);
+  std::atomic_ref(shared.rt_refused_read).store(read, std::memory_order_release);
+  return true;
 }
 
 // The triangles the helper left out of the scene so far (far off or stretched: garbage) and the last capture's key.

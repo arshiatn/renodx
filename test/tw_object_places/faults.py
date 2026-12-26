@@ -61,6 +61,27 @@ FAULTS = [
     (47, "B24", "what a frame without a trace captured goes on into the next one", CORE, None, None),
     (48, "B23", "a scene that nobody draws stays", CORE, "internal::Enabled() && sceneless == internal::SCENE_GONE_FRAMES;", "internal::Enabled() && sceneless == internal::SCENE_GONE_FRAMES && tw_fault != 48;"),
     (49, "B10", "a mask written makes another mesh", CORE, "    seen.reshaped = true;  // the same mesh", "    seen.reshaped = tw_fault != 49;  // the same mesh"),
+    # A mesh the helper has no room for (R-3017). S27: streams.cpp's.
+    (50, "S27", "granted although it does not fit", CORE, "if (mesh.triangles > room.run[0] || mesh.corners > room.run[1] || left[0] == 0 || mesh.triangles > left[1] || mesh.corners > left[2]) {",
+     None),
+    (51, "B27", "an answer of an older capture counts", CORE, "if (known == runtime.known.end() || known->second.captured_frame != entry.frame) continue;",
+     "if (known == runtime.known.end() || (tw_fault != 51 && known->second.captured_frame != entry.frame)) continue;"),
+    (52, "B27", "a new mesh under a key not told", CORE, "      runtime.captures.back().flags |= dlaa_bridge::RT_NEW_MESH;\n", "      if (tw_fault != 52) runtime.captures.back().flags |= dlaa_bridge::RT_NEW_MESH;\n"),
+    (53, "B27", "whether it stood there read after it is known anew", CORE, "        seen.over_old = over_old;\n", "        seen.over_old = over_old && tw_fault != 53;\n"),
+    (54, "B27", "a request that nobody took is waited for", CORE, "        waiting->second.asked_frame = 0;\n", "        if (tw_fault != 54) waiting->second.asked_frame = 0;\n"),
+    (55, "S27", "new ones go past the list", CORE, "  if (runtime.waiting.empty() || runtime.granted.contains(key)) return false;", None),
+    (56, "S27", "without structures the pools' free places count", CORE, "          less(coming);\n          cut();\n", "          less(coming);\n          if (tw_fault == 56) less({room.left[0], room.left[1], room.left[2]});\n          cut();\n"),
+    (57, "S27", "what is on its way isn't taken off", CORE, "for (const auto& sent : runtime.sent_stills) take(", "if (tw_fault != 57) for (const auto& sent : runtime.sent_stills) take("),
+    (58, "S27", "one with a grant keeps its place in front", CORE, "  if (runtime.waiting.empty() || runtime.granted.contains(key)) return false;", None),
+    (59, "S27", "the longest run as the whole room", CORE, "std::array<uint64_t, 3> left = {room.left[0], room.left[1], room.left[2]};",
+     "std::array<uint64_t, 3> left = {room.left[0], (tw_fault == 59 ? room.run[0] : room.left[1]), room.left[2]};"),
+    (60, "S27", "the longest run not looked at", CORE, "if (mesh.triangles > room.run[0] || mesh.corners > room.run[1] || left[0] == 0 || mesh.triangles > left[1] || mesh.corners > left[2]) {", None),
+    (61, "S27", "the next cut and try do not wait for the last one's memory", CORE, "static_cast<int32_t>(room.back - runtime.room_cut_frame) >= 0;", "tw_fault == 61 || static_cast<int32_t>(room.back - runtime.room_cut_frame) >= 0;"),
+    (62, "S27", "a rewritten one that waits is not placed", CORE, "    if (world_object.read || known == runtime.known.end() ||", "    if (tw_fault == 62 || world_object.read || known == runtime.known.end() ||"),
+    (63, "S27", "captured once more and refused: counted as captured", CORE, "        seen.triangles = seen.triangles_before;\n", "        if (tw_fault != 63) seen.triangles = seen.triangles_before;\n"),
+    (64, "S27", "nothing stands, not looked at", CORE, "      if (entry.stands == 0) {", "      if (entry.stands == 0 && tw_fault != 64) {"),
+    (65, "S27", "a cut for room takes the kept instances of the meshes in view, too", CORE, "      runtime.room_cut = static_cast<uint32_t>(runtime.frame - runtime.room_drawn_before);\n",
+     "      runtime.room_cut = static_cast<uint32_t>(runtime.frame - runtime.room_drawn_before);\n      if (tw_fault == 65) runtime.kept_frames = std::min(runtime.kept_frames, runtime.room_cut);\n"),
     # The helper's part: tests.cpp HelperFault.
     (101, "B6", "the claim asked for things of the list", None, None, None),
     (102, "B6", "RT_PLACE_LISTED not known to the helper", None, None, None),
@@ -70,6 +91,11 @@ FAULTS = [
     (105, "B25", "another capture's read", None, None, None),
 ]
 SHARED = {  # two faults in one text
+    (CORE, "if (mesh.triangles > room.run[0] || mesh.corners > room.run[1] || left[0] == 0 || mesh.triangles > left[1] || mesh.corners > left[2]) {"):
+        "if (tw_fault != 50 && ((tw_fault != 60 && mesh.triangles > room.run[0]) || mesh.corners > room.run[1] || left[0] == 0 || mesh.triangles > left[1] || mesh.corners > left[2])) {",
+    (CORE, "  if (runtime.waiting.empty() || runtime.granted.contains(key)) return false;"):
+        "  if (tw_fault == 58 && runtime.granted.contains(key)) runtime.waiting.at(key).last_frame = runtime.frame;\n"
+        "  if (runtime.waiting.empty() || runtime.granted.contains(key) || (tw_fault == 55 && !runtime.waiting.contains(key))) return false;",
     (CORE, "        if (!own_shape) {\n          thing.without_frame = runtime.frame;"): "        if (tw_fault != 34 && (tw_fault == 43 || !own_shape)) {\n          thing.without_frame = runtime.frame;",
     (CORE, "PlaceObjects(native, camera, kept_cut);"): "PlaceObjects(native, camera, (tw_fault != 10 && kept_cut) || (tw_fault == 11 && tw_turned(camera.view_projection)));",
     (PLACES, "if (standing == 1 && found->last_frame + 1 == frame) {"): "if (tw_fault != 21 && (standing == 1 || (tw_fault == 25 && standing != 0)) && (found->last_frame + 1 == frame || tw_fault == 25) && found->last_frame != frame) {",

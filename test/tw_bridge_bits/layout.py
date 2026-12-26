@@ -8,7 +8,8 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v83's block read as v82's", "  if (version >= 83) return sizeof(Shared);\n", ""),
+  ("v84's block read as v83's", "  if (version >= 84) return sizeof(Shared);\n", ""),
+  ("v83's block read as v82's", "  if (version >= 83) return offsetof(Shared, rt_room);\n", ""),
   ("v82's block read as v81's", "  if (version >= 82) return offsetof(Shared, rt_places);\n", ""),
   ("v81's block read as v79's", "  if (version >= 81) return offsetof(Shared, set_exchange);\n", ""),
   ("v79's block read as v77's", "  if (version >= 79) return offsetof(Shared, rr_diffuse_albedo);\n", ""),
@@ -42,6 +43,8 @@ FAULTS = [
   ("a field after v81's without a version", "  uint64_t rr_diffuse_albedo = 0;\n", "  uint64_t rr_diffuse_albedo = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v82's without a version", "  uint32_t set_exchange_end = 0;  // padding, the same end in both builds\n", "  uint32_t set_exchange_end = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v83's without a version", "  uint32_t rt_places_last = 0;\n", "  uint32_t rt_places_last = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v84's without a version", "  RtRefused rt_refused[RT_REFUSED] = {};\n", "  RtRefused rt_refused[RT_REFUSED] = {};\n  uint64_t rt_new = 0;\n"),
+  ("padding before v84's entries", "  uint32_t rt_room_back = 0;        // what the traces up to this rt_frame let go of still meshes is back, their structures too\n", ""),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 # turns.cpp's: the formula, and what the add-on names for a request.
