@@ -60,6 +60,15 @@
 //              between, as the game has it. slope=1: the late surface's drawn normal 40 degrees off its triangle's, away from the camera, on what
 //              is seen at 15 degrees or less; the G-buffer surface has that normal bent by the reflection's height alone (BentTilt).
 //              fault=bed must fail here too (the light of the surface behind). So must slope=1 with a helper of CONTROL_LATE_NORMAL_NOT_BENT.
+//              route=nrd | builtin | amd (bridge v97): the late surface's light behind a REBLUR of its own (NVIDIA's one denoiser a layer, RTXPT 303b408
+//              Sample.cpp:3598-3633), beside the G-buffer surface's behind the ground's. That one runs at NRD alone: at Built-in and with AMD's word
+//              the G-buffer surface's frames come first, at NRD, then the late surface's with the same numbers. Both surfaces end at the same pixels
+//              here. The bar above, and pixel by pixel in the last frame: within 4/255 of the picture's mean light on >= 99 % of the late pixels.
+//              move=1 (with bed=1), start=apart, fault=motion, fault=lost: as with case=soft. stripes=1: every second 32 pixels lean 40 degrees to the
+//              camera, triangle and all: the filter must know this surface's own normal. idle=1: 700 frames without a late request: the log has
+//              its denoiser made twice and given back once (fault=idle: 467 frames, which must fail). room=1: no memory free on the card at first:
+//              no answer (w 0), said once, and the denoiser is made when there is room. Every such row: its memory at most 63 bytes a pixel, and
+//              none of it under Ray Reconstruction. fault=raw: the denoiser does not run (RENODX_TW_TEST_SIGMA_FAULT=bounce_run_refused). It must fail.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
@@ -160,6 +169,7 @@ int main(int argc, char** argv) {
   const bool soft = HasWord(argc, argv, "case=soft");
   const bool bed = HasWord(argc, argv, "bed=1");
   const bool by_nrd = HasWord(argc, argv, "route=nrd");
+  const bool by_amd = HasWord(argc, argv, "route=amd");
   const bool reconstructed = HasWord(argc, argv, "route=rr");
   const bool old_rows = HasWord(argc, argv, "fault=rows");
   const UINT width = (HasWord(argc, argv, "view=2560") ? 2560 : TEXTURE_WIDTH);
@@ -171,6 +181,9 @@ int main(int argc, char** argv) {
   const uint32_t places = (HasWord(argc, argv, "places=3") ? 3 : 1);
   const bool bounces = HasWord(argc, argv, "case=bounce");
   const bool leaning = bounces && HasWord(argc, argv, "slope=1");
+  const bool striped = bounces && HasWord(argc, argv, "stripes=1");
+  const bool cleaned = bounces && !reconstructed;  // the light on the late surface has a denoiser of its own
+  const bool roomless = HasWord(argc, argv, "room=1");
   const bool moving = turns || HasWord(argc, argv, "move=1");
   const bool ground_motion_only = HasWord(argc, argv, "fault=motion");
   const bool apart_start = HasWord(argc, argv, "start=apart");
@@ -182,6 +195,9 @@ int main(int argc, char** argv) {
   const std::string_view steps = ValueOf(argc, argv, "steps=");  // case=sigma
   const bool waits = HasWord(argc, argv, "waits=1");
   if (HasWord(argc, argv, "fault=one_list")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"one_late_list");
+  if (HasWord(argc, argv, "fault=raw")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"bounce_run_refused");
+  constexpr uint32_t ROOMLESS_TRACES = 400;  // more than the first answers take
+  if (roomless) SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", (L"600,0," + std::to_wstring(ROOMLESS_TRACES)).c_str());
   const std::string_view guides = ValueOf(argc, argv, "guides=");
   const bool coloured = HasWord(argc, argv, "colour=1");
   const Vector eye = {(far_away ? 1500.0 : 0.0), EYE_Y, (far_away ? -1200.0 : 0.0)};  // the first frame's
@@ -202,7 +218,7 @@ int main(int argc, char** argv) {
   }
   // With the guides under NRD and Ray Reconstruction, as the game's sets.
   const auto prepare = [&] {
-    return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, turns || bounces,
+    return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns || bounces || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, turns || bounces,
                    UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .late_light = true, .late_bounce = bounces, .water_lobe = bounces, .places = places});
   };
   Check(Reached([&] {
@@ -259,6 +275,9 @@ int main(int argc, char** argv) {
     return view;
   };
 
+  // stripes=1: the late surface's and the G-buffer's normal there, 40 degrees off the plane's, toward the camera.
+  const auto stripe = [&](UINT x) { return striped && (x / 32) % 2 != 0; };
+  const Vector stripe_normal = {0.0, std::cos(40.0 * 3.14159265358979 / 180.0), -std::sin(40.0 * 3.14159265358979 / 180.0)};
   const double sun_length = std::sqrt((0.5 * 0.5) + (0.7 * 0.7) + (0.3 * 0.3));
   const Vector sun = {0.5 / sun_length, 0.7 / sun_length, -0.3 / sun_length};
   // The solid plate, its shadow on the late surface 6 m wide and 7 m long, in the middle of the picture. The cloth: its colour is taken
@@ -339,8 +358,12 @@ int main(int argc, char** argv) {
         const bool covered = plate_depth > 0.f && (soft || leaning || (std::abs(plate_x) < 6.0 && plate_z > 2.0 && plate_z < 16.0));
         late_surface[pixel] = {};
         expected[pixel] = 2;
+        if (cleaned && ground_y == PLATE_Y && !covered) positions[pixel] = {};  // the two surfaces' filters meet the same edges
         if (covered) {
           late_surface[pixel] = {0, 32767, 0, 32767};
+          if (stripe(x)) {
+            late_surface[pixel] = {0, static_cast<int16_t>(std::lround(stripe_normal[1] * 32767.0)), static_cast<int16_t>(std::lround(stripe_normal[2] * 32767.0)), 32767};
+          }
           late_depth[pixel] = (bed_depths ? depth_at(0.0) : plate_depth);
           expected[pixel] = shadowed(view.eye[0] + plate_x, PLATE_Y, view.eye[2] + plate_z) ? 0 : 1;
           const double bed_distance = (ground_y - EYE_Y) / way[1];
@@ -416,7 +439,7 @@ int main(int argc, char** argv) {
   }
   uint32_t frame = (apart_start ? 1 : 0);  // apart: the late surface's first frame has the number before the truth's first
   // What the trace asks for; case=sigma changes it from step to step.
-  uint32_t route = (reconstructed ? RT_RECONSTRUCTED : 0u) | (by_nrd ? RT_NRD : 0u);
+  uint32_t route = (reconstructed ? RT_RECONSTRUCTED : 0u) | ((by_nrd || by_amd) ? RT_NRD : 0u);
   float softness = (soft ? 1.f : 0.f);
   std::array<float, 2> jitter = {};
   const auto trace = [&] {
@@ -590,85 +613,121 @@ int main(int argc, char** argv) {
     const Vector drawn = (leaning ? Vector{0.0, std::cos(LEANING), std::sin(LEANING)} : Vector{0.0, 1.0, 0.0});
     std::vector<uint8_t> counted(PIXELS);
     std::vector<std::array<DirectX::PackedVector::HALF, 4>> guide(PIXELS);
-    look(0, (bed ? 0.0 : PLATE_Y));
-    for (UINT y = 0; y < height; ++y) {
-      for (UINT x = 0; x < width; ++x) {
-        const size_t pixel = (size_t{y} * TEXTURE_WIDTH) + x;
-        double tilt = 0.0;
-        counted[pixel] = static_cast<uint8_t>(expected[pixel] != 2);
-        if (leaning) {
-          Vector to_camera = {-positions[pixel][0], -positions[pixel][1], -positions[pixel][2]};
-          const double away = std::sqrt(Dot(to_camera, to_camera));
-          for (double& part : to_camera) part /= std::max(away, 1e-6);
-          tilt = BentTilt(to_camera, LEANING);
-          counted[pixel] = static_cast<uint8_t>(counted[pixel] != 0 && to_camera[1] < std::sin(15.0 * 3.14159265358979 / 180.0));
-        }
-        guide[pixel] = {0, DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(std::cos(tilt))),
-                        DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(std::sin(tilt))), DirectX::PackedVector::XMConvertFloatToHalf(0.4f)};
-      }
-    }
-    fill(bridge.normals.texture.Get(), guide.data(), TEXTURE_WIDTH * sizeof(guide[0]));
-    fill(bridge.roughness.texture.Get(), std::vector<uint8_t>(PIXELS, 102).data(), TEXTURE_WIDTH);
     std::vector<std::array<uint32_t, 4>> material(PIXELS);
     std::vector<std::array<uint32_t, 4>> own(PIXELS);  // xy
-    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-      if (expected[pixel] == 2) continue;
-      material[pixel] = {PackedNormal(drawn), PackedNormal({0.0, 1.0, 0.0}), PackedColour(GREY), 0u};
-      own[pixel] = {std::bit_cast<uint32_t>(late_depth[pixel]), 0xFF00FFFFu};
-    }
-    fill(bridge.rt_late_material.texture.Get(), material.data(), TEXTURE_WIDTH * sizeof(material[0]));
-    fill(bridge.rt_late_drawn.texture.Get(), own.data(), TEXTURE_WIDTH * sizeof(own[0]));
+    fill(bridge.roughness.texture.Get(), std::vector<uint8_t>(PIXELS, 102).data(), TEXTURE_WIDTH);
+    // One frame's surfaces: look()'s, and what the G-buffer and the late draw say of them.
+    const auto place = [&](uint32_t step, double ground_y) {
+      look(step, ground_y);
+      std::for_each(std::execution::par, rows.begin(), rows.end(), [&](UINT y) {
+        for (UINT x = 0; x < width; ++x) {
+          const size_t pixel = (size_t{y} * TEXTURE_WIDTH) + x;
+          Vector normal = (stripe(x) ? stripe_normal : Vector{0.0, 1.0, 0.0});
+          const Vector plane = normal;
+          counted[pixel] = static_cast<uint8_t>(expected[pixel] != 2);
+          if (leaning) {
+            Vector to_camera = {-positions[pixel][0], -positions[pixel][1], -positions[pixel][2]};
+            const double away = std::sqrt(Dot(to_camera, to_camera));
+            for (double& part : to_camera) part /= std::max(away, 1e-6);
+            const double tilt = BentTilt(to_camera, LEANING);
+            normal = {0.0, std::cos(tilt), std::sin(tilt)};
+            counted[pixel] = static_cast<uint8_t>(counted[pixel] != 0 && to_camera[1] < std::sin(15.0 * 3.14159265358979 / 180.0));
+          }
+          // Its fourth: NRD's material id, the ground's.
+          guide[pixel] = {0, DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(normal[1])), DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(normal[2])),
+                          DirectX::PackedVector::XMConvertFloatToHalf(cleaned ? 0.f : 0.4f)};
+          material[pixel] = {};
+          own[pixel] = {};
+          if (expected[pixel] == 2) continue;
+          material[pixel] = {PackedNormal(leaning ? drawn : normal), PackedNormal(plane), PackedColour(GREY), 0u};
+          own[pixel] = {std::bit_cast<uint32_t>(late_depth[pixel]), 0xFF00FFFFu};
+        }
+      });
+      fill(bridge.normals.texture.Get(), guide.data(), TEXTURE_WIDTH * sizeof(guide[0]));
+      fill(bridge.rt_late_material.texture.Get(), material.data(), TEXTURE_WIDTH * sizeof(material[0]));
+      fill(bridge.rt_late_drawn.texture.Get(), own.data(), TEXTURE_WIDTH * sizeof(own[0]));
+    };
+    place(0, (bed ? 0.0 : PLATE_Y));
 
-    const std::array<float, 4> eye_now = {static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f};
+    const auto eye_now = [&] { return std::array<float, 4>{static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f}; };
+    // Whose light the frames are for: the G-buffer surface's always behind the ground's own denoiser, NVIDIA's at NRD.
+    const uint32_t own_route = (reconstructed ? RT_PATH_RECONSTRUCTED : ((by_nrd || by_amd) ? RT_PATH_NRD : 0u));
+    uint32_t path_route = own_route;
     const auto bounce = [&](uint32_t reuse) {
       return TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width, .bounce_height = height, .rays = 1, .range = 60.f,
-                                              .view_projection = view.view_projection, .eye = eye_now,
-                                              .path_flags = RT_PATH_TRACING | RT_PATH_RECONSTRUCTED | RT_PATH_AMBIENT | RT_PATH_KEPT_CUBE | RT_PATH_SUN_LIGHT | cached | reuse,
+                                              .view_projection = view.view_projection, .eye = eye_now(),
+                                              .path_flags = RT_PATH_TRACING | path_route | RT_PATH_AMBIENT | RT_PATH_KEPT_CUBE | RT_PATH_SUN_LIGHT | cached | reuse,
                                               .path_samples = 1, .guides = true, .restir_flags = 1u << RT_RESTIR_SKY_FORM_SHIFT});
     };
+    uint32_t amd_word = (by_amd ? RT_SCENE_RAY_REGENERATION : 0u);
     const auto traced = [&] {
       Check(prepare(), "the set");
       ++frame;
+      if (moving) {
+        write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
+      }
       return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | route, .ambient_range = 60.f, .frame = frame, .width = width, .height = height,
-                                             .captures = captures, .view_projection = view.view_projection, .eye = eye_now});
+                                             .captures = captures, .view_projection = view.view_projection, .eye = eye_now(), .scene_flags = amd_word});
     };
     const auto late_bounce = [&](uint32_t of_frame, bool asked) {
       clear(bridge.rt_late_tint.texture.Get(), 4);
       clear(bridge.rt_late_bounce.texture.Get(), 8);
+      if (moving && !ground_motion_only) {
+        write_motion = [&] { fill(bridge.motion.texture.Get(), late_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
+      }
       return TraceLate(game.context.Get(), {.frame = of_frame, .size = {width, height}, .inverse_view_projection = view.late_rows, .layer = RT_LATE_SOLID, .bounced = asked});
     };
     const auto finished = [&] {
       game.QueueTail();
       Check(game.TailReached(), "the game's GPU gets past the request");
     };
+    const auto untouched = [&] {
+      const std::vector<uint8_t> bytes = ReadBack(game, bridge.rt_late_bounce.texture.Get(), 8);
+      return std::ranges::all_of(bytes, [](uint8_t byte) { return byte == 0; });
+    };
     using Light = std::array<float, 3>;
-    // A texture's light into `sum`; how many pixels' w is 1 where no late surface is, or another one than 1 on it.
-    const auto add = [&](ID3D11Texture2D* texture, std::vector<Light>* sum) {
+    struct Lights {
+      std::vector<Light> sum = std::vector<Light>(PIXELS);  // of the counted frames
+      std::vector<Light> last = std::vector<Light>(PIXELS);
+    };
+    // A texture's light into `lights`; how many pixels' w is 1 where no late surface is, or another one than 1 on it.
+    const auto add = [&](ID3D11Texture2D* texture, Lights* lights) {
       const std::vector<uint8_t> bytes = ReadBack(game, texture, 8);
       const auto* texels = reinterpret_cast<const std::array<DirectX::PackedVector::HALF, 4>*>(bytes.data());
       size_t wrong = 0;
       for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
         wrong += static_cast<size_t>(DirectX::PackedVector::XMConvertHalfToFloat(texels[pixel][3]) != ((expected[pixel] != 2) ? 1.f : 0.f));
         if (counted[pixel] == 0) continue;
-        for (size_t channel = 0; channel < 3; ++channel) (*sum)[pixel][channel] += DirectX::PackedVector::XMConvertHalfToFloat(texels[pixel][channel]);
+        for (size_t channel = 0; channel < 3; ++channel) {
+          lights->last[pixel][channel] = DirectX::PackedVector::XMConvertHalfToFloat(texels[pixel][channel]);
+          lights->sum[pixel][channel] += lights->last[pixel][channel];
+        }
       }
       return wrong;
     };
-    // The frames from `first` on: the G-buffer surface's light, and the late one's.
-    const auto run = [&](uint32_t first, uint32_t reuse, std::vector<Light>* ground, std::vector<Light>* late_light) {
-      frame = first;
+    // The frames from `first` on, the G-buffer surface at `ground_y`: its light, and the late one's (null: its own alone, the truth of a run
+    // that comes after it with the same numbers).
+    const auto run = [&](uint32_t first, double ground_y, uint32_t reuse, Lights* ground, Lights* late_light) {
+      const uint32_t first_step = ((apart_start && late_light == nullptr) ? 1u : 0u);
+      frame = first + first_step;
+      if (!reconstructed) {
+        path_route = (late_light == nullptr ? static_cast<uint32_t>(RT_PATH_NRD) : own_route);
+        amd_word = ((by_amd && late_light != nullptr) ? RT_SCENE_RAY_REGENERATION : 0u);
+      }
       size_t wrong = 0;
-      for (uint32_t step = 0; step < WARM_FRAMES + COUNTED_FRAMES; ++step) {
+      for (uint32_t step = first_step; step < WARM_FRAMES + COUNTED_FRAMES; ++step) {
+        if (moving || step == first_step) place(step, ground_y);
         Check(traced(), "a frame traced");
         Check(bounce(reuse), "the Light Bounce answered");
         if (mirrored) {
           Check(TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height, .flags = RT_REFLECTIONS | RT_SPECULAR_OCCLUSION | RT_REFLECTIONS_RAW | RT_REFLECTIONS_LIGHT,
-                                                      .range = 60.f, .view_projection = view.view_projection, .eye = eye_now, .guides = true}),
+                                                      .range = 60.f, .view_projection = view.view_projection, .eye = eye_now(), .guides = true}),
                 "the reflections answered");
         }
-        if (late_light != nullptr) Check(late_bounce(frame, true), "the late request answered");
+        const bool left_out = (apart_start && step == 0) || (losing && step % 2 == 0);
+        if (late_light != nullptr && !left_out) Check(late_bounce(frame, true), "the late request answered");
         finished();
-        if (step < WARM_FRAMES) continue;
+        if (step < WARM_FRAMES || left_out) continue;
         add(bridge.rt_bounce.texture.Get(), ground);
         if (late_light != nullptr) wrong += add(bridge.rt_late_bounce.texture.Get(), late_light);
       }
@@ -725,28 +784,74 @@ int main(int argc, char** argv) {
     if (mirrored) {
       Check(Reached([&] {
               return traced() && bounce(0u) && TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height, .flags = RT_REFLECTIONS | RT_SPECULAR_OCCLUSION | RT_REFLECTIONS_RAW | RT_REFLECTIONS_LIGHT,
-                                                                                     .view_projection = view.view_projection, .eye = eye_now, .guides = true});
+                                                                                     .view_projection = view.view_projection, .eye = eye_now(), .guides = true});
             }),
             "the reflections answered once");
     }
     if (reused) Check(Reached([&] { return traced() && bounce(RT_PATH_REUSE | RT_PATH_REUSE_BALANCED | RT_PATH_REUSE_BALANCED_RAYTRACED); }), "ReSTIR GI answered once");
-    std::vector<Light> right(PIXELS);
-    std::vector<Light> shown(PIXELS);
+    if (cleaned && !by_nrd) {
+      path_route = RT_PATH_NRD;
+      amd_word = 0u;
+      Check(Reached([&] { return traced() && bounce(0u); }), "the G-buffer surface's Light Bounce at NRD answered once");
+      path_route = own_route;
+      amd_word = (by_amd ? RT_SCENE_RAY_REGENERATION : 0u);
+    }
+    if (roomless) {
+      // The card full: no answer, asked again in the next frames too. Then room, and its next look (60 frames later).
+      frame = 3000;
+      for (uint32_t step = 0; step < 3; ++step) {
+        Check(traced() && bounce(0u) && late_bounce(frame, true), "a frame on a full card");
+        finished();
+        Check(untouched(), "no answer without room for the denoiser");
+      }
+      for (uint32_t step = 0; step < ROOMLESS_TRACES; ++step) Check(traced(), "a frame until there is room");
+      frame += 60;
+      Check(traced() && bounce(0u) && late_bounce(frame, true), "a frame with room");
+      finished();
+      Check(!untouched(), "an answer once there is room");
+    }
+    Lights right;
+    Lights shown;
     size_t wrong = 0;
-    if (bed) {
-      look(0, PLATE_Y);
-      run(1000, 0u, &right, nullptr);
-      look(0, 0.0);
-      std::vector<Light> under(PIXELS);
-      wrong = run(1000, (reused ? (RT_PATH_REUSE | RT_PATH_REUSE_BALANCED | RT_PATH_REUSE_BALANCED_RAYTRACED) : 0u), &under, &shown);
-      const Compared other = compare(right, under);
-      std::printf("  the ground under it: %zu of %zu parts another light, at most %.2f %% apart\n", other.apart, other.parts, 100.0 * other.furthest);
-      Check(other.apart * 2 >= other.parts && other.furthest > 0.03, "the scene tells the ground's light from the late surface's");
+    if (bed || moving || apart_start || idle || (cleaned && !by_nrd)) {
+      run(1000, PLATE_Y, 0u, &right, nullptr);
+      if (idle) {
+        Lights unread;
+        Lights unread_late;
+        run(5000, PLATE_Y, 0u, &unread, &unread_late);
+        frame += (HasWord(argc, argv, "fault=idle") ? 467 : 700);
+        Check(traced(), "a frame after the pause");
+      }
+      Lights under;
+      wrong = run(1000, (bed ? 0.0 : PLATE_Y), (reused ? (RT_PATH_REUSE | RT_PATH_REUSE_BALANCED | RT_PATH_REUSE_BALANCED_RAYTRACED) : 0u), &under, &shown);
+      if (bed) {
+        const Compared other = compare(right.sum, under.sum);
+        std::printf("  the ground under it: %zu of %zu parts another light, at most %.2f %% apart\n", other.apart, other.parts, 100.0 * other.furthest);
+        Check(other.apart * 2 >= other.parts && other.furthest > 0.03, "the scene tells the ground's light from the late surface's");
+      }
     } else {
-      wrong = run(1000, 0u, &right, &shown);
+      wrong = run(1000, PLATE_Y, 0u, &right, &shown);
     }
     std::printf("  %s\n", TraceStatus().c_str());
-    const Compared result = compare(right, shown);
+    const Compared result = compare(right.sum, shown.sum);
+    // The last frame, pixel by pixel.
+    size_t pixels = 0;
+    size_t close = 0;
+    double brightness = 0.0;
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      if (counted[pixel] == 0) continue;
+      ++pixels;
+      for (const float part : right.last[pixel]) brightness += part / 3.0;
+    }
+    brightness /= static_cast<double>(std::max<size_t>(pixels, 1));
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      if (counted[pixel] == 0) continue;
+      bool within = true;
+      for (size_t channel = 0; channel < 3; ++channel) within = within && std::abs(double{shown.last[pixel][channel]} - right.last[pixel][channel]) <= brightness * 4.0 / 255.0;
+      close += static_cast<size_t>(within);
+    }
+    std::printf("  the last frame: %.3f %% of %zu pixels within 4/255 of its mean light, %.4f\n", 100.0 * static_cast<double>(close) / static_cast<double>(std::max<size_t>(pixels, 1)), pixels,
+                brightness);
     std::printf("  bounce: %zu parts, %zu over the bar, at most %.3f %% apart, %.4f %% brighter on the mean; %zu pixels with a wrong w\n", result.parts, result.apart, 100.0 * result.furthest,
                 100.0 * result.mean, wrong);
     Check(result.parts >= 12, "parts enough");
@@ -754,12 +859,28 @@ int main(int argc, char** argv) {
     for (const auto& [of_frame, asked] : {std::pair{frame, false}, {frame + 1, true}}) {
       late_bounce(of_frame, asked);
       finished();
-      const std::vector<uint8_t> refused = ReadBack(game, bridge.rt_late_bounce.texture.Get(), 8);
-      Check(std::ranges::all_of(refused, [](uint8_t byte) { return byte == 0; }), "nothing written for a request that does not ask, or of another frame");
+      Check(untouched(), "nothing written for a request that does not ask, or of another frame");
     }
     Shutdown();
     CheckClosed();
+    // The denoiser's life, by the helper's log.
+    std::ifstream file("renodx-tw-dlaa64.log", std::ios::binary);
+    const std::string log((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const auto times = [&](std::string_view line) {
+      size_t count = 0;
+      for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + line.size())) ++count;
+      return count;
+    };
+    constexpr std::string_view MADE = "NRD REBLUR (late light: solid things): ";
+    const std::array<size_t, 3> life = {times(MADE), times("An NRD denoiser released (unused for 600 frames)"), times("No room for a denoiser of the bounced light")};
+    uint64_t megabytes = 0;
+    if (const size_t at = log.find(MADE); at != std::string::npos) megabytes = std::strtoull(log.c_str() + at + MADE.size(), nullptr, 10);
+    std::printf("  its denoiser made %zu, given back %zu, without room %zu; %llu MB\n", life[0], life[1], life[2], static_cast<unsigned long long>(megabytes));
+    Check(life == std::array<size_t, 3>{(cleaned ? (idle ? 2u : 1u) : 0u), (idle ? 1u : 0u), (roomless ? 1u : 0u)},
+          "the denoiser made at its first request, given back 600 frames after its last one, refused once on a full card, none under Ray Reconstruction");
+    Check(!cleaned || (megabytes << 20) <= uint64_t{63} * inputs[0] * inputs[1], "the denoiser's memory at most what the helper asks to be free for it");
     Check(result.apart == 0, "the light on the late surface is a G-buffer surface's of the same place, triangle, normal and colour");
+    Check(!cleaned || close * 100 >= pixels * 99, "the late surface's cleaned light is the G-buffer surface's own at its place");
     std::printf("PASS\n");
     return 0;
   }

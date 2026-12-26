@@ -35,6 +35,12 @@ if ($Rows.Count -eq 0) {
     # The light that bounces onto a solid late surface.
     'case=bounce route=rr', 'case=bounce route=rr sharc=1', 'case=bounce route=rr reflect=1', 'case=bounce route=rr bed=1', 'case=bounce route=rr bed=1 reuse=1',
     'case=bounce route=rr slope=1', 'case=bounce route=rr bed=1 fault=bed',
+    # The same light behind that surface's own denoiser, and its planted faults.
+    'case=bounce route=nrd', 'case=bounce route=nrd sharc=1', 'case=bounce route=nrd bed=1', 'case=bounce route=nrd bed=1 move=1', 'case=bounce route=nrd slope=1',
+    'case=bounce route=nrd stripes=1', 'case=bounce route=nrd start=apart', 'case=bounce route=nrd idle=1', 'case=bounce route=nrd room=1',
+    'case=bounce route=builtin', 'case=bounce route=builtin bed=1', 'case=bounce route=amd bed=1',
+    'case=bounce route=nrd fault=raw', 'case=bounce route=nrd bed=1 fault=bed', 'case=bounce route=nrd bed=1 move=1 fault=motion',
+    'case=bounce route=nrd start=apart fault=lost', 'case=bounce route=nrd idle=1 fault=idle',
     'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion',
     'case=soft route=nrd bed=1 fault=turn', 'case=soft route=builtin bed=1 fault=turn', 'case=soft route=nrd idle=1 fault=idle', 'case=soft route=nrd start=apart fault=lost')
 }
@@ -45,7 +51,7 @@ try {
   foreach ($row in $Rows) {
     $lines = @()
     $stopped = $false
-    try { Invoke-OnCard $exe ($row -split ' ') -Minutes 3 -NoLock | Tee-Object -Variable lines } catch { "$_"; $stopped = $true }
+    try { Invoke-OnCard $exe ($row -split ' ') -Minutes $(if ($row -like 'case=bounce*') { 5 } else { 3 }) -NoLock | Tee-Object -Variable lines } catch { "$_"; $stopped = $true }
     if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
     # A fault's run must fail by itself: one that was stopped or never started has judged nothing.
     if ($stopped -or ($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
