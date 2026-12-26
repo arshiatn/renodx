@@ -58,6 +58,11 @@
 //    distance: each card's mean within 3 %. One torch, the ambient cube, no sun, no fog; the pictures at least a fifth opaque, as below that the game's
 //    shader goes over to its unlit colour. Planted: the smoke weighed by what it blocks (its picture's opacity twice), the torch's whole light
 //    outside the store.
+// 20. the fog before a puff (FogBefore, a run of its own: "fog"; rt_smoke_fog.hlsli): 4,096 puffs 5 to 1,200 m away in 16 frames and 16 weathers, in a
+//    store of 48 slices and of 256 with smooth values: the torches' light and the sun's share within half a step of an 8-bit picture of the processor's
+//    own walk with the same random numbers; a store of either light alone; switched off nothing. The mean of 4,096 frames against 16,384 walks of the
+//    processor's own numbers within 4 standard errors + .001. Planted: the half slice, the points' spacing, their weights, the way for the depth, the
+//    ages' turn, the fog past the store, one frame's numbers in all. One frame's jumps are told, without a bar.
 // All of 1 to 12 at High; 13. parts 10, 10b and 11 at Medium and at Ultra too, 10b at most 50 % and 15 % for a standing camera.
 // The bars of the walks know no count of slices: the processor's sum goes over the store's own cells (VolumeCells).
 // The rays to the nearest hit light the cells as the rays to any hit did: the same bits.
@@ -92,6 +97,7 @@
 #include "../../src/games/twattila/dlaa_bridge.h"
 #include "../../src/games/twattila/dlaa_helper/rt_light_list.hpp"
 #include "../../src/games/twattila/hit_textures.h"
+#include "../tw_haze_curve.hpp"
 #include "../tw_planted.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
 #include "../tw_smoke_scene.hpp"
@@ -2158,17 +2164,422 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
   Report(caught, std::format("fault, the torch's whole light outside the store: {:.1f} % off past its side, {:.1f} % behind the camera", outside[3] * 100., outside[1] * 100.));
 }
 
+// Part 20, the processor's side: the store that fog_probe.hlsl's Fill makes, and the walk to a puff after RTX Remix's text (volume_composite_helpers
+// .slangh:115-202), in doubles.
+struct FogStore {
+  Cells cells = {};
+  double near_plane = 0.;
+  double waves = 1.;
+
+  static double Wave(double at) {
+    const double part = at - std::floor(at);
+    return 16. * part * part * (1. - part) * (1. - part);
+  }
+  // The torches' brightness, Co and Cg, the sun's lit samples, all of them and the age, smooth between the cells as the sampler reads them; `slice`:
+  // a slice's middle at its number.
+  std::array<double, 6> Read(double across, double down, double slice) const {
+    const Vector at = {(across * cells[0]) - 0.5, (down * cells[1]) - 0.5, slice};
+    std::array<double, 6> sum = {};
+    for (uint32_t corner = 0; corner < 8; ++corner) {
+      double weight = 1.;
+      Vector cell = {};
+      for (size_t axis = 0; axis < 3; ++axis) {
+        const double low = std::floor(at[axis]);
+        const bool next = ((corner >> axis) & 1u) != 0u;
+        weight *= next ? (at[axis] - low) : (1. - (at[axis] - low));
+        cell[axis] = (std::clamp(low + (next ? 1. : 0.), 0., cells[axis] - 1.) + 0.5) / cells[axis];
+      }
+      if (weight == 0.) continue;
+      const auto& [x, y, z] = cell;
+      const double samples = 2. + (2. * Wave(x + z));
+      const double bright = 4. + (16. * Wave((waves * (x - (2. * y) + (3. * z))) + 0.25));
+      const std::array<double, 6> stored = {bright, 0.3 * bright * ((2. * Wave(x + (2. * z))) - 1.), 0.15 * bright * ((2. * Wave(y + z + 0.5)) - 1.),
+                                            (0.05 + (0.9 * Wave(waves * ((2. * x) + y + (2. * z))))) * samples, samples, std::round(Wave(x + y + (1.5 * z)) * 255.) / 255.};
+      for (size_t value = 0; value < stored.size(); ++value) sum[value] += weight * stored[value];
+    }
+    return sum;
+  }
+};
+
+struct FogWalk {
+  std::array<double, 4> before = {0., 0., 0., 1.};  // the torches' light in the fog, the share of its sun
+  double opacity = 0.;
+  double weights = 0.;
+};
+
+// `random(point)`: its three numbers. `points`: 12, NVIDIA's.
+template <typename Random>
+FogWalk FogTo(const FogStore& store, const tw_haze::Fog& fog, const Camera& camera, const Vector& puff, bool sun_stored, bool torches_stored, const Random& random, uint32_t points = 12) {
+  const Vector way = {puff[0] - camera.eye[0], puff[1] - camera.eye[1], puff[2] - camera.eye[2]};
+  const double whole = std::sqrt(Dot(way, way));
+  const double level = std::hypot(way[0], way[2]);
+  const auto fog_at = [&](double share) { return tw_haze::Opacity(fog, whole * share, level * share, camera.eye[1] + (way[1] * share)); };
+  FogWalk walk = {.opacity = fog_at(1.)};
+  if (walk.opacity < 1. / 1024.) return walk;
+  const Vector seen = camera.Seen(puff);
+  constexpr double RANGE = bridge::RT_VOLUME_RANGE;
+  const double reach = std::clamp(whole - (RANGE / store.cells[2] / 2.), 0., RANGE);
+  double last = 0.;
+  double sun = 0.;
+  Vector light = {};
+  for (uint32_t point = 0; point < points; ++point) {
+    const Vector draw = random(point);
+    const double t = (point + 1. + draw[0]) / (points + 1.);
+    const double share = t * t * reach / whole;
+    const double fog_here = std::max(fog_at(share), last);
+    const double weight = fog_here - last + 1e-6;
+    last = fog_here;
+    const double depth = std::max(seen[2] * share, store.near_plane);
+    const double slice = std::clamp((std::sqrt((depth - store.near_plane) / RANGE) * store.cells[2]) - 0.5, 0., store.cells[2] - 1.);
+    const double spread = std::lerp(1.5, 15., std::clamp(1. - store.Read(seen[0], seen[1], slice)[5], 0., 1.));
+    const std::array<double, 6> stored = store.Read(std::clamp(seen[0] + ((draw[1] - 0.5) * spread / store.cells[0]), 0., 1.), std::clamp(seen[1] + ((draw[2] - 0.5) * spread / store.cells[1]), 0., 1.), slice);
+    sun += weight * (sun_stored ? std::clamp(stored[3] / stored[4], 0., 1.) : 1.);
+    if (torches_stored) {
+      // [Rec. 709] red, green and blue with that brightness: red - blue = 2 Co, green - (red + blue) / 2 = 2 Cg.
+      const double middle = stored[0] - (0.7152 * 2. * stored[2]) - ((0.2126 - 0.0722) * stored[1]);
+      const Vector colour = {middle + stored[1], middle + (2. * stored[2]), middle - stored[1]};
+      for (size_t channel = 0; channel < 3; ++channel) light[channel] += weight * colour[channel];
+    }
+    walk.weights += weight;
+  }
+  const double beyond = std::clamp((walk.opacity - fog_at(std::min(RANGE / whole, 1.))) / walk.opacity, 0., 1.);
+  for (size_t channel = 0; channel < 3; ++channel) walk.before[channel] = light[channel] / walk.weights * (1. - beyond) * GLOW;
+  walk.before[3] = std::lerp(sun / walk.weights, 1., beyond);
+  return walk;
+}
+
+// pcg3d [Jarzynski and Olano 2020] and three numbers from 0 to 1 out of it, 24 bits each.
+Vector WhiteNoise(std::array<uint32_t, 3> value) {
+  for (uint32_t& word : value) word = (word * 1664525u) + 1013904223u;
+  const auto mix = [&] {
+    value[0] += value[1] * value[2];
+    value[1] += value[2] * value[0];
+    value[2] += value[0] * value[1];
+  };
+  mix();
+  for (uint32_t& word : value) word ^= word >> 16u;
+  mix();
+  return {(value[0] >> 8u) * 0x1p-24, (value[1] >> 8u) * 0x1p-24, (value[2] >> 8u) * 0x1p-24};
+}
+
+// Part 20. All bars from before the first run (N\smkw\brief.md W3, W4).
+void FogBefore(gpu::Device* gpu, const Paths& paths) {
+  constexpr uint32_t PLACES_WALKED = 4096;
+  constexpr uint32_t WEATHERS = 16;
+  constexpr uint32_t FRAMES = 16;
+  constexpr uint32_t MARCH = 1;  // rt_smoke_light.hlsli rt_fog_state.x
+  constexpr uint32_t TORCHES = 2;
+  constexpr uint32_t SUN = 4;
+  constexpr uint32_t ALONE = 8;
+  constexpr uint32_t BEFORE = 16;
+  constexpr double BAR = 1. / 510.;       // half a step of an 8-bit picture
+  constexpr double THIN_BAR = 1. / 50.;   // where the walk's weights add up to less than 1 / 1000: a float's last bits are a part of them
+  constexpr double FULL_LIGHT = 20. * GLOW;  // the store's brightest, with the glow
+  const Camera camera(Vector{37.5, 60., -512.25}, 0.7, -0.1);
+  const Rows world = camera.Registers({});
+  const float near_plane = bridge::VolumeNear(world.data());
+  std::mt19937 random(2004);
+  const auto between = [&](double from, double to) { return std::uniform_real_distribution<double>(from, to)(random); };
+
+  struct Weather {
+    float start, strength, scale, bottom, top, height, clear;
+    [[nodiscard]] tw_haze::Fog Numbers() const {
+      return {{{0.f, 0.f, 0.f, top - bottom}, {height, 1.f / std::max(1000.f * (1.f - strength), 1e-6f), ((1.f - start) * 8.f) - 4.f, scale}, {1.f / std::max(0.001f, clear), 0.f, 1.f, tw_haze::FOG_MARK}}};
+    }
+  };
+  std::vector<Weather> weathers;
+  for (uint32_t index = 0; index < WEATHERS; ++index) {
+    const auto bottom = static_cast<float>(between(-20., 40.));
+    weathers.push_back({.start = static_cast<float>(between(0., 1.)),
+                        .strength = static_cast<float>((index % 2 == 0) ? between(0., 0.5) : between(0.5, 0.98)),
+                        .scale = static_cast<float>(between(0.2, 1.)),
+                        .bottom = bottom,
+                        .top = bottom + static_cast<float>(between(20., 200.)),
+                        .height = static_cast<float>((index % 4 == 0) ? 0. : between(0., 1.)),
+                        .clear = static_cast<float>((index % 5 == 0) ? 0. : between(0., 300.))});
+  }
+  weathers.back().strength = 1.f;  // the game divides by 0 there
+  // Puffs 5 to 1,200 m away over the whole picture.
+  const auto puff_at = [&](double distance) {
+    const Vector place = camera.Place(between(0.01, 0.99), between(0.01, 0.99), 1.);
+    const Vector way = {place[0] - camera.eye[0], place[1] - camera.eye[1], place[2] - camera.eye[2]};
+    const double length = std::sqrt(Dot(way, way));
+    Vector puff = {};
+    for (size_t axis = 0; axis < 3; ++axis) puff[axis] = static_cast<float>(camera.eye[axis] + (way[axis] * distance / length));
+    return puff;
+  };
+  std::vector<Vector> puffs;
+  for (uint32_t puff = 0; puff < PLACES_WALKED; ++puff) puffs.push_back(puff_at(5. * std::pow(240., between(0., 1.))));
+
+  const gpu::ComPtr<ID3D12Resource> results = gpu->Buffer(uint64_t{PLACES_WALKED} * FRAMES * sizeof(Four));
+  const gpu::ComPtr<ID3D12Resource> squares = gpu->Buffer(uint64_t{PLACES_WALKED} * sizeof(Four));
+  const gpu::ComPtr<ID3D12Resource> wholes = gpu->Buffer(uint64_t{PLACES_WALKED} * sizeof(uint32_t));
+  const auto upload = [&](const std::vector<Vector>& places) {
+    std::vector<Four> rows;
+    for (const Vector& place : places) rows.push_back({static_cast<float>(place[0]), static_cast<float>(place[1]), static_cast<float>(place[2]), 0.f});
+    return gpu->Upload(rows.data(), rows.size() * sizeof(Four));
+  };
+  struct Filled {
+    FogStore store;
+    gpu::ComPtr<ID3D12Resource> light;
+    gpu::ComPtr<ID3D12Resource> all;
+    gpu::ComPtr<ID3D12Resource> age;
+  };
+  const auto compile = [&](const std::string& entry, std::span<const tw_test::Planted> faults = {}) {
+    tw_test::PlantedIncludes includes(faults);
+    gpu::Pass pass = gpu->Compile(paths.repository + "\\test\\tw_smoke_light\\fog_probe.hlsl", entry, {}, &includes);
+    for (size_t fault = 0; fault < faults.size(); ++fault) {
+      if (!includes.Applied(fault)) gpu::Fail("not read: " + faults[fault].file);
+    }
+    return pass;
+  };
+  // A store in the shipped formats.
+  const auto fill = [&](uint32_t quality, bool alone, float waves) {
+    Filled filled = {.store = {.cells = bridge::VolumeCells(quality, WIDTH, HEIGHT), .near_plane = near_plane, .waves = waves}};
+    const Cells& cells = filled.store.cells;
+    const auto slices = static_cast<uint16_t>(cells[2]);
+    filled.light = gpu->Texture(cells[0], cells[1], DXGI_FORMAT_R16G16B16A16_FLOAT, slices);
+    filled.all = gpu->Texture(cells[0], cells[1], DXGI_FORMAT_R16G16_FLOAT, slices);
+    filled.age = gpu->Texture(cells[0], cells[1], DXGI_FORMAT_R8_UNORM, slices);
+    gpu::Pass pass = compile("Fill");
+    gpu->Bind(&pass, {{"filled_light", {filled.light.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"filled_all", {filled.all.Get(), DXGI_FORMAT_R16G16_FLOAT}}, {"filled_age", {filled.age.Get(), DXGI_FORMAT_R8_UNORM}}});
+    gpu::Device::Set(&pass, "Run", "run_alone", alone ? 1u : 0u);
+    gpu::Device::Set(&pass, "Run", "run_waves", waves);
+    gpu->Dispatch(&pass, (cells[0] + 15) / 16, (cells[1] + 7) / 8, cells[2]);
+    gpu->Finish();
+    return filled;
+  };
+  const auto bind = [&](gpu::Pass* pass, const Filled& filled, ID3D12Resource* places, uint32_t count) {
+    gpu->Bind(pass, {{"t_rt_volume_light", {filled.light.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
+                     {"t_rt_volume_all", {filled.all.Get(), DXGI_FORMAT_R16G16_FLOAT}},
+                     {"t_rt_volume_age", {filled.age.Get(), DXGI_FORMAT_R8_UNORM}},
+                     {"puffs", {places, DXGI_FORMAT_UNKNOWN, count, sizeof(Four)}},
+                     {"results", {results.Get(), DXGI_FORMAT_UNKNOWN, PLACES_WALKED * FRAMES, sizeof(Four)}},
+                     {"squares", {squares.Get(), DXGI_FORMAT_UNKNOWN, PLACES_WALKED, sizeof(Four)}},
+                     {"wholes", {wholes.Get(), DXGI_FORMAT_UNKNOWN, PLACES_WALKED, sizeof(uint32_t)}}});
+  };
+  // b9's glow, b10 as the add-on fills it, and the draw's own fog.
+  const auto view = [&](gpu::Pass* pass, const Filled& filled, const Weather& weather, uint32_t state, uint32_t frame) {
+    std::array<float, 12> three = {};
+    std::copy_n(world.begin(), 8, three.begin());
+    std::copy_n(world.begin() + 12, 4, three.begin() + 8);
+    const Cells& cells = filled.store.cells;
+    const auto slices = static_cast<float>(cells[2]);
+    gpu::Device::Set(pass, "rt_local_lights", "rt_light_count", std::array<uint32_t, 4>{0, std::bit_cast<uint32_t>(GLOW), 0, 0});
+    gpu::Device::Set(pass, "rt_fog_view", "rt_fog_state", std::array<uint32_t, 4>{state, 0, 0, frame});
+    gpu::Device::Set(pass, "rt_fog_view", "rt_fog_grid", std::array<float, 4>{near_plane, static_cast<float>(bridge::RT_VOLUME_RANGE), slices, 1.f / slices});
+    gpu::Device::Set(pass, "rt_fog_view", "rt_fog_rows", three);
+    gpu::Device::Set(pass, "rt_fog_view", "rt_fog_cells", std::array<uint32_t, 4>{cells[0], cells[1], cells[2], 0});
+    gpu::Device::Set(pass, "Weather", "camera_position", std::array<float, 3>{static_cast<float>(camera.eye[0]), static_cast<float>(camera.eye[1]), static_cast<float>(camera.eye[2])});
+    for (const auto& [name, value] : {std::pair{"g_fog_distance_start", weather.start}, std::pair{"g_fog_distance_strength", weather.strength}, std::pair{"g_fog_distance_scale", weather.scale},
+                                      std::pair{"g_fog_height_bottom", weather.bottom}, std::pair{"g_fog_height_top", weather.top}, std::pair{"g_fog_height_strength", weather.height},
+                                      std::pair{"g_fog_colour_blend", 0.5f}, std::pair{"g_fog_clear_distance", weather.clear}}) {
+      gpu::Device::Set(pass, "Weather", name, value);
+    }
+  };
+
+  // W3: every puff in every weather and frame against the processor's walk with the shader's own random numbers.
+  const gpu::ComPtr<ID3D12Resource> places = upload(puffs);
+  struct Walked {
+    size_t judged = 0;
+    size_t over = 0;
+    size_t thin = 0;   // of the judged ones, with the thin fog's bar
+    size_t clear = 0;  // not judged: at the least fog itself, one side or the other by a float's last bit
+    size_t other_bits = 0;
+    double worst = 0.;  // of its bar
+    [[nodiscard]] double Share() const { return static_cast<double>(over) / static_cast<double>(std::max<size_t>(judged, 1)); }
+  };
+  const auto walk = [&](const Filled& filled, uint32_t state, uint32_t frames, std::span<const tw_test::Planted> faults = {}, double from = 0.) {
+    gpu::Pass pass = compile("Walk", faults);
+    bind(&pass, filled, places.Get(), PLACES_WALKED);
+    Walked walked;
+    for (const Weather& weather : weathers) {
+      const tw_haze::Fog fog = weather.Numbers();
+      for (uint32_t frame = 0; frame < frames; ++frame) {
+        view(&pass, filled, weather, state, FIRST_FRAME + (37 * frame));
+        gpu::Device::Set(&pass, "Run", "run_first", frame * PLACES_WALKED);
+        gpu->Dispatch(&pass, (PLACES_WALKED + 63) / 64, 1, 1);
+      }
+      gpu->Execute();
+      const std::vector<Four> got = gpu->Read<Four>(results.Get(), size_t{PLACES_WALKED} * frames);
+      const std::vector<uint32_t> bits = gpu->Read<uint32_t>(wholes.Get(), PLACES_WALKED);
+      enum class Kind : uint8_t { JUDGED, THIN, CLEAR, OTHER_BITS, LEFT_OUT };
+      std::vector<Kind> kinds(got.size());
+      std::vector<double> off(got.size());
+      ForEach(got.size(), [&](size_t index) {
+        const size_t puff = index % PLACES_WALKED;
+        const auto frame = static_cast<uint32_t>(FIRST_FRAME + (37 * (index / PLACES_WALKED)));
+        const Vector& place = puffs[puff];
+        const double whole = std::hypot(place[0] - camera.eye[0], place[1] - camera.eye[1], place[2] - camera.eye[2]);
+        if (whole < from) {
+          kinds[index] = Kind::LEFT_OUT;
+          return;
+        }
+        if (std::abs((std::bit_cast<float>(bits[puff]) / whole) - 1.) > 1e-6) {
+          kinds[index] = Kind::OTHER_BITS;
+          return;
+        }
+        FogWalk right;
+        if ((state & BEFORE) != 0u) {
+          right = FogTo(filled.store, fog, camera, place, (state & SUN) != 0u, (state & TORCHES) != 0u, [&](uint32_t point) {
+            return WhiteNoise({static_cast<uint32_t>(puff % 64) * 60u, static_cast<uint32_t>(puff / 64) * 33u, ((frame * 16u) + point) ^ bits[puff]});
+          });
+          if (std::abs((right.opacity * 1024.) - 1.) < 1e-3) {
+            kinds[index] = Kind::CLEAR;
+            return;
+          }
+          if (right.opacity >= 1. / 1024. && right.weights < 1e-3) kinds[index] = Kind::THIN;
+        }
+        for (size_t channel = 0; channel < 4; ++channel) off[index] = std::max(off[index], std::abs(got[index][channel] - right.before[channel]) / ((channel < 3) ? FULL_LIGHT : 1.));
+        off[index] /= (kinds[index] == Kind::THIN) ? THIN_BAR : BAR;
+        if (!std::isfinite(got[index][0] + got[index][1] + got[index][2] + got[index][3])) off[index] = 1e30;
+      });
+      for (size_t index = 0; index < got.size(); ++index) {
+        walked.clear += (kinds[index] == Kind::CLEAR) ? 1 : 0;
+        walked.other_bits += (kinds[index] == Kind::OTHER_BITS) ? 1 : 0;
+        if (kinds[index] != Kind::JUDGED && kinds[index] != Kind::THIN) continue;
+        ++walked.judged;
+        walked.thin += (kinds[index] == Kind::THIN) ? 1 : 0;
+        walked.over += (off[index] > 1.) ? 1 : 0;
+        walked.worst = std::max(walked.worst, off[index]);
+      }
+    }
+    return walked;
+  };
+  const auto say = [](const std::string& what, const Walked& walked) {
+    Report(walked.judged != 0 && walked.over == 0 && walked.other_bits == 0,
+           std::format("20 {}: {} walks, {} over, the worst {:.3f} of the bar ({} in thin fog); {} at the least fog itself, {} distances unlike the processor's", what, walked.judged, walked.over, walked.worst, walked.thin, walked.clear, walked.other_bits));
+  };
+  const Filled low = fill(bridge::RT_VOLUME_LOW, false, 1.f);
+  const Filled high = fill(bridge::RT_VOLUME_HIGH, false, 1.f);
+  say(std::format("{} slices", low.store.cells[2]), walk(low, BEFORE | MARCH | TORCHES | SUN, FRAMES));
+  say(std::format("{} slices", high.store.cells[2]), walk(high, BEFORE | MARCH | TORCHES | SUN, FRAMES));
+  say("a store with the torches alone", walk(high, BEFORE | TORCHES, 2));
+  say("a store with the sun and no torches asked", walk(high, BEFORE | SUN, 2));
+  say("switched off: the fog as the game has it", walk(high, MARCH | TORCHES | SUN, 1));
+  {
+    const Filled alone = fill(bridge::RT_VOLUME_HIGH, true, 1.f);
+    say("a store of the sun alone", walk(alone, BEFORE | SUN | ALONE, 2));
+  }
+  // Planted: over the bar at one walk in a hundred or more, at the far ones for the last.
+  const auto caught = [&](const char* what, const Filled& filled, const char* from, const char* to, double least_way = 0.) {
+    const Walked walked = walk(filled, BEFORE | MARCH | TORCHES | SUN, 1, std::array<tw_test::Planted, 1>{{{"rt_smoke_fog.hlsli", from, to}}}, least_way);
+    Report(walked.Share() >= 0.01, std::format("fault, {}: {:.1f} % of {} walks over the bar", what, walked.Share() * 100., walked.judged));
+  };
+  caught("the walk to the puff itself, not half a slice short", low, "rt_fog_grid.y * rt_fog_grid.w * 0.5f", "0.f");
+  caught("the points evenly along the way", high, "const float share = t * t * reach / whole;", "const float share = t * reach / whole;");
+  caught("every point with the same weight", high, "const float weight = fog - last + 1e-6f;", "const float weight = 1.f;");
+  caught("the way in the place of the view depth", high, "max(depth * share, rt_fog_grid.x)", "max(whole * share, rt_fog_grid.x)");
+  caught("the old cells moved far and the young ones little", high, "saturate(1.f - SmokeStoredAge(at))", "saturate(SmokeStoredAge(at))");
+  caught("the fog past the store with the store's share", high, "lerp(sun / weights, 1.f, beyond)", "sun / weights", bridge::RT_VOLUME_RANGE);
+
+  // W4: the mean of many frames against the processor's own walks with its own random numbers.
+  constexpr uint32_t MANY = 4096;
+  constexpr uint32_t WALKS = 16384;
+  constexpr uint32_t PUFFS_WALKED = 64;
+  constexpr uint32_t WEATHERS_WALKED = 4;
+  struct Sums {
+    std::array<double, 4> mean = {};
+    std::array<double, 4> spread = {};  // a single walk's variance
+  };
+  const auto add_up = [&](const Filled& filled, ID3D12Resource* at, const Weather& weather, uint32_t frames, std::span<const tw_test::Planted> faults = {}) {
+    gpu::Pass pass = compile("Mean", faults);
+    bind(&pass, filled, at, PUFFS_WALKED);
+    const std::vector<Four> zeros(PUFFS_WALKED);
+    gpu->Write(results.Get(), zeros.data(), zeros.size() * sizeof(Four));
+    gpu->Write(squares.Get(), zeros.data(), zeros.size() * sizeof(Four));
+    gpu->Execute();
+    for (uint32_t frame = 0; frame < frames; ++frame) {
+      view(&pass, filled, weather, BEFORE | MARCH | TORCHES | SUN, FIRST_FRAME + frame);
+      gpu->Dispatch(&pass, 1, 1, 1);
+      if (frame % 64 == 63) gpu->Execute();
+    }
+    gpu->Execute();
+    const std::vector<Four> sum = gpu->Read<Four>(results.Get(), PUFFS_WALKED);
+    const std::vector<Four> square = gpu->Read<Four>(squares.Get(), PUFFS_WALKED);
+    std::vector<Sums> sums(PUFFS_WALKED);
+    for (size_t puff = 0; puff < PUFFS_WALKED; ++puff) {
+      for (size_t channel = 0; channel < 4; ++channel) {
+        sums[puff].mean[channel] = double{sum[puff][channel]} / frames;
+        sums[puff].spread[channel] = std::max((double{square[puff][channel]} / frames) - (sums[puff].mean[channel] * sums[puff].mean[channel]), 0.);
+      }
+    }
+    return sums;
+  };
+  struct MeanOff {
+    double worst = 0.;  // of its bar
+    size_t over = 0;
+  };
+  // 4 standard errors of the two together and a thousandth of full.
+  const auto mean_off = [&](std::span<const tw_test::Planted> faults) {
+    MeanOff off;
+    for (uint32_t index = 0; index < WEATHERS_WALKED; ++index) {
+      const Weather& weather = weathers[(index * 3) + 1];
+      const tw_haze::Fog fog = weather.Numbers();
+      std::vector<Vector> chosen;
+      while (chosen.size() < PUFFS_WALKED) {
+        const Vector puff = puff_at(between(20., 1000.));
+        if (tw_haze::Opacity(fog, std::hypot(puff[0] - camera.eye[0], puff[1] - camera.eye[1], puff[2] - camera.eye[2]), std::hypot(puff[0] - camera.eye[0], puff[2] - camera.eye[2]), puff[1]) > 0.01) chosen.push_back(puff);
+      }
+      const gpu::ComPtr<ID3D12Resource> at = upload(chosen);
+      const std::vector<Sums> got = add_up(high, at.Get(), weather, MANY, faults);
+      std::vector<Sums> right(PUFFS_WALKED);
+      ForEach(PUFFS_WALKED, [&](size_t puff) {
+        std::mt19937_64 own((uint64_t{index} << 32u) + puff + 77u);
+        const auto even = [&] { return static_cast<double>(own() >> 11u) * 0x1p-53; };
+        std::array<double, 4> square = {};
+        for (uint32_t one = 0; one < WALKS; ++one) {
+          const FogWalk walked = FogTo(high.store, fog, camera, chosen[puff], true, true, [&](uint32_t) { return Vector{even(), even(), even()}; });
+          for (size_t channel = 0; channel < 4; ++channel) {
+            right[puff].mean[channel] += walked.before[channel] / WALKS;
+            square[channel] += walked.before[channel] * walked.before[channel] / WALKS;
+          }
+        }
+        for (size_t channel = 0; channel < 4; ++channel) right[puff].spread[channel] = std::max(square[channel] - (right[puff].mean[channel] * right[puff].mean[channel]), 0.);
+      });
+      for (size_t puff = 0; puff < PUFFS_WALKED; ++puff) {
+        for (size_t channel = 0; channel < 4; ++channel) {
+          const double bar = (4. * std::sqrt((got[puff].spread[channel] / MANY) + (right[puff].spread[channel] / WALKS))) + (0.001 * ((channel < 3) ? FULL_LIGHT : 1.));
+          const double each = std::abs(got[puff].mean[channel] - right[puff].mean[channel]) / bar;
+          off.worst = std::max(off.worst, each);
+          off.over += (each > 1.) ? 1 : 0;
+        }
+      }
+    }
+    return off;
+  };
+  const MeanOff shipped = mean_off({});
+  Report(shipped.over == 0, std::format("20 the mean of {} frames: {} of {} over, the worst {:.3f} of the bar", MANY, shipped.over, PUFFS_WALKED * WEATHERS_WALKED * 4, shipped.worst));
+  const MeanOff same = mean_off(std::array<tw_test::Planted, 1>{{{"rt_smoke_fog.hlsli", "(rt_fog_state.w * 16u + index) ^ asuint(whole)", "index ^ asuint(whole)"}}});
+  Report(same.over != 0, std::format("fault, the same random numbers in every frame: {} over, the worst {:.1f} of the bar", same.over, same.worst));
+
+  // No bar: how much one frame's share jumps where shade and sun change six times as fast.
+  const Filled busy = fill(bridge::RT_VOLUME_HIGH, false, 6.f);
+  for (const double distance : {100., 200., 400., 700.}) {
+    std::vector<Vector> ring;
+    while (ring.size() < PUFFS_WALKED) ring.push_back(puff_at(distance));
+    const gpu::ComPtr<ID3D12Resource> at = upload(ring);
+    const auto jumps = [&](std::span<const tw_test::Planted> faults) {
+      double sum = 0.;
+      for (const Sums& each : add_up(busy, at.Get(), weathers[1], 1024, faults)) sum += each.spread[3] / PUFFS_WALKED;
+      return std::sqrt(sum);
+    };
+    std::printf("INFO 20 %.0f m: one frame's share jumps by %.4f with 12 points, by %.4f with 64\n", distance, jumps({}),
+                jumps(std::array<tw_test::Planted, 1>{{{"rt_smoke_fog.hlsli", "SMOKE_FOG_POINTS = 12u;", "SMOKE_FOG_POINTS = 64u;"}}}));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 5 || argc > 7) {
-    std::printf("usage: smoke_light.exe <repository> <dxc folder> <RTXDI Include> <scratch folder> [torches: 8 floats each | sun: part 15 alone | paths: part 16 alone | cards: part 17 alone] [cards: the folder of the game's .cso]\n");
+    std::printf("usage: smoke_light.exe <repository> <dxc folder> <RTXDI Include> <scratch folder> [torches: 8 floats each | sun: part 15 alone | paths: part 16 alone | cards: part 17 alone | fog: part 20 alone] [cards: the folder of the game's .cso]\n");
     return 2;
   }
   const Paths paths = {argv[1], argv[4], argv[3]};
-  if (const std::string alone = (argc == 6) ? argv[5] : ""; alone == "sun" || alone == "paths") {
+  if (const std::string alone = (argc == 6) ? argv[5] : ""; alone == "sun" || alone == "paths" || alone == "fog") {
     gpu::Device gpu(argv[2], D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
-    ((alone == "sun") ? Sun : PathSmoke)(&gpu, paths);
+    ((alone == "sun") ? Sun : (alone == "paths") ? PathSmoke : FogBefore)(&gpu, paths);
     std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
     return (failures == 0) ? 0 : 1;
   }

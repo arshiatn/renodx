@@ -2934,8 +2934,8 @@ constexpr auto OnSmokeLightDraw = []<typename Context>(Context& command) -> reno
     const auto& bridge = dlaa_bridge::bridge;
     if (runtime.smoke_light_frame != runtime.frame || !bridge.rt_volume_light[0].srv) return {};
     const uint32_t set = static_cast<uint32_t>(runtime.frame) & 1u;
-    const std::array<ID3D11ShaderResourceView*, 3> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_torches[set].srv.Get(),
-                                                            bridge.rt_volume_all[set].srv.Get()};
+    const std::array<ID3D11ShaderResourceView*, 4> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_torches[set].srv.Get(),
+                                                            bridge.rt_volume_all[set].srv.Get(), bridge.rt_volume_age[set].srv.Get()};
     native->PSSetShaderResources(43, static_cast<UINT>(store.size()), store.data());
     native->PSSetConstantBuffers(10, 1, runtime.objects.smoke_light_constants.GetAddressOf());
     // The game's own sampler goes back after the draw.
@@ -2945,7 +2945,7 @@ constexpr auto OnSmokeLightDraw = []<typename Context>(Context& command) -> reno
   return {.post_callback = [](Context& post, const void*) {
     auto* post_native = internal::NativeContext(post.cmd_list);
     if (post_native == nullptr) return;
-    const std::array<ID3D11ShaderResourceView*, 3> no_views = {};
+    const std::array<ID3D11ShaderResourceView*, 4> no_views = {};
     ID3D11Buffer* const no_buffer = nullptr;
     post_native->PSSetShaderResources(43, static_cast<UINT>(no_views.size()), no_views.data());
     post_native->PSSetConstantBuffers(10, 1, &no_buffer);

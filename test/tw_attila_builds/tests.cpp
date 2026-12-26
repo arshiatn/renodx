@@ -28,6 +28,8 @@
 //    the game's colours that over pi), off 1 / (4 pi) for the modern kind and 1 for the old. CONTROLS: each arm against the
 //    other's level misses. A game without the row (Thrones): off's level in both arms. RENODX_TW_TEST_TORCH=1: L alone.
 // X. CONTROL: another build's game shader (another shadow method or path, the same bindings) against the replacement differs.
+// W. the fog before a puff in the light of its own places, against the game's own shader and against battlefog00 (CheckFogBefore; Attila
+//    alone). RENODX_TW_TEST_FOG=1: W alone.
 // A / F: a smoke bar (no NaN, no discard missed), their bits information (see ByteGate). D stays bit for bit.
 // The battle fog (battlefog00 A6A0F887 and its MSAA build battlefog01 A538288B, per sample on a 4x multisampled depth), random
 // fog, t43 / t44 / b9 / b12 unbound:
@@ -73,6 +75,7 @@ static ID3D11Buffer* brighter_2 = nullptr;  // VFX Brightness 2
 static ID3D11Buffer* brighter_3 = nullptr;  // VFX Brightness 3
 static ID3D11Buffer* fog_half = nullptr;    // Fog Strength 0.5
 static ID3D11Buffer* sky_smooth = nullptr;  // Fog & Sky Smoothing Medium, Strength 1
+static ID3D11Buffer* black_puff = nullptr;   // VFX Brightness 0
 static ID3D11Buffer* torch_level = nullptr;  // Stronger Torch Light on Smoke (null: a game without it)
 static float Range(float lo, float hi) { return lo + (hi - lo) * std::uniform_real_distribution<float>(0.f, 1.f)(rng); }
 
@@ -123,9 +126,9 @@ static ID3D11ShaderResourceView* MakeMultisampled(uint32_t seed) {
 }
 
 // A W x H (cube: 16 x 16) RGBA32F texture (R32_FLOAT when `single_channel`): random texels, all `uniform` when not NaN, or 1 from
-// column `from_column` on.
+// column `from_column` on; random texels x `scale`.
 static ID3D11ShaderResourceView* MakeTexture(D3D_SRV_DIMENSION dimension, uint32_t seed, float uniform = NAN, int from_column = -1,
-                                             bool single_channel = false) {
+                                             bool single_channel = false, float scale = 1.f) {
   if (dimension == D3D_SRV_DIMENSION_TEXTURE2DMS) return MakeMultisampled(seed);
   std::mt19937 own(seed);
   std::uniform_real_distribution<float> unit(0.f, 1.f);
@@ -140,7 +143,7 @@ static ID3D11ShaderResourceView* MakeTexture(D3D_SRV_DIMENSION dimension, uint32
     if (from_column >= 0) {
       data[i] = int((i / channels) % width) >= from_column ? 1.f : 0.f;
     } else {
-      data[i] = std::isnan(uniform) ? value : uniform;
+      data[i] = std::isnan(uniform) ? (value * scale) : uniform;
     }
   }
   std::vector<D3D11_SUBRESOURCE_DATA> init(slices);
@@ -717,6 +720,255 @@ static bool CheckTorch(const Build& build, const std::string& dump, const std::s
     ok = ok && moved > 0 && on.Same() && off.Same() && (crossed.misses > 0) == (torch_level != nullptr);
   }
   for (IUnknown* object : {static_cast<IUnknown*>(torch), static_cast<IUnknown*>(game), static_cast<IUnknown*>(replacement)}) object->Release();
+  std::printf("  %s\n", ok ? "PASSED" : "FAILED");
+  return ok;
+}
+
+// Part W's weather: fog_VS_PS and what of lighting_VS_PS the fog reads (g_hdr_on 1).
+struct Weather {
+  std::array<float, 3> colour = {};
+  float start = 0.f, strength = 0.f, scale = 0.f, bottom = 0.f, top = 0.f, height_strength = 0.f, blend = 0.f, clear = 0.f;
+  std::array<float, 3> sun = {};
+  float sun_height = 0.f;
+  // battlefog00's opacity over `way` metres, `level` of them level, to the height `y`.
+  double Opacity(double way, double level, double y) const {
+    const double low = std::clamp((double(top) - y - bottom) / (double(top) - bottom), 0.0, 1.0);
+    const double far_off = scale / std::exp2(1.44269502 * (((1.0 - start) * 8.0 - 4.0) + way / (1000.0 * (1.0 - strength))));
+    const double amount = height_strength * (low * low * (3.0 - 2.0 * low)) + std::clamp(scale - far_off, 0.0, 1.0);
+    const double near_off = std::min(level / std::max(0.001, double(clear)), 1.0);
+    return std::clamp(near_off * near_off * (3.0 - 2.0 * near_off) * amount, 0.0, 1.0);
+  }
+  ID3D11Buffer* Fog() const { return MakeConstants({colour[0], colour[1], colour[2], start, strength, scale, bottom, top, height_strength, blend, clear, 0.f}); }
+  ID3D11Buffer* Lighting(float sun_part) const {
+    std::vector<float> values(12 * 4, 0.5f);
+    values[2] = sun_height;
+    for (int channel = 0; channel < 3; ++channel) values[4 + channel] = sun[channel] * sun_part;
+    values[44] = 1.f;
+    return MakeConstants(values);
+  }
+};
+
+// W. The fog before a puff (rt_smoke_fog.hlsli): at 5 to 700 m from the eye, the fog's own bit of the emitter on, the emitter unlit (so the
+//    sun's colour stands in the fog alone), g_hdr_on on.
+// W1. a store of one share s of the sun everywhere, beside the torches or alone: the picture is the GAME's own shader with its sun's colour x
+//    lerp(0.2, 1, s) and its sky x lerp(0.65, 1, s), within 1e-4 x the value; at s = 1 the picture without the word's bit 16. CONTROL: a share of
+//    0.3 against 1. The torches' light of one colour that is not grey, glow 1.7: it adds opacity x cover x the fog's colour x that light x 1.7 x 1.5
+//    x 0.004 to it, within 1 %.
+// W2. the fog before a puff is the fog behind it: battlefog00 with a march of the same share and light at every pixel, the puff's own picture at
+//    0 (VFX Brightness), both at the same places: the puff's light is battlefog00's x its alpha x the puff's cover, within 1 / 1024. CONTROL: with bit
+//    16 off it misses by over 5 % (a share of 0.3).
+static bool CheckFogBefore(const Build& build, const std::string& dump, const std::string& built, int weathers) {
+  const auto game_code = Load(dump + "/" + build.game);
+  const auto own_code = Load(built + "/" + build.built);
+  const auto battle_code = Load(dump + "/0xA6A0F887.ps_4_0.cso");
+  ID3D11PixelShader* game = Shader(game_code);
+  ID3D11PixelShader* replacement = Shader(own_code);
+  ID3D11PixelShader* battle = Shader(Load(built + "/0xA6A0F887.cso"));
+  Fixture fixture, battle_fixture;
+  ID3D11ShaderReflection* own = nullptr;
+  D3D11_SHADER_INPUT_BIND_DESC bind = {};
+  const bool made = game != nullptr && replacement != nullptr && battle != nullptr && fixture.Make(game_code) && battle_fixture.Make(battle_code)
+                    && SUCCEEDED(D3DReflect(own_code.data(), own_code.size(), IID_PPV_ARGS(&own))) && SUCCEEDED(own->GetResourceBindingDescByName("t_rt_volume_age", &bind)) && bind.BindPoint == 46;
+  if (own != nullptr) own->Release();
+  if (!made) {
+    std::printf("%s: part W's shaders not loaded, or no ages at t46\n  FAILED\n", build.name);
+    return false;
+  }
+  const auto slot_of = [](const Fixture& of, const char* name) {
+    D3D11_SHADER_INPUT_BIND_DESC desc = {};
+    return SUCCEEDED(of.reflection->GetResourceBindingDescByName(name, &desc)) ? int(desc.BindPoint) : -1;
+  };
+  const int lighting_slot = slot_of(fixture, "lighting_VS_PS"), fog_slot = slot_of(fixture, "fog_VS_PS"), sky_slot = slot_of(fixture, "s_sky");
+  const int emitter_slot = slot_of(fixture, "cb_vfx_emitter_constants_common"), camera_slot = slot_of(fixture, "camera_VS_PS");
+  const int battle_lighting = slot_of(battle_fixture, "lighting_VS_PS"), battle_fog = slot_of(battle_fixture, "fog_VS_PS"), battle_sky = slot_of(battle_fixture, "s_sky");
+  if (camera_slot != 0 || slot_of(battle_fixture, "camera_VS_PS") != 0 || std::min({lighting_slot, fog_slot, sky_slot, emitter_slot, battle_lighting, battle_fog, battle_sky}) < 0) {
+    std::printf("%s: part W's buffers not found\n  FAILED\n", build.name);
+    return false;
+  }
+  // From the puffs' inputs: their places from (3, -25, 4) to (483, 25, 504) off the eye (the vertex shader's v4 out of the camera's rows 4 and 12).
+  static constexpr std::array<float, 3> EYE = {120.f, 20.f, -340.f}, FIRST = {3.f, -25.f, 4.f}, SPAN = {480.f, 50.f, 500.f};
+  static constexpr std::array<float, 3> STORED = {0.4f, 0.1f, -0.05f};  // the brightness, Co and Cg
+  static constexpr float GLOW = 1.7f, SHARE = 0.3f;
+  const float middle = STORED[0] - 0.1404f * STORED[1] - 1.4304f * STORED[2];
+  const std::array<float, 3> light = {middle + STORED[1], middle + 2.f * STORED[2], middle - STORED[1]};
+  std::vector<float> list(((128 * 2) + 1) * 4);
+  list[(128 * 4) + 1] = GLOW;
+  ID3D11Buffer* glow = MakeConstants(list);
+  ID3D11ShaderResourceView* age = MakeStore({1.f, 0.f, 0.f, 0.f});
+  Tally same, whole, control;
+  uint64_t torch_values = 0, torch_misses = 0, behind_values = 0, behind_misses = 0;
+  double torch_worst = 0.0, behind_worst = 0.0, off_apart = 0.0, off_sum = 0.0;
+  for (int run = 0; run < weathers; ++run) {
+    std::array<ID3D11Buffer*, 8> buffers = {}, battle_buffers = {};
+    std::array<ID3D11ShaderResourceView*, 24> views = {}, battle_views = {};
+    fixture.Inputs(run, true, 1.f, false, &buffers, &views);
+    // W1's weathers have at least 1 / 1024 of fog before every puff, below which the shader leaves it as it is; W2's are any.
+    const bool first_part = run < 2;
+    Weather weather;
+    for (float& channel : weather.colour) channel = Range(0.2f, 1.f);
+    weather.start = Range(0.f, 0.9f);
+    weather.strength = Range(0.1f, 0.95f);
+    weather.scale = Range(first_part ? 0.2f : 0.f, 1.f);
+    weather.bottom = Range(-20.f, 10.f);
+    weather.top = weather.bottom + Range(first_part ? 90.f : 20.f, 150.f);
+    weather.height_strength = Range(first_part ? 0.3f : 0.f, 1.f);
+    weather.blend = Range(0.05f, 0.8f);
+    weather.clear = first_part ? Range(0.5f, 4.f) : Range(0.5f, 300.f);
+    for (float& channel : weather.sun) channel = Range(60.f, 160.f);
+    weather.sun_height = -Range(0.3f, 1.f);
+    std::vector<float> camera(36 * 4);
+    for (float& value : camera) value = Range(0.02f, 1.f);
+    for (int axis = 0; axis < 3; ++axis) {
+      camera[axis] = EYE[axis];
+      camera[(4 * 4) + axis] = EYE[axis] + FIRST[axis];
+      camera[(12 * 4) + axis] = SPAN[axis];
+      // battlefog00's world out of its clip place, whatever the depth: the same places.
+      const float turn = (axis == 1) ? -0.5f : 0.5f;
+      const std::array<float, 4> column = {(axis == 1) ? 0.f : (turn * SPAN[axis]), (axis == 1) ? (turn * SPAN[axis]) : 0.f, 0.f, EYE[axis] + FIRST[axis] + (0.5f * SPAN[axis])};
+      std::copy(column.begin(), column.end(), camera.begin() + ((21 + axis) * 4));
+    }
+    const std::array<float, 4> last_column = {0.f, 0.f, 0.f, 1.f}, screen = {float(W), float(H), 1.f / W, 1.f / H};
+    std::copy(last_column.begin(), last_column.end(), camera.begin() + (24 * 4));
+    std::copy(screen.begin(), screen.end(), camera.begin() + (27 * 4));
+    camera[28 * 4] = 0.f;
+    std::vector<float> emitters(512 * 4, 0.f);
+    for (int element = 0; element < 512; ++element) emitters[element * 4] = std::bit_cast<float>(0x01020000u);  // in fog, with a picture; unlit, no shine
+    const uint32_t sky_seed = 9900 + run;
+    const auto take = [](auto** place, auto* made_new) {
+      if (*place != nullptr) (*place)->Release();
+      *place = made_new;
+    };
+    take(&buffers[0], MakeConstants(camera));
+    take(&buffers[emitter_slot], MakeConstants(emitters));
+    take(&buffers[fog_slot], weather.Fog());
+    take(&buffers[lighting_slot], weather.Lighting(1.f));
+    take(&views[sky_slot], MakeTexture(D3D_SRV_DIMENSION_TEXTURECUBE, sky_seed));
+    // The replacement beside a store of `share` and STORED; `state`: the first word of its constants.
+    const auto beside = [&](float share, bool alone, uint32_t state, ID3D11Buffer* settings) {
+      const std::array<ID3D11ShaderResourceView*, 4> store = {MakeStore(alone ? std::array<float, 4>{share * 0.75f, 0.75f, 0.f, 0.f} : std::array<float, 4>{STORED[0], STORED[1], STORED[2], share * 0.75f}),
+                                                              nullptr, alone ? nullptr : MakeStore({0.5f, 0.75f, 0.f, 0.f}), age};
+      context->PSSetShaderResources(43, 4, store.data());
+      std::vector<float> view(28);
+      const std::array<uint32_t, 4> words = {state | (alone ? 8u : 0u), 0u, 0u, 1u + run}, cells = {1u, 1u, 2u, 0u};
+      const std::array<float, 4> grid = {0.1f, 800.f, 2.f, 0.5f};
+      std::memcpy(view.data(), words.data(), sizeof(words));
+      std::copy(grid.begin(), grid.end(), view.begin() + 4);
+      view[19] = 100.f;  // every place at 100 m, the middle of the picture
+      std::memcpy(view.data() + 20, cells.data(), sizeof(cells));
+      ID3D11Buffer* constants = MakeConstants(view);
+      context->PSSetConstantBuffers(10, 1, &constants);
+      auto got = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, settings, glow);
+      ID3D11Buffer* const nothing = nullptr;
+      context->PSSetConstantBuffers(10, 1, &nothing);
+      constants->Release();
+      const std::array<ID3D11ShaderResourceView*, 4> unbound = {};
+      context->PSSetShaderResources(43, 4, unbound.data());
+      for (ID3D11ShaderResourceView* each : {store[0], store[2]}) {
+        if (each != nullptr) each->Release();
+      }
+      return got;
+    };
+    // `each` (index of its first value, its cover, the fog's opacity there) for every pixel that is drawn.
+    const auto each_pixel = [&](const std::vector<float>& drawn, const auto& each) {
+      for (size_t i = 0; i + 3 < drawn.size(); i += 4) {
+        if (drawn[i + 3] == SENTINEL) continue;
+        const double u = (double((i / 4) % W) + 0.5) / W, v = (double((i / 4) / W) + 0.5) / H;
+        const double x = FIRST[0] + (SPAN[0] * u), y = FIRST[1] + (SPAN[1] * v), z = FIRST[2] + (SPAN[2] * u);
+        each(i, double(drawn[i + 3]), weather.Opacity(std::sqrt((x * x) + (y * y) + (z * z)), std::hypot(x, z), EYE[1] + y));
+      }
+    };
+    if (first_part) {
+      std::vector<float> lit;
+      for (const float share : {1.f, SHARE, 0.f}) {
+        ID3D11Buffer* const dimmed = weather.Lighting(0.2f + (0.8f * share));
+        ID3D11ShaderResourceView* const sky = MakeTexture(D3D_SRV_DIMENSION_TEXTURECUBE, sky_seed, NAN, -1, false, 0.65f + (0.35f * share));
+        auto wanted_buffers = buffers;
+        auto wanted_views = views;
+        wanted_buffers[lighting_slot] = dimmed;
+        wanted_views[sky_slot] = sky;
+        const auto wanted = fixture.Draw(game, wanted_buffers, wanted_views, nullptr, nullptr);
+        dimmed->Release();
+        sky->Release();
+        for (const bool alone : {false, true}) {
+          const auto got = beside(share, alone, 4u | 16u, nullptr);
+          for (size_t i = 0; i < wanted.size(); ++i) same.Add(got[i], wanted[i]);
+          if (share == 1.f) {
+            const auto without = beside(share, alone, 4u, nullptr);
+            for (size_t i = 0; i < wanted.size(); ++i) whole.Add(got[i], without[i]);
+          }
+          if (share != SHARE || alone) continue;
+          const auto torches = beside(share, false, 2u | 4u | 16u, nullptr);
+          each_pixel(got, [&](size_t i, double cover, double opacity) {
+            for (size_t channel = 0; channel < 3; ++channel) {
+              const double added = opacity * cover * weather.colour[channel] * light[channel] * GLOW * 1.5 * 0.004;
+              const double off = std::fabs(double(torches[i + channel]) - got[i + channel] - added);
+              ++torch_values;
+              // The two pictures are floats about 1: their last bits are 1e-6 of it.
+              if (!(off <= (0.01 * added) + 2e-6)) ++torch_misses;
+              if (added > 2e-3) torch_worst = std::max(torch_worst, off / added);
+            }
+          });
+        }
+        if (share == 1.f) lit = wanted;
+        if (share == SHARE) {
+          for (size_t i = 0; i < wanted.size(); ++i) control.Add(wanted[i], lit[i]);
+        }
+      }
+    }
+    // W2.
+    battle_buffers[0] = buffers[0];
+    battle_buffers[battle_lighting] = buffers[lighting_slot];
+    battle_buffers[battle_fog] = buffers[fog_slot];
+    battle_views[battle_sky] = views[sky_slot];
+    std::vector<float> march(size_t(W / 2) * (H / 2) * 4);
+    for (size_t i = 0; i < march.size(); ++i) march[i] = (i % 4 == 3) ? SHARE : light[i % 4];
+    const D3D11_SUBRESOURCE_DATA march_data = {march.data(), (W / 2) * 16, 0};
+    const D3D11_TEXTURE2D_DESC march_desc = {W / 2, H / 2, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    ID3D11Texture2D* march_texture = nullptr;
+    ID3D11ShaderResourceView* march_view = nullptr;
+    device->CreateTexture2D(&march_desc, &march_data, &march_texture);
+    device->CreateShaderResourceView(march_texture, nullptr, &march_view);
+    std::vector<float> march_words(28);
+    const std::array<uint32_t, 4> march_state = {1u, 0u, 0u, 1u}, march_size = {W, H, W / 2, H / 2};
+    std::memcpy(march_words.data(), march_state.data(), sizeof(march_state));
+    std::memcpy(march_words.data() + 24, march_size.data(), sizeof(march_size));
+    ID3D11Buffer* march_constants = MakeConstants(march_words);
+    context->PSSetShaderResources(44, 1, &march_view);
+    context->PSSetConstantBuffers(10, 1, &march_constants);
+    const auto behind = battle_fixture.Draw(battle, battle_buffers, battle_views, nullptr, nullptr, W, H, nullptr, glow);
+    ID3D11ShaderResourceView* const no_view = nullptr;
+    ID3D11Buffer* const no_buffer = nullptr;
+    context->PSSetShaderResources(44, 1, &no_view);
+    context->PSSetConstantBuffers(10, 1, &no_buffer);
+    march_constants->Release();
+    march_view->Release();
+    march_texture->Release();
+    const auto before = beside(SHARE, false, 2u | 4u | 16u, black_puff);
+    const auto before_off = beside(SHARE, false, 2u | 4u, black_puff);
+    each_pixel(before, [&](size_t i, double cover, double) {
+      if (cover < 0.25) return;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double wanted = double(behind[i + channel]) * behind[i + 3];
+        const double off = std::fabs((before[i + channel] / cover) - wanted);
+        ++behind_values;
+        if (!(off <= 1.0 / 1024.0)) ++behind_misses;
+        behind_worst = std::max(behind_worst, off);
+        off_apart += std::fabs((before_off[i + channel] / cover) - wanted);
+        off_sum += wanted;
+      }
+    });
+    Release(&buffers, &views);
+    context->Flush();
+  }
+  for (IUnknown* object : {static_cast<IUnknown*>(glow), static_cast<IUnknown*>(age), static_cast<IUnknown*>(game), static_cast<IUnknown*>(replacement), static_cast<IUnknown*>(battle)}) object->Release();
+  std::printf("%s: the fog before a puff\n", build.name);
+  same.Print("W1 a store of one share vs the game's with its sun and sky dimmed");
+  whole.Print("W1 a share of 1 vs the word without 16");
+  control.Print("W1 CONTROL a share of 0.3 vs 1 (misses > 0)");
+  std::printf("  W1 the torches' light: values %llu, misses %llu, the worst %.3f %%\n", (unsigned long long)torch_values, (unsigned long long)torch_misses, torch_worst * 100.0);
+  std::printf("  W2 the fog before a puff vs behind it, %d weathers: values %llu, misses %llu, at most %.6f off (bar 0.000977); CONTROL without 16: %.1f %% off (over 5)\n", weathers,
+              (unsigned long long)behind_values, (unsigned long long)behind_misses, behind_worst, 100.0 * off_apart / std::max(off_sum, 1e-30));
+  const bool ok = same.Same() && same.values > 0 && whole.Same() && control.misses > 0 && torch_values > 0 && torch_misses == 0 && behind_values > 0 && behind_misses == 0 && off_apart > 0.05 * off_sum;
   std::printf("  %s\n", ok ? "PASSED" : "FAILED");
   return ok;
 }
@@ -1360,6 +1612,8 @@ int main(int argc, char** argv) {
     torch_level = MakeConstants(settings);
     settings[torch_row] = 0.f;
   }
+  settings[brightness] = 0.f;
+  black_puff = MakeConstants(settings);
   settings[brightness] = 2.f;
   brighter_2 = MakeConstants(settings);
   settings[brightness] = 3.f;
@@ -1385,6 +1639,7 @@ int main(int argc, char** argv) {
   char only_text[64] = {};
   const std::string only = GetEnvironmentVariableA("RENODX_TW_TEST_ONLY", only_text, sizeof(only_text)) != 0 ? only_text : "";
   const bool torch_alone = GetEnvironmentVariableW(L"RENODX_TW_TEST_TORCH", nullptr, 0) != 0;
+  const bool fog_alone = GetEnvironmentVariableW(L"RENODX_TW_TEST_FOG", nullptr, 0) != 0;
   for (const Build& build : BUILDS) {
     if (!only.empty() && std::string(build.name).find(only) == std::string::npos) continue;
     if (!all && !std::ifstream(built + "/" + build.built).good()) {
@@ -1392,14 +1647,17 @@ int main(int argc, char** argv) {
       continue;
     }
     ++checked;
-    passed += ((torch_alone || Check(build, dump, built)) && CheckTorch(build, dump, built)) ? 1 : 0;
+    bool ok = fog_alone || ((torch_alone || Check(build, dump, built)) && CheckTorch(build, dump, built));
+    // Part W where the row's shader reads the store (Attila alone, as Stronger Torch Light on Smoke): 64 weathers of W2 once, 4 for the other builds.
+    if (torch_row >= 0 && !torch_alone) ok = CheckFogBefore(build, dump, built, (build.kind == Kind::COMPARISON_SAMPLER) ? 64 : 4) && ok;
+    passed += ok ? 1 : 0;
   }
   constexpr std::array<Build, 2> FOG_BUILDS = {{
       {"battlefog00, sm_3_0", "0xA6A0F887.ps_4_0.cso", "0xA6A0F887.cso", Kind::PS_MAIN, ""},
       {"battlefog01 MSAA, sm_4_1", "0xA538288B.ps_4_1.cso", "0xA538288B.cso", Kind::PS_MAIN, ""},
   }};
   for (const Build& build : FOG_BUILDS) {
-    if (fog_strength < 2 || torch_alone) break;
+    if (fog_strength < 2 || torch_alone || fog_alone) break;
     if (!only.empty() && std::string(build.name).find(only) == std::string::npos) continue;
     if (!all && !std::ifstream(built + "/" + build.built).good()) {
       std::printf("%s: not in this add-on (skipped)\n", build.name);
@@ -1410,8 +1668,8 @@ int main(int argc, char** argv) {
   }
   if (!only.empty()) {
     std::printf("RENODX_TW_TEST_ONLY=%s: captures and particles skipped\n", only.c_str());
-  } else if (torch_alone) {
-    std::printf("RENODX_TW_TEST_TORCH: part L alone\n");
+  } else if (torch_alone || fog_alone) {
+    std::printf("%s alone\n", torch_alone ? "RENODX_TW_TEST_TORCH: part L" : "RENODX_TW_TEST_FOG: part W");
   } else {
     if (mode == "all" || std::ifstream(built + "/rt_capture_rope_sm3.cso").good()) {
       ++checked;

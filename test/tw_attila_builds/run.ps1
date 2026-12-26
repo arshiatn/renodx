@@ -9,14 +9,16 @@
 # -GameShaders: the game's dumped csos (default the game's pack), only read. -Built: the add-on's compiled shaders (default
 # build32\<game>.include\embed after a renodx-<game>.addon32 build). -VfxBrightness / -FogStrength: their floats in b13
 # (default the game's shared.h: Attila 14 / 88, Thrones 89 / 71). -SmokeTorch: Stronger Torch Light on Smoke's (Attila's shared.h
-# alone; -1: none). -TorchOnly: part L alone (one torch on the smoke). -Step build / run: one half. -OutDir: where the test exe is built and run (ATN's
+# alone; -1: none). -TorchOnly: part L alone (one torch on the smoke). -FogOnly: part W alone (the fog before a puff). -Faults: part W with each of
+# its planted faults, a shader of this tree's sources built with one text changed (fxc of the Windows SDK, or -Fxc): the build it is planted in
+# must fail (with -Step build they are only built). -Step build / run: one half. -OutDir: where the test exe is built and run (ATN's
 # antivirus-excluded test folder, tools\tw\testbin); else build\. An amd64 exe (the GPU reads the game's 32-bit bytes the same;
 # 4K draws need more than a 32-bit address space).
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 param([string]$Game = 'twattila', [string]$GameShaders = '', [string]$Built = '', [int]$VfxBrightness = -1, [int]$FogStrength = -2, [int]$SmokeTorch = -2,
-      [switch]$TorchOnly, [ValidateSet('all', 'build', 'run')][string]$Step = 'all',
+      [switch]$TorchOnly, [switch]$FogOnly, [switch]$Faults, [string]$Fxc = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all',
       [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -36,8 +38,40 @@ if ($Step -ne 'run') {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$testRoot\tests.cpp" /Fe:attila_builds.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'Attila builds test compile failed' }
 }
+# Part W's: the build's name in tests.cpp, its shader, the file and its text (once in it), what stands there instead.
+$planted = @(
+  @('vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_fog.hlsli', 'SmokeStoredColour(stored.xyz)', 'stored.xyz'),
+  @('vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_fog.hlsli', '((1.f - beyond) * asfloat(rt_light_count.y))', '(1.f - beyond)'),
+  @('vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_light.hlsli', '(((rt_fog_state.x & 8u) != 0u) ? light.xy : float2(light.w, SmokeStoredSamples(at).y))', 'float2(light.w, SmokeStoredSamples(at).y)'),
+  @('vfx01 ps_main', 'vfx01_0xF5379F78.ps_5_0.hlsl', 'shaders\vfx01_0xF5379F78.ps_5_0.hlsl', '(1.5f * r2.x)', '1.5f'),
+  @('gather 4.1, sm_4_1', 'vfx00gather41_0xF5F73B79.ps_4_1.hlsl', 'shaders\vfx00gather41_0xF5F73B79.ps_4_1.hlsl', 'r0.yzw *= lerp(FOG_KEEPS_SKY, 1.f, fog_light.w);', 'r0.yzw *= 1.f;'),
+  @('pcf, sm_5_0', 'vfx00pcf_0x905429B6.ps_5_0.hlsl', 'shaders\vfx00pcf_0x905429B6.ps_5_0.hlsl', 'const float4 fog_light = SmokeFogBefore(v4.xyz, v0.xy);', 'const float4 fog_light = float4(0.f, 0.f, 0.f, 1.f);')
+)
+if ($Faults -and $Step -ne 'run') {
+  if ($Fxc -eq '') { $Fxc = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe' | Sort-Object FullName | Select-Object -Last 1).FullName }
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  for ($index = 0; $index -lt $planted.Count; ++$index) {
+    $build, $shader, $file, $from, $to = $planted[$index]
+    $copy = Join-Path $testBuild "f$index"
+    if (Test-Path -LiteralPath $copy) { Remove-Item -LiteralPath $copy -Recurse -Force }
+    foreach ($folder in 'src\games\twattila', 'src\games\twattila\shaders') {
+      New-Item -ItemType Directory -Force -Path (Join-Path $copy $folder) | Out-Null
+      Get-ChildItem -LiteralPath (Join-Path $repairRoot $folder) -File | Where-Object { $_.Extension -in '.hlsl', '.hlsli', '.h' } | Copy-Item -Destination (Join-Path $copy $folder)
+    }
+    Copy-Item -LiteralPath (Join-Path $repairRoot 'src\shaders') -Destination (Join-Path $copy 'src') -Recurse
+    $path = Join-Path $copy "src\games\twattila\$file"
+    $text = [IO.File]::ReadAllText($path)
+    if (([regex]::Matches($text, [regex]::Escape($from))).Count -ne 1) { throw "part W's fault $index`: its text is not once in $file" }
+    [IO.File]::WriteAllText($path, $text.Replace($from, $to), $utf8)
+    if (-not ($shader -match '_(0x[0-9A-F]{8})\.(ps_(\d)_(\d))\.')) { throw "no target in $shader" }
+    & $Fxc (Join-Path $copy "src\games\twattila\shaders\$shader") -T $Matches[2] /D "__SHADER_TARGET_MAJOR=$($Matches[3])" /D "__SHADER_TARGET_MINOR=$($Matches[4])" /Gec /nologo /O3 /Qstrip_reflect -E main -Fo (Join-Path $copy "$($Matches[1]).cso") | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "part W's fault $index did not compile" }
+    Copy-Item -LiteralPath (Join-Path $Built '0xA6A0F887.cso') -Destination $copy
+  }
+}
 if ($Step -eq 'build') { return }
 if ($TorchOnly) { $env:RENODX_TW_TEST_TORCH = '1' }
+if ($FogOnly -or $Faults) { $env:RENODX_TW_TEST_FOG = '1' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {
@@ -53,7 +87,18 @@ try {
   # Also kept in last_run_<game>.txt (a failing run's lines survive a caller's pipeline).
   & (Join-Path $testBuild 'attila_builds.exe') $GameShaders $Built $VfxBrightness $FogStrength $SmokeTorch all | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Game.txt")
   if ($LASTEXITCODE -ne 0) { throw 'Attila builds test failed' }
+  for ($index = 0; $Faults -and $index -lt $planted.Count; ++$index) {
+    $env:RENODX_TW_TEST_ONLY = $planted[$index][0]
+    $lines = & (Join-Path $testBuild 'attila_builds.exe') $GameShaders (Join-Path $testBuild "f$index") $VfxBrightness $FogStrength $SmokeTorch builds
+    $lines | Set-Content -LiteralPath (Join-Path $testBuild "last_fault_$index.txt")
+    # Caught: part W ran in this one build and is red.
+    $caught = $LASTEXITCODE -eq 1 -and ($lines -match '^  W2 ').Count -eq 1 -and ($lines -match '^FAIL: 0 of 1 ').Count -eq 1
+    "$(if ($caught) { 'CAUGHT' } else { 'NOT CAUGHT' }) part W, fault $index in $($planted[$index][2]): $($planted[$index][4])"
+    if (-not $caught) { throw "part W does not see fault $index" }
+  }
 } finally {
   $env:RENODX_TW_TEST_TORCH = $null
+  $env:RENODX_TW_TEST_FOG = $null
+  $env:RENODX_TW_TEST_ONLY = $null
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
 }

@@ -7447,6 +7447,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   };
   const bool smoke_torches_there = counts && smoke_light_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_frame);
   const bool smoke_sun_there = counts && smoke_sun_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_sun_frame);
+  // The fog before a puff is lit out of the store where the fog behind it is (rt_smoke_fog.hlsli).
+  const bool smoke_fog = runtime.settings.fog_shadows && (smoke_torches_there || smoke_sun_there);
   runtime.smoke_light_frame = ((smoke_torches_there || smoke_sun_there) ? runtime.frame : UINT64_MAX);
   runtime.fog_march_frame = ((counts && fog_march_ask) ? runtime.frame : UINT64_MAX);
   if (smoke_torches_there || smoke_sun_there || (counts && fog_march_ask)) {
@@ -7458,7 +7460,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       std::array<uint32_t, 4> size;
     };
     // The marched pixel in its block of 2 x 2, as rt_fog_march.hlsl takes it from the frame.
-    FogView view = {.state = {(fog_march_ask ? 1u : 0u) | (smoke_torches_there ? 2u : 0u) | (smoke_sun_there ? 4u : 0u) | (smoke_sun_alone ? 8u : 0u), (((request.frame & 3u) + 1u) >> 1u) & 1u, request.frame & 1u, request.frame},
+    FogView view = {.state = {(fog_march_ask ? 1u : 0u) | (smoke_torches_there ? 2u : 0u) | (smoke_sun_there ? 4u : 0u) | (smoke_sun_alone ? 8u : 0u) | (smoke_fog ? 16u : 0u),
+                              (((request.frame & 3u) + 1u) >> 1u) & 1u, request.frame & 1u, request.frame},
                     .size = {render_size[0], render_size[1], (render_size[0] + 1u) / 2u, (render_size[1] + 1u) / 2u}};
     static_assert(sizeof(view) == 112, "objects.smoke_light_constants' bytes");
     if (smoke_torches_there || smoke_sun_there) {

@@ -876,7 +876,7 @@ int main(int argc, char** argv) {
   struct Fault {
     const char* name;
     const char* bar;
-    bool in_numbers;
+    bool in_numbers;  // in rt_fog_numbers.cs_5_0.hlsl or what it takes from rt_battle_fog.hlsli
     const char* from;
     const char* to;
   };
@@ -897,7 +897,7 @@ int main(int argc, char** argv) {
       {"NVIDIA's 10 m as a bare number", "B2 near added", false, "BATTLE_FOG_MARK = 2.f;", "BATTLE_FOG_MARK = 2.f;\n#define BATTLE_FOG_NEAREST_HIT 10.f"},
       {"a missing cube taken as black", "B3 no cube", false, "if (side == 0u) return float4(0.f, 0.f, 0.f, 1.f);", ""},
       {"a number in texel 13's w", "B1 texels", true, "float4(g_volume_fog_colour, 0.f)", "float4(g_volume_fog_colour, 10.f)"},
-      {"infinity at distance strength 1", "B1 finite", true, "max(1000.f * (1.f - saturate(g_fog_distance_strength)), 1e-6f)", "(1000.f * (1.f - saturate(g_fog_distance_strength)))"},
+      {"infinity at distance strength 1", "B1 finite", true, "max(1000.f * (1.f - saturate(distance_strength)), 1e-6f)", "(1000.f * (1.f - saturate(distance_strength)))"},
       {"the mark in texel 9", "B3 older helper", true, "  const float sun_height", "  sun[uint2(9u, 0)] = float4(0.f, 0.f, 0.f, BATTLE_FOG_MARK);\n  const float sun_height"},
   }};
   const auto caught = [&](const char* name, const char* bar, const Bars& bars) {
@@ -905,12 +905,13 @@ int main(int argc, char** argv) {
     std::printf("%s planted: %s: %s has %u of %u over, worst %.1f\n", (judged.failed != 0) ? "PASS" : "FAIL", name, bar, judged.failed, judged.judged, judged.worst);
     passed = passed && judged.failed != 0;
   };
+  const std::string numbers_whole = Replaced(numbers_text, "#include \"./rt_battle_fog.hlsli\"", fog_text);
   const std::string fault_folder = output + "\\planted";
   std::filesystem::create_directories(fault_folder);
   for (const Fault& fault : FAULTS) {
     Bars bars;
     if (fault.in_numbers) {
-      judge_all(&through_fog, game.FogNumbers(Replaced(numbers_text, fault.from, fault.to), sets), Helper::Cube::FOG, &bars);
+      judge_all(&through_fog, game.FogNumbers(Replaced(numbers_whole, fault.from, fault.to), sets), Helper::Cube::FOG, &bars);
     } else {
       std::ofstream(fault_folder + "\\rt_battle_fog.hlsli", std::ios::binary) << Replaced(fog_text, fault.from, fault.to);
       gpu::Pass faulty = helper.Compile("through_fog", fault_folder);
