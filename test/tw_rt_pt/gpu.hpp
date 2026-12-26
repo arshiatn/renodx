@@ -20,6 +20,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -176,7 +177,12 @@ class Gpu {
     allocator_->Reset();
     list_->Reset(allocator_.Get(), nullptr);
     kept_.clear();
-    return device_->GetDeviceRemovedReason() == S_OK;
+    const HRESULT lost = device_->GetDeviceRemovedReason();
+    if (lost == S_OK) return true;
+    // Nothing can be asked of the card any more, and the resources made from now on are null: the program would fall elsewhere, without a word.
+    std::printf("FAIL the card has taken the device away: 0x%08X\n", static_cast<unsigned>(lost));
+    std::fflush(stdout);
+    std::_Exit(3);
   }
 
   ComPtr<ID3D12Resource> Buffer(uint64_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,

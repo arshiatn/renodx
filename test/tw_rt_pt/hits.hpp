@@ -9,7 +9,8 @@
 // Cases: a gilded wall; polished metal, a mirror in a mirror, whose sky is the cube's; polished metal whose normal is turned so far that its
 // mirror would go into the wall; polished stone, whose draws are now a mirror's, now the matte lobe's, with matched neighbours; and what the
 // mirrors show, recorded from the wall's own material. Planted faults: the shine without its pi, the base colour whole beside the shine, the
-// matte sky at the second mirror, the normal not bent (black), the record made before the material is read, the first mirror asked alone.
+// matte sky at the second mirror, the normal not bent (black), the record made before the material is read. What stands for a mirror's pixel in
+// the reuse does not hang on what the wall draws (Stands): planted, the first mirror asked alone.
 // Also leaves, lit from both sides, whose paths the reuse moves; polished stone beside plaster, planted: a density of 0 for the mirror's part
 // where the library asks for one; a glossy wall, planted: a neighbour's sky joined where the wall's own draw is too sharp for it; and a rough
 // stone with a shine, planted: a hit that shines weighed as a shiny first surface.
@@ -45,7 +46,6 @@ class HitsTest : private ShineTest {
     Judge(gilded, "MUTANT_SLOT_BASE_WHOLE");
     Judge(metal, "MUTANT_SLOT_SKY_DOME");
     Judge(bent, "MUTANT_SLOT_NOT_BENT");
-    Judge(stone, "MUTANT_SLOT_FIRST_MIRROR", true);
     const Wall leaves = {.name = "leaves", .base = 0.3f, .diffuse = 0.3f, .f0 = 0.04f, .roughness = 0.6f, .kind = MATERIAL_KIND_LEAF};
     const Wall rough = {.name = "rough stone with a shine", .base = 0.5f, .diffuse = 0.5f, .f0 = 0.04f, .roughness = 0.9f};
     const Wall glossy = {.name = "a glossy wall", .base = 0.9f, .diffuse = 0.05f, .f0 = 0.9f, .roughness = 0.1f};
@@ -81,6 +81,10 @@ class HitsTest : private ShineTest {
     }
     Record(gilded);
     Record(gilded, "MUTANT_SLOT_RECORD_BARE");
+    const Wall leaning_stone = {.name = "polished stone that leans over the ground", .base = 0.8f, .diffuse = 0.3f, .f0 = 0.5f, .turned = -20.};
+    Stands(leaning_stone);
+    Stands({.name = "polished metal that leans over the ground", .base = 0.9f, .f0 = 0.9f, .turned = -20.});
+    Stands(leaning_stone, "MUTANT_SLOT_FIRST_MIRROR");
     EndsAtItsLastHit();
   }
 
@@ -384,6 +388,46 @@ class HitsTest : private ShineTest {
     const std::string text = std::format("{}: {} of {} pixels without a record; wrong normals {}, roughnesses {}, colours {}, without a shine {}", title, missed, mirrors, off[0], off[1], off[2], off[3]);
     if (mutant.empty()) return Check(mirrors >= 200 && missed == 0 && off == std::array<size_t, 4>{}, text);
     Check(mirrors >= 200 && off[2] * 10 >= mirrors, std::format("{} is seen: {}", mutant, text));
+  }
+
+  // What stands for a mirror's pixel in the reuse (pt_psr_picture): the wall, where that has a matte lobe beside its mirror; the ground in the
+  // wall's mirror or nothing (the sky), where the wall is a mirror alone. A mean of light does not show the fault: the stone's two lobes only
+  // change places with each other.
+  void Stands(const Wall& wall, const std::string& mutant = "") const {
+    const std::string title = std::format("Hits, what stands for a mirror's pixel, {}", wall.name);
+    Picture picture(gpu_, repository_, include_);
+    if (!Fill(&picture, wall, mutant)) return Check(false, title + ": the scene");
+    const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindPlanes(&picture);
+    Chain chain(&picture);
+    if (!RunFrames({.name = wall.name, .psr = true, .matched = true}, first_index_, &chain)) return Check(false, title + ": the passes");
+    const std::vector<Row4> positions = picture.Positions();
+    const auto pictures = gpu_->ReadTexture<std::array<uint16_t, 4>>(planes.at("pt_psr_picture").Get(), 8);
+    size_t mirrors = 0;
+    size_t with_ground = 0;  // the wall's mirror shows the ground
+    size_t off = 0;
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      if (RegionOf(positions[pixel]) != MIRROR) continue;
+      const Vector way = tw_hit::Unit(WayUp(positions[pixel], chain.Now().eye));
+      Vector normal = Met(wall, way).normal;
+      const Vector onward = tw_hit::Sum(way, tw_hit::Scaled(normal, -2. * tw_hit::Dot(way, normal)));
+      if (std::abs(onward[1]) < 0.02) continue;  // along the ground
+      ++mirrors;
+      with_ground += (onward[1] < 0.) ? 1 : 0;
+      double length = (10. - positions[pixel][2]) / way[2];
+      if (wall.diffuse == 0.f) {
+        length = (onward[1] < 0.) ? length + ((positions[pixel][1] + (way[1] * length)) / -onward[1]) : 0.;
+        normal = tw_hit::Sum({0., 1., 0.}, tw_hit::Scaled(normal, -2. * normal[1]));
+      }
+      std::array<double, 4> found = {};
+      for (size_t word = 0; word < found.size(); ++word) found[word] = DirectX::PackedVector::XMConvertHalfToFloat(pictures[pixel][word]);
+      const bool same = std::abs(found[3] - length) <= 2e-3 * length
+                        && (length == 0. || (std::abs(found[0] - normal[0]) <= 2e-3 && std::abs(found[1] + normal[1]) <= 2e-3 && std::abs(found[2] - normal[2]) <= 2e-3));
+      off += same ? 0 : 1;
+    }
+    const std::string text = std::format("{}: another at {} of {} pixels ({} of them with the ground in the wall's mirror)", title, off, mirrors, with_ground);
+    const bool both = mirrors >= 200 && with_ground * 20 >= mirrors && (mirrors - with_ground) * 20 >= mirrors;
+    if (mutant.empty()) return Check(both && off == 0, text);
+    Check(both && off * 20 >= mirrors, std::format("{} is seen: {}", mutant, text));
   }
 
   // A path that is drawn again to the sky it ended at and meets a surface there ends at that hit, unread: all that the frames leave (the
