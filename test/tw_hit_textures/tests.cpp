@@ -1871,6 +1871,13 @@ void Life(Game* game) {
   // The writer from nothing (the game's device made again), the helper's manager still there.
   for (uint32_t time = 0; time < 3; ++time) {
     const uint64_t merged = game->writer.TestMerged();
+    // A new writer's first request already lets go of all the helper has: lists that read it are to be on their way then. Settle's last
+    // frame has waited for the card.
+    game->on_fill = nullptr;
+    for (uint32_t frame = 0; frame < 3; ++frame) {
+      for (const GameTexture& texture : textures) game->writer.Use(texture.view.Get());
+      game->Frame();
+    }
     game->writer.Reset();
     Settle(game, drawn());
     std::printf("  a fresh writer: %u ids there, %zu drawn, %llu merged since, %llu wrong bytes\n", test->resident, textures.size(), game->writer.TestMerged() - merged, test->wrong_bytes);
