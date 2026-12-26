@@ -9,16 +9,21 @@
  *  list      the ten tone mappers switch the flag on once drawn, FXAA's four builds switch their target.
  *  late      a pass that stands in no list, behind the tone mapper: its clone is bound. Empty places beside it do not count.
  *            CONTROL: without the add-on's handler the 8-bit target stays.
- *  gbuffer   four targets behind the tone mapper: all stay 8-bit. CONTROL: they switch with single targets only off.
+ *  gbuffer   four targets behind the tone mapper: all stay 8-bit, with the handler installed as the add-on's own line does (read
+ *            from addon.cpp: false there fails here). CONTROL: they switch with single targets only off.
  *  early     before the tone mapper nothing switches.
  *  present   behind the next present neither. CONTROL: without the present's handler the target switches.
  *  stock     a target of a kind the add-on does not widen stays.
- * Run by test/tw_expeditions_unit (after the expeditionsrome target); exit code 0 when every check holds.
+ * Argument: <source folder>. Run by test/tw_expeditions_unit (after the expeditionsrome target); exit code 0 when every check holds.
  */
 
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #if defined(__clang__)
@@ -76,12 +81,18 @@ struct CommandList : mock::CommandList {
 
 }  // namespace late_test
 
-int main() try {
+int main(int argc, char** argv) try {
   using namespace late_test;  // NOLINT(google-build-using-namespace)
   res::upgrade::Use(DLL_PROCESS_ATTACH);
   res::ResourceUpgradeInfo frame_kind = {.old_format = format::b8g8r8a8_typeless, .new_format = format::r16g16b16a16_float,
                                          .use_resource_view_cloning = true, .use_resource_view_hot_swap = true};
-  late::Install(true);
+  // AttachAddon itself starts the helper and the hooks: its line is read instead.
+  std::ifstream file(std::string(argc > 1 ? argv[1] : ".") + "/addon.cpp", std::ios::binary);
+  const std::string addon{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  const bool installs_single = addon.find("\n  talesofarise::late_targets::Install(true);") != std::string::npos;
+  const bool installs_all = addon.find("\n  talesofarise::late_targets::Install(false);") != std::string::npos;
+  if (installs_single == installs_all) throw std::runtime_error("addon.cpp: no single line late_targets::Install(true / false)");
+  late::Install(installs_single);
 
   int failures = 0;
   const auto check = [&failures](bool condition, const char* label) {

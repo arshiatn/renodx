@@ -92,8 +92,11 @@ Like SDR on a 2.2 display, the sRGB output is decoded with gamma 2.2.
 | FXAA `0x8533AF0C`, `0xEB9439E9`, `0x93D6EB9C`, `0xB8015D48`, copies `0x75751BBD` / `0xE6551133` | Stock; they only switch their render target to the FP16 clone. |
 
 Post-tonemap targets (B8G8R8A8 / R8G8B8A8 / R10G10B10A2 at back-buffer aspect)
-use hot-swap FP16 clones. Only targets written by the passes above switch to
-their clone.
+use hot-swap FP16 clones. Targets written by the passes above switch to their
+clone; behind the tone mapper, until the next present, so do the single target
+of any other pass and the destination of a whole copy of the 16-bit frame
+(`talesofarise/late_targets.hpp`). Passes with several targets (the G-buffer)
+and copies of a region switch nothing.
 
 UE4 caches D3D state, so the swap chain proxy restores it after its draw
 (`swapchain_proxy_revert_state`). Without that, UI-only frames such as the

@@ -543,7 +543,8 @@ void ConfigureAddon() {
   }
 
   // Post-tonemap frame (UE4: B8G8R8A8 typeless, maybe R10G10B10A2 / R8G8B8A8). Clones are only
-  // used once a shader above writes to them (hot swap), so the G-buffer and others stay stock.
+  // used once a shader above writes to them (hot swap), or behind the tone mapper as a pass's single target or a copy's
+  // destination (late_targets.hpp), so the G-buffer and others stay stock.
   // Unreal pads its buffers to 4 pixels, so their shape is not exactly the output's (2194 x 1234: 2196 x 1236; 1366 x 768:
   // 1368 x 768); as rysesonofrome/addon.cpp's.
   constexpr float PADDED_ASPECT_RATIO_TOLERANCE = 0.030002723f;
