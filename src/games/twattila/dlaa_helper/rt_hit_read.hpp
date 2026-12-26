@@ -61,7 +61,7 @@ struct HitReadDecoded {
   uint32_t state = 0;  // HIT_READ_*
   std::array<float, 3> shading = {};
   uint32_t form = 0;
-  std::array<float, 3> kept = {};  // the normal a GI sample keeps
+  std::array<uint32_t, 3> unused = {};
   uint32_t met_numbers = 0;  // of HIT_READ_NUMBERS pixels, how many meet something along the ray
   std::array<uint32_t, 4> finest = {};  // the finest mip there of the colour map, the normal map, slice 2 of each decal array; UINT32_MAX: none
 };

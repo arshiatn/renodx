@@ -177,7 +177,7 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     throughput *= kept;
     const bool to_back = dot(next_direction, slot.normal) < 0.f;
     leaving_normal = to_back ? -slot.normal : slot.normal;
-    origin = LeavingOrigin(position, to_back ? -normal : normal, surface_point.error_scale);
+    origin = LeavingOrigin(position, SlotBehind(slot.kind, slot.normal, slot.face, next_direction) ? -normal : normal, surface_point.error_scale);
     direction = next_direction;
     cone = ScatteredCone(cone, next_density, 1.f, side_share);
 #else

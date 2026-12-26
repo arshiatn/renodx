@@ -53,10 +53,9 @@
 //            same join gives it over the game's own three targets there, also where the two passes share the mesh's instances out otherwise;
 //            without the material draw it is the ground, without the join it has no material.
 //            Faults: rock_blends, rock_normal, rock_bare, rock_front; rock_split (the add-on's).
-//   curved   the normal that a GI sample keeps of a hit on a bent triangle (three corners' normals): the corners' own, interpolated and turned to
-//            the ray, worked out here from their bytes; seen from both sides. The last is a campaign tree's, whose normal the game does not turn
-//            with the tree: it lies on its head, and its shading normal turns by the side the placed one lies on. Faults: kept_flat, kept_not_turned,
-//            kept_unplaced, tree_front.
+//   curved   a bent triangle (three corners' normals) of a campaign tree, whose normal the game does not turn with the tree: it lies on its head, and
+//            its shading normal turns by the side the placed normal lies on, worked out here from the corners' bytes; seen from both sides.
+//            Fault: tree_front.
 //   fade     what the rays' own alpha test meets of a thing that the game fades out: the share of 64 x 64 pixels that the game's own shader keeps of
 //            it, also through two walls one behind the other, of the second placement of a draw, out of the view and undrawn; a leaf card's and a far
 //            tree's by the pattern; with its mask, without the pattern: each ray as the game's own pixel there. Faults: fade_share, fade_opaque,
@@ -1809,36 +1808,25 @@ double ShadingCosine(const helper::HitReadDecoded& answer, const std::array<floa
 }
 constexpr double SHADING_BAR = 0.9999;
 
-// Bars, written before the first run: 0.05 degrees at every ray, SHADING_BAR for the tree. The triangle's own normal must be 5 degrees and more away
-// at most of them.
+// Bar, written before the first run: SHADING_BAR at every ray.
 int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
-  constexpr double BAR = 0.05;
-  constexpr uint32_t RIGID_CASES = 6;
-  constexpr size_t NORMAL_WORD = 5;  // rt_material_inputs.hpp's layouts RIGID and CAMPAIGN_TREE: a byte each of x, y and z
+  constexpr size_t NORMAL_WORD = 5;  // rt_material_inputs.hpp's layout CAMPAIGN_TREE: a byte each of x, y and z
   decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
   SmoothMaps maps;
   maps.Make(scene->device.Get(), 64, 1);
   scene->kept_frames = 1;
-  uint32_t cases = 0;
   uint32_t trees = 0;
-  uint32_t turned = 0;
   size_t hits = 0;
-  size_t flat = 0;  // where the triangle's normal is no answer
-  double worst = 0;
   double tree_shading = 1;
   for (const auto& writer : material::WRITER_FORMS) {
-    const bool tree = (writer.form & MATERIAL_KIND) == MATERIAL_KIND_CAMPAIGN_TREE;
-    if (tree ? trees != 0 : cases - trees == RIGID_CASES) continue;
+    if (trees != 0) break;
     WriterCase one;
     std::string error;
-    if ((!tree && (writer.form & MATERIAL_KIND) != MATERIAL_KIND_RIGID) || !one.Make(&bench, shaders, writer, decode_bench::RUNS[0], {}, &error)) continue;
-    ++cases;
-    trees += tree ? 1 : 0;
-    if (tree) {
-      // Half a turn about x: at each of the rays the placed normal lies on the other side of the triangle than the one the mesh has.
-      for (size_t row = 1; row < 3; ++row) {
-        for (size_t axis = 0; axis < 3; ++axis) one.copy.words[row][axis] ^= 0x80000000u;
-      }
+    if ((writer.form & MATERIAL_KIND) != MATERIAL_KIND_CAMPAIGN_TREE || !one.Make(&bench, shaders, writer, decode_bench::RUNS[0], {}, &error)) continue;
+    ++trees;
+    // Half a turn about x: at each of the rays the placed normal lies on the other side of the triangle than the one the mesh has.
+    for (size_t row = 1; row < 3; ++row) {
+      for (size_t axis = 0; axis < 3; ++axis) one.copy.words[row][axis] ^= 0x80000000u;
     }
     one.DrawGame(scene, &bench, maps, nullptr, nullptr);
     auto rays = one.Rays();
@@ -1856,11 +1844,10 @@ int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
       decode_bench::Vector own;
       for (size_t axis = 0; axis < 3; ++axis) own[axis] = (static_cast<double>((word >> (8 * axis)) & 0xFFu) / 127.5) - 1.0;
       // A tree's rows are its instance's first twelve words, and the game's normal is not of unit length before it is interpolated.
-      const auto of_row = [&](size_t row, size_t axis) -> double { return tree ? std::bit_cast<float>(one.copy.words[row][axis]) : one.copy.rows[row][axis]; };
+      const auto of_row = [&](size_t row, size_t axis) -> double { return std::bit_cast<float>(one.copy.words[row][axis]); };
       for (size_t row = 0; row < 3; ++row) normals[corner][row] = (of_row(row, 0) * own[0]) + (of_row(row, 1) * own[1]) + (of_row(row, 2) * own[2]);
-      if (!tree) normals[corner] = decode_bench::Normalized(normals[corner]);
     }
-    Mesh mesh = {.key = 20000 + cases, .given = &one.given};
+    Mesh mesh = {.key = 20000 + trees, .given = &one.given};
     const auto answers = TraceCase(scene, &one, &mesh, &bench, maps, rays, true);
     for (uint32_t ray = 0; ray < side; ++ray) {
       const double u = (static_cast<double>(WriterCase::TexelOf(ray) % truth::SIDE) + 0.5) / 128;
@@ -1868,29 +1855,14 @@ int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
       decode_bench::Vector want;
       for (size_t axis = 0; axis < 3; ++axis) want[axis] = ((1 - u - v) * normals[0][axis]) + (u * normals[1][axis]) + (v * normals[2][axis]);
       want = decode_bench::Normalized(want);
-      const auto& direction = rays[ray].direction;
-      if (tree) {
-        const auto& face = answers[ray].face;
-        const double along_face = (want[0] * face[0]) + (want[1] * face[1]) + (want[2] * face[2]);
-        tree_shading = std::min(tree_shading, ShadingCosine(answers[ray], direction, along_face < 0));
-      }
-      if ((want[0] * direction[0]) + (want[1] * direction[1]) + (want[2] * direction[2]) >= 0) {
-        ++turned;
-        for (double& value : want) value = -value;
-      }
-      const auto degrees = [&](const std::array<float, 3>& normal) {
-        const decode_bench::Vector cross = {(want[1] * normal[2]) - (want[2] * normal[1]), (want[2] * normal[0]) - (want[0] * normal[2]), (want[0] * normal[1]) - (want[1] * normal[0])};
-        const double apart = std::atan2(std::sqrt((cross[0] * cross[0]) + (cross[1] * cross[1]) + (cross[2] * cross[2])), (want[0] * normal[0]) + (want[1] * normal[1]) + (want[2] * normal[2])) * 57.29577951308232;
-        return std::isfinite(apart) ? apart : 180.0;
-      };
-      worst = std::max(worst, (answers[ray].state & helper::HIT_READ_THERE) != 0 ? degrees(answers[ray].kept) : 180.0);
-      flat += (degrees(answers[ray].face) > 5.0 ? 1 : 0);
+      const auto& face = answers[ray].face;
+      const double along_face = (want[0] * face[0]) + (want[1] * face[1]) + (want[2] * face[2]);
+      tree_shading = std::min(tree_shading, ShadingCosine(answers[ray], rays[ray].direction, along_face < 0));
       ++hits;
     }
   }
-  std::printf("  %u bent triangles, %zu hits, %u of them turned round: %.4f degrees off at most; the triangle's normal is more than 5 degrees away at %zu\n", cases, hits, turned, worst, flat);
-  std::printf("  the tree's shading normal turns by the side of its placed normal: cosine %.5f at the least\n", tree_shading);
-  const bool passed = cases == RIGID_CASES + 1 && trees == 1 && tree_shading > SHADING_BAR && worst <= BAR && flat > hits / 2 && turned > hits / 10 && turned < hits - (hits / 10);
+  std::printf("  the tree's shading normal turns by the side of its placed normal: cosine %.5f at the least of %zu hits\n", tree_shading, hits);
+  const bool passed = trees == 1 && hits != 0 && tree_shading > SHADING_BAR;
   std::printf("curved: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }

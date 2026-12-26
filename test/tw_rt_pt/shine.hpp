@@ -10,6 +10,7 @@
 // skies: 1 for the matte part, 2 for the shine. Expected, matte and shine apart: the test's own sums over the lobe in doubles. The
 // planted faults: the matte sky given to both lobes, a sharp draw into the sky left unjoined, a replayed sky counted twice, F0 read without
 // its gamma, the preset's cut on a dark tile, a shiny neighbour's sky taken by the matte ground, last frame's surface without its F0,
+// a path moved from the surface point instead of its ray's start,
 // the hit distance of a pixel's own draw told for the path it took, four of what the mirrors show (TellsWhatMirrorsShow). The room's light
 // also with matched neighbours, and with what the mirrors show recorded: with the preset's neighbours under a moving eye, and with matched
 // ones; the planted fault there: a choice of neighbours that hangs on the pixels' own draws. Whom a mirror's pixels choose; planted fault:
@@ -68,6 +69,7 @@ class ShineTest {
     Judge({.name = "open ground under two skies"});
     if (LARGE_PICTURE) {
       Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_F0_NO_GAMMA"});
+      Judge({.name = "a closed room", .room = true, .mutant = "CONTROL_SURFACE_PLACE"});
       return Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_REPLAY_2"});
     }
     Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_MATTE"});
@@ -102,6 +104,9 @@ class ShineTest {
   // The standard error a tile's light is judged with. At 1280 x 720 two sets of seeds then differ by less than a third of LIMIT: that is
   // 2.4 times their difference's own error, 0.0014.
   static constexpr double NOISE = LARGE_PICTURE ? 0.001 : LIMIT / 3.;
+  // The room's light at F0 1, roughness 0.05 (at 1280 x 720; its error there is 0.0001): 0.9944 while a path was moved from the surface
+  // point and its ray left millimetres off it, a tenth of this lobe's width (CONTROL_SURFACE_PLACE); 1 from the ray's own start.
+  static constexpr double SHARP_LIMIT = 0.002;
   // The regions: the ten tiles, the matte ground round them, and the first row's four where they are seen steeper than 45 degrees.
   static constexpr size_t TILES = 10;
   static constexpr size_t GROUND = TILES;
@@ -295,7 +300,7 @@ class ShineTest {
     std::string first_wrong;
     double farthest = 0.;
     const uint32_t faulty = (at.mutant == "MUTANT_PSR_CHOICE_BY_DRAW") ? 64 : 16;  // a tenth of a faint tile's shine needs more of them
-    const uint32_t most = at.mutant.empty() ? (LARGE_PICTURE ? 2048 : 640) : faulty;
+    const uint32_t most = at.mutant.empty() ? (LARGE_PICTURE ? 2048 : 640) : (at.mutant == "CONTROL_SURFACE_PLACE") ? 128 : faulty;
     uint32_t seeds = 0;
     std::vector<Row4> positions;  // the last camera's, the same for every seed
     while (seeds < most) {
@@ -408,13 +413,14 @@ class ShineTest {
         const Mean mean = MeanOf(shine ? seen.shine : seen.matte);
         const double share = mean.value / expected;
         const double error = mean.error / expected;
-        const std::string text = std::format("{}Shine, {}, {}: its {} is {:.4f} of the right light +- {:.4f} (limit {}; {} pixels, {} times)", at.mutant.empty() ? "" : at.mutant + ": ", at.name, NameOf(region), shine ? "shine" : "matte part", share, error, LIMIT, seen.pixels, seeds);
+        const double limit = (LARGE_PICTURE && at.room && region == MIRROR + 1) ? SHARP_LIMIT : LIMIT;
+        const std::string text = std::format("{}Shine, {}, {}: its {} is {:.4f} of the right light +- {:.4f} (limit {}; {} pixels, {} times)", at.mutant.empty() ? "" : at.mutant + ": ", at.name, NameOf(region), shine ? "shine" : "matte part", share, error, limit, seen.pixels, seeds);
         if (at.mutant.empty()) {
           if (shine && Faint(region)) {
             const bool plain = !at.psr && !at.matched && !at.moves;  // the cases of the larger picture
             Check(std::abs(share - 1.) <= LIMIT + (3. * error), text + (plain ? ": within its noise, the limit is asked at 1280 x 720" : ": within its noise, the limit is asked of this case nowhere"));
           } else {
-            Check(std::abs(share - 1.) <= LIMIT && error * 3. <= LIMIT, text);
+            Check(std::abs(share - 1.) <= limit && error * 3. <= limit, text);
           }
           continue;
         }
@@ -425,6 +431,9 @@ class ShineTest {
         } else if ((at.mutant == "MUTANT_SHINE_SKY_APART" || at.mutant == "MUTANT_SHINE_SKY_REPLAY_2") && region == MIRROR + 1) {  // F0 1, roughness 0.05: 1.052 before the cure
           ++looked_at;
           caught += (share - (3. * error) > 1. + LIMIT) ? 1 : 0;
+        } else if (at.mutant == "CONTROL_SURFACE_PLACE" && region == MIRROR + 1) {
+          ++looked_at;
+          caught += (share + (3. * error) < 1. - SHARP_LIMIT) ? 1 : 0;
         } else if (at.mutant == "MUTANT_F0_NO_GAMMA" && shine && region >= STEEP) {
           ++looked_at;
           caught += (share > 3.) ? 1 : 0;

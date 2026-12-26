@@ -34,7 +34,7 @@ struct Decoded {
   uint state;  // DECODED_*
   float3 shading;
   uint form;
-  float3 kept;  // READ_HIT_MESH_NORMAL's, what the hybrid GI keeps with a sample
+  uint3 unused;
   uint met_numbers;  // of FADE_NUMBERS pixels, how many meet something along the ray as the rays' own alpha test has it
   uint4 finest;  // the finest mip on the card of the colour map, the normal map, slice 2 of the decals' colours and of their normals; NO_MIP: none there
 };
@@ -79,7 +79,6 @@ void main(uint3 id : SV_DispatchThreadID) {
     ConeReaches(query.CommittedRayT(), cone);
     pt_asks_last = ray.last_scene == 1u;
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, ray.direction, cone);
-    answer.kept = READ_HIT_MESH_NORMAL(query, surface_point, ray.direction);
     pt_asks_last = false;
     if (material.there) {
       const uint at = hit_frame[0].entries_first + query.CommittedInstanceIndex();

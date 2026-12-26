@@ -8116,8 +8116,10 @@ class RtScene12 {
         }
         // The test rows (Sky Light at Path End, Short Ray Light Fix): the paths' and reflections' PATH_TEST_ROWS twins, made
         // on the first request that asks (the developer's rows: not made ahead, a cold shader cache compiles them here), then
-        // swapped in while a request asks and out while one does not; a failed build: the rows off, said once.
-        bool test_rows = !rows_failed_ && (requested & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
+        // swapped in while a request asks and out while one does not; a failed build: the rows off, said once. Not while the hits read the
+        // game's materials: those builds light every hit by its own light at any distance, so the fix is in them (rt_path.hlsli
+        // HITS_LIT_THERE), and the rows' twins have none that reads the materials.
+        bool test_rows = !rows_failed_ && !HitsReadMaterials() && (requested & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
         if (test_rows) {
           const std::chrono::steady_clock::time_point rows_started = std::chrono::steady_clock::now();
           size_t rows_made = 0;

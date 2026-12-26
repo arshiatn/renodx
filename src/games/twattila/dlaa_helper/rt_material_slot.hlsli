@@ -90,7 +90,7 @@ MaterialSlot MakeSlot(uint kind, bool plain, float3 base, float3 f0, float rough
   const float to_back = Luminance(slot.back);
   const float both = to_front + to_back;
 #if defined(MUTANT_SLOT_BLACK)
-  slot.behind = to_back / both;  // tests only: a black texel, 0 / 0
+  slot.behind = to_back / both;  // tests only: a black texel, 0 / 0. Ask SlotDraw itself: a path ends at such a weight, the cache keeps whole numbers
 #else
   slot.behind = (both < 1e-7f) ? 0.f : (to_back / both);
 #endif
@@ -108,8 +108,9 @@ float SlotFrostbite(float roughness, float n_dot_v, float n_dot_l, float l_dot_h
   if (min(n_dot_v, n_dot_l) < 1e-6f) return 0.f;
   const float bias = 0.5f * roughness;
   const float grazing = bias + (2.f * roughness * l_dot_h * l_dot_h) - 1.f;
-  const float light_scatter = 1.f + (grazing * pow(1.f - n_dot_l, 5.f));
-  const float view_scatter = 1.f + (grazing * pow(1.f - n_dot_v, 5.f));
+  // Head on a cosine can round to a hair over 1, and pow of a number under 0 is no number [NV: RTXPT BSDFs\Fresnel.hlsli:22-30].
+  const float light_scatter = 1.f + (grazing * pow(max(1.f - n_dot_l, 0.f), 5.f));
+  const float view_scatter = 1.f + (grazing * pow(max(1.f - n_dot_v, 0.f), 5.f));
   return light_scatter * view_scatter * lerp(1.f, 1.f / 1.51f, roughness);
 }
 
@@ -214,13 +215,34 @@ float3 SlotDraw(MaterialSlot slot, float3 view, float3 random, out float3 direct
   return (density > 0.f) ? (SlotValue(slot, view, direction) / (3.14159265f * density)) : 0.f;
 }
 
-// Where a ray toward `light` leaves the hit: from its `front`, or from `behind` it on the other side of its shading normal [NV: RTXPT
-// PathTracerNEE.hlsli:173-189]. Not by the record's share: grass has none, and its own back would lie in its shadow.
+// The normal that says on which side of a hit a ray leaves it, a light's and the path's next one: the shading normal [NV: RTXPT
+// PathTracerNEE.hlsli:173-189], a leaf's its triangle's. The game bends a leaf's normal far off its triangle, toward the sky: by that one the
+// ray would start on the wrong side and meet its own leaf [NV: dx12_forest_ray_tracing 86e32b7 shaders\renderer\raytrace_beauty_gi.rgen.hlsl
+// :465-472, :531, :735, whose leaf this is; the next ray: vk_gltf_renderer shaders\gltf_pathtrace.slang:788-789].
+float3 SlotSide(uint kind, float3 normal, float3 face) {
+#if defined(MUTANT_SLOT_LEAF_SIDE)
+  return normal;  // tests only
+#else
+  return (kind == SLOT_LEAF) ? face : normal;
+#endif
+}
+
+// Whether a ray along `direction` leaves the hit from behind it. Not by the record's share: grass has none, and its own back would lie in its
+// shadow. Never a solid: a torch of the Game's Look gives its centre's light while its ray goes to a point of its sphere, so a lamp close to a
+// wall has points behind it, which a ray from inside the wall would reach.
+bool SlotBehind(uint kind, float3 normal, float3 face, float3 direction) {
+#if !defined(MUTANT_SLOT_SOLID_BEHIND)  // tests only
+  if (kind == SLOT_SOLID) return false;
+#endif
+  return dot(direction, SlotSide(kind, normal, face)) <= 0.f;
+}
+
+// Where a ray toward `light` leaves the hit: from its `front` or from `behind` it.
 float3 SlotStart(MaterialSlot slot, float3 light, float3 front, float3 behind) {
 #if defined(MUTANT_SLOT_START_FRONT)
   return front;  // tests only
 #else
-  return (dot(light, slot.normal) > 0.f) ? front : behind;
+  return SlotBehind(slot.kind, slot.normal, slot.face, light) ? behind : front;
 #endif
 }
 

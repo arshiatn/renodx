@@ -189,35 +189,6 @@ float3 PlacedNormal(uint words_kind, HitEntry entry, float3 normal) {
   return normal;
 }
 
-// The normal a GI sample keeps of its hit, for the reuse's Jacobian: the mesh's own between its corners, turned to the ray [NV: RTXDI
-// FullSample BrdfRayTracing.hlsl:246, SceneGeometry.hlsli:114-116; dxvk-remix a437ee8 integrator_indirect.slangh:350 keeps the mesh's too, turned to
-// the triangle's side and bent], the triangle's where the mesh brings none [NV: dxvk-remix surface_interaction.slangh:436].
-#define READ_HIT_MESH_NORMAL(query, surface_point, ray)                                                                                   \
-  ReadHitMeshNormal((query).CommittedInstanceIndex(), (query).CommittedInstanceID() + (query).CommittedGeometryIndex(),                   \
-                    (query).CommittedPrimitiveIndex(), (query).CommittedTriangleBarycentrics(), (float3x3)(query).CommittedObjectToWorld3x4(), \
-                    (surface_point), (ray))
-
-float3 ReadHitMeshNormal(uint instance_index, uint record_index, uint primitive, float2 barycentrics, float3x3 object_to_world, SurfacePoint surface_point, float3 ray) {
-  HitEntry entry;
-  HitSurface surface;
-  ReadHitEntry(instance_index, entry, surface);
-  float3 normal = 0.f;
-  [branch] if (entry.surface != 0u && surface.layout != 0u && surface.layout < HIT_LAYOUTS) {
-    const uint words_kind = HIT_LAYOUT_KINDS[surface.layout];
-    // Grass without its instance's words has no size to take out of its normal.
-    if (words_kind != MATERIAL_KIND_GRASS || asfloat(entry.instance[0].y) != 0.f) {
-      MaterialWords words;
-      normal = PlacedNormal(words_kind, entry,
-                            ReadHitPoint(entry, words_kind, record_index, primitive, barycentrics, object_to_world, surface_point.position, words).normal);
-    }
-  }
-  const float squared = dot(normal, normal);
-  // None, not a number or infinite [NV: dxvk-remix surface_interaction.slangh:274-275].
-  if (!(squared > 0.f && squared <= 3.402823466e+38f)) return surface_point.face_normal;
-  normal *= rsqrt(squared);
-  return dot(normal, ray) < 0.f ? normal : -normal;
-}
-
 // A surface without a material of the game's.
 void TakeHitColour(SurfacePoint surface_point, inout HitMaterial result) {
   result.surface.base_colour = HitColour(surface_point.position, surface_point.face_normal);
