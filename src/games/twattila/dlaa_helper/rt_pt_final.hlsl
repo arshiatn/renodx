@@ -35,9 +35,13 @@ float3 PtShownWay(RAB_Surface surface, RTXDI_PTReservoir reservoir, out bool mir
 #if defined(SMOKE_READ)
 // What the smoke on that way leaves of the path's light, this pixel's own: x for the matte part, which meets no flame, y for the shine.
 // [REF: RTXDI's ReSTIR GI, carried over to PT: her PT's final pass asks no such ray.] Its length where the path joins later: the first ray
-// walked again from the path's own numbers, as NVIDIA's ReSTIR PT gets it for the denoiser.
+// walked again from the path's own numbers, as NVIDIA's ReSTIR PT gets it for the denoiser. The first way alone, as RTXDI's ReSTIR GI; RTX Remix
+// asks behind a mirror too (geometry_resolver.slangh:3226).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/GI/FinalShading.hlsl:84-93;
 // Falcor@759aad0:Source/Modules/ReSTIRPathTracing/FetchDenoiserData.cs.slang:144-163, HybridShiftTraceRays.slang:131-168.
+// A path whose way is wholly covered keeps its place and its count and gives no light here [NV: RTX Remix a437ee8 restir_gi_final_shading.comp.slang:361-370,
+// `removeOccludedSamples` false; RTXDI-Library b67f61c PT/Reservoir.hlsli:230 counts every path]. RTXDI's ReSTIR GI sample alone leaves such a path
+// out, uncounted (fdbd9b3 ShadeSecondarySurfaces.hlsl:71, :147): over a history the rest gets too bright.
 float2 SmokeOnShownWay(RAB_Surface surface, RTXDI_PTReservoir reservoir, float3 direction, bool mirrored) {
   const float3 start = PT_LEAVING_PLACE(surface);
   const float flames = PtFlames(surface);
@@ -46,7 +50,8 @@ float2 SmokeOnShownWay(RAB_Surface surface, RTXDI_PTReservoir reservoir, float3 
   float range = SMOKE_SKY_WAY;
   if (joined && !into_sky) range = min(distance(EyePlace(reservoir.translatedWorldPosition), start), SMOKE_SKY_WAY);
   float2 left = 1.f;
-  // The walk for the length only where the endless way meets smoke: a shorter one never meets more, so the picture is the same.
+  // [OURS OP-552: the walk for the length only where the endless way meets smoke. A shorter one never meets more, so the picture is the same;
+  // Falcor walks without asking first.]
   [loop] for (uint walk = 0u; walk < 2u; ++walk) {
     left.x = mirrored ? 1.f : SmokeLeft(start, direction, range);
     left.y = (flames > 0.f) ? SmokeLeft(start, direction, range, flames) : left.x;

@@ -89,7 +89,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   nrd_hit_distance[pixel] = (PT_FIRST_SKY || user_data.nrd_distance != PT_NRD_FAR) ? user_data.nrd_distance : 0.f;
 #endif
 #endif
-  // The smoke on this pixel's own new way, over the haze: it dims the haze's light and adds its own, shown with the pixel, never kept. Last
+  // The smoke on this pixel's own new way, over the haze: it dims the haze's light and adds its own, shown with the pixel, never kept
+  // [OURS OP-442: beside the reservoir; RTX Remix keeps it inside (integrator_indirect.slangh:418, :1241), where a neighbour's and an older
+  // frame's smoke would show here and each card's haze would belong to another ray's way]. Last
   // of all, so that nothing waits over the cards. With more than one new path a pixel (tests) the length is the last one's, the draw the first's.
   if ((smoke_store & SMOKE_STORE_BOXES) != 0u && user_data.first_distance > 0.f) {
     // The way's draw again, behind the library's four numbers: the place RTXDI_GetRngForShading names, but an empty reservoir holds no seed.

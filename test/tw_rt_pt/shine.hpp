@@ -194,6 +194,10 @@ class ShineTest {
     Judge(look);
     faulty(three, "FAULT_SMOKE_NOT_ITS_LIGHT", {{first_pass, own_light, "smoke_light = 0.f;"}}, {ground, half_rough});
     faulty(three, "FAULT_SMOKE_UNDER_THE_HAZE", {{first_pass, matte_sum, "bounce[pixel] = StoredHalf(float4(bounce[pixel].rgb + smoke_light * matte_weight, 0.f));"}}, {ground});
+    faulty(three, "FAULT_SMOKE_UNDER_THE_SHINES_HAZE",
+           {{first_pass, "reflection[pixel].rgb * smoke + select(", "reflection[pixel].rgb + select("},
+            {first_pass, "reflection[pixel].rgb * smoke + smoke_light * shine_weight", "reflection[pixel].rgb + smoke_light * shine_weight"}},
+           {smooth, half_rough});
     faulty(three, "CONTROL_SMOKE_TWICE", {}, {ground, half_rough});
     Case gone = three;
     gone.name += ", the smoke gone in the last frame";
@@ -223,7 +227,7 @@ class ShineTest {
     Judge(uneven);
     faulty(uneven, "FAULT_SMOKE_OF_THE_OWN_NEW_WAY",
            {{first_pass, matte_sum, "bounce[pixel] = StoredHalf(float4(bounce[pixel].rgb * smoke + smoke_light * matte_weight, smoke));"},
-            {last_pass, "smoke = SmokeOnShownWay(surface, reservoir, direction, mirrored);", "smoke = bounce[pixel].a;"}},
+            {last_pass, "smoke = SmokeOnShownWay(surface, reservoir, direction, mirrored);", "smoke = (bounce[pixel].a > 0.f) ? bounce[pixel].a : 1.f;"}},
            {rough});  // a narrower lobe's ways lie on one side of the card's edge alone: whose smoke it is does not show
 
     const Case turning = {.name = "a card that turns to its viewer", .room = true, .cards = {TurningCard()}};
@@ -231,6 +235,16 @@ class ShineTest {
     faulty(turning, "FAULT_SMOKE_SEEN_FROM_THE_CAMERA",
            {{"rt_path.hlsli", "return SmokeAlong(origin, direction, range * 1.001f, origin - direction * distance(origin, Camera()), 0.f, 0.f, flames);", "return SmokeAlong(origin, direction, range * 1.001f, Camera(), 0.f, 0.f, flames);"}},
            {half_rough, rough});
+    tw_test::SmokeCard lit = TurningCard();
+    lit.middle[0] = -1.3f;  // behind the smooth tile, whose shine it fills by two thirds: the rough one still sees it
+    lit.colour = OVER_THE_FLOOR.colour;
+    lit.own_light = 2.f;
+    const Case turning_lit = {.name = "a card with light of its own that turns to its viewer", .room = true, .cards = {lit}};
+    Judge(turning_lit);
+    faulty(turning_lit, "FAULT_SMOKES_LIGHT_SEEN_FROM_THE_CAMERA",
+           {{first_pass, "range * 1.001f, surface.origin - drawn.outDirection * distance(surface.origin, Camera()), smoke_light, flames", "range * 1.001f, Camera(), smoke_light, flames"},
+            {"rt_path.hlsli", "return SmokeAlong(origin, direction, range * 1.001f, origin - direction * distance(origin, Camera()), smoke_light);", "return SmokeAlong(origin, direction, range * 1.001f, Camera(), smoke_light);"}},
+           {smooth, rough});
 
     tw_test::SmokeCard burning = OVER_THE_FLOOR;
     burning.opacity = 0.125f;
