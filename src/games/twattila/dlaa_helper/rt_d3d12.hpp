@@ -4116,8 +4116,8 @@ class RtScene12 {
     // Its cache's content is compared at its first frame (Paths). Without its last update's camera (an older recording): last
     // frame's, whose update ran.
     sharc_recorded_.emplace();
-    if (const auto content = fields.find(std::string(recording::SHARC_CONTENT)); content != fields.end() && content->second.size() == sizeof(recording::SharcContent)) {
-      std::memcpy(&sharc_recorded_->emplace(), content->second.data(), sizeof(recording::SharcContent));
+    if (const auto content = fields.find(std::string(recording::SHARC_CONTENT)); content != fields.end() && content->second.size() >= offsetof(recording::SharcContent, hit_materials) && content->second.size() <= sizeof(recording::SharcContent)) {
+      std::memcpy(&sharc_recorded_->emplace(), content->second.data(), content->second.size());
     }
     kept_eyes_ = {};
     if (const auto eyes = fields.find(KEPT_EYES); eyes != fields.end() && eyes->second.size() == sizeof(kept_eyes_)) {
@@ -9381,6 +9381,7 @@ class RtScene12 {
                                     .radiance_scale = constants.sharc_radiance_scale,
                                     .depth_3 = sharc_depth_3,
                                     .torch_light = (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0,
+                                    .hit_materials = HitsReadMaterials(),
                                     .size = {width, height}};
             sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {
           bool keeps = false;
@@ -25791,6 +25792,7 @@ class RtScene12 {
     float radiance_scale = 0.f;
     bool depth_3 = false;
     bool torch_light = false;
+    bool hit_materials = false;  // what a path meets is lit by its own material (HitsReadMaterials)
     std::array<uint32_t, 2> size = {};  // the render size
     bool operator==(const SharcFill&) const = default;
   };
@@ -25804,7 +25806,8 @@ class RtScene12 {
   static recording::SharcContent SharcContentOf(const SharcFill& fill) {
     return {.light = ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? recording::SHARC_LIGHT_WHOLE : recording::SHARC_LIGHT_LATER,
             .demodulated = ((fill.flags & SHARC_DEMODULATED) != 0) ? 1u : 0u,
-            .scene_scale = fill.scene_scale};
+            .scene_scale = fill.scene_scale,
+            .hit_materials = fill.hit_materials ? 1u : 0u};
   }
 #endif
   // Empties the cache at its next request, which then runs its update in a frame that already had one too.

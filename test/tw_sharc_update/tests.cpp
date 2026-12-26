@@ -1212,7 +1212,7 @@ int main(int argc, char** argv) {
         {"the fixed point 1,000", "float sharc_radiance_scale = 1000.f;", "float sharc_radiance_scale = 100.f;"},
         {"the resolve gets the last update's camera", "constants.sharc_last_camera = sharc_camera_.value_or(camera);", "constants.sharc_last_camera = camera;"},
         {"which is set after the update alone", "            sharc_frame_ = frame;\n            sharc_camera_ = camera;\n          }\n        }\n", "            sharc_frame_ = frame;\n          }\n        }\n        sharc_camera_ = camera;\n"},
-        {"every number, depth, torch row and size empties the cache when it changes",
+        {"every number, depth, torch row, the hits' materials and size empties the cache when it changes",
          "        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale,\n"
          "                                    .frames = constants.sharc_frames,\n"
          "                                    .stale_frames = constants.sharc_stale_frames,\n"
@@ -1222,6 +1222,7 @@ int main(int argc, char** argv) {
          "                                    .radiance_scale = constants.sharc_radiance_scale,\n"
          "                                    .depth_3 = sharc_depth_3,\n"
          "                                    .torch_light = (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0,\n"
+         "                                    .hit_materials = HitsReadMaterials(),\n"
          "                                    .size = {width, height}};\n"
          "            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {\n",
          "        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale};\n            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {\n"},

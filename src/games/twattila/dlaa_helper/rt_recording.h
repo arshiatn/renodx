@@ -207,6 +207,7 @@ struct SharcContent {
   uint32_t light = SHARC_LIGHT_WHOLE;
   uint32_t demodulated = 0;  // 1: the surface's colour taken out
   float scene_scale = 35.f;  // the voxels' size (rt_camera.hlsli sharc_scene_scale)
+  uint32_t hit_materials = 0;  // 1: the light of the hits' own materials. Last: a recording from before 12-26 ends in front of it
   bool operator==(const SharcContent&) const = default;
 };
 
