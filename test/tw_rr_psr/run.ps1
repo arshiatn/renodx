@@ -1,8 +1,9 @@
 # The hand-over of what the mirrors show to Ray Reconstruction (tests.cpp), on the graphics card under a shared ticket of the maintainer's
-# GPU lock where there is one: the test, then its six planted faults, each of which must fail at the check it names.
+# GPU lock where there is one: the test, then its nine planted faults, each of which must fail at the check it names.
 # -Bin: the folder of dxc.exe (the repository's bin; a worktree without one: the main checkout's). -Out: the programs' folder.
 # -BuildOnly: the programs only; -RunOnly: the tests with the programs as they are (a build slot is not held while the run waits).
-param([string]$Bin = '', [string]$Out = '', [switch]$BuildOnly, [switch]$RunOnly)
+# -Helper <folder>: instead of those the fog through that folder's renodx-tw-dlaa64.exe (helper.cpp), which needs nvngx_dlssd.dll beside it.
+param([string]$Bin = '', [string]$Out = '', [string]$Helper = '', [switch]$BuildOnly, [switch]$RunOnly)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
@@ -16,14 +17,21 @@ $programs = @(@{ Name = 'rr_psr'; Define = @(); Line = '' },
               @{ Name = 'rr_psr_water_sky_first'; Define = @(); Shader = 'MUTANT_WATER_SKY_FIRST'; Line = 'FAIL a sky in the water, R8G8B8A8_UNORM: ' },
               @{ Name = 'rr_psr_no_floor'; Define = @(); Shader = 'MUTANT_PSR_NO_FLOOR'; Line = 'FAIL the colour guides in R11G11B10_FLOAT' },
               @{ Name = 'rr_psr_frame_before'; Define = @('/DCONTROL_PSR_FRAME_BEFORE'); Line = 'FAIL the planes after them' },
-              @{ Name = 'rr_psr_none_is_a_fault'; Define = @('/DCONTROL_PSR_NONE_IS_A_FAULT'); Line = 'FAIL the planes after them' })
+              @{ Name = 'rr_psr_none_is_a_fault'; Define = @('/DCONTROL_PSR_NONE_IS_A_FAULT'); Line = 'FAIL the planes after them' },
+              @{ Name = 'rr_psr_fog_first'; Define = @('/DCONTROL_FOG_FIRST'); Line = "FAIL the fog over the water's shine at .2 left, R11G11B10_FLOAT: " },
+              @{ Name = 'rr_psr_fog_twice'; Define = @('/DCONTROL_FOG_TWICE'); Line = 'FAIL the fog over what nothing is painted on, R11G11B10_FLOAT: ' },
+              @{ Name = 'rr_psr_fog_needs_paths'; Define = @('/DCONTROL_FOG_NEEDS_PATHS'); Line = 'FAIL a frame without paths, the fog over what nothing is painted on, R11G11B10_FLOAT: ' })
 if (-not $RunOnly) {
   # A program's own shader header, before anything else's.
+  & (Join-Path $Bin 'fxc.exe') /nologo /T cs_5_0 /E main /O3 /Fh (Join-Path $Out 'addon_last_guides.h') /Vn ADDON_LAST_GUIDES (Join-Path $root 'src\games\twattila\aa_rr_guides_last.cs_5_0.hlsl') | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'aa_rr_guides_last.cs_5_0.hlsl compile failed (cs_5_0)' }
   foreach ($program in $programs) {
     $made = New-Item -ItemType Directory -Force -Path (Join-Path $Out "$($program.Name)_shader")
     $shader = if ($program.Shader) { '-D', $program.Shader } else { @() }
     & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_0 -E main -O3 @shader -Fh (Join-Path $made 'rr_psr.h') -Vn RR_PSR (Join-Path $root 'src\games\twattila\dlaa_helper\rr_psr.hlsl') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "rr_psr.hlsl compile failed ($($program.Name))" }
+    & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_0 -E main -O3 -D RR_LAST_GUIDES_ROOT -Fh (Join-Path $made 'rr_last_guides.h') -Vn RR_LAST_GUIDES (Join-Path $root 'src\games\twattila\aa_rr_guides_last.cs_5_0.hlsl') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'aa_rr_guides_last.cs_5_0.hlsl compile failed' }
   }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
@@ -32,9 +40,20 @@ if (-not $RunOnly) {
       "$PSScriptRoot\tests.cpp" "/Fe:$($program.Name).exe" "/Fo:$($program.Name).obj" /link d3d12.lib dxgi.lib dxguid.lib
     if ($LASTEXITCODE -ne 0) { throw "Mirror guides test compile failed ($($program.Name))" }
   }
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $Out /I $root /I "$root\external\reshade" /I "$root\external\frozen\include" `
+    /I "$root\external\Detours\include" /I "$root\external\gtl\include" "$PSScriptRoot\helper.cpp" /Fe:fog_guides_helper.exe /Fo:fog_guides_helper.obj /link /OPT:REF /OPT:ICF user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'helper.cpp compile failed' }
 }
 if ($BuildOnly) { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+if ($Helper -ne '') {
+  $there = Join-Path (Resolve-Path -LiteralPath $Helper).Path 'fog_guides_helper.exe'
+  Copy-Item -LiteralPath (Join-Path $Out 'fog_guides_helper.exe') -Destination $there -Force
+  Invoke-OnCard $there -Minutes 6 -VramGb 4 -RamGb 4
+  if ($LASTEXITCODE -ne 0) { throw 'The fog through the helper: failed' }
+  'MIRROR GUIDES: the fog through the helper PASS'
+  return
+}
 foreach ($program in $programs) {
   "=== $($program.Name)"
   $lines = @(Invoke-OnCard (Join-Path $Out "$($program.Name).exe") -Minutes 2 -VramGb 1 -RamGb 1)
@@ -46,5 +65,5 @@ foreach ($program in $programs) {
     throw "planted fault not seen: $($program.Name)"
   }
 }
-'MIRROR GUIDES: the hand-over PASS, all six planted faults seen'
+'MIRROR GUIDES: the hand-over and the fog PASS, all nine planted faults seen'
 $global:LASTEXITCODE = 0  # the last program's was its planted fault's
