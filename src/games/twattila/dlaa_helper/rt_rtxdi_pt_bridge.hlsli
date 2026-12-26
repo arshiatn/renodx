@@ -163,7 +163,7 @@ static const uint PT_SUN_LIGHT = PT_POINT_LIGHTS;
 #else
 #define PT_SKY_DIRECTION(direction) (direction)
 #endif
-// No NvReorderThread in the shift: compute kernels (PT\HybridShift.hlsli:357-360).
+// No NvReorderThread in the shift: compute kernels (PT\HybridShift.hlsli:357-360). RAB_PathTrace sorts by the hit instead (PATH_SORT).
 #define RTXDI_PATHTRACER_USE_REORDERING 0
 
 // A vertex of a path: the primary surface (a render pixel's, RAB_GetGBufferSurface) or a surface a path met.
@@ -1111,6 +1111,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
   [loop]
   while (ctx.GetBounceDepth() <= ctx.GetMaxPathBounce()) {
+    SER_BEGIN
     ctx.BeginPathState();
     const RAB_Surface from = ctx.GetIntersectionSurface();
     const bool primary = RAB_IsSurfaceValid(from);
@@ -1223,6 +1224,17 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     if (primary && initial && sharp && !mirrored && hit && user_data.nrd_distance == PT_NRD_FAR) user_data.nrd_distance = query.CommittedRayT();
 #endif
     if (sky_only) break;
+#if defined(PATH_REORDER)
+    // The start's sorted builds (rt_pt_initial.hlsl): a hit, before anything of it is read [NV: RTXPT 303b408 PathTracerSample.hlsl:127-156, the
+    // triangle and the material behind the sort; Falcor 759aad0 TracePassMinimalPayload.rt.slang:247-255]. A miss is lit in place (RTXPT's).
+    // dev: of Falcor's four hints (PathTracer.slang:292-328) the one that differs here: every surface that goes on samples a light, none glows, and
+    // the roulette is drawn before the ray (RTXDI's order).
+    // A bool of its own: in a template dxc finds no MaybeReorderThread for an argument that is made of `ctx`.
+    if (hit) {
+      const bool ends = initial && ctx.GetBounceDepth() == ctx.GetMaxPathBounce();  // the exit behind the material
+      PATH_SORT(ends)
+    }
+#endif
     SurfacePoint surface_point = (SurfacePoint)0;
     RAB_RayPayload payload = (RAB_RayPayload)0;
     if (hit) {
@@ -1277,6 +1289,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
     ctx.SetTraceResult(payload);
     if (!hit) {
+      SER_CHECK(0u)
 #if defined(MUTANT_PSR_SKY_RECORD)
       user_data.psr.recorded = user_data.psr.enabled && user_data.psr.active;  // tests only
 #endif
@@ -1423,7 +1436,10 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
     // The initial path's last ray brings only a sky: its context takes no light vertex past the last bounce
     // (InitialSamplingPathTracerContext.hlsli:203), and no next ray starts at its hit.
-    if (initial && ctx.GetBounceDepth() == ctx.GetMaxPathBounce()) break;
+    if (initial && ctx.GetBounceDepth() == ctx.GetMaxPathBounce()) {
+      SER_CHECK(2u)
+      break;
+    }
     RAB_Surface surface = RAB_EmptySurface();
     surface.position = surface_point.position;
     surface.origin = LeavingOrigin(surface_point.position, surface_point.face_normal, surface_point.error_scale);
@@ -1507,6 +1523,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
                   random.initialRandomSamplerState, random.initialCoherentRandomSamplerState);
     }
+    SER_CHECK(1u)
     ctx.IncreaseBounceDepth();
   }
 }

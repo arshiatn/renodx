@@ -4006,10 +4006,9 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Shader execution reordering for Path Tracing (DXR 1.2, RTX 40 / 50 series).\n"
                      "Faster in forests, about the same elsewhere.",
           .labels = {"Off", "On"},
-          // With ReSTIR PT only SHaRC's update is sorted, and it runs for the reflections alone (rt_core.hpp RT_PATH_SHARC).
+          // Every kind of the helper's paths has sorted builds, ReSTIR PT's start too.
           .is_enabled = [sliders, aa] {
-            const Settings asked = SettingsOf(*sliders, *aa, 1.f);
-            return feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && (!asked.unified || (asked.sharc && asked.reflections));
+            return PathsTraced(*sliders) && feature_settings::Upscaling(*aa);
           },
       },
       new renodx::utils::settings::Setting{

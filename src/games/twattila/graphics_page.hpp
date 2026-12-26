@@ -2181,7 +2181,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     const auto traced_by_paths = [b] { return GiMethodOf(b) >= GI_FIRST_PATHS; };
     const auto more_paths = more(&more_gi, traced_by_paths);
     const auto more_reuse = more(&more_gi, unless_restir_pt(path_gi));
-    // With ReSTIR PT too: SHaRC's own rays are sorted there; its passes and the reflections are compute shaders, which nothing reorders.
+    // With ReSTIR PT too: its new paths and SHaRC's own rays are sorted; its reuse passes, the water's paths and the reflections are not.
     page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_paths, .label = "Shader Execution Reordering", .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache",
                .more_tooltip = (b.unified ? "\nWith ReSTIR PT: for the reflections, and the colours of what is off screen." : ""), .dxr12 = true});

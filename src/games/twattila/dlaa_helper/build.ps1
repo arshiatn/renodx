@@ -39,8 +39,9 @@ if ($control_defines -or $strict_float) {
 $kernels = [ordered]@{}
 # Shader Execution Reordering: the DXR 1.2 builds that also get a sorted twin, _ser (DxcSorted): the Light Bounce's paths and SHaRC's update,
 # as RTXPT sorts its path tracer and that tracer's SHaRC training pass, not its reflection pass [NV: RTXPT Rtxpt\Shaders\PathTracerSample.hlsl
-# :142-155, Rtxpt\Sharc\SharcIntegration.cpp:345-346, Rtxpt\Shaders\IntroSample\RTReflections.hlsl:82].
-$sorted_builds = '^(rt_path(_sharc)?(_one|_gi)?(_rows|_nrd)?|rt_sharc_update(_d3r2)?(_regir)?)_omm(_neeat)?(_materials)?\.h$'
+# :142-155, Rtxpt\Sharc\SharcIntegration.cpp:345-346, Rtxpt\Shaders\IntroSample\RTReflections.hlsl:82]. And ReSTIR PT's start, not its reuse passes nor the water's paths [NV: Falcor 759aad0
+# PathTracer.h:181 and Source\Modules\ReSTIRPathTracing; RTXDI FullSample GlassPass.hlsl].
+$sorted_builds = '^((rt_path(_sharc)?(_one|_gi)?(_rows|_nrd)?|rt_sharc_update(_d3r2)?(_regir)?)_omm(_neeat)?|rt_pt_initial(_nrd)?(_matte)?_omm)(_materials)?\.h$'
 $sorted_twins = [Collections.Generic.List[string]]::new()
 Remove-Item "$out\rt_path_ser*.h" -ErrorAction SilentlyContinue  # their names before
 function Dxc {

@@ -21,8 +21,17 @@
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
 
+#if defined(PATH_REORDER)
+// The _ser builds (build.ps1 DxcSorted): the new paths sorted at every surface they meet, as NVIDIA's own ReSTIR PT does by default [NV: Falcor
+// 759aad0 PathTracer.h:181, TracePassMinimalPayload.rt.slang:211-256; its reuse passes do not]. What this pass writes before its paths it does not
+// read or write behind them (hlsl-specs 0027, "Memory coherence and visibility").
+[shader("raygeneration")]
+void SortedRayGen() {
+  const uint2 pixel = DispatchRaysIndex().xy;
+#else
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
+#endif
   fade_pixel = pixel;
   if (any(pixel >= uint2(bounce_width, bounce_height))) return;
   const bool sky_kept = PT_SKY_READ && (path_flags & (PATH_AMBIENT | PATH_SUN_LIGHT)) == (PATH_AMBIENT | PATH_SUN_LIGHT);
@@ -71,6 +80,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
       specular_hit_distance[pixel] = (!reused && user_data.first_matte) ? 0.f : user_data.first_distance;
     }
   }
+  SER_MARK(user_data.sky_sum)
 #if defined(MUTANT_NO_OWN_SKY)
   if (sky_kept) own_sky[sky_set][pixel] = 0.f;
 #else

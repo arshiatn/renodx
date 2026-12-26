@@ -7620,6 +7620,11 @@ class RtScene12 {
       if (failed == set->pipelines.end()) {
         slow_report_ += std::format("{}[TW ray tracing] {}'s {} pipelines are ready ({} ms after it was asked).", (slow_report_.empty() ? "" : "\n"), name,
                                     set->pipelines.size(), GetTickCount64() - set->started_tick);
+        if (dxr12_ && QUERY_TWINS) {
+          for (size_t index = 0; index < set->pipelines.size(); ++index) {
+            NoteSortedTwin(set->pipelines[index], set->kernels[index].code_omm.data());
+          }
+        }
       } else {
         slow_report_ += std::format("{}[TW ray tracing] {}'s pipeline {} could not be made (0x{:08X}): {}.", (slow_report_.empty() ? "" : "\n"), name,
                                     set->kernels[failed - set->pipelines.begin()].stem, static_cast<uint32_t>(set->failure), set->without);
@@ -9578,7 +9583,8 @@ class RtScene12 {
         };
         // And reads what it hits as this frame's scene has it.
         const auto hits_build = [&](ID3D12PipelineState* own) { return WithMaterials(torches_build(own)); };
-        // Shader Execution Reordering (bridge v18): the paths and SHaRC's update by the sorted twin of whichever build of theirs runs.
+        // Shader Execution Reordering (bridge v18): the paths, SHaRC's update and ReSTIR PT's start by the sorted twin
+        // of whichever build of theirs runs.
         const bool sorts = reorders_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
         // A pass that lights hits, a texel or block a ray: `own`'s 8 x 8 groups, or its sorted twin [NV: RTXPT
         // Rtxpt/Sharc/SharcIntegration.cpp:447-455]. The twin is made on a compiler thread from the first request that asks; until it is
@@ -11007,8 +11013,12 @@ class RtScene12 {
             const PtKernel kernel = pass.kernel;
 #endif
             Mark(list, pass.name);
-            list->SetPipelineState(pt_kernels.pipelines[kernel].Get());
-            list->Dispatch((width + pass.group - 1) / pass.group, (height + pass.group - 1) / pass.group, 1);
+            if (pass.kernel == initial) {
+              dispatch_hits(pt_kernels.pipelines[kernel].Get(), width, height);
+            } else {
+              list->SetPipelineState(pt_kernels.pipelines[kernel].Get());
+              list->Dispatch((width + pass.group - 1) / pass.group, (height + pass.group - 1) / pass.group, 1);
+            }
             list->ResourceBarrier(1, &uav_barrier);
           }
           set_light_size(carried_light_size);
@@ -27235,8 +27245,8 @@ class RtScene12 {
   }
 
   // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
-  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, neeat_twins_, material_twins_ and sorted_twins_ for a
-  // build that has a twin and slow_report_ for a caller without `result`: none of the worker's); the RECORDER build keeps its DXIL. `result`
+  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, neeat_twins_ and material_twins_ for a build
+  // that has a twin, and slow_report_ and sorted_twins_ for a caller without `result`: none of the worker's); the RECORDER build keeps its DXIL. `result`
   // (optional): CreateComputePipelineState's HRESULT, for a caller that names it.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
@@ -27249,8 +27259,8 @@ class RtScene12 {
       if (const auto twin = TwinOf(MATERIAL_TWINS, code); !twin.empty()) {
         material_twins_.insert_or_assign(state->Get(), HitTwin{.code = twin});
       }
-      if (const auto twin = std::ranges::find_if(SORTED_TWINS, [&](const auto& pair) { return pair.first.data() == code; }); twin != std::end(SORTED_TWINS)) {
-        sorted_twins_.insert_or_assign(state->Get(), SortedTwin{.own = *state, .index = static_cast<size_t>(twin - std::begin(SORTED_TWINS))});
+      if (result == nullptr) {
+        NoteSortedTwin(*state, code);
       }
     };
 #if defined(RENODX_RECORDER)
@@ -27300,6 +27310,13 @@ class RtScene12 {
       note_neeat_twin();
     }
     return made;
+  }
+  // `own`, made of `code`, and its sorted twin where build.ps1's pairs have one. The request thread alone, which reads the map without a lock: what a
+  // worker made (MakePso with `result`) is noted once its set is taken over (TakePipelines).
+  void NoteSortedTwin(const ComPtr<ID3D12PipelineState>& own, const void* code) {
+    if (const auto twin = std::ranges::find_if(SORTED_TWINS, [&](const auto& pair) { return pair.first.data() == code; }); twin != std::end(SORTED_TWINS)) {
+      sorted_twins_.insert_or_assign(own.Get(), SortedTwin{.own = own, .index = static_cast<size_t>(twin - std::begin(SORTED_TWINS))});
+    }
   }
   // The code of a build's twin among build.ps1's pairs (empty: it has none there).
   static std::span<const unsigned char> TwinOf(std::span<const std::pair<std::span<const unsigned char>, std::span<const unsigned char>>> twins, const void* code) {

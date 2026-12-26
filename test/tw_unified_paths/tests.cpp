@@ -902,7 +902,7 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.light_ratio = 1.f;
   EXPECT(with_game_torches && !range_at_real && !paths_at_real);
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
-  // In the mode SHaRC's update alone is sorted, and it runs for the reflections: without either the row is greyed.
+  // In the mode its own start is sorted: the row does not ask for SHaRC or the reflections.
   const float reflections_before = std::exchange(rows.rays.reflections, 1.f);
   rows.rays.sharc = 1.f;
   const bool sorts_with_both = enabled("RayTracedPathSer");
@@ -910,7 +910,7 @@ static bool PageInTheMode(Scene* /*scene*/) {
   const bool sorts_without_reflections = enabled("RayTracedPathSer");
   rows.rays.reflections = 1.f;
   rows.rays.sharc = 0.f;
-  EXPECT(sorts_with_both && !sorts_without_reflections && !enabled("RayTracedPathSer"));
+  EXPECT(sorts_with_both && sorts_without_reflections && enabled("RayTracedPathSer"));
   rows.rays.sharc = 1.f;
   // Short Ray Light Fix has sorted builds of its own: on or saved, it greys Shader Execution Reordering nowhere.
   rows.rays.path_short_range = 1.f;
