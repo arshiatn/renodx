@@ -28,6 +28,8 @@
 - Fixed: on the campaign map screen-space reflections stretch less behind trees and coasts. (Not run in game.)
 - Changed: **Steadier Water Reflections** takes lone bright or dark dots out of calm water the way NVIDIA's denoiser does. Seen with
   **Softer Water Reflections** off. (Not run in game.)
+- Changed: **Light Through Banners** and **Coloured Shadows** under Screen-Space Shadows say that they need **Light Through All
+  Banners**: unit banners are the only cloth they reach in this game. Nothing else about them changed.
 - Fixed: **Screen-Space Shadows** with Resolution below Full lay up to half a pixel too far left and up. (Not run in game.)
 - Fixed: one broken pixel could stay as a growing black or bright spot (TAA, Global Illumination, reflections).
   (Not run in game.)

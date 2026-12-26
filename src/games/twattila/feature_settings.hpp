@@ -208,7 +208,8 @@ inline bool OffersMode(const AaSliders& sliders, size_t mode) {
 }
 
 // Screen-Space Shadows' settings, an empty line before them (after the GI, ATN); Bend's options after its own defaults.
-inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, SssSliders* sliders) {
+// `unit_banners_only`: of the cloth InstallThin knows, the game draws the unit banners alone, which count with Light Through All Banners.
+inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, SssSliders* sliders, bool unit_banners_only = false) {
   const auto sss_enabled = [sliders] { return sliders->enabled != 0.f; };
   const auto sss_toggle = [&](const std::string& key, float* binding, const std::string& label,
                               const std::string& tooltip) {
@@ -299,8 +300,11 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                             .default_value = 0.35f,
                                             .label = "Light Through Banners",
                                             .section = SSS_SECTION,
-                                            .tooltip = "How much sun comes through the shadows banners, flags, tents and sails cast: they are\n"
-                                                       "thin cloth. 0: off.",
+                                            .tooltip = (unit_banners_only
+                                                            ? "How much sun comes through the shadows unit banners cast: they are thin cloth. 0: off.\n"
+                                                              "Needs Light Through All Banners."
+                                                            : "How much sun comes through the shadows banners, flags and tents cast: they are\n"
+                                                              "thin cloth. 0: off."),
                                             .min = 0.f,
                                             .max = 1.f,
                                             .format = "%.2f",
@@ -314,7 +318,8 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                             .default_value = 1.f,
                                             .label = "Coloured Shadows",
                                             .section = SSS_SECTION,
-                                            .tooltip = "The sun through banners and sails takes their colour.",
+                                            .tooltip = (unit_banners_only ? "The sun through unit banners takes their colour.\nNeeds Light Through All Banners."
+                                                                          : "The sun through banners takes their colour."),
                                             .labels = {"Off", "On"},
                                             .is_enabled = [sliders] { return sliders->enabled != 0.f && sliders->banner_light > 0.f; },
                                             .is_visible = [] { return screen_space_shadows::thin_installed; },

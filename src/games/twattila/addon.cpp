@@ -3914,7 +3914,7 @@ void ConfigureAddon() {
   twattila::lighting_settings::Append(&settings, &shader_injection, [] { return rt_sliders.light_bounce != 0.f && twattila::feature_settings::Upscaling(aa_sliders); });
 
   // Appended Settings (Screen-Space Shadows, Anti-Aliasing: twattila/feature_settings.hpp)
-  twattila::feature_settings::AppendSss(&settings, &sss_sliders);
+  twattila::feature_settings::AppendSss(&settings, &sss_sliders, true);
   twattila::feature_settings::AppendAa(&settings, &aa_sliders, true, true);
   twattila::rt_scene::AppendSettings(&settings, &rt_sliders, &aa_sliders, true, true, twattila::feature_settings::AA_SECTION,
                                      &shader_injection.light_bounce_strength);

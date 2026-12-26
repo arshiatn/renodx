@@ -38,6 +38,8 @@
 - Fixed: **the ships' sails and pennants** let about a third of the sun through in ray-traced shadows, like banners, in their
   colour with Ray Reconstruction or Path Tracing. Before, their shadow was fully dark; Coloured Shadows off: dark again, as in
   the game. (Not run in game.)
+- Changed: **Light Through Banners** and **Coloured Shadows** under Screen-Space Shadows say that they need **Light Through All
+  Banners**: unit banners are the only cloth they reach in this game. Nothing else about them changed.
 - Fixed: **Screen-Space Shadows** with Resolution below Full lay up to half a pixel too far left and up. (Not run in game.)
 - Changed: **Torch and Fire Shadows** choose their lights the way NVIDIA does: bright and near ones first, those behind you last.
   (Not run in game.)

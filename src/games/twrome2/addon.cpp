@@ -2591,7 +2591,7 @@ void ConfigureAddon() {
 
   // Appended Settings (Ambient Occlusion, Global Illumination, Screen-Space Shadows, Anti-Aliasing)
   twattila::lighting_settings::Append(&settings, &shader_injection);
-  twattila::feature_settings::AppendSss(&settings, &sss_sliders);
+  twattila::feature_settings::AppendSss(&settings, &sss_sliders, true);
   twattila::feature_settings::AppendAa(&settings, &aa_sliders, true, true);
   // The rays' AO in place of the game's and GT-VBAO (ssao01's rt_ambient_alone, as Attila's); the water's reflections read the
   // ray-traced reflections (TraceWaterReflections): their rows, the water's too.
@@ -2714,17 +2714,15 @@ void ConfigureAddon() {
     if (setting->key == "RayTracedLightGlow") {
       setting->default_value = 0.f;
     }
-    // Bend's Light Through Banners and Coloured Shadows (the cloth and sails, InstallThin) off, Experimental, as Pharaoh's: no
-    // game run has drawn Rome II's cloth yet.
+    // Bend's Light Through Banners and Coloured Shadows (the unit banners, InstallThin) off, Experimental, as Pharaoh's: no
+    // game run has shown them yet.
     if (setting->key == "ScreenSpaceShadowsBannerLight") {
       setting->default_value = 0.f;
       setting->label = "Light Through Banners (Experimental)";
-      setting->tooltip = "How much sun comes through the shadows cloth and sails cast: they are thin. 0: off.";
     }
     if (setting->key == "ScreenSpaceShadowsColoured") {
       setting->default_value = 0.f;
       setting->label = "Coloured Shadows (Experimental)";
-      setting->tooltip = "The sun through cloth and sails takes their colour.";
     }
     // Every reflection here is the water's: the method alone (Water Reflections kept on, unseen). Nothing reads the specular
     // occlusion: its row binds nothing.
