@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The frame's placed draws' constants (rt_hit_material_data.hpp), a thread a draw: out of the registers its pixel shader's buffers were
+// The frame's draws' constants (rt_hit_material_data.hpp), a thread a draw: out of the registers its pixel shader's buffers were
 // streamed into (rt_surface_constants.vs_4_0.hlsl), each from the place that shader keeps it at, into the draw's surface.
 #define HIT_MATERIALS_WRITTEN
 #include "./rt_hit_materials.hlsli"
@@ -18,6 +18,10 @@ struct Job {
   uint blend;  // HitSurface::blend
   uint blend_new;
   uint rock_blends;
+  uint first_value;
+  uint instance_corners;
+  uint first_vertex;
+  uint unused;
 };
 ByteAddressBuffer jobs : register(t8);
 StructuredBuffer<uint4> hit_constants : register(t15, space5);
@@ -47,12 +51,15 @@ uint ReadWord(Job job, uint constant, uint index) {
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= job_count) return;
-  const Job job = jobs.Load<Job>(id.x * 32u);
+  const Job job = jobs.Load<Job>(id.x * 48u);
   const uint kind = hit_materials[job.material].form & MATERIAL_KIND;
   HitSurface surface = (HitSurface)0;
   surface.material = job.material;
   surface.layout = job.layout;
   surface.rock_blends = job.rock_blends;
+  surface.first_vertex = job.first_vertex;
+  surface.first_value = job.first_value;
+  surface.instance_corners = job.instance_corners;
   uint i;
   if (kind != MATERIAL_KIND_FLOOR) {
     // Floats in the game's buffer.

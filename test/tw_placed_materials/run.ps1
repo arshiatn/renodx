@@ -2,12 +2,13 @@
 # the real helper. amd64, on the card. -Step build: the add-on's shaders and the exe (the build queue's part). -Helper: the folder of a
 # built recorder helper (dlaa_helper\build.ps1 with RENODX_TW_RECORDER_BUILD), copied beside the test. -Step run -Cells: names,
 # comma-separated ("draws half": with the planted fault, which must fail), under the ticket the caller holds.
-# Faults in the product's code: $Faults in the add-on's headers, each an exe of its own, placed_materials_<name>.exe (-Step build);
+# Faults in the product's code: $Faults in the add-on's headers, each an exe of its own, placed_materials_<name>.exe (-Step build), from a copy of the
+# headers and of this test with it there;
 # $HelperFaults in the helper: -Step plant -Fault <name> -OutDir <folder> writes a source tree with it there, to be built with that tree's
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,counted,ground,rock,curved,fade,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
+      [string]$Cells = 'decoded,counted,ground,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -22,7 +23,7 @@ $Faults = @(
   @{ Name = 'no_page'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('record.textures[index] = PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER,', 'record.textures[index] = PackMaterialTexture(id,')) },
   # The grass' fade is written where it is not the game's alone: the word of the frame before stays.
   # A frame without a placed draw says that the row is off.
-  @{ Name = 'row_silent'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (surfaces_.empty()) return {.values_generation = values_generation_, .ground = ground_};', 'if (surfaces_.empty()) return {};')) },
+  @{ Name = 'row_silent'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (surfaces_.empty() && moving_surfaces_.empty()) return {.values_generation = values_generation_, .ground = ground_};', 'if (surfaces_.empty() && moving_surfaces_.empty()) return {};')) },
   @{ Name = 'fade_kept'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);', 'if (fade != 0.f) native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);')) },
   # The join's own number of the sea bed's texture stands, not the bed's own draw's.
   @{ Name = 'sea_join'; Cells = 'ground'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->CopySubresourceRegion(constants_.Get(), 0, SEA_PLACE, 0, 0, sea, 0, &BOX);', '')) },
@@ -82,10 +83,6 @@ $HelperFaults = @(
   @{ Name = 'rock_front'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('(on_ground && surface_point.face_normal.y < 0.f)', '(surface_point.face_normal.y < 0.f)')) },
   # Which side of a campaign tree is its front is asked with the normal as the mesh has it.
   @{ Name = 'tree_front'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('PlacedNormal(words_kind, entry, hit.normal), decoded.normal', 'hit.normal, decoded.normal')) },
-  # A GI sample keeps the triangle's normal; the mesh's own, whichever way it looks; a campaign tree's as the mesh has it.
-  @{ Name = 'kept_flat'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (!(squared > 0.f && squared <= 3.402823466e+38f)) return surface_point.face_normal;', '  return surface_point.face_normal;')) },
-  @{ Name = 'kept_not_turned'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  return dot(normal, ray) < 0.f ? normal : -normal;', '  return normal;')) },
-  @{ Name = 'kept_unplaced'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if (words_kind == MATERIAL_KIND_CAMPAIGN_TREE) {', 'if (false) {')) },
   # What is left of a fading thing: the fade itself, not the pattern's share; it stays opaque (wiring); a number for each thing that a ray meets; the
   # words of its draw's first placement (wiring); one that is not drawn is whole again; its mask is asked without the fade;
   # its micromaps stay on (wiring).
@@ -97,6 +94,20 @@ $HelperFaults = @(
   @{ Name = 'fade_lost'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('  uint drawn = before.y;', '  uint drawn = before.y & ~FADE_MARK;')) },
   @{ Name = 'fade_mask'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_scene.hlsli'; Edits = @(, @('value * share >= cutoff)', 'value >= cutoff)')) },
   @{ Name = 'fade_omms'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('flags |= INSTANCE_DISABLE_OMMS;', '')) },
+  # What moves. Formula: the hit's triangle is its number in the BLAS' piece, not from the draw's first corner on; every hit has the draw's first
+  # instance. Wiring: the scene data reads the surfaces before this request's are written; the clusters' records have no word, or what is no cluster's
+  # has none; an instance has the rows of the one before it; the frame's values stand where they stood before the moving draws' registers; the values
+  # from the first corner of the frame on.
+  @{ Name = 'moving_triangle'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('const uint corner = position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) + primitive * 3u - surface.first_vertex;', 'const uint corner = primitive * 3u;')) },
+  @{ Name = 'moving_instance'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('entry = hit_entries[word.y + corner / max(surface.instance_corners, 1u)];', 'entry = hit_entries[word.y];')) },
+  @{ Name = 'moving_order'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(
+      @("        write_surfaces(true);`n", ''),
+      @("      if (has_moving) {`n        hit_materials_.WordsWritten(list, false);`n", "      if (has_moving) {`n        hit_materials_.WordsWritten(list, false);`n        write_surfaces(true);`n        list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());`n        list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, position_pool_->GetGPUVirtualAddress());`n")) },
+  @{ Name = 'moving_records'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @("            cluster_words[cluster_count - compact_clusters] = word;`n", "            cluster_words[cluster_count - compact_clusters] = {word[0], 0u};`n")) },
+  @{ Name = 'moving_record'; Cells = 'moving_whole'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('if (local == 0u) hit_words_written[placement.x] = word.xy;', 'if (local == 0u) hit_words_written[placement.x] = uint2(word.x, 0u);')) },
+  @{ Name = 'moving_rows'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('(capture.x + capture.y + instance * 4u + i) * 16u', '(capture.x + capture.y + max(instance, 1u) * 4u - 4u + i) * 16u')) },
+  @{ Name = 'moving_frame'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_hit_material_data.hpp'; Edits = @(, @('shared_[2].Get(), dlaa_bridge::RT_FRAME_CONSTANTS_FIRST, sizeof(Frame::values));', 'shared_[2].Get(), uint64_t{dlaa_bridge::RT_SURFACES} * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES, sizeof(Frame::values));')) },
+  @{ Name = 'moving_value'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_draws.hlsl'; Edits = @(, @('surface.first_value = job.first_value;', 'surface.first_value = 0u;')) },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )
@@ -130,20 +141,19 @@ if ($Step -eq 'build') {
   & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $out
   foreach ($planted in @(@{ Name = '' }) + $Faults) {
-    $folders = @($root, $out)
+    $tree = $root
     $exe = 'placed_materials.exe'
-    $defines = @()
     if ($planted.Name) {
-      $changed = Join-Path $out "$($planted.Name)\src\games\twattila"
-      New-Item -ItemType Directory -Force -Path $changed | Out-Null
-      Copy-Item -Path (Join-Path $twattila '*.hpp') -Destination $changed -Force
-      [IO.File]::WriteAllText((Join-Path $changed $planted.File), (Get-Planted $planted))
-      $folders = @((Join-Path $out $planted.Name)) + $folders + $twattila
+      $tree = Join-Path $out $planted.Name
+      foreach ($folder in 'src\games\twattila', 'src\games\twattila\dlaa_helper', 'src\utils', 'src\utils\settings', 'src\mods', 'test', 'test\tw_placed_materials', 'test\tw_rt_material', 'test\tw_hit_materials', 'test\tw_terrain_bake') {
+        New-Item -ItemType Directory -Force -Path (Join-Path $tree $folder) | Out-Null
+        Copy-Item -Path (Join-Path $root "$folder\*") -Include '*.h', '*.hpp', '*.hlsl', '*.hlsli', '*.cpp' -Destination (Join-Path $tree $folder) -Force
+      }
+      [IO.File]::WriteAllText((Join-Path $tree "src\games\twattila\$($planted.File)"), (Get-Planted $planted))
       $exe = "placed_materials_$($planted.Name).exe"
-      $defines = @('/DPLANTED_HEADERS')
     }
-    $include = $folders + @("$root\external\reshade", "$root\external\reshade\include", "$root\external\Detours\include", "$root\external\frozen\include", "$root\external\gtl\include") | ForEach-Object { '/I', $_ }
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /bigobj /DNOMINMAX /DWIN32=1 -Wno-missing-field-initializers @defines @include "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib advapi32.lib
+    $include = @($tree, $out) + @("$root\external\reshade", "$root\external\reshade\include", "$root\external\Detours\include", "$root\external\frozen\include", "$root\external\gtl\include") | ForEach-Object { '/I', $_ }
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /bigobj /DNOMINMAX /DWIN32=1 -Wno-missing-field-initializers @include "$tree\test\tw_placed_materials\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib advapi32.lib
     if ($LASTEXITCODE -ne 0) { throw "compile failed: $exe" }
   }
   exit 0

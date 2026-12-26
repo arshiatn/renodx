@@ -679,9 +679,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     light_data = static_cast<const twattila::dlaa_bridge::RtLight*>(MapViewOfFile(lights, FILE_MAP_READ, 0, 0, sizeof(twattila::dlaa_bridge::RtLight) * twattila::dlaa_bridge::RT_LISTED_LIGHTS));
     CloseHandle(lights);
   }
-  // The placed draws' materials (v77; null: a host without them).
+  // The draws' materials (null: a host without them). Their tables have had this form since v79; no add-on with the older ones was released.
   const twattila::dlaa_bridge::RtMaterialData* material_data = nullptr;
-  if (HANDLE materials = (version >= twattila::dlaa_bridge::MATERIALS_VERSION) ? OpenFileMappingW(FILE_MAP_READ, FALSE, (name + L"_materials").c_str()) : nullptr; materials != nullptr) {
+  if (HANDLE materials = (version >= twattila::dlaa_bridge::MOVING_VERSION) ? OpenFileMappingW(FILE_MAP_READ, FALSE, (name + L"_materials").c_str()) : nullptr; materials != nullptr) {
     material_data = static_cast<const twattila::dlaa_bridge::RtMaterialData*>(MapViewOfFile(materials, FILE_MAP_READ, 0, 0, sizeof(twattila::dlaa_bridge::RtMaterialData)));
     CloseHandle(materials);
   }
@@ -1186,7 +1186,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         tables.ground_sums[sum].reset(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::exchange(shared->rt_ground_sums[sum], 0))));
       }
     }
-    if (material_data == nullptr || from.rt_request != 1 || from.rt_surface_count == 0) return tables;
+    if (material_data == nullptr || from.rt_request != 1 || (from.rt_surface_count == 0 && from.rt_moving_surface_count == 0)) return tables;
     const uint32_t count = std::min(from.rt_material_count, twattila::dlaa_bridge::RT_MATERIALS);
     if (material_records == nullptr || material_records_generation != from.rt_material_generation) {
       material_records = std::make_shared<twattila::dlaa_bridge::RtMaterial[]>(twattila::dlaa_bridge::RT_MATERIALS);
@@ -1198,7 +1198,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       material_records_count = count;
     }
     tables.materials = material_records;
-    tables.surfaces.assign(material_data->surfaces, material_data->surfaces + std::min(from.rt_surface_count, twattila::dlaa_bridge::RT_SURFACES));
+    tables.placed = std::min(from.rt_surface_count, twattila::dlaa_bridge::RT_SURFACES);
+    tables.surfaces.assign(material_data->surfaces, material_data->surfaces + tables.placed);
+    const twattila::dlaa_bridge::RtSurface* const moving = material_data->surfaces + twattila::dlaa_bridge::RT_SURFACES;
+    tables.surfaces.insert(tables.surfaces.end(), moving, moving + std::min(from.rt_moving_surface_count, twattila::dlaa_bridge::RT_MOVING_SURFACES));
     tables.places.resize(std::min(from.rt_place_row_count, twattila::dlaa_bridge::RT_CONSTANT_ROWS));
     std::memcpy(tables.places.data(), material_data->places, tables.places.size() * twattila::dlaa_bridge::RT_CONSTANT_ROW_BYTES);
     return tables;
@@ -2925,6 +2928,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         if (version >= twattila::dlaa_bridge::MATERIALS_VERSION) {
           shared->rt_surface_count = 0;
+        }
+        if (version >= twattila::dlaa_bridge::MOVING_VERSION) {
+          shared->rt_moving_surface_count = 0;
         }
       }
       if (kind(*shared) == 0) {

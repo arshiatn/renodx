@@ -91,11 +91,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #if defined(GI_RTXDI)
       first_position = position;
 #endif
-#if defined(RT_HIT_MATERIALS)
-      [branch] if (bounce) first_normal = READ_HIT_MESH_NORMAL(query, surface_point, direction);  // as rt_path.hlsli's
-#else
       if (bounce) first_normal = normal;
-#endif
     }
 #if defined(GI_RTXDI)
     const bool relit = false;
@@ -109,11 +105,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       radiance += throughput * light_there;
       break;
     }
-#if defined(RT_HIT_MATERIALS)
-    [branch] if (vertex == 0u && !bounce) first_normal = READ_HIT_MESH_NORMAL(query, surface_point, direction);
-#else
     if (vertex == 0u) first_normal = normal;
-#endif
 #if defined(RT_HIT_MATERIALS)
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
     const float3 colour = material.surface.base_colour;

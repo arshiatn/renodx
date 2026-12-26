@@ -525,9 +525,10 @@ foreach ($shader in @(@('rt_scene_data', 'RT_SCENE_DATA'), @('rt_compact', 'RT_C
   $counts = if ($env:RENODX_TW_RECORDER_BUILD -and $shader[0] -eq 'rt_compact') { @('-D', 'COUNT_CUTS') } else { @() }
   Dxc -nologo -T cs_6_5 -E main -O3 @counts -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
 }
-# The placed draws' materials (rt_hit_material_data.hpp): their constants, and rt_place with their entries.
+# The draws' materials (rt_hit_material_data.hpp): their constants, rt_place with the placed ones' entries and rt_scene_data with those of what moves.
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_material_draws.h" -Vn RT_MATERIAL_DRAWS "$PSScriptRoot\rt_material_draws.hlsl"
 Dxc -nologo -T cs_6_5 -E main -O3 -D RT_HIT_MATERIALS -Fh "$out\rt_place_materials.h" -Vn RT_PLACE_MATERIALS "$PSScriptRoot\rt_place.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -D RT_HIT_MATERIALS -Fh "$out\rt_scene_data_materials.h" -Vn RT_SCENE_DATA_MATERIALS "$PSScriptRoot\rt_scene_data.cs_6_5.hlsl"
 # A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_tlas_instances.h" -Vn RT_TLAS_INSTANCES "$PSScriptRoot\rt_tlas_instances.hlsl"
 foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve', 'RT_CACHE_RESOLVE'), @('rt_reflect_filter', 'RT_REFLECT_FILTER'))) {

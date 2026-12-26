@@ -8,7 +8,8 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v86's block read as v84's", "  if (version >= 86) return sizeof(Shared);\n", ""),
+  ("v94's block read as v86's", "  if (version >= 94) return sizeof(Shared);\n", ""),
+  ("v86's block read as v84's", "  if (version >= 86) return offsetof(Shared, rt_moving_surface_count);\n", ""),
   ("v84's block read as v83's", "  if (version >= 84) return offsetof(Shared, rt_ground_sums);  // v85: no bytes\n", ""),
   ("v83's block read as v82's", "  if (version >= 83) return offsetof(Shared, rt_room);\n", ""),
   ("v82's block read as v81's", "  if (version >= 82) return offsetof(Shared, rt_places);\n", ""),
@@ -46,6 +47,7 @@ FAULTS = [
   ("a field after v83's without a version", "  uint32_t rt_places_last = 0;\n", "  uint32_t rt_places_last = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v84's without a version", "  RtRefused rt_refused[RT_REFUSED] = {};\n", "  RtRefused rt_refused[RT_REFUSED] = {};\n  uint64_t rt_new = 0;\n"),
   ("padding before v84's entries", "  uint32_t rt_room_back = 0;        // what the traces up to this rt_frame let go of still meshes is back, their structures too\n", ""),
+  ("a field after v94's without a version", "  uint64_t rt_moving_values = 0;\n", "  uint64_t rt_moving_values = 0;\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 # turns.cpp's: the formula, and what the add-on names for a request.

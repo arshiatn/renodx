@@ -53,14 +53,21 @@
 //            same join gives it over the game's own three targets there, also where the two passes share the mesh's instances out otherwise;
 //            without the material draw it is the ground, without the join it has no material.
 //            Faults: rock_blends, rock_normal, rock_bare, rock_front; rock_split (the add-on's).
-//   curved   the normal that a GI sample keeps of a hit on a bent triangle (three corners' normals): the corners' own, interpolated and turned to
-//            the ray, worked out here from their bytes; seen from both sides. The last is a campaign tree's, whose normal the game does not turn
-//            with the tree: it lies on its head, and its shading normal turns by the side the placed one lies on. Faults: kept_flat, kept_not_turned,
-//            kept_unplaced, tree_front.
+//   curved   a bent triangle (three corners' normals) of a campaign tree, whose normal the game does not turn with the tree: it lies on its head, and
+//            its shading normal turns by the side the placed normal lies on, worked out here from the corners' bytes; seen from both sides.
+//            Fault: tree_front.
 //   fade     what the rays' own alpha test meets of a thing that the game fades out: the share of 64 x 64 pixels that the game's own shader keeps of
 //            it, also through two walls one behind the other, of the second placement of a draw, out of the view and undrawn; a leaf card's and a far
 //            tree's by the pattern; with its mask, without the pattern: each ray as the game's own pixel there. Faults: fade_share, fade_opaque,
 //            fade_face, fade_instance, fade_lost, fade_mask. And where its micromaps say opaque, once they are baked. Fault: fade_omms.
+// What moves (captured as drawn, every frame, many draws in one BLAS):
+//   moving   a cart of 3 instances of 200 triangles, 60 flags of 2, a blend of textures of 2 x 130 whose constants are others in each frame, their order
+//            turning, one of them left out at times, their places too; at first without one placed thing in the scene, then beside a house: each hit has its
+//            own draw's material, constants and instance's words, its own corners and its instance's rows, the house its own, the soldier none.
+//            Then a triangle of each kind of writer that moves (rigid, blend, cloth, sail, rope), one of 100 instances and in its draw's second
+//            cluster: what a path reads of it is what it reads of a placed copy of it at the same place.
+//            Faults: moving_triangle, moving_instance, moving_order, moving_records, moving_rows, moving_frame, moving_value.
+//   moving_whole   the same without Mega Geometry (RENODX_TW_NO_CLUSTERS). Fault: moving_record.
 // As addon.cpp: without it the bridge makes no mapping for the materials.
 #define TWATTILA_HIT_MATERIALS
 
@@ -102,9 +109,7 @@
 #include "src/games/twattila/kept_casters.hpp"
 #include "src/games/twattila/rt_material_table.hpp"
 
-#if !defined(PLANTED_HEADERS)  // (a planted header stands beside the tree's, which this one includes)
 #include "../tw_rt_material/bench.hpp"
-#endif
 
 extern "C" __declspec(dllexport) const char* const NAME = "TW placed materials test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
@@ -209,6 +214,19 @@ struct Expected {
   uint32_t ring = 0;  // its surface's number in its frame + 1
 };
 
+// A draw of what moves: its instances' corners one behind the other, in the world.
+struct Moving {
+  uint64_t key = 0;
+  uint32_t instance_corners = 0;
+  std::vector<std::array<float, 3>> places;
+  std::vector<std::array<uint32_t, material::VERTEX_WORDS>> corners;
+  std::vector<Copy> copies;       // the instances' words and rows
+  bool has_rows = true;           // its vertex shader's: without them no instance's words
+  std::optional<Draw> draw;       // what it binds, `mesh`: whether a blend; not set: the caller has bound `writer`'s
+  uint32_t writer = 0;
+  material::Layout layout = {};
+};
+
 struct Program {
   material::Map map;
   std::vector<uint8_t> code;
@@ -228,6 +246,7 @@ class Scene {
   bool micromaps = false;                // Opacity Micromaps are on
   bool shows_leaf = false;               // a masked leaf's square at x 904, and mask words with every bit of how a mask is read
   static constexpr float STEEP = 1.7320508f;
+  std::vector<Moving> moving;            // the next traces'
   std::function<void()> before_request;  // right before each trace's request
 
   void Open(const std::filesystem::path& shaders) {
@@ -476,6 +495,43 @@ class Scene {
       if (!meshes.empty() && !surfaces.Hold(&mesh->held, material)) End("a texture is gone");
     }
     if (!rock_materials && !rock_instances.empty() && surfaces.HasRock({.count = 3})) End("a rock has no material though its material draw came");
+    std::vector<std::array<uint32_t, 4>> moving_words;
+    moving_expected_.clear();
+    for (const Moving& thing : moving) {
+      const bool blend = thing.draw && thing.draw->mesh->blend;
+      const uint32_t writer = (thing.draw ? (blend ? BLEND_WRITER : RIGID_WRITER) : thing.writer);
+      const material::Layout layout = (thing.draw ? (blend ? material::Layout::BLEND : material::Layout::RIGID) : thing.layout);
+      Expected& expected = moving_expected_.emplace_back(thing.draw ? Bind(*thing.draw, programs_[blend ? 1 : 0]) : Expected{});
+      expected.surface = true;
+      const auto corners = static_cast<uint32_t>(thing.corners.size());
+      const auto instances = static_cast<uint32_t>(thing.copies.size());
+      if (!surfaces.MovingFits(*surfaces.ShadersOf(VALUES_SHADER), writer, corners, instances, captures.size())) End("a moving draw does not fit");
+      auto taken = surfaces.TakeMoving(context.Get(), writer, layout, corners, thing.instance_corners);
+      captures.push_back({.key = thing.key, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = corners, .flags = bridge_api::RT_DYNAMIC});
+      slices.resize(captures.size());
+      cutoffs.resize(captures.size());
+      drawn.push_back(thing.key);
+      for (const auto& [x, y, z] : thing.places) vertices.push_back({x, y, z, 1.f});
+      if (thing.has_rows) {
+        taken.first_instance = surfaces.TakeInstances(instances);
+        for (const Copy& copy : thing.copies) {
+          instance_words.insert(instance_words.end(), copy.words.begin(), copy.words.end());
+          vertices.insert(vertices.end(), copy.rows.begin(), copy.rows.end());
+          vertices.push_back({});
+        }
+      }
+      surfaces.capture_surfaces.push_back(taken.number);
+      surfaces.capture_values.push_back(thing.has_rows ? taken.first_instance : bridge_api::RT_NO_CORNERS);
+      surfaces.WriteConstants(context.Get(), taken);
+      for (const auto& words : thing.corners) {
+        moving_words.push_back({});
+        for (size_t half = 0; half < 2; ++half) moving_words.push_back({words[half * 4], words[(half * 4) + 1], words[(half * 4) + 2], words[(half * 4) + 3]});
+      }
+    }
+    if (!moving_words.empty()) {
+      Give(moving_words);
+      Stream(surfaces.ShadersOf(VALUES_SHADER)->capture, surfaces.MovingValues(), static_cast<UINT>(moving_words.size() / 3), 16);
+    }
     if (!corner_words.empty()) StreamCorners(corner_words, new_meshes);
     if (!instance_words.empty()) StreamInstances(instance_words);
 
@@ -514,6 +570,8 @@ class Scene {
 
   // The last Trace's draws.
   [[nodiscard]] const std::vector<Expected>& Drawn() const { return expected_; }
+  // And its `moving`'s.
+  [[nodiscard]] const std::vector<Expected>& Moved() const { return moving_expected_; }
 
   // The frame's rays: before Trace.
   void Ask(std::span<const helper::HitReadRay> rays, uint32_t planted, bool decoded = false) {
@@ -866,6 +924,7 @@ class Scene {
   HANDLE mapping_ = nullptr;
   helper::HitReadBlock* read_ = nullptr;
   std::vector<Expected> expected_;
+  std::vector<Expected> moving_expected_;
   bool tiles_captured_ = false;
   bool frame_values_known_ = false;
   std::array<float, bridge_api::RT_FRAME_VALUES> frame_values_ = {};
@@ -912,7 +971,6 @@ struct Bars {
   uint32_t most_wrong = 0;  // in one frame
   std::array<uint32_t, 4> colour_maps = {};  // right hits whose texel was asked: a linear colour map, an sRGB one, none bound, one without a page
 };
-#if !defined(PLANTED_HEADERS)
 // ---------------------------------------------------------------- the game's own writers at a path's hit (decoded, counted)
 
 // Smooth textures, one a role and 16 slices for the arrays: a filter's or a UV's rounding moves them by less than a code, a wrong place, map
@@ -1810,36 +1868,25 @@ double ShadingCosine(const helper::HitReadDecoded& answer, const std::array<floa
 }
 constexpr double SHADING_BAR = 0.9999;
 
-// Bars, written before the first run: 0.05 degrees at every ray, SHADING_BAR for the tree. The triangle's own normal must be 5 degrees and more away
-// at most of them.
+// Bar, written before the first run: SHADING_BAR at every ray.
 int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
-  constexpr double BAR = 0.05;
-  constexpr uint32_t RIGID_CASES = 6;
-  constexpr size_t NORMAL_WORD = 5;  // rt_material_inputs.hpp's layouts RIGID and CAMPAIGN_TREE: a byte each of x, y and z
+  constexpr size_t NORMAL_WORD = 5;  // rt_material_inputs.hpp's layout CAMPAIGN_TREE: a byte each of x, y and z
   decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
   SmoothMaps maps;
   maps.Make(scene->device.Get(), 64, 1);
   scene->kept_frames = 1;
-  uint32_t cases = 0;
   uint32_t trees = 0;
-  uint32_t turned = 0;
   size_t hits = 0;
-  size_t flat = 0;  // where the triangle's normal is no answer
-  double worst = 0;
   double tree_shading = 1;
   for (const auto& writer : material::WRITER_FORMS) {
-    const bool tree = (writer.form & MATERIAL_KIND) == MATERIAL_KIND_CAMPAIGN_TREE;
-    if (tree ? trees != 0 : cases - trees == RIGID_CASES) continue;
+    if (trees != 0) break;
     WriterCase one;
     std::string error;
-    if ((!tree && (writer.form & MATERIAL_KIND) != MATERIAL_KIND_RIGID) || !one.Make(&bench, shaders, writer, decode_bench::RUNS[0], {}, &error)) continue;
-    ++cases;
-    trees += tree ? 1 : 0;
-    if (tree) {
-      // Half a turn about x: at each of the rays the placed normal lies on the other side of the triangle than the one the mesh has.
-      for (size_t row = 1; row < 3; ++row) {
-        for (size_t axis = 0; axis < 3; ++axis) one.copy.words[row][axis] ^= 0x80000000u;
-      }
+    if ((writer.form & MATERIAL_KIND) != MATERIAL_KIND_CAMPAIGN_TREE || !one.Make(&bench, shaders, writer, decode_bench::RUNS[0], {}, &error)) continue;
+    ++trees;
+    // Half a turn about x: at each of the rays the placed normal lies on the other side of the triangle than the one the mesh has.
+    for (size_t row = 1; row < 3; ++row) {
+      for (size_t axis = 0; axis < 3; ++axis) one.copy.words[row][axis] ^= 0x80000000u;
     }
     one.DrawGame(scene, &bench, maps, nullptr, nullptr);
     auto rays = one.Rays();
@@ -1857,11 +1904,10 @@ int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
       decode_bench::Vector own;
       for (size_t axis = 0; axis < 3; ++axis) own[axis] = (static_cast<double>((word >> (8 * axis)) & 0xFFu) / 127.5) - 1.0;
       // A tree's rows are its instance's first twelve words, and the game's normal is not of unit length before it is interpolated.
-      const auto of_row = [&](size_t row, size_t axis) -> double { return tree ? std::bit_cast<float>(one.copy.words[row][axis]) : one.copy.rows[row][axis]; };
+      const auto of_row = [&](size_t row, size_t axis) -> double { return std::bit_cast<float>(one.copy.words[row][axis]); };
       for (size_t row = 0; row < 3; ++row) normals[corner][row] = (of_row(row, 0) * own[0]) + (of_row(row, 1) * own[1]) + (of_row(row, 2) * own[2]);
-      if (!tree) normals[corner] = decode_bench::Normalized(normals[corner]);
     }
-    Mesh mesh = {.key = 20000 + cases, .given = &one.given};
+    Mesh mesh = {.key = 20000 + trees, .given = &one.given};
     const auto answers = TraceCase(scene, &one, &mesh, &bench, maps, rays, true);
     for (uint32_t ray = 0; ray < side; ++ray) {
       const double u = (static_cast<double>(WriterCase::TexelOf(ray) % truth::SIDE) + 0.5) / 128;
@@ -1869,30 +1915,182 @@ int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
       decode_bench::Vector want;
       for (size_t axis = 0; axis < 3; ++axis) want[axis] = ((1 - u - v) * normals[0][axis]) + (u * normals[1][axis]) + (v * normals[2][axis]);
       want = decode_bench::Normalized(want);
-      const auto& direction = rays[ray].direction;
-      if (tree) {
-        const auto& face = answers[ray].face;
-        const double along_face = (want[0] * face[0]) + (want[1] * face[1]) + (want[2] * face[2]);
-        tree_shading = std::min(tree_shading, ShadingCosine(answers[ray], direction, along_face < 0));
-      }
-      if ((want[0] * direction[0]) + (want[1] * direction[1]) + (want[2] * direction[2]) >= 0) {
-        ++turned;
-        for (double& value : want) value = -value;
-      }
-      const auto degrees = [&](const std::array<float, 3>& normal) {
-        const decode_bench::Vector cross = {(want[1] * normal[2]) - (want[2] * normal[1]), (want[2] * normal[0]) - (want[0] * normal[2]), (want[0] * normal[1]) - (want[1] * normal[0])};
-        const double apart = std::atan2(std::sqrt((cross[0] * cross[0]) + (cross[1] * cross[1]) + (cross[2] * cross[2])), (want[0] * normal[0]) + (want[1] * normal[1]) + (want[2] * normal[2])) * 57.29577951308232;
-        return std::isfinite(apart) ? apart : 180.0;
-      };
-      worst = std::max(worst, (answers[ray].state & helper::HIT_READ_THERE) != 0 ? degrees(answers[ray].kept) : 180.0);
-      flat += (degrees(answers[ray].face) > 5.0 ? 1 : 0);
+      const auto& face = answers[ray].face;
+      const double along_face = (want[0] * face[0]) + (want[1] * face[1]) + (want[2] * face[2]);
+      tree_shading = std::min(tree_shading, ShadingCosine(answers[ray], rays[ray].direction, along_face < 0));
       ++hits;
     }
   }
-  std::printf("  %u bent triangles, %zu hits, %u of them turned round: %.4f degrees off at most; the triangle's normal is more than 5 degrees away at %zu\n", cases, hits, turned, worst, flat);
-  std::printf("  the tree's shading normal turns by the side of its placed normal: cosine %.5f at the least\n", tree_shading);
-  const bool passed = cases == RIGID_CASES + 1 && trees == 1 && tree_shading > SHADING_BAR && worst <= BAR && flat > hits / 2 && turned > hits / 10 && turned < hits - (hits / 10);
+  std::printf("  the tree's shading normal turns by the side of its placed normal: cosine %.5f at the least of %zu hits\n", tree_shading, hits);
+  const bool passed = trees == 1 && hits != 0 && tree_shading > SHADING_BAR;
   std::printf("curved: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
+
+// ---------------------------------------------------------------- what moves (moving, moving_whole)
+
+// `count` instances of `triangles` triangles each, two metres apart along x, an instance a row along z; each corner's words are its own.
+Moving Rowed(uint64_t key, uint32_t count, uint32_t triangles, float x, float z) {
+  Moving thing = {.key = key, .instance_corners = triangles * 3};
+  for (uint32_t instance = 0; instance < count; ++instance) {
+    thing.copies.push_back(MakeCopy(x, z, static_cast<uint32_t>((key * 512u) + instance)));
+    for (uint32_t corner = 0; corner < triangles * 3; ++corner) {
+      thing.places.push_back({x + (3.f * static_cast<float>(corner / 3)) + (corner % 3 != 0 ? 2.f : 0.f), 5.f, z + (4.f * static_cast<float>(instance)) + (corner % 3 == 2 ? 2.f : 0.f)});
+      auto& words = thing.corners.emplace_back();
+      for (uint32_t word = 0; word < words.size(); ++word) words[word] = Noise(static_cast<uint32_t>(key << 20) + (((instance * triangles * 3) + corner) * 8) + word);
+    }
+  }
+  return thing;
+}
+
+// Bars, written before the first run: every word of every hit; CODE at every float a path reads of a moving triangle against the placed one's.
+int MovingCell(Scene* scene, const std::filesystem::path& shaders) {
+  constexpr uint32_t FRAMES = 160;
+  constexpr uint32_t ALONE = 40;  // frames without a placed thing
+  constexpr float CODE = 1.f / 255.f;
+  Mesh solid = {.key = 200};
+  Mesh blended = {.key = 201, .blend = true};
+  Mesh house = {.key = 100, .seed = 1};
+  const std::vector<Draw> placed = {{.mesh = &house, .textures = 1, .constants = 3, .copies = {MakeCopy(300.f, 100.f, 10)}}};
+  std::vector<Moving> things = {Rowed(210, 3, 200, 2000.f, 0.f), Rowed(211, 60, 2, 2000.f, 40.f), Rowed(212, 2, 130, 2000.f, 400.f)};
+  // A path's lookup is not the recorder's (rt_hit_read.hlsl): the triangle it meets stands in the draw's second cluster too, not at its first corner.
+  constexpr uint32_t COPIES = 100;
+  constexpr uint32_t OWN = 90;
+  static_assert(OWN > bridge_api::RT_CAPTURE_CLUSTER_TRIANGLES && OWN < COPIES);
+  uint32_t asked = 0;
+  uint32_t wrong = 0;
+  uint32_t next = 0;
+  std::array<uint32_t, 3> hits = {};
+  for (uint32_t index = 0; index < FRAMES; ++index) {
+    scene->moving.clear();
+    for (uint32_t turn = 0; turn < things.size(); ++turn) {
+      const uint32_t which = (turn + index) % static_cast<uint32_t>(things.size());
+      if (index % 5 == 4 && turn == 1) continue;
+      Moving& thing = scene->moving.emplace_back(things[which]);
+      thing.draw = Draw{.mesh = (which == 2 ? &blended : &solid), .textures = 10 + (which * 7) + (index % 3), .constants = (which * 11) + index};
+      for (auto& place : thing.places) place[0] += static_cast<float>(index % 7);
+    }
+    // A thing's triangles in turn, then the house and the soldier.
+    struct Ray {
+      size_t thing = 0;
+      uint32_t triangle = 0;
+    };
+    std::vector<Ray> onto;
+    std::vector<helper::HitReadRay> rays;
+    while (rays.size() < 200) {
+      const size_t thing = next % scene->moving.size();
+      const auto& places = scene->moving[thing].places;
+      const auto triangle = static_cast<uint32_t>((uint64_t{next} * 7919u) % (places.size() / 3));
+      ++next;
+      onto.push_back({thing, triangle});
+      const auto& corner = places[size_t{triangle} * 3];
+      rays.push_back({.origin = {corner[0] + (4.f / 3.f), 6.f, corner[2] + (2.f / 3.f)}, .reach = 2.f, .direction = {0.f, -1.f, 0.f}});
+    }
+    const bool alone = index < ALONE;
+    rays.push_back(Scene::RayOnto(placed[0].copies[0].rows, 0));
+    rays.push_back({.origin = {901.5f, 1.f, 0.5f}, .reach = 2.f, .direction = {0.f, -1.f, 0.f}});
+    scene->Ask(rays, 0u);
+    if (!scene->Trace(alone ? std::span<const Draw>{} : std::span(placed), 5)) End(std::format("frame {} was not traced: {}", scene->frame, bridge_api::bridge.status));
+    const auto answers = scene->Answers(rays.size());
+    const auto say = [&](const std::string& what, const std::string& differs) {
+      if (wrong++ < 12) std::printf("  frame %u, %s: %s\n", index, what.c_str(), differs.c_str());
+    };
+    for (size_t ray = 0; ray < onto.size(); ++ray) {
+      const Moving& thing = scene->moving[onto[ray].thing];
+      const uint32_t instance = onto[ray].triangle / (thing.instance_corners / 3);
+      Mesh truth = {.blend = thing.draw->mesh->blend};
+      for (size_t corner = 0; corner < 3; ++corner) truth.words[corner] = thing.corners[(size_t{onto[ray].triangle} * 3) + corner];
+      Expected want = scene->Moved()[onto[ray].thing];
+      want.mesh = &truth;
+      want.copy = thing.copies[instance];
+      // The triangle's number is its cluster's; whose corners it has says which one it is.
+      helper::HitReadAnswer got = answers[ray];
+      got.hit[3] = 0;
+      ++asked;
+      const std::string differs = scene->Differs(want, got, false, !alone);
+      if (!differs.empty()) say(std::format("draw {} instance {} triangle {}", thing.key, instance, onto[ray].triangle), differs);
+      hits[thing.key - 210] += differs.empty() ? 1 : 0;
+    }
+    const auto& soldier = answers[onto.size() + 1];
+    if (soldier.hit[0] != 1 || soldier.entry_surface != 0) say("the soldier", "a surface");
+    if (!alone) {
+      Expected want = scene->Drawn()[0];
+      want.copy = placed[0].copies[0];
+      const std::string differs = scene->Differs(want, answers[onto.size()], false, true);
+      if (!differs.empty()) say("the house", differs);
+    } else if (answers[onto.size()].hit[0] != 0) {
+      say("the house", "there before its first draw");
+    }
+    ++scene->frame;
+  }
+  std::printf("  %u hits on what moves in %u frames (right: cart %u, flags %u, blend %u), %u wrong answers\n", asked, FRAMES, hits[0], hits[1], hits[2], wrong);
+  bool passed = wrong == 0 && std::ranges::all_of(hits, [](uint32_t right) { return right > 4000; });
+
+  // As a path reads it, against the placed copy.
+  decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
+  SmoothMaps maps;
+  maps.Make(scene->device.Get(), 64, 1);
+  scene->kept_frames = 1;
+  uint32_t seen = 0;  // a bit a kind
+  uint64_t key = 30000;
+  size_t compared = 0;
+  float worst = 0.f;
+  for (const auto& writer : material::WRITER_FORMS) {
+    const uint32_t kind = writer.form & MATERIAL_KIND;
+    const bool sheet = kind == MATERIAL_KIND_CLOTH || kind == MATERIAL_KIND_SAIL;
+    const uint32_t bit = (kind == MATERIAL_KIND_RIGID ? 1u : kind == MATERIAL_KIND_BLEND ? 2u : kind == MATERIAL_KIND_CLOTH ? 4u : kind == MATERIAL_KIND_SAIL ? 8u : kind == MATERIAL_KIND_ROPE ? 16u : 0u);
+    WriterCase one;
+    std::string error;
+    if (bit == 0 || (seen & bit) != 0 || !one.Make(&bench, shaders, writer, decode_bench::RUNS[0], {}, &error)) continue;
+    seen |= bit;
+    key += 2;
+    Moving thing = {.key = key, .instance_corners = 3, .has_rows = !sheet, .writer = one.given.hash, .layout = one.given.layout};
+    for (uint32_t instance = 0; instance < COPIES; ++instance) {
+      const bool own = instance == OWN;
+      thing.copies.push_back(own ? one.copy : MakeCopy(2500.f, 0.f, 70 + instance));
+      for (size_t corner = 0; corner < 3; ++corner) {
+        const auto& place = one.made.places[corner];
+        thing.places.push_back({static_cast<float>(place[0]) + (own ? 0.f : 500.f + static_cast<float>(instance)), static_cast<float>(place[1]), static_cast<float>(place[2])});
+        thing.corners.push_back(one.given.corners[own ? corner : 2 - corner]);
+      }
+    }
+    const auto rays = one.Rays();
+    // The placed copy of the writer before goes first.
+    for (uint32_t empty = 0; empty < 3; ++empty, ++scene->frame) {
+      scene->moving.clear();
+      if (!scene->Trace({}, 8)) End("an empty frame was not traced");
+    }
+    std::vector<helper::HitReadDecoded> moved;
+    for (uint32_t tries = 0; moved.empty(); ++tries) {
+      if (tries == 400) End(std::format("0x{:08X}: its textures never came", one.given.hash));
+      one.DrawGame(scene, &bench, maps, nullptr, nullptr);
+      scene->moving = {thing};
+      scene->Ask(rays, 0u, true);
+      if (!scene->Trace({}, 8)) End(std::format("0x{:08X} was not traced: {}", one.given.hash, bridge_api::bridge.status));
+      moved = scene->Decoded(rays.size());
+      ++scene->frame;
+      if (std::ranges::any_of(moved, [](const auto& answer) { return (answer.state & helper::HIT_READ_MISSING) != 0; })) {
+        moved.clear();
+        Sleep(5);
+      }
+    }
+    scene->moving.clear();
+    Mesh mesh = {.key = key + 1, .given = &one.given};
+    one.DrawGame(scene, &bench, maps, nullptr, nullptr);
+    const auto copied = TraceCase(scene, &one, &mesh, &bench, maps, rays, true);
+    float case_worst = 0.f;
+    const auto apart = [](float a, float b) { return std::isfinite(a - b) ? std::abs(a - b) / std::max(1.f, std::abs(b)) : (std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b) ? 0.f : 1.f); };
+    for (size_t ray = 0; ray < rays.size(); ++ray) {
+      const bool there = (moved[ray].state & helper::HIT_READ_THERE) != 0 && (copied[ray].state & helper::HIT_READ_THERE) != 0 && moved[ray].form == copied[ray].form;
+      for (size_t value = 0; value < moved[ray].result.size(); ++value) case_worst = std::max(case_worst, there ? apart(moved[ray].result[value], copied[ray].result[value]) : 1.f);
+      ++compared;
+    }
+    std::printf("  0x%08X (kind 0x%X): %.5f apart at most\n", one.given.hash, kind, case_worst);
+    worst = std::max(worst, case_worst);
+  }
+  std::printf("  %zu hits as a path reads them against a placed copy: %.5f apart at most (bar %.5f); kinds 0x%X\n", compared, worst, CODE, seen);
+  passed = passed && seen == 31u && worst <= CODE;
+  std::printf("moving: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }
 
@@ -2303,16 +2501,15 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
   std::printf("rock: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 15> CELLS = {"decoded", "counted", "ground", "rock", "curved", "fade", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
+  constexpr std::array<std::string_view, 17> CELLS = {"decoded", "counted", "ground", "rock", "curved", "fade", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | counted | ground | rock | curved | fade | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | counted | ground | rock | curved | fade | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth";
   const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
   const bool refuses = cell.starts_with("refused");
@@ -2341,14 +2538,15 @@ int main(int argc, char** arguments) {
        MoveFileExW(log_path.c_str(), old_log_path.c_str(), MOVEFILE_REPLACE_EXISTING) == 0 && GetLastError() != ERROR_FILE_NOT_FOUND; Sleep(20)) {
     if (GetTickCount64() > until) End("the helper of the play before still holds its log");
   }
+  if (cell == "moving_whole") {
+    SetEnvironmentVariableW(L"RENODX_TW_NO_CLUSTERS", L"1");
+  }
   static Scene scene;
-#if !defined(PLANTED_HEADERS)
   if (cell == "ground") {
     scene.sea_tile = Ground::SEA_TILE;
     scene.steep_tile = Ground::STEEP_TILE;
     scene.shows_leaf = true;
   }
-#endif
   scene.Open(arguments[1]);
 
   // The scene without a placed mesh first: its tiles and its soldier have no surface either.
@@ -2357,15 +2555,13 @@ int main(int argc, char** arguments) {
     Sleep(20);
   }
   ++scene.frame;
-#if !defined(PLANTED_HEADERS)
-  if (cell == "decoded" || cell == "counted" || cell == "ground" || cell == "rock" || cell == "curved" || cell == "fade") {
-    const auto run = (cell == "decoded" ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : &FadeCell);
+  if (cell == "decoded" || cell == "counted" || cell == "ground" || cell == "rock" || cell == "curved" || cell == "fade" || cell.starts_with("moving")) {
+    const auto run = (cell == "decoded" ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : cell == "fade" ? &FadeCell : &MovingCell);
     const int code = run(&scene, arguments[1]);
     bridge_api::Shutdown();
     std::fflush(stdout);
     std::_Exit(code);
   }
-#endif
   if (refuses && !grows) {
     scene.frame = REFUSED_FROM - REFUSED_AFTER;
   }
