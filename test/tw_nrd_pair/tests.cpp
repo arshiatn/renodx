@@ -8,6 +8,9 @@
 //   within a step of the texture plus 4 half steps of the brightest channel (tw_nrd_front's bar). On: over the wall 64 pixels in
 //   from every side, the mean within 5 % of the light without its noise, the root mean square off it at most 0.35 of the packed
 //   one's (8 frames put together alone leave 0.35: one frame's light can not pass).
+// - motion_kept, history_cleared: the caller's motion, no texel of it 0, through NRD's first use, a frame that goes on and a restart:
+//   every texel as it came. The restart still clears the rest: the matte output, filled with 7 before it, is 0 over the rect's sky,
+//   which REBLUR never writes; and it holds light on every texel of the wall 64 pixels in (light_written): its passes ran.
 // - refused_first: Run refuses before it ever went through: nothing of a last Run (its rect) may be asked.
 // - refused_both, refused_torches, refused_paths: Run refuses (a view that is not rigid) and FinishPair is called as if nothing
 //   had happened (`ran` false, `denoised` on), with another heap and root signature on the list, as the helper's: the packed
@@ -381,6 +384,48 @@ int main(int argc, char** argv) {
     if (!execute()) return 1;
     CHECK(read(&first));
     judge_packed(first);
+  }
+
+  {
+    std::vector<std::array<uint16_t, 2>> motion(PIXELS);
+    for (size_t index = 0; index < PIXELS; ++index) {
+      motion[index] = {XMConvertFloatToHalf(0.25f * static_cast<float>(1 + (index % 61))), XMConvertFloatToHalf(-0.25f * static_cast<float>(1 + (index % 37)))};
+    }
+    std::vector<std::array<uint16_t, 2>> now = motion;
+    const ComPtr<ID3D12Resource> motion_texture = texture(DXGI_FORMAT_R16G16_FLOAT, now.data(), 4, SHOWN);
+    CHECK(motion_texture && execute());
+    constexpr nrd::ResourceType MATTE_OUT = nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST;
+    std::vector<Half4> matte(PIXELS);
+    constexpr std::array<const char*, 3> TIMES = {"NRD's first use", "a frame that goes on", "a restart"};
+    for (uint32_t time = 0; time < TIMES.size(); ++time) {
+      const bool restart = time == 2;
+      if (restart) {
+        const uint16_t seven = XMConvertFloatToHalf(7.f);
+        std::ranges::fill(matte, Half4{seven, seven, seven, seven});
+        CHECK(copy(denoiser.Added(MATTE_OUT), matte.data(), 8, true, denoiser.StateOf(MATTE_OUT)));
+      }
+      CHECK(denoiser.Run(list.Get(), 0, camera, {}, {}, 100 + time, restart, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, motion_texture.Get(), false));
+      CHECK(copy(motion_texture.Get(), now.data(), 4, false, SHOWN));
+      size_t wrong = 0;
+      for (size_t index = 0; index < PIXELS; ++index) wrong += (now[index] == motion[index]) ? 0 : 1;
+      std::printf("%s motion_kept: %s: %zu texels of the caller's motion not as they came\n", (wrong == 0) ? "ok  " : "FAIL", TIMES[time], wrong);
+      failures += (wrong == 0) ? 0 : 1;
+      if (wrong != 0) CHECK(copy(motion_texture.Get(), motion.data(), 4, true, SHOWN) && execute());
+    }
+    CHECK(copy(denoiser.Added(MATTE_OUT), matte.data(), 8, false, denoiser.StateOf(MATTE_OUT)));
+    size_t left = 0;
+    for (size_t index = 0; index < PIXELS; ++index) {
+      const bool sky = index % WIDTH >= SKY_FROM && index % WIDTH < RECT_WIDTH && index / WIDTH < RECT_HEIGHT;
+      left += (sky && matte[index] != Half4{}) ? 1 : 0;
+    }
+    size_t dark = 0;
+    for (uint32_t y = 64; y < RECT_HEIGHT - 64; ++y) {
+      for (uint32_t x = 64; x < SKY_FROM - 64; ++x) dark += (XMConvertHalfToFloat(matte[(size_t{y} * WIDTH) + x][0]) > 0.f) ? 0 : 1;
+    }
+    std::printf("%s light_written: %zu texels of the wall without light after the restart\n", (dark == 0) ? "ok  " : "FAIL", dark);
+    failures += (dark == 0) ? 0 : 1;
+    std::printf("%s history_cleared: %zu texels of the sky still hold what stood in the output before the restart\n", (left == 0) ? "ok  " : "FAIL", left);
+    failures += (left == 0) ? 0 : 1;
   }
 
   // Run goes through.

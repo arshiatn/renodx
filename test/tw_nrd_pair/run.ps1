@@ -15,6 +15,10 @@ $testBuild = if ($Out -ne '') { $Out } else { Join-Path (Join-Path $env:USERPROF
 
 # The line that must be said, how often the header says the text, what it says, what the mutant says.
 $mutants = @(
+  @('FAIL motion_kept: NRD''s first use', 1, "      if (screen_space && dispatch.resourcesNum == 1 && dispatch.resources[0].type == nrd::ResourceType::IN_MV) continue;`n", ""),  # as it was: NRD clears the frame's motion
+  @('FAIL motion_kept: a restart', 1, 'if (screen_space && dispatch.resourcesNum == 1', 'if (!screen_space && dispatch.resourcesNum == 1'),  # the denoiser's own in place of the caller's
+  @('FAIL history_cleared', 1, 'dispatch.resourcesNum == 1 && dispatch.resources[0].type == nrd::ResourceType::IN_MV', 'dispatch.resourcesNum == 1'),  # no clear at all
+  @('FAIL light_written', 1, 'dispatch.resourcesNum == 1 && dispatch.resources[0].type == nrd::ResourceType::IN_MV', 'std::any_of(dispatch.resources, dispatch.resources + dispatch.resourcesNum, [](const auto& item) { return item.type == nrd::ResourceType::IN_MV && item.descriptorType == nrd::DescriptorType::STORAGE_TEXTURE; })'),  # the stabilization left out too
   @('FAIL debug:', 1, "    if (!ran) BindWithoutRun(list, slot);", ""),  # the heap and root signature of the caller stay
   @('FAIL refused_both:', 1, "    next_table_ = 0;`n    ID3D12DescriptorHeap*", "    ID3D12DescriptorHeap*"),  # 100 refusals write into the next slot
   @('FAIL refused_both:', 1, "    slot_ = slot;`n    next_table_ = 0;", "    next_table_ = 0;"),  # the last Run's slot
