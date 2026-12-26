@@ -11,7 +11,6 @@
 //    (RTXPT's stable radiance: the share on it, squeezed by the brightest channel, its root) with its mark;
 //  - the game's fog in doubles, the same paths with and without it;
 //  - a sky of three strengths with grass over the left half: each channel its own, none for the one below 0, and the grass hides nothing.
-// The colour the record of a wall has is the wall's as the guide holds it (MUTANT_PSR_OWN_COLOUR: the water's own, none).
 // A Range of 3 m, nearer than every wall, takes nothing out of the water (MUTANT_MIRROR_PLAYER_RANGE: the mirrored ray ends there too).
 // The land keeps every byte of the passes before. Planted faults: Schlick's share and no fog (the formulas), the sky with a layer's
 // colours, without any, and with the share left out (the wiring), the land lit too, no guard against what is no light, and the paths' torches missing in the words the pass runs with or the land's word for
@@ -301,7 +300,7 @@ class WaterTest {
     }
   }
 
-  // What a flat water shows of the room: the wall's place, its colour, no shine of its own; and the land beside it, byte by byte.
+  // What a flat water shows of the room: the wall's place, its colour (MUTANT_PSR_OWN_COLOUR: the water's own), no shine of its own; and the land beside it, byte by byte.
   // `range`: the player's, how far the paths' light travels.
   void InTheRoom(const std::string& mutant, float range = RTXDI_MAX_FLOAT32) const {
     Picture picture(gpu_, repository_, include_);
