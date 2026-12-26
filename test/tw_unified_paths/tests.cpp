@@ -1864,7 +1864,7 @@ static bool ShineInPaths(Scene* scene) {
   sliders.light_bounce = 1.f;
   frame({.pass = false});
   fog_drawn(4 * SIDE);
-  EXPECT(matte(frame({.pass = false}), 4 * SIDE) && !scene->settings.path_tracing);
+  EXPECT(matte(frame({.pass = false}), 4 * SIDE));
   sliders.light_bounce = 0.f;
   EXPECT(!frame({.pass = false}).fog_room);
   sliders.light_bounce = 2.f;

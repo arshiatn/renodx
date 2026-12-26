@@ -434,8 +434,8 @@ $mutants = @(
      Edit = '(haze && !shine && tw_unified_mutant != 223)' },
   @{ N = 224; Gate = 33; File = 'rt_core.hpp'; What = 'the haze without a cube'; Anchor = '(runtime.fog_sky_size != 0 || tw_unified_mutant == 224)'
      Edit = '(runtime.fog_sky_size != 0 || tw_unified_mutant == 224)' },
-  @{ N = 225; Gate = 33; File = 'rt_core.hpp'; What = 'no haze in the Rays step'; Anchor = '.path_flags = (haze ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u)'
-     Edit = '.path_flags = ((haze && (runtime.settings.path_tracing || tw_unified_mutant != 225)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u)' },
+  @{ N = 225; Gate = 33; File = 'rt_core.hpp'; What = 'its bit with the reflections alone'; Anchor = '| (haze ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u)'
+     Edit = '| ((haze && (runtime.settings.reflections || tw_unified_mutant != 225)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u)' },
   @{ N = 226; Gate = 33; File = 'rt_scene.hpp'; What = 'no room for the fog''s cube without the reflections'; Anchor = '(aa->whole_reflections || (settings.light_bounce && settings.reflection_fog));'
      Edit = '(aa->whole_reflections || (settings.light_bounce && (settings.reflection_fog || tw_unified_mutant == 227) && tw_unified_mutant != 226));' },
   @{ N = 227; Gate = 33; File = 'rt_scene.hpp'; What = 'room for it with the row off'; Anchor = '(settings.reflection_fog || tw_unified_mutant == 227)'
