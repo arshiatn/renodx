@@ -657,7 +657,9 @@ size_t debug_messages = 0;
 
 // Its messages since the last call, counted and the first ones printed. Not the one of the apply's sampler for the campaign's painted overlay
 // (light_bounce.hpp OVERLAY_SAMPLER_SLOT), which a sun draw without one has not and does not sample: D3D11 calls it perfectly valid.
-void TakeMessages(const char* where) {
+// `no_short_history`: nor the one of the resolve's target 1, which a march has not until a frame keeps a history (light_bounce.hpp
+// HasShortHistory): that write is thrown away.
+void TakeMessages(const char* where, bool no_short_history = false) {
   if (!messages) return;
   const UINT64 count = messages->GetNumStoredMessages();
   for (UINT64 index = 0; index < count; ++index) {
@@ -668,6 +670,7 @@ void TakeMessages(const char* where) {
     messages->GetMessage(index, message, &bytes);
     if (message->Severity == D3D11_MESSAGE_SEVERITY_INFO || message->Severity == D3D11_MESSAGE_SEVERITY_MESSAGE) continue;
     if (message->ID == D3D11_MESSAGE_ID_DEVICE_DRAW_SAMPLER_NOT_SET && std::strstr(message->pDescription, "Sampler to be set at Slot 15,") != nullptr) continue;
+    if (no_short_history && message->ID == D3D11_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET && std::strstr(message->pDescription, "bound to slot 1,") != nullptr) continue;
     if (++debug_messages <= 5) std::printf("     debug layer at %s: %s\n", where, message->pDescription);
   }
   messages->ClearStoredMessages();

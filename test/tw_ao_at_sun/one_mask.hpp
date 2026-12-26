@@ -26,7 +26,8 @@
 // O12 (alone) under Ray Reconstruction at Half: the open share is that without it; at Full: another noise in each frame, and a step of 64
 //    texels aside or 64 frames on finds the same value on at most 5 % more of the texels that are not all open than the next frame does (by
 //    chance: a texel has 33 values).
-// O13 every binding of the sun draws as before them, and not one message of the D3D11 debug layer.
+// O13 every binding of the sun draws as before them, and not one message of the D3D11 debug layer (of a draw without the short history's target: only where a
+//     march keeps none yet, planted fault unwritten).
 // O14 (alone) a camera cut, Temporal Smoothing on: that frame's open share is a first frame's; without the cut it is not (CONTROL).
 // O15 the march switched on in the middle of a battle (behind two frames of today's passes), and off again behind three of its own: the third
 //    frame after each switch has the open share, the AO and the bounce of a battle that begins there; off, none of its textures is kept.
@@ -214,6 +215,10 @@ void SunLight(const View& view, bool ssao, Seen* seen, const void* skipped_callb
   seen->after = AtSlot(SUN_AO_SLOT);
   bindings_changed += (before == Bound()) ? 0 : 1;
   context->ClearState();
+  const auto& runtime = module::runtime;
+  TakeMessages("a sun draw", std::ranges::any_of(std::array{&runtime.objects, &runtime.mask}, [&](const module::DeviceObjects* objects) {
+                 return objects->traced_frame == runtime.frame && !objects->fast_kept.srv;
+               }));
   std::array<UINT, 2> size = {};
   seen->light = Read<std::array<uint16_t, 4>>(view.scene.light.srv.Get(), &size);
   seen->open_view = at_sun::internal::runtime.objects.view;

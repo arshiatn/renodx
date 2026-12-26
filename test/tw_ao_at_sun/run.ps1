@@ -12,7 +12,7 @@
 # -Step build | run | all. The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 param([ValidateSet('twattila', 'twrome2', 'twthronesofbritannia')][string]$Game = 'twattila', [string]$Revision = '', [string]$Tree = '', [string]$Include = '', [string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock,
   [string]$Recordings = 'D:\Dev\d11_dumps', [ValidateSet('', 'one_mask')][string]$Part = '',
-  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'half_reader', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise', 'msaa', 'cut', 'switched', 'own_look', 'bound_twice')][string]$Fault = '',
+  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'half_reader', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise', 'msaa', 'cut', 'switched', 'own_look', 'bound_twice', 'unwritten')][string]$Fault = '',
   [string[]]$Dumps = @('D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\thrones\attila_blood_cso'),
     (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso')))
 $ErrorActionPreference = 'Stop'
@@ -72,6 +72,8 @@ $faults = @{
   cut = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = '(// In both of the frame''s marches\.\r?\n)\s+settings\.history = 0\.f;'; New = '$1'; Fails = 'O14 ' }
   # A texture read and written in one draw: the debug layer's word alone.
   bound_twice = @{ Part = 'one_mask'; Rows = 'small'; File = 'light_bounce.hpp'; Old = 'inputs\[OPEN_SLOT - VIEWS_SLOT\] = objects->traced_open\.srv\.Get\(\);'; New = 'inputs[OPEN_SLOT - VIEWS_SLOT] = objects->history_open[index].srv.Get();'; Fails = 'O13 the D3D11 debug layer' }
+  # The short history made and never written: again the debug layer's word alone, now in frames that keep a history.
+  unwritten = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = 'return leaves_fast \? target\.rtv\.Get\(\) : nullptr;'; New = 'return (false && leaves_fast) ? target.rtv.Get() : nullptr;'; Fails = 'O13 the D3D11 debug layer' }
   # Switched off in a battle, the march's textures stay.
   switched = @{ Part = 'one_mask'; Rows = 'switch'; File = 'light_bounce.hpp'; Old = '&& objects\.form == form\r?\n'; New = "&& (objects.form == form || objects.form == Form::SHARED)`n"; Fails = 'O15 shared: switched off' }
 }
