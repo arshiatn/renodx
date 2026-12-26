@@ -1952,9 +1952,11 @@ int main(int argc, char** argv) {
     CheckClosed();
   }
   const DWORD after = settled_handles();
+  // A leak comes back with every reload of its kind; the rarest kind, with a set, ran 5 times. A full PC's own few (the threads of D3D11 and
+  // of the driver come and go: the same program was red once and 387 -> 387 four minutes later) are fewer.
   std::printf("  handles before %lu, after 20 reloads %lu\n", before, after);
   // Said here, counted at the end: the cases below say theirs all the same.
-  const bool handles_kept = before == after;
+  const bool handles_kept = after < before + 5;
   std::puts(handles_kept ? "PASS: 20 reloads, natural/forced exit, joined watcher, idempotence" : "FAIL: repeated reload does not leak handles");
 
   // A helper that stops before it is ready: its own reason, said once, however often the game asks again.

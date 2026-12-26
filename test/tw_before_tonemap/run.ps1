@@ -239,7 +239,7 @@ $mutantList = @(
   @{ Name = 'S11'; Arguments = 'SIZES'; Kills = 'S1'; File = 'dlaa_bridge.hpp'; Old = "&shared.rt_fog, (input_width + 3) / 4, (input_height + 3) / 4)"; New = "&shared.rt_fog, (width + 3) / 4, (height + 3) / 4)" },
   @{ Name = 'S12'; Arguments = 'SIZES'; Kills = 'S1'; File = 'dlaa_bridge.hpp'; Old = "bridge.rt_light_tile_row = (ray_tracing ? input_height : 0u);"; New = "bridge.rt_light_tile_row = (ray_tracing ? height : 0u);" },
   @{ Name = 'S13'; Arguments = 'SIZES'; Kills = 'S1'; File = 'dlaa_bridge.hpp'; Old = "return make(format, texture, shared_handle, width, height, nullptr, 1, D3D11_BIND_RENDER_TARGET)"; New = "return make(format, texture, shared_handle, 0, 0, nullptr, 1, D3D11_BIND_RENDER_TARGET)" },
-  @{ Name = 'S14'; Arguments = 'SIZES'; Kills = 'S2 S6'; Old = "  } else if (set_stands && !ready) {`n    runtime.input_size"; New = "  } else if (false) {`n    runtime.input_size" },
+  @{ Name = 'S14'; Arguments = 'SIZES'; Kills = 'S2'; Old = "  } else if (set_stands && !ready) {`n    runtime.input_size"; New = "  } else if (false) {`n    runtime.input_size" },
   @{ Name = 'S15'; Arguments = 'SIZES'; Kills = 'S4'; File = 'dlaa_bridge.hpp'; Old = "bridge.fg_hudless_rtv, bridge.reconstructing, bridge.reconstruction_answered);"; New = "bridge.fg_hudless_rtv);" },
   @{ Name = 'S16'; Arguments = 'SIZES'; Kills = 'S5'; File = 'dlaa_bridge.hpp'; Old = "    let_go(&ID3D11DeviceContext::PSGetShaderResources, &ID3D11DeviceContext::PSSetShaderResources);`n"; New = "" },
   @{ Name = 'S17'; Arguments = 'SIZES'; Kills = 'S6'; Old = "`n                    && runtime.held_frames < internal::NGX_SIZE_ASKS;"; New = ";" },

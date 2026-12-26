@@ -250,12 +250,19 @@ int RunCase(std::string_view name) {
   MakeGame(&menus.game);
   const DWORD helper_ended_wait = 10000;
   const auto both = [&] { return VideoMemory(menus.game.device.Get(), nullptr) + VideoMemory(menus.game.device.Get(), bridge.process); };
+  // The game's own signal (Game::tail) behind the work queued on the last textures, and whether their empty set went out before it was reached.
+  std::atomic<uint64_t> busy_until = 0;
+  std::atomic<bool> gone_while_busy = false;
   // The most both programs together held while `step` ran.
   const auto peak_of = [&](const auto& step) {
     std::atomic<bool> stop = false;
     std::atomic<uint64_t> peak = 0;
     std::thread watcher([&] {
       while (!stop.load()) {
+        // The exchange first, then the signal: one that waited is never taken for one that did not.
+        if (std::atomic_ref(bridge.shared->set_exchange).load(std::memory_order_acquire) != 0 && menus.game.tail->GetCompletedValue() < busy_until.load()) {
+          gone_while_busy = true;
+        }
         peak = std::max(peak.load(), both());
         Sleep(1);
       }
@@ -567,9 +574,12 @@ int RunCase(std::string_view name) {
     // R-2535, 3840 x 2160: the inputs' size changes in a battle. Bars, written before its data (12-25): every frame evaluated and traced, the
     // helper's process the same, NGX never shut down; the game's video memory moves by the textures' calculated bytes +- 16 MiB; from an
     // exchange's first step to its first answer both programs together hold at most the larger one's steady amount + 32 MiB, with the
-    // game's card busy with an old texture (some 200 ms since 12-25 10:2x: at 50 ms it was done before the new set was made, so the planted
-    // fault that does not wait for it showed nothing). With frame generation: it goes on in every new set, its two frames the same ones,
-    // written every frame as the add-on does (KeepFrame, WriteHudless): left alone, Windows takes them out of the video memory counted here.
+    // game's card busy with an old texture (some 200 ms). That amount does not see an old set of the game's or of the helper's beside the
+    // new one: a shared texture counts in both programs, and since 12-25 DLSS's feature is made last, on an idle card, and is the peak. So
+    // two bars of 12-26 05:0x, before their first run: the empty set goes out only once the game's card is done with the last textures (or
+    // after the add-on's 1 s, which it says), and the helper lets them go for each of the exchanges.
+    // With frame generation: it goes on in every new set, its two frames the same ones, written every frame as the add-on does (KeepFrame,
+    // WriteHudless): left alone, Windows takes them out of the video memory counted here.
     const bool generation = name == "exchange_generation";
     const bool leave_frames = GetEnvironmentVariableW(L"RENODX_TW_TEST_LEAVE_FRAMES", nullptr, 0) != 0;  // a control: nothing writes them
     menus.width = 3840;
@@ -642,17 +652,23 @@ int RunCase(std::string_view name) {
       const uint64_t set_before = SetBytes();
       const auto frames_before = std::pair{bridge.fg_frame, bridge.fg_hudless};
       const auto kept_before = residency();
+      const unsigned let_go = Lines("another set follows");
+      const unsigned gave_up = busy_card_lines.load();
       Check(steady != 0, "both programs' video memory is known");
       bool ran = false;
       double exchanged = 0.0;
       const uint64_t peak = peak_of([&] {
         load(times);
+        menus.game.QueueTail();
+        busy_until = menus.game.tail_value;
         menus.input = size;
         const auto started = Clock::now();
         ran = menus.Evaluate(false);
         exchanged = MsSince(started);
       });
       Check(ran && bridge.input_width == size[0] && bridge.input_height == size[1], "the first frame of the new size");
+      Check(!gone_while_busy.exchange(false) || busy_card_lines.load() != gave_up, "the game's card is done with the old textures before they go");
+      Check(Lines("another set follows") == let_go + 1, "the helper lets the old textures go before the new ones are made");
       Check(frames(120), "the battle goes on");
       Check(!generation || (bridge.fg_frame && bridge.fg_frame_rtv && bridge.fg_hudless && bridge.fg_hudless_rtv), "frame generation's pictures stay");
       const uint64_t after = both();
@@ -742,7 +758,8 @@ int RunCase(std::string_view name) {
     // R-2535, T11 (bars of 12-25 01:1x, before any run): preset K, 3840 x 2160. A scale beside another inside one mode keeps DLSS's
     // feature and its history, another mode makes it once; Ray Reconstruction (preset F) has one feature a size [NV: DLSS-RR Integration
     // Guide 3.3: no dynamic resolution]. NVIDIA's runtime starts once. Behind one that stood, the old feature of Ray Reconstruction goes
-    // before the new one is made: both programs' peak as in `exchange` (bar of 12-25 10:2x, before its first run).
+    // before the new one is made: both programs' peak as in `exchange` (bar of 12-25 10:2x, before its first run); no size after the first
+    // needs more than the first, the largest (12-26 05:0x: a feature that goes last leaves its memory taken, so the amount after it hid it).
     menus.width = 3840;
     menus.height = 2160;
     menus.guides = true;
@@ -750,6 +767,7 @@ int RunCase(std::string_view name) {
     menus.reconstruction = reconstruction_f;
     menus.input = {2528, 1422};  // Custom, 66 %
     menus.EvaluateSoon(false, "the battle's first picture");
+    uint64_t reconstruction_first = 0;
     const auto play = [&](std::array<UINT, 2> size, bool reconstruct) {
       const unsigned made = Lines("its feature made again");
       const std::string created_line = std::format("active input {}x{} -> 3840x2160", size[0], size[1]);
@@ -771,8 +789,9 @@ int RunCase(std::string_view name) {
       Check(all, "every frame evaluated");
       if (reconstruct && stood) {
         const uint64_t after = both();
+        if (reconstruction_first == 0) reconstruction_first = steady;
         std::printf("  MiB: both programs %llu before, %llu after, peak %llu\n", steady >> 20, after >> 20, peak >> 20);
-        Check(peak <= std::max(steady, after) + (32ull << 20), "Ray Reconstruction's old feature is gone before the new one is made");
+        Check(peak <= std::max(steady, std::min(reconstruction_first, after)) + (32ull << 20), "Ray Reconstruction's old feature is gone before the new one is made");
       }
       return std::pair{Lines("its feature made again") - made, one_created};
     };
