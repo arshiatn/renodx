@@ -11,7 +11,7 @@
 //    (RTXPT's stable radiance: the share on it, squeezed by the brightest channel, its root) with its mark;
 //  - the game's fog in doubles, the same paths with and without it;
 //  - a sky of three strengths with grass over the left half: each channel its own, none for the one below 0, and the grass hides nothing;
-//  - part water_smoke: a card of smoke or a flame on the mirrored ray in doubles, before a wall, the open sky (its colour for the guide too)
+//  - part water_smoke: a card of smoke or a flame on the mirrored ray in doubles, before a wall, the open sky (the guide: the sky behind it alone)
 //    and in the fog, by the word that the helper's own lines give the pass (run.ps1 cuts them out of rt_d3d12.hpp), with the wiring's and the
 //    formula's planted faults; without the smoke's boxes every byte is the pass's without its lines.
 // A Range of 3 m, nearer than every wall, takes nothing out of the water (MUTANT_MIRROR_PLAYER_RANGE: the mirrored ray ends there too).
@@ -524,16 +524,17 @@ class WaterTest {
                                              {.name = "a flame before a wall", .room = true, .card = flame},
                                              {.name = "a card that turns, under the sky", .card = turned}}};
     constexpr const char* WATER = "rt_pt_water.hlsl";
-    const std::string sum = "light = light * smoke + select(isfinite(smoke_light), smoke_light, 0.f);";
+    const std::string sum = "light = steady + select(isfinite(smoke_light), smoke_light, 0.f);";
     const std::string asked = "if ((smoke_store & SMOKE_STORE_BOXES) != 0u && user_data.first_distance > 0.f) {";
     const std::string viewer = "surface.origin - direction * positions[pixel].w, smoke_light, 1.f);";
     const std::vector<SmokeFault> faults = {
         {.name = "the reflections' smoke word left out of the water's", .cell = WALL, .words = true},
-        {.name = "the smoke behind the sky's guide", .cell = SKY, .changes = {{WATER, asked, "const float3 unsmoked = light; " + asked}, {WATER, "const float3 stable = share * light;", "const float3 stable = share * unsmoked;"}}, .guide = true},
+        {.name = "the smoke behind the sky's guide", .cell = SKY, .changes = {{WATER, asked, "const float3 unsmoked = light; " + asked}, {WATER, "const float3 stable = share * steady;", "const float3 stable = share * unsmoked;"}}, .guide = true},
+        {.name = "the smoke's own light in the sky's guide", .cell = SKY, .changes = {{WATER, "const float3 stable = share * steady;", "const float3 stable = share * light;"}}, .guide = true},
         {.name = "no smoke where the ray met nothing", .cell = SKY, .changes = {{WATER, asked, "if ((smoke_store & SMOKE_STORE_BOXES) != 0u && user_data.first_distance > 0.f && user_data.first_distance < SKY_HIT_DISTANCE) {"}}},
         {.name = "seen from the camera itself", .cell = TURNED, .changes = {{WATER, viewer, "surface.origin + surface.view_direction * positions[pixel].w, smoke_light, 1.f);"}}},
         {.name = "no smoke at all", .cell = WALL, .define = "MUTANT_WATER_NO_SMOKE"},
-        {.name = "its own light left out", .cell = WALL, .changes = {{WATER, sum, "light = light * smoke;"}}},
+        {.name = "its own light left out", .cell = WALL, .changes = {{WATER, sum, "light = steady;"}}},
         {.name = "the haze's light over the smoke", .cell = IN_FOG, .changes = {{WATER, sum, "light = (light - user_data.haze_shine) * smoke + user_data.haze_shine + smoke_light;"}}},
         {.name = "no fires", .cell = FLAME, .changes = {{WATER, viewer, "surface.origin - direction * positions[pixel].w, smoke_light, 0.f);"}}},
         {.name = "a card met twice", .cell = WALL, .define = "CONTROL_SMOKE_TWICE"}};
@@ -589,15 +590,15 @@ class WaterTest {
             return (light * left) + (FOG_SOURCE * (1. - left) * weight);
           };
           double light = fogged(bare->reflection[pixel][1], cell.room ? WayOf(positions[pixel], eye) : 0., 1.);
-          if (meets) {
-            light = (light * (1. - cell.card.opacity)) + fogged(cell.card.opacity * cell.card.own_light, met.along, cell.card.opacity);
-          }
+          if (meets) light *= 1. - cell.card.opacity;
+          const double steady = light;  // the guide's
+          if (meets) light += fogged(cell.card.opacity * cell.card.own_light, met.along, cell.card.opacity);
           const double wrong = std::abs((smoked.reflection[pixel][1] / light) - 1.);
           judge.worst = std::max(judge.worst, wrong);
           judge.off += (wrong <= LIMIT) ? 0 : 1;  // not a number: off
           if (!cell.room) {
             const double share = ShareOf(std::pow(strength[pixel][0] / 255., 2.2), Dot(Of(normals[pixel]), ViewFrom(positions[pixel], eye)));
-            judge.colours += IsStable(smoked.albedo[pixel], share, {light, light, light}) ? 0 : 1;
+            judge.colours += IsStable(smoked.albedo[pixel], share, {steady, steady, steady}) ? 0 : 1;
           }
         }
         return judge;
@@ -633,7 +634,7 @@ class WaterTest {
         // A light of the smoke's that is none: the picture gets what is left of the light behind, or without the guard no number.
         const TextChange none = {"rt_smoke_lit.hlsli", "+ glowing) * brightness;", "+ glowing) * (brightness / (smoke.own_light * 0.f));"};
         for (const bool guarded : {true, false}) {
-          const std::optional<Shown> broken = shown(store, false, guarded ? std::vector<TextChange>{none} : std::vector<TextChange>{none, {WATER, sum, "light = light * smoke + smoke_light;"}}, "");
+          const std::optional<Shown> broken = shown(store, false, guarded ? std::vector<TextChange>{none} : std::vector<TextChange>{none, {WATER, sum, "light = steady + smoke_light;"}}, "");
           if (!broken) return Check(false, title + "the pass with a broken light");
           size_t off = 0;
           std::string first;
@@ -651,8 +652,9 @@ class WaterTest {
     }
   }
 
-  // Smoke that the sun lights through a store with a shadow's edge down its middle: the sky's guide stands still from frame to frame. Planted fault: the
-  // small random move that a ray's smoke has elsewhere (rt_smoke_lit.hlsli SmokeShares, RTX Remix's).
+  // Smoke that the sun lights through a store with a shadow's edge down its middle, a cell further every other frame, as the random rays behind the real
+  // store move it, and read with RTX Remix's random move (rt_smoke_lit.hlsli SmokeShares): the water's light moves from frame to frame, the sky's guide
+  // stands still. Planted fault: the smoke's own light in the guide.
   void StepsOfTheGuide(Picture* picture, Chain* chain, const Planes& planes) const {
     constexpr uint32_t WIDE = 64;
     constexpr uint32_t HIGH = 36;
@@ -660,29 +662,35 @@ class WaterTest {
     constexpr uint32_t SUN = 2;  // rt_smoke_lit.hlsli SMOKE_STORE_*
     constexpr uint32_t SUN_ALONE = 16;
     constexpr uint16_t ONE = 0x3C00;
-    const ComPtr<ID3D12Resource> store = gpu_->Texture(WIDE, HIGH, DXGI_FORMAT_R16G16B16A16_FLOAT, SLICES);
-    std::vector<std::array<uint16_t, 4>> texels(size_t{WIDE} * HIGH);
-    for (size_t texel = 0; texel < texels.size(); ++texel) texels[texel] = {(texel % WIDE < WIDE / 2) ? ONE : uint16_t{0}, ONE, 0, 0};
-    for (uint32_t slice = 0; slice < SLICES; ++slice) gpu_->Fill(store.Get(), slice, texels.data(), 8);
-    if (!gpu_->Execute()) return Check(false, "Water in the smoke: the store");
+    std::array<ComPtr<ID3D12Resource>, 2> stores;
+    for (uint32_t turn = 0; turn < 2; ++turn) {
+      stores[turn] = gpu_->Texture(WIDE, HIGH, DXGI_FORMAT_R16G16B16A16_FLOAT, SLICES);
+      std::vector<std::array<uint16_t, 4>> texels(size_t{WIDE} * HIGH);
+      for (size_t texel = 0; texel < texels.size(); ++texel) texels[texel] = {(texel % WIDE < (WIDE / 2) + turn) ? ONE : uint16_t{0}, ONE, 0, 0};
+      for (uint32_t slice = 0; slice < SLICES; ++slice) gpu_->Fill(stores[turn].Get(), slice, texels.data(), 8);
+      if (!gpu_->Execute()) return Check(false, "Water in the smoke: the store");
+    }
     picture->PutSmoke({{.middle = {0.f, 1.5f, 3.f}, .side = {60.f, 0.f, 0.f}, .up = {0.f, 0.f, 60.f}, .opacity = 0.6f, .own_light = 0.f, .sun_step = 28}});
-    picture->added["smoke_light_read[0]"] = {.resource = store.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
     picture->game_sun_given = true;
     picture->leg_fog = {};
     picture->module_defines.clear();
     picture->smoke_store = SMOKE_STORE_BOXES | SUN | SUN_ALONE;
     const std::vector<Row4> positions = picture->Positions();
-    for (const bool moving : {false, true}) {
+    for (const bool lit : {false, true}) {
       picture->changes.clear();
-      if (moving) picture->changes.push_back({"rt_pt_water.hlsl", "smoke_still = true;", "smoke_still = false;"});
+      if (lit) picture->changes.push_back({"rt_pt_water.hlsl", "const float3 stable = share * steady;", "const float3 stable = share * light;"});
       std::vector<uint32_t> last;
+      std::vector<Row4> light_last;
       size_t pixels = 0;
       size_t moved = 0;
       double largest = 0.;
+      double light_step = 0.;  // of itself
       for (uint32_t frame = 0; frame < 16; ++frame) {
         ++chain->frame.index;
+        picture->added["smoke_light_read[0]"] = {.resource = stores[frame % 2].Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
         if (!Pass(chain)) return Check(false, "Water in the smoke: the pass with the store");
         const std::vector<uint32_t> now = gpu_->ReadTexture<uint32_t>(planes.at("pt_psr_albedo").Get(), 4);
+        const std::vector<Row4> light_now = picture->Reflection();
         for (size_t pixel = 0; !last.empty() && pixel < PICTURE_PIXELS; ++pixel) {
           if (HalfOf(positions[pixel]) == 0) continue;
           const Vector before = ColourOf(last[pixel]);
@@ -692,11 +700,13 @@ class WaterTest {
           ++pixels;
           moved += (step > 1.) ? 1 : 0;
           largest = std::max(largest, step);
+          light_step = std::max(light_step, std::abs((light_now[pixel][1] / static_cast<double>(light_last[pixel][1])) - 1.));
         }
         last = now;
+        light_last = light_now;
       }
-      Check(pixels > 0 && (moving ? largest > 1. : largest == 0.),
-            std::format("{}a shadow's edge in the smoke's store, 16 frames: the sky's guide steps by at most {:.2f} of 255, by over 1 in {:.2f} % of the pixels", moving ? "planted fault, the store read with a random move: " : "Water in the smoke, ", largest, 100. * static_cast<double>(moved) / static_cast<double>(pixels)));
+      Check(pixels > 0 && light_step > 0.05 && (lit ? largest > 1. : largest == 0.),
+            std::format("{}a shadow's edge that moves in the smoke's store, 16 frames: the water's light steps by up to {:.1f} % of itself, the sky's guide by at most {:.2f} of 255, by over 1 in {:.2f} % of the pixels", lit ? "planted fault, the smoke's own light in the guide: " : "Water in the smoke, ", 100. * light_step, largest, 100. * static_cast<double>(moved) / static_cast<double>(pixels)));
     }
   }
 
