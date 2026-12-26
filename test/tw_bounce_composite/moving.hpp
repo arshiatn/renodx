@@ -509,8 +509,9 @@ std::array<float, 3> Colour(uint32_t word) {
   return {colour.x, colour.y, colour.z};
 }
 // The last history's light written by hand, its distances kept. The short one's from -3 to 3 in all colours, in blocks of 2 x 2 texels: read, where
-// nothing is below 0, no value of the long one is cut.
-void Paint(const std::function<std::array<float, 3>(UINT x, UINT y)>& light, float count = 0.f) {
+// nothing is below 0, no value of the long one is cut on his inner texels; where two things meet some are. `grey`: from -grey to grey, the three colours
+// alike. With a grey `light` the box's two axes of colour are 0 as the light's own, and only the luminance has to fit.
+void Paint(const std::function<std::array<float, 3>(UINT x, UINT y)>& light, float count = 0.f, float grey = 0.f) {
   auto& objects = module::runtime.objects;
   auto texels = History();
   const UINT across = TexelsAcross();
@@ -527,6 +528,7 @@ void Paint(const std::function<std::array<float, 3>(UINT x, UINT y)>& light, flo
     fast[index][0] = packed::XMConvertFloatToHalf((block[0] & 1) != 0 ? 3.f : -3.f);
     fast[index][1] = packed::XMConvertFloatToHalf((block[1] & 1) != 0 ? 3.f : -3.f);
     fast[index][2] = packed::XMConvertFloatToHalf(((block[0] + block[1]) & 1) != 0 ? 3.f : -3.f);
+    if (grey > 0.f) std::fill_n(fast[index].begin(), 3, packed::XMConvertFloatToHalf(((block[0] + block[1]) & 1) != 0 ? grey : -grey));
     if (count > 0.f) fast[index][3] = packed::XMConvertFloatToHalf(count);
   }
   context->UpdateSubresource(objects.fast_kept.texture.Get(), 0, nullptr, fast.data(), across * 8, 0);
@@ -814,9 +816,9 @@ struct Shown {
 // How much of the light that NVIDIA's rule takes there of the last frame is the other thing's; -1: she takes none. The four texels around the place, each
 // within the limit of the distance, wider at a flat angle, and within 89 degrees of the mean of the texel's, its left, upper and upper left
 // neighbours' normals [NV: NRD 8f54396 REBLUR_TemporalAccumulation.cs.hlsl:92-108, :171-292, Common.hlsli:248, :271, :324, :356]; no material tells the
-// neighbours' normals [NV: NRD 8f54396 REBLUR_TemporalAccumulation.cs.hlsl:92-108, :171-292, Common.hlsli:248, :271, :324, :356]; no material tells the
-// two apart. If all four are taken, and by the distance the eight around them, the twelve by Catmull-Rom (Filtered). The camera stands still. `nudge`, in
-// texels: which four, and so which eight, lie around a place just between two texels is a last bit's matter.
+// two apart. If all four are taken, and by the distance the eight around them, the twelve by Catmull-Rom [NV: NRD 8f54396
+// RELAX_TemporalAccumulation.cs.hlsl:88-139, :157-192] (Filtered). The camera stands still. `nudge`, in texels: which four, and so which eight, lie around
+// a place just between two texels is a last bit's matter.
 double ForeignByTheRule(size_t index, const Shown& now, const Shown& last, double nudge) {
   const auto& surface = now.surfaces[index];
   const size_t across = TexelsAcross();
@@ -865,7 +867,8 @@ double ForeignByTheRule(size_t index, const Shown& now, const Shown& last, doubl
     taken += weight;
     foreign += is_foreign(tapped[0], tapped[1]) * weight;
   }
-  if (whole) return Filtered(texel, true, is_foreign);
+  // The light is painted 1 and 2 (WithoutStencil), which the curve's waves never take to 0, where Filtered and the shader cut.
+  if (whole) return Filtered(texel, true, [&](int64_t column, int64_t row) { return 1. + is_foreign(column, row); }) - 1.;
   return taken > .01 ? foreign / taken : -1.;
 }
 void WithoutStencil() {
@@ -879,11 +882,12 @@ void WithoutStencil() {
         Shown last;
         const UINT across = TexelsAcross();
         for (size_t frame = 3; frame < 11; ++frame) {
+          // His light 1, all other light 2, grey: in three colours the clamp cut a fourth of his judged texels, at his front edge.
           Paint([&](UINT x, UINT y) {
-            const bool his = last.told[(size_t{y} * across) + x][0] == 2.f;
-            return std::array<float, 3>{his ? 1.f : 0.f, his ? 0.f : 1.f, 1.f};
-          }, 1000.f);  // no texel is young, whatever part of its four it finds
-          // The clamp is open (W2). Where the checker is 0 the texel holds the history alone, all three channels by one share.
+            const float light = last.told[(size_t{y} * across) + x][0] == 2.f ? 1.f : 2.f;
+            return std::array<float, 3>{light, light, light};
+          }, 1000.f, 6.f);  // no texel is young, whatever part of its four it finds
+          // Where the checker is 0 the texel holds the history alone, by its share of the average.
           Shot shot = Walk(frame, metres, speed, jitter, false, 2);
           shot.light = CHECKER;
           Show(shot);
@@ -892,8 +896,8 @@ void WithoutStencil() {
             const auto& [thing, beside, high, depth] = now.told[index];
             if (thing == 0.f || ((index % across + index / across) & 1) != 0 || std::abs(beside) > 1.25f || high < -0.25f || high > 2.f) continue;
             const size_t his = (thing == 2.f ? 1 : 0);
-            const double held = Un(now.kept[index][2]);
-            const double got = held > 0. ? Un(now.kept[index][his]) / held : -1.;
+            const double light = Un(now.kept[index][0]) / module::HISTORY_SHARE;  // 0: she takes none
+            const double got = light > 0. ? (his == 1 ? light - 1. : 2. - light) : -1.;
             const std::array<double, 2> wanted = {ForeignByTheRule(index, now, last, -1e-3), ForeignByTheRule(index, now, last, 1e-3)};
             if (std::abs(got) <= .001 && std::min(std::abs(wanted[0]), std::abs(wanted[1])) <= .001) continue;
             ++judged[his];
