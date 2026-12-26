@@ -768,6 +768,8 @@ struct Host {
   // relative_inverse, no division by w (Rome Remastered: near 1 m, far 25 km; the inverse's w row cancels to metres of noise
   // at a kilometre in floats). False: the inverse view-projection.
   bool clip_relative = false;
+  // rt_light_table.cs_5_0.hlsl, for a host whose light shaders ask the whole list of torches (RT_LIGHT_LIST). Empty: none does.
+  std::span<const uint8_t> light_table_code;
   // rt_positions built with RT_PLACES_FROM_EYE: the pixels' places from this frame's eye (the block's rt_eye), through rows taken
   // from `view_projection` and `jitter_clip` (frame_history::UploadedRowsFromEye). For a host whose rows are, to the bit, those
   // the depth was drawn with, and whose depth is 0 near. Empty: from the map's origin, through inverse_view_projection.
@@ -1094,10 +1096,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> real_light_constants;
   float real_light_brightness = 0.f;
   ComPtr<ID3D11ShaderResourceView> no_lit_bits;
-  // Torch and Fire Lights "All": the place table (rt_light_table.h), its maker with it: a new buffer is filled whole.
-  ComPtr<ID3D11Buffer> light_table_buffer;
-  ComPtr<ID3D11ShaderResourceView> light_table_srv;
-  light_table::LightTable light_table;
+  light_table::CardTable light_table;  // Torch and Fire Lights "All": the place table (rt_light_table.h)
   ComPtr<ID3D11Buffer> reflection_flags;  // rt_reflection.hlsli's rt_reflection_flags (BindReflections)
   ComPtr<ID3D11Buffer> ambient_lighting;  // Path-Traced Ambient: the sun light draws' lighting constants, no ambient cube
   UINT ambient_lighting_bytes = 0;
@@ -6397,7 +6396,17 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // this request and b9 take this one form, whatever became of the ask.
   const bool torch_real = TorchReal();
   const float torch_brightness = (torch_real ? runtime.settings.torch_brightness : 1.f);
-  const bool listed = ListedWhole(runtime.settings) && !runtime.light_history.Lights().empty() && dlaa_bridge::bridge.light_data != nullptr;
+  // Torch and Fire Lights "All", or Smoke Light: every torch (light_history), past the range row and the 128; none with both off. The
+  // place table and the request read this one list.
+  auto& listed_lights = runtime.listed_lights;
+  listed_lights.clear();
+  for (const LocalLight& light : runtime.light_history.Lights() | std::views::take(dlaa_bridge::RT_LISTED_LIGHTS)) {
+    listed_lights.push_back({.place = {light.light[0], light.light[1], light.light[2]},
+                             .reach = light.light[3],
+                             .colour = {light.colour[0] * torch_brightness, light.colour[1] * torch_brightness, light.colour[2] * torch_brightness},
+                             .kind = static_cast<uint32_t>(light.falloff) | (torch_real ? dlaa_bridge::RT_LIGHT_REAL : 0u)});
+  }
+  const bool listed = ListedWhole(runtime.settings) && !listed_lights.empty() && dlaa_bridge::bridge.light_data != nullptr;
   // The local lights: last frame's best within Torch and Fire Shadow Range, by NVIDIA's score [NV: her Godot fork 49a825d,
   // render_raytracing.cpp gather_lights :5443-5530]: luminance x reach^2 / distance^2 (0.1 m at least), a light behind the camera
   // down to BEHIND_CAMERA_PENALTY of it over BEHIND_CAMERA_BUFFER metres [NV: :5258-5267]; it still lights what is in view.
@@ -6514,30 +6523,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       constants[index] = light.light;
       constants[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {colour[0], colour[1], colour[2], static_cast<float>(falloff)};
     }
-    // "All": the light shaders find their torch among those the helper gets (listed_lights below: the same ones); the helper's
+    // "All": the light shaders find their torch among those the helper gets (listed_lights: the same ones); the helper's
     // marker in the mask says whether its picks were from them (rt_local_lights.hlsli).
-    bool all_ask = di_ask && listed;
-    if (all_ask && !objects.light_table_srv) {
-      const D3D11_BUFFER_DESC table_desc = {.ByteWidth = static_cast<UINT>(light_table::MAX_BYTES),
-                                            .Usage = D3D11_USAGE_DEFAULT,
-                                            .BindFlags = D3D11_BIND_SHADER_RESOURCE,
-                                            .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
-      const D3D11_SHADER_RESOURCE_VIEW_DESC table_view = {
-          .Format = DXGI_FORMAT_R32_TYPELESS,
-          .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
-          .BufferEx = {.NumElements = static_cast<UINT>(light_table::MAX_BYTES / 4), .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
-      objects.light_table = {};
-      if (SUCCEEDED(objects.device->CreateBuffer(&table_desc, nullptr, objects.light_table_buffer.ReleaseAndGetAddressOf()))) {
-        objects.device->CreateShaderResourceView(objects.light_table_buffer.Get(), &table_view, objects.light_table_srv.ReleaseAndGetAddressOf());
-      }
-      all_ask = objects.light_table_srv != nullptr;
-    }
-    if (all_ask
-        && objects.light_table.Update(runtime.light_history.Lights() | std::views::take(dlaa_bridge::RT_LISTED_LIGHTS)
-                                      | std::views::transform(&LocalLight::light))) {
-      const std::vector<uint32_t>& words = objects.light_table.Words();
-      const D3D11_BOX box = {.right = static_cast<UINT>(words.size() * 4), .bottom = 1, .back = 1};
-      native->UpdateSubresource(objects.light_table_buffer.Get(), 0, &box, words.data(), 0, 0);
+    const bool all_ask = di_ask && listed && objects.light_table.Make(objects.device.Get(), host.light_table_code);
+    if (all_ask) {
+      objects.light_table.Fill(native, listed_lights);
     }
     constants[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(picked.size())), runtime.settings.light_glow,
                                              std::bit_cast<float>(dlaa_bridge::bridge.rt_light_tile_row), std::bit_cast<float>((light_ratio ? 1u : 0u) | (di_ask ? 2u : 0u) | (all_ask ? 4u : 0u)
@@ -6604,15 +6594,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                && dlaa_bridge::bridge.options.volume_cells == smoke_light_cells;
   const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
                                        camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
-  // Torch and Fire Lights "All", or Smoke Light: every torch (light_history), past the range row and the 128; none with both off.
-  auto& listed_lights = runtime.listed_lights;
-  listed_lights.clear();
-  for (const LocalLight& light : runtime.light_history.Lights() | std::views::take(dlaa_bridge::RT_LISTED_LIGHTS)) {
-    listed_lights.push_back({.place = {light.light[0], light.light[1], light.light[2]},
-                             .reach = light.light[3],
-                             .colour = {light.colour[0] * torch_brightness, light.colour[1] * torch_brightness, light.colour[2] * torch_brightness},
-                             .kind = static_cast<uint32_t>(light.falloff) | (torch_real ? dlaa_bridge::RT_LIGHT_REAL : 0u)});
-  }
   runtime.drawn_jitter = {};
   if (runtime.eye[3] != 0.f) {
     // Beside the jitter, what its float32 sum moved the rows' translation by (pixels x view depth).
@@ -8922,7 +8903,7 @@ inline bool BindLocalLights(ID3D11DeviceContext* native) {
     const bool traced = runtime.traced_frame == runtime.frame;
     if (!given_back && traced && runtime.lights_traced) {
       mask = dlaa_bridge::bridge.rt_light_mask.srv.Get();
-      table = objects.light_table_srv.Get();
+      table = objects.light_table.table_view.Get();
       constants = objects.light_constants.Get();
     } else if (!given_back && !traced && internal::PathsReplaceAmbientNow() && !runtime.bounced_lights.empty() && objects.kept_light_constants) {
       if (objects.kept_lights_frame != runtime.bounced_frame) {

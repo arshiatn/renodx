@@ -3,11 +3,10 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The place table (R-802 step W): its maker (rt_light_table.hpp) on the processor, and Attila's 40 light
-// shaders with its rule (rt_local_lights.hlsli, RT_LIGHT_LIST) on the graphics card. run.ps1 also builds this against
-// copies of the maker with one fault each: those must fail. The shader rule's faults are in here.
-// tests.exe maker [<a renodx_light_records file>]    the processor's part
+// The place table (R-802 step W) on the graphics card: its maker (rt_light_table.hpp, rt_light_table.cs_5_0.hlsl) against the
+// processor's (table_reference.hpp), and Attila's 40 light shaders with its rule (rt_local_lights.hlsli, RT_LIGHT_LIST).
 // tests.exe compile <twattila folder> <the same folder before the rule> <cache folder>
+// tests.exe table <cache folder> [<a renodx_light_records file>]
 // tests.exe card <cache folder>
 // tests.exe helper <repository> <dxc's folder> <work folder> [<a repository before step W>]    who writes the marker: the
 //   helper's rt_lights (LIGHTS_DI) on the card, each fault in a copy of its folder
@@ -19,7 +18,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -29,6 +27,7 @@
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -38,12 +37,13 @@
 
 #include "../tw_device.hpp"
 #include "../tw_ryse_torch_shadows/helper_rays.hpp"
+#include "./table_reference.hpp"
 
 namespace {
 
 using Microsoft::WRL::ComPtr;
-using twattila::light_table::LightTable;
-using Light = std::array<float, 4>;
+using table_reference::Light;
+namespace dlaa_bridge = twattila::dlaa_bridge;
 
 int failures = 0;
 bool Report(bool passed, const std::string& what) {
@@ -73,134 +73,242 @@ bool Listed(const std::vector<uint32_t>& words, const Light& light) {
   return false;
 }
 
-void Maker(const std::string& log) {
+// Torches of a night: a third on a cell's border on one, two or three axes, 1 cm to either side; most of them pairs.
+std::vector<Light> Town(size_t count, float middle = 0.f) {
   std::mt19937 random(11);
   std::uniform_real_distribution<float> unit(-1.f, 1.f);
-  // Torches of a night: a third on a cell's border on one, two or three axes, 1 cm to either side; most of them pairs.
-  const auto town = [&](size_t count) {
-    std::vector<Light> lights;
-    while (lights.size() < count) {
-      Light light = {unit(random) * 600.f, unit(random) * 30.f, unit(random) * 600.f, 4.1f};
-      const uint32_t borders = (lights.size() % 3 == 0) ? random() % 8 : 0;
-      for (uint32_t axis = 0; axis < 3; ++axis) {
-        if (((borders >> axis) & 1) != 0) light[axis] = std::round(light[axis]) + ((random() & 1) != 0 ? 0.01f : -0.01f);
-      }
-      lights.push_back(light);
-      if (lights.size() < count && random() % 4 != 0) {
-        light[3] = 10.8f;
-        lights.push_back(light);
-      }
+  std::vector<Light> lights;
+  while (lights.size() < count) {
+    Light light = {middle + (unit(random) * 600.f), unit(random) * 30.f, middle + (unit(random) * 600.f), 4.1f};
+    const uint32_t borders = (lights.size() % 3 == 0) ? random() % 8 : 0;
+    for (uint32_t axis = 0; axis < 3; ++axis) {
+      if (((borders >> axis) & 1) != 0) light[axis] = std::round(light[axis]) + ((random() & 1) != 0 ? 0.01f : -0.01f);
     }
-    return lights;
+    lights.push_back(light);
+    if (lights.size() < count && random() % 4 != 0) {
+      light[3] = 10.8f;
+      lights.push_back(light);
+    }
+  }
+  return lights;
+}
+
+std::vector<dlaa_bridge::RtLight> AsSent(const std::vector<Light>& lights) {
+  std::vector<dlaa_bridge::RtLight> sent;
+  for (const Light& light : lights) sent.push_back({.place = {light[0], light[1], light[2]}, .reach = light[3], .colour = {3.f, 2.f, 1.f}, .kind = 1});
+  return sent;
+}
+
+std::vector<uint8_t> Read(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+
+// The table's maker with one fault each, as table_<name>.cso; the wiring's faults are in run.ps1 (`table_fault`).
+struct TableFault {
+  const char* name;
+  std::string_view text;  // there exactly once
+  std::string_view edit;
+};
+constexpr std::array TABLE_FAULTS = std::to_array<TableFault>({
+    {"no_block_start", "work.Load(id.x * 4u) + work.Load(block_word);", "work.Load(id.x * 4u);"},
+    {"place_off_by_one", "const int slot = int(before) - 1;", "const int slot = int(before);"},
+    {"unsigned_slot", "if (slot >= first) {", "if (uint(slot) >= uint(first)) {"},
+    {"one_cell_only", "corner < 8u;", "corner < 1u;"},
+    {"cells_cut_toward_zero",
+     "int3(floor(asfloat(torch.xyz) - RT_LIGHT_MATCH_DISTANCE));\n      const int3 high = int3(floor(asfloat(torch.xyz) + RT_LIGHT_MATCH_DISTANCE));",
+     "int3(asfloat(torch.xyz) - RT_LIGHT_MATCH_DISTANCE);\n      const int3 high = int3(asfloat(torch.xyz) + RT_LIGHT_MATCH_DISTANCE);"},
+    {"not_a_number", "if (all((torch & 0x7FFFFFFFu) < asuint(1.e5f))) {", "{"},
+});
+
+// How many of the table's 65,536 buckets don't hold what the processor's hold: as many entries, the same torches by the bits of their place
+// and reach. A full bucket (RT_LIGHT_TABLE_COUNT_MAX): which torches it holds is open, each stands there and none too often.
+size_t WrongBuckets(const std::vector<uint32_t>& words, const std::vector<Light>& lights) {
+  const std::vector<uint32_t> right = table_reference::Words(lights);
+  size_t wrong = 0;
+  for (uint32_t bucket = 0; bucket < RT_LIGHT_TABLE_BUCKETS; ++bucket) {
+    const uint32_t word = words[(RT_LIGHT_TABLE_HEADER_BYTES / 4) + bucket];
+    const uint32_t right_word = right[(RT_LIGHT_TABLE_HEADER_BYTES / 4) + bucket];
+    const uint32_t count = word >> RT_LIGHT_TABLE_COUNT_SHIFT;
+    if (count != right_word >> RT_LIGHT_TABLE_COUNT_SHIFT || (count == 0 && word != 0)) {
+      ++wrong;
+      continue;
+    }
+    std::vector<uint32_t> torches(count);
+    for (uint32_t entry = 0; entry < count; ++entry) torches[entry] = words[(RT_LIGHT_TABLE_ENTRIES_BYTE / 4) + (word & RT_LIGHT_TABLE_FIRST_MASK) + entry];
+    if (std::ranges::any_of(torches, [&](uint32_t torch) { return torch >= lights.size(); })) {
+      ++wrong;
+      continue;
+    }
+    if (count == RT_LIGHT_TABLE_COUNT_MAX) {
+      std::ranges::sort(torches);
+      for (size_t first = 0; first < torches.size();) {
+        const auto same = static_cast<size_t>(std::ranges::upper_bound(torches, torches[first]) - torches.begin()) - first;
+        size_t touches = 0;
+        table_reference::ForBuckets(lights[torches[first]], [&](uint32_t touched) { touches += (touched == bucket) ? 1 : 0; });
+        if (same > touches) {
+          ++wrong;
+          break;
+        }
+        first += same;
+      }
+      continue;
+    }
+    const auto places = [](const std::vector<uint32_t>& table, uint32_t first_light, const auto& numbers) {
+      std::vector<std::array<uint32_t, 4>> found;
+      for (const uint32_t number : numbers) {
+        std::array<uint32_t, 4> place;
+        std::memcpy(place.data(), &table[first_light + (size_t{number} * 4)], sizeof(place));
+        found.push_back(place);
+      }
+      std::ranges::sort(found);
+      return found;
+    };
+    const std::span right_torches(right.data() + (RT_LIGHT_TABLE_ENTRIES_BYTE / 4) + (right_word & RT_LIGHT_TABLE_FIRST_MASK), count);
+    wrong += (places(words, RT_LIGHT_TABLE_TORCHES_BYTE / 4, torches) != places(right, right[0] / 4, right_torches)) ? 1 : 0;
+  }
+  return wrong;
+}
+
+// CardTable against the processor's table, list after list through one of them, the debug layer on.
+void OnTable(const std::filesystem::path& cache, const std::string& log) {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  ComPtr<ID3D11InfoQueue> messages;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))
+      || FAILED(device.As(&messages))) {
+    Report(false, "no device with the debug layer");
+    return;
+  }
+  const D3D11_BUFFER_DESC read_desc = {.ByteWidth = RT_LIGHT_TABLE_BYTES, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  ComPtr<ID3D11Buffer> read;
+  device->CreateBuffer(&read_desc, nullptr, &read);
+  const auto filled = [&](twattila::light_table::CardTable* table, const std::vector<Light>& lights) {
+    std::vector<uint32_t> words(RT_LIGHT_TABLE_BYTES / 4);
+    table->Fill(context.Get(), AsSent(lights));
+    context->CopyResource(read.Get(), table->table.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (FAILED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+      Report(false, std::format("the card gave no table back ({:08X})", static_cast<uint32_t>(device->GetDeviceRemovedReason())));
+      std::exit(1);
+    }
+    std::memcpy(words.data(), mapped.pData, RT_LIGHT_TABLE_BYTES);
+    context->Unmap(read.Get(), 0);
+    return words;
   };
-  const std::vector<Light> lights = town(9576);
-  LightTable table;
-  Report(table.Update(lights), "a first list makes the table");
+  const std::vector<Light> town = Town(9576);
+  std::vector<Light> heap(32768, {17.f, 3.f, -5.f, 4.f});  // on a corner of 8 cells
+  heap[0] = {-40.5f, 3.5f, 2.5f, 4.f};
+  std::vector<Light> odd = town;
+  odd[3] = {NAN, 0.f, 0.f, 4.f};
+  odd[40] = {5.f, -INFINITY, 0.f, 4.f};
+  odd[500] = {5.f, 0.f, 2.e5f, 4.f};
+  odd.push_back({5.f, 0.f, 0.f, NAN});
+  const std::vector<Light> five(town.begin(), town.begin() + 5);
+  std::vector<std::pair<std::string, std::vector<Light>>> lists = {
+      {"a town of 9,576", town}, {"5 torches after it", five}, {"the town again", town}, {"32,767 torches on one corner of 8 cells", heap},
+      {"one torch", {town[0]}}, {"32,768 torches", Town(32768)}, {"three without a place and one without a reach", odd}, {"places below 0", Town(9576, -700.f)}};
+  twattila::light_table::CardTable table;
+  const std::vector<uint8_t> code = Read(cache / "table.cso");
+  if (!Report(table.Make(device.Get(), code) && table.Make(device.Get(), code), "the table's buffers and shader")) return;
+  size_t debug_messages = 0;
+  const auto take_messages = [&](const std::string& where) {
+    const UINT64 count = messages->GetNumStoredMessages();
+    for (UINT64 index = 0; index < count; ++index) {
+      SIZE_T bytes = 0;
+      messages->GetMessage(index, nullptr, &bytes);
+      std::vector<uint8_t> storage(bytes);
+      auto* message = reinterpret_cast<D3D11_MESSAGE*>(storage.data());
+      messages->GetMessage(index, message, &bytes);
+      if (message->Severity == D3D11_MESSAGE_SEVERITY_INFO || message->Severity == D3D11_MESSAGE_SEVERITY_MESSAGE) continue;
+      if (++debug_messages <= 5) std::printf("      debug layer at %s: %s\n", where.c_str(), message->pDescription);
+    }
+    messages->ClearStoredMessages();
+  };
+  // The head, and the torches as they were sent.
+  const auto framed = [](const std::vector<uint32_t>& words, const std::vector<Light>& lights) {
+    return words[0] == RT_LIGHT_TABLE_TORCHES_BYTE && words[1] == lights.size() && words[2] == 0 && words[3] == 0
+           && std::memcmp(&words[RT_LIGHT_TABLE_TORCHES_BYTE / 4], lights.data(), lights.size() * sizeof(Light)) == 0;
+  };
+  for (const auto& [name, lights] : lists) {
+    const std::vector<uint32_t> words = filled(&table, lights);
+    const size_t wrong = WrongBuckets(words, lights);
+    Report(wrong == 0 && framed(words, lights), std::format("{}: {} of 65,536 buckets wrong{}", name, wrong, framed(words, lights) ? "" : ", its head or its torches too"));
+    take_messages(name);
+  }
+
+  // What the light shaders do with it, against every torch.
+  std::mt19937 random(12);
+  std::uniform_real_distribution<float> unit(-1.f, 1.f);
+  const std::vector<uint32_t> words = filled(&table, town);
   size_t wrong = 0;
   size_t found = 0;
   constexpr size_t LOOKUPS = 200000;
-  // Every torch by a light sorted by x, to compare with all of them in reasonable time.
-  std::vector<Light> by_x = lights;
+  std::vector<Light> by_x = town;  // to compare with all of them in reasonable time
   std::ranges::sort(by_x);
   for (size_t lookup = 0; lookup < LOOKUPS; ++lookup) {
-    Light light = lights[random() % lights.size()];
+    Light light = town[random() % town.size()];
     for (size_t axis = 0; axis < 3; ++axis) light[axis] += unit(random) * 0.25f;
     light[3] *= 1.f + (unit(random) * 0.45f);
     bool in_list = false;
     for (auto at = std::ranges::lower_bound(by_x, light[0] - 0.3f, {}, [](const Light& other) { return other[0]; }); at != by_x.end() && (*at)[0] < light[0] + 0.3f; ++at) {
       in_list = in_list || Matches(*at, light);
     }
-    const bool in_table = Listed(table.Words(), light);
-    wrong += (in_list != in_table) ? 1 : 0;
+    wrong += (in_list != Listed(words, light)) ? 1 : 0;
     found += in_list ? 1 : 0;
   }
   Report(wrong == 0 && found > LOOKUPS / 4 && found < LOOKUPS * 3 / 4,
          std::format("{} lookups up to 0.43 m and 45 % of the reach off a torch, against every torch: {} wrong ({} in the list)", LOOKUPS, wrong, found));
-  Report(table.Words().size() * 4 < 600000, std::format("the table of {} torches: {} bytes", lights.size(), table.Words().size() * 4));
 
-  // When it is made again.
-  const auto after = [&](const std::string& what, bool want, const auto& change) {
-    LightTable fresh;
-    fresh.Update(lights);
-    std::vector<Light> changed = lights;
-    change(&changed);
-    const bool made = fresh.Update(changed);
-    Report(made == want, std::format("{}: {}", what, made ? "made again" : "kept"));
-  };
-  after("the same torches", false, [](std::vector<Light>*) {});
-  after("in another order", false, [&](std::vector<Light>* list) { std::ranges::shuffle(*list, random); });
-  after("one torch moved by 1.5 cm, the order other", false, [&](std::vector<Light>* list) {
-    (*list)[77][0] += 0.015f;
-    std::ranges::shuffle(*list, random);
-  });
-  after("one torch moved by 2.5 cm", true, [](std::vector<Light>* list) { (*list)[77][0] += 0.025f; });
-  after("one torch 2.5 cm higher", true, [](std::vector<Light>* list) { (*list)[77][1] += 0.025f; });
-  after("one reach 4 % longer", false, [](std::vector<Light>* list) { (*list)[77][3] *= 1.04f; });
-  after("one reach twice as long", false, [](std::vector<Light>* list) { (*list)[77][3] *= 2.f; });
-  after("one torch gone", true, [](std::vector<Light>* list) { list->pop_back(); });
-  after("one torch gone, a new one elsewhere", true, [](std::vector<Light>* list) { list->back() = {900.f, 0.f, 0.f, 4.f}; });
-  after("one torch gone, another there twice", true, [](std::vector<Light>* list) { (*list)[5] = (*list)[4]; });
-  after("a torch that is not a number beside them", false, [](std::vector<Light>* list) { list->push_back({NAN, 0.f, 0.f, 4.f}); });
-  // Small steps add up from the table's own place, not from the last frame's.
-  LightTable walked;
-  std::vector<Light> walking = lights;
-  walked.Update(walking);
-  int made_at = 0;
-  for (int step = 1; step <= 5 && made_at == 0; ++step) {
-    walking[9][2] += 0.008f;
-    if (walked.Update(walking)) made_at = step;
-  }
-  Report(made_at == 3, std::format("a torch carried 0.8 cm a frame: made again at frame {}", made_at));
-  LightTable none;
-  Report(none.Update(std::vector<Light>{}) && !Listed(none.Words(), {0.f, 0.f, 0.f, 4.f}) && !none.Update(std::vector<Light>{}), "no torch: an empty table, once");
-
-  LightTable full;
-  const std::vector<Light> most = town(32768);
-  full.Update(most);
-  size_t lost = 0;
-  for (const Light& light : most) lost += Listed(full.Words(), light) ? 0 : 1;
-  Report(lost == 0 && full.Words().size() * 4 <= twattila::light_table::MAX_BYTES, std::format("32,768 torches: {} not found, {} bytes", lost, full.Words().size() * 4));
-  LightTable stack;
-  std::vector<Light> heap(32768, {17.f, 3.f, -5.f, 4.f});  // on a corner of 8 cells
-  heap[0] = {-40.5f, 3.5f, 2.5f, 4.f};
-  stack.Update(heap);
-  Report(Listed(stack.Words(), heap[0]) && Listed(stack.Words(), heap[9]) && stack.Words().size() * 4 <= twattila::light_table::MAX_BYTES,
-         std::format("32,767 torches in one corner of 8 cells: found, {} bytes", stack.Words().size() * 4));
-
-  if (log.empty()) return;
-  std::ifstream file(log, std::ios::binary);
-  const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), {});
-  size_t at = 24;
-  size_t frames = 0;
-  size_t made = 0;
-  size_t torches = 0;
-  double most_kept = 0.;
-  double most_made = 0.;
-  LightTable night;
-  while (at + 32 <= bytes.size()) {
-    std::array<uint32_t, 8> frame;
-    std::memcpy(frame.data(), bytes.data() + at, sizeof(frame));
-    at += sizeof(frame);
-    std::vector<Light> drawn;
-    for (uint32_t copy = 0; copy < frame[6]; ++copy) {
-      std::array<uint32_t, 4> header;
-      std::memcpy(header.data(), bytes.data() + at, sizeof(header));
-      at += sizeof(header);
-      const size_t first = drawn.size();
-      drawn.resize(first + header[0]);
-      std::memcpy(drawn.data() + first, bytes.data() + at, header[0] * sizeof(Light));
-      at += header[0] * sizeof(Light);
+  if (!log.empty()) {
+    const std::vector<uint8_t> bytes = Read(log);
+    size_t at = 24;
+    size_t frames = 0;
+    size_t wrong_frames = 0;
+    size_t torches = 0;
+    while (at + 32 <= bytes.size()) {
+      std::array<uint32_t, 8> frame;
+      std::memcpy(frame.data(), bytes.data() + at, sizeof(frame));
+      at += sizeof(frame);
+      std::vector<Light> drawn;
+      for (uint32_t copy = 0; copy < frame[6]; ++copy) {
+        std::array<uint32_t, 4> header;
+        std::memcpy(header.data(), bytes.data() + at, sizeof(header));
+        at += sizeof(header);
+        const size_t first = drawn.size();
+        drawn.resize(first + header[0]);
+        std::memcpy(drawn.data() + first, bytes.data() + at, header[0] * sizeof(Light));
+        at += header[0] * sizeof(Light);
+      }
+      drawn.resize(std::min<size_t>(drawn.size(), RT_LIGHT_TABLE_TORCHES));
+      const std::vector<uint32_t> night = filled(&table, drawn);
+      wrong_frames += (WrongBuckets(night, drawn) != 0 || !framed(night, drawn)) ? 1 : 0;
+      torches = std::max(torches, drawn.size());
+      ++frames;
     }
-    const auto start = std::chrono::steady_clock::now();
-    const bool again = night.Update(drawn);
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    (again ? most_made : most_kept) = std::max(again ? most_made : most_kept, ms);
-    made += again ? 1 : 0;
-    torches = std::max(torches, drawn.size());
-    ++frames;
+    take_messages("the log's readbacks");
+    Report(frames > 0 && torches > 0 && wrong_frames == 0, std::format("the log's {} readbacks of up to {} torches: {} wrong", frames, torches, wrong_frames));
   }
-  Report(frames > 0, std::format("night1's log: {} readbacks of up to {} torches, made again {} times, the slowest {:.2f} ms made, {:.2f} ms kept; {} bytes", frames, torches, made, most_made,
-                                 most_kept, night.Words().size() * 4));
+  Report(debug_messages == 0, std::format("the debug layer: {} messages", debug_messages));
+
+  // Each fault through a table of its own.
+  const auto caught = [&](const std::string& name, const std::vector<uint8_t>& fault_code) {
+    twattila::light_table::CardTable faulty;
+    if (!faulty.Make(device.Get(), fault_code)) return Report(false, "fault " + name + ": no shader");
+    std::string first;
+    size_t wrong_lists = 0;
+    for (const auto& [list, lights] : lists) {
+      const size_t wrong_buckets = WrongBuckets(filled(&faulty, lights), lights);
+      if (wrong_buckets != 0 && wrong_lists++ == 0) first = std::format("{}, {} buckets", list, wrong_buckets);
+    }
+    return Report(wrong_lists != 0, std::format("fault {}: {}", name, wrong_lists == 0 ? "NOT CAUGHT" : std::format("{} of {} lists, first: {}", wrong_lists, lists.size(), first)));
+  };
+  for (const TableFault& fault : TABLE_FAULTS) caught(fault.name, Read(cache / std::format("table_{}.cso", fault.name)));
+  for (const auto& [number, name] : {std::pair{1, "last_frames_count"}, {2, "not_cleared"}}) {
+    twattila::light_table::table_fault = number;
+    caught(name, code);
+    twattila::light_table::table_fault = 0;
+  }
 }
 
 // The shader builds: one a shader and rule ("new", "old", or a fault of the rule), as pointlight<nn>_<rule>.cso.
@@ -293,6 +401,30 @@ int Compile(const std::filesystem::path& now, const std::filesystem::path& befor
     }
     std::ofstream(cache / std::format("pointlight{:02}_{}.cso", shader.number, rule), std::ios::binary).write(static_cast<const char*>(code->GetBufferPointer()), static_cast<std::streamsize>(code->GetBufferSize()));
   };
+  const auto build_table = [&](const std::string& name, const TableFault* fault) {
+    const std::vector<uint8_t> file = Read(now / "rt_light_table.cs_5_0.hlsl");
+    std::string text(file.begin(), file.end());
+    std::erase(text, '\r');
+    if (fault != nullptr) {
+      const size_t place = text.find(fault->text);
+      if (place == std::string::npos || text.find(fault->text, place + 1) != std::string::npos) {
+        Report(false, std::format("fault {}: its text is not there exactly once", fault->name));
+        return;
+      }
+      text.replace(place, fault->text.size(), fault->edit);
+    }
+    Includes includes;
+    includes.folder = now;
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    if (FAILED(D3DCompile(text.data(), text.size(), name.c_str(), nullptr, &includes, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
+      Report(false, std::format("{}: {}", name, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no shader"));
+      return;
+    }
+    std::ofstream(cache / (name + ".cso"), std::ios::binary).write(static_cast<const char*>(code->GetBufferPointer()), static_cast<std::streamsize>(code->GetBufferSize()));
+  };
+  build_table("table", nullptr);
+  for (const TableFault& fault : TABLE_FAULTS) build_table(std::format("table_{}", fault.name), &fault);
   const std::vector<Shader> shaders = LightShaders(now);
   const std::vector<Shader> old_shaders = LightShaders(before);
   Report(shaders.size() == 40 && old_shaders.size() == 40, std::format("light shaders: {} now, {} before", shaders.size(), old_shaders.size()));
@@ -330,9 +462,13 @@ struct Case {
 
 class Card {
  public:
-  Card() {
+  explicit Card(const std::filesystem::path& cache) {
     if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device_, nullptr, &context_))) {
       std::printf("FAIL  no device\n");
+      std::exit(1);
+    }
+    if (!table_.Make(device_.Get(), Read(cache / "table.cso"))) {
+      std::printf("FAIL  no table\n");
       std::exit(1);
     }
     static constexpr char VERTEX[] = R"(
@@ -423,7 +559,6 @@ class Card {
       }
     }
     ComPtr<ID3D11ShaderResourceView> mask;
-    ComPtr<ID3D11ShaderResourceView> table_view;
     ComPtr<ID3D11Buffer> list;
     if (plan != nullptr) {
       std::array<std::array<float, 4>, 257> b9 = {};
@@ -450,15 +585,8 @@ class Card {
       mask = Texture(SIZE, SIZE + (SIZE / 4), DXGI_FORMAT_R32_UINT, texels.data(), SIZE * 4);
       context_->PSSetShaderResources(42, 1, mask.GetAddressOf());
       if (!plan->no_table) {
-        LightTable table;
-        table.Update(plan->listed);
-        const D3D11_BUFFER_DESC buffer_desc = {.ByteWidth = static_cast<UINT>(table.Words().size() * 4), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
-        const D3D11_SUBRESOURCE_DATA data = {.pSysMem = table.Words().data()};
-        ComPtr<ID3D11Buffer> buffer;
-        device_->CreateBuffer(&buffer_desc, &data, &buffer);
-        const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX, .BufferEx = {.NumElements = buffer_desc.ByteWidth / 4, .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
-        device_->CreateShaderResourceView(buffer.Get(), &view, &table_view);
-        context_->PSSetShaderResources(60, 1, table_view.GetAddressOf());
+        table_.Fill(context_.Get(), AsSent(plan->listed));
+        context_->PSSetShaderResources(60, 1, table_.table_view.GetAddressOf());
       }
     }
     const D3D11_VIEWPORT viewport = {.Width = SIZE, .Height = SIZE, .MaxDepth = 1.f};
@@ -504,6 +632,7 @@ class Card {
 
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext> context_;
+  twattila::light_table::CardTable table_;
   ComPtr<ID3D11VertexShader> vertex_;
   ComPtr<ID3D11Texture2D> target_;
   ComPtr<ID3D11RenderTargetView> target_view_;
@@ -605,7 +734,7 @@ std::pair<size_t, std::string> Wrong(Card* card, const Card::Pixel& pixel, const
 }
 
 void OnCard(const std::filesystem::path& cache) {
-  Card card;
+  Card card(cache);
   const std::vector<Case> cases = Cases();
   size_t shaders = 0;
   std::vector<std::pair<int, std::pair<Card::Pixel, Card::Pixel>>> loaded;
@@ -755,16 +884,16 @@ void OnHelper(const std::filesystem::path& repository, const std::string& dxc, c
 
 int main(int argc, char** argv) {
   const std::string part = (argc > 1) ? argv[1] : "";
-  if (part == "maker") {
-    Maker(argc > 2 ? argv[2] : "");
-  } else if (part == "compile" && argc > 4) {
+  if (part == "compile" && argc > 4) {
     Compile(argv[2], argv[3], argv[4]);
+  } else if (part == "table" && argc > 2) {
+    OnTable(argv[2], argc > 3 ? argv[3] : "");
   } else if (part == "card" && argc > 2) {
     OnCard(argv[2]);
   } else if (part == "helper" && argc > 4) {
     OnHelper(argv[2], argv[3], argv[4], argc > 5 ? argv[5] : "");
   } else {
-    std::printf("maker, compile, card or helper\n");
+    std::printf("compile, table, card or helper\n");
     return 2;
   }
   std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);

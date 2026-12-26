@@ -484,6 +484,9 @@ inline const Host TW_HOST = {
     .main_view = frame_history::MainViewport,
     .rewrite_guides = anti_aliasing::RewriteGuides,
     .trace_guides = anti_aliasing::TraceGuides,
+#if __has_include(<embed/rt_light_table.h>)
+    .light_table_code = __rt_light_table,
+#endif
 #if __has_include(<embed/rt_positions_eye.h>)
     .positions_code = __rt_positions_eye,  // a game without the shader keeps rt_positions
 #endif

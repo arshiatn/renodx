@@ -86,7 +86,7 @@
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/dxbc.hpp"
-#include "src/games/twattila/rt_light_table.hpp"
+#include "test/tw_light_table/table_reference.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -840,13 +840,12 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
       ComPtr<ID3D11Texture2D> map;
       ComPtr<ID3D11ShaderResourceView> random_map;
       if (FAILED(device->CreateTexture2D(&desc, initial.data(), &map)) || FAILED(device->CreateShaderResourceView(map.Get(), nullptr, &random_map))) return 1;
-      twattila::light_table::LightTable table;
-      table.Update(std::vector<std::array<float, 4>>{inputs.light});
-      const D3D11_BUFFER_DESC table_desc = {.ByteWidth = static_cast<UINT>(table.Words().size() * 4), .Usage = D3D11_USAGE_IMMUTABLE,
+      const std::vector<uint32_t> table = table_reference::Words({inputs.light});
+      const D3D11_BUFFER_DESC table_desc = {.ByteWidth = static_cast<UINT>(table.size() * 4), .Usage = D3D11_USAGE_IMMUTABLE,
                                             .BindFlags = D3D11_BIND_SHADER_RESOURCE, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
-      const D3D11_SUBRESOURCE_DATA table_data = {.pSysMem = table.Words().data()};
+      const D3D11_SUBRESOURCE_DATA table_data = {.pSysMem = table.data()};
       const D3D11_SHADER_RESOURCE_VIEW_DESC table_view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
-                                                          .BufferEx = {.NumElements = static_cast<UINT>(table.Words().size()), .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
+                                                          .BufferEx = {.NumElements = static_cast<UINT>(table.size()), .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
       ComPtr<ID3D11Buffer> table_buffer;
       if (FAILED(device->CreateBuffer(&table_desc, &table_data, &table_buffer))
           || FAILED(device->CreateShaderResourceView(table_buffer.Get(), &table_view, &inputs.views["t_rt_light_table"]))) return 1;

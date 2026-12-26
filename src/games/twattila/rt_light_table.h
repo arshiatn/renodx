@@ -4,8 +4,11 @@
  */
 
 // The place table (R-802 step W): which torches the helper's list holds, for the game's light shaders, whose draws carry no
-// index into it. Made by rt_light_table.hpp, read by rt_local_lights.hlsli at t60 (a raw buffer). The same text is HLSL and
-// C++. [OURS: NVIDIA's lights carry their index into every pass (rt_light_match.h); the game's do not.]
+// index into it. The graphics card makes it anew in every frame that asks (rt_light_table.cs_5_0.hlsl, rt_light_table.hpp),
+// rt_local_lights.hlsli reads it at t60 (a raw buffer). The same text is HLSL and C++.
+// [OURS OP-023: that there is a table: NVIDIA's lights carry their index into every pass (rt_light_match.h); the game's do not.]
+// Hash cells filled by a counting sort [NV: vk_gltf_renderer ec55fd4 shaders/caustics_grid.slang, src/caustics.cpp:395-408],
+// a torch in each of the at most 8 cells it touches [NV: GPU Gems 3 ch. 32, 32.1.2].
 //
 // Four words: the byte the torches start at, their number, 0, 0. Then RT_LIGHT_TABLE_BUCKETS words, a bucket's first entry
 // and its number of entries (shift RT_LIGHT_TABLE_COUNT_SHIFT). Then the entries, a torch's number each. Then the torches,
@@ -14,11 +17,28 @@
 #ifndef SRC_GAMES_TWATTILA_RT_LIGHT_TABLE_H_
 #define SRC_GAMES_TWATTILA_RT_LIGHT_TABLE_H_
 
+// None of the sizes changes a picture: twice as many buckets as torches at most, a cell wider than a torch's cube, and a word
+// that holds the first of 8 entries a torch beside a count of 14 bits (a bucket's entries past it are left out).
+static const unsigned int RT_LIGHT_TABLE_TORCHES = 32768u;  // dlaa_bridge.h RT_LISTED_LIGHTS
 static const unsigned int RT_LIGHT_TABLE_HEADER_BYTES = 16u;
 static const unsigned int RT_LIGHT_TABLE_BUCKETS = 65536u;
 static const unsigned int RT_LIGHT_TABLE_COUNT_SHIFT = 18u;
 static const unsigned int RT_LIGHT_TABLE_FIRST_MASK = 262143u;
 static const unsigned int RT_LIGHT_TABLE_COUNT_MAX = 16383u;
+static const unsigned int RT_LIGHT_TABLE_ENTRIES_BYTE = RT_LIGHT_TABLE_HEADER_BYTES + (RT_LIGHT_TABLE_BUCKETS * 4u);
+static const unsigned int RT_LIGHT_TABLE_TORCHES_BYTE = RT_LIGHT_TABLE_ENTRIES_BYTE + (RT_LIGHT_TABLE_TORCHES * 8u * 4u);
+static const unsigned int RT_LIGHT_TABLE_BYTES = RT_LIGHT_TABLE_TORCHES_BYTE + (RT_LIGHT_TABLE_TORCHES * 16u);
+
+// Its maker's: one torch of the list as the helper gets it (dlaa_bridge.h RtLight: place, reach, colour, kind), and the work buffer, a
+// word a bucket and behind them one a block of buckets.
+static const unsigned int RT_LIGHT_TABLE_LISTED_BYTES = 32u;
+static const unsigned int RT_LIGHT_TABLE_BLOCK = 256u;
+static const unsigned int RT_LIGHT_TABLE_WORK_BYTES = (RT_LIGHT_TABLE_BUCKETS + (RT_LIGHT_TABLE_BUCKETS / RT_LIGHT_TABLE_BLOCK)) * 4u;
+static const unsigned int RT_LIGHT_TABLE_COUNT = 1u;    // a thread a torch
+static const unsigned int RT_LIGHT_TABLE_BLOCKS = 2u;   // a thread a bucket
+static const unsigned int RT_LIGHT_TABLE_SUMS = 3u;     // a thread a block
+static const unsigned int RT_LIGHT_TABLE_ADD = 4u;      // a thread a bucket
+static const unsigned int RT_LIGHT_TABLE_SCATTER = 5u;  // a thread a torch
 
 // What the helper writes into the light mask at texel (0, b9's tile row) of a frame whose picker chose from the whole list:
 // there no tile has a list of its own (rt_local_lights.hlsli). In a frame with tile lists that texel holds four torch numbers

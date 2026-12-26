@@ -95,8 +95,8 @@ $mutants = @(
      Edit = '(tw_host_mutant == 33 || !TorchDiOn(sliders, ray_reconstruction))' },
   @{ N = 34; Gate = 17; File = 'rt_core.hpp'; What = 'b9 without the whole list''s bit'; Anchor = '| (all_ask ? 4u : 0u)'
      Edit = '| ((all_ask && tw_host_mutant != 34) ? 4u : 0u)' },
-  @{ N = 35; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not sent'; Anchor = 'native->UpdateSubresource(objects.light_table_buffer.Get(), 0, &box, words.data(), 0, 0);'
-     Edit = 'if (tw_host_mutant != 35) native->UpdateSubresource(objects.light_table_buffer.Get(), 0, &box, words.data(), 0, 0);' },
+  @{ N = 35; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not filled'; Anchor = '      objects.light_table.Fill(native, listed_lights);'
+     Edit = "      static std::vector<dlaa_bridge::RtLight> last_lights;`n      const std::vector<dlaa_bridge::RtLight> filled = (tw_host_mutant == 94 ? last_lights : listed_lights);`n      last_lights = listed_lights;`n      if (tw_host_mutant != 35) objects.light_table.Fill(native, filled);" },
   @{ N = 36; Gate = 17; File = 'rt_core.hpp'; What = 'the place table left bound'; Anchor = 'native->PSSetShaderResources(60, 1, &no_mask);'
      Edit = 'if (tw_host_mutant != 36) native->PSSetShaderResources(60, 1, &no_mask);' },
   @{ N = 37; Gate = 17; File = 'rt_core.hpp'; What = 'the place table not bound'; Anchor = 'native->PSSetShaderResources(60, 1, &table);'
@@ -138,7 +138,11 @@ $mutants = @(
   @{ N = 56; Gate = 22; File = 'rt_scene.hpp'; What = 'the store in a frame that did not ask for it'; Anchor = 'if (runtime.smoke_light_frame != runtime.frame || '
      Edit = 'if ((tw_host_mutant != 56 && runtime.smoke_light_frame != runtime.frame) || ' },
   @{ N = 57; Gate = 22; File = 'rt_scene.hpp'; What = 'the game''s sampler not put back'; Anchor = 'post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());'
-     Edit = 'if (tw_host_mutant != 57) post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());' }
+     Edit = 'if (tw_host_mutant != 57) post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());' },
+  @{ N = 94; Gate = 17; What = 'the place table of the last frame''s list' },
+  @{ N = 95; Gate = 17; File = 'rt_core.hpp'; What = 'the trace''s passes under the game''s predicate'
+     Anchor = "  const PredicateOff predicate_off(native);`n  runtime.trace_asked = true;"
+     Edit = "  std::optional<PredicateOff> predicate_off;`n  if (tw_host_mutant != 95) predicate_off.emplace(native);`n  runtime.trace_asked = true;" }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
