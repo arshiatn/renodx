@@ -70,6 +70,12 @@ class Scene:
     def soldiers(self):
         return [draw for draw in self.draws.tolist() if draw[3] & RT_UNIT]
 
+    def soldier_clusters(self, behind):
+        """Whether each cluster number of a compact draw is a soldiers', as the helper numbers them: the draws in order, those with a flag of
+        `behind` after the others (rt_d3d12.hpp Record; seen on SEV4's plays: the grass)."""
+        draws = sorted(self.draws.tolist(), key=lambda draw: bool(draw[3] & behind))
+        return numpy.concatenate([numpy.full(draw[2] * len(self.sets[draw[0]][1]), bool(draw[3] & RT_UNIT)) for draw in draws])
+
     def man(self, draw, index):
         """The place in the request's bytes of a man's first corner, and his corners (x, y, z, fourth number)."""
         vertices = self.sets[draw[0]][0]

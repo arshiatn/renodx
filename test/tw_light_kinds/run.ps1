@@ -1,4 +1,4 @@
-# W-L3 (tests.cpp): the helper's decode of the bridge v38 kind word and of the light surface's w, dxc cs_6_5 on D3D12,
+# The helper's decode of a light's kind byte (tests.cpp), dxc cs_6_5 on D3D12,
 # on the graphics card. amd64. -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without
 # one: the main checkout's). -Out: the build and log folder (default: testbin\tw_light_kinds\<worktree>).
 param([string]$Bin = '', [string]$Out = '')

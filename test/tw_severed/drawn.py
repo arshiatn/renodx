@@ -77,8 +77,9 @@ def main(folder, severed, out_whole, out_severed, rays, truth, truth_alone):
     captured = numpy.array(captured)
     print(f"{len(chosen)} draws captured, {int(captured.sum())} men, {sum(body[3] is not None for body, drawn in zip(bodies, captured) if drawn)} of them cut, "
           f"{write(folder, whole, chosen, out_whole)} and {write(severed, world, chosen, out_severed)} triangles")
-    sever.shoot(world, bodies, rays, truth, captured)
-    sever.shoot(world, bodies, rays, truth_alone, captured, captured)
+    played = scene.Scene(out_severed)
+    sever.shoot(world, bodies, rays, truth, captured, None, played)
+    sever.shoot(world, bodies, rays, truth_alone, captured, captured, played)
 
 
 if __name__ == "__main__":
