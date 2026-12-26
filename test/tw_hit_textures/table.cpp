@@ -24,10 +24,11 @@
 //   refused the PC gives no chunk or only small ones, the card is far from full: no chunk made, let go of or asked for in 200 lists.
 //   first   an opacity source and textures of lower ids want their finest mip in the same list, room for one: the source has it.
 //   budget  cards of 8 to 32 GB with the game, the helper, the textures both have open and 1.4 GB of other programs: the budget is Remix's
-//           half of what is really free and our own, memory is short above four fifths of the card really taken; where nobody
-//           says what is free the other programs, and only they, are missing. Asked in every list, and as it ships (at most once a second).
-//           The last rows plant a fault each and must miss the bar: the shared textures counted twice, the others left out, the room in
-//           our own chunks left out, Windows' budget left out, the card asked in every list.
+//           half of what is really free and our own, what is to stay free taken off before the half; memory is short above four fifths of
+//           the card really taken; where nobody says what is free the other programs, and only they, are missing. Asked in every list, and as
+//           it ships (at most once a second). The last rows plant a fault each and must miss the bar: the shared textures counted twice, the
+//           others left out, the room in our own chunks left out, Windows' budget left out, the card asked in every list, what is to stay
+//           free left out, the same taken off after the half.
 //   other   a block of every older version, of the next one and of another size: not opened, nothing begun for it.
 //   next    pages that are to follow are opened beside those in use, and let go of where they do not come any more or others do.
 //   random  up to 8 events over 45 lists and what a row may have beside them (Arm), all from the seed: the bars of the rows.
@@ -1076,14 +1077,17 @@ struct Taken {
   uint64_t helper = 0;  // without them
   uint64_t programs = 1400;
   uint64_t windows = 0;  // what Windows lets the helper use, 0: the whole card
+  uint64_t kept = 0;     // what has to stay free of the textures (SetRoomKept): ReSTIR PT's memory to come, and 896
 };
-constexpr std::array<Taken, 7> TAKEN = {{{.card = 12288, .game = 4200, .shared = 2105, .helper = 2200},
+constexpr std::array<Taken, 9> TAKEN = {{{.card = 12288, .game = 4200, .shared = 2105, .helper = 2200},
                                          {.card = 12288, .game = 4500, .shared = 1220, .helper = 1800},
                                          {.card = 12288, .game = 9000, .shared = 2105, .helper = 2200},  // more than there is
                                          {.card = 8192, .game = 3000, .shared = 910, .helper = 1500},
                                          {.card = 16384, .game = 6799, .shared = 2105, .helper = 5461},
                                          {.card = 32768, .game = 13000, .shared = 2105, .helper = 5600},
-                                         {.card = 12288, .game = 4200, .shared = 2105, .helper = 2200, .windows = 5000}}};
+                                         {.card = 12288, .game = 4200, .shared = 2105, .helper = 2200, .windows = 5000},
+                                         {.card = 12288, .game = 4200, .shared = 2105, .helper = 2200, .kept = 455 + 896},
+                                         {.card = 8192, .game = 3000, .shared = 910, .helper = 1500, .kept = 809 + 896}}};  // more than is free
 using Fault = twattila::dlaa_helper::HitTextureFault;
 enum class CardSays : uint32_t { NEVER, EVERY_LIST, ONCE_A_SECOND };
 struct BudgetFault {
@@ -1091,11 +1095,13 @@ struct BudgetFault {
   CardSays says = CardSays::NEVER;
   size_t taken = 0;
 };
-constexpr std::array<BudgetFault, 5> BUDGET_FAULTS = {{{.fault = Fault::SHARED_TWICE},
+constexpr std::array<BudgetFault, 7> BUDGET_FAULTS = {{{.fault = Fault::SHARED_TWICE},
                                                        {.fault = Fault::OTHERS_LEFT_OUT, .says = CardSays::ONCE_A_SECOND},
                                                        {.fault = Fault::SPARE_LEFT_OUT, .says = CardSays::ONCE_A_SECOND},
                                                        {.fault = Fault::WINDOWS_LEFT_OUT, .says = CardSays::ONCE_A_SECOND, .taken = 6},
-                                                       {.fault = Fault::CARD_ALWAYS_ASKED, .says = CardSays::ONCE_A_SECOND}}};
+                                                       {.fault = Fault::CARD_ALWAYS_ASKED, .says = CardSays::ONCE_A_SECOND},
+                                                       {.fault = Fault::ROOM_LEFT_OUT, .says = CardSays::ONCE_A_SECOND, .taken = 7},
+                                                       {.fault = Fault::ROOM_AFTER_HALF, .says = CardSays::ONCE_A_SECOND, .taken = 7}}};
 constexpr uint32_t BUDGET_ROWS = 3 * TAKEN.size();
 std::string BudgetRow(uint32_t number, uint32_t process, bool trace) {
   const bool planted = number >= BUDGET_ROWS;
@@ -1112,6 +1118,7 @@ std::string BudgetRow(uint32_t number, uint32_t process, bool trace) {
     return (taken.card * MIB) - std::min(taken.card * MIB, all);
   };
   world.manager->SetSharedBytes(taken.shared * MIB);
+  world.manager->SetRoomKept(taken.kept * MIB);
   uint32_t asked = 0;
   const auto card_free = [&] {
     ++asked;
@@ -1143,7 +1150,7 @@ std::string BudgetRow(uint32_t number, uint32_t process, bool trace) {
   const uint64_t free = std::min(on_card, windows - std::min(windows, world.card.others + world.card.heap_bytes - in_chunks));
   // Never below what is there without the policy: the buffers, the pages and the opacity source whole, one raise and one cut of it.
   const uint64_t floor = manager.fixed_bytes_ + ((1408 + 1408 + 384) * KIB);
-  const uint64_t expected = std::max(std::clamp((free + manager.Used()) / 2, 32 * MIB, limit), floor);
+  const uint64_t expected = std::max(std::clamp((free - std::min(free, taken.kept * MIB) + manager.Used()) / 2, 32 * MIB, limit), floor);
   const bool as_expected = manager.BudgetBytes() == expected && manager.ShortWith(0) == (seen > card / 5 * 4)
                            && (row.says != CardSays::ONCE_A_SECOND || (asked != 0 && asked <= 1 + seconds));
   if (trace) {

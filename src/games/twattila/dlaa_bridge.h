@@ -194,8 +194,8 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 // - RT_DI_UNIFIED_HYBRID_*: that feature alone back to the hybrid (the trace request's: the primary rays and the sun, the
 //   torch DI, the fog), the others stay in the mode; a change is that feature's mode event (on or off), not a route's.
 // - RT_DI_UNIFIED_EXPECTED (the trace request; no version, a helper that does not know it ignores it): this battle's Light Bounces ask
-//   ReSTIR PT (RT_RESTIR_PT_BOUNCE). Said from the very first trace on, before any bounce did, so that what else wants the card's last
-//   memory waits for ReSTIR PT's (R-2987). Nothing else goes by it.
+//   ReSTIR PT (RT_RESTIR_PT_BOUNCE), or the whole mode will be asked once Ray Reconstruction has answered. Said from the very first trace
+//   on, before any request did, so that what else wants the card's last memory waits for ReSTIR PT's (R-2987). Nothing else goes by it.
 // Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback.
 // - RT_DI_SUN (R-2545): the sun is one more light of the torches' memory. Sent with RT_DI_LIGHTS in both requests of a frame, the
 //   trace's (every surface pixel gets a memory: RT_SUN_SHADOWS, RT_LOCAL_LIGHTS with the light mask, the light surface and the DI
@@ -483,6 +483,10 @@ constexpr uint32_t RT_GROUND_SUMS = 3;
 constexpr uint32_t RT_GROUND_LEVELS = 8;
 constexpr uint32_t RT_GROUND_MAPS = 14;
 constexpr uint32_t RT_GROUND_REFUSED = 0xFFFFFFFFu;  // Shared::rt_ground_held: this scene's hits read no materials, levels are of no use
+constexpr uint32_t RT_GROUND_LEAST_SIZE = 1024;      // texels a side of the smallest levels (rt_material_table.hpp GroundSize)
+// What `levels` of the ground's with `size` texels a side take on the card: the sums, and a depth each beside them, counted with its 32 bits, for
+// every battle map recorded so far has more than 512 m of heights (rt_terrain_bake.hpp HALF_DEPTH_HEIGHT; the campaign's have 16).
+constexpr uint64_t GroundLevelBytes(uint32_t size, uint32_t levels = RT_GROUND_LEVELS) { return uint64_t{size} * size * levels * ((8 * RT_GROUND_SUMS) + 4); }
 constexpr uint32_t RT_FRAME_TIME = 0;
 constexpr uint32_t RT_FRAME_WIND = 1;  // two
 constexpr uint32_t RT_FRAME_SNOW = 3;
@@ -606,7 +610,9 @@ struct RtRefused {
 };
 constexpr uint32_t RT_REFUSED = 256;  // a power of two; the helper holds more until these are read
 // Shared::rt_room, above them how many entries of rt_refused are written.
-constexpr uint32_t RT_ROOM_NO_MATERIALS = 1;   // not set yet (R-2988)
+// The helper takes no materials for the rays' hits: they are out for this scene, or wait until ReSTIR PT's memory is made (R-2987). While
+// it stands the add-on sends none and holds no textures for them; once it goes, the scene comes in again with them.
+constexpr uint32_t RT_ROOM_NO_MATERIALS = 1;
 constexpr uint32_t RT_ROOM_NO_STRUCTURES = 2;  // no video memory for a still mesh's structure
 constexpr uint32_t RT_ROOM_REFUSED_SHIFT = 2;
 constexpr uint32_t RT_ROOM_COUNT = UINT32_MAX >> RT_ROOM_REFUSED_SHIFT;
@@ -933,6 +939,8 @@ constexpr uint32_t RT_NRD_OFF_REFLECT_WHOLE = 16;
 // The denoiser that takes the torches and the paths together (RT_DI_NRD, or RT_DI_UNIFIED with NRD) could not be made: the add-on
 // asks neither until the textures are made again.
 constexpr uint32_t RT_NRD_OFF_PAIR = 32;
+// With RT_NRD_OFF_PAIR: for want of free video memory. The helper looks for room by itself and takes both bits back once there is.
+constexpr uint32_t RT_NRD_OFF_PAIR_ROOM = 64;
 // The upscaler (v22): NVIDIA's DLSS and Ray Reconstruction, AMD's FSR or Intel's XeSS (dlaa_helper/upscale_d3d12.hpp).
 constexpr uint32_t UPSCALER_DLSS = 0;
 constexpr uint32_t UPSCALER_FSR = 1;

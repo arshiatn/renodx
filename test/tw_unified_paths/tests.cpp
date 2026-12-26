@@ -350,7 +350,46 @@ static bool TraceWords(Scene* scene) {
     if (tw_unified_mutant == 0) std::printf("  torches %u, mode %u, cut %u: rt_di_flags 0x%X\n", input & 1, (input >> 1) & 1, input >> 2, trace->di);
     EXPECT(trace->di == (mode | (cut ? bridge_api::RT_DI_RESET : 0u)));
   }
-  return true;
+  // A set's first trace, before Ray Reconstruction has answered: the whole mode is announced, not asked; behind the answer the other way
+  // round; without the denoiser, the paths or the row, or refused: neither (R-2987).
+  torches = false;
+  auto& bridge = bridge_api::bridge;
+  const core::Settings settings = scene->settings;
+  struct First {
+    const char* what;
+    bool unified = true;
+    bool paths = true;
+    bool chosen = true;
+    bool answered = false;
+    bool reconstructing = false;
+    uint32_t want = 0;
+  };
+  bool right = true;
+  for (const First& first : {First{.what = "a set's first trace", .want = bridge_api::RT_DI_UNIFIED_EXPECTED},
+                             First{.what = "Ray Reconstruction runs", .answered = true, .reconstructing = true, .want = MODE},
+                             First{.what = "it was refused", .answered = true},
+                             First{.what = "it is not chosen", .chosen = false},
+                             First{.what = "no path tracing", .paths = false},
+                             First{.what = "the row is off", .unified = false}}) {
+    scene->settings.unified = first.unified;
+    scene->settings.path_tracing = first.paths;
+    scene->settings.ray_reconstruction = first.chosen;
+    // At rest, so that no cut is told.
+    for (int frame = 0; frame < 10; ++frame) {
+      Present(scene, 0.f);
+      bridge.reconstruction_answered = first.answered;
+      bridge.reconstructing = first.reconstructing;
+      TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    }
+    const auto trace = Asked(1);
+    const uint32_t di = (trace.has_value() ? trace->di : UINT32_MAX);
+    right = right && di == first.want;
+    if (tw_unified_mutant == 0) std::printf("  %s: rt_di_flags 0x%X (want 0x%X)\n", first.what, di, first.want);
+  }
+  bridge.reconstruction_answered = true;
+  bridge.reconstructing = true;
+  scene->settings = settings;
+  return right;
 }
 
 static bool Rows(Scene* /*scene*/) {
@@ -2305,6 +2344,33 @@ static bool NrdTorches(Scene* scene) {
   TraceAt(scene, Place::AMBIENT_OCCLUSION);
   const auto again = Asked(1);
   EXPECT(again.has_value() && (again->di & TRACE) == TRACE);
+  // Refused for want of room: not asked either, but the page says that the helper looks for it; its bits go by themselves.
+  bridge.shared->rt_nrd_off = bridge_api::RT_NRD_OFF_PAIR | bridge_api::RT_NRD_OFF_PAIR_ROOM;
+  Present(scene);
+  TraceAt(scene, Place::AMBIENT_OCCLUSION);
+  const auto waits = Asked(1);
+  const core::UnifiedState waits_state = core::UnifiedStateNow();
+  bridge.shared->rt_nrd_off = 0;
+  EXPECT(waits.has_value() && (waits->di & TRACE) == 0u && waits_state == core::UnifiedState::NO_ROOM);
+  // ReSTIR PT's own memory refused: the player's resolution until the helper sees room, though the mode is asked on. Its pipelines late: never.
+  const auto pixels_after = [&](int frames) {
+    for (int frame = 0; frame < frames; ++frame) passes(NORMAL);
+    return pixels_a_texel();
+  };
+  no_room.store(true);
+  const float refused_pixels = pixels_after(12);
+  const auto refused_trace = Asked(1);
+  const core::UnifiedState refused_state = core::UnifiedStateNow();
+  no_room.store(false);
+  const float again_pixels = pixels_after(3);
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.bounce_pt_until = 1;
+  }
+  const float late_pixels = pixels_after(12);
+  if (tw_unified_mutant == 0) std::printf("  pixels a texel: no room %g, room again %g, late %g\n", refused_pixels, again_pixels, late_pixels);
+  EXPECT(refused_trace.has_value() && (refused_trace->di & TRACE) == TRACE && refused_state == core::UnifiedState::NO_ROOM);
+  EXPECT(refused_pixels == 2.f && again_pixels == 1.f && late_pixels == 1.f);
   // The last torch gone: one frame more asks for them, without one and before the Light Bounce, and none after it. The game's own torch
   // draws have no mask then.
   EXPECT(passes(NORMAL));

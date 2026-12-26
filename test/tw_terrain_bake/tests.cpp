@@ -57,6 +57,7 @@
 #define TERRAIN_BAKE_HEADER "../../src/games/twattila/rt_terrain_bake.hpp"
 #endif
 #include TERRAIN_BAKE_HEADER
+#include "../../src/games/twattila/dlaa_bridge.h"
 
 namespace terrain = twattila::rt_terrain;
 using Microsoft::WRL::ComPtr;
@@ -1979,6 +1980,22 @@ int main(int count, char** arguments) {
     };
     const auto [whole, reference] = over(heights_of(1000.f, 0.f));
     Bar("a map of 1000 m has 32-bit depths", bake.whole_depth);
+    // What the room question counts (dlaa_bridge.h GroundLevelBytes) against the textures' own descriptions.
+    uint64_t standing = 0;
+    const auto add = [&](ID3D11Texture2D* texture, uint64_t texel_bytes) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      texture->GetDesc(&desc);
+      standing += uint64_t{desc.Width} * desc.Height * desc.ArraySize * texel_bytes;
+    };
+    for (const auto& sum : bake.sums) add(sum.Get(), 8);
+    for (const auto& view : std::span(bake.depth_views).first(bake.slices)) {
+      ComPtr<ID3D11Resource> resource;
+      ComPtr<ID3D11Texture2D> depth;
+      view->GetResource(resource.GetAddressOf());
+      if (SUCCEEDED(resource.As(&depth))) add(depth.Get(), 4);
+    }
+    Bar("the room question counts what stands", twattila::dlaa_bridge::GroundLevelBytes(bake.size, bake.slices) == standing);
+    Bar("  planted fault: counted with 16 bits of depth, it does not", uint64_t{bake.size} * bake.size * bake.slices * ((8 * terrain::SUMS) + 2) != standing);
     std::printf("  with 32-bit depths: %.0f MiB measured\n", static_cast<double>(UsedMemory() - before) / 1048576.);
     const auto differs = [&](const char* cell, const Result& result, const std::vector<float>& colours) {
       size_t changed = 0;
