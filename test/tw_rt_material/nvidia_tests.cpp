@@ -5,10 +5,10 @@
 
 // rt_material.hlsli's NVIDIA forms beside NVIDIA's own functions, on the GPU (nvidia.hlsl; R-2386, the design's section 9).
 // C the material's conversion (Donut), and what the hybrid takes of it. L the texture level (RTXPT's ray cones and its limit),
-// read through rt_hit_textures.hlsli's table; of maps read at another UV than the first; and what a coarse level's thin alpha and
-// a normal map that is not there give. S the rough shine (RTXPT's BxDF.hlsli): value, chance, directions, white furnace.
+// read through rt_hit_textures.hlsli's table; of maps read at another UV than the first; what a coarse level's thin alpha and
+// a normal map that is not there give; and how thick a leaf is (L9, dx12_forest_ray_tracing's). S the rough shine (RTXPT's BxDF.hlsli): value, chance, directions, white furnace.
 // N which normal does what (RTXPT's ShadingData.hlsli), and the side a mesh's normals lie on. Every CONTROL must be caught.
-// nvidia_tests.exe <repository> <the folder of dxcompiler.dll and dxil.dll> <RTXPT> <Donut's include folder>
+// nvidia_tests.exe <repository> <the folder of dxcompiler.dll and dxil.dll> <RTXPT> <Donut's include folder> [leaf: L9 alone]
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -224,6 +224,18 @@ void CheckPartHole(Runner* runner) {
         std::format("L8 the same of a map that is not BC1, a burning cloth, a burnt map: {:.1e} off the finest level", *std::max_element(numbers.begin() + 4, numbers.end())));
 }
 
+void CheckLeafAlpha(Runner* runner) {
+  const auto numbers = runner->Run("LeafAlpha", 12, 1, 2);
+  float worst = 0;
+  float least = 1e9f;  // of the control's plants
+  for (size_t row = 0; row < 12; ++row) {
+    worst = std::isnan(numbers[row * 2]) ? 1e9f : std::max(worst, numbers[row * 2]);
+    if (row < 10) least = std::min(least, numbers[(row * 2) + 1]);
+  }
+  Check(worst <= 1e-5f, std::format("L9 a leaf's thickness on both sides of the cut-off, 5 kinds, and a branch: {:.1e} off its own level's alpha", worst));
+  Check(least > 0.1f, std::format("L9 control, the alpha of the hit's colour: {:.2f} off at least", least));
+}
+
 void CheckGuards(Runner* runner) {
   const auto numbers = runner->Run("Guards", 13, 1, 1);
   constexpr float BAR = 0.25f + 1e-5f;
@@ -287,15 +299,18 @@ int main(int argc, char** argv) {
   const ULONGLONG start = GetTickCount64();
   gpu::Device device(argv[2]);
   Runner runner(&device, root + "\\test\\tw_rt_material\\nvidia.hlsl", {"-I", std::string(argv[3]) + "\\Rtxpt\\Shaders", "-I", argv[4]});
-  CheckConversion(&runner);
-  CheckLevels(&runner);
-  CheckScaledLevels(&runner);
-  CheckCutOut(&runner);
-  CheckPartHole(&runner);
-  CheckGuards(&runner);
-  CheckShine(&runner);
-  CheckNormals(&runner);
-  CheckMeshNormals(&runner);
+  CheckLeafAlpha(&runner);
+  if (argc == 5) {
+    CheckConversion(&runner);
+    CheckLevels(&runner);
+    CheckScaledLevels(&runner);
+    CheckCutOut(&runner);
+    CheckPartHole(&runner);
+    CheckGuards(&runner);
+    CheckShine(&runner);
+    CheckNormals(&runner);
+    CheckMeshNormals(&runner);
+  }
   std::printf("%s: %d failed; %.1f s, peak %.2f GB\n", failures == 0 ? "ALL PASS" : "FAILED", failures, double(GetTickCount64() - start) / 1000.0, tw_test::PrivateGb(true));
   return failures == 0 ? 0 : 1;
 }

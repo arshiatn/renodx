@@ -19952,6 +19952,11 @@ class RtScene12 {
       return MakePso(std::data(RT_HIT_DECODED), std::size(RT_HIT_DECODED), made);
     };
     if (hit_read_.Asked(frame, [this](auto... of) { return Buffer(of...); }, hit_read_pipeline)) {
+      // The trace binds its settings and its camera below, and fills slot->paths there, before this list runs. (rt_scene.hlsli's b0: the
+      // frame, the size.)
+      const std::array<uint32_t, 6> read_settings = {frame, 0, 0, 0, shared.rt_width, shared.rt_height};
+      list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(read_settings.size()), read_settings.data(), 0);
+      list->SetComputeRootConstantBufferView(ROOT_PATHS, slot->paths->GetGPUVirtualAddress());
       Mark(list, L"hit read");
       hit_read_.Read(list, frame, placed_capacity_, hit_materials_.JobConstants()[0], ROOT_CAPTURE_TABLE, ROOT_SCRATCH, ROOT_DISPATCH);
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());

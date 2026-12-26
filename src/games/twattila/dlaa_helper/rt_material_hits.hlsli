@@ -201,14 +201,14 @@ void TakeHitColour(SurfacePoint surface_point, inout HitMaterial result) {
 #define READ_HIT_MATERIAL(query, surface_point, ray, cone)                                                                              \
   ReadHitMaterial((query).CommittedInstanceIndex(), (query).CommittedInstanceID() + (query).CommittedGeometryIndex(),                     \
                   (query).CommittedPrimitiveIndex(), (query).CommittedTriangleBarycentrics(), (float3x3)(query).CommittedObjectToWorld3x4(), \
-                  (surface_point), (ray), (cone).width)
+                  (surface_point), (ray), (cone).width, (query).CommittedRayT())
 
 #if defined(HIT_MATERIAL_ROOM)
 #include HIT_MATERIAL_ROOM  // tests only: `bool RoomMaterial(float3 place, float3 face, out HitMaterial)`, a room's materials without the game's files
 #endif
 
 HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primitive, float2 barycentrics, float3x3 object_to_world, SurfacePoint surface_point,
-                            float3 ray, float cone_width) {
+                            float3 ray, float cone_width, float ray_length) {
   HitMaterial result = (HitMaterial)0;
   result.normals.face = surface_point.face_normal;
   result.normals.shading = surface_point.face_normal;
@@ -275,6 +275,13 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
     hit.level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, first_uvs, bias);
     if ((form & MATERIAL_TILED_DIRT) != 0u) hit.second_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, second_uvs, bias);
     hit.world_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, grounds, bias);
+    // A leaf's thickness is read where the lobe's author reads it: 16 pixels wide at the last ray's length, without the cone's scatter and
+    // the upscaler's bias [NV: dx12_forest_ray_tracing 86e32b7 shaders/renderer/raytrace_utils.h:52-58]. At the cone's own level, mostly the
+    // 16 x 16 mip after a bounce, a leaf and the holes round it are one alpha, and a third more light would pass. [OURS: a read beside the
+    // colour's, hers is one; the slope, the size and the last mip are MaterialUnitLevel's and MaterialLimitLevel's, .02 off hers in the mean.]
+    // Not counted: a cut-out's colour map is held whole (rt_material_table.hpp, DEFINE_KEEP_TOP), a finer count would only load its other maps.
+    hit.leaf_level = hit.level;
+    if (MaterialIsLeaf(kind)) hit.leaf_level = MaterialUnitLevel(16.f * CameraCone().angle * ray_length, ray, surface_point.face_normal, edges, first_uvs, 0.f);
 
     HitInputs inputs;
     inputs.material = surface.material;
@@ -390,8 +397,7 @@ MaterialSlot SlotOf(HitMaterial material, uint record_flags, float3 view) {
   } else if ((record_flags & RECORD_THIN) != 0u) {
 #endif
     through = THIN_TRANSMITTANCE;
-  } else if (material.kind == MATERIAL_KIND_LEAF || material.kind == MATERIAL_KIND_GRASS || material.kind == MATERIAL_KIND_BILLBOARD
-             || material.kind == MATERIAL_KIND_CAMPAIGN_PLANT || material.kind == MATERIAL_KIND_CAMPAIGN_TREE
+  } else if (MaterialIsLeaf(material.kind)
 #if defined(MUTANT_SLOT_BRANCH_LEAF)
              || material.kind == MATERIAL_KIND_BRANCH  // tests only
 #endif
