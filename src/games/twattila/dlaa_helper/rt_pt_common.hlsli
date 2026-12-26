@@ -57,6 +57,8 @@ RWByteAddressBuffer pt_selection : register(u112);
 #define PT_MINIMUM_THROUGHPUT g_Const.minimum_throughput
 #define PT_ROULETTE_CONTINUE g_Const.roulette_continue
 #define PT_FIRST_SKY ((g_Const.flags & PT_SKY_FIRST) != 0u)
+// The first surface's matte sky is Path-Traced Ambient's, whoever brings it: grass near the start stops the shine's too then.
+#define PT_AMBIENT_SKY ((g_Const.flags & (PT_SKY_FIRST | PT_SKY_DIRECT)) != 0u)
 #if defined(MUTANT_SKY_UNREAD)
 #define PT_SKY_READ false  // tests only
 #else
@@ -78,7 +80,7 @@ RWByteAddressBuffer pt_selection : register(u112);
 #if !defined(PT_PSR_ON)
 #define PT_PSR_ON false
 #endif
-// The frame's direct light brings the first surface's sky: not before the light memory holds it (one_memory A4, its bit 2048).
+// The frame's direct light brings the shine's sky too: not before the light memory holds both lobes. It has the matte one's (PT_SKY_DIRECT).
 #define PT_DIRECT_SKY false
 // F0 is linear in the maths, gamma 2.2 in the guide and in last frame's copy of it.
 #if defined(MUTANT_F0_NO_GAMMA)

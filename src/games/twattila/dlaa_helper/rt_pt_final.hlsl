@@ -13,6 +13,8 @@
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
 
+RWTexture2D<float4> di_sky : register(u182);  // the sky's light arriving, from the direct light's memory (rt_di_shade.hlsl; PT_SKY_DIRECT)
+
 // The light a shiny pixel shows as its two parts: `matte` still with the base colour in it, `shine` with its Fresnel. The split goes by
 // what each lobe makes of that light (a sky's vertex: of its own sky); a mirror's own draw is all shine.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:49-74, :56-61 (the direction of a path that
@@ -92,6 +94,8 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if (RTXDI_GetNextRandom(dice) < swap_odds)
 #endif
   bounce[pixel] = any(colour > 0.f) ? float4(PtDemodulate(matte, colour), positions[pixel].w) : 0.f;
+  // The memory's sky, past the dice above: it is no path's [NV: RTXDI FullSample UserInterface.cpp:359-360, its composite adds the two].
+  if ((g_Const.flags & PT_SKY_DIRECT) != 0u && any(colour > 0.f)) bounce[pixel] += float4(di_sky[pixel].rgb, 0.f);
 #if defined(MUTANT_SKY_TWICE)
   bounce[pixel] += float4(own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u][pixel].rgb, 0.f);  // tests only
 #endif

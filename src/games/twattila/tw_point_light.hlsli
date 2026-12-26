@@ -265,7 +265,6 @@ float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bo
                            );
 }
 
-#if defined(TW_POINT_LIGHT_PARTS)
 // What TwPointLight's matte part leaves out, the pixel's matte colour as the Light Bounce's composite takes it
 // (light_bounce.hlsli BounceDiffuseAlbedo); 0 without one of the two models.
 float3 TwPointLightMatteColour(TwPointLightSurface surface) {
@@ -273,6 +272,7 @@ float3 TwPointLightMatteColour(TwPointLightSurface surface) {
   return (surface.model == TW_POINT_LIGHT_SLM) ? surface.channel_2.rgb * surface.channel_2.rgb * (1.f - surface.channel_2.w) : 0.f;
 }
 
+#if defined(TW_POINT_LIGHT_PARTS)
 // The shine's colour a denoiser's input is divided by and its output multiplied with: the reflectance straight on, never
 // under 0.01 [NV: RTXDI FullSample ShadingHelpers.hlsli DemodulateSpecular, "max(0.01, specularF0)"].
 float3 TwPointLightShineColour(TwPointLightSurface surface) {

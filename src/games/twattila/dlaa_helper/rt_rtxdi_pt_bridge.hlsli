@@ -633,7 +633,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
     // FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:21-26.
     const float3 direction = PT_VERTEX_DIRECTION(normalize(position - PT_LEAVING_PLACE(surface)));
     // Grass near the start blocks the first surface's sky, as when its ray brought it (EscapedSky).
-    if (PT_FIRST_SKY && RAB_IsSurfaceValid(surface) && !FirstSkyOpen(start, direction, PT_REACH)) return false;
+    if (PT_AMBIENT_SKY && RAB_IsSurfaceValid(surface) && !FirstSkyOpen(start, direction, PT_REACH)) return false;
     return !SURFACE_OCCLUDED(start, direction, PT_REACH);
   }
   const float3 direction = PT_VERTEX_DIRECTION((position - start) / max(vertex_distance, 1e-6f));
@@ -1299,7 +1299,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       bool open;
       if (shiny) {
         // Grass near the start blocks both skies, as it blocks the matte one's ray.
-        open = !PT_FIRST_SKY || FirstSkyOpen(ray.Origin, ray.Direction, ray.TMax);
+        open = !PT_AMBIENT_SKY || FirstSkyOpen(ray.Origin, ray.Direction, ray.TMax);
         float3 matte_sky;
         PtSkies(from, ray.Direction, matte_sky, sky);
         if (mirrored) {

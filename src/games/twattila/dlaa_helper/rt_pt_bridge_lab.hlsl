@@ -31,6 +31,7 @@
 #define PT_MINIMUM_THROUGHPUT ((float)((probe_mode >> 27) & 15u) * 0.01f)
 #define PT_ROULETTE_CONTINUE (((probe_mode >> 31) != 0u) ? 0.8f : 1.f)
 #define PT_FIRST_SKY true  // the first ray's sky too goes back onto its own surface
+#define PT_AMBIENT_SKY true
 #define PT_SKY_READ true
 // -D PT_LAB_SHINE: every surface with F0 0.04; its shine's paths go back onto their own surface too.
 #if defined(PT_LAB_SHINE)

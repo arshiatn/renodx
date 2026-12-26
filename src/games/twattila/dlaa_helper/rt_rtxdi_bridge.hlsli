@@ -50,7 +50,7 @@ struct RAB_LightSample {
   uint light;  // its light (RTXDI_InvalidLightIndex: none)
   bool last;   // as RAB_LightInfo's
   float solid_angle_pdf;  // the cone's (tw_rt_di 13 reads it; RTXDI skips an analytic light's, and every light here is one)
-  float3 direction;       // SUN_LIGHT: the way toward its point (it has no position)
+  float3 direction;       // SUN_LIGHT: the way toward its point (it has no position); SKY_LIGHT: toward its part of the sky
 #endif
 #if defined(LAST_SCENE_PASS)
   bool moved;  // asked for a history whose surface moved: DiMovedSurface's
@@ -151,6 +151,9 @@ RAB_Surface DiMovedSurface(RAB_Surface history) {
 // place sees [NV: RTXPT the same file, :107]; the shadow ray goes to it from the ray origin.
 // The sun: a point of its disk, evenly over it, as the hybrid's own sun ray takes them [NV: RTXDI FullSample
 // PolymorphicLight.hlsli DirectionalLight::calcSample].
+// The sky: a direction evenly over the sphere, its position far along it from the surface's ray origin [NV: RTXDI FullSample
+// PolymorphicLight.hlsli:767-793 EnvironmentLight::CalcSample without a map's chances]: as far as the paths go (sky_range), so that they and
+// the memory ask the same ray.
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
 #if defined(LAST_SCENE_PASS)
@@ -162,6 +165,14 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
     if ((di_flags & DI_SUN) != 0u) {
       light_sample.direction = SunLightPoint(DiSunOf(light.last).toward.xyz, uv);
       light_sample.solid_angle_pdf = 1.f;
+      light_sample.light = light.index;
+      light_sample.last = light.last;
+    }
+  } else if (light.index == SKY_LIGHT) {
+    if ((di_flags & DI_SKY) != 0u) {
+      light_sample.direction = EnvDirection(uv);
+      light_sample.solid_angle_pdf = 0.0795774715f;  // 1 / (4 pi)
+      light_sample.position = surface.origin + light_sample.direction * sky_range;
       light_sample.light = light.index;
       light_sample.last = light.last;
     }
@@ -184,6 +195,29 @@ float RAB_LightSampleSolidAnglePdf(RAB_LightSample light_sample) { return light_
 #else
 float RAB_LightSampleSolidAnglePdf(RAB_LightSample light_sample) { return 0.f; }
 #endif
+#if defined(PATH_DI)
+// The sky alone can be met by a surface's own ray, so it alone shares its weight with one [NV: RTXDI FullSample RAB_LightSample.hlsli:35-38].
+bool RAB_IsAnalyticLightSample(RAB_LightSample light_sample) { return light_sample.light != SKY_LIGHT; }
+// (Asked for a light that a surface's ray met: never here, RAB_TraceRayForLocalLight.)
+void RAB_GetLightDirDistance(RAB_Surface surface, RAB_LightSample light_sample, out float3 direction, out float light_distance) {
+  direction = light_sample.direction;
+  light_distance = sky_range;
+}
+// The surface's own lobe: the matte one, as the module's rays have it for the sky (rt_rtxdi_pt_bridge.hlsli) and as the target below.
+// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md RAB_SurfaceEvaluateBrdfPdf, RAB_SurfaceImportanceSampleBrdf.
+float RAB_SurfaceEvaluateBrdfPdf(RAB_Surface surface, float3 direction) { return max(dot(surface.normal, direction), 0.f) * (1.f / 3.14159265f); }
+bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 direction) {
+  const float u = RTXDI_GetNextRandom(rng);
+  const float v = RTXDI_GetNextRandom(rng);
+  direction = CosineDirection(surface.normal, u, v);
+  return dot(surface.normal, direction) > 0.f;
+}
+// The sky's light that arrives at `surface` along `direction`, x the cosine / pi: read as the paths read it (rt_sky.hlsli), its scale the
+// receiver's own, so never kept with a sample.
+float3 SkyArriving(RAB_Surface surface, float3 direction) {
+  return SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(surface.normal) * RAB_SurfaceEvaluateBrdfPdf(surface, direction);
+}
+#else
 bool RAB_IsAnalyticLightSample(RAB_LightSample light_sample) { return true; }
 void RAB_GetLightDirDistance(RAB_Surface surface, RAB_LightSample light_sample, out float3 direction, out float light_distance) {
   direction = 0.f;
@@ -194,6 +228,7 @@ bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamp
   direction = 0.f;
   return false;
 }
+#endif
 #if defined(PATH_DI)
 // RTXDI's target: the light's game light's luminance where the surface's tile lists it (`members`), else 0 (an unlisted
 // light keeps the game's unshadowed light); NaN and negative 0. With LIGHTS_ALL every torch of the list is the pick's to light.
@@ -215,6 +250,12 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
 #endif
     return SunLightWeight(DiLightSurface(surface.texel, surface.position), -given.toward.xyz, colour, sun[uint2(1, 0)].xyz, given.light.w);
   }
+  if (light_sample.light == SKY_LIGHT) {
+    // What the pixel shows of it: the matte colour is the one its bounce is multiplied with, and di_sky goes into that.
+    const float shown = Luminance(TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * SkyArriving(surface, light_sample.direction))
+                        / light_sample.solid_angle_pdf;
+    return (shown > 0.f) ? shown : 0.f;
+  }
   // dev: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148: target 0 for a light the tile does not list; such a
   // light keeps the game's unshadowed light. The tiles list this trace's lights: one of the last trace's by its place here.
   if ((lights_in_bounce & LIGHTS_ALL) == 0u) {
@@ -231,14 +272,29 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
 #else
 float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Surface surface) { return 0.f; }
 #endif
+#if defined(PATH_DI)
+// Whether a surface's own ray meets something: never a light, for the torches are no triangles of the traced scene (FullSample's spheres are
+// not met either, RAB_LightSample.hlsli:35). The conservative ray, as FullSample's (RAB_LightSampling.hlsli:170-215), no farther than the
+// sky's own; t_min 0, for the origin is off the surface already.
+bool RAB_TraceRayForLocalLight(float3 origin, float3 direction, float t_min, float t_max, out uint light_index, out float2 uv) {
+  light_index = RTXDI_InvalidLightIndex;
+  uv = 0.f;
+  return !DiVisible(origin, origin + direction * min(t_max, sky_range));
+}
+float2 RAB_GetEnvironmentMapRandXYFromDir(float3 direction) { return EnvSquare(direction); }
+// The chance of the map's own try. Its weight is 0 with 0 of those tries, but RTXDI drops a sample whose number here is 0
+// (DI\InitialSampling.hlsli:571-575).
+float RAB_EvaluateEnvironmentMapSamplingPdf(float3 direction) { return 1.f; }
+#else
 bool RAB_TraceRayForLocalLight(float3 origin, float3 direction, float t_min, float t_max, out uint light_index, out float2 uv) {
   light_index = RTXDI_InvalidLightIndex;
   uv = 0.f;
   return false;
 }
-float RAB_EvaluateLocalLightSourcePdf(uint light_index) { return 0.f; }
 float2 RAB_GetEnvironmentMapRandXYFromDir(float3 direction) { return 0.f; }
 float RAB_EvaluateEnvironmentMapSamplingPdf(float3 direction) { return 0.f; }
+#endif
+float RAB_EvaluateLocalLightSourcePdf(uint light_index) { return 0.f; }
 #if defined(PATH_DI)
 // A ray from the surface to the sample's point of the light (DiVisible: alpha-tested, grass and smoke passed).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility.
@@ -385,6 +441,7 @@ int2 RAB_ClampSamplePositionIntoView(int2 pixel, bool previous) {
 // RtxdiApplicationBridge\RAB_LightInfo.hlsli:50 one read of the frame's index map].
 int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
   if (index == SUN_LIGHT) return ((di_flags & DI_SUN) != 0u) ? (int)SUN_LIGHT : -1;  // the one sun, the same in every trace
+  if (index == SKY_LIGHT) return ((di_flags & (current_to_previous ? DI_SKY_LAST : DI_SKY)) != 0u) ? (int)SKY_LIGHT : -1;  // and the one sky
   return (int)OtherListed(index, current_to_previous);  // NO_LISTED_LIGHT is -1
 }
 

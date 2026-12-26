@@ -282,6 +282,18 @@ void CheckPresets() {
                       with_sky.minimum_throughput, with_sky.restirPT.temporalResampling.enableVisibilityBeforeCombine,
                       unchecked.restirPT.temporalResampling.enableVisibilityBeforeCombine));
   }
+  // The direct light's memory brought the first surface's sky (PT_SKY_DIRECT): the paths hold none, so there is no shade to ask over time,
+  // and the water's paths bring their own sky beside grass, as with PT_SKY_FIRST.
+  {
+    PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true, .sky_direct = true};
+    SetPtQuality(PtQuality::MEDIUM, 1, &frame);
+    const PtConstants constants = MakePtConstants(frame);
+    const uint32_t water = PtWaterConstants(constants).flags;
+    Check(constants.flags == PT_SKY_DIRECT && constants.minimum_throughput == 0.01f && constants.restirPT.temporalResampling.enableVisibilityBeforeCombine == 0
+              && water == PT_SKY_UNREAD,
+          std::format("R-2545: the sky from the memory: flags {}, paths end below {}, shadow check {}, the water's flags {}", constants.flags, constants.minimum_throughput,
+                      constants.restirPT.temporalResampling.enableVisibilityBeforeCombine, water));
+  }
   // The shine's sky alone in the paths (PT_LOBES without PT_SKY_FIRST): its shade is asked over time too.
   {
     PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true, .lobes = true};

@@ -104,6 +104,7 @@ struct PtFrame {
   bool history = false;             // PT_HISTORY
   bool game_motion = false;         // PT_GAME_MOTION
   bool sky_first = false;           // PT_SKY_FIRST
+  bool sky_direct = false;          // PT_SKY_DIRECT
   bool lobes = false;               // PT_LOBES
   bool shine_whole = false;         // PT_SHINE_WHOLE
   bool sky_unread = false;          // PT_SKY_UNREAD
@@ -310,7 +311,7 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       .roulette_continue = frame.roulette_continue,
       .reach = frame.reach,
       .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u) | (frame.game_motion ? PT_GAME_MOTION : 0u)
-               | (frame.sky_first ? PT_SKY_FIRST : 0u) | (frame.lobes ? PT_LOBES : 0u) | (frame.shine_whole ? PT_SHINE_WHOLE : 0u)
+               | (frame.sky_first ? PT_SKY_FIRST : 0u) | (frame.sky_direct ? PT_SKY_DIRECT : 0u) | (frame.lobes ? PT_LOBES : 0u) | (frame.shine_whole ? PT_SHINE_WHOLE : 0u)
                | (frame.sky_unread ? PT_SKY_UNREAD : 0u) | (frame.psr ? PT_PSR | PT_PSR_RESAMPLED : 0u),
       .extra_mirror_bounces = frame.mirror_bounces,
       .torch_tries = frame.torch_tries,
@@ -321,7 +322,7 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
 // nothing it brings the sky, also beside grass, whose blades that ray does not meet: asked, they would leave the water black there.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/GlassPass.hlsl:147-157.
 inline PtConstants PtWaterConstants(PtConstants constants) {
-  constants.flags &= ~(PT_HISTORY | PT_SKY_FIRST);
+  constants.flags &= ~(PT_HISTORY | PT_SKY_FIRST | PT_SKY_DIRECT);
   constants.flags |= PT_SKY_UNREAD;  // nobody reads own_sky from it
   return constants;
 }

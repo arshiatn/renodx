@@ -1832,10 +1832,10 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = UNUSED_U113},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS, .BaseShaderRegister = 165,
          .OffsetInDescriptorsFromTableStart = LIGHT_PDF_WRITTEN_SMALL},
-        // The sun in the torches' memory (R-2545): u128-u132, u181.
+        // The sun and the sky in the torches' memory (R-2545): u128-u132, u181, u182.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = DI_LAST_SUN - SUN_SHARE, .BaseShaderRegister = 128,
          .OffsetInDescriptorsFromTableStart = SUN_SHARE},
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 181, .OffsetInDescriptorsFromTableStart = DI_LAST_SUN},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 2, .BaseShaderRegister = 181, .OffsetInDescriptorsFromTableStart = DI_LAST_SUN},
         // The last trace's records (R-2520): t48.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 48, .OffsetInDescriptorsFromTableStart = RECORDS_LAST},
         // NEE-AT's lists as read and its votes and inputs as written (rt_neeat.hlsli): t0 to t7, u0 to u3 of space 2.
@@ -3420,6 +3420,7 @@ class RtScene12 {
     torch_grid_made_.clear();
     di_refusal_ = {};
     di_sun_refusal_ = {};
+    di_sky_refusal_ = {};
     torch_grid_entries_ = 0;
     torch_grid_frame_ = UINT32_MAX;
 #if defined(RENODX_RTXDI_DI)
@@ -5538,6 +5539,16 @@ class RtScene12 {
                 &playback_.fog_march_handle)) {
         return false;
       }
+    }
+    // RENODX_TW_PLAY_SUN_SHARE=1 (tests): the sun's share and its colour, which no recording holds, as empty textures of the light surface's
+    // size: a play may then ask the sun in the torches' memory (RENODX_TW_PLAY_DI_FLAGS with RT_DI_SUN).
+    if (const auto surface = playback_.textures.find("light_surface");
+        surface != playback_.textures.end() && GetEnvironmentVariableW(L"RENODX_TW_PLAY_SUN_SHARE", nullptr, 0) != 0) {
+      const D3D12_RESOURCE_DESC size = surface->second->GetDesc();
+      recording::TextureHeader share = {.format = DXGI_FORMAT_R16G16_FLOAT, .width = static_cast<uint32_t>(size.Width), .height = size.Height, .slices = 1, .mips = 1};
+      if (!make("sun_share", share, &playback_.sun_share_handles[0])) return false;
+      share.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+      if (!make("sun_share_tint", share, &playback_.sun_share_handles[1])) return false;
     }
     PlayStamp("textures");
     const std::unique_ptr<dlaa_bridge::Shared> first_block = PlaybackBlock(playback_.requests.front(), 0);
@@ -7729,6 +7740,7 @@ class RtScene12 {
       sharc_refused_ = false;
       di_refusal_ = {};
       di_sun_refusal_ = {};
+      di_sky_refusal_ = {};
 #if defined(RENODX_NRD_PAIR)
       if (std::exchange(pair_.no_room, false)) {
         // So is the pair's: the add-on asks for it again once its bit is gone from rt_nrd_off.
@@ -7875,6 +7887,7 @@ class RtScene12 {
       if (mode_change) {
         di_refusal_ = {};
         di_sun_refusal_ = {};
+        di_sky_refusal_ = {};
       }
       // The last trace's frame had a Light Bounce that asked it, and the mode it belongs to still stands.
       const bool pt_asked_last = pt_asked_frame_ != UINT32_MAX && pt_asked_frame_ == unified_last_.frame && (unified_asked || pt_asked_hybrid_);
@@ -9300,13 +9313,26 @@ class RtScene12 {
 #else
         constexpr bool pt_no_sky = false;
 #endif
-        // With Path-Traced Ambient the game's own ambient is off and no direct light here brings the sky in its place (NVIDIA's split
-        // gives it to the direct light: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:359-360), so its paths do.
+        // With Path-Traced Ambient the game's own ambient is off. Its place on the first surface has the direct light's sky where this frame's
+        // memory brought one (NVIDIA's split: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:359-360), else the paths' first
+        // ray's. Always exactly one.
+        const bool pt_ambient = !pt_no_sky && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0;
+#if defined(RENODX_RTXDI_DI)
+        const bool sky_brought = di_sky_ && di_sky_frame_ == frame;
+#else
+        constexpr bool sky_brought = false;
+#endif
         PtFrame pt_frame = {.width = width,
                             .height = height,
                             .index = frame,
                             .reconstructed = (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0,
-                            .sky_first = !pt_no_sky && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0};
+                            .sky_first = pt_ambient && !sky_brought,
+                            .sky_direct = pt_ambient && sky_brought};
+#if (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)) && defined(RENODX_RTXDI_DI)
+        if (TestDiSky() == DiSkyTest::TWICE) {
+          pt_frame.sky_first = pt_ambient;
+        }
+#endif
         const auto pt_quality = PtQuality{(restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) & 3u};
         const uint32_t pt_reach_row = (restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT) & 3u;
         SetPtQuality(pt_quality, shared.rt_path_bounces, &pt_frame);
@@ -9389,7 +9415,7 @@ class RtScene12 {
             constexpr std::array<const char*, 4> REACHES = {"none", "100", "50", "25"};
             words = std::format("on: +pt_module set={} row={} bounces={} arm={} reach={}{}{}", (pt_frame.reconstructed ? "rr" : "nonrr"),
                                 QUALITIES[static_cast<uint32_t>(pt_quality)], pt_frame.bounces, static_cast<char>(pt_frame.arm), REACHES[pt_reach_row],
-                                (pt_frame.sky_first ? " sky" : ""), (pt_hybrid ? " hybrid" : ""));
+                                (pt_frame.sky_first ? " sky own" : (pt_frame.sky_direct ? " sky memory" : "")), (pt_hybrid ? " hybrid" : ""));
             if (lobes_sent) {
               words += " lobes=1";
             }
@@ -10231,10 +10257,8 @@ class RtScene12 {
           }
           pt_frame.previous_eye = pt_eyes_[0];
           pt_frame.second_previous_eye = pt_eyes_[1];
-          // 0: no end, NVIDIA's.
-          constexpr std::array<float, 4> REACH_METRES = {0.f, 100.f, 50.f, 25.f};
           if (pt_reach_row != 0) {
-            pt_frame.reach = REACH_METRES[pt_reach_row] * units_per_metre;
+            pt_frame.reach = PT_REACH_METRES[pt_reach_row] * units_per_metre;
           }
 #if defined(RENODX_PT_REUSE_TESTS)
           PtConstants pt_constants = MakePtConstants(pt_frame);
@@ -11944,8 +11968,9 @@ class RtScene12 {
       SaySunMissing(decided.sun ? "RT_DI_SUN in its DI request" : "a trace that decided it");
     }
     if (!with_sun) {
-      decided.di_pass[2] &= ~DI_SUN;
+      decided.di_pass[2] &= ~(DI_SUN | DI_SKY | DI_SKY_LAST);
     }
+    const bool with_sky = passes && (decided.di_pass[2] & DI_SKY) != 0;
 #if defined(RENODX_NRD_PAIR)
     // NRD takes the light: into this frame's Light Bounce request, or here.
     const bool nrd_asked = shared.version >= dlaa_bridge::RT_BOUNCE_STRENGTH_VERSION && (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0;
@@ -11995,6 +12020,10 @@ class RtScene12 {
 #endif
       Stamp(list, slot_index * STAMPS + 4);
       const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+      if (with_sky) {
+        // The map of this frame's sky before its first reader, in the paths' last form: the Light Bounce's own bake comes after this request.
+        BakeSky(list, sky_form_);
+      }
       BindHeaps(list);
       std::array<uint32_t, 12> torch_settings = decided.settings;
 #if defined(RENODX_NRD_PAIR)
@@ -12214,6 +12243,9 @@ class RtScene12 {
       if (passes && decided.neeat == nullptr) {
         di_frame_ = decided.frame;
         di_trace_size_ = decided.size;
+        if (with_sky) {
+          di_sky_frame_ = decided.frame;
+        }
       }
       if (decided.copy_positions) {
         ambient_frame_ = decided.frame;
@@ -12810,6 +12842,18 @@ class RtScene12 {
   // RENODX_TW_TEST_LAST_SCENE (tests): off, form R though the scene is kept; today, this frame's top level bound as the last one's (the
   // planted fault).
   enum class LastSceneTest { NONE, OFF, TODAY };
+  // RENODX_TW_TEST_DI_SKY (tests): off, the sky stays the paths'; twice, both bring it (a planted fault).
+  enum class DiSkyTest { NONE, OFF, TWICE };
+  static DiSkyTest TestDiSky() {
+    static const DiSkyTest test = [] {
+      std::array<wchar_t, 8> value = {};
+      GetEnvironmentVariableW(L"RENODX_TW_TEST_DI_SKY", value.data(), static_cast<DWORD>(value.size()));
+      const std::wstring_view word = value.data();
+      if (word == L"off") return DiSkyTest::OFF;
+      return (word == L"twice") ? DiSkyTest::TWICE : DiSkyTest::NONE;
+    }();
+    return test;
+  }
   static LastSceneTest TestLastScene() {
     static const LastSceneTest test = [] {
       std::array<wchar_t, 8> value = {};
@@ -13177,6 +13221,8 @@ class RtScene12 {
     SUN_SHARE_TINT,
     // u181: the sun of the last DI request and of this one (di_last_sun; made with the reservoirs).
     DI_LAST_SUN,
+    // u182: the sky's light out of that memory (di_sky; null without it).
+    DI_SKY_PLANE,
     // Space 2, NEE-AT's (rt_neeat.hlsli, rt_neeat_inputs.hlsl; Neeat12::WriteViews): t0 to t7, u0 to u3.
     NEEAT_READ,
     NEEAT_WRITTEN = NEEAT_READ + 8,
@@ -13234,6 +13280,7 @@ class RtScene12 {
   static_assert(LIGHT_SURFACE_PREVIOUS - CACHE_KEYS + 10 == 79);
   static_assert(DI_RESERVOIRS - CACHE_KEYS + 10 == 80);
   static_assert(DI_OFFSETS - CACHE_KEYS + 10 == 81);
+  static_assert(DI_SKY_PLANE - DI_LAST_SUN + 181 == 182);
   static_assert(DI_LIGHT - CACHE_KEYS + 10 == 82 && DI_ORIGIN - CACHE_KEYS + 10 == 84);
   static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && PAIRING - CACHE_KEYS + 10 == 88 && BOUNCE_MOTION - CACHE_KEYS + 10 == 89);
   static_assert(AO_HALF_RAW - CACHE_KEYS + 10 == 90 && AO_HALF_VIEW_Z - CACHE_KEYS + 10 == 94 && SPECULAR_OPEN - CACHE_KEYS + 10 == 96);
@@ -13332,7 +13379,8 @@ class RtScene12 {
   // The bridge version of the game's environment and of RT_REFLECTION_WHOLE: the cube's fields read and the lobes' mean
   // weight made from it on (an older host's mapped block ends before the fields).
   static constexpr uint32_t ENVIRONMENT_VERSION = 37;
-  static constexpr uint32_t PATH_AMBIENT = 262144;  // rt_path.hlsli
+  static constexpr uint32_t PATH_AMBIENT = 262144;  // rt_sky.hlsli
+  static_assert(PATH_AMBIENT == PATH_LIGHT_MEMORY);  // one bit of the trace's word: its DI request has the sky (rt_di_shade.hlsl) with the sun alone, which sets it
   static constexpr uint32_t PATH_KEEP_LIGHT = 524288;
   static constexpr uint32_t PATH_KEEP_CUBE = 1073741824;
   static constexpr uint32_t PATH_SKY_HISTORY = 131072;  // rt_path.hlsli (the trace's PATH_LIGHT_HISTORY: another request's word)
@@ -13372,6 +13420,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_NEEAT_RAYS_SHIFT = 19;
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
+  static constexpr std::array<float, 4> PT_REACH_METRES = {0.f, 100.f, 50.f, 25.f};  // RT_RESTIR_UNIFIED_RANGE_SHIFT's rows (0: no end, NVIDIA's)
   static constexpr float NO_RANGE_LIMIT = 1.0e6f;  // the longest a path's rays may be asked for [NV: RTXPT 1.9.0 IndirectPathTracer.hlsl:93 TMax; Config.h:93 1e15]
   // rt_path.hlsli's b3.
   struct PathConstants {
@@ -16928,7 +16977,7 @@ class RtScene12 {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
     device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(UNUSED_U113));
-    for (UINT descriptor = SUN_SHARE; descriptor <= DI_LAST_SUN; ++descriptor) {
+    for (UINT descriptor = SUN_SHARE; descriptor <= DI_SKY_PLANE; ++descriptor) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
     for (UINT descriptor = LATE_VISIBILITY; descriptor < LATE_END; ++descriptor) {
@@ -19050,14 +19099,17 @@ class RtScene12 {
     di_last_sun_.Reset();
     di_origin_ = {};
     di_sun_origin_ = {};
+    di_sky_.Reset();
     light_surface_previous_.Reset();
     di_frame_ = UINT32_MAX;
     di_decided_frame_ = UINT32_MAX;
     di_sun_frame_ = UINT32_MAX;
+    di_sky_frame_ = UINT32_MAX;
+    di_sky_asked_frame_ = UINT32_MAX;
   }
   void WriteNullDiViews() {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC null_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
-    for (const UINT descriptor : std::initializer_list<UINT>{DI_MEMBERS, LIGHT_SURFACE_PREVIOUS, DI_ORIGIN, DI_ORIGIN + 1, DI_SUN_ORIGIN, DI_SUN_ORIGIN + 1}) {
+    for (const UINT descriptor : std::initializer_list<UINT>{DI_MEMBERS, LIGHT_SURFACE_PREVIOUS, DI_ORIGIN, DI_ORIGIN + 1, DI_SUN_ORIGIN, DI_SUN_ORIGIN + 1, DI_SKY_PLANE}) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(descriptor));
     }
     device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
@@ -19729,6 +19781,9 @@ class RtScene12 {
     // Its sun rays' starts: the last trace with the sun in the memory.
     if (di_sun_origin_[0] && (di_sun_frame_ == UINT32_MAX || di_sun_frame_ + unused_frames < frame)) {
       release("sun in the torches' memory's", {std::addressof(di_sun_origin_[0]), std::addressof(di_sun_origin_[1])}, {DI_SUN_ORIGIN, DI_SUN_ORIGIN + 1});
+    }
+    if (di_sky_ && (di_sky_asked_frame_ == UINT32_MAX || di_sky_asked_frame_ + unused_frames < frame)) {
+      release("sky in the torches' memory's", {std::addressof(di_sky_)}, {DI_SKY_PLANE});
     }
 #endif
 #if defined(RENODX_NEEAT)
@@ -24719,6 +24774,38 @@ class RtScene12 {
       Written(sun_share_tint_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, SUN_SHARE_TINT);
       di_sun_frame_ = frame;
     }
+    // The sky there beside it, while the last frame's Light Bounce was ReSTIR PT's with Path-Traced Ambient: its paths then leave the first
+    // surface's sky to this frame's memory (PtFrame::sky_direct). In the first frame of either they bring it themselves (sky_first), and so
+    // they do without room for its plane: that costs the sky's place alone, neither the sun's nor ReSTIR PT's.
+    // [NV: RTXDI FullSample UserInterface.cpp:359-360; dxvk-remix rtx_opacity_micromap_manager.cpp:157-209]
+#if defined(RENODX_UNIFIED_PT_MODULE)
+    bool di_sky = di_sun && (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0 && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame
+                  && path_ambient_frame_ != UINT32_MAX && path_ambient_frame_ + 1 == frame;
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    di_sky = di_sky && TestDiSky() != DiSkyTest::OFF;
+#endif
+    if (di_sky && !di_sky_) {
+      const uint64_t sky_bytes = di_size.Width * di_size.Height * 8;
+      if (di_sky_refusal_.Waits(sky_bytes, frame)) {
+        di_sky = false;
+      } else if (FreeVideoRoom().bytes >= sky_bytes + VIDEO_ROOM_KEPT && WaitFor(own_value_) && Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, std::addressof(di_sky_))) {
+        di_sky_refusal_ = {};
+      } else {
+        if (di_sky_refusal_.failures == 0) {
+          slow_report_ += std::format("{}[TW ray tracing] The sky in the torches' memory has no room ({} MB with {} MB more left free): the paths bring it, tried again later.",
+                                      slow_report_.empty() ? "" : "\n", sky_bytes >> 20, VIDEO_ROOM_KEPT >> 20);
+        }
+        di_sky_refusal_.Refused(sky_bytes, frame);
+        di_sky = false;
+      }
+    }
+    if (di_sky) {
+      Written(di_sky_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, DI_SKY_PLANE);
+      di_sky_asked_frame_ = frame;
+    }
+#else
+    constexpr bool di_sky = false;
+#endif
     di = di && (listed_lights_ != 0 || di_sun || last_torch);
     if (di && !neeat) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC reservoirs_view = {
@@ -24742,6 +24829,7 @@ class RtScene12 {
 #else
     constexpr bool di = false;
     constexpr bool di_sun = false;
+    constexpr bool di_sky = false;
     constexpr bool di_nrd_asked = false;
 #endif
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
@@ -24783,6 +24871,8 @@ class RtScene12 {
 #endif
                                           | ((di_sun || (di && di_nrd_asked)) ? PATH_LIGHT_MEMORY : 0u)
                                           | (ao_hit_distance ? (nrd_ambient ? PATH_AO_SIGNAL : 0u) : (denoised_ambient ? PATH_AO_OPEN_SHARE : 0u))
+                                          // The sky as the Light Bounce reads it (its own words, below), or the memory and the paths would have two.
+                                          | (di_sky ? (PATH_AMBIENT | (path_kept_cube_ ? PATH_KEEP_CUBE : 0u)) : 0u)
                                           | ao_checkerboard_flags,
                                  .previous_positions_slice = (history_kept && !last_places_) ? trace_positions_slice_ : 0u,
                                  // The last bounce's shadow ratio: its texels, the set it wrote.
@@ -24790,6 +24880,12 @@ class RtScene12 {
 #if defined(RENODX_REGIR)
       if (di && lights_all) constants.lights_in_bounce |= LIGHTS_ALL;
 #endif
+      if (di_sky) {
+        // The sky is looked for as far as the paths go (PtFrame::reach); where they have no end 10 km, past all that is traced [NV: RTXDI
+        // FullSample PolymorphicLight.hlsli:21, :788, a number as far off].
+        const float reach = PT_REACH_METRES[(shared.rt_restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT) & 3u];
+        constants.sky_range = ((reach > 0.f) ? reach : 1.0e4f) * units_per_metre;
+      }
       if (light_ratio) {
         constants.bounce_width = ratio_size_[0];
         constants.bounce_height = ratio_size_[1];
@@ -24908,11 +25004,11 @@ class RtScene12 {
       // this frame's torches, the one with even tries. Without it Torch Light Quality's.
       const auto torch_quality = static_cast<TorchQuality>((shared.rt_di_flags >> dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT) & 7u);
 #if defined(RENODX_REGIR)
-      const DiPreset di_preset = di_sun ? WithoutSky((lights_all || listed_lights_ == 0) ? FULLSAMPLE_ULTRA : FULLSAMPLE_UNBIASED)
-                                        : TorchPreset(torch_quality, lights_all);
+      const DiPreset& sun_preset = ((lights_all || listed_lights_ == 0) ? FULLSAMPLE_ULTRA : FULLSAMPLE_UNBIASED);
+      const DiPreset di_preset = di_sun ? (di_sky ? SurfaceRayAlone(sun_preset) : WithoutSky(sun_preset)) : TorchPreset(torch_quality, lights_all);
       const char* const torch_list = (lights_all ? "the whole list" : "the tiles' lists");
 #else
-      const DiPreset di_preset = di_sun ? WithoutSky(FULLSAMPLE_UNBIASED) : TorchPreset(torch_quality, false);
+      const DiPreset di_preset = di_sun ? (di_sky ? SurfaceRayAlone(FULLSAMPLE_UNBIASED) : WithoutSky(FULLSAMPLE_UNBIASED)) : TorchPreset(torch_quality, false);
       constexpr const char* torch_list = "the tiles' lists";
 #endif
       D3D12_GPU_VIRTUAL_ADDRESS last_scene = (last_scene_valid_ ? scene_sets_[1 - scene_turn_].tlas->GetGPUVirtualAddress() : 0);
@@ -24933,6 +25029,10 @@ class RtScene12 {
                                     (di_form.scene == HistoryScene::LAST_FRAME) ? "the last frame's" : "this frame's",
                                     (di_size.Width * di_size.Height * 16) >> 20);
       }
+      if (static bool said = false; di_sky && !std::exchange(said, true)) {
+        slow_report_ += std::format("{}[TW ray tracing] The sky is in the torches' memory: one ray by each surface's own lobe, no try of the sky's map, {} MB.",
+                                    slow_report_.empty() ? "" : "\n", (di_size.Width * di_size.Height * 8) >> 20);
+      }
       const RTXDI_Parameters di_settings = MakeDiParameters(di_preset, di_form, di_test,
                                                             {.reservoirs = di_layout,
                                                              .arrays = {.initialSamplingOutputBufferIndex = (di_last_array + 1) % DI_RESERVOIR_ARRAYS,
@@ -24947,7 +25047,7 @@ class RtScene12 {
                    .size = {shared.rt_width, shared.rt_height},
                    .slot = slot_index,
                    .settings = settings,
-                   .di_pass = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats | DiHistoryFlags(di_form) | (di_sun ? DI_SUN : 0u) | di_shine
+                   .di_pass = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats | DiHistoryFlags(di_form) | (di_sun ? DI_SUN : 0u) | (di_sky ? DI_SKY : 0u) | ((di_sky && di_history && di_sky_frame_ == di_frame_) ? DI_SKY_LAST : 0u) | di_shine
                                    | ((smoke_boxes_built && smoke_scene) ? DI_SMOKE : 0u),
                                NEIGHBOR_OFFSETS - 1, di_last_array, std::bit_cast<uint32_t>(di_last_eye[0]), std::bit_cast<uint32_t>(di_last_eye[1]),
                                std::bit_cast<uint32_t>(di_last_eye[2])},
@@ -28165,6 +28265,7 @@ class RtScene12 {
     std::vector<ComPtr<ID3D12Resource>> slices;  // PlaySlices'
     std::array<uint64_t, PLAYER_HANDLES.size()> handles = {};
     std::array<uint64_t, DI_LIGHT_NAMES.size()> di_light_handles = {};
+    std::array<uint64_t, 2> sun_share_handles = {};  // RENODX_TW_PLAY_SUN_SHARE's
     // RENODX_TW_PLAY_SMOKE_LIGHT's, the two sets' (Shared::rt_volume_light, _age, _all and _torches).
     std::array<uint64_t, 2> volume_light = {};
     std::array<uint64_t, 2> volume_age = {};
@@ -28209,9 +28310,9 @@ class RtScene12 {
     for (size_t index = 0; index < DI_LIGHT_NAMES.size(); ++index) {
       block->rt_di_light[index] = playback_.di_light_handles[index];
     }
-    // The sun's share is not in a recording: such a play leaves the sun out of the memory.
-    block->rt_sun_share = 0;
-    block->rt_sun_share_tint = 0;
+    // The sun's share is not in a recording: such a play leaves the sun out of the memory (0) without RENODX_TW_PLAY_SUN_SHARE.
+    block->rt_sun_share = playback_.sun_share_handles[0];
+    block->rt_sun_share_tint = playback_.sun_share_handles[1];
     std::ranges::copy(playback_.places_handles, block->rt_places);
     // Nor are the smoke's maps recorded: without them the take's fog has no smoke (the truth by rays: a request at RT_SMOKE_QUALITY_SHIFT's highest value).
     block->rt_smoke_map = 0;
@@ -30759,6 +30860,7 @@ class RtScene12 {
   };
   MemoryRefusal di_refusal_;      // Path-Traced Torch Light's own memory (EnsureDi)
   MemoryRefusal di_sun_refusal_;  // its sun rays' starts
+  MemoryRefusal di_sky_refusal_;  // its sky's plane
 #if defined(RENODX_RTXDI_DI)
   // Path-Traced Torch Light (PT DI step 4c): its builds; the addon's light surface and DI textures (v32), the helper's
   // copy of the surface (the last DI trace's), the tiles' listed lights, RTXDI's reservoirs (three arrays) and neighbour
@@ -30817,6 +30919,9 @@ class RtScene12 {
   ComPtr<ID3D12Resource> di_last_sun_;                    // DI_LAST_SUN
   std::array<ComPtr<ID3D12Resource>, 2> di_sun_origin_;  // DI_SUN_ORIGIN (as di_origin_, made while the sun is in the memory)
   uint32_t di_sun_frame_ = UINT32_MAX;                   // the last trace that had it there
+  ComPtr<ID3D12Resource> di_sky_;                        // DI_SKY_PLANE (as di_origin_, made while the sky is in the memory)
+  uint32_t di_sky_asked_frame_ = UINT32_MAX;             // the last trace that had it there
+  uint32_t di_sky_frame_ = UINT32_MAX;                   // the last DI request that filled it
   ComPtr<ID3D12Resource> sun_share_;
   ComPtr<ID3D12Resource> sun_share_tint_;
   uint32_t di_frame_ = UINT32_MAX;  // the last DI request that ran the passes (the next trace's DI history)
@@ -31310,6 +31415,7 @@ class RtScene12 {
 #endif
 #if defined(RENODX_RTXDI_DI)
     uint32_t di_frame = UINT32_MAX;
+    uint32_t di_sky_frame = UINT32_MAX;
     uint32_t listed_frame = UINT32_MAX;
     uint32_t listed_half = 0;
     std::vector<LightPlace> listed_places;
@@ -31348,6 +31454,7 @@ class RtScene12 {
     objects.room_requests = room_requests_;
 #if defined(RENODX_RTXDI_DI)
     objects.di_frame = di_frame_;
+    objects.di_sky_frame = di_sky_frame_;
     objects.listed_frame = listed_frame_;
     objects.listed_half = listed_half_;
     objects.listed_places = listed_places_;
@@ -31416,9 +31523,11 @@ class RtScene12 {
 #endif
     di_refusal_ = {};
     di_sun_refusal_ = {};
+    di_sky_refusal_ = {};
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);
+    di_sky_frame_ = shifted(objects.di_sky_frame);
     listed_frame_ = shifted(objects.listed_frame);
     listed_half_ = objects.listed_half;
     listed_places_ = objects.listed_places;

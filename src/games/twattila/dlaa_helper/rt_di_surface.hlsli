@@ -17,6 +17,7 @@
 #define TW_POINT_LIGHT_NVIDIA_SHINE  // a real torch's (DI_NVIDIA_SHINE)
 #include "../tw_sun_light.hlsli"
 #include "./rt_di_store.hlsli"
+#include "./rt_sky.hlsli"
 #include "./rt_sun.hlsli"
 #include "./rt_sun_light.hlsli"
 
@@ -63,9 +64,17 @@ static const uint DI_HISTORY_REMIX = 1024u;
 static const uint DI_NO_TURNING = 2048u;
 // Real torches shine by NVIDIA's GGX (tw_point_light.hlsli TwPointLightNvidiaShine), not by the game's lobe.
 static const uint DI_NVIDIA_SHINE = 8192u;
+// The sky is one more light of the memory, SKY_LIGHT (never without DI_SUN) [NV: RTXDI FullSample UserInterface.cpp:359-360, the
+// direct light's memory brings the sky on what the camera sees, the paths bring it from the second surface on].
+static const uint DI_SKY = 4096u;
+// The last DI request had the sky in it too. Else this trace's sky has no place among the last trace's lights, and RTXDI's count leaves the
+// old samples, which never tried it, out for it [NV: RTXDI FullSample PrepareLightsPass.cpp:425-435, DI\TemporalResampling.hlsli:199-226].
+static const uint DI_SKY_LAST = 16384u;
 
 // The sun's index among the lights (rt_light_list.hpp SUN_LIGHT): behind every torch, the same in each trace.
 static const uint SUN_LIGHT = 32768u;
+// The sky's, behind it (rt_light_list.hpp SKY_LIGHT).
+static const uint SKY_LIGHT = 32769u;
 // The start of each DI pixel's sun rays from its position (PixelSunStart toward the disk's middle), this trace's at DiParity(),
 // the last's at the other, as di_origin has the torches' [NV: RTXDI FullSample RAB_VisibilityTest.hlsli:19-29, one start a
 // surface for every shadow ray; RTX Remix RtxdiApplicationBridge.slangh:1052-1059 keeps one of both frames, along the normal]
@@ -75,6 +84,9 @@ RWTexture2D<float4> di_sun_origin[2] : register(u129);
 // The sun as the last DI request had it: two texels (the way toward it, its colour) a half, in turns by DiParity(). Written by
 // rt_di_shade, colour 0 without the sun [NV: RTXDI FullSample RAB_LightInfo.hlsli:30, the last frame's lights kept].
 RWStructuredBuffer<float4> di_last_sun : register(u181);
+// The sky's light arriving at each render pixel by the memory's pick, without its base colour, 0 where another light was kept: rt_di_shade's,
+// for rt_pt_final.hlsl (PT_SKY_DIRECT).
+RWTexture2D<float4> di_sky : register(u182);
 
 // The reservoirs' arrays (rt_d3d12.hpp DI_RESERVOIR_ARRAYS).
 // Three arrays in turns: the last trace's shading's (the temporal reuse's history), the next the initial
@@ -90,6 +102,18 @@ RWStructuredBuffer<float4> di_last_sun : register(u181);
 // ours: the light history's two sets alternate each trace, as rt_lights writes them.
 uint DiParity() {
   return ((path_flags & PATH_AMBIENT_PARITY) != 0u) ? 0u : 1u;
+}
+
+// The start of a pixel's rays from its position, as the DI passes keep it (di_origin): where rt_lights' start (off a planar surface along the
+// normal from the depth, else toward the camera; past a hidden shape with Rays Start Past Hidden Shapes) [OURS OP-043: the depth
+// and the traced shapes are two geometries, a ray from the depth's point would meet its own surface; RTXDI's starts there with TMin
+// 0.001 (ATN 12-20, Q12)]. Ours: a half-float offset (8 bytes a pixel; at most ~0.7 mm off for StartPast's 1.5 m, under
+// SurfaceOffset's 3 mm), rounded for its first pass too, so every pass's origin is the same float.
+float3 DiRayStart(uint2 pixel, float4 position, float4 start_place, float3 normal) {
+  float3 start = StartPast(RayOrigin(start_place, normal, Planar(int2(pixel), position, normal)), start_place);
+  // On drawn ground the offset is metres (StartPlace) and its rounding past LeavingOrigin's step: that far off along the normal first.
+  if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));
+  return f16tof32(f32tof16(start - position.xyz));
 }
 
 // The sun of this trace, or `last`: of the last DI request.

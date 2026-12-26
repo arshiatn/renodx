@@ -175,6 +175,17 @@ int main() {
     }
   }
 
+  // The sky by the surface's own ray (SurfaceRayAlone): the set without its try of the sky's map, all else NVIDIA's.
+  for (const NamedSet& set : {sets[1], sets[3]}) {
+    Block words = Expected(set.preset, HISTORY_R, 0);
+    words[INITIAL + 2] = 0;
+    words[INITIAL + 8] = 0;
+    const std::string differ = Differences(words, MakeDiParameters(SurfaceRayAlone(set.preset), HISTORY_R, 0, FRAME), &count);
+    judge(count == 0 && words[INITIAL + 3] == 1, std::format("{} with the sky by the surface ray alone: {} words differ{}", set.name, count, differ));
+    Differences(words, MakeDiParameters(WithoutSky(set.preset), HISTORY_R, 0, FRAME), &count);
+    judge(count >= 1, std::format("planted, that ray left out: {} words", count));
+  }
+
   // Planted, each in one word (the torches' boost follows the frames: two).
   DiHistoryForm long_r = HISTORY_R;
   long_r.frames = HISTORY_F20.frames;

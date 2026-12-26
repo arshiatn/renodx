@@ -48,6 +48,9 @@ RT_PT_BIT PT_BODIES_SAME_SCENE = 512u;
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/SharedShaderInclude/SharedShaderInclude/PTParameters.h:49
 // sampleEnvMapOnSecondaryMiss.
 RT_PT_BIT PT_SKY_FIRST = 1024u;
+// PT_SKY_DIRECT: the frame's direct light brought that sky (di_sky, u182), and the last pass adds it to the paths'. Never with PT_SKY_FIRST.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:359-360.
+RT_PT_BIT PT_SKY_DIRECT = 2048u;
 // PT_LAST_SCENE (-D PT_BODY_POINTS=3): last frame's scene is bound beside today's (its top level, records and corners), so the
 // temporal pass takes Falcor's option for moving scenes, both halves: the light of a kept point is traced anew, and the way back is
 // asked in last frame's scene. Without it neither half.
