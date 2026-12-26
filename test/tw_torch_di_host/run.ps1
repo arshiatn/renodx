@@ -131,8 +131,8 @@ $mutants = @(
   @{ N = 52; Gate = 21; File = 'rt_core.hpp'; What = 'smoke''s own torches without their colours'; Anchor = 'air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0]'
      Edit = 'if (tw_host_mutant != 52) air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0]' },
   @{ N = 53; Gate = 21; What = 'the smoke''s store not asked after the last torch' },
-  @{ N = 54; Gate = 22; File = 'rt_core.hpp'; What = 'the store without an answer that stands'; Anchor = 'return written != 0 && request.frame - written <= dlaa_bridge::RT_VOLUME_ANSWER_FRAMES;'
-     Edit = 'return tw_host_mutant == 54 || (written != 0 && request.frame - written <= dlaa_bridge::RT_VOLUME_ANSWER_FRAMES);' },
+  @{ N = 54; Gate = 22; File = 'rt_core.hpp'; What = 'the store without an answer that stands'; Anchor = 'return written != 0 && request.frame - written <= std::min(dlaa_bridge::RT_VOLUME_ANSWER_FRAMES, request.frame - since);'
+     Edit = 'return tw_host_mutant == 54 || (written != 0 && request.frame - written <= std::min(dlaa_bridge::RT_VOLUME_ANSWER_FRAMES, request.frame - since));' },
   @{ N = 55; Gate = 22; File = 'rt_scene.hpp'; What = 'the store''s other set'; Anchor = 'const uint32_t set = static_cast<uint32_t>(runtime.frame) & 1u;'
      Edit = 'const uint32_t set = static_cast<uint32_t>(tw_host_mutant == 55 ? ~runtime.frame : runtime.frame) & 1u;' },
   @{ N = 56; Gate = 22; File = 'rt_scene.hpp'; What = 'the store in a frame that did not ask for it'; Anchor = 'if (runtime.smoke_light_frame != runtime.frame || '
@@ -153,8 +153,8 @@ $mutants = @(
   @{ N = 64; Gate = 19; File = 'rt_core.hpp'; What = 'rule 2: a radius alone changed not written'; Anchor = 'if (std::exchange(objects.real_light_row, row) != row) {'
      Edit = 'if (const auto before = std::exchange(objects.real_light_row, row); (tw_host_mutant == 64) ? (before[0] != row[0]) : (before != row)) {' },
   @{ N = 65; Gate = 19; What = 'rule 2: the radius in metres on the campaign map' },
-  @{ N = 66; Gate = 22; File = 'rt_core.hpp'; What = 'the sun by the torches'' answer'; Anchor = 'smoke_sun_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_sun_frame)'
-     Edit = 'smoke_sun_ask && answered(tw_host_mutant == 66 ? &dlaa_bridge::bridge.shared->rt_volume_frame : &dlaa_bridge::bridge.shared->rt_volume_sun_frame)' },
+  @{ N = 66; Gate = 22; File = 'rt_core.hpp'; What = 'the sun by the torches'' answer'; Anchor = 'smoke_sun_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_sun_frame, 0u)'
+     Edit = 'smoke_sun_ask && answered(tw_host_mutant == 66 ? &dlaa_bridge::bridge.shared->rt_volume_frame : &dlaa_bridge::bridge.shared->rt_volume_sun_frame, 0u)' },
   @{ N = 67; Gate = 22; File = 'rt_core.hpp'; What = 'the sun''s own store read as the torches'''; Anchor = '(smoke_sun_alone ? 8u : 0u)'
      Edit = '((smoke_sun_alone && tw_host_mutant != 67) ? 8u : 0u)' },
   @{ N = 68; Gate = 22; File = 'rt_core.hpp'; What = 'the sun asked without Ray-Traced Shadows'; Anchor = 'const bool smoke_sun_ask = StoresSmokeSun(runtime.settings) && '
@@ -166,6 +166,13 @@ $mutants = @(
   @{ N = 103; Gate = 22; File = 'rt_scene.hpp'; What = 'the ages left bound after the smoke''s draw'; Anchor = 'post_native->PSSetShaderResources(43, static_cast<UINT>(no_views.size()), no_views.data());'
      Edit = 'post_native->PSSetShaderResources(43, static_cast<UINT>(no_views.size()) - (tw_host_mutant == 103 ? 1u : 0u), no_views.data());' },
   @{ N = 104; Gate = 22; What = 'the fog before a puff with the torches'' store alone' },
+  @{ N = 105; Gate = 31; File = 'rt_core.hpp'; What = 'no store of real torches'; Anchor = 'return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights;'
+     Edit = 'return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && (tw_host_mutant != 105 || !settings.torch_real);' },
+  @{ N = 106; Gate = 31; File = 'rt_core.hpp'; What = 'real torches'' store read as a share'; Anchor = '((smoke_torches_there && torch_real) ? 32u : 0u)'
+     Edit = '((smoke_torches_there && (torch_real || tw_host_mutant == 108) && tw_host_mutant != 106) ? 32u : 0u)' },
+  @{ N = 107; Gate = 31; File = 'rt_core.hpp'; What = 'an answer from before the torches became real ones'; Anchor = 'runtime.smoke_torches_since = request.frame;'
+     Edit = 'if (tw_host_mutant != 107) runtime.smoke_torches_since = request.frame;' },
+  @{ N = 108; Gate = 31; What = 'the share of the game''s torches read as whole light' },
   @{ N = 70; Gate = 28; File = 'rt_core.hpp'; What = 'no b9 for the march in a frame that draws no torch'; Anchor = '(torch_real && listed) || AirKeepsTorches(runtime.settings))) {'
      Edit = '(torch_real && listed) || (AirKeepsTorches(runtime.settings) && tw_host_mutant != 70))) {' },
   @{ N = 71; Gate = 28; File = 'rt_core.hpp'; What = 'the air without torches where the surfaces have none'; Anchor = 'runtime.air_apart || AirKeepsTorches(runtime.settings);'

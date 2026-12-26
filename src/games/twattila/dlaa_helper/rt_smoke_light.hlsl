@@ -11,6 +11,8 @@
 // Yuksel 2021, "Fast Volume Rendering with Spatiotemporal Reservoir Resampling": the visibility alone is sampled].
 // Beside it the same average without the shadows: the game's smoke takes the share that arrives out of the two and lays it on its own torches'
 // light, added up at the puff's own place (../rt_smoke_light.hlsli) [Heitz, Hill, McGuire 2018, eq. 25].
+// Real torches have no end, so no ground cell can add them up: the light cell beside the point has picked one for it [NV: RTXDI remix branch
+// volume_integrator.slangh:28-85, :155-206], and the store holds their whole light, the fog on its way in it.
 // The sun's share is kept the same way: one ray a frame from the cell's same point, and beside its average the average of the samples there were.
 // Build (build.ps1, with its RTXDI copy: the torches' list is its builds'): dxc -T cs_6_5 -D PATH_REGIR -Fh rt_smoke_light.h
 // -Vn RT_SMOKE_LIGHT; with -T cs_6_9 -D OPACITY_MICROMAPS RT_SMOKE_LIGHT_OMM. A plain .hlsl: the add-on's CMake glob builds every
@@ -31,7 +33,10 @@ cbuffer SmokeLightPass : register(b1) {
 cbuffer SmokeLightLast : register(b2) {
   float4 smoke_last_rows[3];
   float smoke_last_near;
+  uint2 fog_cells;  // the light cells across and down (real torches)
 };
+#define FOG_CELLS_READ
+#include "./rt_fog_cells.hlsli"
 
 RWTexture2DArray<float4> smoke_light[2] : register(u0, space4);
 RWTexture2DArray<unorm float> smoke_age[2] : register(u2, space4);
@@ -44,6 +49,7 @@ static const float SMOKE_BRIGHTEST = 1000.f;       // [NV: rtx_global_volumetric
 static const uint SMOKE_PASS_TORCHES = 4u;    // the torches' grid is there
 static const uint SMOKE_PASS_SUN = 8u;        // the sun's share is asked
 static const uint SMOKE_PASS_SUN_ALONE = 16u;  // the arrays hold it alone: x the share, y its samples
+static const uint SMOKE_PASS_REAL = 32u;      // the torches are real ones, from the light cells: their whole light, and beside it its samples
 
 static const uint DIM_SMOKE_LIGHT_POINT = 51u << 12;
 static const uint DIM_SMOKE_LIGHT_PICK = 52u << 12;
@@ -52,6 +58,17 @@ static const uint DIM_SMOKE_LIGHT_PICK = 52u << 12;
 // terrain alone]. The way out meets the ground's FRONT: the game winds it front down (8,068 of 8,068 places in five recorded frames); its houses
 // are open, one-sided shells, so nothing else may be told by its side.
 bool UnderGround(uint record, bool front) { return ((records[record].z >> 16u) & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND && front; }
+
+// The ray to a lamp `way` away, `lamp_distance` metres, from the place `at` of the air. As the fog's own ray to a torch (rt_fog.cs_6_5.hlsl
+// FogLightAt): nothing of grass or smoke stops it. To its nearest hit, which tells a place under the ground.
+RayDesc LampRay(float3 at, float3 way, float lamp_distance) {
+  RayDesc ray;
+  ray.Origin = at;
+  ray.Direction = way / lamp_distance;
+  ray.TMin = 0.f;
+  ray.TMax = VisibilityReach(lamp_distance, SHADE_RAY_OFFSET);
+  return ray;
+}
 
 [numthreads(16, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -98,12 +115,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float brightness = total * ((wall_scale > 0.f) ? wall_scale : 1.f);
       const float held = min(brightness, SMOKE_BRIGHTEST) / max(brightness, 1e-30f);
       if (light_distance > 1e-3f) {
-        // As the fog's own ray to a torch (rt_fog.cs_6_5.hlsl FogLightAt): nothing of grass or smoke stops it. To its nearest hit.
-        RayDesc ray;
-        ray.Origin = at;
-        ray.Direction = picked_way / light_distance;
-        ray.TMin = 0.f;
-        ray.TMax = VisibilityReach(light_distance, SHADE_RAY_OFFSET);
+        const RayDesc ray = LampRay(at, picked_way, light_distance);
         TRACE_NEAREST_REACHING(query, ray, NO_GRASS_SMOKE)
         bool in_air = true;
         if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
@@ -115,6 +127,37 @@ void main(uint3 id : SV_DispatchThreadID) {
           in_air = !UnderGround(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedTriangleFrontFace());
         }
         if (in_air) whole = total * held;  // a blocked ray keeps it: that is the shadow
+      }
+    }
+  } else if ((smoke_pass & SMOKE_PASS_REAL) != 0u) {
+    // The torch of the light cell at or beside the point: its light at the point itself, over its chance, with one ray [NV: RTXDI remix branch
+    // volume_integrator.slangh:28-85, :155-206]. The final picks, after the neighbours' [NV: dxvk-remix a437ee8 rtx_global_volumetrics.cpp:750-771].
+    whole = 1.f;  // a frame of the mean, also where the cell picked none; only the ray to a pick finds out a point under the ground
+    float4 right, up;
+    FogCellRows(view_projection[0], view_projection[1], view_projection[3], right, up);
+    const float3 size = float3(FogCells());
+    const float3 around = (float3)(Pcg4d(uint4(cell_seed, frame, DIM_SMOKE_LIGHT_PICK)).xyz >> 8u) * exp2(-24.f) * 2.f - 1.f;
+    const float3 found = floor(SmokeCellOf(at, right, up, view_projection[3], smoke_near, FOG_CELL_RANGE) * size + around);
+    const FogPick pick = UnpackFogPick(fog_picks[1][FogCellIndex(uint3(clamp(found, 0.f, size - 1.f)))]);
+    if (pick.torch != FOG_NO_TORCH && pick.torch < listed_lights && pick.weight > 0.f) {
+      const ListedLight torch = ListedLightOf(pick.torch, false);
+      const float3 way = FogLampPoint(torch, at, pick.uv) - at;
+      const float lamp_distance = length(way);
+      const float wall_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
+      float3 colour = FogLightOn(torch, at, pick.uv) * pick.weight;
+      colour *= TorchSampleShare(colour * ((wall_scale > 0.f) ? wall_scale : 1.f));  // [NV: rtx_global_volumetrics.h:108, on the walls' light]
+      // The store's half floats end at 65,504, before that limit under the game's HDR (1000 / 0.004): held on the biggest channel, the hue
+      // stays [FORCED OP-549: hers has no such unit; NV: NRD.hlsli:831 clamps each channel there].
+      colour *= min(1.f, 65504.f / max(max(colour.r, max(colour.g, colour.b)), 1e-30f));
+      bool seen = true;
+      if (lamp_distance > LIGHT_RAY_FLOOR) {
+        const RayDesc ray = LampRay(at, way, lamp_distance);
+        TRACE_NEAREST_REACHING(query, ray, NO_GRASS_SMOKE)
+        seen = query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+        if (!seen && UnderGround(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedTriangleFrontFace())) whole = 0.f;
+      }
+      if (seen) {
+        light = float3(dot(colour, float3(0.2126f, 0.7152f, 0.0722f)), 0.5f * (colour.r - colour.b), 0.5f * colour.g - 0.25f * (colour.r + colour.b));
       }
     }
   }
@@ -152,13 +195,21 @@ void main(uint3 id : SV_DispatchThreadID) {
   float age = 0.f;
   if ((smoke_pass & 2u) != 0u) {
     // Where the cell's middle was in the last frame's store. RTX Remix also moves it by up to 0.025 cells "to break up lumpy signal caused
-    // by restir" [NV: RTXDI remix branch volume_integrator.slangh:98]; this store has no ReSTIR, each cell picks anew in every frame.
-    const float3 last = SmokeCellOf(SmokeCellPlace((float3(id) + 0.5f) / cells, camera, view_projection[0], view_projection[1], view_projection[3], smoke_near, smoke_range),
+    // by restir" [NV: RTXDI remix branch volume_integrator.slangh:98]; this store has no ReSTIR, each cell picks anew in every frame. Real
+    // torches come from such picks: the move works only through a smooth read, this one is sharp [OURS OP-443].
+    // SMOKE_HERS_MEMORY (tests): her pair whole, x and y moved [NV: volume_lighting.slangh:299-304] and the smooth read [NV: volume_integrator.slangh:98-125].
+    float3 last = SmokeCellOf(SmokeCellPlace((float3(id) + 0.5f) / cells, camera, view_projection[0], view_projection[1], view_projection[3], smoke_near, smoke_range),
                                     smoke_last_rows[0], smoke_last_rows[1], smoke_last_rows[2], smoke_last_near, smoke_range);
+#if defined(SMOKE_HERS_MEMORY)
+    last.xy = saturate(last.xy + ((float2)(Pcg4d(uint4(cell_seed, frame, DIM_SMOKE_LIGHT_PICK + 1u)).xy >> 8u) * exp2(-24.f) - 0.5f) * 0.05f / cells.xy);
+#endif
     if (all(last > 0.f) && all(last < 1.f)) {
       const float3 place = last * cells;
       float4 kept = 0.f;
       float2 kept_samples = 0.f;
+#if defined(SMOKE_HERS_MEMORY)
+      kept = SmokeStoredAt(1u - set, last, cells.z, kept_samples);
+#else
       // A camera that stands: the cell's own texel, so no read adds up a rounding. Within the smooth sampler's own step [Microsoft: d3d12.h
       // D3D12_SUBTEXEL_FRACTIONAL_BIT_COUNT 8].
       [branch]
@@ -168,6 +219,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       } else {
         kept = SmokeKept(1u - set, place, cells, kept_samples);
       }
+#endif
       age = min(SmokeAgeOf(1u - set, last, cells.z) + 1.f, (float)SMOKE_HISTORY_FRAMES);
       if (age > 1.f) {
         stored = lerp(kept, stored, 1.f / (age + SMOKE_HISTORY_OFFSET));

@@ -6,11 +6,11 @@
 // Smoke Light's six arrays and two tables (dlaa_bridge.h rt_volume_light, _age, _all, _torches) and when the add-on makes them, by its own code: the page's
 // values -> rt_scene::SettingsOf -> Configure -> dlaa_bridge::Prepare.
 // Without them two arrays with their age for the sun's share alone (PrepareOptions::volume_sun), wherever the rays shadow the sun.
-// 1. the rule, on the processor: made at Game's Look, also with Path-Traced Torch Light; none at Real, without the torches, without
-//    their light in smoke, at Simple, and at Auto until the helper has said what Auto is; the row is open exactly where Ultra makes them;
-// 2. on the graphics card, frame by frame at 4K Ultra (and Low, Medium, Low), the player switching: made, kept, given back at Real (Windows' count of this
-//    process's video memory falls by the arrays), made again; the same for the torches; a graphics card reset (the fence at all ones)
-//    and another device make them anew, or none if it is Real then. Windows counts a texture from its first use by the card on: new
+// 1. the rule, on the processor: made at Game's Look and at Real; none without the torches, without their light in smoke, at Simple,
+//    and at Auto until the helper has said what Auto is; the row is open exactly where Ultra makes them;
+// 2. on the graphics card, frame by frame at 4K Ultra (and Low, Medium, Low), the player switching: made, kept, also at Real, given back at Simple (Windows' count of
+//    this process's video memory falls by the arrays), made again; the same for the torches; a graphics card reset (the fence at all ones)
+//    and another device make them anew, or none if it is Simple then. Windows counts a texture from its first use by the card on: new
 //    arrays that nothing cleared are not in the count (run.ps1's mutant not_cleared).
 // The helper is this program under the helper's name: it holds the bridge's handles, answers the empty set before each new one
 // (dlaa_bridge.h set_exchange) and ends with the session.
@@ -105,7 +105,7 @@ void Rules() {
   };
   row("Ultra, the game's torches", {}, ultra);
   row("Ultra, Path-Traced Torch Light at Game's Look", Page::Paths(1.f), ultra);
-  row("Torch Light at Real", Page::Paths(REAL), NONE);
+  row("Torch Light at Real", Page::Paths(REAL), ultra);
   Page page = Page::Paths(REAL);
   page.upscaler.ray_reconstruction = 0.f;
   row("Real chosen, but no Ray Reconstruction for it", page, ultra);
@@ -155,7 +155,7 @@ void Rules() {
   sun_row("before the first trace: its cells need no traced size, but Smoke Light's are to come", {}, false);
   scene::internal::runtime.traced_size = RENDER_SIZE;
   sun_row("Smoke Light on", {}, false);
-  sun_row("Torch Light at Real", Page::Paths(REAL), true);
+  sun_row("Torch Light at Real", Page::Paths(REAL), false);
   page = {};
   page.rays.smoke_light = SIMPLE;
   sun_row("Simple", page, true);
@@ -177,7 +177,7 @@ void Rules() {
   page.rays.local_lights = 0.f;
   sun_row("without the torches", page, true);
   scene::internal::smoke_light_installed = false;
-  sun_row("a game without the smoke's shaders", Page::Paths(REAL), false);
+  sun_row("a game without the smoke's shaders", page, false);
   scene::internal::smoke_light_installed = true;
 }
 
@@ -267,26 +267,29 @@ void Switches() {
     return all;
   };
   const Page looks = Page::Paths(1.f);
-  Page real = Page::Paths(REAL);
-  real.rays.sun_shadows = 0.f;  // so that nothing of the store is left; with them: below
+  const Page real = Page::Paths(REAL);
+  Page off = looks;
+  off.rays.smoke_light = SIMPLE;
+  off.rays.sun_shadows = 0.f;  // so that nothing of the store is left; with them: below
   Page no_torches = looks;
   no_torches.rays.local_lights = 0.f;
   no_torches.rays.sun_shadows = 0.f;
 
-  Check(frame(game, real) && none(), "2 a start at Real: none");
+  Check(frame(game, off) && none(), "2 a start at Simple: none");
   const uint64_t without = game.Memory();
   Check(frame(game, looks) && made(game), std::format("2 Game's Look: six arrays, {} x {} x {}, and two tables", ultra[0], ultra[1], ultra[2]));
   const uint64_t with = game.Memory();
   const uint32_t generation = bridge.shared->generation;
   ID3D11Texture2D* const kept = bridge.rt_volume_light[0].texture.Get();
   Check(frame(game, looks) && bridge.shared->generation == generation && bridge.rt_volume_light[0].texture.Get() == kept, "2 the next frame keeps them");
-  Check(frame(game, real) && none() && bridge.shared->generation != generation, "2 switched to Real: given back");
+  Check(frame(game, real) && made(game) && bridge.shared->generation == generation && bridge.rt_volume_light[0].texture.Get() == kept, "2 switched to Real: the same arrays");
+  Check(frame(game, off) && none() && bridge.shared->generation != generation, "2 switched to Simple: given back");
   const uint64_t given_back = game.Memory();
   constexpr uint64_t PROMISED_MB = 1229;  // 1.2 GB, the row's tooltip and README
   const uint64_t texels_mb = (((uint64_t{ultra[0]} * ultra[1] * ultra[2] * (8 + 1 + 4)) + (uint64_t{bridge_api::RT_SMOKE_TABLE_WIDTH} * bridge_api::RT_SMOKE_TABLE_HEIGHT * 16)) * 2) >> 20;
   Check(with >= without + texels_mb && with <= without + PROMISED_MB && given_back <= without + 8,
-        std::format("2 video memory: {} MB at Real, {} MB at Game's Look (+{}; the texels alone are {}), {} MB back at Real", without, with, with - without, texels_mb, given_back));
-  Check(frame(game, looks) && made(game), "2 back at Game's Look: made again");
+        std::format("2 video memory: {} MB at Simple, {} MB at Game's Look (+{}; the texels alone are {}), {} MB back at Simple", without, with, with - without, texels_mb, given_back));
+  Check(frame(game, real) && made(game), "2 Real: made again");
   Check(frame(game, no_torches) && none(), "2 the torches switched off: given back");
   Check(frame(game, looks) && made(game), "2 the torches on again: made again");
   Page picked = looks;
@@ -303,12 +306,13 @@ void Switches() {
     Check(frame(game, picked) && made(game, cells), std::format("2 {}: made anew, {} x {} x {}", name, cells[0], cells[1], cells[2]));
   }
 
-  // The sun's own arrays: Real with Ray-Traced Shadows, Simple, and what does not make them anew.
-  const Page sunny = Page::Paths(REAL);
-  Check(frame(game, sunny) && sun_made(game), "2 Real with Ray-Traced Shadows: the sun's own arrays alone");
+  // The sun's own arrays: Simple with Ray-Traced Shadows, at either torch light, and what does not make them anew.
+  Page simple = real;
+  simple.rays.smoke_light = SIMPLE;
+  Check(frame(game, simple) && sun_made(game), "2 Simple with Ray-Traced Shadows, at Real: the sun's own arrays alone");
   const uint32_t sun_generation = bridge.shared->generation;
   scene::internal::runtime.traced_size = {1920, 1080};
-  Page simple = looks;
+  simple = looks;
   simple.rays.smoke_light = SIMPLE;
   Check(frame(game, simple) && sun_made(game) && bridge.shared->generation == sun_generation, "2 Simple at another step of the upscaler: the same set");
   scene::internal::runtime.traced_size = RENDER_SIZE;
@@ -330,11 +334,11 @@ void Switches() {
   const uint32_t before_reset = bridge.shared->generation;
   Check(reset(), "2 the fence at all ones");
   Check(frame(game, looks) && made(game) && bridge.shared->generation != before_reset, "2 after a reset: made anew");
-  Check(frame(game, real) && none() && reset() && frame(game, real) && none(), "2 a reset at Real: none");
-  Check(frame(game, looks) && made(game), "2 Game's Look after it: made");
+  Check(frame(game, off) && none() && reset() && frame(game, off) && none(), "2 a reset at Simple: none");
+  Check(frame(game, looks) && made(game), "2 Ultra after it: made");
   const Device second;
   Check(frame(second, looks) && made(second), "2 another device: made on that one");
-  Check(frame(second, real) && none() && frame(second, looks) && made(second), "2 switched there: given back, made again");
+  Check(frame(second, off) && none() && frame(second, looks) && made(second), "2 switched there: given back, made again");
   bridge_api::Shutdown();
 }
 

@@ -60,7 +60,7 @@ float4 SmokeFogBefore(float3 world, float2 pixel) {
         const float4 stored = SmokeStored(at);
         sun += weight * SmokeSunOf(stored, at);
         [branch]
-        if ((rt_fog_state.x & 2u) != 0u) light += weight * SmokeStoredColour(stored.xyz);
+        if ((rt_fog_state.x & 2u) != 0u) light += weight * SmokeTorchesOf(stored.xyz, at);
         weights += weight;
       }
       // Fog past the store's end has no shadow and no torch [NV: :204-214 lets the fog go on there without light; CryEngine, Volumetric Fog: out of

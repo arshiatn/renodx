@@ -70,7 +70,9 @@ namespace twattila::dlaa_bridge {
 // v91 (R-2412): the Light Bounce's Strength for the helper, at the block's end (rt_bounce_strength).
 // v94 (R-2386): the surfaces of what moves, behind the placed draws' in <name>_materials, whose layout changes with it, and
 // the values of its corners, at the block's end (rt_moving_values).
-constexpr uint32_t VERSION = 94;
+// v98 (no bytes, R-2522): with real torches (RT_LIGHT_REAL) the store of torch light holds their whole light, from the light cells. An older
+// helper would leave it dark: refused.
+constexpr uint32_t VERSION = 98;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -228,7 +230,8 @@ constexpr uint32_t RT_DI_UNIFIED_EXPECTED = 16384;
 // game is ahead of the graphics card (up to 3 frames [MS: IDXGIDevice1::SetMaximumFrameLatency, the default]). So the add-on takes
 // an answer for a promise while it is younger than 8 frames, RTX Remix's window for what comes late from another thread with its
 // frame's number: kMaxFramesInFlight x 2 [NV: dxvk-remix a437ee8 rtx_objectpicking.cpp:28-31, rtx_utils.h:50]; a broken promise reads
-// the light that set was written with last.
+// the light that set was written with last. With real torches (RT_LIGHT_REAL, v98) the set holds their whole light, out of the light cells of
+// rt_fog_cells.hlsli, and rt_volume_torches is not written; no memory for those cells: no answer.
 constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
 // Torch Light Quality, three bits beside RT_DI_LIGHTS (no version of their own: an older helper ignores them): which of RTXDI's presets the
 // torches' passes run, by rt_di_presets.hpp TorchQuality's numbers; 0: the torches' own set, as before the bits.
@@ -1477,7 +1480,7 @@ struct Shared {
   uint32_t rt_ground_held = 0;
   uint32_t rt_ground_padding = 0;  // the block ends on 8 bytes
   // v87. The addon's, beside rt_volume_light's two sets: the brightness of the torches at the same points without their shadows, averaged
-  // alike (R16G16_FLOAT, the light's size; y the share of frames with a sample of the sun), and the torches (R32G32B32A32_UINT,
+  // alike (R16G16_FLOAT, the light's size; y the share of frames with a sample of the sun; x with real torches theirs), and the torches (R32G32B32A32_UINT,
   // RT_SMOKE_TABLE_WIDTH x RT_SMOKE_TABLE_HEIGHT); 0: none, as in a store of the sun alone.
   uint64_t rt_volume_all[2] = {};
   uint64_t rt_volume_torches[2] = {};

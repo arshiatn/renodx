@@ -127,6 +127,25 @@ class Passes {
     return static_cast<size_t>(cell[0]) + (static_cast<size_t>(in_.size[0]) * (cell[1] + (static_cast<size_t>(in_.size[1]) * cell[2])));
   }
 
+  // rt_light_point.hlsli LightPoint of a real light.
+  static Vector Lamp(const Vector& origin, const Torch& torch, const std::array<double, 2>& random) {
+    const Vector to_center = torch.place - origin;
+    const double squared = Dot(to_center, to_center);
+    const double radius_squared = std::min(torch.radius * torch.radius, 0.99 * squared);
+    if (!(torch.radius > 0.) || !(squared > radius_squared)) return torch.place;
+    const double distance = std::sqrt(squared);
+    const Vector axis = to_center * (1. / distance);
+    const double share = radius_squared / ((1. + std::sqrt(1. - (radius_squared / squared))) * squared) * (1. - random[1]);
+    const double sine_squared = share * (2. - share);
+    // Where round the axis the point lies follows rt_scene.hlsli's DiskPoint; the fog's curve over the lamp's way does not feel it.
+    const Vector helper = (std::abs(axis[1]) < 0.999) ? Vector{0., 1., 0.} : Vector{1., 0., 0.};
+    const Vector tangent = Cross(helper, axis) * (1. / Length(Cross(helper, axis)));
+    const Vector other = Cross(axis, tangent);
+    const double angle = 6.283185307179586 * random[0];
+    const Vector direction = (axis * (1. - share)) + (((tangent * std::cos(angle)) + (other * std::sin(angle))) * std::sqrt(sine_squared));
+    return origin + (direction * ((distance * (1. - share)) - std::sqrt(std::max(radius_squared - (squared * sine_squared), 0.))));
+  }
+
  private:
   static constexpr double ROUNDING = 1e-5;       // of a sum
   static constexpr double PLACE_ROUNDING = 1e-4;  // of a cell
@@ -204,25 +223,6 @@ class Passes {
     return PlaceAt({(cell[0] + share[0]) / in_.size[0], (cell[1] + share[1]) / in_.size[1], (cell[2] + share[2]) / in_.size[2]});
   }
   Vector Point(const Cell& cell) const { return Within(cell, {Draw(cell, KIND_PICK), Draw(cell, KIND_PICK + 1u), Draw(cell, KIND_PICK + 2u)}); }
-
-  // rt_light_point.hlsli LightPoint of a real light.
-  static Vector Lamp(const Vector& origin, const Torch& torch, const std::array<double, 2>& random) {
-    const Vector to_center = torch.place - origin;
-    const double squared = Dot(to_center, to_center);
-    const double radius_squared = std::min(torch.radius * torch.radius, 0.99 * squared);
-    if (!(torch.radius > 0.) || !(squared > radius_squared)) return torch.place;
-    const double distance = std::sqrt(squared);
-    const Vector axis = to_center * (1. / distance);
-    const double share = radius_squared / ((1. + std::sqrt(1. - (radius_squared / squared))) * squared) * (1. - random[1]);
-    const double sine_squared = share * (2. - share);
-    // Where round the axis the point lies follows rt_scene.hlsli's DiskPoint; the fog's curve over the lamp's way does not feel it.
-    const Vector helper = (std::abs(axis[1]) < 0.999) ? Vector{0., 1., 0.} : Vector{1., 0., 0.};
-    const Vector tangent = Cross(helper, axis) * (1. / Length(Cross(helper, axis)));
-    const Vector other = Cross(axis, tangent);
-    const double angle = 6.283185307179586 * random[0];
-    const Vector direction = (axis * (1. - share)) + (((tangent * std::cos(angle)) + (other * std::sin(angle))) * std::sqrt(sine_squared));
-    return origin + (direction * ((distance * (1. - share)) - std::sqrt(std::max(radius_squared - (squared * sine_squared), 0.))));
-  }
 
   double Target(uint32_t number, const std::array<double, 2>& random, const Vector& place) const {
     const Torch& torch = in_.torches[number];

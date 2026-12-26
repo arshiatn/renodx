@@ -61,4 +61,10 @@ float TorchSampleShare(float3 light) {
 }
 float3 TorchSampleKept(float3 light) { return light * TorchSampleShare(light); }
 
+// Red, green and blue out of the brightness (Rec. 709's weights), Co and Cg that the smoke's store of light keeps.
+float3 SmokeStoredColour(float3 stored) {
+  const float middle = stored.x - 0.1404f * stored.y - 1.4304f * stored.z;  // of red and blue
+  return max(middle + float3(stored.y, 2.f * stored.z, -stored.y), 0.f);
+}
+
 #endif  // SRC_GAMES_TWATTILA_TORCH_FALLOFF_HLSLI_

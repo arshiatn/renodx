@@ -10,10 +10,10 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Out -eq '') { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_smoke_light_set' }
 $external = Join-Path $repairRoot 'external'
 $mutants = [ordered]@{
-  made_at_real = @(' && !settings.torch_real;', ';')
-  none_at_games_look = @('!settings.torch_real;', '!settings.torch_di;')
-  made_without_torches = @(' && settings.local_lights && !settings.torch_real;', ' && !settings.torch_real;')
-  made_without_their_light = @('settings.light_glow > 0.f && settings.local_lights && !settings', 'settings.local_lights && !settings')
+  none_at_real = @('settings.local_lights;', 'settings.local_lights && !settings.torch_real;')
+  none_with_torch_paths = @('settings.local_lights;', 'settings.local_lights && !settings.torch_di;')
+  made_without_torches = @(' && settings.local_lights;', ';')
+  made_without_their_light = @('settings.light_glow > 0.f && settings.local_lights', 'settings.local_lights')
 }
 if ($Step -ne 'run') {
   $embed = Join-Path $repairRoot 'build\twattila.include'
@@ -36,7 +36,7 @@ if ($Step -ne 'run') {
   $core = Join-Path $mutantRoot 'src\games\twattila\rt_core.hpp'
   $text = [IO.File]::ReadAllText($core)
   foreach ($mutant in $mutants.GetEnumerator()) {
-    $rule = 'return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && !settings.torch_real;'
+    $rule = 'return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights;'
     if (([regex]::Matches($text, [regex]::Escape($rule))).Count -ne 1) { throw 'The rule is not in rt_core.hpp exactly once' }
     $changed = $rule.Replace($mutant.Value[0], $mutant.Value[1])
     if ($changed -eq $rule) { throw "The mutant $($mutant.Key) changes nothing" }
@@ -53,10 +53,10 @@ if ($Step -ne 'run') {
   [IO.File]::WriteAllText($bridge, $text)
   $page = Join-Path $mutantRoot 'src\games\twattila\rt_scene.hpp'
   $text = [IO.File]::ReadAllText($page)
-  $greying = '!internal::torch_real_wanted.load(std::memory_order_relaxed)'
+  $greying = 'return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f;'
   if (([regex]::Matches($text, [regex]::Escape($greying))).Count -ne 1) { throw 'The greying is not in rt_scene.hpp exactly once' }
-  [IO.File]::WriteAllText($page, $text.Replace($greying, '!internal::TorchReal()'))
-  Build-Test $mutantRoot 'mutant_greyed_late.exe'
+  [IO.File]::WriteAllText($page, $text.Replace($greying, $greying.Replace(';', ' && !internal::torch_real_wanted.load(std::memory_order_relaxed);')))
+  Build-Test $mutantRoot 'mutant_greyed_at_real.exe'
   Remove-Item -LiteralPath $mutantRoot -Recurse -Force
 }
 if ($Step -eq 'build') { return }
@@ -68,10 +68,10 @@ foreach ($mutant in $mutants.Keys) {
   if ($LASTEXITCODE -ne 1) { throw "The mutant $mutant did not fail (exit $LASTEXITCODE)" }
   "PASS fault, $($mutant): " + (@($lines | Where-Object { $_.StartsWith('FAIL') }) -join ' / ')
 }
-$lines = @(& (Join-Path $Out 'mutant_greyed_late.exe') rules)
+$lines = @(& (Join-Path $Out 'mutant_greyed_at_real.exe') rules)
 $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
-if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 1 the row, Torch Light at Real')) { $lines; throw "The mutant greyed_late: not the row at Real alone (exit $LASTEXITCODE)" }
-"PASS fault, greyed_late: $($failed[0])"
+if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 1 the row, Torch Light at Real')) { $lines; throw "The mutant greyed_at_real: not the row at Real alone (exit $LASTEXITCODE)" }
+"PASS fault, greyed_at_real: $($failed[0])"
 $lines = @(Invoke-OnCard -Exe (Join-Path $Out 'mutant_not_cleared.exe') -Minutes 2 -VramGb 2 -RamGb 1)
 $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
 if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 2 video memory')) { $lines; throw "The mutant not_cleared: not the memory's row alone (exit $LASTEXITCODE)" }

@@ -16,7 +16,7 @@
 // rt_camera.hlsli smoke_store (rt_d3d12.hpp SmokeStoreWord): bit 0 the set this frame wrote; the upper half: the torches' level on
 // smoke x Torch Glow, a half.
 static const uint SMOKE_STORE_SUN = 2u;        // the sun's share is in it
-static const uint SMOKE_STORE_TORCHES = 4u;    // the torches' share is in it
+static const uint SMOKE_STORE_TORCHES = 4u;    // the torches' share is in it; without the grid below: real torches, their whole light
 static const uint SMOKE_STORE_GRID = 8u;       // the torches' grid is this frame's
 static const uint SMOKE_STORE_SUN_ALONE = 16u;  // its arrays hold the sun alone
 // (bit 5: SMOKE_STORE_BOXES, rt_camera.hlsli, SmokeOnWay's.)
@@ -35,11 +35,16 @@ float SmokeStoreNear() {
   return (near < SMOKE_STORE_RANGE) ? near : 0.f;
 }
 
+// Whether the store holds real torches: their whole light, no share of it.
+bool SmokeTorchesReal() { return (smoke_store & (SMOKE_STORE_TORCHES | SMOKE_STORE_GRID)) == SMOKE_STORE_TORCHES; }
+
 // x: the share of the torches' light that arrives at `place`, y: the sun's; moved up to 2.5 cells each way across, as smoke that a RAY
 // meets [NV: RTXDI remix branch volume_lighting.slangh:284-303, :339-341; the smoke in view is drawn and reads unmoved]; outside the
 // store 0 of what is in it [:343-364]. What the store does not hold arrives whole, as on the smoke in view.
 // Without the move in Validate (rt_path.hlsli smoke_still).
-float2 SmokeShares(float3 place) {
+// `torches`: with real torches their whole light there, in the game's unit without the smoke's level, and x is 1; else 0.
+float2 SmokeShares(float3 place, out float3 torches) {
+  torches = 0.f;
   const bool sun_stored = (smoke_store & SMOKE_STORE_SUN) != 0u;
   const bool torches_stored = (smoke_store & SMOKE_STORE_TORCHES) != 0u;
   if (!sun_stored && !torches_stored) return 1.f;
@@ -54,7 +59,9 @@ float2 SmokeShares(float3 place) {
   float2 samples;  // the torches' light without shadows; how much of the cell's sun rays counted (a point under the ground does not)
   const float4 stored = SmokeStoredAt(smoke_store & 1u, at, (float)cells.z, samples);
   const float2 sun_sums = ((smoke_store & SMOKE_STORE_SUN_ALONE) != 0u) ? stored.rg : float2(stored.a, samples.y);
-  return float2((torches_stored && samples.x > 1e-3f) ? saturate(stored.r / samples.x) : 1.f,
+  const bool real_torches = SmokeTorchesReal();
+  if (real_torches && samples.x > 1e-3f) torches = SmokeStoredColour(stored.rgb) / samples.x;  // the mean over the frames that had a sample
+  return float2((!real_torches && torches_stored && samples.x > 1e-3f) ? saturate(stored.r / samples.x) : 1.f,
                 (sun_stored && sun_sums.y > 1e-3f) ? saturate(sun_sums.x / sun_sums.y) : 1.f);
 }
 
@@ -82,10 +89,14 @@ float3 SmokeLit(float3 origin, float3 direction, float along, SmokeWords smoke, 
   const float3 place = origin + direction * along;
   float3 lit = 0.f;
   if (smoke.own_light < 1.f) {
-    const float2 shares = SmokeShares(place);
+    float3 torches;
+    const float2 shares = SmokeShares(place, torches);
     const float4 sun_light = sun[uint2(SUN_LIGHT_TEXEL, 0)];
     lit = sun_light.rgb * (smoke.sun * shares.y) + OpenSky(-direction);
-    if (shares.x > 0.f) lit += SmokeTorchesAt(place) * (shares.x * f16tof32(smoke_store >> 16u) * ((sun_light.w > 0.f) ? sun_light.w : 1.f));
+    if (shares.x > 0.f) {
+      if (!SmokeTorchesReal()) torches = SmokeTorchesAt(place);
+      lit += torches * (shares.x * f16tof32(smoke_store >> 16u) * ((sun_light.w > 0.f) ? sun_light.w : 1.f));
+    }
   }
   const float brightness = f16tof32(0x3C00u + ((smoke_store >> SMOKE_STORE_BRIGHTNESS_SHIFT) & SMOKE_STORE_BRIGHTNESS) * 8u);
   const float3 light = (base * lerp(lit, smoke.own_light, saturate(smoke.own_light)) + glowing) * brightness;
