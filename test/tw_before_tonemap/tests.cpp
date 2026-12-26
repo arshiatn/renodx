@@ -35,6 +35,7 @@
 //  S1 at 2227 x 1253 every texture of the set has its size: the inputs that, the fog a quarter of it rounded up, the torch mask that and
 //     its tiles' rows below, the output and late light's drawn two the display's; at DLAA and with the switch off all the display's.
 //  S2 one set for a change of the mode, none for a menu, a cut or a still battle; a cold start at that size: two, at half: one.
+//     The mode changed in a menu: the set stays through it and the battle's first frame, its one exchange comes with the second.
 //  S3 an exchange of the size alone: the output and late light's drawn two are the same textures under new handles, the others new and
 //     zero; the helper's empty set says that another follows; frame generation's next frame is a reset, the upscaler's none.
 //  S4 what Ray Reconstruction answered outlasts it; another option's change does not keep it.
@@ -778,6 +779,12 @@ int main(int count, char** arguments) {
     main_camera.position = {0.f, 0.f, -5.f};
     battle(balanced, 2);
     CHECK("S2", sets_since(logged) == 0);
+    // The mode changed in a menu.
+    present_sized(balanced);
+    for (int index = 0; index < 3; ++index) present_sized(performance);
+    CHECK("S2", sets_since(logged) == 0 && input_size() == ODD);
+    battle(performance);
+    CHECK("S2", sets_since(logged) == 0 && input_size() == ODD && drawn_size() == DISPLAY);
     battle(performance, 3);
     CHECK("S1", sized_as(HALF) && drawn_size() == HALF);
     CHECK("S2", sets_since(logged) == 1);
