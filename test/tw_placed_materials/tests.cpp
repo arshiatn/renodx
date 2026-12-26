@@ -38,7 +38,9 @@
 //   decoded  each writer of the dump, 225 hits in two states of weather and instance: colour, normal, gloss, specular colour, F0 and cut as the
 //            game's pixel shader draws them from the same textures, address modes and constants, tw_rt_material's bars; all 13 layouts; the
 //            geometric normal and the shading one toward the ray; a hit of last frame's scene has no surface.
-//            Faults (run.ps1's, in the helper): roles, address, corners, last_scene.
+//            All sixteen pairs of address modes. With DXR 1.2, where a hit reads once with the game's own sampler out of the heap.
+//            Faults (run.ps1's, in the helper): roles, address, address_axes, corners, last_scene.
+//   decoded_dxr11   the same with DXR 1.1 (RENODX_TW_NO_DXR12), whose builds pick one of the static samplers. Faults: address, address_axes.
 //   counted  40 s of a still view: every texture the hits read keeps its finest mip. Faults: not_counted, slice.
 // The ground (rt_terrain_join.hlsli at a hit):
 //   ground   tiles of ground, one of the sea's bed and two squares that are neither (a wall whose word holds a mask's bits, a masked leaf), met
@@ -992,7 +994,8 @@ class SmoothMaps {
     const float wave = std::sin(6.2831853f * ((static_cast<float>(1u + (noise & 1u)) * u) + (static_cast<float>(1u + ((noise >> 1u) & 1u)) * v) + (static_cast<float>((noise >> 8u) & 255u) / 256.f)));
     return static_cast<uint8_t>(std::lround((alpha ? 180.f : 128.f) + ((alpha ? 70.f : 90.f) * wave)));
   }
-  void Make(ID3D11Device* device, UINT side, UINT mips) {
+  // `modes`: of wrap, mirror, clamp and border, for each axis by itself.
+  void Make(ID3D11Device* device, UINT side, UINT mips, uint32_t modes = 3) {
     for (uint32_t map = 0; map < MATERIAL_MAPS; ++map) {
       const bool array = map == MATERIAL_MAP_DECAL_DIFFUSES || map == MATERIAL_MAP_DECAL_NORMALS;
       const UINT slices = (array ? static_cast<UINT>(decode_bench::SLICES) : 1u);
@@ -1016,9 +1019,10 @@ class SmoothMaps {
       Check(device->CreateTexture2D(&desc, data.data(), &texture), "a smooth map");
       Check(device->CreateShaderResourceView(texture.Get(), nullptr, views_[map].ReleaseAndGetAddressOf()), "a smooth map's view");
     }
+    samplers_.resize(size_t{modes} * modes);
     for (uint32_t index = 0; index < samplers_.size(); ++index) {
-      constexpr std::array<D3D11_TEXTURE_ADDRESS_MODE, 3> MODES = {D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_CLAMP};
-      const D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = MODES[index % 3], .AddressV = MODES[index / 3], .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = 100.f};
+      constexpr std::array<D3D11_TEXTURE_ADDRESS_MODE, 4> MODES = {D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_BORDER};
+      const D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = MODES[index % modes], .AddressV = MODES[index / modes], .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = 100.f};
       Check(device->CreateSamplerState(&desc, &samplers_[index]), "a smooth map's sampler");
     }
   }
@@ -1043,7 +1047,7 @@ class SmoothMaps {
 
  private:
   std::array<ComPtr<ID3D11ShaderResourceView>, MATERIAL_MAPS> views_;
-  std::array<ComPtr<ID3D11SamplerState>, 9> samplers_;
+  std::vector<ComPtr<ID3D11SamplerState>> samplers_;
 };
 
 // A triangle of one writer: the words of its corners and its instance, placed so that the scene's eye is where the case has it.
@@ -1081,7 +1085,7 @@ struct WriterCase {
     const material::Map map = material::ReadMap(*reflection, *family, writer.form);
     form = map.form;
     material::internal::maps.insert_or_assign(writer.hash, map);
-    turn = writer.hash % 9u;
+    turn = writer.hash % 144u;  // over all of 9 pairs and of 16
 
     std::mt19937 rng((static_cast<uint32_t>(&run - decode_bench::RUNS.data() + 1) * 7919u) ^ writer.hash);
     made = decode_bench::MakeCase(shader.layout, run, &rng);
@@ -1221,9 +1225,14 @@ std::vector<helper::HitReadDecoded> TraceCase(Scene* scene, WriterCase* writer, 
 // Whether each of the writers' surfaces reads at a path's hit as the game's own pixel shader draws it: tw_rt_material's bars (D1, D2), with
 // the words, textures, address modes and constants that came through the add-on, the bridge and the helper.
 int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
+  const std::string_view wanted = (GetEnvironmentVariableW(L"RENODX_TW_NO_DXR12", nullptr, 0) == 0 ? "DXR 1.2" : "DXR 1.1");
+  if (const std::string status = bridge_api::bridge.shared->rt_status; status.find(wanted) == std::string::npos) {
+    std::printf("  BAD: this cell is for %s, the helper: %s\n", wanted.data(), status.c_str());
+    return 1;
+  }
   decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
   SmoothMaps maps;
-  maps.Make(scene->device.Get(), 64, 1);
+  maps.Make(scene->device.Get(), 64, 1, 4);
   scene->grass_whole = true;
   scene->surfaces.grass_fade = -1.f;
   scene->kept_frames = 1;
@@ -2726,9 +2735,9 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 18> CELLS = {"decoded", "counted", "ground", "shroud", "rock", "curved", "fade", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
+  constexpr std::array<std::string_view, 19> CELLS = {"decoded", "decoded_dxr11", "counted", "ground", "shroud", "rock", "curved", "fade", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | counted | ground | shroud | rock | curved | fade | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | counted | ground | shroud | rock | curved | fade | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth";
   const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
   const bool refuses = cell.starts_with("refused");
@@ -2760,6 +2769,9 @@ int main(int argc, char** arguments) {
   if (cell == "moving_whole") {
     SetEnvironmentVariableW(L"RENODX_TW_NO_CLUSTERS", L"1");
   }
+  if (cell == "decoded_dxr11") {
+    SetEnvironmentVariableW(L"RENODX_TW_NO_DXR12", L"1");
+  }
   static Scene scene;
   if (cell == "ground") {
     scene.sea_tile = Ground::SEA_TILE;
@@ -2774,8 +2786,8 @@ int main(int argc, char** arguments) {
     Sleep(20);
   }
   ++scene.frame;
-  if (cell == "decoded" || cell == "counted" || cell == "ground" || cell == "shroud" || cell == "rock" || cell == "curved" || cell == "fade" || cell.starts_with("moving")) {
-    const auto run = (cell == "decoded" ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "shroud" ? &ShroudCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : cell == "fade" ? &FadeCell : &MovingCell);
+  if (cell.starts_with("decoded") || cell == "counted" || cell == "ground" || cell == "shroud" || cell == "rock" || cell == "curved" || cell == "fade" || cell.starts_with("moving")) {
+    const auto run = (cell.starts_with("decoded") ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "shroud" ? &ShroudCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : cell == "fade" ? &FadeCell : &MovingCell);
     const int code = run(&scene, arguments[1]);
     bridge_api::Shutdown();
     std::fflush(stdout);

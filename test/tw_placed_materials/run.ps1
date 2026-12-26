@@ -9,7 +9,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
+      [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -57,9 +57,12 @@ $HelperFaults = @(
   @{ Name = 'row_off'; Cells = 'play'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('return materials_on_ && hit_materials_.Made();', 'return hit_materials_.Made();')) },
   @{ Name = 'roles'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('return MaterialTexture(hit_materials[material].textures[map], slice);',
       'return MaterialTexture(hit_materials[material].textures[(map + 1u) % MATERIAL_MAPS], slice);')) },
-  # Every texture read with wrap.
-  @{ Name = 'address'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('const uint2 address = uint2(word >> MATERIAL_ADDRESS_SHIFT, word >> (MATERIAL_ADDRESS_SHIFT + 2u)) & 3u;',
-      'const uint2 address = 0u;')) },
+  # Every texture read with wrap; with U's mode for V and V's for U: in the builds with a sampler heap and in those without.
+  @{ Name = 'address'; Cells = 'decoded,decoded_dxr11'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(@('NonUniformResourceIndex(MaterialSampler(word))', '0u'),
+      @('const uint2 address = uint2(word >> MATERIAL_ADDRESS_SHIFT, word >> (MATERIAL_ADDRESS_SHIFT + 2u)) & 3u;', 'const uint2 address = 0u;')) },
+  @{ Name = 'address_axes'; Cells = 'decoded,decoded_dxr11'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(
+      @('NonUniformResourceIndex(MaterialSampler(word))', 'NonUniformResourceIndex((MaterialSampler(word) >> 2u) | ((MaterialSampler(word) & 3u) << 2u))'),
+      @('const uint2 address = uint2(word >> MATERIAL_ADDRESS_SHIFT, word >> (MATERIAL_ADDRESS_SHIFT + 2u)) & 3u;', 'const uint2 address = uint2(word >> (MATERIAL_ADDRESS_SHIFT + 2u), word >> MATERIAL_ADDRESS_SHIFT) & 3u;')) },
   # Wiring: the second and third corners' words the other way round.
   @{ Name = 'corners'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);',
       'float3(1.f - barycentrics.x - barycentrics.y, barycentrics.yx), place);')) },
