@@ -3,13 +3,17 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's parts 12-17, 19 and 23-30 and 33: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
+// tests.cpp's parts 12-17, 19, 23-30, 33 and 35: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
 // where tests.cpp reads it.
 #if defined(PROBE_LAST_SCENE)
 #define LAST_SCENE_PASS
 #define PROBE_BIAS_RAY
 #elif defined(PROBE_MOVED)
 #define LAST_SCENE_PASS
+#endif
+#if defined(PROBE_GRADIENT)
+#define TW_POINT_LIGHT_PARTS
+#define DI_GRADIENT
 #endif
 #if defined(PROBE_TORCH)
 #include "../../src/games/twattila/dlaa_helper/rt_path.hlsli"
@@ -20,11 +24,42 @@
 #include "../../src/games/twattila/dlaa_helper/rt_di_surface.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_rtxdi_bridge.hlsli"
 #endif
+#if defined(PROBE_GRADIENT)
+#include "../../src/games/twattila/dlaa_helper/rt_di_confidence.hlsli"
+#endif
 
 RWStructuredBuffer<float4> probe_in : register(u0, space9);   // two a thread
 RWStructuredBuffer<float4> probe_out : register(u1, space9);
 
-#if defined(PROBE_TORCH)
+#if defined(PROBE_GRADIENT)
+// What rt_di_gradient.hlsl estimates from its picks: every torch of the last list and of this one at the block's own surface, this trace's
+// with a ray, the last's without (nothing stood before a torch then).
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  if (any(id.xy >= confidence_grid)) return;
+  const uint shown = block_surface[id.xy].w >> 28u;
+  if (shown == NO_BLOCK_SURFACE) return;
+  SceneRayFlags();
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy * GRADIENT_BLOCK + uint2(shown % GRADIENT_BLOCK, shown / GRADIENT_BLOCK)), true);
+  const float3 last_eye = any(di_last_eye != 0.f) ? di_last_eye : sun[uint2(1, 0)].xyz;
+  float2 before = 0.f;
+  float2 now = 0.f;
+  float3 matte, shine;
+  float2 brightness;
+  [loop]
+  for (uint last_torch = 0u; last_torch < listed_lights_last; ++last_torch) {
+    DiPairLight(surface.texel, surface.position, last_torch, true, DiLightOf(last_torch, true).place.xyz, 1.f, last_eye, matte, shine, brightness);
+    before += brightness;
+  }
+  [loop]
+  for (uint torch = 0u; torch < listed_lights; ++torch) {
+    const float3 place = DiLightOf(torch, false).place.xyz;
+    DiPairLight(surface.texel, surface.position, torch, false, place, 1.f, last_eye, matte, shine, brightness);
+    if (DiVisible(surface.origin, place)) now += brightness;
+  }
+  gradient[0][id.xy] = min(float4(abs(before - now), max(before, now)) * GRADIENT_SCALE, GRADIENT_MOST);
+}
+#elif defined(PROBE_TORCH)
 // TorchLight (rt_path.hlsli) at a point, frame after frame (from 1), summed by block of BLOCK_FRAMES frames: a block's
 // (sum, sum of squares, the exact light: every light's LightArriving where its ray gets through, frame 1 alone). PROBE_LIST: the
 // lights of the whole list (else b4's: a repository without one).
