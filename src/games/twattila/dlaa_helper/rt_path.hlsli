@@ -555,7 +555,8 @@ void CacheCell(float3 world, float3 normal, out uint slot, out uint key) {
 // the first match in probe order, read past empty slots, so a slot the resolve freed never hides a key behind it (a
 // hidden key was claimed again: ~0.5 % of the cells lived twice in game states, their places by the exchanges' order).
 // False: entry is the window's last slot (no caller reads it). [OFFICIAL: SHaRC 1.8.3 HashGridCommon.h:289-313, Find:
-// `[loop]`, the first match, HASH_GRID_LIMIT_EMPTY_SLOTS 0 by default, :97-98.] CACHE_FIND_UNROLLED (T4's trial, not
+// `[loop]`, the first match, HASH_GRID_LIMIT_EMPTY_SLOTS 0 there, :97-98; SHaRC itself sets 2, SharcCommon.h:134-135, and
+// ends at the fourth empty slot: not taken, a key can lie behind them.] CACHE_FIND_UNROLLED (T4's trial, not
 // shipped): the window's keys loaded at once, downward so the lowest match wins [OURS: one memory latency on a miss
 // for up to 8 live registers; ships only if T4 finds it faster with regs/t not above base].
 bool CacheFindKey(uint slot, uint key, out uint entry) {
