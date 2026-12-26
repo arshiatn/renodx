@@ -148,6 +148,7 @@
 #include "../tw_device.hpp"
 #include "../tw_forward_surface.hpp"
 #include "../tw_fxc_cache.hpp"
+#include "../tw_lobe_normal.hpp"
 
 #include "src/games/twattila/fast_geometry_shader.hpp"
 #include "src/games/twattila/object_motion.hpp"
@@ -5137,8 +5138,12 @@ static void BeginSurfaceFrame(int frame, bool surfaces) {
 //                triangle's normal within 0.1 degrees on 99.9 % (CONTROL: none without the camera).
 //            L2  the guides, in the bridge's formats, where the draw is the final surface, its alpha planted at 0.1, 0.5 and 1 in turn over
 //                guides of what stands behind: both albedos and the roughness = behind x (1 - alpha) + the terms in double from that surface x
-//                alpha within 1 step of their format, the normal its own within 1e-3 at every alpha; 0 bytes changed elsewhere (nothing
-//                drawn, or something nearer). CONTROLS: without the depth's test; its colours whole at every alpha; its normal mixed too.
+//                alpha within 1 step of their format, so the F0 (its light, not its code, mixed), the normal its own within 1e-3 at every
+//                alpha; 0 bytes changed elsewhere (nothing drawn, or something nearer). Its reflection's answer planted in rows of four: none,
+//                12.5 m, no ray left, the sky. With one the hit distance is that (0 where no ray left) and the normal, the specular
+//                albedo's too, the one the lobe is drawn about (tw_lobe_normal.hpp); without, the rule of a surface no ray left and the
+//                normal as drawn. CONTROLS: without the depth's test; its colours whole at every alpha; its normal mixed too; the
+//                answer's distance left out; the ground's F0 left; the lobe's normal not taken.
 //            L7  switched off: no texture. Also none bound for the next moving draw, nor for a draw that blends.
 //            Then the same with The Dawnless Days' three builds, but for L8 (the targets' clears, no shader's).
 struct RopeShader {
@@ -5417,14 +5422,29 @@ static void TestSurface(const RopeShader& rope) {
                                                           .Texture2D = {.MipLevels = 1}};
   ComPtr<ID3D11ShaderResourceView> depth_srv;
   Require(SUCCEEDED(device->CreateShaderResourceView(depth_texture.Get(), &depth_srv_desc, depth_srv.GetAddressOf())), "the final depth's view");
+  constexpr std::array<float, 4> ANSWERS = {0.f, 12.5f, -1.f, 65504.f};  // dlaa_bridge.h rt_late_reflection's w, a row each
+  ComPtr<ID3D11ShaderResourceView> planted_answer;
+  {
+    std::vector<DirectX::PackedVector::XMHALF4> texels(PIXELS);
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) texels[pixel] = DirectX::PackedVector::XMHALF4(0.5f, 0.5f, 0.5f, ANSWERS[(pixel / WIDTH) % ANSWERS.size()]);
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                       .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = WIDTH * 8};
+    ComPtr<ID3D11Texture2D> texture;
+    Require(SUCCEEDED(device->CreateTexture2D(&desc, &data, texture.GetAddressOf()))
+                && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, planted_answer.GetAddressOf())), "the planted answers");
+  }
   struct Guided {
     std::string control;  // empty: the shader as it is
     Change change;
   };
   for (const Guided& row : {Guided{}, Guided{"without the depth's test", {" || !MotionDepthMatches(asfloat(drawn.x), t_depth[id.xy])", ""}},
                             Guided{"its colours whole at every alpha", {"const float cover = surface.alpha;", "const float cover = 1.f;"}},
-                            Guided{"its normal mixed too", {"normals[id.xy] = float4(surface.normal, -2.f);",
-                                                            "normals[id.xy] = float4(normalize(lerp(normals[id.xy].xyz, surface.normal, cover)), -2.f);"}}}) {
+                            Guided{"its normal mixed too", {"normals[id.xy] = float4(normal, -2.f);",
+                                                            "normals[id.xy] = float4(normalize(lerp(normals[id.xy].xyz, normal, cover)), -2.f);"}},
+                            Guided{"the answer's distance left out", {"(reflection.w != 0.f) ? max(reflection.w, 0.f) : RrHitDistanceWithoutRay", "RrHitDistanceWithoutRay"}},
+                            Guided{"the ground's F0 left", {"lerp(pow(specular_f0[id.xy].rgb, 2.2f), f0, cover)", "pow(specular_f0[id.xy].rgb, 2.2f)"}},
+                            Guided{"the lobe's normal not taken", {"if (reflection.w != 0.f) normal = ", "if (false) normal = "}}}) {
     const bool control = !row.control.empty();
     std::vector<Change> changes;
     if (control) changes.push_back(row.change);
@@ -5432,13 +5452,15 @@ static void TestSurface(const RopeShader& rope) {
     Require(!control || changes[0].found == 1, "the control's text");
     ComPtr<ID3D11ComputeShader> shader;
     Require(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf())), "the guides' shader");
-    constexpr std::array<DXGI_FORMAT, 4> GUIDE_FORMATS = {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
-    constexpr std::array<UINT, 4> GUIDE_BYTES = {4, 4, 8, 1};
+    constexpr std::array GUIDE_FORMATS = {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                          DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM};
+    constexpr std::array<UINT, GUIDE_FORMATS.size()> GUIDE_BYTES = {4, 4, 8, 1, 2, 4};
     // What stands behind: values each format holds.
-    constexpr std::array<std::array<float, 4>, 4> BEHIND = {{{0.25f, 0.5f, 0.75f, 1.f}, {0.75f, 0.25f, 0.0625f, 1.f}, {0.f, 1.f, 0.f, 0.f}, {51.f / 255.f}}};
-    std::array<ComPtr<ID3D11Texture2D>, 4> guides;
-    std::array<ComPtr<ID3D11UnorderedAccessView>, 4> guide_views;
-    std::array<ID3D11UnorderedAccessView*, 4> uavs = {};
+    constexpr std::array<std::array<float, 4>, GUIDE_FORMATS.size()> BEHIND = {{{0.25f, 0.5f, 0.75f, 1.f}, {0.75f, 0.25f, 0.0625f, 1.f}, {0.f, 1.f, 0.f, 0.f}, {51.f / 255.f},
+                                                                                 {3.5f}, {102.f / 255.f, 51.f / 255.f, 204.f / 255.f, 1.f}}};
+    std::array<ComPtr<ID3D11Texture2D>, GUIDE_FORMATS.size()> guides;
+    std::array<ComPtr<ID3D11UnorderedAccessView>, GUIDE_FORMATS.size()> guide_views;
+    std::array<ID3D11UnorderedAccessView*, GUIDE_FORMATS.size()> uavs = {};
     for (size_t guide = 0; guide < guides.size(); ++guide) {
       const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = GUIDE_FORMATS[guide],
                                          .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
@@ -5447,15 +5469,15 @@ static void TestSurface(const RopeShader& rope) {
       context->ClearUnorderedAccessViewFloat(guide_views[guide].Get(), BEHIND[guide].data());
       uavs[guide] = guide_views[guide].Get();
     }
-    const std::array<ID3D11ShaderResourceView*, 3> inputs = {surface[se::MATERIAL].Get(), planted_drawn.Get(), depth_srv.Get()};
+    const std::array<ID3D11ShaderResourceView*, 4> inputs = {surface[se::MATERIAL].Get(), planted_drawn.Get(), depth_srv.Get(), planted_answer.Get()};
     context->OMSetRenderTargets(0, nullptr, nullptr);
     context->CSSetShader(shader.Get(), nullptr, 0);
     context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
-    context->CSSetUnorderedAccessViews(0, 4, uavs.data(), nullptr);
+    context->CSSetUnorderedAccessViews(0, static_cast<UINT>(uavs.size()), uavs.data(), nullptr);
     context->CSSetConstantBuffers(0, 1, guides_buffer.GetAddressOf());
     context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
     context->ClearState();
-    std::array<std::vector<uint8_t>, 4> given;
+    std::array<std::vector<uint8_t>, GUIDE_FORMATS.size()> given;
     for (size_t guide = 0; guide < guides.size(); ++guide) given[guide] = ReadTexture(guides[guide].Get(), GUIDE_BYTES[guide]);
     // An R11G11B10_FLOAT texel's channel and how far apart two values are there.
     const auto channel = [&given](size_t guide, size_t pixel, size_t at) {
@@ -5470,9 +5492,14 @@ static void TestSurface(const RopeShader& rope) {
     size_t ours = 0;
     size_t behind = 0;
     size_t changed = 0;
-    std::array<double, 4> worst = {};
+    size_t bent = 0;             // whose lobe is not about their normal as drawn
+    size_t other_distances = 0;  // or another F0 alpha than 0
+    std::array<double, 5> worst = {};
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
       const auto& own_surface = third_frame[pixel];
+      uint16_t distance = 0;
+      std::memcpy(&distance, &given[4][pixel * 2], 2);
+      const std::array<uint8_t, 4> f0_code = {given[5][pixel * 4], given[5][(pixel * 4) + 1], given[5][(pixel * 4) + 2], given[5][(pixel * 4) + 3]};
       const float own = own_surface.depth;
       const double cover = own_drawn[(pixel * 8) + 7] / 255.0;
       uint32_t word = 0;
@@ -5482,13 +5509,13 @@ static void TestSurface(const RopeShader& rope) {
       std::memcpy(halves.data(), &given[2][pixel * 8], 8);
       if (!final_surface) {
         behind += (own != se::NOT_DRAWN ? 1u : 0u);
-        bool same = halves == std::array<uint16_t, 4>{0, 0x3C00, 0, 0} && given[3][pixel] == 51;
+        bool same = halves == std::array<uint16_t, 4>{0, 0x3C00, 0, 0} && given[3][pixel] == 51 && distance == 0x4300 && f0_code == std::array<uint8_t, 4>{102, 51, 204, 255};
         for (size_t axis = 0; axis < 3; ++axis) same = same && channel(0, pixel, axis)[0] == BEHIND[0][axis] && channel(1, pixel, axis)[0] == BEHIND[1][axis];
         changed += (same ? 0u : 1u);
         continue;
       }
       ++ours;
-      const auto& normal = own_surface.normal;
+      const float answer = ANSWERS[(pixel / WIDTH) % ANSWERS.size()];
       const double linear = (own_surface.roughness < 0.05 ? 0.0 : std::sqrt(0.0064 / std::max(std::pow(1.0 - own_surface.roughness, 2.0), 0.0625)));
       const std::array<double, 4> place = {(((pixel % WIDTH) + 0.5) / WIDTH * 2.0) - 1.0, 1.0 - (((pixel / WIDTH) + 0.5) / HEIGHT * 2.0), 0.5, 1.0};
       std::array<double, 4> world = {};
@@ -5497,8 +5524,18 @@ static void TestSurface(const RopeShader& rope) {
       }
       std::array<double, 3> to_eye = {};
       for (size_t axis = 0; axis < 3; ++axis) to_eye[axis] = guides_constants.eye[axis] - (world[axis] / world[3]);
-      const double away = std::sqrt((to_eye[0] * to_eye[0]) + (to_eye[1] * to_eye[1]) + (to_eye[2] * to_eye[2]));
-      const double c = std::abs((normal[0] * to_eye[0]) + (normal[1] * to_eye[1]) + (normal[2] * to_eye[2])) / away;
+      const tw_test::Vector view = tw_test::Unit(to_eye);
+      tw_test::Vector normal = own_surface.normal;
+      if (answer != 0.f) {
+        const bool plane_known = tw_test::Dot(own_surface.triangle_normal, own_surface.triangle_normal) > 0.0;
+        normal = tw_test::ExpectedNormal((plane_known ? own_surface.triangle_normal : normal), normal, view).normal;
+        bent += (tw_test::Dot(normal, own_surface.normal) < 0.999 ? 1u : 0u);
+      }
+      // No ray left a surface whose guide says under 0.25: the sky's (rr_specular.hlsli RrHitDistanceWithoutRay).
+      const float want_distance = (answer != 0.f ? std::max(answer, 0.f) : (linear < 0.25 ? 65504.f : 0.f));
+      const bool at_the_rule = answer == 0.f && std::abs(linear - 0.25) < 1e-5;
+      other_distances += ((!at_the_rule && DirectX::PackedVector::XMConvertHalfToFloat(distance) != want_distance) || f0_code[3] != 0 ? 1u : 0u);
+      const double c = std::abs(tw_test::Dot(normal, view));
       // EnvBRDFApprox2 (DLSS-RR Integration Guide's appendix), alpha the linear roughness squared.
       const double a = linear * linear;
       const double a3 = a * a * a;
@@ -5519,13 +5556,15 @@ static void TestSurface(const RopeShader& rope) {
         worst[0] = std::max(worst[0], std::abs(diffuse[0] - mixed(BEHIND[0][axis], own_surface.albedo[axis] * (1.0 - own_surface.reflectance))) / diffuse[1]);
         worst[1] = std::max(worst[1], std::abs(specular[0] - mixed(BEHIND[1][axis], its_specular)) / specular[1]);
         worst[2] = std::max(worst[2], std::abs(DirectX::PackedVector::XMConvertHalfToFloat(halves[axis]) - normal[axis]));
+        worst[4] = std::max(worst[4], std::abs(f0_code[axis] - (255.0 * std::pow(mixed(std::pow(double{BEHIND[5][axis]}, 2.2), f0), 1.0 / 2.2))));
       }
       worst[3] = std::max(worst[3], std::abs(given[3][pixel] - (255.0 * mixed(BEHIND[3][0], std::min(linear, 1.0)))));
     }
-    const auto told = std::format("{} pixels its own: diffuse {:.3f}, specular {:.3f}, roughness {:.3f} steps, normal {:.2e} off at most; {} others changed, {} "
-                                  "drawn over", ours, worst[0], worst[1], worst[3], worst[2], changed, behind);
+    const auto told = std::format("{} pixels its own: diffuse {:.3f}, specular {:.3f}, roughness {:.3f}, F0 {:.3f} steps, normal {:.2e} off at most, {} bent, {} another hit "
+                                  "distance; {} others changed, {} drawn over", ours, worst[0], worst[1], worst[3], worst[4], worst[2], bent, other_distances, changed, behind);
     // The card cuts a value to its format: up to one whole step, and the double's own last bits over it.
-    const bool right = ours > PIXELS / 50 && behind > PIXELS / 1000 && changed == 0 && worst[0] <= 1.01 && worst[1] <= 1.01 && worst[3] <= 1.0 && worst[2] <= 1e-3;
+    const bool right = ours > PIXELS / 50 && behind > PIXELS / 1000 && changed == 0 && worst[0] <= 1.01 && worst[1] <= 1.01 && worst[3] <= 1.0 && worst[2] <= 1e-3
+                       && worst[4] <= 1.0 && bent > PIXELS / 1000 && other_distances == 0;
     Check(right != control, (control ? "T-SURFACE L2 CONTROL " + row.control + ": seen" : std::string("T-SURFACE L2 the guides")), told);
   }
 

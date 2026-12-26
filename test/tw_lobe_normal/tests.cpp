@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_lobe_normal.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -58,7 +59,10 @@ constexpr double DONUT_SHARE = 0.2;
     }                                                         \
   } while (false)
 
-using Vector = std::array<double, 3>;
+using tw_test::Dot;
+using tw_test::Sum;
+using tw_test::Unit;
+using tw_test::Vector;
 
 // probe.hlsl's.
 struct Triple {
@@ -73,82 +77,14 @@ struct Answer {
 };
 static_assert(sizeof(Triple) == 36 && sizeof(Answer) == 28);
 
-double Dot(const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
-
-// a + b x scale
-Vector Sum(const Vector& a, const Vector& b, double scale) {
-  return {a[0] + (b[0] * scale), a[1] + (b[1] * scale), a[2] + (b[2] * scale)};
-}
-
-Vector Unit(const Vector& a) { return Sum({}, a, 1.0 / std::sqrt(Dot(a, a))); }
-
 Vector Widened(const std::array<float, 3>& a) { return {a[0], a[1], a[2]}; }
 
 std::array<float, 3> Stored(const Vector& a) {
   return {static_cast<float>(a[0]), static_cast<float>(a[1]), static_cast<float>(a[2])};
 }
 
-// HLSL's reflect.
-Vector Reflected(const Vector& direction, const Vector& normal) { return Sum(direction, normal, -2.0 * Dot(direction, normal)); }
-
-// NVIDIA's own steps and names, dxvk-remix a437ee8 math.slangh:528-599, Copyright (c) 2023-2024 NVIDIA CORPORATION, MIT License
-// (docs/licenses/RTX_REMIX_DONUT_LICENSE.txt); `bent`: whether the normal had to turn.
-Vector RemixBentNormal(const Vector& geometry_normal, const Vector& shading_normal, const Vector& view_direction, bool* bent) {
-  const Vector incident = Sum({}, view_direction, -1.0);
-  const double geometry_dot_incident = std::max(0.0, Dot(geometry_normal, incident));
-  const double least_geometry_dot_reflection = std::min(0.98 * geometry_dot_incident, 0.01);
-  *bent = !(Dot(geometry_normal, Reflected(view_direction, shading_normal)) >= least_geometry_dot_reflection);
-  if (!*bent) return shading_normal;
-  const Vector tangent_vector = Sum(shading_normal, geometry_normal, -Dot(shading_normal, geometry_normal));
-  const double tangent_length = std::sqrt(Dot(tangent_vector, tangent_vector));
-  if (tangent_length <= 1e-8) return geometry_normal;
-  const Vector tangent = Sum({}, tangent_vector, 1.0 / tangent_length);
-  const double tangent_dot_incident = Dot(tangent, incident);
-  const double root = std::sqrt(std::max(0.0, (tangent_dot_incident * tangent_dot_incident) + (geometry_dot_incident * geometry_dot_incident)
-                                                  - (least_geometry_dot_reflection * least_geometry_dot_reflection)));
-  double slope = 0.0;
-  if (tangent_dot_incident >= 0.0) {
-    const double denominator = geometry_dot_incident + least_geometry_dot_reflection;
-    if (denominator <= 1e-8) return geometry_normal;
-    slope = (tangent_dot_incident + root) / denominator;
-  } else {
-    const double denominator = root - tangent_dot_incident;
-    if (denominator <= 1e-8) return geometry_normal;
-    slope = (geometry_dot_incident - least_geometry_dot_reflection) / denominator;
-  }
-  const Vector corrected = Unit(Sum(geometry_normal, tangent, slope));
-  if (Dot(corrected, incident) <= 0.0 || Dot(geometry_normal, Reflected(view_direction, corrected)) < 0.0) return geometry_normal;
-  return corrected;
-}
-
-struct Expected {
-  Vector normal;
-  bool bent;
-};
-
-Expected ExpectedNormal(const Triple& triple) {
-  const Vector plane = Widened(triple.plane);
-  const Vector view = Widened(triple.view);
-  Expected expected = {.normal = Widened(triple.normal), .bent = false};
-  if (Dot(plane, plane) > 0.0) {
-    if (Dot(expected.normal, plane) < -0.5 && Dot(expected.normal, view) < 0.0) {
-      expected.normal = Sum({}, expected.normal, -1.0);
-    }
-    // Falcor 2's step for a normal past the plane as what it does: its part along the plane, and 0.001 of the plane's
-    // [NV: surface_material_common.slang:71-86]
-    if (Dot(expected.normal, plane) < 0.0) {
-      expected.normal = Unit(Sum(expected.normal, plane, 0.001 - Dot(expected.normal, plane)));
-    }
-    expected.normal = RemixBentNormal(plane, expected.normal, Sum({}, view, -1.0), &expected.bent);
-    return expected;
-  }
-  // RTXPT's pull as what it does, not its text: from n.v 0.0501 down, 1 / 1.05 of what is missing [NV: ShadingData.hlsli:223-225]
-  const double facing = Dot(view, expected.normal);
-  if (facing < 0.0501) {
-    expected.normal = Sum(expected.normal, view, (0.0501 - facing) / 1.05);
-  }
-  expected.normal = Unit(expected.normal);
-  return expected;
+tw_test::Expected ExpectedNormal(const Triple& triple) {
+  return tw_test::ExpectedNormal(Widened(triple.plane), Widened(triple.normal), Widened(triple.view));
 }
 
 // Unit vectors: evenly over the sphere, and at a cosine from `axis` with a random turn about it.
@@ -217,7 +153,7 @@ int main(int argc, char** argv) {
     const Vector normal = ((triples.size() % 2 == 0) ? plane : directions.Any());
     triples.push_back({.plane = Stored(plane), .normal = Stored(normal), .view = Stored(directions.Near(plane, directions.Between(-1e-6, 1e-6)))});
   }
-  std::vector<Expected> expected(FORMULA_TRIPLES);
+  std::vector<tw_test::Expected> expected(FORMULA_TRIPLES);
   uint32_t bent = 0;
   for (uint32_t index = 0; index < FORMULA_TRIPLES; ++index) {
     expected[index] = ExpectedNormal(triples[index]);

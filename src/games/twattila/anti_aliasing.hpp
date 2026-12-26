@@ -213,6 +213,7 @@ struct Settings {
   bool fog_march = false;  // the fog march's picture in the set (dlaa_bridge PrepareOptions::fog_march)
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
   bool late_bounce = false;  // with it: the bounce on its solid things (dlaa_bridge PrepareOptions::late_bounce)
+  bool late_reflection = false;  // and what they reflect (dlaa_bridge PrepareOptions::late_reflection)
   // Torch light for smoke in the set, its cells (dlaa_bridge PrepareOptions::volume_cells; rt_scene.hpp Configure).
   std::array<uint32_t, 3> volume_cells = {};
   bool volume_sun = false;  // the sun's share for smoke alone (PrepareOptions::volume_sun)
@@ -2172,6 +2173,8 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
        .fsr_masks = settings.method == Method::FSR && !fsr_masks_shader.empty(),
        .late_light = settings.late_light,
        .late_bounce = settings.late_bounce,
+       // Behind Ray Reconstruction alone (rt_core.hpp LateReflectionNow).
+       .late_reflection = settings.late_reflection && settings.whole_reflections && settings.ray_reconstruction,
        .water_lobe = settings.water_lobe,
        // Of the frame that will be traced, where its size is known before the set is made.
        .volume_cells = (settings.render_size_inputs && settings.volume_quality != 0 && BeforeToneMap(settings))
@@ -2597,9 +2600,10 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       const auto& bridge = dlaa_bridge::bridge;
       native->CSSetConstantBuffers(0, 1, objects.guides_camera.GetAddressOf());
       bind(objects.rr_surface_guides.Get(),
-           {surface[surface_export::MATERIAL].Get(), surface[surface_export::DRAWN].Get(), depth_view},
+           {surface[surface_export::MATERIAL].Get(), surface[surface_export::DRAWN].Get(), depth_view,
+            (bridge.late_reflection_written ? bridge.rt_late_reflection.srv.Get() : nullptr)},
            {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(), bridge.roughness.uav.Get(),
-            ((bridge.hit_distance_written || bridge.hit_distance_filled) ? bridge.rr_hit_distance.uav.Get() : nullptr)});
+            ((bridge.hit_distance_written || bridge.hit_distance_filled) ? bridge.rr_hit_distance.uav.Get() : nullptr), bridge.specular_f0.uav.Get()});
       native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
       bind(nullptr, {}, {});
       native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());

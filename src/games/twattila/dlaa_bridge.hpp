@@ -201,6 +201,7 @@ struct LateRequest {
   std::array<float, 16> inverse_view_projection = {};
   uint32_t layer = RT_LATE_WATER;
   bool bounced = false;  // the bounce on them too (Shared::rt_late_bounced), into `rt_late_bounce`
+  bool reflected = false;  // the reflection on them too (Shared::rt_late_reflected), into `rt_late_reflection`
 };
 
 // A reflections request (v8, rt_scene.hpp at the game's reflection pass): the render size, RT_REFLECTIONS and / or
@@ -295,7 +296,10 @@ struct PrepareOptions {
   bool fsr_masks = false;  // `bridge.fsr_masks` (Shared::fsr_masks), with FSR
   // Late light's (Shared::rt_late_depth and the three after it), with ray tracing: `bridge.rt_late_*`.
   bool late_light = false;
-  bool late_bounce = false;  // with `late_light`: `bridge.rt_late_material`, `rt_late_drawn` and `rt_late_bounce` (Shared::rt_late_material)
+  // Each with `late_light`: `bridge.rt_late_material`, `rt_late_drawn` (Shared::rt_late_material) and its own light on them,
+  // `rt_late_bounce` or `rt_late_reflection`.
+  bool late_bounce = false;
+  bool late_reflection = false;
   bool water_lobe = false;  // `bridge.rt_water_lobe` (Far Water From Waves), with ray tracing
   // `bridge.rt_volume_light` and the three after it (torch light for smoke), with ray tracing: the store's cells across and down
   // and its slices (VolumeCells; 0: none).
@@ -536,6 +540,7 @@ struct Bridge {
   Texture rr_hit_distance;
   bool hit_distance_written = false;
   bool normals_bent = false;  // this frame's whole reflections put their lobes' normals into `normals`, the water's among them
+  bool late_reflection_written = false;  // `rt_late_reflection` has this frame's answer (TraceLate)
   // The frame of this frame's traced bounce request with RT_REFLECTION_UNIFIED, for Evaluate (its caller counts other frames than
   // the requests'); UINT32_MAX: none, or the picture does not show those paths' shine.
   uint32_t unified_frame = UINT32_MAX;
@@ -559,11 +564,12 @@ struct Bridge {
   DrawnTexture rt_late_surface;
   Texture rt_late_visibility;
   Texture rt_late_tint;
-  // PrepareOptions::late_bounce's (v95 fields): what the solid late surfaces are made of, by their own draws, the light that bounces
-  // onto them by the helper. Empty where they could not be made.
+  // PrepareOptions::late_bounce's (v95 fields) and late_reflection's (v99): what the solid late surfaces are made of, by their own draws,
+  // the light that bounces onto them and what they reflect by the helper. Empty where they could not be made.
   DrawnTexture rt_late_material;
   DrawnTexture rt_late_drawn;
   Texture rt_late_bounce;
+  Texture rt_late_reflection;
   DrawnTexture rt_water_lobe;  // PrepareOptions::water_lobe's (v79); empty where it could not be made
   // Ray Reconstruction's optional inputs (v25), the bits of `rr_extra` that asked for them.
   std::array<Texture, RR_EXTRA_INPUTS> rr_extra_textures;
@@ -1307,6 +1313,7 @@ struct SharedSet {
   uint64_t rt_late_material = 0;
   uint64_t rt_late_drawn = 0;
   uint64_t rt_late_bounce = 0;
+  uint64_t rt_late_reflection = 0;
   uint64_t rt_water_lobe = 0;
   uint64_t fg_frame = 0;
   uint64_t fg_hudless = 0;
@@ -1388,6 +1395,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_late_material = set.rt_late_material;
   shared.rt_late_drawn = set.rt_late_drawn;
   shared.rt_late_bounce = set.rt_late_bounce;
+  shared.rt_late_reflection = set.rt_late_reflection;
   shared.rt_water_lobe = set.rt_water_lobe;
   shared.fg_frame = set.fg_frame;
   shared.fg_hudless = set.fg_hudless;
@@ -1506,7 +1514,7 @@ inline auto SetTextures() {
                                         &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze,
                                         &bridge.rt_late_depth, &bridge.rt_late_surface,
                                         &bridge.rt_late_visibility, &bridge.rt_late_tint, &bridge.rt_water_lobe,
-                                        &bridge.rt_late_material, &bridge.rt_late_drawn, &bridge.rt_late_bounce});
+                                        &bridge.rt_late_material, &bridge.rt_late_drawn, &bridge.rt_late_bounce, &bridge.rt_late_reflection});
 }
 
 // The bridge's device is going away (OnDestroyDevice checks that it is): the shared objects with it (the helper reopens the
@@ -1577,6 +1585,7 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_late_material = {};
   bridge.rt_late_drawn = {};
   bridge.rt_late_bounce = {};
+  bridge.rt_late_reflection = {};
   bridge.rt_water_lobe = {};
   bridge.rr_extra_textures = {};
   bridge.dlss_exposure_texture = {};
@@ -1603,6 +1612,7 @@ inline void Release(bool tell_helper = false) {
   bridge.reflections = false;
   bridge.hit_distance_written = false;
   bridge.normals_bent = false;
+  bridge.late_reflection_written = false;
   bridge.unified_frame = UINT32_MAX;
   bridge.hit_distance_fill = false;
   bridge.hit_distance_filled = false;
@@ -1716,6 +1726,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fsr_masks = options.fsr_masks && upscaler == UPSCALER_FSR;
   options.late_light = options.late_light && ray_tracing;
   options.late_bounce = options.late_bounce && options.late_light;
+  options.late_reflection = options.late_reflection && options.late_light && guides;
   options.bounce = (options.bounce || RecorderAsked()) && ray_tracing;
   options.light_mask = (options.light_mask || RecorderAsked()) && ray_tracing;
   options.tint = (options.tint || RecorderAsked()) && ray_tracing;
@@ -1859,6 +1870,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_late_material = {};
     bridge.rt_late_drawn = {};
     bridge.rt_late_bounce = {};
+    bridge.rt_late_reflection = {};
     bridge.rt_water_lobe = {};
     bridge.rr_extra_textures = {};
     bridge.dlss_exposure_texture = {};
@@ -1867,6 +1879,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.fg_haze = {};
     bridge.hit_distance_written = false;
     bridge.normals_bent = false;
+    bridge.late_reflection_written = false;
     bridge.hit_distance_filled = false;
     bridge.unified_frame = UINT32_MAX;
     bridge.fg_frame.Reset();
@@ -2335,15 +2348,24 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       renodx::utils::log::w("[Total War] DLAA: no memory for late light's textures: the water keeps the game's sun light.");
     }
   }
-  if (options.late_bounce
-      && !(bridge.rt_late_tint.texture && make_drawn(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_late_material, &shared.rt_late_material)
-           && make_drawn(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_late_drawn, &shared.rt_late_drawn)
-           && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_late_bounce, &shared.rt_late_bounce))) {
-    bridge.rt_late_material = {};
-    bridge.rt_late_drawn = {};
-    bridge.rt_late_bounce = {};
-    let_handles_go({&shared.rt_late_material, &shared.rt_late_drawn, &shared.rt_late_bounce});
-    renodx::utils::log::w("[Total War] DLAA: no memory for the bounce on what the game draws solid late: it keeps the game's ambient light.");
+  if (options.late_bounce || options.late_reflection) {
+    const bool surfaces = bridge.rt_late_tint.texture && make_drawn(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_late_material, &shared.rt_late_material)
+                          && make_drawn(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_late_drawn, &shared.rt_late_drawn);
+    const auto light_on_them = [&](bool asked, Texture* texture, uint64_t* shared_handle, const char* kept) {
+      if (!asked) return false;
+      if (surfaces && make(DXGI_FORMAT_R16G16B16A16_FLOAT, texture, shared_handle)) return true;
+      *texture = {};
+      let_handles_go({shared_handle});
+      renodx::utils::log::w("[Total War] DLAA: no memory for a light on what the game draws solid late: it keeps the game's ", kept, ".");
+      return false;
+    };
+    const bool bounce = light_on_them(options.late_bounce, &bridge.rt_late_bounce, &shared.rt_late_bounce, "ambient light");
+    const bool reflection = light_on_them(options.late_reflection, &bridge.rt_late_reflection, &shared.rt_late_reflection, "reflections");
+    if (!bounce && !reflection) {
+      bridge.rt_late_material = {};
+      bridge.rt_late_drawn = {};
+      let_handles_go({&shared.rt_late_material, &shared.rt_late_drawn});
+    }
   }
   if (options.water_lobe) {
     const size_t transferred_before = transferred_count;
@@ -3051,11 +3073,12 @@ inline bool TraceDi(ID3D11DeviceContext* context, const DiRequest& request) {
 }
 
 // The sun on the late surfaces drawn into `bridge.rt_late_depth` / `rt_late_surface`, in the helper into `rt_late_visibility` /
-// `rt_late_tint`, which the game's GPU then waits for; false: no answer in this frame. Where the request asks the bounce, the add-on
-// has cleared `rt_late_bounce` before it.
+// `rt_late_tint`, which the game's GPU then waits for; false: no answer in this frame. Where the request asks the bounce or the
+// reflection, the add-on has cleared `rt_late_bounce` or `rt_late_reflection` before it.
 inline bool TraceLate(ID3D11DeviceContext* context, const LateRequest& request) {
   if (!bridge.ray_tracing || !bridge.rt_late_tint.texture) return false;
-  return internal::Request(context, TRACE_LATE, [&](Shared* shared) {
+  const bool reflected = request.reflected && bridge.rt_late_reflection.texture;
+  const bool traced = internal::Request(context, TRACE_LATE, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 5;
     shared->rt_frame = static_cast<uint32_t>(request.frame);
@@ -3064,7 +3087,10 @@ inline bool TraceLate(ID3D11DeviceContext* context, const LateRequest& request) 
     std::ranges::copy(request.inverse_view_projection, shared->rt_late_unproject);
     shared->rt_late_layer = request.layer;
     shared->rt_late_bounced = (request.bounced && bridge.rt_late_bounce.texture) ? 1u : 0u;
+    shared->rt_late_reflected = reflected ? 1u : 0u;
   });
+  bridge.late_reflection_written = bridge.late_reflection_written || (traced && reflected);
+  return traced;
 }
 
 // The helper's last ray tracing status (one line).
@@ -3186,6 +3212,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   });
   bridge.hit_distance_written = false;
   bridge.normals_bent = false;
+  bridge.late_reflection_written = false;
   bridge.unified_frame = UINT32_MAX;
   // Asked for and refused (Pharaoh's folder had no nvngx_dlssd.dll; a size, preset or evaluation NVIDIA does not take): the
   // rays denoise and shadow as without it (raw into plain DLSS otherwise). A helper's answer comes with the request or,

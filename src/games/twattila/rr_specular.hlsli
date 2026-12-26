@@ -35,6 +35,11 @@ float GlossRoughness(float gloss) {
   return 1.f - ((value <= 0.0031308f) ? (12.92f * value) : (1.055f * pow(value, 1.f / 2.4f) - 0.055f));
 }
 
+// ReflectAlphaOf's and ReflectsAsMirror's input for the gloss of Attila's G-buffer.
+float GlossReflectRoughness(float gloss, bool squared_lobe) {
+  return squared_lobe ? GlossRoughness(gloss) : saturate(1.f - gloss);
+}
+
 // A reflection's GGX alpha by the G-buffer's roughness. By default that is 1 - w, and the lobe GGX as wide as the game's own
 // lights' highlight on it (a Gaussian whose share within 0.5 degrees is w^2); with `squared_lobe` (Squared Lobe) it is
 // GlossRoughness (another game's G-buffer: its own roughness), and alpha its square. The helper's
@@ -45,6 +50,11 @@ float ReflectAlphaOf(float roughness, bool squared_lobe) {
   if (squared_lobe) return max(roughness * roughness, MIRROR_ALPHA);
   const float gloss = 1.f - roughness;
   return LEAST_REFLECT_ALPHA / max(gloss * gloss, 0.0625f);
+}
+
+// Attila's roughness guide: the traced lobe's linear roughness, 0 for a mirror.
+float ReflectGuideRoughness(float roughness, bool squared_lobe) {
+  return ReflectsAsMirror(roughness, squared_lobe) ? 0.f : sqrt(ReflectAlphaOf(roughness, squared_lobe));
 }
 
 // The G-buffer roughness (ReflectAlphaOf's input) a roughness guide's value stands for. `lobe_guide`: the guide holds the

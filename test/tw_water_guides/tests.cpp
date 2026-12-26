@@ -3294,7 +3294,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     const auto none = rope_row(rope_frame(false, false, true), false);
     Bar(marked(), false, "B32 the same without a surface of the ropes' own: " + say_marks());
     const auto surface_shader = runtime.objects.rr_surface_guides;
-    const auto unmarked = Mutant("aa_rr_surface_guides.cs_5_0.hlsl", "cs_5_0", "float4(surface.normal, -2.f)", "float4(surface.normal, 0.f)");
+    const auto unmarked = Mutant("aa_rr_surface_guides.cs_5_0.hlsl", "cs_5_0", "float4(normal, -2.f)", "float4(normal, 0.f)");
     Must(device->CreateComputeShader(unmarked.data(), unmarked.size(), nullptr, runtime.objects.rr_surface_guides.ReleaseAndGetAddressOf()), "a mutant");
     rope_row(rope_frame(true, false, true), true);
     Bar(marked() || marks[4] < 900000, true, "M32 the surfaces' pass with 0 (B32): " + say_marks());

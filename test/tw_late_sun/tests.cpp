@@ -70,6 +70,14 @@
 //              its denoiser made twice and given back once (fault=idle: 467 frames, which must fail). room=1: no memory free on the card at first:
 //              no answer (w 0), said once, and the denoiser is made when there is room. Every such row: its memory at most 63 bytes a pixel, and
 //              none of it under Ray Reconstruction. fault=raw: the denoiser does not run (RENODX_TW_TEST_SIGMA_FAULT=bounce_run_refused). It must fail.
+//   case=reflect (route=rr; R-3372, bridge v99, `rt_late_reflection`): what a solid late surface mirrors, one GGX ray a pixel in twelve frames
+//              with its Fresnel in it, beside the whole reflections' own on a G-buffer surface of the same place, triangle, normal, gloss and F0,
+//              in case=bounce's scene under a cube of the game's whose faces have a colour each. The bar above, and in the last frame the hit
+//              distance within 1 % of the G-buffer surface's (rr_hit_distance) on >= 99 % of the late pixels, some of them at the plate, some at
+//              the sky. Every late pixel answered (w not 0), no other touched. gloss=mirror | matte: its two ends (else a lobe between them).
+//              material=0: without NVIDIA's material the light over the lobe's mean weight, x the game's own Fresnel form, which the game's own
+//              pass multiplies on the G-buffer surface's. bed=1: the G-buffer under it has another gloss and F0 too, so a kernel that reads the
+//              ground's guides (a helper of plant_helper.py's kind) must fail. sharc=1, slope=1, fault=bed: as with case=bounce.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
@@ -180,7 +188,8 @@ int main(int argc, char** argv) {
   const bool far_away = HasWord(argc, argv, "far=1");
   const bool turns = HasWord(argc, argv, "case=turns");
   const uint32_t places = (HasWord(argc, argv, "places=3") ? 3 : 1);
-  const bool bounces = HasWord(argc, argv, "case=bounce");
+  const bool reflects = HasWord(argc, argv, "case=reflect");  // in case=bounce's scene, by its bars
+  const bool bounces = reflects || HasWord(argc, argv, "case=bounce");
   const bool leaning = bounces && HasWord(argc, argv, "slope=1");
   const bool striped = bounces && HasWord(argc, argv, "stripes=1");
   const bool cleaned = bounces && !reconstructed;  // the light on the late surface has a denoiser of its own
@@ -220,7 +229,8 @@ int main(int argc, char** argv) {
   // With the guides under NRD and Ray Reconstruction, as the game's sets.
   const auto prepare = [&] {
     return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns || bounces || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, turns || bounces,
-                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .late_light = true, .late_bounce = bounces, .water_lobe = bounces, .places = places});
+                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .environment = reflects, .specular_f0 = reflects, .late_light = true,
+                                                               .late_bounce = bounces && !reflects, .late_reflection = reflects, .water_lobe = bounces, .places = places});
   };
   Check(Reached([&] {
           return prepare() && std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire) != 0
@@ -597,7 +607,9 @@ int main(int argc, char** argv) {
     const bool mirrored = HasWord(argc, argv, "reflect=1");
     const uint32_t cached = (HasWord(argc, argv, "sharc=1") ? RT_PATH_SHARC : 0u);
     Check(bridge.rt_water_lobe.texture != nullptr, "the rivers' waves, shared by D3D11");
-    Check(bridge.rt_late_bounce.texture != nullptr, "the late bounce's textures, shared by D3D11");
+    ID3D11Texture2D* const late_answer = (reflects ? bridge.rt_late_reflection : bridge.rt_late_bounce).texture.Get();
+    Check(late_answer != nullptr && bridge.rt_late_material.texture != nullptr && bridge.rt_late_drawn.texture != nullptr, "the late bounce's or reflection's textures, shared by D3D11");
+    Check(!reflects || (reconstructed && bridge.rt_late_bounce.texture == nullptr), "case=reflect under Ray Reconstruction, its light alone asked for");
     // The game's sun light, its sky's six colours (+x, -x, +y, -y, +z, -z), their scales (rt_sun.cs_5_0.hlsl).
     sun_texels[2] = {3.f, 2.7f, 2.1f, 1.f};
     sun_texels[3] = {0.4f, 0.5f, 0.6f, 1.f};
@@ -611,6 +623,59 @@ int main(int argc, char** argv) {
     game.context->ClearUnorderedAccessViewFloat(bridge.diffuse_albedo.uav.Get(), COLOUR.data());
     fill(bridge.rt_light.texture.Get(), std::vector<uint32_t>(PIXELS, 0x701C0380u).data(), TEXTURE_WIDTH * sizeof(uint32_t));  // 0.5, 0.5, 0.5
     clear(bridge.color.texture.Get(), 8);
+    // case=reflect: how a surface shines, in the late draw's words and in the guides (aa_rr_surface_guides.cs_5_0.hlsl): of the codes near the
+    // wanted ones those whose value both can hold, so that no rounding stands between the two surfaces.
+    struct Shine {
+      uint32_t specular = 0;  // forward_surface.hlsli's fourth word
+      uint32_t reflectance = 0;
+      std::array<double, 4> value = {};  // the specular colour, the game's roughness
+      std::array<float, 4> f0 = {};      // the guide's codes
+      uint8_t linear_roughness = 0;
+    };
+    const auto shine_of = [](const std::array<uint32_t, 4>& wanted, uint32_t reflectance) {
+      Shine shine = {.reflectance = reflectance};
+      for (size_t part = 0; part < 4; ++part) {
+        // The F0's code for a part of the colour's; the lobe's linear roughness, 1 - the gloss as its texture stores it (rr_specular.hlsli).
+        const auto guide = [&](uint32_t code) {
+          if (part < 3) return std::pow(reflectance / 255.0, 1.0 / 2.2) * code;
+          const double gloss = 1.0 - std::pow(code / 255.0, 2.2);
+          return 255.0 * (1.0 - ((gloss <= 0.0031308) ? (12.92 * gloss) : ((1.055 * std::pow(gloss, 1.0 / 2.4)) - 0.055)));
+        };
+        const auto off = [&](uint32_t code) { return std::abs(guide(code) - std::round(guide(code))); };
+        uint32_t code = wanted[part];
+        if (code != 0 && code != 255) {
+          for (uint32_t other = code - 12; other <= std::min(wanted[part] + 12, 254u); ++other) code = (off(other) < off(code) ? other : code);
+        }
+        shine.specular |= code << (8 * part);
+        shine.value[part] = std::pow(code / 255.0, 2.2);
+        if (part < 3) {
+          shine.f0[part] = static_cast<float>(std::round(guide(code)) / 255.0);
+        } else {
+          shine.linear_roughness = static_cast<uint8_t>(std::lround(guide(code)));
+        }
+      }
+      return shine;
+    };
+    const std::string_view gloss = ValueOf(argc, argv, "gloss=");
+    const bool whole_material = !HasWord(argc, argv, "material=0");
+    const Shine own_shine = (reflects ? shine_of({230, 160, 90, (gloss == "mirror" ? 0u : (gloss == "matte" ? 255u : 195u))}, 128) : Shine{});
+    const Shine other_shine = shine_of({60, 90, 40, 120}, 128);
+    const auto ground_shines = [&](const Shine& shine) {
+      fill(bridge.roughness.texture.Get(), std::vector<uint8_t>(PIXELS, shine.linear_roughness).data(), TEXTURE_WIDTH);
+      game.context->ClearUnorderedAccessViewFloat(bridge.specular_f0.uav.Get(), shine.f0.data());
+    };
+    if (reflects) {
+      Check(bridge.rt_environment.texture != nullptr && bridge.specular_f0.texture != nullptr && bridge.rr_hit_distance.texture != nullptr, "the whole reflections' textures");
+      constexpr std::array<std::array<float, 3>, 6> FACES = {{{1.5f, 0.3f, 0.2f}, {0.2f, 1.2f, 0.4f}, {0.5f, 0.7f, 1.8f}, {0.3f, 0.3f, 0.3f}, {1.1f, 1.f, 0.4f}, {0.4f, 0.9f, 1.f}}};
+      for (UINT face = 0; face < FACES.size(); ++face) {
+        std::vector<std::array<DirectX::PackedVector::HALF, 4>> texels(size_t{RT_ENVIRONMENT_SIZE} * RT_ENVIRONMENT_SIZE);
+        for (size_t texel = 0; texel < texels.size(); ++texel) {
+          const float share = 0.5f + (static_cast<float>(texel % RT_ENVIRONMENT_SIZE) / RT_ENVIRONMENT_SIZE);
+          for (size_t channel = 0; channel < 3; ++channel) texels[texel][channel] = DirectX::PackedVector::XMConvertFloatToHalf(FACES[face][channel] * share);
+        }
+        game.context->UpdateSubresource(bridge.rt_environment.texture.Get(), face, nullptr, texels.data(), RT_ENVIRONMENT_SIZE * sizeof(texels[0]), 0);
+      }
+    }
     // The late surface's and the G-buffer's normals.
     constexpr double LEANING = 40.0 * 3.14159265358979 / 180.0;
     const Vector drawn = (leaning ? Vector{0.0, std::cos(LEANING), std::sin(LEANING)} : Vector{0.0, 1.0, 0.0});
@@ -642,8 +707,8 @@ int main(int argc, char** argv) {
           material[pixel] = {};
           own[pixel] = {};
           if (expected[pixel] == 2) continue;
-          material[pixel] = {PackedNormal(leaning ? drawn : normal), PackedNormal(plane), PackedColour(GREY), 0u};
-          own[pixel] = {std::bit_cast<uint32_t>(late_depth[pixel]), 0xFF00FFFFu};
+          material[pixel] = {PackedNormal(leaning ? drawn : normal), PackedNormal(plane), PackedColour(GREY), own_shine.specular};
+          own[pixel] = {std::bit_cast<uint32_t>(late_depth[pixel]), 0xFF00FFFFu | (own_shine.reflectance << 16)};
         }
       });
       fill(bridge.normals.texture.Get(), guide.data(), TEXTURE_WIDTH * sizeof(guide[0]));
@@ -662,6 +727,15 @@ int main(int argc, char** argv) {
                                               .path_flags = RT_PATH_TRACING | path_route | RT_PATH_AMBIENT | RT_PATH_KEPT_CUBE | RT_PATH_SUN_LIGHT | cached | reuse,
                                               .path_samples = 1, .guides = true, .restir_flags = 1u << RT_RESTIR_SKY_FORM_SHIFT});
     };
+    // case=bounce reflect=1's, or the whole ones as the add-on asks for them under Ray Reconstruction (rt_core.hpp Reflections).
+    const auto reflect = [&] {
+      return TraceReflections(game.context.Get(),
+                              {.frame = frame, .width = width, .height = height,
+                               .flags = RT_REFLECTIONS | RT_REFLECTIONS_RAW | RT_REFLECTIONS_LIGHT | (reflects ? (RT_REFLECTIONS_SQUARED_LOBE | cached) : RT_SPECULAR_OCCLUSION),
+                               .reflection_flags = (reflects ? (RT_REFLECTION_WHOLE | RT_REFLECTION_LOBE_GUIDE | RT_REFLECTION_OCCLUSION_NORMAL | (whole_material ? RT_REFLECTION_MATERIAL : 0u)) : 0u),
+                               .range = 60.f, .view_projection = view.view_projection, .eye = eye_now(), .guides = true,
+                               .environment_size = (reflects ? RT_ENVIRONMENT_SIZE : 0u), .environment_count = (reflects ? 1u : 0u)});
+    };
     uint32_t amd_word = (by_amd ? RT_SCENE_RAY_REGENERATION : 0u);
     const auto traced = [&] {
       Check(prepare(), "the set");
@@ -674,36 +748,57 @@ int main(int argc, char** argv) {
     };
     const auto late_bounce = [&](uint32_t of_frame, bool asked) {
       clear(bridge.rt_late_tint.texture.Get(), 4);
-      clear(bridge.rt_late_bounce.texture.Get(), 8);
+      clear(late_answer, 8);
       if (moving && !ground_motion_only) {
         write_motion = [&] { fill(bridge.motion.texture.Get(), late_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
       }
-      return TraceLate(game.context.Get(), {.frame = of_frame, .size = {width, height}, .inverse_view_projection = view.late_rows, .layer = RT_LATE_SOLID, .bounced = asked});
+      return TraceLate(game.context.Get(), {.frame = of_frame, .size = {width, height}, .inverse_view_projection = view.late_rows, .layer = RT_LATE_SOLID, .bounced = asked && !reflects,
+                                             .reflected = asked && reflects});
     };
     const auto finished = [&] {
       game.QueueTail();
       Check(game.TailReached(), "the game's GPU gets past the request");
     };
     const auto untouched = [&] {
-      const std::vector<uint8_t> bytes = ReadBack(game, bridge.rt_late_bounce.texture.Get(), 8);
+      const std::vector<uint8_t> bytes = ReadBack(game, late_answer, 8);
       return std::ranges::all_of(bytes, [](uint8_t byte) { return byte == 0; });
     };
     using Light = std::array<float, 3>;
     struct Lights {
       std::vector<Light> sum = std::vector<Light>(PIXELS);  // of the counted frames
       std::vector<Light> last = std::vector<Light>(PIXELS);
+      std::vector<float> distance;  // case=reflect: the last frame's to what it mirrors
     };
-    // A texture's light into `lights`; how many pixels' w is 1 where no late surface is, or another one than 1 on it.
+    // material=0: what the game multiplies on the G-buffer surface's reflection, a flat one's (forward_surface.hlsli ForwardGameShine).
+    const auto game_shine = [&](size_t pixel) {
+      const double facing = positions[pixel][1] / std::max(double{positions[pixel][3]}, 1e-6);
+      const double reflectance = own_shine.reflectance / 255.0;
+      const double grazing = std::pow(std::max(1.0 - (2.0 * facing * facing), 0.0), 10.0) * std::sqrt(std::cos(1.53938 * own_shine.value[3]));
+      return reflectance + ((std::min(60.0 * reflectance, 1.0) - reflectance) * grazing);
+    };
+    // A texture's light into `lights`; how many pixels' w is another one than 0 where no late surface is, or not the answer's on it.
     const auto add = [&](ID3D11Texture2D* texture, Lights* lights) {
       const std::vector<uint8_t> bytes = ReadBack(game, texture, 8);
       const auto* texels = reinterpret_cast<const std::array<DirectX::PackedVector::HALF, 4>*>(bytes.data());
       size_t wrong = 0;
       for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-        wrong += static_cast<size_t>(DirectX::PackedVector::XMConvertHalfToFloat(texels[pixel][3]) != ((expected[pixel] != 2) ? 1.f : 0.f));
+        const float answer = DirectX::PackedVector::XMConvertHalfToFloat(texels[pixel][3]);
+        wrong += static_cast<size_t>(reflects ? ((answer != 0.f) != (expected[pixel] != 2)) : (answer != ((expected[pixel] != 2) ? 1.f : 0.f)));
         if (counted[pixel] == 0) continue;
+        const double shine = ((!whole_material && texture != late_answer) ? game_shine(pixel) : 1.0);
         for (size_t channel = 0; channel < 3; ++channel) {
           lights->last[pixel][channel] = DirectX::PackedVector::XMConvertHalfToFloat(texels[pixel][channel]);
+          if (shine != 1.0) lights->last[pixel][channel] *= static_cast<float>(shine * own_shine.value[channel]);
           lights->sum[pixel][channel] += lights->last[pixel][channel];
+        }
+      }
+      if (reflects) {
+        const std::vector<uint8_t> written = (texture == late_answer ? std::vector<uint8_t>() : ReadBack(game, bridge.rr_hit_distance.texture.Get(), 2));
+        lights->distance.resize(PIXELS);
+        for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+          DirectX::PackedVector::HALF distance = texels[pixel][3];
+          if (!written.empty()) std::memcpy(&distance, &written[pixel * 2], sizeof(distance));
+          lights->distance[pixel] = std::max(DirectX::PackedVector::XMConvertHalfToFloat(distance), 0.f);
         }
       }
       return wrong;
@@ -713,6 +808,9 @@ int main(int argc, char** argv) {
     const auto run = [&](uint32_t first, double ground_y, uint32_t reuse, Lights* ground, Lights* late_light) {
       const uint32_t first_step = ((apart_start && late_light == nullptr) ? 1u : 0u);
       frame = first + first_step;
+      if (reflects) {
+        ground_shines((bed && late_light != nullptr) ? other_shine : own_shine);
+      }
       if (!reconstructed) {
         path_route = (late_light == nullptr ? static_cast<uint32_t>(RT_PATH_NRD) : own_route);
         amd_word = ((by_amd && late_light != nullptr) ? RT_SCENE_RAY_REGENERATION : 0u);
@@ -722,17 +820,13 @@ int main(int argc, char** argv) {
         if (moving || step == first_step) place(step, ground_y);
         Check(traced(), "a frame traced");
         Check(bounce(reuse), "the Light Bounce answered");
-        if (mirrored) {
-          Check(TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height, .flags = RT_REFLECTIONS | RT_SPECULAR_OCCLUSION | RT_REFLECTIONS_RAW | RT_REFLECTIONS_LIGHT,
-                                                      .range = 60.f, .view_projection = view.view_projection, .eye = eye_now(), .guides = true}),
-                "the reflections answered");
-        }
+        if (mirrored || reflects) Check(reflect(), "the reflections answered");
         const bool left_out = (apart_start && step == 0) || (losing && step % 2 == 0);
         if (late_light != nullptr && !left_out) Check(late_bounce(frame, true), "the late request answered");
         finished();
         if (step < WARM_FRAMES || left_out) continue;
-        add(bridge.rt_bounce.texture.Get(), ground);
-        if (late_light != nullptr) wrong += add(bridge.rt_late_bounce.texture.Get(), late_light);
+        add((reflects ? bridge.rt_reflection : bridge.rt_bounce).texture.Get(), ground);
+        if (late_light != nullptr) wrong += add(late_answer, late_light);
       }
       return wrong;
     };
@@ -784,13 +878,7 @@ int main(int argc, char** argv) {
     };
 
     Check(Reached(traced) && Reached([&] { return traced() && bounce(0u); }), "every kind of request answered once");
-    if (mirrored) {
-      Check(Reached([&] {
-              return traced() && bounce(0u) && TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height, .flags = RT_REFLECTIONS | RT_SPECULAR_OCCLUSION | RT_REFLECTIONS_RAW | RT_REFLECTIONS_LIGHT,
-                                                                                     .view_projection = view.view_projection, .eye = eye_now(), .guides = true});
-            }),
-            "the reflections answered once");
-    }
+    if (mirrored || reflects) Check(Reached([&] { return traced() && bounce(0u) && reflect(); }), "the reflections answered once");
     if (reused) Check(Reached([&] { return traced() && bounce(RT_PATH_REUSE | RT_PATH_REUSE_BALANCED | RT_PATH_REUSE_BALANCED_RAYTRACED); }), "ReSTIR GI answered once");
     if (cleaned && !by_nrd) {
       path_route = RT_PATH_NRD;
@@ -858,7 +946,21 @@ int main(int argc, char** argv) {
     std::printf("  bounce: %zu parts, %zu over the bar, at most %.3f %% apart, %.4f %% brighter on the mean; %zu pixels with a wrong w\n", result.parts, result.apart, 100.0 * result.furthest,
                 100.0 * result.mean, wrong);
     Check(result.parts >= 12, "parts enough");
-    Check(wrong == 0, "traced (w 1) on every late pixel and on no other");
+    Check(wrong == 0, "traced (w 1; case=reflect: not 0) on every late pixel and on no other");
+    if (reflects) {
+      Check((bridge.shared->rt_nrd_off & RT_NRD_OFF_REFLECT_WHOLE) == 0u && bridge.late_reflection_written, "the whole reflections, and the add-on knows of the answer");
+      std::array<size_t, 3> count = {};  // within 1 %, at a surface, at the sky
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        if (counted[pixel] == 0) continue;
+        const float wanted = right.distance[pixel];
+        count[0] += static_cast<size_t>(std::abs(shown.distance[pixel] - wanted) <= 0.01f * wanted);
+        count[1] += static_cast<size_t>(wanted > 0.f && wanted < 65504.f);
+        count[2] += static_cast<size_t>(wanted == 65504.f);
+      }
+      std::printf("  hit distance: %zu of %zu pixels within 1 %%; %zu at a surface, %zu at the sky\n", count[0], pixels, count[1], count[2]);
+      Check(leaning || (count[1] * 50 >= pixels && count[2] * 50 >= pixels), "the surface mirrors both the plate and the sky");
+      Check(count[0] * 100 >= pixels * 99, "what the late surface mirrors is as far away as what a G-buffer surface there does");
+    }
     for (const auto& [of_frame, asked] : {std::pair{frame, false}, {frame + 1, true}}) {
       late_bounce(of_frame, asked);
       finished();

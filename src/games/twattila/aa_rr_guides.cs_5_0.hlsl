@@ -226,9 +226,9 @@ void main(uint3 id : SV_DispatchThreadID)
 #if defined(TW_RR_PLAIN_GLOSS)
   const float gbuffer_roughness = saturate(1.f - normal.a);
 #else
-  const float gbuffer_roughness = (g_reflection_squared_lobe != 0u) ? GlossRoughness(normal.a) : saturate(1.f - normal.a);
+  const float gbuffer_roughness = GlossReflectRoughness(normal.a, g_reflection_squared_lobe != 0u);
 #endif
-  const float linear_roughness = ReflectsAsMirror(gbuffer_roughness, g_reflection_squared_lobe != 0u) ? 0.f : sqrt(ReflectAlphaOf(gbuffer_roughness, g_reflection_squared_lobe != 0u));
+  const float linear_roughness = ReflectGuideRoughness(gbuffer_roughness, g_reflection_squared_lobe != 0u);
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
 #ifdef TW_RR_LATE

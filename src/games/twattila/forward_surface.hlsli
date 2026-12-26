@@ -45,4 +45,15 @@ ForwardSurface UnpackForwardSurface(uint4 material, uint2 drawn) {
   return surface;
 }
 
+float3 ForwardF0(ForwardSurface surface) {
+  return surface.reflectance * surface.specular;
+}
+
+// What the game reflects of its environment's light, seen along `way` from the eye: the one form of every solid shader that reads that
+// cube (at level 8 x the roughness).
+float3 ForwardGameShine(ForwardSurface surface, float3 way) {
+  const float grazing = pow(max(dot(reflect(way, surface.normal), way), 0.f), 10.f) * sqrt(cos(1.53938f * surface.roughness));
+  return lerp(surface.reflectance, saturate(60.f * surface.reflectance), grazing) * surface.specular;
+}
+
 #endif  // SRC_GAMES_TWATTILA_FORWARD_SURFACE_HLSLI_
