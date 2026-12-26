@@ -5903,7 +5903,9 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(OnExposurePointsDraw);
   // The registrations outlive this image (cross_addon::Shared), and ReShade loads the add-on again, often at another address.
   renodx::utils::command_action::Unregister(OnExposureDumpDraw);
+#if defined(RENODX_TW_TRACED_GI_FORM)
   renodx::utils::command_action::Unregister(twattila::material_id::OnMarkedDraw);
+#endif
   twattila::scene_exposure::Release();
   twattila::anti_aliasing::Uninstall();
   twattila::nis_sharpen::Release();
