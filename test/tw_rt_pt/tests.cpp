@@ -5,7 +5,7 @@
 //   CONTROL_PT_PARAMS_NONRR must differ from the table in exactly the 8 fields that follow the denoiser.
 // G-10, on the graphics card: the module's shared functions (rt_pt_common.hlsli through units.hlsl) against NVIDIA's formulas in C++: a
 //   neighbour past the screen's edge, the material test (control: MUTANT_MATERIALS_SIMILAR), the previous G-buffer's copy of
-//   a material, the motion without the cameras' jitter.
+//   a material, the motion without the cameras' jitter, a thing's own motion with its change of depth and whether it moved.
 // G-3 (b)'s own tests, on the card: the identity test's bounds and its rule for a Jacobian of 0 (rt_pt_identity.hlsli) at the
 //   cases R-1947 wrote for its judge (B1, Z1-Z11, S1-S6), and the triangle's error scale against its formula in doubles.
 // R-2801 (design H-1), on the card: the sky at the first surface against closed forms (sky.hpp); the distance NRD is told (nrd.hpp).
@@ -454,14 +454,15 @@ void CheckFunctions(Gpu* gpu, const std::string& repository, const std::string& 
 
   // A unit's kernel over `inputs`, `count` results.
   const auto run = [&](const std::vector<std::string>& defines, const std::vector<Row4>& inputs, uint32_t count,
-                       const std::map<std::string, std::vector<uint8_t>>& constants) {
+                       const std::map<std::string, std::vector<uint8_t>>& constants, ID3D12Resource* motion = nullptr, const std::vector<TextChange>& changes = {}) {
     Kernel kernel;
-    if (!gpu->Compile(file, include, defines, &kernel)) return std::vector<std::array<uint32_t, 4>>{};
+    if (!gpu->Compile(file, include, defines, &kernel, changes)) return std::vector<std::array<uint32_t, 4>>{};
     const ComPtr<ID3D12Resource> input = gpu->Upload(inputs.data(), inputs.size() * sizeof(Row4));
     const ComPtr<ID3D12Resource> output = gpu->Writable(uint64_t{count} * 16);
-    const std::map<std::string, Bound> bound = {
+    std::map<std::string, Bound> bound = {
         {"unit_inputs", {.resource = input.Get(), .elements = static_cast<UINT>(inputs.size()), .stride = 16}},
         {"unit_outputs", {.resource = output.Get(), .elements = count, .stride = 16}}};
+    if (motion != nullptr) bound["render_motion"] = {.resource = motion, .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
     if (!gpu->Run(kernel, bound, constants, {(count + 63) / 64, 1, 1})) return std::vector<std::array<uint32_t, 4>>{};
     const std::vector<uint8_t> bytes = gpu->ReadBuffer(output.Get(), uint64_t{count} * 16);
     std::vector<std::array<uint32_t, 4>> results(bytes.size() / 16);
@@ -633,6 +634,56 @@ void CheckFunctions(Gpu* gpu, const std::string& repository, const std::string& 
             std::format("G-10d: a {} camera: the motion within {:.4f} px and {:.2e} m of the projection without jitter", (still ? "still" : "moving"), worst, worst_depth));
       if (still) {
         Check(jittered_off * 2 >= POINTS, std::format("G-10d control: the motion with the jitter kept is off at {} of {}", jittered_off, POINTS));
+      }
+      // The game's motion with a thing's own way in it, a sixth of the points each: none; 0.3 m along the view, either way; a third of the
+      // threshold along it; a pixel across it; from behind the last camera.
+      std::vector<Row4> texels(size_t{WIDTH} * HEIGHT);
+      std::vector<size_t> owner(texels.size());  // two points on one pixel: the last one's motion stands there
+      const auto texel_of = [&](size_t index) { return (static_cast<size_t>(inputs[index + POINTS][1]) * WIDTH) + static_cast<size_t>(inputs[index + POINTS][0]); };
+      for (size_t index = 0; index < POINTS; ++index) {
+        const auto seen = pixel_of(previous_steady, inputs[index]);
+        const auto here = pixel_of(now_steady, inputs[index]);
+        const double camera_change = seen[2] - here[2];
+        const double quarter_pixel = 0.5 * here[2] / (HEIGHT * std::hypot(now_steady.registers[1][0], now_steady.registers[1][1], now_steady.registers[1][2]));
+        const std::array<double, 6> along = {0., 0.3, -0.3, quarter_pixel / 3., 0., -2. * here[2]};
+        owner[texel_of(index)] = index;
+        texels[texel_of(index)] = {static_cast<float>(seen[0] - here[0] + ((index % 6 == 4) ? 1. : 0.)), static_cast<float>(seen[1] - here[1]), static_cast<float>(camera_change + along[index % 6]), 0.f};
+      }
+      const ComPtr<ID3D12Resource> motion = gpu->Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      gpu->Fill(motion.Get(), 0, texels.data(), sizeof(Row4));
+      struct Case {
+        const char* name;
+        bool told = true;  // PT_GAME_DEPTH
+        std::vector<TextChange> changes = {};
+        bool fails = true;
+      };
+      for (const Case& at : {Case{.name = "", .fails = false}, Case{.name = "from two channels", .told = false, .fails = false},
+                             Case{.name = "its depth left out", .changes = {{"rt_pt_common.hlsli", "((g_Const.flags & PT_GAME_DEPTH) != 0u) ? (view_depth + shared_motion.z) : ", ""}}},
+                             Case{.name = "its way along the view not seen", .changes = {{"rt_surface_moved.hlsli", " || (SURFACE_GAME_DEPTH && along)", ""}}},
+                             Case{.name = "the camera's way taken for its own", .changes = {{"rt_surface_moved.hlsli", "abs(shared_motion.z - camera_change)", "abs(shared_motion.z)"}}, .fails = !still}}) {
+        const PtConstants constants = MakePtConstants({.width = WIDTH, .height = HEIGHT, .index = 1, .game_motion = true, .game_depth = at.told});
+        const auto own = run({"UNIT_OWN_MOTION", "UNIFIED_PT", "PATH_REGIR"}, inputs, POINTS, {{"Paths", bytes_of(paths)}, {"Settings", bytes_of(settings)}, {"g_Const", bytes_of(constants)}}, motion.Get(), at.changes);
+        size_t depth_off = 0;
+        size_t moved_off = 0;
+        for (size_t index = 0; index < own.size(); ++index) {
+          if (owner[texel_of(index)] != index) continue;
+          const Row4& texel = texels[texel_of(index)];
+          const size_t its_way = index % 6;
+          const double camera_change = pixel_of(previous_steady, inputs[index])[2] - pixel_of(now_steady, inputs[index])[2];
+          const bool behind = at.told && its_way == 5;
+          const std::array<double, 3> expected = {behind ? 0. : texel[0], behind ? 0. : texel[1], behind ? 0. : (at.told ? texel[2] : camera_change)};
+          bool off = false;
+          for (size_t axis = 0; axis < 3; ++axis) off = off || std::abs(std::bit_cast<float>(own[index][axis]) - expected[axis]) > 1e-3;
+          depth_off += off ? 1 : 0;
+          const bool moved = its_way == 4 || (at.told && (its_way == 1 || its_way == 2 || its_way == 5));
+          moved_off += ((std::bit_cast<float>(own[index][3]) != 0.f) != moved) ? 1 : 0;
+        }
+        const std::string text = std::format("a {} camera: a thing's own motion {} is off at {} of {} points, whether it moved at {}", (still ? "still" : "moving"), at.name, depth_off, own.size(), moved_off);
+        if (at.fails) {
+          Check(own.size() == POINTS && (depth_off + moved_off) * 8 >= POINTS, "G-10e control: " + text);
+        } else {
+          Check(own.size() == POINTS && depth_off == 0 && moved_off == 0, "G-10e: " + text);
+        }
       }
     }
   }

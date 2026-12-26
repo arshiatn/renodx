@@ -519,24 +519,23 @@ RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
 #endif
   return parameters;
 }
-// The motion of a pixel's surface since the last trace in render pixels (x right, y down): both cameras' own places of the point,
-// each without its jitter, and its depth's change (0: behind the last camera). Not taken from the pixel: that holds this picture's
+// xy: pixels to where each pixel was last frame, without the jitter (DI_OBJECT_MOTION); z: last frame's view depth less this one's (DI_OBJECT_DEPTH).
+Texture2D<float4> render_motion : register(t16);
+// The motion of a pixel's surface since the last trace in render pixels (x right, y down) and its depth's change (0: behind the last
+// camera): the game's, the objects' own in it, which NVIDIA's reuse takes. The camera's alone, or its change of depth, where the DI
+// request has none: both cameras' own places of the point, each without its jitter. Not taken from the pixel: that holds this picture's
 // jitter, which Attila's rows do not (rt_camera.hlsli jitter_words).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/GBufferHelpers.hlsli:31-59 GetMotionVector; the same sum by two matrices
 // without offset [NV: RTXPT Rtxpt\Shaders\SampleConstantBuffer.h:116-132 ComputeMotionVector].
-// Ours: the camera's motion only (RTXDI takes the application's full motion vectors), as every
-// helper history reprojects (rt_camera.hlsli SeenByLastTrace, the Light Bounce's reuse): the game's object motion (t16, the
-// denoisers', the bounce's and AO's) is not sent to the DI request yet (R-2381). A moved unit's surface fails the temporal pass's depth / normal tests
-// (DiTemporalParameters) and takes fresh samples: less reuse there, no stale light (fa1_ U1 measures it).
-// dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/TemporalResampling.hlsli:29: the camera's motion only, not the game's
-// object motion (R-2381).
-float3 DiMotion(RAB_Surface surface) {
-  const float4 clip = ClipOf(surface.position, previous_view_projection);
-  // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/TemporalResampling.hlsli:29: behind the last camera no motion; the
-  // fallback finds it.
-  if (!(clip.w > 0.f)) return 0.f;
-  return float3(UnshearedScreen(surface.position, previous_view_projection) - UnshearedScreen(surface.position, view_projection),
-                clip.w - ClipOf(surface.position, view_projection).w);
+float3 DiMotion(uint2 pixel, RAB_Surface surface) {
+  const float3 shared_motion = render_motion[pixel].xyz;
+  const float last_depth = ((di_flags & DI_OBJECT_DEPTH) != 0u) ? (surface.view_depth + shared_motion.z) : ClipOf(surface.position, previous_view_projection).w;
+  // Behind the last camera no motion, as GetMotionVector's; the fallback finds it.
+  if (!(last_depth > 0.f)) return 0.f;
+  const float2 moved = ((di_flags & DI_OBJECT_MOTION) != 0u)
+                           ? shared_motion.xy
+                           : UnshearedScreen(surface.position, previous_view_projection) - UnshearedScreen(surface.position, view_projection);
+  return float3(moved, last_depth - surface.view_depth);
 }
 
 #endif

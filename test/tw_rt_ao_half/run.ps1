@@ -6,7 +6,7 @@
 # ticket). -NoLock: the caller already holds the GPU lock.
 # -Fault: one place of the helper's lines changed ($faults below), the reset's lines alone, no card: exactly the lines named there fail.
 # -CompileOnly / -NoCompile: the program alone (in a build slot), then the run.
-param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [ValidateSet('', 'no_row', 'not_kept')][string]$Fault = '')
+param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [ValidateSet('', 'no_row', 'not_kept', 'cut_lost', 'gi_over_cut')][string]$Fault = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_ao_half'
@@ -22,6 +22,9 @@ $faults = @{
               Fails = @('all pairs', 'the Denoiser row, no rays'' AO', 'the Denoiser row, the rays'' AO at Half') }
   # A reset no upscale took yet is lost.
   not_kept = @{ Name = 'main_change'; Changes = @(, @('ao_denoiser_reset \|\| ', '')); Fails = @('the upscaler''s') }
+  # AMD's denoisers hear a cut from the trace's own word alone; ReSTIR GI not at all.
+  cut_lost = @{ Name = 'host_rrg_cut'; Changes = @(, @('SceneReset\(shared\) \|\| ', '')); Fails = @('AMD''s denoisers') }
+  gi_over_cut = @{ Name = 'host_gi_history'; Changes = @(, @(' && !SceneReset\(shared\)', '')); Fails = @('ReSTIR GI''s history') }
 }
 
 # Not seen: a line the helper adds behind a cut-out piece (or between two), which would change the rule after it.
@@ -38,6 +41,9 @@ $slices = @(
   @{ Name = 'host_history'; From = '          const std::array<uint32_t, 2> trace_size = {shared.rt_width, shared.rt_height};'; To = 'RigidView(ao_half_view_projection_.data());' }
   @{ Name = 'host_constants'; From = '          const uint32_t half_width = (shared.rt_width + 1) / 2;'; To = 'AO_FORM_TRUTH : 0u);' }
   @{ Name = 'host_kept'; From = "            ao_half_frame_ = frame;"; To = 'ao_half_parity_ ^= 1u;' }
+  @{ Name = 'host_scene_reset'; From = '  static bool SceneReset(const dlaa_bridge::Shared& shared) {'; To = '!= 0; }' }
+  @{ Name = 'host_rrg_cut'; From = '    ask.cut = ask.cut || '; To = '!= 0);' }
+  @{ Name = 'host_gi_history'; From = '          if (history_valid_ && reuse_frame_ != UINT32_MAX && reuse_frame_ + 1 == frame'; To = 'flags |= PATH_REUSE_HISTORY;'; End = "`n          }" }
   @{ Name = 'main_change'; File = 'main.cpp'; From = '        // One not taken yet stays (a frame traced and not upscaled).'; To = 'ao_denoising = asked;' }
   @{ Name = 'main_take'; File = 'main.cpp'; From = '    const bool denoiser_changed = std::exchange('; To = 'false);' }
 )

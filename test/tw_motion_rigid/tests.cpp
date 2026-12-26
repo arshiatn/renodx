@@ -67,7 +67,8 @@
 //           cut is told by note_camera, after the draw's first look at the view. CONTROLS: the word always known; the
 //           view not read again after note_camera; may_know always true (each kind); the ocean without a past with the textures mixed;
 //           the cloth's anchors read while its capture's writes are bound, or their view not set again for a second draw
-//           (both ways no cloth had a past before 12-20).
+//           (both ways no cloth had a past before 12-20). The mover's change of depth in the motion's third channel (R-2381): in the draw,
+//           behind the blended pass that writes no depth and blended at EQUAL, within 1e-4 m; the same two controls.
 //   T-FIGURE a man on a campaign map of 0.04 units a metre, himself at life size (Rome II, Thrones), who walks 0.0233 units a
 //           frame (1.4 m/s at 60 fps), through the other games' look-up: his own motion within 1e-2 px from the second frame.
 //           CONTROLS: his search at the map's metre too (0.02 units); that in the draw alone, in the records alone (run.ps1).
@@ -1716,6 +1717,7 @@ struct Texel {
   int word = 0;  // 0 none, 1 not known, 2 known
   float x = 0.f;
   float y = 0.f;
+  std::optional<float> z = std::nullopt;  // the change of the view depth, where the target has it (SetDepthChange)
 };
 static float HalfToFloat(uint32_t half) {
   const uint32_t exponent = (half >> 10) & 0x1Fu;
@@ -1726,9 +1728,9 @@ static std::vector<Texel> ReadWordsAt(const std::vector<std::array<double, 2>>& 
   std::vector<Texel> texels(pixels.size());
   const auto targets = om::Target(frame_number);
   if (!targets.redrawn && !targets.drawn_motion) return texels;
-  // A view's texel (up to eight bytes; none without the view) and its format.
+  // A view's texel (up to sixteen bytes; none without the view) and its format.
   const auto texel_at = [](ID3D11ShaderResourceView* view, const std::array<double, 2>& pixel) {
-    std::pair<DXGI_FORMAT, std::array<uint32_t, 2>> texel = {DXGI_FORMAT_UNKNOWN, {}};
+    std::pair<DXGI_FORMAT, std::array<uint32_t, 4>> texel = {DXGI_FORMAT_UNKNOWN, {}};
     if (view == nullptr) return texel;
     ComPtr<ID3D11Resource> resource;
     view->GetResource(resource.GetAddressOf());
@@ -1750,7 +1752,7 @@ static std::vector<Texel> ReadWordsAt(const std::vector<std::array<double, 2>>& 
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     Require(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "map texture");
     texel.first = desc.Format;
-    std::memcpy(texel.second.data(), mapped.pData, ((desc.Format == DXGI_FORMAT_R32G32_UINT || desc.Format == DXGI_FORMAT_R32G32_FLOAT) ? 8 : 4));
+    std::memcpy(texel.second.data(), mapped.pData, (desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT) ? 16 : ((desc.Format == DXGI_FORMAT_R32G32_UINT || desc.Format == DXGI_FORMAT_R32G32_FLOAT) ? 8 : 4));
     context->Unmap(staging.Get(), 0);
     return texel;
   };
@@ -1768,9 +1770,10 @@ static std::vector<Texel> ReadWordsAt(const std::vector<std::array<double, 2>>& 
     Texel& texel = texels[index];
     // -2 or less: drawn, without a motion of its own (dxbc.hpp STANDING_WORD).
     texel.word = ((stored == 0.f || stored <= -2.f) ? 0 : (stored < 0.f ? 1 : 2));
-    if (format == DXGI_FORMAT_R32G32_FLOAT) {
+    if (format == DXGI_FORMAT_R32G32_FLOAT || format == DXGI_FORMAT_R32G32B32A32_FLOAT) {
       texel.x = std::bit_cast<float>(motion[0]);
       texel.y = std::bit_cast<float>(motion[1]);
+      if (format == DXGI_FORMAT_R32G32B32A32_FLOAT) texel.z = std::bit_cast<float>(motion[2]);
     } else {
       texel.x = HalfToFloat(motion[0] & 0xFFFFu);
       texel.y = HalfToFloat(motion[0] >> 16);
@@ -1789,7 +1792,8 @@ static std::array<double, 2> PixelOf(double x, double y, double z, const Matrix&
 enum class WordPass { NONE, VIEWS, SEE_THROUGH, FINISHED };
 
 // Frames of one draw with two objects (one standing, one moving 0.04 m a frame) through the game's own draw, the in-draw
-// motion or the redraw; the words and motions at their middles.
+// motion or the redraw; the words and motions at their middles. `depth_change`: the mover comes 0.03 m nearer a frame too, and the motion's
+// third channel has its own change of depth.
 static void TestWord() {
   struct Step {
     bool cut = false;
@@ -1816,8 +1820,10 @@ static void TestWord() {
   constexpr D3D11_QUERY_DESC STATISTICS = {.Query = D3D11_QUERY_PIPELINE_STATISTICS};
   ComPtr<ID3D11Query> statistics;
   Require(SUCCEEDED(device->CreateQuery(&STATISTICS, statistics.GetAddressOf())), "a statistics query");
-  const auto run = [&](Host* host, bool follows, const std::string& name, bool control, WordPass word_pass = WordPass::NONE) {
+  const auto run = [&](Host* host, bool follows, const std::string& name, bool control, WordPass word_pass = WordPass::NONE, bool depth_change = false) {
     Start(host, RIGID_SM3, follows);
+    om::SetDepthChange(om::DEPTH_CHANGE_RAYS, depth_change);
+    const double nearer = (depth_change ? 0.03 : 0.0);
     const auto quad = Quad(host->vertex_stride, 0.5f);
     const auto vertices = MakeBuffer(static_cast<UINT>(quad.size() * 4), D3D11_BIND_VERTEX_BUFFER, quad.data());
     bool good = true;
@@ -1842,7 +1848,7 @@ static void TestWord() {
       const Matrix camera = (step.cut ? Camera(0.5f, 1.5f, -20.f) : Camera(0.01f * static_cast<float>(index), 1.5f, -20.f));
       BeginFrame(camera, FRAME);
       cut_told = step.cut;
-      const std::array<Rows, 2> rows = {At(-3.1, 1.0, 0.0), At(3.1 + (0.04 * static_cast<double>(index)), 1.0, 0.0)};
+      const std::array<Rows, 2> rows = {At(-3.1, 1.0, 0.0), At(3.1 + (0.04 * static_cast<double>(index)), 1.0, -nearer * static_cast<double>(index))};
       const auto instances = MakeBuffer(sizeof(rows), D3D11_BIND_VERTEX_BUFFER, rows.data());
       BindGame(*host, vertices.Get(), instances.Get(), depth_less.Get());
       if (word_pass == WordPass::FINISHED) {
@@ -1897,7 +1903,7 @@ static void TestWord() {
       }
       EndFrame();
       std::vector<std::array<double, 2>> pixels;
-      for (const Rows& placed : rows) pixels.push_back(PixelOf(placed[3], placed[7], 0.0, camera_now));
+      for (const Rows& placed : rows) pixels.push_back(PixelOf(placed[3], placed[7], placed[11], camera_now));
       const auto texels = ReadWordsAt(pixels);
       for (size_t object = 0; object < 2; ++object) {
         const Texel& texel = texels[object];
@@ -1907,9 +1913,12 @@ static void TestWord() {
         // The motion at the middle (z = 0 there but for the quad's slant: the x motion alone, to a half float's step and the
         // slant's 1.5 %).
         const double moved = (texel.word == 2 && object == 1 ? 0.04 : 0.0);
-        const auto before = PixelOf(rows[object][3] - moved, rows[object][7], 0.0, camera_before);
+        const double came = (texel.word == 2 && object == 1 ? nearer : 0.0);
+        const auto before = PixelOf(rows[object][3] - moved, rows[object][7], rows[object][11] + came, camera_before);
         const double expected = before[0] - pixels[object][0];
         good = good && std::abs(texel.x - expected) <= 0.0625 + (0.02 * std::abs(expected));
+        // Its view depth then less its view depth now [NV: NRD README.md:442], to float32's floor.
+        good = good && texel.z.has_value() == depth_change && std::abs(texel.z.value_or(0.f) - (came + camera_before[15] - camera_now[15])) <= 1e-4;
       }
       words += ' ';
     }
@@ -1918,6 +1927,7 @@ static void TestWord() {
           "words (0 none, 1 not known, 2 known) " + words
               + std::format("; the camera noted {} times; the pass's vertices drawn again {}; replays asked {}; passes with wrong write masks {}",
                             noted_cameras - noted, passes_drawn, replays, masks_wrong));
+    om::SetDepthChange(om::DEPTH_CHANGE_RAYS, false);
   };
   // T-WORD32 (ruling V27: every motion target RG32_FLOAT [NV: DLSS Programming Guide 3.6.1, RR guide 3.4.6]): a flat face
   // (one depth, so one motion over it) moving 0.04 m a frame under a camera that swings 5.2 m to and fro, ~500 px a frame,
@@ -1976,10 +1986,12 @@ static void TestWord() {
   }
   if (control_header == "see_through_writes") {
     run(&host, true, "CONTROL T-WORD a blended pass that writes its motion over the mover's must fail", true, WordPass::SEE_THROUGH);
+    run(&host, true, "CONTROL T-WORD a blended pass that writes its change of depth over the mover's must fail", true, WordPass::SEE_THROUGH, true);
     return;
   }
   if (control_header == "equal_left_out") {
     run(&host, true, "CONTROL T-WORD a blended draw at EQUAL left without its motion must fail", true, WordPass::FINISHED);
+    run(&host, true, "CONTROL T-WORD a blended draw at EQUAL left without its change of depth must fail", true, WordPass::FINISHED, true);
     return;
   }
   if (control_header == "replay_with_word") {
@@ -1992,6 +2004,9 @@ static void TestWord() {
       WordPass::VIEWS);
   run(&host, true, "T-WORD a mover in the draw behind a blended pass that writes no depth: the mover's word and motion kept", false, WordPass::SEE_THROUGH);
   run(&host, true, "T-WORD movers whose depth is drawn first, their own draw blended at EQUAL: their words and motions there", false, WordPass::FINISHED);
+  run(&host, true, "T-WORD the mover's own change of depth, in the draw", false, WordPass::NONE, true);
+  run(&host, true, "T-WORD the same behind a blended pass that writes no depth", false, WordPass::SEE_THROUGH, true);
+  run(&host, true, "T-WORD the same blended at EQUAL behind its own depth", false, WordPass::FINISHED, true);
   run32(&host, "T-WORD32 the motion in 32 bits, in the draw", false);
   Host changed = MakeHost(RIGID_SM3, true, true, {{"#define MOTION_WORD(clip) if (!motion_known) clip.z = -clip.z", "#define MOTION_WORD(clip)"}});
   run(&changed, true, "CONTROL T-WORD always known must fail", true);

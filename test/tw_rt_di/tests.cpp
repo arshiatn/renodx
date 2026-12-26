@@ -2045,7 +2045,7 @@ int main(int argc, char** argv) {
   // `trace_step`: this trace's eye against the last one's (w 0: none).
   const auto probe = [&](const Shader& shader, const std::vector<Float4>& inputs, uint32_t flags, std::vector<Float4>* outputs, uint32_t di_flags = 0,
                          std::span<const Float4> camera_rows = {}, const Float4& trace_step = {}, std::span<const Float4> last_rows = {},
-                         const Float4& jitter_words = {}) {
+                         const Float4& jitter_words = {}, ID3D12Resource* motion = nullptr) {
     Pass pass;
     if (!make_pass(shader, &pass)) return false;
     const size_t size = inputs.size() / 2 * sizeof(Float4);
@@ -2054,6 +2054,7 @@ int main(int argc, char** argv) {
     bind_pass(&pass, {{"positions", {positions_texture.Get()}},
                       {"ambient_positions", {last_positions_texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
                       {"sun", {sun_texture.Get()}},
+                      {"render_motion", {motion}},
                       {"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), sizeof(Float4)}},
                       {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size() / 2), sizeof(Float4)}}});
     set_constants(&pass, 1, di_flags, flags);
@@ -4061,7 +4062,7 @@ int main(int argc, char** argv) {
             place[axis] = static_cast<float>(depth * (view[2][axis] + (view[0][axis] * x / (ACROSS * ACROSS)) + (view[1][axis] * y / (UP * UP))));
           }
           places.push_back(place);
-          places.push_back({});
+          places.push_back({static_cast<float>(places.size() / 2), 0.f, 0.f, 0.f});  // its pixel
         }
       }
     }
@@ -4091,17 +4092,17 @@ int main(int argc, char** argv) {
       return true;
     };
     const Shader motion = probe_shader({L"PROBE_MOTION"});
-    constexpr const char* NOW = "- UnshearedScreen(surface.position, view_projection),";
+    constexpr const char* NOW = "- UnshearedScreen(surface.position, view_projection);";
     std::array<Off, 2> shipped_off = {};  // the jitter in the rows, beside them
     std::array<Off, 4> planted = {};
     CHECK(judge(motion, false, &shipped_off[0]));
     CHECK(judge(motion, true, &shipped_off[1]));
-    CHECK(judge(with_mutant(motion, BRIDGE, NOW, "- UnshearedScreen(surface.position, view_projection) - jitter_words.xy,"), true, &planted[0]));
+    CHECK(judge(with_mutant(motion, BRIDGE, NOW, "- UnshearedScreen(surface.position, view_projection) - jitter_words.xy;"), true, &planted[0]));
     CHECK(judge(with_mutant(motion, L"rt_camera.hlsli", "(dot(registers[0].xyz, forward) / dot(forward, forward)) * registers[3]", "0.f * registers[3]"), false, &planted[1]));
     CHECK(judge(with_mutant(motion, BRIDGE, "UnshearedScreen(surface.position, previous_view_projection) - UnshearedScreen(surface.position, view_projection)",
                             "UnshearedScreen(surface.position, view_projection) - UnshearedScreen(surface.position, previous_view_projection)"),
                 true, &planted[2]));
-    CHECK(judge(with_mutant(motion, BRIDGE, "clip.w - ClipOf(surface.position, view_projection).w", "0.f"), true, &planted[3]));
+    CHECK(judge(with_mutant(motion, BRIDGE, "last_depth - surface.view_depth", "0.f"), true, &planted[3]));
     const uint32_t asked = static_cast<uint32_t>(places.size() / 2);
     const uint32_t before_it = asked - shipped_off[0].behind;
     const bool part38 = shipped_off[0].wrong == 0 && shipped_off[1].wrong == 0 && shipped_off[0].behind > 0
@@ -4111,6 +4112,44 @@ int main(int argc, char** argv) {
                 part38 ? "PASS" : "FAIL", asked, shipped_off[0].behind, shipped_off[0].wrong, shipped_off[0].most, shipped_off[1].wrong, shipped_off[1].most,
                 planted[0].wrong, planted[1].wrong, planted[2].wrong, planted[3].wrong, before_it);
     failures += part38 ? 0 : 1;
+
+    // The game's motion beside the camera's: a third of the places each stand still, came a metre nearer, and stood behind the last camera;
+    // and the same with a motion of two channels, whose change of depth is the camera's.
+    constexpr std::array<double, 2> GAMES = {3.25, -7.5};
+    std::vector<Float4> texels(size_t{WIDTH} * HEIGHT);
+    for (size_t at = 0; at < asked; ++at) {
+      const double depth = seen_in(view, places[at * 2])[2];
+      const double camera_change = seen_in(last_view, places[at * 2])[2] - depth;
+      texels[at] = {static_cast<float>(GAMES[0]), static_cast<float>(GAMES[1]), static_cast<float>(std::array{camera_change, camera_change + 1.0, -2.0 * depth}[at % 3]), 0.f};
+    }
+    const ComPtr<ID3D12Resource> motion_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    fill(motion_texture.Get(), texels.data(), sizeof(Float4));
+    CHECK(execute());
+    const auto games_off = [&](const Shader& shader, bool with_depth, uint32_t* off) {
+      using namespace twattila::dlaa_helper;
+      const std::array<Float4, 4> rows = rows_of(view, JITTER);
+      const std::array<Float4, 4> last_rows = rows_of(last_view, LAST_JITTER);
+      std::vector<Float4> results;
+      if (!probe(shader, places, RECONSTRUCTED, &results, DI_OBJECT_MOTION | (with_depth ? DI_OBJECT_DEPTH : 0u), rows, {}, last_rows, {}, motion_texture.Get())) return false;
+      *off = 0;
+      for (size_t at = 0; at < results.size(); ++at) {
+        const double depth = seen_in(view, places[at * 2])[2];
+        const double change = with_depth ? texels[at][2] : (seen_in(last_view, places[at * 2])[2] - depth);
+        const std::array<double, 3> right = (depth + change > 0.0) ? std::array{GAMES[0], GAMES[1], change} : std::array<double, 3>{};
+        const bool same = std::abs(results[at][0] - right[0]) < 1e-4 && std::abs(results[at][1] - right[1]) < 1e-4 && std::abs(results[at][2] - right[2]) < 2e-3;
+        *off += same ? 0 : 1;
+      }
+      return true;
+    };
+    std::array<uint32_t, 4> games = {};
+    CHECK(games_off(motion, true, &games[0]));
+    CHECK(games_off(motion, false, &games[1]));
+    CHECK(games_off(with_mutant(motion, BRIDGE, "((di_flags & DI_OBJECT_DEPTH) != 0u) ? (surface.view_depth + shared_motion.z) : ", ""), true, &games[2]));
+    CHECK(games_off(with_mutant(motion, BRIDGE, "? shared_motion.xy", "? 0.f * shared_motion.xy"), true, &games[3]));
+    const bool part38_games = games[0] == 0 && games[1] == 0 && games[2] * 3 >= asked && games[3] * 3 >= asked;
+    std::printf("%s 38b the game's motion: %u of %u off, %u with two channels; mutants: its change of depth left out %u, its way across the picture %u (a third at least)\n",
+                part38_games ? "PASS" : "FAIL", games[0], asked, games[1], games[2], games[3]);
+    failures += part38_games ? 0 : 1;
   }
 
   // 31-34 (their own floor, lights and scenes; every constant and texture back at their end). The camera 20 m over the picture's middle,

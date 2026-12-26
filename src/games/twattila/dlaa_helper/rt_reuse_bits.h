@@ -111,6 +111,7 @@ RT_REUSE_BIT GI_FINAL_INPUT = 16u;
 RT_REUSE_BIT GI_FINAL_VISIBILITY = 32u;
 RT_REUSE_BIT GI_FINAL_MIS = 64u;
 RT_REUSE_BIT GI_OBJECT_MOTION = 128u;  // render_motion holds this frame's motion (dlaa_bridge.h RT_SCENE_TRACE_MOTION)
+RT_REUSE_BIT GI_OBJECT_DEPTH = 32768u;  // and its z the change of the view depth (dlaa_bridge.h RT_SCENE_MOTION_DEPTH)
 RT_REUSE_BIT GI_FILTER_SHOWN = 256u;  // RTX Remix's filter of the light the final shading shows (rt_gi_final.hlsl)
 RT_REUSE_BIT GI_FILTER_RECONSTRUCTED = 512u;  // its limits for Ray Reconstruction
 #if defined(CONTROL_GI_FRESH)

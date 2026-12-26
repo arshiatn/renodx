@@ -22,8 +22,10 @@ New-Item -ItemType Directory -Force -Path $copies | Out-Null
 $mutants = @(
   @{ N = 1; Gate = 0; File = 'rt_core.hpp'; What = 'the route left out'; Anchor = '(dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)'
      Edit = '((dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 1) ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)' },
-  @{ N = 2; Gate = 0; File = 'rt_core.hpp'; What = 'a cut told only with the mode or the torches'; Anchor = '| (camera_cut::untold_cut'
-     Edit = '| ((di_ask || unified_ask || tw_unified_mutant != 2) && camera_cut::untold_cut' },
+  @{ N = 2; Gate = 0; File = 'rt_core.hpp'; What = 'a cut told only with the mode or the torches'; Anchor = '| (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET'
+     Edit = '| ((di_ask || unified_ask || tw_unified_mutant != 2) && camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET' },
+  @{ N = 169; Gate = 0; File = 'rt_core.hpp'; What = 'the cut not told to the frame''s other requests'; Anchor = 'camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_SCENE_RESET'
+     Edit = '(camera_cut::untold_cut.load(std::memory_order_relaxed) && tw_unified_mutant != 169) ? dlaa_bridge::RT_SCENE_RESET' },
   @{ N = 3; Gate = 2; File = 'rt_core.hpp'; What = 'the 150 frames left in'; Anchor = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || sky_starts);'
      Edit = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || (sky_starts && tw_unified_mutant != 3));' },
   @{ N = 4; Gate = 2; File = 'rt_core.hpp'; What = 'the sky without the game''s cube'; Anchor = '(runtime.settings.path_kept_cube || runtime.settings.unified)'

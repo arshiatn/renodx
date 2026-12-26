@@ -21,7 +21,8 @@ ConstantBuffer<PtConstants> g_Const : register(b6);
 
 // The G-buffer's specular F0 (dlaa_bridge.h Shared::specular_f0): rgb gamma 2.2, a 1 where water was drawn over it, 0 on the sky.
 Texture2D<unorm float4> specular_f0 : register(t35);
-Texture2D<float2> render_motion : register(t16);     // pixels to where each pixel was last frame, without the jitter
+// xy: pixels to where each pixel was last frame, without the jitter (PT_GAME_MOTION); z: last frame's view depth less this one's (PT_GAME_DEPTH).
+Texture2D<float4> render_motion : register(t16);
 Buffer<float2> pt_neighbour_offsets : register(t27);  // ReSTIR PT's own, rt_pt_host.hpp PT_NEIGHBOUR_OFFSETS
 // Three slices of the library's reservoirs: the reuse passes' two slots and the preserved initial samples
 // (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/ReSTIRPT.h:22-24).
@@ -125,18 +126,17 @@ float3 PtCameraMotion(float3 position, float last_depth, float view_depth) {
 // frame's in pixels, without either frame's jitter, and its view depth's change (0 behind the last camera: the temporal
 // pass's fallback looks there).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/GBufferHelpers.hlsli:33-58 GetMotionVector.
-// [OURS] 39, until R-2381's motion texture: the change of depth is the camera's alone, since the add-on's texture holds the
-// two pixel axes only (dlaa_bridge.h VERSION 38), so an object's own step toward the camera is missing in the depth the
-// temporal pass expects, one frame's against NVIDIA's 10 %. On a frame without that texture (no DLSS and no TAA, or the
-// frame after a camera cut) the pixel axes are the camera's too.
+// The game's motion is the thing's own, its change of depth too. On a frame without it (no DLSS and no TAA, or the frame after a
+// camera cut) it is the camera's alone; so is the change of depth from an add-on or a recording whose motion has two channels.
 float3 PtMotion(uint2 pixel, float3 position, float view_depth) {
-  const float4 clip = ClipOf(position, previous_view_projection);
 #if defined(MUTANT_MOTION_0)
   return 0.f;
 #endif
-  if (!(clip.w > 0.f)) return 0.f;
-  if ((g_Const.flags & PT_GAME_MOTION) != 0u) return float3(render_motion[pixel], clip.w - view_depth);
-  return PtCameraMotion(position, clip.w, view_depth);
+  const float3 shared_motion = render_motion[pixel].xyz;
+  const float last_depth = ((g_Const.flags & PT_GAME_DEPTH) != 0u) ? (view_depth + shared_motion.z) : ClipOf(position, previous_view_projection).w;
+  if (!(last_depth > 0.f)) return 0.f;
+  if ((g_Const.flags & PT_GAME_MOTION) != 0u) return float3(shared_motion.xy, last_depth - view_depth);
+  return PtCameraMotion(position, last_depth, view_depth);
 }
 
 // A surface's material as NVIDIA's sample's G-buffer has it (RtxdiApplicationBridge\RAB_Material.hlsli:26-33).

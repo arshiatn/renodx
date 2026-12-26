@@ -14,8 +14,8 @@
 //     texel stands for, the new history [NV: :164, :174-185]. The sky's `ambient` is 1 (RTXPT leaves its G-buffer's 1
 //     there, :44-49; ours is not written anew each frame) with no history.
 // Ours: the last place by the bridge's motion where the request has it [NV], else by the camera alone, the registers
-// without the jitter's shear (C', 4.3) [OURS-9b: no object motion until R-1022]; the expected z the static world's
-// through the last registers [OURS-9a: the bridge's motion has no z]; history only when AO_HISTORY_VALID [OURS-10].
+// without the jitter's shear (C', 4.3); the expected z by that motion's z [NV: :99-102 expectedPrevViewZ], or, where a request has
+// none, the static world's through the last registers; history only when AO_HISTORY_VALID [OURS-10].
 // Controls (RENODX_TW_CONTROL_DEFINES, tests only): CONTROL_AO_HALF_NO_HISTORY (alpha 0), CONTROL_AO_HALF_NO_REPROJECT
 // (the last place the pixel's own).
 // Build (build.ps1): dxc -T cs_6_5 -D AO_SPATIAL -Vn RT_AO_SPATIAL, -D AO_TEMPORAL -Vn RT_AO_TEMPORAL. A plain .hlsl (the
@@ -80,11 +80,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float2 motion = 0.f;
 #else
   const float2 motion = ((ao_form & AO_MOTION) != 0u)
-                            ? render_motion[id.xy]
+                            ? render_motion[id.xy].xy
                             : UnshearedScreen(position.xyz, ao_previous_view_projection) - UnshearedScreen(position.xyz, view_projection);
 #endif
   const float2 last_pixel = float2(id.xy) + 0.5f + motion;
-  const float expected = ClipOf(position.xyz, ao_previous_view_projection).w;
+  const float expected = ((ao_form & AO_MOTION_DEPTH) != 0u) ? (z + render_motion[id.xy].z) : ClipOf(position.xyz, ao_previous_view_projection).w;
   float history = 0.f;
   float history_weight = 0.f;
   if ((ao_form & AO_HISTORY_VALID) != 0u && all(last_pixel >= 0.f) && all(last_pixel < float2(width, height))) {

@@ -154,7 +154,7 @@ struct View {
   std::vector<Float4> positions;
   std::vector<Float4> normals;       // the surface's own, facing the camera (made-up scenes only)
   std::vector<float> depth_before;   // last frame's view z, metres, 0 the sky
-  std::vector<Float4> motion;        // the game's: render pixels to where the pixel was; empty: none
+  std::vector<Float4> motion;        // the game's: render pixels to where the pixel was, and its depth then less its depth now, world units (a recording: 0); empty: none
   std::vector<uint8_t> moving;       // empty: nothing
   std::vector<uint8_t> moving_before;  // the same of last frame's picture: what it hid is new now
 };
@@ -255,7 +255,8 @@ inline View MakeView(const std::string& name, uint32_t width, uint32_t height, c
         const Vec3 was = ball ? (point - Vec3{0.6, 0.0, 0.0}) : point;
         const std::array<double, 2> here = pixel_of(now, now_axes, point);
         const std::array<double, 2> there = pixel_of(before, before_axes, was);
-        view.motion[index] = {static_cast<float>(there[0] - here[0]), static_cast<float>(there[1] - here[1])};
+        const double nearer = Dot(was - before.place, before_axes.forward) - Dot(point - now.place, now_axes.forward);
+        view.motion[index] = {static_cast<float>(there[0] - here[0]), static_cast<float>(there[1] - here[1]), static_cast<float>(nearer / metres)};
       }
       const double last_x = ((x + 0.5) / width * 2.0) - 1.0;
       const double last_y = 1.0 - ((y + 0.5) / height * 2.0);

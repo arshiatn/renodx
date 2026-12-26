@@ -3,6 +3,10 @@
 #if defined(UNIT_IDENTITY) || defined(UNIT_ERROR_SCALE)
 #include "../../src/games/twattila/dlaa_helper/rt_pt_identity.hlsli"
 #endif
+#if defined(UNIT_OWN_MOTION)
+#define PT_LAST_NUMBERS
+#include "../../src/games/twattila/dlaa_helper/rt_rtxdi_pt_bridge.hlsli"
+#endif
 
 StructuredBuffer<float4> unit_inputs : register(t200);
 RWStructuredBuffer<uint4> unit_outputs : register(u200);
@@ -41,6 +45,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 position = unit_inputs[id.x].xyz;
   const uint2 pixel = uint2(unit_inputs[id.x + 4096u].xy);
   result = asuint(float4(PtMotion(pixel, position, ClipOf(position, view_projection).w), 0.f));
+#elif defined(UNIT_OWN_MOTION)
+  RAB_Surface surface = RAB_EmptySurface();
+  surface.position = unit_inputs[id.x].xyz;
+  const uint2 pixel = uint2(unit_inputs[id.x + 4096u].xy);
+  result = asuint(float4(PtMotion(pixel, surface.position, ClipOf(surface.position, view_projection).w), SurfaceMoved(pixel, surface) ? 1.f : 0.f));
 #elif defined(UNIT_IDENTITY)
   // Three rows a case (tests.cpp IdentityCase): the path; the footprint tests; the geometry.
   const float4 path = unit_inputs[id.x * 3u];       // 0 plain, 1 a segment, 2 the sky, 3 a bound of 1e-4 for both, 4 of (1e-4, 2e-4); the Jacobian; hard

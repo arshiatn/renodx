@@ -20,7 +20,8 @@
 //    ceiling at the origin with the ray-traced bias correction too.
 // 3. A texel without a sample of its own takes last frame's of the same place, the very texel the frame's permutation names: after a
 //    camera's move in x and z, and where the ground moved and the camera did not (the shared motion); after a camera that came
-//    nearer, the same place within a permutation's 3 texels. The history's M stops at 10 + this frame's 1.
+//    nearer, the same place within a permutation's 3 texels; and under a body that came 2 m nearer by itself, by the change of depth in the
+//    shared motion. The history's M stops at 10 + this frame's 1.
 // 4. Which sample a merge keeps: by its light x the surface's albedo x the cosine toward it.
 // 5. The boiling filter at RTXPT's strength: a texel 34 times its group goes, one 22 times it stays; out of the reflections' copy
 //    always, out of the bounce's reservoirs by the test switch alone. Part 23: the same from the form for cards with waves under 32
@@ -46,7 +47,7 @@
 //    0.9811, close to the bar, and 24 frames of it have a standard error of 0.008: 6144 are judged (0.0005; eight starting frames
 //    gave 0.9803 to 0.9818).
 // 15. A body that comes toward the camera, by 5, 20 and 100 mm a frame at 10 m, its scene the rays' offset under its rays' starts: with the
-//    ray-traced bias correction the even sky's light stays 1 and even (deviation at most 0.01).
+//    ray-traced bias correction the even sky's light stays 1 and even (deviation at most 0.01), its way in the shared motion's depth or not.
 // 16. Part 14's plate under a camera that moves, the same bar and frames (eight starting frames: 0.9801 to 0.9820).
 // 17. Where the light comes from, for NRD's SH mode: the light times its direction over the light, summed, is the closed form of the uneven
 //    ambient cube at the surface's own face, from the final shading's NRD_SH build on two faces and from the paths' NRD_HIT_CLAMP build.
@@ -708,7 +709,7 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> guide_albedo = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
   const ComPtr<ID3D12Resource> guide_roughness = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
   const ComPtr<ID3D12Resource> guide_specular = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
-  const ComPtr<ID3D12Resource> render_motion = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
+  const ComPtr<ID3D12Resource> render_motion = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> sun = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> fog_sky = [&] {  // the fog's cube, black; without one there is no haze
     const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
@@ -889,6 +890,7 @@ int main(int argc, char** argv) {
     float drift = 0.f;                      // the camera's way in z a frame (by_band), metres
     float body = 0.f;                       // the ground's height, the same picture of it
     float body_speed = 0.f;                 // its way up since last frame, in the shared motion (with moved)
+    bool two_channels = false;              // the shared motion has no change of depth
     bool ray_traced = false;                // the ray-traced bias correction
     bool from_eye = false;                  // places from the camera (at `height`), the scene too
     std::array<float, 4> eye = {};          // the camera's own place and the world's units a metre (PathConstants' eye); w 0: not sent
@@ -908,7 +910,7 @@ int main(int argc, char** argv) {
   std::array<float, 4> positions_view = {1e30f, 1e30f, 1e30f, 1e30f};
   bool positions_moved = false;
   bool places_from_eye = false;
-  std::optional<std::array<float, 2>> even_motion;  // what render_motion holds everywhere
+  std::optional<std::array<float, 3>> even_motion;  // what render_motion holds everywhere
   const Scene* bound_scene = nullptr;
   const auto run_frame = [&](const Scene& scene, const Step& step) {
     if (&scene != bound_scene) {
@@ -945,14 +947,16 @@ int main(int argc, char** argv) {
       set(&made_positions, "Samples", "view_distance", step.height - step.body);
       dispatch(&made_positions, WIDTH, HEIGHT);
     }
-    if (step.moved && (step.body_speed > 0.f || even_motion != step.object_motion)) {
-      even_motion = (step.body_speed > 0.f) ? std::nullopt : std::optional(step.object_motion);
-      std::vector<std::array<float, 2>> motion(size_t{WIDTH} * HEIGHT, step.object_motion);
+    // Its place then and now under the camera's own: last frame's view depth less this one's.
+    const std::array<float, 3> shared_motion = {step.object_motion[0], step.object_motion[1], step.previous_height - step.height + step.body_speed};
+    if (step.moved && (step.body_speed > 0.f || even_motion != shared_motion)) {
+      even_motion = (step.body_speed > 0.f) ? std::nullopt : std::optional(shared_motion);
+      std::vector<Float4> motion(size_t{WIDTH} * HEIGHT, {shared_motion[0], shared_motion[1], shared_motion[2], 0.f});
       if (step.body_speed > 0.f) {
         const float distance = step.height - step.body;
         const float farther = (distance / (distance + step.body_speed)) - 1.f;
         for (uint32_t y = 0; y < HEIGHT; ++y) {
-          for (uint32_t x = 0; x < WIDTH; ++x) motion[size_t{y} * WIDTH + x] = {(x + 0.5f - (0.5f * WIDTH)) * farther, (y + 0.5f - (0.5f * HEIGHT)) * farther};
+          for (uint32_t x = 0; x < WIDTH; ++x) motion[size_t{y} * WIDTH + x] = {(x + 0.5f - (0.5f * WIDTH)) * farther, (y + 0.5f - (0.5f * HEIGHT)) * farther, shared_motion[2], 0.f};
         }
       }
       fill(render_motion.Get(), motion.data(), sizeof(motion[0]));
@@ -974,7 +978,7 @@ int main(int argc, char** argv) {
                        .boil_strength = (step.boil >= 0.f) ? step.boil : boil_strength, .roles = roles};
       filled.temporal.uniformRandomNumber = rtxdi::JenkinsHash(frame);
       if (step.spatial_samples != UINT32_MAX) filled.spatial.numSamples = step.spatial_samples;
-      if (step.moved) filled.roles |= GI_OBJECT_MOTION;
+      if (step.moved) filled.roles |= GI_OBJECT_MOTION | (step.two_channels ? 0u : GI_OBJECT_DEPTH);
       if (step.ray_traced) filled.temporal.biasCorrectionMode = filled.spatial.biasCorrectionMode = RTXDI_GIBiasCorrectionMode::Raytraced;
       return filled;
     }();
@@ -1185,6 +1189,16 @@ int main(int argc, char** argv) {
     }
     const double share = static_cast<double>(found) / TEXELS;
     constexpr double FARTHEST = 3.51 * FAR_HEIGHT / CAMERA_HEIGHT;  // the permutation's 3 and the rounding's half, of last frame's texels
+    // A body that came 2 m nearer to a still camera, 12 m to 10: found by its own change of depth alone (RTXDI's test: 10 %).
+    const auto body_found = [&](bool two_channels) {
+      run_frame(far_below, {.sample = Sample::Own, .body = -2.f, .history = false, .spatial_samples = 0, .boil = 0.f});
+      run_frame(far_below, {.sample = Sample::None, .moved = true, .body_speed = 2.f, .two_channels = two_channels, .spatial_samples = 0, .boil = 0.f});
+      const std::vector<RTXDI_PackedGIReservoir> kept = read_reservoirs(GI_TEMPORAL_OUTPUT);
+      return static_cast<double>(std::ranges::count_if(kept, [](const RTXDI_PackedGIReservoir& reservoir) { return reservoir.weight > 0.f; })) / TEXELS;
+    };
+    const double body_share = body_found(false);
+    const double body_share_without = body_found(true);
+    std::printf("   a body 2 m nearer: %.4f find it (> 0.99), %.4f by the camera's change of depth (< 0.01)\n", body_share, body_share_without);
     // The history's length: this frame's one sample over the most a kept reservoir counts.
     uint32_t counted_set = 0;
     for (int index = 0; index < 24; ++index) counted_set = run_frame(far_below, {.sample = Sample::Own, .history = index > 0});
@@ -1195,7 +1209,7 @@ int main(int argc, char** argv) {
     const auto longest = std::ranges::max_element(lengths, {}, &std::pair<const uint32_t, size_t>::second);
     std::printf("   the very texel: %.4f after the camera's move, %.4f after the ground's (1); nearer by 8 %%: %.4f find it, %.2f texels off at most (%.2f); M %u in %.4f of them\n",
                 camera_moved, ground_moved, share, farthest, FARTHEST, longest->first, static_cast<double>(longest->second) / TEXELS);
-    return camera_moved == 1.0 && ground_moved == 1.0 && share > 0.99 && farthest <= FARTHEST && longest->first == temporal.maxHistoryLength + 1;
+    return camera_moved == 1.0 && ground_moved == 1.0 && share > 0.99 && farthest <= FARTHEST && body_share > 0.99 && body_share_without < 0.01 && longest->first == temporal.maxHistoryLength + 1;
   };
   const auto part_target = [&]() {
     struct Pair {
@@ -1586,7 +1600,7 @@ int main(int argc, char** argv) {
   const auto part_plate_eye = [&]() {
     return plate_right({.sample = Sample::Plate, .ray_traced = true, .from_eye = true, .ceiling = 0.3f}, "the same, the places from the eye", PLATE_FRAMES);
   };
-  const auto body_right = [&](std::initializer_list<float> speeds, bool from_eye) {
+  const auto body_right = [&](std::initializer_list<float> speeds, bool from_eye, bool two_channels) {
     constexpr int FRAMES = 16;
     constexpr int JUDGED = 4;
     // rt_scene.hlsli SurfaceOffset at 10 m; from the eye the scene lies where it is drawn, the starts are off it.
@@ -1598,7 +1612,7 @@ int main(int argc, char** argv) {
         const float height = index * speed;
         const Scene scene = level_plane(0.f, height + scene_height, 10.f, 60.f);
         bound_scene = nullptr;
-        run_frame(scene, {.moved = true, .body = height, .body_speed = speed, .ray_traced = true, .from_eye = from_eye, .history = index > 0});
+        run_frame(scene, {.moved = true, .body = height, .body_speed = speed, .two_channels = two_channels, .ray_traced = true, .from_eye = from_eye, .history = index > 0});
         bound_scene = nullptr;
         if (index < FRAMES - JUDGED) continue;
         std::vector<Float4> texels;
@@ -1612,14 +1626,14 @@ int main(int argc, char** argv) {
         light += sum / TEXELS / JUDGED;
         deviation += std::sqrt(squares / TEXELS) / JUDGED;
       }
-      std::printf("   %3.0f mm a frame nearer: light %.4f (1 +- %.3f), deviation %.4f (0.01)\n", speed * 1000.0, light, FURNACE_TOLERANCE, deviation);
+      std::printf("   %3.0f mm a frame nearer%s: light %.4f (1 +- %.3f), deviation %.4f (0.01)\n", speed * 1000.0, two_channels ? ", not in the motion" : "", light, FURNACE_TOLERANCE, deviation);
       if (std::abs(light - 1.0) > FURNACE_TOLERANCE || deviation > 0.01) return false;
     }
     return true;
   };
 
-  const auto part_body = [&]() { return body_right({0.005f, 0.02f, 0.1f}, false); };
-  const auto part_body_eye = [&]() { return body_right({0.004f, 0.005f, 0.02f, 0.1f}, true); };
+  const auto part_body = [&]() { return body_right({0.005f, 0.02f, 0.1f}, false, true) && body_right({0.005f, 0.02f, 0.1f}, false, false); };
+  const auto part_body_eye = [&]() { return body_right({0.004f, 0.005f, 0.02f, 0.1f}, true, true) && body_right({0.004f, 0.005f, 0.02f, 0.1f}, true, false); };
 
   const auto part_directions = [&]() {
     // Where the cube's light on a surface facing `normal` comes from: its directions weighed by light x cosine over the half sphere.
@@ -2493,6 +2507,7 @@ int main(int argc, char** argv) {
       {"2b the motion in render pixels", "rt_gi_bridge.hlsli", "return float3(moved / (float)bounce_scale,", "return float3(moved,", 3},
       {"2b the depth's change turned round", "rt_gi_bridge.hlsli", "depth_before - surface.depth);", "surface.depth - depth_before);", 3},
       {"2b the objects' motion left out", "rt_gi_bridge.hlsli", "const float2 moved = ((gi_roles & GI_OBJECT_MOTION) != 0u)", "const float2 moved = false", 3},
+      {"2b the body's own change of depth left out", "rt_gi_bridge.hlsli", "((gi_roles & GI_OBJECT_DEPTH) != 0u) ? (surface.depth + shared_motion.z) : ", "", 3},
       {"2b last frame's surfaces read as this one's", "rt_gi_bridge.hlsli", "previous ? 1u - REUSE_SET : REUSE_SET;", "REUSE_SET;", 11},
       {"2b the age never varies", "rt_gi_temporal.hlsl", "parameters.maxReservoirAge *= (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);", "", 13},
       {"2b an age limit five times as long", "rt_gi_temporal.hlsl", "parameters.maxReservoirAge *= (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);",
@@ -2513,7 +2528,7 @@ int main(int argc, char** argv) {
        "if (gi_history_moved) return GiSampleVisible(surface, sample_position);", "", 15},
       {"2b a body's way along the view not seen", "rt_gi_bridge.hlsli", "gi_today.moved || SurfaceGone(surface.place, surface.position)", "gi_today.moved", 15},
       {"2b a body gone only past half of the old start", "rt_camera.hlsli", "min(abs(dot(start - place.xyz, normal)), SurfaceOffset(place.w));", "SurfaceOffset(place.w);", 22},
-      {"2b the camera's motion taken for the ground's own", "rt_surface_moved.hlsli", "any(abs(render_motion[pixel] - camera_motion) >", "any(abs(render_motion[pixel]) >", 16},
+      {"2b the camera's motion taken for the ground's own", "rt_surface_moved.hlsli", "any(abs(shared_motion.xy - camera_motion) >", "any(abs(shared_motion.xy) >", 16},
       {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "(gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS",
        "gi_boil_strength * 0.5714f", 5},
       {"2c the reflections' copy not filtered", "rt_gi_temporal.hlsl", "  RTXDI_GIBoilingFilter(local.xy,", "  if (gi_boil_strength > 0.f) RTXDI_GIBoilingFilter(local.xy,", 5},

@@ -32,7 +32,8 @@
 #include "Rtxdi/Utils/Math.hlsli"
 #include "Rtxdi/Utils/RandomSamplerState.hlsli"
 
-Texture2D<float2> render_motion : register(t16);          // pixels to where each pixel was last frame, without the jitter (GI_OBJECT_MOTION)
+// xy: pixels to where each pixel was last frame, without the jitter (GI_OBJECT_MOTION); z: last frame's view depth less this one's (GI_OBJECT_DEPTH).
+Texture2D<float4> render_motion : register(t16);
 Texture2D<float4> guide_specular_albedo : register(t28);  // Ray Reconstruction's specular albedo guide (0 from an add-on without it)
 RWTexture2D<uint2> gi_surfaces[2] : register(u100);  // PackGiSurface's; two sets as surface_origins, this frame's at REUSE_SET
 RWStructuredBuffer<RTXDI_PackedGIReservoir> gi_reservoirs : register(u102);
@@ -195,7 +196,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) 
 // target there too (RAB_GetGISampleTargetPdfForSurface, asked for the same history right before) [REF the same function's callers: Remix's
 // RTXDI, ResamplingFunctions.slangh:1324-1329]. From
 // this frame's position for every surface (RTXPT's, RtxdiApplicationBridge.hlsli:814-819) a tenth of the light beside a plate stays
-// lost (part 14: 0.88 at its edge). Moved: across the view (SurfaceMoved, this pixel's), or gone from its place (SurfaceGone, the
+// lost (part 14: 0.88 at its edge). Moved: by its own motion (SurfaceMoved, this pixel's), or gone from its place (SurfaceGone, the
 // history's own surface: a place just uncovered has not moved).
 static RAB_Surface gi_today;       // the pass's own texel's, set by its main
 static bool gi_history_moved;  // the history whose target was asked for last
@@ -229,21 +230,21 @@ bool RAB_ValidateGISampleWithJacobian(inout float jacobian) {
 }
 
 // RTXPT's motion vector for a texel's surface: xy in texels, without the jitter, z the change of its view depth, 0 behind last frame's
-// camera [REF SampleConstantBuffer.h:116-132 ComputeMotionVector]. xy: the add-on's motion, the objects' own in it (the camera's alone
-// where a request has none). z: the camera's part alone; the object's own is not written into the shared motion yet (R-2381). It is
-// one frame's movement along the view (0.1 m at 6 m/s and 60 frames a second), and RTXDI's test lets 10 % of the depth through: a
-// body that comes at the camera loses its history only when it is nearer than ten times that movement.
+// camera [REF SampleConstantBuffer.h:116-132 ComputeMotionVector]. The add-on's motion, the objects' own in it, their own change of
+// depth too; the camera's alone where a request has none, or none with a depth.
 float3 GiMotion(uint2 texel, RAB_Surface surface) {
-  const float depth_before = ClipOf(surface.position, previous_view_projection).w;
+  const float3 shared_motion = render_motion[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz;
+  const float depth_before = ((gi_roles & GI_OBJECT_DEPTH) != 0u) ? (surface.depth + shared_motion.z) : ClipOf(surface.position, previous_view_projection).w;
   if (depth_before <= 0.f) return 0.f;
   const float2 moved = ((gi_roles & GI_OBJECT_MOTION) != 0u)
-                           ? render_motion[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)]
+                           ? shared_motion.xy
                            : UnshearedScreen(surface.position, previous_view_projection) - UnshearedScreen(surface.position, view_projection);
   return float3(moved / (float)bounce_scale, depth_before - surface.depth);
 }
 
 #if defined(GI_BIAS_RAYTRACED)
 #define SURFACE_GAME_MOTION ((gi_roles & GI_OBJECT_MOTION) != 0u)
+#define SURFACE_GAME_DEPTH  ((gi_roles & GI_OBJECT_DEPTH) != 0u)
 #include "./rt_surface_moved.hlsli"
 #endif
 

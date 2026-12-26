@@ -287,7 +287,7 @@ inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases, 
     if (!light({.arm = PtArm::INITIAL_ONLY}, 200'000 + (seed * 8), &tiles)) return Check(false, "the light: one frame's paths");
     paths.Add(tiles);
   }
-  if (!picture->SetMotion(std::vector<std::array<float, 2>>(PICTURE_PIXELS, {-60.f, 0.f}))) return Check(false, "the light: the motion");
+  if (!picture->SetMotion(std::vector<Row4>(PICTURE_PIXELS, {-60.f, 0.f, 0.f, 0.f}))) return Check(false, "the light: the motion");
   for (const LightCase& at : cases) {
     const std::vector<std::array<int8_t, 2>> ring = picture->Offsets();
     if (at.beside) {
@@ -911,7 +911,7 @@ class TemporalTest {
       const Seen before = Surfaces(picture_, chain, true);
       const std::vector<Stored> kept = picture_->Reservoirs(chain.LastSlot());
       std::vector<std::array<double, 3>> motion(PICTURE_PIXELS);
-      std::vector<std::array<float, 2>> texels(PICTURE_PIXELS);
+      std::vector<Row4> texels(PICTURE_PIXELS);
       const auto on_box = [&](size_t pixel) {
         const Row4& at = now.Position(pixel);
         const double x = at[0] - STEP;
@@ -921,7 +921,7 @@ class TemporalTest {
         const Row4& at = now.Position(pixel);
         const std::array<double, 3> here = PixelOf(first_, {at[0], at[1], at[2]});
         const std::array<double, 3> last = PixelOf(first_, {at[0] - (on_box(pixel) ? STEP : 0.), at[1], at[2]});
-        texels[pixel] = now.Valid(pixel) ? std::array{static_cast<float>(last[0] - here[0]), static_cast<float>(last[1] - here[1])} : std::array{0.f, 0.f};
+        texels[pixel] = now.Valid(pixel) ? Row4{static_cast<float>(last[0] - here[0]), static_cast<float>(last[1] - here[1])} : Row4{};
         motion[pixel] = {texels[pixel][0], texels[pixel][1], here[2] - at[3]};
       }
       if (!picture_->SetMotion(texels) || !chain.Reuse()) return Check(false, "T-12: the temporal pass");

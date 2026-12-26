@@ -10,8 +10,6 @@
 // The log counts the texels that needed more than the brief's 1e-4. With 1e-4 and no range in `camera`, the software
 // device (used until 12-22) had 0 texels past the bar in all three plays.
 // Not RTXPT's own, so not shown by a difference here:
-//   [OURS-9a] the depth expected at the last place is the static world's: RTXPT's motion.z holds the object's own motion
-//             (IntroPathTracer.hlsl:412-414), in `motion` the reference gets ours.
 //   [OURS-9b] the camera-only motion of `camera` and `turned`: RTXPT always reads its motion texture.
 //   [OURS-10] every frame without history but a play's first: RTXPT's AO has no such rule (its depth test alone decides).
 //   Left out: RTXPT's min with the material's AO (AOTemporalUpscale.hlsl:166-172), which the game does not have.
@@ -20,8 +18,9 @@
 // Plays, 15 frames each, 3840 x 2160 then 2227 x 1253 (half 1114 x 627):
 //   camera  no motion texture: a camera stepping sideways and up with a new jitter each frame, at 2227 x 1253 turned by 90
 //           degrees. Exact in float32: places on a grid of 1/2048 of the screen, depths and steps that divide without a rest.
-//   motion  the motion texture (1/16 pixel steps, some off the screen or on its very edge), a turned camera that rolls and
-//           moves forward.
+//   motion  the motion texture (1/16 pixel steps, some off the screen or on its very edge; its z, in blocks, the camera's change of
+//           depth and up to 8% or 30% of the pixel's depth more), a turned camera that rolls and moves forward. Every fifth frame's
+//           motion says no depth (an older add-on's): then the static world's is expected, what stands in z never read.
 //   turned  no motion texture, the same camera: its last places are not exact in float32, so the bar takes
 //           the reference's range over a last place moved by up to 1/256 pixel [OURS: the brief's bar names no such play]. A float32 copy of
 //           the formula was off by 1/467 pixel at worst over these frames (a2_tests_check, 12-22).
@@ -35,7 +34,7 @@
 // a step (T-2's list) in the final images; else the scene is void.
 // CONTROLS, each must fail the bar somewhere, or the test is void: MUTANTS below, the history taken on each frame that must
 // have none, the two sets never swapped.
-// And without the card, first: when the helper starts its denoisers' and the upscaler's histories again (ResetRules).
+// And without the card, first: when the helper starts its denoisers' and the upscaler's histories again, and who does at a cut (ResetRules).
 // rt_ao_half.exe <repository> <folder of dxcompiler.dll and dxil.dll>, or "rules": those lines alone
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -87,7 +86,7 @@ struct HostRule {
   uint32_t ao_half_parity_ = 0;
 
   // The pass's b2 words for this frame; the chain then counts as run.
-  std::array<uint32_t, 20> Run(const dlaa_bridge::Shared& shared, uint32_t frame, bool ao_moved) {
+  std::array<uint32_t, 20> Run(const dlaa_bridge::Shared& shared, uint32_t frame, bool ao_moved, bool ao_motion_depth) {
     constexpr struct {
       bool truth = false;
     } ao_test;
@@ -101,6 +100,32 @@ struct HostRule {
 #include "host_kept.inc"       // this run kept as the last one
     // clang-format on
     return ao_constants;
+  }
+};
+
+// Who starts again at a camera cut by the add-on's words (RT_SCENE_RESET, RT_DI_RESET): BeginRrg's line and ReSTIR GI's.
+struct CutRule {
+#include "host_scene_reset.inc"  // SceneReset
+
+  static bool Rrg(const dlaa_bridge::Shared& shared, uint32_t version = dlaa_bridge::VERSION) {
+    struct {
+      bool cut = false;
+    } ask;
+#include "host_rrg_cut.inc"
+    return ask.cut;
+  }
+
+  static bool GiGoesOn(const dlaa_bridge::Shared& shared) {
+    constexpr bool history_valid_ = true;
+    constexpr bool no_temporal = false;
+    constexpr uint32_t frame = 7;
+    constexpr uint32_t reuse_frame_ = 6;
+    constexpr std::array<uint32_t, 2> reuse_size = {1920, 1080};
+    constexpr std::array<uint32_t, 2> reuse_size_ = reuse_size;
+    constexpr uint32_t PATH_REUSE_HISTORY = 1;
+    uint32_t flags = 0;
+#include "host_gi_history.inc"
+    return flags != 0;
   }
 };
 
@@ -153,6 +178,8 @@ constexpr std::array<Frame, 15> FRAMES = {{
     {.number = 115, .size = ODD, .history = true, .what = "the next"},
 }};
 
+constexpr bool MotionHasDepth(Play play, const Frame& frame) { return play == Play::MOTION && frame.number % 5 != 0; }
+
 constexpr size_t FIRST_ODD = 7;  // where the controls start (the smaller size; its last half texels stand past the edge)
 
 struct Edit {
@@ -183,6 +210,8 @@ const std::vector<Mutant> MUTANTS = {
      {{"rt_ao_half.hlsli", "min(texel * 2u + uint2(texel.y & 1u, texel.x & 1u), uint2(width, height) - 1u)", "(texel * 2u + uint2(texel.y & 1u, texel.x & 1u))"}}},
     {"the history written by the wrong pixel", {{"rt_ao_filter.hlsl", "all(id.xy == HalfToFull(id.xy / 2u))", "all((id.xy & 1u) == 0u)"}}},
     {"the 10% test left out", {{"rt_ao_filter.hlsl", "abs(expected - last_z) / max(abs(expected), 1e-4f) < 0.1f", "true"}}},
+    {"the body's own change of depth left out", {{"rt_ao_filter.hlsl", "((ao_form & AO_MOTION_DEPTH) != 0u) ? (z + render_motion[id.xy].z) : ", ""}}, Play::MOTION},
+    {"the motion's depth taken where it says none", {{"rt_ao_filter.hlsl", "((ao_form & AO_MOTION_DEPTH) != 0u)", "((ao_form & AO_MOTION) != 0u)"}}, Play::MOTION},
     // Beyond the brief's eight: the 5% as a share of the wrong depth, a little too wide; the helper's constants in another
     // order; the branches the scenes must reach.
     {"the 4 x 4 filter's 5% of the centre's z", {{"rt_ao_filter.hlsl", "abs(z - centre) < 0.05f * z", "abs(z - centre) < 0.05f * centre"}}, Play::MOTION},
@@ -284,7 +313,7 @@ Camera CameraOf(Play play, const Frame& frame) {
 struct Scene {
   rtxpt_ao::Input input;
   std::vector<std::array<float, 4>> positions;
-  std::vector<std::array<float, 2>> motion;
+  std::vector<std::array<float, 4>> motion;
   std::array<float, 16> registers = {};
 };
 
@@ -298,7 +327,7 @@ Scene SceneOf(Play play, const Frame& frame, const std::array<float, 16>& last_r
                            .history = frame.history,
                            .place_error = ((play != Play::MOTION) ? PLACE_ERROR : 0.0)},
                  .positions = std::vector<std::array<float, 4>>(pixels),
-                 .motion = std::vector<std::array<float, 2>>(pixels),
+                 .motion = std::vector<std::array<float, 4>>(pixels),
                  .registers = camera.Registers()};
   // The depths of the exact scenes, near to far, none of them 5% or 10% from another.
   std::vector<double> depths;
@@ -427,7 +456,11 @@ Scene SceneOf(Play play, const Frame& frame, const std::array<float, 16>& last_r
         motion.y = std::round(motion.y * 16.0) / 16.0;
         if (block % 8 == 3) motion.x = -(x + 0.5);
         if (block % 8 == 4) motion.y = height - (y + 0.5);
-        scene.motion[index] = {static_cast<float>(motion.x), static_cast<float>(motion.y)};
+        // The body's own way toward the camera or from it.
+        constexpr std::array<double, 5> OWN_SHARES = {0.0, 0.043, -0.0793, 0.2971, -0.3037};
+        const bool has_depth = MotionHasDepth(play, frame);
+        if (has_depth) motion.z += here.z * OWN_SHARES[Hash(x / 24, y / 24, frame.number + 3) % OWN_SHARES.size()];
+        scene.motion[index] = {static_cast<float>(motion.x), static_cast<float>(motion.y), has_depth ? static_cast<float>(motion.z) : 1000.f, 0.f};
       }
     }
   });
@@ -557,6 +590,22 @@ bool ResetRules() {
     kept = kept && !changed(before, after);
   }
   judge(kept, "under Ray Reconstruction RT_NRD alone: none");
+
+  // A cut's two words: the trace's, a DI request's own word written over rt_di_flags behind it, an add-on from before RT_SCENE_RESET.
+  using twattila::dlaa_helper::CutRule;
+  const auto words = [](uint32_t scene, uint32_t di) {
+    auto shared = std::make_unique<bridge::Shared>();
+    shared->rt_scene_flags = scene;
+    shared->rt_di_flags = di;
+    return shared;
+  };
+  const auto cut_trace = words(bridge::RT_SCENE_RESET, bridge::RT_DI_LIGHTS | bridge::RT_DI_RESET);
+  const auto cut_after_di = words(bridge::RT_SCENE_RESET, bridge::RT_DI_LIGHTS);
+  const auto cut_before_its_word = words(0u, bridge::RT_DI_LIGHTS | bridge::RT_DI_RESET);
+  const auto no_cut = words(0u, bridge::RT_DI_LIGHTS);
+  judge(CutRule::Rrg(*cut_trace) && CutRule::Rrg(*cut_after_di) && CutRule::Rrg(*cut_before_its_word) && !CutRule::Rrg(*no_cut) && !CutRule::Rrg(*cut_before_its_word, 31),
+        "AMD's denoisers at a cut, in every request of its frame");
+  judge(!CutRule::GiGoesOn(*cut_after_di) && CutRule::GiGoesOn(*no_cut), "ReSTIR GI's history ends at a cut");
 
   // main.cpp's own lines: a request of the rays, and an upscale that takes the reset.
   std::optional<twattila::dlaa_helper::AoDenoising> ao_denoising;
@@ -860,7 +909,7 @@ int main(int argc, char** argv) {
         filtered = texture(half, DXGI_FORMAT_R8_UNORM, 1);
         ambient = texture(size, DXGI_FORMAT_R8_UNORM, 1);
         positions = texture(size, DXGI_FORMAT_R32G32B32A32_FLOAT, 16);
-        motion = texture(size, DXGI_FORMAT_R32G32_FLOAT, 8);
+        motion = texture(size, DXGI_FORMAT_R32G32B32A32_FLOAT, 16);
         // What stands in new textures must never show: a history of noise over a last depth that fits this frame's.
         for (uint32_t set = 0; set < 2; ++set) {
           history[set] = texture(half, DXGI_FORMAT_R8_UNORM, 1);
@@ -878,7 +927,7 @@ int main(int argc, char** argv) {
       shared.rt_flags = bridge::RT_AMBIENT_OCCLUSION | (frame.reconstructed ? bridge::RT_RECONSTRUCTED : 0u);
       shared.rt_scene_flags = bridge::RT_SCENE_AO_HALF;
       std::ranges::copy(scene.registers, shared.rt_view_projection);
-      std::array<uint32_t, 20> words = host.Run(shared, frame.number, play == Play::MOTION);
+      std::array<uint32_t, 20> words = host.Run(shared, frame.number, play == Play::MOTION, MotionHasDepth(play, frame));
       if (control.history_on == index) {
         words[18] |= twattila::dlaa_helper::HostRule::AO_FORM_HISTORY;
         // A play's first frame has no last camera: this frame's.

@@ -29,6 +29,8 @@ inline constexpr uint32_t DI_LAST_SCENE = 512;      // DiHistoryForm::scene
 inline constexpr uint32_t DI_HISTORY_REMIX = 1024;  // DiHistoryForm's two rules that NVIDIA's block has no field for
 inline constexpr uint32_t DI_NO_TURNING = 2048;     // test switch: the second of them left out
 inline constexpr uint32_t DI_NVIDIA_SHINE = 8192;   // real torches shine by NVIDIA's GGX
+inline constexpr uint32_t DI_OBJECT_MOTION = 65536;  // the DI request came with the game's motion (dlaa_bridge.h RT_SCENE_TRACE_MOTION)
+inline constexpr uint32_t DI_OBJECT_DEPTH = 131072;  // and the change of the view depth in its z (RT_SCENE_MOTION_DEPTH)
 
 // What the block holds that belongs to the frame, not to a set.
 struct DiFrame {

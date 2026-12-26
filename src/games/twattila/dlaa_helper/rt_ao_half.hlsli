@@ -32,6 +32,7 @@ static const uint AO_HISTORY_VALID = 1u;  // the chain ran the frame before at t
 static const uint AO_PARITY = 2u;         // this run writes set 1 of the history and view z, reads set 0; else the other way
 static const uint AO_GUIDES = 4u;         // guide_normals holds this frame's G-buffer normals
 static const uint AO_MOTION = 8u;         // render_motion holds this frame's motion (dlaa_bridge.h RT_SCENE_TRACE_MOTION)
+static const uint AO_MOTION_DEPTH = 32u;  // and its z the change of the view depth (dlaa_bridge.h RT_SCENE_MOTION_DEPTH)
 static const uint AO_TRUTH = 16u;         // RENODX_TW_TEST_AO_FORM=truth: every pixel traced, its mean into `ambient`
 
 RWTexture2D<unorm float> ambient : register(u1);
@@ -40,7 +41,7 @@ RWTexture2D<unorm float> ao_filtered : register(u91);
 RWTexture2D<unorm float> ao_history[2] : register(u92);
 RWTexture2D<float> ao_view_z[2] : register(u94);  // 0: sky
 Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none), as rt_path.hlsli's
-Texture2D<float2> render_motion : register(t16);  // pixels to where each pixel was last frame, without the jitter
+Texture2D<float4> render_motion : register(t16);  // xy pixels to where each pixel was last frame, without the jitter; z its last view depth less this one
 
 // The set this run writes (the other: the last run's).
 uint AoNow() {

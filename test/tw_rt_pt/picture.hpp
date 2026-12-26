@@ -637,7 +637,8 @@ class Picture {
     return gpu_->Execute();
   }
 
-  bool SetMotion(const std::vector<std::array<float, 2>>& motion) { return Set(motion_.Get(), motion); }
+  // The game's motion: pixels to the last place, the last view depth less this one's (read with PtFrame::game_depth), 0.
+  bool SetMotion(const std::vector<Row4>& motion) { return Set(motion_.Get(), motion); }
   bool SetSampleIds(const std::vector<uint32_t>& ids) { return Set(sample_ids_.Get(), ids); }
   bool SetDuplicationMap(const std::vector<std::array<uint8_t, 2>>& map) { return Set(duplication_map_.Get(), map); }
   // One of the two smoothed duplication maps (a frame's own: PtFrame::smoothed_set).
@@ -758,7 +759,7 @@ class Picture {
     rtxdi::FillNeighborOffsetBuffer(reinterpret_cast<uint8_t*>(ring.data()), twattila::dlaa_helper::PT_NEIGHBOUR_OFFSETS);
     SetOffsets(ring);
     selection_ = gpu_->Writable(uint64_t{slice_} * 16);
-    motion_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
+    motion_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     if (!gpu_->Execute()) return false;
     const uint32_t holed_triangles = triangles - holed_triangle_;
     if (!BuildMesh(0, box_triangle_, &bottom_[0]) || !BuildMesh(box_triangle_, sheet_triangle_ - box_triangle_, &bottom_[1])

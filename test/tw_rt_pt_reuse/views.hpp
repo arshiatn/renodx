@@ -437,7 +437,7 @@ class Stage {
     picture_->added["body_map"] = {.resource = body_map_.Get(), .elements = (BODY_MAP_PLACED + (ROOM * BODY_PAIR_BYTES)) / 4};
   }
 
-  // This frame's motion as the game tells it: a pixel of a body comes from where that place of the body was.
+  // This frame's motion as an add-on with two channels tells it: a pixel of a body comes from where that place of the body was.
   bool TellMotion(const Chain& chain, const std::vector<BodyPose>& bodies, const std::vector<BodyPose>& last) {
     const std::vector<Row4> positions = picture_->Positions();
     const std::vector<Row4> instances = picture_->Rows(PICTURE_PIXELS);
@@ -446,7 +446,7 @@ class Stage {
       const auto same = std::ranges::find(last, body.name, &BodyPose::name);
       before.push_back((same != last.end()) ? &*same : &body);
     }
-    std::vector<std::array<float, 2>> texels(PICTURE_PIXELS);
+    std::vector<Row4> texels(PICTURE_PIXELS);
     for (size_t pixel = 0; pixel < texels.size(); ++pixel) {
       const Row4& at = positions[pixel];
       if (!(at[3] > 0.f)) continue;

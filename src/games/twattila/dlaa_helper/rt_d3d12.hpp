@@ -6377,7 +6377,8 @@ class RtScene12 {
           }
           if (tells('c') && playback_.requests[index].header.request == 1) {
             block->rt_di_flags |= dlaa_bridge::RT_DI_RESET;
-            block->version = std::max(block->version, 32u);  // the word's first version
+            block->rt_scene_flags |= dlaa_bridge::RT_SCENE_RESET;
+            block->version = std::max(block->version, 32u);  // the words' first version
           }
           if (playback_.requests[index].header.request == 3) {
             block->rt_path_flags &= ~((tells('w') ? dlaa_bridge::RT_PATH_SHARC : 0u) | (tells('t') ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u));
@@ -9460,7 +9461,8 @@ class RtScene12 {
           if ((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) flags |= PATH_PERMUTE;
           // RENODX_TW_REUSE_NO_TEMPORAL (tests): no history merged.
           static const bool no_temporal = GetEnvironmentVariableW(L"RENODX_TW_REUSE_NO_TEMPORAL", nullptr, 0) != 0;
-          if (history_valid_ && reuse_frame_ != UINT32_MAX && reuse_frame_ + 1 == frame && reuse_size_ == reuse_size && !no_temporal) {
+          // Nor at a cut [NV: RTXPT Sample.cpp:2324-2325, its RTXDI pass, ReSTIR GI's reservoirs in it, made anew with ResetRealtimeCaches].
+          if (history_valid_ && reuse_frame_ != UINT32_MAX && reuse_frame_ + 1 == frame && reuse_size_ == reuse_size && !no_temporal && !SceneReset(shared)) {
             flags |= PATH_REUSE_HISTORY;
           }
         }
@@ -10218,6 +10220,7 @@ class RtScene12 {
           pt_frame.history = pt_frame.history && pt_bodies == pt_bodies_;  // the kept paths' words are the other form's
 #endif
           pt_frame.game_motion = gi_motion != nullptr && bounce_motion_views_[0] == gi_motion;
+          pt_frame.game_depth = pt_frame.game_motion && MotionHasDepth(shared);
           pt_frame.smoothed_set = pt_smoothed_set_;
           pt_frame.eye = {camera[0], camera[1], camera[2], 0.f};
           if (!pt_frame.history) {
@@ -11075,7 +11078,7 @@ class RtScene12 {
                                              .biasCorrectionMode = bias_correction});
           const RTXDI_GIBufferIndices indices = gi.GetBufferIndices();
           uint32_t roles = ((NEIGHBOR_OFFSETS - 1) << 16) | (((gi_off & 8u) == 0) ? GI_FINAL_VISIBILITY : 0u) | (((gi_off & 16u) == 0) ? GI_FINAL_MIS : 0u)
-                           | ((gi_motion != nullptr && bounce_motion_views_[0] == gi_motion) ? GI_OBJECT_MOTION : 0u)
+                           | ((gi_motion != nullptr && bounce_motion_views_[0] == gi_motion) ? (GI_OBJECT_MOTION | (MotionHasDepth(shared) ? GI_OBJECT_DEPTH : 0u)) : 0u)
                            | (((gi_off & (2u | 64u | 128u)) == 0) ? GI_FILTER_SHOWN : 0u)
                            | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? GI_FILTER_RECONSTRUCTED : 0u);
 #if defined(CONTROL_GI_FRESH)
@@ -11976,6 +11979,11 @@ class RtScene12 {
     if (recorded_slot != nullptr) {
       Slot& slot = *recorded_slot;
       const size_t slot_index = decided.slot;
+      // The objects' motion for ReSTIR DI's history (rt_rtxdi_bridge.hlsli DiMotion), as this request has it. The trace's `textures` never hold it.
+      if (ID3D12Resource* const motion = ((passes && decided.neeat == nullptr) ? NamedMotion(shared) : nullptr); motion != nullptr) {
+        decided.textures.emplace_back(motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        decided.di_pass[2] |= DI_OBJECT_MOTION | (MotionHasDepth(shared) ? DI_OBJECT_DEPTH : 0u);
+      }
       slot.marks.clear();
       slot.micromap_builds.clear();
       slot.profile_parts.clear();
@@ -12524,6 +12532,7 @@ class RtScene12 {
   static constexpr uint32_t AO_FORM_PARITY = 2;
   static constexpr uint32_t AO_FORM_GUIDES = 4;
   static constexpr uint32_t AO_FORM_MOTION = 8;
+  static constexpr uint32_t AO_FORM_MOTION_DEPTH = 32;
   static constexpr uint32_t AO_FORM_TRUTH = 16;
   // The placed instances' room at first, and the units' places past it (32 MB of descs; grass past its share is placed, a
   // patch an instance: ATN's second profile placed up to 126 K; 524,288 since 262,144 ran out in ATN's 2026-11-01 stress
@@ -18038,9 +18047,9 @@ class RtScene12 {
       host.context = std::move(context);
     }
     ask.frame = shared.rt_frame;
-    // R-2381 step M, not made here yet: once an add-on sends RT_SCENE_RESET it is a cut here too, and with RT_SCENE_MOTION_DEPTH
-    // (MotionHasDepth) a moving thing's depth change is the game motion's z in rt_rrg_pack.hlsl (`motion.z`, today the camera's part alone).
-    ask.cut = ask.cut || (version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_RESET) != 0);
+    // Both words: a frame's DI request leaves its own in rt_di_flags, without the trace's RT_DI_RESET, before the Light Bounce and the reflections;
+    // an add-on or a recording from before RT_SCENE_RESET has the other alone.
+    ask.cut = ask.cut || SceneReset(shared) || (version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_RESET) != 0);
     ask.view_projection = shared.rt_view_projection;
     const std::array<float, 16> last_view_projection = host.last_view_projection;
     ask.previous_view_projection = ((host.last_frame != UINT32_MAX && host.last_frame + 1 == shared.rt_frame) ? last_view_projection.data() : nullptr);
@@ -18069,7 +18078,7 @@ class RtScene12 {
         .render_size = {shared.rt_width, shared.rt_height},
         .jitter_mode = rrg_jitter_mode_,
         .view_down_z = rrg_view_down_z_,
-        .flags = RRG_GUIDES | (moved != nullptr ? RRG_GAME_MOTION : 0u) | (lobe_guide ? RRG_LOBE_GUIDE : 0u) | (rrg_squared_lobe_ ? RRG_SQUARED_LOBE : 0u),
+        .flags = RRG_GUIDES | (moved != nullptr ? RRG_GAME_MOTION : 0u) | (MotionHasDepth(shared) ? RRG_GAME_DEPTH : 0u) | (lobe_guide ? RRG_LOBE_GUIDE : 0u) | (rrg_squared_lobe_ ? RRG_SQUARED_LOBE : 0u),
         .positions = {.resource = positions_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE},
         .sun = {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE},
     };
@@ -18109,12 +18118,13 @@ class RtScene12 {
     if (camera_only || (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_TRACE_MOTION) == 0) return nullptr;
     return motion_.Get();
   }
+  // Whether the frame has no last one by the add-on's word (a camera cut).
+  static bool SceneReset(const dlaa_bridge::Shared& shared) { return (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_RESET) != 0; }
   // Whether NrdMotion's z holds the change of the view depth: the add-on says so of this request (RT_SCENE_MOTION_DEPTH) and the
-  // texture has the channel. Test switch RENODX_TW_TEST_NRD_2D_MOTION: never (an A/B's arm on one build).
+  // texture has the channel. For every reader of the motion. Test switch RENODX_TW_TEST_NRD_2D_MOTION: never (an A/B's arm on one build).
   bool MotionHasDepth(const dlaa_bridge::Shared& shared) const {
     static const bool flat = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_2D_MOTION", nullptr, 0) != 0;
-    constexpr uint32_t WITH_DEPTH = dlaa_bridge::RT_SCENE_TRACE_MOTION | dlaa_bridge::RT_SCENE_MOTION_DEPTH;
-    if (flat || !motion_ || (shared.rt_scene_flags & WITH_DEPTH) != WITH_DEPTH) return false;
+    if (flat || NrdMotion(shared) == nullptr || (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_MOTION_DEPTH) == 0) return false;
     const DXGI_FORMAT format = motion_->GetDesc().Format;
     return format == DXGI_FORMAT_R32G32B32A32_FLOAT || format == DXGI_FORMAT_R16G16B16A16_FLOAT;
   }
@@ -25065,6 +25075,7 @@ class RtScene12 {
           }
           ID3D12Resource* const ao_motion = NamedMotion(shared);
           const bool ao_moved = ao_motion != nullptr;
+          const bool ao_motion_depth = ao_moved && MotionHasDepth(shared);
           // b2 (rt_ao_half.hlsli AoHalf): the chain's last registers for places from this frame's eye, the half grid, the form's bits.
           const uint32_t half_width = (shared.rt_width + 1) / 2;
           const uint32_t half_height = (shared.rt_height + 1) / 2;
@@ -25073,7 +25084,8 @@ class RtScene12 {
           ao_constants[16] = half_width;
           ao_constants[17] = half_height;
           ao_constants[18] = ((continued && cameras_rigid) ? AO_FORM_HISTORY : 0u) | ((ao_half_parity_ != 0) ? AO_FORM_PARITY : 0u)
-                             | (ao_guides ? AO_FORM_GUIDES : 0u) | (ao_moved ? AO_FORM_MOTION : 0u) | (ao_test.truth ? AO_FORM_TRUTH : 0u);
+                             | (ao_guides ? AO_FORM_GUIDES : 0u) | (ao_moved ? AO_FORM_MOTION : 0u) | (ao_motion_depth ? AO_FORM_MOTION_DEPTH : 0u)
+                             | (ao_test.truth ? AO_FORM_TRUTH : 0u);
           list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(ao_constants.size()), ao_constants.data(), 0);
           Mark(list, L"AO half trace");
           list->SetPipelineState(ao_half_pipelines_[0].Get());
@@ -30117,7 +30129,7 @@ class RtScene12 {
   std::array<float, 3> sun_toward_ = {};  // the last sun direction read back (Slot::sun_readback; 0: none yet)
 #endif
   // What t16 / u89 name now (RENDER_MOTION, BOUNCE_MOTION): the bounce front's pair (NRD_BOUNCE_MOTION builds), t16 also
-  // RT AO at Half Resolution (NVIDIA)'s and ReSTIR GI's (rt_gi_bridge.hlsli GiMotion).
+  // RT AO at Half Resolution (NVIDIA)'s, ReSTIR GI's (rt_gi_bridge.hlsli GiMotion) and ReSTIR DI's (rt_rtxdi_bridge.hlsli DiMotion).
   std::array<ID3D12Resource*, 2> bounce_motion_views_ = {};
   ComPtr<ID3D12PipelineState> scene_data_pipeline_;
   ComPtr<ID3D12DescriptorHeap> descriptors_;

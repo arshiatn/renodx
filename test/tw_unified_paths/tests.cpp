@@ -349,6 +349,7 @@ static bool TraceWords(Scene* scene) {
     EXPECT(trace.has_value());
     if (tw_unified_mutant == 0) std::printf("  torches %u, mode %u, cut %u: rt_di_flags 0x%X\n", input & 1, (input >> 1) & 1, input >> 2, trace->di);
     EXPECT(trace->di == (mode | (cut ? bridge_api::RT_DI_RESET : 0u)));
+    EXPECT((trace->scene & bridge_api::RT_SCENE_RESET) == (cut ? bridge_api::RT_SCENE_RESET : 0u));
   }
   return true;
 }
