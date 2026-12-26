@@ -9,6 +9,8 @@
 // source code provided by NVIDIA Corporation.
 // Build (build.ps1): dxc -T cs_6_5 -I <RTXDI>\Include -Fh rt_gi_final.h -Vn RT_GI_FINAL; with -T cs_6_9 -D OPACITY_MICROMAPS
 // -Vn RT_GI_FINAL_OMM. With -D NRD_SH (rt_gi_final_nrd.h, _OMM): for NRD's SH mode.
+#define SMOKE_READ  // what the smoke on the chosen sample's way lets through (rt_path.hlsli SmokeLeft; flames: none)
+#define SMOKE_FLAMES
 #include "./rt_gi_bridge.hlsli"
 
 #if defined(NRD_SH)
@@ -104,6 +106,7 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
   const float3 to_sample = EyePlace(reservoir.position) - surface.position;
   const float sample_distance = length(to_sample);
   const float3 direction = to_sample / sample_distance;
+  const float4 own_smoke = bounce[id.xy];  // the own ray's smoke (rt_path.hlsli PathTraceTexel): its light, and what it lets through
   float3 arriving = 0.f;
 #if defined(NRD_SH)
   float3 coming = 0.f;
@@ -111,6 +114,11 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
   if (RTXDI_IsValidGIReservoir(reservoir)) {
     arriving = GiArriving(surface, reservoir, direction, sample_distance);
     if ((gi_roles & GI_FINAL_VISIBILITY) != 0u && any(arriving > 0.f) && !GiSampleVisible(surface, direction, sample_distance)) arriving = 0.f;
+    // The reservoirs hold the hit's light alone: what is see-through on this way takes its share here [NV: RTXDI FullSample
+    // GI/FinalShading.hlsl:87-93, RAB_VisibilityTest.hlsli:79-142].
+    if ((gi_roles & GI_FINAL_VISIBILITY) != 0u && any(arriving > 0.f)) {
+      arriving *= SmokeLeft(surface.position, direction, GiSampleIsSky(sample_distance) ? SMOKE_SKY_WAY : sample_distance);
+    }
   }
   // Before the own path's sample comes in, on the light with the surface's colour, only where the history is full and in groups
   // that lie whole in the bounce [REF restir_gi_final_shading.comp.slang:105, :341-342]. A blocked sample counts, with light 0.
@@ -137,16 +145,19 @@ void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
       const float3 initial_direction = to_initial / initial_distance;
       // Each sample weighed by its own direction's rough lobe [REF RTXDI Samples\FullSample\Shaders\LightingPasses\GI\
       // FinalShading.hlsl:108-109]. RTXPT's GIFinalShading.hlsl weighs the initial one by the final one's: the two shares
-      // no longer add up to 1 (a Lambert surface under an even sky 3.4 % too bright).
+      // no longer add up to 1 (a Lambert surface under an even sky 3.4 % too bright). The initial one behind its own ray's smoke
+      // [REF the same file:44-55, throughput].
 #if defined(NRD_SH)
       const float chosen_light = NrdLuminance(arriving) * (1.f - GiInitialShare(surface, direction));
-      const float initial_light = NrdLuminance(GiArriving(surface, initial, initial_direction, initial_distance)) * GiInitialShare(surface, initial_direction);
+      const float initial_light = NrdLuminance(own_smoke.w * GiArriving(surface, initial, initial_direction, initial_distance)) * GiInitialShare(surface, initial_direction);
       if (chosen_light + initial_light > 0.f) coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);
 #endif
       arriving = arriving * (1.f - GiInitialShare(surface, direction))
-                 + GiArriving(surface, initial, initial_direction, initial_distance) * GiInitialShare(surface, initial_direction);
+                 + own_smoke.w * GiArriving(surface, initial, initial_direction, initial_distance) * GiInitialShare(surface, initial_direction);
     }
   }
+  // The smoke's own light, whether a reservoir holds a sample or not [OURS OP-297: rt_path.hlsli PathTraceTexel].
+  arriving += own_smoke.rgb;
   if (!all(isfinite(arriving))) arriving = 0.f;  // [REF RTXPT GIFinalShading.hlsl]
 #if defined(NRD_SH)
   nrd_direction[id.xy] = float4(coming, 0.f);

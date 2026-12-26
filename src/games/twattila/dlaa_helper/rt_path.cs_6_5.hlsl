@@ -22,9 +22,12 @@
 #if defined(PATH_ROULETTE) || defined(REFLECT) || defined(REFLECT_RESERVOIR)
 #define SMOKE_READ
 #define SMOKE_LIT
-#if !defined(REFLECT) && !defined(REFLECT_RESERVOIR)
-#define SMOKE_LIT_BOUNCE
 #endif
+// The older reuse asks what the smoke on its chosen sample's way lets through (rt_path.hlsli SmokeLeft; flames: none). Not the unified
+// mode's: its paths bring no smoke's own light.
+#if defined(REUSE) && !defined(UNIFIED_PT)
+#define SMOKE_READ
+#define SMOKE_FLAMES
 #endif
 #include "./rt_path.hlsli"
 

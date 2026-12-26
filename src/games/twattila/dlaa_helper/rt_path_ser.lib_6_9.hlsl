@@ -15,7 +15,6 @@
 #define PATH_ROULETTE  // rt_path.hlsli RouletteEnds
 #define SMOKE_READ  // the smoke on the first ray's way, as rt_path.cs_6_5.hlsl's
 #define SMOKE_LIT
-#define SMOKE_LIT_BOUNCE
 #include "./rt_path.hlsli"
 
 [shader("raygeneration")]

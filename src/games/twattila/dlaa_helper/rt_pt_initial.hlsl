@@ -19,7 +19,7 @@
 // The smoke on the new path's first way adds its own light beside the reservoir, as the haze does; what it takes from the light the pixel
 // shows, rt_pt_final.hlsl asks on that light's own way.
 #define PT_INITIAL_PASS  // the bridge's code for the new paths alone
-// The smoke with its own light (rt_smoke_rays.hlsli SmokeAlong). Never SMOKE_LIT_BOUNCE: this light is not kept, so each card gets its own fog.
+// The smoke with its own light (rt_smoke_rays.hlsli SmokeAlong): this light is not kept.
 #define SMOKE_READ
 #define SMOKE_LIT
 #define SMOKE_FLAMES

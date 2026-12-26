@@ -15,7 +15,7 @@
 // Nothing of it is stored for another frame or pixel, and own_sky stays the surface's below.
 // The smoke and the fires on the mirrored ray dim what it shows and add their light, as in the reflections' own rays.
 
-// The smoke on the mirrored ray (rt_smoke_rays.hlsli SmokeAlong). Never SMOKE_LIT_BOUNCE: nothing is kept here, each card gets its own fog.
+// The smoke on the mirrored ray (rt_smoke_rays.hlsli SmokeAlong): nothing is kept here.
 #define SMOKE_READ
 #define SMOKE_LIT
 #include "./rt_rtxdi_pt_bridge.hlsli"

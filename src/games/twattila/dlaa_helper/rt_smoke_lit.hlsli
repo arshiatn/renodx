@@ -89,11 +89,6 @@ float3 SmokeLit(float3 origin, float3 direction, float along, SmokeWords smoke, 
   }
   const float brightness = f16tof32(0x3C00u + ((smoke_store >> SMOKE_STORE_BRIGHTNESS_SHIFT) & SMOKE_STORE_BRIGHTNESS) * 8u);
   const float3 light = (base * lerp(lit, smoke.own_light, saturate(smoke.own_light)) + glowing) * brightness;
-#if defined(SMOKE_LIT_BOUNCE)
-  // A reservoir may keep this light, and the haze's share depends on the camera: whoever shows it lays the whole first way's over the hit and
-  // the smoke together [OURS OP-514: until the final ray pays for the smoke, as RTXDI's does].
-  if (smoke_kept) return light;
-#endif
   // Each card through the fog at its own distance [NV: Remix resolve.slangh:1220, :1277]. The fog between lies over the card too: its own light
   // by what the card blocks, or a white scene darkens [NV: her Godot fork 49a825d raytracing_closest_hit_common_inc.glsl:855, :880].
   return ThroughFogOver(light, density, origin, place);
