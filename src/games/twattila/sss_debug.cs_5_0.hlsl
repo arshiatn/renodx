@@ -41,7 +41,9 @@ void main(uint2 pixel : SV_DispatchThreadID)
       // The ray's length on screen before an edge, along each axis.
       const float2 room = (direction > 0.f) ? (g_sss_render_size - position) : position;
       const float2 reach = (abs(direction) > 1e-6f) ? room / abs(direction) : 1e9f;
-      const float ray_length = (light.w > 0.f) ? min(g_sss_samples, 0.5f * length(towards)) : g_sss_samples;
+      // The samples are screen pixels (sss_bend marches one a screen pixel below 100%), the places here render pixels.
+      const float samples = g_sss_samples * (g_sss_render_size.x * g_sss_inverse_size.x);
+      const float ray_length = (light.w > 0.f) ? min(samples, 0.5f * length(towards)) : samples;
       cut = saturate(1.f - min(reach.x, reach.y) / max(ray_length, 1.f));
     }
   }

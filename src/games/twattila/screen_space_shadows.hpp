@@ -2504,6 +2504,16 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     objects.penumbra_again = {};
     objects.low.penumbra = {};
   }
+  if (settings.foliage_light <= 0.f) {
+    objects.before_foliage.Reset();
+    objects.before_foliage_srv.Reset();
+    objects.after_foliage.Reset();
+    objects.after_foliage_srv.Reset();
+  }
+  if (settings.debug_view == 0) {
+    objects.debug_texture.Reset();
+    objects.debug_uav.Reset();
+  }
   if (settings.resolution >= 1.f) {
     objects.low = {};
   }
@@ -2669,6 +2679,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   const std::unique_lock lock(internal::runtime.mutex);
   if (internal::runtime.objects.device.Get() != native) return;
   internal::runtime.objects = {};
+  internal::runtime.bound_tint.Reset();
 }
 
 // The game's forward passes that read the sun's shadow map (`hashes`), patched as they are created to take its
@@ -2732,6 +2743,7 @@ inline void Uninstall() {
   installed = false;
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.objects = {};
+  internal::runtime.bound_tint.Reset();
   // Install's and PatchForwardShadows' lists with them: a retained DLL's next attach fills them again, not twice.
   internal::runtime.sun_hashes.clear();
   internal::runtime.shadowless_lobe_reads.clear();
