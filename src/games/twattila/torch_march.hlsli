@@ -5,6 +5,7 @@
 
 // Torch and Fire Shadows "All" (screen_space_lights.hpp): the short shadow of a torch without lit bits, marched in its own light
 // draw. Included behind the light shaders' cbuffers and gbuffer_channel_4_sampler (rt_local_lights.hlsli before).
+// Copyright (c) 2023 Tomasz Stachowiak
 // src: Tomasz Stachowiak, raymarch.hlsl (gist 9c8356bdaefbe80b1a22ae0aaee192db, 6bbc7183; Apache 2.0 or MIT), as Bevy 7d2000788
 // crates/bevy_pbr/src/render/pbr_functions.wesl:294-329 calls it (contact_shadows.rs: 16 steps, .1 m thick). Changed: 1.6 m long, the
 // most those two carry (raymarch.hlsl: thickness >= length / steps), and no farther than the light [NV: RTXDI RAB_VisibilityTest.hlsli:25];
