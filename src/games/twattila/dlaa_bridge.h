@@ -1508,7 +1508,7 @@ struct Shared {
   // started from them. All three of the late textures' size, or 0: none. The add-on's draws write the first two (surface_export.hpp
   // Target, read by forward_surface.hlsli), and the add-on clears the third before each request that asks.
   uint64_t rt_late_material = 0;  // R32G32B32A32_UINT
-  uint64_t rt_late_drawn = 0;     // R32G32_UINT
+  uint64_t rt_late_drawn = 0;     // R32G32B32A32_UINT, xy written
   uint64_t rt_late_bounce = 0;    // R16G16B16A16_FLOAT: rgb as rt_bounce's, w 1: traced in this request (0: no answer)
   uint32_t rt_late_bounced = 0;   // this late request asks it (RT_LATE_SOLID's alone)
   uint32_t rt_late_bounce_fill = 0;

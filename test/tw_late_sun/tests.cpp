@@ -610,7 +610,7 @@ int main(int argc, char** argv) {
     fill(bridge.normals.texture.Get(), guide.data(), TEXTURE_WIDTH * sizeof(guide[0]));
     fill(bridge.roughness.texture.Get(), std::vector<uint8_t>(PIXELS, 102).data(), TEXTURE_WIDTH);
     std::vector<std::array<uint32_t, 4>> material(PIXELS);
-    std::vector<std::array<uint32_t, 2>> own(PIXELS);
+    std::vector<std::array<uint32_t, 4>> own(PIXELS);  // xy
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
       if (expected[pixel] == 2) continue;
       material[pixel] = {PackedNormal(drawn), PackedNormal({0.0, 1.0, 0.0}), PackedColour(GREY), 0u};

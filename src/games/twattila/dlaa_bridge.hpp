@@ -2337,7 +2337,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   }
   if (options.late_bounce
       && !(bridge.rt_late_tint.texture && make_drawn(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_late_material, &shared.rt_late_material)
-           && make_drawn(DXGI_FORMAT_R32G32_UINT, &bridge.rt_late_drawn, &shared.rt_late_drawn)
+           && make_drawn(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_late_drawn, &shared.rt_late_drawn)
            && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_late_bounce, &shared.rt_late_bounce))) {
     bridge.rt_late_material = {};
     bridge.rt_late_drawn = {};

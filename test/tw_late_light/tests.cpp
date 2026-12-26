@@ -2413,13 +2413,13 @@ Result LakeHeight(double drawn_at) {
 // is alone; each present leaves them without one.
 Result RopeBounced(const Rope& rope) {
   constexpr float STRENGTH = 0.75f;
-  constexpr std::array<uint32_t, 2> HELD = {0x3F123456u, 0xFFFFFFFFu};
+  constexpr std::array<uint32_t, 4> HELD = {0x3F123456u, 0xFFFFFFFFu};
   constexpr UINT DRAWN_BIND = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
   late_light::Release();
   MakeScene(FULL);
   const auto without = LateRope(rope, 1, Between);
   const Texture material = Make(WIDTH, HEIGHT, twattila::surface_export::FORMATS[twattila::surface_export::MATERIAL], DRAWN_BIND);
-  const Texture drawn = Make(WIDTH, HEIGHT, twattila::surface_export::FORMATS[twattila::surface_export::DRAWN], DRAWN_BIND);
+  const Texture drawn = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT, DRAWN_BIND);  // the bridge's (Shared::rt_late_drawn): xy written
   const Texture bounce = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE);
   const Texture sun = Make(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE);
   context->UpdateSubresource(drawn.texture.Get(), 0, nullptr, std::vector(PIXELS, HELD).data(), WIDTH * sizeof(HELD), 0);
@@ -2433,10 +2433,10 @@ Result RopeBounced(const Rope& rope) {
   Result result = {true, ""};
   for (const char* const frame : {"the first frame", "the next"}) {
     std::vector<std::array<uint32_t, 4>> materials;
-    std::vector<std::array<uint32_t, 2>> depths;
+    std::vector<std::array<uint32_t, 4>> depths;
     const auto got = LateRope(rope, 1, Between, {}, [&] {
       materials = Read<std::array<uint32_t, 4>>(material.texture.Get());
-      depths = Read<std::array<uint32_t, 2>>(drawn.texture.Get());
+      depths = Read<std::array<uint32_t, 4>>(drawn.texture.Get());
     });
     size_t surfaces = 0;
     size_t held = 0;
@@ -2444,8 +2444,8 @@ Result RopeBounced(const Rope& rope) {
     size_t brighter = 0;
     int most = 0;
     for (size_t at = 0; at < PIXELS; ++at) {
-      const auto surface = tw_test::UnpackForwardSurface(materials[at], depths[at]);
-      held += depths[at] == HELD ? 1 : 0;
+      const auto surface = tw_test::UnpackForwardSurface(materials[at], {depths[at][0], depths[at][1]});
+      held += depths[at][0] == HELD[0] && depths[at][1] == HELD[1] ? 1 : 0;
       surfaces += surface.depth != 0.f ? 1 : 0;
       int codes = 0;
       for (size_t channel = 0; channel < 3; ++channel) {
@@ -2457,7 +2457,7 @@ Result RopeBounced(const Rope& rope) {
       most = std::max(most, codes);
       over += codes > 3 || got[at][3] != without[at][3] ? 1 : 0;
     }
-    const auto left = Read<std::array<uint32_t, 2>>(drawn.texture.Get());
+    const auto left = Read<std::array<uint32_t, 4>>(drawn.texture.Get());
     const size_t uncleared = std::ranges::count_if(left, [](const auto& texel) { return texel[0] != 0; });
     const bool no_own = late_light::internal::objects.layers[twattila::dlaa_bridge::RT_LATE_SOLID].surface.front().texture == nullptr;
     result.pass = result.pass && rope_scene.taken && over == 0 && held == 0 && surfaces > 100000 && brighter > 100000 && uncleared == 0 && no_own;
