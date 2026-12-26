@@ -1,5 +1,9 @@
 # Total War: PHARAOH DYNASTIES (RenoDX HDR, ATN)
 
+### Bright light behind menus (2026-12-26; built only, not run in game)
+
+- Fixed: while a menu greys the picture behind it, fires and other bright light stopped at UI Brightness in HDR.
+
 ### Second look at every setting (2026-12-24; built only, not run in game)
 
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes of ships, tents and
