@@ -4,7 +4,7 @@
 # header, and a copy of it (or of the control's File) for each of $Controls with that one line changed, which runs its one part as a CONTROL.
 # The GPU run holds a shared ticket of tools/tw's GPU lock (-Cost an exclusive one: timed draws, ruling V37); -NoLock:
 # the caller holds the lock already. -Parts: only these (tests.cpp main, "word,old").
-# Below 3 GB of free RAM it stops (peak: 2.0 GB, WARP, 12-22).
+# A run waits in the lock's queue until 3 GB of RAM are free (peak: 2.0 GB, WARP, 12-22); with -NoLock it stops below that.
 # -Step build: the exes alone (through the build queue), run: what is built. -Cost (ruling V34): only V27's cost arm, the part
 # "cost" in this exe (the in-draw motion in R32G32_FLOAT) and in half_motion's (R16G16_FLOAT): untimed numbers, not a gate;
 # for numbers to keep, run it in a quiet window (no agents).
@@ -198,8 +198,10 @@ if ($Step -ne 'run') {
   }
 }
 if ($Step -eq 'build') { return }
-$free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue
-if ($free -lt 3072) { throw "only $free MB free RAM (3072 needed)" }
+if ($NoLock) {
+  $free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue
+  if ($free -lt 3072) { throw "only $free MB free RAM (3072 needed)" }
+}
 $dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso'
 if ($Cost -or $SeaTake -or $CardsTake -or $Base) {
   $record = $null

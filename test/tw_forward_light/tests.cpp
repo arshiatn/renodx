@@ -5,7 +5,8 @@
 //     the alpha = the game's own SV_Target0.w, the depth = SV_Position.z bit for bit;
 // (b) the game's target byte for byte the same;
 // (c) the triangle's normal within 0.1 degrees of the tile's, 1500 m from the origin;
-// (d) refused records 0, (e) rows not run 0, each named; a row with under 200 drawn pixels counts as not run.
+// (d) refused records 0, (e) rows not run 0, each named; a row with under 200 drawn pixels counts as not run;
+// (f) the table is the one TABLE_SUM names: (a) cuts the program at the record's own place, so a wrong place would pass it.
 // The leaves have no target: only their record is held against the program (its checksum).
 // Plants, each must turn the run red: 1 the normal's register one too high, 2 the normal's token one instruction early, 3 the two
 // normals exchanged by the reader, 4 a record with another row's checksum, 5 the fog's share left out (wiring), 6 the rows of the
@@ -51,6 +52,9 @@ constexpr size_t PIXELS = size_t{SIDE} * SIDE;
 constexpr std::array<float, 3> EYE = {1060.66f, 40.f, 1060.66f};
 constexpr float FOCAL = 1.7f;  // clip x and y = FOCAL x the view's
 constexpr float NEAR_PLANE = 0.5f;
+// forward_rows.h as it was held against the shaders' own pictures on the CPU: DF98CBDF's lighting, fed with nothing but a solid row's
+// recorded values, gave that row's picture (240 rows; 96FA7D8D by hand). Another table: hold it again, then its sum here.
+constexpr uint32_t TABLE_SUM = 0xD34EF46Bu;
 using Float4 = std::array<float, 4>;
 
 ComPtr<ID3D11Device> device;
@@ -149,7 +153,7 @@ ComPtr<ID3D11ShaderResourceView> ShadowMap() {
   return view;
 }
 
-// A tile's plane: through a point on its middle ray, its normal at most 60 degrees off the way to the eye.
+// A tile's plane: through a point on its middle ray, its normal at most 60 degrees off the view's axis.
 struct Plane {
   std::array<double, 3> normal = {};
   double along = 0.;  // normal . (point - eye)
@@ -185,22 +189,26 @@ void MakeCorners() {
   Require(device->CreateShaderResourceView(buffer.Get(), nullptr, corners.GetAddressOf()), "the corners' view");
 }
 
-// The vertex shader whose output is this pixel shader's input: its place input the world position, the rest noise by corner.
+// The vertex shader whose output is this pixel shader's input: its place input the world position, the rest noise by corner. Two inputs
+// can share a register (a texture coordinate and a whole number): the compiler packs only outputs of one interpolation together, so both
+// are marked. Null: an input the test does not make, or one the compiler laid elsewhere than the pixel shader reads it.
 ComPtr<ID3D11VertexShader> VertexShader(ID3D11ShaderReflection* reflection, const fr::Row& row) {
   D3D11_SHADER_DESC desc = {};
   reflection->GetDesc(&desc);
+  std::vector<D3D11_SIGNATURE_PARAMETER_DESC> inputs(desc.InputParameters);
+  for (UINT at = 0; at < inputs.size(); ++at) Require(reflection->GetInputParameterDesc(at, &inputs[at]), "an input");
   std::string outputs;
   std::string code;
-  for (UINT at = 0; at < desc.InputParameters; ++at) {
-    D3D11_SIGNATURE_PARAMETER_DESC input = {};
-    reflection->GetInputParameterDesc(at, &input);
+  for (size_t at = 0; at < inputs.size(); ++at) {
+    const D3D11_SIGNATURE_PARAMETER_DESC& input = inputs[at];
     if (input.SystemValueType == D3D_NAME_POSITION) continue;
     if (input.SystemValueType != D3D_NAME_UNDEFINED) return nullptr;
-    const auto width = static_cast<uint32_t>(std::bit_width(static_cast<uint32_t>(input.Mask)));
-    const std::string type = std::format("{}{}", (input.ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? "uint" : (input.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? "int" : "float")), width);
-    outputs += std::format("  {} v{} : {}{};\n", type, input.Register, input.SemanticName, input.SemanticIndex);
-    code += (input.Register == row.place) ? std::format("  drawn.v{} = ({})float4(corner.xyz + float3({}, {}, {}), 1.f);\n", input.Register, type, EYE[0], EYE[1], EYE[2])
-                                          : std::format("  drawn.v{} = ({})Noise(uint(corner.w), {}u);\n", input.Register, type, input.Register);
+    const bool whole_number = std::ranges::any_of(inputs, [&](const auto& other) { return other.Register == input.Register && other.ComponentType != D3D_REGISTER_COMPONENT_FLOAT32; });
+    const std::string type = std::format("{}{}", (input.ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? "uint" : (input.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? "int" : "float")), std::popcount(static_cast<uint32_t>(input.Mask)));
+    const std::string name = std::format("v{}_{}", input.Register, at);
+    outputs += std::format("  {}{} {} : {}{};\n", (whole_number ? "nointerpolation " : ""), type, name, input.SemanticName, input.SemanticIndex);
+    code += (input.Register == row.place && (input.Mask & 1) != 0) ? std::format("  drawn.{} = ({})float4(corner.xyz + float3({}, {}, {}), 1.f);\n", name, type, EYE[0], EYE[1], EYE[2])
+                                                                   : std::format("  drawn.{} = ({})Noise(uint(corner.w), {}u);\n", name, type, at);
   }
   static std::map<std::string, ComPtr<ID3D11VertexShader>> made;
   auto& shader = made[outputs + code];
@@ -228,6 +236,15 @@ Drawn main(uint id : SV_VertexID) {{
   ComPtr<ID3DBlob> errors;
   if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, compiled.GetAddressOf(), errors.GetAddressOf()))) {
     Stop(std::format("a vertex shader: {}\n{}", (errors ? static_cast<const char*>(errors->GetBufferPointer()) : ""), source));
+  }
+  ComPtr<ID3D11ShaderReflection> packed;
+  Require(D3DReflect(compiled->GetBufferPointer(), compiled->GetBufferSize(), IID_PPV_ARGS(packed.GetAddressOf())), "a vertex shader's reflection");
+  for (const auto& input : inputs) {
+    D3D11_SIGNATURE_PARAMETER_DESC output = {};
+    if (FAILED(packed->GetOutputParameterDescBySemantic(input.SemanticName, input.SemanticIndex, &output)) || output.Register != input.Register || output.Mask != input.Mask) {
+      std::printf("  %08X: %s%u is not where the pixel shader reads it\n", row.hash, input.SemanticName, input.SemanticIndex);
+      return nullptr;
+    }
   }
   Require(device->CreateVertexShader(compiled->GetBufferPointer(), compiled->GetBufferSize(), nullptr, shader.GetAddressOf()), "a vertex shader");
   return shader;
@@ -336,6 +353,21 @@ int main(int count, char** words) {
   context->RSSetState(rasterizer.Get());
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShaderResources(0, 1, corners.GetAddressOf());
+
+  uint32_t table_sum = 0x811C9DC5u;  // FNV-1a over each row's numbers
+  for (const fr::Row& row : fr::ROWS) {
+    const auto add = [&](uint32_t value) { table_sum = (table_sum ^ value) * 0x01000193u; };
+    add(row.hash);
+    std::ranges::for_each(row.checksum, add);
+    add(static_cast<uint32_t>(row.row_class));
+    add(row.place);
+    for (const fr::Value& value : {row.normal, row.roughness, row.albedo, row.reflectance, row.specular, row.fog}) add(value.token | (uint32_t{value.reg} << 16) | (uint32_t{value.swizzle} << 24));
+    add(row.alpha);
+    std::ranges::for_each(row.sun, add);
+    add(row.ambient);
+    add(row.environment);
+  }
+  if (table_sum != TABLE_SUM) std::printf("another table (0x%08X) than the one held against the pictures (0x%08X)\n", table_sum, TABLE_SUM);
 
   std::array<UINT, 3> run = {};
   UINT refused = 0;
@@ -480,7 +512,7 @@ int main(int count, char** words) {
   std::printf("flat over the picture (proves only its place): %zu\n", flat.size());
   for (const auto& name : flat) std::printf("  flat %s\n", name.c_str());
   std::printf("rows: solid %u of 241, blended %u of 123, leaves %u of 40 (the record alone); refused %u, not run %u, wrong %u\n", run[0], run[1], run[2], refused, not_run, failed);
-  const bool passed = run[0] == 241 && run[1] == 123 && run[2] == 40 && refused == 0 && not_run == 0 && failed == 0;
+  const bool passed = run[0] == 241 && run[1] == 123 && run[2] == 40 && refused == 0 && not_run == 0 && failed == 0 && table_sum == TABLE_SUM;
   std::printf("%s L0\n", (passed ? "PASS" : "FAIL"));
   return (passed ? 0 : 1);
 }

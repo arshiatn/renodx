@@ -24,7 +24,7 @@ float3 ForwardOctahedron(uint packed) {
   const float2 folded = float2(packed & 0xFFFFu, packed >> 16) * (2.f / 65534.f) - 1.f;
   float3 normal = float3(folded, 1.f - abs(folded.x) - abs(folded.y));
   const float below = saturate(-normal.z);
-  normal.xy += (normal.xy >= 0.f) ? -below : below;
+  normal.xy += float2((normal.x >= 0.f) ? -below : below, (normal.y >= 0.f) ? -below : below);  // dxc takes no vector here
   return normalize(normal);
 }
 
