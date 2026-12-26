@@ -370,6 +370,8 @@
 
 - In our biggest test battle (4K, DLAA, every soldier as a 3D model) the processor settings give 27 to 45 % more fps, and
   the battle itself runs about 70 % faster (on our PC, against all of them off).
+- New (64-bit): **Faster Grass (Experimental, off)**, under Graphics (Experimental): each blade of grass is drawn once for both
+  of its sides, not twice. Same picture, faster in tall grass. Works while ray tracing is on. (Not run in game.)
 - New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: built to save a little CPU time in
   battles, same results. No sure gain of their own in our test battles. Each needs Faster Game CPU Code and a restart.
 - New: **Soldier Runs**, on: soldier draws are prepared on several cores, same picture. The drawing thread has less

@@ -62,6 +62,7 @@
 #include "./dxbc.hpp"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
+#include "./grass_picture.hpp"
 #include "./hit_texture_writes.hpp"
 #include "./kept_casters.hpp"
 #include "./kept_lights.hpp"
@@ -905,6 +906,7 @@ struct GrassLayout {
   UINT weight = 0;
   bool half_place = false;
   bool half_uv = false;
+  std::optional<UINT> second_normal;  // NORMAL1, where it is 4 bytes
 };
 // A placed grass draw's vertices as the game binds them (PrepareClusterSet); without a layout: not one we can read.
 struct GrassVertices {
@@ -913,6 +915,7 @@ struct GrassVertices {
   UINT offset = 0;
   INT base_vertex = 0;
   std::optional<GrassLayout> layout;
+  uint64_t mesh_key = 0;  // grass_picture::Mesh::Key
 };
 // Whether a grass mesh's triangles are in its set once (dlaa_bridge::KeepTrianglesOnce), or why they are as the game has them: no layout
 // we can read, a vertex buffer that can change unseen (or a range past its end), bytes that are not the drawn vertices.
@@ -924,7 +927,10 @@ struct SetMaking {
   uint32_t same_winding = 0;      // KeepTrianglesOnce's
   uint32_t gone = 0;              // the triangles it took out
   std::vector<uint32_t> kept;     // ONCE_DONE: the index list its set was made from
+  std::vector<uint32_t> picture;  // the game's list with each blade once, in the game's order (grass_picture::Once; empty: none)
 };
+// The add-on draws the game's grass from ClusterMesh::picture (KeepGrassPictures, before the first draw).
+static bool grass_pictures = false;
 // The plants' facts read back a frame at most (Runtime::Plant).
 constexpr uint32_t MAX_PLANT_READS = 16;
 // The frames a set waits for its first instance's corners (its triangles' order) before it is made in the index order
@@ -1599,9 +1605,15 @@ struct Runtime {
     // R32_UINT: its set's own list, each triangle once, which its still copies are captured with.
     ComPtr<ID3D11Buffer> kept;
     uint32_t kept_count = 0;
+    // Its list for the game's own picture (FindGrassPicture), R32_UINT as well.
+    ComPtr<ID3D11Buffer> picture;
+    uint32_t picture_count = 0;
+    uint64_t mesh_key = 0;  // GrassVertices'
     uint32_t mask = 0;  // its last compact draw's mask (RT_MASK_ID; KeepMasks)
   };
   std::unordered_map<uint64_t, ClusterMesh> cluster_meshes;
+  // The set that holds a grass mesh's list for the picture, by the mesh alone (a set's key has its mask in it too).
+  std::unordered_map<uint64_t, uint64_t> picture_sets;
   // The cluster meshes' keys by the game's index buffer they hold, and grass's by its vertex buffer too (their pointers): OnIndexWrite's lookup.
   std::unordered_map<uint64_t, std::vector<uint64_t>> index_buffer_sets;
   // A plant's mesh (SceneShader::plant_facts_shader), by its geometry: its facts streamed out at its first draw and read back two frames on
@@ -3130,6 +3142,15 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
         mesh.kept_count = static_cast<uint32_t>(made.kept.size());
       }
     }
+    if (!made.picture.empty()) {
+      const D3D11_BUFFER_DESC picture_desc = {.ByteWidth = static_cast<UINT>(made.picture.size() * 4), .Usage = D3D11_USAGE_IMMUTABLE,
+                                              .BindFlags = D3D11_BIND_INDEX_BUFFER};
+      const D3D11_SUBRESOURCE_DATA picture_data = {.pSysMem = made.picture.data()};
+      if (SUCCEEDED(device->CreateBuffer(&picture_desc, &picture_data, mesh.picture.GetAddressOf()))) {
+        mesh.picture_count = static_cast<uint32_t>(made.picture.size());
+        runtime.picture_sets.insert_or_assign(mesh.mesh_key, set_key);
+      }
+    }
     return;
   }
   // Its set on a worker. `vertices`: grass's bytes from vertex `lowest` on, `stride` a vertex (empty: its triangles stay as they are).
@@ -3187,6 +3208,9 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
         }
       }
       if (made.once == ONCE_DONE) {
+        if (grass_pictures) {
+          made.picture = grass_picture::Once(indices, vertices, lowest, stride, layout.second_normal);
+        }
         made.same_winding = dlaa_bridge::KeepTrianglesOnce(&indices, &corners, content);
         made.gone = static_cast<uint32_t>((content.size() - indices.size()) / 3);
       }
@@ -3319,6 +3343,7 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
         mesh.end_vertex_byte = static_cast<uint64_t>(end);
         mesh.lowest_vertex = lowest;
         mesh.grass_layout = layout;
+        mesh.mesh_key = grass->mesh_key;
         mesh.vertices_frame = runtime.frame;
         mesh.read_indices = std::move(indices);
         mesh.read_corners = std::move(corners);
@@ -3918,19 +3943,20 @@ void Capture(Context& command, const SceneShader& shader) {
                            && !strip && !shader.sun_facing && !shader.tessellated && !cascade_draw && index_buffer != nullptr
                            && (dlaa_bridge::CompactState() != 0 || (shader.grass && placed));
   uint64_t set_key = 14695981039346656037ull;
+  uint64_t mesh_key = 0;  // before the mask goes in
   ComPtr<ID3D11Buffer> compact_indices;
   if constexpr (INDEXED) {
-    for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(index_buffer)}, (uint64_t{static_cast<uint32_t>(index_format)} << 32) | index_offset,
-                                 uint64_t{arguments.first_index}, uint64_t{arguments.index_count}}) {
-      set_key = (set_key ^ value) * 1099511628211ull;
-    }
+    grass_picture::Mesh drawn_mesh = {.index_buffer = index_buffer, .format = index_format, .index_offset = index_offset, .first_index = arguments.first_index,
+                                      .index_count = arguments.index_count};
     // Grass's set hangs on its vertices too (each triangle once): two meshes over one index range are two sets.
     if (shader.grass && placed) {
-      for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(input.vertex_buffers[0])}, (uint64_t{input.strides[0]} << 32) | input.offsets[0],
-                                   uint64_t{static_cast<uint32_t>(arguments.vertex_offset)}}) {
-        set_key = (set_key ^ value) * 1099511628211ull;
-      }
+      drawn_mesh.vertices = input.vertex_buffers[0];
+      drawn_mesh.stride = input.strides[0];
+      drawn_mesh.offset = input.offsets[0];
+      drawn_mesh.base_vertex = arguments.vertex_offset;
     }
+    mesh_key = drawn_mesh.Key();
+    set_key = mesh_key;
     if (compactable) compact_indices = index_buffer;
   }
   // The Get calls added references; only compared.
@@ -4604,7 +4630,8 @@ void Capture(Context& command, const SceneShader& shader) {
       GrassVertices grass;
       const bool placed_grass = shader.grass && placed;
       if (placed_grass) {
-        grass = {.buffer = input.vertex_buffers[0], .stride = input.strides[0], .offset = input.offsets[0], .base_vertex = arguments.vertex_offset};
+        grass = {.buffer = input.vertex_buffers[0], .stride = input.strides[0], .offset = input.offsets[0], .base_vertex = arguments.vertex_offset,
+                 .mesh_key = mesh_key};
         ComPtr<ID3D11InputLayout> bound_layout;
         native->IAGetInputLayout(bound_layout.GetAddressOf());
         const std::shared_lock layouts_lock(grass_layouts.mutex);
@@ -7478,8 +7505,12 @@ inline void OnInitGrassLayout(reshade::api::device* device, reshade::api::pipeli
     for (const auto& element : std::span(static_cast<const reshade::api::input_element*>(subobject.data), subobject.count)) {
       if (element.buffer_binding != 0) continue;
       const UINT offset = vertex_fetch::ElementOffset(element.offset, reshade::api::format_row_pitch(element.format, 1), &next_offset);
-      if (element.semantic == nullptr || element.semantic_index != 0 || element.instance_step_rate != 0) continue;
+      if (element.semantic == nullptr || element.instance_step_rate != 0) continue;
       const auto is = [&element](const char* semantic) { return _stricmp(element.semantic, semantic) == 0; };
+      if (element.semantic_index == 1 && is("NORMAL") && reshade::api::format_row_pitch(element.format, 1) == grass_picture::SECOND_NORMAL_BYTES) {
+        layout.second_normal = offset;
+      }
+      if (element.semantic_index != 0) continue;
       if (is("POSITION") && (element.format == format::r16g16b16a16_float || element.format == format::r32g32b32_float)) {
         layout.place = offset;
         layout.half_place = element.format == format::r16g16b16a16_float;
@@ -7655,6 +7686,7 @@ inline void ForgetScene() {
   runtime.compact.clear();
   runtime.compact_cutoffs.clear();
   runtime.cluster_meshes.clear();
+  runtime.picture_sets.clear();
   runtime.plants.clear();
   runtime.index_buffer_sets.clear();
   index_buffers_held.store(false, std::memory_order_relaxed);
@@ -8918,7 +8950,9 @@ inline void Update(const Settings& settings) {
       return plant.used_frame + std::max<uint64_t>(runtime.kept_frames, internal::RELEASE_FRAMES) < runtime.frame;
     });
     runtime.index_buffer_sets.clear();
+    runtime.picture_sets.clear();
     for (const auto& [set_key, mesh] : runtime.cluster_meshes) {
+      if (mesh.picture) runtime.picture_sets.insert_or_assign(mesh.mesh_key, set_key);
       if (mesh.indices) runtime.index_buffer_sets[reinterpret_cast<uint64_t>(mesh.indices.Get())].push_back(set_key);
       if (mesh.vertices_held) runtime.index_buffer_sets[reinterpret_cast<uint64_t>(mesh.vertices_held.Get())].push_back(set_key);
     }
@@ -9669,6 +9703,25 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
                                                    return internal::active.load(std::memory_order_relaxed);
                                                  }});
   }
+}
+
+// A grass mesh's index list with each blade once (null: none); the buffer is the mesh's, kept by the reference.
+struct GrassPicture {
+  ComPtr<ID3D11Buffer> indices;
+  UINT count = 0;
+};
+
+// Makes the lists from here on (Install, before the first draw).
+inline void KeepGrassPictures() { internal::grass_pictures = true; }
+
+// The list of the mesh of that key (grass_picture::Mesh::Key), while its indices and vertices are those it was made from.
+inline GrassPicture FindGrassPicture(uint64_t key) {
+  const std::shared_lock lock(internal::runtime.mutex);
+  const auto set = internal::runtime.picture_sets.find(key);
+  if (set == internal::runtime.picture_sets.end()) return {};
+  const auto mesh = internal::runtime.cluster_meshes.find(set->second);
+  if (mesh == internal::runtime.cluster_meshes.end() || mesh->second.mesh_key != key || mesh->second.rewritten_frame != 0) return {};
+  return {.indices = mesh->second.picture, .count = mesh->second.picture_count};
 }
 
 inline void UninstallScene() {

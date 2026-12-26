@@ -1602,6 +1602,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     constexpr UINT BASE_VERTEX = 3;
     constexpr UINT LOWEST = 5;
     constexpr UINT FIRST_INDEX = 6;
+    core::KeepGrassPictures();
     struct Field {
       Mesh mesh;  // its indices without the ones before its range
       ComPtr<ID3D11Buffer> vertices;
@@ -1807,6 +1808,8 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       };
       const uint32_t meshes = number();
       uint32_t done = 0;
+      uint32_t pictures = 0;
+      uint32_t let_go = 0;
       uint64_t triangles = 0;
       uint64_t gone = 0;
       for (uint32_t mesh = 0; mesh < meshes; ++mesh) {
@@ -1840,7 +1843,18 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         triangles += field.mesh.indices.size() / 3;
         gone += (entry != nullptr ? entry->gone : 0u);
         done += (entry != nullptr && entry->once == ONCE_DONE && is_set(field.mesh, set_of(field, false)) ? 1u : 0u);
+        // Faster Grass's list of it (grass_once.hpp), found as its draw names it, and no more once the game writes into its vertices.
+        const uint64_t drawn_key = twattila::grass_picture::Mesh{.index_buffer = field.mesh.buffer.Get(), .format = DXGI_FORMAT_R32_UINT, .first_index = FIRST_INDEX,
+                                                                 .index_count = static_cast<uint32_t>(field.mesh.indices.size()), .vertices = field.vertices.Get(),
+                                                                 .stride = VERTEX_BYTES, .offset = BUFFER_OFFSET, .base_vertex = static_cast<int32_t>(BASE_VERTEX)}
+                                       .Key();
+        const auto picture = core::FindGrassPicture(drawn_key);
+        pictures += (picture.indices && size_t{picture.count} * 2 == field.mesh.indices.size() ? 1u : 0u);
+        OnUpdateIndicesCommand(cmd_list, nullptr, {reinterpret_cast<uint64_t>(field.vertices.Get())}, first_byte, field.bytes.size() - first_byte);
+        let_go += (core::FindGrassPicture(drawn_key).indices ? 0u : 1u);
       }
+      expect('w', meshes != 0 && pictures == meshes && let_go == meshes,
+             std::format("Faster Grass's lists of the recorded draws: {} of {} meshes with exactly half the triangles, {} let go after a write", pictures, meshes, let_go));
       expect('w', meshes != 0 && done == meshes && gone != 0,
              std::format("recorded grass draws: {} of {} meshes with each triangle once, {} of {} triangles went", done, meshes, gone, triangles));
     }
