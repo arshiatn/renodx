@@ -5,6 +5,8 @@
 - Changed: **DLSS**, **Ray Reconstruction**, **FSR** and **XeSS** work on the picture before the game's bloom, automatic exposure
   and tone mapping, where NVIDIA wants them. **DLSS Input** (new, Graphics) gives DLSS its old place back: After, Square Root.
   (Not run in game.)
+- Fixed: below 100 % render scale (every DLSS mode but DLAA) what lies under rivers, lakes and the sea wobbled too far with the
+  waves, twice as far at Performance. It moves as at 100 % now. (Not run in game.)
 - Fixed: in Rendering Mode **SDR**, **FSR**, **XeSS** and **DLSS** at preset K turned the very darkest tones black and fine dark
   detail too bright; **SMAA T2x** missed edges in the dark. (Not run in game.)
 - Fixed: below 100 % render scale the game's Sun Rays were cut out at the wrong places. (Not run in game.)

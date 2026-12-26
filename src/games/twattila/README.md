@@ -7,6 +7,8 @@
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
   with "AMD FSR Ray Regeneration"). If anything looks wrong, set Ray Tracing Denoiser to NRD. If AMD's code stops the helper, the mod goes
   back to NRD by itself. Nothing changes on other cards.
+- Fixed: below 100% render scale (every DLSS mode but DLAA) what lies under rivers, lakes and the sea wobbled too far with the
+  waves, twice as far at Performance. It moves as at 100% now. (Not run in game.)
 - Fixed: in Rendering Mode **SDR**, **SMAA T2x** finds edges in the dark, and **DLSS** at **DLSS Input** After, Square Root keeps the
   very darkest tones, as in HDR. (Not run in game.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in

@@ -278,6 +278,8 @@ void main(uint3 id : SV_DispatchThreadID)
   // The bed's weight (0: none kept, or the sky under the water: RTXPT leaves a layer without a surface out).
   float bed_weight = 0.f;
   float2 bed_place = (float2(id.xy) + 0.5f) / size;  // the game's shaders' texture coordinates, inside the render size
+  // The part of their textures the view covers: their waves bend by the same part of the view at every render size (view_share.hpp).
+  const float2 drawn_share = round(1.f / g_inverse_render_size) / size;
   const float under = bed_depth[id.xy];
   if ((g_late_layers & LATE_BED) != 0u && under < 1.f) {
     // The wave's own normal, 12 bits each of x and z (PatchWaveNormal).
@@ -300,14 +302,14 @@ void main(uint3 id : SV_DispatchThreadID)
       shift *= water_refraction.SampleLevel(linear_clamp, uv, 0.f).a;
     } else if (wave_written) {
       // The seas' and lakes' shaders go back to the pixel itself where the bed there is nearer than the water.
-      const float there = bed_depth[uint2(clamp((bed_place + shift) * size, 0.f, 1.f / g_inverse_render_size - 1.f))];
+      const float there = bed_depth[uint2(clamp((bed_place + shift * drawn_share) * size, 0.f, 1.f / g_inverse_render_size - 1.f))];
       const float4 bed = mul(float4((uv + shift) * float2(2.f, -2.f) + float2(-1.f, 1.f), there, 1.f), g_inverse_view_projection);
       const float4 surface = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f), g_inverse_view_projection);
       if (length(bed.xyz / bed.w - g_camera_position) < length(surface.xyz / surface.w - g_camera_position)) shift = 0.f;
     } else {
       shift = 0.f;
     }
-    bed_place = clamp(bed_place + shift, 0.5f / size, (1.f / g_inverse_render_size - 0.5f) / size);
+    bed_place = clamp(bed_place + shift * drawn_share, 0.5f / size, (1.f / g_inverse_render_size - 0.5f) / size);
   }
   const float3 specular = lerp(water_specular, bed_specular_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, bed_weight);
   diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, specular), 1.f);

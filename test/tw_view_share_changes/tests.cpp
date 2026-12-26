@@ -436,13 +436,17 @@ int main(int argc, char** argv) {
   // - rvi_ MI5: both texel addresses x the share (the base scaled the first alone: projected 1);
   // - rvi_ MI7: the NDC made again from that uv (left in the view's units) not divided (the base divided it: ndc 2).
   // The same march sampling the uv itself (a projected uv x the share in place): its NDC made again still divided.
+  // Water (Attila's): the picture of the bed read at the pixel's uv plus what the wave's normal, a dozen instructions from its
+  // texture, bends it by. Rivers read it at the still uv first (2E9F5935: wave x k + uv), seas do not (2BD86A89: pixel x size + wave,
+  // the wave x the height of the water from the depth at the pixel). Each bend x the share once, and a blur's constant taps never.
   // Its footprint (Pharaoh's 6C317272: a constant over max(width, height) of the depth's resinfo, through the inverse
   // projection): over the share as an NDC (the base left it: its dither cells 1 / share times finer, every 33% pixel
   // marching from another point than at 100%).
   constexpr const char* CAMERA = R"(cbuffer camera_VS_PS : register(b1) {
   float4x4 projection; float4x4 view_projection; float4x4 inv_projection; float4 g_screen_size; float4 g_viewport_dimensions;
 }
-Texture2D<float> t_depth : register(t0);
+)";
+  constexpr const char* MARCH = R"(Texture2D<float> t_depth : register(t0);
 Texture2D<uint> t_flags : register(t1);
 SamplerState s_point : register(s0);
 float4 main(float4 position : SV_Position) : SV_Target {
@@ -473,16 +477,45 @@ float4 main(float4 position : SV_Position) : SV_Target {
   return float4(shade, ndc, 1.f);
 }
 )";
+  constexpr const char* WATER = R"(Texture2D<float> t_depth : register(t0);
+Texture2D t_bed : register(t2);
+Texture2D t_waves : register(t3);
+SamplerState s_point : register(s0);
+float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target {
+  float3 wave = float3(t_waves.Sample(s_point, world.xy).wy * 2.f - 1.f, 0.f);
+  wave.z = sqrt(max(1.f - dot(wave.xy, wave.xy), 0.f));
+  wave = normalize(wave * 0.3f + t_waves.Sample(s_point, world.zw).xyz + float3(0.f, 0.f, 1.f));
+  const float3 mirrored = reflect(normalize(world.xyz), wave);
+  wave = normalize(float3(mirrored.xy, abs(mirrored.z)) + normalize(world.zyx));
+  wave = normalize(wave * float3(1.f, 0.5f, 1.f) + float3(0.f, 0.1f, 0.f));
+)";
+  constexpr const char* RIVER = R"(  float2 uv = position.xy * g_screen_size.zw;
+  uv += wave.xz * t_bed.SampleLevel(s_point, uv, 0.f).a * min(4.f * world.y, 1.f) / 120.f;
+  return t_bed.SampleLevel(s_point, uv, 0.f);
+}
+)";
+  constexpr const char* SEA = R"(  const float height = max(world.y - t_depth.SampleLevel(s_point, position.xy * g_screen_size.zw, 0.f), 0.f);
+  return t_bed.Sample(s_point, position.xy * g_screen_size.zw + wave.xz * 0.02f * min(height, 3.f));
+}
+)";
+  constexpr const char* TAPS = R"(  const float2 uv = position.xy * g_screen_size.zw;
+  return t_bed.Sample(s_point, uv + world.xy * 0.01f) + t_bed.Sample(s_point, uv + float2(0.002f, 0.001f)) * wave.x;
+}
+)";
   struct SiteCase {
     const char* name;
-    const char* body;
+    std::string source;
     uint32_t ndc;
     uint32_t projected;
+    uint32_t offset = 0;
   };
-  for (const SiteCase& site_case : {SiteCase{.name = "march, texel addresses", .body = TEXEL_ADDRESSES, .ndc = 1, .projected = 2},
-                                    SiteCase{.name = "march, sampled", .body = SAMPLED, .ndc = 2, .projected = 1},
-                                    SiteCase{.name = "march footprint", .body = FOOTPRINT, .ndc = 3, .projected = 1}}) {
-    const std::string source = std::string(CAMERA) + site_case.body + AGAIN;
+  for (const SiteCase& site_case : {SiteCase{.name = "march, texel addresses", .source = std::string(MARCH) + TEXEL_ADDRESSES + AGAIN, .ndc = 1, .projected = 2},
+                                    SiteCase{.name = "march, sampled", .source = std::string(MARCH) + SAMPLED + AGAIN, .ndc = 2, .projected = 1},
+                                    SiteCase{.name = "march footprint", .source = std::string(MARCH) + FOOTPRINT + AGAIN, .ndc = 3, .projected = 1},
+                                    SiteCase{.name = "a river's bed", .source = std::string(WATER) + RIVER, .ndc = 0, .projected = 0, .offset = 1},
+                                    SiteCase{.name = "a sea's bed", .source = std::string(WATER) + SEA, .ndc = 0, .projected = 0, .offset = 1},
+                                    SiteCase{.name = "taps of constants", .source = std::string(WATER) + TAPS, .ndc = 0, .projected = 0}}) {
+    const std::string source = CAMERA + site_case.source;
     ComPtr<ID3DBlob> blob, errors;
     if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
                           &blob, &errors))) {
@@ -495,10 +528,10 @@ float4 main(float4 position : SV_Position) : SV_Target {
     const auto program = twattila::dxbc::Read(code);
     const auto after = view_share_patch::Patch(code, view_share_patch::Reflect(code, program));
     const auto before = view_share_base::Patch(code, view_share_base::Reflect(code, program));
-    const bool ok = after.ndc == site_case.ndc && after.projected == site_case.projected;
+    const bool ok = after.ndc == site_case.ndc && after.projected == site_case.projected && after.offset == site_case.offset;
     failures += ok ? 0 : 1;
-    std::printf("sites, %s: ndc %u, projected %u (want %u, %u; base %u, %u): %s\n", site_case.name, after.ndc, after.projected,
-                site_case.ndc, site_case.projected, before.ndc, before.projected, ok ? "ok" : "FAIL");
+    std::printf("sites, %s: ndc %u, projected %u, offsets %u (want %u, %u, %u; base %u, %u, %u): %s\n", site_case.name, after.ndc, after.projected,
+                after.offset, site_case.ndc, site_case.projected, site_case.offset, before.ndc, before.projected, before.offset, ok ? "ok" : "FAIL");
   }
   if (argc > 3 && std::string(argv[3]) == "sites") {
     std::printf(failures == 0 ? "VIEW SHARE SITES ALL PASSED\n" : "VIEW SHARE SITES: %d FAILED\n", failures);

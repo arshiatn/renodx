@@ -73,7 +73,8 @@
 // M23 65504 at every roughness, M24 the sky 0, M26 the march's lengths left out over 0.25 (B24), M25 the guides' distances over the rays' (B13),
 // M16 the alpha read where the picture would stand in a texture of the screen's size (B11b), M17 the half-size
 // rays from the corner of 4 pixels, as the game has them, M18 that with the depth a quarter pixel on (B18), M19 the
-// wave's normal not read, M20 the folded ray's Fresnel whole (B16), M21 ssr_resolve.cs at half size, the depth at the
+// wave's normal not read, M20 the folded ray's Fresnel whole, M31 the bend not x the view's part of the texture (B16),
+// M21 ssr_resolve.cs at half size, the depth at the
 // texel's own number (B22, sliding), M22 the history not put back to the texel's centre (B22, still), M27 the late pass without
 // LATE_BENT (B25), M29 the river's form for a sea (B27),
 // M28 the sea's share from the river's constants (B28).
@@ -2404,6 +2405,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
             row.scaled ? "water_refraction.SampleLevel(linear_clamp, bed_place, 0.f).a" : "1.f");
       }
       if (row.hash == RIVER && !row.scaled) arm("M20 the folded ray's Fresnel whole", "fresnel * fold * shore", "fresnel * shore");
+      if (row.scaled) arm("M31 the bend not x the view's part of the texture", "drawn_share = round(1.f / g_inverse_render_size) / size", "drawn_share = 1.f");
     }
     wave_view = weak_waves;
   }
@@ -2429,6 +2431,18 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
       const std::vector<uint8_t> at_scale = share::internal::Patch(code, share::internal::Reflect(code, twattila::dxbc::Read(code), whole, {}), 0, false).code;
       const auto at_scale_caustics = row.caustics ? water::PatchWaterCaustics(at_scale, row) : std::vector<uint8_t>();
       Bar(!at_scale.empty() && (!row.caustics || !at_scale_caustics.empty()), false, std::format("K3 {:08X}: the render scale's patch made, {} bytes, with the caustics {}", row.hash, at_scale.size(), at_scale_caustics.size()));
+      if (row.bend != water::Bend::NONE) {
+        // The bend is x the share, and what is written stays the wave's normal: the same registers as without the render scale's patch
+        // (its own temporaries come after the game's, so the game's keep their numbers).
+        const auto normal_of = [&](const std::vector<uint8_t>& from) {
+          const auto lines = lines_of(water::PatchWaveNormal(from, row.bend));
+          const auto line = std::ranges::find_if(lines, [](const std::string& text) { return text.find("2047.000000") != std::string::npos; });
+          return line == lines.end() ? std::string("none") : line->substr(line->find(", ") + 2, line->find(", l(") - line->find(", ") - 2);
+        };
+        const uint32_t bends = share::internal::Patch(code, share::internal::Reflect(code, twattila::dxbc::Read(code), whole, {}), 0, false).offset;
+        Bar(bends == 1 && normal_of(at_scale) == normal_of(code) && normal_of(code) != "none", false,
+            std::format("K4 {:08X}: the bend x the share {} time(s), the wave's normal {} with the render scale's patch, {} without", row.hash, bends, normal_of(at_scale), normal_of(code)));
+      }
       for (const std::vector<uint8_t>* from : {&code, &caustics, &at_scale, &at_scale_caustics}) {
         if (from->empty()) continue;
         if (row.bend == water::Bend::NONE) {

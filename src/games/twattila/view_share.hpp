@@ -51,7 +51,8 @@
 //   instructions, u = (x + 1) x 0.5 and v = 1 - (y + 1) x 0.5: the grass's terrain distance, at the read);
 // - a read of a whole texture (Install's `whole_textures`, by its name: what a half-size pass draws, the AO blur and the
 //   water refraction, which draw their whole target while scaled, RegionRead::whole, so they keep their 100% detail):
-//   its coordinate divided by the draw's share.
+//   its coordinate divided by the draw's share;
+// - what a wave or a heat haze read from a texture adds to such a uv: multiplied by that share, as the uv is.
 // The share is cb12 (render_scale: xy the draw's viewport / target, zw the frame's render / display size), bound for
 // these shaders' draws while the frame is scaled; unbound it reads 0, which the patch takes as 1 (no change at 100%).
 // The addon's own replaced shaders that declare cbuffer render_scale at b12 get it too (render_scale.hlsli).
@@ -250,6 +251,16 @@ inline bool UvToNdc(const Instruction& instruction, std::array<uint32_t, 2>* com
   return MadWith(instruction, TWO, MINUS_TWO, MINUS_ONE, ONE, components) || MadWith(instruction, FOUR, MINUS_FOUR, MINUS_ONE, ONE, components);
 }
 
+inline bool IsTextureRead(uint32_t opcode) {
+  switch (opcode) {
+    case OP_LD: case OP_SAMPLE: case OP_SAMPLE_C: case OP_SAMPLE_C_LZ: case OP_SAMPLE_L: case OP_SAMPLE_D: case OP_SAMPLE_B:
+    case OP_GATHER4: case OP_GATHER4_C: case OP_GATHER4_PO: case OP_GATHER4_PO_C:
+      return true;
+    default:
+      return false;
+  }
+}
+
 // Where temp `reg`'s `components` (mask) were last made before instruction `index`: from the camera's texture size
 // (TEXTURE), its viewport (VIEW), its (view-)projection or unknown. `viewport_chains`: a product (mul, mad, div) with any
 // factor made from the viewport is VIEW (the game's own mapping to its viewport, which the render scale rewrites: uv x
@@ -257,9 +268,10 @@ inline bool UvToNdc(const Instruction& instruction, std::array<uint32_t, 2>* com
 // position (Patch divides the texture's uv by the share first), as a projection's is: a uv projected back from it, and
 // that uv's NDC again, are the view's (the contact march: its start the pixel's NDC, the loop's later positions that plus
 // steps, followed back to the loop's entry). VIEW_NDC, never through an instruction reading another buffer's constants
-// (a world position made from it projected by the overlay's or a shadow map's matrix is not the view's).
+// (a world position made from it projected by the overlay's or a shadow map's matrix is not the view's). `through_reads`
+// false: what a texture read returns is UNKNOWN, not its coordinate's.
 inline Source Classify(const std::vector<Instruction>& code, size_t index, uint32_t reg, uint32_t components,
-                       const Reflection& reflection, int depth = 0, bool viewport_chains = false) {
+                       const Reflection& reflection, int depth = 0, bool viewport_chains = false, bool through_reads = true) {
   if (depth > 8) return Source::UNKNOWN;
   for (size_t at = index; at-- > 0;) {
     const Instruction& instruction = code[at];
@@ -269,11 +281,12 @@ inline Source Classify(const std::vector<Instruction>& code, size_t index, uint3
         || (destination.select & components) == 0) {
       continue;
     }
+    if (!through_reads && IsTextureRead(instruction.opcode)) return Source::UNKNOWN;
     if (std::array<uint32_t, 2> ndc = {}; UvToNdc(instruction, &ndc)) {
       const Operand& uv = instruction.operands[1];
       if (uv.type == TYPE_TEMP && !uv.relative) {
         const uint32_t read = (1u << SourceComponent(uv, ndc[0])) | (1u << SourceComponent(uv, ndc[1]));
-        const Source found = Classify(code, at, uv.index[0], read, reflection, depth + 1, viewport_chains);
+        const Source found = Classify(code, at, uv.index[0], read, reflection, depth + 1, viewport_chains, through_reads);
         if (found == Source::TEXTURE || found == Source::VIEW) return Source::VIEW_NDC;
       }
     }
@@ -293,7 +306,7 @@ inline Source Classify(const std::vector<Instruction>& code, size_t index, uint3
         const bool view = (operand.type == TYPE_CONSTANT_BUFFER && operand.index[0] == reflection.camera_slot
                            && CameraRegister(reflection, operand.index[1]) == Source::VIEW)
                           || (operand.type == TYPE_TEMP
-                              && Classify(code, at, operand.index[0], read_of(operand), reflection, depth + 1, true) == Source::VIEW);
+                              && Classify(code, at, operand.index[0], read_of(operand), reflection, depth + 1, true, through_reads) == Source::VIEW);
         if (view) return Source::VIEW;
       }
     }
@@ -312,7 +325,7 @@ inline Source Classify(const std::vector<Instruction>& code, size_t index, uint3
       const Operand& operand = instruction.operands[source];
       if (operand.type == TYPE_INPUT) return Source::UNKNOWN;
       if (operand.type != TYPE_TEMP || operand.relative) continue;
-      const Source found = Classify(code, at, operand.index[0], read_of(operand), reflection, depth + 1, viewport_chains);
+      const Source found = Classify(code, at, operand.index[0], read_of(operand), reflection, depth + 1, viewport_chains, through_reads);
       if (found == Source::VIEW_NDC
           && std::ranges::any_of(instruction.operands, [&](const Operand& constants) {
                return constants.type == TYPE_CONSTANT_BUFFER && constants.index[0] != reflection.camera_slot;
@@ -331,17 +344,11 @@ inline Source Classify(const std::vector<Instruction>& code, size_t index, uint3
 inline bool ReadAsCoordinate(const std::vector<Instruction>& code, size_t index, uint32_t reg, uint32_t components) {
   for (size_t at = index + 1; at < code.size(); ++at) {
     const Instruction& instruction = code[at];
-    switch (instruction.opcode) {
-      case OP_LD: case OP_SAMPLE: case OP_SAMPLE_C: case OP_SAMPLE_C_LZ: case OP_SAMPLE_L: case OP_SAMPLE_D: case OP_SAMPLE_B:
-      case OP_GATHER4: case OP_GATHER4_C: case OP_GATHER4_PO: case OP_GATHER4_PO_C:
-        if (instruction.operands.size() > 1 && instruction.operands[1].type == TYPE_TEMP && instruction.operands[1].index[0] == reg) {
-          uint32_t read = 0;
-          for (uint32_t component = 0; component < 2; ++component) read |= 1u << SourceComponent(instruction.operands[1], component);
-          if ((read & components) != 0) return true;
-        }
-        break;
-      default:
-        break;
+    if (IsTextureRead(instruction.opcode) && instruction.operands.size() > 1 && instruction.operands[1].type == TYPE_TEMP
+        && instruction.operands[1].index[0] == reg) {
+      uint32_t read = 0;
+      for (uint32_t component = 0; component < 2; ++component) read |= 1u << SourceComponent(instruction.operands[1], component);
+      if ((read & components) != 0) return true;
     }
     if (!instruction.operands.empty()) {
       const Operand& destination = instruction.operands[0];
@@ -422,6 +429,7 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
     size_t instruction = 0;
     Kind kind = Kind::NDC;
     std::array<uint32_t, 2> components = {};
+    size_t operand = 0;  // OFFSET: the mad's operand that is x the share
   };
   std::vector<Site> sites;
   // The projected uvs Patch leaves in the view's units (a texel address's uv, one the game maps to its viewport itself).
@@ -588,56 +596,70 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
       }
       sites.push_back({.instruction = index, .kind = Kind::PROJECTED, .components = components});
     } else if (camera && instruction.opcode == OP_MAD && instruction.operands.size() == 4) {
-      // A texture's uv plus a distortion (uv x g_screen_size.zw + d, d made from a texture read: the water's refraction,
-      // from its normal map, in the view's uv units), read as a coordinate: d x the draw's share, as the uv is. Without it
-      // the distortion grew by 1 / share below 100% (and a whole texture's read divides it by the share again). Offsets of
+      // A texture's uv plus a distortion d made from a texture read (the water's refraction and mirror, from its normal map;
+      // heat haze; in the view's uv units), read as a coordinate: d x the draw's share, as the uv is. Without it the
+      // distortion grew by 1 / share below 100% (and a whole texture's read divides it by the share again). Two forms:
+      // pixel x g_screen_size.zw + d (seas), and d x k + the uv (rivers, planes: the uv was read once before). Offsets of
       // constants alone (a blur's taps, a texel apart) stay.
       const Operand& destination = instruction.operands[0];
-      const Operand& size = instruction.operands[2];
-      const Operand& offset = instruction.operands[3];
+      const Operand& factor = instruction.operands[2];
+      const Operand& added = instruction.operands[3];
       if (destination.type != TYPE_TEMP || destination.mode != 0 || destination.relative || std::popcount(destination.select) != 2
-          || size.type != TYPE_CONSTANT_BUFFER || size.relative || size.index[0] != reflection.camera_slot
-          || CameraRegister(reflection, size.index[1]) != Source::TEXTURE || offset.type != TYPE_TEMP || offset.relative || offset.mode != 1) {
+          || factor.relative || added.type != TYPE_TEMP || added.relative) {
         continue;
       }
       components = {static_cast<uint32_t>(std::countr_zero(destination.select)), static_cast<uint32_t>(31 - std::countl_zero(destination.select))};
-      const uint32_t offset_read = (1u << SourceComponent(offset, components[0])) | (1u << SourceComponent(offset, components[1]));
-      // Whether temp `reg`'s `mask` before `before` was made from a texture read (its writers followed back, as Classify).
-      const auto made_from_read = [&](const auto& self, size_t before, uint32_t reg, uint32_t mask, int depth) -> bool {
-        if (depth > 8) return false;
-        for (size_t at = before; at-- > 0;) {
+      // A place on the texture by the instructions alone: what a texture read returns is none, wherever it was read.
+      const auto is_place = [&](const Operand& operand) {
+        return Classify(instructions, index, operand.index[0], read_for_written(instruction, operand), reflection, 0, false, false) == Source::TEXTURE;
+      };
+      // Its texture size's reciprocal (zw) for both components.
+      const bool by_size = factor.type == TYPE_CONSTANT_BUFFER && factor.index[0] == reflection.camera_slot
+                           && CameraRegister(reflection, factor.index[1]) == Source::TEXTURE && SourceComponent(factor, components[0]) == 2
+                           && SourceComponent(factor, components[1]) == 3;
+      const size_t offset_operand = by_size ? 3 : 1;
+      const Operand& offset = instruction.operands[offset_operand];
+      if (offset.type != TYPE_TEMP || offset.relative || offset.mode != 1
+          || (!by_size && (compute || added.modified || (factor.type == TYPE_TEMP && is_place(factor)) || !is_place(added)))
+          || !ReadAsCoordinate(instructions, index, destination.index[0], destination.select) || is_place(offset)) {
+        continue;
+      }
+      // Whether the offset was made from a texture read, however far back (a wave's normal: over a dozen instructions).
+      struct Value {
+        size_t before = 0;
+        uint32_t reg = 0;
+        uint32_t mask = 0;
+      };
+      std::vector<Value> values = {{.before = index, .reg = offset.index[0], .mask = read_for_written(instruction, offset)}};
+      std::vector<uint32_t> followed(instructions.size());
+      bool made_from_read = false;
+      while (!values.empty() && !made_from_read) {
+        const Value value = values.back();
+        values.pop_back();
+        for (size_t at = value.before; at-- > 0;) {
           const Instruction& writer = instructions[at];
           if (writer.operands.empty()) continue;
           const Operand& written = writer.operands[0];
-          if (written.type != TYPE_TEMP || written.mode != 0 || written.relative || written.index[0] != reg || (written.select & mask) == 0) continue;
-          switch (writer.opcode) {
-            case OP_LD: case OP_SAMPLE: case OP_SAMPLE_C: case OP_SAMPLE_C_LZ: case OP_SAMPLE_L: case OP_SAMPLE_D: case OP_SAMPLE_B:
-            case OP_GATHER4: case OP_GATHER4_C: case OP_GATHER4_PO: case OP_GATHER4_PO_C:
-              return true;
-            default:
-              break;
+          if (written.type != TYPE_TEMP || written.mode != 0 || written.relative || written.index[0] != value.reg
+              || (written.select & value.mask) == 0) {
+            continue;
           }
-          for (size_t source = 1; source < writer.operands.size(); ++source) {
+          made_from_read = IsTextureRead(writer.opcode);
+          const uint32_t made = written.select & value.mask & ~followed[at];
+          followed[at] |= made;
+          for (size_t source = 1; source < writer.operands.size() && made != 0; ++source) {
             const Operand& operand = writer.operands[source];
             if (operand.type != TYPE_TEMP || operand.relative) continue;
             uint32_t read = 0;
             for (uint32_t component = 0; component < 4; ++component) {
-              if ((written.select & mask & (1u << component)) != 0) read |= 1u << SourceComponent(operand, component);
+              if ((made & (1u << component)) != 0) read |= 1u << SourceComponent(operand, component);
             }
-            if (self(self, at, operand.index[0], read, depth + 1)) return true;
+            values.push_back({.before = at, .reg = operand.index[0], .mask = read});
           }
-          return false;
+          break;
         }
-        return false;
-      };
-      // Its texture size's reciprocal (zw) for both components.
-      if (SourceComponent(size, components[0]) != 2 || SourceComponent(size, components[1]) != 3
-          || !ReadAsCoordinate(instructions, index, destination.index[0], destination.select)
-          || Classify(instructions, index, offset.index[0], offset_read, reflection) == Source::TEXTURE
-          || !made_from_read(made_from_read, index, offset.index[0], offset_read, 0)) {
-        continue;
       }
-      sites.push_back({.instruction = index, .kind = Kind::OFFSET, .components = components});
+      if (made_from_read) sites.push_back({.instruction = index, .kind = Kind::OFFSET, .components = components, .operand = offset_operand});
     } else if (camera && instruction.opcode == OP_DIV && instruction.operands.size() == 3) {
       // A footprint in the view's NDC: a constant over a texture's size, taken through the camera's matrices before it is
       // written again, not read as a coordinate (Pharaoh's sun march: 6 / max(width, height) through the inverse
@@ -785,7 +807,7 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
       // div rU.xy, <the mad's uv, its two components into x / y>, rS.xyxx (an offset: mul rU.xy, <the mad's offset>,
       // rS.xyxx); the mad then reads rU.
       const bool ndc = site->kind == Kind::NDC;
-      const Operand& source = original.operands[ndc ? 1 : 3];
+      const Operand& source = original.operands[ndc ? 1 : site->operand];
       std::vector<uint32_t> uv_operand(tokens.begin() + static_cast<ptrdiff_t>(source.at),
                                        tokens.begin() + static_cast<ptrdiff_t>(source.at + source.length));
       const uint32_t x = SourceComponent(source, site->components[0]);

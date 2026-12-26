@@ -630,7 +630,8 @@ inline std::optional<WaveBend> FindWaveBend(const std::vector<uint32_t>& tokens,
   int bends = 0;
   int colours = 0;
   int nesting = 0;
-  std::array<size_t, 2> before = {};  // the two instructions before
+  std::array<size_t, 3> before = {};  // the three instructions before
+  const auto is_mul = [&](size_t instruction) { return instruction != 0 && (tokens[instruction] & 0x7FF) == dxbc::OP_MUL; };
   for (size_t at = 2; at < tokens.size();) {
     const uint32_t opcode = tokens[at] & 0x7FF;
     const size_t length = dxbc::Length(tokens, at);
@@ -647,13 +648,17 @@ inline std::optional<WaveBend> FindWaveBend(const std::vector<uint32_t>& tokens,
         if (dxbc::ParseOperand(tokens, next, at + length, &operand) == 0) return {};
         if (operand.type != dxbc::OPERAND_IMMEDIATE || std::ranges::count_if(operand.values, is_scale) != 2 || std::ranges::count(operand.values, 0u) != 2) continue;
         ++bends;
-        // Rivers: mul (normal x alpha), mul (x min(4 h, 1)), mad.
-        const bool expected = nesting == 0 && (bend == Bend::SEA || ((tokens[before[0]] & 0x7FF) == dxbc::OP_MUL && (tokens[before[1]] & 0x7FF) == dxbc::OP_MUL));
-        if (expected) found.at = (bend == Bend::SEA ? at : before[0]);
+        // Rivers: mul rW (normal x alpha), mul rW (x min(4 h, 1)), mad. The render scale's patch puts one more between them and the
+        // mad, x the draw's share, into a temporary of its own (view_share.hpp): not one of the two.
+        const auto written = [&](size_t instruction) { return tokens[dxbc::internal::FirstOperand(tokens, instruction) + 1]; };
+        const bool scaled = is_mul(before[1]) && is_mul(before[2]) && written(before[1]) != written(before[2]);
+        const size_t first = before[scaled ? 0 : 1];
+        const bool expected = nesting == 0 && (bend == Bend::SEA || (is_mul(first) && is_mul(before[scaled ? 1 : 2])));
+        if (expected) found.at = (bend == Bend::SEA ? at : first);
       }
     }
     if (opcode == dxbc::OP_IF || opcode == dxbc::OP_LOOP || opcode == dxbc::OP_SWITCH) ++nesting;
-    before = {before[1], at};
+    before = {before[1], before[2], at};
     at += length;
   }
   if (found.temps_at == 0 || bends != 1 || found.at == 0 || colours != 1 || found.colour_at < found.at) return {};

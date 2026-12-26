@@ -4,6 +4,8 @@
 
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes then had no shadow under
   ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more.
+- Fixed: below 100 % render scale (every DLSS mode but DLAA) what lies under rivers, lakes and the sea wobbled too far with the
+  waves, twice as far at Performance. It moves as at 100 % now. (Not run in game.)
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
   one side, at in-game SSAO 1 or 2.
 - Fixed: after a camera cut our AO and Light Bounce start fresh with Anti-Aliasing Off, SMAA and CMAA2 too; they kept the old picture.
