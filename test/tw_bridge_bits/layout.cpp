@@ -44,6 +44,7 @@ static_assert(SharedBytes(RT_FOG_MARCH_VERSION - 1) == 1182784 && SharedBytes(RT
 static_assert(offsetof(Shared, rt_fog_march) == 1182784 && offsetof(Shared, rt_air_lights) == 1182792 && offsetof(Shared, rt_air_light_count) == 1183816);
 static_assert(SharedBytes(RT_BOUNCE_STRENGTH_VERSION) == 1183832 && offsetof(Shared, rt_bounce_strength) == 1183824);
 static_assert(SharedBytes(94) == 1183848 && offsetof(Shared, rt_moving_values) == 1183840);
+static_assert(SharedBytes(RT_SKIN_SUN_VERSION - 1) == 1183848 && SharedBytes(RT_SKIN_SUN_VERSION) == 1183856 && offsetof(Shared, rt_skin_sun) == 1183848);
 static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, rt_volume_quality) == 1170048 && offsetof(Shared, rt_volume_frame) == 1170056);
 static_assert(SharedBytes(79) == 1178320 && offsetof(Shared, rt_water_lobe) == 1178312);
 static_assert(SharedBytes(81) == 1178328 && offsetof(Shared, rr_diffuse_albedo) == 1178320);

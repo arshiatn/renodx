@@ -70,7 +70,10 @@ namespace twattila::dlaa_bridge {
 // v91 (R-2412): the Light Bounce's Strength for the helper, at the block's end (rt_bounce_strength).
 // v94 (R-2386): the surfaces of what moves, behind the placed draws' in <name>_materials, whose layout changes with it, and
 // the values of its corners, at the block's end (rt_moving_values).
-constexpr uint32_t VERSION = 94;
+// v95 to v99: other branches' numbers.
+// v100 (R-3046): the sun on skin in colour, at the block's end (rt_skin_sun).
+constexpr uint32_t VERSION = 100;
+constexpr uint32_t RT_SKIN_SUN_VERSION = 100;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -921,6 +924,9 @@ constexpr uint32_t RT_SCENE_RESET = 32768;
 // rt_scene_flags (an older helper ignores it): last frame's top level and what moves in it are kept for the shadow rays of the torches
 // and of the sun in their memory.
 constexpr uint32_t RT_SCENE_KEEP_LAST = 65536;
+// rt_scene_flags (an older helper ignores it): the sun on skin in colour into rt_skin_sun, with RT_SCENE_AO_GUIDES and under Ray
+// Reconstruction alone (RT_SKIN_SUN_VERSION).
+constexpr uint32_t RT_SCENE_SKIN_SUN = 1u << 28;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
@@ -1502,6 +1508,9 @@ struct Shared {
   uint32_t rt_moving_surface_count = 0;
   uint32_t rt_moving_padding = 0;
   uint64_t rt_moving_values = 0;
+  // RT_SKIN_SUN_VERSION. Coloured Skin Shadows (RT_SCENE_SKIN_SUN; 0: off): R10G10B10A2_UNORM, as rt_visibility. rgb: what the sun sends
+  // into each pixel's skin by colour, with cloth's colour on it, / 8; a 1: skin (0 elsewhere). dlaa_helper/rt_skin_sun.hlsl.
+  uint64_t rt_skin_sun = 0;
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1584,7 +1593,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 94) return sizeof(Shared);
+  if (version >= RT_SKIN_SUN_VERSION) return sizeof(Shared);
+  if (version >= 94) return offsetof(Shared, rt_skin_sun);
   if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);
   if (version >= RT_FOG_MARCH_VERSION) return offsetof(Shared, rt_bounce_strength);
   if (version >= 89) return offsetof(Shared, rt_fog_march);
@@ -1705,7 +1715,9 @@ static_assert(SharedBytes(RT_FOG_MARCH_VERSION) == offsetof(Shared, rt_air_fill)
               "v91 starts right after v90's block in both builds");
 static_assert(SharedBytes(RT_BOUNCE_STRENGTH_VERSION) == offsetof(Shared, rt_bounce_strength_fill) + sizeof(uint32_t),
               "v94 starts right after v91's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
+static_assert(SharedBytes(94) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
+              "v100 starts right after v94's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_skin_sun) + sizeof(uint64_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

@@ -1385,6 +1385,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedShadowSoftness", .section = section, .shown = rays, .label = "Softness"});
     page.Take({.match = "RayTracedLeafLight", .section = section, .shown = rays});
     page.Take({.match = "RayTracedColouredShadows", .section = section, .shown = rays, .tooltip = b.texts->coloured_shadows_tooltip});
+    page.Take({.match = "RayTracedSkinShadows", .section = section, .shown = rays, .only_some_games = true});
     page.Take({.match = "RayTracedSmokeShadows", .section = section, .shown = rays,
                .label = b.smoke_shadows_tested ? "Smoke Shadows" : "Smoke Shadows (Experimental)"});
     page.Add(MoreOptions(section, &more_shadows, [b] { return ShadowMethodOf(b) != SHADOW_GAME || b.smoke_strength != nullptr; }));

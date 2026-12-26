@@ -1687,6 +1687,15 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xCE41C3F9, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f},  // skinlm_highdef
 }};
 
+// The high-definition skins (diffuse_rule 1; the others cut the sum of their light at 1, where a colour's light above 1 would be lost)
+// and what each read of the sun's colour is, in code order: the matte light, twice the light through from behind, the highlight; in
+// the builds without a shadow of their own the light from behind first.
+constexpr std::array<uint32_t, 10> COLOURED_SKINS = {0x00D1F51E, 0x6202730B, 0xBA04D236, 0xCC911898, 0xDF104626,
+                                                     0x2E104183, 0x52252829, 0x8414658A, 0x8D6F220D, 0xCE41C3F9};
+constexpr std::array<uint32_t, 2> COLOURED_SKINS_SHADOWLESS = {0x592DA747, 0x0969A752};
+constexpr std::array<twattila::screen_space_shadows::SunRead, 4> COLOURED_SKIN_READS = {{twattila::screen_space_shadows::SKIN_READ, {1, 0.f}, {1, 0.f}, {1, 0.f}}};
+constexpr std::array<twattila::screen_space_shadows::SunRead, 4> COLOURED_SKIN_SHADOWLESS_READS = {{{1, 0.f}, {1, 0.f}, twattila::screen_space_shadows::SKIN_READ, {1, 0.f}}};
+
 // DLAA's object motion (twattila/anti_aliasing.hpp): the swaying main-pass vertex shaders (grass, leaves, branches at
 // shader models 3, 4.1 and 5; the grass's are the addon's own grass00 / grass01; the old ocean's waves), the units'
 // (weightedcommon.hlsl vs30_main / main_4_bones, with or without dismemberment, shader models 3 and 4.1), the rigid
@@ -5696,6 +5705,9 @@ bool AttachAddon() {
   // 9ECED7F8: N.L x the G-buffer's albedo^2 x (1 - its reflectivity) x c1 x 0.004 with c11.x, the shadow): their sun.
   twattila::rt_scene::InstallSunDraws(LIGHT_BOUNCE_DRAWS, 8, 4);
 #if defined(RENODX_TW_TRACED_GI_FORM)
+  // Coloured Skin Shadows (before forward_shadows::Install, whose game form takes the rules away).
+  twattila::screen_space_shadows::SetForwardSunReads(COLOURED_SKINS, COLOURED_SKIN_READS);
+  twattila::screen_space_shadows::SetForwardSunReads(COLOURED_SKINS_SHADOWLESS, COLOURED_SKIN_SHADOWLESS_READS);
   twattila::torch_di_host::InstallFirstSunDraw(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::share_above_one = true;
 #endif
@@ -5966,6 +5978,9 @@ bool AttachAddon() {
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::screen_space_shadows::SetSkinSun(&twattila::smoke_map::SkinSun);
+#endif
   twattila::rt_scene::SetFogSmoke(&twattila::smoke_map::MakeForFog);
   twattila::rt_scene::SetSmokeDimmed(&twattila::smoke_map::Dimmed);
   // After the smoke's capture on the same draws (it sees the game's targets and camera).
@@ -6136,6 +6151,7 @@ void DetachAddon() {
   twattila::rt_scene::Uninstall();
   twattila::screen_space_shadows::SetExtraOcclusion(nullptr);
   twattila::screen_space_shadows::SetSmokeOcclusion(nullptr);
+  twattila::screen_space_shadows::SetSkinSun(nullptr);
   twattila::rt_scene::SetFogSmoke(nullptr);
   twattila::rt_scene::SetSmokeDimmed(nullptr);
   twattila::smoke_map::Uninstall();

@@ -307,6 +307,7 @@ struct PrepareOptions {
   bool bounce = true;
   bool light_mask = true;
   bool tint = true;
+  bool skin_sun = false;  // `bridge.rt_skin_sun` (Coloured Skin Shadows), with ray tracing and the guides
   // The textures the pixels' places take turns in (`bridge.rt_places`, TakePlaces), with ray tracing: 2, or 3 with the water's own
   // places; 1: `bridge.rt_positions` alone, last frame's copied in the helper.
   uint32_t places = 1;
@@ -524,6 +525,7 @@ struct Bridge {
   std::array<Texture, 2> rt_volume_torches;
   Texture rt_fog_march;   // PrepareOptions::fog_march's
   Texture rt_tint;        // v19: Coloured Shadows' filter (as rt_visibility)
+  Texture rt_skin_sun;    // v100: PrepareOptions::skin_sun's; empty where it could not be made
   // The reflections' (v8, made when they are on): the reflected light and the specular occlusion out; Ray
   // Reconstruction's specular hit distance (v17), written by this frame's reflections, ray-traced or the screen-space
   // march's (rt_scene OnReflectionDrawn) (`hit_distance_written`).
@@ -1282,6 +1284,7 @@ struct SharedSet {
   std::array<uint64_t, 2> rt_volume_torches = {};
   uint64_t rt_fog_march = 0;
   uint64_t rt_tint = 0;
+  uint64_t rt_skin_sun = 0;
   uint64_t rt_reflection = 0;
   uint64_t rt_specular = 0;
   uint64_t rt_environment = 0;
@@ -1360,6 +1363,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   std::ranges::copy(set.rt_volume_torches, shared.rt_volume_torches);
   shared.rt_fog_march = set.rt_fog_march;
   shared.rt_tint = set.rt_tint;
+  shared.rt_skin_sun = set.rt_skin_sun;
   shared.rt_reflection = set.rt_reflection;
   shared.rt_specular = set.rt_specular;
   shared.rt_environment = set.rt_environment;
@@ -1487,7 +1491,7 @@ inline auto SetTextures() {
                                         &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
                                         &bridge.rt_smoke_map, &bridge.rt_smoke_views,
                                         &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1], &bridge.rt_volume_all[0], &bridge.rt_volume_all[1], &bridge.rt_volume_torches[0], &bridge.rt_volume_torches[1], &bridge.rt_fog_march,
-                                        &bridge.rt_tint, &bridge.rt_sun_share, &bridge.rt_sun_share_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.specular_f0, &bridge.rr_hit_distance,
+                                        &bridge.rt_tint, &bridge.rt_skin_sun, &bridge.rt_sun_share, &bridge.rt_sun_share_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.specular_f0, &bridge.rr_hit_distance,
                                         &bridge.rt_light_surface, &bridge.rt_di_light[0], &bridge.rt_di_light[1], &bridge.rr_extra_textures[0],
                                         &bridge.rr_extra_textures[1], &bridge.rr_extra_textures[2], &bridge.fsr_masks[0], &bridge.fsr_masks[1],
                                         &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze,
@@ -1547,6 +1551,7 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_volume_torches = {};
   bridge.rt_fog_march = {};
   bridge.rt_tint = {};
+  bridge.rt_skin_sun = {};
   bridge.rt_reflection = {};
   bridge.rt_specular = {};
   bridge.rt_environment = {};
@@ -1701,6 +1706,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.bounce = (options.bounce || RecorderAsked()) && ray_tracing;
   options.light_mask = (options.light_mask || RecorderAsked()) && ray_tracing;
   options.tint = (options.tint || RecorderAsked()) && ray_tracing;
+  options.skin_sun = options.skin_sun && ray_tracing && guides;
   options.water_lobe = options.water_lobe && ray_tracing;
   options.fog_march = options.fog_march && ray_tracing;
   if (!ray_tracing) {
@@ -1825,6 +1831,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_volume_torches = {};
     bridge.rt_fog_march = {};
     bridge.rt_tint = {};
+    bridge.rt_skin_sun = {};
     bridge.rt_reflection = {};
     bridge.rt_specular = {};
     bridge.rt_environment = {};
@@ -2317,6 +2324,17 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       transfer_error = 0;
       shared.rt_water_lobe = 0;
       renodx::utils::log::w("[Total War] DLAA: no memory for the rivers' waves: far rivers keep today's look.");
+    }
+  }
+  if (options.skin_sun) {
+    const size_t transferred_before = transferred_count;
+    if (!make(DXGI_FORMAT_R10G10B10A2_UNORM, &bridge.rt_skin_sun, &shared.rt_skin_sun)) {
+      bridge.rt_skin_sun = {};
+      internal::CloseInHelper(std::span(transferred.data(), transferred_count).subspan(transferred_before));
+      transferred_count = transferred_before;
+      transfer_error = 0;
+      shared.rt_skin_sun = 0;
+      renodx::utils::log::w("[Total War] DLAA: no memory for the coloured shadows on skin: they stay grey.");
     }
   }
   bridge.rt_light_tile_row = (ray_tracing ? input_height : 0u);

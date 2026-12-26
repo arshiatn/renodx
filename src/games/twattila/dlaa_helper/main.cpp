@@ -2712,6 +2712,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= twattila::dlaa_bridge::RT_WATER_LOBE_VERSION) keep({shared->rt_water_lobe});
       if (version >= twattila::dlaa_bridge::RT_PLACES_VERSION) keep({shared->rt_places[0], shared->rt_places[1]});
       if (version >= twattila::dlaa_bridge::RT_FOG_MARCH_VERSION) keep({shared->rt_fog_march});
+      if (version >= twattila::dlaa_bridge::RT_SKIN_SUN_VERSION) keep({shared->rt_skin_sun});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);

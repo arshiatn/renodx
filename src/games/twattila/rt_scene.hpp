@@ -139,6 +139,7 @@ struct Sliders {
   float far_tree_shadows = 0.f;    // the flat far trees in the scene (the same)
   float leaf_light = 0.f;
   float coloured_shadows = 1.f;    // Attila (its sun light shaders' colour)
+  float skin_sun = 0.f;            // Coloured Skin Shadows (Attila 64: screen_space_shadows::SetSkinSun)
   float grass_sway = 1.f;          // placed grass's swaying copies (Attila)
   float sway_range = 0.f;          // metres (0: everywhere)
   float sway_off_screen = 1.f;
@@ -411,6 +412,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_range = sliders.light_range,
 #endif
       .coloured_shadows = sliders.coloured_shadows != 0.f && internal::ambient_cube != 0 && internal::ThinInScene(),
+      .skin_sun = sliders.skin_sun != 0.f && screen_space_shadows::internal::skin_sun != nullptr,
       .grass_sway = sliders.grass_sway != 0.f,
       .sway_range = sliders.sway_range,
       .sway_off_screen = sliders.sway_off_screen != 0.f,
@@ -502,7 +504,8 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
   // The guides at the trace point, at every method (d_r1994 4.2 step 0). By the Denoiser row alone: whether Ray
   // Reconstruction denoises instead is known only at the trace (NrdAsked), and it has the guides made anyway.
-  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false);
+  aa->skin_sun = settings.skin_sun && settings.sun_shadows && aa->ray_reconstruction;
+  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false) || aa->skin_sun;
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->whole_reflections = settings.reflections && internal::WholeReflections();
   // Whatever the row says, so that it makes no new textures.
@@ -3648,6 +3651,23 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
           .is_visible = [] { return internal::ambient_cube != 0 && internal::ThinInScene(); },
       },
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedSkinShadows",
+          .binding = &sliders->skin_sun,
+          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Coloured Skin Shadows (Experimental)",
+          .section = section,
+          .tooltip = "Sunlight spreads a few millimetres inside skin: shadow edges on faces and arms turn soft and reddish.\n"
+                     "Best seen close up. Needs Ray Reconstruction.",
+          .labels = {"Off", "On"},
+          .is_enabled = [sliders, aa] {
+            return feature_settings::Upscaling(*aa) && feature_settings::Reconstructing(*aa) && sliders->sun_shadows != 0.f;
+          },
+          .is_visible = [] { return screen_space_shadows::internal::skin_sun != nullptr; },
+      },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedGrassSway",
           .binding = &sliders->grass_sway,

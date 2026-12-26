@@ -219,6 +219,8 @@ struct Settings {
   // Coloured Shadows (bridge v19): a share of the sun's light passes cloth and sails, in their colour (the sun light draws'
   // t50: Occlusion).
   bool coloured_shadows = false;
+  // Coloured Skin Shadows (bridge v100): the shadow's edge on skin in colour under Ray Reconstruction (the skin draws' t67: SkinSun).
+  bool skin_sun = false;
   // Placed grass (Attila) sways within its share (its swaying copies traced; off: all of it placed still).
   bool grass_sway = true;
   // Swaying Shadows Range (Experimental): swaying placed instances keep their swaying copies within these metres of the
@@ -2057,6 +2059,7 @@ struct Runtime {
   PositionConstants positions = {};       // the trace's positions pass's (the reflection pass runs it again for the water)
   std::array<float, 4> eye = {};          // the eye those places are from, w 1 (the requests' rt_eye); 0: the map's origin
   std::array<float, 4> drawn_jitter = {};  // with it, the requests' rt_jitter
+  bool skin_sun = false;  // this frame's trace was asked for the sun on skin in colour
   ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from, null: none bound (compared only; to the present: Update)
   std::array<UINT, 2> traced_size = {};   // the render size traced
   std::array<float, 16> traced_view_projection = {};  // its camera's (the ray-traced Light Bounce's)
@@ -2453,12 +2456,12 @@ inline bool SharesSamples(const Settings& settings, bool reconstructed, bool uni
 // and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
 // for the AO, the sun and the path-traced Light Bounce's SH mode; for the sun at Built-in too (BuiltInSoftSun's `reconstructed`).
 // Coloured Shadows look a cloth's colour up in the last frame's guides (rt_sun.hlsli ThinColour): in new ones where the last frame's
-// were rewritten for Ray Reconstruction (Settings::guides_rewritten).
+// were rewritten for Ray Reconstruction (Settings::guides_rewritten). Coloured Skin Shadows find the skin and its colour in them.
 // AMD FSR Ray Regeneration reads them for every signal, the rays' Light Bounce too
 // [AMD: ffx_denoiser.h ffxDispatchDescDenoiser: normals, specularAlbedo, diffuseAlbedo].
 inline bool TraceTakesGuides(const Settings& settings, bool nrd, bool reconstructed) {
   return (settings.ambient_occlusion && settings.ambient_half) || BuiltInSoftSun(settings, reconstructed)
-         || (settings.coloured_shadows && settings.guides_rewritten)
+         || (settings.coloured_shadows && settings.guides_rewritten) || (settings.skin_sun && reconstructed)
          || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && (settings.path_tracing || settings.ray_regeneration))));
 }
 
@@ -7296,6 +7299,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                             static_cast<float>((drawn[3] - meant[3] - (camera.jitter_clip[0] * meant[15])) * render_size[0] * 0.5),
                             static_cast<float>((drawn[7] - meant[7] - (camera.jitter_clip[1] * meant[15])) * render_size[1] * -0.5)};
   }
+  // Without this frame's guides it could not tell what is skin; the other denoisers take one grey shadow a pixel.
+  runtime.skin_sun = runtime.settings.skin_sun && runtime.settings.sun_shadows && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.rt_skin_sun.texture
+                     && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written();
 #ifdef TWATTILA_HIT_MATERIALS
   if (host.take_ground != nullptr) {
     host.take_ground(native);
@@ -7372,7 +7378,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .grass_range = runtime.settings.grass_range * RangeScale(),
       .units_range = runtime.settings.units_range * FigureScale(),
       // RT_SCENE_LIGHT_BITS: every host's light shaders read the mask through rt_local_lights.hlsli.
-      .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
+      .scene_flags = (runtime.skin_sun ? (dlaa_bridge::RT_SCENE_SKIN_SUN | dlaa_bridge::RT_SCENE_AO_GUIDES) : 0u) | (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
                      | (runtime.settings.grass_shadow_fix ? 0u : dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER)
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
@@ -8677,6 +8683,13 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     runtime.occlusion_frame = runtime.frame;
   }
   return share ? objects.sun_occlusion_srv.Get() : objects.occlusion_srv.Get();
+}
+
+// The sun on skin in colour this frame (Coloured Skin Shadows), for the skin draws; null: their shadow is Occlusion's grey one.
+inline ID3D11ShaderResourceView* SkinSun() {
+  const auto& runtime = internal::runtime;
+  const std::shared_lock lock(internal::runtime.mutex);
+  return (runtime.skin_sun && runtime.traced_frame == runtime.frame) ? dlaa_bridge::bridge.rt_skin_sun.srv.Get() : nullptr;
 }
 
 // The Debug View (Settings.debug_view; 9: all eight tiled) over `target`, the tone mapper's output (the bridge

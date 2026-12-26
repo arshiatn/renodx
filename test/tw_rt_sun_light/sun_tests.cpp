@@ -22,6 +22,12 @@
 // before, bit for bit; where the driver fuses once the saturate is gone (any pixel apart), at most one 16-bit float step as shipped and bit
 // for bit without refactoringAllowed (rule of 12-25, before the first run). K 4: 4 times K 1's, relative 1e-4, the skins' light from behind
 // included. Must fail: the patch before at K 4.
+// Coloured Skin Shadows (R-3046, written before the first run): the skins with SKIN_READ in the place of their matte light. Nothing at t67 and
+// t68: the picture of the patch before, bit for bit (as shipped at most one 16-bit float step, by the same rule), at every K and through a
+// filter at t50. t67 marked on every other pixel, over the smoke's .25 at t68: there the matte light x 8 x t67 x .75, the highlight and the
+// light from behind as before, by the K and the filter; relative 1e-4 or one step. The other pixels as before. Must fail there: every read
+// in the skin's colour (the highlight too), the read after the matte light's or before it, the patch before.
+// The multisampled skins (not drawn) take the same patch: the count of their reads is right.
 // SunLightWeight: above 0 wherever the game adds light, 0 for a texel without a normal (NaN), never below 0.
 // Not drawn: the 12 multisampled builds (the same steps once a sample, read side by side with their twins here).
 
@@ -43,6 +49,7 @@
 #include <memory>
 #include <numbers>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -86,6 +93,22 @@ constexpr std::array<Shader, 13> SHADERS = {{
 }};
 
 using Float4 = std::array<float, 4>;
+
+// addon.cpp COLOURED_SKIN_READS, COLOURED_SKIN_SHADOWLESS_READS, and the faults.
+using Reads = std::array<twattila::screen_space_shadows::SunRead, 4>;
+constexpr twattila::screen_space_shadows::SunRead SKIN_READ = twattila::screen_space_shadows::SKIN_READ;
+constexpr twattila::screen_space_shadows::SunRead PLAIN_READ = {1, 0.f};
+constexpr Reads SHADOWED_READS = {SKIN_READ, PLAIN_READ, PLAIN_READ, PLAIN_READ};
+constexpr Reads SHADOWLESS_READS = {PLAIN_READ, PLAIN_READ, SKIN_READ, PLAIN_READ};
+constexpr Reads EVERY_READ = {SKIN_READ, SKIN_READ, SKIN_READ, SKIN_READ};
+constexpr std::array<Shader, 6> SKINS_NOT_DRAWN = {{
+    {0x2E104183, "ps_4_1", SKIN, true},
+    {0x52252829, "ps_4_1", SKIN, true},
+    {0x8414658A, "ps_4_1", SKIN, true},
+    {0x8D6F220D, "ps_5_0", SKIN, true},
+    {0xCE41C3F9, "ps_4_1", SKIN, true},
+    {0x0969A752, "ps_4_1", SKIN, false},
+}};
 
 struct SurfaceRecord {
   Float4 channel_1;
@@ -227,7 +250,8 @@ class Game {
   // What the add-on makes of the shader for the sun's occlusion at t49 (screen_space_shadows.hpp OnCreatePipeline for this row).
   enum class SunPatch { NONE, TO_ONE, ABOVE_ONE };
 
-  Loaded Load(const Shader& shader, bool as_shipped, SunPatch patch = SunPatch::NONE) {
+  // `reads`: Patch's.
+  Loaded Load(const Shader& shader, bool as_shipped, SunPatch patch = SunPatch::NONE, std::span<const twattila::screen_space_shadows::SunRead> reads = {}) {
     std::ifstream file(folder_ / std::format("0x{:08X}.{}.cso", shader.hash, shader.target), std::ios::binary);
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     if (bytes.empty()) gpu::Fail(std::format("no {:08X} in the dump", shader.hash));
@@ -235,7 +259,7 @@ class Game {
     Check(D3DReflect(bytes.data(), bytes.size(), IID_PPV_ARGS(&loaded.reflection)), "reflection");
     if (patch != SunPatch::NONE) {
       const bool whole_light = shader.model == SKIN && shader.shadow;  // light_bounce::SunDraw::whole_light; without a shadow: shadowless
-      bytes = twattila::screen_space_shadows::internal::Patch(bytes, false, 1, false, whole_light, whole_light || !shader.shadow, 0, {}, false,
+      bytes = twattila::screen_space_shadows::internal::Patch(bytes, false, 1, false, whole_light, whole_light || !shader.shadow, 0, reads, false,
                                                               patch == SunPatch::ABOVE_ONE);
       if (bytes.empty()) gpu::Fail(std::format("{:08X} takes no patch", shader.hash));
     }
@@ -254,8 +278,9 @@ class Game {
   // The shader's rgb over the case's surfaces. `cascades` 0: shadow 1; else every pixel in the first one, at the middle of a
   // map whose neighbours, columns and channels, have the two depths by turns: the builds average four neighbours, four channels
   // of one texel, or (BA04D236) take the map's own number for the shadow.
-  // `occlusion`: the patched builds' at t49 (0: the whole sun, as with nothing bound).
-  std::vector<Float4> Draw(const Loaded& shader, const Case& surfaces, float cascades, std::array<float, 2> map_depths, float occlusion = 0.f) {
+  // `occlusion`: the patched builds' at t49 (0: the whole sun, as with nothing bound). `more`: pictures at other slots of theirs.
+  std::vector<Float4> Draw(const Loaded& shader, const Case& surfaces, float cascades, std::array<float, 2> map_depths, float occlusion = 0.f,
+                           const std::map<UINT, std::vector<Float4>>& more = {}) {
     context_->ClearState();
     std::vector<ComPtr<ID3D11Buffer>> buffers;
     std::vector<ComPtr<ID3D11SamplerState>> samplers;
@@ -311,6 +336,10 @@ class Game {
     if (occlusion != 0.f) {
       views.push_back(View(std::vector<Float4>(PIXELS, Float4{occlusion, occlusion, occlusion, occlusion}), false, true));
       context_->PSSetShaderResources(twattila::screen_space_shadows::internal::MASK_SLOT, 1, views.back().GetAddressOf());
+    }
+    for (const auto& [slot, texels] : more) {
+      views.push_back(View(texels, false, false));
+      context_->PSSetShaderResources(slot, 1, views.back().GetAddressOf());
     }
     const D3D11_TEXTURE2D_DESC target_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET};
     ComPtr<ID3D11Texture2D> target;
@@ -697,6 +726,110 @@ int main(int argc, char** argv) {
     report(apart_wide == 0 && apart_unfused == 0 && not_four == 0 && lit >= PIXELS, std::format("A3 {:08X} the sun's share at the draw: {} pixels at K 0 to 1, {} not as before ({} channels by more than a 16-bit step, {} pixels without refactoringAllowed); {} channels at K 4, {} not 4 times K 1's, worst {:.2e}", shader.hash, compared, apart, apart_wide, apart_unfused, lit, not_four, worst));
   }
   report(cut_at_one > 0, std::format("planted, must be caught: the shadow still cut at 1: {} channels outside at K 4", cut_at_one));
+  std::array<std::pair<const char*, size_t>, 4> skin_faults = {{{"the highlight in the skin's colour too", 0},
+                                                                {"the read after the matte light's", 0},
+                                                                {"the read before it", 0},
+                                                                {"the patch before", 0}}};
+  for (const Shader& shader : SHADERS) {
+    if (shader.model != SKIN) continue;
+    const Reads& reads = shader.shadow ? SHADOWED_READS : SHADOWLESS_READS;
+    Reads after = reads;
+    std::ranges::rotate(after, after.end() - 1);
+    Reads before = reads;
+    std::ranges::rotate(before, before.begin() + 1);
+    const std::array<Game::Loaded, 2> now = {game.Load(shader, true, Game::SunPatch::ABOVE_ONE, reads), game.Load(shader, false, Game::SunPatch::ABOVE_ONE, reads)};
+    const std::array<Game::Loaded, 2> old = {game.Load(shader, true, Game::SunPatch::ABOVE_ONE), game.Load(shader, false, Game::SunPatch::ABOVE_ONE)};
+    const std::array<Game::Loaded, 4> wrong = {game.Load(shader, false, Game::SunPatch::ABOVE_ONE, EVERY_READ), game.Load(shader, false, Game::SunPatch::ABOVE_ONE, after),
+                                               game.Load(shader, false, Game::SunPatch::ABOVE_ONE, before), old[1]};
+    size_t compared = 0;
+    size_t apart_wide = 0;     // channels more than a 16-bit float step from the patch before, nothing at t67
+    size_t apart_unfused = 0;  // pixels not its bits without refactoringAllowed
+    size_t coloured = 0;       // channels with skin's colour
+    size_t outside = 0;
+    size_t others = 0;  // unmarked pixels that changed
+    double worst = 0.0;
+    for (uint32_t seed = 0; seed < 4; ++seed) {
+      const Case surfaces = MakeCase(seed, SKIN, seed % 4 != 3, false);
+      std::vector<Float4> filter(PIXELS);
+      std::vector<Float4> skin(PIXELS);
+      for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+        filter[pixel] = {(pixel % 5) * 0.2f, (pixel % 7) * 0.125f, (pixel % 3) * 0.25f, 0.f};
+        // Up to 3 times the light, and not at all.
+        if (pixel % 2 != 0) skin[pixel] = {(pixel % 11) * 0.0375f, (pixel % 13) * 0.025f, (pixel % 4) * 0.03125f, 1.f};
+      }
+      const std::map<UINT, std::vector<Float4>> tinted = {{twattila::screen_space_shadows::internal::TINT_SLOT, filter}};
+      for (const float occlusion : {0.f, 0.4f, 1.f, -3.f}) {
+        for (size_t form = 0; form < now.size(); ++form) {
+          const std::vector<Float4> old_picture = game.Draw(old[form], surfaces, 0.f, {1.f, 1.f}, occlusion, tinted);
+          const std::vector<Float4> picture = game.Draw(now[form], surfaces, 0.f, {1.f, 1.f}, occlusion, tinted);
+          for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+            ++compared;
+            if (std::memcmp(&old_picture[pixel], &picture[pixel], sizeof(Float4)) == 0 || pixel == NO_NORMAL) continue;
+            if (form == 1) ++apart_unfused;
+            for (int channel = 0; channel < 4; ++channel) {
+              const double wanted = old_picture[pixel][channel];
+              if (!(std::abs(double(picture[pixel][channel]) - wanted) <= HalfStep(wanted))) ++apart_wide;
+            }
+          }
+        }
+      }
+      Case matte = surfaces;
+      for (SurfaceRecord& surface : matte.surfaces) {
+        surface.channel_2[3] = 0.f;  // no highlight
+        surface.channel_3[2] = 0.f;  // no light from behind
+      }
+      Probe probe;
+      probe.model = SKIN;
+      probe.sun_direction = surfaces.sun_direction;
+      probe.sun_colour = surfaces.sun_colour;
+      probe.diffuse_scale = surfaces.hdr ? 0.004f : 1.f;
+      const std::vector<LightRecord> whole = game.Probe11(fxc.Get(), probe, surfaces);
+      const std::vector<LightRecord> of_matte = game.Probe11(fxc.Get(), probe, matte);
+      std::map<UINT, std::vector<Float4>> all = tinted;
+      all[twattila::screen_space_shadows::internal::SKIN_SLOT] = skin;
+      all[twattila::screen_space_shadows::internal::SKIN_SLOT + 1] = std::vector<Float4>(PIXELS, Float4{0.25f, 0.25f, 0.25f, 0.25f});
+      const float occlusion = 0.4f;
+      const std::vector<Float4> old_picture = game.Draw(old[1], surfaces, 0.f, {1.f, 1.f}, occlusion, tinted);
+      const auto count = [&](const Game::Loaded& loaded, double* furthest) {
+        const std::vector<Float4> picture = game.Draw(loaded, surfaces, 0.f, {1.f, 1.f}, occlusion, all);
+        size_t off = 0;
+        for (uint32_t pixel = 1; pixel < PIXELS; pixel += 2) {
+          if (pixel == NO_NORMAL) continue;
+          for (int channel = 0; channel < 3; ++channel) {
+            const double matte_light = of_matte[pixel].light[channel];
+            const double wanted = matte_light * 8.0 * skin[pixel][channel] * 0.75
+                                  + (double(whole[pixel].light[channel]) - matte_light) * (1.0 - double(filter[pixel][channel])) * (1.0 - double(occlusion));
+            const double error = std::abs(double(picture[pixel][channel]) - wanted) / std::max(1e-4 * std::abs(wanted), HalfStep(wanted));
+            *furthest = std::max(*furthest, error);
+            if (!(error <= 1.0)) ++off;
+          }
+        }
+        return off;
+      };
+      outside += count(now[1], &worst);
+      double unused = 0.0;
+      for (size_t fault = 0; fault < wrong.size(); ++fault) skin_faults[fault].second += count(wrong[fault], &unused);
+      const std::vector<Float4> picture = game.Draw(now[1], surfaces, 0.f, {1.f, 1.f}, occlusion, all);
+      for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+        if (pixel == NO_NORMAL) continue;
+        if (pixel % 2 == 0) {
+          if (std::memcmp(&old_picture[pixel], &picture[pixel], sizeof(Float4)) != 0) ++others;
+          continue;
+        }
+        for (int channel = 0; channel < 3; ++channel) {
+          if (skin[pixel][channel] > 0.f && of_matte[pixel].light[channel] > 0.f) ++coloured;
+        }
+      }
+    }
+    report(apart_wide == 0 && apart_unfused == 0 && compared > 0,
+           std::format("R-3046 {:08X} without the skin's colour: {} pixels, {} channels by more than a 16-bit step, {} pixels without refactoringAllowed", shader.hash, compared, apart_wide, apart_unfused));
+    report(outside == 0 && others == 0 && coloured >= PIXELS,
+           std::format("R-3046 {:08X} the sun on skin in colour: {} channels, {} outside, worst {:.4f} of the bar, {} other pixels changed", shader.hash, coloured, outside, worst, others));
+  }
+  for (const Shader& shader : SKINS_NOT_DRAWN) {
+    game.Load(shader, true, Game::SunPatch::ABOVE_ONE, shader.shadow ? SHADOWED_READS : SHADOWLESS_READS);  // stops the test where it takes none
+  }
+  for (const auto& [name, count] : skin_faults) report(count > 0, std::format("planted, must be caught: {}: {} channels outside", name, count));
   std::printf("INFO fxc and dxc apart by at most %llu ulp\n", static_cast<unsigned long long>(fxc_dxc_ulp));
   report(weights_wrong == 0 && weights > 0, std::format("SunLightWeight: {} surfaces, {} wrong", weights, weights_wrong));
   for (const Fault& fault : faults) report(fault.outside > 0, std::format("planted, must be caught: {}: {} surfaces outside", fault.name, fault.outside));

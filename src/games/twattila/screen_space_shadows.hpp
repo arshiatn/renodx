@@ -139,11 +139,17 @@ static bool share_above_one = false;
 // through t50's filter; {0, 1}: no light, the game's own operand. A pair, spelled out in Patch's signature: the tests take
 // Patch's text alone.
 using SunRead = std::pair<uint8_t, float>;
+// The matte light of skin: {1, 0} where t67 has nothing for the pixel (its alpha 0, also unbound), else the sun's colour x t67 x 8
+// x (1 - t68), without t50's filter: t67 is the light by colour at the point where it went in, cloth's colour on that
+// way in it, and the smoke's map dims it (t68). The other reads of such a shader stay with the pixel's own ray [NV: RTXCR 9db7dd3
+// subsurface.hlsli:422-446, the highlight's own shadow ray].
+constexpr SunRead SKIN_READ = {3, 0.f};
 
 namespace internal {
 
 constexpr UINT MASK_SLOT = 49;      // the patched sun shaders' occlusion
 constexpr UINT TINT_SLOT = 50;      // their sun colour's filter (Coloured Shadows: 1 - the colour; unbound reads 0, none)
+constexpr UINT SKIN_SLOT = 67;      // the sun on skin in colour (SKIN_READ), the smoke's part of it at the next one
 constexpr UINT AMBIENT_SLOT = 51;   // their diffuse ambient's share taken away (texel 0's x; unbound reads 0: the game's)
 
 // Another occlusion of the sun's light (Attila's ray-traced sun shadows: rt_scene::Occlusion): given the screen-space
@@ -155,6 +161,10 @@ static ExtraOcclusion extra_occlusion = nullptr;
 // its G-buffer depth, the occlusion to bind instead, or null (no smoke).
 using SmokeOcclusion = ID3D11ShaderResourceView* (*)(ID3D11DeviceContext*, ID3D11ShaderResourceView*, const light_bounce::SunDraw&, ID3D11ShaderResourceView*);
 static SmokeOcclusion smoke_occlusion = nullptr;
+// The sun on skin in colour (Attila: smoke_map::SkinSun): given the draw's G-buffer depth, what a skin draw reads at SKIN_SLOT and the
+// slot after it.
+using SkinSun = std::array<ID3D11ShaderResourceView*, 2> (*)(ID3D11DeviceContext*, ID3D11ShaderResourceView* depth);
+static SkinSun skin_sun = nullptr;
 constexpr UINT DISPATCH_COUNT = 8;  // Bend's most
 
 // sss.hlsli's sss_settings.
@@ -266,7 +276,10 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 //   of the sun's colour in code order, the fog's counted too (its rule unused). In rC x rT's place each distinct one with a power gets a temp after rC,
 //   mad rT.y, rT.x, l(1 - f), l(f) (a floor) / mul rT.y, factor, factor (power 2) / mul rK.xyz, rC.xyzx, factor, and its
 //   reads that temp; {0, 0} reads rC, the sun's colour through t50's filter without the shadow; {0, 1} keeps the game's
-//   operand, as the fog's read. Another number of reads than the shader has: empty. None given: every read from rC x rT.
+//   operand, as the fog's read. SKIN_READ: its temp is rC x rT, then movc rK.xyz, rS.wwww, rS.xyzx, rK.xyzx, with rS (one more temp) made
+//   before rT's ld: ld rS.xyzw, rT.xyzw, t67.xyzw / ld rC.w, rT.xyzw, t68.xxxx / mad rC.w, rC.w, l(-8), l(8) / mul rS.xyz, rS.xyzx, rC.wwww /
+//   mul rS.xyz, rS.xyzx, cbL[colour_register].xyzx.
+//   Another number of reads than the shader has: empty. None given: every read from rC x rT.
 //   Without `forward`: each add_sat rN.c, rM.c, cbL[29].x (Warhammer III's environment light: its shadow with N.L, plus
 //   g_environment_specular_shadow_ratio) reads min(rM.c, rT), as the shadowed twin (18A84893) has its shadow there.
 // - `on_clouds` (with `shadowless` alone; SunDraw::shadowless_clouds): the clouds' shadow (t_cloud_shadow) x rT after its last step
@@ -283,13 +296,14 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   using dxbc::OP_DCL_GLOBAL_FLAGS;
   using dxbc::OP_DCL_TEMPS;
   using dxbc::OP_DIV;
-  constexpr uint32_t OP_ADD = 0, OP_FTOU = 28, OP_LD = 45, OP_MAD = 50, OP_MIN = 51, OP_MOV = 54, OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_C = 70,
+  constexpr uint32_t OP_ADD = 0, OP_FTOU = 28, OP_LD = 45, OP_MAD = 50, OP_MIN = 51, OP_MOV = 54, OP_MOVC = 55, OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_C = 70,
                      OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72, OP_GATHER4 = 109, OP_GATHER4_C = 126, OP_GATHER4_PO_C = 128;
   constexpr uint32_t OP_DCL_RESOURCE = 88, OP_DCL_INPUT = 95, OP_DCL_INPUT_PS_SIV = 100;
   constexpr uint32_t CUSTOMDATA_IMMEDIATE_CONSTANT_BUFFER = 3;
   constexpr uint32_t ENVIRONMENT_SHADOW_REGISTER = 29;  // Warhammer III's lighting_VS_PS: g_environment_specular_shadow_ratio
   constexpr uint32_t SATURATE = 1u << 13;
   constexpr uint32_t MINUS_ONE = 0xBF800000, ONE = 0x3F800000;
+  constexpr uint32_t MINUS_EIGHT = 0xC1000000, EIGHT = 0x41000000;  // dlaa_helper/rt_skin_sun.hlsl SKIN_SUN_UNIT
   constexpr uint32_t EXTENDED = 1u << 31;
   constexpr uint32_t NAME_POSITION = 1;
   constexpr uint32_t TYPE_TEMP = 0, TYPE_INPUT = 1, TYPE_IMMEDIATE = 4, TYPE_RESOURCE = 7, TYPE_CONSTANT_BUFFER = 8;
@@ -372,6 +386,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       factors.push_back(read);
     }
   }
+  const bool on_skin = std::ranges::find(factors, std::pair(uint8_t{3}, 0.f)) != factors.end();  // SKIN_READ
   bool coloured = lighting_slot != UINT32_MAX && colour_temp != UINT32_MAX;
   const auto declaration = [](uint32_t opcode) {
     return (opcode >= OP_DCL_RESOURCE && opcode <= OP_DCL_GLOBAL_FLAGS) || (opcode >= 143 && opcode <= 162) || opcode == OP_CUSTOMDATA;
@@ -597,7 +612,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   const auto swizzled = [](uint32_t type, uint32_t index, uint32_t swizzle) {
     return std::array<uint32_t, 2>{2u | (1u << 2) | (swizzle << 4) | (type << 12) | (1u << 20), index};
   };
-  constexpr uint32_t XYXX = 0x04, XYZX = 0x24, XYZW = 0xE4, XXXX = 0x00, YYYY = 0x55;
+  constexpr uint32_t XYXX = 0x04, XYZX = 0x24, XYZW = 0xE4, XXXX = 0x00, YYYY = 0x55, WWWW = 0xFF;
   const auto instruction = [](std::vector<uint32_t>* added, uint32_t opcode,
                               std::initializer_list<std::array<uint32_t, 2>> operands, uint32_t flags = 0) {
     added->push_back(opcode | flags | (static_cast<uint32_t>(1 + 2 * operands.size()) << 24));
@@ -614,6 +629,15 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
                              2u | (TYPE_IMMEDIATE << 12), ONE, ONE, ONE, ONE});
     load.insert(load.end(), {OP_MUL | (8u << 24), masked(colour, 0b0111)[0], colour, swizzled(TYPE_TEMP, colour, XYZX)[0], colour,
                              (swizzled(TYPE_CONSTANT_BUFFER, lighting_slot, XYZX)[0] & ~(3u << 20)) | (2u << 20), lighting_slot, colour_register});
+    if (on_skin) {
+      const uint32_t skin = colour + 1 + static_cast<uint32_t>(factors.size());
+      instruction(&load, OP_LD, {masked(skin, 0b1111), swizzled(TYPE_TEMP, temp, XYZW), swizzled(TYPE_RESOURCE, SKIN_SLOT, XYZW)});
+      instruction(&load, OP_LD, {masked(colour, 0b1000), swizzled(TYPE_TEMP, temp, XYZW), swizzled(TYPE_RESOURCE, SKIN_SLOT + 1, XXXX)});
+      instruction(&load, OP_MAD, {masked(colour, 0b1000), swizzled(TYPE_TEMP, colour, WWWW), {1u | (TYPE_IMMEDIATE << 12), MINUS_EIGHT}, {1u | (TYPE_IMMEDIATE << 12), EIGHT}});
+      instruction(&load, OP_MUL, {masked(skin, 0b0111), swizzled(TYPE_TEMP, skin, XYZX), swizzled(TYPE_TEMP, colour, WWWW)});
+      load.insert(load.end(), {OP_MUL | (8u << 24), masked(skin, 0b0111)[0], skin, swizzled(TYPE_TEMP, skin, XYZX)[0], skin,
+                               (swizzled(TYPE_CONSTANT_BUFFER, lighting_slot, XYZX)[0] & ~(3u << 20)) | (2u << 20), lighting_slot, colour_register});
+    }
   }
   instruction(&load, OP_LD, {masked(temp, 0b0001), swizzled(TYPE_TEMP, temp, XYZW), swizzled(TYPE_RESOURCE, MASK_SLOT, XYZW)});
   instruction(&load, OP_MAD, {masked(temp, 0b0001), swizzled(TYPE_TEMP, temp, XXXX), {1u | (TYPE_IMMEDIATE << 12), MINUS_ONE},
@@ -636,6 +660,10 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
         factor = YYYY;
       }
       instruction(&load, OP_MUL, {masked(factor_temp, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, factor)});
+      if (power == 3) {
+        const uint32_t skin = colour + 1 + static_cast<uint32_t>(factors.size());
+        instruction(&load, OP_MOVC, {masked(factor_temp, 0b0111), swizzled(TYPE_TEMP, skin, WWWW), swizzled(TYPE_TEMP, skin, XYZX), swizzled(TYPE_TEMP, factor_temp, XYZX)});
+      }
       ++factor_temp;
     }
     if (lobe != 0) {
@@ -696,13 +724,13 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   }
   // rT (and rC) where the code starts.
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(code_at), load.begin(), load.end());
-  // dcl_resource_texture2d (float,float,float,float) t49 (and t50), before dcl_temps (the declarations come first).
+  // dcl_resource_texture2d (float,float,float,float) t49 (and t50, t67, t68), before dcl_temps (the declarations come first).
   std::vector<uint32_t> declarations;
-  for (const UINT slot : {MASK_SLOT, TINT_SLOT}) {
-    if (slot == TINT_SLOT && !coloured) continue;
+  for (const UINT slot : {MASK_SLOT, TINT_SLOT, SKIN_SLOT, SKIN_SLOT + 1}) {
+    if ((slot == TINT_SLOT && !coloured) || (slot >= SKIN_SLOT && !on_skin)) continue;
     declarations.insert(declarations.end(), {OP_DCL_RESOURCE | (3u << 11) | (4u << 24), (TYPE_RESOURCE << 12) | (1u << 20), slot, 0x5555});
   }
-  tokens[temps_at + 1] += (coloured ? 2 : 1) + (lobe != 0 ? 1 : 0) + static_cast<uint32_t>(factors.size());
+  tokens[temps_at + 1] += (coloured ? 2 : 1) + (lobe != 0 ? 1 : 0) + static_cast<uint32_t>(factors.size()) + (on_skin ? 1 : 0);
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(temps_at), declarations.begin(), declarations.end());
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return dxbc::Write(code, program);
@@ -2115,6 +2143,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     // (extra_occlusion), the darker.
     ComPtr<ID3D11ShaderResourceView> mask;  // ours, held while the lock is not
     ID3D11ShaderResourceView* occlusion = nullptr;
+    // The matte light's own, in colour (Patch's SKIN_READ).
+    const bool skin_draw = internal::skin_sun != nullptr && !sun_draw.standard && !sun_draw.low_definition;
+    std::array<ID3D11ShaderResourceView*, 2> skin = {};
     const auto patched = runtime.patched.find(sun_draw.shader_hash);
     if ((runtime.settings.enabled || internal::extra_occlusion != nullptr) && patched != runtime.patched.end() && !patched->second.empty()
         && frame_history::MainViewport(native)) {
@@ -2196,10 +2227,16 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         if (internal::smoke_occlusion != nullptr) {
           if (auto* smoked = internal::smoke_occlusion(native, occlusion, sun_draw, depth_view.Get()); smoked != nullptr) occlusion = smoked;
         }
+        if (skin_draw && mask == nullptr) {  // the screen-space shadows are grey: they would be missing in it
+          skin = internal::skin_sun(native, depth_view.Get());
+        }
         lock.lock();
       }
     }
     native->PSSetShaderResources(internal::MASK_SLOT, 1, &occlusion);
+    if (skin_draw) {
+      native->PSSetShaderResources(internal::SKIN_SLOT, static_cast<UINT>(skin.size()), skin.data());
+    }
     // Coloured Shadows' filter where the rays bound none at t50 (they bind theirs or none); our last one taken off after.
     if (runtime.objects.tint.srv || runtime.bound_tint) {
       ComPtr<ID3D11ShaderResourceView> tint;
@@ -2544,6 +2581,12 @@ inline void SetExtraOcclusion(internal::ExtraOcclusion function) {
   internal::extra_occlusion = function;
 }
 
+// The sun on skin in colour from now on (null: none).
+inline void SetSkinSun(internal::SkinSun function) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::skin_sun = function;
+}
+
 // The smoke's dimming from now on (null: none).
 inline void SetSmokeOcclusion(internal::SmokeOcclusion function) {
   const std::unique_lock lock(internal::runtime.mutex);
@@ -2709,6 +2752,8 @@ inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_p
 // lobe, its two reads of the sun's colour.
 inline void PatchSunAsGame(std::span<const uint32_t> skins) {
   const std::unique_lock lock(internal::runtime.mutex);
+  for (const uint32_t hash : internal::runtime.whole_light_hashes) internal::runtime.sun_reads.erase(hash);
+  for (const uint32_t hash : skins) internal::runtime.sun_reads.erase(hash);
   internal::runtime.whole_light_hashes.clear();
   for (const uint32_t hash : skins) internal::runtime.shadowless_lobe_reads.insert_or_assign(hash, 2u);
 }
@@ -2727,8 +2772,8 @@ inline std::span<const uint8_t> WholeLight(uint32_t hash) {
   return twin != internal::runtime.whole_light_twins.end() ? std::span<const uint8_t>(twin->second) : std::span<const uint8_t>();
 }
 
-// Patch's `reads` for those of `hashes` that PatchForwardShadows patches on the whole light and for KeepWholeLight's builds. `reads`
-// stays the caller's.
+// Patch's `reads` for those of `hashes` that PatchForwardShadows patches on the whole light, for KeepWholeLight's builds and for sun
+// draws on the whole light (Attila's skins; before PatchSunAsGame). `reads` stays the caller's.
 inline void SetForwardSunReads(std::span<const uint32_t> hashes, std::span<const SunRead> reads) {
   const std::unique_lock lock(internal::runtime.mutex);
   for (const uint32_t hash : hashes) internal::runtime.sun_reads.insert_or_assign(hash, reads);

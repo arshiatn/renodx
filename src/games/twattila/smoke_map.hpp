@@ -633,8 +633,21 @@ inline ID3D11ShaderResourceView* OnSurface(ID3D11DeviceContext* native, ID3D11Sh
     }
     objects.late_again = {};
   }
+  // Not bound for the skin draws while written (SkinSun).
+  ID3D11ShaderResourceView* none = nullptr;
+  native->PSSetShaderResources(screen_space_shadows::internal::SKIN_SLOT + 1, 1, &none);
   internal::ApplyAgain(native, context1.Get(), "smoke_map_apply_late", objects.apply.Get(), depth, nullptr, objects.late_uav.Get());
   return objects.late_srv.Get();
+}
+
+// What a sun draw of skin reads beside its occlusion (screen_space_shadows::SetSkinSun): the sun on skin in colour, and 1 - what the
+// smoke's map lets through to `depth`, the draw's G-buffer depth, for it (null: no smoke there). After Occlusion in the same draw.
+inline std::array<ID3D11ShaderResourceView*, 2> SkinSun(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) {
+  auto* const skin = rt_scene::SkinSun();
+  if (skin == nullptr || Dimmed() == nullptr) return {skin, nullptr};
+  auto* const smoke = OnSurface(native, depth);
+  if (smoke == nullptr) return {};  // no memory for it: the grey shadow, which has the smoke in it
+  return {skin, smoke};
 }
 
 // The fog's maps (rt_scene::SetFogSmoke; the helper's rt_smoke_map.hlsli reads them): `frame`'s smoke into the bridge's textures

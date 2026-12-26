@@ -223,6 +223,7 @@ struct Settings {
   bool bounce_textures = true;
   bool light_mask = true;
   bool tint = true;
+  bool skin_sun = false;  // Coloured Skin Shadows' texture in the set (dlaa_bridge PrepareOptions::skin_sun)
   uint32_t places = 1;  // the textures of the pixels' places (dlaa_bridge PrepareOptions::places; rt_scene.hpp Configure)
   // The upscaler on the lit scene before the tone mapper, just before the first pass that reads it, so the game's bloom,
   // automatic exposure and tone mapper all read its result at the display's size [NV: DLSS Programming Guide 310.9.16
@@ -2166,6 +2167,7 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
        .bounce = settings.bounce_textures,
        .light_mask = settings.light_mask,
        .tint = settings.tint,
+       .skin_sun = settings.skin_sun && settings.ray_reconstruction,
        .places = settings.places,
        .fog_march = settings.fog_march});
   // Another display, device or helper: NGX's sizes may be asked for again.

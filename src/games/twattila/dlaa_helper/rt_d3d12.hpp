@@ -238,6 +238,8 @@
 #include "rt_late_sun_omm.h"      // dxc -Fh (build.ps1)
 #include "rt_late_sun_nearest.h"      // dxc -Fh (build.ps1)
 #include "rt_late_sun_nearest_omm.h"  // dxc -Fh (build.ps1)
+#include "rt_skin_sun.h"          // dxc -Fh (build.ps1)
+#include "rt_skin_sun_omm.h"      // dxc -Fh (build.ps1)
 #include "rt_sway.h"              // dxc -Fh (build.ps1)
 #include "rt_trace.h"             // dxc -Fh (build.ps1)
 #include "rt_trace_omm.h"         // dxc -Fh (build.ps1)
@@ -1856,6 +1858,8 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 180, .OffsetInDescriptorsFromTableStart = SPECULAR_ALBEDO_WRITTEN},
         // The count of the light cache's records (u186).
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 186, .OffsetInDescriptorsFromTableStart = SHARC_RECORDS},
+        // The sun on skin in colour (u192).
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 192, .OffsetInDescriptorsFromTableStart = SKIN_SUN},
         // The pair's history confidence (R-2760): u144-u147, u170-u173, u176-u178.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = TORCH_LUMINANCE - TORCH_CONFIDENCE, .BaseShaderRegister = 144,
          .OffsetInDescriptorsFromTableStart = TORCH_CONFIDENCE},
@@ -2034,6 +2038,7 @@ class RtScene12 {
       add_query_ahead(RT_TRACE_AO_HIT, RT_TRACE_AO_HIT_OMM);
       add_query_ahead(RT_LATE_SUN, RT_LATE_SUN_OMM);
       add_query_ahead(RT_LATE_SUN_NEAREST, RT_LATE_SUN_NEAREST_OMM);
+      add_query_ahead(RT_SKIN_SUN, RT_SKIN_SUN_OMM);
 #if defined(RENODX_RRG)
       if (rrg_library_ != nullptr) {
         add_query_ahead(RT_TRACE_AO_HIT_WHITE, RT_TRACE_AO_HIT_WHITE_OMM);
@@ -2227,6 +2232,8 @@ class RtScene12 {
                     : MakePso(std::data(RT_LATE_SUN), std::size(RT_LATE_SUN), &late_sun_pipelines_[0]))
         || !(dxr12_ ? MakePso(std::data(RT_LATE_SUN_NEAREST_OMM), std::size(RT_LATE_SUN_NEAREST_OMM), &late_sun_pipelines_[1])
                     : MakePso(std::data(RT_LATE_SUN_NEAREST), std::size(RT_LATE_SUN_NEAREST), &late_sun_pipelines_[1]))
+        || !(dxr12_ ? MakePso(std::data(RT_SKIN_SUN_OMM), std::size(RT_SKIN_SUN_OMM), &skin_sun_pipeline_)
+                    : MakePso(std::data(RT_SKIN_SUN), std::size(RT_SKIN_SUN), &skin_sun_pipeline_))
         || !MakePso(std::data(RT_SCENE_DATA), std::size(RT_SCENE_DATA), &scene_data_pipeline_) || !MakePso(std::data(RT_PLACE), std::size(RT_PLACE), &place_pipeline_)
         || !MakePso(std::data(RT_KEPT_BOXES), std::size(RT_KEPT_BOXES), &kept_boxes_pipeline_)
         || !MakePso(std::data(RT_SMOKE_BOXES), std::size(RT_SMOKE_BOXES), &smoke_boxes_pipeline_)
@@ -3068,6 +3075,10 @@ class RtScene12 {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC tint_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
       device_->CreateUnorderedAccessView(tint_.Get(), nullptr, &tint_view, Descriptor(TINT));
     }
+    if (version >= dlaa_bridge::RT_SKIN_SUN_VERSION && shared.rt_skin_sun != 0) {
+      open(shared.rt_skin_sun, &skin_sun_);
+    }
+    Written(skin_sun_.Get(), DXGI_FORMAT_R10G10B10A2_UNORM, SKIN_SUN);
     // Which of last frame's bodies is which of this one's (v73; its view: WriteBodyViews).
     if (version >= dlaa_bridge::RT_BODIES_VERSION && shared.rt_bodies_texture != 0) {
       open(shared.rt_bodies_texture, &body_answers_);
@@ -3340,6 +3351,7 @@ class RtScene12 {
     fog_cells_refused_ = UINT32_MAX;
     fog_march_refused_ = false;
     tint_.Reset();
+    skin_sun_.Reset();
     ResetLateTextures();
     late_rays_.Reset();
     late_rays_refused_ = false;
@@ -3957,6 +3969,7 @@ class RtScene12 {
         output("fog", [](RtScene12* scene) { return std::addressof(scene->fog_); }, BY_TRACE),
         output("fog_lights", [](RtScene12* scene) { return std::addressof(scene->fog_lights_); }, BY_TRACE),
         output("tint", [](RtScene12* scene) { return std::addressof(scene->tint_); }, BY_TRACE),
+        output("skin_sun", [](RtScene12* scene) { return std::addressof(scene->skin_sun_); }, BY_TRACE),
         output("bounce", [](RtScene12* scene) { return std::addressof(scene->bounce_); }, BY_BOUNCE),
         output("reflection", [](RtScene12* scene) { return std::addressof(scene->reflection_); }, BY_REFLECTIONS),
         output("specular", [](RtScene12* scene) { return std::addressof(scene->specular_); }, BY_REFLECTIONS),
@@ -4032,6 +4045,7 @@ class RtScene12 {
         UseName{"fog_picks", FOG_PICKS, [](RtScene12* scene) { return scene->fog_picks_.data(); }, 2},
         UseName{"fog_keys", FOG_KEYS, [](RtScene12* scene) { return scene->fog_keys_.data(); }, 2},
         UseName{"tint", TINT, [](RtScene12* scene) { return std::addressof(scene->tint_); }},
+        UseName{"skin_sun", SKIN_SUN, [](RtScene12* scene) { return std::addressof(scene->skin_sun_); }},
         UseName{"reflect_samples", REFLECT_SAMPLES, [](RtScene12* scene) { return scene->reflect_samples_.data(); }, 2},
         UseName{"reflect_data", REFLECT_DATA, [](RtScene12* scene) { return scene->reflect_data_.data(); }, 2},
         nrd("nrd_sun_view_z", NRD_SUN_VIEW_Z),
@@ -5542,14 +5556,35 @@ class RtScene12 {
         return false;
       }
     }
+    // RENODX_TW_PLAY_SKIN_SUN=1 or a DXIL file that takes the kernel's place (tests; test/tw_skin_sun): the sun on skin in colour, which no
+    // take holds, in every trace, as under Ray Reconstruction. The marks and colours are those of the guides the trace finds.
+    std::array<wchar_t, 1024> skin_sun_value = {};
+    const DWORD skin_sun_letters = GetEnvironmentVariableW(L"RENODX_TW_PLAY_SKIN_SUN", skin_sun_value.data(), static_cast<DWORD>(skin_sun_value.size()));
+    const bool skin_sun = skin_sun_letters != 0;
+    if (skin_sun_letters > 1) {
+      std::ifstream file(std::filesystem::path(skin_sun_value.data()), std::ios::binary);
+      const std::vector<char> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      if (code.empty() || !MakePso(code.data(), code.size(), &skin_sun_pipeline_)) {
+        *report = "RENODX_TW_PLAY_SKIN_SUN: no such DXIL, or none for this card";
+        return false;
+      }
+    }
+    if (skin_sun) {
+      const D3D12_RESOURCE_DESC display = playback_.textures.at("positions")->GetDesc();
+      if (!make("skin_sun",
+                {.format = DXGI_FORMAT_R10G10B10A2_UNORM, .width = static_cast<uint32_t>(display.Width), .height = display.Height, .slices = 1, .mips = 1},
+                &playback_.skin_sun_handle)) {
+        return false;
+      }
+    }
     PlayStamp("textures");
     const std::unique_ptr<dlaa_bridge::Shared> first_block = PlaybackBlock(playback_.requests.front(), 0);
     const bool opened_scene = Open(*first_block,
-                                   std::max({playback_.version, (fog_march ? dlaa_bridge::RT_FOG_MARCH_VERSION : 0u), (smoke_light ? dlaa_bridge::RT_VOLUME_SUN_VERSION : 0u),
+                                   std::max({playback_.version, (fog_march ? dlaa_bridge::RT_FOG_MARCH_VERSION : 0u), (skin_sun ? dlaa_bridge::RT_SKIN_SUN_VERSION : 0u), (smoke_light ? dlaa_bridge::RT_VOLUME_SUN_VERSION : 0u),
                                              ((playback_.places_count > 1) ? dlaa_bridge::RT_PLACES_VERSION : 0u)}),
                                    true);
     // Held by the opened ones alone from here: Windows' count of this process's video memory takes a texture made and opened in it twice.
-    std::erase_if(playback_.textures, [](const auto& entry) { return entry.first.starts_with("volume_") || entry.first == "fog_march"; });
+    std::erase_if(playback_.textures, [](const auto& entry) { return entry.first.starts_with("volume_") || entry.first == "fog_march" || entry.first == "skin_sun"; });
     MicromapRebake rebake = {.grass_level = micromap_levels[0], .leaf_level = micromap_levels[1]};
     if (rebake.grass_level >= 0 || rebake.leaf_level >= 0) {
       rebake.block = first_block.get();
@@ -6561,6 +6596,29 @@ class RtScene12 {
                              torch_grid_made_.size(), off);
     }
 #endif
+    if (playback_.skin_sun_handle != 0) {
+      std::vector<Readback> readbacks;
+      std::vector<uint8_t> payload;
+      ID3D12GraphicsCommandList4* list = RecorderList();
+      if (list != nullptr) CopyToReadback(list, "skin_sun", skin_sun_.Get(), D3D12_RESOURCE_STATE_COMMON, &readbacks);
+      if (list == nullptr || !RunRecorderList(list) || readbacks.empty() || !ReadbackPayload(&readbacks[0], &payload)) {
+        *report += "; skin sun: not read";
+        return false;
+      }
+      const std::span<const uint8_t> texels = std::span(payload).subspan(sizeof(recording::TextureHeader));
+      std::array<uint64_t, 3> sums = {};
+      uint64_t skin = 0;
+      for (size_t at = 0; at + sizeof(uint32_t) <= texels.size(); at += sizeof(uint32_t)) {
+        uint32_t texel = 0;
+        std::memcpy(&texel, texels.data() + at, sizeof(texel));
+        if ((texel >> 30) == 0) continue;
+        ++skin;
+        for (uint32_t channel = 0; channel < 3; ++channel) sums[channel] += (texel >> (10 * channel)) & 0x3FFu;
+      }
+      const double unit = 8. / 1023. / static_cast<double>(std::max<uint64_t>(skin, 1));
+      *report += std::format("; skin sun: {} pixels of skin, their mean light {:.6g} {:.6g} {:.6g}, bytes {:016X}", skin, static_cast<double>(sums[0]) * unit,
+                             static_cast<double>(sums[1]) * unit, static_cast<double>(sums[2]) * unit, HashBytes(std::as_bytes(texels)));
+    }
     if (playback_.fog_march_handle != 0) {
       std::vector<Readback> readbacks;
       std::vector<uint8_t> payload;
@@ -13203,6 +13261,8 @@ class RtScene12 {
     PT_PSR_DEPTH = PT_PSR_PLANES + PsrShare::COUNT,
     // u186: how many records SHaRC's update made this frame (sharc_records_; null without SHaRC).
     SHARC_RECORDS,
+    // u192: the sun on skin in colour, the addon's (rt_skin_sun.hlsl; null without it).
+    SKIN_SUN,
     // The pair's history confidence (R-2760; null without the pair). u144, u145: NRD's two inputs; u146, u147: the pair's two outputs, the
     // last frame's until its next run (rt_di_confidence.hlsl).
     TORCH_CONFIDENCE,
@@ -16890,6 +16950,7 @@ class RtScene12 {
     constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC RECORDS_COUNT_VIEW = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                                      .Buffer = {.NumElements = 1, .StructureByteStride = sizeof(uint32_t)}};
     device_->CreateUnorderedAccessView(sharc_records_.Get(), nullptr, &RECORDS_COUNT_VIEW, Descriptor(SHARC_RECORDS));
+    Written(nullptr, DXGI_FORMAT_R10G10B10A2_UNORM, SKIN_SUN);
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC texture_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     for (UINT set = 0; set < 2; ++set) {
@@ -24049,7 +24110,15 @@ class RtScene12 {
     const bool nrd_guides = guides_sent && (shared.rt_flags & (dlaa_bridge::RT_NRD | dlaa_bridge::RT_RECONSTRUCTED)) == dlaa_bridge::RT_NRD;
     // The sun's SIGMA at Built-in reads the normal too (rt_nrd_front.hlsl, rt_sun_pixel.hlsli); the built-in AO keeps the depth's.
     const bool sun_guides = guides_sent && (shared.rt_flags & (dlaa_bridge::RT_NRD | dlaa_bridge::RT_RECONSTRUCTED)) == 0 && !SigmaFault(L"guides_dropped");
-    if (ao_guides || nrd_guides || sun_guides) {
+    // The sun on skin in colour (v100): Ray Reconstruction's alone, whose input takes one drawn point's colour noise. This frame's guides
+    // say what is skin and its colour.
+    const bool skin_sun = skin_sun_ && guides_sent && guide_albedo_ && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SKIN_SUN) != 0
+                          && (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) != 0 && (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0;
+    if (skin_sun) {
+      textures.emplace_back(skin_sun_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      if (!tint_guides) textures.emplace_back(guide_albedo_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    if (ao_guides || nrd_guides || sun_guides || skin_sun) {
       textures.emplace_back(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     // Their places in the last trace's list (the addon orders them by importance each frame; the same position and
@@ -25119,6 +25188,13 @@ class RtScene12 {
       } else {
         list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
       }
+    }
+    // After the sun's part, whose rays and colour it reads.
+    if (skin_sun) {
+      list->ResourceBarrier(1, &uav_barrier);
+      Mark(list, L"skin sun");
+      list->SetPipelineState(skin_sun_pipeline_.Get());
+      list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
     }
     // The local lights' shadows (rt_lights: their own registers; before this trace's positions become the history), its
     // twin with T1 while torch_written.
@@ -28178,6 +28254,7 @@ class RtScene12 {
     uint32_t places_count = 1;
     dlaa_bridge::PlacesTurn places_turn;
     uint64_t fog_march_handle = 0;  // RENODX_TW_PLAY_FOG_MARCH's
+    uint64_t skin_sun_handle = 0;   // RENODX_TW_PLAY_SKIN_SUN's
     std::vector<PlaybackRequest> requests;
     uint32_t version = 0;
     uint32_t first_frame = 0;
@@ -28226,6 +28303,11 @@ class RtScene12 {
     std::ranges::copy(playback_.volume_all, block->rt_volume_all);
     std::ranges::copy(playback_.volume_torches, block->rt_volume_torches);
     block->rt_fog_march = playback_.fog_march_handle;
+    block->rt_skin_sun = playback_.skin_sun_handle;
+    if (block->rt_skin_sun != 0) {
+      block->rt_scene_flags |= dlaa_bridge::RT_SCENE_SKIN_SUN | dlaa_bridge::RT_SCENE_AO_GUIDES;
+      block->rt_flags |= dlaa_bridge::RT_RECONSTRUCTED;
+    }
     block->rt_frame += frame_offset;
     if (block->version < dlaa_bridge::MASKS_VERSION) {
       // PlaySlices' masks, cut as the helpers before v74 cut them.
@@ -30094,6 +30176,7 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> bounce_far_pipeline_;          // rt_bounce_far
 #endif
   std::array<ComPtr<ID3D12PipelineState>, 2> late_sun_pipelines_;  // rt_late_sun as rt_trace, as rt_trace_ao_hit
+  ComPtr<ID3D12PipelineState> skin_sun_pipeline_;  // rt_skin_sun
 #if defined(RENODX_NRD)
   // Kept when a denoiser goes: its textures are the memory, and its pipelines the driver may have to build again. One for all signals
   // with that denoiser and finishing pass.
@@ -30151,6 +30234,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> fog_lights_;  // the local lights' light in the fog (v18)
   ComPtr<ID3D12Resource> fog_march_;   // NVIDIA's fog march (v90)
   ComPtr<ID3D12Resource> tint_;        // Coloured Shadows' filter (v19)
+  ComPtr<ID3D12Resource> skin_sun_;    // the sun on skin in colour (v100)
   // Late light's (v72), the addon's; all four or none (late_tint_ says which). late_rays_: its sun_rays_.
   ComPtr<ID3D12Resource> late_depth_;
   ComPtr<ID3D12Resource> late_surface_;
