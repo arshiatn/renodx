@@ -160,9 +160,11 @@
 //    game's environment, 0.2), one wide card of smoke before all of it (opacity 0.6, light 1, glow 0.5): the shown reflection, in the
 //    share's form and in the whole one, is (0.4 x (1 + 0.2) / 2) + 0.6 + 0.5 = 1.34 within 1 %; through a fog that leaves half of every way's
 //    light, its own 0.4, 0.85. Planted: the rays that met nothing without their smoke; the smoke's rays asked in the scene of solids.
-// 28. The same smoke in a reused reflection's light: every ray meets the wall, half of it black. Reflection Reuse from ReSTIR GI (the wall's
-//    light read again) and Own ReSTIR with its history: 0.4 x 0.5 + 0.6 + 0.5 = 1.3 within 1 %, in the fog 0.85. Planted: the smoke
-//    not kept with the light; the fog paid twice.
+// 28. The same smoke in a reused reflection's light, on a floor of roughness 0.35, where nothing in it glows: every ray meets the wall, half of it black.
+//    Reflection Reuse from ReSTIR GI and Own ReSTIR with its history: 0.4 x 0.5 + 0.6 = 0.8 within 1 %, in the fog 0.6. The first with reservoirs that
+//    hold the light clear, with the smoke on its way, with haze and smoke, stored as it is and read again. Planted: the smoke not kept with the light;
+//    the fog paid twice; the way laid on again over a light that has it, or left out over one that has not; a black hit's share given to a reservoir
+//    that never saw the haze or the smoke before it.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -3501,8 +3503,7 @@ int main(int argc, char** argv) {
     quad(&far_away, {0.0, -100.0, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 0.5});
     const Scene far_scene = build_scene(far_away);
     // `held` (a texel's reservoir: W 1) through ReuseTexel over the frames: the bounce's red at the texels `measured`
-    // picks, their largest and mean. The bounce black before each: there the paths leave what goes past the reservoirs.
-    const std::vector<std::array<uint16_t, 4>> nothing_past(positions.size());
+    // picks, their largest and mean.
     const auto reuse_run = [&](Pass* pass, const Scene& around, const std::vector<Held>& held, float bounce_range, uint32_t reuse_tests, const auto& measured) {
       std::vector<std::array<float, 4>> samples(held.size());
       std::vector<std::array<uint32_t, 4>> data(held.size());
@@ -3536,7 +3537,6 @@ int main(int argc, char** argv) {
       double largest = 0.0;
       for (uint32_t frame = 1; frame <= REUSE_FRAMES; ++frame) {
         set_uint(pass, "Settings", "frame", frame);
-        fill(bounce_texture.Get(), nothing_past.data(), 8);
         if (!dispatch(pass, WIDTH, HEIGHT)) return std::array<double, 2>{-1.0, -1.0};
         const std::vector<uint8_t> bounce = read(bounce_texture.Get(), 8);
         for (uint32_t y = 2; y + 2 < HEIGHT; ++y) {
@@ -3619,8 +3619,7 @@ int main(int argc, char** argv) {
       std::vector<std::array<float, 3>> map_plate;
       quad(&map_plate, {0.0, 3.992, 0.0}, {500.0, 0.0, 0.0}, {0.0, 0.0, 500.0});
       const Scene map_plate_scene = build_scene(map_plate);
-      const Change end_in_units = {"rt_path.hlsli", {{"VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {\n    // A sky's sample (no normal) has the game's fog in it already.\n    arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)\n                * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight THROUGH_CHOSEN_SMOKE;\n  }\n#endif",
-                                                       "VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {\n    // A sky's sample (no normal) has the game's fog in it already.\n    arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)\n                * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight THROUGH_CHOSEN_SMOKE;\n  }\n#endif"}}};
+      const Change end_in_units = {"rt_path.hlsli", {{"VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {\n#if defined(UNIFIED_PT)", "VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {\n#if defined(UNIFIED_PT)"}}};
       Pass reuse_in_units;
       changes->change = &end_in_units;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse_in_units));
@@ -5909,6 +5908,8 @@ int main(int argc, char** argv) {
     constexpr uint32_t PATH_REFLECT_FOG = 16384u;
     constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;
     constexpr uint32_t PATH_REFLECT_REUSE = 4194304u;
+    constexpr uint32_t PATH_REUSE_SMOKE = 1u;  // what the reservoirs' light has of its way (rt_d3d12.hpp reuse_way_)
+    constexpr uint32_t PATH_REUSE_HAZE = 1024u;
     constexpr uint32_t PATH_REFLECT_OWN = 8388608u;
     constexpr uint32_t PATH_REFLECT_OWN_HISTORY = 16777216u;
     constexpr uint32_t PATH_REFLECT_PARITY = 33554432u;
@@ -6032,10 +6033,17 @@ int main(int argc, char** argv) {
     constexpr uint32_t RIGHT = (WIDTH / 2) + 800;
     constexpr uint32_t TOP = (HEIGHT * 3 / 4) - 200;
     constexpr uint32_t BOTTOM = (HEIGHT * 3 / 4) + 200;
-    // ReSTIR GI's reservoirs for them, as the Light Bounce stores them: one ray with a cosine's density, the wall's own light (white over
-    // x > 0, else black) without the smoke on the way, W pi over the cosine.
+    // ReSTIR GI's reservoirs for them, as the Light Bounce stores them: one ray with a cosine's density, the wall's light (white over x > 0, else black)
+    // with what `flags` say its way did to it (PATH_REUSE_HAZE, PATH_REUSE_SMOKE), W pi over the cosine, 0 without light.
     std::mt19937 rng(2207);
-    const auto fill_reservoirs = [&]() {
+    const auto fill_reservoirs = [&](uint32_t flags, bool fog, bool smoke) {
+      const auto kept = [&](double light) {
+        const bool hazed = fog && (flags & PATH_REUSE_HAZE) != 0u;
+        if (hazed) light = (0.5 * light) + 0.2;
+        if (smoke && (flags & PATH_REUSE_SMOKE) != 0u) light = (0.4 * light) + (hazed ? 0.42 : 0.6);
+        return static_cast<float>(light);
+      };
+      const std::array<float, 2> lights = {kept(0.0), kept(1.0)};
       std::uniform_real_distribution<double> range(0.0, 1.0);
       constexpr double START = 2.8;
       std::vector<std::array<float, 4>> origins(positions.size());
@@ -6050,9 +6058,10 @@ int main(int argc, char** argv) {
           const double cosine = std::sqrt(1.0 - across_ray);
           const double reach = (WALL_HEIGHT - START) / cosine;
           const double hit_across = across + (reach * std::sqrt(across_ray) * std::cos(angle));
+          const float lit = lights[(hit_across > 0.0) ? 1 : 0];
           origins[index] = {across, static_cast<float>(START), along, 1.f};
-          samples[index] = {static_cast<float>(hit_across), WALL_HEIGHT, static_cast<float>(along + (reach * std::sqrt(across_ray) * std::sin(angle))), static_cast<float>(PI / cosine)};
-          const uint32_t light = (hit_across > 0.0) ? 0x3C00u : 0u;  // halves
+          samples[index] = {static_cast<float>(hit_across), WALL_HEIGHT, static_cast<float>(along + (reach * std::sqrt(across_ray) * std::sin(angle))), (lit > 0.f) ? static_cast<float>(PI / cosine) : 0.f};
+          const uint32_t light = DirectX::PackedVector::XMConvertFloatToHalf(lit);
           data[index] = {light | (light << 16), light | (1u << 16), 0x80010000u, 0x7FFF0000u};  // M 1, the normals down and up
         }
       }
@@ -6119,7 +6128,7 @@ int main(int argc, char** argv) {
       const uint32_t warm = (reservoir != nullptr) ? 4 : 0;
       Stats light;
       for (uint32_t frame = 1; frame <= warm + FRAMES; ++frame) {
-        if ((run.flags & PATH_REFLECT_REUSE) != 0u && !fill_reservoirs()) return light;
+        if ((run.flags & PATH_REFLECT_REUSE) != 0u && !fill_reservoirs(run.flags, run.fog, run.smoke && run.scene != &flame_wall)) return light;
         for (Pass* pass : passes) {
           set_uint(pass, "Settings", "width", WIDTH);
           set_uint(pass, "Settings", "height", HEIGHT);
@@ -6205,10 +6214,10 @@ int main(int argc, char** argv) {
     }
 
     const std::vector<tw_test::Planted> not_kept = {
-        {"rt_path.hlsli", "if (!bounce) light_now = ThroughSmoke(ThroughFog(light_now, origin, hit), origin, to_hit / hit_distance, hit_distance);", "if (!bounce) light_now = ThroughFog(light_now, origin, hit);"},
+        {"rt_path.hlsli", "light_now = ThroughSmoke(ThroughFog(light_now, origin, hit), origin, to_hit / hit_distance, hit_distance);", "light_now = ThroughFog(light_now, origin, hit);"},
         {"rt_path.hlsli", "candidate.light = ThroughSmoke(ThroughFog(sample_light, origin, origin + direction * first_distance), origin, direction, first_distance);",
          "candidate.light = ThroughFog(sample_light, origin, origin + direction * first_distance);"},
-        {"rt_path.hlsli", "reused_light = ThroughSmoke(reused_light, origin, to_hit / hit_distance, hit_distance);", ""}};
+        {"rt_path.hlsli", "if ((held & PATH_REUSE_SMOKE) == 0u) reused_light = ThroughSmoke(reused_light, origin, to_hit / hit_distance, hit_distance);", ""}};
     const std::vector<tw_test::Planted> fog_twice = {{"rt_path.hlsli", "const float3 reused = combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted);  // fog and smoke are in it",
                                                       "const float3 reused = ThroughFog(combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted), origin, EyePlace(combined.hit));"}};
     constexpr uint32_t REUSE = WHOLE | PATH_REFLECT_REUSE | PATH_LIGHT | PATH_LIGHT_FINAL;
@@ -6220,15 +6229,29 @@ int main(int argc, char** argv) {
     CHECK(build(&whole_not_kept, L"REFLECT_WHOLE_FORM", not_kept));
     CHECK(build(&own_not_kept, L"REFLECT_RESERVOIR", not_kept));
     CHECK(build(&own_fog_twice, L"REFLECT", fog_twice));
-    expect(reuse_name, &whole_form, nullptr, {.scene = &whole_wall, .flags = REUSE}, 0.8);
-    expect(reuse_name, &whole_form, nullptr, {.scene = &whole_wall, .flags = REUSE, .fog = true}, 0.6);
-    expect(reuse_name, &whole_not_kept, nullptr, {.scene = &whole_wall, .flags = REUSE}, 0.8, "the reused light without its smoke");
-    // The stored light itself, not read again: clear in the reservoir, so the same smoke and fog.
+    // The reservoirs' light by what it has of its way: nothing (the unified mode's), the smoke (a Light Bounce without haze), both; each read again and
+    // as it is stored.
     constexpr uint32_t STORED = WHOLE | PATH_REFLECT_REUSE;
-    const std::string stored_name = std::string(reuse_name) + ", the stored light";
-    expect(stored_name.c_str(), &whole_form, nullptr, {.scene = &whole_wall, .flags = STORED}, 0.8);
-    expect(stored_name.c_str(), &whole_form, nullptr, {.scene = &whole_wall, .flags = STORED, .fog = true}, 0.6);
-    expect(stored_name.c_str(), &whole_not_kept, nullptr, {.scene = &whole_wall, .flags = STORED}, 0.8, "the reused light without its smoke");
+    for (const uint32_t way : {0u, PATH_REUSE_SMOKE, PATH_REUSE_SMOKE | PATH_REUSE_HAZE}) {
+      for (const uint32_t flags : {REUSE, STORED}) {
+        const std::string name = std::string(reuse_name) + ", light " + ((way == 0u) ? "clear" : (way == PATH_REUSE_SMOKE) ? "with its smoke" : "with its whole way") + ((flags == STORED) ? ", as stored" : ", read again");
+        for (const bool fog : {false, true}) expect(name.c_str(), &whole_form, nullptr, {.scene = &whole_wall, .flags = flags | way, .fog = fog}, fog ? 0.6 : 0.8);
+      }
+    }
+    expect(reuse_name, &whole_not_kept, nullptr, {.scene = &whole_wall, .flags = REUSE}, 0.8, "the light read again without its smoke");
+    // Reservoirs of a Light Bounce without haze before a wall without smoke: black there, in this request's haze not.
+    const SmokeRun haze_alone = {.scene = &whole_wall, .flags = STORED | PATH_REUSE_SMOKE, .fog = true, .smoke = false};
+    expect("28 haze alone in Reflection Reuse, light without it", &whole_form, nullptr, haze_alone, 0.45);
+    Pass way_again;
+    Pass haze_left_out;
+    Pass support_by_shown;
+    CHECK(build(&way_again, L"REFLECT_WHOLE_FORM", {{"rt_path.hlsli", "uint held = path_flags & (PATH_REUSE_SMOKE | PATH_REUSE_HAZE);", "uint held = 0u;"}}));
+    CHECK(build(&haze_left_out, L"REFLECT_WHOLE_FORM", {{"rt_path.hlsli", "if ((held & PATH_REUSE_HAZE) == 0u) reused_light = ThroughFog(reused_light, origin, hit);", ""}}));
+    CHECK(build(&support_by_shown, L"REFLECT_WHOLE_FORM", {{"rt_path.hlsli", "Luminance(((path_flags & PATH_REUSE_HAZE) != 0u) ? shown_light : (((path_flags & PATH_REUSE_SMOKE) != 0u) ? sample_light * smoke + smoke_light : sample_light)) > 0.f", "Luminance(shown_light) > 0.f"}}));
+    expect(reuse_name, &way_again, nullptr, {.scene = &whole_wall, .flags = STORED | PATH_REUSE_SMOKE | PATH_REUSE_HAZE}, 0.8, "the way laid on again");
+    expect(reuse_name, &haze_left_out, nullptr, {.scene = &whole_wall, .flags = STORED | PATH_REUSE_SMOKE, .fog = true}, 0.6, "the haze a light has not left out");
+    expect(reuse_name, &support_by_shown, nullptr, {.scene = &whole_wall, .flags = STORED}, 0.8, "a black hit's share given away behind smoke");
+    expect("28 haze alone in Reflection Reuse, light without it", &support_by_shown, nullptr, haze_alone, 0.45, "a black hit's share given away behind haze");
     expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 0.8);
     expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.6);
     expect(own_name, &share_form, &own_not_kept, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 0.8, "the smoke not kept with the sample");
@@ -6236,7 +6259,7 @@ int main(int argc, char** argv) {
     // No flame where a reservoir's light goes, neither its light nor its shade: the wall, half of it black, as without smoke.
     Pass flame_kept;
     CHECK(build(&flame_kept, L"REFLECT_RESERVOIR", {{"rt_smoke_rays.hlsli", "inout float3 smoke_light, float flames = 0.f) {", "inout float3 smoke_light, float flames = 1.f) {"}}));
-    expect("28 a flame in Reflection Reuse", &whole_form, nullptr, {.scene = &flame_wall, .flags = REUSE}, 0.5);
+    expect("28 a flame in Reflection Reuse", &whole_form, nullptr, {.scene = &flame_wall, .flags = REUSE | PATH_REUSE_SMOKE | PATH_REUSE_HAZE}, 0.5);
     expect("28 a flame in Own ReSTIR", &share_form, &own_reservoirs, {.scene = &flame_wall, .flags = PATH_REFLECT_OWN}, 0.5);
     expect("28 a flame in Own ReSTIR", &share_form, &flame_kept, {.scene = &flame_wall, .flags = PATH_REFLECT_OWN}, 0.5, "a flame in the samples");
   }

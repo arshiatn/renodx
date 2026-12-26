@@ -49,7 +49,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
-  bounce[id.xy] = float4(0.f, 0.f, 0.f, 1.f);  // as the paths leave it for rt_gi_final.hlsl: no smoke on this ray
   const bool faces = sample_kind == SAMPLE_FACES;
   const float3 up = faces ? ((id.x < bounce_width / 2u) ? given_direction : given_light) : float3(0.f, 1.f, 0.f);
   float3 origin = float3(ground_left + ((float)id.x + 0.5f) * texel_size, ground_height, ground_top + ((float)id.y + 0.5f) * texel_size);
@@ -91,6 +90,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   } else if (sample_kind == SAMPLE_STRIPS) {
     made.light = (frac(made.hit.x / 4.f) < 0.5f) ? STRIP_LIGHTS[0] : STRIP_LIGHTS[1];
   }
+  if (!sky) made.light = ThroughFog(made.light, origin, made.hit);  // its way's haze, as the paths keep it
   made.hit = GlobalPlace(made.hit);
   made.weight = (sample_kind == SAMPLE_NONE) ? 0.f : RTXDI_PI / max(dot(up, direction), 1e-6f);
   made.count = 1.f;

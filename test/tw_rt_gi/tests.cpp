@@ -74,18 +74,18 @@
 //    from the map's corner: the furnace's light is 1 there and in the same room at full size (each visibility ray ends 0.02 m, not
 //    units, before its sample), and none comes through a wall 0.3 m (0.012 units) under the ceiling.
 // 27. The game's haze (R-2855): the furnace under a ceiling 6 m up with the battle fog on each first part, against the test's own sums over
-//    each texel's way from the camera and its rays'; and the copy the reflections take holds the bytes of a frame without the haze, for
-//    they put it on that light themselves.
+//    each texel's way from the camera and its rays'. A sample's light has its way's haze in it (samples.cs_6_5.hlsl, as the paths keep it), the passes
+//    lay none on again: the copy the reflections take holds that light within 1 %.
 // 28. Smoke on the paths' first rays (rt_smoke_rays.hlsli SmokeAlong): sixteen cards of opacity 0.6 and light 1 round the picture's middle, over it half a
 //     ceiling in black and white strips, half an uneven sky: the light there within 1 % of the processor's integral, with ReSTIR GI and by
 //     the paths alone; with ReSTIR GI also where last frame's camera stood 40 m away, and with cards that let nothing through. And black smoke under a
 //     ceiling's underside: the light x 0.4 within 1 %. Planted inside it: the smoke's rays in the solids' scene.
 // 29. The haze and the smoke together: a black card 3 m up that covers half, before a white ceiling 6 m up and before the open sky. The paths alone, their
 //     one-ray and their general build: ray by ray the haze up to the card, and by half the hit in the whole way's haze (the sky, which has its fog in it).
-//     The same sum by RTXDI's ReSTIR GI and by the older reuse, whose reservoirs hold the ceiling's light alone (RTXDI FullSample's form), with a history
-//     that looks its light up again: 1.580; with the smoke's shade in the reservoirs it was 1.890. Also without the haze, with a card that covers all, with
-//     one 100 m up past the paths' reach of 20 m before the open sky, and Own Sky Rays with the older reuse. All within 1 %. And the frame in which the
-//     smoke is gone: the bytes of the same frame of a run that never had it.
+//     The same sum by RTXDI's ReSTIR GI and by the older reuse, whose reservoirs hold the light as its way brought it, haze and smoke in it (RTX Remix's
+//     form), with a history that looks its light up again: 1.580, 1.049 with a card that covers all; with a card of light 2 in place of the black one 2.231
+//     and 2.350. Also without the haze, with a card 100 m up past the paths' reach of 20 m before the open sky, and Own Sky Rays with the older reuse. And
+//     64 frames after the smoke is gone, the light without it. All within 1 %.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone | a part's number: it and its mutants alone]
@@ -99,6 +99,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -853,16 +854,14 @@ int main(int argc, char** argv) {
                                               {helper + "rt_path.cs_6_5.hlsl", {}, &paths_general},
                                               {helper + "rt_path.cs_6_5.hlsl", {L"REUSE"}, &older_reuse}}};
   // Whether `mutant` changes `source`: the bridge's text in every pass, the moved surfaces' in the ray-traced ones, the paths', the
-  // Rays step's and a pass's own in that one; for the smoke (parts 28, 29) the paths' text in the last pass too, and in the older reuse's two,
-  // which run in part 29 alone. The one ray's faults (part 25) in its own two passes alone, and theirs in no other part.
+  // Rays step's and a pass's own in that one; the older reuse's two run in part 29 alone. The one ray's faults (part 25) in its own two passes
+  // alone, and theirs in no other part.
   const auto changes = [&](const Mutant& mutant, const PassSource& source) {
     const std::string changed = mutant.file;
     if (mutant.part == 25) return (changed == "rt_path.hlsli" && source.pass == &one_ray) || (changed == "rt_sharc_path.hlsli" && source.pass == &one_ray_sharc);
     if (source.pass == &one_ray || source.pass == &one_ray_sharc) return false;
     const bool paths_text = changed == "rt_path.hlsli" || changed == "rt_smoke_rays.hlsli" || changed == "rt_smoke_lit.hlsli";
-    if (source.pass == &paths_general) return mutant.part == 29 && paths_text;
-    if (source.pass == &older_reuse) return mutant.part == 29 && changed == "rt_path.hlsli";
-    if (source.pass == &final_pass && changed == "rt_path.hlsli") return mutant.part == 28 || mutant.part == 29;
+    if (source.pass == &paths_general || source.pass == &older_reuse) return mutant.part == 29 && paths_text;
     const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
     if (changed == "rt_gi_bridge.hlsli") return is_pass;
     if (changed == "rt_surface_moved.hlsli" || changed == "rt_camera.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
@@ -1036,9 +1035,6 @@ int main(int argc, char** argv) {
     for (Pass* pass : run) dispatch(pass);
     return parity;
   };
-  // No smoke on any own ray, as the paths leave it in the bounce: before a last pass that runs once more over a finished picture.
-  const std::vector<Float4> no_smoke(TEXELS, {0.f, 0.f, 0.f, 1.f});
-  const auto clear_smoke = [&]() { fill(bounce.Get(), no_smoke.data(), sizeof(Float4)); };
   const auto mean_bounce = [&]() {
     std::vector<Float4> texels;
     read(bounce.Get(), &texels);
@@ -1150,23 +1146,26 @@ int main(int argc, char** argv) {
     known /= static_cast<double>(counted);
     const double basic = furnace(high_ceiling, {.sample = Sample::Ceiling, .haze = true, .ceiling = 6.f});
     const double traced = furnace(high_ceiling, {.sample = Sample::Ceiling, .ray_traced = true, .haze = true, .ceiling = 6.f});
-    // One frame's samples twice, the haze off and on.
-    std::array<std::vector<Float4>, 2> places;
-    std::array<std::vector<std::array<uint32_t, 4>>, 2> lights;
-    for (const bool haze : {false, true}) {
-      frame = 100;
-      const uint32_t kept_set = run_frame(high_ceiling, {.sample = Sample::Ceiling, .history = false, .haze = haze, .ceiling = 6.f});
-      read(samples[kept_set].Get(), &places[haze ? 1 : 0]);
-      read(data[kept_set].Get(), &lights[haze ? 1 : 0]);
-    }
-    size_t other = 0;
+    // One frame's samples as the reflections take them, without a history: each texel's own.
+    frame = 100;
+    const uint32_t kept_set = run_frame(high_ceiling, {.sample = Sample::Ceiling, .history = false, .haze = true, .ceiling = 6.f});
+    std::vector<Float4> places;
+    std::vector<std::array<uint32_t, 4>> lights;
+    read(samples[kept_set].Get(), &places);
+    read(data[kept_set].Get(), &lights);
+    double worst = 0.0;
     size_t lit = 0;
     for (size_t index = 0; index < TEXELS; ++index) {
-      lit += (places[0][index].w > 0.f) ? 1 : 0;
-      other += (std::memcmp(&places[0][index], &places[1][index], sizeof(Float4)) != 0 || lights[0][index] != lights[1][index]) ? 1 : 0;
+      const tw_haze::Place hit = {places[index].x, places[index].y, places[index].z};
+      if (!(places[index].w > 0.f) || hit[1] > 6.1) continue;  // the few that meet the sky, over the ceiling's edge
+      const tw_haze::Place start = {LEFT + ((static_cast<double>(index % BOUNCE_WIDTH) + 0.5) * TEXEL), 0.0, (static_cast<double>(index / BOUNCE_WIDTH) + 0.5) * TEXEL};
+      const double light = (0.2126 * half_float(lights[index][0] & 0xFFFFu)) + (0.7152 * half_float(lights[index][0] >> 16)) + (0.0722 * half_float(lights[index][1] & 0xFFFFu));
+      worst = std::max(worst, std::abs((light / tw_haze::Arriving(tw_haze::MISTY_HIGH, {0.0, CAMERA_HEIGHT, 0.0}, start, hit, 1.0)) - 1.0));
+      ++lit;
     }
-    std::printf("   the ceiling through the haze %.5f (Ray Traced %.5f), known %.5f (+- 1 %%); the reflections' copy: %zu of %zu lit texels other than without it\n", basic, traced, known, other, lit);
-    return std::abs((basic / known) - 1.0) <= 0.01 && std::abs((traced / known) - 1.0) <= 0.01 && known > 1.1 && lit > TEXELS / 2 && other == 0;
+    std::printf("   the ceiling through the haze %.5f (Ray Traced %.5f), known %.5f (+- 1 %%); the reflections' copy: %zu texels, the worst off its way's light by %.3f %% (1)\n", basic, traced, known, lit,
+                100.0 * worst);
+    return std::abs((basic / known) - 1.0) <= 0.01 && std::abs((traced / known) - 1.0) <= 0.01 && known > 1.1 && lit > TEXELS / 2 && worst <= 0.01;
   };
   const auto part_motion = [&]() {
     // The share of the inner texels that hold last frame's sample of the texel the permutation names around `motion` (texels) from
@@ -1693,7 +1692,6 @@ int main(int argc, char** argv) {
       if (index < 16) continue;
       const double plain = mean_bounce();
       for (const auto& [name, constants] : final_nrd.mapped) std::memcpy(constants, final_pass.mapped[name], final_nrd.constants[name]->GetDesc().Width);
-      clear_smoke();
       dispatch(&final_nrd);
       apart = std::max(apart, std::abs((mean_bounce() / plain) - 1.0));
       add();
@@ -1732,7 +1730,6 @@ int main(int argc, char** argv) {
     set(pass, "GiPass", "gi_roles", (roles & ~(GI_FILTER_SHOWN | GI_FILTER_RECONSTRUCTED)) | filter_roles);
     set(pass, "Paths", "bounce_width", bounce_width);
     set(pass, "Paths", "bounce_height", bounce_height);
-    clear_smoke();
     dispatch(pass);
     std::vector<Float4> light;
     read(bounce.Get(), &light);
@@ -2316,12 +2313,6 @@ int main(int argc, char** argv) {
     bind_pass(pass, scene.tlas.Get());
     bound = others;
   };
-  // ReSTIR GI's passes over `scene`; its last one asks for the smoke on the way of each sample it shows.
-  const auto bind_shown = [&](const Scene& scene, const tw_test::SmokeScene& smoke, const HitsSeen& hits) {
-    for (Pass* pass : passes) bind_pass(pass, scene.tlas.Get());
-    bound_scene = &scene;
-    bind_paths(&final_pass, scene, smoke, hits);
-  };
   const auto fill_sun = [&](float over, float beside, float under) {
     std::array<Float4, 16> texels = sun_texels;  // the haze's stay
     texels[0] = {0.f, 1.f, 0.f, 0.f};
@@ -2443,10 +2434,6 @@ int main(int argc, char** argv) {
       set(pass, "Paths", "path_samples", 1u);
       set(pass, "Paths", "path_bounces", 1u);
       set(pass, "Paths", "smoke_store", smoked ? SMOKE_STORE_BOXES : 0u);
-      if (reused) {
-        bind_shown(scene, smoke, hits);
-        set(&final_pass, "Paths", "smoke_store", smoked ? SMOKE_STORE_BOXES : 0u);
-      }
       const int settled = reused ? 32 : 0;
       const int frames = settled + (reused ? 96 : 64);
       double sum = 0.0;
@@ -2559,22 +2546,18 @@ int main(int argc, char** argv) {
       }
     }
 
-    // The two reuses: their reservoirs hold the hit's light alone, each texel shows its sample through what stands on its own way and, beside it, the card
-    // its own ray met.
+    // The two reuses: their reservoirs hold the light as its way brought it, haze and smoke in it, and nothing is laid on where it is shown.
     const auto prepare_reuse = [&](bool older, const Scene& scene, const tw_test::SmokeScene& smoke) {
       prepare(older ? &paths_general : &paths, scene, smoke);
-      if (older) {
-        prepare(&older_reuse, scene, smoke);
-      } else {
-        bind_shown(scene, smoke, hits);
-      }
+      if (older) prepare(&older_reuse, scene, smoke);
     };
     const auto reuse_frame = [&](bool older, const Scene& scene, bool smoked, Step step) {
       step.traced = older ? &paths_general : &paths;
       step.reuse = older ? &older_reuse : nullptr;
       step.ray_traced = true;
       step.hits_view = hits_view;
-      for (Pass* pass : {step.traced, older ? &older_reuse : &final_pass}) set(pass, "Paths", "smoke_store", smoked ? SMOKE_STORE_BOXES : 0u);
+      set(step.traced, "Paths", "smoke_store", smoked ? SMOKE_STORE_BOXES : 0u);
+      if (older) set(&older_reuse, "Paths", "smoke_store", smoked ? SMOKE_STORE_BOXES : 0u);
       run_frame(scene, step);
     };
     // The middle's mean over the last 32 of 64 frames.
@@ -2593,7 +2576,7 @@ int main(int argc, char** argv) {
       holds = holds && close;
     };
     // The middle's mean by the closed form, over a cosine's directions and the middle's places: the ceiling's 1 or part 28's sky, the card `covers` of it.
-    const auto known_mean = [&](bool haze, bool open, double covers) {
+    const auto known_mean = [&](bool haze, bool open, double covers, double card_light = 0.0) {
       constexpr int PLACES = 5;
       constexpr int STEPS = 1000;
       double sum = 0.0;
@@ -2605,43 +2588,47 @@ int main(int argc, char** argv) {
         const double way = (CEILING - START) / up;
         double whole = open ? 1.6 * ((2.0 * up * up) + (0.5 * (1.0 - (up * up)))) : 1.0;
         if (haze && !open) whole = tw_haze::Arriving(tw_haze::MISTY_HIGH, EYE, start, {start[0] + (direction[0] * way), CEILING, start[2]}, whole);
-        sum += haze ? tw_haze::ArrivingPastCard(tw_haze::MISTY_HIGH, EYE, start, direction, (CARD - START) / up, covers, whole) : (1.0 - covers) * whole;
+        sum += haze ? tw_haze::ArrivingPastCard(tw_haze::MISTY_HIGH, EYE, start, direction, (CARD - START) / up, covers, whole, card_light) : ((1.0 - covers) * whole) + (covers * card_light);
       }
       return sum / (PLACES * PLACES * STEPS);
     };
+    // The card once more: covering all, of light 2 over half and over all, and past the paths' reach.
     std::vector<tw_test::SmokeCard> solid_over = card_over;
     solid_over[0].opacity = 1.f;
+    std::vector<tw_test::SmokeCard> bright_over = card_over;
+    bright_over[0].own_light = 2.f;
+    bright_over[0].colour = {1.f, 1.f, 1.f};
+    std::vector<tw_test::SmokeCard> bright_solid_over = bright_over;
+    bright_solid_over[0].opacity = 1.f;
     std::vector<tw_test::SmokeCard> past_reach = card_over;
     past_reach[0].middle[1] = 100.f;
-    const tw_test::SmokeScene solid_ceiling = smoke_scene(level_corners(0.f, CEILING, 10.f, 3000.f, 3000.f), solid_over);
+    const std::vector<std::array<float, 3>> ceiling_corners = level_corners(0.f, CEILING, 10.f, 3000.f, 3000.f);
+    const tw_test::SmokeScene solid_ceiling = smoke_scene(ceiling_corners, solid_over);
+    const tw_test::SmokeScene bright_ceiling = smoke_scene(ceiling_corners, bright_over);
+    const tw_test::SmokeScene bright_solid_ceiling = smoke_scene(ceiling_corners, bright_solid_over);
     const tw_test::SmokeScene far_smoke = smoke_scene(level_corners(0.f, -100.f, 0.f, 1.f, 1.f), past_reach);
     for (const bool older : {false, true}) {
       prepare_reuse(older, high_ceiling, under_ceiling);
       judge(older, "before the ceiling", reuse_mean(older, high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, COVERS));
       judge(older, "before the ceiling without haze", reuse_mean(older, high_ceiling, true, {.range = 1000.f}), known_mean(false, false, COVERS));
-      // The smoke gone after 20 frames, and the same frames, the same random numbers, without any.
-      std::array<std::vector<Float4>, 2> before;
-      std::array<std::vector<Float4>, 2> gone;
-      for (const bool smoked : {true, false}) {
-        frame = 500;
-        for (int index = 0; index < 20; ++index) reuse_frame(older, high_ceiling, smoked, {.range = 1000.f, .history = index > 0, .haze = true});
-        before[smoked ? 1 : 0] = middle(bounce.Get());
+      // The smoke gone after 20 frames. The kept light has it, so the picture forgets it as the reservoirs do: the frames up to the 64th are a report.
+      for (int index = 0; index < 20; ++index) reuse_frame(older, high_ceiling, true, {.range = 1000.f, .history = index > 0, .haze = true});
+      std::printf("   %s, the smoke gone:", older ? "the older reuse" : "ReSTIR GI");
+      double after = 0.0;
+      for (int index = 1; index <= 96; ++index) {
         reuse_frame(older, high_ceiling, false, {.range = 1000.f, .haze = true});
-        gone[smoked ? 1 : 0] = middle(bounce.Get());
+        const double light = patch_mean();
+        if (index <= 64 && std::has_single_bit(static_cast<uint32_t>(index))) std::printf(" frame %d %.4f", index, light);
+        if (index > 64) after += light / 32.0;
       }
-      const auto differ = [](const std::array<std::vector<Float4>, 2>& pair) {
-        size_t texels = 0;
-        for (size_t index = 0; index < pair[0].size(); ++index) texels += (std::memcmp(&pair[0][index], &pair[1][index], sizeof(Float4)) != 0) ? 1 : 0;
-        return texels;
-      };
-      const size_t smoke_seen = differ(before);
-      const size_t smoke_left = differ(gone);
-      const bool forgotten = smoke_left == 0 && smoke_seen > before[0].size() * 9 / 10;
-      std::printf("   %s, the smoke gone this frame: %zu of %zu texels off a picture that never had it (0; the frame before %zu)%s\n", older ? "the older reuse" : "ReSTIR GI", smoke_left,
-                  gone[0].size(), smoke_seen, forgotten ? "" : ", NOT gone");
-      holds = holds && forgotten;
+      std::printf("\n");
+      judge(older, "64 frames after the smoke", after, known_mean(true, false, 0.0));
       prepare_reuse(older, high_ceiling, solid_ceiling);
       judge(older, "a card that covers all", reuse_mean(older, high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, 1.0));
+      prepare_reuse(older, high_ceiling, bright_ceiling);
+      judge(older, "a card of light 2", reuse_mean(older, high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, COVERS, 2.0));
+      prepare_reuse(older, high_ceiling, bright_solid_ceiling);
+      judge(older, "a card of light 2 that covers all", reuse_mean(older, high_ceiling, true, {.range = 1000.f, .haze = true}), known_mean(true, false, 1.0, 2.0));
       prepare_reuse(older, far_below, far_smoke);
       judge(older, "a card past the paths' reach, before the open sky", reuse_mean(older, far_below, true, {.range = 20.f}), known_mean(false, true, COVERS));
     }
@@ -2689,39 +2676,33 @@ int main(int argc, char** argv) {
       {"2a the sky at 500 m", "rt_path.hlsli", "GI_SKY_DISTANCE = 50000.f;", "GI_SKY_DISTANCE = 500.f;", 1},
       {"2a the sky stored by its texel's calibration", "rt_path.hlsli", "PathRadiance(origin, direction, first_range, 1.f, id, path, true,",
        "PathRadiance(origin, direction, first_range, sky_calibration, id, path, true,", 1},
-      {"the smoke's own light scaled with the sky", "rt_gi_final.hlsl", "arriving += own_smoke.rgb;", "arriving += own_smoke.rgb * SkyCalibration(surface.normal);", 28},
-      {"flames before a shown sample", "rt_path.hlsli", "float SmokeLeft(float3 origin, float3 direction, float range, float flames = 0.f) {",
-       "float SmokeLeft(float3 origin, float3 direction, float range, float flames = 1.f) {", 28},
-      {"the smoke asked from last frame's surface", "rt_gi_final.hlsl", "SmokeLeft(surface.position, direction,", "SmokeLeft(surface_origins[1u - REUSE_SET][texel].xyz, direction,", 28},
+      {"the smoke's own light scaled with the sky", "rt_path.hlsli", "ray_light = open_way ? ray_light * smoke + smoke_light / max(sky_calibration, 1.f / 3.f) : shown_light;",
+       "ray_light = open_way ? ray_light * smoke + smoke_light : shown_light;", 28},
       // RTXDI FullSample's own rule (ShadeSecondarySurfaces.hlsl:71, :147): such a ray is not counted, and what is left is too bright.
-      {"no sample where the own way is wholly covered", "rt_path.hlsli", "reservoir.weight = (cosine > 0.f) ?", "reservoir.weight = (cosine > 0.f && bounce[packed_id].w > 0.f) ?", 28},
+      {"no sample where the own way is wholly covered", "rt_path.hlsli", "ray_light = open_way ? ray_light * smoke + smoke_light / max(sky_calibration, 1.f / 3.f) : shown_light;",
+       "ray_light = (smoke > 0.f) ? (open_way ? ray_light * smoke + smoke_light / max(sky_calibration, 1.f / 3.f) : shown_light) : 0.f;", 28},
       {"flames in the Light Bounce", "rt_smoke_rays.hlsli", "inout float3 smoke_light, float flames = 0.f) {", "inout float3 smoke_light, float flames = 1.f) {", 28},
       {"haze and smoke: a card's light without its haze", "rt_smoke_lit.hlsli", "return ThroughFogOver(light, density, origin, place);", "return light;", 29},
+      {"haze and smoke: the haze's own light left out", "rt_path.hlsli", "return light_there * fog.left + fog.light;", "return light_there * fog.left;", 29},
+      {"haze and smoke: the haze's dimming left out", "rt_path.hlsli", "return light_there * fog.left + fog.light;", "return light_there + fog.light;", 29},
+      {"haze and smoke: the haze as if nobody saw the surface", "rt_path.hlsli", "const FogOnWay fog = FogBetween(start, hit, true);", "const FogOnWay fog = FogBetween(start, hit, false);", 29},
       {"haze and smoke: the whole way's haze over the hit and the smoke together", "rt_path.hlsli",
-       "((open_way ? sample_light : ThroughFog(sample_light, start, start + direction * first_distance)) * smoke + smoke_light)",
-       "(open_way ? sample_light * smoke + smoke_light : ThroughFog(sample_light * smoke + smoke_light, start, start + direction * first_distance))", 29},
-      {"haze and smoke: the light twice", "rt_path.hlsli", "* smoke + smoke_light) * first_weight;",
-       "* smoke + smoke_light) * first_weight;\n    arriving += (sample_light * smoke + smoke_light) * first_weight;", 29},
-      {"haze and smoke: the smoke's own light in the reservoir too", "rt_path.hlsli", "bounce[packed_id] = float4(smoke_light, smoke);",
-       "bounce[packed_id] = float4(smoke_light, smoke);\n    ray_light += smoke_light;", 29},
-      {"haze and smoke: the smoke's shade in the reservoir too", "rt_path.hlsli", "bounce[packed_id] = float4(smoke_light, smoke);",
-       "bounce[packed_id] = float4(smoke_light, smoke);\n    ray_light *= smoke;", 29},
-      {"haze and smoke: the own ray's shade left out", "rt_gi_final.hlsl", "+ own_smoke.w * GiArriving(", "+ GiArriving(", 29},
-      {"haze and smoke: no smoke on the shown sample's way", "rt_gi_final.hlsl", "arriving *= SmokeLeft(surface.position, direction, GiSampleIsSky(sample_distance) ? SMOKE_SKY_WAY : sample_distance);", "", 29},
-      {"haze and smoke: the haze behind the card shown whole", "rt_gi_final.hlsl",
-       "arriving *= SmokeLeft(surface.position, direction, GiSampleIsSky(sample_distance) ? SMOKE_SKY_WAY : sample_distance);",
-       "RTXDI_GIReservoir black = reservoir;\n      black.radiance = 0.f;\n      const float3 haze_alone = GiArriving(surface, black, direction, sample_distance);\n"
-       "      arriving = (arriving - haze_alone) * SmokeLeft(surface.position, direction, sample_distance) + haze_alone;", 29},
-      {"haze and smoke: the haze over the smoke's own light twice", "rt_gi_final.hlsl", "arriving += own_smoke.rgb;",
-       "arriving += ThroughFog(own_smoke.rgb, surface.position, surface.position + direction * sample_distance);", 29},
-      {"haze and smoke, the older reuse: the smoke in the kept sample", "rt_path.hlsli", "candidate.hit_normal = first_normal;\n    candidate.light = sample_light;",
-       "candidate.hit_normal = first_normal;\n#if defined(SMOKE_LIT)\n    candidate.light = sample_light * smoke + smoke_light;\n#else\n    candidate.light = sample_light;\n#endif", 29},
-      {"haze and smoke, the older reuse: a kept light looked up again through the smoke", "rt_path.hlsli", "if (!bounce) light_now = ThroughSmoke(", "light_now = ThroughSmoke(", 29},
-      {"haze and smoke, the older reuse: no smoke on the shown sample's way", "rt_path.hlsli",
-       "#define THROUGH_CHOSEN_SMOKE * SmokeLeft(origin, to_hit / hit_distance, any(combined.hit_normal != 0.f) ? hit_distance : SMOKE_SKY_WAY)", "#define THROUGH_CHOSEN_SMOKE", 29},
-      {"haze and smoke, the older reuse: the smoke before the sky ends at the paths' reach", "rt_path.hlsli", "any(combined.hit_normal != 0.f) ? hit_distance : SMOKE_SKY_WAY)", "hit_distance)", 29},
-      {"haze and smoke, the older reuse: the smoke's own light left out", "rt_path.hlsli", "#define LIGHT_PAST_RESERVOIRS true", "#define LIGHT_PAST_RESERVOIRS false", 29},
-      {"haze and smoke, the older reuse: Own Sky Rays' sky without its smoke", "rt_path.hlsli", "sky_shown += sample_light * smoke * first_weight;", "sky_shown += sample_light * first_weight;", 29},
+       "const float3 shown_light = (open_way ? sample_light : ThroughFog(sample_light, start, start + direction * first_distance)) * smoke + smoke_light;",
+       "const float3 shown_light = open_way ? sample_light * smoke + smoke_light : ThroughFog(sample_light * smoke + smoke_light, start, start + direction * first_distance);", 29},
+      {"haze and smoke: the smoke's own light left out", "rt_path.hlsli",
+       "const float3 shown_light = (open_way ? sample_light : ThroughFog(sample_light, start, start + direction * first_distance)) * smoke + smoke_light;",
+       "const float3 shown_light = (open_way ? sample_light : ThroughFog(sample_light, start, start + direction * first_distance)) * smoke;", 29},
+      {"haze and smoke: the light twice", "rt_path.hlsli", "    arriving += shown_light * first_weight;", "    arriving += 2.f * shown_light * first_weight;", 29},
+      {"haze and smoke: the smoke's share asked twice in the kept sample", "rt_path.hlsli", "ray_light = open_way ? ray_light * smoke + smoke_light / max(sky_calibration, 1.f / 3.f) : shown_light;",
+       "ray_light = open_way ? ray_light * smoke + smoke_light / max(sky_calibration, 1.f / 3.f) : shown_light * smoke;", 29},
+      {"haze and smoke: the haze laid on again in the last pass", "rt_gi_final.hlsl", "return GiLightAt(surface, reservoir.radiance, sample_distance) * (",
+       "const float3 kept = GiLightAt(surface, reservoir.radiance, sample_distance);\n"
+       "  return (GiSampleIsSky(sample_distance) ? kept : ThroughFog(kept, surface.position, surface.position + direction * sample_distance)) * (", 29},
+      {"haze and smoke, the older reuse: the haze laid on again", "rt_path.hlsli", "arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n#endif",
+       "arriving += ThroughFog(combined.light, origin, origin + to_hit) * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n#endif", 29},
+      {"haze and smoke, the older reuse: a kept light looked up again without its way", "rt_path.hlsli",
+       "light_now = ThroughSmoke(ThroughFog(light_now, origin, hit), origin, to_hit / hit_distance, hit_distance);", "", 29},
+      {"haze and smoke, the older reuse: Own Sky Rays' sky without its smoke", "rt_path.hlsli", "sky_shown += shown_light * first_weight;", "sky_shown += sample_light * first_weight;", 29},
       {"NRD: the paths' rays ended at the Light Bounce Range", "rt_path.hlsli", "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? NRD_RAY_REACH : 0.f;",
        "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? bounce_range : 0.f;", 20},
       {"the light past 1,000 m left out", "rt_path.hlsli", "(vertex != 0u || query.CommittedRayT() <= range);", "(vertex != 0u || query.CommittedRayT() <= min(range, 1000.f));", 24},
@@ -2768,20 +2749,17 @@ int main(int argc, char** argv) {
       {"2c the bounce's own reservoirs filtered too", "rt_gi_temporal.hlsl", "if (gi_boil_strength > 0.f) reservoir = filtered;", "reservoir = filtered;", 5},
       {"2d the radius in render pixels", "rt_gi_spatial.hlsl", "    RTXDI_RandomSamplerState rng",
        "    RTXDI_GISpatialResamplingParameters gi_spatial = ::gi_spatial;\n    gi_spatial.samplingRadius *= (float)bounce_scale;\n    RTXDI_RandomSamplerState rng", 6},
-      {"2e the target without the cosine", "rt_gi_bridge.hlsli", "Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightShown(", "Luminance(surface.albedo * GiLightShown(", 4},
-      {"2e the target without the albedo", "rt_gi_bridge.hlsli", "Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightShown(",
-       "Luminance(saturate(dot(surface.normal, to_sample / sample_distance)) * GiLightShown(", 4},
+      {"2e the target without the cosine", "rt_gi_bridge.hlsli", "Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(", "Luminance(surface.albedo * GiLightAt(", 4},
+      {"2e the target without the albedo", "rt_gi_bridge.hlsli", "Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(",
+       "Luminance(saturate(dot(surface.normal, to_sample / sample_distance)) * GiLightAt(", 4},
       {"2e the light faded from near", "rt_gi_bridge.hlsli", "return (sample_distance > FirstRange()) ? 0.f : light;", "return (sample_distance > FirstRange()) ? 0.f : light * saturate(sample_distance / 0.3f);", 2},
       {"2e no reach", "rt_gi_bridge.hlsli", "return (sample_distance > FirstRange()) ? 0.f : light;", "return light;", 7},
       {"2e the sky without the receiver's calibration", "rt_gi_bridge.hlsli", "return light * SkyCalibration(surface.normal);", "return light;", 10},
-      {"2g the haze's own light left out", "rt_gi_bridge.hlsli", "return ThroughFog(there, surface.position, surface.position + direction * sample_distance);",
-       "return there * FogBetween(surface.position, surface.position + direction * sample_distance, true).left;", 27},
-      {"2g the haze's dimming left out", "rt_gi_bridge.hlsli", "return ThroughFog(there, surface.position, surface.position + direction * sample_distance);",
-       "return there + FogBetween(surface.position, surface.position + direction * sample_distance, true).light;", 27},
-      {"2g the haze as if nobody saw the surface", "rt_gi_bridge.hlsli", "return ThroughFog(there, surface.position, surface.position + direction * sample_distance);",
-       "const FogOnWay fog = FogBetween(surface.position, surface.position + direction * sample_distance, false);\n  return there * fog.left + fog.light;", 27},
-      {"2g the haze in the reflections' copy", "rt_gi_temporal.hlsl", "GiLightAt(surface, filtered.radiance, sample_distance)",
-       "GiLightShown(surface, filtered.radiance, (EyePlace(filtered.position) - surface.position) / sample_distance, sample_distance)", 27},
+      {"2g the haze laid on again in the last pass", "rt_gi_final.hlsl", "return GiLightAt(surface, reservoir.radiance, sample_distance) * (",
+       "const float3 kept = GiLightAt(surface, reservoir.radiance, sample_distance);\n"
+       "  return (GiSampleIsSky(sample_distance) ? kept : ThroughFog(kept, surface.position, surface.position + direction * sample_distance)) * (", 27},
+      {"2g the haze laid on again in the reflections' copy", "rt_gi_temporal.hlsl", "GiLightAt(surface, filtered.radiance, sample_distance)",
+       "ThroughFog(GiLightAt(surface, filtered.radiance, sample_distance), surface.position, EyePlace(filtered.position))", 27},
       {"2e no albedo floor", "rt_gi_bridge.hlsli", "GI_ALBEDO_MIN = 0.01f;", "GI_ALBEDO_MIN = 0.f;", 4},
       {"2e every surface level", "rt_gi_bridge.hlsli", "surface.normal = OctahedralDecode(packed.x);", "surface.normal = float3(0.f, 1.f, 0.f);", 10},
       {"2f the sky through surfaces", "rt_gi_bridge.hlsli", "!SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && ", "", 7},
