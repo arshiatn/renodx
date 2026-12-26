@@ -8,7 +8,7 @@
 // torch, with a ray, and the two brightnesses are compared; a torch the other trace did not have changed by all of its light. NVIDIA's
 // RTXDI, FullSample DenoisingPasses\ComputeGradients.hlsl, written anew over this helper's passes (NVIDIA RTX SDKs License;
 // rt_rtxdi_bridge.hlsli). This software contains source code provided by NVIDIA Corporation.
-// [OURS OP-NNN: the blocks lie on the LAST trace's pixels, and this trace's pick of a block is found where its last surface stands now.
+// [OURS OP-523: the blocks lie on the LAST trace's pixels, and this trace's pick of a block is found where its last surface stands now.
 // NRD reads the confidence at a pixel's last place (NRD 8f54396 REBLUR_TemporalAccumulation.cs.hlsl:350, :582, :903; NRDDescs.h:54);
 // FullSample stores it at this frame's. NRD-Sample has the last picture's blocks, but traces their whole paths again
 // (SharcUpdate.cs.hlsl:277-289): a reservoir holds one torch, so the last pick alone can not see a new one.]

@@ -5698,6 +5698,18 @@ class RtScene12 {
     recording_.ambient_only = hold_ambient;
     const size_t last_frame_request = std::ranges::find(playback_.requests, last_frame, [](const PlaybackRequest& request) { return request.header.frame; })
                                       - playback_.requests.begin();
+    // With RT_DI_BEFORE_BOUNCE set each frame's torch request goes right before its Light Bounce, as the add-on sends it: a take of Ray
+    // Reconstruction has it behind.
+    std::vector<size_t> order(PlaybackRequests());
+    std::iota(order.begin(), order.end(), size_t{0});
+    for (size_t place = 0; (di_masks.first & dlaa_bridge::RT_DI_BEFORE_BOUNCE) != 0 && place < order.size(); ++place) {
+      const auto& bounce = playback_.requests[order[place]].header;
+      if (bounce.request != 2) continue;
+      const auto torches = std::find_if(order.begin() + place, order.end(), [&](size_t index) {
+        return playback_.requests[index].header.request == 4 && playback_.requests[index].header.frame == bounce.frame;
+      });
+      if (torches != order.end()) std::rotate(order.begin() + place, torches, torches + 1);
+    }
     uint32_t played = 0;
     std::string flags;  // the masked requests' flags as recorded and as played
     // Each held frame starts on the slot the last frame's first request took in the last played pass, so the units' cluster
@@ -5718,8 +5730,8 @@ class RtScene12 {
       const std::string_view told = ((held && playback_.held_frames <= sequence.size()) ? std::string_view(sequence[playback_.held_frames - 1]) : std::string_view());
       const auto tells = [&told](char letter) { return told.find(letter) != std::string_view::npos; };
       for (size_t place = (held ? last_frame_request : 0); place < PlaybackRequests(); ++place) {
-        size_t index = place;
-        if (const uint32_t request = playback_.requests[place].header.request; tells('r') && request != 1) {
+        size_t index = order[place];
+        if (const uint32_t request = playback_.requests[index].header.request; tells('r') && request != 1) {
           index = std::ranges::find(playback_.requests.begin() + last_frame_request, playback_.requests.end(), 5u - request,
                                     [](const PlaybackRequest& other) { return other.header.request; })
                   - playback_.requests.begin();
@@ -25343,7 +25355,7 @@ class RtScene12 {
     }
 #endif
 #if defined(RENODX_NRD_PAIR)
-    if (outputs_kept && request == 4 && pair_.confidence_frame == frame) {
+    if (outputs_kept && pair_.confidence_frame == frame && (request == 4 || (request == 2 && pair_.run_frame == frame && pair_.torches))) {
       CopyToReadback(list, "confidence_matte", pair_confidence_.confidence[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputs.get());
       CopyToReadback(list, "confidence_shine", pair_confidence_.confidence[1].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputs.get());
     }
