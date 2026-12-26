@@ -2234,9 +2234,12 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     bool shows_held = (objects.held_frame == runtime.frame);
     runtime.settings.texel_centre = (shows_held ? objects.held_texel_centre : objects.texel_centre);
     runtime.settings.directional = ((shows_held ? objects.held_sh : objects.sh_traced) ? 1.f : 0.f);
-    // A camera cut (camera_cut::frame_cut): nothing of the last frames' bounce this frame (the resolve's history, the
-    // Checkerboard's kept half, Multi-Bounce's light), as at the first trace. Update sets them again at the present.
-    if (camera_cut::frame_cut.load(std::memory_order_relaxed)) {
+    // A camera cut (camera_cut::frame_cut), or frames between that traced nothing (a loading screen, one without the main view): nothing of the
+    // last frames' bounce this frame (the resolve's history, the Checkerboard's kept half, Multi-Bounce's light, NRD's too), as at the first
+    // trace, and as the ambient occlusion's and the reflections' histories do [NV: NRD 8f54396 NRDSettings.h:187-194, README.md:911: a frame
+    // number that goes up by 1 each frame, else RESTART for one frame; the application asks]. Update sets them again at the present.
+    const bool gap = objects.traced_frame != UINT64_MAX && objects.traced_frame != runtime.frame && objects.traced_frame + 1 != runtime.frame;
+    if (gap || camera_cut::frame_cut.load(std::memory_order_relaxed)) {
       runtime.settings.history = 0.f;
       runtime.settings.checkerboard = 0.f;
       runtime.settings.bounces = 0.f;
@@ -2786,8 +2789,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                               .index = static_cast<uint32_t>(history.frame),
                               .restart = camera_cut::frame_cut.load(std::memory_order_relaxed),
                               .msaa = msaa,
-                              // A cut takes the last frames' light alone away (`bounces` 0 above): its own trace's is for the next frame.
-                              .texels = runtime.settings.bounces > 0.f || camera_cut::frame_cut.load(std::memory_order_relaxed),
+                              // A cut or a gap takes the last frames' light alone away (`bounces` 0 above): its own trace's is for the next frame.
+                              .texels = runtime.settings.bounces > 0.f || gap || camera_cut::frame_cut.load(std::memory_order_relaxed),
                               .units_per_metre = runtime.settings.units_per_metre,
                           },
                           &error);

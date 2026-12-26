@@ -139,7 +139,8 @@ BounceTaps BounceTapsAt(int2 pixel, float depth, float3 position, float3 normal,
   taps.place = place;
   taps.blend = blend;
   taps.last_texel = int2(last_texels) - 1;
-  // The eight by the distance and the material, at the view's edge its last texels again [NV: NRD RELAX_TemporalAccumulation.cs.hlsl:88-139].
+  // The eight by the distance and the material, at the view's edge its last texels again (hers stops at the texture's edge
+  // and reads what lies beyond a smaller view) [NV: NRD RELAX_TemporalAccumulation.cs.hlsl:88-139].
   bool around = true;
   [unroll]
   for (uint ring = 0u; ring < 8u; ++ring) {

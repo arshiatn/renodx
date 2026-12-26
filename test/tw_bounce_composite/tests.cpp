@@ -72,8 +72,9 @@
 //     scale) at the trace's scale, the frame's number, a restart at the first frame, after a gap and at the cut alone, and the view's metres
 //     (a unit 2 m); the motion of the game's own draws reaches it; the draws find their stages as the game left them; a later sun draw of
 //     another view leaves NRD's object, its history and the frame's trace; after a camera cut Multi-Bounce has the cut frame's light in the
-//     next frame's prepared light; refused, the built-in passes light the picture. Only with NRD's library (run.ps1 -Nrd), as Attila 64's
-//     release build has it: every other bar runs so then too.
+//     next frame's prepared light; behind two frames without a trace it has none of the light before them, and that frame's in the next;
+//     refused, the built-in passes light the picture. Only with NRD's library (run.ps1 -Nrd), as Attila 64's release build has it: every
+//     other bar runs so then too.
 // 19. (12-25, R-2900; written before its data) Plants light from both sides, through OnSunDraw on bar 14's surfaces with eight columns of
 //     stencil values (1, 0x11, 0x51, 0x21, 0x31, 0x41, 3, 0x81), the game's image with one sample and with four: every level of the
 //     planes has the geometry's depths, with the sign under 0x11 and 0x51 alone; with Back-Face Rejection on, at least 4 of 10 texels
@@ -2510,6 +2511,7 @@ void Nrd() {
   };
   const std::array<UINT, 2> grid = {(scene.view_width + 1) / 2, (scene.view_height + 1) / 2};
   bool told_right = true;
+  bool gap = false;  // frames without a trace before this one
   const auto frame = [&](int form, bool cut, const std::function<void(size_t)>& between = {}) {
     next_frame();
     const size_t told_before = told_nrd.count;
@@ -2519,7 +2521,7 @@ void Nrd() {
     const nrd::CommonSettings& told = told_nrd.common;
     const bool restart = told.accumulationMode == nrd::AccumulationMode::CLEAR_AND_RESTART;
     const float metres = told_nrd.denoiser.hitDistanceParameters.A / 3.f;
-    const bool right = told_nrd.count == told_before + 1 && told.frameIndex == static_cast<uint32_t>(told_cameras.now.frame) && restart == (cut || frames == 1)
+    const bool right = told_nrd.count == told_before + 1 && told.frameIndex == static_cast<uint32_t>(told_cameras.now.frame) && restart == (cut || gap || frames == 1)
                        && told.rectSize[0] == grid[0] && told.rectSize[1] == grid[1] && told.resourceSize[0] == grid[0] && told.resourceSize[1] == grid[1]
                        && !told.isMotionVectorInWorldSpace && std::abs((metres / runtime.settings.units_per_metre) - 1.f) < 1e-5f;
     if (!right && told_right) {
@@ -2617,6 +2619,18 @@ void Nrd() {
   size_t brighter = 0;
   for (size_t index = 0; index < without.size(); ++index) brighter += without[index] != after_cut[index] ? 1 : 0;
   Bar(18, brighter * 100 > size_t{grid[0]} * grid[1], Text("after a camera cut Multi-Bounce changes %zu of the view's %u prepared texels (over 1 %%)", brighter, grid[0] * grid[1]));
+  // Two frames that traced nothing (a loading screen), the frame behind them and the next one.
+  runtime.frame += 2;
+  told_cameras.now.frame += 2;
+  std::array<size_t, 2> changed = {};
+  for (size_t index = 0; index < changed.size(); ++index) {
+    gap = (index == 0);
+    frame(module::FORM_PER_DRAW, false);
+    const auto prepared = Read<uint32_t>(objects.prepared_light.texture.Get());
+    for (size_t texel = 0; texel < without.size(); ++texel) changed[index] += without[texel] != prepared[texel] ? 1 : 0;
+  }
+  Bar(18, changed[0] == 0 && changed[1] * 100 > size_t{grid[0]} * grid[1],
+      Text("behind two frames without a trace Multi-Bounce changes %zu of the view's prepared texels (0), in the next one %zu (over 1 %%)", changed[0], changed[1]));
   Bar(18, told_right, "NRD ran in every frame and was told its view's grid, number, restarts, motion and metres");
   objects.nrd_refused = objects.nrd_view;
   const auto built_in = frame(module::FORM_PER_DRAW, false);

@@ -206,6 +206,12 @@ $faults = @(
   @('M164', 24, 'light_bounce_fast.hlsli', "  quality *= lerp(0.1f, 1.f, saturate(stretched * stretched * stretched * stretched));`n", '', 'light_bounce_fast_motion', 'W5', 'W5s'),
   @('M165', 24, 'light_bounce.hlsli', 'mul(float4(position.xyz / position.w, 0.f), previous_inv_view)', 'mul(float4(position.xyz / position.w, 0.f), inv_view)', 'light_bounce_fast_motion', 'W5', 'W5s'),
   @('M166', 24, 'light_bounce.hlsli', '0.5f, 1.f), previous_inv_projection)', '0.5f, 1.f), inv_projection)', 'light_bounce_fast_motion', 'W5', 'W5s'),
+  # Seen from the last camera at this frame's size; frames without a trace between, whose history goes on.
+  @('M167', 24, 'light_bounce.hlsli', '(place + g_vpos_texel_offset) / BounceLastViewportSize()', '(place + g_vpos_texel_offset) / g_viewport_dimensions.xy', 'light_bounce_fast_motion', 'W12'),
+  @('M168', 24, $bounce, 'const bool gap = objects.traced_frame', 'const bool gap = false && objects.traced_frame', '', 'W14', 'W14 d'),
+  # NRD's Multi-Bounce through the same frames: the light before them; none left for the next frame.
+  @('M169', 18, $bounce, 'const bool gap = objects.traced_frame', 'const bool gap = !nrd && objects.traced_frame'),
+  @('M170', 18, $bounce, ' || gap || camera_cut::frame_cut.load(', ' || camera_cut::frame_cut.load('),
   # The game's t67 and t68 not given back behind the Denoiser's pass.
   @('M160', 24, $bounce, 'native->PSSetShaderResources(internal::FAST_SH_VIEWS_SLOT, internal::FAST_SH_VIEW_COUNT, game_fast_sh_views.data());', 'if (!internal::DenoiserSmooths()) native->PSSetShaderResources(internal::FAST_SH_VIEWS_SLOT, internal::FAST_SH_VIEW_COUNT, game_fast_sh_views.data());', '', 'W9'),
   @('M127', 25, $bounce, '(options.denoise ? objects->denoised_open : objects->history_open[index])', 'objects->history_open[index]', '', 'T11'),

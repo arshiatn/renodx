@@ -8,8 +8,9 @@
 // had then, with this frame's trace (t40) in it by 1 / (M + 1), or evenly while it is younger; alpha the number of frames both histories
 // hold [NV: NRD 8f54396 RELAX_TemporalAccumulation.cs.hlsl:212-219, :563-594, :614-638]. N, the long history's frames, comes with
 // LB.history = N / (N + 1); M is a fifth of it [NV: RTXPT NrdConfig.cpp:35, :39], at least 4 [NV: NRD README.md:931-934: more than the
-// frames of the history fix, 3]. A texel the Checkerboard left out (t40's alpha below 0) keeps its history and its count. Directional Light
-// Bounce: the short history of (g, w) and of the zonal amplitude (t58-t59) with the same weights and the same share.
+// frames of the history fix, 3]. A texel the Checkerboard left out (t40's alpha below 0) keeps its history; its count does not go up, and goes
+// down as the others' where only a part of it was found or the surface was seen flatter. Directional Light Bounce: the short history
+// of (g, w) and of the zonal amplitude (t58-t59) with the same weights and the same share.
 #include "./light_bounce_short_history.hlsli"
 #include "./stored_float.hlsli"
 

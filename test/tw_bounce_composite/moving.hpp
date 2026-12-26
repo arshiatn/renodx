@@ -22,14 +22,15 @@
 //  W6  the kept surfaces: the G-buffer's world normal within 4e-3, the material exactly, also with a history of 0.
 //  W7  a depth step of 5 % each second frame: plants, branches keep their history, solids and units do not; another material starts new.
 //      W7b a step of .15 of the view's height: grass that moves 2 texels a frame loses its history, still grass keeps it.
-//  W8  no views, a motion not known, one of another depth, the frame before not traced: the bytes of no motion at all.
+//  W8  no views, a motion not known, one of another depth, the frame before not traced (no history in either arm: W14 d): the bytes of no motion at all.
 //  W9  t60 to t64, t67 and t68, the targets and the depth buffer are the game's again, also with Directional Light Bounce and the Denoiser; with
 //      "debug" the debug layer says nothing.
 //  W11 the marks: a unit's, grass' and a branch's draw 0x20, 0x10, 0x30 for the history alone; none with the row off or paths under RR.
 //  W17 the history is 25 / 60 of a second long, 5 to 60 frames, at most by 121 a second: 5, 8, 19, 25, 42, 50 frames at 10, 20, 45, 60, 100, 240 a second.
-//  W12 a view half as large: its first frame reads the old picture at the same place; nothing past its edge from the second on.
+//  W12 a view half as large: its first frame reads the old picture at the same place, and counts on: seen from the last camera at the last view's
+//      size nothing of it was flatter; nothing past its edge from the second on.
 //  W13 after a resolved bounce one frame without Multi-Bounce. W14 a camera cut keeps nothing; the count goes on after it and after RR; c Checkerboard in the
-//      first frame that keeps a history, behind frames without one: what it kept is there.
+//      first frame that keeps a history, behind frames without one: what it kept is there; d two frames that traced nothing: as a cut.
 //  W15 the prepare's Multi-Bounce and Checkerboard, both of one frame, in every scene of W2, W5, W7, W7b and W12, and at the border of two
 //      materials: a painted history comes back as the four texels that count make it, or not at all, on 99 % of each scene's texels (of the
 //      border's by themselves). The shader's faults, one in each of its callers: Callers().
@@ -1360,7 +1361,7 @@ void SlotsAgain(bool debug) {
       told->GetMessage(index, message, &bytes);
       if (message->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
       // The apply's overlay sampler where the draw has no overlay (bar 23): nothing samples it.
-      if (message->ID == D3D11_MESSAGE_ID_DEVICE_DRAW_SAMPLER_NOT_SET) continue;
+      if (message->ID == D3D11_MESSAGE_ID_DEVICE_DRAW_SAMPLER_NOT_SET && std::strstr(message->pDescription, "Slot 15") != nullptr) continue;
       if (++said <= 5) std::printf("  the debug layer: %s\n", message->pDescription);
     }
   }
@@ -1443,7 +1444,7 @@ void SmallerView() {
     return shot;
   };
   for (size_t frame = 0; frame < 30; ++frame) Show(ball(false));
-  Paint([](UINT x, UINT y) { return std::array<float, 3>{static_cast<float>(x & 1u), static_cast<float>(y & 1u), 1.f}; }, 30.f);
+  Paint([](UINT x, UINT y) { return std::array<float, 3>{static_cast<float>(x & 1u), static_cast<float>(y & 1u), 1.f}; }, 20.f);  // no more than it holds: a shorter one shows
   Show(ball(true));
   const auto shown = History();
   const auto counts = CountWords();
@@ -1547,6 +1548,27 @@ void AfterOthers() {
   Bar(24, cut_off == 0 && kept == 0 && prepared[0] == prepared[1] && after[0] > 100000 && after[1] * 100 >= after[0] * 99,
       Text("W14 a: the cut's frame: %zu texels not this frame's trace alone, %zu kept, Multi-Bounce's light %s; the next one: a count of 2 on %zu of %zu", cut_off, kept,
            prepared[0] == prepared[1] ? "none" : "THERE", after[1], after[0]));
+
+  // Two frames between that traced nothing (a loading screen).
+  Open(3840, 2160, 4);
+  for (size_t frame = 0; frame < 11; ++frame) {
+    Shot shot = Walk(frame, 30., 0., false, false);
+    shot.traced = true;
+    shot.sun = 1.f;
+    shot.checkerboard = 1.f;
+    shot.bounces = 1.f;
+    if (frame == 10) module::runtime.frame += 2;
+    Show(shot);
+  }
+  const Kept behind = Keep();
+  size_t there = 0;
+  size_t older = 0;
+  for (size_t index = 0; index < behind.told.size(); ++index) {
+    if (behind.told[index][0] == 0.f) continue;
+    ++there;
+    older += behind.light[index] != behind.traced[index] || Un(behind.counts[index]) != 1.f ? 1 : 0;
+  }
+  Bar(24, there > 100000 && older == 0, Text("W14 d: behind two frames without a trace %zu of %zu texels are not this frame's trace alone", older, there));
 
   // Ray Reconstruction on for three frames: no history, Multi-Bounce on.
   Open(3840, 2160, 4);
