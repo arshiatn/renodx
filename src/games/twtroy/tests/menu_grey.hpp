@@ -196,6 +196,7 @@ inline int Run(int argc, char** argv) try {
     failures += condition ? 0 : 1;
   };
 
+  res::upgrade::Use(DLL_PROCESS_ATTACH);  // the resource records
   ConfigureAddon();
   const format grey = WrittenFormat(FS_GREY, format::r10g10b10a2_unorm);
   check(grey == format::r16g16b16a16_float, "records: the grey picture is written in 16 bits");
