@@ -55,8 +55,9 @@
 //              difference's mean within 3 of its standard errors + 1 % of the light. Every late pixel traced (w 1), no other touched; a request that
 //              does not ask, one of another frame: nothing written.
 //              Without bed=1 both are at one place in one frame. bed=1: the G-buffer surface's frames first, then the late surface over the ground
-//              2 m under it with the same frame numbers; the ground's own light must be another one. bed=1 reuse=1: those frames with ReSTIR GI,
-//              whose reservoirs the late surface has no part in. sharc=1: with the SHaRC Radiance Cache. reflect=1: a reflections request in
+//              2 m under it with the same frame numbers, the traced ground 1 m lower, in neither picture; the ground's own light must be another
+//              one. bed=1 reuse=1: those frames with ReSTIR GI, whose reservoirs the late surface has no part in. sharc=1: with the SHaRC
+//              Radiance Cache. reflect=1: a reflections request in
 //              between, as the game has it. slope=1: the late surface's drawn normal 40 degrees off its triangle's, away from the camera, on what
 //              is seen at 15 degrees or less; the G-buffer surface has that normal bent by the reflection's height alone (BentTilt).
 //              fault=bed must fail here too (the light of the surface behind). So must slope=1 with a helper of CONTROL_LATE_NORMAL_NOT_BENT.
@@ -375,7 +376,9 @@ int main(int argc, char** argv) {
       corners.push_back({static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), 1.f});
     }
   };
-  quad(eye[0] - 500.0, eye[2] - 500.0, eye[0] + 500.0, eye[2] + 500.0, 0.0);
+  // case=bounce bed=1: 1 m under the picture's ground, or a path that lands on it takes its light from the picture where the ground is drawn and
+  // from the scene where the plate is (rt_path.hlsli HitLight): two lights of one place, 1 % apart on the mean.
+  quad(eye[0] - 500.0, eye[2] - 500.0, eye[0] + 500.0, eye[2] + 500.0, ((bounces && bed) ? -1.0 : 0.0));
   quad(caster[0], caster[1], caster[2], caster[3], caster_y);
   if (turns) quad(eye[0] - 8.0, eye[2] + 2.0, eye[0] + 8.0, eye[2] + 20.0, 0.5);  // something near the ground for its ambient occlusion
   if (bounces) {
