@@ -216,6 +216,9 @@ $mutantList = @(
   @{ Name = 'M10'; Kills = 'B11'; Old = '    if (choice != 0 && runtime.display_width != 0 && (upscaled || runtime.render_width < runtime.display_width)) {'
      New = '    if (choice != 0 && runtime.display_width != 0 && runtime.render_width < runtime.display_width) {' },
   @{ Name = 'M11'; Kills = 'B12'; Old = '!continued || input_changed,'; New = '!continued,' },
+  # R-2322a N5: the frame's gamma left out of what starts the history again; the setting's in place of the one that is read.
+  @{ Name = 'G1'; Kills = 'B12d'; Old = "      .frame_gamma = (scene_linear ? 0.f : frame_gamma),`n"; New = '' },
+  @{ Name = 'G2'; Kills = 'B12d'; Old = '      .frame_gamma = (scene_linear ? 0.f : frame_gamma),'; New = '      .frame_gamma = runtime.settings.frame_gamma,' },
   # R-972: the engine's word left out of the frame's flag; the frame's number a frame behind.
   @{ Name = 'M48'; Kills = 'B12c'; Old = '  camera_cut::frame_cut.store(cut, std::memory_order_relaxed);'; New = '  camera_cut::frame_cut.store(measure.cut, std::memory_order_relaxed);' },
   @{ Name = 'M49'; Kills = 'B12c'; Old = 'camera_cut::frame_number.store(static_cast<uint32_t>(runtime.frame),'; New = 'camera_cut::frame_number.store(static_cast<uint32_t>(runtime.frame - 1),' },

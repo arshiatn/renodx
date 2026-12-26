@@ -26,6 +26,8 @@
 // B12 one history reset on a camera cut, a preset change that changes the exposure, and none on a steady frame.
 // B12c (R-972, C2a) the engine's own word for a cut, a 5 m jump the limit does not see: DLSS's reset and frame generation's on
 //     that very frame, on the next none; the same jump without the word, or the word without a move: none.
+// B12d (R-2322a N5) after the tone mapper, another frame gamma (Gamma Correction, 2.0 to 2.2) at Square Root: one history reset, on DLSS
+//     and on Ray Reconstruction; none where that gamma is not read: t00's light, DLSS Input at Linear, before the tone mapper.
 // B14 a Debug View at 50 %: over the whole display; the same evaluations as without.
 // B15 from a cold start at 50 %: every evaluation asks for the same feature (size, preset, exposure): one is ever made.
 // B15c (R-2647) the sizes asked for are those of the feature in use alone: Ray Reconstruction's once, when it is picked; none on the way
@@ -3658,6 +3660,49 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
     from = evaluations.size();
     for (int index = 0; index < 3; ++index) frame(half, scene);
     CHECK("B12", evaluations.size() == from + 3 && resets(from) == 1 && evaluations[from].reset);
+  }
+
+  // B12d.
+  {
+    struct Case { const char* name; bool before_tone_map; bool root; bool linear_frame; bool reconstruct; bool restarts; };
+    for (const Case& one : {Case{"DLSS", false, true, false, false, true}, Case{"Ray Reconstruction", false, true, true, true, true},
+                            Case{"t00's light", false, true, true, false, false}, Case{"DLSS Input at Linear", false, false, false, false, false},
+                            Case{"before the tone mapper", true, true, false, false, false}}) {
+      aa::Settings settings = native;
+      settings.before_tone_map = one.before_tone_map;
+      settings.tone_mapped_root = one.root;
+      settings.linear_frame = one.linear_frame;
+      settings.ray_reconstruction = one.reconstruct;
+      settings.frame_gamma = 2.f;
+      cold();
+      const auto frames = [&](int count) {
+        const size_t from = evaluations.size();
+        for (int index = 0; index < count; ++index) {
+          present(settings);
+          sun_draw();
+          if (one.reconstruct) runtime.objects.guides_frame = runtime.frame;  // its guides, of no matter here
+          if (one.before_tone_map) {
+            read(LUMA, scene.srv.Get(), downsample.rtv.Get());
+            read(T00, scene.srv.Get(), output.rtv.Get());
+          }
+          context->OMSetRenderTargets(1, output.rtv.GetAddressOf(), nullptr);
+          aa::OnTonemapDrawn(&commands);
+        }
+        return std::vector<Evaluation>(evaluations.begin() + from, evaluations.end());
+      };
+      const auto resets = [](const std::vector<Evaluation>& ran) { return std::ranges::count_if(ran, [](const Evaluation& evaluation) { return evaluation.reset; }); };
+      frames(5);
+      const auto steady = frames(3);
+      settings.frame_gamma = 2.2f;
+      const auto changed = frames(3);
+      const bool right = steady.size() == 3 && resets(steady) == 0 && changed.size() == 3 && changed.back().ray_reconstruction == one.reconstruct
+                         && resets(changed) == (one.restarts ? 1 : 0) && changed.front().reset == one.restarts;
+      if (!right) {
+        std::printf("  B12d: %s: %zu + %zu evaluations, %td + %td resets\n", one.name, steady.size(), changed.size(), resets(steady), resets(changed));
+      }
+      CHECK("B12d", right);
+    }
+    cold();
   }
 
   // B14.

@@ -2,7 +2,10 @@
 // Half / Quarter fill, from this tree) on 64 frames of a 4K water view made on the GPU (g3.cs main: the inputs the
 // reflection draw hands it, and the exact frame: the reflection's mean over the game's jitter, no noise), each output
 // judged against the exact frame (g3.cs metrics).
-// tests.exe <repo root>
+// tests.exe <repo root> [edge]   (edge: the bars EDGE alone)
+// EDGE (R-2340a N8): at 50 % the denoiser's result does not hang on what the history's texture holds past the frame's part, with the
+// last frame a third of a pixel to the right and below; at 100 % it is the sampler's own clamp, within one R16F step. Control: the
+// line without the hold hangs on it at 50 %.
 // Frames: still camera to 31 (a rider moving 0.25 m a frame all along), a 0.2 degree a frame pan from 32, a ship
 // entering at 40 (10 m a frame, stops at 48: covers and uncovers the backdrop), a camera cut at 52 (100 m sideways).
 // The game's noise sources: moving wave normals (a tilt bracket of 0.5 / 2 / 5 degrees a frame until GB-1 reads the
@@ -91,11 +94,19 @@ void Check(bool condition, const std::string& what) {
 }
 
 ComPtr<ID3D11ComputeShader> Compile(ID3D11Device* device, const std::filesystem::path& path, const char* entry,
-                                    const D3D_SHADER_MACRO* macros = nullptr) {
+                                    const D3D_SHADER_MACRO* macros = nullptr, const std::pair<std::string, std::string>& change = {}) {
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
   std::ifstream file(path, std::ios::binary);
-  const std::string source(std::istreambuf_iterator<char>(file), {});
+  std::string source(std::istreambuf_iterator<char>(file), {});
+  if (!change.first.empty()) {
+    const size_t at = source.find(change.first);
+    if (at == std::string::npos || source.find(change.first, at + 1) != std::string::npos) {
+      std::printf("FAIL: %s: the text to change is not there exactly once\n", path.filename().string().c_str());
+      std::exit(1);
+    }
+    source.replace(at, change.first.size(), change.second);
+  }
   RelativeInclude include(path.parent_path());
   const HRESULT result = D3DCompile(source.data(), source.size(), path.filename().string().c_str(), macros, &include,
                                     entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(),
@@ -512,6 +523,92 @@ std::vector<uint64_t> RunCase(Gpu* gpu, const Case& c, int frames, std::vector<u
   return sums;
 }
 
+// EDGE: the history read within the frame's part of its texture.
+void HistoryEdge(Gpu* gpu, const std::filesystem::path& resolve) {
+  using DirectX::PackedVector::XMConvertFloatToHalf;
+  constexpr size_t VALUES = static_cast<size_t>(WIDTH) * HEIGHT * 4;
+  const ComPtr<ID3D11ComputeShader> without_hold =
+      Compile(gpu->device, resolve, "main", nullptr, {"clamp(history_uv * g_size, 0.5f, g_size - 0.5f)", "(history_uv * g_size)"});
+  const auto upload = [&](const Surface& surface, const auto& values, UINT row_bytes) {
+    gpu->context->UpdateSubresource(surface.texture.Get(), 0, nullptr, values.data(), row_bytes, 0);
+  };
+  uint32_t state = 1;
+  const auto random = [&state] {
+    state = (state * 1664525u) + 1013904223u;
+    return static_cast<float>(state >> 8) / 16777216.f;
+  };
+  std::vector<uint16_t> texels(VALUES);
+  for (uint16_t& value : texels) value = XMConvertFloatToHalf(random());
+  upload(gpu->reflection, texels, WIDTH * 8);
+  // Every pixel traced, its hit on the surface itself: the history lies where the pixel was.
+  std::vector<uint16_t> hits(VALUES / 2);
+  for (size_t at = 1; at < hits.size(); at += 2) hits[at] = XMConvertFloatToHalf(1.f);
+  upload(gpu->hit, hits, WIDTH * 4);
+  upload(gpu->depth, std::vector<float>(VALUES / 4, 0.5f), WIDTH * 4);
+  for (uint16_t& value : texels) value = XMConvertFloatToHalf(random());
+
+  constexpr Matrix IDENTITY = {{{1., 0., 0., 0.}, {0., 1., 0., 0.}, {0., 0., 1., 0.}, {0., 0., 0., 1.}}};
+  for (const float scale : {0.5f, 1.f}) {
+    const std::array<float, 2> view = {WIDTH * scale, HEIGHT * scale};
+    // The world is the clip space; the last frame's a third of a pixel to the right and below.
+    CameraRegisters camera = {};
+    PutMatrix(camera.data(), 5, {{{1., 0., 0., 0.}, {0., 1., 0., 0.}, {0., 0., 0., 1.}, {0., 0., 1., 0.}}});
+    PutMatrix(camera.data(), 21, IDENTITY);
+    Matrix moved = IDENTITY;
+    moved[3][0] = 2. / 3. / view[0];
+    moved[3][1] = -2. / 3. / view[1];
+    CameraRegisters previous = {};
+    PutMatrix(previous.data(), 9, moved);
+    const ResolveSettings settings = {.size = view, .inverse_size = {1.f / view[0], 1.f / view[1]}, .denoise = 1.f, .history_weight = HISTORY_WEIGHT,
+                                      .texture_inverse_size = {1.f / WIDTH, 1.f / HEIGHT}};
+    gpu->context->UpdateSubresource(gpu->camera.Get(), 0, nullptr, camera.data(), 0, 0);
+    gpu->context->UpdateSubresource(gpu->previous_camera.Get(), 0, nullptr, previous.data(), 0, 0);
+    gpu->context->UpdateSubresource(gpu->settings.Get(), 0, nullptr, &settings, 0, 0);
+    // The frame's part of the result with `outside` in the history past that part.
+    const auto run = [&](ID3D11ComputeShader* shader, float outside) {
+      std::vector<uint16_t> history = texels;
+      for (size_t at = 0; at < VALUES; ++at) {
+        if (static_cast<float>((at / 4) % WIDTH) >= view[0] || static_cast<float>(at / 4 / WIDTH) >= view[1]) history[at] = XMConvertFloatToHalf(outside);
+      }
+      upload(gpu->results[0], history, WIDTH * 8);
+      Run(gpu->context, shader, {gpu->camera.Get(), gpu->previous_camera.Get(), gpu->settings.Get()},
+          {gpu->reflection.view.Get(), gpu->hit.view.Get(), gpu->depth.view.Get(), gpu->results[0].view.Get()}, {gpu->results[1].uav.Get()});
+      return Read<uint16_t>(gpu->device, gpu->context, gpu->results[1].texture.Get(), VALUES, WIDTH * 8);
+    };
+    // Pixels of the frame's part more than `steps` R16F steps apart (no value is negative), and those of them off its last row and column.
+    const auto apart = [&](const std::vector<uint16_t>& a, const std::vector<uint16_t>& b, int steps) {
+      std::array<size_t, 2> pixels = {};
+      for (size_t y = 0; y < static_cast<size_t>(view[1]); ++y) {
+        for (size_t x = 0; x < static_cast<size_t>(view[0]); ++x) {
+          const size_t at = ((y * WIDTH) + x) * 4;
+          bool other = false;
+          for (size_t k = 0; k < 3; ++k) other |= std::abs(int{a[at + k]} - int{b[at + k]}) > steps;
+          if (!other) continue;
+          ++pixels[0];
+          if (x + 1 < static_cast<size_t>(view[0]) && y + 1 < static_cast<size_t>(view[1])) ++pixels[1];
+        }
+      }
+      return pixels;
+    };
+    const std::vector<uint16_t> held = run(gpu->resolve.Get(), 0.f);
+    const std::vector<uint16_t> loose = run(without_hold.Get(), 0.f);
+    // The history is read at all: the result is not this frame's reflection alone.
+    const size_t blended = apart(held, Read<uint16_t>(gpu->device, gpu->context, gpu->reflection.texture.Get(), VALUES, WIDTH * 8), 1)[0];
+    Check(blended > static_cast<size_t>(view[0] * view[1] / 2.f), "EDGE: the history is blended in (" + std::to_string(blended) + " pixels)");
+    if (scale == 1.f) {
+      const size_t other = apart(held, loose, 1)[0];
+      Check(other == 0, "EDGE 100 %: as the sampler's own clamp (" + std::to_string(other) + " pixels apart)");
+      continue;
+    }
+    const size_t held_apart = apart(held, run(gpu->resolve.Get(), 1000.f), 0)[0];
+    Check(held_apart == 0, "EDGE 50 %: nothing from past the frame's part (" + std::to_string(held_apart) + " pixels)");
+    const auto loose_apart = apart(loose, run(without_hold.Get(), 1000.f), 0);
+    Check(loose_apart[0] > 0 && loose_apart[1] == 0,
+          "CONTROL EDGE: without the hold the last row and column hang on it (" + std::to_string(loose_apart[0]) + " pixels, "
+              + std::to_string(loose_apart[1]) + " elsewhere)");
+  }
+}
+
 // The root mean square over frames [first, last] of the error sums `error` over the pixel counts `pixels`, adding
 // `error2` / `pixels2` when given (>= 0). NaN: no pixels (fails every check's comparison, printed n/a).
 double Rms(const std::vector<uint64_t>& sums, int first, int last, int pixels, int error, int pixels2 = -1,
@@ -552,7 +649,7 @@ int Recovery(const std::vector<uint64_t>& arm, const std::vector<uint64_t>& a, i
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::printf("usage: tests.exe <repo root>\n");
+    std::printf("usage: tests.exe <repo root> [edge]\n");
     return 2;
   }
   ComPtr<ID3D11Device> device;
@@ -630,6 +727,12 @@ int main(int argc, char** argv) {
     ComPtr<ID3D11SamplerState> sampler;
     Must(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf()), "the linear clamp sampler");
     context->CSSetSamplers(0, 1, sampler.GetAddressOf());
+  }
+
+  HistoryEdge(&gpu, root / "src\\games\\twattila\\ssr_resolve.cs_5_0.hlsl");
+  if (argc > 2) {
+    std::printf("%s\n", (failures == 0) ? "ALL OK" : "FAILED");
+    return (failures == 0) ? 0 : 1;
   }
 
   std::printf("G3 (R-690): ssr_resolve.cs on %d frames at %u x %u%s\n", frames, WIDTH, HEIGHT,
