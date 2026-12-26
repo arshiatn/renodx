@@ -633,8 +633,8 @@ int main(int argc, char** argv) {
     std::printf("   the bounce's requests alone decide on its history: %s\n", own_requests ? "yes" : "NO");
     const bool ordered = in_order({"bool EnsureGi(", "if (!WaitFor(own_value_)) return false;", "gi_reservoirs_.Reset();", "surfaces || Texture(", "UploadNeighborOffsets(list, gi_offsets_.Get()",
                                    "CreateUnorderedAccessView(gi_reservoirs_.Get()"})
-                         && in_order({"di_reservoirs_ = Buffer(", "failed = \"tile members\"", "failed = \"ray origins\"", "failed = \"light surface's copy\"",
-                                      "UploadNeighborOffsets(list, di_offsets_.Get()", "di_offsets_.Reset();"});
+                         && in_order({"bool EnsureDi(", "if (!WaitFor(own_value_)) return false;", "failed = \"tile members\"", "failed = \"reservoirs\"", "failed = \"ray origins\"",
+                                      "failed = \"light surface's copy\"", "UploadNeighborOffsets(list, di_offsets_.Get()", "DropDi();", "WriteNullDiViews();"});
     std::printf("   the offsets' copies last, the views after the wait: %s\n", ordered ? "yes" : "NO");
     const bool filtered = in_order({"(((gi_off & (2u | 64u | 128u)) == 0) ? GI_FILTER_SHOWN : 0u)",
                                     "(((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? GI_FILTER_RECONSTRUCTED : 0u)"});
