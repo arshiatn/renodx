@@ -132,6 +132,19 @@ int main() {
       check(stands(0, row.key, released), key + std::to_string(released) + ", chosen after the update: stays");
     }
   }
+  // Ray Reconstruction, saved in the released list (Off, NVIDIA's, D, E, F): Off, the old default, goes on, F stays F; an Off chosen after
+  // the update stays.
+  for (const auto& [released, now] : {std::pair{0.f, 1.f}, std::pair{1.f, 1.f}, std::pair{2.f, 1.f}, std::pair{3.f, 1.f}, std::pair{4.f, 2.f}}) {
+    config.clear();
+    save(0, "AntiAliasingRayReconstruction", released);
+    save(2, "AntiAliasingRayReconstruction", released);
+    Start();
+    check(stands(0, "AntiAliasingRayReconstruction", now) && stands(1, "AntiAliasingRayReconstruction", 1.f) && stands(2, "AntiAliasingRayReconstruction", now),
+          "AntiAliasingRayReconstruction " + std::to_string(released) + " -> " + std::to_string(now));
+    save(0, "AntiAliasingRayReconstruction", 0.f);
+    Start();
+    check(stands(0, "AntiAliasingRayReconstruction", 0.f), "AntiAliasingRayReconstruction Off, chosen after the update: stays");
+  }
 #if defined(TRACED_GI_FORM)
   for (const float saved : {10.f, 50.f, 200.f, 1000.f}) {
     config.clear();

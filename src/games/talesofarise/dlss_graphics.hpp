@@ -2535,7 +2535,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
         .guides = helper_reflections || (helper_rays_installed && twattila::rt_scene::internal::TraceTakesGuides(all_rays, all_rays.nrd, false)),
         .reflections = helper_reflections,
         .upscaler = upscaling ? requested_upscaler.load() + 1 : 0u,
-        .ray_reconstruction = aa.ray_reconstruction ? aa.ray_reconstruction_preset + 1 : 0u,
+        // Ray Reconstruction only with something ray-traced, as in every game with the page.
+        .ray_reconstruction = (aa.ray_reconstruction && twattila::rt_scene::RaysBesideSpecularOcclusion(all_rays)) ? aa.ray_reconstruction_preset + 1 : 0u,
         .reflection_distance_hint = aa.reflection_distance_hint,
         .frame_format = twattila::frame_generation::Format(),
         .frame_backend = aa.frame_backend,

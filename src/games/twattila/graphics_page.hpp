@@ -370,12 +370,14 @@ inline void ChooseReflections(int method) {
 constexpr const char* LEVEL_KEY = "RayTracingQuality";             // the level last chosen (QualityLevel); Custom is never saved
 constexpr const char* LEVEL_TABLE_KEY = "RayTracingQualityTable";  // the table its rows were written with; 0: no key yet
 constexpr const char* LEVEL_REFLECTIONS_KEY = "RayTracingQualityReflections";  // 1 at Low: it took the ray-traced reflections
+constexpr const char* LEVEL_CAUSTICS_KEY = "RayTracingQualityCaustics";  // 1 at Low: it took Water Caustics
 
-// RT/PT Quality's three saved rows, and what RunLevelRule needs. All of it on the present's thread, as the page.
+// RT/PT Quality's four saved rows, and what RunLevelRule needs. All of it on the present's thread, as the page.
 struct LevelState {
   float chosen = LEVEL_NONE;
   float table = 0.f;
   float took_reflections = 0.f;
+  float took_caustics = 0.f;
   bool rule_due = true;  // at the start and after each change of slot
   std::optional<Bindings> page;
 
@@ -384,7 +386,7 @@ struct LevelState {
 static LevelState level_state;
 
 // Whether a row stands as `level` writes it. One the game or the card lacks is not asked. Ray Reconstruction: both of its steps are
-// on, and at Low it is ReSTIR PT's to have (WriteLevel). Reflections at Low alone: above it their method is the player's.
+// on, and at Low it is ReSTIR PT's to have (WriteLevel). Reflections and Water Caustics at Low alone: above it they are the player's.
 inline bool FitsRow(const Bindings& b, const LevelRow& row, int level) {
   const Setting* setting = renodx::utils::settings::FindSetting(std::string(row.key));
   if (setting == nullptr) return true;
@@ -392,7 +394,7 @@ inline bool FitsRow(const Bindings& b, const LevelRow& row, int level) {
   if (row.key == RECONSTRUCTION_ROW) {
     return !dlaa_bridge::OnNvidia() || (wanted == 0.f && GiMethodOf(b) == GI_UNIFIED) || (wanted != 0.f) == (setting->GetValue() != 0.f);
   }
-  return (row.key == REFLECTIONS_ROW && level != LEVEL_LOW) || setting->GetValue() == wanted;
+  return (level != LEVEL_LOW && (row.key == REFLECTIONS_ROW || row.key == CAUSTICS_ROW)) || setting->GetValue() == wanted;
 }
 
 // Whether the settings stand as `level` of `table` writes them.
@@ -413,7 +415,7 @@ inline void WriteLevel(const Bindings& b, int level) {
       if (value == 0.f && GiMethodOf(b) != GI_UNIFIED) {
         values.emplace_back(row.key, 0.f);
       } else if (b.aa->ray_reconstruction == 0.f) {
-        values.emplace_back(row.key, 2.f);
+        values.emplace_back(row.key, 1.f);
       }
     } else if (row.key == REFLECTIONS_ROW) {
       if (level == LEVEL_LOW && ReflectionMethodOf(b) == REFLECTION_RAYS) {
@@ -424,6 +426,16 @@ inline void WriteLevel(const Bindings& b, int level) {
           ChooseReflections(REFLECTION_RAYS);
         }
         values.emplace_back(LEVEL_REFLECTIONS_KEY, 0.f);
+      }
+    } else if (row.key == CAUSTICS_ROW) {
+      if (!FitsRow(b, row, level)) {  // at Low alone
+        values.emplace_back(row.key, value);
+        values.emplace_back(LEVEL_CAUSTICS_KEY, 1.f);
+      } else if (leaves_low) {
+        if (level_state.took_caustics != 0.f) {
+          values.emplace_back(row.key, b.water_caustics_preset);
+        }
+        values.emplace_back(LEVEL_CAUSTICS_KEY, 0.f);
       }
     } else {
       values.emplace_back(row.key, value);
@@ -474,6 +486,7 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
     return gi >= GI_FIRST_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f;
   }
   if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, unified);
+  // Water Caustics is no ray's: Low is not offered for it alone.
   return key == "PathTracedUnifiedQuality" && restir_pt;
 }
 
@@ -540,11 +553,12 @@ inline void RunLevelRule() {
   }
   // A row that joined since: the slot's section holds it only if somebody wrote it there (every save writes every row). One that stood
   // before it joined is in every section: untouched while it is at its default.
-  const bool new_rows_untouched = own == nullptr || std::ranges::all_of(newest.rows, [own](const LevelRow& row) {
+  const bool new_rows_untouched = own == nullptr || std::ranges::all_of(newest.rows, [own, level](const LevelRow& row) {
     float saved = 0.f;
     const Setting* setting = renodx::utils::settings::FindSetting(std::string(row.key));
     return setting == nullptr || std::ranges::find(own->rows, row.key, &LevelRow::key) != own->rows.end()
            || (row.stood && setting->IsUsingDefault())
+           || (row.key == CAUSTICS_ROW && level != LEVEL_LOW)  // the player's there: WriteLevel leaves it
            || !reshade::get_config_value(nullptr, renodx::utils::settings::GetCurrentPresetName().c_str(), std::string(row.key).c_str(), saved);
   });
   if (own != nullptr && own != &newest && new_rows_untouched) {
@@ -691,6 +705,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   ClearSavedRows(1, {"AntiAliasingTextureLodBiasTrilinear", "ssao_auto_thickness", "light_bounce_auto_thickness"}, "GraphicsPageRevision");
   ClearSavedRows(2, {"Reflex"}, "GraphicsPageRevision");
   MoveSavedRayReconstruction();
+  // 2, on by default: a saved Off is the old default's, since every save writes every row. An Off chosen after this start stays.
+  ClearSavedRows(2, {"AntiAliasingRayReconstruction"}, "RayReconstructionRevision", [](const std::string& preset) {
+    float saved = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "AntiAliasingRayReconstruction", saved) && saved != 0.f;
+  });
   if (b.fog_shadows_defaulted_on) {
     ClearSavedRows(1, {"RayTracedFogShadows", "RayTracedSpecularOcclusion"}, "GraphicsPageFogRevision", [](const std::string& preset) {
       constexpr std::array<const char*, 5> TRACED_METHODS = {"RayTracedSunShadows", "RayTracedAmbientOcclusion", "RayTracedPathAmbient",
@@ -1011,7 +1030,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     page.Take({.match = "AntiAliasingRayReconstruction", .section = section, .shown = dlss, .label = "DLSS Ray Reconstruction",
                .tooltip = "NVIDIA's denoiser for everything ray-traced: much less noise, heavier than DLSS alone. Rests without ray tracing.\n"
-                          "NVIDIA's Default: the preset NVIDIA picks. F: the one the RT/PT button sets.\n"
+                          "NVIDIA's Default (default): the preset NVIDIA picks. F: always preset F.\n"
                           "Needs nvngx_dlssd.dll next to nvngx_dlss.dll."});
     page.Take({.match = "FrameGeneration", .section = section, .shown = upscaling, .label = "Frame Generation (Experimental)",
                .tooltip = "Frames shown per rendered frame: smoother, with a little more input lag. V-Sync works with it; off: less lag.\n"
@@ -1218,7 +1237,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           apply();
           Values values = {{LEVEL_KEY, static_cast<float>(level)}, {LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number)}};
           if (undoes_low && dlaa_bridge::OnNvidia() && b.aa->ray_reconstruction == 0.f) {
-            values.emplace_back("AntiAliasingRayReconstruction", 2.f);
+            values.emplace_back("AntiAliasingRayReconstruction", 1.f);
           }
           if (undoes_low || level == LEVEL_HIGH) {
             values.emplace_back("AntiAliasingEffectsAtOutput", 1.f);
@@ -1262,12 +1281,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       if (key == "WaterCaustics") value = b.water_caustics_preset;
     }
     auto* rays_preset = preset_button("RT/PT", b.texts->rays_tooltip, rays_values);
-    // Ray Reconstruction where it was off: the presets leave the rest of the upscaler alone, and without it the rays have
-    // only the built-in denoisers (ATN 2026-11-01: grass shadows flickering when moving). 2: F, as ATN plays. It follows the
+    // Ray Reconstruction where the player had it off: the presets leave the rest of the upscaler alone, and without it the rays
+    // have only the built-in denoisers (ATN 2026-11-01: grass shadows flickering when moving). 1: the row's default. It follows the
     // GPU, not the method: RT/PT pressed under TAA with DLSS chosen later keeps it; it does nothing off DLSS (AaSettings).
     rays_preset->on_change = [apply = rays_preset->on_change, b, nvidia] {
       apply();
-      if (nvidia() && b.aa->ray_reconstruction == 0.f) renodx::utils::settings::UpdateSettings({{"AntiAliasingRayReconstruction", 2.f}});
+      if (nvidia() && b.aa->ray_reconstruction == 0.f) renodx::utils::settings::UpdateSettings({{"AntiAliasingRayReconstruction", 1.f}});
     };
     page.Add(with_level(rays_preset, LEVEL_HIGH));
     if (b.quality_levels) {
@@ -1304,9 +1323,19 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .max = 1.f,
       });
+      settings->push_back(new Setting{
+          .key = LEVEL_CAUSTICS_KEY,
+          .binding = &level_state.took_caustics,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "RT/PT Quality's Water Caustics",
+          .section = section,
+          .max = 1.f,
+      });
       page.Keep(LEVEL_KEY);
       page.Keep(LEVEL_TABLE_KEY);
       page.Keep(LEVEL_REFLECTIONS_KEY);
+      page.Keep(LEVEL_CAUSTICS_KEY);
       // Its places are made at each draw: the offered levels, the one in use, and Custom only while it is so. At a Low that took the
       // reflections it stays live with nothing left that is ray-traced: the way back to them.
       const auto live = [ray_traced] { return ray_traced() || level_state.took_reflections != 0.f; };
@@ -1343,13 +1372,14 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         quality->tooltip = !live() ? "Turn ray tracing on first: RT/PT above."
                            : LOW_WITHOUT_RAY_RECONSTRUCTION
                                ? "How much ray tracing costs and shows. High: the RT/PT button.\n"
-                                 "Low: for slower cards such as an RTX 3060: reflections from the screen, coarser bounced light, no Ray Reconstruction.\n"
+                                 "Low: for slower cards such as an RTX 3060: reflections from the screen, coarser bounced light, no Ray Reconstruction,\n"
+                                 "no Water Caustics.\n"
                                  "Best with Balanced or lower; DLSS Preset at NVIDIA's is faster on these cards.\n"
                                  "Medium: close to High, bounced light follows changes a little later.\n"
                                  "Ultra: one more light bounce, slower.\n"
                                  "Your upscaler and DLSS Preset stay as they are."
                                : "How much ray tracing costs and shows. High: the RT/PT button.\n"
-                                 "Low: for slower cards such as an RTX 3060: reflections from the screen.\n"
+                                 "Low: for slower cards such as an RTX 3060: reflections from the screen, no Water Caustics.\n"
                                  "Best with Balanced or lower; DLSS Preset at NVIDIA's is faster on these cards.\n"
                                  "Medium: close to High, bounced light follows changes a little later.\n"
                                  "Ultra: one more light bounce, slower.\n"

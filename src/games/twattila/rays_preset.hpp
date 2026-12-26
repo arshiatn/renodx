@@ -129,14 +129,15 @@ struct LevelTable {
 // RTXPT CommandLine.h:51]; what only pays without it (half-size bounce, effects at the render size, Basic sharing) goes with it.
 constexpr bool LOW_WITHOUT_RAY_RECONSTRUCTION = true;
 
-// The two rows that a level does not simply write (graphics_page.hpp FitsLevel, WriteLevel).
+// The three rows that a level does not simply write (graphics_page.hpp FitsLevel, WriteLevel).
 constexpr std::string_view RECONSTRUCTION_ROW = "AntiAliasingRayReconstruction";
 constexpr std::string_view REFLECTIONS_ROW = "RayTracedReflections";
+constexpr std::string_view CAUSTICS_ROW = "WaterCaustics";
 
 // Table 1. Which rows make up Low, and which step stands at which level: [OURS OP-434: no program's list can be taken whole].
 // Numbers, not RAYS_PRESET's: a released table stays as it is when the button changes (a test holds the newest High to the button).
 inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
-    {RECONSTRUCTION_ROW, {LOW_WITHOUT_RAY_RECONSTRUCTION ? 0.f : 2.f, 2.f, 2.f, 2.f}},  // 0: off, else on
+    {RECONSTRUCTION_ROW, {LOW_WITHOUT_RAY_RECONSTRUCTION ? 0.f : 1.f, 1.f, 1.f, 1.f}},  // 0: off, else on
     {"RayTracedLightBounceResolution", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 1.f : 0.f, 0.f, 0.f, 0.f}},  // [NV: the same talk, slides 60, 61]
     {"AntiAliasingEffectsAtOutput", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 0.f : 1.f, 1.f, 1.f, 1.f}},  // on, it takes the half size back
     {REFLECTIONS_ROW, {0.f, 1.f, 1.f, 1.f}},  // graphics_page.hpp WriteLevel: only where they are rays, back only where Low took them
@@ -147,6 +148,8 @@ inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
     // [NV: RTXDI FullSample UserInterface.cpp:190-327]: Ultra her Ultra. Below it the torches' own set until Fast and Medium are in and High's
     // Unbiased is held against it by picture (R-3267).
     {"RayTracedTorchQuality", {0.f, 0.f, 0.f, 2.f}},
+    // [OURS: about 1 ms near water that slower cards save (ATN 2026-12-26)] As the reflections: Low takes them, back only where it took them.
+    {CAUSTICS_ROW, {0.f, 1.f, 1.f, 1.f}},
 });
 
 // Every released table stays, the newest first: a saved level is held against the one it was written with (graphics_page.hpp

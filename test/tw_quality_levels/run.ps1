@@ -14,11 +14,15 @@ $testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:US
 $copies = Join-Path $testBuild 'copies\src\games\twattila'
 New-Item -ItemType Directory -Force -Path $copies | Out-Null
 
-# The add-on's own three lines: the row in 64-bit Attila, the rule at the present once the card's maker is read, and after a change of slot.
+# The add-on's own lines: the row in 64-bit Attila, the rule at the present once the card's maker is read, and after a change of slot; Water
+# Caustics' default, its row, RT/PT's value and the form that it is.
 $addon = [IO.File]::ReadAllText((Join-Path $twattila 'addon.cpp')).Replace("`r`n", "`n")
 foreach ($line in '.quality_levels = ATTILA64,',
   "swapchain->get_device()->get_native()));`n  twattila::graphics_page::RunLevelRule();`n",
-  "nullptr, [] {`n    twattila::display_peak::OnPresetChanged();`n    twattila::graphics_page::level_state.rule_due = true;`n  });") {
+  "nullptr, [] {`n    twattila::display_peak::OnPresetChanged();`n    twattila::graphics_page::level_state.rule_due = true;`n  });",
+  "`nconstexpr float WATER_CAUSTICS_DEFAULT = (ATTILA64 ? 1.f : 0.5f);`n",
+  "      .key = `"WaterCaustics`",`n      .binding = &twattila::water_effects::water_caustics,`n      .default_value = WATER_CAUSTICS_DEFAULT,`n",
+  '.water_caustics_preset = WATER_CAUSTICS_DEFAULT});', 'twattila::water_effects::light_from_waves = ATTILA64;') {
   if (([regex]::Matches($addon, [regex]::Escape($line))).Count -ne 1) { throw "addon.cpp: not found once: $line" }
 }
 
@@ -30,8 +34,10 @@ $mutants = @(
      Edit = 'if ((undoes_low || level == LEVEL_HIGH) && tw_level_mutant != 2) {' },
   @{ N = 3; Gate = 1; File = 'graphics_page.hpp'; What = 'Medium always offered'; Anchor = 'if (LevelsDiffer(b, LEVEL_MEDIUM, LEVEL_HIGH))'
      Edit = 'if (LevelsDiffer(b, LEVEL_MEDIUM, LEVEL_HIGH) || tw_level_mutant == 3)' },
-  @{ N = 4; Gate = 3; File = 'graphics_page.hpp'; What = 'a row left out of the match'; Anchor = '(row.key == REFLECTIONS_ROW && level != LEVEL_LOW) || setting->GetValue() == wanted;'
-     Edit = '(row.key == REFLECTIONS_ROW && level != LEVEL_LOW && tw_level_mutant != 20) || (row.key == "PathTracingBounces" && tw_level_mutant == 4) || setting->GetValue() == wanted;' },
+  @{ N = 4; Gate = 3; File = 'graphics_page.hpp'; What = 'a row left out of the match'; Anchor = '(level != LEVEL_LOW && (row.key == REFLECTIONS_ROW || row.key == CAUSTICS_ROW)) || setting->GetValue() == wanted;'
+     Edit = '(level != LEVEL_LOW && ((row.key == REFLECTIONS_ROW && tw_level_mutant != 20) || (row.key == CAUSTICS_ROW && tw_level_mutant != 47))) || (row.key == "PathTracingBounces" && tw_level_mutant == 4) || setting->GetValue() == wanted;' },
+  # 47's edit is mutant 4's line.
+  @{ N = 47; Gate = 3; File = 'graphics_page.hpp'; What = 'the caustics held above Low'; Anchor = 'static LevelState level_state;'; Edit = 'static LevelState level_state;' },
   # 20's edit is mutant 4's line.
   @{ N = 20; Gate = 3; File = 'graphics_page.hpp'; What = 'the reflections'' method held above Low'; Anchor = 'inline bool FitsLevel('; Edit = 'inline bool FitsLevel(' },
   @{ N = 5; Gate = 3; File = 'graphics_page.hpp'; What = 'the card not asked'; Anchor = 'return !dlaa_bridge::OnNvidia() || (wanted == 0.f'
@@ -67,8 +73,8 @@ $mutants = @(
      Edit = '&& (tw_level_mutant == 19 || (ShadowMethodOf(b) == SHADOW_RAYS && AoMethodOf(b) == AO_PATHS && GiMethodOf(b) == GI_PATHS && ReflectionMethodOf(b) == REFLECTION_RAYS))) {' },
   @{ N = 21; Gate = 4; File = 'graphics_page.hpp'; What = 'the rule in every frame'; Anchor = 'level_state.rule_due = false;'
      Edit = 'level_state.rule_due = (tw_level_mutant == 21);' },
-  @{ N = 22; Gate = 2; File = 'graphics_page.hpp'; What = 'the reflections left on the screen after Low'; Anchor = '} else if (leaves_low) {'
-     Edit = '} else if (leaves_low && tw_level_mutant != 22) {' },
+  @{ N = 22; Gate = 2; File = 'graphics_page.hpp'; What = 'the reflections left on the screen after Low'; Anchor = "} else if (leaves_low) {`n        if (level_state.took_reflections != 0.f) {"
+     Edit = "} else if (leaves_low && tw_level_mutant != 22) {`n        if (level_state.took_reflections != 0.f) {" },
   @{ N = 23; Gate = 4; File = 'graphics_page.hpp'; What = 'a level without its table''s number'
      Anchor = 'values.emplace_back(LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number));'
      Edit = 'if (tw_level_mutant != 23) values.emplace_back(LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number));' },
@@ -103,17 +109,43 @@ $mutants = @(
      Anchor = 'const bool ray_reconstruction = feature_settings::Reconstructing(aa);'
      Edit = 'const bool ray_reconstruction = (tw_level_mutant == 38 ? feature_settings::AaSettings(aa).ray_reconstruction : feature_settings::Reconstructing(aa));' },
   # 34's edit is mutant 33's line.
-  @{ N = 34; Gate = 4; File = 'graphics_page.hpp'; What = 'such a row moved by hand and written over'; Anchor = 'inline void RunLevelRule() {'; Edit = 'inline void RunLevelRule() {' }
+  @{ N = 34; Gate = 4; File = 'graphics_page.hpp'; What = 'such a row moved by hand and written over'; Anchor = 'inline void RunLevelRule() {'; Edit = 'inline void RunLevelRule() {' },
+  # defaults_1226 (12-26).
+  @{ N = 40; Gate = 2; File = 'graphics_page.hpp'; What = 'caustics given back that Low never took'; Anchor = 'if (level_state.took_caustics != 0.f) {'
+     Edit = 'if (level_state.took_caustics != 0.f || tw_level_mutant == 40) {' },
+  @{ N = 41; Gate = 2; File = 'graphics_page.hpp'; What = 'RT/PT writes over the player''s model'; Anchor = 'if (nvidia() && b.aa->ray_reconstruction == 0.f) renodx'
+     Edit = 'if (nvidia() && (b.aa->ray_reconstruction == 0.f || tw_level_mutant == 41)) renodx' },
+  @{ N = 42; Gate = 7; File = 'feature_settings.hpp'; What = 'Ray Reconstruction off for a new player'; Anchor = ".default_value = 1.f,`n        .label = `"Ray Reconstruction (Experimental)`","
+     Edit = ".default_value = (tw_level_mutant == 42 ? 0.f : 1.f),`n        .label = `"Ray Reconstruction (Experimental)`"," },
+  @{ N = 43; Gate = 7; File = 'graphics_page.hpp'; What = 'its saved Off left there'; Anchor = 'ClearSavedRows(2, {"AntiAliasingRayReconstruction"}'
+     Edit = 'if (tw_level_mutant != 43) ClearSavedRows(2, {"AntiAliasingRayReconstruction"}' },
+  @{ N = 44; Gate = 7; File = 'graphics_page.hpp'; What = 'a saved F cleared with it'; Anchor = '"AntiAliasingRayReconstruction", saved) && saved != 0.f;'
+     Edit = '"AntiAliasingRayReconstruction", saved) && saved != 0.f && tw_level_mutant != 44;' },
+  @{ N = 45; Gate = 4; File = 'graphics_page.hpp'; What = 'a saved RT/PT held up by the caustics'; Anchor = '|| (row.key == CAUSTICS_ROW && level != LEVEL_LOW)'
+     Edit = '|| (row.key == CAUSTICS_ROW && level != LEVEL_LOW && tw_level_mutant != 45)' },
+  @{ N = 46; Gate = 2; File = 'graphics_page.hpp'; What = 'the caustics back at the tile''s 0.5'; Anchor = 'values.emplace_back(row.key, b.water_caustics_preset);'
+     Edit = 'values.emplace_back(row.key, (tw_level_mutant == 46 ? 0.5f : b.water_caustics_preset));' },
+  @{ N = 48; Gate = 1; File = 'graphics_page.hpp'; What = 'Low offered for the caustics alone'; Anchor = 'return key == "PathTracedUnifiedQuality" && restir_pt;'
+     Edit = 'return (tw_level_mutant == 48 && key == CAUSTICS_ROW) || (key == "PathTracedUnifiedQuality" && restir_pt);' },
+  @{ N = 49; Gate = 7; File = 'addon.cpp'; What = 'the caustics'' old default left there'; Anchor = 'twattila::graphics_page::ClearSavedRows(2, {"WaterCaustics"}'
+     Edit = 'if (tw_level_mutant != 49) twattila::graphics_page::ClearSavedRows(2, {"WaterCaustics"}' },
+  @{ N = 50; Gate = 8; File = 'rt_scene.hpp'; What = 'Ray Reconstruction without rays'; Anchor = 'aa->ray_reconstruction && aa->ray_tracing && !internal::CheapFogAlone(settings);'
+     Edit = 'aa->ray_reconstruction && (aa->ray_tracing || tw_level_mutant == 50) && !internal::CheapFogAlone(settings);' },
+  @{ N = 51; Gate = 8; File = 'feature_settings.hpp'; What = 'DLSS''s modes by the sizes of a model that rests'; Anchor = '(dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RENDER_SIZES_RR'
+     Edit = '((dlaa_bridge::bridge.reconstructing || (tw_level_mutant == 51 && Reconstructing(sliders))) ? dlaa_bridge::RENDER_SIZES_RR' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
-foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
-  $text = [IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n")
+function Edit-Lines([string]$text, [string]$file) {
   foreach ($mutant in $mutants) {
-    if ($mutant.File -ne $file.Name) { continue }
+    if ($mutant.File -ne $file) { continue }
     $found = ([regex]::Matches($text, [regex]::Escape($mutant.Anchor))).Count
-    if ($found -ne 1) { throw "mutant $($mutant.N): its line in $($file.Name) found $found times (want 1): $($mutant.Anchor)" }
+    if ($found -ne 1) { throw "mutant $($mutant.N): its line in $file found $found times (want 1): $($mutant.Anchor)" }
     $text = $text.Replace($mutant.Anchor, $mutant.Edit)
   }
+  return $text
+}
+foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
+  $text = Edit-Lines ([IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n")) $file.Name
   if ($file.Name -eq 'rays_preset.hpp') {
     # The tables as a list the test can change, and the program's own answer for Low.
     $list = 'inline constexpr std::array LEVEL_TABLES = '
@@ -129,8 +161,13 @@ foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_
   $copy = Join-Path $copies $file.Name
   if (-not (Test-Path -LiteralPath $copy) -or [IO.File]::ReadAllText($copy) -cne $text) { [IO.File]::WriteAllText($copy, $text, $utf8) }
 }
+# The add-on's clears of Water Caustics saved at an old default, both, as a function's body.
+$first = $addon.IndexOf('  twattila::graphics_page::ClearSavedRows(1, {"WaterCaustics"}, "WaterCausticsRevision"', [StringComparison]::Ordinal)
+$last = $addon.IndexOf("  if constexpr (ATTILA64) {`n    twattila::graphics_page::ClearSavedRows(1, {`"FewerConstantUploads`"}", [StringComparison]::Ordinal)
+if ($first -lt 0 -or $last -le $first) { throw 'addon.cpp: the clears of Water Caustics not found' }
+[IO.File]::WriteAllText((Join-Path $testBuild 'caustics_rows.hpp'), (Edit-Lines $addon.Substring($first, $last - $first) 'addon.cpp'), $utf8)
 $list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`")" }) -join ' '
-[IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_level_mutant = 0;`n#define LEVEL_MUTANTS(X) $list`n", $utf8)
+[IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_level_mutant = 0;`nconstexpr float WATER_CAUSTICS_DEFAULT = 1.f;`n#define LEVEL_MUTANTS(X) $list`n", $utf8)
 
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation

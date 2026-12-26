@@ -24,6 +24,8 @@
 - Changed: without Ray Reconstruction and NRD, the ray-traced bounce light kept over frames follows NRD's test for the same
   surface: less trailing at edges, steadier ground seen flat; at Half and Quarter resolution it no longer slides.
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **DLSS Ray Reconstruction** is on by default (NVIDIA's Default) and runs only while something is ray-traced. A saved Off, the
+  old default, goes on once; turn it off again if you liked that better. (Not run in game.)
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 50 m, Resolution Full and Path Tracing Bounces 1.
 
 RenoDX outputs HDR10/scRGB through a swap chain proxy. Keep the game's own HDR setting off.

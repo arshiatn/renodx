@@ -8,6 +8,10 @@
 // G5 A saved level against another build's table: by its number, once a start and once a change of slot, never what a player changed.
 // G6 ReSTIR PT: Low keeps Ray Reconstruction there.
 // G7 A test script's word presses a level as the row does.
+// G8 (12-26, defaults_1226) Ray Reconstruction (NVIDIA's Default) and Water Caustics (1) on by default: a new player's, and a file saved at an
+//    old default once; any other saved value, and an Off chosen since, stays.
+// G9 (12-26) Without rays nothing of Ray Reconstruction runs, nor do its render sizes hide or show a mode of DLSS's.
+// Water Caustics (12-26): Low takes them, and a level above gives back what Low took, at RT/PT's strength; there they are the player's.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 // TW_LOW_KEEPS: the program with rays_preset.hpp LOW_WITHOUT_RAY_RECONSTRUCTION at false, ATN's other answer; it runs G1 and G3 alone.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
@@ -89,7 +93,14 @@ constexpr const char* BOUNCES = "PathTracingBounces";
 constexpr const char* SHADOWS = "RayTracedSunShadows";
 constexpr const char* UPDATES = "RayTracedSharcUpdates";
 constexpr const char* TORCHES = "RayTracedTorchQuality";
+constexpr const char* CAUSTICS = "WaterCaustics";
 constexpr const char* JOINED = "RayTracedSharcDepth";  // the row that joins in the made-up newer table; no shipped table has it
+
+// The add-on's own clears of Water Caustics saved at an old default, before the slot is read (addon.cpp, cut out by run.ps1).
+constexpr bool ATTILA64 = true;
+static void ClearSavedCaustics() {
+#include "caustics_rows.hpp"
+}
 
 // The page of one start of the game on `vendor`'s card, the saved slot read as settings::Use does.
 struct Game {
@@ -99,6 +110,7 @@ struct Game {
   float ssao_mode = 0.f;
   float strength = 0.f;
   float hierarchical = 1.f;
+  float caustics = 0.f;
   std::vector<Setting*> settings;
   std::unique_ptr<bridge_api::Shared> block = std::make_unique<bridge_api::Shared>();
 
@@ -113,13 +125,15 @@ struct Game {
     feature::AppendAa(&settings, &aa, true, true);
     core::AppendSettings(&settings, &rays, &aa, true, true, feature::AA_SECTION, &strength);
     for (const auto& [key, binding, value] : {std::tuple{"ssao_mode", &ssao_mode, 1.f}, std::tuple{"light_bounce_strength", &strength, 0.f},
-                                              std::tuple{"ssr_hierarchical", &hierarchical, 1.f}}) {
+                                              std::tuple{"ssr_hierarchical", &hierarchical, 1.f}, std::tuple{CAUSTICS, &caustics, WATER_CAUSTICS_DEFAULT}}) {
       settings.push_back(new Setting{.key = key, .binding = binding, .default_value = value, .label = key, .section = feature::AA_SECTION});
     }
     page::Apply(&settings, {.aa = &aa, .sss = &shadows, .rt = &rays, .ssao_mode = &ssao_mode, .light_bounce_strength = &strength,
                             .ssr_hierarchical = &hierarchical, .has_amd_reflections = true,
                             .lights_in_bounce = &rays.lights_in_bounce, .light_ratio = &rays.light_ratio, .torch_di = true,
-                            .unified = true, .quality_levels = true, .every_row = false});
+                            .unified = true, .quality_levels = true, .water_caustics_preset = WATER_CAUSTICS_DEFAULT,
+                            .every_row = false});
+    ClearSavedCaustics();
     renodx::utils::settings::settings = &settings;
     renodx::utils::settings::LoadSettings(renodx::utils::settings::GetCurrentPresetName());
     Set("AntiAliasing", method);
@@ -202,7 +216,7 @@ struct Wanted {
 };
 #if defined(TW_LOW_KEEPS)
 constexpr std::array WANTED = std::to_array<Wanted>({
-    {RR, {2.f, 2.f, 2.f, 2.f}},
+    {RR, {1.f, 1.f, 1.f, 1.f}},
     {"RayTracedLightBounceResolution", {0.f, 0.f, 0.f, 0.f}},
     {EFFECTS, {1.f, 1.f, 1.f, 1.f}},
     {REFLECTIONS, {0.f, 1.f, 1.f, 1.f}},
@@ -211,10 +225,11 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
     {UPDATES, {0.f, 0.f, 1.f, 2.f}},
     {TORCHES, {0.f, 0.f, 0.f, 2.f}},
+    {CAUSTICS, {0.f, 1.f, 1.f, 1.f}},
 });
 #else
 constexpr std::array WANTED = std::to_array<Wanted>({
-    {RR, {0.f, 2.f, 2.f, 2.f}},
+    {RR, {0.f, 1.f, 1.f, 1.f}},
     {"RayTracedLightBounceResolution", {1.f, 0.f, 0.f, 0.f}},
     {EFFECTS, {0.f, 1.f, 1.f, 1.f}},
     {REFLECTIONS, {0.f, 1.f, 1.f, 1.f}},
@@ -223,6 +238,7 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
     {UPDATES, {0.f, 0.f, 1.f, 2.f}},
     {TORCHES, {0.f, 0.f, 0.f, 2.f}},
+    {CAUSTICS, {0.f, 1.f, 1.f, 1.f}},
 });
 #endif
 
@@ -231,19 +247,18 @@ static bool WhatIsWritten() {
   auto game = std::make_unique<Game>(NVIDIA);
   const auto& newest = page::LEVEL_TABLES.front();
   EXPECT(newest.rows.size() == WANTED.size());
+  game->Press("RT/PT");
   for (const Wanted& wanted : WANTED) {
     EXPECT(std::ranges::any_of(newest.rows, [&](const page::LevelRow& row) { return row.key == wanted.key && row.values == wanted.values; }));
     EXPECT(std::ranges::any_of(game->settings, [&](const Setting* setting) { return setting->key == wanted.key; }));
-    for (const auto& [key, value] : page::RAYS_PRESET) {
-      EXPECT(key != wanted.key || value == wanted.values[LEVEL_HIGH - 1]);
-    }
+    EXPECT(game->Value(wanted.key) == wanted.values[LEVEL_HIGH - 1]);  // the button is High
   }
   for (const int level : {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}) {
     game->Press("RT/PT");
     const auto before = game->Values();
     page::WriteLevel(*page::level_state.page, level);
     const auto after = game->Values();
-    std::set<std::string> rows = {page::LEVEL_KEY, page::LEVEL_TABLE_KEY, page::LEVEL_REFLECTIONS_KEY, "ssr_hierarchical"};
+    std::set<std::string> rows = {page::LEVEL_KEY, page::LEVEL_TABLE_KEY, page::LEVEL_REFLECTIONS_KEY, page::LEVEL_CAUSTICS_KEY, "ssr_hierarchical"};
     for (const Wanted& wanted : WANTED) {
       EXPECT(after.at(wanted.key) == wanted.values[level - 1]);
       rows.insert(wanted.key);
@@ -369,7 +384,43 @@ static bool WaysBack() {
     for (const char* button : {"Reset", "No RT/PT (Recommended)"}) {
       const auto back = after({"RT/PT", "Low", button});
       EXPECT(back == after({"RT/PT", button}) && back.at(page::LEVEL_KEY) == LEVEL_NONE);
-      EXPECT(back.at(RR) == (vendor == NVIDIA ? 2.f : 0.f) && back.at(EFFECTS) == 1.f);
+      EXPECT(back.at(RR) == 1.f && back.at(EFFECTS) == 1.f);
+    }
+  }
+  // RT/PT turns Ray Reconstruction on where the player had it off, and no button changes the model he picked.
+  for (const float model : {0.f, 1.f, 2.f}) {
+    NewFile(NVIDIA);
+    const Game game(NVIDIA);
+    game.Set(RR, model);
+    for (const char* button : {"No RT/PT (Recommended)", "Reset"}) {
+      game.Press(button);
+      EXPECT(game.Value(RR) == model);
+    }
+    game.Press("RT/PT");
+    EXPECT(game.Value(RR) == (model == 0.f ? 1.f : model));
+  }
+  // Water Caustics: Low takes them, a level above gives back what Low took at RT/PT's strength, also after a restart; off before Low, they
+  // stay off. Above Low no level writes them.
+  for (const float strength : {1.f, 0.4f, 0.f}) {
+    for (const bool restart : {false, true}) {
+      NewFile(NVIDIA);
+      auto game = std::make_unique<Game>(NVIDIA);
+      game->Press("RT/PT");
+      game->Set(CAUSTICS, strength);
+      for (const int level : {LEVEL_ULTRA, LEVEL_MEDIUM, LEVEL_HIGH}) {
+        game->Move(level);
+        EXPECT(game->Value(CAUSTICS) == strength);
+      }
+      game->Move(LEVEL_LOW);
+      EXPECT(game->Value(CAUSTICS) == 0.f && game->Shown() == "Low");
+      page::WriteLevel(*page::level_state.page, LEVEL_LOW);  // a second time: what it took is not forgotten
+      if (restart) {
+        Save();
+        game.reset();
+        game = std::make_unique<Game>(NVIDIA);
+      }
+      game->Move(LEVEL_MEDIUM);
+      EXPECT(game->Value(CAUSTICS) == (strength == 0.f ? 0.f : 1.f) && game->Shown() == "Medium");
     }
   }
   // On another maker's card Ray Reconstruction's row is never written.
@@ -403,7 +454,7 @@ static bool WaysBack() {
   EXPECT(game.Value(RR) == 0.f);
   game.Press("No RT/PT (Recommended)");
   game.Set(SHADOWS, 1.f);
-  EXPECT(game.Value(RR) == 2.f);
+  EXPECT(game.Value(RR) == 1.f);
 #endif
   return true;
 }
@@ -414,9 +465,12 @@ static bool WhatIsShown() {
   const Game game(NVIDIA);
   game.Press("RT/PT");
   EXPECT(game.Shown() == "High");
-  // Both of Ray Reconstruction's steps are on.
-  game.Set(RR, 1.f);
-  EXPECT(game.Shown() == "High");
+  // Both of Ray Reconstruction's steps are on; above Low the caustics are the player's, off too.
+  game.Set(RR, 2.f);
+  for (const float strength : {0.4f, 0.f, 1.f}) {
+    game.Set(CAUSTICS, strength);
+    EXPECT(game.Shown() == "High");
+  }
   game.Move(LEVEL_LOW);
   // NVIDIA's reflections from the screen, not the game's.
   EXPECT(game.Shown() == "Low" && game.Value(REFLECTIONS) == 0.f && game.Value("ssr_hierarchical") == 1.f);
@@ -453,7 +507,7 @@ static bool WhatIsShown() {
       EXPECT(first->Shown() == "Custom");
     }
     first->Move(LEVEL_HIGH);
-    EXPECT(first->Value(REFLECTIONS) == 1.f && first->Value(RR) == 2.f && first->Value(EFFECTS) == 1.f);
+    EXPECT(first->Value(REFLECTIONS) == 1.f && first->Value(RR) == 1.f && first->Value(EFFECTS) == 1.f && first->Value(CAUSTICS) == 1.f);
   }
   // Above Low the reflections' method is the player's, and Low and back leaves the one it did not take.
   {
@@ -511,6 +565,7 @@ static bool WhatIsShown() {
   alone.Set(SHADOWS, 1.f);
   alone.Move(LEVEL_HIGH);
   EXPECT(alone.Shown() == "High" && alone.Value(REFLECTIONS) == 0.f && alone.Value("ssr_hierarchical") == 0.f);
+  EXPECT(alone.Value(CAUSTICS) == 0.f);  // Reset's: Low took none
   // The same at a Low that took the reflections: the row is the way back to them.
   {
     NewFile(NVIDIA);
@@ -529,6 +584,7 @@ static bool WhatIsShown() {
   NewFile(AMD);
   const Game amd(AMD, FSR);
   amd.Press("RT/PT");
+  amd.Set(RR, 0.f);
   EXPECT(amd.Shown() == "High" && amd.Value(RR) == 0.f);
   return true;
 }
@@ -554,22 +610,24 @@ static bool SavedLevels() {
     }
   } restore{shipped};
   // The shipped tables: a slot saved by a build without the levels, RT/PT pressed, is High and gets the row that is new; a file that names
-  // that row keeps it.
-  for (const bool named : {false, true}) {
+  // that row keeps it. Every file names Water Caustics: whatever they stand at is the player's and holds nothing up.
+  for (const auto& [caustics, named] : {std::pair{1.f, false}, std::pair{1.f, true}, std::pair{0.3f, false}, std::pair{0.f, false}}) {
     NewFile(NVIDIA);
     {
       const Game game(NVIDIA);
       game.Press("RT/PT");
+      game.Set(CAUSTICS, caustics);
       game.Set(UPDATES, 2.f);
       Save();
     }
     // (Such a build has no Torch Light Quality either.)
-    for (const char* key : {page::LEVEL_KEY, page::LEVEL_TABLE_KEY, TORCHES}) Forget(key);
+    for (const char* key : {page::LEVEL_KEY, page::LEVEL_TABLE_KEY, page::LEVEL_CAUSTICS_KEY, TORCHES}) Forget(key);
     if (!named) Forget(UPDATES);
     const Game game(NVIDIA);
     page::RunLevelRule();
     EXPECT(game.Value(page::LEVEL_KEY) == (named ? LEVEL_NONE : LEVEL_HIGH) && game.Value(UPDATES) == (named ? 2.f : 1.f));
     EXPECT(game.Value(page::LEVEL_TABLE_KEY) == static_cast<float>(shipped.front().number) && game.Shown() == (named ? "Custom" : "High"));
+    EXPECT(game.Value(CAUSTICS) == caustics);
   }
   // A start of the old build that ends with a saved slot; `joined`: that build knew no such row.
   const auto old_start = [&](const auto& steps) {
@@ -703,7 +761,7 @@ static bool SavedLevels() {
     const auto game = new_start();
     EXPECT(level(*game) == (std::pair<int, int>{LEVEL_NONE, 2}) && game->Value(JOINED) == 0.f);
   }
-  // Ray-traced sun shadows alone, and No RT/PT, both with Ray Reconstruction left at F: High's rows but not its methods.
+  // Ray-traced sun shadows alone, and No RT/PT, both with Ray Reconstruction left on: High's rows but not its methods.
   for (const float sun : {1.f, 0.f}) {
     old_start([&](const Game& game) {
       game.Press("RT/PT");
@@ -774,9 +832,9 @@ static bool RestirPt() {
   game.Press("RT/PT");
   page::ChooseGi(b, page::GI_UNIFIED);
   game.Move(LEVEL_LOW);
-  EXPECT(game.Value(RR) == 2.f && game.Value("PathTracedUnifiedQuality") == 0.f && game.Shown() == "Low");
+  EXPECT(game.Value(RR) == 1.f && game.Value("PathTracedUnifiedQuality") == 0.f && game.Shown() == "Low");
   game.Move(LEVEL_HIGH);
-  EXPECT(game.Value(RR) == 2.f && game.Value("PathTracedUnifiedQuality") == 1.f && game.Shown() == "High");
+  EXPECT(game.Value(RR) == 1.f && game.Value("PathTracedUnifiedQuality") == 1.f && game.Shown() == "High");
   // Torch Light Quality: ReSTIR PT's torches are RTXDI's at every light count; in the hybrid only the game's light with a counted list.
   EXPECT(game.Value(TORCHES) == 0.f && game.Row(TORCHES)->is_enabled());
   game.Move(LEVEL_ULTRA);
@@ -796,7 +854,7 @@ static bool RestirPt() {
   page::ChooseGi(b, page::GI_UNIFIED);
   EXPECT(game.Value(RR) == 0.f && game.Shown() == "Low");
   page::WriteLevel(b, LEVEL_LOW);
-  EXPECT(game.Value(RR) == 2.f && game.Shown() == "Low");
+  EXPECT(game.Value(RR) == 1.f && game.Shown() == "Low");
   return true;
 }
 
@@ -825,6 +883,92 @@ static bool ScriptsWord() {
   return true;
 }
 
+// ---------------------------------------------------------------------------------------------------------------- G8
+static bool SavedAtOldDefaults() {
+  constexpr std::array<const char*, 3> SLOTS = {"renodx-preset1", "renodx-preset2", "renodx-preset3"};
+  // The rows as the next start reads them, the same in every slot.
+  const auto stands = [&](const char* key, float value) {
+    const Game game(NVIDIA);
+    return std::ranges::all_of(SLOTS, [&](const char* slot) {
+      renodx::utils::settings::LoadSettings(slot);
+      return game.Value(key) == value;
+    });
+  };
+  config.clear();
+  renodx::utils::settings::preset_index = 1;
+  EXPECT(stands(RR, 1.f));  // a new player
+  EXPECT(stands(CAUSTICS, 1.f));
+  struct Case {
+    const char* key;
+    float saved;
+    float wanted;
+    const char* revision_key = nullptr;  // null: a released build's file, else a later build's, at revision 1
+  };
+  for (const Case& cell : {
+           // Ray Reconstruction's list was Off, NVIDIA's, D, E, F until its revision 1.
+           Case{RR, 0.f, 1.f}, Case{RR, 1.f, 1.f}, Case{RR, 2.f, 1.f}, Case{RR, 3.f, 1.f}, Case{RR, 4.f, 2.f},
+           Case{RR, 0.f, 1.f, "RayReconstructionRevision"}, Case{RR, 1.f, 1.f, "RayReconstructionRevision"}, Case{RR, 2.f, 2.f, "RayReconstructionRevision"},
+           Case{CAUSTICS, 1.f, 1.f}, Case{CAUSTICS, 0.5f, 1.f}, Case{CAUSTICS, 0.f, 0.f}, Case{CAUSTICS, 0.3f, 0.3f},
+           Case{CAUSTICS, 0.5f, 1.f, "WaterCausticsRevision"}, Case{CAUSTICS, 0.f, 0.f, "WaterCausticsRevision"},
+       }) {
+    config.clear();
+    if (cell.revision_key != nullptr) config[{renodx::utils::settings::global_name, cell.revision_key}] = "1";
+    for (const char* slot : SLOTS) config[{slot, cell.key}] = std::to_string(cell.saved);
+    const bool moved = stands(cell.key, cell.wanted);
+    if (!moved && tw_level_mutant == 0) std::printf("  %s saved at %g (%s)\n", cell.key, cell.saved, cell.revision_key == nullptr ? "released" : "revision 1");
+    EXPECT(moved);
+    // The old default chosen since: a choice.
+    const float chosen = (std::string_view(cell.key) == CAUSTICS ? 0.5f : 0.f);
+    for (const char* slot : SLOTS) config[{slot, cell.key}] = std::to_string(chosen);
+    EXPECT(stands(cell.key, chosen));
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------- G9
+static bool OnlyWithRays() {
+  NewFile(NVIDIA);
+  const Game game(NVIDIA);
+  // As the add-on asks at each present (addon.cpp OnPresent): the rows, then what rt_scene makes of them.
+  const auto runs = [&game] {
+    auto settings = feature::AaSettings(game.aa);
+    core::Configure(core::SettingsOf(game.rays, game.aa, game.strength), &settings);
+    return settings.ray_reconstruction;
+  };
+  EXPECT(game.Value(RR) == 1.f && !runs());
+  for (const char* row : {SHADOWS, REFLECTIONS, "RayTracedAmbientOcclusion"}) {
+    game.Set(row, 1.f);
+    EXPECT(runs());
+    game.Set(row, 0.f);
+    EXPECT(!runs());
+  }
+  game.Press("RT/PT");
+  EXPECT(runs());
+  game.Set("AntiAliasing", FSR);
+  EXPECT(!runs());
+  game.Set("AntiAliasing", DLSS);
+  for (const char* button : {"No RT/PT (Recommended)", "Reset"}) {
+    game.Press(button);
+    EXPECT(game.Value(RR) == 1.f && !runs());
+  }
+  // DLSS's modes by the sizes of the model that runs: NGX has none for Balanced, and Ray Reconstruction has not answered.
+  auto& shared = *game.block;
+  const uint64_t display = twattila::anti_aliasing::internal::display_size.exchange((uint64_t{3840} << 32) | 2160u);
+  shared.render_sizes_output_width = 3840;
+  shared.render_sizes_output_height = 2160;
+  shared.render_sizes_known = 1u << bridge_api::RENDER_SIZES_DLSS;
+  for (auto& size : shared.render_sizes[bridge_api::RENDER_SIZES_DLSS]) size = {.width = 1920, .height = 1080};
+  shared.render_sizes[bridge_api::RENDER_SIZES_DLSS][bridge_api::RENDER_SIZES_BALANCED] = {};
+  constexpr size_t BALANCED_MODE = 3;
+  const bool resting = feature::OffersMode(game.aa, BALANCED_MODE);
+  bridge_api::bridge.reconstructing = true;
+  const bool running = feature::OffersMode(game.aa, BALANCED_MODE);
+  bridge_api::bridge.reconstructing = false;
+  twattila::anti_aliasing::internal::display_size.store(display);
+  EXPECT(!resting && running);
+  return true;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)();
@@ -837,6 +981,8 @@ static constexpr std::array GATES = std::to_array<Gate>({
     {"G5 saved levels", SavedLevels},
     {"G6 ReSTIR PT", RestirPt},
     {"G7 a script's word", ScriptsWord},
+    {"G8 saved at an old default", SavedAtOldDefaults},
+    {"G9 only with rays", OnlyWithRays},
 });
 
 int main() {

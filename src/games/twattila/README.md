@@ -3,8 +3,8 @@
 ## Next release: notes draft
 
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
-  cards such as an RTX 3060: reflections from the screen, coarser bounced light and no Ray Reconstruction (it stays on with Path-Traced
-  (ReSTIR PT)). Ultra adds a light bounce. A level shows only where it changes something on your card, "Custom" when you changed one of its
+  cards such as an RTX 3060: reflections from the screen, coarser bounced light, no Water Caustics and no Ray Reconstruction (it stays on
+  with Path-Traced (ReSTIR PT)). Ultra adds a light bounce. A level shows only where it changes something on your card, "Custom" when you changed one of its
   rows. Your upscaler and DLSS Preset stay as they are. A saved level follows this mod's later versions; rows you changed yourself stay.
   (Not run in game.)
 - New: **Path Tracing Bounces** goes down to **0**: the light ends at the first surface, the fastest. It goes up to **4** again: 3 and 4 are
@@ -56,10 +56,15 @@
   start when all of them are ready, after 60 pictures at the latest; until then you see the game's own light. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m),
-  Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
+  Water Caustics 0.5 (was 1; 32-bit), Ray-Traced Shadow Softness, Rarer Objects in the
   Rays on (64-bit), and SHaRC, Own Sky Rays and Ray-Traced AO's Rays and Rate at NVIDIA's (64-bit).
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **DLSS Ray Reconstruction** is on by default (NVIDIA's Default) and runs only while something is ray-traced. A saved Off, the
+  old default, goes on once; turn it off again if you liked that better. (Not run in game.)
+- Changed (64-bit): **Water Caustics** are now the sunlight that the game's own waves bend onto the beds of battle rivers, lakes and
+  shallow seas, on by default at 1, as in nature. They cost about 1 ms near water at 4K; RT/PT Quality's Low and Reset turn them off.
+  (Not run in game.)
 - Changed: when NVIDIA's runtime refuses DLSS (not enough video memory, say), it is asked once more, then FSR is tried in its
   place and the Graphics page says why. Another upscaling mode, preset or resolution tries DLSS again. (Not run in game.)
 - Changed: another upscaling mode or preset lets the old DLSS go before the new one is made, so the change needs less video
@@ -258,14 +263,15 @@
   Steadier Water Reflections and our own smoothing rest too.
 - Tests: `test/tw_far_water`, `test/tw_rt_open_sky` part 17.
 
-## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game, off)
+## Dev, water caustics from the game's own waves (2026-12-23; 64-bit; built and tested on the graphics card, not run in game; on since 12-26)
 
-- New: **Water Caustics** can be the sunlight bent by the waves the game really draws, instead of a moving pattern: battle rivers,
+- New: **Water Caustics** is the sunlight bent by the waves the game really draws, instead of a moving pattern: battle rivers,
   lakes and seas, down to 6 m deep and up to about 100 m away, only where the sun reaches the bed. NVIDIA's photon footprints
   ("Ray Tracing Gems II", chapter 30), at fixed depths (Iwasaki 2003) instead of by rays. About 110 MB of video memory, 135 MB
   near rivers, given back about a minute after the last battle water.
-- Off until its look in the game is settled: `water_light.hpp` `SHOWN`. A start with `RENODX_TW_WATER_LIGHT=1` in the environment
-  shows it. Where it is shown the row's default is 1 (the light as it is), and a saved 0.5 becomes 1 once.
+- The row's default is 1 (the light as it is); a saved 0.5, the old pattern's default, becomes 1 once. RT/PT Quality's Low turns it off,
+  and a level above gives back what Low took. Measured at 4K on an RTX 5090: 0.8 ms at a lake, 1.1 ms at a river, 0.4 ms with no water in
+  the view.
 - Test: `test/tw_water_light`.
 
 ## Dev, soldiers out of view (2026-12-23; 64-bit; built only, not installed, not run in game)
