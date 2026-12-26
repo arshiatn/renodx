@@ -637,8 +637,11 @@ int main(int argc, char** arguments) {
   if (const auto capture = std::ranges::find(shared.rt_captures, captures_end, cart.corners * 3, &bridge_api::RtCapture::vertex_count); capture != captures_end) {
     if (const uint32_t first = shared.rt_capture_values[capture - shared.rt_captures]; first != bridge_api::RT_NO_CORNERS) {
       const auto words = read_back(material::surfaces.InstanceValues(), first * 4, 12);
-      const auto rows = read_back(runtime.objects.captured.Get(), capture->first_vertex + capture->vertex_count, 12);
-      rows_own = true;
+      const uint32_t first_row = capture->first_vertex + capture->vertex_count;
+      const auto rows = read_back(runtime.objects.captured.Get(), first_row, 12);
+      // The next capture starts behind them: over one another, it is the card's order whose write stays.
+      const auto next_capture = std::next(capture);
+      rows_own = next_capture != captures_end && next_capture->first_vertex >= first_row + 12;
       for (uint32_t instance = 0; instance < 3; ++instance) {
         rows_own = rows_own && words[instance * 4] == std::array{std::bit_cast<uint32_t>(cart.number), 0u, instance, 0u}
                    && rows[(instance * 4) + 3] == std::array{std::bit_cast<uint32_t>(cart.number), std::bit_cast<uint32_t>(static_cast<float>(instance)), 0u, 0u};
