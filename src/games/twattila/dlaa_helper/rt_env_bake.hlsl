@@ -105,8 +105,11 @@ void FitMain() {
     const uint2 seen = fit_out[0].picture.xy;
     if (any(seen != fit_out[0].picture.zw)) changed = true;
     fit_out[0].picture = uint4(0u, 0u, seen);
-    fit_out[0].changed = uint2(changed ? 1u : 0u, 0u);
-    return;
+    if (any(seen != 0u)) {
+      fit_out[0].changed = uint2(changed ? 1u : 0u, 0u);
+      return;
+    }
+    // No picture (nothing brings one before R-3362's step 3B): the map fitted to the game's six colours, as it is.
   }
 
   float4 cube[6];
