@@ -33,6 +33,7 @@ class ChangedIncludes final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL
     if (const HRESULT found = files_->LoadSource(name, &loaded); FAILED(found)) return found;
     const std::string file = std::filesystem::path(name).filename().string();
     std::string text(static_cast<const char*>(loaded->GetBufferPointer()), loaded->GetBufferSize());
+    std::erase(text, '\r');
     bool changed = false;
     for (const TextChange& change : changes_) {
       if (change.file != file) continue;
