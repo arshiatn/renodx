@@ -5989,9 +5989,9 @@ int main(int argc, char** argv) {
       Scene solids;
       tw_test::SmokeScene smoke;
     };
-    const auto smoked = [&](bool half, float own_light = 1.f, double wall_height = WALL_HEIGHT) {
+    const auto smoked = [&](bool half, float own_light = 1.f, bool under_floor = false) {
       std::vector<std::array<float, 3>> wall;
-      quad(&wall, {half ? 5000.0 : 0.0, wall_height, 0.0}, {half ? 5000.0 : 10000.0, 0.0, 0.0}, {0.0, 0.0, 10000.0});
+      quad(&wall, {half ? 5000.0 : 0.0, under_floor ? -WALL_HEIGHT : WALL_HEIGHT, 0.0}, {half ? 5000.0 : 10000.0, 0.0, 0.0}, {0.0, 0.0, 10000.0});
       const tw_test::SmokeCard card = {.middle = {0.f, 0.5f * WALL_HEIGHT, 0.f}, .side = {9000.f, 0.f, 0.f}, .up = {0.f, 0.f, 9000.f}, .opacity = 1.1f, .own_light = own_light, .glow = 1.f, .picture = 1u};
       Smoked made = {.solids = build_scene(wall)};
       made.smoke = tw_test::MakeSmokeScene(
@@ -6006,7 +6006,7 @@ int main(int argc, char** argv) {
     const Smoked half_wall = smoked(true);
     const Smoked whole_wall = smoked(false);
     const Smoked flame_wall = smoked(false, 40.f);
-    const Smoked no_wall = smoked(false, 1.f, -WALL_HEIGHT);  // under the floor: every ray leaves it upward
+    const Smoked no_wall = smoked(false, 1.f, true);  // under the floor, which every ray leaves upward
     const double FLAME = std::exp2(21.0 / 4.0);  // 40 in the words' steps
     const std::vector<tw_test::Planted> always = {{"rt_path.hlsli", "1.f - smoothstep(0.16f, 0.2f, sqrt(alpha))", "1.f"}};
     // A flame that still covers what it no longer lights.
@@ -6215,15 +6215,15 @@ int main(int argc, char** argv) {
       const char* fault;
       std::vector<tw_test::Planted> planted;
     };
-    const std::string many_bounces = "  if (material && !mirror) current.rgb *= ManyBounces(f0, LobeMeanWeight(n_dot_v, alpha));\n";
-    const std::string adds_smoke = "  if (lobe > 0.f && (smoke_covers > 0.f || any(smoke_sum > 0.f))) {\n";
+    const std::string many_bounces = "  if (material && !mirror) current.rgb *= ManyBounces(f0, LobeMeanWeight(n_dot_v, alpha));";
+    const std::string adds_smoke = "  if (lobe > 0.f && (smoke_covers > 0.f || any(smoke_sum > 0.f))) {";
     const std::array<Shining, 2> shining = {{
         {.name = "27 smoke and NVIDIA's material, stone", .scene = &half_wall, .roughness = 0.3, .f0_code = 59, .light = 0.84,
          .fault = "the smoke of the rays that met nothing by the lobe's weight alone",
          .planted = {{"rt_path.hlsli", "smoke_sum += material_weight * smoke_light;", "smoke_sum += weight * smoke_light;"}}},
         {.name = "27 smoke and NVIDIA's material, rough metal under smoke alone", .scene = &no_wall, .roughness = 1.0, .f0_code = 243, .light = (0.4 * ENVIRONMENT) + 0.6,
          .fault = "the many bounces before the smoke",
-         .planted = {{"rt_path.hlsli", many_bounces, ""}, {"rt_path.hlsli", adds_smoke, many_bounces + adds_smoke}}},
+         .planted = {{"rt_path.hlsli", many_bounces, ""}, {"rt_path.hlsli", adds_smoke, many_bounces + "\n" + adds_smoke}}},
     }};
     for (const Shining& at : shining) {
       // Part 26's sum. The pixels' views differ by 0.04 in n.v: the mean over them by Gauss's two points each way, the two beside x = 0 alike.
