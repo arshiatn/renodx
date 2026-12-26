@@ -39,6 +39,9 @@
 //              host hands its camera over (rt_core.hpp Camera), the rays' places as without. 1: the request's words name a jitter (the Total War
 //              games' shared anti-aliasing); rows: the rows hold it, the words are 0 (every other host but R.U.S.E.); half: no jitter, but the rows
 //              hold D3D9's half pixel, which the words take out (R.U.S.E.); half_drawn: that and a jitter. softness=<degrees> (else 1). dump=<file>: the last frame's ground, 8 bits a pixel.
+//              waits=1 (R-3372, L9): the helper writes its profile, and half of each layer's late requests waited at most 0.02 ms on the
+//              processor (the first of a trace slot makes its command list in that time). fault=one_list (a recorder's helper): one list
+//              for both layers, so the second waits for the card. It must fail.
 //   case=turns the places' textures in turn (dlaa_bridge.hpp TakePlaces; PlacesTurn), the camera as with move=1: six frames of a trace with
 //              ambient occlusion, a Light Bounce and reflections that start on a water 2 m over the ground (Softer), the fourth's never
 //              sent. places=1 write=1: with the helper's copies, the pictures' hashes into turns_pictures.bin; places=1: again. places=3:
@@ -138,6 +141,8 @@ int main(int argc, char** argv) {
   const bool turned = HasWord(argc, argv, "fault=turn");
   const bool truth_first = bed || apart_start || idle;
   const std::string_view steps = ValueOf(argc, argv, "steps=");  // case=sigma
+  const bool waits = HasWord(argc, argv, "waits=1");
+  if (HasWord(argc, argv, "fault=one_list")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"one_late_list");
   const std::string_view guides = ValueOf(argc, argv, "guides=");
   const bool coloured = HasWord(argc, argv, "colour=1");
   const Vector eye = {(far_away ? 1500.0 : 0.0), EYE_Y, (far_away ? -1200.0 : 0.0)};  // the first frame's
@@ -375,7 +380,7 @@ int main(int argc, char** argv) {
     }
     ++frame;
     write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
-    return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (coloured ? RT_LEAF_LIGHT | RT_COLOURED_SHADOWS : 0u) | route, .sun_softness = softness, .frame = frame, .width = width, .height = height, .captures = captures,
+    return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (coloured ? RT_LEAF_LIGHT | RT_COLOURED_SHADOWS : 0u) | (waits ? RT_PROFILE : 0u) | route, .sun_softness = softness, .frame = frame, .width = width, .height = height, .captures = captures,
                                            .view_projection = view.view_projection, .jitter = jitter,
                                            .eye = {static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f},
                                            .scene_flags = (guides.empty() ? 0u : RT_SCENE_AO_GUIDES)});
@@ -637,6 +642,28 @@ int main(int argc, char** argv) {
     }
     Shutdown();
     CheckClosed();
+    if (waits) {
+      // A line a request: its number, its frame, "late <layer>", the milliseconds it waited on the processor, ...
+      std::ifstream profile(std::filesystem::path(bridge_api::internal::HelperPath()).replace_filename(L"tw_rt_profile_helper.csv"));
+      std::array<std::vector<double>, RT_LATE_LAYERS> waited;
+      for (std::string line; std::getline(profile, line);) {
+        constexpr std::string_view KIND = ",late ";
+        const size_t kind = line.find(KIND);
+        if (kind == std::string::npos) continue;
+        waited.at(static_cast<size_t>(line[kind + KIND.size()] - '0')).push_back(std::atof(line.c_str() + kind + KIND.size() + 2));
+      }
+      bool none = true;
+      for (size_t layer = 0; layer < waited.size(); ++layer) {
+        auto& times = waited[layer];
+        if (times.empty()) continue;
+        std::ranges::sort(times);
+        const double middle = times[times.size() / 2];
+        none = none && middle <= 0.02;
+        std::printf("  layer %zu: %zu late requests, waited on the processor %.3f ms in the middle, %.3f ms at most\n", layer, times.size(), middle, times.back());
+      }
+      Check(none, "no late request waits for the other layer's");
+      Check(std::ranges::none_of(waited, [](const auto& times) { return times.size() < 8; }), "both layers' late requests in the helper's profile");
+    }
     std::printf("PASS\n");
     return 0;
   }

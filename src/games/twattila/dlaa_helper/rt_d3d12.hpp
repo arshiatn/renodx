@@ -11231,7 +11231,7 @@ class RtScene12 {
     LateList* recorded = nullptr;
     if (late_tint_ && layer < dlaa_bridge::RT_LATE_LAYERS && traced.frame == shared.rt_frame && traced.size == std::array{shared.rt_width, shared.rt_height}
         && slots_[traced.slot].value == traced.slot_value && !Lost()) {
-      LateList& entry = late_lists_[traced.slot][layer];
+      LateList& entry = late_lists_[traced.slot][SigmaFault(L"one_late_list") ? 0 : layer];
       if (MakeLateList(&entry) && WaitFor(entry.value) && !Lost()) {
         QueryPerformanceCounter(&cpu_waited);
         ReadLateTimes(traced.slot, layer);
