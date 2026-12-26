@@ -31,6 +31,7 @@ bool hlsl_or(bool one, bool other) { return one || other; }
 bool select(bool first, bool one, bool other) { return first ? one : other; }
 
 bool Hit(const Record& record, const Mask& mask, uint record_flags, float value) {
+  constexpr float share = 1.f;  // nothing fades
 #include "hit.inc"
 }
 
