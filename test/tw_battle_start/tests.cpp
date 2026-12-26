@@ -1027,15 +1027,19 @@ int RunCase(std::string_view name) {
     const bool once = name == "no_room_once";
     menus.features = WARM_DLSS | WARM_RAY_TRACING;
     Check(menus.PresentUntil([] { return RaysMade() == 1; }), "ray tracing's making in the menu over");
-    Check(Lines(RAYS_OFF_MEMORY) != 0, "the menu's start found no memory, and the log says so");
+    // Its cause is the last check's: a helper that says it too late must fail there.
+    Check(Lines("Ray tracing: D3D12 buffers failed") != 0, "the menu's start found no memory");
     menus.PresentFor(15000);
     menus.rays = true;
     menus.EvaluateSoon(false, "the battle");
-    const auto battle = Clock::now();
+    auto made = Clock::now();  // the rays' making is over: on a full PC it took up to 101 s
     unsigned without_dlss = 0;
     unsigned traced = 0;
     std::string word;
-    while (MsSince(battle) < (once ? 20000.0 : 30000.0) && !(once && traced > 60)) {
+    while (MsSince(made) < (once ? 20000.0 : 30000.0) && !(once && traced > 60)) {
+      if (TraceStarting()) {
+        made = Clock::now();
+      }
       without_dlss += menus.Evaluate(false) ? 0u : 1u;
       menus.Trace();
       word = TraceStatus();
@@ -1059,7 +1063,10 @@ int RunCase(std::string_view name) {
     menus.rays = true;
     menus.places = 2;
     menus.EvaluateSoon(false, "the battle");
-    for (const auto started = Clock::now(); MsSince(started) < 12000.0;) {
+    for (auto made = Clock::now(); MsSince(made) < 12000.0;) {  // behind the rays' making
+      if (TraceStarting()) {
+        made = Clock::now();
+      }
       menus.Evaluate(false);
       menus.Trace();
     }

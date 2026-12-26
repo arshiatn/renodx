@@ -70,7 +70,8 @@ using Microsoft::WRL::ComPtr;
 constexpr uint64_t KIB = 1ull << 10;
 constexpr uint64_t MIB = 1ull << 20;
 constexpr uint64_t NO_MEMORY_LEFT = 1ull << 40;
-constexpr uint32_t PAGE_STEP = 600;  // units between two runs of a list on their page: more than a run is wide
+constexpr uint32_t PAGE_STEP = 600;        // units between two runs of a list on their page: more than a run is wide
+constexpr uint32_t WIDE_PAGE_STEP = 2048;  // the same for a texture of 4096, 1024 units and its smaller mips beside them
 
 // What a random row may have beside its events.
 enum Arm : uint32_t {
@@ -126,6 +127,7 @@ struct World {
   uint32_t behind = 1;      // the fence
   uint32_t send_later = 0;  // the add-on's pages are full: what the helper asks for comes so many lists later
   uint32_t arms = 0;
+  uint32_t page_step = PAGE_STEP;
   uint64_t game_bytes = 0;
   uint64_t budget = 1ull << 34;
   uint32_t next_id = hit::FIRST_ID;
@@ -213,8 +215,8 @@ struct World {
   void Write() {
     Again(std::exchange(written, {}));  // of a frame whose request never went out
     const auto add_run = [&](hit::Run run) {
-      run.page_x = static_cast<uint16_t>(PAGE_STEP * written.runs.size());  // which run a copy is of, see JudgeBytes
-      if (written.runs.size() >= 65536 / PAGE_STEP) Broke("more runs than the test can tell apart");
+      run.page_x = static_cast<uint16_t>(page_step * written.runs.size());  // which run a copy is of, see JudgeBytes
+      if (written.runs.size() >= 65536 / page_step) Broke("more runs than the test can tell apart");
       written.runs.push_back(run);
     };
     if (probing) {
@@ -429,7 +431,7 @@ struct World {
     if (card.wrong_places != 0) Broke("a place not at its alignment");
     const auto content = [](ID3D12Resource* resource) -> auto& { return static_cast<no_card::Resource*>(resource)->content; };
     for (const auto& copy : manager->copies_) {
-      const hit::Run& run = block->to_helper.runs[copy.from[0] / PAGE_STEP];
+      const hit::Run& run = block->to_helper.runs[copy.from[0] / page_step];
       content(copy.to)[copy.mip] = {run.id, run.version, copy.mip + run.target_first};
     }
     for (const auto& move : manager->moves_) std::ranges::copy(std::span(content(move.from)).subspan(move.from_mip, move.mips), content(move.to).begin() + move.to_mip);
@@ -1049,10 +1051,12 @@ std::string Side(uint32_t number, uint32_t process, bool trace) {
   const bool small_card = number % 2 != 0;
   const bool opacity = number >= 2;
   World world(process, 32768 * MIB);
+  const uint32_t finest = (small_card && !opacity) ? 1 : 0;
   world.trace = trace;
+  world.page_step = WIDE_PAGE_STEP;
   world.manager->test_targets_ = false;
   world.manager->SetLargestSide(small_card ? 2048 : 0);
-  world.Add({.width = 4096, .height = 4096, .mips = 13, .keep_top = opacity});
+  world.Add({.width = 4096, .height = 4096, .mips = 13, .target = finest, .keep_top = opacity});
   for (uint32_t list = 0; list < 200; ++list) {
     for (auto& readback : world.manager->readbacks_) {
       if (readback.data != nullptr) {
@@ -1061,7 +1065,7 @@ std::string Side(uint32_t number, uint32_t process, bool trace) {
     }
     world.Step();
   }
-  if (world.End(0) != ((small_card && !opacity) ? 1 : 0)) world.Broke("the wrong finest mip: " + std::to_string(world.End(0)));
+  if (world.End(0) != static_cast<int>(finest)) world.Broke("the wrong finest mip: " + std::to_string(world.End(0)));
   world.Close();
   return world.broken;
 }

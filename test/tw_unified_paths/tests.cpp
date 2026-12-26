@@ -1419,11 +1419,12 @@ static bool FullCard(Scene* scene) {
   const auto evaluate = [&] { return bridge_api::Evaluate(scene->context.Get(), WIDTH, HEIGHT, 0.f, 0.f, false, 0); };
   const auto say = [&](const std::string& word) { strncpy_s(block->rt_status, word.c_str(), _TRUNCATE); };
   const auto device_before = bridge.device;
-  bridge.device = scene->device;
+  EXPECT(SUCCEEDED(scene->device.As(&bridge.device)));
   bridge.memory_read_ms = UINT64_MAX;  // Windows is not asked
   const auto passes = [&]() -> bool {
     trace();
-    Sleep(1100);
+    // A mutant before may have left its note standing (171: ten seconds), which would fail the next ones for it.
+    for (const uint64_t begun = GetTickCount64(); bridge_api::MemoryShort() && GetTickCount64() - begun < 11000;) Sleep(50);
     EXPECT(!bridge_api::MemoryShort() && !bridge_api::LowMemory() && notes() == 0u);
     block->rt_di_ok = bridge_api::RT_DI_OK_MEMORY_SHORT;
     trace();
@@ -1470,6 +1471,8 @@ static bool FullCard(Scene* scene) {
   const bool passed = passes();
   say("");
   block->rt_di_ok = 0;
+  bridge.rays_off.store(false);
+  bridge.rays_off_for_memory.store(false);
   bridge.device = device_before;
   bridge.memory_read_ms = 0;
   return passed;
@@ -1588,7 +1591,8 @@ int main(int count, char** /*arguments*/) {
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);
-      shared->evaluated = (refused_kind.load() == kind) ? 0 : 1;
+      // An evaluation is kind 0, as is `none refused`.
+      shared->evaluated = (kind != 0 && refused_kind.load() == kind) ? 0 : 1;
       shared->done_value = shared->value;
       SetEvent(bridge.done);
     }
