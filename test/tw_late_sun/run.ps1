@@ -48,8 +48,9 @@ try {
     # pair=1 waits for ReSTIR PT's pipelines, minutes on a cold driver.
     try { Invoke-OnCard $exe ($row -split ' ') -Minutes $(if ($row -like '*pair=1*') { 10 } else { 8 }) -NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
     if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
-    # A fault's run must fail.
-    if (($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
+    # A fault's run must fail by a bar of the program's own: not by the time limit, nor for a picture that shows nothing; a wrong z in turn by its own.
+    $told = @(@($lines) -match '^FAIL: ' -notmatch 'not black' -match $(if ($row -like 'case=turns*fault=depth*') { 'a z 3 m off' } else { '' }))
+    if ($(if ($row -like '*fault=*') { $LASTEXITCODE -eq 0 -or $told.Count -eq 0 } else { $LASTEXITCODE -ne 0 })) { $failed += $row }
     $log = Join-Path $folder 'renodx-tw-dlaa64.log'
     if (Test-Path -LiteralPath $log) {
       for ($wait = 0; $wait -lt 100; $wait++) {
