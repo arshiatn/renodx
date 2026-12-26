@@ -11510,10 +11510,12 @@ class RtScene12 {
             std::memcpy(slot.pt_data, &water_constants, sizeof(water_constants));
             list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress() + PATHS_BYTES);
             list->SetComputeRootConstantBufferView(ROOT_PT, slot.pt->GetGPUVirtualAddress());
+            set_light_size(shared.rt_light_size);  // as the module's passes
             Mark(list, L"ReSTIR PT water");
             const PipelineSet& water_kernels = ((HitsReadMaterials() && !water_material_set_.pipelines.empty()) ? water_material_set_ : water_set_);
             list->SetPipelineState(water_kernels.pipelines[0].Get());
             list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+            set_light_size(carried_light_size);
             list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
           }
 #endif

@@ -130,6 +130,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (any(id >= FogCells())) return;
   const uint index = FogCellIndex(id);
   const uint2 seed = CellSeed(id);
+  fade_pixel = seed;
 
 #if defined(FOG_CELLS_PICK)
   FogPick pick = NoPick();

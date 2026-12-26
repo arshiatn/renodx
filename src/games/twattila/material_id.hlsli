@@ -7,9 +7,8 @@
 #define SRC_GAMES_TWATTILA_MATERIAL_ID_HLSLI_
 
 // `stencil`: the game's (material_id.hpp Stencil), unbound 0.
-// NRD's material id by the marks the add-on's draws leave in it (material_id.hpp MARK_STRAND, MARK_UNIT). In the guides NRD reads it. So
-// does the whole form of the traced reflections (rt_path.hlsli ReflectPixel: 1 and above does not shine), which no add-on asks for yet:
-// whoever sends RT_REFLECTION_WHOLE gives that another value. The screen-space Light Bounce's marks set it without NRD too, and Ray
+// NRD's material id by the marks the add-on's draws leave in it (material_id.hpp MARK_STRAND, MARK_UNIT). In the guides NRD alone
+// reads it (the traced reflections ask NO_SHINE_MARK, below). The screen-space Light Bounce's marks set it without NRD too, and Ray
 // Reconstruction takes the guides' xyz. The Light Bounce's own history asks the same id (light_bounce.hlsli BounceMaterial).
 // 2 grass, leaves and cloth [NV: NRD-Sample Shared.hlsli:62 MATERIAL_ID_HAIR; NRDSettings.h:160 "hair (grass)"; so does Dagor's
 // denoiser_material.dshl], 3 soldiers [OURS OP-260: nrd_settings.hpp minMaterialForDiffuse]. A ship's sail has both marks.

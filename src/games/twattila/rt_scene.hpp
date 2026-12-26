@@ -4198,7 +4198,6 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                        "Heavier in wet or night scenes.",
 #else
             .tooltip = "Reflections on armour, metal and water from rays: what is off screen or hidden shows too.\n"
-                       "With Smoke Shadows on, smoke shows in them too, fire in smooth ones (64-bit Attila).\n"
                        "Needs DLAA or an upscaler, renodx-tw-dlaa64.exe and in-game Screen Space Reflections on.",
 #endif
             .labels = {"Off", "On"},

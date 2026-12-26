@@ -6270,10 +6270,11 @@ void FillRock(Context& command, const void*) {
     native->GSSetShader(game_geometry_shader.Get(), nullptr, 0);
     native->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
     native->IASetPrimitiveTopology(topology);
-    // As at a placed draw: of a mesh captured this frame Trace holds the material.
+    // As at a placed draw: of a mesh captured this frame Trace holds the material; a gone one that waits for room is drawn with this draw's.
     for (const uint64_t mesh : meshes) {
       const auto known = runtime.known.find(mesh);
-      if (known == runtime.known.end() || known->second.gone || rt_material::surfaces.Hold(&known->second.held, material)) continue;
+      if (known == runtime.known.end() || runtime.captured_keys.contains(mesh) || rt_material::surfaces.Hold(&known->second.held, material)) continue;
+      known->second.reshaped = !known->second.gone || known->second.reshaped;
       known->second.gone = true;
       known->second.captured_again = false;
     }
