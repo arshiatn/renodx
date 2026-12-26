@@ -58,8 +58,9 @@
 //    And their paths' Bounces: the row's 0 to 4, ReSTIR PT's own to 2, none without the paths.
 // T30 (Attila 64) Sky Light (R-3362), by the reflection pass's own call: at Game's Look every request as before; at NVIDIA's the Light Bounce
 //    asks for that sky with the cube's side and copy count from the frame after the first copy on, reflections off or on, at every traced
-//    place of the slider; without a copy in this or the last frame, with new textures nobody wrote yet, or with the campaign map's cube of 8
-//    bits a colour: Game's Look and the page's word for it. The row at 0, shown at the traced places alone, given back by Reset.
+//    place of the slider; without a copy in this or the last frame, with new textures nobody wrote yet, on the campaign map (its cube is as
+//    good a picture, of another place), with a cube of 8 bits a colour, or with one larger than the textures (said once in the log): Game's
+//    Look and the page's word for it. The row at 0, shown at the traced places alone, given back by Reset.
 // T25 (Attila 64) The Light Bounce alone by ReSTIR PT (the row ReSTIR PT with NRD, and its value 2, every denoiser): Ray Reconstruction / NRD /
 //    Built-in x a saved ReSTIR PT x Shadows, every row it takes over turned on: the settings, the trace's and the bounce's whole words;
 //    the first trace of a battle says that ReSTIR PT comes.
@@ -88,6 +89,7 @@
 #include <shared_mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -118,6 +120,7 @@ static constexpr bool ATTILA64 = false;
 static std::map<std::pair<std::string, std::string>, std::string> config;  // ReShade.ini: section and key
 static std::atomic_int late_lines = 0;  // the log's lines that ReSTIR PT did not come
 static std::atomic_int split_lines = 0;  // the log's lines that the reflections stay on smooth surfaces
+static std::atomic_int cube_lines = 0;  // the log's lines that Sky Light does not take the game's cube
 
 extern "C" __declspec(dllexport) const char* const NAME = "ReSTIR PT request test";
 extern "C" {
@@ -126,6 +129,7 @@ __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* text) {
   late_lines += (std::string_view(text).find("path tracing goes on without it") != std::string_view::npos ? 1 : 0);
   split_lines += (std::string_view(text).find("on smooth surfaces alone") != std::string_view::npos ? 1 : 0);
+  cube_lines += (std::string_view(text).find("the game's sky cube is not taken") != std::string_view::npos ? 1 : 0);
 }
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value, size_t* size) {
   const auto found = config.find({section, key});
@@ -1721,13 +1725,16 @@ static bool SkyLight(Scene* scene) {
     bridge.rt_environment = {.texture = faces(bridge_api::RT_ENVIRONMENT_SIZE, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)};
     return bridge.rt_environment.texture && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav));
   };
-  const ComPtr<ID3D11Texture2D> battle_texture = faces(SIDE, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
-  const ComPtr<ID3D11Texture2D> campaign_texture = faces(SIDE, DXGI_FORMAT_BC1_UNORM_SRGB, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
-  ComPtr<ID3D11ShaderResourceView> battle;
-  ComPtr<ID3D11ShaderResourceView> campaign;
-  EXPECT(new_slices() && battle_texture && campaign_texture);
-  EXPECT(SUCCEEDED(device->CreateShaderResourceView(battle_texture.Get(), nullptr, &battle))
-         && SUCCEEDED(device->CreateShaderResourceView(campaign_texture.Get(), nullptr, &campaign)));
+  // The pass's cubes: a battle's; the campaign map's format at a side there is room for, so that the map's own draws alone keep it out; one
+  // of 8 bits a colour; the map's at its own side.
+  enum Pass : uint8_t { BATTLE, CAMPAIGN, EIGHT_BITS, LARGE, NO_PASS };
+  std::array<ComPtr<ID3D11ShaderResourceView>, NO_PASS> cubes;
+  EXPECT(new_slices());
+  for (const auto [pass, side, format] : {std::tuple{BATTLE, SIDE, DXGI_FORMAT_R11G11B10_FLOAT}, std::tuple{CAMPAIGN, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT},
+                                          std::tuple{EIGHT_BITS, SIDE, DXGI_FORMAT_BC1_UNORM_SRGB}, std::tuple{LARGE, 1024u, DXGI_FORMAT_R16G16B16A16_FLOAT}}) {
+    const ComPtr<ID3D11Texture2D> texture = faces(side, format, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
+    EXPECT(texture && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &cubes[pass])));
+  }
   bridge.rt_reflection = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT);
   bridge.specular_f0 = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM);
   const auto host_before = host;
@@ -1750,7 +1757,6 @@ static bool SkyLight(Scene* scene) {
     uint32_t copies = 0;      // before this frame's reflection pass
     bool copied = false;      // in it
   };
-  enum Pass : uint8_t { BATTLE, CAMPAIGN, NO_PASS };
   const auto frame = [&](Pass pass) {
     scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
     aa::Settings set;
@@ -1759,7 +1765,10 @@ static bool SkyLight(Scene* scene) {
     FrameOut out = {.textures = set.sky_picture || set.whole_reflections, .copies = core::internal::runtime.environment_count};
     out.bounce = BounceFrame(scene, {}).bounce;
     out.missing = core::internal::sky_picture_missing.load();
-    if (pass != NO_PASS) core::Reflections(scene->context.Get(), nullptr, nullptr, (pass == BATTLE ? battle : campaign).Get());
+    if (pass != NO_PASS) {
+      history::campaign_frames.store((pass == CAMPAIGN) ? 2u : 0u);  // the map's draws come after the bounce
+      core::Reflections(scene->context.Get(), nullptr, nullptr, cubes[pass].Get());
+    }
     out.reflections = Asked(3);
     out.copied = core::internal::runtime.environment_count == out.copies + 1;
     return out;
@@ -1771,6 +1780,8 @@ static bool SkyLight(Scene* scene) {
   };
   const auto passes = [&]() -> bool {
     core::internal::whole_ready.store(false);
+    core::internal::runtime.sky_cube_refused = {UINT32_MAX, 0};
+    cube_lines.store(0);
     for (const bool reflections : {false, true}) {
       sliders.reflections = reflections ? 1.f : 0.f;
       sliders.sky_light = 0.f;
@@ -1801,6 +1812,13 @@ static bool SkyLight(Scene* scene) {
       EXPECT(games_look(frame(CAMPAIGN), true));
       EXPECT(games_look(frame(BATTLE), true));
       EXPECT(nvidias(frame(BATTLE)));
+      for (const Pass no_light : {EIGHT_BITS, LARGE}) {
+        EXPECT(nvidias(frame(no_light)));
+        EXPECT(games_look(frame(no_light), true));
+        EXPECT(games_look(frame(BATTLE), true));
+        EXPECT(nvidias(frame(BATTLE)));
+      }
+      EXPECT(cube_lines.load() == 1);
       // Every traced place of the slider.
       for (const auto [bounce, unified] : {std::pair{1.f, 0.f}, std::pair{2.f, 1.f}}) {
         sliders.light_bounce = bounce;
@@ -1818,6 +1836,7 @@ static bool SkyLight(Scene* scene) {
   const bool passed = passes();
   core::internal::whole_ready.store(false);
   core::internal::sky_picture_missing.store(false);
+  history::campaign_frames.store(0);
   bridge.rt_reflection = {};
   bridge.specular_f0 = {};
   bridge.rt_environment = {};

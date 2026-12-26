@@ -72,8 +72,8 @@
   DLAA; 0.8 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. Its own Bounces row goes
   from 1 (NVIDIA's default) to 3, and SHaRC's memory is free while nothing reads the cache. (Not run in game.)
 - New (64-bit, off by default): **Sky Light**, with ray-traced or path-traced Global Illumination. Game's Look, the default: the sky
-  lights the ground as in the original game. NVIDIA's: the sky you see is what lights it, in battles; the campaign map has no such
-  sky picture and keeps Game's Look. (Not run in game.)
+  lights the ground as in the original game. NVIDIA's: the sky you see is what lights it, in battles; the campaign map keeps
+  Game's Look. (Not run in game.)
 - New (64-bit, Experimental, off by default): **ReSTIR PT with NRD** under Global Illumination: with NRD (Ray Reconstruction off), NVIDIA's
   newest path tracer makes the bounced light of **Path-Traced (ReSTIR GI)**, torches included, at every pixel. It needs about 1 GB more
   video memory at 4K DLAA; without that room ReSTIR GI goes on. (Not run in game.)

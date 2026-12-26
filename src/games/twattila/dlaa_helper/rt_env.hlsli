@@ -15,8 +15,8 @@
 //                bring by EnvReceiver, its own (default).
 //   NVIDIA's     every escaped ray brings EnvEval, the map as it is [NV: EnvMap.hlsli:84-87], and RTXPT's map is the sky the
 //                scene shows, an HDR picture read by direction [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapBaker.hlsl:72-81]: the
-//                game's own sky cube, the one its reflection pass reads (R-2547, R-3362). Without that cube (the campaign map's is
-//                a photograph of 8 bits a colour, no light) the host asks for Game's Look.
+//                game's own sky cube, the one its reflection pass reads (R-2547, R-3362). Without that cube, and on the campaign
+//                map (its cube is a picture of another place), the host asks for Game's Look.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_ENV_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_ENV_HLSLI_
 

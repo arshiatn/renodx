@@ -69,7 +69,8 @@
 //    wall the camera does not see, once at the picture's left and once at its top, under an even sky of 1: half sky + half wall x albedo x half
 //    sky, from 0.04 m off the wall on; the paths' loop and SHaRC's with an empty cache. The host's own text says how many surfaces past the first it hands on.
 //    No roulette: a ray that met the wall brings the wall's albedo or nothing, never more. The same request without the one ray's sign
-//    (Path Tracing at 0 Bounces) has it.
+//    (Path Tracing at 0 Bounces) has it. With NVIDIA's Sky Light the one ray brings the sky's map at MIP 5; the same request without the
+//    sign, and the Game's Look, bring it at MIP 0.
 // 26. The campaign map, 0.04 units a metre, its ground and a ceiling 2 m up two triangles of 678 x 556 units each, the camera 500 units
 //    from the map's corner: the furnace's light is 1 there and in the same room at full size (each visibility ray ends 0.02 m, not
 //    units, before its sample), and none comes through a wall 0.3 m (0.012 units) under the ceiling.
@@ -93,6 +94,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -568,12 +570,16 @@ int main(int argc, char** argv) {
           } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / (components * 4)) : 1u};
+            if (stride != 0 && resource != nullptr) {
+              view.Format = DXGI_FORMAT_UNKNOWN;
+              view.Buffer = {.NumElements = static_cast<UINT>(resource->GetDesc().Width / stride), .StructureByteStride = stride};
+            }
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             view.Texture2DArray = {.MipLevels = 1, .ArraySize = 1};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-            view.TextureCube = {.MipLevels = 1};
+            view.TextureCube = {.MipLevels = (resource != nullptr) ? UINT{resource->GetDesc().MipLevels} : 1u};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBEARRAY) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
             view.TextureCubeArray = {.MipLevels = 1, .NumCubes = 1};
@@ -2124,30 +2130,34 @@ int main(int argc, char** argv) {
                                          {0.f, 0.f, -CAMERA_HEIGHT / (0.5f * BOUNCE_HEIGHT * TEXEL), CAMERA_HEIGHT},
                                          {0.f, 0.f, 0.f, 1.f},
                                          {0.f, -1.f, 0.f, CAMERA_HEIGHT}}};
+    const auto ask = [&](Pass* pass, const Scene& scene) {
+      bound["position_pool"] = {scene.vertices.Get()};
+      bind_pass(pass, scene.tlas.Get());
+      set(pass, "Settings", "width", WIDTH);
+      set(pass, "Settings", "height", HEIGHT);
+      set(pass, "Paths", "view_projection", view);
+      set(pass, "Paths", "bounce_width", BOUNCE_WIDTH);
+      set(pass, "Paths", "bounce_height", BOUNCE_HEIGHT);
+      set(pass, "Paths", "bounce_scale", SCALE);
+      set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_AMBIENT | PATH_KEEP_CUBE);
+      set(pass, "Paths", "path_samples", 1u);
+      set(pass, "Paths", "path_bounces", bounces);
+      set(pass, "Paths", "lights_in_bounce", LIGHTS_ONE_RAY);
+      set(pass, "Paths", "bounce_range", RANGE);
+      set(pass, "Paths", "sky_range", RANGE);
+      set(pass, "Paths", "sharc_scene_scale", 50.f);
+    };
+    const std::array<std::pair<const char*, Pass*>, 2> builds = {{{"the paths", &one_ray}, {"SHaRC's, its cache empty", &one_ray_sharc}}};
     bool holds = true;
     for (const bool left : {true, false}) {
       std::vector<std::array<float, 3>> corners(ground.begin(), ground.end());
       const auto& wall = left ? wall_left : wall_top;
       corners.insert(corners.end(), wall.begin(), wall.end());
       const Scene scene = scene_of(corners);
-      bound["position_pool"] = {scene.vertices.Get()};
       const uint32_t width = left ? STRIP : BOUNCE_WIDTH;
       const uint32_t height = left ? BOUNCE_HEIGHT : STRIP;
-      for (const auto& [build, pass] : {std::pair{"the paths", &one_ray}, std::pair{"SHaRC's, its cache empty", &one_ray_sharc}}) {
-        bind_pass(pass, scene.tlas.Get());
-        set(pass, "Settings", "width", WIDTH);
-        set(pass, "Settings", "height", HEIGHT);
-        set(pass, "Paths", "view_projection", view);
-        set(pass, "Paths", "bounce_width", BOUNCE_WIDTH);
-        set(pass, "Paths", "bounce_height", BOUNCE_HEIGHT);
-        set(pass, "Paths", "bounce_scale", SCALE);
-        set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_AMBIENT | PATH_KEEP_CUBE);
-        set(pass, "Paths", "path_samples", 1u);
-        set(pass, "Paths", "path_bounces", bounces);
-        set(pass, "Paths", "lights_in_bounce", LIGHTS_ONE_RAY);
-        set(pass, "Paths", "bounce_range", RANGE);
-        set(pass, "Paths", "sky_range", RANGE);
-        set(pass, "Paths", "sharc_scene_scale", 50.f);
+      for (const auto& [build, pass] : builds) {
+        ask(pass, scene);
         std::array<double, 2> sums = {};
         std::array<double, 2> counts = {};
         size_t raised = 0;  // rays with the light of one the roulette kept: 1.02 x the wall's
@@ -2192,6 +2202,63 @@ int main(int argc, char** argv) {
         holds &= boosted != 0;
       }
     }
+    // The sky's map under an open sky: light 1, at MIP 5 a quarter [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:76, :156, SampleUI.h:368].
+    constexpr UINT MAP_MIPS = 6;
+    constexpr float AT_MIP_5 = 0.25f;
+    const D3D12_HEAP_PROPERTIES map_heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC map_desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                          .Width = 32,
+                                          .Height = 32,
+                                          .DepthOrArraySize = 6,
+                                          .MipLevels = MAP_MIPS,
+                                          .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                          .SampleDesc = {.Count = 1},
+                                          .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+    ComPtr<ID3D12Resource> map;
+    device->CreateCommittedResource(&map_heap, D3D12_HEAP_FLAG_NONE, &map_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&map));
+    std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, 6 * MAP_MIPS> footprints = {};
+    uint64_t map_size = 0;
+    device->GetCopyableFootprints(&map_desc, 0, static_cast<UINT>(footprints.size()), 0, footprints.data(), nullptr, nullptr, &map_size);
+    std::vector<float> map_light(map_size / sizeof(float), 1.f);
+    for (size_t index = MAP_MIPS - 1; index < footprints.size(); index += MAP_MIPS) {
+      std::fill_n(map_light.begin() + static_cast<ptrdiff_t>(footprints[index].Offset / sizeof(float)), 4, AT_MIP_5);  // a face's one texel
+    }
+    const ComPtr<ID3D12Resource> map_upload = upload(map_light.data(), map_light.size() * sizeof(float));
+    for (UINT index = 0; index < footprints.size(); ++index) {
+      const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = map.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = index};
+      const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = map_upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprints[index]};
+      list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+    execute();
+    bound["env_map"] = {map.Get()};
+    struct SkyAsked {
+      const char* name;
+      uint32_t form;  // rt_env.hlsli ENV_FORM_*
+      uint32_t lights;
+      float wanted;
+    };
+    for (const SkyAsked& asked : {SkyAsked{"NVIDIA's sky by the one ray", 2, LIGHTS_ONE_RAY, AT_MIP_5}, SkyAsked{"by Path Tracing at 0 Bounces", 2, 0, 1.f},
+                                  SkyAsked{"the Game's Look by the one ray", 1, LIGHTS_ONE_RAY, 1.f}}) {
+      std::array<uint32_t, 72> fit = {};  // rt_env.hlsli EnvFit: form, scale and base alone
+      fit[2] = asked.form;
+      for (size_t word = 3; word < 7; ++word) fit[word] = std::bit_cast<uint32_t>(1.f);
+      const ComPtr<ID3D12Resource> env_fit = upload(fit.data(), sizeof(fit));
+      bound["env_fit"] = {env_fit.Get()};
+      for (const auto& [build, pass] : builds) {
+        ask(pass, far_below);
+        set(pass, "Paths", "lights_in_bounce", asked.lights);
+        set(pass, "Settings", "frame", ++frame);
+        dispatch(pass, STRIP, STRIP);
+        std::vector<Float4> light;
+        read(bounce.Get(), &light, 0, STRIP, STRIP);
+        const auto [least, most] = std::ranges::minmax(light, {}, &Float4::y);
+        const bool held = std::abs(least.y - asked.wanted) <= 0.001f && std::abs(most.y - asked.wanted) <= 0.001f;
+        std::printf("   %s, %s: %.4f to %.4f (%.2f)%s\n", asked.name, build, least.y, most.y, asked.wanted, held ? "" : "  OFF");
+        holds &= held;
+      }
+    }
+    bound.erase("env_map");
+    bound.erase("env_fit");
     bound.erase("position_pool");
     bound.erase("light_kept");
     fill(sun.Get(), sun_texels.data(), sizeof(Float4));
@@ -2572,6 +2639,9 @@ int main(int argc, char** argv) {
       {"SH: the surface's normal for the chosen sample's direction", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
        "coming = surface.normal;", 17},
       {"SH: the surface's normal for the path's direction", "rt_path.hlsli", "nrd_direction[id] = float4(direction_sum / samples, 0.f);", "nrd_direction[id] = float4(0.f, 1.f, 0.f, 0.f);", 17},
+      {"one ray: NVIDIA's sky at MIP 0", "rt_path.hlsli", "mip = 5.f;", "mip = 0.f;", 25},
+      {"Path Tracing at 0 Bounces: NVIDIA's sky at the one ray's MIP", "rt_path.hlsli", "if ((lights_in_bounce & LIGHTS_ONE_RAY) != 0u && env_fit[0].form == ENV_FORM_NVIDIA) {",
+       "if (env_fit[0].form == ENV_FORM_NVIDIA) {", 25},
       // Each in the paths' loop, then in SHaRC's.
       {"one ray: Path Tracing's one surface more", "rt_path.hlsli", "#define PATH_BOUNCES path_bounces", "#define PATH_BOUNCES (path_bounces + 1u)", 25},
       {"one ray: a first ray that meets nothing brings nothing", "rt_path.hlsli",

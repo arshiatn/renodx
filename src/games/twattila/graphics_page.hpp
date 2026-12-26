@@ -2171,7 +2171,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .is_enabled = upscaling,
         .is_visible = range_shown,
     });
-    page.Add(Note("The game has no sky picture here, as on the campaign map: Game's Look stays on.", section, MORE_TINT, [b, range_shown, upscaling] {
+    page.Add(Note("No sky picture to use here, as on the campaign map: Game's Look stays on.", section, MORE_TINT, [b, range_shown, upscaling] {
       return b.rt->sky_light != 0.f && range_shown() && upscaling() && rt_scene::internal::sky_picture_missing.load(std::memory_order_relaxed);
     }));
 #endif

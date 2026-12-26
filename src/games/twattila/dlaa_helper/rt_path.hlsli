@@ -2100,7 +2100,14 @@ bool EscapedSky(float3 throughput, uint vertex, float3 origin, float3 direction,
   const float mip = 0.f;
 #else
   // Every surface the path left sent it on diffusely but a reflection's first [NV: RTXPT PathTracer.hlsli:276-277].
-  const float mip = EnvMip(vertex + (((path_flags & PATH_REFLECTIONS) != 0u) ? 0u : 1u));
+  float mip = EnvMip(vertex + (((path_flags & PATH_REFLECTIONS) != 0u) ? 0u : 1u));
+#if defined(PATH_ROULETTE) && !defined(GI_RTXDI)
+  // The Rays step's one ray, and the one from its hit: RTXPT's own MIP for them [NV: RTXPT IntroSample\RTGI.hlsl:76, :149, :156,
+  // SampleUI.h:368].
+  if ((lights_in_bounce & LIGHTS_ONE_RAY) != 0u && env_fit[0].form == ENV_FORM_NVIDIA) {
+    mip = 5.f;
+  }
+#endif
 #endif
   if (vertex > 0u) {
     sky = throughput * SkyLight(direction, shade, mip) * SkyCalibration(leaving_normal);
@@ -4689,7 +4696,7 @@ float LobeMeanWeight(float n_dot_v, float alpha) {
 // view's part, her missed ray has none, dxvk-remix resolve.slangh:300-305 dims it; the game's screen does both;
 // fog_raymarch.comp.hlsl:165-171, a miss is marched to the far plane]. The game's cube is sky x (1 - cover) + cloud already, its a the
 // 1 - cover, fog_sky the bare sky: so only what the fog changes on the bare sky is added.
-// a 0 (rt_environment_copy.cs_5_0.hlsl: the cover is not known; the campaign map, whose cube is a photograph) and no fog: the cube, bit
+// a 0 (rt_environment_copy.cs_5_0.hlsl: the cover is not known; the campaign map, whose cube is a picture) and no fog: the cube, bit
 // for bit. Warhammer III's form: the cube too. Never on the matte sky light: the game's own ambient, or NVIDIA's map of the cube without it.
 static const float SKY_FOG_DISTANCE = 13000.f;  // metres: the battles' far plane, where the game's fog draw finds the sky
 float3 SkyThroughFog(float3 start, float3 direction, bool seen) {

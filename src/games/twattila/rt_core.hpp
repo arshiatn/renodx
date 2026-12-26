@@ -2024,8 +2024,9 @@ struct Runtime {
   bool reflect_whole = false;             // whether they were asked for whole (Host::environment_copy)
   bool reflect_whole_logged = false;      // as last logged (with `reflected`)
   uint32_t environment_count = 0;         // the cube's copies (Shared::rt_environment_count)
-  uint32_t environment_side = 0;          // the last copy's side, and whether it holds light: the campaign map's cube is a photograph
+  uint32_t environment_side = 0;          // the last copy's side, and whether it is an HDR picture
   bool environment_hdr = false;
+  std::array<uint32_t, 2> sky_cube_refused = {UINT32_MAX, 0};  // the last cube not taken for Sky Light, its side and format, as logged
   uint32_t environment_size = 0;          // its side in the last reflections request (0: none with it)
   uint64_t fog_sky_frame = UINT64_MAX;    // the frame the fog's cube was copied in (OnFogDraw), `fog_sky_size` a side
   uint32_t fog_sky_size = 0;
@@ -7786,8 +7787,10 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // The Light Bounce alone asks ReSTIR PT; refused, its bit goes on beside today's words, so that the helper keeps its answer.
   const bool bounce_pt_ask = runtime.bounce_pt_ask_frame == runtime.frame;
   const bool bounce_pt = bounce_pt_ask && runtime.settings.bounce_pt_full;
-  // NVIDIA's Sky Light: the sky cube of the last reflection pass, which the game draws after this bounce.
-  const bool sky_picture = runtime.settings.sky_picture && runtime.path_ambient_on && runtime.environment_hdr && bridge.rt_environment.frame + 1 >= runtime.frame;
+  // NVIDIA's Sky Light: the sky cube of the last reflection pass, which the game draws after this bounce. Not on the campaign map: its cube
+  // is a picture of another place (1024 a side, RGBA16F, its sun elsewhere than the map's).
+  const bool sky_picture = runtime.settings.sky_picture && runtime.path_ambient_on && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0
+                           && runtime.environment_hdr && bridge.rt_environment.frame + 1 >= runtime.frame;
   sky_picture_missing.store(runtime.settings.sky_picture && runtime.path_ambient_on && !sky_picture, std::memory_order_relaxed);
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
@@ -8280,6 +8283,11 @@ inline uint32_t CopySkyCube(ID3D11DeviceContext* native, ID3D11ShaderResourceVie
   }
   if (side == 0 || side > dlaa_bridge::RT_ENVIRONMENT_SIZE || !objects.environment_faces || !objects.environment_copy_shader
       || !bridge.rt_environment.texture) {
+    // Once a cube, and not while the helper's textures are still to come.
+    if (const std::array<uint32_t, 2> refused = {side, static_cast<uint32_t>(view.Format)};
+        runtime.settings.sky_picture && bridge.rt_environment.texture && refused != std::exchange(runtime.sky_cube_refused, refused)) {
+      renodx::utils::log::i(std::format("[Total War] Sky Light: the game's sky cube is not taken ({} a side, format {}): Game's Look stays on.", refused[0], refused[1]));
+    }
     return 0;
   }
   const ComputeState kept(native);
