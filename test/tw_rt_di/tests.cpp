@@ -69,9 +69,9 @@
 //    trace, its history M 20 counted as 4: W is 5 / 6 (the history's pick) or 5 / 3 (this trace's, in 1 / 5 of the pixels),
 //    mean 1. Mutants: this trace's half read; the last light's colour this trace's (W 1 everywhere).
 // 20. The reservoirs' pages (S1, R-3614; rt_di_settings.hpp DiPages): two and three as RTX Remix's own table has them, in RTXDI's own
-//    ReSTIRDIContext's roles, traces left out too (CONTROL: the last output not kept); the third asked for by the gradient alone and
-//    kept 600 frames; the host's lines read from rt_d3d12.hpp. At both turns of three pages the passes leave the last trace's page as it
-//    was and carry its picks. Mutant: the shading over the history's page.
+//    ReSTIRDIContext's roles, traces left out too (CONTROL: the last output not kept); the third asked for by the gradient alone;
+//    the host's lines read from rt_d3d12.hpp (CONTROL: each fault planted in their text is seen). At both turns of three pages the
+//    passes leave the last trace's page as it was and carry its picks. Mutant: the shading over the history's page.
 // 21. The conservative rays (B5): the initial, temporal and spatial builds trace solid surfaces alone (every query of their
 //    DXIL culls the others), the shading's does not; part 15's answers the same with DI_CONSERVATIVE. Mutant: without it.
 // 22. The power tiles (G4): every ReGIR call of the helper's shaders is given RegirLightTiles(); with an empty segment the
@@ -189,6 +189,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
@@ -2806,29 +2807,64 @@ int main(int argc, char** argv) {
     };
     const uint32_t pages_wrong = table(true);
     const uint32_t unkept_wrong = table(false);
-    // The third page: asked for with the gradient alone, kept until 600 frames after it, never taken from two.
-    constexpr DiPages THREE = {.held = 3, .gradient_frame = 100};
-    constexpr DiPages TWO = {.held = 2, .gradient_frame = 100};
-    const bool need = DiPages::Asked(false) == 2 && DiPages::Asked(true) == 3 && !THREE.ThirdUnused(101, 600) && !THREE.ThirdUnused(700, 600) && THREE.ThirdUnused(701, 600)
-                      && !TWO.ThirdUnused(5000, 600);
+    // The third page: asked for with the gradient alone.
+    const bool need = DiPages::Asked(false) == 2 && DiPages::Asked(true) == 3;
     // The host's lines: the block's pages, the last output kept with the history's frame and with a play's snapshot, the memory made again for
-    // another count without a history, a barrier behind each pass.
+    // another count once the card is past the last list (no play can show that: a play waits for each request), without a history and without
+    // the old buffer's view; no gradient without three pages; RTXDI's part whole given back to NEE-AT; a barrier behind each pass. Only
+    // DropDi and EnsureDi let go of the reservoirs: gone by themselves elsewhere, NEE-AT's line would never give the rest back.
     const std::string host = text_of(helper + "rt_d3d12.hpp");
-    const std::array<std::string, 9> lines = {
+    const std::array<std::string, 11> lines = {
         "const RTXDI_DIBufferIndices di_arrays = di_pages_.Indices();",
         ".arrays = di_arrays,",
         ".output_page = di_arrays.shadingInputBufferIndex,",
         "        di_frame_ = decided.frame;\n        di_pages_.last_output = decided.output_page;\n",
-        "    di_pages_ = objects.di_pages;\n    di_pages_.gradient_frame = shifted(di_pages_.gradient_frame);\n",
-        "      bytes += (di_pages_.held >= pages ? 0u : uint64_t{layout.reservoirArrayPitch} * pages * DI_RESERVOIR_BYTES)",
-        "    if (rtxdi && di_pages_.held < pages) {\n      di_reservoirs_.Reset();\n      di_pages_ = {};\n      di_frame_ = UINT32_MAX;\n    }\n",
-        "    if (di_pages_.ThirdUnused(frame, unused_frames) && WaitFor(own_value_)) {\n      di_reservoirs_.Reset();\n      di_pages_ = {};\n      di_frame_ = UINT32_MAX;\n",
+        "    di_pages_ = objects.di_pages;\n",
+        "      bytes += (di_pages_.held == pages ? 0u : uint64_t{layout.reservoirArrayPitch} * pages * DI_RESERVOIR_BYTES)",
+        "NEE-AT's).\n    if (!WaitFor(own_value_)) return false;\n#if defined(RENODX_UNIFIED_PT_MODULE)",
+        "    if (rtxdi && di_pages_.held != pages) {\n      di_reservoirs_.Reset();\n      di_pages_ = {};\n      di_frame_ = UINT32_MAX;\n"
+        "      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));\n    }\n",
+        "&& pair_.cleaned_frame + 1 == decided.frame && arm != L'0'\n                                  && di_pages_.held == 3;",
+        "    if (di_reservoirs_ && neeat_frame_ != UINT32_MAX && neeat_frame_ + 1 == frame && (di_frame_ == UINT32_MAX || di_frame_ + unused_frames < frame)\n"
+        "        && WaitFor(own_value_)) {\n      give_back_torches();\n",
         "          list->SetPipelineState(di_passes[pass]);\n          list->Dispatch((decided.size[0] + 7) / 8, (decided.size[1] + 7) / 8, 1);\n          list->ResourceBarrier(1, &uav_barrier);\n"};
-    size_t lines_missing = 0;
-    for (const std::string& line : lines) {
-      if (host.find(line) != std::string::npos) continue;
-      ++lines_missing;
-      std::printf("20: not in rt_d3d12.hpp: %s\n", line.c_str());
+    const auto missing_in = [&](const std::string& text, bool tell) {
+      size_t missing = 0;
+      for (const std::string& line : lines) {
+        if (text.find(line) != std::string::npos) continue;
+        ++missing;
+        if (tell) std::printf("20: not in rt_d3d12.hpp: %s\n", line.c_str());
+      }
+      constexpr std::string_view LET_GO = " di_reservoirs_.Reset();";
+      size_t let_go = 0;
+      for (size_t at = text.find(LET_GO); at != std::string::npos; at = text.find(LET_GO, at + 1)) {
+        ++let_go;
+      }
+      if (let_go != 2) {
+        ++missing;
+        if (tell) std::printf("20: rt_d3d12.hpp lets go of the reservoirs in %zu places, not in DropDi and EnsureDi alone\n", let_go);
+      }
+      return missing;
+    };
+    const size_t lines_missing = missing_in(host, true);
+    const std::array<std::pair<std::string, std::string>, 7> faults = {{
+        {"if (rtxdi && di_pages_.held != pages) {", "if (rtxdi && di_pages_.held < pages) {"},
+        {"(di_pages_.held == pages ? 0u", "(di_pages_.held >= pages ? 0u"},
+        {"NEE-AT's).\n    if (!WaitFor(own_value_)) return false;\n", "NEE-AT's).\n"},
+        {"      di_frame_ = UINT32_MAX;\n      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));\n    }\n",
+         "      di_frame_ = UINT32_MAX;\n    }\n"},
+        {"\n                                  && di_pages_.held == 3;", ";"},
+        {"if (di_reservoirs_ && neeat_frame_ != UINT32_MAX", "if (di_offsets_ && neeat_frame_ != UINT32_MAX"},
+        {"    // Its sun rays' starts: the last trace with the sun in the memory.\n", "    di_reservoirs_.Reset();\n"}}};
+    size_t faults_seen = 0;
+    for (const auto& [from, to] : faults) {
+      const size_t at = host.find(from);
+      if (at == std::string::npos) {
+        std::printf("20: nowhere to plant: %s\n", from.c_str());
+        continue;
+      }
+      std::string planted = host;
+      faults_seen += (missing_in(planted.replace(at, from.size(), to), false) > 0) ? 1 : 0;
     }
     place_far_lights();
     keep_lights();
@@ -2879,11 +2915,11 @@ int main(int argc, char** argv) {
     uint32_t not_carried_mutant = 0;
     CHECK(turn(shipped, &changed, &not_carried));
     CHECK(turn(over_history, &changed_mutant, &not_carried_mutant));
-    const bool part20 = roles_wrong == 0 && pages_wrong == 0 && unkept_wrong > 0 && need && lines_missing == 0 && changed == 0 && not_carried == 0 && changed_mutant > 0;
+    const bool part20 = roles_wrong == 0 && pages_wrong == 0 && unkept_wrong > 0 && need && lines_missing == 0 && faults_seen == faults.size() && changed == 0 && not_carried == 0 && changed_mutant > 0;
     std::printf("%s 20 the reservoirs' pages: %u of 7 frames of RTXDI's own context in other roles; %u of 40 traces unlike RTX Remix's table (CONTROL without "
-                "the last output kept %u, must be > 0); the third page by need %d; %zu of the host's lines missing; over both turns %u of the last trace's "
+                "the last output kept %u, must be > 0); the third page by need %d; %zu of the host's lines missing (CONTROL: %zu of %zu planted faults seen); over both turns %u of the last trace's "
                 "reservoirs changed, %u pixels without their light at W 1; mutant (the shading over the history) %u changed (must be > 0)\n",
-                part20 ? "PASS" : "FAIL", roles_wrong, pages_wrong, unkept_wrong, need ? 1 : 0, lines_missing, changed, not_carried, changed_mutant);
+                part20 ? "PASS" : "FAIL", roles_wrong, pages_wrong, unkept_wrong, need ? 1 : 0, lines_missing, faults_seen, faults.size(), changed, not_carried, changed_mutant);
     failures += part20 ? 0 : 1;
     fill(last_positions_texture.Get(), last_positions.data(), 16);
     CHECK(execute());

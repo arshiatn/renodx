@@ -12063,7 +12063,8 @@ class RtScene12 {
 #endif
           const std::array<uint32_t, 2> grid = {(decided.size[0] + 2) / 3, (decided.size[1] + 2) / 3};  // rt_di_confidence.hlsli GRADIENT_BLOCK
           const bool last_known = pair_confidence_.luminance[0] && (decided.di_pass[2] & 1u) != 0 && pair_.luminance_frame + 1 == decided.frame
-                                  && pair_.cleaned_frame + 1 == decided.frame && arm != L'0';
+                                  && pair_.cleaned_frame + 1 == decided.frame && arm != L'0'
+                                  && di_pages_.held == 3;  // two hold no last trace's picks [NV: RTX Remix a437ee8 rtx_rtxdi_rayquery.cpp:545-549]
           if (last_known && pair_confidence_.grid != grid && WaitFor(own_value_)) {
             // Exactly the blocks' size, for NRD reads them over their whole width. Their views change once the GPU is past the lists that
             // read the old ones'.
@@ -19070,7 +19071,7 @@ class RtScene12 {
     constexpr uint64_t TILE = dlaa_bridge::RT_LIGHT_TILE;
     uint64_t bytes = (di_members_ ? 0u : ((size.Width + TILE - 1) / TILE) * ((size.Height + TILE - 1) / TILE) * 16);
     if (rtxdi) {
-      bytes += (di_pages_.held >= pages ? 0u : uint64_t{layout.reservoirArrayPitch} * pages * DI_RESERVOIR_BYTES)
+      bytes += (di_pages_.held == pages ? 0u : uint64_t{layout.reservoirArrayPitch} * pages * DI_RESERVOIR_BYTES)
                + (di_last_sun_ ? 0u : uint64_t{DI_LAST_SUN_VIEW.Buffer.NumElements} * DI_LAST_SUN_VIEW.Buffer.StructureByteStride)
                + (di_origin_[0] ? 0u : pixels * 8) + (di_origin_[1] ? 0u : pixels * 8) + (light_surface_previous_ ? 0u : pixels * 16)
                + (di_offsets_ ? 0u : uint64_t{NEIGHBOR_OFFSETS} * 8);
@@ -19082,7 +19083,7 @@ class RtScene12 {
   }
 
   // Path-Traced Torch Light's own memory for `layout`'s pixels, kept until no trace needs it for HISTORY_FRAMES (ExpireHistory); `rtxdi`:
-  // with what RTXDI's passes keep (NEE-AT needs the tiles' members alone), at least `pages` of reservoirs. False: none, rt_lights draws
+  // with what RTXDI's passes keep (NEE-AT needs the tiles' members alone), `pages` of reservoirs. False: none, rt_lights draws
   // the torches; said once, tried again (MemoryRefusal).
   // [NV: RTXPT Sample.cpp:2738-2757; dxvk-remix rtx_resources.cpp:758-801: idle, drop, make; rtx_geometry_initializer.cpp:193-225:
   // asked again]
@@ -19100,12 +19101,13 @@ class RtScene12 {
 #else
     constexpr bool refused_by_test = false;
 #endif
-    // A third page is asked for: the two go first, and the next picks start without a history [NV: RTX Remix a437ee8
-    // rtx_resources.cpp:407-416, :1578-1582].
-    if (rtxdi && di_pages_.held < pages) {
+    // Another count of pages, more or fewer: the old ones go first, and the next picks start without a history [NV: RTX Remix a437ee8
+    // rtx_resources.cpp:407-416, :758-807, :1578-1582: at once both ways, the old freed before the new is made].
+    if (rtxdi && di_pages_.held != pages) {
       di_reservoirs_.Reset();
       di_pages_ = {};
       di_frame_ = UINT32_MAX;
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
     }
     const bool passes_made = rtxdi && !di_reservoirs_;
     // std::addressof in each call: a ComPtr's own & lets go of what it holds.
@@ -19198,7 +19200,8 @@ class RtScene12 {
   // at every pixel, or its lamps need ReSTIR GI's samples: the look alone where it is due, and nothing is made. The reservoirs' third
   // slot is there while a frame keeps its first samples (PtPasses::preserved) and HISTORY_FRAMES on; another count: made again, without
   // a history [NV: RTX Remix a437ee8 rtx_resources.cpp:407-416, its torches' pages] [OURS OP-540: not given back in the next frame, for
-  // one frame without Ray Reconstruction would end the paths' history twice].
+  // one frame without Ray Reconstruction would end the paths' history twice; RTX Remix keeps a geometry's copy on the card 300 frames
+  // after its last use: rtx_asset_replacer.h:541-543].
   bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, bool mirrors, uint32_t frame, bool look_only) {
     static_assert(sizeof(RTXDI_PackedPTReservoir) == PT_RESERVOIR_BYTES);
     pt_used_ = frame;
@@ -19745,15 +19748,6 @@ class RtScene12 {
     };
     if (di_members_ && (di_decided_frame_ == UINT32_MAX || di_decided_frame_ + unused_frames < frame) && WaitFor(own_value_)) {
       give_back_torches();
-    }
-    // The reservoirs' third page, by the last trace that asked for it: this trace makes the two again and starts without a history [NV: RTX
-    // Remix a437ee8 rtx_resources.cpp:407-416] [OURS OP-540: not in the next frame, for one frame without Ray Reconstruction would end the
-    // torches' history twice].
-    if (di_pages_.ThirdUnused(frame, unused_frames) && WaitFor(own_value_)) {
-      di_reservoirs_.Reset();
-      di_pages_ = {};
-      di_frame_ = UINT32_MAX;
-      device_->CreateUnorderedAccessView(nullptr, nullptr, &DI_RESERVOIRS_NULL, Descriptor(DI_RESERVOIRS));
     }
     // Its sun rays' starts: the last trace with the sun in the memory.
     if (di_sun_origin_[0] && (di_sun_frame_ == UINT32_MAX || di_sun_frame_ + unused_frames < frame)) {
@@ -24721,9 +24715,6 @@ class RtScene12 {
     const bool di_memory = di_asked && (listed_lights_ != 0 || sun_asked || last_torch) && EnsureDi(list, !neeat, di_layout, DiPages::Asked(di_gradient), frame);
     if (di_memory) {
       di_decided_frame_ = frame;
-      if (di_gradient) {
-        di_pages_.gradient_frame = frame;
-      }
     }
     bool di = di_memory;
     // The sun's rays' starts, made while it is in the memory (given back after HISTORY_FRAMES without it: ExpireHistory). Their views
@@ -31447,7 +31438,6 @@ class RtScene12 {
 #endif
     regir_frame_ = shifted(objects.regir_frame);  // else a play's first frame could take the last play's cells for its own
     di_pages_ = objects.di_pages;
-    di_pages_.gradient_frame = shifted(di_pages_.gradient_frame);
     di_trace_size_ = objects.di_trace_size;
     di_decided_frame_ = shifted(objects.di_decided_frame);
 #endif
