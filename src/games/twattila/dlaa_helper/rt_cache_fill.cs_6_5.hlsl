@@ -18,6 +18,7 @@
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_cache_fill.h -Vn RT_CACHE_FILL; its DXR 1.2 build dxc -T cs_6_9 -D OPACITY_MICROMAPS
 // -Fh rt_cache_fill_omm.h -Vn RT_CACHE_FILL_OMM (the micromapped TLAS: X18). -D CACHE_BASES_ONLY -Fh rt_cache_bases.h -Vn
 // RT_CACHE_BASES: no cell's light, for the frames whose passes ask none (rt_d3d12.hpp screen_light); it traces nothing.
+#undef RENODX_TW_WEAK_RAY  // rt_path.hlsli: every torch sample gets its ray here
 #include "./rt_path.hlsli"
 
 // A cell's owner, ~texel (0: none; rt_cache_resolve writes its base colour and clears it). Every texel that added to a

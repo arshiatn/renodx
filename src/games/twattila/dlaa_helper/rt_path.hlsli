@@ -1479,6 +1479,34 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed, float transmitta
 #define HitTorchLight TorchLight
 #endif
 
+// Weak torch rays, a build's own word (RENODX_TW_CONTROL_DEFINES). RENODX_TW_WEAK_RAY 0 or unset: every torch sample with light gets its
+// shadow ray, as in RTXPT and RTXDI [NV: RTXPT PathTracer\PathTracerNEE.hlsli:191-203]. 1: a sample under WEAK_RAY_LIGHT gets it by a roll of
+// chance p = its light / WEAK_RAY_LIGHT and then counts 1 / p times, right in the mean [PUBLISHED: Blender Cycles
+// src/kernel/light/sample.h light_sample_terminate]. 2, tests only: it gets none and its light is lost [NV: dx12_forest_ray_tracing
+// shaders\scene\light_sampling.h:199]. [OURS OP-539: NVIDIA's limit under Cycles' roll.] Not in the probes, nor in the light caches and the
+// reference, whose files undefine the word: many later paths read a cache's sums [NV: RTXPT PathTracer\PathTracerSHaRC.hlsli:23-25 forbids its
+// own roulette there]. Never the sun: its light at a hit is weak only at grazing angles.
+#if defined(RENODX_TW_WEAK_RAY) && !defined(PATH_PROBE)
+#define WEAK_RAY RENODX_TW_WEAK_RAY
+#else
+#define WEAK_RAY 0
+#endif
+#if WEAK_RAY
+// The luminance of a sample's light at the hit, over its odds, the surface's colour in it, before exposure. The path's weight is not in it:
+// the hit's light may be handed to other pixels [NV: the forest's raytrace_beauty_gi.rgen.hlsl:442-453, :732].
+static const float WEAK_RAY_LIGHT = 1e-4f;
+
+// The chance `light` got its ray with, to divide it by; 0: no ray. A stream of its own (`lanes`): no other pick moves.
+float WeakRayChance(float3 light, uint4 lanes) {
+  const float chance = min(1.f, Luminance(light) / WEAK_RAY_LIGHT);
+#if WEAK_RAY == 2
+  return (chance < 1.f) ? 0.f : 1.f;
+#else
+  return (max(Random(lanes), 1.f / 16777216.f) < chance) ? chance : 0.f;  // Random's own step at least: a 0 would let every sample through
+#endif
+}
+#endif
+
 #if defined(PATH_NEEAT)
 // The torches' light on a surface a path meets, by NVIDIA's NEE-AT in place of TorchLight, HitTorchLight and TorchLightSent: every
 // torch of the list is a sphere, its light the point's the ray goes to (the game's own light is the centre's) [NV: RTXPT
@@ -1514,6 +1542,12 @@ float3 NeeatTorchLight(float3 surface, float3 normal, float3 albedo, uint4 seed,
   for (uint ray = 0u; ray < NEEAT_RAYS; ++ray) {
     NeeatPick pick = NeeatPickLight(light_sampler, torches, rng);
     if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
+#if WEAK_RAY
+    // Without the balance of the two lists, which NeeatWeight works out for a ray that arrived: any chance above 0 keeps the mean.
+    const float ray_chance = WeakRayChance(pick.arriving * albedo / (pick.chance * pick.share * (float)NEEAT_CANDIDATES), seed + uint4(0u, 0u, 0u, WEAK_RAY_KIND_SHIFT * (ray + 1u)));
+    if (ray_chance == 0.f) continue;
+    pick.arriving /= ray_chance;
+#endif
     const float3 to_light = pick.light_point - surface;
     const float light_distance = length(to_light);
     if (!LightReaches(LitFrom(surface, behind, normal, transmittance, to_light), to_light / max(light_distance, 1e-6f), light_distance)) continue;

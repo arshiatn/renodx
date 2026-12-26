@@ -1674,6 +1674,8 @@ static const uint TORCH_KIND_SHIFT = 64u << 12;
 static const uint LIGHT_POINT_KIND_SHIFT = 128u << 12;
 // A path hit's point of the sun's disk, on the lanes of its light picks (rt_path.hlsli HitSunDisk): kind k + 256, + 0 / 1.
 static const uint HIT_SUN_KIND_SHIFT = 256u << 12;
+// Whether a weak torch sample gets its shadow ray (rt_path.hlsli WeakRayChance): kinds k + 512, + 1024 and + 1536, one for each of a hit's rays.
+static const uint WEAK_RAY_KIND_SHIFT = 512u << 12;
 
 // A number in [0, 1) of lanes (x, y, frame, dimension): pcg4d's lane .y (the reference's RefRandom reads lane .x, a
 // stream of its own).

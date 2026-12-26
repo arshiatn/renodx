@@ -9,6 +9,7 @@
 // SHARC_PROPAGATION_DEPTH 2, SHaRC's default and RTX Remix's, and 3 with SHARC_RESAMPLING_DEPTH_MIN 2, RTXPT's pair (_d3r2:
 // Radiance Cache Depth 3). Their twins with -D PATH_REGIR (_regir) take a torch from all the scene's, as the paths do;
 // without the twin's PSO the plain update runs and picks from the first 32 (rt_d3d12.hpp's fallback).
+#undef RENODX_TW_WEAK_RAY  // rt_path.hlsli: every torch sample gets its ray here
 #include "./rt_path.hlsli"
 #include "./rt_sharc_update.hlsli"
 

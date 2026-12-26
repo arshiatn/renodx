@@ -904,10 +904,24 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
   light_data.lightData = picked.lightData;
   light_data.uvData = picked.uvData;
   const uint index = RTXDI_SampledLightData_GetLightIndex(light_data);
+#if WEAK_RAY
+  float factor = picked.weightSum;
+#else
   const float factor = picked.weightSum;
+#endif
   const RAB_LightSample light_sample =
       RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index, false), surface, RTXDI_SampledLightData_GetUVDataFloat2(light_data));
   float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, surface) * factor * suffix_left;
+#if WEAK_RAY
+  if (index != PT_SUN_LIGHT) {
+    // The roll's chance is part of the light's odds, so it goes wherever `factor` goes: the library's chance of the light, a kept path's
+    // odds. Not RecordRussianRouletteProbability: that one holds for the rest of the path. Shifts and PtLightAnew ask for the light whole.
+    const float ray_chance = WeakRayChance(light, uint4(rng.seed, rng.index, WEAK_RAY_KIND_SHIFT, 0u));
+    if (ray_chance == 0.f) return;
+    light /= ray_chance;
+    factor /= ray_chance;
+  }
+#endif
   if (!any(light > 0.f) || !RAB_GetConservativeVisibility(surface, light_sample)) return;
   const float3 direction = normalize(light_sample.position - surface.position);
   const float scatter = RAB_SurfaceEvaluateBrdfPdf(surface, direction);

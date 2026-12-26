@@ -28,6 +28,7 @@ float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed);
 #define SEEN_TORCH_LIGHT(surface, normal, light_seed) RefSeenTorchLight(surface, normal, light_seed)
 #endif
 
+#undef RENODX_TW_WEAK_RAY  // rt_path.hlsli: every torch sample gets its ray here
 #include "./rt_path.hlsli"
 
 // A dispatch's constants (b1): the entry's word (REF_ACCUMULATE: the output; REF_CENSUS: the output; REF_DIGEST: its lane;
