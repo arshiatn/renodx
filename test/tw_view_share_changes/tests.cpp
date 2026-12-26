@@ -11,13 +11,14 @@
 //    the chain on the new code gives the old chain's bits.
 // 3. 33% against the game at 100% (beyond 8 px of the view's edges, 1e-5 relative): the new patch is no further apart than
 //    the base's (the CONTROL: the base's own count, listed per shader), or at most 0.05 % of the values are apart (a uv on a
-//    texel's border rounds to either side). Render-space textures (G-buffer, depth, scene: by name, and the region slots) random
-//    pictures top-left of a 3x texture, their edge texels beyond (another colour beyond a water refraction that its pass does
-//    not draw whole); whole textures and the rest the same random picture at both scales; the mirrored scene one colour
+//    texel's border rounds to either side: Truth). Render-space textures (G-buffer, depth, scene: by name, and the region slots)
+//    random pictures top-left of a 3x texture, their edge texels beyond (another colour beyond a water refraction that its pass
+//    does not draw whole); whole textures and the rest the same random picture at both scales; the mirrored scene one colour
 //    (MIRRORS); integers 1, a blur's taps whole pixels, other constants random, matrices identity-like.
-//    A water that bends a whole picture: seen (the base 0.1 % of the values apart, in one of 8 frames of other constants) and
-//    the new patch at most 0.05 %, or named with its reason (BED_NOT_SEEN, DEPTH_AT_THE_VIEWPORT). A shader that reads such a
-//    picture without a bend: the same bar, up to the view's edges.
+//    A water that bends a whole picture: seen (the new patch with its bends left uncut 0.1 % of the values apart, in one of FRAMES
+//    frames of other constants; the base can't show it: its patch cut the seas' bends already) and the new patch at most 0.05 %, or
+//    named with its reason (DEPTH_AT_THE_VIEWPORT). A shader that reads such a picture without a bend: the same bar, up to the view's
+//    edges.
 // Each game: its RENDER_SCALE_READS rows are read (never 0), it bends as many whole pictures as counted, and every texture read of a
 //    pass that draws whole takes the render share or is what another such pass drew.
 // Classes: FIXED (base apart, new 0), BETTER, SAME, WORSE (a failure).
@@ -57,6 +58,9 @@ using Microsoft::WRL::ComPtr;
 using Texel = std::array<float, 4>;
 
 constexpr UINT W = 256, H = 192, S = 3, EDGE = 8;
+constexpr uint32_t FRAMES = 32;
+// The interpolants' share of the view: under a thousandth of a texel, over what a uv x the share loses to rounding.
+constexpr float NUDGE = 4e-6f;
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 static ComPtr<ID3D11SamplerState> point_clamp, comparison;
@@ -211,6 +215,9 @@ static ComPtr<ID3D11Buffer> Constants(const std::vector<uint8_t>& bytes) {
 struct Result {
   std::vector<float> values;
   bool made = false;
+  // Truth's: the least and the most of its draws (none: `values`).
+  std::vector<float> least = {};
+  std::vector<float> most = {};
 };
 
 // One pixel shader's frame: its bindings and inputs from its reflection.
@@ -228,8 +235,6 @@ static const std::regex RENDER_SPACE("gbuffer|depth|light_buffer|scene|colour_bu
 // The scene the game draws upside down for its waters, read at 1 - v: below 100% that is outside the view (older than the refraction's
 // share, and Rome II's alone: no other game draws it). One colour until that read is patched too.
 constexpr std::array<std::string_view, 4> MIRRORS = {"s_terrain_reflection", "reflection_texture_sampler", "s_reflection_sampler", "t_reflection_texture"};
-// Waters whose bed no frame here shows (its weight 0).
-constexpr std::array<uint32_t, 4> BED_NOT_SEEN = {0xF5A45F91, 0x39B97450, 0xFA8ED5D5, 0xB508C6E6};
 // Warhammer II's battle rivers read the depth at the viewport's uv x the texture's size (their waves' strength): another pixel's below
 // 100%, with the base's patch too.
 constexpr std::array<uint32_t, 10> DEPTH_AT_THE_VIEWPORT = {0x47339F81, 0x0F278955, 0xC0D36651, 0xEEC75DE8, 0xCA59ECC5,
@@ -241,7 +246,7 @@ static bool MakeFrame(const std::vector<uint8_t>& code, uint32_t seed, Frame* fr
   if (FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)))) return false;
   D3D11_SHADER_DESC shader_desc = {};
   reflection->GetDesc(&shader_desc);
-  std::string vs = "struct Out {\n  float4 position : SV_Position;\n";
+  std::string vs = "cbuffer nudged : register(b0) {\n  float2 nudge;\n}\nstruct Out {\n  float4 position : SV_Position;\n";
   std::string body;
   for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
     D3D11_SIGNATURE_PARAMETER_DESC parameter = {};
@@ -251,12 +256,13 @@ static bool MakeFrame(const std::vector<uint8_t>& code, uint32_t seed, Frame* fr
     const std::string type = (parameter.ComponentType == D3D_REGISTER_COMPONENT_UINT32) ? "nointerpolation uint4 "
                              : (parameter.ComponentType == D3D_REGISTER_COMPONENT_SINT32) ? "nointerpolation int4 " : "float4 ";
     vs += "  " + type + field + " : " + parameter.SemanticName + std::to_string(parameter.SemanticIndex) + ";\n";
-    body += "  o." + field + " = float4(ndc.x * " + std::to_string(0.8f - 0.03f * index) + " + " + std::to_string(0.01f * index) +
-            ", ndc.y * " + std::to_string(0.7f + 0.02f * index) + " - " + std::to_string(0.01f * index) + ", 0.5 + 0.1 * ndc.x, " +
+    body += "  o." + field + " = float4(place.x * " + std::to_string(0.8f - 0.03f * index) + " + " + std::to_string(0.01f * index) +
+            ", place.y * " + std::to_string(0.7f + 0.02f * index) + " - " + std::to_string(0.01f * index) + ", 0.5 + 0.1 * place.x, " +
             std::to_string(((seed % 2 == 0) ? 1.f : 0.5f) + 0.05f * index) + ");\n";
   }
   vs += "};\nOut main(uint id : SV_VertexID) {\n  Out o = (Out)0;\n  const float2 corner = float2((id << 1) & 2, id & 2);\n"
-        "  const float2 ndc = corner * float2(2, -2) + float2(-1, 1);\n  o.position = float4(ndc, 0.5, 1);\n" + body + "  return o;\n}\n";
+        "  const float2 ndc = corner * float2(2, -2) + float2(-1, 1);\n  const float2 place = ndc + nudge;\n"
+        "  o.position = float4(ndc, 0.5, 1);\n" + body + "  return o;\n}\n";
   ComPtr<ID3DBlob> vs_blob, errors;
   if (FAILED(D3DCompile(vs.data(), vs.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vs_blob, &errors))) return false;
   device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &frame->vertex_shader);
@@ -315,8 +321,9 @@ static bool MakeFrame(const std::vector<uint8_t>& code, uint32_t seed, Frame* fr
 
 // `shader` at `scale` (the view top-left of a scale-times target), cb12 `share` (none: unbound), the `whole` pictures drawn whole. The
 // water refraction's picture that is not has another colour beyond the view: nothing draws or clears there in the games' frames.
+// `nudge`: the interpolants moved by it (the pixel's own place stays).
 static Result Run(const Frame& frame, ID3D11PixelShader* shader, UINT scale, const float* share, uint64_t region_slots,
-                  const std::vector<std::string>& whole) {
+                  const std::vector<std::string>& whole, const std::array<float, 2>& nudge = {}) {
   const UINT target_width = W * scale, target_height = H * scale;
   // The pictures, each made once for the whole run (the shaders repeat their seeds).
   static std::map<std::string, ComPtr<ID3D11ShaderResourceView>> pictures;
@@ -410,6 +417,10 @@ static Result Run(const Frame& frame, ID3D11PixelShader* shader, UINT scale, con
     made.push_back(Constants(bytes));
     context->PSSetConstantBuffers(12, 1, made.back().GetAddressOf());
   }
+  std::vector<uint8_t> nudge_bytes(16);
+  std::memcpy(nudge_bytes.data(), nudge.data(), sizeof(nudge));
+  made.push_back(Constants(nudge_bytes));
+  context->VSSetConstantBuffers(0, 1, made.back().GetAddressOf());
   std::array<ID3D11ShaderResourceView*, 64> raw_views = {};
   for (size_t index = 0; index < views.size(); ++index) raw_views[index] = views[index].Get();
   context->PSSetShaderResources(0, static_cast<UINT>(raw_views.size()), raw_views.data());
@@ -442,8 +453,25 @@ static Result Run(const Frame& frame, ID3D11PixelShader* shader, UINT scale, con
   return result;
 }
 
-// Values apart beyond `tolerance` (relative above 1), only beyond EDGE px of the view's edges when `inner`; `bits`: not
-// bit-equal.
+// The game's own picture at 100%, and what it is with its inputs NUDGE to each side: where a uv lies on a texel's border the texels of
+// both sides are the game's (a whole row or column of a smooth uv: 720 values, over the bar of 0.05 %).
+static Result Truth(const Frame& frame, ID3D11PixelShader* game_shader, uint64_t region_slots, const std::vector<std::string>& whole) {
+  Result truth = Run(frame, game_shader, 1, nullptr, region_slots, whole);
+  truth.least = truth.values;
+  truth.most = truth.values;
+  constexpr std::array<std::array<float, 2>, 4> SIDES = {{{-NUDGE, -NUDGE}, {NUDGE, -NUDGE}, {-NUDGE, NUDGE}, {NUDGE, NUDGE}}};
+  for (const auto& nudge : SIDES) {
+    const Result side = Run(frame, game_shader, 1, nullptr, region_slots, whole, nudge);
+    for (size_t at = 0; at < std::min(truth.values.size(), side.values.size()); ++at) {
+      truth.least[at] = std::fmin(truth.least[at], side.values[at]);
+      truth.most[at] = std::fmax(truth.most[at], side.values[at]);
+    }
+  }
+  return truth;
+}
+
+// Values of `b` apart beyond `tolerance` (relative above 1) from `a` (a Truth: from all its draws), only beyond EDGE px of the view's
+// edges when `inner`; `bits`: not bit-equal.
 static uint64_t Apart(const Result& a, const Result& b, double tolerance, bool inner, uint64_t* bits = nullptr) {
   uint64_t apart = 0, differ = 0;
   const size_t planes = a.values.size() / (size_t{W} * H * 4);
@@ -457,8 +485,9 @@ static uint64_t Apart(const Result& a, const Result& b, double tolerance, bool i
           const float first = a.values[at], second = b.values[at];
           if (std::memcmp(&first, &second, 4) == 0) continue;
           ++differ;
-          const double difference = std::fabs(static_cast<double>(first) - second);
-          if (!(difference <= tolerance * std::max(1.0, std::fabs(static_cast<double>(first))))) ++apart;
+          const double least = (a.least.empty() ? first : a.least[at]), most = (a.most.empty() ? first : a.most[at]);
+          const double allowed = tolerance * std::max(1.0, std::fabs(static_cast<double>(first)));
+          if (!(second >= least - allowed && second <= most + allowed)) ++apart;
         }
       }
     }
@@ -672,6 +701,8 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
       const auto before = view_share_base::Patch(code, view_share_base::Reflect(code, program, base_whole, target_sizes), slots, chains);
       const bool bends = after.whole != 0 && after.offset != 0;
       bent += bends ? 1 : 0;
+      // The CONTROL of a bend: this patch, its sites found alike, the bends left as long as they are (run.ps1).
+      const auto uncut = view_share_uncut::Patch(code, view_share_uncut::Reflect(code, program, whole, target_sizes), slots, chains);
       // A pass drawn whole reads the view's corner of what the 3D drew: each of its reads in the shader itself, whatever its row says.
       if (std::ranges::find(whole_rows, hash) != whole_rows.end()) {
         ComPtr<ID3DBlob> listing;
@@ -704,8 +735,8 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
         Disassemble("BASE", old_code);
         Disassemble("NEW", new_code);
       }
-      const auto line = std::format("  {:08X} {}: ndc {} -> {}, projected {} -> {}, whole {} -> {}, offsets {}", hash, file, before.ndc, after.ndc,
-                                    before.projected, after.projected, before.whole, after.whole, after.offset);
+      const auto line = std::format("  {:08X} {}: ndc {} -> {}, projected {} -> {}, whole {} -> {}, offsets {} -> {}", hash, file, before.ndc, after.ndc,
+                                    before.projected, after.projected, before.whole, after.whole, before.offset, after.offset);
       std::string notes;
       bool ok = true;
       // 2. The runtime's patches on top.
@@ -783,28 +814,30 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
         }
       }
       Frame frame;
-      ComPtr<ID3D11PixelShader> game_shader, old_shader, new_shader, old_chained, new_chained;
+      ComPtr<ID3D11PixelShader> game_shader, old_shader, new_shader, uncut_shader, old_chained, new_chained;
       if (!MakeFrame(code, 0, &frame) || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &game_shader))
           || FAILED(device->CreatePixelShader(old_code.data(), old_code.size(), nullptr, &old_shader))
           || FAILED(device->CreatePixelShader(new_code.data(), new_code.size(), nullptr, &new_shader))
+          || (bends && FAILED(device->CreatePixelShader(uncut.code.data(), uncut.code.size(), nullptr, &uncut_shader)))
           || FAILED(device->CreatePixelShader(old_chained_code.data(), old_chained_code.size(), nullptr, &old_chained))
           || FAILED(device->CreatePixelShader(new_chained_code.data(), new_chained_code.size(), nullptr, &new_chained))) {
         std::printf("%s: a shader or its frame not made: FAIL\n", line.c_str());
         ++failures;
         continue;
       }
-      // The frame: for a water that bends a whole picture the first of 8 in which the base's patch is apart (its bed is seen): 0.1 % of
-      // the values, twice the bar.
+      // The frame: for a water that bends a whole picture the first of FRAMES in which the uncut bends are apart (its bed is seen): 0.1 %
+      // of the values, twice the bar.
       const uint64_t compared = uint64_t{W - 2 * EDGE} * (H - 2 * EDGE) * 4 * frame.targets;
-      Result at100 = Run(frame, game_shader.Get(), 1, nullptr, slots, whole);
-      uint64_t old_apart = Apart(at100, Run(frame, old_shader.Get(), S, share.data(), slots, base_whole), 1e-5, true);
-      uint32_t seed = 0;
-      while (bends && old_apart * 1000 < compared && ++seed < 8) {
+      Result at100 = Truth(frame, game_shader.Get(), slots, whole);
+      const auto uncut_off = [&] { return Apart(at100, Run(frame, uncut_shader.Get(), S, share.data(), slots, drawn_whole), 1e-5, true); };
+      uint64_t uncut_apart = (bends ? uncut_off() : 0);
+      for (uint32_t seed = 1; bends && uncut_apart * 1000 < compared && seed < FRAMES; ++seed) {
         frame = {};
         MakeFrame(code, seed, &frame);
-        at100 = Run(frame, game_shader.Get(), 1, nullptr, slots, whole);
-        old_apart = Apart(at100, Run(frame, old_shader.Get(), S, share.data(), slots, base_whole), 1e-5, true);
+        at100 = Truth(frame, game_shader.Get(), slots, whole);
+        uncut_apart = uncut_off();
       }
+      const uint64_t old_apart = Apart(at100, Run(frame, old_shader.Get(), S, share.data(), slots, base_whole), 1e-5, true);
       // 1.
       uint64_t bits = 0;
       Apart(at100, Run(frame, new_shader.Get(), 1, nullptr, slots, whole), 0.0, false, &bits);
@@ -842,12 +875,12 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
         unreached += (old_apart == 0) ? 1 : 0;
       }
       if (bends) {
+        notes += std::format(" (uncut {})", uncut_apart);
         if (depth_named) {
           notes += " NAMED: its depth at the viewport's uv";
-        } else if (old_apart * 1000 < compared) {
-          const bool named = std::ranges::find(BED_NOT_SEEN, hash) != BED_NOT_SEEN.end();
-          ok = ok && named;
-          notes += named ? " NAMED: its bed not seen" : " ITS BED NOT SEEN IN 8 FRAMES";
+        } else if (uncut_apart * 1000 < compared) {
+          ok = false;
+          notes += std::format(" ITS BED NOT SEEN IN {} FRAMES", FRAMES);
         }
         if (!right && !depth_named) {
           ok = false;
