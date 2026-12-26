@@ -11748,10 +11748,12 @@ class RtScene12 {
     float sharc_too_bright = 100.f;
     float sharc_cone_voxels = 0.f;
     // The update's fixed point. NVIDIA's start value is 1,000, to be fitted to the caller's light [NV: SHaRC 1.8.3 SharcCommon.h:187; its
-    // CHANGELOG.md:50: it sets the use of a frame's 32 bits alone; NRD-Sample Shared.hlsli:134 fits its own]. A night's light here is .002
-    // to .04: 1,000 cut 3.7 % off a closed night room, 10,000 leaves 3,000 times the largest sum seen before 2^32.
+    // CHANGELOG.md:50: it sets the use of a frame's 32 bits alone; NRD-Sample Shared.hlsli:114 fits its own]. A night's light here is .002
+    // to .04: in a closed night room 1,000 cut 6.7 % of the light away, 10,000 0.8 %, 50,000 0.16 %. The largest sum of a voxel and frame in
+    // five recorded battles is then 0.3 % of 2^32; above 65,568 one sample of SharcInput's most would pass it alone. It "can be
+    // adjusted per frame (e.g., with exposure)" (ibid.): none of NVIDIA's programs does, and one number holds the night and the day here.
     // [OURS OP-445: the number, for this game's unit of light]
-    float sharc_radiance_scale = 10000.f;
+    float sharc_radiance_scale = 50000.f;
     std::array<float, 3> sharc_last_camera = {};
     std::array<float, 2> sharc_jitter = {};
     // NEE-AT's firefly filter (rt_camera.hlsli; rt_neeat_host.hpp NeeatFrame; RecordNeeat): 0 = no filter.

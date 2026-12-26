@@ -106,7 +106,7 @@ void main(uint3 cell : SV_DispatchThreadID) {
   params.hashGridParameters.levelBias = 0.f;
   params.hashGridData.capacity = 1u << 22u;
   params.hashGridData.hashEntriesBuffer = sharc_keys;
-  params.radianceScale = 10000.f;  // the helper's, as tests.cpp RADIANCE_SCALE: the shipped resolve divides by it
+  params.radianceScale = 10000.f;  // tests.cpp RADIANCE_SCALE: the shipped resolve divides by it
   params.accumulationBuffer = sharc_accumulated;
   params.resolvedBuffer = sharc_resolved;
   SharcState state;
