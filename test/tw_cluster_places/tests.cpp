@@ -45,8 +45,10 @@ enum class Rule : uint8_t { WRITER,
                             PLANTS_LAST,
                             KNOWN_FIRST,
                             CAPTURES_BEFORE_GRASS,
+                            REST_BEFORE_SOLDIERS,
+                            SOLDIERS_BEFORE_GRASS,
                             INSIDE_THE_FRAME };
-constexpr std::array<const char*, 17> RULE_NAMES = {
+constexpr std::array<const char*, 19> RULE_NAMES = {
     "WRITER (a read's bytes were last written by the expected writer)",
     "WAIT (a wait lies between a write and its read, for the processor's the fence)",
     "OVERWRITE (a wait lies between a use of bytes and the next write over them)",
@@ -63,6 +65,8 @@ constexpr std::array<const char*, 17> RULE_NAMES = {
     "PLANTS_LAST (no plant sways while a draw without a still copy is left out, or a capture by count)",
     "KNOWN_FIRST (no soldier whose sizes are known is left out behind one of a set without sizes)",
     "CAPTURES_BEFORE_GRASS (no grass without a still copy comes in while a capture is left out by count)",
+    "REST_BEFORE_SOLDIERS (no soldier comes in while ground, walls or cloth behind it, or a capture, is left out)",
+    "SOLDIERS_BEFORE_GRASS (no grass without a still copy comes in from triangles while soldiers from triangles behind it are left out)",
     "INSIDE_THE_FRAME (what nothing stands in for is all in, in the request that asks for it, while the card has memory)",
 };
 
@@ -257,6 +261,10 @@ enum class Fault : uint8_t {
   GRASS_OWED_NOTHING,        // grass without a still copy that comes behind a swaying draw
   PLANTS_BEFORE_CAPTURES,    // the plants' clusters taken from the room before the captures'
   GRASS_BEFORE_CAPTURES,     // those of the grass without a still copy
+  SOLDIERS_BEFORE_REST,      // the soldiers' clusters taken from the room before the captures'
+  SOLDIERS_BYTES_FIRST,      // their bytes
+  REST_OWED_NOTHING,         // a soldier leaves nothing for the ground that comes behind it
+  SOLDIERS_OWED_NOTHING,     // grass from triangles leaves nothing for the soldiers from triangles behind it
   NEW_SET_FIRST,             // nothing kept free for the known soldiers behind a set without sizes
   GAP_TO_PLANTS,             // a plant in the gap a left-out soldier is too large for
   OWED_LEFT_OUT,             // the draws without a still copy that come behind a swaying one
@@ -328,8 +336,9 @@ struct Frame {
 // What the scenes and the random requests met.
 struct Coverage {
   uint64_t requests = 0;
-  uint64_t placed = 0;
+  uint64_t placed = 0;  // from templates
   uint64_t placed_at_real_size = 0;
+  uint64_t built = 0;  // from triangles, without the captures
   uint64_t growths = 0;
   uint64_t refused_growths = 0;
   uint64_t growths_after_refusal = 0;
@@ -594,21 +603,35 @@ class Model {
       machine.findings.push_back({Rule::RESERVED, std::format("{} clusters, {} at most", rooms.room, cluster_limit)});
     }
     // What it lets in of the draws whose sizes are known, in their order: they come before the run from triangles, the grass behind it.
-    const auto let_in = [&](bool grass, uint64_t taken) {
+    enum class Turn : uint8_t { REST,
+                                SOLDIERS,
+                                GRASS };
+    const auto turn_of = [&](const Draw& draw) {
+      if (draw.grass && !draw.still_copy && fault_ != Fault::GRASS_BEFORE_CAPTURES) return Turn::GRASS;
+      return draw.unit ? Turn::SOLDIERS : Turn::REST;
+    };
+    const auto let_in = [&](Turn turn, uint64_t taken) {
       ClusterSum in;
       const uint64_t left = rooms.room - std::min<uint64_t>(rooms.room, taken);
       for (const Draw& draw : frame.draws) {
         const Set& set = sets.at(draw.set);
         if (!by_templates(set) || !set.places.settled || (draw.still_copy && fault_ != Fault::PLANTS_BEFORE_CAPTURES)
-            || (draw.grass && !draw.still_copy && fault_ != Fault::GRASS_BEFORE_CAPTURES) != grass) continue;
+            || turn_of(draw) != turn) continue;
         const uint64_t instances = std::min<uint64_t>(draw.instances, (left - in.clusters) / set.clusters);
         in.clusters += instances * set.clusters;
         in.blocks += instances * set.places.blocks;
       }
       return in;
     };
-    const ClusterSum soldiers = let_in(false, 0);
-    uint64_t known_blocks = soldiers.blocks;
+    // The clusters from triangles that come behind the soldiers.
+    uint64_t built_last = 0;
+    for (const Draw& draw : frame.draws) {
+      if (!by_templates(sets.at(draw.set)) && (draw.still_copy || draw.grass)) built_last += uint64_t{sets.at(draw.set).clusters} * draw.instances;
+    }
+    const ClusterSum rest = let_in(Turn::REST, 0);
+    const auto built_first = static_cast<uint32_t>(std::min<uint64_t>(built_wanted - built_last, rooms.room - rest.clusters));
+    const ClusterSum soldiers = let_in(Turn::SOLDIERS, rest.clusters + ((fault_ == Fault::SOLDIERS_BEFORE_REST) ? 0 : built_first));
+    uint64_t known_blocks = rest.blocks;
 
     // The budget, and the run from triangles: as many clusters as get in, their place before any other.
     const uint64_t built_most = (count.built != 0 && fault_ != Fault::BUILT_MOST_OF_CAPTURES) ? BUILT_MOST : CAPTURES_MOST;
@@ -616,12 +639,12 @@ class Model {
       if (frame.refuse_built) return UINT64_MAX;
       return (fault_ == Fault::BATCH_AS_COUNT_TIMES_ONE) ? clusters * built_most : BatchBytes(clusters, built_most);
     };
-    const auto built_asked = static_cast<uint32_t>(std::min<uint64_t>(built_wanted, rooms.room - soldiers.clusters));
+    const auto built_asked = static_cast<uint32_t>(std::min<uint64_t>(built_wanted, rooms.room - rest.clusters - soldiers.clusters));
     const bool built_refused = built_asked != 0 && built_batch(built_asked) == UINT64_MAX;  // it isn't built, so it needs nothing
     const uint64_t built_need = (built_asked != 0 && !built_refused) ? built_batch(built_asked) : 0;
     coverage.refused_built += built_refused ? 1 : 0;
-    const ClusterSum grass = let_in(true, soldiers.clusters + built_asked);
-    const ClusterMemory memory = MemoryFor(count, {.clusters = soldiers.clusters + grass.clusters, .blocks = soldiers.blocks + grass.blocks}, built_asked, built_need,
+    const ClusterSum grass = let_in(Turn::GRASS, rest.clusters + soldiers.clusters + built_asked);
+    const ClusterMemory memory = MemoryFor(count, {.clusters = rest.clusters + soldiers.clusters + grass.clusters, .blocks = rest.blocks + soldiers.blocks + grass.blocks}, built_asked, built_need,
                                            (fault_ == Fault::BYTES_PAST_LIMIT) ? UINT32_MAX : limit,
                                            (fault_ == Fault::BYTES_PAST_LIMIT)     ? UINT32_MAX
                                            : (fault_ == Fault::BYTES_PAST_REFUSAL) ? limit
@@ -634,8 +657,15 @@ class Model {
     // The order of one memory: the known template draws, the run from triangles, then the sets without sizes.
     if (fault_ == Fault::ALL_KEPT_FOR_BUILT) known_blocks = 0;
     if (fault_ == Fault::SOLDIERS_PAST_ROOM) known_blocks = count.placed.known;
+    if (fault_ == Fault::SOLDIERS_BYTES_FIRST) known_blocks += soldiers.blocks;
     const uint64_t placed_need = known_blocks * CLUSTER_BLOCK_BYTES;
-    const uint64_t built_share = std::min(built_need, budget.mapped - std::min(placed_need, budget.mapped));
+    const uint64_t after_rest = budget.mapped - std::min(placed_need, budget.mapped);
+    const uint64_t after_soldiers = after_rest - std::min(soldiers.blocks * CLUSTER_BLOCK_BYTES, after_rest);
+    uint64_t first_need = built_need;
+    if (built_first < built_asked && !built_refused) {
+      first_need = (built_first != 0) ? built_batch(built_first) : 0;
+    }
+    const uint64_t built_share = std::min(built_need, std::max(after_soldiers, std::min(first_need, after_rest)));
     const uint32_t built_fit = budget.BuiltThatFit(budget.mapped - built_share, 0, built_asked, built_batch);
     const uint64_t built_bytes = (built_fit != 0) ? built_batch(built_fit) : 0;
 
@@ -654,8 +684,16 @@ class Model {
     uint64_t owed_blocks = 0;
     uint64_t owed_known_clusters = 0;
     uint64_t owed_known_blocks = 0;
+    std::array<uint64_t, 2> owed_rest_clusters = {count.captured, 0};
+    uint64_t owed_rest_blocks = 0;
+    std::array<uint64_t, 2> owed_soldier_clusters = {};
     uint64_t promised_clusters = 0;
     uint64_t promised_blocks = 0;
+    const auto owed_rest = [&](const Draw& draw) {
+      const Set& set = sets.at(draw.set);
+      return !draw.still_copy && turn_of(draw) == Turn::REST && (!by_templates(set) || set.places.settled) && fault_ != Fault::REST_OWED_NOTHING;
+    };
+    const auto owed_soldier = [&](const Draw& draw) { return !draw.still_copy && turn_of(draw) == Turn::SOLDIERS && fault_ != Fault::SOLDIERS_OWED_NOTHING; };
     const auto known_soldiers = [&](const Draw& draw) { return !draw.still_copy && by_templates(sets.at(draw.set)) && sets.at(draw.set).places.settled; };
     const auto owed = [&](const Draw& draw) { return !draw.still_copy && fault_ != Fault::OWED_LEFT_OUT && (!draw.grass || fault_ != Fault::GRASS_OWED_NOTHING); };
     const auto blocks_of = [&](const Draw& draw) {
@@ -667,6 +705,13 @@ class Model {
       if (known_soldiers(draw)) {
         owed_known_clusters += clusters;
         owed_known_blocks += blocks_of(draw);
+      }
+      if (owed_rest(draw)) {
+        owed_rest_clusters[by_templates(sets.at(draw.set)) ? 1 : 0] += clusters;
+        owed_rest_blocks += blocks_of(draw);
+      }
+      if (owed_soldier(draw)) {
+        owed_soldier_clusters[by_templates(sets.at(draw.set)) ? 1 : 0] += clusters;
       }
       if (draw.still_copy) {
         Mesh& mesh = meshes[draw.set];
@@ -694,6 +739,10 @@ class Model {
     std::optional<uint64_t> others_at_first_unit;
     bool placed_left_out = false;
     bool new_set_in = false;
+    bool soldier_in = false;
+    bool built_grass_in = false;
+    bool rest_left_out = false;  // some of it larger than what is free: a soldier may take that gap
+    bool large_soldier_in = false;  // one that is no smaller than what a capture may leave free
     bool known_left_out = false;  // of the draws without a still copy, from templates whose sizes are known or from triangles
     const std::map<uint64_t, uint32_t> stood_still = std::exchange(still_sets_, {});
     for (const bool templated_run : {true, false}) {
@@ -711,6 +760,16 @@ class Model {
           owed_known_clusters -= clusters;
           owed_known_blocks -= blocks;
         }
+        if (owed_rest(draw)) {
+          owed_rest_clusters[templated_run ? 1 : 0] -= clusters;
+          owed_rest_blocks -= blocks;
+        }
+        if (owed_soldier(draw)) {
+          owed_soldier_clusters[templated_run ? 1 : 0] -= clusters;
+        }
+        const uint64_t first_clusters = ((turn_of(draw) == Turn::REST) ? 0 : owed_rest_clusters[templated_run ? 1 : 0])
+                                        + ((turn_of(draw) == Turn::GRASS) ? owed_soldier_clusters[templated_run ? 1 : 0] : 0);
+        const uint64_t first_blocks = (turn_of(draw) == Turn::REST) ? 0 : owed_rest_blocks;
         const uint64_t run_clusters = templated_run ? templated_clusters : built_compact;
         const uint64_t run_room = templated_run ? rooms.room - built_fit : built_fit;
         const uint64_t bytes_used = StartsOf(0, built_bytes, other_blocks, unit_blocks).end;
@@ -750,8 +809,8 @@ class Model {
           }
         } else if (templated_run) {
           const bool keeps_known = !set.places.settled && fault_ != Fault::NEW_SET_FIRST;
-          const uint64_t kept_clusters = (keeps_known ? owed_known_clusters : 0);
-          const uint64_t kept_blocks = (keeps_known ? owed_known_blocks : 0);
+          const uint64_t kept_clusters = (keeps_known ? owed_known_clusters : first_clusters);
+          const uint64_t kept_blocks = (keeps_known ? owed_known_blocks : first_blocks);
           instances = (fault_ == Fault::DRAWS_PAST_BUDGET)
                           ? draw.instances
                           : budget.InstancesThatFit(bytes_used, uint64_t{set.places.blocks} * CLUSTER_BLOCK_BYTES, draw.instances, kept_blocks * CLUSTER_BLOCK_BYTES);
@@ -760,9 +819,21 @@ class Model {
             machine.findings.push_back({Rule::KNOWN_FIRST, std::format("request {}: {} of {} of set {} in", request_, instances, draw.instances, draw.set)});
           }
           new_set_in = new_set_in || (!set.places.settled && instances != 0);
-        } else if (run_clusters + clusters <= run_room) {
+          if (soldier_in && known_soldiers(draw) && turn_of(draw) == Turn::REST && instances != draw.instances) {
+            machine.findings.push_back({Rule::REST_BEFORE_SOLDIERS, std::format("request {}: {} of {} of set {} in, behind soldiers", request_, instances, draw.instances, draw.set)});
+          }
+          rest_left_out = rest_left_out || (known_soldiers(draw) && turn_of(draw) == Turn::REST && instances != draw.instances);
+          if (draw.unit && instances != 0) {
+            soldier_in = true;
+            large_soldier_in = large_soldier_in || uint64_t{set.places.blocks} * CLUSTER_BLOCK_BYTES >= BUILT_MOST + CLUSTER_BLOCK_BYTES;
+          }
+        } else if (run_clusters + clusters + first_clusters <= run_room) {
           instances = draw.instances;
         }
+        if (!templated_run && built_grass_in && draw.unit && instances != draw.instances) {
+          machine.findings.push_back({Rule::SOLDIERS_BEFORE_GRASS, std::format("request {}: {} soldiers of set {} out, behind grass", request_, draw.instances, draw.set)});
+        }
+        built_grass_in = built_grass_in || (!templated_run && draw.grass && !draw.still_copy && instances != 0);
         if (!draw.still_copy && instances != draw.instances) {
           ++coverage.draws_left_out;
           placed_left_out = placed_left_out || templated_run;
@@ -811,6 +882,9 @@ class Model {
     uint32_t captured = std::min(captures, built_fit - built_compact);
     if (fault_ == Fault::CAPTURES_WITHOUT_LIMIT) captured = std::min(captures, rooms.room - built_compact);
     coverage.captures_left_out += captures - captured;
+    if (large_soldier_in && captured != captures && !built_refused && !rest_left_out) {
+      machine.findings.push_back({Rule::REST_BEFORE_SOLDIERS, std::format("request {}: soldiers in, {} of {} captures", request_, captured, captures)});
+    }
     const bool card_full = frame.room_refused || needed_clusters > frame.room_most || budget.refused || needed_clusters > limit || memory.needed > budget.limit || built_refused;
     if (all_steps_in_opening && !card_full && (known_left_out || captured != captures)) {
       machine.findings.push_back({Rule::INSIDE_THE_FRAME, std::format("request {}: {} of {} captures in{}", request_, captured, captures, known_left_out ? ", known draws left out" : "")});
@@ -871,6 +945,7 @@ class Model {
       }
     }
     coverage.placed += places.size();
+    coverage.built += (skip_builds ? 0 : built_compact);
     Take(StepKind::WRITE, "cluster_args", 0, templated_clusters * 32ull, Named("compact", request_));
     Take(StepKind::WRITE, "cluster_args", rooms.Places(), templated_clusters * 8ull, Named("compact", request_));
     Take(StepKind::WRITE, "cluster_args", rooms.Built(), built_compact * 64ull, Named("compact", request_));
@@ -1367,6 +1442,7 @@ struct Planted {
   ArgumentsLayout rooms = {.room = 16384};
   void (*scene)(Model*) = nullptr;
   bool (*met)(const Model& good) = nullptr;  // the good code met what the scene is for
+  bool from_triangles = false;               // the scene has no templates
 };
 
 void Repeat(Model* model, uint32_t times, const Frame& frame) {
@@ -1377,6 +1453,13 @@ void JumpAfterOpening(Model* model) {
   model->Send(1, 1000);
   Repeat(model, 3, {.draws = {{1, 100}}, .captures = 20000, .ask_and_wait = true});
   Repeat(model, 3, {.draws = {{1, 260}}, .captures = 20000, .opening = false, .room_held = true});
+}
+
+void SeaOn12GB(Model* model) {
+  model->cluster_limit = 131072;
+  model->Send(1, 1000);
+  model->Send(2, 100);
+  Repeat(model, 5, {.draws = {{1, 197, true}, {2, 10}}, .captures = 957, .ask_and_wait = true});
 }
 
 const std::vector<Planted> PLANTED = {
@@ -1911,6 +1994,57 @@ const std::vector<Planted> PLANTED = {
         },
         .met = [](const Model& good) { return good.coverage.captures_left_out == 0 && good.coverage.placed == 5 * (40000 + 61000); },
     },
+    // A 12 GB card's limit and a sea battle's clusters: 197 soldiers of 1,000, the ground's last ten pieces of 100 behind them, 957 of sails
+    // and ropes. On paper: 131,072 - 1,000 - 957 leave room for 129 soldiers.
+    {
+        .name = "S14 the soldiers' clusters push the sails out of the room",
+        .fault = Fault::SOLDIERS_BEFORE_REST,
+        .rule = Rule::REST_BEFORE_SOLDIERS,
+        .limit = 128 * ClusterBudget::STEP_BYTES,
+        .scene = SeaOn12GB,
+        .met = [](const Model& good) { return good.coverage.captures_left_out == 0 && good.coverage.draws_left_out == 5 && good.coverage.placed == 5 * (129000 + 1000); },
+    },
+    {
+        .name = "S14b they leave no room for the ground behind them",
+        .fault = Fault::REST_OWED_NOTHING,
+        .rule = Rule::REST_BEFORE_SOLDIERS,
+        .limit = 128 * ClusterBudget::STEP_BYTES,
+        .scene = SeaOn12GB,
+        .met = [](const Model& good) { return good.coverage.captures_left_out == 0 && good.coverage.draws_left_out == 5; },
+    },
+    // The same by memory: 256 MB for 457 MB of soldiers.
+    {
+        .name = "S14c the soldiers' bytes push the sails out",
+        .fault = Fault::SOLDIERS_BYTES_FIRST,
+        .rule = Rule::REST_BEFORE_SOLDIERS,
+        .limit = 2 * ClusterBudget::STEP_BYTES,
+        .scene = [](Model* model) {
+          model->Send(1, 1000);
+          model->Send(2, 100);
+          Repeat(model, 5, {.draws = {{1, 197, true}, {2, 10}}, .captures = 957, .ask_and_wait = true});
+        },
+        .met = [](const Model& good) { return good.coverage.captures_left_out == 0 && good.coverage.draws_left_out == 5; },
+    },
+    // The templates refused for the session, so all is built from triangles: 40 draws of grass in front of 40 of soldiers, 1,000 clusters
+    // each, room for half. On paper 57,344 - 40,000 leave room for 17 draws of grass.
+    {
+        .name = "S14d grass from triangles pushes the soldiers behind it out",
+        .fault = Fault::SOLDIERS_OWED_NOTHING,
+        .rule = Rule::SOLDIERS_BEFORE_GRASS,
+        .limit = 128 * ClusterBudget::STEP_BYTES,
+        .scene = [](Model* model) {
+          model->cluster_limit = 57344;
+          model->Send(1, 100);
+          model->Send(2, 100);
+          model->Request({.draws = {{1, 1, true}}, .refuse_templates = true});
+          Frame frame = {.ask_and_wait = true};
+          frame.draws.assign(40, Draw{.set = 2, .instances = 10, .grass = true});
+          frame.draws.insert(frame.draws.end(), 40, Draw{.set = 1, .instances = 10, .unit = true});
+          Repeat(model, 5, frame);
+        },
+        .met = [](const Model& good) { return good.coverage.draws_left_out == 5 * 23 && good.coverage.built == 5 * 57000; },
+        .from_triangles = true,
+    },
     // After the opening 260 soldiers of 1,000 clusters come where 100 stood, 20,000 captures behind them.
     {
         .name = "S13 the room for them from the worker, a request late",
@@ -1952,7 +2086,7 @@ void TestPlanted() {
     planted.scene(&good);
     Check(good.machine.findings.empty(), std::format("{}: the good code has a fault: {}", planted.name,
                                                      good.machine.findings.empty() ? "" : good.machine.findings[0].text));
-    Check(good.coverage.placed != 0, std::format("{}: the good code draws nothing", planted.name));
+    Check((planted.from_triangles ? good.coverage.built : good.coverage.placed) != 0, std::format("{}: the good code draws nothing", planted.name));
     Check(planted.met == nullptr || planted.met(good), std::format("{}: the good code doesn't meet its scene", planted.name));
     Model bad(planted.mode, planted.fault, planted.limit, planted.rooms);
     planted.scene(&bad);
