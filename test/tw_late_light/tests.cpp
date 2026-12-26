@@ -1088,6 +1088,24 @@ Result Blending(const Hooks& hooks = {}, size_t layers = 2) {
   return result;
 }
 
+// ONE and ZERO by ADD: a plain write with blending switched on.
+constexpr D3D11_BLEND_DESC PLAIN_WRITE = {.RenderTarget = {{.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
+                                                            .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL}}};
+// C4 too: a water that writes so stays a blended one (its `dark` begins as the light then, not at +INF, which a factor of 0 need not take
+// away), and its picture is the one without blending.
+Result PlainWater() {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
+  const auto want = Late(draws, Between);
+  device->CreateBlendState(&PLAIN_WRITE, &scene.blend);
+  auto result = Within(Late(draws, Between), want, 1);
+  scene.blend.Reset();
+  const auto& report = late_light::LastReport();
+  result.pass = result.pass && report.draws == 1 && report.blended;
+  result.text += std::format("; {} draws taken, {}", report.draws, (report.blended ? "as a blended one" : "NOT as a blended one"));
+  return result;
+}
+
 // C4's two waters against the same blended draws into 32-bit floats: how far the light's format (each stored layer cut) puts the
 // game's own draw and the module's mix from them, in codes, and each pixel where those two lie more than 2 codes apart.
 // Told only: C4 judges.
@@ -2160,7 +2178,7 @@ Result RopeFaces(const View& view, std::array<double, 2> origin, const std::func
   return {apart == 0 && pixels > 100000 && wrong * 1000 <= pixels, std::format("{} pixels, {} with a surface where no rope is last or none where one is; normal over 0.25 degrees off at {}, at most {:.3f}", pixels, apart, wrong, most)};
 }
 // R6: a solid shader's draw that blends stays the game's own: no request, the picture its own. One with ONE and ZERO by ADD is a plain
-// write: taken, as without blending.
+// write: taken, as without blending; with another factor or another rule it is none.
 Result RopeBlends() {
   MakeScene(FULL);
   constexpr D3D11_BLEND_DESC DESC = {.RenderTarget = {{.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_SRC_ALPHA, .DestBlend = D3D11_BLEND_INV_SRC_ALPHA, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
@@ -2173,14 +2191,32 @@ Result RopeBlends() {
   result.pass = result.pass && report.other_blend == 1 && report.draws == 0 && host_state.requests == 0;
   result.text += std::format("; {} draws taken, {} left for their blending", report.draws, report.other_blend);
 
-  const auto dark = LateRope(ropes[0], 1, AllShadow);
-  constexpr D3D11_BLEND_DESC PLAIN = {.RenderTarget = {{.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
-                                                        .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL}}};
-  device->CreateBlendState(&PLAIN, &scene.blend);
-  const auto same = SameRope(LateRope(ropes[0], 1, AllShadow), dark, 1);
-  scene.blend.Reset();
+  const auto unblended = LateRope(ropes[0], 1, Between);
+  device->CreateBlendState(&PLAIN_WRITE, &scene.blend);
+  const auto same = SameRope(LateRope(ropes[0], 1, Between), unblended, 1);
   result.pass = result.pass && same.pass && report.draws == 1 && host_state.requests == 1;
   result.text += std::format("; ONE and ZERO: {} draws taken, {}", report.draws, same.text);
+
+  // The first is how a picture with its alpha multiplied in is laid over [NV: Remix rtx_instance_manager.cpp:917-937], the second light on light.
+  struct Rule {
+    D3D11_BLEND source, over;
+    D3D11_BLEND_OP by;
+  };
+  constexpr std::array<Rule, 4> NOT_PLAIN = {{{D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD}, {D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD},
+                                              {D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD}, {D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_REV_SUBTRACT}}};
+  size_t left = 0;
+  for (const auto& [source, over, by] : NOT_PLAIN) {
+    auto desc = PLAIN_WRITE;
+    desc.RenderTarget[0].SrcBlend = source;
+    desc.RenderTarget[0].DestBlend = over;
+    desc.RenderTarget[0].BlendOp = by;
+    device->CreateBlendState(&desc, &scene.blend);
+    LateRope(ropes[0], 1, AllShadow);
+    left += report.other_blend == 1 && report.draws == 0 && host_state.requests == 0 ? 1 : 0;
+  }
+  scene.blend.Reset();
+  result.pass = result.pass && left == NOT_PLAIN.size();
+  result.text += std::format("; {} of {} other rules left to the game", left, NOT_PLAIN.size());
   return result;
 }
 // R8 (L9, the add-on's half): water and ropes in one frame, each with its own request and its own mix: both pictures as when each is alone.
@@ -2210,7 +2246,9 @@ Result RopesAndWater(bool read) {
   return result;
 }
 // R7: the frame that makes the group's textures is the rays' as every one behind it, not a flash of the game's full sun: after the
-// start, whatever the textures' memory held, and (`paused`) after each of four pauses that gave them back (OnPresent's 600 frames).
+// start, whatever the textures' memory held, with the game's state as it was at its own draw, and (`paused`) after each of four pauses that
+// gave them back (OnPresent's 600 frames), behind two other pictures of the same submission. A clear in place of the module's full-screen draw
+// would pass here: this card loses parts of the first draw behind one (R-2397), but none in this format was seen; run.ps1 looks for it.
 Result RopeFirst(bool paused) {
   constexpr std::array<uint32_t, 2> HELD = {0x3F123456u, 0xFFFFFFFFu};
   const auto layer = []() -> const auto& { return late_light::internal::objects.layers[twattila::dlaa_bridge::RT_LATE_SOLID]; };
@@ -2219,38 +2257,67 @@ Result RopeFirst(bool paused) {
   MakeScene(FULL);
   size_t held = 0;
   size_t written = 0;
-  bool made = false;
-  host_state.asked_for_rope = [&] {
-    made = drawn() != nullptr;
-    if (made) context->UpdateSubresource(drawn().Get(), 0, nullptr, std::vector(PIXELS, HELD).data(), WIDTH * sizeof(HELD), 0);
-  };
-  const auto first = LateRope(ropes[0], 1, AllShadow, {}, [&] {
+  const auto count = [&] {
+    held = 0;
+    written = 0;
     if (!drawn()) return;
     for (const auto& texel : Read<std::array<uint32_t, 2>>(drawn().Get())) {
       held += texel == HELD ? 1 : 0;
       written += texel[0] != 0 && texel != HELD ? 1 : 0;
     }
-  });
+  };
+  bool made = false;
+  std::vector<uint64_t> games;
+  host_state.asked_for_rope = [&] {
+    games = State();
+    made = drawn() != nullptr;
+    if (made) context->UpdateSubresource(drawn().Get(), 0, nullptr, std::vector(PIXELS, HELD).data(), WIDTH * sizeof(HELD), 0);
+  };
+  // As Kept's: at the game's own draw all but t49 and t50 is the game's.
+  size_t state_apart = 0;
+  const auto at_the_draw = [&] {
+    std::array<ComPtr<ID3D11ShaderResourceView>, 2> lit;
+    context->PSGetShaderResources(49, 2, lit[0].GetAddressOf());
+    BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
+    const auto now = State();
+    for (size_t at = 0; at < games.size(); ++at) state_apart += games[at] != now[at] ? 1 : 0;
+    BindShadow(lit[0].Get(), lit[1].Get());
+  };
+  const auto first = LateRope(ropes[0], 1, Between, at_the_draw, count);
   host_state.asked_for_rope = {};
   const bool first_taken = rope_scene.taken;
-  const auto want = LateRope(ropes[0], 1, AllShadow);
+  const size_t first_held = held;
+  const size_t first_written = written;
+  const auto want = LateRope(ropes[0], 1, Between, {}, count);
+  const size_t whole = written;
   if (!paused) {
     auto result = SameRope(first, want, 2);
-    result.pass = result.pass && first_taken && rope_scene.taken && made && held == 0 && written > 100000;
-    result.text += std::format("; {} pixels written, {} as the memory was{}", written, held, (made ? "" : ", its memory NOT filled"));
+    result.pass = result.pass && first_taken && rope_scene.taken && made && !games.empty() && state_apart == 0 && first_held == 0 && first_written == whole && whole > 100000;
+    result.text += std::format("; {} pixels written, {} in the next frame, {} as the memory was{}; {} words of the state differ at its draw", first_written, whole, first_held,
+                               (made ? "" : ", its memory NOT filled"), state_apart);
     return result;
   }
-  Result result = {rope_scene.taken, "against the frame before them"};
+  // Each cleared and drawn behind the clears of this frame's own.
+  const auto others = [] {
+    constexpr std::array<float, 4> NOTHING = {};
+    for (const size_t picture : {1, 2}) {
+      context->ClearRenderTargetView(scene.gbuffer[picture].rtv.Get(), NOTHING.data());
+      context->OMSetRenderTargets(1, scene.gbuffer[picture].rtv.GetAddressOf(), nullptr);
+      context->PSSetShader(ropes[0].today.Get(), nullptr, 0);
+      context->DrawIndexedInstanced(static_cast<UINT>(rope_scene.net.indices.size()), 1, 0, 0, 0);
+    }
+  };
+  Result result = {rope_scene.taken && whole > 100000, "against the frame before them"};
   int given_back = 0;
   int taken = 0;
   for (int pause = 0; pause < 4; ++pause) {
     host_state.frame.number += late_light::internal::UNUSED_FRAMES + 1;
     late_light::OnPresent();
     given_back += drawn() ? 0 : 1;
-    const auto after = SameRope(LateRope(ropes[0], 1, AllShadow), want, 2);
+    const auto after = SameRope(LateRope(ropes[0], 1, Between, {}, count, others), want, 2);
     taken += rope_scene.taken && host_state.requests == 1 ? 1 : 0;
-    result.pass = result.pass && after.pass;
-    result.text += std::format("; after pause {}: {}", pause + 1, after.text);
+    result.pass = result.pass && after.pass && written == whole;
+    result.text += std::format("; after pause {}: {}, {} of {} pixels written", pause + 1, after.text, written, whole);
   }
   result.pass = result.pass && given_back == 4 && taken == 4;
   result.text += std::format("; textures given back {} times, {} of 4 first frames taken", given_back, taken);
@@ -2455,6 +2522,7 @@ void Bars(std::span<const std::filesystem::path> dumps) {
   Report("C4", "blending 0.7", Blending(), false);
   std::printf("%s\n", BlendingAgainstFloats().c_str());
   Report("C4", "blending 0.7, one water", Blending({}, 1), false);
+  Report("C4", "blending by ONE and ZERO", PlainWater(), false);
   for (const View& view : VIEWS) {
     for (const size_t water : {RIVER, PLANE, LAKE, SEA, SEA_MEDIUM}) {
       Report("C5", std::format("{}, {}, at the origin", view.name, waters[water].name), Surface(view, water, {0.0, 0.0}), false);
@@ -2587,6 +2655,7 @@ void Faults() {
     constexpr float FARTHEST = std::numeric_limits<float>::infinity();
     constexpr std::array<float, 4> NOT_DRAWN = {FARTHEST, FARTHEST, FARTHEST, FARTHEST};
     if (draw == 0) context->ClearRenderTargetView(objects.layers[0].dark.rtv.Get(), NOT_DRAWN.data()); }, [](const Hooks& hooks) { return Blending(hooks, 1); });
+  plant("C4", "a water with ONE and ZERO taken for a plain write", 48, PlainWater);
   combine("C4", "the whole mix rounded down, two waters", "mixed + half_code", "mixed", [](const Hooks& hooks) { return Blending(hooks); });
   Report("C4", "the copy after the game's draw", Blending({.drawn = [&](size_t draw) { if (draw == 0) context->CopyResource(objects.layers[0].dark.texture.Get(), scene.light.texture.Get()); }}, 1), true);
   late_light::Release();
@@ -2672,9 +2741,11 @@ void Faults() {
   plant("R1", "ropes: b11 not put back", 30, [] { return RopeMiddle(FULL, ropes[0]); });
   plant("R6", "ropes that blend taken", 20, RopeBlends);
   plant("R6", "ONE and ZERO taken for a blend", 45, RopeBlends);
+  plant("R6", "ONE over anything taken for a plain write", 50, RopeBlends);
   plant("R7", "ropes: the frame that makes the textures left to the game", 19, [] { return RopeFirst(false); });
   plant("R7", "ropes: the frame after a pause left to the game", 19, [] { return RopeFirst(true); });
   plant("R7", "ropes: new textures not overwritten", 46, [] { return RopeFirst(false); });
+  plant("R7", "ropes: one state not put back behind that draw", 49, [] { return RopeFirst(false); });
   plant("R10", "ropes: the bounce's strength left out", 47, [] { return RopeBounced(ropes[0]); });
   plant("R10", "ropes: the surface not cleared at the present", 51, [] { return RopeBounced(ropes[0]); });
   plant("R10", "ropes: the bridge's new textures not overwritten", 46, [] { return RopeBounced(ropes[0]); });

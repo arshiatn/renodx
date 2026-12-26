@@ -68,6 +68,8 @@ if ($Step -ne 'run') {
   $module = Join-Path $twattila 'late_light.hpp'
   $changed = Join-Path $OutDir 'late_light_planted.hpp'
   $text = [IO.File]::ReadAllText($module) -replace "`r`n", "`n"
+  # R7 can not tell it from the full-screen draw: a solid group's surface is cleared at the present alone, never before a draw (Layer::surface).
+  if ($text -match 'ClearRenderTargetView\(own\.surface') { throw 'late_light.hpp clears the surface of what fades right before a draw' }
   # Fault, its place (once in the file), what stands there in the copy.
   $places = @(
     @(1, 'if (!frame.shadows_only) return false;', 'if (!Planted(1) && !frame.shadows_only) return false;'),
@@ -111,7 +113,9 @@ if ($Step -ne 'run') {
     @(20, 'if (group.solid && (blended ||', 'if (group.solid && ((blended && !Planted(20)) ||'),
     @(41, 'resolved_frames[late.layer] = late.frame;', 'resolved_frames[late.layer] = late.frame; if (Planted(41)) resolved_frames.fill(late.frame);'),
     @(44, 'if (targets[0] && targets[1]) {', 'if (targets[0] && (targets[1] || Planted(44))) {'),
-    @(45, '&& (!group.solid || blend_rules.SrcBlend != D3D11_BLEND_ONE ||', '&& (Planted(45) || !group.solid || blend_rules.SrcBlend != D3D11_BLEND_ONE ||'),
+    @(45, '&& (!group.solid || blend_rules.SrcBlend != D3D11_BLEND_ONE ||', '&& (Planted(45) || (!group.solid && !Planted(48)) || blend_rules.SrcBlend != D3D11_BLEND_ONE ||'),
+    @(50, 'blend_rules.DestBlend != D3D11_BLEND_ZERO ||', '(!Planted(50) && blend_rules.DestBlend != D3D11_BLEND_ZERO) ||'),
+    @(49, "const particle_history::DrawState kept(native);`n        BindFullScreen(", "particle_history::DrawState kept(native); if (Planted(49)) kept.stencil_reference = 0;`n        BindFullScreen("),
     @(31, 'if (!frame.shadows_only || frame.textures.depth_target == nullptr ||', 'if (Planted(31)) {} else if (!frame.shadows_only || frame.textures.depth_target == nullptr ||'),
     @(34, '!frame.shadows_only || frame.textures.depth_target == nullptr || frame.textures.width', '(!Planted(34) && (!frame.shadows_only || frame.textures.depth_target == nullptr)) || frame.textures.width'),
     @(35, 'internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number)', 'internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number && !Planted(35))'),
