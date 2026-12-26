@@ -1730,6 +1730,10 @@ float rays_untraced_casters_row = (ATTILA64 ? 1.f : 0.f);
 // ps41_gbuffer_alpha_test_ms twin with vs D830AD9B under MSAA (the shader dump only: level B). The game culls its back faces.
 constexpr auto FLAG_PIXEL_SHADERS = WithTwins<1>(std::array<uint32_t, 1>{0xED1DF335});
 constexpr auto FLAG_PIXEL_SHADERS_MS = WithTwins<1>(std::array<uint32_t, 1>{0xCE6F17A1});
+// The ships' sails and pennants (weightedcloth ps30_gbuffer_noclip, the same bytes in The Dawnless Days): every triangle has its twin turned
+// round and the game culls back faces, so a ray meets each sheet twice (RT_THIN_TWICE). A1534802, the same source without faction colours,
+// draws the ships' blocks and tackle: solid. The game's MSAA builds draw both and are left out: no rays with MSAA.
+constexpr std::array<uint32_t, 1> SAIL_PIXEL_SHADERS = {0x1EC6B741};
 // Texture LOD Bias on All Textures (Experimental, graphics_page.hpp; Warhammer III's row): the game's wrapping trilinear
 // samplers biased too (texture_lod_bias.hpp SetWrappingTrilinear).
 float lod_bias_trilinear_row = 0.f;
@@ -2042,6 +2046,7 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     {.hash = 0x5F9CD405, .capture_shader = __rt_capture_unit_sm3, .cut_out_shader = __rt_capture_unit_cut_out_sm3, .dynamic = true,
      .batch_mesh_shader = __rt_batch_unit_mesh, .batch_rows_shader = __rt_batch_unit_rows, .batch_compute = __rt_batch_unit_sm3},
     {.hash = 0x0ECFE74C, .capture_shader = __rt_capture_unit_4_bones_sm3, .cut_out_shader = __rt_capture_unit_4_bones_cut_out_sm3, .dynamic = true,
+     .thin_pixel_shaders = SAIL_PIXEL_SHADERS,
      .batch_mesh_shader = __rt_batch_unit_4_bones_mesh, .batch_mesh_texels = 3, .batch_rows_shader = __rt_batch_unit_4_bones_rows,
      .batch_compute = __rt_batch_unit_4_bones_sm3},
     {.hash = 0xDAC80ECC, .capture_shader = __rt_capture_unit_dismember_sm3, .cut_out_shader = __rt_capture_unit_dismember_cut_out_sm3, .dynamic = true, .severed = true,
@@ -2119,7 +2124,7 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
     {.hash = 0xE9C34FAB, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0xB06CB969, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0x10FE7EBC, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
-    // The ships' skinned sails and flags: weightedcloth.hlsl's six G-buffer pixel shaders (rt_material_writers.hpp).
+    // The ships' skinned sails, pennants, blocks and tackle: weightedcloth.hlsl's six G-buffer pixel shaders (rt_material_writers.hpp).
     {.hash = 0x11EF5BB2, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0x1EC6B741, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0x56DC88E4, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
