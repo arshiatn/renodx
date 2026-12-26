@@ -1377,16 +1377,17 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
     run(leaf_pass("LeafPick", path_file, fault), 0.25f, 128, 1, "at a cloth, " + fault, fault);
   }
   // The wiring's: UnseenLight does not tell NEE-AT of the cloth.
-  const std::string not_told = Faulty(paths, "rt_path.hlsli", "leaf_not_told", {{"NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);", "NeeatTorchLight(surface, normal, albedo, light_seed);"}, {"\"../rt_leg_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_leg_fog.hlsli")) + "\""}});
+  const std::string not_told = Faulty(paths, "rt_path.hlsli", "leaf_not_told", {{"NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);", "NeeatTorchLight(surface, normal, albedo, light_seed);"}, {"\"../rt_leg_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_leg_fog.hlsli")) + "\""}, {"\"../material_id.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\material_id.hlsli")) + "\""}});
   run(leaf_pass("LeafPick", not_told), 0.25f, 128, 1, "at a cloth, not told of it", "leaf_not_told");
 
-  // The roll before a weak torch's shadow ray (rt_path.hlsli WEAK_RAY), the limit so high that most torches are weak: the light holds its mean.
+  // The roll before a weak torch's shadow ray (rt_path.hlsli WEAK_RAY), the limit so high that nearly all samples are weak (a sample's light here is
+  // .46 on average: one in six gets its ray; far higher and the row's noise passes its own bar): the light holds its mean.
   surface_name = "a cloth a path meets, a roll before the weak torches' rays, ";
   const auto rolled = [&](const std::string& name, Changes changes, const std::string& limit) {
-    changes.insert(changes.end(), {{"WEAK_RAY_LIGHT = 1e-4f;", "WEAK_RAY_LIGHT = " + limit + ";"}, {"#if defined(RENODX_TW_WEAK_RAY) && !defined(PATH_PROBE)", "#define RENODX_TW_WEAK_RAY 1\n#if defined(RENODX_TW_WEAK_RAY) && !defined(PATH_PROBE)"}, {"\"../rt_leg_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_leg_fog.hlsli")) + "\""}, {"\"../material_id.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\material_id.hlsli")) + "\""}});
+    changes.insert(changes.end(), {{"WEAK_RAY_LIGHT = 1e-4f;", "WEAK_RAY_LIGHT = " + limit + ";"}, {"#if defined(RENODX_TW_WEAK_RAY) && !defined(PATH_PROBE) && (defined(SHARC) || defined(UNIFIED_PT))", "#define RENODX_TW_WEAK_RAY 1\n#if 1"}, {"\"../rt_leg_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_leg_fog.hlsli")) + "\""}, {"\"../material_id.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\material_id.hlsli")) + "\""}});
     return Faulty(paths, "rt_path.hlsli", name, changes);
   };
-  const std::string weak_limit = "100.f";
+  const std::string weak_limit = "3.f";
   const std::string counted = "    pick.arriving /= ray_chance;";
   run(leaf_pass("LeafPick", rolled("weak", {}, weak_limit)), 0.25f, 1536, 1, "5 looked at, 1 ray");
   run(leaf_pass("LeafPick", rolled("weak_not_counted", {{counted, ""}}, weak_limit)), 0.25f, 128, 1, "a weak torch that got its ray counts once", "weak_not_counted");

@@ -43,8 +43,8 @@ class LastSceneLight {
   explicit LastSceneLight(Stage* stage) : stage_(stage) {}
 
   // T-1. `sized`: which light has a size, so that its light comes from the path's own point of it: none, the lamps as real torches, the
-  // same picked as with torch cells, the same with a roll before a weak lamp's shadow ray (rt_path.hlsli WEAK_RAY) and a limit that makes nearly
-  // all of them weak, or a sun of 5 degrees.
+  // same picked as with torch cells, the same with a roll before a weak lamp's shadow ray (rt_path.hlsli WEAK_RAY) that leaves every second one
+  // out whatever its light (by a high limit too few paths are left to judge), or a sun of 5 degrees.
   enum class Sized : uint8_t { NONE,
                                LAMPS,
                                LAMPS_BY_CELLS,
@@ -243,7 +243,7 @@ class LastSceneLight {
     }
     if (view.name == WEAK_VIEW) {
       form.module_defines.emplace_back("RENODX_TW_WEAK_RAY=1");
-      form.changes = {{"rt_path.hlsli", "WEAK_RAY_LIGHT = 1e-4f;", "WEAK_RAY_LIGHT = 3.f;"}};
+      form.changes = {{"rt_path.hlsli", "min(1.f, Luminance(light) / WEAK_RAY_LIGHT)", "(any(light > 0.f) ? 0.5f : 0.f)"}};
       if (fault == ROLL_FORGOTTEN) {
         form.changes.push_back({"rt_rtxdi_pt_bridge.hlsli", "    factor /= ray_chance;", ""});
       }

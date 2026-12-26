@@ -1483,10 +1483,12 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed, float transmitta
 // shadow ray, as in RTXPT and RTXDI [NV: RTXPT PathTracer\PathTracerNEE.hlsli:191-203]. 1: a sample under WEAK_RAY_LIGHT gets it by a roll of
 // chance p = its light / WEAK_RAY_LIGHT and then counts 1 / p times, right in the mean [PUBLISHED: Blender Cycles
 // src/kernel/light/sample.h light_sample_terminate]. 2, tests only: it gets none and its light is lost [NV: dx12_forest_ray_tracing
-// shaders\scene\light_sampling.h:199]. [OURS OP-539: NVIDIA's limit under Cycles' roll.] Not in the probes, nor in the light caches and the
-// reference, whose files undefine the word: many later paths read a cache's sums [NV: RTXPT PathTracer\PathTracerSHaRC.hlsli:23-25 forbids its
-// own roulette there]. Never the sun: its light at a hit is weak only at grazing angles.
-#if defined(RENODX_TW_WEAK_RAY) && !defined(PATH_PROBE)
+// shaders\scene\light_sampling.h:199]. [OURS OP-539: NVIDIA's limit under Cycles' roll. Cycles has it off where its light tree picks the lamps,
+// its default (src/scene/integrator.cpp light_inv_rr_threshold); here it stands behind picks by strength, so its use has to be measured.]
+// Not in the probes, nor where light goes into a cache, whose sums many later paths read [NV: RTXPT PathTracer\PathTracerSHaRC.hlsli:23-25
+// forbids its own roulette there]: SHaRC's update, the cache's fill and the reference undefine the word, and the paths without SHaRC add
+// what they found to the helper's own cache (AddUnseenLight). Never the sun: its light at a hit is weak only at grazing angles.
+#if defined(RENODX_TW_WEAK_RAY) && !defined(PATH_PROBE) && (defined(SHARC) || defined(UNIFIED_PT))
 #define WEAK_RAY RENODX_TW_WEAK_RAY
 #else
 #define WEAK_RAY 0

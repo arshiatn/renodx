@@ -9,9 +9,11 @@
 // W-1, no other number moves: with a limit of 0 every sample gets its ray, and the pass stores the same light to the bit.
 //      Planted fault: the roll takes a number of the paths' own stream.
 // W-2, the light of the initial pass, roll against no roll: the whole picture and its darkest tenth (chosen by frames of their own) hold their
-//      mean, and one frame's variance rises by 1 % at most. Planted faults: a lit sample does not count 1 / p times (the darkest tenth loses
-//      light); a limit 1000 times as high (the mean holds, the noise does not). NVIDIA's plain cut has to miss the darkest tenth's bar.
-// W-3, both reuse passes against one frame's paths, by CompareLight's own bars, with the limit ten times as high: most samples roll.
+//      mean, and one frame's variance rises by 1 % at most. Planted faults: a lit sample does not count 1 / p times (it has to miss one of the
+//      two bars of the light, as NVIDIA's plain cut); a limit 1000 times as high (the mean holds, the noise does not).
+// W-3, both reuse passes against one frame's paths, by CompareLight's own bars, every second torch sample without its ray whatever its light:
+//      by the limit alone too little of the light rolls to show anything there. Planted fault: the library's chance of the light (neePdf) does
+//      not know the roll, so a path whose kept point is the lamp itself loses half its light once it is moved.
 //      The same roll in a kept path's odds: test\tw_rt_pt_reuse, part body_last_light_weak.
 
 #pragma once
@@ -193,7 +195,7 @@ class WeakTest {
       const double share = static_cast<double>(lost) / static_cast<double>(std::max<uint64_t>(lit, 1));
       const std::string text = std::format("W-2, {}, {}{}: the whole light {:+.4f} % +- {:.4f}, the darkest tenth {:+.3f} % +- {:.3f}, one frame's variance {:+.2f} % +- {:.2f}, no ray for {:.1f} % of the lit pixels ({} frames)", test, arm.name, arm.shows == Shows::NOTHING ? "" : " is seen",
                                            100. * off[0].value, 100. * off[0].error, 100. * off[1].value, 100. * off[1].error, 100. * off[2].value, 100. * off[2].error, 100. * share, apart[0].size());
-      const bool darker = -off[1].value - (3. * off[1].error) > DARK_BAR;
+      const bool darker = -off[1].value - (3. * off[1].error) > DARK_BAR || -off[0].value - (3. * off[0].error) > arm.whole_bar;
       if (arm.shows == Shows::NOTHING) {
         Check(settled && std::abs(off[0].value) <= arm.whole_bar && std::abs(off[1].value) <= DARK_BAR && off[2].value <= NOISE_BAR && share >= 0.02 && share <= 0.5, text);
       } else if (arm.shows == Shows::DARKER) {
@@ -210,9 +212,12 @@ class WeakTest {
       constants->restirPT.spatialResampling.numDisocclusionBoostSamples = 1;
       constants->restirPT.spatialResampling.samplingRadius = 32.f;
     };
+    const TextChange every_second = {"rt_path.hlsli", "min(1.f, Luminance(light) / WEAK_RAY_LIGHT)", "(any(light > 0.f) ? 0.5f : 0.f)"};
     picture->more_defines = {ROLL};
-    picture->changes = {Limit("1e-3f")};
+    picture->changes = {every_second};
     CompareLight(picture, {{.name = "W-3, " + test + ": both reuse passes, one neighbour", .lean = false, .change = one_neighbour, .good = true, .seeds = 96}});
+    picture->changes = Changes{every_second, {"rt_rtxdi_pt_bridge.hlsli", "    factor /= ray_chance;", ""}};
+    CompareLight(picture, {{.name = "W-3, " + test + ", the light's chance without the roll is seen", .lean = false, .change = one_neighbour, .seeds = 48}});
     picture->more_defines.clear();
     picture->changes.clear();
   }
