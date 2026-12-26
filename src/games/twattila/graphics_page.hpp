@@ -2031,7 +2031,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                                 "and between neighbours. Heavy. Both need an upscaler.")
                               + (b.unified ? "\nReSTIR PT (Experimental): NVIDIA's newest path tracer does bounced light, torches and sky in one (needs\n"
                                              "up to 3 GB more video memory, and Ray Reconstruction or Ray Tracing Denoiser at NRD, which\n"
-                                             "needs some more). Reflections and water stay as they are."
+                                             "needs some more). With Ray Reconstruction reflections and water too."
                                            : "")
                               + b.texts->gi_tooltip_end,
                           std::move(gi_places),
@@ -2120,6 +2120,22 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .format = "%d",
           .is_visible = restir_pt_on,
       });
+      page.Add(new Setting{
+          .key = "PathTracedUnifiedReflections",
+          .binding = &b.rt->unified_reflections,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Reflections in Path Tracing",
+          .section = section,
+          .tooltip = "Shared Paths: shine, mirrors and water use the same light paths as everything else, NVIDIA's way.\n"
+                     "Smoke and fire do not show in them yet.\n"
+                     "Own Pass: the separate reflection rays.",
+          .labels = {"Shared Paths", "Own Pass"},
+          // Not with NRD, which cleans the paths' matte light alone (rt_scene::SettingsOf `reflections_unified`).
+          .is_visible = [b, unified_on, ray_reconstruction] {
+            return unified_on() && ray_reconstruction() && ReflectionMethodOf(b) == REFLECTION_RAYS && rt_scene::internal::WholeReflections();
+          },
+      });
     }
     page.Take({.match = "gi-presets", .section = section, .shown = gtvbgi});
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -2184,7 +2200,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     // Not with ReSTIR PT: its passes and the reflections are compute shaders, which nothing reorders.
     page.Take({.match = "RayTracedPathSer", .section = section, .shown = more(&more_gi, unless_restir_pt(traced_by_paths)), .label = "Shader Execution Reordering", .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache",
-               .more_tooltip = (b.unified ? "\nWith ReSTIR PT: for the reflections, and the colours of what is off screen." : ""), .dxr12 = true});
+               .more_tooltip = (b.unified ? "\nWith ReSTIR PT: for the colours of what is off screen, and for reflections with rays of their own." : ""), .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});
     page.Take({.match = "RayTracedSharcUpdates", .section = section, .shown = more_paths, .label = "Radiance Cache Updates", .dxr12 = true});
@@ -2232,13 +2248,15 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .label = "Rays", .more_tooltip = finer_at_output, .only_some_games = true});
     page.Take({.match = "SSRDenoiser", .section = section, .shown = hierarchical, .label = "Denoiser", .only_some_games = true});
     if (b.has_reflections) {
-      page.Take({.match = "RayTracedReflectionSamples", .section = section, .shown = rays, .label = "Samples"});
+      // What ReSTIR PT's shared paths never read (rt_scene::SettingsOf).
+      const auto own_rays = [b, rays] { return rays() && !rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).reflections_unified; };
+      page.Take({.match = "RayTracedReflectionSamples", .section = section, .shown = own_rays, .label = "Samples"});
       page.Take({.match = "RayTracedReflectionMaterial", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionReuse", .section = section, .shown = rays, .label = "Reuse",
                  .more_tooltip = (b.unified ? "\nWith ReSTIR PT: Own ReSTIR in place of From ReSTIR GI." : "")});
       page.Take({.match = "RayTracedWaterReflections", .section = section, .shown = rays, .label = b.texts->water_reflections_label, .tooltip = b.texts->water_reflections_tooltip});
-      page.Take({.match = "RayTracedWaterSteady", .section = section, .shown = rays});
-      page.Take({.match = "RayTracedWaterSoft", .section = section, .shown = rays});
+      page.Take({.match = "RayTracedWaterSteady", .section = section, .shown = own_rays});
+      page.Take({.match = "RayTracedWaterSoft", .section = section, .shown = own_rays});
       page.Take({.match = "RayTracedFarWater", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionGraze", .section = section, .shown = rays});
       page.Take({.match = "RayTracedReflectionLight", .section = section, .shown = rays, .only_some_games = true});

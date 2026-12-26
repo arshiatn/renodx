@@ -67,7 +67,9 @@
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
-  newest path tracer does bounced light, torches and sky in one; reflections and water keep their own rays. It needs Ray Reconstruction, or Ray Tracing Denoiser at NRD, and up to
+  newest path tracer does bounced light, torches and sky in one; reflections and water too, with Reflections and Ray
+  Reconstruction on (**Reflections in Path Tracing** at Own Pass gives them rays of their own again).
+  It needs Ray Reconstruction, or Ray Tracing Denoiser at NRD, and up to
   3 GB more video memory in battles with torches (4K
   DLAA; 1.3 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. Its own Bounces row goes
   from 1 (NVIDIA's default) to 3. (Not run in game.)
@@ -572,7 +574,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   smoke of some fires took that of the wall or ground behind them, all other smoke and dust none: smoke in a wall's shadow is darker
   now. Very thin smoke keeps the game's even light.
 - New (64-bit): with **Smoke Shadows** on, smoke and fire show in ray-traced reflections (fire in smooth surfaces alone), and smoke dims
-  path-traced bounced light behind it (not with ReSTIR PT). It is lit as in view, but smoke beside or behind the picture gets
+  path-traced bounced light behind it. Not in ReSTIR PT's own light yet: its bounced light, and with **Reflections in Path Tracing**
+  at Shared Paths its reflections and water, show neither. It is lit as in view, but smoke beside or behind the picture gets
   no sun (with Smoke Light on, no torches either), as in NVIDIA's RTX Remix.
 - New (64-bit, off by default): **Fog Light**, under Ray-Traced Fog Shadows: at Fog the light shafts come from NVIDIA's fog march (its
   RTX Forest sample): half the picture's size a side instead of a quarter, all the way to the horizon, steadier.

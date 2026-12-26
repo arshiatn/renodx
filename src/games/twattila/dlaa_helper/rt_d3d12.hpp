@@ -8590,9 +8590,8 @@ class RtScene12 {
       // The shine in ReSTIR PT's paths: asked, its textures there, the game's cube too, and in the Game's Look the lobes' mean weight. The
       // cube may wait for the queue, so before anything of this list hangs on it. The guide in the traced lobe's unit too: the paths take
       // its square as the lobe's width.
-      constexpr uint32_t SHINE_IN_PATHS = dlaa_bridge::RT_REFLECTION_UNIFIED | dlaa_bridge::RT_REFLECTION_LOBE_GUIDE;
       // Not for NRD: the pair has the paths' matte light alone, their shine would go out without a denoiser.
-      const bool lobes_sent = pt_asked && !pt_hybrid && (reflection_flags & SHINE_IN_PATHS) == SHINE_IN_PATHS && specular_f0_ && reflection_
+      const bool lobes_sent = pt_asked && !pt_hybrid && (reflection_flags & dlaa_bridge::RT_SHINE_IN_PATHS) == dlaa_bridge::RT_SHINE_IN_PATHS && specular_f0_ && reflection_
                               && (requested & dlaa_bridge::RT_PATH_NRD) == 0
                               && ((reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0 || lobe_weight_) && environment_size_count[1] != 0
                               && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
