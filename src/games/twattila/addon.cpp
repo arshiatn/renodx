@@ -5699,7 +5699,8 @@ bool AttachAddon() {
   }
   if constexpr (ATTILA64) {
     // The battle's waters take the sun's shadow on their own surface (R-2409): after all else that binds for their draws.
-    if (twattila::late_light::SolidAsked()) twattila::screen_space_shadows::KeepWholeLight(twattila::late_light::SOLID_PIXEL_SHADERS);
+    // Then the solid things of its forward passes (R-3372), behind their switch.
+    if (twattila::surface_export::Asked()) twattila::screen_space_shadows::KeepWholeLight(twattila::surface_export::Shaders());
     twattila::late_light::Install({
         .frame = [] {
           const auto& bridge = twattila::dlaa_bridge::bridge;
@@ -5716,6 +5717,7 @@ bool AttachAddon() {
               .tint = runtime.settings.coloured_shadows ? bridge.rt_tint.srv.Get() : nullptr,
               .render_size = {runtime.positions.size[0], runtime.positions.size[1]},
               .camera = {runtime.positions.camera[0], runtime.positions.camera[1], runtime.positions.camera[2]},
+              .clip_to_eye = (runtime.eye[3] != 0.f ? runtime.positions.inverse_view_projection : std::array<float, 16>{}),
               .textures = {.depth_target = bridge.rt_late_depth.rtv.Get(), .depth = bridge.rt_late_depth.srv.Get(),
                            .surface_target = bridge.rt_late_surface.rtv.Get(), .surface = bridge.rt_late_surface.srv.Get(),
                            .visibility = bridge.rt_late_visibility.srv.Get(), .tint = bridge.rt_late_tint.srv.Get(),
@@ -5745,8 +5747,9 @@ bool AttachAddon() {
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::late_light::OnDestroyDevice);
   }
   if constexpr (ATTILA64) {
-    // Ropes, nets and sail edges: the one shader that writes depth after the reflection pass (the sky writes the clear's 1).
-    for (const uint32_t shader_hash : twattila::late_light::SOLID_PIXEL_SHADERS) {
+    // Ropes, nets and sail edges, with the switch every solid thing of the forward passes: they write depth after the reflection pass
+    // (the sky writes the clear's 1).
+    for (const uint32_t shader_hash : twattila::surface_export::Shaders()) {
       renodx::utils::command_action::Register(
           twattila::anti_aliasing::OnLateDepthDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
     }

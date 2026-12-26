@@ -43,6 +43,9 @@ constexpr float NOT_DRAWN = 0.f;  // DRAWN's depth where nothing was drawn: the 
 
 // Ropes, nets and sail edges, with their Shader Model 4 twins. The other rows take part once their light is ours.
 constexpr std::array<uint32_t, 3> ROPES = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C};
+// Far soldiers' flat pictures: cards turned to the camera, whose plane is no surface of what they show (surface_targets.hpp FaceMark
+// has their G-buffer siblings).
+constexpr uint32_t FLAT_SOLDIER = 0x96FA7D8D;
 
 // RENODX_TW_FORWARD_LIGHT=1: every solid row's surface and light, off until its bars have passed under each denoiser.
 inline bool Asked() {
@@ -59,11 +62,24 @@ inline const forward_rows::Row* FindRow(std::span<const uint8_t> code) {
   return (row != forward_rows::ROWS.end() ? &*row : nullptr);
 }
 
+// Whether a row's solid draws write their surface.
+inline bool Exports(const forward_rows::Row& row) {
+  return row.row_class == forward_rows::RowClass::SOLID && (Asked() || std::ranges::find(ROPES, row.hash) != ROPES.end());
+}
+
 // The record of a game's pixel shader whose solid draws write their surface; null: another's, the interface's own figures too.
 inline const forward_rows::Row* ExportRow(std::span<const uint8_t> code) {
   const auto* row = FindRow(code);
-  const bool exports = row != nullptr && row->row_class == forward_rows::RowClass::SOLID && (Asked() || std::ranges::find(ROPES, row->hash) != ROPES.end());
-  return (exports ? row : nullptr);
+  return (row != nullptr && Exports(*row) ? row : nullptr);
+}
+
+// Those rows' shaders.
+inline std::vector<uint32_t> Shaders() {
+  std::vector<uint32_t> hashes;
+  for (const auto& row : forward_rows::ROWS) {
+    if (Exports(row)) hashes.push_back(row.hash);
+  }
+  return hashes;
 }
 
 // `code` with its surface in SV_Target1 and 2 too, each value kept where the program has finished it; empty: not `row`'s program, or one
@@ -171,7 +187,10 @@ inline std::vector<uint8_t> AddTargets(std::span<const uint8_t> code, const forw
     declarations.insert(declarations.end(), {dxbc::OP_DCL_OUTPUT | (3u << 24), dx::MaskedOperand(dx::OPERAND_OUTPUT, MASKS[target]), FIRST_TARGET + target});
   }
   tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(shader.first_instruction), declarations.begin(), declarations.end());
-  if (!dx::WriteFace(&tokens, position->reg, 0u, output(MATERIAL, 0x2))) return {};
+  if (!dx::ReadPosition(&tokens, position->reg, 0xF)
+      || !dx::WriteFace(&tokens, position->reg, (row.hash == FLAT_SOLDIER ? dxbc::FACE_FLAT_SOLDIER : 0u), output(MATERIAL, 0x2))) {
+    return {};
+  }
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return dx::ReplaceChunks(code, shader.program, shader.input_chunk, shader.output_chunk, shader.inputs, shader.outputs);
 }

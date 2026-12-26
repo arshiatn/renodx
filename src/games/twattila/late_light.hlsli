@@ -6,7 +6,7 @@
 // late_light.hpp's constants (Constants there).
 static const uint LATE_BLENDED = 1u;     // the game blends what it draws late into its light
 static const uint LATE_HALF_STEPS = 2u;  // the light is R11G11B10_FLOAT
-static const uint LATE_SOLID = 4u;       // ropes, nets, sail edges: fully lit without an answer
+static const uint LATE_SOLID = 4u;       // solid things (ropes, nets, what fades): fully lit without an answer
 
 cbuffer late_light : register(b8)
 {
