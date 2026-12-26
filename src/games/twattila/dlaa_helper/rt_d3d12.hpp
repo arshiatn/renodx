@@ -604,6 +604,7 @@
 #include "rt_hit_decoded.h"   // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_decoded_omm.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_read.h"      // dxc -Fh (build.ps1, recorder builds)
+#include "rt_hit_read_omm.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "./rt_hit_read.hpp"
 #define RENODX_RECORDER 1
 #endif
@@ -3106,7 +3107,9 @@ class RtScene12 {
     }
     // Far Water From Waves (v79).
     if (version >= dlaa_bridge::RT_WATER_LOBE_VERSION && shared.rt_water_lobe != 0 && open(shared.rt_water_lobe, &water_lobe_)) {
-      device_->CreateShaderResourceView(water_lobe_.Get(), &WATER_LOBE_VIEW, Descriptor(WATER_LOBE));
+      auto view = WATER_LOBE_VIEW;
+      view.Format = water_lobe_->GetDesc().Format;
+      device_->CreateShaderResourceView(water_lobe_.Get(), &view, Descriptor(WATER_LOBE));
     }
     // The DLAA input's motion (v1), NRD's IN_MV when the addon wrote this frame's before the request (NrdMotion).
     if (shared.motion != 0) open(shared.motion, &motion_);
@@ -11589,7 +11592,7 @@ class RtScene12 {
             request.written[1] = {.resource = specular_.Get(), .format = DXGI_FORMAT_R16_FLOAT};
           }
           if (water_waves) {
-            request.inputs[8] = {.resource = water_lobe_.Get(), .format = DXGI_FORMAT_R32G32_UINT, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+            request.inputs[8] = {.resource = water_lobe_.Get(), .format = water_lobe_->GetDesc().Format, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
           }
         } else {
           request.scale = std::max(shared.rt_bounce_scale, 1u);
@@ -17640,7 +17643,7 @@ class RtScene12 {
       add({.name = "positions", .source = positions_.Get(), .state = SHADER_READ, .descriptor = POSITIONS, .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .written = true});
       add({.name = "geo_normal", .source = geo_normals_.Get(), .state = SHADER_READ, .descriptor = GEO_NORMALS, .format = DXGI_FORMAT_R32_UINT, .written = true});
       add({.name = "water_lobe", .source = water_lobe_.Get(), .state = (call.kind == ReferenceKind::REFLECTIONS) ? SHADER_READ : D3D12_RESOURCE_STATE_COMMON,
-           .descriptor = WATER_LOBE, .format = DXGI_FORMAT_R32G32_UINT, .written = true});
+           .descriptor = WATER_LOBE, .format = (water_lobe_ ? water_lobe_->GetDesc().Format : DXGI_FORMAT_UNKNOWN), .written = true});
       add({.name = "sun", .source = sun_.Get(), .state = SHADER_READ, .descriptor = SUN, .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .written = true});
       add({.name = "light", .source = light_.Get(), .state = SHADER_READ, .descriptor = LIGHT, .format = DXGI_FORMAT_R11G11B10_FLOAT, .written = true});
       add({.name = "previous_color", .source = previous_color_.Get(), .state = SHADER_READ, .descriptor = PREVIOUS_COLOR,
@@ -24144,8 +24147,9 @@ class RtScene12 {
     }
 #if defined(RENODX_RECORDER)
     const auto hit_read_pipeline = [this](uint32_t which, ComPtr<ID3D12PipelineState>* made) {
-      if (which == 0) return MakePso(std::data(RT_HIT_READ), std::size(RT_HIT_READ), made);
-      if (dxr12_ && QUERY_TWINS) return MakePso(std::data(RT_HIT_DECODED_OMM), std::size(RT_HIT_DECODED_OMM), made);
+      const bool traced_twins = dxr12_ && QUERY_TWINS;
+      if (which == 0) return traced_twins ? MakePso(std::data(RT_HIT_READ_OMM), std::size(RT_HIT_READ_OMM), made) : MakePso(std::data(RT_HIT_READ), std::size(RT_HIT_READ), made);
+      if (traced_twins) return MakePso(std::data(RT_HIT_DECODED_OMM), std::size(RT_HIT_DECODED_OMM), made);
       return MakePso(std::data(RT_HIT_DECODED), std::size(RT_HIT_DECODED), made);
     };
     if (hit_read_.Asked(frame, [this](auto... of) { return Buffer(of...); }, hit_read_pipeline)) {

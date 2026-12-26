@@ -2283,7 +2283,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   }
   // Late light's, after all a set needs: without them the water keeps the game's light.
   const auto make_drawn = [&](DXGI_FORMAT format, Bridge::DrawnTexture* texture, uint64_t* shared_handle) {
-    // The game's own draws write them beside its depth buffer, which has the display's size.
+    // The game's own draws write them beside its depth buffer, which has the display's size. Two 32-bit numbers a pixel go as
+    // R32G32B32A32_UINT, xy written: D3D11 shares no R32G32 format (its CreateTexture2D answers E_INVALIDARG), as for the motion above.
     return make(format, texture, shared_handle, width, height, nullptr, 1, D3D11_BIND_RENDER_TARGET)
            && (texture->rtv || SUCCEEDED(device->CreateRenderTargetView(texture->texture.Get(), nullptr, texture->rtv.GetAddressOf())));
   };
@@ -2309,7 +2310,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   }
   if (options.water_lobe) {
     const size_t transferred_before = transferred_count;
-    if (!make_drawn(DXGI_FORMAT_R32G32_UINT, &bridge.rt_water_lobe, &shared.rt_water_lobe)) {
+    if (!make_drawn(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_water_lobe, &shared.rt_water_lobe)) {
       bridge.rt_water_lobe = {};
       internal::CloseInHelper(std::span(transferred.data(), transferred_count).subspan(transferred_before));
       transferred_count = transferred_before;
