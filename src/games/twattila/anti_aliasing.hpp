@@ -210,6 +210,7 @@ struct Settings {
   // The smoke's maps for the fog in the set (dlaa_bridge PrepareOptions::fog_smoke; rt_scene.hpp Configure).
   bool fog_smoke = false;
   bool water_lobe = false;  // Far Water From Waves' texture in the set (dlaa_bridge PrepareOptions::water_lobe)
+  bool fog_march = false;  // the fog march's picture in the set (dlaa_bridge PrepareOptions::fog_march)
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
   // Torch light for smoke in the set, its cells (dlaa_bridge PrepareOptions::volume_cells; rt_scene.hpp Configure).
   std::array<uint32_t, 3> volume_cells = {};
@@ -2165,7 +2166,8 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
        .bounce = settings.bounce_textures,
        .light_mask = settings.light_mask,
        .tint = settings.tint,
-       .places = settings.places});
+       .places = settings.places,
+       .fog_march = settings.fog_march});
   // Another display, device or helper: NGX's sizes may be asked for again.
   const auto& bridge = dlaa_bridge::bridge;
   if (const std::tuple asked_of = {bridge.width, bridge.height, bridge.device.Get(), bridge.restarts};

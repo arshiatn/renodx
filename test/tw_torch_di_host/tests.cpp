@@ -88,6 +88,8 @@ struct Request {
   uint32_t frame = 0;
   uint32_t width = 0;
   uint32_t height = 0;
+  uint32_t volume_quality = 0;
+  uint32_t air_lights = 0;
 };
 static std::mutex requests_mutex;
 static std::vector<Request> requests;
@@ -211,6 +213,7 @@ struct FrameIn {
   bool none_drawn = false;        // `lights` all stand outside the view: the whole list's alone
   bool traced = true;             // a frame without a trace: false
   bool store = false;             // Smoke Light: its list is taken in where the rows want it, as the game's light draws do
+  bool march = false;             // Fog Light at Fog: its list too, as with Smoke Light
   int answered = -1;              // the helper's last answer on Smoke Light's store, so many frames before this one (-1: none)
   int answered_sun = -1;          // the same on the sun's share in it
   uint32_t sun_draws = 0;         // the main view's, before the light draws; 2: the game's unlit model's between them
@@ -233,6 +236,7 @@ struct FrameOut {
   std::vector<Seen> seen;
   std::vector<uint32_t> table;  // the place table's words, where one was made
   bool fog_lights = false;
+  std::array<const void*, 5> fog_bound = {};  // the fog's draw: t43, t44, t45, b9, b10 (another buffer of the game's before it)
   bool smoke_lights = false;
   uint32_t smoke_count = 0;                                               // the count, the glow and the places of the b9 smoke has
   float smoke_glow = 0.f;
@@ -288,7 +292,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   scene->settings.light_size = in.radius;
   if (!in.reconstructing) bridge.reconstructing = false;
   static std::vector<bridge_api::RtLight> mapping(bridge_api::RT_LISTED_LIGHTS);
-  bridge.light_data = ((in.all || in.store) && in.all_mapped) ? mapping.data() : nullptr;
+  bridge.light_data = ((in.all || in.store || in.march) && in.all_mapped) ? mapping.data() : nullptr;
   for (uint32_t light = 0; light < LIGHTS && in.lights.empty() && !in.none_drawn; ++light) {
     core::AddLocalLight({.light = {static_cast<float>(light), 0.f, 0.f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}});
   }
@@ -310,7 +314,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   {
     const std::unique_lock lock(runtime.mutex);
     if (in.ratio) runtime.applied_bounce_frame = runtime.frame;
-    if (in.all || (in.store && core::internal::all_lights_wanted.load())) runtime.light_history.TakeIn(in.none_drawn ? in.lights : runtime.lights_last, runtime.light_history.BeginFrame(runtime.frame, true));
+    if (in.all || ((in.store || in.march) && core::internal::all_lights_wanted.load())) runtime.light_history.TakeIn(in.none_drawn ? in.lights : runtime.lights_last, runtime.light_history.BeginFrame(runtime.frame, true));
     if (in.traced) {
       runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
       core::internal::Trace(context, (in.copies_depth ? scene->depth_copy_srv : scene->depth_srv).Get(), scene->camera.Get());
@@ -420,12 +424,14 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   }
   if (in.reconstruction_ends) bridge.reconstructing = true;
   // The lights in fog (t44, b9) and in smoke (b9).
+  context->PSSetConstantBuffers(10, 1, scene->camera.GetAddressOf());
   if (core::BindFogShadows(context)) {
-    ComPtr<ID3D11ShaderResourceView> glow;
-    ComPtr<ID3D11Buffer> lights;
-    context->PSGetShaderResources(44, 1, &glow);
-    context->PSGetConstantBuffers(9, 1, &lights);
-    out.fog_lights = glow != nullptr && lights != nullptr;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 3> views;
+    std::array<ComPtr<ID3D11Buffer>, 2> constants;
+    for (UINT place = 0; place < 3; ++place) context->PSGetShaderResources(43 + place, 1, &views[place]);
+    for (UINT place = 0; place < 2; ++place) context->PSGetConstantBuffers(9 + place, 1, &constants[place]);
+    out.fog_bound = {views[0].Get(), views[1].Get(), views[2].Get(), constants[0].Get(), constants[1].Get()};
+    out.fog_lights = views[1] != nullptr && constants[0] != nullptr;
     core::UnbindFogShadows(context);
   }
   {
@@ -1577,7 +1583,114 @@ static bool LocksOneWay(Scene* scene) {
   return lit && in_time;
 }
 
-static constexpr std::array<Gate, 28> GATES = {{
+// Fog Light at Fog: the fog march asks for every torch as Smoke Light's store does.
+struct FogMarchRow {
+  explicit FogMarchRow(Scene* scene) {
+    core::internal::host.fog_march = true;
+    bridge_api::bridge.rt_fog_march = MakeTexture(scene->device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
+    std::atomic_ref(bridge_api::bridge.shared->rt_di_ok).store(0);
+    scene->settings.torch_di = false;
+    scene->settings.light_glow = 1.7f;
+    scene->settings.smoke_light = 0;
+    scene->settings.fog_light = true;
+  }
+  ~FogMarchRow() {
+    core::internal::host.fog_march = false;
+    bridge_api::bridge.rt_fog_march = {};
+    std::atomic_ref(bridge_api::bridge.shared->rt_di_ok).store(0);
+  }
+  FogMarchRow(const FogMarchRow&) = delete;
+  FogMarchRow& operator=(const FogMarchRow&) = delete;
+};
+static std::vector<core::LocalLight> ManyTorches() {
+  std::vector<core::LocalLight> torches;
+  for (uint32_t torch = 0; torch < 300; ++torch) {
+    torches.push_back({.light = {40.f + static_cast<float>(torch), 0.f, 0.f, 4.f}, .colour = {2.f, 1.f, 1.f, 0.f}});
+  }
+  return torches;
+}
+
+// Smoke Light at Simple and "All" off: all 300 are sent for the march, with the range row at 10 m and every one past it too, and in a
+// frame that draws none, whose smoke and fog still have b9 with the strength; the march off: none.
+static bool MarchKeepsTorches(Scene* scene) {
+  const FogMarchRow row(scene);
+  const std::vector<core::LocalLight> torches = ManyTorches();
+  bool ok = bridge_api::bridge.rt_fog_march.texture != nullptr;
+  for (const float range : {0.f, 10.f}) {
+    scene->settings.light_range = range;
+    RunFrame(scene, {.lights = torches, .march = true});
+    const FrameOut drawn = RunFrame(scene, {.lights = torches, .march = true});
+    ok = ok && Asked(drawn, 1) != nullptr && drawn.all.size() == torches.size() && Asked(drawn, 1)->list_flags == bridge_api::RT_LIST_SMOKE;
+    ok = ok && (Asked(drawn, 1)->di_flags & bridge_api::RT_DI_LIGHT_VOLUME) != 0u && (Asked(drawn, 1)->rt_flags & bridge_api::RT_FOG_LIGHTS) != 0u
+         && drawn.fog_bound[1] == bridge_api::bridge.rt_fog_march.srv.Get();
+  }
+  RunFrame(scene, {.lights = torches, .none_drawn = true, .march = true});
+  const FrameOut away = RunFrame(scene, {.lights = torches, .none_drawn = true, .march = true});
+  ok = ok && Asked(away, 1) != nullptr && (Asked(away, 1)->rt_flags & bridge_api::RT_LOCAL_LIGHTS) == 0u && away.all.size() == torches.size();
+  ok = ok && away.smoke_lights && away.smoke_count == 0u && away.smoke_glow == 1.7f;
+  RunFrame(scene, {.lights = torches, .real = true, .none_drawn = true, .march = true});
+  const FrameOut real = RunFrame(scene, {.lights = torches, .real = true, .none_drawn = true, .march = true});
+  ok = ok && Asked(real, 1) != nullptr && (Asked(real, 1)->di_flags & bridge_api::RT_DI_LIGHT_VOLUME) != 0u
+       && (Asked(real, 1)->rt_flags & bridge_api::RT_FOG_LIGHTS) != 0u;
+  ok = ok && real.fog_bound[1] == bridge_api::bridge.rt_fog_march.srv.Get() && real.fog_bound[3] != nullptr;
+  scene->settings.fog_light = false;
+  scene->settings.light_range = 0.f;
+  RunFrame(scene, {.lights = torches, .march = true});
+  const FrameOut off = RunFrame(scene, {.lights = torches, .march = true});
+  return ok && Asked(off, 1) != nullptr && off.all.empty() && (Asked(off, 1)->di_flags & bridge_api::RT_DI_LIGHT_VOLUME) == 0u;
+}
+
+// The row moved in a running battle: the set follows, the cells' step is High where Smoke Light is Simple, the fog's draw has the march
+// alone or the older pass's textures alone, and b10 stays the game's where no shader reads the march.
+static bool MarchRowMoves(Scene* scene) {
+  const FogMarchRow row(scene);
+  auto& bridge = bridge_api::bridge;
+  bool ok = true;
+  for (const bool fog_light : {false, true}) {
+    scene->settings.fog_light = fog_light;
+    aa::Settings options;
+    core::Configure(scene->settings, &options);
+    ok = ok && options.fog_march == fog_light;
+  }
+  RunFrame(scene, {.real = true, .march = true});
+  const FrameOut on = RunFrame(scene, {.real = true, .march = true});
+  ok = ok && Asked(on, 1) != nullptr && (Asked(on, 1)->di_flags & bridge_api::RT_DI_LIGHT_VOLUME) != 0u && Asked(on, 1)->volume_quality == bridge_api::RT_VOLUME_HIGH;
+  const auto& objects = core::internal::runtime.objects;
+  ok = ok && on.fog_bound == std::array<const void*, 5>{nullptr, bridge.rt_fog_march.srv.Get(), nullptr, objects.light_constants.Get(), objects.smoke_light_constants.Get()};
+  // Off in the next frame, the helper's last answer still standing.
+  scene->settings.fog_light = false;
+  const FrameOut off = RunFrame(scene, {.real = true, .march = true});
+  ok = ok && off.fog_bound[0] == bridge.rt_fog.srv.Get() && off.fog_bound[1] != bridge.rt_fog_march.srv.Get() && off.fog_bound[2] == bridge.rt_positions.srv.Get()
+       && off.fog_bound[4] == nullptr;
+  core::internal::host.fog_march = false;
+  const FrameOut other_game = RunFrame(scene, {.real = true, .march = true});
+  return ok && other_game.fog_bound[0] == bridge.rt_fog.srv.Get() && other_game.fog_bound[4] == scene->camera.Get();
+}
+
+// The older fog pass: the torches past the range row go along for it alone, and its glow is drawn.
+static bool OldFogKeepsFarTorches(Scene* scene) {
+  const FogMarchRow row(scene);
+  scene->settings.fog_light = false;
+  const std::vector<core::LocalLight> past = {{.light = {40.f, 0.f, 0.f, 4.f}, .colour = {2.f, 1.f, 1.f, 0.f}},
+                                              {.light = {50.f, 0.f, 0.f, 4.f}, .colour = {90.f, 1.f, 1.f, 0.f}}};
+  scene->settings.light_range = 10.f;
+  RunFrame(scene, {.lights = past});
+  const FrameOut cut = RunFrame(scene, {.lights = past});
+  const Request* asked = Asked(cut, 1);
+  bool ok = asked != nullptr && (asked->rt_flags & bridge_api::RT_LOCAL_LIGHTS) == 0u && (asked->rt_flags & bridge_api::RT_FOG_LIGHTS) != 0u && asked->air_lights == 2u;
+  const auto& sent = bridge_api::bridge.shared->rt_air_lights;
+  ok = ok && sent[0].place[0] == 50.f && sent[0].reach == 4.f && sent[0].colour[0] == 90.f && sent[1].place[0] == 40.f && cut.fog_lights;
+  // Real torches bring Torch Brightness along, as those within the row do.
+  RunFrame(scene, {.lights = past, .real = true, .brightness = 2.f});
+  const FrameOut bright = RunFrame(scene, {.lights = past, .real = true, .brightness = 2.f});
+  ok = ok && Asked(bright, 1) != nullptr && Asked(bright, 1)->air_lights == 2u && sent[0].place[0] == 50.f && sent[0].colour[0] == 180.f && sent[1].colour[0] == 4.f;
+  scene->settings.light_range = 0.f;
+  RunFrame(scene, {.lights = past});
+  const FrameOut whole = RunFrame(scene, {.lights = past});
+  return ok && Asked(whole, 1) != nullptr && Asked(whole, 1)->air_lights == 0u && whole.fog_lights;
+}
+
+static constexpr std::array<Gate, 31> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -1606,6 +1719,9 @@ static constexpr std::array<Gate, 28> GATES = {{
     {"the smoke's shadow map on the sun's share and on the exact ray's", SmokeMapOnShare},
     {"the sun in the torches' memory beside the shared set's own size", SunBesideRenderSize},
     {"the torches' pass while the Light Bounce's lock is held elsewhere", LocksOneWay},
+    {"the fog march keeps every torch", MarchKeepsTorches},
+    {"Fog Light moved in a running battle", MarchRowMoves},
+    {"the older fog pass has the torches past the range row", OldFogKeepsFarTorches},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.
@@ -1722,9 +1838,14 @@ int main() {
     while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {
       {
         const std::unique_lock lock(requests_mutex);
-        requests.push_back({.kind = shared->rt_request, .di_flags = shared->rt_di_flags, .rt_flags = shared->rt_flags, .list_flags = shared->rt_light_flags, .frame = shared->rt_frame, .width = shared->rt_width, .height = shared->rt_height});
+        requests.push_back({.kind = shared->rt_request, .di_flags = shared->rt_di_flags, .rt_flags = shared->rt_flags, .list_flags = shared->rt_light_flags, .frame = shared->rt_frame, .width = shared->rt_width, .height = shared->rt_height,
+                            .volume_quality = shared->rt_volume_quality, .air_lights = shared->rt_air_light_count});
       }
       shared->evaluated = (refused_kind.load() == shared->rt_request) ? 0 : 1;
+      // The fog march's answer; a later request does not take it back here, so that a reader of the answer alone shows.
+      if (shared->rt_request == 1 && (shared->rt_di_flags & bridge_api::RT_DI_LIGHT_VOLUME) != 0) {
+        std::atomic_ref(shared->rt_di_ok).fetch_or(bridge_api::RT_DI_OK_VOLUME);
+      }
       shared->done_value = shared->value;
       SetEvent(bridge.done);
     }

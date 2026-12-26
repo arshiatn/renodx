@@ -2207,6 +2207,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     const std::string& section = RT_SECTION;
     if (b.has_fog_shadows) {
       page.Take({.match = "RayTracedFogShadows", .section = section, .shown = upscaling, .label = b.texts->fog_shadows_label, .tooltip = b.texts->fog_shadows_tooltip});
+      page.Take({.match = "RayTracedFogLight", .section = section, .shown = upscaling, .only_some_games = true});
     } else {
       page.Keep("RayTracedFogShadows");
     }

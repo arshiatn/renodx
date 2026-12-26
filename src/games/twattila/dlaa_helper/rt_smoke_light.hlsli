@@ -9,6 +9,7 @@
 // (test/tw_smoke_light holds the two together).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIGHT_HLSLI_
+#include "./rt_torch_grid.hlsli"
 
 // The two sets as read: r the brightness of the torches' light on a white wall that faces them, g and b its colour as Co and Cg [NV: RTX Remix
 // spherical_harmonics.slangh:25-26, :66-73, the luminance apart from the chrominance; hers is YCoCg's own, this one Rec. 709's, which the light
@@ -18,14 +19,6 @@ Texture2DArray<float4> smoke_light_read[2] : register(t0, space4);
 Texture2DArray<float> smoke_age_read[2] : register(t2, space4);
 Texture2DArray<float2> smoke_all_read[2] : register(t6, space4);  // the torches' brightness without their shadows; the sun's samples
 SamplerState smoke_light_linear : register(s1);  // linear, clamp
-
-// The torches by the ground they reach (rt_light_list.hpp TorchGrid): cell n's are entries starts[n] to starts[n + 1] of the
-// other buffer, each a torch's number in the frame's list, in the list's order.
-Buffer<uint> torch_grid_starts : register(t4, space4);
-Buffer<uint> torch_grid_torches : register(t5, space4);
-
-static const uint TORCH_GRID_CELLS = 160u;  // rt_light_list.hpp
-static const float TORCH_GRID_CELL = 16.f;  // metres
 
 #if defined(PATH_REGIR)
 // The game's own light of `torch` at `distance` metres, without a surface's angle.

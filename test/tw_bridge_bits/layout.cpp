@@ -40,7 +40,9 @@ static_assert(offsetof(Shared, rt_ground_sums) == 1182512 && offsetof(Shared, rt
 static_assert(SharedBytes(87) == 1182776 && offsetof(Shared, rt_volume_all) == 1182744 && offsetof(Shared, rt_volume_torches) == 1182760);
 static_assert(SharedBytes(88) == 1182776);
 static_assert(SharedBytes(89) == 1182784 && offsetof(Shared, rt_volume_sun_frame) == 1182776 && offsetof(Shared, rt_smoke_brightness) == 1182780);
-static_assert(SharedBytes(94) == 1182800 && offsetof(Shared, rt_moving_values) == 1182792);
+static_assert(SharedBytes(RT_FOG_MARCH_VERSION - 1) == 1182784 && SharedBytes(RT_FOG_MARCH_VERSION) == 1183824);
+static_assert(offsetof(Shared, rt_fog_march) == 1182784 && offsetof(Shared, rt_air_lights) == 1182792 && offsetof(Shared, rt_air_light_count) == 1183816);
+static_assert(SharedBytes(94) == 1183840 && offsetof(Shared, rt_moving_values) == 1183832);
 static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, rt_volume_quality) == 1170048 && offsetof(Shared, rt_volume_frame) == 1170056);
 static_assert(SharedBytes(79) == 1178320 && offsetof(Shared, rt_water_lobe) == 1178312);
 static_assert(SharedBytes(81) == 1178328 && offsetof(Shared, rr_diffuse_albedo) == 1178320);

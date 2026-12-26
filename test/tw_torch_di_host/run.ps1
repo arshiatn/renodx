@@ -159,6 +159,28 @@ $mutants = @(
      Edit = '((smoke_sun_alone && tw_host_mutant != 67) ? 8u : 0u)' },
   @{ N = 68; Gate = 22; File = 'rt_core.hpp'; What = 'the sun asked without Ray-Traced Shadows'; Anchor = 'const bool smoke_sun_ask = StoresSmokeSun(runtime.settings) && '
      Edit = 'const bool smoke_sun_ask = (StoresSmokeSun(runtime.settings) || tw_host_mutant == 68) && ' },
+  @{ N = 70; Gate = 28; File = 'rt_core.hpp'; What = 'no b9 for the march in a frame that draws no torch'; Anchor = '(torch_real && listed) || AirKeepsTorches(runtime.settings))) {'
+     Edit = '(torch_real && listed) || (AirKeepsTorches(runtime.settings) && tw_host_mutant != 70))) {' },
+  @{ N = 71; Gate = 28; File = 'rt_core.hpp'; What = 'the air without torches where the surfaces have none'; Anchor = 'runtime.air_apart || AirKeepsTorches(runtime.settings);'
+     Edit = 'runtime.air_apart || (AirKeepsTorches(runtime.settings) && tw_host_mutant != 71);' },
+  @{ N = 72; Gate = 28; File = 'rt_core.hpp'; What = 'the list not kept for the march'; Anchor = '|| internal::AirKeepsTorches(settings);'
+     Edit = '|| (tw_host_mutant == 72 ? internal::StoresSmokeLight(settings) : internal::AirKeepsTorches(settings));' },
+  @{ N = 73; Gate = 28; File = 'rt_core.hpp'; What = 'the fog lit by the surfaces'' torches alone'; Anchor = 'const bool lit = runtime.air_lights &&'
+     Edit = 'const bool lit = (tw_host_mutant == 73 ? runtime.lights_traced : runtime.air_lights) &&' },
+  @{ N = 74; Gate = 29; File = 'rt_scene.hpp'; What = 'the row not carried to the set'; Anchor = 'aa->fog_march = settings.fog_shadows && settings.fog_light;'
+     Edit = 'aa->fog_march = settings.fog_shadows && settings.fog_light && tw_host_mutant != 74;' },
+  @{ N = 75; Gate = 29; File = 'rt_core.hpp'; What = 'Smoke Light''s 0 sent with the march'; Anchor = '(fog_march_ask ? dlaa_bridge::RT_VOLUME_HIGH : 0u)'
+     Edit = '((fog_march_ask && tw_host_mutant != 75) ? dlaa_bridge::RT_VOLUME_HIGH : 0u)' },
+  @{ N = 76; Gate = 29; File = 'rt_core.hpp'; What = 'b10 taken whatever the game'; Anchor = "if (internal::host.fog_march) {`n    native->PSSetConstantBuffers(10, 1, &view);"
+     Edit = "if (internal::host.fog_march || tw_host_mutant == 76) {`n    native->PSSetConstantBuffers(10, 1, &view);" },
+  @{ N = 77; Gate = 29; File = 'rt_core.hpp'; What = 'the march bound by the answer alone'; Anchor = 'internal::host.fog_march && runtime.fog_march_frame == runtime.frame &&'
+     Edit = 'internal::host.fog_march && (runtime.fog_march_frame == runtime.frame || tw_host_mutant == 77) &&' },
+  @{ N = 78; Gate = 30; File = 'rt_core.hpp'; What = 'the far torches sent and not asked for'; Anchor = '(lights || runtime.air_apart || (fog_march_ask'
+     Edit = '(lights || (runtime.air_apart && tw_host_mutant != 78) || (fog_march_ask' },
+  @{ N = 79; Gate = 30; File = 'rt_core.hpp'; What = 'the far torches without Torch Brightness'; Anchor = 'sent.colour[channel] = light.colour[channel] * torch_brightness;'
+     Edit = 'sent.colour[channel] = light.colour[channel] * (tw_host_mutant == 79 ? 1.f : torch_brightness);' },
+  @{ N = 80; Gate = 28; File = 'rt_core.hpp'; What = 'the march not asked with the game''s own torches'; Anchor = '&& dlaa_bridge::bridge.rt_fog_march.texture;'
+     Edit = '&& dlaa_bridge::bridge.rt_fog_march.texture && (tw_host_mutant != 80 || torch_real);' },
   # The sun in the torches' memory (81 to 95: other branches hold 58 to 80).
   @{ N = 81; Gate = 23; File = 'torch_di_host.hpp'; What = 'no checks at the sun draws'; Anchor = '.sun_checks = sun.checks,'
      Edit = '.sun_checks = sun.checks && tw_host_mutant != 81,' },

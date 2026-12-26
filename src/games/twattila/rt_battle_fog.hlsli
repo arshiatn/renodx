@@ -2,6 +2,24 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  */
+/*
+ * Parts of this file come from NVIDIA's forest ray tracing sample (dx12_forest_ray_tracing 86e32b7, fog_march_segment.h), changed:
+ * BattleFogStretch, with the ends of the game's own fog.
+ * SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
 // Attila's battle fog (shaders/battlefog00) along a light path that is not the camera's straight ray: what the helper's
 // paths put between a surface and what its ray met (dlaa_helper/rt_path.hlsli FogBetween), and what it takes of a real
@@ -47,6 +65,27 @@ float2 BattleFogOf(float4 a, float4 b, float4 c, float way, float across, float 
   const float clear = min(across * c.x, 1.f);
   return float2(FogOfStrength(saturate(clear * clear * (3.f - 2.f * clear) * amount), c.z), amount);
 }
+
+// The stretch of a camera ray that can hold any of the game's fog (x from, y to, in the game's units, as BattleFogOf's; `level`
+// and `climb`: how far level and up a unit of the ray goes); x >= y: none. Outside it the curve moves by at most e^-12 [NV: dx12_forest_ray_tracing
+// fog_march_segment.h:62-117, Apache-2.0; hers from her fog's ceiling, here the distance fog's start and the height fog's top].
+float2 BattleFogStretch(float4 a, float4 b, float4 c, float way, float level, float eye_height, float climb) {
+  float2 stretch = float2(way, 0.f);
+  if (b.w > 0.f) stretch = float2(max(-b.z / b.y, 0.f), max(1.f / max(level * c.x, 1e-9f), (12.f - b.z) / b.y));
+  const float over = eye_height - a.w;
+  if (b.x > 0.f && (over < 0.f || climb < 0.f)) {
+    stretch.x = min(stretch.x, max(over, 0.f) / max(-climb, 1e-9f));
+    stretch.y = max(stretch.y, (climb > 0.f) ? -over / climb : way);
+  }
+  return clamp(stretch, 0.f, way);
+}
+
+// The fog march's alpha (dlaa_helper/rt_fog_march.hlsl): the sun's share of the fog on the ray, 0 to 1. Under 0 this frame's ray had no fog:
+// -0.25 to -0.75 the share an older frame saw there, FOG_MARCH_NO_DATA none yet. Whoever filters it takes an older value only where no
+// texel of this frame is beside it [NV: NRD REBLUR_HitDistReconstruction.cs.hlsl:129-133, a sample without data has no weight].
+static const float FOG_MARCH_NO_DATA = -1.f;
+float OldFogShare(float share) { return -0.25f - 0.5f * share; }
+float FogShareOf(float stored) { return (stored < 0.f) ? saturate(-0.5f - 2.f * stored) : stored; }
 
 #if !defined(BATTLE_FOG_CURVE_ONLY)  // battlefog00 and 01 (shader models 4.0, 4.1) want the curve alone; cube arrays start at 4.1
 // The game's fog on a ray's way from `hit` to `origin`: rgb the fog's own light, w what is left of the light beyond it (the ray

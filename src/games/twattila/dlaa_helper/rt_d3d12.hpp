@@ -334,6 +334,16 @@
 #include <Rtxdi/LightSampling/RISBufferSegmentAllocator.h>
 #include <Rtxdi/ReGIR/ReGIR.h>
 
+#include "rt_fog_cells_last.h"
+#include "rt_fog_cells_last_omm.h"
+#include "rt_fog_cells_neighbours.h"
+#include "rt_fog_cells_neighbours_omm.h"
+#include "rt_fog_cells_pick.h"
+#include "rt_fog_cells_pick_omm.h"
+#include "rt_fog_cells_walk.h"
+#include "rt_fog_cells_walk_omm.h"
+#include "rt_fog_march.h"
+#include "rt_fog_march_omm.h"
 #include "rt_light_pdf.h"
 #include "rt_light_power_mips.h"
 #include "rt_light_power_mips_5.h"
@@ -1785,7 +1795,8 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 35, .OffsetInDescriptorsFromTableStart = SPECULAR_F0},
         // The smoke's maps and their places: t50, t51.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 50, .OffsetInDescriptorsFromTableStart = SMOKE_SLICES},
-        // Torch light for smoke, the two sets as read and the torches' grid, then the sets as written: t0 to t7 and u0 to u5 of space 4.
+        // Torch light for smoke, the two sets as read and the torches' grid, then the sets as written: t0 to t7 and u0 to u5 of space 4;
+        // the fog march's t8, t9, u6 and u11 (rt_fog_march.hlsl), its light cells' u7 to u10.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = SMOKE_LIGHT_WRITTEN - SMOKE_LIGHT_READ, .BaseShaderRegister = 0, .RegisterSpace = 4,
          .OffsetInDescriptorsFromTableStart = SMOKE_LIGHT_READ},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = PT_NEIGHBOUR_PAIRS - SMOKE_LIGHT_WRITTEN, .BaseShaderRegister = 0, .RegisterSpace = 4,
@@ -2728,7 +2739,7 @@ class RtScene12 {
     bakers_took += Clock::now() - pipelines_made;
 #endif
     for (Slot& slot : slots_) {
-      slot.lights = Buffer(LIGHT_CONSTANT_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      slot.lights = Buffer(uint64_t{LIGHT_CONSTANT_BYTES} * 2, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       slot.paths = Buffer(2 * PATHS_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       if (!slot.lights || FAILED(slot.lights->Map(0, nullptr, reinterpret_cast<void**>(&slot.light_data))) || !slot.paths
           || FAILED(slot.paths->Map(0, nullptr, reinterpret_cast<void**>(&slot.paths_data)))) {
@@ -2999,6 +3010,10 @@ class RtScene12 {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC fog_lights_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
       device_->CreateUnorderedAccessView(fog_lights_.Get(), nullptr, &fog_lights_view, Descriptor(FOG_LIGHTS));
     }
+    if (version >= dlaa_bridge::RT_FOG_MARCH_VERSION && shared.rt_fog_march != 0) {
+      open(shared.rt_fog_march, &fog_march_);
+    }
+    Written(fog_march_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, FOG_MARCH_WRITTEN);
     if (version >= 19 && shared.rt_tint != 0 && open(shared.rt_tint, &tint_)) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC tint_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
       device_->CreateUnorderedAccessView(tint_.Get(), nullptr, &tint_view, Descriptor(TINT));
@@ -3257,6 +3272,18 @@ class RtScene12 {
     light_mask_.Reset();
     fog_.Reset();
     fog_lights_.Reset();
+    fog_march_.Reset();
+    fog_march_last_.Reset();
+    fog_march_whole_.Reset();
+    fog_march_whole_last_.Reset();
+    fog_march_frame_ = UINT32_MAX;
+    fog_march_runs_ = 0;
+    fog_picks_ = {};
+    fog_keys_ = {};
+    fog_cells_ = {};
+    fog_cells_frame_ = UINT32_MAX;
+    fog_cells_refused_ = UINT32_MAX;
+    fog_march_refused_ = false;
     tint_.Reset();
     ResetLateTextures();
     late_rays_.Reset();
@@ -3340,6 +3367,7 @@ class RtScene12 {
     torch_grid_made_.clear();
     di_refusal_ = {};
     di_sun_refusal_ = {};
+    torch_grid_entries_ = 0;
     torch_grid_frame_ = UINT32_MAX;
 #if defined(RENODX_RTXDI_DI)
     // Without its views: a scene that was never opened has no table (below).
@@ -3941,6 +3969,12 @@ class RtScene12 {
         UseName{"hit_distance", HIT_DISTANCE, [](RtScene12* scene) { return std::addressof(scene->hit_distance_); }},
         UseName{"light_history", LIGHT_HISTORY, [](RtScene12* scene) { return scene->light_history_.data(); }, 2},
         UseName{"fog_lights", FOG_LIGHTS, [](RtScene12* scene) { return std::addressof(scene->fog_lights_); }},
+        UseName{"fog_march", FOG_MARCH_WRITTEN, [](RtScene12* scene) { return std::addressof(scene->fog_march_); }},
+        UseName{"fog_march_last", FOG_MARCH_LAST, [](RtScene12* scene) { return std::addressof(scene->fog_march_last_); }},
+        UseName{"fog_march_whole", FOG_MARCH_WHOLE_WRITTEN, [](RtScene12* scene) { return std::addressof(scene->fog_march_whole_); }},
+        UseName{"fog_march_whole_last", FOG_MARCH_WHOLE_LAST, [](RtScene12* scene) { return std::addressof(scene->fog_march_whole_last_); }},
+        UseName{"fog_picks", FOG_PICKS, [](RtScene12* scene) { return scene->fog_picks_.data(); }, 2},
+        UseName{"fog_keys", FOG_KEYS, [](RtScene12* scene) { return scene->fog_keys_.data(); }, 2},
         UseName{"tint", TINT, [](RtScene12* scene) { return std::addressof(scene->tint_); }},
         UseName{"reflect_samples", REFLECT_SAMPLES, [](RtScene12* scene) { return scene->reflect_samples_.data(); }, 2},
         UseName{"reflect_data", REFLECT_DATA, [](RtScene12* scene) { return scene->reflect_data_.data(); }, 2},
@@ -5426,14 +5460,25 @@ class RtScene12 {
         }
       }
     }
+    // RENODX_TW_PLAY_FOG_MARCH=1 (tests, with RENODX_TW_PLAY_DI_FLAGS=0x2000): the fog march's picture, which no take holds, of the takes'
+    // display size; PlayRecording's report tells what the last frame wrote.
+    const bool fog_march = GetEnvironmentVariableW(L"RENODX_TW_PLAY_FOG_MARCH", nullptr, 0) != 0;
+    if (fog_march) {
+      const D3D12_RESOURCE_DESC display = playback_.textures.at("positions")->GetDesc();
+      if (!make("fog_march",
+                {.format = DXGI_FORMAT_R16G16B16A16_FLOAT, .width = static_cast<uint32_t>((display.Width + 1) / 2), .height = (display.Height + 1) / 2, .slices = 1, .mips = 1},
+                &playback_.fog_march_handle)) {
+        return false;
+      }
+    }
     PlayStamp("textures");
     const std::unique_ptr<dlaa_bridge::Shared> first_block = PlaybackBlock(playback_.requests.front(), 0);
     const bool opened_scene = Open(*first_block,
-                                   std::max({playback_.version, (smoke_light ? dlaa_bridge::RT_VOLUME_SUN_VERSION : 0u),
+                                   std::max({playback_.version, (fog_march ? dlaa_bridge::RT_FOG_MARCH_VERSION : 0u), (smoke_light ? dlaa_bridge::RT_VOLUME_SUN_VERSION : 0u),
                                              ((playback_.places_count > 1) ? dlaa_bridge::RT_PLACES_VERSION : 0u)}),
                                    true);
     // Held by the opened ones alone from here: Windows' count of this process's video memory takes a texture made and opened in it twice.
-    if (smoke_light) std::erase_if(playback_.textures, [](const auto& entry) { return entry.first.starts_with("volume_"); });
+    std::erase_if(playback_.textures, [](const auto& entry) { return entry.first.starts_with("volume_") || entry.first == "fog_march"; });
     MicromapRebake rebake = {.grass_level = micromap_levels[0], .leaf_level = micromap_levels[1]};
     if (rebake.grass_level >= 0 || rebake.leaf_level >= 0) {
       rebake.block = first_block.get();
@@ -6371,6 +6416,42 @@ class RtScene12 {
                              torch_grid_made_.size(), off);
     }
 #endif
+    if (playback_.fog_march_handle != 0) {
+      std::vector<Readback> readbacks;
+      std::vector<uint8_t> payload;
+      ID3D12GraphicsCommandList4* list = RecorderList();
+      if (list != nullptr) CopyToReadback(list, "fog_march", fog_march_.Get(), D3D12_RESOURCE_STATE_COMMON, &readbacks);
+      if (list != nullptr && fog_march_last_) {
+        CopyToReadback(list, "fog_march_whole", fog_march_whole_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, &readbacks);
+        CopyToReadback(list, "fog_march_whole_last", fog_march_whole_last_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, &readbacks);
+      }
+      if (list == nullptr || !RunRecorderList(list) || readbacks.empty() || !ReadbackPayload(&readbacks[0], &payload)) {
+        *report += "; fog march: not read";
+        return false;
+      }
+      const std::span<const uint8_t> texels = std::span(payload).subspan(sizeof(recording::TextureHeader));
+      std::array<double, 4> sums = {};
+      for (size_t channel = 0; channel < texels.size() / 2; ++channel) {
+        uint16_t half = 0;
+        std::memcpy(&half, texels.data() + (channel * 2), sizeof(half));
+        sums[channel % 4] += DirectX::PackedVector::XMConvertHalfToFloat(half);
+      }
+      const double count = static_cast<double>(texels.size()) / 8.;
+      *report += std::format("; fog march {} in the last request, its texture's mean {:.6g} {:.6g} {:.6g}, sun {:.6g}, bytes {:016X}; the torches' grid: {} torches, {} places",
+                             (di_ok_.load() & dlaa_bridge::RT_DI_OK_VOLUME) != 0 ? "ran" : "did NOT run", sums[0] / count, sums[1] / count, sums[2] / count,
+                             sums[3] / count, HashBytes(std::as_bytes(texels)), torch_grid_made_.size(), torch_grid_entries_);
+      *report += std::format("; the older fog pass ran in {} traces; the march's torches without their shadows, this frame's and last frame's mean:", fog_passes_);
+      for (size_t index = 1; index < readbacks.size() && ReadbackPayload(&readbacks[index], &payload); ++index) {
+        double sum = 0.;
+        const size_t halves = (payload.size() - sizeof(recording::TextureHeader)) / sizeof(uint16_t);
+        for (size_t texel = 0; texel < halves; ++texel) {
+          uint16_t half = 0;
+          std::memcpy(&half, payload.data() + sizeof(recording::TextureHeader) + (texel * sizeof(half)), sizeof(half));
+          sum += DirectX::PackedVector::XMConvertHalfToFloat(half);
+        }
+        *report += std::format(" {:.6g}", sum / static_cast<double>(halves));
+      }
+    }
     PlayStamp("finished");
     // A disk stop fails the play (the player's exit 1; FinishRecording wrote no complete.txt).
     return !disk_stopped_;
@@ -7473,6 +7554,9 @@ class RtScene12 {
 #else
     const bool pt_answer_stands = (shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0 || pt_asked_hybrid_;
 #endif
+    if (!std::exchange(fog_march_ran_, false)) {
+      fog_march_runs_ = 0;
+    }
     di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS | dlaa_bridge::RT_DI_OK_SUN
                      | ((version >= 32 && pt_answer_stands)
                             ? (dlaa_bridge::RT_DI_OK_UNIFIED_PATHS | dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM)
@@ -7498,6 +7582,8 @@ class RtScene12 {
     if (version >= 24 && shared.rt_kept_frames == 1) {
       pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
       pt_psr_refused_bytes_ = UINT64_MAX;
+      fog_cells_refused_ = UINT32_MAX;
+      fog_march_refused_ = false;
       sharc_refused_ = false;
       di_refusal_ = {};
       di_sun_refusal_ = {};
@@ -12671,11 +12757,19 @@ class RtScene12 {
     TORCH_GRID_STARTS = SMOKE_AGE_READ + 2,
     TORCH_GRID_TORCHES,
     SMOKE_ALL_READ,
-    SMOKE_LIGHT_WRITTEN = SMOKE_ALL_READ + 2,
+    // The fog march: last frame's as read, this frame's as written, each with its torches' light without shadows, and the light cells' picks
+    // (two sets) and keys (two).
+    FOG_MARCH_LAST = SMOKE_ALL_READ + 2,
+    FOG_MARCH_WHOLE_LAST,
+    SMOKE_LIGHT_WRITTEN,
     SMOKE_AGE_WRITTEN = SMOKE_LIGHT_WRITTEN + 2,
     SMOKE_ALL_WRITTEN = SMOKE_AGE_WRITTEN + 2,
+    FOG_MARCH_WRITTEN = SMOKE_ALL_WRITTEN + 2,
+    FOG_PICKS,
+    FOG_KEYS = FOG_PICKS + 2,
+    FOG_MARCH_WHOLE_WRITTEN = FOG_KEYS + 2,
     // t27, an SRV range of its own: ReSTIR PT's neighbour offsets (rt_pt_common.hlsli pt_neighbour_offsets; EnsurePt).
-    PT_NEIGHBOUR_PAIRS = SMOKE_ALL_WRITTEN + 2,
+    PT_NEIGHBOUR_PAIRS,
     // t52, an SRV range of its own: the cluster sets' bytes (rt_scene.hlsli cluster_sets; null without Mega Geometry).
     CLUSTER_SETS,
     // t34, an SRV range of its own: the cube the game's fog reads (rt_path.hlsli fog_sky; null from an add-on without it).
@@ -13355,6 +13449,20 @@ class RtScene12 {
     }
     std::memcpy(data + LIGHT_COUNT_OFFSET, &count, sizeof(count));
   }
+  // The older fog pass's b4 where Torch and Fire Shadow Range leaves torches out of rt_lights: the brightest of all (Shared::rt_air_lights).
+  static void CopyAirLights(const dlaa_bridge::Shared& shared, const std::array<float, 4>& eye, uint8_t* data) {
+    const uint32_t count = std::min(shared.rt_air_light_count, dlaa_bridge::RT_MAX_LIGHTS);
+    for (uint32_t light = 0; light < count; ++light) {
+      const dlaa_bridge::RtLight& torch = shared.rt_air_lights[light];
+      std::array<float, 4> place = {torch.place[0], torch.place[1], torch.place[2], torch.reach};
+      for (size_t axis = 0; eye[3] != 0.f && axis < 3; ++axis) place[axis] = static_cast<float>(double{place[axis]} - double{eye[axis]});
+      const std::array<float, 4> colour = {torch.colour[0], torch.colour[1], torch.colour[2], 0.f};
+      std::memcpy(data + (light * 16), place.data(), sizeof(place));
+      std::memcpy(data + LIGHT_COLOURS_OFFSET + (light * 16), colour.data(), sizeof(colour));
+      data[LIGHT_KINDS_OFFSET + light] = static_cast<uint8_t>(torch.kind);
+    }
+    std::memcpy(data + LIGHT_COUNT_OFFSET, &count, sizeof(count));
+  }
 
   // RENODX_TW_TEST_CLUSTER_SIZES: how many sizes a list wrote: the instantiated clusters' from word 0, those built from triangles after
   // them, the templates' from word cluster_sizes_room_.
@@ -13416,7 +13524,7 @@ class RtScene12 {
 #endif
     std::string profile_parts;  // the profile line's field after the GPU's (a trace's record by pass)
     std::string profile_need = std::string(PROFILE_NEEDS - 1, ',');  // and its last ones (a trace's: Record)
-    ComPtr<ID3D12Resource> lights;  // its trace's local lights (b4: rt_trace.cs_6_5.hlsl)
+    ComPtr<ID3D12Resource> lights;  // its trace's local lights (b4: rt_trace.cs_6_5.hlsl), then the older fog pass's (CopyAirLights)
     // The scene data pass's garbage left out (far off, stretched parts, stretched others, the first such capture's
     // index), read when the slot comes round, with that request's capture keys.
     ComPtr<ID3D12Resource> left_out;
@@ -13726,7 +13834,7 @@ class RtScene12 {
   }
 
   // The torches the add-on sent beside the 128 (bridge v46, Torch and Fire Lights "All"; empty: none), or with `lists` RT_LIST_SMOKE
-  // too those that only the smoke's store may take.
+  // too those that only the smoke's store and the fog march may take.
   // RENODX_TW_TEST_LIGHT_LIST=<file> (tests, read once): that file's RtLights in every request; with RENODX_TW_TEST_LIGHT_LIST_SMOKE=<n>
   // as RT_LIST_SMOKE's, n more of them each frame (0: all from the first one on), none after the first
   // RENODX_TW_TEST_LIGHT_LIST_SMOKE_FRAMES=<n> frames.
@@ -13818,18 +13926,22 @@ class RtScene12 {
       const std::span<const dlaa_bridge::RtLight> sent = whole ? SentLights(shared, version) : std::span<const dlaa_bridge::RtLight>{};
       const uint32_t drawn = ((shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0) ? SharedLightCount(shared, version) : 0u;
       uint32_t count = sent.empty() ? drawn : static_cast<uint32_t>(sent.size());
-      // For the store, and for the smoke that the paths' and the reflections' rays meet, whose torches need no store.
+      // For the store, for the smoke that the paths' and the reflections' rays meet, whose torches need no store, and for the fog march.
       const bool gridded = eye_[3] != 0.f
                            && ((smoke_torches_[0] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE) != 0)
-                               || (smoke_boxes_frame_ == frame && SmokeRaysAsked(frame)));
+                               || (smoke_boxes_frame_ == frame && SmokeRaysAsked(frame))
+                               || (fog_march_ && !fog_march_failed_ && !fog_march_refused_ && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME) != 0));
       torches_gridded_ = gridded;
-      // While the picks take b4's 128, the smoke's store still takes every torch the add-on sent: in this half past the 128's places
-      // (fixed, so that the grid holds while their count changes), in no map and not among listed_lights_.
-      // Without one of the 128 too: Torch and Fire Shadow Range chooses the surfaces' shadows, not the smoke's light.
+      // While the picks take b4's 128, the smoke's store and the fog march still take every torch the add-on sent: in this half past the
+      // 128's places (fixed, so that the grid holds while their count changes), in no map and not among listed_lights_.
+      // Without one of the 128 too: Torch and Fire Shadow Range chooses the surfaces' shadows, not the light of smoke and fog.
       std::span<const dlaa_bridge::RtLight> behind;
       if (gridded && sent.empty()) {
         behind = SentLights(shared, version, dlaa_bridge::RT_LIST_WHOLE | dlaa_bridge::RT_LIST_SMOKE);
         behind = behind.first(std::min<size_t>(behind.size(), dlaa_bridge::RT_LISTED_LIGHTS - dlaa_bridge::RT_ALL_LIGHTS));
+        if (!behind.empty() && (behind.front().kind & dlaa_bridge::RT_LIGHT_REAL) != 0) {
+          behind = {};  // real torches stand in no cell
+        }
       }
       constexpr uint64_t LIST_BYTES = uint64_t{dlaa_bridge::RT_LISTED_LIGHTS} * sizeof(dlaa_bridge::RtLight);
       constexpr uint64_t MAP_BYTES = uint64_t{dlaa_bridge::RT_LISTED_LIGHTS} * sizeof(uint32_t);
@@ -16446,6 +16558,16 @@ class RtScene12 {
     WriteBodyViews();
     device_->CreateShaderResourceView(nullptr, &NO_LIGHT_MAPS, Descriptor(TORCH_GRID_STARTS));
     device_->CreateShaderResourceView(nullptr, &NO_LIGHT_MAPS, Descriptor(TORCH_GRID_TORCHES));
+    for (UINT set = 0; set < 2; ++set) {
+      device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(SMOKE_ALL_READ + set));
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(SMOKE_ALL_WRITTEN + set));
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(FOG_PICKS + set));
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(FOG_KEYS + set));
+    }
+    for (const UINT descriptor : {FOG_MARCH_LAST, FOG_MARCH_WHOLE_LAST}) device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
+    for (const UINT descriptor : {FOG_MARCH_WRITTEN, FOG_MARCH_WHOLE_WRITTEN}) {
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
+    }
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_PAIRING, Descriptor(PAIRING));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_RESERVOIRS, Descriptor(GI_RESERVOIRS));
@@ -18783,6 +18905,70 @@ class RtScene12 {
     return asked;
   }
 #endif
+#if defined(RENODX_REGIR)
+  static constexpr uint32_t FOG_CELL_SLICES = 128;  // rt_fog_cells.hlsli
+  // The light cells' four passes, made at the first request with real torches; false: one failed (not tried again).
+  bool MakeFogCellPasses() {
+    if (fog_march_failed_) return false;
+    const auto make = [&](size_t pass, const auto& plain, const auto& micromapped) {
+      ComPtr<ID3D12PipelineState>& pipeline = fog_cells_pipelines_[pass];
+      return pipeline || (dxr12_ ? MakePso(std::data(micromapped), std::size(micromapped), &pipeline) : MakePso(std::data(plain), std::size(plain), &pipeline));
+    };
+    if (make(0, RT_FOG_CELLS_PICK, RT_FOG_CELLS_PICK_OMM) && make(1, RT_FOG_CELLS_WALK, RT_FOG_CELLS_WALK_OMM)
+        && make(2, RT_FOG_CELLS_LAST, RT_FOG_CELLS_LAST_OMM) && make(3, RT_FOG_CELLS_NEIGHBOURS, RT_FOG_CELLS_NEIGHBOURS_OMM)) {
+      return true;
+    }
+    fog_march_failed_ = true;
+    slow_report_ += std::format("{}[TW ray tracing] Fog Light: its light cells' passes could not be made: the older fog shadows go on.", (slow_report_.empty() ? "" : "\n"));
+    return false;
+  }
+  // The fog march's light cells (rt_fog_cells.hlsli), `cells` across and down and FOG_CELL_SLICES deep: two sets of picks, two of keys.
+  // Another size: made again. False: no memory or too little of it free, by EnsurePt's rule (said once, tried again for fewer cells, a
+  // new set or a new scene).
+  bool EnsureFogCells(const std::array<uint32_t, 2>& cells) {
+    if (fog_cells_ == cells) return true;
+    const uint32_t count = cells[0] * cells[1] * FOG_CELL_SLICES;
+    if (count >= fog_cells_refused_) return false;
+    // Their views are written over: no list on the GPU may still read those.
+    if (!WaitFor(own_value_)) return false;
+    DropFogCells();
+    const uint64_t bytes = uint64_t{count} * 2 * (16 + 4);
+    bool made = FreeVideoRoom().bytes >= bytes + VIDEO_ROOM_KEPT;
+    for (size_t set = 0; made && set < 2; ++set) {
+      fog_picks_[set] = Buffer(uint64_t{count} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+      fog_keys_[set] = Buffer(uint64_t{count} * 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+      made = fog_picks_[set] && fog_keys_[set];
+    }
+    if (!made) {
+      DropFogCells();
+      fog_cells_refused_ = count;
+      slow_report_ += std::format("{}[TW ray tracing] Fog Light: no room for its light cells ({} MB): the older fog shadows go on.", (slow_report_.empty() ? "" : "\n"), bytes >> 20);
+      return false;
+    }
+    for (UINT set = 0; set < 2; ++set) {
+      const D3D12_UNORDERED_ACCESS_VIEW_DESC picks = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = count}};
+      const D3D12_UNORDERED_ACCESS_VIEW_DESC keys = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = count}};
+      device_->CreateUnorderedAccessView(fog_picks_[set].Get(), nullptr, &picks, Descriptor(FOG_PICKS + set));
+      device_->CreateUnorderedAccessView(fog_keys_[set].Get(), nullptr, &keys, Descriptor(FOG_KEYS + set));
+    }
+    fog_cells_ = cells;
+    slow_report_ += std::format("{}{}", (slow_report_.empty() ? "" : "\n"),
+                                MemoryLine(memory_adapter_.Get(), std::format("the fog's light cells made: {} x {} x {}, {} MB", cells[0], cells[1], FOG_CELL_SLICES, bytes >> 20)));
+    return true;
+  }
+  // Their memory and views, once the GPU is past every list that reads them.
+  void DropFogCells() {
+    fog_picks_ = {};
+    fog_keys_ = {};
+    fog_cells_ = {};
+    fog_cells_frame_ = UINT32_MAX;
+    for (UINT set = 0; set < 2; ++set) {
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(FOG_PICKS + set));
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(FOG_KEYS + set));
+    }
+  }
+#endif
+
   // The soft shadows' rays (rt_trace writes them, NRD SIGMA reads them), the textures' size, with their view;
   // `frame` their last use (ExpireHistory). Made at their first use: a trace that filters soft shadows, a recording's load.
   bool EnsureSunRays(uint32_t frame) {
@@ -18861,6 +19047,20 @@ class RtScene12 {
       WriteLastPlaces();
       trace_positions_slice_ = NO_SLICE;
     }
+    if (fog_march_last_ && fog_march_frame_ + HISTORY_FRAMES < frame) {
+      const D3D12_SHADER_RESOURCE_VIEW_DESC no_march = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                        .Texture2D = {.MipLevels = 1}};
+      for (const UINT descriptor : {FOG_MARCH_LAST, FOG_MARCH_WHOLE_LAST}) device_->CreateShaderResourceView(nullptr, &no_march, Descriptor(descriptor));
+      release("fog march's", {std::addressof(fog_march_last_), std::addressof(fog_march_whole_), std::addressof(fog_march_whole_last_)}, {FOG_MARCH_WHOLE_WRITTEN});
+      fog_march_frame_ = UINT32_MAX;
+    }
+#if defined(RENODX_REGIR)
+    if (fog_cells_[0] != 0 && fog_cells_wanted_ + HISTORY_FRAMES < frame && WaitFor(own_value_)) {
+      DropFogCells();
+      slow_report_ += std::format("{}[TW ray tracing] Fog Light: its light cells' memory given back.", (slow_report_.empty() ? "" : "\n"));
+    }
+#endif
     if (water_positions_ && unused(HISTORY_WATER)) release("water's positions", {std::addressof(water_positions_)}, {});
     // The soft shadows' rays by their last filtered trace (no history kind: history_used_ is recorded; the resident's reset
     // shifts it): Ray Reconstruction filters none after its set's first traced frame.
@@ -23014,22 +23214,79 @@ class RtScene12 {
       last_scene_user_frame_ = frame;
     }
     const bool local_lights = (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_mask_ && (lights_sent || sun_asked);
-    // The fog shadows (v11): a quarter of the render pixels each way.
-    const bool fog = (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0 && fog_;
-    if (fog) textures.emplace_back(fog_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    if (fog && smoke_map_) {
-      textures.emplace_back(smoke_map_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-      textures.emplace_back(smoke_views_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    }
-    if (fog && fog_lights_ && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0) {
-      textures.emplace_back(fog_lights_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    }
 #if defined(RENODX_REGIR)
-    // Torch light for smoke (v75), into arrays of the size asked.
+    // The step of the smoke's store of torch light and of the fog's light cells.
     const uint32_t smoke_light_quality = ((version >= dlaa_bridge::RT_VOLUME_VERSION && shared.rt_volume_quality >= dlaa_bridge::RT_VOLUME_LOW
                                            && shared.rt_volume_quality <= dlaa_bridge::RT_VOLUME_ULTRA)
                                               ? shared.rt_volume_quality
                                               : smoke_light_auto_);
+    // NVIDIA's fog march (v90), its pipeline, the last frame's copy and the pair of its torches' light without shadows made at its first request.
+    bool march = version >= dlaa_bridge::RT_FOG_MARCH_VERSION && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME) != 0
+                 && (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0 && fog_march_ && !fog_march_failed_ && !fog_march_refused_;
+    // Its torches: real ones, from the light cells, of 16 render pixels a side at Ultra, 32, 64 and 128 below [NV: dxvk-remix a437ee8
+    // rtx_global_volumetrics.cpp:202-208]; the game's own, whose light ends, from their ground grid.
+    bool march_torches = false;
+    bool march_real = false;
+    const std::array<uint32_t, 2> fog_cells = {(shared.rt_width + (256u >> smoke_light_quality) - 1u) / (256u >> smoke_light_quality),
+                                               (shared.rt_height + (256u >> smoke_light_quality) - 1u) / (256u >> smoke_light_quality)};
+    if (march && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0) {
+      const std::span<const dlaa_bridge::RtLight> sent = SentLights(shared, version, dlaa_bridge::RT_LIST_WHOLE | dlaa_bridge::RT_LIST_SMOKE);
+      march_torches = !sent.empty() || ((shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_count != 0);
+      march_real = march_torches && ((sent.empty() ? shared.rt_light_kinds[0] : sent[0].kind) & dlaa_bridge::RT_LIGHT_REAL) != 0;
+      if (march_real) {
+        fog_cells_wanted_ = frame;
+        march = MakeFogCellPasses() && EnsureFogCells(fog_cells);
+      }
+    }
+    // After the cells: a march they have no room for must not have it made and given back in every frame.
+    if (march && !fog_march_last_) {
+      const D3D12_RESOURCE_DESC size = fog_march_->GetDesc();
+      const std::array<UINT, 2> texels = {static_cast<UINT>(size.Width), size.Height};
+      D3D12_SHADER_RESOURCE_VIEW_DESC last_view = {.Format = size.Format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                   .Texture2D = {.MipLevels = 1}};
+      const bool pipeline = fog_march_pipeline_ || (dxr12_ ? MakePso(std::data(RT_FOG_MARCH_OMM), std::size(RT_FOG_MARCH_OMM), &fog_march_pipeline_)
+                                                           : MakePso(std::data(RT_FOG_MARCH), std::size(RT_FOG_MARCH), &fog_march_pipeline_));
+      march = pipeline && Texture(size.Format, &fog_march_last_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, 1, 0, texels)
+              && Texture(DXGI_FORMAT_R16_FLOAT, &fog_march_whole_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 1, 0, texels)
+              && Texture(DXGI_FORMAT_R16_FLOAT, &fog_march_whole_last_, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, 1, 0, texels);
+      if (march) {
+        device_->CreateShaderResourceView(fog_march_last_.Get(), &last_view, Descriptor(FOG_MARCH_LAST));
+        last_view.Format = DXGI_FORMAT_R16_FLOAT;
+        device_->CreateShaderResourceView(fog_march_whole_last_.Get(), &last_view, Descriptor(FOG_MARCH_WHOLE_LAST));
+        Written(fog_march_whole_.Get(), DXGI_FORMAT_R16_FLOAT, FOG_MARCH_WHOLE_WRITTEN);
+      } else {
+        fog_march_last_.Reset();
+        fog_march_whole_.Reset();
+        fog_march_whole_last_.Reset();
+        fog_march_failed_ = !pipeline;
+        fog_march_refused_ = pipeline;
+        slow_report_ += std::format("{}[TW ray tracing] Fog Light: the fog march could not be made: the older fog shadows go on.", (slow_report_.empty() ? "" : "\n"));
+      }
+    }
+    if (march) textures.emplace_back(fog_march_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+#else
+    constexpr bool march = false;
+#endif
+    // The fog shadows (v11): a quarter of the render pixels each way; not once the add-on knows of the march (RT_DI_LIGHT_VOLUME), but in the
+    // very request whose march finds no memory for the torches' grid (below; its textures stand ready for that).
+    const bool fog_asked = (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0 && fog_;
+    bool fog = fog_asked && (!march || fog_march_runs_ < dlaa_bridge::RT_VOLUME_ANSWER_FRAMES);
+#if defined(RENODX_REGIR)
+    const bool fog_ready = fog || (fog_asked && march_torches && !march_real);
+#else
+    const bool fog_ready = fog;
+#endif
+    if (fog_ready) textures.emplace_back(fog_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if ((fog || march) && smoke_map_) {
+      textures.emplace_back(smoke_map_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      textures.emplace_back(smoke_views_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    if (fog_ready && fog_lights_ && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0) {
+      textures.emplace_back(fog_lights_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+#if defined(RENODX_REGIR)
+    // Torch light for smoke (v75), into arrays of the size asked.
     std::array<uint32_t, 3> smoke_light_cells = dlaa_bridge::VolumeCells(smoke_light_quality, shared.rt_width, shared.rt_height);
     const uint32_t smoke_light_set = frame & 1u;
     // The sun's share (v89), beside the torches or alone, then in the cells its arrays have.
@@ -24270,29 +24527,25 @@ class RtScene12 {
       lights_mode_traced_ = traced_mode;
     }
 #if defined(RENODX_REGIR)
-    // Without a torch too: the light the store holds fades [NV: RTX Remix's volume pass always runs, and an empty pick adds none, dxvk-remix a437ee8
-    // rtx_global_volumetrics.cpp:869-871; volume_integrator.slangh:142, :262]. And for the sun without a list of torches.
-    // The torches' grid also where only the paths' and the reflections' smoke reads it.
-    if ((smoke_light && smoke_sun) || torches_gridded_) {
-      if (smoke_light && !smoke_light_pipeline_ && !smoke_light_failed_) {
-        smoke_light_failed_ = !(dxr12_ ? MakePso(RT_SMOKE_LIGHT_OMM, sizeof(RT_SMOKE_LIGHT_OMM), &smoke_light_pipeline_)
-                                       : MakePso(RT_SMOKE_LIGHT, sizeof(RT_SMOKE_LIGHT), &smoke_light_pipeline_));
-      }
-      const bool goes_on = smoke_light_frame_ != 0 && smoke_light_frame_ + 1 == frame;
-      constexpr uint32_t STARTS = (TORCH_GRID_CELLS * TORCH_GRID_CELLS) + 1;
-      // The grid's buffer in the order of the smoke's table, each part from a row of its own: the word its entries begin at.
-      constexpr uint32_t ENTRIES = (dlaa_bridge::RT_SMOKE_TORCH_ROW - dlaa_bridge::RT_SMOKE_START_ROW) * dlaa_bridge::RT_SMOKE_ROW_WORDS;
-      static_assert(STARTS <= ENTRIES);
+    // The torches' ground grid, for the smoke's store, the fog march, and the smoke that the paths' and the reflections' rays meet, without a torch too.
+    const bool march_grid = march && march_torches && !march_real;
+    constexpr uint32_t STARTS = (TORCH_GRID_CELLS * TORCH_GRID_CELLS) + 1;
+    // The grid's buffer in the order of the smoke's table, each part from a row of its own: the word its entries begin at.
+    constexpr uint32_t ENTRIES = (dlaa_bridge::RT_SMOKE_TORCH_ROW - dlaa_bridge::RT_SMOKE_START_ROW) * dlaa_bridge::RT_SMOKE_ROW_WORDS;
+    static_assert(STARTS <= ENTRIES);
+    bool grid = false;
+    bool new_grid = false;
+    const bool rays_grid = smoke_boxes_frame_ == frame && SmokeRaysAsked(frame);
+    if ((smoke_torches || march_grid || rays_grid) && torches_gridded_) {
       // The torches where they were: last frame's grid still holds.
-      const bool grid_goes_on = goes_on || (torch_grid_frame_ != UINT32_MAX && torch_grid_frame_ + 1 == frame);
-      bool grid = torches_gridded_ && grid_goes_on && torch_grid_ && grid_torches_ == torch_grid_made_;
-      if (torches_gridded_ && !grid) {
+      grid = torch_grid_frame_ != UINT32_MAX && torch_grid_frame_ + 1 == frame && torch_grid_ && grid_torches_ == torch_grid_made_;
+      if (!grid) {
         std::vector<uint32_t> starts;
         std::vector<uint32_t> entries;
         grid = MakeTorchGrid(grid_torches_, (size_t{1} << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP) - ENTRIES, &starts, &entries);
         const uint64_t bytes = (uint64_t{ENTRIES} + entries.size()) * sizeof(uint32_t);
         const uint64_t room = std::bit_ceil(std::max(bytes, uint64_t{1} << 20));
-        const bool new_grid = !torch_grid_ || torch_grid_->GetDesc().Width < bytes;
+        new_grid = !torch_grid_ || torch_grid_->GetDesc().Width < bytes;
         if (grid && new_grid) {
           // The old one goes and its views are written over: no list on the GPU may still read those.
           grid = WaitFor(own_value_);
@@ -24323,22 +24576,9 @@ class RtScene12 {
           list->ResourceBarrier(1, &read);
           torch_grid_made_ = grid_torches_;
           torch_grid_entries_ = static_cast<uint32_t>(entries.size());
-          if (smoke_torches && (!goes_on || new_grid)) {
-            uint32_t most = 0;
-            for (size_t cell = 1; cell < starts.size(); ++cell) most = std::max(most, starts[cell] - starts[cell - 1]);
-            const std::array<D3D12_RESOURCE_DESC, 9> made = {smoke_light_[0]->GetDesc(), smoke_light_[1]->GetDesc(), smoke_age_[0]->GetDesc(),
-                                                             smoke_age_[1]->GetDesc(), smoke_all_[0]->GetDesc(), smoke_all_[1]->GetDesc(),
-                                                             smoke_torches_[0]->GetDesc(), smoke_torches_[1]->GetDesc(), torch_grid_->GetDesc()};
-            const std::string line = std::format("{} x {} x {} cells, {} m, {} MB with the torches' grid, {} = {}", smoke_light_cells[0], smoke_light_cells[1], smoke_light_cells[2],
-                                                 dlaa_bridge::RT_VOLUME_RANGE, device_->GetResourceAllocationInfo(0, static_cast<UINT>(made.size()), made.data()).SizeInBytes >> 20,
-                                                 (shared.rt_volume_quality == dlaa_bridge::RT_VOLUME_AUTO) ? "Auto" : "asked",
-                                                 std::array{"", "Low", "Medium", "High", "Ultra"}[smoke_light_quality]);
-            if (std::exchange(smoke_light_said_, line) != line) {
-              slow_report_ += std::format("{}[TW ray tracing] Smoke light: {}, {} torches, {} places in the grid (most {}).", (slow_report_.empty() ? "" : "\n"), line,
-                                          grid_torches_.size(), entries.size(), most);
-            }
-          }
-        } else if (!std::exchange(torch_grid_refused_, true)) {
+          torch_grid_most_ = 0;
+          for (size_t cell = 1; cell < starts.size(); ++cell) torch_grid_most_ = std::max(torch_grid_most_, starts[cell] - starts[cell - 1]);
+        } else if ((smoke_torches || rays_grid) && !std::exchange(torch_grid_refused_, true)) {
           slow_report_ += std::format("{}[TW ray tracing] Smoke light: no memory for the torches' grid ({} places): the smoke keeps the brightest torches.",
                                       (slow_report_.empty() ? "" : "\n"), entries.size());
         }
@@ -24346,7 +24586,48 @@ class RtScene12 {
       if (grid) {
         torch_grid_frame_ = frame;
       }
+    }
+#if defined(RENODX_RECORDER)
+    // RENODX_TW_TEST_TORCH_GRID_NONE=<n> (plays): from the n-th trace on no memory for the grid.
+    static const uint32_t no_grid_from = [] {
+      std::array<char, 16> value = {};
+      return (GetEnvironmentVariableA("RENODX_TW_TEST_TORCH_GRID_NONE", value.data(), static_cast<DWORD>(value.size())) != 0) ? std::strtoul(value.data(), nullptr, 10)
+                                                                                                                             : UINT32_MAX;
+    }();
+    static uint32_t grid_traces = 0;
+    if (++grid_traces >= no_grid_from) {
+      grid = false;
+    }
+#endif
+    if (march_grid && !grid) {
+      march = false;
+      fog = fog_asked;  // the older pass goes on in this very request
+      // Without a list too: a march that is asked again in every trace would have the last frame's copy made and given back in each.
+      fog_march_refused_ = true;
+      slow_report_ += std::format("{}[TW ray tracing] Fog Light: no memory for the torches' grid: the older fog shadows go on.", (slow_report_.empty() ? "" : "\n"));
+    }
+    // Without a torch too: the light the store holds fades [NV: RTX Remix's volume pass always runs, and an empty pick adds none, dxvk-remix a437ee8
+    // rtx_global_volumetrics.cpp:869-871; volume_integrator.slangh:142, :262]. And for the sun without a list of torches.
+    if (smoke_light && (smoke_sun || torches_gridded_)) {
+      if (!smoke_light_pipeline_ && !smoke_light_failed_) {
+        smoke_light_failed_ = !(dxr12_ ? MakePso(RT_SMOKE_LIGHT_OMM, sizeof(RT_SMOKE_LIGHT_OMM), &smoke_light_pipeline_)
+                                       : MakePso(RT_SMOKE_LIGHT, sizeof(RT_SMOKE_LIGHT), &smoke_light_pipeline_));
+      }
+      const bool goes_on = smoke_light_frame_ != 0 && smoke_light_frame_ + 1 == frame;
       grid = grid && smoke_torches;  // from here on the store's
+      if (grid && (!goes_on || new_grid)) {
+        const std::array<D3D12_RESOURCE_DESC, 9> made = {smoke_light_[0]->GetDesc(), smoke_light_[1]->GetDesc(), smoke_age_[0]->GetDesc(),
+                                                         smoke_age_[1]->GetDesc(), smoke_all_[0]->GetDesc(), smoke_all_[1]->GetDesc(),
+                                                         smoke_torches_[0]->GetDesc(), smoke_torches_[1]->GetDesc(), torch_grid_->GetDesc()};
+        const std::string line = std::format("{} x {} x {} cells, {} m, {} MB with the torches' grid, {} = {}", smoke_light_cells[0], smoke_light_cells[1], smoke_light_cells[2],
+                                             dlaa_bridge::RT_VOLUME_RANGE, device_->GetResourceAllocationInfo(0, static_cast<UINT>(made.size()), made.data()).SizeInBytes >> 20,
+                                             (shared.rt_volume_quality == dlaa_bridge::RT_VOLUME_AUTO) ? "Auto" : "asked",
+                                             std::array{"", "Low", "Medium", "High", "Ultra"}[smoke_light_quality]);
+        if (std::exchange(smoke_light_said_, line) != line) {
+          slow_report_ += std::format("{}[TW ray tracing] Smoke light: {}, {} torches, {} places in the grid (most {}).", (slow_report_.empty() ? "" : "\n"), line,
+                                      grid_torches_.size(), torch_grid_entries_, torch_grid_most_);
+        }
+      }
       if (grid && !slot->torch_header) {
         slot->torch_header = Buffer(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
         if (!slot->torch_header || FAILED(slot->torch_header->Map(0, nullptr, reinterpret_cast<void**>(&slot->torch_header_data)))) {
@@ -24426,11 +24707,91 @@ class RtScene12 {
                   whole ? ((torch_grid_entries_ + dlaa_bridge::RT_SMOKE_ROW_WORDS - 1) / dlaa_bridge::RT_SMOKE_ROW_WORDS) : 0u);
       }
     }
+    if (march) {
+      Mark(list, L"fog march");
+      const std::array<uint32_t, 2> march_render = {shared.rt_width, shared.rt_height};
+      const bool goes_on = fog_march_frame_ != UINT32_MAX && fog_march_frame_ + 1 == frame && fog_march_render_ == march_render
+                           && (shared.rt_di_flags & dlaa_bridge::RT_DI_RESET) == 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_CAMERA_CUT) == 0;
+      if (goes_on) {
+        const std::array<D3D12_RESOURCE_BARRIER, 4> to_copy = {
+            Transition(fog_march_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+            Transition(fog_march_last_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+            Transition(fog_march_whole_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+            Transition(fog_march_whole_last_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)};
+        list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
+        list->CopyResource(fog_march_last_.Get(), fog_march_.Get());
+        list->CopyResource(fog_march_whole_last_.Get(), fog_march_whole_.Get());
+        const std::array<D3D12_RESOURCE_BARRIER, 4> from_copy = {
+            Transition(fog_march_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+            Transition(fog_march_last_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+            Transition(fog_march_whole_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+            Transition(fog_march_whole_last_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)};
+        list->ResourceBarrier(static_cast<UINT>(from_copy.size()), from_copy.data());
+      }
+      const bool picks_hold = march_real && goes_on && fog_cells_frame_ != UINT32_MAX && fog_cells_frame_ + 1 == frame;
+      const std::array<uint32_t, 8> pass = {(shared.rt_width + 1) / 2, (shared.rt_height + 1) / 2,
+                                            (goes_on ? 1u : 0u) | (march_torches ? 2u : 0u) | (march_real ? 4u : 0u) | (picks_hold ? 8u : 0u), std::bit_cast<uint32_t>(units_per_metre),
+                                            std::bit_cast<uint32_t>(static_cast<float>(eye_[0] - TorchGridCorner(eye_[0]))), std::bit_cast<uint32_t>(static_cast<float>(eye_[2] - TorchGridCorner(eye_[2]))),
+                                            std::bit_cast<uint32_t>(dlaa_bridge::VolumeFar(shared.rt_view_projection)), 0u};
+      // The camera of the last march, for places from this frame's eye: its rows 0, 1 and 3, its near plane and its place; between them the
+      // light cells of this frame.
+      const std::array<float, 16> last_rows = goes_on ? EyeRows(fog_march_rows_) : EyeRows(shared.rt_view_projection);
+      std::array<float, 19> last = {};
+      std::copy_n(last_rows.begin(), 8, last.begin());
+      std::copy_n(last_rows.begin() + 12, 4, last.begin() + 8);
+      last[12] = std::bit_cast<float>(march_real ? fog_cells[0] : 0u);
+      last[13] = std::bit_cast<float>(march_real ? fog_cells[1] : 0u);
+      last[14] = dlaa_bridge::VolumeNear(shared.rt_view_projection);
+      last[15] = goes_on ? dlaa_bridge::VolumeNear(fog_march_rows_.data()) : last[14];
+      std::ranges::copy(CameraAt(last_rows.data()), last.begin() + 16);
+      list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(pass.size()), pass.data(), 0);
+      list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(last.size()), last.data(), 0);
+      if (march_real) {
+        constexpr D3D12_RESOURCE_BARRIER WRITTEN = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+        for (size_t cells_pass = 0; cells_pass < (picks_hold ? fog_cells_pipelines_.size() : 2); ++cells_pass) {
+          list->SetPipelineState(fog_cells_pipelines_[cells_pass].Get());
+          list->Dispatch((fog_cells[0] + 7) / 8, (fog_cells[1] + 7) / 8, FOG_CELL_SLICES / 4);
+          list->ResourceBarrier(1, &WRITTEN);
+        }
+        if (!picks_hold) {
+          // The frame's own picks are the final ones: set 1 has them for the march and the next frame, as ever.
+          const D3D12_RESOURCE_BARRIER from = Transition(fog_picks_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+          list->ResourceBarrier(1, &from);
+          list->CopyResource(fog_picks_[1].Get(), fog_picks_[0].Get());
+          const std::array<D3D12_RESOURCE_BARRIER, 2> back = {
+              Transition(fog_picks_[0].Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+              Transition(fog_picks_[1].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)};
+          list->ResourceBarrier(static_cast<UINT>(back.size()), back.data());
+        }
+        fog_cells_frame_ = frame;
+      }
+      list->SetPipelineState(fog_march_pipeline_.Get());
+      list->Dispatch((pass[0] + 7) / 8, (pass[1] + 7) / 8, 1);
+      std::copy_n(shared.rt_view_projection, 16, fog_march_rows_.begin());
+      fog_march_render_ = march_render;
+      fog_march_frame_ = frame;
+      fog_march_ran_ = true;
+      ++fog_march_runs_;
+      di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_VOLUME);
+    }
 #endif
     if (fog) {
+#if defined(RENODX_RECORDER)
+      ++fog_passes_;
+#endif
       Mark(list, L"fog");
       list->SetPipelineState(fog_pipeline_.Get());
+      // With torches out of the surfaces' range, or none for the surfaces at all (b4 is then an older request's).
+      const bool air_lights = version >= dlaa_bridge::RT_FOG_MARCH_VERSION && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0
+                              && (shared.rt_air_light_count != 0 || !local_lights);
+      if (air_lights) {
+        CopyAirLights(shared, eye_, slot->light_data + LIGHT_CONSTANT_BYTES);
+        list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot->lights->GetGPUVirtualAddress() + LIGHT_CONSTANT_BYTES);
+      }
       list->Dispatch((shared.rt_width + 31) / 32, (shared.rt_height + 31) / 32, 1);
+      if (air_lights) {
+        list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot->lights->GetGPUVirtualAddress());
+      }
     }
     bool nrd_denoised = false;
 #if defined(RENODX_RRG)
@@ -27147,6 +27508,7 @@ class RtScene12 {
     std::array<uint64_t, 2> places_handles = {};  // RENODX_TW_PLAY_PLACES' others
     uint32_t places_count = 1;
     dlaa_bridge::PlacesTurn places_turn;
+    uint64_t fog_march_handle = 0;  // RENODX_TW_PLAY_FOG_MARCH's
     std::vector<PlaybackRequest> requests;
     uint32_t version = 0;
     uint32_t first_frame = 0;
@@ -27194,6 +27556,7 @@ class RtScene12 {
     std::ranges::copy(playback_.volume_age, block->rt_volume_age);
     std::ranges::copy(playback_.volume_all, block->rt_volume_all);
     std::ranges::copy(playback_.volume_torches, block->rt_volume_torches);
+    block->rt_fog_march = playback_.fog_march_handle;
     block->rt_frame += frame_offset;
     if (block->version < dlaa_bridge::MASKS_VERSION) {
       // PlaySlices' masks, cut as the helpers before v74 cut them.
@@ -28354,7 +28717,7 @@ class RtScene12 {
     // top-left of its textures (anti_aliasing.hpp's DLSS span; dlaa_bridge.h: `width`, `rt_width` x `rt_height` "the
     // active" size) and the helper's passes write only there, so a per-pixel plane's rendered share of its own size,
     // rounded up, holds all it has. Ours: the bridge's per-pixel shapes by size (dlaa_bridge.hpp's set: the textures'
-    // size, the fog's quarter, the light mask's, whose light tile rows below the textures' height all stay), not a list
+    // size, the fog's quarter and its march's half, the light mask's, whose light tile rows below the textures' height all stay), not a list
     // of names, so a new display-size plane is cropped too.
     const auto crop = [&](ID3D12Resource* texture) -> std::array<uint32_t, 2> {
       if (!recording_.crop || !positions_ || shared.rt_width == 0 || shared.rt_height == 0) return {};
@@ -28363,7 +28726,8 @@ class RtScene12 {
       const bool drawn = texture == late_depth_.Get() || texture == late_surface_.Get() || texture == water_lobe_.Get();
       const D3D12_RESOURCE_DESC display = (drawn ? desc : positions_->GetDesc());
       const bool display_size = desc.Width == display.Width && desc.Height == display.Height;
-      const bool fog = desc.Width == (display.Width + 3) / 4 && desc.Height == (display.Height + 3) / 4;
+      const bool fog = (desc.Width == (display.Width + 3) / 4 && desc.Height == (display.Height + 3) / 4)
+                       || (desc.Width == (display.Width + 1) / 2 && desc.Height == (display.Height + 1) / 2);
       const bool light_mask = desc.Width == display.Width && desc.Height == display.Height + dlaa_bridge::LightTileRows(display.Height);
       if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || !(display_size || fog || light_mask)) {
         return {};
@@ -29102,6 +29466,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> light_mask_;  // the local lights' lit bits (v9)
   ComPtr<ID3D12Resource> fog_;         // the fog shadows (v11)
   ComPtr<ID3D12Resource> fog_lights_;  // the local lights' light in the fog (v18)
+  ComPtr<ID3D12Resource> fog_march_;   // NVIDIA's fog march (v90)
   ComPtr<ID3D12Resource> tint_;        // Coloured Shadows' filter (v19)
   // Late light's (v72), the addon's; all four or none (late_tint_ says which). late_rays_: its sun_rays_.
   ComPtr<ID3D12Resource> late_depth_;
@@ -29182,6 +29547,32 @@ class RtScene12 {
   std::string smoke_sun_said_;
   ComPtr<ID3D12PipelineState> smoke_light_pipeline_;
   bool smoke_light_failed_ = false;
+  // NVIDIA's fog march (v90): the last frame's copy and beside both the brightness of the game's own torches without their shadows (all
+  // three or none), that frame (UINT32_MAX: none), its camera as sent and its render size; how many traces in a row ran it, and whether
+  // this one did.
+  ComPtr<ID3D12Resource> fog_march_last_;
+  ComPtr<ID3D12Resource> fog_march_whole_;
+  ComPtr<ID3D12Resource> fog_march_whole_last_;
+  uint32_t fog_march_frame_ = UINT32_MAX;
+  std::array<float, 16> fog_march_rows_ = {};
+  std::array<uint32_t, 2> fog_march_render_ = {};
+  uint32_t fog_march_runs_ = 0;
+  bool fog_march_ran_ = false;
+  ComPtr<ID3D12PipelineState> fog_march_pipeline_;
+  bool fog_march_failed_ = false;
+  bool fog_march_refused_ = false;  // no room for the last frame's copy or the torches' grid (until a new scene or Close)
+#if defined(RENODX_RECORDER)
+  uint32_t fog_passes_ = 0;  // how many traces ran the older fog pass (the player's report)
+#endif
+  // Its light cells (rt_fog_cells.hlsli): across and down (0: none), the last frame that ran them, that asked for them, the fewest there
+  // was no room for (until a new scene or Close); the passes in their order.
+  std::array<ComPtr<ID3D12Resource>, 2> fog_picks_;
+  std::array<ComPtr<ID3D12Resource>, 2> fog_keys_;
+  std::array<uint32_t, 2> fog_cells_ = {};
+  uint32_t fog_cells_frame_ = UINT32_MAX;
+  uint32_t fog_cells_wanted_ = 0;
+  uint32_t fog_cells_refused_ = UINT32_MAX;
+  std::array<ComPtr<ID3D12PipelineState>, 4> fog_cells_pipelines_;
   ComPtr<ID3D12PipelineState> lights_pipeline_;
   // Torch and Fire Light in the Light Bounce (TORCHES_IN_BOUNCE builds): the local lights' trace, the reuse.
   ComPtr<ID3D12PipelineState> lights_bounce_pipeline_;
@@ -29590,19 +29981,21 @@ class RtScene12 {
   uint32_t listed_half_ = 0;
   uint32_t listed_lights_ = 0;
   uint32_t listed_lights_last_ = 0;
-  uint32_t listed_used_ = 0;  // how far the half is filled: with the torches that only the smoke's store takes (0: nothing in it)
+  uint32_t listed_used_ = 0;  // how far the half is filled: with the torches that only the smoke's store and the fog march take (0: nothing in it)
   std::vector<LightPlace> listed_places_;
   LightMaps listed_maps_;  // light_maps_' content
   bool listed_whole_ = false;
-  // The list's torches with an end, for the grid of the smoke's light; the grid (its starts, then its entries), what it was made of.
+  // The list's torches with an end, for the ground grid of the smoke's light and the fog march; the grid (its starts, then its entries),
+  // what it was made of, the last frame that made or kept it (UINT32_MAX: none).
   std::vector<GridTorch> grid_torches_;
-  // They are all that the frame's smoke may take, none too. False: not asked, or no memory for their list: the store is then not
+  // They are all that the frame's smoke and fog may take, none too. False: not asked, or no memory for their list: the store is then not
   // written and the smoke keeps the brightest torches [OURS OP-261: a store without a whole table is none].
   bool torches_gridded_ = false;
   std::vector<GridTorch> torch_grid_made_;
   ComPtr<ID3D12Resource> torch_grid_;
+  uint32_t torch_grid_frame_ = UINT32_MAX;
   uint32_t torch_grid_entries_ = 0;   // its entries
-  uint32_t torch_grid_frame_ = UINT32_MAX;  // the last trace that had it
+  uint32_t torch_grid_most_ = 0;      // the most in a cell
   bool torch_grid_refused_ = false;   // said once
   bool torch_table_refused_ = false;  // said once
   MaterialTables material_tables_;  // UseMaterials
