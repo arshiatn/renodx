@@ -14,7 +14,8 @@
 // chance by ReSTIR GI's lobe through the packed surface (the sample's own W is written again in the probe). Every planted fault must
 // fail its legs. The shader writes the draws, everything is judged here in doubles.
 // SLOT: what a hit draws and is worth by its own material (rt_material_slot.hlsli), both forms; the mean is the white furnace too: all that
-// the surface sends back of a sky of 1. A mirror's draw has no density: its share, its direction and its weight are asked instead.
+// the surface sends back of a sky of 1. `value`: a light sample's answer from the drawn direction is the lobe too. A mirror's
+// draw has no density: its share, its direction and its weight are asked instead.
 // Not here: the leaf's coin written inline in the paths, the sun ray's own text (rt_sun_pixel.hlsli), the bounce with the G-buffer's normal.
 // [OURS: 1. a narrow lobe's own square of cells: a lobe of alpha 0.03 is smaller than one cell of the sphere (Falcor 2 tests
 //  broad ones alone, test_bsdfs.py:322-323). 2. The sphere's cells summed to 10 x 3 as well: a claim 2 % too large passes among
@@ -67,8 +68,9 @@ struct Drawn {
   float weight;
   float again;
   std::array<float, 2> side;  // SLOT: the chance of the lobe drawn, 1 for a mirror's
+  float value;                // SLOT: a light sample's from that direction
 };
-static_assert(sizeof(Drawn) == 32);
+static_assert(sizeof(Drawn) == 36);
 
 // The regularized lower incomplete gamma function [chi2.py:308-392, Cephes].
 double Rlgamma(double a, double x) {
@@ -298,7 +300,7 @@ class Test {
   Verdicts Judge(const Row& row, uint32_t seed, const Fault& fault = {}) {
     const std::vector<Drawn> draws = Draw(row, seed, fault);
     for (const Drawn& drawn : draws) {
-      if (!std::isfinite(drawn.place[0] + drawn.place[1] + drawn.place[2] + drawn.chance + drawn.weight + drawn.again + drawn.side[0])) return {{"contract", false, "a draw that is not finite"}};
+      if (!std::isfinite(drawn.place[0] + drawn.place[1] + drawn.place[2] + drawn.chance + drawn.weight + drawn.again + drawn.side[0] + drawn.value)) return {{"contract", false, "a draw that is not finite"}};
     }
     if (row.sampler == "SUN") return {Disk(row, draws)};
     if (row.sampler == "LAMP") return Lamp(row, draws);
@@ -312,6 +314,7 @@ class Test {
     }
     if (lobe) verdicts.push_back(LobeSquare(row, seed, fault, draws));
     verdicts.push_back(Contract(row, draws));
+    if (row.sampler == "SLOT") verdicts.push_back(LightSample(row, draws));
     if (row.hit.Mirror()) verdicts.push_back(OneDirection(row, draws));
     return verdicts;
   }
@@ -521,8 +524,25 @@ class Test {
     return {"mean", std::abs(weight - value) <= allowed, std::format("{:.5f}, the lobe's integral {:.5f}, 6 standard errors {:.5f}", weight, value, allowed)};
   }
 
-  static Verdict Contract(const Row& row, const std::vector<Drawn>& draws) {
+  // So close to one of a hit's two planes that the shader may stand on its other side.
+  static bool OnEdge(const Row& row, const Vector& direction) {
+    return row.sampler == "SLOT" && (std::abs(Dot(row.hit.normal, direction)) < 2. * EDGE || std::abs(Dot(row.hit.face, direction)) < EDGE);
+  }
+
+  // What a light sample gets from the drawn directions, a mirror's matte part alone.
+  static Verdict LightSample(const Row& row, const std::vector<Drawn>& draws) {
     double value_off = 0.;
+    for (const Drawn& drawn : draws) {
+      const Vector direction = Wide(drawn.place);
+      if (drawn.chance < 0.f || drawn.side[1] != 0.f || OnEdge(row, direction)) continue;
+      const double value = row.lobe(direction);
+      value_off = std::max(value_off, std::abs(drawn.value - value) / (row.absolute + row.tolerance * std::max(static_cast<double>(drawn.value), value)));
+    }
+    return {"value", value_off <= 1., std::format("a light sample's value off by {:.3g} of the tolerance {:.2g}", value_off, row.tolerance)};
+  }
+
+  static Verdict Contract(const Row& row, const std::vector<Drawn>& draws) {
+    double weight_off = 0.;
     double again_off = 0.;
     double unit_off = 0.;
     for (const Drawn& drawn : draws) {
@@ -531,12 +551,11 @@ class Test {
       const Vector direction = Wide(drawn.place);
       unit_off = std::max(unit_off, std::abs(Dot(direction, direction) - 1.));
       const auto off = [&row](double one, double other) { return std::abs(one - other) / (row.absolute + row.tolerance * std::max(one, other)); };
-      const bool on_edge = row.sampler == "SLOT" && (std::abs(Dot(row.hit.normal, direction)) < 2. * EDGE || std::abs(Dot(row.hit.face, direction)) < EDGE);
-      if (!on_edge) value_off = std::max(value_off, off(static_cast<double>(drawn.weight) * drawn.chance, row.lobe(direction)));
+      if (!OnEdge(row, direction)) weight_off = std::max(weight_off, off(static_cast<double>(drawn.weight) * drawn.chance, row.lobe(direction)));
       if (row.sampler == "BOUNCE" || row.sampler == "SLOT") again_off = std::max(again_off, off(drawn.chance, drawn.again));
     }
-    return {"contract", value_off <= 1. && again_off <= 1. && unit_off <= 1e-5,
-            std::format("weight x chance off by {:.3g} of the tolerance {:.2g}{}", value_off, row.tolerance,
+    return {"contract", weight_off <= 1. && again_off <= 1. && unit_off <= 1e-5,
+            std::format("weight x chance off by {:.3g} of the tolerance {:.2g}{}", weight_off, row.tolerance,
                         (row.sampler == "BOUNCE") ? std::format(", the reuse's own chance by {:.3g}", again_off) : (row.sampler == "SLOT") ? std::format(", the chance asked again by {:.3g}", again_off) : "")};
   }
 
@@ -782,11 +801,11 @@ int main(int argc, char** argv) {
   // rt_material_slot.hlsli's own planted lines.
   fault("the leaf's constant and power half each", slot_row(leaf), {"sphere", "coarse"}, {"-D", "MUTANT_SLOT_LEAF_HALF"});
   fault("the chance without the odds of the sides", slot_row(leaf), {"sphere", "coarse", "contract"}, {"-D", "MUTANT_SLOT_DENSITY_WHOLE"});
-  fault("the leaf without its pi", slot_row(leaf), {"mean", "contract"}, {"-D", "MUTANT_SLOT_LEAF_PI"});
+  fault("the leaf without its pi", slot_row(leaf), {"mean", "contract", "value"}, {"-D", "MUTANT_SLOT_LEAF_PI"});
   fault("a leaf that sends more than arrives", slot_row(bright_leaf), {"mean", "contract"}, {"-D", "MUTANT_SLOT_LEAF_UNBOUND"});
   fault("a black leaf's odds 0 / 0", slot_row(hits[6]), {"contract"}, {"-D", "MUTANT_SLOT_BLACK"});
-  fault("Frostbite in the plain form", slot_row(hits[0]), {"mean", "contract"}, {"-D", "MUTANT_SLOT_PLAIN_FROSTBITE"});
-  fault("the shine without its pi", slot_row(metal), {"mean", "contract"}, {"-D", "MUTANT_SLOT_SHINE_PI"});
+  fault("Frostbite in the plain form", slot_row(hits[0]), {"value"}, {"-D", "MUTANT_SLOT_PLAIN_FROSTBITE"});
+  fault("the shine without its pi", slot_row(metal), {"mean", "contract", "value"}, {"-D", "MUTANT_SLOT_SHINE_PI"});
   test.WriteCap(test.Out() + "\\cap_share_forgotten", "cap_share = 1.f;");
   fault("cap_share_forgotten", lobe_row(1., 0.5), {"sphere", "coarse", "mean", "lobe"}, {"-I", test.Out() + "\\cap_share_forgotten"});
   fault("disk_without_its_root", sun_row, {"disk"}, changed("SCENE_FILE", "rt_scene.hlsli", "disk_without_its_root", "(sqrt(u.x) * radius)", "(u.x * radius)"));

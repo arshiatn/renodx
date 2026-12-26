@@ -76,9 +76,9 @@ struct Hit {
 
   // Schlick, its far end 0 for a surface that does not shine.
   Vector Fresnel(double cosine) const {
-    const double far = std::min(50. * f0[1], 1.);
+    const double rim = std::min(50. * f0[1], 1.);
     const double rise = std::pow(1. - cosine, 5.);
-    return {f0[0] + (far - f0[0]) * rise, f0[1] + (far - f0[1]) * rise, f0[2] + (far - f0[2]) * rise};
+    return {f0[0] + (rim - f0[0]) * rise, f0[1] + (rim - f0[1]) * rise, f0[2] + (rim - f0[2]) * rise};
   }
 
   double Matte(const Vector& light) const {

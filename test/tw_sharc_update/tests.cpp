@@ -1737,11 +1737,13 @@ int main(int argc, char** argv) {
       }
       return past / all;
     };
+    // A.
+    const auto inside_of = [&](const Material& material) { return (material.Front() * (1.0 - past_plane(material, false))) + (material.Back() * past_plane(material, true)); };
     const auto known = [&](const Material& material) {
       const double front_past = past_plane(material, false);
       const double back_past = past_plane(material, true);
       const bool solid = material.Back() == 0.0;  // a solid takes nothing from between the two planes
-      const double inside = (material.Front() * (1.0 - front_past)) + (material.Back() * back_past);
+      const double inside = inside_of(material);
       const double outside = solid ? 0.0 : ((material.Front() * front_past) + (material.Back() * (1.0 - back_past)));
       return (inside + (SKY * outside)) / (1.0 - inside);
     };
@@ -1751,7 +1753,8 @@ int main(int argc, char** argv) {
       Cache* cache = material.cloth ? &cloth_ball : &ball;
       cache->Start(update, &wide_resolve, {.sky = static_cast<float>(SKY)}, numbers);
       set(update, material);
-      settle(cache, numbers.settle);
+      // The cache feeds itself A of its light: its way to rest is 1 / (1 - A) times as long. numbers.settle is for A of 0.5.
+      settle(cache, static_cast<int>(numbers.settle * std::max(0.5 / (1.0 - inside_of(material)), 1.0)));
       return averaged(cache);
     };
     const auto right_ball = [&](double light, const Material& material) { return std::abs((light / known(material)) - 1.0) <= 0.01; };

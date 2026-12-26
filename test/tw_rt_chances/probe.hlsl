@@ -57,6 +57,7 @@ struct Drawn {
   float weight;     // value / chance (scattering_tests.slang:45)
   float again;      // the chance asked again from the direction, where another function answers (BOUNCE)
   float2 side;      // SLOT: the chance of the lobe drawn; 1: a mirror's one direction
+  float value;      // SLOT: what a light sample from that direction gets, over pi (SlotValue; the plain form's draws do not ask it)
 };
 
 RWStructuredBuffer<Drawn> draws : register(u0, space9);
@@ -172,6 +173,7 @@ void DrawMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
   drawn.weight = Luminance(kept);
   drawn.side.y = mirrored ? 1.f : 0.f;
   drawn.again = Claim(drawn.place);
+  drawn.value = Luminance(SlotValue(HitSlot(), view, drawn.place)) * (1.f / 3.14159265f);
   // Counted with nothing: the shine's draws under the horizon or flat on it. A mirror's has no density: tests.cpp judges it by its share.
   if (!mirrored && !any(kept) && (drawn.chance == 0.f || (drawn.chance == 1.f && drawn.again != 1.f))) drawn.chance = -1.f;
 #elif defined(CASE_SUN)
