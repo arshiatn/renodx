@@ -209,7 +209,7 @@ struct FrameRequest {
   HWND window = nullptr;
   uint32_t multiplier = 0;
   bool reflex_boost = false;
-  uint32_t frame_limit = 0;  // Reflex's, rendered frames per second (0: none)
+  uint32_t frame_limit = 0;  // Reflex's or Xe Low Latency's, frames per second (0: none)
   uint32_t preset = 0;       // NVIDIA's A-C as 1-3 (0: the driver's)
   bool hud_recomposition = false;
   uint32_t debug_view = 0;  // 1 the HUD-less image, 2 the UI layer tinted (0: off)

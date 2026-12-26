@@ -92,7 +92,7 @@ bool readable_depth_enabled = false;
 struct GenerationSliders {
   float frame_generation = 0.f;  // off, 2x-6x, Dynamic
   float reflex = 1.f;            // off, on, on + boost
-  float frame_limit = 0.f;       // rendered frames per second (0: none)
+  float frame_limit = 0.f;       // frames per second (0: none)
   float hud_recomposition = 1.f;
   float hud_recomposition_xess = 0.f;  // XeSS's own, Attila's
   float preset = 0.f;            // the driver's, A, B, C
@@ -1682,6 +1682,7 @@ void ConfigureAddon() {
           .section = AA_SECTION,
           .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                      "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
+                     "With XeSS's Frame Generation or DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                      "0: off. The lowest cap is 20.",
           .min = 0.f,
           .max = 240.f,
