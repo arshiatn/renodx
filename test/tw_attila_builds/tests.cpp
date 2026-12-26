@@ -790,13 +790,18 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
     std::printf("%s: part W's shaders not loaded, or no ages at t46\n  FAILED\n", build.name);
     return false;
   }
-  const auto slot_of = [](const Fixture& of, const char* name) {
-    D3D11_SHADER_INPUT_BIND_DESC desc = {};
-    return SUCCEEDED(of.reflection->GetResourceBindingDescByName(name, &desc)) ? int(desc.BindPoint) : -1;
+  // By its kind too: a texture's sampler has the same name, and stands first.
+  const auto slot_of = [](const Fixture& of, const char* name, D3D_SHADER_INPUT_TYPE kind = D3D_SIT_CBUFFER) {
+    for (UINT i = 0; i < of.desc.BoundResources; ++i) {
+      D3D11_SHADER_INPUT_BIND_DESC bind = {};
+      of.reflection->GetResourceBindingDesc(i, &bind);
+      if (bind.Type == kind && std::string(bind.Name) == name) return int(bind.BindPoint);
+    }
+    return -1;
   };
-  const int lighting_slot = slot_of(fixture, "lighting_VS_PS"), fog_slot = slot_of(fixture, "fog_VS_PS"), sky_slot = slot_of(fixture, "s_sky");
+  const int lighting_slot = slot_of(fixture, "lighting_VS_PS"), fog_slot = slot_of(fixture, "fog_VS_PS"), sky_slot = slot_of(fixture, "s_sky", D3D_SIT_TEXTURE);
   const int emitter_slot = slot_of(fixture, "cb_vfx_emitter_constants_common"), camera_slot = slot_of(fixture, "camera_VS_PS");
-  const int battle_lighting = slot_of(battle_fixture, "lighting_VS_PS"), battle_fog = slot_of(battle_fixture, "fog_VS_PS"), battle_sky = slot_of(battle_fixture, "s_sky");
+  const int battle_lighting = slot_of(battle_fixture, "lighting_VS_PS"), battle_fog = slot_of(battle_fixture, "fog_VS_PS"), battle_sky = slot_of(battle_fixture, "s_sky", D3D_SIT_TEXTURE);
   if (camera_slot != 0 || slot_of(battle_fixture, "camera_VS_PS") != 0 || std::min({lighting_slot, fog_slot, sky_slot, emitter_slot, battle_lighting, battle_fog, battle_sky}) < 0) {
     std::printf("%s: part W's buffers not found\n  FAILED\n", build.name);
     return false;
@@ -922,8 +927,8 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
               const double added = opacity * cover * weather.colour[channel] * light[channel] * GLOW * 1.5 * 0.004;
               const double off = std::fabs(double(torches[i + channel]) - got[i + channel] - added);
               ++torch_values;
-              // The two pictures are floats about 1: their last bits are 1e-6 of it.
-              if (!(off <= (0.01 * added) + 2e-6)) ++torch_misses;
+              // The two pictures are floats about 1: their last bits are 1e-6 of it. A few covers of the random inputs are under 0.
+              if (!(off <= (0.01 * std::fabs(added)) + 2e-6)) ++torch_misses;
               if (added > 2e-3) torch_worst = std::max(torch_worst, off / added);
             }
           });
