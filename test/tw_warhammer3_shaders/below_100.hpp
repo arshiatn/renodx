@@ -1,6 +1,6 @@
 // Part 16 (tests.cpp includes this behind its own helpers): below 100% render scale the view is its targets' top-left part.
 // src/games/twwarhammer3 water_bend.hpp and depth_address.hpp against the game's own shaders at 100%: every shader of both tables, its game
-// bytes and the copy the add-on makes, over a sheet of water that fills the view (a bed 0.05 to 2.95 m under it, waves out of its textures, its
+// bytes and the copy the add-on makes, over a sheet of water that fills the view (a bed 2.7 m under it to 0.3 m over it, waves out of its textures, its
 // constants by their names, whole numbers 0) into a corner of a 3840 x 2160 target, with every picture of the screen in the same corner.
 // Written before any run of this program (R-3408; N: wbn2 section 4, w3da section 3, w3lc section 3):
 // A. THE COUNT, first: 28 waters (20 bent reads, six battle waters, two that read the bed without a bend alone), 34 reads without a bend held
@@ -162,7 +162,8 @@ struct Screen {
   ComPtr<ID3D11ShaderResourceView> normals;
 };
 
-static Screen MakeScreen(const Camera& camera, Size target, Size view, Undrawn undrawn) {
+// `bed_waves`: the bed's colour across the view, in radians.
+static Screen MakeScreen(const Camera& camera, Size target, Size view, Undrawn undrawn, double bed_waves = 90.0) {
   const bool near_green = undrawn == Undrawn::NEAR_GREEN;
   const auto made = [](Size size, Size drawn, size_t parts, std::array<float, 4> beside, const auto& value) {
     std::vector<float> values(size_t{size.width} * size.height * parts);
@@ -174,15 +175,16 @@ static Screen MakeScreen(const Camera& camera, Size target, Size view, Undrawn u
     }
     return values;
   };
-  const auto waves = [](double phase, double scale) {
+  const auto waves = [](double phase, double scale, double across = 90.0) {
     return [=](double x, double y) {
-      return std::array<float, 4>{static_cast<float>(scale * (0.5 + (0.45 * std::sin((90.0 * x) + phase) * std::cos(20.0 * y)))),
+      return std::array<float, 4>{static_cast<float>(scale * (0.5 + (0.45 * std::sin((across * x) + phase) * std::cos(20.0 * y)))),
                                   static_cast<float>(scale * (0.5 + (0.45 * std::cos((60.0 * y) + (15.0 * x) + phase)))),
-                                  static_cast<float>(scale * (0.5 + (0.45 * std::sin((50.0 * (x + y)) + phase)))), 1.f};
+                                  static_cast<float>(scale * (0.5 + (0.45 * std::sin((50.0 * (x + y)) + phase)))),
+                                  static_cast<float>(scale * (0.55 + (0.4 * std::sin((70.0 * x) + (25.0 * y) + phase))))};
     };
   };
-  // How far along its ray the bed lies, 0.05 to 2.95 m under the water.
-  const auto along = [&](const std::array<double, 3>& ray, double x, double y) { return (CAMERA_HEIGHT + 1.5 + (1.45 * std::sin(40.0 * x) * std::cos(30.0 * y))) / -ray[1]; };
+  // How far along its ray the bed lies, 2.7 m under the water to 0.3 m over it.
+  const auto along = [&](const std::array<double, 3>& ray, double x, double y) { return (CAMERA_HEIGHT + 1.2 + (1.5 * std::sin(42.4 * x) * std::cos(31.4 * y))) / -ray[1]; };
   const auto device_depth = [&](double x, double y) {
     const auto ray = camera.Ray(x, y);
     const double t = along(ray, x, y);
@@ -195,13 +197,13 @@ static Screen MakeScreen(const Camera& camera, Size target, Size view, Undrawn u
   };
   const Size half = {target.width / 2, target.height / 2};
   const Size half_drawn = {view.width / 2, view.height / 2};
-  const std::array<float, 4> beside_bed = (near_green ? std::array<float, 4>{0.f, 60.f, 0.f, 1.f} : std::array<float, 4>{60.f, 0.f, 60.f, 1.f});
+  const std::array<float, 4> beside_bed = (near_green ? std::array<float, 4>{0.f, 60.f, 0.f, 0.f} : std::array<float, 4>{60.f, 0.f, 60.f, 4.f});
   constexpr auto COLOUR = DXGI_FORMAT_R32G32B32A32_FLOAT;
   return {.target = target,
           .view = view,
           .depth = Picture(target, DXGI_FORMAT_R32_FLOAT, 1, false, made(target, view, 1, {near_green ? 0.3f : 0.99999f}, device_depth)),
           .distance = Picture(target, DXGI_FORMAT_R32_FLOAT, 1, false, made(target, view, 1, {near_green ? 1.f : 400.f}, distance)),
-          .bed = Picture(half, COLOUR, 1, false, made(half, half_drawn, 4, beside_bed, waves(0.0, 1.0))),
+          .bed = Picture(half, COLOUR, 1, false, made(half, half_drawn, 4, beside_bed, waves(0.0, 1.0, bed_waves))),
           .overlay = Picture(half, COLOUR, 1, false, made(half, half_drawn, 4, {0.1f, 0.1f, 0.1f, 0.1f}, waves(2.0, 0.3))),
           .normals = Picture(target, COLOUR, 1, false, made(target, view, 4, {0.5f, 0.5f, 0.5f, 0.5f}, waves(4.0, 1.0)))};
 }
@@ -240,7 +242,7 @@ struct DrawnInto {
   std::array<ComPtr<ID3D11RenderTargetView>, 4> views;
 };
 struct Kept {
-  std::map<std::string, ComPtr<ID3D11ShaderResourceView>> textures;
+  std::map<std::string, ComPtr<ID3D11ShaderResourceView>> textures;  // by their name and the set of constants
   std::map<uint32_t, ComPtr<ID3D11VertexShader>> vertex_shaders;
   std::map<std::pair<UINT, UINT>, DrawnInto> targets;  // by their size
 };
@@ -248,8 +250,8 @@ static Kept kept;
 
 // The water's sheet for the inputs that `reflection` (a pixel shader of the game's) reads: corner[k] its corner's place and view depth.
 static ComPtr<ID3D11VertexShader> SheetShader(ID3D11ShaderReflection* reflection, uint32_t hash) {
-  constexpr std::array<uint32_t, 7> PLANES = {0xE3CA2AAE, 0x598DB0CE, 0x2DD3026D, 0xE7FC60E9, 0xE668E3BD, 0xEB1CCC82, 0x928CB5E0};
-  const UINT place = (std::ranges::find(PLANES, hash) != PLANES.end() ? 3 : (hash == 0x88AC7B3D || hash == 0x7973A4E1 ? 0 : 1));
+  constexpr std::array<uint32_t, 7> PLACE_IN_3 = {0xE3CA2AAE, 0x598DB0CE, 0x2DD3026D, 0xE7FC60E9, 0xE668E3BD, 0xEB1CCC82, 0x928CB5E0};
+  const UINT place = (std::ranges::find(PLACE_IN_3, hash) != PLACE_IN_3.end() ? 3 : (hash == 0x88AC7B3D || hash == 0x7973A4E1 ? 0 : 1));
   D3D11_SHADER_DESC desc = {};
   reflection->GetDesc(&desc);
   std::vector<D3D11_SIGNATURE_PARAMETER_DESC> inputs(desc.InputParameters);
@@ -330,6 +332,7 @@ static Targets Draw(const Code& code, const Code& game, uint32_t hash, const Cam
       if (name == "camera") {
         auto constants = CameraBuffer({0.0, CAMERA_HEIGHT, 0.0}, camera.view, camera.projection, 0.5f, 500.f, screen.target.width, screen.target.height);
         constants[35 * 4] = 1.5f;
+        constants[42 * 4] = 0.5f;  // g_camera_temp0: 88AC7B3D's share of the bed
         const auto width = static_cast<float>(screen.view.width);
         const auto height = static_cast<float>(screen.view.height);
         const std::array<float, 4> dimensions = {width, height, 1.f / width, 1.f / height};
@@ -373,7 +376,7 @@ static Targets Draw(const Code& code, const Code& game, uint32_t hash, const Cam
     } else if (name == "t_gbuffer_normals_copy") {
       view = screen.normals;
     } else {
-      auto& texture = kept.textures[bound.Name];
+      auto& texture = kept.textures[std::format("{}/{}", name, seed)];
       if (!texture) {
         switch (bound.Dimension) {
           case D3D_SRV_DIMENSION_TEXTURECUBEARRAY: texture = Picture({4, 4}, COLOUR, 6, true, std::vector<float>(64, 0.4f)); break;
@@ -381,7 +384,7 @@ static Targets Draw(const Code& code, const Code& game, uint32_t hash, const Cam
           case D3D_SRV_DIMENSION_TEXTURE2D:        {
             // A normal map's or a colour's: waves that close at the texture's ends.
             std::vector<float> texels(64 * 64 * 4);
-            const double phase = 6.0 * ByName(name, 0, 0);
+            const double phase = 6.0 * ByName(name, seed, 0);
             for (size_t texel = 0; texel < texels.size() / 4; ++texel) {
               const double x = 2.0 * 3.14159265358979 * double(texel % 64) / 64.0;
               const double y = 2.0 * 3.14159265358979 * double(texel / 64) / 64.0;
@@ -620,8 +623,10 @@ static void Test(const std::string& pack) {
   {
     const Screen stretched = MakeScreen(camera, TARGET, STRETCHED, Undrawn::FAR_PURPLE);
     const Screen stretched_whole = MakeScreen(camera, STRETCHED, STRETCHED, Undrawn::FAR_PURPLE);
-    const Screen half = MakeScreen(camera, TARGET, HALF, Undrawn::FAR_PURPLE);
-    const Screen half_whole = MakeScreen(camera, HALF, HALF, Undrawn::FAR_PURPLE);
+    // The battle waters' four reads stand .003 of the view around their own: a bed with waves as narrow.
+    constexpr double NARROW = 900.0;
+    const Screen half = MakeScreen(camera, TARGET, HALF, Undrawn::FAR_PURPLE, NARROW);
+    const Screen half_whole = MakeScreen(camera, HALF, HALF, Undrawn::FAR_PURPLE, NARROW);
     for (const auto& [hash, code] : bent) {
       if (std::ranges::find(STILL_WATERS, hash) != STILL_WATERS.end()) continue;
       const bool battle = std::ranges::find(BATTLE_WATERS, hash) != BATTLE_WATERS.end();
