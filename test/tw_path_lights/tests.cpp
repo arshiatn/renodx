@@ -15,7 +15,7 @@
 //    c. two bounces under a card: the light goes with T; 2: past a wall both rays' K count;
 //    d. T 0: the bytes of a build without the filter;
 //    e. the sun on what a path meets, and a torch beside it: each cut alone;
-//    f. a surface the screen shows: the sun by the screen's traced visibility.
+//    f. a surface the screen shows: the sun by the screen's traced visibility. By hand 1581 +- 32 paths a frame meet one, so four frames.
 // Each planted fault must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <RTXPT Shaders> <scratch folder>
 #include <algorithm>
@@ -248,7 +248,7 @@ struct Judged {
 Judged Ratio(const Picture& light, const Picture& over, double known, double bar, const std::vector<bool>* only = nullptr) {
   double worst = 0.0;
   size_t judged = 0;
-  for (size_t index = 0; index < TEXELS; ++index) {
+  for (size_t index = 0; index < over.light.size(); ++index) {
     if (!(Average(over.light[index]) > 0.0) || (only != nullptr && !(*only)[index])) continue;
     ++judged;
     worst = std::max(worst, std::abs((Average(light.light[index]) / Average(over.light[index]) / known) - 1.0));
@@ -382,12 +382,20 @@ int main(int argc, char** argv) {
   };
   // The texels whose rays the screen answers: dark once its sun does not reach there.
   const auto by_the_screen = [&](gpu::Pass* pass, float visibility) {
-    const Picture dark = run(&street, pass, {.flags = ON_SCREEN, .threshold = 0.4f, .visibility = 0.f});
-    std::vector<bool> on_screen(TEXELS);
-    for (size_t index = 0; index < TEXELS; ++index) on_screen[index] = Average(dark.light[index]) == 0.0;
-    const Picture low = run(&street, pass, {.flags = ON_SCREEN, .threshold = 0.4f});
-    if (visibility == 1.f) return Ratio(run(&street, pass, {.flags = ON_SCREEN, .threshold = 0.8f}), low, 2.0, 0.001, &on_screen);
-    return Ratio(run(&street, pass, {.flags = ON_SCREEN, .threshold = 0.4f, .visibility = visibility}), low, visibility, 0.001, &on_screen);
+    const auto four_frames = [&](float threshold, float lit) {
+      Picture frames;
+      for (uint32_t frame = 1; frame <= 4; ++frame) {
+        const Picture one = run(&street, pass, {.flags = ON_SCREEN, .threshold = threshold, .visibility = lit, .frame = frame});
+        frames.light.insert(frames.light.end(), one.light.begin(), one.light.end());
+      }
+      return frames;
+    };
+    const Picture dark = four_frames(0.4f, 0.f);
+    std::vector<bool> on_screen(dark.light.size());
+    for (size_t index = 0; index < on_screen.size(); ++index) on_screen[index] = Average(dark.light[index]) == 0.0;
+    const Picture low = four_frames(0.4f, 1.f);
+    if (visibility == 1.f) return Ratio(four_frames(0.8f, 1.f), low, 2.0, 0.001, &on_screen);
+    return Ratio(four_frames(0.4f, visibility), low, visibility, 0.001, &on_screen);
   };
 
   std::map<Build, gpu::Pass> shipped;

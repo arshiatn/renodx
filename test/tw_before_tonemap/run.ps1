@@ -327,7 +327,7 @@ $mutantList = @(
   # picture before what is see-through uncut.
   @{ Name = 'M55'; Arguments = 'L'; Kills = 'B22'; Old = '      .reconstruction = {((reconstruct && !dlaa_bridge::bridge.rr_refused)'; New = '      .reconstruction = {((true)' },
   @{ Name = 'M56'; Arguments = 'L'; Kills = 'B22'; Old = '      .reconstruction = {((reconstruct && !dlaa_bridge::bridge.rr_refused)'; New = '      .reconstruction = {((reconstruct)' },
-  @{ Name = 'M57'; Arguments = 'L'; Kills = 'B22'; Old = '&& (settings.torch_di || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));'; New = '&& settings.torch_di;' },
+  @{ Name = 'M57'; Arguments = 'L'; Kills = 'B22'; Old = '&& (settings.middle_grey || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));'; New = '&& settings.middle_grey;' },
   @{ Name = 'M58'; Arguments = 'W'; Kills = 'W14'; Old = '      if (settings.reconstruction[0] != 0.f) {'; New = '      if (false) {' },
   # The picture before in the shared texture (R-2783). Wiring: its limit at the fog already, under the clouds and the sun; the settings
   # not written there (last frame's: its limit); a set that the fog did not draw into; the narrow format without a wait. Formula: the

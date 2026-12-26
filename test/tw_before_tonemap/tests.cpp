@@ -1687,15 +1687,15 @@ RWTexture2D<float4> t_rw_output : register(u0);
       CHECK("B22", limited == 0 && runtime.render_width == (settings.render_scale < 1.f ? W / 2 : W)
                        && std::abs(twattila::middle_grey::latest.load() - 0.36f) < 1e-6f);
     }
-    // Uncut, the grey known. This test's state alone: in the game torch_di never comes without Ray Reconstruction.
+    // Uncut, the grey known: rays bring light (rt_scene.hpp Configure), whose firefly filter asks for it without Ray Reconstruction too.
     aa::Settings dlss = native;
-    dlss.torch_di = true;
+    dlss.middle_grey = true;
     aa::Settings fsr = dlss;
     fsr.method = aa::Method::FSR;
     aa::Settings xess = dlss;
     xess.method = aa::Method::XESS;
     aa::Settings refused = reconstructed;
-    refused.torch_di = true;
+    refused.middle_grey = true;
     for (const auto& [name, settings] : {std::pair{"DLSS", dlss}, std::pair{"FSR", fsr}, std::pair{"XeSS", xess}, std::pair{"Ray Reconstruction refused", refused}}) {
       refuses = settings.ray_reconstruction;
       const size_t cut = wrong(run(settings, known), false);
