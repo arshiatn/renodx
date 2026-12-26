@@ -11,7 +11,7 @@
 // - before still: the private world's outputs are those of the header before the cures (before.exe write=<file>), each byte: a still picture's.
 //   before pan: REBLUR's are, SIGMA's are told: its last pass read left-over penumbrae and tiles of an older history (no bar).
 //   before.exe: the same header with NVIDIA's copy of SIGMA's history and no clear (run.ps1).
-// - bytes <denoisers>: at 3840 x 2160 the memory that sharing saves is what NRD's own descriptions say (+- 3 MB), and a
+// - bytes <denoisers>: at 3840 x 2160 the memory that sharing saves is the textures that NRD's own descriptions say, and a
 //   denoiser that stays alone holds its textures alone; none stays when the last one goes.
 // tests.exe <empty.cso> [write=<file> | before=<file>] [fault=occlusion_shares | fault=ambient_shares]
 // fault=: the caller's wiring (rt_d3d12.hpp NrdTexture::own): an input that differs is asked for as shared. It must fail.
@@ -594,19 +594,21 @@ int main(int argc, char** argv) {
     if (play(scene) != 0) return 1;
   }
 
-  // The memory at 3840 x 2160: what sharing saves, in MB, from NRD's own descriptions.
+  // The memory at 3840 x 2160: the textures that sharing saves, counted from NRD's own descriptions, each as large as this device makes it (more than
+  // its texels: whole blocks, 2160 lines take 2176 or more).
+  constexpr std::array<DXGI_FORMAT, 4> TEXELS = {DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R16G16B16A16_FLOAT};
   struct Weight {
     const char* name;
     std::vector<Kind> kinds;
     bool faster_ao;
-    double saved;
+    std::array<uint32_t, 4> saved;  // textures of 1, 2, 4 and 8 bytes a texel (TEXELS)
   };
   const std::vector<Weight> WEIGHTS = {
-      {"sun, ambient", {SUN, AMBIENT}, false, 79.1},
-      {"sun, ambient (Faster AO)", {SUN, AMBIENT}, true, 47.5},
-      {"sun, ambient, bounce, reflections", {SUN, AMBIENT, BOUNCE, REFLECT}, false, 363.9},
-      {"sun, pair", {SUN, PAIR}, false, 126.6},
-      {"sun, pair, water, ropes", {SUN, PAIR, WATER, ROPES}, false, 569.5},
+      {"sun, ambient", {SUN, AMBIENT}, false, {0, 1, 2, 0}},
+      {"sun, ambient (Faster AO)", {SUN, AMBIENT}, true, {0, 1, 1, 0}},
+      {"sun, ambient, bounce, reflections", {SUN, AMBIENT, BOUNCE, REFLECT}, false, {2, 4, 7, 1}},
+      {"sun, pair", {SUN, PAIR}, false, {0, 2, 3, 0}},
+      {"sun, pair, water, ropes", {SUN, PAIR, WATER, ROPES}, false, {0, 6, 15, 0}},
   };
   for (const Weight& weight : WEIGHTS) {
     std::array<uint64_t, 2> total = {};
@@ -626,9 +628,16 @@ int main(int argc, char** argv) {
       }
     }
     const double saved = static_cast<double>(total[0] - total[1]) / 1048576.0;
-    const bool right = std::abs(saved - weight.saved) <= 3.0 && alone_again;
+    uint64_t asked = 0;
+    for (size_t texel = 0; texel < TEXELS.size(); ++texel) {
+      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = 3840, .Height = 2160, .DepthOrArraySize = 1, .MipLevels = 1,
+                                        .Format = TEXELS[texel], .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+      asked += weight.saved[texel] * device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+    }
+    const double expected = static_cast<double>(asked) / 1048576.0;
+    const bool right = std::abs(saved - expected) <= 1.0 && alone_again;
     std::printf("%s bytes %s: %.1f MB, shared %.1f MB, saved %.1f of %.1f MB; the sun's alone again %s\n", right ? "ok  " : "FAIL", weight.name, static_cast<double>(total[0]) / 1048576.0,
-                static_cast<double>(total[1]) / 1048576.0, saved, weight.saved, alone_again ? "its own" : "NOT its own");
+                static_cast<double>(total[1]) / 1048576.0, saved, expected, alone_again ? "its own" : "NOT its own");
     failures += right ? 0 : 1;
   }
   if (errors() != 0) ++failures;
