@@ -38,13 +38,13 @@ if ($Step -ne 'run') {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$testRoot\tests.cpp" /Fe:attila_builds.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'Attila builds test compile failed' }
 }
-# Part W's: the build's name in tests.cpp, its shader, the file and its text (once in it), what stands there instead.
+# Part W's: a part of the build's name in tests.cpp that no other build has, its shader, the file and its text (once in it), what stands there instead.
 $planted = @(
   @('vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_fog.hlsli', 'SmokeStoredColour(stored.xyz)', 'stored.xyz'),
   @('vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_fog.hlsli', '((1.f - beyond) * asfloat(rt_light_count.y))', '(1.f - beyond)'),
   @('vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_light.hlsli', '(((rt_fog_state.x & 8u) != 0u) ? light.xy : float2(light.w, SmokeStoredSamples(at).y))', 'float2(light.w, SmokeStoredSamples(at).y)'),
   @('vfx01 ps_main', 'vfx01_0xF5379F78.ps_5_0.hlsl', 'shaders\vfx01_0xF5379F78.ps_5_0.hlsl', '(1.5f * r2.x)', '1.5f'),
-  @('gather 4.1, sm_4_1', 'vfx00gather41_0xF5F73B79.ps_4_1.hlsl', 'shaders\vfx00gather41_0xF5F73B79.ps_4_1.hlsl', 'r0.yzw *= lerp(FOG_KEEPS_SKY, 1.f, fog_light.w);', 'r0.yzw *= 1.f;'),
+  @('high quality, gather 4.1', 'vfx00gather41_0xF5F73B79.ps_4_1.hlsl', 'shaders\vfx00gather41_0xF5F73B79.ps_4_1.hlsl', 'r0.yzw *= lerp(FOG_KEEPS_SKY, 1.f, fog_light.w);', 'r0.yzw *= 1.f;'),
   @('pcf, sm_5_0', 'vfx00pcf_0x905429B6.ps_5_0.hlsl', 'shaders\vfx00pcf_0x905429B6.ps_5_0.hlsl', 'const float4 fog_light = SmokeFogBefore(v4.xyz, v0.xy);', 'const float4 fog_light = float4(0.f, 0.f, 0.f, 1.f);')
 )
 if ($Faults -and $Step -ne 'run') {
