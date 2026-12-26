@@ -4,7 +4,7 @@ import pathlib, re, shutil, subprocess, sys
 
 repo, out, dxc = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 source = repo / "src/games/twattila/dlaa_helper"
-FILES = ["rt_place.cs_6_5.hlsl", "rt_kept_boxes.cs_6_5.hlsl", "rt_kept_view.hlsli", "rt_sway.hlsli"]
+FILES = ["rt_place.cs_6_5.hlsl", "rt_kept_boxes.cs_6_5.hlsl", "rt_kept_view.hlsli", "rt_sway.hlsli", "rt_fade_word.hlsli"]
 # name, kernel, file, text, text in its place
 BUILDS = [
     ("KEPT_BOXES", "rt_kept_boxes", None, None, None),
