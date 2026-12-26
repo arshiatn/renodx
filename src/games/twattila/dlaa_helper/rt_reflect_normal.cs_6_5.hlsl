@@ -28,7 +28,9 @@ void main(uint2 id : SV_DispatchThreadID) {
   const Neighbours neighbours = LoadNeighbours(int2(id));
   const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
   const float3 view = normalize(Camera() - position.xyz);
-  const float3 normal = LobeNormal(normalize(guide.xyz), PlaneTrusted(position, surface_normal, neighbours, true) ? surface_normal : 0.f, view);
+  // ReSTIR PT's lobes on grass, leaves and cloth that shine know no plane [OURS OP-256] (rt_rtxdi_pt_bridge.hlsli PtStrand, PtShines).
+  const bool strand = (lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && NrdMaterialId(guide.a) == 2.f && any(specular_f0_guide[id].rgb > 0.f);
+  const float3 normal = LobeNormal(normalize(guide.xyz), (!strand && PlaneTrusted(position, surface_normal, neighbours, true)) ? surface_normal : 0.f, view);
   guide_normals_written[id] = float4(normal, guide.a);
   // Ray Reconstruction's specular albedo by the same normal [NV: dxvk-remix gbuffer_guides_output.slangh:143-144, :170-173], where it
   // is another than the guide's; water's own stays.
