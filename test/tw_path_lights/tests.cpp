@@ -450,7 +450,7 @@ int main(int argc, char** argv) {
         {{"rt_path.hlsli", {{"  cone.firefly_k = ComputeNewScatterFireflyFilterK((lpfloat)cone.firefly_k, density, lobe_share);\n",
                              "  const float exact = 2.f * acos(max(-1.f, 1.f - 1.f / (6.2831853f * density)));\n  cone.firefly_k *= 32.f / (32.f + exact * exact) * sqrt(lobe_share);\n"}}}}, a);
   fault("the sky's share taken after the path's throughput", "c",
-        {{"rt_path.hlsli", {{"FireflyShare(SkyLight(direction, shade) * ((vertex > 0u) ? SkyCalibration(leaving_normal) : first_calibration), path_place.cone.firefly_k)", "FireflyShare(sky, path_place.cone.firefly_k)"}}}},
+        {{"rt_path.hlsli", {{"FireflyShare(SkyLight(direction, shade, mip) * ((vertex > 0u) ? SkyCalibration(leaving_normal) : first_calibration), path_place.cone.firefly_k)", "FireflyShare(sky, path_place.cone.firefly_k)"}}}},
         [&](gpu::Pass* pass) { return twice(pass, &under_card, {.bounces = 2}); });
   fault("one share for the sun and the torch together", "e, a torch beside the sun",
         {{"rt_path.hlsli", {{"float3 emitted = HitSunLight(surface, behind, normal, albedo, transmittance, -1.f, light_seed);", "float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f, HitSunDisk(light_seed));"},

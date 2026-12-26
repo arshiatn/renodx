@@ -76,7 +76,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   Reservoir made;
   made.light = (sample_kind == SAMPLE_GIVEN) ? given_light : 1.f;
   if (faces) {
-    made.light = SkyLight(direction, 1.f);
+    made.light = SkyLight(direction, 1.f, 0.f);
   } else if (sky) {
     made.light /= SkyCalibration(up);
   }

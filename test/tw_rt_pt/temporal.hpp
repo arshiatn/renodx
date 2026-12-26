@@ -223,7 +223,7 @@ struct LightCase {
   std::function<void(PtConstants*)> change;
   bool good = false;
   bool brighter = false;  // a control that must show too much light
-  bool open = false;      // its FAIL is printed, not counted, until the maintainer's word
+  const char* open = nullptr;  // why its FAIL is printed, not counted
   uint32_t seeds = 48;
 };
 inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases, const LightScene& scene = {}) {
@@ -324,8 +324,8 @@ inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases, 
     const std::string text = std::format("{}: {} of {} judged tiles over 5.00 standard errors (worst {:.2f}, brightest {:.2f}; one is up to {:.2f} % of a tile's light), all together {:.4f} of the paths' light, {} {:.4f} ({:+.2f} errors)", at.name, over, judged, worst, brightest, 100. * error_share, all / all_paths, (scene.sheet != 0) ? "beside the sheet" : "round the box", reused.Of(TILES - 1) / paths.Of(TILES - 1),
                                          (reused.Of(TILES - 1) - paths.Of(TILES - 1)) / std::sqrt(paths.ErrorSquared(TILES - 1) + reused.ErrorSquared(TILES - 1)));
     const bool passed = at.good ? (over == 0 && judged >= 12 && std::abs((all / all_paths) - 1.) <= 0.01) : (at.brighter ? brightest > 5. : over >= 1);
-    if (at.open && !passed) {
-      std::printf("FAIL (open, not counted) %s\n", text.c_str());
+    if (at.open != nullptr && !passed) {
+      std::printf("FAIL (open, not counted) %s: %s\n", text.c_str(), at.open);
     } else {
       Check(passed, text);
     }
@@ -627,7 +627,7 @@ class TemporalTest {
     // The first scene, whose edge pixels keep their own colours: a hit past the screen's edge has its edge pixel's (HitAlbedo),
     // which changes with the camera, so a kept path holds the light its hit had when it was drawn. Open until the hits read
     // their own materials, as NVIDIA's do (R-2386).
-    CompareLight(picture_, {{.name = "T-4 the first scene, hits past the screen's edge with its pixels' colours", .good = true, .open = true}}, {.box = 0.f, .even_hits = false});
+    CompareLight(picture_, {{.name = "T-4 the first scene, hits past the screen's edge with its pixels' colours", .good = true, .open = "the stand-in colour of a hit without its own material, not the pass (R-2386)"}}, {.box = 0.f, .even_hits = false});
   }
 
   void AddsUp() {

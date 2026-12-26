@@ -41,6 +41,7 @@ class SkyTest {
     Ridge();
     WithTheSun();
     OntoItself();
+    OntoItselfFurtherOn();
     LostTargets();
   }
 
@@ -362,6 +363,61 @@ class SkyTest {
         Check(first >= 10'000 && over == 0 && over_kernel == 0, text);
       } else {
         Check(over == first && first > 0, mutant + ": " + text);
+      }
+    }
+  }
+
+  // The same for a path whose kept point is the sky past its second surface: the sky's map (rt_env.hlsli, NVIDIA's form) with a MIP 2
+  // twice as bright as MIP 0, so a path stored with another MIP than its targets read is off by half. MUTANT_SKY_MIPS: the hybrid's
+  // MIPs, two down from the second diffuse bounce on.
+  void OntoItselfFurtherOn() {
+    constexpr uint32_t SIDE = 64;
+    constexpr uint16_t MIPS = 3;
+    Picture picture = Scene(UNEVEN);
+    picture.more_defines.clear();
+    if (!picture.Create()) return Check(false, "Sky, a path onto its own surface further on: the scene");
+    const ComPtr<ID3D12Resource> map = gpu_->Texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT, 6, MIPS);
+    for (uint32_t face = 0; face < 6; ++face) {
+      for (uint32_t mip = 0; mip < MIPS; ++mip) {
+        const float light = ((mip == 2) ? 2.f : 1.f);
+        const std::vector<Row4> texels(size_t{SIDE >> mip} * (SIDE >> mip), {light, light, light, 1.f});
+        gpu_->Fill(map.Get(), (face * MIPS) + mip, texels.data(), 16);
+      }
+    }
+    std::array<uint32_t, 72> record = {};  // EnvFit
+    record[2] = 2;                         // ENV_FORM_NVIDIA
+    record[3] = std::bit_cast<uint32_t>(1.f);
+    const ComPtr<ID3D12Resource> fit = gpu_->Upload(record.data(), sizeof(record));
+    picture.added["env_map"] = {.resource = map.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
+    picture.added["env_fit"] = {.resource = fit.Get(), .elements = 1, .stride = sizeof(record)};
+    const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
+    for (const std::string mutant : {"", "MUTANT_SKY_MIPS"}) {
+      size_t paths = 0;
+      size_t over = 0;
+      double largest = 0.;  // over its limit
+      std::vector<std::string> defines = {"PATH_PROBE", "PT_LAB_IDENTITY", "PT_LAB_IDENTITY_RAW"};
+      if (!mutant.empty()) {
+        defines.push_back(mutant);
+      }
+      for (uint32_t number = 1; number <= 64; ++number) {
+        const PtConstants constants = MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = number, .eye = camera.eye});
+        if (!picture.Run("", {"PICTURE_GBUFFER"}, constants, camera, camera) || !picture.Run("rt_pt_bridge_lab.hlsl", defines, constants, camera, camera)) {
+          return Check(false, "Sky, a path onto its own surface further on: the kernel");
+        }
+        for (const Row4& path : picture.Bounce()) {
+          const auto bits = static_cast<uint32_t>(path[0]);
+          if ((bits & 3u) != 2u || (bits & 8u) == 0) continue;  // joined further on, at the sky
+          ++paths;
+          const double limit = std::max(1e-5, 1e-6 / path[3]);
+          largest = std::max(largest, path[1] / limit);
+          over += (path[1] <= limit) ? 0 : 1;
+        }
+      }
+      const std::string text = std::format("Sky, a path onto its own surface further on: {} of {} sky samples over the limit, the target off by at most {:.3f} of it", over, paths, largest);
+      if (mutant.empty()) {
+        Check(paths >= 100 && over == 0, text);
+      } else {
+        Check(paths >= 100 && over == paths, mutant + ": " + text);
       }
     }
   }

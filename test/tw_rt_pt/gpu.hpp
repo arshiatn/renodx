@@ -161,23 +161,23 @@ class Gpu {
     return Buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   }
 
-  ComPtr<ID3D12Resource> Texture(uint32_t width, uint32_t height, DXGI_FORMAT format, uint16_t slices = 1) {
+  ComPtr<ID3D12Resource> Texture(uint32_t width, uint32_t height, DXGI_FORMAT format, uint16_t slices = 1, uint16_t mips = 1) {
     const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = slices, .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = slices, .MipLevels = mips, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
     ComPtr<ID3D12Resource> resource;
     device_->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
     return resource;
   }
 
-  // Tight rows into a texture's slice.
+  // Tight rows into a texture's slice (or subresource, where it has MIPs).
   void Fill(ID3D12Resource* target, uint32_t slice, const void* data, uint32_t texel_size) {
     const D3D12_RESOURCE_DESC desc = target->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
     uint64_t total = 0;
-    device_->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    device_->GetCopyableFootprints(&desc, slice, 1, 0, &footprint, nullptr, nullptr, &total);
     std::vector<uint8_t> rows(total);
-    const size_t row_size = desc.Width * texel_size;
-    for (uint32_t y = 0; y < desc.Height; ++y) {
+    const size_t row_size = size_t{footprint.Footprint.Width} * texel_size;
+    for (uint32_t y = 0; y < footprint.Footprint.Height; ++y) {
       std::memcpy(rows.data() + (size_t{y} * footprint.Footprint.RowPitch), static_cast<const uint8_t*>(data) + (y * row_size), row_size);
     }
     kept_.push_back(Upload(rows.data(), rows.size()));
@@ -398,7 +398,7 @@ class Gpu {
       desc.Texture2DArray = {.MipLevels = 1, .ArraySize = (resource != nullptr ? resource->GetDesc().DepthOrArraySize : 1u)};
     } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
       desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-      desc.TextureCube = {.MipLevels = 1};
+      desc.TextureCube = {.MipLevels = (resource != nullptr ? resource->GetDesc().MipLevels : 1u)};
     }
     device_->CreateShaderResourceView(resource, &desc, handle);
   }

@@ -186,8 +186,13 @@ class SceneTest {
       empty += (after[pixel].Luminance() > 0.f) ? 0 : 1;
     }
     const std::string text = std::format("{}: {} pixels keep an old path; {} of the {} with history end without light, {} of their new paths had none", test, box.kept, empty, box.found, own_empty);
-    if (metres < 6. || (box.kept < 100 && step > 0.)) {
-      std::printf("%s %s\n", (metres < 6.) ? "    " : "FAIL (open, not counted)", text.c_str());
+    if (metres < 6.) {
+      std::printf("     %s\n", text.c_str());
+    } else if (box.kept < 100 && step > 0.) {
+      // NVIDIA's shipped pass itself: it asks from last frame's surface, which now lies inside the box, through this frame's scene [NV:
+      // RTXDI-Library PT/TemporalResampling.hlsli:244, :353; RTXDI FullSample RAB_VisibilityTest.hlsli:148-151]. The bar waits for last
+      // frame's scene in this pass (-D PT_BODY_POINTS=3 with PT_LAST_SCENE, Falcor's option for moving scenes; R-2735).
+      std::printf("FAIL (open, not counted) %s: NVIDIA's shipped form, until last frame's scene is there (R-2735)\n", text.c_str());
     } else {
       Check(box.kept >= 100, text);
     }

@@ -62,6 +62,11 @@
 #define RAB_LightSample RabRegirLightSample
 #define RAB_EmptyLightSample RabRegirEmptyLightSample
 #define RAB_LoadLightInfo RabRegirLoadLightInfo
+// The sky's map at MIP 0 at every vertex, as RTXDI's paths read theirs [NV: RTXDI FullSample RAB_LightSampling.hlsli:133]: a kept
+// sky is read again for each surface that takes it over (RAB_GetPTSampleTargetPdfForSurface, PtShift), where no bounce is counted.
+#if !defined(MUTANT_SKY_MIPS)
+#define SKY_MIP_0
+#endif
 #include "./rt_path.hlsli"
 #undef RAB_Surface
 #undef RAB_LightSample
@@ -399,7 +404,7 @@ void PtWeigh(RAB_Surface surface, inout RTXDI_BrdfRaySample ray_sample) {
 // for each lobe; NVIDIA Omniverse RTX, Lighting, "Common Light Properties": the same two]. The game's ambient is a dome with 1 and 0, its
 // cube one with 0 and 1. RTXDI FullSample has one sky for both (RAB_PathTracer.hlsli:542-547).
 void PtSkies(RAB_Surface surface, float3 direction, out float3 matte, out float3 shine) {
-  matte = PT_FIRST_SKY ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration(surface.normal) : 0.f;
+  matte = PT_FIRST_SKY ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration(surface.normal) : 0.f;
   shine = PT_DIRECT_SKY ? 0.f : EnvironmentLight(direction);
 #if defined(MUTANT_SHINE_SKY_MATTE)
   shine = matte;  // tests only
@@ -493,7 +498,7 @@ float3 RAB_GetReflectedBsdfRadianceForSurface(float3 light_position, float3 ligh
 #if defined(MUTANT_SUN_AS_SKY)
   // tests only: the sun's vertex, which lies as far as the sky's, read as the sky.
   const float3 to_light = EyePlace(light_position) - surface.position;
-  if (length(to_light) >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) light_radiance = SkyLight(normalize(to_light), KeptShade()) * SkyCalibration(surface.normal);
+  if (length(to_light) >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) light_radiance = SkyLight(normalize(to_light), KeptShade(), 0.f) * SkyCalibration(surface.normal);
 #endif
   return PtClearOfFace(surface, EyePlace(light_position) - surface.position) ? PtLobeColour(surface) * light_radiance : 0.f;
 }
@@ -619,7 +624,7 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
 #if !defined(MUTANT_SENDERS_SKY)
   if (PT_FIRST_SKY && vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
     const float3 direction = to_vertex / vertex_distance;
-    radiance = SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);
+    radiance = SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);
   }
 #endif
   // precise: the initial path's and the shift's targets must contract alike (K-U9-0's identity, relative 1e-5).

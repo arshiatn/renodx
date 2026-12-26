@@ -306,6 +306,9 @@ class Device {
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
             desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             desc.Texture2DArray = {.MipLevels = 1, .ArraySize = (view.resource != nullptr) ? view.resource->GetDesc().DepthOrArraySize : 1u};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
+            desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+            desc.TextureCube = {.MipLevels = (view.resource != nullptr) ? view.resource->GetDesc().MipLevels : 1u};
           }
           device->CreateShaderResourceView(view.resource, &desc, handle);
         }

@@ -1013,9 +1013,9 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
                                            (clearance.empty() ? "0.002" : clearance), kept, sum[0], sum[0] - sum[1], sum[2]);
       if (clearance.empty()) {
         if (tilted && kept < 0.9995) {
-          // Open: NVIDIA's own 2 mm misses this test's own bar here (0.9995, written before the first run), so the bar or the
-          // clearance waits for the maintainer's word. Printed, not counted.
-          std::printf("FAIL (open, not counted) Far corners: %s\n", text.c_str());
+          // NVIDIA's own 2 mm misses this test's own bar here (0.9995, written before the first run): 32-bit places on corners 3 km
+          // away are up to 0.2 mm off, too much for a ray under 6 degrees. Both stay (ruled 12-22). Printed, not counted.
+          std::printf("FAIL (open, not counted) Far corners: %s: NVIDIA's own 2 mm, ruled 12-22\n", text.c_str());
         } else {
           Check(kept >= 0.9995 && sum[0] > 1e6, "Far corners: " + text);
         }

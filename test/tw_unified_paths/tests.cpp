@@ -448,9 +448,14 @@ static bool Rows(Scene* /*scene*/) {
   return true;
 }
 
+// The sky map's form that a bounce request with the paths' sky carries (R-2383): Attila 64's alone.
+static uint32_t SkyForm(uint32_t paths) {
+  return (ATTILA64 && (paths & bridge_api::RT_PATH_AMBIENT) != 0u) ? (1u << bridge_api::RT_RESTIR_SKY_FORM_SHIFT) : 0u;
+}
+
 static bool BattleStart(Scene* scene) {
   constexpr uint32_t ASK = bridge_api::RT_RESTIR_UNIFIED | (2u << bridge_api::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (1u << bridge_api::RT_RESTIR_UNIFIED_RANGE_SHIFT);
-  const auto mode = [](const Bounced& frame) { return frame.trace.has_value() && frame.trace->di == MODE && frame.bounce.has_value() && frame.bounce->restir == ASK; };
+  const auto mode = [](const Bounced& frame) { return frame.trace.has_value() && frame.trace->di == MODE && frame.bounce.has_value() && frame.bounce->restir == (ASK | SkyForm(frame.bounce->paths)); };
   const auto sky = [](const Bounced& frame) { return frame.bounce.has_value() ? (frame.bounce->paths & SKY) : 0u; };
   const Bounced first = BounceFrame(scene, {.stands = false});
   EXPECT(mode(first) && sky(first) == 0u && !first.held);
@@ -469,7 +474,7 @@ static bool BattleStart(Scene* scene) {
   EXPECT(mode(again) && sky(again) == SKY);
   // Ray Reconstruction not running: neither word asks the mode, nor starts its sky (in Attila 64 every traced bounce has it).
   const Bounced without = BounceFrame(scene, {.reconstructing = false});
-  EXPECT(without.trace.has_value() && without.trace->di == 0u && without.bounce.has_value() && without.bounce->restir == 0u && sky(without) == (ATTILA64 ? SKY : 0u));
+  EXPECT(without.trace.has_value() && without.trace->di == 0u && without.bounce.has_value() && without.bounce->restir == SkyForm(without.bounce->paths) && sky(without) == (ATTILA64 ? SKY : 0u));
   // A trace asked without the mode (Ray Reconstruction back after it): the bounce does not ask it either.
   Present(scene);
   bridge_api::bridge.reconstructing = false;
@@ -478,7 +483,7 @@ static bool BattleStart(Scene* scene) {
   bool held = true;
   core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), true, &held);
   const auto late = Asked(2);
-  EXPECT(late.has_value() && late->restir == 0u);
+  EXPECT(late.has_value() && late->restir == SkyForm(late->paths));
   // Forty frames without a bounce: the game's ambient light is back, so the sky waits until the frame before can be shown
   // again (HELD_AFTER_SKY_FRAMES), and never comes on top of it.
   for (int frame = 0; frame < 20; ++frame) BounceFrame(scene, {});
@@ -1653,7 +1658,7 @@ static bool RaysWords(Scene* scene) {
                | bridge_api::RT_PATH_REUSE_NEAR | bridge_api::RT_PATH_REUSE_BALANCED | bridge_api::RT_PATH_REUSE_BALANCED_RAYTRACED
                | (denoiser == RECONSTRUCTION ? bridge_api::RT_PATH_RECONSTRUCTED : 0u) | (sharc ? bridge_api::RT_PATH_SHARC : 0u)
                | (sky_known ? (SKY | bridge_api::RT_PATH_SUN_LIGHT) : 0u);
-      restir = bridge_api::RT_RESTIR_HISTORY_KAJIYA | (sharc ? bridge_api::RT_RESTIR_SHARC_DEPTH_3 : 0u);
+      restir = bridge_api::RT_RESTIR_HISTORY_KAJIYA | (sharc ? bridge_api::RT_RESTIR_SHARC_DEPTH_3 : 0u) | SkyForm(paths);
     }
     const uint32_t bounces = ATTILA64 ? 0u : 2u;
     if (!bounce || bounce->paths != paths || bounce->restir != restir || bounce->bounces != bounces) {
