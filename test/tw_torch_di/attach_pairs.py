@@ -118,7 +118,7 @@ print('%s attach pairs: %s' % ('PASS' if ok else 'FAIL', '; '.join(left) or 'Ins
 controls = [('without ' + line, addon.replace(line, ''), host) for line in (INSTALL, UNINSTALL, ASK, FIRST)]
 controls.append(('Install before the hooks', addon.replace(INSTALL, '').replace(HOOKS[0], INSTALL + HOOKS[0]), host))
 controls.append(('Install between the hooks', addon.replace(INSTALL, '').replace(HOOKS[1], INSTALL + HOOKS[1]), host))
-controls.append(('on every port', addon.replace(PORT_ONLY + '  ' + INSTALL + '\n#endif', '  ' + INSTALL), host))
+controls.append(('on every port', addon.replace(PORT_ONLY + '  ' + INSTALL, 'if constexpr (ATTILA64) {\n  ' + INSTALL), host))
 controls.append(('the first sun draw behind the shadows\' hook', addon.replace(FIRST, '').replace(SUN_HOOKS[1], SUN_HOOKS[1] + FIRST), host))
 controls.append(('the first sun draw on every port', addon.replace(PORT_ONLY + '  ' + FIRST, 'if constexpr (ATTILA64) {\n  ' + FIRST), host))
 controls.append(('its switch on every port', addon.replace('#if defined(_WIN64)\n', '', 1), host))

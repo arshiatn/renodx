@@ -1869,6 +1869,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       });
     }
     page.Take({.match = "FasterRenderLists", .section = section, .shown = more(&more_rt, always), .only_some_games = true});
+    page.Take({.match = "FasterTorchLight", .section = section, .shown = more(&more_rt, always), .only_some_games = true});
     page.Add(new Setting{
         .key = "RayTracingDenoiser",
         .binding = &b.rt->denoiser,
@@ -1974,10 +1975,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   page.Finish({lighting_settings::AO_SECTION, lighting_settings::GI_SECTION, feature_settings::SSS_SECTION, feature_settings::AA_SECTION}, RT_SECTION);
   page_defaults = page.Defaults(AA_SECTION);
   // The presets leave Shadow Map Size alone (it needs a restart; Graphics 2 of 2's presets set it), Log Details, Faster
-  // Game CPU Code and Faster Render Lists (not a look).
+  // Game CPU Code, Faster Render Lists and Faster Torch Light (not a look).
   std::erase_if(page_defaults, [](const auto& value) {
     return value.first == "GraphicsShadowMapSize" || value.first == "RayTracedDebugLog" || value.first == "FasterGameCpuCode"
-           || value.first == "FasterRenderLists";
+           || value.first == "FasterRenderLists" || value.first == "FasterTorchLight";
   });
   // ATN 2026-11-17 "For every single game, the LOD bias for everything should be on": every preset turns Texture LOD Bias
   // on All Textures on, though Defaults leaves Anti-Aliasing out (the bias's own level stays the player's).

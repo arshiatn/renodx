@@ -751,6 +751,8 @@ struct PointLightLayout {
   uint32_t slot = 0;
   uint32_t colour = 0;
   uint32_t position = 0;
+
+  bool operator==(const PointLightLayout&) const = default;
 };
 static std::shared_mutex point_light_mutex;
 static std::unordered_map<uint64_t, std::vector<InputPosition>> point_light_layouts;
@@ -1997,6 +1999,20 @@ inline constexpr LightInstances POINT_LIGHTS = {};
 namespace internal {
 // The point-shadowed light draws' (InstallPointShadowLights): POINT_LIGHTS' layout, read only while their row is on.
 static LightInstances point_shadow_instances = {};
+
+// Where the light draw bound now keeps each light in its instances; none: its input layout has no such two places in one buffer.
+inline std::optional<PointLightLayout> BoundLightLayout(ID3D11DeviceContext* native, const LightInstances& light_instances) {
+  ComPtr<ID3D11InputLayout> input_layout;
+  native->IAGetInputLayout(input_layout.GetAddressOf());
+  const std::shared_lock lock(point_light_mutex);
+  const auto found = point_light_layouts.find(reinterpret_cast<uintptr_t>(input_layout.Get()));
+  if (found == point_light_layouts.end()) return std::nullopt;
+  const auto& positions = found->second;
+  const auto colour = std::ranges::find(positions, light_instances.colour, &InputPosition::semantic_index);
+  const auto position = std::ranges::find(positions, light_instances.position, &InputPosition::semantic_index);
+  if (colour == positions.end() || position == positions.end() || colour->slot != position->slot) return std::nullopt;
+  return PointLightLayout{.slot = position->slot, .colour = colour->offset, .position = position->offset};
+}
 }  // namespace internal
 
 // The 64-bit engine plugin's frame rows (attila64_plugin_link.hpp OnLightRow): the newest submit frame, for E-ID0's log.
@@ -2206,23 +2222,9 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
       if (post_native != nullptr) UnbindLocalLights(post_native);
     }};
   }
-  ComPtr<ID3D11InputLayout> input_layout;
-  native->IAGetInputLayout(input_layout.GetAddressOf());
-  internal::PointLightLayout layout;
-  bool layout_known = false;
-  {
-    const std::shared_lock lock(internal::point_light_mutex);
-    const auto found = internal::point_light_layouts.find(reinterpret_cast<uintptr_t>(input_layout.Get()));
-    if (found != internal::point_light_layouts.end()) {
-      const auto& positions = found->second;
-      const auto colour = std::ranges::find(positions, light_instances.colour, &internal::InputPosition::semantic_index);
-      const auto position = std::ranges::find(positions, light_instances.position, &internal::InputPosition::semantic_index);
-      if (colour != positions.end() && position != positions.end() && colour->slot == position->slot) {
-        layout = {.slot = position->slot, .colour = colour->offset, .position = position->offset};
-        layout_known = true;
-      }
-    }
-  }
+  const auto known_layout = internal::BoundLightLayout(native, light_instances);
+  const bool layout_known = known_layout.has_value();
+  const auto layout = known_layout.value_or(internal::PointLightLayout{});
   ComPtr<ID3D11Buffer> instances;
   UINT stride = 0;
   UINT offset = 0;

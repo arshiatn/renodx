@@ -105,6 +105,7 @@
 #include "./test_hooks.hpp"
 #if defined(RENODX_TW_TRACED_GI_FORM)
 #include "./torch_di_host.hpp"
+#include "./torch_body.hpp"
 #endif
 #include "./water_effects.hpp"
 #include "./water_light.hpp"
@@ -978,6 +979,7 @@ bool SteadyShadowMaps(const twattila::rt_scene::Settings& rt_settings) {
   return steady_shadow_maps_row != 0.f && !(rt_settings.shadows_only && rays_shadow_the_sun);
 }
 float soldiers_out_of_view_row = twattila::soldier_reach::DEFAULT_PLACE;
+float faster_torch_light_row = 0.f;
 twattila::soldier_reach::State soldier_reach_state;
 float shadow_pass_row = (ATTILA64 ? 1.f : 0.f);  // Skip the Game's Shadow Map Work (shadow_pass.hpp)
 twattila::feature_settings::SssSliders sss_sliders;
@@ -3979,6 +3981,19 @@ void ConfigureAddon() {
     settings.push_back(setting);
   }
 
+  if constexpr (ATTILA64) {
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "FasterTorchLight",
+        .binding = &faster_torch_light_row,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Faster Torch Light (Experimental)",
+        .section = "Graphics (Experimental)",
+        .tooltip = "Torches and fires light only what their light can reach, not also what stands in front of it.\n"
+                   "Same picture, faster with many torches, also without ray tracing.",
+        .labels = {"Off", "On"},
+    });
+  }
   // Appended Settings (About)
   settings.insert(settings.end(), {
       new renodx::utils::settings::Setting{
@@ -5648,6 +5663,8 @@ bool AttachAddon() {
   twattila::rt_scene::InstallLinearFalloff(twattila::rt_scene::LINEAR_FALLOFF_LIGHT_SHADERS);
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::torch_di_host::Install(LIGHT_BOUNCE_DRAWS);
+  // Behind the hooks that read the game's own instances and arguments, before one that draws the light itself (torch_body.hpp).
+  twattila::torch_body::Install(&faster_torch_light_row);
 #endif
   // The battle fog's ray-traced shadows (its shader replaced: shaders/battlefog00).
   twattila::rt_scene::InstallFogShadows(twattila::rt_scene::FOG_SHADERS);
@@ -5897,6 +5914,7 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::command_action::Unregister(OnGrassDumpDraw);
 #if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::torch_body::Uninstall();
   twattila::torch_di_host::Uninstall();
 #endif
   if constexpr (ATTILA64) {
