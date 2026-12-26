@@ -27,7 +27,7 @@
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Fixed (64-bit): **Light Bounce** keeps its full light and colour with the in-game MSAA on: most of a weak bounce was lost to rounding. It
-  needs about 365 MB more video memory at 4K with MSAA 4x. (Not run in game.)
+  needs about 365 MB more video memory at 4K with MSAA 4x, 630 MB with 8x. (Not run in game.)
 - Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
   come. (Not run in game.)
 - Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more (the

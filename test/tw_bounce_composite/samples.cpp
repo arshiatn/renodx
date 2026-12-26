@@ -12,7 +12,7 @@
 //  R4. The first frame after the switch, the resolved picture held in a slot since the frame before: before the resolve the slot reads last
 //      frame's picture bit for bit, after it this frame's in RGBA16F. A second picture that comes three frames later, held as a target with a
 //      one-sample depth over the resolve: a blended draw into it, and one with it bound anew, are both in what the next reader's slot reads.
-//      A resolve into a one-sample light that had a twin: RGBA16F, no refusal.
+//      A resolve into a one-sample light that had a twin, and into a picture that is no render target: RGBA16F, no refusal.
 //  R5. (a) The Light Bounce off: the game's resolved picture holds the twin's last one within its format's step, every slot the game's own; on
 //      again: the twin on again. (b) Other samples, new textures and no swap chain event, with the Light Bounce on and off: one present later
 //      both old clones are gone, and a one-sample light gets its composite. (c) A refused light let go: no refusal a present later.
@@ -80,7 +80,7 @@ resource::ResourceUpgradeInfo rule = {
     .use_resource_view_cloning = true,
     .use_resource_view_hot_swap = true,
     .usage_set = static_cast<uint32_t>(reshade::api::resource_usage::unordered_access),
-    .usage_include = reshade::api::resource_usage::render_target,
+    .usage_include = reshade::api::resource_usage::render_target | reshade::api::resource_usage::resolve_dest,
 };
 
 void OnInitDevice(reshade::api::device* device) {
@@ -730,6 +730,29 @@ void Refusals(UINT samples) {
   }
 }
 
+// R4, a resolved picture that is no render target.
+void ResolvedWithoutTarget(UINT samples) {
+  Reset();
+  Game scene = {.samples = samples};
+  D3D11_TEXTURE2D_DESC desc = DescOf(scene.resolved.texture.Get());
+  desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  scene.resolved = {};
+  Need(SUCCEEDED(game->CreateTexture2D(&desc, nullptr, &scene.resolved.texture))
+           && SUCCEEDED(game->CreateShaderResourceView(scene.resolved.texture.Get(), nullptr, &scene.resolved.read)),
+       "a picture that is no target");
+  const int refusals = Lines("stays R11G11B10");
+  for (const float scale : {1.f, 1.37f}) {
+    BindSlot(HELD_SLOT, nullptr);
+    DrawLight(scene, scale);
+    Resolve(scene, scene.resolved);
+    BindSlot(HELD_SLOT, &scene.resolved);
+    if (scale == 1.f) Present();
+  }
+  Bar(IsOn(scene.resolved) && IsFull(InSlot(HELD_SLOT).Get()) && Apart(Read(InSlot(HELD_SLOT).Get()), 1.37) < NEAR_FULL && Lines("stays R11G11B10") == refusals,
+      Text("R4, %u samples: a resolved picture that is no render target: RGBA16F, no refusal", samples));
+  Present();
+}
+
 // R6: +1 in half of a pixel's samples, -0.5 in the others; the frame before the switch and the one after it.
 void Negative(UINT samples) {
   Reset();
@@ -943,12 +966,20 @@ int main(int argc, char** argv) {
     Time();
     return 0;
   }
+  // A crash is this bar's fault, said as one: a texture that is gone and asked all the same.
+  SetUnhandledExceptionFilter([](EXCEPTION_POINTERS* pointers) -> LONG {
+    std::printf("FAIL bar 27: crashed, code %08lX\n", pointers->ExceptionRecord->ExceptionCode);
+    std::fflush(stdout);
+    TerminateProcess(GetCurrentProcess(), 1);
+    return EXCEPTION_EXECUTE_HANDLER;
+  });
   Silent("the setup");
   for (const UINT samples : {2u, 4u, 8u}) {
     Frames(samples);
     Silent(Text("R1 to R4, %u samples", samples));
     Lifetimes(samples);
     Silent(Text("R5, %u samples", samples));
+    ResolvedWithoutTarget(samples);
     Refusals(samples);
     Silent(Text("R5c and R7, %u samples", samples));
     Negative(samples);

@@ -3253,8 +3253,8 @@ void ConfigureAddon() {
       .usage_include = reshade::api::resource_usage::render_target,
   });
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  // The light buffer's RGBA16F twin the Light Bounce writes (light_bounce.hpp SwitchTwin, the one place that turns a clone of
-  // this rule on: for the main view's sun draws' target alone).
+  // The light buffer's RGBA16F twin the Light Bounce writes and, with the game's MSAA, the picture it is resolved into, which need not be a
+  // render target (light_bounce.hpp SwitchTwin and OnResolveLight, the two places that turn a clone of this rule on).
   renodx::mods::swapchain::resource_upgrade_infos.push_back({
       .old_format = reshade::api::format::r11g11b10_float,
       .new_format = reshade::api::format::r16g16b16a16_float,
@@ -3263,7 +3263,7 @@ void ConfigureAddon() {
       .use_resource_view_hot_swap = true,
       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
       .usage_set = static_cast<uint32_t>(reshade::api::resource_usage::unordered_access),
-      .usage_include = reshade::api::resource_usage::render_target,
+      .usage_include = reshade::api::resource_usage::render_target | reshade::api::resource_usage::resolve_dest,
   });
 #endif
 

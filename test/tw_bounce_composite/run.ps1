@@ -233,8 +233,11 @@ $faults = @(
   @('M176', 27, $upgrade, 'if (desc.texture.samples > 1u && device->get_api()', 'if (false && device->get_api()'),
   @('M177', 27, $bounce, '    light_copied.store(true, std::memory_order_relaxed);', ''),
   @('M178', 27, $bounce, '} else if (sampled && desc.SampleDesc.Quality != 0) {', '} else if (false) {'),
-  # A light the game let go, its entry gone from the map: taken for one that is there.
+  # A light the game let go, its entry gone from the map: taken for one that is there, by itself and under ReShade; the rule for render
+  # targets alone, as the add-on's was.
   @('M180', 8, $bounce, 'bool gone = true;', 'bool gone = false;'),
+  @('M182', 27, $bounce, 'bool gone = true;', 'bool gone = false;'),
+  @('M181', 27, '..\..\..\test\tw_bounce_composite\samples.cpp', '.usage_include = reshade::api::resource_usage::render_target | reshade::api::resource_usage::resolve_dest,', '.usage_include = reshade::api::resource_usage::render_target,'),
   @('M179', 27, $bounce, '(sliders.strength > 0.f || light != internal::light_with_samples.load(std::memory_order_relaxed))', 'true'))
 if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_d3d11' }
 $nrdHeaders = Join-Path (Split-Path -Parent $Include) 'twattila.nrd'
@@ -250,6 +253,12 @@ if ((Test-Path -LiteralPath (Join-Path $Nrd '_Bin\NRD.lib')) -and (Test-Path -Li
 if ($Only) { $Only = Get-PartNames $Only ($faults | ForEach-Object { $_[0] }) }
 $games = Join-Path $repairRoot 'src\games\twattila'
 $callersFolder = Join-Path $OutDir 'callers'
+# Bar 27's rule for the light is the add-on's: its two usage lines word for word.
+foreach ($usage in '.usage_set = static_cast<uint32_t>(reshade::api::resource_usage::unordered_access),', '.usage_include = reshade::api::resource_usage::render_target | reshade::api::resource_usage::resolve_dest,') {
+  foreach ($rule in (Join-Path $games 'addon.cpp'), (Join-Path $PSScriptRoot 'samples.cpp')) {
+    if (-not [IO.File]::ReadAllText($rule).Contains($usage)) { throw "The add-on's rule for the light and bar 27's differ: $rule lacks $usage" }
+  }
+}
 # The bars with a program of their own, under ReShade.
 $proxied = @{ 12 = @('twin_proxy', 'proxy.cpp'); 27 = @('twin_samples', 'samples.cpp') }
 $programOf = { param($name, $bar) if ($proxied.ContainsKey($bar)) { "$($proxied[$bar][0])$name" } else { "bounce_composite$name" } }

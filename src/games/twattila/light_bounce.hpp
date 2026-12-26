@@ -1637,15 +1637,17 @@ inline void TakeTwinBack(bool keeps_light) {
   std::vector<TwinPicture> pictures = twin.resolved;
   pictures.push_back({.original = twin.original, .texture = twin.texture, .read = twin.read});
   for (const TwinPicture& picture : pictures) {
-    if (!CloneIsOn(picture.original, picture.texture.Get())) continue;
     ComPtr<ID3D11Texture2D> light;
     reshade::api::device* owner = nullptr;
     std::vector<uint64_t> game_views;
     resource::GetResourceInfo({reinterpret_cast<uint64_t>(picture.original)}, [&](const resource::ResourceInfo& info) {
+      // CloneIsOn's question, in the same look: another thread may let it go between two.
+      if (info.destroyed || !info.clone_enabled || info.clone.handle != reinterpret_cast<uint64_t>(picture.texture.Get())) return;
       light = reinterpret_cast<ID3D11Texture2D*>(info.resource.handle);
       owner = info.device;
       game_views.assign(info.resource_view_handles.begin(), info.resource_view_handles.end());
     });
+    if (!light) continue;
     if (keeps_light && picture.read) {
       // The game's own has no unordered access: through a texture of its format that has.
       D3D11_TEXTURE2D_DESC desc = {};

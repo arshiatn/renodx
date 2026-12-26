@@ -345,8 +345,9 @@ static bool FlushResourceViewInDescriptorTable(
   return true;
 }
 
-// What an upgrade to `target` adds to a texture's usage. Not unordered access where it has samples: no API but Vulkan makes such a texture
-// (D3D11.3 functional spec 5.3.9; NVIDIA's KickstartRT_Sample_Main.cpp:142, `isUAV = sampleCount == 1`).
+// What an upgrade to `target` adds to a texture's usage. Not unordered access where it has samples: D3D11 makes no such texture (D3D11.3
+// functional spec 5.3.9; NVIDIA's KickstartRT_Sample_Main.cpp:142, `isUAV = sampleCount == 1`), D3D12 only where the device reports
+// WriteableMSAATexturesSupported.
 inline uint32_t AddedUsage(
     const utils::resource::ResourceUpgradeInfo& target,
     const reshade::api::resource_desc& desc,
