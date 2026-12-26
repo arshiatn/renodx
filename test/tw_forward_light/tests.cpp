@@ -335,6 +335,11 @@ void Bind(ID3D11ShaderReflection* reflection, float sun = 1.f, bool fog = true, 
           // The eye, and the camera's rectangle wide open (cb0[34]).
           std::ranges::copy(EYE, values.begin());
           if (rows > 34) std::ranges::copy(std::array{-1e9f, -1e9f, 1e9f, 1e9f}, values.begin() + 136);
+          // The view's depth axis (cb0[3]), of all the rows read by 96FA7D8D alone: turned round it is that shader's normal, so its parts
+          // are above 0 as the other normals'.
+          if (rows > 3) {
+            for (size_t axis = 12; axis < 15; ++axis) values[axis] = -values[axis];
+          }
         }
         if (light) {
           // The way of the sun's light, against the made-up normals, whose parts are above 0.
