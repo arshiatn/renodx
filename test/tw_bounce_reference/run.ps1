@@ -25,7 +25,7 @@ if ($TestBuild -eq '') { $TestBuild = Join-Path (Join-Path $env:USERPROFILE '.cl
 New-Item -ItemType Directory -Force -Path $TestBuild | Out-Null
 if ($Log -eq '') { $Log = Join-Path $TestBuild 'last_run.txt' }
 
-# The shader snapshot: src\games\twattila at $TraceCommit (git archive), its light_bounce.h the one the test compiles.
+# The shader snapshot: src\games\twattila at $TraceCommit (git archive).
 $snapshot = Join-Path $TestBuild "trace_$TraceCommit"
 if (-not (Test-Path -LiteralPath (Join-Path $snapshot 'src\games\twattila\light_bounce_trace.hlsli'))) {
   New-Item -ItemType Directory -Force -Path $snapshot | Out-Null
@@ -38,13 +38,16 @@ if (-not (Test-Path -LiteralPath (Join-Path $snapshot 'src\games\twattila\light_
   Remove-Item -LiteralPath $archive
 }
 $shaders = Join-Path $snapshot 'src\games\twattila'
-$snapshotHeader = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $shaders 'light_bounce.h')).Hash
-$compiledHeader = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $repairRoot 'src\games\twattila\light_bounce.h')).Hash
-# Line ends (git's checkout) and comments may differ, and the name of one float (91dc83c19's padding0, read by none of its shaders):
-# compare the code alone.
-$normalize = { param($path) ((Get-Content -Raw -LiteralPath $path) -replace "`r`n", "`n") -replace '[ \t]*//[^\n]*', '' -replace 'float units_per_metre;', 'float padding0;' -replace '\n(\s*\n)+', "`n" }
-if ($snapshotHeader -ne $compiledHeader -and (& $normalize (Join-Path $shaders 'light_bounce.h')) -ne (& $normalize (Join-Path $repairRoot 'src\games\twattila\light_bounce.h'))) {
-  throw "light_bounce.h at $TraceCommit is not the one tests.cpp compiles: LightBounceConstants may differ"
+# tests.cpp fills today's LightBounceConstants (--shipped's shaders read it too). The snapshot's shaders find their constants in it while
+# the snapshot's fields stand first in it, in their order; newer ones stand behind them, in place of its paddings, which none of its
+# shaders reads.
+$fields = { param($path)
+  $struct = [regex]::Match((Get-Content -Raw -LiteralPath $path), '(?s)\nstruct LightBounceConstants \{(.*?)\n\};').Groups[1].Value
+  [regex]::Matches($struct, '(?m)^[ \t]*(\w+[ \t]+\w+(\[\w+\])?);') | ForEach-Object { $_.Groups[1].Value } }
+$snapshotFields = @(& $fields (Join-Path $shaders 'light_bounce.h')) -notmatch '^float padding\d$'
+$compiledFields = @(& $fields (Join-Path $repairRoot 'src\games\twattila\light_bounce.h')) | Select-Object -First $snapshotFields.Count
+if ($snapshotFields.Count -eq 0 -or ($snapshotFields -join '; ') -cne ($compiledFields -join '; ')) {
+  throw "the fields of light_bounce.h at $TraceCommit do not stand first in the one tests.cpp compiles: its shaders would read other constants"
 }
 foreach ($file in 'light_bounce_trace.hlsli', 'bitmask.hlsli') {
   $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $shaders $file)).Hash.Substring(0, 8).ToLower()
