@@ -32,6 +32,9 @@ if ($Rows.Count -eq 0) {
     'case=soft route=nrd bed=1 move=1', 'case=soft route=nrd bed=1 colour=1', 'case=soft route=nrd start=apart', 'case=soft route=nrd idle=1',
     # The places' textures in turn: the copies' pictures written, once more, in turn, and the two planted faults of the turn.
     'case=turns places=1 write=1', 'case=turns places=1', 'case=turns places=3', 'case=turns places=3 fault=own_ground', 'case=turns places=3 fault=own_water',
+    # The light that bounces onto a solid late surface.
+    'case=bounce route=rr', 'case=bounce route=rr sharc=1', 'case=bounce route=rr reflect=1', 'case=bounce route=rr bed=1', 'case=bounce route=rr bed=1 reuse=1',
+    'case=bounce route=rr slope=1', 'case=bounce route=rr bed=1 fault=bed',
     'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion',
     'case=soft route=nrd bed=1 fault=turn', 'case=soft route=builtin bed=1 fault=turn', 'case=soft route=nrd idle=1 fault=idle', 'case=soft route=nrd start=apart fault=lost')
 }

@@ -14,7 +14,8 @@
  *   tests.exe <the game's shader files; The Dawnless Days' after a ";"> <src/games/twattila> bars | faults | time
  * Then R1 to R9, the fading rigid things (here "ropes"), for the solid group (tw_forward_light has its other 235 shaders): the game's three
  * builds and The Dawnless Days', their own bytes, into an RGBA16F texture; their own surface by their dark draw (R5), a blended draw (R6),
- * the first frame, after a pause too (R7), water and ropes in one frame (R8), the campaign map (R9).
+ * the first frame, after a pause too (R7), water and ropes in one frame (R8), the campaign map (R9), their surface in the bridge's textures
+ * and the light that bounces onto them (R10).
  * PLANTED: built with run.ps1's changed copy of late_light.hpp, whose places ask Planted().
  */
 
@@ -22,6 +23,7 @@
 
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
+#include <DirectXPackedVector.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -381,6 +383,7 @@ constexpr UINT STENCIL_REFERENCE = 5;
 constexpr std::array<float, 4> BLEND_FACTOR = {0.7f, 0.7f, 0.7f, 0.7f};
 
 // The host late_light asks, as the wiring gives it.
+constexpr std::array<float, 4> BOUNCED = {0.5f, 0.25f, 0.125f, 1.f};  // the helper's answer: the light the rays bring, everywhere
 struct HostState {
   late_light::Frame frame;
   uint32_t requests = 0;
@@ -426,6 +429,7 @@ bool HostTrace(ID3D11DeviceContext* native, uint32_t layer) {
   if (host_state.answer == HostState::NONE) return false;
   native->CopyResource(scene.visibility.texture.Get(), scene.answer_visibility.texture.Get());
   if (host_state.answer == HostState::GIVEN) native->CopyResource(scene.tint.texture.Get(), scene.answer_tint.texture.Get());
+  if (auto* const bounce = host_state.frame.textures.bounce_target; bounce != nullptr) native->ClearUnorderedAccessViewFloat(bounce, BOUNCED.data());
   return true;
 }
 
@@ -2330,6 +2334,66 @@ Result LakeHeight(double drawn_at) {
   }
   return {water_pixels > 1000000 && farthest <= 0.05, std::format("{} water pixels, at most {:.4f} units from {}", water_pixels, farthest, HEIGHT_OVER_SEA)};
 }
+// R10: with the bridge's own textures for a solid thing's surface its dark draw writes there (no texture of the group's own), the mix reads
+// it there, and the bounced light comes on: at most 3 codes from the picture without it + the rays' light x the strength x the diffuse colour
+// without the metal's share x what the fog in front lets through. Whatever the new textures held, the first frame shows a surface where a rope
+// is alone; each present leaves them without one.
+Result RopeBounced(const Rope& rope) {
+  constexpr float STRENGTH = 0.75f;
+  constexpr std::array<uint32_t, 2> HELD = {0x3F123456u, 0xFFFFFFFFu};
+  constexpr UINT DRAWN_BIND = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  late_light::Release();
+  MakeScene(FULL);
+  const auto without = LateRope(rope, 1, Between);
+  const Texture material = Make(WIDTH, HEIGHT, twattila::surface_export::FORMATS[twattila::surface_export::MATERIAL], DRAWN_BIND);
+  const Texture drawn = Make(WIDTH, HEIGHT, twattila::surface_export::FORMATS[twattila::surface_export::DRAWN], DRAWN_BIND);
+  const Texture bounce = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE);
+  const Texture sun = Make(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE);
+  context->UpdateSubresource(drawn.texture.Get(), 0, nullptr, std::vector(PIXELS, HELD).data(), WIDTH * sizeof(HELD), 0);
+  auto& textures = host_state.frame.textures;
+  textures.solid_surface[twattila::surface_export::MATERIAL] = {.target = material.rtv.Get(), .view = material.srv.Get()};
+  textures.solid_surface[twattila::surface_export::DRAWN] = {.target = drawn.rtv.Get(), .view = drawn.srv.Get()};
+  textures.bounce = bounce.srv.Get();
+  textures.bounce_target = bounce.uav.Get();
+  host_state.frame.sun = sun.srv.Get();
+  host_state.frame.bounce_strength = STRENGTH;
+  Result result = {true, ""};
+  for (const char* const frame : {"the first frame", "the next"}) {
+    std::vector<std::array<uint32_t, 4>> materials;
+    std::vector<std::array<uint32_t, 2>> depths;
+    const auto got = LateRope(rope, 1, Between, {}, [&] {
+      materials = Read<std::array<uint32_t, 4>>(material.texture.Get());
+      depths = Read<std::array<uint32_t, 2>>(drawn.texture.Get());
+    });
+    size_t surfaces = 0;
+    size_t held = 0;
+    size_t over = 0;
+    size_t brighter = 0;
+    int most = 0;
+    for (size_t at = 0; at < PIXELS; ++at) {
+      const auto surface = tw_test::UnpackForwardSurface(materials[at], depths[at]);
+      held += depths[at] == HELD ? 1 : 0;
+      surfaces += surface.depth != 0.f ? 1 : 0;
+      int codes = 0;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double added = (surface.depth != 0.f ? BOUNCED[channel] * double{STRENGTH} * surface.albedo[channel] * (1. - surface.reflectance) * surface.fog_share : 0.);
+        const float want = static_cast<float>(DirectX::PackedVector::XMConvertHalfToFloat(without[at][channel]) + added);
+        codes = std::max(codes, std::abs(HalfCode(got[at][channel]) - HalfCode(DirectX::PackedVector::XMConvertFloatToHalf(want))));
+        brighter += HalfCode(DirectX::PackedVector::XMConvertFloatToHalf(want)) > HalfCode(without[at][channel]) + 12 ? 1 : 0;
+      }
+      most = std::max(most, codes);
+      over += codes > 3 || got[at][3] != without[at][3] ? 1 : 0;
+    }
+    const auto left = Read<std::array<uint32_t, 2>>(drawn.texture.Get());
+    const size_t uncleared = std::ranges::count_if(left, [](const auto& texel) { return texel[0] != 0; });
+    const bool no_own = late_light::internal::objects.layers[twattila::dlaa_bridge::RT_LATE_SOLID].surface.front().texture == nullptr;
+    result.pass = result.pass && rope_scene.taken && over == 0 && held == 0 && surfaces > 100000 && brighter > 100000 && uncleared == 0 && no_own;
+    result.text += std::format("{}: {} pixels over 3 codes (at most {}), {} of {} surfaces' colours brighter by more than 12, {} as the memory was, {} left behind the present{}; ", frame, over, most, brighter,
+                               surfaces, held, uncleared, (no_own ? "" : ", a texture of the group's own"));
+  }
+  late_light::Release();
+  return result;
+}
 void Ropes() {
   late_light::Release();
   for (const auto& rope : ropes) {
@@ -2340,6 +2404,7 @@ void Ropes() {
   }
   rope_scene.first_cube = ropes[0].first_cube;
   Report("R9", "ropes on the campaign map", RopeOnMap(ropes[0]), false);
+  Report("R10", "ropes, the light that bounces onto them", RopeBounced(ropes[0]), false);
   Report("R3", "ropes, no answer in this frame", RopeNoAnswer(ropes[0], HostState::NONE), false);
   Report("R3", "ropes, an answer without a traced pixel", RopeNoAnswer(ropes[0], HostState::ALPHA_0), false);
   Report("R3", "ropes: an answer all in shadow taken for none", RopeNoAnswer(ropes[0], HostState::GIVEN), true);
@@ -2610,6 +2675,9 @@ void Faults() {
   plant("R7", "ropes: the frame that makes the textures left to the game", 19, [] { return RopeFirst(false); });
   plant("R7", "ropes: the frame after a pause left to the game", 19, [] { return RopeFirst(true); });
   plant("R7", "ropes: new textures not overwritten", 46, [] { return RopeFirst(false); });
+  plant("R10", "ropes: the bounce's strength left out", 47, [] { return RopeBounced(ropes[0]); });
+  plant("R10", "ropes: the surface not cleared at the present", 48, [] { return RopeBounced(ropes[0]); });
+  plant("R10", "ropes: the bridge's new textures not overwritten", 46, [] { return RopeBounced(ropes[0]); });
   plant("R8", "ropes and water as one group", 41, [] { return RopesAndWater(true); });
   plant("R8", "the ropes' picture taken for the ships' bodies", 44, [] { return RopesAndWater(false); });
   for (size_t water = SEA; water < waters.size(); ++water) {

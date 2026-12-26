@@ -1594,7 +1594,7 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= RT_LATE_BOUNCE_VERSION) return sizeof(Shared);
+  if (version >= 95) return sizeof(Shared);
   if (version >= MOVING_VERSION) return offsetof(Shared, rt_late_material);
   if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);
   if (version >= RT_FOG_MARCH_VERSION) return offsetof(Shared, rt_bounce_strength);
