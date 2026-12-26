@@ -79,6 +79,10 @@
 // 28. Smoke on the paths' first rays (rt_smoke_rays.hlsli SmokeAlong): sixteen cards of opacity 0.6 and light 1 round the picture's middle, over it half a
 //     ceiling in black and white strips, half an uneven sky: the light there within 1 % of the processor's integral, with ReSTIR GI and by
 //     the paths alone. And black smoke under a ceiling's underside: the light x 0.4 within 1 %. Planted inside it: the smoke's rays in the solids' scene.
+// 29. The haze and the smoke together: a black card 3 m up that covers half, before a white ceiling 6 m up and before the open sky. The paths alone, their
+//     one-ray and their general build: ray by ray the haze up to the card, and by half the hit in the whole way's haze (the sky, which has its fog in it).
+//     The reservoirs of RTXDI's ReSTIR GI and of the older one, with a history that looks its light up again: (the ceiling x half) through the whole
+//     way's haze. All within 1 %.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone | a part's number: it and its mutants alone]
@@ -817,6 +821,8 @@ int main(int argc, char** argv) {
   Pass rays_far;
   Pass one_ray;
   Pass one_ray_sharc;
+  Pass paths_general;
+  Pass older_reuse;
   const std::array<Pass*, 10> passes = {&made, &made_positions, &temporal_pass, &temporal_narrow, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass, &final_nrd, &final_fresh};
   struct PassSource {
     std::string file;
@@ -824,7 +830,7 @@ int main(int argc, char** argv) {
     Pass* pass;
   };
   const std::string helper = "src\\games\\twattila\\dlaa_helper\\";
-  const std::array<PassSource, 16> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
+  const std::array<PassSource, 18> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
                                               {"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {L"POSITIONS"}, &made_positions},
                                               {helper + "rt_gi_temporal.hlsl", {}, &temporal_pass},
                                               {helper + "rt_gi_temporal.hlsl", {L"CONTROL_BOIL_NARROW"}, &temporal_narrow},
@@ -839,13 +845,16 @@ int main(int argc, char** argv) {
                                               {helper + "rt_bounce.cs_6_5.hlsl", {}, &rays_nrd},
                                               {helper + "rt_bounce.cs_6_5.hlsl", {L"HIT_DISTANCE_WORLD"}, &rays_far},
                                               {helper + "rt_path.cs_6_5.hlsl", {L"PATH_ONE_SAMPLE"}, &one_ray},
-                                              {helper + "rt_path.cs_6_5.hlsl", {L"SHARC", L"SHARC_QUERY=1", L"PATH_ONE_SAMPLE"}, &one_ray_sharc}}};
+                                              {helper + "rt_path.cs_6_5.hlsl", {L"SHARC", L"SHARC_QUERY=1", L"PATH_ONE_SAMPLE"}, &one_ray_sharc},
+                                              {helper + "rt_path.cs_6_5.hlsl", {}, &paths_general},
+                                              {helper + "rt_path.cs_6_5.hlsl", {L"REUSE"}, &older_reuse}}};
   // Whether `mutant` changes `source`: the bridge's text in every pass, the moved surfaces' in the ray-traced ones, the paths', the
   // Rays step's and a pass's own in that one. The one ray's faults (part 25) in its own two passes alone, and theirs in no other part.
   const auto changes = [&](const Mutant& mutant, const PassSource& source) {
     const std::string changed = mutant.file;
     if (mutant.part == 25) return (changed == "rt_path.hlsli" && source.pass == &one_ray) || (changed == "rt_sharc_path.hlsli" && source.pass == &one_ray_sharc);
-    if (source.pass == &one_ray || source.pass == &one_ray_sharc) return false;
+    if (source.pass == &one_ray || source.pass == &one_ray_sharc || source.pass == &older_reuse) return false;
+    if (source.pass == &paths_general) return mutant.part == 29 && changed == "rt_path.hlsli";  // runs in part 29 alone
     const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
     if (changed == "rt_gi_bridge.hlsli") return is_pass;
     if (changed == "rt_surface_moved.hlsli" || changed == "rt_camera.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
@@ -900,7 +909,9 @@ int main(int argc, char** argv) {
     float ceiling = 2.f;                    // metres over the ground (Sample::Ceiling)
     uint32_t spatial_samples = UINT32_MAX;  // the host's
     float boil = -1.f;                      // the host's
-    Pass* traced = nullptr;                 // the paths in place of the made samples; paths_nrd: those alone, no reservoir
+    Pass* traced = nullptr;                 // the paths in place of the made samples; paths_nrd and paths_general: those alone, no reservoir
+    Pass* reuse = nullptr;                  // the older reuse behind paths_general: with reservoirs after all
+    bool nrd = false;                       // PATH_NRD: paths_nrd tells its rays' directions
     std::array<Float4, 4> hits_view = {};   // where they look a hit up in last frame's picture
   };
   uint32_t frame = 0;
@@ -979,8 +990,9 @@ int main(int argc, char** argv) {
       return filled;
     }();
     std::vector<Pass*> run = {(step.traced != nullptr) ? step.traced : &made, step.ray_traced ? &temporal_raytraced : &temporal_pass, step.ray_traced ? &spatial_raytraced : &spatial_pass, &final_pass};
-    const bool reused = step.traced != &paths_nrd;
+    const bool reused = step.reuse != nullptr || (step.traced != &paths_nrd && step.traced != &paths_general);
     if (!reused) run.resize(1);
+    if (step.reuse != nullptr) run = {step.traced, step.reuse};
     for (Pass* pass : run) {
       set(pass, "Settings", "frame", frame);
       set(pass, "Settings", "width", WIDTH);
@@ -991,11 +1003,11 @@ int main(int argc, char** argv) {
       set(pass, "Paths", "bounce_height", BOUNCE_HEIGHT);
       set(pass, "Paths", "bounce_scale", SCALE);
       set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | (reused ? PATH_REUSE : 0u) | PATH_AMBIENT | PATH_KEEP_CUBE | ((pass == step.traced) ? PATH_HISTORY_VALID : 0u) | (step.history ? PATH_REUSE_HISTORY : 0u) | ((parity != 0) ? PATH_REUSE_PARITY : 0u)
-                                               | (step.haze ? PATH_REFLECT_FOG : 0u));
+                                               | (step.haze ? PATH_REFLECT_FOG : 0u) | (step.nrd ? PATH_NRD : 0u));
       set(pass, "Paths", "bounce_range", step.range);
       set(pass, "Paths", "sky_range", step.range);
       set(pass, "Paths", "eye", step.eye);
-      if (pass != run.front()) std::memcpy(pass->mapped["GiPass"], &gi_pass, sizeof(gi_pass));
+      if (pass != run.front() && pass != step.reuse) std::memcpy(pass->mapped["GiPass"], &gi_pass, sizeof(gi_pass));
     }
     if (step.traced != nullptr) {
       set(step.traced, "Paths", "previous_view_projection", step.hits_view);
@@ -2247,14 +2259,69 @@ int main(int argc, char** argv) {
     return holds && std::abs(means[2] - means[0]) <= FURNACE_TOLERANCE && std::abs(means[3] - means[1]) <= FURNACE_TOLERANCE;
   };
 
+  // The parts with smoke (28, 29): the middle's texels, their rays' start over the ground (rt_scene.hlsli SurfaceOffset).
+  constexpr uint32_t PATCH = 64;  // texels
+  constexpr uint32_t PATCH_LEFT = (BOUNCE_WIDTH - PATCH) / 2;
+  constexpr uint32_t PATCH_TOP = (BOUNCE_HEIGHT - PATCH) / 2;
+  constexpr float MIDDLE_Z = 0.5f * BOUNCE_HEIGHT * TEXEL;
+  constexpr double START = 0.0029994224 + (0.001 * CAMERA_HEIGHT);
+  // What their paths look a hit up in: last frame's colour, `light` by the pixel's column, every place taken for the hit's.
+  struct HitsSeen {
+    ComPtr<ID3D12Resource> colour;
+    ComPtr<ID3D12Resource> places;
+  };
+  const auto hits_seen = [&](const std::function<float(size_t)>& light) {
+    const HitsSeen hits = {texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT), texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT)};
+    std::vector<Float4> texels(size_t{WIDTH} * HEIGHT);
+    for (size_t index = 0; index < texels.size(); ++index) {
+      const float there = light(index % WIDTH);
+      texels[index] = {there, there, there, 1.f};
+    }
+    fill(hits.colour.Get(), texels.data(), sizeof(Float4));
+    std::ranges::fill(texels, Float4{0.f, 0.f, 0.f, 2.0e6f});
+    fill(hits.places.Get(), texels.data(), sizeof(Float4));
+    return hits;
+  };
+  const auto smoke_scene = [&](const std::vector<std::array<float, 3>>& solids, const std::vector<tw_test::SmokeCard>& smoke) {
+    return tw_test::MakeSmokeScene(
+        device.Get(), list.Get(), solids, smoke, {0.f, 1.f, 0.f}, upload,
+        [&](uint64_t size, bool structure) {
+          return buffer(size, D3D12_HEAP_TYPE_DEFAULT, structure ? D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE : D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        },
+        execute);
+  };
+  const auto bind_paths = [&](Pass* pass, const Scene& scene, const tw_test::SmokeScene& smoke, const HitsSeen& hits, bool in_smoke_scene = true) {
+    const std::map<std::string, std::vector<ID3D12Resource*>> others = bound;
+    bound["previous_color"] = {hits.colour.Get()};
+    bound["previous_positions"] = {hits.places.Get()};
+    bound["records"] = {smoke.records.Get()};
+    bound["uv_pool"] = {smoke.uv_pool.Get()};
+    bound["position_pool"] = {smoke.position_pool.Get()};
+    if (in_smoke_scene) bound["smoke_scene"] = {smoke.tlas.Get()};
+    bind_pass(pass, scene.tlas.Get());
+    bound = others;
+  };
+  const auto fill_sun = [&](float over, float beside, float under) {
+    std::array<Float4, 16> texels = sun_texels;  // the haze's stay
+    texels[0] = {0.f, 1.f, 0.f, 0.f};
+    for (int face = 0; face < 6; ++face) texels[3 + face] = {beside, beside, beside, 1.f};
+    texels[5] = {over, over, over, 1.f};
+    texels[6] = {under, under, under, 1.f};
+    fill(sun.Get(), texels.data(), sizeof(Float4));
+  };
+  const auto patch_mean = [&]() {
+    std::vector<Float4> texels;
+    read(bounce.Get(), &texels, PATCH_LEFT, PATCH);
+    double sum = 0.0;
+    for (uint32_t index = PATCH_TOP * PATCH; index < (PATCH_TOP + PATCH) * PATCH; ++index) sum += texels[index].y;
+    return sum / (PATCH * PATCH);
+  };
+  constexpr uint32_t SMOKE_STORE_BOXES = 32u;  // rt_camera.hlsli
+
   // Smoke on the paths' first rays. The truth: the cosine's integral over the middle's texels on the processor, each card turned as the
   // game turns it.
   const auto part_smoke = [&]() {
-    constexpr uint32_t PATCH = 64;  // texels
-    constexpr uint32_t PATCH_LEFT = (BOUNCE_WIDTH - PATCH) / 2;
-    constexpr uint32_t PATCH_TOP = (BOUNCE_HEIGHT - PATCH) / 2;
-    constexpr float MIDDLE_Z = 0.5f * BOUNCE_HEIGHT * TEXEL;
-    constexpr double START = 0.0029994224 + (0.001 * CAMERA_HEIGHT);  // rt_scene.hlsli SurfaceOffset
     using Vector = std::array<double, 3>;
     const auto dot = [](const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); };
     const auto cross = [](const Vector& a, const Vector& b) { return Vector{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])}; };
@@ -2343,63 +2410,16 @@ int main(int argc, char** argv) {
       }
     }
 
-    // What the paths alone look a hit up in: last frame's colour by its x and z, half a metre a texel, every place taken for the hit's.
+    // Last frame's colour by the hit's x and z, half a metre a pixel.
     const std::array<Float4, 4> hits_view = {{{1.f / 960.f, 0.f, 0.f, 0.f}, {0.f, 0.f, -1.f / 540.f, 0.f}, {0.f, 0.f, 0.f, 1.f}, {0.f, 0.f, 0.f, 1.f}}};
-    const auto hits_colour = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    const auto hits_places = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    {
-      std::vector<Float4> texels(size_t{WIDTH} * HEIGHT);
-      for (size_t index = 0; index < texels.size(); ++index) {
-        const float light = ((index % WIDTH) % 8 < 4) ? 1.f : 0.f;
-        texels[index] = {light, light, light, 1.f};
-      }
-      fill(hits_colour.Get(), texels.data(), sizeof(Float4));
-      std::ranges::fill(texels, Float4{0.f, 0.f, 0.f, 2.0e6f});
-      fill(hits_places.Get(), texels.data(), sizeof(Float4));
-    }
-    const auto smoke_scene = [&](const std::vector<std::array<float, 3>>& solids, const std::vector<tw_test::SmokeCard>& smoke) {
-      return tw_test::MakeSmokeScene(
-          device.Get(), list.Get(), solids, smoke, {0.f, 1.f, 0.f}, upload,
-          [&](uint64_t size, bool structure) {
-            return buffer(size, D3D12_HEAP_TYPE_DEFAULT, structure ? D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE : D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-          },
-          execute);
-    };
-    const std::map<std::string, std::vector<ID3D12Resource*>> others = bound;
-    const auto bind_paths = [&](Pass* pass, const Scene& scene, const tw_test::SmokeScene& smoke, bool in_smoke_scene) {
-      bound["previous_color"] = {hits_colour.Get()};
-      bound["previous_positions"] = {hits_places.Get()};
-      bound["records"] = {smoke.records.Get()};
-      bound["uv_pool"] = {smoke.uv_pool.Get()};
-      bound["position_pool"] = {smoke.position_pool.Get()};
-      if (in_smoke_scene) bound["smoke_scene"] = {smoke.tlas.Get()};
-      bind_pass(pass, scene.tlas.Get());
-      bound = others;
-    };
-    const auto fill_sun = [&](float over, float beside, float under) {
-      std::array<Float4, 16> texels = {};
-      texels[0] = {0.f, 1.f, 0.f, 0.f};
-      texels[1] = {0.f, CAMERA_HEIGHT, 0.f, 1.f};
-      for (int face = 0; face < 6; ++face) texels[3 + face] = {beside, beside, beside, 1.f};
-      texels[5] = {over, over, over, 1.f};
-      texels[6] = {under, under, under, 1.f};
-      fill(sun.Get(), texels.data(), sizeof(Float4));
-    };
-    const auto patch_mean = [&]() {
-      std::vector<Float4> texels;
-      read(bounce.Get(), &texels, PATCH_LEFT, PATCH);
-      double sum = 0.0;
-      for (uint32_t index = PATCH_TOP * PATCH; index < (PATCH_TOP + PATCH) * PATCH; ++index) sum += texels[index].y;
-      return sum / (PATCH * PATCH);
-    };
+    const HitsSeen hits = hits_seen([](size_t column) { return (column % 8 < 4) ? 1.f : 0.f; });
     // The mean over the middle's texels: through ReSTIR GI, or the paths' own.
     const auto lit = [&](const Scene& scene, const tw_test::SmokeScene& smoke, bool reused, bool smoked, bool in_smoke_scene = true) {
       Pass* const pass = reused ? &paths : &paths_nrd;
-      bind_paths(pass, scene, smoke, in_smoke_scene);
+      bind_paths(pass, scene, smoke, hits, in_smoke_scene);
       set(pass, "Paths", "path_samples", 1u);
       set(pass, "Paths", "path_bounces", 1u);
-      set(pass, "Paths", "smoke_store", smoked ? 32u : 0u);  // rt_camera.hlsli SMOKE_STORE_BOXES
+      set(pass, "Paths", "smoke_store", smoked ? SMOKE_STORE_BOXES : 0u);
       const int settled = reused ? 32 : 0;
       const int frames = settled + (reused ? 96 : 64);
       double sum = 0.0;
@@ -2440,7 +2460,102 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 29> parts = {{{"0 the host's settings", part_settings},
+  const auto part_haze_and_smoke = [&]() {
+    constexpr double CARD = 3.0;
+    constexpr double CEILING = 6.0;
+    constexpr double COVERS = 0.5;
+    constexpr tw_haze::Place EYE = {0.0, CAMERA_HEIGHT, 0.0};
+    const HitsSeen hits = hits_seen([](size_t) { return 1.f; });
+    // Last frame's picture: the ground's points at their own pixels (the older reuse's history), whatever lies over it on the picture too.
+    const std::array<Float4, 4> hits_view = {{{2.f / (BOUNCE_WIDTH * TEXEL), 0.f, 0.f, 0.f}, {0.f, 0.f, -2.f / (BOUNCE_HEIGHT * TEXEL), 1.f}, {0.f, 0.f, 0.f, 1.f}, {0.f, 1000.f, 0.f, 1.f}}};
+    const std::vector<tw_test::SmokeCard> card_over = {{.middle = {0.f, CARD, MIDDLE_Z}, .side = {3000.f, 0.f, 0.f}, .up = {0.f, 0.f, 3000.f}, .opacity = COVERS, .colour = {}}};
+    const tw_test::SmokeScene under_ceiling = smoke_scene(level_corners(0.f, CEILING, 10.f, 3000.f, 3000.f), card_over);  // high_ceiling's corners
+    const tw_test::SmokeScene under_sky = smoke_scene(level_corners(0.f, -100.f, 0.f, 1.f, 1.f), card_over);
+    const auto prepare = [&](Pass* pass, const Scene& scene, const tw_test::SmokeScene& smoke) {
+      bind_paths(pass, scene, smoke, hits);
+      set(pass, "Paths", "path_samples", 1u);
+      set(pass, "Paths", "path_bounces", 1u);
+    };
+    const auto middle = [&](ID3D12Resource* source) {
+      std::vector<Float4> texels;
+      read(source, &texels, PATCH_LEFT, PATCH);
+      return texels;
+    };
+    fill_sun(2.f, 0.5f, 0.5f);
+    bool holds = true;
+
+    // The paths alone. The same rays without the smoke say what arrives then: the ceiling through the haze, or the sky.
+    for (const bool open : {false, true}) {
+      const Scene& scene = open ? far_below : high_ceiling;
+      std::vector<Float4> directions;  // the one-ray build's; the general build's are the same frame's
+      for (Pass* const pass : {&paths_nrd, &paths_general}) {
+        prepare(pass, scene, open ? under_sky : under_ceiling);
+        const auto light_of = [&](bool haze, bool smoke) {
+          frame = 100;
+          set(pass, "Paths", "smoke_store", smoke ? SMOKE_STORE_BOXES : 0u);
+          run_frame(scene, {.range = 1000.f, .history = false, .haze = haze, .traced = pass, .nrd = true, .hits_view = hits_view});
+          return middle(bounce.Get());
+        };
+        const std::vector<Float4> bare = light_of(false, false);
+        if (pass == &paths_nrd) directions = middle(nrd_direction.Get());
+        const std::vector<Float4> shown = light_of(true, true);
+        double worst = 0.0;
+        double bare_sum = 0.0;
+        double known_sum = 0.0;
+        double shown_sum = 0.0;
+        size_t rays = 0;
+        for (size_t index = 0; index < shown.size(); ++index) {
+          const tw_haze::Place direction = {directions[index].x, directions[index].y, directions[index].z};
+          if (!(direction[1] > 0.01)) continue;  // past the card's and the ceiling's edges
+          const tw_haze::Place start = {(static_cast<double>(PATCH_LEFT + (index % PATCH)) + 0.5 - (0.5 * BOUNCE_WIDTH)) * TEXEL, START, (static_cast<double>(index / PATCH) + 0.5) * TEXEL};
+          const double way = (CEILING - START) / direction[1];
+          const double whole = open ? bare[index].y
+                                    : tw_haze::Arriving(tw_haze::MISTY_HIGH, EYE, start, {start[0] + (direction[0] * way), CEILING, start[2] + (direction[2] * way)}, bare[index].y);
+          const double known = tw_haze::ArrivingPastCard(tw_haze::MISTY_HIGH, EYE, start, direction, (CARD - START) / direction[1], COVERS, whole);
+          worst = std::max(worst, std::abs((shown[index].y / known) - 1.0));
+          bare_sum += bare[index].y;
+          known_sum += known;
+          shown_sum += shown[index].y;
+          ++rays;
+        }
+        const bool close = worst <= 0.01 && rays > shown.size() * 99 / 100 && (open ? bare_sum > 0.5 * static_cast<double>(rays) : std::abs((bare_sum / static_cast<double>(rays)) - 1.0) <= 0.01);
+        std::printf("   the paths alone, %s build, before %s: %.4f against %.4f (%.4f without haze and smoke), the worst of %zu rays off by %.3f %%%s\n", (pass == &paths_nrd) ? "one-ray" : "general",
+                    open ? "the open sky" : "the ceiling", shown_sum / static_cast<double>(rays), known_sum / static_cast<double>(rays), bare_sum / static_cast<double>(rays), rays, 100.0 * worst,
+                    close ? "" : ", NOT within 1 %");
+        holds = holds && close;
+      }
+    }
+
+    // The reservoirs: the card's shade is in what they keep, the haze comes over it where they are shown.
+    double known = 0.0;
+    constexpr int PLACES = 5;
+    for (int place = 0; place < PLACES * PLACES; ++place) {
+      known += tw_haze::ArrivingFromPlane(tw_haze::MISTY_HIGH, EYE, {(((place % PLACES) + 0.5) / PLACES - 0.5) * PATCH * TEXEL, START, MIDDLE_Z + ((((place / PLACES) + 0.5) / PLACES - 0.5) * PATCH * TEXEL)}, CEILING, 1.0 - COVERS)
+               / (PLACES * PLACES);
+    }
+    bound_scene = nullptr;
+    for (const bool older : {false, true}) {
+      Pass* const pass = older ? &paths_general : &paths;
+      prepare(pass, high_ceiling, under_ceiling);
+      set(pass, "Paths", "smoke_store", SMOKE_STORE_BOXES);
+      if (older) prepare(&older_reuse, high_ceiling, under_ceiling);
+      double light = 0.0;
+      constexpr int SETTLED = 32;
+      constexpr int FRAMES = 128;
+      for (int index = 0; index < FRAMES; ++index) {
+        run_frame(high_ceiling, {.range = 1000.f, .ray_traced = true, .history = index > 0, .haze = true, .traced = pass, .reuse = older ? &older_reuse : nullptr, .hits_view = hits_view});
+        if (index >= SETTLED) light += patch_mean() / (FRAMES - SETTLED);
+      }
+      const bool close = std::abs((light / known) - 1.0) <= 0.01;
+      std::printf("   %s, before the ceiling: %.4f against %.4f%s\n", older ? "the older reuse" : "ReSTIR GI", light, known, close ? "" : ", NOT within 1 %");
+      holds = holds && close;
+    }
+    fill(sun.Get(), sun_texels.data(), sizeof(Float4));
+    bound_scene = nullptr;
+    return holds;
+  };
+
+  const std::array<std::pair<const char*, std::function<bool()>>, 30> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -2468,7 +2583,8 @@ int main(int argc, char** argv) {
                                                                                {"25 one ray beside a wall", part_one_ray},
                                                                                {"26 the campaign map", part_map},
                                                                                {"27 the furnace through the game's haze", part_haze},
-                                                                               {"28 smoke on the first rays", part_smoke}}};
+                                                                               {"28 smoke on the first rays", part_smoke},
+                                                                               {"29 the haze and the smoke together", part_haze_and_smoke}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -2478,6 +2594,17 @@ int main(int argc, char** argv) {
       {"the smoke's own light scaled with the sky", "rt_path.hlsli", "ray_light = ray_light * smoke + smoke_light / (open_way ? max(sky_calibration, 1.f / 3.f) : 1.f);",
        "ray_light = ray_light * smoke + smoke_light;", 28},
       {"flames in the Light Bounce", "rt_smoke_rays.hlsli", "inout float3 smoke_light, float flames = 0.f) {", "inout float3 smoke_light, float flames = 1.f) {", 28},
+      {"haze and smoke: a card's light never with its haze", "rt_path.hlsli", "smoke_kept = reuse && !(open_way && sky_apart);", "smoke_kept = true;", 29},
+      {"haze and smoke: the haze in what a reservoir keeps", "rt_path.hlsli", "smoke_kept = reuse && !(open_way && sky_apart);", "smoke_kept = false;", 29},
+      {"haze and smoke: none before the open sky", "rt_path.hlsli", "smoke_kept = reuse && !(open_way && sky_apart);", "smoke_kept = reuse || open_way;", 29},
+      {"haze and smoke: the whole way's haze over the hit and the smoke together", "rt_path.hlsli",
+       "((open_way ? sample_light : ThroughFog(sample_light, start, start + direction * first_distance)) * smoke + smoke_light)",
+       "(open_way ? shown_light : ThroughFog(shown_light, start, start + direction * first_distance))", 29},
+      {"haze and smoke: the light twice", "rt_path.hlsli", "* smoke + smoke_light) * first_weight;", "* smoke + smoke_light) * first_weight;\n    arriving += shown_light * first_weight;", 29},
+      {"haze and smoke: a kept light looked up again with the haze", "rt_path.hlsli", "ThroughSmoke(bounce ? light_now : ThroughFog(light_now, origin, hit), origin,",
+       "ThroughSmoke(ThroughFog(light_now, origin, hit), origin,", 29},
+      {"haze and smoke: the haze of what is shown under the smoke, not over it", "rt_gi_bridge.hlsli", "return ThroughFog(there, surface.position, surface.position + direction * sample_distance);",
+       "return 0.5f * ThroughFog(there / 0.5f, surface.position, surface.position + direction * sample_distance);", 29},  // the part's card covers half
       {"NRD: the paths' rays ended at the Light Bounce Range", "rt_path.hlsli", "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? NRD_RAY_REACH : 0.f;",
        "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? bounce_range : 0.f;", 20},
       {"the light past 1,000 m left out", "rt_path.hlsli", "(vertex != 0u || query.CommittedRayT() <= range);", "(vertex != 0u || query.CommittedRayT() <= min(range, 1000.f));", 24},

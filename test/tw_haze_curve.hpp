@@ -51,7 +51,14 @@ inline double Arriving(const Fog& fog, const Place& eye, const Place& start, con
   return (light * left) + (fog[0][0] * (1. - left));
 }
 
-// The same, the mean over a matte surface's directions, under or over a level plane at `height` that sends `light` everywhere.
+// What reaches `start` of the light `whole` that arrives there without the smoke, haze and all, when a black card `metres` down the way covers
+// `covers` of what lies behind it: the haze before the card whole, all the rest by what the card leaves.
+inline double ArrivingPastCard(const Fog& fog, const Place& eye, const Place& start, const Place& direction, double metres, double covers, double whole) {
+  const double before = Arriving(fog, eye, start, {start[0] + (direction[0] * metres), start[1] + (direction[1] * metres), start[2] + (direction[2] * metres)}, 0.);
+  return before + ((1. - covers) * (whole - before));
+}
+
+// The same as Arriving, the mean over a matte surface's directions, under or over a level plane at `height` that sends `light` everywhere.
 inline double ArrivingFromPlane(const Fog& fog, const Place& eye, const Place& start, double height, double light) {
   constexpr int STEPS = 1000;
   double sum = 0.;
