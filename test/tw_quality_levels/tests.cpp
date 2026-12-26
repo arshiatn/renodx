@@ -239,7 +239,7 @@ static bool WhatIsWritten() {
     const auto before = game->Values();
     page::WriteLevel(*page::level_state.page, level);
     const auto after = game->Values();
-    std::set<std::string> rows = {page::LEVEL_KEY, page::LEVEL_TABLE_KEY, "ssr_hierarchical"};
+    std::set<std::string> rows = {page::LEVEL_KEY, page::LEVEL_TABLE_KEY, page::LEVEL_REFLECTIONS_KEY, "ssr_hierarchical"};
     for (const Wanted& wanted : WANTED) {
       EXPECT(after.at(wanted.key) == wanted.values[level - 1]);
       rows.insert(wanted.key);
@@ -434,7 +434,7 @@ static bool WhatIsShown() {
     first->Move(LEVEL_HIGH);
     EXPECT(first->Value(REFLECTIONS) == 1.f && first->Value(RR) == 2.f && first->Value(EFFECTS) == 1.f);
   }
-  // Above Low the reflections' method is the player's.
+  // Above Low the reflections' method is the player's, and Low and back leaves the one it did not take.
   {
     NewFile(NVIDIA);
     const Game other(NVIDIA);
@@ -443,6 +443,9 @@ static bool WhatIsShown() {
     EXPECT(other.Shown() == "High");
     other.Move(LEVEL_ULTRA);
     EXPECT(other.Value(REFLECTIONS) == 0.f && other.Value("ssr_hierarchical") == 2.f && other.Shown() == "Ultra");
+    other.Move(LEVEL_LOW);
+    other.Move(LEVEL_HIGH);
+    EXPECT(other.Value(REFLECTIONS) == 0.f && other.Value("ssr_hierarchical") == 2.f && other.Shown() == "High");
   }
   // A click on a level holds the mouse for some draws. From Custom, whose place goes with the first of them, it stays that level.
   for (const auto& [level, name] : {std::pair{LEVEL_LOW, "Low"}, std::pair{LEVEL_MEDIUM, "Medium"}, std::pair{LEVEL_HIGH, "High"}, std::pair{LEVEL_ULTRA, "Ultra"}}) {
@@ -481,6 +484,26 @@ static bool WhatIsShown() {
   EXPECT(alone.Shown() == "High" && alone.Value(page::LEVEL_KEY) == LEVEL_NONE);
   alone.Move(LEVEL_LOW);
   EXPECT(alone.Shown() == "Low" && alone.Value(REFLECTIONS) == 0.f && alone.Value("ssr_hierarchical") == 0.f);
+  // Nothing ray-traced left and nothing to bring back: grey, as at every other level.
+  alone.Set(SHADOWS, 0.f);
+  EXPECT(!alone.Row()->is_enabled());
+  alone.Set(SHADOWS, 1.f);
+  alone.Move(LEVEL_HIGH);
+  EXPECT(alone.Shown() == "High" && alone.Value(REFLECTIONS) == 0.f && alone.Value("ssr_hierarchical") == 0.f);
+  // The same at a Low that took the reflections: the row is the way back to them.
+  {
+    NewFile(NVIDIA);
+    const Game left(NVIDIA);
+    const page::Bindings& b = *page::level_state.page;
+    left.Press("RT/PT");
+    left.Move(LEVEL_LOW);
+    page::ChooseShadows(page::SHADOW_GAME);
+    page::ChooseAo(b, page::AO_GAME);
+    page::ChooseGi(b, page::GI_OFF);
+    EXPECT(left.Row()->is_enabled() && left.Shown() == "Low");
+    left.Move(LEVEL_HIGH);
+    EXPECT(left.Shown() == "High" && left.Value(REFLECTIONS) == 1.f);
+  }
   // Another maker's card has no Ray Reconstruction to compare.
   NewFile(AMD);
   const Game amd(AMD, FSR);

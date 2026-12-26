@@ -72,8 +72,8 @@ $mutants = @(
   @{ N = 23; Gate = 4; File = 'graphics_page.hpp'; What = 'a level without its table''s number'
      Anchor = 'values.emplace_back(LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number));'
      Edit = 'if (tw_level_mutant != 23) values.emplace_back(LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number));' },
-  @{ N = 24; Gate = 1; File = 'graphics_page.hpp'; What = 'the row live with nothing ray-traced'; Anchor = 'return ray_traced() || level_state.Chosen() == LEVEL_LOW; };'
-     Edit = 'return ray_traced() || level_state.Chosen() == LEVEL_LOW || tw_level_mutant == 24; };' },
+  @{ N = 24; Gate = 1; File = 'graphics_page.hpp'; What = 'the row live with nothing ray-traced'; Anchor = 'return ray_traced() || level_state.took_reflections != 0.f; };'
+     Edit = 'return ray_traced() || level_state.took_reflections != 0.f || tw_level_mutant == 24 || (tw_level_mutant == 36 && level_state.Chosen() == LEVEL_LOW); };' },
   @{ N = 25; Gate = 0; File = 'rt_scene.hpp'; What = 'a saved 0 read as 1 bounce'; Anchor = "which holds these bounces already.`",`n          .min = 0.f,"
      Edit = "which holds these bounces already.`",`n          .min = (tw_level_mutant == 25 ? 1.f : 0.f)," },
   @{ N = 26; Gate = 4; File = 'rays_preset.hpp'; What = 'an RT/PT saved before the levels not known'; Anchor = 'struct LevelTable {'; Edit = 'struct LevelTable {' },
@@ -85,6 +85,10 @@ $mutants = @(
      Edit = 'FitsRow(b, row, level) || (tw_level_mutant != 29 && !RowActs(b, row.key, level));' },
   @{ N = 30; Gate = 0; File = 'rt_scene.hpp'; What = 'the two numbers of records turned round'; Anchor = 'std::array{32768u, 65536u, 0u}'
      Edit = 'std::array{(tw_level_mutant == 30 ? 65536u : 32768u), (tw_level_mutant == 30 ? 32768u : 65536u), 0u}' },
+  @{ N = 35; Gate = 3; File = 'graphics_page.hpp'; What = 'reflections turned on that Low never took'; Anchor = 'if (level_state.took_reflections != 0.f) {'
+     Edit = 'if (level_state.took_reflections != 0.f || tw_level_mutant == 35) {' },
+  # 36's edit is mutant 24's line.
+  @{ N = 36; Gate = 3; File = 'graphics_page.hpp'; What = 'the row live at a Low that took nothing'; Anchor = 'inline int CurrentLevel('; Edit = 'inline int CurrentLevel(' },
   @{ N = 31; Gate = 3; File = 'graphics_page.hpp'; What = 'the places made anew under a held mouse'; Anchor = 'if (!held) {'
      Edit = 'if (!held || tw_level_mutant == 31 || (tw_level_mutant == 32 && std::ranges::find(places, current) == places.end())) {' },
   # 32's edit is mutant 31's line.

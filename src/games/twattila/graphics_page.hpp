@@ -347,11 +347,13 @@ inline void ChooseReflections(int method) {
 
 constexpr const char* LEVEL_KEY = "RayTracingQuality";             // the level last chosen (QualityLevel); Custom is never saved
 constexpr const char* LEVEL_TABLE_KEY = "RayTracingQualityTable";  // the table its rows were written with; 0: no key yet
+constexpr const char* LEVEL_REFLECTIONS_KEY = "RayTracingQualityReflections";  // 1 at Low: it took the ray-traced reflections
 
-// RT/PT Quality's two saved rows, and what RunLevelRule needs. All of it on the present's thread, as the page.
+// RT/PT Quality's three saved rows, and what RunLevelRule needs. All of it on the present's thread, as the page.
 struct LevelState {
   float chosen = LEVEL_NONE;
   float table = 0.f;
+  float took_reflections = 0.f;
   bool rule_due = true;  // at the start and after each change of slot
   std::optional<Bindings> page;
 
@@ -394,8 +396,12 @@ inline void WriteLevel(const Bindings& b, int level) {
     } else if (row.key == REFLECTIONS_ROW) {
       if (level == LEVEL_LOW && ReflectionMethodOf(b) == REFLECTION_RAYS) {
         ChooseReflections(REFLECTION_HIERARCHICAL);
+        values.emplace_back(LEVEL_REFLECTIONS_KEY, 1.f);
       } else if (leaves_low) {
-        ChooseReflections(REFLECTION_RAYS);
+        if (level_state.took_reflections != 0.f) {
+          ChooseReflections(REFLECTION_RAYS);
+        }
+        values.emplace_back(LEVEL_REFLECTIONS_KEY, 0.f);
       }
     } else {
       values.emplace_back(row.key, value);
@@ -410,7 +416,7 @@ inline void WriteLevel(const Bindings& b, int level) {
 // offer a Medium that is High again once chosen.
 inline bool RowActs(const Bindings& b, std::string_view key, int level) {
   const int gi = GiMethodOf(b);
-  const bool rays_reflect = ReflectionMethodOf(b) == REFLECTION_RAYS || level_state.Chosen() == LEVEL_LOW;
+  const bool rays_reflect = ReflectionMethodOf(b) == REFLECTION_RAYS || level_state.took_reflections != 0.f;
   const bool can_reconstruct = dlaa_bridge::OnNvidia() && b.aa->method == 5.f && !dlaa_bridge::DlssRefused() && !dlaa_bridge::bridge.rr_refused;
   const float reconstruction = std::ranges::find(LEVEL_TABLES.front().rows, RECONSTRUCTION_ROW, &LevelRow::key)->values[level - 1];
   const bool reconstructs = can_reconstruct && (reconstruction != 0.f || gi == GI_UNIFIED);
@@ -1233,11 +1239,21 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .max = 9999.f,
       });
+      settings->push_back(new Setting{
+          .key = LEVEL_REFLECTIONS_KEY,
+          .binding = &level_state.took_reflections,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "RT/PT Quality's Reflections",
+          .section = section,
+          .max = 1.f,
+      });
       page.Keep(LEVEL_KEY);
       page.Keep(LEVEL_TABLE_KEY);
-      // Its places are made at each draw: the offered levels, the one in use, and Custom only while it is so. At Low with nothing left
-      // that is ray-traced it stays live: the way back to the reflections.
-      const auto live = [ray_traced] { return ray_traced() || level_state.Chosen() == LEVEL_LOW; };
+      page.Keep(LEVEL_REFLECTIONS_KEY);
+      // Its places are made at each draw: the offered levels, the one in use, and Custom only while it is so. At a Low that took the
+      // reflections it stays live with nothing left that is ray-traced: the way back to them.
+      const auto live = [ray_traced] { return ray_traced() || level_state.took_reflections != 0.f; };
       auto* quality = new Setting{
           .value_type = SettingValueType::CUSTOM,
           .label = "RT/PT Quality",
