@@ -66,6 +66,11 @@ namespace twattila::late_light {
 
 using Microsoft::WRL::ComPtr;
 
+struct SurfaceTexture {
+  ID3D11RenderTargetView* target = nullptr;
+  ID3D11ShaderResourceView* view = nullptr;
+};
+
 // The bridge's textures of the late request, all of one size, the display's (below 100% the view is their top-left corner).
 struct Textures {
   ID3D11RenderTargetView* depth_target = nullptr;  // R32_FLOAT, SV_Position.z
@@ -76,6 +81,9 @@ struct Textures {
   ID3D11ShaderResourceView* tint = nullptr;        // R8G8B8A8_UNORM: rgb 1 - the light's filter, a 1: traced in this request
   ID3D11UnorderedAccessView* tint_target = nullptr;
   ID3D11ShaderResourceView* bounce = nullptr;  // R16G16B16A16_FLOAT: rgb the light the rays bring to a solid thing, w above 0: traced in this request (null: none)
+  ID3D11UnorderedAccessView* bounce_target = nullptr;
+  // Where a solid thing's dark draws write its surface for that bounce (surface_export.hpp Target; null: into textures of the group's own).
+  std::array<SurfaceTexture, surface_export::TARGETS> solid_surface;
   UINT width = 0;
   UINT height = 0;
 };
@@ -205,11 +213,21 @@ struct Layer {
   AskAgain again;
   frame_history::Target dark;
   frame_history::Target light_copy;  // the light as the mix reads it
-  // A solid group's: what its dark draws write beside the light (surface_export.hpp). Cleared at the present: a target cleared right
-  // before a draw loses parts of it (R-2397), so the frame they are made in keeps the game's light.
+  // A solid group's: what its dark draws write beside the light (surface_export.hpp), where the bridge has no textures for it
+  // (Textures::solid_surface). Cleared at the present: a target cleared right before a draw loses parts of it (R-2397), so the frame
+  // they are made in keeps the game's light.
   std::array<frame_history::Target, surface_export::TARGETS> surface;
-  bool surface_cleared = false;
+  ID3D11RenderTargetView* cleared = nullptr;  // DRAWN's target since the last present, until its first draw
 };
+
+// Where a solid group's dark draws write its surface: the bridge's textures or its own.
+inline std::array<SurfaceTexture, surface_export::TARGETS> SolidSurface(const Textures& textures, const Layer& own) {
+  std::array<SurfaceTexture, surface_export::TARGETS> surface = textures.solid_surface;
+  if (surface.front().target == nullptr) {
+    std::ranges::transform(own.surface, surface.begin(), [](const auto& target) { return SurfaceTexture{.target = target.rtv.Get(), .view = target.srv.Get()}; });
+  }
+  return surface;
+}
 
 struct Objects {
   ComPtr<ID3D11Device> device;
@@ -253,7 +271,7 @@ struct Drawn {
   uint32_t pixel_shader = 0;
   Head head = Head::RIVER;
   uint32_t layer = 0;
-  std::array<ID3D11RenderTargetView*, 2> surface_targets = {};   // the bridge's late depth and surface
+  std::array<ID3D11RenderTargetView*, 2> surface_targets = {};   // the bridge's late depth and surface; a solid group's by surface_export::Target
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> shadow_views;  // t49 and t50 as they were bound
   ComPtr<ID3D11Buffer> lighting;  // the game's, where the pair goes without its ambient cube
   // The game's stencil test can refuse a pixel (the sea's: none inside a ship): both draws go before the game's, under its own depth
@@ -328,7 +346,8 @@ inline void DrawDarkAndSurface(const Arguments& arguments) {
   std::array<ID3D11RenderTargetView*, LIGHT_TARGETS> dark_targets = {};
   dark_targets[group.light_target] = own.dark.rtv.Get();
   if (group.solid) {
-    std::ranges::transform(own.surface, dark_targets.begin() + surface_export::FIRST_TARGET, [](const auto& target) { return target.rtv.Get(); });
+    static_assert(std::tuple_size_v<decltype(drawn.surface_targets)> == surface_export::TARGETS);
+    std::ranges::copy(drawn.surface_targets, dark_targets.begin() + surface_export::FIRST_TARGET);
     // A pixel the game's own rules refuse (its sample mask, alpha to coverage) has none of its depth, so the depth test alone tells.
     native->OMSetBlendState(nullptr, nullptr, UINT_MAX);
     native->PSSetConstantBuffers(constants_slot, 1, objects.face_rows.GetAddressOf());
@@ -493,11 +512,15 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   if (own.format != light_desc.Format) {
     own = {.format = light_desc.Format};
   }
-  if (!own.light_copy.srv) {
+  const bool own_surface = group.solid && textures.solid_surface.front().target == nullptr;
+  if (!own_surface) {
+    own.surface = {};
+  }
+  if (!own.light_copy.srv || (own_surface && !own.surface.front().rtv)) {
     if (own.again.Waits(frame.number)) return false;
     bool made = frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, light_desc.Format, &own.dark)
                 && frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, light_desc.Format, &own.light_copy);
-    for (size_t target = 0; group.solid && made && target < own.surface.size(); ++target) {
+    for (size_t target = 0; own_surface && made && target < own.surface.size(); ++target) {
       made = frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, surface_export::FORMATS[target], &own.surface[target]);
     }
     if (!made) {
@@ -511,7 +534,8 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
       return false;
     }
   }
-  if (group.solid && !own.surface_cleared && pending.frame != frame.number) return false;
+  const std::array<SurfaceTexture, surface_export::TARGETS> solid_surface = SolidSurface(textures, own);
+  if (group.solid && own.cleared != solid_surface[surface_export::DRAWN].target && pending.frame != frame.number) return false;
   const auto [whole_light, added] = objects.whole_light.try_emplace(pixel_shader);
   if (added) {
     const std::span<const uint8_t> code = host.whole_light(pixel_shader);
@@ -563,8 +587,9 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   if (first) {
     pending = {.frame = frame.number, .layer = layer, .light = light, .light_target = light_target, .depth = depth, .flags = flags};
     report.blended = blended;
+    host.before_shared_writes(native);
     if (group.solid) {
-      own.surface_cleared = false;
+      own.cleared = nullptr;
       // dxbc.hpp FACE_ROWS_SLOT's: a pixel's place from the eye is dot(row.xyz, float3(SV_Position.xy, 1)) x its view depth [NV: RTXDI
       // FullSample GBufferHelpers.hlsli:101-113 viewDepthToWorldPos]. From the eye a clip space's z has no share in the way.
       FaceRows face_rows = {};
@@ -574,7 +599,6 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
       }
       native->UpdateSubresource(objects.face_rows.Get(), 0, nullptr, &face_rows, 0, 0);
     } else {
-      host.before_shared_writes(native);
       constexpr std::array<float, 4> NONE = {};
       native->ClearRenderTargetView(textures.surface_target, NONE.data());
       if (blended) {
@@ -595,7 +619,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     return false;
   }
   ++report.draws;
-  drawn = {.native = native, .pixel_shader = pixel_shader, .head = head, .layer = layer, .surface_targets = {textures.depth_target, textures.surface_target}, .lighting = lighting, .tested_depth = tested_depth, .stencil_reference = stencil_reference};
+  drawn = {.native = native, .pixel_shader = pixel_shader, .head = head, .layer = layer, .surface_targets = {group.solid ? solid_surface[surface_export::MATERIAL].target : textures.depth_target, group.solid ? solid_surface[surface_export::DRAWN].target : textures.surface_target}, .lighting = lighting, .tested_depth = tested_depth, .stencil_reference = stencil_reference};
   if (no_ambient != nullptr) {
     native->PSSetConstantBuffers(surface_export::LightingSlot(pixel_shader), 1, &no_ambient);
   }
@@ -647,6 +671,7 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   const Layer& own = objects.layers[late.layer];
   report.trigger = trigger;
   const Textures& textures = frame.textures;
+  const std::array<SurfaceTexture, surface_export::TARGETS> solid_surface = SolidSurface(textures, own);
   host.restore_bindings(native);
   const particle_history::DrawState kept(native);
   // The late surfaces' targets are read from here on.
@@ -654,7 +679,7 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   if (objects.depth_copy) native->CopyResource(objects.depth_copy.Get(), late.depth.Get());
   host.before_shared_writes(native);
   if (group.solid) {
-    const std::array<ID3D11ShaderResourceView*, 3> drawn_views = {own.surface[surface_export::MATERIAL].srv.Get(), own.surface[surface_export::DRAWN].srv.Get(), objects.depth_view.Get()};
+    const std::array<ID3D11ShaderResourceView*, 3> drawn_views = {solid_surface[surface_export::MATERIAL].view, solid_surface[surface_export::DRAWN].view, objects.depth_view.Get()};
     const std::array<ID3D11RenderTargetView*, 2> surface_targets = {textures.depth_target, textures.surface_target};
     BindFullScreen(native, frame.render_size);
     native->PSSetShader(objects.unpack.Get(), nullptr, 0);
@@ -667,6 +692,9 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   // An old answer never shows: the helper writes alpha 1 where it traced.
   constexpr std::array<float, 4> NOT_TRACED = {};
   native->ClearUnorderedAccessViewFloat(textures.tint_target, NOT_TRACED.data());
+  if ((late.flags & BOUNCE) != 0 && textures.bounce_target != nullptr) {
+    native->ClearUnorderedAccessViewFloat(textures.bounce_target, NOT_TRACED.data());
+  }
   report.answered = host.trace(native, late.layer);
   ID3D11ShaderResourceView* const smoke = report.answered ? host.smoke(native, textures.depth) : nullptr;
   native->CopyResource(own.light_copy.texture.Get(), late.light.Get());
@@ -674,7 +702,7 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   const std::array<ID3D11ShaderResourceView*, 14> views = {
       own.light_copy.srv.Get(), frame.occlusion, frame.tint, textures.surface, textures.depth,
       objects.depth_view.Get(), own.dark.srv.Get(), textures.visibility, textures.tint, smoke,
-      own.surface[surface_export::MATERIAL].srv.Get(), own.surface[surface_export::DRAWN].srv.Get(), textures.bounce, frame.sun};
+      solid_surface[surface_export::MATERIAL].view, solid_surface[surface_export::DRAWN].view, textures.bounce, frame.sun};
   static_assert(COMBINE_VIEWS_SLOT + std::tuple_size_v<decltype(views)> == particle_history::KEPT_VIEWS, "the views DrawState puts back");
   BindFullScreen(native, frame.render_size);
   native->PSSetShader(objects.combine.Get(), nullptr, 0);
@@ -771,13 +799,15 @@ inline void OnPresent() {
       if (internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number) {
         own = {};
       }
-      const auto& drawn = own.surface[surface_export::DRAWN];
-      if (!drawn.rtv || own.surface_cleared) continue;
+      if (!internal::GROUPS[layer].solid || own.format == DXGI_FORMAT_UNKNOWN) continue;
+      ID3D11RenderTargetView* const drawn = internal::SolidSurface(frame.textures, own)[surface_export::DRAWN].target;
+      if (drawn == nullptr || own.cleared == drawn) continue;
       ComPtr<ID3D11DeviceContext> native;
       internal::objects.device->GetImmediateContext(native.GetAddressOf());
+      internal::host.before_shared_writes(native.Get());
       constexpr std::array<float, 4> NOT_DRAWN = {surface_export::NOT_DRAWN};
-      native->ClearRenderTargetView(drawn.rtv.Get(), NOT_DRAWN.data());
-      own.surface_cleared = true;
+      native->ClearRenderTargetView(drawn, NOT_DRAWN.data());
+      own.cleared = drawn;
     }
   }
   if (!internal::waiting.exchange(false, std::memory_order_relaxed)) return;

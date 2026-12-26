@@ -70,7 +70,8 @@ namespace twattila::dlaa_bridge {
 // v91 (R-2412): the Light Bounce's Strength for the helper, at the block's end (rt_bounce_strength).
 // v94 (R-2386): the surfaces of what moves, behind the placed draws' in <name>_materials, whose layout changes with it, and
 // the values of its corners, at the block's end (rt_moving_values).
-constexpr uint32_t VERSION = 94;
+// v95 (R-3372): the bounced light on the solid late surfaces, its two textures in and one out, at the block's end (rt_late_material).
+constexpr uint32_t VERSION = 95;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -81,6 +82,7 @@ constexpr uint32_t ROOM_VERSION = 84;  // its own landing's number; a later one 
 constexpr uint32_t GROUND_VERSION = 86;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MOVING_VERSION = 94;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_FOG_MARCH_VERSION = 90;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t RT_LATE_BOUNCE_VERSION = 95;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -1502,6 +1504,14 @@ struct Shared {
   uint32_t rt_moving_surface_count = 0;
   uint32_t rt_moving_padding = 0;
   uint64_t rt_moving_values = 0;
+  // RT_LATE_BOUNCE_VERSION: the light that bounces onto the solid late surfaces, by the paths of the same frame's Light Bounce request
+  // started from them. All three of the late textures' size, or 0: none. The add-on's draws write the first two (surface_export.hpp
+  // Target, read by forward_surface.hlsli), and the add-on clears the third before each request that asks.
+  uint64_t rt_late_material = 0;  // R32G32B32A32_UINT
+  uint64_t rt_late_drawn = 0;     // R32G32_UINT
+  uint64_t rt_late_bounce = 0;    // R16G16B16A16_FLOAT: rgb as rt_bounce's, w 1: traced in this request (0: no answer)
+  uint32_t rt_late_bounced = 0;   // this late request asks it (RT_LATE_SOLID's alone)
+  uint32_t rt_late_bounce_fill = 0;
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1584,7 +1594,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 94) return sizeof(Shared);
+  if (version >= RT_LATE_BOUNCE_VERSION) return sizeof(Shared);
+  if (version >= MOVING_VERSION) return offsetof(Shared, rt_late_material);
   if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);
   if (version >= RT_FOG_MARCH_VERSION) return offsetof(Shared, rt_bounce_strength);
   if (version >= 89) return offsetof(Shared, rt_fog_march);
@@ -1705,7 +1716,9 @@ static_assert(SharedBytes(RT_FOG_MARCH_VERSION) == offsetof(Shared, rt_air_fill)
               "v91 starts right after v90's block in both builds");
 static_assert(SharedBytes(RT_BOUNCE_STRENGTH_VERSION) == offsetof(Shared, rt_bounce_strength_fill) + sizeof(uint32_t),
               "v94 starts right after v91's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
+static_assert(SharedBytes(MOVING_VERSION) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
+              "v95 starts right after v94's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_late_bounce_fill) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

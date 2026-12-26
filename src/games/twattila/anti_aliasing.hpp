@@ -212,6 +212,7 @@ struct Settings {
   bool water_lobe = false;  // Far Water From Waves' texture in the set (dlaa_bridge PrepareOptions::water_lobe)
   bool fog_march = false;  // the fog march's picture in the set (dlaa_bridge PrepareOptions::fog_march)
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
+  bool late_bounce = false;  // with it: the bounce on its solid things (dlaa_bridge PrepareOptions::late_bounce)
   // Torch light for smoke in the set, its cells (dlaa_bridge PrepareOptions::volume_cells; rt_scene.hpp Configure).
   std::array<uint32_t, 3> volume_cells = {};
   bool volume_sun = false;  // the sun's share for smoke alone (PrepareOptions::volume_sun)
@@ -2170,6 +2171,7 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
        .fog_smoke = settings.fog_smoke,
        .fsr_masks = settings.method == Method::FSR && !fsr_masks_shader.empty(),
        .late_light = settings.late_light,
+       .late_bounce = settings.late_bounce,
        .water_lobe = settings.water_lobe,
        // Of the frame that will be traced, where its size is known before the set is made.
        .volume_cells = (settings.render_size_inputs && settings.volume_quality != 0 && BeforeToneMap(settings))

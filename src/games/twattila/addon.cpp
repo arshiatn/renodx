@@ -2721,6 +2721,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     aa_settings.late_guides = true;
     // The water's own sun shadow (late_light.hpp): its textures in the bridge.
     aa_settings.late_light = rt_settings.shadows_only;
+    aa_settings.late_bounce = rt_settings.light_bounce && rt_settings.path_tracing && twattila::surface_export::Asked();
     aa_settings.bounce_textures = rt_settings.light_bounce || rt_settings.reflections;
     aa_settings.light_mask = rt_settings.local_lights;
     aa_settings.tint = rt_settings.coloured_shadows;
@@ -5918,6 +5919,7 @@ bool AttachAddon() {
           const std::shared_lock lock(runtime.mutex);
           // As the forward passes at t49 (rt_scene.hpp OnShadowReaderDraw).
           auto* const smoked = twattila::smoke_map::Dimmed();
+          const bool bounced = twattila::rt_scene::internal::LateBounceNow();
           return twattila::late_light::Frame{
               .number = runtime.frame,
               .shadows_only = twattila::rt_scene::internal::active.load(std::memory_order_relaxed) && runtime.settings.shadows_only,
@@ -5929,11 +5931,16 @@ bool AttachAddon() {
               .camera = {runtime.positions.camera[0], runtime.positions.camera[1], runtime.positions.camera[2]},
               .clip_to_eye = (runtime.eye[3] != 0.f ? runtime.positions.inverse_view_projection : std::array<float, 16>{}),
               .ambient_replaced = twattila::rt_scene::internal::PathsReplaceAmbientNow(),
+              .bounce_strength = runtime.bounce_strength,
               .sun = bridge.rt_sun.srv.Get(),
               .textures = {.depth_target = bridge.rt_late_depth.rtv.Get(), .depth = bridge.rt_late_depth.srv.Get(),
                            .surface_target = bridge.rt_late_surface.rtv.Get(), .surface = bridge.rt_late_surface.srv.Get(),
                            .visibility = bridge.rt_late_visibility.srv.Get(), .tint = bridge.rt_late_tint.srv.Get(),
-                           .tint_target = bridge.rt_late_tint.uav.Get(), .width = bridge.width, .height = bridge.height}};
+                           .tint_target = bridge.rt_late_tint.uav.Get(), .bounce = (bounced ? bridge.rt_late_bounce.srv.Get() : nullptr),
+                           .bounce_target = bridge.rt_late_bounce.uav.Get(),
+                           .solid_surface = {{{.target = bridge.rt_late_material.rtv.Get(), .view = bridge.rt_late_material.srv.Get()},
+                                              {.target = bridge.rt_late_drawn.rtv.Get(), .view = bridge.rt_late_drawn.srv.Get()}}},
+                           .width = bridge.width, .height = bridge.height}};
         },
         .whole_light = twattila::screen_space_shadows::WholeLight,
         .before_shared_writes = twattila::dlaa_bridge::BeforeSharedWrites,
@@ -5946,7 +5953,8 @@ bool AttachAddon() {
             request = {.frame = runtime.frame,
                        .size = {runtime.positions.size[0], runtime.positions.size[1]},
                        .inverse_view_projection = runtime.positions.inverse_view_projection,
-                       .layer = layer};
+                       .layer = layer,
+                       .bounced = layer == twattila::dlaa_bridge::RT_LATE_SOLID && twattila::rt_scene::internal::LateBounceNow()};
             denoised = twattila::rt_scene::internal::NrdAsked(runtime.settings);
           }
           if (denoised) twattila::anti_aliasing::WriteLateGuides(native, layer == twattila::dlaa_bridge::RT_LATE_WATER);

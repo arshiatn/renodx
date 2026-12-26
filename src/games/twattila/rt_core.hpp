@@ -2002,6 +2002,7 @@ struct Runtime {
   uint64_t fog_march_frame = UINT64_MAX;    // the frame whose trace counts and asked for the fog march
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
+  float bounce_strength = 0.f;            // what its draw puts it on with (torch_pair::SunDraw::strength)
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
   std::vector<std::array<float, 4>> bounced_lights;  // the lights whose own light it holds (lights_in_bounce 1), else none
   bool bounce_sh_asked = false;           // this frame's request asked RT_SCENE_BOUNCE_SH
@@ -2348,6 +2349,15 @@ inline bool RaysBounceLately() {
 // rays can be shown after all (KeepGameAmbient). Under the lock.
 inline bool PathsReplaceAmbientNow() {
   return runtime.paths_replace;
+}
+
+// Whether this frame's paths can start once more from the solid things the game draws after them (late_light.hpp): never while the
+// paths' sky and the game's ambient light would both be on them (a held bounce, TraceLightBounce), and under Ray Reconstruction alone,
+// which cleans the finished picture: under NRD each such layer wants a REBLUR of its own [NV: RTXPT Sample.cpp:3598-3633]. Under the lock.
+inline bool LateBounceNow() {
+  const auto& bridge = dlaa_bridge::bridge;
+  return runtime.bounced_frame == runtime.frame && runtime.settings.path_tracing && runtime.path_ambient_on == runtime.paths_replace && bridge.reconstructing
+         && !bridge.nrd_ask_bounce;
 }
 
 // The rays traced this frame or the last; the last alone not while this frame's picture will wait (masks_wait). Under the lock.
@@ -7902,6 +7912,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   PublishAmbientReplaced();
   runtime.bounce_scale = scale;
   runtime.bounce_size = {width, height};
+  runtime.bounce_strength = draw.strength;
   if (held != nullptr) {
     *held = hold && (!resolved || from_history);
     if (*held && resolved) {
