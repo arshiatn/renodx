@@ -4990,6 +4990,8 @@ static void TestSurface() {
   const size_t place_at = host.vertex_offsets.at("POSITION0") / 4;
   for (size_t index = 0; index < 3; ++index) {
     std::ranges::copy(PLACES[index], vertex.begin() + static_cast<std::ptrdiff_t>((index * host.vertex_stride / 4) + place_at));
+    // How much of it is there, in whole thousandths (0xDF98CBDF: its alpha = the picture's x floor(w) / 1000).
+    vertex[((index * host.vertex_stride) + host.vertex_offsets.at("POSITION4")) / 4 + 3] = 900.5f;
   }
   const auto vertices = MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data());
   const std::array<Rows, 3> placed = {At(0.0, 1.0, 5.0, 0.3), At(2.0, 1.0, 5.0, 0.3), At(-4.0, 1.0, -8.0)};
@@ -5051,7 +5053,8 @@ static void TestSurface() {
     Start(&host, RIGID_SM3);
     surfaces_on = surfaces;
     time_now = 1.f;
-    for (const UINT instance : {0u, 1u}) {
+    // The frame the surface's targets are made in keeps none: what the next one draws must be gone in the last.
+    for (const UINT instance : {0u, 0u, 1u}) {
       begin(static_cast<int>(instance));
       bind();
       draw(instance);
@@ -5082,7 +5085,7 @@ static void TestSurface() {
   Check(without == with, "T-SURFACE L1 the game's target, the motion and its depth unchanged",
         std::format("{:016x} {:016x} {:016x}, with the surface {:016x} {:016x} {:016x}", without[0], without[1], without[2], with[0], with[1], with[2]));
 
-  // L1's second half: the shader's own material of the second frame's draw.
+  // L1's second half: the shader's own material of the last frame's draw.
   const auto kept = om::Surface(frame_number);
   Check(std::ranges::none_of(kept, [](const auto& view) { return view == nullptr; }), "T-SURFACE the frame's surface is there");
   std::array<ComPtr<ID3D11Texture2D>, 4> truths;
@@ -5548,6 +5551,7 @@ static void TestPortrait() {
   std::ranges::generate(noise, random);
   const auto flat = texture(SIDE, SIDE, 1, DXGI_FORMAT_R8G8B8A8_UNORM, noise.data(), SIDE * 4);
   const auto cube = texture(SIDE, SIDE, 6, DXGI_FORMAT_R8G8B8A8_UNORM, noise.data(), SIDE * 4);
+  const auto decals = texture(SIDE, SIDE, 4, DXGI_FORMAT_R8G8B8A8_UNORM, noise.data(), SIDE * 4);  // an array
   std::vector<float> numbers(size_t{4096} * 4);
   std::ranges::generate(numbers, [&] { return std::uniform_real_distribution<float>(0.1f, 0.9f)(random); });
   const auto pixel_constants = MakeBuffer(static_cast<UINT>(numbers.size() * 4), D3D11_BIND_CONSTANT_BUFFER, numbers.data());
@@ -5622,8 +5626,8 @@ static void TestPortrait() {
               ID3D11SamplerState* const sampler = ((input.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0 ? compared.Get() : smooth.Get());
               context->PSSetSamplers(slot, 1, &sampler);
             } else {
-              Require(input.Type == D3D_SIT_TEXTURE && (input.Dimension == D3D_SRV_DIMENSION_TEXTURE2D || input.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE), "a figure's input");
-              ID3D11ShaderResourceView* const view = (input.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE ? cube.Get() : flat.Get());
+              Require(input.Type == D3D_SIT_TEXTURE && (input.Dimension == D3D_SRV_DIMENSION_TEXTURE2D || input.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY || input.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE), "a figure's input");
+              ID3D11ShaderResourceView* const view = (input.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE ? cube : (input.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY ? decals : flat)).Get();
               context->PSSetShaderResources(slot, 1, &view);
             }
           }

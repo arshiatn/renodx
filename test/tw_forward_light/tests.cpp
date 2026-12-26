@@ -239,9 +239,15 @@ Drawn main(uint id : SV_VertexID) {{
   }
   ComPtr<ID3D11ShaderReflection> packed;
   Require(D3DReflect(compiled->GetBufferPointer(), compiled->GetBufferSize(), IID_PPV_ARGS(packed.GetAddressOf())), "a vertex shader's reflection");
+  packed->GetDesc(&desc);
   for (const auto& input : inputs) {
-    D3D11_SIGNATURE_PARAMETER_DESC output = {};
-    if (FAILED(packed->GetOutputParameterDescBySemantic(input.SemanticName, input.SemanticIndex, &output)) || output.Register != input.Register || output.Mask != input.Mask) {
+    bool placed = false;
+    for (UINT at = 0; at < desc.OutputParameters; ++at) {
+      D3D11_SIGNATURE_PARAMETER_DESC output = {};
+      Require(packed->GetOutputParameterDesc(at, &output), "an output");
+      placed = placed || (_stricmp(output.SemanticName, input.SemanticName) == 0 && output.SemanticIndex == input.SemanticIndex && output.Register == input.Register && output.Mask == input.Mask);
+    }
+    if (!placed) {
       std::printf("  %08X: %s%u is not where the pixel shader reads it\n", row.hash, input.SemanticName, input.SemanticIndex);
       return nullptr;
     }
