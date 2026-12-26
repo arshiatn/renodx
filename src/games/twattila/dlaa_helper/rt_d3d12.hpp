@@ -2900,9 +2900,10 @@ class RtScene12 {
     static const long test_refused_at = TestRemovalAt(L"RENODX_TW_TEST_OPEN_REFUSED");
     static long test_openings = 0;
     const auto open_as = [&](uint64_t handle, const IID& iid, void** object) {
-      const bool test_refuses = ++test_openings == std::abs(test_refused_at);
-      const HRESULT result = (test_refuses ? (test_refused_at > 0 ? E_OUTOFMEMORY : E_ACCESSDENIED)
-                                           : device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), iid, object));
+      HRESULT result = (test_refused_at > 0 ? E_OUTOFMEMORY : E_ACCESSDENIED);
+      if (++test_openings != std::abs(test_refused_at)) {
+        result = device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), iid, object);
+      }
       if (SUCCEEDED(opened)) {
         opened = result;
       }

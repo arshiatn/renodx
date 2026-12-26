@@ -29,6 +29,8 @@
 //           The last rows plant a fault each and must miss the bar: the shared textures counted twice, the others left out, the room in
 //           our own chunks left out, Windows' budget left out, the card asked in every list.
 //   other   a block of every older version, of the next one and of another size: not opened, nothing begun for it.
+//   side    a texture of 4096 x 4096 whose finest mip every ray asks for, room for all of it, sized by Remix's policy: 2048 x 2048 on a
+//           card of 8 GB or less (SetLargestSide), all of it on every other one, and on both for an opacity source.
 //   random  up to 8 events over 45 lists and what a row may have beside them (Arm), all from the seed: the bars of the rows.
 //   found   the random rows that showed a fault once.
 // table.exe [threads] [every so many of the rows] [from this row on; after 0 the rows alone] [only rows with this event]
@@ -1042,6 +1044,28 @@ std::string First(uint32_t number, uint32_t process, bool trace) {
   return world.broken;
 }
 
+constexpr uint32_t SIDE_ROWS = 4;
+std::string Side(uint32_t number, uint32_t process, bool trace) {
+  const bool small_card = number % 2 != 0;
+  const bool opacity = number >= 2;
+  World world(process, 32768 * MIB);
+  world.trace = trace;
+  world.manager->test_targets_ = false;
+  world.manager->SetLargestSide(small_card ? 2048 : 0);
+  world.Add({.width = 4096, .height = 4096, .mips = 13, .keep_top = opacity});
+  for (uint32_t list = 0; list < 200; ++list) {
+    for (auto& readback : world.manager->readbacks_) {
+      if (readback.data != nullptr) {
+        const_cast<uint32_t*>(readback.data)[size_t{world.textures[0].id} * HIT_TEXTURE_FEEDBACK_LEVELS] = 1000;
+      }
+    }
+    world.Step();
+  }
+  if (world.End(0) != ((small_card && !opacity) ? 1 : 0)) world.Broke("the wrong finest mip: " + std::to_string(world.End(0)));
+  world.Close();
+  return world.broken;
+}
+
 // What is taken on a card, in MiB: the numbers of stored plays, or made up beside them (N\vrm2\result.md has their sources).
 struct Taken {
   uint64_t card = 0;
@@ -1222,7 +1246,7 @@ int main(int count, char** arguments) {
     std::function<std::string(uint32_t number, uint32_t process, bool trace)> play;
   };
   const std::array groups = {Group{"probes", PROBE_ROWS, Probes}, Group{"ahead", AHEAD_ROWS, Ahead}, Group{"jitter", AHEAD_ROWS, Jitter}, Group{"refused", REFUSED_ROWS, Refused}, Group{"first", FIRST_ROWS, First},
-                             Group{"other", OTHER_ROWS, Other}, Group{"budget", BUDGET_ROWS + BUDGET_FAULTS.size(), BudgetRow},
+                             Group{"side", SIDE_ROWS, Side}, Group{"other", OTHER_ROWS, Other}, Group{"budget", BUDGET_ROWS + BUDGET_FAULTS.size(), BudgetRow},
                              Group{"random", 6000, [](uint32_t number, uint32_t process, bool trace) { return Random(number, process, std::nullopt, trace); }},
                              Group{"found", FOUND.size(), [](uint32_t number, uint32_t process, bool trace) { return Random(FOUND[number].first, process, FOUND[number].second, trace); }}};
   if (const auto group = std::ranges::find(groups, mode, &Group::name); group != groups.end()) {

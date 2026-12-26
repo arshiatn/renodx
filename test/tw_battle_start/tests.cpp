@@ -108,6 +108,7 @@ struct Menus {
   bool rays = false;
   DXGI_FORMAT generated = DXGI_FORMAT_UNKNOWN;
   std::array<UINT, 2> input = {};  // the shared inputs' size and the frame's; {0, 0}: the display's, input_percent of it drawn
+  uint32_t places = 1;             // the pictures the pixels' places take turns in
   UINT input_percent = 50;
   uint32_t preset = 12;  // DLSS's
   float exposure = 0.f;
@@ -148,7 +149,7 @@ struct Menus {
   }
   bool Prepare() {
     return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false, upscaler, bridge_api::FG_BACKEND_DLSS, 0u, false,
-                               {.input_size = input});
+                               {.input_size = input, .places = places});
   }
   // One frame of a battle: the answers within an opening's time, the game's GPU past the helper's work.
   template <typename Ask>
@@ -1017,6 +1018,67 @@ int RunCase(std::string_view name) {
         Check(DeleteFileW((std::filesystem::path(exe.data()).parent_path() / L"renodx-tw-dlaa64.log").c_str()) != FALSE, "the ended helper's log removed");
       }
     }
+    return end();
+  }
+  if (name == "no_room_once" || name == "no_room") {
+    // Ray tracing made in the menu finds no video memory (RENODX_TW_TEST_START_NO_ROOM=<k>: the process's first k starts). `_once`: k = 1,
+    // the battle's first set makes it anew and the rays run. Else k = 9: no rays, and half a minute into the battle the word still
+    // names the memory, long after the ten seconds of the last refusal (dlaa_bridge.h ShortMemory).
+    const bool once = name == "no_room_once";
+    menus.features = WARM_DLSS | WARM_RAY_TRACING;
+    Check(menus.PresentUntil([] { return RaysMade() == 1; }), "ray tracing's making in the menu over");
+    Check(Lines(RAYS_OFF_MEMORY) != 0, "the menu's start found no memory, and the log says so");
+    menus.PresentFor(15000);
+    menus.rays = true;
+    menus.EvaluateSoon(false, "the battle");
+    const auto battle = Clock::now();
+    unsigned without_dlss = 0;
+    unsigned traced = 0;
+    std::string word;
+    while (MsSince(battle) < (once ? 20000.0 : 30000.0) && !(once && traced > 60)) {
+      without_dlss += menus.Evaluate(false) ? 0u : 1u;
+      menus.Trace();
+      word = TraceStatus();
+      traced += (Lines(RAYS_OPENED) != 0) ? 1u : 0u;
+    }
+    std::printf("RESULT %.*s: %u frames with the rays, %u without DLSS, the last word '%s'\n", static_cast<int>(name.size()), name.data(), traced, without_dlss, word.c_str());
+    Check(without_dlss == 0, "DLSS answers every frame");
+    if (once) {
+      Check(traced > 60 && Lines(RAYS_OPENED) == 1 && !RaysOffForMemory(), "the rays run in the first battle");
+    } else {
+      Check(traced == 0, "no rays without memory");
+      Check(word.find(RAYS_OFF_MEMORY) != std::string::npos && RaysOffForMemory() && !RaysOff(), "the word names the memory");
+    }
+    return end();
+  }
+  if (name == "open_refused" || name == "open_refused_other") {
+    // One of the first set's textures can't be opened by ray tracing (RENODX_TW_TEST_OPEN_REFUSED=<n>: the positions are the second, the
+    // places' second picture the seventh): for want of memory the word says the likely cause for as long as the set stands, for another
+    // reason (`_other`, -<n>) it names none. The next set has its old word back, and its rays.
+    menus.Tell(WARM_DLSS | WARM_RAY_TRACING, "DLSS and ray tracing made in the menus");
+    menus.rays = true;
+    menus.places = 2;
+    menus.EvaluateSoon(false, "the battle");
+    for (const auto started = Clock::now(); MsSince(started) < 12000.0;) {
+      menus.Evaluate(false);
+      menus.Trace();
+    }
+    const std::string refused = TraceStatus();
+    menus.width = 1600;
+    menus.height = 900;
+    for (const auto started = Clock::now(); Lines(RAYS_OPENED) == 0 && MsSince(started) < END_LIMIT;) {
+      menus.Evaluate(false);
+      menus.Trace();
+    }
+    for (unsigned frame = 0; frame < 30; ++frame) {
+      menus.Evaluate(false);
+      menus.Trace();
+    }
+    const std::string next = TraceStatus();
+    std::printf("RESULT %.*s: the refused set's word '%s', the next set's '%s'\n", static_cast<int>(name.size()), name.data(), refused.c_str(), next.c_str());
+    Check(refused.starts_with("Ray tracing: the add-on's shared textures could not be opened (0x"), "the refusal is the set's word");
+    Check((refused.find(RAYS_OFF_MEMORY) != std::string::npos) == (name == "open_refused"), "the likely cause for want of memory, and for nothing else");
+    Check(Lines(RAYS_OPENED) == 1 && next.find("could not be opened") == std::string::npos && !RaysOffForMemory(), "the next set's rays run and say so");
     return end();
   }
   if (name == "refused_upscaler") {

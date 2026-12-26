@@ -39,6 +39,8 @@ if ($Rows.Count -eq 0) {
     'case=rays_late|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000', 'case=generation_beside_rays|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000',
     'case=cold_battle', 'case=all_in_battle', 'case=refused_battle|RENODX_TW_TEST_SCENE_REFUSED=3;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=300', 'case=refused_battle|RENODX_TW_TEST_SCENE_REFUSED=1',
     'case=refused_upscaler|RENODX_TW_TEST_UPSCALER_REFUSED=1;RENODX_TW_TEST_SCENE_REFUSED=1;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
+    'case=no_room_once|RENODX_TW_TEST_START_NO_ROOM=1', 'case=no_room|RENODX_TW_TEST_START_NO_ROOM=9',
+    'case=open_refused|RENODX_TW_TEST_OPEN_REFUSED=2', 'case=open_refused|RENODX_TW_TEST_OPEN_REFUSED=7', 'case=open_refused_other|RENODX_TW_TEST_OPEN_REFUSED=-2',
     'case=other_card|RENODX_TW_FAKE_VENDOR=1002;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
     'case=other_card|RENODX_TW_TEST_SCENE_REFUSED=-1;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
     'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
