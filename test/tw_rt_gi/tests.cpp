@@ -87,6 +87,7 @@
 //     lag, for no kept sample came through while the plate stood: over 0.33 (0.42 calculated; 0.25 with every ray asking its own pixel).
 // 32. The number kept with a sample is the one its path asked with, texel by texel: rt_path.cs_6_5.hlsl's own paths end on such a plate where
 //     the reservoir's number is under its share, and nowhere else.
+// 33. Every kept sample's number says on which side of a standing plate its path ended, after both passes of the first four frames.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone | a part's number: it and its mutants alone | bits: no part, a hash of the bounce's bits where nothing fades, to be
@@ -2566,6 +2567,33 @@ int main(int argc, char** argv) {
     std::printf("   %zu samples, %.4f of them on the plate (%.4f), %zu with another number than their path's\n", kept, static_cast<double>(met) / kept, SHARE / 255.0, wrong);
     return kept > TEXELS / 100 * 99 && std::abs((static_cast<double>(met) / kept) - (SHARE / 255.0)) < 0.005 && wrong == 0;
   };
+  const auto part_fading_kept = [&]() {
+    constexpr uint32_t SHARE = 110;
+    constexpr float PLATE = 0.3f;
+    const Scene fading = level_plane(0.f, PLATE, 10.f, 1500.f, 0x01, FadeWord(SHARE));
+    bool holds = true;
+    bound_scene = nullptr;
+    for (const bool ray_traced : {true, false}) {
+      size_t kept = 0;
+      size_t wrong = 0;
+      for (int index = 0; index < 4; ++index) {
+        run_frame(fading, {.sample = Sample::Plate, .ray_traced = ray_traced, .history = index > 0, .ceiling = PLATE, .plate_end = EVERYWHERE, .plate_share = SHARE});
+        for (const uint32_t role : {GI_TEMPORAL_OUTPUT, GI_SPATIAL_OUTPUT}) {
+          for (const RTXDI_PackedGIReservoir& reservoir : read_reservoirs(role)) {
+            if ((reservoir.packed_miscData_age_M & 0xFFu) == 0) continue;
+            ++kept;
+            const uint32_t number = reservoir.packed_miscData_age_M >> 16;
+            if (number == SHARE * 65536 / 255) continue;  // the share's own step, as in part 32
+            wrong += ((reservoir.position[1] < 2.f * PLATE) != (number < SHARE * 65536 / 255)) ? 1 : 0;
+          }
+        }
+      }
+      std::printf("   %s: %zu of %zu kept samples with another number than their path's\n", ray_traced ? "the ray-traced correction" : "Basic", wrong, kept);
+      holds = holds && kept > 0 && wrong <= kept / 10000;
+    }
+    bound_scene = nullptr;
+    return holds;
+  };
   // The bounce's bits after 1, 8 and 64 frames of part 2's sky and near ceiling: a change that touches only what fades leaves them.
   const auto say_bits = [&]() {
     for (const bool ray_traced : {false, true}) {
@@ -2584,7 +2612,7 @@ int main(int argc, char** argv) {
     }
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 33> parts = {{{"0 the host's settings", part_settings},
+  const std::array<std::pair<const char*, std::function<bool()>>, 34> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -2616,7 +2644,8 @@ int main(int argc, char** argv) {
                                                                                {"29 under a plate that fades", part_fading},
                                                                                {"30 beside a plate that fades", part_fading_edge},
                                                                                {"31 a plate that comes and goes", part_fading_moves},
-                                                                               {"32 the paths' own number", part_fading_paths}}};
+                                                                               {"32 the paths' own number", part_fading_paths},
+                                                                               {"33 the kept samples' numbers", part_fading_kept}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -2743,6 +2772,7 @@ int main(int argc, char** argv) {
       {"fading: the number is not stored (WIRING)", "rt_gi_bridge.hlsli", "(reservoir, gi_fade, GiReservoirParameters()", "(reservoir, 0u, GiReservoirParameters()", 29},
       // A plate that stands hides it: the numbers of the first frame's light samples go round for good, and all of them came through.
       {"fading: the input takes the history's number (WIRING)", "rt_gi_temporal.hlsl", "      gi_own_next = RTXDI_IsValidGIReservoir(reservoir);\n", "", 31},
+      {"fading: the input takes the history's number, sample by sample (WIRING)", "rt_gi_temporal.hlsl", "      gi_own_next = RTXDI_IsValidGIReservoir(reservoir);\n", "", 33},
       {"fading: the input takes the number loaded before it (WIRING)", "rt_gi_spatial.hlsl", "    gi_own_next = RTXDI_IsValidGIReservoir(reservoir);\n", "", 29},
       {"fading: a taken sample leaves its number behind (WIRING)", "rt_gi_bridge.hlsli", "gi_own_next ? gi_own_fade : gi_loaded_fade;", "gi_own_fade;", 29},
       {"fading: another pixel's number for the own path (WIRING)", "rt_gi_temporal.hlsl", "GiFadeBits(FadeNumber())", "GiFadeBits(Random(uint4(id.yx, frame, DIM_FADE)))", 29},
