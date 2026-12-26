@@ -9,7 +9,8 @@ $faults = @(
   @{ N = 2; Anchor = 'away_ = ((!PathsAsked() || on_its_way) ? 0u : away_ + 1);'; Edit = 'away_ = ((!PathsAsked() || on_its_way || tw_wait_mutant == 2) ? 0u : away_ + 1);' },
   @{ N = 3; Anchor = '(!looked_ || (paths.refused && paths.wants_room))'; Edit = '(!looked_ || (paths.refused && (paths.wants_room || tw_wait_mutant == 3)))' },
   @{ N = 4; Anchor = 'return unasked_ < 2; }'; Edit = 'return unasked_ < (tw_wait_mutant == 4 ? 1u : 2u); }' },
-  @{ N = 5; Anchor = '&& !paths.never &&'; Edit = '&& (!paths.never || tw_wait_mutant == 5) &&' }
+  @{ N = 5; Anchor = '&& !paths.never &&'; Edit = '&& (!paths.never || tw_wait_mutant == 5) &&' },
+  @{ N = 6; Anchor = 'return !over_ && PathsAsked()'; Edit = 'return (!over_ || tw_wait_mutant == 6) && PathsAsked()' }
 )
 foreach ($fault in $faults) {
   $count = ([regex]::Matches($header, [regex]::Escape($fault.Anchor))).Count

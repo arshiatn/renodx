@@ -61,7 +61,7 @@ CHECKS = (
     ("that look is one", SCENE, lambda text: 'words == " scale NRD"' in text, ('words == " scale NRD" || ', "")),
     ("its bytes are in the look and in the refusal", SCENE, lambda text: text.count("needed() + beside + VIDEO_ROOM_KEPT") + text.count("bytes_needed + beside + VIDEO_ROOM_KEPT") == 2,
      ("bytes_needed + beside + VIDEO_ROOM_KEPT", "bytes_needed + VIDEO_ROOM_KEPT")),
-    ("the hits' materials leave the pair its memory", SCENE, lambda text: "          paths_bytes += PairBytesToCome();\n" in text, ("          paths_bytes += PairBytesToCome();\n", "")),
+    ("the hits' materials leave the pair its memory", SCENE, lambda text: "          paths_room_ += PairBytesToCome();\n" in text, ("          paths_room_ += PairBytesToCome();\n", "")),
     ("the page says that it waits for room", CORE, lambda text: "return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);" in text,
      ("return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);", "return UnifiedState::FALLS_BACK;")),
 )

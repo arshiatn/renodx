@@ -1521,8 +1521,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                         .c_str());
       } else {
         LogWithTime(std::format("[TW ray tracing] The GPU did not finish its last requests in time ({}; its device was not removed): ray tracing "
-                                "passes until it has, then starts again.",
-                                values)
+                                "passes until it has, then starts again{}.",
+                                values, (held_materials ? " without the hits' materials" : ""))
                         .c_str());
       }
       return;

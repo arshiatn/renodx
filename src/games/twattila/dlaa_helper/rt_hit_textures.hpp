@@ -65,6 +65,8 @@ enum class HitTextureFault : uint32_t {
   SPARE_LEFT_OUT,
   WINDOWS_LEFT_OUT,
   CARD_ALWAYS_ASKED,
+  ROOM_LEFT_OUT,
+  ROOM_AFTER_HALF,
 };
 // Milliseconds of a scope, handed to `done`.
 template <typename Done>
@@ -390,6 +392,8 @@ class HitTextures {
   [[nodiscard]] bool Live() const { return block_ != nullptr && taken_ != 0; }
   // What the budget pays beside the textures and this class's own (the terrain's levels: W8).
   void SetOtherBytes(uint64_t bytes) { other_bytes_ = bytes; }
+  // What is to stay free of the textures: the frame's own memory that is still to come [RX rtx_texture_manager.cpp:1653-1661].
+  void SetRoomKept(uint64_t bytes) { room_kept_ = bytes; }
   // `ask`: the bytes free on the card at that moment, whoever has the rest; nullopt where nobody says. Before the first Record.
   void SetCardFree(std::function<std::optional<uint64_t>()> ask) { card_free_ = std::move(ask); }
   // The size of the game's textures this process has open: Windows counts them in both.
@@ -1395,9 +1399,18 @@ class HitTextures {
     const uint64_t free = std::min(left_by_windows, left_on_card);
     constexpr std::array<std::array<uint64_t, 2>, 6> LIMITS = {{{6, 512}, {8, 1024}, {10, 2048}, {12, 3072}, {16, 4096}, {24, 6144}}};  // GiB, MiB
     const auto limit = std::ranges::find_if(LIMITS, [&](const auto& row) { return card <= ((row[0] * 1024) + 512) * MIB; });
+    uint64_t half = (free - std::min(free, room_kept_) + Used()) / 2;  // the room off first [RX :1653-1661, :1675-1679]
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    if (fault_ == HitTextureFault::ROOM_LEFT_OUT || fault_ == HitTextureFault::ROOM_AFTER_HALF) {
+      half = (free + Used()) / 2;
+    }
+    if (fault_ == HitTextureFault::ROOM_AFTER_HALF) {
+      half -= std::min(half, room_kept_);
+    }
+#endif
     // An opacity source has all of its mips always, paid before the budget [RX rtx_texture_streaming.h:61; .cpp:352-353 requestAllMips]: never
     // below what they take whole, so that a full card cuts materials, not the holes of leaves and fences.
-    budget_ = std::max({std::min((free + Used()) / 2, (limit != LIMITS.end()) ? (*limit)[1] * MIB : card / 4), 32 * MIB, fixed_bytes_ + other_bytes_ + tops_room_});
+    budget_ = std::max({std::min(half, (limit != LIMITS.end()) ? (*limit)[1] * MIB : card / 4), 32 * MIB, fixed_bytes_ + other_bytes_ + tops_room_});
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
     if (test_budget_ != 0) {
       budget_ = test_budget_;
@@ -1886,6 +1899,7 @@ class HitTextures {
   uint64_t budget_ = 0;
   uint64_t tops_room_ = 0;  // what the opacity sources need of it (Decide)
   uint64_t other_bytes_ = 0;
+  uint64_t room_kept_ = 0;
   uint64_t fixed_bytes_ = 0;        // the buffers and the pages
   uint64_t stored_bytes_ = 0;       // the textures', the retired ones too
   uint64_t retired_bytes_ = 0;      // of those

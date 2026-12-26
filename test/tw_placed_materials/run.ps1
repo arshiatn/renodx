@@ -9,7 +9,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth')
+      [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -124,6 +124,10 @@ $HelperFaults = @(
   @{ Name = 'moving_rows'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('(capture.x + capture.y + instance * 4u + i) * 16u', '(capture.x + capture.y + max(instance, 1u) * 4u - 4u + i) * 16u')) },
   @{ Name = 'moving_frame'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_hit_material_data.hpp'; Edits = @(, @('shared_[2].Get(), dlaa_bridge::RT_FRAME_CONSTANTS_FIRST, sizeof(Frame::values));', 'shared_[2].Get(), uint64_t{dlaa_bridge::RT_SURFACES} * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES, sizeof(Frame::values));')) },
   @{ Name = 'moving_value'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_draws.hlsl'; Edits = @(, @('surface.first_value = job.first_value;', 'surface.first_value = 0u;')) },
+  # More of the materials is asked for only where a heap is lacking at once, not with the one that comes ahead: never, in small steps; or with the 896 MB
+  # of the first ones, not with 512.
+  @{ Name = 'steps_unasked'; Cells = 'refused_steps'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('const uint32_t heaps = (tiles != 0 ? PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u);', 'const uint32_t heaps = (tiles != 0 ? PoolHeapsFor(tiles) : 0u);')) },
+  @{ Name = 'steps_896'; Cells = 'refused_steps'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);', 'paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_KEPT);')) },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )

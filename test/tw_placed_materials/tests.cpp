@@ -32,7 +32,10 @@
 //                   on a new device, without materials for good, and it goes on.
 //   refused_growth  grow's under the debug layer, no memory for the materials' pools in the request before the grown room goes in.
 //   refused_room         draws' scene on a card with 900 MB free: they are never made, for 896 stay free (R-2987).
-//   refused_room_growth  grow's, with as little from the 20th trace on: the rays' own room grows, the materials go.
+//   refused_room_growth  grow's, with 520 MB from the 20th trace on (512 stay free beside growth): the rays' own room grows, the materials go.
+//   refused_steps        a new mesh of 48,000 triangles in every frame, on a card with 1,000 MB left at the 30th trace: more is asked for where
+//                        the corners need another heap, it is given below 896 MB, and at 512 all of them go. The new meshes' hits are held
+//                        against theirs too.
 //   In every refused cell the add-on is told so (Shared::rt_room), in the others never.
 // placed_materials.exe <the game's shaders (cso)> <cell> [fault]. A fault must end in exit code 1. The faults planted in the product's code
 // (the add-on's headers, the helper) are run.ps1's.
@@ -100,6 +103,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <filesystem>
 #include <format>
@@ -199,6 +203,7 @@ struct Mesh {
   bool captured = false;
   material::Surfaces::Held held;
   const Given* given = nullptr;
+  uint32_t corners = CORNERS;  // more: small triangles beside the squares, that no ray meets
   std::array<std::array<uint32_t, 8>, CORNERS> words = {};  // as the stream output gave them
 };
 struct Copy {
@@ -458,7 +463,7 @@ class Scene {
       };
       if (!draw.mesh->captured) {
         draw.mesh->captured = true;
-        const uint32_t corners = (given != nullptr ? 3u : CORNERS);
+        const uint32_t corners = (given != nullptr ? 3u : draw.mesh->corners);
         if (!surfaces.CornersFit(corners)) End("no room for the corners");
         captures.push_back({.key = draw.mesh->key, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = corners,
                             .flags = bridge_api::RT_INSTANCED | (is_masked ? bridge_api::RT_FOLIAGE : 0u), .instances = static_cast<uint32_t>(draw.copies.size())});
@@ -708,6 +713,10 @@ class Scene {
 
   static std::array<float, 3> CornerOf(uint32_t corner) {
     constexpr std::array<std::array<float, 2>, 6> SQUARE = {{{0.f, 0.f}, {1.f, 0.f}, {1.f, 1.f}, {0.f, 0.f}, {1.f, 1.f}, {0.f, 1.f}}};
+    if (const uint32_t more = corner / CORNERS; more != 0) {
+      const std::array<float, 3> place = CornerOf(corner % CORNERS);
+      return {-4.f + (0.025f * static_cast<float>(more % 80)) + (0.01f * place[0]), 0.f, -1.f + (0.025f * static_cast<float>(more / 80)) + (0.01f * place[2])};
+    }
     const uint32_t cell = corner / 6;
     return {-1.f + static_cast<float>(cell % 2) + SQUARE[corner % 6][0], 0.f, -1.f + static_cast<float>(cell / 2) + SQUARE[corner % 6][1]};
   }
@@ -910,8 +919,8 @@ class Scene {
     Check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "map");
     size_t first = 0;
     for (Mesh* const mesh : meshes) {
-      const size_t corners = (mesh->given != nullptr ? 3 : CORNERS);
-      std::memcpy(mesh->words.data(), static_cast<const uint8_t*>(mapped.pData) + (first * 32), corners * 32);
+      const size_t corners = (mesh->given != nullptr ? 3 : mesh->corners);
+      std::memcpy(mesh->words.data(), static_cast<const uint8_t*>(mapped.pData) + (first * 32), std::min<size_t>(corners, CORNERS) * 32);
       if (std::memcmp(mesh->words[0].data(), words[(first * 3) + 1].data(), 32) != 0) End("the stream output is not what its shader was given");
       first += corners;
     }
@@ -2752,10 +2761,11 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 21> CELLS = {"decoded", "decoded_dxr11", "counted", "ground", "shroud", "rock", "curved", "fade", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth"};
+  constexpr std::array<std::string_view, 22> CELLS = {"decoded", "decoded_dxr11", "counted", "ground", "shroud", "rock", "curved", "fade", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth", "refused_steps"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | counted | ground | shroud | rock | curved | fade | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | counted | ground | shroud | rock | curved | fade | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth | refused_steps [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth" || cell == "refused_room_growth";
+  const bool steps = cell == "refused_steps";
   const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
   const bool refuses = cell.starts_with("refused");
   const bool restarts = cell == "refused_rays" || cell == "refused_reset";
@@ -2774,7 +2784,9 @@ int main(int argc, char** arguments) {
   } else if (cell == "refused_growth") {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", L"0,2");
   } else if (never_made || cell == "refused_room_growth") {
-    SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", never_made ? L"900" : L"900,20");
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", never_made ? L"900" : L"520,20");
+  } else if (steps) {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", L"+1000,30");
   }
   std::array<wchar_t, MAX_PATH> own = {};
   GetModuleFileNameW(nullptr, own.data(), static_cast<DWORD>(own.size()));
@@ -2813,13 +2825,15 @@ int main(int argc, char** arguments) {
     std::fflush(stdout);
     std::_Exit(code);
   }
-  if (refuses && !grows) {
+  if (refuses && !grows && !steps) {
     scene.frame = REFUSED_FROM - REFUSED_AFTER;
   }
 
   Mesh house = {.key = 100, .seed = 1};
   Mesh barn = {.key = 101, .blend = true, .seed = 2};
   Mesh common = {.key = 102, .seed = 3};
+  constexpr uint64_t FIRST_STEP = 3000;
+  std::deque<Mesh> step_meshes;
   const auto copies = [](float x, uint32_t seed) { return std::vector{MakeCopy(x, 100.f, seed), MakeCopy(x, 160.f, seed + 1)}; };
   const std::vector<Draw> houses = {{.mesh = &house, .textures = 1, .constants = 3, .copies = copies(300.f, 10)},
                                     {.mesh = &house, .textures = 2, .constants = 17, .copies = copies(400.f, 20)},
@@ -2834,7 +2848,7 @@ int main(int argc, char** arguments) {
   uint32_t without_from = UINT32_MAX;  // the first such frame of the loop
   const uint32_t first_device = bridge_api::RayTracingDevice();
   uint32_t planted_half = helper::HIT_READ_HALF_EVEN;
-  const uint32_t frames = (cell == "kept") ? 2000 : (cell == "debug" ? 300 : 120);
+  const uint32_t frames = (cell == "kept") ? 2000 : (cell == "debug" ? 300 : steps ? 240 : 120);
   // As rt_core.hpp KeepMasks' walk: what stands holds its textures, drawn or not. The fault: nobody does.
   const auto keep_textures = [&] {
     if (fault == "gone") return;
@@ -2842,6 +2856,9 @@ int main(int argc, char** arguments) {
       for (const uint32_t held : mesh->held.materials) {
         if (!scene.surfaces.KeepAll(held)) End("a held texture is gone");
       }
+    }
+    for (const Mesh& mesh : step_meshes) {
+      if (!std::ranges::all_of(mesh.held.materials, [&](uint32_t held) { return scene.surfaces.KeepAll(held); })) End("a held texture is gone");
     }
   };
   for (uint32_t index = 0; index < frames; ++index, ++scene.frame) {
@@ -2862,6 +2879,14 @@ int main(int argc, char** arguments) {
           return crowd;
         }();
         draws = {{.mesh = &common, .textures = 9, .constants = index, .copies = CROWD}};
+      }
+    } else if (steps) {
+      if (index == 0) {
+        draws = houses;
+      } else if (!without) {
+        step_meshes.push_back({.key = FIRST_STEP + index, .seed = 10 + index, .corners = 144000});
+        draws.push_back({.mesh = &step_meshes.back(), .textures = 1, .constants = index,
+                         .copies = {MakeCopy(-300.f - (16.f * static_cast<float>(index % 50)), 200.f + (16.f * static_cast<float>(index / 50)), 1000 + index)}});
       }
     } else {
       // Both of the house's, one, the other, none, and again with other textures and constants.
@@ -2886,6 +2911,7 @@ int main(int argc, char** arguments) {
         asked.push_back(key);
       };
       for (const auto& [key, want] : standing.Copies()) {
+        if (want.mesh->key >= FIRST_STEP && want.mesh->key + 40 < FIRST_STEP + index) continue;  // the last 40 of them: HIT_READ_RAYS
         if (want.mesh != &common) ask(key, want.copy.rows, want.triangle, fault == "ring" ? want.ring : 0u);
       }
       // From below too: a two-sided triangle that is in the scene once (grass) gives its one side's corners and material there.
@@ -2905,7 +2931,7 @@ int main(int argc, char** arguments) {
           if (index == 0) {
             ask(key, at.rows, static_cast<uint32_t>(asked.size() * 3 % 8), 0u);
           } else if (!standing.Copies().contains(key) || draw.mesh == &common) {
-            ask(key, at.rows, 0u, 0u);
+            ask(key, at.rows, (steps ? static_cast<uint32_t>(standing.Copies().size() * 3 % 8) : 0u), 0u);  // Standing::Take's triangle
           }
         }
       }
@@ -2956,7 +2982,7 @@ int main(int argc, char** arguments) {
 
     ++bars.frames;
     if (refuses && !without) {
-      without = ((refuses && grows)        ? (index >= REFUSED_AFTER && answers[0].entry_surface == 0)
+      without = ((grows || steps)          ? (index >= REFUSED_AFTER && answers[0].entry_surface == 0)
                  : cell == "refused_reset" ? (bridge_api::RayTracingDevice() != first_device)
                                            : (scene.frame >= refused_from));
       without_from = (without ? index : UINT32_MAX);
@@ -3055,7 +3081,14 @@ int main(int argc, char** arguments) {
   bool grown = false;
   bool layer = false;
   uint32_t said = 0;
+  std::vector<std::array<uint32_t, 3>> asked_for;  // MB more, at which trace, how many are free
   for (std::string line; std::getline(log, line);) {
+    if (const size_t at = line.find("Test: the hits' materials asked for "); at != std::string::npos) {
+      auto& [more, trace, free] = asked_for.emplace_back();
+      if (std::sscanf(line.c_str() + at, "Test: the hits' materials asked for %u MB more at trace %u: %u MB are free.", &more, &trace, &free) != 3) End("a line about video memory reads otherwise");
+      if (steps) std::printf("  asked for %u MB more at trace %u, %u are free\n", more, trace, free);
+      continue;
+    }
     made += line.find("Hit materials: made") != std::string::npos ? 1u : 0u;
     refused += (line.find("Hit materials: ") != std::string::npos && line.find("the rays go on without") != std::string::npos) ? 1u : 0u;
     restarted += line.find("Started again after a failed request") != std::string::npos ? 1u : 0u;
@@ -3087,6 +3120,13 @@ int main(int argc, char** arguments) {
   }
   bar(refuses ? "the add-on is told that they are out" : "the add-on is told nothing", bridge_api::RefusesHitMaterials() == refuses);
   if (grows) bar("the placed room grew", grown);
+  if (steps) {
+    // rt_d3d12.hpp MaterialsGrow. The rays' own pools start some of the heaps, unasked: the no can come two of them late.
+    const auto given = [](const std::array<uint32_t, 3>& ask) { return ask[2] >= ask[0] + 512; };
+    bar("more was given with less than 896 MB beside it", std::ranges::any_of(asked_for, [&](const auto& ask) { return given(ask) && ask[2] < ask[0] + 896; }));
+    bar("the last one asked for was the only no, just below 512", !asked_for.empty() && std::ranges::count_if(asked_for, given) + 1 == std::ssize(asked_for)
+                                                                      && !given(asked_for.back()) && asked_for.back()[2] >= 256);
+  }
   if (debugs) {
     bar("D3D12's debug layer ran", layer);
     bar("not one error of it", layer_errors == 0);

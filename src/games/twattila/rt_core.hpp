@@ -9686,7 +9686,7 @@ inline void Update(const Settings& settings) {
       runtime.mesh_ranges.clear();
     }
   } else if (carried) {
-    // No hit reads them any more: their textures are let go (rt_hit_texture_pages.hpp KeepAll).
+    // No hit reads them any more: their textures are let go (rt_material_table.hpp KeepAll).
     for (auto& known : std::views::values(runtime.known)) known.held = {};
   }
   if (internal::host.use_ground != nullptr) {
