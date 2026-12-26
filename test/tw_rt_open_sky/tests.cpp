@@ -165,6 +165,9 @@
 //    hold the light clear, with the smoke on its way, with haze and smoke, stored as it is and read again. Planted: the smoke not kept with the light;
 //    the fog paid twice; the way laid on again over a light that has it, or left out over one that has not; a black hit's share given to a reservoir
 //    that never saw the haze or the smoke before it.
+//    Under the wall's black half, 25 m and more from the white one, where most of Own ReSTIR's reservoirs are black: the light of the rays
+//    without a reuse within 10 %. Planted: a black reservoir without a place, one not counted beside lit ones, none counted where all are
+//    black.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -6091,6 +6094,7 @@ int main(int argc, char** argv) {
       bool smoke_scene = true;     // false: the smoke's rays in the scene of solids
       ID3D12Resource* floor = nullptr;  // its roughness; none: 0.3, 0.35 for a reuse
       uint32_t brightness = 0;          // smoke_store's step of VFX Brightness
+      bool dark = false;                // the wall half black without a reuse too; judged under that half alone, 25 m from the white one
     };
     // The mean light the composite shows on those pixels, over eight frames.
     const auto shown = [&](Pass* reflect, Pass* reservoir, const SmokeRun& run) {
@@ -6105,7 +6109,7 @@ int main(int argc, char** argv) {
                                                         {"hit_texture_views", picture.Get()},
                                                         {"positions", positions_texture.Get()},
                                                         {"previous_positions", positions_texture.Get()},
-                                                        {"previous_color", (reused ? half_white_texture : white_texture).Get()},
+                                                        {"previous_color", ((reused || run.dark) ? half_white_texture : white_texture).Get()},
                                                         {"light", half_white_texture.Get()},
                                                         {"sun", (run.fog ? fog_sun : clear_sun).Get()},
                                                         {"guide_normals", normals_texture.Get()},
@@ -6162,7 +6166,7 @@ int main(int argc, char** argv) {
         if (frame <= warm) continue;
         const std::vector<uint8_t> texels = read((whole ? reflection_texture : accumulated_texture).Get(), 16);
         for (uint32_t y = TOP; y < BOTTOM; ++y) {
-          for (uint32_t x = LEFT; x < RIGHT; ++x) {
+          for (uint32_t x = LEFT; x < (run.dark ? (WIDTH / 2) - 50 : RIGHT); ++x) {
             std::array<float, 4> texel;
             std::memcpy(texel.data(), texels.data() + (((size_t{y} * WIDTH) + x) * 16), 16);
             light.Add(whole ? texel[1] : (double{texel[1]} * texel[3]) + (ENVIRONMENT * (1.0 - texel[3])));  // rt_reflection.hlsli RtReflection
@@ -6282,6 +6286,30 @@ int main(int argc, char** argv) {
     expect("28 a flame in Reflection Reuse", &whole_form, nullptr, {.scene = &flame_wall, .flags = REUSE | PATH_REUSE_SMOKE | PATH_REUSE_HAZE}, 0.5);
     expect("28 a flame in Own ReSTIR", &share_form, &own_reservoirs, {.scene = &flame_wall, .flags = PATH_REFLECT_OWN}, 0.5);
     expect("28 a flame in Own ReSTIR", &share_form, &flame_kept, {.scene = &flame_wall, .flags = PATH_REFLECT_OWN}, 0.5, "a flame in the samples");
+    // By calculation 0.0039 of the light there; both sides' noise 2 %, each fault 1.7 times as much light and more.
+    Pass no_place;
+    Pass black_not_counted;
+    Pass all_black_not_counted;
+    CHECK(build(&no_place, L"REFLECT_RESERVOIR", {{"rt_path.hlsli", "    reservoir.hit = other.hit;\n    reservoir.hit_normal = other.hit_normal;\n  }\n  Merge(", "  }\n  Merge("}}));
+    CHECK(build(&black_not_counted, L"REFLECT", {{"rt_path.hlsli", "      const float jacobian = ReuseJacobian(other, receivers[index], origin);\n",
+                                                  "      if (other.weight <= 0.f) continue;\n      const float jacobian = ReuseJacobian(other, receivers[index], origin);\n"}}));
+    CHECK(build(&all_black_not_counted, L"REFLECT", {{"rt_path.hlsli", "        && (weight_sum <= 0.f\n", "        && (false\n"}}));
+    const Stats rays_alone = shown(&share_form, nullptr, {.scene = &flame_wall, .floor = rougher_floor.Get(), .dark = true});
+    struct Dark {
+      const char* fault;
+      Pass* reflect;
+      Pass* reservoir;
+    };
+    for (const Dark& dark : {Dark{nullptr, &share_form, &own_reservoirs}, Dark{"a black reservoir without a place", &share_form, &no_place},
+                             Dark{"black reservoirs not counted beside lit ones", &black_not_counted, &own_reservoirs},
+                             Dark{"none counted where all are black", &all_black_not_counted, &own_reservoirs}}) {
+      const Stats light = shown(dark.reflect, dark.reservoir, {.scene = &flame_wall, .flags = PATH_REFLECT_OWN, .dark = true});
+      const bool close = light.count > 0.0 && rays_alone.Mean() > 0.0 && std::abs((light.Mean() / rays_alone.Mean()) - 1.0) <= 0.1;
+      const bool passed = light.count > 0.0 && close == (dark.fault == nullptr);
+      std::printf("%s 28 Own ReSTIR under the black half%s%s: %.5f +- %.5f against the rays' alone %.5f +- %.5f\n", passed ? "PASS" : "FAIL", (dark.fault != nullptr) ? ", CONTROL " : "",
+                  (dark.fault != nullptr) ? dark.fault : "", light.Mean(), light.Error(), rays_alone.Mean(), rays_alone.Error());
+      if (!passed) ++failures;
+    }
   }
 
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
