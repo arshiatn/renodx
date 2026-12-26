@@ -38,12 +38,18 @@
 //      on in): the motion's bit alone; a camera cut: neither; after the reflections' pass wrote its water (RewriteGuides), z is the
 //      water's, and its motion with it; a set without it: the motion's bit alone. x and y as ever each time.
 //      CONTROL: the frame of two channels holds no such z in the patch, so its bit would be wrong.
+//      Where only the trace before the sun light draws ran, RewriteGuides' motion is not written a second time by the reflections' request.
+// T9 no room for in-draw targets of four channels (object_motion.hpp MakeMotionTargets, both pairs; the first or the second pair's refused):
+//      both pairs in two channels and four never asked for again; the patch's own motion in x and y, the camera's round it, the motion's
+//      bit alone. CONTROL: none refused, four channels and both bits. Planted fault: run.ps1's second program, whose object_motion.hpp has
+//      no way back to two: T9 fails there and nothing else.
 // CONTROLS, other rules on the same requests, each must give the bit to a motion that is not this frame's:
 //   C1 the bit always on: wrong under TAA, without a depth and without a target, each.
 //   C2 "WriteMotion wrote this frame" alone: wrong on the frame after a gap (its motion is 0), and nowhere else.
 #include <windows.h>
 
 #include <d3d11_4.h>
+#include <d3dcompiler.h>
 #include <DirectXPackedVector.h>
 #include <wrl/client.h>
 
@@ -53,6 +59,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <string>
 #include <string_view>
@@ -522,8 +529,9 @@ int main() {
     std::array<int, 2> place = {};
     float last_w = 1.f;
     float further = 0.f;  // the camera's own change of the view depth
-    // A frame whose every w is `w` (and `deeper` more a unit of depth), its sun light drawn.
-    const auto frame = [&](const std::array<int, 2>& step, float w, float deeper = 0.f) {
+    const auto ask = [&] { return bridge_ns::TraceScene(context.Get(), {.width = W, .height = H, .scene_flags = SCENE_FLAGS}); };
+    // A frame whose every w is `w` (and `deeper` more a unit of depth), its sun light drawn; `early`: behind a trace at the game's AO pass.
+    const auto frame = [&](const std::array<int, 2>& step, float w, float deeper = 0.f, bool early = false) {
       main_camera = kept_camera;
       const std::array<float, 2> moved = move_camera(&place, step);
       for (float& value : main_camera.view_projection) value *= w;
@@ -535,6 +543,11 @@ int main() {
       CHECK("setup", present(aa::Method::DLAA));
       bridge.motion = {.texture = motion4, .uav = motion4_uav};
       bridge.options.motion_depth = true;
+      if (early) {
+        aa::NoteMainCamera(camera.Get());
+        copy_depth();
+        CHECK("setup", ask() && runtime.objects.trace_motion_early);
+      }
       sun_draw();
       return moved;
     };
@@ -544,7 +557,6 @@ int main() {
     };
     const auto flags = [&] { return shared.rt_scene_flags & (bridge_ns::RT_SCENE_TRACE_MOTION | bridge_ns::RT_SCENE_MOTION_DEPTH); };
     constexpr uint32_t BOTH = bridge_ns::RT_SCENE_TRACE_MOTION | bridge_ns::RT_SCENE_MOTION_DEPTH;
-    const auto ask = [&] { return bridge_ns::TraceScene(context.Get(), {.width = W, .height = H, .scene_flags = SCENE_FLAGS}); };
     const auto z_is = [&](const std::array<UINT, 2>& pixel, float value) {
       const D3D11_BOX box = {.left = pixel[0], .top = pixel[1], .front = 0, .right = pixel[0] + 1, .bottom = pixel[1] + 1, .back = 1};
       context->CopySubresourceRegion(texel4.Get(), 0, 0, 0, 0, motion4.Get(), 0, &box);
@@ -571,7 +583,18 @@ int main() {
     const DXGI_FORMAT kept_format = moving.drawn_motion_format;
     const std::array<ComPtr<ID3D11ShaderResourceView>, 2> kept_views = {moving.drawn_motion_srv, moving.drawn_depth_srv};
     const ComPtr<ID3D11Texture2D> drawn_depth = MakeTexture(DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-    // The in-draw targets with a patch that moves, as object_motion.hpp makes them.
+    // A patch that moves, in the in-draw motion's target and `patch_depth`, cleared before.
+    const auto draw_patch = [&](ID3D11Texture2D* patch_depth) {
+      const size_t channels = (moving.drawn_motion_format == DXGI_FORMAT_R32G32_FLOAT ? 2 : 4);
+      std::vector<float> texels;
+      for (size_t index = 0; index < 64 * 64; ++index) texels.insert(texels.end(), OBJECT.begin(), OBJECT.begin() + static_cast<ptrdiff_t>(channels));
+      const std::vector<float> depths(64 * 64, 0.5f);
+      const D3D11_BOX box = {.left = INSIDE[0] - 32, .top = INSIDE[1] - 32, .front = 0, .right = INSIDE[0] + 32, .bottom = INSIDE[1] + 32, .back = 1};
+      context->UpdateSubresource(moving.drawn_motion.Get(), 0, &box, texels.data(), static_cast<UINT>(64 * channels * sizeof(float)), 0);
+      context->UpdateSubresource(patch_depth, 0, &box, depths.data(), 64 * sizeof(float), 0);
+      moving.motion_frame = runtime.frame;
+    };
+    // The in-draw targets with it, as object_motion.hpp makes them.
     const auto patch = [&](DXGI_FORMAT format) {
       moving.drawn_motion = MakeTexture(format, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
       moving.drawn_motion_format = format;
@@ -585,14 +608,7 @@ int main() {
       constexpr std::array<float, 4> NOTHING = {};
       context->ClearRenderTargetView(motion_target.Get(), NOTHING.data());
       context->ClearRenderTargetView(depth_target.Get(), NOTHING.data());
-      const size_t channels = (format == DXGI_FORMAT_R32G32_FLOAT ? 2 : 4);
-      std::vector<float> texels;
-      for (size_t index = 0; index < 64 * 64; ++index) texels.insert(texels.end(), OBJECT.begin(), OBJECT.begin() + static_cast<ptrdiff_t>(channels));
-      const std::vector<float> depths(64 * 64, 0.5f);
-      const D3D11_BOX box = {.left = INSIDE[0] - 32, .top = INSIDE[1] - 32, .front = 0, .right = INSIDE[0] + 32, .bottom = INSIDE[1] + 32, .back = 1};
-      context->UpdateSubresource(moving.drawn_motion.Get(), 0, &box, texels.data(), static_cast<UINT>(64 * channels * sizeof(float)), 0);
-      context->UpdateSubresource(drawn_depth.Get(), 0, &box, depths.data(), 64 * sizeof(float), 0);
-      moving.motion_frame = runtime.frame;
+      draw_patch(drawn_depth.Get());
     };
     const std::array<float, 2> round_it = frame({5, 4}, 1.f);
     patch(DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -608,6 +624,69 @@ int main() {
     moving.drawn_motion_srv = kept_views[0];
     moving.drawn_depth_srv = kept_views[1];
     moving.motion_frame = UINT64_MAX;
+
+    // T9: the targets of object_motion.hpp's own making; `allowed`: how many of four channels there is room for.
+    using CreateTexture = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
+    static CreateTexture create_texture = nullptr;
+    static int room = 0;
+    static int asked_for = 0;
+    renodx::utils::vtable::Slot<CreateTexture> create_texture_slot = {
+        .object = device.Get(), .index = 5, .original = &create_texture,
+        .replacement = [](ID3D11Device* of, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** texture) -> HRESULT {
+          const bool four_channels = desc->Format == DXGI_FORMAT_R32G32B32A32_FLOAT || desc->Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+          if (four_channels && (desc->BindFlags & D3D11_BIND_RENDER_TARGET) != 0 && ++asked_for > room) return E_OUTOFMEMORY;
+          return create_texture(of, desc, data, texture);
+        }};
+    ComPtr<ID3DBlob> vertex_code;
+    ComPtr<ID3D11VertexShader> vertex_shader;
+    constexpr std::string_view VERTEX = "float4 main() : SV_Position { return 0.f; }";
+    CHECK("setup", SUCCEEDED(D3DCompile(VERTEX.data(), VERTEX.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, vertex_code.GetAddressOf(), nullptr))
+                       && SUCCEEDED(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex_shader.GetAddressOf())));
+    const auto own_targets = [&](int allowed, bool wide) {
+      const std::array<float, 2> round_own = frame({7, -4}, (last_w == 1.f ? 1.25f : 1.f));
+      moving = {};
+      moving.device = device;
+      moving.past.compute = runtime.objects.dlaa_prepare;  // the word is there, and the sea's pass: a second pair
+      moving.sea.pixels = runtime.objects.dlaa_prepare;
+      moving.draw_shaders = {vertex_shader};
+      twattila::object_motion::SetDepthChange(twattila::object_motion::DEPTH_CHANGE_RAYS, true);
+      room = allowed;
+      asked_for = 0;
+      const D3D11_TEXTURE2D_DESC size = {.Width = W, .Height = H};
+      renodx::utils::vtable::Install(&create_texture_slot);
+      const bool made = twattila::object_motion::internal::MakeMotionTargets(size, runtime.frame);
+      const int asked_first = asked_for;
+      const ID3D11Texture2D* const first_made = moving.drawn_motion.Get();
+      const bool stays = made && twattila::object_motion::internal::MakeMotionTargets(size, runtime.frame + 1) && asked_for == asked_first
+                         && moving.drawn_motion.Get() == first_made;
+      renodx::utils::vtable::Uninstall(&create_texture_slot);
+      twattila::object_motion::SetDepthChange(twattila::object_motion::DEPTH_CHANGE_RAYS, false);
+      bool pairs = false;
+      bool plane = false;
+      bool told = false;
+      if (made && moving.drawn_motion && moving.drawn_other.motion && moving.drawn_depth_format == DXGI_FORMAT_R32_FLOAT) {
+        const DXGI_FORMAT format = (wide ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32G32_FLOAT);
+        D3D11_TEXTURE2D_DESC first_pair = {};
+        D3D11_TEXTURE2D_DESC second_pair = {};
+        moving.drawn_motion->GetDesc(&first_pair);
+        moving.drawn_other.motion->GetDesc(&second_pair);
+        pairs = first_pair.Format == format && second_pair.Format == format && moving.drawn_motion_format == format;
+        twattila::object_motion::internal::ClearMotion(context.Get(), &moving);
+        draw_patch(moving.drawn_depth.Get());
+      }
+      const bool answered = ask();
+      told = answered && flags() == (wide ? BOTH : uint32_t{bridge_ns::RT_SCENE_TRACE_MOTION});
+      plane = answered && is(INSIDE, {OBJECT[0], OBJECT[1]}) && is(OUTSIDE, round_own) && (!wide || (z_is(INSIDE, OBJECT[2]) && z_is(OUTSIDE, further)));
+      applied();
+      moving = {};
+      std::printf("T9 room for %d motion targets of four channels: made %d, both pairs in %s channels %d, not asked for again %d; the patch's own motion and the camera's round it %d; "
+                  "%s %d\n",
+                  allowed, made ? 1 : 0, wide ? "four" : "two", pairs ? 1 : 0, stays ? 1 : 0, plane ? 1 : 0, wide ? "both bits" : "the motion's bit alone", told ? 1 : 0);
+      return made && pairs && stays && plane && told;
+    };
+    CHECK("T9", own_targets(0, false));
+    CHECK("T9", own_targets(1, false));
+    CHECK("T9 CONTROL", own_targets(std::numeric_limits<int>::max(), true));
 
     // The water over the bed: last frame's w grows with the depth, so both z and the motion differ between them.
     constexpr float GROUND = 0.5f;
@@ -634,6 +713,16 @@ int main() {
     constexpr std::array<ID3D11ShaderResourceView*, 1> NONE = {};
     context->PSSetShaderResources(8, 1, NONE.data());
     const bool water = bridge_ns::TraceReflections(context.Get(), {.width = W, .height = H}) && flags() == BOTH && surface_is(WATER);
+    applied();
+
+    // Only the trace at the AO pass ran before the water: the reflections' request leaves RewriteGuides' motion as it is.
+    frame({-5, 3}, 1.25f, 0.f, true);
+    context->PSSetShaderResources(8, 1, depth_view.GetAddressOf());
+    aa::RewriteGuides(context.Get());
+    context->PSSetShaderResources(8, 1, NONE.data());
+    constexpr std::array<float, 4> MARK = {99.f, 99.f, 0.f, 0.f};
+    context->ClearUnorderedAccessViewFloat(motion4_uav.Get(), MARK.data());
+    const bool once = bridge_ns::TraceReflections(context.Get(), {.width = W, .height = H}) && flags() == BOTH && is(INSIDE, {99.f, 99.f}) && is(OUTSIDE, {99.f, 99.f});
     context->ClearDepthStencilView(clear_dsv.Get(), D3D11_CLEAR_DEPTH, GROUND, 0);
     applied();
 
@@ -654,10 +743,10 @@ int main() {
     const bool cut = twattila::camera_cut::frame_cut.load() && ask() && flags() == 0;
     applied();
     bridge.options.motion_depth = false;
-    std::printf("T8 the view depth's change: nothing moves %d; what moves in four channels %d; in two, the motion's bit alone %d; the bed %d, the water after RewriteGuides %d; "
+    std::printf("T8 the view depth's change: nothing moves %d; what moves in four channels %d; in two, the motion's bit alone %d; the bed %d, the water after RewriteGuides %d and not written twice %d; "
                 "a set without it %d; a cut %d; CONTROL: two channels hold no such z %d, without RewriteGuides the bed's stays %d\n",
-                alone ? 1 : 0, four ? 1 : 0, two ? 1 : 0, bed ? 1 : 0, water ? 1 : 0, flat ? 1 : 0, cut ? 1 : 0, two_control ? 1 : 0, bed_still ? 1 : 0);
-    CHECK("T8", alone && four && two && bed && water && flat && cut);
+                alone ? 1 : 0, four ? 1 : 0, two ? 1 : 0, bed ? 1 : 0, water ? 1 : 0, once ? 1 : 0, flat ? 1 : 0, cut ? 1 : 0, two_control ? 1 : 0, bed_still ? 1 : 0);
+    CHECK("T8", alone && four && two && bed && water && once && flat && cut);
     CHECK("T8 CONTROL", two_control && bed_still);
   }
 

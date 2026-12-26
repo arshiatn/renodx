@@ -309,7 +309,7 @@ class Nrd12 {
     // would (its tables and constants after these, on the same list).
     if (!second_call_) {
       second_call_ = true;
-      const bool again = Run(list, slot, view_projection, eye, drawn_jitter, frame, restart, width, height, settings, screen_motion);
+      const bool again = Run(list, slot, view_projection, eye, drawn_jitter, frame, restart, width, height, units_per_metre, settings, screen_motion, motion_depth);
       second_call_ = false;
       return again;
     }

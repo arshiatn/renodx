@@ -4230,7 +4230,11 @@ inline void RewriteGuides(ID3D11DeviceContext* native) {
   auto& objects = internal::runtime.objects;
   if (objects.trace_motion_depth && objects.trace_motion_frame == internal::runtime.frame) {
     dlaa_bridge::BeforeSharedWrites(native);
-    objects.trace_motion_depth = depth_view && internal::WriteMotionOf(native, depth_view.Get(), dlaa_bridge::bridge.motion.uav.Get()) && objects.trace_motion_depth;
+    if (depth_view && internal::WriteMotionOf(native, depth_view.Get(), dlaa_bridge::bridge.motion.uav.Get())) {
+      objects.trace_motion_early = false;  // the reflections' request does not write the same again
+    } else {
+      objects.trace_motion_depth = false;
+    }
   }
 }
 
