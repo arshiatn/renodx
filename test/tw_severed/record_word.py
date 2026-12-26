@@ -1,4 +1,4 @@
-# A record's last word: the mask's cut-off with RECORD_SEVERED as its top bit (rt_d3d12.hpp cutoff_of, rt_scene.hlsli StandsAt and AlphaPasses). The helper's
+# A record's last word: the mask's cut-off with RECORD_SEVERED as its top bit (rt_d3d12.hpp cutoff_of, rt_scene.hlsli MayBeCut and AlphaPasses). The helper's
 # own lines, cut out and compiled over record_word.cpp's cut-offs; and by the text: who writes and who reads that word. No graphics card.
 # PLANTED, all must fail: the game's cut-off as it is, below 0 too; the hit's cut-off with the mark still in it; a mask that is not on the card yet tested all
 # the same.
@@ -18,7 +18,7 @@ PARTS = {
     "bake_at": ("rt_d3d12.hpp", r"\n( *input->alphaCutoff = kept_below [^\n]+\n)"),
     "marks": ("rt_scene.hlsli", r"\n(static const uint RECORD_SEVERED = [^\n]+\n)"),
     "below": ("rt_scene.hlsli", r"\n(static const uint RECORD_KEPT_BELOW = [^\n]+\n)"),
-    "hit": ("rt_scene.hlsli", r"\n(  const float cutoff = asfloat\(record\.w[^\n]+\n  return [^\n]+\n)"),
+    "hit": ("rt_scene.hlsli", r"\n(  const float cutoff = asfloat\(record\.w[^\n]+\n  const bool passes = [^\n]+\n)"),
 }
 FAULTS = {
     "as the game has it": ("own", "((own > 0.f) ? own : 0.f)", "own"),
@@ -40,7 +40,7 @@ def cut(root):
   return parts
 
 
-# Every cut-off the bridge sends goes through cutoff_of, and only StandsAt and AlphaPasses read a record's last word.
+# Every cut-off the bridge sends goes through cutoff_of, and only MayBeCut and AlphaPasses read a record's last word.
 def text_faults(root):
   faults = []
   helper = (root / HELPER / "rt_d3d12.hpp").read_text(encoding="utf-8")
@@ -54,7 +54,7 @@ def text_faults(root):
       code = line.split("//")[0]
       readers += [f"{path.name}:{number}"] * len(re.findall(r"\brecord\.[xyz]*w\b|\brecords\[.*?\]\.[xyz]*w\b", code))
   if len(readers) != 2 or any(not reader.startswith("rt_scene.hlsli:") for reader in readers):
-    faults.append("a record's last word is read at " + ", ".join(readers) + "; one place each in StandsAt and AlphaPasses expected")
+    faults.append("a record's last word is read at " + ", ".join(readers) + "; one place each in MayBeCut and AlphaPasses expected")
   return faults
 
 
@@ -75,7 +75,7 @@ def main():
     for name, text in parts.items():
       if form != "right" and FAULTS[form][0] == name:
         text = text.replace(FAULTS[form][1], FAULTS[form][2])
-      text = text.replace("return or(", "return hlsl_or(")  # a word of C++
+      text = text.replace("const bool passes = or(", "return hlsl_or(")  # `or`: a word of C++
       (folder / f"{name}.inc").write_text(text, encoding="utf-8", newline="\n")
     program = folder / "record_word.exe"
     subprocess.run([options.clang, "--target=x86_64-pc-windows-msvc", "/nologo", "/std:c++20", "/EHsc", "/Od", "/MT", "/W3", f"/I{folder}",

@@ -97,7 +97,8 @@ def main():
     listed = set(read_list(arguments.list))
 
     with (arguments.map / "map.tsv").open(encoding="utf-8", newline="") as file:
-        passes = {row["hash"]: row["pass"] for row in csv.DictReader(file, delimiter="\t", quoting=csv.QUOTE_NONE) if row["target"].startswith("ps")}
+        # " [dev]" (12-26): the makers' own tool by its name; the pass before it is the same, and the bars hold for it too.
+        passes = {row["hash"]: row["pass"].removesuffix(" [dev]") for row in csv.DictReader(file, delimiter="\t", quoting=csv.QUOTE_NONE) if row["target"].startswith("ps")}
     wanted, in_map = set(), set()
     with gzip.open(arguments.map / "facts.jsonl.gz", "rt", encoding="utf-8") as file:
         for line in file:

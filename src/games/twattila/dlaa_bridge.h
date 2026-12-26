@@ -1433,8 +1433,8 @@ struct Shared {
   // one with a place there has its instances' rows in the vertex texture behind its corners, four texels each.
   uint32_t rt_capture_surfaces[RT_CAPTURES] = {};
   uint32_t rt_capture_values[RT_CAPTURES] = {};
-  // v79, Far Water From Waves (RT_REFLECTION_WATER_LOBE). The addon's: a R32G32_UINT texture of the G-buffer's size, water_lobe.hlsli's two
-  // words where a river was drawn, 0 elsewhere; 0: none.
+  // v79, Far Water From Waves (RT_REFLECTION_WATER_LOBE). The addon's: a R32G32B32A32_UINT texture of the G-buffer's size, water_lobe.hlsli's
+  // two words in xy where a river was drawn, 0 elsewhere; 0: none.
   uint64_t rt_water_lobe = 0;
   // v81. The addon's: Ray Reconstruction's diffuse albedo guide with what glows in it (rr_specular.hlsli RrGlowAlbedo;
   // R11G11B10_FLOAT, written with the other guides), or 0: it takes `diffuse_albedo`, which stays the rays' base colour.

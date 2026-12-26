@@ -112,6 +112,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_ssr_shared.hpp"
 
 #include "src/games/twattila/dlaa_bridge.hpp"
 #include "src/games/twattila/dlaa_helper/rt_hit_read.hpp"
@@ -253,6 +254,7 @@ class Scene {
   std::optional<std::vector<UINT>> rock_materials;  // the instances of the rocks' material draws; not set: one for each depth draw, as many
   uint32_t sea_tile = TILES;             // the tile that is the sea's bed; before the first trace
   uint32_t steep_tile = TILES;           // the tile that rises by STEEP a metre along x; before the first trace
+  bool keeps_undrawn = true;             // false: what the trace before drew and this one does not is gone at once (kept_frames 1 keeps it for one trace more)
   bool micromaps = false;                // Opacity Micromaps are on
   bool shows_leaf = false;               // a masked leaf's square at x 904, and mask words with every bit of how a mask is read
   static constexpr float STEEP = 1.7320508f;
@@ -555,7 +557,8 @@ class Scene {
     std::ranges::sort(drawn);
     const auto repeated = std::ranges::unique(drawn);
     drawn.erase(repeated.begin(), repeated.end());
-    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | bridge_api::RT_DRAWN_PLACED | (micromaps ? bridge_api::RT_MICROMAPS : 0u),
+    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | bridge_api::RT_DRAWN_PLACED | (micromaps ? bridge_api::RT_MICROMAPS : 0u)
+                                                                        | (keeps_undrawn ? 0u : bridge_api::RT_NO_KEPT),
                                                                .kept_frames = kept_frames,
                                                                .frame = frame,
                                                                .width = WIDTH,
@@ -1067,6 +1070,7 @@ struct WriterCase {
   ID3D11SamplerState* shroud_sampler = nullptr;
   ID3D11ShaderResourceView* colour = nullptr;
 
+  bool all_packs = false;  // before Make: a writer that `shaders` lacks from the shader census: blood.pack's, and the TDD mod's
   bool no_alpha = false;  // before Make: the corners' colour (rt_material_inputs.hpp's layout RIGID, word 4) has alpha 0
   std::vector<std::pair<size_t, float>> own_words;  // before Make: words of its instance in place of the case's
   // False: a writer that this cell leaves out (`error`: why, where it should not be).
@@ -1074,9 +1078,17 @@ struct WriterCase {
     const auto family = material::FamilyOf(writer.hash);
     if (!family || (writer.form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR || material::LayoutOf(*family) == material::Layout::NONE
         || std::ranges::find(decode_bench::NO_MATERIAL, writer.hash) != decode_bench::NO_MATERIAL.end()) return false;
-    for (const char* model : {"4_0", "4_1", "5_0"}) {
-      std::ifstream file(shaders / std::format("0x{:08X}.ps_{}.cso", writer.hash, model), std::ios::binary);
-      if (code.empty() && file) code.assign(std::istreambuf_iterator<char>(file), {});
+    std::vector<std::filesystem::path> folders = {shaders};
+    if (std::array<wchar_t, MAX_PATH> home = {}; all_packs && GetEnvironmentVariableW(L"USERPROFILE", home.data(), static_cast<DWORD>(home.size())) != 0) {
+      const auto census = std::filesystem::path(home.data()) / ".claude/projects/D--Dev-renodx/tools/tw/testbin/scratch/coord_1218/shader_census/packs";  // tw_rt_material's run.ps1
+      for (const char* pack : {"twattila", "twattila_tdd"}) folders.push_back(census / pack / "cso");
+    }
+    for (const auto& folder : folders) {
+      for (const char* model : {"4_0", "4_1", "5_0"}) {
+        if (!code.empty()) break;
+        std::ifstream file(folder / std::format("0x{:08X}.ps_{}.cso", writer.hash, model), std::ios::binary);
+        if (file) code.assign(std::istreambuf_iterator<char>(file), {});
+      }
     }
     if (code.empty()) return false;  // one that the dump of the game's shaders lacks
     if (!bench->Bind(writer.hash, writer.form, code, &shader, error)) return false;
@@ -1132,9 +1144,9 @@ struct WriterCase {
       constants[alpha->second.slot][alpha->second.offset / 4] = 0;
       constants[alpha->second.slot][(alpha->second.offset / 4) + 1] = std::bit_cast<uint32_t>(1.f);
     }
-    // The far trees' cut by the camera is step S4b's: whole here.
+    // The far trees' cut by the camera is step S4b's: whole here, for the camera is farther off than its end.
     for (const std::string_view name : {"g_billboard_cull_distance_begin", "g_billboard_cull_distance_end"}) {
-      if (const auto found = shader.variables.find(name); found != shader.variables.end()) constants[found->second.slot][found->second.offset / 4] = std::bit_cast<uint32_t>(name.ends_with("begin") ? 1000.f : 1001.f);
+      if (const auto found = shader.variables.find(name); found != shader.variables.end()) constants[found->second.slot][found->second.offset / 4] = std::bit_cast<uint32_t>(name.ends_with("begin") ? 0.f : 1.f);
     }
     given = {.hash = writer.hash, .layout = shader.layout, .corners = made.vertex, .places = given.places, .is_rock = (form & MATERIAL_KIND) == MATERIAL_KIND_ROCK};
     const auto parameters = decode_bench::Bench::MakeParameters(shader, made, constants);
@@ -1236,6 +1248,7 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
   scene->grass_whole = true;
   scene->surfaces.grass_fade = -1.f;
   scene->kept_frames = 1;
+  scene->keeps_undrawn = false;  // the case before stands on in some of the next one's rays, whose textures are there at once
   std::array<uint32_t, material::LAYOUT_COUNT> layouts = {};
   uint32_t failed = 0;
   uint32_t asked = 0;
@@ -1249,6 +1262,7 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
     // Dry; rain and half faded, snow, or snow with rain where the instance takes none.
     for (const size_t run : {size_t{0}, std::array<size_t, 3>{1, 2, 9}[asked % 3]}) {
       WriterCase one;
+      one.all_packs = true;
       std::string error;
       made = one.Make(&bench, shaders, writer, decode_bench::RUNS[run], {}, &error);
       if (!made) {
@@ -1373,11 +1387,12 @@ class Ground {
     context_ = scene->context;
     MakeSums(1);
     MakeMaps(false);
-    const std::string path = (std::filesystem::path(__FILE__).parent_path().parent_path() / "tw_terrain_bake" / "join_probe.cs_5_0.hlsl").string();
+    const std::filesystem::path path = std::filesystem::path(__FILE__).parent_path().parent_path() / "tw_terrain_bake" / "join_probe.cs_5_0.hlsl";
+    tw_ssr_test::RelativeInclude includes(path.parent_path());
     const D3D_SHADER_MACRO macros[] = {{"HITS", "1"}, {}};
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
-    if (const HRESULT result = D3DCompileFromFile(std::filesystem::path(path).c_str(), macros, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
+    if (const HRESULT result = D3DCompileFromFile(path.c_str(), macros, &includes, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
       End(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "the join's probe does not compile", result);
     }
     Check(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &probe_), "the join's probe");
@@ -2382,6 +2397,15 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
     say(is_right(share.first, want) && is_right(share.second, want), std::format("{}: {:.4f} to {:.4f} of the pixels meet it, the game keeps {:.4f}", what, share.first, share.second, want));
   };
 
+  // The share by the pattern's own texels.
+  const auto pattern_keeps = [](const auto& keeps) {
+    uint32_t kept = 0;
+    for (uint32_t at = 0; at < 64 * 64; ++at) {
+      kept += keeps(static_cast<float>(SmoothMaps::Texel(MATERIAL_MAP_DISSOLVE, 0, 0, (static_cast<float>(at % 64) + 0.5f) / 64.f, (static_cast<float>(at / 64) + 0.5f) / 64.f)) / 255.f) ? 1 : 0;
+    }
+    return kept / 4096.0;
+  };
+
   uint32_t cases = 0;
   std::unique_ptr<WriterCase> half;  // the first one's at HALF_GONE
   const material::WriterForm* half_writer = nullptr;
@@ -2394,7 +2418,9 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
     uint32_t other = 0;
     for (const float fade : FADES) {
       const auto one = rigid(writer, dissolving, fade);
-      const double want = kept_by_game(one.get());
+      // A writer of the game's MSAA covers samples by its alpha, the first of four from .15 on: a hit takes it as the same material without MSAA
+      // (rt_material.hlsli), which keeps a pixel from a half on.
+      const double want = one->shader.covers > 0 ? pattern_keeps([fade](float texel) { return fade - (texel * (1.f - fade)) >= 0.5f; }) : kept_by_game(one.get());
       other += std::abs(want - fade) > 2 * BAR ? 1 : 0;
       Mesh mesh = {.key = ++key, .given = &one->given};
       compare(met(one.get(), rays_of(*one, {}), {{.mesh = &mesh, .copies = {one->copy}}}), want, std::format("0x{:08X} dissolves at {:.2f}", writer.hash, fade));
@@ -2415,13 +2441,6 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
   if (!half) return 1;
 
   // By the pattern's own texels: these two are cut by their textures' alpha beside it, which no mesh here has.
-  const auto pattern_keeps = [](const auto& keeps) {
-    uint32_t kept = 0;
-    for (uint32_t at = 0; at < 64 * 64; ++at) {
-      kept += keeps(static_cast<float>(SmoothMaps::Texel(MATERIAL_MAP_DISSOLVE, 0, 0, (static_cast<float>(at % 64) + 0.5f) / 64.f, (static_cast<float>(at / 64) + 0.5f) / 64.f)) / 255.f) ? 1 : 0;
-    }
-    return kept / 4096.0;
-  };
   for (const auto& [kind, words, want, name] : {std::tuple{MATERIAL_KIND_LEAF, std::vector<std::pair<size_t, float>>{{LEAF_FADE, 0.6f}, {LEAF_BURN, 0.f}},
                                                            pattern_keeps([](float pattern) { return pattern >= 0.05f && 0.6f * std::min(pattern + 0.6f, 1.f) <= 0.5f; }), "a leaf card at .6"},
                                                 std::tuple{MATERIAL_KIND_LEAF, std::vector<std::pair<size_t, float>>{{LEAF_FADE, 0.f}, {LEAF_BURN, 0.6f}},

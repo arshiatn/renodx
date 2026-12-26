@@ -128,3 +128,4 @@ foreach ($game in $changed.Keys) {
 }
 if ($failed.Count -ne 0) { throw "patch order test failed ($($failed -join '; '))" }
 'PATCH ORDER ALL PASSED'
+exit 0  # not the old build's own exit code
