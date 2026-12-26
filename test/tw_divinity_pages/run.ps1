@@ -31,7 +31,7 @@ foreach ($build in @(@{ Game = 1; Exe = 'pages1'; First = @() }, @{ Game = 2; Ex
   & ".\$($build.Exe).exe"
   if ($LASTEXITCODE -ne 0) { $failed += $name }
   if ($game -eq 2) { continue }
-  foreach ($chosen in 'player', 'auto') {
+  foreach ($chosen in 'player', 'auto', 'hdr') {
     & ".\$($build.Exe).exe" $chosen
     if ($LASTEXITCODE -ne 0) { $failed += "$name, v1.05's rows ($chosen)" }
   }
