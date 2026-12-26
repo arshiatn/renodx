@@ -239,11 +239,14 @@ int main() {
   };
   const bool asked_before = asked();
   const auto refusals_before = lines("can't trace rays");
+  const auto reasons_nrd = lines("ReSTIR PT needs");
+  ray_sliders.denoiser = 0.f;  // without Ray Reconstruction ReSTIR PT needs the row at NRD, its default
   const auto reasons_before = lines("ReSTIR PT needs");
   bridge.rays_refused = true;
-  Check(asked_before && refusals_before == 0 && reasons_before == 1, "D8 a card with rays: they are asked for, no line of a refusal");
+  Check(asked_before && refusals_before == 0 && reasons_nrd == 0 && reasons_before == 1, "D8 a card with rays: they are asked for, no line of a refusal");
   Check(!asked() && lines("can't trace rays") == 4 && lines("ReSTIR PT needs") == 0,
         "D8 a card without rays: none asked for, one line under each of the four methods and no other reason beside it");
+  ray_sliders.denoiser = 1.f;
   // Without an upscaler too: the card's reason alone. And the games that build their Settings themselves (Shogun 2, Ryse, R.U.S.E.).
   sliders.method = 4.f;
   Check(lines("can't trace rays") == 4 && lines("need an upscaler") == 0, "D8 a card without rays, no upscaler: the card's reason alone");
