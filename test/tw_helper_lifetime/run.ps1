@@ -37,10 +37,10 @@ param(
   # albedo guide in 8 bits; reconstruction_latched, a DLSS that could not start keeps Ray Reconstruction off too, whatever is chosen
   # later; reconstruction_loops, it is asked for with every choice that has it; reconstruction_first_frame, a frame without its guides
   # counts at once; reconstruction_second_frame, a second one in a row does; reconstruction_late_word, a late word of such a frame counts for
-  # the next one; reconstruction_count_stays, a frame counted before the player's next choice counts behind it too. The test must stop
-  # at its own line.
+  # the next one; reconstruction_count_stays, a frame counted before the player's next choice counts behind it too;
+  # reconstruction_guides_alone, only rays that have its guides beside FSR bring it back. The test must stop at its own line.
   [ValidateSet('', 'guide_format', 'reconstruction_latched', 'reconstruction_loops', 'reconstruction_first_frame', 'reconstruction_second_frame',
-               'reconstruction_late_word', 'reconstruction_count_stays')][string]$Fault = ''
+               'reconstruction_late_word', 'reconstruction_count_stays', 'reconstruction_guides_alone')][string]$Fault = ''
 )
 $ErrorActionPreference = 'Stop'
 # renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
@@ -72,6 +72,7 @@ $faults = @{
   reconstruction_late_word = @('shared->dlss_refused = 0;', '', 'FAIL: nor does its word where it comes late, behind a frame with them')
   reconstruction_count_stays = @('refusal.spared = false;  // asked for again later: the count starts anew', '',
                                  'FAIL: and its first frame without them ends nothing either')
+  reconstruction_guides_alone = @(' || (!refusal.rays && bridge.ray_tracing)', '', 'FAIL: rays without guides: asked for again too')
 }
 if ($Fault) { $sourceRoot = Join-Path $testBuild 'source' }
 if (-not $RunOnly) {

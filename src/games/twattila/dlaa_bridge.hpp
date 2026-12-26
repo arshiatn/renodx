@@ -404,7 +404,8 @@ struct DlssRefusal {
   bool spared = false;      // the last one of DLSS alone was a frame without Ray Reconstruction's guides (Evaluate)
   DlssChoice choice;        // the last one told while DLSS was not refused
   std::array<UINT, 2> output = {};
-  bool guides = false;      // the set had Ray Reconstruction's guides then (rays on)
+  bool guides = false;      // the set had Ray Reconstruction's guides then
+  bool rays = false;        // and ray tracing: beside FSR the guides are made for some rays alone (rt_scene.hpp Configure)
   std::string text;         // the player's: why
 
   void AskAgain() {
@@ -3108,7 +3109,8 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     }
     // Another output size; or the rays are on since, and with them Ray Reconstruction, which was not asked without them.
     if ((refusal.refused == DLSS_REFUSED_FEATURE && refusal.output != std::array{bridge.width, bridge.height})
-        || (refusal.refused != 0 && refusal.choice.ray_reconstruction != 0 && !refusal.guides && bridge.guides)) {
+        || (refusal.refused != 0 && refusal.choice.ray_reconstruction != 0
+            && ((!refusal.guides && bridge.guides) || (!refusal.rays && bridge.ray_tracing)))) {
       refusal.AskAgain();
     }
   }
@@ -3188,6 +3190,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
         refusal.refused = bridge.shared->dlss_refused;
         refusal.output = {bridge.width, bridge.height};
         refusal.guides = bridge.guides;
+        refusal.rays = bridge.ray_tracing;
         refusal.spared = false;  // asked for again later: the count starts anew
         if (refusal.refused == DLSS_REFUSED_FEATURE) {
           refusal.text = std::format("DLSS does not run ({}): FSR is tried in its place. Another upscaling mode, preset or resolution tries DLSS again.", bridge.status);

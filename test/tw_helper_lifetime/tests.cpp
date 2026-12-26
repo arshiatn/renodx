@@ -2222,6 +2222,16 @@ int main(int argc, char** argv) {
   Check(bridge_api::DlssRefusalText().find("until ray tracing is on") != std::string::npos, "refused without rays: the player is told that they bring it back");
   bridge.guides = true;
   Check(evaluate() && block->dlss_refused == 0 && !bridge_api::DlssRefused(reconstructs), "refused without rays: asked for again once they are on");
+  // Rays that ask for no guides beside FSR (hard sun shadows alone) bring it back too, once.
+  bridge.guides = false;
+  bridge.ray_tracing = false;
+  block->dlss_refused = bridge_api::DLSS_REFUSED_START;
+  Check(evaluate() && bridge_api::DlssRefused(reconstructs), "refused without rays again");
+  bridge.ray_tracing = true;
+  Check(evaluate() && block->dlss_refused == 0 && !bridge_api::DlssRefused(reconstructs), "rays without guides: asked for again too");
+  block->dlss_refused = bridge_api::DLSS_REFUSED_START;
+  Check(evaluate() && evaluate() && bridge_api::DlssRefused(reconstructs), "and only once");
+  bridge.ray_tracing = false;
   // A new set's first frame can have none of Ray Reconstruction's guides yet: DLSS alone is asked there, and its refusal ends nothing.
   const bridge_api::RayReconstruction reconstructed = {};
   bridge.dlss_refusal.refused = 0;
