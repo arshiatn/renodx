@@ -72,6 +72,7 @@ if ($Faults -and $Step -ne 'run') {
 if ($Step -eq 'build') { return }
 if ($TorchOnly) { $env:RENODX_TW_TEST_TORCH = '1' }
 if ($FogOnly -or $Faults) { $env:RENODX_TW_TEST_FOG = '1' }
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {
@@ -79,17 +80,17 @@ if ($NoLock) {
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_attila_builds $Game (GPU)" -Kind shared -SettleS 0 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_attila_builds $Game (GPU)" -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 4 -Lock $Lock
 } else {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
   # Also kept in last_run_<game>.txt (a failing run's lines survive a caller's pipeline).
-  & (Join-Path $testBuild 'attila_builds.exe') $GameShaders $Built $VfxBrightness $FogStrength $SmokeTorch all | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Game.txt")
+  Invoke-OnCard -Exe (Join-Path $testBuild 'attila_builds.exe') -Arguments @($GameShaders, $Built, $VfxBrightness, $FogStrength, $SmokeTorch, 'all') -Minutes 20 -NoLock | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Game.txt")
   if ($LASTEXITCODE -ne 0) { throw 'Attila builds test failed' }
   for ($index = 0; $Faults -and $index -lt $planted.Count; ++$index) {
     $env:RENODX_TW_TEST_ONLY = $planted[$index][0]
-    $lines = & (Join-Path $testBuild 'attila_builds.exe') $GameShaders (Join-Path $testBuild "f$index") $VfxBrightness $FogStrength $SmokeTorch builds
+    $lines = Invoke-OnCard -Exe (Join-Path $testBuild 'attila_builds.exe') -Arguments @($GameShaders, (Join-Path $testBuild "f$index"), $VfxBrightness, $FogStrength, $SmokeTorch, 'builds') -Minutes 5 -NoLock
     $lines | Set-Content -LiteralPath (Join-Path $testBuild "last_fault_$index.txt")
     # Caught: part W ran in this one build and is red.
     $caught = $LASTEXITCODE -eq 1 -and ($lines -match '^  W2 ').Count -eq 1 -and ($lines -match '^FAIL: 0 of 1 ').Count -eq 1

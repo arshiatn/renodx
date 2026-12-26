@@ -227,6 +227,31 @@ static void MemoryLine(const char* name) {
   }
 }
 
+// Whether a built shader's code declares slot `slot` by `opcode`: the build strips the names a reflection finds (CMakeLists.txt /Qstrip_reflect)
+// [Microsoft: d3d10TokenizedProgramFormat.hpp: an instruction's kind in bits 0 to 10, its length in words in 24 to 30, a data block's (0x35) in its next word].
+static constexpr uint32_t DECLARES_TEXTURE = 0x58;
+static constexpr uint32_t DECLARES_CONSTANTS = 0x59;
+static bool Declares(const std::vector<uint8_t>& code, uint32_t opcode, uint32_t slot) {
+  const auto word = [&](size_t at) {
+    uint32_t value = 0;
+    if (at + sizeof(value) <= code.size()) std::memcpy(&value, code.data() + at, sizeof(value));
+    return value;
+  };
+  for (uint32_t chunk = 0; chunk < word(28); ++chunk) {
+    const size_t start = word(32 + (size_t{chunk} * 4));
+    if (word(start) != 0x58454853u && word(start) != 0x52444853u) continue;  // SHEX, SHDR
+    const size_t end = std::min(start + 8 + word(start + 4), code.size());
+    for (size_t at = start + 16; at < end;) {
+      const uint32_t token = word(at);
+      const uint32_t length = ((token & 0x7FFu) == 0x35u) ? word(at + 4) : ((token >> 24u) & 0x7Fu);
+      if ((token & 0x7FFu) == opcode && word(at + 8) == slot) return true;
+      if (length == 0) break;
+      at += size_t{length} * 4;
+    }
+  }
+  return false;
+}
+
 // The game's shader's inputs (a full-screen triangle: each input an affine function of the viewport's uv), target, samplers,
 // constants (b0-b7 random but shadowmap_PS in reach, every emitter receiving the sun, fog_VS_PS zero unless `fog`) and
 // textures (the shadow map at -1e30 when `failing_map`).
@@ -464,11 +489,7 @@ static bool Check(const Build& build, const std::string& dump, const std::string
   ID3D11ShaderResourceView* right_half = MakeTexture(D3D_SRV_DIMENSION_TEXTURE2D, 3, NAN, int(W / 2));
   ID3D11Buffer* layer = MakeConstants({0.f, 0.f, float(W / 2), float(H / 2), 2.f, 0.f, 0.f, 0.f});
   Tally a, f, b, b_control, c, c_control, d, x, n, n_off, n_map_control, n_control, m, m_middle, m_control;
-  ID3D11ShaderReflection* own = nullptr;
-  D3D11_SHADER_INPUT_BIND_DESC store_bind = {};
-  const auto own_code = Load(built + "/" + build.built);
-  const bool stored = SUCCEEDED(D3DReflect(own_code.data(), own_code.size(), IID_PPV_ARGS(&own))) && SUCCEEDED(own->GetResourceBindingDescByName("rt_fog_view", &store_bind));
-  if (own != nullptr) own->Release();
+  const bool stored = Declares(Load(built + "/" + build.built), DECLARES_CONSTANTS, 10);  // rt_fog_view
   uint64_t written = 0, shadow_moves = 0, layer_shadowed = 0, e_moved = 0, e_misses = 0, fog_moves = 0;
   int m_kinds = 0;  // of M's two kinds of light sum, those the sun's share darkens
   for (int run = 0; run < 12; ++run) {
@@ -765,12 +786,7 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
   ID3D11PixelShader* replacement = Shader(own_code);
   ID3D11PixelShader* battle = Shader(Load(built + "/0xA6A0F887.cso"));
   Fixture fixture, battle_fixture;
-  ID3D11ShaderReflection* own = nullptr;
-  D3D11_SHADER_INPUT_BIND_DESC bind = {};
-  const bool made = game != nullptr && replacement != nullptr && battle != nullptr && fixture.Make(game_code) && battle_fixture.Make(battle_code)
-                    && SUCCEEDED(D3DReflect(own_code.data(), own_code.size(), IID_PPV_ARGS(&own))) && SUCCEEDED(own->GetResourceBindingDescByName("t_rt_volume_age", &bind)) && bind.BindPoint == 46;
-  if (own != nullptr) own->Release();
-  if (!made) {
+  if (game == nullptr || replacement == nullptr || battle == nullptr || !fixture.Make(game_code) || !battle_fixture.Make(battle_code) || !Declares(own_code, DECLARES_TEXTURE, 46)) {
     std::printf("%s: part W's shaders not loaded, or no ages at t46\n  FAILED\n", build.name);
     return false;
   }
@@ -798,10 +814,13 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
   Tally same, whole, control;
   uint64_t torch_values = 0, torch_misses = 0, behind_values = 0, behind_misses = 0;
   double torch_worst = 0.0, behind_worst = 0.0, off_apart = 0.0, off_sum = 0.0;
+  std::array<ID3D11Buffer*, 8> buffers = {}, battle_buffers = {};
+  std::array<ID3D11ShaderResourceView*, 24> views = {}, battle_views = {};
   for (int run = 0; run < weathers; ++run) {
-    std::array<ID3D11Buffer*, 8> buffers = {}, battle_buffers = {};
-    std::array<ID3D11ShaderResourceView*, 24> views = {}, battle_views = {};
-    fixture.Inputs(run, true, 1.f, false, &buffers, &views);
+    if (run < 3) {  // the puff's own pictures: the later weathers keep the third's
+      Release(&buffers, &views);
+      fixture.Inputs(run, true, 1.f, false, &buffers, &views);
+    }
     // W1's weathers have at least 1 / 1024 of fog before every puff, below which the shader leaves it as it is; W2's are any.
     const bool first_part = run < 2;
     Weather weather;
@@ -945,8 +964,9 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
     march_texture->Release();
     const auto before = beside(SHARE, false, 2u | 4u | 16u, black_puff);
     const auto before_off = beside(SHARE, false, 2u | 4u, black_puff);
-    each_pixel(before, [&](size_t i, double cover, double) {
-      if (cover < 0.25) return;
+    for (size_t i = 0; i + 3 < before.size(); i += 4) {
+      const double cover = before[i + 3];
+      if (before[i + 3] == SENTINEL || cover < 0.25) continue;
       for (size_t channel = 0; channel < 3; ++channel) {
         const double wanted = double(behind[i + channel]) * behind[i + 3];
         const double off = std::fabs((before[i + channel] / cover) - wanted);
@@ -956,10 +976,10 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
         off_apart += std::fabs((before_off[i + channel] / cover) - wanted);
         off_sum += wanted;
       }
-    });
-    Release(&buffers, &views);
+    }
     context->Flush();
   }
+  Release(&buffers, &views);
   for (IUnknown* object : {static_cast<IUnknown*>(glow), static_cast<IUnknown*>(age), static_cast<IUnknown*>(game), static_cast<IUnknown*>(replacement), static_cast<IUnknown*>(battle)}) object->Release();
   std::printf("%s: the fog before a puff\n", build.name);
   same.Print("W1 a store of one share vs the game's with its sun and sky dimmed");
