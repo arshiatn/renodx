@@ -201,7 +201,6 @@ class Stage {
       set("Paths", "sharc_scene_scale", 50.f);
       set("Paths", "sharc_frames", 100u);
       set("Paths", "sharc_stale_frames", 64u);
-      set("Paths", "sharc_downscale", 4u);
       set("Paths", "sharc_radiance_scale", 1000.f);
     }
     gpu_->Dispatch(pass, SIZE / 8, SIZE / 8, 1);

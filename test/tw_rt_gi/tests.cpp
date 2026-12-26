@@ -2526,7 +2526,8 @@ int main(int argc, char** argv) {
       }
     }
 
-    // The reservoirs: the card's shade is in what they keep, the haze comes over it where they are shown.
+    // The reservoirs [OURS OP-514, until step B]: the card's shade is in what they keep and the whole way's haze comes over both, about 20 %
+    // more light than is right here (1.89 against 1.58).
     double known = 0.0;
     constexpr int PLACES = 5;
     for (int place = 0; place < PLACES * PLACES; ++place) {
