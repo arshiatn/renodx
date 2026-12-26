@@ -5422,8 +5422,8 @@ static void TestSurface(const RopeShader& rope) {
   };
   for (const Guided& row : {Guided{}, Guided{"without the depth's test", {" || !MotionDepthMatches(asfloat(drawn.x), t_depth[id.xy])", ""}},
                             Guided{"its colours whole at every alpha", {"const float cover = surface.alpha;", "const float cover = 1.f;"}},
-                            Guided{"its normal mixed too", {"normals[id.xy] = float4(surface.normal, 0.f);",
-                                                            "normals[id.xy] = float4(normalize(lerp(normals[id.xy].xyz, surface.normal, cover)), 0.f);"}}}) {
+                            Guided{"its normal mixed too", {"normals[id.xy] = float4(surface.normal, -2.f);",
+                                                            "normals[id.xy] = float4(normalize(lerp(normals[id.xy].xyz, surface.normal, cover)), -2.f);"}}}) {
     const bool control = !row.control.empty();
     std::vector<Change> changes;
     if (control) changes.push_back(row.change);
