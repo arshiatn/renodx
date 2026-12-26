@@ -53,7 +53,11 @@
 #include <tuple>
 #include <vector>
 
+// The add-on's code past the optimiser: more than half of this program's compile time was spent there. The loops over the pictures below
+// stay optimised, or the test would hold the graphics card longer.
+#pragma clang optimize off
 #include "src/games/twwarhammer3/addon.cpp"
+#pragma clang optimize on
 #include "../tw_twin_frame.hpp"
 
 namespace dlss = twwarhammer3::taa_dlss;
