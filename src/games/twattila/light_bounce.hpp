@@ -1702,7 +1702,7 @@ inline void SwitchTwin(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11
   namespace resource = renodx::utils::resource;
   const reshade::api::resource original = {reinterpret_cast<uint64_t>(light)};
   reshade::api::device* owner = nullptr;
-  bool gone = false;
+  bool gone = true;  // also without an entry: it leaves the map at the end of its destroy event (utils::resource, R-430 F7)
   bool has_rule = false;
   bool left_behind = false;
   // Before the look whether the game let it go: after that look OnDestroyLight finds it here.

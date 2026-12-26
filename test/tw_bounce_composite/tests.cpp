@@ -1403,6 +1403,10 @@ void Twin() {
   const auto lines = [] { return std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("the light buffer stays") != std::string::npos; }); };
 
   runtime.twin = {};
+  resource::UpsertResourceInfo({reinterpret_cast<uint64_t>(light.texture.Get())}, [&](resource::ResourceInfo* info, bool) {
+    info->device = &mock_device;
+    info->resource = {reinterpret_cast<uint64_t>(light.texture.Get())};
+  });
   module::SwitchTwin(context.Get(), device.Get(), light.texture.Get());
   Bar(8, runtime.twin.refused && lines() == 1, "no upgrade rule: refused, one line");
   runtime.twin = {};
@@ -1660,6 +1664,12 @@ void Twin() {
   resource::UpdateResourceInfo({handle(next_light.texture.Get())}, [](resource::ResourceInfo* info) { info->destroyed = true; });
   present(next_light.texture.Get());
   Bar(8, !runtime.twin.refused && !runtime.twin.texture, "a buffer already let go at the present: nothing refused");
+  // The same with its entry gone, as the add-on's use_resource_erase leaves it: nothing asks that address.
+  resource::shared.data->resource_infos.erase(handle(next_light.texture.Get()));
+  const auto before_gone = lines();
+  present(next_light.texture.Get());
+  Bar(8, !runtime.twin.refused && !runtime.twin.texture && module::refused_light.load() == nullptr && lines() == before_gone,
+      "a buffer let go at the present, its entry gone too: not looked at, nothing refused");
 }
 
 }  // namespace

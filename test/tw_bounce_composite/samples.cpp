@@ -17,6 +17,7 @@
 //      again: the twin on again. (b) Other samples, new textures and no swap chain event, with the Light Bounce on and off: one present later
 //      both old clones are gone, and a one-sample light gets its composite. (c) A refused light let go: no refusal a present later.
 //      (e) The resolved picture alone made anew: the light's twin stays, the next resolve is RGBA16F.
+//      (f) A light let go between its last draw and the present: not looked at, no line.
 //  R6. A negative light in half of the samples: printed, no bar (the game's format cuts it at 0 in each sample).
 //  R7. A light of another quality level, or one the game copies: one line, the picture as the game's own. Copied after the switch: one line, from
 //      the next frame on the game's own. No resolve for two frames: no line, the third frame's resolve is RGBA16F.
@@ -672,6 +673,19 @@ void Refusals(UINT samples) {
   }
   Reset();
   {
+    // (f) A light let go between its last draw and the present.
+    Game scene = {.samples = samples};
+    const int refusals = Lines("stays R11G11B10");
+    DrawLight(scene, 1.f);
+    game_context->ClearState();
+    scene = {.samples = 1};
+    Settle();
+    Present();
+    Bar(!module::runtime.twin.refused && !module::runtime.twin.texture && module::refused_light.load() == nullptr && Lines("stays R11G11B10") == refusals,
+        Text("R5f, %u samples: a light let go between its last draw and the present: nothing refused", samples));
+  }
+  Reset();
+  {
     const Game scene = {.samples = samples};
     const Picture copy = Make(DXGI_FORMAT_R11G11B10_FLOAT, samples);
     const int before = Lines(COPIED_LATER);
@@ -861,6 +875,7 @@ int main(int argc, char** argv) {
   Need(reshade::register_addon(GetModuleHandleW(nullptr)), "d3d11.dll beside this program is not ReShade");
   // The add-on's own order: the run's ends and the resolve before the resource upgrade's events (InstallRunEnds).
   upgrade::use_resource_cloning = true;
+  resource::use_resource_erase = true;
   bounce::InstallRunEnds();
   upgrade::Use(DLL_PROCESS_ATTACH);
   bounce::Install({});

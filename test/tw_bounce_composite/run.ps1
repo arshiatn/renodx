@@ -233,6 +233,8 @@ $faults = @(
   @('M176', 27, $upgrade, 'if (desc.texture.samples > 1u && device->get_api()', 'if (false && device->get_api()'),
   @('M177', 27, $bounce, '    light_copied.store(true, std::memory_order_relaxed);', ''),
   @('M178', 27, $bounce, '} else if (sampled && desc.SampleDesc.Quality != 0) {', '} else if (false) {'),
+  # A light the game let go, its entry gone from the map: taken for one that is there.
+  @('M180', 8, $bounce, 'bool gone = true;', 'bool gone = false;'),
   @('M179', 27, $bounce, '(sliders.strength > 0.f || light != internal::light_with_samples.load(std::memory_order_relaxed))', 'true'))
 if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_d3d11' }
 $nrdHeaders = Join-Path (Split-Path -Parent $Include) 'twattila.nrd'
