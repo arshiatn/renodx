@@ -36,7 +36,8 @@
 // Part 1f (N1): 1 to 20 missed frames in a row, then traced again: how often the sky is in a frame's first sun draws (the game's, where
 // it stays in, and the share of the paths' in the history shown). Under Ray Reconstruction, and where the caller forgets the rays'
 // bounce as fast (SunDraw::forgets_rays): once, but for the frame after exactly two misses (the last one still showed the sky: twice).
-// The same with NRD at Half, whose bounce comes resolved at every pixel (ResolvedBounce) and never enters the caller's history.
+// The same with NRD at Half, whose bounce comes resolved at every pixel (ResolvedBounce) and never enters the caller's history, or at
+// texels, averaged over frames, the average begun anew where the stand-in and the rays take over from each other (light_bounce.hpp).
 // Else the first traced frame is held from 17 misses on (HELD_AFTER_SKY_FRAMES resolves behind two kept ones).
 // N2: where it forgets, no frame without any sky (the game's out and no paths' in the bounce shown).
 // N3: a resolved bounce on screen is this frame's, or in a miss the last traced one's, also right after a held frame.
@@ -522,9 +523,11 @@ int main() {
     bool reconstructing;
     bool forgets_rays;
     bool resolved;
+    bool averaged = false;
   };
   for (const Route& route : {Route{"Ray Reconstruction", true, false, false}, Route{"NRD's finished bounce", false, true, false},
-                             Route{"our average", false, false, false}, Route{"NRD's bounce resolved at every pixel", false, false, true}}) {
+                             Route{"our average", false, false, false}, Route{"NRD's bounce resolved at every pixel", false, false, true},
+                             Route{"NRD's bounce at texels, averaged", false, true, false, true}}) {
     start_again();
     {
       const std::unique_lock lock(core::runtime.mutex);
@@ -562,6 +565,7 @@ int main() {
       const float game_sky = twattila::rt_scene::PathsReplaceAmbient() ? 0.f : 1.f;
       next_answer.store(answer);
       held = frame != 1;
+      const bool last_rays = traced_rays;
       traced_rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held,
                                            {.forgets_rays = route.forgets_rays});
       CHECK("N2", answer != Answer::TRACE || request_sky.load() == 1);  // `raw` below counts on it
@@ -581,7 +585,7 @@ int main() {
       } else if (answer == Answer::TRACE) {
         raw = 1.f;
       }
-      const float last = std::exchange(history, forgets ? raw : (0.95f * history) + (0.05f * raw));
+      const float last = std::exchange(history, (forgets && (!route.averaged || traced_rays != last_rays)) ? raw : (0.95f * history) + (0.05f * raw));
       return game_sky + (held ? last : history);
     };
     for (int start = 0; start < 5; ++start) sky_shown(Answer::TRACE);

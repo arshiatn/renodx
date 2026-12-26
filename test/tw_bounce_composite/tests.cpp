@@ -1846,27 +1846,29 @@ void Finished() {
     for (size_t index = 0; index < shown.size(); ++index) apart += shown[index] != rays_bounce[index] ? 1 : 0;
     Bar(15, objects.traced_rays && (route.finished ? apart == 0 : apart * 2 > shown.size()),
         Text("%s: %zu of %zu texels off the rays' bounce after three frames (%s)", route.name, apart, shown.size(), route.finished ? "none wanted" : "averaged: most wanted"));
-    Bar(15, host_forgets == route.finished, Text("%s: the module says its history %s the rays' bounce", route.name, host_forgets ? "forgets" : "keeps"));
-    if (!route.finished) continue;
-    // The rays miss the next frame: the screen-space trace in their place, nothing of their bounce in it.
-    rays_miss = true;
-    ++runtime.frame;
-    runtime.settings.history = module::HISTORY_SHARE;
-    runtime.settings.checkerboard = 1.f;
-    twattila::material_id::state = {};
-    SetFrame(scene, light);
-    Sun sun = ALL;
-    sun.standard = true;
-    sun.camera = current.Get();
-    DrawSun(scene, light, sun);
-    rays_miss = false;
+    Bar(15, host_forgets == route.nrd, Text("%s: the module says its history %s the rays' bounce", route.name, host_forgets ? "forgets" : "keeps"));
+    if (!route.nrd) continue;
+    // The rays miss the next frame and come back in the one after: the screen-space trace in their place has nothing of their bounce in it,
+    // and theirs then nothing of the stand-in's.
+    for (const bool miss : {true, false}) {
+      rays_miss = miss;
+      ++runtime.frame;
+      runtime.settings.history = module::HISTORY_SHARE;
+      runtime.settings.checkerboard = 1.f;
+      twattila::material_id::state = {};
+      SetFrame(scene, light);
+      Sun sun = ALL;
+      sun.standard = true;
+      sun.camera = current.Get();
+      DrawSun(scene, light, sun);
+      const auto alone = Read<Half4>(objects.traced.texture.Get());
+      const auto resolved = Read<Half4>(objects.history[objects.history_index].texture.Get());
+      size_t mixed = 0;
+      for (size_t index = 0; index < alone.size(); ++index) mixed += resolved[index] != alone[index] ? 1 : 0;
+      Bar(15, objects.traced_rays != miss && mixed == 0,
+          Text("%s, %s: %zu of %zu texels with the other's bounce in them (none wanted)", route.name, miss ? "then a miss" : "then traced again", mixed, alone.size()));
+    }
     runtime.settings.checkerboard = 0.f;
-    const auto alone = Read<Half4>(objects.traced.texture.Get());
-    const auto stands_in = Read<Half4>(objects.history[objects.history_index].texture.Get());
-    size_t mixed = 0;
-    for (size_t index = 0; index < alone.size(); ++index) mixed += stands_in[index] != alone[index] ? 1 : 0;
-    Bar(15, !objects.traced_rays && mixed == 0,
-        Text("%s, then a miss: %zu of %zu texels with the rays' bounce in them (none wanted)", route.name, mixed, alone.size()));
   }
   module::ray_traced_trace.store(nullptr);
   bridge.nrd_bounce = false;

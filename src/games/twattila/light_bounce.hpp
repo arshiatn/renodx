@@ -1648,7 +1648,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                                       objects.traced_rays, &held,
                                       {.depth_stencil = game_depth.Get(), .channels = {gbuffer[0], gbuffer[1], gbuffer[2]},
                                        .strength = runtime.settings.strength,
-                                       .forgets_rays = scale == 1 && dlaa_bridge::bridge.nrd_bounce});  // its history is 0 below, then
+                                       .forgets_rays = dlaa_bridge::bridge.nrd_bounce});  // its history is 0 at each change below, then
       objects.traced_rays = rays;
       const internal::ResolvedBounce resolved_bounce = internal::resolved_bounce.load(std::memory_order_relaxed);
       const bool was_resolved = objects.resolved_bounce != nullptr;
@@ -1688,10 +1688,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       if (rays && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {
         runtime.settings.history = 0.f;
       }
-      // The screen-space trace in place of rays that missed, right behind a bounce of theirs that NRD finished: the history is that bounce whole,
-      // with the paths' sky and the torches in it, and the game lights both itself in this frame (rt_core TraceLightBounce): nothing of it, as
-      // after a camera cut. Update sets them again at the present.
-      if (last_rays && !rays && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {
+      // The screen-space trace in place of rays that missed, and the rays back after it, with NRD at any scale: the history is the other's
+      // bounce. The rays' has the paths' sky in it (at Full the torches too), which the game lights itself in the stand-in's frame (rt_core
+      // TraceLightBounce); the stand-in's has none, and NRD's needs no average behind it. Nothing of the other's, as after a camera cut
+      // [NV: NRDSettings.h AccumulationMode::RESTART]. Update sets them again at the present.
+      if (last_rays != rays && dlaa_bridge::bridge.nrd_bounce) {
         runtime.settings.history = 0.f;
         runtime.settings.checkerboard = 0.f;
       }
