@@ -548,8 +548,14 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
     const std::shared_lock lock(internal::runtime.mutex);
     return internal::PairRefused();
   }();
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Refused on this card, DLSS runs without it: the player's own resolution, as with any other upscaler.
+  const bool reconstructs = aa->ray_reconstruction && !dlaa_bridge::bridge.rr_refused;
+#else
+  const bool reconstructs = aa->ray_reconstruction;
+#endif
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
-                             RayTracedLightBouncePerPixel(aa->ray_reconstruction || (unified_nrd && !pair_refused)) || settings.bounce_pt_full);
+                             RayTracedLightBouncePerPixel(reconstructs || (unified_nrd && !pair_refused)) || settings.bounce_pt_full);
   aa->water_roughness =
       settings.water_soft ? (settings.reflection_squared_lobe ? WATER_SOFT_ROUGHNESS_SQUARED : WATER_SOFT_ROUGHNESS) : 0.f;
   aa->water_lobe = settings.far_water;

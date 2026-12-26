@@ -6,14 +6,16 @@
 // G3 The ways back from Low: to High as if Low had never been, to Reset and No RT/PT as those buttons alone.
 // G4 Which level the page shows: a row changed by hand is Custom, and Custom is never saved.
 // G5 A saved level against another build's table: by its number, once a start and once a change of slot, never what a player changed.
-// G6 ReSTIR PT: Low keeps Ray Reconstruction there.
+// G6 ReSTIR PT: chosen before Low or after it, the same page.
 // G7 A test script's word presses a level as the row does.
 // G8 (12-26, defaults_1226) Ray Reconstruction (NVIDIA's Default) and Water Caustics (1) on by default: a new player's, and a file saved at an
 //    old default once; any other saved value, and an Off chosen since, stays.
 // G9 (12-26) Without rays nothing of Ray Reconstruction runs, nor do its render sizes hide or show a mode of DLSS's.
-// Water Caustics (12-26): Low takes them, and a level above gives back what Low took, at RT/PT's strength; there they are the player's.
+// G10 (12-26, low_level_1226) The ray-traced bounce's size: Low's Half is half of the rendered size on every card without Ray Reconstruction,
+//    whatever the render scale, and rests under it; the player's change of upscaler moves it without a press.
+// G11 (12-26) Auto RT/PT Quality: the helper's word (RTX Remix's level for this card) is the level written, nothing else.
+// Water Caustics (12-26): Low takes them, and a level above gives back the strength that Low took; there they are the player's.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
-// TW_LOW_KEEPS: the program with rays_preset.hpp LOW_WITHOUT_RAY_RECONSTRUCTION at false, ATN's other answer; it runs G1 and G3 alone.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -22,7 +24,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -87,6 +91,7 @@ constexpr float PERFORMANCE = 4.f;
 
 constexpr const char* RR = "AntiAliasingRayReconstruction";
 constexpr const char* EFFECTS = "AntiAliasingEffectsAtOutput";
+constexpr const char* RESOLUTION = "RayTracedLightBounceResolution";
 constexpr const char* REFLECTIONS = "RayTracedReflections";
 constexpr const char* BALANCED = "RayTracedReuseBalanced";
 constexpr const char* BOUNCES = "PathTracingBounces";
@@ -158,8 +163,9 @@ struct Game {
     }
   }
   // The row as ImGui draws it: `drawn_label` and `drawn_last` hold what it showed.
-  [[nodiscard]] const Setting* Row() const {
-    return *std::ranges::find_if(settings, [](const Setting* setting) { return setting->key.empty() && setting->label == "RT/PT Quality"; });
+  [[nodiscard]] const Setting* Row() const { return Labelled("RT/PT Quality"); }
+  [[nodiscard]] const Setting* Labelled(const std::string& label) const {
+    return *std::ranges::find_if(settings, [&](const Setting* setting) { return setting->key.empty() && setting->label == label; });
   }
   void Move(int level) const;  // the player moves the row there
   [[nodiscard]] std::string Shown() const;
@@ -214,24 +220,10 @@ struct Wanted {
   const char* key;
   std::array<float, 4> values;  // Low, Medium, High, Ultra
 };
-#if defined(TW_LOW_KEEPS)
 constexpr std::array WANTED = std::to_array<Wanted>({
     {RR, {1.f, 1.f, 1.f, 1.f}},
-    {"RayTracedLightBounceResolution", {0.f, 0.f, 0.f, 0.f}},
+    {RESOLUTION, {1.f, 0.f, 0.f, 0.f}},
     {EFFECTS, {1.f, 1.f, 1.f, 1.f}},
-    {REFLECTIONS, {0.f, 1.f, 1.f, 1.f}},
-    {BALANCED, {2.f, 1.f, 2.f, 2.f}},
-    {BOUNCES, {0.f, 1.f, 1.f, 2.f}},
-    {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
-    {UPDATES, {0.f, 0.f, 1.f, 2.f}},
-    {TORCHES, {0.f, 0.f, 0.f, 2.f}},
-    {CAUSTICS, {0.f, 1.f, 1.f, 1.f}},
-});
-#else
-constexpr std::array WANTED = std::to_array<Wanted>({
-    {RR, {0.f, 1.f, 1.f, 1.f}},
-    {"RayTracedLightBounceResolution", {1.f, 0.f, 0.f, 0.f}},
-    {EFFECTS, {0.f, 1.f, 1.f, 1.f}},
     {REFLECTIONS, {0.f, 1.f, 1.f, 1.f}},
     {BALANCED, {1.f, 1.f, 2.f, 2.f}},
     {BOUNCES, {0.f, 1.f, 1.f, 2.f}},
@@ -240,7 +232,6 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {TORCHES, {0.f, 0.f, 0.f, 2.f}},
     {CAUSTICS, {0.f, 1.f, 1.f, 1.f}},
 });
-#endif
 
 static bool WhatIsWritten() {
   NewFile(NVIDIA);
@@ -300,8 +291,9 @@ static bool WhatIsOffered() {
       {AMD, FSR, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {INTEL, XESS, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {NVIDIA, FSR, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
-      {NVIDIA, DLSS, NATIVE, Traced::SUN_ALONE, {LEVEL_LOW, LEVEL_HIGH}},
-      {AMD, FSR, PERFORMANCE, Traced::SUN_ALONE, {LEVEL_LOW, LEVEL_HIGH}},
+      {NVIDIA, DLSS, NATIVE, Traced::SUN_ALONE, {LEVEL_HIGH}},
+      {NVIDIA, DLSS, PERFORMANCE, Traced::SUN_ALONE, {LEVEL_HIGH}},
+      {AMD, FSR, PERFORMANCE, Traced::SUN_ALONE, {LEVEL_HIGH}},
       {AMD, FSR, NATIVE, Traced::SUN_ALONE, {LEVEL_HIGH}},
   });
   for (const State& state : states) {
@@ -319,11 +311,13 @@ static bool WhatIsOffered() {
     if (state.traced == Traced::RAYS) page::ChooseGi(b, page::GI_RAYS);
     if (state.traced == Traced::NO_CACHE) game.Set("RayTracedSharc", 0.f);
     EXPECT(page::OfferedLevels(b) == state.offered);
-    // The answer is about the levels, not about today's rows: the same from Low.
-    if (state.offered.front() == LEVEL_LOW) {
-      game.Move(LEVEL_LOW);
-      EXPECT(page::OfferedLevels(b) == state.offered && game.Shown() == "Low");
-    }
+    // The answer is about the levels, not about today's rows: the same with Ray Reconstruction off by hand, and from Low, which shows
+    // though it is not offered.
+    game.Set(RR, 0.f);
+    EXPECT(page::OfferedLevels(b) == state.offered);
+    game.Set(RR, 1.f);
+    page::WriteLevel(b, LEVEL_LOW);
+    EXPECT(page::OfferedLevels(b) == state.offered && game.Shown() == "Low");
   }
   // The level in use shows, offered or not; with nothing ray-traced the row is grey, but at Low it is the way back.
   NewFile(NVIDIA);
@@ -380,7 +374,10 @@ static bool WaysBack() {
     };
     EXPECT(after({"RT/PT", "Low", "High"}) == after({"RT/PT"}));
     EXPECT(after({"RT/PT", "Low", "RT/PT"}) == after({"RT/PT"}));
-    EXPECT(after({"RT/PT", "Low"}) != after({"RT/PT"}));
+    const auto high = after({"RT/PT"});
+    const auto low = after({"RT/PT", "Low"});
+    EXPECT(low != high);
+    for (const auto& [key, value] : high) EXPECT(!key.starts_with("AntiAliasing") || low.at(key) == value);
     for (const char* button : {"Reset", "No RT/PT (Recommended)"}) {
       const auto back = after({"RT/PT", "Low", button});
       EXPECT(back == after({"RT/PT", button}) && back.at(page::LEVEL_KEY) == LEVEL_NONE);
@@ -398,9 +395,15 @@ static bool WaysBack() {
     }
     game.Press("RT/PT");
     EXPECT(game.Value(RR) == (model == 0.f ? 1.f : model));
+    // Nor does a level: it only turns on what is off.
+    for (const int level : {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_ULTRA, LEVEL_HIGH}) {
+      game.Set(RR, model);
+      game.Move(level);
+      EXPECT(game.Value(RR) == (model == 0.f ? 1.f : model));
+    }
   }
-  // Water Caustics: Low takes them, a level above gives back what Low took at RT/PT's strength, also after a restart; off before Low, they
-  // stay off. Above Low no level writes them.
+  // Water Caustics: Low takes them, a level above gives back the strength that Low took, also after a restart; off before Low, they stay
+  // off. Above Low no level writes them.
   for (const float strength : {1.f, 0.4f, 0.f}) {
     for (const bool restart : {false, true}) {
       NewFile(NVIDIA);
@@ -420,7 +423,17 @@ static bool WaysBack() {
         game = std::make_unique<Game>(NVIDIA);
       }
       game->Move(LEVEL_MEDIUM);
-      EXPECT(game->Value(CAUSTICS) == (strength == 0.f ? 0.f : 1.f) && game->Shown() == "Medium");
+      EXPECT(game->Value(CAUSTICS) == strength && game->Shown() == "Medium");
+      // Turned on by hand at Low: a level above leaves them so, and Low takes that strength the next time.
+      game->Move(LEVEL_LOW);
+      game->Set(CAUSTICS, 0.3f);
+      EXPECT(game->Shown() == "Custom");
+      game->Move(LEVEL_MEDIUM);
+      EXPECT(game->Value(CAUSTICS) == 0.3f && game->Shown() == "Medium");
+      game->Move(LEVEL_LOW);
+      EXPECT(game->Value(CAUSTICS) == 0.f);
+      game->Move(LEVEL_HIGH);
+      EXPECT(game->Value(CAUSTICS) == 0.3f && game->Shown() == "High");
     }
   }
   // On another maker's card Ray Reconstruction's row is never written.
@@ -437,7 +450,7 @@ static bool WaysBack() {
     game.Move(LEVEL_HIGH);
     EXPECT(game.Value(RR) == 0.f);
   }
-  // The player's own Off of Effects at Output Resolution: only RT/PT, and the way back from Low, put it on.
+  // The player's own Off of Effects at Output Resolution: of the buttons only RT/PT puts it on.
   NewFile(NVIDIA);
   const Game game(NVIDIA);
   for (const char* button : {"Reset", "No RT/PT (Recommended)"}) {
@@ -448,14 +461,12 @@ static bool WaysBack() {
   }
   game.Press("RT/PT");
   EXPECT(game.Value(EFFECTS) == 1.f);
-#if !defined(TW_LOW_KEEPS)
-  // Low, No RT/PT, then a ray-traced method by hand: Ray Reconstruction is there again.
+  // Low, No RT/PT, then a ray-traced method by hand: Ray Reconstruction is there.
   game.Move(LEVEL_LOW);
-  EXPECT(game.Value(RR) == 0.f);
+  EXPECT(game.Value(RR) == 1.f);
   game.Press("No RT/PT (Recommended)");
   game.Set(SHADOWS, 1.f);
   EXPECT(game.Value(RR) == 1.f);
-#endif
   return true;
 }
 
@@ -480,6 +491,11 @@ static bool WhatIsShown() {
     game.Set(wanted.key, kept == 0.f ? 1.f : kept == 1.f ? 2.f : 0.f);
     EXPECT(game.Shown() == "Custom" && game.Value(page::LEVEL_KEY) == LEVEL_LOW);
     game.Set(wanted.key, kept);
+    EXPECT(game.Shown() == "Low");
+  }
+  // Another upscaler and back: no row of Low is another one there.
+  for (const float method : {FSR, XESS, DLSS}) {
+    game.Set("AntiAliasing", method);
     EXPECT(game.Shown() == "Low");
   }
   // Path Tracing Bounces' 3 and 4 are no level's: Custom, and the helper is asked for them.
@@ -557,7 +573,7 @@ static bool WhatIsShown() {
   alone.Press("Reset");
   alone.Set(SHADOWS, 1.f);
   EXPECT(alone.Shown() == "High" && alone.Value(page::LEVEL_KEY) == LEVEL_NONE);
-  alone.Move(LEVEL_LOW);
+  page::WriteLevel(*page::level_state.page, LEVEL_LOW);  // not offered there
   EXPECT(alone.Shown() == "Low" && alone.Value(REFLECTIONS) == 0.f && alone.Value("ssr_hierarchical") == 0.f);
   // Nothing ray-traced left and nothing to bring back: grey, as at every other level.
   alone.Set(SHADOWS, 0.f);
@@ -593,9 +609,9 @@ static bool WhatIsShown() {
 // Two made-up tables, 2 over 1: Low's Bounces (1 -> 2) and Effects (0 -> 1) changed and
 // a row joined. Not the shipped numbers: those change.
 static const std::vector<page::LevelRow> OLDER = {
-    {RR, {0.f, 2.f, 2.f, 2.f}}, {EFFECTS, {0.f, 1.f, 1.f, 1.f}}, {REFLECTIONS, {0.f, 1.f, 1.f, 1.f}}, {BALANCED, {1.f, 1.f, 2.f, 2.f}}, {BOUNCES, {1.f, 1.f, 1.f, 2.f}}};
+    {RR, {1.f, 1.f, 1.f, 1.f}}, {EFFECTS, {0.f, 1.f, 1.f, 1.f}}, {REFLECTIONS, {0.f, 1.f, 1.f, 1.f}}, {BALANCED, {1.f, 1.f, 2.f, 2.f}}, {BOUNCES, {1.f, 1.f, 1.f, 2.f}}};
 static const std::vector<page::LevelRow> NEWER = {
-    {RR, {0.f, 2.f, 2.f, 2.f}}, {EFFECTS, {1.f, 1.f, 1.f, 1.f}}, {REFLECTIONS, {0.f, 1.f, 1.f, 1.f}}, {BALANCED, {1.f, 1.f, 2.f, 2.f}}, {BOUNCES, {2.f, 1.f, 1.f, 2.f}},
+    {RR, {1.f, 1.f, 1.f, 1.f}}, {EFFECTS, {1.f, 1.f, 1.f, 1.f}}, {REFLECTIONS, {0.f, 1.f, 1.f, 1.f}}, {BALANCED, {1.f, 1.f, 2.f, 2.f}}, {BOUNCES, {2.f, 1.f, 1.f, 2.f}},
     {JOINED, {1.f, 1.f, 1.f, 0.f}}};
 
 static bool SavedLevels() {
@@ -628,6 +644,21 @@ static bool SavedLevels() {
     EXPECT(game.Value(page::LEVEL_KEY) == (named ? LEVEL_NONE : LEVEL_HIGH) && game.Value(UPDATES) == (named ? 2.f : 1.f));
     EXPECT(game.Value(page::LEVEL_TABLE_KEY) == static_cast<float>(shipped.front().number) && game.Shown() == (named ? "Custom" : "High"));
     EXPECT(game.Value(CAUSTICS) == caustics);
+  }
+  // A Low with Ray Reconstruction off in the file: Custom, and nothing is written.
+  {
+    NewFile(NVIDIA);
+    {
+      const Game game(NVIDIA);
+      game.Press("RT/PT");
+      game.Move(LEVEL_LOW);
+      game.Set(RR, 0.f);
+      Save();
+    }
+    const Game game(NVIDIA);
+    const auto before = game.Values();
+    page::RunLevelRule();
+    EXPECT(game.Values() == before && game.Value(RR) == 0.f && game.Value(page::LEVEL_KEY) == LEVEL_LOW && game.Shown() == "Custom");
   }
   // A start of the old build that ends with a saved slot; `joined`: that build knew no such row.
   const auto old_start = [&](const auto& steps) {
@@ -848,13 +879,16 @@ static bool RestirPt() {
     EXPECT(game.Row(TORCHES)->is_enabled() == works);
   }
   game.Press("RT/PT");
-  // Low first, then ReSTIR PT by hand: the page still says Low, and pressing it again would turn Ray Reconstruction on.
+  // Low first, then ReSTIR PT by hand, or the other way round: the same page.
   page::ChooseGi(b, page::GI_PATHS);
   game.Move(LEVEL_LOW);
   page::ChooseGi(b, page::GI_UNIFIED);
-  EXPECT(game.Value(RR) == 0.f && game.Shown() == "Low");
-  page::WriteLevel(b, LEVEL_LOW);
+  const auto low_first = game.Values();
   EXPECT(game.Value(RR) == 1.f && game.Shown() == "Low");
+  game.Press("RT/PT");
+  page::ChooseGi(b, page::GI_UNIFIED);
+  game.Move(LEVEL_LOW);
+  EXPECT(game.Values() == low_first && game.Shown() == "Low");
   return true;
 }
 
@@ -969,6 +1003,100 @@ static bool OnlyWithRays() {
   return true;
 }
 
+// ---------------------------------------------------------------------------------------------------------------- G10
+// The divisor of the bounce's texels, as the add-on makes it at each present.
+static float BounceDivisor(const Game& game) {
+  auto settings = feature::AaSettings(game.aa);
+  core::Configure(core::SettingsOf(game.rays, game.aa, game.strength), &settings);
+  return twattila::light_bounce::internal::runtime.settings.scale;
+}
+
+static bool BounceSize() {
+  struct Card {
+    uint32_t vendor;
+    float method;
+    bool refused;  // Ray Reconstruction, by the helper
+    float at_low;
+  };
+  std::atomic<float>& share = twattila::frame_history::effect_share;
+  const float share_before = share.load();
+  const auto restore = std::unique_ptr<std::atomic<float>, std::function<void(std::atomic<float>*)>>(&share, [&](std::atomic<float>* kept) { kept->store(share_before); });
+  for (const Card& card : {Card{AMD, FSR, false, 2.f}, Card{INTEL, XESS, false, 2.f}, Card{NVIDIA, FSR, false, 2.f}, Card{NVIDIA, DLSS, true, 2.f},
+                           Card{NVIDIA, DLSS, false, 1.f}}) {
+    NewFile(card.vendor);
+    const Game game(card.vendor, card.method);
+    bridge_api::bridge.rr_refused = card.refused;
+    game.Press("RT/PT");
+    for (const float shown : {1.f, 2.f / 3.f, 1.f / 2.f, 1.f / 3.f}) {
+      share.store(shown);
+      for (const int level : {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}) {
+        page::WriteLevel(*page::level_state.page, level);
+        EXPECT(BounceDivisor(game) == (level == LEVEL_LOW ? card.at_low : 1.f));
+      }
+      game.Set(RESOLUTION, 2.f);  // the player's own Quarter
+      EXPECT(BounceDivisor(game) == (card.at_low == 1.f ? 1.f : 4.f));
+    }
+  }
+  // Another upscaler at Low and back, without a press.
+  NewFile(NVIDIA);
+  const Game game(NVIDIA);
+  game.Press("RT/PT");
+  game.Move(LEVEL_LOW);
+  share.store(1.f / 2.f);
+  for (const auto& [method, divisor] : {std::pair{DLSS, 1.f}, std::pair{FSR, 2.f}, std::pair{DLSS, 1.f}}) {
+    game.Set("AntiAliasing", method);
+    EXPECT(BounceDivisor(game) == divisor && game.Shown() == "Low");
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------- G11
+static bool AutoLevel() {
+  constexpr std::array<const char*, 5> NAMES = {"Custom", "Low", "Medium", "High", "Ultra"};
+  NewFile(NVIDIA);
+  const Game game(NVIDIA);
+  const Setting* button = game.Labelled("Auto RT/PT Quality");
+  // It stands under the slider.
+  EXPECT(std::ranges::find(game.settings, button) == std::ranges::find(game.settings, game.Row()) + 1);
+  // Greyed, and a press changes nothing.
+  const auto rests = [&] {
+    if (button->is_enabled() || !button->is_visible() || button->tooltip != "Known a moment after ray tracing has started.") return false;
+    const auto before = game.Values();
+    button->on_change();
+    return game.Values() == before;
+  };
+  game.Set("AntiAliasingDlssMode", PERFORMANCE);
+  game.Set("AntiAliasingDlaaPreset", 1.f);
+  game.Set(RR, 2.f);
+  game.block->rt_volume_auto = LEVEL_HIGH;
+  game.Press("Reset");
+  EXPECT(rests());  // nothing ray-traced
+  game.Press("RT/PT");
+  for (const uint32_t word : {0u, 5u}) {  // not known yet; a later helper's
+    game.block->rt_volume_auto = word;
+    EXPECT(rests());
+  }
+  for (const int level : {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}) {
+    game.Press("RT/PT");
+    game.Move(level);
+    const auto moved = game.Values();
+    game.Press("RT/PT");
+    const auto before = game.Values();
+    game.block->rt_volume_auto = static_cast<uint32_t>(level);
+    EXPECT(button->is_enabled() && button->is_visible());
+    EXPECT(button->tooltip == std::string("Sets the level RTX Remix picks for a card like yours: ") + NAMES[level] + ".");
+    button->on_change();
+    const auto after = game.Values();
+    EXPECT(after == moved && game.Shown() == NAMES[level]);
+    // The upscaler, its mode, DLSS Preset and the model are the player's.
+    for (const auto& [key, value] : before) EXPECT(!key.starts_with("AntiAliasing") || after.at(key) == value);
+    EXPECT(after.at(RR) == 2.f);
+  }
+  bridge_api::bridge.shared = nullptr;  // no helper
+  EXPECT(rests());
+  return true;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)();
@@ -983,6 +1111,8 @@ static constexpr std::array GATES = std::to_array<Gate>({
     {"G7 a script's word", ScriptsWord},
     {"G8 saved at an old default", SavedAtOldDefaults},
     {"G9 only with rays", OnlyWithRays},
+    {"G10 the bounce's size", BounceSize},
+    {"G11 Auto", AutoLevel},
 });
 
 int main() {
@@ -1005,14 +1135,10 @@ int main() {
   imgui_function_table_instance() = &drawn;
   int failures = 0;
   for (size_t index = 0; index < GATES.size(); ++index) {
-#if defined(TW_LOW_KEEPS)
-    if (index != 0 && index != 2) continue;
-#endif
     const bool passed = GATES[index].passes();
     std::printf("%s: %s\n", passed ? "PASS" : "FAIL", GATES[index].name);
     failures += (passed ? 0 : 1);
   }
-#if !defined(TW_LOW_KEEPS)
   struct Mutant {
     int number;
     size_t gate;
@@ -1029,6 +1155,13 @@ int main() {
       std::ranges::find(rows, std::string_view(BALANCED), &page::LevelRow::key)->key = "RayTracedReuseBalance";
       page::LEVEL_TABLES.front().rows = rows;
     }
+    // 52, 54, 55, 57, 61: one number of Low's another one.
+    for (const auto& [number, key, value] : {std::tuple{52, RR, 0.f}, std::tuple{54, RESOLUTION, 0.f}, std::tuple{55, BALANCED, 2.f},
+                                             std::tuple{57, EFFECTS, 0.f}, std::tuple{61, TORCHES, 1.f}}) {
+      if (mutant.number != number) continue;
+      std::ranges::find(rows, std::string_view(key), &page::LevelRow::key)->values[LEVEL_LOW - 1] = value;
+      page::LEVEL_TABLES.front().rows = rows;
+    }
     // 26: the rows from before the levels forgotten.
     if (mutant.number == 26) page::LEVEL_TABLES.pop_back();
     tw_level_mutant = mutant.number;
@@ -1038,7 +1171,6 @@ int main() {
     std::printf("%s: %s in %s\n", caught ? "PASS caught" : "FAIL not caught", mutant.what, GATES[mutant.gate].name);
     failures += (caught ? 0 : 1);
   }
-#endif
   std::printf(failures == 0 ? "QUALITY LEVELS: ALL PASSED\n" : "QUALITY LEVELS: %d FAILED\n", failures);
   return failures;
 }

@@ -1408,8 +1408,8 @@ struct Shared {
   uint64_t rt_volume_light[2] = {};
   uint64_t rt_volume_age[2] = {};
   uint32_t rt_volume_quality = 0;
-  // The helper's: what Auto is on this graphics card (RT_VOLUME_LOW to _ULTRA; 0: not known yet), and the last frame it wrote a set
-  // with the torches in it (0: none).
+  // The helper's: what Auto is on this graphics card (RT_VOLUME_LOW to _ULTRA; 0: not known yet), for Smoke Light and for the page's
+  // Auto RT/PT Quality, and the last frame it wrote a set with the torches in it (0: none).
   uint32_t rt_volume_auto = 0;
   uint32_t rt_volume_frame = 0;
   uint32_t rt_volume_fill = 0;  // from v89 the addon's: a float's bits, the level of the torches' light on smoke x Torch Glow

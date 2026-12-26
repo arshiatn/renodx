@@ -1402,6 +1402,9 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = [] {
       "DXR: from rays, also what is off screen or hidden. With Smoke Shadows on, smoke shows in them too, fire in smooth ones.\n"
       "Needs an upscaler.";
   texts.reflections_middle_label = "NVIDIA SSR";
+  texts.effects_at_output_tooltip =
+      "While the upscaler renders below 100%, ambient occlusion, GT-VBGI, reflections and shadow softness keep their\n"
+      "100% detail. Looks better, can cost some performance. Ray-traced Light Bounce: its own Resolution.";
   texts.ao_paths_label = "From Global Illumination";
   texts.no_rays_tooltip = "Bend Screen-Space Shadows (Length 480), NVIDIA SSR, GT-VBAO and GT-VBGI at their Recommended\n"
                           "settings. The rest of this page at its default.";

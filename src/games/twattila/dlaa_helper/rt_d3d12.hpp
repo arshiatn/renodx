@@ -28246,7 +28246,7 @@ class RtScene12 {
       block->rt_eye[3] = 1.f;
     }
     // At a render scale (PlayAtScale) the sizes the addon publishes there: every kind's active size, the Light Bounce's at
-    // scale 1 (light_bounce.hpp: PowerOfTwo(resolution - EffectSteps(), 3), clamped at 2^0), and the trace's
+    // scale 1 (light_bounce.hpp SetRayTraced: Full, every rendered pixel), and the trace's
     // RT_AMBIENT_QUARTER off from one effect step down (rt_scene.hpp's ambient_quarter); the jitter's words the same share of
     // the picture. The rest as recorded: no RT pass reads width / height / output_*, and Rays a Pixel stays the recorded count.
     if (playback_.render_size[0] != 0) {

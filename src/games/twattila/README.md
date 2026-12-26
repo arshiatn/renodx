@@ -3,10 +3,12 @@
 ## Next release: notes draft
 
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
-  cards such as an RTX 3060: reflections from the screen, coarser bounced light, no Water Caustics and no Ray Reconstruction (it stays on
-  with Path-Traced (ReSTIR PT)). Ultra adds a light bounce. A level shows only where it changes something on your card, "Custom" when you changed one of its
-  rows. Your upscaler and DLSS Preset stay as they are. A saved level follows this mod's later versions; rows you changed yourself stay.
-  (Not run in game.)
+  cards: fewer ray-traced reflections, one light bounce less and no Water Caustics. Ray Reconstruction stays on; without it (AMD, Intel, FSR
+  or XeSS) the bounced light is coarser too. Ultra adds a light bounce. **Auto RT/PT Quality** sets the level RTX Remix picks for a card like
+  yours. A level shows only where it changes something on your card, "Custom" when you changed one of its rows. Your upscaler stays as it is.
+  A saved level follows this mod's later versions; rows you changed yourself stay. (Not run in game.)
+- Changed (64-bit): the ray-traced Light Bounce's **Resolution** Half and Quarter are now half and a quarter of the size your upscaler
+  renders, as NVIDIA does it. Full, the default, is as before. (Not run in game.)
 - New: **Path Tracing Bounces** goes down to **0**: the light ends at the first surface, the fastest. It goes up to **4** again: 3 and 4 are
   slower, and seen at most with the Radiance Cache off. A 3 or 4 saved long ago, run as 2 until now, acts again. (Not run in game.)
 - New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,
@@ -215,6 +217,9 @@
   saved levels is `graphics_page.hpp` `RunLevelRule`. Radiance Cache Updates: `dlaa_helper/rt_sharc_host.hpp` `SharcTarget`, RTX Remix's grid
   that follows the number of records (`test/tw_sharc_update` part 4). A default of a row in a table changes through a new table, not through `ClearSavedRows`.
   Test: `test/tw_quality_levels`.
+- The levels are the same for every card (2026-12-26): what Low saves only without Ray Reconstruction (Light Bounce's Resolution at Half,
+  Balanced ReSTIR Light at Basic) does nothing while it runs. **Auto RT/PT Quality** writes the helper's `rt_volume_auto` (RTX Remix's rule by the
+  card, `rt_d3d12.hpp` `smoke_light_auto_`) as a level once, when pressed.
 
 ## Dev, trees in the wind (2026-12-22; 64-bit; built only, not installed, not run in game)
 
