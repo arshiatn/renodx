@@ -407,7 +407,7 @@ int main(int argc, char** argv) {
       {
         const std::unique_lock lock(chain.mutex);
         choose(chain, nvidia);
-        chain.failed = false;
+        chain.again = {};
         chain.built = true;
         chain.half_size = cell.half_size;
         chain.built_depth = game_ao.srv;
