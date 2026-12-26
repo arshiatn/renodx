@@ -22,6 +22,8 @@
 // layouts  the game's input layouts as 32 recorded frames of its battles have them (RECORDED): their packed vectors are kept exactly, with any
 //        of them in another format, or gone, they are not; a draw with such a layout takes its writer's form, or the floor's.
 //        Faults: packed_name, packed_format, not_asked.
+// holes  one draw with its colour map in each block format: only BC1, whose clear texels are black, has the record's flag MATERIAL_BLACK_HOLES.
+//        CONTROL: a writer that cuts nothing has it with BC1 neither. Fault: any_format.
 // full   more materials than the table has room for: the draws after them have record 0, whose colour map's word is 0xFFFF. Fault: black_record.
 // tests.exe [cell]: that cell's bars alone. Exit 1: a bar failed. 3: the test's own setup.
 
@@ -481,6 +483,32 @@ int main(int argc, char** arguments) {
   };
   Bar("no colour map in the shader: the floor in a hit's colour without textures", record_of(grey_house).form == MATERIAL_KIND_FLOOR && record_of(grey_house).textures[MATERIAL_MAP_DIFFUSE] == 0xFFFFu);
   Bar("CONTROL: a colour map's slot that is empty: 0", record_of(hollow_house).textures[MATERIAL_MAP_DIFFUSE] == 0u);
+
+  cell = "holes";
+  {
+    present();
+    const std::unique_lock lock(runtime.mutex);
+    const auto black_holes = [&](DXGI_FORMAT format, uint32_t writer) {
+      const uint32_t block = (format == DXGI_FORMAT_BC1_UNORM || format == DXGI_FORMAT_BC1_UNORM_SRGB) ? 8 : 16;
+      const std::vector<uint8_t> blocks(size_t{16} * 16 * block);
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = blocks.data(), .SysMemPitch = 16 * block};
+      const D3D11_TEXTURE2D_DESC desc = {.Width = 64, .Height = 64, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      ComPtr<ID3D11Texture2D> texture;
+      ComPtr<ID3D11ShaderResourceView> view;
+      REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &data, &texture)) && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view)));
+      context->PSSetShaderResources(0, 1, view.GetAddressOf());
+      context->PSSetSamplers(0, 1, wrapped.sampler.GetAddressOf());
+      const auto taken = material::surfaces.Take(context.Get(), writer, material::Layout::RIGID);
+      REQUIRE(taken.number != 0);
+      return (material::surfaces.Request().materials[taken.material].form & MATERIAL_BLACK_HOLES) != 0;
+    };
+    for (const DXGI_FORMAT format : {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC1_UNORM_SRGB}) Bar(std::format("a colour map of DXGI format {}, BC1: black where it is cut", static_cast<uint32_t>(format)).c_str(), black_holes(format, KNOWN_WRITER));
+    for (const DXGI_FORMAT format : {DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC3_UNORM_SRGB, DXGI_FORMAT_BC7_UNORM}) {
+      Bar(std::format("one of DXGI format {} has a colour of its own there", static_cast<uint32_t>(format)).c_str(), !black_holes(format, KNOWN_WRITER));
+    }
+    Bar("CONTROL: BC1 with a writer that cuts nothing: no flag", !black_holes(DXGI_FORMAT_BC1_UNORM, FORM_WRITER));
+    context->ClearState();
+  }
 
   cell = "layouts";
   // As the game makes an input layout at `made`.
