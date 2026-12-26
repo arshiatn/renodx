@@ -463,7 +463,7 @@ static bool Rows(Scene* /*scene*/) {
     EXPECT(!want.far_water && want.reflection_reuse == (!whole && reuse == 1.f) && want.reflection_own == (!whole && reuse == 2.f));
     want.far_water = whole;
     EXPECT(with(1.f) == want);
-    want.flat_water = true;  // Flatter Waves: the same request, another build of the water
+    want.flat_water = whole;  // Flatter Waves: the same request, another build of the water
     EXPECT(with(2.f) == want);
     sliders.unified = 1.f;
     EXPECT(with(1.f) == with(0.f) && with(2.f) == with(0.f) && with(1.f).reflection_own == (!whole && reuse != 0.f));
@@ -1452,6 +1452,7 @@ static bool RayRegeneration(Scene* scene) {
   bridge_api::gpu_vendor.store(twattila::ray_regeneration::AMD_VENDOR);
   Present(scene);
   bridge_api::gpu_vendor.store(0);
+  renodx::utils::settings::settings = &Page().settings;
   EXPECT(twattila::ray_regeneration::row->key == twattila::ray_regeneration::KEY && rows.rays.denoiser_fsr == 2.f);
   return true;
 }
@@ -2144,7 +2145,8 @@ static bool BouncePtWords(Scene* scene) {
         trace->list = bounce->list;
         trace->list_flags = bounce->list_flags;
       }
-      const bool torches_read = (core::internal::light_frame.load() & 3u) == (shadows ? 3u : 1u);
+      // ReSTIR PT takes the torches whatever Shadows says (T2); the row's own bounce collects them alone.
+      const bool torches_read = (core::internal::light_frame.load() & 3u) == ((shadows || row_settings.unified) ? 3u : 1u);
       if (shown.trace == trace && shown.bounce == bounce && scene->settings == settings && torches_read) continue;
       right = false;
       if (tw_unified_mutant != 0) return false;
