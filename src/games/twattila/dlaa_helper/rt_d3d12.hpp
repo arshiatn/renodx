@@ -4087,12 +4087,32 @@ class RtScene12 {
     const dlaa_bridge::Shared* block = nullptr;
     std::span<const uint8_t> vertices;
   };
+  // The player's RENODX_TW_PLAY_OWN_SPACE (tests, R-3635): the recording's placed meshes built from corners in their own space, as
+  // [NV: dxvk-remix d3d9_rtx.cpp:236, rtx_accel_manager.cpp:268-277] builds them, and both recorded instance lists with the game's rows,
+  // so one helper is measured with today's shapes (turned as their first copy stands) and with theirs.
+  enum OwnSpaceForm : uint32_t {
+    OWN_SPACE_OFF,          // as recorded
+    OWN_SPACE_ON,
+    OWN_SPACE_LISTS_LEFT,   // a fault: both lists as recorded
+    OWN_SPACE_TURNED,       // a control: the shapes 45 degrees further round the upright axis, the build rows that turn
+    OWN_SPACE_BUILDS_LEFT,  // a fault: the build rows as recorded
+    OWN_SPACE_POOL_LEFT,    // a fault: the hits' corners (the position pool) in the world
+    OWN_SPACE_UNSNAPPED,    // a fault: the lists' rows as they are computed back
+    OWN_SPACE_PLACE_LEFT,   // a fault: the first copy's place not taken off the corners
+    OWN_SPACE_FORMS,
+  };
+  using InstanceRows = std::array<float, 12>;  // rows 0 to 2
+  struct OwnSpace {
+    uint32_t form = OWN_SPACE_OFF;
+    std::unordered_map<uint64_t, std::vector<InstanceRows>> sent;  // by mesh: the rows the recording's traces were sent
+  };
   // A recording's state.bin (`data`, its bytes as LoadPlayback read them once) into this scene before its first request (a
   // scene the harness's player opened at the recording's textures' size), `*first_frame` the recording's first frame.
   // False: refused (`why`: another layout or bridge version, a truncated file, a device or texture size the recording does
   // not fit); the scene stays as it was. `rebake`: the micromaps baked again (MicromapRebake; `why` says how many and
   // whether their bytes are the recorded ones).
-  bool LoadRecordingState(std::span<const uint8_t> data, const MicromapRebake& rebake, uint32_t* first_frame, std::string* why) {
+  // `own_space`: RENODX_TW_PLAY_OWN_SPACE's (OwnSpace).
+  bool LoadRecordingState(std::span<const uint8_t> data, const MicromapRebake& rebake, const OwnSpace& own_space, uint32_t* first_frame, std::string* why) {
     if (!device_ || !visibility_ || meshes_.size() != 0) {
       *why = "no new ray tracing scene to load it into";
       return false;
@@ -4195,6 +4215,156 @@ class RtScene12 {
         std::memcpy(at, record.data(), sizeof(record));
       }
       records->second = signless;
+    }
+    std::string own_space_report;
+    std::unordered_map<const uint8_t*, std::span<const uint8_t>> pool_chunks;  // OWN_SPACE_POOL_LEFT: a turned chunk's own as recorded
+    if (own_space.form != OWN_SPACE_OFF) {
+      const auto builds_found = resources.find("build_rows");
+      constexpr size_t ROWS_BYTES = sizeof(InstanceRows);
+      if (builds_found == resources.end() || builds_found->second.size() < sizeof(recording::BufferHeader) + (STATIC_RECORDS * ROWS_BYTES)) {
+        *why = "RENODX_TW_PLAY_OWN_SPACE: the recording has no build rows";
+        return false;
+      }
+      using WideRows = std::array<double, 12>;
+      const auto after = [](const WideRows& second, const WideRows& first) {
+        WideRows both = {};
+        for (size_t row = 0; row < 12; row += 4) {
+          for (size_t column = 0; column < 4; ++column) {
+            both[row + column] = (second[row] * first[column]) + (second[row + 1] * first[4 + column]) + (second[row + 2] * first[8 + column]);
+          }
+          both[row + 3] += second[row + 3];
+        }
+        return both;
+      };
+      // rt_place's own: the cofactors' columns over the determinant (its 3 x 3; none as there).
+      const auto inverse = [](const auto& rows) {
+        using Number = std::remove_cvref_t<decltype(rows[0])>;
+        std::array<Number, 9> turn = {};
+        for (size_t row = 0; row < 3; ++row) {
+          const Number* const next = &rows[((row + 1) % 3) * 4];
+          const Number* const last = &rows[((row + 2) % 3) * 4];
+          for (size_t axis = 0; axis < 3; ++axis) {
+            turn[(axis * 3) + row] = (next[(axis + 1) % 3] * last[(axis + 2) % 3]) - (next[(axis + 2) % 3] * last[(axis + 1) % 3]);
+          }
+        }
+        const Number determinant = (rows[0] * turn[0]) + (rows[1] * turn[3]) + (rows[2] * turn[6]);
+        for (Number& value : turn) value /= determinant;
+        return std::pair{turn, std::abs(determinant) > Number(9.997891e-13)};
+      };
+      constexpr float HALF_ROOT = 0.70710678f;
+      constexpr InstanceRows IDENTITY = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+      const InstanceRows new_build =
+          ((own_space.form == OWN_SPACE_TURNED) ? InstanceRows{HALF_ROOT, 0.f, HALF_ROOT, 0.f, 0.f, 1.f, 0.f, 0.f, -HALF_ROOT, 0.f, HALF_ROOT, 0.f} : IDENTITY);
+      WideRows new_build_wide = {};
+      std::ranges::copy(new_build, new_build_wide.begin());
+      struct TurnedMesh {
+        WideRows build = {};             // as recorded
+        std::vector<InstanceRows> sent;  // by their x
+      };
+      std::unordered_map<uint32_t, TurnedMesh> turned;  // by record
+      size_t without_inverse = 0;
+      std::vector<uint8_t>& builds = widened.emplace_back(builds_found->second.begin(), builds_found->second.end());
+      for (std::span<const uint8_t>& chunk : mesh_chunks) {
+        MeshRecord record = {};
+        if (chunk.size() < sizeof(record)) continue;
+        std::memcpy(&record, chunk.data(), sizeof(record));
+        const size_t vertices_at = sizeof(record) + (size_t{record.transforms} * 48);
+        const size_t corners = size_t{record.triangles} * 3;
+        if ((record.flags & MESH_PLACED) == 0 || record.record >= STATIC_RECORDS || chunk.size() < vertices_at + (corners * 16)) continue;
+        uint8_t* const build_at = builds.data() + sizeof(recording::BufferHeader) + (record.record * ROWS_BYTES);
+        InstanceRows build = {};
+        std::memcpy(build.data(), build_at, ROWS_BYTES);
+        WideRows build_wide = {};
+        std::ranges::copy(build, build_wide.begin());
+        const auto [to_own, inverted] = inverse(build_wide);
+        if (!inverted) {
+          ++without_inverse;
+          continue;
+        }
+        std::vector<uint8_t>& own = widened.emplace_back(chunk.begin(), chunk.end());
+        for (size_t corner = 0; corner < corners; ++corner) {
+          uint8_t* const at = own.data() + vertices_at + (corner * 16);
+          std::array<float, 3> world = {};
+          std::memcpy(world.data(), at, sizeof(world));
+          // A left-out triangle's stays as it is: no number (rt_scene_data StoreEmpty).
+          if (!std::ranges::all_of(world, [](float value) { return std::isfinite(value); })) continue;
+          std::array<double, 3> place = {world[0], world[1], world[2]};
+          if (own_space.form != OWN_SPACE_PLACE_LEFT) {
+            for (size_t axis = 0; axis < 3; ++axis) place[axis] -= build_wide[(axis * 4) + 3];
+          }
+          const auto turn = [&](size_t row) { return (to_own[row * 3] * place[0]) + (to_own[(row * 3) + 1] * place[1]) + (to_own[(row * 3) + 2] * place[2]); };
+          const std::array<double, 3> in_mesh = {turn(0), turn(1), turn(2)};
+          for (size_t axis = 0; axis < 3; ++axis) {
+            const double* const row = &new_build_wide[axis * 4];
+            world[axis] = static_cast<float>((row[0] * in_mesh[0]) + (row[1] * in_mesh[1]) + (row[2] * in_mesh[2]));
+          }
+          std::memcpy(at, world.data(), sizeof(world));
+        }
+        if (own_space.form == OWN_SPACE_POOL_LEFT) pool_chunks[own.data()] = chunk;
+        chunk = own;
+        if (own_space.form != OWN_SPACE_BUILDS_LEFT) std::memcpy(build_at, new_build.data(), ROWS_BYTES);
+        TurnedMesh& mesh = turned[record.record];
+        mesh.build = build_wide;
+        if (const auto sent = own_space.sent.find(record.key); sent != own_space.sent.end() && own_space.form != OWN_SPACE_UNSNAPPED) {
+          mesh.sent = sent->second;
+          std::ranges::sort(mesh.sent, {}, [](const InstanceRows& rows) { return rows[3]; });
+        }
+      }
+      builds_found->second = builds;
+      size_t instances = 0;
+      size_t snapped = 0;
+      const auto [from_new_build, new_build_inverted] = inverse(new_build);
+      for (const char* name : {"placed_instances_0", "placed_instances_1"}) {
+        const auto found = resources.find(name);
+        if (found == resources.end() || own_space.form == OWN_SPACE_LISTS_LEFT) continue;
+        std::vector<uint8_t>& descs = widened.emplace_back(found->second.begin(), found->second.end());
+        for (size_t at = sizeof(recording::BufferHeader); at + sizeof(D3D12_RAYTRACING_INSTANCE_DESC) <= descs.size(); at += sizeof(D3D12_RAYTRACING_INSTANCE_DESC)) {
+          D3D12_RAYTRACING_INSTANCE_DESC desc = {};
+          std::memcpy(&desc, descs.data() + at, sizeof(desc));
+          const auto mesh = turned.find(desc.InstanceID);
+          if (desc.AccelerationStructure == 0 || mesh == turned.end()) continue;
+          InstanceRows rows = {};
+          static_assert(sizeof(desc.Transform) == ROWS_BYTES);
+          std::memcpy(rows.data(), desc.Transform, ROWS_BYTES);
+          WideRows placed = {};
+          std::ranges::copy(rows, placed.begin());
+          placed = after(placed, mesh->second.build);
+          std::ranges::transform(placed, rows.begin(), [](double value) { return static_cast<float>(value); });
+          // The way back is rounded (.244 mm at most): the game's own bits, or a thing drawn again stands beside its kept one
+          // [OURS OP-528: no two things of one mesh are within 2 mm of each other].
+          constexpr double SAME_METRES = 0.001;
+          const std::vector<InstanceRows>& sent = mesh->second.sent;
+          double nearest = SAME_METRES;
+          const InstanceRows* same = nullptr;
+          for (auto other = std::ranges::lower_bound(sent, placed[3] - SAME_METRES, {}, [](const InstanceRows& row) { return double{row[3]}; });
+               other != sent.end() && (*other)[3] <= placed[3] + SAME_METRES; ++other) {
+            double apart = 0.0;
+            for (size_t value = 0; value < 12; ++value) apart = std::max(apart, std::abs(double{(*other)[value]} - placed[value]));
+            if (apart > nearest) continue;
+            nearest = apart;
+            same = &*other;
+          }
+          if (same != nullptr) {
+            rows = *same;
+            ++snapped;
+          }
+          if (own_space.form == OWN_SPACE_TURNED) {
+            // rt_place's sums for a drawn one, in its float32 (the new build's place is 0).
+            const InstanceRows game = rows;
+            for (size_t row = 0; row < 12; row += 4) {
+              for (size_t axis = 0; axis < 3; ++axis) {
+                rows[row + axis] = (game[row] * from_new_build[axis]) + (game[row + 1] * from_new_build[3 + axis]) + (game[row + 2] * from_new_build[6 + axis]);
+              }
+            }
+          }
+          std::memcpy(desc.Transform, rows.data(), ROWS_BYTES);
+          std::memcpy(descs.data() + at, &desc, sizeof(desc));
+          ++instances;
+        }
+        found->second = descs;
+      }
+      own_space_report = std::format("; Own space: form {}: {} shapes, {} instances, {} snapped, {} without an inverse", own_space.form, turned.size(), instances, snapped,
+                                     without_inverse);
     }
     // The device's own choices must be the recording's (the pools' sizes and the passes depend on them).
     const auto recorded = [&](const char* name, auto* value) { std::memcpy(value, fields[name].data(), sizeof(*value)); };
@@ -4799,8 +4969,10 @@ class RtScene12 {
         *why = "no memory for a mesh's positions";
         break;
       }
+      const auto pool_left = pool_chunks.find(chunk.data());
+      const std::span<const uint8_t> pool_chunk = ((pool_left != pool_chunks.end()) ? pool_left->second : chunk);
       for (uint64_t vertex = 0; vertex < uint64_t{record.triangles} * 3; ++vertex) {
-        std::memcpy(positions_mapped + (vertex * 12), chunk.data() + sizeof(record) + transforms_bytes + (vertex * 16), 12);
+        std::memcpy(positions_mapped + (vertex * 12), pool_chunk.data() + sizeof(record) + transforms_bytes + (vertex * 16), 12);
       }
       positions.buffer->Unmap(0, nullptr);
       CopyStaged(list, positions, position_pool_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -5072,8 +5244,8 @@ class RtScene12 {
       first_hop = (reuse_parity_ != 0) ? "; ReSTIR GI's first history hop reads the recorded ray starts (set 0)"
                                        : "; ReSTIR GI's first history hop has no kept ray starts (set 1, not recorded: this frame's start, F-T1K's fallback)";
     }
-    *why = std::format("state of frame {} loaded: {} meshes, {} cluster sets, {} GPU resources{}{}{}{}", header.frame, meshes_.size(), sets_.size(), resources.size(),
-                       first_hop, rebake_report, sharc_report, layout_report);
+    *why = std::format("state of frame {} loaded: {} meshes, {} cluster sets, {} GPU resources{}{}{}{}{}", header.frame, meshes_.size(), sets_.size(), resources.size(),
+                       own_space_report, first_hop, rebake_report, sharc_report, layout_report);
     return true;
   }
 
@@ -5318,8 +5490,49 @@ class RtScene12 {
         return false;
       }
     }
+    // RENODX_TW_PLAY_OWN_SPACE=<form> (tests, R-3635): OwnSpace, with the rows every trace of the recording was sent.
+    OwnSpace own_space;
+    std::optional<uint32_t> own_space_asked;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_OWN_SPACE", &own_space_asked, report)) return false;
+    own_space.form = own_space_asked.value_or(OWN_SPACE_OFF);
+    if (own_space.form >= OWN_SPACE_FORMS) {
+      *report = std::format("RENODX_TW_PLAY_OWN_SPACE is not 0 to {}: {}", OWN_SPACE_FORMS - 1, own_space.form);
+      return false;
+    }
+    for (size_t index = 0; own_space.form != OWN_SPACE_OFF && index < requests.size(); ++index) {
+      const std::filesystem::path& path = std::get<2>(requests[index]);
+      if (!path.stem().wstring().ends_with(L"_trace")) continue;
+      PlaybackFile again;
+      const PlaybackFile* file = ((index == 0) ? &first : &again);
+      if (const auto ahead = std::ranges::find(read_ahead_, path, [](const std::unique_ptr<ReadAheadFile>& entry) { return entry->path; }); index != 0 && ahead != read_ahead_.end()) {
+        (*ahead)->read.wait();  // its answer stays for the loop below
+        file = &(*ahead)->file;
+      } else if (index != 0 && !ReadPlaybackFile(path, &again, report)) {
+        return false;
+      }
+      const auto vertices = std::ranges::find(file->resources, "vertices", &PlaybackResource::name);
+      recording::TextureHeader texture = {};
+      if (file->block.empty() || vertices == file->resources.end() || vertices->bytes.size() < sizeof(texture)) continue;
+      std::memcpy(&texture, vertices->bytes.data(), sizeof(texture));
+      const std::span<const uint8_t> texels = vertices->bytes.subspan(sizeof(texture));
+      const uint64_t recorded_from = uint64_t{texture.first_row} * (texture.row_bytes / 16);
+      const auto take = [&](uint64_t key, uint64_t texel, uint32_t instances) {
+        std::vector<InstanceRows>& sent = own_space.sent[key];
+        for (uint32_t instance = 0; instance < instances; ++instance, texel += 4) {
+          if (texel < recorded_from || (texel - recorded_from + 4) * 16 > texels.size()) break;
+          std::memcpy(sent.emplace_back().data(), texels.data() + ((texel - recorded_from) * 16), sizeof(InstanceRows));
+        }
+      };
+      const std::unique_ptr<dlaa_bridge::Shared> block = PlaybackBlock({.data = {file->block.begin(), file->block.end()}, .block_bytes = file->block.size()}, 0);
+      for (const dlaa_bridge::RtPlacement& placement : std::span(block->rt_placements).first(std::min(block->rt_placement_count, dlaa_bridge::RT_PLACEMENTS))) {
+        take(placement.key, placement.first_vertex, placement.instances);
+      }
+      for (const dlaa_bridge::RtCapture& capture : std::span(block->rt_captures).first(std::min(block->rt_capture_count, dlaa_bridge::RT_CAPTURES))) {
+        if ((capture.flags & dlaa_bridge::RT_INSTANCED) != 0) take(capture.key, uint64_t{capture.first_vertex} + capture.vertex_count, capture.instances);
+      }
+    }
     // state.bin read once (LoadRecordingState read its 2.35 GB again at 4K before).
-    const bool loaded = opened_scene && LoadRecordingState(state.data, rebake, &playback_.first_frame, report);
+    const bool loaded = opened_scene && LoadRecordingState(state.data, rebake, own_space, &playback_.first_frame, report);
     state = {};
     for (const HANDLE handle : opened) CloseHandle(handle);
     if (!loaded) {
