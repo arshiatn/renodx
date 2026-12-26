@@ -128,10 +128,10 @@ static bool WriteDump(EXCEPTION_POINTERS* fault) {
   return dumped;
 }
 
-// The CRT's ends that skip OnUnhandledFault (its __fastfail): an uncaught C++ exception (std::terminate on the main
-// thread; on another thread its terminate's abort), a pure virtual call, an invalid CRT parameter. Its line and a dump,
-// then the process ends with `exit_code` (dlaa_bridge.h HELPER_EXIT_*), which the addon logs. Nothing allocated (a
-// std::bad_alloc may be why); a second thread that gets here waits for the first's end.
+// The CRT's ends that skip OnUnhandledFault (its __fastfail): std::terminate (the main thread: an exception out of a noexcept
+// function; another std::thread: any uncaught one, by its abort), a pure virtual call, an invalid CRT parameter. The main thread's
+// other uncaught exceptions are OnUnhandledFault's ("Fault E06D7363"). Its line and a dump, then the process ends with `exit_code`
+// (dlaa_bridge.h HELPER_EXIT_*), which the addon logs. Nothing allocated (a std::bad_alloc may be why); a second thread waits for the first's end.
 [[noreturn]] static void StopOnCrtEnd(const char* why, uint32_t exit_code) {
   static std::atomic<bool> stopping = false;
   if (stopping.exchange(true)) Sleep(INFINITE);
