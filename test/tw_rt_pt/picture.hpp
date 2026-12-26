@@ -38,6 +38,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "../../src/games/twattila/hit_textures.h"
+#include "../tw_haze_curve.hpp"
 #include "./gpu.hpp"
 
 namespace tw_rt_pt {
@@ -244,6 +245,9 @@ class Picture {
   Row4 hit_colour = {0.40f, 0.36f, 0.30f, 1.f};        // the base colour of the paths' hits off the screen; before Create*
   // The module's passes are built with these too (not the picture's own).
   std::vector<std::string> module_defines;
+  std::vector<TextChange> changes;    // and with these planted faults
+  std::optional<tw_haze::Fog> haze;  // the game's battle fog on every part of the paths (its sky's share 0: a black cube is enough)
+  float bare_sky = 0.f;               // of the fog's cube, which is the sky without its clouds; before Create*
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
   uint32_t path_bounces = 1;  // PathConstants'
 
@@ -381,10 +385,11 @@ class Picture {
     }
     std::string name = file;
     for (const std::string& define : defines) name += " " + define;
+    for (const TextChange& change : changes) name += " " + change.from + change.to;
     auto kernel = kernels_.find(name);
     if (kernel == kernels_.end()) {
       Kernel compiled;
-      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled)) return false;
+      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled, file.empty() ? std::vector<TextChange>{} : changes)) return false;
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
@@ -395,6 +400,9 @@ class Picture {
       for (size_t side = 0; side < 6; ++side) sun[3 + side] = {(*sky_cube)[side], (*sky_cube)[side], (*sky_cube)[side], 1.f};  // w: known (3), the scale (4), Attila's normal (6)
     }
     std::ranges::copy(leg_fog, sun.begin() + 9);
+    if (haze) {
+      std::ranges::copy(*haze, sun.begin() + tw_haze::FOG_TEXEL);
+    }
     gpu_->Fill(sun_.Get(), 0, sun.data(), 16);
     constexpr uint32_t PATH_TRACING = 1;
     constexpr uint32_t PATH_GUIDES = 64;
@@ -408,7 +416,7 @@ class Picture {
     constexpr uint32_t LIGHTS_REGIR = 512;
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
-                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | (leg_fog[0][3] != 0.f ? PATH_REFLECT_FOG : 0u),
+                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u),
                                  .path_bounces = path_bounces,
                                  .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u),
                                  .probe_mode = probe_mode};
@@ -486,6 +494,7 @@ class Picture {
         {"picture_positions", texture(positions_)},
         {"previous_positions", texture(previous_positions_)},
         {"sun", texture(sun_)},
+        {"fog_sky", texture(fog_sky_)},
         {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = RECORDS}},
         {"uv_pool", {.resource = uv_pool_.Get(), .elements = static_cast<UINT>(uvs_.size())}},
         {"hit_texture_table", {.resource = mask_table_.Get(), .elements = 2, .stride = sizeof(HitTextureEntry)}},
@@ -714,6 +723,10 @@ class Picture {
     const ComPtr<ID3D12Resource> kept_upload = gpu_->Upload(kept.data(), sizeof(kept));
     gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, kept_upload.Get(), 0, sizeof(kept));
     sun_ = gpu_->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    fog_sky_ = gpu_->Texture(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);  // the fog's cube; without one there is no haze
+    const uint16_t bare = DirectX::PackedVector::XMConvertFloatToHalf(bare_sky);
+    const std::array<uint16_t, 4> bare_texel = {bare, bare, bare, 0};
+    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(fog_sky_.Get(), side, bare_texel.data(), 8);
     slice_ = twattila::dlaa_helper::PtSizesOf(PICTURE_WIDTH, PICTURE_HEIGHT).slice_reservoirs;
     reservoirs_ = gpu_->Writable(uint64_t{slice_} * 3 * 64);
     rows_ = gpu_->Writable(uint64_t{PICTURE_PIXELS} * 6 * 16);
@@ -889,7 +902,7 @@ class Picture {
   static constexpr size_t HOLED_MESH = 3;           // and its record; built once a LeafForm from here on
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;
   ComPtr<ID3D12Resource> moving_leaves_, position_pool_, scene_vertices_, cluster_sets_;  // MOVING_LEAVES' (BuildMovingLeaves)
-  ComPtr<ID3D12Resource> vertices_, records_, kept_light_, sun_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
+  ComPtr<ID3D12Resource> vertices_, records_, kept_light_, sun_, fog_sky_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
   ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, reflection_, hit_distance_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;

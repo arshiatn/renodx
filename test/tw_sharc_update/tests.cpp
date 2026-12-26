@@ -15,6 +15,7 @@
 //    are judged on that copy and the others on the shipped headers too; part 2 judges the closed room on the shipped headers against
 //    Remix's order on the same ones. Every reading is printed. Last, a night's light: 100 samples of 0.0125 in one voxel and frame
 //    (dim.hlsl) are 0.0125 to 0.1 % after the shipped resolve; at the fixed point 1,000 they are 4 % less.
+//    H (R-2673): the closed room through the game's battle fog, which leaves half of every part's light and adds 1.5.
 // 2. The same as RTX Remix's order: remix_order.hlsl, a second loop with its own rays and numbers, voxel by voxel: the ball
 //    with a bright spot and a hole, a closed ball whose light comes from 1/256 of it, a box with a torch and a slab, a box with
 //    three torches, the sun and the sky through a hole and a roof of cloth (there the shipped shader's own light, no formula). The
@@ -66,6 +67,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_sharc_bits.h"
 #include "../../src/games/twattila/dlaa_helper/rt_sharc_host.hpp"
 #include "../part_names.hpp"
+#include "../tw_haze_curve.hpp"
 
 using namespace twattila::dlaa_helper;
 using namespace tw_ray_scene;
@@ -82,6 +84,7 @@ constexpr float LENS_X = 1.f;  // the picture's half width at 1 m
 constexpr float LENS_Y = 0.5625f;
 constexpr float RADIUS = 5.f;
 constexpr uint32_t PATH_LOCAL_LIGHTS = 8192;  // rt_path.hlsli's
+constexpr uint32_t PATH_REFLECT_FOG = 16384;
 constexpr uint32_t PATH_AMBIENT = 262144;
 
 int failures = 0;
@@ -217,6 +220,7 @@ struct Room {
   float sky = 0.f;
   float colour = 0.5f;
   float colour_2 = 0.f;
+  bool haze = false;  // the game's battle fog on every part of the paths: tw_haze::HALF
 };
 
 // What a sample of the first frame after a clear carries, own light 1: paths of `hits` hits after the start.
@@ -277,6 +281,7 @@ class Cache {
     zero_ = gpu->Buffer(uint64_t{ENTRIES} * strides_[2]);
     count_ = gpu->Buffer(sizeof(uint32_t));
     sun_ = gpu->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    fog_sky_ = gpu->Texture(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);  // the fog's cube (new memory is 0); without one there is no haze
     const std::array<std::array<float, 4>, 5> kept = {{{lamps.sky, lamps.sky, lamps.sky, 1.f}, {lamps.sun, lamps.sun, lamps.sun, 1.f}, {}, {0.5f, 0.5f, 0.5f, 1.f}, {}}};
     kept_ = gpu->Buffer(sizeof(kept));
     gpu->Write(kept_.Get(), kept.data(), sizeof(kept));
@@ -291,6 +296,7 @@ class Cache {
     std::array<std::array<float, 4>, 16> sun = {};
     sun[0] = {lamps_.to_sun[0], lamps_.to_sun[1], lamps_.to_sun[2], (lamps_.sun > 0.f) ? 1.f : 0.f};
     sun[1] = {picture.camera[0], picture.camera[1], picture.camera[2], 1.f};
+    std::ranges::copy(tw_haze::HALF, sun.begin() + tw_haze::FOG_TEXEL);  // read where the room asks for it
     gpu_->WriteTexture(sun_.Get(), sun.data(), 16);
     gpu_->Finish();
   }
@@ -317,14 +323,15 @@ class Cache {
                {"position_pool", {.resource = scene_->positions.Get(), .elements = scene_->words}},
                {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 2}},
                {"light_kept", {.resource = kept_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 5}},
-               {"sun", {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}}};
+               {"sun", {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}},
+               {"fog_sky", {.resource = fog_sky_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}};
     for (gpu::Pass* pass : {update, resolve}) {
       gpu_->Bind(pass, tables_, scene_->tlas->GetGPUVirtualAddress());
       gpu_->Set(pass, "Settings", "width", picture_.width);
       gpu_->Set(pass, "Settings", "height", picture_.height);
       gpu_->Set(pass, "Settings", "light_size", TORCH_SIZE);
       gpu_->Set(pass, "Paths", "view_projection", view);
-      gpu_->Set(pass, "Paths", "path_flags", (lamps_.count > 0) ? PATH_LOCAL_LIGHTS : 0u);
+      gpu_->Set(pass, "Paths", "path_flags", ((lamps_.count > 0) ? PATH_LOCAL_LIGHTS : 0u) | (room.haze ? PATH_REFLECT_FOG : 0u));
       gpu_->Set(pass, "Paths", "bounce_range", 1.f);  // the player's range must not reach these rays
       gpu_->Set(pass, "Paths", "sharc_scene_scale", picture_.scale);
       gpu_->Set(pass, "Paths", "sharc_last_camera", picture_.last_camera);
@@ -427,7 +434,7 @@ class Cache {
   std::array<uint32_t, 3> strides_;
   std::array<ComPtr<ID3D12Resource>, 3> buffers_;
   ComPtr<ID3D12Resource> zero_;
-  ComPtr<ID3D12Resource> sun_;
+  ComPtr<ID3D12Resource> sun_, fog_sky_;
   ComPtr<ID3D12Resource> kept_;
   ComPtr<ID3D12Resource> records_;
   ComPtr<ID3D12Resource> count_;
@@ -662,6 +669,13 @@ int main(int argc, char** argv) {
         reading.value = averaged(closed_used);
         reading.known = (cell == 'A' ? 1.0 : 2.0);
         break;
+      case 'H':
+        // Every part leaves half of the light behind it and adds 1.5: a (1.5 + (E + L) / 2) = L.
+        closed_used->Start(update, resolve_used, {.haze = true}, numbers);
+        settle(closed_used, numbers.settle);
+        reading.value = averaged(closed_used);
+        reading.known = 4.0 / 3;
+        break;
       case 'B': {
         reading.known = 0.5 * ((1 - s) + (s * 2.0)) / (1 - (0.5 * (1 - s)));
         open_used->Start(update, resolve_used, room_b, numbers);
@@ -734,7 +748,7 @@ int main(int argc, char** argv) {
       std::printf("the first cells failed: stopped\n");
       return 1;
     }
-    for (const char cell : std::string("BBBBLKC")) {
+    for (const char cell : std::string("BBBBLKCH")) {
       Numbers numbers = REMIX;
       if (cell == 'C') {
         numbers.flags = SHARC_WHOLE_LIGHT;
@@ -743,7 +757,7 @@ int main(int argc, char** argv) {
       const Reading reading = read_cell(cell, &wide_2, numbers);
       Report(Within(cell, reading), "RTX Remix's numbers, " + Text(cell, reading));
     }
-    for (const char cell : std::string("AFBL")) {
+    for (const char cell : std::string("AFBLH")) {
       const Reading reading = read_cell(cell, &wide_3, RTXPT);
       Report(Within(cell, reading), "RTXPT's numbers, " + Text(cell, reading));
     }
@@ -789,6 +803,9 @@ int main(int argc, char** argv) {
         {"the player's range on its rays", {{"ray.TMax = SHARC_RAY_LENGTH;", "ray.TMax = (vertex == 0u) ? SHARC_RAY_LENGTH : bounce_range;"}}, 'A', 0.0},
         {"RTXPT's last ray missing", {}, 'F', 0.822 / 0.868, with(RTXPT, [](Numbers* numbers) { numbers->flags &= ~uint32_t{SHARC_LAST_RAY}; })},
         {"RTXPT's numbers at depth 2", {}, 'F', 0.812 / 0.868, with(RTXPT, [](Numbers* numbers) { numbers->depth = 2; })},
+        {"the haze's own light left out", {{"const float3 haze = SharcInput(fog.light);", "const float3 haze = 0.f;"}}, 'H', 0.25},
+        {"the haze's dimming left out", {{"SharcSetThroughput(state, fog.left);", "SharcSetThroughput(state, 1.f);"}}, 'H', 1.875},
+        {"the haze's own light dimmed by its own part", {{"const float3 haze = SharcInput(fog.light);", "const float3 haze = SharcInput(fog.light) * fog.left;"}}, 'H', 0.625},
         {"RTXPT's last hit lit and handed back", {{last, "    if (vertex > SHARC_BOUNCES) {\n      SharcUpdateMiss(sharc, state, 1.f);\n      break;\n    }\n"}}, 'F', 0.921 / 0.868, RTXPT},
     };
     for (const Fault& fault : faults) {

@@ -14,6 +14,7 @@
 #include <dxgi1_6.h>
 #include <windows.h>
 #include <wrl/client.h>
+#include <wrl/implements.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -26,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "../tw_changed_includes.hpp"
 #include "../tw_device.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
@@ -33,6 +35,8 @@
 namespace tw_rt_pt {
 
 using Microsoft::WRL::ComPtr;
+using tw_test::ChangedIncludes;
+using tw_test::TextChange;
 
 // A view of a resource: its format, a buffer's elements and stride, a texture's slices (0: a plain 2D texture).
 struct Bound {
@@ -231,7 +235,7 @@ class Gpu {
 
   // A compute shader as build.ps1 compiles the module's (-O3, 16-bit types, RTXDI's headers), its root signature one table of
   // what its reflection names.
-  bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel) {
+  bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel, const std::vector<TextChange>& changes = {}) {
     const bool micromaps = std::ranges::find(defines, MICROMAPS_DEFINE) != defines.end();
     const std::wstring wide_path(path.begin(), path.end());
     const std::wstring wide_include(include.begin(), include.end());
@@ -253,7 +257,8 @@ class Gpu {
     }
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
-    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes_.Get(), IID_PPV_ARGS(&result));
+    const ComPtr<ChangedIncludes> includes = Microsoft::WRL::Make<ChangedIncludes>(utils_.Get(), includes_.Get(), changes);
+    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
     if (FAILED(status)) {
@@ -399,6 +404,9 @@ class Gpu {
     } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
       desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
       desc.TextureCube = {.MipLevels = (resource != nullptr ? resource->GetDesc().MipLevels : 1u)};
+    } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBEARRAY) {
+      desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+      desc.TextureCubeArray = {.MipLevels = 1, .NumCubes = 1};
     }
     device_->CreateShaderResourceView(resource, &desc, handle);
   }

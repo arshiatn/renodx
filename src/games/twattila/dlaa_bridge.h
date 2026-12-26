@@ -1216,7 +1216,8 @@ struct Shared {
   uint32_t render_sizes_output_height = 0;
   RenderSizes render_sizes[RENDER_SIZES_FEATURES][RENDER_SIZES_V36_MODES] = {};
   // v37 (R-2322). The addon's, for a reflections request: the cube the game's reflection pass reads (t4), its six faces
-  // in the `rt_environment_size` square corner of each slice of a shared RT_ENVIRONMENT_SIZE square x 6 RGBA16F array (0:
+  // in the `rt_environment_size` square corner of each slice of a shared RT_ENVIRONMENT_SIZE square x 6 RGBA16F array, or x 12 with
+  // the cube its fog reads in slices 6 to 11 (R-2417; a helper before it takes the first six) (0:
   // none), and how many times it wrote them (0: none, the rays' light stays split; the helper copies when it moved). Such a
   // host shares `rt_specular` as R16_FLOAT and sends RT_REFLECTION_WHOLE. That bit needs the R16_FLOAT `rt_specular` with
   // or without the cube (PrepareOptions::environment): on R8_UNORM the helper refuses it, said once (R-2322 Y19 / Y26).

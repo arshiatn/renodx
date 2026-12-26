@@ -36,7 +36,7 @@ float GiInitialShare(RAB_Surface surface, float3 direction) {
 
 // A sample's light at a surface, without its albedo.
 float3 GiArriving(RAB_Surface surface, RTXDI_GIReservoir reservoir, float3 direction, float sample_distance) {
-  return GiLightAt(surface, reservoir.radiance, sample_distance) * (reservoir.weightSum * saturate(dot(surface.normal, direction)) / RTXDI_PI);
+  return GiLightShown(surface, reservoir.radiance, direction, sample_distance) * (reservoir.weightSum * saturate(dot(surface.normal, direction)) / RTXDI_PI);
 }
 
 // The bright spots' filter: a texel far over its 8 x 8 group's mean shows that mean, its reservoir stays as it is, so the light

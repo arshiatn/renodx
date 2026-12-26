@@ -331,6 +331,9 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
     const SurfacePoint surface_point =
         HitSurfacePoint(record, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), direction);
     PT_NOTE(met_cosine, abs(dot(direction, surface_point.face_normal)))
+    // The haze on this part dims all behind it, as in the new path (RAB_PathTrace's `suffix_left`). Its own light is each frame's new
+    // path's (rt_pt_initial.hlsl), never the reservoir's.
+    throughput *= FogBetween(from.position, surface_point.position, false).left;
     from = PtHitSurface(surface_point.position, surface_point.face_normal, surface_point.error_scale, SurfaceTransmittance(SCENE_RECORD(record).z >> 16));
     from.albedo = HitAlbedo(from.position, from.normal);
   }

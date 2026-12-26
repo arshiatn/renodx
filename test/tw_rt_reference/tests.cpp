@@ -995,7 +995,7 @@ int main(int argc, char** argv) {
     const ComPtr<ID3D12Resource> cache_buffer = buffer(uint64_t{CACHE_ENTRIES} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     // box_ranges' table with a sun's texture and `count` records; the rest is empty.
     const auto box_table = [&](ID3D12Resource* sun_texels_there, ID3D12Resource* records_there, UINT count) {
-      const D3D12_DESCRIPTOR_HEAP_DESC box_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 15, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+      const D3D12_DESCRIPTOR_HEAP_DESC box_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 16, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
       ComPtr<ID3D12DescriptorHeap> table;
       if (FAILED(device->CreateDescriptorHeap(&box_heap_desc, IID_PPV_ARGS(&table)))) return table;
       handle = table->GetCPUDescriptorHandleForHeapStart();
@@ -1022,11 +1022,13 @@ int main(int argc, char** argv) {
       // t21, t24: no sky map (rt_env.hlsli): its null record says form 0, the paths' own sky.
       view(nullptr, {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .TextureCube = {.MipLevels = 1}});
       view(nullptr, {.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Buffer = {.NumElements = 1, .StructureByteStride = 288}});
+      // t34: no cube of the fog's sky, so no haze.
+      view(nullptr, {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .TextureCubeArray = {.MipLevels = 1, .NumCubes = 1}});
       return table;
     };
     const ComPtr<ID3D12DescriptorHeap> box_heap = box_table(open_texture.Get(), zero_buffer.Get(), 1);
     CHECK(box_heap != nullptr);
-    const std::array<D3D12_DESCRIPTOR_RANGE, 8> box_ranges = {{
+    const std::array<D3D12_DESCRIPTOR_RANGE, 9> box_ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 7, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 12, .OffsetInDescriptorsFromTableStart = 7},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 30, .OffsetInDescriptorsFromTableStart = 9},
@@ -1035,6 +1037,7 @@ int main(int argc, char** argv) {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 15, .OffsetInDescriptorsFromTableStart = 12},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 21, .OffsetInDescriptorsFromTableStart = 13},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 24, .OffsetInDescriptorsFromTableStart = 14},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 34, .OffsetInDescriptorsFromTableStart = 15},
     }};
     std::array<D3D12_ROOT_PARAMETER, 12> box_parameters = grass_parameters;
     box_parameters[6].DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(box_ranges.size()), .pDescriptorRanges = box_ranges.data()};

@@ -64,10 +64,8 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   light = select(and(isfinite(light), light >= 0.f), light, 0.f);
 #endif
 #if !defined(MUTANT_WATER_NO_FOG)
-  // The game's fog up to what the ray met; it adds none on its sky. This line goes when the paths dim their light themselves (R-2673).
-  if (user_data.first_distance > 0.f && user_data.first_distance < SKY_HIT_DISTANCE) {
-    light = ThroughFog(light, surface.origin, surface.origin + reflect(-surface.view_direction, surface.normal) * user_data.first_distance);
-  }
+  // The haze's own light on the path's parts; the path dimmed the rest itself (rt_rtxdi_pt_bridge.hlsli RAB_PathTrace): no fog here again.
+  if ((path_flags & PATH_REFLECT_FOG) != 0u) light += user_data.haze_shine;
 #endif
   // The share 1: the game's second blur multiplies the water's own, with NVIDIA's material too.
   reflection[pixel] = StoredHalf(float4(light, 1.f));

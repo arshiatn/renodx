@@ -67,6 +67,10 @@
 //    light 1, the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean
 //    weight) fails the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the
 //    two-tone one, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1, and 65504 where no ray left) the mark and the 0.
+//    11h. The same open ground through the game's haze (rt_path.hlsli SkyThroughFog; tw_haze_curve.hpp FAR_SKY leaves half at the far
+//    plane and adds 1.5): the cube holds the sky with its clouds, its a the share of the bare sky that is seen past them, the fog's cube
+//    the bare sky: a furnace of 1 gives 2, a sky of 2 gives 2.5, with a cloud before it 5.125, a full dark cloud its own 0.1; a cube
+//    without a known cover (a 0) and Warhammer III's mark every byte of a frame without the haze. Planted faults in the shader's text.
 // 12. Ground drawn off the traced one (R-2613, Attila's lift; rt_start_place.hlsli; fixed values in either mode): walls 6 cm
 //    high beside fifteen places, a low sun behind them. From the traced ground a wall blocks the sun's ray, from 9 cm over it
 //    none does. With the camera's texel marked (2) and GROUND_START_TRACED (a lab build's) the start is on the ground: where the camera's ray meets it (NVIDIA's: 20 cm
@@ -185,7 +189,9 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_lobe_weight.h"
+#include "../tw_changed_includes.hpp"
 #include "../tw_device.hpp"
+#include "../tw_haze_curve.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
 
@@ -380,13 +386,15 @@ class EditedIncludes : public IDxcIncludeHandler {
   std::vector<int> found_;
 };
 
-// What make_pass plants: nothing, a Mutation or Edits.
+// What make_pass plants: nothing, a Mutation, Edits or a named file's texts.
 struct Fault {
   Fault() = default;
   Fault(const Mutation* one) : mutation(one) {}
   Fault(std::vector<Edit> some) : edits(std::move(some)) {}
+  Fault(std::vector<tw_test::TextChange> some) : texts(std::move(some)) {}
   const Mutation* mutation = nullptr;
   std::vector<Edit> edits;
+  std::vector<tw_test::TextChange> texts;
 };
 
 int main(int argc, char** argv) {
@@ -621,7 +629,7 @@ int main(int argc, char** argv) {
   };
   // `fault`: a planted fault, put into the helper's text as the compiler loads it (a Mutation of one file, or Edits); one that is not there once fails.
   const auto make_pass = [&](const wchar_t* file, const std::vector<std::wstring>& defines, Pass* pass, const Fault& fault = {}) {
-    const auto& [mutation, edits] = fault;
+    const auto& [mutation, edits, texts] = fault;
     const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
     ComPtr<IDxcBlobEncoding> source;
     if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return false;
@@ -633,6 +641,8 @@ int main(int argc, char** argv) {
     ComPtr<IDxcResult> result;
     IDxcIncludeHandler* files = changes.Get();
     if (mutation != nullptr) files = &mutated;
+    const ComPtr<tw_test::ChangedIncludes> changed_includes = Microsoft::WRL::Make<tw_test::ChangedIncludes>(utils.Get(), files, texts);
+    if (!texts.empty()) files = changed_includes.Get();
     EditedIncludes edited(utils.Get(), files, edits);
     compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), edits.empty() ? files : &edited, IID_PPV_ARGS(&result));
     if (mutation != nullptr && mutated.replaced == 0) {
@@ -777,6 +787,9 @@ int main(int argc, char** argv) {
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
             view.TextureCube = {.MipLevels = 1};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBEARRAY) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+            view.TextureCubeArray = {.MipLevels = 1, .NumCubes = 1};
           }
           device->CreateShaderResourceView(resource, &view, handle);
         }
@@ -1666,6 +1679,155 @@ int main(int argc, char** argv) {
           std::printf("   its input's hit distance: %zu texel-frames OFF the mark (-1 untraced, >= 0 traced), one read %.1f\n", marks_wrong, mark_wrong_seen);
         }
         if (!passed) ++failures;
+      }
+
+      // 11h: the furnace's open ground, its sky through the game's haze.
+      {
+        using DirectX::PackedVector::XMConvertFloatToHalf;
+        constexpr uint32_t PATH_REFLECT_FOG = 16384u;
+        const auto level_cube = [&](const std::array<float, 4>& level) {
+          const D3D12_RESOURCE_DESC level_desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                                  .Width = 1,
+                                                  .Height = 1,
+                                                  .DepthOrArraySize = 6,
+                                                  .MipLevels = 1,
+                                                  .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                                  .SampleDesc = {.Count = 1},
+                                                  .Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+          ComPtr<ID3D12Resource> cube;
+          if (FAILED(device->CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &level_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&cube)))) return cube;
+          std::array<uint16_t, 4> texel;
+          for (size_t channel = 0; channel < 4; ++channel) texel[channel] = XMConvertFloatToHalf(level[channel]);
+          for (UINT face = 0; face < 6; ++face) {
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+            uint64_t total = 0;
+            device->GetCopyableFootprints(&level_desc, face, 1, 0, &footprint, nullptr, nullptr, &total);
+            staging.push_back(upload(texel.data(), sizeof(texel)));
+            const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = cube.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = face};
+            const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = staging.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+            list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+          }
+          return cube;
+        };
+        const auto sun_with = [&](const tw_haze::Fog& fog, bool other_game) {
+          std::vector<std::array<float, 4>> texels = sun;
+          std::ranges::copy(fog, texels.begin() + tw_haze::FOG_TEXEL);
+          if (other_game) {
+            // Warhammer III's numbers (rt_leg_fog.hlsli): thick enough to hide the sky wholly, its own light 3.
+            texels[9] = {3.f, 3.f, 3.f, 1.f};
+            texels[10] = {100.f, 0.f, 1.f, 1.f};
+            texels[11] = {0.f, 0.f, 0.f, 1.f};
+            texels[12] = {};
+            texels[13] = {0.f, 0.f, 1.f, 1.f};
+          }
+          ComPtr<ID3D12Resource> made = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+          fill(made.Get(), texels.data(), 16);
+          return made;
+        };
+        const ComPtr<ID3D12Resource> far_sun = sun_with(tw_haze::FAR_SKY, false);
+        const ComPtr<ID3D12Resource> other_sun = sun_with(tw_haze::FAR_SKY, true);
+        const double taken = tw_haze::Opacity(tw_haze::FAR_SKY, tw_haze::SKY_WAY, tw_haze::SKY_WAY, 0.);
+        struct Sky {
+          const char* name;
+          std::array<float, 4> cube;  // a: the bare sky's share
+          float bare;                 // the fog's cube
+          bool other_game = false;
+          bool same = false;  // every byte of the frame without the haze
+        };
+        constexpr Sky FURNACE = {.name = "a furnace of 1", .cube = {1.f, 1.f, 1.f, 1.f}, .bare = 1.f};
+        constexpr Sky CLEAR = {.name = "a sky of 2", .cube = {2.f, 2.f, 2.f, 1.f}, .bare = 2.f};
+        constexpr Sky CLOUD = {.name = "a cloud over three quarters of it", .cube = {5.f, 5.f, 5.f, 0.25f}, .bare = 2.f};
+        constexpr Sky DARK = {.name = "a full dark cloud", .cube = {0.1f, 0.1f, 0.1f, 0.f}, .bare = 2.f, .same = true};
+        constexpr Sky UNKNOWN = {.name = "a cube without a known cover", .cube = {2.f, 2.f, 2.f, 0.f}, .bare = 0.5f, .same = true};
+        constexpr Sky OTHER = {.name = "Warhammer III's mark", .cube = {2.f, 2.f, 2.f, 1.f}, .bare = 2.f, .other_game = true, .same = true};
+        const auto frame_of = [&](Pass* pass, const Sky& sky, bool haze, std::vector<uint8_t>* light) {
+          const ComPtr<ID3D12Resource> cube = level_cube(sky.cube);
+          const ComPtr<ID3D12Resource> bare = level_cube({sky.bare, sky.bare, sky.bare, 0.f});
+          if (cube == nullptr || bare == nullptr || !execute()) return false;
+          bind_pass(pass, {{"scene", open_scene.tlas.Get()},
+                           {"position_pool", open_scene.vertices.Get()},
+                           {"positions", positions_texture.Get()},
+                           {"sun", (sky.other_game ? other_sun : far_sun).Get()},
+                           {"guide_normals", normals_texture.Get()},
+                           {"guide_roughness", roughness_texture.Get()},
+                           {"environment", cube.Get()},
+                           {"fog_sky", bare.Get()},
+                           {"reflect_lobe_weight", table_texture.Get()},
+                           {"reflection", reflection_texture.Get()},
+                           {"specular_open", open_texture.Get()},
+                           {"nrd_reflection", nrd_reflection_texture.Get()}});
+          set_uint(pass, "Settings", "width", WIDTH);
+          set_uint(pass, "Settings", "height", HEIGHT);
+          set_uint(pass, "Settings", "frame", 1);
+          set_uint(pass, "Paths", "path_flags",
+                   PATH_GUIDES | PATH_REFLECTIONS | PATH_SPECULAR_OCCLUSION | PATH_RAW | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT | PATH_SQUARED_LOBE | (haze ? PATH_REFLECT_FOG : 0u));
+          set_uint(pass, "Paths", "path_samples", 1);
+          set_constant(pass, "Paths", "view_projection", from_above.data(), sizeof(from_above));
+          set_float(pass, "Paths", "bounce_range", 10.f);
+          set_float(pass, "Paths", "reflection_range", static_cast<float>(OCCLUSION_RANGE));
+          if (!dispatch(pass, WIDTH, HEIGHT)) return false;
+          *light = read(reflection_texture.Get(), 8);
+          return true;
+        };
+        const auto judge = [&](Pass* pass, const Sky& sky, const char* fault) {
+          std::vector<uint8_t> light;
+          if (!frame_of(pass, sky, true, &light)) return false;
+          bool holds = true;
+          double worst = 0.0;
+          const double expected = sky.cube[0] + (sky.cube[3] * taken * (tw_haze::FAR_SKY[0][0] - sky.bare));
+          if (sky.same) {
+            std::vector<uint8_t> without;
+            if (!frame_of(pass, sky, false, &without)) return false;
+            size_t other = 0;
+            for (size_t at = 0; at < light.size(); ++at) other += (light[at] != without[at]) ? 1 : 0;
+            holds = other == 0;
+            worst = static_cast<double>(other);
+          } else {
+            std::array<std::array<Stats, 7>, 6> cells = {};
+            for (uint32_t y = 0; y < HEIGHT; ++y) {
+              for (uint32_t x = 0; x < WIDTH; ++x) {
+                if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
+                if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
+                cells[x / cell_width][y / cell_height].Add(half_at(light, (size_t{y} * WIDTH + x) * 4));
+              }
+            }
+            for (size_t column = 0; column < roughnesses.size(); ++column) {
+              for (size_t row = 0; row < view_cosines.size(); ++row) {
+                const double off = std::abs(cells[column][row].Mean() - expected);
+                holds = holds && off <= (4.0 * cells[column][row].Error()) + (2e-3 * expected);  // the furnace's own bar, of a light of 1
+                worst = std::max(worst, off);
+              }
+            }
+          }
+          const bool passed = (fault == nullptr) ? holds : !holds;
+          std::printf(sky.same ? "%s 11h %s through the haze%s%s: %.0f bytes differ from the frame without it (%.4f)\n" : "%s 11h %s through the haze%s%s: at most %.5f off %.4f\n",
+                      passed ? "PASS" : "FAIL", sky.name, (fault != nullptr) ? ", planted fault: " : "", (fault != nullptr) ? fault : "", worst, expected);
+          if (!passed) ++failures;
+          return true;
+        };
+        for (const Sky& sky : {FURNACE, CLEAR, CLOUD, DARK, UNKNOWN, OTHER}) CHECK(judge(&reflect_whole, sky, nullptr));
+        struct Fault {
+          const char* name;
+          Sky sky;
+          std::string from;
+          std::string to;
+        };
+        const std::string call = "float3 environment_light = SkyThroughFog(origin, direction, true);";
+        const std::string sum = "max(sky.rgb + sky.a * (fog.light - ";
+        const std::array<Fault, 7> faults = {{
+            {"the bare cube", FURNACE, call, "float3 environment_light = environment.SampleLevel(alpha_sampler, direction, 0.f).rgb;"},
+            {"the haze's own light left out", CLEAR, sum, "max(sky.rgb + sky.a * (0.f - "},
+            {"the way a tenth as long", CLEAR, "SKY_FOG_DISTANCE = 13000.f;", "SKY_FOG_DISTANCE = 1300.f;"},
+            {"the clouds' cover left out", CLOUD, sum, "max(sky.rgb + (fog.light - "},
+            {"the cover turned round", CLOUD, sum, "max(sky.rgb + (1.f - sky.a) * (fog.light - "},
+            {"an unknown cover taken for none", UNKNOWN, "const float4 sky = environment.SampleLevel(alpha_sampler, upward, 0.f);", "const float4 sky = float4(environment.SampleLevel(alpha_sampler, upward, 0.f).rgb, 1.f);"},
+            {"Warhammer III's mark not asked", OTHER, " || sun[uint2(LEG_FOG_TEXEL, 0)].w != 0.f) return sky.rgb;", ") return sky.rgb;"},
+        }};
+        for (const Fault& fault : faults) {
+          Pass faulty;
+          CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM"}, &faulty, std::vector<tw_test::TextChange>{{"rt_path.hlsli", fault.from, fault.to}}));
+          CHECK(judge(&faulty, fault.sky, fault.name));
+        }
       }
 
       // 17: the lobe about a normal map's normal (R-2538): the ground's plane known, its normals tilted, a cube of 1.
@@ -3419,8 +3581,8 @@ int main(int argc, char** argv) {
       std::vector<std::array<float, 3>> plate;
       quad(&plate, {0.0, 99.5, 0.0}, {500.0, 0.0, 0.0}, {0.0, 0.0, 500.0});
       const Scene plate_scene = build_scene(plate);
-      const Change share_of_way = {"rt_path.hlsli", {{"VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {\n    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif",
-                                                      "hit_distance * 0.99f)) {\n    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif"}}};
+      const Change share_of_way = {"rt_path.hlsli", {{"\n  if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {",
+                                                      "\n  if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {"}}};
       Pass reuse_share_of_way;
       changes->change = &share_of_way;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse_share_of_way));
@@ -3438,8 +3600,8 @@ int main(int argc, char** argv) {
       std::vector<std::array<float, 3>> map_plate;
       quad(&map_plate, {0.0, 3.992, 0.0}, {500.0, 0.0, 0.0}, {0.0, 0.0, 500.0});
       const Scene map_plate_scene = build_scene(map_plate);
-      const Change end_in_units = {"rt_path.hlsli", {{"VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {\n    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif",
-                                                       "VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {\n    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif"}}};
+      const Change end_in_units = {"rt_path.hlsli", {{"VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {\n    // A sky's sample (no normal) has the game's fog in it already.\n    arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)\n                * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif",
+                                                       "VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {\n    // A sky's sample (no normal) has the game's fog in it already.\n    arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)\n                * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif"}}};
       Pass reuse_in_units;
       changes->change = &end_in_units;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse_in_units));

@@ -66,7 +66,8 @@ RWTexture2D<float4> nrd_direction : register(u119);
 RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the reflections'): light x the share that met, metres
 // PATH_REFLECT_ENVIRONMENT: the cube the game's reflection pass reads, this frame's copy, and the mean weight of a lobe's
 // samples (rt_lobe_weight.py).
-TextureCube<float3> environment : register(t19);
+TextureCube<float4> environment : register(t19);  // a: how much of the bare sky (fog_sky) is seen past the clouds (SkyThroughFog)
+TextureCubeArray<float3> fog_sky : register(t34);  // the cube the game's fog reads (Attila; null: none sent)
 #if !defined(UNIFIED_PT)  // rt_pt_common.hlsli's there
 Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Shared::specular_f0
 #endif
@@ -157,7 +158,8 @@ static const uint PATH_REFLECT_PARITY = 33554432u;      // this frame's set: 1 (
 static const uint PATH_LIGHT_FINAL = 67108864u;         // a reflections request's: `light` is the light buffer the game's pass reads
 static const uint PATH_NRD = 268435456u;                // NVIDIA's REBLUR denoises this request's light (rt_nrd_front.hlsl)
 static const uint PATH_SKY_APART = 134217728u;          // Own Sky Rays: Path-Traced AO's sky past the reservoirs
-static const uint PATH_REFLECT_FOG = 16384u;            // reflections: the game's fog between a pixel and what its rays met
+static const uint PATH_REFLECT_FOG = 16384u;            // the game's fog on every part of a path but the camera's own (FogBetween)
+static const uint PATH_REUSE_HAZE = 1024u;              // a reflections request's: this frame's reservoirs were chosen through the haze (the Light Bounce's PATH_REUSE: another request's word)
 static const uint PATH_REFLECT_STEADY = 32768u;         // Steadier Water Reflections (rt_reflect_filter.cs_6_5.hlsl)
 // A reflections request's outputs are this frame's samples as they come: no history, no filter, no clamp after the pass
 // (RT_REFLECTION_WHOLE under Ray Reconstruction, or with the environment under NRD). The Light Bounce's PATH_REUSE_HISTORY:
@@ -1750,6 +1752,44 @@ float3 HitColour(float3 hit, float3 hit_normal) {
 #define SHADING_NORMAL(face_normal) face_normal
 #endif
 
+// The game's fog on the way of light from `hit` to `start` (PATH_REFLECT_FOG): what it leaves of the light beyond, by colour, and its own
+// light. `seen`: the camera sees `start` and the game draws its fog up to there, so this is the rest of the whole way's [NV: dxvk-remix
+// composite.comp.slang:660-690, :765-769: the engine's fog over the eye's way and the reflection's]. Else, on a later part of a path, the
+// way alone: that light may be kept (cache, reservoir), and what is kept must not know the camera [NV: a part's medium is the part's own,
+// dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl:1199; dxvk-remix resolve.slangh:375].
+struct FogOnWay {
+  float3 left;
+  float3 light;
+};
+FogOnWay FogBetween(float3 start, float3 hit, bool seen) {
+  FogOnWay fog = {(float3)1.f, (float3)0.f};
+  if ((path_flags & PATH_REFLECT_FOG) == 0u) return fog;
+  // Warhammer III's mark first: in its form texel 12's w is the dust's density (rt_battle_fog.hlsli).
+  const float4 battle = sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)];
+  if (sun[uint2(LEG_FOG_TEXEL, 0)].w == 0.f && battle.w == BATTLE_FOG_MARK) {
+    const float3 from = GlobalPlace(start);  // the curve reads heights: places from the map's origin
+    const float4 way = BattleFogOnWay(sun[uint2(BATTLE_FOG_TEXEL, 0)], sun[uint2(BATTLE_FOG_TEXEL + 1u, 0)], battle, seen ? GlobalPlace(Camera()) : from, from,
+                                      GlobalPlace(hit), fog_sky, alpha_sampler);
+    fog.left = way.www;
+    fog.light = way.rgb;
+    return fog;
+  }
+  if (!seen) return fog;  // Warhammer III's fog on later parts: with its port
+  // The hits' light is the scene's before its fog: far hills in a river came out darker than the hills themselves.
+  const float4 texels[5] = {sun[uint2(LEG_FOG_TEXEL, 0)], sun[uint2(LEG_FOG_TEXEL + 1u, 0)], sun[uint2(LEG_FOG_TEXEL + 2u, 0)],
+                            sun[uint2(LEG_FOG_TEXEL + 3u, 0)], sun[uint2(LEG_FOG_TEXEL + 4u, 0)]};
+  const LegFog leg = LegFogOf(texels);
+  if (leg.set == 0.f) return fog;
+  fog.left = LegFogLeft(leg, GlobalPlace(start), GlobalPlace(hit), distance(start, Camera()));
+  fog.light = leg.source * (1.f - fog.left);
+  return fog;
+}
+// The first part of a path, from a point the camera sees. Never on a light that is stored: its share depends on the camera.
+float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
+  const FogOnWay fog = FogBetween(start, hit, true);
+  return light_there * fog.left + fog.light;
+}
+
 // The light leaving a surface a ray met (false: nobody knows it): the screen's now where it shows that face, else (without
 // this frame's light) last frame's, else the radiance cache's at the face `hit_normal` turns to (SHaRC's instead in
 // PathRadiance with SHaRC Radiance Cache), unless `cached` is false.
@@ -2313,6 +2353,16 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #if defined(GI_RTXDI)
     if (vertex == 0u) first_position = position;
 #endif
+    // The haze on this part, as on every one after the first [NV: dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl:1191-1206]: its
+    // own light with the weight so far, then all behind it dims. The first part's is the caller's.
+    if (vertex > 0u) {
+      const FogOnWay fog = FogBetween(origin, position, false);
+      radiance += throughput * fog.light;
+      throughput *= fog.left;
+#if defined(PATH_NEEAT)
+      path_place.throughput = throughput;  // the votes' weight has the haze in it
+#endif
+    }
     // CACHE_RELEARN of the paths leave the radiance cache out and go on: a cell nobody sees took its first frame's paths and
     // kept them until it was dropped, as only a path that found no light there adds to it. The light from out of sight never
     // followed a change, the count of bounces among them (ATN: Bounces showed nothing). Not the reflections': a mirror's one
@@ -3133,7 +3183,12 @@ void PathTraceTexel(uint2 id) {
 #else
     const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
 #endif
-    arriving += sample_light * first_weight;
+#if defined(TEXEL_READ_AGAIN)
+    arriving += sample_light * first_weight;  // its haze below, from the surface read again
+#else
+    // The haze on the first part: what is shown, never what a reservoir keeps.
+    arriving += ((first_distance < 1e29f) ? ThroughFog(sample_light, origin, origin + direction * first_distance) : sample_light) * first_weight;
+#endif
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
 #if defined(NRD_HIT_CLAMP)
@@ -3172,6 +3227,8 @@ void PathTraceTexel(uint2 id) {
 #else
   position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
 #endif
+  // The one path's haze on its first part, as in the loop; nothing new is held across its rays.
+  if (ray_distance < 1e29f) arriving = ThroughFog(arriving, position.xyz, position.xyz + ray_direction * ray_distance);
   hit_sum = REBLUR_PATH_HIT(ray_distance) * first_weight;
 #if defined(NRD_HIT_CLAMP)
   direction_sum = ray_direction * first_weight;
@@ -4389,7 +4446,9 @@ void ReuseTexel(uint2 id) {
   const uint lights_mode = lights_in_bounce & LIGHTS_MODE;
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u && lights_mode != 2u) ? bounce[id].rgb : 0.f;
   if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
-    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
+    // A sky's sample (no normal) has the game's fog in it already.
+    arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)
+                * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
   float total = 0.f;  // the lights' unshadowed light here (luminance)
   bool lit = false;
@@ -4469,7 +4528,9 @@ void ReuseTexel(uint2 id) {
   } else
 #endif
   if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
-    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
+    // A sky's sample (no normal) has the game's fog in it already.
+    arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)
+                * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
 #endif
 #if defined(REUSE_CLAMP_TRACE)
@@ -4498,19 +4559,6 @@ void ReuseTexel(uint2 id) {
 #if defined(NRD_HIT_TRACE)
   bounce[id].w = nrd_hit_distance[id];
 #endif
-}
-
-// Fog in Reflections (PATH_REFLECT_FOG): the light a reflection's ray brings from `hit` to the pixel's `origin` through the
-// game's fog on that leg (rt_leg_fog.hlsli; the fog from the pixel to the camera is the game's own, drawn over the pixel
-// after). The hits' light is the scene's before its fog: far hills in a river came out darker than the hills themselves.
-float3 ThroughFog(float3 light_there, float3 origin, float3 hit) {
-  if ((path_flags & PATH_REFLECT_FOG) == 0u) return light_there;
-  const float4 texels[5] = {sun[uint2(LEG_FOG_TEXEL, 0)], sun[uint2(LEG_FOG_TEXEL + 1u, 0)], sun[uint2(LEG_FOG_TEXEL + 2u, 0)],
-                            sun[uint2(LEG_FOG_TEXEL + 3u, 0)], sun[uint2(LEG_FOG_TEXEL + 4u, 0)]};
-  const LegFog fog = LegFogOf(texels);
-  if (fog.set == 0.f) return light_there;
-  const float3 left = LegFogLeft(fog, GlobalPlace(origin), GlobalPlace(hit), distance(origin, Camera()));
-  return light_there * left + fog.source * (1.f - left);
 }
 
 // Tangent, bitangent and `normal`.
@@ -4562,8 +4610,21 @@ float LobeMeanWeight(float n_dot_v, float alpha) {
 // miss brings the environment along the ray's own direction]. Kept as a function: it names the game's read, which a shipped
 // build and MUTANT_REFLECT_MIRROR_ENVIRONMENT's both take. [OURS OP-461: without the map's colour, which that pass blends in by -y, as NVIDIA's
 // Donut a ground colour (donut/shaders/sky.hlsli:35-37): at most 0.45 % of the rays and 0.19 % of the light in eight takes (CONTROL_REFLECT_HORIZON).]
-float3 EnvironmentLight(float3 direction) {
-  return environment.SampleLevel(alpha_sampler, float3(direction.x, max(direction.y, 0.f), direction.z), 0.f);
+// In a battle of Attila as the screen shows it: the bare sky through the
+// game's fog, out to the far plane, and the clouds over it, which the game draws after its fog: sky x (1 - cover) + cloud, the fog on
+// the sky alone [NV: dx12_forest_ray_tracing cloud_density.h:657, haze behind the cloud alone, by the cloud's cover: there on the first
+// view's part, her missed ray has none, dxvk-remix resolve.slangh:300-305 dims it; the game's screen does both;
+// fog_raymarch.comp.hlsl:165-171, a miss is marched to the far plane]. The game's cube is sky x (1 - cover) + cloud already, its a the
+// 1 - cover, fog_sky the bare sky: so only what the fog changes on the bare sky is added.
+// a 0 (rt_environment_copy.cs_5_0.hlsl: the cover is not known; the campaign map, whose cube is a photograph) and no fog: the cube, bit
+// for bit. Warhammer III's form: the cube too. Never on the matte sky light, the game's own ambient.
+static const float SKY_FOG_DISTANCE = 13000.f;  // metres: the battles' far plane, where the game's fog draw finds the sky
+float3 SkyThroughFog(float3 start, float3 direction, bool seen) {
+  const float3 upward = float3(direction.x, max(direction.y, 0.f), direction.z);
+  const float4 sky = environment.SampleLevel(alpha_sampler, upward, 0.f);
+  if (sky.a == 0.f || (path_flags & PATH_REFLECT_FOG) == 0u || sun[uint2(LEG_FOG_TEXEL, 0)].w != 0.f) return sky.rgb;
+  const FogOnWay fog = FogBetween(start, start + direction * SKY_FOG_DISTANCE, seen);
+  return max(sky.rgb + sky.a * (fog.light - fog_sky.SampleLevel(alpha_sampler, float4(upward, 0.f), 0.f) * (1.f - fog.left)), 0.f);
 }
 
 // The specular occlusion into the output of the texture's own format: R8_UNORM at u21, and in the whole form's builds
@@ -5003,7 +5064,7 @@ void ReflectPixel(uint2 id) {
         // MUTANT_REFLECT_REUSE_NO_REACH (tests): the reach left out (Fable M4's bias, the reach bar's must-fail).
         float own_share = 1.f;
         if ((path_flags & PATH_REFLECT_REUSE) != 0u && !mirror && alpha >= REFLECT_REUSE_ALPHA && !folded
-            && Luminance(sample_light) > 0.f && !FollowsWaves(id, view)) {
+            && (Luminance(sample_light) > 0.f || (path_flags & PATH_REUSE_HAZE) != 0u) && !FollowsWaves(id, view)) {  // RTXDI's passes with the haze in their target keep a black sample too
           const uint set = REUSE_SET;
           const uint2 bounce_texel = CheckerboardActive(min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u), bounce_field);
           const float4 start = THIS_SURFACE_ORIGIN[bounce_texel];
@@ -5024,14 +5085,14 @@ void ReflectPixel(uint2 id) {
         ++met;
       } else if (whole) {
         if (nearest == 0.f) nearest = SKY_HIT_DISTANCE;
-        // No fog on it: the game adds none. CONTROL_REFLECT_HORIZON (tests): the missed rays below and above the horizon
+        // Through the game's fog, as the eye sees the sky. CONTROL_REFLECT_HORIZON (tests): the missed rays below and above the horizon
         // counted in red and green. MUTANT_REFLECT_MIRROR_ENVIRONMENT (tests): read along the mirror direction.
 #if defined(CONTROL_REFLECT_HORIZON)
         gathered += weight * float3((direction.y < 0.f) ? 1.f : 0.f, (direction.y > 0.f) ? 1.f : 0.f, 0.f);
 #elif defined(MUTANT_REFLECT_MIRROR_ENVIRONMENT)
-        gathered += weight * EnvironmentLight(reflect(-view, normal));
+        gathered += weight * SkyThroughFog(origin, reflect(-view, normal), true);
 #else
-        float3 environment_light = EnvironmentLight(direction);
+        float3 environment_light = SkyThroughFog(origin, direction, true);
 #if defined(PATH_FIREFLY)
         // A mirror shows it whole [NV: PathTracer.hlsli:312-316, not in the pass that builds the mirrors' layers].
         if (!mirror) environment_light *= FireflyShare(environment_light, path_start.firefly_k);

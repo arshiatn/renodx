@@ -109,6 +109,7 @@ struct View {
   bool spheres = false;                // Picture::LightWithRealTorches
   bool cells = false;                  // Picture::torch_cells
   float sun_degrees = 0.f;             // Picture::LightWithSoftSun
+  std::optional<tw_haze::Fog> haze = std::nullopt;  // Picture::haze
   // With last frame's scene: the frame that builds none, where nothing may move, and the one that is not given last frame's.
   std::optional<uint32_t> builds_none = std::nullopt;
   std::optional<uint32_t> misses_last = std::nullopt;
@@ -140,6 +141,7 @@ struct Form {
   bool no_word = false;                   // its name is none of the helper's reuse words
   // A bounce point as a triangle of its body (R-2735): every pass's defines (none: the kernels without), and its faults.
   std::vector<std::string> module_defines;
+  std::vector<TextChange> changes;  // planted faults (Picture::changes)
   TableFault table = TableFault::NONE;
   std::string temporal_pass = "rt_pt_temporal.hlsl";  // Chain::temporal_pass
   bool last_scene = false;  // Falcor's option for moving scenes (-D PT_BODY_POINTS=3 with PT_LAST_SCENE)
@@ -195,6 +197,8 @@ class Stage {
     chain.object_normals = true;
     chain.one_material = view.one_material;
     picture_->module_defines = form.module_defines;
+    picture_->changes = form.changes;
+    picture_->haze = view.haze;
     const bool as_triangles = std::ranges::find(form.module_defines, "PT_BODY_POINTS=3") != form.module_defines.end();
     chain.frame.bodies = as_triangles ? 3 : 0;
     chain.temporal_pass = form.temporal_pass;
