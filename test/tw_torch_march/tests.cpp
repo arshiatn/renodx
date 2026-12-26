@@ -15,17 +15,26 @@
 //    3  a man (.5 x .3 x 1.8 m), a torch 2 m high 1.5 m from him on four sides, 10 / 45 / 144 m under 30 / 20 / 20 degrees, 100 and 67 %: of
 //       the pixels dark in either, within .02 of the reference 98 % at 10 and 45 m, 85 % at 144 m; dark at least 1 % (the torch before him
 //       .1 % at 10 and 45 m, at 144 m not judged). Faults C: the texels' rows swapped; D: the lighter end left out (the torch behind him).
-//    4  3 at 45 m with every length x .04 and .04 units a metre. Fault E: the units left out.
+//    4  3 at 100 % with every length x .04 and .04 units a metre, its bars. Fault E: the units left out.
 //    5  67 % in the corner of the 4K target, the depth 0 outside (3's own 67 %). Fault F: the draw's render share left out.
 //    6  forty torches over the whole picture, more than the two screens Bend's march takes: a listed torch without bits draws as it does
 //       when not listed. Faults G: the light shaders take its bits; H: the pick leaves it unmarked.
-//    7  forty torches, 32 marched: those draw byte for byte as at the step 32, the other eight have the short shadow. Fault I: every torch marches.
+//    7  forty torches, 32 marched: those draw byte for byte as at the step 32, the other eight have the short shadow; the step 32's list
+//       and bits the same (the bits do not depend on the writers' order: sss_bend.cs_5_0.hlsl). Fault I: every torch marches.
 //    8  the range 20 m: a torch at 25 m draws as without the march, one at 15 m does not. Fault J: the range left out.
 //    9  skin turned from the torch draws as without the march. Fault K: its side left out.
 //    10 a torch .15 m high 3 cm before a crate: the ground before it within 1.6 m has no dark pixel. Fault L: the march past the torch.
 //    11 a frame in which nothing was marched (no torch the frame before; the sun's draw missing): every torch has its short shadow.
 //       Control: the list not bound.
-//    12 the game's predicate on at the light draws: the same list and bits as without it.
+//    12 the game's predicate on at the light draws: the same list and bits as without it, and the predicate on again after them.
+//       Fault Q: it is not put back.
+//    13 a man at the picture's right or left edge, his torch 1.5 m farther out of the picture, 10 m under 30 degrees, 100 and 67 %: within
+//       .02 of the reference 98 % of the dark pixels in the 2.5 m beside the edge and in its last four columns, at least 1 % dark. Faults
+//       M: the way not cut at the picture's edge; N: the depth read past the view (67 %, the right edge, the four columns).
+//    14 3 at 10 m with the view off the target's corner, half its size: 98 %, at least 1 % dark. Fault P: the view's place left out.
+//    15 ground nearer than 1.6 m, the torch behind the camera, 100 and 67 %: of the pixels whose way ends behind the camera 98 % within
+//       .02, at least .3 % dark. Fault O: the way not turned round.
+//    16 the range the add-on hands over: the list's last row its units, with a march and without one, a torch past it as without the march.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header
 
 #include <windows.h>
@@ -54,6 +63,8 @@
 #include "../tw_device.hpp"
 #include "src/games/twattila/screen_space_lights.hpp"
 
+#include <screen_space_lights_put_back.hpp>  // fault Q (run.ps1)
+
 #include "test/no_dialogs.hpp"
 
 // The sites' pass_timing.hpp includes utils/settings.hpp (the add-on's NAME).
@@ -63,6 +74,7 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* 
 using Microsoft::WRL::ComPtr;
 namespace sss = twattila::screen_space_shadows;
 namespace lights = twattila::screen_space_lights;
+namespace put_back_fault = twattila::screen_space_lights_put_back;
 
 using Vector = std::array<double, 3>;
 using Matrix = std::array<std::array<double, 4>, 4>;  // m[row][column], row vectors: clip = position x m
@@ -172,12 +184,15 @@ struct Crate {
 
 constexpr Crate MAN = {.half_width = .25, .half_depth = .15, .height = 1.8};
 
-// The ground's point `distance` metres before the camera is in the picture's middle, seen under `pitch` degrees; `share` of the target
-// drawn, in its corner; `unit` world units a metre.
+// The ground's point `distance` metres before the camera is in the picture's middle, seen under `pitch` degrees; `share` of the game's
+// view drawn, the view itself `view` of the target, its corner at the texel (`left`, `top`); `unit` world units a metre.
 struct Scene {
   double distance = 10.;
   double pitch = 30.;
   double share = 1.;
+  double view = 1.;
+  int left = 0;
+  int top = 0;
   double unit = 1.;
   std::vector<Crate> crates;
 };
@@ -206,6 +221,7 @@ struct Frame {
   Texture target_depth;      // 4K, 0 outside
   ComPtr<ID3D11Buffer> camera;
   ComPtr<ID3D11Buffer> render_scale;
+  ComPtr<ID3D11Buffer> viewport;  // g_viewport_offset_scale
 
   // `right` and `away` on the ground from the middle, `up` above it (metres, the camera's axes).
   Vector Place(double right, double away_by, double up) const { return Add(Add(Add(centre, {1., 0., 0.}, right), away, away_by), down, -up); }
@@ -273,7 +289,9 @@ static void Put(std::vector<float>* registers, UINT base, const Matrix& m) {
 }
 
 static Frame MakeFrame(const Scene& scene) {
-  Frame frame = {.scene = scene, .width = static_cast<int>(std::lround(W * scene.share)), .height = static_cast<int>(std::lround(H * scene.share))};
+  Frame frame = {.scene = scene,
+                 .width = static_cast<int>(std::lround(W * scene.view * scene.share)),
+                 .height = static_cast<int>(std::lround(H * scene.view * scene.share))};
   const double pitch = scene.pitch * 3.14159265358979323846 / 180.;
   frame.focal = frame.height / 2. / std::tan(FIELD / 2. * 3.14159265358979323846 / 180.);
   frame.down = {0., std::cos(pitch), std::sin(pitch)};
@@ -302,7 +320,7 @@ static Frame MakeFrame(const Scene& scene) {
     for (int x = 0; x < frame.width; ++x) {
       const auto stored = static_cast<float>(M22 + (M32 / Seen(frame, frame.Way(x, y))));
       frame.depth[(static_cast<size_t>(y) * frame.width) + x] = stored;
-      target[(static_cast<size_t>(y) * W) + x] = stored;
+      target[(static_cast<size_t>(scene.top + y) * W) + scene.left + x] = stored;
     }
   });
   frame.target_depth = MakeTexture(W, H, DXGI_FORMAT_R32_FLOAT, target.data(), W * 4);
@@ -323,17 +341,20 @@ static Frame MakeFrame(const Scene& scene) {
   camera[29 * 4] = static_cast<float>(frame.width);
   camera[(29 * 4) + 1] = static_cast<float>(frame.height);
   frame.camera = MakeBuffer(static_cast<UINT>(camera.size() * 4), D3D11_BIND_CONSTANT_BUFFER, camera.data());
-  const float share_across = static_cast<float>(frame.width) / W;
-  const float share_down = static_cast<float>(frame.height) / H;
+  const auto view_share = static_cast<float>(scene.view);
+  const float share_across = static_cast<float>(frame.width) / (W * view_share);
+  const float share_down = static_cast<float>(frame.height) / (H * view_share);
   const Row share = (scene.share == 1.) ? Row{} : Row{share_across, share_down, share_across, share_down};
   frame.render_scale = MakeBuffer(16, D3D11_BIND_CONSTANT_BUFFER, share.data());
+  const Row viewport = {static_cast<float>(scene.left) / W, static_cast<float>(scene.top) / H, view_share, view_share};
+  frame.viewport = MakeBuffer(16, D3D11_BIND_CONSTANT_BUFFER, viewport.data());
   return frame;
 }
 
 // ---- The reference ----------------------------------------------------------------------------------------------------
 
-// The light left at a pixel (0 none, 1 all) by the published march, `torch` in world units.
-static double Reference(const Frame& frame, int x, int y, const Vector& torch) {
+// The light left at a pixel (0 none, 1 all) by the published march, `torch` in world units; whether its way ends behind the camera.
+static double Reference(const Frame& frame, int x, int y, const Vector& torch, bool* behind_camera) {
   constexpr double LONGEST = 1.6;
   constexpr double THICK = .1;
   constexpr int MOST_STEPS = 16;
@@ -355,6 +376,7 @@ static double Reference(const Frame& frame, int x, int y, const Vector& torch) {
   std::array<double, 4> end = {};
   for (int axis = 0; axis < 4; ++axis) end[axis] = ((axis < 3 ? from[axis] : 1.) * w) + moved[axis];
   const double side = (end[3] >= 0.) ? 1. : -1.;
+  *behind_camera = side < 0.;
   Vector ray = {};
   double kept = 1.;
   for (int axis = 0; axis < 3; ++axis) {
@@ -365,7 +387,8 @@ static double Reference(const Frame& frame, int x, int y, const Vector& torch) {
   }
   ray = Scaled(ray, kept);
   const double steps = std::max(2., std::min<double>(MOST_STEPS, std::floor(std::hypot(ray[0] * .5 * size[0], ray[1] * .5 * size[1]))));
-  const double inner = ((x + .5) * static_cast<double>(.06711056f)) + ((y + .5) * static_cast<double>(.00583715f));
+  // The target's pixel, not the view's.
+  const double inner = ((frame.scene.left + x + .5) * static_cast<double>(.06711056f)) + ((frame.scene.top + y + .5) * static_cast<double>(.00583715f));
   const double turned = static_cast<double>(52.9829189f) * (inner - std::floor(inner));
   const double offset = turned - std::floor(turned);
   const double thick = THICK * unit;
@@ -430,7 +453,6 @@ struct Bench {
   ComPtr<ID3D11Buffer> draw;
   ComPtr<ID3D11Buffer> turning;
   ComPtr<ID3D11Buffer> lighting;
-  ComPtr<ID3D11Buffer> viewport;
   Texture normals;
   ComPtr<ID3D11UnorderedAccessView> normals_uav;
   std::array<Texture, 3> noise;
@@ -473,14 +495,15 @@ static void MakeBench(const std::string& folder) {
   REQUIRE(SUCCEEDED(device->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, bench.vertex.GetAddressOf())));
   // The G-buffer's normal at every pixel: `facing` its cosine to the light.
   const auto turn = Compile(
-      "cbuffer turn : register(b0) { float4x4 inverse_view_projection; float3 light; float facing; float2 size; };\n"
+      "cbuffer turn : register(b0) { float4x4 inverse_view_projection; float3 light; float facing; float2 size; uint2 corner; };\n"
       "Texture2D<float> depth : register(t0);\n"
       "RWTexture2D<float4> normals : register(u0);\n"
       "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
-      "  const float4 place = mul(float4(((id.xy + 0.5f) / size * float2(2, -2)) + float2(-1, 1), depth[id.xy], 1), inverse_view_projection);\n"
+      "  const uint2 texel = corner + id.xy;\n"
+      "  const float4 place = mul(float4(((id.xy + 0.5f) / size * float2(2, -2)) + float2(-1, 1), depth[texel], 1), inverse_view_projection);\n"
       "  const float3 way = normalize(light - (place.xyz / place.w));\n"
       "  const float3 beside = normalize(cross(way, abs(way.y) < 0.9f ? float3(0, 1, 0) : float3(1, 0, 0)));\n"
-      "  normals[id.xy] = float4((((way * facing) + (beside * sqrt(1 - (facing * facing)))) * 0.5f) + 0.5f, 0.5f);\n"
+      "  normals[texel] = float4((((way * facing) + (beside * sqrt(1 - (facing * facing)))) * 0.5f) + 0.5f, 0.5f);\n"
       "}\n",
       "cs_5_0");
   REQUIRE(SUCCEEDED(device->CreateComputeShader(turn->GetBufferPointer(), turn->GetBufferSize(), nullptr, bench.turn.GetAddressOf())));
@@ -496,8 +519,6 @@ static void MakeBench(const std::string& folder) {
   lighting[2] = 1.f;
   lighting[11 * 4] = 1.f;
   bench.lighting = MakeBuffer(sizeof(lighting), D3D11_BIND_CONSTANT_BUFFER, lighting.data());
-  constexpr Row VIEWPORT = {0.f, 0.f, 1.f, 1.f};  // g_viewport_offset_scale
-  bench.viewport = MakeBuffer(16, D3D11_BIND_CONSTANT_BUFFER, VIEWPORT.data());
   bench.normals = MakeTexture(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
   REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(bench.normals.texture.Get(), nullptr, bench.normals_uav.GetAddressOf())));
   std::vector<uint32_t> texels(static_cast<size_t>(W) * H);
@@ -532,6 +553,8 @@ static std::vector<Row> Draw(const std::string& shader, const Frame& frame, cons
     turning[19] = facing;
     turning[20] = static_cast<float>(frame.width);
     turning[21] = static_cast<float>(frame.height);
+    turning[22] = std::bit_cast<float>(frame.scene.left);
+    turning[23] = std::bit_cast<float>(frame.scene.top);
     context->UpdateSubresource(bench.turning.Get(), 0, nullptr, turning.data(), 0, 0);
     context->CSSetShader(bench.turn.Get(), nullptr, 0);
     context->CSSetConstantBuffers(0, 1, bench.turning.GetAddressOf());
@@ -540,8 +563,9 @@ static std::vector<Row> Draw(const std::string& shader, const Frame& frame, cons
     context->Dispatch((frame.width + 7) / 8, (frame.height + 7) / 8, 1);
     context->ClearState();
   }
-  const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(frame.width), static_cast<float>(frame.height), 0.f, 1.f};
-  const D3D11_RECT cut = {rect.left, rect.top, rect.right, rect.bottom};
+  const D3D11_VIEWPORT viewport = {static_cast<float>(frame.scene.left), static_cast<float>(frame.scene.top), static_cast<float>(frame.width), static_cast<float>(frame.height), 0.f, 1.f};
+  // `rect` in the target.
+  const D3D11_RECT cut = {frame.scene.left + rect.left, frame.scene.top + rect.top, frame.scene.left + rect.right, frame.scene.top + rect.bottom};
   constexpr Row BLACK = {};
   context->UpdateSubresource(bench.draw.Get(), 0, nullptr, &torch, 0, 0);
   context->ClearRenderTargetView(bench.target_view.Get(), BLACK.data());
@@ -557,7 +581,7 @@ static std::vector<Row> Draw(const std::string& shader, const Frame& frame, cons
   const std::array<ID3D11ShaderResourceView*, 5> views = {(noise ? bench.noise[0] : bench.normals).srv.Get(), (noise ? bench.noise[1] : bench.grey).srv.Get(),
                                                           (noise ? bench.noise[2] : bench.grey).srv.Get(), frame.target_depth.srv.Get(), bench.white.srv.Get()};
   const std::array<ID3D11SamplerState*, 5> samplers = {bench.point.Get(), bench.point.Get(), bench.point.Get(), bench.point.Get(), bench.point.Get()};
-  const std::array<ID3D11Buffer*, 3> constants = {frame.camera.Get(), bench.lighting.Get(), bench.viewport.Get()};
+  const std::array<ID3D11Buffer*, 3> constants = {frame.camera.Get(), bench.lighting.Get(), frame.viewport.Get()};
   context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
   context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
   context->PSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
@@ -568,7 +592,7 @@ static std::vector<Row> Draw(const std::string& shader, const Frame& frame, cons
   }
   context->Draw(3, 0);
   context->ClearState();
-  const D3D11_BOX box = {static_cast<UINT>(rect.left), static_cast<UINT>(rect.top), 0, static_cast<UINT>(rect.right), static_cast<UINT>(rect.bottom), 1};
+  const D3D11_BOX box = {static_cast<UINT>(cut.left), static_cast<UINT>(cut.top), 0, static_cast<UINT>(cut.right), static_cast<UINT>(cut.bottom), 1};
   context->CopySubresourceRegion(bench.staging.Get(), 0, 0, 0, 0, bench.target.texture.Get(), 0, &box);
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   REQUIRE(SUCCEEDED(context->Map(bench.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
@@ -710,13 +734,19 @@ struct Match {
   double dark = 0.;    // the reference's, percent of the judged
 };
 
-static Match Compare(const std::string& shader, const Frame& frame, const Torch& torch, const Rect& rect) {
+// `turned`: only the pixels whose way ends behind the camera.
+static Match Compare(const std::string& shader, const Frame& frame, const Torch& torch, const Rect& rect, bool turned = false) {
   const auto left = Left(shader, frame, torch, rect);
   std::vector<double> right(left.size(), -1.);
   Rows(rect.bottom - rect.top, [&](int y) {
     for (int x = 0; x < rect.Width(); ++x) {
       const size_t pixel = (static_cast<size_t>(y) * rect.Width()) + x;
-      if (left[pixel] >= 0.f) right[pixel] = Reference(frame, rect.left + x, rect.top + y, {torch.light[0], torch.light[1], torch.light[2]});
+      if (left[pixel] < 0.f) continue;
+      bool behind_camera = false;
+      const double reached = Reference(frame, rect.left + x, rect.top + y, {torch.light[0], torch.light[1], torch.light[2]}, &behind_camera);
+      if (behind_camera || !turned) {
+        right[pixel] = reached;
+      }
     }
   });
   size_t judged = 0;
@@ -724,7 +754,7 @@ static Match Compare(const std::string& shader, const Frame& frame, const Torch&
   size_t either = 0;
   size_t within = 0;
   for (size_t pixel = 0; pixel < left.size(); ++pixel) {
-    if (left[pixel] < 0.f) continue;
+    if (right[pixel] < 0.) continue;
     ++judged;
     dark += (right[pixel] < 1.) ? 1 : 0;
     if (right[pixel] >= 1. && left[pixel] >= 1.f) continue;
@@ -792,20 +822,78 @@ static void TestMan() {
     Judge(apart == 0 && judged >= rect.Pixels() * 7, Text("the eight shaders' shadows the same: %zu of %zu pixels apart", apart, judged));
   }
   std::printf("4. The same at .04 units a metre\n");
-  const Frame frame = MakeFrame({.distance = 45., .pitch = 20., .unit = .04, .crates = {MAN}});
-  const Rect rect = frame.Middle(3.);
-  for (const int side : {0, 90, 180, 270}) {
-    const Torch torch = Around(frame, side, 1.5, 2.);
-    const Match match = Compare("own_0", frame, torch, rect);
-    Judge(match.within >= 98. && match.dark >= (side == 270 ? .1 : 1.), Text("the torch at %3d degrees: %.2f %% dark, %.2f %% within .02", side, match.dark, match.within));
-    if (side == 0) {
-      const Match fault = Compare("E_0", frame, torch, rect);
-      Judge(fault.within < 98., Text("fault E (the units left out) breaks it: %.1f %% within", fault.within));
+  for (const Cell& cell : CELLS) {
+    const Frame frame = MakeFrame({.distance = cell.distance, .pitch = cell.pitch, .unit = .04, .crates = {MAN}});
+    const Rect rect = frame.Middle(3.);
+    for (const int side : {0, 90, 180, 270}) {
+      const Torch torch = Around(frame, side, 1.5, 2.);
+      const Match match = Compare("own_0", frame, torch, rect);
+      const bool before = side == 270;
+      if (before && cell.distance > 100.) {
+        std::printf("  told  %3.0f m, the torch before him: %.2f %% dark, %.1f %% within .02\n", cell.distance, match.dark, match.within);
+        continue;
+      }
+      Judge(match.within >= cell.least && match.dark >= (before ? .1 : 1.),
+            Text("%3.0f m, the torch at %3d degrees: %.2f %% dark, %.2f %% within .02", cell.distance, side, match.dark, match.within));
+      if (side == 0) {
+        const Match fault = Compare("E_0", frame, torch, rect);
+        Judge(fault.within < cell.least, Text("fault E (the units left out) breaks it: %.1f %% within", fault.within));
+      }
     }
   }
 }
 
-// ---- 6, 7, 11, 12: through the add-on's own code ----------------------------------------------------------------------
+// ---- 13, 14, 15 -------------------------------------------------------------------------------------------------------
+
+static void TestEdges() {
+  constexpr double LEAST = 98.;  // within .02, percent
+  std::printf("13. A man at the picture's edge, his torch past it\n");
+  for (const double share : {1., 2. / 3.}) {
+    for (const int side : {1, -1}) {
+      const Frame frame = MakeFrame({.distance = 10., .pitch = 30., .share = share, .crates = {{.right = 11.2 * side, .half_width = .25, .half_depth = .15, .height = 1.8}}});
+      const Torch torch = MakeTorch(frame, frame.Place(12.7 * side, 0., 2.));
+      const Rect middle = frame.Middle(3.);
+      const auto beside = [&](int columns) {
+        return (side > 0) ? Rect{frame.width - columns, middle.top, frame.width, middle.bottom} : Rect{0, middle.top, columns, middle.bottom};
+      };
+      const char* const where = (side > 0) ? "right" : "left";
+      const Rect strip = beside(static_cast<int>(2.5 * frame.focal / frame.scene.distance));
+      const Match match = Compare("own_0", frame, torch, strip);
+      Judge(match.within >= LEAST && match.dark >= 1., Text("%3.0f %%, the %s edge: %.2f %% dark, %.2f %% within .02", share * 100., where, match.dark, match.within));
+      const Match uncut = Compare("M_0", frame, torch, strip);
+      Judge(uncut.within < LEAST, Text("fault M (the way not cut at the edge) breaks it: %.1f %% within", uncut.within));
+      const Rect last = beside(4);
+      const Match columns = Compare("own_0", frame, torch, last);
+      Judge(columns.within >= LEAST && columns.dark >= 1., Text("its last four columns: %.2f %% dark, %.2f %% within .02", columns.dark, columns.within));
+      if (side > 0 && share != 1.) {
+        const Match unheld = Compare("N_0", frame, torch, last);
+        Judge(unheld.within < LEAST, Text("fault N (the depth read past the view) breaks it: %.1f %% within", unheld.within));
+      }
+    }
+  }
+  std::printf("14. The view off the target's corner\n");
+  {
+    const Frame frame = MakeFrame({.distance = 10., .pitch = 30., .share = 2. / 3., .view = .75, .left = 640, .top = 360, .crates = {MAN}});
+    const Rect rect = frame.Middle(3.);
+    const Torch torch = Around(frame, 0., 1.5, 2.);
+    const Match match = Compare("own_0", frame, torch, rect);
+    Judge(match.within >= LEAST && match.dark >= 1., Text("%d x %d at (%d, %d): %.2f %% dark, %.2f %% within .02", frame.width, frame.height, frame.scene.left, frame.scene.top, match.dark, match.within));
+    const Match fault = Compare("P_0", frame, torch, rect);
+    Judge(fault.within < LEAST, Text("fault P (the view's place left out) breaks it: %.1f %% within", fault.within));
+  }
+  std::printf("15. The torch behind the camera\n");
+  for (const double share : {1., 2. / 3.}) {
+    const Frame frame = MakeFrame({.distance = 1.5, .pitch = 60., .share = share, .crates = {{.away = -.3, .half_width = .15, .half_depth = .1, .height = .2}}});
+    const Rect whole = {0, 0, frame.width, frame.height};
+    const Torch torch = MakeTorch(frame, frame.Place(.6, -.94, 1.6));
+    const Match match = Compare("own_0", frame, torch, whole, true);
+    Judge(match.within >= LEAST && match.dark >= .3, Text("%3.0f %%: %.2f %% dark, %.2f %% within .02", share * 100., match.dark, match.within));
+    const Match fault = Compare("O_0", frame, torch, whole, true);
+    Judge(fault.within < LEAST, Text("fault O (the way not turned round) breaks it: %.1f %% within", fault.within));
+  }
+}
+
+// ---- 6, 7, 11, 12, 16: through the add-on's own code ------------------------------------------------------------------
 
 // The state of one light frame.
 struct Ask {
@@ -813,7 +901,10 @@ struct Ask {
   bool sun = true;          // the sun's draw before the lights'
   ID3D11Predicate* predicate = nullptr;
   BOOL predicate_value = FALSE;
+  bool* put_back = nullptr;  // made false where the predicate is not on again after the light draw
+  bool leave_off = false;    // fault Q's light draw
   ID3D11ComputeShader* pick = nullptr;  // in place of the add-on's
+  float range = 0.f;                    // metres
 };
 
 static std::vector<Row> ReadRows(ID3D11Buffer* buffer) {
@@ -838,7 +929,7 @@ static std::vector<Row> ReadRows(ID3D11Buffer* buffer) {
 static Bound LightFrame(const Frame& frame, std::span<const Torch> torches, const Ask& ask) {
   auto& runtime = sss::internal::runtime;
   ++runtime.frame;
-  runtime.settings = {.enabled = true, .lights_every = ask.every, .lights = 32};
+  runtime.settings = {.enabled = true, .lights_every = ask.every, .lights = 32, .light_range = ask.range};
   runtime.display_width = W;
   runtime.display_height = H;
   context->ClearState();
@@ -855,12 +946,24 @@ static Bound LightFrame(const Frame& frame, std::span<const Torch> torches, cons
   context->ClearState();
   const auto instances = torches.empty() ? nullptr : MakeBuffer(static_cast<UINT>(torches.size_bytes()), D3D11_BIND_VERTEX_BUFFER, torches.data());
   if (ask.predicate != nullptr) context->SetPredication(ask.predicate, ask.predicate_value);
-  const bool drawn = lights::OnLightDraw(context.Get(), {.buffer = instances.Get(),
-                                                         .first = 0,
-                                                         .count = static_cast<UINT>(torches.size()),
-                                                         .stride = sizeof(Torch),
-                                                         .position = offsetof(Torch, light),
-                                                         .colour = offsetof(Torch, colour)});
+  const lights::Instances given = {.buffer = instances.Get(),
+                                   .first = 0,
+                                   .count = static_cast<UINT>(torches.size()),
+                                   .stride = sizeof(Torch),
+                                   .position = offsetof(Torch, light),
+                                   .colour = offsetof(Torch, colour)};
+  bool drawn = false;
+  if (ask.leave_off) {
+    drawn = put_back_fault::OnLightDraw(context.Get(), std::bit_cast<put_back_fault::Instances>(given));
+  } else {
+    drawn = lights::OnLightDraw(context.Get(), given);
+  }
+  if (ask.put_back != nullptr) {
+    ComPtr<ID3D11Predicate> after;
+    BOOL after_value = FALSE;
+    context->GetPredication(after.GetAddressOf(), &after_value);
+    *ask.put_back = *ask.put_back && after.Get() == ask.predicate && after_value == ask.predicate_value;
+  }
   context->SetPredication(nullptr, FALSE);
   if (!drawn) return {};
   ComPtr<ID3D11Buffer> constants;
@@ -1004,14 +1107,14 @@ static void TestLists(const std::string& folder) {
   Judge(marched == 32 && apart == 0 && marched_dark > 100, Text("%zu marched: %zu pixels apart from the step 32's (%zu dark)", marched, apart, marched_dark));
   Judge(others == 8 && others_apart == 0 && others_dark > 100, Text("%zu others: %zu pixels apart from their own march (%zu dark)", others, others_apart, others_dark));
   Judge(fault_apart > 0, Text("fault I (every torch marches) breaks it: %zu pixels", fault_apart));
-  // The step 32 itself: the same list but for the last row, the same bits but where Bend's waves race.
+  // The step 32 itself: the same list but for the last row, the same bits.
   bool same_list = std::ranges::equal(std::span(bound.list).first(bound.list.size() - 1), std::span(step.list).first(step.list.size() - 1));
   same_list = same_list && step.list.back()[3] == 0.f;
   const auto bits = ReadBits(bound);
   const auto step_bits = ReadBits(step);
   size_t bits_apart = 0;
   for (size_t pixel = 0; pixel < bits.size(); ++pixel) bits_apart += (bits[pixel] != step_bits[pixel]) ? 1 : 0;
-  Judge(same_list && bits_apart * 1000 < bits.size(), Text("the step 32 has the same list (%s) and bits (%zu of %zu pixels apart)", same_list ? "yes" : "NO", bits_apart, bits.size()));
+  Judge(same_list && bits_apart == 0, Text("the step 32 has the same list (%s) and bits (%zu of %zu pixels apart)", same_list ? "yes" : "NO", bits_apart, bits.size()));
 
   std::printf("11. Nothing marched\n");
   const Torch& torch = torches[3];
@@ -1061,13 +1164,45 @@ static void TestLists(const std::string& folder) {
     }
   }
   REQUIRE(skipping == 1);
-  const Bound skipped = LightFrames(frame, torches, {.predicate = predicate.Get(), .predicate_value = skips});
+  bool put_back = true;
+  const Bound skipped = LightFrames(frame, torches, {.predicate = predicate.Get(), .predicate_value = skips, .put_back = &put_back});
   REQUIRE(!skipped.list.empty() && skipped.mask);
   const auto skipped_bits = ReadBits(skipped);
   size_t skipped_apart = 0;
   for (size_t pixel = 0; pixel < bits.size(); ++pixel) skipped_apart += (bits[pixel] != skipped_bits[pixel]) ? 1 : 0;
-  Judge(skipped.list == bound.list && skipped_apart * 1000 < bits.size(),
+  Judge(skipped.list == bound.list && skipped_apart == 0,
         Text("the same list (%s) and bits (%zu pixels apart)", (skipped.list == bound.list) ? "yes" : "NO", skipped_apart));
+  Judge(put_back, "the predicate is on again after the light draws");
+  bool fault_put_back = true;
+  LightFrames(frame, torches, {.predicate = predicate.Get(), .predicate_value = skips, .put_back = &fault_put_back, .leave_off = true});
+  Judge(!fault_put_back, "fault Q (the predicate not put back) breaks it");
+
+  std::printf("16. The range the add-on hands over\n");
+  const auto unlisted = std::ranges::find_if(torches, [&](const Torch& one) { return Listed(bound, one) == bound.Count(); });
+  REQUIRE(unlisted != torches.end());
+  const auto short_shadow = Draw("own_0", frame, *unlisted, &every, rect);
+  const auto no_shadow = Draw("own_0", frame, *unlisted, &none, rect);
+  REQUIRE(Dark(Left(short_shadow, no_shadow)) > 100);
+  for (const float range : {20.f, 60.f}) {
+    const Row asked = {0.f, 0.f, range, 1.f};
+    const Bound ranged = LightFrames(frame, torches, {.range = range});
+    REQUIRE(!ranged.list.empty());
+    const bool reached = range > 45.f;
+    const size_t differ = Apart(reached ? short_shadow : no_shadow, Draw("own_0", frame, *unlisted, &ranged, rect));
+    Judge(ranged.list.back() == asked && differ == 0, Text("%.0f m: the last row %g %g; a torch 45 m away %zu pixels apart from %s", range, ranged.list.back()[2], ranged.list.back()[3], differ,
+                                                           reached ? "its own march" : "no march"));
+    const Bound empty = LightFrame(frame, torches, {.sun = false, .range = range});
+    REQUIRE(!empty.list.empty());
+    Judge(empty.list.back() == asked, Text("nothing marched: the last row %g %g", empty.list.back()[2], empty.list.back()[3]));
+  }
+  auto& metres_per_unit = twattila::dlaa_bridge::bridge.metres_per_unit;
+  const float before_metres = metres_per_unit;
+  metres_per_unit = 25.f;
+  const Bound campaign = LightFrames(frame, torches, {.range = 20.f});
+  metres_per_unit = before_metres;
+  REQUIRE(!campaign.list.empty());
+  constexpr float UNITS = 1.f / 25.f;
+  Judge(campaign.list.back() == Row{0.f, 0.f, 20.f * UNITS, UNITS}, Text("20 m at .04 units a metre: the last row %g %g", campaign.list.back()[2], campaign.list.back()[3]));
 }
 
 // ---- 8, 9, 10 ---------------------------------------------------------------------------------------------------------
@@ -1145,6 +1280,7 @@ int main(int argc, char** argv) {
   TestOff();
   TestGround();
   TestMan();
+  TestEdges();
   TestLists(argv[1]);
   TestRest();
   sss::internal::runtime.objects = {};

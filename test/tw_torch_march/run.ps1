@@ -56,7 +56,12 @@ if ($Step -ne 'run') {
     @{ Letter = 'I'; File = $slm; Old = 'if (!real_listed && any('; New = 'if (any(' },
     @{ Letter = 'J'; File = $march; Old = ' && (rt_light_real.z <= 0.f || distance(light_position, camera_position) <= rt_light_real.z)'; New = '' },
     @{ Letter = 'K'; File = $skin; Old = 'real_facing > 0.f && '; New = ''; Shader = $skin; Name = 'K_1' },
-    @{ Letter = 'L'; File = $march; Old = 'min(LENGTH * rt_light_real.w, length(to_light))'; New = 'LENGTH * rt_light_real.w' }
+    @{ Letter = 'L'; File = $march; Old = 'min(LENGTH * rt_light_real.w, length(to_light))'; New = 'LENGTH * rt_light_real.w' },
+    @{ Letter = 'M'; File = $march; Old = 'ray *= min(1.f, min(edge.x, min(edge.y, edge.z)));'; New = '' },
+    @{ Letter = 'N'; File = $march; Old = 'const float2 place = clamp('; New = 'const float2 place = (';
+      Old2 = ', view_first + 0.5f, view_first + view_size - 0.5f) - 0.5f;'; New2 = ') - 0.5f;' },
+    @{ Letter = 'O'; File = $march; Old = '(end.w >= 0.f) ? 1.f : -1.f'; New = '1.f' },
+    @{ Letter = 'P'; File = $march; Old = 'g_viewport_offset_scale.xy / g_screen_size.zw'; New = 'float2(0.f, 0.f)' }
   )
   foreach ($fault in $faults) {
     $root = Join-Path $OutDir "mut\$($fault.Letter)"
@@ -72,13 +77,21 @@ if ($Step -ne 'run') {
     if ($name -ne 'H_pick') { $names += $name }
   }
   [IO.File]::WriteAllLines((Join-Path $cso 'pixel_shaders.txt'), [string[]]$names)
+  # Fault Q, in the add-on's own code: the light draw's code once more, in a namespace of its own, the game's predicate not put back.
+  # Its includes left out: tests.cpp has them from the add-on's.
+  $putBack = Join-Path $OutDir 'mut\Q'
+  New-Item -ItemType Directory -Force -Path $putBack | Out-Null
+  $lightDraw = Join-Path $putBack 'screen_space_lights_put_back.hpp'
+  Write-ChangedText (Join-Path $twattila 'screen_space_lights.hpp') $lightDraw 'const PredicateOff predicate_off(native);' 'native->SetPredication(nullptr, FALSE);'
+  Write-ChangedText $lightDraw $lightDraw 'namespace twattila::screen_space_lights {' 'namespace twattila::screen_space_lights_put_back {'
+  [IO.File]::WriteAllText($lightDraw, ([IO.File]::ReadAllText($lightDraw) -replace '(?m)^#include .*$', ''))
   $external = Join-Path $repairRoot 'external'
   $env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $OutDir
   & python -I -B (Join-Path $tools 'lab\build_lock.py') run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX `
-    /DWIN32=1 -Wno-deprecated-declarations -Wno-unused-function /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" `
+    /DWIN32=1 -Wno-deprecated-declarations -Wno-unused-function /I $repairRoot /I $Include /I $putBack /I "$external\reshade" /I "$external\frozen\include" `
     /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$exe" /link /OPT:REF /OPT:ICF `
     advapi32.lib user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'tw_torch_march did not build' }
