@@ -79,8 +79,8 @@ $mutants = @(
   @{ N = 26; Gate = 4; File = 'rays_preset.hpp'; What = 'an RT/PT saved before the levels not known'; Anchor = 'struct LevelTable {'; Edit = 'struct LevelTable {' },
   @{ N = 27; Gate = 1; File = 'graphics_page.hpp'; What = 'the light cache''s row taken to act without the cache'; Anchor = 'rt_scene::SHARC_READY && b.rt->sharc != 0.f'
      Edit = 'rt_scene::SHARC_READY && (b.rt->sharc != 0.f || tw_level_mutant == 27)' },
-  @{ N = 28; Gate = 1; File = 'graphics_page.hpp'; What = 'or under ReSTIR PT without traced reflections'; Anchor = '(!restir_pt || (rays_reflect && level != LEVEL_LOW));'
-     Edit = '(!restir_pt || (rays_reflect && level != LEVEL_LOW) || tw_level_mutant == 28);' },
+  @{ N = 28; Gate = 1; File = 'graphics_page.hpp'; What = 'or to do nothing under ReSTIR PT without traced reflections'; Anchor = 'if (key == "RayTracedSharcUpdates") {'
+     Edit = 'if (key == "RayTracedSharcUpdates" && (tw_level_mutant != 28 || !restir_pt || (rays_reflect && level != LEVEL_LOW))) {' },
   @{ N = 29; Gate = 3; File = 'graphics_page.hpp'; What = 'a row that does nothing asked without a level'; Anchor = 'FitsRow(b, row, level) || !RowActs(b, row.key, level);'
      Edit = 'FitsRow(b, row, level) || (tw_level_mutant != 29 && !RowActs(b, row.key, level));' },
   @{ N = 30; Gate = 0; File = 'rt_scene.hpp'; What = 'the two numbers of records turned round'; Anchor = 'std::array{32768u, 65536u, 0u}'

@@ -319,12 +319,12 @@ static bool WhatIsOffered() {
   EXPECT(game.Shown() == "Medium" && drawn_last == 3);
   game.Move(LEVEL_HIGH);
   EXPECT(game.Shown() == "High" && drawn_last == 2);
-  // ReSTIR PT's paths read no light cache: with the reflections from the screen its row does nothing.
+  // ReSTIR PT with the reflections from the screen: the light cache's update runs there too, so its row still parts Medium from High.
   game.Press("RT/PT");
   game.Set("RayTracedSharc", 1.f);
   page::ChooseGi(*page::level_state.page, page::GI_UNIFIED);
   page::ChooseReflections(page::REFLECTION_HIERARCHICAL);
-  EXPECT(page::OfferedLevels(*page::level_state.page) == (Levels{LEVEL_LOW, LEVEL_HIGH, LEVEL_ULTRA}));
+  EXPECT(page::OfferedLevels(*page::level_state.page) == (Levels{LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}));
   // The page asks about other rows than the player's: no new choice, so a DLSS that was refused with his stays refused while it is drawn.
   game.Press("RT/PT");
   for (const float reconstruction : {1.f, 2.f}) {
