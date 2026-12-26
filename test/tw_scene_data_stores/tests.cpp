@@ -457,7 +457,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
     const bool masked = (capture.kind.record_flags & RECORD_MASKED) != 0;
     const bool rest = (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) != 0 && !capture.kind.sun_alone && !(masked && (capture.kind.flags & dlaa_bridge::RT_GRASS) != 0);
     const uint32_t cluster_triangles = (clustered && rest) ? ((index % 5 == 0) ? 2u : dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES) : 0u;
-    scene.table.push_back({(masked ? std::bit_cast<uint32_t>(capture.cutoff) : 0u), 0, cluster_triangles, 0});
+    scene.table.push_back({(masked ? std::bit_cast<uint32_t>(capture.cutoff) : 0u), cluster_triangles << 16, 0, 0});
     if (!capture.placed) continue;
     const auto stands = [&](uint32_t triangle) {
       return Stands(std::span(scene.vertices).subspan(capture.first_vertex + (size_t{triangle} * 3), 3), (capture.kind.flags & dlaa_bridge::RT_TERRAIN) == 0);
