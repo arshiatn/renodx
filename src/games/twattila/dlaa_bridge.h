@@ -185,6 +185,9 @@ constexpr uint32_t RT_DI_SUN = 512;
 // frame's number: kMaxFramesInFlight x 2 [NV: dxvk-remix a437ee8 rtx_objectpicking.cpp:28-31, rtx_utils.h:50]; a broken promise reads
 // the light that set was written with last.
 constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
+// Torch Light Quality, three bits beside RT_DI_LIGHTS (no version of their own: an older helper ignores them): which of RTXDI's presets the
+// torches' passes run, by rt_di_presets.hpp TorchQuality's numbers; 0: the torches' own set, as before the bits.
+constexpr uint32_t RT_DI_TORCH_QUALITY_SHIFT = 16;
 constexpr uint32_t RT_VOLUME_ANSWER_FRAMES = 7;  // the oldest answer taken
 constexpr uint32_t RT_VOLUME_VERSION = 75;  // its own landing's number; a later one moves VERSION alone
 // Shared::rt_volume_quality and rt_volume_auto: RTX Remix's four steps and its choice by the graphics card [NV: dxvk-remix a437ee8

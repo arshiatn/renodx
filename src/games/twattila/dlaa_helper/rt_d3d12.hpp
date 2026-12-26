@@ -22405,12 +22405,13 @@ class RtScene12 {
                                   | ((di_light_[1]->GetDesc().Format == DXGI_FORMAT_R11G11B10_FLOAT) ? DI_LIGHT_R11G11B10 << 1 : 0u);
       const uint32_t di_last_array = (((frame % DI_RESERVOIR_ARRAYS) * 2) + di_array_turn) % DI_RESERVOIR_ARRAYS;
       // With the sun one of NVIDIA's sets whole: the best one, whose torches come from the cells, or, while the tiles' lists hold
-      // this frame's torches, the one with even tries. Without it the torches' own.
+      // this frame's torches, the one with even tries. Without it Torch Light Quality's.
+      const auto torch_quality = static_cast<TorchQuality>((shared.rt_di_flags >> dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT) & 7u);
 #if defined(RENODX_REGIR)
       const DiPreset di_preset = di_sun ? WithoutSky((lights_all || listed_lights_ == 0) ? FULLSAMPLE_ULTRA : FULLSAMPLE_UNBIASED)
-                                        : (lights_all ? FromCells(TORCHES_ONLY) : TORCHES_ONLY);
+                                        : TorchPreset(torch_quality, lights_all);
 #else
-      const DiPreset di_preset = di_sun ? WithoutSky(FULLSAMPLE_UNBIASED) : TORCHES_ONLY;
+      const DiPreset di_preset = di_sun ? WithoutSky(FULLSAMPLE_UNBIASED) : TorchPreset(torch_quality, false);
 #endif
       D3D12_GPU_VIRTUAL_ADDRESS last_scene = (last_scene_valid_ ? scene_sets_[1 - scene_turn_].tlas->GetGPUVirtualAddress() : 0);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -22466,6 +22467,11 @@ class RtScene12 {
 #endif
       if (di_trace_.neeat == nullptr) {
         last_scene_user_frame_ = frame;
+        if (!di_sun && std::exchange(torch_quality_said_, torch_quality) != torch_quality) {
+          slow_report_ += std::format("{}[TW ray tracing] Torch Light Quality {}: {} tries a pixel from {}, {} neighbours, flicker filter {}.",
+                                      slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(torch_quality), di_preset.torch_tries,
+                                      (di_preset.torch_pick == TorchPick::CELLS) ? "the cells" : "the tiles' lists", di_preset.neighbours, di_preset.flicker_filter);
+        }
       }
       di_decided_frame_ = frame;
     }
@@ -27623,6 +27629,7 @@ class RtScene12 {
   uint32_t* sharc_records_data_ = nullptr;
   std::array<std::optional<uint32_t>, SLOTS + 1> sharc_records_frames_;
   std::array<uint32_t, 2> sharc_updates_said_ = {};  // the target and the block the log named last
+  TorchQuality torch_quality_said_ = TorchQuality::OWN;  // the log's last
   // The camera of the last update [NV: SHARC AGENTS.md:297-303: it must not move while no update runs]. After a clear the
   // old one stays until the next update: an empty table has no light of another level to blend.
   std::optional<std::array<float, 3>> sharc_camera_;

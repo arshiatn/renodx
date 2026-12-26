@@ -88,6 +88,7 @@ constexpr const char* BALANCED = "RayTracedReuseBalanced";
 constexpr const char* BOUNCES = "PathTracingBounces";
 constexpr const char* SHADOWS = "RayTracedSunShadows";
 constexpr const char* UPDATES = "RayTracedSharcUpdates";
+constexpr const char* TORCHES = "RayTracedTorchQuality";
 constexpr const char* JOINED = "RayTracedSharcDepth";  // the row that joins in the made-up newer table; no shipped table has it
 
 // The page of one start of the game on `vendor`'s card, the saved slot read as settings::Use does.
@@ -116,7 +117,8 @@ struct Game {
       settings.push_back(new Setting{.key = key, .binding = binding, .default_value = value, .label = key, .section = feature::AA_SECTION});
     }
     page::Apply(&settings, {.aa = &aa, .sss = &shadows, .rt = &rays, .ssao_mode = &ssao_mode, .light_bounce_strength = &strength,
-                            .ssr_hierarchical = &hierarchical, .has_amd_reflections = true, .unified = true, .quality_levels = true,
+                            .ssr_hierarchical = &hierarchical, .has_amd_reflections = true,
+                            .light_ratio = &rays.light_ratio, .torch_di = true, .unified = true, .quality_levels = true,
                             .every_row = false});
     renodx::utils::settings::settings = &settings;
     renodx::utils::settings::LoadSettings(renodx::utils::settings::GetCurrentPresetName());
@@ -208,6 +210,7 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {BOUNCES, {0.f, 1.f, 1.f, 2.f}},
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
     {UPDATES, {0.f, 0.f, 1.f, 2.f}},
+    {TORCHES, {0.f, 0.f, 0.f, 2.f}},
 });
 #else
 constexpr std::array WANTED = std::to_array<Wanted>({
@@ -219,6 +222,7 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {BOUNCES, {0.f, 1.f, 1.f, 2.f}},
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
     {UPDATES, {0.f, 0.f, 1.f, 2.f}},
+    {TORCHES, {0.f, 0.f, 0.f, 2.f}},
 });
 #endif
 
@@ -732,6 +736,19 @@ static bool RestirPt() {
   EXPECT(game.Value(RR) == 2.f && game.Value("PathTracedUnifiedQuality") == 0.f && game.Shown() == "Low");
   game.Move(LEVEL_HIGH);
   EXPECT(game.Value(RR) == 2.f && game.Value("PathTracedUnifiedQuality") == 1.f && game.Shown() == "High");
+  // Torch Light Quality: ReSTIR PT's torches are RTXDI's at every light count; in the hybrid only the game's light with a counted list.
+  EXPECT(game.Value(TORCHES) == 0.f && game.Row(TORCHES)->is_enabled());
+  game.Move(LEVEL_ULTRA);
+  EXPECT(game.Value(TORCHES) == 2.f && game.Shown() == "Ultra" && core::SettingsOf(game.rays, game.aa, 1.f).torch_quality == 4u);
+  game.Press("RT/PT");
+  EXPECT(game.Value(TORCHES) == 0.f && game.Shown() == "High" && !game.Row(TORCHES)->is_enabled());
+  game.Set("RayTracedTorchDi", 1.f);
+  for (const auto& [look, count, works] : {std::tuple{1.f, 2.f, true}, std::tuple{1.f, 3.f, false}, std::tuple{0.f, 2.f, false}}) {
+    game.Set("RayTracedTorchLight", look);
+    game.Set("RayTracedLightCount", count);
+    EXPECT(game.Row(TORCHES)->is_enabled() == works);
+  }
+  game.Press("RT/PT");
   // Low first, then ReSTIR PT by hand: the page still says Low, and pressing it again would turn Ray Reconstruction on.
   page::ChooseGi(b, page::GI_PATHS);
   game.Move(LEVEL_LOW);

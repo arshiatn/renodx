@@ -225,6 +225,8 @@ $mutants = @(
      Edit = '(bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE) != 0 && tw_unified_mutant != 110' },
   @{ N = 111; Gate = 21; File = 'rt_core.hpp'; What = 'the refusal said in every frame'; Anchor = 'if (missing != std::exchange(runtime.whole_missing, missing) && !missing.empty()) {'
      Edit = 'if ((missing != std::exchange(runtime.whole_missing, missing) || tw_unified_mutant == 111) && !missing.empty()) {' },
+  @{ N = 162; Gate = 0; File = 'rt_core.hpp'; What = 'Torch Light Quality left out'; Anchor = '(runtime.settings.torch_quality <<'
+     Edit = '((tw_unified_mutant == 162 ? 0u : runtime.settings.torch_quality) <<' },
   @{ N = 160; Gate = 21; File = 'rt_core.hpp'; What = 'the reflections'' bounces ended at 2 as before'; Anchor = 'runtime.settings.unified ? 2u : 4u) : 0u,'
      Edit = '((runtime.settings.unified && tw_unified_mutant != 161) || tw_unified_mutant == 160) ? 2u : 4u) : 0u,' },
   # 161's edit is mutant 160's line.
