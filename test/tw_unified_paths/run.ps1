@@ -224,7 +224,12 @@ $mutants = @(
   @{ N = 110; Gate = 21; File = 'rt_core.hpp'; What = 'the helper''s refusal not read'; Anchor = '(bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE) != 0'
      Edit = '(bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE) != 0 && tw_unified_mutant != 110' },
   @{ N = 111; Gate = 21; File = 'rt_core.hpp'; What = 'the refusal said in every frame'; Anchor = 'if (missing != std::exchange(runtime.whole_missing, missing) && !missing.empty()) {'
-     Edit = 'if ((missing != std::exchange(runtime.whole_missing, missing) || tw_unified_mutant == 111) && !missing.empty()) {' }
+     Edit = 'if ((missing != std::exchange(runtime.whole_missing, missing) || tw_unified_mutant == 111) && !missing.empty()) {' },
+  @{ N = 160; Gate = 21; File = 'rt_core.hpp'; What = 'the reflections'' bounces ended at 2 as before'; Anchor = 'runtime.settings.unified ? 2u : 4u) : 0u,'
+     Edit = '((runtime.settings.unified && tw_unified_mutant != 161) || tw_unified_mutant == 160) ? 2u : 4u) : 0u,' },
+  # 161's edit is mutant 160's line.
+  @{ N = 161; Gate = 21; File = 'rt_core.hpp'; What = 'ReSTIR PT''s third bounce in the reflections too'; Anchor = 'const dlaa_bridge::ReflectRequest request = {'
+     Edit = 'const dlaa_bridge::ReflectRequest request = {' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

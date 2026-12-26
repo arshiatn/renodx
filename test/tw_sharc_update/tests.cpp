@@ -429,7 +429,7 @@ class Cache {
     gpu_->list->CopyBufferRegion(count_.Get(), 0, zero_.Get(), 0, sizeof(uint32_t));
     for (gpu::Pass* pass : {update_, resolve_}) {
       gpu_->Set(pass, "Settings", "frame", frame);
-      gpu_->Set(pass, "Paths", "sharc_grid", SharcGridWord(blocks, counted_blocks_ ? 2u : 4u, counted_blocks_.has_value()));
+      gpu_->Set(pass, "Paths", "sharc_grid", SharcGridWord(blocks, counted_blocks_ ? counted_hits_ : 4u, counted_blocks_.has_value()));
       gpu_->Set(pass, "Paths", "sharc_jitter", grid.jitter);
       gpu_->Set(pass, "Own", "own_grid", std::array<float, 4>{grid.jitter[0], grid.jitter[1], 4.f, picture_.scale});
       gpu_->Set(pass, "Own", "own_seed", frame);
@@ -438,8 +438,11 @@ class Cache {
     if (resolve) gpu_->Dispatch(resolve_, ENTRIES / 256, 1, 1);
     gpu_->Execute();
   }
-  // The next frames' grid as at a number of records a frame (2 hits after the first, counted); none: a path a 4 x 4 block.
-  void Hold(const std::optional<std::array<uint32_t, 2>>& blocks) { counted_blocks_ = blocks; }
+  // The next frames' grid as at a number of records a frame (`hits` after the first, counted); none: a path a 4 x 4 block.
+  void Hold(const std::optional<std::array<uint32_t, 2>>& blocks, uint32_t hits = 2u) {
+    counted_blocks_ = blocks;
+    counted_hits_ = hits;
+  }
   // What the shader counted in the last frame.
   uint32_t Counted() { return gpu_->Read<uint32_t>(count_.Get(), 1)[0]; }
   // Every voxel's resolved light and samples.
@@ -483,6 +486,7 @@ class Cache {
   ComPtr<ID3D12Resource> records_;
   ComPtr<ID3D12Resource> count_;
   std::optional<std::array<uint32_t, 2>> counted_blocks_;
+  uint32_t counted_hits_ = 2u;
   gpu::Views tables_;
   gpu::Pass* update_ = nullptr;
   gpu::Pass* resolve_ = nullptr;
@@ -1378,6 +1382,26 @@ int main(int argc, char** argv) {
       closed_cache.Frame(frame++, false);
       Report(closed_cache.Counted() == 0, "a path a 4 x 4 block: nothing counted");
     }
+    // The light the voxels settle at with a number of records a frame, in the closed ball: the known one at both depths. 2 hits are
+    // enough at depth 2 alone (worked out before the first run: at depth 3 -41 %, half of the paths end there without an answer).
+    {
+      Numbers deep = REMIX;
+      deep.depth = 3;
+      gpu::Pass wide_resolve = resolve_of({}, true);
+      gpu::Pass wide_2 = update_of({}, REMIX.depth, true, true);
+      gpu::Pass wide_3 = update_of({}, deep.depth, true, true);
+      Cache wide_closed(&gpu, &closed_scene, DARK, true);
+      closed_used = &wide_closed;
+      resolve_used = &wide_resolve;
+      for (const auto& [numbers, hits] : {std::pair{REMIX, 2u}, {deep, 4u}, {deep, 2u}}) {
+        const bool fault = numbers.depth > hits;
+        wide_closed.Hold(std::array{279u, 157u}, hits);
+        const Reading reading = read_cell('A', (numbers.depth == 3) ? &wide_3 : &wide_2, numbers);
+        Report(Within('A', reading) != fault, std::format("{}depth {}, {} hits at a number of records: {}", fault ? "fault caught, " : "", numbers.depth, hits, Text('A', reading)));
+      }
+      closed_used = &closed_cache;
+      resolve_used = &resolve;
+    }
     // The host's text: what it must say, and a fault each of which must be seen.
     struct Rule {
       const char* name;
@@ -1411,8 +1435,8 @@ int main(int argc, char** argv) {
         {"all of them compared", "bool operator==(const SharcFill&) const = default;", "bool operator==(const SharcFill& other) const { return scene_scale == other.scene_scale; }"},
         {"a changed grid or number of records empties nothing", "    uint32_t stale_frames = 0;\n    uint32_t flags = 0;  // rt_sharc_bits.h\n",
          "    uint32_t stale_frames = 0;\n    uint32_t downscale = 0;\n    uint32_t flags = 0;  // rt_sharc_bits.h\n"},
-        {"at a number of records 2 hits after the first, counted", "SharcGridWord(sharc_blocks, (sharc_target != 0) ? 2u : 4u, sharc_target != 0);",
-         "SharcGridWord(sharc_blocks, 4u, sharc_target != 0);"},
+        {"at a number of records 2 hits after the first", "SharcGridWord(sharc_blocks, (sharc_target != 0 && ", "SharcGridWord(sharc_blocks, (false && "},
+        {"but 4 at depth 3, counted", "(restir_flags & dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3) == 0) ? 2u : 4u, sharc_target != 0);", "true) ? 2u : 4u, sharc_target != 0);"},
         {"always the count of the same number of frames ago", "          const uint32_t counted = frame - static_cast<uint32_t>(SLOTS);\n", "          const uint32_t counted = sharc_newest_;\n"},
         {"of that frame", "(sharc_records_frames_[place] == counted && !timed_out_) ? sharc_records_data_[place] : 0u;", "sharc_records_data_[place];"},
         {"an emptied cache starts the grid again", "    sharc_frame_ = UINT32_MAX;\n    sharc_target_.Restart();\n  }\n", "    sharc_frame_ = UINT32_MAX;\n  }\n"},

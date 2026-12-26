@@ -19,7 +19,7 @@
 #endif
 
 // Hits after the start, the last one stored too [NV: RXi:954, :967]: 4 with a path a 4 x 4 block, 2 at a number of records a frame, as her
-// levels' light bounces are [NV: path_state.slangh:251-263, rtx_options.cpp:433, :491, :513].
+// levels' light bounces are [NV: path_state.slangh:251-263, rtx_options.cpp:433, :491, :513]; at depth 3 4 there too (rt_d3d12.hpp).
 static const uint SHARC_BOUNCES = (sharc_grid >> 26u) & 7u;
 
 // This frame's records, for the host's SharcTarget (rt_sharc_host.hpp): counted where sharc_grid's last bit asks.

@@ -46,6 +46,7 @@
 //    once more, the next frame's lobe, marks and request are whole; a frame without a cube sends the split, the one after it has
 //    today's lobe and no marks; a helper that refuses is not asked again, one log line; the late guides leave the normals
 //    (normals_bent) only where the water was traced too: not with its row off, a depth no view can read, or a trace refused.
+//    And their paths' Bounces: the row's 0 to 4, ReSTIR PT's own to 2, none without the paths.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -149,6 +150,7 @@ struct Words {
   uint32_t list = 0;         // the whole list's length
   uint32_t list_flags = 0;
   uint32_t cube = 0;         // the sky's cube, texels across
+  uint32_t bounces = 0;      // the reflections' request alone: the surfaces its paths go past the first
   bool operator==(const Words&) const = default;
 };
 static std::mutex words_mutex;
@@ -1366,6 +1368,26 @@ static bool WholeReflections(Scene* scene) {
     bridge.shared->rt_nrd_off &= ~bridge_api::RT_NRD_OFF_REFLECT_WHOLE;
     EXPECT(is_split(frame(true, depth.Get()), false));
     EXPECT(is_whole(frame(true, depth.Get()), true));
+    // The surfaces a reflected path goes past its first: Path Tracing Bounces', all five of its steps.
+    const auto asks = [&](uint32_t bounces) {
+      const FrameOut out = frame(true, depth.Get());
+      return out.asked && out.asked->bounces == bounces;
+    };
+    for (uint32_t bounces = 0; bounces <= 4; ++bounces) {
+      sliders.path_bounces = static_cast<float>(bounces);
+      EXPECT(asks(bounces));
+    }
+    // ReSTIR PT: its own row's, its third is its paths' alone; the other row's 4 is not read.
+    sliders.path_ambient = 1.f;
+    sliders.unified = 1.f;
+    for (uint32_t bounces = 1; bounces <= 3; ++bounces) {
+      sliders.unified_bounces = static_cast<float>(bounces);
+      EXPECT(asks(std::min(bounces, 2u)) && scene->settings.unified && scene->settings.path_bounces == bounces);
+    }
+    sliders.unified = 0.f;
+    // The Light Bounce by single rays: none.
+    sliders.light_bounce = 1.f;
+    EXPECT(asks(0u));
     return true;
   };
   const bool passed = passes();
@@ -1490,7 +1512,8 @@ int main(int count, char** /*arguments*/) {
         const std::unique_lock lock(words_mutex);
         asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags, .reflections = shared->rt_reflection_flags,
                          .sun_softness = shared->rt_sun_softness,
-                         .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags, .cube = shared->rt_environment_size});
+                         .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags, .cube = shared->rt_environment_size,
+                         .bounces = (kind == 3 ? shared->rt_path_bounces : 0u)});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);
