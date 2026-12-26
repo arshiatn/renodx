@@ -511,8 +511,8 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->whole_reflections = settings.reflections && internal::WholeReflections();
-  // Whatever the row says, so that it makes no new textures.
-  aa->fog_sky = aa->whole_reflections && !internal::host.fog_numbers.empty();
+  // With the reflections whatever the row says, so that it makes no new textures; else for the haze on the Light Bounce's paths.
+  aa->fog_sky = !internal::host.fog_numbers.empty() && (aa->whole_reflections || (settings.light_bounce && settings.reflection_fog));
   aa->shine_marks = anti_aliasing::SHINE_MARKS_NONE;
   if (aa->whole_reflections && settings.reflection_squared_lobe) {
     aa->shine_marks = (settings.reflection_material ? anti_aliasing::SHINE_MARKS_NVIDIA : anti_aliasing::SHINE_MARKS_GAME);
@@ -2565,7 +2565,7 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
     const std::unique_lock lock(runtime.mutex);
     const auto& bridge = dlaa_bridge::bridge;
     // Who reads the numbers (rt_battle_fog.hlsli). Each new reader adds its own term.
-    const bool wanted = (runtime.settings.reflections && runtime.settings.reflection_fog) || internal::TorchReal()
+    const bool wanted = ((runtime.settings.reflections || runtime.settings.light_bounce) && runtime.settings.reflection_fog) || internal::TorchReal()
                         || (runtime.settings.ray_reconstruction && anti_aliasing::LastGuidesAsked().fogged)
                         || (runtime.settings.fog_shadows && runtime.settings.fog_light);
     ComPtr<ID3D11Buffer> lighting;
@@ -2598,11 +2598,20 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
         native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
         runtime.fog_numbers_frame = runtime.frame;
         anti_aliasing::NoteFogNumbers();
-        // The cube the fog reads (t1), into slices 6 to 11 at the side of this frame's reflections request.
+        // The cube the fog reads (t1), into slices 6 to 11: at the side of this frame's reflections request, whose cube shares the texture.
+        // Without one (no reflections, or the game's Screen Space Reflections off) at that of the battles' sky cube, for the haze on the
+        // Light Bounce's paths.
+        constexpr uint32_t BATTLE_SKY_SIDE = 256;
         ComPtr<ID3D11ShaderResourceView> sky;
         native->PSGetShaderResources(1, 1, sky.GetAddressOf());
-        const uint32_t side = runtime.environment_size;
-        if (runtime.settings.reflection_fog && side != 0 && sky && bridge.options.fog_sky && bridge.rt_environment.uav && objects.environment_copy_shader) {
+        const uint32_t side = ((runtime.reflected_frame == runtime.frame && runtime.environment_size != 0) ? runtime.environment_size : BATTLE_SKY_SIDE);
+        if (runtime.settings.reflection_fog && !objects.environment_copy_shader && !internal::host.environment_copy.empty()) {
+          ComPtr<ID3D11Device> device;
+          native->GetDevice(device.GetAddressOf());
+          device->CreateComputeShader(internal::host.environment_copy.data(), internal::host.environment_copy.size(), nullptr,
+                                      objects.environment_copy_shader.GetAddressOf());
+        }
+        if (runtime.settings.reflection_fog && sky && bridge.options.fog_sky && bridge.rt_environment.uav && objects.environment_copy_shader) {
           ComPtr<ID3D11Resource> resource;
           sky->GetResource(resource.GetAddressOf());
           if (objects.fog_sky_resource != resource.Get()) {
@@ -2635,7 +2644,7 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
             runtime.fog_sky_frame = runtime.frame;
             runtime.fog_sky_size = side;
           } else if (!std::exchange(runtime.fog_sky_logged, true)) {
-            renodx::utils::log::w(std::format("[Total War] Fog in Reflections: off, the fog's cube of {} does not divide into {}.", objects.fog_sky_side, side));
+            renodx::utils::log::w(std::format("[Total War] Fog on Reflected and Bounced Light: off, the fog's cube of {} does not divide into {}.", objects.fog_sky_side, side));
           }
         }
       }

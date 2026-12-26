@@ -742,8 +742,9 @@ constexpr uint32_t RT_PATH_KEPT_CUBE = 32768;
 constexpr uint32_t RT_PATH_CACHE_FILL = 65536;
 // The colour (`color`, last frame's when the paths read it) holds the light's square root (DLSS L, M, Ray Reconstruction).
 constexpr uint32_t RT_PATH_COLOR_SQUARE_ROOT = 131072;
-// Fog in Reflections (a reflections request's; helpers before 97 ignore it): the game's fog between a pixel and what its rays
-// met, by the numbers the addon wrote into the sun texture's texels 9-13 (rt_battle_fog.hlsli's head has all their forms).
+// The game's fog on the rays' ways (a reflections request's; helpers before 97 ignore it; a Light Bounce request's too, on every part of
+// its paths, with the cube below), by the numbers the addon wrote into the sun texture's texels 9-13 (rt_battle_fog.hlsli's head has all
+// their forms).
 constexpr uint32_t RT_REFLECTIONS_FOG = 262144;
 // Steadier Water Reflections (a reflections request's; helpers before 105 ignore it): a reflection too smooth
 // to be filtered (calm water) within the range its neighbours show (rt_reflect_filter.cs_6_5.hlsl).
@@ -1303,7 +1304,8 @@ struct Shared {
   uint32_t render_sizes_output_width = 0;
   uint32_t render_sizes_output_height = 0;
   RenderSizes render_sizes[RENDER_SIZES_FEATURES][RENDER_SIZES_V36_MODES] = {};
-  // v37 (R-2322). The addon's, for a reflections request: the cube the game's reflection pass reads (t4), its six faces
+  // v37 (R-2322). The addon's, for a reflections request and a Light Bounce's with RT_REFLECTIONS_FOG: the cube the game's reflection pass
+  // reads (t4), its six faces
   // in the `rt_environment_size` square corner of each slice of a shared RT_ENVIRONMENT_SIZE square x 6 RGBA16F array, or x 12 with
   // the cube its fog reads in slices 6 to 11 (R-2417; a helper before it takes the first six) (0:
   // none), and how many times it wrote them (0: none, the rays' light stays split; the helper copies when it moved). Such a

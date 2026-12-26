@@ -257,7 +257,7 @@ struct Settings {
   // The whole reflections' textures in the set: the game's cube and the surfaces' F0 (dlaa_bridge PrepareOptions::environment,
   // specular_f0; rt_scene.hpp Configure).
   bool whole_reflections = false;
-  bool fog_sky = false;  // that cube's texture has room for the one the game's fog reads
+  bool fog_sky = false;  // that cube's texture with room for the one the game's fog reads, without them too: the haze on the Light Bounce's paths
   uint32_t shine_marks = SHINE_MARKS_NONE;  // the guides' marks for those reflections
   float water_roughness = 0.f;  // the guides' least roughness on water (rt_scene's Softer Water Reflections; 0: their own)
   // The guides' roughness by the traced reflections' Squared Lobe (rt_scene Configure; the helper's PATH_SQUARED_LOBE).
@@ -2147,7 +2147,7 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
        .fg_haze = frame_generation::HazeInstalled(),
        .glow_guide = settings.glow_guide && settings.ray_reconstruction,
-       .environment = settings.whole_reflections,
+       .environment = settings.whole_reflections || settings.fog_sky,
        .fog_sky = settings.fog_sky,
        .specular_f0 = settings.whole_reflections,
        .torch_di = settings.torch_di,

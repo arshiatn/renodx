@@ -3554,12 +3554,11 @@ void ConfigureAddon() {
         .binding = &rt_sliders.reflection_fog,
         .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
         .default_value = 1.f,
-        .label = "Fog in Reflections",
+        .label = "Fog on Reflected and Bounced Light",
         .section = twattila::feature_settings::AA_SECTION,
-        .tooltip = "The game's haze also lies over what water and armour reflect.\n"
-                   "With ReSTIR PT at Shared Paths over bounced light too.",
+        .tooltip = "The game's haze also lies over what water and armour reflect and over light that bounces.",
         .labels = {"Off", "On"},
-        .is_enabled = [] { return rt_sliders.reflections != 0.f && twattila::feature_settings::Upscaling(aa_sliders); },
+        .is_enabled = [] { return (rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders); },
     });
   }
   // Path-Traced Reflection Occlusion (on, ATN 2026-11-16 "if it is more correct, add it as on default but an extra slider"):

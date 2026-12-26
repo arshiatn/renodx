@@ -202,7 +202,8 @@ struct Settings {
   // The screen-space reflections of this frame read the G-buffer's roughness as it is (ssr_nvidia.hpp): with
   // reflection_squared_lobe the guides hold that roughness without the rays' reflections too, as they do for torch_real.
   bool screen_chain = false;
-  bool reflection_fog = false;  // RT_REFLECTIONS_FOG (the host writes the fog: rt_leg_fog.hlsli, or OnFogDraw: rt_battle_fog.hlsli)
+  // RT_REFLECTIONS_FOG (the host writes the fog: rt_leg_fog.hlsli; or OnFogDraw: rt_battle_fog.hlsli, on the Light Bounce's paths too)
+  bool reflection_fog = false;
   bool reflection_graze = false;  // Grazing-Angle Reflections (Experimental): dlaa_bridge.h RT_REFLECTION_GRAZE
   bool reflection_material = true;  // Shine on Rough Surfaces: NVIDIA's (dlaa_bridge.h RT_REFLECTION_MATERIAL), else the game's look
   // The local lights' shadows (bridge v9): of the lights the game's light draws had (AddLocalLight) the last frame's
@@ -7789,8 +7790,10 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   const bool shine = runtime.settings.reflections_unified && runtime.unified_ask_frame == runtime.frame && bridge.reconstructing
                      && runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture
                      && host.lobe_roughness_guide && host.guides_written();
-  // Its haze: the last frame's fog draw came after that frame's reflections request, so the count rises and the helper copies the fog's cube.
-  const bool haze = shine && runtime.settings.reflection_fog && runtime.fog_sky_size == runtime.environment_size
+  // The haze on every path (dlaa_helper/rt_path.hlsli FogBetween), whoever denoises it, with the reflections off too: numbers and cube of the
+  // last frame's fog draw, for the game draws its fog after this. That draw came after the reflections' request, so the count rises and the
+  // helper copies the fog's cube; beside the shine, whose cube comes in the same texture, only at that one's side.
+  const bool haze = runtime.settings.reflection_fog && runtime.fog_sky_size != 0 && (!shine || runtime.fog_sky_size == runtime.environment_size)
                     && runtime.fog_sky_frame + 1 >= runtime.frame;
   if (haze) {
     ++runtime.environment_count;
@@ -7808,7 +7811,8 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .jitter = runtime.traced_jitter,
       .eye = runtime.eye,
       .drawn_jitter = runtime.drawn_jitter,
-      .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | (shares ? dlaa_bridge::RT_PATH_REUSE : 0u)
+      .path_flags = (haze ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u)
+                    | (runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | (shares ? dlaa_bridge::RT_PATH_REUSE : 0u)
                                                      | ((dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce) ? dlaa_bridge::RT_PATH_RECONSTRUCTED : 0u)
                                                      | (runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)
                                                      // Own Sky Rays always with Balanced ReSTIR Light Off or Basic (ATN 2026-12-08, R-162 (c)): the sky
@@ -7836,10 +7840,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      | ((runtime.lights_in_bounce == 3 && runtime.settings.light_ratio_follow) ? dlaa_bridge::RT_PATH_RATIO_FOLLOW : 0u)
                                                      | ((runtime.settings.path_torch_light || internal::TorchReal()) ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u)
                                                      | (runtime.settings.path_short_range ? dlaa_bridge::RT_PATH_SHORT_RANGE : 0u)
-                                                     | (haze ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u)
                                                      | (dlaa_bridge::bridge.nrd_ask_bounce ? dlaa_bridge::RT_PATH_NRD : 0u))
                                                   : ((dlaa_bridge::bridge.nrd_ask_bounce ? dlaa_bridge::RT_PATH_NRD : 0u)
-                                                     | (runtime.settings.reflections ? dlaa_bridge::RT_PATH_CACHE_FILL : 0u)),
+                                                     | (runtime.settings.reflections ? dlaa_bridge::RT_PATH_CACHE_FILL : 0u))),
       .path_bounces = runtime.settings.path_bounces,
       .path_samples = runtime.settings.light_bounce_rays,
       .sharc_scene_scale = runtime.settings.sharc_scene_scale,
@@ -7863,8 +7866,8 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                  )
                           : 0u,
       .reflection_flags = shine ? (dlaa_bridge::RT_SHINE_IN_PATHS | (runtime.settings.reflection_material ? dlaa_bridge::RT_REFLECTION_MATERIAL : 0u)) : 0u,
-      .environment_size = shine ? runtime.environment_size : 0u,
-      .environment_count = shine ? runtime.environment_count : 0u,
+      .environment_size = shine ? runtime.environment_size : (haze ? runtime.fog_sky_size : 0u),
+      .environment_count = (shine || haze) ? runtime.environment_count : 0u,
       .strength = draw.strength,
   };
   // The torches right before it, at a texel a render pixel: this request then adds the paths' light to theirs and cleans the sum

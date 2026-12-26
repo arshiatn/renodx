@@ -111,6 +111,9 @@
   too (before: torches alone). Only at Ultra Performance does the light off sunlit white walls get a little darker. (Not run in game.)
 - Changed (64-bit): sun shadows in bounced light and ray-traced reflections have the same soft edge as on the ground
   (Ray-Traced Shadow Softness), with ReSTIR PT too. (Not run in game.)
+- New (64-bit, on by default): **Fog on Reflected and Bounced Light**: the weather's haze also lies over what ray-traced water and armour
+  reflect, and over ray-traced and path-traced bounced light. Far hills are as misty in a river as they are themselves; in streets
+  nothing changes. (Not run in game.)
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
   its older pictures there. Always on with FSR; the other upscalers do not change. (Not run in game.)
@@ -1589,7 +1592,7 @@ A kept placed instance can go where another mesh is placed and it is not (`rt_pl
 
 `rt_core.hpp` can read a tessellated draw's triangle count a frame or more late (Settings::terrain_count_later, WH3 batch 6 P5; Warhammer III's row Terrain Without Waiting). Attila has no tessellated scene shader and no such row: its captures and its trace are the same calls as before. No helper change (helper98 stays the newest).
 
-The helper's reflections can put a game's fog between a pixel and what its ray met (`rt_leg_fog.hlsli`, flag `RT_REFLECTIONS_FOG`, numbers in the sun texture's texels 9-13). Attila 64 (R-2417): its battle fog, `rt_battle_fog.hlsli`, numbers in texels 10-13 by `rt_fog_numbers` at the fog draw, the cube its fog reads in `rt_environment`'s slices 6-11; row Fog in Reflections, on. Slices 0-5 hold in their alpha how much of the bare sky is seen past the clouds (`rt_core.hpp` SkyCover, the game's own cloud draws drawn a second time into it): the fog lies on that share of the mirrored sky alone, as on the screen; 0 where it is not known (the campaign map's cube is a photograph). Bridge v30 as before; the newest helper is build/tw_dlaa_helper97 and ships with the addons. Checked without the game: all_modes.sh on helper97 (wh3_batch6/reports/all_modes_P3.txt), mode `reflect_fog_unasked` (numbers written, flag not set: nothing changes). Build: `cmake --build build32 --config Release --target renodx-twattila.addon32`.
+The helper's reflections can put a game's fog between a pixel and what its ray met (`rt_leg_fog.hlsli`, flag `RT_REFLECTIONS_FOG`, numbers in the sun texture's texels 9-13). Attila 64 (R-2417): its battle fog, `rt_battle_fog.hlsli`, numbers in texels 10-13 by `rt_fog_numbers` at the fog draw, the cube its fog reads in `rt_environment`'s slices 6-11; the same haze on every part of a Light Bounce path (R-2673), with the reflections off too; row Fog on Reflected and Bounced Light, on. Slices 0-5 hold in their alpha how much of the bare sky is seen past the clouds (`rt_core.hpp` SkyCover, the game's own cloud draws drawn a second time into it): the fog lies on that share of the mirrored sky alone, as on the screen; 0 where it is not known (the campaign map's cube is a photograph). Bridge v30 as before; the newest helper is build/tw_dlaa_helper97 and ships with the addons. Checked without the game: all_modes.sh on helper97 (wh3_batch6/reports/all_modes_P3.txt), mode `reflect_fog_unasked` (numbers written, flag not set: nothing changes). Build: `cmake --build build32 --config Release --target renodx-twattila.addon32`.
 
 ### Sprite soldiers' captures last (WH3 batch 6 P2, 2026-11-10; not run in game)
 
