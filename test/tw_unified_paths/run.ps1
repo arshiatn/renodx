@@ -201,7 +201,19 @@ $mutants = @(
      Edit = '(unified_nrd && tw_unified_mutant != 145 && (!pair_refused || tw_unified_mutant == 144))' },
   # 145's edit is mutant 144's line.
   @{ N = 145; Gate = 17; File = 'rt_scene.hpp'; What = 'the mode with NRD at the row''s resolution'; Anchor = '(unified_nrd && tw_unified_mutant != 145'
-     Edit = '(unified_nrd && tw_unified_mutant != 145' }
+     Edit = '(unified_nrd && tw_unified_mutant != 145' },
+  # The last torch's leaving (R-2760).
+  @{ N = 160; Gate = 17; File = 'rt_core.hpp'; What = 'the last torch''s leaving not told'; Anchor = 'const bool last_torch = !di_ask && !lights && '
+     Edit = 'const bool last_torch = tw_unified_mutant != 160 && !di_ask && (!lights || tw_unified_mutant == 162) && ' },
+  @{ N = 161; Gate = 17; File = 'rt_core.hpp'; What = 'told in every frame after it'; Anchor = '(last_torch ? UINT64_MAX : runtime.di_nrd_frame)'
+     Edit = '((last_torch && tw_unified_mutant != 161) ? UINT64_MAX : runtime.di_nrd_frame)' },
+  # 162's edit is mutant 160's line.
+  @{ N = 162; Gate = 17; File = 'rt_core.hpp'; What = 'told while a refused torch is in view'; Anchor = '(!lights || tw_unified_mutant == 162)'
+     Edit = '(!lights || tw_unified_mutant == 162)' },
+  @{ N = 163; Gate = 17; File = 'rt_core.hpp'; What = 'told where no request goes before the bounce'; Anchor = '&& runtime.settings.light_bounce && runtime.bounce_scale == 1;'
+     Edit = '&& runtime.settings.light_bounce && (runtime.bounce_scale == 1 || tw_unified_mutant == 163);' },
+  @{ N = 164; Gate = 17; File = 'rt_core.hpp'; What = 'the game''s torch draws take that frame''s mask'; Anchor = 'runtime.lights_traced = counts && lights_asked;'
+     Edit = 'runtime.lights_traced = counts && (lights_asked || (last_torch && tw_unified_mutant == 164));' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

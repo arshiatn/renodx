@@ -31,8 +31,8 @@ $mutants = @(
      Edit = '| ((di_ask && tw_host_mutant != 3) ? 2u : 0u) |' },
   @{ N = 4; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the ratio bit'; Anchor = 'std::bit_cast<float>((light_ratio ? 1u : 0u)'
      Edit = 'std::bit_cast<float>(((light_ratio && tw_host_mutant != 4) ? 1u : 0u)' },
-  @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)'
-     Edit = '.di_flags = ((di_ask && tw_host_mutant != 5) ? dlaa_bridge::RT_DI_LIGHTS : 0u)' },
+  @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = ((di_ask || last_torch) ? dlaa_bridge::RT_DI_LIGHTS : 0u)'
+     Edit = '.di_flags = (((di_ask && tw_host_mutant != 5) || last_torch) ? dlaa_bridge::RT_DI_LIGHTS : 0u)' },
   @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((counts && di_ask) ?'
      Edit = 'runtime.di_frame = (((counts || tw_host_mutant == 6) && di_ask) ?' },
   @{ N = 7; Gate = 3; File = 'rt_core.hpp'; What = 'the later light draws of a refused frame bound'

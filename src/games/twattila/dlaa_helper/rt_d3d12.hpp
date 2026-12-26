@@ -12972,6 +12972,8 @@ class RtScene12 {
         };
         // The maps last: without one of the 128, now and in the last trace, nothing was copied into them, so they are in no copy state.
         list->ResourceBarrier((count != 0 || !listed_places_.empty()) ? 2u : 1u, read.data());
+      } else if (!listed_places_.empty()) {
+        listed_half_ ^= 1u;  // the last trace's torches stand in the other half, as ever: Di's gradient still reads them
       }
       listed_lights_ = count;
       listed_lights_last_ = static_cast<uint32_t>(listed_places_.size());
@@ -20138,8 +20140,12 @@ class RtScene12 {
       pair_.listed_frame = frame;
     }
     pair_.waiting_frame = UINT32_MAX;
+    // The first request without a torch behind one whose torches NRD cleaned (rt_core.hpp Trace): the passes run once more over the empty
+    // list, so that their light is dark and what NRD hears of each block (Di) says that it left.
+    const bool last_torch = di_nrd_asked && !lights_sent && pair_.luminance_frame + 1 == frame;
 #else
     constexpr bool di_nrd_asked = false;
+    constexpr bool last_torch = false;
 #endif
     // The sun in the torches' memory (dlaa_bridge.h RT_DI_SUN): what it stands on without a torch too, else none, said once.
     const bool sun_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0 && !di_nrd_asked
@@ -20159,8 +20165,9 @@ class RtScene12 {
     }
 #else
     constexpr bool sun_asked = false;
+    constexpr bool last_torch = false;
 #endif
-    const bool local_lights = (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_mask_ && (lights_sent || sun_asked);
+    const bool local_lights = (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_mask_ && (lights_sent || sun_asked || last_torch);
     // The fog shadows (v11): a quarter of the render pixels each way.
     const bool fog = (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0 && fog_;
     if (fog) textures.emplace_back(fog_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -20970,7 +20977,7 @@ class RtScene12 {
         releases_.push_back({.value = own_value_ + 1, .resource = std::move(light_surface_)});
       }
     }
-    bool di = di_asked && di_members_ && (neeat || di_reservoirs_) && light_surface_ && (listed_lights_ != 0 || sun_asked);
+    bool di = di_asked && di_members_ && (neeat || di_reservoirs_) && light_surface_ && (listed_lights_ != 0 || sun_asked || last_torch);
     // The sun's rays' starts, made while it is in the memory (released after HISTORY_FRAMES without it: ExpireHistory).
     bool di_sun = di && sun_asked;
     if (di_sun && !di_sun_origin_[1]
@@ -20986,7 +20993,7 @@ class RtScene12 {
       Written(sun_share_tint_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, SUN_SHARE_TINT);
       di_sun_frame_ = frame;
     }
-    di = di && (listed_lights_ != 0 || di_sun);
+    di = di && (listed_lights_ != 0 || di_sun || last_torch);
     if (di && !neeat) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC reservoirs_view = {
           .Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,

@@ -1239,7 +1239,7 @@ int main(int argc, char** argv) {
             previous[light >> 2] = (previous[light >> 2] & ~(0xFFu << ((light & 3) * 8))) | (static_cast<uint32_t>(before - last_frame.torches.begin()) << ((light & 3) * 8));
           }
         }
-        if (light_total != 0) listed_first = LISTED_ROOM - listed_first;
+        if (light_total != 0 || !last_frame.torches.empty()) listed_first = LISTED_ROOM - listed_first;
         listed_last = (number == 0) ? 0u : static_cast<uint32_t>(last_frame.torches.size());
 
         const std::map<std::string, Bound> bound = {
