@@ -90,6 +90,15 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
     if (!run("rt_pt_initial.hlsl", {count})) return Check(false, "N-1: the plain pass");
     const std::vector<Stored> plain = picture.Reservoirs(slot);
     const std::vector<Row4> plain_sky = picture.OwnSky();
+    // PT_SKY_UNREAD: the same paths and told distances.
+    if (!run("rt_pt_initial.hlsl", {"PT_NRD", count})) return Check(false, "N-1: the pass for NRD");
+    const std::vector<Stored> paths_read = picture.Reservoirs(slot);
+    const std::vector<uint8_t> told_read = gpu->ReadTexture(told.Get(), 4);
+    frame.sky_unread = true;
+    if (!picture.Run("rt_pt_initial.hlsl", {"PT_NRD", count}, MakePtConstants(frame), camera, camera)) return Check(false, "N-1: the pass without own_sky");
+    const std::vector<Stored> paths_unread = picture.Reservoirs(slot);
+    Check(told_read == gpu->ReadTexture(told.Get(), 4) && std::memcmp(paths_unread.data(), paths_read.data(), paths_read.size() * sizeof(Stored)) == 0,
+          std::format("N-1: PT_SKY_UNREAD, {} paths: the same paths and distances", paths));
     // PT_MATTE is no fault: the pass of the frames without the shine's code must tell the same.
     for (const std::string mutant : {"", "PT_MATTE", "CONTROL_SURFACE_PLACE", sky_first ? "MUTANT_LAST_DISTANCE" : "MUTANT_MISS_FAR"}) {
       const std::vector<std::string> defines = mutant.empty() ? std::vector<std::string>{"PT_NRD", count} : std::vector<std::string>{"PT_NRD", count, mutant};

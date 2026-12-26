@@ -510,6 +510,8 @@ foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve',
   $compile = if ($shader[0] -eq 'rt_cache_fill') { 'DxcHits' } else { 'Dxc' }
   & $compile -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
 }
+# The fill without the cells' light (rt_d3d12.hpp screen_light): it picks no torch and asks no ray, so neither _neeat nor _omm twin.
+Dxc -nologo -T cs_6_5 -E main -O3 @regir -D CACHE_BASES_ONLY -Fh "$out\rt_cache_bases.h" -Vn RT_CACHE_BASES "$PSScriptRoot\rt_cache_fill.cs_6_5.hlsl"
 # The filter's whole-form twin (REFLECT_WHOLE_FORM: its specular occlusion into the R16_FLOAT one too, StoreOpen), for an
 # add-on whose occlusion is that format (the environment's); the build above keeps the R8_UNORM store alone (R-2322 Y13).
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -Fh "$out\rt_reflect_filter_whole.h" -Vn RT_REFLECT_FILTER_WHOLE "$PSScriptRoot\rt_reflect_filter.cs_6_5.hlsl"

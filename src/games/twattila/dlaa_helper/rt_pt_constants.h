@@ -55,6 +55,8 @@ RT_PT_BIT PT_LOBES = 128u;
 // multiplies its own strength on, so the lobe's part of it is taken out.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:43-74.
 RT_PT_BIT PT_SHINE_WHOLE = 4096u;
+// PT_SKY_UNREAD: no pass reads own_sky this frame (rt_d3d12.hpp screen_light): neither its first ray's question nor its write.
+RT_PT_BIT PT_SKY_UNREAD = 64u;
 
 // The paths a pixel traces a frame: written into the shader, as NVIDIA's RTXPT writes its counts of samples, so no ray keeps a best path
 // so far for a next one. src: spec:rtxpt@303b408:Rtxpt/Sample.cpp:1321-1326; the count is RTXDI's: rt_pt_host.hpp.

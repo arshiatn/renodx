@@ -713,6 +713,44 @@ void CheckPicture(Gpu* gpu, const std::string& repository, const std::string& in
     }
   }
 
+  // P-3b: with PT_SKY_UNREAD the same paths, reflections and shine's distance, and own_sky as it was: 0, by P-3's control's build.
+  // The control: without the bit every surface writes it.
+  for (const bool shines : {false, true}) {
+    struct Outputs {
+      std::vector<Stored> paths;
+      std::vector<Row4> reflection;
+      std::vector<float> distance;
+      ptrdiff_t marked = 0;
+    };
+    std::array<Outputs, 2> outputs;
+    if (!run("rt_pt_initial.hlsl", {"MUTANT_NO_OWN_SKY"})) return Check(false, "P-3b: own_sky at 0");
+    for (const bool unread : {true, false}) {
+      PtFrame asked = frame;
+      asked.lobes = shines;
+      asked.sky_unread = unread;
+      if (!picture.Run("rt_pt_initial.hlsl", {}, MakePtConstants(asked), first, first)) return Check(false, "P-3b: the initial pass");
+      outputs[unread ? 0 : 1] = {.paths = picture.Reservoirs(constants.restirPT.bufferIndices.initialPathTracerOutputBufferIndex),
+                                 .reflection = picture.Reflection(),
+                                 .distance = picture.HitDistance(),
+                                 .marked = std::ranges::count_if(picture.OwnSky(), [](const Row4& row) { return row[3] != 0.f; })};
+    }
+    const auto same = [&](auto member) {
+      const auto& [unread, read] = outputs;
+      return std::memcmp((unread.*member).data(), (read.*member).data(), (read.*member).size() * sizeof((read.*member)[0])) == 0;
+    };
+    const bool holds = same(&Outputs::paths) && same(&Outputs::reflection) && same(&Outputs::distance);
+    Check(holds && outputs[0].marked == 0, std::format("P-3b: PT_SKY_UNREAD{}: the paths, reflections and distances {}, {} pixels of own_sky written", (shines ? " with the shine" : ""),
+                                                       (holds ? "the same bits" : "DIFFER"), outputs[0].marked));
+    Check(outputs[1].marked == static_cast<ptrdiff_t>(surfaces), std::format("P-3b control: without it {} of {} surfaces write own_sky", outputs[1].marked, surfaces));
+    // And a pass that would write 0 leaves it: the bit stops the write itself.
+    PtFrame kept = frame;
+    kept.lobes = shines;
+    kept.sky_unread = true;
+    if (!picture.Run("rt_pt_initial.hlsl", {"MUTANT_NO_OWN_SKY"}, MakePtConstants(kept), first, first)) return Check(false, "P-3b: the pass that writes 0");
+    const auto held = std::ranges::count_if(picture.OwnSky(), [](const Row4& row) { return row[3] != 0.f; });
+    Check(held == static_cast<ptrdiff_t>(surfaces), std::format("P-3b: with the bit {} of {} surfaces keep own_sky over a pass that writes 0", held, surfaces));
+  }
+
   // Item 22b: the module's paths take the lamps whatever Torch Light in Path-Traced GI says (its default: off).
   picture.game_sun_given = true;
   const auto stored_light = [&](const std::vector<std::string>& defines, bool torch_light_in_paths) {

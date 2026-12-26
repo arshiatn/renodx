@@ -866,7 +866,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       ctx.SetMaxRcVertexLengthIfUnset((uint16_t)(ctx.GetRcVertexLength() + 1u));
     }
     // A primary surface whose base colour is 0 has no lobe and no path, but its first ray's sky all the same (own_sky:
-    // PathTraceTexel's estimator at every surface). [OURS] 35.
+    // PathTraceTexel's estimator at every surface). [OURS] 35. Traced in the frames without own_sky (PT_SKY_READ) too: its length is
+    // the shine's distance (rt_pt_initial.hlsl specular_hit_distance), a guide of Ray Reconstruction.
     bool sky_only = primary && initial && !shiny && !any(from.albedo > 0.f);
     if (!sky_only && !ctx.ValidContinuationRayBrdfOverPdf()) break;
     if (shiny) {
@@ -923,7 +924,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
     // Path-Traced Ambient's own sky (own_sky, read by the next frame's surfaces the screen shows): the first ray's, blocked
     // within FirstRange as PathTraceTexel's rays, whatever this path's rays go on to meet. A replay adds none.
-    if (primary && initial && (!hit || query.CommittedRayT() > FirstRange())) {
+    if (PT_SKY_READ && primary && initial && (!hit || query.CommittedRayT() > FirstRange())) {
       float3 first_sky;
       EscapedSky(1.f, 0u, ray.Origin, ray.Direction, FirstRange(), SkyCalibration(from.normal), from.normal, KeptShade(), first_sky);
       // It is a plain cosine mean: a shiny primary's draw is weighed back to that, a mirror's is none of its directions.

@@ -91,6 +91,9 @@
 //    ground of two base colours, half of it in the sun of Attila's day (50 / 29.6 / 17.2, 53 over the base colour at most): without the
 //    game's sun light it learns that sun and the shade within 1 %; with it and Path-Traced Ambient off it takes the game's; with both
 //    (the unified mode's first frame) it takes the game's and learns the mean base colour. Before 12-23 all three failed.
+// 15b. The fill of the frames whose passes ask no screen's light (rt_cache_fill CACHE_BASES_ONLY): the same cells, base colours and
+//    learned lighting to the bit, no light, a cell's old light gone. CONTROLs MUTANT_BASE_BY_LIGHT, MUTANT_BASES_NO_FIT (where the
+//    shade is learned), MUTANT_OLD_LIGHT_STAYS.
 // 16. A hit's own pixel (R-2886): every pixel's place, drawn with the picture moved by 0.3 / -0.4 pixels past the camera's matrix, is
 //    found at that pixel (rt_path.hlsli SeenNow through seen_pixel.cs_6_5.hlsl). CONTROL: the shader not told of the move misses most.
 // 17. The whole reflections' lobe about a normal map's normal (R-2538; the ground's plane known, its normals tilted 30 degrees away
@@ -4333,7 +4336,7 @@ int main(int argc, char** argv) {
       const char* text;
       size_t times;
     };
-    constexpr std::array<Pin, 26> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
+    constexpr std::array<Pin, 28> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
                                            {"rt_core.hpp", "(host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)}", 1},
                                            {"addon.cpp", "host.occlusion_round_normal = true;", 1},
                                            {"rt_core.hpp", "(internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)", 1},
@@ -4358,7 +4361,9 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(StartPlace(position), leaving,", 1},
                                            {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(start_place, normal, planar, view_projection[1], view_projection[3]), start_place);", 1},
                                            {"dlaa_helper\\rt_cache_fill.cs_6_5.hlsl", "StartPlace(position);", 1},
-                                           {"dlaa_helper\\rt_rtxdi_pt_bridge.hlsli", "surface.position = start_place.xyz;", 1}}};
+                                           {"dlaa_helper\\rt_rtxdi_pt_bridge.hlsli", "surface.position = start_place.xyz;", 1},
+                                           {"dlaa_helper\\rt_d3d12.hpp", "if (own_sky_[0] && unused(HISTORY_SKY) && WaitFor(own_value_)) release(", 1},
+                                           {"dlaa_helper\\rt_d3d12.hpp", "if (!WaitFor(own_value_)) {\n          own_sky_ = {};", 1}}};
     size_t held = 0;
     size_t caught = 0;
     for (const auto& [file, text, times] : pins) {
@@ -4435,6 +4440,14 @@ int main(int argc, char** argv) {
     Pass cache_resolve;
     CHECK(make_pass(L"rt_cache_fill.cs_6_5.hlsl", {}, &cache_fill));
     CHECK(make_pass(L"rt_cache_resolve.cs_6_5.hlsl", {}, &cache_resolve));
+    Pass bases_fill;
+    Pass bases_no_fit;
+    Pass resolve_by_light;
+    Pass resolve_old_light;
+    CHECK(make_pass(L"rt_cache_fill.cs_6_5.hlsl", {L"CACHE_BASES_ONLY"}, &bases_fill));
+    CHECK(make_pass(L"rt_cache_fill.cs_6_5.hlsl", {L"CACHE_BASES_ONLY", L"MUTANT_BASES_NO_FIT"}, &bases_no_fit));
+    CHECK(make_pass(L"rt_cache_resolve.cs_6_5.hlsl", {L"MUTANT_BASE_BY_LIGHT"}, &resolve_by_light));
+    CHECK(make_pass(L"rt_cache_resolve.cs_6_5.hlsl", {L"MUTANT_OLD_LIGHT_STAYS"}, &resolve_old_light));
     constexpr uint32_t PATH_GUIDES = 64u;
     constexpr uint32_t PATH_SUN_TRACED = 128u;
     constexpr uint32_t PATH_LIGHT = 256u;
@@ -4455,40 +4468,56 @@ int main(int argc, char** argv) {
       if (mode.given) sun[2] = {GIVEN[0], GIVEN[1], GIVEN[2], 1.f};
       fill(sun_texture.Get(), sun.data(), 16);
       CHECK(execute());
-      const auto zeros = [&](uint64_t size) { return buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS); };
-      const ComPtr<ID3D12Resource> keys = zeros(ENTRIES * 4ull);
-      const ComPtr<ID3D12Resource> radiance = zeros(ENTRIES * 16ull);
-      const ComPtr<ID3D12Resource> sums = zeros(ENTRIES * 16ull);
-      const ComPtr<ID3D12Resource> albedo = zeros(ENTRIES * 8ull);
-      const ComPtr<ID3D12Resource> owners = zeros(ENTRIES * 4ull);
-      const ComPtr<ID3D12Resource> fit = zeros(12 * 4);
-      const ComPtr<ID3D12Resource> kept = zeros(5 * 16);
-      bind_pass(&cache_fill, {{"scene", ground_scene.tlas.Get()}, {"positions", positions.Get()}, {"sun", sun_texture.Get()}, {"light", light_texture.Get()},
-                              {"guide_normals", normal_texture.Get()}, {"guide_albedo", base_texture.Get()}, {"traced_visibility", visibility_texture.Get()},
-                              {"cache_keys", keys.Get()}, {"cache_sums", sums.Get()}, {"cache_owners", owners.Get()}, {"light_fit", fit.Get()}});
-      bind_pass(&cache_resolve, {{"sun", sun_texture.Get()}, {"guide_albedo", base_texture.Get()}, {"cache_keys", keys.Get()}, {"cache_radiance", radiance.Get()},
-                                 {"cache_sums", sums.Get()}, {"cache_albedo", albedo.Get()}, {"cache_owners", owners.Get()}, {"light_fit", fit.Get()},
-                                 {"light_kept", kept.Get()}});
-      for (Pass* pass : {&cache_fill, &cache_resolve}) {
-        set_uint(pass, "Settings", "width", WIDTH);
-        set_uint(pass, "Settings", "height", HEIGHT);
-        set_uint(pass, "Settings", "frame", 1);
-        set_uint(pass, "Paths", "bounce_width", WIDTH);
-        set_uint(pass, "Paths", "bounce_height", HEIGHT);
-        set_uint(pass, "Paths", "bounce_scale", 1);
-        set_uint(pass, "Paths", "path_flags", PATH_LIGHT | PATH_GUIDES | PATH_SUN_TRACED | (mode.ambient_paths ? (PATH_KEEP_LIGHT | PATH_SUN_LIGHT) : 0u));
-        set_constant(pass, "Paths", "view_projection", down.data(), sizeof(down));
-      }
-      CHECK(dispatch(&cache_fill, WIDTH / 2, HEIGHT / 2));
-      CHECK(dispatch(&cache_resolve, ENTRIES / 8, 1));  // 64 entries a group
-      const ComPtr<ID3D12Resource> readback = buffer(5 * 16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
-      list->CopyBufferRegion(readback.Get(), 0, kept.Get(), 0, 5 * 16);
-      CHECK(execute());
+      // The cache's and the learned lighting's buffers, empty, and one frame's fill and resolve into them.
+      struct Cells {
+        ComPtr<ID3D12Resource> keys, radiance, sums, albedo, owners, fit, kept;
+      };
+      const auto empty_cells = [&] {
+        const auto zeros = [&](uint64_t size) { return buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS); };
+        return Cells{.keys = zeros(ENTRIES * 4ull), .radiance = zeros(ENTRIES * 16ull), .sums = zeros(ENTRIES * 16ull), .albedo = zeros(ENTRIES * 8ull),
+                     .owners = zeros(ENTRIES * 4ull), .fit = zeros(12 * 4), .kept = zeros(5 * 16)};
+      };
+      const auto run_frame = [&](Pass* fill_pass, Pass* resolve_pass, const Cells& cells, uint32_t frame) {
+        std::map<std::string, ID3D12Resource*> fill_bound = {{"scene", ground_scene.tlas.Get()}, {"positions", positions.Get()}, {"sun", sun_texture.Get()}, {"light", light_texture.Get()},
+                                                             {"guide_normals", normal_texture.Get()}, {"guide_albedo", base_texture.Get()}, {"traced_visibility", visibility_texture.Get()},
+                                                             {"cache_keys", cells.keys.Get()}, {"cache_sums", cells.sums.Get()}, {"cache_owners", cells.owners.Get()}, {"light_fit", cells.fit.Get()}};
+        if (fill_pass != &cache_fill) {
+          // The bases' build has no scene and no sums; its fault without the fit reads less still.
+          std::erase_if(fill_bound, [&](const auto& entry) {
+            D3D12_SHADER_INPUT_BIND_DESC bind = {};
+            return FAILED(fill_pass->reflection->GetResourceBindingDescByName(entry.first.c_str(), &bind));
+          });
+        }
+        bind_pass(fill_pass, fill_bound);
+        bind_pass(resolve_pass, {{"sun", sun_texture.Get()}, {"guide_albedo", base_texture.Get()}, {"cache_keys", cells.keys.Get()}, {"cache_radiance", cells.radiance.Get()},
+                                 {"cache_sums", cells.sums.Get()}, {"cache_albedo", cells.albedo.Get()}, {"cache_owners", cells.owners.Get()}, {"light_fit", cells.fit.Get()},
+                                 {"light_kept", cells.kept.Get()}});
+        for (Pass* pass : {fill_pass, resolve_pass}) {
+          set_uint(pass, "Settings", "width", WIDTH);
+          set_uint(pass, "Settings", "height", HEIGHT);
+          set_uint(pass, "Settings", "frame", frame);
+          set_uint(pass, "Paths", "bounce_width", WIDTH);
+          set_uint(pass, "Paths", "bounce_height", HEIGHT);
+          set_uint(pass, "Paths", "bounce_scale", 1);
+          set_uint(pass, "Paths", "path_flags", PATH_LIGHT | PATH_GUIDES | PATH_SUN_TRACED | (mode.ambient_paths ? (PATH_KEEP_LIGHT | PATH_SUN_LIGHT) : 0u));
+          set_constant(pass, "Paths", "view_projection", down.data(), sizeof(down));
+        }
+        return dispatch(fill_pass, WIDTH / 2, HEIGHT / 2) && dispatch(resolve_pass, ENTRIES / 8, 1);  // 64 entries a group
+      };
+      const auto read_buffer = [&](ID3D12Resource* source, auto* values) {
+        const uint64_t bytes = values->size() * sizeof((*values)[0]);
+        const ComPtr<ID3D12Resource> readback = buffer(bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+        list->CopyBufferRegion(readback.Get(), 0, source, 0, bytes);
+        void* mapped = nullptr;
+        if (!execute() || FAILED(readback->Map(0, nullptr, &mapped))) return false;
+        std::memcpy(values->data(), mapped, bytes);
+        readback->Unmap(0, nullptr);
+        return true;
+      };
+      const Cells whole = empty_cells();
+      CHECK(run_frame(&cache_fill, &cache_resolve, whole, 1));
       std::array<std::array<float, 4>, 5> learned = {};
-      void* mapped = nullptr;
-      CHECK(SUCCEEDED(readback->Map(0, nullptr, &mapped)));
-      std::memcpy(learned.data(), mapped, sizeof(learned));
-      readback->Unmap(0, nullptr);
+      CHECK(read_buffer(whole.kept.Get(), &learned));
       double sun_off = 0.0;
       double shade_off = 0.0;
       double mean_off = 0.0;
@@ -4504,6 +4533,87 @@ int main(int argc, char** argv) {
                   holds ? "PASS" : "FAIL", mode.name, learned[1][0], learned[1][1], learned[1][2], sun_off * 100.0, learned[0][0], learned[0][1], learned[0][2],
                   learned[3][0], learned[3][1], learned[3][2], mean_off * 100.0);
       if (!holds) ++failures;
+
+      // 15b. The fill without the cells' light (CACHE_BASES_ONLY) beside the whole one. Cells by their key: a slot is whoever came first's.
+      struct Cell {
+        std::array<float, 4> radiance = {};
+        std::array<uint32_t, 2> albedo = {};
+        bool operator==(const Cell&) const = default;
+      };
+      const auto cells_of = [&](const Cells& cells, std::map<uint32_t, Cell>* found) {
+        std::vector<uint32_t> keys(ENTRIES);
+        std::vector<std::array<float, 4>> radiance(ENTRIES);
+        std::vector<std::array<uint32_t, 2>> albedo(ENTRIES);
+        if (!read_buffer(cells.keys.Get(), &keys) || !read_buffer(cells.radiance.Get(), &radiance) || !read_buffer(cells.albedo.Get(), &albedo)) return false;
+        for (size_t entry = 0; entry < ENTRIES; ++entry) {
+          if (keys[entry] != 0) (*found)[keys[entry]] = {.radiance = radiance[entry], .albedo = albedo[entry]};
+        }
+        return true;
+      };
+      // How many of `wanted`'s cells `got` holds otherwise, or not at all.
+      const auto light_off = [](const std::map<uint32_t, Cell>& wanted, const std::map<uint32_t, Cell>& got) {
+        return std::ranges::count_if(wanted, [&](const auto& entry) {
+          const auto found = got.find(entry.first);
+          return found == got.end() || found->second.radiance != entry.second.radiance;
+        });
+      };
+      std::map<uint32_t, Cell> whole_cells;
+      std::map<uint32_t, Cell> fresh_five;
+      std::map<uint32_t, Cell> fresh_six;
+      CHECK(cells_of(whole, &whole_cells));
+      // Frames 5 and 6 add the same quarter of the texels as 1 and 2.
+      for (const auto& [number, fresh] : {std::pair{5u, &fresh_five}, std::pair{6u, &fresh_six}}) {
+        const Cells cells = empty_cells();
+        CHECK(run_frame(&cache_fill, &cache_resolve, cells, number));
+        CHECK(cells_of(cells, fresh));
+      }
+      struct Arm {
+        const char* name;
+        Pass* fill;
+        Pass* resolve;
+        bool must_fail;
+      };
+      for (const Arm& arm : {Arm{"", &bases_fill, &cache_resolve, false}, Arm{" CONTROL MUTANT_BASE_BY_LIGHT", &bases_fill, &resolve_by_light, true},
+                             Arm{" CONTROL MUTANT_BASES_NO_FIT", &bases_no_fit, &cache_resolve, !mode.ambient_paths},
+                             Arm{" CONTROL MUTANT_OLD_LIGHT_STAYS", &bases_fill, &resolve_old_light, true}}) {
+        // From nothing: the same cells, base colours and learned lighting, no light; the whole fill on top starts as from nothing.
+        const Cells cells = empty_cells();
+        std::map<uint32_t, Cell> bases_cells;
+        std::map<uint32_t, Cell> after;
+        std::array<std::array<float, 4>, 5> bases_learned = {};
+        CHECK(run_frame(arm.fill, arm.resolve, cells, 1));
+        CHECK(cells_of(cells, &bases_cells));
+        CHECK(read_buffer(cells.kept.Get(), &bases_learned));
+        CHECK(run_frame(&cache_fill, arm.resolve, cells, 5));
+        CHECK(cells_of(cells, &after));
+        const auto colour_off = std::ranges::count_if(whole_cells, [&](const auto& entry) {
+          const auto found = bases_cells.find(entry.first);
+          return found == bases_cells.end() || found->second.albedo != entry.second.albedo;
+        });
+        const auto lit = std::ranges::count_if(bases_cells, [](const auto& entry) { return entry.second.radiance != std::array<float, 4>{}; });
+        const bool same_learned = std::memcmp(learned.data(), bases_learned.data(), sizeof(learned)) == 0;
+        const auto after_off = light_off(fresh_five, after);
+        // After a whole fill: the light of the cells seen without one goes, and the next whole fill's is that frame's alone.
+        const Cells turned = empty_cells();
+        std::map<uint32_t, Cell> turned_cells;
+        std::map<uint32_t, Cell> turned_after;
+        CHECK(run_frame(&cache_fill, arm.resolve, turned, 1));
+        CHECK(run_frame(arm.fill, arm.resolve, turned, 2));
+        CHECK(cells_of(turned, &turned_cells));
+        CHECK(run_frame(&cache_fill, arm.resolve, turned, 6));
+        CHECK(cells_of(turned, &turned_after));
+        const auto old_light = std::ranges::count_if(fresh_six, [&](const auto& entry) {
+          const auto found = turned_cells.find(entry.first);
+          return found == turned_cells.end() || found->second.radiance != std::array<float, 4>{};
+        });
+        const auto turned_off = light_off(fresh_six, turned_after);
+        const bool same = !whole_cells.empty() && bases_cells.size() == whole_cells.size() && colour_off == 0 && lit == 0 && same_learned && after_off == 0 && old_light == 0 && turned_off == 0;
+        const bool right = same != arm.must_fail;
+        std::printf("%s 15b the bases alone %s%s: %zu cells (%zu), %lld other base colours, %lld with light, the learned lighting %s, %lld off after; %lld of %zu keep old light, %lld off after\n",
+                    right ? "PASS" : "FAIL", mode.name, arm.name, bases_cells.size(), whole_cells.size(), static_cast<long long>(colour_off), static_cast<long long>(lit),
+                    same_learned ? "the same bits" : "DIFFERS", static_cast<long long>(after_off), static_cast<long long>(old_light), fresh_six.size(), static_cast<long long>(turned_off));
+        if (!right) ++failures;
+      }
     }
 
     Pass seen;

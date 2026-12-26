@@ -136,6 +136,7 @@
 #endif
 #include "rt_bounce.h"            // dxc -Fh (build.ps1)
 #include "rt_bounce_omm.h"        // dxc -Fh (build.ps1)
+#include "rt_cache_bases.h"       // dxc -Fh (build.ps1)
 #include "rt_cache_fill.h"        // dxc -Fh (build.ps1)
 #include "rt_cache_fill_omm.h"    // dxc -Fh (build.ps1)
 #include "rt_cache_resolve.h"     // dxc -Fh (build.ps1)
@@ -1961,7 +1962,7 @@ class RtScene12 {
         add_ahead(dxr12_ ? code_omm : code);
       };
       for (const std::span<const unsigned char> code : std::initializer_list<std::span<const unsigned char>>{
-               RT_SCENE_DATA, RT_PLACE, RT_PLACE_MATERIALS, RT_MATERIAL_DRAWS, RT_KEPT_BOXES, RT_TLAS_INSTANCES, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
+               RT_SCENE_DATA, RT_PLACE, RT_PLACE_MATERIALS, RT_MATERIAL_DRAWS, RT_KEPT_BOXES, RT_TLAS_INSTANCES, RT_CACHE_BASES, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
                RT_GI_SPATIAL}) {
         add_ahead(code);
       }
@@ -2156,6 +2157,7 @@ class RtScene12 {
         || (!fog_pipeline_ && !MakePso(std::data(RT_FOG), std::size(RT_FOG), &fog_pipeline_))
         || (!lights_pipeline_ && !MakePso(std::data(RT_LIGHTS), std::size(RT_LIGHTS), &lights_pipeline_))
         || (!cache_fill_pipeline_ && !MakePso(std::data(RT_CACHE_FILL), std::size(RT_CACHE_FILL), &cache_fill_pipeline_))
+        || !MakePso(std::data(RT_CACHE_BASES), std::size(RT_CACHE_BASES), &cache_bases_pipeline_)
         || !MakePso(std::data(RT_CACHE_RESOLVE), std::size(RT_CACHE_RESOLVE), &cache_resolve_pipeline_)
         || !MakePso(std::data(RT_REFLECT_FILTER), std::size(RT_REFLECT_FILTER), &reflect_filter_pipeline_)
         || FAILED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(descriptors_.GetAddressOf())))
@@ -6615,6 +6617,7 @@ class RtScene12 {
   // A stem's pipeline from `code` (a compute shader's DXIL, checked by rt_serve.h; empty: the base build's again), made with
   // the scene's root signature: rt_trace, rt_bounce, rt_path, rt_reflect, rt_reuse, rt_reflect_reservoir, rt_fog, rt_lights,
   // rt_cache_fill (their DXR 1.2 builds where Dxr12()), rt_scene_data, rt_place, rt_cache_resolve. False: `why`.
+  // rt_cache_fill runs only where a pass asks the screen's light (RENODX_TW_TEST_SCREEN_LIGHT=1: in every frame).
   // SwapStem's stems and their pipelines (the first nine: DXR 1.2 builds where Dxr12(), their headers' _omm; under X18's
   // control the first eight: rt_cache_fill's DXR 1.1 build runs, UseStem names it so). Not for rt_path.hlsli's
   // CONTROL_TEMPORAL_U58 controls (a whole control helper only: one swapped stem would write or read the ray starts at
@@ -8862,7 +8865,38 @@ class RtScene12 {
         // Path-Traced Ambient's own sky at the bounce texels, with the game's sun light (rt_path.hlsli ScreenSky): this frame's
         // paths write set sky_parity_ (turned after them); the light the screen's surfaces send back reads the other, the
         // last paths', at these texels (sky_size, sky_history above).
-        const bool sky_written = path_traced && (flags & PATH_AMBIENT) != 0 && (flags & PATH_SUN_LIGHT) != 0 && EnsureHistory(HISTORY_SKY, frame, std::max(shared.rt_bounce_scale, 1u));
+        // Only in frames whose passes can ask what the surfaces on the screen send back (rt_path.hlsli SeenDiffuseLight): this sky and the
+        // own radiance cache's light. With SHaRC and in ReSTIR PT none does [NV: RTXPT 1.9.0 PathTracerHandleHit.hlsli:357-376: a hit asks
+        // SHaRC; dxvk-remix a437ee8 integrator_indirect.slangh:1024: the screen's light at a hit only without NRC and SHaRC]. A pass that
+        // asked all the same (screen_light_frame_) has both again from the next frame on: that one frame takes the open sky and dark cells,
+        // and the next frame's cells start from the open sky (CACHE_BLEND).
+        const bool asks_sharc = sharc_path_pipeline_ && !sharc_refused_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0;
+#if defined(RENODX_REFERENCE)
+        constexpr bool screen_light = true;  // rt_reference.hlsli asks in every mode
+#else
+#if defined(RENODX_RECORDER)
+        // RENODX_TW_TEST_SCREEN_LIGHT=1 / 0 (tests): always / only where a pass asks. Unset: a take holds both for the plays without
+        // SHaRC; a play goes by what asks, from its first frame on (its reflections read no SHaRC without RENODX_TW_SHARC_REFLECTIONS).
+        static const std::optional<bool> screen_light_test = [] {
+          std::array<wchar_t, 16> value = {};
+          return (GetEnvironmentVariableW(L"RENODX_TW_TEST_SCREEN_LIGHT", value.data(), static_cast<DWORD>(value.size())) != 0) ? std::optional(_wtoi(value.data()) != 0)
+                                                                                                                               : std::nullopt;
+        }();
+        if (path_traced && screen_light_frame_ == UINT32_MAX) {
+          screen_light_frame_ = frame;
+        }
+        const bool light_always = screen_light_test.value_or(playback_.requests.empty());
+#else
+        constexpr bool light_always = false;
+#endif
+#if defined(CONTROL_NO_SCREEN_LIGHT)  // tests only
+        const bool screen_light = !path_traced;
+#else
+        const bool screen_light = light_always || !path_traced || (!pt_module && !asks_sharc)
+                                  || (screen_light_frame_ != UINT32_MAX && screen_light_frame_ + 2 >= frame);
+#endif
+#endif
+        const bool sky_written = screen_light && path_traced && (flags & PATH_AMBIENT) != 0 && (flags & PATH_SUN_LIGHT) != 0 && EnsureHistory(HISTORY_SKY, frame, std::max(shared.rt_bounce_scale, 1u));
         if (own_sky_[0] && (flags & PATH_SUN_LIGHT) != 0) {
           if (sky_parity_ != 0) flags |= PATH_SKY_PARITY;
           if (sky_history) flags |= PATH_SKY_HISTORY;
@@ -9217,7 +9251,7 @@ class RtScene12 {
         // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a render pixel of each
         // sharc_downscale x sharc_downscale) and resolve, once a frame, by the paths' request (sharc_frame_), then the paths and the
         // reflections read it (their SHaRC variants).
-        bool sharc = sharc_path_pipeline_ && !sharc_refused_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0 && !(reflections && test_rows);
+        bool sharc = asks_sharc && !(reflections && test_rows);
 #if defined(RENODX_RECORDER)
         // A play's reflections only with RENODX_TW_SHARC_REFLECTIONS=<n>[,held|,cleared]: their variant of October hung the GPU at 4K, so
         // these run by the climb alone until they passed it. They read from the n-th frame after the cache's last clear on; `held`:
@@ -9531,6 +9565,7 @@ class RtScene12 {
           }
           const bool torches_same = std::exchange(pt_torches_real_, torches_real) == torches_real;  // kept in every frame, whatever else says
           pt_frame.lobes = lobes_sent;
+          pt_frame.sky_unread = !sky_written;
           pt_frame.shine_whole = lobes_sent && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0;
           pt_frame.history = torches_same && pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_ && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
@@ -9599,7 +9634,7 @@ class RtScene12 {
           const uint32_t fill_width = (from_light ? constants.bounce_width : width) / 2 + 1;
           const uint32_t fill_height = (from_light ? constants.bounce_height : height) / 2 + 1;
           Mark(list, L"radiance cache");
-          list->SetPipelineState(hits_build(cache_fill_pipeline_.Get()));
+          list->SetPipelineState((from_light && !screen_light) ? cache_bases_pipeline_.Get() : hits_build(cache_fill_pipeline_.Get()));
           list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, cache_owners_->GetGPUVirtualAddress());
           list->Dispatch((fill_width + 7) / 8, (fill_height + 7) / 8, 1);
           list->ResourceBarrier(1, &uav_barrier);
@@ -9830,6 +9865,11 @@ class RtScene12 {
         if (reflections) {
           sharc = sharc && sharc_buffers_[0] && sharc_uncleared_ == 0 && (sharc_held || frame - sharc_frame_ <= 1u);
         }
+#if defined(RENODX_RECORDER)
+        // RENODX_TW_TEST_NO_SHARC_MEMORY=1 (tests): as if its buffers could not be made.
+        static const bool sharc_refused = GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_SHARC_MEMORY", nullptr, 0) != 0;
+        sharc = sharc && !sharc_refused;
+#endif
         for (size_t index = 0; index < sharc_buffers_.size() && sharc; ++index) {
           const ID3D12Resource* const kept = sharc_buffers_[index].Get();
           sharc = GrowBuffer(std::addressof(sharc_buffers_[index]), uint64_t{SHARC_ENTRIES} * SHARC_STRIDES[index]);
@@ -10298,6 +10338,12 @@ class RtScene12 {
           list->SetPipelineState(bounce_pipeline);
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
         }
+        // These paths asked what the screen's surfaces send back (screen_light): the older ReSTIR GI looks at its hits again (rt_sharc_path.hlsli
+        // `relit`, rt_path.hlsli Validate), the probe names it.
+        if (path_traced
+            && (probe_frame || (!pt_module && (!sharc || (reuse && !gi_rtxdi) || (constants.sharc_flags & SHARC_SCREEN_FIRST) != 0)))) {
+          screen_light_frame_ = frame;
+        }
         if (sky_written) {
           sky_frame_ = frame;
           sky_parity_ ^= 1u;
@@ -10662,6 +10708,12 @@ class RtScene12 {
         }
 #endif
         ProfileStamp(list, slot_index, 2);
+#if !defined(CONTROL_NO_REFLECTION_ASK)  // tests only
+        // So do the reflections (Own ReSTIR's reservoirs too) without SHaRC, or without this frame's light buffer.
+        if ((flags & PATH_REFLECTIONS) != 0 && (!sharc || !final_light)) {
+          screen_light_frame_ = frame;
+        }
+#endif
         // The reflections' build that reads SHaRC, taken at its first use (Initialize made it ahead); without it (said) the own cache's.
         const auto reflect_build = [&](const ComPtr<ID3D12PipelineState>& own) {
 #if defined(RENODX_RECORDER)
@@ -10693,6 +10745,9 @@ class RtScene12 {
             if (twin->state) return twin->state.Get();
           }
 #endif
+          if (sharc && (flags & PATH_REFLECTIONS) != 0) {
+            screen_light_frame_ = frame;
+          }
           return own.Get();
         };
         if (sharc && reflections) {
@@ -17074,7 +17129,15 @@ class RtScene12 {
             return false;
           }
         }
+        // The paths write through these views in the frames that keep no sky too (screen_light): no list on the GPU may still use them.
+        if (!WaitFor(own_value_)) {
+          own_sky_ = {};
+          return false;
+        }
         for (UINT set = 0; set < 2; ++set) Written(own_sky_[set].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, OWN_SKY + set);
+        if (details_) {
+          slow_report_ += std::format("{}[TW ray tracing] The own sky's history made at frame {}.", (slow_report_.empty() ? "" : "\n"), frame);
+        }
         sky_frame_ = UINT32_MAX;
         return true;
       case HISTORY_RATIO:
@@ -17727,7 +17790,7 @@ class RtScene12 {
 
   // The history an effect left unused for `unused_frames` given back once the GPU is past this request, logged. Its views are null at
   // once: a trace has waited for its slot's last request, SLOTS before it, so with a trace and a Light Bounce in the last frame the GPU
-  // is past every list of the frame before that.
+  // is past every list of the frame before that. (The own sky's the paths write then too: it waits.)
   void ExpireHistory(uint32_t frame, uint32_t unused_frames) {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC null_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     const auto release = [&](const char* effect, std::initializer_list<ComPtr<ID3D12Resource>*> textures, std::initializer_list<UINT> written) {
@@ -17790,7 +17853,7 @@ class RtScene12 {
       gi_views_written_ = false;
       gi_frame_ = UINT32_MAX;
     }
-    if (own_sky_[0] && unused(HISTORY_SKY)) release("own sky's", {std::addressof(own_sky_[0]), std::addressof(own_sky_[1])}, {OWN_SKY, OWN_SKY + 1});
+    if (own_sky_[0] && unused(HISTORY_SKY) && WaitFor(own_value_)) release("own sky's", {std::addressof(own_sky_[0]), std::addressof(own_sky_[1])}, {OWN_SKY, OWN_SKY + 1});
     // Torch Light in Path-Traced GI's torch light: its row's paths' frame (no history kind of its own).
     if (torch_irradiance_ && (torch_light_frame_ == UINT32_MAX || torch_light_frame_ + unused_frames < frame)) {
       release("torch light's", {std::addressof(torch_irradiance_)}, {TORCH_IRRADIANCE});
@@ -28241,6 +28304,7 @@ class RtScene12 {
   std::array<uint32_t, 3> reuse_size_ = {};  // the bounce's size and scale they are at
   std::array<ComPtr<ID3D12Resource>, 2> own_sky_;  // Path-Traced Ambient's own sky at the bounce texels (rt_path.hlsli ScreenSky)
   uint32_t sky_frame_ = UINT32_MAX;          // the frame the paths last wrote it in
+  uint32_t screen_light_frame_ = UINT32_MAX;  // the last frame a pass asked what the surfaces on the screen send back
   uint32_t sky_parity_ = 0;                  // the set the next paths write
   std::array<uint32_t, 3> sky_size_ = {};    // the bounce's size and scale it is at
   // Torch and Fire Shadows from the Light Bounce (rt_path.hlsli ReuseTexel, rt_lights): the ratio's two sets at the bounce
@@ -28256,6 +28320,7 @@ class RtScene12 {
   uint32_t reflect_parity_ = 0;          // this frame's set
   std::array<uint32_t, 2> reflect_size_ = {};  // the render size they are at
   ComPtr<ID3D12PipelineState> cache_fill_pipeline_;
+  ComPtr<ID3D12PipelineState> cache_bases_pipeline_;  // the fill without the cells' light (CACHE_BASES_ONLY)
   ComPtr<ID3D12PipelineState> cache_resolve_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_filter_pipeline_;
   // Its twin for an add-on whose specular occlusion is R16_FLOAT (the environment's; REFLECT_WHOLE_FORM, R-2322 Y13), made
