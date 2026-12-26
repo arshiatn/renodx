@@ -1871,6 +1871,10 @@ inline ID3D11Buffer* LightingWithout(ID3D11DeviceContext* native, ID3D11Buffer* 
     native->CopyResource(copy->constants.Get(), copy->changed.Get());
     copy->frame = runtime.frame;
     copy->source = game_lighting;
+    // A copy made of this one holds the numbers before.
+    for (DeviceObjects::LightingCopy* const further : {&objects.no_ambient_cube, &objects.no_environment}) {
+      if (further->source.Get() == copy->constants.Get()) further->source.Reset();
+    }
   }
   return copy->constants.Get();
 }

@@ -2921,12 +2921,18 @@ int main(int argc, char** argv) {
       const bool cube_alone = left_out(no_cube, false, true) && !left_out(no_cube, true, false);
       const bool environment_alone = left_out(core::internal::WithoutEnvironment(immediate.Get(), game.Get()), true, false);
       const bool both = left_out(core::internal::WithoutEnvironment(immediate.Get(), no_cube), true, true);
+      // Another lighting buffer of the game's in the same frame, without both: the second copy is made of the first one again.
+      for (float& number : numbers) number += 100.f;
+      ComPtr<ID3D11Buffer> other_game;
+      CHECK(SUCCEEDED(device->CreateBuffer(&numbers_desc, &data, &other_game)));
+      const bool both_of_other = left_out(core::internal::WithoutEnvironment(immediate.Get(), core::internal::WithoutAmbientCube(immediate.Get(), other_game.Get())), true, true);
+      for (float& number : numbers) number -= 100.f;
       const bool alone_again = left_out(core::internal::WithoutEnvironment(immediate.Get(), game.Get()), true, false);
       core::internal::ambient_cube = cube_before;
       runtime.objects.no_environment.source.Reset();
-      std::printf("4 the lighting without the cube %d, without the environment %d, without both %d, the first buffer again %d, the game's as it was %d\n", cube_alone ? 1 : 0,
-                  environment_alone ? 1 : 0, both ? 1 : 0, alone_again ? 1 : 0, left_out(game.Get(), false, false) ? 1 : 0);
-      CHECK(cube_alone && environment_alone && both && alone_again && left_out(game.Get(), false, false));
+      std::printf("4 the lighting without the cube %d, without the environment %d, without both %d, another buffer without both %d, the first buffer again %d, the game's as it was %d\n",
+                  cube_alone ? 1 : 0, environment_alone ? 1 : 0, both ? 1 : 0, both_of_other ? 1 : 0, alone_again ? 1 : 0, left_out(game.Get(), false, false) ? 1 : 0);
+      CHECK(cube_alone && environment_alone && both && both_of_other && alone_again && left_out(game.Get(), false, false));
     }
     sss::internal::extra_occlusion = nullptr;
     draw.callback_data = nullptr;

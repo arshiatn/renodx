@@ -2153,6 +2153,7 @@ class RtScene12 {
         add_query_ahead(RT_PATH_SHARC_ONE, RT_PATH_SHARC_ONE_OMM);
         add_query_ahead(RT_PATH_SHARC_GI, RT_PATH_SHARC_GI_OMM);
         add_query_ahead(RT_LATE_PATH_SHARC, RT_LATE_PATH_SHARC_OMM);
+        add_query_ahead(RT_LATE_REFLECT_SHARC, RT_LATE_REFLECT_SHARC_OMM);
         add_query_ahead(RT_SHARC_UPDATE, RT_SHARC_UPDATE_OMM);
         add_query_ahead(RT_SHARC_RESOLVE, RT_SHARC_RESOLVE_OMM);
         add_query_ahead(RT_SHARC_UPDATE_D3R2, RT_SHARC_UPDATE_D3R2_OMM);
@@ -11652,7 +11653,9 @@ class RtScene12 {
                                 .fog_lights = fog_ && fog_lights_ && (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0
                                               && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0});
 #endif
-        // The lobes' own normals for the one that denoises them: after every ray that reads the G-buffer's.
+        // The lobes' own normals for the one that denoises them: after this request's rays, which read the G-buffer's. The late
+        // requests' rays come behind it and ask these which way a pixel's surface looks (rt_path.hlsli SeenNow): bent at most to
+        // where the mirror leaves the triangle, and SEEN_FACE lets 75 degrees pass.
         if (environment && guides && guide_normals_writable_ && (raw || denoised_light)) {
           std::vector<D3D12_RESOURCE_BARRIER> written = {Transition(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)};
           if (specular_albedo_writable_) {
@@ -12545,9 +12548,10 @@ class RtScene12 {
       const auto trace_again = [&](const LatePaths& paths, uint64_t constants_place, ID3D12Resource* light, ID3D12Resource* motion, const auto& finish) {
         PathConstants path_constants = paths.constants;
         // A reflections request came between: its light buffer lies where the paths' prepared light did, which the screen's own answer
-        // needs unless it is worked out from the surface (rt_path.hlsli HitLight, SunLightGiven).
+        // needs unless it is worked out from the surface (rt_path.hlsli HitLight, SunLightGiven). The reflections' own constants name
+        // that buffer already.
         constexpr uint32_t WORKED_OUT = PATH_KEEP_LIGHT | PATH_SUN_LIGHT;
-        if (light_final_frame_ == traced.frame && (path_constants.flags & WORKED_OUT) != WORKED_OUT) {
+        if (light_final_frame_ == traced.frame && (path_constants.flags & PATH_LIGHT_FINAL) == 0u && (path_constants.flags & WORKED_OUT) != WORKED_OUT) {
           path_constants.flags = (path_constants.flags & ~PATH_LIGHT) | PATH_LIGHT_FINAL;
         }
         // Last frame's places as they are now: that request may have put the water's over them.
