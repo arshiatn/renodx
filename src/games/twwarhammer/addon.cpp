@@ -1902,7 +1902,11 @@ constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0xFA658C01, 0x6FF808D1, 
 // display-sized targets, so below 100% into their render share; the ocean reads them at the uv its vertex shader projects,
 // the sun (slm) and the campaign's planes through g_overlay_view_projection: no camera chain view_share finds. Their share
 // only while the overlay is display-sized or a halving (else as at 100%). Census: tools/tw/round_notes/bugs_1117/bug4_census.py.
-constexpr std::array<twattila::view_share::RegionRead, 33> RENDER_SCALE_READS = {{
+constexpr std::array<twattila::view_share::RegionRead, 35> RENDER_SCALE_READS = {{
+    // The water refraction, a half-size pass drawn whole (its readers: view_share::REFRACTION_TEXTURES): bent reads end at its
+    // edge as at 100%, not in the part the render scale leaves undrawn.
+    {.shader_hash = 0xAF922A59, .slots = 0b11, .whole = true},  // 3 channels
+    {.shader_hash = 0xE97DC3A0, .slots = 0b1, .whole = true},  // 4 channels
     {.shader_hash = 0x404B4343, .slots = 0b11},  // shadow depth analysis
     // environment_specular_light ps40_copy: the SSR resolve's output (display-size, the view in its share) added to the scene
     // at the render viewport (ATN's DLSS Performance / Ultra Performance traces, 2026-11-14 03:30).
@@ -2828,7 +2832,7 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit,
                                                         .capture_pixel_shader = __motion_capture,
                                                         .rigid_compute_shader = __motion_rigid},
-                                   RENDER_SCALE_READS, {}, FULL_DEPTH_SHADERS, {},
+                                   RENDER_SCALE_READS, {}, FULL_DEPTH_SHADERS, twattila::view_share::REFRACTION_TEXTURES,
                                    {
                                        .value_hashes = {0x230F2241, 0x27AF3D62, 0x2B3F8DC8, 0xC601C862, 0xCF0C5118, 0x9547FB5E, 0x1CE77E85,
                                                         0x4324BBE8, 0xA14D4C74, 0xA359A234, 0xB8F4B964, 0xD275C403, 0x9C8E40E6, 0x7759B956,

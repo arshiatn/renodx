@@ -2444,7 +2444,11 @@ constexpr std::array<twattila::water_effects::WaterShader, 84> WATER_SHADERS = {
 // display-sized targets, so below 100% into their render share; the ocean reads them at the uv its vertex shader projects,
 // the sun (slm) and the campaign's planes through g_overlay_view_projection: no camera chain view_share finds. Their share
 // only while the overlay is display-sized or a halving (else as at 100%). Census: tools/tw/round_notes/bugs_1117/bug4_census.py.
-constexpr std::array<twattila::view_share::RegionRead, 50> RENDER_SCALE_READS = {{
+constexpr std::array<twattila::view_share::RegionRead, 52> RENDER_SCALE_READS = {{
+    // The water refraction, a half-size pass drawn whole (its readers: view_share::REFRACTION_TEXTURES): bent reads end at its
+    // edge as at 100%, not in the part the render scale leaves undrawn.
+    {.shader_hash = 0xF5100D9F, .slots = 0b1, .whole = true},  // 4 channels
+    {.shader_hash = 0x14429C99, .slots = 0b110, .whole = true},  // 3 channels
     {.shader_hash = 0x57E5140E, .slots = 0b111, .size_slot = 1},  // glow bright pass
     {.shader_hash = 0x03B9CEFE, .slots = uint64_t{1} << 12},     // building water, shadows (ps_4_1)
     {.shader_hash = 0x9D28319F, .slots = uint64_t{1} << 12},     // building water, shadows
@@ -3438,7 +3442,7 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit,
                                                         .capture_pixel_shader = __motion_capture,
                                                         .rigid_compute_shader = __motion_rigid},
-                                   RENDER_SCALE_READS, {}, FULL_DEPTH_SHADERS, {},
+                                   RENDER_SCALE_READS, {}, FULL_DEPTH_SHADERS, twattila::view_share::REFRACTION_TEXTURES,
                                    {
                                        // Also the point light's and the AO's (g_viewport_offset_scale, g_Resolution: their
                                        // 100% values below 100%, assumed until a trace lists them), the particles' PS

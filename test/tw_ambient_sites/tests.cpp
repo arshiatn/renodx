@@ -245,6 +245,8 @@ static ViewShare ViewShareOf(const std::string& text) {
                        .chains = text.find("SetViewportChains(true)") != std::string::npos};
   if (text.find("view_share::WHOLE_TEXTURES,") != std::string::npos) {
     view_share.whole.assign(view_share_patch::WHOLE_TEXTURES.begin(), view_share_patch::WHOLE_TEXTURES.end());
+  } else if (text.find("view_share::REFRACTION_TEXTURES,") != std::string::npos) {
+    view_share.whole.assign(view_share_patch::REFRACTION_TEXTURES.begin(), view_share_patch::REFRACTION_TEXTURES.end());
   }
   std::smatch match;
   if (std::regex_search(text, match, std::regex(R"(SetTargetSizes\(std::array<const char\*, \d+>\{([^}]*)\}\))"))) {

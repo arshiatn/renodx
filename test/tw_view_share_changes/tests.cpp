@@ -12,6 +12,8 @@
 //    the base's (the CONTROL: the base's own count, listed per shader). Render-space textures (G-buffer, depth, scene: by
 //    name, and the region slots) random pictures top-left of a 3x texture, their edge texels beyond; whole textures and the
 //    rest the same random picture at both scales; integers 1, other constants random, matrices identity-like.
+// Each game: its RENDER_SCALE_READS rows are read (never 0), and Warhammer to Pharaoh bend as many whole pictures as counted, both
+//    passes that make them drawn whole.
 // Classes: FIXED (base apart, new 0), BETTER, SAME, WORSE (a failure).
 // CHANGES_GAME=<folder>: that game alone; CHANGES_HASH=<hash>: that shader alone, both disassemblies printed.
 // tests.exe <repo> <dumps folder>
@@ -37,6 +39,7 @@
 #include <regex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "../part_names.hpp"
@@ -62,12 +65,12 @@ static std::string ReadText(const std::filesystem::path& path) {
   return {bytes.begin(), bytes.end()};
 }
 
-// The text of `name = {{ ... }};` in `text` (empty when not there).
+// The text of `name = {{ ... }};` in `text`, or of `name = WithTwins<...>(...{{ ... }});` (empty when not there).
 static std::string Block(const std::string& text, const std::string& name) {
-  const size_t at = text.find(name + " = {");
+  const size_t at = std::min(text.find(name + " = {"), text.find(name + " = WithTwins<"));
   if (at == std::string::npos) return {};
-  const size_t end = text.find("}};", at);
-  return text.substr(at, end - at + 3);
+  const size_t end = std::min(text.find("}};", at), text.find("}});", at));
+  return (end == std::string::npos) ? std::string() : text.substr(at, end - at + 3);
 }
 
 // Each `{<prefix>...}` entry of a block, its braces matched.
@@ -498,6 +501,12 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
   return t_bed.Sample(s_point, position.xy * g_screen_size.zw + wave.xz * 0.02f * min(height, 3.f));
 }
 )";
+  constexpr const char* LAKE = R"(  const float height = max(world.y - t_depth.SampleLevel(s_point, position.xy * g_screen_size.zw, 0.f), 0.f);
+  const float2 still = position.xy * g_screen_size.zw;
+  const float2 bent = still + wave.xz * 0.02f * min(height, 3.f);
+  return t_bed.Sample(s_point, t_depth.SampleLevel(s_point, world.zw, 0.f) < world.w ? still : bent);
+}
+)";
   constexpr const char* TAPS = R"(  const float2 uv = position.xy * g_screen_size.zw;
   return t_bed.Sample(s_point, uv + world.xy * 0.01f) + t_bed.Sample(s_point, uv + float2(0.002f, 0.001f)) * wave.x;
 }
@@ -510,6 +519,7 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
     uint32_t offset = 0;
   };
   for (const SiteCase& site_case : {SiteCase{.name = "march, texel addresses", .source = std::string(MARCH) + TEXEL_ADDRESSES + AGAIN, .ndc = 1, .projected = 2},
+                                    SiteCase{.name = "a lake's bed, bent or still", .source = std::string(WATER) + LAKE, .ndc = 0, .projected = 0, .offset = 1},
                                     SiteCase{.name = "march, sampled", .source = std::string(MARCH) + SAMPLED + AGAIN, .ndc = 2, .projected = 1},
                                     SiteCase{.name = "march footprint", .source = std::string(MARCH) + FOOTPRINT + AGAIN, .ndc = 3, .projected = 1},
                                     SiteCase{.name = "a river's bed", .source = std::string(WATER) + RIVER, .ndc = 0, .projected = 0, .offset = 1},
@@ -559,6 +569,9 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
     const auto cso = dumps / (std::string("dump_shader_") + game + "_pack") / "cso";
     std::vector<std::string> whole;
     if (text.find("view_share::WHOLE_TEXTURES,") != std::string::npos) whole.assign(view_share_patch::WHOLE_TEXTURES.begin(), view_share_patch::WHOLE_TEXTURES.end());
+    // The base read these at the draw's share: its pictures are apart from 100% here.
+    const std::vector<std::string> base_whole = whole;
+    if (text.find("view_share::REFRACTION_TEXTURES,") != std::string::npos) whole.assign(view_share_patch::REFRACTION_TEXTURES.begin(), view_share_patch::REFRACTION_TEXTURES.end());
     std::vector<std::string> target_sizes;
     if (text.find("SetTargetSizes(") != std::string::npos) target_sizes.emplace_back("inv_rt_size");
     const bool chains = text.find("SetViewportChains(true)") != std::string::npos;
@@ -581,13 +594,15 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
     }
     const auto suns = Entries(Block(text, "LIGHT_BOUNCE_DRAWS"), "{.shader_hash = 0x");
     const auto waters = Entries(Block(text, "WATER_SHADERS"), "{.hash = 0x");
+    const auto region_rows = Entries(Block(text, "RENDER_SCALE_READS"), "{.shader_hash = 0x");
     std::vector<std::pair<uint32_t, uint64_t>> region_reads;
-    for (const auto& entry : Entries(Block(text, "RENDER_SCALE_READS"), "{.shader_hash = 0x")) {
+    for (const auto& entry : region_rows) {
       uint64_t slots = Field(entry, "slots", 0);
       if (std::smatch match; std::regex_search(entry, match, std::regex("uint64_t\\{1\\} << (\\d+)"))) slots = uint64_t{1} << std::stoul(match[1]);
       region_reads.emplace_back(Hash(entry), slots);
     }
     uint32_t shaders = 0, changed = 0, fixed = 0, better = 0, same = 0, worse = 0, unreached = 0;
+    uint32_t bent = 0;  // shaders that bend a whole picture
     const int game_failures = failures;
     for (const auto& entry : std::filesystem::directory_iterator(cso)) {
       const std::string file = entry.path().filename().string();
@@ -600,7 +615,8 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
       for (const auto& [read_hash, read_slots] : region_reads) slots |= (read_hash == hash) ? read_slots : 0;
       const auto program = twattila::dxbc::Read(code);
       const auto after = view_share_patch::Patch(code, view_share_patch::Reflect(code, program, whole, target_sizes), slots, chains);
-      const auto before = view_share_base::Patch(code, view_share_base::Reflect(code, program, whole, target_sizes), slots, chains);
+      const auto before = view_share_base::Patch(code, view_share_base::Reflect(code, program, base_whole, target_sizes), slots, chains);
+      bent += (after.whole != 0 && after.offset != 0) ? 1 : 0;
       if (after.code == before.code) continue;
       ++changed;
       const auto& old_code = before.code.empty() ? code : before.code;
@@ -736,6 +752,17 @@ float4 main(float4 position : SV_Position, float4 world : TEXCOORD0) : SV_Target
       std::printf("%s; 33%% against 100%%: base %llu, new %llu apart (CONTROL: the base's): %s %s%s\n", line.c_str(),
                   static_cast<unsigned long long>(old_apart), static_cast<unsigned long long>(new_apart), verdict, ok ? "ok" : "FAIL", notes.c_str());
     }
+    // Every water that bends the refraction's picture (counted in the listings by two readers), and both its passes drawn whole: the
+    // names without the passes would show the bed 1 / share too large.
+    constexpr std::array<std::pair<std::string_view, uint32_t>, 4> BENT_WATERS = {{{"twwarhammer", 28}, {"twwarhammer2", 65}, {"twtroy", 54}, {"twpharaohdynasties", 72}}};
+    const auto whole_passes = std::ranges::count_if(region_rows, [](const std::string& row) { return Field(row, "whole", 0) != 0; });
+    bool tables_ok = !region_rows.empty();
+    for (const auto& [name, count] : BENT_WATERS) {
+      if (name == game_name && only_hash == nullptr) tables_ok = tables_ok && bent == count && whole_passes == 2;
+    }
+    failures += tables_ok ? 0 : 1;
+    std::printf("%s: %zu region rows, %u waters bend a whole picture, %d whole passes: %s\n", game, region_rows.size(), bent,
+                static_cast<int>(whole_passes), tables_ok ? "ok" : "FAIL");
     total_changed += changed;
     total_shaders += shaders;
     std::printf("%s: %u pixel shaders, %u changed: %u FIXED, %u BETTER, %u SAME (%u both exact here), %u WORSE; %d failed\n\n", game, shaders,

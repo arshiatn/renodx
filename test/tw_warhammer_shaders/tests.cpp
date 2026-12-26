@@ -2858,7 +2858,7 @@ static void TestRaycast(const std::string& dump) {
     CHECK(false, "raycast: 021D7515's bytes");
     return;
   }
-  // As the runtime patches it (view_share::OnCreatePipeline with Warhammer's Install: no region reads, no whole textures,
+  // As the runtime patches it (view_share::OnCreatePipeline with Warhammer's Install: none of its region reads or whole textures,
   // SetViewportChains(true)).
   const twattila::dxbc::Program program = twattila::dxbc::Read(game);
   const auto patched = view_share_patch::Patch(game, view_share_patch::Reflect(game, program), 0, true);

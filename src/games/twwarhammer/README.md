@@ -5,7 +5,7 @@
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: objects the game tessellates then
   had no shadow under ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more. (Not run in game.)
 - Fixed: below 100 % render scale (every DLSS mode but DLAA) what lies under rivers, lakes and the sea wobbled too far with the
-  waves, twice as far at Performance. It moves as at 100 % now. (Not run in game.)
+  waves, twice as far at Performance. It moves as at 100 % now, up to the right and bottom edge of the screen. (Not run in game.)
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
   one side. (Not run in game.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in

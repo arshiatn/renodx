@@ -341,7 +341,10 @@ inline Source Classify(const std::vector<Instruction>& code, size_t index, uint3
 
 // Whether temp `reg`'s `components` written at `index` are read as a texture read's coordinate before being written
 // again.
-inline bool ReadAsCoordinate(const std::vector<Instruction>& code, size_t index, uint32_t reg, uint32_t components) {
+// `through_copies`: also what a mov or movc hands on (the seas and lakes of Troy and Pharaoh choose between the bent and the still uv
+// before their one read of the bed).
+inline bool ReadAsCoordinate(const std::vector<Instruction>& code, size_t index, uint32_t reg, uint32_t components,
+                             bool through_copies = false) {
   for (size_t at = index + 1; at < code.size(); ++at) {
     const Instruction& instruction = code[at];
     if (IsTextureRead(instruction.opcode) && instruction.operands.size() > 1 && instruction.operands[1].type == TYPE_TEMP
@@ -352,6 +355,18 @@ inline bool ReadAsCoordinate(const std::vector<Instruction>& code, size_t index,
     }
     if (!instruction.operands.empty()) {
       const Operand& destination = instruction.operands[0];
+      if (through_copies && (instruction.opcode == OP_MOV || instruction.opcode == OP_MOVC) && destination.type == TYPE_TEMP
+          && destination.mode == 0 && !destination.relative) {
+        for (size_t source = (instruction.opcode == OP_MOVC ? 2 : 1); source < instruction.operands.size(); ++source) {
+          const Operand& copied = instruction.operands[source];
+          if (copied.type != TYPE_TEMP || copied.relative || copied.modified || copied.index[0] != reg) continue;
+          uint32_t copies = 0;
+          for (uint32_t component = 0; component < 4; ++component) {
+            if ((destination.select & (1u << component)) != 0 && (components & (1u << SourceComponent(copied, component))) != 0) copies |= 1u << component;
+          }
+          if (std::popcount(copies) == 2 && ReadAsCoordinate(code, at, destination.index[0], copies, true)) return true;
+        }
+      }
       if (destination.type == TYPE_TEMP && destination.mode == 0 && destination.index[0] == reg
           && (destination.select & components) == components) {
         return false;
@@ -621,7 +636,7 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
       const Operand& offset = instruction.operands[offset_operand];
       if (offset.type != TYPE_TEMP || offset.relative || offset.mode != 1
           || (!by_size && (compute || added.modified || (factor.type == TYPE_TEMP && is_place(factor)) || !is_place(added)))
-          || !ReadAsCoordinate(instructions, index, destination.index[0], destination.select) || is_place(offset)) {
+          || !ReadAsCoordinate(instructions, index, destination.index[0], destination.select, true) || is_place(offset)) {
         continue;
       }
       // Whether the offset was made from a texture read, however far back (a wave's normal: over a dozen instructions).
@@ -1207,6 +1222,8 @@ struct RegionRead {
 // (ssao.hlsl blur_y, read by the lights) and the water refraction's (waterrefraction.hlsl: s_terrain_refraction in rivers
 // and lakes, refraction_texture_sampler in ocean and the campaign's sea and lakes, s_refraction_sampler in ocean2).
 constexpr std::array<const char*, 4> WHOLE_TEXTURES = {"s_ssao", "s_terrain_refraction", "refraction_texture_sampler", "s_refraction_sampler"};
+// The water refraction's in Warhammer, Warhammer II, Troy and Pharaoh Dynasties (rivers and lakes; ocean, sea and lakes; ocean2).
+constexpr std::array<const char*, 3> REFRACTION_TEXTURES = {"t_terrain_refraction", "g_refraction_texture", "t_refraction_texture"};
 
 // A game whose shaders map their uvs to the viewport themselves (Pharaoh: uv x (g_viewport_dimensions.zw x
 // g_render_target_dimensions.xy) in its fog, shroud, sun shaders' SSEO and SSR ray cast, which the render scale's c29 then

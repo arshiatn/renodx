@@ -1531,7 +1531,11 @@ constexpr std::array<twattila::water_effects::WaterShader, 68> WATER_SHADERS = {
 // display-sized targets, so below 100% into their render share; the ocean reads them at the uv its vertex shader projects,
 // the sun (slm) and the campaign's planes through g_overlay_view_projection: no camera chain view_share finds. Their share
 // only while the overlay is display-sized or a halving (else as at 100%). Census: tools/tw/round_notes/bugs_1117/bug4_census.py.
-constexpr std::array<twattila::view_share::RegionRead, 42> RENDER_SCALE_READS = {{
+constexpr std::array<twattila::view_share::RegionRead, 44> RENDER_SCALE_READS = {{
+    // The water refraction, a half-size pass drawn whole (its readers: view_share::REFRACTION_TEXTURES): bent reads end at its
+    // edge as at 100%, not in the part the render scale leaves undrawn.
+    {.shader_hash = 0x1321F054, .slots = 0b1, .whole = true},  // 4 channels
+    {.shader_hash = 0xE1B8AD21, .slots = 0b110, .whole = true},  // 3 channels
     {.shader_hash = 0x075C096D, .slots = 0b11},  // glow bright pass (after DLSS)
     // ocean: the colour overlays.
     {.shader_hash = 0x08F4ABBA, .slots = 0b110000000000},  // ocean ps40_main_high (gather_4_1)
@@ -2228,7 +2232,7 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit,
                                                         .capture_pixel_shader = __motion_capture,
                                                         .rigid_compute_shader = __motion_rigid},
-                                   RENDER_SCALE_READS, {}, {}, {},
+                                   RENDER_SCALE_READS, {}, {}, twattila::view_share::REFRACTION_TEXTURES,
                                    {
                                        .value_hashes = {0x049C3CFB, 0x66D6229E, 0x76E178F0, 0x5B17424A, 0x0C12E608, 0x9DF1DC36, 0xD42C3523,
                                                         0x143A02ED, 0x563BA3E8, 0x018FED0C, 0x00645DA1, 0x934FE258, 0x516488AB, 0xA34C0DDA},

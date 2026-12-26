@@ -2150,7 +2150,11 @@ constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x22475965, 0x45A3B2DF, 
 // display-sized targets, so below 100% into their render share; the ocean reads them at the uv its vertex shader projects,
 // the sun (slm) and the campaign's planes through g_overlay_view_projection: no camera chain view_share finds. Their share
 // only while the overlay is display-sized or a halving (else as at 100%). Census: tools/tw/round_notes/bugs_1117/bug4_census.py.
-constexpr std::array<twattila::view_share::RegionRead, 45> RENDER_SCALE_READS = {{
+constexpr std::array<twattila::view_share::RegionRead, 47> RENDER_SCALE_READS = {{
+    // The water refraction, a half-size pass drawn whole (its readers: view_share::REFRACTION_TEXTURES): bent reads end at its
+    // edge as at 100%, not in the part the render scale leaves undrawn.
+    {.shader_hash = 0x5CC6AA19, .slots = 0b1, .whole = true},  // 4 channels
+    {.shader_hash = 0x97B94547, .slots = 0b110, .whole = true},  // 3 channels
     {.shader_hash = 0x7F23C472, .slots = 0b1},
     // ocean: the colour overlays.
     {.shader_hash = 0x09D7F2DB, .slots = 0b1100000},  // ocean ps40_main_low (gather_5_0)
@@ -3142,7 +3146,7 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit,
                                                         .capture_pixel_shader = __motion_capture,
                                                         .rigid_compute_shader = __motion_rigid},
-                                   RENDER_SCALE_READS, {}, FULL_DEPTH_SHADERS, {},
+                                   RENDER_SCALE_READS, {}, FULL_DEPTH_SHADERS, twattila::view_share::REFRACTION_TEXTURES,
                                    {
                                        .value_hashes = {0x1AB80044, 0x2DCA8E30, 0xA03688A3, 0xC960A275, 0xE091B8C4, 0xF2484739, 0x1494188B,
                                                         0x1579598F, 0x3115B6D3, 0x37237EC7, 0xDF7EA1A3, 0x2333E142, 0xD2A0FF23, 0x5E0BC81E,

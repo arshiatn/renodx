@@ -536,6 +536,8 @@ int main(int argc, char** argv) {
     std::vector<std::string> whole;
     if (text.find("view_share::WHOLE_TEXTURES,") != std::string::npos) {
       whole.assign(view_share_patch::WHOLE_TEXTURES.begin(), view_share_patch::WHOLE_TEXTURES.end());
+    } else if (text.find("view_share::REFRACTION_TEXTURES,") != std::string::npos) {
+      whole.assign(view_share_patch::REFRACTION_TEXTURES.begin(), view_share_patch::REFRACTION_TEXTURES.end());
     }
     std::vector<std::string> target_sizes;
     if (text.find("SetTargetSizes(") != std::string::npos) target_sizes.emplace_back("inv_rt_size");
