@@ -34,6 +34,7 @@ $changes = @(
   @('refused_away_stays', 'host', 'rrg_d3d12.hpp', 'if (asked && !refused && made_none) {', 'if (false && made_none) {'),
   @('gap_unseen', 'host', 'rrg_d3d12.hpp', 'if (decision_.dispatch && !recorded_) {', 'if (false) {'),
   @('let_go', 'host', 'rrg_d3d12.hpp', '    if (library_ != nullptr) Release();', ''),
+  @('pass_unmade', 'errors', 'rrg_d3d12.hpp', 'if (asked && !refused && programs == RrgHandle::State::REFUSED) {', 'if (false) {'),
   @('size_alone', 'errors', 'rrg_d3d12.hpp', 'std::ranges::find(refused_sizes_, SizeKey{size[0], size[1], signals, checkerboard}) != refused_sizes_.end()', 'std::ranges::find_if(refused_sizes_, [&](const SizeKey& key) { return key[0] == size[0] && key[1] == size[1]; }) != refused_sizes_.end()'),
   @('validation_always', 'library', 'rrg_d3d12.hpp', '(setup_.details ? static_cast<uint32_t>(FFX_DENOISER_ENABLE_VALIDATION) : 0u)', 'static_cast<uint32_t>(FFX_DENOISER_ENABLE_VALIDATION)'),
   @('default_refused_twice', 'errors', 'rrg_d3d12.hpp', '        handle->context = nullptr;
@@ -44,7 +45,7 @@ $changes = @(
   @('eye_left', 'words', 'rrg_place.hpp', '  if (eye[3] != 0.f) {', '  if (false) {'),
   @('last_eye_left', 'words', 'rrg_d3d12.hpp', 'RrgWithoutShift(ask.previous_view_projection, ask.eye)', 'RrgWithoutShift(ask.previous_view_projection, {})'),
   @('view_projection_left', 'words', 'rrg_d3d12.hpp', 'sent_camera_.projection[8 + column] *= -1.f;', 'sent_camera_.projection[8 + column] *= 1.f;'),
-  @('bindings_left', 'words', 'rrg_d3d12.hpp', '      bind(FINISH, finish_.Get());', '      list->SetPipelineState(finish_.Get());'),
+  @('bindings_left', 'words', 'rrg_d3d12.hpp', '      bind(FINISH);', '      list->SetPipelineState(programs_->pipelines[FINISH].Get());'),
   @('shown_unchecked', 'pictures', 'rrg_place.hpp', '      decision.show = state_ == RrgState::SHOWN;', '      decision.show = true;'),
   @('no_probe', 'pictures', 'rrg_place.hpp', 'state_ == RrgState::SHOWN && since_reset_ % PROBE_EVERY == 0', 'false'),
   @('device_kept', 'children', 'rrg_d3d12.hpp', '    handle->device.Reset();', '    handle->device.Get()->AddRef();'),
