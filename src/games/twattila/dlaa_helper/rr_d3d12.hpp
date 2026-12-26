@@ -455,11 +455,12 @@ class RayReconstruction12 {
       ID3D12Resource* EvalParams::* field;
       bool colour_before;
     };
-    static constexpr std::array<TestInput, 11> TEST_INPUTS = {{
+    static constexpr std::array<TestInput, 12> TEST_INPUTS = {{
         {.name = "specular_mv", .field = &EvalParams::pInMotionVectorsReflections, .colour_before = true},
         {.name = "layer_mvecs", .field = &EvalParams::pInTransparencyLayerMvecs, .colour_before = true},
         {.name = "fog", .field = &EvalParams::pInColorBeforeFog, .colour_before = true},
         {.name = "fog_both", .field = &EvalParams::pInColorBeforeFog, .colour_before = true},
+        {.name = "fog_pair", .field = &EvalParams::pInColorBeforeFog, .colour_before = false},
         {.name = "before", .field = &EvalParams::pInColorBeforeTransparency, .colour_before = true},
         {.name = "responsivity", .field = &EvalParams::pInResponsivityMask, .colour_before = false},
         {.name = "disocclusion", .field = &EvalParams::pInDisocclusionMask, .colour_before = false},
@@ -478,6 +479,8 @@ class RayReconstruction12 {
     ID3D12Resource* test_resource = nullptr;
     if (test_named) {
       if (test_input != TEST_INPUTS.end()) test_resource = (test_input->colour_before ? extra[COLOR_BEFORE] : hit_distance);
+      // fog_pair: the picture before the fog in the particle layer's texture, beside the colour before see-through things as itself.
+      if (test_name == "fog_pair") test_resource = (extra[COLOR_BEFORE] != nullptr) ? extra[PARTICLE_LAYER] : nullptr;
       if (test_resource == nullptr) {
         list->Close();
         created_ = {};
@@ -599,7 +602,11 @@ class RayReconstruction12 {
         .pInTransparencyLayer = extra[PARTICLE_LAYER],
     };
 #if defined(RENODX_TW_TEST_RR_INPUTS)
-    if (test_resource != nullptr) {
+    if (test_name == "fog_pair") {
+      // Everything else as in a run without a test input, the specular hit distance too.
+      parameters.pInTransparencyLayer = nullptr;
+      parameters.pInColorBeforeFog = test_resource;
+    } else if (test_resource != nullptr) {
       parameters.pInSpecularHitDistance = nullptr;
       parameters.pInColorBeforeTransparency = (test_name == "fog_both") ? test_resource : nullptr;
       parameters.*(test_input->field) = test_resource;
