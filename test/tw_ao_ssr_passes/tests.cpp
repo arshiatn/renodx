@@ -40,7 +40,8 @@
 //    over the AO scale (2224 x 1251; 1668 x 939 at 4/3), not the target's. Another view of the whole target makes them its size once: the
 //    same textures over the next two frames of both views; another 3D size makes them that size again. Temporal Smoothing off lets the
 //    histories go, Ray Reconstruction at Full all of them, in Update, before any draw. And the AO of the view is bit for bit the same over
-//    two depths that differ past the view alone (depth_levels.hpp's last blocks take their texels there).
+//    two depths that differ past the view alone (depth_levels.hpp's last blocks take their texels there), without and with Exact Depth
+//    Samples, at 32 steps a side: the first lies about 10 pixels away, on the depth itself. CONTROL (12-26): the setting changes the AO.
 // 9. (12-25, OLD50 S1's other half, OP-425; written before its data) The same edge in twwarhammer2/bitmask_ao.hlsli (Warhammer I to III, Troy,
 //    Pharaoh, Shogun 2) and depth_levels.hlsli's clamp (RTXPT's, rounded down). A 5 x 5 picture in an 8 x 8 depth, Level 1 with texels kept
 //    past the picture: a sample at the edge gets the level's last texel inside, that one's own place and depth, within 1e-4. And
@@ -1020,7 +1021,10 @@ void TestTargets(mock::CommandList* cmd_list) {
         "8 Temporal Smoothing off: the histories alone go: %s; Ray Reconstruction at Full: %d textures before, %d after its Update, %d after its draw (bar 4, 0, 0); %d refusals said (0)",
         histories_gone ? "yes" : "NO", static_cast<int>(before), static_cast<int>(after), static_cast<int>(there()), refused);
 
-  // Boxes of 48 x 48 pixels, 9 to 11 m away, in the view; past it one wall, then a nearer one. Without and with Exact Depth Samples.
+  // Boxes of 48 x 48 pixels, 9 to 11 m away, in the view; past it one wall, then a nearer one. Without and with Exact Depth Samples,
+  // which only the samples nearer than 16 pixels read: at 8 steps a side the first lies about 37 away.
+  settings.ssao_quality = 2.f;
+  std::vector<float> without_exact;
   for (const float exact : {0.f, 1.f}) {
     settings.ssao_exact_depth = exact;
     present(false, 1.f, false, false, RENDER);
@@ -1049,6 +1053,15 @@ void TestTargets(mock::CommandList* cmd_list) {
     Check(apart == 0 && dark > size_t{RENDER[0]} * RENDER[1] / 10,
           "8 two depths that differ past the view alone, Exact Depth Samples %s: the AO of %zu of its %u pixels differs (bar 0), %zu are below 0.95 (bar a tenth)",
           (exact != 0.f) ? "on" : "off", apart, RENDER[0] * RENDER[1], dark);
+    if (exact == 0.f) {
+      without_exact = std::move(pictures[0]);
+    } else {
+      size_t changed = 0;
+      for (size_t index = 0; index < without_exact.size(); ++index) {
+        changed += std::memcmp(&pictures[0][index], &without_exact[index], 4) != 0;
+      }
+      Check(changed > 0, "CONTROL 8 Exact Depth Samples change the AO of %zu pixels (above 0)", changed);
+    }
   }
   bridge.reconstructing = false;
   twattila::frame_history::render_width = 0;

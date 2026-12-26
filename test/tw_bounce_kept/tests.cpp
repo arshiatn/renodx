@@ -45,7 +45,8 @@
 // Part 2 (P2): the twattila caller (light_bounce.hpp OnSunDraw, a mock command list, a 4K G-buffer, a stub trace) hands
 // `traced_kept` and `held` (in) as KEPT_ARGS / HELD_INPUTS, and shows the held history: the light bit-exact as the frame
 // before's look at the held calls 13, 16 and 20 (scale 4, Denoiser, Directional; 12's and 19's screen-space histories,
-// bounce-less on this flat G-buffer, given content and shown by a non-standard draw first), with must-differ controls;
+// bounce-less on this flat G-buffer, given content and shown by a non-standard draw first; 19 and 20 with leaning
+// normals), with must-differ controls;
 // the held 22 with both on (21's screen-space history and SH given content the same way) smooths 21's SH, not its own
 // resolve's (empty: its rays have none; fq1798 S2, M39): its smoothed SH differs from the held 24's, whose 23 had the
 // same history with an empty SH (an empty SH smooths to the same texels whatever the frame); 25 a camera cut: nothing to hold;
@@ -1028,6 +1029,21 @@ int main() {
       device->CreateShaderResourceView(depth.Get(), &depth_read, gbuffer[3].GetAddressOf());
     }
   }
+  // The leaning normals (calls 19 and 20, part 6): 15 degrees to +x and -x in turn, column by column.
+  ComPtr<ID3D11ShaderResourceView> normals_view;
+  {
+    std::vector<uint32_t> leaning(size_t{RENDER_WIDTH} * RENDER_HEIGHT);
+    for (size_t index = 0; index < leaning.size(); ++index) {
+      leaning[index] = ((index & 1u) == 0u) ? 0x80A080FBu : 0x805F80FBu;  // B8G8R8A8: x 160 or 95, y 128, z 251
+    }
+    const D3D11_TEXTURE2D_DESC normal_desc = {.Width = RENDER_WIDTH, .Height = RENDER_HEIGHT, .MipLevels = 1, .ArraySize = 1,
+                                              .Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc = {.Count = 1},
+                                              .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA normal_data = {.pSysMem = leaning.data(), .SysMemPitch = RENDER_WIDTH * 4};
+    ComPtr<ID3D11Texture2D> normals;
+    CHECK("setup", SUCCEEDED(device->CreateTexture2D(&normal_desc, &normal_data, normals.GetAddressOf())));
+    CHECK("setup", normals && SUCCEEDED(device->CreateShaderResourceView(normals.Get(), nullptr, normals_view.GetAddressOf())));
+  }
   std::array<float, 4 * 32> camera_values = {};
   for (const size_t row : {size_t{1}, size_t{17}}) {  // view (c1-c4), inv_projection (c17-c20)
     for (size_t index = 0; index < 4; ++index) camera_values[(row + index) * 4 + index] = 1.f;
@@ -1139,6 +1155,10 @@ int main() {
         context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
       }
     }
+    // Directional's held look (20) needs pixels that face away from their block's mean: on one plane with one normal its gain is
+    // 1, with the texels' trace normals bound or not (M30).
+    const auto& call_normals = ((call == 19 || call == 20) ? normals_view : gbuffer[0]);
+    context->PSSetShaderResources(0, 1, call_normals.GetAddressOf());
     sun_draw(&SUN);
     lights[call] = light_hash(light.Get());
     texel_centres[call] = light_bounce.settings.texel_centre;
@@ -1372,21 +1392,9 @@ int main() {
   twattila::dlaa_bridge::bridge.nrd_bounce = false;
   settle("part 5");
 
-  // Part 6 (P6): part 5's stub stays installed, as rt_scene::Install leaves its hook. The G-buffer's normals lean 15 degrees
-  // to +x and -x in turn, column by column: a 2 x 2 block's mean faces the camera, its top-left pixel's does not.
+  // Part 6 (P6): part 5's stub stays installed, as rt_scene::Install leaves its hook. The leaning normals: a 2 x 2 block's mean
+  // faces the camera, its top-left pixel's does not.
   {
-    std::vector<uint32_t> leaning(size_t{RENDER_WIDTH} * RENDER_HEIGHT);
-    for (size_t index = 0; index < leaning.size(); ++index) {
-      leaning[index] = ((index & 1u) == 0u) ? 0x80A080FBu : 0x805F80FBu;  // B8G8R8A8: x 160 or 95, y 128, z 251
-    }
-    const D3D11_TEXTURE2D_DESC normal_desc = {.Width = RENDER_WIDTH, .Height = RENDER_HEIGHT, .MipLevels = 1, .ArraySize = 1,
-                                              .Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc = {.Count = 1},
-                                              .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA normal_data = {.pSysMem = leaning.data(), .SysMemPitch = RENDER_WIDTH * 4};
-    ComPtr<ID3D11Texture2D> normals;
-    ComPtr<ID3D11ShaderResourceView> normals_view;
-    CHECK("setup", SUCCEEDED(device->CreateTexture2D(&normal_desc, &normal_data, normals.GetAddressOf())));
-    CHECK("setup", normals && SUCCEEDED(device->CreateShaderResourceView(normals.Get(), nullptr, normals_view.GetAddressOf())));
     const ComPtr<ID3D11Texture2D> light = Texture(device.Get(), RENDER_WIDTH, RENDER_HEIGHT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     const ComPtr<ID3D11RenderTargetView> light_rtv = make_rtv(light.Get());
     auto& light_bounce = bounce::internal::runtime;

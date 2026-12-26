@@ -1828,7 +1828,10 @@ void Faces() {
   const auto lit = [](const std::vector<Half4>& texels) { return std::ranges::count_if(texels, [](const Half4& texel) { return Un(texel[0]) > 0.f; }); };
 
   const auto off = TraceFrame(scene, light, current.Get(), 1.f, 1.f, false);
-  Need(objects.prepared_planes.texture != nullptr, "the planes");
+  if (objects.prepared_planes.texture == nullptr) {
+    Bar(14, false, "off: no planes made");
+    return;
+  }
   const auto geometry_levels = LevelsFrom(LevelOf(objects.prepared_geometry, 0));
   const size_t off_apart = differ(off, drawn(objects.prepared_planes, objects.prepared_geometry));
   Bar(14, off_apart == 0 && lit(off) * 2 > static_cast<ptrdiff_t>(off.size()),
@@ -2356,7 +2359,10 @@ void LevelsOfTheView() {
     DrawSun(scene, light, sun);
   };
   traced();  // makes the planes
-  Need(objects.prepared_planes.texture != nullptr, "the planes");
+  if (objects.prepared_planes.texture == nullptr) {
+    Bar(22, false, "no planes made");
+    return;
+  }
   // Brighter than any drawn light (the pattern's most is 4).
   constexpr Float4 POISON = {64.f, 64.f, 64.f, 64.f};
   const auto words_of = [&](UINT level) {
