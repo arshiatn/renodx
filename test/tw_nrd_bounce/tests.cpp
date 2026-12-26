@@ -36,7 +36,7 @@
 // Q   how much of the light NRD keeps (--q, on recorded frames alone, 3840 x 2160, the camera still, the add-on's default rows, 16.66 ms a
 //     frame): its input and its output (IN_ and OUT_DIFF_SH0's x), never behind the resolve. 128 frames to settle, 128 measured; the truth is
 //     the mean of 512 other frames of the same trace. Bars [OURS OP-534: NVIDIA publishes none], set before the first run:
-//     V  the test itself: the measured frames' input within .5 % of the truth.
+//     V  the test itself: the measured frames' input within .5 % of the truth, and NRD is told what it must be below Full 60 times a second (RIGHT_SETTINGS).
 //     C  coded right: in KEPT's rectangles the light against the truth as processor ports of NVIDIA's shaders have it, within a window.
 //     O  the light goes out: at most 15 % of it left after 20 frames.
 //     H  the light falls to half, 30 frames later: at most 56.2 % of the step left, two plain averages of 20 frames behind each other, (20 / 21)^30 x
@@ -47,7 +47,8 @@
 //     TW_NRD_BOUNCE_32 has "A32" alone, A with every 16-bit store a 32-bit one (run.ps1 swaps the formats).
 //     Rule: A ships unless its whole frames' light, the mean of the frames given, is over 1 point below "today"'s.
 // W   a walking man (--q): scene.hlsl's box, 4 texels a frame with its own motion: the texels it left in the last 8 frames hold their light within
-//     15 % of the truth there, the mean of 8 walks.
+//     15 % of the truth there, the mean of 8 walks. Whether his own motion is right this row can not see (the ground under a still camera has none):
+//     that is G's.
 // tests.exe <folder of the .cso files> [--q [--a]] [folders of recorded frames]    --a: the arm that ships alone
 #include <windows.h>
 
@@ -60,6 +61,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1128,8 +1130,24 @@ std::vector<std::array<float, 4>> Truth(const Denoised& denoised, const Prepared
   return truth;
 }
 
+// What NRD must be told of the Light Bounce below Full, 60 times a second, a unit 1 m, its history full: NrdRadianceSettings' numbers as
+// BounceNrd's own call has to ask for them (nrd_settings.hpp names NVIDIA's lines), the pre-pass off, the rest the library's.
+const nrd::ReblurSettings RIGHT_SETTINGS = {
+    .hitDistanceParameters = {.A = 3.f},
+    .antilagSettings = {.luminanceSigmaScale = 4.f},
+    .maxAccumulatedFrameNum = 20,
+    .maxFastAccumulatedFrameNum = 4,
+    .maxStabilizedFrameNum = 20,
+    .fastHistoryClampingSigmaScale = 1.5f,
+    .diffusePrepassBlurRadius = 0.f,
+    .lobeAngleFraction = nrd::ReblurSettings{}.lobeAngleFraction * 1.333f,
+    .minMaterialForDiffuse = 0.f,
+    .minMaterialForSpecular = 2.f,
+};
+
 // What a recorded frame's light keeps, by processor ports of NVIDIA's shaders over the same frames (percent off the truth, and how far the card may
-// stand from that): 128 x 128 texels from `corner` of the 960 x 540. `halved`: bar H's, of the arm that ships.
+// stand from that): 128 x 128 texels from `corner` of the 960 x 540, with 64 more on each side for what the blurs carry over the border, and the light as
+// light_bounce_prepare.hlsli makes it, a texel's the mean of its 4 x 4 pixels. `halved`: bar H's, of the arm that ships.
 struct KeptWindow {
   std::string_view scene;
   Size corner;
@@ -1138,10 +1156,10 @@ struct KeptWindow {
   double halved;
 };
 constexpr std::array<KeptWindow, 4> KEPT = {{
-    {"day1_battle", {420, 168}, {-15.0, 5.0}, {-16.0, 5.0}, 46.0},
-    {"sea1_battle", {640, 270}, {-11.0, 5.0}, {-10.0, 5.0}, 47.0},
-    {"night_c2", {640, 280}, {-2.0, 2.0}, {-2.0, 2.0}, 43.0},
-    {"night_a1", {330, 200}, {-2.0, 2.0}, {-2.5, 2.0}, 38.0},
+    {"day1_battle", {420, 168}, {-8.0, 5.0}, {-10.0, 5.0}, 46.0},
+    {"sea1_battle", {640, 270}, {-9.0, 5.0}, {-8.0, 5.0}, 47.0},
+    {"night_c2", {640, 280}, {-2.5, 2.0}, {-3.0, 2.0}, 43.0},
+    {"night_a1", {330, 200}, {-3.0, 2.0}, {-4.0, 2.0}, 38.0},
 }};
 
 // R11G11B10_FLOAT texels at half their light.
@@ -1181,32 +1199,12 @@ std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm>
   cameras.previous_view_projection = cameras.view_projection;
   const BounceNrd::Frame seen = {.gbuffer = {normal.read.Get(), nullptr, nullptr, depth.read.Get()}, .cameras = &cameras};
 
-  // Once the card is idle and what was let go of is given back.
-  const auto memory = [] {
-    const D3D11_QUERY_DESC query = {.Query = D3D11_QUERY_EVENT};
-    ComPtr<ID3D11Query> idle;
-    if (FAILED(device->CreateQuery(&query, idle.GetAddressOf()))) Stop("a query");
-    context->ClearState();
-    context->End(idle.Get());
-    BOOL done = FALSE;
-    while (context->GetData(idle.Get(), &done, sizeof(done), 0) == S_FALSE) Sleep(0);
-    context->Flush();
-    DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
-    if (FAILED(card->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) Stop("the card's memory");
-    return static_cast<double>(info.CurrentUsage) / 1048576.0;
-  };
   const Size grid = {RECORDED[0] / scale, RECORDED[1] / scale};
   const Prepared prepared(grid, DEFAULT_LEVELS);
   const auto lit_by = [&](const Texture& source) { prepared.Draw(source.read.Get(), normal.read.Get(), depth.read.Get()); };
   lit_by(light);
   const auto geometry = ReadBack(prepared.geometry.read.Get());
-  std::vector<std::array<float, 4>> truth;
-  {
-    const double before = memory();
-    const Denoised denoised(RECORDED, scale);
-    std::printf("  %s: NRD with our inputs, outputs and resolved pictures takes %.0f MiB\n", at.c_str(), memory() - before);
-    truth = Truth(denoised, prepared);
-  }
+  const std::vector<std::array<float, 4>> truth = Truth(Denoised(RECORDED, scale), prepared);
   // Means of `value` over the texels with a surface that `in` takes.
   const auto mean_of = [&](const auto& value, const auto& in) {
     double sum = 0.0;
@@ -1244,6 +1242,9 @@ std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm>
     Denoised denoised(RECORDED, scale);
     for (uint32_t frame = 0; frame < SETTLE; ++frame) denoised.Frame(prepared, seen);
     const bool passes_right = (told_prepasses > 0) == arm.prepass_radius.has_value();
+    // Up to its last field: what the compiler leaves behind that is anything.
+    const bool settings_right =
+        std::memcmp(&told_denoiser, &RIGHT_SETTINGS, offsetof(nrd::ReblurSettings, returnHistoryLengthInsteadOfOcclusion) + sizeof(RIGHT_SETTINGS.returnHistoryLengthInsteadOfOcclusion)) == 0;
     const Texture sums = Zeros(grid);
     std::vector<double> times;
     for (uint32_t frame = 0; frame < MEASURED; ++frame) {
@@ -1287,7 +1288,7 @@ std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm>
         const auto shown = denoised.Given();
         const auto light_now = [&](size_t index) { return double{shown[index][0]}; };
         left[reached] = 100.0 * ((mean_of(light_now, everywhere) / settled[0]) - share) / (1.0 - share);
-        left[reached + 4] = 100.0 * ((mean_of(light_now, in_window) / settled[1]) - share) / (1.0 - share);
+        left[reached + 4] = ((window == KEPT.end()) ? std::nan("") : 100.0 * ((mean_of(light_now, in_window) / settled[1]) - share) / (1.0 - share));
         ++reached;
       }
       return left;
@@ -1311,9 +1312,12 @@ std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm>
     }
     std::printf("\n");
     const double input = percent(taken, everywhere);
-    Judge("V " + row, std::abs(input) <= 0.5 && passes_right,
-          Text("the measured frames' input %+.3f %% off the truth (at most .5; in the rectangle %+.3f, told), %d pre-passes", input,
-               (window == KEPT.end()) ? std::nan("") : percent(taken, in_window), told_prepasses));
+    Judge("V " + row, std::abs(input) <= 0.5 && passes_right && settings_right,
+          Text("the measured frames' input %+.3f %% off the truth (at most .5; in the rectangle %+.3f, told), %d pre-passes, NRD's settings %s (%u, %u and %u frames, "
+               "antilag's sigma %g, the lobe %g)",
+               input, (window == KEPT.end()) ? std::nan("") : percent(taken, in_window), told_prepasses, settings_right ? "as they must be" : "WRONG",
+               told_denoiser.maxAccumulatedFrameNum, told_denoiser.maxFastAccumulatedFrameNum, told_denoiser.maxStabilizedFrameNum,
+               told_denoiser.antilagSettings.luminanceSigmaScale, told_denoiser.lobeAngleFraction));
     const std::string_view name = arm.name;
     if (scale != 4 || (name != "A" && name != "today")) continue;
     if (window != KEPT.end()) {
@@ -1408,6 +1412,29 @@ void KeptLight(const std::vector<std::string>& frames, bool ships_alone) {
   Messages();
   // The add-on's clock has run a while: its smoothed frame time starts at 1 ms.
   for (uint32_t index = 1; index < 1000; ++index) twattila::nrd11_clock.Tick(index, 16.66 * index);
+  {
+    // Before anything is let go of, which the card's count notices late: one size after the other, both kept.
+    std::array<std::optional<Denoised>, 2> made;
+    const auto memory = [] {
+      const D3D11_QUERY_DESC query = {.Query = D3D11_QUERY_EVENT};
+      ComPtr<ID3D11Query> idle;
+      if (FAILED(device->CreateQuery(&query, idle.GetAddressOf()))) Stop("a query");
+      context->ClearState();
+      context->End(idle.Get());
+      BOOL done = FALSE;
+      while (context->GetData(idle.Get(), &done, sizeof(done), 0) == S_FALSE) Sleep(0);
+      context->Flush();
+      DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+      if (FAILED(card->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) Stop("the card's memory");
+      return static_cast<double>(info.CurrentUsage) / 1048576.0;
+    };
+    for (size_t index = 0; index < made.size(); ++index) {
+      const uint32_t scale = (index == 0) ? 4 : 2;
+      const double before = memory();
+      made[index].emplace(RECORDED, scale);
+      std::printf("  1 / %u of 3840 x 2160: NRD with our inputs, outputs and resolved pictures takes %.0f MiB\n", scale, memory() - before);
+    }
+  }
   const std::span<const Arm> arms(ARMS.data(), ships_alone ? 1 : ARMS.size());
   std::vector<double> means(arms.size());
   for (const std::string& frame : frames) {

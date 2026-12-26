@@ -454,7 +454,7 @@ nrd::ReblurSettings SampleReblur(const SampleFrames& rate, uint32_t frames_since
     expected.lobeAngleFraction = 0.5f;              // s:623
   }
   expected.hitDistanceParameters.A = 3.f * units_per_metre;  // :255, :3745; B and C the library's (:3744)
-  // NVIDIA's advice for quarter rate (README.md:930), its number NVIDIA's old default; the sample has no such rate.
+  // NVIDIA's advice for quarter rate (README.md:936), its number NVIDIA's default until NRD 4.17.0 (OP-074); the sample has no such rate.
   if (quarter) expected.antilagSettings.luminanceSigmaScale = 4.f;
   return expected;
 }

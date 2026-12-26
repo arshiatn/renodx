@@ -73,9 +73,11 @@ static constexpr uint32_t NRD_MAX_FRAMES = 60;        // main :38
 // The blur's lobe where the denoised SH is resolved at the pixel's own normal, which brings the detail back [NV: main
 // :3751-3752; NRD README.md:938].
 static constexpr float NRD_RESOLVED_LOBE_FACTOR = 1.333f;
-// The antilag's luminance sigma where one pixel of four is traced (Quarter rates, the Light Bounce's coarser grids) [NV: NRD
-// README.md:936 "recommended to increase sigmaScale in antilag settings", without a number; the sample traces no quarter
-// rate]. [OURS: the number: NVIDIA's own larger one, NRDSettings.h's "old default was 4.0"; the library's is 2.]
+// The antilag's luminance sigma where one pixel of four, or fewer, is traced (Quarter rates, the Light Bounce's coarser grids) [NV:
+// NRD README.md:936 "recommended to increase sigmaScale in antilag settings", without a number; the sample traces no quarter
+// rate]. [OURS OP-074: the number: NVIDIA's default for full size until NRD 4.17.0 (today 2), of its range 1 to 5, and what the
+// README's NRD-Sample 3.9.1 gave a quarter of the width: its default, then 1, over the grid's share of the output's width
+// (5dfae89231 NRDSample.cpp:4111-4122; gone with NRD 4.3.0's new antilag).]
 static constexpr float NRD_QUARTER_SIGMA_SCALE = 4.f;
 // Grass, leaves and cloth in the guide, as the sample's hair [NV: main :3488-3489, Shared.hlsli:62, :100]: thinner than a pixel,
 // so their depth test takes disocclusionThresholdAlternate. Her hair's thickness in metres: every such pixel past half a metre.

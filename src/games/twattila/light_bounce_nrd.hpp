@@ -141,8 +141,10 @@ class BounceNrd {
       nrd::ReblurSettings settings =
           NrdRadianceSettings(NrdFps(nrd11_clock.SmoothedMs()), denoiser_.FramesSinceReset(frame.index, frame.restart), frame.units_per_metre, quarter_,
                               NRD_LIGHT_SECONDS, NRD_RESOLVED_LOBE_FACTOR);
-      // Light only where a sector's surface is on the screen, a texel in seven to two in five: NVIDIA's own switch for light that sparse
-      // [NV: NRD 8f54396 NRDSettings.h:338-341, README.md:920], as the helper's rays (rt_d3d12.hpp).
+      // In a day's battle four fifths of the light stand in one texel of seven, and four to seven in ten of those meet no other bright one on
+      // their surface within the pre-pass's reach: NVIDIA's own switch for that [NV: NRD 8f54396 NRDSettings.h:338-341], as the helper's rays
+      // (rt_d3d12.hpp). NVIDIA's callers keep it on for indirect light (NRD-Sample 30 pixels, RTXPT 15, RTX Remix 50): test/tw_nrd_bounce, part
+      // Q, measures both.
       settings.diffusePrepassBlurRadius = 0.f;
       denoised = denoiser_.Run(context, *frame.cameras, frame.index, frame.restart, grid_, frame.units_per_metre, screen_motion, settings, error);
     }

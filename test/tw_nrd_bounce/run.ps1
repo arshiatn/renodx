@@ -43,12 +43,13 @@ $mutants = @(
   @('H1', 'light_bounce_nrd.hpp', 'frame.units_per_metre, screen_motion, settings, error);', 'frame.units_per_metre, screen_motion, [&] { nrd::ReblurSettings off = settings; off.diffusePrepassBlurRadius = off.minBlurRadius = off.maxBlurRadius = 0.f; return off; }(), error);'),  # no passes over neighbours
   @('D3', 'light_bounce_nrd.hpp', '(frame.msaa ? resolve_msaa_ : resolve_)', 'resolve_'),
   @('T', 'light_bounce_nrd.hpp', 'settings.diffusePrepassBlurRadius = 0.f;', 'settings.specularPrepassBlurRadius = 0.f;'),
+  @('V', 'light_bounce_nrd.hpp', 'NRD_LIGHT_SECONDS, NRD_RESOLVED_LOBE_FACTOR);', 'NRD_OCCLUSION_SECONDS, 1.f);'),  # the occlusion's call
   @('C', 'light_bounce_nrd.hpp', '{denoiser_.Add(nrd::ResourceType::IN_DIFF_SH0, LIGHT, true), denoiser_.Add(nrd::ResourceType::IN_DIFF_SH1, LIGHT, true)}', '{denoiser_.Add(nrd::ResourceType::IN_DIFF_SH1, LIGHT, true), denoiser_.Add(nrd::ResourceType::IN_DIFF_SH0, LIGHT, true)}'),
   @('W', 'light_bounce_nrd.hpp', '{denoiser_.Add(nrd::ResourceType::IN_DIFF_SH0, LIGHT, true), denoiser_.Add(nrd::ResourceType::IN_DIFF_SH1, LIGHT, true)}', '{denoiser_.Add(nrd::ResourceType::IN_DIFF_SH1, LIGHT, true), denoiser_.Add(nrd::ResourceType::IN_DIFF_SH0, LIGHT, true)}'),
   @('O', 'tests.cpp', 'left_of(no_light, 0.0)', 'left_of(light, 0.0)'),
   @('H', 'light_bounce_nrd.hpp', 'NRD_LIGHT_SECONDS, NRD_RESOLVED_LOBE_FACTOR', '0.5f, NRD_RESOLVED_LOBE_FACTOR')  # half as long a history again
 )
-$keptRows = 'C', 'O', 'H', 'W'  # parts Q and W: with -Kept's first frame
+$keptRows = 'V', 'C', 'O', 'H', 'W'  # parts Q and W: with -Kept's first frame
 $keptFrames = @($Kept.Split(',', [StringSplitOptions]::RemoveEmptyEntries))
 
 function Invoke-Fxc([string]$Tree, [string]$Target, [string]$Entry, [string]$Source, [string[]]$Output) {
