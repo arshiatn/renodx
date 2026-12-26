@@ -5,7 +5,7 @@
 
 // The sky as the third kind of light a path picks at a surface, and its share of a ray that leaves (R-2580; rt_rtxdi_pt_bridge.hlsli
 // PtPickLight, RAB_GetMISWeightForNEE, PtLeavingSky), under a map of the sky (sky_map.hpp), without a sun and without lamps. Known: the same
-// paths whose leaving rays alone bring the whole sky (CONTROL_SKY_BY_RAYS). No path is cut short (minimum throughput 0).
+// paths whose leaving rays alone bring the whole sky (CONTROL_SKY_BY_RAYS). No path is cut short (minimum throughput 0) but in K5.
 // K1 (part sky_pick), the mean: the initial pass's light past the first surface, with 0 and 1 bounce more, under both maps. Both builds walk
 //     the same rays, so their difference has the pick's noise alone. Planted faults: the pick's share 1; its shadow ray 1 m long.
 // K2 (part sky_kept), all reuse on at Medium, the first surface's sky in the paths, at the foot of a wall: there the second surface lies too
@@ -14,6 +14,8 @@
 // K3 (part sky_same), identity: a path that ends at a picked sky, and one whose own ray left to it past its second surface, moved onto the
 //     surface it came from. Planted faults: the pick's point forgotten; K2's.
 // K4 (part sky_same): without a map the picture is the one without the pick, and another tree's where one is told.
+// K5 (part sky_same): at Fast a dark surface keeps its first ray's sky, and where that sky is not the path's, own_sky all the same. Planted
+//     faults: Fast's own cut there; a cut path that ends before its ray.
 
 #pragma once
 
@@ -24,6 +26,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <format>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -53,6 +56,7 @@ class SkyPickTest {
   void RunSame(const std::string& other_tree) {
     OntoItself();
     WithoutAMap(other_tree);
+    DarkGround();
   }
 
  private:
@@ -340,6 +344,43 @@ class SkyPickTest {
       }
       Check(lit >= 100'000 && apart * 10'000 <= lit, std::format("K4, no map: {} of {} paths are more than 1e-3 off {}; {} are the same number", apart, lit, other.name, bits));
     }
+  }
+
+  // Open ground of base colour 1 / 255, which counts as 0.04 (PtBaseColour): Fast's 0.1 is above its path's throughput.
+  void DarkGround() const {
+    const PictureCamera camera = PictureCameraAt({0., 3., 0.}, 0.3, -0.7);
+    Picture picture = Under(&bright_);
+    picture.more_defines = {"PICTURE_FLAT", "PICTURE_EVEN_HITS", "PICTURE_ONE_COLOUR", "PICTURE_DARK_GROUND"};
+    if (!picture.CreateUnderSky(SkyScene::OPEN)) return Check(false, "K5: the scene");
+    // The shown light and own_sky of a frame, the picture's sums; below 0: a pass failed.
+    const auto light_of = [&](bool sky_first, std::optional<float> cut) {
+      std::array<double, 2> light = {-1., -1.};
+      Chain chain(&picture);
+      chain.frame.sky_first = sky_first;
+      chain.frame.sky_picked = true;
+      twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::FAST, 1, &chain.frame);
+      chain.frame.arm = PtArm::INITIAL_ONLY;
+      chain.frame.minimum_throughput = cut.value_or(chain.frame.minimum_throughput);
+      chain.Restart(4'000'000);
+      if (!chain.WholeFrame(camera)) return light;
+      light = {};
+      for (const Row4& row : picture.Bounce()) light[0] += Brightness(row);
+      for (const Row4& row : picture.OwnSky()) light[1] += Brightness(row);
+      return light;
+    };
+    const auto told = [](double of, double whole) { return std::format("{:.5f} of what it is without a cut", of / std::max(whole, 1e-9)); };
+    const std::array<double, 2> whole = light_of(true, 0.f);
+    const std::array<double, 2> fast = light_of(true, std::nullopt);
+    const std::array<double, 2> own_cut = light_of(true, 0.1f);
+    Check(whole[0] > 0. && std::abs(fast[0] - whole[0]) <= BAR * whole[0], "K5, dark ground at Fast: the sky its first rays bring is " + told(fast[0], whole[0]));
+    Check(whole[0] > 0. && own_cut[0] == 0., "K5 seen: Fast's own cut there: " + told(own_cut[0], whole[0]));
+    // Another thing brings the first surface's sky: Fast has its own cut, and own_sky is asked for all the same.
+    const std::array<double, 2> open = light_of(false, 0.f);
+    const std::array<double, 2> cut = light_of(false, std::nullopt);
+    picture.changes = {{BRIDGE, "        if (!primary) break;", "        break;"}};
+    const std::array<double, 2> dark = light_of(false, std::nullopt);
+    Check(open[1] > 0. && std::abs(cut[1] - open[1]) <= BAR * open[1], "K5, dark ground at Fast, its sky not the paths': own_sky is " + told(cut[1], open[1]));
+    Check(open[1] > 0. && dark[1] == 0., "K5 seen: a cut path that ends before its ray: own_sky is " + told(dark[1], open[1]));
   }
 
   Gpu* gpu_;
