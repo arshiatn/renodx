@@ -7282,10 +7282,10 @@ class RtScene12 {
     if (version >= 24 && shared.rt_kept_frames == 1) {
       pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
       sharc_refused_ = false;
-      // A set sent again now replaces its last one also where its bytes are the same: its mask may be another texture.
-      for (auto& [key, set] : sets_) set.bytes_hash = 0;
       di_refusal_ = {};
       di_sun_refusal_ = {};
+      // A set sent again now replaces its last one also where its bytes are the same: its mask may be another texture.
+      for (auto& [key, set] : sets_) set.bytes_hash = 0;
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
         if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
       }
