@@ -798,6 +798,7 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       if (scene.with_depth) now.normals_lost += (known == (drawn_normals[pixel] != OTHER_NORMAL[0]) ? 0 : 1);
       if (!known && frame < 4) continue;
       now.known += (known ? 1 : 0);
+      if (frame != frames && known) continue;  // the true motion is asked of the last frame alone; who was refused is told of every one
       const uint32_t record = drawn_by[pixel][0] - 1;
       auto& corners_at = triangles.try_emplace({record, drawn_by[pixel][1]}).first->second;
       if (corners_at[0][0] == Place3{}) {
