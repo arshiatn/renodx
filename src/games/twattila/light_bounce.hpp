@@ -380,7 +380,7 @@ constexpr size_t LIGHTING_CONSTANTS = 0;
 constexpr size_t CAMERA_CONSTANTS = 2;
 constexpr float HISTORY_SHARE = 0.95f;  // at most (about the last 20 frames; fewer where newly seen; none under RR: Update)
 // SHORT_HISTORY_BUILT's in its place: RTXPT's 25 frames [NV: NrdConfig.cpp:35] as the time they take at 60 a second, turned into frames by
-// NRD's own rule [NV: NRDSettings.h:275 "always accumulate in seconds", GetMaxAccumulatedFrameNum]. [OURS OP-533: RTXPT tells no time.]
+// NRD's own rule [NV: NRDSettings.h:377 "always accumulate in seconds", GetMaxAccumulatedFrameNum]. [OURS OP-533: RTXPT tells no time.]
 constexpr float HISTORY_SECONDS = 25.f / 60.f;
 constexpr UINT PREPARED_LEVELS = 6;     // the prepared textures' own size and 1/2 to 1/32 of it (1/64 too: Prepare)
 // Directional Light Bounce's views at t56-t59: a bounce target's (g, w) and zonal amplitude (t56-t57: the trace's for the
@@ -2873,9 +2873,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
               &objects.fast_kept_sh.zonal},
              objects.resolve.Get());
         inputs[internal::FRAMES_VIEW] = nullptr;
-        if (internal::SHORT_HISTORY_BUILT && objects.directional) {
-          native->PSSetShaderResources(internal::FAST_SH_VIEWS_SLOT, internal::FAST_SH_VIEW_COUNT, game_fast_sh_views.data());
-        }
+        fast_sh_inputs = {};
         // Shown: the history before this resolve, under its constants (the denoiser smooths that one again).
         if (shows_held) {
           runtime.settings.texel_centre = objects.held_texel_centre;
@@ -2901,6 +2899,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
           sh_inputs = {smoothed_sh.direction.srv.Get(), smoothed_sh.zonal.srv.Get(), nullptr, nullptr};
           pass(sh ? "light_bounce_denoise_sh" : "light_bounce_denoise", {&objects.denoised, &objects.denoised_sh.direction, &objects.denoised_sh.zonal},
                objects.denoise.Get());
+        }
+        if (internal::SHORT_HISTORY_BUILT && objects.directional) {
+          native->PSSetShaderResources(internal::FAST_SH_VIEWS_SLOT, internal::FAST_SH_VIEW_COUNT, game_fast_sh_views.data());
         }
       }
 

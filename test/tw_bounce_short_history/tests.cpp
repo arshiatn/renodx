@@ -43,6 +43,9 @@
 
 #include "../../src/games/twattila/light_bounce.h"
 #include "../tw_device.hpp"
+// minwindef.h defines both as nothing.
+#undef near
+#undef far
 
 namespace {
 
@@ -116,6 +119,7 @@ constexpr std::array FAULTS = {
     Fault{"kept_counts_on", "light_bounce_fast.hlsli", "last.a + (is_new ? 1.f : 0.f)", "last.a + 1.f", "motion", 25},
     Fault{"short_of_3", "light_bounce_fast.hlsli", "+ 0.01f), 4.f) + 1.f;", "+ 0.01f), 3.f) + 1.f;", "plain", 19},
     Fault{"short_direction_whole", "light_bounce_fast.hlsli", "last_sh += t_history_sh.Load(tap) * weight;", "last_sh += t_history_sh.Load(tap) * taps.weights[index];", "motion_sh", 25},
+    Fault{"nothing_of_a_new_one", "light_bounce_fast.hlsli", "const bool found = last.a > 0.f;", "const bool found = placed;", "plain", 25},
 };
 
 std::vector<char> ReadFile(const std::string& path) {
@@ -323,7 +327,7 @@ struct Shares {
   double long_one = 1.;
 };
 Shares SharesOf(const Taps& taps, const std::vector<Float4>& last_fast, bool is_new, const Settings& settings) {
-  if (taps.sum <= FOUND) return {};
+  if (taps.sum <= FOUND || !(Held(taps, last_fast, 3) > 0.)) return {};
   Shares shares;
   shares.length = Held(taps, last_fast, 3) + (is_new ? 1. : 0.);
   if (taps.sum < 1.) shares.length *= std::sqrt(taps.sum);
@@ -663,6 +667,11 @@ Tally Play(const Form& form, const std::string& code, const Settings& settings) 
 
     const size_t now = frame & 1;
     const size_t last = now ^ 1;
+    if (frame == 40) {
+      // The short history made only now: the long one's light and distances stand (light_bounce.hpp HasShortHistory).
+      constexpr Float4 NOTHING = {};
+      for (const Texture* const texture : {&fast_kept, &fast_kept_direction, &fast_kept_zonal}) context->ClearRenderTargetView(texture->rtv.Get(), NOTHING.data());
+    }
     const auto last_fast = Read(fast_kept);
     const auto last_light = Read(light[last]);
     const auto last_fast_direction = Read(fast_kept_direction);
@@ -739,7 +748,7 @@ Tally Play(const Form& form, const std::string& code, const Settings& settings) 
         const Taps& there = taps[here];
         const bool is_new = trace->light[here][3] > 0.f;
         const Shares shares = SharesOf(there, last_fast, is_new, settings);
-        const bool found = there.sum > FOUND;
+        const bool found = there.sum > FOUND && Held(there, last_fast, 3) > 0.;
         const auto averaged = [&](const std::vector<Float4>& old, double raw, size_t channel) { return found ? std::lerp(Held(there, old, channel), raw, shares.short_one) : raw; };
         for (size_t channel = 0; channel < 3; ++channel) {
           tally.Take("the short light", fast[here][channel], averaged(last_fast, trace->light[here][channel], channel), .01, x, y, frame);

@@ -159,7 +159,7 @@ $faults = @(
   @('M98', 24, 'light_bounce_short_history.hlsli', 'BounceTapsAt(texel * (int)LB.scale,', 'BounceTapsAt(texel,', 'light_bounce_resolve_motion', 'W2'),
   @('M99', 24, 'light_bounce_history.hlsli', ' + float2(LB.jitter_change_x, LB.jitter_change_y)', '', 'light_bounce_resolve_motion', 'W2'),
   @('M100', 24, $bounce, 'last_surfaces = objects.history_surfaces[objects.history_index].srv.Get();', 'last_surfaces = objects.history_surfaces[objects.history_index ^ 1].srv.Get();', '', 'W4'),
-  @('M101', 24, 'light_bounce_resolve.hlsli', 'o4 = BouncePackedSurface(', 'if (LB.history > 0.f) o4 = BouncePackedSurface(', 'light_bounce_resolve_motion', 'W6'),
+  @('M101', 24, 'light_bounce_resolve.hlsli', 'o4 = BouncePackedSurface(', 'o4 = (LB.history > 0.f) * BouncePackedSurface(', 'light_bounce_resolve_motion', 'W6'),
   @('M102', 24, 'light_bounce_fast.hlsli', 'last += t_fast.Load(tap) * weight;', 'last += float4(t_fast.Load(tap).rgb, t_fast.Load(int3(int2(floor(BouncePrevious(LoadGeometry(texel, 0u, 0u).position).xy / LB.scale)), 0)).a) * weight;', 'light_bounce_fast_motion', 'W4'),
   @('M103', 24, $bounce, '      own_motion = own_motion_now(native, camera.Get());', "      static frame_history::OwnMotion kept;`n      own_motion = own_motion_now(native, camera.Get());`n      std::swap(kept.views, own_motion.views);", '', 'W2'),
   @('M104', 24, $bounce, 'own_motion.views[2].Get(), inputs[internal::FRAMES_VIEW]};', 'own_motion.views[2].Get(), nullptr};', '', 'W3'),
@@ -197,6 +197,9 @@ $faults = @(
   @('M156', 25, $bounce, 'const bool leaves_fast = options.last || !(settings->history > 0.f);', 'const bool leaves_fast = true;', '', 'T5c'),
   @('M157', 24, $bounce, '.history = (keeps_history ? internal::runtime.history_share : 0.f),', '.history = (keeps_history ? internal::HISTORY_SHARE : 0.f),', '', 'W17'),
   @('M158', 15, $bounce, '.history_frames = runtime.history_share / (1.f - runtime.history_share),', '.history_frames = 19.f,'),
+  @('M159', 24, 'light_bounce_fast.hlsli', 'const bool found = last.a > 0.f;', 'const bool found = placed;', 'light_bounce_fast_motion', 'W14', 'W14 c'),
+  # The game's t67 and t68 not given back behind the Denoiser's pass.
+  @('M160', 24, $bounce, 'native->PSSetShaderResources(internal::FAST_SH_VIEWS_SLOT, internal::FAST_SH_VIEW_COUNT, game_fast_sh_views.data());', 'if (!internal::DenoiserSmooths()) native->PSSetShaderResources(internal::FAST_SH_VIEWS_SLOT, internal::FAST_SH_VIEW_COUNT, game_fast_sh_views.data());', '', 'W9'),
   @('M127', 25, $bounce, '(options.denoise ? objects->denoised_open : objects->history_open[index])', 'objects->history_open[index]', '', 'T11'),
   @('M128', 25, $bounce, '  settings.open_strength = rows.strength;', '  settings.open_strength = 0.f;', '', 'T11'),
   @('M129', 25, $bounce, 'passes.Draw("light_bounce_resolve_open",', 'if (objects->bounce_scale != 1u || !dlaa_bridge::bridge.reconstructing) passes.Draw("light_bounce_resolve_open",', '', 'T11'),

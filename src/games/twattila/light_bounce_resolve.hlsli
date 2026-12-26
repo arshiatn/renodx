@@ -39,7 +39,7 @@ Texture2D<float> t_traced_open : register(t66);
 #endif
 
 // RTXPT's numbers, the one set NVIDIA ships without RELAX's blur in front, as here [NV: RTXPT NrdConfig.cpp:23-24, :41-44; the box's spreads
-// are the library's, NRDSettings.h:398].
+// are the library's, NRDSettings.h:398]. Its anti-firefly (NrdConfig.cpp:19) is left out: it makes the image darker [NV: NRDSample.cpp:541-542].
 static const float BOX_SPREADS = 2.f;
 #if defined(BOUNCE_NO_ANTI_LAG)  // a test's arm
 static const float ACCELERATION = 0.f;

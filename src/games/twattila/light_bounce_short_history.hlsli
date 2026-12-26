@@ -10,7 +10,8 @@
 // light_bounce_resolve. The temporal part of NVIDIA's RELAX [NV: NRD 8f54396 RELAX_TemporalAccumulation.cs.hlsl,
 // RELAX_HistoryClamping.cs.hlsl]: a short history beside the long one, both averaged evenly while they are young, the long one held within
 // the short one's neighbourhood. One raw frame's neighbourhood in its place cut 4 to 23 % of the light off: of one ray a texel most texels
-// bring nothing and a few very much. Game-neutral: the includer's light_bounce.hlsli first.
+// bring nothing and a few very much. Left out of hers: the blur in front (RTXPT's is 0 too), the history fix, the anti-firefly, the bicubic filter
+// of the last frame, the shorter count of a stretched surface, the confidence input. Game-neutral: the includer's light_bounce.hlsli first.
 #if !defined(LIGHT_BOUNCE_SHORT_HISTORY)
 #define LIGHT_BOUNCE_SHORT_HISTORY
 #endif

@@ -19,11 +19,13 @@
 //  W7  a depth step of 5 % each second frame: plants, branches keep their history, solids and units do not; another material starts new.
 //      W7b a step of .15 of the view's height: grass that moves 2 texels a frame loses its history, still grass keeps it.
 //  W8  no views, a motion not known, one of another depth, the frame before not traced: the bytes of no motion at all.
-//  W9  t60 to t64, the targets and the depth buffer are the game's again; with "debug" the debug layer says nothing.
+//  W9  t60 to t64, t67 and t68, the targets and the depth buffer are the game's again, also with Directional Light Bounce and the Denoiser; with
+//      "debug" the debug layer says nothing.
 //  W11 the marks: a unit's, grass' and a branch's draw 0x20, 0x10, 0x30 for the history alone; none with the row off or paths under RR.
 //  W17 the history is 25 / 60 of a second long, 5 to 60 frames, at most by 121 a second: 5, 8, 19, 25, 42, 50 frames at 10, 20, 45, 60, 100, 240 a second.
 //  W12 a view half as large: its first frame reads the old picture at the same place; nothing past its edge from the second on.
-//  W13 after a resolved bounce one frame without Multi-Bounce. W14 a camera cut keeps nothing; the count goes on after it and after RR.
+//  W13 after a resolved bounce one frame without Multi-Bounce. W14 a camera cut keeps nothing; the count goes on after it and after RR; c Checkerboard in the
+//      first frame that keeps a history, behind frames without one: what it kept is there.
 //  W15 the prepare's Multi-Bounce and Checkerboard, both of one frame, in every scene of W2, W5, W7, W7b and W12, and at the border of two
 //      materials: a painted history comes back as the four texels that count make it, or not at all, on 99 % of each scene's texels (of the
 //      border's by themselves). The shader's faults, one in each of its callers: Callers().
@@ -1235,25 +1237,31 @@ void WithoutMotion() {
 void SlotsAgain(bool debug) {
   ComPtr<ID3D11InfoQueue> told;
   if (debug) Need(SUCCEEDED(device.As(&told)), "the debug layer");
-  Open(3840, 2160, 4);
-  std::array<Texture, 5> game;
+  constexpr std::array<UINT, 7> SLOTS = {60, 61, 62, 63, 64, 67, 68};
+  std::array<Texture, SLOTS.size()> game;
   for (Texture& texture : game) texture = Make(4, 4, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
   size_t wrong = 0;
   size_t said = 0;
-  for (size_t frame = 0; frame < 4; ++frame) {
-    Shot shot = Walk(frame, 30., 3., true, false, 2);
-    shot.traced = frame >= 2;
-    shot.checkerboard = frame >= 2 ? 1.f : 0.f;
+  size_t smoothed = 0;
+  for (size_t frame = 0; frame < 8; ++frame) {
+    const bool directional = frame >= 4;
+    if (frame % 4 == 0) {
+      Open(3840, 2160, 4, directional);
+      module::runtime.denoise = directional;
+    }
+    Shot shot = Walk(frame % 4, 30., 3., true, false, 2);
+    shot.traced = frame % 4 >= 2;
+    shot.checkerboard = shot.traced ? 1.f : 0.f;
     shot.bounces = 1.f;
     Show(shot, [&] {
-      for (UINT slot = 0; slot < 5; ++slot) context->PSSetShaderResources(60 + slot, 1, game[slot].srv.GetAddressOf());
+      for (size_t slot = 0; slot < SLOTS.size(); ++slot) context->PSSetShaderResources(SLOTS[slot], 1, game[slot].srv.GetAddressOf());
       if (told) told->ClearStoredMessages();
     });
-    std::array<ID3D11ShaderResourceView*, 5> views = {};
-    context->PSGetShaderResources(60, 5, views.data());
-    for (size_t slot = 0; slot < 5; ++slot) {
-      wrong += views[slot] != game[slot].srv.Get() ? 1 : 0;
-      if (views[slot] != nullptr) views[slot]->Release();
+    smoothed += module::runtime.objects.denoised.srv ? 1 : 0;
+    for (size_t slot = 0; slot < SLOTS.size(); ++slot) {
+      ComPtr<ID3D11ShaderResourceView> view;
+      context->PSGetShaderResources(SLOTS[slot], 1, &view);
+      wrong += view != game[slot].srv ? 1 : 0;
     }
     ComPtr<ID3D11RenderTargetView> target;
     ComPtr<ID3D11DepthStencilView> depth;
@@ -1269,7 +1277,8 @@ void SlotsAgain(bool debug) {
       if (++said <= 5) std::printf("  the debug layer: %s\n", message->pDescription);
     }
   }
-  Bar(24, wrong == 0 && said == 0, Text("W9: %zu of the game's slots and targets not back after the draw; the debug layer: %s, %zu warnings", wrong, debug ? "asked" : "not asked", said));
+  Bar(24, wrong == 0 && said == 0 && smoothed == 4,
+      Text("W9: %zu of the game's slots and targets not back after the draw; the Denoiser drew in %zu of 8 frames; the debug layer: %s, %zu warnings", wrong, smoothed, debug ? "asked" : "not asked", said));
 }
 
 void Marks() {
@@ -1476,6 +1485,35 @@ void AfterOthers() {
   }
   Bar(24, second * 100 >= all * 99 && goes_on * 100 >= all * 99,
       Text("W14 b: Ray Reconstruction's second frame holds the first one's bounce on %zu of %zu texels; the first frame after it goes on with a count of 2 on %zu", second, all, goes_on));
+
+  // Ray Reconstruction from the first frame on, then off with Checkerboard: the short history is made only now.
+  Open(3840, 2160, 4);
+  for (size_t frame = 0; frame < 4; ++frame) {
+    Shot shot = Walk(frame, 12., 0., false, false);
+    shot.things.push_back({4, uint8_t{0x01}});
+    shot.wall = 1.;
+    shot.traced = true;
+    shot.sun = 1.f;
+    shot.history = frame < 3 ? 0.f : module::HISTORY_SHARE;
+    shot.checkerboard = frame < 3 ? 0.f : 1.f;
+    Show(shot);
+  }
+  const Kept first = Keep();
+  size_t taken = 0;
+  size_t bright = 0;
+  size_t gone = 0;
+  for (size_t index = 0; index < first.told.size(); ++index) {
+    if (first.told[index][0] == 0.f || !(Un(first.traced[index][3]) < 0.f)) continue;
+    ++taken;
+    bright += Un(first.traced[index][0]) > 0.f ? 1 : 0;
+    for (size_t channel = 0; channel < 3; ++channel) {
+      if (first.light[index][channel] == first.traced[index][channel]) continue;
+      ++gone;
+      break;
+    }
+  }
+  Bar(24, taken > 100000 && bright > 1000 && gone == 0,
+      Text("W14 c: the first frame that keeps a history: %zu of the %zu texels the Checkerboard kept (%zu lit) have not the light it kept", gone, taken, bright));
 }
 
 // ---- W15: every caller of the history's test ----
@@ -1841,7 +1879,7 @@ void Blades(bool one_march) {
 //      1 / 32 (a sector) on 99 % of the blades' texels and of the ground's: what covers a direction sends its light, or it is not asked at all.
 //  T4  the kept light at its right place within .04 render pixel on 99.9 % of his inner texels, none of them without light; no history asked for.
 //  T5  one mask against its test arm of two marches, still camera: the bounce within .5 % a texel from the third frame on.
-//  T5c its test arm of two marches with a history: the second starts from the last frame's as the first did: after six frames a count of 6 everywhere.
+//  T5c its test arm of two marches with a history: the second starts from the last frame's as the first did: after six frames, the first without a history, a count of 5.
 //  T6  a camera cut: V and the bounce of that frame a first frame's, bit for bit, the bounce there; the next frame: a count of 2 everywhere.
 //  T8  the Denoiser NRD, or rays: no shared march. T9 the rays' hook installed, the rays off: shared.
 //  T8m (RENODX_TW_ONE_MASK 3) the mask alone runs beside NRD's bounce, by the bounce's reach; beside the rays', with NRD saved and Global
@@ -1908,9 +1946,9 @@ void OneMarch(const std::function<bool(std::initializer_list<const char*>)>& ask
     for (size_t index = 0; index < told.size(); ++index) {
       if (told[index][0] == 0.f) continue;
       ++surfaces;
-      off += Un(counts[index]) != 6.f ? 1 : 0;
+      off += Un(counts[index]) != 5.f ? 1 : 0;
     }
-    Bar(25, surfaces > 100000 && off * 100 <= surfaces, Text("T5c: two marches a frame: %zu of %zu texels without a count of 6 after six frames", off, surfaces));
+    Bar(25, surfaces > 100000 && off * 100 <= surfaces, Text("T5c: two marches a frame: %zu of %zu texels without a count of 5 after six frames", off, surfaces));
   }
   if (asked({"T6"})) {
     std::array<std::vector<uint16_t>, 2> open;
