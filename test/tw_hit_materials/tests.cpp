@@ -604,8 +604,8 @@ static bool MakeStreams(const std::vector<uint8_t>& vs, material::Layout layout,
           if (semantic == "TEXCOORD" && index == 3) values = {static_cast<float>(rng() % 2u), static_cast<float>(rng() % 2u), 0.f, 0.f};
           if (semantic == "POSITION" && index == 2) values[2] = 1.f;
         }
-        // The far trees: a fade above 0 (the capture leaves out a card at 0).
-        if (layout == material::Layout::BILLBOARD && semantic == "TEXCOORD" && index == 1) values[3] = Range(0.1f, 1.f);
+        // The far trees: every eighth faded out by the game (a share of 0: it has no place, its captured card no position).
+        if (layout == material::Layout::BILLBOARD && semantic == "TEXCOORD" && index == 1) values[3] = Range(0.1f, 1.f) * (row % 8 == 0 ? 0.f : 1.f);
         uint8_t* place = data.data() + (size_t{row} * streams->strides[slot]) + element.AlignedByteOffset;
         switch (element.Format) {
           case DXGI_FORMAT_R32G32B32A32_FLOAT: std::memcpy(place, values.data(), 16); break;
