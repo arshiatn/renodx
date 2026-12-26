@@ -2250,6 +2250,10 @@ int main(int argc, char** argv) {
   block->dlss_refused = bridge_api::DLSS_REFUSED_FEATURE;
   Check(evaluate() && bridge_api::DlssRefused(reconstructs) && bridge.dlss_refusal.refused == bridge_api::DLSS_REFUSED_FEATURE,
         "in a second one in a row: refused");
+  const bridge_api::DlssChoice next_choice = {.ray_reconstruction = 2, .preset = 2};
+  Check(!bridge_api::DlssRefused(next_choice) && evaluate() && block->dlss_refused == 0, "the player's next choice: asked for again");
+  block->dlss_refused = bridge_api::DLSS_REFUSED_FEATURE;
+  Check(evaluate() && !bridge_api::DlssRefused(next_choice) && evaluate(), "and its first frame without them ends nothing either");
   bridge.guides = false;
   bridge.dlss_refusal.refused = 0;
   // A feature refused (RULED 12-25): FSR in its place until the player's choice or the output size is another one; the helper hears of it.
