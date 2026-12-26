@@ -45,7 +45,8 @@
 //    alone), and which torches a pixel traces, by turns and by importance (all of them behind the wall, their kept bits lit:
 //    a dark bit is a traced one). With RECONSTRUCTED no correlation between neighbours and frames; without it the gradient
 //    turn's for the AO, none for the torches either (R-2379, ATN 12-20 Q32). CONTROL CONTROL_TURNS_SWAPPED (the AO's forms
-//    swapped, the torches' 8 x 8 blocks in both) fails each.
+//    swapped, the torches' 8 x 8 blocks in both) fails each. And the threshold a torch's rays are weighed against (R-3340): two
+//    rays to a sphere the wall cuts in half; CONTROL CONTROL_LIGHT_GRADIENT_NOISE (the gradient noise).
 // 10. The reflections' samples as they come (PATH_REFLECT_WHOLE, Ray Reconstruction the one denoiser; fixed values in either
 //    mode): the pass's outputs are this frame's alone (bit for bit the same over two different last frames), the history's
 //    textures stay untouched, the sky gets light 0, share 0, open 1 over what the last frame left there; under the roof
@@ -4300,15 +4301,24 @@ int main(int argc, char** argv) {
     // The last trace's camera: the floor seen straight from above, each pixel's surface at its own pixel.
     const std::array<std::array<float, 4>, 4> above = {{{2.f / (SIDE * PIXEL), 0.f, 0.f, 0.f}, {0.f, 0.f, -2.f / (SIDE * PIXEL), 0.f}, {}, {0.f, 0.f, 0.f, 1.f}}};
 
-    const std::array<const char*, 3> names = {"AO's turn", "torch turns", "torch picks by importance"};
+    // The torches whose spheres the wall cuts, for the threshold: the first ones, traced in every frame.
+    constexpr uint32_t CUT_LIGHTS = 4;
+    std::array<std::array<float, 4>, LIGHTS> cut_lights = {};
+    for (uint32_t light = 0; light < CUT_LIGHTS; ++light) {
+      cut_lights[light] = {1.f, 10.f, (light - (CUT_LIGHTS - 1) * 0.5f), 1000.f};
+    }
+    const std::array<const char*, 4> names = {"AO's turn", "torch turns", "torch picks by importance", "torch threshold"};
     // The shared forms (the AO's without Ray Reconstruction, the torches' the control's).
     // Their correlations to the right, below and in the next frame. The AO: the gradient
     // noise of the pixel and frame under 1/2 (computed). The turns: 7 of them, (slot + frame + x / 8 + y / 8 * 7) % 7 == 0: the
     // pixel to the right is in the same block for 448 of 511 pairs and in another turn else, the blocks of a column share
     // theirs, and the next frame is another turn (-(1/7) / (6/7)). The picks: one number a block (448 of 511), new each frame.
-    const std::array<std::array<double, 3>, 3> shared_forms = {{{-0.7725, -0.2377, -0.5785}, {0.8562, 1.0, -1.0 / 6.0}, {448.0 / 511.0, 448.0 / 511.0, 0.0}}};
+    // The threshold: the AO's noise again. Of two rays, each open with the chance p, the torch is lit by 1 - (1 - p)^2 where it lies
+    // under 1/2 and by p^2 else: the share is p, the correlations the noise's x p (1 - p).
+    const std::array<std::array<double, 3>, 4> shared_forms = {{{-0.7725, -0.2377, -0.5785}, {0.8562, 1.0, -1.0 / 6.0}, {448.0 / 511.0, 448.0 / 511.0, 0.0},
+                                                                {-0.7725, -0.2377, -0.5785}}};
     for (const bool control : {false, true}) {
-      const std::vector<std::wstring> defines = control ? std::vector<std::wstring>{L"CONTROL_TURNS_SWAPPED"} : std::vector<std::wstring>{};
+      const std::vector<std::wstring> defines = control ? std::vector<std::wstring>{L"CONTROL_TURNS_SWAPPED", L"CONTROL_LIGHT_GRADIENT_NOISE"} : std::vector<std::wstring>{};
       Pass ao;
       Pass torches;
       CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", defines, &ao));
@@ -4323,16 +4333,20 @@ int main(int argc, char** argv) {
                            {"sun", camera_texture.Get()},
                            {"light_mask", mask_texture.Get()},
                            {"light_history", history_texture.Get()}});
-      set_uint(&torches, "Settings", "shadow_rays", 1);
-      set_constant(&torches, "Lights", "lights", lights.data(), sizeof(lights));
       set_constant(&torches, "Lights", "light_colours", light_colours.data(), sizeof(light_colours));
       set_constant(&torches, "Lights", "light_previous", light_previous.data(), sizeof(light_previous));
-      set_uint(&torches, "Lights", "light_count", LIGHTS);
       set_uint(&torches, "Paths", "path_flags", PATH_LIGHT_HISTORY);
       set_constant(&torches, "Paths", "view_projection", DOWN.data(), sizeof(DOWN));
       set_constant(&torches, "Paths", "previous_view_projection", above.data(), sizeof(above));
       for (size_t site = 0; site < names.size(); ++site) {
+        const bool threshold = site == 3;
+        const uint32_t looked_at = threshold ? 0u : SLOT;
+        set_uint(&torches, "Settings", "shadow_rays", threshold ? 2 : 1);
+        set_float(&torches, "Settings", "light_size", threshold ? 0.5f : 0.f);
+        set_constant(&torches, "Lights", "lights", (threshold ? cut_lights : lights).data(), sizeof(lights));
+        set_uint(&torches, "Lights", "light_count", threshold ? CUT_LIGHTS : LIGHTS);
         for (const bool reconstructed : {true, false}) {
+          if (threshold && !reconstructed) continue;  // hard shadows: both rays go to the torch's centre
           Pass* pass = (site == 0) ? &ao : &torches;
           set_uint(pass, "Settings", "width", SIDE);
           set_uint(pass, "Settings", "height", SIDE);
@@ -4355,7 +4369,7 @@ int main(int argc, char** argv) {
               } else {
                 uint32_t word;
                 std::memcpy(&word, texels.data() + pixel * 4, 4);
-                value = ((word >> SLOT) & 1u) ^ 1u;
+                value = ((word >> looked_at) & 1u) ^ 1u;
               }
             }
           }
@@ -4380,13 +4394,15 @@ int main(int argc, char** argv) {
           // White: each within 5 standard errors of 0. Shared over the screen: each at its form's value.
           const double bound = 5.0 / std::sqrt(static_cast<double>(chosen.size()) * (FRAMES - 1) / FRAMES);
           const bool white = std::all_of(correlations.begin(), correlations.end(), [&](double value) { return std::abs(value) <= bound; });
+          const double kept = threshold ? mean * (1.0 - mean) : 1.0;
           const bool shared = std::equal(correlations.begin(), correlations.end(), shared_forms[site].begin(),
-                                         [](double value, double form) { return std::abs(value - form) <= 0.02; });
+                                         [&](double value, double form) { return std::abs(value - form * kept) <= 0.02; });
           const bool own_white = reconstructed || site != 0;  // the torches' draws are the pixel's own in both modes
           const bool want_white = own_white != control;       // the control's shader takes the other form
           const bool holds = mean > 0.02 && mean < 0.98 && other == 0 && (want_white ? (white && !shared) : (shared && !white));
           std::printf("%s 9 %s %s%s: share %.4f, correlation right %.4f, below %.4f, next frame %.4f: %s (%s)\n", holds ? "PASS" : "FAIL", names[site],
-                      reconstructed ? "under Ray Reconstruction" : "without it", control ? " CONTROL CONTROL_TURNS_SWAPPED" : "", mean, correlations[0],
+                      reconstructed ? "under Ray Reconstruction" : "without it",
+                      control ? (threshold ? " CONTROL CONTROL_LIGHT_GRADIENT_NOISE" : " CONTROL CONTROL_TURNS_SWAPPED") : "", mean, correlations[0],
                       correlations[1], correlations[2], white ? "white" : (shared ? "shared between pixels" : "neither"),
                       control ? "must be the other form" : (own_white ? "must be white" : "must be shared"));
           if (!holds) ++failures;
