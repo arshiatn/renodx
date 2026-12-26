@@ -612,9 +612,10 @@ int RunCase(std::string_view name) {
       std::printf("  inputs %u x %u: %.1f ms to the first answer; MiB: both programs %llu before, %llu after, peak %llu; the game's moved %.1f, calculated %.1f\n", size[0], size[1],
                   exchanged, steady >> 20, after >> 20, peak >> 20, game_moved, calculated);
       if (generation) {
+        // First: residency() asks the two frames themselves.
+        Check(bridge.fg_frame && bridge.fg_hudless && frames_before == std::pair{bridge.fg_frame, bridge.fg_hudless}, "frame generation's two frames stay the same ones");
         const auto kept_after = residency();
         std::printf("  frame generation's two frames kept in memory (1 video, 2 shared, 3 disk): %d %d before, %d %d after\n", kept_before[0], kept_before[1], kept_after[0], kept_after[1]);
-        Check(bridge.fg_frame && bridge.fg_hudless && frames_before == std::pair{bridge.fg_frame, bridge.fg_hudless}, "frame generation's two frames stay the same ones");
       }
       Check(std::abs(game_moved - calculated) <= 16.0, "the video memory moves by the textures alone");
       // Back at the first size: its amount then, so memory that stays for good is no part of the bar.
