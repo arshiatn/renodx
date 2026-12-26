@@ -81,17 +81,6 @@ void DiStore(uint2 pixel, uint model, float3 light) {
 }
 #endif
 
-// The share of a torch's light that the smoke between it and `origin` leaves. The torch's final ray pays for what is half clear,
-// the reservoirs' own rays do not [NV: RTXDI fdbd9b3 ShadingHelpers.hlsli:80-96, RAB_VisibilityTest.hlsli:34-66, :82-139]. The end
-// and the floor are DiVisible's. Under SMOKE_FAINT by chance, `lanes` its random number [NV: Enderton et al., I3D 2010; Falcor 2
-// 897e642 intersector.slang:75-86, :227-238].
-float TorchSmokeLeft(float3 origin, float3 light_point, uint4 lanes) {
-  const float3 to_light = light_point - origin;
-  const float ray_length = length(to_light);
-  if ((di_flags & DI_SMOKE) == 0u || !(ray_length > LIGHT_RAY_FLOOR)) return 1.f;
-  return SmokeAlong(origin, to_light / ray_length, VisibilityReach(ray_length, SHADE_RAY_OFFSET), light_point, SMOKE_FAINT, Random(lanes));
-}
-
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/DI/ShadeSamples.hlsl:33 the shading pass: the
 // reservoir's light times its weight, behind a final visibility ray.
 [numthreads(8, 8, 1)]

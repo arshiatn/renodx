@@ -25,7 +25,7 @@ import pathlib
 import re
 import sys
 
-WAITING = {'rt_di_shade_pair_omm'}  # R-2412: NVIDIA's NRD cleans the torches with the paths; unified_nrd_1225 makes its pipeline
+WAITING = set()
 SM69 = 'rt_path_ser'  # the SER builds' names begin so
 PLAIN = re.compile(r'@dx\.op\.allocateRayQuery\(i32 178, i32 \d+\)')
 FLAGGED = re.compile(r'@dx\.op\.allocateRayQuery2\(i32 258, i32 \d+, i32 (\d+)\)')

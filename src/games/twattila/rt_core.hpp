@@ -1512,6 +1512,7 @@ struct Runtime {
   bool unified_late_logged = false;
   // The frame whose torches NVIDIA's NRD cleans (its trace carried RT_DI_NRD), and the one whose DI request went out (RequestDi).
   uint64_t di_nrd_frame = UINT64_MAX;
+  uint64_t di_torch_frame = UINT64_MAX;  // the same, with a torch to light the picture (Trace `last_torch`)
   uint64_t di_requested_frame = UINT64_MAX;
   bool bounce_summed = false;  // the rays' last bounce holds the torches' matte light
   torch_pair::TorchLight torch_light = torch_pair::TorchLight::OWN;  // `torch_light_frame`'s torch draws', after its Light Bounce
@@ -7136,6 +7137,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const bool lights = !runtime.lights.empty();
   const bool lights_asked = lights || di_ask;  // real torches out of the view light the picture with no light of the 128
   const bool air_lights = lights_asked || runtime.air_apart || AirKeepsTorches(runtime.settings);
+  // The last torch is gone, right behind a frame whose torches NRD cleaned: asked once more without one, before the Light Bounce, so that
+  // the helper's light for them is dark in this frame and NRD hears that they changed. The game's torch draws know nothing of it.
+  const bool last_torch = !di_ask && !lights && runtime.light_history.Lights().empty() && runtime.di_torch_frame + 1 == runtime.frame && TorchPairAsked()
+                          && runtime.settings.local_lights && runtime.settings.torch_di && runtime.settings.light_bounce && runtime.bounce_scale == 1;
   // v16: the cluster sets this frame's compact draws need that the helper lacks.
   std::vector<dlaa_bridge::RtClusterSet> new_sets;
   std::vector<std::span<const uint8_t>> new_set_data;
@@ -7238,7 +7243,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                           && runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di
                           && dlaa_bridge::bridge.options.sun_share && host.torch_sun_ask != nullptr && host.torch_sun_ask(runtime.frame);
   const bool sun_ask = sun_wanted && (di_ask || (runtime.lights.empty() && !(torch_real && listed)));
-  const bool di_nrd = di_ask && TorchPairAsked();
+  const bool di_nrd = (di_ask || last_torch) && TorchPairAsked();
   // NRD's Light Bounce below the render size in SH mode, resolved at each pixel's own normal ("must-have" there [NV: NRD
   // README.md:657], at Full its NORMAL mode as the sample's default): the paths' alone, with the G-buffer's normals, while the
   // helper says it could (its answer to the last requests: with rows it could not, the texels' grid and its passes).
@@ -7300,7 +7305,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
                // Half with Quarter's bit: older helpers ignore RT_SCENE_AO_HALF and run Quarter [OURS-11].
                | ((runtime.settings.ambient_quarter || runtime.settings.ambient_half) ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)
-               | ((lights_asked || sun_ask) ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u)  // the sun's memory stands on the lights' mask
+               | ((lights_asked || sun_ask || last_torch) ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u)  // the sun's memory stands on the lights' mask
                | ((runtime.settings.coloured_shadows && dlaa_bridge::bridge.options.tint) ? (dlaa_bridge::RT_LEAF_LIGHT | dlaa_bridge::RT_COLOURED_SHADOWS) : 0u)
                | (runtime.settings.fog_shadows ? dlaa_bridge::RT_FOG_SHADOWS : 0u)
                | ((runtime.settings.fog_shadows && (lights || runtime.air_apart || (fog_march_ask && MarchesTorches(runtime.settings)))
@@ -7381,7 +7386,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .lobe_guide = runtime.settings.ray_regeneration && host.lobe_roughness_guide,
       // At every camera cut the torch light's history, ReSTIR PT's, the denoisers' and SHaRC's cache start again [NV: DLSS Programming Guide
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
-      .di_flags = ((di_ask || sun_ask) ? (dlaa_bridge::RT_DI_LIGHTS | (runtime.settings.torch_quality << dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT)) : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
+      .di_flags = ((di_ask || sun_ask || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS | (runtime.settings.torch_quality << dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT)) : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
                   | (di_nrd ? dlaa_bridge::RT_DI_NRD : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)) : 0u)
                   | (runtime.settings.bounce_pt ? dlaa_bridge::RT_DI_UNIFIED_EXPECTED : 0u)
@@ -7479,6 +7484,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.di_frame = ((counts && di_ask) ? runtime.frame : UINT64_MAX);
   runtime.sun_ask_frame = ((counts && sun_ask) ? runtime.frame : UINT64_MAX);
   runtime.di_nrd_frame = ((counts && di_nrd) ? runtime.frame : UINT64_MAX);
+  runtime.di_torch_frame = (last_torch ? UINT64_MAX : runtime.di_nrd_frame);
   runtime.unified_ask_frame = ((counts && unified_ask) ? runtime.frame : UINT64_MAX);
   runtime.bounce_pt_ask_frame = ((counts && runtime.settings.bounce_pt) ? runtime.frame : UINT64_MAX);
   // This request's answer came with the last DI request's: whether that one ran the passes (logged at each change). Only where
