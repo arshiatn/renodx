@@ -128,7 +128,7 @@ struct Sliders {
   float debug_log = 0.f;           // the statistics in the log every 10 s
   float sprite_shadows = 0.f;      // the flat far soldiers in the scene (graphics_page.hpp: on by default where tested)
   float far_tree_shadows = 0.f;    // the flat far trees in the scene (the same)
-  float leaf_light = 0.f;
+  float leaf_light = 0.f;          // Attila 64: percent; elsewhere nothing reads it
   float coloured_shadows = 1.f;    // Attila (its sun light shaders' colour)
   float grass_sway = 1.f;          // placed grass's swaying copies (Attila)
   float sway_range = 0.f;          // metres (0: everywhere)
@@ -3265,6 +3265,20 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "also where a GPU reset stopped. Off: nothing of this runs.",
           .labels = {"Off", "On"},
       },
+#ifdef TWATTILA_HIT_MATERIALS
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedLeafLight",
+          .binding = &sliders->leaf_light,
+          .default_value = graphics_page::LEAF_LIGHT_PRESET,
+          .label = "Light Through Leaves",
+          .section = section,
+          .tooltip = "Lets sunlight and firelight glow through leaves and grass from behind. Higher is brighter.",
+          .min = 0.f,
+          .max = 100.f,
+          .format = "%.0f%%",
+          .is_enabled = [] { return rt_material::surfaces.row != 0.f; },
+      },
+#else
       new renodx::utils::settings::Setting{
           .key = "RayTracedLeafLight",
           .binding = &sliders->leaf_light,
@@ -3278,6 +3292,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           // Hidden: leaves block the sun's rays. Kept for the light a leaf lets through where a ray meets it (R-2749).
           .is_visible = [] { return false; },
       },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedColouredShadows",
           .binding = &sliders->coloured_shadows,

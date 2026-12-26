@@ -372,7 +372,7 @@ class HitMaterialData {
     std::array<float, 3> camera = {};
     std::array<float, dlaa_bridge::RT_FRAME_VALUES> values = {};
     float level_bias = 0.f;
-    std::array<uint32_t, 3> padding = {};
+    std::array<uint32_t, 2> padding = {};
   };
   static_assert(sizeof(Frame) == 64);
   static_assert(GROUND_OFFSET + (GROUND_CONSTANTS * 16) <= JOBS_OFFSET);

@@ -24,7 +24,9 @@ $Faults = @(
   # The grass' fade is written where it is not the game's alone: the word of the frame before stays.
   # A frame without a placed draw says that the row is off.
   @{ Name = 'row_silent'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (surfaces_.empty()) return {.values_generation = values_generation_, .ground = ground_};', 'if (surfaces_.empty()) return {};')) },
-  @{ Name = 'fade_kept'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);', 'if (fade != 0.f) native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);')) },
+  @{ Name = 'fade_kept'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->UpdateSubresource(constants_.Get(), 0, &BYTES, own.data(), 0, 0);', 'if (own[0] != 0.f) native->UpdateSubresource(constants_.Get(), 0, &BYTES, own.data(), 0, 0);')) },
+  # Light Through Leaves at the grass' fade's place, and that one at its.
+  @{ Name = 'leaf_place'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('{grass_fade.load(std::memory_order_relaxed), leaf_light.load(std::memory_order_relaxed)}', '{leaf_light.load(std::memory_order_relaxed), grass_fade.load(std::memory_order_relaxed)}')) },
   # The join's own number of the sea bed's texture stands, not the bed's own draw's.
   @{ Name = 'sea_join'; Cells = 'ground'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->CopySubresourceRegion(constants_.Get(), 0, SEA_PLACE, 0, 0, sea, 0, &BOX);', '')) },
   # A rock's material draw fills a depth draw with as many instances alone.

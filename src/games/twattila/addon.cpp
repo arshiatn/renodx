@@ -2602,6 +2602,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::grass_fade::Update(shader_injection.grass_height_distance);
 #ifdef TWATTILA_HIT_MATERIALS
   twattila::rt_material::surfaces.grass_fade = (1.f / twattila::grass_fade::internal::height_distance) - 1.f;
+  twattila::rt_material::surfaces.leaf_light = rt_sliders.leaf_light * 0.01f;
 #endif
   // Path-Traced Reflection Occlusion: the specular occlusion traced for the reflections under Path-Traced Ambient (its own
   // row keeps it whole).
@@ -5409,6 +5410,8 @@ bool AttachAddon() {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedPathTorchLight", saved) && saved != 0.f;
     });
+    // Light Through Leaves was a hidden Off / On that nothing read: whatever is saved is no choice of the player's.
+    twattila::graphics_page::ClearSavedRows(1, {"RayTracedLeafLight"}, "LeafLightRevision");
     // On by default since they were measured in the game (R-1542): a saved Off is the old default's, cleared once under a
     // revision of its own (no other row's to wait for).
     twattila::graphics_page::ClearSavedRows(1, {"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"}, "BattleRowsRevision");

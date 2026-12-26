@@ -405,7 +405,7 @@ MaterialSlot SlotOf(HitMaterial material, uint record_flags, float3 view) {
   const bool matte_alone = slot_unified && material.there;  // the metal's part is the shine's
 #endif
   return MakeSlot(kind, !material.there, matte_alone ? material.surface.diffuse : material.surface.base_colour, material.surface.f0, material.surface.roughness,
-                  material.opacity, through, SLOT_LEAF_LIGHT, material.normals, view);
+                  material.opacity, through, hit_frame[0].leaf_light, material.normals, view);
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HITS_HLSLI_

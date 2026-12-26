@@ -349,7 +349,7 @@ uint PtSlotWord(MaterialSlot slot, float opacity) { return slot.kind | (slot.pla
 MaterialSlot PtSlotOf(RAB_Surface surface) {
   const MaterialNormals normals = {surface.face_normal, surface.normal};
   return MakeSlot(surface.slot & PT_SLOT_KIND, (surface.slot & PT_SLOT_PLAIN) != 0u, surface.albedo, surface.specular_f0, surface.roughness, (float)(surface.slot >> 16) / 65535.f,
-                  surface.transmittance, SLOT_LEAF_LIGHT, normals, surface.view_direction);
+                  surface.transmittance, hit_frame[0].leaf_light, normals, surface.view_direction);
 }
 // The sky along `direction` as such a surface sends it on (SlotValue's units): its two lobes have the two skies of a shiny primary (PtSkies)
 // until R-2383's environment map, or a mirror seen in a mirror would show another sky than the mirror. FullSample has one for both

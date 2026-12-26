@@ -321,6 +321,8 @@ class Scene {
     if (!grass_whole) {
       surfaces.grass_fade = grass_fade;
     }
+    const float leaf_light = (frame % 2 == 0 ? 0.38f : 0.f);
+    surfaces.leaf_light = leaf_light;
     if (!surfaces.Begin(device.Get(), true, &fresh)) End("the table does not take the frame");
     std::vector<std::array<float, 4>> vertices;
     std::vector<bridge_api::RtCapture> captures;
@@ -410,6 +412,8 @@ class Scene {
         // Grass Height Distance at 200 % and 100 % in turn: the word is this frame's, also where it is 0.
         frame_values_[bridge_api::RT_FRAME_GRASS_FADE] = grass_fade;
         frame_value_known_[bridge_api::RT_FRAME_GRASS_FADE] = true;
+        frame_values_[bridge_api::RT_FRAME_LEAF_LIGHT] = leaf_light;
+        frame_value_known_[bridge_api::RT_FRAME_LEAF_LIGHT] = true;
       }
 
       const auto first_row = [&] {

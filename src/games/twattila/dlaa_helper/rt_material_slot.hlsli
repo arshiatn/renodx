@@ -50,13 +50,12 @@ struct MaterialSlot {
 // A leaf's lobe on its far side, the light head on 1, a quarter at the rim; x its cosine / pi it holds all the light (1.1: twice the integral
 // of mix(0.25, 1, x^1.5)) [NV: dx12_forest_ray_tracing 86e32b7 shaders\renderer\raytrace_beauty_gi.rgen.hlsl:536-551, :705-714].
 static const float SLOT_LEAF_WHOLE = 1.1f;
-// How strong it is [NV: renderer_scene.cpp:721].
-#define SLOT_LEAF_LIGHT 0.38f
 float SlotBackShape(uint kind, float cosine) {
   return (kind == SLOT_LEAF) ? (lerp(0.25f, 1.f, pow(cosine, 1.5f)) * (1.f / SLOT_LEAF_WHOLE)) : cosine;
 }
 
-// `opacity`: the colour texture's own alpha at the hit; `view`: toward where the ray came from. The normals are turned to it.
+// `opacity`: the colour texture's own alpha at the hit; `leaf_light`: how strong a leaf's far side is (Light Through Leaves; her 0.38
+// [NV: renderer_scene.cpp:721] is the row's default); `view`: toward where the ray came from. The normals are turned to it.
 MaterialSlot MakeSlot(uint kind, bool plain, float3 base, float3 f0, float roughness, float opacity, float through, float leaf_light,
                       MaterialNormals normals, float3 view) {
   MaterialSlot slot;

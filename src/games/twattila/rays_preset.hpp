@@ -36,6 +36,14 @@ constexpr float TORCH_BRIGHTNESS_DEFAULT = 100.f;
 // Falcor], the preset at Rays: Ultra, the row at Rays: Medium where no preset sets it.
 constexpr bool SMOKE_MAP_BY_DEFAULT = true;
 
+// Light Through Leaves: percent of the light a leaf of NVIDIA's lobe lets through where a ray meets it, her own strength [NV:
+// dx12_forest_ray_tracing 86e32b7 renderer_scene.cpp:721]. The other games' row is a switch that nothing reads.
+#ifdef TWATTILA_HIT_MATERIALS
+constexpr float LEAF_LIGHT_PRESET = 38.f;
+#else
+constexpr float LEAF_LIGHT_PRESET = 1.f;
+#endif
+
 // ATN's 2026-11-12 settings (their screenshot of Attila's page): the RT/PT preset, and Warhammer III's defaults of what
 // the methods leave (its addon.cpp). A game without one of these rows skips it (UpdateSettings). Torch and Fire Shadow
 // Lights at 128 since the every-preset audit (2026-11-14, ATN's quality rows: +0.10 to +0.19 ms of the helper's GPU in
@@ -43,7 +51,7 @@ constexpr bool SMOKE_MAP_BY_DEFAULT = true;
 inline const Values RAYS_PRESET = {
     {"RayTracedSunShadows", 1.f},
     {"RayTracedShadowSoftness", SUN_SOFTNESS_DEFAULT},
-    {"RayTracedLeafLight", 1.f},
+    {"RayTracedLeafLight", LEAF_LIGHT_PRESET},
     {"RayTracedColouredShadows", 1.f},
     {"RayTracedSmokeShadows", 1.f},
     {"RayTracedSmokeQuality", (SMOKE_MAP_BY_DEFAULT ? 0.f : 3.f)},

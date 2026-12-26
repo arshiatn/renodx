@@ -121,6 +121,8 @@ class Surfaces {
   float row = 0.f;
   // 1 / Grass Height Distance - 1, every present (0: the game's 100 m).
   std::atomic<float> grass_fade = 0.f;
+  // Light Through Leaves, every present: 0 to 1.
+  std::atomic<float> leaf_light = 0.f;
 
   // Before the game makes its shaders.
   void Install(std::span<const ValuesShaders> values, std::span<const uint8_t> constants_shader) {
@@ -399,15 +401,16 @@ class Surfaces {
       native->Draw(surface.registers, 0);
       SetVertexConstants(native, 0, game);
     }
-    if ((frame_written_ & GRASS_FADE_WRITTEN) == 0) {
-      frame_written_ |= GRASS_FADE_WRITTEN;
-      // From the row itself, once every frame, also where it is 0: the buffer that grass_fade.hpp binds keeps the last other value while the row
+    if ((frame_written_ & OWN_VALUES_WRITTEN) == 0) {
+      frame_written_ |= OWN_VALUES_WRITTEN;
+      // From the rows themselves, once every frame, also where one is 0: the buffer that grass_fade.hpp binds keeps the last other value while the row
       // stands at 100 %.
-      const float fade = grass_fade.load(std::memory_order_relaxed);
+      const std::array<float, 2> own = {grass_fade.load(std::memory_order_relaxed), leaf_light.load(std::memory_order_relaxed)};
+      static_assert(dlaa_bridge::RT_FRAME_LEAF_LIGHT == dlaa_bridge::RT_FRAME_GRASS_FADE + 1);
       constexpr UINT LEFT = (dlaa_bridge::RT_SURFACES * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES) + (dlaa_bridge::RT_FRAME_GRASS_FADE * 4);
-      constexpr D3D11_BOX BYTES = {.left = LEFT, .top = 0, .front = 0, .right = LEFT + 4, .bottom = 1, .back = 1};
+      constexpr D3D11_BOX BYTES = {.left = LEFT, .top = 0, .front = 0, .right = LEFT + sizeof(own), .bottom = 1, .back = 1};
       native->SOSetTargets(0, nullptr, nullptr);
-      native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);
+      native->UpdateSubresource(constants_.Get(), 0, &BYTES, own.data(), 0, 0);
     }
     if ((frame_written_ & ALL_FRAME_VALUES) == ALL_FRAME_VALUES) return;
     for (size_t index = 0; index < FRAME_CONSTANTS.size(); ++index) {
@@ -494,7 +497,7 @@ class Surfaces {
     bool operator()(const dlaa_bridge::RtMaterial& a, const dlaa_bridge::RtMaterial& b) const { return std::memcmp(&a, &b, sizeof(a)) == 0; }
   };
   static constexpr uint32_t ALL_FRAME_VALUES = (1u << FRAME_CONSTANTS.size()) - 1u;
-  static constexpr uint32_t GRASS_FADE_WRITTEN = 1u << 31;  // in frame_written_ beside them
+  static constexpr uint32_t OWN_VALUES_WRITTEN = 1u << 31;  // in frame_written_ beside them
   // MATERIAL_MAP_*: the first 34 roles, then these.
   static constexpr std::array<Role, 4> LAST_MAPS = {Role::TERRAIN_MIDDLE_COLOUR, Role::TERRAIN_MIDDLE_NORMAL, Role::TERRAIN_NEAR_COLOUR, Role::TERRAIN_FAR_DIFFUSE};
 

@@ -86,8 +86,9 @@ struct HitFrame {
   float rain_gloss;
   float rain_specular;
   float grass_fade;  // 1 / Grass Height Distance - 1
+  float leaf_light;  // how strong a leaf's far side is (rt_material_slot.hlsli MakeSlot)
   float level_bias;  // rt_material.hlsli MaterialLevelBias of the frame's display and render sizes
-  uint padding[3];
+  uint padding[2];
 };
 static const uint HIT_NO_ENTRIES = 0xFFFFFFFFu;
 

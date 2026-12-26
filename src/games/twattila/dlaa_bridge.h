@@ -361,7 +361,8 @@ constexpr uint32_t RT_FRAME_WEATHER = 4;  // an int, 1: rain
 constexpr uint32_t RT_FRAME_RAIN_GLOSS = 5;
 constexpr uint32_t RT_FRAME_RAIN_SPECULAR = 6;
 constexpr uint32_t RT_FRAME_GRASS_FADE = 7;  // the add-on's own: 1 / Grass Height Distance - 1 (0: the game's 100 m)
-constexpr uint32_t RT_FRAME_VALUES = 8;
+constexpr uint32_t RT_FRAME_LEAF_LIGHT = 8;  // the add-on's own: Light Through Leaves, 0 to 1
+constexpr uint32_t RT_FRAME_VALUES = 9;
 // The mapping <name>_materials.
 struct RtMaterialData {
   RtMaterial materials[RT_MATERIALS] = {};
