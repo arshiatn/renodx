@@ -815,7 +815,7 @@ int RunCase(std::string_view name) {
     menus.height = 2160;
     menus.guides = true;
     menus.preset = PRESET_K;
-    menus.reconstruction = &reconstruction_f;
+    menus.reconstruction = reconstruction_f;
     menus.input = {3840, 2160};
     SetEnvironmentVariableW(L"RENODX_TW_TEST_DLSS_CREATE_FAILS", L"2");
     SetEnvironmentVariableW(L"RENODX_TW_TEST_RR_CREATE_FAILS", L"2");
