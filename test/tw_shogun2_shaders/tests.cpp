@@ -4414,9 +4414,10 @@ static void TestGlow(const std::string& games, const std::string& folder) {
 
 // 25. The reflections' lobe against what the game draws of the G-buffer's roughness: how ReflectAlphaOf (twattila/rr_specular.hlsli) widens
 //     it with the lobe that the add-on's RaySettings asks for (addon.cpp's text). The game's torch light 0x5CBF4FB6: light and eye straight
-//     above a black pixel, its normal tilted by the column, so its output is the highlight alone: the listing's own terms with GGX at our
-//     alpha. The filter of its environment 0x0FA2C317, on a cube that is 1 within 20 degrees of +X and 0 elsewhere: the share it takes in at
-//     the face's centre is that of GGX at our alpha (its 128 fixed samples are 1 / 128 apart).
+//     above a white metal pixel, its normal tilted by the column, so its output is the highlight alone: the listing's own terms with GGX at
+//     our alpha. White metal, so its Fresnel term is 1 whatever the angle: the game takes the light's direction less the eye's as the half
+//     vector, and here that is 0. The filter of its environment 0x0FA2C317, on a cube that is 1 within 20 degrees of +X and 0 elsewhere:
+//     the share it takes in at the face's centre is that of GGX at our alpha (its 128 fixed samples are 1 / 128 apart).
 static void TestReflectionLobe(const std::string& games, const std::string& folder) {
   constexpr double PI = 3.14159265358979;
   constexpr std::array<float, 4> ROUGHNESSES = {0.2f, 0.3f, 0.5f, 0.7f};
@@ -4479,18 +4480,20 @@ static void TestReflectionLobe(const std::string& games, const std::string& fold
   std::vector<float> normals(size_t{TILTS} * ROWS * 4);
   std::vector<float> constants(normals.size());
   const std::vector<float> black(normals.size());
+  const std::vector<float> white(normals.size(), 1.f);
   for (UINT y = 0; y < ROWS; ++y) {
     for (UINT x = 0; x < TILTS; ++x) {
       const size_t at = ((size_t{y} * TILTS) + x) * 4;
       normals[at] = static_cast<float>((tilt_at(x, y) / PI) + 0.5);
       normals[at + 1] = 0.5f;
+      constants[at] = 1.f;  // metal
       constants[at + 1] = ROUGHNESSES[y];
     }
   }
   const auto wide = [&](const std::vector<float>& data) {
     return Srv(Texture(TILTS, ROWS, DXGI_FORMAT_R32G32B32A32_FLOAT, data.data(), TILTS * 16, D3D11_BIND_SHADER_RESOURCE).Get());
   };
-  const std::array<ComPtr<ID3D11ShaderResourceView>, 4> views = {wide(normals), wide(black), wide(constants), wide(black)};
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 4> views = {wide(normals), wide(white), wide(constants), wide(black)};
   std::array<float, 42 * 4> camera = {10.f};
   camera[(33 * 4) + 3] = 1.f;  // every pixel at 0
   camera[(37 * 4) + 2] = 1.f / TILTS;
@@ -4529,8 +4532,7 @@ static void TestReflectionLobe(const std::string& games, const std::string& fold
       const double cosine = std::cos(tilt_at(x, y));  // the normal's with the light, the eye and the half vector
       const double k = roughness * roughness / 2.0;
       const double masking = (cosine * (1.0 - k)) + k;
-      const double fresnel = 0.04 + (0.96 * std::exp2(-5.55473 - 6.98316));
-      const double expected = 500.0 * fresnel * ggx(alphas[y], cosine) * std::min(0.25 / (masking * masking), 1.0)
+      const double expected = 500.0 * ggx(alphas[y], cosine) * std::min(0.25 / (masking * masking), 1.0)
                               * (1.0 + (std::sin(roughness * PI / 2.0) * (cosine - 1.0)));
       largest = std::max(largest, std::fabs((value / expected) - 1.0));
     }
