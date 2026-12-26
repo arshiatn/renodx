@@ -1254,7 +1254,9 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
   uint32_t asked = 0;
   uint32_t last_scene = 0;  // hits that found a surface though asked as of last frame's scene
   uint32_t key = 20000;
+  constexpr uint32_t TOLD = 30;  // more are not told, and the run is red whatever the other writers give: it ends there
   for (const auto& writer : material::WRITER_FORMS) {
+    if (failed > TOLD || last_scene > TOLD) break;
     if ((writer.form & MATERIAL_KIND) == MATERIAL_KIND_ROCK) continue;  // cell rock
     decode_bench::Differences all;
     uint32_t strange = 0;
@@ -1300,7 +1302,7 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
     ++asked;
     const bool loose = static_cast<double>(all.left_out) > decode_bench::LEFT_OUT * static_cast<double>(all.left_out + all.texels + all.cut);
     if (strange + all.wrong + all.cut_wrong == 0 && !loose) continue;
-    if (++failed <= 30) {
+    if (++failed <= TOLD) {
       std::printf("  0x%08X form %08X: %u strange, %zu of %zu wrong, %zu cuts, %zu left out; off %.3f %.3f %.3f %.3f %.3f %.1f\n", writer.hash, writer.form, strange, all.wrong, all.texels, all.cut_wrong,
                   all.left_out, all.worst[0], all.worst[1], all.worst[2], all.worst[3], all.worst[4], all.worst[5]);
     }
@@ -1772,6 +1774,9 @@ class Ground {
   ComPtr<ID3D11ComputeShader> probe_;
 };
 
+// A run that has said BAD is red whatever comes: a later wait lasts this many frames at most (a planted fault waited each one out, 2.5 min).
+constexpr uint32_t RED_WAIT_FRAMES = 20;
+
 // Bars, written before the first run: every value within one 8-bit code (1/255), the normal within half a degree, at every ray; against the game's
 // own shader of the sea's bed 2/255 and a degree (its colour is a root).
 int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
@@ -1864,7 +1869,7 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
       ground.SetConstants(state % 3 == 1, state % 3 == 2);
       std::vector<helper::HitReadDecoded> answers;
       // The first maps and sums are on their way, a form's own maps are asked for with it.
-      for (uint32_t frame = 0; frame < WAIT_FRAMES; ++frame) {
+      for (uint32_t frame = 0; frame < (passed ? WAIT_FRAMES : RED_WAIT_FRAMES); ++frame) {
         answers = trace();
         const bool there = held() == ground.request.generation && std::ranges::all_of(std::span(answers).first(cast.places.size()), is_there);
         // One frame more: the hold is said after the frame that opened them.
@@ -1888,7 +1893,7 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
       ground.SetConstants(false, snows, &FOG);
       const auto truth = ground.Truth(cast.places, true);
       std::vector<helper::HitReadDecoded> answers;
-      for (uint32_t frame = 0; frame < WAIT_FRAMES; ++frame) {
+      for (uint32_t frame = 0; frame < (passed ? WAIT_FRAMES : RED_WAIT_FRAMES); ++frame) {
         answers = trace();
         // (Its map comes with the first of these: until then every hit is in sight.)
         if (const Off off = compare(answers, truth); std::max(off.value[0], off.value[1]) <= VALUE_BAR) break;
@@ -1936,7 +1941,7 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
     cast = Ground::Cones(angle);
     const auto truth = ground.Truth(cast.places, true);
     const auto game = ground.GameSea(cast.places);
-    for (uint32_t frame = 0; frame < MIP_WAIT_FRAMES; ++frame) {
+    for (uint32_t frame = 0; frame < (passed ? MIP_WAIT_FRAMES : RED_WAIT_FRAMES); ++frame) {
       answers = trace();
       const Off off = compare(answers, truth);
       const Off off_game = compare(answers, game);
@@ -2048,7 +2053,7 @@ int ShroudCell(Scene* scene, const std::filesystem::path& shaders) {
     };
     ground.request.join = 1;
     ground.SetConstants(false, false, &fog);
-    judge(1, WAIT_FRAMES, "in the fog of war");
+    judge(1, passed ? WAIT_FRAMES : RED_WAIT_FRAMES, "in the fog of war");
     ground.request.join = 0;
     judge(0, 1, "in the next frame, which has no join");
     ground.request.join = 1;
