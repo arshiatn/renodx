@@ -388,7 +388,9 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
   const float3 motion = MotionOf(place, before);
 #ifdef SOLDIER_WITH_DEPTH
   soldier_motion[pixel] = float4(motion, 0.f);
-  soldier_depth[pixel] = float2(known ? depth : -depth, MotionClip(motion_current, float4(place, 1.f)).w);
+  // The raster's own, not the weighted corners': on a triangle seen on its edge they lie up to 10 cm apart, and the rays start there (rt_positions.cs)
+  // [NV: RTXDI FullSample GBufferHelpers.hlsli:49].
+  soldier_depth[pixel] = float2(known ? depth : -depth, at.view_depth);
 #else
   soldier_motion[pixel] = motion.xy;
   soldier_depth[pixel] = known ? depth : -depth;

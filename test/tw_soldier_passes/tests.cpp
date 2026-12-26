@@ -77,7 +77,8 @@ constexpr std::array CONTROLS = {
     Control{"not_turned", "(dot(normal, place) > 0.f) ? -normal : normal", "normal"},
     Control{"two_corners", "cross(hit.corners.now[1] - hit.corners.now[0], hit.corners.now[2] - hit.corners.now[0]));", "cross(hit.corners.now[1] - hit.corners.now[0], hit.corners.now[2] + hit.corners.now[0]));"},
     Control{"no_further", "previous.w - current.w;", "0.f;"},
-    Control{"depth_before", "MotionClip(motion_current, float4(place, 1.f)).w", "MotionClip(motion_previous, float4(before, 1.f)).w"},
+    Control{"depth_before", "-depth, at.view_depth);", "-depth, MotionClip(motion_previous, float4(before, 1.f)).w);"},
+    Control{"depth_weighted", "-depth, at.view_depth);", "-depth, MotionClip(motion_current, float4(place, 1.f)).w);"},
     Control{"no_raster_rule", "(candidate.covers ? 0.f : 1.f)", "0.f"},
     Control{"no_sums", "4.f / 16777216.f", "0.f"},
     Control{"no_check", "    known = hit.drawn", "    known = true || hit.drawn"},
@@ -361,8 +362,9 @@ struct Seen {
   size_t told = 0;            // pixels told one by one
   // The rays' channels: from those in double.
   size_t further_apart = 0;   // the change of the view depth, more than 1 mm
-  size_t far_apart = 0;       // the view depth, the same
-  double worst_far = 0.;      // of both (metres)
+  double worst_far = 0.;      // of it (metres)
+  size_t far_apart = 0;       // the view depth, not the raster's own to the bit
+  double worst_drawn = 0.;    // how far from it (metres)
   size_t normals_apart = 0;   // more than one step of its 16 bits an axis from ndirToOctUnorm32's (it cuts off, so from the exact one it is up to one more)
   double worst_normal = 0.;   // steps
   double worst_angle = 0.;    // of the normals (radians)
@@ -756,6 +758,10 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
     std::vector<float> depth;
     std::vector<std::array<float, 2>> channels;  // the rays': the view depth's change and the view depth
     std::vector<uint32_t> drawn_normals;
+    std::vector<float> raster_depths;  // the rays': what the draws wrote (SV_Position.w), the side the pass read
+    if (scene.with_depth) {
+      for (const auto& texel : ReadTarget<std::array<float, 2>>(depths[current ^ 1])) raster_depths.push_back(texel[1]);
+    }
     if (scene.two_channels) {
       motion = ReadTarget<std::array<float, 2>>(motions[current]);
       for (const auto& [word, view_depth] : ReadTarget<std::array<float, 2>>(depths[current])) {
@@ -795,7 +801,11 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       ++now.pixels;
       // Every one is known from the third frame on: what is not was refused, told below.
       const bool known = depth[pixel] >= 0.f;
-      if (scene.with_depth) now.normals_lost += (known == (drawn_normals[pixel] != OTHER_NORMAL[0]) ? 0 : 1);
+      if (scene.with_depth) {
+        now.normals_lost += (known == (drawn_normals[pixel] != OTHER_NORMAL[0]) ? 0 : 1);
+        now.far_apart += (channels[pixel][1] == raster_depths[pixel] ? 0 : 1);
+        now.worst_drawn = std::max(now.worst_drawn, std::fabs(double{channels[pixel][1]} - raster_depths[pixel]));
+      }
       if (!known && frame < 4) continue;
       now.known += (known ? 1 : 0);
       const uint32_t record = drawn_by[pixel][0] - 1;
@@ -866,11 +876,9 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       now.largest = std::max(now.largest, std::hypot(true_motion[0], true_motion[1]));
       now.moved += (motion[pixel][0] != 0.f || motion[pixel][1] != 0.f ? 1 : 0);
       if (!scene.with_depth) continue;
-      const double view_depth = Dot(view.current[3], places[0]);
-      const std::array<double, 2> far_off = {scene.two_channels ? 0. : std::fabs(channels[pixel][0] - (Dot(view.previous[3], places[1]) - view_depth)), std::fabs(channels[pixel][1] - view_depth)};
-      now.further_apart += (far_off[0] > 1e-3 ? 1 : 0);
-      now.far_apart += (far_off[1] > 1e-3 ? 1 : 0);
-      now.worst_far = std::max({now.worst_far, far_off[0], far_off[1]});
+      const double further_off = (scene.two_channels ? 0. : std::fabs(channels[pixel][0] - (Dot(view.previous[3], places[1]) - Dot(view.current[3], places[0]))));
+      now.further_apart += (further_off > 1e-3 ? 1 : 0);
+      now.worst_far = std::max(now.worst_far, further_off);
       Place3 normal = {};
       double length = 0.;
       for (size_t row = 0; row < 3; ++row) {
@@ -934,8 +942,15 @@ void JudgeMotion(const Scene& scene, const std::vector<Seen>& seen) {
   Bar(refused == 0, Say("B-LIVE: %zu refused (0)", refused));
   Bar(left == 0 && handed == 0, Say("no mark left (%zu), the others' motion handed on (%zu apart)", left, handed));
   if (!scene.with_depth) return;
-  Bar(last.further_apart * 1000 <= last.known && last.far_apart * 1000 <= last.known && last.worst_far <= 1e-2,
-      Say("CHANNELS: the view depth's change %zu and the view depth %zu more than 1 mm from the true ones (at most 0.1 %%), worst %.2e m (0.01)", last.further_apart, last.far_apart, last.worst_far));
+  Bar(last.further_apart * 1000 <= last.known && last.worst_far <= 1e-2,
+      Say("CHANNELS: the view depth's change %zu more than 1 mm from the true one (at most 0.1 %%), worst %.2e m (0.01)", last.further_apart, last.worst_far));
+  size_t drawn_apart = 0;
+  double worst_drawn = 0.;
+  for (const Seen& frame : seen) {
+    drawn_apart += frame.far_apart;
+    worst_drawn = std::max(worst_drawn, frame.worst_drawn);
+  }
+  Bar(drawn_apart == 0, Say("CHANNELS: the view depth is the raster's own: %zu apart in all frames (0), worst %.2e m", drawn_apart, worst_drawn));
   Bar(last.normals_apart * 1000 <= last.known && last.normals_away == 0 && last.normals_lost == 0,
       Say("CHANNELS: the triangle's normal: %zu more than a step from the true one (at most 0.1 %%; worst %.3f steps, %.2e rad), %zu away from the eye (0), %zu lost or where none is known (0)", last.normals_apart, last.worst_normal, last.worst_angle,
           last.normals_away, last.normals_lost));
@@ -992,6 +1007,11 @@ int main(int argc, char** argv) try {
   Scene game_near = near_primitive;
   game_near.name = "among them, the triangle's own number, drawn as the game draws";
   game_near.as_the_game = true;
+  // Where a triangle seen on its edge has its weighted corners centimetres from what was drawn.
+  Scene game_near_depth = game_near;
+  game_near_depth.name = "among them, the triangle's own number, drawn as the game draws, the player's pair with the view depth";
+  game_near_depth.with_depth = true;
+  game_near_depth.two_channels = true;
   Scene game_far = game_primitive;
   game_far.name = "battle 2 km from the map's origin seen from 100 m, drawn as the game draws";
   game_far.width = 3840;  // enough pixels of soldiers so far away for the bars
@@ -1042,14 +1062,14 @@ int main(int argc, char** argv) try {
     for (Scene* scene : {&battle, &near_by, &in_two, &with_depth, &game_vertex, &game_near_vertex, &game_far_vertex}) scene->by_primitive = true;
   }
   if (provoking) {
-    for (Scene* scene : {&battle, &by_primitive, &near_by, &near_primitive, &in_two, &with_depth, &primitive_depth, &near_depth, &as_drawn, &game_primitive, &game_near, &game_far, &game_vertex, &game_near_vertex,
+    for (Scene* scene : {&battle, &by_primitive, &near_by, &near_primitive, &in_two, &with_depth, &primitive_depth, &near_depth, &as_drawn, &game_primitive, &game_near, &game_near_depth, &game_far, &game_vertex, &game_near_vertex,
                          &game_far_vertex, &map_walk, &map_wait}) {
       scene->by_primitive = true;
       scene->by_provoking = true;
       scene->provoking_as_vertex = name == "provoking_as_vertex";
     }
   }
-  for (const Scene& scene : {battle, by_primitive, near_by, near_primitive, in_two, with_depth, primitive_depth, near_depth, as_drawn, game_primitive, game_near, game_far, game_vertex, game_near_vertex, game_far_vertex, map_walk, map_wait}) JudgeMotion(scene, bench.Run(scene, changes));
+  for (const Scene& scene : {battle, by_primitive, near_by, near_primitive, in_two, with_depth, primitive_depth, near_depth, as_drawn, game_primitive, game_near, game_near_depth, game_far, game_vertex, game_near_vertex, game_far_vertex, map_walk, map_wait}) JudgeMotion(scene, bench.Run(scene, changes));
   const Seen rest = bench.Run(still, changes, 4).back();
   std::printf("%s: %zu soldier pixels, known %zu\n", still.name.c_str(), rest.pixels, rest.known);
   Bar(rest.known > rest.pixels * 9 / 10 && rest.moved == 0, Say("B-ZERO: %zu of the known are not exactly 0 (0)", rest.moved));
