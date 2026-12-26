@@ -4,10 +4,9 @@
  */
 
 // The Total War ray tracing's scene data (dlaa_helper/rt_d3d12.hpp), after the request's vertices reach D3D12: per
-// captured triangle a leaf's UVs (rt_scene_data.hlsli), and each capture's record (the first triangle's
-// thread): where its UVs and triangles are, its opacity mask and flags, the alpha cut-off; a moving one's place of its
-// corners, a still one's corners. Captures
-// without a place (first slot ~0) are left out. As Tales of Arise's 0x7A1E0D19. Grass Ray Tracing Range: grass
+// captured triangle a still one's corners and a still leaf's UVs (rt_scene_data.hlsli), and each capture's record (the first
+// triangle's thread): where its UVs and corners are, its opacity mask and flags, the alpha cut-off; a moving one's place of its
+// corners. Captures without a place (first triangle ~0) are left out. As Tales of Arise's 0x7A1E0D19. Grass Ray Tracing Range: grass
 // captured as drawn (every frame: Rome II's, WH1's, WH2's) goes empty past it, a triangle at its first vertex (placed
 // and compact grass: rt_compact.cs_6_5.hlsl). What is left out of a structure updated in place becomes a point (CAPTURE_UPDATED).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_scene_data.h -Vn RT_SCENE_DATA.
@@ -24,7 +23,7 @@ static const uint CAPTURE_SUN_ONLY = 128u;  // RT_SUN_ONLY (sprite soldiers and 
 // point is active and may become any other: a left-out one's three vertices go to one place.
 static const uint CAPTURE_UPDATED = 0x80000000u;
 
-// Per capture, three each: first vertex, vertex count, its triangles' first slot, UV offset; record, its mask's id | flags << 16, its first
+// Per capture, three each: first vertex, vertex count, its record's first triangle, UV offset (NO_UVS: it moves); record, its mask's id | flags << 16, its first
 // triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off.
 StructuredBuffer<uint4> capture_table : register(t8);
 
@@ -93,7 +92,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
       } else {
         float3 fourth;
         left_out_triangle = WriteTriangle(thread.x, vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low,
-                                          capture.z + local, masked ? capture.w + local * 3u : NO_UVS, (placement.w & CAPTURE_DYNAMIC) == 0u, fourth);
+                                          ((placement.w & CAPTURE_DYNAMIC) == 0u) ? capture.z + local : NO_SLOT,
+                                          (masked && capture.w != NO_UVS) ? capture.w + local * 3u : NO_UVS, fourth);
         // What the game cuts off a soldier: left out as DXR has it (in a BLAS: Raytracing.md "Inactive primitives and instances"; in a cluster built
         // from triangles: Raytracing2.md "non-participating", an x that is no number).
         left_out_triangle = left_out_triangle || (Severs(placement.w, masked) && NothingLeft(CutCorners(fourth, masked), masked));
@@ -108,14 +108,6 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
             const uint place = vertex[corner] * 16u;
             vertices_written.Store3(place, asuint(lerp(middle, asfloat(vertices_written.Load3(place)), reach)));
           }
-        }
-        // One that came empty (the add-on's, under strips and tessellated terrain) is no garbage, but no triangle for an update.
-        if (updated) {
-          const uint staged = thread.x * 9u;
-          left_out_triangle = left_out_triangle
-                              || AnyNaN(uint3(staged_positions[staged], staged_positions[staged + 1u], staged_positions[staged + 2u]))
-                              || AnyNaN(uint3(staged_positions[staged + 3u], staged_positions[staged + 4u], staged_positions[staged + 5u]))
-                              || AnyNaN(uint3(staged_positions[staged + 6u], staged_positions[staged + 7u], staged_positions[staged + 8u]));
         }
       }
       if (local == 0u) {

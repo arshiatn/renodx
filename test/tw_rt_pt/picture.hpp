@@ -9,7 +9,8 @@
 // away, level or tilted (level, a point's height takes no rounding from its triangle's size). The box is an instance of its
 // own, so that it can move between two frames; or there are more of it, each with a whole pose (PlaceBodies). HangSheet: a sheet of cloth (or sail) or of leaves, 1.2 m high along the
 // view between the two halves of the ground, through which a share of the paths passes; or leaves with holes, squares of
-// 0.3 m, solid or clear, which the kernels find by their alpha test or, in their _omm form, as known micromap states.
+// 0.3 m, solid or clear, which the kernels find by their alpha test or, in their _omm form, as known micromap states; or the same
+// squares with slanted holes, still or as clusters that move.
 // CreateUnderSky: the scenes whose light from the sky alone has a known answer (sky.hpp).
 
 #pragma once
@@ -33,6 +34,7 @@
 #include <Rtxdi/RtxdiUtils.h>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
+#include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "../../src/games/twattila/hit_textures.h"
 #include "./gpu.hpp"
@@ -97,6 +99,10 @@ struct PathConstants {
 inline constexpr uint32_t LEAVES = 1;
 inline constexpr uint32_t CLOTH = 2;
 inline constexpr uint32_t HOLED_LEAVES = 4;
+// The same squares, every corner with a UV of its own (slanted holes; for the alpha test alone): a still mesh, its corners and UVs in the
+// pools, and four clusters that move, both read from the scene's vertices.
+inline constexpr uint32_t SLANTED_LEAVES = 8;
+inline constexpr uint32_t MOVING_LEAVES = 16;
 // How the kernels see the holes. MICROMAPS_SOLID: every state solid, a control.
 enum class LeafForm : uint8_t { ALPHA_TESTED,
                                 MICROMAPS,
@@ -256,15 +262,33 @@ class Picture {
     Quad({0.f, 0.f, -4.f}, {0.f, SHEET_HEIGHT, 0.f}, {0.f, 0.f, 12.f});
     holed_triangle_ = ClusterTriangle();
     constexpr float SQUARE = 0.3f;
-    for (uint32_t row = 0; row < 4; ++row) {
-      for (uint32_t column = 0; column < 40; ++column) {
+    std::vector<uint32_t> slanted_uvs;
+    // Neither the first vertex nor the first byte: a place read wrongly gives other corners.
+    leaf_vertices_.assign(LEAF_FIRST_VERTEX, {});
+    leaf_bytes_.assign(LEAF_FIRST_BYTE, 0);
+    for (uint32_t row = 0; row < LEAF_ROWS; ++row) {
+      for (uint32_t column = 0; column < LEAF_COLUMNS; ++column) {
         Quad({0.f, static_cast<float>(row) * SQUARE, -4.f + (static_cast<float>(column) * SQUARE)}, {0.f, SQUARE, 0.f}, {0.f, 0.f, SQUARE});
         const bool clear = ((column * column) + (3 * row * column) + (5 * row)) % 7 < 3;
         // One place of the alpha texture for the whole square, as two halves: its solid part's middle or its clear one's.
         uvs_.insert(uvs_.end(), 6, DirectX::PackedVector::XMConvertFloatToHalf(clear ? 0.75f : 0.25f) | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(0.5f)} << 16));
         micromap_states_.insert(micromap_states_.end(), 2, static_cast<int32_t>(clear ? D3D12_RAYTRACING_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_TRANSPARENT : D3D12_RAYTRACING_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE));
+        // Quad's six vertices are the square's corners 0, 1, 2, 0, 2, 3: once with a UV each, once as four vertices and their bytes.
+        constexpr std::array<uint8_t, 6> CORNERS = {0, 1, 2, 0, 2, 3};
+        constexpr std::array<std::array<float, 2>, 4> UP_ALONG = {{{0.f, 0.f}, {1.f, 0.f}, {1.f, 1.f}, {0.f, 1.f}}};
+        for (size_t vertex = 0; vertex < CORNERS.size(); ++vertex) {
+          const auto& [up, along] = UP_ALONG[CORNERS[vertex]];
+          const float u = (0.13f * static_cast<float>(column)) + (0.29f * static_cast<float>(row)) + (0.35f * up) + (0.9f * along);
+          slanted_uvs.push_back(DirectX::PackedVector::XMConvertFloatToHalf(u) | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(0.5f)} << 16));
+          leaf_bytes_.push_back(static_cast<uint8_t>((column * 4) + CORNERS[vertex]));
+          if (vertex == 3 || vertex == 4) continue;
+          const float* place = corners_.data() + corners_.size() - 18 + (vertex * 3);
+          leaf_vertices_.push_back({std::bit_cast<uint32_t>(place[0]), std::bit_cast<uint32_t>(place[1]), std::bit_cast<uint32_t>(place[2]), slanted_uvs.back()});
+        }
       }
     }
+    slanted_uv_ = static_cast<uint32_t>(uvs_.size());
+    uvs_.insert(uvs_.end(), slanted_uvs.begin(), slanted_uvs.end());
     return Fill();
   }
 
@@ -444,7 +468,10 @@ class Picture {
         {"uv_pool", {.resource = uv_pool_.Get(), .elements = static_cast<UINT>(uvs_.size())}},
         {"hit_texture_table", {.resource = mask_table_.Get(), .elements = 2, .stride = sizeof(HitTextureEntry)}},
         {"hit_texture_views", texture(alpha_)},
-        {"position_pool", {.resource = pool_.Get(), .elements = static_cast<UINT>(corners_.size() + cluster_corners_.size())}},
+        {"position_pool", (moving_leaves_ != nullptr) ? Bound{.resource = position_pool_.Get(), .elements = static_cast<UINT>(POSITION_POOL_BYTES / 4)}
+                                                      : Bound{.resource = pool_.Get(), .elements = static_cast<UINT>(corners_.size() + cluster_corners_.size())}},
+        {"scene_vertices", {.resource = scene_vertices_.Get(), .elements = static_cast<UINT>(std::max<size_t>(leaf_vertices_.size(), 1) * 4)}},
+        {"cluster_sets", {.resource = cluster_sets_.Get(), .elements = static_cast<UINT>(std::max<size_t>(leaf_bytes_.size() / 4, 1))}},
         {"guide_normals", texture(guide_normals_)},
         {"picture_normals", texture(guide_normals_)},
         {"guide_albedo", texture(guide_albedo_)},
@@ -513,9 +540,7 @@ class Picture {
   }
   // The box as `pose` has it (its axes kept) as a compact cluster: its corners written anew at their places in the world, behind the
   // meshes' (PLACED_TRIANGLES of a build that reads last frame's), under one of two records in turn. With the next PlaceBodies.
-  static constexpr uint32_t CLUSTER_RECORD = 5;
-  static constexpr uint32_t RECORDS = CLUSTER_RECORD + 2;
-  uint32_t ClusterTriangle() const { return static_cast<uint32_t>(corners_.size() / 9); }
+  uint32_t ClusterTriangle() const { return Triangles(); }
   uint32_t ClusterRecord() const { return CLUSTER_RECORD + cluster_turn_; }
   bool WriteCluster(const BodyPose& pose) {
     const uint32_t count = sheet_triangle_ - box_triangle_;
@@ -534,12 +559,13 @@ class Picture {
   }
   static constexpr uint32_t NEXT_TRIANGLE_RECORD = 4;  // tests only: the box's, one triangle on
 
-  // The sheet hung up as LEAVES, CLOTH or HOLED_LEAVES, or taken down (0).
   void DropCluster() {
     cluster_ = nullptr;
     cluster_corners_.clear();
   }
+  // The sheet hung up as one of the kinds above, or taken down (0).
   bool HangSheet(uint32_t sheet) {
+    if (sheet == MOVING_LEAVES && moving_leaves_ == nullptr && !BuildMovingLeaves()) return false;
     sheet_ = sheet;
     SetRecords();
     return BuildTopLevel();
@@ -635,6 +661,8 @@ class Picture {
     return values;
   }
 
+  uint32_t Triangles() const { return static_cast<uint32_t>(corners_.size() / 9); }
+
   // Two triangles, in records' order: position_pool's corners (rt_scene.hlsli).
   void Quad(const Vector& corner, const Vector& along, const Vector& across) {
     const auto add = [](const Vector& a, const Vector& b) { return Vector{a[0] + b[0], a[1] + b[1], a[2] + b[2]}; };
@@ -706,8 +734,13 @@ class Picture {
 
   static constexpr uint32_t HOLED_MASK = 1;  // the leaves with holes' mask: its id in the table of hit textures
   void SetRecords() {
-    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED_MASK | (LEAVES << 16), std::bit_cast<uint32_t>(0.5f)}, {0, box_triangle_ + 1, 0, 0}}};
-    records[ClusterRecord()] = {0, ClusterTriangle(), 0, 0};
+    constexpr uint32_t HOLED = HOLED_MASK | (LEAVES << 16);
+    const auto cutoff = std::bit_cast<uint32_t>(0.5f);
+    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED, cutoff}, {0, box_triangle_ + 1, 0, 0}, {slanted_uv_, holed_triangle_, HOLED, cutoff}}};
+    for (uint32_t row = 0; row < LEAF_ROWS; ++row) {
+      records[MOVING_RECORD + row] = {0xFFFFFFFFu, twattila::dlaa_helper::CORNER_STATIC_TRIANGLES + (row * LEAF_COLUMNS * 2), HOLED, cutoff};
+    }
+    records[ClusterRecord()] = {0, Triangles(), 0, 0};
     records_ = gpu_->Upload(records.data(), sizeof(records));
   }
 
@@ -736,15 +769,41 @@ class Picture {
     return Build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry}, target);
   }
 
+  // MOVING_LEAVES: a cluster (a geometry of one mesh) a row of squares. Its vertices with their UVs are the scene's, its triangles bytes in the
+  // sets, and where both begin stands at its record's place behind the still corners (rt_corner_places.h).
+  bool BuildMovingLeaves() {
+    leaf_bytes_.resize((leaf_bytes_.size() + 11) / 4 * 4);  // two whole words are read around a triangle's three bytes
+    scene_vertices_ = gpu_->Upload(leaf_vertices_.data(), leaf_vertices_.size() * sizeof(leaf_vertices_[0]));
+    cluster_sets_ = gpu_->Upload(leaf_bytes_.data(), leaf_bytes_.size());
+    std::array<std::array<uint32_t, 2>, LEAF_ROWS> places = {};
+    std::array<D3D12_RAYTRACING_GEOMETRY_DESC, LEAF_ROWS> clusters = {};
+    for (uint32_t row = 0; row < LEAF_ROWS; ++row) {
+      places[row] = {LEAF_FIRST_VERTEX + (row * LEAF_COLUMNS * 4), LEAF_FIRST_BYTE + (row * LEAF_COLUMNS * 6)};
+      clusters[row] = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+                       .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
+                       .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
+                                     .VertexCount = LEAF_COLUMNS * 6,
+                                     .VertexBuffer = {.StartAddress = vertices_->GetGPUVirtualAddress() + (uint64_t{holed_triangle_ + (row * LEAF_COLUMNS * 2)} * 36), .StrideInBytes = 12}}};
+    }
+    position_pool_ = gpu_->Buffer(POSITION_POOL_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+    if (position_pool_ == nullptr) return false;
+    const ComPtr<ID3D12Resource> upload = gpu_->Upload(places.data(), sizeof(places));
+    gpu_->List()->CopyBufferRegion(position_pool_.Get(), 0, vertices_.Get(), 0, corners_.size() * 4);
+    gpu_->List()->CopyBufferRegion(position_pool_.Get(), twattila::dlaa_helper::CORNER_PLACES_OFFSET + (MOVING_RECORD * 8), upload.Get(), 0, sizeof(places));
+    return gpu_->Execute() && Build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = LEAF_ROWS, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = clusters.data()}, &moving_leaves_);
+  }
+
   // The scene's meshes, each with its record's number as its instance's (`records`).
   bool BuildTopLevel() {
     instances_.clear();
     for (size_t mesh = 0; mesh <= HOLED_MESH; ++mesh) {
       const bool holed = mesh == HOLED_MESH;
-      const ComPtr<ID3D12Resource>& built = bottom_[holed ? mesh + static_cast<size_t>(form_) : mesh];
-      if (built == nullptr || (mesh == 2 && sheet_ != LEAVES && sheet_ != CLOTH) || (holed && sheet_ != HOLED_LEAVES)) continue;
+      const bool moving = holed && sheet_ == MOVING_LEAVES;
+      const bool slanted = holed && sheet_ == SLANTED_LEAVES;
+      const ComPtr<ID3D12Resource>& built = moving ? moving_leaves_ : bottom_[holed ? mesh + static_cast<size_t>(form_) : mesh];
+      if (built == nullptr || (mesh == 2 && sheet_ != LEAVES && sheet_ != CLOTH) || (holed && sheet_ != HOLED_LEAVES && !moving && !slanted)) continue;
       // The leaves' mask: rt_scene.hlsli LEAVES.
-      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = static_cast<UINT>(mesh), .InstanceMask = holed ? 4u : 1u, .AccelerationStructure = built->GetGPUVirtualAddress()};
+      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = moving ? MOVING_RECORD : (slanted ? SLANTED_RECORD : static_cast<UINT>(mesh)), .InstanceMask = holed ? 4u : 1u, .AccelerationStructure = built->GetGPUVirtualAddress()};
       for (size_t axis = 0; axis < 3; ++axis) instance.Transform[axis][axis] = 1.f;
       if (mesh == BODY_INSTANCE) {
         instance.InstanceMask = body_mask_;
@@ -781,7 +840,19 @@ class Picture {
   std::vector<float> corners_;
   std::vector<float> cluster_corners_;  // WriteCluster's
   uint32_t cluster_turn_ = 0;
-  std::vector<uint32_t> uvs_;             // the leaves with holes'
+  std::vector<uint32_t> uvs_;             // the leaves with holes', then SLANTED_LEAVES'
+  uint32_t slanted_uv_ = 0;               // where they begin
+  static constexpr uint32_t LEAF_ROWS = 4;
+  static constexpr uint32_t LEAF_COLUMNS = 40;
+  static constexpr uint32_t LEAF_FIRST_VERTEX = 3;
+  static constexpr uint32_t LEAF_FIRST_BYTE = 5;
+  static constexpr uint32_t SLANTED_RECORD = NEXT_TRIANGLE_RECORD + 1;
+  static constexpr uint32_t MOVING_RECORD = SLANTED_RECORD + 1;  // MOVING_LEAVES' first cluster's
+  static constexpr uint32_t CLUSTER_RECORD = MOVING_RECORD + LEAF_ROWS;  // WriteCluster's, one of two in turn
+  static constexpr uint32_t RECORDS = CLUSTER_RECORD + 2;
+  static constexpr uint64_t POSITION_POOL_BYTES = twattila::dlaa_helper::CORNER_PLACES_OFFSET + (uint64_t{RECORDS} * 8);
+  std::vector<std::array<uint32_t, 4>> leaf_vertices_;  // MOVING_LEAVES'
+  std::vector<uint8_t> leaf_bytes_;
   std::vector<int32_t> micromap_states_;  // a triangle's
   std::map<std::string, Kernel> kernels_;  // a pass's by its file and defines
   uint32_t slice_ = 0;
@@ -795,6 +866,7 @@ class Picture {
   std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances_;  // the TLAS's
   static constexpr size_t HOLED_MESH = 3;           // and its record; built once a LeafForm from here on
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;
+  ComPtr<ID3D12Resource> moving_leaves_, position_pool_, scene_vertices_, cluster_sets_;  // MOVING_LEAVES' (BuildMovingLeaves)
   ComPtr<ID3D12Resource> vertices_, records_, kept_light_, sun_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
   ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, reflection_, hit_distance_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
