@@ -45,6 +45,7 @@ static_assert(offsetof(Shared, rt_fog_march) == 1182784 && offsetof(Shared, rt_a
 static_assert(SharedBytes(RT_BOUNCE_STRENGTH_VERSION) == 1183832 && offsetof(Shared, rt_bounce_strength) == 1183824);
 static_assert(SharedBytes(94) == 1183848 && offsetof(Shared, rt_moving_values) == 1183840);
 static_assert(SharedBytes(95) == 1183880 && offsetof(Shared, rt_late_material) == 1183848 && offsetof(Shared, rt_late_bounced) == 1183872);
+static_assert(SharedBytes(97) == 1183880);
 static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, rt_volume_quality) == 1170048 && offsetof(Shared, rt_volume_frame) == 1170056);
 static_assert(SharedBytes(79) == 1178320 && offsetof(Shared, rt_water_lobe) == 1178312);
 static_assert(SharedBytes(81) == 1178328 && offsetof(Shared, rr_diffuse_albedo) == 1178320);

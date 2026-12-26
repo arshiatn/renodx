@@ -71,7 +71,10 @@ namespace twattila::dlaa_bridge {
 // v94 (R-2386): the surfaces of what moves, behind the placed draws' in <name>_materials, whose layout changes with it, and
 // the values of its corners, at the block's end (rt_moving_values).
 // v95 (R-3372): the bounced light on the solid late surfaces, its two textures in and one out, at the block's end (rt_late_material).
-constexpr uint32_t VERSION = 95;
+// v96: no block of this branch has it (another branch's number).
+// v97 (no bytes, R-3372): a late request may ask that light also where Ray Reconstruction does not run, and gets it with a denoiser of its
+// own behind it. An older helper would answer with the noise as it is: refused.
+constexpr uint32_t VERSION = 97;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -1506,7 +1509,8 @@ struct Shared {
   uint64_t rt_moving_values = 0;
   // RT_LATE_BOUNCE_VERSION: the light that bounces onto the solid late surfaces, by the paths of the same frame's Light Bounce request
   // started from them. All three of the late textures' size, or 0: none. The add-on's draws write the first two (surface_export.hpp
-  // Target, read by forward_surface.hlsli), and the add-on clears the third before each request that asks.
+  // Target, read by forward_surface.hlsli), and the add-on clears the third before each request that asks. Raw where that Light Bounce
+  // request had RT_PATH_RECONSTRUCTED, else through a REBLUR of that layer's own (v97); no answer while there is no room for it.
   uint64_t rt_late_material = 0;  // R32G32B32A32_UINT
   uint64_t rt_late_drawn = 0;     // R32G32B32A32_UINT, xy written
   uint64_t rt_late_bounce = 0;    // R16G16B16A16_FLOAT: rgb as rt_bounce's, w 1: traced in this request (0: no answer)

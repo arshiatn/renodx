@@ -4440,9 +4440,10 @@ inline void RewriteGuides(ID3D11DeviceContext* native) {
   }
 }
 
-// Before the late surfaces' request (late_light.hpp) under NRD: its guides and, at the request, its motion with them in it (SIGMA
-// reads both: NRD-Sample TraceOpaque.cs.hlsl:447, SIGMA_TemporalStabilization.cs.hlsl:136). `guides` false: the motion alone, for a
-// solid thing (the G-buffer holds the ground behind it, SIGMA gets its triangle's normal).
+// Before the late surfaces' request (late_light.hpp) with a denoiser of NVIDIA's behind it (SIGMA on their sun, REBLUR on the light that
+// bounces onto the solid ones): its guides and, at the request, its motion with them in it (NRD-Sample TraceOpaque.cs.hlsl:447,
+// SIGMA_TemporalStabilization.cs.hlsl:136). `guides` false: the motion alone, for a solid thing (the G-buffer holds the ground behind it,
+// the denoisers get its own normal).
 inline void WriteLateGuides(ID3D11DeviceContext* native, bool guides) {
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
   {

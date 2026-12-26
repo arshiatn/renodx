@@ -5955,7 +5955,8 @@ bool AttachAddon() {
                        .inverse_view_projection = runtime.positions.inverse_view_projection,
                        .layer = layer,
                        .bounced = layer == twattila::dlaa_bridge::RT_LATE_SOLID && twattila::rt_scene::internal::LateBounceNow()};
-            denoised = twattila::rt_scene::internal::NrdAsked(runtime.settings);
+            // Their movement for the denoisers behind this request: the sun's at NRD, the bounced light's wherever Ray Reconstruction does not run.
+            denoised = twattila::rt_scene::internal::NrdAsked(runtime.settings) || (request.bounced && !twattila::dlaa_bridge::bridge.reconstructing);
           }
           if (denoised) twattila::anti_aliasing::WriteLateGuides(native, layer == twattila::dlaa_bridge::RT_LATE_WATER);
           return twattila::dlaa_bridge::TraceLate(native, request);

@@ -8,20 +8,21 @@
 // (rt_path.hlsli PathTraceTexel without reuse), once more from a second list of surfaces [NV: RTXDI FullSample
 // SceneRenderer.cpp:1133-1145 and GlassPass.hlsl:119-121, the surfaces drawn after the opaque picture traced from their own place;
 // RTXPT Docs/Design.md:40, :90, each of its layers of surfaces its own paths, resampling on the dominant one alone].
-// No reservoirs, no kept sky, no denoiser's inputs: those are the ground's, which holds the same pixels.
-// Build (build.ps1): dxc -T cs_6_5 -D LATE_SURFACE. A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl without the define.
-// CONTROL_LATE_NORMAL_NOT_BENT (tests, tw_late_sun case=bounce): the drawn normal as it is, which must fail the slope row.
+// No reservoirs, no kept sky, none of the denoiser's inputs of the ground, which holds the same pixels.
+// Build (build.ps1): dxc -T cs_6_5 -D LATE_SURFACE; for a REBLUR of these surfaces' own (rt_d3d12.hpp nrd_late_bounce_) with NRD_HIT_CLAMP
+// too, a build apart as the ground's: Ray Reconstruction's carries none of it. A plain .hlsl: the add-on's CMake glob builds every
+// *.cs_6_5.hlsl without the define.
 #define PATH_ROULETTE
 #define SMOKE_READ
 #define SMOKE_LIT
 #define SMOKE_LIT_BOUNCE
 #include "./rt_path.hlsli"
-#include "./rt_late_surface.hlsli"
-#include "../forward_surface.hlsli"
+#include "./rt_late_bounce.hlsli"
 
-Texture2D<uint4> late_material : register(t90);  // forward_surface.hlsli's two targets, by the add-on's draw (Shared::rt_late_material,
-Texture2D<uint2> late_drawn : register(t91);     // rt_late_drawn)
 RWTexture2D<float4> late_bounce : register(u187);  // the light arriving there; w 1: traced (the add-on clears it to 0)
+#if defined(NRD_HIT_CLAMP)
+RWTexture2D<float4> late_signal : register(u190);  // the same light, a: REBLUR's hit distance; rt_nrd_front.hlsl packs it in place
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -31,12 +32,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (late.position.w <= 0.f) return;
   const ForwardSurface own = UnpackForwardSurface(late_material[id.xy], late_drawn[id.xy]);
   const float3 plane = normalize(late.normal);
-#if defined(CONTROL_LATE_NORMAL_NOT_BENT)
-  const float3 normal = own.normal;
-#else
-  // [NV: RTXDI FullSample RasterizedGBuffer.hlsl:154-159, the normal turned to the viewer and bent before the surface is stored]
-  const float3 normal = LobeNormal(own.normal, plane, normalize(Camera() - late.position.xyz));
-#endif
+  const float3 normal = LateBounceNormal(own, late);
   // Along the triangle's own normal [NV: RTXPT PathTracerHelpers.hlsli:27-37 ComputeRayOrigin(position, faceNormal)].
   const float3 origin = StartPast(BounceOrigin(late.position, plane, true, view_projection[1], view_projection[3]), late.position);
   roulette_runs = (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;
@@ -49,11 +45,16 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 sky_calibration = SkyCalibration(normal);
   const float first_range = FirstRange();
   float3 arriving = 0.f;
+#if defined(NRD_HIT_CLAMP)
+  float hit_sum = 0.f;
+  nrd_reach = NRD_RAY_REACH;
+#endif
   [loop]
   for (uint path = 0u; path < samples; ++path) {
     const float3 direction = CosineDirection(normal, Random(uint4(id.xy, frame, DIM_FIRST_DIRECTION + path * 2u)),
                                              Random(uint4(id.xy, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
-    // Into its own triangle: a path that brings nothing, still one of the samples [NV: RTXDI FullSample BrdfRayTracing.hlsl:134-138].
+    // Into its own triangle: a path that brings nothing, still one of the samples [NV: RTXDI FullSample BrdfRayTracing.hlsl:134-138], for
+    // REBLUR at a distance of 0 [NV: NRD 8f54396 README.md "`hitT` may be `0` for rays pointing inside the surface"].
     if (dot(plane, direction) <= 0.f) continue;
 #if defined(PATH_CONE)
     path_start = ScreenCone(late.position.w, dot(normal, direction) / 3.14159265f, 1.f);
@@ -65,6 +66,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     const bool open_way = first_distance >= 1e29f;
     if (!open_way || (path_flags & PATH_AMBIENT) != 0u) light = ThroughSmoke(light, origin, direction, open_way ? 1.0e4f : first_distance);
     arriving += open_way ? light : ThroughFog(light, origin, origin + direction * first_distance);
+#if defined(NRD_HIT_CLAMP)
+    // As the ground's (rt_path.hlsli REBLUR_PATH_HIT): each ray's own distance compressed, then their mean [NV: README.md:333-373].
+#if !defined(CONTROL_LATE_NO_HIT_DISTANCE)  // tests: never handed over, which must fail the bars
+    hit_sum += ReblurCompressed(nrd_first_hit, ReblurRequestHitNormalization(late.position.xyz, view_projection[3]));
+#endif
+#endif
   }
   late_bounce[id.xy] = float4(arriving / samples, 1.f);
+#if defined(NRD_HIT_CLAMP)
+  late_signal[id.xy] = float4(arriving / samples, hit_sum / samples);
+#endif
 }

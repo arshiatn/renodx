@@ -70,6 +70,7 @@
 #include "./rt_light_list.hpp"
 #include "./rt_micromap_texels.hpp"
 #include "./rt_lobe_weight.h"  // reflect_lobe_weight (t20)
+#include "./rt_pair_room.hpp"
 #include "./rt_reuse_bits.h"  // PathConstants::reuse_tests' bits (tests; rt_path.hlsli)
 #include "./rt_sharc_bits.h"
 #include "./rt_sharc_host.hpp"
@@ -134,6 +135,9 @@
 #include "rt_nrd_front_SUN_AMBIENT.h"      // dxc -Fh (build.ps1)
 #include "rt_nrd_front_LATE_SUN.h"         // dxc -Fh (build.ps1)
 #include "rt_nrd_front_LATE_SUN_SOLID.h"   // dxc -Fh (build.ps1)
+#include "rt_nrd_front_LATE_BOUNCE.h"      // dxc -Fh (build.ps1)
+#include "rt_late_path_nrd.h"              // dxc -Fh (build.ps1)
+#include "rt_late_path_nrd_omm.h"          // dxc -Fh (build.ps1)
 #endif
 #include "rt_bounce.h"            // dxc -Fh (build.ps1)
 #include "rt_bounce_omm.h"        // dxc -Fh (build.ps1)
@@ -286,6 +290,8 @@
 #include "rt_path_sharc_one_nrd_omm.h"
 #include "rt_path_sharc_gi_nrd.h"
 #include "rt_path_sharc_gi_nrd_omm.h"
+#include "rt_late_path_sharc_nrd.h"
+#include "rt_late_path_sharc_nrd_omm.h"
 #endif
 #include "rt_reflect_sharc.h"
 #include "rt_reflect_sharc_omm.h"
@@ -1859,8 +1865,8 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 174, .OffsetInDescriptorsFromTableStart = GUIDE_NORMALS_WRITTEN},
         // Ray Reconstruction's specular albedo guide as written (u180).
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 180, .OffsetInDescriptorsFromTableStart = SPECULAR_ALBEDO_WRITTEN},
-        // The count of the light cache's records (u186), the late surfaces' bounce (u187).
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 2, .BaseShaderRegister = 186, .OffsetInDescriptorsFromTableStart = SHARC_RECORDS},
+        // The count of the light cache's records (u186), the late surfaces' bounce (u187) and its REBLUR's inputs (u188-u190).
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 5, .BaseShaderRegister = 186, .OffsetInDescriptorsFromTableStart = SHARC_RECORDS},
         // The pair's history confidence (R-2760): u144-u147, u170-u173, u176-u178.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = TORCH_LUMINANCE - TORCH_CONFIDENCE, .BaseShaderRegister = 144,
          .OffsetInDescriptorsFromTableStart = TORCH_CONFIDENCE},
@@ -2128,6 +2134,8 @@ class RtScene12 {
 #if defined(RENODX_NRD)
       add_ahead(RT_NRD_FRONT_LATE_SUN);
       add_ahead(RT_NRD_FRONT_LATE_SUN_SOLID);
+      add_ahead(RT_NRD_FRONT_LATE_BOUNCE);
+      add_query_ahead(RT_LATE_PATH_NRD, RT_LATE_PATH_NRD_OMM);
       add_query_ahead(RT_PATH_NRD, RT_PATH_NRD_OMM);
       add_query_ahead(RT_PATH_ONE_NRD, RT_PATH_ONE_NRD_OMM);
       add_query_ahead(RT_PATH_GI_NRD, RT_PATH_GI_NRD_OMM);
@@ -2159,6 +2167,7 @@ class RtScene12 {
         add_query_ahead(RT_PATH_SHARC_NRD, RT_PATH_SHARC_NRD_OMM);
         add_query_ahead(RT_PATH_SHARC_ONE_NRD, RT_PATH_SHARC_ONE_NRD_OMM);
         add_query_ahead(RT_PATH_SHARC_GI_NRD, RT_PATH_SHARC_GI_NRD_OMM);
+        add_query_ahead(RT_LATE_PATH_SHARC_NRD, RT_LATE_PATH_SHARC_NRD_OMM);
 #endif
       }
 #endif
@@ -2247,16 +2256,21 @@ class RtScene12 {
         || FAILED(device_->CreateDescriptorHeap(&views_desc, IID_PPV_ARGS(table_views_.GetAddressOf())))) {
       return Fail("Ray tracing: the trace shaders failed (needs shader model 6.5)");
     }
-    // Without it the solid things drawn late keep the game's ambient light (Late: no answer).
-    if (!(dxr12_ ? MakePso(std::data(RT_LATE_PATH_OMM), std::size(RT_LATE_PATH_OMM), &late_path_pipelines_[0])
-                 : MakePso(std::data(RT_LATE_PATH), std::size(RT_LATE_PATH), &late_path_pipelines_[0]))) {
-      late_path_pipelines_[0].Reset();
-    }
+    // Without its build the solid things drawn late keep the game's ambient light (Late: no answer).
+    const auto make_late_paths = [&](std::span<const unsigned char> code, std::span<const unsigned char> code_omm, size_t build) {
+      const std::span<const unsigned char> own = (dxr12_ ? code_omm : code);
+      if (!MakePso(own.data(), own.size(), &late_path_pipelines_[build])) {
+        late_path_pipelines_[build].Reset();
+      }
+    };
+    make_late_paths(RT_LATE_PATH, RT_LATE_PATH_OMM, 0);
 #if defined(RENODX_NRD)
+    make_late_paths(RT_LATE_PATH_NRD, RT_LATE_PATH_NRD_OMM, LATE_PATHS_DENOISED);
     // Water and fading things come into view in the middle of a battle: their inputs' pipelines are made here, not in that frame (one that
     // fails: EnsureNrd tries again and says so).
     MakePso(std::data(RT_NRD_FRONT_LATE_SUN), std::size(RT_NRD_FRONT_LATE_SUN), &nrd_late_[0].front);
     MakePso(std::data(RT_NRD_FRONT_LATE_SUN_SOLID), std::size(RT_NRD_FRONT_LATE_SUN_SOLID), &nrd_late_[1].front);
+    MakePso(std::data(RT_NRD_FRONT_LATE_BOUNCE), std::size(RT_NRD_FRONT_LATE_BOUNCE), &nrd_late_bounce_.front);
 #endif
     // The first-hit probe (rt_probe.cs_6_5.hlsl; RENODX_TW_PROBE=<prefix>, a test path for the harness's dump): <prefix>.rays
     // holds a ray a line (label, origin xyz, direction xyz, TMax, instance mask); each request's answers go to <prefix>.hits
@@ -2700,7 +2714,7 @@ class RtScene12 {
           {RT_PATH_SHARC, RT_PATH_SHARC_OMM, &sharc_path_pipeline_, "paths"},
           {RT_PATH_SHARC_ONE, RT_PATH_SHARC_ONE_OMM, &sharc_path_one_pipeline_, "paths of one ray"},
           {RT_PATH_SHARC_GI, RT_PATH_SHARC_GI_OMM, &sharc_path_gi_pipeline_, "paths of ReSTIR GI"},
-          {RT_LATE_PATH_SHARC, RT_LATE_PATH_SHARC_OMM, &late_path_pipelines_[1], "paths of late surfaces"},
+          {RT_LATE_PATH_SHARC, RT_LATE_PATH_SHARC_OMM, &late_path_pipelines_[LATE_PATHS_SHARC], "paths of late surfaces"},
           {RT_SHARC_UPDATE, RT_SHARC_UPDATE_OMM, &sharc_update_pipeline_, "update"},
           {RT_SHARC_RESOLVE, RT_SHARC_RESOLVE_OMM, &sharc_resolve_pipeline_, "resolve"},
       }};
@@ -2710,6 +2724,9 @@ class RtScene12 {
           sharc_failed_ = std::format("its {} failed", name);
         }
       }
+#if defined(RENODX_NRD)
+      make_late_paths(RT_LATE_PATH_SHARC_NRD, RT_LATE_PATH_SHARC_NRD_OMM, LATE_PATHS_SHARC + LATE_PATHS_DENOISED);
+#endif
       // R-1813: the clears' CPU views (ClearUnorderedAccessViewUint takes one from a heap the shaders do not see).
       const D3D12_DESCRIPTOR_HEAP_DESC clear_views = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SHARC_BUFFERS};
       if (sharc_failed_.empty() && FAILED(device_->CreateDescriptorHeap(&clear_views, IID_PPV_ARGS(sharc_clear_views_.GetAddressOf())))) {
@@ -3332,6 +3349,7 @@ class RtScene12 {
       signal->failed = false;
     }
     late_views_ = {};
+    late_bounce_room_ = {};
 #if defined(RENODX_NRD_PAIR)
     pair_confidence_ = {};
 #endif
@@ -11078,8 +11096,11 @@ class RtScene12 {
         }
         // For the solid things the game draws after them (Late). The ground's own numbers but its reuse and its denoiser: with ReSTIR its
         // one path a texel [NV: RTXPT 303b408 Rtxpt\SampleUI.h:164, one sample for every layer of a pixel], in ReSTIR PT's frames the
-        // plain paths [NV: RTXPT Docs/Design.md:40: only the dominant layer resamples].
-        if (ID3D12PipelineState* const late_build = late_path_pipelines_[sharc ? 1 : 0].Get(); path_traced && late_bounce_ && late_build != nullptr) {
+        // plain paths [NV: RTXPT Docs/Design.md:40: only the dominant layer resamples]. Ray Reconstruction cleans their light in the finished
+        // picture; under every other denoiser of the ground's they have a REBLUR of their own (Late), whose build keeps the rays' distances.
+        const bool late_denoised = (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) == 0;
+        if (ID3D12PipelineState* const late_build = late_path_pipelines_[(sharc ? LATE_PATHS_SHARC : 0) + (late_denoised ? LATE_PATHS_DENOISED : 0)].Get();
+            path_traced && late_bounce_ && late_build != nullptr) {
           late_paths_ = {.frame = frame,
                          .size = {width, height},
                          .slot = slot_index,
@@ -11089,8 +11110,12 @@ class RtScene12 {
                          .smoke = smoke_address,
                          .textures = textures,
                          .build = hits_build(late_build),
-                         .sharc = sharc};
+                         .sharc = sharc,
+                         .denoised = late_denoised};
           late_paths_.settings[8] = std::bit_cast<uint32_t>(std::clamp(sharc ? shared.rt_light_size : carried_light_size, 0.f, 2.f));
+          if (late_denoised) {
+            late_paths_.settings[9] = std::bit_cast<uint32_t>(NRD_HIT_DISTANCE_METRES * units_per_metre);  // also where NRD has not the ground's
+          }
           late_paths_.constants.flags &= ~(PATH_REUSE | PATH_REUSE_HISTORY | PATH_REUSE_PARITY | PATH_PERMUTE | PATH_NRD);
           if (pt_module) late_paths_.constants.bounces = std::clamp(shared.rt_path_bounces, 0u, 8u);
         }
@@ -12285,7 +12310,8 @@ class RtScene12 {
 
   // The late request (bridge v72, request 5; R-2409): the sun on what the game draws over its finished sun light, from that surface's
   // own place in the same frame [NV: RTXDI FullSample SceneRenderer.cpp:1133-1145, the see-through surfaces after the opaque
-  // picture]; asked, the bounced light on the solid ones too, by the frame's own Light Bounce (late_paths_). By the frame's own trace
+  // picture]; asked, the bounced light on the solid ones too, by the frame's own Light Bounce (late_paths_), and but under Ray
+  // Reconstruction a REBLUR of that layer's own on it [NV: RTXPT 303b408 Sample.cpp:3598-3633]. By the frame's own trace
   // (late_trace_: its scene, its settings), in a list of its own for each trace slot and layer, so nothing waits on the CPU for the
   // trace. The queue waits for the addon's fence value and signals the next, also when nothing ran: another frame or size than the
   // trace's, none traced, its slot in use again, no late textures (the tint's alpha stays the addon's 0). False only when its list
@@ -12388,6 +12414,39 @@ class RtScene12 {
         filtered = false;
         settings[6] = 0;  // sun_cone: hard shadows
       }
+      bounced = layer == dlaa_bridge::RT_LATE_SOLID && late_bounce_ && shared.rt_late_bounced != 0 && late_paths_.frame == traced.frame
+                && late_paths_.size == traced.size && slots_[late_paths_.slot].value == late_paths_.slot_value;
+#if defined(RENODX_NRD)
+      if (bounced && late_paths_.denoised) {
+        // Its denoiser, made at the first request that asks it. Without one there is no answer (the texture's w stays 0), and these things
+        // keep the game's ambient light: raw, one path a pixel is noise that nothing cleans.
+        const D3D12_RESOURCE_DESC size = late_bounce_->GetDesc();
+        if (!nrd_late_bounce_.denoiser && !nrd_late_bounce_.failed) {
+          const uint64_t needed = (size.Width * size.Height * LATE_BOUNCE_NRD_BYTES) + VIDEO_ROOM_KEPT;
+          const uint64_t room = FreeVideoRoom().bytes;
+          const bool said = late_bounce_room_.Refused();
+          bounced = (!said || late_bounce_room_.Due(traced.frame)) && late_bounce_room_.Decide(traced.frame, room, needed, 0) == PairRoom::Look::YES;
+          if (!bounced && !said) {
+            slow_report_ += std::format("{}[TW ray tracing] No room for a denoiser of the bounced light on ropes, nets and sails: {} MB free, {} MB needed. "
+                                        "They keep the game's ambient light until there is.",
+                                        slow_report_.empty() ? "" : "\n", room >> 20, needed >> 20);
+          }
+        }
+        static constexpr std::array<NrdTexture, 4> TEXTURES = {{{nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, LATE_BOUNCE_VIEW_Z},
+                                                                {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, LATE_BOUNCE_NORMAL_ROUGHNESS},
+                                                                {nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, LATE_BOUNCE_SIGNAL},
+                                                                {nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, 0}}};
+        bounced = bounced
+                  && EnsureNrd(&nrd_late_bounce_, nrd::Denoiser::REBLUR_DIFFUSE, "NRD REBLUR (late light: solid things)",
+                               {std::data(RT_NRD_FRONT_LATE_BOUNCE), std::size(RT_NRD_FRONT_LATE_BOUNCE)}, {std::data(RT_NRD_FINISH_BOUNCE), std::size(RT_NRD_FINISH_BOUNCE)},
+                               static_cast<uint32_t>(size.Width), size.Height, TEXTURES, traced.frame);
+        if (bounced) {
+          late_bounce_room_.Made();
+        }
+      }
+#else
+      bounced = bounced && !late_paths_.denoised;
+#endif
       // SIGMA's rays (its masks, its hit distances) or hard shadows'.
       settings[1] = (settings[1] & ~(TRACE_PART_AMBIENT | dlaa_bridge::RT_NRD)) | TRACE_PART_SUN | (denoised ? dlaa_bridge::RT_NRD : 0u);
       BindHeaps(list);
@@ -12444,8 +12503,6 @@ class RtScene12 {
       barriers = {uav_barrier};
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, used, D3D12_RESOURCE_STATE_COMMON));
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-      bounced = layer == dlaa_bridge::RT_LATE_SOLID && late_bounce_ && shared.rt_late_bounced != 0 && late_paths_.frame == traced.frame
-                && late_paths_.size == traced.size && slots_[late_paths_.slot].value == late_paths_.slot_value;
       if (bounced) {
         Mark(list, L"late bounce");
         PathConstants path_constants = late_paths_.constants;
@@ -12485,6 +12542,16 @@ class RtScene12 {
           textures.emplace_back(read.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
         textures.emplace_back(late_bounce_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+#if defined(RENODX_NRD)
+        // The late things' own, as the sun's above: the add-on writes it anew before this request.
+        ID3D12Resource* const bounce_motion = (late_paths_.denoised ? NrdMotion(shared) : nullptr);
+        if (bounce_motion != nullptr && std::ranges::find(textures, bounce_motion, &std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>::first) == textures.end()) {
+          textures.emplace_back(bounce_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+        if (late_paths_.denoised) {
+          nrd_late_bounce_.denoiser->ToWritten(list);  // the paths write their light into its input
+        }
+#endif
         barriers = {uav_barrier};
         if (previous_bound) {
           barriers.push_back(to_previous);
@@ -12493,6 +12560,26 @@ class RtScene12 {
         list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
         list->SetPipelineState(late_paths_.build);
         list->Dispatch(groups[0], groups[1], 1);
+#if defined(RENODX_NRD)
+        if (late_paths_.denoised) {
+          // [NV: RTXPT 303b408 Sample.cpp:3611-3640, a layer's inputs, its denoiser, its light], by the ground's settings (Paths), so that one
+          // light is cleaned one way on both. Refused, the light goes out as it was traced.
+          Mark(list, L"late bounce NRD REBLUR");
+          list->ResourceBarrier(1, &uav_barrier);
+          list->SetPipelineState(nrd_late_bounce_.front.Get());
+          list->Dispatch(groups[0], groups[1], 1);
+          list->ResourceBarrier(1, &uav_barrier);
+          Nrd12* const denoiser = nrd_late_bounce_.denoiser.get();
+          const bool restart = traced.frame == denoisers_reset_frame_;
+          const nrd::ReblurSettings reblur =
+              NrdRadianceSettings(denoiser->Fps(nrd_clock_), denoiser->FramesSinceReset(traced.frame, restart), traced.units_per_metre, false, NRD_LIGHT_SECONDS, 1.f);
+          if (!SigmaFault(L"bounce_run_refused")
+              && denoiser->Run(list, static_cast<UINT>(traced.slot), late_paths_.constants.view_projection, eye_, traced.drawn_jitter, traced.frame, restart, traced.size[0],
+                               traced.size[1], traced.units_per_metre, &reblur, bounce_motion)) {
+            denoiser->Finish(list, nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, nullptr, POSITIONS_VIEW, late_bounce_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
+          }
+        }
+#endif
         for (D3D12_RESOURCE_BARRIER& barrier : std::span(barriers).subspan(1)) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
         list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -13321,6 +13408,10 @@ class RtScene12 {
     SHARC_RECORDS,
     // u187: the light that bounces onto the solid late surfaces (rt_late_path.hlsl; null without the addon's texture).
     LATE_BOUNCE,
+    // u188-u190: its REBLUR's inputs (nrd_late_bounce_; null until that is made).
+    LATE_BOUNCE_VIEW_Z,
+    LATE_BOUNCE_NORMAL_ROUGHNESS,
+    LATE_BOUNCE_SIGNAL,
     // The pair's history confidence (R-2760; null without the pair). u144, u145: NRD's two inputs; u146, u147: the pair's two outputs, the
     // last frame's until its next run (rt_di_confidence.hlsl).
     TORCH_CONFIDENCE,
@@ -13367,7 +13458,7 @@ class RtScene12 {
                 && UNUSED_U113 == BODY_ANSWERS + 1 && LIGHT_PDF_WRITTEN - UNUSED_U113 + 113 == 114);
   static_assert(NRD_PAIR_DIFFUSE - UNUSED_U113 + 113 == 120 && LIGHT_PDF_WRITTEN_SMALL == NRD_PAIR_NORMAL_ROUGHNESS + 1);
   static_assert(LATE_VIEW_Z - LATE_VISIBILITY + 133 == 136 && LATE_END - LATE_VISIBILITY + 133 == 144);
-  static_assert(LATE_DRAWN == LATE_MATERIAL + 1 && LATE_BOUNCE == SHARC_RECORDS + 1);
+  static_assert(LATE_DRAWN == LATE_MATERIAL + 1 && LATE_BOUNCE == SHARC_RECORDS + 1 && LATE_BOUNCE_SIGNAL == LATE_BOUNCE + 3);
   static_assert(PAIR_LAST_CLEAN - TORCH_CONFIDENCE + 144 == 146 && TORCH_GRADIENT - TORCH_LUMINANCE + 170 == 172 && HELD_CONFIDENCE - BLOCK_SURFACE + 176 == 177);
   static constexpr UINT LightPdfWritten(UINT mip) {
     return (mip < LIGHT_PDF_LARGE_MIPS) ? (LIGHT_PDF_WRITTEN + mip) : (LIGHT_PDF_WRITTEN_SMALL + mip - LIGHT_PDF_LARGE_MIPS);
@@ -13691,9 +13782,10 @@ class RtScene12 {
     return {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_, &nrd_specular_occlusion_, &nrd_bounce_sh_, &nrd_pair_};
   }
   // With late light's, which no recording holds.
-  std::array<NrdSignal*, NRD_SIGNALS + dlaa_bridge::RT_LATE_LAYERS> EveryNrd() {
-    std::array<NrdSignal*, NRD_SIGNALS + dlaa_bridge::RT_LATE_LAYERS> signals = {};
+  std::array<NrdSignal*, NRD_SIGNALS + dlaa_bridge::RT_LATE_LAYERS + 1> EveryNrd() {
+    std::array<NrdSignal*, NRD_SIGNALS + dlaa_bridge::RT_LATE_LAYERS + 1> signals = {};
     std::ranges::transform(nrd_late_, std::ranges::copy(NrdSignals(), signals.begin()).out, [](NrdSignal& signal) { return &signal; });
+    signals.back() = &nrd_late_bounce_;
     return signals;
   }
   static constexpr uint32_t NRD_RELEASE_FRAMES = 120;
@@ -17068,7 +17160,9 @@ class RtScene12 {
     device_->CreateShaderResourceView(nullptr, &NO_LIGHT_MAPS, Descriptor(TORCH_MAPS));
     device_->CreateShaderResourceView(nullptr, &GEO_NORMALS_VIEW, Descriptor(GEO_NORMALS));
     for (const UINT descriptor : {WATER_LOBE, LATE_MATERIAL, LATE_DRAWN}) device_->CreateShaderResourceView(nullptr, &WATER_LOBE_VIEW, Descriptor(descriptor));
-    device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(LATE_BOUNCE));
+    for (const UINT descriptor : {LATE_BOUNCE, LATE_BOUNCE_VIEW_Z, LATE_BOUNCE_NORMAL_ROUGHNESS, LATE_BOUNCE_SIGNAL}) {
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
+    }
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_GEO_NORMALS, Descriptor(PREVIOUS_GEO_NORMALS));
     device_->CreateShaderResourceView(records_last_.Get(), &RECORDS_VIEW, Descriptor(RECORDS_LAST));
     WriteBodyViews();
@@ -24402,8 +24496,8 @@ class RtScene12 {
     static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FINISH", nullptr, 0) == 0;
     for (NrdSignal* signal : EveryNrd()) {
       // Late light's come and go with the view, not with a setting: kept longer, each making stalls the frame.
-      const uint32_t kept_frames =
-          (std::ranges::any_of(nrd_late_, [signal](const NrdSignal& late) { return &late == signal; }) ? HISTORY_FRAMES : NRD_RELEASE_FRAMES);
+      const bool late = signal == &nrd_late_bounce_ || std::ranges::any_of(nrd_late_, [signal](const NrdSignal& layer) { return &layer == signal; });
+      const uint32_t kept_frames = (late ? HISTORY_FRAMES : NRD_RELEASE_FRAMES);
       const uint32_t unused_frames = (PtWantsRoom(frame) ? 1u : kept_frames);
       if (signal->denoiser && signal->used_frame + unused_frames < frame) {
         if (!WaitFor(own_value_)) break;
@@ -30217,7 +30311,9 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> bounce_far_pipeline_;          // rt_bounce_far
 #endif
   std::array<ComPtr<ID3D12PipelineState>, 2> late_sun_pipelines_;  // rt_late_sun as rt_trace, as rt_trace_ao_hit
-  std::array<ComPtr<ID3D12PipelineState>, 2> late_path_pipelines_;  // rt_late_path, with SHaRC
+  static constexpr size_t LATE_PATHS_SHARC = 1;
+  static constexpr size_t LATE_PATHS_DENOISED = 2;  // for nrd_late_bounce_
+  std::array<ComPtr<ID3D12PipelineState>, 4> late_path_pipelines_;  // rt_late_path, by the sum of its LATE_PATHS_*
 #if defined(RENODX_NRD)
   // Kept when a denoiser goes: its textures are the memory, and its pipelines the driver may have to build again. One for all signals
   // with that denoiser and finishing pass.
@@ -30225,6 +30321,10 @@ class RtScene12 {
   NrdSignal nrd_sun_;
   std::array<NrdSignal, dlaa_bridge::RT_LATE_LAYERS> nrd_late_;
   std::array<const Nrd12*, dlaa_bridge::RT_LATE_LAYERS> late_views_ = {};  // whose inputs LATE_VIEW_Z's views name (null: none known)
+  NrdSignal nrd_late_bounce_;  // the bounced light on the solid late surfaces, but under Ray Reconstruction (Late)
+  PairRoom late_bounce_room_;
+  // REBLUR_DIFFUSE's pools a pixel and its inputs and output, with the rounding of small textures [NV: NRD 8f54396 README.md MEMORY USAGE].
+  static constexpr uint64_t LATE_BOUNCE_NRD_BYTES = 63;
   NrdSignal nrd_ambient_;
   NrdSignal nrd_bounce_;
   NrdSignal nrd_reflections_;
@@ -31022,6 +31122,7 @@ class RtScene12 {
     std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures;
     ID3D12PipelineState* build = nullptr;  // as the request's own: with or without SHaRC, NEE-AT and the game's materials
     bool sharc = false;
+    bool denoised = false;  // by nrd_late_bounce_
   };
   LatePaths late_paths_;
   uint32_t light_final_frame_ = UINT32_MAX;  // the last frame whose reflections request put the game's light buffer into `light_`

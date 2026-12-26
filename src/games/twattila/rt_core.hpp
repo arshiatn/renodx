@@ -2351,15 +2351,6 @@ inline bool PathsReplaceAmbientNow() {
   return runtime.paths_replace;
 }
 
-// Whether this frame's paths can start once more from the solid things the game draws after them (late_light.hpp): never while the
-// paths' sky and the game's ambient light would both be on them (a held bounce, TraceLightBounce), and under Ray Reconstruction alone,
-// which cleans the finished picture: under NRD each such layer wants a REBLUR of its own [NV: RTXPT Sample.cpp:3598-3633]. Under the lock.
-inline bool LateBounceNow() {
-  const auto& bridge = dlaa_bridge::bridge;
-  return runtime.bounced_frame == runtime.frame && runtime.settings.path_tracing && runtime.path_ambient_on == runtime.paths_replace && bridge.reconstructing
-         && !bridge.nrd_ask_bounce;
-}
-
 // The rays traced this frame or the last; the last alone not while this frame's picture will wait (masks_wait). Under the lock.
 inline bool TracedLately() {
   return runtime.traced_frame == runtime.frame
@@ -2417,6 +2408,16 @@ inline bool ReconstructionExpected(const Settings& settings) {
 // The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing: a set's first traced frame under RR
 // asks no NRD: its sun is hard, its ambient keeps the built-in history.
 inline bool NrdAsked(const Settings& settings) { return settings.nrd && !ReconstructionExpected(settings); }
+
+// Whether this frame's paths can start once more from the solid things the game draws after them (late_light.hpp): never while the
+// paths' sky and the game's ambient light would both be on them (a held bounce, TraceLightBounce). Raw under Ray Reconstruction, which
+// cleans the finished picture; under every other denoiser the helper gives that layer a REBLUR of its own [NV: RTXPT 303b408
+// Sample.cpp:3598-3633]. Not in the frames in which the one hands over to the other: that denoiser would be made for them alone. Under the lock.
+inline bool LateBounceNow() {
+  const auto& bridge = dlaa_bridge::bridge;
+  return runtime.bounced_frame == runtime.frame && runtime.settings.path_tracing && runtime.path_ambient_on == runtime.paths_replace
+         && (bridge.reconstructing ? !bridge.nrd_ask_bounce : !ReconstructionExpected(runtime.settings));
+}
 
 // The sun's soft shadows at Built-in: SIGMA too, without history (the helper decides, rt_d3d12.hpp), so the trace reads the guides for it.
 // `reconstructed`: Ray Reconstruction denoises the frame.
