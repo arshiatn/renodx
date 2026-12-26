@@ -2517,7 +2517,7 @@ std::vector<twattila::engine_tests::EngineTest> engine_tests;
 HMODULE addon_module_handle = nullptr;
 twattila::feature_settings::SssSliders sss_sliders;
 // The interface's shaders that get their 0..1 limit back (twattila/ui_limit.hpp).
-constexpr std::array<uint32_t, 14> UI_LIMIT_SHADERS = {
+constexpr std::array<uint32_t, 18> UI_LIMIT_SHADERS = {
     0x72A970E4,  // Winds of Magic globe
     0x73C98498,  // ring around a round button
     0x0EDECE3E,  // sepia
@@ -2532,6 +2532,11 @@ constexpr std::array<uint32_t, 14> UI_LIMIT_SHADERS = {
     0xD050EA51,  // fading picture
     0xF8033F65,  // fading picture
     0x27242CC7,  // burning dissolve
+    // 3D interface that maps its tones itself; its other shaders limit their colour or write plain light, which stays as it is.
+    0x2614F232,  // see-through part
+    0xECBD27AC,  // see-through part, with shadows
+    0x85D33634,  // blended textures
+    0xE2BD807F,  // blended textures, in the wind
 };
 
 // Water Clarity and Caustics (twattila/water_effects.hpp): the shaders that read g_sea_bed_light_scatter (each one's RDEF: lighting_VS_PS
