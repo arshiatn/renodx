@@ -15,7 +15,8 @@
 // ones; the planted fault there: a choice of neighbours that hangs on the pixels' own draws. Whom a mirror's pixels choose; planted fault:
 // never by what the mirror shows. Where the reuse looks for a mirror's pixel last frame; planted faults: by the pixel's own draw, never by
 // what the mirror shows. The kernels without the shine's code (PT_MATTE) give every bit of the whole ones' in a frame without it;
-// planted fault: a frame with it runs them.
+// planted fault: a frame with it runs them. So do the _omm ones (cs_6_9), which a card with DXR 1.2 runs; planted fault: 1 % more light in
+// their PT_MATTE form alone.
 //
 // The part `haze` (R-2673): the same room through the game's battle fog on every part of a path, every reuse on. Paths of three
 // surfaces of 0.5 with a light of 0.5 under a fog that leaves half of a later part's light and adds 1.5 (tw_haze_curve.hpp HALF): 1.59375
@@ -97,6 +98,7 @@ class ShineTest {
     ChoosesByWhatMirrorsShow();
     OntoItself();
     MatteKernels(std::nullopt);
+    MatteKernels(std::nullopt, LeafForm::MICROMAPS);
   }
 
   // The part `haze`.
@@ -1000,10 +1002,16 @@ class ShineTest {
   // the sky are lit, all presets, the shipped decorrelation: all that a frame leaves must be the whole kernels', bit for bit.
   // With `haze`, in the room and with three surfaces: its sums stand in another order there, so the lights may part by the last bits, and a
   // reuse's choice by them: no pixel in a thousand by more than 0.1 %.
-  void MatteKernels(const std::optional<tw_haze::Fog>& haze) const {
+  void MatteKernels(const std::optional<tw_haze::Fog>& haze, LeafForm form = LeafForm::ALPHA_TESTED) const {
     using twattila::dlaa_helper::PtQuality;
+    const bool micromaps = form == LeafForm::MICROMAPS;
+    if (micromaps && !gpu_->HasMicromaps()) {
+      std::printf("     Shine, the kernels without its code: the _omm form not run, no DXR 1.2 here (D3D12\\D3D12Core.dll beside the program?)\n");
+      return;
+    }
     const Case at = {.name = "the kernels without its code", .room = haze.has_value(), .haze = haze, .surfaces = haze ? 3u : 1u};
-    for (const bool shines : {false, true}) {  // true: the planted fault, a frame with the shine runs them too
+    for (const bool planted : {false, true}) {  // a frame with the shine runs them too; in the _omm form: 1 % more light in them
+      const bool shines = planted && !micromaps;
       for (const auto& [quality, preset] : {std::pair{PtQuality::MEDIUM, "Medium"}, std::pair{PtQuality::FAST, "Fast"}, std::pair{PtQuality::ULTRA, "Ultra"}}) {
         struct Left {
           std::vector<Row4> bounce;
@@ -1014,11 +1022,15 @@ class ShineTest {
         std::array<Left, 2> left;
         for (const bool matte : {false, true}) {
           Picture picture(gpu_, repository_, include_);
-          if (!Fill(&picture, at)) return Check(false, "Shine, the kernels without its code: the scene");
+          if (!Fill(&picture, at) || !picture.TakeForm(form)) return Check(false, "Shine, the kernels without its code: the scene");
           picture.lamps_lit = true;
           picture.sun_up = true;
           if (matte) {
             picture.module_defines.emplace_back("PT_MATTE");
+          }
+          if (planted && micromaps) {
+            const std::string draw = "ray_sample.brdfTimesNoL = PtClearOfFace(from, ray_sample.outDirection) ? PtLobeColour(from) * ray_sample.outPdf : 0.f;";
+            picture.changes = {{"rt_rtxdi_pt_bridge.hlsli", draw, draw + "\n#if defined(OPACITY_MICROMAPS) && defined(PT_MATTE)\nray_sample.brdfTimesNoL *= 1.01f;\n#endif"}};
           }
           Chain chain(&picture);
           Set(at, &chain);
@@ -1058,8 +1070,9 @@ class ShineTest {
           apart += (change > 1e-3 * whole.bounce[pixel][1]) ? 1 : 0;
           most = std::max(most, change);
         }
-        const std::string text = std::format("{}, the kernels without the shine's code, {}: {} of {} pixels differ from the whole kernels' (the light in {}, the shine in {}, the distance in {}, the kept path in {}; {} lit, the light by at most {:.2e}; the mean light is {:.5f} of theirs, more than 0.01 off = light lost or won, not last bits)", haze ? "Haze" : "Shine", preset, other, size_t{PICTURE_PIXELS}, differ[0], differ[1], differ[2], differ[3], lit, most, light_without / whole_light);
-        Check(shines ? (haze ? apart * 1000 > lit : other >= 10000) : (lit >= 10000 && (haze ? apart * 1000 <= lit : other == 0)), (shines ? "planted fault, they run with the shine on: " : "") + text);
+        const std::string text = std::format("{}, the kernels without the shine's code{}, {}: {} of {} pixels differ from the whole kernels' (the light in {}, the shine in {}, the distance in {}, the kept path in {}; {} lit, the light by at most {:.2e}; the mean light is {:.5f} of theirs, more than 0.01 off = light lost or won, not last bits)", haze ? "Haze" : "Shine", micromaps ? ", _omm" : "", preset, other, size_t{PICTURE_PIXELS}, differ[0], differ[1], differ[2], differ[3], lit, most, light_without / whole_light);
+        const char* const fault = !planted ? "" : (micromaps ? "planted fault, 1 % more light in them: " : "planted fault, they run with the shine on: ");
+        Check(planted ? (haze ? apart * 1000 > lit : other >= 10000) : (lit >= 10000 && (haze ? apart * 1000 <= lit : other == 0)), fault + text);
       }
     }
   }

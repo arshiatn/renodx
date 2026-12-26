@@ -160,6 +160,9 @@
 //    game's environment, 0.2), one wide card of smoke before all of it (opacity 0.6, light 1, glow 0.5): the shown reflection, in the
 //    share's form and in the whole one, is (0.4 x (1 + 0.2) / 2) + 0.6 + 0.5 = 1.34 within 1 %; through a fog that leaves half of every way's
 //    light, its own 0.4, 0.85. Planted: the rays that met nothing without their smoke; the smoke's rays asked in the scene of solids.
+//    With NVIDIA's material (PATH_REFLECT_MATERIAL, the whole form) all that light, the smoke's too, times the lobe's Fresnel and many
+//    bounces, in doubles as in part 26: stone (F0 0.04), and rough metal (F0 0.9, roughness 1) whose rays meet nothing but the smoke.
+//    Planted: the smoke of the rays that met nothing by the lobe's weight alone; the many bounces before the smoke is added.
 // 28. The same smoke in a reused reflection's light: every ray meets the wall, half of it black. Reflection Reuse from ReSTIR GI (the wall's
 //    light read again) and Own ReSTIR with its history: 0.4 x 0.5 + 0.6 + 0.5 = 1.3 within 1 %, in the fog 0.85. Planted: the smoke
 //    not kept with the light; the fog paid twice.
@@ -5911,6 +5914,7 @@ int main(int argc, char** argv) {
     constexpr uint32_t PATH_REFLECT_OWN_HISTORY = 16777216u;
     constexpr uint32_t PATH_REFLECT_PARITY = 33554432u;
     constexpr uint32_t PATH_LIGHT_FINAL = 67108864u;
+    constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728u;
     constexpr uint32_t PATH_SQUARED_LOBE = 536870912u;
     constexpr uint32_t SMOKE_STORE_BOXES = 32u;
     constexpr double ENVIRONMENT = 0.2;
@@ -5989,9 +5993,9 @@ int main(int argc, char** argv) {
       Scene solids;
       tw_test::SmokeScene smoke;
     };
-    const auto smoked = [&](bool half, float own_light = 1.f) {
+    const auto smoked = [&](bool half, float own_light = 1.f, double wall_height = WALL_HEIGHT) {
       std::vector<std::array<float, 3>> wall;
-      quad(&wall, {half ? 5000.0 : 0.0, WALL_HEIGHT, 0.0}, {half ? 5000.0 : 10000.0, 0.0, 0.0}, {0.0, 0.0, 10000.0});
+      quad(&wall, {half ? 5000.0 : 0.0, wall_height, 0.0}, {half ? 5000.0 : 10000.0, 0.0, 0.0}, {0.0, 0.0, 10000.0});
       const tw_test::SmokeCard card = {.middle = {0.f, 0.5f * WALL_HEIGHT, 0.f}, .side = {9000.f, 0.f, 0.f}, .up = {0.f, 0.f, 9000.f}, .opacity = 1.1f, .own_light = own_light, .glow = 1.f, .picture = 1u};
       Smoked made = {.solids = build_scene(wall)};
       made.smoke = tw_test::MakeSmokeScene(
@@ -6006,6 +6010,7 @@ int main(int argc, char** argv) {
     const Smoked half_wall = smoked(true);
     const Smoked whole_wall = smoked(false);
     const Smoked flame_wall = smoked(false, 40.f);
+    const Smoked no_wall = smoked(false, 1.f, -WALL_HEIGHT);  // under the floor: every ray leaves it upward
     const double FLAME = std::exp2(21.0 / 4.0);  // 40 in the words' steps
     const std::vector<tw_test::Planted> always = {{"rt_path.hlsli", "1.f - smoothstep(0.16f, 0.2f, sqrt(alpha))", "1.f"}};
     // A flame that still covers what it no longer lights.
@@ -6069,6 +6074,7 @@ int main(int argc, char** argv) {
       bool smoke_scene = true;     // false: the smoke's rays in the scene of solids
       ID3D12Resource* floor = nullptr;  // its roughness; none: 0.3, 0.35 for a reuse
       uint32_t brightness = 0;          // smoke_store's step of VFX Brightness
+      ID3D12Resource* f0 = nullptr;     // PATH_REFLECT_MATERIAL's
     };
     // The mean light the composite shows on those pixels, over eight frames.
     const auto shown = [&](Pass* reflect, Pass* reservoir, const SmokeRun& run) {
@@ -6102,6 +6108,7 @@ int main(int argc, char** argv) {
                                                         {"reflection", reflection_texture.Get()},
                                                         {"specular_open", open_texture.Get()}};
         if (run.smoke_scene) bound["smoke_scene"] = run.scene->smoke.tlas.Get();
+        if (run.f0 != nullptr) bound["specular_f0_guide"] = run.f0;
         // The three builds name different ones of them.
         std::erase_if(bound, [&](const auto& each) {
           D3D12_SHADER_INPUT_BIND_DESC desc = {};
@@ -6200,6 +6207,48 @@ int main(int argc, char** argv) {
                   {{"rt_path.hlsli", "gathered += (material_weight * smoke) * environment_light;", "gathered += material_weight * environment_light;"},
                    {"rt_path.hlsli", "        smoke_sum += material_weight * smoke_light;\n      } else {\n        smoke_sum += weight * smoke_light;\n        smoke_covers += weight * (1.f - smoke);\n", "      } else {\n"}}));
       expect(name, &missed, nullptr, {.scene = &half_wall, .flags = flags}, 0.84, "the rays that met nothing without their smoke");
+    }
+
+    // The same with NVIDIA's material.
+    struct Shining {
+      const char* name;
+      const Smoked* scene;
+      double roughness;
+      uint8_t f0_code;  // F0 to the power 1 / 2.2
+      double light;     // what the rays bring: their mean, for the lobe is alike on both sides of x = 0
+      const char* fault;
+      std::vector<tw_test::Planted> planted;
+    };
+    const std::string many_bounces = "  if (material && !mirror) current.rgb *= ManyBounces(f0, LobeMeanWeight(n_dot_v, alpha));\n";
+    const std::string adds_smoke = "  if (lobe > 0.f && (smoke_covers > 0.f || any(smoke_sum > 0.f))) {\n";
+    const std::array<Shining, 2> shining = {{
+        {.name = "27 smoke and NVIDIA's material, stone", .scene = &half_wall, .roughness = 0.3, .f0_code = 59, .light = 0.84,
+         .fault = "the smoke of the rays that met nothing by the lobe's weight alone",
+         .planted = {{"rt_path.hlsli", "smoke_sum += material_weight * smoke_light;", "smoke_sum += weight * smoke_light;"}}},
+        {.name = "27 smoke and NVIDIA's material, rough metal under smoke alone", .scene = &no_wall, .roughness = 1.0, .f0_code = 243, .light = (0.4 * ENVIRONMENT) + 0.6,
+         .fault = "the many bounces before the smoke",
+         .planted = {{"rt_path.hlsli", many_bounces, ""}, {"rt_path.hlsli", adds_smoke, many_bounces + adds_smoke}}},
+    }};
+    for (const Shining& at : shining) {
+      // Part 26's sum. The pixels' views differ by 0.04 in n.v: the mean over them by Gauss's two points each way, the two beside x = 0 alike.
+      const double f0 = std::pow(at.f0_code / 255.0, 2.2);
+      const double far_end = std::min(1.0, 50.0 * f0);
+      double share = 0.0;
+      for (const double along : {-100.0 / std::sqrt(3.0), 100.0 / std::sqrt(3.0)}) {
+        const double n_dot_v = camera.y / std::hypot(400.0 / std::sqrt(3.0), camera.y, camera.z - along);
+        const Vec3 local = {std::sqrt(1.0 - (n_dot_v * n_dot_v)), 0.0, n_dot_v};
+        const auto draws = cap_draws(ReflectAlpha(at.roughness, true), n_dot_v, false, [&](const Vec3& l) { return std::pow(1.0 - std::sqrt(0.5 * (1.0 + Dot(local, l))), 5.0); });
+        const double lost = (f0 + ((far_end - f0) / 21.0)) * (1.0 - draws[3]);
+        share += 0.5 * ((f0 * draws[3]) + ((far_end - f0) * draws[4])) / (1.0 - lost);
+      }
+      const auto f0_texture = filled(DXGI_FORMAT_R8G8B8A8_UNORM, std::vector<std::array<uint8_t, 4>>(positions.size(), {at.f0_code, at.f0_code, at.f0_code, 0}));
+      const auto floor_texture = filled(DXGI_FORMAT_R32_FLOAT, std::vector<float>(positions.size(), static_cast<float>(at.roughness)));
+      CHECK(execute());
+      const SmokeRun run = {.scene = at.scene, .flags = WHOLE | PATH_REFLECT_MATERIAL, .floor = floor_texture.Get(), .f0 = f0_texture.Get()};
+      Pass planted;
+      CHECK(build(&planted, L"REFLECT_WHOLE_FORM", at.planted));
+      expect(at.name, &whole_form, nullptr, run, at.light * share);
+      expect(at.name, &planted, nullptr, run, at.light * share, at.fault);
     }
 
     const std::vector<tw_test::Planted> not_kept = {
