@@ -105,6 +105,7 @@ extern "C" __declspec(dllexport) const char* const NAME = "TW helper lifetime te
 std::atomic<unsigned> exit_lines = 0;
 std::mutex exit_line_mutex;
 std::string last_exit_line;
+std::array<std::string, 12> last_lines;  // the newest warnings, for a failed check's report
 std::string last_rescue_line;
 std::string last_no_answer_line;
 std::atomic<unsigned> still_waits_lines = 0;
@@ -112,6 +113,8 @@ std::atomic<unsigned> slow_start_lines = 0;  // WarmAhead's "still starts"
 std::string last_slow_start_line;
 std::atomic<unsigned> stuck_lines = 0;  // the watcher ended the helper for GPU work that did not move for 30 s
 std::atomic<unsigned> outside_job_lines = 0;
+// Prepare's "still works on the last textures after 1 s", counted apart: it comes when other programs fill the card.
+std::atomic<unsigned> busy_card_lines = 0;
 std::atomic<unsigned> still_ending_lines = 0;  // StopSession's "the helper is still ending": its 5 s wait ran out (R-2322 Y29)
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const char* message) {
   const std::unique_lock lock(exit_line_mutex);
@@ -142,7 +145,11 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const 
   if (std::strstr(message, "the helper is still ending") != nullptr) {
     ++still_ending_lines;
   }
-  if (level <= 2) ++warnings;
+  if (std::strstr(message, "still works on the last textures after 1 s") != nullptr) {
+    ++busy_card_lines;
+    return;
+  }
+  if (level <= 2) last_lines[warnings++ % last_lines.size()] = message;
 }
 
 // The watcher's exit line for an end: one more than `before`, with the exit code `code` and whether the
@@ -177,6 +184,13 @@ void Check(bool passed, const char* message) {
   if (passed) return;
   if (check_status != nullptr) strcpy_s(*check_status, message);
   std::fprintf(stderr, "FAIL: %s (Win32 %lu)\n", message, GetLastError());
+  {
+    const std::unique_lock lock(exit_line_mutex);
+    const unsigned count = warnings.load();
+    for (unsigned line = count - std::min(count, static_cast<unsigned>(last_lines.size())); line < count; ++line) {
+      std::fprintf(stderr, "  logged %u: %s\n", line + 1, last_lines[line % last_lines.size()].c_str());
+    }
+  }
   TerminateProcess(GetCurrentProcess(), 1);
   std::abort();
 }
@@ -2489,6 +2503,6 @@ int main(int argc, char** argv) {
   stop_held = true;
   held_thread.join();
   Check(held_calls.empty() && game.device->GetDeviceRemovedReason() == S_OK, "no call left held, the game's device alive");
-  std::printf("%u waits held until their value was there\n", held_waits);
+  std::printf("%u waits held until their value was there, %u exchanges waited 1 s for a busy card\n", held_waits, busy_card_lines.load());
   return handles_kept ? 0 : 1;
 }
