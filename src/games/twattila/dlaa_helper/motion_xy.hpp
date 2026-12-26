@@ -31,9 +31,9 @@
 // device (DLSS on D3D11; Ray Reconstruction and frame generation on D3D12 devices of their own): each runs after its own
 // wait for the add-on's fence, so no device waits for another.] DLSS and Ray Reconstruction get the render rect alone, the
 // area they read [NV: DLSS PG 310.9.16 :925-930, InRenderSubrectDimensions "the area of the input buffer to use for the
-// current frame", its base 0 here]; frame generation gets the whole texture (WHOLE: not run by a test here). The copy is
-// made at its consumer's first run (R16G16_FLOAT when R32G32_FLOAT cannot be made) and let go with its feature. Any other
-// format passes as it is. The heat haze's field (Shared::fg_haze) goes to FSR's frame generation the same way, its
+// current frame", its base 0 here], DLSS's frame generation the extent it is told [NV: ProgrammingGuideDLSS_G.md :710];
+// FSR's and XeSS's get the whole texture (WHOLE: not run by a test here). The copy is made at its consumer's first run
+// (R16G16_FLOAT when R32G32_FLOAT cannot be made) and let go with its feature. Any other format passes as it is. The heat haze's field (Shared::fg_haze) goes to FSR's frame generation the same way, its
 // R16G16B16A16_FLOAT's xy as R16G16_FLOAT.
 namespace twattila::dlaa_helper {
 

@@ -67,6 +67,8 @@
 // lays over the frames it makes) and NVIDIA's preset, written into this exe's driver profile before DLSS-G starts.
 // Bridge v13: the debug view (the HUD-less image, or the frame with its UI layer tinted, presented instead). Bridge v23:
 // the other backends, FSR's and XeSS's, in fg_proxy_d3d12.hpp, sharing the window.
+// The motion's copy and the UI layer, which only this helper writes, go to DLSS-G without a copy of Streamline's: before it
+// writes them again, the copy queue waits until DLSS-G has read them (Present).
 namespace twattila::dlaa_helper {
 
 using Microsoft::WRL::ComPtr;
@@ -413,6 +415,7 @@ class FrameGeneration12 {
 
   // The swap chain and window kept (made again at the next frame of another size or format).
   void Close() {
+    WaitForInputs();
     WaitIdle();
     frame_.Reset();
     hudless_.Reset();
@@ -533,6 +536,18 @@ class FrameGeneration12 {
       SignalOnly(value);
       return Fail("the swap chain has no back buffer");
     }
+    // The motion's copy and the UI layer, written below, may still be read by the last present's DLSS-G on Streamline's queues:
+    // the copy queue waits for the fence of DLSS-G's state (none: it read nothing) [NV: ProgrammingGuideDLSS_G.md 15.1
+    // :893-903, "must wait"; RTXPT Sample.cpp:2411-2419, :2865-2876]. Where that read failed, this thread waits for the present
+    // queue, which is blocked until DLSS-G is done [NV: sl_dlss_g.h:57-58 eBlockPresentingClientQueue].
+    if (Generated()) {
+      if (!ReadState()) {
+        WaitIdle();
+      } else if (state_.inputsProcessingCompletionFence != nullptr) {
+        copy_queue_->Wait(static_cast<ID3D12Fence*>(state_.inputsProcessingCompletionFence), state_.lastPresentInputsProcessingCompletionFenceValue);
+        LogOrder(" wait={}", state_.lastPresentInputsProcessingCompletionFenceValue);
+      }
+    }
     const bool inputs = shared->fg_inputs != 0 && token != nullptr && shared->width != 0 && shared->height != 0;
     const bool hudless_valid = inputs && shared->fg_hudless_valid != 0;
     // The debug view (v13): 1 the HUD-less image presented (no UI layer then), 2 the frame with its UI layer tinted.
@@ -613,24 +628,31 @@ class FrameGeneration12 {
     };
     slot.list->ResourceBarrier((tinted ? 4u : 3u), barriers.data());
     if (inputs) {
-      // The whole motion copied (motion_xy.hpp): DLSS-G reads the tagged extent [NV: ProgrammingGuideDLSS_G.md :710], but
-      // Streamline's copy of an eOnlyValidNow input is not documented to stay inside it, and no test here runs it (a window).
+      // The motion copied in the tagged extent, which DLSS-G reads [NV: ProgrammingGuideDLSS_G.md :710].
       MotionXy& motion_xy = (own_motion ? own_motion_xy_ : motion_xy_);
       sl::Resource depth = {sl::ResourceType::eTex2d, depth_.Get(), D3D12_RESOURCE_STATE_COMMON};
-      sl::Resource motion = {sl::ResourceType::eTex2d, motion_xy.Record(slot.list.Get(), MotionXy::WHOLE, MotionXy::WHOLE),
+      sl::Resource motion = {sl::ResourceType::eTex2d, motion_xy.Record(slot.list.Get(), shared->width, shared->height),
                              D3D12_RESOURCE_STATE_COMMON};
       sl::Resource hudless = {sl::ResourceType::eTex2d, hudless_.Get(), D3D12_RESOURCE_STATE_COMMON};
       sl::Resource ui_layer = {sl::ResourceType::eTex2d, ui_.Get(), D3D12_RESOURCE_STATE_COMMON};
       const sl::Extent render = {.top = 0, .left = 0, .width = shared->width, .height = shared->height};
-      // eOnlyValidNow, for inputs that are not valid any more at the Present (Streamline copies them in this list) [NV:
-      // ProgrammingGuideDLSS_G.md 5.2 :276-279]: the copy queue signals the add-on's next value before the Present, the add-on
-      // then writes the next frame's depth, motion and HUD-less image, and the next present's UI pass writes ui_ on another
-      // queue than the presents'.
+      // What this helper writes: eValidUntilPresent, no copy (the wait above). What the add-on writes: eOnlyValidNow, Streamline
+      // copies the whole texture in this list (resourceTaggingForFrame.cpp:154-206), because the copy queue signals the add-on's
+      // next value before the Present, and the add-on then writes the next frame's; the motion too where Record gave back
+      // the add-on's own [NV: ProgrammingGuideDLSS_G.md 5.2 :274-279].
+      // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_COPIES lets Streamline copy all of them, as before.
+#if defined(CONTROL_FG_COPIES)
+      constexpr sl::ResourceLifecycle OWN_LIFE = sl::ResourceLifecycle::eOnlyValidNow;
+#else
+      constexpr sl::ResourceLifecycle OWN_LIFE = sl::ResourceLifecycle::eValidUntilPresent;
+#endif
+      const sl::ResourceLifecycle motion_life =
+          (motion.native == (own_motion ? own_motion_.Get() : motion_.Get()) ? sl::ResourceLifecycle::eOnlyValidNow : OWN_LIFE);
       std::array<sl::ResourceTag, 5> tags = {
           sl::ResourceTag(&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow, &render),
-          sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eOnlyValidNow, &render),
+          sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, motion_life, &render),
           sl::ResourceTag(&hudless, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow),
-          sl::ResourceTag(&ui_layer, sl::kBufferTypeUIAlpha, sl::ResourceLifecycle::eOnlyValidNow),
+          sl::ResourceTag(&ui_layer, sl::kBufferTypeUIAlpha, OWN_LIFE),
       };
       uint32_t tag_count = 2;
       if (ui) {
@@ -645,6 +667,11 @@ class FrameGeneration12 {
         tags[tag_count++] = sl::ResourceTag(&haze, sl::kBufferTypeBidirectionalDistortionField, sl::ResourceLifecycle::eOnlyValidNow);
       }
       Report(set_tags_(*token, VIEWPORT, tags.data(), tag_count, slot.list.Get()), "its inputs");
+      tagged_ = true;
+      LogOrder(" tags={}:motion{}:ui{}", tag_count, (motion_life == sl::ResourceLifecycle::eOnlyValidNow ? "-copied" : ""),
+               (ui && OWN_LIFE == sl::ResourceLifecycle::eOnlyValidNow ? "-copied" : ""));
+    } else if (tagged_ && token != nullptr) {
+      TagNothing(*token);
     }
     if (FAILED(slot.list->Close())) {
       SignalOnly(value);
@@ -654,6 +681,7 @@ class FrameGeneration12 {
     ID3D12CommandList* lists[] = {slot.list.Get()};
     copy_queue_->ExecuteCommandLists(1, lists);
     copy_queue_->Signal(fence_.Get(), value + 1);
+    LogOrder(" execute signal");
     slot.done = ++own_value_;
     copy_queue_->Signal(own_fence_.Get(), slot.done);
     present_queue_->Wait(fence_.Get(), value + 1);
@@ -679,6 +707,25 @@ class FrameGeneration12 {
     const UINT interval = (version_ >= 36 && vsync_supported_ ? std::min(shared->fg_sync_interval, 1u) : 0u);
     const HRESULT presented = (TEST_PRESENT_FAILS ? E_FAIL : PresentChain(interval));
     Marker(sl::PCLMarker::ePresentEnd, token);
+    if (TEST_ORDER) {
+      reshade::log::message(reshade::log::level::info,
+                            std::format("[TW DLAA helper] Test: FG order, frame {}, inputs {}:{}", frame, (inputs ? 1 : 0), std::exchange(order_, {})).c_str());
+      if (ComPtr<ID3D12InfoQueue> layer; SUCCEEDED(device_.As(&layer))) {
+        reshade::log::message(reshade::log::level::info,
+                              std::format("[TW DLAA helper] Test: FG D3D12 layer: {} messages", layer->GetNumStoredMessages()).c_str());
+        for (UINT64 index = 0; index < layer->GetNumStoredMessages(); ++index) {
+          SIZE_T bytes = 0;
+          layer->GetMessage(index, nullptr, &bytes);
+          std::vector<uint8_t> message(bytes);
+          auto* found = reinterpret_cast<D3D12_MESSAGE*>(message.data());
+          if (SUCCEEDED(layer->GetMessage(index, found, &bytes)) && found->Severity <= D3D12_MESSAGE_SEVERITY_WARNING) {
+            reshade::log::message(reshade::log::level::warning,
+                                  std::format("[TW DLAA helper] Test: FG D3D12 #{}: {}", static_cast<int>(found->ID), found->pDescription).c_str());
+          }
+        }
+        layer->ClearStoredMessages();
+      }
+    }
     synced_ = SUCCEEDED(presented) && interval != 0;
     if (SUCCEEDED(presented)) {
       failed_presents_ = 0;
@@ -788,6 +835,18 @@ class FrameGeneration12 {
   // Test switch: every Present fails (fg_bridge_test: Auto moves on).
   inline static const bool TEST_PRESENT_FAILS = GetEnvironmentVariableW(L"RENODX_TW_TEST_FG_PRESENT_FAILS", nullptr, 0) != 0;
 
+  // Test switch RENODX_TW_TEST_FG_ORDER=1 (tw_fg_order): a log line for each of Present's presents, with what was done since the
+  // last line, in order: read=<the fence's value of the state> (none, failed), wait=<value> (the copy queue), cpu-wait=<value>,
+  // tags=<count>:motion:ui (-copied: by Streamline), no-tags, execute, signal, present=<1: it generates>; and, with
+  // RENODX_TW_D3D12_DEBUG, its device's errors and warnings.
+  inline static const bool TEST_ORDER = internal::SwitchOn(L"RENODX_TW_TEST_FG_ORDER");
+  template <typename... Values>
+  void LogOrder(std::format_string<Values...> step, Values&&... values) {
+    if (TEST_ORDER) {
+      order_ += std::format(step, std::forward<Values>(values)...);
+    }
+  }
+
   // Test switch RENODX_TW_TEST_FG_STATE_ERROR "n m [n m ...]": DLSS-G's state reads an error from present n on, for m
   // presents.
   static bool TestStateError(uint64_t present) {
@@ -845,7 +904,58 @@ class FrameGeneration12 {
     copy_queue_->Signal(fence_.Get(), value + 1);
   }
 
+  // DLSS-G makes frames at the presents from the last options on.
+  [[nodiscard]] bool Generated() const { return applied_generated_ != 0 && applied_generated_ != UINT32_MAX; }
+
+  // DLSS-G's state (state_), read at most once between two presents: its frame count starts anew at each read [NV:
+  // ProgrammingGuideDLSS_G.md 13.0 :789-798]. False: the read failed, which stops generation until Rearm.
+  bool ReadState() {
+    if (!state_read_) {
+      state_ = {};
+      state_read_ = get_state_(VIEWPORT, state_, nullptr);
+      if (*state_read_ != sl::Result::eOk) {
+        LogOrder(" read=failed");
+        presented_ = 0;
+        if (Generated()) {
+          stopped_ = std::format("its state failed ({})", sl::getResultAsStr(*state_read_));
+          status_ = StoppedStatus();
+        }
+      } else if (state_.inputsProcessingCompletionFence == nullptr) {
+        LogOrder(" read=none");
+      } else {
+        LogOrder(" read={}", state_.lastPresentInputsProcessingCompletionFenceValue);
+      }
+    }
+    return *state_read_ == sl::Result::eOk;
+  }
+
+  // The last present's DLSS-G has read its inputs: before the motion's copy and the UI layer go, or it is turned off [NV:
+  // ProgrammingGuideDLSS_G.md 15.1 :893-903].
+  void WaitForInputs() {
+    if (!Generated() || Lost() || !ReadState() || state_.inputsProcessingCompletionFence == nullptr) return;
+    LogOrder(" cpu-wait={}", state_.lastPresentInputsProcessingCompletionFenceValue);
+    WaitForGpuBeforeRelease(static_cast<ID3D12Fence*>(state_.inputsProcessingCompletionFence), event_,
+                            state_.lastPresentInputsProcessingCompletionFenceValue, FENCE_TIMEOUT, "frame generation's inputs (DLSS)");
+  }
+
+  // The frame of `token` has no inputs: Streamline holds a reference to the last eValidUntilPresent ones until it is told [NV:
+  // ProgrammingGuideDLSS_G.md 5.2 :289, :351].
+  void TagNothing(const sl::FrameToken& token) {
+    const std::array<sl::ResourceTag, 5> tags = {
+        sl::ResourceTag(nullptr, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow),
+        sl::ResourceTag(nullptr, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eOnlyValidNow),
+        sl::ResourceTag(nullptr, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow),
+        sl::ResourceTag(nullptr, sl::kBufferTypeUIAlpha, sl::ResourceLifecycle::eOnlyValidNow),
+        sl::ResourceTag(nullptr, sl::kBufferTypeBidirectionalDistortionField, sl::ResourceLifecycle::eOnlyValidNow),
+    };
+    Report(set_tags_(token, VIEWPORT, tags.data(), static_cast<uint32_t>(tags.size()), nullptr), "its empty inputs");
+    tagged_ = false;
+    LogOrder(" no-tags");
+  }
+
   HRESULT PresentChain(UINT interval) {
+    state_read_.reset();
+    LogOrder(" present={}", (Generated() ? 1 : 0));
     return chain_->Present(interval, (interval == 0 && tearing_ != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0));
   }
 
@@ -880,14 +990,14 @@ class FrameGeneration12 {
   // `count` presents of the hidden window, each a frame of its own, for what Streamline does in a present (ReleaseIdle): the
   // inputs' copies are let go two frames behind the PRESENT_START marker's, up to the first missing number (sl.common
   // resourceTaggingForFrame.cpp:343-378), so the numbers follow the last present's and the add-on's go on behind them
-  // (index_shift_). The first says its own frame has no inputs [NV: ProgrammingGuideDLSS_G.md 5.2 :351]. Four in step 1: what
+  // (index_shift_). The first says its own frame has no inputs (TagNothing). One is StopGenerating's. Four in step 1: what
   // Streamline destroys waits three frames [NV: sl.chi compute.h:660, generic.cpp:906-960]. Five in step 2: one lets the
   // inputs' copies go, four for what it destroys in turn.
-  // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_RELEASE_NO_PRESENTS none of them, CONTROL_FG_RELEASE_NO_MARKERS none
-  // of their markers.
+  // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_RELEASE_NO_PRESENTS none of ReleaseIdle's, CONTROL_FG_RELEASE_NO_MARKERS
+  // none of their markers.
   void CollectPresents(uint32_t count) {
 #if defined(CONTROL_FG_RELEASE_NO_PRESENTS)
-    count = 0;
+    if (count != 1) return;
 #endif
     for (uint32_t present = 0; present < count; ++present) {
       ++index_shift_;
@@ -895,13 +1005,7 @@ class FrameGeneration12 {
       sl::FrameToken* token = nullptr;
       frame_token_(token, &frame_index);
       if (present == 0 && token != nullptr) {
-        const std::array<sl::ResourceTag, 4> tags = {
-            sl::ResourceTag(nullptr, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow),
-            sl::ResourceTag(nullptr, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eOnlyValidNow),
-            sl::ResourceTag(nullptr, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow),
-            sl::ResourceTag(nullptr, sl::kBufferTypeUIAlpha, sl::ResourceLifecycle::eOnlyValidNow),
-        };
-        Report(set_tags_(*token, VIEWPORT, tags.data(), static_cast<uint32_t>(tags.size()), nullptr), "its empty inputs");
+        TagNothing(*token);
       }
 #if defined(CONTROL_FG_RELEASE_NO_MARKERS)
       token = nullptr;
@@ -915,13 +1019,14 @@ class FrameGeneration12 {
 
   // Generation off before the window, the buffers or its resources go, by a Present of the live swap chain (the options
   // take effect with the next one) [NV: ProgrammingGuideDLSS_G.md 6.0 :487-488, 12.0 :756 (Present can deadlock
-  // otherwise), 17.0 :954], and the GPU done with it. Its window gone or its device removed: no Present can apply it.
+  // otherwise), 17.0 :954], a frame of its own without inputs, and the GPU done with it. Its window gone or its device removed:
+  // no Present can apply it.
   void StopGenerating() {
     const bool was_off = applied_generated_ == 0;
+    WaitForInputs();
     SetGeneration(0, false, false, false);
     if (!was_off && chain_ && IsWindow(window_.window) && !Lost()) {
-      chain_->GetCurrentBackBufferIndex();
-      PresentChain(0);
+      CollectPresents(1);
     }
     presents_after_resize_ = 2;
     WaitIdle();
@@ -1211,17 +1316,9 @@ class FrameGeneration12 {
     const std::string failure = std::exchange(failure_, {});
     const uint64_t present = presents_++;
     const bool said = present % 30 == 0 || max_frames_ == 0 || !failure.empty();
-    const bool generated = applied_generated_ != 0 && applied_generated_ != UINT32_MAX;
-    if (!said && !generated) return;
-    sl::DLSSGState state = {};
-    if (const sl::Result read = get_state_(VIEWPORT, state, nullptr); read != sl::Result::eOk) {
-      presented_ = 0;
-      if (generated) {
-        stopped_ = std::format("its state failed ({})", sl::getResultAsStr(read));
-        status_ = StoppedStatus();
-      }
-      return;
-    }
+    const bool generated = Generated();
+    if ((!said && !generated) || !ReadState()) return;
+    sl::DLSSGState state = state_;
     if (TestStateError(present)) state.status = sl::DLSSGStatus::eFailReflexNotDetectedAtRuntime;
     if (state.numFramesToGenerateMax != 0) max_frames_ = state.numFramesToGenerateMax + 1;
     least_side_ = state.minWidthOrHeight;
@@ -1366,6 +1463,12 @@ class FrameGeneration12 {
   std::string failure_;                 // a failed call since the last UpdateStatus
   std::string stopped_;                 // the error that stopped generation (empty: none)
   std::array<uint32_t, 7> player_settings_ = {};  // the last present's (Present)
+  // The last tags Streamline got are inputs, not TagNothing's.
+  bool tagged_ = false;
+  // DLSS-G's state after the last present and its read's result (none: not read since that present): ReadState.
+  sl::DLSSGState state_;
+  std::optional<sl::Result> state_read_;
+  std::string order_;  // TEST_ORDER's line so far
   uint32_t applied_generated_ = UINT32_MAX;
   bool applied_hudless_ = false;
   bool applied_dynamic_ = false;
