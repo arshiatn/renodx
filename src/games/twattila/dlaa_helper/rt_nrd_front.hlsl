@@ -51,6 +51,7 @@ static const uint PATH_AO_SIGNAL = 256u;  // rt_trace.cs_6_5.hlsl's: it wrote th
 #elif defined(NRD_FRONT_REFLECT) || defined(NRD_FRONT_REFLECT_OCCLUSION)
 bool GuidesHeld() { return true; }  // a reflections request always has them
 #elif defined(NRD_FRONT_PAIR)
+#include "./rt_di_store.hlsli"
 #include "./rt_nrd_pair.h"
 cbuffer Pair : register(b2) {  // behind the request's own words (rt_d3d12.hpp)
   uint pair_width : packoffset(c4.x);
@@ -118,6 +119,7 @@ RWTexture2D<float2> bounce_motion : register(u89);
 Texture2D<float> guide_roughness : register(t14);  // the G-buffer's linear roughness, as NRD wants it (README IN_NORMAL_ROUGHNESS)
 RWTexture2D<float4> bounce : register(u9);
 RWTexture2D<float> hit_distance : register(u44);
+RWTexture2D<uint4> light_surface : register(u78);    // rt_di_surface.hlsli's, read with PAIR_TORCHES: what their light was shaded on
 RWTexture2D<float4> pair_diffuse : register(u120);   // in: the torches' matte light, metres to the light; out: packed
 RWTexture2D<float4> pair_specular : register(u121);  // in: the shine over its colour, metres; out: packed
 RWTexture2D<float> view_z : register(u122);
@@ -211,10 +213,23 @@ void main(uint3 id : SV_DispatchThreadID) {
   float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;
   if (colourless) guide_texel.a = METAL_MATERIAL;
   const float3 guide = guide_texel.xyz;
-  // Never under the lobes' narrowest: the guide's 0 marks a mirror for the reflections' rays, a torch's highlight there has the
-  // game's width, as NRD_FRONT_REFLECT hands it [NV: ShadingHelpers.hlsli:195, the roughness the light was shaded with].
-  // Without guides 1: the slot reads 0 then.
-  const float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, (pair_flags & PAIR_SQUARED_LOBE) != 0u))) : 1.f;
+  // As wide as the torches' shine was shaded, whatever lobe the guides hold for the reflections [NV: RTXDI FullSample
+  // ShadeSamples.hlsl:87-88, ShadingHelpers.hlsli:195, the roughness it shaded with]. Without torches the guides' own, never under the
+  // lobes' narrowest: their 0 marks a mirror for the reflections' rays. Without guides 1: the slot reads 0 then.
+  const bool squared_lobe = (pair_flags & PAIR_SQUARED_LOBE) != 0u;
+  float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe))) : 1.f;
+  if ((pair_flags & PAIR_TORCHES) != 0u) {
+    const TwPointLightSurface surface = DiLightSurface(light_surface[pixel], position.xyz);
+    const float gloss = surface.channel_1.w;
+    if (!squared_lobe && surface.model == TW_POINT_LIGHT_SKIN) {
+      // The game's highlight on skin is Phong's round the mirrored direction (tw_point_light.hlsli): four times its exponent round the
+      // half vector [REF: Fisher and Woo, "R.E versus N.H Specular Highlights", Graphics Gems IV, 1994, pages 388 to 400], as a linear
+      // roughness [NV: Donut brdf.hlsli:33-36 SpecPowerToRoughness gives alpha].
+      roughness = sqrt(sqrt(2.f / (4.f * (63.f * gloss + 1.6f) + 2.f)));
+    } else {
+      roughness = sqrt(ReflectAlphaOf(squared_lobe ? GlossRoughness(gloss) : 1.f - gloss, squared_lobe));
+    }
+  }
   view_z[pixel] = depth;
   normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, NrdMaterialId(guide_texel.a));
   // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:856-863

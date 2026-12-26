@@ -33,7 +33,9 @@
 //    both, a path that met nothing (65504 m), light and distances not finite, no guides, "add" and "pack" on and off, the target
 //    apart, a rect smaller than the textures, REBLUR's A 3 and 60, the paths' distance in metres or compressed already
 //    (PAIR_COMPRESSED): the light within 2 steps of a half float (at each packed value), the distance within 0.001,
-//    the raw forms the same light and metres. A pixel whose paths left w 0 (no base colour) has metal's id, and lies beyond NRD's range
+//    the raw forms the same light and metres. The roughness, in the normal's texture and in the shine's distance: with torches the one
+//    their shine has on the light surface (NVIDIA's GGX with PAIR_SQUARED_LOBE, else the game's highlight, Phong's on skin) whatever
+//    the guides hold; without them the guides'. A pixel whose paths left w 0 (no base colour) has metal's id, and lies beyond NRD's range
 //    where the frame has no shine to clean. The finish over the front's own output (no denoiser between: arm A7): the paths'
 //    light and the torches' matte light within 4 half steps of the brightest channel, the torch texture (both its formats)
 //    within one step of R11G11B10 beside that; 0 there at the sky and without a light model; what a frame does not hold
@@ -1156,6 +1158,7 @@ int main(int argc, char** argv) {
       compressed[index] = std::isfinite(metres[index]) ? 2.f * (metres[index] / (metres[index] + 3.f + (0.1f * std::max(view_z[index], 0.f)))) : metres[index];
     }
     const ComPtr<ID3D12Resource> compressed_texture = filled(DXGI_FORMAT_R32_FLOAT, compressed.data(), 4);
+    const ComPtr<ID3D12Resource> surface_texture = filled(DXGI_FORMAT_R32G32B32A32_UINT, surfaces.data(), 16);
     CHECK(execute());
 
     // One front, its two outputs read; `apart`: the target apart.
@@ -1174,7 +1177,7 @@ int main(int argc, char** argv) {
       out->diffuse_texture = apart ? texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT) : torch_texture;
       out->specular_texture = apart ? texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT) : shine_texture;
       out->result = run(apart ? pair_apart : std::vector<std::wstring>{L"NRD_FRONT_PAIR"}, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
-                                  {"guide_roughness", lane_rough_texture.Get()}, {"bounce", paths_texture.Get()},
+                                  {"guide_roughness", lane_rough_texture.Get()}, {"bounce", paths_texture.Get()}, {"light_surface", surface_texture.Get()},
                                   {"hit_distance", ((flags & COMPRESSED) != 0) ? compressed_texture.Get() : metres_texture.Get()}, {"pair_diffuse", torch_texture.Get()}, {"pair_specular", shine_texture.Get()},
                                   {"pair_out_diffuse", out->diffuse_texture.Get()}, {"pair_out_specular", out->specular_texture.Get()}},
                         Signal::COLOUR, true, 0u, L"rt_nrd_front.hlsl", a);
@@ -1212,7 +1215,7 @@ int main(int argc, char** argv) {
       float a;
       bool apart;
     };
-    const std::array<Case, 19> cases = {{
+    const std::array<Case, 20> cases = {{
         {"both", TORCHES | PATHS | GUIDES | ADD | PACK, 1.f, 3.f, false},
         {"both_half", TORCHES | PATHS | GUIDES | ADD | PACK, 0.5f, 60.f, false},
         {"both_four", TORCHES | PATHS | GUIDES | ADD | PACK, 4.f, 3.f, false},
@@ -1220,6 +1223,7 @@ int main(int argc, char** argv) {
         {"paths", PATHS | GUIDES | ADD | PACK, 0.5f, 3.f, false},
         {"neither", GUIDES | ADD | PACK, 1.f, 3.f, false},
         {"no_guides", TORCHES | PATHS | ADD | PACK, 1.f, 3.f, false},
+        {"paths_no_guides", PATHS | ADD | PACK, 1.f, 3.f, false},
         {"paths_shine", TORCHES | PATHS | PATHS_SHINE | GUIDES | ADD | PACK, 1.f, 3.f, false},
         {"paths_shine_alone", PATHS | PATHS_SHINE | GUIDES | ADD | PACK, 1.f, 3.f, false},
         {"no_add", TORCHES | PATHS | GUIDES | PACK, 1.f, 3.f, false},
@@ -1239,8 +1243,18 @@ int main(int argc, char** argv) {
       CHECK(front(one.flags, one.strength, one.a, one.apart, &made));
       const bool pack = (one.flags & PACK) != 0;
       const bool guides = (one.flags & GUIDES) != 0;
-      // Never under the lobes' narrowest (rr_specular.hlsli ReflectAlphaOf).
-      const float least = ((one.flags & SQUARED_LOBE) != 0) ? 0.04f : 0.08f;
+      // The linear roughness NRD must hear (sqrt(alpha)).
+      const auto told_roughness = [&](size_t index) {
+        const bool squared = (one.flags & SQUARED_LOBE) != 0;
+        // Never under the lobes' narrowest (rr_specular.hlsli ReflectAlphaOf).
+        if ((one.flags & TORCHES) == 0) return guides ? std::max(lane_rough[index], squared ? 0.04f : 0.08f) : 1.f;
+        const float gloss = static_cast<float>(surfaces[index][0] >> 24) / 255.f;
+        // GGX of 1 - the gloss as its texture stores it (rr_specular.hlsli GlossRoughness), at least 0.04 [NV: RTXPT BxDF.hlsli:744].
+        if (squared) return std::max(1.f - ((gloss <= 0.0031308f) ? 12.92f * gloss : (1.055f * std::pow(gloss, 1.f / 2.4f)) - 0.055f), 0.04f);
+        // Skin's Phong with the exponent 63 gloss + 1.6: Blinn's with four times it, alpha^2 = 2 / (exponent + 2).
+        if (surfaces[index][3] == 3) return std::pow(2.f / ((4.f * ((63.f * gloss) + 1.6f)) + 2.f), 0.25f);
+        return lobe_roughness(1.f - gloss);
+      };
       const bool added = (one.flags & (TORCHES | ADD)) == (TORCHES | ADD);
       const bool shine_held = added || (one.flags & PATHS_SHINE) != 0;
       // No base colour (the paths' w 0): metal's id; and with nothing beside the paths beyond NRD's range, light 0.
@@ -1288,7 +1302,7 @@ int main(int argc, char** argv) {
         float shine_metres = there ? shine(index, 3) : 0.f;
         if (!pack) return !(std::abs(found - shine_metres) <= half_step(shine_metres));
         if (there && (one.flags & PATHS_SHINE) != 0 && path_metres(index) > 0.f) shine_metres = path_metres(index);
-        return !(std::abs(found - normalized(index, shine_metres, one.a, guides ? std::max(lane_rough[index], least) : 1.f)) <= 1e-3f);
+        return !(std::abs(found - normalized(index, shine_metres, one.a, told_roughness(index))) <= 1e-3f);
       });
       if (!pack) {
         expect(row + ".view_untouched", [&](size_t index) { return made.result.view_z[index] != 0.f || made.result.normal_roughness[index] != 0u; });
@@ -1301,7 +1315,7 @@ int main(int argc, char** argv) {
       expect_normal(row + ".normal", made.result.normal_roughness, guides, false, false, uncoloured);
       expect(row + ".colourless_id", [&](size_t index) { return uncoloured(index) && (made.result.normal_roughness[index] >> 30) != (there(index) ? 1u : 0u); });
       expect(row + ".roughness", [&](size_t index) {
-        const float expected = (guides && there(index)) ? std::max(lane_rough[index], least) : 1.f;
+        const float expected = there(index) ? told_roughness(index) : 1.f;
         return !(std::abs(decoded(made.result.normal_roughness[index])[3] - expected) <= 1.01f / 511.f);
       });
     }
@@ -1325,8 +1339,6 @@ int main(int argc, char** argv) {
     // The finish over the front's own output. The few texels of the test's plane past the front's mark of the sky (1e7, up to 5e7 m
     // at its horizon; NRD's own range ends at 1e6; no game's far plane) are its sky.
     const auto finished = [&](size_t index) { return positions[index][3] > 0.f && view_z[index] < 1e7f; };
-    const ComPtr<ID3D12Resource> surface_texture = filled(DXGI_FORMAT_R32G32B32A32_UINT, surfaces.data(), 16);
-    CHECK(execute());
     const std::array<Case, 7> finishes = {{
         {"torches", TORCHES | GUIDES | ADD | PACK, 1.f, 3.f, false},
         {"torches_r11g11b10", TORCHES | GUIDES | ADD | PACK | R11G11B10, 1.f, 3.f, false},

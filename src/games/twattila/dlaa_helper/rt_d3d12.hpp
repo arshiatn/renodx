@@ -10203,11 +10203,7 @@ class RtScene12 {
 #else
           constexpr bool keep_sky = false;
 #endif
-          bool torches_real = pt_torches_real_;
-          if (light_count != 0 && version >= 32) {
-            const auto sent = SentLights(shared, version);
-            torches_real = ((sent.empty() ? shared.rt_light_kinds[0] : sent[0].kind) & dlaa_bridge::RT_LIGHT_REAL) != 0;
-          }
+          const bool torches_real = (torches ? (TorchKind(shared, version) & dlaa_bridge::RT_LIGHT_REAL) != 0 : pt_torches_real_);
           const bool torches_same = std::exchange(pt_torches_real_, torches_real) == torches_real;  // kept in every frame, whatever else says
           pt_frame.lobes = lobes_sent;
           pt_frame.sky_unread = !sky_written;
@@ -12120,6 +12116,7 @@ class RtScene12 {
           }
           pair_.luminance_frame = decided.frame;
           pair_.waiting_frame = decided.frame;
+          pair_.squared_shine = decided.squared_shine;
         }
         if (by_nrd && (shared.rt_di_flags & dlaa_bridge::RT_DI_BEFORE_BOUNCE) == 0) {
           std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> held = decided.textures;
@@ -14247,6 +14244,12 @@ class RtScene12 {
 #endif
     if (version < 46 || light_list_ == nullptr || (shared.rt_light_flags & lists) == 0) return {};
     return *light_list_;
+  }
+
+  // The kind of the frame's torches, all of one form (RT_LIGHT_REAL): its first one's. For a frame that has any.
+  uint32_t TorchKind(const dlaa_bridge::Shared& shared, uint32_t version) const {
+    if (const auto sent = SentLights(shared, version); !sent.empty()) return sent.front().kind;
+    return (version >= 32) ? shared.rt_light_kinds[0] : dlaa_bridge::RT_LIGHT_SMOOTH;
   }
 
   // rt_camera.hlsli smoke_store, beside SMOKE_STORE_BOXES: bit 0 the set of the store this frame's trace wrote.
@@ -18322,7 +18325,7 @@ class RtScene12 {
       use(bounce_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     if (torches) {
-      use(light_surface_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      use(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);  // the front's; the finish reads it as NRD's table has it
       use(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
@@ -18335,11 +18338,17 @@ class RtScene12 {
     BindHeaps(list);
     BindTraced(list, slot, call.scene, call.scene, settings, slot.paths->GetGPUVirtualAddress());
     const std::array<uint32_t, 4> pair = {call.size[0], call.size[1], std::bit_cast<uint32_t>(call.strength),
-                                          call.flags | PAIR_ADD | PAIR_PACK | (call.view.guides ? PAIR_GUIDES : 0u)};
+                                          call.flags | PAIR_ADD | PAIR_PACK | (call.view.guides ? PAIR_GUIDES : 0u)
+                                              | ((torches && pair_.squared_shine) ? PAIR_SQUARED_LOBE : 0u)};
     list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(pair.size()), pair.data(), 16);
     list->SetPipelineState(nrd_pair_.front.Get());
     list->Dispatch((call.size[0] + 7) / 8, (call.size[1] + 7) / 8, 1);
     list->ResourceBarrier(1, &barriers.front());
+    if (torches) {
+      const D3D12_RESOURCE_BARRIER surface_read =
+          Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &surface_read);
+    }
 
     // Where its history starts again: the light in it changes hands. A torch lit, put out or coming into the view is none, nor is the
     // one frame in which the game still draws the first one.
@@ -18398,6 +18407,11 @@ class RtScene12 {
     nrd_pair_.denoiser->FinishPair(list, static_cast<UINT>(call.slot), ran, denoised, (torches ? light_surface_.Get() : nullptr), positions_.Get(), POSITIONS_VIEW,
                                    (paths ? bounce_.Get() : nullptr), (torches ? di_light_[0].Get() : nullptr), light_format, call.size[0], call.size[1], call.strength,
                                    (call.flags & (PAIR_TORCHES | PAIR_PATHS)) | ((light_format == DXGI_FORMAT_R11G11B10_FLOAT) ? PAIR_R11G11B10 : 0u));
+    if (torches) {
+      const D3D12_RESOURCE_BARRIER surface_held =
+          Transition(light_surface_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      list->ResourceBarrier(1, &surface_held);
+    }
     if (!back.empty()) {
       list->ResourceBarrier(static_cast<UINT>(back.size()), back.data());
     }
@@ -24951,6 +24965,9 @@ class RtScene12 {
                    .sun = di_sun,
                    .last_scene = last_scene,
                    .nrd = di_nrd_asked,
+                   // By the list the picks take: real torches light a view without one of them too.
+                   .squared_shine = di_shine != 0 && listed_lights_ != 0
+                                    && (TorchKind(shared, version) & dlaa_bridge::RT_LIGHT_REAL) != 0,
                    .view = {.view_projection = EyeRows(shared.rt_view_projection),
                             .drawn_jitter = DrawnJitterOf(shared),
                             .motion = NrdMotion(shared),
@@ -29522,7 +29539,8 @@ class RtScene12 {
       }
     }
     if (nrd_inputs && outputs_kept && (request == 2 || request == 4) && nrd_pair_.denoiser && pair_.run_frame == frame) {
-      for (const auto& [name, type] : {std::pair{"nrd_pair_view_z", nrd::ResourceType::IN_VIEWZ}, std::pair{"nrd_pair_diffuse", nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST},
+      for (const auto& [name, type] : {std::pair{"nrd_pair_view_z", nrd::ResourceType::IN_VIEWZ}, std::pair{"nrd_pair_normal_roughness", nrd::ResourceType::IN_NORMAL_ROUGHNESS},
+                                       std::pair{"nrd_pair_diffuse", nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST},
                                        std::pair{"nrd_pair_specular", nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST}}) {
         CopyToReadback(list, name, nrd_pair_.denoiser->Added(type), nrd_pair_.denoiser->StateOf(type), outputs.get());
       }
@@ -30189,6 +30207,7 @@ class RtScene12 {
   // The pair's frames (nrd_pair_).
   struct PairState {
     uint32_t waiting_frame = UINT32_MAX;  // the frame whose torches lie raw in its inputs: packed once (RunPair)
+    bool squared_shine = false;           // theirs (DiTrace)
     uint32_t run_frame = UINT32_MAX;      // its last run
     uint32_t asked_frame = UINT32_MAX;    // the last trace with RT_DI_NRD
     uint32_t listed_frame = UINT32_MAX;   // the last trace with a torch in its list
@@ -30837,6 +30856,7 @@ class RtScene12 {
     D3D12_GPU_VIRTUAL_ADDRESS last_scene = 0;  // the last trace's top level for the temporal pass (0: this frame's scene)
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
     bool nrd = false;  // RT_DI_NRD: every surface pixel has a memory, and the pair takes the light
+    bool squared_shine = false;  // its torches shine by NVIDIA's GGX (real ones, DI_NVIDIA_SHINE)
     PairView view;     // the trace's own, for the pair: a DI request writes neither camera nor jitter
   };
   DiTrace di_trace_;

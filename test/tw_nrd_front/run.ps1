@@ -119,10 +119,18 @@ $mutants = @(
   @('PAIR.both_four.matte', 'paths.rgb + torch.rgb;', 'paths.rgb + torch.rgb * pair_strength;'),  # F6
   @('PAIR.both.matte', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(matte, hit, true)', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(paths.rgb, hit, true) + float4(torch.rgb, 0.f)'),  # F7
   @('PAIR.both.shine_distance', 'paths_metres : shine.w, depth, roughness)', 'paths_metres : shine.w, depth, 1.f)'),  # F8
-  @('PAIR.no_guides.roughness', 'GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, (pair_flags & PAIR_SQUARED_LOBE) != 0u))) : 1.f', 'max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, (pair_flags & PAIR_SQUARED_LOBE) != 0u)))'),  # F21
-  @('PAIR.both.roughness', 'max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, (pair_flags & PAIR_SQUARED_LOBE) != 0u)))', 'saturate(guide_roughness[pixel])'),
-  @('PAIR.both.roughness', '(pair_flags & PAIR_SQUARED_LOBE) != 0u', 'true'),  # one narrowest lobe for both
-  @('PAIR.squared_lobe.roughness', '(pair_flags & PAIR_SQUARED_LOBE) != 0u', 'false'),
+  @('PAIR.paths_no_guides.roughness', 'GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe))) : 1.f', 'max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe)))'),  # F21
+  @('PAIR.paths.roughness', 'max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe)))', 'saturate(guide_roughness[pixel])'),
+  @('PAIR.both.roughness', 'const bool squared_lobe = (pair_flags & PAIR_SQUARED_LOBE) != 0u;', 'const bool squared_lobe = true;'),  # one lobe for both
+  @('PAIR.squared_lobe.roughness', 'const bool squared_lobe = (pair_flags & PAIR_SQUARED_LOBE) != 0u;', 'const bool squared_lobe = false;'),
+  # The torches' own roughness: the guides' in its place, each lobe's gloss for the other's, skin as every surface, skin's Phong for a real lamp,
+  # its exponent not turned to the half vector's.
+  @('PAIR.both.roughness', 'if ((pair_flags & PAIR_TORCHES) != 0u) {', 'if (false) {'),
+  @('PAIR.squared_lobe.roughness', 'squared_lobe ? GlossRoughness(gloss) : 1.f - gloss', '1.f - gloss'),
+  @('PAIR.both.roughness', 'squared_lobe ? GlossRoughness(gloss) : 1.f - gloss', 'GlossRoughness(gloss)'),
+  @('PAIR.both.roughness', '!squared_lobe && surface.model == TW_POINT_LIGHT_SKIN', 'false'),
+  @('PAIR.squared_lobe.roughness', '!squared_lobe && surface.model == TW_POINT_LIGHT_SKIN', 'surface.model == TW_POINT_LIGHT_SKIN'),
+  @('PAIR.both.shine_distance', '4.f * (63.f * gloss + 1.6f)', '(63.f * gloss + 1.6f)'),
   @('PAIR.torches_no_pack.matte_distance', '(paths.w > 0.f) ? paths_metres : torch.w', 'paths_metres'),
   @('PAIR.no_add.shine', '(added || (pair_flags & PAIR_PATHS_SHINE) != 0u)', '((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u)'),
   @('PAIR.rect.matte', 'id.x >= pair_width || id.y >= pair_height', 'id.x >= pair_height || id.y >= pair_height'),
