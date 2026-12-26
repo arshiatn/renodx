@@ -171,7 +171,8 @@ struct DispatchParameters
 	// growing by this many windows a sample along its run (0 off); banners where ThinDepth holds their depth (ThinCasters)
 	// keep ThinLight of the light; samples nearer the light's screen point than NearLightShare of the pixel's own distance
 	// left out (0.5 the sun's; 0 a point light, whose occluders lie anywhere up to it). WriteExtended writes the result,
-	// with the first shadowing sample where FindHit and the banner sample shadowing most where FindThin. Each only where
+	// with the first shadowing sample where FindHit (the last one, nearest the light, with BEND_SSS_FIND_LAST: the depth a
+	// shadow map holds, Fernando 2005) and the banner sample shadowing most where FindThin. Each only where
 	// compiled in (BEND_SSS_AUTO_THICKNESS, BEND_SSS_FIND: their code even when skipped takes registers Bend's waves need).
 	float AutoThicknessScale;
 	bool ThinCasters;
@@ -258,7 +259,8 @@ struct DispatchParameters
 	float ReadShadowMap(float2 pixel_xy);
 
 #ifdef BEND_SSS_EXTENDED
-	// RenoDX extended: what the march found for a pixel. The first sample that shadows it at all (hit, at hit_xy) and the
+	// RenoDX extended: what the march found for a pixel. The first sample that shadows it at all (hit, at hit_xy; the last
+	// with BEND_SSS_FIND_LAST) and the
 	// banner sample that shadows it most (thin, at thin_xy, by thin_weight 0-1), in screen pixels; the pixel's own depth.
 	struct ExtendedResult
 	{
@@ -587,7 +589,7 @@ struct DispatchParameters
 	// depth_scale of either sign (negative at the light's screen point). The margin, 1e-5 x (|start_depth| + 1) of the
 	// start_depth scaled, covers an ulp between the test's and a sample's instruction forms; NaN never skips. Quads in
 	// ascending order, each once (`next_quad` one past those marched; one over two blocks with the first), keep
-	// FindHit's first and FindThin's earliest; blocks past those built (only with fewer than 2 fade-out samples) are
+	// FindHit's first or last and FindThin's earliest; blocks past those built (only with fewer than 2 fade-out samples) are
 	// marched.
 	// src: the min / max empty-space skip of Tevs, Ihrke, Seidel 2008 "Maximum Mipmaps for Fast, Accurate, and Scalable
 	// Dynamic Height Field Rendering" and McGuire & Mara 2014 JCGT "Efficient GPU Screen-Space Ray Tracing" (Hi-Z);
@@ -650,7 +652,7 @@ struct DispatchParameters
 
 #ifdef BEND_SSS_EXTENDED
 	// RenoDX extended: what the loops carry between samples. Auto Thickness's run (its first sample, the depth and step of
-	// the sample before); the first shadowing sample (FindHit), the banner sample shadowing most and by how much (FindThin):
+	// the sample before); the first or last shadowing sample (FindHit), the banner sample shadowing most and by how much (FindThin):
 	// one each, not one a lane (fewer registers: Bend waits on groupshared reads, its speed is how many waves fit).
 	struct ExtendedState
 	{
@@ -660,6 +662,9 @@ struct DispatchParameters
 		int hit;
 		int thin;
 		float thin_weight;
+#ifdef BEND_SSS_FIND_LAST
+		float4 fade_out;	// what the fade-out loop adds to these samples' deltas, 0 before it
+#endif
 	};
 
 	// Samples `first` to `first` + 3 (groupshared from `sample_index` on) against `start_depth` as Bend's loops take them
@@ -697,11 +702,20 @@ struct DispatchParameters
 		}
 #endif
 #ifdef BEND_SSS_FIND
+#ifdef BEND_SSS_FIND_LAST
+		// The loops run in ascending order. A faded sample that shadows nothing is no blocker.
+		[branch] if (inParameters.FindHit)
+		{
+			const bool4 shadows = depth_delta + state.fade_out < 1;
+			state.hit = max(state.hit, shadows.w ? index.w : shadows.z ? index.z : shadows.y ? index.y : shadows.x ? index.x : -1);
+		}
+#else
 		[branch] if (inParameters.FindHit && state.hit < 0)
 		{
 			const bool4 shadows = depth_delta < 1;
 			state.hit = shadows.x ? index.x : shadows.y ? index.y : shadows.z ? index.z : shadows.w ? index.w : -1;
 		}
+#endif
 		[branch] if (inParameters.FindThin)
 		{
 			const float4 weight = (light_data < 0 && depth_delta < 1)
@@ -1447,6 +1461,9 @@ struct DispatchParameters
 		state.hit = -1;
 		state.thin = -1;
 		state.thin_weight = 0;
+#ifdef BEND_SSS_FIND_LAST
+		state.fade_out = 0;
+#endif
 #endif
 #ifdef BEND_SSS_BLOCK_SKIP
 		[branch] if (far_fade < 1)
@@ -1518,6 +1535,9 @@ struct DispatchParameters
 	#endif
 			{
 				const float4 fade_out = (float4)(fade + int4(1, 2, 3, 4)) / (float)(inParameters.FadeOutSamples + 1) * 0.75;
+#ifdef BEND_SSS_FIND_LAST
+				state.fade_out = fade_out;
+#endif
 				const float4 depth_delta = ExtendedDeltas(inParameters, state, inSampleCount - inParameters.FadeOutSamples + fade, sample_index,
 				                                          start_depth, depth_scale, z_sign);
 				shadow_value = min(shadow_value, depth_delta + fade_out);
@@ -1602,7 +1622,7 @@ struct DispatchParameters
 				// Test harness only (the block skip case): each pass's pixel's writes past the counters, 6 words the same in
 				// any order (waves can write a pixel twice): their count, the sum and the largest of the shadow term's bits
 				// and of their complement (its least: the term is never negative); extended, the sums of what WriteExtended
-				// reads: the first shadowing sample where the term is under 1, the banner sample and its weight where it
+				// reads: FindHit's sample where the term is under 1, the banner sample and its weight where it
 				// counts.
 				const uint slot = 64 + 24 * ((BendTestPass * (uint)inParameters.FullSize.y + (uint)write_xy.y) * (uint)inParameters.FullSize.x
 				                             + (uint)write_xy.x);

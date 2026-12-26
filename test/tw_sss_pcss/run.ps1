@@ -12,7 +12,9 @@
 # -Step time (the quiet window's job, after -Step build; no agent beside it): both passes' GPU time on the hardware GPU at
 # 4K (tests.exe --time, no bar: the cost reported) under an exclusive ticket of tools\tw's GPU lock, log time.log there.
 # -Step time -DryRun: tests.exe --time-dry (a shared ticket, numbers meaningless), log time_dry.log.
-param([ValidateSet('build', 'run', 'all', 'time')][string]$Step = 'all', [string]$GateBase = 'a213382b8', [string]$ControlBase = '50a59ee90',
+# -Step march (after -Step build, under a shared ticket): tests.exe --march, log march.log: the pass behind the add-on's own march (sss_setup,
+# sss_bend_extended_find) with its first shadowing sample as the blocker against its last one (BEND_SSS_FIND_LAST, R-2391).
+param([ValidateSet('build', 'run', 'all', 'time', 'march')][string]$Step = 'all', [string]$GateBase = 'a213382b8', [string]$ControlBase = '50a59ee90',
       [switch]$DryRun, [string]$OutDir = '', [switch]$NoLock)
 $ExpectedMinutes, $LimitSeconds = 2, 300
 $GateFiles = '^src/games/twattila/sss_(soft|view|sun|setup|upsample)[^/]*\.hlsli?$'
@@ -26,11 +28,12 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 
 # CMakeLists.txt's fxc flags (/D __SHADER_TARGET_MAJOR / MINOR, /DNDEBUG, /Gec below 5_1); its warnings on stderr are no error.
 # -Entry / -Include: a test probe's entry and the folder its include resolves in.
-function Invoke-Fxc([string]$Source, [string]$Target, [string]$Out, [string]$Entry = 'main', [string]$Include = '') {
+function Invoke-Fxc([string]$Source, [string]$Target, [string]$Out, [string]$Entry = 'main', [string]$Include = '', [string[]]$Defines = @()) {
   $major, $minor = $Target.Substring(3, 1), $Target.Substring(5, 1)
   $flags = @('/D', "__SHADER_TARGET_MAJOR=$major", '/D', "__SHADER_TARGET_MINOR=$minor", '/DNDEBUG')
   if ([int]$major -lt 5 -or $minor -eq '0') { $flags += '/Gec' }
   if ($Include) { $flags += @('/I', $Include) }
+  foreach ($define in $Defines) { $flags += @('/D', $define) }
   $ErrorActionPreference = 'Continue'
   $output = & $fxc $Source -T $Target @flags /nologo /O3 /Qstrip_reflect -E $Entry -Fo $Out 2>&1
   if ($LASTEXITCODE -ne 0) { throw "fxc $Source failed: $($output -join ' ')" }
@@ -164,6 +167,30 @@ if ($Step -eq 'build' -or $Step -eq 'all') {
     [IO.File]::WriteAllText((Join-Path $faultFolder 'sss_soft.hlsli'), $form.Replace($from, $to) + $whole.Substring($formEnd))
     Invoke-Fxc (Join-Path $faultFolder 'sss_soft_pcss.cs_5_0.hlsl') 'cs_5_0' (Join-Path $testBuild "fault_$index.cso")
   }
+  # --march: the dispatch list and the march with Find in both sizes (240 samples: *_short, 1920), each arm; the planted faults: the first
+  # sample put back, the fade-out left out of the choice. The arms' names are tests.cpp's MARCH_ARMS.
+  $march = [IO.File]::ReadAllText((Join-Path $shaders 'bend_sss_gpu.hlsli')) -replace "`r`n", "`n"
+  $marchFaults = @{
+    fault_first = @(@('[branch] if (inParameters.FindHit)', '[branch] if (inParameters.FindHit && state.hit < 0)'),
+                    @('shadows.w ? index.w : shadows.z ? index.z : shadows.y ? index.y : shadows.x ? index.x : -1', 'shadows.x ? index.x : shadows.y ? index.y : shadows.z ? index.z : shadows.w ? index.w : -1'),
+                    @('state.fade_out = fade_out;', 'state.fade_out = 0;'))
+    fault_fade = @(, @('state.fade_out = fade_out;', 'state.fade_out = 0;'))
+  }
+  Invoke-Fxc (Join-Path $shaders 'sss_setup.cs_5_0.hlsl') 'cs_5_0' (Join-Path $testBuild 'march_setup.cso')
+  foreach ($size in @(@('240', 'sss_bend_extended_find_short'), @('1920', 'sss_bend_extended_find'))) {
+    Invoke-Fxc (Join-Path $shaders "$($size[1]).cs_5_0.hlsl") 'cs_5_0' (Join-Path $testBuild "march_first_$($size[0]).cso")
+    Invoke-Fxc (Join-Path $shaders "$($size[1]).cs_5_0.hlsl") 'cs_5_0' (Join-Path $testBuild "march_last_$($size[0]).cso") -Defines 'BEND_SSS_FIND_LAST'
+    Invoke-Fxc (Join-Path $shaders "$($size[1])_noskip.cs_5_0.hlsl") 'cs_5_0' (Join-Path $testBuild "march_last_noskip_$($size[0]).cso") -Defines 'BEND_SSS_FIND_LAST'
+  }
+  foreach ($name in $marchFaults.Keys) {
+    $text = $march
+    foreach ($pair in $marchFaults[$name]) {
+      if (($text.Length - $text.Replace($pair[0], '').Length) -ne $pair[0].Length) { throw "$name`: '$($pair[0])' is not in bend_sss_gpu.hlsli once" }
+      $text = $text.Replace($pair[0], $pair[1])
+    }
+    [IO.File]::WriteAllText((Join-Path $faultFolder 'bend_sss_gpu.hlsli'), $text)
+    Invoke-Fxc (Join-Path $faultFolder 'sss_bend_extended_find_short.cs_5_0.hlsl') 'cs_5_0' (Join-Path $testBuild "march_${name}_240.cso") -Defines 'BEND_SSS_FIND_LAST'
+  }
   "the probes: basis.cso, basis_control.cso (${ControlBase}'s files), sss_soft_reach.cso"
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
@@ -197,6 +224,19 @@ if ($Step -eq 'run' -or $Step -eq 'all') {
   }
   if ($code -ne 0) { throw "tw_sss_pcss failed (exit $code)" }
   "TW_SSS_PCSS: PASS, $(@($lines | Where-Object { $_ -match 'FAIL \(known\)' }).Count) known fails (tests.cpp KNOWN_FAILS, each at its number)"
+}
+
+if ($Step -eq 'march') {
+  $ErrorActionPreference = 'Continue'
+  $record = Enter-CardTicket "tw_sss_pcss --march, expected $ExpectedMinutes min" 2 2 -NoLock:$NoLock
+  try {
+    Invoke-OnCard $exe ($csos + '--march') -Minutes ($LimitSeconds / 60) -NoLock | Tee-Object -Variable lines
+    $code = $LASTEXITCODE
+    [IO.File]::WriteAllLines((Join-Path $testBuild 'march.log'), [string[]]$lines)
+  } finally {
+    if ($record) { Exit-GpuLock -Record $record }
+  }
+  if ($code -ne 0) { throw "tw_sss_pcss --march failed (exit $code)" }
 }
 
 if ($Step -eq 'time') {

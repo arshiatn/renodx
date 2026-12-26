@@ -54,6 +54,7 @@
 // B8 S40, scene L, 2.0 degrees, Softness 0: more penumbra pixels in the shadow's far half (from the pole's foot) than in
 //    its near half, in the pass and in the truth.
 // (B7, the other add-ons' bytes, is run.ps1's byte gate.)
+// --march (run.ps1 -Step march; R-2391): the pass behind the add-on's own march, its blocker the first or the last shadowing sample.
 // --model: no GPU: B2, B2p and B3 of the steps against themselves under other permitted arithmetics (the bars' proof).
 // --time (run.ps1 -Step time, the quiet window's job): both passes' GPU time on the hardware GPU at 4K, reported, no bar;
 // --time-dry: its dry run.
@@ -479,7 +480,7 @@ Pixels JudgedPixels(const Frame& frame, bool all) {
 // The pixels that may hold a penumbra (B4, B5, B8, K11): those of every 8 x 8 tile, and of the tiles around it, where the
 // march's occlusion steps, one of `outputs` lies between 0 and 1, or the truth at the tile's middle does or is not its
 // neighbour's; elsewhere the truth is the ray to the sun's centre.
-Pixels PenumbraPixels(const Scene& scene, const Pose& pose, const Vector& sun, float disk_degrees, const std::array<const std::vector<uint8_t>*, 2>& outputs, Frame* frame) {
+Pixels PenumbraPixels(const Scene& scene, const Pose& pose, const Vector& sun, float disk_degrees, const std::vector<const std::vector<uint8_t>*>& outputs, Frame* frame) {
   constexpr int TILE = 8;
   constexpr int ACROSS = WIDTH / TILE;
   constexpr int DOWN = HEIGHT / TILE;
@@ -860,7 +861,7 @@ struct Inputs {
   ComPtr<ID3D11UnorderedAccessView> out_view;
 };
 
-Inputs Upload(const Gpu& gpu, const Frame& frame, const Pose& pose, const Vector& sun, float disk_degrees, float softness) {
+Inputs Upload(const Gpu& gpu, const Frame& frame, const Pose& pose, const Vector& sun, float disk_degrees, float softness, float samples = 240.f) {
   Inputs inputs;
   inputs.views[0] = Texture(gpu, DXGI_FORMAT_R32_FLOAT, frame.depth.data(), WIDTH * 4);
   inputs.views[1] = Texture(gpu, DXGI_FORMAT_R8_UNORM, frame.occlusion.data(), WIDTH);
@@ -872,13 +873,20 @@ Inputs Upload(const Gpu& gpu, const Frame& frame, const Pose& pose, const Vector
   ComPtr<ID3D11Buffer> parameters_buffer;
   inputs.camera = CameraConstants(gpu, pose);
   inputs.lighting = LightingConstants(gpu, sun);
-  // sss.hlsli's sss_settings (screen_space_shadows.hpp ShaderSettings): the size, Softness (13), the sun's float in
-  // lighting_VS_PS (16), the render size (17, 18).
+  // sss.hlsli's sss_settings (screen_space_shadows.hpp ShaderSettings): the size, the march's thickness, samples, contrast, edge
+  // threshold, hard and fade-out samples (4-9: --march; the defaults of its Settings), Softness (13), the sun's float in lighting_VS_PS
+  // (16), the render size (17, 18).
   std::array<float, 24> settings = {};
   settings[0] = float(WIDTH);
   settings[1] = float(HEIGHT);
   settings[2] = 1.f / WIDTH;
   settings[3] = 1.f / HEIGHT;
+  settings[4] = 0.005f;
+  settings[5] = samples;
+  settings[6] = 4.f;
+  settings[7] = 0.02f;
+  settings[8] = 4.f;
+  settings[9] = 8.f;
   settings[13] = softness;
   settings[16] = 1.f;
   settings[17] = float(WIDTH);
@@ -1096,14 +1104,14 @@ std::string Describe(const Reference& reference, int soft, const Agreement& agre
 bool InPenumbra(float value) { return value > 0.05f && value < 0.95f; }
 bool Between(float value) { return value > 0.02f && value < 0.98f; }
 
-// A grey crop (PGM) of a value image for the eye: 1280 x 720 around the screen's centre.
-void WriteCrop(const std::filesystem::path& path, const std::vector<float>& values) {
-  constexpr int CROP_W = 1280;
-  constexpr int CROP_H = 720;
+// A grey crop (PGM) of a value image for the eye: 1280 x 720 around the screen's centre, or from the column `left`.
+constexpr int CROP_W = 1280;
+constexpr int CROP_H = 720;
+void WriteCrop(const std::filesystem::path& path, const std::vector<float>& values, int left = (WIDTH - CROP_W) / 2) {
   std::ofstream file(path, std::ios::binary);
   file << "P5\n" << CROP_W << " " << CROP_H << "\n255\n";
   for (int y = (HEIGHT - CROP_H) / 2; y < (HEIGHT + CROP_H) / 2; ++y) {
-    for (int x = (WIDTH - CROP_W) / 2; x < (WIDTH + CROP_W) / 2; ++x) {
+    for (int x = left; x < left + CROP_W; ++x) {
       file.put(char(255 - Unorm8(values[size_t(y) * WIDTH + x])));
     }
   }
@@ -1181,15 +1189,312 @@ void Time(const Gpu& gpu, ID3D11ComputeShader* pcss, ID3D11ComputeShader* before
   }
 }
 
+// --march (R-2391): the add-on's own march in front of the pass, instead of the ideal one: sss_setup, sss_bend_extended_find with the
+// add-on's defaults, then sss_soft_pcss at Softness 0. The arms (run.ps1's march_<arm>_<length>.cso): FIRST the shipped march, whose blocker
+// is its first shadowing sample; LAST its last one, nearest the light (BEND_SSS_FIND_LAST), as the depth of the paper's shadow map; LAST
+// without the block skip; two planted faults (at 240 samples).
+constexpr std::array<const char*, 5> MARCH_ARMS = {"first", "last", "last_noskip", "fault_first", "fault_fade"};
+constexpr std::array<int, 2> MARCH_LENGTHS = {240, 1920};
+constexpr std::array<const char*, 4> MARCH_FORMS = {"FIRST", "LAST", "ideal first", "ideal nearest"};
+
+struct MarchShaders {
+  ComPtr<ID3D11ComputeShader> setup;
+  std::array<std::array<ComPtr<ID3D11ComputeShader>, MARCH_ARMS.size()>, MARCH_LENGTHS.size()> arms;
+};
+
+struct Marched {
+  Inputs inputs;  // the pass's, with the march's occlusion and penumbra
+  std::vector<uint8_t> occlusion;
+  std::vector<uint16_t> penumbra;
+};
+
+template <typename Texel>
+std::vector<Texel> ReadTexture(const Gpu& gpu, ID3D11Texture2D* texture) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  std::vector<Texel> result(size_t(WIDTH) * HEIGHT);
+  ComPtr<ID3D11Texture2D> staging;
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (SUCCEEDED(gpu.device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) {
+    gpu.context->CopyResource(staging.Get(), texture);
+    if (SUCCEEDED(gpu.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+      for (int y = 0; y < HEIGHT; ++y) {
+        std::memcpy(result.data() + size_t(y) * WIDTH, static_cast<const uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch, WIDTH * sizeof(Texel));
+      }
+      gpu.context->Unmap(staging.Get(), 0);
+      return result;
+    }
+  }
+  std::printf("  setup FAIL: a march's read back\n");
+  ++failures;
+  return result;
+}
+
+// screen_space_shadows.hpp's sss_setup, clears and march (its bindings) over `inputs`' depth.
+Marched March(const Gpu& gpu, ID3D11ComputeShader* setup, ID3D11ComputeShader* march, const Inputs& inputs) {
+  constexpr UINT DISPATCH_COUNT = 8;
+  Marched marched = {.inputs = inputs};
+  std::array<ComPtr<ID3D11Texture2D>, 2> textures;  // the occlusion, the penumbra
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 2> texture_views;
+  ComPtr<ID3D11Buffer> arguments;
+  ComPtr<ID3D11Buffer> parameters;
+  ComPtr<ID3D11UnorderedAccessView> arguments_view;
+  ComPtr<ID3D11UnorderedAccessView> parameters_view;
+  ComPtr<ID3D11ShaderResourceView> parameters_input;
+  ComPtr<ID3D11SamplerState> border;
+  const D3D11_BUFFER_DESC arguments_desc = {.ByteWidth = DISPATCH_COUNT * 12, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                            .MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC arguments_view_desc = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+                                                                .Buffer = {.NumElements = DISPATCH_COUNT * 3, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+  const D3D11_BUFFER_DESC parameters_desc = {.ByteWidth = (1 + DISPATCH_COUNT) * 16, .Usage = D3D11_USAGE_DEFAULT,
+                                             .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+                                             .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = 16};
+  // Past the screen the far depth.
+  const D3D11_SAMPLER_DESC border_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_BORDER,
+                                          .AddressV = D3D11_TEXTURE_ADDRESS_BORDER, .AddressW = D3D11_TEXTURE_ADDRESS_BORDER,
+                                          .ComparisonFunc = D3D11_COMPARISON_NEVER, .BorderColor = {1.f, 1.f, 1.f, 1.f}, .MaxLOD = D3D11_FLOAT32_MAX};
+  bool made = SUCCEEDED(gpu.device->CreateBuffer(&arguments_desc, nullptr, arguments.GetAddressOf()))
+              && SUCCEEDED(gpu.device->CreateUnorderedAccessView(arguments.Get(), &arguments_view_desc, arguments_view.GetAddressOf()))
+              && SUCCEEDED(gpu.device->CreateBuffer(&parameters_desc, nullptr, parameters.GetAddressOf()))
+              && SUCCEEDED(gpu.device->CreateUnorderedAccessView(parameters.Get(), nullptr, parameters_view.GetAddressOf()))
+              && SUCCEEDED(gpu.device->CreateShaderResourceView(parameters.Get(), nullptr, parameters_input.GetAddressOf()))
+              && SUCCEEDED(gpu.device->CreateSamplerState(&border_desc, border.GetAddressOf()));
+  for (size_t index = 0; index < textures.size() && made; ++index) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1,
+                                       .Format = (index == 0) ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R16_FLOAT, .SampleDesc = {1, 0},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE};
+    made = SUCCEEDED(gpu.device->CreateTexture2D(&desc, nullptr, textures[index].GetAddressOf()))
+           && SUCCEEDED(gpu.device->CreateUnorderedAccessView(textures[index].Get(), nullptr, texture_views[index].GetAddressOf()))
+           && SUCCEEDED(gpu.device->CreateShaderResourceView(textures[index].Get(), nullptr, marched.inputs.views[1 + index].ReleaseAndGetAddressOf()));
+  }
+  if (!made) {
+    std::printf("  setup FAIL: the march's resources\n");
+    ++failures;
+    return marched;
+  }
+
+  gpu.context->ClearState();
+  constexpr std::array<FLOAT, 4> ZEROS = {};
+  for (const auto& view : texture_views) gpu.context->ClearUnorderedAccessViewFloat(view.Get(), ZEROS.data());
+  ID3D11Buffer* constants[] = {inputs.camera.Get(), inputs.lighting.Get(), inputs.settings.Get(), nullptr, inputs.extended.Get()};
+  gpu.context->CSSetConstantBuffers(0, 5, constants);
+  ID3D11UnorderedAccessView* list_views[] = {arguments_view.Get(), parameters_view.Get()};
+  gpu.context->CSSetUnorderedAccessViews(0, 2, list_views, nullptr);
+  gpu.context->CSSetShader(setup, nullptr, 0);
+  gpu.context->Dispatch(1, 1, 1);
+  ID3D11UnorderedAccessView* march_views[] = {texture_views[0].Get(), texture_views[1].Get()};
+  gpu.context->CSSetUnorderedAccessViews(0, 2, march_views, nullptr);
+  ID3D11ShaderResourceView* march_inputs[] = {inputs.views[0].Get(), parameters_input.Get()};
+  gpu.context->CSSetShaderResources(0, 2, march_inputs);
+  gpu.context->CSSetSamplers(0, 1, border.GetAddressOf());
+  gpu.context->CSSetShader(march, nullptr, 0);
+  for (uint32_t index = 0; index < DISPATCH_COUNT; ++index) {
+    const std::array<uint32_t, 4> dispatch = {index, 0, 0, 0};  // its index, not the light mode
+    const ComPtr<ID3D11Buffer> dispatch_constants = Constants(gpu, dispatch.data(), sizeof(dispatch));
+    gpu.context->CSSetConstantBuffers(3, 1, dispatch_constants.GetAddressOf());
+    gpu.context->DispatchIndirect(arguments.Get(), index * 12);
+  }
+  gpu.context->ClearState();
+  marched.occlusion = ReadTexture<uint8_t>(gpu, textures[0].Get());
+  marched.penumbra = ReadTexture<uint16_t>(gpu, textures[1].Get());
+  return marched;
+}
+
+// The pass's codes over `inputs`.
+std::vector<uint8_t> Softened(const Gpu& gpu, ID3D11ComputeShader* pcss, const Inputs& inputs) {
+  Dispatch(gpu, pcss, inputs);
+  return ReadBack(gpu, inputs);
+}
+
+// The ideal march's penumbra from the surface nearest the sun (the paper's shadow map, ShadowMapAbove) instead of the ray's first blocker.
+void NearestTheSun(const Scene& scene, const Pose& pose, const Vector& sun, float disk_degrees, Frame* frame) {
+  const float tan_half = std::tan(0.5f * disk_degrees * PI / 180.f);
+  ParallelRows([&](int y) {
+    for (int x = 0; x < WIDTH; ++x) {
+      const size_t index = size_t(y) * WIDTH + x;
+      if (frame->occlusion[index] == 0) continue;
+      Vector position = {};
+      Vector normal = {};
+      const float view_z = PrimaryHit(scene, pose, x, y, &position, &normal);
+      const float radius = ShadowMapAbove(scene, Add(position, Scale(normal, 1e-3f)), sun) * tan_half * 0.5f * HEIGHT * P11 / view_z;
+      frame->penumbra[index] = DirectX::PackedVector::XMConvertFloatToHalf(std::min(radius, SOFT_RADIUS));
+    }
+  });
+}
+
+// One cell of --march: a sun, a camera, a scene and a disk (N\sbns\bars.md, written before any data).
+struct MarchCell {
+  std::string sun;
+  std::string camera;
+  char scene;
+  float disk;
+};
+
+struct MarchTotals {
+  size_t fade_differs = 0;   // the planted fault_fade's pixels with another blocker than LAST's
+  size_t fade_nearer = 0;    // of them: a nearer one
+  bool first_gains = true;   // S88's box: FIRST passes B4 everywhere
+  bool last_lower = true;    // and LAST's error is below FIRST's everywhere
+};
+
+// One cell's bars at each length. `penumbra`: the pixels traced.
+void JudgeMarch(const MarchCell& cell, int length, const Frame& frame, const Pixels& penumbra, const std::array<const std::vector<uint8_t>*, MARCH_FORMS.size()>& forms,
+                const std::vector<uint8_t>& march, MarchTotals* totals) {
+  size_t truth_penumbra = 0;
+  std::array<size_t, MARCH_FORMS.size()> form_penumbra = {};
+  std::array<double, MARCH_FORMS.size()> error = {};
+  double hard_error = 0.0;
+  size_t counted = 0;
+  for (const uint32_t index : penumbra) {
+    if (frame.surface[index] == 0 || frame.grazed[index] != 0) continue;
+    const float truth = frame.truth[index];
+    const float hard = march[index] / 255.f;
+    truth_penumbra += InPenumbra(truth) ? 1 : 0;
+    std::array<float, MARCH_FORMS.size()> values = {};
+    for (size_t form = 0; form < forms.size(); ++form) {
+      values[form] = (*forms[form])[index] / 255.f;
+      form_penumbra[form] += InPenumbra(values[form]) ? 1 : 0;
+    }
+    if (!Between(truth) && !Between(hard) && !Between(values[0]) && !Between(values[1])) continue;
+    ++counted;
+    hard_error += std::fabs(hard - truth);
+    for (size_t form = 0; form < forms.size(); ++form) error[form] += std::fabs(values[form] - truth);
+  }
+  const bool judged = truth_penumbra >= 1000;
+  std::array<double, MARCH_FORMS.size()> ratio = {};
+  for (size_t form = 0; form < forms.size(); ++form) {
+    ratio[form] = double(form_penumbra[form]) / double(std::max<size_t>(truth_penumbra, 1));
+    error[form] /= double(std::max<size_t>(counted, 1));
+  }
+  hard_error /= double(std::max<size_t>(counted, 1));
+  const auto width_passes = [&](size_t form) { return ratio[form] >= 0.6 && ratio[form] <= 1.6; };
+  const auto error_passes = [&](size_t form) { return error[form] < hard_error; };
+  std::printf("CELL %s %s %c %.1f length %d truth %zu counted %zu ratio %.3f %.3f %.3f %.3f error %.4f %.4f %.4f %.4f march %.4f%s\n", cell.sun.c_str(), cell.camera.c_str(),
+              cell.scene, cell.disk, length, truth_penumbra, counted, ratio[0], ratio[1], ratio[2], ratio[3], error[0], error[1], error[2], error[3], hard_error,
+              judged ? "" : " (under 1000 truth penumbra pixels)");
+  char detail[300];
+  const std::string name = cell.sun + " " + cell.camera + " " + cell.scene + ((cell.disk == 2.f) ? " 2.0" : " 0.5") + " length " + std::to_string(length);
+  if (cell.sun == "S88" && cell.scene == 'B' && cell.disk == 2.f) {
+    std::snprintf(detail, sizeof(detail), "%s: B4 %.3f in [0.6, 1.6] (FIRST %.3f), error %.4f (FIRST %.4f)", name.c_str(), ratio[1], ratio[0], error[1], error[0]);
+    Check(judged && width_passes(1), "BAR 1", detail);
+    totals->first_gains = totals->first_gains && width_passes(0);
+    totals->last_lower = totals->last_lower && error[1] < error[0];
+  }
+  if (judged) {
+    std::snprintf(detail, sizeof(detail), "%s: B4 %.3f -> %.3f, B5 %.4f -> %.4f (march %.4f)", name.c_str(), ratio[0], ratio[1], error[0], error[1], hard_error);
+    Check((cell.disk != 2.f || !width_passes(0) || width_passes(1)) && (!error_passes(0) || error_passes(1)), "BAR 2", detail);
+  }
+  if ((cell.sun == "S40" || (cell.sun == "S88" && (cell.scene == 'P' || cell.scene == 'B'))) && counted >= 1000) {
+    std::snprintf(detail, sizeof(detail), "%s: error %.4f -> %.4f (at most + 0.005)", name.c_str(), error[0], error[1]);
+    Check(error[1] <= error[0] + 0.005, "BAR 3", detail);
+  }
+  if (cell.sun == "S88" && cell.scene == 'E') {
+    std::printf("  BAR 4 (no bar) %s: the wall's error %.4f -> %.4f%s\n", name.c_str(), error[0], error[1], (error[1] > error[0] + 0.02) ? ": grown by more than 0.02, ATN's picture pair" : "");
+  }
+}
+
+int JudgeMarches(const Gpu& gpu, ID3D11ComputeShader* pcss, const std::filesystem::path& folder, const std::filesystem::path& out_folder,
+                 const std::vector<std::pair<const char*, Vector>>& suns, const std::vector<Pose>& cameras, const std::vector<Scene>& scenes) {
+  const auto load = [&](const std::string& name, ComPtr<ID3D11ComputeShader>* shader) {
+    const std::vector<char> bytes = ReadFile(folder / (name + ".cso"));
+    if (SUCCEEDED(gpu.device->CreateComputeShader(bytes.data(), bytes.size(), nullptr, shader->GetAddressOf()))) return;
+    std::printf("setup FAIL: %s.cso\n", name.c_str());
+    ++failures;
+  };
+  MarchShaders shaders;
+  load("march_setup", &shaders.setup);
+  for (size_t length = 0; length < MARCH_LENGTHS.size(); ++length) {
+    for (size_t arm = 0; arm < ((length == 0) ? MARCH_ARMS.size() : 3); ++arm) load(std::string("march_") + MARCH_ARMS[arm] + "_" + std::to_string(MARCH_LENGTHS[length]), &shaders.arms[length][arm]);
+  }
+  if (failures != 0) return 1;
+  std::printf("CELL sun camera scene disk length, then ratio (B4) and error (B5) of: FIRST, LAST, ideal first, ideal nearest; the march's own error\n");
+  MarchTotals totals;
+  for (const auto& [sun_name, sun] : suns) {
+    for (const Pose& pose : cameras) {
+      for (const Scene& scene : scenes) {
+        const bool plank_alone = &pose == &cameras[3];  // K10
+        if (plank_alone && !(std::string(sun_name) == "S5" && scene.name[0] == 'P')) continue;
+        for (const float disk : {2.f, 0.5f}) {
+          const MarchCell cell = {.sun = sun_name, .camera = std::string(pose.name).substr(0, 2), .scene = scene.name[0], .disk = disk};
+          const std::string name = cell.sun + " " + cell.camera + " " + cell.scene + ((disk == 2.f) ? " 2.0" : " 0.5");
+          Frame frame = Trace(scene, pose, sun, disk);
+          const std::vector<uint8_t> ideal_first = Softened(gpu, pcss, Upload(gpu, frame, pose, sun, disk, 0.f));
+          NearestTheSun(scene, pose, sun, disk, &frame);
+          const std::vector<uint8_t> ideal_nearest = Softened(gpu, pcss, Upload(gpu, frame, pose, sun, disk, 0.f));
+          std::array<std::array<Marched, 2>, MARCH_LENGTHS.size()> marched;
+          std::array<std::array<std::vector<uint8_t>, 2>, MARCH_LENGTHS.size()> codes;
+          std::vector<const std::vector<uint8_t>*> outputs = {&ideal_first, &ideal_nearest};
+          for (size_t length = 0; length < MARCH_LENGTHS.size(); ++length) {
+            const Inputs inputs = Upload(gpu, frame, pose, sun, disk, 0.f, float(MARCH_LENGTHS[length]));
+            for (size_t arm = 0; arm < 2; ++arm) {
+              marched[length][arm] = March(gpu, shaders.setup.Get(), shaders.arms[length][arm].Get(), inputs);
+              codes[length][arm] = Softened(gpu, pcss, marched[length][arm].inputs);
+              outputs.push_back(&codes[length][arm]);
+            }
+            outputs.push_back(&marched[length][0].occlusion);
+            const Marched& first = marched[length][0];
+            const Marched& last = marched[length][1];
+            const std::string at = name + " length " + std::to_string(MARCH_LENGTHS[length]);
+            size_t blockers = 0;
+            size_t moved = 0;
+            size_t nearer = 0;
+            size_t other_set = 0;
+            for (size_t index = 0; index < first.penumbra.size(); ++index) {
+              blockers += (first.penumbra[index] != 0) ? 1 : 0;
+              moved += (first.penumbra[index] != last.penumbra[index]) ? 1 : 0;
+              nearer += (last.penumbra[index] < first.penumbra[index]) ? 1 : 0;  // halves >= 0 order as their bits
+              other_set += ((first.penumbra[index] != 0) != (last.penumbra[index] != 0)) ? 1 : 0;
+            }
+            std::printf("MARCH %s: %zu pixels with a blocker, LAST another one on %zu, a nearer one on %zu\n", at.c_str(), blockers, moved, nearer);
+            Check(first.occlusion == last.occlusion, "W1", at + ": both arms' occlusion byte for byte");
+            const Marched no_skip = March(gpu, shaders.setup.Get(), shaders.arms[length][2].Get(), inputs);
+            Check(no_skip.penumbra == last.penumbra && no_skip.occlusion == last.occlusion, "W2", at + ": LAST without the block skip byte for byte");
+            Check(other_set == 0, "W3", at + ": " + std::to_string(other_set) + " pixels with a blocker in one arm alone (0)");
+            if (length != 0) continue;
+            Check(March(gpu, shaders.setup.Get(), shaders.arms[0][3].Get(), inputs).penumbra == first.penumbra, "W4", at + ": the first sample put back gives FIRST byte for byte");
+            const Marched fade = March(gpu, shaders.setup.Get(), shaders.arms[0][4].Get(), inputs);
+            for (size_t index = 0; index < fade.penumbra.size(); ++index) {
+              totals.fade_differs += (fade.penumbra[index] != last.penumbra[index]) ? 1 : 0;
+              totals.fade_nearer += (fade.penumbra[index] < last.penumbra[index]) ? 1 : 0;
+            }
+          }
+          const Pixels penumbra = PenumbraPixels(scene, pose, sun, disk, outputs, &frame);
+          for (size_t length = 0; length < MARCH_LENGTHS.size(); ++length) {
+            JudgeMarch(cell, MARCH_LENGTHS[length], frame, penumbra, {&codes[length][0], &codes[length][1], &ideal_first, &ideal_nearest}, marched[length][0].occlusion, &totals);
+          }
+          if (cell.sun == "S88" && cell.camera == "C0" && disk == 2.f && (cell.scene == 'B' || cell.scene == 'E')) {
+            const std::string stem = std::string("march_") + cell.scene + "_S88";
+            const int left = (cell.scene == 'E') ? 0 : ((WIDTH - CROP_W) / 2);
+            WriteCrop(out_folder / (stem + "_first.pgm"), Values(codes[0][0]), left);
+            WriteCrop(out_folder / (stem + "_last.pgm"), Values(codes[0][1]), left);
+            WriteCrop(out_folder / (stem + "_ideal_nearest.pgm"), Values(ideal_nearest), left);
+            WriteCrop(out_folder / (stem + "_march.pgm"), Values(marched[0][0].occlusion), left);
+            WriteCrop(out_folder / (stem + "_truth.pgm"), frame.truth, left);
+          }
+          std::fflush(stdout);
+        }
+      }
+    }
+  }
+  Check(totals.fade_differs != 0, "W5", "planted: fade_out left out of the choice must change the blockers; pixels " + std::to_string(totals.fade_differs) + ", a nearer one on "
+                                            + std::to_string(totals.fade_nearer));
+  std::printf("S88 box: FIRST passes B4 %s, LAST's error is below FIRST's %s\n", totals.first_gains ? "in every cell" : "not in every cell", totals.last_lower ? "in every cell" : "not in every cell");
+  Check(!totals.first_gains || totals.last_lower, "BAR 1b", "where FIRST passes bar 1 too, LAST's error has to be lower in every cell of S88's box");
+  return (failures == 0) ? 0 : 1;
+}
+
 }  // namespace
 
-// tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <basis.cso> <basis_control.cso> <sss_soft.hlsli> <out folder> [--time | --time-dry]
+// tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <basis.cso> <basis_control.cso> <sss_soft.hlsli> <out folder> [--time | --time-dry | --march]
 // --time: Time on the hardware GPU (run.ps1 -Step time, under an exclusive GPU lock ticket); --time-dry: its dry run on
 // The dry run (scene B, 1 + 2 rounds, the numbers meaningless).
 int main(int argc, char** argv) {
   const std::string mode = (argc == 8) ? argv[7] : "";
-  if ((argc != 7 && argc != 8) || (argc == 8 && mode != "--time" && mode != "--time-dry" && mode != "--model" && mode != "--faults-full")) {
-    std::printf("tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <basis.cso> <basis_control.cso> <sss_soft.hlsli> <out folder> [--time | --time-dry]\n");
+  if ((argc != 7 && argc != 8) || (argc == 8 && mode != "--time" && mode != "--time-dry" && mode != "--model" && mode != "--faults-full" && mode != "--march")) {
+    std::printf("tests.exe <sss_soft_pcss.cso> <sss_soft.cso> <basis.cso> <basis_control.cso> <sss_soft.hlsli> <out folder> [--time | --time-dry | --march]\n");
     return 2;
   }
   const auto started = std::chrono::steady_clock::now();
@@ -1264,6 +1569,15 @@ int main(int argc, char** argv) {
     return (failures == 0) ? 0 : 1;
   }
 
+  const std::vector<std::pair<const char*, Vector>> suns = {
+      {"S40", SUN}, {"S88", SunAt(88.f)},
+      {"S5", Normalize({std::sin(20.f * PI / 180.f) * std::cos(5.f * PI / 180.f), std::sin(5.f * PI / 180.f), std::cos(20.f * PI / 180.f) * std::cos(5.f * PI / 180.f)})}};
+  if (mode == "--march") {
+    const int result = JudgeMarches(gpu, pcss, std::filesystem::path(argv[1]).parent_path(), out_folder, suns, cameras, scenes);
+    std::printf("%s: %d bars failed; %.0f s\n", (result == 0) ? "PASS" : "FAILED", failures, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+    return result;
+  }
+
   if (mode != "--model") std::printf("R1 the light view's axes against the camera (basis.cso; R1c: 50a59ee90's files)\n");
   if (mode != "--model") {
     std::vector<Pose> poses;
@@ -1287,9 +1601,6 @@ int main(int argc, char** argv) {
   }
 
   bool control_failed_everywhere = true;
-  const std::array<std::pair<const char*, Vector>, 3> suns = {
-      std::pair{"S40", SUN}, std::pair{"S88", SunAt(88.f)},
-      std::pair{"S5", Normalize({std::sin(20.f * PI / 180.f) * std::cos(5.f * PI / 180.f), std::sin(5.f * PI / 180.f), std::cos(20.f * PI / 180.f) * std::cos(5.f * PI / 180.f)})}};
   for (const auto& [sun_name, sun] : suns) {
     for (const Pose& pose : cameras) {
       for (const Scene& scene : scenes) {
