@@ -1297,6 +1297,7 @@ struct Runtime {
   // Light Through Banners (InstallThin): the G-buffer colour's gamma for their colour, the frame their depth is of.
   float albedo_power = 1.f;
   uint64_t thin_frame = UINT64_MAX;
+  bool thin_cleared = false;  // the banners' depth since the last draw into it (Update)
   uint64_t tint_frame = UINT64_MAX;  // the frame the colour filter is of (Coloured Shadows)
   // The filter the sun draws left at t50 (taken off at the next where it still is, also once let go or made again).
   ComPtr<ID3D11ShaderResourceView> bound_tint;
@@ -2367,6 +2368,7 @@ constexpr auto OnThinDraw = []<typename T, typename Context>(Context& command) -
             .Usage = D3D11_USAGE_DEFAULT,
             .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
         };
+        runtime.thin_cleared = false;
         const D3D11_DEPTH_STENCIL_DESC depth_state_desc = {
             .DepthEnable = TRUE,
             .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO,
@@ -2403,12 +2405,14 @@ constexpr auto OnThinDraw = []<typename T, typename Context>(Context& command) -
           return;
         }
       }
-      if (runtime.thin_frame != runtime.frame) {
+      // Cleared at the present (Update); here only in the frame it was made in.
+      if (runtime.thin_frame != runtime.frame && !runtime.thin_cleared) {
         const pass_timing::OwnPass mark(native, "sss_thin_clear", pass_timing::Stage::NONE);
         constexpr std::array<FLOAT, 4> FAR_PLANE = {1.f, 1.f, 1.f, 1.f};
         native->ClearRenderTargetView(objects.thin_rtv.Get(), FAR_PLANE.data());
-        runtime.thin_frame = runtime.frame;
       }
+      runtime.thin_frame = runtime.frame;
+      runtime.thin_cleared = false;
       ComPtr<ID3D11PixelShader> game_pixel_shader;
       native->PSGetShader(game_pixel_shader.GetAddressOf(), nullptr, nullptr);
       ComPtr<ID3D11BlendState> game_blend;
@@ -2479,6 +2483,15 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     objects.thin_depth_state.Reset();
     objects.thin_rasterizers.clear();
     objects.low.thin = {};
+  }
+  // Long before the next frame's first banner: right behind its clear this card loses 16 x 16 tiles of a draw into an R32_FLOAT target
+  // (object_motion.hpp DeviceObjects::Surface).
+  if (objects.thin_rtv && !internal::runtime.thin_cleared) {
+    ComPtr<ID3D11DeviceContext> native;
+    objects.device->GetImmediateContext(native.GetAddressOf());
+    constexpr std::array<FLOAT, 4> FAR_PLANE = {1.f, 1.f, 1.f, 1.f};
+    native->ClearRenderTargetView(objects.thin_rtv.Get(), FAR_PLANE.data());
+    internal::runtime.thin_cleared = true;
   }
   if (settings.thin_light <= 0.f || !settings.coloured) {
     objects.tint = {};

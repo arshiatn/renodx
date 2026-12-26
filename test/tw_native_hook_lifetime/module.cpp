@@ -128,4 +128,25 @@ extern "C" __declspec(dllexport) int MappedValue(float* value, int phase) {
   tw::engine_tweaks::internal::Restore(others);
   return (value[1] == 20.f && !other.tweaks[0].seen) ? 0 : 4;
 }
+// An engine value that is a whole number over 2^24 (a float does not hold every one of them): the game's own to the last bit
+// at 1x, doubled at 2x, and the game's own again in the image after a detach at 2x. 0: as it must be.
+extern "C" __declspec(dllexport) int WholeNumber(int32_t* value, int32_t game, int phase) {
+  tw::engine_tweaks::Option option = {.scale = (phase == 0) ? 1.f : 2.f, .tweaks = {{.name = "whole", .integer = true, .value = value}}};
+  std::array<tw::engine_tweaks::Option*, 1> options = {&option};
+  tw::engine_tweaks::internal::Restore(options);
+  if (phase == 0) {
+    tw::engine_tweaks::internal::Apply(options);
+    if (*value != game) return 1;
+    option.scale = 2.f;
+  }
+  tw::engine_tweaks::internal::Apply(options);
+  if (*value != game * 2) return 2;
+  if (phase == 1) {
+    option.scale = 1.f;
+    tw::engine_tweaks::internal::Apply(options);
+    if (*value != game) return 3;
+  }
+  tw::engine_tweaks::Uninstall(options);
+  return (*value == (phase == 0 ? game * 2 : game)) ? 0 : 4;
+}
 extern "C" __declspec(dllexport) constexpr const char* NAME = "Native hook lifetime test";
