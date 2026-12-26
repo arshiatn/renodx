@@ -43,6 +43,7 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include <embed/shaders.h>
 
@@ -95,6 +96,10 @@ struct Host {
   // whole of the sun's light and without our Water Caustics (t51). Those are sun light too, so they fade in the water's own shadow:
   // sun light x visibility, as NVIDIA's (Remix integrator_direct.slangh:234-237). Empty: none, the draw is today's.
   std::span<const uint8_t> (*whole_light)(uint32_t pixel_shader) = nullptr;
+  // The wave normal of the draw that runs now where it is not the game's (water_builds.hpp DrawnWaves; 0: the game's), and the whole-light build
+  // with it. Null: the game's always.
+  uint32_t (*waves)() = nullptr;
+  std::vector<uint8_t> (*with_waves)(std::span<const uint8_t> whole_light, uint32_t pixel_shader, uint32_t waves) = nullptr;
   // Before a write into the bridge's textures: the game's GPU waits for a request whose answer it let go.
   void (*before_shared_writes)(ID3D11DeviceContext* native) = nullptr;
   // The late request of one group (dlaa_bridge.h RT_LATE_*) with what it needs first (under NRD the late surfaces' motion and
@@ -218,7 +223,7 @@ struct Objects {
   ComPtr<ID3D11DepthStencilState> no_depth;
   ComPtr<ID3D11BlendState> colour_only;  // the light's alpha stays the game's
   ComPtr<ID3D11RasterizerState> rasterizer;
-  std::map<uint32_t, ComPtr<ID3D11PixelShader>> whole_light;  // by the game's hash; null: refused
+  std::map<std::pair<uint32_t, uint32_t>, ComPtr<ID3D11PixelShader>> whole_light;  // by the game's hash and Host::waves; null: refused
   // The game's depth as the mix reads it: a view of its own texture, or of a copy where that one takes no view.
   ComPtr<ID3D11Resource> depth_source;
   ComPtr<ID3D11Texture2D> depth_copy;
@@ -237,7 +242,7 @@ struct Pending {
 // The draw between the callback and its post callback.
 struct Drawn {
   ID3D11DeviceContext* native = nullptr;
-  uint32_t pixel_shader = 0;
+  ID3D11PixelShader* whole_light = nullptr;  // `objects` holds it
   Head head = Head::RIVER;
   uint32_t layer = 0;
   std::array<ID3D11RenderTargetView*, 2> surface_targets = {};   // the bridge's late depth and surface
@@ -286,7 +291,7 @@ inline void DrawDarkAndSurface(const Arguments& arguments) {
   native->OMSetRenderTargets(static_cast<UINT>(dark_targets.size()), dark_targets.data(), depth.Get());
   const auto& depth_test = (drawn.tested_depth ? drawn.tested_depth : objects.same_depth);
   native->OMSetDepthStencilState(depth_test.Get(), drawn.stencil_reference);
-  native->PSSetShader(objects.whole_light.at(drawn.pixel_shader).Get(), nullptr, 0);
+  native->PSSetShader(drawn.whole_light, nullptr, 0);
   native->PSSetShaderResources(OCCLUSION_SLOT, 1, objects.all_shadow.srv.GetAddressOf());
   frame_history::DrawAgain(native, arguments);
 
@@ -432,9 +437,15 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
       return false;
     }
   }
-  const auto [whole_light, added] = objects.whole_light.try_emplace(pixel_shader);
+  const uint32_t waves = (host.waves != nullptr ? host.waves() : 0u);
+  const auto [whole_light, added] = objects.whole_light.try_emplace({pixel_shader, waves});
   if (added) {
-    const std::span<const uint8_t> code = host.whole_light(pixel_shader);
+    std::span<const uint8_t> code = host.whole_light(pixel_shader);
+    std::vector<uint8_t> waved;
+    if (waves != 0 && !code.empty()) {
+      waved = host.with_waves(code, pixel_shader, waves);
+      code = waved;
+    }
     if (code.empty() || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, whole_light->second.GetAddressOf()))) {
       renodx::utils::log::e(std::format("[Total War] Late light: no build of shader {:08X} with the shadow on the whole light: it stays as it was.", pixel_shader));
     }
@@ -501,7 +512,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     return false;
   }
   ++report.draws;
-  drawn = {.native = native, .pixel_shader = pixel_shader, .head = known->head, .layer = layer, .surface_targets = {textures.depth_target, textures.surface_target}, .tested_depth = tested_depth, .stencil_reference = stencil_reference};
+  drawn = {.native = native, .whole_light = whole_light->second.Get(), .head = known->head, .layer = layer, .surface_targets = {textures.depth_target, textures.surface_target}, .tested_depth = tested_depth, .stencil_reference = stencil_reference};
   native->PSGetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(drawn.shadow_views.size()), drawn.shadow_views[0].GetAddressOf());
   constexpr std::array<ID3D11ShaderResourceView*, 2> LIT = {};
   native->PSSetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(LIT.size()), LIT.data());

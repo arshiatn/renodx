@@ -45,6 +45,7 @@ using Microsoft::WRL::ComPtr;
 // The river's three builds, the plane and the placed water: those that take their normal from the river's map.
 constexpr std::array<uint32_t, 5> SHADERS = {0x2E9F5935, 0x52228234, 0x5CB9A865, 0xC9FBACCB, 0x2E69BF8E};
 constexpr UINT GAME_TARGETS = water_effects::WATER_LOBE_TARGET;
+constexpr uint32_t FLAT = 1;  // DrawnWaves: Flatter Waves
 
 struct Frame {
   uint64_t number = 0;
@@ -163,6 +164,7 @@ struct Taken {
   ComPtr<ID3D11PixelShader> shader;
   ComPtr<ID3D11SamplerState> sampler;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
+  uint32_t waves = 0;  // DrawnWaves
 };
 static Taken taken;
 
@@ -290,6 +292,7 @@ inline bool TakeDraw(ID3D11DeviceContext* native, uint32_t hash) {
     native->PSSetSamplers(water_effects::WATER_SAMPLER_SLOT, 1, runtime.sampler.GetAddressOf());
     native->PSSetShaderResources(water_effects::WATER_SLOPES_SLOT, 2, moment_views.data());
   }
+  draw.waves = (frame.flat ? FLAT : 0u);
   taken = std::move(draw);
   if (!std::exchange(runtime.taken_logged, true)) {
     renodx::utils::log::i(std::format("[Total War] Far Water, {}: water shader {:08X} runs with it.", (frame.flat ? "Flatter Waves" : "From Waves"), hash));
@@ -306,6 +309,15 @@ inline void PutBack(ID3D11DeviceContext* native) {
 }
 
 }  // namespace internal
+
+// Which other wave normal than the game's the draw that runs now has, for its second draw in full shadow (late_light.hpp): the bed's light there is
+// 1 - what the wave mirrors, one normal for both [NV: Godot fork 49a825d brdf_inc.glsl:1002-1004]. From Waves: none (it changes the sun's highlight alone).
+[[nodiscard]] inline uint32_t DrawnWaves() { return internal::taken.waves; }
+// `code`, the game's or its whole-light build, with those waves; empty: not as expected.
+[[nodiscard]] inline std::vector<uint8_t> WithWaves(std::span<const uint8_t> code, uint32_t hash, uint32_t waves) {
+  const auto& water = *std::ranges::find(water_effects::water_shaders, hash, &water_effects::WaterShader::hash);
+  return ((waves & FLAT) != 0 ? water_effects::PatchFlatWaves(code, water) : std::vector<uint8_t>(code.begin(), code.end()));
+}
 
 // This frame's water stands in the lobe's target.
 [[nodiscard]] inline bool Written(uint64_t frame) { return internal::runtime.cleared_frame == frame; }
