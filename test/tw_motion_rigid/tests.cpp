@@ -2091,6 +2091,10 @@ static void TestKinds() {
         objects.bone_entry_uavs = {};
         objects.unit_records.Reset();
         objects.unit_records_srv.Reset();
+        // Nor has any soldier a place in the tables that stand: a unit's draw writes its place and its bones together
+        // (motion_unit_records.hlsli RecordUnit); with the place left there its past is known, in this frame's pose.
+        constexpr std::array<UINT, 4> EMPTY = {};
+        for (const auto& keys : objects.placement_key_uavs) context->ClearUnorderedAccessViewUint(keys.Get(), EMPTY.data());
       }
       // Where the game's shader has the vertex under last frame's camera, as it was then and as it is now.
       fill(index == 0 ? 0 : index - 1);
