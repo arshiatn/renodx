@@ -13,6 +13,9 @@ cbuffer Scene : register(b0) {
   float4 now_rows[3];   // clip x, y, w of a world place, without the jitter
   float4 last_rows[3];  // last frame's
   uint flat_wall;       // 1: a wall 10 m before the camera alone, facing it
+  uint walks;           // 1: the box is a soldier who walks, the one thing with a motion of its own (part W)
+  float walked;         // metres the box stands to the right of its place
+  float walk_step;      // of them since the last frame
 }
 
 // Three bands so wide from the left have a motion of their own over the depth they were drawn at (object_motion.hpp Targets): the first drawn
@@ -26,6 +29,7 @@ struct Surface {
   float3 normal;
   float3 light;
   bool sky;
+  bool box;
 };
 
 Surface SurfaceAt(int2 pixel) {
@@ -50,8 +54,8 @@ Surface SurfaceAt(int2 pixel) {
       surface.normal = float3(0.f, 0.f, -1.f);
       surface.light = ((int(floor(wall_place.x)) + int(floor(wall_place.y))) & 1) ? float3(2.f, 1.f, 0.5f) : float3(0.1f, 0.2f, 0.3f);
     }
-    const float3 low = (float3(0.5f, 0.f, 7.f) - camera_position) / way;
-    const float3 high = (float3(2.5f, 2.f, 9.f) - camera_position) / way;
+    const float3 low = (float3(0.5f + walked, 0.f, 7.f) - camera_position) / way;
+    const float3 high = (float3(2.5f + walked, 2.f, 9.f) - camera_position) / way;
     const float3 enters = min(low, high);
     const float3 leaves = max(low, high);
     const float enter = max(max(enters.x, enters.y), enters.z);
@@ -59,6 +63,7 @@ Surface SurfaceAt(int2 pixel) {
       nearest = enter;
       surface.normal = float3(enters.x == enter, enters.y == enter, enters.z == enter) * -sign(way);
       surface.light = float3(0.2f, 0.6f, 0.2f);
+      surface.box = true;
     }
   }
   surface.sky = nearest > 1.e8f;
@@ -69,6 +74,13 @@ Surface SurfaceAt(int2 pixel) {
 float DepthOf(Surface surface) {
   const float4 clip = mul(float4(surface.place, 1.f), view_projection);
   return surface.sky ? 1.f : (clip.z / clip.w);
+}
+
+// Pixels from where the place `now` is drawn to where its surface was drawn last frame, then at the place `last`.
+float2 Moved(float4 now, float4 last) {
+  const float3 to = float3(dot(now, now_rows[0]), dot(now, now_rows[1]), dot(now, now_rows[2]));
+  const float3 from = float3(dot(last, last_rows[0]), dot(last, last_rows[1]), dot(last, last_rows[2]));
+  return (from.xy / from.z - to.xy / to.z) * float2(0.5f, -0.5f) * BounceViewportSize();
 }
 
 struct Drawn {
@@ -93,7 +105,24 @@ Drawn draw(float4 position : SV_Position) {
   drawn.motion = (band == 0) ? MotionTexel(OWN_MOTION, drawn.depth) : 0u;
   drawn.drawn_motion = (band == 1 || band == 2) ? DRAWN_MOTION : 0.f;
   drawn.drawn_depth = (band == 1) ? drawn.depth : ((band == 2) ? -drawn.depth : 0.f);
+  if (walks != 0u) {
+    drawn.stencil = uint2(0u, surface.box ? 0x20u : 0u);
+    drawn.motion = 0u;
+    drawn.drawn_motion = surface.box ? Moved(float4(surface.place, 1.f), float4(surface.place - float3(walk_step, 0.f, 0.f), 1.f)) : 0.f;
+    drawn.drawn_depth = surface.box ? drawn.depth : 0.f;
+  }
   return drawn;
+}
+
+Texture2D<float4> t_taken : register(t3);
+Texture2D<float4> t_given : register(t4);
+Texture2D<float4> t_given_last : register(t5);
+
+// Added up over frames (parts Q and W): NRD's input light and its output, that one's square and its step since the last frame.
+float4 watch(float4 position : SV_Position) : SV_Target0 {
+  const int3 texel = int3(position.xy, 0);
+  const float given = t_given.Load(texel).x;
+  return float4(t_taken.Load(texel).x, given, given * given, abs(given - t_given_last.Load(texel).x));
 }
 
 Texture2D<float> t_view_z : register(t0);
@@ -113,13 +142,11 @@ void judge(uint3 id : SV_DispatchThreadID) {
     return;
   }
   const float4 place = float4(surface.place, 1.f);
-  const float3 now = float3(dot(place, now_rows[0]), dot(place, now_rows[1]), dot(place, now_rows[2]));
-  const float3 last = float3(dot(place, last_rows[0]), dot(place, last_rows[1]), dot(place, last_rows[2]));
-  float2 moved = (last.xy / last.z - now.xy / now.z) * float2(0.5f, -0.5f) * BounceViewportSize();
+  float2 moved = Moved(place, place);
   if (pixel.x < 2 * OWN_COLUMNS) moved = (pixel.x < OWN_COLUMNS) ? OWN_MOTION : DRAWN_MOTION;
   float material;
   const float3 normal = NRD_FrontEnd_UnpackNormalAndRoughness(t_normal_roughness[id.xy], material).xyz;
   const uint mark = (uint(pixel.x) / 16u) % 3u;
-  judged[id.xy] = float4(abs(t_view_z[id.xy] / now.z - 1.f), 1.f - dot(normal, surface.normal), abs(material - ((mark == 0u) ? 0.f : (mark + 1.f))),
+  judged[id.xy] = float4(abs(t_view_z[id.xy] / dot(place, now_rows[2]) - 1.f), 1.f - dot(normal, surface.normal), abs(material - ((mark == 0u) ? 0.f : (mark + 1.f))),
                          length(t_motion[id.xy].xy - moved / LB.scale));
 }

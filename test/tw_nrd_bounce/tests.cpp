@@ -32,7 +32,22 @@
 //        60 degrees, .62 at 90, so a texel's is 1 to 1.61 times its pixels', 3 % for the pixels between the texels.
 //        Beside it the surface the next frame's history asks (Surfaces()): the G-buffer's world normal within 4e-3 a component (10 bits an
 //        axis), the material exactly, all 0 in the sky.
-// tests.exe <folder of the .cso files> [folders of recorded frames]
+//     T  the diffuse pre-pass is off and NRD hands out none; the specular one's radius, which nothing reads, is the library's.
+// Q   how much of the light NRD keeps (--q, on recorded frames alone, 3840 x 2160, the camera still, the add-on's default rows, 16.66 ms a
+//     frame): its input and its output (IN_ and OUT_DIFF_SH0's x), never behind the resolve. 128 frames to settle, 128 measured; the truth is
+//     the mean of 512 other frames of the same trace. Bars [OURS OP-534: NVIDIA publishes none], set before the first run:
+//     V  the test itself: the measured frames' input within .5 % of the truth.
+//     C  coded right: in KEPT's rectangles the light against the truth as processor ports of NVIDIA's shaders have it, within a window.
+//     O  the light goes out: at most 15 % of it left after 20 frames.
+//     H  the light falls to half: at most 37 % (1 / e) of the step left after 30 frames.
+//     Told of each arm: the whole frame's light, its darkest and brightest quarter, the error of the mean picture and of one frame, the
+//     flicker, what is left after 8, 16 and 30 frames, NRD's time on the card (no speed test) and its memory.
+//     Arms: "A" the settings as they ship, "today" with the pre-pass (30, the library's), "F" A without anti-firefly; the program built with
+//     TW_NRD_BOUNCE_32 has "A32" alone, A with every 16-bit store a 32-bit one (run.ps1 swaps the formats).
+//     Rule: A ships unless its whole frames' light, the mean of the frames given, is over 1 point below "today"'s.
+// W   a walking man (--q): scene.hlsl's box, 4 texels a frame with its own motion: the texels it left in the last 8 frames hold their light within
+//     15 % of the truth there, the mean of 8 walks.
+// tests.exe <folder of the .cso files> [--q [--a]] [folders of recorded frames]    --a: the arm that ships alone
 #include <windows.h>
 
 #include <d3d11.h>
@@ -49,8 +64,10 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -61,6 +78,15 @@ namespace {
 nrd::CommonSettings told;
 nrd::ReblurSettings told_denoiser;
 int told_count = 0;
+int told_dispatches = 0;  // the last frame's
+int told_prepasses = 0;   // of them
+
+// Part Q's arms: what they change of the settings on their way to NRD.
+struct Arm {
+  const char* name;
+  std::optional<float> prepass_radius;
+  bool anti_firefly = true;
+} arm = {.name = "A"};
 }  // namespace
 
 namespace nrd {
@@ -71,14 +97,27 @@ inline Result KeepCommonSettings(Instance& instance, const CommonSettings& commo
 }
 inline Result KeepDenoiserSettings(Instance& instance, Identifier identifier, const void* settings) {
   told_denoiser = *static_cast<const ReblurSettings*>(settings);
-  return SetDenoiserSettings(instance, identifier, settings);
+  ReblurSettings changed = told_denoiser;
+  changed.diffusePrepassBlurRadius = arm.prepass_radius.value_or(changed.diffusePrepassBlurRadius);
+  changed.enableAntiFirefly = changed.enableAntiFirefly && arm.anti_firefly;
+  return SetDenoiserSettings(instance, identifier, &changed);
+}
+inline Result KeepDispatches(Instance& instance, const Identifier* identifiers, uint32_t identifier_count, const DispatchDesc*& dispatches, uint32_t& count) {
+  const Result result = GetComputeDispatches(instance, identifiers, identifier_count, dispatches, count);
+  told_dispatches = static_cast<int>(count);
+  told_prepasses = static_cast<int>(std::ranges::count_if(std::span(dispatches, count), [](const DispatchDesc& dispatch) {
+    return std::string_view(dispatch.name).find("Pre-pass") != std::string_view::npos;
+  }));
+  return result;
 }
 }  // namespace nrd
 #define SetCommonSettings KeepCommonSettings
 #define SetDenoiserSettings KeepDenoiserSettings
+#define GetComputeDispatches KeepDispatches
 #include "light_bounce_nrd.hpp"
 #undef SetCommonSettings
 #undef SetDenoiserSettings
+#undef GetComputeDispatches
 #include "light_bounce.h"
 #include "tw_device.hpp"
 
@@ -100,6 +139,7 @@ ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 ComPtr<ID3D11InfoQueue> messages;
 ComPtr<ID3D11VertexShader> full_screen;
+ComPtr<IDXGIAdapter3> card;
 
 void Judge(const std::string& row, bool passed, const std::string& said) {
   std::printf("%s %s: %s\n", passed ? "PASS" : "FAIL", row.c_str(), said.c_str());
@@ -379,6 +419,31 @@ Registers RegistersOf(const Camera& camera, const Size& view) {
   return made;
 }
 
+// A frame's draws added up, each times the blend factor.
+ComPtr<ID3D11BlendState> Sum() {
+  D3D11_BLEND_DESC sum = {};
+  sum.RenderTarget[0] = {
+      .BlendEnable = TRUE,
+      .SrcBlend = D3D11_BLEND_BLEND_FACTOR,
+      .DestBlend = D3D11_BLEND_ONE,
+      .BlendOp = D3D11_BLEND_OP_ADD,
+      .SrcBlendAlpha = D3D11_BLEND_BLEND_FACTOR,
+      .DestBlendAlpha = D3D11_BLEND_ONE,
+      .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+      .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL,
+  };
+  ComPtr<ID3D11BlendState> blend;
+  if (FAILED(device->CreateBlendState(&sum, blend.GetAddressOf()))) Stop("the sum's blend state");
+  return blend;
+}
+
+Texture Zeros(const Size& size) {
+  Texture made = Make(size, FLOATS, D3D11_BIND_RENDER_TARGET);
+  constexpr std::array<float, 4> NOTHING = {};
+  context->ClearRenderTargetView(made.targets[0].Get(), NOTHING.data());
+  return made;
+}
+
 LightBounceConstants BounceSettings(const Size& view, uint32_t scale, uint32_t frame, uint32_t slices, float units_per_metre = 1.f) {
   const Size grid = {(view[0] + scale - 1) / scale, (view[1] + scale - 1) / scale};
   return {
@@ -411,14 +476,16 @@ struct Drawn {
         drawn_motion(Make(view, DXGI_FORMAT_R32G32_FLOAT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)),
         drawn_depth(Make(view, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET, 1, nullptr, 0, samples)) {}
 
-  void Draw(const Camera& now, const Camera& last, bool flat_wall) const {
+  // `walked`: part W's box, metres from its place and of them since the last frame.
+  void Draw(const Camera& now, const Camera& last, bool flat_wall, const std::optional<std::array<float, 2>>& walked = {}) const {
     static const ComPtr<ID3D11PixelShader> shader = Load<ID3D11PixelShader>("draw");
     struct {
       std::array<std::array<float, 4>, 3> now;
       std::array<std::array<float, 4>, 3> last;
       uint32_t flat_wall;
-      std::array<uint32_t, 3> padding;
-    } constants = {.flat_wall = flat_wall ? 1u : 0u};
+      uint32_t walks;
+      std::array<float, 2> walked;
+    } constants = {.flat_wall = (flat_wall ? 1u : 0u), .walks = (walked ? 1u : 0u), .walked = walked.value_or(std::array{0.f, 0.f})};
     const auto now_rows = ClipRows(now, {}, false);
     const auto last_rows = ClipRows(last, {}, false);
     constants.now = {now_rows[0], now_rows[1], now_rows[3]};
@@ -433,13 +500,14 @@ struct Drawn {
 
 // The prepared light, the planes with their levels and the geometry, as light_bounce.hpp draws them.
 struct Prepared {
-  static constexpr UINT LEVELS = 5;
+  UINT level_count;
   Texture light, geometry, planes;
 
-  explicit Prepared(const Size& grid)
-      : light(Make(grid, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET, LEVELS)),
-        geometry(Make(grid, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET, LEVELS)),
-        planes(Make(grid, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET, LEVELS)) {}
+  explicit Prepared(const Size& grid, UINT levels = 5)
+      : level_count(levels),
+        light(Make(grid, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET, levels)),
+        geometry(Make(grid, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET, levels)),
+        planes(Make(grid, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET, levels)) {}
 
   void Draw(ID3D11ShaderResourceView* game_light, ID3D11ShaderResourceView* normal, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* stencil = nullptr) const {
     static const ComPtr<ID3D11PixelShader> prepare = Load<ID3D11PixelShader>("prepare");
@@ -448,7 +516,7 @@ struct Prepared {
     const Views inputs = {{40, game_light}, {42, normal}, {45, depth}};
     DrawInto(prepare.Get(), {light.targets[0].Get(), geometry.targets[0].Get()}, inputs, light.size);
     DrawInto(plane.Get(), {planes.targets[0].Get()}, {{40, game_light}, {42, normal}, {45, depth}, {48, stencil}}, light.size);
-    for (UINT level = 1; level < LEVELS; ++level) {
+    for (UINT level = 1; level < level_count; ++level) {
       DrawInto(level_below.Get(), {light.targets[level].Get(), planes.targets[level].Get()}, {{46, light.levels[level - 1].Get()}, {47, planes.levels[level - 1].Get()}},
                {std::max(light.size[0] >> level, 1u), std::max(light.size[1] >> level, 1u)});
     }
@@ -465,25 +533,8 @@ void Pack(const std::string& name, const Prepared& prepared, uint32_t slices, fl
   ComPtr<ID3D11PixelShader> once;
   if (FAILED(device->CreatePixelShader(__light_bounce_nrd_trace, sizeof(__light_bounce_nrd_trace), nullptr, once.GetAddressOf()))) Stop("the trace");
   const ComPtr<ID3D11PixelShader> ray = Load<ID3D11PixelShader>("lab");
-  D3D11_BLEND_DESC sum = {};
-  sum.RenderTarget[0] = {
-      .BlendEnable = TRUE,
-      .SrcBlend = D3D11_BLEND_BLEND_FACTOR,
-      .DestBlend = D3D11_BLEND_ONE,
-      .BlendOp = D3D11_BLEND_OP_ADD,
-      .SrcBlendAlpha = D3D11_BLEND_BLEND_FACTOR,
-      .DestBlendAlpha = D3D11_BLEND_ONE,
-      .BlendOpAlpha = D3D11_BLEND_OP_ADD,
-      .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL,
-  };
-  ComPtr<ID3D11BlendState> blend;
-  if (FAILED(device->CreateBlendState(&sum, blend.GetAddressOf()))) Stop("the sum's blend state");
-  std::array<Texture, 4> packs;  // the trace's two, the rays' mean's two
-  for (Texture& pack : packs) {
-    pack = Make(grid, FLOATS, D3D11_BIND_RENDER_TARGET);
-    constexpr std::array<float, 4> NOTHING = {};
-    context->ClearRenderTargetView(pack.targets[0].Get(), NOTHING.data());
-  }
+  const ComPtr<ID3D11BlendState> blend = Sum();
+  const std::array<Texture, 4> packs = {Zeros(grid), Zeros(grid), Zeros(grid), Zeros(grid)};  // the trace's two, the rays' mean's two
   DrawInto(once.Get(), {packs[0].targets[0].Get(), packs[1].targets[0].Get()}, prepared.Inputs(), grid);
   for (uint32_t slice = 0; slice < slices; ++slice) {
     for (uint32_t sector = 0; sector < 32; ++sector) {
@@ -522,6 +573,27 @@ void Pack(const std::string& name, const Prepared& prepared, uint32_t slices, fl
              32 * slices, static_cast<double>(lit) / static_cast<double>(read[2].size()), mean, worst_light, worst_distance));
 }
 
+// A recorded frame's folder: the camera's registers and the G-buffer the light and the bounce read.
+struct Recorded {
+  std::string name;
+  std::vector<char> camera, light, normal, depth;
+
+  explicit Recorded(const std::string& frame)
+      : name(frame.substr(frame.find_last_of("\\/") + 1)),
+        camera(ReadFile(frame + "\\camera.bin")),
+        light(ReadFile(frame + "\\light.bin")),
+        normal(ReadFile(frame + "\\normal.bin")),
+        depth(ReadFile(frame + "\\depth.bin")) {}
+
+  bool Whole() const {
+    constexpr size_t PIXELS = size_t{RECORDED[0]} * RECORDED[1];
+    return camera.size() == sizeof(Registers) && light.size() == PIXELS * 4 && normal.size() == PIXELS * 16 && depth.size() == PIXELS * 4;
+  }
+  Texture Light() const { return Make(RECORDED, DXGI_FORMAT_R11G11B10_FLOAT, 0, 1, light.data(), RECORDED[0] * 4); }
+  Texture Normal() const { return Make(RECORDED, FLOATS, 0, 1, normal.data(), RECORDED[0] * 16); }
+  Texture Depth() const { return Make(RECORDED, DXGI_FORMAT_R32_FLOAT, 0, 1, depth.data(), RECORDED[0] * 4); }
+};
+
 void P3(const std::vector<std::string>& frames) {
   constexpr Size VIEW = {1920, 1080};
   constexpr uint32_t SCALE = 2;
@@ -542,24 +614,17 @@ void P3(const std::vector<std::string>& frames) {
     Pack(name, prepared, 2, units_per_metre);
   }
   for (const std::string& frame : frames) {
-    const std::string name = frame.substr(frame.find_last_of("\\/") + 1);
-    const auto camera_file = ReadFile(frame + "\\camera.bin");
-    const auto light_file = ReadFile(frame + "\\light.bin");
-    const auto normal_file = ReadFile(frame + "\\normal.bin");
-    const auto depth_file = ReadFile(frame + "\\depth.bin");
-    constexpr size_t PIXELS = size_t{RECORDED[0]} * RECORDED[1];
-    if (camera_file.size() != sizeof(Registers) || light_file.size() != PIXELS * 4 || normal_file.size() != PIXELS * 16 || depth_file.size() != PIXELS * 4) {
-      Judge("P3 " + name, false, "its files are not whole");
+    const Recorded file(frame);
+    if (!file.Whole()) {
+      Judge("P3 " + file.name, false, "its files are not whole");
       continue;
     }
-    camera_constants.Set(camera_file.data(), sizeof(Registers));
+    camera_constants.Set(file.camera.data(), sizeof(Registers));
     const LightBounceConstants recorded = BounceSettings(RECORDED, SCALE, 7, 1);
     bounce_constants.Set(&recorded, sizeof(recorded));
     const Prepared from_file({RECORDED[0] / SCALE, RECORDED[1] / SCALE});
-    from_file.Draw(Make(RECORDED, DXGI_FORMAT_R11G11B10_FLOAT, 0, 1, light_file.data(), RECORDED[0] * 4).read.Get(),
-                   Make(RECORDED, FLOATS, 0, 1, normal_file.data(), RECORDED[0] * 16).read.Get(),
-                   Make(RECORDED, DXGI_FORMAT_R32_FLOAT, 0, 1, depth_file.data(), RECORDED[0] * 4).read.Get());
-    Pack(name, from_file, 1);
+    from_file.Draw(file.Light().read.Get(), file.Normal().read.Get(), file.Depth().read.Get());
+    Pack(file.name, from_file, 1);
   }
 }
 
@@ -747,6 +812,7 @@ void H() {
   if (FAILED(device->CreateSamplerState(&sampler_desc, game_sampler.GetAddressOf()))) Stop("a sampler");
 
   bool told_right = true;
+  bool prepass_off = true;
   bool bindings_kept = true;
   bool raw_kept = false;
   for (uint32_t index = 0; index < FRAMES; ++index) {
@@ -825,6 +891,8 @@ void H() {
                     told.cameraJitter[1], told_denoiser.hitDistanceParameters.A, told.strandThickness);
       }
       told_right = told_right && right;
+      prepass_off = prepass_off && told_denoiser.diffusePrepassBlurRadius == 0.f && told_denoiser.specularPrepassBlurRadius == nrd::ReblurSettings{}.specularPrepassBlurRadius
+                    && told_dispatches > 0 && told_prepasses == 0;
     }
     if (index + 1 != FRAMES) continue;
 
@@ -892,6 +960,9 @@ void H() {
   }
   Judge("H2 no cameras", raw_kept, "the trace's own light resolved, bit for bit");
   Judge("H3 told", told_right, "the grid, the frame's number, the motion's scale, both jitters, the metres, three restarts");
+  Judge("T the pre-pass", prepass_off,
+        Text("the diffuse radius %g (0), the specular one's %g (the library's), %d of the last frame's %d passes a pre-pass", told_denoiser.diffusePrepassBlurRadius,
+             told_denoiser.specularPrepassBlurRadius, told_prepasses, told_dispatches));
   Judge("H4 bindings", bindings_kept, "the compute stage's, after every frame");
 }
 
@@ -937,26 +1008,450 @@ void D3() {
   Judge("D3 msaa", mean > 1.e-4 && worst <= 0.01, Text("every pixel within %.2e of the single-sampled resolve's (at most .01), mean %.5f", worst, mean));
 }
 
+// The add-on's default rows (lighting_settings.hpp gi_defaults and ssao_thickness; 8 x 2^quality steps) as light_bounce.hpp sends them for NRD:
+// one direction, 32 steps, 20 m, .1 m thick, both of the back-face test and Auto Thickness on, the noise one of 64 frames'.
+LightBounceConstants DefaultRows(const Size& view, uint32_t scale, uint32_t noise) {
+  LightBounceConstants rows = BounceSettings(view, scale, noise, 1);
+  rows.radius = 20.f;
+  rows.thickness = 0.1f;
+  rows.steps = 32.f;
+  rows.auto_thickness = 1.f;
+  return rows;
+}
+constexpr UINT DEFAULT_LEVELS = 6;  // light_bounce.hpp's below Full
+
+// BounceNrd at the default rows, frame after frame of 16.66 ms, and what goes into NRD and comes out of it.
+class Denoised {
+ public:
+  Denoised(const Size& view, uint32_t scale) : view_(view), scale_(scale), grid_{(view[0] + scale - 1) / scale, (view[1] + scale - 1) / scale} {
+    std::string error;
+    if (!nrd_.Create(device.Get(), view, scale, &error)) Stop(error);
+    nrd_.SetFixedFrameMs(FRAME_MS);
+    ComPtr<ID3D11Resource> given;
+    nrd_.Light()[1]->GetResource(given.GetAddressOf());
+    ComPtr<ID3D11Texture2D> texture;
+    D3D11_TEXTURE2D_DESC desc = {};
+    if (FAILED(given.As(&texture))) Stop("NRD's output");
+    texture->GetDesc(&desc);
+    last_ = Make(grid_, desc.Format, 0);
+    D3D11_QUERY_DESC query = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
+    if (FAILED(device->CreateQuery(&query, disjoint_.GetAddressOf()))) Stop("a query");
+    query.Query = D3D11_QUERY_TIMESTAMP;
+    for (ComPtr<ID3D11Query>& stamp : stamps_) {
+      if (FAILED(device->CreateQuery(&query, stamp.GetAddressOf()))) Stop("a query");
+    }
+  }
+
+  const Size& Grid() const { return grid_; }
+  std::vector<std::array<float, 4>> Given() const { return ReadBack(nrd_.Light()[1]); }
+
+  void Trace(const Prepared& prepared, uint32_t noise) const {
+    const LightBounceConstants rows = DefaultRows(view_, scale_, noise);
+    bounce_constants.Set(&rows, sizeof(rows));
+    const auto targets = nrd_.Targets();
+    DrawInto(nrd_.Trace(), {targets[0], targets[1]}, prepared.Inputs(), grid_);
+  }
+
+  // This frame's input and last output, into `sums`.
+  void Watch(const Texture& sums) const {
+    static const ComPtr<ID3D11PixelShader> watch = Load<ID3D11PixelShader>("watch");
+    static const ComPtr<ID3D11BlendState> sum = Sum();
+    const auto light = nrd_.Light();
+    DrawInto(watch.Get(), {sums.targets[0].Get()}, {{3, light[0]}, {4, light[1]}, {5, last_.read.Get()}}, grid_, sum.Get());
+  }
+
+  // The next frame. `seen`: its G-buffer, motion, cameras and whether the history begins anew.
+  void Frame(const Prepared& prepared, BounceNrd::Frame seen) {
+    static uint32_t next_index = 1000;  // one count for every denoiser: the add-on's clock goes by it
+    const uint32_t index = next_index++;
+    Trace(prepared, index % 64);
+    ComPtr<ID3D11Resource> given;
+    ComPtr<ID3D11Resource> last;
+    nrd_.Light()[1]->GetResource(given.GetAddressOf());
+    last_.read->GetResource(last.GetAddressOf());
+    context->CopyResource(last.Get(), given.Get());
+    seen.geometry = prepared.geometry.read.Get();
+    seen.camera = camera_constants.buffer.Get();
+    seen.constants = bounce_constants.buffer.Get();
+    seen.index = index;
+    twattila::nrd11_clock.Tick(index, double{FRAME_MS} * index);
+    std::string error;
+    context->Begin(disjoint_.Get());
+    context->End(stamps_[0].Get());
+    nrd_.Draw(context.Get(), seen, &error);
+    context->End(stamps_[1].Get());
+    context->End(disjoint_.Get());
+    if (!error.empty()) Stop(error);
+  }
+
+  // The card's time for the last frame's Draw.
+  double Milliseconds() const {
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
+    std::array<UINT64, 2> at = {};
+    while (context->GetData(disjoint_.Get(), &clock, sizeof(clock), 0) == S_FALSE) Sleep(0);
+    for (size_t stamp = 0; stamp < at.size(); ++stamp) {
+      while (context->GetData(stamps_[stamp].Get(), &at[stamp], sizeof(at[stamp]), 0) == S_FALSE) Sleep(0);
+    }
+    return 1000.0 * static_cast<double>(at[1] - at[0]) / static_cast<double>(clock.Frequency);
+  }
+
+ private:
+  static constexpr float FRAME_MS = 16.66f;
+  Size view_;
+  uint32_t scale_;
+  Size grid_;
+  BounceNrd nrd_;
+  Texture last_;
+  ComPtr<ID3D11Query> disjoint_;
+  std::array<ComPtr<ID3D11Query>, 2> stamps_;
+};
+
+#if defined(TW_NRD_BOUNCE_32)
+const std::vector<Arm> ARMS = {{.name = "A32"}};
+#else
+const std::vector<Arm> ARMS = {{.name = "A"}, {.name = "today", .prepass_radius = 30.f}, {.name = "F", .anti_firefly = false}};
+#endif
+
+constexpr uint32_t SETTLE = 128;
+constexpr uint32_t MEASURED = 128;
+constexpr uint32_t TRUTH = 512;
+
+// The mean of TRUTH frames' input with other noise than Denoised::Frame's, a texel each.
+std::vector<std::array<float, 4>> Truth(const Denoised& denoised, const Prepared& prepared) {
+  const Texture sums = Zeros(denoised.Grid());
+  for (uint32_t frame = 0; frame < TRUTH; ++frame) {
+    denoised.Trace(prepared, 64 + frame);
+    denoised.Watch(sums);
+  }
+  std::vector<std::array<float, 4>> truth = ReadBack(sums.read.Get());
+  for (auto& texel : truth) texel[0] /= static_cast<float>(TRUTH);
+  return truth;
+}
+
+// What a recorded frame's light keeps, by processor ports of NVIDIA's shaders over the same frames (percent off the truth, and how far the card may
+// stand from that): 128 x 128 texels from `corner` of the 960 x 540.
+struct KeptWindow {
+  std::string_view scene;
+  Size corner;
+  std::array<double, 2> ships;
+  std::array<double, 2> today;
+};
+constexpr std::array<KeptWindow, 4> KEPT = {{
+    {"day1_battle", {420, 168}, {-15.0, 5.0}, {-16.0, 5.0}},
+    {"sea1_battle", {640, 270}, {-11.0, 5.0}, {-10.0, 5.0}},
+    {"night_c2", {640, 280}, {-2.0, 2.0}, {-2.0, 2.0}},
+    {"night_a1", {330, 200}, {-2.0, 2.0}, {-2.5, 2.0}},
+}};
+
+// R11G11B10_FLOAT texels at half their light.
+std::vector<char> Halved(std::vector<char> light) {
+  const auto half = [](uint32_t bits, uint32_t mantissa) { return ((bits >> mantissa) >= 2) ? (bits - (1u << mantissa)) : (bits >> 1); };
+  for (size_t at = 0; at < light.size(); at += sizeof(uint32_t)) {
+    uint32_t texel = 0;
+    std::memcpy(&texel, light.data() + at, sizeof(texel));
+    texel = half(texel & 0x7FFu, 6) | (half((texel >> 11) & 0x7FFu, 6) << 11) | (half(texel >> 22, 5) << 22);
+    std::memcpy(light.data() + at, &texel, sizeof(texel));
+  }
+  return light;
+}
+
+// One recorded frame at 1 / `scale`: the whole frame's light of each of `arms`, percent off the truth. Bars at Quarter alone, NVIDIA's ports' size.
+std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm> arms) {
+  std::vector<double> kept_whole;
+  const std::string at = file.name + ((scale == 4) ? "" : " Half");
+  camera_constants.Set(file.camera.data(), sizeof(Registers));
+  const LightBounceConstants rows = DefaultRows(RECORDED, scale, 0);
+  bounce_constants.Set(&rows, sizeof(rows));
+  const Texture light = file.Light();
+  const Texture half_light = Make(RECORDED, DXGI_FORMAT_R11G11B10_FLOAT, 0, 1, Halved(file.light).data(), RECORDED[0] * 4);
+  const Texture no_light = Make(RECORDED, DXGI_FORMAT_R11G11B10_FLOAT, 0, 1, std::vector<char>(file.light.size()).data(), RECORDED[0] * 4);
+  const Texture normal = file.Normal();
+  const Texture depth = file.Depth();
+  // The camera's rows (c9 to c12) for places from its own eye (c0), the same last frame. Their jitter, if any, stays in them: NrdCamera takes it
+  // from there. The inverse is the guides' for things that move, of which there are none.
+  Registers registers;
+  std::memcpy(registers.data(), file.camera.data(), sizeof(registers));
+  twattila::frame_history::HistoryCameras cameras;
+  for (size_t row = 0; row < 4; ++row) {
+    const auto& from = registers[9 + row];
+    const std::array<float, 4> to = {from[0], from[1], from[2], from[3] + Dot({from[0], from[1], from[2]}, {registers[0][0], registers[0][1], registers[0][2]})};
+    std::ranges::copy(to, cameras.view_projection.begin() + (static_cast<ptrdiff_t>(row) * 4));
+  }
+  cameras.previous_view_projection = cameras.view_projection;
+  const BounceNrd::Frame seen = {.gbuffer = {normal.read.Get(), nullptr, nullptr, depth.read.Get()}, .cameras = &cameras};
+
+  const auto memory = [] {
+    context->Flush();
+    DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+    if (FAILED(card->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) Stop("the card's memory");
+    return static_cast<double>(info.CurrentUsage) / 1048576.0;
+  };
+  const Size grid = {RECORDED[0] / scale, RECORDED[1] / scale};
+  const Prepared prepared(grid, DEFAULT_LEVELS);
+  const auto lit_by = [&](const Texture& source) { prepared.Draw(source.read.Get(), normal.read.Get(), depth.read.Get()); };
+  lit_by(light);
+  const auto geometry = ReadBack(prepared.geometry.read.Get());
+  std::vector<std::array<float, 4>> truth;
+  {
+    const double before = memory();
+    const Denoised denoised(RECORDED, scale);
+    std::printf("  %s: NRD with our inputs, outputs and resolved pictures takes %.0f MiB\n", at.c_str(), memory() - before);
+    truth = Truth(denoised, prepared);
+  }
+  // Means of `value` over the texels with a surface that `in` takes.
+  const auto mean_of = [&](const auto& value, const auto& in) {
+    double sum = 0.0;
+    size_t count = 0;
+    for (size_t index = 0; index < truth.size(); ++index) {
+      if (geometry[index][0] == 1.f || !in(index)) continue;
+      sum += value(index);
+      ++count;
+    }
+    return sum / static_cast<double>(std::max(count, size_t{1}));
+  };
+  const auto everywhere = [](size_t) { return true; };
+  const auto true_light = [&](size_t index) { return double{truth[index][0]}; };
+  const double true_mean = mean_of(true_light, everywhere);
+  std::vector<float> order;
+  for (size_t index = 0; index < truth.size(); ++index) {
+    if (geometry[index][0] != 1.f) order.push_back(truth[index][0]);
+  }
+  if (order.empty() || !(true_mean > 0.0)) {
+    Judge("V " + at, false, "the frame has no light");
+    return {};
+  }
+  std::ranges::sort(order);
+  const std::array<float, 2> quarters = {order[order.size() / 4], order[order.size() * 3 / 4]};
+  const auto window = std::ranges::find(KEPT, file.name, &KeptWindow::scene);
+  const auto in_window = [&](size_t index) {
+    const uint32_t x = static_cast<uint32_t>(index % grid[0]) * scale / 4;
+    const uint32_t y = static_cast<uint32_t>(index / grid[0]) * scale / 4;
+    return window != KEPT.end() && x >= window->corner[0] && x < window->corner[0] + 128 && y >= window->corner[1] && y < window->corner[1] + 128;
+  };
+
+  for (const Arm& tried : arms) {
+    arm = tried;
+    lit_by(light);
+    Denoised denoised(RECORDED, scale);
+    for (uint32_t frame = 0; frame < SETTLE; ++frame) denoised.Frame(prepared, seen);
+    const bool passes_right = (told_prepasses > 0) == arm.prepass_radius.has_value();
+    const Texture sums = Zeros(grid);
+    std::vector<double> times;
+    for (uint32_t frame = 0; frame < MEASURED; ++frame) {
+      denoised.Frame(prepared, seen);
+      denoised.Watch(sums);
+      if (frame + 16 >= MEASURED) times.push_back(denoised.Milliseconds());
+    }
+    std::ranges::sort(times);
+    const auto summed = ReadBack(sums.read.Get());
+    const auto taken = [&](size_t index) { return summed[index][0] / double{MEASURED}; };
+    const auto given = [&](size_t index) { return summed[index][1] / double{MEASURED}; };
+    const auto percent = [&](const auto& value, const auto& in) { return 100.0 * ((mean_of(value, in) / mean_of(true_light, in)) - 1.0); };
+    const double whole = percent(given, everywhere);
+    kept_whole.push_back(whole);
+    const std::array<double, 2> by_quarter = {percent(given, [&](size_t index) { return truth[index][0] <= quarters[0]; }),
+                                              percent(given, [&](size_t index) { return truth[index][0] > quarters[1]; })};
+    const double frame_error = 100.0 * std::sqrt(std::max(mean_of([&](size_t index) {
+                                 return (summed[index][2] / double{MEASURED}) - (2.0 * given(index) * truth[index][0]) + (double{truth[index][0]} * truth[index][0]);
+                               }, everywhere), 0.0)) / true_mean;
+    const double flicker = 100.0 * mean_of([&](size_t index) { return summed[index][3] / double{MEASURED}; }, everywhere) / true_mean;
+    double block_error = 0.0;
+    const Size blocks = {grid[0] / 8, grid[1] / 8};
+    for (size_t block = 0; block < size_t{blocks[0]} * blocks[1]; ++block) {
+      double apart = 0.0;
+      for (size_t texel = 0; texel < 64; ++texel) {
+        const size_t index = (((block / blocks[0] * 8) + (texel / 8)) * grid[0]) + (block % blocks[0] * 8) + (texel % 8);
+        if (geometry[index][0] != 1.f) apart += (given(index) - truth[index][0]) / 64.0;
+      }
+      block_error += apart * apart / static_cast<double>(size_t{blocks[0]} * blocks[1]);
+    }
+    block_error = 100.0 * std::sqrt(block_error) / true_mean;
+
+    // What is left of the way from the settled light to `share` of it, percent, after 8, 16, 20 and 30 frames.
+    const double settled = mean_of(given, everywhere);
+    const auto left_of = [&](const Texture& source, double share) {
+      std::array<double, 4> left = {};
+      size_t reached = 0;
+      lit_by(source);
+      for (uint32_t frame = 1; frame <= 30; ++frame) {
+        denoised.Frame(prepared, seen);
+        if (frame != std::array{8u, 16u, 20u, 30u}[reached]) continue;
+        const auto shown = denoised.Given();
+        left[reached++] = 100.0 * ((mean_of([&](size_t index) { return double{shown[index][0]}; }, everywhere) / settled) - share) / (1.0 - share);
+      }
+      return left;
+    };
+    const std::array<double, 4> out = left_of(no_light, 0.0);
+    lit_by(light);
+    for (uint32_t frame = 0; frame < SETTLE; ++frame) denoised.Frame(prepared, seen);
+    const std::array<double, 4> halved = left_of(half_light, 0.5);
+
+    const std::string row = at + " " + arm.name;
+    const double in_rectangle = ((window == KEPT.end()) ? std::nan("") : percent(given, in_window));
+    std::printf("  %s: light %+.2f %% (the rectangle %+.2f), darkest quarter %+.1f, brightest %+.1f | 8 x 8 picture %.1f %% off, a frame %.1f | flicker %.2f %% | "
+                "out: left after 8, 16, 20, 30 frames %.1f %.1f %.1f %.1f %% | half: %.1f %.1f %.1f %.1f %% | %.2f ms (not a speed number)\n",
+                row.c_str(), whole, in_rectangle, by_quarter[0], by_quarter[1], block_error, frame_error, flicker, out[0], out[1], out[2], out[3], halved[0], halved[1], halved[2],
+                halved[3], times[times.size() / 2]);
+    std::printf("@kept\t%s\t%u\t%s\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f", file.name.c_str(), scale, arm.name, whole, in_rectangle, by_quarter[0], by_quarter[1], block_error,
+                frame_error, flicker);
+    for (const auto& left : {out, halved}) {
+      for (const double value : left) std::printf("\t%.3f", value);
+    }
+    std::printf("\t%.3f\n", times[times.size() / 2]);
+    const double input = percent(taken, everywhere);
+    Judge("V " + row, std::abs(input) <= 0.5 && passes_right,
+          Text("the measured frames' input %+.3f %% off the truth (at most .5; in the rectangle %+.3f, told), %d pre-passes", input,
+               (window == KEPT.end()) ? std::nan("") : percent(taken, in_window), told_prepasses));
+    const std::string_view name = arm.name;
+    if (scale != 4 || (name != "A" && name != "today")) continue;
+    if (window != KEPT.end()) {
+      const auto& [middle, width] = ((name == "A") ? window->ships : window->today);
+      Judge("C " + row, std::abs(in_rectangle - middle) <= width, Text("%+.2f %% off the truth in the rectangle (%+.1f within %.0f)", in_rectangle, middle, width));
+    }
+    if (name != "A") continue;
+    Judge("O " + row, out[2] <= 15.0, Text("%.1f %% of the light left 20 frames after it went out (at most 15)", out[2]));
+    Judge("H " + row, halved[3] <= 37.0, Text("%.1f %% of the step left 30 frames after the light fell to half (at most 37)", halved[3]));
+  }
+  arm = {.name = "A"};
+  return kept_whole;
+}
+
+void W(std::span<const Arm> arms) {
+  constexpr Size VIEW = {1920, 1080};
+  constexpr uint32_t SCALE = 2;
+  constexpr uint32_t WALKS = 8;
+  constexpr uint32_t STANDS = 64;  // frames before a walk
+  constexpr uint32_t STEPS = 24;
+  constexpr uint32_t LEFT_FOR = 8;
+  const Camera camera = CameraAt(VIEW, 0.f, 0.f, {0.f, 2.4f, 0.f}, {});
+  const float step = 4.f * SCALE * (2.f / static_cast<float>(VIEW[0])) * 7.f / camera.scale[0];  // 4 texels of the front side, 7 m away
+  const Registers registers = RegistersOf(camera, VIEW);
+  camera_constants.Set(registers.data(), sizeof(registers));
+  const LightBounceConstants rows = DefaultRows(VIEW, SCALE, 0);
+  bounce_constants.Set(&rows, sizeof(rows));
+  const auto cameras = CamerasOf(camera, camera);
+  const Drawn drawn(VIEW);
+  Denoised denoised(VIEW, SCALE);
+  const Prepared prepared(denoised.Grid(), DEFAULT_LEVELS);
+  // The box `steps` steps before the end of its way.
+  const auto stand = [&](uint32_t steps, bool walking) {
+    drawn.Draw(camera, camera, false, std::array{-step * static_cast<float>(steps), walking ? step : 0.f});
+    prepared.Draw(drawn.light.read.Get(), drawn.normal.read.Get(), drawn.depth.read.Get(), drawn.stencil.read.Get());
+  };
+  stand(LEFT_FOR, false);
+  const auto before = ReadBack(drawn.drawn_depth.read.Get());
+  stand(0, false);
+  const auto now = ReadBack(drawn.drawn_depth.read.Get());
+  const auto truth = Truth(denoised, prepared);
+  std::vector<size_t> left;  // texels where it stood LEFT_FOR frames ago and no more
+  for (size_t index = 0; index < truth.size(); ++index) {
+    const size_t pixel = ((index / denoised.Grid()[0]) * SCALE * VIEW[0]) + ((index % denoised.Grid()[0]) * SCALE);
+    if (before[pixel][0] != 0.f && now[pixel][0] == 0.f) left.push_back(index);
+  }
+  const auto light_there = [&](const std::vector<std::array<float, 4>>& picture) {
+    double sum = 0.0;
+    for (const size_t index : left) sum += picture[index][0] / static_cast<double>(left.size());
+    return sum;
+  };
+  const BounceNrd::Frame seen = {
+      .gbuffer = {drawn.normal.read.Get(), nullptr, nullptr, drawn.depth.read.Get()},
+      .stencil = drawn.stencil.read.Get(),
+      .motion = {drawn.motion.read.Get(), drawn.drawn_motion.read.Get(), drawn.drawn_depth.read.Get()},
+      .cameras = &cameras,
+  };
+  for (const Arm& tried : arms) {
+    arm = tried;
+    std::array<double, WALKS> kept = {};
+    for (double& walk : kept) {
+      stand(STEPS, false);
+      for (uint32_t frame = 0; frame < STANDS; ++frame) {
+        BounceNrd::Frame standing = seen;
+        standing.restart = frame == 0;
+        denoised.Frame(prepared, standing);
+      }
+      for (uint32_t steps = STEPS; steps-- > 0;) {
+        stand(steps, true);
+        denoised.Frame(prepared, seen);
+      }
+      walk = 100.0 * ((light_there(denoised.Given()) / light_there(truth)) - 1.0);
+    }
+    double mean = 0.0;
+    for (const double walk : kept) mean += walk / WALKS;
+    const std::string said = Text("%zu texels the walking man left in %u frames: their light %+.1f %% off the truth, the walks %+.1f to %+.1f", left.size(), LEFT_FOR, mean,
+                                  std::ranges::min(kept), std::ranges::max(kept));
+    std::printf("@walk\t%s\t%.4f\n", arm.name, mean);
+    if (std::string_view(arm.name) == "A") {
+      Judge("W A", left.size() > 1000 && std::abs(mean) <= 15.0, said + " (at most 15)");
+    } else {
+      std::printf("  W %s: %s\n", arm.name, said.c_str());
+    }
+  }
+  arm = {.name = "A"};
+}
+
+// Part Q over the frames, then part W. `ships_alone`: arm A alone.
+void KeptLight(const std::vector<std::string>& frames, bool ships_alone) {
+  Messages();
+  // The add-on's clock has run a while: its smoothed frame time starts at 1 ms.
+  for (uint32_t index = 1; index < 1000; ++index) twattila::nrd11_clock.Tick(index, 16.66 * index);
+  const std::span<const Arm> arms(ARMS.data(), ships_alone ? 1 : ARMS.size());
+  std::vector<double> means(arms.size());
+  for (const std::string& frame : frames) {
+    const Recorded file(frame);
+    if (!file.Whole()) {
+      Judge("V " + file.name, false, "its files are not whole");
+      continue;
+    }
+    const std::vector<double> kept = Q(file, 4, arms);
+    for (size_t index = 0; index < kept.size(); ++index) means[index] += kept[index] / static_cast<double>(frames.size());
+    if (!ships_alone && (file.name == "day1_battle" || file.name == "night_c2")) Q(file, 2, arms);
+  }
+  for (size_t index = 0; index < arms.size(); ++index) std::printf("@mean\t%s\t%zu\t%.4f\n", arms[index].name, frames.size(), means[index]);
+  if (arms.size() > 1) {
+    std::printf("RULE 1: the whole frames' light, mean of %zu: A %+.2f %%, today %+.2f %%: %s\n", frames.size(), means[0], means[1],
+                (means[0] < means[1] - 1.0) ? "30 STAYS" : "A SHIPS");
+  }
+  W(arms);
+  const size_t said = Messages();
+  Judge("T the debug layer", said == 0, Text("%zu messages over parts Q and W", said));
+}
+
 }  // namespace
 
 int main(int count, char** arguments) {
   if (count < 2) return 2;
   folder = arguments[1];
+  bool kept_light = false;
+  bool ships_alone = false;
+  std::vector<std::string> frames;
+  for (const std::string argument : std::span(arguments + 2, arguments + count)) {
+    if (argument == "--q") {
+      kept_light = true;
+    } else if (argument == "--a") {
+      ships_alone = true;
+    } else {
+      frames.push_back(argument);
+    }
+  }
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;  // the Total War games' own
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   if (!adapter
       || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_DEBUG, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                   context.GetAddressOf()))
-      || FAILED(device.As(&messages))) {
+      || FAILED(device.As(&messages)) || FAILED(adapter.As(&card))) {
     Stop("no D3D11 device with the debug layer");
   }
   messages->SetMessageCountLimit(~UINT64{0});
   full_screen = Load<ID3D11VertexShader>("vs");
-  P3({arguments + 2, arguments + count});
-  P3b();
-  G();
-  H();
-  D3();
+  if (kept_light) {
+    KeptLight(frames, ships_alone);
+  } else {
+    P3(frames);
+    P3b();
+    G();
+    H();
+    D3();
+  }
   std::printf("%s\n", all_passed ? "ALL PASS" : "FAILED");
   return all_passed ? 0 : 1;
 }

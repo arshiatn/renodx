@@ -138,9 +138,12 @@ class BounceNrd {
     bool denoised = false;
     if (frame.cameras != nullptr) {
       nrd11_clock.Tick(frame.index, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count());
-      const nrd::ReblurSettings settings =
+      nrd::ReblurSettings settings =
           NrdRadianceSettings(NrdFps(nrd11_clock.SmoothedMs()), denoiser_.FramesSinceReset(frame.index, frame.restart), frame.units_per_metre, quarter_,
                               NRD_LIGHT_SECONDS, NRD_RESOLVED_LOBE_FACTOR);
+      // Light only where a sector's surface is on the screen, a texel in seven to two in five: NVIDIA's own switch for light that sparse
+      // [NV: NRD 8f54396 NRDSettings.h:338-341, README.md:920], as the helper's rays (rt_d3d12.hpp).
+      settings.diffusePrepassBlurRadius = 0.f;
       denoised = denoiser_.Run(context, *frame.cameras, frame.index, frame.restart, grid_, frame.units_per_metre, screen_motion, settings, error);
     }
     const auto& light = (denoised ? denoised_ : traced_);
@@ -166,6 +169,8 @@ class BounceNrd {
   void SetFixedFrameMs(float ms) { denoiser_.fixed_frame_ms = ms; }  // tests
   // Tests: the last Draw's view depth, normals and motion (light_bounce_nrd_guides).
   std::array<ID3D11ShaderResourceView*, 3> Guides() const { return {view_z_->read.Get(), normal_roughness_->read.Get(), motion_->read.Get()}; }
+  // Tests: the light NRD takes and the light it gives (IN_DIFF_SH0, OUT_DIFF_SH0), before the resolve.
+  std::array<ID3D11ShaderResourceView*, 2> Light() const { return {traced_[0]->read.Get(), denoised_[0]->read.Get()}; }
 
  private:
   // light_bounce_nrd_guides' b13.
