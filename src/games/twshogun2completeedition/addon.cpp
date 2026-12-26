@@ -847,6 +847,7 @@ void BuildRuntimeData() {
       CustomShaderEntry(0xA406D4BE),  // uifigure01 (rigidstandard ps30_main_ui)
       CustomShaderEntry(0xF7103E54),  // campaignwater00 (waterplane campaign high / medium / ultra: the map overlay)
       CustomShaderEntry(0x630BA7A4),  // campaignwater01 (waterplane campaign low)
+      CustomShaderEntry(0x950E67AE),  // mlaa00 (mlaa mlaa_blend_ps: the last pass of the game's MLAA)
   };
 
   // Ambient Occlusion: Visibility Bitmask: the line sweep skipped (its camera kept), the addon's own shader in place of
