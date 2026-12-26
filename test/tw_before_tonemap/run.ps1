@@ -249,7 +249,7 @@ $mutantList = @(
   @{ Name = 'S18'; Arguments = 'SIZES'; Kills = 'S7'; Old = "      if (scene_linear) return;`n    }`n    const bool joined"; New = "    }`n    const bool joined" },
   @{ Name = 'S19'; Arguments = 'SIZES'; Kills = 'S7'; Old = "      if (scene_linear) return;`n    }`n    const bool joined"; New = "      return;`n    }`n    const bool joined" },
   @{ Name = 'S20'; Arguments = 'SIZES'; Kills = 'S8'; File = 'dlaa_bridge.hpp'; Old = ".input_size = {input_width, input_height},"; New = ".input_size = {}," },
-  @{ Name = 'S24'; Arguments = 'SIZES'; Kills = 'S8'; File = 'dlaa_bridge.hpp'; Old = "    bridge.status = std::format(`"{} Not enough video memory"; New = "    const std::string unsaid = std::format(`"{} Not enough video memory" },
+  @{ Name = 'S24'; Arguments = 'SIZES'; Kills = 'S8'; File = 'dlaa_bridge.hpp'; Old = "      bridge.status = std::format(`"DLAA: not enough video memory"; New = "      const std::string unsaid = std::format(`"DLAA: not enough video memory" },
   @{ Name = 'S21'; Arguments = 'SIZES'; Kills = 'S3'; File = 'dlaa_bridge.hpp'; Old = "      context->ClearUnorderedAccessViewUint(texture->uav.Get(), ZERO.data());`n"; New = "      context->ClearUnorderedAccessViewUint(texture->uav.Get(), std::array<UINT, 4>{1, 1, 1, 1}.data());`n" },
   @{ Name = 'S22'; Arguments = 'SIZES'; Kills = 'S3'; File = 'dlaa_bridge.hpp'; Old = "    bridge.reset_next[PRESENT_FRAME] = true;`n  }`n  bridge.width = width;"; New = "  }`n  bridge.width = width;" },
   @{ Name = 'S23'; Arguments = 'SIZES'; Kills = 'S3'; File = 'dlaa_bridge.hpp'; Old = "    bridge.reset_next[PRESENT_FRAME] = true;`n  }`n  bridge.width = width;"; New = "    bridge.reset_next = {true, true, true};`n  }`n  bridge.width = width;" },

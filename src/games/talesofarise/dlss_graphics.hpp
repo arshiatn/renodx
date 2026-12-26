@@ -1409,7 +1409,7 @@ bool Evaluate(Frame* frame, bool replace) {
   runtime.performance.End(context);
   if (!evaluated) {
     runtime.last_frame = UINT64_MAX;
-    SetStatus(std::string("Game TAA: ") + (bridge.shared != nullptr ? bridge.shared->status : "no answer from the helper"), frame->generation);
+    SetStatus("Game TAA: " + twattila::dlaa_bridge::StatusText(), frame->generation);
     return false;
   }
   if (twattila::frame_generation::Wanted()) {
@@ -3109,8 +3109,8 @@ inline std::string UpscalerStatus() {
   if (camera_jitter.enabled && !jitter_patch.applied && jitter_patch.address == nullptr && camera_jitter.searched) {
     text += "\nCamera jitter unavailable: this version of the game is not recognized (details in ReShade.log). The upscaler still works, with more smearing on small details.";
   }
-  if (const auto& shared = twattila::dlaa_bridge::bridge.shared; shared != nullptr && shared->status[0] != '\0') {
-    text += std::string("\nHelper: ") + shared->status;
+  if (const std::string helper = twattila::dlaa_bridge::StatusText(); twattila::dlaa_bridge::bridge.started && !helper.empty()) {
+    text += "\nHelper: " + helper;
   }
   if (talesofarise::rt_shadows::Active()) text += "\n" + talesofarise::rt_shadows::Status();
   return text;

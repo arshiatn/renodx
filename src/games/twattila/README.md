@@ -64,6 +64,8 @@
   place and the Graphics page says why. Another upscaling mode, preset or resolution tries DLSS again. (Not run in game.)
 - Changed: another upscaling mode or preset lets the old DLSS go before the new one is made, so the change needs less video
   memory. (Not run in game.)
+- Fixed: when there is no room in video memory for the textures of the upscaler and the rays, or the graphics driver refuses one, the
+  Graphics page says so under Anti-Aliasing. What the driver refuses is no longer tried again every minute. (Not run in game.)
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
