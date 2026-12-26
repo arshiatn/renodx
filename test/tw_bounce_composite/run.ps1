@@ -171,6 +171,8 @@ $faults = @(
   @('M110', 24, 'light_bounce.hlsli', 'return (uint)MaterialId(bounce_stencil.Load(int3(pixel, 0)).g);', 'return (uint)MaterialId(bounce_stencil.Load(int3(pixel, 0)).g) % 3u;', 'light_bounce_resolve_motion', 'W6'),
   @('M111', 24, $bounce, '      material_id::SetMarks(material_id::MARKS_HISTORY, false);', '', '', 'W11'),
   @('M112', 24, $bounce, "      runtime.settings.history = 0.f;`n      runtime.settings.checkerboard = 0.f;`n      runtime.settings.bounces = 0.f;`n    }`n    // The ray tracing", "      runtime.settings.checkerboard = 0.f;`n      runtime.settings.bounces = 0.f;`n    }`n    // The ray tracing", '', 'W14'),
+  # The texel's own normal in the place of NVIDIA's mean of four.
+  @('M171', 24, 'light_bounce_short_history.hlsli', 'BOUNCE_MEAN_NORMAL(SHORT_HISTORY_NORMAL, texel));', 'geometry.normal);', 'light_bounce_resolve_motion', 'W3n'),
   # The one march's host (bar 25, moving.hpp): the kept light not moved, without the jitter's change, without his motion where no history is
   # asked for; no march behind the sun draw after a cut, Checkerboard left on there; shared with NRD, not shared for the rays' hook alone;
   # a missing march never refused; under Ray Reconstruction the open share raw at Half, smoothed at Full.
