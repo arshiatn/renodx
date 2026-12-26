@@ -342,6 +342,7 @@ void Open(UINT width, UINT height, UINT scale, bool directional = false, bool st
   auto& runtime = module::runtime;
   module::DropRun();
   runtime.objects = {};
+  runtime.shares = false;  // the last row's march: Show asks again
   runtime.display_width = width;
   runtime.display_height = height;
   runtime.directional = directional;
@@ -505,6 +506,7 @@ void Paint(const std::function<std::array<float, 3>(UINT x, UINT y)>& light, flo
   auto& objects = module::runtime.objects;
   auto texels = History();
   const UINT across = TexelsAcross();
+  Need(texels.size() == size_t{across} * ((rig.height + rig.scene.scale - 1) / rig.scene.scale), "a history of the test's size");
   for (size_t index = 0; index < texels.size(); ++index) {
     const auto value = light(static_cast<UINT>(index % across), static_cast<UINT>(index / across));
     for (size_t channel = 0; channel < 3; ++channel) texels[index][channel] = packed::XMConvertFloatToHalf(value[channel]);
@@ -1356,6 +1358,8 @@ void SlotsAgain(bool debug) {
       auto* message = reinterpret_cast<D3D11_MESSAGE*>(room.data());
       told->GetMessage(index, message, &bytes);
       if (message->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
+      // The apply's overlay sampler where the draw has no overlay (bar 23): nothing samples it.
+      if (message->ID == D3D11_MESSAGE_ID_DEVICE_DRAW_SAMPLER_NOT_SET) continue;
       if (++said <= 5) std::printf("  the debug layer: %s\n", message->pDescription);
     }
   }

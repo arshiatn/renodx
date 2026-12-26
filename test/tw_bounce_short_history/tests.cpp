@@ -15,7 +15,7 @@
  * Bars (bshm brief, section 7, R; before any number): every frame both passes take the card's own last frame, and of all values (the light,
  * the short light, the directions' four and one, the open share) 99.9 % lie within 1e-3 of the model's value (of at least .01), none further than
  * 1e-2; every count as the model's within 1e-3. Each planted fault breaks that.
- * What a texel is asked by the last bit alone (its long light on the box's very border) is left out and told, at most .1 %.
+ * What a texel is asked by the last bits of a float alone (its long light on the box's very border) is left out and told, at most .1 %.
  *
  * tests.exe compile <src\games\twattila> <this folder>: every shader and every planted fault's into the working folder. tests.exe run: the bars.
  * Exit 0; 1: a bar failed or a fault was not caught; 2: a setup failure.
@@ -463,6 +463,8 @@ Resolved ResolveOf(int x, int y, const Picture& now, const Taps& taps, const Tra
   const Colour free = ToYCoCg(slow);
   Colour clamped = free;
   double sigma_y = 0.;
+  const double whole = std::nearbyint(length);  // her 8 bits
+  const bool young = whole <= 4.;
   Resolved out;
   for (size_t channel = 0; channel < 3; ++channel) {
     const double mean = first[channel] / count;
@@ -471,11 +473,23 @@ Resolved ResolveOf(int x, int y, const Picture& now, const Taps& taps, const Tra
     const double low = std::min(mean - 2. * sigma, centre[channel]);
     const double high = std::max(mean + 2. * sigma, centre[channel]);
     clamped[channel] = std::clamp(free[channel], low, high);
-    // How far the box moved it is 0 or 1 by nothing but rounding where the long light, the short one and the border are one.
-    if (channel == 0 && std::abs(free[0] - centre[0]) < 1e-5 * std::max(std::abs(free[0]), .01) && free[0] != centre[0]) out.by_the_last_bit = true;
+    // How far the box moved it is 0 or 1 by nothing but rounding where the long light, the short one and the border are one: where it is another
+    // with the long light and the squares a few of a float's last bits further either way.
+    if (channel != 0 || young || free[0] == centre[0] || std::abs(free[0] - centre[0]) >= 1e-5 * std::max(std::abs(free[0]), .01)) continue;
+    double least = 1.;
+    double most = 0.;
+    for (const double light_bits : {-1e-5, 1e-5}) {
+      for (const double square_bits : {-1e-6, 1e-6}) {
+        const double value = free[0] * (1. + light_bits);
+        const double around = 2. * std::sqrt(std::max(0., second[0] / count - mean * mean + square_bits * mean * mean));
+        const double held = std::clamp(value, std::min(mean - around, centre[0]), std::max(mean + around, centre[0]));
+        const double moved = held == value ? 0. : std::clamp((held - value) / (centre[0] - value), 0., 1.);
+        least = std::min(least, moved);
+        most = std::max(most, moved);
+      }
+    }
+    out.by_the_last_bit = most - least > 1e-3;
   }
-  const double whole = std::nearbyint(length);  // her 8 bits
-  const bool young = whole <= 4.;
   const Colour responsive = Rgb(fast[here]);
   out.light = young ? responsive : ToRgb(clamped);
   out.fast = responsive;
