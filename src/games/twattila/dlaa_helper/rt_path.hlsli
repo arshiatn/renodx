@@ -2078,8 +2078,26 @@ float SurfaceTransmittance(uint record_flags) {
 #endif
 }
 
-// The radiance cache's add: a path's first surface the screen never saw (`unseen`, at `position` facing `normal`, met with
-// `throughput`) learns the light the path found past it (`radiance` now less `radiance_before` it), once the sun's light is
+// Whether a path of the Light Bounce lights a leaf, cloth or sail it met by that surface's own lights and goes on from it, also where the
+// screen shows it or the own cache holds it. Both know the light of the side they saw, whole (SeenDiffuseLight), not what comes through
+// from the other side nor what the front loses by it [NV: RTXPT 303b408 PathTracer\BSDFs\BxDF.hlsli:845-846, :884, :895, both sides' shares
+// at every hit; no hit takes the screen's light: IntroSample\IndirectPathTracer.hlsl:106-175; RTX Remix a437ee8 integrator.slangh:215-276].
+// Not where the older reuse runs: its Validate reads HitLight again and puts that in the sample's place (`relit`, rt_sharc_path.hlsli).
+// Not where the screen's light is the game's own (SeenLightRelit): it holds what the game lets through.
+// CONTROL_THIN_SEEN (tests): the screen's and the cache's answer, as before.
+bool ThinHitLitThere(uint record_flags) {
+#if defined(CONTROL_THIN_SEEN)
+  return false;
+#elif defined(GI_RTXDI)
+  return SeenLightRelit() && SurfaceTransmittance(record_flags) > 0.f;
+#else
+  return (path_flags & PATH_REUSE) == 0u && SeenLightRelit() && SurfaceTransmittance(record_flags) > 0.f;
+#endif
+}
+
+// The radiance cache's add: a path's first surface lit by its own lights (`unseen`: the screen never saw it, or ThinHitLitThere: a thin
+// one too [NV: RTXPT 303b408 PathTracerSHaRC.hlsli:384, every hit of a training path but the one it stops at, :187-189]; at `position`
+// facing `normal`, met with `throughput`) learns the light the path found past it (`radiance` now less `radiance_before` it), once the sun's light is
 // known (`sun_known` > 0: the game's, or learned), not in the probe's frames. MUTANT_BRIDGE_PATHRADIANCE_CACHE_ADD: x 1.001.
 void AddUnseenLight(bool unseen, float sun_known, float3 position, float3 normal, float3 throughput, float3 radiance, float3 radiance_before) {
   if (PROBE_ADDS() && unseen && sun_known > 0.f && all(throughput > 1.0000807e-3f)) {
@@ -2283,8 +2301,10 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #elif defined(MUTANT_SHORT_NO_DIRECT)
     const bool screen_route = true;
 #endif
+    // Not the extra segment's hit: known light is all it takes.
+    const bool lit_there = may_relearn && vertex <= PATH_BOUNCES && ThinHitLitThere(records[record_index].z >> 16);
     float3 light_there;
-    const uint known = KnownLight(position, normal, query.CommittedRayT(), SCREEN_ROUTE_AND PROBE_SCREEN(vertex), relearn, light_there);
+    const uint known = KnownLight(position, normal, query.CommittedRayT(), !lit_there && SCREEN_ROUTE_AND PROBE_SCREEN(vertex), relearn, light_there);
     if (known == KNOWN_SCREEN) {
       radiance += throughput * light_there;
 #if defined(PATH_PROBE)
@@ -2312,7 +2332,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     path_place.throughput = throughput;
 #endif
 #endif
-    const float3 albedo = HitAlbedo(position, normal);
+    const float3 albedo = lit_there ? HitColour(position, normal) : HitAlbedo(position, normal);
 #if defined(PATH_PROBE)
     if (ProbeFurnace()) {
       const float furnace_albedo = FurnaceAlbedo();

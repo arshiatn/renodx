@@ -1113,8 +1113,14 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
 #else
     const bool relearn = RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #endif
+    const float transmittance = RefTransmittance(record_index);
+#if defined(CONTROL_THIN_SEEN)
+    const bool lit_there = false;
+#else
+    const bool lit_there = transmittance > 0.f && vertex <= path_bounces && SeenLightRelit();  // rt_path.hlsli ThinHitLitThere
+#endif
     float3 light_there;
-    if (HitLight(hit, GlobalPlace(hit), normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
+    if (!lit_there && HitLight(hit, GlobalPlace(hit), normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)
       overflow += ref_seen_overflow;
       ref_seen_overflow = 0u;
@@ -1125,8 +1131,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
 #if defined(PATH_SEGMENT)
     if (vertex > path_bounces) break;  // the extra segment's hit: the screen's or the cache's answer above, else nothing
 #endif
-    const float3 albedo = HitAlbedo(hit, normal);
-    const float transmittance = RefTransmittance(record_index);
+    const float3 albedo = lit_there ? HitColour(hit, normal) : HitAlbedo(hit, normal);
     const float3 front = LeavingOrigin(hit, surface_point.face_normal, surface_point.error_scale);
     const float3 behind = LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale);
     float3 emitted = SunLit(front, behind, normal, albedo, transmittance, -1.f,

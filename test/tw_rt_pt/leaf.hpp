@@ -4,7 +4,7 @@
  */
 
 // A leaf, cloth or sail is one material for light samples and for the rays (L-1), a path takes three random numbers at every surface
-// (L-2), and its first segment is the ray that was traced (L-3). Functions and whole paths through leaf.hlsl on the test picture, each
+// (L-2), its first segment is the ray that was traced (L-3), and it sends a path the same light in and out of sight (L-4). Functions and whole paths through leaf.hlsl on the test picture, each
 // with a planted fault that must miss the same limit.
 
 #pragma once
@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <format>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
@@ -37,6 +38,9 @@ class LeafTest {
         for (const std::string mutant : {"", "MUTANT_LEAF_WHOLE_FRONT"}) IsOneMaterial(kind, mutant);
         if (kind.sun) continue;
         for (const std::string mutant : {"MUTANT_LEAF_BACK_DARK", "MUTANT_LEAF_TORCH_START"}) IsOneMaterial(kind, mutant);
+      }
+      for (const std::string control : {"", "CONTROL_THIN_SEEN"}) {
+        for (const bool behind : {false, true}) SeenAsUnseen(control, behind);
       }
       picture_.sun_up = picture_.lamps_lit = true;
       picture_.LightWithRealTorches(false);
@@ -121,6 +125,51 @@ class LeafTest {
     }
   }
 
+  // A sheet the camera sees gives a path the light it gives one out of sight: its own, of both sides, within 1 %, by the helper's path and by
+  // the exact picture's route form. The screen's answer instead (CONTROL_THIN_SEEN) is a whole front's sun and the shade, nothing from
+  // behind: calculated 1.77 (cloth) and 1.53 (leaves) times that in front, 0.43 and 0.60 from behind. In the player's frame alone, with the
+  // game's sun given: without it no path here asks the screen. One material: a tile without a base colour has none to take out.
+  void SeenAsUnseen(const std::string& control, bool behind) {
+    picture_.sun_up = picture_.game_sun_given = true;
+    picture_.lamps_lit = false;
+    picture_.LightWithRealTorches(false);
+    const std::string test = std::format("{}L-4 {} in sight, the sun {}", Named(control), picture_.SheetName(), behind ? "from behind" : "in front");
+    if (!behind) std::swap(camera_, sunny_);
+    bool ran = Pass("", {"PICTURE_GBUFFER", "PICTURE_ONE_MATERIAL"}, 1);
+    picture_.path_bounces = 0;
+    ran = ran && Pass(LEAF, {"LEAF_SAMPLES", control}, 1);
+    picture_.path_bounces = 1;
+    if (!behind) std::swap(camera_, sunny_);
+    picture_.game_sun_given = false;
+    if (!ran) return Check(false, test + ": the pass");
+    const std::vector<Row4> rows = picture_.Rows(PICTURE_PIXELS * ROWS);
+    size_t points = 0;
+    double passed = 0.;
+    std::array<double, 2> sheet = {};
+    std::array<double, 2> solid = {};
+    std::array<double, 2> turned = {};
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      const Row4* const row = &rows[pixel * ROWS];
+      if (row[0][0] == 0.f || (row[0][1] != 0.f) != behind || row[0][3] == 0.f) continue;
+      ++points;
+      passed += row[0][2] / 64.;
+      for (size_t who = 0; who < 2; ++who) {
+        sheet[who] += row[2 + who][3];
+        solid[who] += row[2 + who][1];
+        turned[who] += row[2 + who][2];
+      }
+    }
+    const double through = passed / static_cast<double>(std::max<size_t>(points, 1));
+    constexpr std::array NAMES = {"the helper's path", "the exact picture's route form"};
+    for (size_t who = 0; who < NAMES.size(); ++who) {
+      const double expected = (solid[who] * (1. - through)) + (turned[who] * through);
+      const double ratio = sheet[who] / expected;
+      const bool caught = behind ? ratio < 0.8 : ratio > 1.3;
+      Check(points >= 8'000 && expected > 0. && (control.empty() ? std::abs(ratio - 1.) <= 0.01 : caught),
+            std::format("{}, {}: {:.4f} of the light out of sight ({} points)", test, NAMES[who], ratio, points));
+    }
+  }
+
   // Every surface of every path takes three numbers, whatever it is, and nothing else in the walk takes one.
   void TakesThreeNumbers(const std::string& mutant) {
     size_t paths = 0;
@@ -176,6 +225,7 @@ class LeafTest {
   Picture picture_;
   PictureCamera camera_;
   PictureCamera away_;  // the sheet behind its back
+  PictureCamera sunny_ = PictureCameraAt({2., 3.1, -9.}, -0.15, -0.12);  // from the sheet's other side, the sun's
   bool look_away_ = false;
 };
 

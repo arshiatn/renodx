@@ -5,8 +5,8 @@
 
 // One unit a build, for leaf.hpp. LEAF_SAMPLES: a point of HangSheet's sheet a pixel, seen from either side in turn, the light its front
 // or back gives of the sun or the lamps by the module's bridge, by the helper's own paths (and its light cache) and by the exact picture,
-// each beside a solid surface's there and beside one's turned to the back, what a path of the exact picture's route form brings from
-// there, and how many of 64 draws pass through. LEAF_NUMBERS: how many random numbers a whole path took.
+// each beside a solid surface's there and beside one's turned to the back, what a path of the exact picture's route form and one of the
+// helper's bring from there, how many of 64 draws pass through, and whether the camera sees the point. LEAF_NUMBERS: how many random numbers a whole path took.
 // LEAF_FIRST: a path's first segment beside the ray that was traced.
 #define CONTROL_REF_SEEN_TORCH_T2  // of the exact picture only a path's own hit is asked here
 #if defined(LEAF_SAMPLES)
@@ -40,11 +40,21 @@ float ExactLight(SurfacePoint hit, RAB_Surface surface, uint record) {
   hit.face_normal = surface.face_normal;
   return SumOf(RefEmitted(hit, surface.normal, record, surface.albedo, false, 0.5f, overflow));
 }
-// The surface a ray meets, its own base colour taken out for `surface`'s. The camera must not see it (SeenLastFrame).
+// The surface a ray meets, its own base colour taken out for `surface`'s: the same light whether the camera sees it or not.
 float RouteLight(RayDesc ray, RAB_Surface surface, uint2 pixel) {
   uint overflow = 0u;
   const float3 came = RefRouteIncoming(ray.Origin, ray.Direction, ray.Direction, ray.TMax, pixel, 0u, overflow);
-  return SumOf(came / HitAlbedo(surface.position, surface.normal) * surface.albedo);
+  return SumOf(came / HitColour(surface.position, surface.normal) * surface.albedo);
+}
+// The same by the helper's own path (with no bounce it ends there and teaches the light cache nothing).
+float PathLight(RayDesc ray, RAB_Surface surface, uint2 pixel) {
+#if defined(PATH_FIREFLY)
+  path_start = NO_PATH.cone;
+#endif
+  float first_distance;
+  float3 first_normal;
+  const float3 came = PathRadiance(ray.Origin, ray.Direction, ray.TMax, 1.f, pixel, 0u, true, SHORT_GO_ON(false) first_distance, first_normal);
+  return SumOf(came / HitColour(surface.position, surface.normal) * surface.albedo);
 }
 #endif
 
@@ -96,9 +106,10 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #else
   const uint sheet_record = record;
 #endif
-  picture_rows[first] = float4(1.f, sun_behind ? 1.f : 0.f, float(through), sheet.transmittance);
+  uint2 seen_at;
+  picture_rows[first] = float4(1.f, sun_behind ? 1.f : 0.f, float(through), SeenNow(hit.position, hit.face_normal, seen_at) ? 1.f : 0.f);
   picture_rows[first + 1u] = float4(BridgeLight(sheet), BridgeLight(solid), BridgeLight(turned), 0.f);
-  picture_rows[first + 2u] = float4(PathsLight(sheet, pixel), PathsLight(solid, pixel), PathsLight(turned, pixel), 0.f);
+  picture_rows[first + 2u] = float4(PathsLight(sheet, pixel), PathsLight(solid, pixel), PathsLight(turned, pixel), PathLight(ray, sheet, pixel));
   picture_rows[first + 3u] = float4(ExactLight(hit, sheet, sheet_record), ExactLight(hit, solid, 0u), ExactLight(hit, turned, 0u), RouteLight(ray, sheet, pixel));
 #else
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
