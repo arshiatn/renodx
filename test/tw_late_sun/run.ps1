@@ -44,10 +44,11 @@ $record = Enter-CardTicket 'tw_late_sun' $NeedVramGb $NeedRamGb -NoLock:$NoLock
 try {
   foreach ($row in $Rows) {
     $lines = @()
-    try { Invoke-OnCard $exe ($row -split ' ') -Minutes 3 -NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
+    $stopped = $false
+    try { Invoke-OnCard $exe ($row -split ' ') -Minutes 3 -NoLock | Tee-Object -Variable lines } catch { "$_"; $stopped = $true }
     if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
-    # A fault's run must fail.
-    if (($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
+    # A fault's run must fail by itself: one that was stopped or never started has judged nothing.
+    if ($stopped -or ($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
     $log = Join-Path $folder 'renodx-tw-dlaa64.log'
     if (Test-Path -LiteralPath $log) {
       for ($wait = 0; $wait -lt 100; $wait++) {
