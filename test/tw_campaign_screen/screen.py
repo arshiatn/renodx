@@ -60,6 +60,7 @@ NOTES = {
     "reflections": "on the campaign map screen-space reflections stretch less behind trees and coasts",
 }
 PRESENT = "  shader_injection.units_per_metre = twattila::rt_scene::RangeScale();\n"
+SLIDERS = "twattila::lighting_settings::LightBounceSliders(shader_injection)"  # copies it for the bounce
 UPDATE = "  twattila::light_bounce::Update("
 COUNTDOWN = "campaign_frames.fetch_sub(1"
 
@@ -109,8 +110,11 @@ def judge(sources, folder, clang):
     if names.count("units_per_metre") != 1 or f"{before} units_per_metre" not in " ".join(names):
       failures.append(f"{game}: units_per_metre does not stand once in ShaderInjectData, right behind {before}")
     addon = sources[f"src/games/{game}/addon.cpp"]
-    if addon.count("shader_injection.units_per_metre = ") != 1 or addon.count(UPDATE) != 1 or PRESENT + UPDATE not in addon:
-      failures.append(f"{game}: the present doesn't set units_per_metre from RangeScale() right before light_bounce::Update")
+    behind = addon.partition("\n" + PRESENT.rstrip())[2].partition("\n}")[0]  # the rest of the function that sets it
+    between = behind.partition(SLIDERS)[0]  # its #if whole or none: set in every build that copies it
+    if (any(addon.count(text) != 1 for text in ("shader_injection.units_per_metre = ", SLIDERS, UPDATE)) or SLIDERS not in behind or UPDATE not in behind
+        or between.count("#if") != between.count("#endif")):
+      failures.append(f"{game}: the present doesn't set units_per_metre from RangeScale() before LightBounceSliders() copies it for light_bounce::Update")
     elif COUNTDOWN in addon and addon.index(COUNTDOWN) > addon.index(PRESENT):
       failures.append(f"{game}: units_per_metre is set before the map's frames are counted down")
     known = "campaign_metre = " in addon and COUNTDOWN in addon
@@ -183,8 +187,12 @@ def plants(root):
     addon, shared = f"src/games/{game}/addon.cpp", f"src/games/{game}/shared.h"
     found.append((f"{game} never sets it", addon, PRESENT, ""))
     found.append((f"{game} sets 1", addon, PRESENT, PRESENT.replace("twattila::rt_scene::RangeScale()", "1.f")))
+    copied = re.search(re.escape(PRESENT) + rf"(.*?{re.escape(SLIDERS)}[^\n]*\n)", (root / addon).read_text(encoding="utf-8", errors="surrogateescape"), re.S)
+    found.append((f"{game} sets it behind the bounce's copy", addon, copied.group(0) if copied else "", copied.group(1) + PRESENT if copied else ""))
     found.append((f"{game}'s new field stands in front of it", shared, "  float units_per_metre;", "  float added;\n  float units_per_metre;"))
     found.append((f"{game} has no such field", shared, "  float units_per_metre;", "//"))
+  found.append(("Attila sets it in another function", "src/games/twattila/addon.cpp", PRESENT, PRESENT + "}\n\nvoid Another() {\n"))
+  found.append(("Attila sets it in one build alone", "src/games/twattila/addon.cpp", PRESENT, "#if defined(ONE_BUILD)\n" + PRESENT + "#endif\n"))
   found.append(("tw_gtvbao_exact leaves it 0", EXACT, " units_per_metre=1\"", "\""))
   for path in sorted((root / "test").rglob("*.cpp")):
     text = path.read_text(encoding="utf-8", errors="surrogateescape")
