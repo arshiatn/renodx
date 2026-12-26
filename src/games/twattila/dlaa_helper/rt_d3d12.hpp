@@ -13908,8 +13908,8 @@ class RtScene12 {
       if (holds(asked) || std::ranges::any_of(mask_range_reads_, holds)) continue;
       asked.masks.push_back(wanted);
     }
-    if (details_ && asked.masks.empty() && mask_range_reads_.empty() && counts != mask_ranges_logged_ && GetTickCount64() >= mask_ranges_logged_at_ + 10000) {
-      mask_ranges_logged_ = counts;
+    if (details_ && asked.masks.empty() && mask_range_reads_.empty() && counts[2] != never_cut_logged_ && GetTickCount64() >= mask_ranges_logged_at_ + 10000) {
+      never_cut_logged_ = counts[2];
       mask_ranges_logged_at_ = GetTickCount64();
       slow_report_ += std::format("{}[TW ray tracing] Solid cut-outs: {} of {} meshes ({} of {} triangles) have a mask without a hole: opaque.",
                                   slow_report_.empty() ? "" : "\n", counts[2], counts[0], counts[3], counts[1]);
@@ -27037,7 +27037,7 @@ class RtScene12 {
   };
   std::vector<MaskRange> mask_ranges_;
   std::vector<MaskRangeRead> mask_range_reads_;
-  std::array<uint64_t, 4> mask_ranges_logged_ = {};
+  uint64_t never_cut_logged_ = 0;  // meshes
   uint64_t mask_ranges_logged_at_ = 0;
   std::vector<std::unique_ptr<MicromapBake>> micromap_reads_;
   std::vector<std::unique_ptr<MicromapBake>> micromap_queue_;
