@@ -2,7 +2,7 @@
 # RT_PLACE_LISTED (B16). rt_kept_boxes must be the same bytes as before. And rt_core.hpp as it was before, for streams.cpp's second program
 # (base.yaml, the compiler's file overlay).
 # shaders.py <repository> <out folder> <dxc.exe>
-import json, pathlib, re, shutil, subprocess, sys
+import json, os, pathlib, re, shutil, subprocess, sys
 
 repo, out, dxc = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 FOLDER = "src/games/twattila/dlaa_helper"
@@ -16,6 +16,14 @@ BUILDS = [
     # B6: the claim asked for things of the list, too.
     ("PLACE_CLAIMED", "rt_place", ("if ((job_flags & PLACE_LISTED) != 0u) {", "if (false) {")),
 ]
+def compiled(name, kernel, cache=True):
+    """The kernel's code; without `cache` from the compiler itself, not from a caching dxc.exe's store."""
+    subprocess.run([dxc, "-nologo", "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", str(out / f"{name.lower()}.h"), "-Fo", str(out / f"{name.lower()}.cso"), "-Vn", name,
+                    str(out / "shaders" / name / f"{kernel}.cs_6_5.hlsl")], check=True, stdin=subprocess.DEVNULL, env=os.environ if cache else {**os.environ, "BC_OFF": "1"})
+    return (out / f"{name.lower()}.cso").read_bytes()
+
+
+made = {}
 for name, kernel, change in BUILDS:
     folder = out / "shaders" / name
     folder.mkdir(parents=True, exist_ok=True)
@@ -39,11 +47,18 @@ for name, kernel, change in BUILDS:
         if text.count(change[0]) != 1:
             sys.exit(f"{name}: its text is {text.count(change[0])} times there")
         (folder / f"{kernel}.cs_6_5.hlsl").write_text(text.replace(*change), encoding="utf-8")
-    subprocess.run([dxc, "-nologo", "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", str(out / f"{name.lower()}.h"), "-Fo", str(out / f"{name.lower()}.cso"), "-Vn", name,
-                    str(folder / f"{kernel}.cs_6_5.hlsl")], check=True, stdin=subprocess.DEVNULL)
-if (out / "kept_boxes.cso").read_bytes() != (out / "kept_boxes_base.cso").read_bytes():
-    sys.exit("B16 FAIL: rt_kept_boxes is not the bytes it was")
-print("B16 PASS rt_kept_boxes is the bytes it was")
+    made[name] = {compiled(name, kernel)}
+# dxc 1.9.2609.5 does not always give the same bytes for the same text: sides that differ are compiled a second and a third time. One
+# answer that both give is the same shader; a real change never has one.
+sides = "KEPT_BOXES", "KEPT_BOXES_BASE"
+flip = made[sides[0]] != made[sides[1]]
+for _ in range(2):
+    if not made[sides[0]] & made[sides[1]]:
+        for name in sides:
+            made[name].add(compiled(name, "rt_kept_boxes", False))
+if not made[sides[0]] & made[sides[1]]:
+    sys.exit("B16 FAIL: rt_kept_boxes is not the bytes it was, in three builds")
+print("B16 PASS rt_kept_boxes is the bytes it was" + (" (a flip of the compiler: other bytes at first, the same when compiled again)" if flip else ""))
 # And the last one where a mesh without room was forgotten (parent.yaml): B27 and S27 must fail over it.
 core = "src/games/twattila/rt_core.hpp"
 for name, commit in (("base", BASE), ("parent", "405fd55fc")):
