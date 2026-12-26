@@ -251,6 +251,8 @@ bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.view_depth > 0.f; 
 // takes the path keeps the sender's error: at most 0.1 % of the light with a quarter of a pixel and the joint's least distance. With every point
 // joined, a box that walks away from the ground it sees lost 2.6 % of its light, a third of it at its foot, and the ground behind it
 // gained 24 %; from the start 0.5 +- 0.5 % and 1.6 +- 1.8 % (test\tw_rt_pt_reuse body_last_why).
+// Through a shiny leaf the ray leaves from `behind` and is counted from `origin` all the same: the density of what it meets is off by about
+// 4 x the start's step / that thing's height behind the leaf, about 1 % at the joint's least distance, and only for a neighbour that stands at another angle.
 #if !defined(CONTROL_SURFACE_PLACE)
 #define PT_LEAVING_PLACE(surface) (RAB_IsSurfaceValid(surface) ? (surface).origin : (surface).position)
 #else
@@ -278,6 +280,10 @@ void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) {
   surface.position = EyePlace(position);
   surface.origin = surface.position;
 }
+// [OURS, until last frame's drawn triangles are kept (N2b)]: a leaf's is the normal the game drew, in the first surface's footprint too
+// (PathReconnectibility.hlsli:37), where NVIDIA's is the bent one, never edge-on to the eye (RasterizedGBuffer.hlsl:159). Edge-on the bar has
+// no end: the path joins later or not at all. No light is lost: a new path and its moves read the same normal, last frame's is stored. The
+// shine's own normal is not the same in both frames yet.
 #if defined(RT_HIT_MATERIALS)
 // The library asks a path's vertex for its normal only where the shape counts: both halves of the shift's Jacobian and the footprints. So it gets the
 // triangle's, not the material's [NV: Falcor 759aad0 ReSTIRPathTracing\ReSTIRPT.slang:259, Shift.slang:307: faceN in both halves; PathTracer.slang:509]; RTXDI
@@ -821,7 +827,9 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
 #endif
   // Where it shines its lobes stand about the reflections' own normal (LobeNormal, rt_path.hlsli ReflectPixel), but its rays start
   // along the plane, or along the normal as it was drawn, never along the bent one. Last frame's normal was kept bent: not again, but
-  // for grass, leaves and cloth, whose drawn one is kept: their shine's is made again, by that frame's eye and plane.
+  // for grass, leaves and cloth, whose drawn one is kept: their shine's is made again, by that frame's eye and the DEPTH's plane: last
+  // frame's drawn triangles are not kept until N2b, so it can be another one than was drawn about (SurfaceNormalOf asks the triangle
+  // first). The library asks this one surface for both ways back: less reuse, no lost light.
   float3 leaving = surface.normal;
   surface.shine_normal = surface.normal;
   if (PtShines(surface)) {
@@ -1289,7 +1297,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       payload.hit_distance = query.CommittedRayT();
     }
     if (primary && !sharp) {
-      // The primary's segment runs from where its ray left (RAB_GetSurfaceWorldPos, the place the shift's Jacobian and joint start at too:
+      // The primary's segment runs from the surface's one leaving place (RAB_GetSurfaceWorldPos: where its ray left, but through a shiny
+      // leaf; the place the shift's Jacobian and joint start at too:
       // HybridShift.hlsli:80-111) to the hit's own point, made again from the triangle: the traced ray to its last bits, with that
       // direction's lobe density (a shiny primary's throughput is multiplied below).
       RayDesc segment = ray;

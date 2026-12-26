@@ -11,8 +11,9 @@
 //   test's own bend in doubles; the matte light's is the G-buffer's, without a face rule. A normal is turned round only where the depth's
 //   plane lies 120 degrees or more from it (rt_nrd_normal.hlsli GUIDE_BEHIND): a pixel in a thousand may have another plane.
 // P-2 the light of a card with four materials for each of the three, every reuse on: alone under two skies (1 for the matte part, 2 for the
-//   shine), where a ray that starts on the wrong side meets the card, and in the closed room. Matte and shine apart, against ShineTest's
-//   sums with the card laid down as their ground.
+//   shine), where a ray that starts on the wrong side meets the card, and in the closed room; under the skies with Game's Look too, whose
+//   strength must come out about the shine's own normal. Matte and shine apart, against ShineTest's sums with the card laid down as their
+//   ground.
 // P-3 a path moved onto the surface it came from (ShineTest::OntoItself), for the two normals whose rays may start behind the card. A shift
 //   whose ray starts on the wrong side is lost here; P-2 can not show it, for its light stays right in the mean (no shift, either way).
 // The planted faults stand in Run.
@@ -55,23 +56,27 @@ class PlantTest : private ShineTest {
     const Case sky = {.name = "a card alone under two skies"};
     SendsTheRightLight(sky);
     SendsTheRightLight({.name = "a card in the closed room", .room = true});
+    const Case look = {.name = "a card alone under two skies, Game's Look", .whole = false};
+    SendsTheRightLight(look);
     const std::string bridge = "rt_rtxdi_pt_bridge.hlsli";
-    const auto faulty = [&](const std::string& name, const std::vector<TextChange>& changes, const std::function<bool(size_t, uint32_t, bool)>& shown_in) {
-      Case at = sky;
+    const auto faulty = [&](const std::string& name, const std::vector<TextChange>& changes, const std::function<bool(size_t, uint32_t, bool)>& shown_in, const Case& scene) {
+      Case at = scene;
       at.mutant = name;
       at.changes = changes;
       SendsTheRightLight(at, shown_in);
     };
     const auto matte_past = [](size_t, uint32_t leaf, bool shine) { return !shine && leaf != FROM_BEHIND; };
-    faulty("MUTANT_STRAND_SHINE_PULLED", {}, [](size_t, uint32_t leaf, bool shine) { return shine && leaf != FROM_BEHIND; });
-    faulty("MUTANT_START_BY_NORMAL", {}, matte_past);
-    faulty("FAULT_SHINE_UNDER_ITS_HORIZON", {{bridge, "if (!sends) ray_sample.brdfTimesNoL = 0.f;", ""}}, [](size_t material, uint32_t, bool shine) { return !shine && material == ROUGH; });
+    faulty("MUTANT_STRAND_SHINE_PULLED", {}, [](size_t, uint32_t leaf, bool shine) { return shine && leaf != FROM_BEHIND; }, sky);
+    faulty("MUTANT_START_BY_NORMAL", {}, matte_past, sky);
+    faulty("FAULT_SHINE_UNDER_ITS_HORIZON", {{bridge, "if (!sends) ray_sample.brdfTimesNoL = 0.f;", ""}}, [](size_t material, uint32_t, bool shine) { return !shine && material == ROUGH; }, sky);
     faulty("FAULT_SHINE_RULED_AS_MATTE", {{bridge, "(!lobes.mirror && PtShineClearOfFace(surface, direction))", "(!lobes.mirror && PtClearOfFace(surface, direction))"}},
-           [](size_t material, uint32_t leaf, bool shine) { return shine && material != MIRROR && leaf != FROM_BEHIND; });
+           [](size_t material, uint32_t leaf, bool shine) { return shine && material != MIRROR && leaf != FROM_BEHIND; }, sky);
     faulty("FAULT_MATTE_ABOUT_THE_SHINES", {{bridge, "shares.density = lobes.matte * (max(cosine, 0.f)", "shares.density = lobes.matte * (max(light.z, 0.f)"}, {bridge, "PtMatteValue(surface, cosine)", "PtMatteValue(surface, light.z)"}},
-           [](size_t, uint32_t, bool shine) { return !shine; });
+           [](size_t, uint32_t, bool shine) { return !shine; }, sky);
     faulty("FAULT_MIRROR_ABOUT_THE_MATTES", {{bridge, "direction = reflect(-surface.view_direction, surface.shine_normal);", "direction = reflect(-surface.view_direction, surface.normal);"}},
-           [](size_t material, uint32_t leaf, bool shine) { return shine && material == MIRROR && leaf != FROM_BEHIND; });
+           [](size_t material, uint32_t leaf, bool shine) { return shine && material == MIRROR && leaf != FROM_BEHIND; }, sky);
+    faulty("FAULT_LOOK_ABOUT_THE_MATTES", {{bridge, "const float n_dot_v = saturate(lobes.view.z);", "const float n_dot_v = saturate(dot(surface.normal, surface.view_direction));"}},
+           [](size_t material, uint32_t leaf, bool shine) { return shine && material != MIRROR && leaf != FROM_BEHIND; }, look);
 
     for (const uint32_t leaf : {UPRIGHT, PAST}) {
       const std::vector<std::string> leaves = {"PICTURE_STRAND=1", std::format("PICTURE_LEAF={}", leaf)};
@@ -252,7 +257,7 @@ class PlantTest : private ShineTest {
           tile_of[pixel] = tile;
           ++tiles[tile].pixels;
           // A mirror's path goes on for one bounce more.
-          tiles[tile].expected_shine += known->second.shine * (at.room ? at.Light((tile % MATERIALS.size() == MIRROR) ? 2 : 1) : SKY);
+          tiles[tile].expected_shine += (at.whole ? known->second.shine : known->second.look) * (at.room ? at.Light((tile % MATERIALS.size() == MIRROR) ? 2 : 1) : SKY);
         }
       }
       const std::vector<Row4> bounce = picture.Bounce();
