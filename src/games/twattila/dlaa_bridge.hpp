@@ -3189,9 +3189,14 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
         refusal.output = {bridge.width, bridge.height};
         refusal.guides = bridge.guides;
         refusal.spared = false;  // asked for again later: the count starts anew
-        refusal.text = (refusal.refused == DLSS_REFUSED_FEATURE
-                            ? std::format("DLSS does not run ({}): FSR is tried in its place. Another upscaling mode, preset or resolution tries DLSS again.", bridge.status)
-                            : std::format("DLSS could not start ({}) and stays off until the game restarts: FSR is tried in its place.", bridge.status));
+        if (refusal.refused == DLSS_REFUSED_FEATURE) {
+          refusal.text = std::format("DLSS does not run ({}): FSR is tried in its place. Another upscaling mode, preset or resolution tries DLSS again.", bridge.status);
+        } else if (refusal.choice.ray_reconstruction != 0 && !bridge.guides) {
+          // Its guides come with the rays, and with them it is asked for (above).
+          refusal.text = std::format("DLSS could not start ({}): FSR is tried in its place until ray tracing is on, then Ray Reconstruction is tried.", bridge.status);
+        } else {
+          refusal.text = std::format("DLSS could not start ({}) and stays off until the game restarts: FSR is tried in its place.", bridge.status);
+        }
         renodx::utils::log::w("[Total War] ", refusal.text);
       }
     }
