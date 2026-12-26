@@ -55,6 +55,7 @@ inline bool Planted(uint32_t fault) { return ((planted >> fault) & 1u) != 0u; }
 #include "../../src/games/twattila/water_effects.hpp"
 #include "../tw_device.hpp"
 #include "../tw_forward_shadows/captured_constants.h"
+#include "../tw_forward_surface.hpp"
 #include "../tw_particle_history/mock_reshade.hpp"
 
 // What an add-on names itself (utils/settings.hpp).
@@ -1798,7 +1799,8 @@ bool MakeRopes(const std::filesystem::path& dumps) {
     // As KeepWholeLight makes it.
     rope.whole_light_code = Patch(rope.today_code, true, 1, true, true, true);
     rope.fog_shadowed_code = Patch(rope.today_code, true, 1, true, false, true);
-    const auto surface = twattila::surface_export::AddTargets(rope.today_code);
+    const auto* row = twattila::surface_export::ExportRow(rope.today_code);
+    const auto surface = (row != nullptr ? twattila::surface_export::AddTargets(rope.today_code, *row) : std::vector<uint8_t>{});
     if (rope.whole_light_code.empty() || rope.fog_shadowed_code.empty() || surface.empty()
         || FAILED(device->CreatePixelShader(rope.today_code.data(), rope.today_code.size(), nullptr, &rope.today))
         || FAILED(device->CreatePixelShader(rope.whole_light_code.data(), rope.whole_light_code.size(), nullptr, &rope.whole_light))
@@ -2009,31 +2011,41 @@ Result RopeSurface(const Rope& rope) {
     ClearRope();
     bound[0] = rope_scene.light.rtv.Get();
     for (size_t target = 0; target < targets.size(); ++target) {
-      if (!targets[target].texture) targets[target] = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+      if (!targets[target].texture) targets[target] = Make(WIDTH, HEIGHT, surface_export::FORMATS[target], D3D11_BIND_RENDER_TARGET);
       context->ClearRenderTargetView(targets[target].rtv.Get(), std::array<float, 4>{}.data());
       bound[surface_export::FIRST_TARGET + target] = targets[target].rtv.Get();
     }
     context->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), scene.depth.dsv.Get());
     context->PSSetShader(of.surface.Get(), nullptr, 0);
     context->DrawIndexedInstanced(static_cast<UINT>(rope_scene.net.indices.size()), 1, 0, 0, 0);
-    std::array<std::vector<std::array<float, 4>>, surface_export::TARGETS> read;
-    for (size_t target = 0; target < targets.size(); ++target) read[target] = Read<std::array<float, 4>>(targets[target].texture.Get());
+    const auto material = Read<std::array<uint32_t, 4>>(targets[surface_export::MATERIAL].texture.Get());
+    const auto drawn = Read<std::array<uint32_t, 2>>(targets[surface_export::DRAWN].texture.Get());
+    std::vector<tw_test::ForwardSurface> read(PIXELS);
+    for (size_t at = 0; at < PIXELS; ++at) read[at] = tw_test::UnpackForwardSurface(material[at], drawn[at]);
     return read;
   };
   const auto want = surface(ropes[0]);
   const auto got = surface(rope);
-  std::array<double, surface_export::TARGETS> most = {};
-  std::array<float, surface_export::TARGETS> brightest = {};
-  for (size_t target = 0; target < most.size(); ++target) {
-    for (size_t at = 0; at < PIXELS; ++at) {
-      for (size_t channel = 0; channel < 4; ++channel) {
-        most[target] = std::max(most[target], std::abs(static_cast<double>(got[target][at][channel]) - want[target][at][channel]));
-        brightest[target] = std::max(brightest[target], want[target][at][channel]);
-      }
+  std::array<double, 4> most = {};       // the normal, the colours with reflectance, roughness, fog share and alpha, the depth, pixels of one alone
+  std::array<double, 2> brightest = {};  // the diffuse and the specular colour
+  size_t drawn = 0;
+  for (size_t at = 0; at < PIXELS; ++at) {
+    const auto& one = got[at];
+    const auto& other = want[at];
+    if ((one.depth != 0.f) != (other.depth != 0.f)) ++most[3];
+    if (one.depth == 0.f || other.depth == 0.f) continue;
+    ++drawn;
+    for (size_t channel = 0; channel < 3; ++channel) {
+      most[0] = std::max(most[0], std::abs(one.normal[channel] - other.normal[channel]));
+      most[1] = std::max({most[1], std::abs(one.albedo[channel] - other.albedo[channel]), std::abs(one.coded_specular[channel] - other.coded_specular[channel])});
+      brightest = {std::max(brightest[0], other.albedo[channel]), std::max(brightest[1], other.specular[channel])};
     }
+    most[1] = std::max({most[1], std::abs(one.coded_specular[3] - other.coded_specular[3]), std::abs(one.reflectance - other.reflectance), std::abs(one.fog_share - other.fog_share),
+                        std::abs(one.alpha - other.alpha)});
+    most[2] = std::max(most[2], std::abs(double{one.depth} - other.depth));
   }
-  return {std::ranges::all_of(most, [](double apart) { return apart <= 0.004; }) && std::ranges::all_of(brightest, [](float value) { return value > 0.05f; }),
-          std::format("normal {:.5f}, albedo {:.5f}, specular {:.5f}, depth {:.7f} apart at most", most[0], most[1], most[2], most[3])};
+  return {drawn > PIXELS / 1000 && std::ranges::all_of(most, [](double apart) { return apart <= 0.004; }) && std::ranges::all_of(brightest, [](double value) { return value > 0.05; }),
+          std::format("{} pixels: normal {:.5f}, the other values {:.5f}, depth {:.7f} apart at most, {:.0f} pixels of one alone", drawn, most[0], most[1], most[2], most[3])};
 }
 
 // C2 into the RGBA16F twin the game's light buffer has while the Light Bounce is on: at most 2 codes from the whole-light build drawn

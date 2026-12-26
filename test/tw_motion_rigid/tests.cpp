@@ -142,7 +142,7 @@
 #include "../part_names.hpp"
 #include "../tw_cpu_clock.hpp"
 #include "../tw_device.hpp"
-#include "../tw_guide_albedo.hpp"
+#include "../tw_forward_surface.hpp"
 #include "../tw_fxc_cache.hpp"
 
 #include "src/games/twattila/fast_geometry_shader.hpp"
@@ -527,7 +527,8 @@ static void Start(Host* host, const Row& row, bool follows = true) {
       return false;
     }, &unused);
     if (follows) {
-      om::internal::pixel_shaders.shaders[reinterpret_cast<uint64_t>(game_pixel_shader.Get())] = {.code = game_pixel_code};
+      om::internal::pixel_shaders.shaders[reinterpret_cast<uint64_t>(game_pixel_shader.Get())] = {
+          .code = game_pixel_code, .surface_row = twattila::surface_export::ExportRow(game_pixel_code)};
     }
   }
   frame_number += 100;  // no frame follows the last test's
@@ -4926,13 +4927,33 @@ static Matrix Inverse(const Matrix& matrix) {
   return inverse;
 }
 
+// The present before `frame`, then its camera, with what a pixel shader of the game's reads of it, and its empty targets.
+static void BeginSurfaceFrame(int frame, bool surfaces) {
+  om::SetSurfaceTargets(surfaces);
+  om::ClearMotionTargets();
+  BeginFrame(NearCamera(frame), FRAME);
+  std::array<float, 36 * 4> camera = {};
+  std::memcpy(camera.data(), camera_uploaded.data(), sizeof(camera));
+  const std::array<float, 3> eye = {0.02f * static_cast<float>(frame), 1.5f, -20.f};
+  std::ranges::copy(eye, camera.begin());
+  const std::array<float, 4> everywhere = {-2.f, -2.f, 2.f, 2.f};  // the rectangle it draws in (clip space)
+  std::ranges::copy(everywhere, camera.begin() + (34 * 4));
+  context->UpdateSubresource(camera_constants.Get(), 0, nullptr, camera.data(), 0, 0);
+  std::memcpy(camera_uploaded.data(), camera.data(), sizeof(camera));
+  constexpr std::array<float, 4> NOTHING = {};
+  for (const auto& view : color_views) context->ClearRenderTargetView(view.Get(), NOTHING.data());
+}
+
 // T-SURFACE  surface_export.hpp through object_motion.hpp and aa_rr_surface_guides, with the game's own 0xDF98CBDF (ropes and
 //            nets) after its own vertex shader 0x347F3DD9. Bars, written before the first run:
 //            L1  the game's target, the motion and its depth: 0 bytes changed by the surface's targets;
-//                normal, gloss, albedo, reflectance, specular colour and depth within 1 step of their format of the shader's
-//                own (its decompiled first half, compiled again), at the same pixels, none left from the frame before.
-//            L2  the four guides within 1 step (their formats'; the normal 1e-3) of the terms in double from that surface
-//                where the draw is the final surface, 0 bytes changed elsewhere (nothing drawn, or something nearer).
+//                roughness, albedo, reflectance and specular colour within 1 step of their packed form of the shader's own (its
+//                decompiled first half, compiled again), the normal within 0.01 degrees, the alpha within 1 step of the game's own
+//                in its target, the depth within 2 steps of 24 bits, at the same pixels, none left from the frame before.
+//            L2  the guides, in the bridge's formats, where the draw is the final surface, its alpha planted at 0.1, 0.5 and 1 in turn over
+//                guides of what stands behind: both albedos and the roughness = behind x (1 - alpha) + the terms in double from that surface x
+//                alpha within 1 step of their format, the normal its own within 1e-3 at every alpha; 0 bytes changed elsewhere (nothing
+//                drawn, or something nearer). CONTROLS: without the depth's test; its colours whole at every alpha; its normal mixed too.
 //            L7  switched off: no texture. Also none bound for the next moving draw, nor for a draw that blends.
 static void TestSurface() {
   namespace se = twattila::surface_export;
@@ -4958,8 +4979,7 @@ static void TestSurface() {
   ComPtr<ID3D11PixelShader> rope_shader;
   Require(SUCCEEDED(device->CreatePixelShader(truth_code.data(), truth_code.size(), nullptr, truth_shader.GetAddressOf()))
               && SUCCEEDED(device->CreatePixelShader(rope_code.data(), rope_code.size(), nullptr, rope_shader.GetAddressOf())), "its shaders");
-  const auto surface_code = se::AddTargets(rope_code);
-  Check(!surface_code.empty() && se::AddTargets(game_pixel_code).empty(), "T-SURFACE one of its shaders, and no other");
+  Check(se::ExportRow(rope_code) != nullptr && se::ExportRow(game_pixel_code) == nullptr, "T-SURFACE one of its shaders, and no other");
 
   Host host = MakeHost(RIGID_SM3, true, true);
   std::mt19937 random(5);
@@ -5004,22 +5024,7 @@ static void TestSurface() {
   for (size_t slot = 0; slot < constants.size(); ++slot) pixel_constants[slot] = MakeBuffer(sizeof(constants[slot]), D3D11_BIND_CONSTANT_BUFFER, constants[slot].data());
 
   bool surfaces_on = false;
-  const auto begin = [&](int frame) {
-    // The present before.
-    om::SetSurfaceTargets(surfaces_on);
-    om::ClearMotionTargets();
-    BeginFrame(NearCamera(frame), FRAME);
-    std::array<float, 36 * 4> camera = {};
-    std::memcpy(camera.data(), camera_uploaded.data(), sizeof(camera));
-    const std::array<float, 3> eye = {0.02f * static_cast<float>(frame), 1.5f, -20.f};
-    std::ranges::copy(eye, camera.begin());
-    const std::array<float, 4> everywhere = {-2.f, -2.f, 2.f, 2.f};  // the rectangle it draws in (clip space)
-    std::ranges::copy(everywhere, camera.begin() + (34 * 4));
-    context->UpdateSubresource(camera_constants.Get(), 0, nullptr, camera.data(), 0, 0);
-    std::memcpy(camera_uploaded.data(), camera.data(), sizeof(camera));
-    constexpr std::array<float, 4> NOTHING = {};
-    context->ClearRenderTargetView(color_views[0].Get(), NOTHING.data());
-  };
+  const auto begin = [&](int frame) { BeginSurfaceFrame(frame, surfaces_on); };
   const auto bind = [&] {
     BindGame(host, vertices.Get(), instances.Get(), depth_less.Get());
     context->OMSetRenderTargets(1, color_views[0].GetAddressOf(), depth_view.Get());
@@ -5044,7 +5049,6 @@ static void TestSurface() {
   std::swap(game_pixel_code, rope_code);
   const auto start = [&](bool surfaces) {
     Start(&host, RIGID_SM3);
-    om::internal::pixel_shaders.shaders[reinterpret_cast<uint64_t>(game_pixel_shader.Get())].surface_code = surface_code;
     surfaces_on = surfaces;
     time_now = 1.f;
     for (const UINT instance : {0u, 1u}) {
@@ -5100,16 +5104,21 @@ static void TestSurface() {
   context->DrawInstanced(3, 1, 0, 1);
   context->OMSetRenderTargets(0, nullptr, nullptr);
   constexpr size_t PIXELS = size_t{WIDTH} * HEIGHT;
-  const auto drawn_depth = ReadTexture(objects.surface.textures[se::DEPTH].Get(), 4);
-  const auto depth_of = [&](size_t pixel) {
-    float value = 0.f;
-    std::memcpy(&value, &drawn_depth[pixel * 4], 4);
-    return value;
+  // The two targets' texels, unpacked.
+  const auto read_surface = [&] {
+    const auto material = ReadTexture(objects.surface.textures[se::MATERIAL].Get(), 16);
+    const auto drawn = ReadTexture(objects.surface.textures[se::DRAWN].Get(), 8);
+    std::vector<tw_test::ForwardSurface> read(PIXELS);
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      std::array<uint32_t, 4> material_texel = {};
+      std::array<uint32_t, 2> drawn_texel = {};
+      std::memcpy(material_texel.data(), &material[pixel * 16], 16);
+      std::memcpy(drawn_texel.data(), &drawn[pixel * 8], 8);
+      read[pixel] = tw_test::UnpackForwardSurface(material_texel, drawn_texel);
+    }
+    return read;
   };
-  const auto srgb = [](double linear) {
-    const double value = std::clamp(linear, 0.0, 1.0);
-    return 255.0 * (value <= 0.0031308 ? value * 12.92 : (1.055 * std::pow(value, 1.0 / 2.4)) - 0.055);
-  };
+  const auto second_frame = read_surface();
   size_t covered = 0;
   size_t other_pixels = 0;
   double worst_depth = 0.0;
@@ -5118,40 +5127,53 @@ static void TestSurface() {
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
       float own = 0.f;
       std::memcpy(&own, &truth[pixel * 4], 4);
+      const float written = second_frame[pixel].depth;
       covered += (own != -1.f ? 1u : 0u);
-      other_pixels += ((own != -1.f) != (depth_of(pixel) != se::NOT_DRAWN) ? 1u : 0u);
-      if (own != -1.f && depth_of(pixel) != se::NOT_DRAWN) worst_depth = std::max(worst_depth, std::abs(double{own} - depth_of(pixel)));
+      other_pixels += ((own != -1.f) != (written != se::NOT_DRAWN) ? 1u : 0u);
+      if (own != -1.f && written != se::NOT_DRAWN) worst_depth = std::max(worst_depth, std::abs(double{own} - written));
     }
   }
   Check(covered > PIXELS / 50 && covered < PIXELS / 2 && other_pixels == 0 && worst_depth <= 2.0 / 16777215.0,
         "T-SURFACE L1 the same pixels, their depth", std::format("{} pixels, {} not the shader's, depth {:.2e} off at most", covered, other_pixels, worst_depth));
-  // `texel_bytes` of the surface; `steps`: a component's distance in steps of its format.
-  const auto compare = [&](size_t target, size_t texel_bytes, const std::string& name, const auto& steps) {
-    const auto truth = ReadTexture(truths[target].Get(), 16);
-    const auto own = ReadTexture(objects.surface.textures[target].Get(), static_cast<UINT>(texel_bytes));
-    std::array<double, 4> worst = {};
+  {
+    const auto normal_gloss = ReadTexture(truths[0].Get(), 16);
+    const auto albedo_reflectance = ReadTexture(truths[1].Get(), 16);
+    const auto specular = ReadTexture(truths[2].Get(), 16);
+    const auto picture = ReadTexture(colors[0].Get(), 16);
+    const auto texel = [](const std::vector<uint8_t>& texels, size_t pixel) {
+      std::array<float, 4> values = {};
+      std::memcpy(values.data(), &texels[pixel * 16], 16);
+      return values;
+    };
+    const auto coded = [](double value) { return std::pow(std::clamp(value, 0.0, 1.0), 1.0 / 2.2); };
+    double worst_normal = 0.0;       // degrees
+    std::array<double, 5> worst = {};  // steps: albedo, reflectance, specular colour, roughness, alpha
+    std::array<double, 2> alphas = {1.0, 0.0};
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-      if (depth_of(pixel) == se::NOT_DRAWN) continue;
-      std::array<float, 4> right = {};
-      std::memcpy(right.data(), &truth[pixel * 16], 16);
-      for (size_t component = 0; component < (target == se::SPECULAR ? 3u : 4u); ++component) {
-        worst[component] = std::max(worst[component], steps(component, right[component], &own[pixel * texel_bytes]));
+      const auto& own = second_frame[pixel];
+      if (own.depth == se::NOT_DRAWN) continue;
+      const auto normal = texel(normal_gloss, pixel);
+      const auto albedo = texel(albedo_reflectance, pixel);
+      const auto colour = texel(specular, pixel);
+      const double alpha = std::clamp(double{texel(picture, pixel)[3]}, 0.0, 1.0);
+      double along = 0.0;
+      double length = 0.0;
+      for (size_t axis = 0; axis < 3; ++axis) {
+        along += own.normal[axis] * normal[axis];
+        length += double{normal[axis]} * normal[axis];
+        worst[0] = std::max(worst[0], std::abs(own.albedo[axis] - std::clamp(double{albedo[axis]}, 0.0, 1.0)) * (axis == 2 ? 1023.0 : 2047.0));
+        worst[2] = std::max(worst[2], std::abs(own.coded_specular[axis] - coded(colour[axis])) * 255.0);
       }
+      worst_normal = std::max(worst_normal, std::acos(std::clamp(along / std::sqrt(length), -1.0, 1.0)) * 180.0 / std::numbers::pi);
+      worst[1] = std::max(worst[1], std::abs(own.reflectance - std::clamp(double{albedo[3]}, 0.0, 1.0)) * 255.0);
+      worst[3] = std::max(worst[3], std::abs(own.coded_specular[3] - coded(1.0 - normal[3])) * 255.0);
+      worst[4] = std::max(worst[4], std::abs(own.alpha - alpha) * 255.0);
+      alphas = {std::min(alphas[0], alpha), std::max(alphas[1], alpha)};
     }
-    Check(std::ranges::all_of(worst, [](double value) { return value <= 1.0; }), "T-SURFACE L1 " + name,
-          std::format("{:.3f} {:.3f} {:.3f} {:.3f} steps at most", worst[0], worst[1], worst[2], worst[3]));
-  };
-  compare(se::NORMAL, 8, "the normal and gloss", [](size_t component, double right, const uint8_t* texel) {
-    std::array<uint16_t, 4> halves = {};
-    std::memcpy(halves.data(), texel, 8);
-    return std::abs(DirectX::PackedVector::XMConvertHalfToFloat(halves[component]) - right) / (1.0 / 1024.0);
-  });
-  compare(se::ALBEDO, 4, "the diffuse colour and reflectance", [&](size_t component, double right, const uint8_t* texel) {
-    return std::abs(texel[component] - (component == 3 ? 255.0 * std::clamp(right, 0.0, 1.0) : srgb(right)));
-  });
-  compare(se::SPECULAR, 4, "the specular colour", [](size_t component, double right, const uint8_t* texel) {
-    return std::abs(texel[component] - (255.0 * std::clamp(right, 0.0, 1.0)));
-  });
+    Check(worst_normal <= 0.01 && std::ranges::all_of(worst, [](double value) { return value <= 1.0; }) && alphas[1] - alphas[0] > 0.1, "T-SURFACE L1 its values",
+          std::format("normal {:.4f} degrees; albedo {:.3f}, reflectance {:.3f}, specular colour {:.3f}, roughness {:.3f}, alpha {:.3f} steps at most; alphas {:.2f} to {:.2f}",
+                      worst_normal, worst[0], worst[1], worst[2], worst[3], worst[4], alphas[0], alphas[1]));
+  }
   truths = {};
   truth_views = {};
 
@@ -5164,32 +5186,20 @@ static void TestSurface() {
   context->DrawInstanced(3, 1, 0, 2);
   EndFrame();
   const auto surface = om::Surface(frame_number);
-  const auto own_normal = ReadTexture(objects.surface.textures[se::NORMAL].Get(), 8);
-  // The colour as the card's own sRGB read gives it to the guides' shader (D3D11.3 functional specification, 3.2.3.7: within
-  // half an sRGB step of the formula, 1.1 linear 8-bit steps near white).
-  std::vector<uint8_t> own_albedo;
+  // Its alpha planted: 0.1, 0.5 and 1 (26, 128 and 255 of 255), a column each.
+  auto own_drawn = ReadTexture(objects.surface.textures[se::DRAWN].Get(), 8);
+  constexpr std::array<uint8_t, 3> ALPHAS = {26, 128, 255};
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) own_drawn[(pixel * 8) + 7] = ALPHAS[(pixel % WIDTH) % ALPHAS.size()];
+  ComPtr<ID3D11ShaderResourceView> planted_drawn;
   {
-    const auto code = CompileText(R"(Texture2D<float4> read : register(t0);
-      RWTexture2D<float4> value : register(u0);
-      [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { value[id.xy] = read[id.xy]; })", "the colour's read", "cs_5_0");
-    ComPtr<ID3D11ComputeShader> shader;
-    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
-                                       .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
-    ComPtr<ID3D11Texture2D> value;
-    ComPtr<ID3D11UnorderedAccessView> value_view;
-    Require(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))
-                && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, value.GetAddressOf()))
-                && SUCCEEDED(device->CreateUnorderedAccessView(value.Get(), nullptr, value_view.GetAddressOf())), "the colour's read");
-    context->OMSetRenderTargets(0, nullptr, nullptr);
-    context->CSSetShader(shader.Get(), nullptr, 0);
-    context->CSSetShaderResources(0, 1, surface[se::ALBEDO].GetAddressOf());
-    context->CSSetUnorderedAccessViews(0, 1, value_view.GetAddressOf(), nullptr);
-    context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
-    context->ClearState();
-    own_albedo = ReadTexture(value.Get(), 16);
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = se::FORMATS[se::DRAWN],
+                                       .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = own_drawn.data(), .SysMemPitch = WIDTH * 8};
+    ComPtr<ID3D11Texture2D> texture;
+    Require(SUCCEEDED(device->CreateTexture2D(&desc, &data, texture.GetAddressOf()))
+                && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, planted_drawn.GetAddressOf())), "the planted alphas");
   }
-  const auto own_specular = ReadTexture(objects.surface.textures[se::SPECULAR].Get(), 4);
-  const auto own_depth = ReadTexture(objects.surface.textures[se::DEPTH].Get(), 4);
+  const auto third_frame = read_surface();
   const auto final_depth = ReadTexture(depth_texture.Get(), 4);
   struct GuidesConstants {
     Matrix inverse_view_projection;
@@ -5204,15 +5214,25 @@ static void TestSurface() {
                                                           .Texture2D = {.MipLevels = 1}};
   ComPtr<ID3D11ShaderResourceView> depth_srv;
   Require(SUCCEEDED(device->CreateShaderResourceView(depth_texture.Get(), &depth_srv_desc, depth_srv.GetAddressOf())), "the final depth's view");
-  for (const bool control : {false, true}) {
+  struct Guided {
+    std::string control;  // empty: the shader as it is
+    Change change;
+  };
+  for (const Guided& row : {Guided{}, Guided{"without the depth's test", {" || !MotionDepthMatches(asfloat(drawn.x), t_depth[id.xy])", ""}},
+                            Guided{"its colours whole at every alpha", {"const float cover = surface.alpha;", "const float cover = 1.f;"}},
+                            Guided{"its normal mixed too", {"normals[id.xy] = float4(surface.normal, 0.f);",
+                                                            "normals[id.xy] = float4(normalize(lerp(normals[id.xy].xyz, surface.normal, cover)), 0.f);"}}}) {
+    const bool control = !row.control.empty();
     std::vector<Change> changes;
-    if (control) changes.push_back({.from = " || !MotionDepthMatches(drawn_depth, t_depth[id.xy])", .to = ""});
+    if (control) changes.push_back(row.change);
     const auto code = CompileFile("aa_rr_surface_guides.cs_5_0", &changes);
     Require(!control || changes[0].found == 1, "the control's text");
     ComPtr<ID3D11ComputeShader> shader;
     Require(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf())), "the guides' shader");
-    constexpr std::array<DXGI_FORMAT, 4> GUIDE_FORMATS = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
-    constexpr std::array<UINT, 4> GUIDE_BYTES = {8, 8, 8, 1};
+    constexpr std::array<DXGI_FORMAT, 4> GUIDE_FORMATS = {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
+    constexpr std::array<UINT, 4> GUIDE_BYTES = {4, 4, 8, 1};
+    // What stands behind: values each format holds.
+    constexpr std::array<std::array<float, 4>, 4> BEHIND = {{{0.25f, 0.5f, 0.75f, 1.f}, {0.75f, 0.25f, 0.0625f, 1.f}, {0.f, 1.f, 0.f, 0.f}, {51.f / 255.f}}};
     std::array<ComPtr<ID3D11Texture2D>, 4> guides;
     std::array<ComPtr<ID3D11UnorderedAccessView>, 4> guide_views;
     std::array<ID3D11UnorderedAccessView*, 4> uavs = {};
@@ -5221,50 +5241,52 @@ static void TestSurface() {
                                          .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
       Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, guides[guide].GetAddressOf()))
                   && SUCCEEDED(device->CreateUnorderedAccessView(guides[guide].Get(), nullptr, guide_views[guide].GetAddressOf())), "a guide");
-      constexpr std::array<float, 4> GROUND = {1.f, 1.f, 1.f, 0.f};
-      context->ClearUnorderedAccessViewFloat(guide_views[guide].Get(), GROUND.data());
+      context->ClearUnorderedAccessViewFloat(guide_views[guide].Get(), BEHIND[guide].data());
       uavs[guide] = guide_views[guide].Get();
     }
-    const std::array<ID3D11ShaderResourceView*, 5> inputs = {surface[se::NORMAL].Get(), surface[se::ALBEDO].Get(), surface[se::SPECULAR].Get(),
-                                                             surface[se::DEPTH].Get(), depth_srv.Get()};
+    const std::array<ID3D11ShaderResourceView*, 3> inputs = {surface[se::MATERIAL].Get(), planted_drawn.Get(), depth_srv.Get()};
     context->OMSetRenderTargets(0, nullptr, nullptr);
     context->CSSetShader(shader.Get(), nullptr, 0);
-    context->CSSetShaderResources(0, 5, inputs.data());
+    context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
     context->CSSetUnorderedAccessViews(0, 4, uavs.data(), nullptr);
     context->CSSetConstantBuffers(0, 1, guides_buffer.GetAddressOf());
     context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
     context->ClearState();
-    const auto diffuse = tw_test::AlbedoBytes<uint8_t>(ReadTexture(guides[0].Get(), GUIDE_BYTES[0]));
-    const auto specular = tw_test::AlbedoBytes<uint8_t>(ReadTexture(guides[1].Get(), GUIDE_BYTES[1]));
-    const auto normals = ReadTexture(guides[2].Get(), GUIDE_BYTES[2]);
-    const auto roughness = ReadTexture(guides[3].Get(), GUIDE_BYTES[3]);
+    std::array<std::vector<uint8_t>, 4> given;
+    for (size_t guide = 0; guide < guides.size(); ++guide) given[guide] = ReadTexture(guides[guide].Get(), GUIDE_BYTES[guide]);
+    // An R11G11B10_FLOAT texel's channel and how far apart two values are there.
+    const auto channel = [&given](size_t guide, size_t pixel, size_t at) {
+      uint32_t texel = 0;
+      std::memcpy(&texel, &given[guide][pixel * 4], 4);
+      const uint32_t bits = (at == 2 ? 5 : 6);
+      const uint32_t exponent = (texel >> ((11 * at) + bits)) & 31u;
+      const uint32_t mantissa = (texel >> (11 * at)) & ((1u << bits) - 1);
+      const double step = std::ldexp(1.0, static_cast<int>(std::max(exponent, 1u)) - 15 - static_cast<int>(bits));
+      return std::array<double, 2>{((exponent != 0 ? (1u << bits) : 0u) + mantissa) * step, step};
+    };
     size_t ours = 0;
     size_t behind = 0;
     size_t changed = 0;
     std::array<double, 4> worst = {};
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-      float own = 0.f;
-      std::memcpy(&own, &own_depth[pixel * 4], 4);
+      const auto& own_surface = third_frame[pixel];
+      const float own = own_surface.depth;
+      const double cover = own_drawn[(pixel * 8) + 7] / 255.0;
       uint32_t word = 0;
       std::memcpy(&word, &final_depth[pixel * 4], 4);
       const bool final_surface = own != se::NOT_DRAWN && std::abs(double{own} - ((word & 0xFFFFFFu) / 16777215.0)) <= 3.999358e-6;  // motion.hlsli MotionDepthMatches
       std::array<uint16_t, 4> halves = {};
-      std::memcpy(halves.data(), &normals[pixel * 8], 8);
+      std::memcpy(halves.data(), &given[2][pixel * 8], 8);
       if (!final_surface) {
         behind += (own != se::NOT_DRAWN ? 1u : 0u);
-        const std::array<uint8_t, 3> white = {255, 255, 255};
-        changed += (std::memcmp(&diffuse[pixel * 4], white.data(), 3) != 0 || std::memcmp(&specular[pixel * 4], white.data(), 3) != 0
-                    || halves[0] != 0x3C00 || halves[1] != 0x3C00 || halves[2] != 0x3C00 || roughness[pixel] != 255 ? 1u : 0u);
+        bool same = halves == std::array<uint16_t, 4>{0, 0x3C00, 0, 0} && given[3][pixel] == 51;
+        for (size_t axis = 0; axis < 3; ++axis) same = same && channel(0, pixel, axis)[0] == BEHIND[0][axis] && channel(1, pixel, axis)[0] == BEHIND[1][axis];
+        changed += (same ? 0u : 1u);
         continue;
       }
       ++ours;
-      std::array<uint16_t, 4> own_halves = {};
-      std::memcpy(own_halves.data(), &own_normal[pixel * 8], 8);
-      std::array<double, 4> normal = {};
-      for (size_t axis = 0; axis < 4; ++axis) normal[axis] = DirectX::PackedVector::XMConvertHalfToFloat(own_halves[axis]);
-      const double length = std::sqrt((normal[0] * normal[0]) + (normal[1] * normal[1]) + (normal[2] * normal[2]));
-      const double game_roughness = std::clamp(1.0 - normal[3], 0.0, 1.0);
-      const double linear = (game_roughness < 0.05 ? 0.0 : std::sqrt(0.0064 / std::max(std::pow(1.0 - game_roughness, 2.0), 0.0625)));
+      const auto& normal = own_surface.normal;
+      const double linear = (own_surface.roughness < 0.05 ? 0.0 : std::sqrt(0.0064 / std::max(std::pow(1.0 - own_surface.roughness, 2.0), 0.0625)));
       const std::array<double, 4> place = {(((pixel % WIDTH) + 0.5) / WIDTH * 2.0) - 1.0, 1.0 - (((pixel / WIDTH) + 0.5) / HEIGHT * 2.0), 0.5, 1.0};
       std::array<double, 4> world = {};
       for (size_t row = 0; row < 4; ++row) {
@@ -5273,7 +5295,7 @@ static void TestSurface() {
       std::array<double, 3> to_eye = {};
       for (size_t axis = 0; axis < 3; ++axis) to_eye[axis] = guides_constants.eye[axis] - (world[axis] / world[3]);
       const double away = std::sqrt((to_eye[0] * to_eye[0]) + (to_eye[1] * to_eye[1]) + (to_eye[2] * to_eye[2]));
-      const double c = std::abs((normal[0] * to_eye[0]) + (normal[1] * to_eye[1]) + (normal[2] * to_eye[2])) / (away * length);
+      const double c = std::abs((normal[0] * to_eye[0]) + (normal[1] * to_eye[1]) + (normal[2] * to_eye[2])) / away;
       // EnvBRDFApprox2 (DLSS-RR Integration Guide's appendix), alpha the linear roughness squared.
       const double a = linear * linear;
       const double a3 = a * a * a;
@@ -5283,28 +5305,25 @@ static void TestSurface() {
       const double scale = ((0.0365463 + (3.32707 * c)) + (a * (9.0632 - (9.04756 * c))))
                            / ((1.0 + (3.59685 * c * c) - (1.36772 * c * c * c)) + (a * (9.04401 - (16.3174 * c * c) + (9.22949 * c * c * c)))
                               + (a3 * (5.56589 + (19.7886 * c * c) - (20.2123 * c * c * c))));
-      std::array<float, 4> own_colour = {};
-      std::memcpy(own_colour.data(), &own_albedo[pixel * 16], 16);
-      const double reflectance = own_colour[3];
+      const auto mixed = [cover](double stands_behind, double its_own) { return (stands_behind * (1.0 - cover)) + (its_own * cover); };
       for (size_t axis = 0; axis < 3; ++axis) {
-        const double f0 = reflectance * own_specular[(pixel * 4) + axis] / 255.0;
+        const double f0 = own_surface.reflectance * own_surface.specular[axis];
         // src: RrSpecularAlbedo's own F90 rule, the guide's: saturate(50 x F0's green).
-        const double f90 = std::clamp(50.0 * reflectance * own_specular[(pixel * 4) + 1] / 255.0, 0.0, 1.0);
-        worst[0] = std::max(worst[0], std::abs(diffuse[(pixel * 4) + axis] - (255.0 * own_colour[axis] * (1.0 - reflectance))));
-        worst[1] = std::max(worst[1], std::abs(specular[(pixel * 4) + axis]
-                                               - (255.0 * std::clamp((f0 * std::max(0.0, scale)) + (f90 * std::max(0.0, bias)), 0.0, 1.0))));
-        worst[2] = std::max(worst[2], std::abs(DirectX::PackedVector::XMConvertHalfToFloat(halves[axis]) - (normal[axis] / length)));
+        const double f90 = std::clamp(50.0 * own_surface.reflectance * own_surface.specular[1], 0.0, 1.0);
+        const double its_specular = std::clamp((f0 * std::max(0.0, scale)) + (f90 * std::max(0.0, bias)), 0.0, 1.0);
+        const auto diffuse = channel(0, pixel, axis);
+        const auto specular = channel(1, pixel, axis);
+        worst[0] = std::max(worst[0], std::abs(diffuse[0] - mixed(BEHIND[0][axis], own_surface.albedo[axis] * (1.0 - own_surface.reflectance))) / diffuse[1]);
+        worst[1] = std::max(worst[1], std::abs(specular[0] - mixed(BEHIND[1][axis], its_specular)) / specular[1]);
+        worst[2] = std::max(worst[2], std::abs(DirectX::PackedVector::XMConvertHalfToFloat(halves[axis]) - normal[axis]));
       }
-      worst[3] = std::max(worst[3], std::abs(roughness[pixel] - (255.0 * std::min(linear, 1.0))));
+      worst[3] = std::max(worst[3], std::abs(given[3][pixel] - (255.0 * mixed(BEHIND[3][0], std::min(linear, 1.0)))));
     }
     const auto told = std::format("{} pixels its own: diffuse {:.3f}, specular {:.3f}, roughness {:.3f} steps, normal {:.2e} off at most; {} others changed, {} "
                                   "drawn over", ours, worst[0], worst[1], worst[3], worst[2], changed, behind);
-    if (control) {
-      Check(changed != 0, "T-SURFACE L2 CONTROL without the depth's test: seen", told);
-    } else {
-      Check(ours > PIXELS / 50 && behind > PIXELS / 1000 && changed == 0 && worst[0] <= 1.0 && worst[1] <= 1.0 && worst[3] <= 1.0 && worst[2] <= 1e-3,
-            "T-SURFACE L2 the guides", told);
-    }
+    // The card cuts a value to its format: up to one whole step, and the double's own last bits over it.
+    const bool right = ours > PIXELS / 50 && behind > PIXELS / 1000 && changed == 0 && worst[0] <= 1.01 && worst[1] <= 1.01 && worst[3] <= 1.0 && worst[2] <= 1e-3;
+    Check(right != control, (control ? "T-SURFACE L2 CONTROL " + row.control + ": seen" : std::string("T-SURFACE L2 the guides")), told);
   }
 
   // The next moving draw of the run, another shader's: its targets without the surface's; a draw that blends: none.
@@ -5390,7 +5409,7 @@ static void TestSurface() {
       ComPtr<ID3D11Texture2D> staging;
       std::array<std::vector<uint8_t>, 2> whole;  // each place's first draw
     };
-    std::array<Plane, 3> planes = {{{objects.surface.textures[se::DEPTH].Get(), objects.surface.rtvs[se::DEPTH].Get(), 4, se::NOT_DRAWN},
+    std::array<Plane, 3> planes = {{{objects.surface.textures[se::DRAWN].Get(), objects.surface.rtvs[se::DRAWN].Get(), 8, se::NOT_DRAWN},
                                     {objects.drawn_motion.Get(), objects.drawn_motion_rtv.Get(), 8, 0.f},
                                     {objects.drawn_depth.Get(), objects.drawn_depth_rtv.Get(), 4, 0.f}}};
     for (Plane& plane : planes) {
@@ -5461,17 +5480,19 @@ static void TestSurface() {
     // The reference: every plane written at the same pixels, the rope's depth of the second place L1's.
     std::array<size_t, 2> drawn = {};
     size_t apart = 0;
+    size_t other_depths = 0;
     for (size_t place = 0; place < 2; ++place) {
-      for (size_t at = 0; at < planes[0].whole[place].size(); at += 4) {
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
         std::array<float, 2> depths = {};
-        std::memcpy(&depths[0], &planes[0].whole[place][at], 4);
-        std::memcpy(&depths[1], &planes[2].whole[place][at], 4);
+        std::memcpy(&depths[0], &planes[0].whole[place][pixel * 8], 4);
+        std::memcpy(&depths[1], &planes[2].whole[place][pixel * 4], 4);
         drawn[place] += (depths[1] != 0.f ? 1u : 0u);
         apart += ((depths[0] != se::NOT_DRAWN) != (depths[1] != 0.f) ? 1u : 0u);
+        if (place == 1) other_depths += (depths[0] != second_frame[pixel].depth ? 1u : 0u);
       }
     }
-    Check(drawn[0] != 0 && drawn[1] != 0 && apart == 0 && planes[0].whole[1] == drawn_depth, "T-SURFACE L8 the first draws are whole",
-          std::format("{} and {} pixels, {} in one depth alone", drawn[0], drawn[1], apart));
+    Check(drawn[0] != 0 && drawn[1] != 0 && apart == 0 && other_depths == 0, "T-SURFACE L8 the first draws are whole",
+          std::format("{} and {} pixels, {} in one depth alone, {} not L1's", drawn[0], drawn[1], apart, other_depths));
     const auto text = [&](size_t late) {
       return std::format("rope's depth {} tiles in {}, motion {} in {}, its depth {} in {} of 352 draws", lost_tiles[late][0], lost_draws[late][0],
                          lost_tiles[late][1], lost_draws[late][1], lost_tiles[late][2], lost_draws[late][2]);
@@ -5487,6 +5508,176 @@ static void TestSurface() {
   }
   std::swap(game_pixel_shader, rope_shader);
   std::swap(game_pixel_code, rope_code);
+}
+
+// T-PORTRAIT  (R-3372, bar L8) with RENODX_TW_FORWARD_LIGHT=1 a figure of the interface (the `_hdr` builds of a thing, a soldier and
+//             skin: a camera and a picture of their own, no ground behind them) is drawn as without it: its two targets, the motion and
+//             the motion's depth byte for byte, no target of ours bound, no surface kept. Beside them what fades (a soldier's
+//             `alpha_overlay` build), so that a test that sees nothing is told: its surface with the switch on, none with it off
+//             (bar L7), its picture and motion the same. Bars written before the first run. Printed: against the game's own draw.
+//             CONTROLS (run.ps1): a portrait's checksum in the table; the switch not asked.
+static void TestPortrait() {
+  const int failures_before = failures;
+  struct Thing {
+    std::string name;
+    const Row* row;
+    uint32_t hash;
+    UINT targets;
+    bool fades;
+  };
+  const std::array<Thing, 4> things = {{{"a thing's portrait", &RIGID_SM3, 0x061015E2, 2, false},
+                                        {"a soldier's portrait", &SOLDIER, 0x05B8783B, 2, false},
+                                        {"skin's portrait", &SOLDIER, 0x0C0BF110, 2, false},
+                                        {"a fading soldier", &SOLDIER, 0x173C681F, 1, true}}};
+  std::mt19937 random(11);
+  const auto texture = [&](UINT width, UINT height, UINT slices, DXGI_FORMAT format, const void* texels, UINT pitch) {
+    std::array<D3D11_SUBRESOURCE_DATA, 6> data = {};
+    for (size_t slice = 0; slice < slices; ++slice) data[slice] = {.pSysMem = static_cast<const uint8_t*>(texels) + (slice * pitch * height), .SysMemPitch = pitch};
+    const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = slices, .Format = format, .SampleDesc = {1, 0},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                       .MiscFlags = (slices == 6 ? UINT{D3D11_RESOURCE_MISC_TEXTURECUBE} : 0u)};
+    ComPtr<ID3D11Texture2D> made;
+    ComPtr<ID3D11ShaderResourceView> view;
+    Require(SUCCEEDED(device->CreateTexture2D(&desc, data.data(), made.GetAddressOf()))
+                && SUCCEEDED(device->CreateShaderResourceView(made.Get(), nullptr, view.GetAddressOf())), "a texture of the draw");
+    return view;
+  };
+  // What the pixel shaders read: noise. The vertex stage's t0 to t3: a soldier's bones, the identity.
+  constexpr UINT SIDE = 64;
+  std::vector<uint32_t> noise(size_t{SIDE} * SIDE * 6);
+  std::ranges::generate(noise, random);
+  const auto flat = texture(SIDE, SIDE, 1, DXGI_FORMAT_R8G8B8A8_UNORM, noise.data(), SIDE * 4);
+  const auto cube = texture(SIDE, SIDE, 6, DXGI_FORMAT_R8G8B8A8_UNORM, noise.data(), SIDE * 4);
+  std::vector<float> numbers(size_t{4096} * 4);
+  std::ranges::generate(numbers, [&] { return std::uniform_real_distribution<float>(0.1f, 0.9f)(random); });
+  const auto pixel_constants = MakeBuffer(static_cast<UINT>(numbers.size() * 4), D3D11_BIND_CONSTANT_BUFFER, numbers.data());
+  constexpr UINT PAGE = 256;
+  std::vector<std::array<float, 4>> bones(size_t{PAGE} * 4);
+  for (size_t texel = 0; texel < bones.size(); ++texel) bones[texel][texel % 3] = 1.f;
+  const auto page = texture(PAGE, 4, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, bones.data(), PAGE * 16);
+  D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+                                     .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = 100.f};
+  ComPtr<ID3D11SamplerState> smooth;
+  ComPtr<ID3D11SamplerState> compared;
+  Require(SUCCEEDED(device->CreateSamplerState(&sampler_desc, smooth.GetAddressOf())), "a sampler");
+  sampler_desc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+  sampler_desc.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+  Require(SUCCEEDED(device->CreateSamplerState(&sampler_desc, compared.GetAddressOf())), "a comparing sampler");
+
+  for (const Thing& thing : things) {
+    auto code = Load(dump_folder + std::format("\\0x{:08X}.ps_4_0.cso", thing.hash));
+    ComPtr<ID3D11PixelShader> shader;
+    ComPtr<ID3D11ShaderReflection> reflection;
+    Require(!code.empty() && SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))
+                && SUCCEEDED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf()))), "a figure's shader");
+    std::swap(game_pixel_shader, shader);
+    std::swap(game_pixel_code, code);
+    Host host = MakeHost(*thing.row, true, true);
+    // Two frames' places, 5 cm apart: a soldier's in his vertices, a thing's by instance.
+    const std::array<Rows, 2> placed = {At(0.0, 1.0, 5.0, 0.3), At(0.05, 1.0, 5.0, 0.3)};
+    std::vector<float> vertex(size_t{host.vertex_stride} / 4 * 6);
+    for (size_t at = 0; at < vertex.size(); ++at) vertex[at] = 0.3f + (0.1f * static_cast<float>(at % 4));
+    constexpr std::array<std::array<float, 4>, 3> PLACES = {{{-9.f, -6.f, 0.f, 1.f}, {9.f, -6.f, 1.f, 1.f}, {0.f, 9.f, 2.f, 1.f}}};
+    for (size_t of = 0; of < 6; ++of) {
+      const auto value = [&](const std::string& semantic) {
+        return vertex.begin() + static_cast<std::ptrdiff_t>(((of * host.vertex_stride) + host.vertex_offsets.at(semantic)) / 4);
+      };
+      std::ranges::copy(PLACES[of % 3], value("POSITION0"));
+      if (thing.row->kind != om::MotionKind::UNIT) continue;
+      for (size_t at = 0; at < 3; ++at) std::copy_n(placed[of / 3].begin() + static_cast<std::ptrdiff_t>(at * 4), 4, value("TEXCOORD" + std::to_string(at)));
+      std::fill_n(value("TEXCOORD3"), 4, 0.f);
+    }
+    const auto vertices = MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data());
+    const auto instances = MakeBuffer(sizeof(placed), D3D11_BIND_VERTEX_BUFFER, placed.data());
+    struct Seen {
+      std::array<std::vector<uint8_t>, 4> planes;  // the game's two targets, the motion, its depth
+      bool drawn = true;     // by the in-draw motion
+      bool bound = false;    // a target of ours at slot 1 or 2
+      bool surface = false;  // kept
+    };
+    enum class With : uint8_t { GAME_ALONE, SWITCH_OFF, SWITCH_ON };
+    const auto run = [&](With with) {
+      SetEnvironmentVariableA("RENODX_TW_FORWARD_LIGHT", (with == With::SWITCH_ON ? "1" : nullptr));
+      Start(&host, *thing.row);
+      om::internal::state.soldier = {};
+      time_now = 1.f;
+      Seen seen;
+      for (UINT frame = 0; frame < 2; ++frame) {
+        BeginSurfaceFrame(static_cast<int>(frame), true);
+        BindGame(host, vertices.Get(), instances.Get(), depth_less.Get());
+        const std::array<ID3D11RenderTargetView*, 2> targets = {color_views[0].Get(), color_views[1].Get()};
+        context->OMSetRenderTargets(thing.targets, targets.data(), depth_view.Get());
+        const std::array<ID3D11ShaderResourceView*, 4> pages = {page.Get(), page.Get(), page.Get(), page.Get()};
+        context->VSSetShaderResources(0, 4, pages.data());
+        D3D11_SHADER_DESC desc = {};
+        reflection->GetDesc(&desc);
+        for (UINT at = 0; at < desc.BoundResources; ++at) {
+          D3D11_SHADER_INPUT_BIND_DESC input = {};
+          reflection->GetResourceBindingDesc(at, &input);
+          for (UINT slot = input.BindPoint; slot < input.BindPoint + input.BindCount; ++slot) {
+            if (input.Type == D3D_SIT_CBUFFER) {
+              ID3D11Buffer* const buffer = (slot == 0 ? camera_constants.Get() : pixel_constants.Get());
+              context->PSSetConstantBuffers(slot, 1, &buffer);
+            } else if (input.Type == D3D_SIT_SAMPLER) {
+              ID3D11SamplerState* const sampler = ((input.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0 ? compared.Get() : smooth.Get());
+              context->PSSetSamplers(slot, 1, &sampler);
+            } else {
+              Require(input.Type == D3D_SIT_TEXTURE && (input.Dimension == D3D_SRV_DIMENSION_TEXTURE2D || input.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE), "a figure's input");
+              ID3D11ShaderResourceView* const view = (input.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE ? cube.Get() : flat.Get());
+              context->PSSetShaderResources(slot, 1, &view);
+            }
+          }
+        }
+        if (with != With::GAME_ALONE) {
+          Command command = MakeCommand(host, 3, 1, frame);
+          command.arguments.first_vertex = 3 * frame;
+          bool draw_again = false;
+          seen.drawn = om::internal::DrawObjectMotion(command, &draw_again) && seen.drawn;
+          std::array<ID3D11RenderTargetView*, 3> bound = {};
+          context->OMGetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), nullptr);
+          seen.bound = bound[1] != (thing.targets == 2 ? targets[1] : nullptr) || bound[2] != nullptr;
+          for (auto* view : bound) {
+            if (view != nullptr) view->Release();
+          }
+        }
+        context->DrawInstanced(3, 1, 3 * frame, frame);
+        EndFrame();
+      }
+      seen.surface = om::Surface(frame_number)[0] != nullptr;
+      const auto& objects = om::internal::state.objects;
+      const std::array<std::pair<ID3D11Texture2D*, UINT>, 4> planes = {{{colors[0].Get(), 16}, {colors[1].Get(), 16}, {objects.drawn_motion.Get(), 8}, {objects.drawn_depth.Get(), 4}}};
+      for (size_t at = 0; at < planes.size(); ++at) {
+        if (planes[at].first != nullptr) seen.planes[at] = ReadTexture(planes[at].first, planes[at].second);
+      }
+      return seen;
+    };
+    const Seen alone = run(With::GAME_ALONE);
+    const Seen off = run(With::SWITCH_OFF);
+    const Seen on = run(With::SWITCH_ON);
+    size_t covered = 0;
+    size_t moved = 0;
+    size_t differ = 0;
+    for (size_t pixel = 0; pixel < size_t{WIDTH} * HEIGHT; ++pixel) {
+      constexpr std::array<uint8_t, 16> NOTHING = {};
+      covered += (std::memcmp(&on.planes[0][pixel * 16], NOTHING.data(), 16) != 0 ? 1u : 0u);
+      moved += (!on.planes[3].empty() && std::memcmp(&on.planes[3][pixel * 4], NOTHING.data(), 4) != 0 ? 1u : 0u);
+      differ += (std::memcmp(&off.planes[0][pixel * 16], &alone.planes[0][pixel * 16], 16) != 0 ? 1u : 0u);
+    }
+    const bool same = on.planes == off.planes && on.drawn && off.drawn;
+    Check(same && covered > 10000 && moved > 10000 && !off.bound && !off.surface && on.bound == thing.fades && on.surface == thing.fades, "T-PORTRAIT " + thing.name,
+          std::format("{} pixels drawn, {} with a motion; the switch on and off: {}; with it on a target of ours bound {}, a surface kept {}; with it off {}, {}; {} pixels "
+                      "not the game's own draw's",
+                      covered, moved, (same ? "the same bytes" : "OTHER BYTES"), on.bound, on.surface, off.bound, off.surface, differ));
+    std::swap(game_pixel_shader, shader);
+    std::swap(game_pixel_code, code);
+  }
+  SetEnvironmentVariableA("RENODX_TW_FORWARD_LIGHT", nullptr);
+  om::SetSurfaceTargets(false);
+  if (!control_header.empty()) {
+    const bool caught = failures != failures_before;
+    failures = failures_before;
+    Check(caught, "CONTROL T-PORTRAIT " + control_header + " must fail");
+  }
 }
 
 #include "./cards.hpp"
@@ -5548,7 +5739,7 @@ int main(int argc, char** argv) try {
       {"banner", TestBanner}, {"grass", TestGrass}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"scale", TestScale}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
-      {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test}, {"provoking_same", provoking::TestSame},
+      {"surface", TestSurface}, {"portrait", TestPortrait}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test}, {"provoking_same", provoking::TestSame},
   };
   if (only != "all") {
     std::vector<std::string> names;

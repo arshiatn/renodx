@@ -36,13 +36,13 @@
 #include <vector>
 
 #include "../../src/games/twattila/surface_export.hpp"
+#include "../tw_forward_surface.hpp"
 
 namespace {
 
 using Microsoft::WRL::ComPtr;
 namespace se = twattila::surface_export;
 namespace fr = twattila::forward_rows;
-
 
 constexpr UINT SIZE = 128;
 constexpr UINT TILES = 8;
@@ -293,37 +293,6 @@ void Bind(ID3D11ShaderReflection* reflection) {
   }
 }
 
-// forward_surface.hlsli's sums.
-struct Surface {
-  float depth = 0.f;
-  std::array<double, 3> normal = {};
-  std::array<double, 3> triangle_normal = {};
-  std::array<double, 3> albedo = {};
-  std::array<double, 4> specular = {};  // and roughness, in their steps: before the power
-  double fog_share = 0.;
-  double reflectance = 0.;
-  double alpha = 0.;
-};
-std::array<double, 3> Octahedron(uint32_t packed) {
-  double x = ((packed & 0xFFFFu) * (2. / 65534.)) - 1.;
-  double y = ((packed >> 16) * (2. / 65534.)) - 1.;
-  const double z = 1. - std::abs(x) - std::abs(y);
-  const double below = std::clamp(-z, 0., 1.);
-  x += (x >= 0. ? -below : below);
-  y += (y >= 0. ? -below : below);
-  const double length = std::sqrt((x * x) + (y * y) + (z * z));
-  return {x / length, y / length, z / length};
-}
-Surface Unpack(const std::array<uint32_t, 4>& material, const std::array<uint32_t, 2>& drawn) {
-  Surface surface = {.depth = std::bit_cast<float>(drawn[0]), .normal = Octahedron(material[plant == 3 ? 1 : 0]), .triangle_normal = Octahedron(material[plant == 3 ? 0 : 1])};
-  surface.albedo = {(material[2] & 2047u) / 2047., ((material[2] >> 11) & 2047u) / 2047., (material[2] >> 22) / 1023.};
-  for (size_t part = 0; part < 4; ++part) surface.specular[part] = ((material[3] >> (8 * part)) & 255u) / 255.;
-  surface.fog_share = (drawn[1] & 0xFFFFu) / 65535.;
-  surface.reflectance = ((drawn[1] >> 16) & 255u) / 255.;
-  surface.alpha = (drawn[1] >> 24) / 255.;
-  return surface;
-}
-
 double Angle(const std::array<double, 3>& a, const std::array<double, 3>& b) {
   const std::array<double, 3> across = {(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
   const double sine = std::sqrt((across[0] * across[0]) + (across[1] * across[1]) + (across[2] * across[2]));
@@ -461,7 +430,9 @@ int main(int count, char** words) {
       if (there != (depth[pixel][0] != 0)) depth_right = false;
       if (!there) continue;
       ++pixels;
-      const Surface read = Unpack(packed[pixel], depth[pixel]);
+      std::array<uint32_t, 4> texel = packed[pixel];
+      if (plant == 3) std::swap(texel[0], texel[1]);
+      const tw_test::ForwardSurface read = tw_test::UnpackForwardSurface(texel, depth[pixel]);
       const std::array<double, 3> normal_now = {normal[pixel][0], normal[pixel][1], normal[pixel][2]};
       if (std::ranges::all_of(normal_now, [](double part) { return std::isfinite(part); }) && std::ranges::any_of(normal_now, [](double part) { return part != 0.; })) {
         normal_apart = std::max(normal_apart, Angle(read.normal, normal_now));
@@ -477,9 +448,9 @@ int main(int count, char** words) {
       if (std::abs(read.depth - (1. - (NEAR_PLANE / view_depth))) > 1e-5) depth_right = false;
       for (size_t part = 0; part < 3; ++part) {
         bars["albedo"].Add(read.albedo[part], albedo[pixel][part], (part == 2 ? 1023. : 2047.));
-        bars["specular"].Add(read.specular[part], std::pow(std::clamp(double{specular[pixel][part]}, 0., 1.), 1. / 2.2), 255.);
+        bars["specular"].Add(read.coded_specular[part], std::pow(std::clamp(double{specular[pixel][part]}, 0., 1.), 1. / 2.2), 255.);
       }
-      bars["roughness"].Add(read.specular[3], std::pow(std::clamp(double{roughness[pixel][0]}, 0., 1.), 1. / 2.2), 255.);
+      bars["roughness"].Add(read.coded_specular[3], std::pow(std::clamp(double{roughness[pixel][0]}, 0., 1.), 1. / 2.2), 255.);
       bars["reflectance"].Add(read.reflectance, reflectance[pixel][0], 255.);
       bars["fog share"].Add(read.fog_share, 1. - std::clamp(double{fog[pixel][0]}, 0., 1.), 65535.);
       bars["alpha"].Add(read.alpha, wanted[pixel][3], 255.);

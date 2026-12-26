@@ -2597,21 +2597,28 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
 
     constexpr std::array<UINT, 4> ROPE = {1300, 500, 2900, 1700};
     namespace se = twattila::surface_export;
-    std::vector<std::array<uint16_t, 4>> rope_normal(size_t{W} * H, {0x3C00, 0, 0, 0x3800});  // (1, 0, 0), gloss 0.5
-    std::vector<uint32_t> rope_albedo(size_t{W} * H, 0x33404080u);                            // reflectance 0.2
-    std::vector<uint32_t> rope_specular(size_t{W} * H, 0xFFFFFFFFu);
-    std::vector<float> rope_depth(size_t{W} * H, se::NOT_DRAWN);
-    for (UINT y = ROPE[1]; y < ROPE[3]; ++y) {
-      for (UINT x = ROPE[0]; x < ROPE[2]; ++x) rope_depth[size_t{y} * W + x] = ((x / 8 + y / 8) % 2 != 0) ? 0.8f : se::NOT_DRAWN;  // half of what is drawn since has no surface of its own
-    }
+    // Packed as surface_export.hpp says: the normal (1, 0, 0), albedo (128, 64, 64) / 255, white specular colour, roughness 0.5, reflectance 0.2.
+    const auto coded_roughness = static_cast<uint32_t>((255. * std::pow(0.5, 1. / 2.2)) + 0.5);
+    const std::vector<std::array<uint32_t, 4>> rope_material(size_t{W} * H, {65534u | (32767u << 16), 0u, 1028u | (514u << 11) | (257u << 22), 0xFFFFFFu | (coded_roughness << 24)});
+    const auto made = [&](size_t at) {  // half of what is drawn since has no surface of its own
+      const auto x = static_cast<UINT>(at % W);
+      const auto y = static_cast<UINT>(at / W);
+      return x >= ROPE[0] && x < ROPE[2] && y >= ROPE[1] && y < ROPE[3] && ((x / 8) + (y / 8)) % 2 != 0;
+    };
+    constexpr std::array<uint32_t, 3> COVERS = {26, 128, 255};  // 0.1, 0.5 and 1, a column each
+    const auto cover_at = [&](size_t at) { return COVERS[(at % W) % COVERS.size()]; };
     auto& surface = twattila::object_motion::internal::state.objects.surface;
-    surface.srvs = {ViewOf(Texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, rope_normal.data(), 8).Get()),
-                    ViewOf(Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, rope_albedo.data()).Get()),
-                    ViewOf(Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, rope_specular.data()).Get()),
-                    ViewOf(Texture(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, rope_depth.data()).Get())};
-    const auto rope_row = [&](bool own_surface) {
+    // The ropes' draws after the reflection pass; `mixed`: their covers, else 1 everywhere.
+    const auto rope_frame = [&](bool own_surface, bool mixed, bool drawn) {
+      std::vector<std::array<uint32_t, 2>> rope_drawn(size_t{W} * H);
+      for (size_t at = 0; at < rope_drawn.size(); ++at) {
+        if (made(at)) rope_drawn[at] = {std::bit_cast<uint32_t>(0.8f), 0xFFFFu | (51u << 16) | ((mixed ? cover_at(at) : 255u) << 24)};
+      }
+      surface.srvs = {ViewOf(Texture(W, H, se::FORMATS[se::MATERIAL], D3D11_BIND_SHADER_RESOURCE, rope_material.data(), 16).Get()),
+                      ViewOf(Texture(W, H, se::FORMATS[se::DRAWN], D3D11_BIND_SHADER_RESOURCE, rope_drawn.data(), 8).Get())};
       frame({.settings = settings, .after = [&] {
         surface.frame = own_surface ? runtime.frame : UINT64_MAX;
+        if (!drawn) return;
         context->OMSetRenderTargets(0, nullptr, dsv.Get());
         const D3D11_DEPTH_STENCIL_DESC always_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_ALWAYS};
         ComPtr<ID3D11DepthStencilState> always;
@@ -2624,26 +2631,62 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
         context->Draw(3, 0);
         context->ClearState();
       }});
-      const Guides given = read_guides();
+      return read_guides();
+    };
+    const auto rope_row = [&](const Guides& given, bool own_surface) {
       const auto hits = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
       std::array<size_t, 6> count = {};  // rope: own, grey, else; no surface: grey, else; a hit distance left
       for (UINT y = ROPE[1]; y < ROPE[3]; ++y) {
         for (UINT x = ROPE[0]; x < ROPE[2]; ++x) {
           const size_t at = size_t{y} * W + x;
-          const bool rope = rope_depth[at] >= 0.f;
+          const bool rope = made(at);
           const bool grey = (given.diffuse[at] & 0xFFu) >= 127u && (given.diffuse[at] & 0xFFu) <= 128u && given.roughness[at] == 255u;
           const uint32_t red = given.diffuse[at] & 0xFFu;
-          const bool own = red >= 101u && red <= 103u && (given.normals[at] & 0xFFFFFFFFull) == 0x3C00ull && given.roughness[at] < 255u && (given.specular[at] & 0xFFu) > 20u;
+          const bool own = red >= 101u && red <= 103u && (given.normals[at] & 0xFFFFull) - 0x3BFFull <= 1ull && given.roughness[at] < 255u && (given.specular[at] & 0xFFu) > 20u;
           ++count[rope ? (own ? 0 : grey ? 1 : 2) : (grey ? 3 : 4)];
           count[5] += hits[at] == ((rope && own_surface) ? 0x7BFF : 0) ? 0 : 1;  // the rope's lobe 0.16; matte 0
         }
       }
       return count;
     };
-    const auto own = rope_row(true);
+    // K3: under a cover the guides are what stands behind (the same frame without the ropes) x (1 - it) + the ropes' own (K2's frame) x it, within
+    // 2 steps of 8 bits (two frames' own cuts and this one's); the normal the ropes' own, bit for bit.
+    const Guides without = rope_frame(false, false, false);
+    const auto mix_row = [&](const std::string& what, const Guides& whole, const Guides& given, bool must_fail) {
+      std::array<size_t, 5> wrong = {};  // diffuse, specular, roughness, normal; pixels without a rope that are not K2's
+      std::array<size_t, 3> under = {};
+      for (size_t at = 0; at < whole.diffuse.size(); ++at) {
+        if (!made(at)) {
+          wrong[4] += (given.diffuse[at] == whole.diffuse[at] && given.specular[at] == whole.specular[at] && given.normals[at] == whole.normals[at] && given.roughness[at] == whole.roughness[at]) ? 0 : 1;
+          continue;
+        }
+        ++under[scene.kind[at]];
+        const double cover = cover_at(at) / 255.;
+        const auto off = [cover](uint32_t behind, uint32_t own, uint32_t now) { return std::abs(now - ((behind * (1. - cover)) + (own * cover))) > 2.; };
+        bool diffuse = false;
+        bool specular = false;
+        for (int shift = 0; shift < 24; shift += 8) {
+          diffuse = diffuse || off((without.diffuse[at] >> shift) & 255u, (whole.diffuse[at] >> shift) & 255u, (given.diffuse[at] >> shift) & 255u);
+          specular = specular || off((without.specular[at] >> shift) & 255u, (whole.specular[at] >> shift) & 255u, (given.specular[at] >> shift) & 255u);
+        }
+        wrong[0] += diffuse ? 1 : 0;
+        wrong[1] += specular ? 1 : 0;
+        wrong[2] += off(without.roughness[at], whole.roughness[at], given.roughness[at]) ? 1 : 0;
+        wrong[3] += given.normals[at] == whole.normals[at] ? 0 : 1;
+      }
+      Bar(std::ranges::all_of(wrong, [](size_t count) { return count == 0; }) && under[SKY] > 1000 && under[WATER] > 1000 && under[SOLID] > 1000, must_fail,
+          std::format("{}: over sky {}, water {}, armour {}: wrong diffuse {}, specular {}, roughness {}, normal {}; pixels without a rope {}", what, under[SKY], under[WATER], under[SOLID],
+                      wrong[0], wrong[1], wrong[2], wrong[3], wrong[4]));
+    };
+    const Guides whole = rope_frame(true, false, true);
+    const auto own = rope_row(whole, true);
     Bar(own[0] > 900000 && own[1] == 0 && own[2] == 0 && own[3] > 900000 && own[4] == 0 && own[5] == 0, false,
         std::format("K2 ropes after the late guides: own surface {}, grey {}, else {}; drawn since without one: grey {}, else {}; another hit distance than its surface's {}", own[0], own[1], own[2], own[3], own[4], own[5]));
-    const auto none = rope_row(false);
+    mix_row("K3 fading ropes over what stands behind them", whole, rope_frame(true, true, true), false);
+    late_mutant("const uint own_depth = forward_drawn[id.xy].x;", "const uint own_depth = 0u;");
+    mix_row("K3 arm: the late pass paints them grey first, as before", whole, rope_frame(true, true, true), true);
+    runtime.objects.rr_late_guides = late_shader;
+    const auto none = rope_row(rope_frame(false, false, true), false);
     Bar(none[0] == 0 && none[1] > 900000, false, std::format("K2 the same ropes without a surface: own {}, grey {}", none[0], none[1]));
     surface = {};
   }

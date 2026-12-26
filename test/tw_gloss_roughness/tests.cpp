@@ -10,7 +10,8 @@
 //    byte's within 2e-6 of the sRGB formula in doubles. A gloss over 1 (the forward surfaces' in rain) 0, one under 0: 1.
 // G2 one number: at all 256 bytes the screen-space reflections' roughness, a hit's (armour and skin) and, with Squared Lobe, both
 //    of Ray Reconstruction's guides are GlossRoughness (the guides never under 0.08, 0 from 0.05 down) within 1e-6, the guides
-//    within their 16 bits. Water 0.0300061; the floor and grass 0.7.
+//    within their 16 bits (the ropes' and nets': of the roughness their draw packed in 8 bits, within 4 steps). Water 0.0300061; the
+//    floor and grass 0.7.
 // G3 without Squared Lobe the guides are the game's own highlight's lobe of 1 - the G-buffer's gloss, as before; and with it a
 //    game with TW_RR_PLAIN_GLOSS keeps 1 - the gloss.
 // Planted faults, each of which must fail its bar: the wiring: ssr_nvidia.hlsli alone keeps 1 - the G-buffer's gloss (G2, byte 51:
@@ -99,18 +100,23 @@ std::vector<Row> Probe(gpu::Device* device, const std::string& root, const std::
   return device->Read<Row>(output.Get(), glosses.size());
 }
 
+// As surface_export.hpp packs 1 - `gloss`.
+uint32_t PackedRoughness(double gloss) { return static_cast<uint32_t>((std::pow(std::clamp(1. - gloss, 0., 1.), 1. / 2.2) * 255.) + 0.5); }
+
 // The first row of a guides pass's roughness guide over a G-buffer whose gloss at (x, any) is glosses[x], a normal up.
 std::vector<double> Guide(gpu::Device* device, const std::string& path, const std::vector<std::string>& flags, const std::vector<float>& glosses, bool squared) {
   gpu::Pass pass = device->Compile(path, "main", flags);
   std::vector<std::array<float, 4>> gbuffer(size_t{WIDTH} * HEIGHT);    // the sun's: x 0.5 + 0.5
-  std::vector<std::array<float, 4>> surface(gbuffer.size());            // surface_export.hpp's
+  std::vector<std::array<uint32_t, 4>> surface(gbuffer.size());         // surface_export.hpp's MATERIAL: a normal up, the roughness 1 - gloss
+  const std::vector<std::array<uint32_t, 2>> drawn(gbuffer.size(), {0x3F000000u, 0xFF00FFFFu});  // its DRAWN: depth 0.5, the alpha 1
   for (size_t index = 0; index < gbuffer.size(); ++index) {
     gbuffer[index] = {0.5f, 1.f, 0.5f, glosses[index % WIDTH]};
-    surface[index] = {0.f, 1.f, 0.f, glosses[index % WIDTH]};
+    surface[index] = {32767u | (65534u << 16), 0u, 0u, PackedRoughness(glosses[index % WIDTH]) << 24};
   }
   const std::vector<float> depth(gbuffer.size(), 0.5f);
   const auto gbuffer_texture = device->Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-  const auto surface_texture = device->Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const auto surface_texture = device->Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
+  const auto drawn_texture = device->Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_UINT);
   const auto depth_texture = device->Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
   const auto roughness = device->Texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_UNORM);
   const auto albedo = device->Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
@@ -118,6 +124,7 @@ std::vector<double> Guide(gpu::Device* device, const std::string& path, const st
   const auto normals = device->Texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
   device->WriteTexture(gbuffer_texture.Get(), gbuffer.data(), 16);
   device->WriteTexture(surface_texture.Get(), surface.data(), 16);
+  device->WriteTexture(drawn_texture.Get(), drawn.data(), 8);
   device->WriteTexture(depth_texture.Get(), depth.data(), 4);
   device->Execute();
   gpu::Device::Set(&pass, "guides_camera", "g_inverse_view_projection",
@@ -127,13 +134,11 @@ std::vector<double> Guide(gpu::Device* device, const std::string& path, const st
   gpu::Device::Set(&pass, "guides_camera", "g_reflection_squared_lobe", squared ? 1u : 0u);
   const gpu::View colour = {.resource = nullptr, .format = DXGI_FORMAT_R8G8B8A8_UNORM};
   device->Bind(&pass, {{"gbuffer_normal", {.resource = gbuffer_texture.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}},
-                       {"t_normal", {.resource = surface_texture.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}},
-                       {"t_drawn_depth", {.resource = depth_texture.Get(), .format = DXGI_FORMAT_R32_FLOAT}},
+                       {"t_material", {.resource = surface_texture.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT}},
+                       {"t_drawn", {.resource = drawn_texture.Get(), .format = DXGI_FORMAT_R32G32_UINT}},
                        {"t_depth", {.resource = depth_texture.Get(), .format = DXGI_FORMAT_R32_FLOAT}},
                        {"gbuffer_colour", colour},
                        {"gbuffer_material", colour},
-                       {"t_albedo", colour},
-                       {"t_specular", colour},
                        {"roughness", {.resource = roughness.Get(), .format = DXGI_FORMAT_R16_UNORM}},
                        {"diffuse_albedo", {.resource = albedo.Get(), .format = DXGI_FORMAT_R8G8B8A8_UNORM}},
                        {"specular_albedo", {.resource = specular.Get(), .format = DXGI_FORMAT_R8G8B8A8_UNORM}},
@@ -221,11 +226,12 @@ int main(int argc, char** argv) {
     const char* name;
     std::string path;
     std::vector<std::string> flags;
-    bool plain = false;  // TW_RR_PLAIN_GLOSS
+    bool plain = false;   // TW_RR_PLAIN_GLOSS
+    bool packed = false;  // the roughness in 8 bits, to the power 1 / 2.2: the pass's own power of it is off by a few of these 16 bits
   };
   const std::array<Pass, 5> passes = {{{"Attila's guides", shared + "aa_rr_guides.cs_5_0.hlsl", {}},
                                        {"Attila's with the skin", shared + "aa_rr_guides_models.cs_5_0.hlsl", {}},
-                                       {"the ropes' and nets'", shared + "aa_rr_surface_guides.cs_5_0.hlsl", {}},
+                                       {"the ropes' and nets'", shared + "aa_rr_surface_guides.cs_5_0.hlsl", {}, false, true},
                                        {"Thrones of Britannia's", games + "twthronesofbritannia/aa_rr_guides.cs_5_0.hlsl", {}},
                                        {"Warhammer III's", games + "twwarhammer3/aa_rr_guides.cs_5_0.hlsl", {}, true}}};
   for (const Pass& pass : passes) {
@@ -233,11 +239,13 @@ int main(int argc, char** argv) {
       const auto guide = Guide(&device, pass.path, pass.flags, glosses, squared);
       const bool stored = squared && !pass.plain;
       const double off = Worst(WIDTH, [&](size_t index) { return guide[index]; }, [&](size_t index) {
-        const double plain = 1. - std::clamp(double{glosses[index]}, 0., 1.);
-        return lobe(stored ? expected(index) : plain, squared);
+        const double gloss = std::clamp(double{glosses[index]}, 0., 1.);
+        const double plain = pass.packed ? std::pow(PackedRoughness(gloss) / 255., 2.2) : (1. - gloss);
+        return lobe(stored ? Expected(1. - plain) : plain, squared);
       });
-      Check(off <= STEP, false, std::format("{} {} {} Squared Lobe: {:.1e} off {}; byte 51: {:.4f}", stored ? "G2" : "G3", pass.name, squared ? "with" : "without", off,
-                                            stored ? "GlossRoughness" : "the lobe of 1 - the G-buffer's gloss", guide[51]));
+      Check(off <= (pass.packed ? 4. * STEP : STEP), false,
+            std::format("{} {} {} Squared Lobe: {:.1e} off {}; byte 51: {:.4f}", stored ? "G2" : "G3", pass.name, squared ? "with" : "without", off,
+                        stored ? "GlossRoughness" : "the lobe of 1 - the G-buffer's gloss", guide[51]));
     }
   }
   std::printf("%s: %d failed\n", failures == 0 ? "ALL PASS" : "FAILED", failures);
