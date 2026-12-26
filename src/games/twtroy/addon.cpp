@@ -76,6 +76,7 @@
 #include "../twwarhammer2/line_sweep_ao.hpp"
 #include "../twwarhammer2/modded_auto_exposure.hpp"
 #include "../twattila/psycho35_settings.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "./shared.h"
 
 constexpr char BUILD_DATE[] = __DATE__;
@@ -2165,6 +2166,7 @@ bool AttachAddon() {
   }
   reshade::get_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).
   SyncEarlyLoad();

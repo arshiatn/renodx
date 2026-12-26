@@ -60,6 +60,7 @@
 #include "./engine_tweaks.hpp"
 #include "./shadow_cascades.hpp"
 #include "../twattila/psycho35_settings.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "./rt_particle_quads_085DDEDD_gs.h"
 #include "./rt_particle_quads_18FE5E2B_gs.h"
 #include "./rt_particle_quads_B5D63E8A_gs.h"
@@ -2910,6 +2911,7 @@ bool AttachAddon() {
 
   // Preset "Off": the game's own look (Rendering Mode SDR, every look slider at the game's value).
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, &ApplySdrPreset);
+  twattila::reshade_addons::TurnOffOnce();
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).
   SyncEarlyLoad();

@@ -59,6 +59,7 @@
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/psycho35_settings.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "../twattila/screen_space_shadows.hpp"
 #include "../twattila/test_hooks.hpp"
 #include "../twattila/water_effects.hpp"
@@ -3997,6 +3998,7 @@ bool AttachAddon() {
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
 
   // An earlier version's changed audio memory left this addon in ReShade.ini's early load list: taken out.
   twattila::engine_tests::SyncEarlyLoad(addon_module_handle, engine_tests);

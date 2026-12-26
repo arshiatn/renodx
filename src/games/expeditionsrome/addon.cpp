@@ -45,6 +45,7 @@
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/reflex.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "./dlss_graphics.hpp"
 #include "./shared.h"
 
@@ -682,6 +683,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::present>(OnPresent);
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
   // Scripted runs (RENODX_TW_SET / SHOT / PROFILE, twattila/test_hooks.hpp): nothing without them.
   twattila::test_hooks::Install(&settings, true, "[Rome]");
   // A DirectX 12 start that neither of the two above names: no constants of ours in its root signatures.

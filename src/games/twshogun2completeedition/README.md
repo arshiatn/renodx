@@ -9,6 +9,9 @@
 - Fixed: with the game's own DLSS, frame generation off and every ray-traced effect off, the video memory of the add-on's DLSS, FSR
   or XeSS is given back. Before, it stayed taken until the game was restarted. (Not run in game.)
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All

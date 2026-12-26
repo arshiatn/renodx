@@ -61,6 +61,7 @@
 #include "../twwarhammer2/shadow_cascades.hpp"
 #include "../twwarhammer2/sun_ambient.hpp"
 #include "../twattila/psycho35_settings.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "./shared.h"
 #include "../twattila/frame_gamma.hlsli"
 #include "./trace_reads.hpp"
@@ -2764,6 +2765,7 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(6, {"RayTracedUntracedCasters"});
   reshade::get_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).
   SyncEarlyLoad();

@@ -43,6 +43,7 @@
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/reflex.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "./bloom.hpp"
 #include "./dlaa.hpp"
 #include "./fog.hpp"
@@ -1360,6 +1361,7 @@ bool AttachAddon() {
     ApplyResetPreset();
     renodx::utils::settings::UpdateSettings({{"tonemap_type", 0.f}});
   }, &twattila::display_peak::OnPresetChanged);
+  twattila::reshade_addons::TurnOffOnce();
   twattila::test_hooks::Install(&settings, true, "[Divinity 2]");
   // A ray tracing row on at launch: its scene's shaders kept from the start (Specular Occlusion alone is none:
   // rt_scene::SettingsOf drops it).

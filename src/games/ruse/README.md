@@ -5,6 +5,11 @@ FP16 clone of its 8-bit back buffer and presents it through a DX11 HDR swap chai
 HDR setting on: that path renders the 10-bit scene with bloom that the final post (`0x232EB5DF` and its permutations)
 tone maps. The game has no tone mapper of its own; its 8-bit back buffer clips at 1.
 
+## Next release: notes draft
+
+- Changed: at the first start RenoDX turns off ReShade's own add-on **Effect Runtime Sync**, once, from the next game start on:
+  RenoDX does not use it. Turned on again on ReShade's Add-ons page, it stays on. Generic Depth is left as it is. (Not run in game.)
+
 ## Rendering modes
 
 | Mode | Behaviour |

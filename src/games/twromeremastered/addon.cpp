@@ -49,6 +49,7 @@
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/reflex.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "../twattila/test_hooks.hpp"
 #include "./contact_shadows.hpp"
 #include "./dlaa.hpp"
@@ -1644,6 +1645,7 @@ bool AttachAddon() {
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
   // RENODX_TW_SHOT / PROFILE / SET (or renodx_test_hooks.txt next to the exe): scripted runs' rows, timed from the first
   // present.
   twattila::test_hooks::Install(&settings, true, "[Rome Remastered]");

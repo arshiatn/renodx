@@ -46,6 +46,7 @@
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/reflex.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../twattila/rt_scene.hpp"
 #include "../twattila/test_hooks.hpp"
@@ -908,6 +909,7 @@ bool AttachAddon() {
                                               "v35_shadow_contrast", "v35_flare", "v35_saturation", "v35_dechroma", "v35_roll_off",
                                               "v35_gamut_compression", "v35_highlight_saturation", "bloom", "vignette"});
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr, &twattila::display_peak::OnPresetChanged);
+  twattila::reshade_addons::TurnOffOnce();
   // A start without the game's menu would look broken.
   renodx::utils::settings::UpdateSetting("ui_off", 0.f);
   // Scripted runs (RENODX_TW_SET / SHOT, renodx_test_hooks.txt next to the exe): nothing without them.

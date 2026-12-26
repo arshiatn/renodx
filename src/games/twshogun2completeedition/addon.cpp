@@ -76,6 +76,7 @@
 #include "./upscaling.hpp"
 #include "../twattila/reflex.hpp"
 #include "../twattila/psycho35_settings.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "./shared.h"
 #include "./vfx_effects.hpp"
 
@@ -3005,6 +3006,7 @@ bool AttachAddon() {
   twshogun2::vfx_effects::LoadKinds();
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   twattila::draw_dispatch::Use(DLL_PROCESS_ATTACH);

@@ -14,6 +14,12 @@
 - **UI Off (Screenshots)** hides the interface until you turn it off again or start the game anew.
 - **Peak**, **Paper White** (how bright the game is) and **UI** (how bright menus and text are) are separate.
 
+## Next release: notes draft
+
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
+
 **Setup:** turn on HDR in Windows and leave the game's Gamma Correction at its default. Peak follows your display by itself.
 Without an HDR monitor the first start already gives the SDR picture.
 
