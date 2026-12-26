@@ -26,6 +26,7 @@
 //    shader as one of two compiled variants at whole draws, R-641); every distinct draw of the patch must match one.
 //    CONTROL (where 4 holds): the patch at zw 1/3 on the whole overlay has more values past 1e-5 off every variant seen
 //    than any variant gap seen.
+// A row whose pictures (3 to 6) are not right is drawn once more: the driver's first compile of new bytes (see there).
 // Listed: the patch at 33% against the game at 100% (other sites show there too: the ocean's refraction distortion).
 // OVERLAY_GAME=<folder>: that game alone; OVERLAY_DUMP=<hash>: its patched bytes written, nothing drawn.
 // tests.exe <repo> <dumps folder>
@@ -546,7 +547,11 @@ int main(int argc, char** argv) {
     if (std::smatch match; std::regex_search(text, match, std::regex("sun_colour_register = (\\d+);"))) {
       colour_register = std::stoul(match[1]);
     }
-    const bool declare_position = text.find("PatchForwardShadows(SHADOW_READER_SHADERS, true)") != std::string::npos;
+    // PatchForwardShadows' declare_position and end_site, as the add-on gives them.
+    std::smatch forward_form;
+    std::regex_search(text, forward_form, std::regex("PatchForwardShadows\\(SHADOW_READER_SHADERS(, true)?(, true)?\\)"));
+    const bool declare_position = forward_form[1].matched;
+    const bool shadows_end = forward_form[2].matched;
     std::string shadow_block = Block(text, "SHADOW_READER_SHADERS");
     // Attila 64's (forward_shadows.hpp): the battle's waters at their shadow's end, the campaign's sea on the whole of the
     // sun's light; and the particles' two (rt_scene.hpp).
@@ -605,7 +610,7 @@ int main(int argc, char** argv) {
         const bool forward = shadow_block.find(hex) != std::string::npos;
         if (sun != suns.end() || forward) {
           const bool whole_light = forward ? whole_light_block.find(hex) != std::string::npos : Field(*sun, "whole_light", 0) != 0;
-          const bool end_site = forward ? end_site_block.find(hex) != std::string::npos : whole_light;
+          const bool end_site = forward ? shadows_end || end_site_block.find(hex) != std::string::npos : whole_light;
           const auto shadow = ambient_patch::Patch(start, forward, colour_register, forward && (declare_position || end_site), end_site,
                                                    whole_light || (!forward && Field(*sun, "shadowless", 0) != 0), forward ? 0u : Field(*sun, "shadowless_lobe_reads", 0));
           result.steps.push_back(std::string("shadows:") + (shadow.empty() ? "empty" : "patched"));
@@ -700,105 +705,117 @@ int main(int argc, char** argv) {
           notes += std::format(" CHAIN AT 100% {} values not bit-equal", bits);
         }
       }
-      // 3-6: the seed whose one-texel textures reach the overlay.
-      uint32_t seed = 0;
-      Result at100;
-      bool reaches = false;
-      for (; seed < 8 && !reaches; ++seed) {
-        at100 = Run(frame, game_shader.Get(), 1, nullptr, seed, Overlay::SCREEN);
-        reaches =
-            Apart(at100, Run(frame, game_shader.Get(), 1, nullptr, seed, Overlay::OTHER_PICTURE), 1e-6, false) != 0;
-      }
-      --seed;
-      uint64_t bits = 0;
-      Apart(at100, Run(frame, ours.Get(), 1, nullptr, seed, Overlay::SCREEN), 0.0, false, &bits);
-      if (bits != 0) {
-        ok = false;
-        notes += std::format(" 100% NOT THE GAME'S BITS ({})", bits);
-      }
-      // 5. The overlay read through the frame's share: the overlay 3x at zw 1/3 against it whole at zw 1, all else
-      //    alike (point sampling; its rounding on a 3x texture moves a few texels: up to 1% of the values).
-      const auto ours33 = Run(frame, ours.Get(), S, share.data(), seed, Overlay::SCREEN);
-      const auto ours33_whole = Run(frame, ours.Get(), S, share_whole.data(), seed, Overlay::WHOLE);
-      const uint64_t compared = uint64_t{W - 2 * EDGE} * (H - 2 * EDGE) * 4 * frame.targets;
-      const uint64_t mapped = Apart(ours33_whole, ours33, 1e-5, true);
-      const double largest = last_largest;
-      // CONTROL: the patch without the region sites (today's) on the 3x overlay against the same reference.
-      const uint64_t control =
-          Apart(ours33_whole, Run(frame, before_shader.Get(), S, share.data(), seed, Overlay::SCREEN), 1e-5, true);
-      // 6. zw 1 (an overlay not display-sized, OnCommand's size check): the patch gives today's bits, judged by
-      //    tw_test::MatchVariant (zb2_'s 4K run saw EE0E5EA6 99749 values off once). Every distinct draw of the patch
-      //    must bit-match a variant of today's draw; today's is drawn again (inside the 8 tries) until its second
-      //    variant shows, else the row fails (UNPAIRED FLIP).
-      const auto bits_off = [](const Result& draw, const Result& variant) {
+      // The pictures: a row that is not right is drawn a second time, both lines printed. The driver may draw bytes it has never
+      // seen by a first compile of its own for a while (12-26: two rows red in the first run of new bytes, green in every one
+      // after); a wrong patch is wrong both times.
+      const bool codes_ok = ok;
+      const std::string code_notes = notes;
+      for (int start = 1; start <= 2; ++start) {
+        ok = codes_ok;
+        notes = code_notes;
+        // 3-6: the seed whose one-texel textures reach the overlay.
+        uint32_t seed = 0;
+        Result at100;
+        bool reaches = false;
+        for (; seed < 8 && !reaches; ++seed) {
+          at100 = Run(frame, game_shader.Get(), 1, nullptr, seed, Overlay::SCREEN);
+          reaches =
+              Apart(at100, Run(frame, game_shader.Get(), 1, nullptr, seed, Overlay::OTHER_PICTURE), 1e-6, false) != 0;
+        }
+        --seed;
         uint64_t bits = 0;
-        Apart(variant, draw, 0.0, true, &bits);
-        return bits;
-      };
-      const auto values_apart = [](const Result& a, const Result& b) { return Apart(a, b, 1e-5, true); };
-      const auto bit_equal = [](const Result& a, const Result& b) {
-        return a.values.size() == b.values.size()
-               && std::memcmp(a.values.data(), b.values.data(), a.values.size() * sizeof(float)) == 0;
-      };
-      const auto draw_today = [&] {
-        return Run(frame, before_shader.Get(), S, share_whole.data(), seed, Overlay::WHOLE);
-      };
-      const auto draw_patch = [&] { return Run(frame, ours.Get(), S, share_whole.data(), seed, Overlay::WHOLE); };
-      std::vector<Result> variants = {draw_today()};
-      Result whole_pass = ours33_whole;
-      std::vector<Result> patch_draws = {whole_pass};
-      size_t largest_gap = 0;
-      const size_t matched =
-          tw_test::MatchVariant(bits_off, values_apart, bit_equal, draw_today, draw_patch,
-                                std::format("{:08X} zw 1", hash), &variants, &whole_pass, &largest_gap, &patch_draws);
-      const uint64_t whole_bits = bits_off(whole_pass, variants[matched]);
-      const auto unpaired = std::ranges::count_if(patch_draws, [&](const Result& draw) {
-        return std::ranges::none_of(variants, [&](const Result& variant) { return bits_off(draw, variant) == 0; });
-      });
-      // CONTROL: the patch at zw 1/3 on the whole overlay (the share where OnCommand keeps 1): values past 1e-5 (check
-      // 5's tolerance) off every variant, more than any variant gap seen (a flip alone is no CONTROL).
-      const Result third_share = Run(frame, ours.Get(), S, share.data(), seed, Overlay::WHOLE);
-      uint64_t whole_control = UINT64_MAX;
-      for (const Result& variant : variants) {
-        whole_control = std::min(whole_control, values_apart(variant, third_share));
-      }
-      // Listed: the patch at 33% against the game at 100% (other sites' differences show here too: the ocean's
-      // refraction).
-      const uint64_t against_100 = Apart(at100, ours33, 1e-5, true);
-      if (mapped * 100 > compared) {
-        ok = false;
-        notes += std::format(" OVERLAY MAPPING {} OF {} APART", mapped, compared);
-      }
-      if (whole_bits != 0) {
-        ok = false;
-        notes += std::format(" ZW 1 NOT TODAY'S BITS ({})", whole_bits);
-      }
-      if (unpaired != 0 && patch_draws.size() > 1) {
-        ok = false;
-        notes += std::format(" UNPAIRED FLIP ({} of {} patch draws in no variant of today's)", unpaired,
-                             patch_draws.size());
-      }
-      if (reaches) {
-        ++counted;
-        if (control < 10 || control <= 4 * mapped) {
+        Apart(at100, Run(frame, ours.Get(), 1, nullptr, seed, Overlay::SCREEN), 0.0, false, &bits);
+        if (bits != 0) {
           ok = false;
-          notes += " A CONTROL PASSED";
+          notes += std::format(" 100% NOT THE GAME'S BITS ({})", bits);
         }
-        if (whole_control == 0 || whole_control <= largest_gap) {
+        // 5. The overlay read through the frame's share: the overlay 3x at zw 1/3 against it whole at zw 1, all else
+        //    alike (point sampling; its rounding on a 3x texture moves a few texels: up to 1% of the values).
+        const auto ours33 = Run(frame, ours.Get(), S, share.data(), seed, Overlay::SCREEN);
+        const auto ours33_whole = Run(frame, ours.Get(), S, share_whole.data(), seed, Overlay::WHOLE);
+        const uint64_t compared = uint64_t{W - 2 * EDGE} * (H - 2 * EDGE) * 4 * frame.targets;
+        const uint64_t mapped = Apart(ours33_whole, ours33, 1e-5, true);
+        const double largest = last_largest;
+        // CONTROL: the patch without the region sites (today's) on the 3x overlay against the same reference.
+        const uint64_t control =
+            Apart(ours33_whole, Run(frame, before_shader.Get(), S, share.data(), seed, Overlay::SCREEN), 1e-5, true);
+        // 6. zw 1 (an overlay not display-sized, OnCommand's size check): the patch gives today's bits, judged by
+        //    tw_test::MatchVariant (zb2_'s 4K run saw EE0E5EA6 99749 values off once). Every distinct draw of the patch
+        //    must bit-match a variant of today's draw; today's is drawn again (inside the 8 tries) until its second
+        //    variant shows, else the row fails (UNPAIRED FLIP).
+        const auto bits_off = [](const Result& draw, const Result& variant) {
+          uint64_t bits = 0;
+          Apart(variant, draw, 0.0, true, &bits);
+          return bits;
+        };
+        const auto values_apart = [](const Result& a, const Result& b) { return Apart(a, b, 1e-5, true); };
+        const auto bit_equal = [](const Result& a, const Result& b) {
+          return a.values.size() == b.values.size()
+                 && std::memcmp(a.values.data(), b.values.data(), a.values.size() * sizeof(float)) == 0;
+        };
+        const auto draw_today = [&] {
+          return Run(frame, before_shader.Get(), S, share_whole.data(), seed, Overlay::WHOLE);
+        };
+        const auto draw_patch = [&] { return Run(frame, ours.Get(), S, share_whole.data(), seed, Overlay::WHOLE); };
+        std::vector<Result> variants = {draw_today()};
+        Result whole_pass = ours33_whole;
+        std::vector<Result> patch_draws = {whole_pass};
+        size_t largest_gap = 0;
+        const size_t matched =
+            tw_test::MatchVariant(bits_off, values_apart, bit_equal, draw_today, draw_patch,
+                                  std::format("{:08X} zw 1", hash), &variants, &whole_pass, &largest_gap, &patch_draws);
+        const uint64_t whole_bits = bits_off(whole_pass, variants[matched]);
+        const auto unpaired = std::ranges::count_if(patch_draws, [&](const Result& draw) {
+          return std::ranges::none_of(variants, [&](const Result& variant) { return bits_off(draw, variant) == 0; });
+        });
+        // CONTROL: the patch at zw 1/3 on the whole overlay (the share where OnCommand keeps 1): values past 1e-5 (check
+        // 5's tolerance) off every variant, more than any variant gap seen (a flip alone is no CONTROL).
+        const Result third_share = Run(frame, ours.Get(), S, share.data(), seed, Overlay::WHOLE);
+        uint64_t whole_control = UINT64_MAX;
+        for (const Result& variant : variants) {
+          whole_control = std::min(whole_control, values_apart(variant, third_share));
+        }
+        // Listed: the patch at 33% against the game at 100% (other sites' differences show here too: the ocean's
+        // refraction).
+        const uint64_t against_100 = Apart(at100, ours33, 1e-5, true);
+        if (mapped * 100 > compared) {
           ok = false;
-          notes += " THE ZW 1 CONTROL PASSED";
+          notes += std::format(" OVERLAY MAPPING {} OF {} APART", mapped, compared);
         }
+        if (whole_bits != 0) {
+          ok = false;
+          notes += std::format(" ZW 1 NOT TODAY'S BITS ({})", whole_bits);
+        }
+        if (unpaired != 0 && patch_draws.size() > 1) {
+          ok = false;
+          notes += std::format(" UNPAIRED FLIP ({} of {} patch draws in no variant of today's)", unpaired,
+                               patch_draws.size());
+        }
+        if (reaches) {
+          if (control < 10 || control <= 4 * mapped) {
+            ok = false;
+            notes += " A CONTROL PASSED";
+          }
+          if (whole_control == 0 || whole_control <= largest_gap) {
+            ok = false;
+            notes += " THE ZW 1 CONTROL PASSED";
+          }
+        }
+        const bool again = codes_ok && !ok && start == 1;
+        std::printf(
+            "%s; chain %s; overlay %s (seed %u); 33%%: mapping %llu of %llu apart (largest %.3g), CONTROL %llu, zw 1 "
+            "bits %llu (variants %zu, patch draws %zu, largest gap %zu, CONTROL %llu past 1e-5); against 100%% %llu "
+            "(listed): %s%s\n",
+            line.c_str(), old_chain.steps.empty() ? "none" : "kept", reaches ? "counts" : "not reached: listed", seed,
+            static_cast<unsigned long long>(mapped), static_cast<unsigned long long>(compared), largest,
+            static_cast<unsigned long long>(control), static_cast<unsigned long long>(whole_bits), variants.size(),
+            patch_draws.size(), largest_gap, static_cast<unsigned long long>(whole_control),
+            static_cast<unsigned long long>(against_100), ok ? "ok" : again ? "DRAWN AGAIN" : "FAIL", notes.c_str());
+        if (again) continue;
+        counted += reaches ? 1 : 0;
+        failures += ok ? 0 : 1;
+        break;
       }
-      failures += ok ? 0 : 1;
-      std::printf(
-          "%s; chain %s; overlay %s (seed %u); 33%%: mapping %llu of %llu apart (largest %.3g), CONTROL %llu, zw 1 "
-          "bits %llu (variants %zu, patch draws %zu, largest gap %zu, CONTROL %llu past 1e-5); against 100%% %llu "
-          "(listed): %s%s\n",
-          line.c_str(), old_chain.steps.empty() ? "none" : "kept", reaches ? "counts" : "not reached: listed", seed,
-          static_cast<unsigned long long>(mapped), static_cast<unsigned long long>(compared), largest,
-          static_cast<unsigned long long>(control), static_cast<unsigned long long>(whole_bits), variants.size(),
-          patch_draws.size(), largest_gap, static_cast<unsigned long long>(whole_control),
-          static_cast<unsigned long long>(against_100), ok ? "ok" : "FAIL", notes.c_str());
     }
     std::printf("%s: %d overlay rows, %d with the overlay reached, %d with a patch on top, %d failed\n\n", game, rows,
                 counted, chained, failures - game_failures);
