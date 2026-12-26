@@ -216,6 +216,7 @@ static std::optional<Words> Asked(uint32_t kind) {
 
 enum class Place : uint8_t { AMBIENT_OCCLUSION, SUN };
 static void TraceAt(Scene* scene, Place place) {
+  core::internal::runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
   auto* context = scene->context.Get();
   const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 0.f, 1.f};
   context->RSSetViewports(1, &viewport);

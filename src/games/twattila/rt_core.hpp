@@ -898,8 +898,6 @@ static_assert(kept_casters::UNSEEN_FRAMES == PLACE_TURNS * 2);
 // The local lights a frame keeps for the next trace to pick from: all a full POINT_LIGHT_BYTES ring holds (rt_scene.hpp). They
 // come sorted by x: a smaller limit drops every light east of a line over the map, those beside the camera too.
 constexpr size_t MAX_LOCAL_LIGHTS = 32768;
-// Compact draws (bridge v16): the cluster sets made a frame at most (a battle's first frames bring hundreds of meshes).
-constexpr uint32_t MAX_SET_BUILDS = 16;
 // Where a placed grass vertex has its place, UV and sway weight (POSITION0, TEXCOORD0 and COLOR0's alpha, all in slot 0).
 struct GrassLayout {
   UINT place = 0;
@@ -932,6 +930,9 @@ constexpr uint32_t MAX_PLANT_READS = 16;
 // The frames a set waits for its first instance's corners (its triangles' order) before it is made in the index order
 // (a grass patch's clusters each over the whole patch: a 4K harness field with ATN's settings traced 30 ms, sorted 7.6).
 constexpr uint64_t CORNER_FRAMES = 30;
+// The game's thread's milliseconds a picture for a new scene's sets, one mesh at least, until the rays are shown (Runtime::sets_wait) [NV: Donut
+// 6feeeb6 ApplicationBase.cpp:56, TextureCache.cpp:688-705: the render thread's while a scene loads].
+constexpr int64_t SET_MAIN_MS = 20;
 // Record Ray Tracing Profile's length.
 constexpr uint64_t PROFILE_MS = 30000;
 // The helper lets its ray tracing go after this long without a trace request (dlaa_helper/main.cpp IDLE_RELEASE: menus,
@@ -1562,6 +1563,10 @@ struct Runtime {
     uint32_t triangles = 0;
     uint64_t used_frame = 0;
     bool failed = false;  // no set: its triangles captured
+    // No memory for its copies or its index buffer: the frame it is begun anew from, 60 on, twice as far after each further refusal
+    // (3,840 at most) [NV: RTX Remix a437ee8 rtx_geometry_initializer.cpp:192, :218-219]. Its triangles until then.
+    uint64_t ask_frame = 0;
+    uint32_t refusals = 0;
     bool sent = false;
     std::future<SetMaking> making;  // its set on a worker (PrepareClusterSet)
     ComPtr<ID3D11Buffer> corners;  // its first instance's captured corners, copied at a full capture (the set's order)
@@ -1628,7 +1633,8 @@ struct Runtime {
   uint32_t tree_corners = 0;
   uint32_t trunk_vertices = 0;  // swaying trunks' texels (MAX_TRUNK_VERTICES)
   uint32_t set_builds = 0;
-  uint32_t left_out_sets = 0;  // of the frame's left-out draws, those whose mesh began its set or got its corners (Capture)
+  int64_t set_main_ticks = 0;  // the game's thread's time for the frame's new sets: copies, read-backs, buffers (SetMainTicks)
+  int64_t set_main_worst = 0;  // the most of it in a frame since the scene began, while `sets_wait`
   SceneCounts scene;  // this frame's draws, counted while `timed`
   // Since the scene began, counted while `timed`: the first frame with a draw that can be small, the first where each of them was.
   uint64_t first_set_frame = 0;
@@ -1893,8 +1899,11 @@ struct Runtime {
   std::unordered_set<uint64_t> shadow_readers;  // pixel shader << 32 | its draw's vertex shader
   uint64_t traced_frame = UINT64_MAX;     // the frame the visibilities are from
   uint64_t refused_frame = UINT64_MAX;    // the frame whose request the helper refused or was not asked while it opens, or `uncounted_frame`
-  bool masks_wait = false;                // hit_textures' MasksOnTheirWay at the present: this frame's draws keep the game's light
-  uint64_t uncounted_frame = UINT64_MAX;  // the frame the helper traced without the cut-outs' masks: it knows its scene, its picture is not used
+  uint32_t sets_on_way = 0;               // the frame's draws as triangles though they can be small: no cluster set yet, or no room to send it (not the placed: they stand still till then)
+  bool sets_wait = true;                  // from a new scene to its first traced frame without one: its draws keep the game's light (Trace)
+  uint32_t sets_wait_frames = 0;          // its traced frames so far
+  bool masks_wait = false;                // hit_textures' MasksOnTheirWay or `sets_wait` at the present: this frame's draws keep the game's light
+  uint64_t uncounted_frame = UINT64_MAX;  // the frame the helper traced in such a wait: it knows its scene, its picture is not used
   uint64_t occlusion_frame = UINT64_MAX;  // the frame `occlusion` was made in
   uint64_t sun_frame = UINT64_MAX;        // the frame the sun was written in
   uint64_t sun_drawn_frame = UINT64_MAX;  // the last frame the game drew its sun, also without the bridge (RaysShadowTheSun)
@@ -2183,7 +2192,7 @@ inline bool PathsReplaceAmbientNow() {
   return runtime.paths_replace;
 }
 
-// The rays traced this frame or the last; the last alone not while this frame's picture will wait for masks. Under the lock.
+// The rays traced this frame or the last; the last alone not while this frame's picture will wait (masks_wait). Under the lock.
 inline bool TracedLately() {
   return runtime.traced_frame == runtime.frame
          || (!runtime.masks_wait && runtime.traced_frame != UINT64_MAX && runtime.traced_frame + 1 >= runtime.frame);
@@ -3042,14 +3051,23 @@ inline void KeepMasks() {
   std::erase_if(runtime.mask_writes, [&pages](const auto& entry) { return !pages.Holds(entry.first); });
 }
 
+// Where the game's thread's time for new cluster sets is added (CpuTime; null: nobody asks). runtime.mutex held.
+inline int64_t* SetMainTicks() {
+  return (runtime.timed || runtime.sets_wait) ? &runtime.set_main_ticks : nullptr;
+}
+
 // A compact draw's mesh (v16) without its cluster set yet: its index range copied for the CPU (new; Capture copies its
-// first instance's captured corners after), those copies read (two frames on, never waiting; MAX_SET_BUILDS a frame) and
-// its set made on a worker from its triangles in order of place (SortTriangles; MakeClusterSet took up to milliseconds a
-// mesh on the game's busy thread), at a later draw its set and remap index buffer taken. `corners_only`: never made without
-// its corners (a draw left out: they come as soon as the captured buffer has room for one instance). `grass`: placed grass's vertices
+// first instance's captured corners after), those copies read (two frames on, never waiting) and its set made on a worker
+// from its triangles in order of place (SortTriangles; MakeClusterSet took up to milliseconds a mesh on the game's busy
+// thread), at a later draw its set and remap index buffer taken. All of a frame's new meshes at once, however many: rays
+// through a mesh without its set cost many times as much [NV: RTX Remix a437ee8 rtx_blas_build_budget.h:41 "Skinned draws do
+// not wait"; vk_animated_clusters renderer_raytrace_clusters.cpp:466-471]; only while the rays wait for them, past SET_MAIN_MS the
+// others go on in the next picture. `corners_only`: never made without its corners (a draw left out: they come as soon as the
+// captured buffer has room for one instance). `grass`: placed grass's vertices
 // (null: another mesh), copied and read after the indices, so that its set has each triangle once. runtime.mutex held.
 inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3D11Buffer* index_buffer, DXGI_FORMAT format, UINT offset,
                               UINT first_index, UINT index_count, bool corners_only = false, const GrassVertices* grass = nullptr) {
+  const CpuTime timed(SetMainTicks());
   const auto [entry, added] = runtime.cluster_meshes.try_emplace(set_key);
   auto& mesh = entry->second;
   mesh.used_frame = runtime.frame;
@@ -3066,7 +3084,17 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
     }
     mesh = {.used_frame = runtime.frame, .first_frame = runtime.frame};
   }
-  if (mesh.failed || mesh.remap) return;
+  if (mesh.failed || mesh.remap || runtime.frame < mesh.ask_frame) return;
+  static const int64_t most_ticks = [] {
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    return frequency.QuadPart * SET_MAIN_MS / 1000;
+  }();
+  if (runtime.sets_wait && runtime.set_main_ticks > most_ticks) return;
+  const auto refused = [&mesh] {
+    mesh = {.used_frame = runtime.frame, .ask_frame = runtime.frame + (uint64_t{60} << std::min(mesh.refusals, 6u)), .refusals = mesh.refusals + 1,
+            .first_frame = mesh.first_frame};
+  };
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (mesh.making.valid()) {
@@ -3085,9 +3113,12 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
       renodx::utils::log::i(std::format("[Total War] Ray tracing: a mesh of {} triangles is too large for a cluster set ({} bytes, {} at most): captured as triangles.",
                                    set.triangles, set.data.size(), dlaa_bridge::RT_CLUSTER_DATA_BYTES));
     }
-    mesh.failed = set.triangles == 0 || set.data.size() > dlaa_bridge::RT_CLUSTER_DATA_BYTES
-                  || FAILED(device->CreateBuffer(&remap_desc, &remap_data, mesh.remap.GetAddressOf()));
+    mesh.failed = set.triangles == 0 || set.data.size() > dlaa_bridge::RT_CLUSTER_DATA_BYTES;
     if (mesh.failed) return;
+    if (FAILED(device->CreateBuffer(&remap_desc, &remap_data, mesh.remap.GetAddressOf()))) {
+      refused();
+      return;
+    }
     mesh.data = std::move(set.data);
     mesh.vertices = static_cast<uint32_t>(set.remap.size());
     mesh.clusters = set.clusters;
@@ -3180,7 +3211,7 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
     });
   };
   if (mesh.vertex_staging) {
-    if (runtime.frame < mesh.vertices_frame + 2 || runtime.set_builds >= MAX_SET_BUILDS) return;
+    if (runtime.frame < mesh.vertices_frame + 2) return;
     D3D11_MAPPED_SUBRESOURCE mapped_vertices = {};
     const HRESULT read = native->Map(mesh.vertex_staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped_vertices);
     if (read == DXGI_ERROR_WAS_STILL_DRAWING) return;
@@ -3214,9 +3245,12 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
     // An index buffer the GPU may write (stream output, UAVs) can change with no write seen: no set.
     mesh.failed = (format != DXGI_FORMAT_R16_UINT && format != DXGI_FORMAT_R32_UINT) || desc.Usage == D3D11_USAGE_DYNAMIC
                   || (desc.BindFlags & (D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_UNORDERED_ACCESS)) != 0
-                  || first + staging_desc.ByteWidth > desc.ByteWidth
-                  || FAILED(device->CreateBuffer(&staging_desc, nullptr, mesh.staging.GetAddressOf()));
+                  || first + staging_desc.ByteWidth > desc.ByteWidth;
     if (mesh.failed) return;
+    if (FAILED(device->CreateBuffer(&staging_desc, nullptr, mesh.staging.GetAddressOf()))) {
+      refused();
+      return;
+    }
     mesh.indices = index_buffer;
     mesh.first_byte = first;
     mesh.end_byte = first + staging_desc.ByteWidth;
@@ -3227,7 +3261,7 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
     mesh.copied_frame = runtime.frame;
     return;
   }
-  if (runtime.frame < mesh.copied_frame + 2 || runtime.set_builds >= MAX_SET_BUILDS) return;
+  if (runtime.frame < mesh.copied_frame + 2) return;
   if (!mesh.corners && (corners_only || runtime.frame < mesh.copied_frame + CORNER_FRAMES)) return;
   // Its corners (copied with its indices or at a later full capture; not yet read back: the next frame).
   std::vector<std::array<float, 4>> corners;
@@ -3954,7 +3988,11 @@ void Capture(Context& command, const SceneShader& shader) {
   const std::unique_lock lock(runtime.mutex);
   // This draw, or a placed one's swaying copy, in the frame's counts (Runtime::scene).
   const auto count_scene = [&](size_t answer) {
-    if (!runtime.timed || answer == SCENE_NOT_ASKED) return;
+    if (answer == SCENE_NOT_ASKED) return;
+    if (set_state == SET_NOT_YET || (set_state == SET_MADE && !blocks)) {
+      ++runtime.sets_on_way;
+    }
+    if (!runtime.timed) return;
     SceneSum sum = {.draws = 1};
     if (!shader.tessellated) {
       sum.triangles = (placed ? block_triangles : triangles);
@@ -4209,7 +4247,8 @@ void Capture(Context& command, const SceneShader& shader) {
       block_triangles = mesh->second.triangles * draw_instances;
       block_clusters = mesh->second.clusters * draw_instances;
       set_state = SET_MADE;
-    } else if (compactable && !(mesh != runtime.cluster_meshes.end() && mesh->second.failed && mesh->second.rewritten_frame == 0)) {
+    } else if (compactable
+               && !(mesh != runtime.cluster_meshes.end() && (mesh->second.failed || runtime.frame < mesh->second.ask_frame) && mesh->second.rewritten_frame == 0)) {
       set_state = SET_NOT_YET;
     }
     compact = blocks && dynamic;
@@ -4359,6 +4398,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // orders its set's triangles by place).
   const auto copy_corners = [&]([[maybe_unused]] Runtime::ClusterMesh* mesh, [[maybe_unused]] UINT first_vertex) {
     if constexpr (INDEXED) {
+      const CpuTime timed(SetMainTicks());
       const D3D11_BUFFER_DESC corners_desc = {.ByteWidth = arguments.index_count * 16, .Usage = D3D11_USAGE_STAGING,
                                               .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
       if (SUCCEEDED(runtime.objects.device->CreateBuffer(&corners_desc, nullptr, mesh->corners.GetAddressOf()))) {
@@ -4389,23 +4429,9 @@ void Capture(Context& command, const SceneShader& shader) {
           || !objects.capture_outputs[listed_index]) {
         return;
       }
-      // A mesh that begins, or that gets its corners now, takes one of the frame's places [OURS: MAX_SET_BUILDS, the sets'
-      // own limit]: a battle's first frame left out would otherwise make hundreds of staging buffers.
-      const bool corner_room = runtime.captured_vertices + arguments.index_count <= MAX_VERTICES;
-      const auto [entry, added] = runtime.cluster_meshes.try_emplace(set_key);
-      auto& mesh = entry->second;
-      if (added) {
-        mesh.first_frame = runtime.frame;
-        mesh.used_frame = runtime.frame;
-      }
-      const bool takes_place = (mesh.rewritten_frame != 0) ? runtime.frame >= mesh.rewritten_frame + 2
-                                                           : !mesh.remap && !mesh.failed && !mesh.making.valid() && !mesh.corners && (!mesh.staging || corner_room);
-      if (takes_place) {
-        if (runtime.left_out_sets >= MAX_SET_BUILDS) return;
-        ++runtime.left_out_sets;
-      }
       PrepareClusterSet(native, set_key, compact_indices.Get(), index_format, index_offset, arguments.first_index, arguments.index_count, true);
-      if (!mesh.staging || mesh.corners || mesh.rewritten_frame != 0 || !corner_room) return;
+      auto& mesh = runtime.cluster_meshes.at(set_key);
+      if (!mesh.staging || mesh.corners || mesh.rewritten_frame != 0 || runtime.captured_vertices + arguments.index_count > MAX_VERTICES) return;
       ComPtr<ID3D11VertexShader> game_vertex_shader;
       ComPtr<ID3D11GeometryShader> game_geometry_shader;
       ComPtr<ID3D11PixelShader> game_pixel_shader;
@@ -4431,7 +4457,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // Left out here where the tests below could change nothing more: a draw before it told this frame's main view (and carried
   // the address space's chain on), and no cascade's draw takes this one's camera, so its camera and depth would only be read to
   // be dropped [OURS: the same scene; NVIDIA has no form of an add-on's own capture path]. The count may take in a draw those
-  // tests would refuse (the log's alone).
+  // tests would refuse (the log's, and the wait's for the sets: its set is begun here as well).
   if (full_share < SHARE_NAMES.size() && !cascade_draw && !cascade_captures && host.main_view != nullptr
       && runtime.main_view_frame == runtime.frame && !runtime.address_space_capture) {
     leave_out();
@@ -6944,7 +6970,31 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // The first requests of the helper's scene bring the masks: they are traced (the pages and the scene go with them), the game's own
   // light stays on screen, and every history starts at the first frame that counts [NV: PageWriter::MasksOnTheirWay]. A wait that
   // begins inside a frame starts with the next one: this one's AO and sun shadow maps were left out already (TracedLately).
-  const bool counts = traced && (!hit_textures::pages.MasksOnTheirWay() || TracedLately());
+  // The same until every mesh of a new scene is in its small form: rays through loose triangles cost many times as much [NV: donut
+  // ApplicationBase.cpp:54-68, no RenderScene before everything is ready; RTXPT Sample.cpp:1543-1570, every BLAS before the first
+  // picture]. Both at once, as hers: a mesh first drawn while the masks still come is waited for too. Once over it stays over: a new
+  // kind of soldier later in the battle takes no rays away.
+  const bool masks_wait = hit_textures::pages.MasksOnTheirWay();
+  if (traced && runtime.sets_wait) {
+    ++runtime.sets_wait_frames;
+    // Not before the third request [OURS OP-476: her scene is whole from its file]: the first one's draws were captured before its answer told
+    // that the helper takes compact draws (rt_compact_ok, there as TraceScene returns), and a battle's first requests can come before its
+    // soldiers. Without compact draws (an older card or helper) none is ever on its way: open then. Whatever never gets its set holds
+    // the rays back no longer than a mask does [OURS OP-345: its limit; NVIDIA waits without one].
+    const bool ready = runtime.sets_wait_frames >= 3 && runtime.sets_on_way == 0 && !masks_wait;
+    if (ready || runtime.sets_wait_frames >= hit_textures::PROBE_LISTS) {
+      runtime.sets_wait = false;
+      LARGE_INTEGER frequency;
+      QueryPerformanceFrequency(&frequency);
+      renodx::utils::log::i(std::format("[Total War] Ray tracing: the scene's meshes are {} after {} traced pictures: {} small forms, {} draws still as triangles, "
+                                        "at most {:.1f} ms a picture on the game's thread to read them.",
+                                        ready ? "ready" : "not all ready", runtime.sets_wait_frames,
+                                        std::ranges::count_if(std::views::values(runtime.cluster_meshes), [](const auto& mesh) { return mesh.remap != nullptr; }),
+                                        runtime.sets_on_way,
+                                        static_cast<double>(std::max(runtime.set_main_worst, runtime.set_main_ticks)) * 1000.0 / static_cast<double>(frequency.QuadPart)));
+    }
+  }
+  const bool counts = traced && ((!masks_wait && !runtime.sets_wait) || TracedLately());
   runtime.smoke_light_frame = ((counts && smoke_light_ask) ? runtime.frame : UINT64_MAX);
   if (counts && smoke_light_ask) {
     struct SmokeLightView {  // rt_smoke_light.hlsli rt_fog_view
@@ -7012,7 +7062,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (!counts) {
     runtime.refused_frame = runtime.frame;
     if (traced) {
-      NotTraced("the cut-outs' masks are on their way to the helper");
+      NotTraced(masks_wait ? "the cut-outs' masks are on their way to the helper" : "the meshes' small forms are being made");
     } else if (dlaa_bridge::TraceStarting()) {
       // The wait for the masks begins with the scene: its lists are not used up while the helper makes its programs.
       hit_textures::pages.NewScene();
@@ -7579,6 +7629,13 @@ inline void OnMapIndices(reshade::api::device* device, reshade::api::resource re
   OnIndexWrite(device, resource, offset, size, INDEX_MAP);
 }
 
+// The rays' pictures wait for the meshes' cluster sets again (Trace). runtime.mutex held.
+inline void WaitForSets() {
+  runtime.sets_wait = true;
+  runtime.sets_wait_frames = 0;
+  runtime.set_main_worst = 0;
+}
+
 // The scene forgotten (a loading screen, the game's device gone): every mesh captured again, its cluster set made again
 // (the game's index buffers let go now; this frame's sets and compact draws with them: Trace looks their sets up) and its
 // cut-out textures noted again. runtime.mutex held.
@@ -7610,6 +7667,7 @@ inline void ForgetScene() {
   runtime.limit_reads.clear();
   runtime.first_set_frame = 0;
   runtime.all_small_frame = 0;
+  WaitForSets();
 }
 
 // The game's process's video memory as Windows counts it, and the add-on's own part of it by its descriptions (the captured
@@ -8295,6 +8353,8 @@ inline void Update(const Settings& settings) {
     runtime.things.Clear();
     runtime.short_keys.clear();
     hit_textures::pages.NewScene();
+    // Its sets go again, more than one request takes, and a battle loaded behind another window (no ForgetScene) has all new ones.
+    internal::WaitForSets();
     for (auto& [set_key, mesh] : runtime.cluster_meshes) mesh.sent = false;
     if (internal::Enabled() || dlaa_bridge::bridge.ray_tracing) {
 #if defined(_WIN64)
@@ -8444,7 +8504,7 @@ inline void Update(const Settings& settings) {
       }
     }
   }
-  runtime.masks_wait = hit_textures::pages.MasksOnTheirWay();
+  runtime.masks_wait = hit_textures::pages.MasksOnTheirWay() || runtime.sets_wait;
   // Path-Traced Ambient's answer for this frame (PathsReplaceAmbientNow), after a new helper scene's reset; then the
   // published one.
   runtime.paths_replace = runtime.settings.path_ambient && runtime.path_ambient_on && internal::RaysBounceLately();
@@ -8556,7 +8616,7 @@ inline void Update(const Settings& settings) {
       for (size_t reason = internal::MISSING_CAPTURE_LIST; reason <= internal::MISSING_CORNER_ROOM; ++reason) missing_lists.Add(scene.missing[reason][kind]);
     }
     profile.file << std::format("{},{:.2f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{}"
-                                ",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{}\n",
+                                ",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{}\n",
                                 runtime.frame - 1, ms(now.QuadPart - profile.started.QuadPart), ms(now.QuadPart - profile.presented.QuadPart),
                                 ms(costs.capture_ticks - profile.capture_ticks), ms(costs.trace_ticks - profile.trace_ticks),
                                 ms(dlaa_bridge::bridge.answer_ticks - profile.answer_ticks), ms(set_ticks - profile.set_ticks), runtime.set_builds,
@@ -8567,7 +8627,7 @@ inline void Update(const Settings& settings) {
                                 ms(dlaa_bridge::bridge.present_answer_ticks - profile.present_answer_ticks), profile.part_ms[0],
                                 profile.part_ms[1], profile.part_ms[2], profile.part_ms[3], profile.light_order,
                                 ms(costs.torch_di_part_ticks - profile.torch_di_part_ticks),
-                                ms(costs.di_request_ticks - profile.di_request_ticks),
+                                ms(costs.di_request_ticks - profile.di_request_ticks), ms(runtime.set_main_ticks),
                                 static_cast<double>(asked.triangles) / 1.0e6, static_cast<double>(in.triangles) / 1.0e6,
                                 static_cast<double>(asked.small_corners) / 1.0e6,
                                 static_cast<double>(scene.missing_by_set[internal::SET_NOT_YET].triangles) / 1.0e6,
@@ -8881,7 +8941,10 @@ inline void Update(const Settings& settings) {
   runtime.world_vertices = internal::WORLD_BASE;
   runtime.tessellated_draws = 0;
   runtime.unit_room.reset();
-  if (internal::Enabled() && runtime.traced_frame != UINT64_MAX && runtime.traced_frame + internal::SCENE_GONE_FRAMES >= runtime.frame) {
+  // A picture that waits for its scene (uncounted_frame) tells it too: the soldiers out of view come while the game's light still hides
+  // their loose triangles, not with the first pictures of the rays. Never is UINT64_MAX: 0 here.
+  const uint64_t last_traced = std::max(runtime.traced_frame + 1, runtime.uncounted_frame + 1);
+  if (internal::Enabled() && last_traced != 0 && last_traced + internal::SCENE_GONE_FRAMES > runtime.frame) {
     runtime.unit_room = {
         // Past the alpha-tested corners' share a soldier in the picture turns solid (Capture): a limit of the units' like the
         // others. The share of the frame that ended: before the next one's below.
@@ -8900,6 +8963,12 @@ inline void Update(const Settings& settings) {
                                               .clusters = dlaa_bridge::RT_DYNAMIC_CLUSTERS}),
         .left_out = runtime.dynamic_left_out,
     };
+  }
+  // Until a new scene's meshes are small (Trace's wait) its loose triangles fill the room, about four times the texels of their small forms:
+  // that says nothing of the pictures the rays are shown in, and soldier_reach::Next would hold the reach at none for 60 more of them.
+  // All of the reach comes meanwhile [NV: RTXPT Sample.cpp:1543-1570, every mesh of the scene before the first picture, in view or not].
+  if (runtime.unit_room && runtime.sets_wait && (runtime.sets_wait_frames < 3 || runtime.sets_on_way != 0)) {
+    runtime.unit_room = soldier_reach::Room{};
   }
   runtime.dynamic_left_out = false;
   runtime.dynamic_vertices = 0;
@@ -8924,7 +8993,11 @@ inline void Update(const Settings& settings) {
   runtime.tree_corners = 0;
   runtime.trunk_vertices = 0;
   runtime.set_builds = 0;
-  runtime.left_out_sets = 0;
+  if (runtime.sets_wait) {
+    runtime.set_main_worst = std::max(runtime.set_main_worst, runtime.set_main_ticks);
+  }
+  runtime.set_main_ticks = 0;
+  runtime.sets_on_way = 0;
   runtime.scene = {};
   runtime.plant_reads = 0;
   runtime.drawn.clear();
@@ -9133,7 +9206,7 @@ inline void StartProfile() {
   profile.file << "frame,time_ms,frame_ms,capture_ms,trace_ms,answer_wait_ms,set_worker_ms,sets_started,captures,compact_draws,placements,"
                   "new_sets,captured_mtexels,dynamic_mtexels,left_out_mtexels,no_room_mtexels,lights,traced,gpu_frame,gpu_passes_ms,"
                   "gpu_helper_wait_ms,present_pacing_ms,gpu_vertices_ms,gpu_smoke_ms,gpu_positions_ms,gpu_lights_ms,light_order,"
-                  "torch_di_light_draws_ms,torch_di_request_ms,"
+                  "torch_di_light_draws_ms,torch_di_request_ms,set_main_ms,"
                   "asked_mtriangles,in_mtriangles,asked_small_mcorners,missing_no_set,missing_has_set,missing_never,missing_lists,draws_no_set\n";
   profile.end_time = GetTickCount64() + internal::PROFILE_MS;
   QueryPerformanceCounter(&profile.started);
@@ -9169,7 +9242,7 @@ inline std::string Status() {
 }
 
 // This frame's trace from the main view's `depth` (null: the addon wrote the bridge's positions) and `camera` at a pass
-// of the game's (the addons' own hooks); false: not traced (off, already traced this frame), or MasksOnTheirWay.
+// of the game's (the addons' own hooks); false: not traced (off, already traced this frame), or its picture waits (MasksOnTheirWay).
 inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, const Camera& camera) {
   const std::unique_lock lock(internal::runtime.mutex);
   if (!internal::active.load(std::memory_order_relaxed)) return false;

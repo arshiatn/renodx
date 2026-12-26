@@ -30,7 +30,7 @@
 // 11. The small forms of draws left out (R-2512) and what is asked of the rays (R-2542): a. a mesh that never fits gets its set, the
 //    one of a full capture; b. its corners' draw leaves the frame's lists and room and the game's bindings alone; c. a draw that
 //    fits right after has its own corners, as the waiting mesh has; d. room for the small form alone: in from the frame after its
-//    set is taken; e. 16 new meshes a frame at most; f. never a set without its corners; g. other indices written meanwhile: the
+//    set is taken; e. every new mesh of a frame begun in it, however many; f. never a set without its corners; g. other indices written meanwhile: the
 //    set of those; h. a dynamic index buffer: no draw for corners; i. nothing left out: 200 frames as before (a digest);
 //    j. sprite soldiers aren't the units' share; k. asked, in and missing exactly as planted, each share, list and buffer full in
 //    turn; l. placed plants' swaying copies the same; m. the frames to a mesh's first small draw, the report, the profile's columns;
@@ -573,6 +573,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     present();
     const std::unique_lock lock(runtime.mutex);
     ForgetScene();
+    runtime.sets_wait = false;  // No limit by time (SET_MAIN_MS): a slow PC would change the counts of frames.
     runtime.frame += 100;
   };
   const auto held = [&](const Mesh& mesh) -> Runtime::ClusterMesh* {
@@ -782,23 +783,18 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     fresh();
     std::vector<Mesh> many;
     for (uint32_t index = 0; index < 40; ++index) many.push_back(make_mesh(10 + index, 100 + index));
-    size_t begun = 0;
-    size_t most = 0;
     size_t first = 0;
     size_t ready = 0;
     int frames = 0;
     for (; frames < 60 && ready < many.size(); ++frames) {
       fill();
       for (const auto& mesh : many) draw(SOLDIERS_AT, mesh, 2);
-      const auto now = static_cast<size_t>(std::ranges::count_if(many, [&](const Mesh& mesh) { return held(mesh) != nullptr; }));
-      most = std::max(most, now - begun);
-      if (frames == 0) first = now;
-      begun = now;
+      if (frames == 0) first = static_cast<size_t>(std::ranges::count_if(many, [&](const Mesh& mesh) { return held(mesh) != nullptr && held(mesh)->corners; }));
       present();
       ready = static_cast<size_t>(std::ranges::count_if(many, [&](const Mesh& mesh) { const auto* entry = held(mesh); return entry != nullptr && entry->remap && !entry->unsorted; }));
     }
-    expect('e', first == MAX_SET_BUILDS && most <= MAX_SET_BUILDS && ready == many.size(),
-           std::format("40 new meshes: {} begun in the first frame, {} at most a frame, {} made after {} frames", first, most, ready, frames));
+    expect('e', first == many.size() && ready == many.size() && frames <= 6,
+           std::format("40 new meshes: {} begun in the first frame, {} made after {} frames", first, ready, frames));
   }
 
   // f. No room even for one instance's corners, 60 frames.
@@ -1213,7 +1209,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     core::StartProfile();
     const auto profile_path = runtime.profile.path;
     for (int frame = 0; frame < 8; ++frame) {
-      if (frame < 3) runtime.set_builds = MAX_SET_BUILDS;
+      if (auto* entry = held(soldiers[1]); frame == 1 && entry != nullptr) entry->copied_frame = runtime.frame;
       draw(SOLDIERS_AT, soldiers[1], 2);
       if (small_at < 0 && !runtime.compact.empty()) small_at = frame;
       without[frame] = runtime.scene.set_draws[SET_NOT_YET];
@@ -2386,6 +2382,7 @@ static bool SetExchanged(ID3D11Device* device, ID3D11DeviceContext* context, moc
     return (desc.Width == SIDE && desc.Height == SIDE) ? seen : std::vector<uint8_t>{};
   };
 
+  runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
   // T17.
   const auto in_corner = traced_frame(SIDE);
   const auto sized = traced_frame(DRAWN);
@@ -3080,6 +3077,7 @@ int main(int argc, char** argv) {
         runtime.settings.ambient_occlusion = true;
         runtime.frame = 100;
         runtime.traced_frame = 100 - age;
+        runtime.masks_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
         runtime.traced_size = {SIDE, SIDE};
         runtime.objects.traced_ambient = traced.srv;
       }
@@ -3146,6 +3144,7 @@ int main(int argc, char** argv) {
       core::OnSunDraw.template operator()<bounce::SunDraw>(draw);
       draw.callback_data = nullptr;
     };
+    runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
     const float stands_in = after_pass(1, bridge.rt_ambient);
     const bool missed = runtime.traced_frame != runtime.frame && runtime.ambient_frame == runtime.frame;
     {
