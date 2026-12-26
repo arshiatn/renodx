@@ -295,7 +295,7 @@ inline void NoteSolid(ID3D11DeviceContext* native, uint32_t pixel_shader, bool t
   if (depth_state) depth_state->GetDesc(&depth_desc);
   renodx::utils::log::i(std::format("[Total War] Late light: solid shader {:08X} drawn for the first time, {}: target format {}, {}, depth {}.", pixel_shader,
                                     (taken ? "with the rays' sun" : "as the game has it"), static_cast<int>(target_desc.Format),
-                                    (blend_desc.RenderTarget[0].BlendEnable != FALSE ? "blended" : "not blended"),
+                                    (blend_desc.RenderTarget[0].BlendEnable != FALSE ? std::format("blended {}/{}/{}", static_cast<int>(blend_desc.RenderTarget[0].SrcBlend), static_cast<int>(blend_desc.RenderTarget[0].DestBlend), static_cast<int>(blend_desc.RenderTarget[0].BlendOp)) : "not blended"),
                                     (depth_desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL ? "written" : "not written")));
 }
 
