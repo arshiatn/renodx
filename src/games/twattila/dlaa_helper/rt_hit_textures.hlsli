@@ -12,7 +12,11 @@
 
 StructuredBuffer<HitTextureEntry> hit_texture_table : register(t0, space10);
 RWStructuredBuffer<uint> hit_texture_feedback : register(u0, space10);
+#if defined(HIT_MATERIAL_ROOM)
+Texture2D<float4> hit_texture_views[1] : register(t0, space11);  // tests only: a room's materials have no textures (rt_material_hits.hlsli)
+#else
 Texture2D<float4> hit_texture_views[] : register(t0, space11);
+#endif
 
 // `unit_level`: the level a texture of 1 x 1 texel would be read at (the cone's width and the triangle's term), so that one
 // number serves every texture of a material at its own size.

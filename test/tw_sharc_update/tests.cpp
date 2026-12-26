@@ -30,11 +30,15 @@
 //    out leaves the voxels, and that the helper leaves it off while steady light does not keep its mean under it.
 // 9. The sun's size (R-2764) and RTXPT's firefly filter on the sky (R-2780) in the update's three builds: a plate behind a straight
 //    edge, an open floor, an open box.
+// S. A hit's own material (rt_material_slot.hlsli) in the update. The closed ball of stone, leaf or sheet, a sky of 8 outside it: what goes
+//    through comes from that sky, x = (A + 8 B) / (1 - A), A the share of a draw's light from the ball, B from outside; with the shading
+//    normal 50 degrees off its triangle too. And the hit's own light: a plate in the sun and under a torch, from its front and from behind,
+//    over a stone plate's.
 // 0. (alone) Two frames of both loops, the resolve and the reader in the box, under D3D12's debug layer with GPU-based validation: the first
 //    run of a changed shader. No message.
 // Each of `faults` must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <scratch folder> [part 3's triangles, nine
-// floats each; -: made up over a battlefield's size] [parts, all: 123456789] [RTXPT's shader folder, part 9's]
+// floats each; -: made up over a battlefield's size] [parts, all: 123456789S] [RTXPT's shader folder, part 9's]
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -161,8 +165,10 @@ struct Lamps {
   float sun = 0.f;
   float sky = 0.f;
   uint32_t cloth = 0;  // the first triangle of the scene's second mesh, cloth (0: none)
+  bool all_cloth = false;
 };
 constexpr float TORCH_SIZE = 0.25f;
+constexpr float LEAF_LIGHT = 0.38f;  // Light Through Leaves
 constexpr uint32_t THIN = 2u << 16u;  // rt_scene.hlsli RECORD_THIN in a record's third word
 constexpr Lamps DARK;
 constexpr Lamps ONE_TORCH = {.torches = {{{1.f, 1.1f, 1.f, 8.f}}}, .lights = {20.f}, .count = 1};
@@ -275,9 +281,13 @@ class Cache {
     const std::array<std::array<float, 4>, 5> kept = {{{lamps.sky, lamps.sky, lamps.sky, 1.f}, {lamps.sun, lamps.sun, lamps.sun, 1.f}, {}, {0.5f, 0.5f, 0.5f, 1.f}, {}}};
     kept_ = gpu->Buffer(sizeof(kept));
     gpu->Write(kept_.Get(), kept.data(), sizeof(kept));
-    const std::array<std::array<uint32_t, 4>, 2> records = {{{}, {0u, lamps.cloth, THIN, 0u}}};
+    const std::array<std::array<uint32_t, 4>, 2> records = {{{0u, 0u, lamps.all_cloth ? THIN : 0u, 0u}, {0u, lamps.cloth, THIN, 0u}}};
     records_ = gpu->Buffer(sizeof(records));
     gpu->Write(records_.Get(), records.data(), sizeof(records));
+    std::array<float, 16> hits = {};  // rt_hit_materials.hlsli HitFrame
+    hits[12] = LEAF_LIGHT;
+    hit_frame_ = gpu->Buffer(sizeof(hits));
+    gpu->Write(hit_frame_.Get(), hits.data(), sizeof(hits));
     Show({});
   }
   // Another picture, from the next Start on.
@@ -310,6 +320,7 @@ class Cache {
                {"sharc_resolved", {.resource = buffers_[2].Get(), .elements = ENTRIES, .stride = strides_[2]}},
                {"position_pool", {.resource = scene_->positions.Get(), .elements = scene_->words}},
                {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 2}},
+               {"hit_frame", {.resource = hit_frame_.Get(), .elements = 1, .stride = 64}},
                {"light_kept", {.resource = kept_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 5}},
                {"sun", {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}}};
     for (gpu::Pass* pass : {update, resolve}) {
@@ -415,6 +426,7 @@ class Cache {
   ComPtr<ID3D12Resource> sun_;
   ComPtr<ID3D12Resource> kept_;
   ComPtr<ID3D12Resource> records_;
+  ComPtr<ID3D12Resource> hit_frame_;
   gpu::Views tables_;
   gpu::Pass* update_ = nullptr;
   gpu::Pass* resolve_ = nullptr;
@@ -512,11 +524,11 @@ int main(int argc, char** argv) {
   const std::string sharc = argv[4];
   const std::string scratch = argv[5];
   const std::string triangles_file = (argc > 6) ? argv[6] : "-";
-  const std::string parts = (argc > 7) ? argv[7] : "123456789";
+  const std::string parts = (argc > 7) ? argv[7] : "123456789S";
   const std::string rtxpt = (argc > 8) ? argv[8] : "";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
-  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"});
+  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "S"});
   const bool validated = parts == "0";
   if (!validated && parts.find('0') != std::string::npos) gpu::Fail("part 0 (the debug layer) runs alone: -Parts 0");
   if (validated) {
@@ -1673,6 +1685,154 @@ int main(int argc, char** argv) {
       gpu::Pass update = update_of(own_change, REMIX.depth, false, true, files, filter);
       const double share = kept_share(&update);
       Report(!on_filter(share), std::format("fault \"{}\" caught: {:.4f}, worked out before 1", name, share));
+    }
+    std::printf("[%.1f s]\n", seconds());
+  }
+  if (parts.find('S') != std::string::npos) {
+    enum Kind : uint32_t { RIGID = 1, BRANCH = 3, LEAF = 4 };  // rt_material_forms.h MATERIAL_KIND_*
+    struct Material {
+      std::string name;
+      uint32_t kind = RIGID;
+      float base = 0.3f;
+      float opacity = 0.5f;
+      float bent = 0.f;
+      bool cloth = false;
+      bool there = true;
+      // What goes through, of the red light: a leaf's by the forest sample's lobe, 2 pi (0.25 + 0.3) round its far side, at most what the front leaves.
+      double Back() const { return cloth ? base * 0.35 : ((kind == LEAF) ? std::min(base * 0.85 * LEAF_LIGHT * (1.5 - (1.2 * opacity * opacity)) * 2.0 * std::numbers::pi * 0.55, 1.0 - base) : 0.0); }
+      double Front() const { return cloth ? base * 0.65 : base; }
+      double BackShape(double cosine) const { return cloth ? cosine : ((0.25 + (0.75 * std::pow(cosine, 1.5))) / 1.1); }  // pi x the lobe's value
+    };
+    const std::vector<std::string> materials = {"-D", "RT_HIT_MATERIALS", "-D", "HIT_MATERIAL_ROOM=\"" + own + "\\slots.hlsli\""};
+    const auto built = [&](bool by_formula, const std::string& mutant = "") {
+      std::vector<std::string> flags = materials;
+      if (!mutant.empty()) flags.insert(flags.end(), {"-D", mutant});
+      return update_of({}, REMIX.depth, by_formula, true, {}, flags);
+    };
+    const auto set = [&](gpu::Pass* update, const Material& material) {
+      gpu.Set(update, "Slots", "slots_base", material.base);
+      gpu.Set(update, "Slots", "slots_opacity", material.opacity);
+      gpu.Set(update, "Slots", "slots_kind", material.kind);
+      gpu.Set(update, "Slots", "slots_bent", material.bent);
+      gpu.Set(update, "Slots", "slots_there", material.there ? 1u : 0u);
+    };
+    gpu::Pass wide_resolve = resolve_of({}, true);
+    Numbers numbers = REMIX;
+    numbers.too_bright = 0.f;
+
+    constexpr float BENT = 50.f * std::numbers::pi_v<float> / 180.f;
+    constexpr double SKY = 8.0;
+    // The share of a side's lobe that lies past the triangle's plane; the lobe stands `bent` off it. By sums over the half sphere.
+    const auto past_plane = [](const Material& material, bool back) {
+      double past = 0.0;
+      double all = 0.0;
+      for (int y = 0; y < 500; ++y) {
+        const double cosine = (y + 0.5) / 500;
+        const double value = back ? material.BackShape(cosine) : cosine;
+        for (int x = 0; x < 500; ++x) {
+          const double across = std::sqrt(1.0 - (cosine * cosine)) * std::cos(2.0 * std::numbers::pi * (x + 0.5) / 500);
+          all += value;
+          if ((cosine * std::cos(material.bent)) + (across * std::sin(material.bent)) < 0.0) past += value;
+        }
+      }
+      return past / all;
+    };
+    const auto known = [&](const Material& material) {
+      const double front_past = past_plane(material, false);
+      const double back_past = past_plane(material, true);
+      const bool solid = material.Back() == 0.0;  // a solid takes nothing from between the two planes
+      const double inside = (material.Front() * (1.0 - front_past)) + (material.Back() * back_past);
+      const double outside = solid ? 0.0 : ((material.Front() * front_past) + (material.Back() * (1.0 - back_past)));
+      return (inside + (SKY * outside)) / (1.0 - inside);
+    };
+    Cache ball(&gpu, &closed_scene, DARK, true);
+    Cache cloth_ball(&gpu, &closed_scene, {.all_cloth = true}, true);
+    const auto light_of = [&](gpu::Pass* update, const Material& material) {
+      Cache* cache = material.cloth ? &cloth_ball : &ball;
+      cache->Start(update, &wide_resolve, {.sky = static_cast<float>(SKY)}, numbers);
+      set(update, material);
+      settle(cache, numbers.settle);
+      return averaged(cache);
+    };
+    const auto right_ball = [&](double light, const Material& material) { return std::abs((light / known(material)) - 1.0) <= 0.01; };
+    const Material leaf = {.name = "half-open leaves", .kind = LEAF};
+    const Material bent_leaf = {.name = "half-open leaves, their normals 50 degrees off", .kind = LEAF, .bent = BENT};
+    const Material bright_leaf = {.name = "bright leaves, held to what arrives", .kind = LEAF, .base = 0.8f};
+    const Material trunk = {.name = "trunks (BRANCH)", .kind = BRANCH, .base = 0.5f};
+    const Material flag = {.name = "cloth of a thin record", .base = 0.8f, .cloth = true};
+    Material unknown = flag;
+    unknown.name += ", its material not known";
+    unknown.there = false;
+    gpu::Pass shaded = built(true);
+    for (const Material& material : {Material{.name = "stone", .base = 0.5f}, Material{.name = "stone, its normals 50 degrees off", .base = 0.5f, .bent = BENT}, leaf, bent_leaf, bright_leaf, trunk, flag, unknown}) {
+      const double light = light_of(&shaded, material);
+      Report(right_ball(light, material), std::format("a ball of {}: {:.4f}, known {:.4f} ({:+.2f} %)", material.name, light, known(material), 100 * ((light / known(material)) - 1.0)));
+    }
+    for (const auto& [mutant, material] : {std::pair<const char*, Material>{"MUTANT_SLOT_UPDATE_EARLY", leaf},
+                                           {"MUTANT_SLOT_LEAF_SIDE", bent_leaf},
+                                           {"MUTANT_SLOT_LEAF_UNBOUND", bright_leaf},
+                                           {"MUTANT_SLOT_BRANCH_LEAF", trunk}}) {
+      gpu::Pass update = built(true, mutant);
+      const double light = light_of(&update, material);
+      Report(!right_ball(light, material), std::format("fault {} caught, a ball of {}: {:.4f} for {:.4f}", mutant, material.name, light, known(material)));
+    }
+    {
+      // Flags are among the rigid models: by its kind this one is solid.
+      gpu::Pass update = built(true, "MUTANT_SLOT_SHEET_BY_KIND");
+      const double light = light_of(&update, flag);
+      Report(!right_ball(light, flag), std::format("fault MUTANT_SLOT_SHEET_BY_KIND caught, a ball of {}: {:.4f} for {:.4f}", flag.name, light, known(flag)));
+    }
+
+    // The hit's own light: a plate of 0.1 m, 1.05 m ahead, its own light in its voxels. Light from its front comes from (0, 0, -1).
+    constexpr float PLATE = 1.05f;
+    const std::vector<Triangle> plate = {Triangle{Vector{-0.05f, -0.05f, PLATE}, Vector{0.05f, -0.05f, PLATE}, Vector{0.05f, 0.05f, PLATE}}, Triangle{Vector{-0.05f, -0.05f, PLATE}, Vector{0.05f, 0.05f, PLATE}, Vector{-0.05f, 0.05f, PLATE}}};
+    const Scene plate_scene = BuildScene(&gpu, plate);
+    Numbers whole = numbers;
+    whole.flags = SHARC_WHOLE_LIGHT;
+    struct Light {
+      std::string name;
+      Lamps lamps;
+      Vector toward;
+    };
+    const auto sun = [](const std::string& name, const Vector& toward) { return Light{name, {.to_sun = toward, .sun = 1.f}, toward}; };
+    const auto torch = [](const std::string& name, float side) { return Light{name, {.torches = {{{0.f, 0.f, PLATE + side, 8.f}}}, .lights = {20.f}, .count = 1}, {0.f, 0.f, side}}; };
+    const Light sun_front = sun("the sun before it", {0.f, 0.f, -1.f});
+    const Light sun_behind = sun("the sun behind it", {0.f, 0.f, 1.f});
+    const Light sun_low = sun("the sun behind it, 60 degrees off", {0.8660254f, 0.f, 0.5f});
+    const Light sun_between = sun("the sun between its two normals", {-0.8660254f, 0.f, -0.5f});
+    const Light torch_front = torch("a torch before it", -1.f);
+    const Light torch_behind = torch("a torch behind it", 1.f);
+    const auto lit = [&](gpu::Pass* update, const Light& light, const Material& material) {
+      Lamps lamps = light.lamps;
+      lamps.all_cloth = material.cloth;
+      Cache cache(&gpu, &plate_scene, lamps, true);
+      cache.Start(update, &wide_resolve, {}, whole);
+      set(update, material);
+      settle(&cache, 100);
+      return Mean(cache.Read());
+    };
+    // Over the stone plate's in the same lamp from the front: the slot's value over the stone's 0.5.
+    const auto share_of = [](const Light& light, const Material& material) {
+      const Vector normal = {std::sin(material.bent), 0.f, -std::cos(material.bent)};
+      const double cosine = Dot(normal, light.toward);
+      return ((cosine > 0.0) ? (material.Front() * cosine) : (material.Back() == 0.0 ? 0.0 : (material.Back() * material.BackShape(-cosine)))) / 0.5;
+    };
+    const Material stone = {.name = "stone", .base = 0.5f};
+    gpu::Pass lamps_update = built(false);
+    const double by_sun = lit(&lamps_update, sun_front, stone);
+    const double by_torch = lit(&lamps_update, torch_front, stone);
+    Report(by_sun > 0.0 && by_torch > 0.0, std::format("the stone plate is lit: the sun {:.4f}, a torch {:.4f}", by_sun, by_torch));
+    const auto share = [&](gpu::Pass* update, const Light& light, const Material& material) { return lit(update, light, material) / ((light.lamps.count > 0) ? by_torch : by_sun); };
+    const auto right_share = [&](double found, const Light& light, const Material& material) { return std::abs(found - share_of(light, material)) <= std::max(0.01 * share_of(light, material), 1e-4); };
+    for (const auto& [light, material] : {std::pair<Light, Material>{sun_behind, stone}, {torch_behind, stone}, {sun_front, leaf}, {sun_behind, leaf}, {sun_low, leaf}, {sun_between, bent_leaf}, {torch_front, leaf}, {torch_behind, leaf},
+                                          {sun_front, flag}, {sun_behind, flag}, {sun_low, flag}, {torch_behind, flag}, {sun_behind, unknown}}) {
+      const double found = share(&lamps_update, light, material);
+      Report(right_share(found, light, material), std::format("a plate of {}, {}: {:.4f} of the stone's in front, known {:.4f}", material.name, light.name, found, share_of(light, material)));
+    }
+    for (const auto& [mutant, light, material] : {std::tuple<const char*, Light, Material>{"MUTANT_SLOT_START_FRONT", sun_behind, leaf}, {"MUTANT_SLOT_START_FRONT", torch_behind, leaf}, {"MUTANT_SLOT_LEAF_SIDE", sun_between, bent_leaf}}) {
+      gpu::Pass update = built(false, mutant);
+      const double found = share(&update, light, material);
+      Report(!right_share(found, light, material), std::format("fault {} caught, a plate of {}, {}: {:.4f} for {:.4f}", mutant, material.name, light.name, found, share_of(light, material)));
     }
     std::printf("[%.1f s]\n", seconds());
   }

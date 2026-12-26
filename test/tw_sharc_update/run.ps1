@@ -4,9 +4,9 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxdi: RTXDI-Library's root, -Sharc: SHaRC 1.8.3's (build\downloads'
 # extracted), -Rtxpt: RTXPT 303b408a's. -Triangles: part 3's, nine floats each ('-': made up). -Out: the test program's folder.
 # On the graphics card, under a shared ticket of tools/tw's GPU lock. -Step build (inside build_lock), then -Step run, so no
-# build slot waits for the card; without it both. -Parts: some of the nine parts alone, e.g. 34; 0 (the debug layer) in a run of its own.
+# build slot waits for the card; without it both. -Parts: some of the ten parts alone, e.g. 34 or S (hits' materials); 0 (the debug layer) in a run of its own.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Sharc = '', [string]$Rtxpt = '', [string]$Out = '', [string]$Triangles = '-',
-      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '123456789', [int]$Seconds = 230)
+      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '123456789S', [int]$Seconds = 300)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'
