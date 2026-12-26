@@ -11570,7 +11570,7 @@ class RtScene12 {
   // patch an instance: ATN's second profile placed up to 126 K; 524,288 since 262,144 ran out in ATN's 2026-11-01 stress
   // battle: 70-184 K placed a frame, the kept ones past the limit left out, others each frame: shadows flickering).
   static constexpr UINT MAX_INSTANCES = 524288;
-  // Their room at first, a quarter of that (57 MB, not 227): enough for menus, the campaign and small battles [OURS: the number; NVIDIA's first
+  // Their room at first, a quarter of that (57 MB, not 227): enough for menus, the campaign and small battles [OURS OP-522: the number; NVIDIA's first
   // room is the first frame's own count, and a set is made before it].
   static constexpr UINT PLACED_START = 131072;
   static constexpr UINT TRANSFER_VERTICES = dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_TRANSFER_HEIGHT;
@@ -27029,7 +27029,7 @@ class RtScene12 {
   uint64_t video_room_last_ = UINT64_MAX;  // the last request's reading (ReadVideoRoom)
   bool low_memory_ = false;                // 8 GB or less: BuildFlags, the hits' textures
   static inline dlaa_bridge::ShortMemory short_memory_;  // the process's: a scene that gives up or is lost would take it along
-  uint64_t memory_read_ms_ = 0;  // when Trace asks for it again
+  uint64_t memory_read_ms_ = 0;                          // when Trace asks for it again
   bool memory_short_said_ = false;
   ComPtr<ID3D12Resource> tlas_scratch_;
   ComPtr<ID3D12Resource> records_;
