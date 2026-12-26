@@ -1,16 +1,21 @@
 // Attila's forward shaders whose light is ours to give (forward_rows.h), on the card, each its own program with made-up inputs (R-3372,
-// bar L0). forward_light.exe <folder of the programs, HASH.cso> [plant]. Every SOLID and BLENDED row, 128 x 128 pixels in 64 flat tiles:
+// bars L0 and L4). forward_light.exe <folder of the programs, HASH.cso> [plant]. Every SOLID and BLENDED row, 128 x 128 pixels in 64 flat tiles:
 // (a) what surface_export.hpp's build writes, read back by forward_surface.hlsli's sums = the same registers cut out of the game's own
 //     program (the program up to the record's token, then `mov o0, value; ret`: no line of the build under test), within 1 step;
 //     the alpha = the game's own SV_Target0.w, the depth = SV_Position.z bit for bit;
 // (b) the game's target byte for byte the same;
-// (c) the triangle's normal within 0.1 degrees of the tile's, 1500 m from the origin;
+// (c) the triangle's normal within 0.1 degrees of the tile's, 1500 m from the origin; a far soldier's card has its mark;
 // (d) refused records 0, (e) rows not run 0, each named; a row with under 200 drawn pixels counts as not run;
 // (f) the table is the one TABLE_SUM names: (a) cuts the program at the record's own place, so a wrong place would pass it.
 // The leaves have no target: only their record is held against the program (its checksum).
+// L4, every SOLID row, with its fog and without: lit x v + dark x (1 - v) (late_combine.ps_5_0.hlsl) = the game's own program with v of
+// its sun, the fog in front keeping its own, v 0, 1/4, 1/2 and 1, within 1e-5 (of the light, where that is above 1). `dark` is the build
+// late_light.hpp draws with t49 = 1, made by the add-on's own hook while the game creates the shader; the surface it writes is (a)'s.
+// L7: without the switch the ropes' three shaders alone take part.
 // Plants, each must turn the run red: 1 the normal's register one too high, 2 the normal's token one instruction early, 3 the two
 // normals exchanged by the reader, 4 a record with another row's checksum, 5 the fog's share left out (wiring), 6 the rows of the
-// triangle's normal of a view half as wide (wiring).
+// triangle's normal of a view half as wide (wiring), 7 the fog's sun shadowed too, 8 the dark draw without its t49 (wiring), 9 the far
+// soldier's card taken for a surface.
 
 #include <windows.h>
 
@@ -34,10 +39,20 @@
 #include <numbers>
 #include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
+#include "../../src/games/twattila/screen_space_shadows.hpp"
 #include "../../src/games/twattila/surface_export.hpp"
 #include "../tw_forward_surface.hpp"
+#include "../tw_particle_history/mock_reshade.hpp"
+
+// What an add-on names itself (utils/settings.hpp).
+extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX Forward Light Test";
+// ReShade's part: the module it looks for by its first two exports, and the add-on's log lines.
+extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
 
 namespace {
 
@@ -83,7 +98,7 @@ struct Target {
 };
 Target MakeTarget(DXGI_FORMAT format) {
   Target target;
-  D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET};
+  D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE};
   Require(device->CreateTexture2D(&desc, nullptr, target.texture.GetAddressOf()), "a target");
   Require(device->CreateRenderTargetView(target.texture.Get(), nullptr, target.view.GetAddressOf()), "a target's view");
   desc.Usage = D3D11_USAGE_STAGING;
@@ -239,9 +254,15 @@ Drawn main(uint id : SV_VertexID) {{
   }
   ComPtr<ID3D11ShaderReflection> packed;
   Require(D3DReflect(compiled->GetBufferPointer(), compiled->GetBufferSize(), IID_PPV_ARGS(packed.GetAddressOf())), "a vertex shader's reflection");
+  packed->GetDesc(&desc);
   for (const auto& input : inputs) {
-    D3D11_SIGNATURE_PARAMETER_DESC output = {};
-    if (FAILED(packed->GetOutputParameterDescBySemantic(input.SemanticName, input.SemanticIndex, &output)) || output.Register != input.Register || output.Mask != input.Mask) {
+    bool placed = false;
+    for (UINT at = 0; at < desc.OutputParameters; ++at) {
+      D3D11_SIGNATURE_PARAMETER_DESC output = {};
+      Require(packed->GetOutputParameterDesc(at, &output), "an output");
+      placed = placed || (_stricmp(output.SemanticName, input.SemanticName) == 0 && output.SemanticIndex == input.SemanticIndex && output.Register == input.Register && output.Mask == input.Mask);
+    }
+    if (!placed) {
       std::printf("  %08X: %s%u is not where the pixel shader reads it\n", row.hash, input.SemanticName, input.SemanticIndex);
       return nullptr;
     }
@@ -265,10 +286,23 @@ std::vector<uint8_t> CutAt(std::span<const uint8_t> code, const fr::Value& value
   return twattila::dxbc::Write(code, program);
 }
 
-void Bind(ID3D11ShaderReflection* reflection) {
+// late_light.hpp's dark build of a row, as the add-on makes it while the game creates the shader (screen_space_shadows KeepWholeLight).
+std::vector<uint8_t> DarkBuild(const std::vector<uint8_t>& code, uint32_t hash) {
+  mock::Device game_device;
+  reshade::api::shader_desc shader = {};
+  shader.code = code.data();
+  shader.code_size = code.size();
+  const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::pixel_shader, 1, &shader};
+  twattila::screen_space_shadows::internal::OnCreatePipeline(&game_device, {0}, 1, &subobject);
+  const auto made = twattila::screen_space_shadows::WholeLight(hash);
+  return {made.begin(), made.end()};
+}
+
+// `sun`: so much of the sun's colour (lighting_VS_PS's second row). Without `fog` the two numbers that bring it are 0.
+void Bind(ID3D11ShaderReflection* reflection, float sun = 1.f, bool fog = true) {
   D3D11_SHADER_DESC desc = {};
   reflection->GetDesc(&desc);
-  static std::map<std::pair<UINT, UINT>, ComPtr<ID3D11Buffer>> buffers;
+  static std::map<std::tuple<UINT, UINT, float, bool, bool>, ComPtr<ID3D11Buffer>> buffers;
   static ComPtr<ID3D11SamplerState> smooth;
   static ComPtr<ID3D11SamplerState> compared;
   if (!smooth) {
@@ -285,7 +319,9 @@ void Bind(ID3D11ShaderReflection* reflection) {
       D3D11_SHADER_BUFFER_DESC size = {};
       reflection->GetConstantBufferByName(bound.Name)->GetDesc(&size);
       const UINT rows = (size.Size + 15) / 16;
-      auto& buffer = buffers[{bound.BindPoint, rows}];
+      const bool light = std::string_view(bound.Name) == "lighting_VS_PS";
+      const bool no_fog = std::string_view(bound.Name) == "fog_VS_PS" && !fog;
+      auto& buffer = buffers[{bound.BindPoint, rows, (light ? sun : -1.f), light, no_fog}];
       if (!buffer) {
         std::vector<float> values(size_t{rows} * 4);
         for (size_t value = 0; value < values.size(); ++value) values[value] = 0.05f + (0.9f * Random(static_cast<uint32_t>(value) + (bound.BindPoint * 4096u) + 31u));
@@ -294,6 +330,12 @@ void Bind(ID3D11ShaderReflection* reflection) {
           std::ranges::copy(EYE, values.begin());
           if (rows > 34) std::ranges::copy(std::array{-1e9f, -1e9f, 1e9f, 1e9f}, values.begin() + 136);
         }
+        if (light) {
+          // The way of the sun's light, against the made-up normals, whose parts are above 0.
+          for (size_t axis = 1; axis < 4; ++axis) values[axis] = -values[axis];
+          for (size_t channel = 4; channel < 7; ++channel) values[channel] *= sun;
+        }
+        if (no_fog) values[5] = values[8] = 0.f;
         buffer = MakeBuffer(values, D3D11_BIND_CONSTANT_BUFFER);
       }
       context->PSSetConstantBuffers(bound.BindPoint, 1, buffer.GetAddressOf());
@@ -335,12 +377,20 @@ struct Bar {
 int main(int count, char** words) {
   if (count < 2) Stop("the folder of the programs is missing");
   plant = (count > 2 ? std::atoi(words[2]) : 0);
+  if (!std::ranges::is_permutation(se::Shaders(), se::ROPES)) Stop("L7: without the switch other shaders than the ropes' take part");
+  SetEnvironmentVariableA("RENODX_TW_FORWARD_LIGHT", "1");
+  twattila::screen_space_shadows::KeepWholeLight(se::Shaders());
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
   Require(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()), "the card");
   MakeCorners();
   const Target game_target = MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT);
   const Target material = MakeTarget(se::FORMATS[se::MATERIAL]);
   const Target drawn = MakeTarget(se::FORMATS[se::DRAWN]);
+  const Target all_shadow = MakeTarget(DXGI_FORMAT_R8_UNORM);
+  ComPtr<ID3D11ShaderResourceView> all_shadow_view;
+  Require(device->CreateShaderResourceView(all_shadow.texture.Get(), nullptr, all_shadow_view.GetAddressOf()), "the full shadow's view");
+  constexpr Float4 ALL_SHADOW = {1.f, 1.f, 1.f, 1.f};
+  context->ClearRenderTargetView(all_shadow.view.Get(), ALL_SHADOW.data());
   const D3D11_VIEWPORT viewport = {.Width = SIDE, .Height = SIDE, .MaxDepth = 1.f};
   const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
   ComPtr<ID3D11RasterizerState> rasterizer;
@@ -373,6 +423,7 @@ int main(int count, char** words) {
   UINT refused = 0;
   UINT not_run = 0;
   UINT failed = 0;
+  UINT least_sun_lit = UINT_MAX;
   std::map<std::string, double> worst;
   std::vector<std::string> flat;
   for (size_t at = 0; at < fr::ROWS.size(); ++at) {
@@ -398,6 +449,7 @@ int main(int count, char** words) {
     }
     if (plant == 4) used.checksum = fr::ROWS[(at + 1) % fr::ROWS.size()].checksum;
     if (plant == 5) used.fog.token = 0;
+    if (plant == 9) used.hash = 0;
     const std::vector<uint8_t> patched = se::AddTargets(code, used);
     if (patched.empty()) {
       ++refused;
@@ -472,8 +524,12 @@ int main(int count, char** words) {
       const UINT x = static_cast<UINT>(pixel % SIDE);
       const UINT y = static_cast<UINT>(pixel / SIDE);
       const Plane plane = TilePlane(((y / TILE) * TILES) + (x / TILE));
-      // ddx_coarse and ddy_coarse of a 2 x 2 block, which never lies over a tile's edge.
-      triangle_apart = std::max(triangle_apart, Angle(read.triangle_normal, plane.normal));
+      if (row.hash == se::FLAT_SOLDIER) {
+        if (read.face != twattila::dxbc::FACE_FLAT_SOLDIER) triangle_apart = 180.;
+      } else {
+        // ddx_coarse and ddy_coarse of a 2 x 2 block, which never lies over a tile's edge.
+        triangle_apart = std::max(triangle_apart, Angle(read.triangle_normal, plane.normal));
+      }
       const double way_x = (((x + 0.5) / SIDE * 2.) - 1.) / FOCAL;
       const double way_y = (1. - ((y + 0.5) / SIDE * 2.)) / FOCAL;
       const double view_depth = plane.along / ((plane.normal[0] * way_x) + (plane.normal[1] * way_y) + plane.normal[2]);
@@ -489,6 +545,62 @@ int main(int count, char** words) {
     }
     bool right = same && depth_right && normal_apart <= 0.01 && triangle_apart <= 0.1;
     std::string line;
+    if (row.row_class == fr::RowClass::SOLID) {
+      const auto dark_shader = PixelShader(plant == 7 ? twattila::screen_space_shadows::internal::Patch(patched, true, 1, true, false, true) : DarkBuild(code, row.hash));
+      if (!dark_shader) {
+        ++refused;
+        std::printf("  %08X refused: no dark build\n", row.hash);
+        continue;
+      }
+      ID3D11ShaderResourceView* const occlusion = (plant == 8 ? nullptr : all_shadow_view.Get());
+      context->PSSetShaderResources(49, 1, &occlusion);
+      const auto dark_in_fog = draw(dark_shader.Get(), true);
+      const auto dark_packed = Read<std::array<uint32_t, 4>>(material);
+      const auto dark_depth = Read<std::array<uint32_t, 2>>(drawn);
+      constexpr std::array<float, 4> SHARES = {0.f, 0.25f, 0.5f, 1.f};
+      std::array<std::vector<Float4>, SHARES.size()> bare;  // the game's own, no fog, so much sun
+      for (size_t share = 0; share < SHARES.size(); ++share) {
+        Bind(reflection.Get(), SHARES[share], false);
+        bare[share] = draw(game.Get(), false);
+      }
+      const auto dark_bare = draw(dark_shader.Get(), false);
+      const auto left_fog = cut(row.fog, 0.f);
+      const bool no_fog_left = std::ranges::all_of(left_fog, [](const Float4& texel) { return texel[0] == 0.f || texel[0] == -7.f || !std::isfinite(texel[0]); });
+      double light_apart = 0.;
+      UINT sun_lit = 0;
+      UINT other_surface = 0;
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        if (wanted[pixel][3] == -7.f) continue;
+        if (dark_packed[pixel] != packed[pixel] || dark_depth[pixel] != depth[pixel]) ++other_surface;
+        bool lit = false;
+        for (size_t channel = 0; channel < 3; ++channel) {
+          const double whole = bare.back()[pixel][channel];
+          const double behind_fog = 1. - std::clamp(double{fog[pixel][0]}, 0., 1.);
+          if (!std::isfinite(whole) || !std::isfinite(double{wanted[pixel][channel]})) continue;
+          lit = lit || whole - bare.front()[pixel][channel] > 1e-3;
+          for (size_t share = 0; share < SHARES.size(); ++share) {
+            const double visible = SHARES[share];
+            const double want = bare[share][pixel][channel];
+            const double want_in_fog = wanted[pixel][channel] - (behind_fog * (whole - want));
+            const double got_bare = (whole * visible) + (dark_bare[pixel][channel] * (1. - visible));
+            const double got_in_fog = (wanted[pixel][channel] * visible) + (dark_in_fog[pixel][channel] * (1. - visible));
+            const double apart = std::max(std::abs(got_bare - want), std::abs(got_in_fog - want_in_fog)) / std::max(1., std::abs(whole));
+            light_apart = std::max(light_apart, std::isfinite(apart) ? apart : 1e9);
+          }
+        }
+        sun_lit += (lit ? 1u : 0u);
+      }
+      ID3D11ShaderResourceView* const none = nullptr;
+      context->PSSetShaderResources(49, 1, &none);
+      worst["light, of 1"] = std::max(worst["light, of 1"], light_apart);
+      least_sun_lit = std::min(least_sun_lit, sun_lit);
+      if (light_apart > 1e-5) line += std::format(" light {:.2e} apart", light_apart);
+      if (sun_lit < 200) line += std::format(" the sun reaches {} pixels alone", sun_lit);
+      if (!no_fog_left) line += " fog where none should be";
+      // A value may round the other way in another build of the program.
+      if (other_surface * 1000 > pixels) line += std::format(" the dark draw's surface differs at {} pixels", other_surface);
+      right = right && light_apart <= 1e-5 && sun_lit >= 200 && no_fog_left && other_surface * 1000 <= pixels;
+    }
     for (const auto& [name, bar] : bars) {
       right = right && bar.apart <= 1.;
       worst[name] = std::max(worst[name], bar.apart);
@@ -513,6 +625,7 @@ int main(int count, char** words) {
   for (const auto& name : flat) std::printf("  flat %s\n", name.c_str());
   std::printf("rows: solid %u of 241, blended %u of 123, leaves %u of 40 (the record alone); refused %u, not run %u, wrong %u\n", run[0], run[1], run[2], refused, not_run, failed);
   const bool passed = run[0] == 241 && run[1] == 123 && run[2] == 40 && refused == 0 && not_run == 0 && failed == 0 && table_sum == TABLE_SUM;
-  std::printf("%s L0\n", (passed ? "PASS" : "FAIL"));
+  std::printf("the sun reaches at least %u pixels of a solid row\n", least_sun_lit);
+  std::printf("%s L0 L4\n", (passed ? "PASS" : "FAIL"));
   return (passed ? 0 : 1);
 }

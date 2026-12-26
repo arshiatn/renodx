@@ -12,7 +12,9 @@
  * C9: no sea inside a ship: the game's stencil volumes and the sea's own test, in the states of the recorded frames.
  * C10: full shadow is the game's own shader without a sun, and the fog in front of the water keeps its sun.
  *   tests.exe <the game's shader files; The Dawnless Days' after a ";"> <src/games/twattila> bars | faults | time
- * Then R1 to R4, the ropes, nets and sail edges (the solid group): its three builds, the game's own bytes, into an RGBA16F texture.
+ * Then R1 to R8, the ropes, nets and sail edges, for the solid group (tw_forward_light has its other 238 shaders): their three builds,
+ * the game's own bytes, into an RGBA16F texture; their own surface by their dark draw (R5), a blended draw (R6), the first frame (R7),
+ * water and ropes in one frame (R8).
  * PLANTED: built with run.ps1's changed copy of late_light.hpp, whose places ask Planted().
  */
 
@@ -378,6 +380,7 @@ struct HostState {
   bool unruled_in_dark = false;   // a fault: the sea's without its rule
   bool fog_in_dark = false;       // a fault: the ropes' or the rivers' with the fog's sun shadowed
   bool bright_in_dark = false;    // a fault: one light read bright
+  bool rows_from_map = false;     // a fault: the frame's places not from the eye
   ID3D11VertexShader* moving_vertex_shader = nullptr;  // a moving draw left its own bound: the game's to put back (object_motion.hpp)
   ID3D11ShaderResourceView* smoke = nullptr;
 };
@@ -454,6 +457,14 @@ void SetCamera(const Camera& camera) {
   std::ranges::copy(open, words.begin() + (34 * 4));
   scene.camera_constants = MakeBuffer<float>(words, D3D11_BIND_CONSTANT_BUFFER);
   scene.vertex_camera = MakeBuffer<float>(std::span<const float>(words).subspan(9 * 4, 16), D3D11_BIND_CONSTANT_BUFFER);
+  // As the wiring hands it on (rt_core.hpp's positions): from the eye, the depth from the far plane.
+  Matrix from_eye = camera.view_projection;
+  for (auto& row : from_eye) {
+    for (size_t axis = 0; axis < 3 && !host_state.rows_from_map; ++axis) row[3] += row[axis] * camera.eye[axis];
+  }
+  for (size_t column = 0; column < 4; ++column) from_eye[2][column] -= from_eye[3][column];
+  const Matrix clip_to_eye = Inverse(from_eye);
+  for (size_t at = 0; at < 16; ++at) host_state.frame.clip_to_eye[at] = static_cast<float>(clip_to_eye[at / 4][at % 4]);
   for (size_t at = 0; at < 3; ++at) host_state.frame.camera[at] = static_cast<float>(camera.eye[at]);
 }
 
@@ -1105,6 +1116,29 @@ std::string BlendingAgainstFloats() {
   return std::format("  from 32-bit floats at most: the game's own draw {:.2f} codes, the module {:.2f}; not the stored ends' mix (each with half its own step) cut once: {}{}", most_want, most_got, not_cut, far_pixels);
 }
 
+// The triangles of `mesh` behind those of `normals`: each one's normal toward the camera, and how far its first corner is.
+void AddTriangles(const Mesh& mesh, std::vector<std::array<double, 3>>* normals, std::vector<double>* distances) {
+  for (size_t at = 0; at < mesh.indices.size(); at += 3) {
+    std::array<std::array<double, 3>, 3> corners;
+    for (size_t corner = 0; corner < 3; ++corner) std::ranges::copy(mesh.vertices[mesh.indices[at + corner]], corners[corner].begin());
+    std::array<double, 3> a, b, normal, to_eye;
+    for (size_t axis = 0; axis < 3; ++axis) a[axis] = corners[1][axis] - corners[0][axis], b[axis] = corners[2][axis] - corners[0][axis], to_eye[axis] = scene.camera.eye[axis] - corners[0][axis];
+    for (size_t axis = 0; axis < 3; ++axis) normal[axis] = (a[(axis + 1) % 3] * b[(axis + 2) % 3]) - (a[(axis + 2) % 3] * b[(axis + 1) % 3]);
+    double length = std::hypot(normal[0], normal[1], normal[2]);
+    if ((normal[0] * to_eye[0]) + (normal[1] * to_eye[1]) + (normal[2] * to_eye[2]) < 0) length = -length;
+    for (double& component : normal) component /= length;
+    normals->push_back(normal);
+    distances->push_back(std::hypot(to_eye[0], to_eye[1], to_eye[2]));
+  }
+}
+// A late surface's texel against a normal, in degrees.
+double DegreesOff(const std::array<int16_t, 4>& texel, const std::array<double, 3>& normal) {
+  std::array<double, 3> got;
+  for (size_t axis = 0; axis < 3; ++axis) got[axis] = std::max(-1.0, texel[axis] / 32767.0);
+  const std::array<double, 3> across = {(got[1] * normal[2]) - (got[2] * normal[1]), (got[2] * normal[0]) - (got[0] * normal[2]), (got[0] * normal[1]) - (got[1] * normal[0])};
+  return std::atan2(std::hypot(across[0], across[1], across[2]), (got[0] * normal[0]) + (got[1] * normal[1]) + (got[2] * normal[2])) * 180.0 / 3.14159265358979;
+}
+
 // C5: the surface drawn exactly where the dark draw wrote; its normal the triangle's within 0.1 degree on 99.9 %; water 2 m to
 // 2000 m away, at the origin and 1500 m from it. `near_wrong`: the share over 0.1 degree nearer than 15 m, in percent.
 Result Surface(const View& view, size_t water, std::array<double, 2> origin, const Hooks& hooks = {}, bool split = false) {
@@ -1131,18 +1165,7 @@ Result Surface(const View& view, size_t water, std::array<double, 2> origin, con
     const auto offset_shader = PixelShader(std::format("uint2 main(float4 position : SV_Position, uint id : SV_PrimitiveID) : SV_Target0 {{ return uint2(id + {}u, 0); }}", normals.size()));
     context->PSSetShader(offset_shader.Get(), nullptr, 0);
     context->DrawIndexedInstanced(static_cast<UINT>(mesh.indices.size()), 1, 0, 0, 0);
-    for (size_t at = 0; at < mesh.indices.size(); at += 3) {
-      std::array<std::array<double, 3>, 3> corners;
-      for (size_t corner = 0; corner < 3; ++corner) std::ranges::copy(mesh.vertices[mesh.indices[at + corner]], corners[corner].begin());
-      std::array<double, 3> a, b, normal, to_eye;
-      for (size_t axis = 0; axis < 3; ++axis) a[axis] = corners[1][axis] - corners[0][axis], b[axis] = corners[2][axis] - corners[0][axis], to_eye[axis] = scene.camera.eye[axis] - corners[0][axis];
-      for (size_t axis = 0; axis < 3; ++axis) normal[axis] = (a[(axis + 1) % 3] * b[(axis + 2) % 3]) - (a[(axis + 2) % 3] * b[(axis + 1) % 3]);
-      double length = std::hypot(normal[0], normal[1], normal[2]);
-      if ((normal[0] * to_eye[0]) + (normal[1] * to_eye[1]) + (normal[2] * to_eye[2]) < 0) length = -length;
-      for (double& component : normal) component /= length;
-      normals.push_back(normal);
-      distances.push_back(std::hypot(to_eye[0], to_eye[1], to_eye[2]));
-    }
+    AddTriangles(mesh, &normals, &distances);
   }
   const auto ids = Read<std::array<uint32_t, 2>>(triangles.texture.Get());
   size_t water_pixels = 0, apart = 0, unknown = 0, wrong = 0, near_pixels = 0, near_wrong = 0;
@@ -1157,11 +1180,7 @@ Result Surface(const View& view, size_t water, std::array<double, 2> origin, con
       ++unknown;
       continue;
     }
-    const auto& normal = normals[id];
-    std::array<double, 3> got;
-    for (size_t axis = 0; axis < 3; ++axis) got[axis] = std::max(-1.0, surface[at][axis] / 32767.0);
-    const std::array<double, 3> across = {(got[1] * normal[2]) - (got[2] * normal[1]), (got[2] * normal[0]) - (got[0] * normal[2]), (got[0] * normal[1]) - (got[1] * normal[0])};
-    const double angle = std::atan2(std::hypot(across[0], across[1], across[2]), (got[0] * normal[0]) + (got[1] * normal[1]) + (got[2] * normal[2])) * 180.0 / 3.14159265358979;
+    const double angle = DegreesOff(surface[at], normals[id]);
     most = std::max(most, angle);
     wrong += angle > 0.1 ? 1 : 0;
     nearest = std::min(nearest, distances[id]);
@@ -1711,7 +1730,7 @@ Result Signatures(std::span<const std::filesystem::path> dumps) {
       wrong += same ? 0 : 1;
     }
   }
-  return {wrong == 0 && inputs == 32, std::format("{} inputs of {} vertex shaders, {} wrong", inputs, shaders.size(), wrong)};
+  return {wrong == 0 && inputs == 28, std::format("{} inputs of {} vertex shaders, {} wrong", inputs, shaders.size(), wrong)};
 }
 
 // The dark draw's build of `code` as the add-on makes it while the game creates the shader: view_share's callback, then
@@ -1792,18 +1811,19 @@ bool MakeWaters(const std::filesystem::path& dumps) {
 
 bool MakeRopes(const std::filesystem::path& dumps) {
   using twattila::screen_space_shadows::internal::Patch;
+  twattila::screen_space_shadows::KeepWholeLight(twattila::surface_export::ROPES);
   for (auto& rope : ropes) {
     std::ifstream file(dumps / std::format("0x{:08X}.{}.cso", rope.pixel_hash, rope.target), std::ios::binary);
     rope.today_code.assign(std::istreambuf_iterator<char>(file), {});
     if (rope.today_code.empty()) return false;
-    // As KeepWholeLight makes it.
-    rope.whole_light_code = Patch(rope.today_code, true, 1, true, true, true);
-    rope.fog_shadowed_code = Patch(rope.today_code, true, 1, true, false, true);
     const auto* row = twattila::surface_export::ExportRow(rope.today_code);
     const auto surface = (row != nullptr ? twattila::surface_export::AddTargets(rope.today_code, *row) : std::vector<uint8_t>{});
-    if (rope.whole_light_code.empty() || rope.fog_shadowed_code.empty() || surface.empty()
+    rope.whole_light_code = CreatedWholeLight(rope.today_code, rope.pixel_hash);
+    rope.fog_shadowed_code = Patch(surface, true, 1, true, false, true);
+    const auto reference = Patch(rope.today_code, true, 1, true, true, true);  // without the surface
+    if (rope.whole_light_code.empty() || rope.fog_shadowed_code.empty() || surface.empty() || reference.empty()
         || FAILED(device->CreatePixelShader(rope.today_code.data(), rope.today_code.size(), nullptr, &rope.today))
-        || FAILED(device->CreatePixelShader(rope.whole_light_code.data(), rope.whole_light_code.size(), nullptr, &rope.whole_light))
+        || FAILED(device->CreatePixelShader(reference.data(), reference.size(), nullptr, &rope.whole_light))
         || FAILED(device->CreatePixelShader(surface.data(), surface.size(), nullptr, &rope.surface))) {
       std::printf("SETUP: %08X not made (whole light %zu, surface %zu bytes)\n", rope.pixel_hash, rope.whole_light_code.size(), surface.size());
       return false;
@@ -1823,6 +1843,9 @@ struct RopeScene {
   ComPtr<ID3D11Buffer> zeros, no_sun;
   ComPtr<ID3D11VertexShader> vertex_shader;
   Mesh net;
+  // LateRope's: its frames, and whether b11 (dxbc.hpp FACE_ROWS_SLOT) was put back.
+  int frames = 0;
+  bool rows_kept = false;
 };
 RopeScene rope_scene;
 void BindRope(int fog, bool sun) {
@@ -1878,22 +1901,37 @@ RopePicture DrawnRope(ID3D11PixelShader* shader, int fog, bool sun, ID3D11Shader
   context->DrawIndexedInstanced(static_cast<UINT>(rope_scene.net.indices.size()), 1, 0, 0, 0);
   return Read<Half4>(rope_scene.light.texture.Get());
 }
-RopePicture LateRope(const Rope& rope, int fog, Pattern pattern, const std::function<void()>& taken = {}) {
+// `before`, `over`: what the game draws before it and after it. A draw that is not taken is drawn in a second frame too: the group's first frame makes its
+// textures alone, which the present clears.
+RopePicture LateRope(const Rope& rope, int fog, Pattern pattern, const std::function<void()>& taken = {}, const std::function<void()>& over = {}, const std::function<void()>& before = {}) {
   Fill(scene.answer_visibility, scene.answer_tint, pattern, false);
-  BindRope(fog, true);
-  ClearRope();
-  host_state.requests = 0;
-  host_state.requested_layer = UINT32_MAX;
-  context->PSSetShader(rope.today.Get(), nullptr, 0);
-  BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
-  const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(rope_scene.net.indices.size()), .instance_count = 1};
-  const bool took = late_light::internal::BeforeDraw(context.Get(), rope.pixel_hash, ROPE_VERTEX_HASH, arguments);
-  if (took && taken) taken();
-  context->DrawIndexedInstanced(arguments.index_count, 1, 0, 0, 0);
-  if (took) late_light::internal::AfterDraw(arguments);
-  // The overlay's targets: the bind ends the group.
-  context->OMSetRenderTargets(1, scene.gbuffer[0].rtv.GetAddressOf(), nullptr);
-  late_light::OnBind(context.Get());
+  bool took = false;
+  for (rope_scene.frames = 0; rope_scene.frames < 2 && !took; ++rope_scene.frames) {
+    BindRope(fog, true);
+    ClearRope();
+    host_state.requests = 0;
+    host_state.requested_layer = UINT32_MAX;
+    if (before) {
+      before();
+      BindRope(fog, true);
+    }
+    context->PSSetShader(rope.today.Get(), nullptr, 0);
+    BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
+    context->PSSetConstantBuffers(twattila::dxbc::FACE_ROWS_SLOT, 1, scene.wind.GetAddressOf());
+    const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(rope_scene.net.indices.size()), .instance_count = 1};
+    took = late_light::internal::BeforeDraw(context.Get(), rope.pixel_hash, ROPE_VERTEX_HASH, arguments);
+    if (took && taken) taken();
+    context->DrawIndexedInstanced(arguments.index_count, 1, 0, 0, 0);
+    if (took) late_light::internal::AfterDraw(arguments);
+    ComPtr<ID3D11Buffer> rows;
+    context->PSGetConstantBuffers(twattila::dxbc::FACE_ROWS_SLOT, 1, &rows);
+    rope_scene.rows_kept = rows == scene.wind;
+    if (over) over();
+    // The overlay's targets: the bind ends the group.
+    context->OMSetRenderTargets(1, scene.gbuffer[0].rtv.GetAddressOf(), nullptr);
+    late_light::OnBind(context.Get());
+    late_light::OnPresent();
+  }
   return Read<Half4>(rope_scene.light.texture.Get());
 }
 // The colours at most `limit` codes apart, the alpha the same.
@@ -1926,8 +1964,8 @@ Result RopeMiddle(const View& view, const Rope& rope, const std::function<void()
   auto result = SameRope(got, want, 2);
   const auto& report = late_light::LastReport(twattila::dlaa_bridge::RT_LATE_SOLID);
   result.pass = result.pass && sun_lit * 10 >= drawn && drawn > 100000 && host_state.requests == 1 && host_state.requested_layer == twattila::dlaa_bridge::RT_LATE_SOLID
-                && report.trigger == late_light::Trigger::BIND && report.draws == 1;
-  result.text += std::format("; {} pixels, {} sun-lit, {} requests of layer {}", drawn, sun_lit, host_state.requests, host_state.requested_layer);
+                && report.trigger == late_light::Trigger::BIND && report.draws == 1 && rope_scene.rows_kept;
+  result.text += std::format("; {} pixels, {} sun-lit, {} requests of layer {}, b11 {}", drawn, sun_lit, host_state.requests, host_state.requested_layer, (rope_scene.rows_kept ? "put back" : "NOT put back"));
   return result;
 }
 // R2: in full shadow the game's own shader without the sun (no fog there), and behind nothing but fog the game's own picture: the
@@ -2048,6 +2086,96 @@ Result RopeSurface(const Rope& rope) {
           std::format("{} pixels: normal {:.5f}, the other values {:.5f}, depth {:.7f} apart at most, {:.0f} pixels of one alone", drawn, most[0], most[1], most[2], most[3])};
 }
 
+// R5: what the helper gets of a solid thing, by its dark draw: a surface exactly where the rope is the last thing drawn (a box stands
+// before a part of it), its normal the triangle's within 0.25 degrees on 99.9 % (from the pixel's own view depth, not the vertices).
+Result RopeFaces(const View& view, std::array<double, 2> origin, const std::function<void()>& taken = {}) {
+  MakeScene(view);
+  BindRope(1, true);  // makes the scene's own net
+  const Mesh net = std::exchange(rope_scene.net, Grid(origin, 1.0, 0.1, 4.0, 40.0, 0.6));
+  const Mesh front = Grid(origin, 1.6, 0.0, 5.0, 12.0, 0.2);
+  SetCamera(MakeCamera({origin[0], 3.0, origin[1]}, 0.2));
+  static const auto black = PixelShader("float4 main(float4 position : SV_Position) : SV_Target0 { return 0; }");
+  LateRope(ropes[0], 1, AllShadow, taken, [&front] {
+    BindMesh(front);
+    context->PSSetShader(black.Get(), nullptr, 0);
+    context->DrawIndexedInstanced(static_cast<UINT>(front.indices.size()), 1, 0, 0, 0);
+  });
+  const auto surface = Read<std::array<int16_t, 4>>(scene.late_surface.texture.Get());
+  // Which triangle each pixel shows: the same draw again, depth EQUAL.
+  const Texture triangles = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET);
+  constexpr std::array<float, 4> NONE = {};
+  context->ClearRenderTargetView(triangles.rtv.Get(), NONE.data());
+  static const auto number = PixelShader("uint2 main(float4 position : SV_Position, uint id : SV_PrimitiveID) : SV_Target0 { return uint2(id + 1, 0); }");
+  BindRope(1, true);
+  context->OMSetRenderTargets(1, triangles.rtv.GetAddressOf(), scene.depth.dsv.Get());
+  context->OMSetDepthStencilState(late_light::internal::objects.same_depth.Get(), 0);
+  context->PSSetShader(number.Get(), nullptr, 0);
+  context->DrawIndexedInstanced(static_cast<UINT>(rope_scene.net.indices.size()), 1, 0, 0, 0);
+  const auto ids = Read<std::array<uint32_t, 2>>(triangles.texture.Get());
+  std::vector<std::array<double, 3>> normals = {{}};
+  std::vector<double> distances = {0.0};
+  AddTriangles(rope_scene.net, &normals, &distances);
+  rope_scene.net = net;
+  size_t pixels = 0, apart = 0, wrong = 0;
+  double most = 0.0;
+  for (UINT y = 0; y < view.height; ++y) {
+    for (UINT x = 0; x < view.width; ++x) {
+      const size_t at = (size_t{y} * WIDTH) + x;
+      const bool drawn = surface[at][3] == 32767;
+      apart += drawn != (ids[at][0] != 0) || (!drawn && surface[at][3] != 0) ? 1 : 0;
+      if (!drawn || ids[at][0] == 0) continue;
+      ++pixels;
+      const double angle = DegreesOff(surface[at], normals[ids[at][0]]);
+      most = std::max(most, angle);
+      wrong += angle > 0.25 ? 1 : 0;
+    }
+  }
+  return {apart == 0 && pixels > 100000 && wrong * 1000 <= pixels, std::format("{} pixels, {} with a surface where no rope is last or none where one is; normal over 0.25 degrees off at {}, at most {:.3f}", pixels, apart, wrong, most)};
+}
+// R6: a solid shader's draw that blends stays the game's own: no request, the picture its own.
+Result RopeBlends() {
+  MakeScene(FULL);
+  constexpr D3D11_BLEND_DESC DESC = {.RenderTarget = {{.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_SRC_ALPHA, .DestBlend = D3D11_BLEND_INV_SRC_ALPHA, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
+                                                       .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL}}};
+  device->CreateBlendState(&DESC, &scene.blend);
+  const auto want = DrawnRope(ropes[0].today.Get(), 1, true, nullptr, nullptr);
+  auto result = SameRope(LateRope(ropes[0], 1, AllShadow), want, 2);
+  const auto& report = late_light::LastReport(twattila::dlaa_bridge::RT_LATE_SOLID);
+  scene.blend.Reset();
+  result.pass = result.pass && report.other_blend == 1 && report.draws == 0 && host_state.requests == 0;
+  result.text += std::format("; {} draws taken, {} left for their blending", report.draws, report.other_blend);
+  return result;
+}
+// R8 (L9, the add-on's half): water and ropes in one frame, each with its own request and its own mix: both pictures as when each is alone.
+Result RopesAndWater() {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
+  const auto ropes_alone = LateRope(ropes[0], 1, Between);
+  const auto water_alone = Late(draws, Between);
+  const auto together = LateRope(ropes[0], 1, Between, {}, {}, [&draws] {
+    DrawLate(draws);
+    late_light::OnReader(context.Get());
+  });
+  const auto water = Read<uint32_t>(scene.light.texture.Get());
+  auto result = SameRope(together, ropes_alone, 2);
+  const auto same_water = Within(water, water_alone, 1);
+  const auto& of_water = late_light::LastReport(twattila::dlaa_bridge::RT_LATE_WATER);
+  const auto& of_ropes = late_light::LastReport(twattila::dlaa_bridge::RT_LATE_SOLID);
+  const bool both = of_water.answered && of_ropes.answered && of_water.frame == of_ropes.frame && host_state.requests == 2;
+  result.pass = result.pass && same_water.pass && both;
+  result.text = std::format("ropes: {}; water: {}; {} requests, {}", result.text, same_water.text, host_state.requests, (both ? "both answered" : "NOT both answered"));
+  return result;
+}
+// R7: the group's first frame only makes its textures, the next one is taken, and every one behind it.
+Result RopeFirst() {
+  late_light::Release();
+  MakeScene(FULL);
+  LateRope(ropes[0], 1, AllShadow);
+  const int first = rope_scene.frames;
+  LateRope(ropes[0], 1, AllShadow);
+  return {first == 2 && rope_scene.frames == 1 && host_state.requests == 1, std::format("taken in frame {}, then in frame {}", first, rope_scene.frames)};
+}
+
 // C2 into the RGBA16F twin the game's light buffer has while the Light Bounce is on: at most 2 codes from the whole-light build drawn
 // once with that t49 / t50 (each of the two stores and the mix's own cut less than a step: v x lit <= the mix, so less than 2 of its
 // steps before its cut), the alpha the game's, nothing changed outside the water.
@@ -2076,8 +2204,10 @@ std::string Changed(const char* file, std::string_view from, std::string_view to
     return text;
   };
   std::string text = read(shader_folder / file);
-  constexpr std::string_view INCLUDE = "#include \"./late_light.hlsli\"";
-  if (const size_t include = text.find(INCLUDE); include != std::string::npos) text.replace(include, INCLUDE.size(), read(shader_folder / "late_light.hlsli"));
+  for (const char* included : {"late_light.hlsli", "forward_surface.hlsli"}) {
+    const std::string line = std::format("#include \"./{}\"", included);
+    if (const size_t include = text.find(line); include != std::string::npos) text.replace(include, line.size(), read(shader_folder / included));
+  }
   const size_t at = text.find(from);
   if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) {
     std::printf("SETUP: a planted fault's place in %s changed: %.*s\n", file, static_cast<int>(from.size()), from.data());
@@ -2103,6 +2233,13 @@ void Ropes() {
   Report("R3", "ropes, no answer in this frame", RopeNoAnswer(ropes[0], HostState::NONE), false);
   Report("R3", "ropes, an answer without a traced pixel", RopeNoAnswer(ropes[0], HostState::ALPHA_0), false);
   Report("R3", "ropes: an answer all in shadow taken for none", RopeNoAnswer(ropes[0], HostState::GIVEN), true);
+  for (const View& view : VIEWS) {
+    Report("R5", std::format("ropes, {}, at the origin", view.name), RopeFaces(view, {0.0, 0.0}), false);
+    Report("R5", std::format("ropes, {}, 1500 m from it", view.name), RopeFaces(view, {1060.66, 1060.66}), false);
+  }
+  Report("R6", "ropes that blend", RopeBlends(), false);
+  Report("R7", "ropes, the first frame", RopeFirst(), false);
+  Report("R8", "ropes and water in one frame", RopesAndWater(), false);
 }
 void RopeFaults() {
   late_light::Release();
@@ -2115,6 +2252,15 @@ void RopeFaults() {
   host_state.fog_in_dark = true;
   Report("R2", "ropes: the fog's sun shadowed too", RopeShadow(ropes[0]), true);
   host_state.fog_in_dark = false;
+  late_light::Release();
+  host_state.rows_from_map = true;
+  Report("R5", "ropes: the frame's places not from the eye", RopeFaces(FULL, {1060.66, 1060.66}), true);
+  host_state.rows_from_map = false;
+  const auto any_depth = PixelShader(Changed("late_unpack.ps_5_0.hlsl", "<= 2.f / 16777216.f", "<= 2.f"));
+  Report("R5", "ropes: their surface where a box stands before them", RopeFaces(FULL, {0.0, 0.0}, [&any_depth] { late_light::internal::objects.unpack = any_depth; }), true);
+  late_light::Release();
+  const auto things_own = PixelShader(Changed("late_unpack.ps_5_0.hlsl", "any(drawn.triangle_normal != 0.f)", "false"));
+  Report("R5", "ropes: the thing's own normal for its triangle's", RopeFaces(FULL, {0.0, 0.0}, [&things_own] { late_light::internal::objects.unpack = things_own; }), true);
   late_light::Release();
 }
 
@@ -2340,6 +2486,10 @@ void Faults() {
   plant("S3", "the old size's textures wait for the next water", 31, OldSize);
   plant("S3", "only another size lets them go", 34, OldSize);
   plant("S3", "the textures kept without water", 35, Unused);
+  plant("R1", "ropes: b11 not put back", 30, [] { return RopeMiddle(FULL, ropes[0]); });
+  plant("R6", "ropes that blend taken", 20, RopeBlends);
+  plant("R7", "ropes: their targets taken before a clear", 19, RopeFirst);
+  plant("R8", "ropes and water as one group", 41, RopesAndWater);
   for (size_t water = SEA; water < waters.size(); ++water) {
     host_state.unruled_in_dark = true;
     Report("S4", std::format("{}: the rule left out", waters[water].name), Orders(water), true);

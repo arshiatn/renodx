@@ -1,17 +1,21 @@
-# Attila's forward shaders whose light is ours to give, each on the card with made-up inputs (tests.cpp's head: bar L0).
-# -Programs: the folder of the shipped programs, HASH.cso; -Plant 1 to 6: a planted fault, the run must be red.
-param([Parameter(Mandatory)][string]$Programs, [int]$Plant = 0, [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [int]$LimitS = 240,
+# Attila's forward shaders whose light is ours to give, each on the card with made-up inputs (tests.cpp's head: bars L0 and L4).
+# -Programs: the folder of the shipped programs, HASH.cso; -Plant 1 to 9: a planted fault, the run must be red. Needs a twattila
+# build's include folder (the embedded shaders): -Include, by default build\twattila.include.
+param([Parameter(Mandatory)][string]$Programs, [int]$Plant = 0, [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [int]$LimitS = 240, [string]$Include = '',
       [string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_light') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))))
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $exe = Join-Path $Out 'forward_light.exe'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$external = Join-Path $repairRoot 'external'
+if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $Out
   # The compiler's messages into compile.log (its warnings on stderr are no failure; its exit code is).
   $ErrorActionPreference = 'Continue'
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$PSScriptRoot\tests.cpp" /Fe:$exe /link d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib 2>&1 |
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations "/I$repairRoot" "/I$Include" "/I$external\reshade" "/I$external\frozen\include" "/I$external\Detours\include" "/I$external\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:$exe /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib 2>&1 |
     ForEach-Object { "$_" } | Out-File (Join-Path $Out 'compile.log') -Encoding utf8
   $compiled = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'

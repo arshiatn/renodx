@@ -3,7 +3,7 @@
 # shaders are compiled here from the tree. -Dumps: the game's shader files (0x<hash>.<target>.cso). -DumpsTdd: The Dawnless Days'.
 # -Fxc: the shader compiler, by default the build's. -OutDir: where the programs are built and run.
 # -Step build / run: one half (the build queue's part, the GPU lock's part). -Which bars / faults: one of the two programs.
-# -Which ropes: the ropes' bars and their three faults alone (by the bars' program).
+# -Which ropes: the ropes' bars and six of their faults alone (by the bars' program).
 # -Which time: the bars' program measures the card's time for the late draws and the mix; a number only with -Quiet (the card alone, no other work on the PC).
 # faults is built with a changed copy of late_light.hpp (clang's file overlay; no file of this tree is written) whose places play
 # a fault while tests.cpp asks for it.
@@ -52,7 +52,7 @@ if ($Step -ne 'run') {
   }
   # The module's pixel shaders beside the build's embedded ones, compiled as CMake's rule does.
   $embedded = "#pragma once`n#include <cstdint>`n#include <span>`n"
-  foreach ($name in 'late_surface', 'late_combine') {
+  foreach ($name in 'late_surface', 'late_unpack', 'late_combine') {
     $code = Join-Path $OutDir "$name.cso"
     & $Fxc (Join-Path $twattila "$name.ps_5_0.hlsl") /T ps_5_0 /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /Gec /nologo /O3 /Qstrip_reflect /E main /Fo $code | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "$name`: fxc failed" }
@@ -70,22 +70,22 @@ if ($Step -ne 'run') {
     @(1, 'if (!frame.shadows_only) return false;', 'if (!Planted(1) && !frame.shadows_only) return false;'),
     @(2, 'if (!frame.traced) return false;', 'if (!Planted(2) && !frame.traced) return false;'),
     @(3, 'if (!frame.occluded) return false;', 'if (!Planted(3) && !frame.occluded) return false;'),
-    @(4, 'if (frame_history::campaign_frames.load(', 'if (!Planted(4) && frame_history::campaign_frames.load('),
+    @(4, 'if (!group.solid && frame_history::campaign_frames.load(', 'if (!Planted(4) && !group.solid && frame_history::campaign_frames.load('),
     @(5, 'if (!frame_history::MainViewport(native)) return false;', 'if (!Planted(5) && !frame_history::MainViewport(native)) return false;'),
     @(6, 'textures.visibility == nullptr ||', '(!Planted(6) && textures.visibility == nullptr) ||'),
     @(7, 'if (light_desc.SampleDesc.Count != 1) return false;', 'if (!Planted(7) && light_desc.SampleDesc.Count != 1) return false;'),
     @(7, 'if (!objects.depth_view) return false;', 'if (!Planted(7) && !objects.depth_view) return false;'),
     @(8, 'if (!enabled) return false;', 'if (!Planted(8) && !enabled) return false;'),
     @(9, 'if (known == VERTEX_SHADERS.end()) return false;', 'if (!Planted(9) && known == VERTEX_SHADERS.end()) return false;'),
-    @(9, '.head = known->head,', '.head = known != VERTEX_SHADERS.end() ? known->head : Head::RIVER,'),
+    @(9, 'head = known->head;', 'head = known != VERTEX_SHADERS.end() ? known->head : Head::RIVER;'),
     @(10, 'if (std::ranges::find(group.light_formats, light_desc.Format) == group.light_formats.end()) return false;', 'if (!Planted(10) && std::ranges::find(group.light_formats, light_desc.Format) == group.light_formats.end()) return false;'),
     @(11, 'if (light_desc.Width != depth_desc.Width || light_desc.Height != depth_desc.Height) return false;',
       'if (!Planted(11) && (light_desc.Width != depth_desc.Width || light_desc.Height != depth_desc.Height)) return false;'),
     @(12, 'if (depth_state_desc.DepthEnable == FALSE ||', 'if (!Planted(12) && depth_state_desc.DepthEnable == FALSE ||'),
     @(12, 'depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL) return false;', '(!Planted(12) && depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL)) return false;'),
     @(13, 'native->ClearUnorderedAccessViewFloat(textures.tint_target, NOT_TRACED.data());', 'if (!Planted(13)) native->ClearUnorderedAccessViewFloat(textures.tint_target, NOT_TRACED.data());'),
-    @(14, "report.blended = blended;`n    host.before_shared_writes(native);", "report.blended = blended;`n    if (!Planted(14)) host.before_shared_writes(native);"),
-    @(14, "host.before_shared_writes(native);`n  // An old answer", "if (!Planted(14)) host.before_shared_writes(native);`n  // An old answer"),
+    @(14, "host.before_shared_writes(native);`n      constexpr", "if (!Planted(14)) host.before_shared_writes(native);`n      constexpr"),
+    @(14, "host.before_shared_writes(native);`n  if (group.solid)", "if (!Planted(14)) host.before_shared_writes(native);`n  if (group.solid)"),
     @(15, 'if (resolved_frames[layer] == frame.number ||', 'if ((!Planted(15) && resolved_frames[layer] == frame.number) ||'),
     @(16, '} else if (report.blended != blended) {', '} else if (!Planted(16) && report.blended != blended) {'),
     @(17, 'if (light != internal::pending.light || depth != internal::pending.depth) {', 'if (Planted(17) || light != internal::pending.light || depth != internal::pending.depth) {'),
@@ -99,13 +99,16 @@ if ($Step -ne 'run') {
     @(27, 'native->GSSetShader(geometry_shader.Get(), nullptr, 0);', 'native->GSSetShader(Planted(27) ? nullptr : geometry_shader.Get(), nullptr, 0);'),
     @(28, 'if (objects.depth_copy) native->CopyResource(', 'if (objects.depth_copy && !Planted(28)) native->CopyResource('),
     @(29, 'native->PSSetShaderResources(OCCLUSION_SLOT, 1, objects.all_shadow.srv.GetAddressOf());', 'native->PSSetShaderResources(OCCLUSION_SLOT, 1, (Planted(29) ? drawn.shadow_views[0] : objects.all_shadow.srv).GetAddressOf());'),
-    @(30, 'native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());', 'if (!Planted(30)) native->PSSetConstantBuffers(CONSTANTS_SLOT, 1, constants.GetAddressOf());'),
+    @(30, 'native->PSSetConstantBuffers(constants_slot, 1, constants.GetAddressOf());', 'if (!Planted(30)) native->PSSetConstantBuffers(constants_slot, 1, constants.GetAddressOf());'),
+    @(19, 'if (group.solid && !own.surface_cleared &&', 'if (!Planted(19) && group.solid && !own.surface_cleared &&'),
+    @(20, 'if (group.solid && (blended ||', 'if (group.solid && ((blended && !Planted(20)) ||'),
+    @(41, 'resolved_frames[late.layer] = late.frame;', 'resolved_frames[late.layer] = late.frame; if (Planted(41)) resolved_frames.fill(late.frame);'),
     @(31, 'if (!frame.shadows_only || frame.textures.depth_target == nullptr ||', 'if (Planted(31)) {} else if (!frame.shadows_only || frame.textures.depth_target == nullptr ||'),
     @(34, '!frame.shadows_only || frame.textures.depth_target == nullptr || frame.textures.width', '(!Planted(34) && (!frame.shadows_only || frame.textures.depth_target == nullptr)) || frame.textures.width'),
     @(35, 'internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number)', 'internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number && !Planted(35))'),
     @(32, '.camera = frame.camera,', '.camera = (Planted(32) ? std::array<float, 3>{} : frame.camera),'),
     @(33, 'objects.surfaces.at(static_cast<size_t>(drawn.head))', 'objects.surfaces.at(Planted(33) ? 0 : static_cast<size_t>(drawn.head))'),
-    @(36, 'if (depth_state_desc.StencilEnable != FALSE &&', 'if (!Planted(36) && depth_state_desc.StencilEnable != FALSE &&'),
+    @(36, 'if (!group.solid && depth_state_desc.StencilEnable != FALSE &&', 'if (!Planted(36) && !group.solid && depth_state_desc.StencilEnable != FALSE &&'),
     @(37, 'host.restore_bindings(native);', 'if (!Planted(37)) host.restore_bindings(native);'),
     @(38, 'depth_state_desc.StencilWriteMask = 0;', 'if (!Planted(38)) depth_state_desc.StencilWriteMask = 0;'),
     @(39, 'depth_state_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;', 'depth_state_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO; if (Planted(39)) depth_state_desc.DepthFunc = D3D11_COMPARISON_EQUAL;'),

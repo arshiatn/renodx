@@ -197,6 +197,7 @@ static mock::CommandList cmd_list;
 static std::string shader_folder;
 static std::string dump_folder;
 static std::string rope_folder;  // 0xDF98CBDF.ps_5_0's .cso and decompiled .hlsl (TestSurface)
+static decltype(om::Shaders::drawn_rows) drawn_rows = nullptr;  // the next Start's
 
 // ---------------------------------------------------------------------------------------------------------------- shaders
 
@@ -508,7 +509,8 @@ static void Start(Host* host, const Row& row, bool follows = true) {
                                  .note_camera = [](ID3D11Buffer*) {
                                    ++noted_cameras;
                                    camera_cut = cut_told;
-                                 }};
+                                 },
+                                 .drawn_rows = drawn_rows};
   om::internal::by_past.store(!host->past_code.empty());
   om::internal::camera_noted_frame.store(UINT64_MAX);
   om::internal::make_view.store(&MakeView);
@@ -4949,7 +4951,8 @@ static void BeginSurfaceFrame(int frame, bool surfaces) {
 //            L1  the game's target, the motion and its depth: 0 bytes changed by the surface's targets;
 //                roughness, albedo, reflectance and specular colour within 1 step of their packed form of the shader's own (its
 //                decompiled first half, compiled again), the normal within 0.01 degrees, the alpha within 1 step of the game's own
-//                in its target, the depth within 2 steps of 24 bits, at the same pixels, none left from the frame before.
+//                in its target, the depth within 2 steps of 24 bits, at the same pixels, none left from the frame before; the
+//                triangle's normal within 0.1 degrees on 99.9 % (CONTROL: none without the camera).
 //            L2  the guides, in the bridge's formats, where the draw is the final surface, its alpha planted at 0.1, 0.5 and 1 in turn over
 //                guides of what stands behind: both albedos and the roughness = behind x (1 - alpha) + the terms in double from that surface x
 //                alpha within 1 step of their format, the normal its own within 1e-3 at every alpha; 0 bytes changed elsewhere (nothing
@@ -4991,6 +4994,8 @@ static void TestSurface() {
   for (size_t index = 0; index < 3; ++index) {
     std::ranges::copy(PLACES[index], vertex.begin() + static_cast<std::ptrdiff_t>((index * host.vertex_stride / 4) + place_at));
   }
+  // Its opacity in thousandths: the game writes the texture's alpha x this.
+  for (size_t index = 0; index < 3; ++index) vertex[((index * host.vertex_stride) + host.vertex_offsets.at("POSITION4")) / 4 + 3] = 700.f;
   const auto vertices = MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data());
   const std::array<Rows, 3> placed = {At(0.0, 1.0, 5.0, 0.3), At(2.0, 1.0, 5.0, 0.3), At(-4.0, 1.0, -8.0)};
   const auto instances = MakeBuffer(sizeof(placed), D3D11_BIND_VERTEX_BUFFER, placed.data());
@@ -5499,6 +5504,59 @@ static void TestSurface() {
     };
     Check(lost_draws[0] == std::array<size_t, 3>{}, "T-SURFACE L8 no tile lost", "cleared at the present: " + text(0) + "; right before the draw: " + text(1));
   }
+  // L1's last value. Its rows stand while rays are traced (the drawn depth of two values) and the host knows the camera; before L7's end.
+  {
+    std::array<double, 3> normal = {};  // of the second frame's triangle, toward its camera
+    double toward = 0.0;
+    std::array<std::array<double, 3>, 3> corners = {};
+    for (size_t corner = 0; corner < 3; ++corner) {
+      for (size_t axis = 0; axis < 3; ++axis) {
+        for (size_t part = 0; part < 4; ++part) corners[corner][axis] += double{placed[1][(axis * 4) + part]} * PLACES[corner][part];
+      }
+    }
+    constexpr std::array<double, 3> EYE = {0.02, 1.5, -20.0};
+    for (size_t axis = 0; axis < 3; ++axis) {
+      const size_t next = (axis + 1) % 3;
+      const size_t last = (axis + 2) % 3;
+      normal[axis] = ((corners[1][next] - corners[0][next]) * (corners[2][last] - corners[0][last])) - ((corners[1][last] - corners[0][last]) * (corners[2][next] - corners[0][next]));
+      toward += normal[axis] * (EYE[axis] - corners[0][axis]);
+    }
+    const double length = std::copysign(std::hypot(normal[0], normal[1], normal[2]), toward);
+    om::internal::active.store(true);
+    om::internal::drawn_depth_format.store(DXGI_FORMAT_R32G32_FLOAT);
+    for (const bool camera_known : {true, false}) {
+      if (camera_known) {
+        drawn_rows = [](ID3D11Buffer*) -> std::optional<std::array<double, 16>> {
+          std::array<double, 16> rows = {};
+          std::ranges::copy(camera_now, rows.begin());
+          return rows;
+        };
+      }
+      start(true);
+      drawn_rows = nullptr;
+      size_t pixels = 0;
+      size_t none = 0;
+      size_t wrong = 0;
+      double most = 0.0;
+      for (const auto& own : read_surface()) {
+        if (own.depth == se::NOT_DRAWN) continue;
+        ++pixels;
+        const auto& got = own.triangle_normal;
+        if (got == std::array<double, 3>{}) {
+          ++none;
+          continue;
+        }
+        const double off = std::acos(std::clamp(((got[0] * normal[0]) + (got[1] * normal[1]) + (got[2] * normal[2])) / length, -1.0, 1.0)) * 180.0 / std::numbers::pi;
+        most = std::max(most, off);
+        wrong += (off > 0.1 ? 1u : 0u);
+      }
+      const bool right = pixels == covered && none == 0 && wrong * 1000 <= pixels;
+      Check(camera_known ? right : none == pixels, (camera_known ? "T-SURFACE L1 the triangle's normal" : "T-SURFACE L1 CONTROL its camera not known: none"),
+            std::format("{} pixels, {} without one, {} over 0.1 degrees off, at most {:.4f}", pixels, none, wrong, most));
+    }
+    om::internal::drawn_depth_format.store(DXGI_FORMAT_R32_FLOAT);
+    om::internal::active.store(false);
+  }
   om::SetSurfaceTargets(false);
   Check(objects.surface.textures[0] == nullptr, "T-SURFACE switched off again: its memory back");
   if (!control_header.empty()) {
@@ -5548,6 +5606,7 @@ static void TestPortrait() {
   std::ranges::generate(noise, random);
   const auto flat = texture(SIDE, SIDE, 1, DXGI_FORMAT_R8G8B8A8_UNORM, noise.data(), SIDE * 4);
   const auto cube = texture(SIDE, SIDE, 6, DXGI_FORMAT_R8G8B8A8_UNORM, noise.data(), SIDE * 4);
+  const auto layers = texture(SIDE, SIDE, 4, DXGI_FORMAT_R8G8B8A8_UNORM, noise.data(), SIDE * 4);
   std::vector<float> numbers(size_t{4096} * 4);
   std::ranges::generate(numbers, [&] { return std::uniform_real_distribution<float>(0.1f, 0.9f)(random); });
   const auto pixel_constants = MakeBuffer(static_cast<UINT>(numbers.size() * 4), D3D11_BIND_CONSTANT_BUFFER, numbers.data());
@@ -5622,8 +5681,10 @@ static void TestPortrait() {
               ID3D11SamplerState* const sampler = ((input.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0 ? compared.Get() : smooth.Get());
               context->PSSetSamplers(slot, 1, &sampler);
             } else {
-              Require(input.Type == D3D_SIT_TEXTURE && (input.Dimension == D3D_SRV_DIMENSION_TEXTURE2D || input.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE), "a figure's input");
-              ID3D11ShaderResourceView* const view = (input.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE ? cube.Get() : flat.Get());
+              const std::map<D3D_SRV_DIMENSION, ID3D11ShaderResourceView*> of_kind = {
+                  {D3D_SRV_DIMENSION_TEXTURE2D, flat.Get()}, {D3D_SRV_DIMENSION_TEXTURE2DARRAY, layers.Get()}, {D3D_SRV_DIMENSION_TEXTURECUBE, cube.Get()}};
+              Require(input.Type == D3D_SIT_TEXTURE && of_kind.contains(input.Dimension), "a figure's input");
+              ID3D11ShaderResourceView* const view = of_kind.at(input.Dimension);
               context->PSSetShaderResources(slot, 1, &view);
             }
           }

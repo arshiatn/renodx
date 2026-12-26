@@ -18,7 +18,8 @@ namespace tw_test {
 struct ForwardSurface {
   float depth = 0.f;  // 0: nothing drawn
   std::array<double, 3> normal = {};
-  std::array<double, 3> triangle_normal = {};
+  std::array<double, 3> triangle_normal = {};  // 0: none, or a mark in its place (`face`)
+  uint32_t face = 0;                           // as written
   std::array<double, 3> albedo = {};
   std::array<double, 3> specular = {};
   double roughness = 0.;
@@ -40,7 +41,8 @@ inline std::array<double, 3> ForwardOctahedron(uint32_t packed) {
 }
 
 inline ForwardSurface UnpackForwardSurface(const std::array<uint32_t, 4>& material, const std::array<uint32_t, 2>& drawn) {
-  ForwardSurface surface = {.depth = std::bit_cast<float>(drawn[0]), .normal = ForwardOctahedron(material[0]), .triangle_normal = ForwardOctahedron(material[1])};
+  ForwardSurface surface = {.depth = std::bit_cast<float>(drawn[0]), .normal = ForwardOctahedron(material[0]), .face = material[1]};
+  if (surface.face != 0u && surface.face < 0xFFFF0000u) surface.triangle_normal = ForwardOctahedron(surface.face);
   surface.albedo = {(material[2] & 2047u) / 2047., ((material[2] >> 11) & 2047u) / 2047., (material[2] >> 22) / 1023.};
   for (size_t part = 0; part < 4; ++part) surface.coded_specular[part] = ((material[3] >> (8 * part)) & 255u) / 255.;
   for (size_t part = 0; part < 3; ++part) surface.specular[part] = std::pow(surface.coded_specular[part], 2.2);
