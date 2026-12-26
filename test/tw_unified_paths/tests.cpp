@@ -1740,6 +1740,7 @@ static bool ShineInPaths(Scene* scene) {
     last([&] { runtime.sun_frame = runtime.frame; });
     refused_kind.store(in.refuse);
     if (in.before_bounce) in.before_bounce();
+    bridge.shared->rt_reflection_flags = 0;  // TraceBounce keeps the guide's bit of the request before it: the words are this one's own
     bool held = true;
     core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), true, &held);
     core::internal::host.guides_written = [] { return true; };
