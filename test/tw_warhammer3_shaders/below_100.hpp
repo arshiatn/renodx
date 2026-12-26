@@ -18,7 +18,8 @@
 //    inside in place of the last drawn texel's middle (at 2227 alone, at 1920 on none).
 // D. THE DEPTH READS: marker, decal and force field at 50% x 33% and at 50%: the bits of the game's shader in a target as large as the view. CONTROL: the
 //    game's own there differ. PLANTED: z and w swapped, the two constants swapped. All five at 100 % (3840 x 2160, 3440 x
-//    1440, 2560 x 1440), three draws each: no pixel apart in all three.
+//    1440, 2560 x 1440), three draws each: no pixel that is apart from two
+//    pictures of the game's in all three.
 // E. THE DRAW: at 100 % the game's own shader is bound (campaign sea, battle water, a river), below it ours, and the game's again after it; a
 //    device's end takes its copies. PLANTED: the viewport one pixel smaller is no 100 %.
 namespace below_100 {
@@ -705,21 +706,27 @@ static void Test(const std::string& pack) {
     const Screen whole = MakeScreen(camera, size, size, Undrawn::FAR_PURPLE);
     for (const uint32_t hash : DEPTH_READS) {
       // Three times, in turn with the game's: four runs of one program had 4,560, 4,256, 960 and 0 pixels of 7973A4E1 apart in a single draw
-      // each, in blocks of 16 (cause open). What the patch does is the same in every draw, so a pixel counts that is apart in all three.
+      // each, in blocks of 16 (cause open). What the patch does is the same in every draw, so a pixel counts that is apart in all three,
+      // from the game's first picture (which may be the odd one) and from the one drawn next.
       const Targets reference = Draw(games[hash], games[hash], hash, camera, whole, 0);
       std::vector<uint8_t> every(size_t{size.width} * size.height, 1);
       std::array<size_t, 3> ours_apart = {};
       std::array<size_t, 3> game_apart = {};
       for (size_t round = 0; round < ours_apart.size(); ++round) {
         const Targets ours = Draw(moved[hash], games[hash], hash, camera, whole, 0);
-        CHECK(ours.size() == reference.size() && !ours.empty(), "%08X at 100 %%: no picture", hash);
+        const Targets again = Draw(games[hash], games[hash], hash, camera, whole, 0);
+        const bool drawn = !ours.empty() && ours.size() == reference.size() && again.size() == reference.size();
+        CHECK(drawn, "%08X at 100 %%: no picture", hash);
         size_t shown = 0;
-        for (size_t pixel = 0; pixel < every.size() && ours.size() == reference.size(); ++pixel) {
+        for (size_t pixel = 0; pixel < every.size() && drawn; ++pixel) {
           bool apart = false;
-          for (size_t slot = 0; slot < ours.size(); ++slot) apart = apart || std::memcmp(&ours[slot][pixel * 4], &reference[slot][pixel * 4], 16) != 0;
-          if (!apart) {
-            every[pixel] = 0;
-          } else if (ours_apart[round]++ % 500 == 0 && shown++ < 6) {
+          bool apart_again = false;
+          for (size_t slot = 0; slot < ours.size(); ++slot) {
+            apart = apart || std::memcmp(&ours[slot][pixel * 4], &reference[slot][pixel * 4], 16) != 0;
+            apart_again = apart_again || std::memcmp(&ours[slot][pixel * 4], &again[slot][pixel * 4], 16) != 0;
+          }
+          if (!apart || !apart_again) every[pixel] = 0;
+          if (apart && ours_apart[round]++ % 500 == 0 && shown++ < 6) {
             std::printf("  round %zu, pixel %zu, %zu:", round, pixel % size.width, pixel / size.width);
             for (size_t slot = 0; slot < ours.size(); ++slot) {
               for (size_t part = 0; part < 4; ++part) std::printf(" %.9g (%.9g)", ours[slot][(pixel * 4) + part], reference[slot][(pixel * 4) + part]);
@@ -727,10 +734,10 @@ static void Test(const std::string& pack) {
             std::printf("\n");
           }
         }
-        game_apart[round] = OtherBits(Draw(games[hash], games[hash], hash, camera, whole, 0), reference, size);
+        game_apart[round] = OtherBits(again, reference, size);
       }
       const size_t other = std::ranges::count(every, uint8_t{1});
-      std::printf("depth behind %08X at 100 %%, %u x %u: %zu pixels not the game's bits in all three draws; in each %zu %zu %zu, the game's own again %zu %zu %zu\n", hash, size.width, size.height, other, ours_apart[0],
+      std::printf("depth behind %08X at 100 %%, %u x %u: %zu pixels not the game's bits in all three draws; apart from its first picture in each %zu %zu %zu, the game's own again %zu %zu %zu\n", hash, size.width, size.height, other, ours_apart[0],
                   ours_apart[1], ours_apart[2], game_apart[0], game_apart[1], game_apart[2]);
       CHECK(other == 0, "%08X at 100 %%: %zu pixels", hash, other);
     }

@@ -6,7 +6,7 @@
   twice as far at 50 %. The campaign's sea, the oceans, the water planes, the plain rivers and the magic water, 20 shaders; in battle
   water and rivers only the colour fringe of the bed was too wide. The bed is also held inside the drawn part of its picture, in all 28
   waters, those of the lowest water setting too: no black or old line at the picture's edges. With the in-game Resolution Scale and with
-  every Upscaling Mode below 100 %. At 100 % the game's own shaders run. To see it: the campaign's coast at 50 % and at 100 %, close to
+  every Upscaling Mode below 100 %. At 100 % the picture is the game's own. To see it: the campaign's coast at 50 % and at 100 %, close to
   the water. The log names the bed's sampler ("Water below 100%").
 - Fixed: **below 100 % targeting markers, custom decals and force fields fade at the scene behind them**, not at another place of the
   picture, and the waves of the battle rivers without a height map lie where they lie at 100 %.
