@@ -524,9 +524,9 @@ inline void Faulty(Gpu* gpu, const Kernels& kernels, const std::string& name, Fa
 // another answer than by hand: as a cluster that may be cut, as one that may not, as an alpha-tested one with its first corner marked and
 // without a mark (no texture is bound: solid, as one that is not on the card yet); on one whose second corner is cut off (gone where that
 // weighs more than half); and as the marked one once more, while the game fades it out. BodyPlace's answer (1) and AlphaPasses' (2). FREE: not run.
-inline uint32_t KeptPoints(Gpu* gpu, const std::filesystem::path& test, const std::string& helper) {
+inline uint32_t KeptPoints(Gpu* gpu, const std::filesystem::path& test, const std::string& helper, const std::vector<std::string>& defines = {}) {
   Kernel kernel;
-  if (helper.empty() || !gpu->Compile((test / "kept_point.hlsl").string(), helper, {}, &kernel)) return FREE;
+  if (helper.empty() || !gpu->Compile((test / "kept_point.hlsl").string(), helper, defines, &kernel)) return FREE;
   constexpr uint32_t MASKED = 1u << 16;  // rt_scene.hlsli RECORD_MASKED, in a record's third word
   constexpr uint32_t CUT = 0x80000000u;  // RECORD_SEVERED
   constexpr uint32_t FADES = 0x800000u | 0x200000u | (255u << 13u);  // rt_fade_word.hlsli: by a number a pixel, all of them, without its mask
@@ -670,6 +670,9 @@ int main(int count, char** arguments) {
   const std::filesystem::path test = std::filesystem::path(arguments[1]) / "test\\tw_rt_bodies";
   const uint32_t wrong = KeptPoints(&gpu, test, sources.string());
   Check(wrong == 0, std::format("a kept point is gone where the cut took it, and only there ({:d} of 36 wrong)", static_cast<int32_t>(wrong)));
+  // The 16 points that the cut took stand in the rays of the default light.
+  const uint32_t whole = KeptPoints(&gpu, test, sources.string(), {"CUT_MEN_WHOLE"});
+  Check(whole == 16, std::format("the default light's rays meet a cut man whole: 16 of 36 points ({:d})", static_cast<int32_t>(whole)));
   // How many of the 36 each planted fault has to get wrong, by hand.
   struct KeptFault {
     std::string name;

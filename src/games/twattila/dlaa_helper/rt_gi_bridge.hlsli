@@ -16,6 +16,7 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_GI_BRIDGE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_GI_BRIDGE_HLSLI_
 
+#define CUT_MEN_WHOLE  // rt_scene.hlsli MayBeCut
 #include "./rt_path.hlsli"
 #if defined(CONTROL_TEMPORAL_U58)
 #error "CONTROL_TEMPORAL_*: they keep the rays' origins at u58 alone, which RTXDI's form does not read: a tree before R-2377"

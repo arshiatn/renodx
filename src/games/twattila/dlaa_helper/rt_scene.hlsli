@@ -480,12 +480,17 @@ uint3 TriangleUvs(uint record_index, uint primitive) {
   return FourthNumbers(corner);
 }
 
-// Whether a soldier's cut may take something off this record (RECORD_SEVERED).
+// Whether a soldier's cut may take something off this record (RECORD_SEVERED). CUT_MEN_WHOLE: never, in the rays of the default light (the
+// bounce, the reflections, the light cache), whose loops are so much slower with the test that every frame would pay for it (R-3475).
 bool MayBeCut(uint4 record) {
+#if defined(CUT_MEN_WHOLE)
+  return false;
+#else
 #if defined(PT_LAST_SCENE_BUILD)
   if (pt_asks_last) return false;  // corners_last holds no fourth number yet: the step that writes it has to bring last frame's cuts
 #endif
   return (record.w & RECORD_SEVERED) != 0u;
+#endif
 }
 
 // Whether that cut leaves this point of a triangle, by its corners' fourth numbers (`fourth`: TriangleUvs): the corners' value mixed by the
@@ -603,7 +608,11 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint in
   const float value = ((channel & 1u) != 0u) ? pair.y : pair.x;
   const float cutoff = asfloat(record.w & ~RECORD_SEVERED);
   const bool passes = or(mask.mips == 0u, select((record_flags & RECORD_KEPT_BELOW) != 0u, value <= cutoff, value * share >= cutoff));
+#if defined(CUT_MEN_WHOLE)
+  return passes;
+#else
   return and(StandsAt(packed_uvs, leaf, barycentrics), or(!asks_mask, passes));
+#endif
 }
 
 #define CANDIDATE_PASSES(query) \

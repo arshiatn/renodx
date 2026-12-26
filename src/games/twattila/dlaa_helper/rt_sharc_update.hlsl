@@ -9,6 +9,7 @@
 // SHARC_PROPAGATION_DEPTH 2, SHaRC's default and RTX Remix's, and 3 with SHARC_RESAMPLING_DEPTH_MIN 2, RTXPT's pair (_d3r2:
 // Radiance Cache Depth 3). Their twins with -D PATH_REGIR (_regir) take a torch from all the scene's, as the paths do;
 // without the twin's PSO the plain update runs and picks from the first 32 (rt_d3d12.hpp's fallback).
+#define CUT_MEN_WHOLE  // rt_scene.hlsli MayBeCut
 #include "./rt_path.hlsli"
 #include "./rt_sharc_update.hlsli"
 

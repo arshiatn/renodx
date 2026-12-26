@@ -26,6 +26,9 @@
 #define SMOKE_LIT_BOUNCE
 #endif
 #endif
+#if !defined(UNIFIED_PT)
+#define CUT_MEN_WHOLE  // rt_scene.hlsli MayBeCut
+#endif
 #include "./rt_path.hlsli"
 
 [numthreads(8, 8, 1)]
