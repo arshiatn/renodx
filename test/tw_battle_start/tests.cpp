@@ -243,19 +243,12 @@ int RunCase(std::string_view name) {
   MakeGame(&menus.game);
   const DWORD helper_ended_wait = 10000;
   const auto both = [&] { return VideoMemory(menus.game.device.Get(), nullptr) + VideoMemory(menus.game.device.Get(), bridge.process); };
-  // The game's own signal (Game::tail) behind the work queued on the last textures, and whether their empty set went out before it was reached.
-  std::atomic<uint64_t> busy_until = 0;
-  std::atomic<bool> gone_while_busy = false;
   // The most both programs together held while `step` ran.
   const auto peak_of = [&](const auto& step) {
     std::atomic<bool> stop = false;
     std::atomic<uint64_t> peak = 0;
     std::thread watcher([&] {
       while (!stop.load()) {
-        // The exchange first, then the signal: one that waited is never taken for one that did not.
-        if (std::atomic_ref(bridge.shared->set_exchange).load(std::memory_order_acquire) != 0 && menus.game.tail->GetCompletedValue() < busy_until.load()) {
-          gone_while_busy = true;
-        }
         peak = std::max(peak.load(), both());
         Sleep(1);
       }
@@ -523,8 +516,8 @@ int RunCase(std::string_view name) {
     // exchange's first step to its first answer both programs together hold at most the larger one's steady amount + 32 MiB, with the
     // game's card busy with an old texture (some 200 ms). That amount does not see an old set of the game's or of the helper's beside the
     // new one: a shared texture counts in both programs, and since 12-25 DLSS's feature is made last, on an idle card, and is the peak. So
-    // two bars of 12-26 05:0x, before their first run: the empty set goes out only once the game's card is done with the last textures (or
-    // after the add-on's 1 s, which it says), and the helper lets them go for each of the exchanges.
+    // two bars of 12-26, before their first run: the helper lets the last textures go for each of the exchanges, and their empty set goes out
+    // only behind the add-on's wait for the game's card (held here until the new set stands: the wait takes its whole 1 s and says so).
     // With frame generation: it goes on in every new set, its two frames the same ones, written every frame as the add-on does (KeepFrame,
     // WriteHudless): left alone, Windows takes them out of the video memory counted here.
     const bool generation = name == "exchange_generation";
@@ -600,21 +593,17 @@ int RunCase(std::string_view name) {
       const auto frames_before = std::pair{bridge.fg_frame, bridge.fg_hudless};
       const auto kept_before = residency();
       const unsigned let_go = Lines("another set follows");
-      const unsigned gave_up = busy_card_lines.load();
       Check(steady != 0, "both programs' video memory is known");
       bool ran = false;
       double exchanged = 0.0;
       const uint64_t peak = peak_of([&] {
         load(times);
-        menus.game.QueueTail();
-        busy_until = menus.game.tail_value;
         menus.input = size;
         const auto started = Clock::now();
         ran = menus.Evaluate(false);
         exchanged = MsSince(started);
       });
       Check(ran && bridge.input_width == size[0] && bridge.input_height == size[1], "the first frame of the new size");
-      Check(!gone_while_busy.exchange(false) || busy_card_lines.load() != gave_up, "the game's card is done with the old textures before they go");
       Check(Lines("another set follows") == let_go + 1, "the helper lets the old textures go before the new ones are made");
       Check(frames(120), "the battle goes on");
       const uint64_t after = both();
@@ -648,6 +637,17 @@ int RunCase(std::string_view name) {
       Check(peak <= std::max(steady, after) + (32ull << 20), "another preset: DLSS's old feature is gone before the new one is made");
     }
     menus.input = {3840, 2160};
+    {
+      const Gate gate(menus.game.device5.Get());
+      Check(SUCCEEDED(menus.game.context4->Wait(gate.for_game.Get(), 1)), "the game's card held");
+      const unsigned waits = busy_card_lines.load();
+      const ULONGLONG held_from = GetTickCount64();
+      const bool prepared = menus.Prepare();
+      const ULONGLONG held_ms = GetTickCount64() - held_from;
+      Check(SUCCEEDED(gate.fence->Signal(1)) && prepared, "a new set while the game's card is held");
+      std::printf("  a new set while the game's card is held: %llu ms, %u wait(s) for it said\n", held_ms, busy_card_lines.load() - waits);
+      Check(busy_card_lines.load() == waits + 1 && held_ms >= 1000, "the game's card is done with the old textures before they go");
+    }
     Check(menus.Evaluate(false), "a change");
     menus.input = {1920, 1080};
     Check(menus.Evaluate(false) && frames(60), "another one a frame later");
