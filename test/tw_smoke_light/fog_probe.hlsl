@@ -26,6 +26,15 @@ cbuffer Run : register(b1, space9) {
   uint run_alone;   // Fill: the store of the sun alone
   float run_waves;  // Fill: how fast its values change
 };
+#include "../../src/games/twattila/noise.hlsli"
+
+// The walk's random numbers, and the word it asked them with last.
+static uint walk_seed = 0u;
+float3 SeenWhiteNoise(uint2 pixel, uint seed) {
+  walk_seed = seed;
+  return WhiteNoise(pixel, seed);
+}
+#define WhiteNoise SeenWhiteNoise
 #include "../../src/games/twattila/rt_smoke_light.hlsli"
 #include "../../src/games/twattila/rt_smoke_fog.hlsli"
 
@@ -56,16 +65,19 @@ void Fill(uint3 id : SV_DispatchThreadID) {
   const float3 colour = float3(bright, 0.3f * bright * (2.f * Wave(at.x + 2.f * at.z) - 1.f), 0.15f * bright * (2.f * Wave(at.y + at.z + 0.5f) - 1.f));
   filled_light[id] = (run_alone != 0u) ? float4(sun, 0.f, 0.f) : float4(colour, sun.x);
   filled_all[id] = float2(2.f * bright, sun.y);
-  filled_age[id] = Wave(at.x + at.y + 1.5f * at.z);
+  // The nearest of the 255 steps, as the processor takes it: a card may round to its neighbour itself (within 0.6 of a step, D3D11.3 3.2.3.6), and one step
+  // moves a walk's point by up to 0.026 of a cell, over the bar in the store with the large cells.
+  filled_age[id] = round(Wave(at.x + at.y + 1.5f * at.z) * 255.f) / 255.f;
 }
 
 float2 PixelOf(uint puff) { return float2(puff % 64u, puff / 64u) * float2(60.f, 33.f) + 0.5f; }
 
-// One frame at every puff, and the bits of its distance, which its random numbers hang on.
+// One frame at every puff, and the bits of its distance, which its random numbers hang on: the walk's own, out of its last point's word. A second
+// length() of the same puff may end a bit beside it (another order of the three squares), and all twelve points would lie elsewhere.
 [numthreads(64, 1, 1)]
 void Walk(uint3 id : SV_DispatchThreadID) {
   results[run_first + id.x] = SmokeFogBefore(puffs[id.x].xyz, PixelOf(id.x));
-  wholes[id.x] = asuint(length(puffs[id.x].xyz - camera_position));
+  wholes[id.x] = (walk_seed != 0u) ? (walk_seed ^ (rt_fog_state.w * 16u + SMOKE_FOG_POINTS - 1u)) : asuint(length(puffs[id.x].xyz - camera_position));
 }
 
 // Adds one frame to each puff's sums.

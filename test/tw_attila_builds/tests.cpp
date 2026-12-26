@@ -126,9 +126,9 @@ static ID3D11ShaderResourceView* MakeMultisampled(uint32_t seed) {
 }
 
 // A W x H (cube: 16 x 16) RGBA32F texture (R32_FLOAT when `single_channel`): random texels, all `uniform` when not NaN, or 1 from
-// column `from_column` on; random texels x `scale`.
+// column `from_column` on; random texels x `scale`. `even` (a cube): the texel's own direction, -1 to 1 as 0 to 1.
 static ID3D11ShaderResourceView* MakeTexture(D3D_SRV_DIMENSION dimension, uint32_t seed, float uniform = NAN, int from_column = -1,
-                                             bool single_channel = false, float scale = 1.f) {
+                                             bool single_channel = false, float scale = 1.f, bool even = false) {
   if (dimension == D3D_SRV_DIMENSION_TEXTURE2DMS) return MakeMultisampled(seed);
   std::mt19937 own(seed);
   std::uniform_real_distribution<float> unit(0.f, 1.f);
@@ -145,6 +145,11 @@ static ID3D11ShaderResourceView* MakeTexture(D3D_SRV_DIMENSION dimension, uint32
     } else {
       data[i] = std::isnan(uniform) ? (value * scale) : uniform;
     }
+  }
+  for (size_t texel = 0; even && texel < data.size() / 4; ++texel) {
+    const float s = ((float(texel % 16) + 0.5f) / 8.f) - 1.f, t = ((float((texel / 16) % 16) + 0.5f) / 8.f) - 1.f;
+    const std::array<std::array<float, 3>, 6> ways = {{{1.f, -t, -s}, {-1.f, -t, s}, {s, 1.f, t}, {s, -1.f, -t}, {s, -t, 1.f}, {-s, -t, -1.f}}};
+    for (int axis = 0; axis < 3; ++axis) data[(texel * 4) + axis] = 0.5f + (0.5f * ways[texel / 256][axis] / std::sqrt(1.f + (s * s) + (t * t)));
   }
   std::vector<D3D11_SUBRESOURCE_DATA> init(slices);
   for (UINT slice = 0; slice < slices; ++slice) init[slice] = {data.data() + size_t(slice) * width * height * channels, width * channels * 4, 0};
@@ -777,7 +782,8 @@ struct Weather {
 //    x 0.004 to it, within 1 %.
 // W2. the fog before a puff is the fog behind it: battlefog00 with a march of the same share and light at every pixel, the puff's own picture at
 //    0 (VFX Brightness), both at the same places: the puff's light is battlefog00's x its alpha x the puff's cover, within 1 / 1024. CONTROL: with bit
-//    16 off it misses by over 5 % (a share of 0.3).
+//    16 off it misses by over 5 % (a share of 0.3). Its sky goes evenly with the direction: the two find a pixel's place by other sums, and over W1's
+//    random texels the last bit of that turns the card's 1 / 256 filter step, up to 0.004 of the sky.
 static bool CheckFogBefore(const Build& build, const std::string& dump, const std::string& built, int weathers) {
   const auto game_code = Load(dump + "/" + build.game);
   const auto own_code = Load(built + "/" + build.built);
@@ -790,13 +796,18 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
     std::printf("%s: part W's shaders not loaded, or no ages at t46\n  FAILED\n", build.name);
     return false;
   }
-  const auto slot_of = [](const Fixture& of, const char* name) {
-    D3D11_SHADER_INPUT_BIND_DESC desc = {};
-    return SUCCEEDED(of.reflection->GetResourceBindingDescByName(name, &desc)) ? int(desc.BindPoint) : -1;
+  // By its kind too: a texture's sampler has the same name, and stands first.
+  const auto slot_of = [](const Fixture& of, const char* name, D3D_SHADER_INPUT_TYPE kind = D3D_SIT_CBUFFER) {
+    for (UINT i = 0; i < of.desc.BoundResources; ++i) {
+      D3D11_SHADER_INPUT_BIND_DESC bind = {};
+      of.reflection->GetResourceBindingDesc(i, &bind);
+      if (bind.Type == kind && std::string(bind.Name) == name) return int(bind.BindPoint);
+    }
+    return -1;
   };
-  const int lighting_slot = slot_of(fixture, "lighting_VS_PS"), fog_slot = slot_of(fixture, "fog_VS_PS"), sky_slot = slot_of(fixture, "s_sky");
+  const int lighting_slot = slot_of(fixture, "lighting_VS_PS"), fog_slot = slot_of(fixture, "fog_VS_PS"), sky_slot = slot_of(fixture, "s_sky", D3D_SIT_TEXTURE);
   const int emitter_slot = slot_of(fixture, "cb_vfx_emitter_constants_common"), camera_slot = slot_of(fixture, "camera_VS_PS");
-  const int battle_lighting = slot_of(battle_fixture, "lighting_VS_PS"), battle_fog = slot_of(battle_fixture, "fog_VS_PS"), battle_sky = slot_of(battle_fixture, "s_sky");
+  const int battle_lighting = slot_of(battle_fixture, "lighting_VS_PS"), battle_fog = slot_of(battle_fixture, "fog_VS_PS"), battle_sky = slot_of(battle_fixture, "s_sky", D3D_SIT_TEXTURE);
   if (camera_slot != 0 || slot_of(battle_fixture, "camera_VS_PS") != 0 || std::min({lighting_slot, fog_slot, sky_slot, emitter_slot, battle_lighting, battle_fog, battle_sky}) < 0) {
     std::printf("%s: part W's buffers not found\n  FAILED\n", build.name);
     return false;
@@ -922,8 +933,8 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
               const double added = opacity * cover * weather.colour[channel] * light[channel] * GLOW * 1.5 * 0.004;
               const double off = std::fabs(double(torches[i + channel]) - got[i + channel] - added);
               ++torch_values;
-              // The two pictures are floats about 1: their last bits are 1e-6 of it.
-              if (!(off <= (0.01 * added) + 2e-6)) ++torch_misses;
+              // The two pictures are floats about 1: their last bits are 1e-6 of it. A few covers of the random inputs are under 0.
+              if (!(off <= (0.01 * std::fabs(added)) + 2e-6)) ++torch_misses;
               if (added > 2e-3) torch_worst = std::max(torch_worst, off / added);
             }
           });
@@ -935,6 +946,7 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
       }
     }
     // W2.
+    take(&views[sky_slot], MakeTexture(D3D_SRV_DIMENSION_TEXTURECUBE, sky_seed, NAN, -1, false, 1.f, true));
     battle_buffers[0] = buffers[0];
     battle_buffers[battle_lighting] = buffers[lighting_slot];
     battle_buffers[battle_fog] = buffers[fog_slot];

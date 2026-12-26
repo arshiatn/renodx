@@ -77,9 +77,12 @@ Out main(uint id : SV_VertexID) {
     // The shader takes an array.
     const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = picture_desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY, .Texture2DArray = {.MipLevels = 1, .ArraySize = 1}};
     Check(device_->CreateShaderResourceView(texture.Get(), &view_desc, &picture_), "the picture's view");
-    const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+    D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
                                              .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
     Check(device_->CreateSamplerState(&sampler_desc, &sampler_), "the sampler");
+    sampler_desc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+    sampler_desc.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+    Check(device_->CreateSamplerState(&sampler_desc, &comparison_), "the comparison's sampler");
     D3D11_TEXTURE2D_DESC target_desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
                                         .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
     Check(device_->CreateTexture2D(&target_desc, nullptr, &target_), "the target");
@@ -126,7 +129,7 @@ Out main(uint id : SV_VertexID) {
     for (UINT slot = 0; slot < constants.size(); ++slot) context_->PSSetConstantBuffers(slot, 1, Constants(constants[slot]).GetAddressOf());
     context_->PSSetShaderResources(4, 1, picture_.GetAddressOf());
     for (UINT slot = 0; slot < 6; ++slot) {
-      if (slot != 2) context_->PSSetSamplers(slot, 1, sampler_.GetAddressOf());  // 2: a comparison's, not used
+      context_->PSSetSamplers(slot, 1, (slot == 2) ? comparison_.GetAddressOf() : sampler_.GetAddressOf());  // 2: the shadow map's, off here, but the debug layer wants its kind
     }
     context_->Draw(6, 0);
     context_->CopyResource(read_.Get(), target_.Get());
@@ -181,6 +184,7 @@ Out main(uint id : SV_VertexID) {
   Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel_;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> picture_;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
+  Microsoft::WRL::ComPtr<ID3D11SamplerState> comparison_;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> target_;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target_view_;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> read_;
