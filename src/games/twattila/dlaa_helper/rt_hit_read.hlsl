@@ -5,7 +5,8 @@
 
 // Recorder builds' check of the draws' materials (rt_hit_read.hpp): for each asked ray everything a hit can read of its material, as
 // rt_hit_materials.hlsli says to find it.
-// Build (build.ps1, recorder builds): dxc -T cs_6_5 -Fh rt_hit_read.h -Vn RT_HIT_READ.
+// Build (build.ps1, recorder builds): dxc -T cs_6_5 -Fh rt_hit_read.h -Vn RT_HIT_READ; with -T cs_6_9 -D OPACITY_MICROMAPS rt_hit_read_omm,
+// for a TLAS that may be micromapped (rt_probe.cs_6_5.hlsl says why).
 #include "./rt_corner_places.h"
 #include "./rt_hit_materials.hlsli"
 #include "./rt_hit_textures.hlsli"
@@ -49,7 +50,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   const Ray ray = rays.Load<Ray>(id.x * 32u);
   Answer answer = (Answer)0;
   answer.frame = hit_frame[0];
+#if defined(OPACITY_MICROMAPS)
+  RayQuery<RAY_FLAG_FORCE_OPAQUE, RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS> query;
+#else
   RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+#endif
   RayDesc desc;
   desc.Origin = ray.origin;
   desc.TMin = 0.f;

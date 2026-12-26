@@ -604,6 +604,7 @@
 #include "rt_hit_decoded.h"   // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_decoded_omm.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_read.h"      // dxc -Fh (build.ps1, recorder builds)
+#include "rt_hit_read_omm.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "./rt_hit_read.hpp"
 #define RENODX_RECORDER 1
 #endif
@@ -24146,8 +24147,9 @@ class RtScene12 {
     }
 #if defined(RENODX_RECORDER)
     const auto hit_read_pipeline = [this](uint32_t which, ComPtr<ID3D12PipelineState>* made) {
-      if (which == 0) return MakePso(std::data(RT_HIT_READ), std::size(RT_HIT_READ), made);
-      if (dxr12_ && QUERY_TWINS) return MakePso(std::data(RT_HIT_DECODED_OMM), std::size(RT_HIT_DECODED_OMM), made);
+      const bool traced_twins = dxr12_ && QUERY_TWINS;
+      if (which == 0) return traced_twins ? MakePso(std::data(RT_HIT_READ_OMM), std::size(RT_HIT_READ_OMM), made) : MakePso(std::data(RT_HIT_READ), std::size(RT_HIT_READ), made);
+      if (traced_twins) return MakePso(std::data(RT_HIT_DECODED_OMM), std::size(RT_HIT_DECODED_OMM), made);
       return MakePso(std::data(RT_HIT_DECODED), std::size(RT_HIT_DECODED), made);
     };
     if (hit_read_.Asked(frame, [this](auto... of) { return Buffer(of...); }, hit_read_pipeline)) {
