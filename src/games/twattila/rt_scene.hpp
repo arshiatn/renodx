@@ -460,6 +460,10 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   // Alone it would start the whole ray tracing for itself: off then, the game's look (RaysBesideSpecularOcclusion).
   settings.specular_occlusion = settings.specular_occlusion && RaysBesideSpecularOcclusion(settings);
   settings.lights_collected = settings.local_lights || (PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light);
+  // Without the rays' reflections, whose lobe comes first, the guides tell Ray Reconstruction the roughness real torches shine by
+  // (tw_point_light.hlsli TwPointLightNvidiaShine) [NV: DLSS-RR guide 3.4.4: the surface's linear roughness].
+  settings.reflection_squared_lobe = settings.reflection_squared_lobe
+                                     || (settings.torch_real && settings.local_lights && !settings.reflections && dlaa_bridge::bridge.reconstructing && internal::TorchShines());
   return settings;
 }
 
@@ -512,7 +516,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
       settings.water_soft ? (settings.reflection_squared_lobe ? WATER_SOFT_ROUGHNESS_SQUARED : WATER_SOFT_ROUGHNESS) : 0.f;
   aa->water_lobe = settings.far_water;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
-  aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain);
+  aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain || settings.torch_real);
 }
 
 // The TW games' view: DLAA's (anti_aliasing.hpp); a rigid draw DLAA's motion saw moving stays out of the scene.
@@ -3175,6 +3179,9 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Torch and Fire Shadow Softness",
           .section = section,
           .tooltip = "How big torches and fires are for their soft shadows. 0: sharp.\n"
+#if defined(RT_LIGHT_LIST)
+                     "With Torch Light at Real their highlights on smooth things grow with it.\n"
+#endif
                      "Needs DLSS Ray Reconstruction (NVIDIA only).",
           .min = 0.f,
           .max = 1.f,
@@ -3275,7 +3282,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = "How finely torches light smoke and dust, with their shadows.\n"
                      "Simple: only the 32 brightest torches, no shadows.\n"
-                     "Ultra needs up to 510 MB of graphics memory.",
+                     "Ultra needs up to 510 MB of graphics memory.\n"
+                     "Rests while Path-Traced Torch Light or ReSTIR PT lights the torches for Real.",
           .labels = {"Simple", "Auto", "Low", "Medium", "High", "Ultra"},
           .is_enabled = [sliders, aa] {
             return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f

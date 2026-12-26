@@ -5407,7 +5407,8 @@ bool AttachAddon() {
   // hidden). 9, Rarer Objects in the Rays On. 10, Back-Face Rejection on, by the planes (its line after 9's: ClearSavedRows
   // raises the revision it tests). 13, NVIDIA's forms as defaults (11 and 12 were never used). 14, Torch and Fire Shadow Softness
   // saved at its old default, 0.25 m: 0.04 since; any other value is a choice and stays. 17, Torch Light in Path-Traced GI on (15
-  // and 16 were never used). 18, Ray-Traced Specular Occlusion off, which the whole reflections replace. A later port default change takes the next number, its line after the last one's: a lower number
+  // and 16 were never used). 18, Ray-Traced Specular Occlusion off, which the whole reflections replace. 19, Torch Light at Real.
+  // A later port default change takes the next number, its line after the last one's: a lower number
   // after a higher one never runs. The battle rows measured in the game (R-1542) count under a key of
   // their own, BattleRowsRevision, by the same rule: 1, the first three on; 2, Soldier Pack on Several Cores, Early Soldier Sort
   // and Faster Soldier Part Copy on.
@@ -5508,6 +5509,11 @@ bool AttachAddon() {
     twattila::graphics_page::ClearSavedRows(18, {"RayTracedSpecularOcclusion"}, "Attila64SettingsRevision", [](const std::string& preset) {
       float saved = 0.f;
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedSpecularOcclusion", saved) && saved != 1.f;
+    });
+    // A saved Game's Look is the old default's, as 17's.
+    twattila::graphics_page::ClearSavedRows(19, {"RayTracedTorchLight"}, "Attila64SettingsRevision", [](const std::string& preset) {
+      float saved = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedTorchLight", saved) && saved != 1.f;
     });
     // On by default since they were measured in the game (R-1542): a saved Off is the old default's, cleared once under a
     // revision of its own (no other row's to wait for).

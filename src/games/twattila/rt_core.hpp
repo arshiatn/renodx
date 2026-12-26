@@ -196,7 +196,7 @@ struct Settings {
   // RT_REFLECTIONS_SQUARED_LOBE.
   bool reflection_squared_lobe = false;
   // The screen-space reflections of this frame read the G-buffer's roughness as it is (ssr_nvidia.hpp): with
-  // reflection_squared_lobe the guides hold that roughness without the rays' reflections too.
+  // reflection_squared_lobe the guides hold that roughness without the rays' reflections too, as they do for torch_real.
   bool screen_chain = false;
   bool reflection_fog = false;  // RT_REFLECTIONS_FOG (the host writes the fog: rt_leg_fog.hlsli)
   bool reflection_graze = false;  // Grazing-Angle Reflections (Experimental): dlaa_bridge.h RT_REFLECTION_GRAZE
@@ -997,9 +997,10 @@ struct ParticleStream {
 // positions (rt_positions), the lights' constants.
 constexpr std::array<const char*, 4> TRACE_PARTS = {"vertices", "smoke", "positions", "lights"};
 
-// b9 (rt_local_lights.hlsli): the positions, the count, the colours, the real torches' row; and its words' bit for these.
+// b9 (rt_local_lights.hlsli): the positions, the count, the colours, the real torches' row; and its words' bits for these.
 using LightConstants = std::array<std::array<float, 4>, (dlaa_bridge::RT_ALL_LIGHTS * 2) + 2>;
 constexpr uint32_t LIGHT_WORDS_REAL = 8u;
+constexpr uint32_t LIGHT_WORDS_SHINE = 16u;
 
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
@@ -1136,10 +1137,10 @@ struct DeviceObjects {
   // their lit bits: dark at every pixel (a Load outside a texture is 0). BindLocalLights.
   ComPtr<ID3D11Buffer> kept_light_constants;
   uint64_t kept_lights_frame = UINT64_MAX;
-  // No light, only the real form's mark and `real_light_brightness` (0: not written yet): what the game's light shaders read of
+  // No light, only the real form's mark and `real_light_row` (zeros: not written yet): what the game's light shaders read of
   // a real frame's torch that has no lit bits. RealLightConstants.
   ComPtr<ID3D11Buffer> real_light_constants;
-  float real_light_brightness = 0.f;
+  std::array<float, 4> real_light_row = {};
   ComPtr<ID3D11ShaderResourceView> no_lit_bits;
   // Torch and Fire Lights "All": the place table (rt_light_table.h), its maker with it: a new buffer is filled whole.
   ComPtr<ID3D11Buffer> light_table_buffer;
@@ -2068,6 +2069,17 @@ inline bool TorchReal() {
   return torch_real_wanted.load(std::memory_order_relaxed) && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di;
 }
 
+// Whether real torches shine by NVIDIA's GGX (tw_point_light.hlsli TwPointLightNvidiaShine). RENODX_TW_TEST_TORCH_SHINE=game (tests; the
+// helper reads it too): by the game's lobe.
+inline bool TorchShines() {
+  static const bool game = [] {
+    std::array<char, 8> value = {};
+    return GetEnvironmentVariableA("RENODX_TW_TEST_TORCH_SHINE", value.data(), static_cast<DWORD>(value.size())) != 0
+           && std::string_view(value.data()) == "game";
+  }();
+  return !game;
+}
+
 // Whether smoke gets the store of torch light in space: the set makes its arrays (Configure) and each trace asks for it. Not
 // without the torches, nor with Torch Light at Real, whose light has no end and waits for the fog's light cells: the smoke keeps
 // the brightest torches [OURS OP-349: that a store without a reader takes no memory is RTX Remix's RtxPass, rtx_resources.cpp:1810-1830].
@@ -2082,13 +2094,23 @@ inline bool ListedWhole(const Settings& settings) {
   return (settings.local_lights ? settings.all_lights : settings.lights_collected);
 }
 
+inline float RangeScale() {
+  return (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? host.campaign_metre : 1.f);
+}
+
+// b9's last row in a real frame (rt_local_lights.hlsli rt_light_real). Under the lock.
+inline std::array<float, 4> RealLightRow() {
+  return {runtime.settings.torch_brightness, runtime.settings.light_size * RangeScale(), 0.f, 0.f};
+}
+
 // b9 for a real torch's draw without lit bits. Under the lock.
 inline ID3D11Buffer* RealLightConstants(ID3D11DeviceContext* native) {
   auto& objects = runtime.objects;
-  if (std::exchange(objects.real_light_brightness, runtime.settings.torch_brightness) != runtime.settings.torch_brightness) {
+  const std::array<float, 4> row = RealLightRow();
+  if (std::exchange(objects.real_light_row, row) != row) {
     LightConstants constants = {};
-    constants[dlaa_bridge::RT_ALL_LIGHTS][3] = std::bit_cast<float>(LIGHT_WORDS_REAL);
-    constants.back()[0] = runtime.settings.torch_brightness;
+    constants[dlaa_bridge::RT_ALL_LIGHTS][3] = std::bit_cast<float>(LIGHT_WORDS_REAL | (TorchShines() ? LIGHT_WORDS_SHINE : 0u));
+    constants.back() = row;
     // At a light draw the game's predicate can be on, and it skips an update too: this one is not asked for again.
     const PredicateOff predicate_off(native);
     native->UpdateSubresource(objects.real_light_constants.Get(), 0, nullptr, constants.data(), 0, 0);
@@ -2182,10 +2204,6 @@ inline void OnCensusPushDescriptors(reshade::api::command_list*, reshade::api::s
       Count(CENSUS_PUSH_OTHER);
       break;
   }
-}
-
-inline float RangeScale() {
-  return (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? host.campaign_metre : 1.f);
 }
 
 // Nothing is captured or asked for on a card that can not trace rays, whatever a game's own Settings ask (Shogun 2, Ryse, R.U.S.E.).
@@ -6741,9 +6759,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }();
     // b9 (rt_local_lights.hlsli): positions and reach, the count, the glow (torch and fire light in fog and smoke), the
     // lit mask's first tile row (bridge v31) and what its words are (RT_LIGHT_WORDS_*), the colours with the falloff in w, the
-    // real torches' brightness (the game's light shaders take their colour from the game).
+    // real torches' brightness (the game's light shaders take their colour from the game) and radius.
     LightConstants constants = {};
-    constants.back()[0] = (torch_real ? torch_brightness : 0.f);
+    constants.back() = (torch_real ? RealLightRow() : std::array<float, 4>{});
     for (size_t index = 0; index < picked.size(); ++index) {
       const LocalLight& light = candidates[picked[index]];
       std::array<float, 4> colour = light.colour;
@@ -6787,6 +6805,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }
     constants[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(picked.size())), runtime.settings.light_glow,
                                              std::bit_cast<float>(dlaa_bridge::bridge.rt_light_tile_row), std::bit_cast<float>((light_ratio ? 1u : 0u) | (di_ask ? 2u : 0u) | (all_ask ? 4u : 0u)
+                                                                  | ((torch_real && TorchShines()) ? LIGHT_WORDS_SHINE : 0u)
                                                                   | (torch_real ? LIGHT_WORDS_REAL : 0u))};
     native->UpdateSubresource(objects.light_constants.Get(), 0, nullptr, constants.data(), 0, 0);
   }

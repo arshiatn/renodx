@@ -1220,7 +1220,7 @@ static bool SavedFiles(Scene* /*scene*/) {
   const std::string global = renodx::utils::settings::global_name;
   const std::array presets = {global + "-preset1", global + "-preset2", global + "-preset3"};
   constexpr const char* REVISION = "Attila64SettingsRevision";
-  constexpr const char* LAST = "18";
+  constexpr const char* LAST = "19";
   constexpr const char* BATTLE_REVISION = "BattleRowsRevision";  // the battle rows' own
   constexpr const char* BATTLE_LAST = "2";
   constexpr const char* REFLECTION_RAYS_REVISION = "ReflectionRaysRevision";  // Reflection Rays' own
@@ -1260,7 +1260,7 @@ static bool SavedFiles(Scene* /*scene*/) {
   bool ok = true;
   const Saved old = {{"RayTracedSharc", "0"}, {"RayTracedSharcDetail", "0"}, {"RayTracedPathSkyApart", "1"}, {"RayTracedAORays", "2"},
                      {"RayTracedAOQuarter", "0"}, {"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}, {"RayTracedPathTorchLight", "0"},
-                     {"RayTracedSpecularOcclusion", "1"}, {"SoldiersAhead", "0"}, {"CachedParticleCount", "0"}, {"StepPiecesFirst", "0"},
+                     {"RayTracedSpecularOcclusion", "1"}, {"RayTracedTorchLight", "1"}, {"SoldiersAhead", "0"}, {"CachedParticleCount", "0"}, {"StepPiecesFirst", "0"},
                      {"PackRows", "0"}, {"EarlySoldierSort", "0"}, {"PartCopyWide", "0"}};
   const Saved others = {{"RayTracedLightBounceRays", "16"}, {"RayTracedWaterSoft", "1"}};
   // From every revision that was ever on a player's PC, and the one just before this block's.
@@ -1271,6 +1271,9 @@ static bool SavedFiles(Scene* /*scene*/) {
   // From revision 14 only the torches' row and the battle rows fall: a cache turned off since 13 was a choice.
   start("14", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}, {"SoldiersAhead", "0"}});
   ok = left("the torches' old default", {{"RayTracedSharc", "0"}}) && ok;
+  // From revision 18 Torch Light alone.
+  start("18", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}, {"RayTracedTorchLight", "1"}});
+  ok = left("Torch Light's old default", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}}) && ok;
   start(nullptr, {});
   ok = left("a new player", {}) && ok;
   struct Case {
@@ -1288,6 +1291,7 @@ static bool SavedFiles(Scene* /*scene*/) {
            Case{"the cache on", {{"RayTracedSharc", "1"}}, {{"RayTracedSharc", "1"}}},
            Case{"Radiance Cache Detail 40", {{"RayTracedSharcDetail", "1"}}, {{"RayTracedSharcDetail", "1"}}},
            Case{"the torches on", {{"RayTracedPathTorchLight", "1"}}, {{"RayTracedPathTorchLight", "1"}}},
+           Case{"the torches' real light", {{"RayTracedTorchLight", "0"}}, {{"RayTracedTorchLight", "0"}}},
            Case{"Own Sky Rays off", {{"RayTracedPathSkyApart", "0"}}, {{"RayTracedPathSkyApart", "0"}}},
            Case{"Specular Occlusion off", {{"RayTracedSpecularOcclusion", "0"}}, {{"RayTracedSpecularOcclusion", "0"}}},
            Case{"4 Light Bounce Rays, the old default", {{"RayTracedLightBounceRays", "4"}}, {}},

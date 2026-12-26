@@ -48,6 +48,9 @@
 //            also above 1 in the lowdef ones, past each lobe's limit of 1000, without the ambient occlusion in a frame of
 //            Path-Traced Torch Light, and 0 in the shadow of the game's point shadow map. Every run lights at least 5 % of the
 //            pixels. Controls: no window, the other falloff's number, the limit on the lobes' sum, no limit, no bit.
+//            With b9's bit 16 too (R-2787) their shine is RTXPT's lobe, the probe's own writing of it, the gloss from 0 to 0.5 (99.8 % of
+//            what the G-buffer holds; above it 0.1 % is past a float's last bits). Controls: without the x pi, by the decoded gloss, the game's lobe;
+//            for the lamp's size: none, in metres, the whole lobe at the turned direction, not made smaller; the talk's step left out (1 m alone).
 //   kept     (alone: `kept`) R-2933: the 16 shadowed ones of those 40, over a random point shadow map, against the game's bytes: nothing
 //            bound, a light the rays do not list and a pixel "All" does not light keep the game's shadow, a traced light has its
 //            bit alone (the game's bytes over a lit map, or black), 0 values apart. With the soft edges a lit map's sum is not
@@ -208,7 +211,8 @@ enum class Edge : uint8_t {
 };
 
 // `ssao` (W-L1): one value over the screen in place of the random ones (every other input stays the plain run's).
-Inputs MakeInputs(uint32_t seed, bool hdr, bool soft_shadows, Edge edge = Edge::NONE, std::optional<float> ssao = std::nullopt) {
+// `most_gloss`: channel 1's w from 0 to it.
+Inputs MakeInputs(uint32_t seed, bool hdr, bool soft_shadows, Edge edge = Edge::NONE, std::optional<float> ssao = std::nullopt, float most_gloss = 1.f) {
   const auto bits = [](std::initializer_list<float> values) {
     std::vector<uint32_t> words;
     for (const float value : values) {
@@ -242,6 +246,9 @@ Inputs MakeInputs(uint32_t seed, bool hdr, bool soft_shadows, Edge edge = Edge::
     for (size_t pixel = 0; pixel < PIXELS; pixel += 4) {
       std::fill_n(inputs.channels[0].begin() + ptrdiff_t(pixel * 4), 3, 0.5f);
     }
+  }
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    inputs.channels[0][(pixel * 4) + 3] *= most_gloss;
   }
   inputs.ssao.resize(PIXELS * 4);
   for (float& value : inputs.ssao) {
@@ -643,9 +650,9 @@ int RealLights(const std::filesystem::path& repository) {
   };
   const std::filesystem::path probe = repository / "test" / "tw_point_light" / "point_light_ps.hlsl";
   // The reference at the variants' three targets, right and with each fault.
-  std::map<std::string, std::array<Shader, 5>> truths;
+  std::map<std::string, std::array<Shader, 12>> truths;
   for (const char* target : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
-    for (size_t fault = 0; fault < 5; ++fault) {
+    for (size_t fault = 0; fault < 12; ++fault) {
       const std::string number = std::to_string(fault);
       truths[target][fault] = CompilePixel(probe, target, {{"PROBE_REAL", "1"}, {"REAL_FAULT", number.c_str()}});
       if (truths[target][fault].made == nullptr) return 1;
@@ -665,17 +672,21 @@ int RealLights(const std::filesystem::path& repository) {
     float brightness;
     uint32_t words;    // b9's w
     bool dark = false;  // the game's point shadow map shadows every pixel
+    float radius = 0.04f;  // the lamp's: NVIDIA's shine alone takes it
+    bool Shine() const { return (words & 16u) != 0u; }
   };
-  constexpr std::array<Run, 5> RUNS = {{
+  constexpr std::array<Run, 7> RUNS = {{
       {.what = "HDR", .seed = 1, .hdr = true, .colour = 100.f, .brightness = 1.f, .words = 8},
       {.what = "SDR, brightness 4", .seed = 2, .hdr = false, .colour = 16.f, .brightness = 4.f, .words = 8},
       {.what = "past the limit", .seed = 3, .hdr = true, .colour = 1e8f, .brightness = 1.f, .words = 8},
       {.what = "a frame of Path-Traced Torch Light", .seed = 4, .hdr = true, .colour = 100.f, .brightness = 1.f, .words = 8 | 2},
       {.what = "in the game's shadow", .seed = 1, .hdr = true, .colour = 100.f, .brightness = 1.f, .words = 8, .dark = true},
+      {.what = "NVIDIA's shine", .seed = 5, .hdr = true, .colour = 100.f, .brightness = 1.f, .words = 16 | 8},
+      {.what = "NVIDIA's shine in SDR, past the limit", .seed = 6, .hdr = false, .colour = 1e6f, .brightness = 1.f, .words = 16 | 8 | 2, .radius = 1.f},
   }};
   for (const Run& run : RUNS) {
     context->Flush();
-    Inputs inputs = MakeInputs(run.seed, run.hdr, false);
+    Inputs inputs = MakeInputs(run.seed, run.hdr, false, Edge::NONE, std::nullopt, run.Shine() ? 0.5f : 1.f);
     if (inputs.views.empty()) return 1;
     for (int channel = 0; channel < 3; ++channel) inputs.colour[channel] *= run.colour;
     if (run.dark) {
@@ -689,18 +700,19 @@ int RealLights(const std::filesystem::path& repository) {
           || FAILED(device->CreateShaderResourceView(map.Get(), nullptr, inputs.views["shadow_map"].ReleaseAndGetAddressOf()))) return 1;
     }
     const auto words = [&](uint32_t bits) {
-      return Constants{{"rt_light_count", {0u, 0u, 0u, bits}}, {"rt_light_real", {std::bit_cast<uint32_t>(run.brightness), 0u, 0u, 0u}}};
+      return Constants{{"rt_light_count", {0u, 0u, 0u, bits}}, {"rt_light_real", {std::bit_cast<uint32_t>(run.brightness), std::bit_cast<uint32_t>(run.radius), 0u, 0u}}};
     };
     size_t same = 0;
     size_t right = 0;
     size_t least_lit = PIXELS * 3;
     float largest = 0.f;
-    std::array<size_t, 5> caught = {};
+    std::array<size_t, 12> caught = {};
+    size_t game_lobe = 0;
     for (const Variant& variant : VARIANTS) {
       const auto& [ours, without] = shaders[variant.index];
       const auto real = Draw(ours.made.Get(), ours.code.Get(), inputs, words(run.words));
-      const auto off = Draw(ours.made.Get(), ours.code.Get(), inputs, words(run.words & ~8u));
-      const auto before = Draw(without.made.Get(), without.code.Get(), inputs, words(run.words & ~8u));
+      const auto off = Draw(ours.made.Get(), ours.code.Get(), inputs, words(run.words & ~24u));
+      const auto before = Draw(without.made.Get(), without.code.Get(), inputs, words(run.words & ~24u));
       if (real.size() != 1 || off.size() != 1 || before.size() != 1) return 1;
       const bool no_light = run.dark && variant.shadow;
       const Distance distance = Compare(before[0], off[0], false);
@@ -708,15 +720,16 @@ int RealLights(const std::filesystem::path& repository) {
       same += equal ? 1 : 0;
       if (!equal) std::printf("  %s, %s, without the bit: %s, %zu pixels lit\n", run.what, Name(variant).c_str(), distance.Text().c_str(), distance.lit);
       const Constants constants = {{"probe_model", {variant.skin ? MODEL_SKIN : MODEL_SLM}}, {"probe_linear", {variant.linear_falloff ? 1u : 0u}},
-                                   {"probe_brightness", {std::bit_cast<uint32_t>(run.brightness)}}, {"probe_no_occlusion", {(run.words & 2u) != 0u ? 1u : 0u}}};
+                                   {"probe_brightness", {std::bit_cast<uint32_t>(run.brightness)}}, {"probe_no_occlusion", {(run.words & 2u) != 0u ? 1u : 0u}},
+                                   {"probe_shine", {run.Shine() ? 1u : 0u}}, {"probe_radius", {std::bit_cast<uint32_t>(run.radius)}}};
       if (no_light) {
         const bool dark = std::ranges::all_of(real[0], [&, index = size_t{0}](float value) mutable { return (index++ % 4) == 3 || value == 0.f || std::isnan(value); });
         right += dark ? 1 : 0;
         if (!dark) std::printf("  %s, %s: light\n", run.what, Name(variant).c_str());
         continue;
       }
-      std::array<RealRow, 5> rows;
-      for (size_t fault = 0; fault < rows.size(); ++fault) {
+      std::array<RealRow, 12> rows;
+      for (size_t fault = 0; fault < (run.Shine() ? 12u : 5u); ++fault) {
         const Shader& truth = truths[variant.target][fault];
         const auto drawn = Draw(truth.made.Get(), truth.code.Get(), inputs, constants);
         if (drawn.size() != 4) return 1;
@@ -727,6 +740,13 @@ int RealLights(const std::filesystem::path& repository) {
       RealRow no_bit;
       no_bit.Add(off[0], real[0]);
       caught[0] += (no_bit.apart > no_bit.lit / 100) ? 1 : 0;
+      if (run.Shine()) {
+        const auto game = Draw(ours.made.Get(), ours.code.Get(), inputs, words(run.words & ~16u));
+        if (game.size() != 1) return 1;
+        RealRow lobe;
+        lobe.Add(game[0], real[0]);
+        game_lobe += (lobe.apart > lobe.lit / 100) ? 1 : 0;
+      }
       const bool within = rows[0].apart <= rows[0].lit / 1000 && rows[0].lit > PIXELS * 3 / 20;
       right += within ? 1 : 0;
       if (!within) std::printf("  %s, %s: %zu of %zu lit values apart, largest %g\n", run.what, Name(variant).c_str(), rows[0].apart, rows[0].lit, rows[0].largest);
@@ -739,6 +759,9 @@ int RealLights(const std::filesystem::path& repository) {
     // caught[0]: the draws without the bit (and rows[0], which `right` holds at 0).
     say(caught[0] == compared && caught[1] == compared && caught[2] == compared, Format("CONTROL real, %s: no bit, no window, the other falloff caught in %zu, %zu, %zu of %zu", run.what, caught[0], caught[1], caught[2], compared));
     if (run.colour > 1e5f) say(caught[3] >= 20 && caught[4] == compared, Format("CONTROL real, %s: the limit on the sum caught in %zu, no limit in %zu", run.what, caught[3], caught[4]));
+    // The step on the rim moves too few of these rough pixels under a lamp of 4 cm, which is made smaller; tw_torch_real part 7 has it there.
+    if (run.radius >= 1.f) say(caught[9] == compared, Format("CONTROL real, %s: no step on the rim caught in %zu of %zu", run.what, caught[9], compared));
+    if (run.Shine()) say(caught[5] == compared && caught[6] == compared && caught[7] == compared && caught[8] == compared && caught[10] == compared && caught[11] == compared && game_lobe == compared, Format("CONTROL real, %s: without the x pi, by the decoded gloss, a lamp without a size, its size in metres, all at the turned direction, not made smaller, the game's lobe caught in %zu, %zu, %zu, %zu, %zu, %zu, %zu of %zu", run.what, caught[5], caught[6], caught[7], caught[8], caught[10], caught[11], game_lobe, compared));
     std::fflush(stdout);
   }
   std::printf("%s\n", (wrong == 0) ? "ALL OK (real)" : "FAILED (real)");

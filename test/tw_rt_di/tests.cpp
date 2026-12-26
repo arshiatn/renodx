@@ -136,6 +136,9 @@
 // 37. Another eye than the last trace's (trace_step): the last trace's scene stands from its own eye, the kept places and lights are moved to this
 //    trace's. The bias ray and the sun's give part 25's and 29's answers. Mutants: a ray's start left where it is, or moved the wrong way; the kept
 //    light moved the wrong way.
+// 38. The motion the temporal pass gets (DiMotion) between two cameras, against both projections without a jitter in doubles [NV: RTXDI FullSample
+//    GBufferHelpers.hlsli:31-59], with the pictures' jitters in the cameras' rows and beside them; none behind the last camera. Mutants: this
+//    picture's jitter kept; the rows' kept; turned round; without the depth's change.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -884,12 +887,10 @@ int main(int argc, char** argv) {
       if (last_place[torch] != NO_TORCH) maps_written[LISTED_ROOM + last_place[torch]] = torch;
     }
   };
-  // The camera over the floor, for its surface normals: the picture across is x, down is z, the view is down.
+  // The camera over the floor, the last trace's too: the picture across is x, down is z, the view is down.
   const float across = camera[1] / camera[0];
   const float down = camera[1] / camera[2];
   const std::array<float, 16> FLOOR_ROWS = {across, 0.f, 0.f, -camera[1], 0.f, 0.f, -down, camera[1], 0.f, 0.f, 0.f, 0.f, 0.f, -1.f, 0.f, camera[1]};
-  // The last trace's: the same picture, every place as deep as the floor.
-  const std::array<float, 16> LAST_ROWS = {across, 0.f, 0.f, -camera[1], 0.f, 0.f, -down, camera[1], 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, camera[1]};
   // The constants a pass reads (set_bytes leaves out a cbuffer it does not).
   const auto set_constants = [&](Pass* pass, uint32_t frame, uint32_t di_flags, uint32_t flags) {
     set_uint(pass, "Settings", "frame", frame);
@@ -899,7 +900,7 @@ int main(int argc, char** argv) {
     set_bytes(pass, "Settings", "light_size", &light_size, 4);
     set_uint(pass, "Settings", "light_tile_row", HEIGHT);
     set_bytes(pass, "Paths", "view_projection", FLOOR_ROWS.data(), sizeof(FLOOR_ROWS));
-    set_bytes(pass, "Paths", "previous_view_projection", LAST_ROWS.data(), sizeof(LAST_ROWS));
+    set_bytes(pass, "Paths", "previous_view_projection", FLOOR_ROWS.data(), sizeof(FLOOR_ROWS));
     set_bytes(pass, "Lights", "lights", lights.data(), sizeof(lights));
     set_uint(pass, "Lights", "light_count", light_total);
     set_bytes(pass, "Lights", "light_colours", colours.data(), sizeof(colours));
@@ -1431,9 +1432,11 @@ int main(int argc, char** argv) {
     }
     return resource;
   };
-  // `camera_rows`: both traces' view projection; `trace_step`: this trace's eye against the last one's (w 0: none).
+  // `camera_rows`: both traces' view projection, `last_rows` the last one's own, with it `jitter_words`, what neither holds of its picture's jitter;
+  // `trace_step`: this trace's eye against the last one's (w 0: none).
   const auto probe = [&](const Shader& shader, const std::vector<Float4>& inputs, uint32_t flags, std::vector<Float4>* outputs, uint32_t di_flags = 0,
-                         std::span<const Float4> camera_rows = {}, const Float4& trace_step = {}) {
+                         std::span<const Float4> camera_rows = {}, const Float4& trace_step = {}, std::span<const Float4> last_rows = {},
+                         const Float4& jitter_words = {}) {
     Pass pass;
     if (!make_pass(shader, &pass)) return false;
     const size_t size = inputs.size() / 2 * sizeof(Float4);
@@ -1447,7 +1450,8 @@ int main(int argc, char** argv) {
     set_constants(&pass, 1, di_flags, flags);
     if (!camera_rows.empty()) {
       set_bytes(&pass, "Paths", "view_projection", camera_rows.data(), camera_rows.size_bytes());
-      set_bytes(&pass, "Paths", "previous_view_projection", camera_rows.data(), camera_rows.size_bytes());
+      set_bytes(&pass, "Paths", "previous_view_projection", (last_rows.empty() ? camera_rows : last_rows).data(), camera_rows.size_bytes());
+      if (!last_rows.empty()) set_bytes(&pass, "Paths", "jitter_words", jitter_words.data(), sizeof(jitter_words));
     }
     if (trace_step[3] != 0.f) {
       set_bytes(&pass, "Paths", "trace_step", trace_step.data(), sizeof(trace_step));
@@ -3368,6 +3372,104 @@ int main(int argc, char** argv) {
       lights[0] = kept;
       last_scene_tlas = nullptr;
     }
+  }
+
+  // 38. The torches' own motion (DiMotion) between two cameras: each picture's jitter in its camera's rows, then beside them, as Attila's is.
+  {
+    using Row = std::array<double, 4>;
+    using View = std::array<Row, 3>;  // clip x, y and w of a place, without a jitter
+    constexpr double UP = 1.7;        // 1 over the tangent of half the view's height
+    constexpr double ACROSS = UP * HEIGHT / WIDTH;
+    constexpr std::array<double, 2> JITTER = {0.31, -0.42};  // this picture's, pixels, x right, y down
+    constexpr std::array<double, 2> LAST_JITTER = {-0.27, 0.36};
+    const auto view_from = [](const std::array<double, 3>& eye, double yaw, double pitch) {
+      const std::array<double, 3> ahead = {std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch)};
+      const std::array<double, 3> right = {std::cos(yaw), 0.0, -std::sin(yaw)};
+      const std::array<double, 3> up = {(ahead[1] * right[2]) - (ahead[2] * right[1]), (ahead[2] * right[0]) - (ahead[0] * right[2]),
+                                        (ahead[0] * right[1]) - (ahead[1] * right[0])};
+      const auto row = [&eye](const std::array<double, 3>& axis, double scale) {
+        return Row{axis[0] * scale, axis[1] * scale, axis[2] * scale, -scale * ((axis[0] * eye[0]) + (axis[1] * eye[1]) + (axis[2] * eye[2]))};
+      };
+      return View{row(right, ACROSS), row(up, UP), row(ahead, 1.0)};
+    };
+    const auto rows_of = [](const View& view, const std::array<double, 2>& jitter) {
+      std::array<Float4, 4> rows = {};
+      for (size_t at = 0; at < 4; ++at) {
+        rows[0][at] = static_cast<float>(view[0][at] + (2.0 * jitter[0] / WIDTH * view[2][at]));
+        rows[1][at] = static_cast<float>(view[1][at] - (2.0 * jitter[1] / HEIGHT * view[2][at]));
+        rows[2][at] = rows[3][at] = static_cast<float>(view[2][at]);
+      }
+      return rows;
+    };
+    // Where a view has a place without its jitter: pixels, and its depth.
+    const auto seen_in = [](const View& view, const Float4& place) {
+      std::array<double, 3> clip = {};
+      for (size_t axis = 0; axis < 3; ++axis) {
+        clip[axis] = (view[axis][0] * place[0]) + (view[axis][1] * place[1]) + (view[axis][2] * place[2]) + view[axis][3];
+      }
+      return std::array<double, 3>{((clip[0] / clip[2] * 0.5) + 0.5) * WIDTH, (0.5 - (clip[1] / clip[2] * 0.5)) * HEIGHT, clip[2]};
+    };
+    const View view = view_from({0.0, 0.0, 0.0}, 0.6, -0.2);
+    const View last_view = view_from({-0.35, 0.12, 0.8}, 0.63, -0.21);
+    std::vector<Float4> places;
+    for (const double depth : {0.3, 4.0, 9.0, 60.0, 400.0}) {  // the nearest lie behind the last camera
+      for (const double y : {-0.95, -0.4, 0.1, 0.9}) {
+        for (const double x : {-0.95, -0.3, 0.2, 0.95}) {
+          Float4 place = {};
+          for (size_t axis = 0; axis < 3; ++axis) {
+            place[axis] = static_cast<float>(depth * (view[2][axis] + (view[0][axis] * x / (ACROSS * ACROSS)) + (view[1][axis] * y / (UP * UP))));
+          }
+          places.push_back(place);
+          places.push_back({});
+        }
+      }
+    }
+    struct Off {
+      uint32_t wrong = 0;   // places over 0.01 pixels or 2 mm off
+      uint32_t behind = 0;  // the last camera: no motion
+      double most = 0.0;    // pixels
+    };
+    const auto judge = [&](const Shader& shader, bool beside, Off* off) {
+      const std::array<double, 2> none = {};
+      const std::array<Float4, 4> rows = rows_of(view, beside ? none : JITTER);
+      const std::array<Float4, 4> last_rows = rows_of(last_view, beside ? none : LAST_JITTER);
+      Float4 words = {};
+      if (beside) words = {static_cast<float>(JITTER[0]), static_cast<float>(JITTER[1]), static_cast<float>(LAST_JITTER[0]), static_cast<float>(LAST_JITTER[1])};
+      std::vector<Float4> results;
+      if (!probe(shader, places, RECONSTRUCTED, &results, 0, rows, {}, last_rows, words)) return false;
+      for (size_t at = 0; at < results.size(); ++at) {
+        const std::array<double, 3> now = seen_in(view, places[at * 2]);
+        const std::array<double, 3> before = seen_in(last_view, places[at * 2]);
+        const bool behind = before[2] <= 0.0;
+        const double pixels = behind ? std::hypot(results[at][0], results[at][1]) : std::hypot(results[at][0] - (before[0] - now[0]), results[at][1] - (before[1] - now[1]));
+        const double metres = std::abs(results[at][2] - (behind ? 0.0 : before[2] - now[2]));
+        off->wrong += (pixels <= 0.01 && metres <= 0.002) ? 0 : 1;  // (a NaN is wrong)
+        off->behind += behind ? 1 : 0;
+        off->most = std::max(off->most, pixels);
+      }
+      return true;
+    };
+    const Shader motion = probe_shader({L"PROBE_MOTION"});
+    constexpr const char* NOW = "- UnshearedScreen(surface.position, view_projection),";
+    std::array<Off, 2> shipped_off = {};  // the jitter in the rows, beside them
+    std::array<Off, 4> planted = {};
+    CHECK(judge(motion, false, &shipped_off[0]));
+    CHECK(judge(motion, true, &shipped_off[1]));
+    CHECK(judge(with_mutant(motion, BRIDGE, NOW, "- UnshearedScreen(surface.position, view_projection) - jitter_words.xy,"), true, &planted[0]));
+    CHECK(judge(with_mutant(motion, L"rt_camera.hlsli", "(dot(registers[0].xyz, forward) / dot(forward, forward)) * registers[3]", "0.f * registers[3]"), false, &planted[1]));
+    CHECK(judge(with_mutant(motion, BRIDGE, "UnshearedScreen(surface.position, previous_view_projection) - UnshearedScreen(surface.position, view_projection)",
+                            "UnshearedScreen(surface.position, view_projection) - UnshearedScreen(surface.position, previous_view_projection)"),
+                true, &planted[2]));
+    CHECK(judge(with_mutant(motion, BRIDGE, "clip.w - ClipOf(surface.position, view_projection).w", "0.f"), true, &planted[3]));
+    const uint32_t asked = static_cast<uint32_t>(places.size() / 2);
+    const uint32_t before_it = asked - shipped_off[0].behind;
+    const bool part38 = shipped_off[0].wrong == 0 && shipped_off[1].wrong == 0 && shipped_off[0].behind > 0
+                        && std::ranges::all_of(planted, [&](const Off& off) { return off.wrong == before_it; });
+    std::printf("%s 38 the torches' motion at %u places (%u behind the last camera: none): %u off with the jitter in the rows (at most %.4f px), %u with it beside them (%.4f px); "
+                "0.01 px and 2 mm allowed; mutants: the picture's jitter kept %u, the rows' kept %u, turned round %u, no change of depth %u (%u each)\n",
+                part38 ? "PASS" : "FAIL", asked, shipped_off[0].behind, shipped_off[0].wrong, shipped_off[0].most, shipped_off[1].wrong, shipped_off[1].most,
+                planted[0].wrong, planted[1].wrong, planted[2].wrong, planted[3].wrong, before_it);
+    failures += part38 ? 0 : 1;
   }
 
   // 31-34 (their own floor, lights and scenes; every constant and texture back at their end). The camera 20 m over the picture's middle,

@@ -27,8 +27,13 @@ constexpr float LIGHT_SOFTNESS_DEFAULT = 0.04f;
 #else
 constexpr float LIGHT_SOFTNESS_DEFAULT = 0.25f;
 #endif
-// Torch Light: 0 Real, 1 Game's Look. The one constant of the row's default and the presets.
+// Torch Light: 0 Real, 1 Game's Look. The one constant of the row's default and the presets. 64-bit Attila: RTX Remix's sphere lights
+// [NV: dxvk-remix rtx_light_utils.cpp:122-182] with RTXPT's shine [NV: BxDF.hlsli:285-309] (ATN 2026-12-22).
+#if defined(RT_LIGHT_LIST)
+constexpr float TORCH_LIGHT_DEFAULT = 0.f;
+#else
 constexpr float TORCH_LIGHT_DEFAULT = 1.f;
+#endif
 constexpr float TORCH_BRIGHTNESS_DEFAULT = 100.f;
 
 // What Ray-Traced Smoke Shadow Quality starts at, its row and this preset alike (ATN 2026-12-23): true, the smoke's shadow map

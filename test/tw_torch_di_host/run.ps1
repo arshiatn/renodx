@@ -139,6 +139,20 @@ $mutants = @(
      Edit = 'if ((tw_host_mutant != 56 && runtime.smoke_light_frame != runtime.frame) || ' },
   @{ N = 57; Gate = 22; File = 'rt_scene.hpp'; What = 'the game''s sampler not put back'; Anchor = 'post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());'
      Edit = 'if (tw_host_mutant != 57) post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());' },
+  @{ N = 58; Gate = 19; File = 'rt_core.hpp'; What = 'rule 1: a traced frame''s real torches with the game''s shine'; Anchor = '((torch_real && TorchShines()) ? LIGHT_WORDS_SHINE'
+     Edit = '((torch_real && TorchShines() && tw_host_mutant != 58) ? LIGHT_WORDS_SHINE' },
+  @{ N = 59; Gate = 19; File = 'rt_core.hpp'; What = 'rule 1: a real torch without lit bits with the game''s shine'; Anchor = 'LIGHT_WORDS_REAL | (TorchShines() ? LIGHT_WORDS_SHINE'
+     Edit = 'LIGHT_WORDS_REAL | ((TorchShines() && tw_host_mutant != 59) ? LIGHT_WORDS_SHINE' },
+  @{ N = 60; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 6: the guides at the game''s lobe beside real torches'; Anchor = '|| (settings.torch_real && settings.local_lights && !settings.reflections'
+     Edit = '|| (settings.torch_real && tw_host_mutant != 60 && (settings.local_lights || tw_host_mutant == 62) && !settings.reflections' },
+  @{ N = 61; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 6: the guides'' pass not told'; Anchor = 'settings.screen_chain || settings.torch_real);'
+     Edit = 'settings.screen_chain || (settings.torch_real && tw_host_mutant != 61));' },
+  @{ N = 62; Gate = 19; What = 'rule 6: the guides at NVIDIA''s lobe where the game lights its torches' },
+  @{ N = 63; Gate = 19; File = 'rt_core.hpp'; What = 'rule 2: real torches without their radius'; Anchor = 'runtime.settings.light_size * RangeScale(), 0.f, 0.f};'
+     Edit = 'tw_host_mutant == 63 ? 0.f : (runtime.settings.light_size * (tw_host_mutant == 65 ? 1.f : RangeScale())), 0.f, 0.f};' },
+  @{ N = 64; Gate = 19; File = 'rt_core.hpp'; What = 'rule 2: a radius alone changed not written'; Anchor = 'if (std::exchange(objects.real_light_row, row) != row) {'
+     Edit = 'if (const auto before = std::exchange(objects.real_light_row, row); (tw_host_mutant == 64) ? (before[0] != row[0]) : (before != row)) {' },
+  @{ N = 65; Gate = 19; What = 'rule 2: the radius in metres on the campaign map' },
   # The sun in the torches' memory (81 to 95: other branches hold 58 to 80).
   @{ N = 81; Gate = 23; File = 'torch_di_host.hpp'; What = 'no checks at the sun draws'; Anchor = '.sun_checks = sun.checks,'
      Edit = '.sun_checks = sun.checks && tw_host_mutant != 81,' },

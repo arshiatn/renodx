@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's parts 12-17, 19, 23-30, 33 and 35: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
+// tests.cpp's parts 12-17, 19, 23-30, 33, 35 and 38: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
 // where tests.cpp reads it.
 #if defined(PROBE_LAST_SCENE)
 #define LAST_SCENE_PASS
@@ -279,6 +279,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_TEMPORAL));
   const RTXDI_DITemporalResamplingParameters parameters = DiTemporalParameters(pixel, surface, rng);
   probe_out[id.x] = float4(parameters.depthThreshold, parameters.normalThreshold, parameters.maxHistoryLength, 0.f);
+#elif defined(PROBE_MOTION)
+  // (a surface's place).
+  RAB_Surface surface = RAB_EmptySurface();
+  surface.position = first.xyz;
+  probe_out[id.x] = float4(DiMotion(surface), 0.f);
 #endif
 }
 #endif

@@ -23170,6 +23170,18 @@ class RtScene12 {
                    ? static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 0)) & ((DI_LIGHT_R11G11B10 - 2u) | DI_NO_BOIL | DI_NO_TURNING)
                    : 0u;
       }();
+      // RENODX_TW_TEST_TORCH_SHINE=game (tests; the add-on reads it too, rt_core.hpp TorchShines): the game's lobe on real torches.
+      uint32_t di_shine = DI_NVIDIA_SHINE;
+#if defined(RENODX_RECORDER)
+      static const bool game_shine = [] {
+        std::array<char, 8> value = {};
+        return GetEnvironmentVariableA("RENODX_TW_TEST_TORCH_SHINE", value.data(), static_cast<DWORD>(value.size())) != 0
+               && std::string_view(value.data()) == "game";
+      }();
+      if (game_shine) {
+        di_shine = 0;
+      }
+#endif
       // b2 (rt_di_surface.hlsli DiPass): the layout, the flags (with the DI textures' formats: DiStore's rounding), the
       // offsets' mask, the array the last trace's shading read, the last trace's camera.
       // src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:244-254 the shading reads the array two after the last trace's, which
@@ -23222,7 +23234,7 @@ class RtScene12 {
                    .size = {shared.rt_width, shared.rt_height},
                    .slot = slot_index,
                    .settings = settings,
-                   .di_pass = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats | DiHistoryFlags(di_form) | (di_sun ? DI_SUN : 0u),
+                   .di_pass = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats | DiHistoryFlags(di_form) | (di_sun ? DI_SUN : 0u) | di_shine,
                                NEIGHBOR_OFFSETS - 1, di_last_array, std::bit_cast<uint32_t>(di_last_eye[0]), std::bit_cast<uint32_t>(di_last_eye[1]),
                                std::bit_cast<uint32_t>(di_last_eye[2])},
                    .scene = scene_address,

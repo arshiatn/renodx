@@ -27,6 +27,7 @@ inline constexpr uint32_t DI_SUN = 256;             // the sun is one more light
 inline constexpr uint32_t DI_LAST_SCENE = 512;      // DiHistoryForm::scene
 inline constexpr uint32_t DI_HISTORY_REMIX = 1024;  // DiHistoryForm's two rules that NVIDIA's block has no field for
 inline constexpr uint32_t DI_NO_TURNING = 2048;     // test switch: the second of them left out
+inline constexpr uint32_t DI_NVIDIA_SHINE = 8192;   // real torches shine by NVIDIA's GGX
 
 // What the block holds that belongs to the frame, not to a set.
 struct DiFrame {

@@ -14,6 +14,7 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 
+#define TW_POINT_LIGHT_NVIDIA_SHINE  // a real torch's (DI_NVIDIA_SHINE)
 #include "../tw_sun_light.hlsli"
 #include "./rt_di_store.hlsli"
 #include "./rt_sun.hlsli"
@@ -55,6 +56,8 @@ static const uint DI_LAST_SCENE = 512u;
 // switch that leaves the second, a turned surface's, out.
 static const uint DI_HISTORY_REMIX = 1024u;
 static const uint DI_NO_TURNING = 2048u;
+// Real torches shine by NVIDIA's GGX (tw_point_light.hlsli TwPointLightNvidiaShine), not by the game's lobe.
+static const uint DI_NVIDIA_SHINE = 8192u;
 
 // The sun's index among the lights (rt_light_list.hpp SUN_LIGHT): behind every torch, the same in each trace.
 static const uint SUN_LIGHT = 32768u;
@@ -117,7 +120,8 @@ DiLocalLight DiLightOf(uint index, bool last) {
 // from the game's shader (it takes the colour as sent, unclamped): the colour at 0 and up, as the paths' LightArriving
 // takes it (rt_scene.hlsli), so no light is negative (fa9_ U3: the one source of negative DI light found; B2).
 // `light_point`: the point of the light's sphere that the pass picked, or its centre. The game's light is the same for every
-// point; a real one (torch_falloff.hlsli) lights the same material from that point, its light there over the point's chance.
+// point; a real one (torch_falloff.hlsli) lights the same material from that point, its light there over the point's chance, and
+// shines by NVIDIA's lobe (DI_NVIDIA_SHINE).
 // src: commit:01010d235 TwPointLight, the game's 40 point-light shaders (bit-exact on WARP, test/tw_point_light).
 // TW_POINT_LIGHT_PARTS (rt_di_shade): in TwPointLight's two parts as well.
 float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_point
@@ -142,7 +146,7 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_po
     light_to_pixel = normalize(position - light_point);
     falloff = RealLightFalloff(light.place, colour * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f), light.linear_falloff, position, light_point);
   }
-  return TwPointLightAlong(surface, light_to_pixel, falloff, colour, sun[uint2(1, 0)].xyz, diffuse_scale, 1.f, false
+  return TwPointLightAlong(surface, light_to_pixel, falloff, colour, sun[uint2(1, 0)].xyz, diffuse_scale, 1.f, false, light.real && (di_flags & DI_NVIDIA_SHINE) != 0u, 0.f
 #if defined(TW_POINT_LIGHT_PARTS)
                            , matte, shine
 #endif
