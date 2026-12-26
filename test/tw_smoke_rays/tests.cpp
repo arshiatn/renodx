@@ -795,7 +795,7 @@ int main(int argc, char** argv) {
             && once("dlaa_helper\\rt_neeat_first.hlsl", "pick.arriving *= TorchSmokeLeft(origin, pick.light_point, uint4(id.xy, frame, DIM_SMOKE_TORCH + ray));"),
         "wires: both of the torches' passes ask it once");
   Check(once("rt_core.hpp", "      if (runtime.settings.smoke_shadows) {\n        runtime.particles = 0;")
-            && once("dlaa_helper\\rt_d3d12.hpp", "BindTraced(list, slot, decided.scene, decided.smoke, decided.settings,"),
+            && once("dlaa_helper\\rt_d3d12.hpp", "BindTraced(list, slot, decided.scene, decided.smoke, torch_settings,"),
         "wires: the map keeps its particles; the torches' request has the smoke at its address");
   Check(once("rt_core.hpp", "const bool cards_for_rays = runtime.settings.smoke_cards && (runtime.di_frame + 1 == runtime.frame || SmokeInPaths(runtime.settings));")
             && once("rt_core.hpp", "(runtime.settings.smoke_shadows || (cards_for_rays && cards)) && smoke_quads != 0"),

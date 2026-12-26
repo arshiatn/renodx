@@ -200,7 +200,7 @@ struct Settings {
   // Prepare's `hit_distance_fill`, D-17 F1; ATN 12-08 Q53: on in every add-on with Ray Reconstruction); off: none.
   bool reflection_distance_hint = true;
   // Path-Traced Torch Light's textures in the set (dlaa_bridge PrepareOptions::torch_di; rt_scene.hpp Configure: the row with
-  // Ray Reconstruction).
+  // a denoiser for it).
   bool torch_di = false;
   // The sun's share out of the torches' memory in the set, and its colour (dlaa_bridge PrepareOptions::sun_share, sun_share_tint).
   bool sun_share = false;

@@ -36,6 +36,9 @@ cbuffer DiPass : register(b2) {
   uint di_offset_mask;     // the neighbour offsets' count - 1
   uint di_last_array;      // the reservoirs' array the last trace's shading read (0-2)
   float3 di_last_eye;      // the last trace's camera in this trace's space (0: not known or not moved)
+#if defined(DI_GRADIENT)
+  uint2 confidence_grid;  // rt_di_confidence.hlsl's words
+#endif
 };
 // The last trace's reservoirs (DI_HISTORY_ARRAY), light surface, lights and light places are valid.
 static const uint DI_HISTORY = 1u;
@@ -125,8 +128,11 @@ DiLocalLight DiLightOf(uint index, bool last) {
 // point; a real one (torch_falloff.hlsli) lights the same material from that point, its light there over the point's chance, and
 // shines by NVIDIA's lobe (DI_NVIDIA_SHINE).
 // src: commit:01010d235 TwPointLight, the game's 40 point-light shaders (bit-exact on WARP, test/tw_point_light).
-// TW_POINT_LIGHT_PARTS (rt_di_shade): in TwPointLight's two parts as well.
+// TW_POINT_LIGHT_PARTS (rt_di_shade): in TwPointLight's two parts as well. DI_PAIR: from the eye `seen_from`, this trace's or the last's.
 float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_point
+#if defined(DI_PAIR)
+               , float3 seen_from
+#endif
 #if defined(TW_POINT_LIGHT_PARTS)
                , out float3 matte, out float3 shine
 #endif
@@ -148,7 +154,13 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_po
     light_to_pixel = normalize(position - light_point);
     falloff = RealLightFalloff(light.place, colour * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f), light.linear_falloff, position, light_point);
   }
-  return TwPointLightAlong(surface, light_to_pixel, falloff, colour, sun[uint2(1, 0)].xyz, diffuse_scale, 1.f, false, light.real && (di_flags & DI_NVIDIA_SHINE) != 0u, 0.f
+  return TwPointLightAlong(surface, light_to_pixel, falloff, colour,
+#if defined(DI_PAIR)
+                           seen_from,
+#else
+                           sun[uint2(1, 0)].xyz,
+#endif
+                           diffuse_scale, 1.f, false, light.real && (di_flags & DI_NVIDIA_SHINE) != 0u, 0.f
 #if defined(TW_POINT_LIGHT_PARTS)
                            , matte, shine
 #endif
@@ -158,7 +170,32 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_po
 // The whole light alone: the pick's target (rt_rtxdi_bridge.hlsli).
 float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_point) {
   float3 matte, shine;
+#if defined(DI_PAIR)
+  return DiLight(texel, position, light, light_point, sun[uint2(1, 0)].xyz, matte, shine);
+#else
   return DiLight(texel, position, light, light_point, matte, shine);
+#endif
+}
+#endif
+#if defined(DI_PAIR)
+// A reservoir's light at a light surface as NVIDIA's NRD takes it: `matte` and `shine` without the material's colours, before its ray.
+// `brightness`: how bright each part is with them (x matte, y shine), as the half floats of torch_luminance hold it
+// [NV: RTXDI FullSample ShadeSamples.hlsl:63, :78; ComputeGradients.hlsl:158].
+void DiPairLight(uint4 texel, float3 position, uint light, bool last, float3 light_point, float weight, float3 seen_from, out float3 matte, out float3 shine,
+                 out float2 brightness) {
+  const DiLocalLight torch = DiLightOf(light, last);
+  const TwPointLightSurface surface = DiLightSurface(texel, position);
+  DiLight(texel, position, torch, light_point, seen_from, matte, shine);
+  if (torch.real) {
+    // Each lobe as the picture gets it, the material's colour in it, is cut to TORCH_SAMPLE_MOST [NV: dxvk-remix
+    // integrator_direct.slangh:556-559].
+    matte *= TorchSampleShare(matte * TwPointLightMatteColour(surface) * weight);
+    shine *= TorchSampleShare(shine * weight);
+  }
+  const float3 whole_shine = shine * weight;
+  matte = DiKept(matte * weight);
+  shine = DiKept(whole_shine / TwPointLightShineColour(surface));
+  brightness = f16tof32(f32tof16(float2(Luminance(matte * TwPointLightMatteColour(surface)), Luminance(DiKept(whole_shine)))));
 }
 #endif
 

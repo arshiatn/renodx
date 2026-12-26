@@ -9,7 +9,8 @@ CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
   ("v94's block read as v86's", "  if (version >= 94) return sizeof(Shared);\n", ""),
-  ("the fog march's block read as v89's", "  if (version >= RT_FOG_MARCH_VERSION) return offsetof(Shared, rt_moving_surface_count);\n", ""),
+  ("v91's block read as v90's", "  if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);\n", ""),
+  ("the fog march's block read as v89's", "  if (version >= RT_FOG_MARCH_VERSION) return offsetof(Shared, rt_bounce_strength);\n", ""),
   ("v89's block read as v87's", "  if (version >= 89) return offsetof(Shared, rt_fog_march);\n", ""),
   ("v87's block read as v86's", "  if (version >= 87) return offsetof(Shared, rt_volume_sun_frame);  // v88: no bytes\n", ""),
   ("v86's block read as v84's", "  if (version >= 86) return offsetof(Shared, rt_volume_all);\n", ""),
@@ -54,6 +55,7 @@ FAULTS = [
   ("a field after v87's without a version", "  uint64_t rt_volume_torches[2] = {};\n", "  uint64_t rt_volume_torches[2] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v89's without a version", "  float rt_smoke_brightness = 0.f;", "  uint64_t rt_new = 0;\n  float rt_smoke_brightness = 0.f;"),
   ("a field after the fog march's without a version", "  uint32_t rt_air_fill = 0;\n", "  uint32_t rt_air_fill = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v99's without a version", "  uint32_t rt_bounce_strength_fill = 0;\n", "  uint32_t rt_bounce_strength_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 # turns.cpp's: the formula, and what the add-on names for a request.

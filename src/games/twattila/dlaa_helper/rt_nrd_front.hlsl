@@ -22,6 +22,9 @@
 #include "NRD.hlsli"
 
 static const float SKY_VIEW_Z = 1.0e7f;  // metres: past NRD's range (nrd_d3d12.hpp)
+#if defined(NRD_FRONT_PAIR)
+static const float METAL_MATERIAL = 1.f;  // [NV: NRD-Sample a4f1be9 Shared.hlsli:61 MATERIAL_ID_METAL], the id material_id.hlsli leaves free
+#endif
 
 #if defined(NRD_FRONT_BOUNCE)
 #include "./rt_checkerboard.hlsli"
@@ -169,7 +172,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   const int2 pixel = int2(id.xy);
   const float4 position = positions[pixel];
   const bool pack = (pair_flags & PAIR_PACK) != 0u;
-  if (position.w <= 0.f) {
+  // Water, bare metal, black texels: ReSTIR PT leaves light 0 and w 0 where the base colour is 0 (rt_pt_final.hlsl). That 0 must not mix
+  // with the matte light beside it: metal's id, which the matte light's filter keeps apart (minMaterialForDiffuse 0) and the shine's does
+  // not (2) [NV: NRD 8f54396 README.md:914 "useful to not mix diffuse between dielectrics (non-0 diffuse) and metals (0 diffuse)";
+  // NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:59, NRDSample.cpp:550-551]. Without a shine to clean nothing of it needs the denoiser: beyond
+  // its range [NV: README.md:880], as NRD_FRONT_BOUNCE leaves it out.
+  const bool colourless = (pair_flags & PAIR_PATHS) != 0u && position.w > 0.f && bounce[pixel].w <= 0.f;
+  if (position.w <= 0.f || (pack && colourless && (pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) == 0u)) {
     if (pack) {
       view_z[pixel] = SKY_VIEW_Z;
       normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness(float3(0.f, 1.f, 0.f), 1.f, 0.f);
@@ -199,7 +208,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     pair_out_specular[pixel] = shine;
     return;
   }
-  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;
+  float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;
+  if (colourless) guide_texel.a = METAL_MATERIAL;
   const float3 guide = guide_texel.xyz;
   // Never under the lobes' narrowest: the guide's 0 marks a mirror for the reflections' rays, a torch's highlight there has the
   // game's width, as NRD_FRONT_REFLECT hands it [NV: ShadingHelpers.hlsli:195, the roughness the light was shaded with].

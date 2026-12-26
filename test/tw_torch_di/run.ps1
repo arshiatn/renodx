@@ -147,7 +147,7 @@ $coreMutants = @(
   @{ N = 1; Anchor = '.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT'; Edit = '.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS' },
   @{ N = 6; Anchor = 'context->ClearUnorderedAccessViewFloat(di_light, ZERO.data());'; Edit = '' },
   @{ N = 8; Anchor = 'if (state.lowdef_frame != NO_FRAME && frame - state.lowdef_frame <= LOWDEF_FRAMES) return Refusal::LOWDEF;'; Edit = '' },
-  @{ N = 13; Anchor = 'if (state->composite_frame != draw.frame) return lights_back;'; Edit = '' },
+  @{ N = 13; Anchor = 'if (!due) return lights_back;'; Edit = '' },
   @{ N = 17; Anchor = 'context->CopyResource(objects.own_copy.Get(), checked.depth_stencil.Get());'; Edit = '' },
   @{ N = 18; Anchor = 'di_flags = 0u;'; Edit = 'di_flags = dlaa_bridge::RT_DI_LIGHTS;' },
   @{ N = 2; Anchor = 'const bool unorm8 = view_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || view_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;'
@@ -168,7 +168,7 @@ $coreMutants = @(
   @{ N = 35; Anchor = 'if (!slm && !draw.sun_end) return lights_back;'; Edit = 'if (!slm && !draw.sun_end) return false;' },
   @{ N = 36; Anchor = 'context->OMSetRenderTargets(0, nullptr, nullptr);'; Edit = '' },
   @{ N = 37; Anchor = '        from_live = false;'; Edit = '' },
-  @{ N = 38; Anchor = 'if (state->composite_frame != draw.frame) return lights_back;'; Edit = 'if (state->composite_frame != draw.frame) return false;' },
+  @{ N = 38; Anchor = 'if (!due) return lights_back;'; Edit = 'if (!due) return false;' },
   @{ N = 39; Anchor = '(state.slm_frame == NO_FRAME || state.slm_frame + 1 != frame)'; Edit = '(state.slm_frame == NO_FRAME)' },
   # The sun in the torches' memory.
   @{ N = 63; Anchor = '      if (draw.asked) {'; Edit = '      if (true) {' },

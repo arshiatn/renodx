@@ -1,7 +1,7 @@
 # dlaa_bridge.h's flag words and the helper's TRACE_* / LIGHTS_* bits (d_lanei_1207 12.2, 12.6, 13.4; R-1032, R-157 lane I).
 # Every constexpr uint32_t of the bridge is placed in a word by the table below (prefix, the non-flag list, then the region it
 # sits in); an unplaced constant fails. In a flag word each value is one bit (or a field of its width), no two names on one
-# bit; rt_di_ok, rt_di_flags and rt_nrd_off also hold the reserved values below. The helper's TRACE_* / LIGHTS_* constants each have a word too
+# bit; rt_di_ok and rt_di_flags also hold the reserved values below. The helper's TRACE_* / LIGHTS_* constants each have a word too
 # (rt_flags for the trace request's b0 word 1), so a bridge rt_flags bit on a helper bit fails unless the pair is on the
 # baseline, and a baseline pair is kept only while its reason stands in the helper's code.
 # Out of scope (J-N1): the helper's PATH_* (its own path-constant word, translated from the bridge's, never passed raw) and
@@ -23,7 +23,7 @@ PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "
 REGIONS = [("struct RtCapture", "capture_flags"), ("// Request flags.", "rt_flags"), ("// Path flags (v8).", "rt_path_flags"),
            ("// Reflection flags", None)]
 NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIGHT", "RT_CAPTURES", "RT_DRAWN", "RT_SMOKE_MAP_SIZE", "RT_SMOKE_MAP_LAYERS", "RT_SMOKE_VIEW_TEXELS",
-             "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LISTED_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT", "RT_NO_BODY", "RT_BODIES_VERSION",
+             "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LISTED_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT", "RT_NO_BODY", "RT_BODIES_VERSION", "RT_BOUNCE_STRENGTH_VERSION",
              "RT_PLACEMENTS", "RT_COMPACT_DRAWS", "RT_NEW_SETS", "RT_CLUSTER_DATA_BYTES", "RT_CLUSTER_TRIANGLES",
              "RT_CLUSTER_VERTICES", "RT_DYNAMIC_TRIANGLES", "RT_DYNAMIC_CLUSTERS", "RT_CAPTURE_CLUSTER_TRIANGLES",
              "RT_DYNAMIC_UVS", "MASKS_VERSION", "SET_EXCHANGE_VERSION", "RT_PLACES_VERSION", "RT_PLACES_NONE", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS", "RT_SET_POSES_VERSION",
@@ -44,9 +44,7 @@ FIELD_MASKS = {"RT_MASK_ID"}  # a field given by its bits
 # Values that waiting branches and written designs have taken; each goes when its constant lands (R-2412, coordinator 12-22).
 RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided paths",
                          2048: "short history", 8192: "fog volume array", 1 << 31: "control"},
-            "rt_di_flags": {256: "smoke fallback", 2048: "before the bounce",
-                            4096: "NRD torches"},
-            "rt_nrd_off": {32: "pair"}}
+            "rt_di_flags": {256: "smoke fallback"}}
 HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRACE_PART_SUN": "rt_flags",
                 "TRACE_PART_AMBIENT": "rt_flags", "LIGHTS_GRADIENT_NOISE": "rt_flags", "TRACE_SHEETS": "rt_flags",
                 "TRACE_TEST_GRASS_BLOCKER_CAP": "rt_flags", "TRACE_GRASS_BLOCKER_FIRST": "rt_flags", "TRACE_SUN_NOISE_STILL": "rt_flags",
@@ -204,9 +202,9 @@ CONTROLS = [
   ("j: hab's pair with RT_START_PAST taken out of the trace word's mask",
    lambda br, he: (br, sheets_pair(he).replace("dlaa_bridge::RT_START_PAST | ", "", 1)),
    r"baseline \(25, RT_START_PAST, TRACE_SHEETS\): RT_START_PAST is not masked out"),
-  ("k: RT_DI_NEW = 4096 (a reserved request value)",
-   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_START_PAST = .*$", "constexpr uint32_t RT_DI_NEW = 4096;"), he),
-   r"rt_di_flags: bit 12 (reserved:NRD torches and RT_DI_NEW|\w+ and RT_DI_NEW|RT_DI_NEW and \w+)"),
+  ("k: RT_DI_NEW = 8192 (a reserved request value)",
+   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_START_PAST = .*$", "constexpr uint32_t RT_DI_NEW = 8192;"), he),
+   r"rt_di_flags: bit 13 (reserved:fog volume and RT_DI_NEW|\w+ and RT_DI_NEW|RT_DI_NEW and \w+)"),
   ("l: RT_MASK_NEW at 1u << 22 (the second bit of the V address field)",
    lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_MASK_REWRITTEN = .*$", "constexpr uint32_t RT_MASK_NEW = 1u << 22;"), he),
    r"mask_word: bit 22 RT_MASK_ADDRESS_V_SHIFT and RT_MASK_NEW"),

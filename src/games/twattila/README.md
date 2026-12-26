@@ -67,7 +67,8 @@
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
-  newest path tracer does bounced light, torches and sky in one; reflections and water keep their own rays. It needs Ray Reconstruction and up to 1.8 GB more video memory (4K
+  newest path tracer does bounced light, torches and sky in one; reflections and water keep their own rays. It needs Ray Reconstruction, or Ray Tracing Denoiser at NRD, and up to
+  1.8 GB more video memory (4K
   DLAA; 0.8 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. Its own Bounces row goes
   from 1 (NVIDIA's default) to 3, and SHaRC's memory is free while nothing reads the cache. (Not run in game.)
 - Changed (64-bit): Global Illumination's **Ray-Traced (One Bounce)** now lights what is off screen too, as NVIDIA's sample does. It

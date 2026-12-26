@@ -57,6 +57,7 @@
 #include "./light_bounce.h"
 #include "./pass_timing.hpp"
 #include "./view_share.hpp"
+#include "./torch_pair.hpp"
 #if defined(RENODX_NRD_D3D11)
 #include "./light_bounce_nrd.hpp"
 #include "./material_id.hpp"
@@ -539,7 +540,7 @@ inline bool DenoiserSmooths() {
 // `traced_kept`: `traced` holds the rays' last bounce; false: the screen-space trace; `held`: in, the history holds this
 // caller's traces since its targets were made; out, this frame shows its last frame's bounce); null: off.
 using RayTracedTrace = bool (*)(ID3D11DeviceContext* context, ID3D11Texture2D* prepared_light, UINT width, UINT height, UINT scale,
-                                ID3D11Texture2D* traced, bool traced_kept, bool* held);
+                                ID3D11Texture2D* traced, bool traced_kept, bool* held, const torch_pair::SunDraw& draw);
 static std::atomic<RayTracedTrace> ray_traced_trace = nullptr;
 // After it: its bounce resolved at every render pixel (rt_core.hpp ResolvedBounce), drawn without the resolve and the
 // denoiser; null: its `traced`.
@@ -1746,16 +1747,19 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // The trace through rays when ray tracing has it, or their last bounce kept (TraceLightBounce; the prepared
       // textures no longer targets: it reads their first level).
       native->OMSetRenderTargets(0, nullptr, nullptr);
-      // In: the history holds this caller's traces since its targets were made; out: this frame shows its last
-      // frame's bounce (TraceLightBounce `held`).
+      // In: the history holds this caller's traces since its targets were made, and of this camera (after a cut the last frame's
+      // bounce is the old view's); out: this frame shows its last frame's bounce (TraceLightBounce `held`).
       // Under this module's lock (the passes after it use the objects a device's end would clear): rt_core's is taken
       // inside it, never the other way round.
-      bool held = (objects.traced_frame != UINT64_MAX);
+      bool held = (objects.traced_frame != UINT64_MAX && !camera_cut::frame_cut.load(std::memory_order_relaxed));
       const bool last_rays = objects.traced_rays;
       const bool rays = !nrd && ray_traced != nullptr
                         && ray_traced(native, objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
                                       static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
-                                      objects.traced_rays, &held);
+                                      objects.traced_rays, &held,
+                                      {.depth_stencil = game_depth.Get(), .channels = {gbuffer[0], gbuffer[1], gbuffer[2]},
+                                       .strength = runtime.settings.strength,
+                                       .forgets_rays = dlaa_bridge::bridge.nrd_bounce});  // its history is 0 at each change below, then
       objects.traced_rays = rays;
       const internal::ResolvedBounce resolved_bounce = internal::resolved_bounce.load(std::memory_order_relaxed);
       const bool was_resolved = objects.resolved_bounce != nullptr;
@@ -1794,6 +1798,14 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // coarser than the pixels.
       if (rays && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {
         runtime.settings.history = 0.f;
+      }
+      // The screen-space trace in place of rays that missed, and the rays back after it, with NRD at any scale: the history is the other's
+      // bounce. The rays' has the paths' sky in it (at Full the torches too), which the game lights itself in the stand-in's frame (rt_core
+      // TraceLightBounce); the stand-in's has none, and NRD's needs no average behind it. Nothing of the other's, as after a camera cut
+      // [NV: NRDSettings.h AccumulationMode::RESTART]. Update sets them again at the present.
+      if (last_rays != rays && dlaa_bridge::bridge.nrd_bounce) {
+        runtime.settings.history = 0.f;
+        runtime.settings.checkerboard = 0.f;
       }
       upload("bounce.constants_trace");
       // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47): Attila 64's trace takes

@@ -59,7 +59,8 @@
 //     dark: its own plane lights nothing of itself, the nearer part faces away from it.
 // 15. (12-23, R-2898) The rays' bounce at Full with NRD on: after three frames of independent noise the frame shows this frame's
 //     trace bit for bit, with a history share of 0.95 asked for (NRD-Sample Composition.cs.hlsl:74: one load of the denoised light).
-//     Without NRD, and at Half, the resolve's average over frames stays: most texels differ from the trace.
+//     Without NRD, and at Half, the resolve's average over frames stays: most texels differ from the trace. The rays gone for a frame behind
+//     such a bounce: the screen-space trace bit for bit, with that share and Checkerboard asked for.
 // 16. (12-23, R-2899) The prepared light of a texel with a surface in its block is the mean of those surfaces, at Half and at
 //     Quarter, whether or not its own place (the block's first pixel) is the sky, within 3.2 % (its 10-bit channel's largest
 //     step), with a sky ten times as bright in 3 of 10 pixels.
@@ -1998,11 +1999,16 @@ void Plants() {
 
 // ---- 15. NRD's finished bounce ----
 std::vector<Half4> rays_bounce;  // what the made-up rays give (Finished)
+bool rays_miss = false;
+bool host_forgets = false;  // what the module says of its history (SunDraw::forgets_rays)
 void Finished() {
   auto& runtime = module::runtime;
   auto& objects = runtime.objects;
   auto& bridge = twattila::dlaa_bridge::bridge;
-  module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced, bool, bool* held) {
+  module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced, bool, bool* held,
+                                    const twattila::torch_pair::SunDraw& draw) {
+    host_forgets = draw.forgets_rays;
+    if (rays_miss) return false;
     D3D11_TEXTURE2D_DESC desc;
     traced->GetDesc(&desc);
     native->UpdateSubresource(traced, 0, nullptr, rays_bounce.data(), desc.Width * 8, 0);
@@ -2042,6 +2048,29 @@ void Finished() {
     for (size_t index = 0; index < shown.size(); ++index) apart += shown[index] != rays_bounce[index] ? 1 : 0;
     Bar(15, objects.traced_rays && (route.finished ? apart == 0 : apart * 2 > shown.size()),
         Text("%s: %zu of %zu texels off the rays' bounce after three frames (%s)", route.name, apart, shown.size(), route.finished ? "none wanted" : "averaged: most wanted"));
+    Bar(15, host_forgets == route.nrd, Text("%s: the module says its history %s the rays' bounce", route.name, host_forgets ? "forgets" : "keeps"));
+    if (!route.nrd) continue;
+    // The rays miss the next frame and come back in the one after: the screen-space trace in their place has nothing of their bounce in it,
+    // and theirs then nothing of the stand-in's.
+    for (const bool miss : {true, false}) {
+      rays_miss = miss;
+      ++runtime.frame;
+      runtime.settings.history = module::HISTORY_SHARE;
+      runtime.settings.checkerboard = 1.f;
+      twattila::material_id::state = {};
+      SetFrame(scene, light);
+      Sun sun = ALL;
+      sun.standard = true;
+      sun.camera = current.Get();
+      DrawSun(scene, light, sun);
+      const auto alone = Read<Half4>(objects.traced.texture.Get());
+      const auto resolved = Read<Half4>(objects.history[objects.history_index].texture.Get());
+      size_t mixed = 0;
+      for (size_t index = 0; index < alone.size(); ++index) mixed += resolved[index] != alone[index] ? 1 : 0;
+      Bar(15, objects.traced_rays != miss && mixed == 0,
+          Text("%s, %s: %zu of %zu texels with the other's bounce in them (none wanted)", route.name, miss ? "then a miss" : "then traced again", mixed, alone.size()));
+    }
+    runtime.settings.checkerboard = 0.f;
   }
   module::ray_traced_trace.store(nullptr);
   bridge.nrd_bounce = false;
@@ -2234,7 +2263,7 @@ void OnDemand() {
   const auto there = [&] { return std::pair{objects.prepared_planes.texture != nullptr, objects.denoised.srv != nullptr}; };
 
   rays_bounce.assign(size_t{512} * 384, Half4{0x3800, 0x3800, 0x3800, 0x4500});
-  module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* target, bool, bool* held) {
+  module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* target, bool, bool* held, const twattila::torch_pair::SunDraw&) {
     native->UpdateSubresource(target, 0, nullptr, rays_bounce.data(), 512 * 8, 0);
     *held = false;
     return true;

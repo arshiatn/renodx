@@ -2627,7 +2627,10 @@ bool AttachAddon() {
     rysesonofrome::particle_counts::SetLightsCallback(rysesonofrome::ray_tracing::OnLights);
     rysesonofrome::ray_tracing::Install();
     rysesonofrome::shadow_skip::Install(&custom_shaders);
-    rysesonofrome::light_bounce::ray_traced_trace = twattila::rt_scene::internal::TraceLightBounce;
+    rysesonofrome::light_bounce::ray_traced_trace = [](ID3D11DeviceContext* context, ID3D11Texture2D* prepared_light, UINT width, UINT height, UINT scale,
+                                                       ID3D11Texture2D* traced, bool traced_kept, bool* held) {
+      return twattila::rt_scene::internal::TraceLightBounce(context, prepared_light, width, height, scale, traced, traced_kept, held);
+    };
     // The Debug View over the tone mapper's output (its RGBA16F target at the render size; rt_core's DrawDebugView).
     const auto debug_view = [](reshade::api::command_list* cmd_list) {
       if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;

@@ -20,8 +20,8 @@ New-Item -ItemType Directory -Force -Path $copies | Out-Null
 
 # N: the mutant's number; Gate: the index in tests.cpp's GATES that has to fail; Edit: the line as it ships unless mutant N runs.
 $mutants = @(
-  @{ N = 1; Gate = 0; File = 'rt_core.hpp'; What = 'the route left out'; Anchor = '(dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR)'
-     Edit = '(dlaa_bridge::RT_DI_UNIFIED | (tw_unified_mutant != 1 ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u))' },
+  @{ N = 1; Gate = 0; File = 'rt_core.hpp'; What = 'the route left out'; Anchor = '(dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)'
+     Edit = '((dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 1) ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)' },
   @{ N = 2; Gate = 0; File = 'rt_core.hpp'; What = 'a cut told only with the mode or the torches'; Anchor = '| (camera_cut::untold_cut'
      Edit = '| ((di_ask || unified_ask || tw_unified_mutant != 2) && camera_cut::untold_cut' },
   @{ N = 3; Gate = 2; File = 'rt_core.hpp'; What = 'the 150 frames left in'; Anchor = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || sky_starts);'
@@ -34,9 +34,11 @@ $mutants = @(
      Edit = '(runtime.path_ambient_on && (runtime.path_frames != 0 || tw_unified_mutant == 6))' },
   @{ N = 7; Gate = 2; File = 'rt_core.hpp'; What = 'the bounce asks without its frame''s trace'; Anchor = '| ((runtime.unified_ask_frame == runtime.frame)'
      Edit = '| ((runtime.unified_ask_frame == runtime.frame || tw_unified_mutant == 7)' },
-  @{ N = 8; Gate = 2; File = 'rt_core.hpp'; What = 'asked without Ray Reconstruction running'
-     Anchor = 'runtime.settings.path_tracing && dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce;'
-     Edit = 'runtime.settings.path_tracing && (dlaa_bridge::bridge.reconstructing || tw_unified_mutant == 8) && !dlaa_bridge::bridge.nrd_ask_bounce;' },
+  @{ N = 8; Gate = 2; File = 'rt_core.hpp'; What = 'asked without a denoiser running'
+     Anchor = '!bridge.nrd_ask_bounce : (bridge.nrd_ask_bounce && !PairRefused())'
+     Edit = '!bridge.nrd_ask_bounce : ((bridge.nrd_ask_bounce || tw_unified_mutant == 8) && (!PairRefused() || tw_unified_mutant == 127))' },
+  @{ N = 127; Gate = 29; File = 'torch_pair.hpp'; What = 'asked although the helper has no denoiser for the pair'; Anchor = 'constexpr TorchLight AfterBounce('
+     Edit = 'constexpr TorchLight AfterBounce(' },  # 127's edit is mutant 8's line
   @{ N = 9; Gate = 2; File = 'rt_core.hpp'; What = 'the quality left out'; Anchor = '(runtime.settings.unified_quality <<'
      Edit = '((tw_unified_mutant == 9 ? 0u : runtime.settings.unified_quality) <<' },
   @{ N = 10; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch light left as set'; Anchor = '!TorchDiOn(sliders, ray_reconstruction) && !unified,'
@@ -280,7 +282,41 @@ $mutants = @(
      Edit = '((runtime.settings.unified && tw_unified_mutant != 161) || tw_unified_mutant == 160) ? 2u : 4u) : 0u,' },
   # 161's edit is mutant 160's line.
   @{ N = 161; Gate = 21; File = 'rt_core.hpp'; What = 'ReSTIR PT''s third bounce in the reflections too'; Anchor = 'const dlaa_bridge::ReflectRequest request = {'
-     Edit = 'const dlaa_bridge::ReflectRequest request = {' }
+     Edit = 'const dlaa_bridge::ReflectRequest request = {' },
+  # The torches with NRD (R-2412).
+  @{ N = 71; Gate = 29; File = 'torch_pair.hpp'; What = 'a held frame shows the torches twice'; Anchor = 'return bounce.tried ? TorchLight::GAME : TorchLight::OWN;'
+     Edit = 'return (bounce.tried && tw_unified_mutant != 71) ? TorchLight::GAME : TorchLight::OWN;' },
+  @{ N = 72; Gate = 29; File = 'rt_core.hpp'; What = 'a kept bounce with the torches where the game lights them'; Anchor = '|| !torches_once || runtime.bounce_size'
+     Edit = '|| (!torches_once && tw_unified_mutant != 72) || runtime.bounce_size' },
+  @{ N = 73; Gate = 29; File = 'rt_core.hpp'; What = 'the torches sent before a bounce at half size'; Anchor = '!= runtime.frame && scale == 1'
+     Edit = '!= runtime.frame && (scale == 1 || tw_unified_mutant == 73)' },
+  @{ N = 74; Gate = 29; File = 'torch_pair.hpp'; What = 'a missed bounce shows a shine nobody wrote'; Anchor = '(bounce.sent ? bounce.answered : !bounce.tried)'
+     Edit = '(bounce.sent ? (bounce.answered || tw_unified_mutant == 74) : !bounce.tried)' },
+  @{ N = 75; Gate = 1; File = 'rt_scene.hpp'; What = 'one gate left on Ray Reconstruction'; Anchor = 'path_ambient && HelperDenoises(sliders, ray_reconstruction);'
+     Edit = 'path_ambient && (tw_unified_mutant == 75 ? ray_reconstruction : HelperDenoises(sliders, ray_reconstruction));' },
+  @{ N = 76; Gate = 29; File = 'rt_core.hpp'; What = 'the Strength not sent'; Anchor = '.strength = draw.strength,'
+     Edit = '.strength = (tw_unified_mutant == 76 ? 1.f : draw.strength),' },
+  @{ N = 77; Gate = 29; File = 'rt_core.hpp'; What = 'the trace without NRD''s flag'; Anchor = '(di_nrd ? dlaa_bridge::RT_DI_NRD : 0u)'
+     Edit = '((di_nrd && tw_unified_mutant != 77) ? dlaa_bridge::RT_DI_NRD : 0u)' },
+  @{ N = 78; Gate = 29; File = 'rt_core.hpp'; What = 'a missed trace leaves the frame without a sky'; Anchor = 'if (!torches_once && replacing) {'
+     Edit = 'if (!torches_once && replacing && tw_unified_mutant != 78) {' },
+  @{ N = 79; Gate = 29; File = 'rt_scene.hpp'; What = 'the first sun draw of a missed trace without a sky'; Anchor = 'camera.Get()) && (runtime.bounce_summed ||'
+     Edit = 'camera.Get()) && tw_unified_mutant != 79 && (runtime.bounce_summed ||' },
+  @{ N = 128; Gate = 29; File = 'rt_core.hpp'; What = 'a refused denoiser not said on the page'; Anchor = 'bridge.nrd_ask_bounce && internal::PairRefused()) return'
+     Edit = 'bridge.nrd_ask_bounce && internal::PairRefused() && tw_unified_mutant != 128) return' },
+  @{ N = 129; Gate = 29; File = 'rt_core.hpp'; What = 'the frame after a missed trace has the sky twice'; Anchor = 'if (!torches_once) {'
+     Edit = 'if (!torches_once && tw_unified_mutant != 129) {' },
+  # 141: paths_nrd_1225's.
+  @{ N = 142; Gate = 29; File = 'rt_core.hpp'; What = 'a raw bounce taken for cleaned because ReSTIR PT runs'; Anchor = '(nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;'
+     Edit = '((nrd_off & (tw_unified_mutant == 143 ? dlaa_bridge::RT_NRD_OFF_PAIR : dlaa_bridge::RT_NRD_OFF_BOUNCE)) == 0 || (runtime.unified_runs && tw_unified_mutant == 142));' },
+  # 143's edit is mutant 142's line.
+  @{ N = 143; Gate = 29; File = 'rt_core.hpp'; What = 'the answer of the wrong denoiser read'; Anchor = '(tw_unified_mutant == 143 ? dlaa_bridge::RT_NRD_OFF_PAIR : dlaa_bridge::RT_NRD_OFF_BOUNCE)'
+     Edit = '(tw_unified_mutant == 143 ? dlaa_bridge::RT_NRD_OFF_PAIR : dlaa_bridge::RT_NRD_OFF_BOUNCE)' },
+  @{ N = 144; Gate = 29; File = 'rt_scene.hpp'; What = 'ReSTIR GI at every pixel in the refused mode''s place'; Anchor = '(unified_nrd && !pair_refused)'
+     Edit = '(unified_nrd && tw_unified_mutant != 145 && (!pair_refused || tw_unified_mutant == 144))' },
+  # 145's edit is mutant 144's line.
+  @{ N = 145; Gate = 29; File = 'rt_scene.hpp'; What = 'the mode with NRD at the row''s resolution'; Anchor = '(unified_nrd && tw_unified_mutant != 145'
+     Edit = '(unified_nrd && tw_unified_mutant != 145' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

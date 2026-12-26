@@ -398,6 +398,14 @@
 #include "rt_lights_di_bounce_torch_omm.h"
 #define RENODX_RTXDI_DI 1
 #endif
+// NVIDIA's NRD on the torches' light and the paths' in one denoiser (R-2412, RtScene12::RunPair).
+#if defined(RENODX_RTXDI_DI) && defined(RENODX_NRD) && __has_include("rt_di_shade_pair.h")
+#include "rt_di_shade_pair.h"
+#include "rt_di_shade_pair_omm.h"
+#include "rt_nrd_finish_PAIR.h"
+#include "rt_nrd_front_PAIR.h"
+#define RENODX_NRD_PAIR 1
+#endif
 // NVIDIA's adaptive light sampling (NEE-AT, RTXPT 303b408) in place of its DI passes: NVIDIA's own passes, the inputs of the late
 // ones and the pass that picks (rt_neeat_first), a build for each pair of torches looked at and rays (rt_neeat_host.hpp
 // NEEAT_PICKS), each with its OMM twin.
@@ -1807,8 +1815,8 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 34, .OffsetInDescriptorsFromTableStart = FOG_SKY},
         // The cluster sets, by whose bytes a moving triangle's corners are found: t52.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 52, .OffsetInDescriptorsFromTableStart = CLUSTER_SETS},
-        // The torches' powers (R-2379): t23 as read, u114-u118 and u165-u168 as written; u113 kept free. Their whole list and its
-        // maps (R-2536): t32, t33.
+        // The torches' powers (R-2379): t23 as read, u114-u118 and u165-u168 as written; u113 kept free, u119-u123 NRD's. Their whole
+        // list and its maps (R-2536): t32, t33.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 23, .OffsetInDescriptorsFromTableStart = LIGHT_PDF},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 32, .OffsetInDescriptorsFromTableStart = TORCH_LIST},
         // The drawn triangles' own normals and last frame's: t30, t31.
@@ -2063,6 +2071,9 @@ class RtScene12 {
       add_query_ahead(RT_DI_TEMPORAL, RT_DI_TEMPORAL_OMM);
       add_query_ahead(RT_DI_SPATIAL, RT_DI_SPATIAL_OMM);
       add_query_ahead(RT_DI_SHADE, RT_DI_SHADE_OMM);
+#endif
+#if defined(RENODX_NRD_PAIR)
+      add_query_ahead(RT_DI_SHADE_PAIR, RT_DI_SHADE_PAIR_OMM);
 #endif
 #if defined(RENODX_NEEAT)
       add_ahead(RT_NEEAT_INPUTS);
@@ -2424,6 +2435,14 @@ class RtScene12 {
       for (const DiBuild& build : di_builds) {
         build.state->Reset();
       }
+    }
+#endif
+#if defined(RENODX_NRD_PAIR)
+    // None: NRD does not take the torches (EnsurePair).
+    if (!(di_made
+          && (dxr12_ ? MakePso(std::data(RT_DI_SHADE_PAIR_OMM), std::size(RT_DI_SHADE_PAIR_OMM), &di_shade_pair_pipeline_)
+                     : MakePso(std::data(RT_DI_SHADE_PAIR), std::size(RT_DI_SHADE_PAIR), &di_shade_pair_pipeline_)))) {
+      di_shade_pair_pipeline_.Reset();
     }
 #endif
 #if defined(RENODX_NEEAT)
@@ -3298,6 +3317,7 @@ class RtScene12 {
     denoisers_reset_frame_ = UINT32_MAX;
     nrd_reflections_whole_ = std::nullopt;
     nrd_bounce_resampled_ = std::nullopt;
+    pair_ = {};
     light_history_ = {};
     previous_color_.Reset();
     guide_normals_.Reset();
@@ -3987,6 +4007,10 @@ class RtScene12 {
         nrd("nrd_bounce_normal_roughness", NRD_BOUNCE_NORMAL_ROUGHNESS),
         nrd("nrd_bounce_signal", NRD_BOUNCE_SIGNAL),
         nrd("nrd_bounce_direction", NRD_BOUNCE_DIRECTION),
+        nrd("nrd_pair_diffuse", NRD_PAIR_DIFFUSE),
+        nrd("nrd_pair_specular", NRD_PAIR_SPECULAR),
+        nrd("nrd_pair_view_z", NRD_PAIR_VIEW_Z),
+        nrd("nrd_pair_normal_roughness", NRD_PAIR_NORMAL_ROUGHNESS),
         nrd("nrd_reflect_view_z", NRD_REFLECT_VIEW_Z),
         nrd("nrd_reflect_normal_roughness", NRD_REFLECT_NORMAL_ROUGHNESS),
         nrd("nrd_reflect_signal", NRD_REFLECT_SIGNAL),
@@ -7587,6 +7611,13 @@ class RtScene12 {
       sharc_refused_ = false;
       di_refusal_ = {};
       di_sun_refusal_ = {};
+#if defined(RENODX_NRD_PAIR)
+      if (std::exchange(pair_.no_room, false)) {
+        // So is the pair's: the add-on asks for it again once its bit is gone from rt_nrd_off.
+        nrd_pair_.failed = false;
+        NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR, true);
+      }
+#endif
       // A set sent again now replaces its last one also where its bytes are the same: its mask may be another texture.
       for (auto& [key, set] : sets_) set.bytes_hash = 0;
       for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
@@ -8348,6 +8379,39 @@ class RtScene12 {
                                   (slow_report_.empty() ? "" : "\n"), (reflections ? "Reflections" : "Light Bounce"));
     }
     bool recorded = runs && !refused && SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(slot.list->Reset(slot.allocator.Get(), nullptr));
+#if defined(RENODX_NRD_PAIR)
+    // This request's run of the pair, with the torches that wait for it.
+    const auto pair_call = [&] {
+      return PairCall{.frame = frame,
+                      .size = {shared.rt_width, shared.rt_height},
+                      .slot = slot_index,
+                      .scene = SceneTop()->GetGPUVirtualAddress(),
+                      .settings = {frame, 0u, 0u, 1u, shared.rt_width, shared.rt_height, 0u, 1u},
+                      .view = {.view_projection = EyeRows(shared.rt_view_projection),
+                               .drawn_jitter = DrawnJitterOf(shared),
+                               .motion = NrdMotion(shared),
+                               .guides = guide_normals_ && version >= 8 && shared.rt_guides != 0,
+                               .units_per_metre = UnitsPerMetre(shared, version)},
+                      .flags = ((pair_.waiting_frame == frame) ? PAIR_TORCHES : 0u)};
+    };
+    // No Light Bounce comes (no memory for the paths): the torches that wait for it are cleaned alone, in a list of their own.
+    bool pair_alone = false;
+    if (!recorded && !reflections && pair_.waiting_frame == frame && !Lost()) {
+      pair_alone = SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(slot.list->Reset(slot.allocator.Get(), nullptr));
+      if (pair_alone) {
+        const PairCall call = pair_call();
+        std::memcpy(slot.paths_data + offsetof(PathConstants, view_projection), call.view.view_projection.data(), sizeof(call.view.view_projection));
+        slot.marks.clear();
+        RunPair(slot.list.Get(), call, {});
+        pair_alone = SUCCEEDED(slot.list->Close());
+      }
+      if (!pair_alone) {
+        pair_.waiting_frame = UINT32_MAX;
+        di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_LIGHTS);
+        slow_report_ += std::format("{}[TW ray tracing] NRD pair at frame {}: no list for the torches' light: the last frame's stays.", slow_report_.empty() ? "" : "\n", frame);
+      }
+    }
+#endif
     if (recorded) {
       // (A removed device's slots keep their last request and passes: LostReport.)
       slot.marks.clear();
@@ -8409,7 +8473,9 @@ class RtScene12 {
       // cube may wait for the queue, so before anything of this list hangs on it. The guide in the traced lobe's unit too: the paths take
       // its square as the lobe's width.
       constexpr uint32_t SHINE_IN_PATHS = dlaa_bridge::RT_REFLECTION_UNIFIED | dlaa_bridge::RT_REFLECTION_LOBE_GUIDE;
+      // Not for NRD: the pair has the paths' matte light alone, their shine would go out without a denoiser.
       const bool lobes_sent = pt_asked && !pt_hybrid && (reflection_flags & SHINE_IN_PATHS) == SHINE_IN_PATHS && specular_f0_ && reflection_
+                              && (requested & dlaa_bridge::RT_PATH_NRD) == 0
                               && ((reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0 || lobe_weight_) && environment_size_count[1] != 0
                               && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
 #if defined(RENODX_UNIFIED_PT_MODULE)
@@ -8529,6 +8595,24 @@ class RtScene12 {
                                     {std::data(RT_NRD_FINISH_BOUNCE), std::size(RT_NRD_FINISH_BOUNCE)}, shared.rt_bounce_width, shared.rt_bounce_height, TEXTURES, frame);
         return made ? &nrd_bounce_ : nullptr;
       };
+#if defined(RENODX_NRD_PAIR)
+      // The pair in its place at the render size: for the unified mode's paths, for any beside torches that wait for them, and for the
+      // hybrid's while its torches are the pair's too. Not where the torches went through it alone in this frame already: one run a frame.
+      const auto pair_takes = [&, amd_runs = rrg_runs] {  // as decided before the rays: not where AMD's dispatch failed after them
+        if (!path_traced || amd_runs || shared.rt_bounce_scale > 1 || shared.rt_bounce_width != shared.rt_width || shared.rt_bounce_height != shared.rt_height
+            || !((pt_asked && !pt_hybrid) || pair_.waiting_frame == frame || (nrd_pair_.denoiser && pair_.asked_frame == frame))) {
+          return false;
+        }
+        if (pair_.run_frame == frame) {
+          if (!std::exchange(pair_twice_said_, true)) {
+            slow_report_ += std::format("{}[TW ray tracing] NRD pair: the torches came without RT_DI_BEFORE_BOUNCE before a Light Bounce at the render size: "
+                                        "it keeps its own denoiser.", slow_report_.empty() ? "" : "\n");
+          }
+          return false;
+        }
+        return nrd_bounce_hit_distance_ && EnsurePair(frame);
+      };
+#endif
       // Made for this request, but not while AMD draws it, unless its dispatch fails (below).
       const auto make_nrd = [&] {
         if (reflections) {
@@ -8572,6 +8656,18 @@ class RtScene12 {
           if (!nrd_bounce_hit_distance_ && Texture(DXGI_FORMAT_R16_FLOAT, &nrd_bounce_hit_distance_)) {
             Written(nrd_bounce_hit_distance_.Get(), DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
           }
+#if defined(RENODX_NRD_PAIR)
+          if (pair_takes()) {
+            nrd_signal = &nrd_pair_;
+            if ((nrd_bounce_.denoiser || nrd_bounce_sh_.denoiser) && WaitFor(own_value_)) {
+              nrd_bounce_.denoiser.reset();
+              nrd_bounce_sh_.denoiser.reset();
+              Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
+            }
+            nrd_light = true;
+            return;
+          }
+#endif
           // SH mode (RT_SCENE_BOUNCE_SH) below the render size [NV: NRD README.md:659], with the normals its resolve needs and a
           // light direction that belongs to the light: whether this request's passes write one is known only at them (below),
           // so the last request's answer picks here, and a pick that proves wrong is changed there.
@@ -8613,7 +8709,7 @@ class RtScene12 {
           rrg_reflect_light_.Reset();
           Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_REFLECT_SIGNAL);
         }
-        if (!reflections && nrd_bounce_hit_distance_ && !nrd_bounce_.denoiser && !nrd_bounce_sh_.denoiser && WaitFor(own_value_)) {
+        if (!reflections && nrd_bounce_hit_distance_ && !nrd_bounce_.denoiser && !nrd_bounce_sh_.denoiser && !nrd_pair_.denoiser && WaitFor(own_value_)) {
           nrd_bounce_hit_distance_.Reset();
           Written(nullptr, DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
         }
@@ -8721,7 +8817,8 @@ class RtScene12 {
       // render pixels (NrdMotion's texture). No motion this frame: none to Run, the camera's alone (a zero texture would pin
       // the history to the screen).
       ID3D12Resource* const render_motion = (denoised_light ? NrdMotion(shared) : nullptr);
-      ID3D12Resource* nrd_motion = (reflections ? render_motion : nullptr);
+      const bool by_pair = nrd_signal == &nrd_pair_;  // over the render pixels too
+      ID3D12Resource* nrd_motion = ((reflections || by_pair) ? render_motion : nullptr);
       if (nrd_motion != nullptr) {
         textures.emplace_back(render_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       }
@@ -8731,7 +8828,7 @@ class RtScene12 {
       // name motion_ and that texture once it exists (until then t16 keeps what the AO at half size named); they
       // are rewritten only when what they name changes, after the GPU is past every list that may still read them (one
       // table for every slot). Whether this frame has motion is Run's argument alone.
-      if (nrd_signal != nullptr && !reflections) {
+      if (nrd_signal != nullptr && !reflections && !by_pair) {
         if (nrd_bounce_motion_) {
           const D3D12_RESOURCE_DESC made = nrd_bounce_motion_->GetDesc();
           if (made.Width < shared.rt_bounce_width || made.Height < shared.rt_bounce_height) {
@@ -9136,7 +9233,11 @@ class RtScene12 {
                    {(pt_hybrid ? traced_frame_ : unified_ready_frame_) != frame, " no trace"},
                    {shared.rt_bounce_scale > 1 || shared.rt_bounce_width != width || shared.rt_bounce_height != height, " scale"},
                    {!guides, " guides"},
+#if defined(RENODX_NRD)
+                   {!pt_hybrid && (requested & dlaa_bridge::RT_PATH_NRD) != 0 && !by_pair, " NRD"},
+#else
                    {!pt_hybrid && (requested & dlaa_bridge::RT_PATH_NRD) != 0, " NRD"},
+#endif
                    {pt_hybrid && rrg_runs, " AMD"},
                    {lights_need_reuse, " lights"},
                    {pt_probe, " probe"},
@@ -11420,7 +11521,7 @@ class RtScene12 {
       if (reflections && (nrd_light || rrg_shows)) {
         nrd_reflections_whole_ = light_form;
       }
-      if (nrd_light) {
+      if (nrd_light && !by_pair) {
         // Their inputs (on this list's bindings), then REBLUR (on its own: nothing below needs these).
         list->ResourceBarrier(1, &uav_barrier);
         Mark(list, L"NRD inputs");
@@ -11436,7 +11537,7 @@ class RtScene12 {
         list->ResourceBarrier(1, &uav_barrier);
         nrd_light_ran = true;
       }
-      if (nrd_signal != nullptr) {
+      if (nrd_signal != nullptr && !by_pair) {
         Mark(list, L"NRD REBLUR");
         // ReSTIR PT's light (RTXDI FullSample's settings for it). The history starts again where it comes in or goes, by the
         // player's setting or our own fallback [NV: dxvk-remix rtx_context.cpp:427-431 "Force history reset on integrate
@@ -11519,6 +11620,21 @@ class RtScene12 {
           nrd_signal->denoiser->FinishRefused(list, static_cast<UINT>(slot_index), positions_.Get(), POSITIONS_VIEW, bounce_.Get(), nrd_width, nrd_height);
         }
       }
+#if defined(RENODX_NRD_PAIR)
+      if (by_pair || (!reflections && pair_.waiting_frame == frame)) {
+        // The Light Bounce with the torches that wait for it, or these alone where it can not take them.
+        PairCall call = pair_call();
+        if (by_pair) {
+          call.flags |= PAIR_PATHS | (hit_compressed ? PAIR_COMPRESSED : 0u);
+          call.resampled = pt_frame_ == frame;
+          call.strength = ((version >= dlaa_bridge::RT_BOUNCE_STRENGTH_VERSION && shared.rt_bounce_strength > 0.f) ? shared.rt_bounce_strength : 1.f);
+        } else if (!uses_paths) {
+          std::memcpy(slot.paths_data + offsetof(PathConstants, view_projection), call.view.view_projection.data(), sizeof(call.view.view_projection));
+        }
+        const bool ran = RunPair(list, call, textures);
+        nrd_light_ran = nrd_light_ran || (by_pair && ran);
+      }
+#endif
       if (nrd_occlusion != nullptr) {
         Mark(list, L"NRD REBLUR (specular occlusion)");
         // The rays' mean of 2 t / (t + range), a miss 2, by the same parameters both ends [NV: NRD 8f54396 NRD.hlsli:800-805;
@@ -11549,7 +11665,7 @@ class RtScene12 {
         if (version >= 40) {
           NoteNrd(dlaa_bridge::RT_NRD_OFF_BOUNCE_SH, sh_possible);
         }
-        const std::string_view form = (!nrd_light_ran ? "off" : rrg_shows ? "AMD FSR Ray Regeneration in its place" : (bounce_sh ? "SH mode" : (nrd_direction_written_ ? "NORMAL mode" : "NORMAL mode (no light direction)")));
+        const std::string_view form = (!nrd_light_ran ? "off" : rrg_shows ? "AMD FSR Ray Regeneration in its place" : by_pair ? "in the torches' pair" : (bounce_sh ? "SH mode" : (nrd_direction_written_ ? "NORMAL mode" : "NORMAL mode (no light direction)")));
         if (form != nrd_bounce_form_said_) {
           nrd_bounce_form_said_ = form;
           slow_report_ += std::format("{}[TW ray tracing] NRD Light Bounce at frame {}: {}.", (slow_report_.empty() ? "" : "\n"), frame, form);
@@ -11622,7 +11738,12 @@ class RtScene12 {
     if (fence_) {
       queue_->Wait(fence_.Get(), shared.value);
     }
-    if (recorded) {
+#if defined(RENODX_NRD_PAIR)
+    const bool submits = recorded || pair_alone;
+#else
+    const bool submits = recorded;
+#endif
+    if (submits) {
       FillTable();
       ID3D12CommandList* lists[] = {slot.list.Get()};
       queue_->ExecuteCommandLists(1, lists);
@@ -11696,6 +11817,15 @@ class RtScene12 {
     if (!with_sun) {
       decided.di_pass[2] &= ~DI_SUN;
     }
+#if defined(RENODX_NRD_PAIR)
+    // NRD takes the light: into this frame's Light Bounce request, or here.
+    const bool nrd_asked = shared.version >= dlaa_bridge::RT_BOUNCE_STRENGTH_VERSION && (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0;
+    if (static bool said = false; passes && decided.nrd != nrd_asked && !std::exchange(said, true)) {
+      slow_report_ += std::format("{}[TW ray tracing] RT_DI_NRD came in one of a frame's two requests alone ({}): the torches' light goes out finished.",
+                                  slow_report_.empty() ? "" : "\n", decided.nrd ? "the trace's" : "the DI request's");
+    }
+    bool by_nrd = false;
+#endif
     if (asked) {
       Slot& slot = slots_[decided.slot];
       // Nothing used the trace's slot since (it takes three more requests to come round; a reflections request between
@@ -11737,7 +11867,16 @@ class RtScene12 {
       Stamp(list, slot_index * STAMPS + 4);
       const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
       BindHeaps(list);
-      BindTraced(list, slot, decided.scene, decided.smoke, decided.settings, slot.paths->GetGPUVirtualAddress());
+      std::array<uint32_t, 12> torch_settings = decided.settings;
+#if defined(RENODX_NRD_PAIR)
+      by_nrd = passes && decided.nrd && nrd_asked && pair_.run_frame != decided.frame && EnsurePair(decided.frame);
+      if (by_nrd) {
+        // A point of the lamp's surface, not its centre, as for Ray Reconstruction: the one reader of the bit in these passes
+        // (rt_rtxdi_bridge.hlsli) [NV: FullSample samples it with every denoiser].
+        torch_settings[1] |= dlaa_bridge::RT_RECONSTRUCTED;
+      }
+#endif
+      BindTraced(list, slot, decided.scene, decided.smoke, torch_settings, slot.paths->GetGPUVirtualAddress());
       ReadHitTextures(list, shared.value);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       if (life_) life_->Ask(decided.scene, decided.smoke);
@@ -11749,8 +11888,14 @@ class RtScene12 {
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
       if (passes) {
         DiPreamble(list, decided.di_pass);
-        const std::array<ID3D12PipelineState*, 4> di_passes = {di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_spatial_pipeline_.Get(),
-                                                               di_shade_pipeline_.Get()};
+        ID3D12PipelineState* shade = di_shade_pipeline_.Get();
+#if defined(RENODX_NRD_PAIR)
+        if (by_nrd) {
+          shade = di_shade_pair_pipeline_.Get();
+          nrd_pair_.denoiser->ToWritten(list);
+        }
+#endif
+        const std::array<ID3D12PipelineState*, 4> di_passes = {di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_spatial_pipeline_.Get(), shade};
         if (decided.neeat != nullptr) {
           list->SetPipelineState(decided.neeat);
           list->Dispatch((decided.size[0] + 7) / 8, (decided.size[1] + 7) / 8, 1);
@@ -11776,6 +11921,19 @@ class RtScene12 {
           // The profile's parts: initial, temporal, spatial (the shading and the surface's copy to the end).
           if (pass + 1 < di_passes.size()) ProfileStamp(list, slot_index, pass);
         }
+#if defined(RENODX_NRD_PAIR)
+        if (by_nrd) {
+          pair_.waiting_frame = decided.frame;
+        }
+        if (by_nrd && (shared.rt_di_flags & dlaa_bridge::RT_DI_BEFORE_BOUNCE) == 0) {
+          std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> held = decided.textures;
+          held.emplace_back(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          held.emplace_back(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          // Copies alone may follow: the list has NRD's heap and root signature after it.
+          RunPair(list, {.frame = decided.frame, .size = decided.size, .slot = slot_index, .scene = decided.scene, .settings = decided.settings,
+                         .view = decided.view, .flags = PAIR_TORCHES}, held);
+        }
+#endif
         // The light surface for the next DI request's temporal pass (NEE-AT has none, and no copy of it is made for it); the DI
         // textures back to COMMON.
         if (decided.neeat == nullptr) {
@@ -11817,6 +11975,7 @@ class RtScene12 {
         hit_textures_.NotRun(own_value_ + 1);
         request_failed_ = true;
         status_ = std::format("Ray tracing: a request failed (0x{:08X})", static_cast<uint32_t>(closed));
+        pair_.waiting_frame = UINT32_MAX;
         slow_report_ += std::format("{}[TW ray tracing] Path-Traced Torch Light {} could not be recorded (0x{:08X}); its passes: {}.",
                                     slow_report_.empty() ? "" : "\n", own_value_ + 1, static_cast<uint32_t>(closed), Passes(slot));
       }
@@ -12801,6 +12960,11 @@ class RtScene12 {
     LIGHT_PDF_WRITTEN,
     // u119: IN_DIFF_SH1 of the Light Bounce's SH mode (rt_path.hlsli, rt_gi_final.hlsl nrd_direction; null without it).
     NRD_BOUNCE_DIRECTION = LIGHT_PDF_WRITTEN + LIGHT_PDF_LARGE_MIPS,
+    // u120-u123: the pair's (nrd_pair_; rt_di_shade.hlsl DI_PAIR and rt_nrd_front.hlsl NRD_FRONT_PAIR): its two light inputs, view depth, normal.
+    NRD_PAIR_DIFFUSE,
+    NRD_PAIR_SPECULAR,
+    NRD_PAIR_VIEW_Z,
+    NRD_PAIR_NORMAL_ROUGHNESS,
     // u165-u168: light_pdf's MIPs 5 to 8 as written.
     LIGHT_PDF_WRITTEN_SMALL,
     // The sun in the torches' memory (RT_DI_SUN; null without it). u128: its share of each pixel (rt_di_shade.hlsl sun_share);
@@ -12869,6 +13033,7 @@ class RtScene12 {
   static_assert(DI_SUN_ORIGIN - SUN_SHARE + 128 == 129 && SUN_PROBE - SUN_SHARE + 128 == 131 && SUN_SHARE_TINT - SUN_SHARE + 128 == 132);
   static_assert(TORCH_LIST == LIGHT_PDF + 1 && GEO_NORMALS == TORCH_MAPS + 1 && LATE_DEPTH == RECORDS_LAST + 1 && BODY_TABLE == WATER_LOBE + 1
                 && UNUSED_U113 == BODY_ANSWERS + 1 && LIGHT_PDF_WRITTEN - UNUSED_U113 + 113 == 114);
+  static_assert(NRD_PAIR_DIFFUSE - UNUSED_U113 + 113 == 120 && LIGHT_PDF_WRITTEN_SMALL == NRD_PAIR_NORMAL_ROUGHNESS + 1);
   static_assert(LATE_VIEW_Z - LATE_VISIBILITY + 133 == 136 && LATE_END - LATE_VISIBILITY + 133 == 144);
   static constexpr UINT LightPdfWritten(UINT mip) {
     return (mip < LIGHT_PDF_LARGE_MIPS) ? (LIGHT_PDF_WRITTEN + mip) : (LIGHT_PDF_WRITTEN_SMALL + mip - LIGHT_PDF_LARGE_MIPS);
@@ -13185,10 +13350,13 @@ class RtScene12 {
 #endif
   };
   // Recordings name them by their place: a new one comes last.
-  std::array<NrdSignal*, 6> NrdSignals() { return {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_, &nrd_specular_occlusion_, &nrd_bounce_sh_}; }
+  static constexpr size_t NRD_SIGNALS = 7;
+  std::array<NrdSignal*, NRD_SIGNALS> NrdSignals() {
+    return {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_, &nrd_specular_occlusion_, &nrd_bounce_sh_, &nrd_pair_};
+  }
   // With late light's, which no recording holds.
-  std::array<NrdSignal*, 6 + dlaa_bridge::RT_LATE_LAYERS> EveryNrd() {
-    std::array<NrdSignal*, 6 + dlaa_bridge::RT_LATE_LAYERS> signals = {};
+  std::array<NrdSignal*, NRD_SIGNALS + dlaa_bridge::RT_LATE_LAYERS> EveryNrd() {
+    std::array<NrdSignal*, NRD_SIGNALS + dlaa_bridge::RT_LATE_LAYERS> signals = {};
     std::ranges::transform(nrd_late_, std::ranges::copy(NrdSignals(), signals.begin()).out, [](NrdSignal& signal) { return &signal; });
     return signals;
   }
@@ -16540,7 +16708,9 @@ class RtScene12 {
     for (UINT mip = 0; mip < LIGHT_PDF_MIPS; ++mip) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(LightPdfWritten(mip)));
     }
-    device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(NRD_BOUNCE_DIRECTION));
+    for (UINT descriptor = NRD_BOUNCE_DIRECTION; descriptor <= NRD_PAIR_NORMAL_ROUGHNESS; ++descriptor) {
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
+    }
     device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(UNUSED_U113));
     for (UINT descriptor = SUN_SHARE; descriptor <= DI_LAST_SUN; ++descriptor) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
@@ -17821,6 +17991,156 @@ class RtScene12 {
     return true;
   }
 #endif
+  // The camera, the motion and the guides the pair's NRD takes (RunPair).
+  struct PairView {
+    std::array<float, 16> view_projection = {};  // as Nrd12::Run takes it
+    std::array<float, 2> drawn_jitter = {};
+    ID3D12Resource* motion = nullptr;  // NrdMotion's
+    bool guides = false;               // the guides hold this frame's normals and roughness
+    float units_per_metre = 1.f;
+  };
+#if defined(RENODX_NRD_PAIR)
+  // The torches' light and the paths' in one REBLUR_DIFFUSE_SPECULAR [NV: RTXDI FullSample fdbd9b3 SceneRenderer.cpp:1131-1135,
+  // ShadingHelpers.hlsli:125-205], over the render pixels at the shared textures' size. False: RT_NRD_OFF_PAIR.
+  bool EnsurePair(uint32_t frame) {
+    // Its bytes a render pixel: REBLUR_DIFFUSE_SPECULAR's 75 (148 MB at 1920 x 1080 [NV: NRD README.md:1022]) and 40 of TEXTURES.
+    constexpr uint64_t PIXEL_BYTES = 115;
+    static constexpr std::array<NrdTexture, 6> TEXTURES = {{
+        {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_PAIR_VIEW_Z},
+        {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_PAIR_NORMAL_ROUGHNESS},
+        {nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_PAIR_DIFFUSE},
+        {nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_PAIR_SPECULAR},
+        {nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, 0},
+        {nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, 0},
+    }};
+    const D3D12_RESOURCE_DESC shown = visibility_->GetDesc();
+    // Only where the card holds it, as ReSTIR PT's own memory (EnsurePt).
+    if (!nrd_pair_.denoiser && !nrd_pair_.failed && FreeVideoRoom().bytes < (shown.Width * shown.Height * PIXEL_BYTES) + VIDEO_ROOM_KEPT) {
+      nrd_pair_.failed = pair_.no_room = true;
+      slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (torches and Light Bounce): not enough free video memory.", slow_report_.empty() ? "" : "\n");
+    }
+    const bool made = di_shade_pair_pipeline_
+                      && EnsureNrd(&nrd_pair_, nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR, "NRD REBLUR (torches and Light Bounce)",
+                                   {std::data(RT_NRD_FRONT_PAIR), std::size(RT_NRD_FRONT_PAIR)}, {std::data(RT_NRD_FINISH_PAIR), std::size(RT_NRD_FINISH_PAIR)},
+                                   static_cast<uint32_t>(shown.Width), shown.Height, TEXTURES, frame);
+    NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR, made);
+    return made;
+  }
+
+  // One run of the pair, once a frame: its front (what `flags` name, packed in place), NRD, its finish into the bounce and the addon's
+  // torch light.
+  struct PairCall {
+    uint32_t frame = 0;
+    std::array<uint32_t, 2> size = {};
+    size_t slot = 0;
+    D3D12_GPU_VIRTUAL_ADDRESS scene = 0;     // t0
+    std::array<uint32_t, 12> settings = {};  // b0; its hit distances' constant part is set here
+    PairView view;                           // its camera stands in the slot's b3 too
+    uint32_t flags = 0;                      // rt_nrd_pair.h PAIR_TORCHES, PAIR_PATHS, PAIR_COMPRESSED
+    bool resampled = false;                  // the paths are ReSTIR PT's
+    float strength = 1.f;                    // the paths' (dlaa_bridge.h rt_bounce_strength)
+  };
+  // `held`: the shared textures `list` has out of COMMON, and their states; the others go there and back here. After it `list` has NRD's
+  // descriptor heap and root signature. False: NRD refused the camera, the light went out as it came.
+  bool RunPair(ID3D12GraphicsCommandList4* list, const PairCall& call, std::span<const std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> held) {
+    const bool torches = (call.flags & PAIR_TORCHES) != 0;
+    const bool paths = (call.flags & PAIR_PATHS) != 0;
+    assert((torches || paths) && pair_.run_frame != call.frame && (!torches || pair_.waiting_frame == call.frame));
+    pair_.waiting_frame = UINT32_MAX;
+    pair_.run_frame = call.frame;
+    std::vector<D3D12_RESOURCE_BARRIER> barriers = {{.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV}};
+    std::vector<D3D12_RESOURCE_BARRIER> back;
+    const auto use = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES state) {
+      const auto found = std::ranges::find(held, resource, &std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>::first);
+      const D3D12_RESOURCE_STATES before = ((found != held.end()) ? found->second : D3D12_RESOURCE_STATE_COMMON);
+      if (resource == nullptr || before == state) return;
+      barriers.push_back(Transition(resource, before, state));
+      back.push_back(Transition(resource, state, before));
+    };
+    use(positions_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    use(call.view.motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (call.view.guides) {
+      use(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      use(guide_roughness_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    if (paths) {
+      use(bounce_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+    if (torches) {
+      use(light_surface_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      use(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+    list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    nrd_pair_.denoiser->ToWritten(list);  // the raw torches are in two of them, written already then
+
+    Mark(list, L"NRD pair inputs");
+    const Slot& slot = slots_[call.slot];
+    std::array<uint32_t, 12> settings = call.settings;
+    settings[9] = std::bit_cast<uint32_t>(NRD_HIT_DISTANCE_METRES * call.view.units_per_metre);  // rt_scene.hlsli ReblurHitDistanceParameters
+    BindHeaps(list);
+    BindTraced(list, slot, call.scene, call.scene, settings, slot.paths->GetGPUVirtualAddress());
+    const std::array<uint32_t, 4> pair = {call.size[0], call.size[1], std::bit_cast<uint32_t>(call.strength),
+                                          call.flags | PAIR_ADD | PAIR_PACK | (call.view.guides ? PAIR_GUIDES : 0u)};
+    list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(pair.size()), pair.data(), 16);
+    list->SetPipelineState(nrd_pair_.front.Get());
+    list->Dispatch((call.size[0] + 7) / 8, (call.size[1] + 7) / 8, 1);
+    list->ResourceBarrier(1, &barriers.front());
+
+    // Where its history starts again: the light in it changes hands. A torch lit, put out or coming into the view is none, nor is the
+    // one frame in which the game still draws the first one.
+    const bool listed = pair_.listed_frame == call.frame;
+    const bool resampled = (paths ? call.resampled : pair_.resampled);
+    const char* handed = nullptr;
+    if (call.frame == denoisers_reset_frame_) {
+      handed = "a cut";
+    } else if (pair_.size[0] != 0) {
+      handed = (pair_.size != call.size)                        ? "another size"
+               : (pair_.paths && paths && pair_.resampled != resampled) ? "another kind of paths"
+               : (pair_.paths != paths)                         ? (paths ? "the paths came in" : "the paths left")
+               : (pair_.torches && !torches && listed)          ? "the game draws the torches"
+               : (!pair_.torches && torches && pair_.game_torch_frames >= 2) ? "the torches came from the game"
+                                                                             : nullptr;
+    }
+    const bool restart = handed != nullptr;
+    pair_.game_torch_frames = ((!torches && listed) ? pair_.game_torch_frames + 1 : 0u);
+    pair_.size = call.size;
+    pair_.torches = torches;
+    pair_.paths = paths;
+    pair_.resampled = resampled;
+    if (nrd_pair_.denoiser->FramesSinceReset(call.frame, restart) == 0) {
+      slow_report_ += std::format("{}[TW ray tracing] NRD pair at frame {}: its history starts: {}.", slow_report_.empty() ? "" : "\n", call.frame,
+                                  restart ? handed : "none from the frame before");
+    }
+    Mark(list, L"NRD pair REBLUR");
+    const nrd::ReblurSettings reblur = NrdResampledSettings(nrd_pair_.denoiser->Fps(nrd_clock_), call.view.units_per_metre);
+    const bool ran = nrd_pair_.denoiser->Run(list, static_cast<UINT>(call.slot), call.view.view_projection, eye_, call.view.drawn_jitter, call.frame, restart,
+                                             call.size[0], call.size[1], call.view.units_per_metre, &reblur, call.view.motion);
+#if defined(RENODX_RECORDER)
+    // RENODX_TW_TEST_NRD_PAIR_ARM=7 (tests only): the light around the denoiser, what its energy is held against.
+    static const bool denoised = [] {
+      std::array<wchar_t, 4> arm = {};
+      GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_PAIR_ARM", arm.data(), static_cast<DWORD>(arm.size()));
+      return arm[0] != L'7';
+    }();
+#else
+    constexpr bool denoised = true;
+#endif
+    const DXGI_FORMAT light_format = (torches ? di_light_[0]->GetDesc().Format : DXGI_FORMAT_R11G11B10_FLOAT);
+    nrd_pair_.denoiser->FinishPair(list, static_cast<UINT>(call.slot), ran, denoised, (torches ? light_surface_.Get() : nullptr), positions_.Get(), POSITIONS_VIEW,
+                                   (paths ? bounce_.Get() : nullptr), (torches ? di_light_[0].Get() : nullptr), light_format, call.size[0], call.size[1], call.strength,
+                                   (call.flags & (PAIR_TORCHES | PAIR_PATHS)) | ((light_format == DXGI_FORMAT_R11G11B10_FLOAT) ? PAIR_R11G11B10 : 0u));
+    if (!back.empty()) {
+      list->ResourceBarrier(static_cast<UINT>(back.size()), back.data());
+    }
+    std::string words = std::format("{}{}", torches ? (paths ? "torches + paths" : "torches alone") : "paths alone",
+                                    ran ? "" : ", not cleaned: NRD refused the camera");
+    if (words != pair_said_) {
+      slow_report_ += std::format("{}[TW ray tracing] NRD pair at frame {}: {}.", slow_report_.empty() ? "" : "\n", call.frame, words);
+      pair_said_ = std::move(words);
+    }
+    return ran;
+  }
+#endif
 
   // The game's environment a reflections request sent (bridge v37): the `size` x `size` corner of each of the add-on's six
   // slices (twelve with the cube its fog reads: t34) into the cube t19 reads, again when `count` moved [NV: RTXPT EnvMapBaker.cpp:505-508 bakes when its version
@@ -18708,6 +19028,17 @@ class RtScene12 {
     // One table for every slot: its views change once the GPU is past every list that may read them, and what they named goes then.
     if (!WaitFor(own_value_)) return false;
     pt_short_ = again;
+#if defined(RENODX_NRD_PAIR)
+    if (maps && nrd_pair_.denoiser && nrd_pair_.used_frame != frame) {
+      // Ray Reconstruction is back (it alone asks the maps): NRD's memory goes now, not NRD_RELEASE_FRAMES later, or the maps could
+      // be refused for it [NV: RTXPT Sample.cpp:2797-2801].
+      nrd_pair_.denoiser.reset();
+      if (!nrd_bounce_.denoiser && !nrd_bounce_sh_.denoiser) {
+        nrd_bounce_hit_distance_.Reset();
+        Written(nullptr, DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
+      }
+    }
+#endif
     if (!sized) {
       DropPt();
     }
@@ -23190,13 +23521,31 @@ class RtScene12 {
     lights_sent = lights_sent || (!SentLights(shared, version).empty() && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0);
 #endif
 #if defined(RENODX_RTXDI_DI)
+#if defined(RENODX_NRD_PAIR)
+    // NVIDIA's NRD on the torches' light (dlaa_bridge.h RT_DI_NRD).
+    const bool di_nrd_asked = version >= dlaa_bridge::RT_BOUNCE_STRENGTH_VERSION && (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0
+                              && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
+    if (di_nrd_asked) {
+      pair_.asked_frame = frame;
+      if (nrd_pair_.denoiser) {
+        nrd_pair_.used_frame = frame;  // made again it stops a frame for 31 to 191 ms: kept while torches may come back
+      }
+    }
+    if (lights_sent) {
+      pair_.listed_frame = frame;
+    }
+    pair_.waiting_frame = UINT32_MAX;
+#else
+    constexpr bool di_nrd_asked = false;
+#endif
     // The sun in the torches' memory (dlaa_bridge.h RT_DI_SUN): what it stands on without a torch too, else none, said once.
-    const bool sun_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0
+    const bool sun_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0 && !di_nrd_asked
                            && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0
                            && (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0  // its shadow stands where no memory has the sun (V)
                            && light_mask_ && light_surface_ && di_light_[1] && sun_share_ && lights_di_pipelines_[0];
     if (version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0 && !sun_asked) {
-      SaySunMissing(((shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) == 0)     ? "RT_DI_LIGHTS"
+      SaySunMissing(di_nrd_asked                                                 ? "Ray Reconstruction (RT_DI_NRD)"
+                    : ((shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) == 0)   ? "RT_DI_LIGHTS"
                     : ((shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) == 0) ? "RT_LOCAL_LIGHTS"
                     : ((shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) == 0)  ? "RT_SUN_SHADOWS"
                     : !light_mask_                                            ? "the light mask"
@@ -23648,18 +23997,21 @@ class RtScene12 {
         signal->denoiser.reset();
         late_views_ = {};
         if (signal == &nrd_bounce_sh_) Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
-        if (signal == &nrd_bounce_ || signal == &nrd_bounce_sh_) {
-          // The two textures the Light Bounce's REBLUR alone reads go with it.
+        if (signal == &nrd_bounce_ || signal == &nrd_bounce_sh_ || signal == &nrd_pair_) {
+          // The hit distance goes with the last REBLUR that takes the Light Bounce.
 #if defined(RENODX_RRG)
           const std::unique_ptr<RrgContext>& bounced = rrg_hosts_[static_cast<size_t>(RrgPlaceKind::BOUNCE)].context;
           const bool distance_read = bounced && bounced->State() == RrgState::SHOWN;  // AMD's too: Paths gives it back
 #else
           constexpr bool distance_read = false;
 #endif
-          if (!distance_read) {
+          if (!distance_read && !nrd_bounce_.denoiser && !nrd_bounce_sh_.denoiser && !nrd_pair_.denoiser) {
             nrd_bounce_hit_distance_.Reset();
             Written(nullptr, DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
           }
+        }
+        if (signal == &nrd_bounce_ || signal == &nrd_bounce_sh_) {
+          // Its motion at its grid is read by none else.
           nrd_bounce_motion_.Reset();
           device_->CreateUnorderedAccessView(nullptr, nullptr, &BOUNCE_MOTION_VIEW, Descriptor(BOUNCE_MOTION));
           bounce_motion_views_[1] = nullptr;
@@ -24019,7 +24371,7 @@ class RtScene12 {
     // sun in the torches' memory (RT_DI_SUN) the frame is RTXDI's.
     const bool whole_list = di_asked && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty();
 #if defined(RENODX_NEEAT)
-    bool neeat = whole_list && !unified_ready && !sun_asked && EnsureNeeat(shared.rt_width, shared.rt_height, slot);
+    bool neeat = whole_list && !unified_ready && !sun_asked && !di_nrd_asked && EnsureNeeat(shared.rt_width, shared.rt_height, slot);
     if (neeat) neeat_wanted_frame_ = frame;
 #else
     constexpr bool neeat = false;
@@ -24084,6 +24436,7 @@ class RtScene12 {
 #else
     constexpr bool di = false;
     constexpr bool di_sun = false;
+    constexpr bool di_nrd_asked = false;
 #endif
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
     const bool unified_primary = unified_ready && di;
@@ -24122,7 +24475,7 @@ class RtScene12 {
 #else
                                           | (ao_hit_distance ? PATH_AO_NRD_PARAMETERS : 0u)
 #endif
-                                          | (di_sun ? PATH_LIGHT_MEMORY : 0u)
+                                          | ((di_sun || (di && di_nrd_asked)) ? PATH_LIGHT_MEMORY : 0u)
                                           | (ao_hit_distance ? (nrd_ambient ? PATH_AO_SIGNAL : 0u) : (denoised_ambient ? PATH_AO_OPEN_SHARE : 0u))
                                           | ao_checkerboard_flags,
                                  .previous_positions_slice = (history_kept && !last_places_) ? trace_positions_slice_ : 0u,
@@ -24301,7 +24654,13 @@ class RtScene12 {
                    .last_places = last_places_,
                    .copy_positions = positions_to_di,
                    .sun = di_sun,
-                   .last_scene = last_scene};
+                   .last_scene = last_scene,
+                   .nrd = di_nrd_asked,
+                   .view = {.view_projection = EyeRows(shared.rt_view_projection),
+                            .drawn_jitter = DrawnJitterOf(shared),
+                            .motion = NrdMotion(shared),
+                            .guides = guides_sent,
+                            .units_per_metre = units_per_metre}};
       if (di_sun) {
         di_trace_.textures.emplace_back(sun_share_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         if (sun_share_tint_) di_trace_.textures.emplace_back(sun_share_tint_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -25125,7 +25484,7 @@ class RtScene12 {
     if (!details_) return true;
     std::string denoisers;
 #if defined(RENODX_NRD)
-    denoisers = std::format("{}{}{}{}", nrd_denoised ? (rrg_shows ? ", AMD FSR Ray Regeneration sun" : (ambient_by_nrd ? ", NRD SIGMA" : ", NRD SIGMA without history")) : "", nrd_ambient_ran ? (rrg_shows ? ", AMD FSR Ray Regeneration AO" : ", NRD AO") : "", nrd_bounce_sh_.denoiser ? ", NRD SH Light Bounce" : (nrd_bounce_.denoiser ? ", NRD Light Bounce" : ""),
+    denoisers = std::format("{}{}{}{}", nrd_denoised ? (rrg_shows ? ", AMD FSR Ray Regeneration sun" : (ambient_by_nrd ? ", NRD SIGMA" : ", NRD SIGMA without history")) : "", nrd_ambient_ran ? (rrg_shows ? ", AMD FSR Ray Regeneration AO" : ", NRD AO") : "", nrd_pair_.denoiser ? ", NRD torches and Light Bounce" : nrd_bounce_sh_.denoiser ? ", NRD SH Light Bounce" : (nrd_bounce_.denoiser ? ", NRD Light Bounce" : ""),
                             nrd_specular_occlusion_.denoiser ? (nrd_reflections_.denoiser ? ", NRD reflections and their occlusion" : ", NRD specular occlusion")
                                                              : (nrd_reflections_.denoiser ? ", NRD reflections" : ""));
 #endif
@@ -28837,7 +29196,8 @@ class RtScene12 {
       }
     }
 #if defined(RENODX_RTXDI_DI)
-    if (outputs_kept && di_recorded && request == 4) {
+    // Torches that waited for the Light Bounce are in the addon's textures after that request.
+    if (outputs_kept && di_recorded && (request == 4 || (request == 2 && pair_.run_frame == frame && pair_.torches))) {
       for (size_t index = 0; index < DI_LIGHT_NAMES.size(); ++index) {
         const auto [rows, columns] = crop(di_light_[index].Get());
         CopyToReadback(list, DI_LIGHT_NAMES[index], di_light_[index].Get(), COMMON, outputs.get(), 0, 0, rows, columns);
@@ -28858,6 +29218,12 @@ class RtScene12 {
       CopyToReadback(list, "nrd_bounce_hit_distance", nrd_bounce_hit_distance_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputs.get());
       for (const auto& [name, type] : {std::pair{"nrd_bounce_view_z", nrd::ResourceType::IN_VIEWZ}, std::pair{"nrd_bounce_signal", nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST}}) {
         CopyToReadback(list, name, nrd_bounce_.denoiser->Added(type), nrd_bounce_.denoiser->StateOf(type), outputs.get());
+      }
+    }
+    if (nrd_inputs && outputs_kept && (request == 2 || request == 4) && nrd_pair_.denoiser && pair_.run_frame == frame) {
+      for (const auto& [name, type] : {std::pair{"nrd_pair_view_z", nrd::ResourceType::IN_VIEWZ}, std::pair{"nrd_pair_diffuse", nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST},
+                                       std::pair{"nrd_pair_specular", nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST}}) {
+        CopyToReadback(list, name, nrd_pair_.denoiser->Added(type), nrd_pair_.denoiser->StateOf(type), outputs.get());
       }
     }
 #endif
@@ -29424,6 +29790,7 @@ class RtScene12 {
   NrdSignal nrd_reflections_;
   NrdSignal nrd_specular_occlusion_;
   NrdSignal nrd_bounce_sh_;  // the Light Bounce's in SH mode (RT_SCENE_BOUNCE_SH), in nrd_bounce_'s place
+  NrdSignal nrd_pair_;       // the torches' light and the paths' together (R-2412; RunPair), in nrd_bounce_'s place at the render size
   ComPtr<ID3D12PipelineState> nrd_gi_final_pipeline_;  // rt_gi_final_nrd (_omm)
   bool nrd_gi_final_tried_ = false;
   NrdFrameClock nrd_clock_;  // NRD's history in frames (EnsureNrd ticks it)
@@ -29518,6 +29885,23 @@ class RtScene12 {
   // histories (Paths). Not recorded, as ao_denoising_.
   std::optional<std::array<bool, 2>> nrd_reflections_whole_;
   std::optional<bool> nrd_bounce_resampled_;  // the Light Bounce REBLUR's last run took ReSTIR PT's light
+  // The pair's frames (nrd_pair_).
+  struct PairState {
+    uint32_t waiting_frame = UINT32_MAX;  // the frame whose torches lie raw in its inputs: packed once (RunPair)
+    uint32_t run_frame = UINT32_MAX;      // its last run
+    uint32_t asked_frame = UINT32_MAX;    // the last trace with RT_DI_NRD
+    uint32_t listed_frame = UINT32_MAX;   // the last trace with a torch in its list
+    uint32_t game_torch_frames = 0;       // its runs in a row in which the game drew the listed torches
+    // What its last run held; `size` 0: none yet.
+    std::array<uint32_t, 2> size = {};
+    bool torches = false;
+    bool paths = false;
+    bool resampled = false;  // the paths were ReSTIR PT's
+    bool no_room = false;    // refused for the card's free memory (EnsurePair): tried again in a new scene
+  };
+  PairState pair_;
+  std::string pair_said_;  // the log's last word on it
+  bool pair_twice_said_ = false;
   bool nrd_camera_said_ = false;  // Trace's line: a camera NRD refuses (once a helper)
   bool raw_reflections_said_ = false;  // Paths' line: the reflections' raw samples sent unfiltered (once a helper)
   bool paths_refused_said_ = false;    // Paths' line: no memory for the paths' textures (once a helper)
@@ -30051,6 +30435,9 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> di_temporal_pipeline_;
   ComPtr<ID3D12PipelineState> di_spatial_pipeline_;
   ComPtr<ID3D12PipelineState> di_shade_pipeline_;
+#if defined(RENODX_NRD_PAIR)
+  ComPtr<ID3D12PipelineState> di_shade_pair_pipeline_;
+#endif
 #if defined(RENODX_NEEAT)
   // NEE-AT in their place (rt_neeat_first; RecordNeeat): its builds (3 torches looked at and 2 rays, 5 and 1, 3 and 1), its inputs'
   // pass (null: not one of its builds could be made), NVIDIA's passes and buffers, the memory they take, the last trace that
@@ -30119,6 +30506,8 @@ class RtScene12 {
     bool sun = false;             // every surface pixel has a memory for the sun (RT_DI_SUN)
     D3D12_GPU_VIRTUAL_ADDRESS last_scene = 0;  // the last trace's top level for the temporal pass (0: this frame's scene)
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
+    bool nrd = false;  // RT_DI_NRD: every surface pixel has a memory, and the pair takes the light
+    PairView view;     // the trace's own, for the pair: a DI request writes neither camera nor jitter
   };
   DiTrace di_trace_;
   TorchQuality torch_quality_said_ = TorchQuality::OWN;  // the log's last
@@ -30571,9 +30960,10 @@ class RtScene12 {
     uint32_t ambient_history_frame = UINT32_MAX;
     uint32_t room_requests = 0;
 #if defined(RENODX_NRD)
-    std::array<std::optional<std::pair<Nrd12::Kept, uint32_t>>, 6> nrd;
+    std::array<std::optional<std::pair<Nrd12::Kept, uint32_t>>, NRD_SIGNALS> nrd;
+    PairState pair;
     // A play's recorded denoisers not made yet (EnsureNrd takes each at its first request): their last frames.
-    std::array<std::optional<uint32_t>, 6> recorded_nrd;
+    std::array<std::optional<uint32_t>, NRD_SIGNALS> recorded_nrd;
     bool nrd_direction_written = true;
     uint32_t nrd_lights_frame = UINT32_MAX;
 #endif
@@ -30647,6 +31037,7 @@ class RtScene12 {
     }
     objects.nrd_direction_written = nrd_direction_written_;
     objects.nrd_lights_frame = nrd_lights_frame_;
+    objects.pair = pair_;
 #endif
     return objects;
   }
@@ -30742,6 +31133,8 @@ class RtScene12 {
     }
     nrd_direction_written_ = objects.nrd_direction_written;
     nrd_lights_frame_ = shifted(objects.nrd_lights_frame);
+    pair_ = objects.pair;
+    for (uint32_t* const frame : {&pair_.waiting_frame, &pair_.run_frame, &pair_.asked_frame, &pair_.listed_frame}) *frame = shifted(*frame);
 #endif
   }
 
@@ -30781,7 +31174,7 @@ class RtScene12 {
     Nrd12::Kept kept;
     std::vector<std::vector<uint8_t>> history;
   };
-  std::array<std::optional<RecordedNrd>, 6> recorded_nrd_;
+  std::array<std::optional<RecordedNrd>, NRD_SIGNALS> recorded_nrd_;
 #endif
   std::unordered_map<uint64_t, Journal> journal_;
   std::unordered_map<uint64_t, Journal> micromap_journal_;

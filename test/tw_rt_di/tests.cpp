@@ -4466,7 +4466,7 @@ int main(int argc, char** argv) {
         {"no division by 1 - reflectance", L"tw_point_light.hlsli", "(1.f - max(specular, reflectance)) / (1.f - reflectance)", "(1.f - max(specular, reflectance))", LIGHT_APART},
         {"no matte light at reflectance 1", L"tw_point_light.hlsli", "/ (1.f - reflectance) : 1.f)", "/ (1.f - reflectance) : 0.f)", [](const Parts& found) { return found.metal == 0; }},
         {"half the matte light at reflectance 1", L"tw_point_light.hlsli", "/ (1.f - reflectance) : 1.f)", "/ (1.f - reflectance) : 0.5f)", [](const Parts& found) { return found.apart == 0 && found.metal > 1000 && found.metal_off > 1000; }},
-        {"the matte light without the weight", L"rt_di_shade.hlsl", "DiKept(matte.rgb * reaching)", "DiKept(matte.rgb)", LIGHT_APART},
+        {"the matte light without the weight", L"rt_di_surface.hlsli", "DiKept(matte * weight)", "DiKept(matte)", LIGHT_APART},
     }};
     for (const PairMutant& mutant : MUTANTS) {
       Parts found;

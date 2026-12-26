@@ -43,6 +43,7 @@
 
 #include "../../utils/log.hpp"
 #include "./dlaa_bridge.h"
+#include "./torch_pair.hpp"
 
 namespace twattila::torch_di {
 
@@ -92,6 +93,9 @@ struct LightDraw {
   // Not a light draw: the end of the main view's sun draws, with the last one's targets, viewport and G-buffer views bound. Real
   // torches light the picture also where the game draws none of them, so the frame's pass and its composite run here.
   bool sun_end = false;
+  torch_pair::TorchLight light = torch_pair::TorchLight::OWN;  // what this frame's torch draws do after its Light Bounce
+  // AskOnce before the Light Bounce: the sun draw it runs at, its targets off already. Null: the draw's own bindings.
+  const torch_pair::SunDraw* sun_draw = nullptr;
   uint32_t render_width = 0;
   uint32_t render_height = 0;
   // [OURS: this D3D11 game keeps its light model in the stencil; RTXDI's surface comes from the renderer's own G-buffer]
@@ -249,7 +253,11 @@ struct Checked {
   if (draw.render_width == 0 || draw.render_height == 0) {
     failed_check = "render size";
   }
-  context->OMGetRenderTargets(0, nullptr, depth_stencil_view.GetAddressOf());
+  if (draw.sun_draw != nullptr) {
+    depth_stencil_view = draw.sun_draw->depth_stencil;
+  } else {
+    context->OMGetRenderTargets(0, nullptr, depth_stencil_view.GetAddressOf());
+  }
   ComPtr<ID3D11Resource> depth_resource;
   D3D11_TEXTURE2D_DESC live_desc = {};
   if (depth_stencil_view != nullptr) {
@@ -266,7 +274,11 @@ struct Checked {
   // pointlight00's channel fetch (SampleLevel at the pixel's centre) equals the pack's Load only on one mip of an
   // 8-bit UNORM view, single-sample, at least the render size.
   for (UINT slot = 0; slot < channel_views.size(); ++slot) {
-    context->PSGetShaderResources(draw.channel_slot + slot, 1, channel_views[slot].GetAddressOf());
+    if (draw.sun_draw != nullptr) {
+      channel_views[slot] = draw.sun_draw->channels[slot];
+    } else {
+      context->PSGetShaderResources(draw.channel_slot + slot, 1, channel_views[slot].GetAddressOf());
+    }
     if (channel_views[slot] == nullptr) {
       failed_check = "channel views";
       continue;
@@ -365,8 +377,8 @@ struct Checked {
   return checked;
 }
 
-// Once a frame, at the first draw that comes for it (a sun draw where the sun was asked, else a light draw or the sun draws'
-// end): the checks, and when this frame asked, the own copy, the clears, the pack and the DI request, for the torches, the sun
+// Once a frame, at the first draw that comes for it (a sun draw where the sun was asked, or with NRD before its Light Bounce
+// (`draw.sun_draw`), else a light draw or the sun draws' end): the checks, and when this frame asked, the own copy, the clears, the pack and the DI request, for the torches, the sun
 // or both [NV: RTXDI FullSample LightingPasses.cpp:680-690: one memory for every light, its passes in one go]. Returns true when
 // the frame's torches asked and get no DI light.
 template <typename RequestDi, typename MarkPass>
@@ -422,7 +434,8 @@ template <typename RequestDi, typename MarkPass>
 
           // The live stencil is a shader's to read only while no target view can write it.
           std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets = {};
-          if (checked.from_live) {
+          const bool targets_off = checked.from_live && draw.sun_draw == nullptr;
+          if (targets_off) {
             context->OMGetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), nullptr);
             context->OMSetRenderTargets(0, nullptr, nullptr);
           }
@@ -448,7 +461,7 @@ template <typename RequestDi, typename MarkPass>
           }
           context->CSSetConstantBuffers(0, 1, game_constants.GetAddressOf());
           context->CSSetShader(game_shader.Get(), nullptr, 0);
-          if (checked.from_live) {
+          if (targets_off) {
             context->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), checked.depth_stencil_view.Get());
             for (ID3D11RenderTargetView* view : game_targets) {
               if (view != nullptr) {
@@ -510,12 +523,14 @@ template <typename RequestDi, typename MarkPass>
 
   if (!slm && !draw.sun_end) return lights_back;
   std::unique_lock lock(state->mutex);
-  if (state->composite_frame != draw.frame) return lights_back;
+  const auto& objects = state->objects;
+  // A sent request needs an ask, and an ask a prior light draw that passed the checks (the objects included); a device changed since
+  // may have none.
+  const bool due = objects.composite != nullptr
+                   && (draw.light == torch_pair::TorchLight::OWN ? state->composite_frame == draw.frame : draw.light == torch_pair::TorchLight::SHINE);
+  if (!due) return lights_back;
   if (state->composited_frame == draw.frame) return false;
   state->composited_frame = draw.frame;
-  const auto& objects = state->objects;
-  // A sent request needs an ask, and an ask a prior light draw that passed the checks (the objects included).
-  assert(objects.composite != nullptr);
   const auto composite_mark = mark_pass("rt_di_composite");
 
   // The game's state the composite changes, put back after (the draw's targets and viewport stay bound: the composite

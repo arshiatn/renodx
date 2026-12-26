@@ -67,12 +67,14 @@ namespace twattila::dlaa_bridge {
 // brightness of the smoke in reflections (rt_smoke_brightness).
 // v90 (R-2408): NVIDIA's fog march and the torches that Torch and Fire Shadow Range leaves out, for the fog, at the block's end
 // (rt_fog_march, rt_air_lights).
+// v91 (R-2412): the Light Bounce's Strength for the helper, at the block's end (rt_bounce_strength).
 // v94 (R-2386): the surfaces of what moves, behind the placed draws' in <name>_materials, whose layout changes with it, and
 // the values of its corners, at the block's end (rt_moving_values).
 constexpr uint32_t VERSION = 94;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t RT_BOUNCE_STRENGTH_VERSION = 91;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t ROOM_VERSION = 84;  // its own landing's number; a later one moves VERSION alone
@@ -141,8 +143,8 @@ constexpr uint8_t RT_LIGHT_SHADOW_ONLY = 16;
 // the listed torches of each pixel that reaches more than four, with the whole list (RT_LISTED_LIGHTS) those of every pixel; their
 // mask words 0, the addon adds the helper's light at
 // the point lights' draw. The addon's rules with it:
-// - Only with Ray Reconstruction (the addon's gate: the helper runs it without RT_RECONSTRUCTED too, the lights at their
-//   centres) and only when the DI request answered rt_di_ok with RT_DI_OK_LIGHTS.
+// - Only with a denoiser in the helper: Ray Reconstruction, or NVIDIA's NRD by RT_DI_NRD (the addon's gate: without either the
+//   helper runs it too, the lights at their centres), and only when the DI request answered rt_di_ok with RT_DI_OK_LIGHTS.
 // - v35: the trace request decides the DI pixels (their mask words 0, the tiles' members); the DI request of the same frame
 //   (`rt_request` 4, after the light surface's pack) runs the passes into the DI textures. A DI request whose frame's trace
 //   decided none (another frame or size, no trace), or with `rt_di_flags` 0, runs no pass and is still answered (value + 1).
@@ -194,6 +196,17 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_PRIMARY = 32;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_DI = 64;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 constexpr uint32_t RT_DI_SUN = 512;
+// NVIDIA's NRD on the torches' light (R-2412), without Ray Reconstruction [NV: RTXDI FullSample fdbd9b3 SceneRenderer.cpp:1131-1135,
+// ShadingHelpers.hlsli:125-205: the direct light raw in the denoiser's two inputs, the paths' added to it, one
+// REBLUR_DIFFUSE_SPECULAR for both].
+// - RT_DI_BEFORE_BOUNCE, in a DI request: this frame's Light Bounce request follows, at the render size: the torches' light waits
+//   for it, that request adds its own and cleans the sum. The bounce then holds the torches' matte light over the Strength, and
+//   rt_di_light[0] their shine. A Light Bounce that can not take it cleans the torches alone.
+// - RT_DI_NRD, in the trace request and in the DI request of the same frame: NRD cleans these torches, so every surface pixel gets
+//   a memory. In one of the two alone it does nothing (said once); refused (RT_NRD_OFF_PAIR): the finished light, as without it.
+//   Not with RT_DI_SUN: the sun stays out, RT_DI_OK_SUN clear.
+constexpr uint32_t RT_DI_BEFORE_BOUNCE = 2048;
+constexpr uint32_t RT_DI_NRD = 4096;
 // Torch light for smoke, the store of light in space (v75, a trace request's; R-2522): the helper writes one of the two sets of
 // Shared::rt_volume_light, the one `rt_frame` & 1 names, and answers that frame's number in rt_volume_frame when it records the
 // pass. A steady request is recorded after the add-on draws with it, and only once its slot is free: several frames later while the
@@ -902,6 +915,9 @@ constexpr uint32_t RT_NRD_OFF_BOUNCE_SH = 8;
 // The game's environment came with RT_REFLECTION_WHOLE and the rays could not take it (no memory for its copy, a specular occlusion
 // of 8 bits, Own ReSTIR): the add-on sends the split's request until the textures are made again.
 constexpr uint32_t RT_NRD_OFF_REFLECT_WHOLE = 16;
+// The denoiser that takes the torches and the paths together (RT_DI_NRD, or RT_DI_UNIFIED with NRD) could not be made: the add-on
+// asks neither until the textures are made again.
+constexpr uint32_t RT_NRD_OFF_PAIR = 32;
 // The upscaler (v22): NVIDIA's DLSS and Ray Reconstruction, AMD's FSR or Intel's XeSS (dlaa_helper/upscale_d3d12.hpp).
 constexpr uint32_t UPSCALER_DLSS = 0;
 constexpr uint32_t UPSCALER_FSR = 1;
@@ -1229,7 +1245,8 @@ struct Shared {
   // The addon's (v32): Rough Diffuse's roughness (vMF diffuse at the receivers, 0-1; 0: Lambert).
   float rt_diffuse_roughness = 0.f;
   // The addon's (v32; 0: none): Path-Traced Torch Light's two helper-written DI textures (RT_DI_LIGHTS' rules: slm,
-  // skinlm: the game's two light models; no ambient occlusion on either), for the addon's composite.
+  // skinlm: the game's two light models; no ambient occlusion on either), for the addon's composite. With RT_DI_NRD the first holds
+  // both models' cleaned light (with RT_DI_BEFORE_BOUNCE their shine alone) and the second stays as the addon cleared it.
   uint64_t rt_di_light[2] = {};
   // The addon's (v33, at the start and with every request; older addons: none, 1): the game's view-space unit in
   // metres, FSR's viewSpaceToMetersFactor (src: FSR SDK 2.4.0 ffx_upscale.h:110, ffx_framegeneration.h:241, "The scale
@@ -1461,6 +1478,10 @@ struct Shared {
   RtLight rt_air_lights[RT_MAX_LIGHTS] = {};
   uint32_t rt_air_light_count = 0;
   uint32_t rt_air_fill = 0;
+  // RT_BOUNCE_STRENGTH_VERSION. The addon's: the Light Bounce's Strength, which the game's sun draw puts on the bounce, in a Light Bounce
+  // request (0: 1). With RT_DI_NRD NRD weighs the light as the picture gets it.
+  float rt_bounce_strength = 0.f;
+  uint32_t rt_bounce_strength_fill = 0;
   // v94, the materials of what moves: how many surfaces it has this frame, and the stream-output buffer of its corners' values (as
   // rt_vertex_values, under the same rt_values_generation).
   uint32_t rt_moving_surface_count = 0;
@@ -1549,7 +1570,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
   if (version >= 94) return sizeof(Shared);
-  if (version >= RT_FOG_MARCH_VERSION) return offsetof(Shared, rt_moving_surface_count);
+  if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);
+  if (version >= RT_FOG_MARCH_VERSION) return offsetof(Shared, rt_bounce_strength);
   if (version >= 89) return offsetof(Shared, rt_fog_march);
   if (version >= 87) return offsetof(Shared, rt_volume_sun_frame);  // v88: no bytes
   if (version >= 86) return offsetof(Shared, rt_volume_all);
@@ -1665,7 +1687,9 @@ static_assert(SharedBytes(88) == offsetof(Shared, rt_volume_torches) + sizeof(Sh
 static_assert(SharedBytes(89) == offsetof(Shared, rt_smoke_brightness) + sizeof(float),
               "v90 starts right after v89's block in both builds");
 static_assert(SharedBytes(RT_FOG_MARCH_VERSION) == offsetof(Shared, rt_air_fill) + sizeof(uint32_t),
-              "v94 starts right after v90's block in both builds");
+              "v91 starts right after v90's block in both builds");
+static_assert(SharedBytes(RT_BOUNCE_STRENGTH_VERSION) == offsetof(Shared, rt_bounce_strength_fill) + sizeof(uint32_t),
+              "v94 starts right after v91's block in both builds");
 static_assert(sizeof(Shared) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");

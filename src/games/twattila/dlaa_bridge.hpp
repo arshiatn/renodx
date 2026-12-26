@@ -181,6 +181,7 @@ struct BounceRequest {
   uint32_t reflection_flags = 0;
   uint32_t environment_size = 0;
   uint32_t environment_count = 0;
+  float strength = 1.f;       // Shared::rt_bounce_strength
 };
 
 // A DI request (v35, Path-Traced Torch Light; the addon's at the frame's first main-view light draw, after its light-surface
@@ -2946,6 +2947,7 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     shared->rt_reflection_flags = request.reflection_flags | (shared->rt_reflection_flags & RT_REFLECTION_LOBE_GUIDE);
     shared->rt_environment_size = request.environment_size;
     shared->rt_environment_count = request.environment_count;
+    shared->rt_bounce_strength = request.strength;
   });
   if (traced && (request.reflection_flags & RT_REFLECTION_UNIFIED) != 0u) bridge.unified_frame = request.frame;
   return traced;

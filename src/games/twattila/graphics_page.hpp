@@ -2000,7 +2000,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                                 "ReSTIR GI: path tracing, several bounces, also from off screen, its samples reused over frames\n"
                                                 "and between neighbours. Heavy. Both need an upscaler.")
                               + (b.unified ? "\nReSTIR PT (Experimental): NVIDIA's newest path tracer does bounced light, torches and sky in one (needs\n"
-                                             "Ray Reconstruction and up to 1.8 GB more video memory). Reflections and water stay as they are."
+                                             "up to 1.8 GB more video memory, and Ray Reconstruction or Ray Tracing Denoiser at NRD, which\n"
+                                             "needs some more). Reflections and water stay as they are."
                                            : "")
                               + b.texts->gi_tooltip_end,
                           std::move(gi_places),
@@ -2013,14 +2014,15 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       // What ReSTIR PT does now: the first of these lines that holds.
       const auto chosen = [b] { return GiMethodOf(b) == GI_UNIFIED && feature_settings::Upscaling(*b.aa) && !dlaa_bridge::RaysRefused(); };
       const auto reconstructs = [ray_reconstruction] { return ray_reconstruction() && !dlaa_bridge::bridge.rr_refused; };
-      const auto able = [chosen, reconstructs] { return chosen() && reconstructs(); };
+      const auto denoised = [b, reconstructs] { return reconstructs() || rt_scene::HelperDenoises(*b.rt, false); };
+      const auto able = [chosen, denoised] { return chosen() && denoised(); };
       const auto status = [&](const char* text, rt_scene::UnifiedState state) {
         page.Add(Note(text, section, MORE_TINT, [able, state] {
           return able() && !screen_space_shadows::AmbientNotAsExpected() && rt_scene::UnifiedStateNow() == state;
         }));
       };
-      page.Add(Note("ReSTIR PT needs DLSS Ray Reconstruction (NVIDIA RTX cards: Anti-Aliasing above). ReSTIR GI runs instead.", section, WARNING_TINT,
-                    [chosen, reconstructs] { return chosen() && !reconstructs(); }));
+      page.Add(Note("ReSTIR PT needs DLSS Ray Reconstruction (NVIDIA RTX cards: Anti-Aliasing above) or Ray Tracing Denoiser at NRD. ReSTIR GI runs instead.", section,
+                    WARNING_TINT, [chosen, denoised] { return chosen() && !denoised(); }));
       page.Add(Note("Waiting: another mod changed the game's ambient light.", section, WARNING_TINT,
                     [able] { return able() && screen_space_shadows::AmbientNotAsExpected(); }));
       status("ReSTIR PT is running.", rt_scene::UnifiedState::RUNS);
@@ -2112,7 +2114,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     const auto more_search = more(&more_gi, gtvbgi);
     page.Take({.match = "light_bounce_quality", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_directions", .section = section, .shown = more_search});
-    // Not in ReSTIR PT: Ray Reconstruction, which it needs, turns both off (light_bounce.hpp Update).
+    // Not in ReSTIR PT: its denoiser, Ray Reconstruction or NRD, turns both off (light_bounce.hpp).
     page.Take({.match = "light_bounce_temporal", .section = section, .shown = unless_unified(more_on)});
     // Not where another denoiser has the light either: Ray Reconstruction, or the helper's NRD the rays'.
     page.Take({.match = "light_bounce_denoise", .section = section, .shown = unless_unified([more_on, denoised, gi_traced, denoiser] {

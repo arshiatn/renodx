@@ -255,10 +255,16 @@ inline bool GrassInScene() {
 }
 }  // namespace internal
 
-// Path-Traced Torch Light on with Ray Reconstruction (its gate): it lights the torches then, so Torch and Fire Light from
-// Path Tracing is off (SettingsOf) and greyed (graphics_page.hpp).
+// A denoiser in the helper takes light as raw as RTXDI's and ReSTIR PT's: Ray Reconstruction, or without it Ray Tracing Denoiser at
+// NRD [NV: RTXDI FullSample SceneRenderer.cpp:890-898]. "Built-in" has none, and AMD's Ray Regeneration takes neither.
+inline bool HelperDenoises(const Sliders& sliders, bool ray_reconstruction) {
+  return ray_reconstruction || ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) == ray_regeneration::DENOISER_NRD;
+}
+
+// Path-Traced Torch Light on with its denoiser (its gate; ReSTIR PT brings its own torches): it lights the torches then, so Torch and
+// Fire Light from Path Tracing is off (SettingsOf) and greyed (graphics_page.hpp).
 inline bool TorchDiOn(const Sliders& sliders, bool ray_reconstruction) {
-  return sliders.torch_di != 0.f && ray_reconstruction;
+  return sliders.torch_di != 0.f && (ray_reconstruction || (internal::PairOnHybrid() && HelperDenoises(sliders, false)));
 }
 
 // The helper's paths make the Light Bounce: Path Tracing, and in Attila 64 the Rays step too [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl].
@@ -281,10 +287,10 @@ inline bool PathsBringSky(const Sliders& sliders) {
 }
 
 // The unified mode (ReSTIR PT) chosen and able to run: it brings the sky's light (`path_ambient`: SettingsOf's), and its
-// noise is Ray Reconstruction's. It takes the torches and some rows over (SettingsOf; greyed or hidden in graphics_page.hpp);
+// noise is for the helper's denoiser. It takes the torches and some rows over (SettingsOf; greyed or hidden in graphics_page.hpp);
 // what those rows saved stays.
 inline bool UnifiedOn(const Sliders& sliders, bool path_ambient, bool ray_reconstruction) {
-  return internal::unified_installed && sliders.unified != 0.f && path_ambient && ray_reconstruction;
+  return internal::unified_installed && sliders.unified != 0.f && path_ambient && HelperDenoises(sliders, ray_reconstruction);
 }
 
 // `light_bounce_strength`: the game's Light Bounce (its rays and paths replace the Light Bounce's trace; off, nothing to
@@ -495,7 +501,9 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   if (aa->whole_reflections && settings.reflection_squared_lobe) {
     aa->shine_marks = (settings.reflection_material ? anti_aliasing::SHINE_MARKS_NVIDIA : anti_aliasing::SHINE_MARKS_GAME);
   }
-  aa->torch_di = settings.torch_di && settings.local_lights && aa->ray_reconstruction;
+  const bool unified_nrd = settings.nrd && settings.unified;  // by the rows alone, as trace_guides
+  aa->torch_di = settings.torch_di && settings.local_lights
+                 && (aa->ray_reconstruction || unified_nrd || (settings.nrd && internal::PairOnHybrid()));
   aa->sun_share = aa->torch_di && settings.unified && settings.sun_shadows && internal::SunInMemory();
   aa->sun_share_tint = aa->sun_share && settings.coloured_shadows;
   // With every denoiser [NV: RTXPT 303b408 Rtxpt\Sample.cpp:2271]. Read only where a game hands its tone mapper's points over (anti_aliasing.hpp
@@ -523,9 +531,15 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   }
   // Without that store the sun's share for smoke gets one of its own.
   aa->volume_sun = internal::smoke_light_installed && internal::StoresSmokeSun(settings) && aa->ray_tracing && !internal::StoresSmokeLight(settings);
-  // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
+  // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above, and with ReSTIR
+  // PT cleaned by NRD: the helper runs it at a texel a render pixel alone. Its denoiser refused, ReSTIR GI goes on at the player's own
+  // resolution [OURS OP-294].
+  const bool pair_refused = [] {
+    const std::shared_lock lock(internal::runtime.mutex);
+    return internal::PairRefused();
+  }();
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
-                             RayTracedLightBouncePerPixel(aa->ray_reconstruction));
+                             RayTracedLightBouncePerPixel(aa->ray_reconstruction || (unified_nrd && !pair_refused)));
   aa->water_roughness =
       settings.water_soft ? (settings.reflection_squared_lobe ? WATER_SOFT_ROUGHNESS_SQUARED : WATER_SOFT_ROUGHNESS) : 0.f;
   aa->water_lobe = settings.far_water;
@@ -1485,7 +1499,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
     native->PSGetShaderResources(draw.gbuffer_slot + 3, 1, depth.GetAddressOf());
     native->PSGetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
     anti_aliasing::NoteMainCamera(camera.Get());
-    internal::Trace(native, depth.Get(), camera.Get());
+    if (!internal::Trace(native, depth.Get(), camera.Get()) && (runtime.bounce_summed || camera_cut::frame_cut.load(std::memory_order_relaxed))) {
+      // The game lights the torches then, so the last bounce, with their light in it, is not shown again (TraceLightBounce), nor the old
+      // view's at a camera cut: said here, before this draw's own ambient light is taken out (OnPathAmbientDraw).
+      internal::KeepGameAmbient();
+    }
   }
   if (runtime.ambient_frame != runtime.frame) {
     auto& objects = runtime.objects;
@@ -3385,7 +3403,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
 #if defined(RT_LIGHT_LIST)
                      "With Torch Light at Real their highlights on smooth things grow with it.\n"
 #endif
-                     "Needs DLSS Ray Reconstruction (NVIDIA only).",
+                     "Needs DLSS Ray Reconstruction (NVIDIA only), or ReSTIR PT with Ray Tracing Denoiser at NRD.",
           .min = 0.f,
           .max = 1.f,
           .format = "%.2f m",
