@@ -57,6 +57,7 @@ namespace twattila::dlaa_helper {
 struct Nrd12Texture {
   enum class Use : uint8_t {
     ALONE,    // one denoiser's: its history, its light, its outputs
+    WORKING,  // from NRD's transient pool, at full size
     INPUT,    // the view depth, the normal
   };
   Microsoft::WRL::ComPtr<ID3D12Resource> resource;
@@ -66,9 +67,11 @@ struct Nrd12Texture {
   std::array<uint32_t, 2> size = {};
 };
 
-// The textures that several denoisers hold together: one view depth and one normal [NV: NRD-Sample NRDSample.cpp:466-467, the same two for every
-// denoiser]. For denoisers of one device whose lists run in the order they are recorded in, on one queue, and of which none writes between
-// another's inputs and its finishing pass. A texture goes with the last denoiser that holds it.
+// The textures that several denoisers hold together: their working textures [NV: NRD README.md:129 "Textures from the transient pool can be
+// reused by the application right after denoising"] and one view depth and one normal [NV: NRD-Sample NRDSample.cpp:466-467, the same two for
+// every denoiser]. For denoisers of one device whose lists run in the order they are recorded in, on one queue, and of which none writes
+// between another's inputs and its finishing pass. [OURS: across instances, where NVIDIA shares inside one (InstanceImpl.cpp:771-797): ours
+// differ in size, reset and release.] A texture goes with the last denoiser that holds it.
 class NrdSharedTextures {
  public:
   // One of this use, format and size that `held`, the asking denoiser's own so far, does not name [NV: InstanceImpl.cpp:773-783]; null: none.
@@ -212,17 +215,34 @@ class Nrd12 {
     root_ = kept->root;
     pipelines_ = kept->pipelines;
     finish_ = kept->finish;
-    const auto pool = [&](const nrd::TextureDesc* textures, uint32_t count, std::vector<std::shared_ptr<Nrd12Texture>>* made) {
+    const auto pool = [&](const nrd::TextureDesc* textures, uint32_t count, Nrd12Texture::Use use, std::vector<std::shared_ptr<Nrd12Texture>>* made) {
       for (uint32_t index = 0; index < count; ++index) {
-        std::shared_ptr<Nrd12Texture> texture = Make(NRD_FORMATS[static_cast<size_t>(textures[index].format)], textures[index].downsampleFactor, Nrd12Texture::Use::ALONE);
+        // [OURS: the tiles, under a MB, stay this denoiser's: SIGMA's cubic filter reads some past the rect's, which no pass of this frame
+        // wrote (SIGMA_TemporalStabilization.cs.hlsl:76).]
+        const uint16_t downsample = textures[index].downsampleFactor;
+        std::shared_ptr<Nrd12Texture> texture = Make(NRD_FORMATS[static_cast<size_t>(textures[index].format)], downsample, (downsample == 1) ? use : Nrd12Texture::Use::ALONE);
         if (!texture) return false;
         made->push_back(std::move(texture));
       }
       return true;
     };
-    if (!pool(desc.permanentPool, desc.permanentPoolSize, &permanent_) || !pool(desc.transientPool, desc.transientPoolSize, &transient_)) {
+    if (!pool(desc.permanentPool, desc.permanentPoolSize, Nrd12Texture::Use::ALONE, &permanent_)
+        || !pool(desc.transientPool, desc.transientPoolSize, Nrd12Texture::Use::WORKING, &transient_)) {
       *error = "NRD: its textures failed (no memory)";
       return false;
+    }
+    if (denoiser == nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY) {
+      const std::span<const nrd::PipelineDesc> pipelines(desc.pipelines, desc.pipelinesNum);
+      const auto place_of = [&](std::string_view name) {
+        return static_cast<uint32_t>(std::ranges::find(pipelines, name, [](const nrd::PipelineDesc& pipeline) { return std::string_view(pipeline.shaderIdentifier); }) - pipelines.begin());
+      };
+      sigma_copy_ = place_of("SIGMA_Copy.cs.hlsl");
+      clear_ = place_of("Clear.cs.hlsl|FLOAT=1");
+      if (sigma_copy_ == desc.pipelinesNum || clear_ == desc.pipelinesNum || transient_.size() <= SIGMA_DATA_2
+          || transient_[SIGMA_DATA_2]->format != DXGI_FORMAT_R16_FLOAT) {
+        *error = "NRD: SIGMA's passes are not NRD 8f54396's";
+        return false;
+      }
     }
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = slots_ * MAX_TABLES * (srv_count_ + uav_count_),
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
@@ -317,7 +337,7 @@ class Nrd12 {
     const UINT first_table = 0u;
 #endif
     if (nrd::GetComputeDispatches(*instance_, &identifier, 1, dispatches, dispatch_count) != nrd::Result::SUCCESS
-        || first_table + dispatch_count + 1 > MAX_TABLES) {
+        || first_table + dispatch_count + 2 > MAX_TABLES) {
       return false;
     }
     ++runs_;
@@ -340,6 +360,27 @@ class Nrd12 {
     for (size_t lobe = 0; lobe < confidence.size(); ++lobe) {
       confidence_textures[lobe] = {.resource = confidence[lobe], .format = DXGI_FORMAT_R8_UNORM, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
     }
+    // SIGMA's last pass takes a pixel's neighbours, 2 away, without a look at their depth: beside a pixel out of range, which no pass writes, it
+    // reads what its second penumbra held there (SIGMA_TemporalStabilization.cs.hlsl:94-116). 0, as after NRD's own clear, is a surface turned
+    // away and has no weight. [OURS: every frame, where NVIDIA clears at a restart alone: else an older frame's or another denoiser's shows.]
+    const bool stabilizes = keeps_history && clear_ != UINT32_MAX;
+    if (stabilizes) {
+      const UINT table = TableStart();
+      std::vector<D3D12_RESOURCE_BARRIER> barriers;
+      Written(transient_[SIGMA_DATA_2].get(), table, 0, &barriers);
+      list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+      struct {  // [NV: Clear.resources.hlsli ClearConstants]
+        std::array<int32_t, 2> size;
+        std::array<int32_t, 2> origin;
+        std::array<float, 3> unread;
+      } whole = {.size = {static_cast<int32_t>(width_), static_cast<int32_t>(height_)}};
+      const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
+      std::memcpy(constants_data_ + offset, &whole, sizeof(whole));
+      list->SetComputeRootConstantBufferView(0, constants_address + offset);
+      list->SetComputeRootDescriptorTable(1, Gpu(table));
+      list->SetPipelineState(pipelines_[clear_].Get());
+      list->Dispatch((width_ + 15) / 16, (height_ + 15) / 16, 1);
+    }
     for (uint32_t index = 0; index < dispatch_count; ++index) {
       const nrd::DispatchDesc& dispatch = dispatches[index];
       const nrd::PipelineDesc& pipeline = desc.pipelines[dispatch.pipelineIndex];
@@ -348,16 +389,26 @@ class Nrd12 {
       uint32_t resource = 0;
       UINT srv = 0;
       UINT uav = 0;
+      // SIGMA's copy of its history, whole: NVIDIA's leaves the tiles out that are all sky now (SIGMA_Copy.cs.hlsl:28-30, "TODO: introduce
+      // CopyResource in NRD API?"), and the last pass's filter reads some of them (SIGMA_TemporalStabilization.cs.hlsl:176-182). [OURS]
+      const bool copies = stabilizes && dispatch.pipelineIndex == sigma_copy_;
+      std::vector<ID3D12Resource*> copied;  // read and written, as its resources stand: the tiles, two histories, their two copies
       for (uint32_t range = 0; range < pipeline.resourceRangesNum; ++range) {
         for (uint32_t count = 0; count < pipeline.resourceRanges[range].descriptorsNum; ++count) {
           const nrd::ResourceDesc& item = dispatch.resources[resource++];
+          const bool read = item.descriptorType == nrd::DescriptorType::TEXTURE;
           Nrd12Texture* const texture = (item.type == nrd::ResourceType::PERMANENT_POOL)                    ? permanent_[item.indexInPool].get()
                                         : (item.type == nrd::ResourceType::TRANSIENT_POOL)                  ? transient_[item.indexInPool].get()
                                         : (item.type == nrd::ResourceType::IN_MV && screen_space)           ? &screen_motion_texture
                                         : (item.type == nrd::ResourceType::IN_DIFF_CONFIDENCE && confident) ? &confidence_textures[0]
                                         : (item.type == nrd::ResourceType::IN_SPEC_CONFIDENCE && confident) ? &confidence_textures[1]
                                                                                                             : Own(item.type);
-          if (item.descriptorType == nrd::DescriptorType::TEXTURE) {
+          if (copies) {
+            copied.push_back(texture->resource.Get());
+            if (copied.size() > 1) {
+              barriers.push_back(Transitioned(texture, read ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_COPY_DEST));
+            }
+          } else if (read) {
             Shown(texture, table, srv++, &barriers);
           } else {
             Written(texture, table, uav++, &barriers);
@@ -374,7 +425,12 @@ class Nrd12 {
       list->SetComputeRootConstantBufferView(0, constants_address);
       list->SetComputeRootDescriptorTable(1, Gpu(table));
       list->SetPipelineState(pipelines_[dispatch.pipelineIndex].Get());
-      list->Dispatch(dispatch.gridWidth, dispatch.gridHeight, 1);
+      if (copies) {
+        list->CopyResource(copied[3], copied[1]);
+        list->CopyResource(copied[4], copied[2]);
+      } else {
+        list->Dispatch(dispatch.gridWidth, dispatch.gridHeight, 1);
+      }
     }
     // REBLUR's last pass binds the motion as an output: back to the state the caller hands it over in.
     if (screen_space && screen_motion_texture.state != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) {
@@ -640,6 +696,7 @@ class Nrd12 {
   static constexpr nrd::Identifier IDENTIFIER = 1;
   // At most this many dispatches a request (with its clearing frame and the finishing pass).
   static constexpr UINT MAX_TABLES = 96;
+  static constexpr size_t SIGMA_DATA_2 = 1;  // of its transient pool [NV: Sigma_ShadowTranslucency.hpp:23-25]
 
   // Null: no memory.
   std::shared_ptr<Nrd12Texture> Make(DXGI_FORMAT format, uint32_t downsample, Nrd12Texture::Use use) {
@@ -736,6 +793,8 @@ class Nrd12 {
   std::vector<std::shared_ptr<Nrd12Texture>> permanent_;
   std::vector<std::shared_ptr<Nrd12Texture>> transient_;
   std::map<nrd::ResourceType, std::shared_ptr<Nrd12Texture>> own_;
+  uint32_t sigma_copy_ = UINT32_MAX;  // SIGMA's copy of its history, NRD's clear of a float texture: their pipelines (SIGMA's denoiser alone)
+  uint32_t clear_ = UINT32_MAX;
   UINT slots_ = 0;
   UINT slot_ = 0;
   UINT next_table_ = 0;
