@@ -1312,7 +1312,8 @@ int main(int argc, char** argv) {
     const CellMean aimed = mean_of(light_sums(aims_without_sun.Get(), CELL_SURFACE, no_sun.Get(), open_air.Get()));
     caught("a sky without a sun still aims: light", aimed.light != 0.0 || aimed.spoiled != 0.0);
 
-    // A leaf's hit one degree toward the sun and one past it: the drawn point picks the side, so the disk's part behind it comes through.
+    // A leaf's hit one degree toward the sun and one past it: the drawn point picks the side. The disk's part before it is given back by
+    // what the leaf does not let through, the part behind it comes through [NV: RTXPT PathTracer/BSDFs/BxDF.hlsli:845-846, :884, :895].
     const std::vector<const wchar_t*> hit_toward = {L"CELL_NORMAL=float3(0.999848f, 0.f, -0.0174524f)", L"CELL_FACE=float3(0.999848f, 0.f, -0.0174524f)", L"CELL_REACH=0.f"};
     const std::vector<const wchar_t*> hit_past = {L"CELL_NORMAL=float3(0.999848f, 0.f, 0.0174524f)", L"CELL_FACE=float3(0.999848f, 0.f, 0.0174524f)", L"CELL_REACH=0.f"};
     for (const double degrees : {1.0, -1.0}) {
@@ -1324,7 +1325,7 @@ int main(int argc, char** argv) {
       for (int step = 0; step < STEPS; ++step) {
         const double strip = (step + 0.5) / STEPS * 2.0 - 1.0;
         const double angle = turned + sun_radius * std::cos(degrees * PI / 180.0) * strip;
-        hit_light += 2.0 / PI * std::sqrt(1.0 - strip * strip) * ((angle > 0.0) ? angle : (-angle * LEAF_THROUGH)) * (2.0 / STEPS);
+        hit_light += 2.0 / PI * std::sqrt(1.0 - strip * strip) * ((angle > 0.0) ? (angle * (1.0 - LEAF_THROUGH)) : (-angle * LEAF_THROUGH)) * (2.0 / STEPS);
       }
       const ComPtr<ID3D12PipelineState> build = light_build(hit_cell);
       const ComPtr<ID3D12PipelineState> by_middle = light_build(hit_cell, L"MUTANT_REF_SURFACE_LIGHT=5");
