@@ -979,7 +979,7 @@ class RtScene12 {
     // Not for good: Windows refuses a process new devices for a while after GPU resets (ATN 2026-10-29: after four, "needs
     // DXR 1.1"); made again (Refused).
     // RENODX_TW_TEST_SCENE_REFUSED=<k> (tests): the process's first k are refused; -1: each, as on a card without feature level 12_0.
-    static const long test_refusals = TestRemovalAt(L"RENODX_TW_TEST_SCENE_REFUSED");
+    static const long test_refusals = TestCallAt(L"RENODX_TW_TEST_SCENE_REFUSED");
     static std::atomic_long test_makings = 0;
     HRESULT made = S_OK;
     if (test_refusals < 0) {
@@ -1026,7 +1026,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
     PlayStamp("device");
 #endif
-    static const long test_removal_at = TestRemovalAt(L"RENODX_TW_TEST_RAYS_DEVICE_REMOVAL");
+    static const long test_removal_at = TestCallAt(L"RENODX_TW_TEST_RAYS_DEVICE_REMOVAL");
     static std::atomic<long> test_devices = 0;
     if (++test_devices == test_removal_at) {
       TestRemove();

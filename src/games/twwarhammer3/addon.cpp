@@ -3148,6 +3148,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     twwarhammer3::taa_dlss::ExpectSize({static_cast<UINT>(static_cast<float>(back_buffer.texture.width) * wanted_scale), static_cast<UINT>(static_cast<float>(back_buffer.texture.height) * wanted_scale)},
                                        {back_buffer.texture.width, back_buffer.texture.height});
   }
+  // DLSS refused is asked for again at another scale, Upscaling Mode's or the game's own slider's (0: not found, then not by the scale).
+  twattila::feature_settings::game_render_scale.store(twwarhammer3::resolution_scale::Current(), std::memory_order_relaxed);
   auto rt_settings = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength, twwarhammer3::taa_dlss::RenderShare());
   rt_settings.ambient_alone = true;  // RTAO never multiplies the game's SSAO.
   // Path-Traced AO takes the sun's diffuse ambient (t51); what the sun still lights from the sky (the cube's reflection) takes RTAO

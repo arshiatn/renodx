@@ -810,6 +810,10 @@ constexpr uint32_t RT_NRD_OFF_REFLECT_WHOLE = 16;
 constexpr uint32_t UPSCALER_DLSS = 0;
 constexpr uint32_t UPSCALER_FSR = 1;
 constexpr uint32_t UPSCALER_XESS = 2;
+// Shared::dlss_refused: DLSS could not start on this GPU (no nvngx_dlss.dll, NGX on a live GPU, the driver), for as long as the game
+// runs; or NVIDIA's runtime refused it a feature (no video memory, say), until the addon asks again.
+constexpr uint32_t DLSS_REFUSED_START = 1;
+constexpr uint32_t DLSS_REFUSED_FEATURE = 2;
 // Shared::fsr_masks' places, and the bits of Shared::fsr_inputs that ask for them (ffx_upscale.h:209-210
 // FFX_API_QUERY_RESOURCE_INPUT_REACTIVEMASK, _TRANSPARENCYCOMPOSITION; upscale_d3d12.hpp compares them).
 enum FsrMask : uint32_t { FSR_MASK_COMPOSITION, FSR_MASK_REACTIVE, FSR_MASKS };
@@ -1102,8 +1106,8 @@ struct Shared {
   // each request and each second without one; all ones: none to read). The addon's watcher follows the helper's GPU work
   // by these (dlaa_bridge.hpp): it has no device of its own in the game.
   uint32_t fence_generation = 0;
-  // The helper's (in v30's padding; older helpers leave it 0): 1 when DLSS could not start on this GPU (no nvngx_dlss.dll,
-  // NGX on a live GPU, the driver).
+  // The helper's (in v30's padding; older helpers leave it 0): why DLSS does not run (DLSS_REFUSED_*, 0: it does). The addon puts a
+  // DLSS_REFUSED_FEATURE back to 0 to have DLSS asked again.
   uint32_t dlss_refused = 0;
   uint64_t fence_completed = 0;
   // The addon's (v31): the local lights past the first RT_MAX_LIGHTS (rt_light_count up to RT_ALL_LIGHTS), and the lit

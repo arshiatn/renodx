@@ -430,15 +430,6 @@ std::atomic<int> motion_precision = 0;                                // MOTION_
 constexpr std::array<const char*, 2> MOTION_PRECISIONS = {"32-bit", "16-bit"};
 std::atomic<int> upscaling_debug_view = 0;                            // 1: the motion the upscaler gets (upscale_output)
 
-// The upscaler that runs: the item, with FSR in DLSS's place when DLSS could not start on this GPU (the helper's answer,
-// latched until the game restarts; not saved, so DLSS comes back once it can: Attila's AaSettings).
-inline int ChosenUpscaler() {
-  const int chosen = std::clamp(upscaler.load(), 0, static_cast<int>(UPSCALERS.size()) - 1);
-  return (chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS) && twattila::dlaa_bridge::DlssRefused())
-             ? static_cast<int>(twattila::dlaa_bridge::UPSCALER_FSR)
-             : chosen;
-}
-
 // Frame generation (Experimental; the helper presents: twattila/frame_generation.hpp) with Tales' keys: FrameGeneration,
 // FrameGenerationMultiplier (2-6; 0 Dynamic; 1 off, Reflex only), FrameGenerationFrameLimit (Reflex's or Xe Low
 // Latency's; ReflexBoost, before the Reflex row, read once as its On + Boost).
@@ -461,6 +452,23 @@ std::atomic_bool jitter_while_paused = false;
 // Percent; below 14 the game renders at its minimum anyway (512x300; 544x306 at 4K in the display's ratio).
 constexpr float MIN_CUSTOM_SCALE = 14.f;
 std::atomic<float> custom_scale = 50.f;
+
+// The upscaler that runs: the item, with FSR in DLSS's place while the helper refuses DLSS (not saved, so DLSS comes back once
+// it can: Attila's AaSettings).
+inline int ChosenUpscaler() {
+  const int chosen = std::clamp(upscaler.load(), 0, static_cast<int>(UPSCALERS.size()) - 1);
+  const AAMode mode = requested_mode.load();
+  const bool dlss_refused = twattila::dlaa_bridge::DlssRefused({
+      .upscaler = static_cast<uint32_t>(chosen),
+      .ray_reconstruction = static_cast<uint32_t>(ray_reconstruction.load()),
+      .preset = preset.load(),
+      .quality = (mode == AAMode::DLSS_CUSTOM) ? custom_scale.load() / 100.f : AA_MODES[static_cast<size_t>(mode)].scale,
+  });
+  return (chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS) && dlss_refused)
+             ? static_cast<int>(twattila::dlaa_bridge::UPSCALER_FSR)
+             : chosen;
+}
+
 // The frame whose TAA DLSS upscaled, whose post pass was drawn again at the display size, and whose native upscale
 // copied that (shown); a frame upscaled but not shown shows the game's own (soft) frame.
 std::atomic<uint64_t> upscaled_frame = UINT64_MAX;
@@ -4607,6 +4615,10 @@ inline void DrawAntiAliasing(bool advanced) {
     performance = state.performance;
   }
   ImGui::Separator();
+  if (const std::string refusal = twattila::dlaa_bridge::DlssRefusalText();
+      !refusal.empty() && upscaler.load() == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS)) {
+    ImGui::TextWrapped("%s", refusal.c_str());
+  }
   ImGui::TextWrapped("%s", status.c_str());
   if (completed != 0 && status.find(" active") != std::string::npos) {
     if (output != extent) {

@@ -28,6 +28,7 @@
 //    render_scale, with motion_view): made once, default 2 (Sharper), on the page under More Options while an upscaler runs; the
 //    rows of a game with render_scale stay the same with and without motion_view.
 // D15 (12-24) Grass Shadow Fix: hidden where no capture of the game is grass (Rome Remastered), as the grass rows beside it.
+// D16 (12-25) DLSS refused in a game that owns its scale (Warhammer III, Rome Remastered): FSR until that scale is another one.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -210,9 +211,9 @@ int main() {
     for (const float method : {5.f, 6.f, 7.f}) {
       is_placed = is_placed && feature::AaSettings({.method = method, .dlss_input = input}).before_tone_map == (method != 5.f || input == 0.f);
     }
-    bridge_api::bridge.dlss_refused.store(true);
+    bridge_api::bridge.dlss_refusal.refused = bridge_api::DLSS_REFUSED_START;
     const aa::Settings refused = feature::AaSettings({.method = 5.f, .dlss_input = input});
-    bridge_api::bridge.dlss_refused.store(false);
+    bridge_api::bridge.dlss_refusal.refused = 0;
     is_placed = is_placed && refused.method == aa::Method::FSR && refused.before_tone_map;
   }
   Check(is_placed, "D7 FSR, XeSS and a refused DLSS: before the tone mapper at every DLSS Input; DLSS only at Before");
@@ -258,12 +259,12 @@ int main() {
   const auto reasons_dlss = lines("DLSS can't start");
   const Setting* const denoiser = find(other_cards, "RayTracingDenoiser");
   const bool denoiser_before = denoiser != nullptr && denoiser->is_visible();
-  bridge.dlss_refused = true;
+  bridge.dlss_refusal.refused = bridge_api::DLSS_REFUSED_START;
   bridge.reconstructing = feature::Reconstructing(sliders);
   Check(reconstructs && reasons_dlss == 0 && !feature::Reconstructing(sliders) && lines("DLSS can't start") == 1
             && denoiser != nullptr && !denoiser_before && denoiser->is_visible(),
         "D8 DLSS refused: Ray Reconstruction is off, the denoiser's row and one line on the page");
-  bridge.dlss_refused = false;
+  bridge.dlss_refusal.refused = 0;
   // The rows' own conditions (rt_scene.hpp sway_in_scene, grass_placed, grass_in_scene): swaying trees and placed grass in the scene.
   static constexpr std::array<uint8_t, 1> ROWS_VERSION = {};
   static const std::array<twattila::rt_scene::SceneShader, 2> PLANTS = {
@@ -379,6 +380,22 @@ int main() {
   twattila::rt_scene::internal::scene_shaders = {};
   draw_more_options(owned, false);
   Check(without_grass == 0 && with_grass == 1, "D15 Grass Shadow Fix, as the grass rows beside it: hidden without a grass capture, shown with one");
+  }
+  // D16.
+  {
+    auto& refusal = bridge_api::bridge.dlss_refusal;
+    const auto runs_fsr = [] { return feature::AaSettings({.method = 5.f}).method == aa::Method::FSR; };
+    feature::game_render_scale.store(0.5f);
+    const bool asked = !runs_fsr();
+    refusal.refused = bridge_api::DLSS_REFUSED_FEATURE;
+    const bool stays = runs_fsr() && runs_fsr();
+    const bool names_the_card = lines("DLSS can't start") != 0;
+    feature::game_render_scale.store(0.77f);
+    const bool again = !runs_fsr() && refusal.refused == 0 && refusal.ask_again;
+    refusal.ask_again = false;
+    feature::game_render_scale.store(0.f);
+    Check(asked && stays && again, "D16 DLSS refused at the game's own scale: FSR there, DLSS asked for again at another scale");
+    Check(asked && stays && !names_the_card, "D16 a refused scale: no line that this card can not start DLSS");
   }
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;

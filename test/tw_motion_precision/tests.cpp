@@ -522,14 +522,18 @@ bool PrepareSet(Gpu* gpu, const bridge_api::PrepareOptions& options, bool guides
   const bool prepared = bridge_api::Prepare(gpu->device.Get(), W, H, guides, false, DXGI_FORMAT_UNKNOWN, false, upscaler,
                                             bridge_api::FG_BACKEND_DLSS, 0, false, options);
   auto& bridge = bridge_api::bridge;
-  return prepared && FormatOf(bridge.motion.texture.Get()) == motion_share && FormatOf(bridge.depth.texture.Get()) == depth_format;
+  const bool as_asked = prepared && FormatOf(bridge.motion.texture.Get()) == motion_share && FormatOf(bridge.depth.texture.Get()) == depth_format;
+  if (!as_asked) std::printf("  no set: made %d, status \"%s\"\n", prepared, bridge.status.c_str());
+  return as_asked;
 }
 
 // The helper answering, within 10 s.
 bool HelperReady() {
   auto& bridge = bridge_api::bridge;
   for (const ULONGLONG until = GetTickCount64() + 10000; bridge.shared != nullptr && bridge.shared->ready == 0 && GetTickCount64() < until;) Sleep(1);
-  return bridge.shared != nullptr && bridge.shared->ready != 0;
+  const bool ready = bridge.shared != nullptr && bridge.shared->ready != 0;
+  if (!ready) std::printf("  the helper is not ready: it %s, status \"%s\"\n", WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT ? "runs" : "is gone", bridge.status.c_str());
+  return ready;
 }
 
 // Halton (2, 3) less a half: the requests' jitter, the same in every run.
@@ -641,10 +645,33 @@ bool Block(Gpu* gpu, const std::vector<Size>& sizes, uint32_t* seed, bool recons
   return evaluated == sizes.size() && output.sentinel == 0 && output.not_finite == 0;
 }
 
+// The helper ended, its log closed. Shutdown waits 5 s for it; a busy PC can take longer over a process with graphics memory, and the next start
+// is refused while the old one holds the session's names (dlaa_bridge.hpp StopSession, Start): waited for here, 60 s at most.
+void EndHelper() {
+  bridge_api::Shutdown();
+  const std::wstring session = L"Local\\RenoDX_TW_DLAA_" + std::to_wstring(GetCurrentProcessId());
+  const uint64_t asked = GetTickCount64();
+  bool ended = false;
+  while (!ended && GetTickCount64() - asked < 60000) {
+    const HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, session.c_str());
+    ended = mapping == nullptr;
+    if (!ended) {
+      CloseHandle(mapping);
+      Sleep(50);
+    }
+  }
+  if (const uint64_t more_ms = GetTickCount64() - asked; more_ms >= 50) {
+    std::printf("  the helper took %llu ms more than Shutdown's wait to end\n", static_cast<unsigned long long>(more_ms));
+  }
+  Check(ended, "the helper ended, the next one may start");
+}
+
 // This run's helper's log, after its end. Read until it opens and holds the helper's first line with this process's id (10 s at
 // most): an unreadable log, or the helper's of the run before, is said here and never taken for a missing line. The helper
 // flushes every line, so a line written before its last answer is in the text.
 std::string HelperLog() {
+  // The run before's has the same process id: only its text tells it apart.
+  static std::string before;
   std::wstring folder(MAX_PATH, L'\0');
   folder.resize(GetModuleFileNameW(nullptr, folder.data(), MAX_PATH));
   const std::wstring path = folder.substr(0, folder.find_last_of(L"\\/")) + L"\\renodx-tw-dlaa64.log";
@@ -658,12 +685,15 @@ std::string HelperLog() {
     std::stringstream text;
     text << file.rdbuf();
     log = text.str();
-    if (log.find(own) != std::string::npos) break;
+    if (log.find(own) != std::string::npos && log != before) break;
     Sleep(100);
   } while (GetTickCount64() - asked < 10000);
   std::printf("  helper log: %s, %zu bytes, read after %llu ms\n", opened ? "opened" : "not opened", log.size(),
               static_cast<unsigned long long>(GetTickCount64() - asked));
-  Check(log.find(own) != std::string::npos, "the helper's log: this run's own, readable");
+  const bool this_runs = log.find(own) != std::string::npos && log != before;
+  Check(this_runs, "the helper's log: this run's own, readable");
+  if (!this_runs) return {};
+  before = log;
   return log;
 }
 
@@ -712,7 +742,7 @@ void CheckHelperLog(const std::string& log, DXGI_FORMAT motion_format, DXGI_FORM
     reconstruction_wanted = reconstruction_wanted || line.find(wanted) != std::string::npos;
   }
   if (dlss) Check(log.find(wanted) != std::string::npos, "the helper's log: DLSS created with the upscaler's formats");
-  Check(log.find("format or dimensions invalid") == std::string::npos && log.find("DLAA/DLSS creation failed") == std::string::npos
+  Check(log.find("format or dimensions invalid") == std::string::npos && log.find("Create DLAA/DLSS") == std::string::npos
             && log.find("motion copy could not be made") == std::string::npos,
         "the helper's log: no input refused, no DLSS creation failed, no copy refused");
   if (reconstructed) {
@@ -935,8 +965,7 @@ IdentityRun Identity(Gpu* gpu, DXGI_FORMAT motion_share, bool whole, bool change
     run.evaluated += Request(gpu, SIZE_ULTRA, 500 + frame + (changes ? 1000 : 0), frame == 0 || frame == 6, reconstruct, frame, nullptr, edge) ? 1 : 0;
     run.hashes.push_back(ReadOutput(gpu).hash);
   }
-  bridge_api::Shutdown();
-  Sleep(1000);  // the helper's log closed with its end
+  EndHelper();
   static const std::regex PROBE_SIZE(R"((D3D1[12]) motion copy's corners of (\d+ x \d+))");
   const std::string log = HelperLog();
   for (auto match = std::sregex_iterator(log.begin(), log.end(), PROBE_SIZE); match != std::sregex_iterator(); ++match) {
@@ -1007,8 +1036,7 @@ DirectRun Direct(Gpu* gpu, const std::vector<DirectCell>& cells, const DirectFor
       if (outputs) hashes.push_back(ReadOutput(gpu).hash);
     }
   }
-  bridge_api::Shutdown();
-  Sleep(1000);  // the helper's log closed with its end
+  EndHelper();
   run.log = HelperLog();
   const std::string wanted = std::format("inputs: motion DXGI_FORMAT_{}, depth", FormatName(form.read));
   const size_t created = HelperLines(run.log, wanted).size();
@@ -1678,8 +1706,7 @@ int main(int argc, char** argv) {
     Check(Block(&gpu, {SIZE_ULTRA, SIZE_ULTRA}, &seed, false, probes11_wanted, "DLSS after Ray Reconstruction"),
           "DLSS after Ray Reconstruction evaluates");
   }
-  bridge_api::Shutdown();
-  Sleep(1000);  // the helper's log closed with its end
+  EndHelper();
 
   // The helper's log: the formats NGX got at the features' creations, nothing refused, the copies' life and probe.
   const std::string log = HelperLog();

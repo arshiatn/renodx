@@ -626,6 +626,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Add(new Setting{.value_type = SettingValueType::CUSTOM,
                          .section = section,
                          .on_draw = [b] {
+                           if (const std::string refusal = dlaa_bridge::DlssRefusalText(); b.aa->method == 5.f && !refusal.empty()) {
+                             ImGui::TextWrapped("%s", refusal.c_str());
+                           }
                            if (b.upscaler_status != nullptr) {
                              ImGui::TextWrapped("%s", b.upscaler_status().c_str());
                            } else {
@@ -643,7 +646,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                          },
                          .is_visible = [b] { return (b.upscaler_status != nullptr) ? feature_settings::Upscaling(*b.aa) : b.aa->method >= 5.f; }});
     page.Add(Note("DLSS can't start: it needs GeForce RTX, a current driver and nvngx_dlss.dll. FSR runs instead.", section, WARNING_TINT,
-                  [dlss] { return dlss() && dlaa_bridge::DlssRefused(); }));
+                  // Not for a refused mode, preset or size: a good card can have that too, and the status above says so (DlssRefusalText).
+                  [dlss] {
+                    const std::shared_lock lock(dlaa_bridge::bridge.dlss_refusal.mutex);
+                    return dlss() && dlaa_bridge::bridge.dlss_refusal.refused == dlaa_bridge::DLSS_REFUSED_START;
+                  }));
     // Custom's size. Its key's value changes only when the slider is let go: a new size can make the upscaler start again.
     page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = [] { return false; }});
     const auto custom_scale = [&](std::function<bool()> shown) {

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <optional>
 #include <string>
@@ -155,10 +156,19 @@ inline float RenderScale(const AaSliders& sliders) {
   return (mode < DLSS_MODE_SCALES.size()) ? DLSS_MODE_SCALES[mode] : std::clamp(sliders.render_scale, 1.f, 100.f) / 100.f;
 }
 
+// The share of the display the game draws at, where the game owns its scale (Warhammer III, Rome Remastered: told before their settings
+// are read); 0: the rows' own.
+inline std::atomic<float> game_render_scale = 0.f;
+
 inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
-  // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX, the driver: the helper's answer, latched until the game
-  // restarts): FSR in its place, not saved, so DLSS comes back once it can.
-  const bool dlss_refused = sliders.method == 5.f && dlaa_bridge::DlssRefused();
+  // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX, the driver: until the game restarts) or was refused a feature (until this
+  // choice changes): FSR in its place, not saved, so DLSS comes back once it can.
+  const float game_scale = game_render_scale.load(std::memory_order_relaxed);
+  const bool refused = dlaa_bridge::DlssRefused({.upscaler = static_cast<uint32_t>(sliders.method),
+                                                 .ray_reconstruction = static_cast<uint32_t>(sliders.ray_reconstruction),
+                                                 .preset = static_cast<uint32_t>(sliders.dlaa_preset),
+                                                 .quality = (game_scale > 0.f ? game_scale : RenderScale(sliders))});
+  const bool dlss_refused = refused && sliders.method == 5.f;
   const size_t mode = DlssMode(sliders);
   return {
       .method = (dlss_refused ? twattila::anti_aliasing::Method::FSR

@@ -1837,6 +1837,7 @@ int main(int argc, char** argv) {
         && std::strcmp(bridge.shared->status, "written by the helper during Prepare") == 0,
         "helper-owned fields written during Prepare survive its publication");
   Check(bridge_api::Prepare(device, 32, 32), "smaller set");
+  // An exchange publishes two sets: an empty one (the old set goes first), then the new one.
   Check(bridge.shared->generation == 3 && bridge.shared->rt_positions == 0 && bridge.shared->diffuse_albedo == 0
         && bridge.shared->rt_reflection == 0 && bridge.shared->fg_frame == 0 && bridge.shared->color != 0,
         "a set without guides, ray tracing and frames clears their handles");
@@ -2096,12 +2097,36 @@ int main(int argc, char** argv) {
     return bridge_api::Evaluate(game.context.Get(), 16, 16, 0.f, 0.f, true, HEALTHY);
   };
   Check(evaluate() && !bridge_api::DlssRefused(), "DLSS not refused");
-  block->dlss_refused = 1;
+  block->dlss_refused = bridge_api::DLSS_REFUSED_START;
   const unsigned warned = warnings.load();
   Check(evaluate() && bridge_api::DlssRefused() && warnings == warned + 1, "DLSS refused: FSR in its place, one line");
   block->dlss_refused = 0;
   Check(evaluate() && bridge_api::DlssRefused() && warnings == warned + 1, "and it stays so");
-  bridge.dlss_refused = false;
+  Check(bridge_api::DlssRefused({.preset = 1}) && bridge_api::DlssRefused({.upscaler = 1}) && evaluate() && bridge_api::DlssRefused(),
+        "whatever the player chooses");
+  bridge.dlss_refusal.refused = 0;
+  // A feature refused (RULED 12-25): FSR in its place until the player's choice or the output size is another one; the helper hears of it.
+  const bridge_api::DlssChoice chosen = {.preset = 11, .quality = 0.5f};
+  Check(!bridge_api::DlssRefused(chosen), "DLSS not refused again");
+  const auto refused_again = [&](const bridge_api::DlssChoice& choice) {
+    block->dlss_refused = bridge_api::DLSS_REFUSED_FEATURE;
+    const unsigned before = warnings.load();
+    bool all = evaluate() && warnings == before + 1;
+    for (int frame = 0; frame < 3; ++frame) all = bridge_api::DlssRefused(choice) && evaluate() && all;
+    return all && warnings == before + 1 && block->dlss_refused == bridge_api::DLSS_REFUSED_FEATURE;
+  };
+  Check(refused_again(chosen), "a feature refused: FSR in its place, one line, the helper's word stays");
+  bridge_api::DlssChoice last = chosen;
+  for (const bridge_api::DlssChoice& next : {bridge_api::DlssChoice{.preset = 12, .quality = 0.5f}, bridge_api::DlssChoice{.preset = 12, .quality = 1.f},
+                                             bridge_api::DlssChoice{.ray_reconstruction = 2, .preset = 12, .quality = 1.f},
+                                             bridge_api::DlssChoice{.upscaler = bridge_api::UPSCALER_FSR, .ray_reconstruction = 2, .preset = 12, .quality = 1.f}}) {
+    Check(!bridge_api::DlssRefused(next) && block->dlss_refused == bridge_api::DLSS_REFUSED_FEATURE, "another choice: DLSS is asked for again");
+    Check(evaluate() && block->dlss_refused == 0 && !bridge_api::DlssRefused(next), "the helper hears of it with the next request");
+    Check(refused_again(next), "refused there too: FSR again, one line");
+    last = next;
+  }
+  bridge.dlss_refusal.output = {17, 16};
+  Check(evaluate() && block->dlss_refused == 0 && !bridge_api::DlssRefused(last), "another output size: asked for again");
   // The card can't trace rays: said once, the settings without them for the session; a start on its way is no refusal.
   strncpy_s(block->rt_status, "Ray tracing starts: its device is being made", _TRUNCATE);
   Check(evaluate() && !bridge_api::RaysRefused(), "ray tracing's start is no refusal");

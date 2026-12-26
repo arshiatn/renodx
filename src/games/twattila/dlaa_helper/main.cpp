@@ -335,7 +335,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // RENODX_TW_TEST_FG_DEVICE_REMOVALS=<k> (tests; 1 without it): RENODX_TW_TEST_FG_DEVICE_REMOVAL and
   // RENODX_TW_TEST_DEVICE_REMOVAL (Ray Reconstruction's) act in the first k helpers of a game session only, so one
   // removal makes one fresh helper.
-  if (const long removals = twattila::dlaa_helper::TestRemovalAt(L"RENODX_TW_TEST_FG_DEVICE_REMOVALS");
+  if (const long removals = twattila::dlaa_helper::TestCallAt(L"RENODX_TW_TEST_FG_DEVICE_REMOVALS");
       restarts >= static_cast<uint32_t>(std::max(removals, 1L))) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_FG_DEVICE_REMOVAL", nullptr);
     SetEnvironmentVariableW(L"RENODX_TW_TEST_DEVICE_REMOVAL", nullptr);
@@ -1949,14 +1949,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto settings_ask = [&](uint32_t feature) { return told() && (shared->warm_features & feature) != 0; };
   // DLSS's D3D11 objects let go (R-648: 1.3-1.9 GB stayed with Ray Reconstruction or FSR after DLAA, until an empty set).
   // NGX preserves the immediate context's state (NVIDIA's DLSS Programming Guide 5.2.5, p. 43), but a released feature's
-  // memory stays with D3D11 / its driver, which defer destruction, until ClearState + Flush + Trim; under Ray
-  // Reconstruction or FSR / XeSS (D3D12) no D3D11 work follows to flush it. Src: Microsoft's ID3D11DeviceContext::Flush
-  // remarks (synchronous destruction: release all references, ClearState, then Flush) and IDXGIDevice3::Trim (the
-  // driver's internal buffers, after ClearState).
+  // memory stays with D3D11 / its driver, which defer destruction, until ClearState + Flush + Trim (DestroyReleased); under Ray
+  // Reconstruction or FSR / XeSS (D3D12) no D3D11 work follows to flush it.
   // `release_feature`: the feature goes first (NVIDIA's DLSS Programming Guide 5.5 order, no evaluation still running), NGX with it
   // unless the settings still ask for DLSS (also with Ray Reconstruction on: a switch back then makes the feature alone, R-2956) or
-  // Streamline runs (its next evaluation crashes after an NGX shutdown: release_idle, Ray Reconstruction's), else the feature the
-  // request just made again (Evaluate let the one before go). The textures stay with the set: the game's, opened here.
+  // Streamline runs (its next evaluation crashes after an NGX shutdown: release_idle, Ray Reconstruction's). The textures stay with the set: the game's, opened here.
   // Its line: this process's video memory / private bytes at each step.
   const auto release_super_resolution = [&](std::string_view why, bool release_feature) {
     const auto private_mb = [] {
@@ -1978,11 +1975,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       motion_xy.Release();
       feature_released = std::format(", {} / {} after NGX's release in {} ms", video_memory_mb(), private_mb(), ms_since(started));
     }
-    context->ClearState();
-    context->Flush();
-    if (ComPtr<IDXGIDevice3> dxgi_device; SUCCEEDED(device.As(&dxgi_device))) {
-      dxgi_device->Trim();
-    }
+    talesofarise::dlss::DestroyReleased(context.Get(), device.Get());
     LogWithTime(std::format("[TW DLAA helper] {} ({} ms; this process's video memory / private bytes {}{}, {} / {} after D3D11's flush).",
                             why, ms_since(started), before, feature_released, video_memory_mb(), private_mb())
                     .c_str());
@@ -2332,8 +2325,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (version >= 39) shared->render_sizes_ultra_quality[feature] = sizes[twattila::dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY];
     if (settled) known.fetch_or(1u << feature, std::memory_order_release);
   };
-  // DLSS's, its runtime started for them.
+  // DLSS's, its runtime started for them; anew after a refused feature (a preset picked in a menu before FSR's first frame asks for them:
+  // all zero, they would be kept as known and the page would lose its DLSS modes). The addon's refusal stands until it takes it back.
   const auto dlss_render_sizes = [&](uint32_t output_width, uint32_t output_height) {
+    if (backend.Unavailable() == twattila::dlaa_bridge::DLSS_REFUSED_FEATURE) {
+      backend.AskAgain();
+    }
     if (!backend.Settled()) {
       wait_scene_device();
     }
@@ -2570,6 +2567,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
       }
     }
+    // Taken back by the addon: the player chose something else that asks for a feature.
+    if (version >= 30 && backend.Unavailable() == twattila::dlaa_bridge::DLSS_REFUSED_FEATURE && shared->dlss_refused == 0) {
+      backend.AskAgain();
+    }
     // The stalled scene's work is done, or its device removed since (held, it would refuse the new devices below).
     const bool scene_resumes = stalled_scene && stalled_scene->Idle();
     if (scene_resumes) {
@@ -2680,6 +2681,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_exchanged = (shared->color == 0 ? (exchanged && upscaler_stood) : (upscaler_exchanged && other_upscaler()));
       if (!other_upscaler() && !exchanged) {
         upscale_used = {};
+        // Its context goes before DLSS's or Ray Reconstruction's feature is made, as theirs go before its own [NV: Donut
+        // src/render/DLSS-DX12.cpp:110-119: the one before first, whichever kind]. One still being made: after an answer, once made (release_idle).
+        if (upscaler_live && !upscaler->Making()) {
+          logged_release("[TW DLAA helper] FSR / XeSS not asked by this set (another upscaler took over): their memory released", new_upscaler);
+          upscaler_live = false;
+        }
       }
       if (!reconstruction_wanted() && !exchanged) {
         rr_used = {};
@@ -2798,7 +2805,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     bool evaluated = false;
     bool answered = false;
-    bool super_resolution_made_again = false;
     const bool asks_render_sizes = version >= 36 && shared->render_sizes_request != 0;
     // The upscaler's request when it changes (one line, never a frame's): which one, its preset by NVIDIA's number (11 K, 12 L,
     // 13 M; Ray Reconstruction's own), the sizes. A run's log then says what Auto chose.
@@ -3111,10 +3117,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                         .create_flags = create_flags,
                                                     });
         // Another mode, preset or create flags made it again; another input size alone keeps it.
-        super_resolution_made_again = backend.FeaturesReleased() != features_released;
-        // No nvngx_dlss.dll, NGX or the driver refuses: for good on a live device, so the addon runs FSR instead.
+        if (evaluated && backend.FeaturesReleased() != features_released) {
+          LogWithTime("[TW DLAA helper] DLSS let go: its feature made again, the one before first.");
+        }
+        // It cannot run, on a live device: the addon runs FSR instead.
         if (version >= 30) {
-          shared->dlss_refused = (backend.Unavailable() && SUCCEEDED(device->GetDeviceRemovedReason())) ? 1u : 0u;
+          shared->dlss_refused = SUCCEEDED(device->GetDeviceRemovedReason()) ? backend.Unavailable() : 0u;
         }
         set_status((refusal + backend.Status()).c_str());
       } else {
@@ -3134,11 +3142,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       log_memory("the set's first request answered", false);
     }
     // After the answer: what this request uses is not idle (its kind's time set above), and what goes holds up no answer
-    // but the next request's (R-118: Ray Reconstruction's release held the answer to the DLSS request that found it idle;
-    // the made-again feature's flush held it ~91 ms).
-    if (super_resolution_made_again) {
-      release_super_resolution("DLSS let go: its feature made again (the one before)", false);
-    }
+    // but the next request's (R-118: Ray Reconstruction's release held the answer to the DLSS request that found it idle).
     if (dlss_left) {
       release_super_resolution("DLSS let go: off for 10 s while the rays go on", true);
     }

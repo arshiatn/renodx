@@ -1812,6 +1812,15 @@ void BuildRuntimeData() {
           },
           .is_visible = [] { return aa_sliders.dlss_mode != 0.f && twshogun2::game_dlss::DisplaySize()[0] != 0; },
       },
+      new Setting{
+          .value_type = SettingValueType::CUSTOM,
+          .section = aa_section,
+          .on_draw = [] {
+            ImGui::TextWrapped("%s", twattila::dlaa_bridge::DlssRefusalText().c_str());
+            return false;
+          },
+          .is_visible = [] { return aa_sliders.method == 5.f && !twattila::dlaa_bridge::DlssRefusalText().empty(); },
+      },
       // The old add-on's Advanced settings (debugging and extra information).
       twattila::graphics_page::MoreOptions(aa_section, &more_aa, [] { return true; }),
       toggle("Jitter", &aa_sliders.jitter, 1.f, "Camera jitter (fixes the game's DLSS)", aa_section,
@@ -2632,6 +2641,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .frame_backend = FRAME_BACKENDS[std::clamp(static_cast<int>(aa_sliders.frame_backend), 0, 3)],
       .debug_view = static_cast<uint32_t>(std::clamp(aa_sliders.debug_view, 0.f, 1.f)),
       .dlss_square_root = aa_sliders.dlss_square_root != 0.f,
+      .dlss_choice = {.upscaler = upscaler,
+                      .ray_reconstruction = static_cast<uint32_t>(aa_sliders.ray_reconstruction),
+                      .preset = static_cast<uint32_t>(aa_sliders.preset),
+                      .quality = SelectedRenderScale()},
   });
   // The game's own DLSS, no rays (they run with it too) and frame generation off, its window hidden: the shared textures and the
   // helper's DLSS back, as Attila's (each present until the set is gone: Release waits for a warm-up's end); made again when one
