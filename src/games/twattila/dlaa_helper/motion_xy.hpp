@@ -29,8 +29,8 @@
 // R16G16B16A16_FLOAT. Each consumer copies its xy into an R32G32_FLOAT (R16G16_FLOAT) texture of its own device before it reads
 // them, the format NVIDIA lists [NV: DLSS Programming Guide 310.9.16 3.3, 3.6.1 "RG32_FLOAT or RG16_FLOAT"; DLSS-RR
 // Integration Guide 3.4.6; DLSS-G: ProgrammingGuideDLSS_G.md :267, DLSS-SR's requirements; Intel: xess_sr_developer_guide_english.md:372]
-// [OURS: of R16G16B16A16_FLOAT too, which NVIDIA's RTXPT hands on itself (MotionDirect): so what an upscaler reads does not hang on
-// whether rays are traced]. [OURS: one copy per consumer's
+// [OURS OP-216: of R16G16B16A16_FLOAT too, which NVIDIA's RTXPT hands on itself (MotionDirect): so what an upscaler reads does not hang on
+// whether rays are traced]. [OURS OP-216: one copy per consumer's
 // device (DLSS on D3D11; Ray Reconstruction and frame generation on D3D12 devices of their own): each runs after its own
 // wait for the add-on's fence, so no device waits for another.] DLSS and Ray Reconstruction get the render rect alone, the
 // area they read [NV: DLSS PG 310.9.16 :925-930, InRenderSubrectDimensions "the area of the input buffer to use for the

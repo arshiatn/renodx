@@ -306,7 +306,7 @@ class Nrd12 {
         constants_address = constants_->GetGPUVirtualAddress() + offset;
       }
       // A restart clears every texture REBLUR binds for writing, its motion too, which it only reads [NV: InstanceImpl.cpp:173-204,
-      // :526-546; REBLUR_TemporalStabilization.cs.hlsl:65]. [OURS: the caller's stays as it came, for the frame's other denoisers read it.
+      // :526-546; REBLUR_TemporalStabilization.cs.hlsl:65]. [OURS OP-535: the caller's stays as it came, for the frame's other denoisers read it.
       // NRD-Sample restarts all of them at once (:3481), RTXPT writes the motion anew before each (Sample.cpp:3601-3629). NVIDIA's RESTART
       // denoises by the uncleared one too (NRDSettings.h:66-70; Reblur.cpp:296).]
       if (screen_space && dispatch.resourcesNum == 1 && dispatch.resources[0].type == nrd::ResourceType::IN_MV) continue;
