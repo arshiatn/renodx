@@ -6268,6 +6268,7 @@ class RtScene12 {
       }
       restored_stamps_.emplace();
       if (!shift_frames(offset, report)) return false;
+      PlayStamp("frames moved");
     }
     if (hold_last) {
       RecordFrames(dump, last_frame + offset + hold, last_frame + offset + hold, false, true, offset);
@@ -6685,7 +6686,10 @@ class RtScene12 {
       if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
                                                   IID_PPV_ARGS(resource.copy.GetAddressOf())))) {
         *why = std::format("no video memory for {}'s copy", resource.name);
-        SubmitRecorderList(list);
+        // Waited for: the next snapshot lets go of the copies made so far.
+        if (!RunRecorderList(list)) {
+          *why += ", and the copies before it did not end";
+        }
         return false;
       }
       const auto to_copy = Transition(resource.resource, resource.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -7666,6 +7670,23 @@ class RtScene12 {
         GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_EACH_DELAY_MS", each.data(), static_cast<DWORD>(each.size()));
         const DWORD each_delay = std::wcstoul(each.data(), nullptr, 10);
         const bool no_stop = GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_NO_STOP", nullptr, 0) != 0;
+        // A play waits for the whole set (Lockstep) with its video memory held: made beside each other, taken by MakePso below. One after
+        // another they took it 3 s with the driver's cache warm, 34 to 126 s without. SET_THREADS: a cold one takes ~.3 GB of memory.
+        if (player_ && each_delay == 0) {
+          constexpr size_t SET_THREADS = 8;
+          OnCompilerThreads(SET_THREADS, [&](size_t first) {
+            for (size_t index = first; index < kernels.size() && !unified_stop_; index += SET_THREADS) {
+              const std::span<const uint8_t> code = ((traced_twins && !kernels[index].code_omm.empty()) ? kernels[index].code_omm : kernels[index].code);
+              const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(),
+                                                              .CS = {.pShaderBytecode = code.data(), .BytecodeLength = code.size()}};
+              ComPtr<ID3D12PipelineState> ahead;  // none when it fails: MakePso then makes it itself and names the failure
+              if (SUCCEEDED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(ahead.GetAddressOf())))) {
+                const std::unique_lock lock(set_ahead_.mutex);
+                set_ahead_.pipelines.insert_or_assign(code.data(), std::move(ahead));
+              }
+            }
+          });
+        }
 #else
         constexpr DWORD each_delay = 0;
         constexpr bool no_stop = false;
@@ -27271,23 +27292,30 @@ class RtScene12 {
     };
 #if defined(RENODX_RECORDER)
     // Initialize's builds in the player's list (UsePipelineList): each one's code noted, the one made ahead from the same
-    // code taken (once).
+    // code taken (once). Later a mode's, which TakePipelines made beside each other.
+    ComPtr<ID3D12PipelineState> made_before;
     if (!pipeline_list_path_.empty() && pipeline_list_open_) {
       const auto offset = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code) - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));
       pipeline_list_made_.emplace_back(offset, bytes);
       if (const auto ahead = pipelines_ahead_.find(code); ahead != pipelines_ahead_.end() && ahead->second.first == bytes) {
         std::future<ComPtr<ID3D12PipelineState>> made = std::move(ahead->second.second);
         pipelines_ahead_.erase(ahead);
-        *state = made.get();
-        if (*state) {
-          if (result != nullptr) {
-            *result = S_OK;
-          }
-          KeepCode(state->Get(), code, bytes);
-          note_neeat_twin();
-          return true;
-        }
+        made_before = made.get();
       }
+    } else if (player_) {
+      const std::unique_lock lock(set_ahead_.mutex);
+      if (auto ahead = set_ahead_.pipelines.extract(code); !ahead.empty()) {
+        made_before = std::move(ahead.mapped());
+      }
+    }
+    if (made_before) {
+      *state = std::move(made_before);
+      if (result != nullptr) {
+        *result = S_OK;
+      }
+      KeepCode(state->Get(), code, bytes);
+      note_neeat_twin();
+      return true;
     }
 #endif
     HRESULT made_result = S_OK;
@@ -29190,10 +29218,39 @@ class RtScene12 {
         GetEnvironmentVariableA("RENODX_TW_TEST_RECORD_THROW", test_throw.data(), static_cast<DWORD>(test_throw.size()));
     const std::string_view throw_at = ((test_throw_length < test_throw.size()) ? std::string_view(test_throw.data(), test_throw_length) : std::string_view());
     std::string rewritten;  // the hash_only inputs with other bytes than the last request that kept them
-    for (Readback& readback : *readbacks) {
-      if (!throw_at.empty() && throw_at == std::format("{}:{}", path.filename().string(), readback.name)) throw std::bad_alloc();
+    const auto hash_kept = [&form](std::string_view name) {
+      return form.hashed && std::ranges::none_of(SHARC_NAMES, [&](std::string_view sharc) { return sharc == name; });
+    };
+    // A play's read-backs are copied out and hashed beside each other, WRITERS at once, and go into the file in their order: one
+    // thread held a play's video memory for 2 s behind its last frame, 10 s with raw pictures. A live recording's stay one after
+    // another on this thread (deferred): the game has the processors.
+    struct ReadChunk {
+      bool read = false;
       std::vector<uint8_t> payload;
-      if (!ReadbackPayload(&readback, &payload)) {
+      std::optional<recording::Digest> digest;
+    };
+    const auto read_chunk = [&hash_kept](Readback* readback) {
+      ReadChunk chunk;
+      chunk.read = ReadbackPayload(readback, &chunk.payload);
+      if (chunk.read && (readback->hash_only || hash_kept(readback->name))) {
+        chunk.digest = recording::Sha256Digest(chunk.payload);
+      }
+      return chunk;
+    };
+    constexpr size_t WRITERS = 8;
+    std::deque<std::future<ReadChunk>> chunks_ahead;  // waited for by its end, also when a chunk throws
+    size_t next_readback = 0;
+    for (Readback& readback : *readbacks) {
+      while (next_readback < readbacks->size() && chunks_ahead.size() < (player_ ? WRITERS : 1)) {
+        chunks_ahead.push_back(std::async((player_ ? std::launch::async : std::launch::deferred), read_chunk, std::addressof((*readbacks)[next_readback])));
+        ++next_readback;
+      }
+      if (!throw_at.empty() && throw_at == std::format("{}:{}", path.filename().string(), readback.name)) throw std::bad_alloc();
+      ReadChunk read_back = chunks_ahead.front().get();
+      chunks_ahead.pop_front();
+      std::vector<uint8_t>& payload = read_back.payload;
+      const std::optional<recording::Digest>& digest = read_back.digest;
+      if (!read_back.read) {
         recording_.failed += readback.name + " could not be read; ";
         continue;
       }
@@ -29202,7 +29259,7 @@ class RtScene12 {
         if (last == recording_.hashes.end() || last->second != HashBytes(std::as_bytes(std::span(payload)))) {
           rewritten += readback.name + " ";
         }
-        if (const std::optional<recording::Digest> digest = recording::Sha256Digest(payload)) {
+        if (digest) {
           write_chunk(recording::CHUNK_HASH, readback.name, *digest);
         } else {
           recording_.failed += readback.name + "'s SHA-256 failed; ";
@@ -29222,7 +29279,7 @@ class RtScene12 {
         }
       }
       const std::string_view name = readback.name;
-      const bool hashed = form.hashed && std::ranges::none_of(SHARC_NAMES, [&](std::string_view sharc) { return sharc == name; });
+      const bool hashed = hash_kept(name);
       const auto cache = std::ranges::find(CACHE_NAMES, name);
       const bool picture = std::ranges::find(PICTURE_NAMES, name) != PICTURE_NAMES.end();
       const bool raw = !hashed || (form.raw & RAW_EVERY) != 0 || ((form.raw & RAW_CACHE) != 0 && cache != CACHE_NAMES.end())
@@ -29232,7 +29289,6 @@ class RtScene12 {
         write_chunk((buffer ? recording::CHUNK_BUFFER : texture_kind), name, payload);
       }
       if (hashed) {
-        const std::optional<recording::Digest> digest = recording::Sha256Digest(payload);
         if (!digest) {
           recording_.failed += readback.name + "'s SHA-256 failed; ";
           continue;
@@ -31510,6 +31566,12 @@ class RtScene12 {
   std::vector<std::pair<uint64_t, uint64_t>> pipeline_list_read_;
   std::vector<std::pair<uint64_t, uint64_t>> pipeline_list_made_;
   std::unordered_map<const void*, std::pair<uint64_t, std::future<ComPtr<ID3D12PipelineState>>>> pipelines_ahead_;
+  // A mode's pipelines made beside each other (TakePipelines, a play's), by their code, until MakePso takes them: two sets' workers may run.
+  struct SetAhead {
+    std::shared_mutex mutex;
+    std::unordered_map<const void*, ComPtr<ID3D12PipelineState>> pipelines;
+  };
+  SetAhead set_ahead_;
   bool pipeline_list_open_ = true;
   std::optional<std::string> restored_stamps_;  // RestoredStamps (engaged: RestoreResources reads the stamps back for it)
   uint64_t snapshot_waited_ = 0;   // own_value_ when a snapshot last waited for the bakes in flight (0: none)

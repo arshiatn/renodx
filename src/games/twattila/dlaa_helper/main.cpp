@@ -452,13 +452,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                                                                .commandQueue = player->Queue()};
                                                    NGFX_FrameBoundary_D3D12(&boundary);
                                                  },
-                                                 // RENODX_TW_PLAY_FRAME_OFFSET: the resident's shift (a host snapshot, its
-                                                 // fallback, then the reset to it `shift` frames later), one log line of
-                                                 // what moved. A reload or a failed copy right after the load fails the play.
+                                                 // RENODX_TW_PLAY_FRAME_OFFSET: the resident's shift (a snapshot, in video memory
+                                                 // or, without room there, the host's, 2 s of the card's memory held; then the
+                                                 // reset to it `shift` frames later), one log line of what moved. A reload or a
+                                                 // failed copy right after the load fails the play.
                                                  [&](uint32_t shift, std::string* why) {
                                                    namespace serve = twattila::dlaa_helper::serve;
                                                    serve::Snapshot<twattila::dlaa_helper::RtScene12> snapshot;
-                                                   if (!serve::TakeSnapshot(player.get(), false, &snapshot, why)) {
+                                                   if (!serve::TakeSnapshot(player.get(), true, &snapshot, why)
+                                                       && !serve::TakeSnapshot(player.get(), false, &snapshot, why)) {
                                                      *why = std::format("frame offset {}: no snapshot: {}", shift, *why);
                                                      return false;
                                                    }
