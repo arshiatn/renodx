@@ -2,7 +2,8 @@
 # the real helper. amd64, on the card. -Step build: the add-on's shaders and the exe (the build queue's part). -Helper: the folder of a
 # built recorder helper (dlaa_helper\build.ps1 with RENODX_TW_RECORDER_BUILD), copied beside the test. -Step run -Cells: names,
 # comma-separated ("draws half": with the planted fault, which must fail), under the ticket the caller holds.
-# Faults in the product's code: $Faults in the add-on's headers, each an exe of its own, placed_materials_<name>.exe (-Step build);
+# Faults in the product's code: $Faults in the add-on's headers, each an exe of its own, placed_materials_<name>.exe (-Step build), from a copy of the
+# headers and of this test with it there;
 # $HelperFaults in the helper: -Step plant -Fault <name> -OutDir <folder> writes a source tree with it there, to be built with that tree's
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '',
@@ -126,20 +127,19 @@ if ($Step -eq 'build') {
   & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $out
   foreach ($planted in @(@{ Name = '' }) + $Faults) {
-    $folders = @($root, $out)
+    $tree = $root
     $exe = 'placed_materials.exe'
-    $defines = @()
     if ($planted.Name) {
-      $changed = Join-Path $out "$($planted.Name)\src\games\twattila"
-      New-Item -ItemType Directory -Force -Path $changed | Out-Null
-      Copy-Item -Path (Join-Path $twattila '*.hpp') -Destination $changed -Force
-      [IO.File]::WriteAllText((Join-Path $changed $planted.File), (Get-Planted $planted))
-      $folders = @((Join-Path $out $planted.Name)) + $folders + $twattila
+      $tree = Join-Path $out $planted.Name
+      foreach ($folder in 'src\games\twattila', 'src\games\twattila\dlaa_helper', 'src\utils', 'src\utils\settings', 'src\mods', 'test', 'test\tw_placed_materials', 'test\tw_rt_material', 'test\tw_hit_materials', 'test\tw_terrain_bake') {
+        New-Item -ItemType Directory -Force -Path (Join-Path $tree $folder) | Out-Null
+        Copy-Item -Path (Join-Path $root "$folder\*") -Include '*.h', '*.hpp', '*.hlsl', '*.hlsli', '*.cpp' -Destination (Join-Path $tree $folder) -Force
+      }
+      [IO.File]::WriteAllText((Join-Path $tree "src\games\twattila\$($planted.File)"), (Get-Planted $planted))
       $exe = "placed_materials_$($planted.Name).exe"
-      $defines = @('/DPLANTED_HEADERS')
     }
-    $include = $folders + @("$root\external\reshade", "$root\external\reshade\include", "$root\external\Detours\include", "$root\external\frozen\include", "$root\external\gtl\include") | ForEach-Object { '/I', $_ }
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /bigobj /DNOMINMAX /DWIN32=1 -Wno-missing-field-initializers @defines @include "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib advapi32.lib
+    $include = @($tree, $out) + @("$root\external\reshade", "$root\external\reshade\include", "$root\external\Detours\include", "$root\external\frozen\include", "$root\external\gtl\include") | ForEach-Object { '/I', $_ }
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /bigobj /DNOMINMAX /DWIN32=1 -Wno-missing-field-initializers @include "$tree\test\tw_placed_materials\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib advapi32.lib
     if ($LASTEXITCODE -ne 0) { throw "compile failed: $exe" }
   }
   exit 0
