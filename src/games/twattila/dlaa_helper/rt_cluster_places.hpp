@@ -177,6 +177,7 @@ struct RequestCount {
   uint64_t templated = 0;
   uint64_t built = 0;     // the draws' from triangles
   uint64_t captured = 0;  // the captures', from triangles too
+  uint64_t captured_triangles = 0;
   Blocks placed = {};     // the templated draws' without a still copy
   Blocks swaying = {};    // and those' with one
 
@@ -196,7 +197,16 @@ struct RequestCount {
   }
 
   // Not smoke, the cards only the sun meets or alpha-tested grass: they are in no cluster (rt_d3d12.hpp CapturePart).
-  void AddCapture(uint32_t triangles, uint32_t thing_triangles) { captured += CapturedClusters(triangles, thing_triangles); }
+  void AddCapture(uint32_t triangles, uint32_t thing_triangles) {
+    captured += CapturedClusters(triangles, thing_triangles);
+    captured_triangles += triangles;
+  }
+
+  // The most triangles in `clusters` of the run from triangles, `most` in one at most: the captures' are seldom full, the last one of each
+  // thing [NV: vk_animated_clusters 497b6d0 renderer_raytrace_clusters.cpp:462-464, the driver is told the sum].
+  [[nodiscard]] uint32_t BuiltTriangles(uint32_t clusters, uint32_t most) const {
+    return static_cast<uint32_t>(std::min(uint64_t{clusters} * most, std::max<uint64_t>((built * most) + captured_triangles, most)));
+  }
 };
 
 inline constexpr uint32_t CLUSTER_STEP = 8192;

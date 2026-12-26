@@ -21002,9 +21002,16 @@ class RtScene12 {
       built_inputs.trianglesDesc.maxTriangleCountPerArg = CLUSTER_TRIANGLES;
     }
     if (clusters_) {
-      const auto built_batch = [&](uint32_t count) {
+      const auto run_of = [&](uint32_t count) {
         auto inputs = built_inputs;
         SetRunCount(&inputs, count);
+        auto& run = inputs.trianglesDesc;
+        run.maxTotalTriangleCount = request_count.BuiltTriangles(count, run.maxTriangleCountPerArg);
+        run.maxTotalVertexCount = std::min(run.maxTotalVertexCount, run.maxTotalTriangleCount * 3);
+        return inputs;
+      };
+      const auto built_batch = [&](uint32_t count) {
+        const auto inputs = run_of(count);
         NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO info = {};
         const bool answered = ClusterRequirements(inputs, &info) && info.scratchDataSizeInBytes <= cluster_room_bytes_[1];
         return (answered ? Align(info.resultDataMaxSizeInBytes, CLUSTER_BLOCK_BYTES) : UINT64_MAX);
@@ -21188,7 +21195,7 @@ class RtScene12 {
       } else if (built_fit != 0) {
         built_bytes = built_batch(built_fit);
       }
-      SetRunCount(&built_inputs, built_fit);
+      built_inputs = run_of(built_fit);
     }
 #endif
     // The templates' instances so far, in blocks: the two runs behind the one from triangles.

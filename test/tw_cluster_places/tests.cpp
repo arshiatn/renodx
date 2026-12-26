@@ -1555,6 +1555,8 @@ void TestNumbers() {
   count.AddCapture(129, 128);
   count.AddCapture(85, 85);
   Check(count.built == 8 && count.captured == 4, "count: the captures' clusters, their last ones partial");
+  Check(count.BuiltTriangles(12, 128) == (8 * 128) + 129 + 85 && count.BuiltTriangles(2, 128) == 256 && RequestCount{}.BuiltTriangles(1, 85) == 85,
+        "count: the triangles of the run from triangles, never more than its clusters hold, never fewer than one's");
 }
 
 // A capture's clusters (R-3644): at most 85 triangles, every triangle in one, and never two things in one. As many as were counted for the room.
