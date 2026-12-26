@@ -3665,6 +3665,8 @@ static void TestBannerReplay(const std::string& games, const std::string& folder
 //     0xBC3CB71D, t9's only writer; its other readers the mip chain left out under the rays) is unread then. CONTROL:
 //     without t47 the random t9 changes the output. (f) With t46 and t47 bound and no mask (Ray-Traced Water Reflections off, or not traced):
 //     water (the mark 64) is the game's output, the rest what it is with the mask. CONTROL: with the mask water is not the game's.
+//     (g) The rays' share (their light less the same rays black) is the same over the random t_ssao and t_ssao 1, and with t46 as without
+//     it: neither the AO nor the material's own occlusion on it. CONTROL: (d)'s, the AO on the march's hit without t46.
 static void TestResolve(const std::string& games, const std::string& folder) {
   std::ifstream file(folder + "/0xF87ECE85.cs_5_0.cso", std::ios::binary);
   const std::vector<char> game_code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -3827,16 +3829,11 @@ static void TestResolve(const std::string& games, const std::string& folder) {
   CHECK(occlusion_apart == 0, "t46 0.6: %zu of %zu values off G1 - 0.6 G1'", occlusion_apart, occluded.size());
   CHECK(stacked_apart > 0, "CONTROL: t46 0.6 gave 0.6 x the AO'd environment");
   // (d) The hit's share: the output with the random t9 less the one with t9 black, at each AO.
-  const auto hit_apart = [&](ID3D11ShaderResourceView* specular_occlusion) {
-    const Inputs random_ao = {.hit = full_confidence.Get(), .specular_occlusion = specular_occlusion, .water = water_mask.Get()};
-    const Inputs open_ao = {.ssao = open.Get(), .hit = full_confidence.Get(), .specular_occlusion = specular_occlusion, .water = water_mask.Get()};
-    Inputs random_black = random_ao;
-    Inputs open_black = open_ao;
-    random_black.radiance = open_black.radiance = black.Get();
-    const auto a = run(ours.Get(), random_ao);
-    const auto a_black = run(ours.Get(), random_black);
-    const auto b = run(ours.Get(), open_ao);
-    const auto b_black = run(ours.Get(), open_black);
+  const auto light_apart = [&](const Inputs& light, const Inputs& dark, const Inputs& other_light, const Inputs& other_dark) {
+    const auto a = run(ours.Get(), light);
+    const auto a_black = run(ours.Get(), dark);
+    const auto b = run(ours.Get(), other_light);
+    const auto b_black = run(ours.Get(), other_dark);
     size_t count = 0, shown = 0;
     for (size_t value = 0; value < a.size(); ++value) {
       const float tolerance = (1e-5f * (std::fabs(a[value]) + std::fabs(a_black[value]) + std::fabs(b[value]) + std::fabs(b_black[value]))) + 1e-6f;
@@ -3845,13 +3842,22 @@ static void TestResolve(const std::string& games, const std::string& folder) {
     }
     return std::pair{count, shown};
   };
+  const auto hit_apart = [&](ID3D11ShaderResourceView* specular_occlusion) {
+    const Inputs random_ao = {.hit = full_confidence.Get(), .specular_occlusion = specular_occlusion, .water = water_mask.Get()};
+    const Inputs open_ao = {.ssao = open.Get(), .hit = full_confidence.Get(), .specular_occlusion = specular_occlusion, .water = water_mask.Get()};
+    Inputs random_black = random_ao;
+    Inputs open_black = open_ao;
+    random_black.radiance = open_black.radiance = black.Get();
+    return light_apart(random_ao, random_black, open_ao, open_black);
+  };
   const auto [hit_occluded_apart, hit_shown] = hit_apart(occlusion.Get());
   const auto [hit_game_apart, hit_game_shown] = hit_apart(nullptr);
   CHECK(hit_occluded_apart == 0 && hit_shown > 0, "t46 0.6: the hit over the random AO %zu values off its share with AO 1 (%zu shown)",
         hit_occluded_apart, hit_shown);
   CHECK(hit_game_apart > 0, "CONTROL: without t46 the random AO left the hit as with AO 1");
   // (e)
-  const auto traced_reflection = plain(values(PIXELS * 4));
+  auto ray_light = values(PIXELS * 4);
+  const auto traced_reflection = plain(ray_light);
   const Inputs rays = {.hit = full_confidence.Get(), .reflection = traced_reflection.Get(), .water = water_mask.Get()};
   Inputs rays_black = rays;
   rays_black.radiance = black.Get();
@@ -3876,6 +3882,23 @@ static void TestResolve(const std::string& games, const std::string& folder) {
   }
   CHECK(water_apart == 0 && land_apart == 0, "no water's mask: %zu values of water off the game's, %zu of the rest off the rays'", water_apart, land_apart);
   CHECK(water_shown > 0, "CONTROL: with the water's mask the water is the game's all the same");
+  // (g)
+  for (size_t texel = 0; texel < PIXELS; ++texel) std::fill_n(ray_light.begin() + static_cast<std::ptrdiff_t>(texel * 4), 3, 0.f);
+  const auto black_reflection = plain(ray_light);
+  const auto black_rays = [&](Inputs inputs) {
+    inputs.reflection = black_reflection.Get();
+    return inputs;
+  };
+  Inputs rays_open = rays;
+  rays_open.ssao = open.Get();
+  const auto [rays_ao_apart, rays_shown] = light_apart(rays, black_rays(rays), rays_open, black_rays(rays_open));
+  const auto [rays_material_apart, rays_material_shown] = light_apart(both, black_rays(both), rays_open, black_rays(rays_open));
+  CHECK(rays_ao_apart == 0 && rays_shown > PIXELS, "t47: the rays' light over the random AO %zu values off its share with AO 1 (%zu shown)", rays_ao_apart,
+        rays_shown);
+  CHECK(rays_material_apart == 0 && rays_material_shown > PIXELS, "t47 with t46: the rays' light %zu values off its share without t46 (%zu shown)",
+        rays_material_apart, rays_material_shown);
+  std::printf("ssrresolve00: the rays' light without the AO (%zu of %zu shown apart) and without the material's occlusion (%zu apart)\n", rays_ao_apart,
+              rays_shown, rays_material_apart);
   std::printf("ssrresolve00: without the water's mask water is the game's (%zu apart), the rest the rays' (%zu apart); with it %zu values of water the rays'\n",
               water_apart, land_apart, water_shown);
   std::printf("ssrresolve00: unbound the game's (%zu of %zu values lit, 0 apart); t41 0.37 = t_ssao 0.37 (%zu apart; %zu apart from the random "

@@ -39,6 +39,8 @@ What a player notices:
 - **Ray-traced water reflections** work on the sea, rivers and lakes and on the campaign map's water: the rays leave from the waves (they
   left from the bottom under the water). Off: water keeps the game's own reflections beside the rays (it lost them).
 - **Ray-traced reflections** are as soft as the game's own on rough surfaces; they were far too sharp. (Not run in game.)
+- Fixed: **ray-traced reflections** on rough surfaces are no longer darkened by the ambient occlusion as well: the rays see what
+  stands close themselves (NVIDIA's way). The game's own reflections keep it. (Not run in game.)
 - **Ray Reconstruction** is told the colour of roads, tracks and blood (it was told the bare ground's under them).
 - Fixed: **ray-traced reflections** without ray-traced Global Illumination and without the add-on's DLSS, FSR or XeSS showed an old,
   frozen picture (or black) in what they met. (Not run in game.)

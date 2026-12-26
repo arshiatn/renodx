@@ -12,9 +12,10 @@
 // One occlusion a term (ATN 2026-11-16): under Specular Occlusion the occluded environment is the open one (the material's
 // own occlusion, the AO term 1) x the rays' t46, not the game's AO x t46. The environment taken off the scene is the one
 // the sun light draws added: with the rays' AO in place of the game's there (t41, rt_sun.hlsli RtInPlace), here too
-// (ray_tracing.hpp BindResolveAmbient). Under Specular Occlusion the reflection's hit (the march's or the rays') takes
-// the material's own occlusion alone, not the AO as well (as Attila's ssr00 / ssr01: the rays' occlusion is the
-// specular's one method there). Unbound, the game's bytes.
+// (ray_tracing.hpp BindResolveAmbient). Under Specular Occlusion the march's hit takes the material's own occlusion alone, not
+// the AO as well (the rays' occlusion is the specular's one method there). The rays' light takes none, with it or without it, as in
+// the other games' passes: the rays saw what stands close [NV: RTXPT DeferredLightingCombine.hlsl:87, the material's and the
+// screen's AO on the environment alone]. Unbound, the game's bytes.
 // Water (the G-buffer's mark 64) is drawn before this pass and reflects in it: it takes the rays and their occlusion only where they left
 // from its own surface (Ray-Traced Water Reflections), else the game's march and environment.
 
@@ -290,6 +291,7 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
     if (!rt_own_surface) rt_occlusion_width = 0u;
     const float3 rt_open_environment = (rt_occlusion_width != 0u) ? RtOccludedEnvironment(rt_texel, rt_environment_open) : r1.xzw;
     if (rt_occlusion_width != 0u) r0.x = rt_material_occlusion;
+    if (rt_reflected) r0.x = 1.f;
     r0.x = -1 + r0.x;
     r0.x = r2.w * r0.x + 1;
     r0.y = 16.666666 * r3.z;
