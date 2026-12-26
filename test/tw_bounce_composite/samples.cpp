@@ -572,6 +572,10 @@ void Lifetimes(UINT samples) {
   frame(scene, 0.8f);
   Bar(InSlot(HELD_SLOT) == scene.resolved.texture && Apart(Read(scene.resolved.texture.Get()), 0.8) < NEAR_GAME,
       Text("R5a, %u samples: the frame after it is the game's own", samples));
+  const int switched = Lines("samples).");
+  Present(false);
+  Bar(!IsOn(scene.light) && !module::runtime.twin.texture && Lines("samples).") == switched, Text("R5a, %u samples: a light seen while it is off gets no twin", samples));
+  frame(scene, 0.8f);
   Present(true);
   frame(scene, 1.37f);
   Bar(IsOn(scene.light) && IsFull(InSlot(HELD_SLOT).Get()) && Apart(Read(InSlot(HELD_SLOT).Get()), 1.37) < NEAR_FULL, Text("R5d, %u samples: on again: the twin on again", samples));

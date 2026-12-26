@@ -222,7 +222,8 @@ $faults = @(
     'if (ComPtr<ID3D11Device> twin_device; !internal::runtime.twin.texture || (internal::runtime.twin.texture->GetDevice(twin_device.GetAddressOf()), twin_device.Get() == native)) {'),
   # The twin with the game's MSAA: its clones in the game's own format; the slots, then the targets left on the game's own at the switch and the
   # resolve; WIRING, the game's resolve not heard; the twin of textures the game let go of, or with the Light Bounce off, kept; a refusal kept
-  # for a light that is gone; a light with samples asked for unordered access too; the game's copy of it not heard; its quality level not asked.
+  # for a light that is gone; a light with samples asked for unordered access too; the game's copy of it not heard; its quality level not
+  # asked; a light with samples given its twin with the Light Bounce off.
   @('M170', 27, $upgrade, 'new_desc.texture.format = resource_info->clone_target->new_format;', 'new_desc.texture.format = resource_info->desc.texture.format;'),
   @('M171', 27, $bounce, '(native->*bound.set)(bound.slot, 1, &view);', ''),
   @('M172', 27, $bounce, 'if (!std::ranges::equal(moved, targets)) {', 'if (false) {'),
@@ -231,7 +232,8 @@ $faults = @(
   @('M175', 27, $bounce, 'known->compare_exchange_strong(texture, nullptr);', ''),
   @('M176', 27, $upgrade, 'if (desc.texture.samples > 1u && device->get_api()', 'if (false && device->get_api()'),
   @('M177', 27, $bounce, '    light_copied.store(true, std::memory_order_relaxed);', ''),
-  @('M178', 27, $bounce, '} else if (sampled && desc.SampleDesc.Quality != 0) {', '} else if (false) {'))
+  @('M178', 27, $bounce, '} else if (sampled && desc.SampleDesc.Quality != 0) {', '} else if (false) {'),
+  @('M179', 27, $bounce, '(sliders.strength > 0.f || light != internal::light_with_samples.load(std::memory_order_relaxed))', 'true'))
 if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_d3d11' }
 $nrdHeaders = Join-Path (Split-Path -Parent $Include) 'twattila.nrd'
 $nrdFlags = @()

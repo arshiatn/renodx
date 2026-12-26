@@ -3147,7 +3147,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     internal::TakeTwinBack(true);
     renodx::utils::log::i("[Total War] Light Bounce: the light buffer is R11G11B10 again: the game copies it.");
   } else if (light != nullptr && !(internal::runtime.twin.refused && internal::runtime.twin.original == light)
-             && light_device) {
+             && light_device && (sliders.strength > 0.f || light != internal::light_with_samples.load(std::memory_order_relaxed))) {
     ComPtr<ID3D11DeviceContext> context;
     light_device->GetImmediateContext(context.GetAddressOf());
     internal::SwitchTwin(context.Get(), light_device.Get(), light);
