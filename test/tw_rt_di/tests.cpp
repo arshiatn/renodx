@@ -146,8 +146,9 @@
 //    in a pan with a walk: at least .999 on 99.9 % of the lit blocks; U-2 a torch leaves while the camera pans 60 pixels, U-3 one comes on, also
 //    in a walk of 1 m: the area under .5, of the blocks still in the picture, is the exact one to 90 %; U-4 a torch half as bright, a board before one: the mean within .05;
 //    U-5 a box that moves 5 cm a frame: the ground 3 m off it at least .95; U-7 light that is not finite: no such confidence; U-8 every torch
-//    leaves: under .01. Mutants: the eye of today for last surfaces; today's reservoirs for the last pick; the result at today's pixels; today's
-//    side left out; the last camera's depth; no ray; the check of finite light left out; "no torch" by the index alone.
+//    leaves: under .01; U-9 with the last trace's scene kept, a board before a torch leaves: as U-3; U-1 and U-4 stay. Mutants: the eye of
+//    today for last surfaces; today's reservoirs for the last pick; the result at today's pixels; today's side left out; the last camera's
+//    depth; no ray; this trace's scene for both picks; the last one for both; the check of finite light left out; "no torch" by the index alone.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 // TW_RT_DI_ONLY=39: parts 0 and 39 alone.
 #include <windows.h>
@@ -218,7 +219,8 @@ constexpr uint32_t DI_BIAS_SHIFT = 1u;
 constexpr uint32_t DI_NO_TEMPORAL = 8u;
 constexpr uint32_t DI_NO_SPATIAL = 16u;
 constexpr uint32_t DI_LAST_SCENE = 512u;
-constexpr UINT LAST_SCENE_REGISTER = 15;  // rt_scene.hlsli scene_previous
+constexpr UINT LAST_SCENE_REGISTER = 15;          // rt_scene.hlsli scene_previous
+constexpr UINT GRADIENT_LAST_SCENE_REGISTER = 47;  // rt_di_gradient.hlsl's, which meets the smoke at t15
 
 // The reservoirs' three arrays with di_last_array 2 (rt_di_surface.hlsli DI_*_ARRAY): the initial and temporal passes' 0, the
 // shading's 1, the last trace's 2; part 20 turns them.
@@ -517,7 +519,8 @@ int main(int argc, char** argv) {
   Scene floor_scene;
   CHECK(make_scene(triangles, &floor_scene));
   ID3D12Resource* scene_tlas = floor_scene.tlas.Get();
-  ID3D12Resource* last_scene_tlas = nullptr;  // at t15, the smoke's register; none: the scene's
+  ID3D12Resource* last_scene_tlas = nullptr;       // at `last_scene_register`; none: the scene's
+  UINT last_scene_register = LAST_SCENE_REGISTER;  // where the host puts it for the pass; the other register has the scene's
 
   // The floor's pixels: SPACING (3.2 m / 3840, 0.83 mm) apart, the camera 6 m over its middle; the light surface slm
   // everywhere (normal up, gloss 0.5, a grey albedo, reflectance 0.04, white specular).
@@ -732,7 +735,7 @@ int main(int argc, char** argv) {
           const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants->GetGPUVirtualAddress(), .SizeInBytes = size};
           device->CreateConstantBufferView(&view, handle);
         } else if (bind.Type == D3D_SIT_RTACCELERATIONSTRUCTURE) {
-          ID3D12Resource* tlas = (bind.BindPoint == LAST_SCENE_REGISTER && last_scene_tlas != nullptr ? last_scene_tlas : scene_tlas);
+          ID3D12Resource* tlas = (bind.BindPoint == last_scene_register && last_scene_tlas != nullptr ? last_scene_tlas : scene_tlas);
           const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                         .RaytracingAccelerationStructure = {.Location = tlas->GetGPUVirtualAddress()}};
@@ -1204,6 +1207,7 @@ int main(int argc, char** argv) {
       bool finite = true;           // nothing in the change's two textures is not
     };
     constexpr size_t BLOCKS = size_t{GRID} * GRID;
+    bool keeps_last_scene = false;  // as the host with RT_SCENE_KEEP_LAST: each frame asks the scene of the one before
     // `frames` in turn; the last one's confidence. `whole_light`: with CONFIDENCE_LIGHT over the denoiser's output `clean`.
     const auto play = [&](const Shader& gradient_build, std::span<const Frame> frames, Pass* whole_light, Found* found) {
       Pass gradient_pass;
@@ -1212,6 +1216,7 @@ int main(int argc, char** argv) {
       listed_first = 0;
       listed_last = 0;
       Rows last_view = {};
+      Scene kept;
       for (uint32_t number = 0; number < frames.size(); ++number) {
         const Frame& frame = frames[number];
         const Frame& last_frame = frames[(number == 0) ? 0 : (number - 1)];
@@ -1221,6 +1226,7 @@ int main(int argc, char** argv) {
         Scene scene;
         if (!build_scene(frame, &scene)) return false;
         scene_tlas = scene.tlas.Get();
+        last_scene_tlas = (keeps_last_scene && number != 0) ? kept.tlas.Get() : nullptr;
         std::vector<Four> place;
         std::vector<Uint4> material;
         draw_picture(frame, view, &place, &material);
@@ -1292,7 +1298,7 @@ int main(int argc, char** argv) {
         const bool judged = number + 1 == frames.size();
         const auto give = [&](Pass* pass, uint32_t step = 0) {
           bind_pass(pass, bound);
-          set_constants(pass, number + 1, (number == 0) ? 0u : DI_HISTORY, RECONSTRUCTED);
+          set_constants(pass, number + 1, ((number == 0) ? 0u : DI_HISTORY) | ((last_scene_tlas == nullptr) ? 0u : DI_LAST_SCENE), RECONSTRUCTED);
           if (light_total == 0) std::ranges::copy(old_maps, maps_written);
           set_uint(pass, "Settings", "width", SIDE);
           set_uint(pass, "Settings", "height", SIDE);
@@ -1330,6 +1336,7 @@ int main(int argc, char** argv) {
           for (size_t lobe = 0; lobe < 2; ++lobe) (*read)[lobe] = read_texture(confidences[lobe].Get(), 1);
         };
         if (judged) {
+          last_scene_register = GRADIENT_LAST_SCENE_REGISTER;
           give(&gradient_pass);
           ran = ran && dispatch(&gradient_pass, GROUPS, GROUPS);
           if (whole_light != nullptr) {
@@ -1347,6 +1354,7 @@ int main(int argc, char** argv) {
           }
           give(&exact_pass);
           ran = ran && dispatch(&exact_pass, GROUPS, GROUPS);
+          last_scene_register = LAST_SCENE_REGISTER;
           const std::vector<uint8_t> sums = read_texture(gradients[0].Get(), 8);
           to_confidence(&found->exact);
           const std::vector<uint8_t> stands = read_texture(blocks.Get(), 16);
@@ -1373,7 +1381,9 @@ int main(int argc, char** argv) {
         if (!ran) return false;
         last_array = (last_array + 2) % ARRAYS;
         last_view = view;
+        kept = std::move(scene);
       }
+      last_scene_tlas = nullptr;
       return true;
     };
 
@@ -1511,7 +1521,25 @@ int main(int argc, char** argv) {
     shaded.back().board = true;
     CHECK(close_mean(gradient_shader, dims, "a torch half as bright", true));
     CHECK(close_mean(gradient_shader, shaded, "a board before a torch", true));
-    CHECK(close_mean(mutant(GRADIENT, " && DiVisible(surface.origin, light_sample.position)", ""), shaded, "MUTANT no ray, the board", false));
+    constexpr const char* RAY = "DiVisible(surface.origin, light_sample.position, !picked_last && (di_flags & DI_LAST_SCENE) != 0u)";
+    CHECK(close_mean(mutant(GRADIENT, RAY, "true"), shaded, "MUTANT no ray, the board", false));
+
+    // U-9.
+    keeps_last_scene = true;
+    std::vector<Frame> opened = still(WARM, everyone);
+    for (Frame& frame : opened) frame.board = true;
+    opened.push_back(opened.back());
+    opened.back().board = false;
+    CHECK(area(gradient_shader, opened, "U-9 a board before a torch leaves", true));
+    CHECK(area(mutant(GRADIENT, RAY, "DiVisible(surface.origin, light_sample.position)"), opened, "U-9 MUTANT this trace's scene for both picks", false));
+    CHECK(area(mutant(L"rt_di_surface.hlsli", "query.TraceRayInline(scene_previous,", "query.TraceRayInline(scene,"), opened,
+               "U-9 MUTANT this trace's scene bound as the last", false));
+    CHECK(area(mutant(L"rt_scene.hlsli", "RaytracingAccelerationStructure scene_previous : register(t47);", "#define scene_previous smoke_scene"), opened,
+               "U-9 MUTANT the last scene looked for in the smoke's register", false));
+    CHECK(close_mean(gradient_shader, shaded, "a board before a torch, the last scene kept", true));
+    CHECK(close_mean(mutant(GRADIENT, "!picked_last && (di_flags", "(di_flags"), shaded, "MUTANT the last scene for both picks, the board", false));
+    CHECK(quiet(gradient_shader, walk, "a pan of 60 pixels with a walk, the last scene kept", true));
+    keeps_last_scene = false;
 
     // U-5: torches 3 m up, so that the box's shadow stays near it.
     {
@@ -1549,6 +1577,9 @@ int main(int argc, char** argv) {
         return true;
       };
       CHECK(beside(gradient_shader, "shipped", true));
+      keeps_last_scene = true;
+      CHECK(beside(gradient_shader, "the last scene kept", false));
+      keeps_last_scene = false;
       CHECK(beside(mutant(GRADIENT, "if (SurfaceGone(float4(was.position, was.depth), was.origin)) continue;", ""), "SurfaceGone left out", false));
       all = low;
     }

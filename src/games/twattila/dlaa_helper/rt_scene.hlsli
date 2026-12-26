@@ -24,7 +24,12 @@ RaytracingAccelerationStructure smoke_scene : register(t15);  // the smoke alone
 // root address. A hit in it answers whether something is there and whether it is opaque: its normals and UVs may be gone. Its bottom
 // levels, clusters and micromap arrays live as long as it is asked (rays read the arrays: DXR Raytracing.md:4478); vertex
 // and index buffers need not.
+#if defined(DI_GRADIENT)
+// This pass's rays meet the smoke too: the last trace's scene comes by the table (rt_d3d12.hpp SCENE_LAST; null while none is kept).
+RaytracingAccelerationStructure scene_previous : register(t47);
+#else
 #define scene_previous smoke_scene
+#endif
 #if defined(LAST_SCENE_PASS) || defined(PT_LAST_SCENE_BUILD)
 Buffer<uint4> records_last : register(t48);  // `records` as the last trace left them (rt_d3d12.hpp KeepLastRecords; no pass of a player's helper reads them now)
 #endif

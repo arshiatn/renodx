@@ -54,7 +54,7 @@ static const uint DI_LIGHT_R11G11B10 = 32u;
 static const uint DI_SUN = 256u;
 // The smoke's cards stand as boxes in `smoke_scene` (rt_d3d12.hpp smoke_boxes_built): the torches' final rays pay for them.
 static const uint DI_SMOKE = 32768u;
-// The last trace's scene is bound whole at `scene_previous`: the temporal bias ray asks it
+// The last trace's scene is bound whole at `scene_previous`: the temporal bias ray asks it, and rt_di_gradient.hlsl's for this trace's pick
 // (rt_d3d12.hpp; R-2520: not set before the host keeps that scene; t15 is bound in every list that runs these passes, set or not).
 static const uint DI_LAST_SCENE = 512u;
 // The history's two rules of RTX Remix's without a field in NVIDIA's block (rt_rtxdi_bridge.hlsli DiTemporalParameters), and the test
@@ -204,11 +204,11 @@ void DiPairLight(uint4 texel, float3 position, uint light, bool last, float3 lig
 #endif
 
 // Whether a ray from `origin` reaches `light_point` (it ends at VisibilityReach, as rt_lights' rays); `last`: in the
-// last trace's scene, the same ray (LAST_SCENE_PASS alone) [NV: RTX Remix's two branches,
+// last trace's scene, the same ray (LAST_SCENE_PASS and DI_GRADIENT alone) [NV: RTX Remix's two branches,
 // shaders\rtx\algorithm\visibility.slangh:390-405].
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility's ray, traced as rt_lights'
 // LightRayReaches.
-#if defined(LAST_SCENE_PASS)
+#if defined(LAST_SCENE_PASS) || defined(DI_GRADIENT)
 bool DiVisible(float3 origin, float3 light_point, bool last = false) {
 #else
 bool DiVisible(float3 origin, float3 light_point) {
@@ -222,19 +222,34 @@ bool DiVisible(float3 origin, float3 light_point) {
   // lights). rt_path.hlsli ReuseTexel (Torch and Fire Light in the Light Bounce) reads such a lamp lit too (LAMP 1 MM
   // RULE; CONTROL_LAMP_FLOOR_UNLIT: unlit, as before).
   if (!(light_distance > LIGHT_RAY_FLOOR)) return true;
-#if defined(DI_CONSERVATIVE)
-  // RTXDI's conservative ray, the initial samples' and the reuse passes' (build.ps1; the shading's ray below is exact): the
+#if !defined(DI_CONSERVATIVE)
+#if defined(DI_GRADIENT)
+  if (!last)
+#endif
+  return !OCCLUDED_KIND_A(origin, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+#endif
+#if defined(DI_CONSERVATIVE) || defined(DI_GRADIENT)
+  // RTXDI's conservative ray, the initial samples' and the reuse passes' (build.ps1; the shading's ray above is exact): the
   // solid surfaces alone (OccludedSolid's first query, without its alpha-tested CUT_OUTS one), so a leaf or cut-out never
   // blocks it: visibility only ever over-counted, the mean kept, more noise where leaves shadow torches.
   // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility; [NV: RTXDI FullSample
   // RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37 (non-opaque geometry culled), :82 the final ray].
+  // [OURS OP-536: rt_di_gradient.hlsl's ray in the last trace's scene is this one too, to the exact ray's end. NVIDIA's asks leaves and what is
+  // half clear there as well (FullSample ShadingHelpers.hlsli:91-94, GetFinalVisibility). A leaf hit there can not be read here: the records and
+  // UVs of what moves are this trace's alone (rt_scene.hlsli scene_previous; R-2735 C6h). So it is let through, as RTX Remix lets through a hit
+  // of that scene whose surface is gone (visibility.slangh:69-73: less bias than a wrong shade). What stands still never changes by it: this
+  // trace's exact ray saw the light, so no solid thing that stands still is before it.]
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = to_light / light_distance;
   ray.TMin = 0.f;  // ours: the origin is already off the surface (rt_di_initial's stored origin, B1)
+#if defined(DI_GRADIENT)
+  ray.TMax = VisibilityReach(light_distance, SHADE_RAY_OFFSET);
+#else
   ray.TMax = VisibilityReach(light_distance, REUSE_RAY_OFFSET);
+#endif
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
-#if defined(LAST_SCENE_PASS)
+#if defined(LAST_SCENE_PASS) || defined(DI_GRADIENT)
   if (last) {
     ray.Origin -= trace_step.xyz;  // that scene stands from its own trace's eye (0: none)
     query.TraceRayInline(scene_previous, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
@@ -246,8 +261,6 @@ bool DiVisible(float3 origin, float3 light_point) {
 #endif
   query.Proceed();
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
-#else
-  return !OCCLUDED_KIND_A(origin, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
 #endif
 }
 

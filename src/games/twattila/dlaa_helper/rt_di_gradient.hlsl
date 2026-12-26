@@ -16,8 +16,10 @@
 // - A surface that moved away from its last place is left out (SurfaceGone): its own body would block its ray [NV: Quake II RTX
 //   asvgf_gradient_reproject.comp, NRD-Sample SharcUpdate.cs.hlsl:287-289]. Its block keeps its surface with a change of 0, so the blur
 //   brings it what its neighbours saw [NV: SharcUpdate.cs.hlsl:289-292, ConfidenceBlur.cs.hlsl:44-103].
-// - Both rays ask this trace's scene [NV: ShadingHelpers.hlsli:91-94 without the last frame's scene; RTX Remix
-//   rtxdi_compute_gradients.comp.slang:143-159, :173]: a shade that leaves is not seen.
+// - Each pick's ray asks the other trace's scene: the last pick's this trace's, this pick's the last one's while the host keeps it
+//   (DI_LAST_SCENE) [NV: ComputeGradients.hlsl:150-151 with ShadingHelpers.hlsli:91-94, on by default in LightingPasses.h:81; RTX Remix
+//   rtxdi_compute_gradients.comp.slang:143-159, :173-174]; while it does not, both this trace's [NV: the same without enablePrevTLAS]:
+//   a shade that leaves is not seen then.
 // Build (build.ps1, RTXDI builds): as rt_di_shade's DI_PAIR.
 #define TW_POINT_LIGHT_PARTS
 #define SMOKE_READ  // as rt_di_shade.hlsl's: the same ray
@@ -88,7 +90,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     fade_pixel = uint2(picked);  // its pick's own ray had this pixel's number
     float2 other = 0.f;
-    if (light_sample.light != RTXDI_InvalidLightIndex && DiVisible(surface.origin, light_sample.position)) {
+    if (light_sample.light != RTXDI_InvalidLightIndex
+        && DiVisible(surface.origin, light_sample.position, !picked_last && (di_flags & DI_LAST_SCENE) != 0u)) {
       float3 matte, shine;
       DiPairLight(surface.texel, surface.position, light_sample.light, !picked_last, light_sample.position,
                   // The share that the smoke and the fog leave, as rt_di_shade.hlsl has it, by the picked light's own random number: what stands still

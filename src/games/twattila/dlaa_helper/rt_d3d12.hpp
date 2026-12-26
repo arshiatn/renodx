@@ -1836,8 +1836,9 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = DI_LAST_SUN - SUN_SHARE, .BaseShaderRegister = 128,
          .OffsetInDescriptorsFromTableStart = SUN_SHARE},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 181, .OffsetInDescriptorsFromTableStart = DI_LAST_SUN},
-        // The last trace's records (R-2520): t48.
-        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 48, .OffsetInDescriptorsFromTableStart = RECORDS_LAST},
+        // The last trace's scene and its records (R-2520): t47, t48.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = LATE_DEPTH - SCENE_LAST, .BaseShaderRegister = 47,
+         .OffsetInDescriptorsFromTableStart = SCENE_LAST},
         // NEE-AT's lists as read and its votes and inputs as written (rt_neeat.hlsli): t0 to t7, u0 to u3 of space 2.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = NEEAT_WRITTEN - NEEAT_READ, .BaseShaderRegister = 0, .RegisterSpace = 2,
          .OffsetInDescriptorsFromTableStart = NEEAT_READ},
@@ -12101,6 +12102,7 @@ class RtScene12 {
               list->Dispatch((grid[0] + 7) / 8, (grid[1] + 7) / 8, 1);
               list->ResourceBarrier(1, &uav_barrier);
             };
+            WriteSceneLast(decided.last_scene);
             pass_blocks(di_gradient_pipeline_.Get(), 0);
             if (arm != L'1') {
               pass_blocks(confidence_light_pipeline_.Get(), 0);
@@ -13139,6 +13141,8 @@ class RtScene12 {
     // without them).
     GEO_NORMALS,
     PREVIOUS_GEO_NORMALS,
+    // t47: the last trace's scene for rt_di_gradient.hlsl, whose rays meet the smoke at t15 (rt_scene.hlsli scene_previous; null while none is kept).
+    SCENE_LAST,
     // t48: the records as the last trace left them (rt_scene.hlsli records_last; null while its scene is not kept).
     RECORDS_LAST,
     // t25, t26: the late surfaces' depth and normal (rt_late_surface.hlsli; null without the addon's late light).
@@ -13238,7 +13242,7 @@ class RtScene12 {
   static_assert(SUN_BLUE_NOISE == RENDER_MOTION + 1 && ENVIRONMENT == SUN_BLUE_NOISE + 1 && ENV_IMPORTANCE - ENVIRONMENT + 19 == 22);
   static_assert(DI_SUN_ORIGIN - SUN_SHARE + 128 == 129 && SUN_PROBE - SUN_SHARE + 128 == 131 && SUN_SHARE_TINT - SUN_SHARE + 128 == 132);
   static_assert(TORCH_LIST == LIGHT_PDF + 1 && GEO_NORMALS == TORCH_MAPS + 1 && LATE_DEPTH == RECORDS_LAST + 1 && BODY_TABLE == WATER_LOBE + 1
-                && UNUSED_U113 == BODY_ANSWERS + 1 && LIGHT_PDF_WRITTEN - UNUSED_U113 + 113 == 114);
+                && RECORDS_LAST == SCENE_LAST + 1 && UNUSED_U113 == BODY_ANSWERS + 1 && LIGHT_PDF_WRITTEN - UNUSED_U113 + 113 == 114);
   static_assert(NRD_PAIR_DIFFUSE - UNUSED_U113 + 113 == 120 && LIGHT_PDF_WRITTEN_SMALL == NRD_PAIR_NORMAL_ROUGHNESS + 1);
   static_assert(LATE_VIEW_Z - LATE_VISIBILITY + 133 == 136 && LATE_END - LATE_VISIBILITY + 133 == 144);
   static_assert(PAIR_LAST_CLEAN - TORCH_CONFIDENCE + 144 == 146 && TORCH_GRADIENT - TORCH_LUMINANCE + 170 == 172 && HELD_CONFIDENCE - BLOCK_SURFACE + 176 == 177);
@@ -15149,6 +15153,14 @@ class RtScene12 {
     handle.ptr += index * descriptor_size_;
     return handle;
   }
+  // t47 (0: none, a ray in it meets nothing: DXR, "Additional SRV type").
+  void WriteSceneLast(D3D12_GPU_VIRTUAL_ADDRESS last_scene) const {
+    const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_UNKNOWN,
+                                                  .ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+                                                  .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                  .RaytracingAccelerationStructure = {.Location = last_scene}};
+    device_->CreateShaderResourceView(nullptr, &view, Descriptor(SCENE_LAST));
+  }
   // A table for each list that may be on the GPU at once (a slot's, its late requests'), so that views may name other textures from
   // one list to the next without a wait [NV: RTXDI FullSample LightingPasses.cpp:782-785: two binding sets, swapped each frame].
   static constexpr size_t LIST_TABLES = SLOTS * (1 + dlaa_bridge::RT_LATE_LAYERS);
@@ -16939,6 +16951,7 @@ class RtScene12 {
     device_->CreateShaderResourceView(nullptr, &GEO_NORMALS_VIEW, Descriptor(GEO_NORMALS));
     device_->CreateShaderResourceView(nullptr, &WATER_LOBE_VIEW, Descriptor(WATER_LOBE));
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_GEO_NORMALS, Descriptor(PREVIOUS_GEO_NORMALS));
+    WriteSceneLast(0);
     device_->CreateShaderResourceView(records_last_.Get(), &RECORDS_VIEW, Descriptor(RECORDS_LAST));
     WriteBodyViews();
     device_->CreateShaderResourceView(nullptr, &NO_LIGHT_MAPS, Descriptor(TORCH_GRID_STARTS));
