@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -400,6 +401,31 @@ void TestGates() {
     Check(texture_smoke.captures[5].first_vertex == Corners::NOT_THERE, "smoke that the small texture can not hold is out");
     shared->rt_captures[0].vertex_count = 0;
     Check(Corners(*shared, VERSION, 1, true, opened, 0).copies.empty(), "nothing is copied for a capture without corners");
+  }
+  {
+    // Moving captures of 30 M corners before a still mesh of 3 M: past the own piece's end. The helper leaves it out, so the add-on may not send it
+    // (PieceTable::OwnRoom): Trace takes every still mesh it sent for known.
+    constexpr uint32_t MILLION = 1u << 20;
+    opened.pieces[0].corners = 32 * MILLION;
+    opened.pieces[1].corners = 32 * MILLION;
+    shared->rt_captures[0] = {.key = 1, .first_vertex = Place(0, 0), .vertex_count = 30 * MILLION, .flags = dlaa_bridge::RT_DYNAMIC};
+    shared->rt_captures[1] = {.key = 2, .first_vertex = Place(1, 0), .vertex_count = 3 * MILLION};
+    shared->rt_captures[2] = {.key = 3, .first_vertex = Place(1, 3 * MILLION), .vertex_count = 2 * MILLION};
+    const Corners full(*shared, VERSION, 3, true, opened, 0);
+    Check(full.captures[1].first_vertex == Corners::OWN_CORNERS && full.captures[2].first_vertex == 30 * MILLION && full.end == Corners::OWN_CORNERS,
+          "past the own piece's end: out by name, a smaller one behind it is in");
+    static_assert(twattila::rt_pieces::OWN_CORNERS == Corners::OWN_CORNERS);
+    Table room;
+    std::vector<bool> sent;
+    for (const auto& capture : std::span(shared->rt_captures, 3)) {
+      sent.push_back(capture.vertex_count <= room.OwnRoom());
+      if (sent.back()) room.TakeOwn(capture.vertex_count);
+    }
+    room.Rewind();
+    Check(sent == std::vector<bool>{true, false, true} && room.OwnRoom() == Corners::OWN_CORNERS,
+          "the add-on sends just those that the helper has room for, and the next frame starts with all of it");
+    opened.pieces[0].corners = PIECE;
+    opened.pieces[1].corners = PIECE;
   }
   {
     // The shared texture's way: an older add-on's rule, rows right behind the corners.

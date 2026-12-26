@@ -5,10 +5,13 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <utility>
 
+#include "src/games/twattila/dlaa_helper/rt_scene_pieces.hpp"
 #include "src/games/twattila/rt_pieces.hpp"
 
 #pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "d3d12.lib")
 
 namespace {
 
@@ -90,6 +93,7 @@ void TestBuffers() {
   shared->rt_piece_answer = WordOn(*shared, BOTH);
   pieces.Read(shared.get());
   pieces.Begin(device.Get());
+  Check(pieces.TakeRowTexels(4) == 0, "the first rows of a new list have a place in the same frame");
   const uint32_t room = Pieces::PieceCorners();
   const uint32_t usual = pieces.TakeCorners(room / 2);
   const uint32_t large = pieces.TakeCorners(room + 1000);
@@ -114,6 +118,36 @@ void TestBuffers() {
   Check(empty && pieces.Waiting() != 0, "let go: out of the list, kept until the last request");
   pieces.Sweep(false, false);
   Check(pieces.Waiting() == 0, "no request ever read them: released");
+  pieces.Begin(device.Get());
+  Check(pieces.TakeRowTexels(4) != twattila::rt_pieces::NO_PLACE, "and the first ones behind a list let go");
+}
+
+// The helper's side: a buffer that can not be opened (planted: no handle) ends the request, and the next one opens it.
+void TestOpen() {
+  const ComPtr<ID3D11Device> game = NewDevice();
+  ComPtr<ID3D12Device> device;
+  if (!game || FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device.GetAddressOf())))) {
+    Check(false, "no Direct3D 12 device");
+    return;
+  }
+  auto shared = std::make_unique<dlaa_bridge::Shared>();
+  Pieces pieces;
+  pieces.Begin(game.Get());
+  pieces.Tell(shared.get());
+  shared->rt_piece_answer = WordOn(*shared, BOTH);
+  pieces.Read(shared.get());
+  pieces.Begin(game.Get());
+  const uint32_t place = pieces.TakeCorners(100);
+  pieces.TakeRowTexels(4);
+  pieces.Tell(shared.get());
+  twattila::dlaa_helper::ScenePieces opened;
+  const auto open = [&] {
+    return opened.Open(device.Get(), *shared, [] { return true; }, [](uint32_t) {}, [](ComPtr<ID3D12Resource>) {});
+  };
+  const uint64_t handle = std::exchange(shared->rt_pieces[0].handle, 0);
+  const bool ended = !open() && opened.Refused() == 1 && !opened.Holds(place, 100) && opened.Rows().buffer;
+  shared->rt_pieces[0].handle = handle;
+  Check(ended && open() && opened.Refused() == 1 && opened.Holds(place, 100), "a buffer that can not be opened ends the request, the next one opens it again");
 }
 
 }  // namespace
@@ -123,6 +157,7 @@ int main() {
   SetEnvironmentVariableA("RENODX_TW_TEST_PIECE_ROWS", "65536");
   TestWord();
   TestBuffers();
+  TestOpen();
   std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;
 }

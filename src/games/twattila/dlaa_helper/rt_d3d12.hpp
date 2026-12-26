@@ -2702,7 +2702,6 @@ class RtScene12 {
     device_->CreateShaderResourceView(records_.Get(), &records_view, Descriptor(RECORDS));
     device_->CreateShaderResourceView(uvs_.Get(), &uvs_view, Descriptor(UVS));
     device_->CreateShaderResourceView(nullptr, &uvs_view, Descriptor(UNUSED_T5));
-    WriteRowsView(0);
     device_->CreateShaderResourceView(set_pool_.Get(), &CLUSTER_SETS_VIEW, Descriptor(CLUSTER_SETS));
     const auto records_written = buffer_uav(DXGI_FORMAT_R32G32B32A32_UINT, RECORD_COUNT);
     const auto uvs_written = buffer_uav(DXGI_FORMAT_R32_UINT, UV_POOL);
@@ -3532,6 +3531,8 @@ class RtScene12 {
   [[nodiscard]] uint32_t DynamicUvs() const { return leaf_corners_; }
   // Shared::rt_piece_answer.
   [[nodiscard]] uint32_t PieceAnswer() const { return piece_answer_; }
+  // Once after requests that ended at a piece they could not open: what the add-on sent with them never came (a steady one is taken for traced).
+  [[nodiscard]] bool TakeCaptureAgain() { return std::exchange(capture_again_, false); }
 
   // A part it can not run without could not be made (its status says which): it stays off, but holds what was made before it.
   [[nodiscard]] bool Failed() const { return failed_; }
@@ -7278,6 +7279,16 @@ class RtScene12 {
     }
     if (!visibility_) return false;
     TakeEye(shared, version);
+    // The add-on's shared pieces before anything of the last scene is let go: without one of them this request ends here, and this scene stays [NV:
+    // KickstartRT, ScenePieces::Open]. No ray asks it until a trace runs again: the game streams over the corners it was built from.
+    if (!Lost() && TellsPieces(version) && !OpenPieces(shared)) {
+      traced_ = false;
+      if (fence_) {
+        queue_->Wait(fence_.Get(), shared.value);
+        queue_->Signal(fence_.Get(), shared.value + 1);
+      }
+      return false;
+    }
     // The GPU harness's RENODX_TW_TEST_REMOVAL=<n>: main.cpp removed the device before the process's n-th trace
     // (TestRemove, TestRemoval). RENODX_TW_TEST_REMOVAL_LAG_MS=<ms>: that trace held that long here first, a late
     // worker (R-1539's A/A lever).
@@ -7622,8 +7633,7 @@ class RtScene12 {
     // list itself (an out-of-bounds copy) was undefined behaviour the driver did not survive (Record's next call on that
     // list faulted in nvwgf2umx).
     test_bad_list_ = reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0;
-    const bool pieces_open = !reset || !TellsPieces(version) || OpenPieces(shared);
-    const bool recorded = reset && pieces_open && Record(shared, version, cluster_data, slot_index, &slot);
+    const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) {
       slot.repairs = 0;
       slot.capture_keys.clear();
@@ -15233,7 +15243,7 @@ class RtScene12 {
 #endif
     return version >= dlaa_bridge::RT_PIECES_VERSION;
   }
-  // The add-on's buffers as this request names them, and its test of a new device's. False: a wait failed.
+  // The add-on's buffers as this request names them, and its test of a new device's. False: a wait failed, or one could not be opened.
   bool OpenPieces(const dlaa_bridge::Shared& shared) {
     if (const uint32_t test = shared.rt_piece_test[0].number; test != 0 && piece_answer_ >> dlaa_bridge::RT_PIECE_ANSWER_SHIFT != test) {
       if (fence_) queue_->Wait(fence_.Get(), shared.value);
@@ -15255,9 +15265,14 @@ class RtScene12 {
           }
         },
         [this](ComPtr<ID3D12Resource> gone) { releases_.push_back({.value = own_value_ + 1, .resource = std::move(gone)}); });
-    if (pieces_.Refused() != refused) {
-      slow_report_ += std::format("{}[TW ray tracing] {} of the add-on's shared buffers could not be opened: what lies in them is left out.", slow_report_.empty() ? "" : "\n",
-                                  pieces_.Refused() - refused);
+    if (const uint32_t missing = pieces_.Refused() - refused; missing != 0) {
+      status_ = std::format("Ray tracing waits: {} of the add-on's shared buffers could not be opened", missing);
+      if (!std::exchange(pieces_refused_, true)) {
+        slow_report_ += std::format("{}[TW ray tracing] {} of the add-on's shared buffers could not be opened: no rays until they can be, each request asks again.",
+                                    slow_report_.empty() ? "" : "\n", missing);
+      }
+    } else if (opened && std::exchange(pieces_refused_, false)) {
+      capture_again_ = true;
     }
     return opened;
   }
@@ -15302,6 +15317,7 @@ class RtScene12 {
 #endif
     device_->CreateShaderResourceView(nullptr, &ENVIRONMENT_VIEW, Descriptor(ENVIRONMENT));
     device_->CreateShaderResourceView(nullptr, &LOBE_WEIGHT_VIEW, Descriptor(LOBE_WEIGHT));
+    WriteRowsView(0);
     for (uint32_t view = 0; view < ScenePieces::VIEWS; ++view) WritePieceView(0, view);
     device_->CreateShaderResourceView(nullptr, &LIGHT_PDF_VIEW, Descriptor(LIGHT_PDF));
     for (UINT mip = 0; mip < LIGHT_PDF_MIPS; ++mip) {
@@ -27423,6 +27439,8 @@ class RtScene12 {
   MaterialTables material_tables_;  // UseMaterials
   HitMaterialData hit_materials_;
   ScenePieces pieces_;
+  bool pieces_refused_ = false;  // OpenPieces: the last request's could not all be opened
+  bool capture_again_ = false;   // TakeCaptureAgain
   ID3D12GraphicsCommandList* pieces_reader_ = nullptr;  // a scene's list that reads the add-on's pieces and is not on the queue yet
   uint32_t piece_answer_ = 0;
   bool hit_materials_refused_ = false;
@@ -27739,7 +27757,7 @@ class RtScene12 {
   bool history_valid_ = false;
   bool cache_filled_ = false;
   bool specular_history_valid_ = false;
-  bool traced_ = false;  // a TLAS was built (the bounce traces it)
+  bool traced_ = false;  // a TLAS was built (the bounce traces it), and its corners stand (Trace)
   std::array<uint32_t, HISTORY_KINDS> history_used_ = {};  // the frame each history was last used in
   ComPtr<ID3D12Resource> sun_rays_;  // the helper's, the textures' size: made at their first use (PKG-F F6: EnsureSunRays)
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC SUN_RAYS_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};

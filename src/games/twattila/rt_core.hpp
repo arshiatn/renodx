@@ -4203,7 +4203,8 @@ void Capture(Context& command, const SceneShader& shader) {
       // the frame's first draw of it. Without room for it its placed copies go on as they are, until a later frame has room.
       const bool once_wanted = mesh != runtime.cluster_meshes.end() && mesh->second.kept && mesh->second.rewritten_frame == 0
                                && seen.triangles * 3 != mesh->second.kept_count && seen.instances == instances && runtime.captures.size() < dlaa_bridge::RT_CAPTURES
-                               && (in_pieces ? (pieces.Next(mesh->second.kept_count) != rt_pieces::NO_PLACE && pieces.RowsFit(row_texels))
+                               && (in_pieces ? (runtime.tessellated_reserved + mesh->second.kept_count <= pieces.OwnRoom()
+                                                && pieces.Next(mesh->second.kept_count) != rt_pieces::NO_PLACE && pieces.RowsFit(row_texels))
                                              : (clip_captures ? runtime.world_vertices : runtime.captured_vertices + runtime.tessellated_reserved)
                                                        + mesh->second.kept_count + row_texels
                                                    <= MAX_VERTICES)
@@ -4290,7 +4291,8 @@ void Capture(Context& command, const SceneShader& shader) {
       // Nothing more to do for a set that is made or never will be. The objects are this frame's captured draws' to prepare. A
       // clip-space game's sets wait for a full capture as before.
       const auto& objects = runtime.objects;
-      if (set_state != SET_NOT_YET || clip_captures || geometry_capture || shader.patch_triangles || objects.context != native
+      if ((in_pieces && dlaa_bridge::Opening())  // its late request may still read the pieces
+          || set_state != SET_NOT_YET || clip_captures || geometry_capture || shader.patch_triangles || objects.context != native
           || !objects.constants || listed_index >= objects.capture_shaders.size() || !objects.capture_shaders[listed_index]
           || !objects.capture_outputs[listed_index]) {
         return;
@@ -4569,6 +4571,8 @@ void Capture(Context& command, const SceneShader& shader) {
   } else if (!in_pieces
              && (place ? next_vertex + row_texels > end_vertex
                        : next_vertex + texels + build_texels + row_texels + (world_part ? 0u : runtime.tessellated_reserved) > end_vertex)) {
+    room_answer = MISSING_CORNER_ROOM;
+  } else if (in_pieces && !place && !compact && texels + runtime.tessellated_reserved > pieces.OwnRoom()) {
     room_answer = MISSING_CORNER_ROOM;
   }
 #ifdef TWATTILA_HIT_MATERIALS
@@ -5498,6 +5502,9 @@ void Capture(Context& command, const SceneShader& shader) {
     runtime.uv_scales.emplace_back(*shader.mask_transform, next_vertex, texels);
   }
   next_vertex += texels + build_texels + row_texels;
+  if (in_pieces && !compact) {
+    pieces.TakeOwn(texels);
+  }
   if (dynamic) {
     count_scene(SCENE_IN);
     runtime.dynamic_vertices += texels;
@@ -6207,7 +6214,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         if (ComPtr<ID3D11Query> fresh; SUCCEEDED(query_device->CreateQuery(&statistics_desc, fresh.GetAddressOf()))) query = fresh;
       }
     } else {
-      const UINT room = std::min({in_pieces ? MAX_DYNAMIC_VERTICES : (world_captures ? WORLD_BASE : MAX_VERTICES) - runtime.captured_vertices, MAX_DYNAMIC_VERTICES - std::min(runtime.dynamic_vertices, MAX_DYNAMIC_VERTICES),
+      const UINT room = std::min({in_pieces ? pieces.OwnRoom() : (world_captures ? WORLD_BASE : MAX_VERTICES) - runtime.captured_vertices, MAX_DYNAMIC_VERTICES - std::min(runtime.dynamic_vertices, MAX_DYNAMIC_VERTICES),
                                   (dlaa_bridge::RT_DYNAMIC_TRIANGLES - std::min(runtime.dynamic_triangles, dlaa_bridge::RT_DYNAMIC_TRIANGLES)) * 3,
                                   (dlaa_bridge::RT_DYNAMIC_CLUSTERS - std::min(runtime.dynamic_clusters, dlaa_bridge::RT_DYNAMIC_CLUSTERS)) * dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES * 3});
       UINT corners = static_cast<UINT>(std::min<uint64_t>(triangles * 3, room / 3 * 3));
@@ -6228,6 +6235,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         runtime.masks.emplace_back();
         runtime.capture_rows.push_back(dlaa_bridge::RT_NO_ROWS);
         runtime.captured_vertices += corners;
+        if (in_pieces) pieces.TakeOwn(corners);
         runtime.dynamic_vertices += corners;
         runtime.dynamic_triangles += corners / 3;
         runtime.dynamic_clusters += ((corners / 3) + dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES - 1) / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;

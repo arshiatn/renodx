@@ -33,6 +33,7 @@ constexpr uint32_t PIECE_CORNERS = 8u << 20;       // 128 MB [OP-113]
 constexpr uint32_t MOST_CORNERS = 32u << 20;       // 512 MB: the most one view holds
 constexpr uint32_t ROWS_TEXELS = 1u << 20;         // 16 MB: the largest battle's far trees need 0.6 M
 constexpr uint32_t SMOKE_CORNERS = 524288u * 6u;   // rt_smoke's most squares (Rays: Maximum)
+constexpr uint32_t OWN_CORNERS = dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_TRANSFER_HEIGHT;  // the helper's own piece (rt_request_corners.hpp)
 constexpr uint32_t NO_PLACE = 0xFFFFFFFFu;
 constexpr uint64_t REFUSED_WAIT_FRAMES = 60;
 
@@ -101,6 +102,11 @@ class PieceTable {
     return true;
   }
 
+  // The captures' corners, which the helper copies into its own piece. Past its end one is left out there, a still mesh for good, for Trace takes
+  // it for known: it is not sent [NV: RTX Remix rtx_scene_manager.cpp processDrawCallState: a new entry that failed is erased, its next draw tries again].
+  [[nodiscard]] uint32_t OwnRoom() const { return OWN_CORNERS - own_used_; }
+  void TakeOwn(uint32_t corners) { own_used_ += corners; }
+
   // `texels` rows' texels, one behind the other. NO_PLACE: full.
   uint32_t TakeRows(uint32_t texels) {
     if (!RowsFit(texels)) return NO_PLACE;
@@ -117,6 +123,7 @@ class PieceTable {
       if (piece.set == set_) piece.used = 0;
     }
     rows_.used = 0;
+    own_used_ = 0;
   }
   // After a scene request that went out, never by the frame: a frame streamed for nothing would write over the set the kept scene was built from
   // [NV: RTX Remix rtx_scene_manager.cpp:702-730: turned only when written again]. Waits until the other set has a piece.
@@ -204,6 +211,7 @@ class PieceTable {
   uint32_t numbers_ = 0;
   uint32_t set_ = 0;
   uint32_t emptied_ = 0;
+  uint32_t own_used_ = 0;
 };
 
 // The table with the game's buffers, and the test at a device's start of whether the helper reads them at all: sharing buffers is documented
@@ -269,8 +277,16 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
     LookAhead(0);
     return place;
   }
-  // A draw's rows, in texels. NO_PLACE: they do not fit this frame; a larger buffer is on its way.
+  // A draw's rows, in texels. NO_PLACE: they do not fit this frame; a larger buffer is on its way. A list's first one is waited for, as its first
+  // piece is: else a frame that counts would be without anything placed.
   uint32_t TakeRowTexels(uint32_t texels) {
+    if (Rows().number == 0) {
+      LookAhead(texels);
+      if (rows_ahead_.valid()) {
+        rows_ahead_.wait();
+        Collect();
+      }
+    }
     const uint32_t place = TakeRows(texels);
     LookAhead((place == NO_PLACE) ? texels : 0);
     return place;

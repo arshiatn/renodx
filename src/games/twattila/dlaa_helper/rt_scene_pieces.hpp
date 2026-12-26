@@ -59,14 +59,15 @@ class ScenePieces {
                 && CORNER_PIECE_SHIFT == dlaa_bridge::RT_PIECE_SHIFT && CORNER_IN_PIECE == dlaa_bridge::RT_PIECE_CORNER);
 
   struct Piece {
-    ComPtr<ID3D12Resource> buffer;  // null: it could not be opened
+    ComPtr<ID3D12Resource> buffer;  // null: none
     uint32_t corners = 0;
     uint32_t number = 0;
   };
 
   // The request's list. A buffer whose number is not known yet is opened, one that is no longer named goes to `release`, which keeps it until the
   // card is past this request. `write_view(view)` writes a list place's view in every table and is called after `wait` alone (false: the wait
-  // failed): one table serves every list, and a view may not change under one that runs.
+  // failed): one table serves every list, and a view may not change under one that runs. False too: one could not be opened. It is not kept, so the
+  // next request opens it again [NV: KickstartRT interop_d3d11/src/PersistentWorkingSet.cpp:91-98: the task fails, only an opened one is kept].
   template <typename Wait, typename WriteView, typename Release>
   bool Open(ID3D12Device* device, const dlaa_bridge::Shared& shared, const Wait& wait, const WriteView& write_view, const Release& release) {
     const auto open = [&](const dlaa_bridge::RtPiece& told, Piece* piece) {
@@ -75,12 +76,13 @@ class ScenePieces {
       if (told.number == 0) return;
       if (FAILED(device->OpenSharedHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(told.handle)), IID_PPV_ARGS(piece->buffer.GetAddressOf())))
           || piece->buffer->GetDesc().Width < uint64_t{told.corners} * 16) {
-        piece->buffer.Reset();
+        *piece = {};
         ++refused_;
       } else {
         ++opened_;
       }
     };
+    const uint32_t refused = refused_;
     bool waited = false;
     const auto take = [&](const dlaa_bridge::RtPiece& told, Piece* piece, uint32_t view) {
       if (told.number == piece->number) return true;
@@ -95,7 +97,7 @@ class ScenePieces {
     }
     if (!take(shared.rt_rows_buffer, &rows_, ROWS_VIEW)) return false;
     if (shared.rt_smoke_buffer.number != smoke_.number) open(shared.rt_smoke_buffer, &smoke_);
-    return true;
+    return refused_ == refused;
   }
   // With no list on the card that reads them.
   void Reset() {
