@@ -2057,8 +2057,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && (!options.fg_haze
                         || make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.fg_haze, &shared.fg_haze, (width + 1) / 2, (height + 1) / 2))
                     && (fg_format == DXGI_FORMAT_UNKNOWN
-                        || (make_frame(&bridge.fg_frame, &bridge.fg_frame_rtv, &shared.fg_frame)
-                            && make_frame(&bridge.fg_hudless, &bridge.fg_hudless_rtv, &shared.fg_hudless)))
+                        || (make_frame(std::addressof(bridge.fg_frame), std::addressof(bridge.fg_frame_rtv), &shared.fg_frame)
+                            && make_frame(std::addressof(bridge.fg_hudless), std::addressof(bridge.fg_hudless_rtv), &shared.fg_hudless)))
                     && SUCCEEDED(device->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(bridge.fence.GetAddressOf())))
                     && SUCCEEDED(bridge.fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &fence_handle));
   // The smoke's maps for the helper's fog and, first, their places; without either the fog has no smoke over it, so a failure

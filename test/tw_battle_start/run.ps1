@@ -41,7 +41,7 @@ if ($Rows.Count -eq 0) {
     'case=refused_upscaler|RENODX_TW_TEST_UPSCALER_REFUSED=1;RENODX_TW_TEST_SCENE_REFUSED=1;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
     'case=other_card|RENODX_TW_FAKE_VENDOR=1002;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
     'case=other_card|RENODX_TW_TEST_SCENE_REFUSED=-1;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
-    'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
+    'case=exchange_smoke', 'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
 }
 $folder = (Resolve-Path -LiteralPath $RealHelper).Path
 Copy-Item -LiteralPath $exe -Destination $folder -Force

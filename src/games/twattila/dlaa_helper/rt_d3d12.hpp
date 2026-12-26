@@ -2035,6 +2035,11 @@ class RtScene12 {
       add_query_ahead(RT_REFLECT_GRAZE, RT_REFLECT_GRAZE_OMM);
       add_query_ahead(RT_REFLECT_ONE_GRAZE, RT_REFLECT_ONE_GRAZE_OMM);
       add_query_ahead(RT_REFLECT_RESERVOIR_GRAZE, RT_REFLECT_RESERVOIR_GRAZE_OMM);
+      // The whole ones (RT_REFLECTION_WHOLE): what Attila's reflections ask from their second frame on.
+      add_ahead(RT_REFLECT_FILTER_WHOLE);
+      add_ahead(RT_REFLECT_NORMAL);
+      add_query_ahead(RT_REFLECT_WHOLE, RT_REFLECT_WHOLE_OMM);
+      add_query_ahead(RT_REFLECT_ONE_WHOLE, RT_REFLECT_ONE_WHOLE_OMM);
       if (clusters_) {
         add_ahead(RT_COMPACT);
         add_ahead(RT_SWAY);
@@ -2055,9 +2060,11 @@ class RtScene12 {
         add_query_ahead(RT_SHARC_UPDATE, RT_SHARC_UPDATE_OMM);
         add_query_ahead(RT_SHARC_RESOLVE, RT_SHARC_RESOLVE_OMM);
         add_query_ahead(RT_SHARC_UPDATE_D3R2, RT_SHARC_UPDATE_D3R2_OMM);
-        // The reflections' that read the cache (reflect_sharc_twins_) but the whole ones, which no add-on asks for.
+        // The reflections' that read the cache (reflect_sharc_twins_).
         add_query_ahead(RT_REFLECT_SHARC, RT_REFLECT_SHARC_OMM);
         add_query_ahead(RT_REFLECT_ONE_SHARC, RT_REFLECT_ONE_SHARC_OMM);
+        add_query_ahead(RT_REFLECT_WHOLE_SHARC, RT_REFLECT_WHOLE_SHARC_OMM);
+        add_query_ahead(RT_REFLECT_ONE_WHOLE_SHARC, RT_REFLECT_ONE_WHOLE_SHARC_OMM);
         add_query_ahead(RT_REFLECT_RESERVOIR_SHARC, RT_REFLECT_RESERVOIR_SHARC_OMM);
         add_query_ahead(RT_REFLECT_GRAZE_SHARC, RT_REFLECT_GRAZE_SHARC_OMM);
         add_query_ahead(RT_REFLECT_ONE_GRAZE_SHARC, RT_REFLECT_ONE_GRAZE_SHARC_OMM);
@@ -2843,6 +2850,11 @@ class RtScene12 {
 #endif
     // What is left: the menu rows' first requests take them.
     std::erase_if(made_ahead_, [](const MadeAhead& ahead) { return ahead.state == nullptr; });
+#if defined(RENODX_RECORDER)
+    programs_ahead_done_ = pipeline_list_path_.empty();  // a play with the player's list makes none ahead: its requests do
+#else
+    programs_ahead_done_ = true;
+#endif
     return true;
   }
 
@@ -7849,8 +7861,8 @@ class RtScene12 {
     }
     const bool path_traced = !reflections && (requested & dlaa_bridge::RT_PATH_TRACING) != 0;
     // An R16_FLOAT specular occlusion (an add-on with the environment, dlaa_bridge.hpp PrepareOptions::environment): the
-    // split's filter stores it with its own twin (rt_reflect_filter_whole), made at the first such request (R-2322 Y13,
-    // d7hc N2: not at the start for every host). Not made (said once): that add-on's reflections off.
+    // split's filter stores it with its own twin (rt_reflect_filter_whole), taken by the first such request (R-2322 Y13;
+    // Initialize made it ahead). Not made (said once): that add-on's reflections off.
     const bool open_half = reflections && specular_ && specular_->GetDesc().Format == DXGI_FORMAT_R16_FLOAT;
     if (open_half && !filter_whole_tried_) {
       filter_whole_tried_ = true;
@@ -7874,7 +7886,7 @@ class RtScene12 {
     // (RT_REFLECTION_WHOLE): no history (its textures not made), no Steadier Water clamp, no filter. A host without that bit
     // keeps all three: its game's blur after the pass would tie raw samples of neighbours together.
     const bool raw = reflections && (requested & dlaa_bridge::RT_REFLECTIONS_RAW) != 0;
-    // That bit's form runs its own builds (REFLECT_WHOLE_FORM, made at the first request that asks: the builds without it
+    // That bit's form runs its own builds (REFLECT_WHOLE_FORM, taken by the first request that asks: the builds without it
     // carry none of its code, R-2322 Y13) and needs the lobes' mean weight (t20, made at a v37 host's first trace: the
     // split's shares too are over the draws x that weight, Y12). Without either the request keeps the split with its
     // history and filter, as a host without the bit (each said once). Its open share over the draws x the mean weight
@@ -10578,7 +10590,7 @@ class RtScene12 {
         }
 #endif
         ProfileStamp(list, slot_index, 2);
-        // The reflections' build that reads SHaRC, made at its first use; without it (said) the own cache's.
+        // The reflections' build that reads SHaRC, taken at its first use (Initialize made it ahead); without it (said) the own cache's.
         const auto reflect_build = [&](const ComPtr<ID3D12PipelineState>& own) {
 #if defined(RENODX_RECORDER)
           if (gpu_validation_reflections_) {
@@ -24426,9 +24438,9 @@ class RtScene12 {
   }
 
   // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
-  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, and neeat_twins_ for a build that
-  // has a twin: none of the worker's); the RECORDER build keeps its DXIL. `result` (optional): CreateComputePipelineState's HRESULT,
-  // for a caller that names it.
+  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, neeat_twins_ for a build that
+  // has a twin and slow_report_ for a caller without `result`: none of the worker's); the RECORDER build keeps its DXIL. `result`
+  // (optional): CreateComputePipelineState's HRESULT, for a caller that names it.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
     const auto note_neeat_twin = [&] {
@@ -24464,7 +24476,13 @@ class RtScene12 {
         ahead != made_ahead_.end() && ahead->state) {
       *state = std::move(ahead->state);
     } else {
+      const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
       made_result = device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf()));
+      // Said once a program; not by the unified mode's worker, for which no request waits (it hands in `result`).
+      if (programs_ahead_done_ && result == nullptr) {
+        slow_report_ += std::format("{}[TW ray tracing] A program was made inside a request in {} ms ({} bytes, not made ahead).", (slow_report_.empty() ? "" : "\n"),
+                                    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count(), bytes);
+      }
     }
     if (result != nullptr) {
       *result = made_result;
@@ -27154,6 +27172,7 @@ class RtScene12 {
     ComPtr<ID3D12PipelineState> state;
   };
   std::vector<MadeAhead> made_ahead_;
+  bool programs_ahead_done_ = false;    // Initialize has ended: a request waits for a program made now
   std::atomic<uint64_t> programs_ = 0;  // ProgramsReady: asked << 32 | finished
   std::atomic<bool> device_ready_ = false;
   ComPtr<ID3D12PipelineState> trace_pipeline_;

@@ -47,6 +47,8 @@ def faults(text):
     rows = set(re.findall(r'MakePso\(\s*(RT_[A-Z0-9_]+)', later))
     for twins in 'nrd_path_twins_ = {', 'reflect_sharc_twins_ = {':
         rows |= set(re.findall(r'\.code(?:_omm)? = (RT_[A-Z0-9_]+)', later[later.index(twins):].split('  };')[0]))
+    for spans in re.finditer(r'whole_code =(.*?);\n', later, re.S):  # the whole reflections', taken by their spans
+        rows |= set(re.findall(NAME, spans.group(1)))
     bad += ['on the list, never made: ' + name for name in sorted(set(listed) - made - rows)]
     if ('BalancedTwins()' in rest) != ('BalancedTwins()' in listing):
         bad.append('BalancedTwins(): in one of the two only')
@@ -93,6 +95,7 @@ def main():
         'a kernel off the list': ('add_query_ahead(RT_FOG, RT_FOG_OMM);', ''),
         "a row's kernel nobody takes": ('MakePso(RT_SHARC_UPDATE_D3R2, ', 'MakePso(RT_SHARC_UPDATE, '),
         "a table's kernel nobody takes": ('.code = RT_REFLECT_ONE_SHARC,', '.code = RT_REFLECT_SHARC,'),
+        "the whole reflections' kernel nobody takes": ('std::span<const uint8_t>(RT_REFLECT_ONE_WHOLE))', 'std::span<const uint8_t>(RT_REFLECT_ONE))'),
         'a pair turned round': ('add_query_ahead(RT_PATH, RT_PATH_OMM)', 'add_query_ahead(RT_PATH_OMM, RT_PATH)'),
         'the NEE-AT twins not ahead': ('made_ahead_.push_back({.code = twin});', ''),
         'one thread': ('OnCompilerThreads(made_ahead_.size(), ', 'OneAfterAnother(made_ahead_.size(), '),
