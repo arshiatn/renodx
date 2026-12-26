@@ -219,6 +219,7 @@ struct Sliders {
   float water_reflections = 1.f;  // the water's from its own surface (games whose reflection pass OnReflectionDraw hooks)
   float reflection_samples = 1.f;
   float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI, 2 Own ReSTIR
+  float reflection_fog = 0.f;    // the game's haze on the rays' ways (hosts with Host::fog_numbers)
   float water_steady = 1.f;  // Steadier Water Reflections
   float water_soft = 1.f;    // Softer Water Reflections
   float far_water = 0.f;     // Far Water (Experimental): 1 From Waves, 2 Flatter Waves
@@ -235,6 +236,7 @@ namespace internal {
 // The sun draws' lighting buffer's ambient cube, its first float (InstallSunDraws; 0: none): the paths' sky.
 static UINT ambient_cube = 0;
 static bool fog_shadows_installed = false;
+static bool sky_cover_installed = false;
 static bool smoke_light_installed = false;
 static bool smoke_shadows_installed = false;
 // The host's rays reflect on every surface that shines (Host::environment_copy).
@@ -372,6 +374,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .reflection_reuse = !internal::WholeReflections() && sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !unified,
       // ReSTIR PT leaves no reservoirs of ReSTIR GI to read [OURS]: their own then.
       .reflection_own = !internal::WholeReflections() && (sliders.reflection_reuse == 2.f || (unified && sliders.reflection_reuse == 1.f)),
+      .reflection_fog = sliders.reflection_fog != 0.f && !internal::host.fog_numbers.empty(),
       .water_steady = sliders.water_steady != 0.f,
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
       .far_water = far_water,
@@ -484,6 +487,8 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->whole_reflections = settings.reflections && internal::WholeReflections();
+  // Whatever the row says, so that it makes no new textures.
+  aa->fog_sky = aa->whole_reflections && !internal::host.fog_numbers.empty();
   aa->shine_marks = anti_aliasing::SHINE_MARKS_NONE;
   if (aa->whole_reflections && settings.reflection_squared_lobe) {
     aa->shine_marks = (settings.reflection_material ? anti_aliasing::SHINE_MARKS_NVIDIA : anti_aliasing::SHINE_MARKS_GAME);
@@ -2545,6 +2550,46 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
         native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
         runtime.fog_numbers_frame = runtime.frame;
         anti_aliasing::NoteFogNumbers();
+        // The cube the fog reads (t1), into slices 6 to 11 at the side of this frame's reflections request.
+        ComPtr<ID3D11ShaderResourceView> sky;
+        native->PSGetShaderResources(1, 1, sky.GetAddressOf());
+        const uint32_t side = runtime.environment_size;
+        if (runtime.settings.reflection_fog && side != 0 && sky && bridge.options.fog_sky && bridge.rt_environment.uav && objects.environment_copy_shader) {
+          ComPtr<ID3D11Resource> resource;
+          sky->GetResource(resource.GetAddressOf());
+          if (objects.fog_sky_resource != resource.Get()) {
+            objects.fog_sky_faces.Reset();
+            objects.fog_sky_side = 0;
+            D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
+            sky->GetDesc(&view);
+            ComPtr<ID3D11Texture2D> texture;
+            if (view.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBE && SUCCEEDED(resource.As(&texture))) {
+              const D3D11_SHADER_RESOURCE_VIEW_DESC faces = {
+                  .Format = view.Format,
+                  .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
+                  .Texture2DArray = {.MostDetailedMip = view.TextureCube.MostDetailedMip, .MipLevels = 1, .ArraySize = 6},
+              };
+              ComPtr<ID3D11Device> device;
+              native->GetDevice(device.GetAddressOf());
+              D3D11_TEXTURE2D_DESC desc = {};
+              texture->GetDesc(&desc);
+              if (SUCCEEDED(device->CreateShaderResourceView(resource.Get(), &faces, objects.fog_sky_faces.GetAddressOf()))) {
+                objects.fog_sky_side = std::max(desc.Width >> view.TextureCube.MostDetailedMip, 1u);
+              }
+            }
+            // Kept only with its view, which holds it: else a later texture at its address would pass for it.
+            objects.fog_sky_resource = (objects.fog_sky_faces ? resource.Get() : nullptr);
+          }
+          if (objects.fog_sky_side != 0 && (objects.fog_sky_side < side || objects.fog_sky_side % side == 0)) {
+            const std::array<uint32_t, 4> copied = {side, objects.fog_sky_side, 6, 1};
+            internal::Dispatch(native, objects.environment_copy_shader.Get(), {objects.fog_sky_faces.Get()}, {bridge.rt_environment.uav.Get()}, copied.data(),
+                               sizeof(copied), (side + 7) / 8, (side + 7) / 8);
+            runtime.fog_sky_frame = runtime.frame;
+            runtime.fog_sky_size = side;
+          } else if (!std::exchange(runtime.fog_sky_logged, true)) {
+            renodx::utils::log::w(std::format("[Total War] Fog in Reflections: off, the fog's cube of {} does not divide into {}.", objects.fog_sky_side, side));
+          }
+        }
       }
     }
   }
@@ -2602,6 +2647,144 @@ inline void InstallFogShadows(std::span<const uint32_t> shader_hashes) {
   for (const uint32_t shader_hash : shader_hashes) {
     renodx::utils::command_action::Register(
         OnFogDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+}
+
+namespace internal {
+
+// The face of a cube a draw goes into: a target of one slice and the first mip of a texture of six faces (no `cube`: another target).
+struct CubeFace {
+  ComPtr<ID3D11Resource> cube;
+  uint32_t side = 0;
+  D3D11_RENDER_TARGET_VIEW_DESC view = {};
+};
+inline CubeFace CubeFaceOf(ID3D11RenderTargetView* target) {
+  CubeFace face;
+  if (target == nullptr) return face;
+  target->GetDesc(&face.view);
+  const auto& slices = face.view.Texture2DArray;
+  if (face.view.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2DARRAY || slices.ArraySize != 1 || slices.MipSlice != 0) return face;
+  ComPtr<ID3D11Resource> resource;
+  target->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> texture;
+  if (FAILED(resource.As(&texture))) return face;
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  if (desc.ArraySize != 6 || (desc.MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) == 0) return face;
+  face.cube = resource;
+  face.side = desc.Width;
+  return face;
+}
+
+}  // namespace internal
+
+// Attila's sky dome (sky00, sky01 at the lowest Sky setting) and its cloud layers, whose alpha is their cover.
+constexpr std::array<uint32_t, 2> SKY_DOME_SHADERS = {0xA5BA3E04, 0x9436471B};
+constexpr std::array<uint32_t, 1> SKY_CLOUD_SHADERS = {0x8B932BEC};
+
+// A sky dome into a face of the cube the reflections read: all of that face is bare sky until its clouds come (SkyCover). Whatever the
+// rows say: the game draws the cube at a change of weather alone, and a row may come on after it.
+constexpr auto OnSkyDomeDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  auto* native = internal::NativeContext(command.cmd_list);
+  if (native == nullptr) return {};
+  ComPtr<ID3D11RenderTargetView> target;
+  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+  const internal::CubeFace face = internal::CubeFaceOf(target.Get());
+  if (!face.cube) return {};
+  const std::unique_lock lock(internal::runtime.mutex);
+  auto& cover = internal::runtime.sky_cover;
+  if (cover.cube.Get() != face.cube.Get()) {
+    cover = {.cube = face.cube, .side = face.side};
+    native->GetDevice(cover.device.GetAddressOf());
+    const D3D11_TEXTURE2D_DESC desc = {
+        .Width = face.side,
+        .Height = face.side,
+        .MipLevels = 1,
+        .ArraySize = 6,
+        .Format = DXGI_FORMAT_R8_UNORM,
+        .SampleDesc = {.Count = 1},
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
+    };
+    ComPtr<ID3D11Texture2D> slices;
+    bool made = SUCCEEDED(cover.device->CreateTexture2D(&desc, nullptr, slices.GetAddressOf()))
+                && SUCCEEDED(cover.device->CreateShaderResourceView(slices.Get(), nullptr, cover.seen.GetAddressOf()));
+    // The game's own view in our format: it fits the game's depth.
+    D3D11_RENDER_TARGET_VIEW_DESC view = face.view;
+    view.Format = desc.Format;
+    for (uint32_t slice = 0; made && slice < cover.faces.size(); ++slice) {
+      view.Texture2DArray.FirstArraySlice = slice;
+      made = SUCCEEDED(cover.device->CreateRenderTargetView(slices.Get(), &view, cover.faces[slice].GetAddressOf()));
+    }
+    D3D11_BLEND_DESC blend = CD3D11_BLEND_DESC(D3D11_DEFAULT);
+    blend.RenderTarget[0] = {
+        .BlendEnable = TRUE,
+        .SrcBlend = D3D11_BLEND_ZERO,
+        .DestBlend = D3D11_BLEND_INV_SRC_ALPHA,
+        .BlendOp = D3D11_BLEND_OP_ADD,
+        .SrcBlendAlpha = D3D11_BLEND_ZERO,
+        .DestBlendAlpha = D3D11_BLEND_ONE,
+        .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+        .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED,
+    };
+    made = made && SUCCEEDED(cover.device->CreateBlendState(&blend, cover.blend.GetAddressOf()));
+    if (!made) {
+      renodx::utils::log::w(std::format("[Total War] Fog in Reflections: no room for the clouds' cover of the sky's cube of {}.", face.side));
+      cover.faces = {};
+    }
+  }
+  const uint32_t slice = face.view.Texture2DArray.FirstArraySlice;
+  if (cover.faces[slice]) {
+    constexpr std::array<float, 4> BARE = {1.f, 1.f, 1.f, 1.f};
+    native->ClearRenderTargetView(cover.faces[slice].Get(), BARE.data());
+    cover.begun |= 1u << slice;
+  }
+  return {};
+};
+
+// A cloud layer into such a face: the game's draw again, with its depth, into the cover's slice, which its alpha darkens.
+constexpr auto OnSkyCloudDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
+                || std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
+    return {.post_callback = [](Context& drawn, const void*) {
+      auto* native = internal::NativeContext(drawn.cmd_list);
+      if (native == nullptr) return;
+      ComPtr<ID3D11RenderTargetView> target;
+      ComPtr<ID3D11DepthStencilView> depth;
+      native->OMGetRenderTargets(1, target.GetAddressOf(), depth.GetAddressOf());
+      const internal::CubeFace face = internal::CubeFaceOf(target.Get());
+      if (!face.cube) return;
+      const std::unique_lock lock(internal::runtime.mutex);
+      auto& cover = internal::runtime.sky_cover;
+      const uint32_t slice = face.view.Texture2DArray.FirstArraySlice;
+      if (cover.cube.Get() != face.cube.Get() || (cover.begun & (1u << slice)) == 0) return;
+      ComPtr<ID3D11BlendState> blend;
+      std::array<float, 4> blend_factor = {};
+      UINT sample_mask = 0;
+      native->OMGetBlendState(blend.GetAddressOf(), blend_factor.data(), &sample_mask);
+      native->OMSetRenderTargets(1, cover.faces[slice].GetAddressOf(), depth.Get());
+      native->OMSetBlendState(cover.blend.Get(), blend_factor.data(), sample_mask);
+      frame_history::DrawAgain(native, drawn.arguments);
+      native->OMSetRenderTargets(1, target.GetAddressOf(), depth.Get());
+      native->OMSetBlendState(blend.Get(), blend_factor.data(), sample_mask);
+      ++cover.clouds;
+    }};
+  } else {
+    return {};
+  }
+};
+
+// The sky's draws, kept while installed: a game whose reflections read a cube with its clouds in it (Attila).
+inline void InstallSkyCover() {
+  internal::sky_cover_installed = true;
+  for (const uint32_t shader_hash : SKY_DOME_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnSkyDomeDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  for (const uint32_t shader_hash : SKY_CLOUD_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnSkyCloudDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
 }
 
@@ -2969,6 +3152,10 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnMultiBounceDraw);
 #endif
   if (std::exchange(internal::fog_shadows_installed, false)) renodx::utils::command_action::Unregister(OnFogDraw);
+  if (std::exchange(internal::sky_cover_installed, false)) {
+    renodx::utils::command_action::Unregister(OnSkyDomeDraw);
+    renodx::utils::command_action::Unregister(OnSkyCloudDraw);
+  }
   if (std::exchange(internal::smoke_light_installed, false)) renodx::utils::command_action::Unregister(OnSmokeLightDraw);
   if (std::exchange(internal::smoke_shadows_installed, false)) {
     renodx::utils::command_action::Unregister(OnParticleDraw);

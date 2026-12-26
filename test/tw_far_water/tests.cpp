@@ -13,6 +13,10 @@
 // B13 the sky along the rays: row on, the request asks for whole reflections with the cube's size and a count that grows, no Own ReSTIR beside them, and
 //    the bridge's six slices are the cube's mip 0, every texel's bits. A refusal: split in the same frame, not asked again until the textures are made
 //    again. Row off, a cube over 512, or no depth of the water: split; without that depth its lobe is not asked either.
+// B16 the clouds' cover of the mirrored sky (rt_scene.hpp OnSkyDomeDraw, OnSkyCloudDraw), a cube drawn as the game draws it: the dome into each face, then
+//    as many clouds of alpha .5 as the face's number: the slices' alpha is .5 to that power, every texel, with every row off and `objects` empty while it is
+//    drawn. 0 for a cube nobody saw drawn and one with a face short; 1 where the fog reads the same cube; a dome on the screen changes nothing; the
+//    game's target and blend are back behind each cloud.
 // B14 the amount of reflection, through the add-on's own hooks of the reflection pass and of its half-size blur, rays of light 1: at a river's pixel
 //    ssr01's (o1.y) and reflections_blur_y_half's are the sum over the 25 slopes in double within .002, and on the mean within .01 of the sum over all
 //    slopes (121 x 121); where no river stands (the sky, a rectangle without the lobe) the bits they have without the lobe.
@@ -56,7 +60,8 @@
 // (B10, an older helper: it refuses a block of a newer version, main.cpp; tw_bridge_old_block.)
 // Planted faults, each must turn its bar red: P1 GGX's slopes in place of Beckmann's, P2 the root of 2 left out, P4 the normal map itself read as the moments
 // (B2) | P8 the clean dispatch left out, P13 it asks for the water's flag alone, P14 the hit distance by the waves' width (B8) | P9 Softer Water alone
-// asked (B9) | P15 the pass's cube not handed over (the add-on before), P16 one face in all six slices (B13) | P17 the lobe not handed to the pass and
+// asked (B9) | P15 the pass's cube not handed over (the add-on before), P16 one face in all six slices (B13) | P25 the clouds not drawn a second time, P26 the copy's
+// alpha always 1, P27 the first face's cover in all six (B16) | P17 the lobe not handed to the pass and
 // its blur (the add-on before: the one wave's amount), P18 the pass's gloss as its roughness, P19 the blur's (B14) |
 // P20 the waves across the first axis left out of the likeness, P21 the lobe not handed to the blurs, P22 no blur on water (the add-on before), P23 the half-size
 // blur keeps all of the game's blur far away, P24 it lays the pass's occlusion on the rays' light too (the add-on before) (B15) |
@@ -2495,7 +2500,7 @@ void RequestTests() {
       const auto slice = Read<Half4>(bridge.rt_environment.uav.Get(), face);
       for (UINT at = 0; at < SIDE * SIDE; ++at) {
         const uint32_t given = texel(at % SIDE, at / SIDE, face, 0);
-        const Half4 as_half = {static_cast<uint16_t>((given & 0x7FF) << 4), static_cast<uint16_t>(((given >> 11) & 0x7FF) << 4), static_cast<uint16_t>((given >> 22) << 5), 0x3C00};
+        const Half4 as_half = {static_cast<uint16_t>((given & 0x7FF) << 4), static_cast<uint16_t>(((given >> 11) & 0x7FF) << 4), static_cast<uint16_t>((given >> 22) << 5), 0};  // a 0: nobody saw this cube drawn
         wrong += (slice[(size_t{at / SIDE} * bridge_ns::RT_ENVIRONMENT_SIZE) + (at % SIDE)] != as_half) ? 1 : 0;
       }
     }
@@ -2510,11 +2515,11 @@ void RequestTests() {
   const fs::path copy_path = source_folder / "rt_environment_copy.cs_5_0.hlsl";
   const auto copy_text = Load<char>(copy_path);
   std::string copy_source(copy_text.begin(), copy_text.end());
-  const std::string each_face = "int4(id, 0)";
+  const std::string each_face = "id.z, 0)).rgb";
   if (const size_t found = copy_source.find(each_face); found == std::string::npos) {
     Bar(false, "B13 P16's text is not there");
   } else {
-    copy_source.replace(found, each_face.size(), "int4(id.xy, 0, 0)");
+    copy_source.replace(found, each_face.size(), "0, 0)).rgb");
     const auto one_face = Compile(copy_source, "cs_5_0", copy_path.string().c_str());
     const auto kept_copy = std::exchange(runtime.objects.environment_copy_shader, ComputeShader(one_face->GetBufferPointer(), one_face->GetBufferSize()));
     const auto [face_right, face_text] = judge(sky.Get());
@@ -2535,6 +2540,154 @@ void RequestTests() {
   Bar(dry.whole && !dry.own && dry.taken && !dry.lobe, std::format("B13 no depth of the water: {}, its lobe {}", dry.text, dry.lobe ? "asked" : "not asked"));
   const Asked off = ask_whole(false, sky.Get());
   Bar(split(off) && off.lobe, "B13 a host without the cube: " + off.text);
+
+  {
+    namespace action = renodx::utils::command_action;
+    static mock::Device owner;
+    static mock::CommandList commands;
+    owner.native = device;
+    commands.owner = &owner;
+    commands.native = context;
+    struct Drawn {
+      ComPtr<ID3D11ShaderResourceView> view;
+      std::array<ComPtr<ID3D11RenderTargetView>, 6> faces;
+    };
+    const auto drawn_cube = [&] {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = 1, .ArraySize = 6, .Format = DXGI_FORMAT_R11G11B10_FLOAT, .SampleDesc = {.Count = 1},
+                                         .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, .MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE};
+      ComPtr<ID3D11Texture2D> cube;
+      Must(device->CreateTexture2D(&desc, nullptr, cube.GetAddressOf()), "a cube to draw into");
+      Drawn drawn = {.view = ViewOf(cube.Get())};
+      for (UINT face = 0; face < 6; ++face) {
+        const D3D11_RENDER_TARGET_VIEW_DESC view = {.Format = desc.Format, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY, .Texture2DArray = {.FirstArraySlice = face, .ArraySize = 1}};
+        Must(device->CreateRenderTargetView(cube.Get(), &view, drawn.faces[face].GetAddressOf()), "a face");
+      }
+      return drawn;
+    };
+    const auto vertex_code = Compile("float4 main(uint id : SV_VertexID) : SV_Position { return float4(id == 2 ? 3.f : -1.f, id == 1 ? 3.f : -1.f, 0.5f, 1.f); }", "vs_5_0");
+    const auto dome_code = Compile("float4 main() : SV_Target0 { return float4(2.f, 2.f, 2.f, 1.f); }", "ps_5_0");
+    const auto cloud_code = Compile("float4 main() : SV_Target0 { return float4(3.f, 3.f, 3.f, 0.5f); }", "ps_5_0");
+    ComPtr<ID3D11VertexShader> triangle;
+    ComPtr<ID3D11PixelShader> dome;
+    ComPtr<ID3D11PixelShader> cloud;
+    Must(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, triangle.GetAddressOf()), "the sky's triangle");
+    Must(device->CreatePixelShader(dome_code->GetBufferPointer(), dome_code->GetBufferSize(), nullptr, dome.GetAddressOf()), "a dome");
+    Must(device->CreatePixelShader(cloud_code->GetBufferPointer(), cloud_code->GetBufferSize(), nullptr, cloud.GetAddressOf()), "a cloud");
+    D3D11_BLEND_DESC over = CD3D11_BLEND_DESC(D3D11_DEFAULT);
+    over.RenderTarget[0].BlendEnable = TRUE;
+    over.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    over.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    ComPtr<ID3D11BlendState> cloud_blend;
+    Must(device->CreateBlendState(&over, cloud_blend.GetAddressOf()), "the clouds' blend");
+    const auto draw_with = [&](const auto& hook) {
+      action::CommandContext<action::DrawArguments> command = {.cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}};
+      const auto hooked = hook(command);
+      context->Draw(3, 0);
+      if (hooked.post_callback != nullptr) {
+        hooked.post_callback(command, nullptr);
+      }
+    };
+    size_t not_back = 0;
+    const auto draw_dome = [&](ID3D11RenderTargetView* target) {
+      const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(SIDE), .Height = static_cast<float>(SIDE), .MaxDepth = 1.f};
+      context->ClearState();
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->RSSetViewports(1, &viewport);
+      context->VSSetShader(triangle.Get(), nullptr, 0);
+      context->PSSetShader(dome.Get(), nullptr, 0);
+      context->OMSetRenderTargets(1, &target, nullptr);
+      draw_with(rt::OnSkyDomeDraw);
+    };
+    const auto draw_sky = [&](const Drawn& cube, UINT faces, bool clouds_again) {
+      for (UINT face = 0; face < faces; ++face) {
+        draw_dome(cube.faces[face].Get());
+        context->PSSetShader(cloud.Get(), nullptr, 0);
+        context->OMSetBlendState(cloud_blend.Get(), nullptr, 0xFFFFFFFFu);
+        for (UINT layer = 0; layer < face; ++layer) {
+          if (clouds_again) {
+            draw_with(rt::OnSkyCloudDraw);
+          } else {
+            context->Draw(3, 0);
+          }
+          ComPtr<ID3D11RenderTargetView> target;
+          ComPtr<ID3D11BlendState> blend;
+          context->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+          context->OMGetBlendState(blend.GetAddressOf(), nullptr, nullptr);
+          not_back += (target != cube.faces[face] || blend != cloud_blend) ? 1 : 0;
+        }
+      }
+      context->ClearState();
+    };
+    // The six slices' alpha after a request with `cube`: texels that are not .5 to the power of `layers` of their face (none: 0).
+    const auto wrong_alpha = [&](const Drawn& cube, const std::array<std::optional<UINT>, 6>& layers) {
+      const Asked asked = ask_whole(true, cube.view.Get());
+      size_t wrong = asked.whole ? 0 : 1;
+      for (UINT face = 0; face < 6; ++face) {
+        const auto slice = Read<Half4>(bridge.rt_environment.uav.Get(), face);
+        const float expected = layers[face] ? std::exp2(-static_cast<float>(*layers[face])) : 0.f;
+        for (UINT at = 0; at < SIDE * SIDE; ++at) {
+          const float alpha = DirectX::PackedVector::XMConvertHalfToFloat(slice[(size_t{at / SIDE} * bridge_ns::RT_ENVIRONMENT_SIZE) + (at % SIDE)][3]);
+          wrong += (std::abs(alpha - expected) > ((layers[face] && *layers[face] > 0) ? 1.f / 128.f : 0.f)) ? 1 : 0;  // the slices are R8, each layer rounds
+        }
+      }
+      return wrong;
+    };
+    constexpr std::array<std::optional<UINT>, 6> UNKNOWN = {};
+    constexpr std::array<std::optional<UINT>, 6> BY_FACE = {0u, 1u, 2u, 3u, 4u, 5u};
+    constexpr std::array<std::optional<UINT>, 6> ALL_SKY = {0u, 0u, 0u, 0u, 0u, 0u};
+    const Drawn cube = drawn_cube();
+    const size_t unknown = wrong_alpha(cube, UNKNOWN);
+    Bar(unknown == 0, std::format("B16 a cube nobody saw drawn: {} texels with a cover", unknown));
+    {
+      const rt::Settings kept_settings = std::exchange(runtime.settings, {});
+      const bool kept_active = rt::internal::active.exchange(false);
+      auto kept_objects = std::exchange(runtime.objects, {});
+      draw_sky(cube, 6, true);
+      runtime.objects = std::move(kept_objects);
+      rt::internal::active = kept_active;
+      runtime.settings = kept_settings;
+    }
+    const size_t drawn = wrong_alpha(cube, BY_FACE);
+    Bar(drawn == 0 && not_back == 0, std::format("B16 drawn with every row off: {} texels off, the game's target or blend not back {} times", drawn, not_back));
+    const auto screen = Texture(SIDE, SIDE, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> on_screen;
+    Must(device->CreateRenderTargetView(screen.Get(), nullptr, on_screen.GetAddressOf()), "the screen");
+    draw_dome(on_screen.Get());
+    context->ClearState();
+    const size_t after_screen = wrong_alpha(cube, BY_FACE);
+    Bar(after_screen == 0, std::format("B16 a dome on the screen after it: {} texels off", after_screen));
+    ComPtr<ID3D11Resource> same;
+    cube.view->GetResource(same.GetAddressOf());
+    auto* const kept_fog_sky = std::exchange(runtime.objects.fog_sky_resource, same.Get());
+    const size_t one_cube = wrong_alpha(cube, ALL_SKY);
+    runtime.objects.fog_sky_resource = kept_fog_sky;
+    Bar(one_cube == 0, std::format("B16 the fog reads the same cube: {} texels off", one_cube));
+    const std::string share = "(seen_kind == 2u) ? seen.Load(int4(id, 0)) : float(seen_kind)";
+    const auto with_copy = [&](const std::string& instead, const auto& judged) {
+      std::string source(copy_text.begin(), copy_text.end());
+      const size_t found = source.find(share);
+      if (found == std::string::npos) return size_t{0};  // seen as a fault that is not caught
+      source.replace(found, share.size(), instead);
+      const auto code = Compile(source, "cs_5_0", copy_path.string().c_str());
+      const auto kept_copy = std::exchange(runtime.objects.environment_copy_shader, ComputeShader(code->GetBufferPointer(), code->GetBufferSize()));
+      const size_t wrong = judged();
+      runtime.objects.environment_copy_shader = kept_copy;
+      return wrong;
+    };
+    const Drawn unseen = drawn_cube();
+    const size_t always_one = with_copy("1.f", [&] { return wrong_alpha(unseen, UNKNOWN); });
+    Bar(always_one != 0, std::format("B16 planted fault P26 the copy's alpha always 1, must be red: {} texels with a cover", always_one));
+    const size_t first_face = with_copy("(seen_kind == 2u) ? seen.Load(int4(id.xy, 0, 0)) : float(seen_kind)", [&] { return wrong_alpha(cube, BY_FACE); });
+    Bar(first_face != 0, std::format("B16 planted fault P27 the first face's cover in all six, must be red: {} texels off", first_face));
+    const Drawn short_cube = drawn_cube();
+    draw_sky(short_cube, 5, true);
+    const size_t face_short = wrong_alpha(short_cube, UNKNOWN);
+    Bar(face_short == 0, std::format("B16 a cube with a face short: {} texels with a cover", face_short));
+    const Drawn once = drawn_cube();
+    draw_sky(once, 6, false);
+    const size_t without_clouds = wrong_alpha(once, BY_FACE);
+    Bar(without_clouds != 0, std::format("B16 planted fault P25 the clouds not drawn a second time, must be red: {} texels off", without_clouds));
+  }
   rt::internal::host.environment_copy = __rt_environment_copy;
   AmountTests(sky.Get());
   stop = true;
