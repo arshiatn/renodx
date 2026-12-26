@@ -353,8 +353,8 @@ inline void BindHudTwin(bool counted) {
   ++hud.exchanged;
   // An opaque one's colours do not read the factor (ONE / ZERO). Its opacity is its shader's alpha times it: 1 or more from an alpha
   // of 1 / 1024 on, also behind later draws of up to 1, and fg_hud_alpha takes that as 1. The picture is RGBA16F: a float target
-  // keeps values above 1 [Direct3D 11.3 functional specification 17.5]. [OURS: D3D11 has no alpha factor that gives 1 whatever the
-  // shader's alpha is; NVIDIA's sample has no such draw.]
+  // keeps values above 1 [Direct3D 11.3 functional specification 17.5]. [OURS OP-564: D3D11 has no alpha factor that gives 1
+  // whatever the shader's alpha is; NVIDIA's sample has no such draw.]
   constexpr std::array<float, 4> COVERING = {1024.f, 1024.f, 1024.f, 1024.f};
   const auto& factor = ((counted && twin->opaque) ? COVERING : hud.factor);
   const auto& bound = (counted ? twin->counted : twin->apart);
