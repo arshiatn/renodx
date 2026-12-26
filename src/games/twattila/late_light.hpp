@@ -124,8 +124,8 @@ struct Report {
   bool answered = false;
 };
 
-// Ropes, nets and sail edges, and its Shader Model 4 twins, then The Dawnless Days' builds of the three: the one solid thing the game
-// draws into the main view after its light.
+// Ropes, nets and sail edges, and its Shader Model 4 twins, then The Dawnless Days' builds of the three: solid, drawn into the main view
+// after its light. Parts of soldiers are too (the other ps30_alpha_overlay* builds, 0xAE3909C8 on the campaign map): they keep today's light.
 constexpr std::array<uint32_t, 6> SOLID_PIXEL_SHADERS = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C, 0x6C661E5D, 0x6C704B8B, 0x4EEF7085};
 
 // Whether the solid things take it: RENODX_TW_FORWARD_LIGHT=1, off until its bars have passed under each denoiser.

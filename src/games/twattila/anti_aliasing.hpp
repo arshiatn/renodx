@@ -666,7 +666,8 @@ struct Runtime {
   ComPtr<ID3D11Texture2D> scene_depth;
   bool late_motion = false;  // the next WriteTraceMotion writes again, with the late surfaces in the depth (WriteLateGuides)
   // The depth the frame's reflection pass read (KeepReflectionDepth): the game's copy of the G-buffer's, last made right
-  // before that pass (Attila's), so the final depth differs from it where something was drawn since.
+  // before that pass (Attila's), so the final depth is nearer than it where something was drawn since. The campaign's shroud
+  // writes its own depth into that copy later: never farther than the G-buffer's.
   ComPtr<ID3D11ShaderResourceView> pass_depth;
   uint64_t late_draw_frame = UINT64_MAX;  // the last frame with a draw the late guides are for (KeepWaterBed, OnLateDepthDraw)
   // The refraction's texture of the frame's water draws (KeepWaterBed): the game draws it once a frame, before its water.

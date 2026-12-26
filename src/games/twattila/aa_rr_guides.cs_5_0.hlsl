@@ -53,7 +53,7 @@
 //   each of the game's shaders does it, by the wave's own normal, which they write for it (water_effects.hpp
 //   PatchWaveNormal): the G-buffer's is another where a flat view's mirrored ray would go down into the water, which they
 //   fold up first. Water without it (0, 0, 0, a shader not patched): rivers by the G-buffer's normal, seas the pixel itself.
-//   Drawn since the reflection pass (the final depth is not that pass's: Attila's ropes, nets and sail edges, 0xDF98CBDF,
+//   Drawn since the reflection pass (the final depth is nearer than that pass's: Attila's ropes, nets and sail edges, 0xDF98CBDF,
 //   which write no G-buffer; not seen with Screen Space Reflections off, which has no such pass: they keep the guides of
 //   what is behind them): no hit distance of what is behind them (0, RrHitDistanceWithoutRay), and a surface of their own: the albedos
 //   3.4.1 / 3.4.2 give a pixel without one (0.5, 0) and [OURS until their shader gives its own values, R-2534: a normal that
@@ -91,7 +91,8 @@ Texture2D<float4> gbuffer_material : register(t2);  // rgb: the specular colour 
 Texture2D<float2> water_motion : register(t3);  // Faded's (anti_aliasing.hpp RewriteGuides; unbound otherwise)
 #ifdef TW_RR_LATE
 Texture2D<float> drawn_depth : register(t4);         // the frame's, everything drawn
-Texture2D<float> pass_depth : register(t5);          // the reflection pass's: the G-buffer's surfaces
+Texture2D<float> pass_depth : register(t5);          // the reflection pass's: the G-buffer's surfaces, or nearer: the campaign's shroud
+                                                     // (0x40BF520A) writes its own depth into that copy, not into the frame's
 Texture2D<float> bed_depth : register(t6);           // before the water (anti_aliasing.hpp KeepWaterBed)
 Texture2D<float4> bed_diffuse_albedo : register(t7);  // the sun light draws' guides
 Texture2D<float4> bed_specular_albedo : register(t8);
@@ -202,7 +203,7 @@ void main(uint3 id : SV_DispatchThreadID)
   const bool water = !sky && model <= 1u && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;
 #ifdef TW_RR_LATE
   const float depth = drawn_depth[id.xy];
-  const bool drawn_since = (g_late_layers & LATE_PASS_DEPTH) != 0u && depth != pass_depth[id.xy];
+  const bool drawn_since = (g_late_layers & LATE_PASS_DEPTH) != 0u && depth < pass_depth[id.xy];
   if (!water && !drawn_since) return;
 #else
 #ifdef TW_RR_MODELS
