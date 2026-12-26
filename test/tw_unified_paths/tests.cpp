@@ -1937,7 +1937,7 @@ static bool BouncePtWords(Scene* scene) {
   Restart(scene);
   const Bounced first = player.Frame(scene);
   EXPECT(first.trace.has_value() && (first.trace->di & bridge_api::RT_DI_UNIFIED_EXPECTED) != 0u);
-  // While it runs, SHaRC's cache is filled for the reflections alone.
+  // While it runs, SHaRC's update runs too, without reflections for the colours off the screen.
   for (const bool reflections : {true, false}) {
     player.sliders.reflections = reflections ? 1.f : 0.f;
     player.Steady(scene, 1.f);
@@ -1945,7 +1945,7 @@ static bool BouncePtWords(Scene* scene) {
     Bounced runs;
     for (int frame = 0; frame < 3; ++frame) runs = player.Frame(scene);
     paths_run.store(false);
-    EXPECT(runs.bounce.has_value() && ((runs.bounce->paths & bridge_api::RT_PATH_SHARC) != 0u) == reflections);
+    EXPECT(runs.bounce.has_value() && (runs.bounce->paths & bridge_api::RT_PATH_SHARC) != 0u);
   }
   return right;
 }
