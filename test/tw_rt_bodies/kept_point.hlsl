@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// BodyPlace's answer for each kept point (tests.cpp KeptPoints).
+// For each kept point (tests.cpp KeptPoints) BodyPlace's answer, and in the second bit AlphaPasses' for a ray that meets it there.
 #define BODIES_SAME_SCENE true
 #define BODIES_KNOWN true
 #include "rt_body_place.hlsli"
@@ -17,5 +17,7 @@ void main(uint thread : SV_DispatchThreadID) {
   float3 normal;
   float area;
   uint record;
-  answers_written[thread] = BodyPlace(kept_points[thread].xyz, false, position, normal, area, record) ? 1u : 0u;
+  const uint3 kept = kept_points[thread].xyz;
+  const bool there = BodyPlace(kept, false, position, normal, area, record);
+  answers_written[thread] = (there ? 1u : 0u) | (AlphaPasses(record, kept.y, float2(kept.z & 0xFFFFu, kept.z >> 16) / 65535.f, kept_points[thread].w) ? 2u : 0u);
 }

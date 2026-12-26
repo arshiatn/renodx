@@ -9,7 +9,8 @@
 // draws nothing any more and one it draws in part (RT_SEVERED); carts that move, a row of equal stakes that moves up by one, a thing drawn twice at one place, meshes captured again, things kept undrawn; and the
 // processor's meshes: one that stays, one of three instances, one new, one gone, one of other triangles. Frame 3 comes after a frame that no trace saw, frame 4 repeats it.
 // Each planted fault has to change the table of the last frame it plays: frame 2, or 5 for the table's reset, whose lines in the
-// helper are looked at too. Last, a kept point on a triangle that a cut crosses: there on the part that stands, gone on the other.
+// helper are looked at too. Last, a kept point on a triangle that a cut crosses: there on the part that stands, gone on the other; and the
+// rays' own test (AlphaPasses) at the same points.
 // tests.exe <repository> <dxc folder>
 
 #include <algorithm>
@@ -521,28 +522,33 @@ inline void Faulty(Gpu* gpu, const Kernels& kernels, const std::string& name, Fa
 
 // How many of the kept points on a triangle whose first corner is cut off (-1; the others 1: gone where they weigh less than half together) get
 // another answer than by hand: as a cluster that may be cut, as one that may not, as an alpha-tested one with its first corner marked and
-// without a mark. FREE: not run.
+// without a mark (no texture is bound: solid, as one that is not on the card yet); on one whose second corner is cut off (gone where that
+// weighs more than half); and as the marked one once more, while the game fades it out. BodyPlace's answer (1) and AlphaPasses' (2). FREE: not run.
 inline uint32_t KeptPoints(Gpu* gpu, const std::filesystem::path& test, const std::string& helper) {
   Kernel kernel;
   if (helper.empty() || !gpu->Compile((test / "kept_point.hlsl").string(), helper, {}, &kernel)) return FREE;
   constexpr uint32_t MASKED = 1u << 16;  // rt_scene.hlsli RECORD_MASKED, in a record's third word
   constexpr uint32_t CUT = 0x80000000u;  // RECORD_SEVERED
+  constexpr uint32_t FADES = 0x800000u | 0x200000u | (255u << 13u);  // rt_fade_word.hlsli: by a number a pixel, all of them, without its mask
   // The clusters' records from 1 on, as the map says.
-  constexpr std::array<std::array<uint32_t, 4>, 5> RECORDS_HELD = {{{}, {0, CORNER_STATIC_TRIANGLES, 0, CUT}, {0, CORNER_STATIC_TRIANGLES, 0, 0},
-                                                                   {0, CORNER_STATIC_TRIANGLES, MASKED, CUT}, {0, CORNER_STATIC_TRIANGLES, MASKED, CUT}}};
+  constexpr std::array<std::array<uint32_t, 4>, 7> RECORDS_HELD = {{{}, {0, CORNER_STATIC_TRIANGLES, 0, CUT}, {0, CORNER_STATIC_TRIANGLES, 0, 0},
+                                                                   {0, CORNER_STATIC_TRIANGLES, MASKED, CUT}, {0, CORNER_STATIC_TRIANGLES, MASKED, CUT},
+                                                                   {0, CORNER_STATIC_TRIANGLES, 0, CUT}, {0, CORNER_STATIC_TRIANGLES, MASKED, CUT}}};
   std::vector<std::array<float, 4>> corners;
-  for (const float first : {-1.f, -1.f, std::bit_cast<float>(RT_SEVERED_UV), 1.f}) {
-    corners.insert(corners.end(), {{0.f, 0.f, 0.f, first}, {1.f, 0.f, 0.f, 1.f}, {0.f, 1.f, 0.f, 1.f}});
+  for (const auto& [first, second] : {std::pair{-1.f, 1.f}, std::pair{-1.f, 1.f}, std::pair{std::bit_cast<float>(RT_SEVERED_UV), 1.f}, std::pair{1.f, 1.f}, std::pair{1.f, -1.f}, std::pair{std::bit_cast<float>(RT_SEVERED_UV), 1.f}}) {
+    corners.insert(corners.end(), {{0.f, 0.f, 0.f, first}, {1.f, 0.f, 0.f, second}, {0.f, 1.f, 0.f, 1.f}});
   }
+  // The still meshes' pool: what a planted fault reads there stands.
+  constexpr std::array<float, 3> STILL = {1.f, 1.f, 1.f};
   std::array<std::array<uint32_t, 2>, RECORDS_HELD.size()> places = {};
   std::vector<std::array<uint32_t, 4>> points;
   std::vector<uint32_t> expected;
-  for (uint32_t cluster = 0; cluster < 4; ++cluster) {
+  for (uint32_t cluster = 0; cluster < 6; ++cluster) {
     places[cluster + 1] = {cluster * 3, CORNERS_IN_ORDER};
     for (const auto& [second, third] : {std::pair{0.05f, 0.05f}, std::pair{0.4f, 0.05f}, std::pair{0.2f, 0.25f}, std::pair{0.3f, 0.3f}, std::pair{0.9f, 0.05f}, std::pair{0.05f, 0.9f}}) {
       const auto step = [](float value) { return static_cast<uint32_t>(std::lround(value * 65535.f)); };
-      points.push_back({BODY_CLUSTER | cluster, 0, step(second) | (step(third) << 16), 0});
-      expected.push_back((cluster == 1 || cluster == 3 || (cluster == 0 && second + third > 0.5f)) ? 1u : 0u);
+      points.push_back({BODY_CLUSTER | cluster, 0, step(second) | (step(third) << 16), (cluster == 5) ? FADES : 0u});
+      expected.push_back((cluster == 1 || cluster == 3 || (cluster == 0 && second + third > 0.5f) || (cluster == 4 && second < 0.5f)) ? 3u : 0u);
     }
   }
   const auto count = static_cast<UINT>(points.size());
@@ -550,6 +556,7 @@ inline uint32_t KeptPoints(Gpu* gpu, const std::filesystem::path& test, const st
   const uint64_t pool_bytes = uint64_t{CORNER_PLACES_OFFSET} + sizeof(places);
   const ComPtr<ID3D12Resource> record_data = gpu->Upload(RECORDS_HELD.data(), sizeof(RECORDS_HELD));
   const ComPtr<ID3D12Resource> corner_data = gpu->Upload(corners.data(), corners.size() * 16);
+  const ComPtr<ID3D12Resource> still_data = gpu->Upload(STILL.data(), sizeof(STILL));
   const ComPtr<ID3D12Resource> point_data = gpu->Upload(points.data(), points.size() * 16);
   const ComPtr<ID3D12Resource> place_data = gpu->Upload(places.data(), sizeof(places));
   const ComPtr<ID3D12Resource> first_data = gpu->Upload(&first_record, sizeof(first_record));
@@ -563,6 +570,7 @@ inline uint32_t KeptPoints(Gpu* gpu, const std::filesystem::path& test, const st
   if (!gpu->Run(kernel,
                 {{"records", {.resource = record_data.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = static_cast<UINT>(RECORDS_HELD.size())}},
                  {"scene_vertices", {.resource = corner_data.Get(), .elements = static_cast<UINT>(corners.size() * 4)}},
+                 {"uv_pool", {.resource = still_data.Get(), .elements = static_cast<UINT>(STILL.size())}},
                  {"position_pool", {.resource = pool.Get(), .elements = static_cast<UINT>(pool_bytes / 4)}},
                  {"cluster_sets", {.resource = unused.Get(), .elements = 64}},
                  {"body_map", {.resource = map.Get(), .elements = BODY_MAP_CLUSTERS / 4}},
@@ -661,9 +669,25 @@ int main(int count, char** arguments) {
   }
   const std::filesystem::path test = std::filesystem::path(arguments[1]) / "test\\tw_rt_bodies";
   const uint32_t wrong = KeptPoints(&gpu, test, sources.string());
-  Check(wrong == 0, std::format("a kept point is gone where the cut took it, and only there ({:d} of 24 wrong)", static_cast<int32_t>(wrong)));
-  const uint32_t planted = KeptPoints(&gpu, test, Changed(sources, "kept_not_asked", "rt_body_place.hlsli", " && StandsAt(SCENE_RECORD(record), record, primitive, barycentrics)", ""));
-  Check(planted == 9, std::format("planted fault 'kept_not_asked': 9 points of the parts cut off count as there ({:d})", static_cast<int32_t>(planted)));
+  Check(wrong == 0, std::format("a kept point is gone where the cut took it, and only there ({:d} of 36 wrong)", static_cast<int32_t>(wrong)));
+  // How many of the 36 each planted fault has to get wrong, by hand.
+  struct KeptFault {
+    std::string name;
+    std::string file;
+    std::string from;
+    std::string to;
+    uint32_t wrong = 0;
+  };
+  for (const auto& [name, file, from, to, by_hand] :
+       {KeptFault{"kept_not_asked", "rt_body_place.hlsli", " && (!MayBeCut(held) || StandsAt(TriangleUvs(record, primitive), ((held.z >> 16) & RECORD_MASKED) != 0u, barycentrics))", "", 16},
+        KeptFault{"weights_turned", "rt_scene.hlsli", "float3(1.f - barycentrics.x - barycentrics.y, barycentrics)", "float3(1.f - barycentrics.x - barycentrics.y, barycentrics.yx)", 2},
+        KeptFault{"mark_not_asked", "rt_scene.hlsli", "  if (!or(asks_mask, MayBeCut(record))) return true;", "", 3},
+        KeptFault{"leaf_as_solid", "rt_scene.hlsli", "StandsAt(packed_uvs, leaf, barycentrics)", "StandsAt(packed_uvs, asks_mask, barycentrics)", 6},
+        KeptFault{"fade_keeps_cut_off", "rt_scene.hlsli", "if ((instance_word & FADE_ASKS_MASK) == 0u) asks_mask = false;", "if ((instance_word & FADE_ASKS_MASK) == 0u) return true;", 6},
+        KeptFault{"still_pool_for_all", "rt_scene.hlsli", "if (record.y + primitive < CORNER_STATIC_TRIANGLES) {", "if (true) {", 16}}) {
+    const uint32_t planted = KeptPoints(&gpu, test, Changed(sources, name, file, from, to));
+    Check(planted == by_hand, std::format("planted fault '{}': {} of 36 points wrong ({:d})", name, by_hand, static_cast<int32_t>(planted)));
+  }
   gpu.PrintMessages();
   std::printf("%s: %d failures\n", (failures == 0) ? "PASS" : "FAIL", failures);
   return (failures == 0) ? 0 : 1;
