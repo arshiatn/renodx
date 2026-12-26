@@ -14,6 +14,7 @@
 #include "../stored_float.hlsli"
 #include "../torch_falloff.hlsli"
 #include "./rt_corner_places.h"
+#include "./rt_fade_word.hlsli"
 #include "./rt_hit_textures.hlsli"
 #include "./rt_surface_normal.hlsli"
 
@@ -50,14 +51,16 @@ Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid),
 // The drawn triangles' own normals (the bridge's rt_geo_normal), and last frame's at previous_positions' slices; 0: none.
 Texture2D<uint> geo_normals : register(t30);
 Texture2DArray<uint> previous_geo_normals : register(t31);
-// Per record: UV offset in uv_pool, its first triangle's slot (position_pool), its mask's id | flags << 16 (RECORD_*), the alpha cut-off (asfloat).
+// Per record: a still mesh's UV offset in uv_pool (0xFFFFFFFF: none, or it moves: TriangleUvs), its first triangle (rt_corner_places.h), its
+// mask's id | flags << 16 (RECORD_*), the alpha cut-off (asfloat).
 Buffer<uint4> records : register(t3);
-Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle): the UV as two halves
-// A still mesh's triangles at 36 x their slot: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
+Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle) of the still alpha-tested meshes: the UV as two halves
+// A still mesh's triangles at 36 x their number: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
 // record's place of its corners (rt_corner_places.h). TriangleCorners reads both.
 ByteAddressBuffer position_pool : register(t18);
-// The scene's vertices as its structures were built from them (w: a leaf's UV as two halves, a soldier's cut: rt_capture.hlsli RtSevered).
-Buffer<float4> scene_vertices : register(t7);
+// The scene's vertices as its structures were built from them, 16 bytes each: x, y, z, and a leaf's UV as two halves or a soldier's cut
+// (rt_capture.hlsli RtSevered).
+ByteAddressBuffer scene_vertices : register(t7);
 ByteAddressBuffer cluster_sets : register(t52);  // the compact draws' cluster sets (rt_compact.cs_6_5.hlsl `sets`)
 // The scene a path asks: today's, or last frame's while pt_asks_last. Its record `index` and its rays; its
 // corners behind TriangleCorners. Macros, so that every other build keeps its bytes.
@@ -82,12 +85,17 @@ uint4 SceneRecord(uint index) {
 #define SCENE_TRACE(query, ray_flags, instances, ray) query.TraceRayInline(scene, (ray_flags), (instances), (ray));
 #endif
 SamplerState alpha_sampler : register(s0);  // linear, wrapping
-// A mask's other address modes, linear too (rt_d3d12.hpp's static samplers): U or V clamped, both, both a border of 0. For the
+// A mask's other address modes, linear too (rt_d3d12.hpp's static samplers): U or V clamped, both, both a border of 0, one alone a border. For the
 // shader model 6.5 builds; the others take the mask's own sampler out of the heap (AlphaPasses).
 SamplerState mask_clamp_u : register(s2);
 SamplerState mask_clamp_v : register(s3);
 SamplerState mask_clamp : register(s4);
 SamplerState mask_border : register(s5);
+SamplerState mask_border_wrap : register(s6);  // U a border of 0, V wrapping; so on
+SamplerState mask_border_clamp : register(s7);
+SamplerState mask_wrap_border : register(s8);
+SamplerState mask_clamp_border : register(s9);
+Texture2DArray<float2> sun_blue_noise : register(t17);  // rt_sun.hlsli's, and FadeNumber's; a null view: none
 
 cbuffer Settings : register(b0) {
   uint frame;
@@ -180,6 +188,7 @@ static const uint SHEETS_UNSELFED = 67108864u;
 static const uint FOG_SMOKE_RAYS = 1572864u;
 static const uint RECORD_MASKED = 1u;  // flags: alpha-tested (leaves)
 static const uint RECORD_THIN = 2u;    // cloth and sails
+static const uint RECORD_ENTRY = 4096u;  // its hits' entries are found by its word (rt_hit_materials.hlsli), not by their place in the TLAS
 static const uint RECORD_THIN_TWICE = 16384u;  // with RECORD_THIN: each side by triangles of its own (its back faces culled)
 static const uint RECORD_SMOKE = 4u;   // smoke (Smoke Shadows): dims the sun's rays, blocks none
 static const uint RECORD_GRASS = 8u;   // grass and units' cut-outs (with RECORD_MASKED): block the sun's rays (no light through them)
@@ -190,8 +199,12 @@ static const uint RECORD_SEVERED = 0x80000000u;
 // How its mask is read (dlaa_bridge.h RT_MASK_*, moved up as one; rt_d3d12.hpp RecordWord).
 static const uint RECORD_CHANNEL_SHIFT = 5u;    // two bits
 static const uint RECORD_KEPT_BELOW = 128u;     // kept at or below the cut-off, else at or above
+static const uint RECORD_SMOKE_CARDS = 128u;    // with RECORD_SMOKE, which reads no mask: its UVs are ../smoke_words.hlsli's
 static const uint RECORD_ADDRESS_U_SHIFT = 8u;  // two bits each: MASK_WRAP to MASK_BORDER
 static const uint RECORD_ADDRESS_V_SHIFT = 10u;
+// The same bits without RECORD_MASKED: (flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND.
+static const uint RECORD_GROUND = 32u;
+static const uint RECORD_SEA_FLOOR = 64u;  // with RECORD_GROUND: the sea's bed (dlaa_bridge.h RT_SEA_FLOOR)
 static const uint MASK_WRAP = 0u;
 static const uint MASK_MIRROR = 1u;
 static const uint MASK_BORDER = 3u;
@@ -428,8 +441,10 @@ void SceneRayFlags() {
 #endif
 }
 
-// Where triangle `primitive` of a record whose corners are the scene's own vertices has its three in scene_vertices.
-uint3 CornerPlaces(uint record_index, uint primitive) {
+// The three vertices (in scene_vertices) of a moving record's triangle. NVIDIA's lookup for skinned clusters: the instance's vertices by the
+// cluster's own triangle indices [NV: vk_animated_clusters render_raytrace_clusters.rchit.glsl:94-106, :141-149, her clusters with vertices
+// of their own; without index bytes three vertices a triangle in order, as dxvk-remix surface_interaction.slangh:302-318].
+uint3 MovingVertices(uint record_index, uint primitive) {
   const uint2 place = position_pool.Load2(CORNER_PLACES_OFFSET + record_index * 8u);
   uint3 corner = primitive * 3u + uint3(0u, 1u, 2u);
   if (place.y != CORNERS_IN_ORDER) {
@@ -443,6 +458,27 @@ uint3 CornerPlaces(uint record_index, uint primitive) {
   return place.x + corner;
 }
 
+// The fourth numbers of such vertices: a leaf's UV as two halves, a soldier's cut.
+uint3 FourthNumbers(uint3 corner) {
+  return uint3(scene_vertices.Load(corner.x * 16u + 12u), scene_vertices.Load(corner.y * 16u + 12u), scene_vertices.Load(corner.z * 16u + 12u));
+}
+
+// The UVs (UnpackUv) of a triangle's three corners, by the same vertices as TriangleCorners [NV: RTXPT DonutGeometryHelpers.hlsli:157,
+// :181-184, for the alpha test DonutBridgeCommon.hlsli:79-125]. A still mesh's vertices are gone after its build: its UVs are kept in uv_pool.
+// Of the scene a path asks (SCENE_RECORD); for what moves in last frame's see AlphaPasses.
+uint3 TriangleUvs(uint record_index, uint primitive) {
+  const uint4 record = SCENE_RECORD(record_index);
+  if (record.y + primitive < CORNER_STATIC_TRIANGLES) {
+    const uint first = record.x + primitive * 3u;
+    return uint3(uv_pool[first], uv_pool[first + 1u], uv_pool[first + 2u]);
+  }
+  uint3 corner = MovingVertices(record_index, primitive);
+#if defined(MUTANT_UVS_SWAPPED)
+  corner = corner.xzy;  // tests only
+#endif
+  return FourthNumbers(corner);
+}
+
 // Whether a soldier's cut leaves this point of its triangle (RECORD_SEVERED): the corners' value mixed by the barycentrics against the game's
 // limit, at the hit [NV: RTX Remix a437ee8 opaque_surface_material_blending.slangh:73-74, visibility.slangh:392-433]. [OURS OP-312: the value
 // less its limit in the corner's fourth number; Remix has it in a colour buffer.]
@@ -451,28 +487,93 @@ bool StandsAt(uint4 record, uint record_index, uint primitive, float2 barycentri
 #if defined(PT_LAST_SCENE_BUILD)
   if (pt_asks_last) return true;  // corners_last holds no fourth number yet: the step that writes it has to bring last frame's cuts
 #endif
-  const uint3 places = CornerPlaces(record_index, primitive);
-  const float3 fourth = float3(scene_vertices[places.x].w, scene_vertices[places.y].w, scene_vertices[places.z].w);
+  const float3 fourth = asfloat(FourthNumbers(MovingVertices(record_index, primitive)));
   if (((record.z >> 16) & RECORD_MASKED) != 0u) return !any(asuint(fourth) == RT_SEVERED_UV);  // [OURS OP-313 TEMP: the whole triangle; its w holds the UV]
   return !(dot(fourth, float3(1.f - barycentrics.x - barycentrics.y, barycentrics)) < 0.f);
+}
+
+// `texel` of a texture at `uv` (changed) as the game's own sampler addresses it (`address`: MASK_WRAP to MASK_BORDER, U and V), for masks and
+// materials. A mirror's coordinate is folded back, then clamped: the edge's texel is its own neighbour either way. A border on one axis
+// alone has samplers of its own. A macro, so that the builds without materials keep their bytes.
+#define SAMPLE_ADDRESSED(texel, view, address, uv, level)                                  \
+  if (all(address == MASK_WRAP)) {                                                         \
+    texel = view.SampleLevel(alpha_sampler, uv, level);                                    \
+  } else if (all(address == MASK_BORDER)) {                                                \
+    texel = view.SampleLevel(mask_border, uv, level);                                      \
+  } else {                                                                                 \
+    uv = select(address == MASK_MIRROR, 1.f - abs((frac(uv * 0.5f) * 2.f) - 1.f), uv);     \
+    if (address.x == MASK_BORDER) {                                                        \
+      if (address.y == MASK_WRAP) {                                                        \
+        texel = view.SampleLevel(mask_border_wrap, uv, level);                             \
+      } else {                                                                             \
+        texel = view.SampleLevel(mask_border_clamp, uv, level);                            \
+      }                                                                                    \
+    } else if (address.y == MASK_BORDER) {                                                 \
+      if (address.x == MASK_WRAP) {                                                        \
+        texel = view.SampleLevel(mask_wrap_border, uv, level);                             \
+      } else {                                                                             \
+        texel = view.SampleLevel(mask_clamp_border, uv, level);                            \
+      }                                                                                    \
+    } else if (address.y == MASK_WRAP) {                                                   \
+      texel = view.SampleLevel(mask_clamp_u, uv, level);                                   \
+    } else if (address.x == MASK_WRAP) {                                                   \
+      texel = view.SampleLevel(mask_clamp_v, uv, level);                                   \
+    } else {                                                                               \
+      texel = view.SampleLevel(mask_clamp, uv, level);                                     \
+    }                                                                                      \
+  }
+
+float Random(uint4 lanes);  // below, with its hash
+
+// The number that says whether a pixel's rays meet a thing that is fading: one a pixel and frame for all things and rays [NV: dxvk-remix
+// a437ee8 opaque_surface_material_interaction.slangh:567-573, :600; noise.slangh:149-157, :173-180, :227-242: blue noise at the dispatch's own
+// index, moved by the 1033rd place of the R2 sequence, a place on with every cycle of its frames (64 there; 8 of our table), as n / 256]. So both sides of a closed wall ask the same
+// one, and it lets through 1 - its share, not the square of that.
+static const uint DIM_FADE = 58u << 12;  // of the numbers at DIM_PATH_DIRECTION: where the masks are not made, and the reference's
+static uint2 fade_pixel = 0u;   // every kernel whose rays ask sets it first: its dispatch's own index
+static uint fade_sample = 0u;  // the reference's sample + 1: it takes many in one frame
+float FadeNumber() {
+  uint mask_width;
+  uint mask_height;
+  uint mask_slices;
+  sun_blue_noise.GetDimensions(mask_width, mask_height, mask_slices);
+  if (mask_width == 0u || fade_sample != 0u) return Random(uint4(fade_pixel, (fade_sample != 0u) ? fade_sample : frame, DIM_FADE));
+  static const float R2 = 1.32471795724474602596f;
+  const uint2 moved = uint2(frac(float(frame / 8u + 1033u) / float2(R2, R2 * R2)) * 128.f);
+  return sun_blue_noise[uint3((fade_pixel + moved) & 127u, 4u + (frame & 7u))].x * (255.f / 256.f);
 }
 
 // Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
 // [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
 // integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
-// A soldier's cut too: a solid part's by StandsAt, an alpha-tested one's by the UVs read here anyway (rt_scene_data.hlsli WriteTriangle:
-// uv_pool has the corners' fourth numbers), without a second read of the corners in every loop.
-bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
+// A soldier's cut too: a solid part's by StandsAt, an alpha-tested one's by the UVs read here anyway (the corners' fourth numbers:
+// TriangleUvs), without a second read of the corners in every loop.
+// `instance_word`: its instance's (rt_fade_word.hlsli). A thing that the game fades out is an alpha test against one number a pixel
+// [NV: dxvk-remix a437ee8 rtx_instance_manager.cpp:1001-1007], for every ray alike: what does not meet it goes on by itself.
+bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint instance_word) {
   const uint4 record = SCENE_RECORD(record_index);
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
+  float share = 1.f;
+  [branch] if ((instance_word & FADE_MARK) != 0u) {
+    share = FadeShare(instance_word);
+    if ((instance_word & FADE_BY_NUMBER) != 0u) {
+      if (FadeNumber() >= share) return false;
+      share = 1.f;
+    }
+    if ((instance_word & FADE_ASKS_MASK) == 0u) return StandsAt(record, record_index, primitive, barycentrics);
+  }
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return StandsAt(record, record_index, primitive, barycentrics);
   // No mip: its texture is not on the card yet, a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013; falcor2
   // intersector.slang:72]. Asked in the last line: a branch here kept the UVs waiting for this read, one wait more for every
   // candidate; RTXPT has the texture's number in the record and no such wait (DonutBridgeCommon.hlsli:117-122). Such a row names the
   // empty view (rt_hit_textures.hpp MakeViews).
   const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
-  const uint first = record.x + primitive * 3u;
-  const uint3 packed_uvs = uint3(uv_pool[first], uv_pool[first + 1u], uv_pool[first + 2u]);
+#if defined(PT_LAST_SCENE_BUILD)
+  // Last frame's vertices of what moves are written over by now: this frame's would be another plant's, and nothing would show it.
+  // Without its test too, until the host keeps their places (step C6h).
+  if (pt_asks_last && record.y + primitive >= PLACED_TRIANGLES) return true;
+#endif
+  const uint3 packed_uvs = TriangleUvs(record_index, primitive);
   if (any(packed_uvs == RT_SEVERED_UV)) return false;  // [OURS OP-313 TEMP: the whole triangle]
   float2 uv = UnpackUv(packed_uvs.x) * (1.f - barycentrics.x - barycentrics.y)
               + UnpackUv(packed_uvs.y) * barycentrics.x + UnpackUv(packed_uvs.z) * barycentrics.y;
@@ -486,32 +587,19 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
 #else
   const uint2 address = uint2(record_flags >> RECORD_ADDRESS_U_SHIFT, record_flags >> RECORD_ADDRESS_V_SHIFT) & 3u;
   float4 texel;
-  if (all(address == MASK_WRAP)) {
-    texel = view.SampleLevel(alpha_sampler, uv, 0.f);
-  } else if (all(address == MASK_BORDER)) {
-    texel = view.SampleLevel(mask_border, uv, 0.f);
-  } else {
-    // A mirror's coordinate folded back, then clamped: the edge's texel is its own neighbour either way.
-    uv = select(address == MASK_MIRROR, 1.f - abs((frac(uv * 0.5f) * 2.f) - 1.f), uv);
-    if (address.y == MASK_WRAP) {
-      texel = view.SampleLevel(mask_clamp_u, uv, 0.f);
-    } else if (address.x == MASK_WRAP) {
-      texel = view.SampleLevel(mask_clamp_v, uv, 0.f);
-    } else {
-      texel = view.SampleLevel(mask_clamp, uv, 0.f);
-    }
-  }
+  SAMPLE_ADDRESSED(texel, view, address, uv, 0.f)
 #endif
   // The channel by two choices: the compiler makes an array of an indexed vector, one more in every ray loop.
   const uint channel = (record_flags >> RECORD_CHANNEL_SHIFT) & 3u;
   const float2 pair = ((channel & 2u) != 0u) ? texel.zw : texel.xy;
   const float value = ((channel & 1u) != 0u) ? pair.y : pair.x;
   const float cutoff = asfloat(record.w & ~RECORD_SEVERED);
-  return or(mask.mips == 0u, select((record_flags & RECORD_KEPT_BELOW) != 0u, value <= cutoff, value >= cutoff));
+  return or(mask.mips == 0u, select((record_flags & RECORD_KEPT_BELOW) != 0u, value <= cutoff, value * share >= cutoff));
 }
 
 #define CANDIDATE_PASSES(query) \
-  AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics())
+  AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics(), \
+              (query).CandidateInstanceContributionToHitGroupIndex())
 
 // Alpha-tested surfaces a ray toward a light meets at most before it counts as blocked (dense grass at a grazing angle:
 // each ray's cost bounded). Still so in Occluded, TRACE_NEAREST, the smoke's cards and their callers outside the trace
@@ -567,6 +655,7 @@ static const uint LEAVES = 0x04u;
 // profile, a 4K harness field of 3721 patches: reflections 11 ms). [OURS OP-267, until one ray meets everything as in RTXPT.]
 static const uint NO_GRASS = 0xC7u;
 static const uint NO_GRASS_SMOKE = 0xC5u;
+static const float AIR_SUN_RANGE = 1000.f;  // metres toward the sun from a point in the air (the fog's, the smoke's)
 static const uint GRASS = 0x18u;
 static const uint GRASS_STILL = 0x28u;
 // A static solid cut-out's instances (rt_d3d12.hpp CUT_OUT_INSTANCE: a rigid mesh the game alpha-tests): every ray that
@@ -580,14 +669,14 @@ static const float GRASS_AMBIENT_RANGE = LAB_GRASS_AMBIENT_RANGE;
 static const float GRASS_AMBIENT_RANGE = 0.5f;
 #endif
 
-float Random(uint4 lanes);  // below, with its hash
-
 // How far a puff's disc reaches, a share of its radius: to where what it takes falls under SMOKE_UNSEEN, less far for a thin puff.
 // rt_scene_data makes its square only as large, so that few rays ask what lets all light through [NVIDIA: 3D Gaussian Ray Tracing,
 // SIGGRAPH Asia 2024, 4.1 "adaptive clamping"]. The smoothstep of the disc turned round. `opacity`: as the puff's words hold it.
 float SmokeReach(float opacity) {
   return SMOKE_CORE * (0.5f - sin(asin(2.f * saturate(SMOKE_UNSEEN / max(0.7f * opacity, 1.0000004e-6f)) - 1.f) / 3.f));
 }
+
+#include "./rt_smoke_rays.hlsli"
 
 // The share of the light the smoke along a ray lets through (the sun's; the fog reads a map, rt_smoke_map.hlsli, but at Rays: Maximum),
 // in the smoke's own TLAS:
@@ -625,25 +714,36 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
   // the same whatever their order (D-3 keeps it here).
   uint cards = 0u;
   while (query.Proceed()) {
-    const uint4 record = records[query.CandidateInstanceID() + query.CandidateGeometryIndex()];
+    const uint record_index = query.CandidateInstanceID() + query.CandidateGeometryIndex();
+    const uint4 record = records[record_index];
     if (((record.z >> 16) & RECORD_SMOKE) != 0u) {
-      // rt_smoke: corners +-(1 + opacity, radius), the quad one radius toward the sun of the centre: a soft sphere, only
-      // the share of its chord ahead of the ray's start dims (no straight edge where it meets the ground). The place on the
-      // quad from its two triangles' corners there (CORNERS): one read a puff.
+      // The quad lies one radius toward the sun of the centre: a soft sphere, only the share of its chord ahead of the ray's
+      // start dims (no straight edge where it meets the ground). The place on the quad from its two triangles' corners there
+      // (CORNERS).
       const uint primitive = query.CandidatePrimitiveIndex();
       const float2 hit = query.CandidateTriangleBarycentrics();
-      const float2 scale = abs(UnpackUv(uv_pool[record.x + primitive * 3u]));
       const float2 at = ((primitive & 1u) == 0u) ? float2(hit.x + hit.y, hit.y) : float2(hit.x, hit.x + hit.y);
-      const float across = SmokeReach(scale.x - 1.f) * length(2.f * at - 1.f);
-      if (across < SMOKE_CORE) {
-        const float half_chord = scale.y * sqrt(1.f - across * across);
-        // The disc of smoke_map_splat.ps_5_0.hlsl: the mean opacity and fall-off of the game's smoke and dust pictures
-        // [OURS OP-228, kept: until the picture itself is read (R-2553)].
-        const float density = (scale.x - 1.f) * 0.7f * (1.f - smoothstep(0.f, SMOKE_CORE, across))
-                              * saturate((query.CandidateTriangleRayT() - scale.y + half_chord) / (2.f * half_chord));
+      float density = 0.f;
+      if (((record.z >> 16) & RECORD_SMOKE_CARDS) != 0u) {
+        // The game's own picture [NV: RTXDI fdbd9b3 RAB_RTShaders.hlsli:26-38].
+        const SmokeWords smoke = SmokeWordsAt(record_index, primitive >> 1u);
+        density = SmokeOpacity(smoke, at) * SmokeAhead(query.CandidateTriangleRayT() - smoke.radius, smoke.radius, length(at * 2.f - 1.f));
+      } else {
+        // rt_smoke: corners +-(1 + opacity, radius), one read a puff.
+        const float2 scale = abs(UnpackUv(TriangleUvs(record_index, primitive).x));
+        const float across = SmokeReach(scale.x - 1.f) * length(2.f * at - 1.f);
+        if (across < SMOKE_CORE) {
+          const float half_chord = scale.y * sqrt(1.f - across * across);
+          // The disc of smoke_map_splat.ps_5_0.hlsl: the mean opacity and fall-off of the game's smoke and dust pictures
+          // [OURS OP-228, kept: for a game whose stream holds no cards].
+          density = (scale.x - 1.f) * 0.7f * (1.f - smoothstep(0.f, SMOKE_CORE, across))
+                    * saturate((query.CandidateTriangleRayT() - scale.y + half_chord) / (2.f * half_chord));
+        }
+      }
+      if (density > 0.f) {
         if (SMOKE_BY_CHANCE && nearest) {
           // A number a puff: with one for the whole ray, puffs one behind the other let too much through (Falcor 2's note at :82).
-          if (Random(uint4(ray_key, record.x + (primitive >> 1u))) < density) query.CommitNonOpaqueTriangleHit();
+          if (Random(uint4(ray_key, record.y + (primitive >> 1u))) < density) query.CommitNonOpaqueTriangleHit();
         } else {
           transmittance *= 1.f - density;
 #if defined(CONTROL_SMOKE_TWICE)  // tests only: a particle met twice
@@ -1137,11 +1237,27 @@ float3 WorldNormal(float3 normal, float3x4 object_to_world) {
   return mul(float3x3(cross(turn[1], turn[2]), cross(turn[2], turn[0]), cross(turn[0], turn[1])), normal);
 }
 
-// The three corners of triangle `primitive` of the record: what the structure was built from, bit for bit, with or without a hit. NVIDIA's
-// lookup for skinned clusters: the instance's vertices by the cluster's own triangle indices [NV: vk_animated_clusters
-// render_raytrace_clusters.rchit.glsl:94-106, :141-149, her clusters with vertices of their own; without index bytes three vertices a
-// triangle in order, as dxvk-remix surface_interaction.slangh:302-318]. A still mesh's vertices are gone after its build: its corners
-// are kept in position_pool.
+// What counts as a garbage triangle [OURS OP-280: the numbers; that a corner that is no number leaves its triangle out is DXR's].
+static const float MAX_COORDINATE = 2.0e5f;  // metres (battle maps: a few kilometres)
+static const float MAX_PART = 200.f;         // a unit's, grass's or cloth's triangle edge at most
+
+// NaN or infinity, by the bits: a comparison is false for a NaN, and a compiler may take a float for a number.
+bool NotFinite(float3 corner) {
+  return any((asuint(corner) & 0x7F800000u) == 0x7F800000u);
+}
+
+bool GarbageCorner(float3 corner) {
+  return NotFinite(corner) || any(abs(corner) > MAX_COORDINATE);
+}
+
+// No triangle of the game's: a garbage corner, or an edge past `longest_edge`.
+bool GarbageTriangle(float3 a, float3 b, float3 c, float longest_edge) {
+  return GarbageCorner(a) || GarbageCorner(b) || GarbageCorner(c)
+         || max(max(distance(a, b), distance(b, c)), distance(c, a)) > longest_edge;
+}
+
+// The three corners of triangle `primitive` of the record: what the structure was built from, bit for bit, with or without a hit
+// (MovingVertices). A still mesh's vertices are gone after its build: its corners are kept in position_pool.
 void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float3 v1, out float3 v2) {
   const uint slot = records[record_index].y + primitive;
   if (slot < CORNER_STATIC_TRIANGLES) {
@@ -1149,13 +1265,13 @@ void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float
     v1 = asfloat(position_pool.Load3(slot * 36u + 12u));
     v2 = asfloat(position_pool.Load3(slot * 36u + 24u));
   } else {
-    uint3 places = CornerPlaces(record_index, primitive);
-    v0 = scene_vertices[places.x].xyz;
+    uint3 places = MovingVertices(record_index, primitive);
 #if defined(MUTANT_CORNERS_SWAPPED)
     places = places.xzy;  // tests only
 #endif
-    v1 = scene_vertices[places.y].xyz;
-    v2 = scene_vertices[places.z].xyz;
+    v0 = asfloat(scene_vertices.Load3(places.x * 16u));
+    v1 = asfloat(scene_vertices.Load3(places.y * 16u));
+    v2 = asfloat(scene_vertices.Load3(places.z * 16u));
   }
 }
 
@@ -1184,14 +1300,23 @@ void SceneCorners(uint record_index, uint primitive, out float3 v0, out float3 v
 #define SCENE_CORNERS(record_index, primitive, v0, v1, v2) TriangleCorners(record_index, primitive, v0, v1, v2)
 #endif
 
+// The flat normal of a triangle's three corners in the world, by their order: SafeNormalize(cross) in object space, into the world
+// (WorldNormal), SafeNormalize again [NV: RTXPT DonutGeometryHelpers.hlsli:61-65, :193, :235]. Not normalize: a triangle without area
+// gives 0, no NaN (which cost RTXPT the card: :199-202).
+float3 FlatNormal(float3 v0, float3 v1, float3 v2, float3x4 object_to_world) {
+  const float3 object_cross = cross(v1 - v0, v2 - v0);
+  const float3 object_normal = object_cross * rsqrt(max(1.175494351e-38f, dot(object_cross, object_cross)));
+  const float3 world_normal = WorldNormal(object_normal, object_to_world);
+  return world_normal * rsqrt(max(1.175494351e-38f, dot(world_normal, world_normal)));
+}
+
 // RTXPT's surface point at a path hit (R-1974, d_r1974_1217.md): from the hit triangle's three vertices
 // (TriangleCorners: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0
 // Rtxpt/Shaders: the object-space vertices interpolated with (1 - u - v, u, v) (DonutGeometryHelpers.hlsli:153-155,
 // :161-164) through the instance's transform (PathTracerSurfaceBridgeDonut.hlsli:303); the error scale max(max |posW|,
-// the vertices' per-axis max |v| through |M|) (:306-308); the face normal SafeNormalize(cross) in object space, into
-// the world (WorldNormal), SafeNormalize again (DonutGeometryHelpers.hlsli:61-65, :193, :235), turned by its own dot with the ray
-// (:237, PathTracerSurfaceBridgeDonut.hlsli:360). A degenerate triangle's zero cross stays zero (SafeNormalize): its
-// starts are posW itself, as RTXPT's.
+// the vertices' per-axis max |v| through |M|) (:306-308); the face normal (FlatNormal) turned by its own dot with the ray
+// (DonutGeometryHelpers.hlsli:237, PathTracerSurfaceBridgeDonut.hlsli:360). A degenerate triangle's zero cross stays zero
+// (SafeNormalize): its starts are posW itself, as RTXPT's.
 struct SurfacePoint {
   float3 position;     // posW
   float error_scale;   // LeavingOrigin's (rounded up to bfloat16 there)
@@ -1212,10 +1337,7 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
   const float3 extent = mul(abs((float3x3)object_to_world), max(abs(v0), max(abs(v1), abs(v2))));
   surface_point.error_scale = max(max(abs(surface_point.position.x), max(abs(surface_point.position.y), abs(surface_point.position.z))),
                                   max(extent.x, max(extent.y, extent.z)));
-  const float3 object_cross = cross(v1 - v0, v2 - v0);
-  const float3 object_normal = object_cross * rsqrt(max(1.175494351e-38f, dot(object_cross, object_cross)));
-  const float3 world_normal = WorldNormal(object_normal, object_to_world);
-  const float3 flat_normal = world_normal * rsqrt(max(1.175494351e-38f, dot(world_normal, world_normal)));
+  const float3 flat_normal = FlatNormal(v0, v1, v2, object_to_world);
   surface_point.face_normal = (dot(-direction, flat_normal) >= 0.f) ? flat_normal : -flat_normal;
 #if defined(PT_BODY_POINTS)
   surface_point.turned = !(dot(-direction, flat_normal) >= 0.f);
@@ -1542,6 +1664,7 @@ static const uint DIM_GI_SPATIAL = 47u << 12;   // rt_gi_spatial
 // The Light Bounce's roulette (rt_path.hlsli RouletteEnds): a path vertex's (path x 32 + RTXPT's vertex number).
 static const uint DIM_AO_LEAF = 49u << 12;  // rt_trace (NRD_AO_HIT_DISTANCE): whether a leaf's draw goes through it (ray)
 static const uint DIM_PATH_ROULETTE = 48u << 12;
+static const uint DIM_SMOKE_TORCH = 56u << 12;  // rt_di_surface.hlsli TorchSmokeLeft's roulette (+ NEE-AT's ray)
 static const uint DIM_SMOKE = 57u << 12;  // SmokeTransmittance by chance (in the frame's lane's place + the ray; the last lane the puff's)
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
@@ -1549,6 +1672,8 @@ static const uint TORCH_KIND_SHIFT = 64u << 12;
 // Where a path hit's torch ray aims: two numbers, kinds k + 128 and k + 192 (rt_path.hlsli HitTorchLight, SHaRC's builds); a real
 // torch's: a sampler on kind k + 128 (PickTorchLight's points).
 static const uint LIGHT_POINT_KIND_SHIFT = 128u << 12;
+// A path hit's point of the sun's disk, on the lanes of its light picks (rt_path.hlsli HitSunDisk): kind k + 256, + 0 / 1.
+static const uint HIT_SUN_KIND_SHIFT = 256u << 12;
 
 // A number in [0, 1) of lanes (x, y, frame, dimension): pcg4d's lane .y (the reference's RefRandom reads lane .x, a
 // stream of its own).

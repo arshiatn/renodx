@@ -30,7 +30,7 @@
 // 11. The small forms of draws left out (R-2512) and what is asked of the rays (R-2542): a. a mesh that never fits gets its set, the
 //    one of a full capture; b. its corners' draw leaves the frame's lists and room and the game's bindings alone; c. a draw that
 //    fits right after has its own corners, as the waiting mesh has; d. room for the small form alone: in from the frame after its
-//    set is taken; e. 16 new meshes a frame at most; f. never a set without its corners; g. other indices written meanwhile: the
+//    set is taken; e. every new mesh of a frame begun in it, however many; f. never a set without its corners; g. other indices written meanwhile: the
 //    set of those; h. a dynamic index buffer: no draw for corners; i. nothing left out: 200 frames as before (a digest);
 //    j. sprite soldiers aren't the units' share; k. asked, in and missing exactly as planted, each share, list and buffer full in
 //    turn; l. placed plants' swaying copies the same; m. the frames to a mesh's first small draw, the report, the profile's columns;
@@ -63,7 +63,10 @@
 //    for the cut-outs' masks was still on (12-25, before any run). The AO's blurs are the game's again; Path-Traced Ambient stays.
 //    CONTROLS (run.ps1): DropTrace without its work, without its publish, the sun draws' AO at the inputs' size, an ended wait kept, a
 //    running wait forgotten, the blurs left to the denoiser.
-// tests.exe [left_out: part 10 alone] [control: its difference must be found]; uv_copy [control]: part 12 alone; exchange [control]: part 13 alone, held: its locks taken in the wrong order; small [letters: those cases
+// 14. The reflection pass's light that can not be copied (R-1569): the helper is told in every frame, never that its hits have that light,
+//    one log line for all; CONTROLS: a light that is copied (the two bits the other way round, no line), no light (neither bit).
+//    CONTROLS (run.ps1): never told; told without a light too. The add-on's half alone: what the helper does with the bit is not tested.
+// tests.exe [left_out: part 10 alone] [control: its difference must be found]; uv_copy [control]: part 12 alone; exchange [control]: part 13 alone, held: its locks taken in the wrong order; light [control]: part 14 alone; small [letters: those cases
 // must fail]; or cpu (R-2372:
 // the left-out draws' CPU time, a number; and draws that all fit)
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
@@ -214,6 +217,7 @@ static bool Free(Mutex* mutex) {
 
 static uint32_t rays_asked = 0;
 static bool free_at_rays = false;
+static bool high_definition_asked = false;
 
 // The first channel of `view`'s middle texel (R8_UNORM or RGBA16F); -1: not read.
 static float Middle(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11View* view) {
@@ -569,6 +573,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     present();
     const std::unique_lock lock(runtime.mutex);
     ForgetScene();
+    runtime.sets_wait = false;  // No limit by time (SET_MAIN_MS): a slow PC would change the counts of frames.
     runtime.frame += 100;
   };
   const auto held = [&](const Mesh& mesh) -> Runtime::ClusterMesh* {
@@ -778,23 +783,18 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     fresh();
     std::vector<Mesh> many;
     for (uint32_t index = 0; index < 40; ++index) many.push_back(make_mesh(10 + index, 100 + index));
-    size_t begun = 0;
-    size_t most = 0;
     size_t first = 0;
     size_t ready = 0;
     int frames = 0;
     for (; frames < 60 && ready < many.size(); ++frames) {
       fill();
       for (const auto& mesh : many) draw(SOLDIERS_AT, mesh, 2);
-      const auto now = static_cast<size_t>(std::ranges::count_if(many, [&](const Mesh& mesh) { return held(mesh) != nullptr; }));
-      most = std::max(most, now - begun);
-      if (frames == 0) first = now;
-      begun = now;
+      if (frames == 0) first = static_cast<size_t>(std::ranges::count_if(many, [&](const Mesh& mesh) { return held(mesh) != nullptr && held(mesh)->corners; }));
       present();
       ready = static_cast<size_t>(std::ranges::count_if(many, [&](const Mesh& mesh) { const auto* entry = held(mesh); return entry != nullptr && entry->remap && !entry->unsorted; }));
     }
-    expect('e', first == MAX_SET_BUILDS && most <= MAX_SET_BUILDS && ready == many.size(),
-           std::format("40 new meshes: {} begun in the first frame, {} at most a frame, {} made after {} frames", first, most, ready, frames));
+    expect('e', first == many.size() && ready == many.size() && frames <= 6,
+           std::format("40 new meshes: {} begun in the first frame, {} made after {} frames", first, ready, frames));
   }
 
   // f. No room even for one instance's corners, 60 frames.
@@ -1209,7 +1209,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     core::StartProfile();
     const auto profile_path = runtime.profile.path;
     for (int frame = 0; frame < 8; ++frame) {
-      if (frame < 3) runtime.set_builds = MAX_SET_BUILDS;
+      if (auto* entry = held(soldiers[1]); frame == 1 && entry != nullptr) entry->copied_frame = runtime.frame;
       draw(SOLDIERS_AT, soldiers[1], 2);
       if (small_at < 0 && !runtime.compact.empty()) small_at = frame;
       without[frame] = runtime.scene.set_draws[SET_NOT_YET];
@@ -1602,6 +1602,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     constexpr UINT BASE_VERTEX = 3;
     constexpr UINT LOWEST = 5;
     constexpr UINT FIRST_INDEX = 6;
+    core::KeepGrassPictures();
     struct Field {
       Mesh mesh;  // its indices without the ones before its range
       ComPtr<ID3D11Buffer> vertices;
@@ -1807,6 +1808,8 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       };
       const uint32_t meshes = number();
       uint32_t done = 0;
+      uint32_t pictures = 0;
+      uint32_t let_go = 0;
       uint64_t triangles = 0;
       uint64_t gone = 0;
       for (uint32_t mesh = 0; mesh < meshes; ++mesh) {
@@ -1840,7 +1843,18 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
         triangles += field.mesh.indices.size() / 3;
         gone += (entry != nullptr ? entry->gone : 0u);
         done += (entry != nullptr && entry->once == ONCE_DONE && is_set(field.mesh, set_of(field, false)) ? 1u : 0u);
+        // Faster Grass's list of it (grass_once.hpp), found as its draw names it, and no more once the game writes into its vertices.
+        const uint64_t drawn_key = twattila::grass_picture::Mesh{.index_buffer = field.mesh.buffer.Get(), .format = DXGI_FORMAT_R32_UINT, .first_index = FIRST_INDEX,
+                                                                 .index_count = static_cast<uint32_t>(field.mesh.indices.size()), .vertices = field.vertices.Get(),
+                                                                 .stride = VERTEX_BYTES, .offset = BUFFER_OFFSET, .base_vertex = static_cast<int32_t>(BASE_VERTEX)}
+                                       .Key();
+        const auto picture = core::FindGrassPicture(drawn_key);
+        pictures += (picture.indices && size_t{picture.count} * 2 == field.mesh.indices.size() ? 1u : 0u);
+        OnUpdateIndicesCommand(cmd_list, nullptr, {reinterpret_cast<uint64_t>(field.vertices.Get())}, first_byte, field.bytes.size() - first_byte);
+        let_go += (core::FindGrassPicture(drawn_key).indices ? 0u : 1u);
       }
+      expect('w', meshes != 0 && pictures == meshes && let_go == meshes,
+             std::format("Faster Grass's lists of the recorded draws: {} of {} meshes with exactly half the triangles, {} let go after a write", pictures, meshes, let_go));
       expect('w', meshes != 0 && done == meshes && gone != 0,
              std::format("recorded grass draws: {} of {} meshes with each triangle once, {} of {} triangles went", done, meshes, gone, triangles));
     }
@@ -2382,6 +2396,7 @@ static bool SetExchanged(ID3D11Device* device, ID3D11DeviceContext* context, moc
     return (desc.Width == SIDE && desc.Height == SIDE) ? seen : std::vector<uint8_t>{};
   };
 
+  runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
   // T17.
   const auto in_corner = traced_frame(SIDE);
   const auto sized = traced_frame(DRAWN);
@@ -2514,6 +2529,86 @@ static bool SetExchanged(ID3D11Device* device, ID3D11DeviceContext* context, moc
   return same && dropped && history;
 }
 
+// 14.
+static bool LightTold(ID3D11Device* device, ID3D11DeviceContext* immediate, bridge_api::Shared* shared) {
+  auto& runtime = core::internal::runtime;
+  auto& bridge = bridge_api::bridge;
+  const auto wrong_light = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM);
+  const auto right_light = MakeTexture(device, DXGI_FORMAT_R11G11B10_FLOAT);
+  bridge.rt_light = MakeTexture(device, DXGI_FORMAT_R11G11B10_FLOAT);
+  bridge.rt_reflection = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  ComPtr<ID3D11Device5> device5;
+  if (!wrong_light.srv || !right_light.srv || !bridge.rt_light.texture || !bridge.rt_reflection.srv || FAILED(device->QueryInterface(IID_PPV_ARGS(&device5)))
+      || FAILED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.ReleaseAndGetAddressOf())))) {
+    std::printf("14 NOT SET UP\n");
+    return false;
+  }
+  const bool ray_tracing_before = std::exchange(bridge.ray_tracing, true);
+  const bool failed_before = std::exchange(bridge.failed, false);
+  bridge.shared = shared;
+  shared->ready = 1;
+  bridge.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  std::atomic_bool helper_stop = false;
+  std::thread helper([&] {
+    while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {
+      shared->evaluated = 1;
+      shared->done_value = shared->value;
+      SetEvent(bridge.done);
+    }
+  });
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.settings = {};
+    runtime.settings.reflections = true;
+    runtime.frame = 1000;
+    runtime.traced_size = {SIDE, SIDE};
+    runtime.light_missing_logged = false;
+  }
+  constexpr uint32_t FRAMES = 10;
+  // Of FRAMES frames with `light`: those the helper answered, those with the two bits, and the log's lines.
+  const auto told = [&](ID3D11ShaderResourceView* light) {
+    std::array<size_t, 4> counts = {};
+    const size_t lines_before = Lines("light could not be copied");
+    for (uint32_t index = 0; index < FRAMES; ++index) {
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.traced_frame = ++runtime.frame;
+      }
+      counts[0] += (core::Reflections(immediate, nullptr, light)[0] != nullptr ? 1 : 0);
+      counts[1] += ((shared->rt_reflection_flags & bridge_api::RT_REFLECTION_LIGHT_MISSING) != 0u ? 1 : 0);
+      counts[2] += ((shared->rt_path_flags & bridge_api::RT_REFLECTIONS_LIGHT) != 0u ? 1 : 0);
+    }
+    counts[3] = Lines("light could not be copied") - lines_before;
+    return counts;
+  };
+  const std::array missing = told(wrong_light.srv.Get());
+  const std::array copied = told(right_light.srv.Get());
+  const std::array none = told(nullptr);
+  helper_stop.store(true);
+  SetEvent(bridge.request);
+  helper.join();
+  for (HANDLE* handle : {&bridge.request, &bridge.done, &bridge.process}) CloseHandle(std::exchange(*handle, nullptr));
+  bridge.fence.Reset();
+  bridge.ray_tracing = ray_tracing_before;
+  bridge.failed = failed_before;
+  bridge.rt_light = {};
+  bridge.rt_reflection = {};
+  immediate->ClearState();
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.settings = {};
+  }
+  const bool good = missing == std::array<size_t, 4>{FRAMES, FRAMES, 0, 1} && copied == std::array<size_t, 4>{FRAMES, 0, FRAMES, 0}
+                    && none == std::array<size_t, 4>{FRAMES, 0, 0, 0};
+  std::printf("14 of %u frames each, answered / told that the light is missing / that it is there, log lines: a light in another format %zu %zu %zu, %zu; "
+              "copied %zu %zu %zu, %zu; none %zu %zu %zu, %zu: %s\n",
+              FRAMES, missing[0], missing[1], missing[2], missing[3], copied[0], copied[1], copied[2], copied[3], none[0], none[1], none[2], none[3],
+              good ? "ok" : "FAIL");
+  return good;
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   const bool left_out_alone = argc > 1 && std::strcmp(argv[1], "left_out") == 0;
@@ -2576,6 +2671,13 @@ int main(int argc, char** argv) {
     std::_Exit(good ? 0 : 1);
   }
 
+  if (argc > 1 && std::strcmp(argv[1], "light") == 0) {
+    const bool good = LightTold(device.Get(), immediate.Get(), shared.get()) != control;
+    std::printf("%s\n", good ? "light: as expected" : "light: NOT as expected");
+    std::fflush(stdout);
+    std::_Exit(good ? 0 : 1);
+  }
+
   // 10. Draws past a full share.
   {
     const auto host = core::internal::host;
@@ -2617,6 +2719,7 @@ int main(int argc, char** argv) {
 
   CHECK(SmallForms(device.Get(), immediate.Get(), &cmd_list, shared.get()).empty());
   CHECK(CopiesRegisters(device.Get(), immediate.Get(), &cmd_list));
+  CHECK(LightTold(device.Get(), immediate.Get(), shared.get()));
 
   // 1. The game's compute bindings round Reflections.
   {
@@ -2743,15 +2846,21 @@ int main(int argc, char** argv) {
       sss::internal::runtime.display_width = SIDE;
       sss::internal::runtime.display_height = SIDE;
     }
-    sss::internal::extra_occlusion = [](ID3D11DeviceContext*, ID3D11ShaderResourceView*) -> ID3D11ShaderResourceView* {
+    sss::internal::extra_occlusion = [](ID3D11DeviceContext*, ID3D11ShaderResourceView*, bool high_definition) -> ID3D11ShaderResourceView* {
       ++rays_asked;
+      high_definition_asked = high_definition;
       free_at_rays = Free(&sss::internal::runtime.mutex);
       return nullptr;
     };
     immediate->PSSetShaderResources(sun_draw.gbuffer_slot + 3, 1, depth.srv.GetAddressOf());
     draw.callback_data = &sun_draw;
     sss::OnSunDraw.template operator()<bounce::SunDraw>(draw);
-    CHECK(rays_asked == 1);
+    CHECK(rays_asked == 1 && high_definition_asked);
+    const bounce::SunDraw low_draw = {.shader_hash = SUN_SHADER, .low_definition = true};
+    draw.callback_data = &low_draw;
+    sss::OnSunDraw.template operator()<bounce::SunDraw>(draw);
+    CHECK(rays_asked == 2 && !high_definition_asked);
+    draw.callback_data = &sun_draw;
 
     {
       const std::unique_lock lock(runtime.mutex);
@@ -2982,6 +3091,7 @@ int main(int argc, char** argv) {
         runtime.settings.ambient_occlusion = true;
         runtime.frame = 100;
         runtime.traced_frame = 100 - age;
+        runtime.masks_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
         runtime.traced_size = {SIDE, SIDE};
         runtime.objects.traced_ambient = traced.srv;
       }
@@ -3048,6 +3158,7 @@ int main(int argc, char** argv) {
       core::OnSunDraw.template operator()<bounce::SunDraw>(draw);
       draw.callback_data = nullptr;
     };
+    runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
     const float stands_in = after_pass(1, bridge.rt_ambient);
     const bool missed = runtime.traced_frame != runtime.frame && runtime.ambient_frame == runtime.frame;
     {

@@ -11,23 +11,32 @@
 // Research's minify pass (Mara, McGuire, Nowrouzezahrai and Luebke 2016, "Deep G-Buffers for Stable Global Illumination
 // Approximation", DeepGBufferRadiosity_minify.pix): a mean across an edge gave a wall's light to its neighbour's place,
 // from where it lit the wall itself.
+// LIGHT_BOUNCE_MASK (light_bounce_levels_mask): the geometry alone.
 #include "./light_bounce.h"
 #include "./stored_float.hlsli"
 
 Texture2D<float4> t_light_above : register(t46);
 Texture2D<uint2> t_geometry_above : register(t47);
 
+#if defined(LIGHT_BOUNCE_MASK)
+void main(float4 v0 : SV_Position0, out uint2 o1 : SV_Target1) {
+#else
 void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : SV_Target1) {
+#endif
   const uint2 texel = uint2(v0.xy);
   uint2 size;
+#if defined(LIGHT_BOUNCE_MASK)
+  t_geometry_above.GetDimensions(size.x, size.y);
+#else
   t_light_above.GetDimensions(size.x, size.y);
+#endif
   // The level above's index from its width, and the view's part of it (the DLSS render scale).
   const uint above = (LB.level0_width > 0.f) ? (uint)round(log2(LB.level0_width / size.x)) : 0u;
   const uint2 last = BounceRegionLast(above, size);
   const uint2 corner = texel * 2u;
 #if defined(LIGHT_BOUNCE_TEXEL_LIGHT)
   o0 = t_light_above.Load(int3(min(corner + uint2(texel.y & 1u, texel.x & 1u), last), 0));
-#else
+#elif !defined(LIGHT_BOUNCE_MASK)
   o0 = 0.25f * (t_light_above.Load(int3(min(corner, last), 0))
                 + t_light_above.Load(int3(min(corner + uint2(1u, 0u), last), 0))
                 + t_light_above.Load(int3(min(corner + uint2(0u, 1u), last), 0))

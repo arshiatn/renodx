@@ -1,7 +1,7 @@
 # The ray tracing core's bindings, lists, locks and rows (tests.cpp: S07 of 12-19), on a D3D11 device. Needs a twattila
 # build's include folder (rt_scene.hpp's embedded shaders): -Include, by default build\twattila.include.
 # The run holds a shared ticket of tools\tw's GPU lock; -NoLock:
-# the caller already holds it. Its CONTROLS (parts 10 to 12): this tree's headers with texts of rt_core.hpp changed ($Controls: From,
+# the caller already holds it. Its CONTROLS (parts 10 to 13): this tree's headers with texts of rt_core.hpp changed ($Controls: From,
 # To, ...), unoptimised, three compiled at once; Cases: the cases of part 11 that must fail. -NoControls: without them; -Small: part 11
 # and its controls alone; -Exchange: part 13 and its controls alone; -Only: those controls (by name) of them; -CompileOnly, then -NoCompile: the exes, then their run (the GPU never waited for in a build slot).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [switch]$NoLock, [switch]$NoControls, [switch]$Small, [switch]$CompileOnly, [switch]$NoCompile, [string[]]$Only = @(), [switch]$Exchange)
@@ -38,6 +38,9 @@ $Controls = @(
   @{ Name = 'running_wait_lost'; Part = 'exchange'; Texts = @('  if (runtime.uncounted_frame + 1 < runtime.traced_frame + 1) {', '  if (true) {') },
   @{ Name = 'blurs_left_out'; Part = 'exchange'; Texts = @("in that frame.`n  dlaa_bridge::bridge.nrd_ambient = false;", 'in that frame.') },
   @{ Name = 'combined_at_inputs'; Part = 'exchange'; File = 'rt_scene.hpp'; Texts = @(': std::array<UINT, 2>{dlaa_bridge::bridge.width, dlaa_bridge::bridge.height});', ': std::array<UINT, 2>{dlaa_bridge::bridge.input_width, dlaa_bridge::bridge.input_height});') },
+  # Part 14.
+  @{ Name = 'light_never_told'; Part = 'light'; Texts = @('const bool light_missing = runtime.settings.reflections && light_buffer != nullptr && !light_copied;', 'const bool light_missing = false;') },
+  @{ Name = 'light_none_told'; Part = 'light'; Texts = @('const bool light_missing = runtime.settings.reflections && light_buffer != nullptr && !light_copied;', 'const bool light_missing = runtime.settings.reflections && !light_copied;') },
   # Part 11. A build may hold several faults where each reaches cases of its own.
   # d, a: today's order (R-2512), no set for a draw left out; k: a draw's numbers counted twice.
   @{ Name = 'set_after_share_twice'; Cases = 'adk'; Texts = @(
@@ -55,10 +58,11 @@ $Controls = @(
     'copy_corners(&mesh, runtime.captured_vertices);', 'late_copy = [native, late = &mesh, first = runtime.captured_vertices, count = arguments.index_count] { const D3D11_BUFFER_DESC desc = {.ByteWidth = count * 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ}; runtime.objects.device->CreateBuffer(&desc, nullptr, late->corners.ReleaseAndGetAddressOf()); const D3D11_BOX range = {first * 16, 0, 0, (first + count) * 16, 1, 1}; native->CopySubresourceRegion(late->corners.Get(), 0, 0, 0, 0, runtime.objects.captured.Get(), 0, &range); };',
     '  next_vertex += texels + build_texels + row_texels;', '  if (late_copy) std::exchange(late_copy, nullptr)(); next_vertex += texels + build_texels + row_texels;',
     'sum.triangles = (placed ? block_triangles : triangles);', 'sum.triangles = (placed ? block_triangles : triangles / draw_instances);') },
-  # e: no limit of new meshes a frame; f: a set without its corners after 30 frames; j: sprite soldiers in the units' share; m: the
+  # e: 16 new meshes a frame at most, as before 12-25; f: a set without its corners after 30 frames; j: sprite soldiers in the units' share; m: the
   # frames counted from the set's making.
   @{ Name = 'no_limits'; Cases = 'efjm'; Texts = @(
-    'if (runtime.left_out_sets >= MAX_SET_BUILDS) return;', '',
+    '      PrepareClusterSet(native, set_key, compact_indices.Get(), index_format, index_offset, arguments.first_index, arguments.index_count, true);',
+    '      static std::pair<uint64_t, uint32_t> begun = {}; if (begun.first != runtime.frame) begun = {runtime.frame, 0u}; if (!runtime.cluster_meshes.contains(set_key) && begun.second++ >= 16u) return; PrepareClusterSet(native, set_key, compact_indices.Get(), index_format, index_offset, arguments.first_index, arguments.index_count, true);',
     '(corners_only || runtime.frame < mesh.copied_frame + CORNER_FRAMES)', 'runtime.frame < mesh.copied_frame + CORNER_FRAMES',
     '!shader.tessellated && !shader.sun_facing;', '!shader.tessellated;',
     'mesh.making = std::async(', 'mesh.first_frame = runtime.frame; mesh.making = std::async(') },
@@ -66,7 +70,7 @@ $Controls = @(
   # copy past its share taken for one that is in.
   @{ Name = 'counts_move'; Cases = 'ikl'; Texts = @(
     'runtime.scene.Count(scene_kind, answer, set_state, sum);', 'runtime.scene.Count(scene_kind, answer, set_state, sum); runtime.captured_vertices += 3;',
-    '} else if (compactable && !(mesh != runtime.cluster_meshes.end() && mesh->second.failed && mesh->second.rewritten_frame == 0)) {', '} else if (compactable) {',
+    ' && !(mesh != runtime.cluster_meshes.end() && (mesh->second.failed || runtime.frame < mesh->second.ask_frame) && mesh->second.rewritten_frame == 0)) {', ') {',
     'sway_answer = MISSING_TREE_SHARE;', 'sway_answer = SCENE_IN;') },
   # q: the first pose read after the sort, which moves the triangles and not their corners.
   @{ Name = 'pose_after_sort'; Cases = 'q'; Texts = @('    std::vector<std::array<float, 3>> positions;', '    dlaa_bridge::SortTriangles(indices, corners); std::vector<std::array<float, 3>> positions;',

@@ -1,5 +1,5 @@
 // Rome II's replaced shaders (src/games/twrome2/shaders) on the GPU.
-// tests.exe <before .cso> <after .cso> <AO before .cso> <AO after .cso>: the water's screen-space reflections 7C9C8ECF
+// tests.exe <before .cso> <after .cso> <AO before .cso> <AO after .cso> <after with 2048 steps .cso>: the water's screen-space reflections 7C9C8ECF
 // (waterreflection00) and the ambient occlusion's resolve 1ED22F9C (ssao01, part 3), the build
 // before this change and the one after it (run.ps1 compiles both with the build's flags), drawn as the game draws it: a
 // full-screen quad over the reflection target (half the display) at the render scale's viewport, its TEXCOORD0 the
@@ -11,7 +11,8 @@
 // 1. 100% (b12 unbound), Reflection Quality 1: after = before, bit for bit, every path. CONTROLs Quality 2 and 0.25
 //    (both marches, over the scene with a field of posts in the lake) differ from 1; the game's quality_factor (c10)
 //    scales Quality; a higher Quality (0.25 - 16) only adds the hierarchical march's hits, and 16 adds some over 4;
-//    each Quality's GPU time.
+//    its steps stop at 1024 (R-665): 16 is 8, bit for bit, and the built shader holds the constant 1024 and no 2048 (a
+//    scene whose rays end sooner would not show the cap; planted: 2048 left in); each Quality's GPU time.
 // 2. 50%: the display 2x, the depth's view in its top-left (the rest 1, far), the scene copy and target 2x, the
 //    viewport the render's half, b12 (0.5, 0.5, 0.5, 0.5): after's view = after at 100% (game's march and rays bit for
 //    bit, the hierarchical march allowed a few pixels: its pyramid has one level more). CONTROLs: before at 50%, after
@@ -507,14 +508,15 @@ static std::vector<std::array<float, 4>> RunAmbient(const std::vector<char>& cod
 }
 
 int main(int argc, char** argv) {
-  if (argc < 5) {
-    std::printf("usage: tests.exe <before .cso> <after .cso> <AO before .cso> <AO after .cso>\n");
+  if (argc < 6) {
+    std::printf("usage: tests.exe <before .cso> <after .cso> <AO before .cso> <AO after .cso> <after with 2048 steps .cso>\n");
     return 2;
   }
   const auto before = ReadFile(argv[1]);
   const auto after = ReadFile(argv[2]);
   const auto ambient_before = ReadFile(argv[3]);
   const auto ambient_after = ReadFile(argv[4]);
+  const auto planted = ReadFile(argv[5]);
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1,
                                D3D11_SDK_VERSION, &device, nullptr, &context))) {
@@ -558,13 +560,13 @@ int main(int argc, char** argv) {
   }
   // Reflection Quality over the scene with posts: Quality 2 and 0.25 each differ from 1 on more than 0.5% of the pixels.
   // The game's march: finer steps move its hits. The hierarchical march: its only knob is FidelityFX SSSR's
-  // max_traversal_intersections (128 x Quality, 32 - 2048), as AMD's sample exposes it; on open water and the wall its
+  // max_traversal_intersections (128 x Quality, 32 - 1024), as AMD's sample exposes it; on open water and the wall its
   // rays end within 32 steps (R-665: 0 / 18 pixels, no CONTROL). A ray grazing a post's edge (the mirrored rays run
-  // along the screen's verticals, as the posts' edges do) steps at the finest levels, 32 - 2048 steps. The baseline is
+  // along the screen's verticals, as the posts' edges do) steps at the finest levels, 32 - 1024 steps. The baseline is
   // after at 1, not before: over the posts the build before X26 (9d5f27a89) took a capped ray's end as a hit, so part 1
   // leaves the posts out. The game's quality_factor (c10) 2 at Quality 1 is Quality 2, bit for bit. The hierarchical
   // march: a higher cap only adds hits, so every pixel that differs from the next lower Quality is a miss (all 0) there;
-  // the slider's whole range works (16 adds hits over 4, whose 512 steps were the old cap). Each Quality's GPU time.
+  // the slider's range works up to 8 (16 adds hits over 4, whose 512 steps were the old cap). Each Quality's GPU time.
   const auto hits_lost = [](const std::vector<std::array<float, 4>>& lower,
                             const std::vector<std::array<float, 4>>& higher) {
     int count = 0;
@@ -607,7 +609,23 @@ int main(int argc, char** argv) {
       const int differ_16 = Differ(views[5], views[3]);
       std::printf("%s, Quality 16 vs 4: %d differ\n", name, differ_16);
       CHECK(differ_16 > 0, "%s: Reflection Quality above 4", name);
+      const int past_cap = Differ(views[5], views[4]);
+      std::printf("%s, Quality 16 vs 8: %d differ (both 1024 steps)\n", name, past_cap);
+      CHECK(past_cap == 0, "%s: Reflection Quality stops at 1024 steps", name);
     }
+  }
+  // The cap in the shader's own code, and in the planted fault's.
+  {
+    const auto holds = [](const std::vector<char>& cso, const char* constant) {
+      ComPtr<ID3DBlob> text;
+      if (FAILED(D3DDisassemble(cso.data(), cso.size(), 0, nullptr, &text))) return false;
+      return std::string(static_cast<const char*>(text->GetBufferPointer()), text->GetBufferSize()).find(constant) != std::string::npos;
+    };
+    const auto stops_at_1024 = [&holds](const std::vector<char>& cso) { return holds(cso, "l(1024.000000)") && !holds(cso, "l(2048.000000)"); };
+    const bool planted_seen = holds(planted, "l(2048.000000)") && !stops_at_1024(planted);
+    std::printf("hierarchical march, the cap in the code: %s; planted 2048: %s\n", stops_at_1024(after) ? "1024" : "not 1024", planted_seen ? "killed" : "NOT KILLED");
+    CHECK(stops_at_1024(after), "the cap of 1024 steps");
+    CHECK(planted_seen, "planted: 2048 steps left in");
   }
   // Part 3: the HBAO resolve under the rays' AO.
   {

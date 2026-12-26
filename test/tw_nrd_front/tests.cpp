@@ -22,7 +22,7 @@
 //    the surface's other side to the camera's (a sail or leaf seen from behind) [NV: NRD-Sample RaytracingShared.hlsli:591],
 //    not one bent past the edge (grass); BOUNCE and REFLECT hand it as the paths' rays took it.
 //    "open share": the trace's flags at Faster AO: the sun's normal is the G-buffer's, the ambient's the depth's, as its rays'.
-//    roughness: REFLECT the traced lobe's linear roughness, sqrt(alpha), at every guide value (below MIRROR_ROUGHNESS too).
+//    roughness: REFLECT the traced lobe's linear roughness, sqrt(alpha), at every guide value (a mirror's too).
 //    penumbra, translucency, radiance, hit distance: NRD's own packing worked out here [NV: NRD 8f54396 NRD.hlsli:438-445,
 //    :574-579, :800-876], at the campaign's A too (3 m of 25 m units).
 //    signal: the AO's R16 one as the trace wrote it with PATH_AO_SIGNAL, else twice the R8 `ambient`.
@@ -33,7 +33,8 @@
 //    both, a path that met nothing (65504 m), light and distances not finite, no guides, "add" and "pack" on and off, the target
 //    apart, a rect smaller than the textures, REBLUR's A 3 and 60, the paths' distance in metres or compressed already
 //    (PAIR_COMPRESSED): the light within 2 steps of a half float (at each packed value), the distance within 0.001,
-//    the raw forms the same light and metres. The finish over the front's own output (no denoiser between: arm A7): the paths'
+//    the raw forms the same light and metres. A pixel whose paths left w 0 (no base colour) has metal's id, and lies beyond NRD's range
+//    where the frame has no shine to clean. The finish over the front's own output (no denoiser between: arm A7): the paths'
 //    light and the torches' matte light within 4 half steps of the brightest channel, the torch texture (both its formats)
 //    within one step of R11G11B10 beside that; 0 there at the sky and without a light model; what a frame does not hold
 //    stays as it was; the bounce's w as rt_nrd_finish.hlsl says.
@@ -69,6 +70,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <map>
 #include <string>
@@ -618,6 +620,15 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> lane_rough_texture = filled(DXGI_FORMAT_R32_FLOAT, lane_rough.data(), 4);
   const ComPtr<ID3D12Resource> lane_rays_texture = filled(DXGI_FORMAT_R32G32_FLOAT, lane_rays.data(), 8);
   const ComPtr<ID3D12Resource> lane_light_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_light.data(), 16);
+  // The Light Bounce as the paths leave it: the camera's distance in w. And with texels between that have no base colour: light 0, w 0.
+  const auto colourless = [](size_t index) { return index % 5u == 2u; };
+  std::vector<std::array<float, 4>> lane_bounce = lane_light;
+  for (size_t index = 0; index < lane_bounce.size(); ++index) lane_bounce[index][3] = positions[index][3];
+  const ComPtr<ID3D12Resource> lane_bounce_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_bounce.data(), 16);
+  for (size_t index = 0; index < lane_bounce.size(); ++index) {
+    if (colourless(index)) lane_bounce[index] = {};
+  }
+  const ComPtr<ID3D12Resource> lane_colourless_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_bounce.data(), 16);
   const ComPtr<ID3D12Resource> lane_hit_texture = filled(DXGI_FORMAT_R32_FLOAT, lane_hit.data(), 4);
   const ComPtr<ID3D12Resource> lane_ambient_texture = filled(DXGI_FORMAT_R8_UNORM, lane_ambient.data(), 1);
   const ComPtr<ID3D12Resource> lane_tint_texture = filled(DXGI_FORMAT_R8G8B8A8_UNORM, lane_tint.data(), 4);
@@ -664,9 +675,10 @@ int main(int argc, char** argv) {
   };
   // Surface texels, up to the camera's far plane, where a depth buffer ends: the test's plane goes on to 5e7 m at its horizon,
   // where the depth's normal is noise. `faces`: the pass had the drawn triangles' own normals.
-  const auto expect_normal = [&](const std::string& row, const std::vector<uint32_t>& packed, bool guides, bool turned, bool faces = false) {
+  const auto expect_normal = [&](const std::string& row, const std::vector<uint32_t>& packed, bool guides, bool turned, bool faces = false,
+                                 const std::function<bool(size_t)>& judged_apart = [](size_t) { return false; }) {
     expect(row, [&](size_t index) {
-      if (positions[index][3] <= 0.f || view_z[index] > far_z) return false;
+      if (positions[index][3] <= 0.f || view_z[index] > far_z || judged_apart(index)) return false;
       const std::array<float, 4> found = decoded(packed[index]);
       const Vec3 guide = {lane_normal[index][0], lane_normal[index][1], lane_normal[index][2]};
       const Vec3 own = (faces && Dot(lane_face[index], lane_face[index]) > 0.f) ? lane_face[index] : plane_normal;
@@ -679,7 +691,7 @@ int main(int argc, char** argv) {
     });
     // Its material as NRD reads it back [NV: NRD.hlsli NRD_FrontEnd_UnpackNormalAndRoughness, the two alpha bits x 3], without the light's bits and the no-shine mark; the sky's 0.
     expect(row + "_id", [&](size_t index) {
-      return static_cast<float>(packed[index] >> 30) != ((guides && positions[index][3] > 0.f) ? std::fmod(lane_normal[index][3], GUIDE_LIT_BEHIND) : 0.f);
+      return !judged_apart(index) && static_cast<float>(packed[index] >> 30) != ((guides && positions[index][3] > 0.f) ? std::fmod(lane_normal[index][3], GUIDE_LIT_BEHIND) : 0.f);
     });
   };
   // NRD's radiance and hit distance packed; `a`: the hit distance's constant part, below 0: the lane's distance is compressed
@@ -858,8 +870,17 @@ int main(int argc, char** argv) {
     if (open_share) continue;  // the trace's bit: the other fronts' requests never hold it
     const float reblur_a = guides ? 0.12f : 0.f;  // the campaign's 3 m; none sent: 3
     std::map<std::string, ID3D12Resource*> bounce_lane = lane_inputs;
+    bounce_lane["bounce"] = lane_colourless_texture.Get();
+    const Result bounce_colourless = run({L"NRD_FRONT_BOUNCE"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
+    bounce_lane["bounce"] = lane_bounce_texture.Get();
     const Result bounce_result = run({L"NRD_FRONT_BOUNCE"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
-    CHECK(bounce_result.ran);
+    CHECK(bounce_result.ran && bounce_colourless.ran);
+    // A texel without a base colour lies beyond NRD's range with light 0; the ones between are as without it.
+    expect(with + "BOUNCE.colourless", [&](size_t index) {
+      if (colourless(index)) return bounce_colourless.view_z[index] != SKY_VIEW_Z || bounce_colourless.signal[index] != std::array<float, 4>{};
+      return bounce_colourless.view_z[index] != bounce_result.view_z[index] || bounce_colourless.signal[index] != bounce_result.signal[index]
+             || bounce_colourless.normal_roughness[index] != bounce_result.normal_roughness[index];
+    });
     expect_depth(with + "BOUNCE.view_z", bounce_result.view_z);
     expect_normal(with + "BOUNCE.normal", bounce_result.normal_roughness, guides, false);
     expect_radiance(with + "BOUNCE", bounce_result, guides ? 0.12f : 3.f, [](size_t) { return 1.f; });
@@ -1094,7 +1115,7 @@ int main(int argc, char** argv) {
     using Half4 = std::array<uint16_t, 4>;
     using namespace twattila::dlaa_helper;
     constexpr uint32_t TORCHES = PAIR_TORCHES, PATHS = PAIR_PATHS, PATHS_SHINE = PAIR_PATHS_SHINE, GUIDES = PAIR_GUIDES, ADD = PAIR_ADD, PACK = PAIR_PACK,
-                       R11G11B10 = PAIR_R11G11B10, COMPRESSED = PAIR_COMPRESSED;
+                       R11G11B10 = PAIR_R11G11B10, COMPRESSED = PAIR_COMPRESSED, SQUARED_LOBE = PAIR_SQUARED_LOBE;
     constexpr float FAR_AWAY = 65504.f;
     std::vector<Half4> torch_raw(WIDTH * HEIGHT), shine_raw(WIDTH * HEIGHT), paths_raw(WIDTH * HEIGHT);
     std::vector<float> metres(WIDTH * HEIGHT);
@@ -1191,7 +1212,7 @@ int main(int argc, char** argv) {
       float a;
       bool apart;
     };
-    const std::array<Case, 18> cases = {{
+    const std::array<Case, 19> cases = {{
         {"both", TORCHES | PATHS | GUIDES | ADD | PACK, 1.f, 3.f, false},
         {"both_half", TORCHES | PATHS | GUIDES | ADD | PACK, 0.5f, 60.f, false},
         {"both_four", TORCHES | PATHS | GUIDES | ADD | PACK, 4.f, 3.f, false},
@@ -1210,6 +1231,7 @@ int main(int argc, char** argv) {
         {"both_compressed", TORCHES | PATHS | GUIDES | ADD | PACK | COMPRESSED, 1.f, 3.f, false},
         {"paths_shine_compressed", PATHS | PATHS_SHINE | GUIDES | ADD | PACK | COMPRESSED, 1.f, 3.f, false},
         {"no_pack_compressed", TORCHES | PATHS | GUIDES | ADD | COMPRESSED, 0.5f, 3.f, false},
+        {"squared_lobe", TORCHES | PATHS | GUIDES | ADD | PACK | SQUARED_LOBE, 1.f, 3.f, false},
     }};
     for (const Case& one : cases) {
       const std::string row = std::string("PAIR.") + one.name;
@@ -1217,8 +1239,13 @@ int main(int argc, char** argv) {
       CHECK(front(one.flags, one.strength, one.a, one.apart, &made));
       const bool pack = (one.flags & PACK) != 0;
       const bool guides = (one.flags & GUIDES) != 0;
+      // Never under the lobes' narrowest (rr_specular.hlsli ReflectAlphaOf).
+      const float least = ((one.flags & SQUARED_LOBE) != 0) ? 0.04f : 0.08f;
       const bool added = (one.flags & (TORCHES | ADD)) == (TORCHES | ADD);
       const bool shine_held = added || (one.flags & PATHS_SHINE) != 0;
+      // No base colour (the paths' w 0): metal's id; and with nothing beside the paths beyond NRD's range, light 0.
+      const auto uncoloured = [&](size_t index) { return pack && (one.flags & PATHS) != 0 && positions[index][3] > 0.f && index % 23 == 0; };
+      const auto there = [&](size_t index) { return positions[index][3] > 0.f && !(uncoloured(index) && (one.flags & (TORCHES | PATHS_SHINE)) == 0); };
       const auto same_light = [&](const Half4& found, const std::array<float, 3>& light) {
         const std::array<float, 3> packed = {(light[0] * 0.25f) + (light[1] * 0.5f) + (light[2] * 0.25f), (light[0] - light[2]) * 0.5f,
                                              (light[1] * 0.5f) - ((light[0] + light[2]) * 0.25f)};
@@ -1230,7 +1257,7 @@ int main(int argc, char** argv) {
         return same;
       };
       expect(row + ".matte", [&](size_t index) {
-        const std::array<float, 3> light = (positions[index][3] > 0.f) ? matte_of(index, one.flags, one.strength) : std::array<float, 3>{};
+        const std::array<float, 3> light = there(index) ? matte_of(index, one.flags, one.strength) : std::array<float, 3>{};
         return !same_light(made.diffuse[index], light);
       });
       expect(row + ".shine", [&](size_t index) {
@@ -1240,7 +1267,7 @@ int main(int argc, char** argv) {
       });
       expect(row + ".matte_distance", [&](size_t index) {
         const float found = half_of(made.diffuse[index][3]);
-        if (positions[index][3] <= 0.f) return found != 0.f;
+        if (!there(index)) return found != 0.f;
         const float paths_metres = ((one.flags & PATHS) != 0) ? path_metres(index) : 0.f;
         const float plain_metres = (paths_metres > 0.f || !added) ? paths_metres : torch(index, 3);
         // Metres out of a compressed distance: near 2 its float keeps fewer digits of them (at 65504 m a thousandth).
@@ -1261,17 +1288,20 @@ int main(int argc, char** argv) {
         float shine_metres = there ? shine(index, 3) : 0.f;
         if (!pack) return !(std::abs(found - shine_metres) <= half_step(shine_metres));
         if (there && (one.flags & PATHS_SHINE) != 0 && path_metres(index) > 0.f) shine_metres = path_metres(index);
-        return !(std::abs(found - normalized(index, shine_metres, one.a, guides ? std::max(lane_rough[index], 0.08f) : 1.f)) <= 1e-3f);
+        return !(std::abs(found - normalized(index, shine_metres, one.a, guides ? std::max(lane_rough[index], least) : 1.f)) <= 1e-3f);
       });
       if (!pack) {
         expect(row + ".view_untouched", [&](size_t index) { return made.result.view_z[index] != 0.f || made.result.normal_roughness[index] != 0u; });
         continue;
       }
-      expect_depth(row + ".view_z", made.result.view_z);
-      expect_normal(row + ".normal", made.result.normal_roughness, guides, false);
+      expect(row + ".view_z", [&](size_t index) {
+        const float expected = there(index) ? view_z[index] : SKY_VIEW_Z;
+        return !(std::abs(made.result.view_z[index] - expected) <= 2e-5f * expected);
+      });
+      expect_normal(row + ".normal", made.result.normal_roughness, guides, false, false, uncoloured);
+      expect(row + ".colourless_id", [&](size_t index) { return uncoloured(index) && (made.result.normal_roughness[index] >> 30) != (there(index) ? 1u : 0u); });
       expect(row + ".roughness", [&](size_t index) {
-        // Never under the lobes' narrowest (rr_specular.hlsli LEAST_REFLECT_ALPHA).
-        const float expected = (guides && positions[index][3] > 0.f) ? std::max(lane_rough[index], 0.08f) : 1.f;
+        const float expected = (guides && there(index)) ? std::max(lane_rough[index], least) : 1.f;
         return !(std::abs(decoded(made.result.normal_roughness[index])[3] - expected) <= 1.01f / 511.f);
       });
     }
@@ -1310,6 +1340,8 @@ int main(int argc, char** argv) {
       const std::string row = std::string("PAIR_FINISH.") + one.name;
       Front made;
       CHECK(front(one.flags, one.strength, one.a, false, &made));
+      // The front left it out (no base colour, no shine in the frame): its bounce stays as it was.
+      const auto left_out = [&](size_t index) { return (one.flags & PATHS) != 0 && (one.flags & (TORCHES | PATHS_SHINE)) == 0 && index % 23 == 0; };
       const bool in_11_bits = (one.flags & R11G11B10) != 0;
       constexpr float BEFORE = 0.25f;  // what stood in the torch texture
       std::vector<Half4> light(WIDTH * HEIGHT, Half4{XMConvertFloatToHalf(BEFORE), XMConvertFloatToHalf(BEFORE), XMConvertFloatToHalf(BEFORE), 0});
@@ -1356,7 +1388,7 @@ int main(int argc, char** argv) {
         return !same;
       });
       expect(row + ".bounce", [&](size_t index) {
-        if ((one.flags & PATHS) == 0 || !finished(index)) return std::memcmp(bounced[index].data(), paths_raw[index].data(), 6) != 0;
+        if ((one.flags & PATHS) == 0 || !finished(index) || left_out(index)) return std::memcmp(bounced[index].data(), paths_raw[index].data(), 6) != 0;
         const std::array<float, 3> matte = matte_of(index, one.flags, one.strength);
         const float brightest = std::max({matte[0], matte[1], matte[2]}) / one.strength;
         bool same = true;
@@ -1453,7 +1485,7 @@ int main(int argc, char** argv) {
       const Vec3 view = Normalize(Add(camera, {-positions[index][0], -positions[index][1], -positions[index][2]}));
       const Vec3 guide = {lane_normal[index][0], lane_normal[index][1], lane_normal[index][2]};
       const double across = (Dot(guide, guide) > 0.f) ? std::abs(static_cast<double>(Dot(Normalize(guide), view))) : 1.0;
-      const double rough = squared ? std::max(static_cast<double>(lane_rough[index]), 0.08) : static_cast<double>(lobe_roughness(lane_rough[index]));
+      const double rough = squared ? std::max(static_cast<double>(lane_rough[index]), 0.04) : static_cast<double>(lobe_roughness(lane_rough[index]));
       const double m = std::min(rough * rough, 1.0);
       const auto row = [](double a, double b, double c, const std::array<double, 3>& by) { return (a * by[0]) + (b * by[1]) + (c * by[2]); };
       const std::array<double, 3> cubed = {1.0, across, across * across * across};

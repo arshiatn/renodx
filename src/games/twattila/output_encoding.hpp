@@ -18,6 +18,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <include/reshade.hpp>
 
@@ -48,11 +49,13 @@ struct Config {
   // The HDR output of a setting other than SDR. Null: scRGB where chosen, else HDR10 (Auto: Encoding).
   int (*hdr_encoding)(int setting) = nullptr;
   // The game's SDR preset: a player's first start (no look rows saved yet) on a display without HDR takes it. Null: none.
+  // Also what preset Off shows, with preset_off_rows, unless the add-on hands settings::Use its own function.
   void (*first_start_without_hdr)() = nullptr;
   // The Rendering Mode row's key: a start whose first preset holds no value for it is a first start.
   const char* first_start_key = "tonemapper";
-  // The game's Recommended preset. After a first start without HDR, Auto switches between the two presets when Windows HDR
-  // comes or goes, until the player changes a row (PRESET_SWITCH_KEY). Null: no switch.
+  // The game's preset for HDR: Reset's where the game has an Extended mode, as a first start with HDR (ATN 12-18, R-2351),
+  // else Recommended. After a first start without HDR, Auto switches between the two presets when Windows HDR comes or
+  // goes, until the player changes a row (PRESET_SWITCH_KEY). Null: no switch.
   void (*recommended_preset)() = nullptr;
   // The addon's log prefix.
   const char* log_name = "[Total War]";
@@ -69,6 +72,10 @@ struct Config {
   // The key of a Peak row the game itself keeps at the display's peak: its value is no change by the player, so Auto's preset
   // switch does not count it. Empty: every row counts.
   const char* peak_key = "";
+  // The look rows the SDR preset leaves at a value of ours (a repair of the game's own fault, a smoother edge), at the game's own
+  // for preset Off. A row that only repairs what our upscaler, render scale or another graphics row of ours breaks doesn't belong
+  // here.
+  std::vector<std::pair<std::string, float>> preset_off_rows;
 };
 
 static Config config;
@@ -178,12 +185,18 @@ inline void Configure(const Config& game_config) {
   if (config.first_start_without_hdr != nullptr) {
     float saved_mode = 0.f;
     first_start = !reshade::get_config_value(nullptr, (renodx::utils::settings::global_name + "-preset1").c_str(), config.first_start_key, saved_mode);
+    // The graphics rows (rays, AO, shadows, upscaler) stay the player's (ATN 12-24).
+    renodx::utils::settings::default_on_preset_off = [] {
+      config.first_start_without_hdr();
+      renodx::utils::settings::UpdateSettings(config.preset_off_rows);
+    };
+    renodx::utils::settings::preset_off_tooltip = "Off: the game's own SDR picture at Paper White. The graphics rows stay as you set them.";
   }
   Apply(Encoding(config.setting, {}));
 }
 
 // Auto's preset switch. A player whose first start had Windows HDR on is never given a preset; one whose first start
-// had it off gets the SDR preset, the Recommended one when Windows HDR comes on, the SDR one again when it goes, each
+// had it off gets the SDR preset, the HDR one when Windows HDR comes on, the SDR one again when it goes, each
 // once per change of Windows HDR and only while no row changed since the last. `first_answer`: the session's first.
 inline void SwitchPreset(const WindowsHdr& windows_hdr, int encoding, bool first_answer) {
   if (config.setting != AUTO || config.first_start_without_hdr == nullptr || renodx::utils::settings::IsPresetOff()) return;
@@ -247,10 +260,10 @@ inline void SwitchPreset(const WindowsHdr& windows_hdr, int encoding, bool first
       renodx::utils::log::i(config.log_name, " Output Auto: a row changed since the automatic preset, no automatic preset again.");
     } else if (windows_hdr.known && config.recommended_preset != nullptr && sdr_applied && encoding != SDR) {
       apply(config.recommended_preset, "hdr");
-      renodx::utils::log::i(config.log_name, " Output Auto: Windows HDR on since the SDR preset, the Recommended preset applied.");
+      renodx::utils::log::i(config.log_name, " Output Auto: Windows HDR on since the SDR preset, the HDR preset applied.");
     } else if (windows_hdr.known && config.recommended_preset != nullptr && !sdr_applied && encoding == SDR) {
       apply(config.first_start_without_hdr, "sdr");
-      renodx::utils::log::i(config.log_name, " Output Auto: Windows HDR off since the Recommended preset, the SDR preset applied.");
+      renodx::utils::log::i(config.log_name, " Output Auto: Windows HDR off since the HDR preset, the SDR preset applied.");
     }
   }
 }

@@ -156,6 +156,7 @@ inline ComPtr<ID3D11Resource> depth_texture;
 inline ComPtr<ID3D11ShaderResourceView> depth_view;
 
 inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t subobject_count, const reshade::api::pipeline_subobject* subobjects) {
+  if (info->device->get_api() != reshade::api::device_api::d3d11) return;
   for (const auto& identity : info->shader_details) {
     const auto listed = [&](const auto& list) { return std::ranges::find(list, identity.shader_hash) != list.end(); };
     if (listed(VELOCITY_PIXEL_SHADERS) || identity.shader_hash == MOTION_FILL_PS) {
@@ -226,6 +227,7 @@ inline bool VelocityBound(ID3D11DeviceContext* native) {
 
 constexpr auto OnPixelDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!active()) return {};
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || !VelocityBound(native)) return {};
@@ -322,6 +324,7 @@ constexpr auto OnPixelDraw = []<typename Context>(Context& command) -> renodx::u
 // what it writes there already.
 constexpr auto OnGameMotion = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!active()) return {};
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr) return {};
@@ -353,6 +356,7 @@ constexpr auto OnGameMotion = []<typename Context>(Context& command) -> renodx::
 // The copy itself stays as it is: reflections read it.
 constexpr auto OnMotionFill = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!water_active() || fill_refused.load(std::memory_order_relaxed)) return {};
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr) return {};
@@ -406,6 +410,7 @@ constexpr auto OnMotionFill = []<typename Context>(Context& command) -> renodx::
 constexpr auto OnInstanceLog = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   InstanceLog& log = instance_log;
   if (log.frames.load(std::memory_order_relaxed) > INSTANCE_LOG_FRAMES || !log_details()) return {};
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || !VelocityBound(native)) return {};

@@ -35,7 +35,7 @@
 //     for bit (in the second case its own, untouched). A refusal is for that buffer alone; a resize or a lost device leaves no
 //     twin, refusal, material plane, blend note or reference to a texture of ours or the game's. The path-traced torches ask for
 //     it as a sun draw does (12-23), with the Light Bounce off and none of its objects made.
-//  9. (the NVIDIA check, 12-22) The RT/PT preset's bounce rays reach 1000 m (RTXPT RTGI.hlsl:108 TMax).
+//  9. (the NVIDIA check, 12-22) The RT/PT preset's bounce rays end nowhere (RTXPT IndirectPathTracer.hlsl:93 TMax; since 12-25, 1000 m before).
 // 10. (12-22, R-2610; written before its data) Each lighting model's diffuse colour: every sun shader of the table, the game's own
 //     bytes, drawn under a black sun and a grey ambient (no environment specular, sky sheen or overlay; HDR on and off; the _ms
 //     ones on 4 samples), gives light_bounce.hlsli's colour for that model x the game's ambient scale within 1e-5 at every channel
@@ -59,7 +59,9 @@
 //     dark: its own plane lights nothing of itself, the nearer part faces away from it.
 // 15. (12-23, R-2898) The rays' bounce at Full with NRD on: after three frames of independent noise the frame shows this frame's
 //     trace bit for bit, with a history share of 0.95 asked for (NRD-Sample Composition.cs.hlsl:74: one load of the denoised light).
-//     Without NRD, and at Half, the resolve's average over frames stays: most texels differ from the trace.
+//     Without NRD, and at Half, the resolve's average over frames stays: most texels differ from the trace. The rays gone for a frame behind
+//     such a bounce: the screen-space trace bit for bit and none of its blocks left to the history, with that share and Checkerboard asked
+//     for; the rays back, and the paths' sky beginning in their bounce (held): that bounce alone.
 // 16. (12-23, R-2899) The prepared light of a texel with a surface in its block is the mean of those surfaces, at Half and at
 //     Quarter, whether or not its own place (the block's first pixel) is the sky, within 3.2 % (its 10-bit channel's largest
 //     step), with a sky ten times as bright in 3 of 10 pixels.
@@ -81,6 +83,7 @@
 //     line often misses the nearer part, or its thin body falls between two sectors), so the 4 of 10 were out of reach. With four: the
 //     same 4 of 10, and the number a second writing of the trace works out for this scene, 138 and 150 of 192, within 28 (five standard
 //     deviations over the random normals).
+//     Where nothing is drawn (12-25) the planes hold the sky's own depth value whatever the mark, by which the trace leaves it out.
 // 20. (12-25, OLD36 S1; the bars of 20 to 22 written before their data) The samples' planes and the Denoiser's target are made by the first
 //     frame that draws them: none while the rays trace the bounce with NRD behind it; both in the next frame with the screen-space trace and
 //     the Denoiser. With no memory for them that trace lights most texels all the same; each is asked for once, again 60 frames later and
@@ -88,8 +91,21 @@
 // 21. (12-25, OLD52 S1) Bar 16 with the game's MSAA: the module's prepare for it, over the same depths with four samples.
 // 22. (12-25, OLD36 S2) Below 100 % (a view of 58 %) the levels hold the view's part, its last, partly covered texel too, and nothing past
 //     it is written.
-// Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
-// tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
+// 23. (12-25; written before its data) The campaign's painted overlay (light_bounce_overlay.hlsli), through OnSunDraw, per draw and by the
+//     composite, whichever of the run's draws has it: the added light alone is the one without an overlay x the overlay's alpha on the
+//     ground (flag bit 0) above height 0.001, within 1e-5 of it, and x 1 at every other pixel and on the other draw's; at least a tenth
+//     of the lit pixels change. The same with an overlay of the display's size at half the render scale, its view's part read. An alpha
+//     of 1 everywhere, a 1 x 1 texture, an empty slot or no constants: the bytes without an overlay. Its constants written after the
+//     run's last draw change nothing. A second draw with an overlay ends the run, each takes its own; so does one that ends a run
+//     without any. After a sun draw the pixel
+//     stage's t53, s15 and b8, after the composite the compute stage's, are the game's. (The game's own shaders as the truth:
+//     test/tw_painted_overlay.)
+// 24. (12-25, R-2965; written before any number) The history follows what moves on its own: moving.hpp, its rows W1 to W15 and T13.
+// 25. (12-25, R-745; written before any number) One march for GT-VBAO and this bounce: moving.hpp, its rows T4 to T11 and those with an o.
+// Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there); those of the
+// history's test in each of its callers: run.ps1 -Callers (this test as it is, one shader exchanged).
+// tests.exe <repository root> <the game's shader dump> [moving [<row> | debug | callers=<folder>]]: all, or bars 24 and 25 (one of their rows; the
+// folder's planted builds); exit 0 = every bar holds.
 
 #define RENODX_TW_TRACED_GI_FORM
 #define ImTextureID ImU64
@@ -111,13 +127,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
+#include <optional>
 #include <random>
 #include <regex>
 #include <span>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -521,6 +541,13 @@ Scene MakeScene(const SceneOptions& options) {
   return scene;
 }
 
+// A sun draw's painted overlay at the slots its row names (t6, s8 and b4: B6DA03C5's); a null: that slot empty.
+struct Overlay {
+  ID3D11ShaderResourceView* view = nullptr;
+  ID3D11SamplerState* sampler = nullptr;
+  ID3D11Buffer* constants = nullptr;
+};
+
 // One sun draw of a frame.
 struct Sun {
   UINT reference = 1;
@@ -535,6 +562,7 @@ struct Sun {
   bool black = false;
   float rule = 0.f;  // SunDraw::diffuse_rule
   bool standard = false;
+  const Overlay* overlay = nullptr;  // null: its row names none
 };
 constexpr Sun SLM = {.reference = 1};
 constexpr Sun SKINLM = {.reference = 3, .rule = 1.f};
@@ -551,6 +579,9 @@ void SetFrame(const Scene& scene, const Texture& light) {
   context->VSSetShader(shaders.full_screen.Get(), nullptr, 0);
   context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), scene.dsv.Get());
 }
+
+// What another hook of the add-on does at the draw first (bar 25).
+std::function<void(const bounce::SunDraw&)> before_sun_draw;
 
 // The game's sun draw as the add-on's callback sees it: the module draws it, or the test does after it (no bypass).
 void DrawSun(const Scene& scene, const Texture& light, const Sun& sun) {
@@ -586,7 +617,16 @@ void DrawSun(const Scene& scene, const Texture& light, const Sun& sun) {
   if (module::composite_form.load() == module::FORM_COMPOSITE) {
     twattila::material_id::Write(context.Get(), device.Get(), scene.depth_view.Get(), {scene.view_width, scene.view_height});
   }
-  const bounce::SunDraw row = {.standard = sun.standard, .gbuffer_slot = 0, .camera_slot = 0, .diffuse_rule = sun.rule};
+  bounce::SunDraw row = {.standard = sun.standard, .gbuffer_slot = 0, .camera_slot = 0, .diffuse_rule = sun.rule};
+  if (sun.overlay != nullptr) {
+    row.overlay_slot = 6;
+    row.overlay_sampler_slot = 8;
+    row.overlay_constants_slot = 4;
+    context->PSSetShaderResources(row.overlay_slot, 1, &sun.overlay->view);
+    context->PSSetSamplers(row.overlay_sampler_slot, 1, &sun.overlay->sampler);
+    context->PSSetConstantBuffers(row.overlay_constants_slot, 1, &sun.overlay->constants);
+  }
+  if (before_sun_draw) before_sun_draw(row);
   action::CommandContext<action::DrawArguments> command = {.cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &row};
   if (!bounce::OnSunDraw.template operator()<bounce::SunDraw>(command).bypass) context->Draw(3, 0);
 }
@@ -1458,8 +1498,8 @@ void Twin() {
   };
   // A present: `seen` the game's own light buffer the frame's sun draws went to.
   const auto present = [&](ID3D11Texture2D* seen) {
-    runtime.light_seen = seen;
-    runtime.light_device = device;
+    module::seen_light.light = seen;
+    module::seen_light.device = device;
     bounce::Update(nullptr, {});
   };
   constexpr Float4 LATER = {2.5f, 0.375f, 6.f, 1.f};
@@ -1560,16 +1600,29 @@ void Twin() {
     const int before_form = module::composite_form.exchange(form);
     context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), nullptr);
     bounce::TorchesJoinLight(context.Get());
-    bounce::Update(nullptr, {});
     const bool asked = form == module::FORM_COMPOSITE;
+    const bool told = module::twin_coming.load();
+    bounce::Update(nullptr, {});
+    Bar(8, told == asked && !module::twin_coming.load(), "a twin that comes is told from the light's draw to the present");
     ComPtr<ID3D11RenderTargetView> bound;
     context->OMGetRenderTargets(1, &bound, nullptr);
-    Bar(8, (runtime.twin.texture == clone.texture) == asked && !runtime.twin.refused && !runtime.objects.device && !runtime.light_device
+    Bar(8, (runtime.twin.texture == clone.texture) == asked && !runtime.twin.refused && !runtime.objects.device && !module::seen_light.device
                && bound == (asked ? clone.rtv : light.rtv) && all(read_again(asked ? clone : light), LATER),
         asked ? "the Light Bounce off, the torches' light: the twin on, with the light" : "per draw: the torches ask for no twin");
     context->OMSetRenderTargets(1, clone.rtv.GetAddressOf(), nullptr);
     bounce::TorchesJoinLight(context.Get());
-    Bar(8, runtime.light_seen == nullptr, "torches into the twin: nothing new asked");
+    Bar(8, module::seen_light.light == nullptr && !module::twin_coming.load(), "torches into the twin: nothing new asked");
+    if (asked) {
+      const module::LightTwin twin = std::exchange(runtime.twin, {.original = light.texture.Get(), .refused = true});
+      module::seen_light.refused = light.texture.Get();  // as Update leaves it
+      context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), nullptr);
+      bounce::TorchesJoinLight(context.Get());
+      Bar(8, !module::twin_coming.load(), "a refused light buffer: no twin to wait for");
+      runtime.twin = twin;
+      module::seen_light.light = nullptr;
+      module::seen_light.device.Reset();
+      module::seen_light.refused = nullptr;
+    }
     module::composite_form.store(before_form);
   }
   context->ClearState();
@@ -1776,7 +1829,10 @@ void Faces() {
   const auto lit = [](const std::vector<Half4>& texels) { return std::ranges::count_if(texels, [](const Half4& texel) { return Un(texel[0]) > 0.f; }); };
 
   const auto off = TraceFrame(scene, light, current.Get(), 1.f, 1.f, false);
-  Need(objects.prepared_planes.texture != nullptr, "the planes");
+  if (objects.prepared_planes.texture == nullptr) {
+    Bar(14, false, "off: no planes made");
+    return;
+  }
   const auto geometry_levels = LevelsFrom(LevelOf(objects.prepared_geometry, 0));
   const size_t off_apart = differ(off, drawn(objects.prepared_planes, objects.prepared_geometry));
   Bar(14, off_apart == 0 && lit(off) * 2 > static_cast<ptrdiff_t>(off.size()),
@@ -1955,22 +2011,49 @@ void Plants() {
       Bar(19, right, Text("%d sample(s): texels of the farther part with light, of %zu near the step under a plant's mark (138 and 150 +- 28), of all under another:%s", count, judged, told.c_str()));
     }
   }
+  // The marks over a picture with holes: 3 of 10 pixels are the sky.
+  const Scene open = MakeScene({.width = 1024, .height = 768, .scale = 2, .sky = true, .stencils = MARKED_STENCILS});
+  TraceFrame(open, Make(open.width, open.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS), ReachingCamera(open).Get(), 0.4f, 4.f, true);
+  const auto planes = LevelOf(objects.prepared_planes, 0);
+  const auto depths = Read<uint32_t>(open.depth.texture.Get());
+  std::array<size_t, 2> marked = {};  // under a plant's mark: surfaces, sky
+  std::array<size_t, 2> wrong = {};
+  for (size_t index = 0; index < planes.size(); ++index) {
+    const size_t pixel = ((index / (open.width / 2)) * 2 * open.width) + ((index % (open.width / 2)) * 2);
+    if (open.stencil[pixel] != 0x11 && open.stencil[pixel] != 0x51) continue;
+    const bool sky = (depths[pixel] & 0xFFFFFFu) == 0xFFFFFFu;
+    ++marked[sky ? 1 : 0];
+    wrong[sky ? 1 : 0] += (sky ? planes[index][0] == std::bit_cast<uint32_t>(1.f) : (planes[index][0] & 0x80000000u) != 0) ? 0 : 1;
+  }
+  Bar(19, marked[0] > 10000 && marked[1] > 10000 && wrong[0] == 0 && wrong[1] == 0,
+      Text("under a plant's mark: %zu of %zu surfaces without the sign, %zu of %zu sky texels without the sky's own value", wrong[0], marked[0], wrong[1], marked[1]));
   module::runtime.settings.backface = 0.f;
 }
 
 // ---- 15. NRD's finished bounce ----
 std::vector<Half4> rays_bounce;  // what the made-up rays give (Finished)
+bool rays_miss = false;
+bool rays_held = false;  // the paths' sky begins in their bounce: this frame shows the last one's
+bool host_forgets = false;  // what the module says of its history (SunDraw::forgets_rays)
 void Finished() {
   auto& runtime = module::runtime;
   auto& objects = runtime.objects;
   auto& bridge = twattila::dlaa_bridge::bridge;
-  module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced, bool, bool* held) {
+  module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced, bool, bool* held,
+                                    const twattila::torch_pair::SunDraw& draw) {
+    host_forgets = draw.forgets_rays;
+    if (rays_miss) return false;
     D3D11_TEXTURE2D_DESC desc;
     traced->GetDesc(&desc);
     native->UpdateSubresource(traced, 0, nullptr, rays_bounce.data(), desc.Width * 8, 0);
-    *held = false;
+    *held = rays_held;
     return true;
   });
+  const auto new_noise = [] {
+    for (Half4& texel : rays_bounce) {
+      for (size_t channel = 0; channel < 3; ++channel) texel[channel] = packed::XMConvertFloatToHalf(Uniform(0.02f, 1.f));
+    }
+  };
   struct Route {
     const char* name;
     bool nrd;
@@ -1989,9 +2072,7 @@ void Finished() {
     for (int frame = 0; frame < 3; ++frame) {
       ++runtime.frame;
       runtime.settings.history = module::HISTORY_SHARE;  // as Update asks for it every frame
-      for (Half4& texel : rays_bounce) {
-        for (size_t channel = 0; channel < 3; ++channel) texel[channel] = packed::XMConvertFloatToHalf(Uniform(0.02f, 1.f));
-      }
+      new_noise();
       twattila::material_id::state = {};
       SetFrame(scene, light);
       Sun sun = ALL;
@@ -2004,6 +2085,40 @@ void Finished() {
     for (size_t index = 0; index < shown.size(); ++index) apart += shown[index] != rays_bounce[index] ? 1 : 0;
     Bar(15, objects.traced_rays && (route.finished ? apart == 0 : apart * 2 > shown.size()),
         Text("%s: %zu of %zu texels off the rays' bounce after three frames (%s)", route.name, apart, shown.size(), route.finished ? "none wanted" : "averaged: most wanted"));
+    Bar(15, host_forgets == route.nrd, Text("%s: the module says its history %s the rays' bounce", route.name, host_forgets ? "forgets" : "keeps"));
+    if (!route.nrd) continue;
+    // The rays miss the next frame and come back in the one after: the screen-space trace in their place has nothing of their bounce in it,
+    // and theirs then nothing of the stand-in's. Then the paths' sky begins in their bounce: nothing of the one without it.
+    struct Turn {
+      const char* name;
+      bool miss;
+      bool held;
+    };
+    for (const Turn& turn : {Turn{"then a miss", true, false}, Turn{"then traced again", false, false}, Turn{"then with the paths' sky", false, true}}) {
+      rays_miss = turn.miss;
+      rays_held = turn.held;
+      new_noise();
+      ++runtime.frame;
+      runtime.settings.history = module::HISTORY_SHARE;
+      runtime.settings.checkerboard = 1.f;
+      twattila::material_id::state = {};
+      SetFrame(scene, light);
+      Sun sun = ALL;
+      sun.standard = true;
+      sun.camera = current.Get();
+      DrawSun(scene, light, sun);
+      const auto alone = Read<Half4>(objects.traced.texture.Get());
+      const auto resolved = Read<Half4>(objects.history[objects.history_index].texture.Get());
+      size_t mixed = 0;
+      for (size_t index = 0; index < alone.size(); ++index) {
+        // The trace itself copies a Checkerboard block's history, its distance below 0 (light_bounce_trace.hlsli).
+        mixed += (resolved[index] != alone[index] || (alone[index][3] & 0x8000u) != 0u) ? 1 : 0;
+      }
+      Bar(15, objects.traced_rays != turn.miss && mixed == 0,
+          Text("%s, %s: %zu of %zu texels with the last bounce in them (none wanted)", route.name, turn.name, mixed, alone.size()));
+    }
+    rays_held = false;
+    runtime.settings.checkerboard = 0.f;
   }
   module::ray_traced_trace.store(nullptr);
   bridge.nrd_bounce = false;
@@ -2196,7 +2311,7 @@ void OnDemand() {
   const auto there = [&] { return std::pair{objects.prepared_planes.texture != nullptr, objects.denoised.srv != nullptr}; };
 
   rays_bounce.assign(size_t{512} * 384, Half4{0x3800, 0x3800, 0x3800, 0x4500});
-  module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* target, bool, bool* held) {
+  module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* target, bool, bool* held, const twattila::torch_pair::SunDraw&) {
     native->UpdateSubresource(target, 0, nullptr, rays_bounce.data(), 512 * 8, 0);
     *held = false;
     return true;
@@ -2260,7 +2375,10 @@ void LevelsOfTheView() {
     DrawSun(scene, light, sun);
   };
   traced();  // makes the planes
-  Need(objects.prepared_planes.texture != nullptr, "the planes");
+  if (objects.prepared_planes.texture == nullptr) {
+    Bar(22, false, "no planes made");
+    return;
+  }
   // Brighter than any drawn light (the pattern's most is 4).
   constexpr Float4 POISON = {64.f, 64.f, 64.f, 64.f};
   const auto words_of = [&](UINT level) {
@@ -2864,14 +2982,193 @@ void Guides() {
   context->ClearState();
 }
 
+// ---- 23. The campaign's painted overlay ----
+void PaintedOverlays() {
+  auto& share = twattila::view_share::internal::frame_share_x;
+  auto& display_width = twattila::view_share::internal::display_width;
+  auto& display_height = twattila::view_share::internal::display_height;
+  const float game_share = share.load();
+  const std::array<uint32_t, 2> game_display = {display_width.load(), display_height.load()};
+  const D3D11_SAMPLER_DESC nearest = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                      .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                      .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> sampler;
+  Need(SUCCEEDED(device->CreateSamplerState(&nearest, &sampler)), "the overlay's sampler");
+  D3D11_SAMPLER_DESC wrapping = nearest;
+  wrapping.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+  ComPtr<ID3D11SamplerState> game_sampler;
+  Need(SUCCEEDED(device->CreateSamplerState(&wrapping, &game_sampler)), "the game's sampler");
+
+  for (const float render_share : {1.f, 0.5f}) {
+    Scene scene = MakeScene({.render_share = render_share});
+    share.store(render_share < 1.f ? render_share : 0.f);
+    display_width.store(scene.width);
+    display_height.store(scene.height);
+    // Ground at random, and a world whose x and z are the view's plane, its height the depth's: below 0 in the picture's upper third.
+    // Three of four pixels are ground (chosen before the first run, by the count): at half the render scale only 23 of the view's 72 rows
+    // lie above 0 and one of the two draws has the overlay, so with half of the pixels ground 8 % of the lit ones could change at all.
+    std::vector<uint32_t> flags(size_t{scene.width} * scene.height);
+    for (uint32_t& texel : flags) {
+      texel = static_cast<uint32_t>(random());
+      texel |= (texel >> 1) & (1u << 24);
+    }
+    scene.gbuffer[2] = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, flags.data(), 4);
+    scene.camera_values[21 * 4 + 0] = 1.f;
+    scene.camera_values[22 * 4 + 2] = 1.f;
+    scene.camera_values[22 * 4 + 3] = -0.55f;
+    scene.camera_values[23 * 4 + 1] = 1.f;
+    scene.camera_values[24 * 4 + 3] = 1.f;
+    scene.camera = Constants(scene.camera_values.data(), static_cast<UINT>(scene.camera_values.size() * 4));
+    // Projected onto itself: the overlay covers the view (registers: columns). Whole: 8 x 8 texels; at half the render scale a texel a pixel.
+    std::vector<float> projection(4 * 5, 0.f);
+    projection[0 * 4 + 0] = 1.f;
+    projection[1 * 4 + 2] = 1.f;
+    projection[3 * 4 + 3] = 1.f;
+    const auto constants = Constants(projection.data(), static_cast<UINT>(projection.size() * 4));
+    projection[0] = 0.f;
+    const auto other_constants = Constants(projection.data(), static_cast<UINT>(projection.size() * 4));
+    const UINT columns = render_share < 1.f ? scene.width : 8;
+    const UINT rows = render_share < 1.f ? scene.height : 8;
+    struct Painted {
+      std::vector<uint32_t> texels;
+      Texture texture;
+      Overlay bound;
+    };
+    std::array<Painted, 2> painted;
+    for (Painted& one : painted) {
+      one.texels.resize(size_t{columns} * rows);
+      for (uint32_t& texel : one.texels) texel = static_cast<uint32_t>(random());
+      one.texture = Make(columns, rows, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, one.texels.data(), 4);
+      one.bound = {.view = one.texture.srv.Get(), .sampler = sampler.Get(), .constants = constants.Get()};
+    }
+    const auto light_of = [&](std::vector<Sun> suns, int form, const std::function<void(size_t)>& between = {}) {
+      for (Sun& sun : suns) sun.black = true;
+      return Read<Float4>(RunFrame(scene, suns, form, DXGI_FORMAT_R32G32B32A32_FLOAT, between).texture.Get());
+    };
+    // The share of the added light the overlay of the pixel's draw leaves there.
+    const auto kept = [&](const std::vector<Sun>& suns, UINT x, UINT y) {
+      const size_t at = size_t{y} * scene.width + x;
+      if (((flags[at] >> 24) & 1u) == 0u || y <= scene.height / 3) return 1.f;
+      for (const Sun& sun : suns) {
+        if (sun.overlay == nullptr || !Covered(sun, scene.stencil[at])) continue;
+        const Painted& one = painted[sun.overlay == &painted[1].bound ? 1 : 0];
+        const UINT column = render_share < 1.f ? x : x * columns / scene.view_width;
+        const UINT row = render_share < 1.f ? y : y * rows / scene.view_height;
+        return static_cast<float>(one.texels[size_t{row} * columns + column] >> 24) / 255.f;
+      }
+      return 1.f;
+    };
+    Sun slm_painted = SLM;
+    slm_painted.overlay = &painted[0].bound;
+    Sun skin_painted = SKINLM;
+    skin_painted.overlay = &painted[1].bound;
+    const auto plain = light_of({SLM, SKINLM}, module::FORM_TWIN);
+    const auto plain_composite = light_of({SLM, SKINLM}, module::FORM_COMPOSITE);
+    struct Case {
+      const char* name;
+      std::vector<Sun> suns;
+    };
+    const std::vector<Case> cases = {{"on the run's first draw", {slm_painted, SKINLM}},
+                                     {"on its second", {SKINLM, slm_painted}},
+                                     {"on both", {slm_painted, skin_painted}},
+                                     {"on one that ends a run without any", {SLM, slm_painted, SKINLM}}};
+    for (const Case& one : cases) {
+      for (const int form : {module::FORM_TWIN, module::FORM_COMPOSITE}) {
+        // RunFrame ends the last run itself: a run ended by a draw is not counted there, the light says it.
+        const auto light = light_of(one.suns, form);
+        const auto& without = form == module::FORM_TWIN ? plain : plain_composite;
+        double most = 0;
+        size_t lit = 0;
+        size_t changed = 0;
+        for (UINT y = 0; y < scene.view_height; ++y) {
+          for (UINT x = 0; x < scene.view_width; ++x) {
+            const size_t at = size_t{y} * scene.width + x;
+            if (!Covered(SLM, scene.stencil[at]) && !Covered(SKINLM, scene.stencil[at])) continue;
+            const float wanted = kept(one.suns, x, y);
+            ++lit;
+            changed += wanted < 1.f ? 1 : 0;
+            for (size_t channel = 0; channel < 3; ++channel) {
+              const double before = without[at][channel];
+              most = std::max(most, std::abs(light[at][channel] - before * wanted) / std::max(before, 1e-6));
+            }
+          }
+        }
+        Bar(23, most <= 1e-5 && changed * 10 >= lit && lit > 0,
+            Text("share %.2f, %s, %s: %.1e from the light x the overlay's share at most, %zu of %zu lit pixels change", render_share, one.name,
+                 form == module::FORM_TWIN ? "per draw" : "composite", most, changed, lit));
+      }
+    }
+    // Nothing painted.
+    const std::vector<uint32_t> clear(size_t{columns} * rows, 0xFF336699u);
+    const Texture unpainted = Make(columns, rows, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, clear.data(), 4);
+    constexpr uint32_t STAND_IN = 0u;
+    const Texture stand_in = Make(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, &STAND_IN, 4);
+    const std::vector<std::pair<const char*, Overlay>> nothing = {
+        {"an alpha of 1", {unpainted.srv.Get(), sampler.Get(), constants.Get()}},
+        {"the 1 x 1 stand-in", {stand_in.srv.Get(), sampler.Get(), constants.Get()}},
+        {"an empty slot", {nullptr, sampler.Get(), constants.Get()}},
+        {"no constants", {painted[0].texture.srv.Get(), sampler.Get(), nullptr}}};
+    for (const auto& [name, overlay] : nothing) {
+      Sun sun = SLM;
+      sun.overlay = &overlay;
+      Bar(23, light_of({sun, SKINLM}, module::FORM_TWIN) == plain && light_of({sun, SKINLM}, module::FORM_COMPOSITE) == plain_composite,
+          Text("share %.2f, %s: the light without an overlay", render_share, name));
+    }
+    // Its constants written after the run's last draw, as the game may before the run ends.
+    const auto expected = light_of({slm_painted, SKINLM}, module::FORM_COMPOSITE);
+    const auto written = light_of({slm_painted, SKINLM}, module::FORM_COMPOSITE, [&](size_t index) {
+      if (index == 1) context->CopyResource(constants.Get(), other_constants.Get());
+    });
+    Bar(23, written == expected && expected != plain_composite, Text("share %.2f: its constants written after the run's last draw change nothing", render_share));
+    // The slots; the constants hold the other projection from here on, only the state counts.
+    for (const int form : {module::FORM_TWIN, module::FORM_COMPOSITE}) {
+      Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS);
+      SetForm(&light, form);
+      twattila::material_id::Update();
+      SetFrame(scene, light);
+      context->PSSetShaderResources(53, 1, scene.share.srv.GetAddressOf());
+      context->PSSetSamplers(15, 1, game_sampler.GetAddressOf());
+      context->PSSetConstantBuffers(8, 1, scene.camera.GetAddressOf());
+      context->CSSetShaderResources(53, 1, scene.share.srv.GetAddressOf());
+      context->CSSetSamplers(15, 1, game_sampler.GetAddressOf());
+      context->CSSetConstantBuffers(8, 1, scene.camera.GetAddressOf());
+      DrawSun(scene, light, slm_painted);
+      const bool ran = End();
+      std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
+      std::array<ComPtr<ID3D11SamplerState>, 2> samplers;
+      std::array<ComPtr<ID3D11Buffer>, 2> buffers;
+      context->PSGetShaderResources(53, 1, &views[0]);
+      context->PSGetSamplers(15, 1, &samplers[0]);
+      context->PSGetConstantBuffers(8, 1, &buffers[0]);
+      context->CSGetShaderResources(53, 1, &views[1]);
+      context->CSGetSamplers(15, 1, &samplers[1]);
+      context->CSGetConstantBuffers(8, 1, &buffers[1]);
+      bool same = ran == (form == module::FORM_COMPOSITE);
+      for (size_t stage = 0; stage < 2; ++stage) {
+        same = same && views[stage] == scene.share.srv && samplers[stage] == game_sampler && buffers[stage] == scene.camera;
+      }
+      Bar(23, same, Text("share %.2f, %s: t53, s15 and b8 are the game's", render_share, form == module::FORM_TWIN ? "per draw" : "composite"));
+    }
+  }
+  share.store(game_share);
+  display_width.store(game_display[0]);
+  display_height.store(game_display[1]);
+}
+
+#include "moving.hpp"
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash loses no line
-  Need(argc > 2, "tests.exe <repository root> <the game's shader dump>");
+  Need(argc > 2, "tests.exe <repository root> <the game's shader dump> [moving [<row> | debug]]");
+  const bool moving_alone = argc > 3;
+  const std::string moving_row = (argc > 4 ? argv[4] : "");
+  // False where the embed folder is older than the history that follows what moves: every bar would judge the build before.
+  Need(twattila::light_bounce::internal::OWN_MOTION_BUILT, "OWN_MOTION_BUILT: light_bounce_resolve_motion among the embedded shaders");
   const std::string root(argv[1]);
   attila_folder = std::wstring(root.begin(), root.end()) + L"\\src\\games\\twattila\\";
   const auto adapter = tw_test::Adapter();
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_1;
-  Need(adapter && SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)),
+  Need(adapter && SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (moving_row == "debug" ? D3D11_CREATE_DEVICE_DEBUG : 0u), &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)),
        "a D3D11.1 device");
   mock_device.native = device;
   commands.owner = &mock_device;
@@ -2886,6 +3183,14 @@ int main(int argc, char** argv) {
   Need(SUCCEEDED(device->CreateComputeShader(read3->GetBufferPointer(), read3->GetBufferSize(), nullptr, &shaders.read3)), "Read3Cs");
   shaders.references = {Pixel(REFERENCE, "main"), Pixel((std::string("#define SKIN\n") + REFERENCE).c_str(), "main")};
 
+  if (moving_alone) {
+    constexpr std::string_view CALLERS = "callers=";
+    if (moving_row.starts_with(CALLERS)) return moving::FaultyCallers(moving_row.substr(CALLERS.size()));
+    moving::Run(moving_row);
+    Need(device->GetDeviceRemovedReason() == S_OK, "the device");
+    std::printf("%s: %d failed\n", failures == 0 ? "PASS" : "FAIL", failures);
+    return failures == 0 ? 0 : 1;
+  }
   OneTexel();
   Forms();
   NextCommand();
@@ -2899,6 +3204,7 @@ int main(int argc, char** argv) {
   Levels();
   OnDemand();
   LevelsOfTheView();
+  PaintedOverlays();
 
 #if defined(RENODX_NRD_D3D11)
   Nrd();
@@ -2908,8 +3214,8 @@ int main(int argc, char** argv) {
   Plants();  // last: the bars before it keep their random scenes
   // ---- 9. The bounce rays' reach ----
   const auto& preset = twattila::graphics_page::RAYS_PRESET;
-  const auto reach = std::ranges::find(preset, "RayTracedLightBounceRange", &twattila::graphics_page::Values::value_type::first);
-  Bar(9, reach != preset.end() && reach->second == 1000.f, Text("the preset's bounce rays reach %.0f m", reach != preset.end() ? reach->second : 0.f));
+  const auto reach = std::ranges::find(preset, "PathTracedUnifiedRange", &twattila::graphics_page::Values::value_type::first);
+  Bar(9, reach != preset.end() && reach->second == 0.f, Text("the preset's Range is at place %.0f (0: no limit)", reach != preset.end() ? reach->second : -1.f));
   module::DropRun();
   Need(device->GetDeviceRemovedReason() == S_OK, "the device");
   std::printf("%s: %d failed\n", failures == 0 ? "PASS" : "FAIL", failures);

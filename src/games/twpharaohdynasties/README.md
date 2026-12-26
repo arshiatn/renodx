@@ -1,5 +1,9 @@
 # Total War: PHARAOH DYNASTIES (RenoDX HDR, ATN)
 
+### Bright light behind menus (2026-12-26; built only, not run in game)
+
+- Fixed: while a menu greys the picture behind it, fires and other bright light stopped at UI Brightness in HDR.
+
 ### Second look at every setting (2026-12-24; built only, not run in game)
 
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes of ships, tents and
@@ -38,7 +42,7 @@
 - Fixed: **falling walls and gates, moving props and arrows** no longer smear with DLSS, FSR, XeSS and frame generation, and
   their ray-traced shadow moves with them.
 - Fixed: **campaign rivers and sea under Ray Reconstruction** are cleaned with the water's own surface, not the ground's under it.
-- Fixed: **campaign characters just outside the view** keep their shadow (Shadow Casters Out of View).
+- Fixed: **campaign characters, palms and trees just outside the view** keep their shadow (Shadow Casters Out of View).
 - Fixed: **shadows of far trees (the flat cards) under a high sun**: in battle they were too short in the rays and
   changed clearly as a tree left the view; the cards lean toward the sun now as the game's own do. On the campaign map they lean
   too (test\tw_pharaoh, part 19).
@@ -67,6 +71,8 @@
 - Fixed: **Ray Reconstruction's surface guides** in the form NVIDIA's guide asks for (the sky's too).
 - Changed: **the floating unit banners under Ray Reconstruction**: it is told how bright they are, as NVIDIA's path tracer does;
   it saw them as black surfaces before.
+- Fixed: **bare skin** takes the Light Bounce in its own colour (it was too dark and bluish), and Ray Reconstruction gets skin's
+  real surface. (Not run in game.)
 - Fixed: the unit indicators' brightness (scaled as light, as Troy's), the menu's backdrop, and lens flare in Rendering Mode
   SDR. Rendering Mode SDR shows the game's own bloom.
 - Fixed: **Gamut Compression** (V31) blends between 0 and 1 instead of switching on.
@@ -85,8 +91,16 @@ ground past the middle distance is no darker than near the camera.
 
 ## Next release: notes draft
 
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
+  come. (Not run in game.)
+- Fixed: **Three Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more
+  (the helper missing, or the in-game MSAA on), instead of leaving far shadows out at every start. (Not run in game.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,

@@ -20,6 +20,8 @@
 //    than one step of each half float in that sum (layer, its alpha, colour, picture). Picture Before Particles alone: the colour is
 //    that pass's to the bit.
 //    (Until 12-22: 0.2 % of the picture + 0.00002, finer than half floats hold: the 100 % shader, not touched here, missed it too.)
+// L6 Warhammer III takes the game's upscale over only while the helper answers.
+// L7 Warhammer III learns the share anew when the display changes and the render size does not.
 
 #include <d3d11_4.h>
 #include <wrl/client.h>
@@ -430,6 +432,68 @@ static void Particles() {
   dlss::rr_particle_layer_row = 0.f;
   dlss::rr_color_before_row = 0.f;
 }
+
+// L6 and L7: at 50 % after the tone mapper.
+static void Waiting() {
+  auto& bridge = twattila::dlaa_bridge::bridge;
+  auto& state = dlss::internal::state;
+  Scene& scene = TheScene();
+  constexpr std::array<uint32_t, 4> NOTHING = {};
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(NOTHING), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = NOTHING.data()};
+  ComPtr<ID3D11Buffer> camera;
+  REQUIRE(SUCCEEDED(device->CreateBuffer(&desc, &data, camera.GetAddressOf())));
+  struct Case {
+    const char* name;
+    uint32_t ready;
+    bool opening;
+    bool taken;
+  };
+  constexpr std::array<Case, 5> CASES = {{
+      {"up", twattila::dlaa_bridge::READY_UP, false, true},
+      {"starting", 0, false, false},
+      {"warming ahead", twattila::dlaa_bridge::READY_WARMING, false, false},
+      {"opening", twattila::dlaa_bridge::READY_UP, true, false},
+      {"up again", twattila::dlaa_bridge::READY_UP, false, true},
+  }};
+  // A frame's TAA whose camera draws 1920 x 1080 of `screen` into `target`.
+  const auto resolve = [&](const std::array<float, 2>& screen, const Made& target) {
+    ++state.frame;
+    state.guides_frame = state.frame - 1;
+    state.below_100 = true;
+    state.uploaded_sizes[reinterpret_cast<uint64_t>(camera.Get())] = {.screen = screen, .viewport = {static_cast<float>(WIDTH / 2), static_cast<float>(HEIGHT / 2)}};
+    const std::array<ID3D11ShaderResourceView*, 5> sources = {scene.depth.srv.Get(), nullptr, scene.velocity.srv.Get(), nullptr, scene.colour.srv.Get()};
+    context->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
+    context->CSSetUnorderedAccessViews(1, 1, target.uav.GetAddressOf(), nullptr);
+    context->CSSetConstantBuffers(0, 1, camera.GetAddressOf());
+    dlss::internal::Resolve(context.Get());
+    context->ClearState();
+  };
+  constexpr std::array<float, 2> SCREEN = {static_cast<float>(WIDTH), static_cast<float>(HEIGHT)};
+  for (const Case& wanted : CASES) {
+    Hook(FEEDS[0], false, true);  // its settings, its set
+    state.good_sizes.assign(1, std::array<UINT, 2>{WIDTH / 2, HEIGHT / 2});
+    state.learned_size = {};
+    shared.ready = wanted.ready;
+    bridge.opening.active = wanted.opening;
+    resolve(SCREEN, scene.target);
+    shared.ready = twattila::dlaa_bridge::READY_UP;
+    bridge.opening.active = false;
+    const bool taken = state.scaled_frame == state.frame;
+    std::printf("L6 50 %%, the helper %s: the game's upscale is taken over: %d (want %d)\n", wanted.name, taken ? 1 : 0, wanted.taken ? 1 : 0);
+    CHECK("L6", taken == wanted.taken);
+  }
+  // L7: the same render size of a smaller display is another share: 50 % of 4K, then 75 % of 2560 x 1440. Without the main view's camera:
+  // the size is learned, and no set is made for that display.
+  const float before = state.learned_share;
+  const Made smaller = Make(2560, 1440, DXGI_FORMAT_R16G16B16A16_FLOAT, SRV_UAV);
+  state.camera_seen = false;
+  resolve({2560.f, 1440.f}, smaller);
+  std::printf("L7 1920 x 1080 of 3840 x 2160, then of 2560 x 1440: the share is %.2f, then %.2f (want 0.50, 0.75)\n", before, state.learned_share);
+  CHECK("L7", before == .5f && state.learned_share == .75f && state.scale_proof == dlss::internal::ScaleProof::GOOD);
+  state.below_100 = false;
+  state.uploaded_sizes.clear();
+}
 #endif
 
 int main() {
@@ -512,6 +576,7 @@ int main() {
   }
 #if defined(GAME_WH3)
   Particles();
+  Waiting();
 #endif
 
   stop = true;

@@ -13,9 +13,10 @@ The file, a line each, key=value; paths from its own folder:
         [of=<how many starts the form has>] path=<n x h x w x 3+ .npy | name with {frame} | play folder> [frames=40,80,..] [only=<one of them>]
         [t4k=ms town=ms spread=ms]
         rr=<R11G11B10 pictures> [size=3840x2160]    for bar D instead of path=
+  judge bar=<any> .. [expect=FAIL: a control, PASS if it is caught] [report=1: the numbers alone, no verdict]
   judge bar=A|B|C|D|M|COLOUR|FRESH view=<one, or for C several with commas> setting= arm= [base=near1]
-  judge bar=BODY|NOISE view=<one, or several: the worst counts> setting= arm= [expect=FAIL: a control, caught in one view at least] and for BODY
-        report=1 | against=<form> | [whole=<share>] [within=<errors>] [ahead=<errors>] [behind=<errors, or a name in limits.txt>] [body=<errors>] [third=<form>]
+  judge bar=BODY|NOISE view=<one, or several: the worst counts> setting= arm= (a control: caught in one view at least) and for BODY
+        against=<form> | [whole=<share>] [within=<errors>] [ahead=<errors>] [behind=<errors, or a name in limits.txt>] [body=<errors>] [third=<form>]
         for C: [rule=good] as good is enough; [axis=0|1|2] brightness or a colour axis; base= another form than near1: both read on the near curve
         bar=N setting= arm= curve=<forms with commas> [clock=t4k]   noise after Ray Reconstruction, start against start (the plays have rr=)
         for NOISE: [still=<the standing body's plays: views <still>_<frame>> sight=<frames each pixel's surface has been in sight, .npy>]
@@ -654,10 +655,7 @@ def judge(path):
                 verdict, words = body(*about, line, limits, lambda form: pick(name, setting, form)[0]) if line["bar"] == "BODY" else body_noise(*about, pick(name, setting, base)[0])
                 worst.append(verdict)
                 said.append(f"{verdict} {name}: {words}")
-            verdict = next(w for w in WORST if w in worst)
-            if line.get("expect") == FAIL:
-                return (PASS if verdict == FAIL else FAIL), ["a control, " + ("caught" if verdict == FAIL else "NOT CAUGHT"), *said]
-            return verdict, said
+            return next(w for w in WORST if w in worst), said
         if line["bar"] == "D":
             return denoised(*(pick(names[0], setting, f, again)[0] for f in (arm, base) for again in (0, 1)))
         if line["bar"] == "N":
@@ -707,6 +705,11 @@ def judge(path):
             else:
                 try:
                     verdict, said = one(line)
+                    told = said if isinstance(said, list) else [said]
+                    if line.get("expect") == FAIL:
+                        verdict, said = (PASS if verdict == FAIL else FAIL), ["a control, " + ("caught" if verdict == FAIL else "NOT CAUGHT"), *told]
+                    elif "report" in line and line["bar"] != "BODY":  # BODY's says so itself
+                        verdict, said = PASS, [f"REPORT ({verdict})", *told]
                 except (Invalid, OSError, KeyError, ValueError) as reason:
                     verdict, said = INVALID, str(reason)
                 verdicts.append(verdict)
@@ -985,6 +988,12 @@ def selftest():
         expect(write([*plays, "play view=v setting=u form=pear1 path=p0.npy", "judge bar=A view=v setting=u arm=pear1"]) == INVALID, "the file: an unknown reuse word is INVALID")
         expect(write([*plays, "judge bar=A view=v setting=u arm=pair3"]) == INVALID and write(plays) == INVALID, "the file: an empty selection, or nothing asked, is INVALID")
         expect(write([*plays, ask.replace("bar=A", "bar=E")]) == INVALID, "the file: an unknown bar is INVALID")
+        for name, samples in (("d0", play(.9)[:8]), ("d1", play(.9)[8:])):
+            np.save(f"{folder}/{name}.npy", np.array([p for _, p in samples]))
+        dark = [*plays[:4], *(p.replace("path=p", "path=d") for p in plays[4:]), ask]
+        expect([write([*dark[:6], ask + more]) for more in ("", " expect=FAIL", " report=1")] == [FAIL, PASS, PASS], "the file: an arm x 0.9 fails, as a control it is caught, as a report it has no verdict")
+        expect(write([*plays, ask + " expect=FAIL"]) == FAIL, "the file: a control as right as the base is NOT CAUGHT")
+        expect([write([*plays[:4], ask + more]) for more in (" expect=FAIL", " report=1")] == [INVALID] * 2, "the file: a control or a report without its plays is INVALID")
         pictures(.1).repeat(5, 1).repeat(4, 2).tofile(folder + "/r0.raw")
         pictures(.1).repeat(5, 1).repeat(4, 2).tofile(folder + "/r1.raw")
         shown = [f"play view=v setting=s form={form} word=base start={s} rr=r{s ^ turn}.raw size=640x450" for form, turn in (("D1", 0), ("D2", 1)) for s in (0, 1)]

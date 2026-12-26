@@ -65,6 +65,7 @@ RWTexture2D<unorm float> ref_fog_output : register(u27);  // rt_fog.cs_6_5.hlsl'
 [numthreads(8, 8, 1)]
 #endif
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
 #if defined(REF_ACCUMULATE)
   if (id.x >= ref_f || id.y >= ref_g) return;
   float4 value;
@@ -162,11 +163,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   // lane and summed without its place: the same scene in another order is the same digest (placed instances come in the
   // order the GPU wrote them). An instance desc's BLAS address is left out (another in every process), and so is its
   // frame stamp (rt_place's low 24 bits at +52: the frame it was drawn in; a CPU instance's place there); its flags byte
-  // is kept.
+  // is kept, and what is left of a fading one (rt_fade_word.hlsli).
   if (id.x >= ref_a) return;
   uint4 words[4] = {ref_digest_input.Load4(id.x * 64u), ref_digest_input.Load4(id.x * 64u + 16u), ref_digest_input.Load4(id.x * 64u + 32u),
                     ref_digest_input.Load4(id.x * 64u + 48u)};
-  if (ref_word == 0u) words[3].yzw = uint3(words[3].y & 0xFF000000u, 0u, 0u);
+  if (ref_word == 0u) words[3].yzw = uint3(words[3].y & (((words[3].y & FADE_MARK) != 0u) ? ~FADE_FRAMES : 0xFF000000u), 0u, 0u);
   uint4 hash = Pcg4d(words[0] ^ uint4(ref_word, 0x85EBCA6Bu, 0xC2B2AE35u, 0x27D4EB2Fu));
   hash = Pcg4d(hash ^ words[1]);
   hash = Pcg4d(hash ^ words[2]);
@@ -268,10 +269,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 normal;
     float3 origin;
     float3 surface = position.xyz;
-#if !defined(REF_PATHS)
     float3 face_normal = 0.f;  // with REF_DRAWN_NORMAL: a draw behind the triangle's own plane brings no light
-#endif
 #if defined(REF_PATHS)
+    float3 origin_behind = 0.f;  // the start on the first triangle's far side
     if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
       // E7-P: the frozen position is the particle's point (RefParticleLight; no surface to re-trace), its plane from the
       // positions where they are planar (RefParticleLight's step clears it), else none.
@@ -287,6 +287,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow);
       surface = primary_point.position;
       origin = LeavingOrigin(surface, primary_point.face_normal, primary_point.error_scale);
+      face_normal = primary_point.face_normal;
+      origin_behind = LeavingOrigin(surface, -face_normal, primary_point.error_scale);
       if ((ref_word & REF_DRAWN_NORMAL) != 0u) {
         normal = PixelNormal(pixel, position);
       }
@@ -378,7 +380,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 screen_albedo = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO;
     // The direct term's rays to every light's centre, also with REF_LIGHT_DISK (ku0a_ MUST 1: u (0.5, 0.5) gave lights >= 1
     // a fixed off-centre point, frac(0.5 + R2 x index)).
-    const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefLights(origin, normal, false, false, 0.f, overflow) : 0.f;
+    const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefLights(origin, origin_behind, face_normal, normal, false, false, 0.f, overflow) : 0.f;
 #else
     const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
     const float alpha = ReflectAlpha(roughness);
@@ -386,7 +388,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (waves && variant == REF_SAME_START) {
       origin = BounceOrigin(StartPlace(position), float3(0.f, 1.f, 0.f), true, view_projection[1], view_projection[3]);  // ReflectPixel's
     }
-    const bool mirror = !waves && roughness < MIRROR_ROUGHNESS;
+    const bool mirror = !waves && ReflectsMirror(roughness);
     // Traced as the helper traces it (rt_path.hlsli ReflectPixel): with reflections up to ROUGH_LIMIT; occlusion alone, every roughness.
     // Whole (PATH_REFLECT_ENVIRONMENT) at every roughness, about the lobe's own normal, nothing from under the surface's plane.
     const bool whole = (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u;
@@ -420,18 +422,25 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint sample = 0u; sample < ref_a; ++sample) {
       const uint in_group = ref_b + sample;
       const uint sample_index = ref_c * ref_d + in_group;
+      fade_sample = sample_index + 1u;
       const float2 u = RefSobol(in_group, sobol_seeds);
 #if defined(REF_PATHS)
+#if defined(PATH_CONE)
+      path_start = ScreenCone(position.w, max(dot(RefCosineDirection(normal, u), normal), 0.f) / 3.14159265f, 1.f);
+#endif
       if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
         sum += float4(RefParticleLight(origin, normal, variant == REF_PARTICLE_SHADOWED, u, overflow), 1.f);
       } else if (variant == REF_LOUT || variant == REF_SUN || variant == REF_TORCHES) {
         // The light the screen's surface sends back under the screen route's cut: its base colour x the sun's (a point of
         // its disk) and every local light's, no bounce; `sun` and `torches` the one half's light arriving.
-        float3 arriving = 0.f;
-        if (variant != REF_TORCHES) {
-          arriving = RefSunLight() * max(dot(normal, sun[uint2(0, 0)].xyz), 0.f) * RefSunVisibility(origin, normal, u, false, overflow);
+        float sun_share;
+        const float3 arriving = RefSurfaceLight(origin, origin_behind, face_normal, normal, variant != REF_TORCHES, variant != REF_SUN, u, sun_share, overflow);
+        // The share alone: what a shadow denoiser hands to a game that takes the angle to the disk's middle itself.
+        // And whether this draw's ray left from behind the first triangle: there alone a picture may differ from one with a single start.
+        if (variant == REF_SUN) {
+          cut += (uint)(sun_share * 512.f + 0.5f);
+          inside += RefFromBehind(face_normal, RefSunPoint(u)) ? 1u : 0u;
         }
-        if (variant != REF_SUN && (path_flags & PATH_LOCAL_LIGHTS) != 0u) arriving += RefLights(origin, normal, true, true, u, overflow);
         sum += float4((variant == REF_LOUT) ? screen_albedo * arriving : arriving, 1.f);
       } else if (variant == REF_SAME_ROUTE) {
         // The helper's route model: two-sided as its HitSurfacePoint (an inside start lit as the helper lights it).
@@ -442,8 +451,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         ++inside;
       } else {
         inside += inside_start ? 1u : 0u;
-        sum += float4(direct + RefIncoming(origin, RefCosineDirection(normal, u), normal, first_range, furnace, variant == REF_CONTACT || variant == REF_CONTACT_SKY,
-                                           variant == REF_CONTACT_SKY, id.xy, sample_index, overflow, cut, inside),
+        sum += float4(direct + RefIncoming(origin, RefCosineDirection(normal, u), normal, first_range, furnace, variant == REF_CONTACT_SKY, id.xy, sample_index, overflow, cut, inside),
                       1.f);
       }
 #else
@@ -471,6 +479,9 @@ void main(uint3 id : SV_DispatchThreadID) {
         direction = normalize(tangent * light_local.x + bitangent * light_local.y + normal * light_local.z);
         weight = (RefBreak() == REF_BREAK_NO_G2G1) ? ((light_local.z > 0.f) ? 1.f : 0.f) : RefVisibleNormalWeight(view_local.z, light_local.z, alpha);
       }
+#if defined(PATH_CONE)
+      path_start = ScreenCone(position.w, mirror ? 1e30f : GgxReflectionDensity(view_local.z, saturate(dot(normal, normalize(view + direction))), alpha), sqrt(alpha));
+#endif
       // [NV: RTXDI FullSample RAB_Surface.hlsli:310-317: no light between the shading normal's plane and the triangle's.]
       const bool above = waves || (dot(direction, normal) > 0.f && (all(face_normal == 0.f) || dot(direction, face_normal) > 0.f)
                          && dot(direction, plane) >= 0.f);
@@ -493,10 +504,10 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
       if (light) {
         // RefIncoming's first ray repeats the met test's (the same query: the same hit).
-        float3 met_light = counted ? RefIncoming(origin, direction, normal, RefFarRange(), variant == REF_FURNACE, false, false, id.xy, sample_index, overflow, cut, inside)
+        float3 met_light = counted ? RefIncoming(origin, direction, normal, RefFarRange(), variant == REF_FURNACE, false, id.xy, sample_index, overflow, cut, inside)
                                    : 0.f;
         // With the game's environment a draw that meets nothing brings it (rt_path.hlsli; light_set REF_LIGHT_SET_ENVIRONMENT).
-        if (traced && above && !counted && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) met_light = EnvironmentLight(direction);
+        if (traced && above && !counted && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) met_light = SkyThroughFog(origin, direction, true);
         if (material) {
           sum += float4(weight * MaterialShineFresnel(f0, dot(view, normalize(view + direction))) * many_bounces * met_light, 1.f);
         } else {

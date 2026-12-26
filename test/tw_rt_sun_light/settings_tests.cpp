@@ -2,7 +2,7 @@
 // x three history forms x the test switches. The expected words stand at their offsets in NVIDIA's block
 // (Rtxdi/DI/ReSTIRDIParameters.h), not by its field names, so a value in a wrong field is seen. The torches' set with the form
 // in use is written out in numbers: what the passes run today (rt_rtxdi_bridge.hlsli, rt_di_initial.hlsli, rt_di_surface.hlsli).
-// Must be caught: 20 frames in form R, the torches' boost in Unbiased, a test switch that is not looked at. No card.
+// Torch Light Quality's sets too (TorchPreset). Must be caught: 20 frames in form R, the torches' boost in Unbiased, a test switch that is not looked at. No card.
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -146,6 +146,34 @@ int main() {
                        1, 0, 4, Word(16.f), 0, 0, 0, 0};
   const std::string places = Differences(today, MakeDiParameters(TORCHES_ONLY, HISTORY_R, 0, FRAME), &count);
   judge(count == 0, std::format("TORCHES_ONLY with R is what the passes run today: {} words differ{}", count, places));
+
+  // Torch Light Quality's sets, in numbers: what differs from today's words. A number that is no set's is the torches' own.
+  // Unbiased never takes the cells.
+  struct Quality {
+    uint32_t number;
+    bool from_cells;
+    uint32_t tries;
+    uint32_t neighbours;
+    uint32_t boost;
+    bool own;
+  };
+  for (const Quality& quality : {Quality{0, false, 8, 2, 8, true}, Quality{0, true, 8, 2, 8, true}, Quality{1, true, 8, 2, 8, true}, Quality{7, false, 8, 2, 8, true},
+                                 Quality{3, false, 8, 2, 8, false}, Quality{3, true, 8, 2, 8, false}, Quality{4, false, 16, 4, 16, false}, Quality{4, true, 16, 4, 16, false}}) {
+    Block words = today;
+    words[INITIAL + 0] = quality.tries;
+    words[INITIAL + 6] = ((quality.from_cells && quality.number != 3) ? 2 : 0);
+    words[SPATIAL + 0] = quality.neighbours;
+    words[SPATIAL + 1] = quality.boost;
+    if (!quality.own) words[FILTER + 0] = words[FILTER + 1] = words[SPATIAL + 6] = 0;
+    DiPreset preset = TorchPreset(static_cast<TorchQuality>(quality.number), quality.from_cells);
+    const std::string differ = Differences(words, MakeDiParameters(preset, HISTORY_R, 0, FRAME), &count);
+    judge(count == 0, std::format("Torch Light Quality {} from {}: {} words differ{}", quality.number, quality.from_cells ? "the whole list" : "a tile's list", count, differ));
+    if (!quality.own) {
+      preset.flicker_filter = TORCHES_ONLY.flicker_filter;
+      Differences(words, MakeDiParameters(preset, HISTORY_R, 0, FRAME), &count);
+      judge(count == 2, std::format("planted, its flicker filter left on: {} words", count));
+    }
+  }
 
   // Planted, each in one word (the torches' boost follows the frames: two).
   DiHistoryForm long_r = HISTORY_R;

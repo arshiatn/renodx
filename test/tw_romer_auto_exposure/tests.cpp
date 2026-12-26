@@ -1,6 +1,8 @@
-// Rome Remastered's auto exposure (Feral's 6A1D2178, one thread over the 64-bin histogram of log luminance) against the
-// add-on's replacement (src/games/twromeremastered/shaders/autoexposure00_0x6A1D2178.cs_5_0.hlsl) on the graphics
-// card. Both programs run as written: dcl_globalFlags' refactoringAllowed cleared (as R-626, test/tw_point_light), since
+// Rome Remastered's auto exposures (one thread over the 64-bin histogram of log luminance) against the add-on's replacements on
+// the graphics card: the battle's (Feral's 6A1D2178, src/games/twromeremastered/shaders/autoexposure00) and the campaign map's
+// (957AC07D, autoexposure01), which leaves the histogram's first bin out of the pixels and the walk. That bin holds 5 to 40 % of
+// the pixels here: nearly empty, the two shaders give the same numbers and a wrong first bin passes. CONTROL: the campaign's
+// shader against the add-on's battle build differs in at least 190 of 200 histograms. Both programs run as written: dcl_globalFlags' refactoringAllowed cleared (as R-626, test/tw_point_light), since
 // the driver may join or reorder the operations of one and not of the other (as shipped, the exposure is up to 11 ulp
 // apart on an RTX 5090).
 // 1. Off (Modded Auto Exposure 0, every Rendering Mode) and SDR with it on: the add-on's u2 equals the game's to the bit
@@ -12,7 +14,7 @@
 //    stops (4 steps from the stock mean) within 1e-5; y, z, w the game's to the bit (the bright level stays the game's).
 //    CONTROL: on differs from the game's where bins in the window lie above the cap.
 // 4. Report: a battle-like histogram (ground, sky, a fire tail): the exposure on against off, in stops.
-// tests.exe <the game's 0x6A1D2178.cs_5_0.cso> <the add-on's build cso (build\twromeremastered.include\embed)>
+// tests.exe <the game's csos' folder> <the add-on's build csos' folder (build\twromeremastered.include\embed)>
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -124,14 +126,15 @@ static std::array<float, 4> Run(ID3D11ComputeShader* shader, const Constants& co
   return result;
 }
 
-// The walk as read from 6A1D2178's assembly, in double: the window's mean log (each value at most `cap`) and the bright
+// The walk as read from the assembly (the campaign map's from bin 1), in double: the window's mean log (each value at most `cap`) and the bright
 // level. `partial_low` false: the CONTROL's misreading (the low share's bin taken whole).
 struct Walk {
   double mean = 0.0;
   double bright = 0.0;
 };
-static Walk Model(const Constants& constants, const std::array<uint32_t, BINS>& histogram, double cap, bool partial_low = true) {
-  const double pixels = static_cast<double>(WIDTH) * HEIGHT;
+static Walk Model(const Constants& constants, const std::array<uint32_t, BINS>& histogram, uint32_t first_bin, double cap, bool partial_low = true) {
+  double pixels = static_cast<double>(WIDTH) * HEIGHT;
+  for (uint32_t bin = 0; bin < first_bin; ++bin) pixels -= histogram[bin];
   const double max_log = constants.cb0[4];
   const double min_log = constants.cb0[5];
   const double low = pixels * constants.cb0[6];
@@ -142,7 +145,7 @@ static Walk Model(const Constants& constants, const std::array<uint32_t, BINS>& 
   bool in_window = false;
   uint64_t before = 0;
   Walk walk;
-  for (uint32_t bin = 0; bin < BINS; ++bin) {
+  for (uint32_t bin = first_bin; bin < BINS; ++bin) {
     const double count = histogram[bin];
     const uint64_t through = before + histogram[bin];
     const double value = std::min(bin_log(bin), cap);
@@ -181,7 +184,7 @@ static double Exposure(double mean) {
   return (1.03 - 2.0 / (std::log10(average + 1.0) + 2.0)) / average;
 }
 
-// A random histogram of WIDTH x HEIGHT pixels: a few lumps of log luminance over the bins.
+// A random histogram of WIDTH x HEIGHT pixels: a few lumps of log luminance over the bins, 5 to 40 % of the pixels in the first.
 static std::array<uint32_t, BINS> RandomHistogram(std::mt19937* random) {
   std::array<double, BINS> shape = {};
   std::uniform_real_distribution<double> uniform(0.0, 1.0);
@@ -197,9 +200,13 @@ static std::array<uint32_t, BINS> RandomHistogram(std::mt19937* random) {
       if (uniform(*random) < 0.2) shape[bin] = 0.0;  // empty bins
     }
   }
+  shape[0] = 0.0;
   double total = 0.0;
   for (const double value : shape) total += value;
   if (total <= 0.0) shape[31] = total = 1.0;
+  const double darkest = 0.05 + 0.35 * uniform(*random);
+  shape[0] = total * darkest / (1.0 - darkest);
+  total += shape[0];
   std::array<uint32_t, BINS> histogram = {};
   uint64_t given = 0;
   for (uint32_t bin = 0; bin < BINS; ++bin) {
@@ -225,20 +232,17 @@ static bool Same(const std::array<float, 4>& a, const std::array<float, 4>& b) {
   return std::memcmp(a.data(), b.data(), sizeof(a)) == 0;
 }
 
-int main(int argc, char** argv) {
-  REQUIRE(argc == 3);
-  const auto game_bytes = ReadAsWritten(argv[1]);
-  const auto addon_bytes = ReadAsWritten(argv[2]);
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
-                                      nullptr, context.GetAddressOf())));
-  ComPtr<ID3D11ComputeShader> game;
-  ComPtr<ID3D11ComputeShader> addon;
-  REQUIRE(SUCCEEDED(device->CreateComputeShader(game_bytes.data(), game_bytes.size(), nullptr, game.GetAddressOf())));
-  REQUIRE(SUCCEEDED(device->CreateComputeShader(addon_bytes.data(), addon_bytes.size(), nullptr, addon.GetAddressOf())));
+static ComPtr<ID3D11ComputeShader> MakeShader(const std::vector<uint8_t>& bytes) {
+  ComPtr<ID3D11ComputeShader> shader;
+  REQUIRE(SUCCEEDED(device->CreateComputeShader(bytes.data(), bytes.size(), nullptr, shader.GetAddressOf())));
+  return shader;
+}
+
+static int TestPair(const std::filesystem::path& game_cso, const std::filesystem::path& addon_cso, uint32_t first_bin) {
+  const ComPtr<ID3D11ComputeShader> game = MakeShader(ReadAsWritten(game_cso));
+  const ComPtr<ID3D11ComputeShader> addon = MakeShader(ReadAsWritten(addon_cso));
   // What a player runs: the add-on's bytes as shipped. No bit bar (the driver joins their operations): the walk's own bar.
-  const auto shipped_bytes = ReadFile(argv[2]);
-  ComPtr<ID3D11ComputeShader> shipped;
-  REQUIRE(SUCCEEDED(device->CreateComputeShader(shipped_bytes.data(), shipped_bytes.size(), nullptr, shipped.GetAddressOf())));
+  const ComPtr<ID3D11ComputeShader> shipped = MakeShader(ReadFile(addon_cso));
 
   const std::array<Constants, 3> constant_sets = {
       MakeConstants(2.7725887f, -6.9314718f, 0.4f, 0.95f, 0.0166667f, 3.f, 1.5f, 11.f),
@@ -275,9 +279,10 @@ int main(int argc, char** argv) {
     // CONTROL: a tenth of the pixels of the bin at the window's middle share (between the low and high shares, cb0[1].z /
     // .w: inside the metered window) moved up a bin (down from the last).
     auto moved = histogram;
-    const double middle = 0.5 * (constants.cb0[6] + constants.cb0[7]) * WIDTH * HEIGHT;
+    const uint32_t counted = WIDTH * HEIGHT - (first_bin != 0 ? histogram[0] : 0);
+    const double middle = 0.5 * (constants.cb0[6] + constants.cb0[7]) * counted;
     uint64_t below = 0;
-    for (uint32_t bin = 0; bin < BINS; ++bin) {
+    for (uint32_t bin = first_bin; bin < BINS; ++bin) {
       below += moved[bin];
       if (below < middle || moved[bin] == 0) continue;
       const uint32_t count = std::max(moved[bin] / 10u, 1u);
@@ -287,11 +292,11 @@ int main(int argc, char** argv) {
     }
     if (!Same(Run(game.Get(), constants, moved, previous, Injection(0.f, 0.f, 2.f)), stock)) ++control_moved;
     // 2. The model.
-    const Walk walk = Model(constants, histogram, INFINITY);
+    const Walk walk = Model(constants, histogram, first_bin, INFINITY);
     worst_x = std::max(worst_x, std::abs(Exposure(walk.mean) / stock[0] - 1.0));
     worst_shipped = std::max(worst_shipped, std::abs(Exposure(walk.mean) / Run(shipped.Get(), constants, histogram, previous, Injection(4.f, 0.f, 2.f))[0] - 1.0));
     if (previous[2] == 0.f) worst_z = std::max(worst_z, std::abs(walk.bright / stock[2] - 1.0));
-    const Walk misread = Model(constants, histogram, INFINITY, false);
+    const Walk misread = Model(constants, histogram, first_bin, INFINITY, false);
     if (std::abs(Exposure(misread.mean) / stock[0] - 1.0) > 1e-5) ++control_model;
   }
   std::printf("1. off in every Rendering Mode and on in SDR: %d runs over 200 histograms, the game's u2 to the bit; CONTROL a tenth of the "
@@ -316,8 +321,8 @@ int main(int argc, char** argv) {
     const auto stock = Run(game.Get(), constants, histogram, previous, Injection(0.f, 0.f, headroom));
     const auto on = Run(addon.Get(), constants, histogram, previous, Injection(4.f, 1.f, headroom));
     REQUIRE(std::memcmp(&on[1], &stock[1], 12) == 0);
-    double mean = Model(constants, histogram, INFINITY).mean;
-    for (int step = 0; step < 4; ++step) mean = Model(constants, histogram, mean + headroom * std::log(2.0)).mean;
+    double mean = Model(constants, histogram, first_bin, INFINITY).mean;
+    for (int step = 0; step < 4; ++step) mean = Model(constants, histogram, first_bin, mean + headroom * std::log(2.0)).mean;
     worst_on = std::max(worst_on, std::abs(Exposure(mean) / on[0] - 1.0));
     const bool capped = std::abs(Exposure(mean) / stock[0] - 1.0) > 1e-4;
     if (capped) {
@@ -358,5 +363,35 @@ int main(int argc, char** argv) {
     std::printf(" (stops of exposure)\n");
   }
   std::printf("PASS\n");
+  return 0;
+}
+
+int main(int argc, char** argv) {
+  REQUIRE(argc == 3);
+  const std::filesystem::path game = argv[1];
+  const std::filesystem::path addon = argv[2];
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
+                                      nullptr, context.GetAddressOf())));
+  std::printf("The battle's auto exposure (0x6A1D2178)\n");
+  if (TestPair(game / "0x6A1D2178.cs_5_0.cso", addon / "0x6A1D2178.cso", 0) != 0) return 1;
+  std::printf("The campaign map's auto exposure (0x957AC07D)\n");
+  if (TestPair(game / "0x957AC07D.cs_5_0.cso", addon / "0x957AC07D.cso", 1) != 0) return 1;
+  // CONTROL: the add-on's battle build in the campaign map's place.
+  const ComPtr<ID3D11ComputeShader> campaign = MakeShader(ReadAsWritten(game / "0x957AC07D.cs_5_0.cso"));
+  const ComPtr<ID3D11ComputeShader> battle_build = MakeShader(ReadAsWritten(addon / "0x6A1D2178.cso"));
+  const Constants constants = MakeConstants(2.7725887f, -6.9314718f, 0.4f, 0.95f, 0.0166667f, 3.f, 1.5f, 11.f);
+  std::mt19937 random(20261224);
+  int differs = 0;
+  for (int round = 0; round < 200; ++round) {
+    const auto histogram = RandomHistogram(&random);
+    const std::array<float, 4> previous = {0.f, 0.f, 1.f, 0.f};
+    if (!Same(Run(campaign.Get(), constants, histogram, previous, Injection(0.f, 0.f, 2.f)),
+              Run(battle_build.Get(), constants, histogram, previous, Injection(0.f, 0.f, 2.f)))) {
+      ++differs;
+    }
+  }
+  std::printf("CONTROL the add-on's battle build in the campaign map's place: another output in %d of 200\n", differs);
+  REQUIRE(differs >= 190);
+  std::printf("BOTH PASS\n");
   return 0;
 }

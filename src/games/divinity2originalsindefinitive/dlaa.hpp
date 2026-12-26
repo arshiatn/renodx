@@ -467,7 +467,7 @@ inline void KeepDepth(reshade::api::command_list* cmd_list) {
 // other makes its textures again). The page's 6 and 7 are the helper's FSR and XeSS (dlaa_bridge::UPSCALER_*: the method
 // less 5, as Attila's).
 inline bool PrepareBridge(ID3D11Device* device, UINT width, UINT height) {
-  // AaSettings' method: FSR in DLSS's place when DLSS could not start on this GPU.
+  // AaSettings' method: FSR in DLSS's place while the helper refuses DLSS.
   const auto aa = twattila::feature_settings::AaSettings(sliders);
   return twattila::dlaa_bridge::Prepare(device, width, height, rays && guides, rays, twattila::frame_generation::Format(), reflections,
                                         twattila::anti_aliasing::UpscalerOf(aa.method), aa.frame_backend, 0u,

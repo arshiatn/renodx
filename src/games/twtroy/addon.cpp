@@ -31,6 +31,7 @@
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
 #include "../twattila/ao_pass.hpp"
+#include "../twattila/d3d11_alone.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/light_count.hpp"
@@ -55,6 +56,7 @@
 #include "../twattila/test_hooks.hpp"
 #include "../twattila/water_effects.hpp"
 #include "../twattila/water_reflections.hpp"
+#include "./menu_grey.hpp"
 #include "./more_tests.h"
 #include "./shadow_map.hpp"
 #include "./tweak_objects.hpp"
@@ -75,6 +77,7 @@
 #include "../twwarhammer2/line_sweep_ao.hpp"
 #include "../twwarhammer2/modded_auto_exposure.hpp"
 #include "../twattila/psycho35_settings.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "./shared.h"
 
 constexpr char BUILD_DATE[] = __DATE__;
@@ -179,9 +182,6 @@ void ApplyResetPreset() {
       {"sky_deband", 0.f},
 
       // Active experimental controls
-      {"VfxHalfResolution", 0.f},
-      {"VfxFullResolutionEdges", 1.f},
-      {"VfxParticleSmoothing", 0.f},
       {"distortion", 1.f},
       {"filmgrain", 1.f},
       {"auto_exposure_meter_fix", 1.f},
@@ -450,24 +450,27 @@ void OnDestroyDevice(reshade::api::device* device) {
       },                                    \
   }
 
+// Moves the bound render targets to their 16-bit clones (hot swap): what is drawn there and read by the next passes keeps its light.
+bool ActivateRenderTargetClones(reshade::api::command_list* cmd_list) {
+  const auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);
+  bool changed = false;
+  for (const auto& rtv : rtvs) {
+    changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv) || changed;
+  }
+  if (changed) {
+    renodx::mods::swapchain::FlushDescriptors(cmd_list);
+    renodx::mods::swapchain::RewriteRenderTargets(cmd_list, rtvs.size(), rtvs.data(), {0});
+  }
+  return true;
+}
+
 #define UpgradeRTVReplaceShader(value)                                                                \
   {                                                                                                   \
       value,                                                                                          \
       {                                                                                               \
           .crc32 = value,                                                                             \
           .code = __##value,                                                                          \
-          .on_draw = [](auto* cmd_list) {                                                             \
-            auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);                         \
-            bool changed = false;                                                                     \
-            for (auto rtv : rtvs) {                                                                   \
-              changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv)    \
-                        || changed;                                                                   \
-            }                                                                                         \
-            if (changed) {                                                                            \
-              renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
-              renodx::mods::swapchain::RewriteRenderTargets(cmd_list, rtvs.size(), rtvs.data(), {0}); \
-            }                                                                                         \
-            return true; },                                                                           \
+          .on_draw = &ActivateRenderTargetClones,                                                     \
           .on_drawn = [](auto* cmd_list) {                                                            \
             twattila::screen_space_shadows::OnTonemapDrawn(cmd_list);                                 \
             twattila::anti_aliasing::OnTonemapDrawn(cmd_list);                                        \
@@ -504,6 +507,13 @@ void BuildRuntimeData() {
       // UpgradeRTVReplaceShader(0x0F325087), //cutscene
       // UpgradeRTVReplaceShader(EMPTY),
       __ALL_CUSTOM_SHADERS,
+  };
+  // The grey picture behind an open menu (fade fs_grey, the game's code): the finished frame goes through a 10-bit picture and back.
+  custom_shaders[0x8CA9434B] = {
+      .crc32 = 0x8CA9434B,
+      .on_inject = [](auto*) { return false; },
+      .on_draw = &ActivateRenderTargetClones,
+      .on_drawn = &twtroy::menu_grey::OnDrawn,
   };
   // The god rays' and the glow's mask (display_mask.hlsli): the tone mapper's constants kept at its draw, bound at theirs.
   custom_shaders.at(0x0C12E608).on_draw = [replace = custom_shaders.at(0x0C12E608).on_draw](auto* cmd_list) {
@@ -668,6 +678,8 @@ void BuildRuntimeData() {
                    "Peak, Paper White, UI brightness, Settings Mode, and output settings are preserved.",
         .on_change = []() {
           ApplyResetPreset();
+          // The size particles are drawn at is a graphics choice: SDR and preset Off, which run ApplyResetPreset, leave it.
+          renodx::utils::settings::UpdateSettings({{"VfxHalfResolution", 0.f}, {"VfxFullResolutionEdges", 1.f}, {"VfxParticleSmoothing", 0.f}});
         },
     },
     new renodx::utils::settings::Setting{
@@ -1200,6 +1212,10 @@ constexpr std::array<uint32_t, 4> SHADOW_MAP_SIZES = {0, 8192, 12288, 16384};  /
 // Two Shadow Cascades Under Rays (shadow_map.hpp, Experimental): the highest Shadows setting's cascades as the lowest's while
 // the rays' sun shadows skip the shadow map's casters (Ray-Traced Shadows Only).
 float shadow_cascades_row = 0.f;
+// Whether the rays shadowed the sun (rt_scene::RaysShadowTheSun): this session's answer, until there is one the last
+// session's. Where they can't run (no helper, no ray tracing, the game's MSAA), these cascades would be all the sun
+// shadows there are.
+bool rays_shadow_the_sun = false;
 // Particle Resolution (twattila/particle_layer.hpp): Troy's lit particles are one instanced draw a frame (VS F5CE48CC with
 // 563BA3E8 in all 26 of ATN's traced frames with particles; its other lit permutations by name, vfx_brightness::HASHES),
 // blended over (one / inverse source alpha) into the display-size light buffer at the render size against the read-only
@@ -1582,24 +1598,24 @@ constexpr std::array<twattila::view_share::RegionRead, 42> RENDER_SCALE_READS = 
 // `shadowless`: the builds the game draws with its Shadows Off read no shadow map, so the rays' and Bend's shadow go on their sun
 // colour. Their skins once, as their shadowed twins (66D6229E: the shadow scales the whole sum at the end), unlike Attila's (no lobe reads).
 constexpr std::array<twattila::light_bounce::SunDraw, 25> LIGHT_BOUNCE_DRAWS = {{
-    {.shader_hash = 0x049C3CFB, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},
-    {.shader_hash = 0x0989C3CE, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true},
-    {.shader_hash = 0x2599D799, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},
-    {.shader_hash = 0x76E178F0, .standard = true, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3},
+    {.shader_hash = 0x049C3CFB, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4, .overlay_slot = 11, .overlay_sampler_slot = 6, .overlay_constants_slot = 4},
+    {.shader_hash = 0x0989C3CE, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true, .overlay_slot = 8, .overlay_sampler_slot = 4, .overlay_constants_slot = 3},
+    {.shader_hash = 0x2599D799, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4, .overlay_slot = 11, .overlay_sampler_slot = 6, .overlay_constants_slot = 4},
+    {.shader_hash = 0x76E178F0, .standard = true, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3, .overlay_slot = 10, .overlay_sampler_slot = 5, .overlay_constants_slot = 4},
     {.shader_hash = 0xA137BA4D, .standard = true, .gbuffer_slot = 3, .camera_slot = 1, .sun_direction = 4},
     {.shader_hash = 0x3120FEA6, .gbuffer_slot = 5, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3},
     {.shader_hash = 0x43A9A4D2, .gbuffer_slot = 3, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true},
     {.shader_hash = 0x66D6229E, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},
     {.shader_hash = 0xD38FA7E4, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
-    {.shader_hash = 0x0EFE48EB, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true},  // slm_edges
-    {.shader_hash = 0x3E215AAC, .standard = true, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3},  // slm_edges
-    {.shader_hash = 0x464036D6, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true},  // slm_interior
-    {.shader_hash = 0x5B17424A, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},  // slm_interior
-    {.shader_hash = 0x6D3D2B69, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},  // slm_edges
-    {.shader_hash = 0x707B069C, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},  // slm_interior
-    {.shader_hash = 0xE616A792, .standard = true, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3},  // slm_interior
-    {.shader_hash = 0xEB98DED2, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},  // slm_edges
+    {.shader_hash = 0x0EFE48EB, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true, .overlay_slot = 9, .overlay_sampler_slot = 4, .overlay_constants_slot = 3},  // slm_edges
+    {.shader_hash = 0x3E215AAC, .standard = true, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3, .overlay_slot = 11, .overlay_sampler_slot = 5, .overlay_constants_slot = 4},  // slm_edges
+    {.shader_hash = 0x464036D6, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true, .overlay_slot = 9, .overlay_sampler_slot = 4, .overlay_constants_slot = 3},  // slm_interior
+    {.shader_hash = 0x5B17424A, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4, .overlay_slot = 12, .overlay_sampler_slot = 6, .overlay_constants_slot = 4},  // slm_interior
+    {.shader_hash = 0x6D3D2B69, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4, .overlay_slot = 12, .overlay_sampler_slot = 6, .overlay_constants_slot = 4},  // slm_edges
+    {.shader_hash = 0x707B069C, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4, .overlay_slot = 12, .overlay_sampler_slot = 6, .overlay_constants_slot = 4},  // slm_interior
+    {.shader_hash = 0xE616A792, .standard = true, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3, .overlay_slot = 11, .overlay_sampler_slot = 5, .overlay_constants_slot = 4},  // slm_interior
+    {.shader_hash = 0xEB98DED2, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4, .overlay_slot = 12, .overlay_sampler_slot = 6, .overlay_constants_slot = 4},  // slm_edges
     {.shader_hash = 0x089D1B5B, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},  // skinlm_edges
     {.shader_hash = 0x32FC67C6, .gbuffer_slot = 5, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3},  // skinlm_edges
     {.shader_hash = 0x5835F96C, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},  // skinlm_interior
@@ -1611,11 +1627,13 @@ constexpr std::array<twattila::light_bounce::SunDraw, 25> LIGHT_BOUNCE_DRAWS = {
 }};
 
 // The shadow map size and cascades, before the game builds its shadows (Pharaoh's place); Ray-Traced Shadows Only as OnPresent's.
-void OnInitDevice(reshade::api::device*) {
-  const bool sun_shadows = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows;
+void OnInitDevice(reshade::api::device* device) {
+  // No rays in the game's DirectX 12 mode: its own cascades.
+  const bool sun_shadows = device->get_api() == reshade::api::device_api::d3d11
+                           && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows;
   // Under the rays the game's size: the row is hidden there, and only the water and the smoke still read the maps.
   twtroy::shadow_map::Install(sun_shadows ? 0u : SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-                              shadow_cascades_row != 0.f && sun_shadows && rays_skip_cascades_row != 0.f);
+                              shadow_cascades_row != 0.f && rays_shadow_the_sun && sun_shadows && rays_skip_cascades_row != 0.f);
 }
 
 // What only the campaign map draws: the shroud's plane (both in all 10 of ATN's campaign traces, in no battle's)
@@ -1671,7 +1689,8 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twattila::texture_lod_bias::SetWrappingTrilinear(lod_bias_trilinear_row != 0.f);
   // Ray-traced shadows replace the screen-space ones too (Graphics 1 of 2's DXR: in place of Bend's).
   auto sss_settings = twattila::feature_settings::SssSettings(sss_sliders);
-  sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;
+  // Theirs once they shadow the sun: where the rays can not run, these stay.
+  sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);
   twattila::screen_space_shadows::Update(swapchain, sss_settings);
   // Smoke Shadows without rays: off under the rays' sun shadows (their own Smoke Shadows, the map's too at Low).
   auto smoke_map_settings = smoke_map_sliders;
@@ -1679,13 +1698,18 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twattila::smoke_map::Update(smoke_map_settings);
   twtroy::vfx_brightness::Update(vfx_brightness_row);
   twattila::rt_scene::Update(rt_settings);
+  if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
+    rays_shadow_the_sun = *answer;
+    reshade::set_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
+  }
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.camera_cut = true;  // the AO and Light Bounce histories start again on a camera cut under every method
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
-  twtroy::shadow_map::Set(rt_settings.sun_shadows ? 0u : SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-                          shadow_cascades_row != 0.f && rt_settings.shadows_only);
+  const bool rays_can_run = swapchain->get_device()->get_api() == reshade::api::device_api::d3d11;
+  twtroy::shadow_map::Set((rays_can_run && rt_settings.sun_shadows) ? 0u : SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
+                          shadow_cascades_row != 0.f && rays_shadow_the_sun && rays_can_run && rt_settings.shadows_only);
   twattila::light_count::OnPresent(rt_sliders.debug_log != 0.f);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
@@ -1819,6 +1843,7 @@ void ConfigureAddon() {
   renodx::mods::swapchain::use_resource_cloning = true;
   renodx::mods::swapchain::force_borderless = false;
   renodx::mods::swapchain::prevent_full_screen = true;
+  twattila::d3d11_alone::Configure(&custom_shaders);
 
   // Proxy Shaders
   renodx::mods::swapchain::swap_chain_proxy_shaders = {
@@ -1832,19 +1857,20 @@ void ConfigureAddon() {
   };
 
       // Resource Upgrades
-    #if RENODX_MODS_SWAPCHAIN_VERSION == 2
-      renodx::mods::swapchain::resource_upgrade_infos.push_back({
-    #else
-      renodx::mods::swapchain::swap_chain_upgrade_targets.push_back({
-    #endif
-          .old_format = reshade::api::format::r8g8b8a8_unorm,
-          .new_format = reshade::api::format::r16g16b16a16_float,
-          .ignore_size = false,
-          .use_resource_view_cloning = true,  // TODO: needed?
-          .use_resource_view_hot_swap = true,
-          .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
-          .usage_include = reshade::api::resource_usage::render_target,
-      });
+  // R8G8B8A8: the frame behind the tone mapper. R10G10B10A2: the grey picture behind an open menu (8CA9434B), until it is back
+  // in the frame (twtroy/menu_grey.hpp); the glow's and the normals' are of the same kind, but none of their shaders switches them.
+  for (const auto format : {reshade::api::format::r8g8b8a8_unorm, reshade::api::format::r10g10b10a2_unorm,
+                            reshade::api::format::r10g10b10a2_typeless}) {
+    renodx::mods::swapchain::resource_upgrade_infos.push_back({
+        .old_format = format,
+        .new_format = reshade::api::format::r16g16b16a16_float,
+        .ignore_size = false,
+        .use_resource_view_cloning = true,
+        .use_resource_view_hot_swap = true,
+        .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
+        .usage_include = reshade::api::resource_usage::render_target,
+    });
+  }
 
     // #if RENODX_MODS_SWAPCHAIN_VERSION == 2
     //   renodx::mods::swapchain::resource_upgrade_infos.push_back({
@@ -1948,7 +1974,8 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyPsychoRecommended,
+        .recommended_preset = &ApplyResetPreset,
+        .preset_off_rows = {{"auto_exposure_meter_fix", 0.f}},
     });
     settings.push_back(setting);
   }
@@ -2149,7 +2176,9 @@ bool AttachAddon() {
       setting->label = "Rarer Objects in the Rays";
     }
   }
+  reshade::get_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).
   SyncEarlyLoad();

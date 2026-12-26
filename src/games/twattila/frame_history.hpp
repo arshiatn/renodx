@@ -166,6 +166,17 @@ inline bool MainViewport(ID3D11DeviceContext* context) {
          && viewport.Height == static_cast<float>(render_height.load(std::memory_order_relaxed));
 }
 
+// That view's draw, or a pass over it at half its size (the reflections' at the game's lower step: its g_buffers_scale).
+inline bool MainOrHalfViewport(ID3D11DeviceContext* context) {
+  if (MainViewport(context)) return true;
+  if (tonemapped.load(std::memory_order_relaxed)) return false;
+  D3D11_VIEWPORT viewport = {};
+  UINT count = 1;
+  context->RSGetViewports(&count, &viewport);
+  return count != 0 && std::abs((viewport.Width * 2.f) - static_cast<float>(render_width.load(std::memory_order_relaxed))) <= 2.f
+         && std::abs((viewport.Height * 2.f) - static_cast<float>(render_height.load(std::memory_order_relaxed))) <= 2.f;
+}
+
 // This frame's 3D size for a display of `width` x `height`.
 inline std::array<UINT, 2> RenderSize(UINT width, UINT height) {
   const uint32_t scaled_width = render_width.load(std::memory_order_relaxed);
@@ -248,6 +259,14 @@ struct HistoryNow {
   std::optional<HistoryCameras> cameras;
   bool jittered = false;
   uint64_t frame = 0;
+};
+
+// Where what moves on its own was last frame, for a history of the main view (light_bounce.hpp SetOwnMotion): object_motion.hpp's
+// three targets (null: nothing does), whose motion is without the jitter, and what that lacks to a place in the last frame's picture:
+// its jitter less this frame's (HistoryCameras' two).
+struct OwnMotion {
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> views;
+  std::array<float, 2> jitter_change = {};
 };
 
 // A run of bytes of a game's camera constants at their place in Attila's camera_VS_PS (c0-c29), for the games whose

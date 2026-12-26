@@ -25,6 +25,7 @@ static const uint DIM_AO_HALF = 45u << 12;  // rt_scene.hlsli's DIM_* (45: reser
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   const bool truth = (ao_form & AO_TRUTH) != 0u;
   if (id.x >= (truth ? width : half_width) || id.y >= (truth ? height : half_height)) return;
   const uint2 pixel = truth ? id.xy : HalfToFull(id.xy);

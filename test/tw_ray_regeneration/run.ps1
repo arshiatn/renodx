@@ -2,9 +2,10 @@
 # against mock.cpp, a stand-in for AMD's loader. No AMD denoiser runs; AMD's real loader answers one version query.
 # -Step build (inside build_lock, cached_build.ps1 in front), then -Step run. -Cells: driver.cpp's cells (none: all).
 # -Mutants: also build (build) or run (run) changed copies of the headers; each must fail in the cell it names.
-# Cell recorded reads <Out>\recordings.tiles: python -I recording.py <Out>\recordings.tiles <recorded frame's folder>...
+# Cell recorded reads <Out>\recordings.tiles: python -I recording.py <Out>\recordings.tiles <recorded frame's folder>... -Recordings: one made before, copied
+# there. Without it the cell says SKIPPED and -Mutants says NOT CAUGHT for tiles_half_full.
 # -Bin: the folder of dxc.exe. -Fsr: AMD's kit (Kits\FidelityFX). -Out: the test's folder.
-param([ValidateSet('build', 'run')][string]$Step = 'build', [string[]]$Cells = @(), [switch]$Mutants, [string]$Bin = '', [string]$Fsr = '', [string]$Out = '')
+param([ValidateSet('build', 'run')][string]$Step = 'build', [string[]]$Cells = @(), [switch]$Mutants, [string]$Bin = '', [string]$Fsr = '', [string]$Out = '', [string]$Recordings = '')
 $ErrorActionPreference = 'Stop'
 $Cells = @($Cells | ForEach-Object { $_ -split ',' })  # one word through powershell -File
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -13,6 +14,7 @@ if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
 if ($Fsr -eq '') { $Fsr = Join-Path $root 'build\downloads\fsr\extracted\FidelityFX-SDK-2.4.0\Kits\FidelityFX' }
 if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_ray_regeneration') (Split-Path -Leaf $root) }
 New-Item -ItemType Directory -Force -Path $Out, (Join-Path $Out 'without_dispatch') | Out-Null
+if ($Recordings) { Copy-Item -LiteralPath $Recordings -Destination (Join-Path $Out 'recordings.tiles') -Force }
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
 
 # name, cell, file, what it says once, what the mutant says.
@@ -129,12 +131,14 @@ try {
       if ($Cells.Count -ne 0 -and $Cells -notcontains $change[0]) { continue }
       $log = Join-Path $Out "mutant_$($change[0]).txt"
       & (Join-Path $Out "driver_$($change[0]).exe") $Out $change[1] 2>&1 | Out-File -FilePath $log -Encoding utf8
+      $code = $LASTEXITCODE
       $lines = @(Get-Content -LiteralPath $log | Where-Object { $_ -like 'FAIL *' })
-      if ($LASTEXITCODE -eq 0) {
+      # Caught: by a bar of its cell. A crash, a card that is not there or a log without a line is not.
+      if ($code -ne 1 -or $lines.Count -eq 0 -or $lines[0].StartsWith('FAIL the card, the mock or the passes')) {
         $failed = $true
-        "MUTANT NOT CAUGHT: $($change[0]) in $($change[1])"
+        "MUTANT NOT CAUGHT: $($change[0]) in $($change[1]) (exit $code): $(if ($lines.Count -ne 0) { $lines[0] } else { 'no line' })"
       } else {
-        "caught: $($change[0]) in $($change[1]) (exit $LASTEXITCODE): $(if ($lines.Count -ne 0) { $lines[0] } else { 'no line' })"
+        "caught: $($change[0]) in $($change[1]) (exit $code): $($lines[0])"
       }
     }
   }

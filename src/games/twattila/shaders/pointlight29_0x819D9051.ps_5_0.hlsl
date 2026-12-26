@@ -218,9 +218,12 @@ void main(
   r0.x = cmp(0 != g_shadow_soft_edges);
   r0.yz = g_vpos_texel_offset + v0.xy;
   r1.xy = g_screen_size.zw * r0.yz;
-  r2.xyzw = gbuffer_channel_1_sampler.SampleLevel(gbuffer_channel_1_sampler_s, r1.xy, r1.y).xyzw;
-  r3.xyzw = gbuffer_channel_2_sampler.SampleLevel(gbuffer_channel_2_sampler_s, r1.xy, r1.y).xyzw;
-  r0.w = gbuffer_channel_3_sampler.SampleLevel(gbuffer_channel_3_sampler_s, r1.xy, r1.y).y;
+  const float4 real_channel_1 = gbuffer_channel_1_sampler.SampleLevel(gbuffer_channel_1_sampler_s, r1.xy, r1.y);
+  r2.xyzw = real_channel_1.xyzw;
+  const float4 real_channel_2 = gbuffer_channel_2_sampler.SampleLevel(gbuffer_channel_2_sampler_s, r1.xy, r1.y);
+  r3.xyzw = real_channel_2.xyzw;
+  const float4 real_channel_3 = gbuffer_channel_3_sampler.SampleLevel(gbuffer_channel_3_sampler_s, r1.xy, r1.y);
+  r0.w = real_channel_3.y;
   r1.z = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, r1.xy, r1.y).x;
   r2.xyz = mad(r2.xyz, float3(2,2,2), float3(-1,-1,-1));
   r4.x = dot(r2.xyz, r2.xyz);
@@ -236,6 +239,7 @@ void main(
   r4.z = dot(r1.xyzw, inv_view_projection._m02_m12_m22_m32);
   r0.y = dot(r1.xyzw, inv_view_projection._m03_m13_m23_m33);
   r1.xyz = r4.xyz / r0.yyy;
+  const float3 real_place = r1.xyz;
   r4.xyz = -v3.xyz + r1.xyz;
   r5.xyz = g_point_light_shadow_map_sample_bias * r4.xyz;
   r0.y = max(abs(r5.x), abs(r5.y));
@@ -768,7 +772,13 @@ void main(
   o0.w = 1;
 #if defined(RT_LIGHT_REAL_FORM)
   if ((rt_light_count.w & RT_LIGHT_WORDS_REAL) != 0u) {
-    o0.xyz = RtRealLight(real_matte, real_shine, true, real_distance, v3.w, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1)) * real_shadow;
+    o0.xyz = 0;
+    // Not worked out in the shadow, which is the whole torch where the helper lights it [NV: RTXPT PathTracerNEE.hlsli:211], nor past
+    // the reach [NV: Donut lighting.hlsli:106-107].
+    if (real_shadow != 0 && real_distance < v3.w) {
+      const TwPointLightSurface real_surface = {real_channel_1, real_channel_2, real_channel_3, real_place, TW_POINT_LIGHT_SKIN};
+      o0.xyz = RtRealLight(real_surface, camera_position, real_matte, real_shine, true, real_distance, v3, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1)) * real_shadow;
+    }
   }
 #endif
   return;

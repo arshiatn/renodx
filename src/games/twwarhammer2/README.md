@@ -2,14 +2,31 @@
 
 ## Next release: notes draft
 
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
+  come. (Not run in game.)
+- Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more
+  (the helper missing, or the in-game MSAA on), instead of leaving far shadows out at every start. (Not run in game.)
+- Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
+- Changed: the mod needs the game's DirectX 11 mode. In its DirectX 12 mode the picture now stays the game's own; before, its
+  colours came out wrong. (Not run in game.)
+- Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted borders: the
+  land's own light showed in them. (Not run in game.)
+- Fixed: **Smoke Shadows**: rain, snow and sparks cast none any more (a blizzard laid dark blotches on the ground). (Not run in
+  game.)
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
   one side. (Not run in game.)
 - Fixed: the game's own **Depth of Field** at High: below 100 % it blurred the wrong places (things in focus too), and in HDR it cut
   blurred highlights (fires, sky, shining metal) at Paper White. (Not run in game: no recording of ours draws it.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
-- Fixed: **DLSS**, **FSR**, **XeSS** and CMAA2 got the picture's light squared, in HDR and in SDR, so the darkest tones were
-  lost; SMAA missed edges in the dark. They get the light as it is now. (Not run in game.)
+- Fixed: **DLSS**, **FSR**, **XeSS** and CMAA2 got the picture in a wrong curve, in HDR and in SDR: the darkest tones were lost
+  (DLSS at preset K, FSR, XeSS) or off; SMAA missed edges in the dark. (Not run in game.)
+- Fixed: **skin**, where the game draws it with its own skin material, takes the Light Bounce in its own colour, and Ray
+  Reconstruction gets its real surface. (Not run in game; no recorded frame has such skin.)
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Fixed: **Torch and Fire Shadows** knows every torch and spot light the game can draw (on soldiers, at lower shader levels, with

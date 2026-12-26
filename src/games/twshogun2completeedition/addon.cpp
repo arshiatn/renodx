@@ -56,7 +56,9 @@
 #include "./foliage_light.hpp"
 #include "./frame_trace.hpp"
 #include "./game_dlss.hpp"
+#include "./game_velocity.hpp"
 #include "./grass_distance.hpp"
+#include "./menu_figures.hpp"
 #include "./model_detail.hpp"
 #include "./object_velocity.hpp"
 #include "./particle_resolution.hpp"
@@ -74,6 +76,7 @@
 #include "./upscaling.hpp"
 #include "../twattila/reflex.hpp"
 #include "../twattila/psycho35_settings.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "./shared.h"
 #include "./vfx_effects.hpp"
 
@@ -218,7 +221,7 @@ struct AaSliders {
   float frame_generation = 0.f;    // HelperFrameGeneration: off, 2x-6x, Dynamic
   float frame_backend = 0.f;       // FrameGenerationMethod: Auto, DLSS, FSR, XeSS
   float reflex = 0.f;              // off, on, on + boost (frame generation: always on)
-  float frame_limit = 0.f;         // rendered frames per second (0: none)
+  float frame_limit = 0.f;         // frames per second (0: none)
   float hud_recomposition = 1.f;
   float hud_recomposition_xess = 0.f;  // XeSS's own, Attila's
   float frame_preset = 0.f;      // the driver's, A, B, C
@@ -669,6 +672,7 @@ const Values GRAPHICS_RESET = {
     {"SSRResolution", 1.f}, {"ParticleResolution", 0.f}, {"SSSSamples", 0.f}, {"SSSStability", 0.f},
     {"ShadowMapResolution", 0.f}, {"ShadowMapStability", 0.f}, {"GrassDistance", 0.f}, {"ModelDetail", 0.f},
     {"TerrainDetail", 0.f}, {"UnitDetail", 0.f}, {"UnitAnimation", 0.f}, {"UnitVariety", 0.f},
+    {"SunShadowSoftness", 0.f}, {"WaterClarity", 1.f}, {"WaterCaustics", 0.f},
 };
 // ATN's presets (as the other Total War games'): ambient occlusion Faster / Heavier (Recommended, the defaults) / Reset
 // (the game's), Global Illumination Faster (Recommended) / Heavier (More accurate) / Reset (off, the defaults).
@@ -757,6 +761,7 @@ const Values RAYS_RESET = {
     {"RayTracedDebugLog", 0.f},
     {"RayTracedDebugView", 0.f},
     {"RayTracedSceneTest", 0.f},
+    {"WaterCaustics", 0.f},  // Graphics 2 of 2's row, which RT/PT turns on (RAYS_PRESET)
 };
 // rt_scene's Debug View values (Off, its effects, All; the others: nothing here makes them).
 struct RaysDebugView {
@@ -848,7 +853,13 @@ void BuildRuntimeData() {
       CustomShaderEntry(0xA406D4BE),  // uifigure01 (rigidstandard ps30_main_ui)
       CustomShaderEntry(0xF7103E54),  // campaignwater00 (waterplane campaign high / medium / ultra: the map overlay)
       CustomShaderEntry(0x630BA7A4),  // campaignwater01 (waterplane campaign low)
+      CustomShaderEntry(0x950E67AE),  // mlaa00 (mlaa mlaa_blend_ps: the last pass of the game's MLAA)
   };
+
+  // The menu figures' clamp only where the game's own target had it (menu_figures.hpp).
+  for (const uint32_t hash : twshogun2::menu_figures::PIXEL_SHADERS) {
+    custom_shaders[hash].on_replace = twshogun2::menu_figures::OnReplace;
+  }
 
   // Ambient Occlusion: Visibility Bitmask: the line sweep skipped (its camera kept), the addon's own shader in place of
   // the collect (ao_bitmask_collect, with the collect's depth and the sweep's camera at b0); the collect's replacement
@@ -1159,7 +1170,7 @@ void BuildRuntimeData() {
           .label = "Peak",
           .section = "General",
           .tooltip = "Brightest output in nits.",
-          .min = 400.f,
+          .min = 100.f,
           .max = 10000.f,
           .is_visible = IsHdrOutput,
       },
@@ -1773,6 +1784,7 @@ void BuildRuntimeData() {
           .section = aa_section,
           .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                      "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
+                     "With XeSS's Frame Generation or DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                      "0: off. The lowest cap is 20.",
           .min = 0.f,
           .max = 240.f,
@@ -1800,6 +1812,15 @@ void BuildRuntimeData() {
             return false;
           },
           .is_visible = [] { return aa_sliders.dlss_mode != 0.f && twshogun2::game_dlss::DisplaySize()[0] != 0; },
+      },
+      new Setting{
+          .value_type = SettingValueType::CUSTOM,
+          .section = aa_section,
+          .on_draw = [] {
+            ImGui::TextWrapped("%s", twattila::dlaa_bridge::DlssRefusalText().c_str());
+            return false;
+          },
+          .is_visible = [] { return aa_sliders.method == 5.f && !twattila::dlaa_bridge::DlssRefusalText().empty(); },
       },
       // The old add-on's Advanced settings (debugging and extra information).
       twattila::graphics_page::MoreOptions(aa_section, &more_aa, [] { return true; }),
@@ -1876,7 +1897,7 @@ void BuildRuntimeData() {
           .section = graphics_section,
           .group = "graphics-presets",
           .tooltip = "SSR resolution Full, Particle resolution Off, Shadow samples 4x,\n"
-                     "both shadow stabilities Steadier, Terrain detail Finest everywhere; the rest default.",
+                     "both shadow stabilities Steadier, Terrain detail Finest everywhere; the rest default (More Options stay).",
           .on_change = preset(GRAPHICS_RESET, {{"SSSSamples", 2.f}, {"SSSStability", 1.f}, {"ShadowMapStability", 1.f}, {"TerrainDetail", 1.f}}),
       },
       new Setting{
@@ -1884,10 +1905,10 @@ void BuildRuntimeData() {
           .label = "Reset",
           .section = graphics_section,
           .group = "graphics-presets",
-          .tooltip = "Graphics options back to their defaults.",
+          .tooltip = "Graphics options back to their defaults (More Options stay).",
           .on_change = [] {
             renodx::utils::settings::UpdateSettings(GRAPHICS_RESET);
-            renodx::utils::settings::UpdateSettings({{"WaterClarity", 1.f}, {"WaterCaustics", 0.f}, {"DlssSquareRoot", 0.f}});
+            renodx::utils::settings::UpdateSettings({{"DlssSquareRoot", 0.f}});
             for (const auto& test : EngineTests()) renodx::utils::settings::UpdateSetting(test.key, 1.f);
           },
       },
@@ -2239,7 +2260,7 @@ void BuildRuntimeData() {
       },
       ray_button("RT/PT",
                  "Every ray-traced effect and path tracing on, as ATN plays; the rest of this section at its default\n"
-                 "(restart the game). Turns the Global Illumination on, and Ray Reconstruction where DLSS runs without it.",
+                 "(restart the game). Turns the Global Illumination and Water caustics on, and Ray Reconstruction where DLSS runs without it.",
                  [] {
                    renodx::utils::settings::UpdateSettings(RAYS_RESET);
                    renodx::utils::settings::UpdateSettings(twattila::graphics_page::RAYS_PRESET);
@@ -2251,7 +2272,7 @@ void BuildRuntimeData() {
                  }),
       ray_button("No RT/PT (Recommended)", "Every ray-traced effect off, their sliders kept (restart the game).",
                  [] { renodx::utils::settings::UpdateSettings(RAYS_OFF); }),
-      ray_button("Reset", "Every ray-traced effect off, this section's sliders at their defaults (restart the game).",
+      ray_button("Reset", "Every ray-traced effect and Water caustics off, this section's sliders at their defaults (restart the game).",
                  preset(RAYS_OFF, RAYS_RESET)),
       ray_toggle("RayTracedSunShadows", &rt_sliders.sun_shadows, "Ray-traced sun shadows",
                  "The sun's shadows from rays instead of the game's shadow maps: also where those miss things or end.\n"
@@ -2282,11 +2303,12 @@ void BuildRuntimeData() {
       ray_choice("RayTracedSmokeShadows", &rt_sliders.smoke_shadows, 0.f, "Ray-traced smoke shadows (Experimental)", off_on,
                  "Smoke and dust dim the ray-traced sunlight they drift through (restart the game).", sun),
       ray_choice("RayTracedSmokeQuality", &rt_sliders.smoke_quality, 1.f, "Smoke shadow quality", {"Low", "Medium", "High", "Ultra", "Extreme", "Maximum"},
-                 "Higher: more of the smoke casts a shadow, slower in thick smoke.", sun),
+                 "Higher: more of the smoke casts a shadow, slower in thick smoke.",
+                 [] { return rt_sliders.sun_shadows != 0.f && rt_sliders.smoke_shadows != 0.f; }),
       ray_choice("RayTracedSmokeFastBuild", &rt_sliders.smoke_fast_build, 0.f, "Faster smoke shadow build (Experimental)", off_on,
                  "Smoke shadows' particles are made ready for the rays faster each frame (about 0.6 ms in thick smoke). "
                  "The shadows stay the same.",
-                 sun),
+                 [] { return rt_sliders.sun_shadows != 0.f && rt_sliders.smoke_shadows != 0.f; }),
       ray_amount("RayTracedGrassShadowRange", &rt_sliders.grass_shadow_range, 0.f, "Grass shadow range (Experimental)", 0.f, 200.f, "%.0f m",
                  "Past this distance grass casts no ray-traced shadows (on itself or the ground): faster over fields. 0 m: everywhere.", sun),
       ray_toggle("RayTracedAmbientOcclusion", &rt_sliders.ambient_occlusion, "Ray-traced ambient occlusion",
@@ -2556,8 +2578,26 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     twattila::frame_history::render_width.store(0u, std::memory_order_relaxed);
     twattila::frame_history::render_height.store(0u, std::memory_order_relaxed);
   }
+  // Its history moves with the game's own motion vectors, and the redraws DLSS gets (velocity_merge.cs's order).
   twattila::ao_filter::Update(swapchain, {.temporal = ao_temporal, .denoise = ao_denoise},
-                              {.take = tw::line_sweep_ao::TakeResult, .scale = (shader_injection.ssao_resolution != 0.f ? 2.f : 1.f)});
+                              {
+                                  .take = tw::line_sweep_ao::TakeResult,
+                                  .scale = (shader_injection.ssao_resolution != 0.f ? 2.f : 1.f),
+                                  .motion = [] {
+                                    auto velocity = twshogun2::game_velocity::Take();
+                                    // Once each: whether the game writes its motion vectors with every Anti-Aliasing choice is known
+                                    // with its DLSS alone.
+                                    static std::array<std::atomic_bool, 2> logged = {};
+                                    if (!logged[velocity ? 1 : 0].exchange(true, std::memory_order_relaxed)) {
+                                      renodx::utils::log::i(std::format("[Shogun 2] AO filter: the game's motion vectors at the sun light: {}",
+                                                                        (velocity ? "there" : "not there (camera motion only)")));
+                                    }
+                                    return twattila::ao_filter::GameMotion{
+                                        .velocity = std::move(velocity),
+                                        .redrawn = twshogun2::object_velocity::Redrawn(),
+                                    };
+                                  },
+                              });
   // The helper's frame generation and upscaler (the bridge: what it serves this frame, upscaling.hpp), Reflex; Ray
   // Reconstruction with a ray-traced effect only. Without the helper (the HDR-only download): the game's DLSS alone.
   const bool helper = twattila::dlaa_bridge::HelperInstalled();
@@ -2602,7 +2642,18 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .frame_backend = FRAME_BACKENDS[std::clamp(static_cast<int>(aa_sliders.frame_backend), 0, 3)],
       .debug_view = static_cast<uint32_t>(std::clamp(aa_sliders.debug_view, 0.f, 1.f)),
       .dlss_square_root = aa_sliders.dlss_square_root != 0.f,
+      .dlss_choice = {.upscaler = upscaler,
+                      .ray_reconstruction = static_cast<uint32_t>(aa_sliders.ray_reconstruction),
+                      .preset = static_cast<uint32_t>(aa_sliders.preset),
+                      .quality = SelectedRenderScale()},
   });
+  // The game's own DLSS, no rays (they run with it too) and frame generation off, its window hidden: the shared textures and the
+  // helper's DLSS back, as Attila's (each present until the set is gone: Release waits for a warm-up's end); made again when one
+  // comes on.
+  if (const auto& bridge = twattila::dlaa_bridge::bridge; upscaler == 0 && frame_generation == 0 && !any_rays && bridge.width != 0
+      && bridge.shared != nullptr && bridge.shared->ready != 0 && twattila::frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
+    twattila::dlaa_bridge::Release(true);
+  }
   if (ray_tracing_installed) {
     // NRD reads the upscaler's motion and depth: only with the helper's.
     rays.nrd = rays.nrd && upscaler != 0;
@@ -2720,6 +2771,7 @@ void OnDlssPresent(reshade::api::command_queue* queue, reshade::api::swapchain*,
   }
   twshogun2::render_scale::BeginFrame(scaling, display, render, helper_evaluates.load(std::memory_order_relaxed) && dlss_running,
                                       bias != 0.f);
+  twshogun2::game_dlss::SetFrameScaled(scaling);
   twattila::texture_lod_bias::SetTracking(queue, bias != 0.f);
   twattila::texture_lod_bias::SetBias(bias);
 }
@@ -2816,7 +2868,7 @@ void ConfigureAddon() {
           return (output == twattila::output_encoding::SCRGB && !frame_generation) ? twattila::output_encoding::SCRGB : twattila::output_encoding::HDR10;
         },
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyRecommendedPreset,
+        .recommended_preset = &ApplyResetPreset,
     });
     settings.push_back(setting);
   }
@@ -2968,6 +3020,7 @@ bool AttachAddon() {
   twshogun2::vfx_effects::LoadKinds();
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   twattila::draw_dispatch::Use(DLL_PROCESS_ATTACH);
@@ -3014,6 +3067,9 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);
   renodx::utils::command_action::Register(
       OnExposureDispatch, {.shader_hash = EXPOSURE_SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH});
+  reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(twshogun2::game_velocity::OnBindRenderTargets);
+  reshade::register_event<reshade::addon_event::present>(twshogun2::game_velocity::OnPresent);
+  reshade::register_event<reshade::addon_event::destroy_device>(twshogun2::game_velocity::OnDestroyDevice);
   // Light Bounce (twattila/light_bounce.hpp): the sun light draws (ray_tracing.hpp's, replaced here).
   twattila::light_bounce::Install(twshogun2::ray_tracing::SUN_DRAWS);
 
@@ -3067,6 +3123,9 @@ bool AttachAddon() {
       aa_sliders.method, aa_sliders.ray_reconstruction, aa_sliders.frame_generation, aa_sliders.frame_backend, aa_sliders.reflex,
       aa_sliders.frame_limit, graphics_rows.particle_resolution, graphics_rows.shadow_map_resolution, graphics_rows.grass_distance,
       graphics_rows.model_detail, graphics_rows.unit_detail, graphics_rows.unit_animation, graphics_rows.unit_variety, graphics_rows.terrain_detail));
+  renodx::utils::command_action::Register(
+      twshogun2::render_scale::OnInterfaceDraw, {.shader_hash = twshogun2::render_scale::INTERFACE_VERTEX_SHADER,
+                                                 .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   for (const auto& shader : SUN_SHADERS) {
     renodx::utils::command_action::Register(
         OnSunDraw, {.shader_hash = shader.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &shader);
@@ -3104,6 +3163,7 @@ void DetachAddon() {
   // The game's DLSS, render scale and engine values.
   twshogun2::frame_trace::Stop();
   renodx::utils::command_action::Unregister(OnSunDraw);
+  renodx::utils::command_action::Unregister(twshogun2::render_scale::OnInterfaceDraw);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::present>(OnDlssPresent);
   reshade::unregister_event<reshade::addon_event::bind_viewports>(twshogun2::render_scale::OnBindViewports);
@@ -3144,6 +3204,10 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(OnAoFilterSunDraw);
   twattila::ao_filter::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(twshogun2::game_velocity::OnBindRenderTargets);
+  reshade::unregister_event<reshade::addon_event::present>(twshogun2::game_velocity::OnPresent);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twshogun2::game_velocity::OnDestroyDevice);
+  twshogun2::game_velocity::Uninstall();
   twshogun2::foliage_light::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twshogun2::foliage_light::OnDestroyDevice);
   twshogun2::screen_space_shadows::Uninstall();

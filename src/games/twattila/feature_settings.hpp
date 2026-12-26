@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <optional>
 #include <string>
@@ -73,7 +74,7 @@ struct AaSliders {
   float frame_generation = 0.f;    // DLAA's: off, 2x-6x, Dynamic
   float frame_backend = 1.f;       // Attila's (graphics_page.hpp): frame generation's: Auto, DLSS, FSR, XeSS
   float reflex = 0.f;              // NVIDIA Reflex: off, on, on + boost (frame generation: always on)
-  float frame_limit = 0.f;         // Reflex's limit, rendered frames per second (0: off)
+  float frame_limit = 0.f;         // Reflex's limit, frames per second (0: off)
   float frame_preset = 0.f;        // frame generation's: the driver's, A, B, C
   float hud_recomposition = 1.f;   // frame generation's: the UI laid over the generated frames
   float hud_recomposition_xess = 0.f;  // XeSS's own: off as Intel ships it (XeSS-FG guide "Recommendations for UI Handling")
@@ -155,10 +156,19 @@ inline float RenderScale(const AaSliders& sliders) {
   return (mode < DLSS_MODE_SCALES.size()) ? DLSS_MODE_SCALES[mode] : std::clamp(sliders.render_scale, 1.f, 100.f) / 100.f;
 }
 
+// The share of the display the game draws at, where the game owns its scale (Warhammer III, Rome Remastered: told before their settings
+// are read); 0: the rows' own.
+inline std::atomic<float> game_render_scale = 0.f;
+
 inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
-  // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX, the driver: the helper's answer, latched until the game
-  // restarts): FSR in its place, not saved, so DLSS comes back once it can.
-  const bool dlss_refused = sliders.method == 5.f && dlaa_bridge::DlssRefused();
+  // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX, the driver: until the game restarts) or was refused a feature (until this
+  // choice changes): FSR in its place, not saved, so DLSS comes back once it can.
+  const float game_scale = game_render_scale.load(std::memory_order_relaxed);
+  const bool refused = dlaa_bridge::DlssRefused({.upscaler = static_cast<uint32_t>(sliders.method),
+                                                 .ray_reconstruction = static_cast<uint32_t>(sliders.ray_reconstruction),
+                                                 .preset = static_cast<uint32_t>(sliders.dlaa_preset),
+                                                 .quality = (game_scale > 0.f ? game_scale : RenderScale(sliders))});
+  const bool dlss_refused = refused && sliders.method == 5.f;
   const size_t mode = DlssMode(sliders);
   return {
       .method = (dlss_refused ? twattila::anti_aliasing::Method::FSR
@@ -182,8 +192,9 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .before_tone_map = (sliders.before_tone_map != 0.f && (sliders.method != 5.f || dlss_refused || sliders.dlss_input == 0.f)),
       .tone_mapped_root = (sliders.dlss_input == 2.f),
       .dlss_mode = (sliders.method == 5.f && !dlss_refused && mode < DLSS_MODE_SIZES.size()) ? std::optional(DLSS_MODE_SIZES[mode]) : std::nullopt,
-      // 2-6 frames shown per rendered frame, 1 Dynamic (frame_generation.hpp), 0 off.
-      .frame_generation = (sliders.frame_generation >= 6.f   ? 1u
+      // 2-6 frames shown per rendered frame, 1 Dynamic (frame_generation.hpp), 0 off (also under the game's MSAA: no upscaler).
+      .frame_generation = (anti_aliasing::GameMsaa()        ? 0u
+                           : sliders.frame_generation >= 6.f ? 1u
                            : sliders.frame_generation >= 1.f ? static_cast<uint32_t>(sliders.frame_generation) + 1u
                                                              : 0u),
       .frame_backend = std::array<uint32_t, 4>{dlaa_bridge::FG_BACKEND_AUTO, dlaa_bridge::FG_BACKEND_DLSS, dlaa_bridge::FG_BACKEND_FSR,
@@ -577,6 +588,9 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .is_enabled = [sliders] { return Upscaling(*sliders); },
         .is_visible = [sliders] { return DlssMode(*sliders) == CUSTOM_MODE; },
     });
+  }
+  // `motion_view`: the games whose own Resolution Scale the bias follows (graphics_page.hpp lod_bias_at_game_scale).
+  if (render_scale || motion_view) {
     // Sharper is NVIDIA's bias, -1 at 100% too (DLSS Programming Guide 310.9.16 3.5). [OURS: the other steps, player choices.]
     settings->push_back(new renodx::utils::settings::Setting{
         .key = "AntiAliasingTextureLodBias",
@@ -590,6 +604,8 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .labels = {"Off (the game's own)", "Matched", "Sharper", "Sharpest"},
         .is_enabled = [sliders] { return Upscaling(*sliders); },
     });
+  }
+  if (render_scale) {
     settings->push_back(new renodx::utils::settings::Setting{
         .key = "AntiAliasingEffectsAtOutput",
         .binding = &sliders->effects_at_output,
@@ -686,7 +702,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .label = "Frame Generation (Experimental)",
                                             .section = AA_SECTION,
                                             .tooltip = "NVIDIA DLSS Frame Generation: frames shown per rendered frame. V-Sync works with it; off: less input lag.\n"
-                                                       "2x: RTX 40 or newer. 3x to 6x and Dynamic (as many as the display's refresh rate takes): RTX 50.\n"
+                                                       "2x: RTX 40 or newer. 3x to 6x and Dynamic (as many as the display's refresh rate or the limit takes): RTX 50.\n"
                                                        "Needs DLAA, a windowed or borderless game,\n"
                                                        "and Streamline's files next to renodx-tw-dlaa64.exe.",
                                             .labels = {"Off", "2x", "3x", "4x", "5x", "6x", "Dynamic"},
@@ -714,6 +730,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .section = AA_SECTION,
                                             .tooltip = "Caps the rendered frame rate with NVIDIA Reflex (frame generation multiplies it). A cap\n"
                                                        "the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
+                                                       "With DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                                                        "0: off. The lowest cap is 20.",
                                             .min = 0.f,
                                             .max = 240.f,

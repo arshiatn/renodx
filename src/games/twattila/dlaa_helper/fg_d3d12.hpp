@@ -452,7 +452,7 @@ class FrameGeneration12 {
       player_settings_ = settings;
       Rearm();
     }
-    static const long test_removal_at = TestRemovalAt(L"RENODX_TW_TEST_FG_DEVICE_REMOVAL");
+    static const long test_removal_at = TestCallAt(L"RENODX_TW_TEST_FG_DEVICE_REMOVAL");
     static long test_presents = 0;
     if (++test_presents == test_removal_at) {
       if (ComPtr<ID3D12Device5> device5; SUCCEEDED(device_.As(&device5))) device5->RemoveDevice();
@@ -661,7 +661,7 @@ class FrameGeneration12 {
     UpdateStatus(inputs, shared->fg_hudless_valid != 0);
     // What to generate: off on frames without the inputs (menus, loading), keeping its memory meanwhile, and for the first
     // presents after the buffers changed (NVIDIA: no off and on without a Present between). Dynamic (1): up to the most, as
-    // many as the display's refresh rate takes (else 2x).
+    // many as the player's frame rate limit or the display's refresh rate takes (SetGeneration; else 2x).
     const bool dynamic = shared->fg_multiplier == 1 && dynamic_supported_;
     // 2x until the most is known [NV: ProgrammingGuideDLSS_G.md 6.2 :533-536 "must be verified before use"].
     const uint32_t most = std::max(max_frames_, 2u);
@@ -951,14 +951,29 @@ class FrameGeneration12 {
       dynamic = false;
       ui = applied_ui_;
     }
+    // Dynamic's target is the player's limit, else (0) the display's refresh rate [NV: ProgrammingGuideDLSS_G.md 6.3]. While
+    // it generates, Reflex's limit counts the frames shown (measured: at 60, 10 rendered at 6x), so toward a refresh rate
+    // that the limit never lets it reach Dynamic stays at its most. A limit above the refresh rate is no target: that rate is
+    // NVIDIA's highest and its default [NV: RTX UI Developer Guidelines, "Target Frame Rate"]. Tests only
+    // (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_DYNAMIC_NO_TARGET, CONTROL_FG_DYNAMIC_PAST_REFRESH.
+#if defined(CONTROL_FG_DYNAMIC_NO_TARGET)
+    const bool aims_at_limit = false;
+#elif defined(CONTROL_FG_DYNAMIC_PAST_REFRESH)
+    const bool aims_at_limit = dynamic;
+#else
+    const bool aims_at_limit = dynamic && (refresh_rate_ == 0 || frame_limit_ <= refresh_rate_);
+#endif
+    const uint32_t target = (aims_at_limit ? frame_limit_ : 0u);
     if (!set_options_
-        || (generated == applied_generated_ && hudless == applied_hudless_ && dynamic == applied_dynamic_ && ui == applied_ui_)) {
+        || (generated == applied_generated_ && hudless == applied_hudless_ && dynamic == applied_dynamic_ && ui == applied_ui_
+            && target == applied_target_)) {
       return;
     }
     applied_generated_ = generated;
     applied_hudless_ = hudless;
     applied_dynamic_ = dynamic;
     applied_ui_ = ui;
+    applied_target_ = target;
     sl::DLSSGOptions options = {};
     if (generated == 0) {
       options.mode = sl::DLSSGMode::eOff;
@@ -969,6 +984,7 @@ class FrameGeneration12 {
     options.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
     options.hudLessBufferFormat = (hudless ? static_cast<uint32_t>(format_) : 0u);
     options.enableUserInterfaceRecomposition = (ui ? sl::Boolean::eTrue : sl::Boolean::eFalse);
+    options.dynamicTargetFrameRate = static_cast<float>(target);
     const sl::Result set = set_options_(VIEWPORT, options);
     Report(set, "its options");
     // An Off that failed leaves it running: not applied, sent again with the next present.
@@ -1213,6 +1229,17 @@ class FrameGeneration12 {
     const bool said = present % 30 == 0 || max_frames_ == 0 || !failure.empty();
     const bool generated = applied_generated_ != 0 && applied_generated_ != UINT32_MAX;
     if (!said && !generated) return;
+    if (said) {
+      // Of the display the window is on, as Dynamic's own default takes it [NV: ProgrammingGuideDLSS_G.md 6.3 "Auto-Detect"];
+      // moved to another one: known 30 presents later. 0 and 1 name no rate [Microsoft: DEVMODEW, dmDisplayFrequency].
+      MONITORINFOEXW display = {};
+      display.cbSize = sizeof(display);
+      DEVMODEW mode = {};
+      mode.dmSize = sizeof(mode);
+      const bool known = GetMonitorInfoW(MonitorFromWindow(window_.window, MONITOR_DEFAULTTONEAREST), &display) != FALSE
+                         && EnumDisplaySettingsW(display.szDevice, ENUM_CURRENT_SETTINGS, &mode) != FALSE && mode.dmDisplayFrequency > 1;
+      refresh_rate_ = (known ? mode.dmDisplayFrequency : 0u);
+    }
     sl::DLSSGState state = {};
     if (const sl::Result read = get_state_(VIEWPORT, state, nullptr); read != sl::Result::eOk) {
       presented_ = 0;
@@ -1246,6 +1273,8 @@ class FrameGeneration12 {
     if (stops) stopped_ = error;
     if (!said && !stops) return;
     presented_ = ((generated && error.empty() && inputs) ? std::min(state.numFramesActuallyPresented, 255u) : 0u);
+    // With V-Sync DLSS-G ignores the target [NV: ProgrammingGuideDLSS_G.md 6.3].
+    const std::string dynamic = ((applied_target_ != 0 && !synced_) ? std::format("Dynamic to {} fps", applied_target_) : std::string("Dynamic"));
     if (!stopped_.empty()) {
       status_ = StoppedStatus();
     } else if (TooSmall()) {
@@ -1255,7 +1284,8 @@ class FrameGeneration12 {
     } else if (!inputs) {
       status_ = "Frame generation: paused (no upscaled picture on this frame, or the game's menu is open)";
     } else if (applied_generated_ != 0 && state.numFramesActuallyPresented < 2) {
-      status_ = "Frame generation: on, no generated frames presented yet";
+      status_ = (applied_dynamic_ ? "Frame generation: " + dynamic + ", no generated frames at the moment"
+                                  : "Frame generation: on, no generated frames presented yet");
     } else {
       std::string preset;
       const int preset_result = preset_writer_.Result();
@@ -1274,7 +1304,7 @@ class FrameGeneration12 {
       } else if (debug_ == 2) {
         debug_view = ", debug view: the UI layer in magenta";
       }
-      status_ = std::format("Frame generation: {}{} frames presented per rendered frame{}{}{}{}", (applied_dynamic_ ? "Dynamic, " : ""),
+      status_ = std::format("Frame generation: {}{} frames presented per rendered frame{}{}{}{}", (applied_dynamic_ ? dynamic + ", " : ""),
                             state.numFramesActuallyPresented, (hudless ? "" : " (no HUD-less image: the UI can warp)"),
                             (applied_ui_ ? ", HUD recomposed" : ""), preset, debug_view);
     }
@@ -1356,7 +1386,7 @@ class FrameGeneration12 {
   UINT tearing_ = 0;
   bool reflex_off_ = false;  // by FreeFeature: the next present sets the player's again
   uint32_t reflex_boost_ = 0;
-  uint32_t frame_limit_ = 0;  // Reflex's frame rate limit as last set (rendered frames per second; 0: none)
+  uint32_t frame_limit_ = 0;  // Reflex's frame rate limit as last set, frames per second (with Dynamic those shown; 0: none)
   uint32_t last_index_ = 0;   // Streamline's number of the last frame presented
   std::optional<uint32_t> simulation_started_;  // Streamline's number of the frame whose simulation start was sent
   uint32_t index_shift_ = 0;  // Streamline's frame numbers ahead of the add-on's: CollectPresents' own
@@ -1369,7 +1399,9 @@ class FrameGeneration12 {
   uint32_t applied_generated_ = UINT32_MAX;
   bool applied_hudless_ = false;
   bool applied_dynamic_ = false;
+  uint32_t applied_target_ = 0;  // Dynamic's target, frames shown per second (0: the display's refresh rate)
   bool applied_ui_ = false;
+  uint32_t refresh_rate_ = 0;  // of the display the window is on (0: not known)
   uint32_t max_frames_ = 0;  // 0: not known yet
   uint32_t least_side_ = 0;  // DLSSGState::minWidthOrHeight
   uint32_t presented_ = 0;  // frames presented per rendered frame at the last status line (0: none generated)

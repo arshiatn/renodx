@@ -31,7 +31,9 @@
 //    partial_sort by the rays' score, in order, the repeat once. Pharaoh's 64-byte instances: the same light and bits.
 // 6. Light Through Banners' replay: a banner's G-buffer draw drawn again after it: tagged (its depth the scene's) where it
 //    stays in view, not where a later draw covers it, far elsewhere; the depth, targets (one kept at slot 6), shader,
-//    rasterizer, depth and blend states as they were.
+//    rasterizer, depth and blend states as they were. The banners' depth is far again after each present (sss::Update, not
+//    right before a draw: this card then loses 16 x 16 tiles of it) and holds the draws of its own frame alone, all of them,
+//    also once made again (the row off and on).
 // 7. Rows turned off (sss::Update): Coloured Shadows' filter (taken off t50 at the next sun draw), the penumbra, the
 //    lights' objects, the banners' depth let go (their resources' last reference the test's), made again when turned on.
 // 8. Shogun 2's own sun shadow passes (twshogun2completeedition/shaders/sss00 / sss01 / sss02, whose bytes changed since
@@ -83,6 +85,11 @@
 //     each of its pixels the scene's depth, and leaves the rest of the texture as it was; whatever the rest holds (three depths, a
 //     different one a run), the occlusion, Softer's and the torches' bits are the same, with rays that leave the picture on each
 //     side (TestRenderedDepth). At 278 x 157, and at 280 x 160: whole groups, so no written texel lies past the picture's edge.
+// 21. What an off row leaves (--leftovers: that alone): Light Through Foliage's two depth copies (made by OnFoliageOrder) and the
+//     Debug View's picture (made by OnTonemapDrawn) stay while their rows are on, are let go at the first present after they
+//     go off, and are made again; the filter a sun draw left at t50 goes with its device. Debug View 2's red edge covers the
+//     same share of the picture at 50% render scale as at 100%, the sun behind and in front of the camera; CONTROL (must
+//     differ): fc24dbce's sss_debug, which takes the samples as render pixels (TestLeftovers).
 // --time: on the hardware GPU at 3840 x 2160, each row's GPU time (median of 30 frames; Resolution 3/4, 1/2 and 1/4 of
 // rows off, Coloured Shadows and Softer too), sss_bend at 100% to 33% render scale (O-SS5's A' against C, gate G1),
 // torches near and far, the CPU time of a later light draw, and a battle's light draws with today's sss_lights and
@@ -93,7 +100,8 @@
 // tree's Bend passes with both skips compiled out, R-620's round in, against them as shipped; case 14's 480 x 270 frames
 // are the default run's, which an x86 process holds); --block-skip-time-small: those rows' code at 480 x 270 (a smoke run).
 // --owner-gpu: R-621's speed gate on the hardware GPU at 3840 x 2160 (TimeOwner). --block-skip-4k: case 14's 4K forms
-// alone (Attila's and Shogun 2's). --block-skip-before-4k: case 14 alone against 50ba8be34's at 3840 x 2160.
+// alone (Attila's and Shogun 2's). --block-skip-before-4k: case 14 alone against 50ba8be34's at 3840 x 2160. --replay: case 6
+// alone.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -1706,6 +1714,64 @@ float4 main(float3 position : POSITION) : SV_Position { return mul(float4(positi
   CHECK(visible > 100 && tagged == visible);
   CHECK(covered > 100 && covered_tagged == 0);
   CHECK(elsewhere_wrong == 0);
+
+  // The frames after it, each behind a present.
+  mock_device.back_buffer.type = reshade::api::resource_type::texture_2d;
+  mock_device.back_buffer.texture.width = W;
+  mock_device.back_buffer.texture.height = H;
+  mock::Swapchain swapchain;
+  swapchain.owner = &mock_device;
+  constexpr UINT BANNER_QUAD = 0;
+  constexpr UINT BOARD_QUAD = 6;
+  const auto draw_frame = [&](const char* name, std::initializer_list<UINT> first_vertices) {
+    context->ClearDepthStencilView(depth_view.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 0);
+    for (const UINT first_vertex : first_vertices) {
+      context->Draw(6, first_vertex);
+      command.arguments.first_vertex = first_vertex;
+      const auto drawn = sss::OnThinDraw.template operator()<sss::ThinShader>(command);
+      REQUIRE(drawn.finalize_callback != nullptr);
+      drawn.finalize_callback(command, nullptr);
+    }
+    const auto frame_depth = ReadTexture<float>(depth.Get());
+    const auto frame_thin = ReadView<float>(runtime.objects.thin_srv.Get());
+    int in_view = 0;
+    int in_view_tagged = 0;
+    int stray = 0;
+    for (size_t pixel = 0; pixel < frame_thin.size(); ++pixel) {
+      if (frame_depth[pixel] < 1.f) {
+        ++in_view;
+        in_view_tagged += matches(frame_thin[pixel], frame_depth[pixel]) ? 1 : 0;
+      } else if (frame_thin[pixel] != 1.f) {
+        ++stray;
+      }
+    }
+    std::printf("   %s: %d pixels in view, %d tagged; elsewhere not far: %d\n", name, in_view, in_view_tagged, stray);
+    CHECK(in_view > 100 && in_view_tagged == in_view);
+    CHECK(stray == 0);
+  };
+  const auto present = [&] {
+    sss::Update(&swapchain, settings);
+    const auto left = ReadView<float>(runtime.objects.thin_srv.Get());
+    const auto left_over = std::ranges::count_if(left, [](float value) { return value != 1.f; });
+    std::printf("   after the present: not far %zu\n", static_cast<size_t>(left_over));
+    CHECK(left_over == 0);
+  };
+  present();
+  draw_frame("the board alone", {BOARD_QUAD});
+  present();
+  draw_frame("the banner alone", {BANNER_QUAD});
+  present();
+  draw_frame("the board, then the banner", {BOARD_QUAD, BANNER_QUAD});
+  present();
+  // Held here, so that the new one is no memory of the one cleared.
+  const ComPtr<ID3D11Texture2D> let_go = runtime.objects.thin_texture;
+  settings.thin_light = 0.f;
+  sss::Update(&swapchain, settings);
+  settings.thin_light = 0.35f;
+  sss::Update(&swapchain, settings);
+  REQUIRE(!runtime.objects.thin_texture);
+  draw_frame("the banner in a depth made again", {BANNER_QUAD});
+  CHECK(runtime.objects.thin_texture != let_go);
 }
 
 static void TestRowsTurnedOff() {
@@ -1798,6 +1864,138 @@ static void TestRowsTurnedOff() {
   CHECK(objects.tint.srv && objects.penumbra.srv && objects.lights.shader && objects.lights.mask_srv && runtime.tint_frame == runtime.frame
         && runtime.soft_frame == runtime.frame);
 }
+
+#ifndef SSS_ROW_BEFORE
+static void TestLeftovers(const std::string& before_folder) {
+  std::printf("21. what an off row leaves; Debug View 2's red edge below 100%%\n");
+  MakeDevice();
+  auto& runtime = sss::internal::runtime;
+  auto& objects = runtime.objects;
+  constexpr UINT WIDTH = 480;
+  constexpr UINT HEIGHT = 270;
+  mock::Device mock_device;
+  mock_device.native = device;
+  mock_device.back_buffer.type = reshade::api::resource_type::texture_2d;
+  mock_device.back_buffer.texture.width = WIDTH;
+  mock_device.back_buffer.texture.height = HEIGHT;
+  mock::Swapchain swapchain;
+  swapchain.owner = &mock_device;
+  mock::CommandList commands;
+  commands.owner = &mock_device;
+  commands.native = context;
+
+  const Texture scene = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R24G8_TYPELESS, nullptr, 0, D3D11_BIND_DEPTH_STENCIL);
+  const D3D11_DEPTH_STENCIL_VIEW_DESC scene_desc = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
+  ComPtr<ID3D11DepthStencilView> scene_depth;
+  REQUIRE(SUCCEEDED(device->CreateDepthStencilView(scene.texture.Get(), &scene_desc, scene_depth.GetAddressOf())));
+  const Texture picture = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET);
+  ComPtr<ID3D11RenderTargetView> picture_view;
+  REQUIRE(SUCCEEDED(device->CreateRenderTargetView(picture.texture.Get(), nullptr, picture_view.GetAddressOf())));
+
+  sss::Settings on = Defaults();
+  on.samples = 60.f;
+  on.foliage_light = 0.5f;
+  on.debug_view = 2;
+  // The game's order: the depth before and after the leaves, the sun's draw, the tone mapper's, the viewport the rendered part's.
+  const auto run = [&](const Frame& frame, UINT render_width, UINT render_height) {
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(render_width), .Height = static_cast<float>(render_height), .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    RunFrame(frame, on);
+    context->OMSetRenderTargets(0, nullptr, scene_depth.Get());
+    for (const bool after : {false, true}) {
+      DrawContext command;
+      command.cmd_list = &commands;
+      command.callback_data = &after;
+      sss::OnFoliageOrder.template operator()<bool>(command);
+    }
+    context->OMSetRenderTargets(1, picture_view.GetAddressOf(), nullptr);
+    sss::OnTonemapDrawn(&commands);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+  };
+  const auto copies_made = [&] {
+    return objects.before_foliage && objects.before_foliage_srv && objects.after_foliage && objects.after_foliage_srv
+           && runtime.before_foliage_frame == runtime.frame && runtime.after_foliage_frame == runtime.frame;
+  };
+  const auto picture_made = [&] { return objects.debug_texture && objects.debug_uav && runtime.debug_frame == runtime.frame; };
+
+  const Frame box = MakeFrame(WIDTH, HEIGHT, BOX_SCENE, BOX_SUN);
+  run(box, WIDTH, HEIGHT);
+  REQUIRE(copies_made() && picture_made());
+  // Held here too: this the one reference left once the module lets them go.
+  const ComPtr<ID3D11Texture2D> before = objects.before_foliage;
+  const ComPtr<ID3D11Texture2D> after = objects.after_foliage;
+  const ComPtr<ID3D11Texture2D> shown = objects.debug_texture;
+  const auto only_here = [](IUnknown* object) {
+    object->AddRef();
+    return object->Release() == 1;
+  };
+  sss::Update(&swapchain, on);
+  const bool kept = objects.before_foliage == before && objects.after_foliage == after && objects.debug_texture == shown;
+  sss::Settings off = on;
+  off.foliage_light = 0.f;
+  sss::Update(&swapchain, off);
+  const bool copies_freed = only_here(before.Get()) && only_here(after.Get()) && !objects.before_foliage_srv && !objects.after_foliage_srv;
+  const bool picture_kept = objects.debug_texture == shown;
+  off.debug_view = 0;
+  sss::Update(&swapchain, off);
+  const bool picture_freed = only_here(shown.Get()) && !objects.debug_uav;
+  std::printf("   rows on: %s; let go: the foliage's depth copies %s (the picture %s), the Debug View's picture %s\n", kept ? "kept" : "NOT KEPT",
+              copies_freed ? "yes" : "NO", picture_kept ? "kept" : "NOT KEPT", picture_freed ? "yes" : "NO");
+  CHECK(kept && copies_freed && picture_kept && picture_freed);
+  run(box, WIDTH, HEIGHT);
+  CHECK(copies_made() && picture_made());
+
+  // The rendered part's share under some red: red over green by 0.6 x cut x max(lit, 0.35) (sss_debug).
+  const auto red_share = [&](const Vector& sun, UINT render_width, UINT render_height) {
+    const Frame frame = (render_width == WIDTH) ? MakeFrame(WIDTH, HEIGHT, {}, sun) : ScaledFrame(WIDTH, HEIGHT, render_width, render_height, {}, sun);
+    twattila::frame_history::render_width = render_width;
+    twattila::frame_history::render_height = render_height;
+    run(frame, render_width, render_height);
+    twattila::frame_history::render_width = 0;
+    twattila::frame_history::render_height = 0;
+    CHECK(runtime.debug_frame == runtime.frame);
+    const auto halves = ReadTexture<uint16_t>(picture.texture.Get());
+    size_t red = 0;
+    for (UINT y = 0; y < render_height; ++y) {
+      for (UINT x = 0; x < render_width; ++x) {
+        const uint16_t* texel = &halves[((size_t{y} * WIDTH) + x) * 4];
+        // Halves of the same sign compare as their bits; 0.02 apart at least.
+        const auto value = [](uint16_t half) {
+          return (half < 0x400) ? 0.f : std::ldexp(1.f + (static_cast<float>(half & 0x3FF) / 1024.f), (half >> 10) - 15);
+        };
+        red += (value(texel[0]) - value(texel[1]) > 0.02f) ? 1 : 0;
+      }
+    }
+    return static_cast<double>(red) / (static_cast<double>(render_width) * render_height);
+  };
+  const auto older = ReadFile(before_folder + "\\sss_debug.cso");
+  ComPtr<ID3D11ComputeShader> render_pixels;
+  REQUIRE(SUCCEEDED(device->CreateComputeShader(older.data(), older.size(), nullptr, render_pixels.GetAddressOf())));
+  for (const Vector& sun : {BOX_SUN, Vector{0.6f, -0.5f, -0.6f}}) {
+    const double whole = red_share(sun, WIDTH, HEIGHT);
+    const double half = red_share(sun, WIDTH / 2, HEIGHT / 2);
+    const ComPtr<ID3D11ComputeShader> shipped = objects.debug;
+    objects.debug = render_pixels;
+    const double control = red_share(sun, WIDTH / 2, HEIGHT / 2);
+    objects.debug = shipped;
+    std::printf("   sun %s the camera: red over %.1f%% of the picture at 100%%, %.1f%% at 50%%; CONTROL %.1f%%\n", (sun[2] > 0.f) ? "behind" : "in front of",
+                whole * 100., half * 100., control * 100.);
+    CHECK(whole > 0.02 && std::fabs(half - whole) < 0.1 * whole);
+    CHECK(std::fabs(control - whole) > 0.3 * whole);
+  }
+
+  // The device goes: the filter left at t50 with it.
+  sss::Settings coloured = Defaults();
+  coloured.thin_light = 0.35f;
+  coloured.coloured = true;
+  RunFrame(box, coloured, true);
+  REQUIRE(objects.tint.srv);
+  runtime.bound_tint = objects.tint.srv;
+  sss::OnDestroyDevice(&mock_device);
+  std::printf("   the device gone: the filter left at t50 %s\n", runtime.bound_tint ? "KEPT" : "let go");
+  CHECK(!objects.device && !runtime.bound_tint);
+}
+#endif
 
 // Shogun 2's sun shadow passes' inputs for `frame` (sss.hlsli): camera_VS_PS, shadowmap_PS over 4 cascades (random depths
 // around the ground's and the box's, or all lit), the comparison and border samplers, Bend's sss constants for each dispatch
@@ -6673,6 +6871,11 @@ int main(int argc, char** argv) {
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
+  if (mode == "--leftovers") {
+    TestLeftovers(argv[1]);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
   if (mode == "--light-forms-time") {
     TimeLightForms(argv[1], argc > 3 && std::string(argv[3]) == "--shares");
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
@@ -6682,6 +6885,11 @@ int main(int argc, char** argv) {
     TestLightFormsGpu(argv[1]);
     TestLightFormsCut(3840, 2160);
     TestLitOutput(argv[1]);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--replay") {
+    TestReplay();
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
@@ -6706,6 +6914,7 @@ int main(int argc, char** argv) {
     TestBattleLights(argv[1]);
     TestReplay();
     TestRowsTurnedOff();
+    TestLeftovers(argv[1]);
     TestShogun2(argv[1]);
     TestShogun2Banners(argv[1]);
     TestScreenSteps(argv[1]);

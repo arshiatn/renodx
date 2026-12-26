@@ -16,7 +16,8 @@
 // The sums are integers: a wave adds its lanes' together, one lane each (the same sums as an add a lane, without a cell's
 // lanes, most of a wave's, or the whole screen's for the learned lighting queuing on the same addresses).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_cache_fill.h -Vn RT_CACHE_FILL; its DXR 1.2 build dxc -T cs_6_9 -D OPACITY_MICROMAPS
-// -Fh rt_cache_fill_omm.h -Vn RT_CACHE_FILL_OMM (the micromapped TLAS: X18).
+// -Fh rt_cache_fill_omm.h -Vn RT_CACHE_FILL_OMM (the micromapped TLAS: X18). -D CACHE_BASES_ONLY -Fh rt_cache_bases.h -Vn
+// RT_CACHE_BASES: no cell's light, for the frames whose passes ask none (rt_d3d12.hpp screen_light); it traces nothing.
 #include "./rt_path.hlsli"
 
 // A cell's owner, ~texel (0: none; rt_cache_resolve writes its base colour and clears it). Every texel that added to a
@@ -65,7 +66,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     cache_owners.Store(CACHE_ROOM, life * CACHE_AGE_STEP);
   }
   const uint2 cell = id.xy * 2u + uint2(frame & 1u, (frame >> 1u) & 1u);
+  fade_pixel = cell;
   uint entry;
+#if !defined(CACHE_BASES_ONLY)  // that build runs with PATH_LIGHT alone
   if ((path_flags & PATH_LIGHT) == 0u) {
     if (cell.x >= width || cell.y >= height || (path_flags & PATH_HISTORY_VALID) == 0u) return;
     const float4 seen = KeptPosition(cell);
@@ -76,6 +79,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     CacheAddInWave(StartPlace(seen).xyz, normal, PreviousLight(cell), entry);
     return;
   }
+#endif
   if (cell.x >= bounce_width || cell.y >= bounce_height) return;
   const uint2 pixel = min(cell * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
   // The texel's loads at once, before the sky test (one memory wait, not one after another).
@@ -91,6 +95,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const bool sun_light_given = SunLightGiven();
   // The cell a ray's hit on this surface asks.
   const float4 place = StartPlace(position);
+#if defined(CACHE_BASES_ONLY)
+  const bool claimed = (path_flags & PATH_GUIDES) != 0u && CacheClaim(place.xyz, normal, entry);
+#else
   float3 cell_light;
   if (sun_light_given) {
     cell_light = SeenDiffuseLight(pixel, place.xyz, normal, base, uint4(cell, frame, DIM_CACHE_LIGHTS));
@@ -98,6 +105,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     cell_light = light_there + (((path_flags & PATH_KEEP_LIGHT) != 0u && !LightHoldsSky()) ? base * AmbientAt(normal) : 0.f);
   }
   const bool claimed = CacheAddInWave(place.xyz, normal, cell_light, entry);
+#endif
   if ((path_flags & PATH_GUIDES) == 0u) return;
   if (claimed) cache_owners.InterlockedMax(entry * 4u, ~(cell.x + cell.y * bounce_width));
 
@@ -113,6 +121,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     InterlockedAdd(light_fit[10], sum_base.g);
     InterlockedAdd(light_fit[11], sum_base.b);
   }
+#if defined(MUTANT_BASES_NO_FIT)  // tests only
+  return;
+#endif
   if (sun_light_given) return;
   const float4 toward_sun = sun[uint2(0, 0)];
   const float visibility = ((path_flags & PATH_SUN_TRACED) != 0u) ? traced_visibility[pixel] : 1.f;

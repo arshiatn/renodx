@@ -8,7 +8,7 @@
 // build\downloads) over our bridge, written from RTXDI FullSample's pass. This software contains source code provided by
 // NVIDIA Corporation.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/TemporalResampling.hlsl:45-108.
-// Not there: the checkerboard and the primary surface replacement ([OURS] 28). As in NVIDIA's pass every thread of a group
+// Not there: the checkerboard. As in NVIDIA's pass every thread of a group
 // goes through to the store: the boiling filter's barriers wait for all, and a pixel without a surface (or past the picture's
 // edge, in the reservoirs' last block) gets an empty reservoir.
 #if defined(PT_BODY_POINTS)
@@ -36,11 +36,13 @@
 
 [numthreads(RTXDI_BOILING_FILTER_GROUP_SIZE, RTXDI_BOILING_FILTER_GROUP_SIZE, 1)]
 void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadID) {
+  fade_pixel = pixel;
   RTXDI_PTTemporalResamplingRuntimeParameters parameters = RTXDI_EmptyPTTemporalResamplingRuntimeParameters();
   parameters.pixelPosition = pixel;
   parameters.reservoirPosition = pixel;
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
-  if (RAB_IsSurfaceValid(surface)) parameters.motionVector = PtMotion(pixel, surface.position, surface.view_depth);
+  const bool psr_stands = PtPsrStands(pixel);
+  if (RAB_IsSurfaceValid(surface)) parameters.motionVector = PtShownMotion(pixel, surface);
 #if defined(PT_LAST_NUMBERS)
   pt_today = surface;
   pt_today_moved = RAB_IsSurfaceValid(surface) && SurfaceMoved(pixel, surface);
@@ -52,9 +54,20 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       g_Const.restirPT.temporalResampling, parameters, g_Const.restirPT.hybridShift, g_Const.restirPT.reconnection, g_Const.runtime,
       g_Const.restirPT.reservoirBuffer, RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_TEMPORAL_RESAMPLING_RANDOM_SEED),
       g_Const.restirPT.bufferIndices, kept_previous, user_data);
-#if !defined(MUTANT_DISTANCE_OF_THE_DRAW)
-  if (PT_SHINE_ON && kept_previous) specular_hit_distance[pixel] = PtMovedDistance(surface, reservoir, user_data);
+  // A path joined at its first hit was not walked and never is a mirror's (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/HybridShift.hlsli:54-57).
+  // A path without a record leaves a standing one alone, and its distance.
+  // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/TemporalResampling.hlsl:78-81.
+  if (PT_PSR_ON && kept_previous && reservoir.rcVertexLength > 2u && user_data.psr.recorded) {
+#if defined(MUTANT_PSR_NO_PLACE)
+    PtStorePsr(pixel, RAB_EmptySurface(), user_data.psr, false);  // tests only: FullSample's zeros (:71-72), with a motion made of them
+#else
+    PtStorePsr(pixel, surface, user_data.psr, psr_stands);
 #endif
+#if !defined(MUTANT_DISTANCE_OF_THE_DRAW)
+  } else if (PT_SHINE_ON && kept_previous && !psr_stands) {
+    specular_hit_distance[pixel] = PtMovedDistance(surface, reservoir, user_data);
+#endif
+  }
   if (g_Const.restirPT.boilingFilter.enableBoilingFilter) {
     RTXDI_PTBoilingFilter(local_index, g_Const.restirPT.boilingFilter.boilingFilterStrength, reservoir);
   }

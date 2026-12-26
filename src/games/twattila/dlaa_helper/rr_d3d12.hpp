@@ -30,6 +30,7 @@
 #include "./gpu_completion.hpp"
 #include "./motion_xy.hpp"
 #include "./ngx_mode.hpp"
+#include "./rr_psr.hpp"
 
 // The DLAA helper's Ray Reconstruction (NVIDIA's denoising DLAA / DLSS) through D3D12: D3D11's crashes in NVIDIA's D3D11
 // driver when the GPU is waited for right after it (as the bridge's fence makes the game wait), so this runs on a D3D12
@@ -101,6 +102,9 @@ struct Request {
   float metres_per_unit = 1.f;
   bool exposure = false;  // XeSS's: the addon's exposure texture holds this frame's
   bool fsr_masks = false;  // FSR's: the addon's two masks hold this frame's
+  // Ray Reconstruction's: what the mirrors show (null: no ray tracing), and the frame whose paths the picture shows (RrPsr::NO_FRAME: none).
+  const PsrShare* mirrors = nullptr;
+  uint32_t paths_frame = RrPsr::NO_FRAME;
 };
 
 class RayReconstruction12 {
@@ -206,6 +210,7 @@ class RayReconstruction12 {
   void Close() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
     motion_xy_.Close();
+    psr_.Close();
     inputs_ = {};
     hit_distance_.Reset();
     extra_ = {};
@@ -216,7 +221,7 @@ class RayReconstruction12 {
   // (also when it could not run, so the game never waits for nothing). False: it did not run.
   bool Evaluate(const Request& request) {
     if (!fence_ || !queue_) return false;
-    static const long test_removal_at = TestRemovalAt(L"RENODX_TW_TEST_DEVICE_REMOVAL");
+    static const long test_removal_at = TestCallAt(L"RENODX_TW_TEST_DEVICE_REMOVAL");
     static long test_evaluations = 0;
     if (++test_evaluations == test_removal_at) {
       if (ComPtr<ID3D12Device5> device5; SUCCEEDED(device_.As(&device5))) device5->RemoveDevice();
@@ -286,6 +291,7 @@ class RayReconstruction12 {
   }
 
  private:
+  static_assert(SLOTS == RrPsr::HEAP_SLOTS);
   struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
@@ -336,7 +342,9 @@ class RayReconstruction12 {
     const Key key = {request.width, request.height, request.output_width, request.output_height, request.preset};
     std::string created;  // the creation's line (logged with the motion NVIDIA gets, below)
     if (feature_ == nullptr || created_ != key) {
-      if (feature_ != nullptr) {
+      const bool stood = feature_ != nullptr;
+      if (stood) {
+        // Gone before the new one is made [NV: Donut src/render/DLSS-DX12.cpp:112-119, :144-148].
         if (!WaitForGpu(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT)) {
           list->Close();
           return unfinished();
@@ -385,12 +393,26 @@ class RayReconstruction12 {
       };
       const std::string described =
           DescribeNgxMode(sizes, choice, request.preset, request.width, request.height, request.output_width, request.output_height);
-      if (const NVSDK_NGX_Result created = NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &feature_, parameters_, &create);
-          NVSDK_NGX_FAILED(created) || feature_ == nullptr) {
+      static const long test_fails_at = TestCallAt(L"RENODX_TW_TEST_RR_CREATE_FAILS");
+      static long test_creations = 0;
+      const NVSDK_NGX_Result create_result = (++test_creations == test_fails_at) ? NVSDK_NGX_Result_FAIL_OutOfGPUMemory
+                                                                                 : NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &feature_, parameters_, &create);
+      if (NVSDK_NGX_FAILED(create_result) || feature_ == nullptr) {
         list->Close();
-        feature_ = nullptr;
+        if (feature_ != nullptr) {
+          NVSDK_NGX_D3D12_ReleaseFeature(std::exchange(feature_, nullptr));
+        }
         motion_xy_.Release();
-        Refuse(key, std::format("Ray Reconstruction could not be created (0x{:08X}; {})", static_cast<uint32_t>(created), described));
+        const std::string refusal = std::format("Ray Reconstruction could not be created (0x{:08X}; {})", static_cast<uint32_t>(create_result), described);
+        // Behind one that stood the next evaluation makes it again [NV: Streamline 2.14.16 source/plugins/sl.dlss_d/dlss_dEntry.cpp:362];
+        // refused then too, DLSS runs instead as for any size NVIDIA does not take [NV: RTX Remix a437ee8 rtx_ray_reconstruction.cpp:148-152,
+        // rtx_dlss.cpp:200-215: a refused one ends in another upscaler].
+        if (stood) {
+          status_ = refusal;
+          reshade::log::message(reshade::log::level::warning, std::format("[TW DLAA helper] {}: tried again at the next frame.", refusal).c_str());
+        } else {
+          Refuse(key, refusal);
+        }
         return false;
       }
       created_ = key;
@@ -439,6 +461,18 @@ class RayReconstruction12 {
 #endif
     // The motion NVIDIA reads: its copy's render rect recorded first (motion_xy.hpp).
     ID3D12Resource* motion = (internal::MotionDirect() ? inputs_[MOTION].Get() : motion_xy_.Record(list, request.width, request.height));
+    // Then the mirrors' pixels of the guides and of that motion.
+    if (psr_.Stale(request.mirrors)) {
+      WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
+      psr_.Open(device_.Get(), request.mirrors);
+    }
+    motion = psr_.Record(device_.Get(), list, static_cast<size_t>(slot - slots_.data()), request.paths_frame, request.width, request.height,
+                         {.motion = motion,
+                          .shared_motion = inputs_[MOTION].Get(),
+                          .normals = inputs_[NORMALS].Get(),
+                          .roughness = inputs_[ROUGHNESS].Get(),
+                          .diffuse_albedo = inputs_[DIFFUSE_ALBEDO].Get(),
+                          .specular_albedo = inputs_[SPECULAR_ALBEDO].Get()});
     if (!created.empty()) {
       // R-2396: the Motion Vector Precision test reads the formats.
       std::ostringstream inputs;
@@ -555,6 +589,7 @@ class RayReconstruction12 {
   HANDLE event_ = nullptr;
   std::array<ComPtr<ID3D12Resource>, INPUT_COUNT> inputs_;
   MotionXy motion_xy_;  // inputs_[MOTION] as NVIDIA takes it
+  RrPsr psr_;           // what the mirrors show, over the inputs
   ComPtr<ID3D12Resource> hit_distance_;  // the specular hit distance (none: not shared)
   std::array<ComPtr<ID3D12Resource>, EXTRA_INPUTS> extra_;  // the optional inputs (none: not shared)
   ComPtr<ID3D12Fence> fence_;  // the addon's

@@ -296,7 +296,7 @@ class Scene {
     const ComPtr<ID3D12Resource> row_data = gpu_->Upload(rows.data(), rows.size() * 16);
     bound = {
         {"instances_before", {.resource = descs_[placed_last_].Get(), .elements = CAPACITY * 16}},
-        {"vertex_positions", {.resource = row_data.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = static_cast<UINT>(rows.size())}},
+        {"vertex_positions", {.resource = row_data.Get(), .elements = static_cast<UINT>(rows.size() * 4)}},
         {"table", {.resource = table_data.Get(), .elements = static_cast<UINT>(table_and_jobs.size())}},
         {"instances_written", {.resource = descs_[written].Get(), .elements = CAPACITY * 16}},
         {"build_rows", {.resource = build_rows_.Get(), .elements = RECORDS * 3, .stride = 16}},
@@ -562,7 +562,7 @@ inline uint32_t KeptPoints(Gpu* gpu, const std::filesystem::path& test, const st
   gpu->Execute();
   if (!gpu->Run(kernel,
                 {{"records", {.resource = record_data.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = static_cast<UINT>(RECORDS_HELD.size())}},
-                 {"scene_vertices", {.resource = corner_data.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = static_cast<UINT>(corners.size())}},
+                 {"scene_vertices", {.resource = corner_data.Get(), .elements = static_cast<UINT>(corners.size() * 4)}},
                  {"position_pool", {.resource = pool.Get(), .elements = static_cast<UINT>(pool_bytes / 4)}},
                  {"cluster_sets", {.resource = unused.Get(), .elements = 64}},
                  {"body_map", {.resource = map.Get(), .elements = BODY_MAP_CLUSTERS / 4}},

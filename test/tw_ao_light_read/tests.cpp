@@ -19,6 +19,8 @@
 // - The game's bindings after every blur hook as before it. Every clone freed once its game view or `result` goes (the
 //   device's destroy calls; `result`'s real end, seen by its private data, CONTROL a texture a view still holds), a clone
 //   made at the address of a gone view whose entry stays too.
+// - The log says that the lights keep the game's blurred AO once blur_y's target has had no view for GAME_BLUR_FRAMES frames in a row, once: a
+//   start's first frames have none yet.
 // - CONTROL (the read left on at the present): "SSAO off" reads an old frame (the clone).
 // tests.exe <the game's dumped csos folder>
 #include <windows.h>
@@ -897,6 +899,30 @@ int Run(const std::string& folder) {
     Check(left == 0 && held == 0 && ended, "B5 the device lost: %zu game views keep a clone, %zu held, result ended %d (bar 0, 0, yes)", left, held, ended);
     expect(RunFrame(scene, {}), false, "after the device was lost, the first frame (learned again)");
     expect(RunFrame(scene, {}), true, "after the device was lost, the next frame");
+  }
+
+  // blur_y's target without a view, as in a start's first frames; then with its view again.
+  {
+    const auto said = [] { return std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("the lights keep the game's blurred AO") != std::string::npos; }); };
+    const auto said_before = said();
+    DestroyScene(&scene);
+    scene = MakeScene(2560, 1440);
+    DestroyGameView(std::addressof(scene.blur_y.srv));
+    ao::internal::game_blur_frames = 0;
+    RunFrame(scene, {});
+    const uint32_t counted = ao::internal::game_blur_frames;
+    ao::internal::game_blur_frames = ao::internal::GAME_BLUR_FRAMES - 2;
+    RunFrame(scene, {});
+    const auto said_early = said();
+    RunFrame(scene, {});
+    const auto said_then = said();
+    RunFrame(scene, {});
+    Check(said_before == 0 && counted == 1 && said_early == 0 && said_then == 1 && said() == 1,
+          "B5 the log's word on the game's blurred AO: %d in all frames before, %d counted in a first frame without a view, %d said at frame 599, %d at 600, %d at 601 (bar 0, 1, 0, 1, 1)",
+          static_cast<int>(said_before), static_cast<int>(counted), static_cast<int>(said_early), static_cast<int>(said_then), static_cast<int>(said()));
+    scene.blur_y.srv = MakeGameView(scene.blur_y.texture.Get());
+    expect(RunFrame(scene, {}), false, "blur_y's target with a view again, its first frame (learned again)");
+    expect(RunFrame(scene, {}), true, "blur_y's target with a view again, the next frame");
   }
 
   // Uninstall: every clone taken back, the views read the game's.

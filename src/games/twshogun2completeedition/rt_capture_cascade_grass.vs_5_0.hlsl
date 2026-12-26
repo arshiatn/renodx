@@ -31,8 +31,8 @@ cbuffer grass_PS : register(b2)
   float inv_lod_distance : packoffset(c0);
 }
 
-RtCascadeLeaf main(float4 v0 : POSITION0, float2 v1 : TEXCOORD0, float4 v4 : COLOR0, float4 v5 : TEXCOORD1, float4 v6 : TEXCOORD2,
-                   float4 v7 : TEXCOORD3)
+RtCascadeLeaf main(float4 v0 : POSITION0, float2 v1 : TEXCOORD0, float4 v2 : NORMAL0, float4 v3 : NORMAL1, float4 v4 : COLOR0,
+                   float4 v5 : TEXCOORD1, float4 v6 : TEXCOORD2, float4 v7 : TEXCOORD3)
 {
   // The blade sinks toward -0.6 along the camera's up with the clump's (v5-v7.w) distance, by COLOR0.w.
   const float shrink = 1.f - (saturate(v4.w) * saturate(inv_lod_distance * distance(float3(v5.w, v6.w, v7.w), camera_position)));

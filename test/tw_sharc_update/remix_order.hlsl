@@ -65,14 +65,14 @@ bool Blocked(RayDesc ray) {
   return query.CommittedStatus() != COMMITTED_NOTHING;
 }
 
-// Cloth sends on what its far side gets, CLOTH_SHARE of it.
+// Cloth sends on what its far side gets, CLOTH_SHARE of it, and gives back the rest of what its near side gets.
 static const float CLOTH_SHARE = 0.35f;
 float SunAt(float3 position, float3 normal, bool cloth) {
   const float slope = dot(normal, own_to_sun);
   const float side = (slope > 0.f) ? 1.f : -1.f;
   if (own_sun <= 0.f || (side < 0.f && !cloth)) return 0.f;
   const RayDesc ray = {position + normal * side * 1e-4f, 0.f, own_to_sun, 1e4f};
-  return Blocked(ray) ? 0.f : own_sun * abs(slope) * ((side < 0.f) ? CLOTH_SHARE : 1.f);
+  return Blocked(ray) ? 0.f : own_sun * abs(slope) * ((side < 0.f) ? CLOTH_SHARE : (cloth ? 1.f - CLOTH_SHARE : 1.f));
 }
 
 float TorchAt(uint index, float3 position, float3 normal) {
@@ -106,7 +106,7 @@ void main(uint3 cell : SV_DispatchThreadID) {
   params.hashGridParameters.levelBias = 0.f;
   params.hashGridData.capacity = 1u << 22u;
   params.hashGridData.hashEntriesBuffer = sharc_keys;
-  params.radianceScale = 1000.f;
+  params.radianceScale = 10000.f;  // tests.cpp RADIANCE_SCALE: the shipped resolve divides by it
   params.accumulationBuffer = sharc_accumulated;
   params.resolvedBuffer = sharc_resolved;
   SharcState state;
@@ -135,7 +135,10 @@ void main(uint3 cell : SV_DispatchThreadID) {
       light = (bounce == 0u || own_lamps != 0u) ? 0.f : RoomLight(position);
       if (bounce != 0u && own_lamps != 0u) {
         float sum = SunAt(position, normal, cloth);
-        for (uint index = 0u; index < own_torch_count; ++index) sum += TorchAt(index, position, normal);
+        for (uint index = 0u; index < own_torch_count; ++index) {
+          sum += (cloth ? 1.f - CLOTH_SHARE : 1.f) * TorchAt(index, position, normal);
+          if (cloth) sum += CLOTH_SHARE * TorchAt(index, position, -normal);
+        }
         light = room_colour * sum;
       }
     }

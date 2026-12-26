@@ -1,6 +1,6 @@
 # Saved rows moved once to a list's new places (tests.cpp: settings_pages.hpp MoveSavedRayReconstruction), and Rarer Objects in the Rays on once
 # (rarer_rows.cpp; its control without the clear must fail), and the rows Attila's released versions saved (released_rows.cpp, for the 64-bit
-# Attila and for the other games; its control: rt_scene.hpp without the Light Bounce Range's second clear must fail). CPU only.
+# Attila and for the other games; its control: rt_scene.hpp without Smoke Shadow Quality's second clear must fail). CPU only.
 # -Include: the embedded shaders of a twattila build (build\twattila.include).
 # The compile goes through tools\tw's build queue (lab\build_lock.py). The exe in tools\tw\testbin\tw_saved_rows\<worktree>.
 param([string]$Include = '', [string]$OutDir = '')
@@ -19,9 +19,9 @@ Set-Location -LiteralPath $testBuild
 # The control's headers: this folder's own beside a rt_scene.hpp with the fault, which graphics_page.hpp includes by ./ as well (a second one
 # from the product's folder would not compile); what they include from elsewhere is found from the product's folder (/I).
 $scene = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\rt_scene.hpp')) -replace "`r`n", "`n"
-$clear = [regex]::Match($scene, '(?s)  graphics_page::ClearSavedRows\(2, \{"RayTracedLightBounceRange"\}.*?\n  \}\);\n').Value
-if ($clear -eq '') { throw "the Light Bounce Range's second clear is not in rt_scene.hpp" }
-$fault = Join-Path $testBuild 'fault_range'
+$clear = [regex]::Match($scene, '(?s)    graphics_page::ClearSavedRows\(2, \{"RayTracedSmokeQuality"\}.*?\n    \}\);\n').Value
+if ($clear -eq '') { throw "Smoke Shadow Quality's second clear is not in rt_scene.hpp" }
+$fault = Join-Path $testBuild 'fault_clear'
 New-Item -ItemType Directory -Force -Path (Join-Path $fault 'src\games\twattila') | Out-Null
 Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\*.hpp') -Destination (Join-Path $fault 'src\games\twattila') -Force
 Set-Content -LiteralPath (Join-Path $fault 'src\games\twattila\rt_scene.hpp') -Value $scene.Replace($clear, '') -Encoding utf8

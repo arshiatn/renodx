@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Smoke Light's four arrays (dlaa_bridge.h rt_volume_light, rt_volume_age) and when the add-on makes them, by its own code: the page's
+// Smoke Light's six arrays and two tables (dlaa_bridge.h rt_volume_light, _age, _all, _torches) and when the add-on makes them, by its own code: the page's
 // values -> rt_scene::SettingsOf -> Configure -> dlaa_bridge::Prepare.
+// Without them two arrays with their age for the sun's share alone (PrepareOptions::volume_sun), wherever the rays shadow the sun.
 // 1. the rule, on the processor: made at Game's Look, also with Path-Traced Torch Light; none at Real, without the torches, without
 //    their light in smoke, at Simple, and at Auto until the helper has said what Auto is; the row is open exactly where Ultra makes them;
-// 2. on the graphics card, frame by frame at 4K Ultra, the player switching: made, kept, given back at Real (Windows' count of this
+// 2. on the graphics card, frame by frame at 4K Ultra (and Low, Medium, Low), the player switching: made, kept, given back at Real (Windows' count of this
 //    process's video memory falls by the arrays), made again; the same for the torches; a graphics card reset (the fence at all ones)
 //    and another device make them anew, or none if it is Real then. Windows counts a texture from its first use by the card on: new
 //    arrays that nothing cleared are not in the count (run.ps1's mutant not_cleared).
@@ -27,6 +28,7 @@
 #include <cstring>
 #include <format>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #define RT_LIGHT_LIST 1  // Attila 64's: Torch Light's Real
@@ -52,12 +54,14 @@ namespace {
 namespace bridge_api = twattila::dlaa_bridge;
 namespace scene = twattila::rt_scene;
 using Microsoft::WRL::ComPtr;
-using Cells = std::array<uint32_t, 2>;
+using Cells = std::array<uint32_t, 3>;
 
-constexpr Cells RENDER_SIZE = {3840, 2160};
+constexpr std::array<uint32_t, 2> RENDER_SIZE = {3840, 2160};
 constexpr Cells NONE = {};
 constexpr float SIMPLE = 0.f;
 constexpr float AUTO = 1.f;
+constexpr float LOW = 2.f;
+constexpr float MEDIUM = 3.f;
 constexpr float ULTRA = 5.f;
 constexpr float REAL = 0.f;
 
@@ -81,17 +85,23 @@ struct Page {
   }
 };
 
-Cells CellsOf(const Page& page) {
+twattila::anti_aliasing::Settings Asked(const Page& page) {
   twattila::anti_aliasing::Settings settings = twattila::feature_settings::AaSettings(page.upscaler);
   scene::Configure(scene::SettingsOf(page.rays, page.upscaler, 0.f), &settings);
-  return settings.volume_cells;
+  return settings;
 }
+Cells CellsOf(const Page& page) { return Asked(page).volume_cells; }
 
 void Rules() {
   const Cells ultra = bridge_api::VolumeCells(bridge_api::RT_VOLUME_ULTRA, RENDER_SIZE[0], RENDER_SIZE[1]);
   const auto row = [](const char* what, const Page& page, const Cells& wanted) {
     const Cells cells = CellsOf(page);
-    Check(cells == wanted, std::format("1 {}: {} x {} cells", what, cells[0], cells[1]));
+    Check(cells == wanted, std::format("1 {}: {} x {} x {} cells", what, cells[0], cells[1], cells[2]));
+  };
+  // The sun's own arrays: one store or the other, never both, and none without the sun's rays.
+  const auto sun_row = [](const char* what, const Page& page, bool wanted) {
+    const auto asked = Asked(page);
+    Check(asked.volume_sun == wanted && (!wanted || asked.volume_cells == NONE), std::format("1 the sun's own arrays, {}: {}", what, asked.volume_sun ? "asked" : "not asked"));
   };
   row("Ultra, the game's torches", {}, ultra);
   row("Ultra, Path-Traced Torch Light at Game's Look", Page::Paths(1.f), ultra);
@@ -142,7 +152,33 @@ void Rules() {
   scene::internal::torch_real_wanted.store(false);
   scene::internal::runtime.traced_size = {};
   row("before the first trace", {}, NONE);
+  sun_row("before the first trace: its cells need no traced size, but Smoke Light's are to come", {}, false);
   scene::internal::runtime.traced_size = RENDER_SIZE;
+  sun_row("Smoke Light on", {}, false);
+  sun_row("Torch Light at Real", Page::Paths(REAL), true);
+  page = {};
+  page.rays.smoke_light = SIMPLE;
+  sun_row("Simple", page, true);
+  page.rays.sun_shadows = 0.f;
+  sun_row("Simple without Ray-Traced Shadows", page, false);
+  page.rays.reflections = 1.f;
+  for (const bool cards : {false, true}) {
+    auto rays = scene::SettingsOf(page.rays, page.upscaler, 0.f);
+    rays.smoke_cards = cards;  // SmokeMapStrength's
+    auto asked = twattila::feature_settings::AaSettings(page.upscaler);
+    scene::Configure(rays, &asked);
+    Check(asked.volume_sun == cards, std::format("1 the sun's own arrays, reflections without Ray-Traced Shadows, {} smoke for them", cards ? "with" : "no"));
+  }
+  page = {};
+  page.rays.smoke_light = SIMPLE;
+  page.upscaler.method = 0.f;
+  sun_row("Simple without an upscaler", page, false);
+  page = {};
+  page.rays.local_lights = 0.f;
+  sun_row("without the torches", page, true);
+  scene::internal::smoke_light_installed = false;
+  sun_row("a game without the smoke's shaders", Page::Paths(REAL), false);
+  scene::internal::smoke_light_installed = true;
 }
 
 struct Device {
@@ -180,44 +216,76 @@ void Switches() {
   // A frame as the add-on's: the page's values, then the set.
   const auto frame = [&](const Device& device, const Page& page) {
     return bridge_api::Prepare(device.device.Get(), 64, 36, false, true, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
-                               {.volume_cells = CellsOf(page)});
+                               {.volume_cells = Asked(page).volume_cells, .volume_sun = Asked(page).volume_sun});
   };
-  const auto made = [&](const Device& device) {
+  const Cells ultra = bridge_api::VolumeCells(bridge_api::RT_VOLUME_ULTRA, RENDER_SIZE[0], RENDER_SIZE[1]);
+  const auto made = [&](const Device& device, const Cells& cells = bridge_api::VolumeCells(bridge_api::RT_VOLUME_ULTRA, RENDER_SIZE[0], RENDER_SIZE[1])) {
     bool all = true;
     for (size_t set = 0; set < 2; ++set) {
       for (const auto& [texture, handle] : {std::pair{&bridge.rt_volume_light[set], bridge.shared->rt_volume_light[set]},
-                                            std::pair{&bridge.rt_volume_age[set], bridge.shared->rt_volume_age[set]}}) {
+                                            std::pair{&bridge.rt_volume_age[set], bridge.shared->rt_volume_age[set]},
+                                            std::pair{&bridge.rt_volume_all[set], bridge.shared->rt_volume_all[set]},
+                                            std::pair{&bridge.rt_volume_torches[set], bridge.shared->rt_volume_torches[set]}}) {
         if (!texture->texture || handle == 0) return false;
         D3D11_TEXTURE2D_DESC desc = {};
         texture->texture->GetDesc(&desc);
         ComPtr<ID3D11Device> owner;
         texture->texture->GetDevice(owner.GetAddressOf());
-        all = all && desc.Width == 960 && desc.Height == 540 && desc.ArraySize == bridge_api::RT_VOLUME_SLICES && owner == device.device;
+        const Cells wanted = (texture == &bridge.rt_volume_torches[set]) ? Cells{bridge_api::RT_SMOKE_TABLE_WIDTH, bridge_api::RT_SMOKE_TABLE_HEIGHT, 1} : cells;
+        const DXGI_FORMAT format = (texture == &bridge.rt_volume_light[set]) ? DXGI_FORMAT_R16G16B16A16_FLOAT
+                                   : (texture == &bridge.rt_volume_all[set]) ? DXGI_FORMAT_R16G16_FLOAT
+                                                                             : desc.Format;
+        all = all && Cells{desc.Width, desc.Height, desc.ArraySize} == wanted && desc.Format == format && owner == device.device;
       }
     }
     return all;
   };
   const auto none = [&] {
-    return !bridge.rt_volume_light[0].texture && !bridge.rt_volume_light[1].texture && !bridge.rt_volume_age[0].texture && !bridge.rt_volume_age[1].texture
-           && bridge.shared->rt_volume_light[0] == 0 && bridge.shared->rt_volume_light[1] == 0 && bridge.shared->rt_volume_age[0] == 0 && bridge.shared->rt_volume_age[1] == 0;
+    bool all = true;
+    for (size_t set = 0; set < 2; ++set) {
+      all = all && !bridge.rt_volume_light[set].texture && !bridge.rt_volume_age[set].texture && !bridge.rt_volume_all[set].texture && !bridge.rt_volume_torches[set].texture
+            && bridge.shared->rt_volume_light[set] == 0 && bridge.shared->rt_volume_age[set] == 0 && bridge.shared->rt_volume_all[set] == 0 && bridge.shared->rt_volume_torches[set] == 0;
+    }
+    return all;
+  };
+  // The sun's own: the light's two arrays in two channels and their age, nothing else.
+  const auto sun_made = [&](const Device& device) {
+    const Cells cells = bridge_api::VolumeCells(bridge_api::RT_VOLUME_MEDIUM, 64, 36);  // of the set's own size
+    bool all = true;
+    for (size_t set = 0; set < 2; ++set) {
+      if (!bridge.rt_volume_light[set].texture || !bridge.rt_volume_age[set].texture) return false;
+      D3D11_TEXTURE2D_DESC desc = {};
+      bridge.rt_volume_light[set].texture->GetDesc(&desc);
+      D3D11_TEXTURE2D_DESC age = {};
+      bridge.rt_volume_age[set].texture->GetDesc(&age);
+      ComPtr<ID3D11Device> owner;
+      bridge.rt_volume_light[set].texture->GetDevice(owner.GetAddressOf());
+      all = all && Cells{desc.Width, desc.Height, desc.ArraySize} == cells && desc.Format == DXGI_FORMAT_R16G16_FLOAT && age.Format == DXGI_FORMAT_R8_UNORM
+            && Cells{age.Width, age.Height, age.ArraySize} == cells && owner == device.device && bridge.shared->rt_volume_light[set] != 0 && bridge.shared->rt_volume_age[set] != 0
+            && !bridge.rt_volume_all[set].texture && !bridge.rt_volume_torches[set].texture && bridge.shared->rt_volume_all[set] == 0 && bridge.shared->rt_volume_torches[set] == 0;
+    }
+    return all;
   };
   const Page looks = Page::Paths(1.f);
-  const Page real = Page::Paths(REAL);
+  Page real = Page::Paths(REAL);
+  real.rays.sun_shadows = 0.f;  // so that nothing of the store is left; with them: below
   Page no_torches = looks;
   no_torches.rays.local_lights = 0.f;
+  no_torches.rays.sun_shadows = 0.f;
 
   Check(frame(game, real) && none(), "2 a start at Real: none");
   const uint64_t without = game.Memory();
-  Check(frame(game, looks) && made(game), std::format("2 Game's Look: four arrays, 960 x 540 x {}", bridge_api::RT_VOLUME_SLICES));
+  Check(frame(game, looks) && made(game), std::format("2 Game's Look: six arrays, {} x {} x {}, and two tables", ultra[0], ultra[1], ultra[2]));
   const uint64_t with = game.Memory();
   const uint32_t generation = bridge.shared->generation;
   ID3D11Texture2D* const kept = bridge.rt_volume_light[0].texture.Get();
   Check(frame(game, looks) && bridge.shared->generation == generation && bridge.rt_volume_light[0].texture.Get() == kept, "2 the next frame keeps them");
   Check(frame(game, real) && none() && bridge.shared->generation != generation, "2 switched to Real: given back");
   const uint64_t given_back = game.Memory();
-  constexpr uint64_t TEXELS_MB = (uint64_t{960} * 540 * bridge_api::RT_VOLUME_SLICES * (8 + 1) * 2) >> 20;
-  Check(with >= without + TEXELS_MB && given_back <= without + 8,
-        std::format("2 video memory: {} MB at Real, {} MB at Game's Look (+{}; the texels alone are {}), {} MB back at Real", without, with, with - without, TEXELS_MB, given_back));
+  constexpr uint64_t PROMISED_MB = 1229;  // 1.2 GB, the row's tooltip and README
+  const uint64_t texels_mb = (((uint64_t{ultra[0]} * ultra[1] * ultra[2] * (8 + 1 + 4)) + (uint64_t{bridge_api::RT_SMOKE_TABLE_WIDTH} * bridge_api::RT_SMOKE_TABLE_HEIGHT * 16)) * 2) >> 20;
+  Check(with >= without + texels_mb && with <= without + PROMISED_MB && given_back <= without + 8,
+        std::format("2 video memory: {} MB at Real, {} MB at Game's Look (+{}; the texels alone are {}), {} MB back at Real", without, with, with - without, texels_mb, given_back));
   Check(frame(game, looks) && made(game), "2 back at Game's Look: made again");
   Check(frame(game, no_torches) && none(), "2 the torches switched off: given back");
   Check(frame(game, looks) && made(game), "2 the torches on again: made again");
@@ -226,6 +294,29 @@ void Switches() {
   Check(frame(game, picked) && none(), "2 Auto before the helper's word: none");
   bridge.shared->rt_volume_auto = bridge_api::RT_VOLUME_ULTRA;
   Check(frame(game, picked) && made(game), "2 Auto once the helper said Ultra: made");
+
+  // Low and Medium have the same cells across and down, not the same slices.
+  for (const auto& [asked, quality, name] : {std::tuple{LOW, bridge_api::RT_VOLUME_LOW, "Low"}, std::tuple{MEDIUM, bridge_api::RT_VOLUME_MEDIUM, "Medium"},
+                                             std::tuple{LOW, bridge_api::RT_VOLUME_LOW, "Low again"}}) {
+    picked.rays.smoke_light = asked;
+    const Cells cells = bridge_api::VolumeCells(quality, RENDER_SIZE[0], RENDER_SIZE[1]);
+    Check(frame(game, picked) && made(game, cells), std::format("2 {}: made anew, {} x {} x {}", name, cells[0], cells[1], cells[2]));
+  }
+
+  // The sun's own arrays: Real with Ray-Traced Shadows, Simple, and what does not make them anew.
+  const Page sunny = Page::Paths(REAL);
+  Check(frame(game, sunny) && sun_made(game), "2 Real with Ray-Traced Shadows: the sun's own arrays alone");
+  const uint32_t sun_generation = bridge.shared->generation;
+  scene::internal::runtime.traced_size = {1920, 1080};
+  Page simple = looks;
+  simple.rays.smoke_light = SIMPLE;
+  Check(frame(game, simple) && sun_made(game) && bridge.shared->generation == sun_generation, "2 Simple at another step of the upscaler: the same set");
+  scene::internal::runtime.traced_size = RENDER_SIZE;
+  picked.rays.smoke_light = LOW;
+  Check(frame(game, picked) && made(game, bridge_api::VolumeCells(bridge_api::RT_VOLUME_LOW, RENDER_SIZE[0], RENDER_SIZE[1])), "2 Low: the torches' arrays");
+  Check(frame(game, simple) && sun_made(game), "2 Simple again: the sun's own");
+  simple.rays.sun_shadows = 0.f;
+  Check(frame(game, simple) && none(), "2 Ray-Traced Shadows switched off: given back");
 
   // A graphics card reset as the add-on sees it: the shared fence at all ones.
   const auto reset = [&] {

@@ -8,13 +8,21 @@
 #ifndef SRC_GAMES_TWATTILA_RR_SPECULAR_HLSLI_
 #define SRC_GAMES_TWATTILA_RR_SPECULAR_HLSLI_
 
-// ours: below it alpha is 0.0064-0.0071 at either lobe, one ray in place of so narrow a lobe. src: reference suite E5 (a
-// mirror is one exact ray): REF_REFLECT traces the same mirrors (rt_reference.cs_6_5.hlsl), so a compare cannot see this.
-static const float MIRROR_ROUGHNESS = 0.05f;  // smoother reflections are traced as mirrors (one ray, a delta lobe)
+// Squared Lobe: under this alpha (linear roughness 0.04) a reflection is a mirror, one ray, and above it no lobe is made wider
+// [NV: RTXPT BxDF.hlsli:52-54, :741-742, :824].
+static const float MIRROR_ALPHA = 0.0016f;
 
-// Either lobe's narrowest (linear roughness 0.08). NVIDIA's is 0.0016, and below it a mirror [NV: RTXPT BxDF.hlsli:52-54, :741-742]:
-// R-2541 moves this one there.
+// The other lobe, as wide as the game's own highlight: its alpha at gloss 1 (a scale, no limit), and the G-buffer's roughness its
+// mirrors end at [OURS OP-082: a lobe of the game's width has no limit of NVIDIA's; one ray in place of alpha 0.0064 to 0.0071].
+// src: reference suite E5 (a mirror is one exact ray): REF_REFLECT traces the same mirrors (rt_reference.cs_6_5.hlsl), so a
+// compare cannot see this.
 static const float LEAST_REFLECT_ALPHA = 0.0064f;
+static const float MIRROR_ROUGHNESS = 0.05f;
+
+// Whether a reflection of `roughness` (ReflectAlphaOf's) is traced as a mirror; the roughness guides hold 0 there.
+bool ReflectsAsMirror(float roughness, bool squared_lobe) {
+  return squared_lobe ? (roughness * roughness < MIRROR_ALPHA) : (roughness < MIRROR_ROUGHNESS);
+}
 
 // The roughness of the gloss in Attila's G-buffer (channel 1's w): 1 - the gloss as its texture stores it [NV: RTXPT
 // PathTracerSurfaceBridgeDonut.hlsli:115, the texture's alpha, which no view decodes]. The game reads its gloss maps' red
@@ -34,14 +42,14 @@ float GlossRoughness(float gloss) {
 // The fit: alpha = the standard deviation (radians) of the game's highlight over the reflection's angle: 0.95 to 1.05 of it at
 // gloss 0.25 to 0.8, 1.19 at 0.9, 1.35 at 0.95. Equal widths at half the height would be 0.915 of it.
 float ReflectAlphaOf(float roughness, bool squared_lobe) {
-  if (squared_lobe) return max(roughness * roughness, LEAST_REFLECT_ALPHA);
+  if (squared_lobe) return max(roughness * roughness, MIRROR_ALPHA);
   const float gloss = 1.f - roughness;
   return LEAST_REFLECT_ALPHA / max(gloss * gloss, 0.0625f);
 }
 
 // The G-buffer roughness (ReflectAlphaOf's input) a roughness guide's value stands for. `lobe_guide`: the guide holds the
 // traced lobe's linear roughness, Ray Reconstruction's unit (Attila's aa_rr_guides since 3989d8a89: sqrt(ReflectAlphaOf),
-// 0 below MIRROR_ROUGHNESS), so ReflectAlphaOf's inverse; else (the other games' guides) the G-buffer roughness itself.
+// 0 for a mirror), so ReflectAlphaOf's inverse; else (the other games' guides) the G-buffer roughness itself.
 // Squared Lobe's inverse is the value itself. src: DLSS-RR programming guide 3.4.4 (the guide is the surface's linear
 // roughness) and its appendix's alpha = fRoughness^2 (EnvBRDFApprox2); NRD README (IN_NORMAL_ROUGHNESS, "NRD requires
 // linear roughness"): ReflectAlphaOf(ReflectRoughnessOf(g)) = g^2 for every opaque lobe guide (default lobe 0.0842-0.32),

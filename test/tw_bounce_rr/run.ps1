@@ -1,17 +1,18 @@
 # The ray-traced Light Bounce's texel size under Ray Reconstruction (tests.cpp; d_rrb_1212 T4 (a)): on the CPU, no GPU, no
 # lock. rt_scene.hpp includes the add-on's embedded shaders: build renodx-twattila first (build\twattila.include for amd64,
-# build32\twattila.include for x86). Run as x86 and amd64. Six runs: the gate table, the same with the look key
-# (LightBounceResolutionUnderRR=1), and four mutants that must FAIL (a copy of the headers in the test
+# build32\twattila.include for x86). Run as x86 and amd64. Seven runs: the gate table, the same with the look key
+# (LightBounceResolutionUnderRR=1), and five mutants that must FAIL (a copy of the headers in the test
 # folder, the repository untouched): the gate without its Ray Reconstruction term (forced on), and the gate on the
 # evaluated state (dlaa_bridge's `reconstructing`, the design's rejected input); our Denoiser beside NRD's bounce, and it
-# standing down for the screen-space trace too (light_bounce.hpp's DenoiserSmooths).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64')
+# standing down for the screen-space trace too (light_bounce.hpp's DenoiserSmooths); the shared noise pattern under Ray Reconstruction.
+# -Include: another folder with embed\shaders.h, for a tree without a build of its own.
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_bounce_rr'
 $external = Join-Path $repairRoot 'external'
 if (-not (Get-ChildItem -LiteralPath (Join-Path $external 'reshade') -Force -ErrorAction SilentlyContinue)) { $external = 'D:\Dev\renodx\external' }
-$embed = Join-Path $repairRoot $(if ($Architecture -eq 'x86') { 'build32\twattila.include' } else { 'build\twattila.include' })
+$embed = if ($Include) { $Include } else { Join-Path $repairRoot $(if ($Architecture -eq 'x86') { 'build32\twattila.include' } else { 'build\twattila.include' }) }
 if (-not (Test-Path -LiteralPath (Join-Path $embed 'embed\shaders.h'))) { throw "No $embed\embed\shaders.h: build renodx-twattila ($Architecture) first" }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
@@ -33,13 +34,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed (look key)' }
 # The mutants: the headers' copy (src\games and src\utils, src\mods: the C++ headers rt_scene.hpp reaches), one line
 # rewritten. Exactly one place must match, else the mutant tests nothing.
-$gate = 'RayTracedLightBouncePerPixel(aa->ray_reconstruction)'
+$gate = 'RayTracedLightBouncePerPixel(aa->ray_reconstruction || (unified_nrd && !pair_refused))'
 $smooths = '!(rays && dlaa_bridge::bridge.nrd_bounce);'
 $mutants = [ordered]@{
   forced_on = 'rt_scene.hpp', $gate, 'RayTracedLightBouncePerPixel(true)'
   evaluated = 'rt_scene.hpp', $gate, 'RayTracedLightBouncePerPixel(dlaa_bridge::bridge.reconstructing)'
   beside_nrd = 'light_bounce.hpp', $smooths, 'true;'
   screen_as_nrd = 'light_bounce.hpp', $smooths, '!dlaa_bridge::bridge.nrd_bounce;'
+  shared_pattern = 'light_bounce.hpp', 'reconstructing ? -static_cast<float>(1u', 'reconstructing ? static_cast<float>(1u'
 }
 $mutantRoot = Join-Path $testBuild 'mutant'
 foreach ($mutant in $mutants.GetEnumerator()) {

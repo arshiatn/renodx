@@ -81,6 +81,9 @@ Texture2D<float4> t_jitter : register(t9);
 
 #include "../shared.h"
 #include "../render_scale.hlsli"
+#ifdef RENODX_ATTILA_REFLECT
+#include "../rt_reflection.hlsli"
+#endif
 
 // 3Dmigoto declarations
 #define cmp -
@@ -157,6 +160,13 @@ void main(
   r1.x = saturate(-r6.y);
   r7.xyz = r7.xyz * r0.www + -r2.xyz;
   r2.xyz = r1.xxx * r7.xyz + r2.xyz;
+#ifdef RENODX_ATTILA_REFLECT
+  // RenoDX: our ambient occlusion on the environment alone (t46, rt_scene.hpp OnMultisampledReflectionDraw), as ssr00: not water's.
+  uint occlusion_width, occlusion_height;
+  t_rt_specular_occlusion.GetDimensions(occlusion_width, occlusion_height);
+  const bool environment_occluded = occlusion_width != 0u;
+  if (((int)r3.y & 4) == 0) r2.xyz = RtOccludedEnvironment(v0.xy / g_buffers_scale, r2.xyz);
+#endif
   r0.w = dot(r6.xyz, -r5.xyz);
   r0.w = max(0, r0.w);
   r0.w = log2(r0.w);
@@ -313,7 +323,11 @@ void main(
   r0.z = (int)r3.y & 4;
   // The AO blur draws its whole target below 100% (view_share.hpp RegionRead::whole; 1 under the game's MSAA).
   r0.w = s_ssao.Sample(s_ssao_s, r1.zw / DrawRenderShare()).x;
+#ifdef RENODX_ATTILA_REFLECT
+  if (r0.z == 0 && !environment_occluded) {
+#else
   if (r0.z == 0) {
+#endif
     o1.y = r0.w;
   } else {
     o1.y = 1;

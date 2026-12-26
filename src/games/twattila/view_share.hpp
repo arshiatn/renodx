@@ -24,6 +24,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -867,7 +868,7 @@ struct Runtime {
   // pipelines get (patched or the addon's render_scale shaders) and their pipelines, each with its reads.
   std::unordered_map<uint32_t, std::vector<uint8_t>> patched;
   std::unordered_map<const void*, Reads> wanted_code;
-  // Another patch's code on top of this module's (Repatched), by the game's hash it stands for (OriginalHash).
+  // Another patch's code, on top of this module's or before it (Repatched), by the game's hash it stands for (OriginalHash).
   std::unordered_map<const void*, uint32_t> repatched;
   std::unordered_map<uint64_t, Reads> pipelines;
   // The addon's region reads by the game's shader hash, and the whole textures' names (Install).
@@ -899,8 +900,11 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     auto* desc = static_cast<reshade::api::shader_desc*>(subobjects[index].data);
     if (desc == nullptr || desc->code == nullptr || desc->code_size == 0) continue;
     const std::span<const uint8_t> code(static_cast<const uint8_t*>(desc->code), desc->code_size);
-    const uint32_t hash = renodx::utils::hash::ComputeCRC32(code.data(), code.size());
     const std::unique_lock lock(runtime.mutex);
+    // Another patch may have come first (the shadows' in every game but Attila, Thrones' water): the game's hash, not the
+    // patched bytes'.
+    const auto known = runtime.repatched.find(desc->code);
+    const uint32_t hash = (known != runtime.repatched.end() ? known->second : renodx::utils::hash::ComputeCRC32(code.data(), code.size()));
     auto found = runtime.patched.find(hash);
     if (found == runtime.patched.end()) {
       const dxbc::Program program = dxbc::Read(code);
@@ -959,32 +963,39 @@ inline void OnDestroyPipeline(const renodx::utils::pipeline::PipelineInfo& info)
 }
 
 // cb12 for a patched (or render_scale) shader's draw / dispatch: `values` (xy the draw's share, zw the frame's), for
-// the compute, pixel or (the addon's render_scale vertex shaders) vertex stage.
+// the compute, pixel or (the addon's render_scale vertex shaders) vertex stage. No call on the context under the lock:
+// Direct3D destroys what the game let go of inside one, on this thread, and those destroy events take the lock
+// (OnDestroyPipeline).
 inline void Bind(ID3D11DeviceContext* native, const std::array<float, 4>& values, reshade::api::pipeline_stage stage) {
-  const std::unique_lock lock(runtime.mutex);
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
-  if (runtime.device != device) {
-    runtime.device = device;
-    runtime.constants.Reset();
+  ComPtr<ID3D11Buffer> constants;
+  bool uploaded = false;
+  {
+    const std::shared_lock lock(runtime.mutex);
+    if (runtime.device == device) {
+      constants = runtime.constants;
+      uploaded = (constants && values == runtime.uploaded);
+    }
   }
-  if (!runtime.constants) {
+  if (!constants) {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    if (FAILED(device->CreateBuffer(&desc, nullptr, runtime.constants.GetAddressOf()))) return;
-    runtime.uploaded = {};
+    if (FAILED(device->CreateBuffer(&desc, nullptr, constants.GetAddressOf()))) return;
   }
-  if (values != runtime.uploaded) {
-    native->UpdateSubresource(runtime.constants.Get(), 0, nullptr, values.data(), 0, 0);
-    runtime.uploaded = values;
+  if (!uploaded) {
+    native->UpdateSubresource(constants.Get(), 0, nullptr, values.data(), 0, 0);
   }
-  ID3D11Buffer* buffer = runtime.constants.Get();
   if (stage == reshade::api::pipeline_stage::compute_shader) {
-    native->CSSetConstantBuffers(SLOT, 1, &buffer);
+    native->CSSetConstantBuffers(SLOT, 1, constants.GetAddressOf());
   } else if (stage == reshade::api::pipeline_stage::vertex_shader) {
-    native->VSSetConstantBuffers(SLOT, 1, &buffer);
+    native->VSSetConstantBuffers(SLOT, 1, constants.GetAddressOf());
   } else {
-    native->PSSetConstantBuffers(SLOT, 1, &buffer);
+    native->PSSetConstantBuffers(SLOT, 1, constants.GetAddressOf());
   }
+  const std::unique_lock lock(runtime.mutex);
+  runtime.device.Swap(device);  // another device's go after the lock
+  runtime.constants.Swap(constants);
+  runtime.uploaded = values;
   runtime.bound = true;
 }
 
@@ -997,6 +1008,22 @@ inline std::optional<Reads> Patched(reshade::api::command_list* cmd_list, reshad
   const auto found = runtime.pipelines.find(pipeline.handle);
   if (found == runtime.pipelines.end()) return std::nullopt;
   return found->second;
+}
+
+// Whether the 3D draws `view`'s texture at render scale: the display's size (or a halving of it).
+inline bool DisplaySized(ID3D11ShaderResourceView* view) {
+  ComPtr<ID3D11Resource> resource;
+  if (view != nullptr) view->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> texture;
+  if (!resource || FAILED(resource.As(&texture))) return false;
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  const uint32_t width = display_width.load(std::memory_order_relaxed);
+  const uint32_t height = display_height.load(std::memory_order_relaxed);
+  for (uint32_t halving = 0; halving < 4; ++halving) {
+    if (desc.Width == (width >> halving) && desc.Height == (height >> halving)) return true;
+  }
+  return false;
 }
 
 // The render scale's viewport and scissor rectangle a whole pass's draw replaced, put back after it.
@@ -1025,8 +1052,7 @@ constexpr auto OnCommand = []<typename Context>(Context& command) -> renodx::uti
   if (native == nullptr) return {};
   std::array<float, 4> values = {1.f, 1.f, frame_x, frame_y};
   if (reads->region_slots != 0) {
-    // Region reads of a texture the 3D draws at render scale: the display's size (or a halving of it); others (a small
-    // view's own) whole.
+    // Region reads of a texture the 3D draws at render scale; others (a small view's own) whole.
     const auto slot = static_cast<UINT>((reads->size_slot != UINT32_MAX) ? reads->size_slot : std::countr_zero(reads->region_slots));
     ComPtr<ID3D11ShaderResourceView> view;
     if constexpr (COMPUTE) {
@@ -1034,19 +1060,7 @@ constexpr auto OnCommand = []<typename Context>(Context& command) -> renodx::uti
     } else {
       native->PSGetShaderResources(slot, 1, view.GetAddressOf());
     }
-    ComPtr<ID3D11Resource> resource;
-    if (view) view->GetResource(resource.GetAddressOf());
-    bool display_sized = false;
-    if (ComPtr<ID3D11Texture2D> texture; resource && SUCCEEDED(resource.As(&texture))) {
-      D3D11_TEXTURE2D_DESC desc = {};
-      texture->GetDesc(&desc);
-      const uint32_t width = display_width.load(std::memory_order_relaxed);
-      const uint32_t height = display_height.load(std::memory_order_relaxed);
-      for (uint32_t halving = 0; halving < 4 && !display_sized; ++halving) {
-        display_sized = desc.Width == (width >> halving) && desc.Height == (height >> halving);
-      }
-    }
-    if (!display_sized) {
+    if (!DisplaySized(view.Get())) {
       values[2] = 1.f;
       values[3] = 1.f;
     }
@@ -1135,13 +1149,13 @@ inline void Update(ID3D11DeviceContext* context, bool scaled, const std::array<u
   internal::display_width.store(display[0], std::memory_order_relaxed);
   internal::display_height.store(display[1], std::memory_order_relaxed);
   if (scaled || context == nullptr) return;
-  const std::unique_lock lock(internal::runtime.mutex);
-  if (!internal::runtime.bound) return;
+  std::unique_lock lock(internal::runtime.mutex);
+  if (!std::exchange(internal::runtime.bound, false)) return;
+  lock.unlock();  // as in Bind
   ID3D11Buffer* none = nullptr;
   context->PSSetConstantBuffers(internal::SLOT, 1, &none);
   context->CSSetConstantBuffers(internal::SLOT, 1, &none);
   context->VSSetConstantBuffers(internal::SLOT, 1, &none);
-  internal::runtime.bound = false;
 }
 
 // The game's hash of a shader this module patched as the game created it (`code`: the code it gave the game, or another
@@ -1158,7 +1172,8 @@ inline std::optional<uint32_t> OriginalHash(const void* code) {
 
 // Another patch's `code` (of the game's shader `hash`) in place of `patched` (this module's or another's): its pipelines
 // get cb12 as `patched`'s did, and a patch after it still finds the game's hash (ATN's debug29: Water Caustics never
-// found the water shaders, screen_space_shadows' code on top of this module's).
+// found the water shaders, screen_space_shadows' code on top of this module's). Where the other patch comes first, this
+// module's still finds the game's hash, its region reads and its own result by it (OnCreatePipeline).
 inline void Repatched(const void* patched, const void* code, uint32_t hash) {
   const std::unique_lock lock(internal::runtime.mutex);
   if (const auto wanted = internal::runtime.wanted_code.find(patched); wanted != internal::runtime.wanted_code.end()) {

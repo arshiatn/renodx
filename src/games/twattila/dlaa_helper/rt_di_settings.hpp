@@ -24,9 +24,11 @@ inline constexpr uint32_t DI_BIAS_SHIFT = 1;        // test switch, two bits: 0 
 inline constexpr uint32_t DI_NO_SPATIAL = 16;       // test switch: no neighbours
 inline constexpr uint32_t DI_NO_BOIL = 128;         // test switch: no flicker filter
 inline constexpr uint32_t DI_SUN = 256;             // the sun is one more light of the memory
+inline constexpr uint32_t DI_SMOKE = 32768;         // the smoke's boxes are at the smoke's address: the torches' final rays meet them
 inline constexpr uint32_t DI_LAST_SCENE = 512;      // DiHistoryForm::scene
 inline constexpr uint32_t DI_HISTORY_REMIX = 1024;  // DiHistoryForm's two rules that NVIDIA's block has no field for
 inline constexpr uint32_t DI_NO_TURNING = 2048;     // test switch: the second of them left out
+inline constexpr uint32_t DI_NVIDIA_SHINE = 8192;   // real torches shine by NVIDIA's GGX
 
 // What the block holds that belongs to the frame, not to a set.
 struct DiFrame {

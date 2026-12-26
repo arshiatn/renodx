@@ -7,27 +7,30 @@
 // section 13). RTXDI-Library 3.2's initial sampling (NVIDIA RTX SDKs License; build\downloads) over our bridge, written from
 // RTXDI FullSample's pass. This software contains source code provided by NVIDIA Corporation.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/GenerateInitialSamples.hlsl:26-83.
-// Not there: the checkerboard (a reservoir a pixel), its primary surface replacement ([OURS] 28) and its neighbour choice's
-// own G-buffer (RAB_GetNeighborSelectionSurface reads ours). Ours: own_sky, Path-Traced Ambient's sky for the next frame's
+// Not there: the checkerboard (a reservoir a pixel); its neighbour choice's own G-buffer holds only what the mirrors show
+// (RAB_GetNeighborSelectionSurface reads ours for the rest). Ours: own_sky, Path-Traced Ambient's sky for the next frame's
 // surfaces the screen shows: the first rays' mean, 0 with no weight where there is no surface (rt_path.hlsli PathTraceTexel's).
 // PT_NRD (build.ps1): its twin for NRD, which also leaves the distance the light came from (nrd_hit_distance; rt_nrd_front.hlsl reads
 // no texel without a surface). Where no first ray met anything: NVIDIA's 0, "no distance", which REBLUR fills from the neighbours
 // (PSRUtils.hlsli:296, UserInterface.cpp:464), while the game's ambient brings the sky (her split, :359-360); the farthest where the
-// first ray brings it (PT_SKY_FIRST), as NRD-Sample's misses.
+// first ray brings it (PT_SKY_FIRST), as NRD-Sample's misses. There a first ray that grass stopped tells that grass's distance.
 // With PT_LOBES the reflections' texture starts here at no light, its share 1, or 2 with the Fresnel in it (the composite's marks), and
 // the hit distance at the path's own first segment: the reflections' pass leaves these pixels alone then.
+#define PT_INITIAL_PASS  // the bridge's code for the new paths alone
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
 
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
+  fade_pixel = pixel;
   if (any(pixel >= uint2(bounce_width, bounce_height))) return;
-  const bool sky_kept = (path_flags & (PATH_AMBIENT | PATH_SUN_LIGHT)) == (PATH_AMBIENT | PATH_SUN_LIGHT);
+  const bool sky_kept = PT_SKY_READ && (path_flags & (PATH_AMBIENT | PATH_SUN_LIGHT)) == (PATH_AMBIENT | PATH_SUN_LIGHT);
   const uint sky_set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u;
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   if (!RAB_IsSurfaceValid(surface)) {
     if (sky_kept) own_sky[sky_set][pixel] = 0.f;
+    if ((path_flags & PATH_REFLECT_FOG) != 0u) bounce[pixel] = 0.f;
     if (PT_SHINE_ON) {
       if (!PT_DIRECT_SKY) reflection[pixel] = 0.f;
       specular_hit_distance[pixel] = SKY_HIT_DISTANCE;
@@ -50,14 +53,23 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if (RTXDI_PTNeedsPreservedInitialSample(g_Const.restirPT.decorrelation)) {
     RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
   }
+  // The haze's own light waits in the two outputs for the last pass (rt_pt_final.hlsl), the matte one still with the base colour in it.
+  if ((path_flags & PATH_REFLECT_FOG) != 0u) bounce[pixel] = StoredHalf(float4(user_data.haze_matte / PT_INITIAL_SAMPLES, 0.f));
   if (PT_SHINE_ON) {
     if (!PT_DIRECT_SKY) reflection[pixel] = float4(0.f, 0.f, 0.f, ((g_Const.flags & PT_SHINE_WHOLE) != 0u) ? 2.f : 1.f);
+#if !defined(PT_MATTE)
+    if ((path_flags & PATH_REFLECT_FOG) != 0u) reflection[pixel] = StoredHalf(float4(reflection[pixel].rgb + user_data.haze_shine / PT_INITIAL_SAMPLES, reflection[pixel].a));
+#endif
     // A frame without reuse shows this very path: a matte lobe's draw has no reflection to tell of, 0.
     // src: dxvk-remix composite.comp.slang:1003-1009.
     const RTXDI_PTBufferIndices slots = g_Const.restirPT.bufferIndices;
     const bool reused = slots.temporalResamplingInputBufferIndex != slots.temporalResamplingOutputBufferIndex
                         || slots.spatialResamplingInputBufferIndex != slots.spatialResamplingOutputBufferIndex;
-    specular_hit_distance[pixel] = (!reused && user_data.first_matte) ? 0.f : user_data.first_distance;
+    if (PT_PSR_ON && user_data.psr.recorded) {
+      PtStorePsr(pixel, surface, user_data.psr, false);
+    } else {
+      specular_hit_distance[pixel] = (!reused && user_data.first_matte) ? 0.f : user_data.first_distance;
+    }
   }
 #if defined(MUTANT_NO_OWN_SKY)
   if (sky_kept) own_sky[sky_set][pixel] = 0.f;

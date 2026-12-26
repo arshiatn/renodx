@@ -674,11 +674,12 @@ inline void Release(reshade::api::device* device) {
     const std::unique_lock lock(internal::state.mutex);
     internal::state.scene_depth = nullptr;
     internal::state.kept_gbuffer = {};
+    // The ambient copy is made without the guides' objects below (no reflections).
+    internal::state.ambient = {};
+    internal::state.reflection = {};
+    internal::state.specular = {};
   }
   if (auto& state = internal::state; state.device == reinterpret_cast<ID3D11Device*>(device->get_native())) {
-    state.ambient = {};
-    state.reflection = {};
-    state.specular = {};
     state.device = nullptr;
     state.private_state.Reset();
     state.guide_shader.Reset();

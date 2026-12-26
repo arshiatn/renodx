@@ -97,6 +97,7 @@ constexpr UINT PREVIOUS_CAMERA_SLOT = 10;
 constexpr UINT HISTORY_MOTION_SLOT = 11;
 constexpr UINT CAMERA_SLOT = 0;
 constexpr UINT SKY_SLOT = 12;
+constexpr std::array<FLOAT, 4> WHITE = {1.f, 1.f, 1.f, 1.f};
 
 // bitmask_ssao.hlsli ao_history_motion's `ao_history`.
 enum class HistoryKind : uint32_t {
@@ -196,8 +197,16 @@ struct Runtime {
   bool rays_alone = false;
   uint64_t ours_frame = UINT64_MAX;
   ComPtr<ID3D11Resource> ao_target;
+  ComPtr<ID3D11ShaderResourceView> ao_picture;  // the view of a target of ours (NoteOurs), null of the game's
   std::array<UINT, 2> ao_view = {};
   uint64_t left_out_frame = UINT64_MAX;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The frame whose main view's pass is left white for the shared march (light_bounce.hpp SharesMask), the one whose last pass is (the
+  // blurs after it are that pass's), and whether the last present found it on (Update).
+  uint64_t white_frame = UINT64_MAX;
+  uint64_t open_frame = UINT64_MAX;
+  bool shared = false;
+#endif
 };
 
 static Runtime runtime;
@@ -240,9 +249,12 @@ struct LightRead {
 };
 
 static LightRead light_read;
-// Each said once (OnOwnBlurDraw): the blurs changed between blur_x and blur_y; the lights keep the game's blurred AO.
+// Said once (OnOwnBlurDraw): the blurs changed between blur_x and blur_y.
 static std::atomic_bool blurs_changed_said = false;
-static std::atomic_bool game_blur_said = false;
+// The frames in a row whose blur_y's target had no view of ours (OnOwnBlurDraw). The first of a start have none yet: its views come
+// with the lights that read it. Said at GAME_BLUR_FRAMES, once.
+static std::atomic_uint32_t game_blur_frames = 0;
+constexpr uint32_t GAME_BLUR_FRAMES = 600;
 
 // A shader resource view of blur_y's target gets a view of `result` as its clone, read while the lights' read is on; one
 // with another clone makes the chain unusable. Outside utils::resource's locks: the learning's walk over blur_y's
@@ -410,6 +422,9 @@ inline bool BeginPass(ID3D11DeviceContext* native, const AmbientOcclusionDraw& d
   const std::unique_lock lock(runtime.mutex);
   // Ours in its target after this draw (the lights' read): set below where it is.
   runtime.ours_frame = UINT64_MAX;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  runtime.open_frame = UINT64_MAX;  // the blurs after it are of this pass
+#endif
   if ((!runtime.bitmask && !runtime.rays_alone) || runtime.settings == nullptr) return false;
 
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
@@ -446,6 +461,7 @@ inline bool BeginPass(ID3D11DeviceContext* native, const AmbientOcclusionDraw& d
     if (main_view && dlaa_bridge::AmbientDenoisedElsewhere()) {
       runtime.ours_frame = runtime.frame;
       runtime.ao_target = target_resource;
+      runtime.ao_picture.Reset();
       runtime.ao_view = view_pixels;
     }
     return false;
@@ -744,6 +760,7 @@ inline bool BeginPass(ID3D11DeviceContext* native, const AmbientOcclusionDraw& d
     runtime.drawn_frame = runtime.frame;
     runtime.ours_frame = runtime.frame;
     runtime.ao_target = target_resource;
+    runtime.ao_picture.Reset();
     runtime.ao_view = view_pixels;
   }
   return true;
@@ -805,6 +822,26 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     return {};
   } else {
     auto* native = internal::NativeContext(command.cmd_list);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // Not left out here: that would end the list of its hooks, and rt_scene.hpp's, which starts the frame's rays, comes after this one
+    // (OnSharedAmbientDraw behind it).
+    if (native != nullptr && light_bounce::SharesMask() && frame_history::MainViewport(native)) {
+      // At 100% every view before the tone mapper passes for the main one: a smaller one (a portrait) keeps a pass of its own, as
+      // ao_at_sun.hpp gives it no open share.
+      UINT viewport_count = 1;
+      D3D11_VIEWPORT viewport = {};
+      native->RSGetViewports(&viewport_count, &viewport);
+      const std::array<uint32_t, 2> display = anti_aliasing::DisplaySize();
+      const std::array<UINT, 2> view_size = frame_history::RenderSize(display[0], display[1]);
+      if (viewport.Width == static_cast<float>(view_size[0]) && viewport.Height == static_cast<float>(view_size[1])) {
+        const std::unique_lock lock(internal::runtime.mutex);
+        internal::runtime.ours_frame = UINT64_MAX;
+        internal::runtime.white_frame = internal::runtime.frame;
+        internal::runtime.open_frame = internal::runtime.frame;
+        return {};
+      }
+    }
+#endif
     if (native == nullptr || !BeginPass(native, command.template GetCallbackData<T>(), command.arguments)) return {};
     return {.post_callback = [](Context& post, const void*) {
       if (auto* post_native = internal::NativeContext(post.cmd_list); post_native != nullptr) {
@@ -813,6 +850,24 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     }};
   }
 };
+
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// The main view's AO pass of the game while the Light Bounce's march gives the open share (light_bounce.hpp SharesMask): white, for
+// its readers that ours does not reach. After every other hook of the pass (InstallShared).
+constexpr auto OnSharedAmbientDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  {
+    const std::shared_lock lock(internal::runtime.mutex);
+    if (internal::runtime.open_frame != internal::runtime.frame) return {};
+  }
+  auto* native = internal::NativeContext(command.cmd_list);
+  if (native == nullptr) return {};
+  ComPtr<ID3D11RenderTargetView> target;
+  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
+  if (!target) return {};
+  native->ClearRenderTargetView(target.Get(), internal::WHITE.data());
+  return {.bypass = true};
+};
+#endif
 
 // The game's blurs of the AO target (AmbientOcclusionDraw::blurs; internal::LightRead), where it holds ours this frame
 // (OnAmbientOcclusionDraw: GT-VBAO in the main view, or the rays' AO alone that RR or NRD denoises; the game's own AO and
@@ -831,6 +886,18 @@ constexpr auto OnOwnBlurDraw = []<typename T, typename Context>(
     auto& runtime = internal::runtime;
     auto& light = internal::light_read;
     const std::unique_lock lock(runtime.mutex);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // Of the pass that is left white: as rt_scene.hpp OnAmbientBlurDraw.
+    if (runtime.open_frame == runtime.frame) {
+      if (command.matched_shader_hash == command.template GetCallbackData<T>().blurs[1]) {
+        ComPtr<ID3D11RenderTargetView> last_target;
+        native->OMGetRenderTargets(1, last_target.GetAddressOf(), nullptr);
+        if (!last_target) return {};
+        native->ClearRenderTargetView(last_target.Get(), internal::WHITE.data());
+      }
+      return {.bypass = true};
+    }
+#endif
     const auto handle = [](IUnknown* object) { return reinterpret_cast<uint64_t>(object); };
     const auto resource_of = [](ID3D11View* view) {
       ComPtr<ID3D11Resource> resource;
@@ -954,7 +1021,9 @@ constexpr auto OnOwnBlurDraw = []<typename T, typename Context>(
     for (const uint64_t blur_view : blur_views) internal::CloneLightView({blur_view});
     const std::unique_lock light_lock(light.mutex);
     light.known = !light.unusable && !light.clones.empty();
-    if (!light.known && !internal::game_blur_said.exchange(true)) {
+    if (light.known) {
+      if (internal::game_blur_frames.load(std::memory_order_relaxed) < internal::GAME_BLUR_FRAMES) internal::game_blur_frames = 0;
+    } else if (++internal::game_blur_frames == internal::GAME_BLUR_FRAMES) {
       std::string why = "no view known";
       if (FAILED(light.failure)) {
         why = std::format("ours could not be made: 0x{:08X}", static_cast<uint32_t>(light.failure));
@@ -1013,6 +1082,46 @@ inline bool OursThisFrame() {
   return internal::runtime.ours_frame == internal::runtime.frame;
 }
 
+// Whether GT-VBAO is this frame's AO of the main view (drawn in the game's pass or at the sun draws, ao_at_sun.hpp). The lighting takes it
+// as it takes the rays' AO [NV: RTXPT IntroSample.cpp:182-192: GTAO or RTAO; AORenderer.cpp:423: either into the G-buffer's AO;
+// DeferredLightingCombine.hlsl:36, :65, :87, :135-137].
+inline bool GtvbaoThisFrame() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.bitmask && internal::runtime.ours_frame == internal::runtime.frame;
+}
+
+// The shared march's open share in `picture` (its texture and its view; `view`: its part, from the corner on) is this frame's GT-VBAO of the
+// main view (ao_at_sun.hpp; light_bounce.hpp TraceBefore): what BeginPass notes of a pass of its own.
+inline void NoteOurs(ID3D11Texture2D* picture, ID3D11ShaderResourceView* picture_view, const std::array<UINT, 2>& view) {
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  runtime.ours_frame = runtime.frame;
+  runtime.ao_target = picture;
+  runtime.ao_picture = picture_view;
+  runtime.ao_view = view;
+}
+
+// Whether this frame's AO pass of the main view was left white for it.
+inline bool LeftWhite() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.white_frame == internal::runtime.frame;
+}
+
+// That AO before the game's blurs, a texel a render pixel from the corner on; null: none this frame. The game writes nothing else into
+// its target before the frame's end (0 of 494 frame traces). The device from the context: the texture's GetDevice is ReShade's proxy,
+// whose add-on events would run under this lock.
+inline ComPtr<ID3D11ShaderResourceView> GtvbaoView(ID3D11DeviceContext* native) {
+  const std::shared_lock lock(internal::runtime.mutex);
+  const auto& runtime = internal::runtime;
+  ComPtr<ID3D11ShaderResourceView> view;
+  if (!runtime.bitmask || runtime.ours_frame != runtime.frame || !runtime.ao_target) return view;
+  if (runtime.ao_picture) return runtime.ao_picture;
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  if (FAILED(device->CreateShaderResourceView(runtime.ao_target.Get(), nullptr, view.GetAddressOf()))) return {};
+  return view;
+}
+
 #endif
 // Every present: the visibility bitmask ambient occlusion on or off, its Temporal Smoothing, its resolution (`scale`: the
 // game's size over its own, 1 full), Denoiser (the shaders read them from the settings too) and Sky Light Through
@@ -1038,6 +1147,7 @@ inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool
   // The lights read the game's AO until this frame's blur_y says otherwise; the frame's AO target let go.
   internal::SetLightRead(false);
   runtime.ao_target.Reset();
+  runtime.ao_picture.Reset();
   runtime.rays_alone = rays_alone;
   if (!bitmask && !rays_alone) {
     internal::TakeBackLightViews(true);
@@ -1045,6 +1155,15 @@ inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool
   const bool had_targets = runtime.own_targets;
   const bool had_history = runtime.temporal;
   runtime.bitmask = bitmask;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // From two marches to one: the main view's pictures let go (about 90 MB at 3/4 of 4K). Once: a small view's pass makes its own again.
+  if (const bool shared = light_bounce::SharesMask(); std::exchange(runtime.shared, shared) != shared && shared) {
+    runtime.objects.raw = {};
+    runtime.objects.denoised = {};
+    runtime.objects.history = {};
+    internal::TakeBackLightViews(true);
+  }
+#endif
   runtime.scale = std::max(scale, 1.f);
   const bool white = bitmask && reconstructing && runtime.scale == 1.f;
   runtime.temporal = bitmask && temporal && !white;
@@ -1122,6 +1241,16 @@ inline void Install(std::span<const AmbientOcclusionDraw> draws, const void* set
   }
 }
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// Behind rt_scene::Install, whose own hook of these passes must run before one that leaves them out.
+inline void InstallShared(std::span<const AmbientOcclusionDraw> draws) {
+  for (const AmbientOcclusionDraw& draw : draws) {
+    renodx::utils::command_action::Register(
+        OnSharedAmbientDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+}
+#endif
+
 // The game's device is going away: the addon's objects on it with it (the depth levels' too).
 inline void OnDestroyDevice(reshade::api::device* device) {
   depth_levels::OnDestroyDevice(device);
@@ -1139,12 +1268,16 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     internal::TakeBackLightViews(true);
   }
   runtime.ao_target.Reset();
+  runtime.ao_picture.Reset();
   if (runtime.objects.device.Get() != native) return;
   runtime.objects = {};
 }
 
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnAmbientOcclusionDraw);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  renodx::utils::command_action::Unregister(OnSharedAmbientDraw);
+#endif
   renodx::utils::command_action::Unregister(OnOwnBlurDraw);
   renodx::utils::command_action::Unregister(OnSunDraw);
   reshade::unregister_event<reshade::addon_event::init_resource_view>(&internal::OnInitLightView);
@@ -1153,6 +1286,7 @@ inline void Uninstall() {
   const std::unique_lock lock(runtime.mutex);
   internal::TakeBackLightViews(true);
   runtime.ao_target.Reset();
+  runtime.ao_picture.Reset();
   runtime.objects = {};
 }
 

@@ -7,6 +7,7 @@
 
 #include "src/games/divinity2originalsindefinitive/dlaa.hpp"
 #include "src/games/talesofarise_dlss/ue_light_bounce.hpp"
+#include "test/tw_sampler_lifetime/mock_reshade.hpp"
 
 // utils/settings.hpp (through dlaa.hpp) names the add-on; ReShade's log goes nowhere.
 extern "C" __declspec(dllexport) const char* const NAME = "RR off present test (Divinity 2)";
@@ -26,7 +27,13 @@ int main() {
   auto& bridge = twattila::dlaa_bridge::bridge;
   constexpr float HISTORY = twattila::light_bounce::internal::HISTORY_SHARE;
   const twattila::light_bounce::Sliders gi = {.strength = 1.f, .temporal = 1.f, .checkerboard = 1.f, .denoise = 1.f};
-  const auto present = [] { dlaa::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr); };
+  // ReShade always gives a queue; the present asks its device's API for the Texture LOD Bias (texture_lod_bias.hpp, SetTracking).
+  mock::Device device;
+  mock::CommandList commands;
+  commands.owner = &device;
+  mock::Queue queue;
+  queue.commands = &commands;
+  const auto present = [&queue] { dlaa::internal::OnPresent(&queue, nullptr, nullptr, nullptr, 0, nullptr); };
 
   // Present A: DLSS (5) with the Ray Reconstruction row on and the rays on; its frame's evaluation ran it.
   dlaa::sliders.method = 5.f;

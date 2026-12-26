@@ -427,10 +427,10 @@ void TestGuides(Suite& suite) {
         const double guide = inputs.roughness[index][0];
         double roughness = guide;
         if (lobe_guide && (place == TRACE || place == BOUNCE)) {
-          roughness = std::max(guide, 0.08);
+          roughness = std::max(guide, squared ? 0.04 : 0.08);
         } else {
           if (lobe_guide && !squared && guide >= 0.08) roughness = std::max(1.0 - 0.08 / guide, 0.05);
-          roughness = squared ? std::max(roughness, 0.08) : (0.08 / std::max(1.0 - roughness, 0.25));
+          roughness = squared ? std::max(roughness, 0.04) : (0.08 / std::max(1.0 - roughness, 0.25));
         }
         worst = std::max(worst, std::abs(static_cast<double>((ours.normals[index] >> 20) & 1023u) - roughness * 1023.0));
       }
@@ -1711,7 +1711,8 @@ const std::vector<Mutant> MUTANTS = {
     {"roughness", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "0.5f, roughness, material)", "0.5f, roughness * roughness, material)"},
     {"roughness", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "roughness = sqrt(ReflectAlphaOf(roughness, squared_lobe));", ""},
     {"roughness", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "roughness = sqrt(ReflectAlphaOf(roughness, squared_lobe));", "roughness = ReflectAlphaOf(roughness, squared_lobe);"},
-    {"roughness", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "max(held, sqrt(LEAST_REFLECT_ALPHA))", "held"},
+    {"roughness", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "max(held, sqrt(ReflectAlphaOf(0.f, squared_lobe)))", "held"},
+    {"roughness", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "ReflectAlphaOf(0.f, squared_lobe)", "LEAST_REFLECT_ALPHA"},
     {"roughness", "guides", "rt_rrg_pack.hlsl", {TRACE}, "sqrt(ReflectAlphaOf(held, squared_lobe))", "held"},
     {"specular albedo", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "sqrt(HeldShare(guide_specular_albedo[pixel].rgb))", "HeldShare(guide_specular_albedo[pixel].rgb)"},
     {"diffuse albedo", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "sqrt(HeldShare(guide_diffuse_albedo[pixel].rgb))", "HeldShare(guide_diffuse_albedo[pixel].rgb)"},

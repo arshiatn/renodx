@@ -17,7 +17,7 @@ struct Corner {
   float4 world : TEXCOORD0;
 };
 
-Corner main(float4 v0 : POSITION0, float3 v1 : NORMAL0, float4 v3 : TEXCOORD1)
+Corner main(float4 v0 : POSITION0, float3 v1 : NORMAL0, float2 v2 : TEXCOORD0, float2 v3 : TEXCOORD1)
 {
   const float3 across = normalize(cross(camera_position - v0.xyz, v1));
   Corner corner;

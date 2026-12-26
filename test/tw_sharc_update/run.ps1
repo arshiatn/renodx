@@ -1,18 +1,19 @@
 # NVIDIA's light cache in the helper (tests.cpp, R-2380): the shipped update and resolve against known answers, a second loop
-# in RTX Remix's order, the keys, the start pixels, the shipped reader, frames kept and a moved camera; every planted fault must be
-# caught. amd64.
+# in RTX Remix's order, the keys, the start pixels, the shipped reader, frames kept, a moved camera, the sun's size and the firefly
+# filter; every planted fault must be caught. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxdi: RTXDI-Library's root, -Sharc: SHaRC 1.8.3's (build\downloads'
-# extracted). -Triangles: part 3's, nine floats each ('-': made up). -Out: the test program's folder.
+# extracted), -Rtxpt: RTXPT 303b408a's. -Triangles: part 3's, nine floats each ('-': made up). -Out: the test program's folder.
 # On the graphics card, under a shared ticket of tools/tw's GPU lock. -Step build (inside build_lock), then -Step run, so no
-# build slot waits for the card; without it both. -Parts: some of the eight parts alone, e.g. 34; 0 (the debug layer) in a run of its own.
-param([string]$Bin = '', [string]$Rtxdi = '', [string]$Sharc = '', [string]$Out = '', [string]$Triangles = '-',
-      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '12345678', [int]$Seconds = 170)
+# build slot waits for the card; without it both. -Parts: some of the nine parts alone, e.g. 34; 0 (the debug layer) in a run of its own.
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Sharc = '', [string]$Rtxpt = '', [string]$Out = '', [string]$Triangles = '-',
+      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '123456789', [int]$Seconds = 300)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 if ($Rtxdi -eq '') { $Rtxdi = Join-Path $repairRoot 'build\downloads\rtxdi\extracted\RTXDI-Library-b67f61cd' }
 if ($Sharc -eq '') { $Sharc = Join-Path $repairRoot 'build\downloads\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585' }
+if ($Rtxpt -eq '') { $Rtxpt = Join-Path $repairRoot 'build\downloads\rtxpt\extracted\RTXPT-303b408a' }
 if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'tw\testbin\tw_sharc_update') (Split-Path -Leaf $repairRoot) }
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -24,9 +25,9 @@ if ($Step -ne 'run') {
 }
 if ($Step -eq 'build') { return }
 Import-Module (Join-Path $tools 'tw\lab\GpuLock.psm1') -Force
-$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_sharc_update (GPU)' -Kind shared -NeedVramGb 2 -NeedRamGb 1.5 -SettleS 0
+$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_sharc_update (GPU)' -Kind shared -NeedVramGb 3 -NeedRamGb 1.5 -SettleS 0
 try {
-  $arguments = @($repairRoot, $Bin, "$Rtxdi\Include", "$Sharc\include", $Out, $Triangles, $Parts) | ForEach-Object { "`"$_`"" }
+  $arguments = @($repairRoot, $Bin, "$Rtxdi\Include", "$Sharc\include", $Out, $Triangles, $Parts, "$Rtxpt\Rtxpt\Shaders") | ForEach-Object { "`"$_`"" }
   $log = Join-Path $Out 'last_run.txt'
   $test = Start-Process -FilePath (Join-Path $Out 'sharc_update.exe') -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log
   $null = $test.Handle

@@ -59,10 +59,10 @@ float3 FogLightAt(float3 at, float u) {
 
 static const uint FOG_SAMPLES = 8u;
 static const float FOG_RANGE = 400.f;      // metres along the camera's ray at most
-static const float FOG_SUN_RANGE = 1000.f;  // metres toward the sun
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   if (id.x >= (width + 3u) / 4u || id.y >= (height + 3u) / 4u) return;
   const uint2 pixel = min(id.xy * 4u + 2u, uint2(width, height) - 1u);
   const float4 position = positions[pixel];
@@ -116,12 +116,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Squared spacing: a point at `along` stands for a stretch in proportion to it.
     const float along = (index + jitter) / FOG_SAMPLES;
     const float3 at = camera + direction * min(along * along * range, last);
-    if (toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
+    if (toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, AIR_SUN_RANGE, NO_GRASS_SMOKE)) {
       if ((flags & FOG_SMOKE_RAYS) == FOG_SMOKE_RAYS) {
         // By rays, let through or not by chance [NVIDIA: stochastic transparency, SmokeTransmittance]: the points of the march are
         // random too, and all the particles a ray would be 92 to 300 where all stands in smoke.
-        lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE, 1.f, Random(uint4(id.xy, frame, DIM_FOG_JITTER + 1u + index)));
-      } else if (!SunCardsBlock(at, toward_sun.xyz, FOG_SUN_RANGE)) {
+        lit += along * SmokeTransmittance(at, toward_sun.xyz, AIR_SUN_RANGE, 1.f, Random(uint4(id.xy, frame, DIM_FOG_JITTER + 1u + index)));
+      } else if (!SunCardsBlock(at, toward_sun.xyz, AIR_SUN_RANGE)) {
         // Without the map (a game that sends none, or none made) the smoke lets the fog's sun through, as RTX Remix's particles do
         // [NVIDIA: RTX Remix a437ee8 volume_integrator_helpers.slangh:20-25].
         float smoke_light = 1.f;

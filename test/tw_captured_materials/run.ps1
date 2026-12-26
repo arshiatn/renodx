@@ -14,7 +14,7 @@ $Faults = @(
   @{ Name = 'order'; Cell = 'order'; From = "      order(&rt_material::surfaces.capture_surfaces);`n      order(&rt_material::surfaces.capture_values);`n"; To = '' },
   # Formula: a second draw asks the mesh's record from before its capture.
   @{ Name = 'corners_before'; Cell = 'order'; From = '      corners = index < capture_values.size() && capture_values[index] != dlaa_bridge::RT_NO_CORNERS;'; To = '' },
-  @{ Name = 'no_request'; Cell = 'bare'; From = '!request.materials.surfaces.empty() && index <'; To = 'index <' },
+  @{ Name = 'no_request'; Cell = 'bare'; From = '!(request.materials.surfaces.empty() && request.materials.moving_surfaces.empty()) && index <'; To = 'index <' },
   @{ Name = 'not_held'; Cell = 'again'; From = 'if (placement.surface == 0u || !runtime.captured_keys.contains(placement.key)) continue;'; To = 'if (placement.surface != UINT32_MAX) continue;' },
   # A mesh captured again keeps the record of before as it was.
   @{ Name = 'untouched'; Cell = 'again'; Edits = @(
@@ -23,10 +23,26 @@ $Faults = @(
       @('word != 0u && !rt_material::surfaces.Hold(&seen.held,', 'word != 0u && !untouched && !rt_material::surfaces.Hold(&seen.held,'),
       @('known != runtime.known.end() && !rt_material::surfaces.Hold(&known->second.held, rt_material::surfaces.MaterialOfWord(placement.surface))',
         'known != runtime.known.end() && known->second.held.materials.size() < 2 && !rt_material::surfaces.Hold(&known->second.held, rt_material::surfaces.MaterialOfWord(placement.surface))')) },
+  # What moves. Wiring: another draw joins a flag's capture; a flag becomes a compact draw; the cart's rows have no room of their own; an instance is
+  # the whole draw. Formula: every draw's values from the first place on. The list of captures full of flags.
+  @{ Name = 'joins'; Cell = 'moving'; From = 'moving_values != nullptr || (joined != nullptr && surfaces.size() == runtime.captures.size() && surfaces.back() != 0u)) {'; To = 'surfaces.size() > runtime.captures.size()) {' },
+  @{ Name = 'flag_compact'; Cell = 'moving'; From = '  compactable = compactable && moving_values == nullptr;'; To = '' },
+  @{ Name = 'cart_rows'; Cell = 'moving'; From = '    row_texels = draw_instances * 4;'; To = '' },
+  @{ Name = 'cart_corners'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'moving_surfaces_.back().instance_corners = instance_corners;'; To = 'moving_surfaces_.back().instance_corners = corners;' },
+  @{ Name = 'flag_corners'; Cell = 'moving'; From = '(moving_values != nullptr ? rt_material::surfaces.FirstValue(surface) : corners_first)'; To = '(moving_values != nullptr ? 0u : corners_first)' },
+  @{ Name = 'flag_limit'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'captures < dlaa_bridge::RT_CAPTURES / 4 * 3 && '; To = '' },
+  # Wiring: a flag for whose whole triangles the frame has no room is left out, not a compact draw.
+  @{ Name = 'flag_share'; Cell = 'moving'; From = '&& (runtime.dynamic_vertices + texels + runtime.tessellated_reserved > MAX_DYNAMIC_VERTICES'; To = '&& (false' },
   # Nobody holds the textures of a material whose draw is gone.
   @{ Name = 'walk'; Cell = 'stays'; From = 'for (const uint32_t material : seen.held.materials) materials_kept = rt_material::surfaces.KeepAll(material) && materials_kept;'; To = '' },
+  # A mesh that lost a texture of its material taken for another one at its address; a waiting one's draw whose material nobody holds.
+  @{ Name = 'another_mesh'; Cell = 'lost'; From = "      seen.reshaped = true;  // still this mesh: it stands until it is captured again`n"; To = '' },
+  @{ Name = 'waits_unheld'; Cell = 'waits'; From = 'if (surface.number != 0 && !runtime.captured_keys.contains(key) && '; To = 'if (surface.number != 0 && !known->second.gone && ' },
   # No colour map is an empty slot, which a hit reads as black: a full table's record, a shader without one.
   @{ Name = 'black_record'; Cell = 'full'; File = 'rt_material_table.hpp'; From = 'records_.push_back({.textures = {MATERIAL_TEXTURE_NUMBER}});'; To = 'records_.emplace_back();' },
+  # Wiring: V's address mode where U's belongs, U's where V's does.
+  @{ Name = 'address_axes'; Cell = 'full'; File = 'rt_material_table.hpp'; Edits = @(@('static_cast<uint32_t>(sampler.AddressU),', 'static_cast<uint32_t>(sampler.AddressV),'),
+      @('static_cast<uint32_t>(sampler.AddressV), layers);', 'static_cast<uint32_t>(sampler.AddressU), layers);')) },
   @{ Name = 'black_floor'; Cell = 'grey'; File = 'rt_material_table.hpp'; From = 'if (floor && slot == NO_SLOT) {'; To = 'if (false) {' },
   # Every draw by a vertex shader with such a list is thin; the bound culling not asked.
   @{ Name = 'every_shader'; Cell = 'sail'; From = '!= shader.thin_pixel_shaders.end());'; To = '!= shader.thin_pixel_shaders.end() || !shader.thin_pixel_shaders.empty());' },

@@ -36,6 +36,10 @@ RT_PT_BIT PT_HISTORY = 1u;
 RT_PT_BIT PT_SMOOTHED_SET = 2u;
 // PT_GAME_MOTION: render_motion (t16) holds this frame's motion, its objects' too (dlaa_bridge.h RT_SCENE_TRACE_MOTION).
 RT_PT_BIT PT_GAME_MOTION = 4u;
+// PT_PSR: the planes of what the mirrors show are there (rt_pt_psr.hlsli); PT_PSR_RESAMPLED: the reuse's moved paths write them too.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.h:92-94 (its three switches, all on).
+RT_PT_BIT PT_PSR = 8u;
+RT_PT_BIT PT_PSR_RESAMPLED = 16u;
 // PT_BODIES: body_map (rt_body_map.h) holds last frame's bodies by this frame's numbers and back; PT_BODIES_SAME_SCENE: nothing was built
 // anew since the last trace, its numbers are this one's. Neither: every kept path on a body is gone (-D PT_BODY_POINTS builds).
 RT_PT_BIT PT_BODIES = 256u;
@@ -55,6 +59,8 @@ RT_PT_BIT PT_LOBES = 128u;
 // multiplies its own strength on, so the lobe's part of it is taken out.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:43-74.
 RT_PT_BIT PT_SHINE_WHOLE = 4096u;
+// PT_SKY_UNREAD: no pass reads own_sky this frame (rt_d3d12.hpp screen_light): neither its first ray's question nor its write.
+RT_PT_BIT PT_SKY_UNREAD = 64u;
 
 // The paths a pixel traces a frame: written into the shader, as NVIDIA's RTXPT writes its counts of samples, so no ray keeps a best path
 // so far for a next one. src: spec:rtxpt@303b408:Rtxpt/Sample.cpp:1321-1326; the count is RTXDI's: rt_pt_host.hpp.
@@ -83,12 +89,14 @@ struct PtConstants {
   // How many bounces a perfect mirror's paths may have more. Only the first draw can be a mirror's (the paths' own surfaces are matte),
   // so one is used. src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:372, :390, :408.
   uint32_t extra_mirror_bounces;
+  uint32_t torch_tries;  // of the one light a path's surface takes: how many torches it chooses among
 };
 
 #if defined(__cplusplus)
 static_assert(offsetof(PtConstants, extra_mirror_bounces) == offsetof(PtConstants, flags) + sizeof(uint32_t)
-                  && sizeof(PtConstants) == offsetof(PtConstants, extra_mirror_bounces) + sizeof(uint32_t),
-              "the shaders' block (rt_pt_common.hlsli g_Const) ends with the same word");
+                  && offsetof(PtConstants, torch_tries) == offsetof(PtConstants, extra_mirror_bounces) + sizeof(uint32_t)
+                  && sizeof(PtConstants) == offsetof(PtConstants, torch_tries) + sizeof(uint32_t),
+              "the shaders' block (rt_pt_common.hlsli g_Const) ends with the same words");
 }  // namespace twattila::dlaa_helper
 #endif
 

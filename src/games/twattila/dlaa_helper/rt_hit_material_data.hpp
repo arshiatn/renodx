@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -29,15 +30,23 @@
 
 namespace twattila::dlaa_helper {
 
+// A handle that the add-on made in this process for it to open.
+struct CloseTaken {
+  void operator()(void* handle) const { CloseHandle(handle); }
+};
+using TakenHandle = std::unique_ptr<void, CloseTaken>;
+
 // One trace request's materials as the add-on sent them (dlaa_bridge.h RtMaterialData), copied before its answer (main.cpp).
 struct MaterialTables {
   // The records under their numbers, RT_MATERIALS at most: those below the request's rt_material_count are written and stay as they are.
   std::shared_ptr<const dlaa_bridge::RtMaterial[]> materials;
-  std::vector<dlaa_bridge::RtSurface> surfaces;
+  std::vector<dlaa_bridge::RtSurface> surfaces;  // the placed draws', then those of what moves
+  uint32_t placed = 0;                           // how many are the placed draws'
   std::vector<std::array<uint8_t, dlaa_bridge::RT_CONSTANT_ROW_BYTES>> places;
+  std::array<TakenHandle, dlaa_bridge::RT_GROUND_SUMS> ground_sums;  // Shared::rt_ground_sums; null: none came
 };
 
-// The placed draws' materials on the card, for the rays' hits (rt_hit_materials.hlsli, space 5 of the caller's descriptor table).
+// The draws' materials on the card, for the rays' hits (rt_hit_materials.hlsli, space 5 of the caller's descriptor table).
 //
 // Which lists may read what: up to three requests are on their way, and all read one live table. So no view changes while one may run:
 // what each trace writes anew stands in two halves of one buffer [NV: RTXDI FullSample PrepareLightsPass.cpp, one light buffer, its
@@ -46,13 +55,17 @@ struct MaterialTables {
 //
 // How long a surface lives: a draw's stands in a ring for its trace alone; what is placed takes a copy beside its entry, as Remix's
 // instances keep their own [NV: dxvk-remix rtx_instance_manager.h:67], and a kept placement hands it on from half to half.
+//
+// What moves is captured as drawn, every frame, many draws in one BLAS: a hit's place in the TLAS is the BLAS's. Its record names it: a word a
+// record (hit_words) has the surface's number and the first of the entries behind both halves, one an instance of the draw [NV: RTXPT
+// SubInstanceData.h:38, FastHitShaders.hlsl:43: found by InstanceID + GeometryIndex, as here]. They live for their trace alone, so one tail will do.
 class HitMaterialData {
  public:
   template <typename T>
   using ComPtr = Microsoft::WRL::ComPtr<T>;
 
   static constexpr size_t SLOTS = 3;
-  static constexpr UINT VIEWS_READ = 24;
+  static constexpr UINT VIEWS_READ = 27;
   static constexpr UINT VIEWS_WRITTEN = 6;
   static constexpr UINT DESCRIPTORS = VIEWS_READ + VIEWS_WRITTEN;
   static constexpr UINT ENTRY_BYTES = 128;
@@ -60,43 +73,50 @@ class HitMaterialData {
   static constexpr UINT CORNER_BYTES = 3 * dlaa_bridge::RT_VERTEX_VALUE_BYTES;  // a triangle's
   static constexpr UINT BLEND_BYTES = 26 * 16;
   static constexpr uint32_t BLENDS = 65536;
-  static constexpr uint32_t RING_SURFACES = 16384;
+  static constexpr uint32_t RING_SURFACES = 32768;
+  static constexpr uint32_t MOVING_ENTRIES = 65536;  // behind the placed instances' two halves: the instances of what moves, a frame
+  static constexpr UINT WORD_BYTES = 8;              // a record's
   static constexpr uint32_t PLACES_BYTES = dlaa_bridge::RT_CONSTANT_ROWS * dlaa_bridge::RT_CONSTANT_ROW_BYTES;
-  // An upload: the frame, the jobs, the places, the materials.
-  static constexpr uint64_t JOBS_OFFSET = 256;
-  static constexpr uint64_t PLACES_OFFSET = JOBS_OFFSET + (uint64_t{dlaa_bridge::RT_SURFACES} * sizeof(dlaa_bridge::RtSurface));
+  // An upload: the frame, the ground's words before the game's constants, the jobs, the places, the materials.
+  static constexpr uint64_t GROUND_OFFSET = 256;
+  static constexpr uint64_t JOBS_OFFSET = 512;
+  static constexpr uint64_t PLACES_OFFSET = JOBS_OFFSET + (uint64_t{dlaa_bridge::RT_ALL_SURFACES} * sizeof(dlaa_bridge::RtSurface));
   static constexpr uint64_t MATERIALS_OFFSET = PLACES_OFFSET + PLACES_BYTES;
   static constexpr uint64_t UPLOAD_BYTES = MATERIALS_OFFSET + (uint64_t{dlaa_bridge::RT_MATERIALS} * sizeof(dlaa_bridge::RtMaterial));
   // Its first is never given: a surface's number 0 is none.
-  static_assert(1 + (dlaa_bridge::RT_SURFACES * (SLOTS + 1)) + dlaa_bridge::RT_SURFACES <= RING_SURFACES);
+  static_assert(1 + (dlaa_bridge::RT_ALL_SURFACES * (SLOTS + 1)) + dlaa_bridge::RT_ALL_SURFACES <= RING_SURFACES);
 
-  // For a room of `capacity` placed instances, two halves each.
+  // For a room of `capacity` placed instances, two halves each, the entries with what moves behind them.
   struct Room {
     ComPtr<ID3D12Resource> entries;
     ComPtr<ID3D12Resource> surfaces;
   };
   template <typename MakeBuffer>
   static bool MakeRoom(uint32_t capacity, const MakeBuffer& buffer, Room* made) {
-    made->entries = buffer(uint64_t{capacity} * 2 * ENTRY_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    made->entries = buffer(((uint64_t{capacity} * 2) + MOVING_ENTRIES) * ENTRY_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     made->surfaces = buffer(uint64_t{capacity} * 2 * SURFACE_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     return made->entries && made->surfaces;
   }
 
-  // Empty views at rt_hit_materials.hlsli's registers, t0 to t23 and u0 to u5, from `first` in the caller's heap on.
-  void MakeViews(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT first) {
+  // Empty views at rt_hit_materials.hlsli's registers, t0 to t26 and u0 to u5, from `first` in the caller's heap on, and `tables` - 1
+  // times more, each `table_views` further: every table of the caller's holds the live ones.
+  void MakeViews(ID3D12Device* device, ID3D12DescriptorHeap* live, ID3D12DescriptorHeap* heap, UINT first, UINT tables, UINT table_views) {
     device_ = device;
     descriptor_size_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    first_ = heap->GetCPUDescriptorHandleForHeapStart();
+    first_ = live->GetCPUDescriptorHandleForHeapStart();
     first_.ptr += uint64_t{first} * descriptor_size_;
-    for (UINT view = 0; view < VIEWS_READ; ++view) Read(view, nullptr, 16, 1);
-    for (UINT view = 0; view < VIEWS_WRITTEN; ++view) Written(view, nullptr, 16, 1);
+    others_ = heap->GetCPUDescriptorHandleForHeapStart();
+    others_.ptr += uint64_t{first} * descriptor_size_;
+    tables_ = tables;
+    table_views_ = table_views;
+    NoViews();
   }
 
-  // Everything but the room and the add-on's three, with no list on the card that reads the views. `buffer`: RtScene12::Buffer;
-  // `corners` (CORNER_BYTES a still triangle, at its place in the position pool) and `blends` are pools the caller maps by their use.
-  // False: no memory.
+  // Everything but the room and the add-on's four, with no list on the card that reads the views. `buffer`: RtScene12::Buffer;
+  // `corners` (CORNER_BYTES a still triangle, at its place in the position pool) and `blends` are pools the caller maps by their use; `records`:
+  // how many the caller's scene has, still ones too. False: no memory.
   template <typename MakeBuffer>
-  bool Make(const MakeBuffer& buffer, ComPtr<ID3D12Resource> corners, ComPtr<ID3D12Resource> blends) {
+  bool Make(const MakeBuffer& buffer, ComPtr<ID3D12Resource> corners, ComPtr<ID3D12Resource> blends, uint32_t records) {
     const auto on_card = [&](uint64_t bytes, D3D12_RESOURCE_FLAGS flags) { return buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, flags, D3D12_RESOURCE_STATE_COMMON); };
     corners_ = std::move(corners);
     blends_ = std::move(blends);
@@ -104,7 +124,9 @@ class HitMaterialData {
     materials_ = on_card(uint64_t{dlaa_bridge::RT_MATERIALS} * sizeof(dlaa_bridge::RtMaterial), D3D12_RESOURCE_FLAG_NONE);
     places_ = on_card(PLACES_BYTES, D3D12_RESOURCE_FLAG_NONE);
     frame_ = on_card(sizeof(Frame), D3D12_RESOURCE_FLAG_NONE);
-    bool made = corners_ && blends_ && ring_ && materials_ && places_ && frame_;
+    ground_ = on_card(GROUND_REGISTERS * 16, D3D12_RESOURCE_FLAG_NONE);
+    words_ = on_card(uint64_t{records} * WORD_BYTES, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    bool made = corners_ && blends_ && ring_ && materials_ && places_ && frame_ && ground_ && words_;
     for (Upload& upload : uploads_) {
       upload.buffer = buffer(UPLOAD_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       made = made && upload.buffer && SUCCEEDED(upload.buffer->Map(0, nullptr, reinterpret_cast<void**>(&upload.data)));
@@ -113,13 +135,16 @@ class HitMaterialData {
       Reset();
       return false;
     }
+    Read(1, words_.Get(), WORD_BYTES, records);
     Read(2, ring_.Get(), SURFACE_BYTES, RING_SURFACES);
     Read(3, materials_.Get(), sizeof(dlaa_bridge::RtMaterial), dlaa_bridge::RT_MATERIALS);
     Read(4, corners_.Get(), CORNER_BYTES, static_cast<UINT>(corners_->GetDesc().Width / CORNER_BYTES));
     Read(8, frame_.Get(), sizeof(Frame), 1);
+    Read(12, ground_.Get(), 16, GROUND_REGISTERS);
     Read(16, blends_.Get(), BLEND_BYTES, BLENDS);
     Read(17, places_.Get(), 0, PLACES_BYTES / 4);
     Written(1, ring_.Get(), SURFACE_BYTES, RING_SURFACES);
+    Written(2, words_.Get(), WORD_BYTES, records);
     Written(3, blends_.Get(), BLEND_BYTES, BLENDS);
     return true;
   }
@@ -127,16 +152,17 @@ class HitMaterialData {
 
   // Made's opposite, with no list on the card that reads them. The room comes back: a list still being recorded may have filled it.
   Room Reset() {
-    if (first_.ptr != 0) {
-      for (UINT view = 0; view < VIEWS_READ; ++view) Read(view, nullptr, 16, 1);
-      for (UINT view = 0; view < VIEWS_WRITTEN; ++view) Written(view, nullptr, 16, 1);
-    }
+    if (first_.ptr != 0) NoViews();
     corners_.Reset();
     blends_.Reset();
     ring_.Reset();
     materials_.Reset();
     places_.Reset();
     frame_.Reset();
+    ground_.Reset();
+    words_.Reset();
+    ground_sums_ = {};
+    ground_generation_ = 0;
     capacity_ = 0;
     uploads_ = {};
     shared_ = {};
@@ -156,7 +182,7 @@ class HitMaterialData {
     if (shared_generation_ == shared.rt_values_generation) return shared_[0] != nullptr;
     if (!wait()) return false;
     shared_ = {};
-    const std::array<uint64_t, 3> handles = {shared.rt_vertex_values, shared.rt_instance_values, shared.rt_material_constants};
+    const std::array<uint64_t, 4> handles = {shared.rt_vertex_values, shared.rt_instance_values, shared.rt_material_constants, shared.rt_moving_values};
     bool opened = true;
     for (size_t index = 0; index < handles.size(); ++index) {
       opened = opened && SUCCEEDED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handles[index])), IID_PPV_ARGS(shared_[index].GetAddressOf())));
@@ -167,7 +193,43 @@ class HitMaterialData {
     shared_generation_ = shared.rt_values_generation;
     Read(14, shared_[1].Get(), 16, dlaa_bridge::RT_INSTANCE_VALUES * (dlaa_bridge::RT_INSTANCE_VALUE_BYTES / 16));
     Read(15, shared_[2].Get(), 16, dlaa_bridge::RT_MATERIAL_CONSTANT_BYTES / 16);
+    Read(26, shared_[3].Get(), dlaa_bridge::RT_VERTEX_VALUE_BYTES, dlaa_bridge::RT_MOVING_VALUES);
     return opened;
+  }
+
+  // The ground's sums for this request's hits: those that came with it (`sums`), or the ones held; without a size or under another number
+  // they go. `wait` as OpenShared's. False: new ones could not be opened (said once by the caller): the hits read the far maps, as past the
+  // last level.
+  template <typename Wait>
+  bool OpenGround(const dlaa_bridge::Shared& shared, std::array<TakenHandle, dlaa_bridge::RT_GROUND_SUMS> sums, const Wait& wait) {
+    const uint32_t wanted = shared.rt_ground_size != 0 ? shared.rt_ground_generation : 0u;
+    const bool came = wanted != 0 && std::ranges::all_of(sums, [](const TakenHandle& sum) { return sum != nullptr; });
+    if (ground_generation_ == wanted || (ground_generation_ == 0 && !came)) return true;
+    if (!wait()) return false;
+    ground_sums_ = {};
+    ground_generation_ = 0;
+    if (came) {
+      for (size_t index = 0; index < sums.size(); ++index) {
+        if (FAILED(device_->OpenSharedHandle(sums[index].get(), IID_PPV_ARGS(ground_sums_[index].GetAddressOf())))) {
+          ground_sums_ = {};
+          break;
+        }
+      }
+      // Held also when they would not open: the same ones would not the next time either.
+      ground_generation_ = wanted;
+    }
+    for (UINT sum = 0; sum < dlaa_bridge::RT_GROUND_SUMS; ++sum) ReadSum(sum);
+    return !came || ground_sums_[0] != nullptr;
+  }
+  // Shared::rt_ground_held.
+  [[nodiscard]] uint32_t GroundGeneration() const { return ground_generation_; }
+  // For as long as this scene lives no hit reads the levels: the add-on need not make any.
+  void RefuseGround() { ground_generation_ = dlaa_bridge::RT_GROUND_REFUSED; }
+  // What the levels take on the card, with the depths that the add-on keeps beside them (rt_terrain_bake.hpp CreateDepths: 16 bits).
+  [[nodiscard]] uint64_t GroundBytes() const {
+    if (!ground_sums_[0]) return 0;
+    const D3D12_RESOURCE_DESC desc = ground_sums_[0]->GetDesc();
+    return desc.Width * desc.Height * desc.DepthOrArraySize * ((8 * dlaa_bridge::RT_GROUND_SUMS) + 2);
   }
 
   // The room for `capacity` placed instances, with the last half's of the room before (`last_half`), in `list`. The caller has waited for
@@ -179,19 +241,21 @@ class HitMaterialData {
       }
       Barriers(list, std::array{room.entries.Get(), room.surfaces.Get()}, D3D12_RESOURCE_STATE_COPY_DEST, READ_STATE);
     }
-    Read(0, room.entries.Get(), ENTRY_BYTES, capacity * 2);
+    Read(0, room.entries.Get(), ENTRY_BYTES, (capacity * 2) + MOVING_ENTRIES);
     Read(21, room.surfaces.Get(), SURFACE_BYTES, capacity * 2);
-    Written(0, room.entries.Get(), ENTRY_BYTES, capacity * 2);
+    Written(0, room.entries.Get(), ENTRY_BYTES, (capacity * 2) + MOVING_ENTRIES);
     Written(4, room.surfaces.Get(), SURFACE_BYTES, capacity * 2);
     capacity_ = capacity;
     return std::exchange(room_, std::move(room));
   }
 
   // The request's surfaces (none: it brings no materials) for `slot`, whose last list is done: their new materials and where each shader
-  // keeps which constant go to the card in `list`. Then SurfaceNumber for each placed draw.
+  // keeps which constant go to the card in `list`. Then MovingSurface for each capture that has one, and SurfaceNumber for each placed draw.
   void Begin(ID3D12GraphicsCommandList* list, size_t slot, const dlaa_bridge::Shared& shared, MaterialTables tables) {
     uint8_t* const data = uploads_[slot].data;
     surface_count_ = static_cast<uint32_t>(tables.surfaces.size());
+    placed_count_ = tables.placed;
+    moving_entries_ = 0;
     if (surface_count_ == 0) return;
     ++requests_;
     if (ring_next_ + surface_count_ > RING_SURFACES) {
@@ -224,28 +288,39 @@ class HitMaterialData {
   // copy would be four times the rest]. `*no_blend`: none was left, the draw has no material.
   uint32_t SurfaceNumber(uint32_t word, uint32_t record, bool* no_blend) {
     const uint32_t number = word & dlaa_bridge::RT_SURFACE_NUMBER;
-    if (number == 0 || number > surface_count_) return 0;
-    dlaa_bridge::RtSurface& job = jobs_[number - 1];
-    if (const uint32_t material = job.material; material < material_count_ && (materials_sent_[material].form & MATERIAL_KIND) == MATERIAL_KIND_BLEND) {
-      const auto [place, added] = blend_places_.try_emplace((uint64_t{record} << 32) | material, BlendPlace{.request = requests_});
-      if (added && free_blends_.empty() && blends_end_ == BLENDS) {
-        blend_places_.erase(place);
-        *no_blend = true;
-        return 0;
-      }
-      if (added) {
-        if (free_blends_.empty()) {
-          place->second.place = blends_end_++;
-        } else {
-          place->second.place = free_blends_.back();
-          free_blends_.pop_back();
-        }
-      }
-      job.padding[JOB_BLEND] = place->second.place + 1;
-      // For every draw of the request that made the place: what stands there is still another pair's.
-      job.padding[JOB_BLEND_NEW] = place->second.request == requests_ ? 1u : 0u;
+    if (number == 0 || number > placed_count_) return 0;
+    if (!TakeBlend(record, &jobs_[number - 1])) {
+      *no_blend = true;
+      return 0;
     }
     return ring_first_ + number - 1;
+  }
+
+  // The same for a capture of what moves, `corners` from `first_vertex` in the scene's vertices on, whose Shared::rt_capture_surfaces is `number`.
+  // A blend of textures keeps one place for each surface's number: it is written anew every frame, whatever stood there.
+  struct Moving {
+    uint32_t surface = 0;      // in the ring; 0: none
+    uint32_t first_entry = 0;  // its first instance's
+    uint32_t instances = 0;
+  };
+  Moving MovingSurface(uint32_t number, uint32_t first_vertex, uint32_t corners, bool* no_blend) {
+    const uint32_t moving = number - dlaa_bridge::RT_SURFACES - 1;  // 0, a capture without one, is past every count too
+    if (moving >= surface_count_ - placed_count_) return {};
+    dlaa_bridge::RtSurface& job = jobs_[placed_count_ + moving];
+    if (job.instance_corners == 0 || job.instance_corners % 3 != 0 || corners % job.instance_corners != 0 || corners > dlaa_bridge::RT_MOVING_VALUES
+        || job.first_value > dlaa_bridge::RT_MOVING_VALUES - corners || corners / job.instance_corners > MOVING_ENTRIES - moving_entries_) {
+      return {};
+    }
+    if (!TakeBlend(MOVING_BLENDS + moving, &job)) {
+      *no_blend = true;
+      return {};
+    }
+    job.padding[JOB_BLEND_NEW] = 1;
+    job.first_vertex = first_vertex;
+    const uint32_t instances = corners / job.instance_corners;
+    return {.surface = ring_first_ + placed_count_ + moving,
+            .first_entry = (capacity_ * 2) + std::exchange(moving_entries_, moving_entries_ + instances),
+            .instances = instances};
   }
 
   // The mesh of `record` is gone and no list on the card reads it any more.
@@ -259,16 +334,30 @@ class HitMaterialData {
   // How far the caller must have mapped the blends' pool.
   [[nodiscard]] uint64_t BlendBytes() const { return uint64_t{blends_end_} * BLEND_BYTES; }
 
-  // After every SurfaceNumber: rt_material_draws' jobs for its t8. With its root constants the caller's to bind, its dispatch between two
-  // DrawsWritten.
-  [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS WriteJobs(size_t slot) const {
-    std::memcpy(uploads_[slot].data + JOBS_OFFSET, jobs_.data(), jobs_.size() * sizeof(dlaa_bridge::RtSurface));
-    return uploads_[slot].buffer->GetGPUVirtualAddress() + JOBS_OFFSET;
+  // rt_material_draws' jobs for its t8: the placed draws' after every SurfaceNumber, those of what moves (`moving`) after every MovingSurface.
+  // With their root constants (the first in the ring, how many) the caller's to bind, each dispatch between two DrawsWritten.
+  [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS WriteJobs(size_t slot, bool moving) const {
+    const uint32_t first = moving ? placed_count_ : 0u;
+    const uint64_t offset = JOBS_OFFSET + (uint64_t{first} * sizeof(dlaa_bridge::RtSurface));
+    std::memcpy(uploads_[slot].data + offset, jobs_.data() + first, JobConstants(moving)[1] * sizeof(dlaa_bridge::RtSurface));
+    return uploads_[slot].buffer->GetGPUVirtualAddress() + offset;
   }
-  [[nodiscard]] std::array<uint32_t, 2> JobConstants() const { return {ring_first_, surface_count_}; }
-  [[nodiscard]] uint32_t SurfaceCount() const { return surface_count_; }
+  [[nodiscard]] std::array<uint32_t, 2> JobConstants(bool moving) const {
+    if (moving) return {ring_first_ + placed_count_, surface_count_ - placed_count_};
+    return {ring_first_, placed_count_};
+  }
   void DrawsWritten(ID3D12GraphicsCommandList* list, bool begin) const {
     Barriers(list, std::array{ring_.Get(), blends_.Get()}, begin ? READ_STATE : D3D12_RESOURCE_STATE_UNORDERED_ACCESS, begin ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : READ_STATE);
+  }
+  // Around the scene data's dispatch that writes what moves its words and entries.
+  void WordsWritten(ID3D12GraphicsCommandList* list, bool begin) const {
+    Barriers(list, std::array{room_.entries.Get(), words_.Get()}, begin ? READ_STATE : D3D12_RESOURCE_STATE_UNORDERED_ACCESS, begin ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : READ_STATE);
+  }
+  // `count` records' words from `first_record` on, out of `from` at `offset`.
+  void CopyWords(ID3D12GraphicsCommandList* list, uint32_t first_record, ID3D12Resource* from, uint64_t offset, uint32_t count) const {
+    Barriers(list, std::array{words_.Get()}, READ_STATE, D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyBufferRegion(words_.Get(), uint64_t{first_record} * WORD_BYTES, from, offset, uint64_t{count} * WORD_BYTES);
+    Barriers(list, std::array{words_.Get()}, D3D12_RESOURCE_STATE_COPY_DEST, READ_STATE);
   }
   // Around rt_place's dispatches.
   void EntriesWritten(ID3D12GraphicsCommandList* list, bool begin) const {
@@ -284,18 +373,32 @@ class HitMaterialData {
   void CornersCopied(ID3D12GraphicsCommandList* list) const { Barriers(list, std::array{corners_.Get()}, D3D12_RESOURCE_STATE_COPY_DEST, READ_STATE); }
 
   // The trace's HitFrame. `half`: where rt_place wrote this trace's entries; none: it did not run, no placed instance has one.
-  void WriteFrame(ID3D12GraphicsCommandList* list, size_t slot, std::optional<uint32_t> half, const std::array<float, 3>& camera) {
-    const Frame frame = {.entries_first = half ? *half * capacity_ : UINT32_MAX, .camera = camera};
+  // `level_bias`: rt_material.hlsli MaterialLevelBias. `ground`: the request, if its block has the ground's fields; null: it has no material.
+  void WriteFrame(ID3D12GraphicsCommandList* list, size_t slot, std::optional<uint32_t> half, const std::array<float, 3>& camera, float level_bias,
+                  const dlaa_bridge::Shared* ground) {
+    const Frame frame = {.entries_first = half ? *half * capacity_ : UINT32_MAX, .camera = camera, .level_bias = level_bias};
     std::memcpy(uploads_[slot].data, &frame, sizeof(frame));
+    // Around the game's values, which the add-on's buffer has.
     list->CopyBufferRegion(frame_.Get(), 0, uploads_[slot].buffer.Get(), 0, offsetof(Frame, values));
+    list->CopyBufferRegion(frame_.Get(), offsetof(Frame, level_bias), uploads_[slot].buffer.Get(), offsetof(Frame, level_bias), sizeof(Frame) - offsetof(Frame, level_bias));
     if (shared_[2]) {
-      list->CopyBufferRegion(frame_.Get(), offsetof(Frame, values), shared_[2].Get(), uint64_t{dlaa_bridge::RT_SURFACES} * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES,
-                             sizeof(Frame::values));
+      list->CopyBufferRegion(frame_.Get(), offsetof(Frame, values), shared_[2].Get(), dlaa_bridge::RT_FRAME_CONSTANTS_FIRST, sizeof(Frame::values));
     }
-    Barriers(list, std::array{frame_.Get()}, D3D12_RESOURCE_STATE_COPY_DEST, READ_STATE);
+    std::array<std::array<uint32_t, 4>, GROUND_CONSTANTS> words = {};
+    if (ground != nullptr && shared_[2] && shared_generation_ == ground->rt_values_generation) {
+      if (ground_sums_[0] && ground->rt_ground_size != 0) {
+        std::memcpy(words[GROUND_LEVELS].data(), ground->rt_ground_levels, sizeof(ground->rt_ground_levels));
+      }
+      words[GROUND_FRAME] = {ground->rt_ground_join, ground->rt_ground_blends};
+      std::memcpy(words[GROUND_MAPS].data(), ground->rt_ground_maps, sizeof(ground->rt_ground_maps));
+      list->CopyBufferRegion(ground_.Get(), GROUND_CONSTANTS * 16, shared_[2].Get(), dlaa_bridge::RT_GROUND_CONSTANTS_FIRST, dlaa_bridge::RT_GROUND_CONSTANT_BYTES);
+    }
+    std::memcpy(uploads_[slot].data + GROUND_OFFSET, words.data(), sizeof(words));
+    list->CopyBufferRegion(ground_.Get(), 0, uploads_[slot].buffer.Get(), GROUND_OFFSET, sizeof(words));
+    Barriers(list, std::array{frame_.Get(), ground_.Get()}, D3D12_RESOURCE_STATE_COPY_DEST, READ_STATE);
     surface_count_ = 0;
   }
-  // After WriteFrame, before `slot`'s list runs: this trace's hits find no entry.
+  // After WriteFrame, before `slot`'s list runs: this trace's hits on what is placed find no entry.
   void NoEntries(size_t slot) const {
     constexpr uint32_t NONE = UINT32_MAX;
     std::memcpy(uploads_[slot].data + offsetof(Frame, entries_first), &NONE, sizeof(NONE));
@@ -307,9 +410,12 @@ class HitMaterialData {
     uint32_t entries_first = 0;
     std::array<float, 3> camera = {};
     std::array<float, dlaa_bridge::RT_FRAME_VALUES> values = {};
-    std::array<uint32_t, 5> padding = {};
+    float level_bias = 0.f;
+    std::array<uint32_t, 3> padding = {};
   };
   static_assert(sizeof(Frame) == 64);
+  static_assert(GROUND_OFFSET + (GROUND_CONSTANTS * 16) <= JOBS_OFFSET);
+  static_assert(GROUND_CONSTANT_REGISTERS * 16 == dlaa_bridge::RT_GROUND_CONSTANT_BYTES && GROUND_MAP_COUNT == dlaa_bridge::RT_GROUND_MAPS);
   struct Upload {
     ComPtr<ID3D12Resource> buffer;
     uint8_t* data = nullptr;
@@ -318,8 +424,59 @@ class HitMaterialData {
   // rt_material_draws.hlsl Job's in RtSurface::padding.
   static constexpr size_t JOB_BLEND = 0;
   static constexpr size_t JOB_BLEND_NEW = 1;
+  static constexpr uint32_t MOVING_BLENDS = 0xFFFF0000u;  // in a record's place in blend_places_: past every record
+  static_assert(dlaa_bridge::RT_MOVING_SURFACES <= UINT32_MAX - MOVING_BLENDS);
 
-  [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE Descriptor(UINT place) const { return {.ptr = first_.ptr + (uint64_t{place} * descriptor_size_)}; }
+  // The place of `job`'s blend of textures for the mesh of `record`, if its material is one. False: none is left.
+  bool TakeBlend(uint32_t record, dlaa_bridge::RtSurface* job) {
+    const uint32_t material = job->material;
+    if (material >= material_count_ || (materials_sent_[material].form & MATERIAL_KIND) != MATERIAL_KIND_BLEND) return true;
+    const auto [place, added] = blend_places_.try_emplace((uint64_t{record} << 32) | (record < MOVING_BLENDS ? material : 0u), BlendPlace{.request = requests_});
+    if (added && free_blends_.empty() && blends_end_ == BLENDS) {
+      blend_places_.erase(place);
+      return false;
+    }
+    if (added) {
+      if (free_blends_.empty()) {
+        place->second.place = blends_end_++;
+      } else {
+        place->second.place = free_blends_.back();
+        free_blends_.pop_back();
+      }
+    }
+    job->padding[JOB_BLEND] = place->second.place + 1;
+    // For every draw of the request that made the place: what stands there is still another pair's.
+    job->padding[JOB_BLEND_NEW] = place->second.request == requests_ ? 1u : 0u;
+    return true;
+  }
+
+  [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE Descriptor(UINT place) const { return {.ptr = (place < table_views_ ? first_ : others_).ptr + (uint64_t{place} * descriptor_size_)}; }
+
+  // rt_material_hits.hlsli hit_ground_sums, t9 to t11.
+  static constexpr UINT GROUND_SUMS_VIEW = 9;
+  void ReadSum(UINT sum) const {
+    ID3D12Resource* const resource = ground_sums_[sum].Get();
+    const D3D12_SHADER_RESOURCE_VIEW_DESC view = {
+        .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Texture2DArray = {.MipLevels = 1, .ArraySize = resource != nullptr ? resource->GetDesc().DepthOrArraySize : 1u},
+    };
+    for (UINT table = 0; table < tables_; ++table) device_->CreateShaderResourceView(resource, &view, Descriptor((table * table_views_) + GROUND_SUMS_VIEW + sum));
+  }
+
+  // Empty views at every register, of the kind its shader declares.
+  void NoViews() {
+    ground_sums_ = {};
+    for (UINT view = 0; view < VIEWS_READ; ++view) {
+      if (view >= GROUND_SUMS_VIEW && view < GROUND_SUMS_VIEW + dlaa_bridge::RT_GROUND_SUMS) {
+        ReadSum(view - GROUND_SUMS_VIEW);
+      } else {
+        Read(view, nullptr, 16, 1);
+      }
+    }
+    for (UINT view = 0; view < VIEWS_WRITTEN; ++view) Written(view, nullptr, 16, 1);
+  }
 
   // `stride` 0: a raw view, `count` its words.
   void Read(UINT shader_register, ID3D12Resource* resource, UINT stride, UINT count) const {
@@ -329,11 +486,13 @@ class HitMaterialData {
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         .Buffer = {.NumElements = count, .StructureByteStride = stride, .Flags = stride != 0 ? D3D12_BUFFER_SRV_FLAG_NONE : D3D12_BUFFER_SRV_FLAG_RAW},
     };
-    device_->CreateShaderResourceView(resource, &view, Descriptor(shader_register));
+    for (UINT table = 0; table < tables_; ++table) device_->CreateShaderResourceView(resource, &view, Descriptor((table * table_views_) + shader_register));
   }
   void Written(UINT shader_register, ID3D12Resource* resource, UINT stride, UINT count) const {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = count, .StructureByteStride = stride}};
-    device_->CreateUnorderedAccessView(resource, nullptr, &view, Descriptor(VIEWS_READ + shader_register));
+    for (UINT table = 0; table < tables_; ++table) {
+      device_->CreateUnorderedAccessView(resource, nullptr, &view, Descriptor((table * table_views_) + VIEWS_READ + shader_register));
+    }
   }
 
   static void Barriers(ID3D12GraphicsCommandList* list, std::span<ID3D12Resource* const> resources, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
@@ -346,8 +505,11 @@ class HitMaterialData {
   }
 
   ID3D12Device* device_ = nullptr;  // the caller's
-  D3D12_CPU_DESCRIPTOR_HANDLE first_ = {};
+  D3D12_CPU_DESCRIPTOR_HANDLE first_ = {};   // in the live table
+  D3D12_CPU_DESCRIPTOR_HANDLE others_ = {};  // in the heap of the tables behind it
   UINT descriptor_size_ = 0;
+  UINT tables_ = 0;
+  UINT table_views_ = 0;
   Room room_;  // t0 and u0, t21 and u4
   uint32_t capacity_ = 0;
   ComPtr<ID3D12Resource> corners_;    // t4
@@ -356,8 +518,12 @@ class HitMaterialData {
   ComPtr<ID3D12Resource> materials_;  // t3
   ComPtr<ID3D12Resource> places_;     // t17
   ComPtr<ID3D12Resource> frame_;      // t8
+  ComPtr<ID3D12Resource> ground_;     // t12
+  ComPtr<ID3D12Resource> words_;      // t1, u2
+  std::array<ComPtr<ID3D12Resource>, dlaa_bridge::RT_GROUND_SUMS> ground_sums_;  // t9 to t11, the add-on's
+  std::atomic<uint32_t> ground_generation_ = 0;  // theirs; 0: none. Read on the request thread too.
   std::array<Upload, SLOTS> uploads_;
-  std::array<ComPtr<ID3D12Resource>, 3> shared_;  // the add-on's: the corners' values, the instances' (t14), the constants (t15)
+  std::array<ComPtr<ID3D12Resource>, 4> shared_;  // the add-on's: the corners' values, the instances' (t14), the constants (t15), what moves' corners (t26)
   std::optional<uint32_t> shared_generation_;
   std::optional<uint32_t> material_generation_;
   uint32_t material_count_ = 0;  // on the card
@@ -365,13 +531,16 @@ class HitMaterialData {
   std::shared_ptr<const dlaa_bridge::RtMaterial[]> materials_sent_;
   std::vector<dlaa_bridge::RtSurface> jobs_;
   uint32_t surface_count_ = 0;
+  uint32_t placed_count_ = 0;
+  uint32_t moving_entries_ = 0;
   uint32_t ring_first_ = 1;
   uint32_t ring_next_ = 1;
   struct BlendPlace {
     uint32_t place = 0;    // among the blends' constants
     uint32_t request = 0;  // the one that made it
   };
-  std::map<uint64_t, BlendPlace> blend_places_;  // by a mesh's record and a material's number: a record's stand together (Forget)
+  // By a mesh's record and a material's number: a record's stand together (Forget); what moves by its surface's number (MOVING_BLENDS).
+  std::map<uint64_t, BlendPlace> blend_places_;
   std::vector<uint32_t> free_blends_;
   uint32_t blends_end_ = 0;
   uint32_t requests_ = 0;  // with materials, so far

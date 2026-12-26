@@ -34,9 +34,13 @@ float3 Skinned(float bone_byte, float3 position)
 Corner main(
   float4 v0 : POSITION0,
   float4 v1 : POSITION1,
+  float4 v2 : POSITION2,
   float4 v3 : POSITION3,
   float4 v4 : POSITION4,
   float4 v5 : POSITION5,
+  float4 v6 : POSITION6,
+  float4 v7 : POSITION7,
+  float4 v8 : POSITION8,
   float4 v9 : TEXCOORD0,
   float4 v10 : TEXCOORD1,
   float4 v11 : TEXCOORD2)

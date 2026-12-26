@@ -499,7 +499,7 @@ static bool TestRecords() {
       context->UpdateSubresource(draw_constants.Get(), 0, nullptr, constants.data(), 0, 0);
       // The last frame as without D3D11.1.
       sm::Bindings bindings;
-      Require(SUCCEEDED(sm::BindFirstRecord(device.Get(), context.Get(), frame != FRAMES - 1, first, records, &one_record, &bindings)), "the first record");
+      Require(SUCCEEDED(sm::BindFirstRecord(device.Get(), context.Get(), frame != FRAMES - 1, first, records, std::addressof(one_record), &bindings)), "the first record");
       if (bindings.count != 0) {
         context1->VSSetConstantBuffers1(10, 1, bindings.record.GetAddressOf(), &bindings.first, &bindings.count);
       } else {

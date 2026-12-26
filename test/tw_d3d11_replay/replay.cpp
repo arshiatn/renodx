@@ -77,7 +77,9 @@
 // An event this build can replay that is not replayed (an input not made, a module not prepared) fails the frame, unless
 // --skip <name>[,<name>] names it; the events listed above as not replayed are listed, not failed. A blob whose size is
 // not the one its name and its rows give refuses the frame. A recording whose bounce constants are not this build's
-// LightBounceConstants size fails its event with "constant buffer size changed" (re-capture it, or --older).
+// LightBounceConstants size fails its event with "constant buffer size changed" (re-capture it, or --older). So do those from before
+// the bounce's history followed what moves: 96 bytes then, 128 now. One whose sun draw had a motion of its own, or the ambient occlusion
+// from the same march (RENODX_TW_ONE_MASK), refuses the event by name: neither is replayed.
 // Downstream of Bend (sss_blur / sss_soft) runs again from the dump's occlusion and penumbra (injection): byte equal. A
 // penumbra made in the event (no dump of it) is the replay's own: sss.soft is then byte equal outside the pixels whose
 // taps read a penumbra race pixel (SoftReach: R-621's double-written pixels, empty once one writer a pixel lands).
@@ -1343,11 +1345,11 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
       default: return DXGI_FORMAT_UNKNOWN;
     }
   };
-  OwnTexture(frame, event, "sss.before_foliage", &objects.before_foliage, &objects.before_foliage_srv,
+  OwnTexture(frame, event, "sss.before_foliage", std::addressof(objects.before_foliage), std::addressof(objects.before_foliage_srv),
              depth_read(Find(frame, event, "before", "sss.before_foliage")));
-  OwnTexture(frame, event, "sss.after_foliage", &objects.after_foliage, &objects.after_foliage_srv,
+  OwnTexture(frame, event, "sss.after_foliage", std::addressof(objects.after_foliage), std::addressof(objects.after_foliage_srv),
              depth_read(Find(frame, event, "before", "sss.after_foliage")));
-  OwnTexture(frame, event, "sss.thin", &objects.thin_texture, &objects.thin_srv, DXGI_FORMAT_UNKNOWN);
+  OwnTexture(frame, event, "sss.thin", std::addressof(objects.thin_texture), std::addressof(objects.thin_srv), DXGI_FORMAT_UNKNOWN);
   // Its outputs as they were before the event (Bend leaves the pixels it skips as they were).
   if (runtime.settings.sun_disk > 0.f && !objects.penumbra.uav) {
     sss::internal::MakeTexture(device.Get(), width, height, DXGI_FORMAT_R16_FLOAT, &objects.penumbra.uav, &objects.penumbra.srv);
@@ -2237,6 +2239,10 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   // A held frame's draw (rt_core TraceLightBounce `held`): it shows the last frame's bounce, from rays.
   const uint64_t held_frame = event["values"].value("bounce.held_frame", UINT64_MAX);
   if (held_frame == Counter(event, "bounce.frame")) return {.why = "a held frame's draw: the replay has no rays"};
+  for (const char* name : {"bounce.redrawn_motion", "bounce.drawn_motion", "bounce.drawn_motion_depth"}) {
+    if (Find(frame, event, "before", name) != nullptr) return {.why = std::format("{}: the replay gives the bounce no motion of its own", name)};
+  }
+  if (Value(event, "bounce.shares_mask") != 0.0) return {.why = "bounce.shares_mask: the replay has no march before the draw"};
   const json& rtv = event["host"]["om"]["rtv"];
   if (rtv.empty() || rtv[0][0] != 0) return {.why = "no host render target 0"};
   HostResources resources;
@@ -2316,6 +2322,10 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
                  {"bounce.history_frames_0", objects.history_frames[0].texture.Get()},
                  {"bounce.history_frames_1", objects.history_frames[1].texture.Get()},
                  {"bounce.denoised", objects.denoised.texture.Get()}};
+  if (bounce::internal::OWN_MOTION_BUILT) {
+    out.outputs.insert(out.outputs.end(), {{"bounce.history_surfaces_0", objects.history_surfaces[0].texture.Get()},
+                                           {"bounce.history_surfaces_1", objects.history_surfaces[1].texture.Get()}});
+  }
   // Directional Light Bounce's set (3.5, SHOULD 4: restored and compared as the others; Prepare made it, as in game).
   if (objects.directional) {
     out.outputs.insert(out.outputs.end(), {{"bounce.traced_sh_direction", objects.traced_sh.direction.texture.Get()},
@@ -2413,7 +2423,7 @@ static Replayed ReplayLights(const Frame& frame, const json& event, Kept* kept) 
     objects.thin_texture.Reset();
     objects.thin_srv.Reset();
   } else if (!objects.thin_texture) {
-    OwnTexture(frame, event, "sss.thin", &objects.thin_texture, &objects.thin_srv, DXGI_FORMAT_UNKNOWN);
+    OwnTexture(frame, event, "sss.thin", std::addressof(objects.thin_texture), std::addressof(objects.thin_srv), DXGI_FORMAT_UNKNOWN);
   }
   own.camera.Reset();
   if (const Copy* copy = Find(frame, event, "before", "sss.lights_camera"); copy != nullptr) {

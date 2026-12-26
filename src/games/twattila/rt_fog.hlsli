@@ -2,11 +2,30 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  */
+/*
+ * Parts of this file come from NVIDIA's forest ray tracing sample (dx12_forest_ray_tracing 86e32b7, fog_apply.comp.hlsl), changed:
+ * FogMarchAt, for the game's own fog draw.
+ * SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
 
 // Ray-traced fog shadows in the games' fog pass (rt_core.hpp BindFogShadows; the helper's rt_fog traces them at a
 // quarter of the render pixels each way): t43 the sun's mean visibility along each camera ray; t44 (v18) the torches'
 // and fires' mean light along it (b9: rt_local_lights.hlsli's glow); t45 the positions the texels were traced from
-// (rt_positions: w the distance from the camera, 0 the sky). Nothing bound: the game's fog as it was.
+// (rt_positions: w the distance from the camera, 0 the sky). Nothing bound: the game's fog as it was. With TWATTILA_FOG_MARCH also
+// NVIDIA's fog march in their place, alone at t44, with its sizes at b10.
 #ifndef SRC_GAMES_TWATTILA_RT_FOG_HLSLI_
 #define SRC_GAMES_TWATTILA_RT_FOG_HLSLI_
 
@@ -58,8 +77,62 @@ void RtFogCorners(float2 render_pixel, uint width, uint height, out int2 corners
   }
 }
 
+#if defined(TWATTILA_FOG_MARCH)
+#include "./rt_battle_fog.hlsli"
+
+cbuffer rt_fog_view : register(b10) {  // the smoke's own (rt_smoke_light.hlsli), one row more; nothing bound: no march
+  uint4 rt_fog_state;     // x bits: 1 the march, 2 the store of torch light in space; y, z the marched pixel in its block of 2 x 2; w the frame
+  float4 rt_fog_grid;
+  float4 rt_fog_rows[3];
+  uint4 rt_fog_cells;
+  uint4 rt_fog_size;      // the trace's render size, the march's texels across and down
+};
+
+// NVIDIA's march at a render pixel: its own texel and the neighbours on its side, by how near their marched pixels are; no test for
+// edges: what is stored belongs to the ray, the game's own fog draw has the pixel's depth [NV: dx12_forest_ray_tracing
+// fog_apply.comp.hlsl:76-133, Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES, Apache License 2.0; changed: a texel without a
+// value weighs nothing, one with an older frame's nothing beside one of this frame (rt_battle_fog.hlsli OldFogShare)].
+float4 FogMarchAt(float2 render_pixel) {
+  const int2 pixel = int2(render_pixel);
+  const int2 turn = int2(rt_fog_state.yz);
+  const int2 last_pixel = int2(rt_fog_size.xy) - 1;
+  const int2 last_texel = int2(rt_fog_size.zw) - 1;
+  const int2 own = clamp(pixel / 2, 0, last_texel);
+  const int2 offset = pixel - min(own * 2 + turn, last_pixel);
+  const int2 side = int2((offset.x < 0) ? -1 : 1, (offset.y < 0) ? -1 : 1);
+  float4 sum = 0.f;
+  float weights = 0.f;
+  float4 old_sum = 0.f;
+  float old_weights = 0.f;
+  [unroll]
+  for (uint corner = 0u; corner < 4u; ++corner) {
+    const int2 texel = clamp(own + int2(corner & 1u, corner >> 1) * side, 0, last_texel);
+    const float2 apart = abs(float2(pixel - min(texel * 2 + turn, last_pixel)));
+    const float4 march = t_rt_fog_lights.Load(int3(texel, 0));
+    const float weight = max(1.f - 0.5f * apart.x, 0.f) * max(1.f - 0.5f * apart.y, 0.f);
+    const float4 light = float4(march.rgb, FogShareOf(march.a)) * weight;
+    if (march.a >= 0.f) {
+      sum += light;
+      weights += weight;
+    } else if (march.a > FOG_MARCH_NO_DATA) {
+      old_sum += light;
+      old_weights += weight;
+    }
+  }
+  if (weights <= 0.f) {
+    sum = old_sum;
+    weights = old_weights;
+  }
+  if (weights <= 0.f) return float4(0.f, 0.f, 0.f, 1.f);
+  return sum / weights;  // on a marched pixel the three others weigh 0: that texel alone, as in the sample
+}
+#endif
+
 // The factor for the fog's sun-lit colour at a render pixel (RtFogCorners' texels).
 float RtFogSun(float2 render_pixel) {
+#if defined(TWATTILA_FOG_MARCH)
+  if ((rt_fog_state.x & 1u) != 0u) return lerp(RT_FOG_SHADE, 1.f, FogMarchAt(render_pixel).a);
+#endif
   uint width, height;
   t_rt_fog.GetDimensions(width, height);
   if (width == 0u) return 1.f;
@@ -76,6 +149,9 @@ float RtFogSun(float2 render_pixel) {
 
 // The torches' and fires' light in the fog at a render pixel (RtFogCorners' texels), times the glow setting; 0 unbound.
 float3 RtFogLights(float2 render_pixel) {
+#if defined(TWATTILA_FOG_MARCH)
+  if ((rt_fog_state.x & 1u) != 0u) return FogMarchAt(render_pixel).rgb * asfloat(rt_light_count.y);
+#endif
   uint width, height;
   t_rt_fog_lights.GetDimensions(width, height);
   if (width == 0u) return 0.f;

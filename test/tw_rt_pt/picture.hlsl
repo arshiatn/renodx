@@ -15,7 +15,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if (any(pixel >= uint2(width, height))) return;
   const uint first = pixel.y * width + pixel.x;
 #if defined(PICTURE_GBUFFER)
-  const float2 clip = ((float2(pixel) + 0.5f) / float2(width, height) * 2.f - 1.f) * float2(1.f, -1.f);
+  const float2 clip = ((float2(pixel) + 0.5f - jitter_words.xy) / float2(width, height) * 2.f - 1.f) * float2(1.f, -1.f);
   const float3 right = view_projection[0].xyz;
   const float3 up = view_projection[1].xyz;
   RayDesc ray;
@@ -66,11 +66,6 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #if defined(PICTURE_DARK_GROUND)
   if (position.y < 0.001f) picture_albedo[pixel] = float4((1.f / 255.f).xxx, 1.f);
 #endif
-#if defined(PICTURE_EVEN_HITS)
-  // A path's hit past the screen's edge has the base colour of the edge's pixel (HitAlbedo), which changes with the camera:
-  // every edge pixel the mean, the one of the hits on the screen.
-  if (any(pixel == 0u) || any(pixel + 1u == uint2(width, height))) picture_albedo[pixel] = float4(light_kept[3].rgb, 1.f);
-#endif
   picture_roughness[pixel] = float(number * 16u + 15u) / 255.f;
 #if defined(PICTURE_ONE_COLOUR)
   picture_roughness[pixel] = 0.5f;
@@ -86,9 +81,10 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // degrees.
   picture_albedo[pixel] = float4((128.f / 255.f).xxx, 1.f);
   picture_roughness[pixel] = 0.5f;
-  const int column = int(floor((position.x + 3.25f) / 1.3f));
-  if (surface_point.face_normal.y > 0.99f && abs(position.y) < 0.001f && column >= 0 && column < 5 && position.z >= 0.3f && position.z < 5.5f) {
-    const bool second = position.z >= 2.f;
+  const float3 on_map = GlobalPlace(position);
+  const int column = int(floor((on_map.x + 3.25f) / 1.3f));
+  if (surface_point.face_normal.y > 0.99f && abs(on_map.y) < 0.001f && column >= 0 && column < 5 && on_map.z >= 0.3f && on_map.z < 5.5f) {
+    const bool second = on_map.z >= 2.f;
     const uint rough_codes[4] = {0u, 13u, 77u, 224u};
     const bool turned = second && column == 4;
     const bool dark = !second && column == 4;
@@ -97,6 +93,26 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     picture_f0[pixel] = float4(((dark ? 23.f : ((second && !turned) ? 255.f : 59.f)) / 255.f).xxx, 0.f);
     if (turned) picture_normals[pixel] = float4(0.5f, 0.8660254f, 0.f, 0.f);
   }
+#endif
+#if defined(PICTURE_WATER)
+  // The water's strip on the ground (water.hpp), F0 0.02 and 0.15, over a smooth stone (2) or a black one (1); or in its place polished
+  // metal (0). Behind it shiny land, the rest matte.
+  picture_albedo[pixel] = float4((128.f / 255.f).xxx, 1.f);
+  picture_roughness[pixel] = 0.5f;
+  if (surface_point.face_normal.y > 0.99f && abs(position.y) < 0.001f) {
+    if (abs(position.x) < 3.25f && position.z >= 0.3f && position.z < 5.5f) {
+      if (PICTURE_WATER != 2) picture_albedo[pixel] = float4(0.f, 0.f, 0.f, 1.f);
+      picture_roughness[pixel] = 0.f;
+      picture_f0[pixel] = (PICTURE_WATER == 0) ? float4(1.f, 1.f, 1.f, 0.f) : float4((((position.x < 0.f) ? 43.f : 108.f) / 255.f).xxx, 1.f);
+    } else if (position.z >= 5.5f) {
+      picture_f0[pixel] = float4((59.f / 255.f).xxx, 0.f);
+    }
+  }
+#endif
+#if defined(PICTURE_EVEN_HITS)
+  // A path's hit past the screen's edge has the base colour of the edge's pixel (HitAlbedo), which changes with the camera:
+  // every edge pixel the mean, the one of the hits on the screen.
+  if (any(pixel == 0u) || any(pixel + 1u == uint2(width, height))) picture_albedo[pixel] = float4(light_kept[3].rgb, 1.f);
 #endif
 #elif defined(PICTURE_PLANT)
   RTXDI_PTReservoir reservoir = RTXDI_EmptyPTReservoir();

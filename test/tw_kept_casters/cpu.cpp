@@ -397,6 +397,35 @@ int main(int argc, char** argv) {
   const size_t alone_fault = seen_untraced(true);
   Bar("C21", alone == 0, alone_fault != 0, std::format("{} known here alone, {} with the fault", alone, alone_fault));
 
+  // room (R-3017): what goes for the meshes that wait: the oldest, no more than is missing, nothing seen within UNSEEN_FRAMES.
+  {
+    constexpr uint64_t NOW = 1000;
+    // Twenty, the newest first, each last drawn eight frames after the next one; the two newest are seen.
+    const auto gone = [](const kept::Missing& missing, uint64_t* before) {
+      std::vector<kept::Mesh> meshes;
+      for (uint64_t index = 0; index < 20; ++index) meshes.push_back({.frame = NOW - (index * 8), .triangles = 100, .corners = (index % 2 == 0 ? 300u : 0u), .grass = index == 19});
+      *before = kept::DrawnBeforeForRoom(&meshes, missing, NOW);
+      return static_cast<uint64_t>(std::ranges::count_if(meshes, [&](const kept::Mesh& mesh) { return mesh.frame < *before; }));
+    };
+    struct Case {
+      const char* what;
+      kept::Missing missing;
+      uint64_t gone;
+    };
+    std::string note;
+    bool pass = true;
+    // Of the eighteen unseen the oldest (index 19) has no corners, the next one 300.
+    for (const Case& each : {Case{"nothing", {}, 0}, Case{"meshes", {.meshes = 3}, 3}, Case{"triangles", {.triangles = 450}, 5}, Case{"corners", {.corners = 301}, 4},
+                             Case{"all three", {.meshes = 2, .triangles = 100, .corners = 900}, 6}, Case{"more than is unseen", {.meshes = 500}, 18}}) {
+      uint64_t before = 0;
+      const uint64_t went = gone(each.missing, &before);
+      pass = pass && went == each.gone && (each.gone == 0) == (before == 0) && before <= NOW - kept::UNSEEN_FRAMES;
+      note += std::format("{}{}: {}", note.empty() ? "" : ", ", each.what, went);
+    }
+    uint64_t before = 0;
+    Bar("room", pass, gone({.meshes = 4}, &before) != 3, "gone for " + note);
+  }
+
   // age.
   {
     const size_t past = past_their_time;

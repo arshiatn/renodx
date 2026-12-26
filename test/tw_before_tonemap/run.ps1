@@ -1,4 +1,5 @@
-# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B22; W1-W14: the picture before particles, R-203; F1-F6: FSR's masks, R-2671).
+# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B22; W1-W17: the picture before particles, R-203, R-2783; F1-F6: FSR's masks, R-2671).
+# R3, R4: Rome II's table of readers (its addon.cpp's own hashes) and exposure shader, `before_tonemap.exe R <the folder with src>`.
 # Static bars here: the addon registers the scene's readers after the particles' layer (B1c), its table is tests.cpp's.
 # -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
@@ -9,6 +10,8 @@
 # Each build goes through tools\tw's build queue (lab\build_lock.py) and holds no ticket.
 # -Light <game folders, comma-separated>: bars G1 and G2 alone, the place after the tone mapper, each game with its own built
 # passes (build\<game>.include) and the lines of its Update() that say what the frame is. Planted faults, each its bar must name.
+# A game whose place after the tone mapper is the display's encoding (its encoded_frame line: Rome II) has bar R5 in their place;
+# planted: that line gone.
 # G1: a game's linear_frame line gone; that line for the HDR modes alone; a game whose passes are compiled for light, with
 # passes that are not (twwarhammer's). G2, in the first game: the header's hook for the frame's first draw taken at every draw.
 # -Thrones: bars T1-T4 alone, Thrones of Britannia's tables and its two Install lines cut from its addon.cpp, with planted faults in
@@ -37,7 +40,7 @@ $tableForms = @('{.shader_hash = 0x781681E4, .scene_slot = 0},', '{.shader_hash 
                 '{.shader_hash = 0x95398068, .scene_slot = 0, .tone_mapper = true, .constant_points = true},',
                 '{.shader_hash = 0x6E20B0EF, .scene_slot = 0, .tone_mapper = true, .constant_points = true},',
                 'SCENE_POINTS_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x00016F65});',
-                'SCENE_LATE_DRAWS = WithTwins<0>(std::array<uint32_t, 12>{', '0x0124E91B, ', '.late_draws = SCENE_LATE_DRAWS}')
+                'SCENE_LATE_DRAWS = WithTwins<3>(std::array<uint32_t, 12>{', '0x0124E91B, ', '.late_draws = SCENE_LATE_DRAWS}')
 foreach ($form in $tableForms) { if (-not $addon.Contains($form)) { throw "the addon's table is not the test's: $form" } }
 'B1c static bar, the readers'' table: ok'
 # W10: the picture before particles is copied with fog shadows off too: its own hooks at the fog, after the fog shadows' (they
@@ -151,21 +154,25 @@ if ($Light) {
   if (-not $NoLock) { Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force }
   $failed = @()
   $games = @($Light -split ',')
+  $twiceAsked = $false  # G2's fault: once, in the first game that has the bar
   foreach ($game in $games) {
     $source = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$game\addon.cpp"))
     $update = [regex]::Match($source, '(?s)auto aa_settings = twattila::feature_settings::AaSettings\(aa_sliders\);(.*?)twattila::anti_aliasing::Update\(swapchain, aa_settings\);')
     if (-not $update.Success) { throw "$game`: its Update() has no anti-aliasing settings" }
-    $lines = @([regex]::Matches($update.Groups[1].Value, '(?m)^\s*aa_settings\.(frame_gamma|linear_frame) = [^;]*;') | ForEach-Object { $_.Value.Trim() })
+    $lines = @([regex]::Matches($update.Groups[1].Value, '(?m)^\s*aa_settings\.(frame_gamma|linear_frame|encoded_frame) = [^;]*;') | ForEach-Object { $_.Value.Trim() })
     $compiled = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$game\aa_dlaa_prepare.cs_5_0.hlsl")).Contains('#define TW_AA_FRAME_LINEAR 1')
-    foreach ($planted in @('', 'planted') + @(if (-not $compiled) { 'hdr_alone' }) + @(if ($game -eq $games[0]) { 'twice' })) {
+    $encoded = [bool]($lines -match 'encoded_frame = true')
+    $twice = -not $encoded -and -not $twiceAsked
+    if ($twice) { $twiceAsked = $true }
+    foreach ($planted in @('', 'planted') + @(if (-not $compiled -and -not $encoded) { 'hdr_alone' }) + @(if ($twice) { 'twice' })) {
       $name = "$game$(if ($planted) { "_$planted" })"
-      $kills = $(if ($planted -eq 'twice') { 'G2' } else { 'G1' })
+      $kills = $(if ($planted -eq 'twice') { 'G2' } elseif ($encoded) { 'R5' } else { 'G1' })
       $folder = Join-Path $OutDir $name
       New-Item -ItemType Directory -Force -Path $folder | Out-Null
       $Include = Join-Path $repairRoot "build\$(if ($planted -eq 'planted' -and $compiled) { 'twwarhammer' } else { $game }).include"
       if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
       $used = $lines
-      if ($planted -eq 'planted') { $used = @($lines | Where-Object { $_ -notmatch 'linear_frame' }) }
+      if ($planted -eq 'planted') { $used = @($lines | Where-Object { $_ -notmatch $(if ($encoded) { 'encoded_frame' } else { 'linear_frame' }) }) }
       if ($planted -eq 'hdr_alone') { $used = @($lines | ForEach-Object { $_ -replace 'linear_frame = .*', 'linear_frame = IsHDRMode();' }) }
       if ($kills -eq 'G1' -and $planted -and -not $compiled -and -not (Compare-Object $lines $used)) { $failed += "$name`: its fault is the game's own text"; continue }
       [IO.File]::WriteAllLines((Join-Path $folder 'frame_light_lines.inc'), [string[]]$used)
@@ -173,10 +180,10 @@ if ($Light) {
       $lightExe = Join-Path $folder 'frame_light.exe'
       $root = $repairRoot
       if ($planted -eq 'twice' -and $Step -ne 'run') {
-        $root = New-FaultyMirror @{ Old = '  } else if (first_draw || Temporal(runtime.settings.method)) {'; New = '  } else if (true || Temporal(runtime.settings.method)) {' }
+        $root = New-FaultyMirror @{ Old = '  } else if (first_draw) {'; New = '  } else {' }
         if (-not $root) { $failed += "$name`: its text is not there exactly once"; continue }
       }
-      if ((Build-Test $root $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/DTW_FRAME_SDR_LIGHT=$([int]($game -match '^(twwarhammer2?|twattila|twthronesofbritannia)$'))", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
+      if ((Build-Test $root $lightExe @('/DTW_FRAME_LIGHT', "/DTW_FRAME_LINEAR_PASSES=$([int]$compiled)", "/DTW_FRAME_ENCODED=$([int]$encoded)", "/DTW_FRAME_SDR_LIGHT=$([int]($game -match '^(twwarhammer2?|twattila|twthronesofbritannia)$'))", "/I$folder")) -ne 0) { $failed += "$name`: BUILD FAILED"; continue }
       if ($Step -eq 'build') { continue }
       $lightRun = Invoke-Test $lightExe
       if ($planted) {
@@ -209,6 +216,9 @@ $mutantList = @(
   @{ Name = 'M10'; Kills = 'B11'; Old = '    if (choice != 0 && runtime.display_width != 0 && (upscaled || runtime.render_width < runtime.display_width)) {'
      New = '    if (choice != 0 && runtime.display_width != 0 && runtime.render_width < runtime.display_width) {' },
   @{ Name = 'M11'; Kills = 'B12'; Old = '!continued || input_changed,'; New = '!continued,' },
+  # R-2322a N5: the frame's gamma left out of what starts the history again; the setting's in place of the one that is read.
+  @{ Name = 'G1'; Kills = 'B12d'; Old = "      .frame_gamma = (scene_linear ? 0.f : frame_gamma),`n"; New = '' },
+  @{ Name = 'G2'; Kills = 'B12d'; Old = '      .frame_gamma = (scene_linear ? 0.f : frame_gamma),'; New = '      .frame_gamma = runtime.settings.frame_gamma,' },
   # R-972: the engine's word left out of the frame's flag; the frame's number a frame behind.
   @{ Name = 'M48'; Kills = 'B12c'; Old = '  camera_cut::frame_cut.store(cut, std::memory_order_relaxed);'; New = '  camera_cut::frame_cut.store(measure.cut, std::memory_order_relaxed);' },
   @{ Name = 'M49'; Kills = 'B12c'; Old = 'camera_cut::frame_number.store(static_cast<uint32_t>(runtime.frame),'; New = 'camera_cut::frame_number.store(static_cast<uint32_t>(runtime.frame - 1),' },
@@ -232,7 +242,7 @@ $mutantList = @(
   @{ Name = 'S11'; Arguments = 'SIZES'; Kills = 'S1'; File = 'dlaa_bridge.hpp'; Old = "&shared.rt_fog, (input_width + 3) / 4, (input_height + 3) / 4)"; New = "&shared.rt_fog, (width + 3) / 4, (height + 3) / 4)" },
   @{ Name = 'S12'; Arguments = 'SIZES'; Kills = 'S1'; File = 'dlaa_bridge.hpp'; Old = "bridge.rt_light_tile_row = (ray_tracing ? input_height : 0u);"; New = "bridge.rt_light_tile_row = (ray_tracing ? height : 0u);" },
   @{ Name = 'S13'; Arguments = 'SIZES'; Kills = 'S1'; File = 'dlaa_bridge.hpp'; Old = "return make(format, texture, shared_handle, width, height, nullptr, 1, D3D11_BIND_RENDER_TARGET)"; New = "return make(format, texture, shared_handle, 0, 0, nullptr, 1, D3D11_BIND_RENDER_TARGET)" },
-  @{ Name = 'S14'; Arguments = 'SIZES'; Kills = 'S2 S6'; Old = "  } else if (set_stands && !ready) {`n    runtime.input_size"; New = "  } else if (false) {`n    runtime.input_size" },
+  @{ Name = 'S14'; Arguments = 'SIZES'; Kills = 'S2'; Old = "  } else if (set_stands && !ready) {`n    runtime.input_size"; New = "  } else if (false) {`n    runtime.input_size" },
   @{ Name = 'S15'; Arguments = 'SIZES'; Kills = 'S4'; File = 'dlaa_bridge.hpp'; Old = "bridge.fg_hudless_rtv, bridge.reconstructing, bridge.reconstruction_answered);"; New = "bridge.fg_hudless_rtv);" },
   @{ Name = 'S16'; Arguments = 'SIZES'; Kills = 'S5'; File = 'dlaa_bridge.hpp'; Old = "    let_go(&ID3D11DeviceContext::PSGetShaderResources, &ID3D11DeviceContext::PSSetShaderResources);`n"; New = "" },
   @{ Name = 'S17'; Arguments = 'SIZES'; Kills = 'S6'; Old = "`n                    && runtime.held_frames < internal::NGX_SIZE_ASKS;"; New = ";" },
@@ -255,7 +265,7 @@ $mutantList = @(
   @{ Name = 'M23'; Kills = 'B19'; Old = "  if (later) {`n    // DLSS's result"; New = "  if (!later) {`n    // DLSS's result" },
   @{ Name = 'M24'; Kills = 'B19'; Old = "  if (later) {`n    // DLSS's result"; New = "  if (later) {`n    frame_generation::KeepOutput(native, target.Get());`n    // DLSS's result" },
   @{ Name = 'M25'; Kills = 'B19'; Old = 'runtime.sharpened_frame != runtime.frame && '; New = '' },
-  @{ Name = 'M26'; Kills = 'B20'; Old = '(method == Method::DLAA && !runtime.settings.tone_mapped_root)'; New = '(false)' },
+  @{ Name = 'M26'; Kills = 'B20'; Old = '(method == Method::DLAA && !runtime.settings.tone_mapped_root && !runtime.settings.encoded_frame)'; New = '(false)' },
   @{ Name = 'M27'; Kills = 'B20'; Old = 'method == Method::DLAA, runtime.settings.tone_mapped_root),'; New = 'method == Method::DLAA, true),' },
   @{ Name = 'M28'; Kills = 'B8c'; Old = '&& upscaler_feed::NamedPreset(settings.dlaa_preset, settings.render_scale) == upscaler_feed::PRESET_K));'; New = '&& settings.dlaa_preset == upscaler_feed::PRESET_K));' },
   # The inverse without the jitter the depth was drawn with; last frame's rows from its own eye.
@@ -273,16 +283,19 @@ $mutantList = @(
   @{ Name = 'M74'; Kills = 'B26'; Old = 'if (objects.again.Waits(runtime.frame)) return false;'; New = ';' },
   @{ Name = 'M75'; Kills = 'B26'; Old = '  if (scaled) internal::RestoreGameViewportsAndScissors(native);'; New = '  ;' },
   @{ Name = 'M76'; Kills = 'B27'; Old = '    if (own == nullptr) {'; New = '    if (false) {' },
-  # The picture before particles: always asked of the helper; the clouds and the sun left out, or drawn twice; copied where it is
+  # A call on the context under view_share's lock again: at a draw, at a present.
+  @{ Name = 'M90'; Kills = 'B29'; File = 'view_share.hpp'; Old = '    native->UpdateSubresource(constants.Get(), 0, nullptr, values.data(), 0, 0);'; New = '    const std::unique_lock held(runtime.mutex); native->UpdateSubresource(constants.Get(), 0, nullptr, values.data(), 0, 0);' },
+  @{ Name = 'M91'; Kills = 'B29'; File = 'view_share.hpp'; Old = '  lock.unlock();  // as in Bind'; New = '  ;' },
+  # The picture before particles: always asked of the helper; the clouds and the sun left out, or drawn twice; made where it is
   # read; once for all frames; any frame's and any scene's; the display's rectangle; the game's target not put back; draws into
   # other targets, or into a part of the view; every preset; after the tone mapper; after a late draw; Ray Reconstruction refused.
   @{ Name = 'M45'; Arguments = 'W'; Kills = 'W1'; Old = '      (runtime.color_before_asked ? (1u << dlaa_bridge::RR_EXTRA_COLOR_BEFORE) : 0u),'; New = '      (1u << dlaa_bridge::RR_EXTRA_COLOR_BEFORE),' },
   @{ Name = 'M46'; Arguments = 'W'; Kills = 'W2'; Old = '      frame_history::DrawAgain(native, drawn.arguments);'; New = '      ;' },
   @{ Name = 'M47'; Arguments = 'W'; Kills = 'W2'; Old = '      frame_history::DrawAgain(native, drawn.arguments);'; New = '      frame_history::DrawAgain(native, drawn.arguments);frame_history::DrawAgain(native, drawn.arguments);' },
-  @{ Name = 'M33'; Arguments = 'W'; Kills = 'W3 W6'; Old = "    if (color_before) {`n      bind("; New = "    if (color_before) {`n      native->CopyResource(before.texture.Get(), target);`n      bind(" },
-  @{ Name = 'M34'; Arguments = 'W'; Kills = 'W4'; Old = '    native->CopySubresourceRegion(copy.texture.Get(), 0, 0, 0, 0, scene.Get(), 0, &box);'; New = '    static bool copied = false; if (!std::exchange(copied, true)) native->CopySubresourceRegion(copy.texture.Get(), 0, 0, 0, 0, scene.Get(), 0, &box);' },
-  @{ Name = 'M35'; Arguments = 'W'; Kills = 'W5'; Old = "&& before.frame == runtime.frame`n                              && before.source.Get() == target;"; New = "&& before.srv;`n" },
-  @{ Name = 'M36'; Arguments = 'W'; Kills = 'W7'; Old = "box = {.right = runtime.render_width, .bottom = runtime.render_height, .back = 1};`n    native->CopySubresourceRegion(copy."; New = "box = {.right = desc.Width, .bottom = desc.Height, .back = 1};`n    native->CopySubresourceRegion(copy." },
+  @{ Name = 'M33'; Arguments = 'W'; Kills = 'W3 W6'; Old = "    if (color_before) {`n      if ("; New = "    if (color_before) {`n      bind(objects.dlaa_prepare.Get(), {frame_view}, {dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].uav.Get()});`n      native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);`n      bind(nullptr, {}, {});`n      if (" },
+  @{ Name = 'M34'; Arguments = 'W'; Kills = 'W4'; Old = '        native->Dispatch((runtime.render_width + 7) / 8, (runtime.render_height + 7) / 8, 1);'; New = '        static bool drawn_once = false; if (!std::exchange(drawn_once, true)) native->Dispatch((runtime.render_width + 7) / 8, (runtime.render_height + 7) / 8, 1);' },
+  @{ Name = 'M35'; Arguments = 'W'; Kills = 'W5'; Old = "&& before.frame == runtime.frame`n                              && before.source.Get() == target`n                              && before.texture == dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].texture;"; New = "&& before.texture;`n" },
+  @{ Name = 'M36'; Arguments = 'W'; Kills = 'W7'; Old = '        native->Dispatch((runtime.render_width + 7) / 8, (runtime.render_height + 7) / 8, 1);'; New = '        settings.metrics = Metrics(desc.Width, desc.Height); UploadSettings(native, settings); native->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);' },
   @{ Name = 'M37'; Arguments = 'W'; Kills = 'W8'; Old = "      native->OMSetRenderTargets(1, target.GetAddressOf(), depth.Get());`n    }};"; New = "    }};`n" },
   @{ Name = 'M38'; Arguments = 'W'; Kills = 'W9'; Old = '      if (BoundLitScene(native, &target, &depth) != copy.source) return;'; New = '      BoundLitScene(native, &target, &depth);' },
   @{ Name = 'M39'; Arguments = 'W'; Kills = 'W9'; Old = "  if (!alone || count == 0 || viewport.TopLeftX != 0.f || viewport.TopLeftY != 0.f`n      || viewport.Width != static_cast<float>(runtime.render_width) || viewport.Height != static_cast<float>(runtime.render_height)) {"; New = "  if (!alone) {`n" },
@@ -314,8 +327,22 @@ $mutantList = @(
   # picture before what is see-through uncut.
   @{ Name = 'M55'; Arguments = 'L'; Kills = 'B22'; Old = '      .reconstruction = {((reconstruct && !dlaa_bridge::bridge.rr_refused)'; New = '      .reconstruction = {((true)' },
   @{ Name = 'M56'; Arguments = 'L'; Kills = 'B22'; Old = '      .reconstruction = {((reconstruct && !dlaa_bridge::bridge.rr_refused)'; New = '      .reconstruction = {((reconstruct)' },
-  @{ Name = 'M57'; Arguments = 'L'; Kills = 'B22'; Old = '&& (settings.torch_di || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));'; New = '&& settings.torch_di;' },
-  @{ Name = 'M58'; Arguments = 'W'; Kills = 'W14'; Old = "    if (color_before) {`n      bind("; New = "    if (color_before) {`n      ShaderSettings uncut = settings;`n      uncut.metrics = Metrics(input_width, input_height);`n      uncut.reconstruction = {};`n      UploadSettings(native, uncut);`n      bind(" }
+  @{ Name = 'M57'; Arguments = 'L'; Kills = 'B22'; Old = '&& (settings.middle_grey || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));'; New = '&& settings.middle_grey;' },
+  @{ Name = 'M58'; Arguments = 'W'; Kills = 'W14'; Old = '      if (settings.reconstruction[0] != 0.f) {'; New = '      if (false) {' },
+  # The picture before in the shared texture (R-2783). Wiring: its limit at the fog already, under the clouds and the sun; the settings
+  # not written there (last frame's: its limit); a set that the fog did not draw into; the narrow format without a wait. Formula: the
+  # narrow format for the RGBA16F scene too; for the colour alone.
+  @{ Name = 'M80'; Arguments = 'W'; Kills = 'W14'; Old = '      settings.reconstruction = {};  // its limit comes last, with the frame''s own grey (Apply)'; New = '      ;' },
+  @{ Name = 'M81'; Arguments = 'W'; Kills = 'W14'; Old = "      UploadSettings(native, settings);`n      dlaa_bridge::BeforeSharedWrites(native);"; New = "      dlaa_bridge::BeforeSharedWrites(native);" },
+  @{ Name = 'M82'; Arguments = 'W'; Kills = 'W16 W15'; Old = "`n                              && before.texture == dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].texture;"; New = ';' },
+  @{ Name = 'M83'; Arguments = 'W'; Kills = 'W15'; Old = '.color_format = (runtime.narrow_scene_frames == UPLOAD_FRAMES ? '; New = '.color_format = (runtime.narrow_scene_frames != 0 ? ' },
+  @{ Name = 'M84'; Arguments = 'W'; Kills = 'W2'; Old = '.color_format = (runtime.narrow_scene_frames == UPLOAD_FRAMES ? '; New = '.color_format = (true ? ' },
+  @{ Name = 'M85'; Arguments = 'W'; Kills = 'W2'; File = 'dlaa_bridge.hpp'; Old = '{DXGI_FORMAT_R16G16B16A16_FLOAT, options.color_format, DXGI_FORMAT_R16_FLOAT}'; New = '{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT}' },
+  # No wait for Light Bounce's twin; none for the torches'; the wait where no twin comes; an older set's picture kept after the present.
+  @{ Name = 'M86'; Arguments = 'W'; Kills = 'W15'; Old = 'settings.torch_di || light_bounce::internal::twin_coming.load(std::memory_order_relaxed)'; New = 'settings.torch_di' },
+  @{ Name = 'M87'; Arguments = 'W'; Kills = 'W15'; Old = 'settings.torch_di || light_bounce::internal::twin_coming.load(std::memory_order_relaxed)'; New = 'light_bounce::internal::twin_coming.load(std::memory_order_relaxed)' },
+  @{ Name = 'M88'; Arguments = 'W'; Kills = 'W15'; Old = 'settings.torch_di || light_bounce::internal::twin_coming.load(std::memory_order_relaxed)'; New = 'true' },
+  @{ Name = 'M89'; Arguments = 'W'; Kills = 'W16'; Old = '    runtime.objects.color_before = {};  // an older set''s shared picture: not kept until the next fog'; New = '    ;' }
 )
 # The shaders' own faults (tests.cpp FAULTS): FSR's masks, the reactive one at factor 1, the pictures not cut at white; Ray
 # Reconstruction's limit by the luminance, and without the clamp that an infinite channel needs.
@@ -325,7 +352,7 @@ $shaderFaults = @(
   @{ Name = 'luminance'; Part = 'L'; Kills = 'B22' },
   @{ Name = 'infinite'; Part = 'L'; Kills = 'B22' }
 )
-if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + @($shaderFaults.Name)) }
+if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + @($shaderFaults.Name) + 'ring' + 'points' + 'drawn') }
 
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
 if ($NoLock) {
@@ -334,7 +361,7 @@ if ($NoLock) {
   Import-Module $lockModule -Force
 }
 $failed = @()
-foreach ($arguments in @(), @('S', $repairRoot)) {
+foreach ($arguments in @(), @('S', $repairRoot), @('R', $repairRoot)) {
   if ($Step -eq 'build') { continue }
   $run = Invoke-Test $exe $arguments
   if ($run.Code -ne 0 -or -not ($run.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "this tree's run $arguments`: exit $($run.Code)" }
@@ -344,6 +371,13 @@ if ($Mutants) {
   foreach ($fault in $shaderFaults) {
     if ($Step -eq 'build' -or ($Only -and $Only -notcontains $fault.Name)) { continue }
     $faultRun = Invoke-Test $exe @($fault.Part, $fault.Name, (Join-Path $repairRoot 'src\games\twattila'))
+    if (@($faultRun.Lines | Where-Object { $_ -match "^FAIL $($fault.Kills) line" }).Count -eq 0) { $failed += "$($fault.Name): NOT KILLED (by $($fault.Kills))" } else { "$($fault.Name): killed by $($fault.Kills)" }
+  }
+  # Rome II's: the selection ring missing among its late draws (R4); the exposure from Attila's half of the points (R3); the tone
+  # mapper's draw hooked as hdr_to_screen's (R4b).
+  foreach ($fault in @{ Name = 'ring'; Kills = 'R4' }, @{ Name = 'points'; Kills = 'R3' }, @{ Name = 'drawn'; Kills = 'R4b' }) {
+    if ($Step -eq 'build' -or ($Only -and $Only -notcontains $fault.Name)) { continue }
+    $faultRun = Invoke-Test $exe @('R', $repairRoot, $fault.Name)
     if (@($faultRun.Lines | Where-Object { $_ -match "^FAIL $($fault.Kills) line" }).Count -eq 0) { $failed += "$($fault.Name): NOT KILLED (by $($fault.Kills))" } else { "$($fault.Name): killed by $($fault.Kills)" }
   }
   foreach ($mutant in $mutantList) {

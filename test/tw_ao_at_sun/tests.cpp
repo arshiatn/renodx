@@ -26,7 +26,8 @@
 //    vertex stage's, the compute stage's), and not one message of the D3D11 debug layer.
 // T10 the AO's readers after the sun draws (the environment pass's builds, t7): ours during the draw, the game's view after it
 //    with its reference count, GT-VBAO's and the rays', also where the game has another view of the same texture there; another
-//    view's draw and another texture at the slot: untouched.
+//    view's draw and another texture at the slot: untouched. Attila's also at half the view's size at a 67 % render scale (the in-game
+//    Screen Space Reflections at the lower step, preset 3): GT-VBAO's and the rays'; CONTROL: a small view that is not half of it: untouched.
 // T11 a game with a compute AO pass (Host::dispatch; Warhammer's, Troy's): its output at the slot, the compute stage as before.
 // T12 the cut-outs: each of the 93 G-buffer pixel shaders that clip a rigid mesh (54 of the game's, 39 of The Dawnless Days') notes the
 //    texture at t0 (rt_core.hpp CutOutTexture), as the shadow pass's does; CONTROL: another G-buffer pixel shader's draw does not.
@@ -48,6 +49,7 @@
 // The same file built on the tree before the change (run.ps1 -Tree) has to fail T1, T2, T3, T10, T12 and T13; with a planted fault
 // (run.ps1 -Fault) the line named there.
 // tests.exe <frames.txt> <addon.cpp> <the dumped csos folders (the game's packs', blood.pack's, The Dawnless Days')>
+// Built with AO_ONE_MASK (run.ps1 -Part one_mask) it is one_mask.hpp's test instead: GT-VBAO and the Light Bounce from one march.
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3d11shader.h>
@@ -926,6 +928,39 @@ void TestTorches(const Recorded& recorded) {
   Present({.wanted = false});
 }
 
+#if defined(AO_GAME_ATTILA)
+// T10 at half the view's size, after TestRays (rt_scene's device objects).
+void TestHalfSizeReader(const Recorded& recorded) {
+  const std::vector<uint16_t> half(size_t{WIDTH} * HEIGHT, 0x3800);  // the rays' AO, 0.5
+  const Texture traced = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT, half.data(), 2);
+  const Scene scene = MakeScene(recorded, VIEW);
+  ID3D11ShaderResourceView* const white = scene.white.srv.Get();
+  history::render_width = VIEW[0];
+  history::render_height = VIEW[1];
+  for (const bool by_rays : {false, true}) {
+    rays = {.ambient = by_rays ? traced.srv.Get() : nullptr, .traced_size = VIEW};
+    Restart();
+    Present({.wanted = !by_rays});
+    const auto sun_read = SunRead(scene, VIEW, SUN, SUN_AO_SLOT, white);
+    const auto reader = [&](std::array<UINT, 2> size) {
+      BindSun(scene, size, READER_AO_SLOT, white, Row(SUN));
+      ComPtr<ID3D11ShaderResourceView> during;
+      Command(READER, QUAD, [&] { during = AtSlot(READER_AO_SLOT); });
+      return during;
+    };
+    const char* const name = by_rays ? "the rays' AO" : "GT-VBAO";
+    const auto during = reader({VIEW[0] / 2, VIEW[1] / 2});
+    Check(during == sun_read && during.Get() != white && AtSlot(READER_AO_SLOT).Get() == white,
+          "T10 the environment pass at half size, 67 %%, reads %s, the game's view back after it", name);
+    Check(reader({640, 360}).Get() == white, "T10 CONTROL a 640 x 360 view beside it, %s: untouched", name);
+  }
+  rays = {};
+  history::render_width = 0;
+  history::render_height = 0;
+  Present({.wanted = false});
+}
+#endif
+
 void TestRules(const Recorded& recorded) {
   constexpr std::array<UINT, 2> WHOLE = {WIDTH, HEIGHT};
   const Scene scene = MakeScene(recorded, WHOLE);
@@ -1415,6 +1450,8 @@ int Run(int argc, char** argv) {
   TestTorches(frames[1]);
   TakeMessages("the torches");
 #if defined(AO_GAME_ATTILA)
+  TestHalfSizeReader(frames[1]);
+  TakeMessages("the half-size reader");
   TestCutOuts();
 #endif
   TakeMessages("the cut-outs");
@@ -1432,10 +1469,18 @@ int Run(int argc, char** argv) {
   return failures == 0 ? 0 : 1;
 }
 
+#if defined(AO_GAME_ATTILA) && AO_AT_SUN_THERE && defined(AO_ONE_MASK)
+#include "./one_mask.hpp"
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(AO_GAME_ATTILA) && AO_AT_SUN_THERE && defined(AO_ONE_MASK)
+  const int result = one_mask::Run(argc, argv);
+#else
   const int result = Run(argc, argv);
+#endif
   // Past the statics' own ends: the modules' ComPtrs outlive the devices' order here.
   std::fflush(stdout);
   std::quick_exit(result);

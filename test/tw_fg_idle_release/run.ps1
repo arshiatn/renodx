@@ -1,7 +1,7 @@
 # DLSS Frame Generation off for long gives its video memory back (tests.cpp): the real helper of -Helper (a folder with
 # renodx-tw-dlaa64.exe, Streamline's and NVIDIA's DLLs) on a desktop of its own, under a shared ticket of tools/tw's GPU lock.
-# -BuildOnly: compiled only, into -Build; -RunOnly: that program, not compiled again. -Part: one of its two parts alone.
-param([string]$Helper = '', [Parameter(Mandatory)][string]$Build, [switch]$BuildOnly, [switch]$RunOnly, [ValidateSet('', 'idle', 'switch')][string]$Part = '', [switch]$NoLock)
+# -BuildOnly: compiled only, into -Build; -RunOnly: that program, not compiled again. -Part: one of its three parts alone.
+param([string]$Helper = '', [Parameter(Mandatory)][string]$Build, [switch]$BuildOnly, [switch]$RunOnly, [ValidateSet('', 'idle', 'switch', 'refused')][string]$Part = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if (-not $RunOnly) {
@@ -19,5 +19,5 @@ $folder = (Resolve-Path -LiteralPath $Helper).Path
 $missing = @('nvngx_dlss.dll', 'nvngx_dlssg.dll', 'sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $folder $_)) })
 if ($missing.Count -ne 0) { throw "FG idle release test not run, $folder has no $($missing -join ', ')" }
 Copy-Item -LiteralPath (Join-Path $Build 'fg_idle_release.exe') -Destination $folder -Force
-Invoke-OnCard (Join-Path $folder 'fg_idle_release.exe') -Arguments @($Part | Where-Object { $_ }) -Minutes 11.5 -VramGb 5 -RamGb 3 -NoLock:$NoLock
+Invoke-OnCard (Join-Path $folder 'fg_idle_release.exe') -Arguments @($Part | Where-Object { $_ }) -Minutes 28 -VramGb 5 -RamGb 3 -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { throw "FG idle release test: exit $LASTEXITCODE (1 failed, 2 not run)" }

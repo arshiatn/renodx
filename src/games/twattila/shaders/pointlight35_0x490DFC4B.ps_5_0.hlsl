@@ -85,9 +85,12 @@ void main(
 
   r0.xy = g_vpos_texel_offset + v0.xy;
   r0.zw = g_screen_size.zw * r0.xy;
-  r1.xyzw = gbuffer_channel_1_sampler.SampleLevel(gbuffer_channel_1_sampler_s, r0.zw, r0.w).xyzw;
-  r2.xyzw = gbuffer_channel_2_sampler.SampleLevel(gbuffer_channel_2_sampler_s, r0.zw, r0.w).xyzw;
-  r3.xyz = gbuffer_channel_3_sampler.SampleLevel(gbuffer_channel_3_sampler_s, r0.zw, r0.w).xyz;
+  const float4 real_channel_1 = gbuffer_channel_1_sampler.SampleLevel(gbuffer_channel_1_sampler_s, r0.zw, r0.w);
+  r1.xyzw = real_channel_1.xyzw;
+  const float4 real_channel_2 = gbuffer_channel_2_sampler.SampleLevel(gbuffer_channel_2_sampler_s, r0.zw, r0.w);
+  r2.xyzw = real_channel_2.xyzw;
+  const float4 real_channel_3 = gbuffer_channel_3_sampler.SampleLevel(gbuffer_channel_3_sampler_s, r0.zw, r0.w);
+  r3.xyz = real_channel_3.xyz;
   r4.z = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, r0.zw, r0.w).x;
   r2.xyz = r2.xyz * r2.xyz;
   r1.xyz = mad(r1.xyz, float3(2,2,2), float3(-1,-1,-1));
@@ -106,6 +109,7 @@ void main(
   r5.z = dot(r4.xyzw, inv_view_projection._m02_m12_m22_m32);
   r0.x = dot(r4.xyzw, inv_view_projection._m03_m13_m23_m33);
   r0.xyw = r5.xyz / r0.xxx;
+  const float3 real_place = r0.xyw;
   r4.xyz = -v3.xyz + r0.xyw;
   r3.w = dot(r4.xyz, r4.xyz);
   r4.w = rsqrt(r3.w);
@@ -223,10 +227,19 @@ void main(
   r1.w = 1;
   o0.xyzw = saturate(r1.xyzw * r0.zzzz);
 #if defined(RT_LIGHT_REAL_FORM)
+  const float real_visibility = RtLocalLightVisibility(int2(v0.xy), v3);
   if ((rt_light_count.w & RT_LIGHT_WORDS_REAL) != 0u) {
-    o0.xyz = RtRealLight(real_matte, real_shine, false, real_distance, v3.w, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1)) * RtLocalLightOcclusion(r0.z);
+    o0.xyz = 0;
+    // Not worked out in the shadow, which is the whole torch where the helper lights it [NV: RTXPT PathTracerNEE.hlsli:211], nor past
+    // the reach [NV: Donut lighting.hlsli:106-107].
+    if (real_visibility != 0 && real_distance < v3.w) {
+      const TwPointLightSurface real_surface = {real_channel_1, real_channel_2, real_channel_3, real_place, TW_POINT_LIGHT_SLM};
+      o0.xyz = RtRealLight(real_surface, camera_position, real_matte, real_shine, false, real_distance, v3, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1)) * RtLocalLightOcclusion(r0.z);
+    }
   }
-#endif
+  o0.xyz *= real_visibility;
+#else
   o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
+#endif
   return;
 }

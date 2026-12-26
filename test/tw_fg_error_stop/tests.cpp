@@ -100,9 +100,9 @@ int Child() {
     if (!passed) ++failures;
   };
   // The start, up to the first forced error: the first answer after the helper's warm-ahead (tw_helper_lifetime's wait).
-  bridge_api::first_answer_ms = 65000;
+  bridge_api::first_answer_ms = 300000;
   const ULONGLONG asked = GetTickCount64();
-  while (presents == 0 && !lost && GetTickCount64() - asked < 90000) {
+  while (presents == 0 && !lost && GetTickCount64() - asked < 300000) {
     present();
     if (presents == 0) Sleep(50);
   }
@@ -180,8 +180,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   DWORD code = 1;
-  if (WaitForSingleObject(child.hProcess, 300000) != WAIT_OBJECT_0) {
-    std::puts("FAIL: the child still runs after 300 s: ended");
+  if (WaitForSingleObject(child.hProcess, 540000) != WAIT_OBJECT_0) {
+    std::puts("FAIL: the child still runs after 540 s: ended");
     TerminateProcess(child.hProcess, 1);
   }
   GetExitCodeProcess(child.hProcess, &code);

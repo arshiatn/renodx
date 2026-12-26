@@ -13,7 +13,7 @@ cbuffer sail_VS : register(b1)
   float4x3 world_matrix : packoffset(c0);
 }
 
-RtCascadeLeaf main(float4 v0 : POSITION0, float4 v2 : TEXCOORD1)
+RtCascadeLeaf main(float4 v0 : POSITION0, float3 v1 : TEXCOORD0, float2 v2 : TEXCOORD1)
 {
   RtCascadeLeaf leaf;
   leaf.position = 0.f;

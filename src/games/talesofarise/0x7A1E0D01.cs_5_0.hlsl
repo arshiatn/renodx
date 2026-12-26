@@ -82,7 +82,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
   if (ParticleMask != 0) {
     uint2 translucency_size;
     Translucency.GetDimensions(translucency_size.x, translucency_size.y);
-    const uint2 translucency_pixel = min(uint2((float2(pixel) + 0.5f) * float2(translucency_size) / float2(Extent)),
+    // Its share of the scene's buffer, padding included (Unreal scales the whole buffer), not of the view.
+    uint2 buffer_size;
+    SceneColor.GetDimensions(buffer_size.x, buffer_size.y);
+    const uint2 translucency_pixel = min(uint2((float2(pixel) + 0.5f) * float2(translucency_size) / float2(buffer_size)),
                                          translucency_size - 1u);
     const float3 added = max(Translucency.Load(int3(translucency_pixel, 0)).rgb, 0.f);
     const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);

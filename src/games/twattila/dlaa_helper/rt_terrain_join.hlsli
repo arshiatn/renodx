@@ -17,6 +17,10 @@
 //   float2 Size(uint map);                              its largest mip's texels
 //   float4 SampleSum(uint sum, float3 place);           linear, clamped; z: the level
 //   float4 Level(uint level);                           rt_terrain_bake.hpp's Level
+//   float ShroudSight(float2 uv);                       TERRAIN_MAP_SHROUD, clamped, its largest mip; 1: no map
+
+#include "../rt_material_forms.h"
+#include "./rt_shroud.hlsli"
 
 // rt_terrain_bake.hpp's JOIN_*.
 #define TERRAIN_JOIN_FULL           0u  // 4EF8E3EA
@@ -35,6 +39,7 @@
 #define TERRAIN_CONSTANTS_ARRAY          4u  // ps_texture_array_cb
 #define TERRAIN_CONSTANTS_MAPPING        5u  // ps_mapping_array
 #define TERRAIN_CONSTANTS_GLOBAL_MAPPING 6u  // ps_global_blend_mapping_array
+#define TERRAIN_CONSTANTS_SHROUD         7u  // shroud_PS
 
 #define TERRAIN_MAP_FAR_DIFFUSE    0u
 #define TERRAIN_MAP_FAR_NORMAL     1u
@@ -48,7 +53,8 @@
 #define TERRAIN_MAP_DIFFUSE_ARRAY  9u
 #define TERRAIN_MAP_NORMAL_ARRAY   10u
 #define TERRAIN_MAP_LOW_NORMAL     11u
-#define TERRAIN_MAP_GLOBAL_BLEND   12u
+#define TERRAIN_MAP_GLOBAL_BLEND   GROUND_MAP_GLOBAL_BLEND
+#define TERRAIN_MAP_SHROUD         GROUND_MAP_SHROUD
 
 // rt_terrain_bake.hpp's BLEND_*.
 #define TERRAIN_BLEND_NONE      0u
@@ -56,6 +62,7 @@
 #define TERRAIN_BLEND_ALPHA_ADD 2u
 #define TERRAIN_BLEND_ALPHA     3u
 #define TERRAIN_BLEND_UNKNOWN   4u
+#define TERRAIN_BLENDS_UNKNOWN  0x24924u  // all six parts: no material draw came for the rock
 #define TERRAIN_NO_LAYER        0xFFFFFFFFu  // rt_terrain_bake.hpp's NO_LAYER: 78D5A2EC was not drawn
 
 static const uint TERRAIN_LEVELS = 8u;
@@ -277,7 +284,8 @@ void ReadTerrainGlobalBlend(TERRAIN_INPUTS inputs, TerrainHit hit, out float3 co
 
 // 78D5A2EC under the ground's sums, where the game drew it (`blends`: its blend state, or TERRAIN_NO_LAYER). It takes its place from
 // the camera's ray, so the bake can't draw it from above. Its own state puts it over nothing, the game's first draw into the sums;
-// the boxes and tiles add to that, whatever that state is. Rocks go over all of it (AddTerrainTargets), after this.
+// the boxes and tiles add to that, whatever that state is. The game draws the rocks before the boxes; all of them add, so a hit's rock
+// may come after this (AddTerrainTargets).
 TerrainSums AddTerrainGlobalLayer(TERRAIN_INPUTS inputs, TerrainHit hit, uint blends, TerrainSums sums) {
   if (blends == TERRAIN_NO_LAYER) return sums;
   float3 colour;
@@ -293,8 +301,42 @@ TerrainSums AddTerrainGlobalLayer(TERRAIN_INPUTS inputs, TerrainHit hit, uint bl
   return sums;
 }
 
-// The game's join. The shroud (the player's sight) is left out: a hit is lit, not seen. `join`: a frame's (rt_terrain_bake.hpp's
-// FrameOutput); a frame that drew none has no terrain material to ask for. Each form reads only the maps its shader binds.
+// The campaign's fog of war as the game's join draw has it (off in a battle).
+Shroud ReadShroud(TERRAIN_INPUTS inputs) {
+  Shroud shroud;
+  shroud.enabled = inputs.Constant(TERRAIN_CONSTANTS_SHROUD, 0u).x > 0.5f;
+  shroud.bounds = inputs.Constant(TERRAIN_CONSTANTS_SHROUD, 1u);
+  shroud.inset = inputs.Constant(TERRAIN_CONSTANTS_SHROUD, 4u).xy;
+  return shroud;
+}
+
+float3 AddTerrainShroud(TERRAIN_INPUTS inputs, TerrainHit hit, float3 colour) {
+  Shroud shroud = ReadShroud(inputs);
+  [branch] if (!shroud.enabled) return colour;
+  float2 uv = ShroudPlace(shroud, hit.world.xz);
+  return ShroudColour(uv, inputs.ShroudSight(uv), colour);
+}
+
+// The sea floor's own material (rigidterrain's ps_sea_geom, 11866356 and 331434C5), its texture read at the hit as every surface's outside
+// the baker is [REF: dxvk-remix a437ee8 rtx_context.cpp:3012-3066]: its shader writes a finished pixel, no sums. In place of ReadTerrainSums
+// and JoinTerrain. False: its constants are not there.
+bool ReadTerrainSeaFloor(TERRAIN_INPUTS inputs, TerrainHit hit, out TerrainMaterial material) {
+  material = (TerrainMaterial)0;
+  float2 index = inputs.Constant(TERRAIN_CONSTANTS_ARRAY, 404u).xy;  // g_sea_texture_index
+  float slice = (index.x * 4.f) + index.y;
+  if (slice < 0.f) return false;  // the bed's own draw, whose number it is, has not been seen (rt_material_table.hpp TakeGround)
+  float metres = inputs.Constant(TERRAIN_CONSTANTS_ARRAY, (uint)(slice * 0.25f) + 1u).x;
+  if (!(metres > 0.f)) return false;
+  float mip = TerrainMip(inputs, TERRAIN_MAP_DIFFUSE_ARRAY, metres, hit.footprint) + TERRAIN_ARRAY_BIAS;
+  material.colour = saturate(AddTerrainShroud(inputs, hit, inputs.Sample(TERRAIN_MAP_DIFFUSE_ARRAY, float3(hit.world.xz / metres, slice), mip).rgb));
+  material.base_colour = sqrt(material.colour);
+  material.normal = float3(0.f, 1.f, 0.f);
+  material.specular = 1.f;
+  return true;
+}
+
+// The game's join. `join`: a frame's (rt_terrain_bake.hpp's FrameOutput); a frame that drew none has no terrain material to ask for. Each
+// form reads only the maps its shader binds.
 TerrainMaterial JoinTerrain(TERRAIN_INPUTS inputs, uint join, TerrainSums sums, TerrainHit hit) {
   uint form = join & TERRAIN_JOIN_FORM;
   bool is_tdd = (join & TERRAIN_JOIN_RAIN_CONSTANTS) != 0u;
@@ -398,6 +440,9 @@ TerrainMaterial JoinTerrain(TERRAIN_INPUTS inputs, uint join, TerrainSums sums, 
     material.reflectance = reflectance_gloss.x;
     material.gloss = reflectance_gloss.y;
   }
+
+  // Under the snow, in every form. A custom tile of the sums has it already, and the game puts it on again.
+  material.colour = AddTerrainShroud(inputs, hit, material.colour);
 
   // Normals that add up to nothing (two layers' that point apart) have no direction: up.
   float normal_square = dot(material.normal, material.normal);

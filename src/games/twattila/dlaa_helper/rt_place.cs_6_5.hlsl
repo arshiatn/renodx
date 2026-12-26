@@ -14,7 +14,8 @@
 // order the GPU ran the threads in (the first-come dedupe and appends kept a different duplicate and order each time).
 // A mesh's instance at one place (1 cm) once,
 // the drawn first: instances stay while their mesh is drawn elsewhere (off-screen casters). Each desc keeps the frame
-// it was drawn in (InstanceContributionToHitGroupIndex: no hit groups here). Degenerate rows: left out. A hidden draw's
+// it was drawn in (InstanceContributionToHitGroupIndex: no hit groups here; with RT_HIT_MATERIALS what is left of a fading one too:
+// rt_fade_word.hlsli). Degenerate rows: left out. A hidden draw's
 // instances (swaying leaves, their compact copy traced instead) go in with mask 0 (no ray meets them; grass's: only the
 // short ambient rays, GRASS_STILL_INSTANCE), kept ones shown.
 // Grass outside the view or past Grass Ray Tracing Range (drawn or kept) stays out: GrassInScene. A hidden draw's instance
@@ -23,6 +24,7 @@
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_place.h -Vn RT_PLACE.
 #include "./rt_kept_view.hlsli"
 #include "./rt_sway.hlsli"
+#include "./rt_fade_word.hlsli"
 #if defined(BODIES)
 // Which of last frame's placed things each one is (rt_body_map.h).
 #include "./rt_body_map.hlsli"
@@ -33,6 +35,8 @@
 // one's from the frame's, a kept one's whole from the last dispatch's half. Read through the same views: a buffer cannot be both.
 #define HIT_MATERIALS_WRITTEN
 #include "./rt_hit_materials.hlsli"
+#include "./rt_hit_textures.hlsli"
+SamplerState pattern_sampler : register(s0);  // rt_scene.hlsli alpha_sampler: linear, wrapping
 RWStructuredBuffer<HitEntry> entries_written : register(u0, space5);
 RWStructuredBuffer<HitSurface> own_surfaces_written : register(u4, space5);
 StructuredBuffer<HitSurface> hit_surfaces : register(t2, space5);            // the frame's, by the jobs' numbers
@@ -47,7 +51,7 @@ static float4 drawn_rows[3];
 #endif
 
 ByteAddressBuffer instances_before : register(t0);  // the last dispatch's descs (the kept ones' source)
-Buffer<float4> vertex_positions : register(t7);     // the request's vertices: an instance's rows 0-2 in four texels
+ByteAddressBuffer vertex_positions : register(t7);  // the request's vertices, 16 bytes each: an instance's rows 0-2 in four of them
 // The records' BLAS addresses (two uints each: 0 not a placed mesh now, bit 0 drawn moving now, bit 1 grass, bit 2 drawn
 // this frame, bit 3 all its instances placed this frame, bit 4 ever drawn moving, bit 5 a solid cut-out, bit 6 drawn in one
 // frame alone so far, bit 7 drawn, its turn rested this frame), then the jobs (two uint4 each: first drawn instance, instances,
@@ -98,6 +102,7 @@ static const uint PLACE_GRASS = 4u;    // GRASS_INSTANCE (most rays pass it), ke
 static const uint PLACE_CUT_OUT = 8u;  // with PLACE_FOLIAGE: CUT_OUT_INSTANCE (a fence, a thatched wall: no light through it)
 static const uint PLACE_THIN = 16u;    // cloth: SOLID_INSTANCE, but the rays ask about it (rt_d3d12.hpp RECORDS_ASKED)
 static const uint PLACE_LISTED = 64u;  // dlaa_bridge.h RT_PLACE_LISTED: each once in its list, asked for no other at its place
+static const uint PLACE_OMMS_OFF = 128u;  // its BLAS was built so that an instance may leave its micromaps out (rt_d3d12.hpp Mesh::omms_off)
 // In `sway_flags` beside rt_sway.hlsli's (dlaa_bridge.h RT_ONE_AT_A_PLACE): a kept instance goes where the frame placed another mesh.
 static const uint PLACE_ONE_AT_A_PLACE = 4u;
 // And dlaa_bridge.h RT_SCENE_OWN_MOTION: a kept instance judged by its own mesh's motion and its box.
@@ -105,6 +110,7 @@ static const uint PLACE_OWN_MOTION = 8u;
 static const uint INSTANCE_CULL_DISABLE = 1u;  // D3D12_RAYTRACING_INSTANCE_FLAG_*
 static const uint INSTANCE_FORCE_OPAQUE = 4u;
 static const uint INSTANCE_FORCE_NON_OPAQUE = 8u;  // cloth's: its geometry is not opaque anyway, a kept instance is known by it
+static const uint INSTANCE_DISABLE_OMMS = 32u;
 static const uint INSTANCE_SOLIDS = INSTANCE_FORCE_OPAQUE | INSTANCE_FORCE_NON_OPAQUE;  // either: SOLID_INSTANCE's
 // Instance masks (rt_d3d12.hpp): a solid mesh's, a leaves' mesh's (alpha-tested),
 // grass's.
@@ -131,6 +137,7 @@ static const uint STATE_CPU_BEFORE = 8u;
 static const uint STATE_CPU = 12u;
 static const uint STATE_TABLE = 16u;
 static const uint FRAME_MASK = 0xFFFFFFu;
+static const uint DRAWN_FRAMES = FADE_MARK - 1u;  // the frame in a desc's word: under the mark in every build, for every ray reads that
 static const float MAX_TRANSLATION = 2.0e5f;  // metres from the BLAS's place (battle maps: a few kilometres)
 static const float MAX_SCALE = 1000.f;
 // How far outside the view's sides a grass patch still goes in (metres): the patch's size and its shadow at a low sun.
@@ -274,6 +281,92 @@ uint DrawnJob(uint jobs, uint drawn_index) {
   return low;
 }
 
+// How many frames ago the thing of a desc's word (its low 24 bits) was drawn.
+uint UnseenFrames(uint drawn) {
+  return (frame - drawn) & (((drawn & FADE_MARK) != 0u) ? FADE_FRAMES : DRAWN_FRAMES);
+}
+
+#if defined(RT_HIT_MATERIALS)
+// The share of its pixels that the game keeps of a thing at `fade`: it reads the pattern `map` once a pixel, over 64 of them (0x066ED02C: the
+// place on the screen in pixels / 64), so these 64 x 64 points are all that it can meet, in a map of any size.
+// The count is NVIDIA's [NV: NVIDIA Texture Tools FloatImage.cpp alphaTestCoverage: the share of an image's points that pass the alpha test].
+// [OURS OP-470: it stands in for the draw's alpha in RTX Remix's test, which the game's pattern does not follow: a wall is whole down to .75 and gone at .5.]
+float KeptShare(uint kind, uint map, float fade, float burn) {
+  static const uint PATTERN_SIDE = 64u;
+  uint descriptor;
+  float2 size;
+  uint mips;
+  float own_level;
+  if (map == 0u || map == MATERIAL_TEXTURE_NUMBER || !HeldHitTexture(map, descriptor, size, mips, own_level)) return 1.f;  // not there yet: whole until it is gone
+  const Texture2D<float4> pattern = hit_texture_views[NonUniformResourceIndex(descriptor)];
+  uint kept = 0u;
+  [loop]
+  for (uint at = 0u; at < PATTERN_SIDE * PATTERN_SIDE; ++at) {
+    const float value = pattern.SampleLevel(pattern_sampler, (float2(at % PATTERN_SIDE, at / PATTERN_SIDE) + 0.5f) / float(PATTERN_SIDE),
+                                            max(own_level - log2(float(PATTERN_SIDE)), 0.f)).x;
+    // The writers' own tests, of a point whose texture is opaque (rt_material.hlsli MaterialDecodeObject, _Tree, _Billboard).
+    if (kind == MATERIAL_KIND_RIGID) {
+      kept += (fade - value * (1.f - fade) >= 0.5f) ? 1u : 0u;
+    } else if (kind == MATERIAL_KIND_LEAF) {
+      kept += (value >= 0.05f + burn * burn && fade * saturate(value + fade) <= 0.5f) ? 1u : 0u;
+    } else {
+      kept += (value >= fade) ? 1u : 0u;
+    }
+  }
+  return float(kept) / float(PATTERN_SIDE * PATTERN_SIDE);
+}
+
+// DrawnInstance's desc while the game fades the thing out: every ray asks about it then, and its word says how much is left. Rocks, the ground,
+// units, branches and plants have no fade in the game's shaders; what sways is not placed (S4b); a campaign tree's goes with the
+// camera's distance, which is no state of the tree.
+void FadeDrawn(uint job_flags, inout uint4 tail) {
+  const uint mask = tail.x >> 24;
+  if (mask == 0u || (job_flags & PLACE_GRASS) != 0u || drawn_surface == 0u || drawn_values == NO_INSTANCE_VALUES) return;
+  const HitSurface surface = hit_surfaces[drawn_surface];
+  const HitMaterialRecord material = hit_materials[surface.material];
+  const uint kind = material.form & MATERIAL_KIND;
+  if ((material.form & (MATERIAL_CUTS | MATERIAL_NO_CLIP)) != MATERIAL_CUTS) return;
+  const float4 values = asfloat(hit_instance_values[(drawn_values + drawn_place) * 4u]);
+  const uint map = material.textures[MATERIAL_MAP_DISSOLVE] & MATERIAL_TEXTURE_NUMBER;
+  float share = 1.f;
+  uint how = 0u;
+  if (kind == MATERIAL_KIND_RIGID) {
+    const bool unlit = (material.form & MATERIAL_UNLIT) != 0u;
+    if ((surface.flags & HIT_DRAW_UNTEXTURED) != 0u && !unlit) return;  // cut by its corners' alpha
+    const float fade = floor(values.w) * 0.001f;
+    if ((surface.flags & HIT_DRAW_DISSOLVES) != 0u) {
+      // By the pattern in place of its texture's alpha.
+      how = FADE_BY_NUMBER;
+      share = (fade >= 0.75f) ? 1.f : (fade >= 0.5f) ? KeptShare(kind, map, fade, 0.f) : 0.f;
+    } else if (!unlit && (surface.flags & HIT_DRAW_UNLIT) == 0u) {
+      // Its texture's alpha times the fade, against .5: without a mask it is whole or gone.
+      how = FADE_ASKS_MASK;
+      share = (fade >= 0.5f) ? (((job_flags & PLACE_FOLIAGE) != 0u) ? min(fade, 1.f) : 1.f) : 0.f;
+    }
+  } else if (kind == MATERIAL_KIND_LEAF && (values.y > 0.f || values.z != 0.f)) {
+    how = FADE_BY_NUMBER | FADE_ASKS_MASK;
+    share = KeptShare(kind, map, saturate(values.y), values.z);
+  } else if (kind == MATERIAL_KIND_BILLBOARD && values.z > 0.f) {
+    how = FADE_BY_NUMBER | FADE_ASKS_MASK;
+    share = KeptShare(kind, map, values.z, 0.f);
+  }
+  const uint kept = uint(round(share * float(FADE_WHOLE)));
+  if (kept == FADE_WHOLE) return;
+  uint flags = tail.y >> 24;
+  uint group = mask;
+  if ((job_flags & PLACE_FOLIAGE) == 0u) {
+    // A solid thing is opaque twice, by its mesh and by its instance: neither now, and in the cut-outs' group, for the rays that ask the solids alone first.
+    flags = (flags & ~INSTANCE_FORCE_OPAQUE) | INSTANCE_FORCE_NON_OPAQUE;
+    if ((job_flags & PLACE_THIN) == 0u) group = CUT_OUT_INSTANCE;
+  } else if ((job_flags & PLACE_OMMS_OFF) != 0u) {
+    // Its micromaps' opaque texels would not ask [NV: dxvk-remix a437ee8 rtx_opacity_micromap_manager.cpp:1479: a dissolving thing gets none].
+    flags |= INSTANCE_DISABLE_OMMS;
+  }
+  tail.x = (tail.x & FRAME_MASK) | ((kept != 0u ? group : 0u) << 24);
+  tail.y = (flags << 24) | FADE_MARK | how | (kept << FADE_SHARE_SHIFT) | (frame & FADE_FRAMES);
+}
+#endif
+
 // A drawn instance (`drawn_index` of this request's): its desc, its key, its job's flags and its place (false: left out).
 bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 row2, out uint4 tail, out uint2 key, out uint job_flags,
                    out float3 position) {
@@ -294,9 +387,10 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   const float4 build0 = build_rows[record * 3u];
   const float4 build1 = build_rows[record * 3u + 1u];
   const float4 build2 = build_rows[record * 3u + 2u];
-  const float4 now0 = vertex_positions[job.z + instance * 4u];
-  const float4 now1 = vertex_positions[job.z + instance * 4u + 1u];
-  const float4 now2 = vertex_positions[job.z + instance * 4u + 2u];
+  const uint rows = (job.z + instance * 4u) * 16u;
+  const float4 now0 = asfloat(vertex_positions.Load4(rows));
+  const float4 now1 = asfloat(vertex_positions.Load4(rows + 16u));
+  const float4 now2 = asfloat(vertex_positions.Load4(rows + 32u));
 #if defined(RT_HIT_MATERIALS)
   const uint2 job_material = table.Load2(jobs + low * 32u + 20u);
   drawn_surface = job_material.x;
@@ -339,7 +433,7 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   row0 = asuint(float4(rotation[0], translation.x));
   row1 = asuint(float4(rotation[1], translation.y));
   row2 = asuint(float4(rotation[2], translation.z));
-  tail = uint4(record | (mask << 24), (frame & FRAME_MASK) | (flags << 24), blas.x & ~0xFFu, blas.y);
+  tail = uint4(record | (mask << 24), (frame & DRAWN_FRAMES) | (flags << 24), blas.x & ~0xFFu, blas.y);
   return true;
 }
 
@@ -358,7 +452,7 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
   if (index < state.Load(STATE_CPU_BEFORE) || index >= state.Load(STATE_BEFORE) || index >= max_instances) return false;
   const uint4 before = instances_before.Load4(index * 64u + 48u);
   const uint record = before.x & FRAME_MASK;
-  const uint unseen_frames = (frame - before.y) & FRAME_MASK;
+  const uint unseen_frames = UnseenFrames(before.y);
   if ((before.z | before.w) == 0u || record >= record_count || unseen_frames > recent_frames) return false;
   const uint2 blas = table.Load2(record * 8u);
   const bool own_motion = (sway_flags & PLACE_OWN_MOTION) != 0u;
@@ -394,10 +488,18 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
     if (in_view) return false;
   }
   key = PlaceKey(record, asfloat(uint3(row0.w, row1.w, row2.w)), grass);
+  uint drawn = before.y;
+  // One that was fading keeps the group and the share it was drawn with, the game's last word on it, as its place. Its few bits of the frame:
+  // its count stops at half of them (past that it goes with its mesh, by the whole count).
+  if ((drawn & FADE_MARK) != 0u) {
+    if (unseen_frames > FADE_FRAMES / 2u) drawn = (drawn & ~FADE_FRAMES) | ((frame - FADE_FRAMES / 2u) & FADE_FRAMES);
+    tail = uint4(before.x, drawn, blas.x & ~0xFFu, blas.y);
+    return true;
+  }
   const uint kept_mask = grass                                                  ? GRASS_INSTANCE
                          : ((blas.x & 32u) != 0u)                                ? CUT_OUT_INSTANCE
                          : ((((before.y >> 24) & INSTANCE_SOLIDS) != 0u) ? SOLID_INSTANCE : LEAF_INSTANCE);
-  tail = uint4(record | (kept_mask << 24), before.y, blas.x & ~0xFFu, blas.y);
+  tail = uint4(record | (kept_mask << 24), drawn, blas.x & ~0xFFu, blas.y);
   return true;
 }
 
@@ -560,7 +662,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
       }
       if (owner && MovedByNeighbours() && !grass && ((tail.y >> 24) & INSTANCE_SOLIDS) != 0u
-          && ((frame - tail.y) & FRAME_MASK) <= KEPT_IN_VIEW_FRAMES) {
+          && UnseenFrames(tail.y) <= KEPT_IN_VIEW_FRAMES) {
         const int2 cell = int2(floor(place.xz / MOVED_CELL_METRES));
         [loop]
         for (int x = -1; x <= 1 && owner; ++x) {
@@ -669,6 +771,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint job_flags;
     float3 position;
     DrawnInstance(item, row0, row1, row2, tail, key, job_flags, position);
+#if defined(RT_HIT_MATERIALS)
+    FadeDrawn(job_flags, tail);
+#endif
   } else {
     bool grass;
     bool undrawn;

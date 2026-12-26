@@ -49,10 +49,11 @@ function Test-StaticBars([string]$Root) {
     $lines = & $code (Join-Path $games $file)
     $field = & $count $lines 'bool traced_rays = false;'
     $reset = & $count $lines '^\s*objects\.traced_rays = false;'
-    $argument = & $count $lines 'objects\.traced_rays, &held\);'
+    $argument = & $count $lines 'objects\.traced_rays, &held(\);|,)'
     $assignment = & $count $lines '^\s*objects\.traced_rays = rays;'
-    # Attila's others: Shown()'s one-texel read of NRD's bounce, DenoiserSmooths, the held bounce's (held_rays), the block normal's.
-    $known = $(if ($file -like 'twattila*') { 8 } else { 4 })
+    # Attila's others: Shown()'s one-texel read of NRD's bounce, DenoiserSmooths, the held bounce's (held_rays), the block normal's, the
+    # leaf rule's marks and the one mask's march before the sun draw (never rays).
+    $known = $(if ($file -like 'twattila*') { 10 } else { 4 })
     if (@($field, $reset, $argument, $assignment | Where-Object { $_ -ne 1 }).Count -ne 0 -or (& $count $lines 'traced_rays') -ne $known) {
       $failed += "B7 $file traced_rays: field $field, reset $reset, argument $argument, assignment $assignment (want 1 each, $known lines)"
     }
@@ -200,7 +201,7 @@ $mutantList = @(
      New = 'const bool smoothed = internal::DenoiserSmooths() && objects.denoised.srv;' },
   @{ Name = 'M30'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
      Old = 'const bool shown_sh = (shows_held ? objects.held_sh : objects.sh_traced);'; New = 'const bool shown_sh = objects.sh_traced;' },
-  @{ Name = 'M31'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = 'bool held = (objects.traced_frame != UINT64_MAX);'; New = 'bool held = true;' },
+  @{ Name = 'M31'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = 'bool held = (objects.traced_frame != UINT64_MAX && '; New = 'bool held = (' },
   @{ Name = 'M32'; File = 'rysesonofrome\light_bounce.hpp'; Exe = 'tests_ryse.cpp'; Kills = 'P3'
      Old = 'const size_t shown_index = (shows_held ? previous_index : objects.history_index);'; New = 'const size_t shown_index = objects.history_index;' },
   @{ Name = 'M33'; File = 'rysesonofrome\light_bounce.hpp'; Exe = 'tests_ryse.cpp'; Kills = 'P3'
@@ -234,6 +235,27 @@ $mutantList = @(
   @{ Name = 'M49'; File = 'divinityoriginalsinenhanced\ray_tracing.hpp'; Kills = 'S7'; Old = 'bounce.resolved[shown]'; New = 'bounce.resolved[current]' },
   @{ Name = 'M50'; File = 'expeditionsrome\ray_tracing.hpp'; Kills = 'S7'; Old = '(history_continues ? 1.f : 0.f)'; New = '(state.resolved_frame + 1 == frame ? 1.f : 0.f)' },
   @{ Name = 'M51'; File = 'expeditionsrome\ray_tracing.hpp'; Kills = 'S7'; Old = ' && paths_sky == state.resolved_sky'; New = '' },
+  # The hold after a miss where the caller's history forgets the rays' bounce in one frame: not under Ray Reconstruction, not where the
+  # caller says so, and one frame too late or too early.
+  @{ Name = 'M52'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'bridge.reconstructing || draw.forgets_rays || '; New = 'draw.forgets_rays || ' },
+  @{ Name = 'M53'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'bridge.reconstructing || draw.forgets_rays || '; New = 'bridge.reconstructing || ' },
+  @{ Name = 'M54'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES)'; New = '(forgets_rays ? 2u : HELD_AFTER_SKY_FRAMES)' },
+  @{ Name = 'M55'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES)'; New = '(forgets_rays ? 0u : HELD_AFTER_SKY_FRAMES)' },
+  # A missed bounce not kept in a frame whose draws took the game's sky out already: no sky at all.
+  @{ Name = 'M56'; File = 'twattila\rt_core.hpp'; Kills = 'N2'; Old = '(!replacing && !torches_dark)'; New = '(replacing && !torches_dark)' },
+  # A camera cut: the old view's bounce could be shown once more.
+  @{ Name = 'M57'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
+     Old = 'UINT64_MAX && !camera_cut::frame_cut.load(std::memory_order_relaxed));'; New = 'UINT64_MAX);' },
+  # NRD's bounce resolved at every pixel, behind the stand-in: the bounce from before the misses shown again; the held frame's own bounce not
+  # taken, so that a miss right after it shows an older one; that new bounce shown at once, with the game's sky.
+  @{ Name = 'M58'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'from_history = resolved && !traced_kept;'; New = 'from_history = false;' },
+  @{ Name = 'M59'; File = 'twattila\rt_core.hpp'; Kills = 'N3'; Old = '} else if (!hold || from_history) {'; New = '} else if (!hold) {' },
+  @{ Name = 'M60'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'runtime.bounce_resolved && runtime.held_history_frame != runtime.frame'; New = 'runtime.bounce_resolved' },
+  # What M58's hold stands on: the caller's history from before the resolved bounces not emptied when the stand-in takes over.
+  @{ Name = 'M61'; File = 'twattila\light_bounce.hpp'; Kills = 'P8'; Old = 'if (was_resolved && !objects.resolved_bounce && !nrd) {'; New = 'if (false) {' },
+  # A camera cut whose own bounce is missed: the old view's last bounce kept.
+  @{ Name = 'M62'; File = 'twattila\rt_core.hpp'; Kills = 'C1'
+     Old = '&& !camera_cut::frame_cut.load(std::memory_order_relaxed);'; New = '&& true;' },
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },

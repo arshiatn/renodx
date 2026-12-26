@@ -28,6 +28,9 @@ cbuffer camera_VS_PS : register(b11) {
 cbuffer previous_camera : register(b10) {
   float3 previous_camera_position : packoffset(c0);
   float4x4 previous_view_projection : packoffset(c9);
+#if defined(BOUNCE_OWN_MOTION)
+  float4 previous_viewport_dimensions : packoffset(c29);
+#endif
 }
 
 // The sun draw's lighting_VS_PS (light_bounce.hpp binds it at b9): what BounceDiffuseBound reads.
@@ -44,19 +47,25 @@ cbuffer bounce_lighting : register(b9) {
 
 BounceGBuffer gbuffer_normal : register(t42);  // channel 1: world normal x 0.5 + 0.5, gloss
 BounceGBuffer gbuffer_colour : register(t43);  // channel 2: albedo (gamma 2), metalness; the skin model's: its colour, a Phong scale
+BounceGBuffer gbuffer_constants : register(t44);  // channel 3: a its flags
 BounceGBuffer gbuffer_depth : register(t45);   // channel 4
 
 float BounceDepth(int2 texel) {
   return BounceLoad(gbuffer_depth, texel).x;
 }
 
-// At a depth buffer value `depth` (the trace rebuilds the prepared geometry's positions from their depth).
-float3 BounceViewPositionAt(int2 texel, float depth) {
+// At a depth buffer value `depth`, by one of the camera's inverse projections.
+float3 BouncePositionAt(int2 texel, float depth, float4x4 inverse) {
   const float2 uv = (float2(texel) + 0.5f + g_vpos_texel_offset) * g_viewport_dimensions.zw;
   const float4 ndc = float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f);
-  const float4 position = float4(dot(ndc, inv_projection._m00_m10_m20_m30), dot(ndc, inv_projection._m01_m11_m21_m31),
-                                 dot(ndc, inv_projection._m02_m12_m22_m32), dot(ndc, inv_projection._m03_m13_m23_m33));
+  const float4 position = float4(dot(ndc, inverse._m00_m10_m20_m30), dot(ndc, inverse._m01_m11_m21_m31),
+                                 dot(ndc, inverse._m02_m12_m22_m32), dot(ndc, inverse._m03_m13_m23_m33));
   return position.xyz / position.w;
+}
+
+// The trace rebuilds the prepared geometry's positions from their depth.
+float3 BounceViewPositionAt(int2 texel, float depth) {
+  return BouncePositionAt(texel, depth, inv_projection);
 }
 
 float3 BounceViewPosition(int2 texel) {
@@ -72,8 +81,8 @@ float3 BounceViewNormal(int2 texel) {
   return normalize(float3(dot(world, view._m00_m10_m20), dot(world, view._m01_m11_m21), dot(world, view._m02_m12_m22)));
 }
 
-// LIGHT_BOUNCE_MODELS (Attila's builds; the other games' keep the standard model alone): the lighting model at `texel` is
-// SunDraw::diffuse_rule, the draw's own, or what the includer says before this file.
+// LIGHT_BOUNCE_MODELS (Attila's builds, Rome II's and Thrones' apply; the other games' keep the standard model alone): the
+// lighting model at `texel` is SunDraw::diffuse_rule, the draw's own, or what the includer says before this file.
 #if defined(LIGHT_BOUNCE_MODELS) && !defined(BOUNCE_DIFFUSE_RULE)
 #define BOUNCE_DIFFUSE_RULE(texel) LB.diffuse_rule
 #endif
@@ -128,3 +137,35 @@ float3 BouncePrevious(float3 view_position) {
   const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
   return float3(uv * g_viewport_dimensions.xy - g_vpos_texel_offset, length(world - previous_camera_position));
 }
+
+#if defined(BOUNCE_OWN_MOTION)
+#include "./material_id.hlsli"
+#include "./motion.hlsli"
+// What moves on its own (light_bounce.hpp SetOwnMotion binds object_motion.hpp's three targets; none: nothing does).
+Texture2D<uint2> bounce_redrawn : register(t61);
+Texture2D<float2> bounce_drawn_motion : register(t62);
+Texture2D<float> bounce_drawn_depth : register(t63);
+Texture2D<uint2> bounce_stencil : register(t64);  // the game's stencil in g (none, as under its MSAA: no plants)
+
+// Whether `pixel`, whose depth buffer value is `depth`, moves on its own by a motion that is known: in render pixels to where it was,
+// without the jitter. False: the camera's motion is all there is (motion.hlsli MOTION_NONE, MOTION_NOT_KNOWN).
+bool BounceOwnMotion(int2 pixel, float depth, out float2 motion) {
+  return ObjectMotionAt(bounce_redrawn, bounce_drawn_motion, bounce_drawn_depth, pixel, depth, motion) == MOTION_KNOWN;
+}
+
+// NRD's material id (MaterialId): BOUNCE_STRAND grass, leaves, branches, far trees and cloth, 3 soldiers and animals, 0 the rest.
+static const uint BOUNCE_STRAND = 2u;
+uint BounceMaterial(int2 pixel) {
+  return (uint)MaterialId(bounce_stencil.Load(int3(pixel, 0)).g);
+}
+
+// The last frame's view, in its render pixels.
+float2 BounceLastViewportSize() {
+  return previous_viewport_dimensions.xy;
+}
+
+// A view-space direction in world space.
+float3 BounceWorldDirection(float3 direction) {
+  return mul(float4(direction, 0.f), inv_view).xyz;
+}
+#endif

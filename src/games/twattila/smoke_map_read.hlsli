@@ -38,8 +38,8 @@ SmokeView SmokeViewOf(uint map);  // the includer's
 // Mapping, "Step 4: Sample from PSM": two bilinear reads, blended between the slices].
 float SmokeSliceLight(Texture2DArray<float2> map, SamplerState linear_clamp, uint index, uint slices, float3 at)
 {
-  // A slice holds the light behind all of its puffs: right at its far edge [OURS OP-174: the slides blend between the slices, but
-  // don't say where in a slice its light belongs; at the slice's middle the shade starts half a slice too near the sun].
+  // A slice holds the light behind all of its puffs: its value belongs to its far edge [NVIDIA: GPU Gems 2, chapter 23, "Opacity
+  // Shadow Maps": map i holds what lies in front of plane i; the parent the slides name].
   const float slice = clamp(at.z * float(slices) - 1.f, 0.f, float(slices) - 1.f);
   const uint nearer = min(uint(slice), slices - 2u);
   const float2 first = map.SampleLevel(linear_clamp, float3(at.xy, float(SmokeLayer(index, nearer, slices))), 0.f);

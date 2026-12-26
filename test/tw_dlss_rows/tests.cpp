@@ -24,6 +24,11 @@
 //    (a note without a key is no row: it shows by its own condition).
 // D12 (12-24, OLD25 S5) every label's percent sign twice: a slider's labels are formats, a lone sign is not shown.
 // D13 (12-24, OLD25 S6) Frame Rate Limit: 0 off, never below 20.
+// D14 (12-24) Texture LOD Bias in the games that own their Resolution Scale (Rome Remastered, both Divinity games: AppendAa without
+//    render_scale, with motion_view): made once, default 2 (Sharper), on the page under More Options while an upscaler runs; the
+//    rows of a game with render_scale stay the same with and without motion_view.
+// D15 (12-24) Grass Shadow Fix: hidden where no capture of the game is grass (Rome Remastered), as the grass rows beside it.
+// D16 (12-25) DLSS refused in a game that owns its scale (Warhammer III, Rome Remastered): FSR until that scale is another one.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -61,8 +66,9 @@ static void Check(bool passed, const std::string& what) {
 }
 
 static twattila::rt_scene::Sliders ray_sliders = {};
+static twattila::rt_scene::Sliders& rays = ray_sliders;
 
-static std::vector<Setting*> Rows(feature::AaSliders* sliders, page::Bindings bindings) {
+static std::vector<Setting*> Rows(feature::AaSliders* sliders, page::Bindings bindings, bool render_scale = true) {
   static feature::SssSliders shadows = {};
   static float ssao_mode = 1.f;
   static float strength = 1.f;
@@ -70,7 +76,7 @@ static std::vector<Setting*> Rows(feature::AaSliders* sliders, page::Bindings bi
   static float sharper_ground = 0.f;
   std::vector<Setting*> settings;
   feature::AppendSss(&settings, &shadows);
-  feature::AppendAa(&settings, sliders, true, true);
+  feature::AppendAa(&settings, sliders, render_scale, render_scale, !render_scale);
   twattila::rt_scene::AppendSettings(&settings, &ray_sliders, sliders, true, true, feature::AA_SECTION, &strength);
   settings.push_back(new Setting{.key = "ssao_sky", .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = twattila::lighting_settings::AO_SECTION});
   settings.push_back(new Setting{.key = "SharperGround", .binding = &sharper_ground, .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = feature::AA_SECTION});
@@ -205,9 +211,9 @@ int main() {
     for (const float method : {5.f, 6.f, 7.f}) {
       is_placed = is_placed && feature::AaSettings({.method = method, .dlss_input = input}).before_tone_map == (method != 5.f || input == 0.f);
     }
-    bridge_api::bridge.dlss_refused.store(true);
+    bridge_api::bridge.dlss_refusal.refused = bridge_api::DLSS_REFUSED_START;
     const aa::Settings refused = feature::AaSettings({.method = 5.f, .dlss_input = input});
-    bridge_api::bridge.dlss_refused.store(false);
+    bridge_api::bridge.dlss_refusal.refused = 0;
     is_placed = is_placed && refused.method == aa::Method::FSR && refused.before_tone_map;
   }
   Check(is_placed, "D7 FSR, XeSS and a refused DLSS: before the tone mapper at every DLSS Input; DLSS only at Before");
@@ -253,12 +259,12 @@ int main() {
   const auto reasons_dlss = lines("DLSS can't start");
   const Setting* const denoiser = find(other_cards, "RayTracingDenoiser");
   const bool denoiser_before = denoiser != nullptr && denoiser->is_visible();
-  bridge.dlss_refused = true;
+  bridge.dlss_refusal.refused = bridge_api::DLSS_REFUSED_START;
   bridge.reconstructing = feature::Reconstructing(sliders);
   Check(reconstructs && reasons_dlss == 0 && !feature::Reconstructing(sliders) && lines("DLSS can't start") == 1
             && denoiser != nullptr && !denoiser_before && denoiser->is_visible(),
         "D8 DLSS refused: Ray Reconstruction is off, the denoiser's row and one line on the page");
-  bridge.dlss_refused = false;
+  bridge.dlss_refusal.refused = 0;
   // The rows' own conditions (rt_scene.hpp sway_in_scene, grass_placed, grass_in_scene): swaying trees and placed grass in the scene.
   static constexpr std::array<uint8_t, 1> ROWS_VERSION = {};
   static const std::array<twattila::rt_scene::SceneShader, 2> PLANTS = {
@@ -316,6 +322,81 @@ int main() {
   // D13.
   const auto limit = [](float value) { return feature::AaSettings({.frame_limit = value}).frame_limit; };
   Check(limit(0.f) == 0u && limit(1.f) == 20u && limit(19.f) == 20u && limit(60.f) == 60u && limit(240.f) == 240u, "D13 Frame Rate Limit: 0 off, else at least 20");
+  {
+  // D14.
+  const auto keys = [](bool render_scale, bool motion_view) {
+    static feature::AaSliders own;
+    std::vector<Setting*> settings;
+    feature::AppendAa(&settings, &own, render_scale, true, motion_view);
+    std::vector<std::string> names;
+    for (const Setting* setting : settings) names.push_back(setting->key);
+    return names;
+  };
+  const std::vector<std::string> own_scale = keys(false, true);
+  Check(std::ranges::count(own_scale, "AntiAliasingTextureLodBias") == 1 && std::ranges::count(own_scale, "AntiAliasingDlssMode") == 0,
+        "D14 a game with its own Resolution Scale: Texture LOD Bias once, no DLSS Mode");
+  Check(std::ranges::count(keys(true, true), "AntiAliasingTextureLodBias") == 1 && keys(true, true) == keys(true, false),
+        "D14 a game with render_scale: the same rows in the same order");
+  // The page of such a game, its More Options opened.
+  static bool open = false;
+  static const imgui_function_table drawn = [] {
+    imgui_function_table table = {};
+    table.PushStyleColor2 = [](ImGuiCol, const ImVec4&) {};
+    table.PopStyleColor = [](int) {};
+    table.TreeNodeEx = [](const char*, ImGuiTreeNodeFlags) { return open; };
+    return table;
+  }();
+  imgui_function_table_instance() = &drawn;
+  const auto draw_more_options = [](const std::vector<Setting*>& settings, bool opened) {
+    open = opened;
+    for (const Setting* setting : settings) {
+      if (setting->label.starts_with("More Options")) setting->on_draw();
+    }
+  };
+  const auto owned = Rows(&sliders, {.has_scale_rows = false, .lod_bias_at_game_scale = true}, false);
+  const Setting* bias = find(owned, "AntiAliasingTextureLodBias");
+  sliders.method = 5.f;
+  draw_more_options(owned, false);  // D8 left them open: one state for every page
+  const bool bias_closed = bias != nullptr && bias->is_visible();
+  draw_more_options(owned, true);
+  const bool bias_shown = bias != nullptr && bias->is_visible() && bias->is_enabled();
+  sliders.method = 0.f;
+  const bool bias_without = bias != nullptr && bias->is_visible();
+  Check(bias != nullptr && bias->default_value == 2.f && !bias_closed && bias_shown && !bias_without,
+        "D14 Texture LOD Bias: Sharper by default, under More Options while an upscaler runs");
+  // D15.
+  sliders.method = 5.f;
+  rays.sun_shadows = 1.f;
+  const auto fix_shown = [&](bool grass) {
+    static std::array<twattila::rt_scene::SceneShader, 2> scene = {};
+    scene[1].grass = grass;
+    twattila::rt_scene::internal::scene_shaders = scene;
+    const Setting* fix = find(owned, "RayTracedGrassShadowFix");
+    const Setting* range = find(owned, "RayTracedGrassRange");
+    return fix != nullptr && range != nullptr && fix->is_visible() == range->is_visible() ? int{fix->is_visible()} : -1;
+  };
+  const int without_grass = fix_shown(false);
+  const int with_grass = fix_shown(true);
+  twattila::rt_scene::internal::scene_shaders = {};
+  draw_more_options(owned, false);
+  Check(without_grass == 0 && with_grass == 1, "D15 Grass Shadow Fix, as the grass rows beside it: hidden without a grass capture, shown with one");
+  }
+  // D16.
+  {
+    auto& refusal = bridge_api::bridge.dlss_refusal;
+    const auto runs_fsr = [] { return feature::AaSettings({.method = 5.f}).method == aa::Method::FSR; };
+    feature::game_render_scale.store(0.5f);
+    const bool asked = !runs_fsr();
+    refusal.refused = bridge_api::DLSS_REFUSED_FEATURE;
+    const bool stays = runs_fsr() && runs_fsr();
+    const bool names_the_card = lines("DLSS can't start") != 0;
+    feature::game_render_scale.store(0.77f);
+    const bool again = !runs_fsr() && refusal.refused == 0 && refusal.ask_again;
+    refusal.ask_again = false;
+    feature::game_render_scale.store(0.f);
+    Check(asked && stays && again, "D16 DLSS refused at the game's own scale: FSR there, DLSS asked for again at another scale");
+    Check(asked && stays && !names_the_card, "D16 a refused scale: no line that this card can not start DLSS");
+  }
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }

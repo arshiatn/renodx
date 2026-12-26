@@ -8,8 +8,8 @@
 // 1. formula: LobeNormal against RTX Remix's getBentNormal (a plane) and RTXPT's pull (none) worked out here in doubles, 100,000
 //    triples (every fourth without a plane, every sixteenth on a floor or a wall along an axis, normals on both sides of the
 //    plane), every component within 1e-5, none left out.
-// 2. alpha: roughness^2, not below 0.0064, at the 256 values of an 8-bit guide, within 1e-5. [OURS until R-2541: the floor;
-//    NVIDIA's is 0.0016, and below it a mirror: RTXPT BxDF.hlsli:52-54, :741-742]
+// 2. alpha: roughness^2, not below 0.0016, at the 256 values of an 8-bit guide, within 1e-5 [NV: RTXPT BxDF.hlsli:52-54,
+//    :741-742, :824].
 // 3. mirrors: 1,000,000 triples whose normal has to be bent (eye 6 to 80 degrees above the plane, normal up to 40 degrees off it):
 //    the mirror's ray is under the plane 0 times, from the normal as it is and from its 16-bit form, cut off and to the nearest.
 //    Every fourth is drawn from the other side of its surface, the normal turned round. Bar 1's with a plane as well.
@@ -346,7 +346,7 @@ int main(int argc, char** argv) {
     double worst_alpha = 0.0;
     for (uint32_t guide = 0; guide < 256; ++guide) {
       const double roughness = guide / 255.0;
-      const double off = off_by(answers[guide].alpha, std::max(roughness * roughness, 0.0064));
+      const double off = off_by(answers[guide].alpha, std::max(roughness * roughness, 0.0016));
       if (off > TOLERANCE) {
         ++alphas_off;
       }

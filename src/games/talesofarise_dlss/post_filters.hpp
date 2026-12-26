@@ -72,7 +72,7 @@ struct Filters {
   float ao_thickness = AO_THICKNESS_DEFAULT;  // metres
   float ao_directions = 1.f;   // 2^this
   float ao_quality = 1.f;      // 8 x 2^this samples per side
-  float ao_frame = 0.f;        // 0-63, the noise's frame
+  float ao_frame = 0.f;        // the noise's frame (BitmaskNoise turns every 64)
   float ao_auto_thickness = 1.f;  // 1: each occluder as thick as it is wide
   float screen_space_shadows = 0.f;  // 1: Bend's in place of Bandai's contact shadows' march toward the sun
   float gtvbgi = 0.f;                // 1: GT-VBGI or the rays' GI (RT / PT) in place of Bandai's screen-space GI's add;

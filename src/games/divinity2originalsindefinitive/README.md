@@ -4,6 +4,12 @@ One add-on, `renodx-divinity2originalsindefinitive.addon64` (target
 `divinity2originalsindefinitive`). t00 and t01 talk through the LUT's metadata:
 never mix its shaders with another build's.
 
+## Next release: notes draft
+
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
+
 ## Modes
 
 | Mode | Rendering | Neutral gray at Paper White 203 |
@@ -357,9 +363,10 @@ No RT/PT (Recommended) turns GT-VBAO, GT-VBGI and Bend on, as Attila's does.
 
 Not yet: render scale below 100%, the game's settings above its maximum.
 
-Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): Balanced ReSTIR Light
-(Experimental) is now Basic by default: Path Tracing's ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier.
-A row saved at Off is cleared once; a saved Raytraced stays. Ray Tracing Denoiser is unchanged (NRD by default).
+Balanced ReSTIR Light is Ray Traced by default (built only, not run in game), with Reset and with RT/PT, as RTX Remix at its High and Ultra
+quality: bounce light right beside objects is no longer a little dark. A little heavier than Basic. A row saved at an old
+default (Off, later Basic) is cleared once; pick it again under Global Illumination's More Options if you want it. Ray
+Tracing Denoiser is unchanged (NRD by default).
 
 Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game): Ray-Traced AO Rate has a third
 value, Half Resolution (NVIDIA): NVIDIA's ray-traced AO (RTXPT), one ray for every 2 x 2 pixels (here from the

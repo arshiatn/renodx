@@ -68,6 +68,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 #endif
     if (!hit) {
+#if defined(PATH_FIREFLY)
+      path_place.cone = cone;
+#endif
       float3 sky;
       if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky;
       break;
@@ -79,7 +82,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     const float3 position = surface_point.position;
     const float3 normal = surface_point.face_normal;
     ConeReaches(ray_length, cone);
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY)
     path_place.cone = cone;
     path_place.throughput = throughput;
 #endif
@@ -89,6 +92,16 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       first_position = position;
 #endif
       if (bounce) first_normal = normal;
+    } else {
+      // The haze on this part, as in the paths without SHaRC (rt_path.hlsli) [NV: dx12_forest_ray_tracing
+      // raytrace_beauty_gi.rgen.hlsl:1191-1206]. A cell's light is clear up to its reader, so before CacheRead [NV: dxvk-remix
+      // integrator_indirect.slangh:449-457].
+      const FogOnWay fog = FogBetween(origin, position, false);
+      radiance += throughput * fog.light;
+      throughput *= fog.left;
+#if defined(PATH_NEEAT)
+      path_place.throughput = throughput;  // the votes' weight has the haze in it
+#endif
     }
 #if defined(GI_RTXDI)
     const bool relit = false;
@@ -103,7 +116,12 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       break;
     }
     if (vertex == 0u) first_normal = normal;
+#if defined(RT_HIT_MATERIALS)
+    const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
+    const float3 colour = material.surface.base_colour;
+#else
     const float3 colour = HitColour(position, normal);
+#endif
     const bool known = CacheRead(position, normal, ray_length, cone, SharcDemodulation(colour), light_there);
     if (known) radiance += throughput * light_there;
     if (vertex > PATH_BOUNCES && !known) break;
@@ -118,14 +136,14 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
     const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
     radiance += throughput
-                * UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), normal, colour,
+                * UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), SHADING_NORMAL(normal), colour,
                               transmittance, uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u));
     if (known) break;
     throughput *= colour;
     // [OURS until R-2386: a leaf or cloth passes a fixed share of the paths, as in the update (rt_sharc_update.hlsli).]
     const bool through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
-    leaving_normal = through ? -normal : normal;
-    origin = LeavingOrigin(position, leaving_normal, surface_point.error_scale);
+    leaving_normal = through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal);
+    origin = LeavingOrigin(position, through ? -normal : normal, surface_point.error_scale);
 #if defined(NRD_SAMPLER_ARMS)
     const float2 next = PathDirectionPair(seed, path, vertex);
 #else

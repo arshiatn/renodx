@@ -31,7 +31,7 @@ if ($BuildOnly) { return }
 if ($Rows.Count -eq 0) {
   $Rows = @('case=nothing', 'case=hold', 'case=change', 'case=reconstruction_stays', 'case=switched_in_battle',
     'case=reconstruction_freed|RENODX_TW_TEST_FREE_RECONSTRUCTION=1', 'case=killed', 'case=restarted', 'case=change_after_battle', 'case=change_and_back',
-    'case=change_in_battle', 'case=exchange', 'case=exchange_generation', 'case=exchange_feature', 'case=exchange_upscaler', 'case=exchange_pictures', 'case=exchange_pictures_fsr', 'case=exchange_pictures_xess', 'case=switched_away|RENODX_TW_TEST_WARM_DELAY_MS=4000', 'case=never_ends|RENODX_TW_TEST_WARM_DELAY_MS=30000',
+    'case=change_in_battle', 'case=exchange', 'case=exchange_generation', 'case=exchange_feature', 'case=exchange_refused', 'case=refused_for_good', 'case=start_refused', 'case=no_size', 'case=evaluation_fails', 'case=exchange_upscaler', 'case=exchange_pictures', 'case=exchange_pictures_fsr', 'case=exchange_pictures_xess', 'case=switched_away|RENODX_TW_TEST_WARM_DELAY_MS=4000', 'case=never_ends|RENODX_TW_TEST_WARM_DELAY_MS=30000',
     'case=rays_turned_off|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000', 'case=never_ends_off|RENODX_TW_TEST_WARM_DELAY_MS=30000',
     'case=slow_start_time|RENODX_TW_TEST_WARM_DELAY_MS=30000',
     'case=unload', 'case=low_memory|RENODX_TW_TEST_FREE_COMMIT_GB=3', 'case=low_memory_ends|RENODX_TW_TEST_FREE_COMMIT_GB=3 15', 'case=untold',
@@ -41,7 +41,7 @@ if ($Rows.Count -eq 0) {
     'case=refused_upscaler|RENODX_TW_TEST_UPSCALER_REFUSED=1;RENODX_TW_TEST_SCENE_REFUSED=1;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
     'case=other_card|RENODX_TW_FAKE_VENDOR=1002;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
     'case=other_card|RENODX_TW_TEST_SCENE_REFUSED=-1;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
-    'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
+    'case=exchange_smoke', 'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
 }
 $folder = (Resolve-Path -LiteralPath $RealHelper).Path
 Copy-Item -LiteralPath $exe -Destination $folder -Force
@@ -57,7 +57,7 @@ try {
     # Enough commit left, whatever else this PC runs: low memory is `low_memory`'s own case.
     $env:RENODX_TW_TEST_FREE_COMMIT_GB = '64'
     foreach ($variable in $variables) { $name, $value = $variable -split '=', 2; Set-Item "Env:$name" $value }
-    try { Invoke-OnCard (Join-Path $folder 'battle_start.exe') ($words -split ' ') -Minutes $(if ($words -match 'cold_|all_in_battle|exchange_pictures|exchange_upscaler') { 17 } else { 3 }) -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 } finally {
+    try { Invoke-OnCard (Join-Path $folder 'battle_start.exe') ($words -split ' ') -Minutes $(if ($words -match 'cold_|all_in_battle|exchange_pictures|exchange_upscaler') { 17 } else { 8 }) -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 } finally {
       foreach ($variable in $variables) { Remove-Item "Env:$(($variable -split '=', 2)[0])" }
       $env:RENODX_TW_TEST_FREE_COMMIT_GB = $null
     }

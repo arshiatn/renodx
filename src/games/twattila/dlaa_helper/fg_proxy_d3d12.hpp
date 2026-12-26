@@ -17,10 +17,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <format>
 #include <limits>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -245,6 +247,14 @@ class ProxyFrameGeneration12 {
         return false;
       }
       maker_.join();
+      // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_REFUSED_QUEUES_END_IT gives up at the first refusal.
+#if !defined(CONTROL_FG_REFUSED_QUEUES_END_IT)
+      if (out_of_memory_) {
+        SignalOnly(value);
+        WaitForMemory();
+        return false;
+      }
+#endif
       if (!make_error_.empty()) {
         SignalOnly(value);
         return Fail(make_error_);
@@ -254,10 +264,14 @@ class ProxyFrameGeneration12 {
       failure_.clear();
       started_ = std::format(" (started in {:.1f} s)", make_seconds_);
     }
-    static const long test_removal_at = TestRemovalAt(L"RENODX_TW_TEST_FG_DEVICE_REMOVAL");
+    static const long test_removal_at = TestCallAt(L"RENODX_TW_TEST_FG_DEVICE_REMOVAL");
     static long test_presents = 0;
     if (++test_presents == test_removal_at) {
       if (ComPtr<ID3D12Device5> device5; SUCCEEDED(device_.As(&device5))) device5->RemoveDevice();
+    }
+    if (!chain_ && std::chrono::steady_clock::now() < next_make_) {
+      SignalOnly(value);
+      return false;
     }
     bool restart = false;
 #if defined(RENODX_XESS_FG)
@@ -291,7 +305,9 @@ class ProxyFrameGeneration12 {
       chain_format_ = format_;
       chain_sdr_ = sdr;
       chain_infinite_far_ = infinite_far;
-      status_ = "Frame generation starting";
+      if (!out_of_memory_) {
+        status_ = "Frame generation starting";
+      }
       MakeChain();
       SignalOnly(value);
       return false;
@@ -721,15 +737,33 @@ class ProxyFrameGeneration12 {
     }
   }
 
+  // Windows has no memory for a start. Not for good, a full PC empties again: made again each second, the game's own image shown until
+  // then. Said once.
+  void WaitForMemory() {
+    const std::string waits = std::format("{} Frame Generation waits: Windows has no free memory (0x{:08X}). It starts by itself.",
+                                          dlaa_bridge::FG_BACKEND_NAMES[backend_], static_cast<uint32_t>(E_OUTOFMEMORY));
+    if (status_ != waits) {
+      status_ = waits;
+      reshade::log::message(reshade::log::level::warning, ("[TW DLAA helper] " + status_).c_str());
+    }
+    next_make_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  }
+
   // The chain at chain_width_ x chain_height_ in chain_format_ on the window, beside the requests.
   void MakeChain() {
     make_error_.clear();
-    making_.store(true);
-    maker_ = std::thread([this, window = window_.window] {
+    out_of_memory_ = false;
+    // Test switch: RENODX_TW_TEST_FG_STARTS_REFUSED=<n>: this process's first n starts lack memory, the first for its thread, the second
+    // for its DXGI factory, the others for FSR's queues; start n + 1 goes on, start n + 2 gets a queue of a kind Windows refuses.
+    static const long test_refusals = TestCallAt(L"RENODX_TW_TEST_FG_STARTS_REFUSED");
+    static long test_starts = 0;
+    const long test_start = (test_refusals > 0 ? ++test_starts : 0);
+    const auto make = [this, test_start, window = window_.window] {
       const auto started = std::chrono::steady_clock::now();
       ComPtr<IDXGIFactory5> factory;
-      if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf())))) {
-        make_error_ = "Frame generation: no DXGI factory";
+      if (const HRESULT factory_made = (test_start == 2 ? E_OUTOFMEMORY : CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf()))); FAILED(factory_made)) {
+        out_of_memory_ = factory_made == E_OUTOFMEMORY;
+        make_error_ = std::format("Frame generation: no DXGI factory (0x{:08X})", static_cast<uint32_t>(factory_made));
       } else {
         BOOL tearing = FALSE;
         tearing_ = (SUCCEEDED(factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing))) && tearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
@@ -761,11 +795,50 @@ class ProxyFrameGeneration12 {
               .gameQueue = queue_.Get(),
           };
           std::unique_lock create_lock(rrg_create_lock, RRG_CREATE_WAIT);
-          const ffxReturnCode_t made = FfxCaught([&] { return fsr_.CreateContext(&fsr_chain_, &create_chain.header, nullptr); });
+          // AMD's library makes these two queues itself and uses them without a look at Windows' answer (FidelityFX SDK 2.4.0,
+          // FrameInterpolationSwapchainDX12.cpp:1138-1145, :1199-1206): one refused (0x8007000E, a full PC) ends this process. So
+          // Windows is asked for the same two first, both at once, and they are let go just before AMD's.
+          // Only a lack of memory heals with time: at any other refusal FSR gives up, and Auto goes on to XeSS.
+          // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_FSR_QUEUES_NOT_ASKED leaves the question out,
+          // CONTROL_FG_EVERY_REFUSAL_WAITS waits at any refusal.
+          HRESULT queues_made = S_OK;
+#if !defined(CONTROL_FG_FSR_QUEUES_NOT_ASKED)
+          {
+            D3D12_COMMAND_QUEUE_DESC queue_desc = queue_->GetDesc();
+            queue_desc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+            queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
+            queue_desc.NodeMask = 0;
+            queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            ComPtr<ID3D12CommandQueue> present_queue;
+            queues_made = device_->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(present_queue.GetAddressOf()));
+            if (SUCCEEDED(queues_made)) {
+              queue_desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+              if (test_start != 0 && test_start == test_refusals + 2) {
+                queue_desc.Type = D3D12_COMMAND_LIST_TYPE_BUNDLE;
+              }
+              ComPtr<ID3D12CommandQueue> compute_queue;
+              queues_made = device_->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(compute_queue.GetAddressOf()));
+              if (test_start > 2 && test_start <= test_refusals) {
+                queues_made = E_OUTOFMEMORY;
+              }
+            }
+          }
+#endif
+#if defined(CONTROL_FG_EVERY_REFUSAL_WAITS)
+          out_of_memory_ = FAILED(queues_made);
+#else
+          out_of_memory_ = queues_made == E_OUTOFMEMORY;
+#endif
+          ffxReturnCode_t made = FFX_API_RETURN_ERROR;
+          if (SUCCEEDED(queues_made)) {
+            made = FfxCaught([&] { return fsr_.CreateContext(&fsr_chain_, &create_chain.header, nullptr); });
+          }
           if (create_lock) {
             create_lock.unlock();
           }
-          if (made != FFX_API_RETURN_OK || proxy == nullptr) {
+          if (FAILED(queues_made)) {
+            make_error_ = std::format("AMD FSR Frame Generation: Windows refused its queues (0x{:08X})", static_cast<uint32_t>(queues_made));
+          } else if (made != FFX_API_RETURN_OK || proxy == nullptr) {
             make_error_ = std::format("AMD FSR Frame Generation: its swap chain could not be made (code {})", made);
           } else {
             chain_.Attach(proxy);
@@ -819,7 +892,17 @@ class ProxyFrameGeneration12 {
       }
       make_seconds_ = std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count();
       making_.store(false);
-    });
+    };
+    making_.store(true);
+    // A full PC refuses the thread too, by an exception (std::system_error, or std::bad_alloc for its data): it would end the helper.
+    try {
+      if (test_start == 1) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+      maker_ = std::thread(make);
+    } catch (const std::exception&) {
+      making_.store(false);
+      out_of_memory_ = true;
+      WaitForMemory();
+    }
   }
 
   // Its orders: FSR's generation off (which waits for its presents), its contexts, the last reference; XeSS's GPU work done,
@@ -885,8 +968,8 @@ class ProxyFrameGeneration12 {
   UINT height_ = 0;
   DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
 
-  // The window, the proxy swap chain and what it was made for. Its maker writes the chain, the contexts, make_error_ and
-  // make_seconds_ (read after the join) and reads the chain_ settings, which wait for the join.
+  // The window, the proxy swap chain and what it was made for. Its maker writes the chain, the contexts, make_error_, out_of_memory_
+  // and make_seconds_ (read after the join) and reads the chain_ settings, which wait for the join.
   FgWindow window_;
   ComPtr<IDXGISwapChain4> chain_;
   UINT chain_width_ = 0;
@@ -901,6 +984,8 @@ class ProxyFrameGeneration12 {
   std::thread maker_;
   std::atomic<bool> making_ = false;
   std::string make_error_;
+  bool out_of_memory_ = false;                         // Windows had no memory for the last start
+  std::chrono::steady_clock::time_point next_make_{};  // after one: not made again before
   float make_seconds_ = 0.f;
 
 #if defined(RENODX_FSR_FG)
@@ -944,7 +1029,7 @@ class ProxyFrameGeneration12 {
   bool xefg_restarted_ = false;  // started again after one, not generating for long yet
   uint32_t xefg_most_ = 1;    // generated frames per rendered frame: the GPU's most (others than Intel's: 1)
   uint32_t xefg_frames_ = 1;  // as asked
-  uint32_t frame_limit_ = 0;  // Xe Low Latency's, rendered frames per second (0: none)
+  uint32_t frame_limit_ = 0;  // Xe Low Latency's, frames shown per second [Intel: XeLL developer guide, "XeSS-FG Support"] (0: none)
   uint32_t marked_frame_ = UINT32_MAX;  // the frame whose sleep and first markers were given
 #endif
 };

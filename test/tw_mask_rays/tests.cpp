@@ -32,6 +32,9 @@
 // is the last one [NV: donut ApplicationBase.cpp:54-68], and IDLE_AT frames in the helper lets its scene go: the same again; fault: every picture
 // is used), idle (the same; fault: NewScene is not told). Both with the rays' AO: its mean in the first picture that is used is the one of the
 // last, no history of the solid leaves in it [NV: RTXPT Sample.cpp:590 ResetAccumulation]; `start untold`: RT_DI_RESET is not told, must fail.
+// sides (gpu; two address modes on every card, so no micromaps: every ray as the CPU reads the mask, and each card with its two modes exchanged is
+// wrong on more than 2 % of its rays. RENODX_TW_NO_DXR12=1 asks the builds without a sampler heap. Its faults are helpers: 06920b428's without a
+// sampler heap reads a border on one side as clamped, six cards).
 // A second argument `fault`: the cell's planted fault, which must fail.
 #include "../no_dialogs.hpp"
 
@@ -155,6 +158,27 @@ constexpr std::array<Mask, CARDS> GRASS = [] {
     const float first = 0.3f + (0.065f * static_cast<float>(card));
     cards[card] = {.name = "R8 sawtooth, a grass card", .width = 2048, .height = 64, .cutoff = 0.05f + (0.09f * static_cast<float>(card)),
                    .uv = {first, 0.25f, first + (3.f * GRASS_PERIOD / 2048.f), 0.75f}, .period = GRASS_PERIOD};
+  }
+  return cards;
+}();
+
+// Cell sides: ten of the twelve pairs of two address modes (left out: mirror with clamp), U's first; one mask for all, read past each of its edges.
+constexpr std::array<Mask, CARDS> SIDES = [] {
+  constexpr std::array<std::pair<const char*, std::array<Address, 2>>, CARDS> PAIRS = {{
+      {"border, wrapped", {BORDER, WRAP}},
+      {"wrapped, border", {WRAP, BORDER}},
+      {"border, clamped", {BORDER, CLAMP}},
+      {"clamped, border", {CLAMP, BORDER}},
+      {"border, mirrored", {BORDER, MIRROR}},
+      {"mirrored, border", {MIRROR, BORDER}},
+      {"wrapped, clamped", {WRAP, CLAMP}},
+      {"clamped, wrapped", {CLAMP, WRAP}},
+      {"mirrored, wrapped", {MIRROR, WRAP}},
+      {"wrapped, mirrored", {WRAP, MIRROR}},
+  }};
+  std::array<Mask, CARDS> cards;
+  for (uint32_t card = 0; card < CARDS; ++card) {
+    cards[card] = {.name = PAIRS[card].first, .width = 256, .height = 512, .address_u = PAIRS[card].second[0], .address_v = PAIRS[card].second[1], .uv = {-0.75f, -0.75f, 1.75f, 1.75f}};
   }
   return cards;
 }();
@@ -392,14 +416,16 @@ int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 1 ? arguments[1] : "");
   const bool fault = argc > 2 && std::string_view(arguments[2]) == "fault";
   const bool untold = argc > 2 && std::string_view(arguments[2]) == "untold";
-  constexpr std::array<std::string_view, 13> CELLS = {"gpu", "cpu", "moving", "below", "still", "ramp", "rewrite", "waiting", "grass", "hundred", "late", "start", "idle"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end()) End("mask_rays.exe gpu | cpu | moving | below | still | ramp | rewrite | waiting | grass | hundred | late | start | idle [fault | untold]");
+  constexpr std::array<std::string_view, 14> CELLS = {"gpu", "cpu", "moving", "below", "still", "ramp", "rewrite", "waiting", "grass", "hundred", "late", "start", "idle", "sides"};
+  if (std::ranges::find(CELLS, cell) == CELLS.end()) End("mask_rays.exe gpu | cpu | moving | below | still | ramp | rewrite | waiting | grass | hundred | late | start | idle | sides [fault | untold]");
   const bool below = cell == "below";
   const bool moving = cell == "moving" || below;
   const bool ramp = cell == "ramp";
   const bool rewrite = cell == "rewrite";
   const bool late = cell == "late";
   const bool start = cell == "start" || cell == "idle";
+  const bool sides = cell == "sides";
+  if (sides && fault) End("cell sides has no planted fault here: an older helper is its fault");
   if (late && fault) End("cell late has no planted fault here: an older helper is its fault");
   if (below && fault) End("cell below has no planted fault here: a helper is its fault, whose cutoff_of gives the game's number as it is");
   const auto wall = [](uint32_t card) { return card % 2 == 0; };  // cell late
@@ -407,7 +433,7 @@ int main(int argc, char** arguments) {
   const bool grass = cell == "grass";
   const uint32_t bakes_from = waiting ? WAITING_FROM : BAKES_FROM;
   const uint32_t frames = waiting ? WAITING_FRAMES : (rewrite ? REWRITE_FRAMES : FRAMES);
-  std::array<Mask, CARDS> cards = grass ? GRASS : (ramp ? RAMP : MASKS);
+  std::array<Mask, CARDS> cards = grass ? GRASS : (ramp ? RAMP : (sides ? SIDES : MASKS));
   if (below) {
     for (uint32_t card = 0; card < CARDS; ++card) {
       if (!cards[card].kept_below) cards[card].cutoff = (card % 2 == 0) ? -0.25f : -0.f;
@@ -424,18 +450,18 @@ int main(int argc, char** arguments) {
 
   static hit::PageWriter writer;
   bridge_api::fill_trace.store([] { writer.Fill(); });
-  constexpr DWORD READY_MS = 180000;  // its pipelines take over a minute on a busy PC
+  constexpr DWORD READY_MS = 300000;  // against a hang only: its pipelines take minutes on a full PC
   bridge_api::first_answer_ms = READY_MS;
   if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true)) End("the bridge");
   auto& bridge = bridge_api::bridge;
   for (const ULONGLONG until = GetTickCount64() + READY_MS; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
-    if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 180 s");
+    if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 300 s");
   }
 
   std::vector<Made> made;
   std::vector<ComPtr<ID3D11ShaderResourceView>> views;
   for (const Mask& mask : cards) {
-    if ((ramp || grass) && !views.empty()) {  // one texture for all
+    if ((ramp || grass || sides) && !views.empty()) {  // one texture for all
       made.push_back(made.front());
       views.push_back(views.front());
       continue;
@@ -812,7 +838,7 @@ int main(int argc, char** arguments) {
       not_baked += failures;
     }
   }
-  bar(moving ? "no bakes" : "micromaps for all cards but the two with two address modes", baked == (moving ? 0u : ((ramp || grass) ? CARDS : CARDS - 2)) && not_baked == 0);
+  bar((moving || sides) ? "no bakes" : "micromaps for all cards but the two with two address modes", baked == ((moving || sides) ? 0u : ((ramp || grass) ? CARDS : CARDS - 2)) && not_baked == 0);
   if (below) {
     // No mask has a value below 0: each of these cards is whole, as the game keeps it.
     for (uint32_t card = 0; card < CARDS; ++card) {
@@ -902,8 +928,15 @@ int main(int argc, char** arguments) {
     std::printf("  CONTROL %s: %.1f %% wrong\n", what, 100. * share(judged.wrong, judged));
     bar("the control is seen", share(judged.wrong, judged) > CONTROL_WRONG);
   };
-  if (ramp) {
-    control("the ramp at the next card's cut-off", 0, cards[1], made[0].held[3]);
+  if (sides) {
+    for (uint32_t card = 0; card < CARDS; ++card) {
+      Mask turned = cards[card];
+      std::swap(turned.address_u, turned.address_v);
+      control(turned.name, card, turned, made[card].held[0]);
+    }
+  }
+  if (ramp) control("the ramp at the next card's cut-off", 0, cards[1], made[0].held[3]);
+  if (ramp || sides) {
     std::printf("%s: %s\n", arguments[1], (failed == 0 ? "PASS" : "FAIL"));
     writer.Reset();
     bridge_api::Shutdown();  // else its helper still has the log the next cell reads

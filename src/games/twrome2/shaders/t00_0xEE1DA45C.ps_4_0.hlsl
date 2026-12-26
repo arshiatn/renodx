@@ -170,7 +170,7 @@ void main(
   r0.y = dot(float3(-0.969299972,1.87600005,0.0416000001), r1.xyz);
   r0.z = dot(float3(0.0555999987,-0.203999996,1.05719995), r1.xyz);
 
-  // No clamp at 1: the target is R11G11B10F, and the output pass adds god rays and the fog of war before its own clamp.
+  // No clamp at 1: the target is a float one (the game's R11G11B10F, RGBA16F with the add-on), and the output pass adds god rays and the fog of war before its own clamp.
   o0.xyz = max(float3(0, 0, 0), r0.xyz);
   return;
 }

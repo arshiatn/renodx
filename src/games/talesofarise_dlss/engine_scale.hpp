@@ -419,4 +419,31 @@ class Finder {
   }
 };
 
+// The percentage at which Unreal draws an upscaler's input of `size` (NVIDIA's own answer for the mode; none: `scale`, 0-1, of
+// the output): it draws ceil(side x percentage / 100), one percentage for both sides, in buffers padded to 4 pixels, of
+// which the upscaler takes the view.
+// [NV: DLSS Programming Guide 3.2.1 (p. 10): a mode's own size; 3.2.2 (p. 12): the view as a sub-rectangle of a larger
+// buffer, the range a mode takes inclusive (Performance's starts at 1/2; XeSS-SR Developer Guide, Dynamic Input Resolution:
+// at most 3.0x): a scale rounds up, as Unreal does.]
+inline float RenderPercentage(const std::array<uint32_t, 2>& output, float scale, const std::optional<std::array<uint32_t, 2>>& size) {
+  if (!(scale < 1.f)) return 100.f;
+  // The scales, exclusive and inclusive, whose ceil is the size on both sides.
+  double lowest = 0;
+  double highest = 1;
+  double share = 0;
+  for (size_t side = 0; side < output.size(); ++side) {
+    const double length = output[side];
+    // A hundredth of a pixel: 2/3 in floats of 3840 is a hair above 2560.
+    const double wanted = (size ? (*size)[side] : std::max(std::ceil((length * scale) - 0.01), 1.0));
+    lowest = std::max(lowest, (wanted - 1) / length);
+    highest = std::min(highest, wanted / length);
+    share = std::max(share, wanted / length);
+  }
+  // No percentage gives both sides (1920x1080 Balanced: 1114x626): one side a pixel longer, none shorter.
+  if ((highest - lowest) * output[0] < 0.02) {
+    highest = share;
+  }
+  return static_cast<float>(50 * (lowest + highest));
+}
+
 }  // namespace talesofarise::engine_scale

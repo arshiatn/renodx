@@ -19,6 +19,7 @@
 // the pixel's surface, its sampled reservoir, stored.
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   SceneRayFlags();
   if (id.x >= width || id.y >= height) return;
   RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);

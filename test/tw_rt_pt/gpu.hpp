@@ -14,6 +14,7 @@
 #include <dxgi1_6.h>
 #include <windows.h>
 #include <wrl/client.h>
+#include <wrl/implements.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -26,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "../tw_changed_includes.hpp"
 #include "../tw_device.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
@@ -33,6 +35,8 @@
 namespace tw_rt_pt {
 
 using Microsoft::WRL::ComPtr;
+using tw_test::ChangedIncludes;
+using tw_test::TextChange;
 
 // A view of a resource: its format, a buffer's elements and stride, a texture's slices (0: a plain 2D texture).
 struct Bound {
@@ -161,23 +165,23 @@ class Gpu {
     return Buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   }
 
-  ComPtr<ID3D12Resource> Texture(uint32_t width, uint32_t height, DXGI_FORMAT format, uint16_t slices = 1) {
+  ComPtr<ID3D12Resource> Texture(uint32_t width, uint32_t height, DXGI_FORMAT format, uint16_t slices = 1, uint16_t mips = 1) {
     const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = slices, .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = slices, .MipLevels = mips, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
     ComPtr<ID3D12Resource> resource;
     device_->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
     return resource;
   }
 
-  // Tight rows into a texture's slice.
+  // Tight rows into a texture's slice (or subresource, where it has MIPs).
   void Fill(ID3D12Resource* target, uint32_t slice, const void* data, uint32_t texel_size) {
     const D3D12_RESOURCE_DESC desc = target->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
     uint64_t total = 0;
-    device_->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    device_->GetCopyableFootprints(&desc, slice, 1, 0, &footprint, nullptr, nullptr, &total);
     std::vector<uint8_t> rows(total);
-    const size_t row_size = desc.Width * texel_size;
-    for (uint32_t y = 0; y < desc.Height; ++y) {
+    const size_t row_size = size_t{footprint.Footprint.Width} * texel_size;
+    for (uint32_t y = 0; y < footprint.Footprint.Height; ++y) {
       std::memcpy(rows.data() + (size_t{y} * footprint.Footprint.RowPitch), static_cast<const uint8_t*>(data) + (y * row_size), row_size);
     }
     kept_.push_back(Upload(rows.data(), rows.size()));
@@ -231,7 +235,7 @@ class Gpu {
 
   // A compute shader as build.ps1 compiles the module's (-O3, 16-bit types, RTXDI's headers), its root signature one table of
   // what its reflection names.
-  bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel) {
+  bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel, const std::vector<TextChange>& changes = {}) {
     const bool micromaps = std::ranges::find(defines, MICROMAPS_DEFINE) != defines.end();
     const std::wstring wide_path(path.begin(), path.end());
     const std::wstring wide_include(include.begin(), include.end());
@@ -253,7 +257,8 @@ class Gpu {
     }
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
-    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes_.Get(), IID_PPV_ARGS(&result));
+    const ComPtr<ChangedIncludes> includes = Microsoft::WRL::Make<ChangedIncludes>(utils_.Get(), includes_.Get(), changes);
+    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
     if (FAILED(status)) {
@@ -398,7 +403,10 @@ class Gpu {
       desc.Texture2DArray = {.MipLevels = 1, .ArraySize = (resource != nullptr ? resource->GetDesc().DepthOrArraySize : 1u)};
     } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
       desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-      desc.TextureCube = {.MipLevels = 1};
+      desc.TextureCube = {.MipLevels = (resource != nullptr ? resource->GetDesc().MipLevels : 1u)};
+    } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBEARRAY) {
+      desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+      desc.TextureCubeArray = {.MipLevels = 1, .NumCubes = 1};
     }
     device_->CreateShaderResourceView(resource, &desc, handle);
   }

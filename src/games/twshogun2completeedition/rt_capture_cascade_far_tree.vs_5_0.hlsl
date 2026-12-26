@@ -19,7 +19,9 @@ cbuffer camera_VS_PS : register(b0)
 
 RtCascadeLeaf main(
   float4 v0 : POSITION0,
+  float4 v1 : NORMAL0,
   float2 v2 : TEXCOORD0,
+  float4 v3 : COLOR0,
   float4 v4 : TEXCOORD1,
   float4 v5 : TEXCOORD2)
 {

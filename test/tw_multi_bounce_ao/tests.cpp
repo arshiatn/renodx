@@ -1,5 +1,5 @@
 // Our AO on the game's ambient with no bounce traced (R-2385 W6, the add-on's side): rt_scene.hpp OnMultiBounceDraw itself on a
-// D3D11 device with ReShade's command list mocked, its conditions set in the modules it asks. And the one-time move of a saved
+// D3D11 device with ReShade's command list mocked, its conditions set in the modules it asks. And no row of the old
 // Ray-Traced Light Bounce Range. The patched shader's picture is test/tw_ambient_sites part 4's.
 //
 // The bars (written before the first run):
@@ -7,7 +7,7 @@
 //     ambient's place: t51 is a texel that reads (0, 1) at the draw, and empty after it (its finalize callback).
 //  2. Each of those not so, alone: t51 stays as it was, nothing to finalize.
 //  3. The texel is made once a device, and a destroyed device's end lets go every reference to it (its count as before the draw).
-//  4. A preset saved at exactly 50 m loses the row once; 30 m and 200 m stay; a 50 m saved after that stays.
+//  4. The old range has no row (since 12-25: PathTracedUnifiedRange, test/tw_saved_rows and tw_unified_paths), and nothing saved there reaches the rays.
 // tests.exe; exit 0 = every bar holds.
 #define RENODX_TW_TRACED_GI_FORM
 
@@ -189,20 +189,13 @@ int main() {
   const std::string global = renodx::utils::settings::global_name;
   const std::string key = "/RayTracedLightBounceRange";
   config = {{global + "-preset1" + key, "50"}, {global + "-preset2" + key, "30"}, {global + "-preset3" + key, "200"}};
-  const auto append = [] {
-    std::vector<renodx::utils::settings::Setting*> settings;
-    static rt::Sliders sliders;
-    static twattila::feature_settings::AaSliders aa;
-    rt::AppendSettings(&settings, &sliders, &aa);
-    const auto range = std::ranges::find(settings, std::string("RayTracedLightBounceRange"), &renodx::utils::settings::Setting::key);
-    return range != settings.end() && (*range)->default_value == 1000.f && (*range)->max == 1000.f;
-  };
-  const bool row_right = append();
-  Bar(4, row_right && !config.contains(global + "-preset1" + key) && config[global + "-preset2" + key] == "30" && config[global + "-preset3" + key] == "200",
-      "a saved 50 m goes to the new default (1000 m), 30 and 200 m stay");
-  config[global + "-preset1" + key] = "50";
-  append();
-  Bar(4, config[global + "-preset1" + key] == "50", "once: a 50 m saved after that stays");
+  std::vector<renodx::utils::settings::Setting*> settings;
+  static rt::Sliders sliders;
+  static twattila::feature_settings::AaSliders aa;
+  rt::AppendSettings(&settings, &sliders, &aa);
+  Bar(4, std::ranges::find(settings, std::string("RayTracedLightBounceRange"), &renodx::utils::settings::Setting::key) == settings.end()
+             && rt::SettingsOf(sliders, aa, 1.f).light_bounce_range == 1.0e6f,
+      "no row for the old range, the rays without limit");
 
   std::printf("%s: %d failed\n", failures == 0 ? "PASS" : "FAIL", failures);
   return failures == 0 ? 0 : 1;

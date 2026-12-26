@@ -14,10 +14,7 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SUN_LIGHT_HLSLI_
 
-// The direction to the point `uv` of the sun's disk around `centre`, evenly over it: rt_sun_pixel.hlsli's.
-float3 SunLightPoint(float3 centre, float2 uv) {
-  return (sun_cone > 0.f) ? normalize(centre + DiskPoint(centre, sun_cone, uv)) : centre;
-}
+#include "./rt_sun_point.hlsli"
 
 // What a pixel's sun rays take (their start: rt_camera.hlsli PixelSunStart).
 struct SunPixel {

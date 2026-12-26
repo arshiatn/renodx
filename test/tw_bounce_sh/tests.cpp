@@ -279,6 +279,27 @@ Texture Make(UINT width, UINT height, DXGI_FORMAT format, UINT levels = 1, UINT 
   return made;
 }
 
+// Gives the memory of what was released so far back: D3D11 keeps a released texture or buffer until a Flush, the driver until
+// the card has passed its last use. Without it every 4K scene, upload and readback stayed to the program's end (item 8: 57 GB
+// of commit).
+void FreeReleased() {
+  context->ClearState();  // the last draw's views and targets hold their textures; every draw and dispatch binds all it needs
+  const D3D11_QUERY_DESC desc = {D3D11_QUERY_EVENT, 0};
+  ComPtr<ID3D11Query> passed;
+  if (FAILED(device->CreateQuery(&desc, &passed))) {
+    std::printf("event query not made\n");
+    std::exit(4);
+  }
+  context->End(passed.Get());
+  context->Flush();
+  while (context->GetData(passed.Get(), nullptr, 0, 0) == S_FALSE) SwitchToThread();
+  context->Flush();
+  if (const double now = tw_test::PrivateGb(false); now > tw_test::MaxPrivateGb()) {
+    std::printf("stopped: %.1f GB of private memory (at most %.0f: RENODX_TW_TEST_MAX_PRIVATE_GB)\n", now, tw_test::MaxPrivateGb());
+    std::exit(4);
+  }
+}
+
 // A level's texels, 4 words each: floats (16-bit ones widened), integers as they are; other formats' bytes in the
 // first. Multisampled ones resolved first.
 std::vector<std::array<uint32_t, 4>> ReadBack(const Texture& from, UINT level = 0) {
@@ -325,11 +346,14 @@ std::vector<std::array<uint32_t, 4>> ReadBack(const Texture& from, UINT level = 
     }
   }
   context->Unmap(staging.Get(), 0);
+  staging.Reset(), source.Reset();
+  FreeReleased();
   return texels;
 }
 
 std::vector<std::array<float, 4>> ReadFloats(const Texture& from) {
   std::vector<std::array<float, 4>> floats;
+  floats.reserve(size_t{from.width} * from.height);
   for (const auto& texel : ReadBack(from)) {
     floats.push_back({std::bit_cast<float>(texel[0]), std::bit_cast<float>(texel[1]), std::bit_cast<float>(texel[2]),
                       std::bit_cast<float>(texel[3])});
@@ -638,7 +662,9 @@ void ResetHistory(Chain* chain) {
   chain->index = 0;
 }
 
-Chain MakeChain(const Scene& scene, UINT scale) {
+// `msaa`: with the multisampled G-buffer and output (2 GB at 4K).
+Chain MakeChain(const Scene& scene, UINT scale, bool msaa = false) {
+  FreeReleased();  // the chain before
   Chain chain = {.camera = scene.camera, .scale = scale};
   const UINT width = scene.camera.width;
   const UINT height = scene.camera.height;
@@ -652,9 +678,12 @@ Chain MakeChain(const Scene& scene, UINT scale) {
   chain.normal = Make(width, height, RGBA32, 1, 1, scene.normal.data());
   chain.colour = Make(width, height, RGBA32, 1, 1, scene.colour.data());
   chain.depth = Make(width, height, RGBA32, 1, 1, scene.depth.data());
-  chain.normal_ms = Multisampled(chain.normal);
-  chain.colour_ms = Multisampled(chain.colour);
-  chain.depth_ms = Multisampled(chain.depth);
+  if (msaa) {
+    chain.normal_ms = Multisampled(chain.normal);
+    chain.colour_ms = Multisampled(chain.colour);
+    chain.depth_ms = Multisampled(chain.depth);
+    chain.output_ms = Make(width, height, RGBA32, 1, SAMPLES);
+  }
   const UINT tw = chain.trace_width;
   const UINT th = chain.trace_height;
   chain.prepared_light = Make(tw, th, DXGI_FORMAT_R11G11B10_FLOAT, chain.levels);
@@ -672,7 +701,6 @@ Chain MakeChain(const Scene& scene, UINT scale) {
   chain.denoised_sh = Make(tw, th, RGBA16);
   chain.denoised_zonal = Make(tw, th, R16);
   chain.output = Make(width, height, RGBA32);
-  chain.output_ms = Make(width, height, RGBA32, 1, SAMPLES);
   chain.lb = {
       .strength = 1.f,
       .radius = 3.f,
@@ -986,6 +1014,7 @@ void main(uint index : SV_DispatchThreadID) {
 
 // At each of `normals` (the fields' frame): F0, c0, c1, m1 (Truth: Y(F0), the cosine-weighted Y above n's horizon).
 std::vector<Moments> Project(const Field& field, const std::vector<V3>& normals) {
+  FreeReleased();  // the field before
   std::vector<std::array<float, 4>> directions(field.direction.size());
   std::vector<std::array<float, 4>> radiance(field.direction.size());
   for (size_t k = 0; k < directions.size(); ++k) {
@@ -1148,7 +1177,7 @@ void RowOff(const Passes& before, const Passes& on, const std::array<std::vector
     std::vector<size_t> differing;
   };
   const auto run = [&](const Passes& passes, bool row, int msaa) {
-    Chain chain = MakeChain(scene, 2);
+    Chain chain = MakeChain(scene, 2, msaa != 0);
     chain.lb.checkerboard = 1.f, chain.lb.bounces = 0.5f, chain.lb.backface = 1.f;
     chain.lb.directional = row ? 1.f : 0.f;
     chain.sh = row;
@@ -1156,6 +1185,8 @@ void RowOff(const Passes& before, const Passes& on, const std::array<std::vector
       chain.lb.frame = static_cast<float>(frame);
       RunFrame(&chain, passes, true, msaa);
     }
+    // The compare reads none of its inputs.
+    chain.light = chain.normal = chain.colour = chain.depth = chain.normal_ms = chain.colour_ms = chain.depth_ms = {};
     return chain;
   };
   for (int msaa = 0; msaa <= 2; ++msaa) {
@@ -1610,7 +1641,7 @@ void FarGround(const Passes& on) {
   }
   for (int msaa = 1; msaa <= 2; ++msaa) {
     const Scene ground = LevelGround(WIDTH, HEIGHT, {0, 1, 0}, false);
-    Chain chain = MakeChain(ground, 2);
+    Chain chain = MakeChain(ground, 2, true);
     chain.lb.texel_centre = 1.f;
     GroundBounce(ground, &chain, true, 0);
     ApplyStep(chain, on, false, msaa);
@@ -2370,7 +2401,7 @@ void Bumpy(const Passes& on) {
     RunFrame(&single, on, true);
     const auto expected = ReadFloats(single.output);
     for (int msaa = 1; msaa <= 2; ++msaa) {
-      Chain chain = MakeChain(room, 2);
+      Chain chain = MakeChain(room, 2, true);
       chain.sh = true;
       chain.lb.directional = 1.f;
       RunFrame(&chain, on, true, msaa);
@@ -2512,14 +2543,21 @@ int main(int argc, char** argv) {
   const Passes on = MakePasses(on_code);
 
   if (timing) Timing(before, on);
-  if (items.find('1') != std::string::npos) RowOff(before, on, on_code);
-  if (items.find('2') != std::string::npos) FlatRoom(on);
-  if (items.find('3') != std::string::npos) UniformSky(on);
-  if (items.find('4') != std::string::npos) ChainChecks(on);
-  if (items.find('5') != std::string::npos) RewriteOrder(on);
-  if (items.find('6') != std::string::npos) Bumpy(on);
-  if (items.find('7') != std::string::npos) SteepNormals(on);
-  if (items.find('8') != std::string::npos) FarGround(on);
+  const auto item = [&](char name, const auto& run) {
+    if (items.find(name) == std::string::npos) return;
+    run();
+    FreeReleased();
+    std::printf("   memory after item %c: private bytes %.2f GB, peak %.2f GB\n", name, tw_test::PrivateGb(false), tw_test::PrivateGb(true));
+  };
+  item('1', [&] { RowOff(before, on, on_code); });
+  item('2', [&] { FlatRoom(on); });
+  item('3', [&] { UniformSky(on); });
+  item('4', [&] { ChainChecks(on); });
+  item('5', [&] { RewriteOrder(on); });
+  item('6', [&] { Bumpy(on); });
+  item('7', [&] { SteepNormals(on); });
+  item('8', [&] { FarGround(on); });
+  std::printf("\npeak private bytes %.2f GB\n", tw_test::PrivateGb(true));
   std::printf(failures == 0 ? "\nPASS\n" : "\n%d FAILED\n", failures);
   return failures;
 }

@@ -142,8 +142,9 @@ inline void AreaBound(ID3D11DeviceContext* native, float width, float height) {
   }
 }
 
-static bool OnCreateResource(reshade::api::device*, reshade::api::resource_desc& desc, reshade::api::subresource_data*, reshade::api::resource_usage) {
+static bool OnCreateResource(reshade::api::device* device, reshade::api::resource_desc& desc, reshade::api::subresource_data*, reshade::api::resource_usage) {
   if (made_size == GAME_SIZE || !IsMap(desc, GAME_SIZE)) return false;
+  if (device->get_api() != reshade::api::device_api::d3d11) return false;  // no rays there, and no hook sizes the viewports
   desc.texture.width = made_size;
   desc.texture.height = made_size;
   made_here = true;
@@ -235,9 +236,18 @@ static void OnBindScissorRects(reshade::api::command_list* cmd_list, uint32_t fi
 }
 
 // At the addon's attach, once its settings are read. With the rows off then, nothing is registered: no call of the game's
-// passes by here, and turning a row on needs a restart anyway (the maps are made at the game's start).
-static void Install() {
-  made_size = (row != 0.f) ? GAME_SIZE * 2 : ((smaller_row != 0.f) ? GAME_SIZE >> static_cast<uint32_t>(std::clamp(smaller_row, 1.f, 2.f)) : GAME_SIZE);
+// passes by here, and turning a row on needs a restart anyway (the maps are made at the game's start). `rays_cast_sun`: the
+// rays replace the maps' sun shadow at this start. Each row counts only where the page shows it: smaller maps would shadow
+// the whole scene without the rays, and larger ones would serve only water and lit effects under them.
+static void Install(bool rays_cast_sun) {
+  made_size = GAME_SIZE;
+  if (rays_cast_sun) {
+    if (smaller_row != 0.f) {
+      made_size = GAME_SIZE >> static_cast<uint32_t>(std::clamp(smaller_row, 1.f, 2.f));
+    }
+  } else if (row != 0.f) {
+    made_size = GAME_SIZE * 2;
+  }
   if (made_size == GAME_SIZE) return;
   reshade::register_event<reshade::addon_event::create_resource>(OnCreateResource);
   reshade::register_event<reshade::addon_event::init_resource>(OnInitResource);

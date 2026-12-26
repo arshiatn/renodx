@@ -614,8 +614,9 @@ GuidesVerdict JudgeGuides(const Scene& scene, ID3D11ComputeShader* shader, const
   return verdict;
 }
 
-// The sky cube's copy: texels off. `side` x `side` x 6 of `format` into a 512 x 512 x 6 R16G16B16A16F texture.
-size_t JudgeCopy(ID3D11ComputeShader* shader, DXGI_FORMAT format, UINT side) {
+// The sky cube's copy: texels off. `side` x `side` x 6 of `format` into a 512 x 512 x 6 R16G16B16A16F texture. `seen_kind`: what its alpha
+// holds, 0 and 1 themselves, 2 a texture's texel, another in every face.
+size_t JudgeCopy(ID3D11ComputeShader* shader, DXGI_FORMAT format, UINT side, UINT seen_kind) {
   constexpr UINT COPY_SIDE = 512;
   constexpr UINT FACES = 6;
   const bool blocks = format == DXGI_FORMAT_BC1_UNORM;
@@ -646,13 +647,28 @@ size_t JudgeCopy(ID3D11ComputeShader* shader, DXGI_FORMAT format, UINT side) {
   desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   ComPtr<ID3D11Texture2D> staging;
   Must(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()), "CreateTexture2D staging");
-  const std::array<UINT, 4> constants = {side, 0, 0, 0};
+  const auto seen_level = [](UINT x, UINT y, UINT face) { return static_cast<uint8_t>((40 * face) + ((x + (3 * y)) % 32) + 1); };
+  std::vector<uint8_t> seen_texels(size_t{side} * side * FACES);
+  std::array<D3D11_SUBRESOURCE_DATA, FACES> seen_initial;
+  for (UINT face = 0; face < FACES; ++face) {
+    uint8_t* of_face = seen_texels.data() + (size_t{face} * side * side);
+    for (UINT at = 0; at < side * side; ++at) of_face[at] = seen_level(at % side, at / side, face);
+    seen_initial[face] = {.pSysMem = of_face, .SysMemPitch = side};
+  }
+  const D3D11_TEXTURE2D_DESC seen_desc = {.Width = side, .Height = side, .MipLevels = 1, .ArraySize = FACES, .Format = DXGI_FORMAT_R8_UNORM,
+                                          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  ComPtr<ID3D11Texture2D> seen;
+  Must(device->CreateTexture2D(&seen_desc, seen_initial.data(), seen.GetAddressOf()), "CreateTexture2D seen");
+  ComPtr<ID3D11ShaderResourceView> seen_view;
+  Must(device->CreateShaderResourceView(seen.Get(), nullptr, seen_view.GetAddressOf()), "CreateShaderResourceView seen");
+  const std::array<UINT, 4> constants = {side, 0, 0, seen_kind};
   const ComPtr<ID3D11Buffer> buffer = MakeConstants(constants.data(), sizeof(constants));
   context->ClearState();
   constexpr Float4 UNTOUCHED = {7.f, 7.f, 7.f, 7.f};
   context->ClearUnorderedAccessViewFloat(copy_view.Get(), UNTOUCHED.data());
   context->CSSetShader(shader, nullptr, 0);
   context->CSSetShaderResources(0, 1, cube_view.GetAddressOf());
+  context->CSSetShaderResources(1, 1, seen_view.GetAddressOf());
   context->CSSetUnorderedAccessViews(0, 1, copy_view.GetAddressOf(), nullptr);
   context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
   context->Dispatch((side + 7) / 8, (side + 7) / 8, 1);
@@ -687,15 +703,18 @@ size_t JudgeCopy(ID3D11ComputeShader* shader, DXGI_FORMAT format, UINT side) {
             // D3D11.3 19.5.2: 1/255 for the ends' expansion, + 3 % of the ends' distance for the ones between.
             tolerance[channel] = 1.f / 255.f + 0.03f * std::abs(first - second);
           }
-          expected[3] = 1.f;
         } else if (x < side && y < side) {
           const uint32_t word = source[size_t(y) * side + x];
-          expected = {small_float(word & 0x7FFu, 6), small_float((word >> 11) & 0x7FFu, 6), small_float(word >> 22, 5), 1.f};
+          expected = {small_float(word & 0x7FFu, 6), small_float((word >> 11) & 0x7FFu, 6), small_float(word >> 22, 5), 0.f};
           for (float& value : expected) value = std::isnan(value) ? 0.f : value;
+        }
+        if (x < side && y < side) {
+          expected[3] = (seen_kind == 2) ? (seen_level(x, y, face) / 255.f) : static_cast<float>(seen_kind);
         }
         for (int channel = 0; channel < 4; ++channel) {
           const float got = XMConvertHalfToFloat(row[x][channel]);
-          const float allowed = (channel < 3) ? tolerance[channel] : 0.f;
+          const float half_step = ((seen_kind == 2) ? (1.f / 1024.f) : 0.f);  // of an R8 level in a half float
+          const float allowed = (channel < 3) ? tolerance[channel] : half_step;
           if (got != expected[channel] && !(std::abs(got - expected[channel]) <= allowed)) ++off;
         }
       }
@@ -768,13 +787,13 @@ int main(int argc, char** argv) {
         failures += right ? 0 : 1;
       }
     }
-    for (const std::string& name : {"copy", "copy.face", "copy.side"}) {
+    for (const std::string& name : {"copy", "copy.face", "copy.side", "copy.seen_one", "copy.seen_face"}) {
       const std::vector<char> code = ReadFile(our_folder + name + ".cso");
       ComPtr<ID3D11ComputeShader> shader;
       Must(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()), name);
-      const size_t battle = JudgeCopy(shader.Get(), DXGI_FORMAT_R11G11B10_FLOAT, 256);
-      const size_t odd = JudgeCopy(shader.Get(), DXGI_FORMAT_R11G11B10_FLOAT, 100);
-      const size_t campaign = JudgeCopy(shader.Get(), DXGI_FORMAT_BC1_UNORM, 512);
+      const size_t battle = JudgeCopy(shader.Get(), DXGI_FORMAT_R11G11B10_FLOAT, 256, 1);
+      const size_t odd = JudgeCopy(shader.Get(), DXGI_FORMAT_R11G11B10_FLOAT, 100, 2);
+      const size_t campaign = JudgeCopy(shader.Get(), DXGI_FORMAT_BC1_UNORM, 512, 0);
       const bool clean = battle + odd + campaign == 0;
       const bool right = clean == (name == "copy");
       std::printf("%s B4 %s: R11G11B10F 256 %zu off, 100 %zu off, BC1 512 %zu off%s\n", right ? "PASS" : "FAIL", name.c_str(), battle,

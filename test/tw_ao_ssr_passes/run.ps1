@@ -12,7 +12,7 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_ao_ssr_passes'
 $external = Join-Path $repairRoot 'external'
 if (-not $Include) { $Include = Join-Path $repairRoot 'build\twattila.include' }
-# Name, the part that must fail, file, the text (once in it), its replacement: the textures of the target's size, kept under Ray
+# Name, the part (and line) that must fail, file, the text (once in it), its replacement: the textures of the target's size, kept under Ray
 # Reconstruction, made again at each view's draw; the levels, then Exact Depth Samples, held on the whole depth, not on the view (a shader file: ao_bitmask built from it).
 $faults = @(
   @('T1', 8, 'ao_pass.hpp', 'const auto render_size = frame_history::RenderSize(target_desc.Width, target_desc.Height);',
@@ -20,7 +20,10 @@ $faults = @(
   @('T2', 8, 'ao_pass.hpp', 'if (had_targets && !runtime.own_targets) {', 'if (false) {'),
   @('T3', 8, 'ao_pass.hpp', 'std::max({objects.width, objects.main_size[0], ', 'std::max({objects.main_size[0], '),
   @('T4', 8, 'bitmask_ssao.hlsli', 'DepthLevelsBound(uint2(round(depth_size / AoViewScale())))', 'DepthLevelsBound(depth_size)', 'ao_bitmask'),
-  @('T5', 8, 'bitmask_ssao.hlsli', 'const int2 last = int2(levels.picture) - 1;', 'const int2 last = int2(depth_size) - 1;', 'ao_bitmask'))
+  @('T5', 8, 'bitmask_ssao.hlsli', 'const int2 last = int2(levels.picture) - 1;', 'const int2 last = int2(depth_size) - 1;', 'ao_bitmask'),
+  # The Light Bounce's own motion: the jitter's change the wrong way round; two of its views exchanged.
+  @('T6', '1 OWN', 'anti_aliasing.hpp', 'now.cameras->previous_jitter[0] - now.cameras->jitter[0]', 'now.cameras->jitter[0] - now.cameras->previous_jitter[0]'),
+  @('T7', '1 OWN', 'anti_aliasing.hpp', '{motion.redrawn, motion.drawn_motion, motion.drawn_depth}', '{motion.redrawn, motion.drawn_depth, motion.drawn_motion}'))
 $programs = @(if ($Mutants) { $faults } else { , @('', 0, '', '', '') })
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -85,3 +88,4 @@ try {
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
 }
+exit 0  # a planted fault ended its program with an error, as it must

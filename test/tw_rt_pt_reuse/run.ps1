@@ -3,7 +3,7 @@
 # -Bin, -Rtxdi, -Agility, -Out: as test\tw_rt_pt\run.ps1's. -Hard: the most seconds the card may take for a part. -Parts: which.
 # A part that needs longer ends by itself and is called again with a new ticket. After a change of a shader or a view: empty planes first.
 # -BuildOnly: the program only (in a build slot); -NoBuild: the tests with the program as it is.
-param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 180, [string[]]$Parts = @('bodies', 'truth', 'price', 'still', 'edge', 'walk', 'horse', 'walk_steady', 'horse_steady', 'one_motion', 'boost', 'lag', 'board', 'pairs', 'pair_still', 'pair_alone', 'pair_even', 'pair_above', 'pair_edge', 'pair_fresh', 'pair_walk', 'pair_horse', 'pair_walk_steady', 'pair_horse_steady'), [switch]$BuildOnly, [switch]$NoBuild)
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 180, [string[]]$Parts = @('bodies', 'truth', 'price', 'still', 'edge', 'walk', 'horse', 'walk_steady', 'horse_steady', 'one_motion', 'boost', 'lag', 'board', 'sky_walk', 'pairs', 'pair_still', 'pair_alone', 'pair_even', 'pair_above', 'pair_edge', 'pair_fresh', 'pair_walk', 'pair_horse', 'pair_walk_steady', 'pair_horse_steady'), [switch]$BuildOnly, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }

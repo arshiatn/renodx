@@ -11,7 +11,8 @@
 //   [1] the light: the farthest channel's |anew / stored - 1|, what is allowed for the stored point's place; the target: |traced /
 //       stored - 1|, and what is allowed for that place there
 //   [2] |the two ways' factors' product - 1|, the stored light, the pixel's rays into today's scene, into last frame's
-//   [3] the way back's receiver: its cosine toward the point, the point's vertex number; what [1].y would be with every hit met head on
+//   [3] the way back's receiver: its cosine toward the point, the point's vertex number; what [1].y would be with every hit met head on;
+//       the light anew over the stored one, by luminance
 //   [4] the new path: 1 there is one | 2 last frame's scene has it too | 4 it comes back from there | 8 [5].zw are known; surfaces, light
 //       and vertex number as above
 //   [5] the new path: its target after both ways against the one it has where it is, |after / before - 1|, and so its move's factor; its
@@ -195,6 +196,7 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       const float3 off = abs(pt_note_light - kept.radiance) / max(kept.radiance, 1.0e-20f);
       rows[1].x = max(off.x, max(off.y, off.z));
       rows[2].y = RTXDI_Luminance(kept.radiance);
+      rows[3].w = RTXDI_Luminance(pt_note_light) / max(rows[2].y, 1.0e-20f);
     }
     rows[1].y = allowed;
     rows[3].z = head_on;

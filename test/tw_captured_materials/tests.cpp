@@ -22,6 +22,17 @@
 // layouts  the game's input layouts as 32 recorded frames of its battles have them (RECORDED): their packed vectors are kept exactly, with any
 //        of them in another format, or gone, they are not; a draw with such a layout takes its writer's form, or the floor's.
 //        Faults: packed_name, packed_format, not_asked.
+// lost   the textures of a house's material went, and the walk saw it: its next draw is captured again as the same mesh (without RT_NEW_MESH: a helper
+//        without room for it keeps what stands). CONTROL: with its buffer gone it goes as a new one. Fault: another_mesh.
+// waits  the same house, gone again while another mesh waits for room: it is placed as it stands, and its record holds the material it is drawn with.
+//        Fault: waits_unheld.
+// moving  two flags, two units, a cart of three instances out of a dynamic vertex buffer and one more unit in one frame: the flags and the cart
+//        have a surface of their own, whose moving values are their own corners, the cart's instance after instance with its instances' words and
+//        rows; a unit, another flag and a cart behind a flag do not join it, a unit behind a unit does. A frame with one flag alone brings materials.
+//        A rope, five instances of a strip: a list's corners, instance after instance. Of 780 flags in a frame 768 have a surface, the others
+//        join as without the row. With a helper that takes compact draws a flag stays a capture; where the frame's vertices have no room for a
+//        whole one it is a compact draw without a surface. CONTROL: a unit is a compact draw by then. Faults: joins, flag_compact, flag_corners,
+//        cart_corners, cart_rows, flag_limit, flag_share.
 // full   more materials than the table has room for: the draws after them have record 0, whose colour map's word is 0xFFFF. Fault: black_record.
 // sail   a sail among the soldiers' draws is known by its pixel shader: thin, each side its own triangles (RT_THIN, RT_THIN_TWICE), in the
 //        scene by its G-buffer draw alone. CONTROL: the ships' tackle, the same vertex shader with another pixel shader, stays solid.
@@ -170,20 +181,21 @@ int main(int argc, char** arguments) {
   cmd_list.owner = &device_proxy;
   cmd_list.native = context;
 
-  const auto buffer_of = [&](UINT bind, std::span<const uint8_t> data) {
+  const auto buffer_of = [&](UINT bind, std::span<const uint8_t> data, bool dynamic = false) {
     ComPtr<ID3D11Buffer> buffer;
-    const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(data.size()), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind};
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(data.size()), .Usage = dynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT, .BindFlags = bind,
+                                    .CPUAccessFlags = dynamic ? D3D11_CPU_ACCESS_WRITE : 0u};
     const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data.data()};
     REQUIRE(SUCCEEDED(device->CreateBuffer(&desc, &initial, &buffer)));
     return buffer;
   };
   const auto bytes_of = [](const auto& values) { return std::span(reinterpret_cast<const uint8_t*>(values.data()), sizeof(values)); };
-  const auto object_of = [&](float number, UINT corners) {
+  const auto object_of = [&](float number, UINT corners, bool dynamic = false) {
     std::array<std::array<float, 4>, MOST_CORNERS> vertices = {};
     for (UINT corner = 0; corner < vertices.size(); ++corner) {
       vertices[corner] = {number * 100.f + static_cast<float>(corner % 3 == 1), static_cast<float>(corner % 3 == 2), static_cast<float>(corner / 3), number};
     }
-    return Object{.vertices = buffer_of(D3D11_BIND_VERTEX_BUFFER, bytes_of(vertices)), .number = number, .corners = corners};
+    return Object{.vertices = buffer_of(D3D11_BIND_VERTEX_BUFFER, bytes_of(vertices), dynamic), .number = number, .corners = corners};
   };
   const auto look_of = [&](D3D11_TEXTURE_ADDRESS_MODE address, uint32_t colour) {
     Look look = {.address = static_cast<uint32_t>(address)};
@@ -202,6 +214,10 @@ int main(int argc, char** arguments) {
   std::array<uint16_t, MOST_CORNERS> index_values = {};
   for (size_t index = 0; index < index_values.size(); ++index) index_values[index] = static_cast<uint16_t>(index);
   const auto indices = buffer_of(D3D11_BIND_INDEX_BUFFER, bytes_of(index_values));
+  // A band's triangles as a list: each shares two vertices with the one before.
+  std::array<uint16_t, MOST_CORNERS> band_values = {};
+  for (size_t index = 0; index < band_values.size(); ++index) band_values[index] = static_cast<uint16_t>((index / 3) + (index % 3));
+  const auto band_indices = buffer_of(D3D11_BIND_INDEX_BUFFER, bytes_of(band_values));
   const auto camera_buffer = buffer_of(D3D11_BIND_CONSTANT_BUFFER, bytes_of(std::array<float, 64>{}));  // the capture asks for one at Host::camera_slot
   const Object card = object_of(1.f, 6);
   const Object first_house = object_of(2.f, 36);
@@ -213,8 +229,15 @@ int main(int argc, char** arguments) {
   const Object hollow_house = object_of(8.f, 15);
   const Object exact_house = object_of(9.f, 21);
   const Object inexact_house = object_of(10.f, 27);
-  const Object sail = object_of(11.f, 33);
-  const Object tackle = object_of(12.f, 3);
+  // A frame's captures of theirs: 33, 24 and 6 x 3 corners, the units' 12 + 15 and 21.
+  const Object flag = object_of(11.f, 33);
+  const Object other_flag = object_of(12.f, 24);
+  const Object cart = object_of(13.f, 6, true);
+  const Object joining_unit = object_of(14.f, 15);
+  const Object last_unit = object_of(15.f, 21);
+  const Object rope = object_of(16.f, 7);
+  const Object sail = object_of(17.f, 33);
+  const Object tackle = object_of(18.f, 3);
   const Look wrapped = look_of(D3D11_TEXTURE_ADDRESS_WRAP, 0xFF102030u);
   const Look mirrored = look_of(D3D11_TEXTURE_ADDRESS_MIRROR, 0xFF405060u);
   const Look bordered = look_of(D3D11_TEXTURE_ADDRESS_BORDER, 0xFF708090u);
@@ -239,12 +262,12 @@ int main(int argc, char** arguments) {
       "void main(float4 p : POSITION, out float4 o : SV_Position, out float4 r[4] : TEXCOORD0) {"
       " o = 0.f; r[0] = float4(1.f, 0.f, 0.f, 0.f); r[1] = float4(0.f, 1.f, 0.f, 0.f); r[2] = float4(0.f, 0.f, 1.f, 0.f); r[3] = 0.f; }", "vs_5_0");
   const auto corner_values_code = Compile(
-      "void main(float4 p : POSITION, uint v : SV_VertexID, out float4 w : TEXCOORD0, out uint4 low : RT_VALUES0, out uint4 high : RT_VALUES1) {"
-      " w = float4(p.xyz, 1.f); low = uint4(asuint(p.w), v, 7u, 9u); high = asuint(p); }", "vs_5_0");
+      "void main(float4 p : POSITION, uint v : SV_VertexID, uint n : SV_InstanceID, out float4 w : TEXCOORD0, out uint4 low : RT_VALUES0, out uint4 high : RT_VALUES1) {"
+      " w = float4(p.xyz, 1.f); low = uint4(asuint(p.w), v, n, 9u); high = asuint(p); }", "vs_5_0");
   const auto row_values_code = Compile(
-      "void main(float4 p : POSITION, out float4 r[4] : TEXCOORD0, out uint4 values[4] : RT_VALUES0) {"
-      " r[0] = float4(1.f, 0.f, 0.f, 0.f); r[1] = float4(0.f, 1.f, 0.f, 0.f); r[2] = float4(0.f, 0.f, 1.f, 0.f); r[3] = 0.f;"
-      " for (uint i = 0u; i < 4u; ++i) values[i] = uint4(asuint(p.w), i, 0u, 0u); }", "vs_5_0");
+      "void main(float4 p : POSITION, uint n : SV_InstanceID, out float4 r[4] : TEXCOORD0, out uint4 values[4] : RT_VALUES0) {"
+      " r[0] = float4(1.f, 0.f, 0.f, 0.f); r[1] = float4(0.f, 1.f, 0.f, 0.f); r[2] = float4(0.f, 0.f, 1.f, 0.f); r[3] = float4(p.w, n, 0.f, 0.f);"
+      " for (uint i = 0u; i < 4u; ++i) values[i] = uint4(asuint(p.w), i, n, 0u); }", "vs_5_0");
   const auto code_of = [](const ComPtr<ID3DBlob>& blob) { return std::span(static_cast<const uint8_t*>(blob->GetBufferPointer()), blob->GetBufferSize()); };
   ComPtr<ID3D11VertexShader> vertex_shader;
   ComPtr<ID3D11InputLayout> layout;
@@ -300,15 +323,18 @@ int main(int argc, char** arguments) {
   }
 
   constexpr uint32_t HOUSE_SHADER = 0x57EA4ED0;
+  constexpr uint32_t FLAG_SHADER = 0x57EA4ED3;
   static constexpr std::array<uint32_t, 1> SAILS = {SAIL_WRITER};
-  const std::array<core::SceneShader, 4> shaders = {{
+  const std::array<core::SceneShader, 5> shaders = {{
       {.hash = HOUSE_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
       {.hash = 0x57EA4ED1, .capture_shader = code_of(capture_code), .dynamic = true, .sun_facing = true},
       {.hash = 0x57EA4ED2, .capture_shader = code_of(capture_code), .dynamic = true},
-      {.hash = 0x57EA4ED3, .capture_shader = code_of(capture_code), .dynamic = true, .thin_pixel_shaders = SAILS},
+      {.hash = FLAG_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .every_draw = true},
+      {.hash = 0x57EA4ED4, .capture_shader = code_of(capture_code), .dynamic = true, .thin_pixel_shaders = SAILS},
   }};
-  const std::array<material::ValuesShaders, 1> values = {{
+  const std::array<material::ValuesShaders, 2> values = {{
       {.hash = HOUSE_SHADER, .layout = material::Layout::RIGID, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
+      {.hash = FLAG_SHADER, .layout = material::Layout::CLOTH, .capture = code_of(corner_values_code)},
   }};
   material::surfaces.row = 1.f;
   material::surfaces.Install(values, __rt_surface_constants);
@@ -326,18 +352,19 @@ int main(int argc, char** arguments) {
   writers[4].shader_details.push_back({.shader_hash = SAIL_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
 
   const auto present = [] { core::Update({.sun_shadows = true, .reflections = true, .sprite_shadows = true}); };
+  bool target = false;  // the draws are G-buffer draws, else depth draws
   // One draw of `object` by shaders[`shader`], with `look` and writers[`writer`] or (null) the unknown writer: the captures it added.
-  // `target`: a G-buffer draw, else a depth draw.
-  const auto draw = [&](const Object& object, size_t shader, const Look* look, size_t writer = 1, ID3D11InputLayout* bound_layout = nullptr, bool target = false) {
+  const auto draw = [&](const Object& object, size_t shader, const Look* look, size_t writer = 1, ID3D11InputLayout* bound_layout = nullptr, UINT instances = 1,
+                        D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3D11Buffer* bound_indices = nullptr) {
     constexpr UINT STRIDE = 16;
     constexpr UINT OFFSET = 0;
     context->OMSetRenderTargets(target ? 1 : 0, colour.GetAddressOf(), depth.Get());
     context->VSSetShader(vertex_shader.Get(), nullptr, 0);
     context->VSSetConstantBuffers(0, 1, camera_buffer.GetAddressOf());
     context->IASetInputLayout(bound_layout != nullptr ? bound_layout : layout.Get());
-    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->IASetPrimitiveTopology(topology);
     context->IASetVertexBuffers(0, 1, object.vertices.GetAddressOf(), &STRIDE, &OFFSET);
-    context->IASetIndexBuffer(indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+    context->IASetIndexBuffer(bound_indices != nullptr ? bound_indices : indices.Get(), DXGI_FORMAT_R16_UINT, 0);
     if (look != nullptr) {
       context->PSSetShaderResources(0, 1, look->view.GetAddressOf());
       context->PSSetSamplers(0, 1, look->sampler.GetAddressOf());
@@ -350,13 +377,14 @@ int main(int argc, char** arguments) {
     const size_t before = captures();
     action::CommandContext<action::DrawIndexedArguments> command = {
         .cmd_list = &cmd_list,
-        .arguments = {.index_count = object.corners, .instance_count = 1, .first_index = 0, .vertex_offset = 0, .first_instance = 0},
+        .arguments = {.index_count = object.corners, .instance_count = instances, .first_index = 0, .vertex_offset = 0, .first_instance = 0},
         .bound_state_cache = &bound.handle};
     core::internal::Capture(command, shaders[shader]);
     context->ClearState();
     return captures() - before;
   };
   const auto trace = [&] {
+    runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
     core::Trace(context.Get(), nullptr, core::Camera{});
     const std::unique_lock lock(runtime.mutex);
     REQUIRE(runtime.traced_frame == runtime.frame);
@@ -375,27 +403,38 @@ int main(int argc, char** arguments) {
     const uint32_t record = material_of(word);
     return record < shared.rt_material_count ? material_data.materials[record].textures[MATERIAL_MAP_DIFFUSE] : 0u;
   };
-  // The corner values at the place the request names for `object`'s capture are its own, all of them, in their order.
+  // `count` rows of four words out of `buffer`, from its `first`th on.
+  const auto read_back = [&](ID3D11Buffer* buffer, UINT first, UINT count) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = count * 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Buffer> staging;
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&desc, nullptr, &staging)));
+    const D3D11_BOX box = {first * 16, 0, 0, (first + count) * 16, 1, 1};
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, buffer, 0, &box);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+    const std::span read(static_cast<const std::array<uint32_t, 4>*>(mapped.pData), count);
+    std::vector<std::array<uint32_t, 4>> rows(read.begin(), read.end());
+    context->Unmap(staging.Get(), 0);
+    return rows;
+  };
+  // The corner values of `capture` from `first` on are `object`'s own, all of them, in their order, instance after instance.
+  const auto values_own = [&](const Object& object, uint32_t capture, ID3D11Buffer* corner_values, uint32_t first, uint32_t instances) {
+    const uint32_t corners = object.corners * instances;
+    const auto rows = read_back(corner_values, first * 2, corners * 2);
+    uint32_t own = 0;
+    for (uint32_t corner = 0; corner < corners; ++corner) {
+      const auto& low = rows[size_t{corner} * 2];
+      own += (low[0] == std::bit_cast<uint32_t>(object.number) && low[1] == corner % object.corners && low[2] == corner / object.corners) ? 1u : 0u;
+    }
+    std::printf("  mesh %.0f: capture %u of %u, its values from corner %u on: %u of %u its own\n", object.number, capture, shared.rt_capture_count, first, own, corners);
+    return own == corners;
+  };
+  // Those at the place the request names for `object`'s capture.
   const auto corners_own = [&](const Object& object) {
     const uint32_t capture = capture_of(object);
     if (capture == shared.rt_capture_count) return false;
     const uint32_t first = shared.rt_capture_values[capture];
-    if (first == bridge_api::RT_NO_CORNERS) return false;
-    const D3D11_BUFFER_DESC desc = {.ByteWidth = object.corners * bridge_api::RT_VERTEX_VALUE_BYTES, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-    ComPtr<ID3D11Buffer> staging;
-    REQUIRE(SUCCEEDED(device->CreateBuffer(&desc, nullptr, &staging)));
-    const D3D11_BOX box = {first * bridge_api::RT_VERTEX_VALUE_BYTES, 0, 0, (first + object.corners) * bridge_api::RT_VERTEX_VALUE_BYTES, 1, 1};
-    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, material::surfaces.VertexValues(), 0, &box);
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
-    const std::span corners(static_cast<const std::array<uint32_t, 8>*>(mapped.pData), object.corners);
-    uint32_t own = 0;
-    for (uint32_t corner = 0; corner < corners.size(); ++corner) {
-      own += (corners[corner][0] == std::bit_cast<uint32_t>(object.number) && corners[corner][1] == corner) ? 1u : 0u;
-    }
-    context->Unmap(staging.Get(), 0);
-    std::printf("  mesh %.0f: capture %u of %u, its values from corner %u on: %u of %u its own\n", object.number, capture, shared.rt_capture_count, first, own, object.corners);
-    return own == object.corners;
+    return first != bridge_api::RT_NO_CORNERS && values_own(object, capture, material::surfaces.VertexValues(), first, 1);
   };
   const auto placement_of = [&](uint64_t key) {
     const auto end = shared.rt_placements + shared.rt_placement_count;
@@ -550,15 +589,162 @@ int main(int argc, char** arguments) {
 
   cell = "sail";
   present();
-  REQUIRE(draw(sail, 3, &wrapped, 4) == 0);  // its depth draw: thin things come in by their G-buffer draw
-  REQUIRE(draw(sail, 3, &wrapped, 4, nullptr, true) == 1);
+  REQUIRE(draw(sail, 4, &wrapped, 4) == 0);  // its depth draw: thin things come in by their G-buffer draw
+  target = true;
+  REQUIRE(draw(sail, 4, &wrapped, 4) == 1);
   REQUIRE(draw(card, 1, nullptr) == 1);  // between the two: under every_shader the tackle would join the sail's capture
-  REQUIRE(draw(tackle, 3, &wrapped, 0, nullptr, true) == 1);
+  REQUIRE(draw(tackle, 4, &wrapped, 0) == 1);
+  target = false;
   trace();
   REQUIRE(shared.rt_capture_count == 3);
   constexpr uint32_t SHEET = bridge_api::RT_THIN | bridge_api::RT_THIN_TWICE;
   Bar("the sail is thin, each side its own triangles", (shared.rt_captures[capture_of(sail)].flags & SHEET) == SHEET);
   Bar("CONTROL: the tackle is solid", (shared.rt_captures[capture_of(tackle)].flags & SHEET) == 0u);
+
+  cell = "lost";
+  present();
+  pages.ReleaseAll();
+  {
+    const std::unique_lock lock(runtime.mutex);
+    core::internal::KeepMasks();
+  }
+  REQUIRE(draw(second_house, 0, &wrapped) == 1);
+  trace();
+  Bar("captured again as the same mesh", (shared.rt_captures[capture_of(second_house)].flags & bridge_api::RT_NEW_MESH) == 0u);
+  present();
+  for (void* listener : event_lists[static_cast<size_t>(api_event::destroy_resource)]) {
+    reinterpret_cast<reshade::addon_event_traits<api_event::destroy_resource>::decl>(listener)(&device_proxy, {reinterpret_cast<uintptr_t>(second_house.vertices.Get())});
+  }
+  REQUIRE(draw(second_house, 0, &wrapped) == 1);
+  trace();
+  Bar("CONTROL: with its buffer gone as a new one", (shared.rt_captures[capture_of(second_house)].flags & bridge_api::RT_NEW_MESH) != 0u);
+
+  cell = "waits";
+  present();
+  {
+    const std::unique_lock lock(runtime.mutex);
+    auto& house = runtime.known.at(second_key);
+    house.gone = true;
+    house.captured_again = false;
+    house.reshaped = true;
+    runtime.waiting[1] = {.first_frame = runtime.frame, .last_frame = runtime.frame, .triangles = 1};
+  }
+  REQUIRE(draw(second_house, 0, &bordered) == 0);
+  trace();
+  REQUIRE(placement_of(second_key) != nullptr);
+  Bar("placed with its draw's material, which its record holds", colour_map_of(placement_of(second_key)->surface) == bordered.Word() && holds(material_of(placement_of(second_key)->surface)));
+
+  cell = "moving";
+  // The one capture with `object`'s corners `instances` times over has a surface of what moves, with `look`'s colour map, whose corners are its own.
+  const auto moving_own = [&](const Object& object, const Look& look, uint32_t instances) {
+    const auto end = shared.rt_captures + shared.rt_capture_count;
+    const auto capture = static_cast<uint32_t>(std::ranges::find(shared.rt_captures, end, object.corners * instances, &bridge_api::RtCapture::vertex_count) - shared.rt_captures);
+    if (capture == shared.rt_capture_count) return false;
+    const uint32_t number = shared.rt_capture_surfaces[capture];
+    if (number <= bridge_api::RT_SURFACES || number - bridge_api::RT_SURFACES > shared.rt_moving_surface_count) return false;
+    const bridge_api::RtSurface& surface = material_data.surfaces[number - 1];
+    return surface.instance_corners == object.corners && surface.material < shared.rt_material_count
+           && material_data.materials[surface.material].textures[MATERIAL_MAP_DIFFUSE] == look.Word()
+           && values_own(object, capture, material::surfaces.MovingValues(), surface.first_value, instances);
+  };
+  present();
+  REQUIRE(draw(flag, 3, &wrapped) == 1);
+  Bar("a unit behind a flag does not join it", draw(unit, 2, nullptr) == 1);
+  Bar("CONTROL: a unit behind a unit does", draw(joining_unit, 2, nullptr) == 0);
+  size_t own_captures = draw(other_flag, 3, &mirrored);
+  own_captures += draw(cart, 0, &bordered, 1, nullptr, 3);
+  Bar("nor does another flag, nor a cart", own_captures == 2);
+  REQUIRE(draw(last_unit, 2, nullptr) == 1);
+  trace();
+  Bar("the first flag has its own surface, material and corners", moving_own(flag, wrapped, 1));
+  Bar("so has the second", moving_own(other_flag, mirrored, 1));
+  Bar("so has the cart, for its three instances", moving_own(cart, bordered, 3));
+  const uint32_t unit_capture = capture_of(last_unit);
+  Bar("the unit has none", unit_capture != shared.rt_capture_count && shared.rt_capture_surfaces[unit_capture] == 0u && shared.rt_capture_values[unit_capture] == bridge_api::RT_NO_CORNERS);
+  bool rows_own = false;
+  const auto captures_end = shared.rt_captures + shared.rt_capture_count;
+  if (const auto capture = std::ranges::find(shared.rt_captures, captures_end, cart.corners * 3, &bridge_api::RtCapture::vertex_count); capture != captures_end) {
+    if (const uint32_t first = shared.rt_capture_values[capture - shared.rt_captures]; first != bridge_api::RT_NO_CORNERS) {
+      const auto words = read_back(material::surfaces.InstanceValues(), first * 4, 12);
+      const auto rows = read_back(runtime.objects.captured.Get(), capture->first_vertex + capture->vertex_count, 12);
+      rows_own = true;
+      for (uint32_t instance = 0; instance < 3; ++instance) {
+        rows_own = rows_own && words[instance * 4] == std::array{std::bit_cast<uint32_t>(cart.number), 0u, instance, 0u}
+                   && rows[(instance * 4) + 3] == std::array{std::bit_cast<uint32_t>(cart.number), std::bit_cast<uint32_t>(static_cast<float>(instance)), 0u, 0u};
+      }
+    }
+  }
+  Bar("the cart's instances have their own words, and their rows behind its corners", rows_own);
+
+  present();
+  REQUIRE(draw(flag, 3, &wrapped) == 1);
+  trace();
+  Bar("a flag alone brings materials", shared.rt_surface_count == 0 && shared.rt_moving_surface_count == 1 && moving_own(flag, wrapped, 1));
+
+  // As the game draws its ropes: instances of one strip.
+  present();
+  constexpr uint32_t ROPES = 5;
+  const uint32_t rope_corners = (rope.corners - 2) * 3;
+  REQUIRE(draw(rope, 3, &wrapped, 1, nullptr, ROPES, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP) == 1);
+  trace();
+  const auto rope_values = read_back(material::surfaces.MovingValues(), 0, rope_corners * ROPES * 2);
+  uint32_t rope_own = 0;
+  for (uint32_t corner = 0; corner < rope_corners * ROPES; ++corner) {
+    const auto& low = rope_values[size_t{corner} * 2];
+    const uint32_t triangle = (corner % rope_corners) / 3;
+    rope_own += (low[0] == std::bit_cast<uint32_t>(rope.number) && low[1] - triangle < 3 && low[2] == corner / rope_corners) ? 1u : 0u;
+  }
+  std::printf("  the rope: %u captures, %u surfaces, %u of %u corners in their place\n", shared.rt_capture_count, shared.rt_moving_surface_count, rope_own, rope_corners * ROPES);
+  Bar("a rope's instances have their own corners, a strip's as a list's", rope_own == rope_corners * ROPES && shared.rt_captures[0].vertex_count == rope_corners * ROPES
+                                                                             && shared.rt_capture_surfaces[0] == bridge_api::RT_SURFACES + 1
+                                                                             && material_data.surfaces[bridge_api::RT_SURFACES].instance_corners == rope_corners);
+
+  present();
+  constexpr uint32_t FLAGS = 780;
+  constexpr uint32_t FLAGS_FIT = bridge_api::RT_CAPTURES / 4 * 3;
+  uint32_t flag_captures = 0;
+  for (uint32_t drawn = 0; drawn < FLAGS; ++drawn) flag_captures += static_cast<uint32_t>(draw(flag, 3, &wrapped));
+  trace();
+  Bar("780 flags: 768 captures with a surface, the others joined in one without", flag_captures == FLAGS_FIT + 1 && shared.rt_capture_count == FLAGS_FIT + 1 && shared.rt_moving_surface_count == FLAGS_FIT
+                                                                                      && shared.rt_capture_surfaces[FLAGS_FIT - 1] == bridge_api::RT_SURFACES + FLAGS_FIT && shared.rt_capture_surfaces[FLAGS_FIT] == 0u
+                                                                                      && shared.rt_captures[FLAGS_FIT].vertex_count == (FLAGS - FLAGS_FIT) * flag.corners);
+
+  // The unit's cluster set is made on a worker, some frames after its first draw; the flag's would be too.
+  std::vector<uint8_t> cluster_data(bridge_api::RT_CLUSTER_DATA_BYTES);
+  bridge.cluster_data = cluster_data.data();
+  shared.rt_compact_ok = 1;
+  for (uint32_t frame = 0; frame < 400 && (frame == 0 || shared.rt_compact_count == 0); ++frame) {
+    present();
+    draw(flag, 3, &wrapped);
+    draw(unit, 2, nullptr);
+    trace();
+    Sleep(5);
+  }
+  // Its own set once more, should it have been the later one.
+  for (uint32_t frame = 0; frame < 20; ++frame) {
+    present();
+    draw(flag, 3, &wrapped);
+    draw(unit, 2, nullptr);
+    trace();
+    Sleep(5);
+  }
+  Bar("CONTROL: the unit is a compact draw", shared.rt_compact_count == 1 && shared.rt_compact[0].instances == 1);
+  Bar("the flag stays a capture with its surface", shared.rt_capture_count == 1 && moving_own(flag, wrapped, 1));
+  // Room for the unit's 12 vertices and 28 more: not for the flag's 33 corners, but for the 13 vertices of its band.
+  for (uint32_t frame = 0; frame < 400 && (frame == 0 || shared.rt_compact_count < 2); ++frame) {
+    present();
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.dynamic_vertices = core::internal::MAX_DYNAMIC_VERTICES - 40;
+    }
+    draw(unit, 2, nullptr);
+    draw(flag, 3, &wrapped, 1, nullptr, 1, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, band_indices.Get());
+    trace();
+    Sleep(5);
+  }
+  Bar("a flag without room for its whole triangles is a compact draw", shared.rt_compact_count == 2 && shared.rt_capture_count == 0 && shared.rt_moving_surface_count == 0);
+  shared.rt_compact_ok = 0;
+  bridge.cluster_data = nullptr;
 
   cell = "full";
   if (asked_cell.empty() || asked_cell == cell) {
@@ -573,6 +759,7 @@ int main(int argc, char** arguments) {
     }
     uint32_t most = 0;
     uint32_t last = 0;
+    std::array<uint32_t, 16> materials = {};  // the first draw's with each pair of address modes
     for (uint32_t index = 0; index <= bridge_api::RT_MATERIALS; ++index) {
       static Look look;
       if (index % samplers.size() == 0) {
@@ -585,9 +772,19 @@ int main(int argc, char** arguments) {
       REQUIRE(taken.number != 0);
       most = std::max(most, taken.material);
       last = taken.material;
+      if (index < materials.size()) {
+        materials[index] = taken.material;
+      }
     }
     const auto records = surfaces.Request().materials;
     std::printf("  %zu records, the last draw's %u\n", records.size(), last);
+    // As the helper's sampler heap has them: U's mode in the low two bits, D3D's number less one.
+    bool own_modes = true;
+    for (uint32_t index = 0; index < materials.size(); ++index) {
+      const uint32_t pair = (static_cast<uint32_t>(MODES[index % 4]) - 1) | ((static_cast<uint32_t>(MODES[index / 4]) - 1) << 2);
+      own_modes = own_modes && ((records[materials[index]].textures[MATERIAL_MAP_DIFFUSE] >> MATERIAL_ADDRESS_SHIFT) & (MATERIAL_SAMPLERS - 1)) == pair;
+    }
+    Bar("a material says its sampler's own modes, U's and V's", own_modes);
     Bar("the table is full", records.size() == bridge_api::RT_MATERIALS && most == bridge_api::RT_MATERIALS - 1);
     Bar("a draw after that has record 0: the floor in a hit's colour without textures", last == 0 && records[0].form == MATERIAL_KIND_FLOOR && records[0].textures[MATERIAL_MAP_DIFFUSE] == 0xFFFFu);
     context->ClearState();

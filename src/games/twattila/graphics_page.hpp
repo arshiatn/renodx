@@ -12,6 +12,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -96,8 +97,9 @@ struct Texts {
       "While the upscaler renders below 100%, ambient occlusion, Light Bounce, reflections and shadow softness\n"
       "keep their 100% detail. Looks better, can cost some performance.";
   const char* dlss_preset_tooltip =
-      "NVIDIA's models: K the first transformer, M the second, L the sharpest (default).\n"
-      "NVIDIA's: K at DLAA, Quality and Balanced, M at Performance, L at Ultra Performance.";
+      "K: the fastest. M: sharper, a little slower. L (default): the sharpest, the slowest.\n"
+      "RTX 20 / 30: M takes about twice as long as K, L nearly three times.\n"
+      "NVIDIA's: K at 100%, Quality and Balanced, M at Performance, L at Ultra Performance.";
   const char* reflections_tooltip =
       "Reflections on water, armour and metal. Need in-game Screen Space Reflections on.\n"
       "Game's SSR: the original. FidelityFX SSSR: AMD's hierarchical ray march, exact, no gaps, reaching\n"
@@ -111,11 +113,9 @@ struct Texts {
 
 inline constexpr Texts ATTILA_TEXTS = {
     .aa_labels = {"Off", "SMAA", "CMAA2", "SMAA T2x", "TAA", "DLSS", "FSR", "XeSS"},
-    .aa_tooltip = "Smooths jagged edges. Turn the in-game anti-aliasing off.\n"
-                  "SMAA: catches more edges. CMAA2: sharper, keeps more fine detail.\n"
-                  "SMAA T2x: SMAA with two frames blended. TAA: blends frames, best on grass, softer.\n"
-                  "DLSS: NVIDIA's (RTX), the best. FSR: AMD's, FSR 4 on Radeon RX 6000 and newer, else 3.1. XeSS: Intel's, any GPU.\n"
-                  "Every ray-traced effect needs an upscaler. Needs renodx-tw-dlaa64.exe and its DLLs in the game folder.",
+    .aa_tooltip = "Smooths jagged edges; turn the in-game anti-aliasing off. SMAA, CMAA2: sharp. SMAA T2x, TAA: steadier, softer.\n"
+                  "Upscalers: DLSS (NVIDIA RTX, the best), FSR (AMD's, any GPU; FSR 4 from Radeon RX 6000 on), XeSS (Intel's, any GPU).\n"
+                  "Every ray-traced effect needs an upscaler. Upscalers need renodx-tw-dlaa64.exe and its DLLs in the game folder.",
     .reset_tooltip = "Everything on this page but Anti-Aliasing and Upscaling back to the game's: its SSAO, SSR and water.\n"
                      "The rest at its default.",
     .no_rays_tooltip = "Bend Screen-Space Shadows (Length 480), FidelityFX SSSR, GT-VBAO and GT-VBGI at their Recommended\n"
@@ -207,6 +207,8 @@ struct Bindings {
   bool river_mirror = false;
   // The host keeps placed meshes (rt_core.hpp Host::keep_placed) and says which move: Keep Buildings and Trees Out of View's row.
   bool keep_seen_casters = false;
+  // RT/PT Quality's row (rays_preset.hpp LEVEL_TABLES); the add-on calls RunLevelRule at each present and says when a slot changed.
+  bool quality_levels = false;
   const Texts* texts = &ATTILA_TEXTS;
   std::span<const int> aa_methods = ALL_AA_METHODS;  // ascending
   // The status line under the anti-aliasing with any upscaler; null: the helper's (DLSS, FSR, XeSS).
@@ -271,10 +273,23 @@ struct Bindings {
 enum AoMethod : int { AO_GAME, AO_GTVBAO, AO_RAYS, AO_PATHS };
 enum ShadowMethod : int { SHADOW_GAME, SHADOW_SCREEN, SHADOW_RAYS };
 enum GiMethod : int { GI_OFF, GI_GTVBGI, GI_RAYS, GI_PATHS, GI_UNIFIED };  // from GI_PATHS on: paths
+// The first of them the helper's paths trace (rt_scene.hpp PathsTraced).
+#if defined(RENODX_TW_TRACED_GI_FORM)
+constexpr int GI_FIRST_PATHS = GI_RAYS;
+#else
+constexpr int GI_FIRST_PATHS = GI_PATHS;
+#endif
 enum ReflectionMethod : int { REFLECTION_GAME, REFLECTION_HIERARCHICAL, REFLECTION_AMD, REFLECTION_RAYS };
 
 inline int AoMethodOf(const Bindings& b) {
-  if (b.has_path_ambient && b.rt->path_ambient != 0.f && b.rt->light_bounce == 2.f && *b.light_bounce_strength > 0.f) return AO_PATHS;
+  const bool brings_sky = b.has_path_ambient && rt_scene::PathsBringSky(*b.rt) && *b.light_bounce_strength > 0.f;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Without an upscaler no ray runs, and with another mod's sun shader the game's ambient stays (rt_scene.hpp SettingsOf): the
+  // method below draws, and its slider stays the player's.
+  if (brings_sky && feature_settings::Upscaling(*b.aa) && !screen_space_shadows::AmbientNotAsExpected()) return AO_PATHS;
+#else
+  if (brings_sky) return AO_PATHS;
+#endif
   if (b.rt->ambient_occlusion != 0.f) return AO_RAYS;
   return (*b.ssao_mode >= 1.f) ? AO_GTVBAO : AO_GAME;
 }
@@ -298,14 +313,20 @@ inline int ReflectionMethodOf(const Bindings& b) {
 // The choices write what the method needs. Path-traced AO is Global Illumination's paths bringing the sky's light: it
 // turns them on, and leaving them falls back to ray-traced AO (the game's ambient would come back with no AO on it).
 // ReSTIR PT brings the sky's light itself: it sets path-traced AO, and another AO method ends it (ReSTIR GI then).
+// Attila 64 has no row for it: every traced Global Illumination brings the sky, the AO slider is greyed meanwhile, and an AO method
+// picked while no ray runs leaves the saved ReSTIR PT alone.
 inline void ChooseAo(const Bindings& b, int method) {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  Values values;
+#else
   Values values = {{"RayTracedPathAmbient", (method == AO_PATHS) ? 1.f : 0.f}};
+  if (b.unified && method != AO_PATHS) values.emplace_back("PathTracedUnified", 0.f);
+#endif
   // Without the add-on's GT-VBAO gate the rays' methods turn GT-VBAO off.
   if (method == AO_GAME || method == AO_GTVBAO || (method >= AO_RAYS && !b.rays_replace_ao)) values.emplace_back("ssao_mode", (method == AO_GTVBAO) ? 1.f : 0.f);
   values.emplace_back("RayTracedAmbientOcclusion", (method == AO_RAYS) ? 1.f : 0.f);
-  if (b.unified && method != AO_PATHS) values.emplace_back("PathTracedUnified", 0.f);
   if (method == AO_PATHS) {
-    values.emplace_back("RayTracedLightBounce", 2.f);
+    if (GiMethodOf(b) < GI_FIRST_PATHS) values.emplace_back("RayTracedLightBounce", 2.f);
     values.emplace_back("light_bounce_strength", std::max(*b.light_bounce_strength, 1.f));
   }
   renodx::utils::settings::UpdateSettings(values);
@@ -319,12 +340,15 @@ inline void ChooseShadows(int method) {
 }
 
 inline void ChooseGi(const Bindings& b, int method) {
-  const bool leaves_paths = AoMethodOf(b) == AO_PATHS && method < GI_PATHS;
+#if !defined(RENODX_TW_TRACED_GI_FORM)
+  const bool leaves_paths = AoMethodOf(b) == AO_PATHS && method < GI_FIRST_PATHS;
+#endif
   Values values = {
       {"light_bounce_strength", (method == GI_OFF) ? 0.f : std::max(*b.light_bounce_strength, 1.f)},
       {"RayTracedLightBounce", (method >= GI_RAYS) ? static_cast<float>(std::min<int>(method, GI_PATHS) - GI_GTVBGI) : 0.f},
   };
   if (b.unified) values.emplace_back("PathTracedUnified", (method == GI_UNIFIED) ? 1.f : 0.f);
+#if !defined(RENODX_TW_TRACED_GI_FORM)
   if (method == GI_UNIFIED) {
     values.emplace_back("RayTracedPathAmbient", 1.f);
     values.emplace_back("RayTracedAmbientOcclusion", 0.f);
@@ -333,6 +357,7 @@ inline void ChooseGi(const Bindings& b, int method) {
     values.emplace_back("RayTracedPathAmbient", 0.f);
     values.emplace_back("RayTracedAmbientOcclusion", 1.f);
   }
+#endif
   renodx::utils::settings::UpdateSettings(values);
 }
 
@@ -340,6 +365,194 @@ inline void ChooseReflections(int method) {
   Values values = {{"RayTracedReflections", (method == REFLECTION_RAYS) ? 1.f : 0.f}};
   if (method != REFLECTION_RAYS) values.emplace_back("ssr_hierarchical", static_cast<float>(method));
   renodx::utils::settings::UpdateSettings(values);
+}
+
+constexpr const char* LEVEL_KEY = "RayTracingQuality";             // the level last chosen (QualityLevel); Custom is never saved
+constexpr const char* LEVEL_TABLE_KEY = "RayTracingQualityTable";  // the table its rows were written with; 0: no key yet
+constexpr const char* LEVEL_REFLECTIONS_KEY = "RayTracingQualityReflections";  // 1 at Low: it took the ray-traced reflections
+
+// RT/PT Quality's three saved rows, and what RunLevelRule needs. All of it on the present's thread, as the page.
+struct LevelState {
+  float chosen = LEVEL_NONE;
+  float table = 0.f;
+  float took_reflections = 0.f;
+  bool rule_due = true;  // at the start and after each change of slot
+  std::optional<Bindings> page;
+
+  [[nodiscard]] int Chosen() const { return static_cast<int>(chosen); }
+};
+static LevelState level_state;
+
+// Whether a row stands as `level` writes it. One the game or the card lacks is not asked. Ray Reconstruction: both of its steps are
+// on, and at Low it is ReSTIR PT's to have (WriteLevel). Reflections at Low alone: above it their method is the player's.
+inline bool FitsRow(const Bindings& b, const LevelRow& row, int level) {
+  const Setting* setting = renodx::utils::settings::FindSetting(std::string(row.key));
+  if (setting == nullptr) return true;
+  const float wanted = row.values[level - 1];
+  if (row.key == RECONSTRUCTION_ROW) {
+    return !dlaa_bridge::OnNvidia() || (wanted == 0.f && GiMethodOf(b) == GI_UNIFIED) || (wanted != 0.f) == (setting->GetValue() != 0.f);
+  }
+  return (row.key == REFLECTIONS_ROW && level != LEVEL_LOW) || setting->GetValue() == wanted;
+}
+
+// Whether the settings stand as `level` of `table` writes them.
+inline bool FitsLevel(const Bindings& b, const LevelTable& table, int level) {
+  return std::ranges::all_of(table.rows, [&](const LevelRow& row) { return FitsRow(b, row, level); });
+}
+
+// The newest table's rows for `level`, the level and the table's number.
+inline void WriteLevel(const Bindings& b, int level) {
+  const bool leaves_low = level_state.Chosen() == LEVEL_LOW && level != LEVEL_LOW;
+  Values values;
+  for (const LevelRow& row : LEVEL_TABLES.front().rows) {
+    const float value = row.values[level - 1];
+    if (row.key == RECONSTRUCTION_ROW) {
+      if (!dlaa_bridge::OnNvidia()) continue;
+      // ReSTIR PT takes neither the half-size bounce nor the cheaper sun rays, all that Low saves without Ray Reconstruction, and
+      // NRD at full size costs more than it.
+      if (value == 0.f && GiMethodOf(b) != GI_UNIFIED) {
+        values.emplace_back(row.key, 0.f);
+      } else if (b.aa->ray_reconstruction == 0.f) {
+        values.emplace_back(row.key, 2.f);
+      }
+    } else if (row.key == REFLECTIONS_ROW) {
+      if (level == LEVEL_LOW && ReflectionMethodOf(b) == REFLECTION_RAYS) {
+        ChooseReflections(REFLECTION_HIERARCHICAL);
+        values.emplace_back(LEVEL_REFLECTIONS_KEY, 1.f);
+      } else if (leaves_low) {
+        if (level_state.took_reflections != 0.f) {
+          ChooseReflections(REFLECTION_RAYS);
+        }
+        values.emplace_back(LEVEL_REFLECTIONS_KEY, 0.f);
+      }
+    } else {
+      values.emplace_back(row.key, value);
+    }
+  }
+  values.emplace_back(LEVEL_KEY, static_cast<float>(level));
+  values.emplace_back(LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number));
+  renodx::utils::settings::UpdateSettings(values);
+}
+
+// Whether RTXDI's passes light the torches, what Torch Light Quality is for: under ReSTIR PT, or for Path-Traced Torch Light with the game's
+// torch light and a counted list (real torches and "All" go whole to NEE-AT: rt_scene.hpp SettingsOf torch_real, all_lights).
+inline bool TorchQualityActs(const Bindings& b, bool reconstructs, bool restir_pt) {
+  if (restir_pt) return true;
+  const bool real = b.rt->torch_light == 0.f && !(b.light_ratio != nullptr && *b.light_ratio != 0.f && GiMethodOf(b) >= GI_PATHS);
+  return ShadowMethodOf(b) == SHADOW_RAYS && b.rt->local_lights != 0.f && rt_scene::TorchDiOn(*b.rt, reconstructs) && !real && b.rt->light_count != 3.f;
+}
+
+// Whether a row does something, asked of what `level` would make of the page: at Low, without Ray Reconstruction, today's page would
+// offer a Medium that is High again once chosen.
+inline bool RowActs(const Bindings& b, std::string_view key, int level) {
+  const int gi = GiMethodOf(b);
+  const bool rays_reflect = ReflectionMethodOf(b) == REFLECTION_RAYS || level_state.took_reflections != 0.f;
+  const bool can_reconstruct = dlaa_bridge::OnNvidia() && b.aa->method == 5.f && !dlaa_bridge::DlssRefused() && !dlaa_bridge::bridge.rr_refused;
+  const float reconstruction = std::ranges::find(LEVEL_TABLES.front().rows, RECONSTRUCTION_ROW, &LevelRow::key)->values[level - 1];
+  const bool reconstructs = can_reconstruct && (reconstruction != 0.f || gi == GI_UNIFIED);
+  // The mode, or ReSTIR PT with NRD in ReSTIR GI's place (rt_scene::SettingsOf).
+  const auto bounce_pt = [&b, reconstructs] {
+    feature_settings::AaSliders aa = *b.aa;
+    aa.ray_reconstruction = (reconstructs ? 1.f : 0.f);
+    return rt_scene::SettingsOf(*b.rt, aa, 1.f).bounce_pt_full;
+  };
+  const bool unified = gi == GI_UNIFIED
+                       && rt_scene::UnifiedOn(*b.rt, AoMethodOf(b) == AO_PATHS && !screen_space_shadows::AmbientNotAsExpected(), reconstructs);
+  const bool restir_pt = unified || bounce_pt();
+  if (key == RECONSTRUCTION_ROW) {
+    return can_reconstruct
+           && (ShadowMethodOf(b) == SHADOW_RAYS || AoMethodOf(b) >= AO_RAYS || gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
+  }
+  if (key == "RayTracedLightBounceResolution") return gi >= GI_RAYS && !reconstructs && !restir_pt;
+  if (key == "AntiAliasingEffectsAtOutput") return feature_settings::Upscaling(*b.aa) && feature_settings::RenderScale(*b.aa) < 1.f;
+  if (key == REFLECTIONS_ROW) return rays_reflect;
+  if (key == "RayTracedReuseBalanced") return gi >= GI_PATHS && !reconstructs && !restir_pt;
+  if (key == "PathTracingBounces") return gi >= GI_PATHS && !restir_pt;
+  if (key == "RayTracedSharcUpdates") {
+    // Wherever the cache's update runs [NV: RTXPT 303b408 Rtxpt\AdvancedSample.cpp:262 and its rows AdvancedSampleUI.cpp:508, one question for
+    // both], under ReSTIR PT without traced reflections too: there it keeps the colours off the screen (rt_core.hpp, RT_PATH_SHARC).
+    return gi >= GI_FIRST_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f;
+  }
+  if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, unified);
+  return key == "PathTracedUnifiedQuality" && restir_pt;
+}
+
+// Whether two levels differ in a row that does something at one of them.
+inline bool LevelsDiffer(const Bindings& b, int left, int right) {
+  return std::ranges::any_of(LEVEL_TABLES.front().rows, [&](const LevelRow& row) {
+    return row.values[left - 1] != row.values[right - 1] && (RowActs(b, row.key, left) || RowActs(b, row.key, right));
+  });
+}
+
+// The levels the page offers now, each one different from the next on High's side; High always.
+inline std::vector<int> OfferedLevels(const Bindings& b) {
+  std::vector<int> levels = {LEVEL_HIGH};
+  if (LevelsDiffer(b, LEVEL_MEDIUM, LEVEL_HIGH)) levels.insert(levels.begin(), LEVEL_MEDIUM);
+  if (LevelsDiffer(b, LEVEL_LOW, levels.front())) levels.insert(levels.begin(), LEVEL_LOW);
+  if (LevelsDiffer(b, LEVEL_ULTRA, LEVEL_HIGH)) levels.push_back(LEVEL_ULTRA);
+  return levels;
+}
+
+// The level the page stands at: the saved one while its rows fit it; without one the offered level whose rows fit, those that do
+// something: ray-traced sun shadows alone are High's whatever the light cache's row says. LEVEL_NONE: Custom.
+inline int CurrentLevel(const Bindings& b, const std::vector<int>& offered) {
+  if (const int saved = level_state.Chosen(); saved != LEVEL_NONE) return FitsLevel(b, LEVEL_TABLES.front(), saved) ? saved : LEVEL_NONE;
+  const auto fits = [&b](int level) {
+    return std::ranges::all_of(LEVEL_TABLES.front().rows, [&](const LevelRow& row) { return FitsRow(b, row, level) || !RowActs(b, row.key, level); });
+  };
+  // High first: a page with nothing of the levels on it but defaults is High's.
+  if (fits(LEVEL_HIGH)) return LEVEL_HIGH;
+  const auto found = std::ranges::find_if(offered, fits);
+  return (found != offered.end()) ? *found : LEVEL_NONE;
+}
+
+// Brings a saved level to the newest table, once after the start and after each change of slot, as soon as the card's maker is known.
+// Rows changed by hand stay. It changes the settings in memory; the file follows with the next change on the page.
+inline void RunLevelRule() {
+  if (!level_state.rule_due || !level_state.page.has_value() || dlaa_bridge::gpu_vendor.load(std::memory_order_relaxed) == 0
+      || renodx::utils::settings::IsPresetOff()) {
+    return;
+  }
+  level_state.rule_due = false;
+  const Bindings& b = *level_state.page;
+  const LevelTable& newest = LEVEL_TABLES.front();
+  int level = level_state.Chosen();
+  const LevelTable* own = nullptr;
+  if (level_state.table == 0.f) {
+    // No key yet: of the levels only the RT/PT button's can have been pressed. Its methods are asked too: most of High's rows stand
+    // at their defaults, so ray-traced sun shadows alone would count.
+    const auto fitting = std::ranges::find_if(LEVEL_TABLES, [&b](const LevelTable& table) { return FitsLevel(b, table, LEVEL_HIGH); });
+    if (fitting != LEVEL_TABLES.end() && ShadowMethodOf(b) == SHADOW_RAYS && AoMethodOf(b) == AO_PATHS && GiMethodOf(b) == GI_PATHS
+        && ReflectionMethodOf(b) == REFLECTION_RAYS) {
+      own = &*fitting;
+    }
+    level = (own != nullptr) ? LEVEL_HIGH : LEVEL_NONE;
+  } else if (level != LEVEL_NONE && level_state.table < static_cast<float>(newest.number)) {
+    const auto written_with = std::ranges::find(LEVEL_TABLES, static_cast<int>(level_state.table), &LevelTable::number);
+    if (FitsLevel(b, newest, level)) {
+      own = &newest;
+    } else if (written_with != LEVEL_TABLES.end() && FitsLevel(b, *written_with, level)) {
+      own = &*written_with;
+    }
+    if (own == nullptr) return;  // changed by hand
+  } else {
+    return;  // no level, the newest table's, or a later build's
+  }
+  // A row that joined since: the slot's section holds it only if somebody wrote it there (every save writes every row). One that stood
+  // before it joined is in every section: untouched while it is at its default.
+  const bool new_rows_untouched = own == nullptr || std::ranges::all_of(newest.rows, [own](const LevelRow& row) {
+    float saved = 0.f;
+    const Setting* setting = renodx::utils::settings::FindSetting(std::string(row.key));
+    return setting == nullptr || std::ranges::find(own->rows, row.key, &LevelRow::key) != own->rows.end()
+           || (row.stood && setting->IsUsingDefault())
+           || !reshade::get_config_value(nullptr, renodx::utils::settings::GetCurrentPresetName().c_str(), std::string(row.key).c_str(), saved);
+  });
+  if (own != nullptr && own != &newest && new_rows_untouched) {
+    WriteLevel(b, level);
+  } else if (own == &newest || level_state.table == 0.f) {
+    renodx::utils::settings::UpdateSettings({{LEVEL_KEY, static_cast<float>(own == &newest ? level : LEVEL_NONE)},
+                                             {LEVEL_TABLE_KEY, static_cast<float>(newest.number)}});
+  }
 }
 
 // A section's method slider ("Method" on every section: its section in its ImGui id, or they are one slider to ImGui).
@@ -558,6 +771,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   const auto unless_unified = [unified_on](std::function<bool()> shown) {
     return [unified_on, shown = std::move(shown)] { return shown() && !unified_on(); };
   };
+  // ReSTIR PT makes the bounced light: in the mode, or in ReSTIR GI's place with NRD (rt_scene::SettingsOf `restir_pt`).
+  const auto restir_pt_on = [b, unified_on] { return unified_on() || rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).bounce_pt_full; };
+  const auto unless_restir_pt = [restir_pt_on](std::function<bool()> shown) {
+    return [restir_pt_on, shown = std::move(shown)] { return shown() && !restir_pt_on(); };
+  };
   const std::string part_of_unified = (b.unified ? "\nWith Global Illumination at ReSTIR PT: part of it." : "");
   // frame_history::EffectSteps: the render scale's steps come off these rows' own.
   const std::string finer_at_output = (b.has_scale_rows || b.upscaling_mode != nullptr)
@@ -626,6 +844,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Add(new Setting{.value_type = SettingValueType::CUSTOM,
                          .section = section,
                          .on_draw = [b] {
+                           if (const std::string refusal = dlaa_bridge::DlssRefusalText(); b.aa->method == 5.f && !refusal.empty()) {
+                             ImGui::TextWrapped("%s", refusal.c_str());
+                           }
                            if (b.upscaler_status != nullptr) {
                              ImGui::TextWrapped("%s", b.upscaler_status().c_str());
                            } else {
@@ -643,7 +864,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                          },
                          .is_visible = [b] { return (b.upscaler_status != nullptr) ? feature_settings::Upscaling(*b.aa) : b.aa->method >= 5.f; }});
     page.Add(Note("DLSS can't start: it needs GeForce RTX, a current driver and nvngx_dlss.dll. FSR runs instead.", section, WARNING_TINT,
-                  [dlss] { return dlss() && dlaa_bridge::DlssRefused(); }));
+                  // Not for a refused mode, preset or size: a good card can have that too, and the status above says so (DlssRefusalText).
+                  [dlss] {
+                    const std::shared_lock lock(dlaa_bridge::bridge.dlss_refusal.mutex);
+                    return dlss() && dlaa_bridge::bridge.dlss_refusal.refused == dlaa_bridge::DLSS_REFUSED_START;
+                  }));
     // Custom's size. Its key's value changes only when the slider is let go: a new size can make the upscaler start again.
     page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = [] { return false; }});
     const auto custom_scale = [&](std::function<bool()> shown) {
@@ -778,17 +1003,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "DLSS Input (Experimental)",
           .section = section,
-          .tooltip = "Where DLSS runs. Before Tone Mapping: NVIDIA's way.\n"
-                     "Square Root: steadier dark tones with presets L, M and Ray Reconstruction.",
+          .tooltip = "Where DLSS runs. Before Tone Mapping: NVIDIA's way. After: on the tone-mapped picture.\n"
+                     "Square Root: steadier dark tones than Linear with presets L, M and Ray Reconstruction.",
           .labels = {"Before Tone Mapping", "After, Linear", "After, Square Root"},
           .is_visible = dlss,
       });
     }
     page.Take({.match = "AntiAliasingRayReconstruction", .section = section, .shown = dlss, .label = "DLSS Ray Reconstruction",
-               .tooltip = "NVIDIA's denoiser for ray tracing in place of DLSS's usual model: much less noise in everything\n"
-                          "ray-traced. Runs only while something is ray-traced. Needs nvngx_dlssd.dll next to nvngx_dlss.dll."});
+               .tooltip = "NVIDIA's denoiser for everything ray-traced: much less noise, heavier than DLSS alone. Rests without ray tracing.\n"
+                          "NVIDIA's Default: the preset NVIDIA picks. F: the one the RT/PT button sets.\n"
+                          "Needs nvngx_dlssd.dll next to nvngx_dlss.dll."});
     page.Take({.match = "FrameGeneration", .section = section, .shown = upscaling, .label = "Frame Generation (Experimental)",
-               .tooltip = "Frames shown per rendered frame. V-Sync works with it; off: less input lag.\n"
+               .tooltip = "Frames shown per rendered frame: smoother, with a little more input lag. V-Sync works with it; off: less lag.\n"
                           "Needs a windowed or borderless game.\n"
                           "DLSS: 2x on RTX 40 or newer, 3x to 6x and Dynamic on RTX 50. FSR: 2x. XeSS: 2x, up to 4x on Intel Arc."});
     page.Add(new Setting{
@@ -835,6 +1061,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .shown = [nvidia] { return nvidia() || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS; },
                .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                           "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
+                          "With XeSS's Frame Generation or DLSS's Dynamic: the frame rate shown, generated frames included.\n"
                           "0: off. The lowest cap is 20."});
     page.Take({.match = "SharperGround", .section = section, .shown = always, .only_some_games = true});
     const auto cmaa = [b] { return b.aa->method == 2.f; };
@@ -982,14 +1209,34 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           },
       };
     };
-    page.Add(preset_button("Reset", b.texts->reset_tooltip,
-                           {{"ssao_mode", 0.f}, {"ssr_hierarchical", 0.f}, {"WaterClarity", 1.f}, {"WaterCaustics", 0.f}}));
+    // The level a button leaves (RT/PT Quality), and what Low changed in Anti-Aliasing, which the page's defaults leave out: without
+    // it a player who tried Low once would have rays without Ray Reconstruction the next time.
+    const auto with_level = [b](Setting* button, int level) {
+      if (b.quality_levels) {
+        button->on_change = [apply = button->on_change, b, level] {
+          const bool undoes_low = LOW_WITHOUT_RAY_RECONSTRUCTION && level_state.Chosen() == LEVEL_LOW;
+          apply();
+          Values values = {{LEVEL_KEY, static_cast<float>(level)}, {LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number)}};
+          if (undoes_low && dlaa_bridge::OnNvidia() && b.aa->ray_reconstruction == 0.f) {
+            values.emplace_back("AntiAliasingRayReconstruction", 2.f);
+          }
+          if (undoes_low || level == LEVEL_HIGH) {
+            values.emplace_back("AntiAliasingEffectsAtOutput", 1.f);
+          }
+          renodx::utils::settings::UpdateSettings(values);
+        };
+      }
+      return button;
+    };
+    page.Add(with_level(preset_button("Reset", b.texts->reset_tooltip,
+                                      {{"ssao_mode", 0.f}, {"ssr_hierarchical", 0.f}, {"WaterClarity", 1.f}, {"WaterCaustics", 0.f}}),
+                        LEVEL_NONE));
     Values no_rays_values = {{"ScreenSpaceShadows", 1.f}, {"ScreenSpaceShadowsLength", 3.f}, {"light_bounce_strength", 1.f}};
     // Untested there, GT-VBAO's row defaults to the game's AO: this button turns it on all the same.
     if (!b.screen_space_tested && b.has_gtvbao) {
       no_rays_values.emplace_back("ssao_mode", 1.f);
     }
-    page.Add(preset_button("No RT/PT (Recommended)", b.texts->no_rays_tooltip, no_rays_values));
+    page.Add(with_level(preset_button("No RT/PT (Recommended)", b.texts->no_rays_tooltip, no_rays_values), LEVEL_NONE));
     Values rays_values = RAYS_PRESET;
     // No paths for the sky's light here: ray-traced AO, over the game's.
     if (!b.has_path_ambient || !b.path_ambient_tested) rays_values.insert(rays_values.end(), {{"RayTracedPathAmbient", 0.f}, {"RayTracedAmbientOcclusion", 1.f}, {"ssao_mode", 0.f}});
@@ -1022,7 +1269,95 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       apply();
       if (nvidia() && b.aa->ray_reconstruction == 0.f) renodx::utils::settings::UpdateSettings({{"AntiAliasingRayReconstruction", 2.f}});
     };
-    page.Add(rays_preset);
+    page.Add(with_level(rays_preset, LEVEL_HIGH));
+    if (b.quality_levels) {
+      level_state.page = b;
+      auto* chosen = new Setting{
+          .key = LEVEL_KEY,
+          .binding = &level_state.chosen,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = LEVEL_NONE,
+          .label = "RT/PT Quality",
+          .section = section,
+          .max = LEVEL_ULTRA,
+      };
+      // Never drawn: a test script's word (test_hooks.hpp RENODX_TW_SET) presses a level as the row below does.
+      chosen->on_change = [chosen, b] {
+        if (const int level = static_cast<int>(chosen->GetValue()); level >= LEVEL_LOW && level <= LEVEL_ULTRA) WriteLevel(b, level);
+      };
+      settings->push_back(chosen);
+      settings->push_back(new Setting{
+          .key = LEVEL_TABLE_KEY,
+          .binding = &level_state.table,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "RT/PT Quality's Table",
+          .section = section,
+          .max = 9999.f,
+      });
+      settings->push_back(new Setting{
+          .key = LEVEL_REFLECTIONS_KEY,
+          .binding = &level_state.took_reflections,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "RT/PT Quality's Reflections",
+          .section = section,
+          .max = 1.f,
+      });
+      page.Keep(LEVEL_KEY);
+      page.Keep(LEVEL_TABLE_KEY);
+      page.Keep(LEVEL_REFLECTIONS_KEY);
+      // Its places are made at each draw: the offered levels, the one in use, and Custom only while it is so. At a Low that took the
+      // reflections it stays live with nothing left that is ray-traced: the way back to them.
+      const auto live = [ray_traced] { return ray_traced() || level_state.took_reflections != 0.f; };
+      auto* quality = new Setting{
+          .value_type = SettingValueType::CUSTOM,
+          .label = "RT/PT Quality",
+          .section = section,
+          .is_enabled = live,
+          .on_draw = [b, live, places = std::vector<int>(), held = false]() mutable {
+            constexpr std::array<const char*, 5> NAMES = {"Custom", "Low", "Medium", "High", "Ultra"};
+            std::vector<int> offered = OfferedLevels(b);
+            const int current = CurrentLevel(b, offered);
+            // The places stay while the slider is held: ImGui sets it from the mouse at every draw, and in a list made anew (Custom, its
+            // last place, ended by the click; the rows changed by something else) the same spot would be another level.
+            if (!held) {
+              places = std::move(offered);
+              if (current == LEVEL_NONE) {
+                places.push_back(LEVEL_NONE);
+              } else if (std::ranges::find(places, current) == places.end()) {
+                places.insert(std::ranges::upper_bound(places, current), current);
+              }
+            }
+            // Not among the held places: one past the last, drawn at the end.
+            int place = static_cast<int>(std::ranges::find(places, current) - places.begin());
+            const bool changed = ImGui::SliderInt("RT/PT Quality", &place, 0, static_cast<int>(places.size()) - 1, live() ? NAMES[current] : "Off",
+                                                  ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
+            held = ImGui::IsItemActive();
+            if (!changed || places[place] == LEVEL_NONE) return false;
+            WriteLevel(b, places[place]);
+            return true;
+          },
+      };
+      quality->is_visible = [quality, live] {
+        quality->tooltip = !live() ? "Turn ray tracing on first: RT/PT above."
+                           : LOW_WITHOUT_RAY_RECONSTRUCTION
+                               ? "How much ray tracing costs and shows. High: the RT/PT button.\n"
+                                 "Low: for slower cards such as an RTX 3060: reflections from the screen, coarser bounced light, no Ray Reconstruction.\n"
+                                 "Best with Balanced or lower; DLSS Preset at NVIDIA's is faster on these cards.\n"
+                                 "Medium: close to High, bounced light follows changes a little later.\n"
+                                 "Ultra: one more light bounce, slower.\n"
+                                 "Your upscaler and DLSS Preset stay as they are."
+                               : "How much ray tracing costs and shows. High: the RT/PT button.\n"
+                                 "Low: for slower cards such as an RTX 3060: reflections from the screen.\n"
+                                 "Best with Balanced or lower; DLSS Preset at NVIDIA's is faster on these cards.\n"
+                                 "Medium: close to High, bounced light follows changes a little later.\n"
+                                 "Ultra: one more light bounce, slower.\n"
+                                 "Your upscaler and DLSS Preset stay as they are.";
+        return true;
+      };
+      page.Add(quality);
+    }
     // The slider's places: the methods this game has, in ShadowMethod's order.
     std::vector<int> shadow_methods = {SHADOW_GAME};
     if (b.has_screen_space_shadows) shadow_methods.push_back(SHADOW_SCREEN);
@@ -1132,10 +1467,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedLightSteady", .section = section, .shown = more_lights, .more_tooltip = not_with_torch_di,
                .enabled = own_torch_rays});
     page.Take({.match = "RayTracedLightCount", .section = section, .shown = more_torches,
-               .more_tooltip = (b.torch_di ? "\nWith Path-Traced Torch Light and Torch and Fire Shadows from Path Tracing both on, about a fifth fewer\n"
-                                             "torches keep ray-traced shadows.\n"
-                                             "All needs Path-Traced Torch Light or ReSTIR PT, else it is 128.\n"
-                                             "With real torches in use (Torch Light): all of them."
+               .more_tooltip = (b.torch_di ? "\nAll needs Path-Traced Torch Light or ReSTIR PT, else it is 128.\n"
+                                             "With real torches in use (Torch Light): all of them, whatever this says."
                                            : ""),
                .enabled = torches_work});
     page.Take({.match = "RayTracedLightRange", .section = section, .shown = more_torches,
@@ -1164,7 +1497,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                      + "\nNot used with Torch and Fire Shadows from Path Tracing on."
                      + (b.torch_di ? "\nNot used with Path-Traced Torch Light on: that lights these torches then." : "") + part_of_unified,
           .labels = {"Off", "On"},
-          .is_enabled = [b, path_gi, torch_di_on] { return path_gi() && !torch_di_on() && *b.light_ratio == 0.f; },
+          .is_enabled = [b, path_gi, torch_di_on, restir_pt_on] { return path_gi() && !torch_di_on() && *b.light_ratio == 0.f && !restir_pt_on(); },
           .is_visible = more_lights,
       });
       page.Add(new Setting{
@@ -1179,7 +1512,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                      "Needs Global Illumination's Path-Traced (ReSTIR GI)."
                      + part_of_unified,
           .labels = {"Off", "On"},
-          .is_enabled = [path_gi, unified_on] { return path_gi() && !unified_on(); },
+          .is_enabled = [path_gi, restir_pt_on] { return path_gi() && !restir_pt_on(); },
           .is_visible = more_lights,
       });
       page.Add(new Setting{
@@ -1193,7 +1526,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                      "Ray Reconstruction; at Full resolution without it a little noisier."
                      + part_of_unified,
           .labels = {"Off", "On"},
-          .is_enabled = not_unified,
+          .is_enabled = [restir_pt_on] { return !restir_pt_on(); },
           .is_visible = [b, more_path_lights] { return more_path_lights() && *b.light_ratio != 0.f; },
       });
       page.Add(new Setting{
@@ -1205,7 +1538,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .tooltip = "Torches and fires also light the walls and ground the path-traced bounce reflects: warmer light\n"
                      "around fires. Costs more with many fires."
-                     + std::string(b.torch_di ? "\nWith real torches in use (Torch Light): always on." : "") + part_of_unified,
+                     + std::string(b.torch_di ? "\nWith real torches in use (Torch Light): always on." : "")
+                     + part_of_unified + (b.unified ? "\nWith ReSTIR PT with NRD: for the reflections alone, the bounced light always has them." : ""),
           .labels = {"Off", "On"},
           // Real torches light what a path meets whatever it says (rt_core.hpp RT_PATH_TORCH_LIGHT).
           .is_enabled = [not_unified] { return not_unified() && !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed); },
@@ -1228,9 +1562,24 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .is_enabled = [ray_reconstruction, unified_on] { return ray_reconstruction() && !unified_on(); },
             .is_visible = more_lights,
         });
+        page.Add(new Setting{
+            .key = "RayTracedTorchQuality",
+            .binding = &b.rt->torch_quality,
+            .value_type = SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Torch Light Quality (Experimental)",
+            .section = section,
+            .tooltip = "How many torches each spot tries, and how many neighbours it shares their light with (NVIDIA RTXDI).\n"
+                       "Unbiased and Ultra: NVIDIA's presets of these names, without the flicker filter. Ultra tries more: slower.\n"
+                       "For Global Illumination at ReSTIR PT, or Path-Traced Torch Light with Torch Light at Game's Look and\n"
+                       "Torch and Fire Shadow Lights below All: else NVIDIA's path tracer picks the torches by your Upscaling Mode.",
+            .labels = {"Standard", "Unbiased", "Ultra"},
+            .is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction(), unified_on()); },
+            .is_visible = more_torches,
+        });
         // The helper lights the torches then (rt_scene.hpp SettingsOf: torch_real).
-        const auto real_possible = [b, path_gi, torch_di_on, unified_on] {
-          return torch_di_on() && !(*b.light_ratio != 0.f && path_gi() && !unified_on());
+        const auto real_possible = [b, path_gi, torch_di_on, restir_pt_on] {
+          return torch_di_on() && !(*b.light_ratio != 0.f && path_gi() && !restir_pt_on());
         };
         page.Add(new Setting{
             .key = "RayTracedTorchLight",
@@ -1240,7 +1589,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .label = "Torch Light",
             .section = section,
             .tooltip = "How torches, fires and lamps light the world. Real: like a real flame, very bright close by and fading\n"
-                       "naturally (NVIDIA RTX Remix). Game's Look: the game's softer, wider glow.\n"
+                       "naturally (NVIDIA RTX Remix), with NVIDIA's shine on metal, wet stone and skin. Game's Look: the game's\n"
+                       "softer, wider glow and its small bright shine.\n"
                        "Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT. Without them the game lights its\n"
                        "torches itself. Not used with Torch and Fire Shadows from Path Tracing on.",
             .labels = {"Real", "Game's Look"},
@@ -1303,7 +1653,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Keep Buildings and Trees Out of View (Experimental)",
           .section = section,
           .tooltip = "Buildings and trees behind the camera keep their shadows and reflections.\n"
-                     "Needs TAA or an upscaler. Off: they leave a few seconds after you look away.",
+                     "Off: they leave a few seconds after you look away.\n"
+                     "Needs Object Motion Vectors (Anti-Aliasing, More Options).",
+          .is_enabled = [b] { return feature_settings::AaSettings(*b.aa).object_motion; },
           .is_visible = more(&more_shadows, ray_traced),
       });
     }
@@ -1425,7 +1777,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .binding = b.rays_untraced_casters,
           .value_type = SettingValueType::BOOLEAN,
           .default_value = *b.rays_untraced_casters,
-          .label = "Rarer Objects in the Rays (Experimental)",
+          .label = (*b.rays_untraced_casters != 0.f ? "Rarer Objects in the Rays" : "Rarer Objects in the Rays (Experimental)"),
           .section = section,
           .tooltip = b.texts->untraced_casters_tooltip,
           .is_visible = more_rays,
@@ -1439,8 +1791,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Hit Materials (Experimental)",
           .section = section,
-          .tooltip = "Rays get the game's own materials for buildings, trees and grass. The picture does not use them yet.",
-          .is_visible = more_rays,
+          .tooltip = "Rays see the game's own textures on buildings, trees and grass. Costs some fps. Path Tracing SER is off with it.",
+          .is_visible = [] { return false; },  // until a picture uses them (its key works, for tests)
       });
     }
     if (b.rays_start_past != nullptr) {
@@ -1451,7 +1803,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "No Black Patches on Trunks (Experimental)",
           .section = section,
-          .tooltip = "Tree trunks and other placed objects with black patches in AO, shadows and Path-Traced AO: rays start clear of them. Costs a little.",
+          .tooltip = "Tree trunks and other placed objects with black patches in AO, shadows and Global Illumination: rays start clear of them. Costs a little.",
           .is_visible = more_rays,
       });
     }
@@ -1545,7 +1897,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                    "Needs Softness above 0 and Ray Reconstruction off.",
         .labels = {"Off", "On"},
         .is_enabled = [b, denoised] { return b.rt->sun_softness > 0.f && !denoised(); },
-        .is_visible = more_rays,
+        .is_visible = [more_rays] { return more_rays() && rt_scene::internal::GrassInScene(); },
     });
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
     page.Take({.match = "RayTracedUnitsRange", .section = section, .shown = more_rays, .label = b.texts->units_range_label,
@@ -1568,9 +1920,15 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                                       rays_label(b.texts->ao_paths_label)};
     std::vector<std::string> labels;
     for (const int method : methods) labels.push_back(method_labels[method]);
-    page.Add(MethodSlider(section, b.texts->ao_tooltip, std::move(labels),
-                          [b, methods] { return static_cast<int>(std::ranges::find(methods, AoMethodOf(b)) - methods.begin()) % static_cast<int>(methods.size()); },
-                          [b, methods](int place) { ChooseAo(b, methods[place]); }));
+    Setting* const method_slider = MethodSlider(
+        section, b.texts->ao_tooltip, std::move(labels),
+        [b, methods] { return static_cast<int>(std::ranges::find(methods, AoMethodOf(b)) - methods.begin()) % static_cast<int>(methods.size()); },
+        [b, methods](int place) { ChooseAo(b, methods[place]); });
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // Traced light meets what the AO stands for: nothing reads the AO then, its choice waits [NV: RTXPT 1.9.0 IntroSampleUI.cpp:392-411].
+    method_slider->is_enabled = [b] { return AoMethodOf(b) != AO_PATHS; };
+#endif
+    page.Add(method_slider);
     add_rays_notes(section, [b] { return AoMethodOf(b) >= AO_RAYS; });
     // Right under Path-Traced Ambient (ATN 2026-11-17): its reflections' occlusion (Attila, Thrones: ssr00 / ssr01 by the
     // rays' specular-occlusion lobe), its own conditions kept.
@@ -1581,21 +1939,41 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "ssao_strength", .section = section, .shown = gtvbao});
     page.Take({.match = "ssao_radius", .section = section, .shown = gtvbao});
     page.Take({.match = "ssao_resolution", .section = section, .shown = gtvbao, .more_tooltip = finer_at_output});
+#if defined(RENODX_TW_TRACED_GI_FORM) && defined(RENODX_TW_TEST_ONE_MARCH)
+    page.Add(new Setting{
+        .key = "OneMarchTest",
+        .binding = &light_bounce::internal::one_march_row,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "One March (Test)",
+        .section = section,
+        .tooltip = "GT-VBAO and GT-VBGI from one shared search instead of one each.\n"
+                   "To compare: pause, switch, wait a second.",
+        .labels = {"Off", "On"},
+        .is_visible = gtvbao,
+    });
+#endif
     page.Take({.match = "RayTracedAONvidiaReach", .section = section, .shown = rays, .label = "NVIDIA Reach"});
     page.Take({.match = "RayTracedAORange", .section = section, .shown = rays, .label = "Range"});
     page.Take({.match = "RayTracedAORays", .section = section, .shown = rays, .label = "Rays"});
     page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate",
                .more_tooltip = (finer_at_output.empty() ? "" : "\nBelow 100% render scale with Effects at Output Resolution on, Quarter can trace every pixel.")});
-    page.Take({.match = "RayTracedAOForm", .section = section, .shown = rays, .label = "Darkens", .only_some_games = true});
-    page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_unified(ao_is(AO_PATHS)), .label = "Own Sky Rays"});
+    page.Take({.match = "RayTracedAOForm", .section = section, .shown = [gtvbao, rays] { return gtvbao() || rays(); }, .label = "Darkens", .only_some_games = true});
+    page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_restir_pt([b, path_gi] { return AoMethodOf(b) == AO_PATHS && path_gi(); }), .label = "Own Sky Rays"});
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     Row kept_cube = {.match = "RayTracedPathKeptCube", .section = section, .shown = ao_is(AO_PATHS), .label = "Steady Bounce Light (Experimental)",
                      .more_tooltip = part_of_unified};
     if (b.unified) {
       kept_cube.enabled = [b, not_unified] { return feature_settings::Upscaling(*b.aa) && not_unified(); };
     }
     page.Take(kept_cube);
+#endif
     page.Take({.match = "RayTracedPathProbeSky", .section = section, .shown = ao_is(AO_PATHS), .only_some_games = true});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    page.Add(Note("Comes with the ray-traced or path-traced Global Illumination below. Another method: change that first.", section, MORE_TINT, ao_is(AO_PATHS)));
+#else
     page.Add(Note("Follows Global Illumination below (its Path-Traced settings).", section, MORE_TINT, ao_is(AO_PATHS)));
+#endif
     // GT-VBAO's More Options, its Thickness too (GT-VBGI's, which reads it, opens it with GT-VBAO off).
     const auto thickness_read = [b] { return AoMethodOf(b) == AO_GTVBAO || GiMethodOf(b) == GI_GTVBGI; };
     page.Add(MoreOptions(section, &more_ao, thickness_read));
@@ -1608,7 +1986,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       page.Take({.match = key, .section = section, .shown = more_gtvbao});
     }
     page.Take({.match = "ssao_sky", .section = section, .shown = more_gtvbao, .only_some_games = true});
-    page.Take({.match = "ssao_exact_depth", .section = section, .shown = more_gtvbao, .only_some_games = true});
+    // GT-VBAO's own march (light_bounce.hpp SharesMask) does its work.
+    page.Take({.match = "ssao_exact_depth", .section = section,
+               .shown = [more_gtvbao] { return more_gtvbao() && (!light_bounce::SharesMask() || light_bounce::SharesBounce()); }, .only_some_games = true});
     // Temporal Edge Fix: the games whose AO history is ao_filter.hpp's alone (lighting_settings.hpp).
     page.Take({.match = "ssao_temporal", .section = section, .shown = more_gtvbao});
     page.Take({.match = "ssao_edge_fix", .section = section, .shown = more_gtvbao, .only_some_games = true});
@@ -1619,8 +1999,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Global Illumination; without it the rays' rows for it kept hidden (their saved values stay).
   if (!b.has_gi) {
     for (const auto* key : {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces",
-                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedReuseLean", "RayTracedReuseNear",
-                            "RayTracedReuseBalanced", "RayTracedBounceHistory"}) {
+                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedSharcUpdates", "RayTracedReuseLean",
+                            "RayTracedReuseNear", "RayTracedReuseBalanced", "RayTracedBounceHistory"}) {
       page.Keep(key);
     }
   } else {
@@ -1638,14 +2018,20 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     for (const int method : gi_methods) gi_places.push_back(gi_labels[method]);
     page.Add(MethodSlider(section,
                           std::string(b.texts->gi_tooltip_start)
+#if defined(RENODX_TW_TRACED_GI_FORM)
+                              + (b.has_gtvbgi ? "GT-VBGI (visibility bitmask): from what is on screen. One Bounce: one ray a pixel, lit where it lands,\n"
+                                                "also off screen; the sky where it meets nothing. ReSTIR GI: path tracing, several bounces, also from off\n"
+#else
                               + (b.has_gtvbgi ? "GT-VBGI (visibility bitmask): from what is on screen. One Bounce: DXR rays through the scene,\n"
                                                 "nothing guessed behind what the camera sees. ReSTIR GI: path tracing, several bounces, also from off\n"
+#endif
                                                 "screen, its samples reused over frames and between neighbours. Heavy. The last two need an upscaler."
                                               : "One Bounce: DXR rays through the scene, nothing guessed behind what the camera sees.\n"
                                                 "ReSTIR GI: path tracing, several bounces, also from off screen, its samples reused over frames\n"
                                                 "and between neighbours. Heavy. Both need an upscaler.")
                               + (b.unified ? "\nReSTIR PT (Experimental): NVIDIA's newest path tracer does bounced light, torches and sky in one (needs\n"
-                                             "Ray Reconstruction and up to 1.8 GB more video memory). Reflections and water stay as they are."
+                                             "up to 1.8 GB more video memory, and Ray Reconstruction or Ray Tracing Denoiser at NRD, which\n"
+                                             "needs some more). Reflections and water stay as they are."
                                            : "")
                               + b.texts->gi_tooltip_end,
                           std::move(gi_places),
@@ -1654,18 +2040,22 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                           },
                           [b, gi_methods](int place) { ChooseGi(b, gi_methods[place]); }));
     add_rays_notes(section, [b] { return GiMethodOf(b) >= GI_RAYS; });
+    page.Add(Note("With GT-VBAO a little too bright by day; best with Ray-Traced or Path-Traced Ambient Occlusion.", section, MORE_TINT,
+                  [b] { return GiMethodOf(b) >= GI_RAYS && AoMethodOf(b) == AO_GTVBAO && light_bounce::SharesMask(); }));
     if (b.unified) {
       // What ReSTIR PT does now: the first of these lines that holds.
       const auto chosen = [b] { return GiMethodOf(b) == GI_UNIFIED && feature_settings::Upscaling(*b.aa) && !dlaa_bridge::RaysRefused(); };
       const auto reconstructs = [ray_reconstruction] { return ray_reconstruction() && !dlaa_bridge::bridge.rr_refused; };
-      const auto able = [chosen, reconstructs] { return chosen() && reconstructs(); };
+      const auto denoised = [b, reconstructs] { return reconstructs() || rt_scene::HelperDenoises(*b.rt, false); };
+      const auto able = [chosen, denoised] { return chosen() && denoised(); };
+      const auto bounce_asks = [b] { return rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).bounce_pt; };
       const auto status = [&](const char* text, rt_scene::UnifiedState state) {
-        page.Add(Note(text, section, MORE_TINT, [able, state] {
-          return able() && !screen_space_shadows::AmbientNotAsExpected() && rt_scene::UnifiedStateNow() == state;
+        page.Add(Note(text, section, MORE_TINT, [able, bounce_asks, state] {
+          return ((able() && !screen_space_shadows::AmbientNotAsExpected()) || bounce_asks()) && rt_scene::UnifiedStateNow() == state;
         }));
       };
-      page.Add(Note("ReSTIR PT needs DLSS Ray Reconstruction (NVIDIA RTX cards: Anti-Aliasing above). ReSTIR GI runs instead.", section, WARNING_TINT,
-                    [chosen, reconstructs] { return chosen() && !reconstructs(); }));
+      page.Add(Note("ReSTIR PT needs DLSS Ray Reconstruction (NVIDIA RTX cards: Anti-Aliasing above) or Ray Tracing Denoiser at NRD. ReSTIR GI runs instead.", section,
+                    WARNING_TINT, [chosen, denoised] { return chosen() && !denoised(); }));
       page.Add(Note("Waiting: another mod changed the game's ambient light.", section, WARNING_TINT,
                     [able] { return able() && screen_space_shadows::AmbientNotAsExpected(); }));
       status("ReSTIR PT is running.", rt_scene::UnifiedState::RUNS);
@@ -1684,6 +2074,22 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .labels = {"Off", "On"},
       });
       page.Keep("PathTracedUnified");
+      // The Light Bounce alone by ReSTIR PT (rt_scene.hpp Sliders::bounce_pt).
+      page.Add(new Setting{
+          .key = "RayTracedBouncePt",
+          .binding = &b.rt->bounce_pt,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "ReSTIR PT with NRD (Experimental)",
+          .section = section,
+          .tooltip = "With NRD (Ray Reconstruction off), NVIDIA's newest path tracer makes the bounced light, torches included, at\n"
+                     "every pixel. Needs about 1 GB more video memory at 4K; without that room ReSTIR GI goes on. Off: ReSTIR GI.",
+          .labels = {"Off", "On"},
+          // Not in the mode, which NRD cleans too: it brings the bounced light itself.
+          .is_visible = [b, ray_reconstruction, unified_on] {
+            return GiMethodOf(b) >= GI_PATHS && feature_settings::Upscaling(*b.aa) && rt_scene::HelperDenoises(*b.rt, false) && !ray_reconstruction() && !unified_on();
+          },
+      });
       page.Add(new Setting{
           .key = "PathTracedUnifiedQuality",
           .binding = &b.rt->unified_quality,
@@ -1694,7 +2100,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .tooltip = "NVIDIA's three presets. Medium: NVIDIA's default. Fast: more grain where new things appear.\n"
                      "Ultra: one more bounce and better matched neighbours, heavier.",
           .labels = {"Fast", "Medium", "Ultra"},
-          .is_visible = unified_on,
+          .is_visible = [unified_on, bounce_asks] { return unified_on() || bounce_asks(); },  // refused too: another quality asks again
       });
       // 1: RTXDI's sample (maxBounceDepth 3). 2 and 3: RTXPT's default and its two highest presets.
       // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:395 (Medium); NVIDIA-RTX RTXPT@303b408:Rtxpt/SampleUI.h:226,
@@ -1712,8 +2118,31 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .min = 1.f,
           .max = 3.f,
           .format = "%d",
-          .is_visible = unified_on,
+          .is_visible = restir_pt_on,
       });
+    }
+    page.Take({.match = "gi-presets", .section = section, .shown = gtvbgi});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // GT-VBGI's alone: traced light has none (addon.cpp's present).
+    page.Take({.match = "light_bounce_strength", .section = section,
+               .shown = [b, on] { return on() && !(GiMethodOf(b) >= GI_FIRST_PATHS && feature_settings::Upscaling(*b.aa)); }});
+#else
+    page.Take({.match = "light_bounce_strength", .section = section, .shown = on});
+#endif
+    page.Take({.match = "light_bounce_radius", .section = section, .shown = gtvbgi});
+    page.Take({.match = "light_bounce_resolution", .section = section, .shown = gtvbgi, .more_tooltip = finer_at_output});
+    page.Take({.match = "RayTracedLightBounceRays", .section = section, .shown = unless_restir_pt(gi_traced), .label = "Rays"});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_restir_pt(gi_traced), .label = "Resolution",
+               .more_tooltip = finer_at_output + "\nSmall contact shadows follow it."});
+    const auto range_shown = [unified_on, gi_traced] { return unified_on() || gi_traced(); };  // one row for both forms
+#else
+    page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_restir_pt(gi_traced), .label = "Resolution",
+               .more_tooltip = finer_at_output});
+    page.Take({.match = "RayTracedLightBounceRange", .section = section, .shown = unless_restir_pt(gi_traced), .label = "Range"});
+    const auto range_shown = restir_pt_on;
+#endif
+    if (b.unified) {
       page.Add(new Setting{
           .key = "PathTracedUnifiedRange",
           .binding = &b.rt->unified_range,
@@ -1724,24 +2153,17 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .tooltip = "How far light travels. No limit: NVIDIA's way. Shorter is faster, but what is farther away counts as\n"
                      "open sky: large halls and valleys get too bright.",
           .labels = {"No limit", "100 m", "50 m", "25 m"},
-          .is_visible = unified_on,
+          .is_enabled = upscaling,
+          .is_visible = range_shown,
       });
     }
-    page.Take({.match = "gi-presets", .section = section, .shown = gtvbgi});
-    page.Take({.match = "light_bounce_strength", .section = section, .shown = on});
-    page.Take({.match = "light_bounce_radius", .section = section, .shown = gtvbgi});
-    page.Take({.match = "light_bounce_resolution", .section = section, .shown = gtvbgi, .more_tooltip = finer_at_output});
-    page.Take({.match = "RayTracedLightBounceRays", .section = section, .shown = unless_unified(gi_traced), .label = "Rays"});
-    page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_unified(gi_traced), .label = "Resolution",
-               .more_tooltip = finer_at_output});
-    page.Take({.match = "RayTracedLightBounceRange", .section = section, .shown = unless_unified(gi_traced), .label = "Range"});
-    page.Take({.match = "PathTracingBounces", .section = section, .shown = unless_unified(path_gi), .label = "Bounces"});
+    page.Take({.match = "PathTracingBounces", .section = section, .shown = unless_restir_pt(path_gi), .label = "Bounces"});
     page.Add(MoreOptions(section, &more_gi, on));
     const auto more_on = more(&more_gi, on);
     const auto more_search = more(&more_gi, gtvbgi);
     page.Take({.match = "light_bounce_quality", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_directions", .section = section, .shown = more_search});
-    // Not in ReSTIR PT: Ray Reconstruction, which it needs, turns both off (light_bounce.hpp Update).
+    // Not in ReSTIR PT: its denoiser, Ray Reconstruction or NRD, turns both off (light_bounce.hpp).
     page.Take({.match = "light_bounce_temporal", .section = section, .shown = unless_unified(more_on)});
     // Not where another denoiser has the light either: Ray Reconstruction, or the helper's NRD the rays'.
     page.Take({.match = "light_bounce_denoise", .section = section, .shown = unless_unified([more_on, denoised, gi_traced, denoiser] {
@@ -1749,21 +2171,23 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                })});
     // Not under Path-Traced: the paths' bounces and SHaRC carry the light (light_bounce.hpp SetRayTraced).
     page.Take({.match = "light_bounce_multi_bounce", .section = section,
-               .shown = [more_on, b, upscaling] { return more_on() && !(GiMethodOf(b) >= GI_PATHS && upscaling()); }});
+               .shown = [more_on, b, upscaling] { return more_on() && !(GiMethodOf(b) >= GI_FIRST_PATHS && upscaling()); }});
     page.Take({.match = "light_bounce_checkerboard", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_backface", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_auto_thickness", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_directional", .section = section, .shown = more_search, .only_some_games = true});
     page.Take({.match = "light_bounce_msaa_pixel", .section = section, .shown = more_on, .only_some_games = true});
     page.Take({.match = "GlobalIlluminationGameSky", .section = section, .shown = more_on, .only_some_games = true});
-    const auto more_paths = more(&more_gi, path_gi);
-    const auto more_reuse = more(&more_gi, unless_unified(path_gi));
+    const auto traced_by_paths = [b] { return GiMethodOf(b) >= GI_FIRST_PATHS; };
+    const auto more_paths = more(&more_gi, traced_by_paths);
+    const auto more_reuse = more(&more_gi, unless_restir_pt(path_gi));
     // Not with ReSTIR PT: its passes and the reflections are compute shaders, which nothing reorders.
-    page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_reuse, .label = "Shader Execution Reordering", .dxr12 = true});
+    page.Take({.match = "RayTracedPathSer", .section = section, .shown = more(&more_gi, unless_restir_pt(traced_by_paths)), .label = "Shader Execution Reordering", .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache",
-               .more_tooltip = (b.unified ? "\nWith ReSTIR PT: reflections only." : ""), .dxr12 = true});
+               .more_tooltip = (b.unified ? "\nWith ReSTIR PT: for the reflections, and the colours of what is off screen." : ""), .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});
+    page.Take({.match = "RayTracedSharcUpdates", .section = section, .shown = more_paths, .label = "Radiance Cache Updates", .dxr12 = true});
     page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_reuse});
     page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_reuse});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_reuse});
@@ -1775,7 +2199,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = 0.f,
         .label = "Short Ray Light Fix (Experimental)",
         .section = section,
-        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
+        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground.\n"
+                   "Little or no effect with SHaRC Radiance Cache on: it already does this. Costs a little.\n"
                    "Turns Shader Execution Reordering off.",
         .labels = {"Off", "On"},
         .is_visible = more_reuse,
@@ -1833,6 +2258,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     const std::string& section = RT_SECTION;
     if (b.has_fog_shadows) {
       page.Take({.match = "RayTracedFogShadows", .section = section, .shown = upscaling, .label = b.texts->fog_shadows_label, .tooltip = b.texts->fog_shadows_tooltip});
+      page.Take({.match = "RayTracedFogLight", .section = section, .shown = upscaling, .only_some_games = true});
     } else {
       page.Keep("RayTracedFogShadows");
     }
@@ -1853,6 +2279,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       });
     }
     page.Take({.match = "FasterRenderLists", .section = section, .shown = more(&more_rt, always), .only_some_games = true});
+    page.Take({.match = "FasterTorchLight", .section = section, .shown = more(&more_rt, always), .only_some_games = true});
+    page.Take({.match = "FasterGrass", .section = section, .shown = more(&more_rt, always), .only_some_games = true});
     page.Add(new Setting{
         .key = "RayTracingDenoiser",
         .binding = &b.rt->denoiser,
@@ -1915,8 +2343,14 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         },
     });
     page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});
-    page.Take({.match = "RayTracedGpuMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps: GPU Baking", .dxr12 = true});
-    page.Take({.match = "RayTracedFastLeafShadows", .section = section, .shown = more_rt_rows, .label = "Fast Leaf Shadows", .dxr12 = true});
+    page.Take({.match = "RayTracedGpuMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps: GPU Baking",
+               .tooltip = "Opacity Micromaps baked on the graphics card (NVIDIA's way) instead of CPU threads:\n"
+                          "frees the CPU, and new grass's and leaves' shadows settle sooner.",
+               .dxr12 = true});
+    page.Take({.match = "RayTracedFastLeafShadows", .section = section, .shown = more_rt_rows, .label = "Fast Leaf Shadows",
+               .tooltip = "With Opacity Micromaps (Leaves) on, rays no longer test each leaf's and blade's exact cut-out:\n"
+                          "faster shadows under trees and in fields, but coarser and darker.",
+               .dxr12 = true});
     if (b.placed_objects != nullptr) {
       page.Add(new Setting{
           .key = "RayTracedPlacedObjects",
@@ -1946,6 +2380,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "Record Ray Tracing Profile (30 s)", .section = section, .shown = more_rt_rows});
     page.Take({.match = "Check AO Guides (One Frame)", .section = section, .shown = more_rt_rows});
     page.Take({.match = "Time Each Pass (One Frame)", .section = section, .shown = more_rt_rows, .only_some_games = true});
+    page.Take({.match = "Forward Census (One Frame)", .section = section, .shown = more_rt_rows, .only_some_games = true});
+    // At Strength 0 the Global Illumination slider says Off by itself (GiMethodOf).
+    page.Take({.match = "Light Bounce (Lighting) is off: the Ray-Traced Light Bounce does nothing without it.", .section = section,
+               .shown = [] { return false; }, .only_some_games = true});
     page.Take({.match = "RayTracedDebugLog", .section = section, .shown = more_rt_rows});
     if (b.pixel_trace != nullptr) {
       b.pixel_trace->section = section;
@@ -1958,10 +2396,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   page.Finish({lighting_settings::AO_SECTION, lighting_settings::GI_SECTION, feature_settings::SSS_SECTION, feature_settings::AA_SECTION}, RT_SECTION);
   page_defaults = page.Defaults(AA_SECTION);
   // The presets leave Shadow Map Size alone (it needs a restart; Graphics 2 of 2's presets set it), Log Details, Faster
-  // Game CPU Code and Faster Render Lists (not a look).
+  // Game CPU Code, Faster Render Lists, Faster Torch Light and Faster Grass (not a look).
   std::erase_if(page_defaults, [](const auto& value) {
     return value.first == "GraphicsShadowMapSize" || value.first == "RayTracedDebugLog" || value.first == "FasterGameCpuCode"
-           || value.first == "FasterRenderLists";
+           || value.first == "FasterRenderLists" || value.first == "FasterTorchLight" || value.first == "FasterGrass";
   });
   // ATN 2026-11-17 "For every single game, the LOD bias for everything should be on": every preset turns Texture LOD Bias
   // on All Textures on, though Defaults leaves Anti-Aliasing out (the bias's own level stays the player's).

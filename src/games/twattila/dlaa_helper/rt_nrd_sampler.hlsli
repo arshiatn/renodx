@@ -37,9 +37,8 @@ cbuffer NrdSampler : register(b5) {
   uint4 nrd_sampler_draws[(NRD_DRAWS * NRD_DRAW_WORDS) / 4];  // a record a draw (rt_nrd_sampler_arms.h NRD_DRAW_*)
 };
 
-// The blue noise of NRD's rays (rt_sun.hlsli's declaration, here in the lab builds: every site's M arm reads them; t17 is a
-// range of the one root signature, which the paths' dispatches bind too, rt_d3d12.hpp).
-Texture2DArray<float2> sun_blue_noise : register(t17);
+// The blue noise of NRD's rays (rt_scene.hlsli sun_blue_noise): every site's M arm reads them; t17 is a range of the one root signature, which the
+// paths' dispatches bind too (rt_d3d12.hpp).
 #include "./rt_nrd_blue_noise.hlsli"
 
 static uint NrdDrawWord(uint draw, uint word) {

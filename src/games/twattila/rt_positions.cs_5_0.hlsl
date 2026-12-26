@@ -21,7 +21,7 @@ RWTexture2D<uint> faces : register(u2);  // the normal of the surface whose plac
 #endif
 
 static const uint POSITIONS_GROUND_LIFTED = 1u;  // the ground is drawn off the captured one (dlaa_helper/rt_start_place.hlsli)
-static const uint POSITIONS_FROM_EYE = 2u;  // the rows give the offset from the camera, for 1 - depth (no host sets it now)
+static const uint POSITIONS_FROM_EYE = 2u;  // the rows give the offset from the camera, for 1 - depth (rt_core.hpp Camera::pixel_offsets: R.U.S.E.)
 
 cbuffer rt_positions : register(b0)
 {

@@ -32,13 +32,20 @@ float3 Skinned(float bone_byte, uint row, float3 position)
 Corner main(
   float4 v0 : POSITION0,
   float4 v1 : POSITION1,
+  float4 v2 : POSITION2,
   float4 v3 : POSITION3,
   float4 v4 : POSITION4,
   float4 v5 : POSITION5,
+  float4 v6 : POSITION6,
+  float4 v7 : POSITION7,
+  float4 v8 : POSITION8,
   float4 v9 : TEXCOORD0,
   float4 v10 : TEXCOORD1,
   float4 v11 : TEXCOORD2,
-  uint4 v15 : TEXCOORD6)
+  float4 v12 : TEXCOORD3,
+  float4 v13 : TEXCOORD4,
+  float4 v14 : TEXCOORD5,
+  uint v15 : TEXCOORD6)
 {
   // The game's blend: the first bone (v3.w) by v5.w, the second (v4.w) by the rest, each with its own position.
   const float3 local = (v5.w * Skinned(v3.w, v15.x, v0.xyz)) + ((1.f - v5.w) * Skinned(v4.w, v15.x, v1.xyz));

@@ -15,8 +15,11 @@
 // at each vertex (NV: RTXPT Rtxpt\Shaders\PathTracer\PathTracerHandleHit.hlsli:443 HandleNEE).]
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_bounce.h -Vn RT_BOUNCE; with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_BOUNCE_OMM.
 #include "./rt_scene.hlsli"
+#include "../rt_battle_fog.hlsli"
+#include "../rt_leg_fog.hlsli"  // LEG_FOG_TEXEL
 
 Texture2D<float3> light : register(t9);     // the prepared light (the bounce's texels)
+TextureCubeArray<float3> fog_sky : register(t34);  // the cube the game's fog reads (rt_path.hlsli; null: none sent)
 RWTexture2D<float4> bounce : register(u9);
 RWTexture2D<float> nrd_hit_distance : register(u44);  // NRD_BOUNCE: the rays' mean, compressed (HIT_DISTANCE_WORLD: world units)
 
@@ -28,8 +31,11 @@ cbuffer Bounce : register(b2) {
   uint bounce_padding;
 };
 
-cbuffer Paths : register(b3) {  // rt_camera.hlsli's, its eye and what this frame's picture is moved by alone
-  float4 paths_before_eye[16];
+cbuffer Paths : register(b3) {  // rt_camera.hlsli's: its flags (PATH_REFLECT_FOG alone), its eye and what this frame's picture is moved by
+  float4 paths_before_flags[8];
+  uint3 paths_bounce;
+  uint path_flags;
+  float4 paths_before_eye[7];
   float4 eye;
   float4 paths_steps[2];
   float4 picture_jitter;  // zw: pixels x view depth
@@ -39,8 +45,11 @@ cbuffer Paths : register(b3) {  // rt_camera.hlsli's, its eye and what this fram
 
 #include "./rt_start_place.hlsli"
 
+static const uint PATH_REFLECT_FOG = 16384u;  // rt_path.hlsli's
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   if (id.x >= bounce_width || id.y >= bounce_height) return;
   const int2 pixel = min(int2(id.xy * bounce_scale + bounce_scale / 2u), int2(width, height) - 1);
   const float4 position = positions[pixel];
@@ -62,6 +71,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if !defined(HIT_DISTANCE_WORLD)
   const float hit_scale = ReblurRequestHitNormalization(position.xyz, view_projection[3]);
 #endif
+  // Attila's battle fog on each ray's way, as on the paths' first part (rt_path.hlsli FogBetween, R-2673). Its curve reads heights:
+  // places from the map's origin. Texel 9's w is Warhammer III's mark.
+  const float4 fog = sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)];
+  const bool hazy = (path_flags & PATH_REFLECT_FOG) != 0u && sun[uint2(LEG_FOG_TEXEL, 0)].w == 0.f && fog.w == BATTLE_FOG_MARK;
+  const float3 map = (eye.w != 0.f) ? eye.xyz : 0.f;
   float3 arriving = 0.f;
   float hit_sum = 0.f;
   [loop]
@@ -93,6 +107,15 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT || query.CommittedRayT() > ambient_range) continue;
     const float4 hit = float4(origin + direction * query.CommittedRayT(), 1.f);
+    // The haze's own light comes from every hit in reach, seen on the screen or not [NV: dx12_forest_ray_tracing
+    // raytrace_beauty_gi.rgen.hlsl:1191-1206: before what the hit itself sends is asked].
+    float left = 1.f;
+    if (hazy) {
+      const float4 way = BattleFogOnWay(sun[uint2(BATTLE_FOG_TEXEL, 0)], sun[uint2(BATTLE_FOG_TEXEL + 1u, 0)], fog, map + sun[uint2(1, 0)].xyz,
+                                        map + origin, map + hit.xyz, fog_sky, alpha_sampler);
+      arriving += way.rgb;
+      left = way.w;
+    }
     const float4 clip = float4(dot(hit, view_projection[0]), dot(hit, view_projection[1]), dot(hit, view_projection[2]),
                                dot(hit, view_projection[3]));
     if (clip.w <= 0.f) continue;
@@ -102,7 +125,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint2 hit_pixel = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
     const float4 seen = positions[hit_pixel];
     if (seen.w <= 0.f || distance(seen.xyz, hit.xyz) > 0.05f + 0.020004122f * seen.w) continue;
-    arriving += light[min(hit_pixel / bounce_scale, uint2(bounce_width, bounce_height) - 1u)];
+    arriving += light[min(hit_pixel / bounce_scale, uint2(bounce_width, bounce_height) - 1u)] * left;
   }
 #if defined(NRD_HIT_TRACE)
   // Lab only (as rt_path.hlsli's): the bounce's w = REBLUR's input hit distance.

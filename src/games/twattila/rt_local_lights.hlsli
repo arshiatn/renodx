@@ -21,7 +21,7 @@ cbuffer rt_local_lights : register(b9) {
   uint4 rt_light_count;            // x; y the glow (asfloat: torch and fire light in fog and smoke, 0 none); z the tiles' row; w RT_LIGHT_WORDS_*
   float4 rt_light_colours[128];    // rgb; w 1: the light falls off linearly (its shader's), 0 squared
 #if defined(RT_LIGHT_REAL_FORM)
-  float4 rt_light_real;            // x the real torches' brightness; only with RT_LIGHT_WORDS_REAL
+  float4 rt_light_real;            // x the real torches' brightness, y their radius (as the positions); only with RT_LIGHT_WORDS_REAL
 #endif
 };
 
@@ -42,18 +42,30 @@ ByteAddressBuffer t_rt_light_table : register(t60);
 // The frame's torches are real lights (Torch Light "Real", dlaa_bridge.h RT_LIGHT_REAL), whatever else is bound. Attila's 40 light
 // shaders define RT_LIGHT_REAL_FORM.
 static const uint RT_LIGHT_WORDS_REAL = 8u;
+// Beside it: their shine by NVIDIA's GGX (tw_point_light.hlsli TwPointLightNvidiaShine), as the helper's; without it the game's lobe.
+static const uint RT_LIGHT_WORDS_SHINE = 16u;
 #include "./torch_falloff.hlsli"
+#define TW_POINT_LIGHT_NVIDIA_SHINE 1
+#include "./tw_point_light.hlsli"
 
 // What a light shader of the game draws of a real torch, for a pixel or a torch the helper does not light: the game's `matte` and
-// `shine` before its falloff (the torch's colour and the diffuse scale in both), RTX Remix's light on them, each lobe with its limit,
+// `shine` before its falloff (the torch's colour and the diffuse scale in both; with RT_LIGHT_WORDS_SHINE `surface`'s own, whose matte
+// light has no part of the game's shine taken out), RTX Remix's light on them, each lobe with its limit,
 // and Donut's window (1 - (d / r)^4)^2 [NV: Donut include/donut/shaders/lighting.hlsli:104-106]: the game draws each torch as a volume
 // that ends at the reach, where Remix's endless light would be cut.
-// `colour`: the torch's, with the diffuse scale.
-float3 RtRealLight(float3 matte, float3 shine, bool linear_falloff, float light_distance, float reach, float3 colour) {
+// `light`: the torch's place, w its reach; `colour`: its own, with the diffuse scale.
+float3 RtRealLight(TwPointLightSurface surface, float3 camera_place, float3 matte, float3 shine, bool linear_falloff, float light_distance,
+                   float4 light, float3 colour) {
   if (!TorchGivesLight(colour * rt_light_real.x)) return 0.f;
-  const float share = light_distance / reach;
+  if ((rt_light_count.w & RT_LIGHT_WORDS_SHINE) != 0u) {
+    // The scale 1: `colour` holds the frame's. No falloff yet. The lamp's tangent: [NV: Donut lighting.hlsli:123-125].
+    TwPointLightAlong(surface, (surface.position - light.xyz) / max(light_distance, 1e-3f), 1.f, colour, camera_place, 1.f, 1.f, false, true,
+                      min(rt_light_real.y / max(light_distance, 1e-3f), 1.f), matte, shine);
+    matte *= TwPointLightMatteColour(surface);
+  }
+  const float share = light_distance / light.w;
   const float window = saturate(1.f - (share * share * share * share));
-  const float falloff = TorchFalloff(linear_falloff, light_distance, reach) * window * window * rt_light_real.x;
+  const float falloff = TorchFalloff(linear_falloff, light_distance, light.w) * window * window * rt_light_real.x;
   return TorchSampleKept(matte * falloff) + TorchSampleKept(shine * falloff);
 }
 #endif

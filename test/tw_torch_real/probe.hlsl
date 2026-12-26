@@ -17,6 +17,10 @@
 #if !defined(POINT_FILE)
 #define POINT_FILE "../../src/games/twattila/dlaa_helper/rt_light_point.hlsli"
 #endif
+#if defined(LIGHT_FILE)  // tw_point_light.hlsli as rt_di_surface.hlsli takes it
+#define TW_POINT_LIGHT_NVIDIA_SHINE
+#include LIGHT_FILE
+#endif
 #include FALLOFF_FILE
 #include SCENE_FILE
 #if !defined(CAMERA_FILE)
@@ -86,6 +90,47 @@ void Light(uint3 id : SV_DispatchThreadID) {
     }
   }
   results[id.x * 3u + 1u] = float4(worst, material, light_distance);
+}
+
+// One texel's light in its two parts, of its lamp's centre; its falloff; the whole.
+[numthreads(1, 1, 1)]
+void Shine(uint3 id : SV_DispatchThreadID) {
+  const float3 surface = cases[id.x * 2u].xyz;
+  const DiLocalLight light = DiLightOf((uint)cases[id.x * 2u].w, false);
+  float3 matte, shine;
+  DiLight(texels[id.x], surface, light, light.place.xyz, matte, shine);
+  results[id.x * 3u] = float4(matte, RealLightFalloff(light.place, light.colour * sun[uint2(SUN_LIGHT_TEXEL, 0)].w, light.linear_falloff, surface, light.place.xyz));
+  results[id.x * 3u + 1u] = float4(shine, 0.f);
+  results[id.x * 3u + 2u] = float4(DiLight(texels[id.x], surface, light, light.place.xyz), 0.f);
+}
+
+// A lamp's shine on a smooth thing, F0 1, two `cases` each: the way toward the lamp's middle and its distance; the camera's place and the
+// gloss. As a light draw makes it, from the middle with the lamp's tangent; and the mean over the points of its sphere, as the helper's
+// samples come to: even in their distance from the middle, each with its share, because a smooth thing's lobe is far smaller than the lamp.
+[numthreads(1, 1, 1)]
+void Lamp(uint3 id : SV_DispatchThreadID) {
+  const float4 lamp = cases[id.x * 2u];
+  const float4 camera = cases[id.x * 2u + 1u];
+  TwPointLightSurface surface;
+  surface.channel_1 = float4(0.5f, 0.5f, 1.f, camera.w);
+  surface.channel_2 = float4(0.f, 0.f, 0.f, 1.f);
+  surface.channel_3 = 1.f;
+  surface.position = 0.f;
+  surface.model = TW_POINT_LIGHT_SLM;
+  float mean = 0.f;
+  [loop]
+  for (uint row = 0u; row < SIDE; ++row) {
+    const float from_middle = (row + 0.5f) / SIDE;
+    float sum = 0.f;
+    [loop]
+    for (uint column = 0u; column < SIDE; ++column) {
+      float chance;
+      const float3 light_point = LightPoint(0.f, lamp.xyz * lamp.w, light_size, float2((column + 0.5f) / SIDE, 1.f - from_middle * from_middle), true, chance);
+      sum += TwPointLightNvidiaShine(surface, -normalize(light_point), camera.xyz, 0.f).r;
+    }
+    mean += sum * 2.f * from_middle / (SIDE * SIDE);
+  }
+  results[id.x] = float4(TwPointLightNvidiaShine(surface, -lamp.xyz, camera.xyz, min(light_size / lamp.w, 1.f)).r, mean, 0.f, 0.f);
 }
 
 // The kinds 0 to 15 as this trace's list and the last one's say them: linear, real, each.

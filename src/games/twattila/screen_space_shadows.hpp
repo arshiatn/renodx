@@ -130,6 +130,9 @@ static uint32_t foliage_material_bit = 0;
 // multiplies (Attila's, Thrones', Rome II's and Warhammer III's c1; Pharaoh's c3, its c1 the sun's direction). Set before
 // the game makes its sun shaders.
 static uint32_t sun_colour_register = 1;
+// The visibility at t49 may be above 1 at the deferred sun draws (Attila 64: rt_scene::Occlusion's share of the sun out of the torches'
+// memory): their patched shadow is not cut at 1 (Patch's `above_one`). Set before the game makes its sun shaders.
+static bool share_above_one = false;
 
 // One read of the sun's colour under a rule of its own (Patch's `reads`): its power k (0 to 2) and floor f, the read x
 // (f + (1 - f) v)^k at the visibility v = 1 - t49. {1, 0}: the whole light once; {0, 0}: light without the shadow, still
@@ -144,8 +147,9 @@ constexpr UINT TINT_SLOT = 50;      // their sun colour's filter (Coloured Shado
 constexpr UINT AMBIENT_SLOT = 51;   // their diffuse ambient's share taken away (texel 0's x; unbound reads 0: the game's)
 
 // Another occlusion of the sun's light (Attila's ray-traced sun shadows: rt_scene::Occlusion): given the screen-space
-// shadow's mask this frame (null: off), the occlusion to bind instead (the darker of both), or null (the mask alone).
-using ExtraOcclusion = ID3D11ShaderResourceView* (*)(ID3D11DeviceContext*, ID3D11ShaderResourceView*);
+// shadow's mask this frame (null: off) and whether the main-view draw is a high-definition one (light_bounce::SunDraw), the occlusion
+// to bind instead (the darker of both), or null (the mask alone).
+using ExtraOcclusion = ID3D11ShaderResourceView* (*)(ID3D11DeviceContext*, ID3D11ShaderResourceView*, bool high_definition);
 static ExtraOcclusion extra_occlusion = nullptr;
 // The smoke's dimming over all that (Attila: smoke_map::Occlusion): given the occlusion so far (null: none), the draw and
 // its G-buffer depth, the occlusion to bind instead, or null (no smoke).
@@ -268,11 +272,13 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 // - `on_clouds` (with `shadowless` alone; SunDraw::shadowless_clouds): the clouds' shadow (t_cloud_shadow) x rT after its last step
 //   (the first min rN.c, rN.c, l(1) past its read), as the shadowed twins have t_shadow x rT there, and the sun colour from rC
 //   alone. No such step: empty.
+// - `above_one` (not `forward`, without `end_site`): the scale after the shadow's last step without its saturate. The step before it
+//   has one, so with rT in 0..1 the number is the same; rT above 1 goes through whole, as the other sites have it.
 // Empty: not such a shader.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = false, uint32_t colour_register = 1,
                                   bool declare_position = false, bool end_site = false, bool shadowless = false,
                                   uint32_t lobe_reads = 0, std::span<const std::pair<uint8_t, float>> reads = {},
-                                  bool on_clouds = false) {
+                                  bool on_clouds = false, bool above_one = false) {
   using dxbc::OP_CUSTOMDATA;
   using dxbc::OP_DCL_GLOBAL_FLAGS;
   using dxbc::OP_DCL_TEMPS;
@@ -658,7 +664,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
         source = (source & ~0xFFCu) | (2u << 2) | (component << 4);
       }
       instruction(&scale, OP_MUL, {{dest, tokens[saturate_at + 2]}, {source, tokens[saturate_at + 4]}, swizzled(TYPE_TEMP, temp, XXXX)},
-                  SATURATE);
+                  (above_one && !forward) ? 0u : SATURATE);
     }
     tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(saturate_at + ((tokens[saturate_at] >> 24) & 0x7F)), scale.begin(),
                   scale.end());
@@ -1291,6 +1297,7 @@ struct Runtime {
   // Light Through Banners (InstallThin): the G-buffer colour's gamma for their colour, the frame their depth is of.
   float albedo_power = 1.f;
   uint64_t thin_frame = UINT64_MAX;
+  bool thin_cleared = false;  // the banners' depth since the last draw into it (Update)
   uint64_t tint_frame = UINT64_MAX;  // the frame the colour filter is of (Coloured Shadows)
   // The filter the sun draws left at t50 (taken off at the next where it still is, also once let go or made again).
   ComPtr<ID3D11ShaderResourceView> bound_tint;
@@ -1987,7 +1994,7 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
                         coloured ? objects.low.tint.srv.Get() : nullptr},
                        {objects.occlusion_uav.Get(), soft ? objects.penumbra.uav.Get() : nullptr, coloured ? objects.tint.uav.Get() : nullptr},
                        {camera, nullptr, objects.settings.Get(), objects.low_settings.Get(), objects.extended_settings.Get()});
-    native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
+    native->Dispatch((render[0] + 7) / 8, (render[1] + 7) / 8, 1);
     // The Debug View's Screen Edge reads the light's point in render pixels.
     if (runtime.settings.debug_view >= 2) {
       list_dispatches(objects.settings.Get());
@@ -2003,7 +2010,7 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
                        {objects.soft_uav.Get()},
                        {(soft && SOFT_READS_SUN) ? camera : nullptr, (soft && SOFT_READS_SUN) ? lighting : nullptr, objects.settings.Get(), nullptr,
                         objects.extended_settings.Get()});
-    native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
+    native->Dispatch((render[0] + 7) / 8, (render[1] + 7) / 8, 1);
     runtime.soft_frame = runtime.frame;
   }
   runtime.tint_frame = (coloured ? runtime.frame : UINT64_MAX);
@@ -2044,7 +2051,7 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       const bool end_site = (forward ? std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end() : (ruled || whole_light));
       const bool on_clouds = shadowless && std::ranges::find(runtime.cloud_hashes, hash) != runtime.cloud_hashes.end();
       entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless || whole_light,
-                            (shadowless ? lobe_reads->second : 0u), (ruled ? sun_reads->second : std::span<const SunRead>()), on_clouds);
+                            (shadowless ? lobe_reads->second : 0u), (ruled ? sun_reads->second : std::span<const SunRead>()), on_clouds, share_above_one);
       std::stringstream s;
       s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash);
       if (entry->second.empty()) {
@@ -2184,7 +2191,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         // The rays' and the smoke's masks take their modules' own locks: not under this one.
         lock.unlock();
         if (internal::extra_occlusion != nullptr) {
-          if (auto* combined = internal::extra_occlusion(native, occlusion); combined != nullptr) occlusion = combined;
+          if (auto* combined = internal::extra_occlusion(native, occlusion, !sun_draw.low_definition); combined != nullptr) occlusion = combined;
         }
         if (internal::smoke_occlusion != nullptr) {
           if (auto* smoked = internal::smoke_occlusion(native, occlusion, sun_draw, depth_view.Get()); smoked != nullptr) occlusion = smoked;
@@ -2361,6 +2368,7 @@ constexpr auto OnThinDraw = []<typename T, typename Context>(Context& command) -
             .Usage = D3D11_USAGE_DEFAULT,
             .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
         };
+        runtime.thin_cleared = false;
         const D3D11_DEPTH_STENCIL_DESC depth_state_desc = {
             .DepthEnable = TRUE,
             .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO,
@@ -2397,12 +2405,14 @@ constexpr auto OnThinDraw = []<typename T, typename Context>(Context& command) -
           return;
         }
       }
-      if (runtime.thin_frame != runtime.frame) {
+      // Cleared at the present (Update); here only in the frame it was made in.
+      if (runtime.thin_frame != runtime.frame && !runtime.thin_cleared) {
         const pass_timing::OwnPass mark(native, "sss_thin_clear", pass_timing::Stage::NONE);
         constexpr std::array<FLOAT, 4> FAR_PLANE = {1.f, 1.f, 1.f, 1.f};
         native->ClearRenderTargetView(objects.thin_rtv.Get(), FAR_PLANE.data());
-        runtime.thin_frame = runtime.frame;
       }
+      runtime.thin_frame = runtime.frame;
+      runtime.thin_cleared = false;
       ComPtr<ID3D11PixelShader> game_pixel_shader;
       native->PSGetShader(game_pixel_shader.GetAddressOf(), nullptr, nullptr);
       ComPtr<ID3D11BlendState> game_blend;
@@ -2474,6 +2484,15 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     objects.thin_rasterizers.clear();
     objects.low.thin = {};
   }
+  // Long before the next frame's first banner: right behind its clear this card loses 16 x 16 tiles of a draw into an R32_FLOAT target
+  // (object_motion.hpp DeviceObjects::Surface).
+  if (objects.thin_rtv && !internal::runtime.thin_cleared) {
+    ComPtr<ID3D11DeviceContext> native;
+    objects.device->GetImmediateContext(native.GetAddressOf());
+    constexpr std::array<FLOAT, 4> FAR_PLANE = {1.f, 1.f, 1.f, 1.f};
+    native->ClearRenderTargetView(objects.thin_rtv.Get(), FAR_PLANE.data());
+    internal::runtime.thin_cleared = true;
+  }
   if (settings.thin_light <= 0.f || !settings.coloured) {
     objects.tint = {};
     objects.tint_again = {};
@@ -2484,6 +2503,16 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     objects.penumbra = {};
     objects.penumbra_again = {};
     objects.low.penumbra = {};
+  }
+  if (settings.foliage_light <= 0.f) {
+    objects.before_foliage.Reset();
+    objects.before_foliage_srv.Reset();
+    objects.after_foliage.Reset();
+    objects.after_foliage_srv.Reset();
+  }
+  if (settings.debug_view == 0) {
+    objects.debug_texture.Reset();
+    objects.debug_uav.Reset();
   }
   if (settings.resolution >= 1.f) {
     objects.low = {};
@@ -2650,6 +2679,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   const std::unique_lock lock(internal::runtime.mutex);
   if (internal::runtime.objects.device.Get() != native) return;
   internal::runtime.objects = {};
+  internal::runtime.bound_tint.Reset();
 }
 
 // The game's forward passes that read the sun's shadow map (`hashes`), patched as they are created to take its
@@ -2713,6 +2743,7 @@ inline void Uninstall() {
   installed = false;
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.objects = {};
+  internal::runtime.bound_tint.Reset();
   // Install's and PatchForwardShadows' lists with them: a retained DLL's next attach fills them again, not twice.
   internal::runtime.sun_hashes.clear();
   internal::runtime.shadowless_lobe_reads.clear();

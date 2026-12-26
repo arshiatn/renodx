@@ -72,7 +72,7 @@ inline std::span<const uint8_t> LumaStatsCode(bool highlight_protection, bool me
 // a failed create: no shader, the game's bytes run.
 inline reshade::api::pipeline LumaStatsPipeline(reshade::api::command_list* cmd_list, std::span<const uint8_t> code,
                                                 std::span<const uint8_t> meter_fix_code) {
-  if (code.empty()) return {0u};
+  if (code.empty() || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {0u};
   auto* device = reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native());
   auto& state = internal::luma_stats_shaders;
   const auto is_code_on_device = [&](const internal::LumaStatsShader& entry) {

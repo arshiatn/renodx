@@ -26,9 +26,11 @@
 
 #include "../material_id.hlsli"
 #include "./rt_scene.hlsli"
+#include "./rt_env.hlsli"
 #include "./rt_lobe_normal.hlsli"
 #include "./rt_lobe_material.hlsli"
 #include "./rt_camera.hlsli"
+#include "./rt_sun_point.hlsli"
 #include "./rt_checkerboard.hlsli"
 #include "../rt_leg_fog.hlsli"
 #include "./rt_water_facet.hlsli"
@@ -64,13 +66,13 @@ RWTexture2D<float4> nrd_direction : register(u119);
 RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the reflections'): light x the share that met, metres
 // PATH_REFLECT_ENVIRONMENT: the cube the game's reflection pass reads, this frame's copy, and the mean weight of a lobe's
 // samples (rt_lobe_weight.py).
-TextureCube<float3> environment : register(t19);
+TextureCube<float4> environment : register(t19);  // a: how much of the bare sky (fog_sky) is seen past the clouds (SkyThroughFog)
+TextureCubeArray<float3> fog_sky : register(t34);  // the cube the game's fog reads (Attila; null: none sent)
 #if !defined(UNIFIED_PT)  // rt_pt_common.hlsli's there
 Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Shared::specular_f0
 #endif
 Texture2D<unorm float> reflect_lobe_weight : register(t20);
 #if !defined(NRD_SAMPLER_ARMS)  // rt_nrd_sampler.hlsli's there
-Texture2DArray<float2> sun_blue_noise : register(t17);     // rt_sun.hlsli's (OcclusionNoise)
 #endif
 // ReSTIR GI (Ouyang et al. 2021, "ReSTIR GI: Path Resampling for Real-Time Path Tracing"): each bounce texel's paths
 // become a reservoir of one surface their first rays met (its position, normal and the light leaving it toward the
@@ -156,7 +158,8 @@ static const uint PATH_REFLECT_PARITY = 33554432u;      // this frame's set: 1 (
 static const uint PATH_LIGHT_FINAL = 67108864u;         // a reflections request's: `light` is the light buffer the game's pass reads
 static const uint PATH_NRD = 268435456u;                // NVIDIA's REBLUR denoises this request's light (rt_nrd_front.hlsl)
 static const uint PATH_SKY_APART = 134217728u;          // Own Sky Rays: Path-Traced AO's sky past the reservoirs
-static const uint PATH_REFLECT_FOG = 16384u;            // reflections: the game's fog between a pixel and what its rays met
+static const uint PATH_REFLECT_FOG = 16384u;            // the game's fog on every part of a path but the camera's own (FogBetween)
+static const uint PATH_REUSE_HAZE = 1024u;              // a reflections request's: this frame's reservoirs were chosen through the haze (the Light Bounce's PATH_REUSE: another request's word)
 static const uint PATH_REFLECT_STEADY = 32768u;         // Steadier Water Reflections (rt_reflect_filter.cs_6_5.hlsl)
 // A reflections request's outputs are this frame's samples as they come: no history, no filter, no clamp after the pass
 // (RT_REFLECTION_WHOLE under Ray Reconstruction, or with the environment under NRD). The Light Bounce's PATH_REUSE_HISTORY:
@@ -382,9 +385,9 @@ static const uint REUSE_MAX_AGE = 30u;
 #endif
 // gi_route_1208 (w8pt_1208, ATN Q50 (c)): new routes behind their own defines, today's route the default until each is
 // proven (then the default, today's a CONTROL_* define): PATH_SHORT_RANGE=<m> (R-575 (b), a path's first vertex, with
-// Validate's rule; 0.3 = CONTACT_RANGE). Since 12-09 it and R-117 (b)'s tail ray are also a request's own choice in the
+// Validate's rule; 0.3 = the rows' SHORT_RANGE). Since 12-09 it and R-117 (b)'s tail ray are also a request's own choice in the
 // test-rows builds (PATH_TEST_ROWS, build.ps1's *_rows twins, made on the first request that asks): Short Ray Light Fix
-// (LIGHTS_SHORT_RANGE, at CONTACT_RANGE) and Sky Light at Path End (LIGHTS_TAIL_SKY); every other build keeps hab's code
+// (LIGHTS_SHORT_RANGE, at SHORT_RANGE) and Sky Light at Path End (LIGHTS_TAIL_SKY); every other build keeps hab's code
 // there, so its DXIL stays hab's (nrdlook_1209's gate: the runtime test cost 5.8 %). R-103 (b)'s PATH_SKY_REVALIDATE was
 // dropped (ATN 12-08). R-1815 (d_r1815_1216.md rev 2 (a)) ends PathRadiance's paths the official way and removed R-117
 // (b)'s lab define PATH_TAIL_SKY with its arms LAB_TAIL_OPEN and MUTANT_TAIL_COIN. Lab arms and controls (tests only):
@@ -493,7 +496,6 @@ static const float LIGHT_FIT_Y = 32.f;
 static const float LIGHT_FIT_MAX_Y = 64.f;
 static const float LIGHT_FIT_BLEND = 0.1f;
 static const float UNSEEN_ALBEDO = 0.35f;
-static const float CONTACT_RANGE = 0.3f;  // metres (ContactShade)
 static const float SEEN_FACE = 0.25f;  // SeenNow: a hit's normal within 75 degrees of the pixel's
 static const float ROUGH_LIMIT = 0.75f;  // rougher surfaces keep the game's reflection: only their occlusion is traced
 static const float MAX_SPECULAR_FRAMES = 12.f;
@@ -1073,8 +1075,7 @@ static bool probe_running = false;
 #define MUTANT_LIVE true
 #endif
 
-// A local light picked for a surface (LocalLight's and TorchLight's picks; RTXDI ReSTIR PT's bridge records it as an NEE
-// candidate, rt_rtxdi_pt_bridge.hlsli): its index, the light arriving from it (LightArriving: toward `direction`, from
+// A local light picked for a surface (LocalLight's and TorchLight's picks): its index, the light arriving from it (LightArriving: toward `direction`, from
 // `light_distance` away) and its weight: PickLocalLight's resampling weight (its odds weight / total), PickTorchLight's RIS
 // weight (the light's factor); 0: none picked. `uv`: the point of a real torch's sphere that the three are of, as a path's
 // reservoir keeps it (RTXDI_SampledLightData); 0 for the others, whose light and direction are the centre's.
@@ -1098,18 +1099,53 @@ bool LightReaches(float3 surface, float3 direction, float light_distance) {
 #endif
 }
 
+// The share of a light sample that a surface gives back on the side it arrives from: a leaf or sheet gives back what it does not let
+// through, as for the rays' own light, so that both see one material [NV: RTXPT PathTracer/BSDFs/BxDF.hlsli:845-846, :884, :895:
+// (1 - diffTrans) in front and diffTrans behind, for a light sample as for a draw].
+float FrontShare(float transmittance) {
+#if defined(MUTANT_LEAF_WHOLE_FRONT)
+  return 1.f;  // tests only
+#else
+  return 1.f - transmittance;
+#endif
+}
+
+// The side of a surface that a light at `place` lies on: its normal there, and the `share` of the light's sample it gives back,
+// FrontShare in front, `transmittance` behind [NV: RTXPT PathTracer/BSDFs/BxDF.hlsli:215-222, :845-846].
+float3 LitSide(float3 surface, float3 normal, float transmittance, float3 place, out float share) {
+  const bool behind = transmittance > 0.f && dot(normal, place - surface) < 0.f;
+  share = behind ? transmittance : FrontShare(transmittance);
+#if defined(MUTANT_LEAF_BACK_DARK)
+  if (behind) share = 0.f;  // tests only
+#endif
+  return behind ? -normal : normal;
+}
+
+// Where a light sample's shadow ray toward `direction` leaves a surface: its `surface` point, or the one `behind` it for a light at the
+// back of a leaf or sheet, which would block its own light else [NV: RTXPT PathTracer/PathTracerNEE.hlsli:173-189: the light's side, by
+// the shading normal].
+float3 LitFrom(float3 surface, float3 behind, float3 normal, float transmittance, float3 direction) {
+#if defined(MUTANT_LEAF_TORCH_START)
+  return surface;  // tests only
+#else
+  return (transmittance > 0.f && dot(normal, direction) < 0.f) ? behind : surface;
+#endif
+}
+
 // One of the first 32 local lights picked for a surface the screen never saw by what it would give (LightArriving: its
 // colour, its shader's falloff, its angle; reservoir sampling with one number `u`); `total` the weights' sum.
 // MUTANT_BRIDGE_PATHRADIANCE_LOCAL_PICK (tests only, unified builds): the picked light x 1.001.
 // [OURS until R-1942 8.1 G2 / U6f: the first 32 in importance order, the request's old light list size]
-LightPick PickLocalLight(float3 surface, float3 normal, float u, out float total) {
+LightPick PickLocalLight(float3 surface, float3 normal, float u, out float total, float transmittance = 0.f) {
   total = 0.f;
   LightPick pick = (LightPick)0;
   [loop]
   for (uint index = 0u; index < min(light_count, 32u); ++index) {
     float3 direction;
     float light_distance;
-    const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
+    float share;
+    const float3 side = LitSide(surface, normal, transmittance, lights[index].xyz, share);
+    const float3 arriving = LightArriving(index, surface, side, direction, light_distance) * share;
     const float weight = Luminance(arriving);
     if (weight <= 0.f) continue;
     total += weight;
@@ -1133,18 +1169,17 @@ LightPick PickLocalLight(float3 surface, float3 normal, float u, out float total
 
 // The local lights' light on a surface the screen never saw: PickLocalLight's light weighted back by its odds, if a ray
 // reaches it.
-float3 LocalLight(float3 surface, float3 normal, float u) {
+float3 LocalLight(float3 surface, float3 normal, float u, float transmittance, float3 behind) {
   float total;
-  const LightPick pick = PickLocalLight(surface, normal, u, total);
-  if (pick.weight <= 0.f || !LightReaches(surface, pick.direction, pick.light_distance)) return 0.f;
+  const LightPick pick = PickLocalLight(surface, normal, u, total, transmittance);
+  if (pick.weight <= 0.f || !LightReaches(LitFrom(surface, behind, normal, transmittance, pick.direction), pick.direction, pick.light_distance)) return 0.f;
   return pick.arriving * (total / pick.weight) * TorchFogLeft(LightReal(pick.index), surface + pick.direction * pick.light_distance, surface);
 }
 
-// Whether a shadow ray toward the sun leaves a surface facing `normal`: from its `surface` point, or from `behind` it where
-// the sun is at its back (leaves, cloth and sails pass it through). MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH (U9-0's
+// Whether a shadow ray `toward_sun` (a point of its disk) leaves a surface facing `normal`: from its `surface` point, or from
+// `behind` it where that point is at its back (leaves, cloth and sails pass it through). MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH (U9-0's
 // per-function control, tests only, unified builds): inverted.
-bool SunReaches(float3 surface, float3 behind, float3 normal) {
-  const float3 toward_sun = sun[uint2(0, 0)].xyz;
+bool SunReaches(float3 surface, float3 behind, float3 normal, float3 toward_sun) {
   const bool reaches = !NEE_OCCLUDED((dot(normal, toward_sun) > 0.f) ? surface : behind, toward_sun, 1.0e4f, NO_GRASS_SMOKE);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH) && defined(UNIFIED_PT)
   return MUTANT_LIVE ? !reaches : reaches;
@@ -1155,15 +1190,22 @@ bool SunReaches(float3 surface, float3 behind, float3 normal) {
 
 // The sun's light a surface sends back (its base colour lit) once the sun's light is known (light_kept[1]: the game's, else
 // learned): by the screen's traced `visibility` there (0 to 1), else (below 0) where SunReaches (from its `surface`, or from
-// `behind` it through leaves, cloth and sails at their `transmittance`).
-float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, float visibility) {
-  const float4 toward_sun = sun[uint2(0, 0)];
-  const float n_dot_l = dot(normal, toward_sun.xyz);
-  const float sun_share = (n_dot_l > 0.f) ? n_dot_l : (-n_dot_l * transmittance);
-  if (toward_sun.w == 0.f || sun_share <= 0.f || light_kept[1].w <= 0.f) return 0.f;
+// `behind` it through leaves, cloth and sails at their `transmittance`) along one point of its disk, `disk`, which gives the
+// angle too [NV: RTXPT Rtxpt\Shaders\IntroSample\IntroHitLighting.hlsli:98-111]. The screen's visibility is of all its points.
+float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, float visibility, float2 disk) {
+  const float4 centre = sun[uint2(0, 0)];
+  const float3 toward_sun = (visibility >= 0.f) ? centre.xyz : SunLightPoint(centre.xyz, disk);
+  const float n_dot_l = dot(normal, toward_sun);
+  const float sun_share = (n_dot_l > 0.f) ? (n_dot_l * FrontShare(transmittance)) : (-n_dot_l * transmittance);
+  if (centre.w == 0.f || sun_share <= 0.f || light_kept[1].w <= 0.f) return 0.f;
   if (visibility >= 0.f) return albedo * light_kept[1].rgb * (sun_share * visibility);
-  if (!SunReaches(surface, behind, normal)) return 0.f;
+  if (!SunReaches(surface, behind, normal, toward_sun)) return 0.f;
   return albedo * light_kept[1].rgb * sun_share;
+}
+
+// A hit's point of the sun's disk for SunLit, on its light picks' lanes `light_seed`: the picks and the sun have own numbers.
+float2 HitSunDisk(uint4 light_seed) {
+  return float2(Random(light_seed + uint4(0u, 0u, 0u, HIT_SUN_KIND_SHIFT)), Random(light_seed + uint4(0u, 0u, 0u, HIT_SUN_KIND_SHIFT + 1u)));
 }
 
 // Torch Light in Path-Traced GI (a request's LIGHTS_IN_PATHS). The reflections are asked with it where they read SHaRC (a voxel holds
@@ -1176,27 +1218,33 @@ float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float
 #define TORCH_LIGHT_IN_PATHS ((lights_in_bounce & LIGHTS_IN_PATHS) != 0u)
 #endif
 
-// LocalLights' picks a surface (less noise from fires and torches than one); RTXDI ReSTIR PT's bridge records each as an
-// NEE candidate of its own.
+// LocalLights' picks a surface (less noise from fires and torches than one).
 static const uint LOCAL_LIGHT_PICKS = 2u;
 
 // The local lights' light on a surface: LOCAL_LIGHT_PICKS of them picked by `seed`, Random's lanes (a pick's dimension +
 // its number), each weighted by its share.
-float3 LocalLights(float3 surface, float3 normal, uint4 seed) {
+float3 LocalLights(float3 surface, float3 normal, uint4 seed, float transmittance = 0.f, float3 behind = 0.f) {
   float3 sum = 0.f;
   [unroll]
-  for (uint pick = 0u; pick < LOCAL_LIGHT_PICKS; ++pick) sum += LocalLight(surface, normal, Random(seed + uint4(0u, 0u, 0u, pick)));
+  for (uint pick = 0u; pick < LOCAL_LIGHT_PICKS; ++pick) sum += LocalLight(surface, normal, Random(seed + uint4(0u, 0u, 0u, pick)), transmittance, behind);
   return (1.f / LOCAL_LIGHT_PICKS) * sum;
 }
 
-#if defined(SHARC) || defined(PATH_NEEAT)
+// RTXPT's firefly filter on the sky and the sun a path meets, in both of a pass's builds (build.ps1 DxcHits) [NV:
+// PathTracer.hlsli:312-316 with and without PT_NEE_ENABLED], and on the torches NEE-AT picks. A torch of the light grid's is cut by
+// TorchLightSent alone.
+#if defined(PATH_NEEAT) && !defined(PATH_FIREFLY)
+#define PATH_FIREFLY
+#endif
+#if defined(SHARC) || defined(PATH_FIREFLY) || defined(RT_HIT_MATERIALS)
+#define PATH_CONE
 // The ray cone of a path, RTXPT's.
 struct PathCone {
   float width;      // metres, at the ray's start
   float angle;      // the whole cone's, radians
   float roughness;  // the sum over the surfaces it scattered at [NV: RXu:317-326, rt_sharc_path.hlsli]
   float travelled;  // metres from the camera, the way to the first surface with it [NV: RTXPT PathState.hlsli:95]
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY)
   float firefly_k;  // the firefly filter's part of its threshold here (rt_neeat.hlsli NeeatPath)
 #endif
 };
@@ -1209,14 +1257,14 @@ void ConeReaches(float ray_length, inout PathCone cone) {
 }
 #endif
 
-#if defined(PATH_NEEAT)
-#if !defined(PATH_REGIR)
+#if defined(PATH_FIREFLY)
+#if defined(PATH_NEEAT) && !defined(PATH_REGIR)
 #error PATH_NEEAT needs PATH_REGIR: the whole list and RTXDI's random numbers
 #endif
 #include "./rt_neeat.hlsli"
 // Builds apart, not a branch (rt_d3d12.hpp neeat_twins_): with both ways to pick in one build a day's paths, which pick no torch, took 9 to
 // 10 % longer [NV: RTXPT compiles its light picking in or out, Sample.cpp:1313 PT_NEE_ENABLED].
-// Where a surface stands in its path, for NEE-AT's pick there: PathRadiance and SHaRC's update keep it.
+// Where a surface stands in its path, for the filter and NEE-AT's pick there: PathRadiance and SHaRC's update keep it.
 struct PathPlace {
   uint2 pixel;        // the render pixel the path belongs to: its votes and its tile's list
   float3 colour;      // what the surface the screen shows sends on of the path's light: in the votes' weight alone
@@ -1229,14 +1277,14 @@ static const PathPlace NO_PATH = {uint2(0xFFFFu, 0xFFFFu), float3(1.f, 1.f, 1.f)
 static PathPlace path_place = NO_PATH;
 #endif
 
-#if defined(SHARC) || defined(PATH_NEEAT)
+#if defined(PATH_CONE)
 // The cone after a scatter with `density` a unit of solid angle (a mirror's: 1e30) at a surface of `roughness` (its lobe's
 // alpha is the square), by a lobe taken with the chance `lobe_share` [NV: RTXPT PathTracerHelpers.hlsli:181-184, PathTracerHandleHit.hlsli:116,
 // :153].
 PathCone ScatteredCone(PathCone cone, float density, float roughness, float lobe_share) {
   cone.angle = min(cone.angle + 0.6f * acos(max(-1.f, 1.f - 1.f / (6.2831853f * density))), 6.2831853f);
   cone.roughness += roughness;
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY)
   cone.firefly_k = ComputeNewScatterFireflyFilterK((lpfloat)cone.firefly_k, density, lobe_share);
 #endif
   return cone;
@@ -1246,7 +1294,7 @@ PathCone ScatteredCone(PathCone cone, float density, float roughness, float lobe
 PathCone CameraCone() {
   PathCone cone = (PathCone)0;
   cone.angle = atan(2.f / (length(view_projection[1].xyz) * height));
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY)
   cone.firefly_k = 1.f;
 #endif
   return cone;
@@ -1304,7 +1352,7 @@ uint TorchPointWord(inout RTXDI_RandomSamplerState rng) {
 // a candidate; RTXPT PathTracer\PathTracerNEE.hlsli:118-122], and the pick is that point: one RTXDI keeps, in 16 bits a side.
 // MUTANT_BRIDGE_PATHRADIANCE_TORCH_PICK (tests only, unified builds): the picked light x 1.001.
 LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, float3 normal, inout RTXDI_RandomSamplerState rng,
-                         inout RTXDI_RandomSamplerState point_rng) {
+                         inout RTXDI_RandomSamplerState point_rng, float transmittance = 0.f) {
   RTXDI_DIReservoir kept = RTXDI_EmptyDIReservoir();
   LightPick pick = (LightPick)0;
   [loop]
@@ -1322,15 +1370,18 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
     RTXDI_SampledLightData at = RTXDI_SampledLightData_CreateInvalidData();
     if (weight > 0.f) {
       const ListedLight torch = ListedLightOf(index, false);
+      float share;
       if ((torch.kind & TORCH_REAL) != 0u) {
         at.uvData = TorchPointWord(point_rng);
         float chance;
-        arriving = RealListedLightArriving(torch, surface, normal,
-                                           LightPoint(surface, torch.place.xyz, light_size, RTXDI_SampledLightData_GetUVDataFloat2(at), true, chance),
-                                           direction, light_distance);
+        const float3 light_point = LightPoint(surface, torch.place.xyz, light_size, RTXDI_SampledLightData_GetUVDataFloat2(at), true, chance);
+        const float3 side = LitSide(surface, normal, transmittance, light_point, share);
+        arriving = RealListedLightArriving(torch, surface, side, light_point, direction, light_distance);
       } else {
-        arriving = ListedLightArriving(index, surface, normal, direction, light_distance);
+        const float3 side = LitSide(surface, normal, transmittance, torch.place.xyz, share);
+        arriving = ListedLightArriving(index, surface, side, direction, light_distance);
       }
+      arriving *= share;
     }
     if (RTXDI_StreamSample(kept, index, 0.f, RTXDI_GetNextRandom(rng), Luminance(arriving), weight / (float)TORCH_CANDIDATES)) {
       pick.index = index;
@@ -1348,18 +1399,18 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
   return pick;
 }
 
-float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
+float3 TorchLight(float3 surface, float3 normal, uint4 seed, float transmittance = 0.f, float3 behind = 0.f) {
   if (TORCH_REGIR) {
     RTXDI_RandomSamplerState rng = RabSampler(seed + uint4(0u, 0u, 0u, TORCH_KIND_SHIFT));
     const RAB_Surface at = {surface, normal};
     const RTXDI_LocalLightSelectionContext cell =
         RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
     RTXDI_RandomSamplerState point_rng = RabSampler(seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT));
-    const LightPick pick = PickTorchLight(cell, surface, normal, rng, point_rng);
-    if (pick.weight <= 0.f || !LightReaches(surface, pick.direction, pick.light_distance)) return 0.f;
+    const LightPick pick = PickTorchLight(cell, surface, normal, rng, point_rng, transmittance);
+    if (pick.weight <= 0.f || !LightReaches(LitFrom(surface, behind, normal, transmittance, pick.direction), pick.direction, pick.light_distance)) return 0.f;
     return pick.arriving * pick.weight * TorchFogLeft((ListedLightOf(pick.index, false).kind & TORCH_REAL) != 0u, surface + pick.direction * pick.light_distance, surface);
   }
-  return LocalLights(surface, normal, seed);
+  return LocalLights(surface, normal, seed, transmittance, behind);
 }
 #else
 #define TorchLight LocalLights
@@ -1375,7 +1426,7 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
 // TorchLight, those builds' bytes.
 #if defined(SHARC)
 #include "./rt_light_point.hlsli"
-float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
+float3 HitTorchLight(float3 surface, float3 normal, uint4 seed, float transmittance, float3 behind) {
 #if SHARC_UPDATE
   const uint picks = 1u;
 #else
@@ -1396,7 +1447,7 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
       const RTXDI_LocalLightSelectionContext cell =
           RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
       RTXDI_RandomSamplerState point_rng = RabSampler(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT));
-      pick = PickTorchLight(cell, surface, normal, rng, point_rng);
+      pick = PickTorchLight(cell, surface, normal, rng, point_rng, transmittance);
       weight = pick.weight;
       const ListedLight torch = ListedLightOf(pick.index, false);
       place = torch.place.xyz;
@@ -1405,14 +1456,14 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
 #endif
     {
       float total;
-      pick = PickLocalLight(surface, normal, Random(own_seed), total);
+      pick = PickLocalLight(surface, normal, Random(own_seed), total, transmittance);
       weight = total / max(pick.weight, 1e-30f);
       place = lights[pick.index].xyz;
       real = LightReal(pick.index);
     }
     if (pick.weight <= 0.f) continue;
     if (real) {
-      if (LightReaches(surface, pick.direction, pick.light_distance)) sum += pick.arriving * weight * TorchFogLeft(true, surface + pick.direction * pick.light_distance, surface);
+      if (LightReaches(LitFrom(surface, behind, normal, transmittance, pick.direction), pick.direction, pick.light_distance)) sum += pick.arriving * weight * TorchFogLeft(true, surface + pick.direction * pick.light_distance, surface);
       continue;
     }
     float chance;
@@ -1420,7 +1471,7 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
                                  Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT + TORCH_KIND_SHIFT)));
     const float3 to_point = LightPoint(surface, place, light_size, random, false, chance) - surface;
     const float point_distance = length(to_point);
-    if (LightReaches(surface, to_point / point_distance, point_distance)) sum += pick.arriving * weight;
+    if (LightReaches(LitFrom(surface, behind, normal, transmittance, to_point), to_point / point_distance, point_distance)) sum += pick.arriving * weight;
   }
   return sum / picks;
 }
@@ -1436,6 +1487,7 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
 struct HitTorches {
   float3 position;
   float3 normal;
+  float transmittance;
   float3 LightAt(uint light, float2 random, out float3 light_point, out float point_chance) {
     light_point = 0.f;
     point_chance = 1.f;
@@ -1445,13 +1497,15 @@ struct HitTorches {
     light_point = LightPoint(position, torch.place.xyz, light_size, random, real, point_chance);
     float3 direction;
     float light_distance;
-    if (real) return RealListedLightArriving(torch, position, normal, light_point, direction, light_distance);
-    return ListedLightArriving(light, position, normal, direction, light_distance);
+    float share;
+    const float3 side = LitSide(position, normal, transmittance, real ? light_point : torch.place.xyz, share);
+    if (real) return RealListedLightArriving(torch, position, side, light_point, direction, light_distance) * share;
+    return ListedLightArriving(light, position, side, direction, light_distance) * share;
   }
 };
-float3 NeeatTorchLight(float3 surface, float3 normal, float3 albedo, uint4 seed) {
+float3 NeeatTorchLight(float3 surface, float3 normal, float3 albedo, uint4 seed, float transmittance = 0.f, float3 behind = 0.f) {
   RTXDI_RandomSamplerState rng = RabSampler(seed + uint4(0u, 0u, 0u, TORCH_KIND_SHIFT));
-  const HitTorches torches = {surface, normal};
+  const HitTorches torches = {surface, normal, transmittance};
   const LightSampler light_sampler =
       NeeatSampler(path_place.pixel, LightSampler::IsScreenSpaceCoherentHeuristic(neeat_control, path_place.cone.width, path_place.cone.travelled));
   const NeeatPath path = {albedo, Average(path_place.colour * path_place.throughput), path_place.cone.firefly_k};
@@ -1462,7 +1516,7 @@ float3 NeeatTorchLight(float3 surface, float3 normal, float3 albedo, uint4 seed)
     if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
     const float3 to_light = pick.light_point - surface;
     const float light_distance = length(to_light);
-    if (!LightReaches(surface, to_light / max(light_distance, 1e-6f), light_distance)) continue;
+    if (!LightReaches(LitFrom(surface, behind, normal, transmittance, to_light), to_light / max(light_distance, 1e-6f), light_distance)) continue;
     pick.arriving *= TorchFogLeft((ListedLightOf(pick.light, false).kind & TORCH_REAL) != 0u, pick.light_point, surface);
     light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
   }
@@ -1499,22 +1553,36 @@ float3 TorchLightSent(float3 light) {
   return ((kind & TORCH_REAL) != 0u) ? TorchSampleKept(light) : light;
 }
 
-// The light a surface the screen never saw sends back (its base colour lit): the sun's (SunLit) and, where
-// UnseenLocalLights, the local lights' (TorchLight by `light_seed`).
-float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, uint4 light_seed) {
-  float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f);
-#if defined(PATH_NEEAT)
-  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
+// The sun's light a surface a path meets sends back, at its own point of the sun's disk or by the screen's `visibility` there (SunLit).
+// RTXPT's firefly filter cuts it as each of a hit's light samples alone, the torches' beside it, at every hit [NV:
+// PathTracerNEE.hlsli:249-260, its sun a sample of the sky's map], with the chance of a point light for the disk's: up to 3 degrees the
+// filter's own formula makes less than 0.05 % of the difference. A sample there sees the sun or not: a visibility between the two is the
+// mean of such samples, each cut at its whole light.
+float3 HitSunLight(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, float visibility, uint4 light_seed) {
+  const float3 light = SunLit(surface, behind, normal, albedo, transmittance, visibility, HitSunDisk(light_seed));
+#if defined(PATH_FIREFLY)
+  return light * FireflyShare((visibility > 0.f) ? light / visibility : light,
+                              ComputeNewScatterFireflyFilterK((lpfloat)path_place.cone.firefly_k, 1e30f, 1.f));
 #else
-  if (UnseenLocalLights()) emitted += TorchLightSent(albedo * HitTorchLight(surface, normal, light_seed));
+  return light;
+#endif
+}
+
+// The light a surface the screen never saw sends back (its base colour lit): the sun's (HitSunLight) and, where
+// UnseenLocalLights, the local lights' (TorchLight by `light_seed`), from the front or through a leaf or sheet (LitSide).
+float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, uint4 light_seed) {
+  float3 emitted = HitSunLight(surface, behind, normal, albedo, transmittance, -1.f, light_seed);
+#if defined(PATH_NEEAT)
+  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);
+#else
+  if (UnseenLocalLights()) emitted += TorchLightSent(albedo * HitTorchLight(surface, normal, light_seed, transmittance, behind));
 #endif
   return emitted;
 }
 
 // The game's ambient cube by a direction (the sun texture's texels 3-8: +x, -x, +y, -y, +z, -z; rt_sun.cs_5_0.hlsl): its six
 // colours are the whole sky the game's lighting shader takes (lighting_VS_PS c2-c7) [OURS: the sky stays the game's own
-// (R-2337g:M8). NVIDIA's paths read an environment map per escaped ray and draw it by importance (NV: RTXPT
-// Rtxpt\Shaders\PathTracer\Lighting\EnvMap.hlsli, Rtxpt\Lighting\Distant\EnvMapImportanceSamplingBaker.hlsl)].
+// (R-2337g:M8), and without the sky's map (rt_env.hlsli) the paths read it as it is].
 float3 AmbientCube(float3 direction) {
   const float3 squared = direction * direction;
   return squared.x * sun[uint2((direction.x < 0.f) ? 4u : 3u, 0)].rgb + squared.y * sun[uint2((direction.y < 0.f) ? 6u : 5u, 0)].rgb
@@ -1541,7 +1609,9 @@ float3 AmbientAt(float3 normal) {
 // colour from below now); the shade where the game gave none. With Path-Traced Ambient (the screen's shade the paths' own
 // sky then) the cube by the scale learned before it (light_kept[2]), for the reflections' paths too: their requests have
 // PATH_KEEP_LIGHT alone.
-float3 SkyLight(float3 direction, float3 shade) {
+// With the sky's map (rt_env.hlsli) that map at `mip`, nothing learned.
+float3 SkyLight(float3 direction, float3 shade, float mip) {
+  if (env_fit[0].form != 0u) return EnvEval(direction, mip);
   if (sun[uint2(3, 0)].w == 0.f) return shade;
   if ((path_flags & PATH_KEEP_CUBE) != 0u) return AmbientCube(direction) * sun[uint2(4, 0)].w * KEPT_CUBE_SHARE;
   const float4 scale = light_kept[2];
@@ -1555,14 +1625,17 @@ float3 SkyLight(float3 direction, float3 shade) {
 // squared components (every branch), whose cosine means over the hemisphere around `normal` are (1 + n_a^2) / 8 + n_a / 4
 // for face a+ and (1 + n_a^2) / 8 - n_a / 4 for a- (16 fixed directions left open walls 1.6% dark under the harness's
 // cube, colours shifted up to 1.7%: reference suite I4, test/tw_rt_open_sky).
+// With the sky's map EnvReceiver, for every request: the reflections' has no PATH_AMBIENT, and the wall it meets is the one the
+// Light Bounce meets.
 float3 SkyCalibration(float3 normal) {
+  if (env_fit[0].form != 0u) return EnvReceiver(normal, OpenSky(normal));
   if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) == 0u || sun[uint2(3, 0)].w == 0.f) return 1.f;
   const float3 shade = light_kept[0].rgb;
   const float3 base = (1.f + normal * normal) * 0.125f;
   const float3 side = normal * 0.25f;
-  const float3 open = SkyLight(float3(1.f, 0.f, 0.f), shade) * (base.x + side.x) + SkyLight(float3(-1.f, 0.f, 0.f), shade) * (base.x - side.x)
-                      + SkyLight(float3(0.f, 1.f, 0.f), shade) * (base.y + side.y) + SkyLight(float3(0.f, -1.f, 0.f), shade) * (base.y - side.y)
-                      + SkyLight(float3(0.f, 0.f, 1.f), shade) * (base.z + side.z) + SkyLight(float3(0.f, 0.f, -1.f), shade) * (base.z - side.z);
+  const float3 open = SkyLight(float3(1.f, 0.f, 0.f), shade, 0.f) * (base.x + side.x) + SkyLight(float3(-1.f, 0.f, 0.f), shade, 0.f) * (base.x - side.x)
+                      + SkyLight(float3(0.f, 1.f, 0.f), shade, 0.f) * (base.y + side.y) + SkyLight(float3(0.f, -1.f, 0.f), shade, 0.f) * (base.y - side.y)
+                      + SkyLight(float3(0.f, 0.f, 1.f), shade, 0.f) * (base.z + side.z) + SkyLight(float3(0.f, 0.f, -1.f), shade, 0.f) * (base.z - side.z);
   return OpenSky(normal) / max(open, 1.0001094e-4f);
 }
 
@@ -1630,7 +1703,7 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   // (rt_trace, rt_lights) start at that pixel's RayOrigin, and rt_cache_fill passes the pixel's depth-buffer point
   // itself, so its start follows the primary's (R-1946 P1 / P2, ATN's)]
   const float3 surface = world + normal * SurfaceOffset(distance(world, Camera()));
-  float3 light_leaving = SunLit(surface, world, normal, albedo, 0.f, visibility) + albedo * ScreenSky(pixel, world, normal);
+  float3 light_leaving = HitSunLight(surface, world, normal, albedo, 0.f, visibility, light_seed) + albedo * ScreenSky(pixel, world, normal);
   if (TORCH_LIGHT_IN_PATHS && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
 #if defined(SEEN_TORCH_LIGHT)
     // The reference build's (rt_reference.hlsli RefSeenTorchLight): every light's exact sum, not T1 / T2's draw.
@@ -1655,11 +1728,66 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
 
 // A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update, its readers and the
 // reference take the same one.
-// [OURS until R-2386: NVIDIA reads the hit's own texture; the ray scene's records hold vertices and flags, no texture.]
+// [OURS OP-003, until R-2386: NVIDIA reads the hit's own texture; the ray scene's records hold vertices and flags, no texture. With
+// RT_HIT_MATERIALS a surface that has a material takes it (ReadHitMaterial), this is the others'.]
 float3 HitColour(float3 hit, float3 hit_normal) {
   uint2 pixel;
   if ((path_flags & PATH_GUIDES) != 0u && SeenNow(hit, hit_normal, pixel)) return guide_albedo[pixel].rgb;
   return HitAlbedo(hit, hit_normal);
+}
+#if defined(RT_HIT_MATERIALS)
+#include "./rt_material_hits.hlsli"
+// Every hit is lit by its own light, the screen's is no answer for it [NV: RTXPT 303b408 Shaders\IntroSample\IndirectPathTracer.hlsl:108-124].
+// SCREEN_ROUTE (tests): it is, as without the materials.
+#if !defined(SCREEN_ROUTE)
+#define HITS_LIT_THERE
+#endif
+#endif
+// A hit's shading normal (`material`: ReadHitMaterial's), for the lights' angles, their picks and the frame the next direction is drawn in; its
+// face normal for the starts and the caches [NV: RTXPT PathTracerNEE.hlsli:173-188, PathTracerSHaRC.hlsli:223]; the kept hit's is that
+// face normal too [Falcor 759aad0 ReSTIRPT.slang:259, Shift.slang:307]. Without materials the same one. A macro, so that those builds keep their bytes.
+#if defined(RT_HIT_MATERIALS)
+#define SHADING_NORMAL(face_normal) material.normals.shading
+#else
+#define SHADING_NORMAL(face_normal) face_normal
+#endif
+
+// The game's fog on the way of light from `hit` to `start` (PATH_REFLECT_FOG): what it leaves of the light beyond, by colour, and its own
+// light. `seen`: the camera sees `start` and the game draws its fog up to there, so this is the rest of the whole way's [NV: dxvk-remix
+// composite.comp.slang:660-690, :765-769: the engine's fog over the eye's way and the reflection's]. Else, on a later part of a path, the
+// way alone: that light may be kept (cache, reservoir), and what is kept must not know the camera [NV: a part's medium is the part's own,
+// dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl:1199; dxvk-remix resolve.slangh:375].
+struct FogOnWay {
+  float3 left;
+  float3 light;
+};
+FogOnWay FogBetween(float3 start, float3 hit, bool seen) {
+  FogOnWay fog = {(float3)1.f, (float3)0.f};
+  if ((path_flags & PATH_REFLECT_FOG) == 0u) return fog;
+  // Warhammer III's mark first: in its form texel 12's w is the dust's density (rt_battle_fog.hlsli).
+  const float4 battle = sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)];
+  if (sun[uint2(LEG_FOG_TEXEL, 0)].w == 0.f && battle.w == BATTLE_FOG_MARK) {
+    const float3 from = GlobalPlace(start);  // the curve reads heights: places from the map's origin
+    const float4 way = BattleFogOnWay(sun[uint2(BATTLE_FOG_TEXEL, 0)], sun[uint2(BATTLE_FOG_TEXEL + 1u, 0)], battle, seen ? GlobalPlace(Camera()) : from, from,
+                                      GlobalPlace(hit), fog_sky, alpha_sampler);
+    fog.left = way.www;
+    fog.light = way.rgb;
+    return fog;
+  }
+  if (!seen) return fog;  // Warhammer III's fog on later parts: with its port
+  // The hits' light is the scene's before its fog: far hills in a river came out darker than the hills themselves.
+  const float4 texels[5] = {sun[uint2(LEG_FOG_TEXEL, 0)], sun[uint2(LEG_FOG_TEXEL + 1u, 0)], sun[uint2(LEG_FOG_TEXEL + 2u, 0)],
+                            sun[uint2(LEG_FOG_TEXEL + 3u, 0)], sun[uint2(LEG_FOG_TEXEL + 4u, 0)]};
+  const LegFog leg = LegFogOf(texels);
+  if (leg.set == 0.f) return fog;
+  fog.left = LegFogLeft(leg, GlobalPlace(start), GlobalPlace(hit), distance(start, Camera()));
+  fog.light = leg.source * (1.f - fog.left);
+  return fog;
+}
+// The first part of a path, from a point the camera sees. Never on a light that is stored: its share depends on the camera.
+float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
+  const FogOnWay fog = FogBetween(start, hit, true);
+  return light_there * fog.left + fog.light;
 }
 
 // The light leaving a surface a ray met (false: nobody knows it): the screen's now where it shows that face, else (without
@@ -1668,6 +1796,7 @@ float3 HitColour(float3 hit, float3 hit_normal) {
 // `hit_key`: the place as it is kept, from the map's origin (a round trip through the eye changes its last bits).
 bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_there, bool cached = true) {
   light_there = 0.f;
+#if !defined(HITS_LIT_THERE)
   uint2 pixel;
   if ((path_flags & PATH_LIGHT) != 0u && SeenNow(hit, hit_normal, pixel)
       && LightKnown(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)])) {
@@ -1704,6 +1833,7 @@ bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_th
     light_there = PreviousLight(pixel);
     return true;
   }
+#endif
 #if defined(SHARC)
   return false;
 #else
@@ -1800,8 +1930,8 @@ static const uint PROBE_FURNACE_REFERENCE = 20u;
 // rays, not the mode): the same furnace (PROBE_FURNACE's paths, N = path_bounces + 1) run by PathTraceTexel itself, its
 // rays into the mode's reservoirs, so the bounce the K stream reads is the mode's GI (with RT_PATH_REUSE: its temporal
 // and spatial reuse, ReuseTexel writing it; ProbeTexel leaves it). Not in the closed form, so the stream turns them off
-// (both kernels read the bits, neither a suspect: the mode stays on): ContactShade (RENODX_TW_REUSE_NO_CONTACT) and
-// Validate (RENODX_TW_REUSE_NO_VALIDATE: HitLight relights from the screen or the cache, not the furnace).
+// (both kernels read the bit, not a suspect: the mode stays on): Validate (RENODX_TW_REUSE_NO_VALIDATE: HitLight relights from
+// the screen or the cache, not the furnace).
 static const uint PROBE_FURNACE_MODE = 21u;
 #endif
 static const uint PROBE_REFERENCE_BOUNCES = 6u;
@@ -1852,7 +1982,7 @@ bool ProbeScreen(uint vertex) {
 
 // R-117 (b)'s tail (TAIL_SKY_ASKED): a request's Sky Light at Path End in the test-rows builds, every request with
 // MUTANT_TAIL_X3; R-575 (b)'s short first rays (SHORT_RANGE_ASKED): every request at PATH_SHORT_RANGE's metres in its lab
-// builds, a request's Short Ray Light Fix at CONTACT_RANGE in the test-rows builds.
+// builds, a request's Short Ray Light Fix at 0.3 m in the test-rows builds.
 #if defined(PATH_TAIL_SKY) || defined(LAB_TAIL_OPEN) || defined(MUTANT_TAIL_COIN)
 #error "R-1815 removed this lab define: use CONTROL_PATH_TAIL_KEPT (hab's path end) or MUTANT_TAIL_X3"
 #endif
@@ -1892,7 +2022,7 @@ float FirstRange();  // below (R-117 (b)'s tail ray); the other builds keep hab'
 static const float SHORT_RANGE = PATH_SHORT_RANGE;
 #else
 #define SHORT_RANGE_ASKED ((lights_in_bounce & LIGHTS_SHORT_RANGE) != 0u)
-static const float SHORT_RANGE = CONTACT_RANGE;
+static const float SHORT_RANGE = 0.3f;  // metres
 #endif
 #else
 #define SHORT_GO_ON(value)
@@ -1929,9 +2059,10 @@ static const float PATH_TAIL_SHARE = 0.f;
 // The per-vertex rules PathRadiance and RTXDI ReSTIR PT's bridge share (rt_rtxdi_pt_bridge.hlsli RAB_PathTrace calls them
 // between its context's Record* steps; U9-0's factoring, step-2 ruling C2 / R3): the sky at a miss (EscapedSky,
 // FirstSkyOpen), a hit's known light (KnownLight), a surface's pass-through (SurfaceTransmittance) and the radiance cache's
-// add (AddUnseenLight); UnseenLight's pieces above (SunReaches, UnseenLocalLights, PickLocalLight, PickTorchLight,
-// LightReaches). Each has a MUTANT_BRIDGE_PATHRADIANCE_* control (tests only, unified builds: the twin's and the bridge's
-// kernels compile it, no hybrid one; one build each, b_u3d_1215 5.1 M6-U9-0): x 1.001 on its light, a predicate inverted.
+// add (AddUnseenLight); UnseenLight's pieces above (SunReaches, LightReaches; its picks are
+// its own, the bridge has RTXDI's: PtPickLight). Each has a MUTANT_BRIDGE_PATHRADIANCE_* control (tests only, unified builds: the
+// twin's and the bridge's kernels compile it, no hybrid one; one build each, b_u3d_1215 5.1 M6-U9-0): x 1.001 on its light, a
+// predicate inverted.
 
 // Path-Traced Ambient's sky test of a ray from the bounce texel's surface (a path's first ray): open with the row on and no
 // grass within GRASS_AMBIENT_RANGE (Occluded's cap beside OCCLUDED_KIND_A: GRASS_STILL, the grass windows the cap exists
@@ -1958,17 +2089,27 @@ bool FirstSkyOpen(float3 origin, float3 direction, float range) {
 // (OpenSky): uncalibrated, Kept Cube's sky left the off-screen hits' light 2.2% dark on box faces (reference suite step 2,
 // contact_sky). From the bounce texel's surface (`vertex` 0, where the camera's pixel has the game's own ambient) only with
 // Path-Traced Ambient (FirstSkyOpen: the paths' the occluded sky then), by `first_calibration` (SkyCalibration's there).
+// RTXPT's firefly filter cuts it before the throughput, at the cone the ray left with (path_place.cone) [NV: PathTracer.hlsli:312-316].
 // MUTANT_BRIDGE_PATHRADIANCE_SKY: x 1.001.
 bool EscapedSky(float3 throughput, uint vertex, float3 origin, float3 direction, float range, float3 first_calibration,
                 float3 leaving_normal, float3 shade, out float3 sky) {
   sky = 0.f;
+#if defined(SKY_MIP_0)
+  const float mip = 0.f;
+#else
+  // Every surface the path left sent it on diffusely but a reflection's first [NV: RTXPT PathTracer.hlsli:276-277].
+  const float mip = EnvMip(vertex + (((path_flags & PATH_REFLECTIONS) != 0u) ? 0u : 1u));
+#endif
   if (vertex > 0u) {
-    sky = throughput * SkyLight(direction, shade) * SkyCalibration(leaving_normal);
+    sky = throughput * SkyLight(direction, shade, mip) * SkyCalibration(leaving_normal);
   } else if (FirstSkyOpen(origin, direction, range)) {
-    sky = SkyLight(direction, shade) * first_calibration;
+    sky = SkyLight(direction, shade, mip) * first_calibration;
   } else {
     return false;
   }
+#if defined(PATH_FIREFLY)
+  sky *= FireflyShare(SkyLight(direction, shade, mip) * ((vertex > 0u) ? SkyCalibration(leaving_normal) : first_calibration), path_place.cone.firefly_k);
+#endif
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SKY) && defined(UNIFIED_PT)
   if (MUTANT_LIVE) sky *= 1.001f;
 #endif
@@ -2006,8 +2147,26 @@ float SurfaceTransmittance(uint record_flags) {
 #endif
 }
 
-// The radiance cache's add: a path's first surface the screen never saw (`unseen`, at `position` facing `normal`, met with
-// `throughput`) learns the light the path found past it (`radiance` now less `radiance_before` it), once the sun's light is
+// Whether a path of the Light Bounce lights a leaf, cloth or sail it met by that surface's own lights and goes on from it, also where the
+// screen shows it or the own cache holds it. Both know the light of the side they saw, whole (SeenDiffuseLight), not what comes through
+// from the other side nor what the front loses by it [NV: RTXPT 303b408 PathTracer\BSDFs\BxDF.hlsli:845-846, :884, :895, both sides' shares
+// at every hit; no hit takes the screen's light: IntroSample\IndirectPathTracer.hlsl:106-175; RTX Remix a437ee8 integrator.slangh:215-276].
+// Not where the older reuse runs: its Validate reads HitLight again and puts that in the sample's place (`relit`, rt_sharc_path.hlsli).
+// Not where the screen's light is the game's own (SeenLightRelit): it holds what the game lets through.
+// CONTROL_THIN_SEEN (tests): the screen's and the cache's answer, as before.
+bool ThinHitLitThere(uint record_flags) {
+#if defined(CONTROL_THIN_SEEN)
+  return false;
+#elif defined(GI_RTXDI)
+  return SeenLightRelit() && SurfaceTransmittance(record_flags) > 0.f;
+#else
+  return (path_flags & PATH_REUSE) == 0u && SeenLightRelit() && SurfaceTransmittance(record_flags) > 0.f;
+#endif
+}
+
+// The radiance cache's add: a path's first surface lit by its own lights (`unseen`: the screen never saw it, or ThinHitLitThere: a thin
+// one too [NV: RTXPT 303b408 PathTracerSHaRC.hlsli:384, every hit of a training path but the one it stops at, :187-189]; at `position`
+// facing `normal`, met with `throughput`) learns the light the path found past it (`radiance` now less `radiance_before` it), once the sun's light is
 // known (`sun_known` > 0: the game's, or learned), not in the probe's frames. MUTANT_BRIDGE_PATHRADIANCE_CACHE_ADD: x 1.001.
 void AddUnseenLight(bool unseen, float sun_known, float3 position, float3 normal, float3 throughput, float3 radiance, float3 radiance_before) {
   if (PROBE_ADDS() && unseen && sun_known > 0.f && all(throughput > 1.0000807e-3f)) {
@@ -2037,7 +2196,8 @@ static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
 // 1 / (1 - p) for the kept path. The chance p = saturate(saturate(0.85 - sqrt(luminance(throughput)))^2 + max(0, vertex / L -
 // 0.4)) [NV: RTXPT 1.9.0 Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-209, Utils/Utils.hlsli:51-53]; `vertex` RTXPT's number
 // (PathState.hlsli:124: 0 the camera, 1 the surface the screen shows, this loop's vertex v is v + 2). L, RTXPT's limit of all
-// bounces, by the preset with our count of diffuse ones, its 1 / 2 / 3 our Bounces 0 / 1 / 2 [NV: Rtxpt/SampleUI.cpp:55-76:
+// bounces, by the preset with our count of diffuse ones, its 1 / 2 / 3 our Bounces 0 / 1 / 2 (3 and 4 as 2: the last vertex / L stays
+// under 0.4, so L does not act) [NV: Rtxpt/SampleUI.cpp:55-76:
 // Performance 10, Balanced 14, Quality 24]. dev: the boost stays fp32 (RTXPT packs it fp16); a white number of its own
 // (RTXPT draws it from its path's sequence).
 bool RouletteEnds(float3 throughput, uint vertex, uint2 seed, uint path, out float boost) {
@@ -2081,7 +2241,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   float3 throughput = 1.f;
   const float4 shade = float4(KeptShade(), light_kept[1].w);  // w: the sun's light known
   float3 leaving_normal = 0.f;  // past the first vertex: the surface the ray left (its sky's SkyCalibration)
-#if defined(PATH_NEEAT)
+#if defined(PATH_CONE)
   PathCone cone = path_start;
 #endif
   bool unseen = false;
@@ -2161,6 +2321,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
         break;
       }
 #endif
+#if defined(PATH_FIREFLY)
+      path_place.cone = cone;
+#endif
       float3 sky_there;
       if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, shade.rgb, sky_there)) {
         radiance += sky_there;
@@ -2171,16 +2334,18 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       break;
     }
     if (vertex == 0u) first_distance = query.CommittedRayT();
-#if defined(PATH_NEEAT)
+#if defined(PATH_CONE)
     ConeReaches(query.CommittedRayT(), cone);
+#endif
+#if defined(PATH_FIREFLY)
     path_place.cone = cone;
     path_place.throughput = throughput;
 #endif
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     // RTXPT's one point at the vertex (R-1974): posW from the triangle's vertices for everything here, its error scale and
-    // face normal for every start below (rt_scene.hlsli HitSurfacePoint, LeavingOrigin). `normal`, for the shading, the sides
-    // and the stored hit, is that face normal too (R-2365; RTXPT's faceNCorrected, PathTracerNEE.hlsli:180,
-    // PathTracerHandleHit.hlsli:223), not the pool's rounded one ([OURS, existing: no vertex normals at path hits]).
+    // face normal for every start below (rt_scene.hlsli HitSurfacePoint, LeavingOrigin). `normal`, for the sides and the caches, is
+    // that face normal too (R-2365; RTXPT's faceNCorrected, PathTracerNEE.hlsli:180), not the pool's rounded one; without the hits'
+    // materials the shading's and the stored hit's as well ([OURS OP-003: no vertex normals there]).
     const SurfacePoint surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
                                                        query.CommittedObjectToWorld3x4(), direction);
     const float3 position = surface_point.position;
@@ -2188,28 +2353,40 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #if defined(GI_RTXDI)
     if (vertex == 0u) first_position = position;
 #endif
+    // The haze on this part, as on every one after the first [NV: dx12_forest_ray_tracing raytrace_beauty_gi.rgen.hlsl:1191-1206]: its
+    // own light with the weight so far, then all behind it dims. The first part's is the caller's.
+    if (vertex > 0u) {
+      const FogOnWay fog = FogBetween(origin, position, false);
+      radiance += throughput * fog.light;
+      throughput *= fog.left;
+#if defined(PATH_NEEAT)
+      path_place.throughput = throughput;  // the votes' weight has the haze in it
+#endif
+    }
     // CACHE_RELEARN of the paths leave the radiance cache out and go on: a cell nobody sees took its first frame's paths and
     // kept them until it was dropped, as only a path that found no light there adds to it. The light from out of sight never
     // followed a change, the count of bounces among them (ATN: Bounces showed nothing). Not the reflections': a mirror's one
     // ray a frame, no history, no filter, showed each re-rolled hit as a warm dot jumping about a paused picture (ATN: water).
     const bool relearn = may_relearn && RELEARN_VERTEX_AND Random(uint4(seed, frame, DIM_PATH_RELEARN + path * 32u + vertex * 2u)) < CACHE_RELEARN;
     // The Light Bounce's paths (`may_relearn`): a first surface the screen answers keeps its normal too. Without it ReSTIR GI
-    // moved such a sample with a Jacobian of 1 and without ContactShade's re-scale, as if it were the sky (PT DI step 2's
-    // reference suite, G0). The reflections' keep none (their Validate asks the screen alone of them).
+    // moved such a sample with a Jacobian of 1, as if it were the sky (PT DI step 2's reference suite, G0). The reflections' keep
+    // none (their Validate asks the screen alone of them).
     if (vertex == 0u && may_relearn) first_normal = normal;
     // KnownLight: the screen's or the own cache's (from a cell's size away) light.
     // R-575 (b) (gi_route_1208.md 3.2): a first surface nearer than SHORT_RANGE skips the screen's light, which lacks
     // that face's own bounce (at a concave junction mostly the receiver's), and takes the unseen route: its own sun and
     // lights, the path going on. src: NVIDIA SHaRC docs Integration.md:143 (no cached answer for a segment shorter than
     // its voxel), RTXPT PathTracerSHaRC.hlsli:272-276, Mueller et al. 2021 (NRC) sec. 3.4, Fig. 12; ours: the screen
-    // route under that rule, the threshold ContactShade's CONTACT_RANGE (where reference round 2 put part of the gap).
+    // route under that rule, the threshold 0.3 m (where reference round 2 put part of the gap).
 #if defined(SHORT_RANGE_ASKED)
     const bool screen_route = !(SHORT_RANGE_ASKED && short_go_on && vertex == 0u && query.CommittedRayT() < SHORT_RANGE);
 #elif defined(MUTANT_SHORT_NO_DIRECT)
     const bool screen_route = true;
 #endif
+    // Not the extra segment's hit: known light is all it takes.
+    const bool lit_there = may_relearn && vertex <= PATH_BOUNCES && ThinHitLitThere(records[record_index].z >> 16);
     float3 light_there;
-    const uint known = KnownLight(position, normal, query.CommittedRayT(), SCREEN_ROUTE_AND PROBE_SCREEN(vertex), relearn, light_there);
+    const uint known = KnownLight(position, normal, query.CommittedRayT(), !lit_there && SCREEN_ROUTE_AND PROBE_SCREEN(vertex), relearn, light_there);
     if (known == KNOWN_SCREEN) {
       radiance += throughput * light_there;
 #if defined(PATH_PROBE)
@@ -2237,7 +2414,12 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     path_place.throughput = throughput;
 #endif
 #endif
-    const float3 albedo = HitAlbedo(position, normal);
+#if defined(RT_HIT_MATERIALS)
+    const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
+    const float3 albedo = material.surface.base_colour;
+#else
+    const float3 albedo = lit_there ? HitColour(position, normal) : HitAlbedo(position, normal);
+#endif
 #if defined(PATH_PROBE)
     if (ProbeFurnace()) {
       const float furnace_albedo = FurnaceAlbedo();
@@ -2257,8 +2439,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // as often).
     const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
     // The vertex's NEE rays (UnseenLight's sun and torch shadow rays, TMin 0) start at NVIDIA's start on the light's face
-    // side: along the face normal, and along its negative toward a sun behind a leaf or a sheet (SunLit picks by N.L with
-    // the shading normal; LightArriving gives no light from behind). src: RTXPT 1.9.0 PathTracer/PathTracerNEE.hlsli:173-188
+    // side: along the face normal, and along its negative toward a light behind a leaf or a sheet (SunLit and LitFrom pick by
+    // N.L with the shading normal). src: RTXPT 1.9.0 PathTracer/PathTracerNEE.hlsli:173-188
     // ComputeVisibilityRay: ComputeRayOrigin(posW, faceNCorrected x sign(N.L), PosErrorScale()), TMin 0, the next ray's
     // start (LeavingOrigin, rt_scene.hlsli). [OURS: the lights' falloff, angle and ReGIR cell are taken at the start, not
     // at posW (PathTracerNEE.hlsli:120, :135): 4 fp32 ulps of the error scale from posW, the size of its own rounding, so
@@ -2272,7 +2454,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     nee_census_on = probe_running;
 #endif
     const float3 emitted = UnseenLight(LeavingOrigin(position, surface_point.face_normal, surface_point.error_scale),
-                                       LeavingOrigin(position, -surface_point.face_normal, surface_point.error_scale), normal, albedo, transmittance,
+                                       LeavingOrigin(position, -surface_point.face_normal, surface_point.error_scale), SHADING_NORMAL(normal), albedo, transmittance,
                                        uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u))
 #if defined(MUTANT_SHORT_NO_DIRECT)
                            * (screen_route ? 1.f : 0.f)
@@ -2297,9 +2479,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       const bool tail_through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
 #if defined(NRD_SAMPLER_ARMS)
       const float2 tail_pair = PathDirectionPair(seed, path, vertex);
-      const float3 tail_direction = CosineDirection(tail_through ? -normal : normal, tail_pair.x, tail_pair.y);
+      const float3 tail_direction = CosineDirection(tail_through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal), tail_pair.x, tail_pair.y);
 #else
-      const float3 tail_direction = CosineDirection(tail_through ? -normal : normal,
+      const float3 tail_direction = CosineDirection(tail_through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal),
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
 #endif
@@ -2360,7 +2542,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     radiance += throughput * emitted;
     throughput *= albedo;
     const bool through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
-    leaving_normal = through ? -normal : normal;
+    leaving_normal = through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal);
     origin = LeavingOrigin(position, through ? -surface_point.face_normal : surface_point.face_normal, surface_point.error_scale);
 #if defined(NRD_SAMPLER_ARMS)
     const float2 next_pair = PathDirectionPair(seed, path, vertex);
@@ -2369,7 +2551,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
 #endif
-#if defined(PATH_NEEAT)
+#if defined(PATH_CONE)
     const float scatter_share = through ? transmittance : (1.f - transmittance);
     cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
 #endif
@@ -2418,14 +2600,6 @@ float FirstRange() {
   return ((path_flags & PATH_AMBIENT) != 0u) ? min(bounce_range, sky_range) : bounce_range;
 }
 
-// What a camera ray meets right beside its start lies in that start's own shade, which the light it brings back does not
-// know: the underside of a dead body saw the ground under it as lit as the open ground, the body's lower edges glowed in
-// the shade and no contact shadow showed (ATN's debug36 list).
-float ContactShade(float hit_distance) {
-  if ((reuse_tests & REUSE_TEST_NO_CONTACT) != 0u) return 1.f;
-  return saturate(hit_distance / CONTACT_RANGE);
-}
-
 // The target function at a receiver: the sample's light (luminance) by the cosine toward it (the integrand without 1/pi),
 // for a sample made at this receiver (its own, its history: the merges' and Finish's). 0 for a surface sample past this
 // receiver's FirstRange (X02): its own rays end there (their sky, Own Sky Rays' mean or the sky sample, owns those
@@ -2440,23 +2614,14 @@ float ReuseTarget(float3 receiver, float3 receiver_normal, Reservoir reservoir) 
   return Luminance(reservoir.light) * max(dot(receiver_normal, normalize(EyePlace(reservoir.hit) - receiver)), 0.f);
 }
 
-// The same target for a sample made from another start (`sample_origin`: a neighbour's rays' start), whose light first moves
-// to this receiver's ContactShade, kept in `reservoir` so the merge and the shading use the target's integrand: its light
-// carried ContactShade at the neighbour's distance to the hit (a sample beside the neighbour's start, far from this one,
-// stayed dark here; one beside this start lit it as if far). A surface's only (the sky's carried none); not in Lean Reuse,
-// whose neighbour origin is its position, not its rays' start. REUSE_TEST_SKY_DIRECTION (G0): a sky sample (no surface, at
-// its first ray's reach) moves too, as the same direction from this receiver (a point seen at another angle from here).
+// The same target for a sample made from another start (`sample_origin`: a neighbour's rays' start). REUSE_TEST_SKY_DIRECTION
+// (G0): a sky sample (no surface, at its first ray's reach) first moves to the same direction from this receiver (a point seen
+// at another angle from here), kept in `reservoir`.
 float ReuseTarget(float3 receiver, float3 receiver_normal, float3 sample_origin, inout Reservoir reservoir) {
   if ((REUSE_SUSPECTS & REUSE_TEST_SKY_DIRECTION) != 0u && all(reservoir.hit_normal == 0.f)
       && distance(EyePlace(reservoir.hit), sample_origin) >= 0.999f * FirstRange()) {
     reservoir.hit = GlobalPlace(receiver + (EyePlace(reservoir.hit) - sample_origin));
   }
-#if !defined(REUSE_LEAN)
-  const float contact_there = ContactShade(distance(EyePlace(reservoir.hit), sample_origin));
-  if (any(reservoir.hit_normal != 0.f) && contact_there > 1e-3f) {
-    reservoir.light *= ContactShade(distance(EyePlace(reservoir.hit), receiver)) / contact_there;
-  }
-#endif
   return ReuseTarget(receiver, receiver_normal, reservoir);
 }
 
@@ -2700,49 +2865,74 @@ void StoreReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<ReservoirDa
 
 // Validation of last frame's reservoir from `origin`: its light now (where the screen or the cache knows it; not with
 // TORCH_REGIR) takes the stored light's place, and a change shortens the history (bright changes dimmed until they
-// settle). The change (0: none, 1: all of the history goes). `contact`: its light in ContactShade's.
+// settle). The change (0: none, 1: all of the history goes). `bounce`: the Light Bounce's, not the reflections'. With SMOKE_LIT the stored
+// light came through the smoke and, a reflection's, the fog: so does the light now.
 // A sample out of view now keeps its history (X01): the final ray (ReuseTexel's, ReflectPixel's) shades it 0. src: Lin et
 // al. 2022, "Generalized Resampled Importance Sampling" (GRIS), as fidelity restir_gi_sharc_fog.md B1 derives it: dropping
 // a technique by its own sample's visibility biases, E = int f (1 + q m_h), q = P(occluded), m_h ~ 20 / 21. The drop stays
 // as the control: REUSE_TEST_VALIDATE_DROP's bit selects it (RENODX_TW_REUSE_VALIDATE_DROP, rt_d3d12.hpp).
-float Validate(inout Reservoir previous, float3 origin, bool contact) {
+#if defined(SMOKE_LIT)
+// Whether the smoke's light is read without RTX Remix's random move (rt_smoke_lit.hlsli SmokeShares): Validate's test would take it for a change.
+static bool smoke_still = false;
+// What the smoke on a ray's way lets through, its own light toward the ray's start added to `smoke_light`; no flames: the reservoirs' rough
+// reflections show none (ReflectPixel), the Light Bounce neither. The ray a thousandth longer than its hit [NV: RTX Remix a437ee8
+// integrator_indirect.slangh:260, resolve.slangh:916], the viewer the camera unfolded behind its start (Remix's virtualCamera).
+float SmokeOnWay(float3 origin, float3 direction, float range, inout float3 smoke_light) {
+  if ((smoke_store & SMOKE_STORE_BOXES) == 0u) return 1.f;
+  return SmokeAlong(origin, direction, range * 1.001f, origin - direction * distance(origin, Camera()), smoke_light);
+}
+// `light_there` as it reaches `origin` through that smoke.
+float3 ThroughSmoke(float3 light_there, float3 origin, float3 direction, float range) {
+  float3 smoke_light = 0.f;
+  const float smoke = SmokeOnWay(origin, direction, range, smoke_light);
+  return light_there * smoke + smoke_light;
+}
+#endif
+float Validate(inout Reservoir previous, float3 origin, bool bounce) {
   const float3 hit = EyePlace(previous.hit);
   const float3 to_hit = hit - origin;
   const float hit_distance = length(to_hit);
-  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET)))) {
+  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre())))) {
     previous.count = 0.f;
     return 0.f;
   }
-  // A contact sample without a normal is the Light Bounce's sky sample (Own Sky Rays off; a path's surface sample keeps its
+  // A bounce sample without a normal is the Light Bounce's sky sample (Own Sky Rays off; a path's surface sample keeps its
   // normal): it keeps its light. HitLight would take a surface the screen shows beside its reach point for it (no sun), or
   // where none, OpenSky(normalize(0)): NaN, a W-clamp firefly.
-  if (contact && all(previous.hit_normal == 0.f)) return 0.f;
+  if (bounce && all(previous.hit_normal == 0.f)) return 0.f;
   // R-575 (b)'s rule: a bounce sample nearer than SHORT_RANGE came by the unseen route, which HitLight does not take,
   // so it keeps its stored light, count and weight, as the sky sample does and as TORCH_REGIR keeps its light. src:
   // RTXDI-Library GI/TemporalResampling.hlsli:172, GI/Reservoir.hlsli:229 (the stored radiance kept, never re-read);
   // ours: the distance test. Its risk: a light change at such a hit ages out by REUSE_HISTORY only.
 #if defined(SHORT_RANGE_ASKED) && !defined(LAB_SHORT_NO_VALIDATE_RULE)
-  if (SHORT_RANGE_ASKED && contact && any(previous.hit_normal != 0.f) && hit_distance < SHORT_RANGE) return 0.f;
+  if (SHORT_RANGE_ASKED && bounce && any(previous.hit_normal != 0.f) && hit_distance < SHORT_RANGE) return 0.f;
+#endif
+#if defined(HITS_LIT_THERE)
+  // The stored light was lit with the hit's own texture: the cache's cell has the mean of many, and a dark texel would pass for a light that
+  // went out. The stored one stays [NV: RTXDI GI\Reservoir.hlsli:229].
+  return 0.f;
 #endif
   // The cache's answer at the face of its stored normal, from a cell's size away at least (a reflection sample the screen
   // answered stored none: no face to look up).
   float3 light_now;
   const bool cached = (REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_CACHE) == 0u && dot(previous.hit_normal, previous.hit_normal) > 0.f
                       && hit_distance >= CacheCellSize(hit);
-  // Such a sample under Path-Traced Ambient's sun light (the reflections', `contact` false; the screen's answer lit by
+  // Such a sample under Path-Traced Ambient's sun light (the reflections', `bounce` false; the screen's answer lit by
   // the normal, SeenDiffuseLight: without one no sun, and Attila's open sky NaN): the screen's normal where it shows it now.
   float3 hit_normal = previous.hit_normal;
   uint2 seen_pixel;
-  if (!contact && all(hit_normal == 0.f) && SeenLightRelit() && SeenNow(hit, hit_normal, seen_pixel)) {
+  if (!bounce && all(hit_normal == 0.f) && SeenLightRelit() && SeenNow(hit, hit_normal, seen_pixel)) {
     hit_normal = PixelNormal(seen_pixel, positions[seen_pixel]);
   }
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY)
   path_place = NO_PATH;
 #endif
   if (!HitLight(hit, previous.hit, hit_normal, light_now, cached)) return 0.f;
-  if (contact) {
-    light_now *= ContactShade(hit_distance);
-  }
+#if defined(SMOKE_LIT)
+  smoke_still = true;
+  light_now = ThroughSmoke(bounce ? light_now : ThroughFog(light_now, origin, hit), origin, to_hit / hit_distance, hit_distance);
+  smoke_still = false;
+#endif
   const float3 change = abs(previous.light - light_now) / max(previous.light + light_now, 1e-3f);
   const float ratio = Luminance(previous.light) / max(Luminance(light_now), 1e-8f);
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_CUTS) == 0u) {
@@ -2766,7 +2956,8 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
 // A neighbour's sample moved to this receiver: the Jacobian of its surface's solid angles from here over from there (the
 // sky's samples, no surface, as far as the sky: the same solid angle from either). The cosines saturated (X06): the hit's
 // normal faces the ray that made it (rt_scene.hlsli HitSurfacePoint), so a receiver behind its surface (a thin two-sided card)
-// gets 0, cut, not the front's light. src: RTXDI-Library Utils/Math.hlsli:144-151 (RTXDI_CalculatePartialJacobian's
+// gets 0, cut, not the front's light.
+// src: RTXDI-Library Utils/Math.hlsli:144-151 (RTXDI_CalculatePartialJacobian's
 // saturate), :153-166 (RTXDI_CalculateJacobian). Today's abs() is the control: REUSE_TEST_JACOBIAN_ABS's bit
 // selects it (RENODX_TW_REUSE_JACOBIAN_ABS, rt_d3d12.hpp).
 float ReuseJacobian(Reservoir other, float3 other_origin, float3 origin) {
@@ -2907,8 +3098,9 @@ void PathTraceTexel(uint2 id) {
   const float3 sky_calibration = SkyCalibration(normal);
   const float first_range = FirstRange();
 #if defined(PATH_ROULETTE) && !defined(GI_RTXDI)
-  // [OURS: none for Path-Traced Ambient's rays of one bounce (R-2385's GI Rays): that route is judged as it is.]
-  roulette_runs = !reuse && ((path_flags & PATH_AMBIENT) == 0u || path_bounces != 0u);
+  // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl has none]; Path Tracing at 0 Bounces has it after the
+  // screen's surface [NV: PathTracerHandleHit.hlsli:490].
+  roulette_runs = !reuse && (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;
   roulette_colour = ((path_flags & PATH_GUIDES) != 0u)
                         ? guide_albedo[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].rgb
                         : UNSEEN_ALBEDO;
@@ -2939,6 +3131,9 @@ void PathTraceTexel(uint2 id) {
   const float turn = InterleavedGradientNoise(float2(id));
   const float band_jitter = Random(uint4(id, frame, DIM_BAND_JITTER));
   float3 sky = 0.f;
+#if defined(SMOKE_LIT)
+  float3 sky_shown = 0.f;  // the same through the smoke: what this texel shows (`sky` is the open one: a later path that ends here has its own smoke)
+#endif
   float3 arriving = 0.f;
   float hit_sum = 0.f;
   // PG0 A5 (b_u3_1205 4.1; restir_pg.md 3, 5 M5): the first rays' guiding weight w on their light, hit distance and
@@ -3001,28 +3196,56 @@ void PathTraceTexel(uint2 id) {
 #endif
     float first_distance;
     float3 first_normal;
-#if defined(SHARC) || defined(PATH_NEEAT)
+#if defined(PATH_CONE)
     // Roughness 1, a diffuse lobe's width [NV: SHARC AGENTS.md:541 "roughness or lobe width"]: RTX Remix's later diffuse bounces
     // have it too, its first ray takes the surface's own (sharc_integrator_utilities.slangh:373, integrator_indirect.slangh:1509).
     path_start = ScreenCone(position.w, dot(normal, direction) / 3.14159265f, 1.f);
 #endif
 #if defined(GI_RTXDI)
-    // RTXDI's form stores the sky's light by its direction alone, each receiver's calibration comes in there, and has no ContactShade
-    // (rt_gi_bridge.hlsli GiLightAt); own_sky's share below is this texel's.
+    // RTXDI's form stores the sky's light by its direction alone, each receiver's calibration comes in there (rt_gi_bridge.hlsli
+    // GiLightAt); own_sky's share below is this texel's.
     ray_light = PathRadiance(origin, direction, first_range, 1.f, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
     const float3 sample_light = (first_distance >= 1e29f) ? ray_light * sky_calibration : ray_light;
 #else
-#if defined(SHARC)
-    // The older reuse's samples alone carry ContactShade (their merges move it): a near surface's light is its own here.
-    float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
-    if (reuse) sample_light *= ContactShade(first_distance);
+    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
+#endif
+#if defined(SMOKE_LIT)
+    // The smoke on the path's first way: its shade and its own light go into the path's light and so into the sample ReSTIR GI passes
+    // on; no later ray pays for smoke [NV: RTX Remix a437ee8 integrator_indirect.slangh:247-275 (the ray, after the hit is known; the
+    // first one alone, path_state.slangh:572), :418-419 (radiance += its light, throughput x its shade), :1241 (that radiance into
+    // the reservoir); her final ray meets no particle: restir_gi_final_shading.comp.slang:191-232 traces the other TLAS,
+    // rtx_instance_manager.cpp:1484-1495]. None on a ray that met nothing where the paths bring no sky: the game's own ambient stands
+    // undimmed there.
+    const bool open_way = first_distance >= 1e29f;
+    float3 smoke_light = 0.f;
+    float smoke = 1.f;
+    if (!open_way || (path_flags & PATH_AMBIENT) != 0u) {
+#if defined(GI_RTXDI) && !defined(PATH_REORDER)
+      const float3 start = THIS_SURFACE_ORIGIN[id].xyz;  // read back, not held across the path (D-2); past a reorder it is held (below)
 #else
-    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
-                                             first_distance, first_normal)
-                                * ContactShade(first_distance);
+      const float3 start = origin;
 #endif
+      // On an open way the smoke past the paths' reach too: Remix's ray has no end there (integrator_indirect.slangh:260).
+      smoke = SmokeOnWay(start, direction, open_way ? 1.0e4f : first_distance, smoke_light);
+    }
+    const float3 shown_light = sample_light * smoke + smoke_light;
+#if defined(GI_RTXDI)
+    // A sky sample waits for its receiver's calibration (rt_gi_bridge.hlsli GiLightAt), which is the sky's behind the smoke but not the
+    // smoke's own light's: that one is divided by this texel's, at most three times the light [the limit RTXPT holds a borrowed
+    // sample's change to: RtxdiApplicationBridge.hlsli:785-795].
+    ray_light = ray_light * smoke + smoke_light / (open_way ? max(sky_calibration, 1.f / 3.f) : 1.f);
 #endif
-    arriving += sample_light * first_weight;
+    if (open_way) sky_shown += shown_light * first_weight;
+#define SHOWN_LIGHT shown_light
+#else
+#define SHOWN_LIGHT sample_light  // no local for it: it moved the other builds' phi order
+#endif
+#if defined(TEXEL_READ_AGAIN)
+    arriving += SHOWN_LIGHT * first_weight;  // its haze below, from the surface read again
+#else
+    // The haze on the first part, over the hit and the smoke before it: what is shown, never what a reservoir keeps.
+    arriving += ((first_distance < 1e29f) ? ThroughFog(SHOWN_LIGHT, origin, origin + direction * first_distance) : SHOWN_LIGHT) * first_weight;
+#endif
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
 #if defined(NRD_HIT_CLAMP)
@@ -3035,21 +3258,22 @@ void PathTraceTexel(uint2 id) {
     ray_distance = first_distance;
     ray_normal = first_normal;
 #if !defined(GI_RTXDI)
-    ray_light = sample_light;
+    ray_light = SHOWN_LIGHT;
 #endif
 #else
     // Cosine-weighted rays: the target over their density is pi times the light's luminance.
     Reservoir candidate;
     candidate.hit = GlobalPlace(origin + direction * min(first_distance, first_range));
     candidate.hit_normal = first_normal;
-    candidate.light = sample_light;
+    candidate.light = SHOWN_LIGHT;
     candidate.count = 1.f;
     candidate.weight = 0.f;
-    Merge(reservoir, candidate, (first_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(sample_light) * first_weight : 0.f,
+    Merge(reservoir, candidate, (first_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(SHOWN_LIGHT) * first_weight : 0.f,
           Random(uint4(id, frame, DIM_FIRST_MERGE + path * 2u)));
 #endif
   }
 #undef SKY_STRATIFIED
+#undef SHOWN_LIGHT
 #if defined(TEXEL_READ_AGAIN)
   // D-2 P2: the texel's surface read again after its path, not held across its rays: `positions` is this dispatch's
   // SRV (the same texel, the same bits). The whole texel, not .xyz into the held vector: that kept the first load's
@@ -3061,6 +3285,8 @@ void PathTraceTexel(uint2 id) {
 #else
   position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
 #endif
+  // The one path's haze on its first part, as in the loop; nothing new is held across its rays.
+  if (ray_distance < 1e29f) arriving = ThroughFog(arriving, position.xyz, position.xyz + ray_direction * ray_distance);
   hit_sum = REBLUR_PATH_HIT(ray_distance) * first_weight;
 #if defined(NRD_HIT_CLAMP)
   direction_sum = ray_direction * first_weight;
@@ -3280,19 +3506,15 @@ void PathTraceTexel(uint2 id) {
 #endif  // R-1849 arms 1 / 4
     // The temporal shift (X04, F-T1, F-T1K): the history's sample was made from last frame's rays' start at the texel
     // taken (under PATH_PERMUTE a 2 x 2 neighbour), so it moves here as the spatial merge's does: by the reconnection
-    // Jacobian and its 0.1-10 cut, and its light to this receiver's ContactShade (the 4-argument ReuseTarget). That start
-    // is the one kept (surface_origins' other set, written by that texel's paths last frame), so each move divides by the
-    // factor the light carries and the moves telescope: in a held frame the stored light stays bit for bit (J, an fp32
-    // rcp and mul, may land 1 ulp off 1 and reaches W alone, bounded), in motion f16 rounding per move.
+    // Jacobian and its 0.1-10 cut. That start is the one kept (surface_origins' other set, written by that texel's paths last
+    // frame). The stored light never changes; in a held frame J, an fp32 rcp and mul, may land 1 ulp off 1 and reaches W alone,
+    // bounded.
     // src: RTXDI-Library GI/TemporalResampling.hlsli:98 (the temporal surface: the permuted pixel's previous G-buffer,
     // kept, not rebuilt) and :151-156 (RTXDI_CalculateJacobian from it, weightSum x J); RTXDI FullSample
     // RAB_SpatialHelpers.hlsli:37-47 (RAB_ValidateGISampleWithJacobian: 0.1-10, then J clamped to 1/3-3: the mode's
     // Basic twins take both, below; the hybrid and the non-Basic twins the range alone); Ouyang et al. 2021 Eq. 11
     // (the radiance stored at
-    // the sample's point, the target at the receiver). ours: the rays' start in place of RTXDI's surface position, and
-    // ContactShade is receiver-dependent, so it moves with the shift: the stored light carries it at its own start's
-    // distance (J3 D4: the permuted hop, with this texel's offset on the neighbour's position and no move, carried all of
-    // X10's excess; at centimetre cut-out hits on depth edges by inference). One start feeds the Jacobian and the move.
+    // the sample's point, the target at the receiver). ours: the rays' start in place of RTXDI's surface position.
     // ours: no kept start (w 0: a set not written since it was made, or set 1 after a recording's state was loaded:
     // only set 0, u58's texture, is recorded, and RestoreResources zeroes set 1) takes this frame's start, J 1 and no
     // move, in place of RTXDI's drop when the previous surface is missing (:100-103): the history passed the normal and
@@ -3352,8 +3574,7 @@ void PathTraceTexel(uint2 id) {
       previous.weight = 0.f;
     }
 #endif
-    // deviation (ours, from the spatial merge's, whose merge target moves it): the move once, before Validate, which
-    // compares the stored light with, and relights it at, this receiver's ContactShade (after it, a relit light moved twice).
+    // REUSE_TEST_SKY_DIRECTION's move once, before Validate, which reads the light at the sample's place.
     ReuseTarget(origin, normal, held_origin, previous);
 #endif
     float invalidity = 0.f;
@@ -3447,9 +3668,9 @@ void PathTraceTexel(uint2 id) {
     // ReSTIR PT's temporal inverse shift traces it always (PT\TemporalResampling.hlsli :353, checkVisibility true); its
     // forward shift none (enableVisibilityBeforeCombine off, Source\ReSTIRPT.cpp :74-90). [OURS, as B6 above: this
     // frame's scene.]
-    if (history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET))) {
+    if (history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET * UnitsPerMetre()))) {
 #else
-    if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET))) {
+    if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET * UnitsPerMetre()))) {
 #endif
       history_target = 0.f;
     }
@@ -3499,7 +3720,11 @@ void PathTraceTexel(uint2 id) {
   if ((REUSE_SUSPECTS & REUSE_TEST_NO_HISTORY_CLAMP) == 0u) ClampWeight(reservoir, origin, normal);
 #endif
   StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, normal);
+#if defined(SMOKE_LIT)
+  if (sky_apart) bounce[id] = float4(sky_shown / samples, 0.f);
+#else
   if (sky_apart) bounce[id] = float4(sky / samples, 0.f);
+#endif
 #endif  // GI_RTXDI
 }
 
@@ -3520,8 +3745,12 @@ void ProbeTexel(uint2 id) {
     bounce[id] = 0.f;
     return;
   }
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY)
   path_place = NO_PATH;
+#endif
+#if defined(RT_HIT_MATERIALS)
+  path_start = CameraCone();
+#elif defined(PATH_FIREFLY)
   path_start = NO_PATH.cone;
 #endif
   const uint kind = probe_mode & 0xFFu;
@@ -3533,15 +3762,16 @@ void ProbeTexel(uint2 id) {
     const float visibility = ((path_flags & PATH_SUN_TRACED) != 0u) ? traced_visibility[pixel] : -1.f;
     const float3 surface = position.xyz + normal * SurfaceOffset(distance(position.xyz, Camera()));
     float3 value = base;
-    if (kind == PROBE_SEEN_SUN) value = SunLit(surface, position.xyz, normal, base, 0.f, visibility);
+    if (kind == PROBE_SEEN_SUN) value = HitSunLight(surface, position.xyz, normal, base, 0.f, visibility, uint4(id, frame, DIM_PROBE_LIGHTS));
     if (kind == PROBE_SEEN_SKY) value = base * ScreenSky(pixel, position.xyz, normal);
     if (kind == PROBE_ALBEDO_UNSEEN) value = HitAlbedo(position.xyz, normal);
-    if (kind == PROBE_UNSEEN_SUN) value = SunLit(surface, position.xyz, normal, base, 0.f, -1.f);
+    if (kind == PROBE_UNSEEN_SUN) value = HitSunLight(surface, position.xyz, normal, base, 0.f, -1.f, uint4(id, frame, DIM_PROBE_LIGHTS));
     if (kind == PROBE_UNSEEN_LOCAL) {
       value = 0.f;
       [loop]
       for (uint ray = 0u; ray < rays && (path_flags & PATH_LOCAL_LIGHTS) != 0u; ++ray) {
-        value += UnseenLight(surface, position.xyz, normal, base, 0.f, uint4(id, frame, DIM_PROBE_LIGHTS + ray * 2u)) - SunLit(surface, position.xyz, normal, base, 0.f, -1.f);
+        const uint4 ray_seed = uint4(id, frame, DIM_PROBE_LIGHTS + ray * 2u);
+        value += UnseenLight(surface, position.xyz, normal, base, 0.f, ray_seed) - HitSunLight(surface, position.xyz, normal, base, 0.f, -1.f, ray_seed);
       }
       value /= rays;
     }
@@ -3604,7 +3834,7 @@ void ProbeTexel(uint2 id) {
         left_marks += (float)probe_left;
         continue;
       }
-      sum += arriving * (ProbeFurnace() ? 1.f : ContactShade(first_distance));
+      sum += arriving;
       valid += 1.f;
       continue;
     }
@@ -3792,8 +4022,7 @@ void BoilTexel(uint2 id, uint2 local) {
 // NVIDIA's RTXDI-Library 3.2 spatial resampling (NVIDIA RTX SDKs License; build.ps1 compiles its headers from the copy in
 // build\downloads\rtxdi: not part of this file; the helper's notices, credits.hpp, carry NVIDIA's sentence) in ReuseTexel's
 // place on the same reservoirs: RtxdiPackTexel writes this frame's in its format (u73) and its neighbour offsets (u74),
-// ReuseTexel then calls RTXDI_GISpatialResampling with our surfaces, target (without ContactShade's move: no sample origin
-// in its interface; REUSE_TEST_NO_CONTACT matches the two), Jacobian cut and visibility, its bias correction from
+// ReuseTexel then calls RTXDI_GISpatialResampling with our surfaces, target, Jacobian cut and visibility, its bias correction from
 // RENODX_TW_REUSE_BIAS (0 off, 1 Basic, 2 Raytraced), and shades its pick as ours.
 #include "Rtxdi/GI/ReSTIRGIParameters.h"
 RWStructuredBuffer<RTXDI_PackedGIReservoir> rtxdi_gi_reservoirs : register(u73);
@@ -3833,7 +4062,7 @@ bool RAB_ValidateGISampleWithJacobian(inout float jacobian) {
 }
 bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
   const float3 to_sample = EyePlace(position) - surface.origin;
-  return !SURFACE_OCCLUDED(surface.origin, normalize(to_sample), VisibilityReach(length(to_sample), SHADE_RAY_OFFSET));
+  return !SURFACE_OCCLUDED(surface.origin, normalize(to_sample), VisibilityReach(length(to_sample), SHADE_RAY_OFFSET * UnitsPerMetre()));
 }
 #include "Rtxdi/Utils/RandomSamplerState.hlsli"
 #include "Rtxdi/GI/SpatialResampling.hlsli"
@@ -3966,7 +4195,7 @@ float3 ColourShare(float3 origin, Reservoir candidate, float weight) {
 #if defined(UNIFIED_CW_V)
   const float3 to_hit = EyePlace(candidate.hit) - origin;
   const float hit_distance = length(to_hit);
-  if (!(hit_distance > 1e-3f) || SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) return 0.f;
+  if (!(hit_distance > 1e-3f) || SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) return 0.f;
 #endif
   return weight * candidate.light / (3.14159265f * Luminance(candidate.light));
 }
@@ -4147,8 +4376,7 @@ void ReuseTexel(uint2 id) {
     // alike, GI\SpatialResampling.hlsli :101-117): G1's walk below counts it only for a kept sample it could deliver.
     if (footprint_cut) jacobian = 0.f;
 #endif
-    // The target moves `other`'s light to this receiver's ContactShade before the merge, which keeps that light (the random
-    // number first: the order the merge's arguments had before, so the compiled shader stays the same).
+    // The random number first: the order the merge's arguments had before, so the compiled shader stays the same.
     const float random = Random(uint4(id, frame, DIM_REUSE_MERGE + neighbour));
     float4 pair_targets = 0.f;
     if (pairwise) {
@@ -4173,7 +4401,7 @@ void ReuseTexel(uint2 id) {
     float target = ReuseTarget(origin, normal, other_origin, other);
     if ((REUSE_SUSPECTS & REUSE_TEST_NEIGHBOUR_VISIBILITY) != 0u && target > 0.f) {
       const float3 to_other = EyePlace(other.hit) - origin;
-      if (SURFACE_OCCLUDED(origin, normalize(to_other), VisibilityReach(length(to_other), SHADE_RAY_OFFSET))) target = 0.f;
+      if (SURFACE_OCCLUDED(origin, normalize(to_other), VisibilityReach(length(to_other), SHADE_RAY_OFFSET * UnitsPerMetre()))) target = 0.f;
     }
     merged |= 1u << neighbour;
     if (pairwise) {
@@ -4238,7 +4466,7 @@ void ReuseTexel(uint2 id) {
 #endif
       if ((REUSE_SUSPECTS & REUSE_BIAS_RAYTRACED) != 0u && target_there > 0.f) {
         const float3 to_hit = EyePlace(there.hit) - other_origin;
-        if (SURFACE_OCCLUDED(other_origin, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET))) target_there = 0.f;
+        if (SURFACE_OCCLUDED(other_origin, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET * UnitsPerMetre()))) target_there = 0.f;
       }
       if (chosen == neighbour) chosen_target = target_there;
       targets += target_there * LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], texel).count;
@@ -4279,8 +4507,10 @@ void ReuseTexel(uint2 id) {
   // centre's, as HitTorchLight's); the ray stops short of its lamp.
   const uint lights_mode = lights_in_bounce & LIGHTS_MODE;
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u && lights_mode != 2u) ? bounce[id].rgb : 0.f;
-  if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {
-    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
+  if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
+    // A sky's sample (no normal) has the game's fog in it already.
+    arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)
+                * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
   float total = 0.f;  // the lights' unshadowed light here (luminance)
   bool lit = false;
@@ -4359,8 +4589,10 @@ void ReuseTexel(uint2 id) {
     if (combined.count > 0.f) arriving += colour_sum / combined.count;
   } else
 #endif
-  if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {
-    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
+  if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
+    // A sky's sample (no normal) has the game's fog in it already.
+    arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)
+                * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
 #endif
 #if defined(REUSE_CLAMP_TRACE)
@@ -4391,18 +4623,14 @@ void ReuseTexel(uint2 id) {
 #endif
 }
 
-// Fog in Reflections (PATH_REFLECT_FOG): the light a reflection's ray brings from `hit` to the pixel's `origin` through the
-// game's fog on that leg (rt_leg_fog.hlsli; the fog from the pixel to the camera is the game's own, drawn over the pixel
-// after). The hits' light is the scene's before its fog: far hills in a river came out darker than the hills themselves.
-float3 ThroughFog(float3 light_there, float3 origin, float3 hit) {
-  if ((path_flags & PATH_REFLECT_FOG) == 0u) return light_there;
-  const float4 texels[5] = {sun[uint2(LEG_FOG_TEXEL, 0)], sun[uint2(LEG_FOG_TEXEL + 1u, 0)], sun[uint2(LEG_FOG_TEXEL + 2u, 0)],
-                            sun[uint2(LEG_FOG_TEXEL + 3u, 0)], sun[uint2(LEG_FOG_TEXEL + 4u, 0)]};
-  const LegFog fog = LegFogOf(texels);
-  if (fog.set == 0.f) return light_there;
-  const float3 left = LegFogLeft(fog, GlobalPlace(origin), GlobalPlace(hit), distance(origin, Camera()));
-  return light_there * left + fog.source * (1.f - left);
+#if defined(SMOKE_LIT)
+// The same for something that covers `density` of what lies behind it, `light_there` weighed by it already.
+float3 ThroughFogOver(float3 light_there, float density, float3 origin, float3 place) {
+  const FogOnWay fog = FogBetween(origin, place, true);
+  return light_there * fog.left + fog.light * density;
 }
+#include "./rt_smoke_lit.hlsli"
+#endif
 
 // Tangent, bitangent and `normal`.
 float3x3 Basis(float3 normal) {
@@ -4441,7 +4669,7 @@ float GgxSampleWeight(float n_dot_v, float n_dot_l, float alpha) {
 // divides by the lobe's mean before the denoiser] [OURS OP-101: the integral's table, not NVIDIA's fit (NRD.hlsli:535-562), which
 // is multiplied back there and not here.]
 float LobeMeanWeight(float n_dot_v, float alpha) {
-  const float2 place = saturate(float2(sqrt(n_dot_v * (1.f + alpha) / (n_dot_v + alpha)), (sqrt(alpha) - 0.08f) / 0.92f)) * 63.f;
+  const float2 place = saturate(float2(sqrt(n_dot_v * (1.f + alpha) / (n_dot_v + alpha)), (sqrt(alpha) - 0.04f) / 0.96f)) * 63.f;
   const uint2 corner = min(uint2(place), 62u);
   const float2 part = place - float2(corner);
   return lerp(lerp(reflect_lobe_weight[corner], reflect_lobe_weight[corner + uint2(1u, 0u)], part.x),
@@ -4453,8 +4681,21 @@ float LobeMeanWeight(float n_dot_v, float alpha) {
 // miss brings the environment along the ray's own direction]. Kept as a function: it names the game's read, which a shipped
 // build and MUTANT_REFLECT_MIRROR_ENVIRONMENT's both take. [OURS OP-461: without the map's colour, which that pass blends in by -y, as NVIDIA's
 // Donut a ground colour (donut/shaders/sky.hlsli:35-37): at most 0.45 % of the rays and 0.19 % of the light in eight takes (CONTROL_REFLECT_HORIZON).]
-float3 EnvironmentLight(float3 direction) {
-  return environment.SampleLevel(alpha_sampler, float3(direction.x, max(direction.y, 0.f), direction.z), 0.f);
+// In a battle of Attila as the screen shows it: the bare sky through the
+// game's fog, out to the far plane, and the clouds over it, which the game draws after its fog: sky x (1 - cover) + cloud, the fog on
+// the sky alone [NV: dx12_forest_ray_tracing cloud_density.h:657, haze behind the cloud alone, by the cloud's cover: there on the first
+// view's part, her missed ray has none, dxvk-remix resolve.slangh:300-305 dims it; the game's screen does both;
+// fog_raymarch.comp.hlsl:165-171, a miss is marched to the far plane]. The game's cube is sky x (1 - cover) + cloud already, its a the
+// 1 - cover, fog_sky the bare sky: so only what the fog changes on the bare sky is added.
+// a 0 (rt_environment_copy.cs_5_0.hlsl: the cover is not known; the campaign map, whose cube is a photograph) and no fog: the cube, bit
+// for bit. Warhammer III's form: the cube too. Never on the matte sky light, the game's own ambient.
+static const float SKY_FOG_DISTANCE = 13000.f;  // metres: the battles' far plane, where the game's fog draw finds the sky
+float3 SkyThroughFog(float3 start, float3 direction, bool seen) {
+  const float3 upward = float3(direction.x, max(direction.y, 0.f), direction.z);
+  const float4 sky = environment.SampleLevel(alpha_sampler, upward, 0.f);
+  if (sky.a == 0.f || (path_flags & PATH_REFLECT_FOG) == 0u || sun[uint2(LEG_FOG_TEXEL, 0)].w != 0.f) return sky.rgb;
+  const FogOnWay fog = FogBetween(start, start + direction * SKY_FOG_DISTANCE, seen);
+  return max(sky.rgb + sky.a * (fog.light - fog_sky.SampleLevel(alpha_sampler, float4(upward, 0.f), 0.f) * (1.f - fog.left)), 0.f);
 }
 
 // The specular occlusion into the output of the texture's own format: R8_UNORM at u21, and in the whole form's builds
@@ -4591,7 +4832,7 @@ void ReflectReservoirTexel(uint2 id) {
   if (dot(normal, direction) > 0.f) {
     float first_distance;
     float3 first_normal;
-#if defined(SHARC) || defined(PATH_NEEAT)
+#if defined(PATH_CONE)
     path_start = ScreenCone(position.w, GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha), sqrt(alpha));
 #endif
 #if defined(PATH_NEEAT)
@@ -4602,10 +4843,16 @@ void ReflectReservoirTexel(uint2 id) {
       Reservoir candidate;
       candidate.hit = GlobalPlace(origin + direction * first_distance);
       candidate.hit_normal = first_normal;
+#if defined(SMOKE_LIT)
+      // As it reaches the texel: the fog and the smoke of the way are in the sample, ReflectPixel pays neither again [NV: RTX Remix
+      // resolve.slangh:375, integrator_indirect.slangh:418, :1241].
+      candidate.light = ThroughSmoke(ThroughFog(sample_light, origin, origin + direction * first_distance), origin, direction, first_distance);
+#else
       candidate.light = sample_light;
+#endif
       candidate.count = 1.f;
       candidate.weight = 0.f;
-      Merge(reservoir, candidate, Luminance(sample_light), Random(uint4(pixel, frame, DIM_TEXEL_MERGE)));
+      Merge(reservoir, candidate, Luminance(candidate.light), Random(uint4(pixel, frame, DIM_TEXEL_MERGE)));
     }
   }
   uint2 previous_pixel;
@@ -4724,7 +4971,7 @@ void ReflectPixel(uint2 id) {
   }
   const float roughness = GuideRoughness(saturate(raw_roughness));
   const float alpha = waves ? (raw_roughness * raw_roughness) : ReflectAlpha(roughness);
-  const bool mirror = !waves && roughness < MIRROR_ROUGHNESS;
+  const bool mirror = !waves && ReflectsMirror(roughness);
   // NVIDIA's material on the light: each ray's Fresnel at its half vector, the lobe's own loss kept, then her many bounces [NV: RTXPT
   // Rtxpt\Shaders\IntroSample\RTReflections.hlsl:67, :101-109; DeferredLightingCombine.hlsl:93-104]. Without it the light is over
   // the lobe's mean weight and the game's blur multiplies the game's strength on.
@@ -4797,6 +5044,12 @@ void ReflectPixel(uint2 id) {
   float nearest = whole ? 0.f : SKY_HIT_DISTANCE;
 #endif
   uint met = 0u;
+#if defined(SMOKE_LIT)
+  // The smoke's light on the rays that met nothing, which no reservoir holds, each by its whole weight [Lin et al. 2022 Eq. 20: what one
+  // technique alone can make keeps its whole weight]. And what the smoke covers of the environment the add-on puts behind them.
+  float3 smoke_sum = 0.f;
+  float smoke_covers = 0.f;
+#endif
   // The shares (met, open) are of the samples' G2 / G1 weights, the lobe's own (0 below the horizon: the lobe has none
   // there). Of the sample count they were the lobe's share above the horizon: an open plane's specular occlusion 0.965 to
   // 0.990 at the default lobe's rough end, 0.50 at Squared Lobe's roughness 1 head-on, and under a roof the game's sky in
@@ -4842,7 +5095,7 @@ void ReflectPixel(uint2 id) {
     }
     draws += 1.f;
     // An older host's draw below the horizon drawn again, twice at most: the draws kept above it have the lobe's
-    // distribution there, so the weighted shares stay exact (at the default lobe at most 4e-5 of the samples still below).
+    // distribution there, so the weighted shares stay exact (at the default lobe at most 6e-5 of the samples still below).
     [loop]
     for (uint redraw = 1u; redraw <= (bounded ? 0u : 2u) && n_dot_l <= 0.f; ++redraw) {
       direction = GgxDirection(basis, view, view_local, alpha,
@@ -4855,7 +5108,7 @@ void ReflectPixel(uint2 id) {
     if (n_dot_l <= 0.f) continue;
     const float weight = (mirror || off_facet) ? 1.f : GgxSampleWeight(n_dot_v, n_dot_l, alpha) * cap_share;
     lobe += weight;
-#if defined(SHARC) || defined(PATH_NEEAT)
+#if defined(PATH_CONE)
     // Its density for the cache's read gate: a mirror's widens no cone, so its ray reads no voxel there (rt_sharc_path.hlsli).
     if (off_facet) {
       path_start = ScreenCone(position.w, facet_density, sqrt(alpha));
@@ -4885,6 +5138,23 @@ void ReflectPixel(uint2 id) {
       float3 first_normal;
       const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
       const float3 material_weight = weight * (material ? MaterialShineFresnel(f0, dot(view, normalize(view + direction))) : 1.f);
+      // The smoke on the way, as the Light Bounce's (PathTraceTexel).
+      float3 smoke_light = 0.f;
+#if defined(SMOKE_LIT)
+      float smoke = 1.f;
+      if ((smoke_store & SMOKE_STORE_BOXES) != 0u) {
+        // A flame shows as a picture in a smooth surface, in a rough one as its torch's highlight alone [NV: Quake II RTX f2526e9
+        // indirect_lighting.rgen:114-117, :243, the threshold 0.18 of global_ubo.h:77; its real mirrors, reflect_refract.rgen:516: whole].
+        // Left out: her other half, a lamp's own highlight x (1 - this) (direct_lighting.rgen, path_tracer_rgen.h:823-827): the game's lamps draw
+        // theirs in smooth surfaces too.
+        // No light is reused where any of it is left (REFLECT_REUSE_ALPHA: 0.3 on this scale).
+        // Water is a real mirror and has no lamp's highlight: a far river's roughness is its waves' width [the same line of hers].
+        const float flames = waves ? 1.f : 1.f - smoothstep(0.16f, 0.2f, sqrt(alpha));
+        smoke = SmokeAlong(origin, direction, min(first_distance, 1.0e4f) * 1.001f, origin - direction * position.w, smoke_light, flames);
+      }
+#else
+      const float smoke = 1.f;
+#endif
       if (first_distance < 1e29f) {
         // Reflection Reuse from ReSTIR GI: a ray the reservoir could have made (its target above 0 at the texel's rays'
         // start: ReuseTarget's, lit, above the texel's surface, within the Light Bounce's reach, which the reflections'
@@ -4894,7 +5164,7 @@ void ReflectPixel(uint2 id) {
         // MUTANT_REFLECT_REUSE_NO_REACH (tests): the reach left out (Fable M4's bias, the reach bar's must-fail).
         float own_share = 1.f;
         if ((path_flags & PATH_REFLECT_REUSE) != 0u && !mirror && alpha >= REFLECT_REUSE_ALPHA && !folded
-            && Luminance(sample_light) > 0.f && !FollowsWaves(id, view)) {
+            && (Luminance(sample_light * smoke + smoke_light) > 0.f || (path_flags & PATH_REUSE_HAZE) != 0u) && !FollowsWaves(id, view)) {  // RTXDI's passes with the haze in their target keep a black sample too
           const uint set = REUSE_SET;
           const uint2 bounce_texel = CheckerboardActive(min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u), bounce_field);
           const float4 start = THIS_SURFACE_ORIGIN[bounce_texel];
@@ -4908,21 +5178,32 @@ void ReflectPixel(uint2 id) {
           }
         }
 #if !defined(CONTROL_REFLECT_HORIZON)
-        gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * (material_weight * own_share);
+        gathered += (ThroughFog(sample_light, origin, origin + direction * first_distance) * smoke + smoke_light) * (material_weight * own_share);
 #endif
         weights += weight;
         nearest = (whole && nearest == 0.f) ? first_distance : min(nearest, first_distance);
         ++met;
       } else if (whole) {
         if (nearest == 0.f) nearest = SKY_HIT_DISTANCE;
-        // No fog on it: the game adds none. CONTROL_REFLECT_HORIZON (tests): the missed rays below and above the horizon
+        // Through the game's fog, as the eye sees the sky. CONTROL_REFLECT_HORIZON (tests): the missed rays below and above the horizon
         // counted in red and green. MUTANT_REFLECT_MIRROR_ENVIRONMENT (tests): read along the mirror direction.
 #if defined(CONTROL_REFLECT_HORIZON)
         gathered += weight * float3((direction.y < 0.f) ? 1.f : 0.f, (direction.y > 0.f) ? 1.f : 0.f, 0.f);
 #elif defined(MUTANT_REFLECT_MIRROR_ENVIRONMENT)
-        gathered += weight * EnvironmentLight(reflect(-view, normal));
+        gathered += weight * SkyThroughFog(origin, reflect(-view, normal), true);
 #else
-        gathered += material_weight * EnvironmentLight(direction);
+        float3 environment_light = SkyThroughFog(origin, direction, true);
+#if defined(PATH_FIREFLY)
+        // A mirror shows it whole [NV: PathTracer.hlsli:312-316, not in the pass that builds the mirrors' layers].
+        if (!mirror) environment_light *= FireflyShare(environment_light, path_start.firefly_k);
+#endif
+        gathered += (material_weight * smoke) * environment_light;
+#endif
+#if defined(SMOKE_LIT)
+        smoke_sum += material_weight * smoke_light;
+      } else {
+        smoke_sum += weight * smoke_light;
+        smoke_covers += weight * (1.f - smoke);
 #endif
       }
     } else if (nrd_occlusion) {
@@ -5023,16 +5304,9 @@ void ReflectPixel(uint2 id) {
                             ? REFLECT_REUSE_SHARE * draws * LobeDensity(origin, normal, view, alpha, hit)
                                   * GgxSampleWeight(n_dot_v, n_dot_l, alpha) * bounce.weight * jacobian
                             : 0.f;
-    if (share > 0.f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {
-      // The stored light carries the Light Bounce's ContactShade at the texel's rays' start (PathTraceTexel); the
-      // reflections' rays carry none: out, as ReuseTarget's move takes it out (its 1e-3 floor).
-      // MUTANT_REFLECT_REUSE_CONTACT_KEPT (tests): kept (the contact bar's must-fail).
+    if (share > 0.f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
       float3 reused_light = bounce.light;
-#if !defined(MUTANT_REFLECT_REUSE_CONTACT_KEPT)
-      const float contact_there = ContactShade(distance(hit, start));
-      if (contact_there > 1e-3f) reused_light /= contact_there;
-#endif
-#if !defined(CONTROL_REFLECT_REUSE_STORED_LIGHT)
+#if !defined(CONTROL_REFLECT_REUSE_STORED_LIGHT) && !defined(HITS_LIT_THERE)  // else both requests light their hits themselves
       // 3a: with PATH_LIGHT_FINAL this request's light is the game's light buffer, the Light Bounce's (stored with its
       // sample) the prepared light: the reused sample's light is read again as this request's rays read theirs (HitLight,
       // the cache as for a ray that long), the stored light where nobody knows it (off the screen: the paths' own unseen
@@ -5042,17 +5316,29 @@ void ReflectPixel(uint2 id) {
       // buffer); RTXDI's GI keeps the stored radiance, GI/Reservoir.hlsli:229, for one request]. The
       // harness known answer carried the bounce's light (red vs green; HANDOFF "REFLECTION REUSE 'FROM ReSTIR GI' FIX").
       // CONTROL_REFLECT_REUSE_STORED_LIGHT: the stored light alone, as before 3a.
+#if defined(SMOKE_LIT)
+      // The stored light holds the smoke of the way that made it [NV: RTX Remix integrator_indirect.slangh:1241]; the wall's light read
+      // again has none: it takes this way's, as this request's rays do.
+      bool read_again = false;
+#endif
       if ((path_flags & PATH_LIGHT_FINAL) != 0u && any(bounce.hit_normal != 0.f)) {
         float3 light_now;
-#if defined(PATH_NEEAT)
+#if defined(PATH_FIREFLY)
         path_place = NO_PATH;
 #endif
         if (HitLight(hit, bounce.hit, bounce.hit_normal, light_now, hit_distance >= CacheCellSize(hit))) {
           reused_light = light_now;
+#if defined(SMOKE_LIT)
+          read_again = true;
+#endif
         }
       }
 #endif
-      gathered += ThroughFog(reused_light, origin, hit) * share;
+      reused_light = ThroughFog(reused_light, origin, hit);
+#if defined(SMOKE_LIT) && !defined(CONTROL_REFLECT_REUSE_STORED_LIGHT) && !defined(HITS_LIT_THERE)
+      if (read_again) reused_light = ThroughSmoke(reused_light, origin, to_hit / hit_distance, hit_distance);
+#endif
+      gathered += reused_light * share;
 #if defined(CONTROL_REFLECT_REUSE_DISTANCE)
       // Tests only: the reservoir's distance in both denoisers' hit distances, as before 12-19.
       nearest = min(nearest, hit_distance);
@@ -5151,8 +5437,12 @@ void ReflectPixel(uint2 id) {
     }
     const float3 to_hit = EyePlace(combined.hit) - origin;
     const float hit_distance = length(to_hit);
-    if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {
+    if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
+#if defined(SMOKE_LIT)
+      const float3 reused = combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted);  // fog and smoke are in it
+#else
       const float3 reused = ThroughFog(combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted), origin, EyePlace(combined.hit));
+#endif
       const float own_count = (weights > 0.f) ? (float)met : 0.f;
       gathered = (((weights > 0.f) ? gathered / weights : 0.f) * own_count + reused * counted) / (own_count + counted);
       weights = 1.f;
@@ -5167,10 +5457,21 @@ void ReflectPixel(uint2 id) {
                           (lobe > 0.f) ? (bounded ? (met_weights / lobe) : min(met_weights / lobe, 1.f)) : 0.f);
   if (whole) {
     current = (traced && lobe > 0.f) ? float4(gathered / lobe, 1.f) : 0.f;
-    if (material && !mirror) current.rgb *= ManyBounces(f0, LobeMeanWeight(n_dot_v, alpha));
   }
   // The game's light buffer can hold an Inf, and the history would keep it: no light then, the share stays [NV: RTXPT GIFinalShading.hlsl:116].
   if (!all(isfinite(current.rgb))) current.rgb = 0.f;
+#if defined(SMOKE_LIT)
+  // The composite's light x share + environment x (1 - share) must give the surfaces' light + `smoke_sum` + the environment the smoke
+  // leaves (`whole`: all of it is light, its share 1). A glow that covers nothing still needs a share to travel in, as Reflection
+  // Reuse's light above.
+  if (lobe > 0.f && (smoke_covers > 0.f || any(smoke_sum > 0.f))) {
+    const float3 shown = current.rgb * current.a + smoke_sum / lobe;
+    const float share = whole ? 1.f : max(current.a + smoke_covers / lobe, min(max(1.f / 1024.f, max(shown.r, max(shown.g, shown.b)) / 32768.f), 1.f));
+    current = float4(shown / share, share);
+  }
+#endif
+  // NVIDIA's many bounces over the smoke's light too, which came by the same lobe.
+  if (material && !mirror) current.rgb *= ManyBounces(f0, LobeMeanWeight(n_dot_v, alpha));
   // The share open to the game's environment: where the rays were traced what they met stands in for it (the reflection pass
   // dims the rest by this too: 1) [NV: RTXPT v1.9.0 IntroSample.cpp:167-172: no occlusion beside traced reflections], without
   // Specular Occlusion 1. `bounded`: the lobe's in one frame may read above 1 (at most 1.63 a draw: GgxSampleWeight x cap_share

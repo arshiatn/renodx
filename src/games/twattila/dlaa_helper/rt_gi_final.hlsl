@@ -36,7 +36,7 @@ float GiInitialShare(RAB_Surface surface, float3 direction) {
 
 // A sample's light at a surface, without its albedo.
 float3 GiArriving(RAB_Surface surface, RTXDI_GIReservoir reservoir, float3 direction, float sample_distance) {
-  return GiLightAt(surface, reservoir.radiance, sample_distance) * (reservoir.weightSum * saturate(dot(surface.normal, direction)) / RTXDI_PI);
+  return GiLightShown(surface, reservoir.radiance, direction, sample_distance) * (reservoir.weightSum * saturate(dot(surface.normal, direction)) / RTXDI_PI);
 }
 
 // The bright spots' filter: a texel far over its 8 x 8 group's mean shows that mean, its reservoir stays as it is, so the light
@@ -81,6 +81,7 @@ float GroupMean(uint group_index, float value, bool counted) {
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
+  fade_pixel = id.xy;
   // Every thread reaches the group's barriers: off the bounce and in the sky with an empty reservoir.
   const uint2 texel = GiPixel(id.xy);
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(texel), false);

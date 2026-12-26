@@ -113,18 +113,21 @@
 // of the line this exe's header has changed]
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <DirectXPackedVector.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -135,6 +138,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -196,7 +200,7 @@ static mock::Device mock_device;
 static mock::CommandList cmd_list;
 static std::string shader_folder;
 static std::string dump_folder;
-static std::string rope_folder;  // 0xDF98CBDF.ps_5_0's .cso and decompiled .hlsl (TestSurface)
+static std::string rope_folder;  // the .cso and decompiled .hlsl of each of ROPE_SHADERS (TestSurface)
 
 // ---------------------------------------------------------------------------------------------------------------- shaders
 
@@ -1772,6 +1776,10 @@ static std::array<double, 2> PixelOf(double x, double y, double z, const Matrix&
   return {(((x + camera[3]) / w) * 0.5 + 0.5) * WIDTH, (0.5 - (((y * camera[5]) + camera[7]) / w * 0.5)) * HEIGHT};
 }
 
+// What T-WORD draws with the two objects. Behind the draw, in front of the mover, a pass of the row that writes no depth: with an unordered access view bound
+// (VIEWS: the vegetation's OIT passes) or blended (SEE_THROUGH). FINISHED: their depth first, then the draw itself blended at EQUAL without a depth write.
+enum class WordPass { NONE, VIEWS, SEE_THROUGH, FINISHED };
+
 // Frames of one draw with two objects (one standing, one moving 0.04 m a frame) through the game's own draw, the in-draw
 // motion or the redraw; the words and motions at their middles.
 static void TestWord() {
@@ -1782,12 +1790,17 @@ static void TestWord() {
   // The first frame: no past. Then the standing one known at once to stand (none: the camera's), the mover (first seen moving)
   // from its fourth frame, which here is a cut: not known, yet recorded: the frame after it is whole.
   const std::vector<Step> steps = {{.rigid = {1, 1}}, {.rigid = {0, 1}}, {.rigid = {0, 1}}, {.cut = true, .rigid = {1, 1}}, {.rigid = {0, 2}}, {.rigid = {0, 2}}};
-  // A draw the in-draw path cannot take keeps no motion of its own with the word (ruling V32: no word, none). `behind`: after
-  // the draw, in front of the mover, a transparency pass of the row that writes no depth with an unordered access view bound
-  // (the vegetation's OIT passes): nothing of it drawn again (no vertex in its redraw's call), the mover's word kept.
+  // A draw the in-draw path cannot take keeps no motion of its own with the word (ruling V32: no word, none). VIEWS: nothing of the pass drawn again (no
+  // vertex in its redraw's call). VIEWS and SEE_THROUGH: the mover's word kept. FINISHED: the words of the steps, as without a depth prepass.
   const D3D11_DEPTH_STENCIL_DESC no_write_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_LESS};
   ComPtr<ID3D11DepthStencilState> depth_no_write;
   Require(SUCCEEDED(device->CreateDepthStencilState(&no_write_desc, depth_no_write.GetAddressOf())), "a depth state");
+  D3D11_BLEND_DESC see_through_desc = {};
+  see_through_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_SRC_ALPHA, .DestBlend = D3D11_BLEND_INV_SRC_ALPHA, .BlendOp = D3D11_BLEND_OP_ADD,
+                                      .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+                                      .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
+  ComPtr<ID3D11BlendState> see_through;
+  Require(SUCCEEDED(device->CreateBlendState(&see_through_desc, see_through.GetAddressOf())), "a blend state");
   const auto pass_buffer = MakeBuffer(256, D3D11_BIND_UNORDERED_ACCESS);
   const D3D11_UNORDERED_ACCESS_VIEW_DESC pass_desc = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = 64}};
   ComPtr<ID3D11UnorderedAccessView> pass_view;
@@ -1795,7 +1808,7 @@ static void TestWord() {
   constexpr D3D11_QUERY_DESC STATISTICS = {.Query = D3D11_QUERY_PIPELINE_STATISTICS};
   ComPtr<ID3D11Query> statistics;
   Require(SUCCEEDED(device->CreateQuery(&STATISTICS, statistics.GetAddressOf())), "a statistics query");
-  const auto run = [&](Host* host, bool follows, const std::string& name, bool control, bool behind = false) {
+  const auto run = [&](Host* host, bool follows, const std::string& name, bool control, WordPass word_pass = WordPass::NONE) {
     Start(host, RIGID_SM3, follows);
     const auto quad = Quad(host->vertex_stride, 0.5f);
     const auto vertices = MakeBuffer(static_cast<UINT>(quad.size() * 4), D3D11_BIND_VERTEX_BUFFER, quad.data());
@@ -1803,6 +1816,7 @@ static void TestWord() {
     std::string words;
     uint64_t passes_drawn = 0;  // the transparency pass's vertices drawn again
     size_t replays = 0;         // draws whose callback asks command_action for a replay after them (ruling V36: none with the word)
+    size_t masks_wrong = 0;     // SEE_THROUGH: passes whose bound blend writes our three targets, or not the game's as the game blends them
     // The game's path: OnMovingDraw before the game's draw, its post callback (the redraw) a replay after it.
     const auto on_moving_draw = [&](Command* moving) {
       om::internal::active.store(true);
@@ -1823,13 +1837,41 @@ static void TestWord() {
       const std::array<Rows, 2> rows = {At(-3.1, 1.0, 0.0), At(3.1 + (0.04 * static_cast<double>(index)), 1.0, 0.0)};
       const auto instances = MakeBuffer(sizeof(rows), D3D11_BIND_VERTEX_BUFFER, rows.data());
       BindGame(*host, vertices.Get(), instances.Get(), depth_less.Get());
+      if (word_pass == WordPass::FINISHED) {
+        context->PSSetShader(nullptr, nullptr, 0);
+        context->DrawInstanced(6, 2, 0, 0);
+        context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
+        context->OMSetDepthStencilState(depth_equal.Get(), 0);
+        context->OMSetBlendState(see_through.Get(), nullptr, 0xFFFFFFFF);
+      }
       Command command = MakeCommand(*host, 6, 2, 0);
       const auto draw_callbacks = on_moving_draw(&command);
       context->DrawInstanced(6, 2, 0, 0);
       if (draw_callbacks.post_callback != nullptr) {
         draw_callbacks.post_callback(command, draw_callbacks.post_data);
       }
-      if (behind) {
+      if (word_pass == WordPass::SEE_THROUGH) {
+        // Two planes that stand: over the mover's middle in every step, one of them at least not cut out there. A mesh of its own.
+        const std::array<Rows, 2> front = {At(2.9, 1.0, -2.0), At(2.9, 1.0, -2.5)};
+        const auto front_instances = MakeBuffer(sizeof(front), D3D11_BIND_VERTEX_BUFFER, front.data());
+        BindGame(*host, vertices.Get(), front_instances.Get(), depth_no_write.Get());
+        context->OMSetBlendState(see_through.Get(), nullptr, 0xFFFFFFFF);
+        Command pass = MakeCommand(*host, 6, 2, 0, 1);
+        on_moving_draw(&pass);
+        ComPtr<ID3D11BlendState> bound;
+        context->OMGetBlendState(bound.GetAddressOf(), nullptr, nullptr);
+        D3D11_BLEND_DESC blend = {};
+        if (bound) bound->GetDesc(&blend);
+        const auto& targets = blend.RenderTarget;
+        masks_wrong += (std::all_of(targets, targets + 3, [](const auto& target) { return target.BlendEnable && target.RenderTargetWriteMask == D3D11_COLOR_WRITE_ENABLE_ALL; })
+                                && std::all_of(targets + 5, targets + 8, [](const auto& target) { return target.RenderTargetWriteMask == 0; })
+                            ? 0u : 1u);
+        context->DrawInstanced(6, 2, 0, 0);
+      }
+      if (word_pass == WordPass::SEE_THROUGH || word_pass == WordPass::FINISHED) {
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+      }
+      if (word_pass == WordPass::VIEWS) {
         const Rows front = At(3.2, 1.0, -2.0);
         const auto front_instance = MakeBuffer(sizeof(front), D3D11_BIND_VERTEX_BUFFER, &front);
         BindGame(*host, vertices.Get(), front_instance.Get(), depth_no_write.Get());
@@ -1863,10 +1905,11 @@ static void TestWord() {
       }
       words += ' ';
     }
-    good = good && noted_cameras - noted == (host->past_code.empty() ? 0 : steps.size()) && passes_drawn == 0 && replays == 0;
+    good = good && noted_cameras - noted == (host->past_code.empty() ? 0 : steps.size()) && passes_drawn == 0 && replays == 0 && masks_wrong == 0;
     Check(control ? !good : good, name,
           "words (0 none, 1 not known, 2 known) " + words
-              + std::format("; the camera noted {} times; the pass's vertices drawn again {}; replays asked {}", noted_cameras - noted, passes_drawn, replays));
+              + std::format("; the camera noted {} times; the pass's vertices drawn again {}; replays asked {}; passes with wrong write masks {}",
+                            noted_cameras - noted, passes_drawn, replays, masks_wrong));
   };
   // T-WORD32 (ruling V27: every motion target RG32_FLOAT [NV: DLSS Programming Guide 3.6.1, RR guide 3.4.6]): a flat face
   // (one depth, so one motion over it) moving 0.04 m a frame under a camera that swings 5.2 m to and fro, ~500 px a frame,
@@ -1920,17 +1963,27 @@ static void TestWord() {
     return;
   }
   if (control_header == "redrawn_with_word") {
-    run(&host, true, "CONTROL T-WORD drawn again with the word (a mover behind a transparency pass) must fail", true, true);
+    run(&host, true, "CONTROL T-WORD drawn again with the word (a mover behind a transparency pass) must fail", true, WordPass::VIEWS);
+    return;
+  }
+  if (control_header == "see_through_writes") {
+    run(&host, true, "CONTROL T-WORD a blended pass that writes its motion over the mover's must fail", true, WordPass::SEE_THROUGH);
+    return;
+  }
+  if (control_header == "equal_left_out") {
+    run(&host, true, "CONTROL T-WORD a blended draw at EQUAL left without its motion must fail", true, WordPass::FINISHED);
     return;
   }
   if (control_header == "replay_with_word") {
-    run(&host, false, "CONTROL T-WORD refused draws ask for a replay with the word (draw_again kept) must fail", true, true);
+    run(&host, false, "CONTROL T-WORD refused draws ask for a replay with the word (draw_again kept) must fail", true, WordPass::VIEWS);
     return;
   }
   run(&host, true, "T-WORD a rigid draw, in the draw", false);
   run(&host, false, "T-WORD a rigid draw whose pixel shader is not known: not drawn again nor replayed, none of its own (rulings V32, V36)", false);
   run(&host, true, "T-WORD a mover in the draw behind a transparency pass (rulings V32, V36): the pass not drawn again nor replayed, the mover's word kept", false,
-      true);
+      WordPass::VIEWS);
+  run(&host, true, "T-WORD a mover in the draw behind a blended pass that writes no depth: the mover's word and motion kept", false, WordPass::SEE_THROUGH);
+  run(&host, true, "T-WORD movers whose depth is drawn first, their own draw blended at EQUAL: their words and motions there", false, WordPass::FINISHED);
   run32(&host, "T-WORD32 the motion in 32 bits, in the draw", false);
   Host changed = MakeHost(RIGID_SM3, true, true, {{"#define MOTION_WORD(clip) if (!motion_known) clip.z = -clip.z", "#define MOTION_WORD(clip)"}});
   run(&changed, true, "CONTROL T-WORD always known must fail", true);
@@ -2091,6 +2144,10 @@ static void TestKinds() {
         objects.bone_entry_uavs = {};
         objects.unit_records.Reset();
         objects.unit_records_srv.Reset();
+        // Nor has any soldier a place in the tables that stand: a unit's draw writes its place and its bones together
+        // (motion_unit_records.hlsli RecordUnit); with the place left there its past is known, in this frame's pose.
+        constexpr std::array<UINT, 4> EMPTY = {};
+        for (const auto& keys : objects.placement_key_uavs) context->ClearUnorderedAccessViewUint(keys.Get(), EMPTY.data());
       }
       // Where the game's shader has the vertex under last frame's camera, as it was then and as it is now.
       fill(index == 0 ? 0 : index - 1);
@@ -2790,12 +2847,21 @@ static void TestDump() {
   std::filesystem::remove_all(folder, ignored);
 }
 
-// The seven other games' form: a row without an in-draw version, its redraws counted over a stand, a move and a stop.
+// The seven other games' form: a row without an in-draw version, its redraws counted over a stand, a move and a stop. `motions`: the x motion at the
+// mover's middle, frame by frame; `behind`: a wide blended plane of the row before it, without a depth write, moving the other way; `solid_from`: the
+// mover itself writes no depth before that frame.
 static void TestOldHost() {
-  const auto redraws = [](Host* host, int* drawn_again) {
+  const D3D11_DEPTH_STENCIL_DESC no_write_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL};
+  ComPtr<ID3D11DepthStencilState> depth_no_write;
+  Require(SUCCEEDED(device->CreateDepthStencilState(&no_write_desc, depth_no_write.GetAddressOf())), "a depth state");
+  const auto redraws = [&](Host* host, int* drawn_again, std::vector<float>* motions, bool behind, int solid_from = 0) {
     Start(host, RIGID_SM3);
     const auto quad = Quad(host->vertex_stride, 0.5f);
+    // Every run from the same place in the meshes' sampling (every RIGID_SAMPLE_PERIOD frames), so that two runs find the move in the same frame.
+    frame_number += om::internal::RIGID_SAMPLE_PERIOD - (frame_number % om::internal::RIGID_SAMPLE_PERIOD);
     const auto vertices = MakeBuffer(static_cast<UINT>(quad.size() * 4), D3D11_BIND_VERTEX_BUFFER, quad.data());
+    const auto wide = Quad(host->vertex_stride, 3.f);
+    const auto wide_vertices = MakeBuffer(static_cast<UINT>(wide.size() * 4), D3D11_BIND_VERTEX_BUFFER, wide.data());
     // A redraw shades pixels (its records are points without a pixel shader).
     constexpr D3D11_QUERY_DESC STATISTICS = {.Query = D3D11_QUERY_PIPELINE_STATISTICS};
     ComPtr<ID3D11Query> statistics;
@@ -2805,7 +2871,7 @@ static void TestOldHost() {
       BeginFrame(NearCamera(0), FRAME);
       const Rows rows = At(0.05 * std::clamp(frame - 33, 0, 50), 1.0, 0.0);
       const auto instances = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, &rows);
-      BindGame(*host, vertices.Get(), instances.Get(), depth_less.Get());
+      BindGame(*host, vertices.Get(), instances.Get(), (frame < solid_from ? depth_no_write : depth_less).Get());
       Command command = MakeCommand(*host, 6, 1, 0);
       bool draw_again = false;
       om::internal::DrawObjectMotion(command, &draw_again);
@@ -2816,14 +2882,56 @@ static void TestOldHost() {
       D3D11_QUERY_DATA_PIPELINE_STATISTICS counted = {};
       while (context->GetData(statistics.Get(), &counted, sizeof(counted), 0) == S_FALSE) {}
       *drawn_again += (counted.PSInvocations != 0 ? 1 : 0);
+      if (behind) {
+        const Rows front = At(2.25 - (0.05 * std::clamp(frame - 33, 0, 50)), 1.0, -2.0);
+        const auto front_instance = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, &front);
+        BindGame(*host, wide_vertices.Get(), front_instance.Get(), depth_no_write.Get());
+        Command pass = MakeCommand(*host, 6, 1, 0, 1);
+        bool pass_again = false;
+        om::internal::DrawObjectMotion(pass, &pass_again);
+        context->DrawInstanced(6, 1, 0, 0);
+        if (pass_again) om::internal::DrawObjectMotion(pass, nullptr);
+      }
       EndFrame();
-      made += static_cast<char>('0' + ReadWordsAt({PixelOf(rows[3], 1.0, 0.0, camera_now)})[0].word);
+      const Texel texel = ReadWordsAt({PixelOf(rows[3], 1.0, 0.0, camera_now)})[0];
+      made += static_cast<char>('0' + texel.word);
+      motions->push_back(texel.x);
     }
     return made;
   };
   Host host = MakeHost(RIGID_SM3, false, false);
   int before_count = 0;
-  const std::string before = redraws(&host, &before_count);
+  std::vector<float> before_motions;
+  const std::string before = redraws(&host, &before_count, &before_motions, false);
+  {
+    // Solid from frame 80 on (it moves from 34 to 83, its sampling frames lie between): none of its own before, known in its first solid frame.
+    constexpr int SOLID_FROM = 80;
+    int count = 0;
+    std::vector<float> motions;
+    const std::string words = redraws(&host, &count, &motions, false, SOLID_FROM);
+    const bool known = words.find_first_not_of('0') == SOLID_FROM && words.find_first_not_of('2', SOLID_FROM) == std::string::npos
+                       && std::abs(motions[SOLID_FROM] - before_motions[SOLID_FROM]) <= 0.0625f && motions[SOLID_FROM] != 0.f;
+    if (control_header == "see_through_unrecorded") {
+      Check(!known, "CONTROL T-OLD a see-through mover that is not recorded must fail once it is solid", "words " + words);
+      return;
+    }
+    if (control_header.empty()) {
+      Check(known, "T-OLD a mover that writes no depth has no motion of its own, and its whole motion in its first solid frame", "words " + words);
+    }
+  }
+  {
+    int count = 0;
+    std::vector<float> motions;
+    const std::string words = redraws(&host, &count, &motions, true);
+    float largest = 0.f;
+    for (size_t frame = 0; frame < motions.size(); ++frame) largest = std::max(largest, std::abs(motions[frame] - before_motions[frame]));
+    const bool kept = words == before && largest <= 0.0625f && *std::ranges::max_element(before_motions, {}, [](float x) { return std::abs(x); }) != 0.f;
+    if (control_header == "see_through_redrawn") {
+      Check(!kept, "CONTROL T-OLD a pass without a depth write drawn again over the mover must fail", std::format("the largest difference {:.3f} px, words {}", largest, words));
+      return;
+    }
+    Check(kept, "T-OLD a mover behind a moving pass that writes no depth keeps its redraw's word and motion", std::format("the largest difference {:.3f} px (bar 0.0625), words {}", largest, words));
+  }
   // Standing (33 frames): none. A sampling frame ((frame + mesh key) % 32 < 2) finds the move (50 frames of it), its flags
   // come back a few frames later, then every frame for 600, through the stop too.
   const size_t first = before.find('2');
@@ -2833,7 +2941,8 @@ static void TestOldHost() {
         std::format("{} redraws, words {}", before_count, before));
   Host past = MakeHost(RIGID_SM3, true, false);
   int after_count = 0;
-  const std::string after = redraws(&past, &after_count);
+  std::vector<float> after_motions;
+  const std::string after = redraws(&past, &after_count, &after_motions, false);
   Check(after_count != before_count, "CONTROL T-OLD past_compute_shader set for it: the count must change (with the word nothing is drawn again: ruling V32)",
         std::format("{} redraws, words {}", after_count, after));
 }
@@ -4461,6 +4570,79 @@ static void TestSoldierNumbers() {
     }
     Check(made == VERSIONS && fetch_layout && order_layout && apart == 0, "T-NUMBERS one input layout for all shaders that read their vertices",
           std::format("{} of {} versions made, {} times another layout", made, VERSIONS, apart));
+#if !defined(MOTION_RIGID_BASE)  // run.ps1 -Base: an older object_motion.hpp has no FreeObjects
+    // ReShade holds the device's lock over a present, and a job's create call waits for it: what a present lets go of never waits for a job. Here another
+    // thread holds the lock (2 s at most: one that waits comes back, and is seen), a job stands at its create call, and what a present calls must be back
+    // before the lock is; with the lock gone, a later call lets go of it.
+    namespace pi = twattila::provoking_index;
+    const auto present_waits = [&](const char* name, const std::function<void()>& ask_job, const std::function<void()>& let_go, const std::function<bool()>& held) {
+      ComPtr<ID3D11Multithread> device_lock;
+      Require(SUCCEEDED(context.As(&device_lock)), "the device's lock");
+      const BOOL was_protected = device_lock->SetMultithreadProtected(TRUE);
+      std::promise<void> locked;
+      std::promise<void> back;
+      std::thread present([&, back_in_time = back.get_future()] {
+        device_lock->Enter();
+        locked.set_value();
+        back_in_time.wait_for(std::chrono::seconds(2));
+        device_lock->Leave();
+      });
+      locked.get_future().wait();
+      ask_job();
+      Sleep(200);  // the job to its create call
+      const auto start = std::chrono::steady_clock::now();
+      let_go();
+      const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+      const bool kept = held();
+      back.set_value();
+      present.join();
+      for (const auto later = std::chrono::steady_clock::now(); held() && std::chrono::steady_clock::now() - later < std::chrono::seconds(5);) {
+        let_go();
+        Sleep(1);
+      }
+      device_lock->SetMultithreadProtected(was_protected);
+      Check(took < 1000 && kept && !held(), std::string("T-NUMBERS a present does not wait for a job: ") + name,
+            std::format("back after {} ms, {} while the job was at work, {} after it", took, (kept ? "kept" : "gone"), (held() ? "still there" : "gone")));
+    };
+    const auto make_state = [] {
+      constexpr D3D11_RASTERIZER_DESC DESC = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+      ComPtr<ID3D11RasterizerState> made_state;
+      device->CreateRasterizerState(&DESC, made_state.GetAddressOf());
+    };
+    auto& objects = om::internal::state.objects;
+    objects.device = device;
+    objects.soldiers.shaders = std::make_unique<numbers::NumberShaders>();
+    numbers::PrepareNumberShaders(device.Get(), nullptr, objects.soldiers.shaders.get());
+    numbers::AddNumberShader(hosts[UNITS].game_code, objects.soldiers.shaders.get());
+    present_waits("the soldiers' shaders, anti-aliasing off",
+                  [&] { numbers::AskFetch(said, sizeof(Vertex), sizeof(Instance), objects.soldiers.shaders.get(), objects.soldiers.shaders->untrimmed.back()); }, om::FreeObjects,
+                  [&] { return objects.device != nullptr; });
+    objects.device = device;
+    present_waits("the index check's job, anti-aliasing off", [&] { pi::internal::StartJob(make_state); }, om::FreeObjects, [&] { return pi::internal::state.worker != nullptr; });
+    pi::internal::state.device = device.Get();
+    present_waits("the index check's job, refused", [&] { pi::internal::StartJob(make_state); },
+                  [] {
+                    pi::Refuse("test");
+                    pi::Step(device.Get(), context.Get(), false);
+                  },
+                  [] { return pi::internal::state.worker != nullptr; });
+    pi::End();
+    const uint32_t own_vendor = twattila::dlaa_bridge::gpu_vendor.exchange(0x10DE);
+    fast::internal::state.device = device.Get();
+    present_waits("NVIDIA's geometry shaders, stopped",
+                  [&] {
+                    fast::internal::state.phase = fast::internal::Phase::MAKING;
+                    fast::internal::state.work = std::make_unique<fast::internal::Work>();
+                    fast::internal::StartWork(fast::internal::state.work.get(), [make_state](fast::internal::Work*) { make_state(); });
+                  },
+                  [] {
+                    fast::internal::Stop("test");
+                    fast::Step(device.Get(), context.Get());
+                  },
+                  [] { return fast::internal::state.work != nullptr; });
+    fast::internal::state = {};
+    twattila::dlaa_bridge::gpu_vendor.store(own_vendor);
+#endif
   }
   const std::vector<Run> arms = {{.name = "by the vertex number", .soldiers = by_vertex},
                                  {.name = "behind a geometry shader", .soldiers = by_card},
@@ -4934,22 +5116,37 @@ static Matrix Inverse(const Matrix& matrix) {
 //            L2  the four guides within 1 step (their formats'; the normal 1e-3) of the terms in double from that surface
 //                where the draw is the final surface, 0 bytes changed elsewhere (nothing drawn, or something nearer).
 //            L7  switched off: no texture. Also none bound for the next moving draw, nor for a draw that blends.
-static void TestSurface() {
+//            Then the same with The Dawnless Days' three builds, but for L8 (the targets' clears, no shader's).
+struct RopeShader {
+  const char* file = "";
+  size_t first_cube = 0;   // its first cube texture's slot
+  const char* lit = "";    // its first line of lighting, decompiled
+  const char* surface = "";  // normal and gloss, colour and reflectance, specular colour there
+};
+constexpr std::array<RopeShader, 4> ROPE_SHADERS = {{
+    {.file = "0xDF98CBDF.ps_5_0", .first_cube = 7, .lit = "r4.xyz = -camera_position.xyz + v1.xyz;",
+     .surface = "  o1 = float4(asfloat(r3.xyz), asfloat(r0.x)); o2 = float4(asfloat(r1.xyz), asfloat(r0.y)); o3 = float4(asfloat(r2.xyz), 1.f);\n"},
+    {.file = "0x6C661E5D.ps_5_0", .first_cube = 6, .lit = "r4.xyz = -camera_position.xyz + v1.xyz;",
+     .surface = "  o1 = float4(asfloat(r3.xyz), asfloat(r0.x)); o2 = float4(asfloat(r1.xyz), asfloat(r0.y)); o3 = float4(asfloat(r2.xyz), 1.f);\n"},
+    {.file = "0x4EEF7085.ps_4_1", .first_cube = 6, .lit = "r4.xyz = -camera_position.xyz + v1.xyz;",
+     .surface = "  o1 = float4(asfloat(r3.xyz), asfloat(r0.x)); o2 = float4(asfloat(r1.xyz), asfloat(r0.y)); o3 = float4(asfloat(r2.xyz), 1.f);\n"},
+    {.file = "0x6C704B8B.ps_4_0", .first_cube = 6, .lit = "r3.xyz = -camera_position.xyz + v1.xyz;",
+     .surface = "  o1 = float4(asfloat(r2.yzw), asfloat(r2.x)); o2 = float4(asfloat(r0.xyw), asfloat(r0.z)); o3 = float4(asfloat(r1.xyz), 1.f);\n"},
+}};
+static void TestSurface(const RopeShader& rope) {
   namespace se = twattila::surface_export;
-  const int failures_before = failures;
-  const std::string folder = rope_folder + "\\0xDF98CBDF.ps_5_0.";
+  std::printf("T-SURFACE %s\n", rope.file);
+  const std::string folder = rope_folder + "\\" + rope.file + ".";
   auto rope_code = Load(folder + "cso");
   std::ifstream source(folder + "hlsl", std::ios::binary);
   std::string truth_text{std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
-  Require(!rope_code.empty() && !truth_text.empty(), "0xDF98CBDF.ps_5_0.cso and its decompiled .hlsl (run.ps1 -Rope)");
+  Require(!rope_code.empty() && !truth_text.empty(), "the rope shader named above: its .cso and decompiled .hlsl (run.ps1 $Rope)");
   // Its material alone: cut before its first line of lighting.
-  const size_t lit = truth_text.find("r4.xyz = -camera_position.xyz + v1.xyz;");
+  const size_t lit = truth_text.find(rope.lit);
   const std::string one_target = "out float4 o0 : SV_Target0";
   const size_t target_at = truth_text.find(one_target);
   Require(lit != std::string::npos && target_at != std::string::npos, "the decompiled shader's form");
-  truth_text = truth_text.substr(0, lit)
-               + "  o1 = float4(asfloat(r3.xyz), asfloat(r0.x)); o2 = float4(asfloat(r1.xyz), asfloat(r0.y));\n"
-                 "  o3 = float4(r2.xyz, 1.f); o4 = v0.z;\n}\n";
+  truth_text = truth_text.substr(0, lit) + rope.surface + "  o4 = v0.z;\n}\n";
   truth_text.replace(target_at, one_target.size(),
                      "out float4 o0 : SV_Target4, out float4 o1 : SV_Target0, out float4 o2 : SV_Target1, out float4 o3 : SV_Target2, "
                      "out float o4 : SV_Target3");
@@ -4977,7 +5174,7 @@ static void TestSurface() {
   // Its textures (noise; half of the colour's alpha under its cut-out), samplers and constants.
   std::array<ComPtr<ID3D11ShaderResourceView>, 9> views;
   for (size_t slot = 0; slot < views.size(); ++slot) {
-    const bool cube = slot >= 7;
+    const bool cube = slot >= rope.first_cube;
     constexpr UINT SIDE = 64;
     std::vector<uint32_t> noise(size_t{SIDE} * SIDE * 6);
     std::ranges::generate(noise, random);
@@ -5381,7 +5578,7 @@ static void TestSurface() {
   // finished draw, 352 draws each way behind one to three other pictures of the same submission (alone in it none is lost in
   // either order): cleared at the present, as the add-on does, and once more right before the draw, as it did before
   // (printed: which cards lose some is not ours to demand). Two places in turn: what stands writes no motion of its own.
-  if (control_header.empty()) {
+  if (control_header.empty() && &rope == ROPE_SHADERS.data()) {
     struct Plane {
       ID3D11Texture2D* texture;
       ID3D11RenderTargetView* rtv;
@@ -5480,13 +5677,17 @@ static void TestSurface() {
   }
   om::SetSurfaceTargets(false);
   Check(objects.surface.textures[0] == nullptr, "T-SURFACE switched off again: its memory back");
+  std::swap(game_pixel_shader, rope_shader);
+  std::swap(game_pixel_code, rope_code);
+}
+static void TestSurfaces() {
+  const int failures_before = failures;
+  for (const RopeShader& rope : ROPE_SHADERS) TestSurface(rope);
   if (!control_header.empty()) {
     const bool caught = failures != failures_before;
     failures = failures_before;
     Check(caught, "CONTROL T-SURFACE " + control_header + " must fail");
   }
-  std::swap(game_pixel_shader, rope_shader);
-  std::swap(game_pixel_code, rope_code);
 }
 
 #include "./cards.hpp"
@@ -5548,7 +5749,7 @@ int main(int argc, char** argv) try {
       {"banner", TestBanner}, {"grass", TestGrass}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"scale", TestScale}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
-      {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test}, {"provoking_same", provoking::TestSame},
+      {"surface", TestSurfaces}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test}, {"provoking_same", provoking::TestSame},
   };
   if (only != "all") {
     std::vector<std::string> names;

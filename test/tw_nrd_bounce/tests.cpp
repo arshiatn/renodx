@@ -9,7 +9,7 @@
 //     sectors of its slices: its eight numbers against the mean of the 32 x slices packs of the same trace (run.ps1 makes it hand out one
 //     sector a pass, turns its direction to the world and takes its view depth another way, and its distance's parameters are the ones
 //     NrdRadianceSettings gives NRD), within 1e-3 of the texel's luminance, the distance within 1e-3. Also where a unit is 25 m (the
-//     campaign), and on the recorded frames given.
+//     campaign), and on the recorded frames given. A third of the own picture is leaves (scene.hlsl's stencil).
 // P3b the resolve's place: a flat wall whose texels hold a linear ramp: every pixel its own place's value, within 1e-3, at scale 1, 2 and 4.
 // D3  the resolve under the game's MSAA (4x, every sample the same) within 1 % of the single-sampled one, through BounceNrd.
 // G   the guides BounceNrd writes, at every texel, the camera moving, turned and jittered: the view depth within 1e-3 of it, the world normal
@@ -30,6 +30,8 @@
 //        the place's own), 0 in the sky; without cameras its luminance is the trace's own SH0.x within 2^-9 (two halves cut off). With them its
 //        mean is .97 to 1.65 of the picture's: NVIDIA's resolve (NRD.hlsli NRD_SG_ResolveDiffuse) takes 1 of a light along the normal, .79 at
 //        60 degrees, .62 at 90, so a texel's is 1 to 1.61 times its pixels', 3 % for the pixels between the texels.
+//        Beside it the surface the next frame's history asks (Surfaces()): the G-buffer's world normal within 4e-3 a component (10 bits an
+//        axis), the material exactly, all 0 in the sky.
 // tests.exe <folder of the .cso files> [folders of recorded frames]
 #include <windows.h>
 
@@ -206,7 +208,8 @@ Constants lab_constants;     // b8
 Constants camera_constants;  // b11 (b10, last frame's, only Multi-Bounce reads)
 Constants bounce_constants;  // b12
 
-// Level 0's texels, four floats each: of a texture of floats or halves, or one float a texel.
+// Level 0's texels, four floats each: of a texture of floats, halves or R10G10B10A2_UNORM, a prepared texel's two words as they are, or one float a
+// texel.
 std::vector<std::array<float, 4>> ReadBack(ID3D11View* view) {
   ComPtr<ID3D11Resource> resource;
   view->GetResource(resource.GetAddressOf());
@@ -231,6 +234,15 @@ std::vector<std::array<float, 4>> ReadBack(ID3D11View* view) {
       DirectX::PackedVector::XMConvertHalfToFloatStream(into->data(), sizeof(float), reinterpret_cast<const uint16_t*>(row), sizeof(uint16_t), size_t{desc.Width} * 4);
     } else if (desc.Format == FLOATS) {
       std::memcpy(into, row, desc.Width * sizeof(*into));
+    } else if (desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+      for (size_t x = 0; x < desc.Width; ++x) {
+        uint32_t packed = 0;
+        std::memcpy(&packed, row + (x * sizeof(packed)), sizeof(packed));
+        into[x] = {static_cast<float>(packed & 1023u) / 1023.f, static_cast<float>((packed >> 10) & 1023u) / 1023.f, static_cast<float>((packed >> 20) & 1023u) / 1023.f,
+                   static_cast<float>(packed >> 30) / 3.f};
+      }
+    } else if (desc.Format == DXGI_FORMAT_R32G32_UINT) {
+      for (size_t x = 0; x < desc.Width; ++x) std::memcpy(into[x].data(), row + (x * 2 * sizeof(float)), 2 * sizeof(float));
     } else {
       for (size_t x = 0; x < desc.Width; ++x) std::memcpy(into[x].data(), row + (x * sizeof(float)), sizeof(float));
     }
@@ -429,13 +441,13 @@ struct Prepared {
         geometry(Make(grid, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET, LEVELS)),
         planes(Make(grid, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET, LEVELS)) {}
 
-  void Draw(ID3D11ShaderResourceView* game_light, ID3D11ShaderResourceView* normal, ID3D11ShaderResourceView* depth) const {
+  void Draw(ID3D11ShaderResourceView* game_light, ID3D11ShaderResourceView* normal, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* stencil = nullptr) const {
     static const ComPtr<ID3D11PixelShader> prepare = Load<ID3D11PixelShader>("prepare");
     static const ComPtr<ID3D11PixelShader> plane = Load<ID3D11PixelShader>("planes");
     static const ComPtr<ID3D11PixelShader> level_below = Load<ID3D11PixelShader>("levels");
     const Views inputs = {{40, game_light}, {42, normal}, {45, depth}};
     DrawInto(prepare.Get(), {light.targets[0].Get(), geometry.targets[0].Get()}, inputs, light.size);
-    DrawInto(plane.Get(), {planes.targets[0].Get()}, inputs, light.size);
+    DrawInto(plane.Get(), {planes.targets[0].Get()}, {{40, game_light}, {42, normal}, {45, depth}, {48, stencil}}, light.size);
     for (UINT level = 1; level < LEVELS; ++level) {
       DrawInto(level_below.Get(), {light.targets[level].Get(), planes.targets[level].Get()}, {{46, light.levels[level - 1].Get()}, {47, planes.levels[level - 1].Get()}},
                {std::max(light.size[0] >> level, 1u), std::max(light.size[1] >> level, 1u)});
@@ -522,7 +534,11 @@ void P3(const std::vector<std::string>& frames) {
     const LightBounceConstants settings = BounceSettings(VIEW, SCALE, 7, 2, units_per_metre);
     bounce_constants.Set(&settings, sizeof(settings));
     drawn.Draw(camera, camera, false);
-    prepared.Draw(drawn.light.read.Get(), drawn.normal.read.Get(), drawn.depth.read.Get());
+    prepared.Draw(drawn.light.read.Get(), drawn.normal.read.Get(), drawn.depth.read.Get(), drawn.stencil.read.Get());
+    const auto planes = ReadBack(prepared.planes.read.Get());
+    const double leaves = static_cast<double>(std::ranges::count_if(planes, [](const auto& texel) { return std::signbit(texel[0]); })) / static_cast<double>(planes.size());
+    std::printf("  %s: %.3f of the texels are leaves\n", name, leaves);
+    if (leaves == 0.0) Judge("P3 leaves", false, "the picture has none");
     Pack(name, prepared, 2, units_per_metre);
   }
   for (const std::string& frame : frames) {
@@ -832,13 +848,30 @@ void H() {
     double worst = 0.0;
     size_t sky_wrong = 0;
     double worst_light = 0.0;
+    double worst_normal = 0.0;
+    size_t material_wrong = 0;
+    const auto surfaces = ReadBack(nrd.Surfaces());
+    const auto drawn_normals = ReadBack(drawn.normal.read.Get());
     for (size_t at = 0; at < texels.size(); ++at) {
       const size_t x = (at % GRID[0]) * SCALE;
       const size_t y = (at / GRID[0]) * SCALE;
       const float drawn_depth = depth[(y * VIEW[0]) + x][0];
       if (drawn_depth == 1.f) {
-        sky_wrong += (texels[at] == std::array<float, 4>{}) ? 0 : 1;
+        sky_wrong += (texels[at] == std::array<float, 4>{} && surfaces[at] == std::array<float, 4>{}) ? 0 : 1;
         continue;
+      }
+      // scene.hlsl's stencil: 0, 0x10 (plants and cloth, NRD's 2) and 0x20 (soldiers, 3) in stripes of 16 pixels.
+      material_wrong += (surfaces[at][3] == std::array{0.f, 2.f / 3.f, 1.f}[(x / 16) % 3]) ? 0 : 1;
+      const std::array<double, 2> across = {(surfaces[at][0] * 2.0) - 1.0, (surfaces[at][1] * 2.0) - 1.0};
+      std::array<double, 3> kept = {across[0], across[1], 1.0 - std::abs(across[0]) - std::abs(across[1])};
+      if (kept[2] < 0.0) {
+        kept[0] = std::copysign(1.0 - std::abs(across[1]), across[0]);
+        kept[1] = std::copysign(1.0 - std::abs(across[0]), across[1]);
+      }
+      const double kept_length = std::hypot(kept[0], kept[1], kept[2]);
+      for (size_t axis = 0; axis < kept.size(); ++axis) {
+        const double normal_apart = std::abs((kept[axis] / kept_length) - ((drawn_normals[(y * VIEW[0]) + x][axis] * 2.0) - 1.0));
+        worst_normal = (normal_apart <= worst_normal) ? worst_normal : normal_apart;
       }
       const auto rows = InverseRows(now);
       const std::array<float, 4> clip = {((static_cast<float>(x) + 0.5f) / VIEW[0] * 2.f) - 1.f, 1.f - ((static_cast<float>(y) + 0.5f) / VIEW[1] * 2.f), drawn_depth, 1.f};
@@ -852,9 +885,10 @@ void H() {
       worst_light = (light_apart <= worst_light) ? worst_light : light_apart;
     }
     const double share = denoised.mean / picture.mean;
-    Judge("H5 the texels", worst <= 1.1e-3 && sky_wrong == 0 && worst_light <= 0x1p-9 && share >= 0.97 && share <= 1.65,
-          Text("the distance within %.2e (at most 1.1e-3), %zu of the sky not 0, the trace's own light within %.2e (at most 1.95e-3), the mean %.3f of the picture's (.97 to 1.65)",
-               worst, sky_wrong, worst_light, share));
+    Judge("H5 the texels", worst <= 1.1e-3 && sky_wrong == 0 && worst_light <= 0x1p-9 && share >= 0.97 && share <= 1.65 && worst_normal <= 4.e-3 && material_wrong == 0,
+          Text("the distance within %.2e (at most 1.1e-3), %zu of the sky not 0, the trace's own light within %.2e (at most 1.95e-3), the mean %.3f of the picture's (.97 to 1.65); "
+               "the kept normal within %.2e (at most 4e-3), %zu materials wrong",
+               worst, sky_wrong, worst_light, share, worst_normal, material_wrong));
   }
   Judge("H2 no cameras", raw_kept, "the trace's own light resolved, bit for bit");
   Judge("H3 told", told_right, "the grid, the frame's number, the motion's scale, both jitters, the metres, three restarts");

@@ -20,9 +20,7 @@
 //   T2 wherever the bit is on, the bridge's motion at the request is this frame's: within 0.05 px of the two cameras' at five
 //      pixels.
 //   T3 the request's other scene flags are the last scene request's.
-//   T4 a host without past_compute_shader (object_motion::KnowsPast false): the bit never on, its motion written as before
-//      (the same requests with this frame's motion as in the first run, but for those before the sun light draws: nothing is
-//      written for them).
+//   T4 a host without past_compute_shader (object_motion::KnowsPast false): the bit never on, and nothing written for a request.
 //   T5 what is drawn between the AO pass and the first request after the sun light draws is in that request's motion (a
 //      patch of moving pixels appears in between), and a third request of the frame writes nothing again. Its CONTROL: the
 //      first request's motion does not have the patch, so one write alone would miss it.
@@ -32,6 +30,12 @@
 // T7 AMD's reflections (anti_aliasing WriteReflectionMotion, ssr_amd.hpp) after each frame's sun light draws: known exactly where an upscaler
 //      ran the frame before, and then this frame's at five pixels. CONTROL: its writer alone (WriteMotionOf, the answer before) also says
 //      yes after a gap, with a motion that is not this frame's.
+// T8 (R-3190; written before its data): a later request writes the motion again exactly where a draw wrote the scene's depth or can have written the
+//      objects' motion since the last write, a copy went into that depth, a deferred context drew or its list ran, or the depth texture or the camera
+//      is another; at every request, not at the second alone. Kept, it is to the bit what the write would have made. Its planted faults (a second
+//      program with changed copies of the two headers, run.ps1) must each change their own rows and no other.
+// T9 under Ray Reconstruction a reflections and a late request write no motion and carry no bit (nobody reads it), a bounce request does both.
+//      Its CONTROL: the same two requests without Ray Reconstruction write it.
 // CONTROLS, other rules on the same requests, each must give the bit to a motion that is not this frame's:
 //   C1 the bit always on: wrong under TAA, without a depth and without a target, each.
 //   C2 "WriteMotion wrote this frame" alone: wrong on the frame after a gap (its motion is 0), and nowhere else.
@@ -47,11 +51,18 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#if defined(PLANTED)
+static int planted = 0;
+static bool Planted(int fault) { return planted == fault; }
+#endif
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/anti_aliasing.hpp"
@@ -186,6 +197,7 @@ int main() {
   bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   bridge_ns::before_trace.store(aa::internal::WriteTraceMotion);
+  twattila::object_motion::internal::draws_watched.store(true);  // as Install: this test hands OnAnyDraw its draws
   std::atomic<bool> stop = false;
   std::thread helper([&] {
     while (!stop.load()) {
@@ -431,6 +443,10 @@ int main() {
     const D3D11_BOX box = {.left = INSIDE[0] - 32, .top = INSIDE[1] - 32, .front = 0, .right = INSIDE[0] + 32, .bottom = INSIDE[1] + 32, .back = 1};
     context->UpdateSubresource(drawn_motion.Get(), 0, &box, patch.data(), 64 * 8, 0);
     context->UpdateSubresource(drawn_depth.Get(), 0, &box, patch_depth.data(), 64 * 4, 0);
+    context->OMSetRenderTargets(0, nullptr, clear_dsv.Get());
+    renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> patch_draw = {
+        .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}};
+    twattila::object_motion::internal::OnAnyDraw(patch_draw);
     sun_draw();
     CHECK("T5", bridge_ns::TraceBounce(context.Get(), {.width = W, .height = H}) && bit());
     const bool second = is(INSIDE, OBJECT) && is(OUTSIDE, expected);
@@ -498,17 +514,203 @@ int main() {
     runtime.applied_frame = runtime.frame;
   }
 
-  const std::vector<Asked> old = run(false);
-  size_t old_on = 0;
-  size_t same = 0;
-  for (size_t index = 0; index < std::min(old.size(), known.size()); ++index) {
-    old_on += (old[index].bit ? 1 : 0);
-    same += (old[index].early ? !old[index].written
-                              : (old[index].right == known[index].right && old[index].written == known[index].written));
+  // T8: a request's motion is written again only where something was drawn since the last write (R-3190).
+  {
+    auto& undrawn_depth = twattila::object_motion::internal::undrawn_depth;
+    auto& draws_watched = twattila::object_motion::internal::draws_watched;
+    auto& moving_shaders = twattila::object_motion::internal::state.shaders.shaders;
+    const std::array<twattila::object_motion::MotionShader, 1> moving = {};  // the hash 0, which the mock's draws have
+    const auto depth_state = [&](BOOL enabled, D3D11_DEPTH_WRITE_MASK mask) {
+      const D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = enabled, .DepthWriteMask = mask, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL};
+      ComPtr<ID3D11DepthStencilState> state;
+      device->CreateDepthStencilState(&desc, state.GetAddressOf());
+      return state;
+    };
+    const ComPtr<ID3D11DepthStencilState> writes = depth_state(TRUE, D3D11_DEPTH_WRITE_MASK_ALL);
+    const ComPtr<ID3D11DepthStencilState> tests_alone = depth_state(TRUE, D3D11_DEPTH_WRITE_MASK_ZERO);
+    const ComPtr<ID3D11DepthStencilState> off = depth_state(FALSE, D3D11_DEPTH_WRITE_MASK_ALL);
+    const ComPtr<ID3D11Texture2D> other_depth = MakeTexture(DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
+    const D3D11_DEPTH_STENCIL_VIEW_DESC other_desc = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
+    ComPtr<ID3D11DepthStencilView> other_dsv;
+    ComPtr<ID3D11DeviceContext> deferred_context;
+    const D3D11_TEXTURE2D_DESC staging_desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16G16_FLOAT,
+                                               .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Texture2D> staging;
+    if (!writes || !tests_alone || !off || !other_depth || FAILED(device->CreateDepthStencilView(other_depth.Get(), &other_desc, other_dsv.GetAddressOf()))
+        || FAILED(device->CreateDeferredContext(0, deferred_context.GetAddressOf())) || FAILED(device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf()))) {
+      std::printf("FAIL setup: T8's objects\n");
+      ++failures;
+    } else {
+      context->ClearDepthStencilView(other_dsv.Get(), D3D11_CLEAR_DEPTH, 0.5f, 0);
+      mock::CommandList deferred_commands;
+      deferred_commands.owner = &mock_device;
+      deferred_commands.native = deferred_context;
+      const auto draw = [&](mock::CommandList* list, ID3D11DepthStencilView* view, ID3D11DepthStencilState* state) {
+        list->native->OMSetRenderTargets(0, nullptr, view);
+        list->native->OMSetDepthStencilState(state, 0);
+        renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+            .cmd_list = list, .arguments = {.vertex_count = 3, .instance_count = 1}};
+        twattila::object_motion::internal::OnAnyDraw(command);
+        list->native->OMSetDepthStencilState(nullptr, 0);
+        list->native->OMSetRenderTargets(0, nullptr, nullptr);
+      };
+      const auto pixels = [&] {
+        std::vector<uint8_t> bytes(size_t{W} * H * 4);
+        context->CopyResource(staging.Get(), motion.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return std::vector<uint8_t>{};
+        for (size_t y = 0; y < H; ++y) {
+          std::memcpy(bytes.data() + (y * W * 4), static_cast<const uint8_t*>(mapped.pData) + (y * mapped.RowPitch), size_t{W} * 4);
+        }
+        context->Unmap(staging.Get(), 0);
+        return bytes;
+      };
+      std::array<int, 2> place = {};
+      const auto frame = [&](const std::array<int, 2>& step) {
+        const std::array<float, 2> expected = move_camera(&place, step);
+        CHECK("setup", present(aa::Method::DLAA));
+        bridge.motion = {.texture = motion, .uav = motion_uav};
+        return expected;
+      };
+      const auto applied = [&] {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.applied_frame = runtime.frame;
+      };
+      constexpr std::array<float, 2> MARK = {99.f, 99.f};
+      const auto mark = [&] {
+        constexpr std::array<float, 4> VALUE = {MARK[0], MARK[1], 0.f, 0.f};
+        context->ClearUnorderedAccessViewFloat(motion_uav.Get(), VALUE.data());
+      };
+      // 'k' the next request keeps the marked motion, 'w' it writes `expected`, '?' neither. The bit is on either way.
+      const auto asked = [&](const std::array<float, 2>& expected) {
+        mark();
+        const bool bit = bridge_ns::TraceBounce(context.Get(), {.width = W, .height = H}) && (shared.rt_scene_flags & bridge_ns::RT_SCENE_TRACE_MOTION) != 0;
+        if (bit && MotionIs(motion.Get(), texel.Get(), MARK)) return 'k';
+        return (bit && MotionIs(motion.Get(), texel.Get(), expected)) ? 'w' : '?';
+      };
+      // The rows' answers, a letter each, and whether the first request's motion is the one a write after the sun light draws makes.
+      const auto rows = [&](bool* same) {
+        std::string found;
+        frame({4, -3});
+        sun_draw();
+        applied();
+        const std::array<float, 2> expected = frame({9, -6});
+        aa::NoteMainCamera(camera.Get());
+        copy_depth();
+        CHECK("setup", bridge_ns::TraceScene(context.Get(), {.width = W, .height = H, .scene_flags = SCENE_FLAGS}));
+        const std::vector<uint8_t> first = pixels();
+        sun_draw();
+        found += asked(expected);  // 1 nothing drawn since the request at the AO pass
+        undrawn_depth.store(nullptr);
+        found += asked(expected);  // 2 the write today's code makes there
+        const std::vector<uint8_t> second = pixels();
+        *same = !first.empty() && first == second;
+        draw(&commands, nullptr, writes.Get());
+        draw(&commands, other_dsv.Get(), writes.Get());
+        found += asked(expected);  // 3 draws without a depth and into another one
+        draw(&commands, clear_dsv.Get(), tests_alone.Get());
+        draw(&commands, clear_dsv.Get(), off.Get());
+        found += asked(expected);  // 4 draws over the scene's depth that do not write it
+        draw(&commands, clear_dsv.Get(), writes.Get());
+        found += asked(expected);  // 5 one that does (the ocean)
+        found += asked(expected);  // 6 nothing since that write
+        draw(&commands, clear_dsv.Get(), nullptr);
+        found += asked(expected);  // 7 written at every later request: a second one that writes, by D3D11's default state
+        moving_shaders = moving;
+        draw(&commands, clear_dsv.Get(), tests_alone.Get());
+        moving_shaders = {};
+        found += asked(expected);  // 8 a moving draw that does not write the depth
+        aa::internal::OnCopyResource(&commands, {reinterpret_cast<uint64_t>(other_depth.Get())}, {reinterpret_cast<uint64_t>(depth.Get())});
+        found += asked(expected);  // 9 a copy into it
+        draw(&deferred_commands, nullptr, nullptr);
+        found += asked(expected);  // 10 a draw on a deferred context
+        twattila::object_motion::internal::OnExecuteList(&commands, &deferred_commands);
+        found += asked(expected);  // 11 a list executed
+        draws_watched.store(false);
+        undrawn_depth.store(nullptr);
+        found += asked(expected);
+        found += asked(expected);  // 12, 13 no draw seen by the add-on: always written
+        draws_watched.store(true);
+        found += asked(expected);  // 14 written once more, watched from here
+        const ComPtr<ID3D11Texture2D> scene_depth = runtime.scene_depth;
+        runtime.scene_depth = other_depth;
+        found += asked(expected);  // 15 another depth texture
+        runtime.scene_depth = scene_depth;
+        found += asked(expected);  // 16 and back
+        applied();
+        // The camera of the sun light draws is another than the one noted at the AO pass.
+        frame({5, -8});
+        aa::NoteMainCamera(camera.Get());
+        copy_depth();
+        CHECK("setup", bridge_ns::TraceScene(context.Get(), {.width = W, .height = H, .scene_flags = SCENE_FLAGS}));
+        move_camera(&place, {2, -4});
+        {
+          const std::unique_lock lock(runtime.mutex);
+          runtime.uploads.front().camera = main_camera;
+        }
+        sun_draw();
+        found += asked({-7.f, -12.f});  // 17 this camera's, both steps
+        applied();
+        return found;
+      };
+      constexpr std::string_view RIGHT = "kwkkwkwwwwwwwwwww";
+      bool same = false;
+      const std::string found = rows(&same);
+      std::printf("T8 kept (k) or written again (w): %s, must be %s; the first request's motion is the later write's to the bit %d\n", found.c_str(),
+                  std::string(RIGHT).c_str(), same ? 1 : 0);
+      CHECK("T8", found == RIGHT && same);
+#if defined(PLANTED)
+      // Fault, the rows (from 1) it must change; no other.
+      const std::array<std::pair<int, std::vector<size_t>>, 3> FAULTS = {{
+          {1, {17}},                              // the cameras not compared
+          {2, {2, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}},  // the draws' answer not asked for
+          {3, {4}},                               // every draw over the depth counts
+      }};
+      for (const auto& [fault, changes] : FAULTS) {
+        planted = fault;
+        const std::string wrong = rows(&same);
+        planted = 0;
+        bool caught = wrong.size() == RIGHT.size();
+        for (size_t row = 0; caught && row < RIGHT.size(); ++row) {
+          caught = (wrong[row] != RIGHT[row]) == (std::ranges::find(changes, row + 1) != changes.end());
+        }
+        std::printf("CONTROL T8 fault %d: %s, %s\n", fault, wrong.c_str(), caught ? "fails as it must" : "NOT CAUGHT");
+        CHECK("T8", caught);
+      }
+#endif
+      // T9: a draw into the depth before each request, so that one that writes at all writes here.
+      bridge.rt_late_tint.texture = traced;
+      const std::array<float, 2> expected = frame({6, 3});
+      sun_draw();
+      const auto written = [&](bool reconstructing, bool late) {
+        bridge.reconstructing = reconstructing;
+        draw(&commands, clear_dsv.Get(), writes.Get());
+        mark();
+        const bool answered = late ? bridge_ns::TraceLate(context.Get(), {.size = {W, H}}) : bridge_ns::TraceReflections(context.Get(), {.width = W, .height = H});
+        bridge.reconstructing = false;
+        const bool bit = (shared.rt_scene_flags & bridge_ns::RT_SCENE_TRACE_MOTION) != 0;
+        if (answered && bit && MotionIs(motion.Get(), texel.Get(), expected)) return 'w';
+        return (answered && !bit && MotionIs(motion.Get(), texel.Get(), MARK)) ? '-' : '?';
+      };
+      const std::string reconstructed = {written(true, false), written(true, true)};
+      bridge.reconstructing = true;
+      draw(&commands, clear_dsv.Get(), writes.Get());
+      const char bounce = asked(expected);
+      bridge.reconstructing = false;
+      const std::string control = {written(false, false), written(false, true)};
+      std::printf("T9 Ray Reconstruction, reflections and late: %s (must be --), bounce %c (w); CONTROL without it: %s (ww)\n", reconstructed.c_str(), bounce,
+                  control.c_str());
+      CHECK("T9", reconstructed == "--" && bounce == 'w' && control == "ww");
+      applied();
+      bridge.rt_late_tint.texture.Reset();
+    }
   }
-  std::printf("T4 a host without past_compute_shader: the bit on in %zu of %zu, the motion written as it should be in %zu\n", old_on, old.size(), same);
-  // The first frame's target holds the last run's last motion, not nothing: told by its value all the same.
-  CHECK("T4", old_on == 0 && old.size() == known.size() && same == known.size());
+
+  const std::vector<Asked> old = run(false);
+  const auto old_on = std::ranges::count_if(old, &Asked::bit);
+  const auto old_written = std::ranges::count_if(old, &Asked::written);
+  std::printf("T4 a host without past_compute_shader: the bit on in %zd of %zu requests, the motion written for %zd\n", old_on, old.size(), old_written);
+  CHECK("T4", old_on == 0 && old_written == 0 && old.size() == known.size());
 
   stop.store(true);
   helper.join();

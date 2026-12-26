@@ -20,7 +20,7 @@ namespace twattila::kept_casters {
 // Placed still meshes are placed every 4th frame (rt_core.hpp PLACE_TURNS): two turns, the helper's KEPT_IN_VIEW_FRAMES. One
 // not drawn for longer is unseen.
 constexpr uint64_t UNSEEN_FRAMES = 8;
-constexpr uint32_t KEPT_FOREVER = 0xFFFFFF;  // rt_place's frames wrap there
+constexpr uint32_t KEPT_FOREVER = 0xFFFFFF;  // more than rt_place's frames count (rt_fade_word.hlsli: 23 bits)
 // The helper's own time for placed instances without this (rt_d3d12.hpp RECENT_FRAMES).
 constexpr uint64_t RECENT_FRAMES = 300;
 
@@ -92,6 +92,29 @@ struct Kept {
     }
   }
   return kept;
+}
+
+// What still meshes wait for, less what is free or on its way back.
+struct Missing {
+  uint64_t meshes = 0;
+  uint64_t triangles = 0;
+  uint64_t corners = 0;
+};
+// What was last drawn before this frame has to go, so that `missing` comes free: the least recently drawn first, never one seen within
+// UNSEEN_FRAMES (0: nothing is missing) [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:2054, :2571-2610; her least age is 900 frames, for
+// a micromap only saves time: here a mesh in view would be missing].
+[[nodiscard]] inline uint64_t DrawnBeforeForRoom(std::vector<Mesh>* meshes, const Missing& missing, uint64_t frame) {
+  if (missing.meshes == 0 && missing.triangles == 0 && missing.corners == 0) return 0;
+  std::ranges::sort(*meshes, {}, &Mesh::frame);
+  Missing freed;
+  for (const Mesh& mesh : *meshes) {
+    if (mesh.frame + UNSEEN_FRAMES >= frame) break;
+    ++freed.meshes;
+    freed.triangles += mesh.triangles;
+    freed.corners += mesh.corners;
+    if (freed.meshes >= missing.meshes && freed.triangles >= missing.triangles && freed.corners >= missing.corners) return mesh.frame + 1;
+  }
+  return frame - UNSEEN_FRAMES;
 }
 
 // A load the loading screen's rule missed (rt_core.hpp Host::scene_release counts presents in front alone; the game may load

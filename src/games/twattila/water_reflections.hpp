@@ -122,7 +122,8 @@ inline bool Multisampled(std::span<ID3D11ShaderResourceView* const> views) {
 
 // The immediate context where the rays' water reflections are on; else nullptr (the game's chain runs).
 inline ID3D11DeviceContext* WaterContext(reshade::api::command_list* cmd_list) {
-  if (sliders->reflections == 0.f || sliders->water_reflections == 0.f || !rt_scene::internal::active.load(std::memory_order_relaxed)) {
+  if (sliders->reflections == 0.f || sliders->water_reflections == 0.f || !rt_scene::internal::active.load(std::memory_order_relaxed)
+      || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) {
     return nullptr;
   }
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());

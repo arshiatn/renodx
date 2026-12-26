@@ -9,7 +9,7 @@
 #define RENODX_MODS_SWAPCHAIN_VERSION 2
 
 #include <algorithm>
-#include <atomic>
+#include <cctype>
 #include <cmath>
 #include <string>
 #include <utility>
@@ -23,6 +23,7 @@
 #include "../../mods/shader.hpp"
 #include "../../mods/swapchain.hpp"
 #include "../../utils/directx.hpp"
+#include "../../utils/log.hpp"
 #include "../../utils/platform.hpp"
 #include "../../utils/resource.hpp"
 #include "../../utils/resource_upgrade.hpp"
@@ -30,6 +31,7 @@
 #include "../../utils/swapchain.hpp"
 #include "../talesofarise_dlss/post_filters.hpp"
 #include "../talesofarise_dlss/ue_light_bounce.hpp"
+#include "../talesofarise_dlss/upscaling.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
@@ -42,8 +44,10 @@
 #include "../twattila/reflex.hpp"
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "./dlss_graphics.hpp"
 #include "./hdr_only.hpp"
+#include "./late_targets.hpp"
 #include "./test_hooks.hpp"
 #include "./shared.h"
 
@@ -134,19 +138,16 @@ void ApplySdrPreset() {
   renodx::utils::settings::UpdateSettings({{"tonemapper", 0.f}});
 }
 
-// The Recommended button; Output Auto takes it once when Windows HDR comes on after a first start without HDR.
+// The Recommended button.
 void ApplyRecommendedPreset() {
   ApplyResetPreset();
   renodx::utils::settings::UpdateSettings({{"tonemapper", 3.f}, {"video_highlights", 0.2f}, {"motion_blur", 0.f}, {"film_grain", 0.f}});
 }
 
-// Set once the tone mapper (or a pass after it) has drawn this frame; the next present starts a new frame.
-std::atomic<bool> frame_tonemapped = false;
-
 // Moves the bound render targets to their 16-bit clones (hot swap), so the HDR frame
 // written here (and read by the next passes) is not clipped to 8/10-bit UNORM.
 bool ActivateRenderTargetClones(reshade::api::command_list* cmd_list) {
-  frame_tonemapped.store(true, std::memory_order_relaxed);
+  talesofarise::late_targets::frame_tonemapped.store(true, std::memory_order_relaxed);
   auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);
   bool changed = false;
   for (auto rtv : rtvs) {
@@ -368,7 +369,7 @@ void BuildRuntimeData() {
           .label = "Peak",
           .section = "General",
           .tooltip = "Maximum brightness output in nits.",
-          .min = 400.f,
+          .min = 100.f,
           .max = 10000.f,
           .is_visible = IsHdrOutput,
       },
@@ -887,8 +888,10 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = static_cast<int>(setting->GetValue()),
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyRecommendedPreset,
+        .recommended_preset = &ApplyResetPreset,
         .log_name = "[Tales]",
+        // Smooth Sun Shadows and Thin Sun Shadow Edges stay on: they only act where our Sun shadow distance is above the game's.
+        .preset_off_rows = {{"volumetric_light_smoothing", 0.f}, {"shadow_edge_color", 1.f}},
     });
     settings.push_back(setting);
   }
@@ -928,45 +931,9 @@ void ConfigureAddon() {
   configured = true;
 }
 
-// Pictures of the finished frame (ATN: loading and battle ends showed it clamped): once the tone mapper has drawn this
-// frame, a render target of the frame's kind bound after it (a capture or fade) switches to its 16-bit clone as well,
-// and so does the destination of a copy of the 16-bit frame (before, the swap chain module skipped that copy as
-// mismatched). Registered before the swap chain module's own handlers, which then bind / copy the clones.
-void OnBindRenderTargetsAndDepthStencil(reshade::api::command_list* cmd_list, uint32_t count,
-                                        const reshade::api::resource_view* rtvs, reshade::api::resource_view) {
-  if (!frame_tonemapped.load(std::memory_order_relaxed)) return;
-  for (uint32_t index = 0; index < count; ++index) {
-    renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtvs[index]);
-  }
-}
-
-bool OnCopyResource(reshade::api::command_list*, reshade::api::resource source, reshade::api::resource dest) {
-  if (!frame_tonemapped.load(std::memory_order_relaxed)) return false;
-  // The frame in 16 bits: an active clone, or in scRGB a swap chain buffer itself (RGBA16F; its clone, the swap chain
-  // pass's copy, stays off), else the capture holds utils' 8-bit draw of it, clamped (DrawToEightBit).
-  bool source_16_bit = false;
-  renodx::utils::resource::GetResourceInfo(source, [&source_16_bit](const renodx::utils::resource::ResourceInfo& info) {
-    source_16_bit = info.clone_enabled
-                    || (info.is_swap_chain && info.desc.texture.format == reshade::api::format::r16g16b16a16_float);
-  });
-  if (!source_16_bit) return false;
-  // Not a swap chain buffer: in scRGB its clone is the swap chain pass's copy (off), which that pass overwrites (black).
-  bool activate = false;
-  renodx::utils::resource::GetResourceInfo(dest, [&activate](const renodx::utils::resource::ResourceInfo& info) {
-    activate = info.clone_target != nullptr && !info.is_swap_chain && !info.clone_enabled;
-  });
-  if (activate) {
-    // utils' activation turns the destination's views on with it: made with the texture, they'd keep reading the 8-bit
-    // original, and a later render target bind could no longer hot-swap them. utils' copy makes the clone if missing.
-    renodx::utils::resource::upgrade::GetResourceClone(dest, {.require_enabled = false, .allow_create = false, .activate = true});
-  }
-  return false;
-}
-
 // The helper's frame generation and Reflex (the page's rows), its frames SDR with the SDR output.
 void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
-  frame_tonemapped.store(false, std::memory_order_relaxed);
   const auto& sliders = talesofarise::dlss_graphics::aa_sliders;
   const auto aa = twattila::feature_settings::AaSettings(sliders);
   twattila::frame_generation::Update({
@@ -979,6 +946,12 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .sdr_output = shader_injection.swap_chain_encoding == static_cast<float>(twattila::output_encoding::SDR),
   });
   twattila::reflex::Update(swapchain, aa.reflex, aa.frame_limit);
+  // The upscaler is off (the rays need one too) and frame generation's window hidden: the shared textures and the helper's
+  // DLSS back, as Attila's (each present until the set is gone: Release waits for a warm-up's end); made again when it comes on.
+  if (const auto& bridge = twattila::dlaa_bridge::bridge; talesofarise::upscaling::Use().upscaler == 0 && bridge.width != 0
+      && bridge.shared != nullptr && bridge.shared->ready != 0 && twattila::frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
+    twattila::dlaa_bridge::Release(true);
+  }
 }
 
 // The game's device is going away: frame generation's and Reflex's objects on it with it.
@@ -992,6 +965,14 @@ void OnDestroyHelperDevice(reshade::api::device* device) {
 
 bool AttachAddon(HMODULE addon_module) {
   if (attached) return true;
+  // Unreal's launch options for its other renderers: every shader and hook here is for Direct3D 11.
+  std::string command_line = GetCommandLineA();
+  std::ranges::transform(command_line, command_line.begin(), [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+  for (const char* option : {"-d3d12", "-dx12", "-vulkan", "-opengl"}) {
+    if (command_line.find(option) == std::string::npos) continue;
+    renodx::utils::log::w("[Tales] Off: the game was started with ", option, ", this add-on is for Direct3D 11. Remove it from the launch options.");
+    return true;
+  }
   // Time Each Pass: before every other draw hook (a skipped draw still gets its stamp).
   twattila::pass_timing::Install("talesofarise");
 
@@ -1001,11 +982,11 @@ bool AttachAddon(HMODULE addon_module) {
   // HDR for the game's display; a ResizeBuffers keeps the output decided at the chain's creation).
   twattila::device_loss::Install();
   reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
-  reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindRenderTargetsAndDepthStencil);
-  reshade::register_event<reshade::addon_event::copy_resource>(OnCopyResource);
+  talesofarise::late_targets::Install(false);
   reshade::register_event<reshade::addon_event::present>(OnPresent);
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
   // Scripted runs (RENODX_TW_SET / SHOT / PROFILE, twattila/test_hooks.hpp): nothing without them.
   twattila::test_hooks::Install(&settings, true, "[Tales]");
   talesofarise::post_filters::Use(DLL_PROCESS_ATTACH);
@@ -1038,8 +1019,7 @@ void DetachAddon() {
   // Last of the helper's users: the bridge ends with it.
   talesofarise::dlss_graphics::Uninstall();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
-  reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindRenderTargetsAndDepthStencil);
-  reshade::unregister_event<reshade::addon_event::copy_resource>(OnCopyResource);
+  talesofarise::late_targets::Uninstall();
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
 
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);

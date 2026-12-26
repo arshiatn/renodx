@@ -83,6 +83,18 @@ inline constexpr std::array<NeeatPickCounts, 6> NEEAT_PICKS = {{{3, 2, 1.f}, {3,
 static_assert(NEEAT_PICKS.size() == dlaa_bridge::RENDER_SIZES_MODES);
 inline constexpr float SHARC_FIREFLY_FILTER = 0.5f;
 
+// The firefly filter's thresholds: what a light a path meets is cut to, times the path's part (rt_neeat.hlsli FireflyShare, NeeatWeight).
+struct FireflyThresholds {
+  float paths;
+  float training;  // SHaRC's training paths'
+};
+
+// `middle_grey`: NeeatView's; 0: no filter [NV: Sample.cpp:2202-2208; the training paths': SharcIntegration.cpp:390-394].
+inline FireflyThresholds FireflyThresholdsOf(uint32_t dlss_mode, float middle_grey) {
+  const float strength_one = middle_grey * (1000.f / std::sqrt(0.18f));
+  return {.paths = NEEAT_PICKS[dlss_mode].firefly_filter * strength_one, .training = SHARC_FIREFLY_FILTER * strength_one};
+}
+
 // RTXPT's settings, all of them its defaults with a slider or a checkbox, none a limit.
 struct NeeatSettings {
   bool firefly_filter = true;          // at the preset's strength (NEEAT_PICKS) [NV: SampleUI.h:272]; false: the test arm without it
@@ -312,10 +324,9 @@ class NeeatState {
     SetFrustum(view, &constants);
     last_control_ = control;
     if (settings.firefly_filter) {
-      // [NV: Sample.cpp:2202-2208; the training paths': SharcIntegration.cpp:390-394]
-      const float strength_one = view.middle_grey * (1000.f / std::sqrt(0.18f));
-      frame.firefly_threshold = NEEAT_PICKS[view.dlss_mode].firefly_filter * strength_one;
-      frame.firefly_training = SHARC_FIREFLY_FILTER * strength_one;
+      const FireflyThresholds thresholds = FireflyThresholdsOf(view.dlss_mode, view.middle_grey);
+      frame.firefly_threshold = thresholds.paths;
+      frame.firefly_training = thresholds.training;
     }
 
     // The early part. The first group waits for the last trace's picks, whose votes it reads; the upload waits for that group

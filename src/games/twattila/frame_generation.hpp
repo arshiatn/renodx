@@ -47,9 +47,9 @@ namespace twattila::frame_generation {
 using Microsoft::WRL::ComPtr;
 
 struct Settings {
-  uint32_t multiplier = 0;  // frames presented per rendered frame (2-6; 1: Dynamic, up to the display's refresh rate); 0: off
+  uint32_t multiplier = 0;  // frames presented per rendered frame (2-6; 1: Dynamic, up to the display's refresh rate or the limit); 0: off
   bool reflex_boost = false;
-  uint32_t frame_limit = 0;  // Reflex's frame rate limit, rendered frames per second (0: none)
+  uint32_t frame_limit = 0;  // Reflex's or Xe Low Latency's frame rate limit, frames per second (0: none)
   uint32_t preset = 0;       // NVIDIA's A-C as 1-3 (0: the driver's)
   bool hud_recomposition = true;
   uint32_t debug_view = 0;  // what the helper presents: 1 the HUD-less image, 2 the UI layer tinted (0: the frame)

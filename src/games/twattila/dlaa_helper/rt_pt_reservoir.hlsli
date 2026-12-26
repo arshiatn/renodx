@@ -18,10 +18,14 @@
 //   Data1.z     distance^2 / cosine                    the same / the triangle's area
 // -D PT_BODY_POINTS=3 (Falcor's option for moving scenes): a triangle's words hold the light the path ends at too, so that it can be
 // traced anew:
+//   Data0.y     top 4 bits: which of its surface's light points the path's light has (PtLightPoint). The triangle is counted in
+//               its own mesh: under 2^25 (rt_d3d12.hpp asserts that 28 bits hold it)
 //   Data1.y     low half: the light's number in its frame's list, PT_SUN_LIGHT, PT_SKY_LIGHT (high half: M)
-//   Data1.w     the odds: what sampling divided the light by (PathReservoir.slang:313 lightPdf). Falcor draws its light again from a
+//   Data1.w     the odds: what sampling divided the light by (PathReservoir.slang:317 lightPdf). Falcor draws its light again from a
 //               stored seed, and leaves that out where its light tiles gave it (HybridShiftTraceRays.slang:318-319, :339); our
-//               picks come from ReGIR's cells, gone by the next frame. [OURS OP-227: the odds are carried with the path.]
+//               picks come from ReGIR's cells, gone by the next frame: the odds are carried with the path and the light is read anew,
+//               as RTXDI's lights keep theirs over frames [NV: RTXDI-Library DI\Reservoir.hlsli:28-30, DI\TemporalResampling.hlsli:177-184].
+//               The light's point is not carried but drawn again from the stored seed (PtLightPoint).
 //   Data2.xyz   what arrives at the point (:327 reconnectionIncidentRadiance), without the point's own share of that direction
 //   Data2.w     bits 8 to 11 rcVertexLength, 12 to 15 pathLength, 16 to 23 the triangle's geometry
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_RESERVOIR_HLSLI_
@@ -36,8 +40,8 @@
 #define maxM \
   maxM = 0xffff; uint4 body; uint arriving; float body_area; PT_LIGHT_MEMBERS static const uint maxM_again
 #if PT_BODY_POINTS == 3
-// light, odds: the words above. kept: last frame's path (the temporal pass; never stored).
-#define PT_LIGHT_MEMBERS uint light; float odds; bool kept;
+// light, odds, draw: the words above. kept: last frame's path (the temporal pass; never stored).
+#define PT_LIGHT_MEMBERS uint light; float odds; uint draw; bool kept;
 #else
 #define PT_LIGHT_MEMBERS
 #endif
@@ -72,6 +76,7 @@ bool RTXDI_InternalSimplePTResample(inout RTXDI_PTReservoir reservoir, const RTX
 #if PT_BODY_POINTS == 3
     reservoir.light = added.light;
     reservoir.odds = added.odds;
+    reservoir.draw = added.draw;
 #endif
 #if defined(PT_LAST_SCENE_BUILD)
     pt_chosen_kept = added.kept;
@@ -108,6 +113,7 @@ RTXDI_PTReservoir RTXDI_MakePTReservoir(const float3 target, const uint seed, co
 #if PT_BODY_POINTS == 3
       reservoir.light = pt_named_light;
       reservoir.odds = pt_named_odds;
+      reservoir.draw = pt_named_draw;
 #endif
     }
   }
@@ -122,6 +128,11 @@ RTXDI_PackedPTReservoir RTXDI_PackPTReservoir(RTXDI_PTReservoir reservoir) {
     packed.Data1.y &= 0xFFFF0000u;
     packed.Data1.z = asuint(reservoir.partialJacobian / reservoir.body_area);
 #if PT_BODY_POINTS == 3
+#if defined(MUTANT_POINT_DRAW_LOST)
+    packed.Data0.y |= 13u << 28;  // tests only: a point no light was picked with
+#else
+    packed.Data0.y |= reservoir.draw << 28;
+#endif
     packed.Data1.y |= reservoir.light;
     packed.Data1.w = asuint(reservoir.odds);
     packed.Data2.xyz = asuint((reservoir.rcWiPdf > 0.f) ? reservoir.radiance / reservoir.rcWiPdf : 0.f);
@@ -189,6 +200,8 @@ RTXDI_PTReservoir RTXDI_UnpackPTReservoir(const RTXDI_PackedPTReservoir packed) 
   reservoir.rcVertexLength = (packed.Data2.w >> 8) & 0xFu;
   reservoir.pathLength = (packed.Data2.w >> 12) & 0xFu;
   reservoir.body.w |= (packed.Data2.w >> 8) & 0xFF00u;
+  reservoir.draw = reservoir.body.y >> 28;
+  reservoir.body.y &= 0x0FFFFFFFu;
   reservoir.light = packed.Data1.y & 0xFFFFu;
   reservoir.odds = asfloat(packed.Data1.w);
   RAB_Surface point_surface;
@@ -230,11 +243,31 @@ RTXDI_PTReservoir RTXDI_UnpackPTReservoir(const RTXDI_PackedPTReservoir packed) 
 }
 
 #if defined(PT_LAST_SCENE_BUILD)
+// The point of its light a path ends at, as the new path drew it (PtPointNumbers; every light has one): the same two numbers wherever the path is moved,
+// so a move's factor has no share of them: behind the kept point RTXDI counts a path by its random numbers
+// (PT\InitialSamplingPathTracerContext.hlsli:351-356; the share in PT\HybridShift.hlsli:312 is for a lamp that is the kept point itself).
+float2 PtLightPoint(RTXDI_PTReservoir reservoir) {
+#if defined(CONTROL_POINT_FRONT)
+  return float2(0.f, 1.f);  // tests only: the sphere's point toward its centre, whatever the path's own was
+#else
+#if defined(MUTANT_POINT_SURFACE)
+  const uint surface = reservoir.pathLength;  // tests only: the next surface's points
+#else
+  const uint surface = reservoir.pathLength - 1u;
+#endif
+  RTXDI_RandomSamplerState numbers = PtPointNumbers(RTXDI_GetRngForShading(reservoir), surface);
+  numbers.index = 2u * reservoir.draw;
+  RTXDI_SampledLightData at = RTXDI_SampledLightData_CreateInvalidData();
+  at.uvData = TorchPointWord(numbers);
+  return RTXDI_SampledLightData_GetUVDataFloat2(at);
+#endif
+}
+
 // A path that goes on from its triangle to a numbered light seen from the point itself: the light arrives from where the light is
 // now, or was (Falcor's TraceTemporalUpdate, branch 2: HybridShiftTraceRays.slang:205-213). No ray.
 void PtTurnToLight(inout RTXDI_PTReservoir reservoir, RAB_Surface surface) {
   if (reservoir.light >= PT_LIGHT_GONE || reservoir.pathLength != reservoir.rcVertexLength + 1u) return;
-  const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(reservoir.light, false), surface, PT_LIGHT_FRONT);
+  const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(reservoir.light, false), surface, PtLightPoint(reservoir));
   if (light_sample.light == RTXDI_InvalidLightIndex) return;
   reservoir.arriving = OctahedralEncode(normalize(light_sample.position - surface.position));
   reservoir.rcWiPdf = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(reservoir.arriving));
@@ -263,7 +296,7 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
   [loop]
   for (uint met = 0u; met <= surfaces; ++met) {
     if (met == surfaces && reservoir.light != PT_SKY_LIGHT) {
-      const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(reservoir.light, false), from, PT_LIGHT_FRONT);
+      const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(reservoir.light, false), from, PtLightPoint(reservoir));
       const float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, from);
       PT_NOTE(last_way, light_sample.position - from.position)
       PT_NOTE(last_normal, from.normal)
@@ -298,6 +331,9 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
     const SurfacePoint surface_point =
         HitSurfacePoint(record, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), direction);
     PT_NOTE(met_cosine, abs(dot(direction, surface_point.face_normal)))
+    // The haze on this part dims all behind it, as in the new path (RAB_PathTrace's `suffix_left`). Its own light is each frame's new
+    // path's (rt_pt_initial.hlsl), never the reservoir's.
+    throughput *= FogBetween(from.position, surface_point.position, false).left;
     from = PtHitSurface(surface_point.position, surface_point.face_normal, surface_point.error_scale, SurfaceTransmittance(SCENE_RECORD(record).z >> 16));
     from.albedo = HitAlbedo(from.position, from.normal);
   }

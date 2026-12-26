@@ -99,6 +99,13 @@ int main(int argc, char** argv) {
   command_list.owner = &host_device;
   auto& state = bridge::state;
   auto& kept = replay::state;
+  // The replay at the present, with the frame's camera as addon.cpp hands it.
+  const auto replay_frame = [&state] {
+    std::array<double, 16> view_projection = {};
+    std::array<double, 16> inverse = {};
+    REQUIRE(bridge::FindCamera(state.camera, &view_projection, &inverse));
+    replay::Replay(inverse);
+  };
 
   // 14a.
   {
@@ -620,7 +627,7 @@ int main(int argc, char** argv) {
           CHECK(not_still == 0);
         }
       }
-      replay::Replay(std::span<const float>(state.camera).subspan(16, 16));
+      replay_frame();
       CHECK(kept.previous_whole && kept.previous.size() == things.size() + 1);
       ++state.frame;
     }
@@ -640,7 +647,7 @@ int main(int argc, char** argv) {
       return show(camera_at(back), last_rows, things, first, without_target);
     };
     const auto finish = [&] {
-      replay::Replay(std::span<const float>(state.camera).subspan(16, 16));
+      replay_frame();
       ++state.frame;
     };
     // The pixels with another motion than the camera's: pair 1's share, and everything else's number.

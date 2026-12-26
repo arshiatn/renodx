@@ -18,20 +18,22 @@
 // miss; no light of the screen or of a cache ends it; its rays have no end; FullSample's minimum throughput and Russian
 // roulette; the primary surface's real base colour in the throughput and the target; the primary's own sky is a path's only
 // where no direct light brings it (PT_SKY_FIRST). Its pieces are the helper's shared functions (rt_path.hlsli: TRACE_SURFACE,
-// HitAlbedo, SurfaceTransmittance, SunLit, SunReaches, PickTorchLight, PickLocalLight, LightReaches, EscapedSky).
+// HitAlbedo, SurfaceTransmittance, SunReaches, LightReaches, EscapedSky; rt_sun_point.hlsli, rt_light_point.hlsli); its one light a
+// surface is RTXDI's pick over the torches and the sun (PtPickLight). MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH and _REACH reach the module,
+// _LOCAL_PICK and _TORCH_PICK, on the hybrid's own picks, do not.
 // Still ours, each with its end:
-//  - [OURS] 30 the primary's segment runs from its surface point (RAB_PathTrace below), until R-2381;
-//    with PT_BODY_POINTS=3 it runs from its rays' start, NVIDIA's (PT_LEAVING_PLACE);
 //  - [OURS OP-007] 35 the base colour of a primary without shine is at least 0.04 a channel (rt_pt_common.hlsli PtBaseColour);
 //  - [OURS OP-005] a path's surfaces are matte, until R-2386's materials; a primary shines where the add-on sends its F0 (PT_LOBES);
 //  - until R-2383's environment map a shiny primary has two skies: the game's ambient for the matte part, its reflection cube for
 //    the shine (PtSkies, OpenUSD's light multipliers per lobe);
 //  - [OURS OP-003] what a sharp first ray meets has the screen's own colour where the screen shows that face (HitColour), until R-2386;
 //  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), until R-2386's textures;
-//  - [OURS] 41 the lights are points: the sun a direction without a disk, b4's local lights; NEE's weight is 1 (no ray
-//    meets one);
-//  - [OURS] 22b the local lights' picks are ReGIR's or the sum's (PickTorchLight, PickLocalLight), not power-sampled; they
-//    are taken at every surface wherever the trace has their list, whatever Torch Light in Path-Traced GI says;
+//  - [OURS OP-024] 41 a torch of the Game's Look gives its centre's light while its shadow ray goes to a point of its sphere: with every
+//    denoiser, as FullSample's; at the first surfaces under Ray Reconstruction alone (rt_rtxdi_bridge.hlsli). Real torches are the way
+//    out. NEE's weight is 1: no ray meets a light;
+//  - 22b the torch tries come from RTXDI's ReGIR cells, as FullSample's BRDF path pass takes them (LightingPasses.cpp:56-60), not even or
+//    from power tiles as its ReSTIR PT presets do; how many is its presets' (rt_pt_host.hpp SetPtQuality). They are taken at every surface
+//    wherever the trace has the torches' list, whatever Torch Light in Path-Traced GI says;
 //  - [OURS OP-256] the primary has the face rule only where it shines, by the plane through its neighbours' positions where they lie
 //    on one (PlaneTrusted), until R-2381's own normal from the G-buffer pass;
 //  - [OURS] 40 the sky's light is scaled by the normal of the surface that takes it (SkyCalibration), until R-2383's
@@ -64,12 +66,18 @@
 #define RAB_LightSample RabRegirLightSample
 #define RAB_EmptyLightSample RabRegirEmptyLightSample
 #define RAB_LoadLightInfo RabRegirLoadLightInfo
+// The sky's map at MIP 0 at every vertex, as RTXDI's paths read theirs [NV: RTXDI FullSample RAB_LightSampling.hlsli:133]: a kept
+// sky is read again for each surface that takes it over (RAB_GetPTSampleTargetPdfForSurface, PtShift), where no bounce is counted.
+#if !defined(MUTANT_SKY_MIPS)
+#define SKY_MIP_0
+#endif
 #include "./rt_path.hlsli"
 #undef RAB_Surface
 #undef RAB_LightSample
 #undef RAB_EmptyLightSample
 #undef RAB_LoadLightInfo
 #include "./rt_pt_common.hlsli"
+#include "./rt_pt_psr.hlsli"
 #include "./rt_lobe_normal.hlsli"
 #include "../material_shine.hlsli"
 #include "Rtxdi/Utils/BrdfRaySample.hlsli"
@@ -102,9 +110,20 @@ static uint pt_named_light;
 static float pt_named_odds;
 static const uint PT_SKY_LIGHT = 0xFFFFu;
 static const uint PT_LIGHT_GONE = 0xFFFEu;  // a kept path's lamp is not in today's list: no light
-// A kept path's real torch is looked up at the point of its sphere toward its centre (rt_light_point.hlsli LightPoint): the path's own
-// point (PickTorchLight's uv, 32 bits) has no room in a triangle's words yet.
-static const float2 PT_LIGHT_FRONT = float2(0.f, 1.f);
+// A kept path's light is looked up at the path's own point of its disk or sphere, or its half shadow would come out hard and its darker
+// half black. The point's 32 bits have no room in a triangle's words, so it is drawn again from the path's stored seed, as Falcor draws the
+// light of a kept point again (Falcor@759aad0:Source/Modules/ReSTIRPathTracing/PathReservoir.slang:316 rcNextVertexBounceSeed,
+// PathTracer.slang:309, HybridShiftTraceRays.slang:205-213). The points have a stream of their own at each surface, begun from the
+// path's numbers, as Falcor's several tries have (Source/RenderPasses/PathTracer/PathTracer.slang:998, LightTileRISHelper.slang:69).
+// `path_numbers`: RTXDI_GetRngForShading's place. `surface`: whose light it is, by RTXDI's count (the primary 1): the path's length - 1.
+RTXDI_RandomSamplerState PtPointNumbers(RTXDI_RandomSamplerState path_numbers, uint surface) {
+  return RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(uint4(path_numbers.seed, path_numbers.index, LIGHT_POINT_KIND_SHIFT, surface)).y, 0u);
+}
+// Which of its surface's points the light sample asked now has (0 to 15), and the new path's kept sample.
+static uint pt_point_draw = 0u;
+static uint pt_named_draw = 0u;
+// A point's number has 4 bits in a kept path: a torch's is its try's (six at most: rt_pt_host.hpp SetPtQuality), 15 is the sky's.
+static const uint PT_SUN_DRAW = 14u;
 static const uint PT_BODY_GEOMETRIES = 256u;  // body.w's bits 8 to 15: the triangle's geometry in its instance
 // The chance of the ray that left the point, where the path went on from there (PtSampleLight, the sky).
 float PtOddsPast(float factor) { return (pt_main_share > 0.f) ? factor / pt_main_share : 0.f; }
@@ -179,7 +198,7 @@ static bool pt_today_moved;
 #endif
 
 // A light's point and what it gives the surface it was sampled for. ours: `radiance` holds the light arriving with its
-// angle (and its falloff: LightArriving; the sun: SunLit's share), so the surface's response is its base colour times it
+// angle (and its falloff), so the surface's response is its base colour times it
 // (RAB_GetReflectedBsdfRadianceForSurface).
 struct RAB_LightSample {
   float3 position;
@@ -192,19 +211,25 @@ struct RAB_RayPayload {
 };
 
 // What RAB_PathTrace is called for (RTXDI_PTPathTraceInvocationType_*), and the sky the initial paths' first rays found
-// (own_sky's: FullSample's user data carries its own state across the initial samples the same way). No primary surface
-// replacement in step P-0 ([OURS] 28).
+// (own_sky's: FullSample's user data carries its own state across the initial samples the same way), and what a mirror shows.
 struct RAB_PathTracerUserData {
   uint path_type;
   float3 sky_sum;
 #if defined(PT_NRD)
   float nrd_distance;  // what NRD is told of the pixel's light (rt_pt_initial.hlsl), world units
 #endif
-  float first_distance;  // the last path's first segment, metres (SKY_HIT_DISTANCE: it met nothing; 0: no ray left); not the ways back
+  float first_distance;  // the last path's first segment, metres (SKY_HIT_DISTANCE: it met nothing, grass either; 0: no ray left); not the ways back
   bool first_matte;      // and the matte lobe drew it
+  PtPsr psr;             // what the mirrors of the last path that made a record show (rt_pt_psr.hlsli)
+  // The haze's own light on the new paths' parts, summed beside the reservoir (rt_pt_initial.hlsl) [NV: dx12_forest_ray_tracing
+  // raytrace_beauty_gi.rgen.hlsl:1204, which has no reservoir; OURS OP-442: beside one].
+  float3 haze_matte;
+#if !defined(PT_MATTE)
+  float3 haze_shine;
+#endif
 };
 #if defined(PT_NRD)
-static const float PT_NRD_FAR = 65504.f;  // no first ray met anything (rt_pt_initial.hlsl); R16_FLOAT's largest
+static const float PT_NRD_FAR = 65504.f;  // no first ray met anything, grass either (rt_pt_initial.hlsl); R16_FLOAT's largest
 #endif
 
 void RAB_PathTracerUserDataSetPathType(inout RAB_PathTracerUserData user_data, uint path_type) {
@@ -216,15 +241,15 @@ void RAB_PathTracerUserDataSetPathType(inout RAB_PathTracerUserData user_data, u
 
 RAB_Surface RAB_EmptySurface() { return (RAB_Surface)0; }
 bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.view_depth > 0.f; }
-// Where a path leaves `surface` from, for the library's geometry: with -D PT_BODY_POINTS=3 a primary surface's is its rays' own start, in
+// Where a path leaves `surface` from, for the library's geometry: a primary surface's is its rays' own start, in
 // the new path and in every move of one, NVIDIA's form (RTXPT 1.9.0 Rtxpt/RTXDI/RtxdiApplicationBridge.hlsli:298-304
 // RAB_GetSurfaceWorldPos = ComputeNewRayOrigin(); Falcor@759aad0:Source/Modules/ReSTIRPathTracing/PathTracer.slang:271, :573 and
-// Shift.slang:266 dstPrimarySd.posW = computeRayOrigin()). From the surface point (the other builds: `[OURS]` 30) a path counts with a
-// density its ray did not have, off by about the start's height over the distance. That cancels while neither end moves. With every point
+// Shift.slang:266 dstPrimarySd.posW = computeRayOrigin()). From the surface point (CONTROL_SURFACE_PLACE, tests only) a path counts with a
+// density its ray did not have, off by about the start's height over the hit's own height above the surface's plane, and a neighbour that
+// takes the path keeps the sender's error: at most 0.1 % of the light with a quarter of a pixel and the joint's least distance. With every point
 // joined, a box that walks away from the ground it sees lost 2.6 % of its light, a third of it at its foot, and the ground behind it
 // gained 24 %; from the start 0.5 +- 0.5 % and 1.6 +- 1.8 % (test\tw_rt_pt_reuse body_last_why).
-// CONTROL_RAY_START, tests only: the exact picture of the other builds from there too.
-#if (PT_BODY_POINTS == 3 || defined(CONTROL_RAY_START)) && !defined(CONTROL_SURFACE_PLACE)
+#if !defined(CONTROL_SURFACE_PLACE)
 #define PT_LEAVING_PLACE(surface) (RAB_IsSurfaceValid(surface) ? (surface).origin : (surface).position)
 #else
 #define PT_LEAVING_PLACE(surface) ((surface).position)
@@ -249,12 +274,25 @@ void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) {
   surface.body = 0u;  // the library makes the sky's point of the last surface
 #endif
   surface.position = EyePlace(position);
-#if PT_BODY_POINTS == 3 || defined(CONTROL_RAY_START)
   surface.origin = surface.position;
-#endif
 }
+#if defined(RT_HIT_MATERIALS)
+// The library asks a path's vertex for its normal only where the shape counts: both halves of the shift's Jacobian and the footprints. So it gets the
+// triangle's, not the material's [NV: Falcor 759aad0 ReSTIRPathTracing\ReSTIRPT.slang:259, Shift.slang:307: faceN in both halves; PathTracer.slang:509]; RTXDI
+// FullSample gives it the mapped one, and the move is off by what the two lean apart. The lobes read `normal` themselves. A primary's stays its shading
+// normal: by it the library compares pixels.
+float3 RAB_GetSurfaceNormal(RAB_Surface surface) { return RAB_IsSurfaceValid(surface) ? surface.normal : surface.face_normal; }
+void RAB_SetSurfaceNormal(inout RAB_Surface surface, float3 normal) {
+  if (RAB_IsSurfaceValid(surface)) {
+    surface.normal = normal;
+  } else {
+    surface.face_normal = normal;
+  }
+}
+#else
 float3 RAB_GetSurfaceNormal(RAB_Surface surface) { return surface.normal; }
 void RAB_SetSurfaceNormal(inout RAB_Surface surface, float3 normal) { surface.normal = normal; }
+#endif
 float3 RAB_GetSurfaceViewDir(RAB_Surface surface) { return surface.view_direction; }
 float RAB_GetSurfaceLinearDepth(RAB_Surface surface) { return surface.view_depth; }
 // Roughness 1 for every surface. Its one reader is the fixed reconnection mode, which is not ours.
@@ -341,6 +379,36 @@ PtShares PtSharesOf(RAB_Surface surface, PtLobes lobes, float3 direction) {
   return shares;
 }
 
+#if !defined(PT_MATTE)
+// The strength the game multiplies onto a pixel's reflection with Game's Look, and the lobe's mean weight with it: it comes out of the
+// shine again, as in the hybrid's (rt_path.hlsli ReflectPixel). 1 where the shine leaves with its Fresnel.
+float3 PtShineStrength(RAB_Surface surface, PtLobes lobes, float3 direction, bool mirrored) {
+  if ((g_Const.flags & PT_SHINE_WHOLE) != 0u) return 1.f;
+  if (mirrored) return lobes.mirrored;
+  const float n_dot_v = saturate(lobes.view.z);
+  return MaterialShineBounces(lobes.alpha, n_dot_v, surface.specular_f0)
+         * MaterialShineFresnel(surface.specular_f0, dot(surface.view_direction, normalize(surface.view_direction + direction))) * LobeMeanWeight(n_dot_v, lobes.alpha);
+}
+// The two textures' shares of a new path's light by its first direction, PtSplit's rule (rt_pt_final.hlsl).
+void PtHazeShares(RAB_Surface surface, float3 direction, bool mirrored, out float3 matte, out float3 shine) {
+  matte = 1.f;
+  shine = 0.f;
+  if (!PtShines(surface)) return;
+  const PtLobes lobes = PtLobesOf(surface);
+  if (mirrored) {
+    matte = 0.f;
+    shine = 1.f;
+  } else {
+    const PtShares shares = PtSharesOf(surface, lobes, direction);
+    const float3 both = shares.matte + shares.shine;
+    matte = select(both > 0.f, shares.matte / both, 0.f);
+    shine = select(both > 0.f, shares.shine / both, 0.f);
+  }
+  const float3 strength = PtShineStrength(surface, lobes, direction, mirrored);
+  shine = select(strength > 0.f, shine / strength, 0.f);
+}
+#endif
+
 // The surface's lobe: cosine-weighted around its normal, or (a leaf's, cloth's or sail's transmittance share) around
 // the back of it (PathRadiance's pass-through), its base colour / pi in each. A shiny primary's: the chance of both its lobes, the
 // shine's never a mirror's, for the library's tests need a finite number (PT\HybridShift.hlsli:187).
@@ -397,27 +465,30 @@ void PtWeigh(RAB_Surface surface, inout RTXDI_BrdfRaySample ray_sample) {
 }
 
 // The sky a shiny primary's first ray brings along `direction`: `matte` the game's ambient, as every matte surface's (only where the
-// paths bring it, PT_FIRST_SKY), `shine` the cube the game's own reflections read, without fog, as theirs.
+// paths bring it, PT_FIRST_SKY), `shine` the cube the game's own reflections read, through the game's fog (SkyThroughFog).
 // Until R-2383's environment map. [REF: OpenUSD UsdLux LightAPI inputs:diffuse, inputs:specular (schema.usda): a light has its own strength
 // for each lobe; NVIDIA Omniverse RTX, Lighting, "Common Light Properties": the same two]. The game's ambient is a dome with 1 and 0, its
 // cube one with 0 and 1. RTXDI FullSample has one sky for both (RAB_PathTracer.hlsli:542-547).
 void PtSkies(RAB_Surface surface, float3 direction, out float3 matte, out float3 shine) {
-  matte = PT_FIRST_SKY ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration(surface.normal) : 0.f;
-  shine = PT_DIRECT_SKY ? 0.f : EnvironmentLight(direction);
+  matte = PT_FIRST_SKY ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration(surface.normal) : 0.f;
+  shine = PT_DIRECT_SKY ? 0.f : SkyThroughFog(PT_LEAVING_PLACE(surface), direction, RAB_IsSurfaceValid(surface));
 #if defined(MUTANT_SHINE_SKY_MATTE)
   shine = matte;  // tests only
 #endif
 }
 
-// PathRadiance's draw: the pass-through coin (only where the surface passes light), then the cosine direction.
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md RAB_SurfaceImportanceSampleBrdf.
+// PathRadiance's draw: the pass-through coin, then the cosine direction. Three numbers at every surface, also where nothing passes: a path
+// that is walked again over the other kind of surface finds its later numbers in place. With two at a wall and three at a leaf the direction
+// to the joint had its first number in the walk before it too, and what a neighbour lent was no fair share (Lin et al. 2022, 8.1 "Mixing
+// PSS and path space shifts": numbers and paths one to one).
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:343-348 (three at every surface).
 bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 direction) {
 #if defined(MUTANT_LEAF_COIN)
-  const bool through = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) >= 1.f - surface.transmittance;  // tests only
-#elif PT_BODY_POINTS == 3
-  const bool through = RTXDI_GetNextRandom(rng) < surface.transmittance;  // always drawn: three numbers a surface (PtLightAnew counts them)
+  const bool through = RTXDI_GetNextRandom(rng) >= 1.f - surface.transmittance;  // tests only
+#elif defined(MUTANT_LEAF_NUMBERS)
+  const bool through = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) < surface.transmittance;  // tests only: no number at a wall
 #else
-  const bool through = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) < surface.transmittance;
+  const bool through = RTXDI_GetNextRandom(rng) < surface.transmittance;  // 0 never passes
 #endif
   const float u = RTXDI_GetNextRandom(rng);
   direction = CosineDirection(through ? -surface.normal : surface.normal, u, RTXDI_GetNextRandom(rng));
@@ -432,8 +503,8 @@ RAB_LightSample RAB_EmptyLightSample() {
 float3 RAB_LightSamplePosition(RAB_LightSample light_sample) { return GlobalPlace(light_sample.position); }
 float3 RAB_LightSampleRadiance(RAB_LightSample light_sample) { return light_sample.radiance; }
 // [NV: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/PolymorphicLight.hlsli:251-256] RAB_LightSampleSolidAnglePdf:
-// 1 for the point lights, their radiance the limit radiance / pdf (flux / d^2 there, LightArriving here); the sun, a
-// direction with no disk in the helper, takes the same limit (FullSample's disk sun has 1 / solidAngle, :614). A shift
+// 1 for the point lights, their radiance the limit radiance / pdf (flux / d^2 there, LightArriving here). A sphere's and the
+// sun's disk's radiance here is the light over its point's even chance (FullSample's sun: 1 / solidAngle, :614), so 1 too. A shift
 // onto the same light keeps Jacobian 1 (HybridShift.hlsli:312) and the target is the light's response (:286).
 float RAB_LightSampleSolidAnglePdf(RAB_LightSample light_sample) { return 1.f; }
 
@@ -449,37 +520,44 @@ RAB_LightInfo RAB_LoadLightInfo(uint index, bool previous) {
   return (RAB_LightInfo)index;
 }
 
-// The sun (PT_SUN_LIGHT) or point light `light` as seen from `surface`: what it gives it, as PathRadiance's UnseenLight
-// (SunLit's light at base colour 1 and no shadow ray: its share with the surface's pass-through; LightArriving), 0 without
-// it (no sun light known, out of reach).
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight. `uv`: the point of a real torch's
-// sphere, as seen from the ray's origin; its light is the point's over its chance, so that chance counts as 1
-// (RAB_LightSampleSolidAnglePdf). The others have no area.
+// The sun (PT_SUN_LIGHT) or torch `light` as seen from `surface`, from its point `uv`: what that point gives it at base colour 1,
+// without a shadow ray; 0 without it (no sun light known, out of reach). A light's light here is the whole of it over its point's
+// even chance, so that chance counts as 1 (RAB_LightSampleSolidAnglePdf).
+// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight; Samples/FullSample/Shaders/
+// PolymorphicLight.hlsli:589-614 (the sun: a point of its disk, its share by the surface's angle to that point).
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
+#if defined(MUTANT_POINT_LOST)
+  uv = 0.f;  // tests only: a shift that does not land on the path's own point
+#endif
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   if (light.index == PT_SUN_LIGHT) {
-    light_sample.position = surface.position + sun[uint2(0, 0)].xyz * RAB_DISTANT_LIGHT_DISTANCE;
+    const float4 centre = sun[uint2(0, 0)];
+    const float3 direction = SunLightPoint(centre.xyz, uv);
+    const float n_dot_l = dot(surface.normal, direction);
+    const float share = (n_dot_l > 0.f) ? (n_dot_l * FrontShare(surface.transmittance)) : (-n_dot_l * surface.transmittance);  // SunLit's
+    light_sample.position = surface.position + direction * RAB_DISTANT_LIGHT_DISTANCE;
     light_sample.light = PT_SUN_LIGHT;
-    light_sample.radiance = SunLit(surface.origin, surface.behind, surface.normal, 1.f, surface.transmittance, 1.f);
+    if (centre.w != 0.f && share > 0.f && light_kept[1].w > 0.f) light_sample.radiance = light_kept[1].rgb * share;
     return light_sample;
   }
   if (light.index >= SCENE_TORCHES) return light_sample;
   float3 direction;
   float light_distance;
+  float chance;
+  float share;
   const ListedLight torch = SCENE_TORCH(light.index);
-  light_sample.position = torch.place.xyz;
-  if ((torch.kind & TORCH_REAL) != 0u) {
-#if defined(MUTANT_POINT_LOST)
-    uv = 0.f;  // tests only: a shift that does not land on the path's own point
-#endif
-    float chance;
-    light_sample.position = LightPoint(surface.origin, torch.place.xyz, light_size, uv, true, chance);
+  const bool real = (torch.kind & TORCH_REAL) != 0u;
+  light_sample.position = LightPoint(surface.origin, torch.place.xyz, light_size, uv, real, chance);
+  // A torch of the Game's Look gives its centre's light, from the centre's side.
+  const float3 side = LitSide(surface.origin, surface.normal, surface.transmittance, real ? light_sample.position : torch.place.xyz, share);
+  if (real) {
     // The fog on its way belongs to the sample: a shift works it out again for its own surface.
-    light_sample.radiance = RealListedLightArriving(torch, surface.origin, surface.normal, light_sample.position, direction, light_distance)
+    light_sample.radiance = RealListedLightArriving(torch, surface.origin, side, light_sample.position, direction, light_distance)
                             * TorchFogLeft(true, light_sample.position, surface.origin);
   } else {
-    light_sample.radiance = ListedLightArriving(light.index, surface.origin, surface.normal, direction, light_distance);
+    light_sample.radiance = ListedLightArriving(light.index, surface.origin, side, direction, light_distance);
   }
+  light_sample.radiance *= share;
   light_sample.light = light.index;
   return light_sample;
 }
@@ -489,21 +567,24 @@ float3 RAB_GetReflectedBsdfRadianceForSurface(float3 light_position, float3 ligh
 #if defined(MUTANT_SUN_AS_SKY)
   // tests only: the sun's vertex, which lies as far as the sky's, read as the sky.
   const float3 to_light = EyePlace(light_position) - surface.position;
-  if (length(to_light) >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) light_radiance = SkyLight(normalize(to_light), KeptShade()) * SkyCalibration(surface.normal);
+  if (length(to_light) >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) light_radiance = SkyLight(normalize(to_light), KeptShade(), 0.f) * SkyCalibration(surface.normal);
 #endif
   return PtClearOfFace(surface, EyePlace(light_position) - surface.position) ? PtLobeColour(surface) * light_radiance : 0.f;
 }
 
-// A light sample's shadow ray, UnseenLight's: the sun's (SunReaches: from the surface's front, or from behind it through
-// a leaf, cloth or sail), a point light's (LightReaches: from the front).
+// A light sample's shadow ray toward its point: the sun's (SunReaches: from the surface's front, or from behind it through
+// a leaf, cloth or sail), a torch's (LightReaches, from either side alike: LitFrom).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility.
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
 #if defined(MUTANT_BRIDGE_VIS_1)
   return true;
 #endif
-  if (light_sample.light == PT_SUN_LIGHT) return SunReaches(surface.origin, surface.behind, surface.normal);
+  if (light_sample.light == PT_SUN_LIGHT) {
+    return SunReaches(surface.origin, surface.behind, surface.normal, normalize(light_sample.position - surface.position));
+  }
   const float light_distance = distance(light_sample.position, surface.origin);
-  return LightReaches(surface.origin, (light_sample.position - surface.origin) / max(light_distance, 1e-6f), light_distance);
+  const float3 direction = (light_sample.position - surface.origin) / max(light_distance, 1e-6f);
+  return LightReaches(LitFrom(surface.origin, surface.behind, surface.normal, surface.transmittance, direction), direction, light_distance);
 }
 
 // How far short of a vertex its visibility ray stops: NVIDIA's 2 mm.
@@ -547,8 +628,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 #endif
   const float vertex_distance = distance(position, start);
   if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
-    // The sky's vertex stands for a direction, taken from the surface point as it was made there and as NVIDIA's ray takes it.
-    // From `start`, a thousandth of the view distance off the surface, the ray would turn against the one that was drawn.
+    // The sky's vertex stands for a direction, taken from where the path left as it was made there and as NVIDIA's ray takes it.
     // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/InitialSamplingPathTracerContext.hlsli:271; spec:rtxdi@fdbd9b3:Samples/
     // FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:21-26.
     const float3 direction = PT_VERTEX_DIRECTION(normalize(position - PT_LEAVING_PLACE(surface)));
@@ -591,6 +671,10 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
 #if !defined(MUTANT_TARGET_PAST_RANGE)
   if (distance(position, surface.origin) > PT_REACH && vertex_distance < 0.5f * RAB_DISTANT_LIGHT_DISTANCE) return 0.f;
 #endif
+  // What the game's haze leaves on the way to the vertex, this surface's own, never the stored one's [NV: Lin et al. 2021, Volumetric
+  // ReSTIR; ReSTIR course 2023, 6.7]. The sky's vertex: in PtSkies. The lights' samples never come here (their way: TorchFogLeft).
+  float3 left = 1.f;
+  if (vertex_distance < 0.5f * RAB_DISTANT_LIGHT_DISTANCE) left = FogBetween(PT_LEAVING_PLACE(surface), position, RAB_IsSurfaceValid(surface)).left;
 #if defined(MUTANT_TARGET_WHITE)
   const float3 colour = RAB_IsSurfaceValid(surface) ? 1.f : surface.albedo;
 #else
@@ -603,7 +687,7 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
     float3 matte_light = radiance;
     float3 shine_light = radiance;
     if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) PtSkies(surface, direction, matte_light, shine_light);
-    precise const float3 shiny_target = max(shares.matte * matte_light + shares.shine * shine_light, 0.f);
+    precise const float3 shiny_target = max((shares.matte * matte_light + shares.shine * shine_light) * left, 0.f);
     return shiny_target;
   }
   // A matte surface's sky comes with its first ray (PT_SKY_FIRST), with the direct light's memory (PT_SKY_DIRECT) or with the game's
@@ -612,17 +696,14 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
   if (!PT_FIRST_SKY && RAB_IsSurfaceValid(surface) && vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) return 0.f;
 #endif
   float lobe = PtClearOfFace(surface, to_vertex) ? RAB_SurfaceEvaluateBrdfPdf(surface, to_vertex / max(vertex_distance, 1e-6f)) : 0.f;
-#if defined(CONTROL_CONTACT_SHADE)
-  if (RAB_IsSurfaceValid(surface)) lobe *= ContactShade(distance(position, surface.origin));
-#endif
 #if !defined(MUTANT_SENDERS_SKY)
   if (PT_FIRST_SKY && vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
     const float3 direction = to_vertex / vertex_distance;
-    radiance = SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);
+    radiance = SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);
   }
 #endif
   // precise: the initial path's and the shift's targets must contract alike (K-U9-0's identity, relative 1e-5).
-  precise const float3 target = max(colour * radiance * lobe, 0.f);
+  precise const float3 target = max(colour * radiance * lobe * left, 0.f);
   return target;
 }
 
@@ -632,7 +713,7 @@ float RAB_GetMISWeightForNEE(uint light, RAB_LightSample light_sample, float3 li
   return 1.f;
 }
 
-// No denoiser guides from the shift ([OURS OP-005] 28: no primary surface replacement).
+// No denoiser guides from the shift: only NRD takes the seen surface's light direction.
 void RAB_LastBounceDenoiserCallback(float3 light_position, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {}
 
 // This trace's light index as the last trace's or back (light_maps); -1: none. The sun is the sun.
@@ -742,15 +823,40 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   return surface;
 }
 
+// Whether what the pixel's mirror shows stands for the pixel in the reuse: which neighbours it takes, and where it looks for its path of
+// last frame. Only where the mirror is the surface's one lobe, as RTXPT lets a mirror stand for what it shows (spec:rtxpt@303b408:Rtxpt/
+// Shaders/PathTracer/PathTracerDenoisingLayersHandleHit.hlsli:131-133, :181-186; its reuse goes by the motion that surface leaves, :284-316,
+// Rtxpt/RTXDI/TemporalResampling.hlsl:63). Beside a matte lobe the pixel's own draw decides whether there is a record, and a choice may
+// hang only on what no draw changes [Junkins et al. 2026, Compatibility-Guided Neighbor Selection for ReSTIR, 4.3]. With every record,
+// RTXDI FullSample's, polished stone lost a tenth of its shine to its matte part by the neighbours, and under a moving eye a 25th by last
+// frame's place: only from the picture's place can a mirror's path be made again as it was, and only its own few draws looked there
+// (test\tw_rt_pt shine).
+bool PtPictureStands(uint2 pixel, RAB_Surface surface) { return PtPsrStands(pixel) && PtLobesOf(surface).matte <= 1e-5f; }
+
 // Compatibility-guided neighbour selection's G-buffer read (Matched ReSTIR Neighbours, Q10 (c)): false off the screen
-// or on the sky.
-// src: spec:rtxdi@fdbd9b3:Doc/ShaderAPI-RestirPT.md:89 RAB_GetNeighborSelectionSurface.
+// or on the sky. The surface's own place, not its rays' start.
+// src: spec:rtxdi@fdbd9b3:Doc/ShaderAPI-RestirPT.md:89 RAB_GetNeighborSelectionSurface; Samples/FullSample/Shaders/LightingPasses/
+// RtxdiApplicationBridge/RAB_NeighborSelection.hlsli:21-31 (the G-buffer's place). A mirror's is what it shows (PtPictureStands), at the
+// point of the pixel's view ray with that depth: PT/GenerateInitialSamples.hlsl:83-89.
 bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out float3 world_position, out float view_depth) {
   const RAB_Surface surface = RAB_GetGBufferSurface(pixel, false);
   world_normal = surface.normal;
-  world_position = RAB_GetSurfaceWorldPos(surface);
+  world_position = GlobalPlace(surface.position);
   view_depth = surface.view_depth;
-  return RAB_IsSurfaceValid(surface);
+  if (!RAB_IsSurfaceValid(surface)) return false;
+#if defined(MUTANT_PSR_CHOICE_BY_DRAW)
+  if (PtPsrStands(uint2(pixel))) {  // tests only: FullSample's, every record
+#elif defined(MUTANT_PSR_CHOICE_NEVER)
+  if (false) {  // tests only: the mirror's own surface, always
+#else
+  if (PtPictureStands(uint2(pixel), surface)) {
+#endif
+    const float3 eye = EyePlace(PT_EYE);
+    world_normal = pt_psr_normal[pixel].xyz;
+    view_depth = pt_psr_depth[pixel];
+    world_position = GlobalPlace(eye + (surface.position - eye) * (view_depth / surface.view_depth));
+  }
+  return true;
 }
 
 #include "Rtxdi/PT/ReSTIRPTParameters.h"
@@ -765,7 +871,7 @@ bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out fl
 #include "Rtxdi/PT/PathTracerRandomContext.hlsli"
 #include "Rtxdi/PT/PathReconnectibility.hlsli"
 
-// No denoiser guides from the shift ([OURS OP-005] 28). The library calls it between a shift's joint and that joint's light, so it is also where
+// No denoiser guides from the shift. The library calls it between a shift's joint and that joint's light, so it is also where
 // a joint to the sky asks its receiver: a surface may be joined to the sky only where its own draw would have been, or the neighbour's
 // path comes on top of the pixel's own unjoined one. The library asks that for a joint in mid-path only (HybridShift.hlsli:205-212).
 // src: Lin et al. 2026, ReSTIR PT Enhanced, 4.2 ("The roughness threshold also handles reconnection to environment lights"), supplemental 4;
@@ -786,46 +892,178 @@ void RAB_ReconnectionDenoiserCallback(RTXDI_PTReservoir neighbor_sample, RAB_Sur
 #endif
 }
 
-// An NEE candidate of the path at `surface`: the light `index` at its point `uv` (PickTorchLight's packed word, taken as it is: a
-// shift reads the same word and so lands on the same point) picked with odds 1 / `factor`, after its shadow ray. The
-// same three functions evaluate the light when a shift moves the path (HybridShift.hlsli:267-287), so both agree.
+// The light a path takes at `surface`: `picked`'s, at its own point, over its odds (weightSum), after the one shadow ray. The words of
+// its number and its point go on as they are: a shift reads the same ones and so lands on the same point, and asks the same three
+// functions for the light (HybridShift.hlsli:267-287), so both agree.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli
-// :345-374 CalculateNEE (the scatter pdf toward the light sample's position), :404-407.
+// :359-374 CalculateNEE (the scatter pdf toward the light sample's position), :403-413.
 template <typename PTContextType>
-void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface surface, uint index, uint uv, float factor,
-                   inout RTXDI_RandomSamplerState rng) {
+void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface surface, RTXDI_DIReservoir picked, float3 suffix_left, inout RTXDI_RandomSamplerState rng) {
+  if (!(picked.weightSum > 0.f)) return;
   RTXDI_SampledLightData light_data = RTXDI_SampledLightData_CreateInvalidData();
-  RTXDI_SampledLightData_SetLightData(light_data, index);
-  light_data.uvData = uv;
+  light_data.lightData = picked.lightData;
+  light_data.uvData = picked.uvData;
+  const uint index = RTXDI_SampledLightData_GetLightIndex(light_data);
+  const float factor = picked.weightSum;
   const RAB_LightSample light_sample =
       RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index, false), surface, RTXDI_SampledLightData_GetUVDataFloat2(light_data));
-  const float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, surface) * factor;
+  float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, surface) * factor * suffix_left;
   if (!any(light > 0.f) || !RAB_GetConservativeVisibility(surface, light_sample)) return;
+  const float3 direction = normalize(light_sample.position - surface.position);
+  const float scatter = RAB_SurfaceEvaluateBrdfPdf(surface, direction);
+  light *= RAB_GetMISWeightForNEE(index, light_sample, direction, RAB_LightSampleSolidAnglePdf(light_sample), scatter);
+#if defined(MUTANT_RECORD_POINT_LOST)
+  light_data.uvData = 0u;  // tests only: the path forgets the point it was lit from
+#endif
 #if defined(PT_BODY_POINTS)
-  if (ctx.RecordNeeLightSample(light_data, light, 1.f / factor,
-                               RAB_SurfaceEvaluateBrdfPdf(surface, normalize(light_sample.position - surface.position)), light_sample, rng)) {
+  if (ctx.RecordNeeLightSample(light_data, light, 1.f / factor, scatter, light_sample, rng)) {
     // The direction in which light arrives at the kept point: this light's where the point is this surface, else the path's way on
     // from its point (Falcor PathReservoir.slang:580). A replay's are read by nobody.
     pt_named_arriving = pt_main_arriving;
     pt_named_share = pt_main_share;
     if (ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) {
-      pt_named_arriving = OctahedralEncode(normalize(light_sample.position - surface.position));
+      pt_named_arriving = OctahedralEncode(direction);
       pt_named_share = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(pt_named_arriving));
     }
 #if PT_BODY_POINTS == 3
     pt_named_light = index;
+    pt_named_draw = pt_point_draw;
     pt_named_odds = (ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) ? factor : PtOddsPast(factor);
 #endif
   }
 #else
-  ctx.RecordNeeLightSample(light_data, light, 1.f / factor,
-                           RAB_SurfaceEvaluateBrdfPdf(surface, normalize(light_sample.position - surface.position)), light_sample, rng);
+  ctx.RecordNeeLightSample(light_data, light, 1.f / factor, scatter, light_sample, rng);
+#endif
+}
+
+// What a try of light `index` at its point `uv` is weighed by: the brightness of what it would send on, without its shadow ray, as the
+// kept light and a shift work it out.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_LightSampling.hlsli
+// RAB_GetLightSampleTargetPdfForSurface.
+float PtTryTarget(uint index, RAB_Surface surface, float2 uv) {
+  const RAB_LightSample tried = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index, false), surface, uv);
+  return Luminance(RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(tried), tried.radiance, surface));
+}
+
+// One light and one shadow ray at a path's surface: PT_TORCH_TRIES torches and the sun once, each at a point of its own, one of them
+// kept by what it would give. The torches come wherever the trace has their list, as FullSample's from every light of its scene
+// (RAB_PathTracer.hlsli:305-321): UnseenLocalLights leaves them out where the light of the screen answers for a surface once it is
+// seen, and no path here takes the screen's light. Their tries are the surface's ReGIR cell's, else even over the whole list.
+// `rng` is the path's initial stream, `coherent_rng` the tile's (:355): a replay takes no pick.
+// src: the same file:345-374; spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:56-60, :102-108;
+// spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/InitialSampling.hlsli:225-300 (the tries), :592-668 (the join).
+template <typename PTContextType>
+void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface surface, float3 suffix_left,
+#if PT_BODY_POINTS == 3
+                 RTXDI_RandomSamplerState path_numbers,
+#endif
+                 inout RTXDI_RandomSamplerState rng, inout RTXDI_RandomSamplerState coherent_rng) {
+#if PT_BODY_POINTS == 3
+  // The points' own stream at this surface, two numbers each, which a kept path finds again.
+  const RTXDI_RandomSamplerState point_numbers = PtPointNumbers(path_numbers, (uint)ctx.GetBounceDepth());
+  RTXDI_RandomSamplerState points = point_numbers;
+  uint draw = 0u;  // the kept light's point
+#endif
+  RTXDI_DIReservoir torches = RTXDI_EmptyDIReservoir();
+  const uint tries = PT_TORCH_TRIES;
+#if defined(MUTANT_LAMPS_BY_ROW)
+  if (UnseenLocalLights() && listed_lights != 0u && tries != 0u) {  // tests only: none with Path-Traced Ambient on and Torch Light in Path-Traced GI off
+#else
+  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u && listed_lights != 0u && tries != 0u) {
+#endif
+    RTXDI_LocalLightSelectionContext source;
+    if (TORCH_REGIR) {
+      const RabRegirSurface at = {surface.origin, surface.normal};
+      source = RTXDI_InitializeLocalLightSelectionContextReGIRRIS(coherent_rng, RegirLights(), RegirLightTiles(), regir, at);
+    } else {
+      source = RTXDI_InitializeLocalLightSelectionContextUniform(RegirLights());
+    }
+    [loop]
+    for (uint number = 0u; number < tries; ++number) {
+      RAB_LightInfo light;
+      uint index;
+      float factor;
+      RTXDI_SelectNextLocalLight(source, (RTXDI_GetNextRandom(rng) + (float)number) / (float)tries, light, index, factor);
+#if PT_BODY_POINTS == 3
+      points.index = 2u * number;
+      const float2 uv = RTXDI_RandomlySelectLocalLightUV(points);
+#else
+      const float2 uv = RTXDI_RandomlySelectLocalLightUV(rng);
+#endif
+      float target = 0.f;  // a cell's empty place (factor 0); left unset, dxc carries the last one round the loop (R-1952)
+      if (factor > 0.f) target = PtTryTarget(index, surface, uv);
+      const bool kept = RTXDI_StreamSample(torches, index, uv, RTXDI_GetNextRandom(rng), target, factor);
+#if PT_BODY_POINTS == 3
+      if (kept) draw = number;
+#endif
+    }
+#if defined(MUTANT_TRIES_DIVISOR)
+    RTXDI_FinalizeResampling(torches, 1.f, 1.f);  // tests only: the tries' sum in place of their mean
+#else
+    RTXDI_FinalizeResampling(torches, 1.f, (float)tries);  // a try without light counts
+#endif
+    torches.M = 1.f;
+  }
+  RTXDI_DIReservoir sun_pick = RTXDI_EmptyDIReservoir();
+#if PT_BODY_POINTS == 3
+  points.index = 2u * PT_SUN_DRAW;
+  const float2 sun_uv = RTXDI_RandomlySelectLocalLightUV(points);
+#else
+  const float2 sun_uv = RTXDI_RandomlySelectLocalLightUV(rng);
+#endif
+  RTXDI_StreamSample(sun_pick, PT_SUN_LIGHT, sun_uv, RTXDI_GetNextRandom(rng), PtTryTarget(PT_SUN_LIGHT, surface, sun_uv), 1.f);
+#if defined(MUTANT_SUN_WEIGHT)
+  RTXDI_FinalizeResampling(sun_pick, 1.f, 2.f);  // tests only: the sun as one of two tries
+#else
+  RTXDI_FinalizeResampling(sun_pick, 1.f, 1.f);
+#endif
+#if defined(CONTROL_TWO_RAYS)
+  // Tests only: both kinds' lights, a ray each. The same light in the mean.
+#if PT_BODY_POINTS == 3
+  pt_point_draw = draw;
+#endif
+  PtSampleLight(ctx, surface, torches, suffix_left, rng);
+#if PT_BODY_POINTS == 3
+  pt_point_draw = PT_SUN_DRAW;
+#endif
+  PtSampleLight(ctx, surface, sun_pick, suffix_left, rng);
+#elif defined(CONTROL_EVERY_LIGHT)
+  // Tests only: no pick: every torch of the list, then the sun, each whole and with a ray of its own; nothing of the tries above.
+  [loop]
+  for (uint each = 0u; each <= listed_lights; ++each) {
+    const float2 uv = RTXDI_RandomlySelectLocalLightUV(rng);
+    RTXDI_DIReservoir one = RTXDI_EmptyDIReservoir();
+    RTXDI_StreamSample(one, (each == listed_lights) ? PT_SUN_LIGHT : each, uv, RTXDI_GetNextRandom(rng), 1.f, 1.f);
+    RTXDI_FinalizeResampling(one, 1.f, 1.f);
+    PtSampleLight(ctx, surface, one, suffix_left, rng);
+  }
+#else
+  RTXDI_DIReservoir joined = RTXDI_EmptyDIReservoir();
+  RTXDI_CombineDIReservoirs(joined, torches, 0.5f, torches.targetPdf);
+  const bool sun_kept = RTXDI_CombineDIReservoirs(joined, sun_pick, RTXDI_GetNextRandom(rng), sun_pick.targetPdf);
+  RTXDI_FinalizeResampling(joined, 1.f, 1.f);
+  joined.M = 1.f;
+#if defined(MUTANT_JOIN_WEIGHT)
+  joined.weightSum = sun_kept ? sun_pick.weightSum : torches.weightSum;  // tests only: as if the other kind had not been asked
+#endif
+#if PT_BODY_POINTS == 3
+  if (sun_kept) draw = PT_SUN_DRAW;
+  pt_point_draw = draw;
+#if defined(PT_POINT_PROOF)
+  // Tests only (0; its own planted fault 2): the kept light's point is the one its number gives again, or the light is b0's last word
+  // times as strong (the test's 1 or 1000, so that one shader draws both pictures; no build with NOISE_SEED_TERM).
+  RTXDI_RandomSamplerState again = point_numbers;
+  again.index = 2u * draw + PT_POINT_PROOF;
+  if (joined.weightSum > 0.f && TorchPointWord(again) != joined.uvData) joined.weightSum *= (float)settings_padding;
+#endif
+#endif
+  PtSampleLight(ctx, surface, joined, suffix_left, rng);
 #endif
 }
 
 // The path from the context's surface (the primary one, or the replay's start) through RTXDI's path tracer context, as
-// FullSample's: at each surface its sun and its local lights, each one candidate, then the next ray; a miss brings the sky.
-// The directions and pass-throughs come from the replay sampler (a random replay walks the same path), the lights' picks and
+// FullSample's: at each surface one light of the sun and the torches, then the next ray; a miss brings the sky.
+// The directions and pass-throughs come from the replay sampler (a random replay walks the same path), the light's pick and
 // the roulette from the initial one (RTXDI's split, RestirPT.md:43-60). During a replay the context takes no light but the
 // replayed path's (ShouldSampleNee false) and the shift does the last bounce to an NEE light itself
 // (HybridShift.hlsli:289-336).
@@ -834,9 +1072,42 @@ template <typename PTContextType>
 void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI_PathTracerRandomContext random,
                    inout RAB_PathTracerUserData user_data) {
   const bool initial = user_data.path_type == RTXDI_PTPathTraceInvocationType_Initial;
+#if PT_BODY_POINTS == 3
+  const RTXDI_RandomSamplerState path_numbers = random.replayRandomSamplerState;  // behind the library's four: RTXDI_GetRngForShading's place
+#endif
 #if defined(MUTANT_REPLAY_SEED)
   // K-U9-0's control (b_u3d_1215 5.4): a replay one draw off its seed walks another path (must break the "> 2" class).
   if (!initial) RTXDI_GetNextRandom(random.replayRandomSamplerState);
+#endif
+#if defined(RT_HIT_MATERIALS)
+  // The path's ray cone, for its textures' level: a pixel's at the surface it starts from, wider with each ray and draw.
+  PathCone cone = CameraCone();
+  ConeReaches(distance(ctx.GetIntersectionSurface().position, Camera()), cone);
+#endif
+  // Which walks record what a mirror shows: the pixel's first new path that meets one, and the moved ones, never a way back.
+  // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:104-134; called there from the top of RAB_PathTrace
+  // (RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:508).
+  user_data.psr.enabled = PT_PSR_ON
+                          && (initial ? !user_data.psr.recorded
+                                      : ((g_Const.flags & PT_PSR_RESAMPLED) != 0u
+                                         && (user_data.path_type == RTXDI_PTPathTraceInvocationType_Temporal
+                                             || user_data.path_type == RTXDI_PTPathTraceInvocationType_Spatial)));
+#if defined(MUTANT_PSR_NOT_EMPTIED)
+  if (user_data.psr.enabled && !any(user_data.psr.mirror[0] != 0.f)) {  // tests only: once a pixel, not before each walk
+#else
+  if (user_data.psr.enabled) {
+#endif
+    user_data.psr.length = 0.f;
+    user_data.psr.mirror = float3x3(1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f);
+    user_data.psr.active = false;
+    user_data.psr.recorded = false;
+  }
+  // What the haze leaves on the parts past the kept point: it goes into every light handed to the library, for MultiplyPathThroughput
+  // changes the path's weight alone, never the light the reservoir keeps (InitialSamplingPathTracerContext.hlsli:50-53, :348).
+  float3 suffix_left = 1.f;
+#if !defined(PT_MATTE)
+  float3 haze_matte_share = 1.f;
+  float3 haze_shine_share = 0.f;
 #endif
   [loop]
   while (ctx.GetBounceDepth() <= ctx.GetMaxPathBounce()) {
@@ -858,6 +1129,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
     ctx.SetBrdfRaySample(ray_sample);
     const bool mirrored = ray_sample.properties.IsDelta();
+    // From the first draw on, as long as every one is a mirror's: PSRUtils.hlsli:157-191.
+    if (user_data.psr.enabled) user_data.psr.active = mirrored && (primary || user_data.psr.active);
     // A mirror's path may go on for one bounce more.
     // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:86-98.
     if (mirrored && initial && PT_MIRROR_BOUNCES > 0u) {
@@ -865,7 +1138,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       ctx.SetMaxRcVertexLengthIfUnset((uint16_t)(ctx.GetRcVertexLength() + 1u));
     }
     // A primary surface whose base colour is 0 has no lobe and no path, but its first ray's sky all the same (own_sky:
-    // PathTraceTexel's estimator at every surface). [OURS] 35.
+    // PathTraceTexel's estimator at every surface). [OURS OP-007] 35. Traced in the frames without own_sky (PT_SKY_READ) too: its length is
+    // the shine's distance (rt_pt_initial.hlsl specular_hit_distance), a guide of Ray Reconstruction.
     bool sky_only = primary && initial && !shiny && !any(from.albedo > 0.f);
     if (!sky_only && !ctx.ValidContinuationRayBrdfOverPdf()) break;
     if (shiny) {
@@ -901,7 +1175,13 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     ray.Origin = (dot(ray_sample.outDirection, from.normal) < 0.f) ? from.behind : from.origin;
     ray.Direction = ray_sample.outDirection;
     ray.TMin = 0.f;
-    ray.TMax = PT_REACH;
+#if defined(MUTANT_MIRROR_PLAYER_RANGE)
+    ray.TMax = PT_REACH;  // tests only: the mirrored ray too
+#else
+    // The player's Range is how far light travels, not how far a mirror shows: its ray goes as far as the hybrid's (rt_path.hlsli).
+    // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/GlassPass.hlsl:119-122 (the mirrored ray's own end).
+    ray.TMax = mirrored ? max(PT_REACH, 1.0e4f) : PT_REACH;
+#endif
 #if defined(PT_LAB_IDENTITY)
     if (initial) pt_drawn_rays[min((uint)ctx.GetBounceDepth(), 15u)] = ray.Direction;
 #endif
@@ -920,9 +1200,13 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+#if defined(RT_HIT_MATERIALS)
+    cone = ScatteredCone(cone, mirrored ? 1e30f : ray_sample.outPdf, 1.f, 1.f);
+    if (hit) ConeReaches(query.CommittedRayT(), cone);
+#endif
     // Path-Traced Ambient's own sky (own_sky, read by the next frame's surfaces the screen shows): the first ray's, blocked
     // within FirstRange as PathTraceTexel's rays, whatever this path's rays go on to meet. A replay adds none.
-    if (primary && initial && (!hit || query.CommittedRayT() > FirstRange())) {
+    if (PT_SKY_READ && primary && initial && (!hit || query.CommittedRayT() > FirstRange())) {
       float3 first_sky;
       EscapedSky(1.f, 0u, ray.Origin, ray.Direction, FirstRange(), SkyCalibration(from.normal), from.normal, KeptShade(), first_sky);
       // It is a plain cosine mean: a shiny primary's draw is weighed back to that, a mirror's is none of its directions.
@@ -948,17 +1232,16 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       payload.hit_distance = query.CommittedRayT();
     }
     if (primary && !sharp) {
-      // [OURS] 30, until R-2381's eye at 0: the primary's segment runs from its surface point (RAB_GetSurfaceWorldPos) to
-      // the hit, with that direction's lobe density (a cosine lobe's base colour / pdf is the same in every direction, so
-      // the throughput keeps its factor; a shiny primary's is not, and is multiplied below). Reason: its rays leave SurfaceOffset off the depth buffer's point, millimetres to
-      // decimetres, so with the traced ray's own start the shift's Jacobian and reconnection, which start at the surface
-      // point (HybridShift.hlsli:80-111), would differ from the initial path's by about offset / distance, and the shift
-      // onto a path's own surface would not return the path. The break fires only at a degenerate segment: a hit behind
-      // the surface's plane, from a start moved toward the camera at an edge pixel.
+      // The primary's segment runs from where its ray left (RAB_GetSurfaceWorldPos, the place the shift's Jacobian and joint start at too:
+      // HybridShift.hlsli:80-111) to the hit's own point, made again from the triangle: the traced ray to its last bits, with that
+      // direction's lobe density (a shiny primary's throughput is multiplied below).
       RayDesc segment = ray;
       segment.Origin = RAB_GetSurfaceWorldPos(from);
       if (hit) {
-        payload.hit_distance = distance(surface_point.position, PT_LEAVING_PLACE(from));
+        // precise: the kernels with and without the shine's code (PT_MATTE) give the same bits. Not `origin` itself: that turns the
+        // moves' last bits in one of the two (test\tw_rt_pt part shine).
+        precise const float3 to_hit = surface_point.position - PT_LEAVING_PLACE(from);
+        payload.hit_distance = length(to_hit);
 #if defined(PT_NRD)
         // The denoiser's distance: the pixel's own first ray's, of the first path whose first ray met something (spec:rtxdi@fdbd9b3:Samples/
         // FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:167-170, :220-223); the reuse rewrites it only behind a mirror (:88-91;
@@ -969,7 +1252,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         if (initial && user_data.nrd_distance == PT_NRD_FAR) user_data.nrd_distance = payload.hit_distance;
 #endif
 #endif
-        segment.Direction = (surface_point.position - PT_LEAVING_PLACE(from)) / max(payload.hit_distance, 1e-6f);
+        segment.Direction = to_hit / max(payload.hit_distance, 1e-6f);
         ray_sample.outDirection = segment.Direction;
         if (shiny) {
           PtWeigh(from, ray_sample);
@@ -994,6 +1277,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
     ctx.SetTraceResult(payload);
     if (!hit) {
+#if defined(MUTANT_PSR_SKY_RECORD)
+      user_data.psr.recorded = user_data.psr.enabled && user_data.psr.active;  // tests only
+#endif
       ctx.RecordPathRadianceMiss(random.initialRandomSamplerState);
 #if defined(PATH_PROBE)
       if (ProbeFurnace()) {
@@ -1017,7 +1303,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         float3 matte_sky;
         PtSkies(from, ray.Direction, matte_sky, sky);
         if (mirrored) {
-          if (PT_DIRECT_SKY) sky = EnvironmentLight(ray.Direction);
+          if (PT_DIRECT_SKY) sky = SkyThroughFog(PT_LEAVING_PLACE(from), ray.Direction, primary);
         } else {
           const PtShares shares = PtSharesOf(from, PtLobesOf(from), ray.Direction);
           const float3 both = shares.matte + shares.shine;
@@ -1026,6 +1312,31 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       } else {
         open = EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky);
       }
+      sky *= suffix_left;
+#if (defined(PT_NRD) || (defined(PT_INITIAL_PASS) && !defined(PT_MATTE))) && !defined(MUTANT_GRASS_FAR)
+      // Grass stopped the first ray (FirstSkyOpen), so the denoiser hears how far that grass is, as of the ambient light's rays
+      // (rt_trace.cs_6_5.hlsl); until every ray meets grass (OP-267) [NV: NRD 8f54396 README.md:513 "`hitT` must approach `0` at contact
+      // points", :516; DLSS-RR Integration Guide 310.9.16 3.4.9: "distance between the Specular Ray Origin and Hit Point", 65504 is the sky's].
+#if defined(PT_NRD)
+#define NRD_ASKS (!mirrored && user_data.nrd_distance == PT_NRD_FAR)
+#else
+#define NRD_ASKS false
+#endif
+      if (primary && initial && !open && (NRD_ASKS || PT_SHINE_ON)) {
+        RayDesc grass_ray = ray;
+        grass_ray.TMax = min(ray.TMax, GRASS_AMBIENT_RANGE);
+        TRACE_NEAREST(grass_query, grass_ray, GRASS_STILL)
+        if (grass_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+#if !defined(MUTANT_GRASS_FAR_SHINE)  // tests only: Ray Reconstruction hears the sky's
+          user_data.first_distance = grass_query.CommittedRayT();
+#endif
+#if defined(PT_NRD)
+          if (NRD_ASKS) user_data.nrd_distance = grass_query.CommittedRayT();
+#endif
+        }
+      }
+#undef NRD_ASKS
+#endif
       if (open && any(sky > 0.f)) {
 #if defined(PT_BODY_POINTS)
         if (ctx.RecordEnvironmentMapLightSample(sky, from, random.initialRandomSamplerState)) {
@@ -1048,9 +1359,68 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       }
       break;
     }
-#if defined(CONTROL_CONTACT_SHADE)
-    if (primary) ctx.MultiplyPathThroughput(ContactShade(distance(surface_point.position, from.origin)));
+    // The haze on this part: its own light with the path's weight so far, then all behind it dims [NV: dx12_forest_ray_tracing
+    // raytrace_beauty_gi.rgen.hlsl:1191-1206]. Between the shift's own two points, as RAB_GetPTSampleTargetPdfForSurface asks it.
+    if ((path_flags & PATH_REFLECT_FOG) != 0u) {
+      const FogOnWay fog = FogBetween(PT_LEAVING_PLACE(from), surface_point.position, primary);
+      if (initial) {
+        const float3 own = ctx.GetPathThroughput() * suffix_left * fog.light;
+#if defined(PT_MATTE)
+        user_data.haze_matte += own;
+#else
+        if (primary) PtHazeShares(from, ray_sample.outDirection, mirrored, haze_matte_share, haze_shine_share);
+        user_data.haze_matte += own * haze_matte_share;
+        user_data.haze_shine += own * haze_shine_share;
 #endif
+      }
+      // Up to the kept point the dimming is the pixel's own and never stored; past it, it belongs to the light the reservoir keeps. A
+      // replay walks only parts before the kept point, and its context answers 0 for that point's length [NV: RTXDI-Library
+      // Include\Rtxdi\PT\HybridShiftPathTracerContext.hlsli:240-258, :329-332, :415-418]: always the pixel's own.
+      if (initial && ctx.GetRcVertexLength() < ctx.GetBounceDepth()) {
+        suffix_left *= fog.left;
+      } else {
+        ctx.MultiplyPathThroughput(fog.left);
+      }
+    }
+    // The hit is read behind the primary's own draw and the miss, so that only what the path still asks for is held over the read: NVIDIA's
+    // order, the trace's result kept, the miss left, then the surface loaded and the record made. A mirror's first draw is sharp: nothing between ends it.
+    // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:526-548, :382, :263.
+    float3 sharp_colour = 0.f;
+#if defined(RT_HIT_MATERIALS)
+    HitMaterial material = (HitMaterial)0;  // a value before the branch: dxc carries the last one round the loop (R-1952)
+#endif
+    // What a sharp first ray meets is seen: the screen's colour where the screen shows that face [OURS OP-003: until R-2386 reads the hit's
+    // texture as NVIDIA does], else, as everywhere, a cell's.
+#if defined(RT_HIT_MATERIALS)
+    // Not at the initial path's last hit, which lights nothing (below), but for the mirror's record.
+    [branch] if (!(initial && ctx.GetBounceDepth() == ctx.GetMaxPathBounce()) || (user_data.psr.enabled && user_data.psr.active)) {
+      material = READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
+    }
+    sharp_colour = material.surface.base_colour;
+#else
+    if (sharp) sharp_colour = HitColour(surface_point.position, surface_point.face_normal);
+#endif
+    if (user_data.psr.enabled && user_data.psr.active) {
+      // As soon as the hit is known, whether the path goes on or not: the record is the pixel's picture, not the path's.
+      // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:208-246, called while the hit is loaded
+      // (RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:263).
+      user_data.psr.length += payload.hit_distance;
+      user_data.psr.mirror = mul(user_data.psr.mirror, float3x3(float3(1.f, 0.f, 0.f) - 2.f * from.normal.x * from.normal,
+                                                                float3(0.f, 1.f, 0.f) - 2.f * from.normal.y * from.normal,
+                                                                float3(0.f, 0.f, 1.f) - 2.f * from.normal.z * from.normal));
+      user_data.psr.normal = mul(user_data.psr.mirror, SHADING_NORMAL(surface_point.face_normal));
+      // A path's surfaces are matte until R-2386's materials: their own roughness and RrSpecularAlbedo(F0, roughness, dot(normal, view))
+      // come here with them, and no Russian roulette while `active` (RAB_PathTracer.hlsli:64-67, :474).
+      user_data.psr.roughness = 1.f;
+      user_data.psr.specular_albedo = 0u;
+#if defined(MUTANT_PSR_OWN_COLOUR)
+      const uint3 colour = uint3(saturate(from.albedo) * float3(2047.f, 2047.f, 1023.f) + 0.5f);  // tests only: the mirror's own
+#else
+      const uint3 colour = uint3(saturate(sharp_colour) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
+#endif
+      user_data.psr.albedo = colour.r | (colour.g << 11) | (colour.b << 22);
+      user_data.psr.recorded = true;
+    }
     // The initial path's last ray brings only a sky: its context takes no light vertex past the last bounce
     // (InitialSamplingPathTracerContext.hlsli:203), and no next ray starts at its hit.
     if (initial && ctx.GetBounceDepth() == ctx.GetMaxPathBounce()) break;
@@ -1070,8 +1440,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.origin = LeavingOrigin(surface_point.position, surface_point.face_normal, 10.f * surface_point.error_scale);
     surface.behind = LeavingOrigin(surface_point.position, -surface_point.face_normal, 10.f * surface_point.error_scale);
 #endif
-    // The triangle's own normal for both, as PathRadiance's hits (R-2365).
-    surface.normal = surface_point.face_normal;
+    // The triangle's own normal for both, as PathRadiance's hits (R-2365), but where the hit has a material: its shading normal, turned to the
+    // ray, beside the triangle's [NV: RTXDI FullSample RtxdiApplicationBridge\PathTracer\RAB_PathTracer.hlsli:238-255].
+    surface.normal = SHADING_NORMAL(surface_point.face_normal);
     surface.face_normal = surface_point.face_normal;
     surface.view_direction = -ctx.GetContinuationRay().Direction;
 #if defined(PATH_PROBE)
@@ -1081,7 +1452,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       surface.albedo = FurnaceAlbedo();
       ctx.RecordPathIntersection(surface);
       if (ctx.IsPathTerminated()) break;
-      if (ctx.ShouldSampleEmissiveSurfaces()) ctx.RecordEmissiveLightSample(surface.albedo, from, random.initialRandomSamplerState);
+      if (ctx.ShouldSampleEmissiveSurfaces()) ctx.RecordEmissiveLightSample(surface.albedo * suffix_left, from, random.initialRandomSamplerState);
       // The last furnace surface one below the module's maxBounceDepth (the initial context's: the unit rule's
       // mapping, which MUTANT_BRIDGE_DEPTH_M1 shortens): N = PATH_BOUNCES + 1 surfaces, PathRadiance's.
       // A replay ends at the surface its path did.
@@ -1092,9 +1463,13 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
 #endif
     surface.transmittance = SurfaceTransmittance(SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16);
-    // What a sharp first ray meets is seen: the screen's colour where the screen shows that face [OURS OP-003: until R-2386 reads the hit's
-    // texture as NVIDIA does], else, as everywhere, a cell's.
-    surface.albedo = sharp ? HitColour(surface.position, surface.normal) : HitAlbedo(surface.position, surface.normal);
+#if defined(RT_HIT_MATERIALS)
+    // The base colour whole and no shine, as the hybrid's hits have them, until a hit's draw knows the shine too (PtShines asks any surface's
+    // specular_f0, while a path's surface draws by its cosine alone).
+    surface.albedo = material.surface.base_colour;
+#else
+    surface.albedo = sharp ? sharp_colour : HitAlbedo(surface.position, surface.normal);
+#endif
 #if defined(PT_BODY_POINTS)
     if (initial) {
       const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
@@ -1108,6 +1483,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       } else if (query.CommittedGeometryIndex() < PT_BODY_GEOMETRIES) {
         surface.body = uint4(query.CommittedInstanceIndex(), records[record].y + query.CommittedPrimitiveIndex() - records[query.CommittedInstanceID()].y, barycentrics,
                              w | (query.CommittedGeometryIndex() << 8));
+        // A geometry whose triangles lie before its instance's first has no number in the mesh (below 0, the top bits are the draw's):
+        // the point stays a place in the world.
+        if ((surface.body.y >> 28) != 0u) surface.body = 0u;
       }
 #else
       } else if (PT_BODY_POINTS == 2 || query.CommittedInstanceIndex() >= body_map.Load(BODY_MAP_FIRST_PLACED)) {
@@ -1123,46 +1501,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // The context's copy, its normal normalized once more: the surface a shift reads back for the same light.
       // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:407.
       surface = ctx.GetIntersectionSurface();
-      PtSampleLight(ctx, surface, PT_SUN_LIGHT, 0u, 1.f, random.initialRandomSamplerState);
-      // The local lights at every surface, wherever the trace has their list (FullSample's NEE draws from every light of its
-      // scene: RAB_PathTracer.hlsli:305-321, :345-376). Not UnseenLocalLights: it leaves them out where the light of the screen
-      // answers for the surface once it is seen, and no path here takes the screen's light.
-      // TORCH_REGIR's pick (its ReGIR cell built on the coherent sampler, as FullSample's NEE: :355 passes
-      // initialCoherentRandomSamplerState as RTXDI_SampleLightsForSurface's tile sampler), else LOCAL_LIGHT_PICKS picks among
-      // the first 32, each 1 / LOCAL_LIGHT_PICKS of its light; a light's odds the inverse of its factor. (b4's first 32 are the
-      // list's own only while it is filled from b4: with Torch and Fire Lights "All" the host builds the cells for this module.)
-#if defined(MUTANT_LAMPS_BY_ROW)
-      if (UnseenLocalLights()) {  // tests only: none with Path-Traced Ambient on and Torch Light in Path-Traced GI off
-#else
-      if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) {
+      PtPickLight(ctx, surface, suffix_left,
+#if PT_BODY_POINTS == 3
+                  path_numbers,
 #endif
-        const uint picks = TORCH_REGIR ? 1u : LOCAL_LIGHT_PICKS;
-        [loop]
-        for (uint pick_number = 0u; pick_number < picks; ++pick_number) {
-          LightPick pick;
-          float factor = 0.f;
-          // The points of the real torches: a sampler of their own, started from the picks', which it leaves where it is.
-          const RTXDI_RandomSamplerState picks_rng = random.initialRandomSamplerState;
-          RTXDI_RandomSamplerState point_rng =
-              RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(uint4(picks_rng.seed, picks_rng.index, LIGHT_POINT_KIND_SHIFT, 0u)).y, 0u);
-          if (TORCH_REGIR) {
-            const RabRegirSurface at = {surface.origin, surface.normal};
-            const RTXDI_LocalLightSelectionContext cell = RTXDI_InitializeLocalLightSelectionContextReGIRRIS(
-                random.initialCoherentRandomSamplerState, RegirLights(), RegirLightTiles(), regir, at);
-            pick = PickTorchLight(cell, surface.origin, surface.normal, random.initialRandomSamplerState, point_rng);
-            factor = pick.weight;
-          } else {
-            float total;
-            pick = PickLocalLight(surface.origin, surface.normal, RTXDI_GetNextRandom(random.initialRandomSamplerState), total);
-            if (pick.weight > 0.f) factor = total / (pick.weight * (float)LOCAL_LIGHT_PICKS);
-            if (LightReal(pick.index)) pick.uv = TorchPointWord(point_rng);  // picked by its centre's light, lit from this point
-#if defined(MUTANT_LIGHT_FACTOR)
-            factor *= (float)LOCAL_LIGHT_PICKS;  // tests only: each pick counted as the only one
-#endif
-          }
-          if (factor > 0.f) PtSampleLight(ctx, surface, pick.index, pick.uv, factor, random.initialRandomSamplerState);
-        }
-      }
+                  random.initialRandomSamplerState, random.initialCoherentRandomSamplerState);
     }
     ctx.IncreaseBounceDepth();
   }
@@ -1182,6 +1525,39 @@ bool PtEndsInSky(RTXDI_PTReservoir reservoir) {
 float PtMovedDistance(RAB_Surface surface, RTXDI_PTReservoir reservoir, RAB_PathTracerUserData user_data) {
   if (reservoir.rcVertexLength != 2u) return user_data.first_distance;
   return PtEndsInSky(reservoir) ? SKY_HIT_DISTANCE : distance(EyePlace(reservoir.translatedWorldPosition), PT_LEAVING_PLACE(surface));
+}
+
+// Where the pixel's picture was last frame: a mirror's is what it shows (PtPictureStands), else the surface's own.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/TemporalResampling.hlsl:35-42, ComputeSmoothedDuplicationMap.hlsl:48.
+float3 PtShownMotion(uint2 pixel, RAB_Surface surface) {
+#if defined(MUTANT_PSR_SEARCH_BY_DRAW)
+  if (PtPsrStands(pixel)) return pt_psr_motion[pixel].xyz;  // tests only: FullSample's, every record
+#elif !defined(MUTANT_PSR_SEARCH_NEVER)
+  if (PtPictureStands(pixel, surface)) return pt_psr_motion[pixel].xyz;
+#endif
+  return PtMotion(pixel, surface.position, surface.view_depth);
+}
+
+// A path's record into the planes, for the pixel whose surface is `surface`, and Ray Reconstruction's hit distance with it: the whole way
+// from the surface the depth shows. `stands`: the pixel has this frame's record already, whose motion and depth stay. FullSample takes both
+// from the initial pass alone, and so does this one wherever that pass left them [OURS OP-440: a later pass gives them where none did,
+// for they share the texel of the stamp]. What moves by itself behind a mirror counts as standing still until the bodies' table says where it was.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:193-206, :229-240, :284-327; the hit distance: DLSS-RR
+// Integration Guide 3.4.9 (FullSample hands none over).
+void PtStorePsr(uint2 pixel, RAB_Surface surface, PtPsr psr, bool stands) {
+  pt_psr_normal[pixel] = float4(psr.normal, psr.roughness);
+  pt_psr_albedo[pixel] = psr.albedo;
+  pt_psr_specular[pixel] = psr.specular_albedo;
+  specular_hit_distance[pixel] = psr.length;
+#if defined(MUTANT_PSR_STANDS_NEVER)
+  stands = false;  // tests only
+#endif
+  if (stands) return;
+  const float3 picture = surface.position - psr.length * surface.view_direction;
+  const float view_depth = ClipOf(picture, view_projection).w;
+  const float4 clip = ClipOf(picture, previous_view_projection);
+  pt_psr_depth[pixel] = view_depth;
+  pt_psr_motion[pixel] = float4((clip.w > 0.f) ? PtCameraMotion(picture, clip.w, view_depth) : 0.f, PT_PSR_STAMP);
 }
 
 #else

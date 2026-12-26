@@ -531,12 +531,16 @@ inline uint64_t Hash(std::span<const uint8_t> code) {
   return hash;
 }
 
-// SV_PrimitiveID for the rest of this device.
+// SV_PrimitiveID for the rest of this device. A round's work that is still running goes at a later Step (object_motion.hpp FreeObjects says why).
 inline void Stop(std::string_view reason) {
   if (state.phase == Phase::STOPPED) return;
   state.phase = Phase::STOPPED;
   state.stopped_by = reason;
-  state.work.reset();
+  if (state.work && !state.work->done.load()) {
+    state.work->cancelled = true;
+  } else {
+    state.work.reset();
+  }
   state.check = {};
   renodx::utils::log::i("[Total War] The soldiers' triangle numbers: SV_PrimitiveID, not NVIDIA's fast geometry shader (", state.stopped_by, ").");
 }
@@ -669,7 +673,12 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* context) {
     for (const uint64_t parts : internal::KNOWN_PARTS) state.patterns.push_back({.parts = parts});
   }
 
-  if (state.phase == Phase::STOPPED) return;
+  if (state.phase == Phase::STOPPED) {
+    if (state.work && state.work->done.load()) {
+      state.work.reset();
+    }
+    return;
+  }
   if (internal::mark.lost.load()) {
     internal::Stop("a device was lost in this process");
     return;

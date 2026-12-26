@@ -4,7 +4,9 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # The card run takes a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket). -NoLock: the caller already holds the GPU lock.
-param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock)
+# -Fault: one place of the helper's lines changed ($faults below), the reset's lines alone, no card: exactly the lines named there fail.
+# -CompileOnly / -NoCompile: the program alone (in a build slot), then the run.
+param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [ValidateSet('', 'no_row', 'not_kept')][string]$Fault = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_ao_half'
@@ -12,33 +14,66 @@ if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 # Test programs only in the maintainer's excluded folder, one a worktree: two lanes may build this test at once.
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_ao_half'
 $testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
+if ($Fault) { $testBuild = "${testBuild}_$Fault" }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+$faults = @{
+  # The Denoiser row not compared.
+  no_row = @{ Name = 'host_types'; Changes = @(@('(?m)^  bool nrd = false;.*\n', ''), @(', \.nrd = nrd', ''))
+              Fails = @('all pairs', 'the Denoiser row, no rays'' AO', 'the Denoiser row, the rays'' AO at Half') }
+  # A reset no upscale took yet is lost.
+  not_kept = @{ Name = 'main_change'; Changes = @(, @('ao_denoiser_reset \|\| ', '')); Fails = @('the upscaler''s') }
+}
 
 # Not seen: a line the helper adds behind a cut-out piece (or between two), which would change the rule after it.
 # The helper's own lines, from the line that starts with From to the first one after it that ends with To; each From once.
-$source = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\dlaa_helper\rt_d3d12.hpp')).Replace("`r`n", "`n")
+$helper = @{}
+foreach ($file in 'rt_d3d12.hpp', 'main.cpp') {
+  $helper[$file] = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\twattila\dlaa_helper\$file")).Replace("`r`n", "`n")
+}
 $slices = @(
-  @{ Name = 'host_types'; From = 'enum class AoDenoiser : uint8_t {'; To = 'return {.denoiser = denoiser, .reconstructed = reconstructed};'; End = "`n}" }
+  @{ Name = 'host_types'; From = 'enum class AoDenoiser : uint8_t {'; To = 'return {.denoiser = denoiser, .reconstructed = reconstructed, .nrd = nrd};'; End = "`n}" }
   @{ Name = 'host_bits'; From = '  static constexpr uint32_t AO_FORM_HISTORY = 1;'; To = 'AO_FORM_TRUTH = 16;' }
   @{ Name = 'host_eye'; From = '  std::array<float, 16> EyeRows(std::span<const float, 16> sent) const {'; To = '    return rows;'; End = "`n  }" }
   @{ Name = 'host_reset'; From = '    const AoDenoising ao_denoising = AoDenoisingOf(shared, rrg_shows);'; To = 'const bool denoisers_restart = ao_denoiser_changed || cut;' }
   @{ Name = 'host_history'; From = '          const std::array<uint32_t, 2> trace_size = {shared.rt_width, shared.rt_height};'; To = 'RigidView(ao_half_view_projection_.data());' }
   @{ Name = 'host_constants'; From = '          const uint32_t half_width = (shared.rt_width + 1) / 2;'; To = 'AO_FORM_TRUTH : 0u);' }
   @{ Name = 'host_kept'; From = "            ao_half_frame_ = frame;"; To = 'ao_half_parity_ ^= 1u;' }
+  @{ Name = 'main_change'; File = 'main.cpp'; From = '        // One not taken yet stays (a frame traced and not upscaled).'; To = 'ao_denoising = asked;' }
+  @{ Name = 'main_take'; File = 'main.cpp'; From = '    const bool denoiser_changed = std::exchange('; To = 'false);' }
 )
 foreach ($slice in $slices) {
+  $file = if ($slice.File) { $slice.File } else { 'rt_d3d12.hpp' }
+  $source = $helper[$file]
   $first = $source.IndexOf("`n" + $slice.From)
-  if ($first -lt 0 -or $source.IndexOf("`n" + $slice.From, $first + 1) -ge 0) { throw "rt_d3d12.hpp: '$($slice.From.Trim())' is not there once: the test must follow the helper" }
+  if ($first -lt 0 -or $source.IndexOf("`n" + $slice.From, $first + 1) -ge 0) { throw "${file}: '$($slice.From.Trim())' is not there once: the test must follow the helper" }
   $last = $source.IndexOf($slice.To, $first)
-  if ($last -lt 0 -or $last - $first -gt 4000) { throw "rt_d3d12.hpp: '$($slice.To)' does not follow '$($slice.From.Trim())'" }
+  if ($last -lt 0 -or $last - $first -gt 4000) { throw "${file}: '$($slice.To)' does not follow '$($slice.From.Trim())'" }
   $text = $source.Substring($first + 1, $last + $slice.To.Length - $first - 1) + $slice.End + "`n"
+  if ($Fault -and $faults[$Fault].Name -eq $slice.Name) {
+    foreach ($change in $faults[$Fault].Changes) {
+      if ([regex]::Matches($text, $change[0]).Count -ne 1) { throw "The fault '$Fault': its place in $file" }
+      $text = [regex]::Replace($text, $change[0], $change[1])
+    }
+  }
   [IO.File]::WriteAllText((Join-Path $testBuild "$($slice.Name).inc"), $text)
 }
 
 Set-Location -LiteralPath $testBuild
+if (-not $NoCompile) {
 # clang-cl finds Visual Studio and the Windows SDK by itself (the developer shell once hung here on a busy PC).
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /I $testBuild "$testRoot\tests.cpp" /Fe:rt_ao_half.exe /link d3d12.lib dxgi.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'RT AO half test compile failed' }
+}
+if ($CompileOnly) { exit 0 }
+if ($Fault) {
+  $lines = @(& (Join-Path $testBuild 'rt_ao_half.exe') rules)
+  $lines
+  $failed = @($lines -match '^FAIL')
+  $missed = @($faults[$Fault].Fails | Where-Object { -not ($failed -match "^FAIL reset: $_") })
+  if ($missed.Count -ne 0 -or $failed.Count -ne $faults[$Fault].Fails.Count) { throw "The fault '$Fault' did not fail exactly its lines" }
+  "The fault '$Fault' was seen: $($failed.Count) lines, no other"
+  exit 0
+}
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {

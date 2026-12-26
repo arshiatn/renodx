@@ -43,6 +43,7 @@
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/reflex.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "./bloom.hpp"
 #include "./dlaa.hpp"
 #include "./fog.hpp"
@@ -1354,7 +1355,13 @@ bool AttachAddon() {
   // GT-VBGI joins Global Illumination: presets that had it off keep it off (SettingsRevision 2).
   talesofarise::ue_light_bounce::KeepSavedGiOff(2);
   twattila::display_peak::LoadOwner();
-  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr, &twattila::display_peak::OnPresetChanged);
+  // Preset Off: the game's own HDR picture (Rendering Mode Off).
+  renodx::utils::settings::preset_off_tooltip = "Off: the game's own HDR picture. The graphics rows stay as you set them.";
+  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, [] {
+    ApplyResetPreset();
+    renodx::utils::settings::UpdateSettings({{"tonemap_type", 0.f}});
+  }, &twattila::display_peak::OnPresetChanged);
+  twattila::reshade_addons::TurnOffOnce();
   twattila::test_hooks::Install(&settings, true, "[Divinity 2]");
   // A ray tracing row on at launch: its scene's shaders kept from the start (Specular Occlusion alone is none:
   // rt_scene::SettingsOf drops it).

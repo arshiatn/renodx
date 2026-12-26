@@ -6,15 +6,26 @@
 // the chain's target stays), the default HDR outputs (Auto HDR10, scRGB only where chosen: R-354, ATN 12-08) and Ryse's
 // configuration (HDR10 with its frame generation or Auto, scRGB where chosen without it).
 // Then Follow, the running chain's output (R-475), on a scripted Windows: each PASS line names its rows.
+// Preset Off: Configure's SDR look and its rows at the game's own (preset_off_rows), also after a detach and attach, unless
+// the add-on hands settings::Use its own; the graphics rows as they were. The same in every add-on's addon.cpp, read as text
+// under <src root>: a look before Use, no graphics key in it (CONTROL: without the look, or with a graphics key, it is named).
+// tests.exe [control | <src root>].
 // A fake ReShade.ini, the real settings code, restarts between steps. `control`: the first start with Windows HDR on leaves no "off" mark; its sequence must then fail.
+#define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table (settings::Use's overlay)
+
 #include <windows.h>
+#include <deps/imgui/imgui.h>
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -57,6 +68,8 @@ static float tonemapper = 0.f;
 static float bloom = 0.f;
 static float video_autohdr = 0.f;
 static float peak = 0.f;
+static float video_repair = 0.f;
+static float traced_shadows = 0.f;
 static int sdr_applied = 0;
 static int recommended_applied = 0;
 
@@ -65,6 +78,8 @@ static settings::Settings rows = {
     new settings::Setting{.key = "bloom", .binding = &bloom, .default_value = 1.f, .max = 2.f},
     new settings::Setting{.key = "video_autohdr", .binding = &video_autohdr, .default_value = 0.f, .max = 1.f},
     new settings::Setting{.key = "peak", .binding = &peak, .default_value = 400.f, .max = 10000.f},
+    new settings::Setting{.key = "video_repair", .binding = &video_repair, .default_value = 1.f, .max = 1.f},
+    new settings::Setting{.key = "RayTracedSunShadows", .binding = &traced_shadows, .default_value = 0.f, .max = 1.f},
     new settings::Setting{.key = "SwapChainEncoding", .value_type = settings::SettingValueType::INTEGER, .default_value = 3.f, .labels = {"HDR10", "scRGB", "SDR", "Auto"}, .is_global = true},
 };
 
@@ -100,6 +115,7 @@ static void Start(int output_setting = output::AUTO, const char* first_start_key
       .recommended_preset = &RecommendedPreset,
       .game_owned_output = game_owned_output,
       .peak_key = peak_key,
+      .preset_off_rows = {{"video_repair", 0.f}},
   });
 }
 
@@ -152,7 +168,7 @@ static int SdrFirstStart() {
   CHECK(recommended_applied == 1 && sdr_applied == 1);
   CHECK(tonemapper == 3.f && Saved("tonemapper") == "3" && Saved("bloom") == "0.35");
   CHECK(State().starts_with("hdr "));
-  CHECK(last_log.find("the Recommended preset applied") != std::string::npos);
+  CHECK(last_log.find("the HDR preset applied") != std::string::npos);
 
   Start();
   output::Decide(HDR_ON);
@@ -1292,6 +1308,180 @@ static int FollowOff() {
   return 0;
 }
 
+// The player picks preset Off (settings.hpp's overlay).
+static void PresetOff() {
+  settings::preset_index = 0;
+  for (const auto& callback : settings::on_preset_off_callbacks) callback();
+}
+
+static int PresetOffLook() {
+  Fresh();
+  settings::default_on_preset_off = nullptr;
+  // An add-on without an SDR look (Configure never called, or none named): Off changes nothing.
+  settings::Use(DLL_PROCESS_ATTACH, &rows, nullptr);
+  PresetOff();
+  CHECK(settings::on_preset_off_callbacks.empty() && sdr_applied == 0);
+  settings::Use(DLL_PROCESS_DETACH, &rows, nullptr);
+
+  settings::settings = &rows;
+  settings::preset_index = 1;
+  Start();
+  settings::Use(DLL_PROCESS_ATTACH, &rows, nullptr);
+  PlayerSets("tonemapper", 3.f);
+  PlayerSets("bloom", 0.5f);
+  PlayerSets("RayTracedSunShadows", 1.f);
+  PresetOff();
+  CHECK(sdr_applied == 1 && tonemapper == 0.f && bloom == 1.f && video_repair == 0.f);
+  CHECK(traced_shadows == 1.f);
+  CHECK(settings::preset_off_tooltip.starts_with("Off: "));
+  // Nothing of it is saved: the player's preset comes back.
+  CHECK(Saved("tonemapper") == "3" && Saved("bloom") == "0.5");
+  settings::preset_index = 1;
+  settings::LoadSettings(settings::global_name + "-preset1");
+  CHECK(tonemapper == 3.f && bloom == 0.5f && video_repair == 1.f);
+
+  // Detached and attached again in the same process: the add-on's `configured` skips a second Configure.
+  settings::Use(DLL_PROCESS_DETACH, &rows, nullptr);
+  settings::Use(DLL_PROCESS_ATTACH, &rows, nullptr);
+  PresetOff();
+  CHECK(sdr_applied == 2 && tonemapper == 0.f);
+  settings::Use(DLL_PROCESS_DETACH, &rows, nullptr);
+
+  // The add-on's own function wins (Rome II, Thrones).
+  settings::Use(DLL_PROCESS_ATTACH, &rows, &RecommendedPreset);
+  PresetOff();
+  CHECK(sdr_applied == 2 && recommended_applied == 1);
+  settings::Use(DLL_PROCESS_DETACH, &rows, nullptr);
+  settings::settings = &rows;
+  settings::preset_index = 1;
+  std::printf("PASS preset Off: the SDR look once, unsaved, again after a new attach; the add-on's own function wins\n");
+  return 0;
+}
+
+constexpr std::string_view USE = "settings::Use(DLL_PROCESS_ATTACH, &settings, ";
+constexpr std::string_view LOOK = ".first_start_without_hdr = ";
+
+static std::string ReadText(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  std::string text;
+  for (std::string line; std::getline(file, line);) {
+    if (line.ends_with('\r')) line.pop_back();
+    const size_t first = line.find_first_not_of(" \t\r");
+    if (first == std::string::npos || line.compare(first, 2, "//") == 0) continue;  // rows kept as comments
+    text += line + "\n";
+  }
+  return text;
+}
+
+// The strings between each `before` and the next quote.
+static std::set<std::string> Quoted(const std::string& text, const std::string& before) {
+  std::set<std::string> found;
+  for (size_t at = text.find(before); at != std::string::npos; at = text.find(before, at + 1)) {
+    const size_t start = at + before.size();
+    found.insert(text.substr(start, text.find('"', start) - start));
+  }
+  return found;
+}
+
+// What the player's preset Off runs, as text: the add-on's own function to settings::Use, or Configure's look before that call
+// with preset_off_rows; and every Apply function below it. Empty: Off changes nothing.
+static std::string OffLook(const std::string& addon) {
+  const size_t use = addon.find(USE);
+  if (use == std::string::npos) return "";
+  std::string look;
+  if (addon.compare(use + USE.size(), 7, "nullptr") != 0) {
+    look = addon.substr(use, addon.find("\n  }", use) - use);
+    if (addon.compare(use + USE.size(), 1, "[") != 0) look = addon.substr(use, addon.find('\n', use) - use);
+  } else {
+    const size_t configure = addon.find("output_encoding::Configure({");
+    const size_t attach = addon.find("bool AttachAddon(");
+    if (configure == std::string::npos || addon.find("  ConfigureAddon();", attach) > use) return "";
+    const std::string config = addon.substr(configure, addon.find("});", configure) - configure);
+    const size_t named = config.find(LOOK);
+    if (named == std::string::npos || config.compare(named + LOOK.size(), 7, "nullptr") == 0) return "";
+    look = config.substr(named, config.find('\n', named) - named);
+    if (const size_t rows_at = config.find(".preset_off_rows = "); rows_at != std::string::npos) {
+      look += config.substr(rows_at, config.find('\n', rows_at) - rows_at);
+    }
+  }
+  std::set<std::string> read;
+  for (size_t at = look.find("Apply"); at != std::string::npos; at = look.find("Apply", at + 1)) {
+    const std::string name = look.substr(at, look.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_", at) - at);
+    const size_t body = addon.find("\nvoid " + name + "(");
+    if (body == std::string::npos || !read.insert(name).second) continue;
+    look += addon.substr(body, addon.find("\n}", body) - body);
+  }
+  return look;
+}
+
+// A key of the look whose row stands on a graphics page: one of the shared pages' rows, or the add-on's own in such a section.
+static std::string GraphicsKey(const std::string& look, const std::string& addon, const std::set<std::string>& shared_rows) {
+  for (const std::string& key : Quoted(look, "{\"")) {
+    if (shared_rows.contains(key)) return key;
+    const size_t row = addon.find(".key = \"" + key + "\"");
+    if (row == std::string::npos) continue;
+    const size_t section = addon.find(".section = ", row);
+    const std::string name = addon.substr(section, addon.find('\n', section) - section);
+    // "Game's Graphics" (Divinity 1) holds the game's own shadows and reflections: their value in the look is the game's.
+    if (name.find("_SECTION") != std::string::npos
+        || (name.find("Graphics") != std::string::npos && name.find("\"Game's Graphics\"") == std::string::npos)) return key;
+  }
+  return "";
+}
+
+static int EveryAddonsOffLook(const std::filesystem::path& root) {
+  const std::filesystem::path games = root / "src" / "games";
+  std::set<std::string> shared_rows;
+  for (const char* header : {"feature_settings.hpp", "graphics_page.hpp", "lighting_settings.hpp", "rt_scene.hpp"}) {
+    const std::string text = ReadText(games / "twattila" / header);
+    shared_rows.merge(Quoted(text, ".key = \""));
+    shared_rows.merge(Quoted(text, ".match = \""));
+  }
+  CHECK(shared_rows.contains("RayTracedSunShadows") && shared_rows.contains("AntiAliasingDlssMode") && shared_rows.contains("ssr_quality"));
+  int addons = 0;
+  int by_configure = 0;
+  int failed = 0;
+  for (const auto& folder : std::filesystem::directory_iterator(games)) {
+    const std::string addon = ReadText(folder.path() / "addon.cpp");
+    const std::string name = folder.path().filename().string();
+    if (name != "twattila" && addon.find("/twattila/") == std::string::npos) continue;
+    ++addons;
+    const std::string look = OffLook(addon);
+    const std::string graphics_key = GraphicsKey(look, addon, shared_rows);
+    if (Quoted(look, "{\"").empty()) {
+      std::printf("FAIL preset Off of %s leaves the add-on's picture\n", name.c_str());
+      ++failed;
+      continue;
+    }
+    if (!graphics_key.empty()) {
+      std::printf("FAIL preset Off of %s changes the graphics row %s\n", name.c_str(), graphics_key.c_str());
+      ++failed;
+      continue;
+    }
+    // CONTROL: a graphics key set by the look.
+    std::string with_graphics = addon;
+    size_t body = addon.find("\nvoid ApplySdrPreset(");
+    if (name == "ruse") body = addon.find("\nvoid ApplyDefaultLook(");
+    if (name == "divinity2originalsindefinitive") body = addon.find("\nvoid ApplyResetPreset(");
+    CHECK(body != std::string::npos);
+    with_graphics.insert(addon.find("{\n", body) + 2, "  renodx::utils::settings::UpdateSettings({{\"RayTracedSunShadows\", 0.f}});\n");
+    CHECK(GraphicsKey(OffLook(with_graphics), with_graphics, shared_rows) == "RayTracedSunShadows");
+    // CONTROL: the look taken out of Use, then out of Configure.
+    std::string without = addon;
+    without.insert(without.find(USE) + USE.size(), "nullptr);  // ");
+    if (!OffLook(without).empty()) {
+      ++by_configure;
+      without.insert(without.find(LOOK, without.find("output_encoding::Configure({")) + LOOK.size(), "nullptr,  // ");
+    }
+    CHECK(OffLook(without).empty());
+  }
+  if (failed != 0) return 1;
+  std::printf("PASS preset Off in every add-on: %d looks, %d by Configure, none with a graphics key; CONTROL each is named without its look "
+              "and with a graphics key\n", addons, by_configure);
+  CHECK(addons == 16 && by_configure == 15);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   control = (argc > 1 && std::strcmp(argv[1], "control") == 0);
@@ -1302,7 +1492,7 @@ int main(int argc, char** argv) {
     return result;
   }
   if (SdrFirstStart() != 0 || HdrFirstStart() != 0 || PlayerChanged() != 0 || PeakFollowsDisplay() != 0 || NewerAddon() != 0 || OtherStarts() != 0 || FirstStartKeys() != 0
-      || NotConfigured() != 0 || GameOwnedOutput() != 0 || DefaultHdr() != 0 || RyseConfig() != 0) {
+      || NotConfigured() != 0 || GameOwnedOutput() != 0 || DefaultHdr() != 0 || RyseConfig() != 0 || PresetOffLook() != 0) {
     return 1;
   }
   const int follow_failures = FollowSwitch() + FollowDisplays() + FollowNoAnswer() + FollowRefused() + FollowRefusedAtStart() + FollowOtherChains() + FollowBesideOthers() + FollowToolWindow() + FollowFactory() + FollowQuestions()
@@ -1311,6 +1501,7 @@ int main(int argc, char** argv) {
     std::printf("%d Follow rows failed\n", follow_failures);
     return 1;
   }
+  if (argc > 1 && EveryAddonsOffLook(argv[1]) != 0) return 1;
   std::printf("ALL PASS\n");
   return 0;
 }

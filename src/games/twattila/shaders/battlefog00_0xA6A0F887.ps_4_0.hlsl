@@ -6,6 +6,7 @@
 #define BATTLE_FOG_CURVE_ONLY
 #include "../rt_battle_fog.hlsli"
 #define RT_FOG_SHADE 0.f
+#define TWATTILA_FOG_MARCH
 #endif
 #include "../rt_fog.hlsli"
 #include "../sky_smooth.hlsli"

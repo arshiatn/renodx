@@ -9,7 +9,7 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CAMERA_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CAMERA_HLSLI_
 
-#include "../rr_specular.hlsli"  // ReflectAlphaOf, MIRROR_ROUGHNESS
+#include "../rr_specular.hlsli"  // ReflectAlphaOf, ReflectsAsMirror
 #include "../rt_battle_fog.hlsli"
 
 cbuffer Paths : register(b3) {
@@ -34,7 +34,7 @@ cbuffer Paths : register(b3) {
 // dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-163]: 48 bytes at 184 (rt_d3d12.hpp PathConstants).
   uint sharc_frames;           // frames a voxel's mean holds
   uint sharc_stale_frames;     // a voxel without samples for so many frames goes
-  uint sharc_downscale;        // one update path a block of downscale x downscale render pixels
+  uint sharc_grid;             // the update's grid, one path a block: rt_sharc_host.hpp SharcGridWord
   uint sharc_flags;            // SHARC_* (rt_sharc_bits.h)
   float sharc_too_bright;      // a sample's limit in means of the voxel it is handed to (0: none)
   float sharc_cone_voxels;     // RTXPT's read gate's ray cone in voxels (0: RTX Remix's gate)
@@ -51,10 +51,10 @@ cbuffer Paths : register(b3) {
   // even ones of the number NRD gets), 0: every pixel [NV: RTXDI-Library ReSTIRDI.cpp:257-271, Checkerboard.hlsli:16-26].
   // A reflections request's: the field of the bounce's reservoirs it reuses (REFLECT_REUSE).
   uint bounce_field;
-  uint paths_free_63;
+  uint smoke_store;  // what the smoke on a path's or a reflection's first way finds (rt_smoke_lit.hlsli, rt_d3d12.hpp SmokeStoreWord); 0: no smoke
   // At 256 (rt_d3d12.hpp PathConstants). Every place this frame's shaders read is `place - eye` [NV: NRD-Sample's
   // camera-relative scene, NRDSample.cpp:3925-3926].
-  float4 eye;           // the camera's place this frame (xyz, w 1); 0: the places are from the map's origin
+  float4 eye;           // the camera's place this frame, w UnitsPerMetre's (1 in a battle); 0: the places are from the map's origin
   float4 history_step;  // from last frame's kept places (previous_positions, surface_origins) to this frame's: xyz, w 1; 0: none
   float4 trace_step;    // the same for LastTracePosition's
   float4 jitter;        // how far this frame's picture is moved: xy render pixels (x right, y down), zw pixels x view depth
@@ -67,6 +67,8 @@ cbuffer Paths : register(b3) {
 #endif
 };
 
+static const uint SMOKE_STORE_BOXES = 32u;  // smoke_store: this frame's smoke_scene holds the smoke's cards as boxes (rt_smoke_rays.hlsli)
+
 // A place from the map's origin, the frame of what outlives this one (kept samples, the caches' and the lights' keys) and of
 // heights [NV: NRD-Sample GetGlobalPos]; and one of those from this frame's eye.
 float3 GlobalPlace(float3 place) {
@@ -74,6 +76,12 @@ float3 GlobalPlace(float3 place) {
 }
 float3 EyePlace(float3 place) {
   return (eye.w != 0.f) ? place - eye.xyz : place;
+}
+// The world's units a metre: 1, on a campaign map its scale. A length written in metres is taken x it [NV: dxvk-remix
+// raytrace_args.h:426 metersToWorldUnitScale, geometry_resolver.slangh:3306]; a share of the distance, a step of a number format and
+// what the game itself gives in its units are not.
+static float UnitsPerMetre() {
+  return (eye.w != 0.f) ? eye.w : 1.f;
 }
 
 // The part of a real torch's light the game's fog leaves on its way from `lamp`, the picked point of it, to `place` (both from
@@ -121,6 +129,8 @@ static const uint LIGHTS_LOBE_GUIDE = 16384u;
 static const uint LIGHTS_OCCLUSION_NORMAL = 1u << 25;
 // A reflections request's (every build): water_lobe holds this frame's rivers (dlaa_bridge.h RT_REFLECTION_WATER_LOBE).
 static const uint LIGHTS_WATER_LOBE = 1u << 26;
+// A paths request's (every build): the Rays step's one ray (dlaa_bridge.h RT_RESTIR_ONE_RAY; rt_path.hlsli `roulette_runs`).
+static const uint LIGHTS_ONE_RAY = 1u << 28;
 #if defined(TORCHES_IN_BOUNCE)
 // lights_in_bounce in the TORCHES_IN_BOUNCE builds: its mode (bits 0-1: 1
 // a local light's sample a bounce texel, its light in the bounce; 2 the bounce only theirs, a measurement; 3 Torch and
@@ -239,7 +249,7 @@ bool SeenByLastTrace(float3 world, out uint2 seen_pixel) {
 }
 
 static const uint PATH_SQUARED_LOBE = 536870912u;  // reflections: alpha = roughness^2 (ReflectAlpha)
-// A reflections request's: the game's environment and the lobes' mean weight are there (rt_path.hlsli EnvironmentLight,
+// A reflections request's: the game's environment and the lobes' mean weight are there (rt_path.hlsli SkyThroughFog,
 // LobeMeanWeight), so a traced pixel holds its whole light (share 1) and the others only their specular occlusion. The
 // Light Bounce's PATH_PERMUTE: another request's word.
 static const uint PATH_REFLECT_ENVIRONMENT = 65536u;
@@ -248,14 +258,17 @@ static const uint PATH_REFLECT_ENVIRONMENT = 65536u;
 // request's word, which nothing in a reflections request reads.
 static const uint PATH_REFLECT_MATERIAL = 134217728u;
 
-// A reflection's lobe by the G-buffer's roughness, and MIRROR_ROUGHNESS: rr_specular.hlsli, the formula the
+// A reflection's lobe by the G-buffer's roughness, and whether it is a mirror: rr_specular.hlsli, the formulas the
 // add-ons' Ray Reconstruction roughness guide takes too.
 float ReflectAlpha(float roughness) {
   return ReflectAlphaOf(roughness, (path_flags & PATH_SQUARED_LOBE) != 0u);
 }
+bool ReflectsMirror(float roughness) {
+  return ReflectsAsMirror(roughness, (path_flags & PATH_SQUARED_LOBE) != 0u);
+}
 
 // The G-buffer roughness of a roughness guide's `guide` (rr_specular.hlsli ReflectRoughnessOf), what ReflectAlpha,
-// MIRROR_ROUGHNESS and ROUGH_LIMIT take.
+// ReflectsMirror and ROUGH_LIMIT take.
 float GuideRoughness(float guide) {
   return ReflectRoughnessOf(guide, (lights_in_bounce & LIGHTS_LOBE_GUIDE) != 0u, (path_flags & PATH_SQUARED_LOBE) != 0u);
 }
@@ -303,7 +316,7 @@ float3 StartPast(float3 origin, float4 position) {
   ray.Origin = origin;
   ray.Direction = to_camera;
   ray.TMin = 0.f;
-  ray.TMax = min(START_PAST_REACH, 0.5f * StartDistance(position));
+  ray.TMax = min(START_PAST_REACH * UnitsPerMetre(), 0.5f * StartDistance(position));
   // Solid shapes alone: no alpha test, and a leaf or blade that swayed before the pixel is nothing to start past.
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);

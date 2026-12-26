@@ -124,8 +124,9 @@ struct Report {
   bool answered = false;
 };
 
-// Ropes, nets and sail edges, and its Shader Model 4 twins: the one solid thing the game draws into the main view after its light.
-constexpr std::array<uint32_t, 3> SOLID_PIXEL_SHADERS = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C};
+// Ropes, nets and sail edges, and its Shader Model 4 twins, then The Dawnless Days' builds of the three: solid, drawn into the main view
+// after its light. Parts of soldiers are too (the other ps30_alpha_overlay* builds, 0xAE3909C8 on the campaign map): they keep today's light.
+constexpr std::array<uint32_t, 6> SOLID_PIXEL_SHADERS = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C, 0x6C661E5D, 0x6C704B8B, 0x4EEF7085};
 
 // Whether the solid things take it: RENODX_TW_FORWARD_LIGHT=1, off until its bars have passed under each denoiser.
 inline bool SolidAsked() {
@@ -153,13 +154,17 @@ struct LateVertexShader {
 };
 // The Dawnless Days ships the river's two under hashes of its own (the same code).
 // Then the battle sea's and its Dawnless Days one. The last two are the ropes' (all 298 recorded draws, and its Shader Model 4.1
-// twin), their head the river's.
-constexpr std::array<LateVertexShader, 10> VERTEX_SHADERS = {{{.hash = 0x07E1944B}, {.hash = 0xBD34B0B5}, {.hash = 0xFDFED764}, {.hash = 0xBDB7090D}, {.hash = 0xAFFFF9EC, .head = Head::PLANE}, {.hash = 0x50CBD3EA, .head = Head::PLANE}, {.hash = 0xAB20418F, .head = Head::SEA}, {.hash = 0xF80C6EEE, .head = Head::SEA}, {.hash = 0x347F3DD9}, {.hash = 0xD830AD9B}}};
+// twin), their head the river's. First the campaign map's lakes', the plane's head.
+constexpr std::array<LateVertexShader, 11> VERTEX_SHADERS = {{{.hash = 0xAC0A011C, .head = Head::PLANE}, {.hash = 0x07E1944B}, {.hash = 0xBD34B0B5}, {.hash = 0xFDFED764}, {.hash = 0xBDB7090D}, {.hash = 0xAFFFF9EC, .head = Head::PLANE}, {.hash = 0x50CBD3EA, .head = Head::PLANE}, {.hash = 0xAB20418F, .head = Head::SEA}, {.hash = 0xF80C6EEE, .head = Head::SEA}, {.hash = 0x347F3DD9}, {.hash = 0xD830AD9B}}};
 // The battle's plane (Water Quality Ultra) and its river, then forward_shadows.hpp's LATE_WATER: the placed water meshes, also the plane
 // below Ultra and with the game's shadows off, the river with them off, and the sea at every Water Quality, with them and without.
 // One group: the game reads nothing between two waters of a frame (58 of 486 recorded frames have the sea or placed water).
-constexpr std::array<uint32_t, 10> WATER_PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935, 0x2E69BF8E, 0x52228234, 0x5CB9A865,
-                                                          0x2BD86A89, 0x108F6C71, 0x301DB1B5, 0x6583F5D8, 0x33758F15};
+// Last the campaign map's lakes, the one late surface there: they lie at heights of their own (0.49 to 3.41 units in a recorded frame),
+// so t49, lifted to the sea's height, is not theirs.
+constexpr uint32_t CAMPAIGN_LAKE = 0x197D701E;
+constexpr std::array<uint32_t, 13> WATER_PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935, 0x2E69BF8E, 0x52228234, 0x5CB9A865,
+                                                          0x2BD86A89, 0x108F6C71, 0x301DB1B5, 0x6583F5D8, 0x33758F15,
+                                                          0xBEFDC3F9, 0x333ECE21, CAMPAIGN_LAKE};
 
 // What the game draws late and reads together: each group has its own request and denoiser [NV: RTXPT Sample.cpp:3598-3633, one a
 // layer], since the game reads the light between them (486 recorded frames: water, reflection pass, ropes, overlay).
@@ -322,7 +327,7 @@ inline void DrawDarkAndSurface(const Arguments& arguments) {
 template <typename Arguments>
 inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint32_t vertex_shader, const Arguments& arguments) {
   if (!enabled) return false;
-  if (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0) return false;
+  if (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 && pixel_shader != CAMPAIGN_LAKE) return false;
   if (!frame_history::MainViewport(native)) return false;
   const Frame frame = host.frame();
   if (!frame.shadows_only) return false;

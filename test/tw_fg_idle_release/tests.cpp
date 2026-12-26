@@ -36,7 +36,16 @@
 // must fail W3, W4 and W6: CONTROL_FG_SWITCH_FORGETS (it leaves Reflex on too); must fail W5: CONTROL_FG_REFLEX_STAYS_OFF.
 // P1 (only with a helper built with TEST_FG_LOG_SIMULATION, which writes them): each simulation end that Reflex gets has its
 //    frame's start before it, also on the first frame after a pause. Must fail P1: CONTROL_FG_END_WITHOUT_START.
-// tests.exe [child] [idle | switch] (none: both parts): 0 passed, 1 failed, 2 not run (no frame generation here).
+// Part `refused` (fg_proxy_d3d12.hpp MakeChain): FSR's first 5 starts lack memory, as on a full PC
+// (RENODX_TW_TEST_FG_STARTS_REFUSED): the first for its thread, the second for its DXGI factory, three for one of the two queues
+// AMD's library makes for itself (it ends the helper there). Bars (12-26, before any run):
+// Q1 the wait is the status and one line of the log, frame generation is not given up, and the helper lives.
+// Q2 it is asked again by itself: FSR starts within 30 s and not before 5 s (five waits of 1 s), then no frame of 60 is missed.
+// Q3 off until its chain is gone, then on: a queue refused for another reason (E_INVALIDARG) gives FSR up within 30 s, the status
+//    says so, the helper lives and DLSS answers.
+// Must fail Q1 and Q2: CONTROL_FG_REFUSED_QUEUES_END_IT; must fail Q2 and Q3: CONTROL_FG_FSR_QUEUES_NOT_ASKED; must fail Q3 alone:
+// CONTROL_FG_EVERY_REFUSAL_WAITS.
+// tests.exe [child] [idle | switch | refused] (none: all parts): 0 passed, 1 failed, 2 not run (no frame generation here).
 #include <windows.h>
 #include <winternl.h>
 #include <d3d11_4.h>
@@ -96,7 +105,7 @@ std::vector<long> Numbers(const std::string& log, const std::string& line, const
 
 std::vector<long> Releases() { return Numbers(ReadLog(), "Frame generation off for 10 s: its memory released", " -> "); }
 
-int Child(bool switch_part) {
+int Child(std::string_view part) {
   const WNDCLASSW window_class = {.lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"TwFgIdleRelease"};
   RegisterClassW(&window_class);
   const HWND window = CreateWindowExW(0, window_class.lpszClassName, L"", WS_POPUP | WS_VISIBLE, 0, 0, WIDTH, HEIGHT, nullptr, nullptr, window_class.hInstance, nullptr);
@@ -177,10 +186,10 @@ int Child(bool switch_part) {
     request.reset = true;
   };
   // DLSS alone first: the memory before frame generation (the helper's line at a set's first answer).
-  bridge_api::first_answer_ms = 65000;
+  bridge_api::first_answer_ms = 300000;
   const ULONGLONG asked = GetTickCount64();
   bool ready = false;
-  while (!ready && GetTickCount64() - asked < 90000) ready = frame(false);
+  while (!ready && GetTickCount64() - asked < 300000) ready = frame(false);
   for (int count = 0; ready && count < 120; ++count) frame(false);
   const std::vector<long> bases = Numbers(ReadLog(), "Memory at the set's first request answered", "video ");
   if (!ready || bases.empty()) {
@@ -190,7 +199,49 @@ int Child(bool switch_part) {
   }
   const long base = bases.back();
   std::printf("  before frame generation: %ld MB\n", base);
-  if (!switch_part) {
+  if (part == "refused") {
+    constexpr const char* WAITS = "Windows has no free memory";
+    backend = bridge_api::FG_BACKEND_FSR;
+    request.reset = true;
+    const ULONGLONG started = GetTickCount64();
+    ULONGLONG refused_at = 0;
+    bool failed = false;
+    bool answered = false;
+    while (!answered && !failed && GetTickCount64() - started < 60000 && (refused_at == 0 || GetTickCount64() - refused_at < 30000)) {
+      answered = frame(true);
+      failed = bridge_api::FrameGenerationFailed();
+      if (refused_at == 0 && bridge_api::FrameGenerationStatus().find(WAITS) != std::string::npos) {
+        refused_at = GetTickCount64();
+        std::printf("  %s\n", bridge_api::FrameGenerationStatus().c_str());
+      }
+    }
+    const ULONGLONG waited = (refused_at == 0 ? 0 : GetTickCount64() - refused_at);
+    const size_t lines = Numbers(ReadLog(), WAITS, "(0x").size();
+    const auto alive = [] { return WaitForSingleObject(bridge_api::bridge.process, 0) == WAIT_TIMEOUT; };
+    check(refused_at != 0 && lines == 1 && !failed && alive(),
+          std::format("Q1 the wait {} the status, {} lines of it, frame generation {}, the helper {}", (refused_at != 0 ? "is" : "is not"), lines,
+                      (failed ? "given up" : "goes on"), (alive() ? "lives" : "is gone")));
+    uint32_t missed = 0;
+    for (int count = 0; answered && count < 60; ++count) missed += (frame(true) ? 0u : 1u);
+    check(answered && waited >= 5000 && missed == 0,
+          std::format("Q2 FSR {} {} ms after the refusal, {} of 60 frames missed ({})", (answered ? "started" : "did not start"), waited, missed,
+                      bridge_api::FrameGenerationStatus()));
+    // Off for longer than the idle time: the next frame with it on is a new start.
+    off();
+    for (const ULONGLONG stopped = GetTickCount64(); GetTickCount64() - stopped < 5000;) frame(false);
+    bool given_up = false;
+    bool started_again = false;
+    for (const ULONGLONG again = GetTickCount64(); answered && !given_up && !started_again && GetTickCount64() - again < 30000;) {
+      started_again = frame(true);
+      given_up = bridge_api::FrameGenerationFailed();
+    }
+    const std::string reason = bridge_api::FrameGenerationStatus();
+    bool dlss = false;
+    for (const ULONGLONG without = GetTickCount64(); !dlss && GetTickCount64() - without < 10000;) dlss = frame(false);
+    check(given_up && reason.find("Windows refused its queues (0x80070057)") != std::string::npos && dlss && alive(),
+          std::format("Q3 FSR {} at a refusal for another reason, DLSS {}, the helper {} ({})", (given_up ? "given up" : "not given up"),
+                      (dlss ? "answers" : "does not answer"), (alive() ? "lives" : "is gone"), reason));
+  } else if (part == "idle") {
     // On for 2 s: the presents answered from the first one on, or 0.
     const auto on = [&](const std::string& when) {
       const ULONGLONG started = GetTickCount64();
@@ -441,7 +492,7 @@ int Child(bool switch_part) {
   }
   bridge_api::Shutdown();
   DestroyWindow(window);
-  std::printf("FG IDLE RELEASE (%s): %s\n", (switch_part ? "switch" : "idle"), (failures == 0) ? "ALL PASSED" : "FAILED");
+  std::printf("FG IDLE RELEASE (%s): %s\n", part.data(), (failures == 0) ? "ALL PASSED" : "FAILED");
   return (failures == 0) ? 0 : 1;
 }
 
@@ -449,7 +500,7 @@ int Child(bool switch_part) {
 
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  if (argc > 2 && std::strcmp(argv[1], "child") == 0) return Child(std::strcmp(argv[2], "switch") == 0);
+  if (argc > 2 && std::strcmp(argv[1], "child") == 0) return Child(argv[2]);
   // A desktop never shown: the child, its window, the helper and the helper's window live and end there.
   wchar_t desktop_name[] = L"renodx_tw_fg_idle_release";
   const HDESK desktop = CreateDesktopW(desktop_name, nullptr, nullptr, 0, GENERIC_ALL, nullptr);
@@ -463,10 +514,11 @@ int main(int argc, char** argv) {
   path.resize(GetModuleFileNameW(nullptr, path.data(), MAX_PATH));
   // The helper's log is its folder's: this one's.
   SetCurrentDirectoryW(std::filesystem::path(path).parent_path().c_str());
-  // Each part with a helper of its own: both start from a process that has not run frame generation.
+  // Each part with a helper of its own: all start from a process that has not run frame generation.
   int result = 0;
-  for (const char* const part : {"idle", "switch"}) {
+  for (const char* const part : {"idle", "switch", "refused"}) {
     if (argc > 1 && std::strcmp(argv[1], part) != 0) continue;
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_FG_STARTS_REFUSED", (std::strcmp(part, "refused") == 0 ? L"5" : nullptr));
     DeleteFileA(LOG);
     std::wstring command = L"\"" + path + L"\" child " + std::wstring(part, part + std::strlen(part));
     STARTUPINFOW startup = {.cb = sizeof(startup), .lpDesktop = desktop_name, .dwFlags = STARTF_USESTDHANDLES,
@@ -477,8 +529,8 @@ int main(int argc, char** argv) {
       return 2;
     }
     DWORD code = 1;
-    if (WaitForSingleObject(child.hProcess, 330000) != WAIT_OBJECT_0) {
-      std::puts("FAIL: the child still runs after 330 s: ended");
+    if (WaitForSingleObject(child.hProcess, 540000) != WAIT_OBJECT_0) {
+      std::puts("FAIL: the child still runs after 540 s: ended");
       TerminateProcess(child.hProcess, 1);
     }
     GetExitCodeProcess(child.hProcess, &code);

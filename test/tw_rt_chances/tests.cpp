@@ -737,7 +737,7 @@ int main(int argc, char** argv) {
   fault("cosine_without_its_root", cosine_row(tilted), {"sphere", "coarse"}, changed("SCENE_FILE", "rt_scene.hlsli", "cosine_without_its_root", "const float radius = sqrt(u);", "const float radius = u;"));
   fault("claim_2_percent_too_large", cosine_row(tilted), {"coarse"}, {}, 1.02);
   fault("leaf_coin_the_wrong_way", leaf_row(0.3), {"sphere", "coarse"},
-        changed("BRIDGE_FILE", "rt_rtxdi_pt_bridge.hlsli", "leaf_coin_the_wrong_way", "> 0.f && RTXDI_GetNextRandom(rng) < surface.transmittance;", "> 0.f && RTXDI_GetNextRandom(rng) >= surface.transmittance;"));
+        changed("BRIDGE_FILE", "rt_rtxdi_pt_bridge.hlsli", "leaf_coin_the_wrong_way", "const bool through = RTXDI_GetNextRandom(rng) < surface.transmittance;", "const bool through = RTXDI_GetNextRandom(rng) >= surface.transmittance;"));
   test.WriteCap(test.Out() + "\\cap_share_forgotten", "cap_share = 1.f;");
   fault("cap_share_forgotten", lobe_row(1., 0.5), {"sphere", "coarse", "mean", "lobe"}, {"-I", test.Out() + "\\cap_share_forgotten"});
   fault("disk_without_its_root", sun_row, {"disk"}, changed("SCENE_FILE", "rt_scene.hlsli", "disk_without_its_root", "(sqrt(u.x) * radius)", "(u.x * radius)"));

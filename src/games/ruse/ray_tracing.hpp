@@ -193,7 +193,7 @@ struct State {
   uint32_t kept_frame = UINT32_MAX;
   uint32_t bound_frame = UINT32_MAX;
   bool texel_failure_logged = false;
-  std::array<float, 16> kept_inverse = {};
+  std::array<double, 16> kept_inverse = {};
   std::array<float, 2> kept_jitter = {};
   ComPtr<ID3D11Texture2D> kept_depth;
   ComPtr<ID3D11ShaderResourceView> kept_depth_view;
@@ -446,7 +446,8 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   }
   std::array<double, 16> view_projection = {};
   std::array<double, 3> eye = {};
-  if (!bridge::CurrentCamera(&view_projection, &eye)) return false;
+  std::array<double, 16> inverse = {};
+  if (!bridge::CurrentCamera(&view_projection, &eye, &inverse)) return false;
   // Rays Off Above (the map table): over that eye height no trace, the game's shadows. The eye's height into ReShade.log
   // when the row changes and when the rays go off or come back (the table's height read from it).
   if (state.ground) {
@@ -694,7 +695,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     bridge::HandToProxy(host, context.Get());
   }
 
-  // The camera: the camera pass's inverse view-projection (rows acting on column vectors) and its inverse. The helper's
+  // The camera: the view-projection the scene is drawn with (rows acting on column vectors) and its inverse. The helper's
   // in metres (HELPER_METRES): the view-projection takes them and gives its w, the view depth, in them (its w column x the
   // scale: NRD takes only a camera whose clip w is the view depth, nrd_settings.hpp RigidView), the inverse gives them (its
   // x, y, z rows x the scale), and so do Host::clip_relative's rows: a clip position's offset from the eye (the
@@ -703,7 +704,6 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   // onto the screen): clip x and y moved by `shift` x w, the scene draws' jitter (OnDraw) and D3D9's pixel centres, half
   // a texel left of and above D3D11's (unshifted, every ray started up to 0.69 m under the ground at 200 m at 256 x 144:
   // all blocked, tw_ruse_bridge 12). The captures' rows keep the game's clip (CaptureScene's, unjittered).
-  const float* inverse = bridge.camera.data() + 16;
   const std::array<float, 2> drawn_jitter = bridge::DrawnJitter();
   const std::array<double, 2> shift = {(2.0 * drawn_jitter[0] + 1.0) / bridge.width, -(2.0 * drawn_jitter[1] + 1.0) / bridge.height};
   twattila::rt_scene::Camera camera = {};
@@ -727,9 +727,10 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     camera.relative_inverse[12 + axis] = camera.position[axis];
   }
   camera.relative_inverse[15] = 1.f;
+  camera.pixel_offsets = bridge::PixelOffsets(inverse, eye, shift);
   // NRD takes for its jitter what `view_projection` holds as a shear and `jitter_clip` names, together (nrd_d3d12.hpp Run;
   // within half a pixel [NV: NRDSettings.h cameraJitter]). The shear holds more than the draws' jitter: D3D9's half pixel and
-  // the rounding of the game's float inverse (0.03 pixels at 3840 wide). So the words are the jitter less the shear.
+  // what the game's rows are off a right angle. So the words are the jitter less the shear.
   // [OURS: NVIDIA's matrix would keep the constant half pixel as an off-centre projection (viewToClipMatrix [8], [9]); Run
   // makes one without any shear and the two words can't tell the constant part from the jitter. Both frames lack it: it
   // moves NRD's reprojection by 0.03 pixels at most (R-2633's second review, R4).]
@@ -769,7 +770,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     for (int row = 0; row < 4; ++row) {
       for (int column = 0; column < 4; ++column) {
         double value = 0.0;
-        for (int k = 0; k < 4; ++k) value += view_projection[(row * 4) + k] * static_cast<double>(state.kept_inverse[(k * 4) + column]);
+        for (int k = 0; k < 4; ++k) value += view_projection[(row * 4) + k] * state.kept_inverse[(k * 4) + column];
         reprojection[(row * 4) + column] = static_cast<float>(value);
       }
     }
@@ -1005,7 +1006,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   if (state.reflections && light_kept && !reflected) {
     std::array<float, 60> settings = {};
     std::ranges::copy(offset_rows, settings.begin());
-    std::copy_n(inverse + 12, 4, settings.begin() + 12);
+    std::ranges::transform(std::span(inverse).last<4>(), settings.begin() + 12, [](double value) { return static_cast<float>(value); });
     std::ranges::copy(to_clip, settings.begin() + 16);
     std::ranges::copy(to_previous_clip, settings.begin() + 32);
     const std::array<float, 12> tail = {
@@ -1248,11 +1249,10 @@ inline void OnBloom(reshade::api::command_list* cmd_list) {
   // again: the D3D9 queue waits for this copy (without it the copy could read that depth: no unit, tree or building in
   // O1's start depth, Bend's march over it all lit; tw_ruse_bridge 6c: 0 of 452 shadow pixels, 427 with it).
   bridge::HandToHost(reinterpret_cast<ID3D11Device*>(proxy_reshade->get_native()), context.Get(), host);
-  std::memcpy(state.kept_inverse.data(), bridge.camera.data() + 16, sizeof(state.kept_inverse));
   const std::array<float, 2> drawn_jitter = bridge::DrawnJitter();
   state.kept_jitter = {2.f * drawn_jitter[0] / static_cast<float>(bridge.width), -2.f * drawn_jitter[1] / static_cast<float>(bridge.height)};
   std::array<double, 16> view_projection = {};
-  if (bridge::CurrentCamera(&view_projection, &state.kept_eye)) {
+  if (bridge::CurrentCamera(&view_projection, &state.kept_eye, &state.kept_inverse)) {
     state.kept_frame = bridge.frame;
   }
 }
@@ -1580,8 +1580,16 @@ inline void OnPresent() {
 
 // The game's device's objects (its shaders, the mask, the shared textures, the white texels) with its device and at its
 // swap chain's end (a D3D9 Reset: the size may change): the next ShadeGround makes them again, its D3D11 ones with them
-// at the bridge's size; last frame's depth is gone with them.
-inline void ReleaseHost() {
+// at the bridge's size; last frame's depth is gone with them. `host` (null: its device goes too) lets our targets go first: a
+// Reset of a D3D9Ex device keeps what is bound [Microsoft: IDirect3DDevice9Ex::ResetEx], and a frame without a bloom ends with
+// the guides on it.
+inline void ReleaseHost(IDirect3DDevice9* host = nullptr) {
+  if (host != nullptr) {
+    CloseSpriteLayers(host);
+    if (state.guides_bound) {
+      BindGuides(host, false);
+    }
+  }
   state.depth_copy.Reset();
   state.shadows.Reset();
   state.unshadowed.Reset();

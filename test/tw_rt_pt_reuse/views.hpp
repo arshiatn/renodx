@@ -103,9 +103,14 @@ struct View {
   std::function<Moment(uint32_t)> at;  // by the frame's number in its play
   uint32_t bounces = 1;                // PtFrame::bounces
   bool shade = true;                   // the light in shade at a path's hits
+  bool sky_first = false;              // PtFrame::sky_first
   bool one_material = false;           // Chain::one_material
   uint32_t sheet = 0;                  // Picture::HangSheet
   bool from_eye = false;               // Picture::scene_eye: the places stand from the camera
+  bool spheres = false;                // Picture::LightWithRealTorches
+  bool cells = false;                  // Picture::torch_cells
+  float sun_degrees = 0.f;             // Picture::LightWithSoftSun
+  std::optional<tw_haze::Fog> haze = std::nullopt;  // Picture::haze
   // With last frame's scene: the frame that builds none, where nothing may move, and the one that is not given last frame's.
   std::optional<uint32_t> builds_none = std::nullopt;
   std::optional<uint32_t> misses_last = std::nullopt;
@@ -137,6 +142,7 @@ struct Form {
   bool no_word = false;                   // its name is none of the helper's reuse words
   // A bounce point as a triangle of its body (R-2735): every pass's defines (none: the kernels without), and its faults.
   std::vector<std::string> module_defines;
+  std::vector<TextChange> changes;  // planted faults (Picture::changes)
   TableFault table = TableFault::NONE;
   std::string temporal_pass = "rt_pt_temporal.hlsl";  // Chain::temporal_pass
   bool last_scene = false;  // Falcor's option for moving scenes (-D PT_BODY_POINTS=3 with PT_LAST_SCENE)
@@ -179,7 +185,6 @@ class Stage {
   // The passes of a form whose neighbours come in pairs, in the place of Chain::AllPasses.
   std::function<bool(Chain*, const Form&, const std::function<bool(bool)>&)> pairs;
   std::atomic<uint32_t> frames_done = 0;
-  std::vector<std::string> truth_defines;  // Truth's kernels'
 
   // `form` over frames 0 to `frames` - 1 with the random numbers of `start`; `seen` after each frame, `reused` before its final pass.
   bool Play(const View& view, const Form& form, uint32_t start, uint32_t frames, const std::function<bool(uint32_t, Chain*)>& seen, const std::function<bool(uint32_t, Chain*)>& reused = nullptr) {
@@ -189,10 +194,13 @@ class Stage {
     chain.frame.minimum_throughput = shipped ? 0.05f : 0.f;
     chain.frame.lean = false;
     chain.frame.bounces = view.bounces;
+    chain.frame.sky_first = view.sky_first;
     chain.even_hits = true;
     chain.object_normals = true;
     chain.one_material = view.one_material;
     picture_->module_defines = form.module_defines;
+    picture_->changes = form.changes;
+    picture_->haze = view.haze;
     const bool as_triangles = std::ranges::find(form.module_defines, "PT_BODY_POINTS=3") != form.module_defines.end();
     chain.frame.bodies = as_triangles ? 3 : 0;
     chain.temporal_pass = form.temporal_pass;
@@ -263,11 +271,12 @@ class Stage {
   // halves of a pixel's sum and of its luminance's squares. `seen` after each frame.
   std::vector<Row4> Truth(const View& view, uint32_t number, uint32_t frames, const std::function<bool(uint32_t)>& seen = nullptr, uint32_t first = 0) {
     Chain chain(picture_);
-    picture_->module_defines = truth_defines;
+    picture_->module_defines.clear();
     chain.frame.arm = PtArm::INITIAL_ONLY;
     chain.frame.minimum_throughput = 0.f;
     chain.frame.lean = false;
     chain.frame.bounces = view.bounces;
+    chain.frame.sky_first = view.sky_first;
     chain.even_hits = true;
     chain.object_normals = true;
     chain.one_material = view.one_material;
@@ -327,6 +336,9 @@ class Stage {
     picture_->lamp_power = moment.lamps;
     picture_->lamp_shift = moment.lamps_moved;
     picture_->lamps_turned = moment.lamps_turned;
+    picture_->LightWithRealTorches(view.spheres);
+    picture_->LightWithSoftSun(view.sun_degrees);
+    picture_->torch_cells = view.cells;
     const std::vector<BodyPose> bodies = moment.Bodies();
     const std::optional<Row4> eye = (view.from_eye ? std::optional<Row4>(moment.camera.eye) : std::nullopt);
     const bool other_scene = eye != picture_->scene_eye || moment.cluster.has_value() || clustered_ || view.sheet != sheet_;
@@ -546,10 +558,10 @@ class Crew {
     }
     return true;
   }
-  // The view's 4,096 frames, kept.
-  std::vector<Row4> Truth(const View& view, uint32_t number) const {
+  // The view's frames, kept.
+  std::vector<Row4> Truth(const View& view, uint32_t number, uint32_t frames = TRUTH_FRAMES) const {
     std::vector<Row4> sums(size_t{PICTURE_PIXELS} * 2);
-    if (!Kept(std::format("truth_{}_{}", view.name, number), &sums, [&] { return Sum(view, number, &sums, TRUTH_FRAMES); })) return {};
+    if (!Kept(std::format("truth_{}_{}_{}", view.name, number, frames), &sums, [&] { return Sum(view, number, &sums, frames); })) return {};
     return sums;
   }
 

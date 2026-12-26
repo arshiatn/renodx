@@ -124,6 +124,7 @@ struct Seen {
 
   bool Valid(size_t pixel) const { return rows[pixel * 6][3] > 0.f; }
   const Row4& Position(size_t pixel) const { return rows[pixel * 6]; }  // w its view depth
+  const Row4& Start(size_t pixel) const { return rows[(pixel * 6) + 1]; }  // where its rays leave
   float Roughness(size_t pixel) const { return rows[(pixel * 6) + 1][3]; }
   const Row4& Normal(size_t pixel) const { return rows[(pixel * 6) + 3]; }
   const Row4& Albedo(size_t pixel) const { return rows[(pixel * 6) + 5]; }
@@ -222,7 +223,7 @@ struct LightCase {
   std::function<void(PtConstants*)> change;
   bool good = false;
   bool brighter = false;  // a control that must show too much light
-  bool open = false;      // its FAIL is printed, not counted, until the maintainer's word
+  const char* open = nullptr;  // why its FAIL is printed, not counted
   uint32_t seeds = 48;
 };
 inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases, const LightScene& scene = {}) {
@@ -323,8 +324,8 @@ inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases, 
     const std::string text = std::format("{}: {} of {} judged tiles over 5.00 standard errors (worst {:.2f}, brightest {:.2f}; one is up to {:.2f} % of a tile's light), all together {:.4f} of the paths' light, {} {:.4f} ({:+.2f} errors)", at.name, over, judged, worst, brightest, 100. * error_share, all / all_paths, (scene.sheet != 0) ? "beside the sheet" : "round the box", reused.Of(TILES - 1) / paths.Of(TILES - 1),
                                          (reused.Of(TILES - 1) - paths.Of(TILES - 1)) / std::sqrt(paths.ErrorSquared(TILES - 1) + reused.ErrorSquared(TILES - 1)));
     const bool passed = at.good ? (over == 0 && judged >= 12 && std::abs((all / all_paths) - 1.) <= 0.01) : (at.brighter ? brightest > 5. : over >= 1);
-    if (at.open && !passed) {
-      std::printf("FAIL (open, not counted) %s\n", text.c_str());
+    if (at.open != nullptr && !passed) {
+      std::printf("FAIL (open, not counted) %s: %s\n", text.c_str(), at.open);
     } else {
       Check(passed, text);
     }
@@ -398,7 +399,8 @@ class TemporalTest {
     LeavesItsFace();
     AddsUp();
     for (const uint32_t sheet : {0u, CLOTH, LEAVES}) IsCarried(sheet);
-    IsCarried(0, true);
+    IsCarried(0, Lights::REAL_TORCHES);
+    IsCarried(0, Lights::SOFT_SUN);
     FindsItsPixel();
     if constexpr (!ODD_PICTURE) {
       IsUnbiased();
@@ -415,11 +417,17 @@ class TemporalTest {
   // Frame 2 without a new path: the light it keeps of frame 1's, with and without a sheet a share of the paths passes: the same
   // draw of the pass-through again, the start behind the sheet toward a vertex there. Beside a sheet with Bounces 2: a path is
   // drawn again up to the surface before its joined vertex, so only one joined past its second hit draws a bounce at a sheet.
-  // `real_torches`: the lamps are spheres, and a path that ends at one keeps its light only at the path's own point of it.
-  void IsCarried(uint32_t sheet, bool real_torches = false) {
-    picture_->LightWithRealTorches(real_torches);
+  // With real torches the lamps are spheres, with a soft sun it is a disk of 5 degrees and alone: a path that ends at such a light keeps it
+  // only at the path's own point of it.
+  enum class Lights : uint8_t { AS_POINTS,
+                                REAL_TORCHES,
+                                SOFT_SUN };
+  void IsCarried(uint32_t sheet, Lights lights = Lights::AS_POINTS) {
+    picture_->LightWithRealTorches(lights == Lights::REAL_TORCHES);
+    picture_->LightWithSoftSun((lights == Lights::SOFT_SUN) ? 5.f : 0.f);
+    picture_->lamps_lit = lights != Lights::SOFT_SUN;
     if (!picture_->HangSheet(sheet)) return Check(false, "T-2: the sheet");
-    const std::string test = real_torches ? "T-2 with real torches" : (sheet == 0) ? "T-2" : ("T-2 beside " + picture_->SheetName());
+    const std::string test = (lights == Lights::REAL_TORCHES) ? "T-2 with real torches" : (lights == Lights::SOFT_SUN) ? "T-2 with a soft sun" : (sheet == 0) ? "T-2" : ("T-2 beside " + picture_->SheetName());
     // The share off is read in half percents: at the odd size 12 pairs drew so few paths again that one decided it. Leaves with
     // holes: the control needs its 300 paths joined past their second hit, and half the sheet is not there.
     const uint32_t pairs = ODD_PICTURE ? 48 : (sheet == HOLED_LEAVES) ? 24 : 12;
@@ -484,11 +492,13 @@ class TemporalTest {
             std::format("{}: a path {}: {} of {} keep other light ({:.3f} %), all together {:.6f} of it", test, at.name, at.off, at.lit, Share(at.off, at.lit), at.kept / at.light));
     }
     std::printf("     %s\n", std::format("{}: left out, {} paths on their own pixel's face, {:.3f} % of the light", test, own_face, 100. * own_light / (own_light + classes[0].light + classes[1].light + classes[2].light)).c_str());
-    if (real_torches) {
+    if (lights != Lights::AS_POINTS) {
       const bool ran = carry({"MUTANT_POINT_LOST"}, &classes);
       Check(ran && classes[2].lit >= 300 && classes[2].off * 2 >= classes[2].lit,
-            std::format("{} control: the shift takes another point of the torch, {:.1f} % of the {} paths at a light keep other light", test, Share(classes[2].off, classes[2].lit), classes[2].lit));
+            std::format("{} control: the shift takes another point of the light, {:.1f} % of the {} paths at a light keep other light", test, Share(classes[2].off, classes[2].lit), classes[2].lit));
       picture_->LightWithRealTorches(false);
+      picture_->LightWithSoftSun(0.f);
+      picture_->lamps_lit = true;
       return;
     }
     if (sheet != 0) {
@@ -626,7 +636,7 @@ class TemporalTest {
     // The first scene, whose edge pixels keep their own colours: a hit past the screen's edge has its edge pixel's (HitAlbedo),
     // which changes with the camera, so a kept path holds the light its hit had when it was drawn. Open until the hits read
     // their own materials, as NVIDIA's do (R-2386).
-    CompareLight(picture_, {{.name = "T-4 the first scene, hits past the screen's edge with its pixels' colours", .good = true, .open = true}}, {.box = 0.f, .even_hits = false});
+    CompareLight(picture_, {{.name = "T-4 the first scene, hits past the screen's edge with its pixels' colours", .good = true, .open = "the stand-in colour of a hit without its own material, not the pass (R-2386)"}}, {.box = 0.f, .even_hits = false});
   }
 
   void AddsUp() {

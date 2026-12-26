@@ -33,13 +33,23 @@
 // set here as it sets it). 10 REFUSE; 20-22 REFUSE; 30 no rays; 40-49 their shadow alone (3), 45 REFUSE. T1: a frame with
 // dark torches shows a rays' bounce, at most two frames old. T2: the misses with lit torches take the screen-space bounce:
 // 22, 30 and 45, no others. T3: the first miss counted, the second not. T4: no paths' sky counted from a bounce without it.
+// Part 1f (N1): 1 to 20 missed frames in a row, then traced again: how often the sky is in a frame's first sun draws (the game's, where
+// it stays in, and the share of the paths' in the history shown). Under Ray Reconstruction, and where the caller forgets the rays'
+// bounce as fast (SunDraw::forgets_rays): once, but for the frame after exactly two misses (the last one still showed the sky: twice).
+// The same with NRD at Half, whose bounce comes resolved at every pixel (ResolvedBounce) and never enters the caller's history, or at
+// texels, averaged over frames, the average begun anew where the stand-in and the rays take over from each other (light_bounce.hpp).
+// Else the first traced frame is held from 17 misses on (HELD_AFTER_SKY_FRAMES resolves behind two kept ones).
+// N2: where it forgets, no frame without any sky (the game's out and no paths' in the bounce shown).
+// N3: a resolved bounce on screen is this frame's, or in a miss the last traced one's, also right after a held frame.
+// Part 1g (C1): a missed bounce on a camera cut keeps nothing of the old view's: the game's ambient light stays.
 // Part 2 (P2): the twattila caller (light_bounce.hpp OnSunDraw, a mock command list, a 4K G-buffer, a stub trace) hands
 // `traced_kept` and `held` (in) as KEPT_ARGS / HELD_INPUTS, and shows the held history: the light bit-exact as the frame
 // before's look at the held calls 13, 16 and 20 (scale 4, Denoiser, Directional; 12's and 19's screen-space histories,
-// bounce-less on this flat G-buffer, given content and shown by a non-standard draw first), with must-differ controls;
+// bounce-less on this flat G-buffer, given content and shown by a non-standard draw first; 19 and 20 with leaning
+// normals), with must-differ controls;
 // the held 22 with both on (21's screen-space history and SH given content the same way) smooths 21's SH, not its own
 // resolve's (empty: its rays have none; fq1798 S2, M39): its smoothed SH differs from the held 24's, whose 23 had the
-// same history with an empty SH (an empty SH smooths to the same texels whatever the frame);
+// same history with an empty SH (an empty SH smooths to the same texels whatever the frame); 25 a camera cut: nothing to hold;
 // the frame after a held one's non-standard draw on the resolve's own output, and the frame after that (no standard draw
 // between: from call 17 each call's frame is one later) the same (r907fx2: the `smoothed` F+2 case, M37).
 // Part 3 (P3, Ryse's caller): tests_ryse.cpp.
@@ -54,6 +64,9 @@
 // warm-up's last). Bars: Divinity's twice in 333 and 393 alone (the first frame back after three misses), never dark;
 // Expeditions' never. Controls, each with its exact frames: the resolve's average not started again; the held frame shows the
 // new resolve; the sky's passes ask for this frame's trace. The games' own lines: run.ps1's S7.
+// Part 8 (P8): the twattila caller behind a bounce resolved at every pixel (ResolvedBounce, NRD's SH mode): A traced and resolved, B a miss
+// (the stand-in), C traced and held, D traced and resolved. B's last history is empty, whatever stood in it before A; C shows B's look
+// bit exact; D shows its own bounce.
 // run.ps1 runs this exe twice: without the switch (parts 1-2 on the player's path, P4 skipped) and with it.
 // Every CHECK names its bar (run.ps1 kills a mutant only by a FAIL line naming one of its Kills bars).
 #include <windows.h>
@@ -72,6 +85,7 @@
 #include <map>
 #include <set>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -100,12 +114,13 @@ constexpr UINT RENDER_WIDTH = 3840;
 constexpr UINT RENDER_HEIGHT = 2160;
 constexpr float POISON = 4096.f;  // fp16 holds it exactly (9999 would be stored as 10000)
 // Part 2's stub: its answer, the caller's `traced_kept` and `held` (in) per call, the calls it holds.
-constexpr std::array<bool, 24> STUB_ANSWERS = {true, false, true, true, true, true, false, true, true, true, true, false,
-                                               true, true, true, true, true, false, false, true, false, true, false, true};
-constexpr std::array<bool, 24> KEPT_ARGS = {false, true, false, true, false, true, false, false, true, true, true, true,
-                                            false, true, true, true, true, false, false, false, true, false, true, false};
-constexpr std::array<bool, 24> HELD_INPUTS = {false, true, true, true, false, true, false, true, true, true, true, true,
-                                              true, true, true, true, true, false, true, true, true, true, true, true};
+constexpr std::array<bool, 26> STUB_ANSWERS = {true, false, true, true, true, true, false, true, true, true, true, false, true,
+                                               true, true, true, true, false, false, true, false, true, false, true, true, true};
+constexpr std::array<bool, 26> KEPT_ARGS = {false, true, false, true, false, true, false, false, true, true, true, true, false,
+                                            true, true, true, true, false, false, false, true, false, true, false, true, true};
+constexpr std::array<bool, 26> HELD_INPUTS = {false, true, true, true, false, true, false, true, true, true, true, true, true,
+                                              true, true, true, true, false, true, true, true, true, true, true, false, true};
+constexpr uint64_t CUT_CALL = 25;  // a camera cut in its frame alone
 // Every pixel's view distance in part 2's G-buffer (inverse projection and view the identity, the viewport's size 0:
 // each pixel at NDC (-1, 1, depth 0.5)): the stub's rays bounce there, so the apply weighs it in (its depth test).
 constexpr float STUB_DISTANCE = 1.5f;
@@ -273,9 +288,9 @@ int main() {
   std::set<uint64_t> no_call = Frames({{1550, 1565}, {1650, 1663}});
   no_call.insert(1169);
   const std::array<std::array<uint64_t, 2>, 6> row_off = {{{560, 599}, {950, 969}, {1050, 1069}, {1150, 1169}, {1250, 1263}, {1350, 1364}}};
-  const auto read_texel = [&] {
+  const auto read_texel = [&](ID3D11Resource* source = nullptr) {
     const D3D11_BOX texel = {.left = 960, .top = 540, .front = 0, .right = 961, .bottom = 541, .back = 1};
-    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, traced.Get(), 0, &texel);
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, (source != nullptr ? source : traced.Get()), 0, &texel);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return -2.f;
     uint16_t half = 0;
@@ -398,6 +413,7 @@ int main() {
     core::runtime.plain_resolves = UINT64_MAX;
     core::runtime.bounce_call_frame = UINT64_MAX;
     core::runtime.bounce_call_layout = {};
+    core::runtime.held_history_frame = UINT64_MAX;
   };
   start_again();
   uint64_t direct_b9 = 0;
@@ -503,6 +519,144 @@ int main() {
     CHECK("K1", bound_dark(true, true));
     CHECK("K2", !bound_dark(false, true) && !bound_dark(true, false));
     context->ClearState();
+  }
+  // Part 1f.
+  struct Route {
+    const char* name;
+    bool reconstructing;
+    bool forgets_rays;
+    bool resolved;
+    bool averaged = false;
+  };
+  for (const Route& route : {Route{"Ray Reconstruction", true, false, false}, Route{"NRD's finished bounce", false, true, false},
+                             Route{"our average", false, false, false}, Route{"NRD's bounce resolved at every pixel", false, false, true},
+                             Route{"NRD's bounce at texels, averaged", false, true, false, true}}) {
+    start_again();
+    {
+      const std::unique_lock lock(core::runtime.mutex);
+      core::runtime.lights_in_bounce = 0;
+      core::runtime.bounced_lights.clear();
+      core::runtime.path_frames = core::PATH_AMBIENT_FRAMES;
+      core::runtime.bounced_frame = 0;  // the warm-up behind it (PathFrames)
+      if (route.resolved) core::runtime.traced_size = {1920, 1080};  // the fake helper's texture holds no more
+    }
+    clear_traced(0.f);
+    const bool forgets = route.reconstructing || route.forgets_rays || route.resolved;
+    uint64_t frame = 0;
+    bool traced_rays = false;
+    float raw = 0.f;      // the sky in the caller's `traced`
+    float history = 0.f;  // and in its history
+    bool held = false;
+    bool was_resolved = false;
+    uint64_t last_traced = 0;
+    std::set<uint64_t> old_bounce;  // the frames that showed another resolved bounce than the last traced one
+    const auto sky_shown = [&](Answer answer) {
+      ++frame;
+      twattila::rt_scene::Settings settings = {};
+      settings.light_bounce = true;
+      settings.path_tracing = true;
+      settings.path_ambient = true;
+      settings.nrd = route.resolved;
+      twattila::rt_scene::Update(settings);
+      bridge.reconstructing = route.reconstructing;
+      {
+        const std::unique_lock lock(core::runtime.mutex);
+        CHECK("plan", core::runtime.frame == frame);
+        core::runtime.traced_frame = frame;
+        core::runtime.bounce_sh_asked = route.resolved;  // as Trace would
+      }
+      const float game_sky = twattila::rt_scene::PathsReplaceAmbient() ? 0.f : 1.f;
+      next_answer.store(answer);
+      held = frame != 1;
+      const bool last_rays = traced_rays;
+      traced_rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held,
+                                           {.forgets_rays = route.forgets_rays});
+      CHECK("N2", answer != Answer::TRACE || request_sky.load() == 1);  // `raw` below counts on it
+      if (route.resolved) {
+        // As light_bounce.hpp takes it: shown as it is, the passes and their history left alone; emptied where the screen-space trace takes over.
+        if (answer == Answer::TRACE) last_traced = frame;
+        const ComPtr<ID3D11ShaderResourceView> resolved = (traced_rays ? core::ResolvedBounce() : nullptr);
+        if (std::exchange(was_resolved, resolved != nullptr) && !resolved) history = 0.f;
+        if (resolved) {
+          ComPtr<ID3D11Resource> texture;
+          resolved->GetResource(texture.GetAddressOf());
+          if (read_texel(texture.Get()) != static_cast<float>(last_traced)) old_bounce.insert(frame);
+          return game_sky + 1.f;
+        }
+      } else if (!traced_rays) {
+        raw = 0.f;
+      } else if (answer == Answer::TRACE) {
+        raw = 1.f;
+      }
+      const float last = std::exchange(history, (forgets && (!route.averaged || traced_rays != last_rays)) ? raw : (0.95f * history) + (0.05f * raw));
+      return game_sky + (held ? last : history);
+    };
+    for (int start = 0; start < 5; ++start) sky_shown(Answer::TRACE);
+    std::set<uint64_t> twice;
+    std::set<uint64_t> dark;
+    std::set<uint64_t> held_after;
+    for (const uint64_t misses : {1, 2, 3, 4, 8, 15, 16, 17, 20}) {
+      const auto show = [&](Answer answer) {
+        const float sky = sky_shown(answer);
+        if (sky > 1.02f) twice.insert(misses);
+        if (sky < 0.98f) dark.insert(misses);
+      };
+      for (uint64_t miss = 0; miss < misses; ++miss) show(Answer::REFUSE);
+      show(Answer::TRACE);
+      if (held) held_after.insert(misses);
+      if (route.resolved) show(Answer::REFUSE);  // the held frame's own bounce, kept
+      for (int behind = 0; behind < 3; ++behind) show(Answer::TRACE);
+    }
+    std::printf("Part 1f: %s\n", route.name);
+    Print("N1 misses in a row with the sky twice in a frame", twice);
+    Print("N1 misses in a row with a held frame after them", held_after);
+    Print("N2 misses in a row with too little sky in a frame", dark);
+    if (forgets) {
+      CHECK("N1", twice == (std::set<uint64_t>{2}));
+      CHECK("N1", held_after == (std::set<uint64_t>{3, 4, 8, 15, 16, 17, 20}));
+      CHECK("N2", dark.empty());
+      Print("N3 frames with an older resolved bounce", old_bounce);
+      CHECK("N3", old_bounce.empty());
+    } else {
+      CHECK("N1", held_after == (std::set<uint64_t>{17, 20}));
+    }
+  }
+  bridge.reconstructing = false;
+  {
+    const std::unique_lock lock(core::runtime.mutex);
+    core::runtime.traced_size = {RENDER_WIDTH, RENDER_HEIGHT};
+    core::runtime.bounce_sh_asked = false;
+  }
+  // Part 1g (C1): a refused request on a camera cut: the last bounce is the old view's, so it is not kept and the game's ambient light stays
+  // for the draws after it. The same frame without a cut keeps it (the control).
+  for (const bool cut : {false, true}) {
+    start_again();
+    {
+      const std::unique_lock lock(core::runtime.mutex);
+      core::runtime.lights_in_bounce = 0;
+      core::runtime.bounced_lights.clear();
+      core::runtime.path_frames = core::PATH_AMBIENT_FRAMES;
+      core::runtime.bounced_frame = 0;
+    }
+    clear_traced(0.f);
+    bool traced_rays = false;
+    for (uint64_t frame = 1; frame <= 6; ++frame) {
+      twattila::rt_scene::Settings settings = {};
+      settings.light_bounce = true;
+      settings.path_tracing = true;
+      settings.path_ambient = true;
+      twattila::rt_scene::Update(settings);
+      {
+        const std::unique_lock lock(core::runtime.mutex);
+        core::runtime.traced_frame = frame;
+      }
+      twattila::camera_cut::frame_cut.store(cut && frame == 6);
+      next_answer.store(frame == 6 ? Answer::REFUSE : Answer::TRACE);
+      bool held = frame != 1;
+      traced_rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held);
+    }
+    CHECK("C1", traced_rays == !cut && twattila::rt_scene::PathsReplaceAmbient() == !cut);
+    twattila::camera_cut::frame_cut.store(false);
   }
   // Part 7 (P7, R-1652): the paths' sky and the game's, both or none, for the games whose own passes call TraceLightBounce.
   {
@@ -875,6 +1029,21 @@ int main() {
       device->CreateShaderResourceView(depth.Get(), &depth_read, gbuffer[3].GetAddressOf());
     }
   }
+  // The leaning normals (calls 19 and 20, part 6): 15 degrees to +x and -x in turn, column by column.
+  ComPtr<ID3D11ShaderResourceView> normals_view;
+  {
+    std::vector<uint32_t> leaning(size_t{RENDER_WIDTH} * RENDER_HEIGHT);
+    for (size_t index = 0; index < leaning.size(); ++index) {
+      leaning[index] = ((index & 1u) == 0u) ? 0x80A080FBu : 0x805F80FBu;  // B8G8R8A8: x 160 or 95, y 128, z 251
+    }
+    const D3D11_TEXTURE2D_DESC normal_desc = {.Width = RENDER_WIDTH, .Height = RENDER_HEIGHT, .MipLevels = 1, .ArraySize = 1,
+                                              .Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc = {.Count = 1},
+                                              .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA normal_data = {.pSysMem = leaning.data(), .SysMemPitch = RENDER_WIDTH * 4};
+    ComPtr<ID3D11Texture2D> normals;
+    CHECK("setup", SUCCEEDED(device->CreateTexture2D(&normal_desc, &normal_data, normals.GetAddressOf())));
+    CHECK("setup", normals && SUCCEEDED(device->CreateShaderResourceView(normals.Get(), nullptr, normals_view.GetAddressOf())));
+  }
   std::array<float, 4 * 32> camera_values = {};
   for (const size_t row : {size_t{1}, size_t{17}}) {  // view (c1-c4), inv_projection (c17-c20)
     for (size_t index = 0; index < 4; ++index) camera_values[(row + index) * 4 + index] = 1.f;
@@ -916,7 +1085,7 @@ int main() {
   commands.native = context;
   // The stub: on rays calls `traced` filled with the call's number at STUB_DISTANCE; held at calls 13, 16, 20 and 22.
   bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced_target,
-                               bool traced_kept, bool* held) {
+                               bool traced_kept, bool* held, const twattila::torch_pair::SunDraw&) {
     kept_args.push_back(traced_kept);
     held_inputs.push_back(*held);
     const size_t call = kept_args.size();
@@ -967,6 +1136,7 @@ int main() {
     light_bounce.settings.strength = 1.f;
     light_bounce.settings.scale = (call < 7 ? 2.f : 4.f);
     light_bounce.frame = (call < 17 ? call : call + 1);
+    twattila::camera_cut::frame_cut.store(call == CUT_CALL);
     light_bounce.display_width = width;
     light_bounce.display_height = height;
     light_bounce.denoise = ((call >= 15 && call <= 17) || call >= 21);
@@ -985,6 +1155,10 @@ int main() {
         context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
       }
     }
+    // Directional's held look (20) needs pixels that face away from their block's mean: on one plane with one normal its gain is
+    // 1, with the texels' trace normals bound or not (M30).
+    const auto& call_normals = ((call == 19 || call == 20) ? normals_view : gbuffer[0]);
+    context->PSSetShaderResources(0, 1, call_normals.GetAddressOf());
     sun_draw(&SUN);
     lights[call] = light_hash(light.Get());
     texel_centres[call] = light_bounce.settings.texel_centre;
@@ -1130,7 +1304,8 @@ int main() {
   // Only a bounce of the rays that NRD cleans goes without our smoothing; the screen-space trace in their place keeps it.
   static bool part5_rays = false;
   static bool part5_held = false;
-  bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced_target, bool, bool* held) {
+  bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced_target, bool, bool* held,
+                               const twattila::torch_pair::SunDraw&) {
     *held = part5_rays && part5_held;
     ComPtr<ID3D11Device> stub_device;
     ComPtr<ID3D11RenderTargetView> view;
@@ -1217,21 +1392,9 @@ int main() {
   twattila::dlaa_bridge::bridge.nrd_bounce = false;
   settle("part 5");
 
-  // Part 6 (P6): part 5's stub stays installed, as rt_scene::Install leaves its hook. The G-buffer's normals lean 15 degrees
-  // to +x and -x in turn, column by column: a 2 x 2 block's mean faces the camera, its top-left pixel's does not.
+  // Part 6 (P6): part 5's stub stays installed, as rt_scene::Install leaves its hook. The leaning normals: a 2 x 2 block's mean
+  // faces the camera, its top-left pixel's does not.
   {
-    std::vector<uint32_t> leaning(size_t{RENDER_WIDTH} * RENDER_HEIGHT);
-    for (size_t index = 0; index < leaning.size(); ++index) {
-      leaning[index] = ((index & 1u) == 0u) ? 0x80A080FBu : 0x805F80FBu;  // B8G8R8A8: x 160 or 95, y 128, z 251
-    }
-    const D3D11_TEXTURE2D_DESC normal_desc = {.Width = RENDER_WIDTH, .Height = RENDER_HEIGHT, .MipLevels = 1, .ArraySize = 1,
-                                              .Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc = {.Count = 1},
-                                              .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA normal_data = {.pSysMem = leaning.data(), .SysMemPitch = RENDER_WIDTH * 4};
-    ComPtr<ID3D11Texture2D> normals;
-    ComPtr<ID3D11ShaderResourceView> normals_view;
-    CHECK("setup", SUCCEEDED(device->CreateTexture2D(&normal_desc, &normal_data, normals.GetAddressOf())));
-    CHECK("setup", normals && SUCCEEDED(device->CreateShaderResourceView(normals.Get(), nullptr, normals_view.GetAddressOf())));
     const ComPtr<ID3D11Texture2D> light = Texture(device.Get(), RENDER_WIDTH, RENDER_HEIGHT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     const ComPtr<ID3D11RenderTargetView> light_rtv = make_rtv(light.Get());
     auto& light_bounce = bounce::internal::runtime;
@@ -1275,8 +1438,73 @@ int main() {
     light_bounce.directional = false;
     context->PSSetShaderResources(0, 1, gbuffer[0].GetAddressOf());
   }
-  bounce::SetRayTracedTrace(nullptr);
   settle("part 6");
+
+  // Part 8 (P8): part 5's stub goes on, now with a bounce of its own resolved at the render pixels where `resolved` holds one.
+  {
+    static ComPtr<ID3D11ShaderResourceView> resolved;
+    bounce::internal::resolved_bounce.store([] { return resolved; });
+    constexpr std::array<float, 4> GAME_LIGHT = {0.25f, 0.25f, 0.25f, 1.f};
+    constexpr std::array<float, 4> OLD = {7.f, 7.f, 7.f, STUB_DISTANCE};
+    constexpr std::array<float, 4> RESOLVED = {3.f, 3.f, 3.f, -STUB_DISTANCE};  // w below 0: resolved (light_bounce_apply.hlsli)
+    constexpr std::array<float, 4> EMPTY = {};
+    const ComPtr<ID3D11Texture2D> resolved_texture = Texture(device.Get(), RENDER_WIDTH, RENDER_HEIGHT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    const ComPtr<ID3D11RenderTargetView> resolved_rtv = make_rtv(resolved_texture.Get());
+    ComPtr<ID3D11ShaderResourceView> resolved_view;
+    CHECK("setup", resolved_rtv && SUCCEEDED(device->CreateShaderResourceView(resolved_texture.Get(), nullptr, resolved_view.GetAddressOf())));
+    context->ClearRenderTargetView(resolved_rtv.Get(), RESOLVED.data());
+    const ComPtr<ID3D11Texture2D> light = Texture(device.Get(), RENDER_WIDTH, RENDER_HEIGHT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    const ComPtr<ID3D11RenderTargetView> light_rtv = make_rtv(light.Get());
+    auto& light_bounce = bounce::internal::runtime;
+    auto& objects = light_bounce.objects;
+    light_bounce.settings.strength = 1.f;
+    light_bounce.settings.scale = 2.f;
+    light_bounce.display_width = RENDER_WIDTH;
+    light_bounce.display_height = RENDER_HEIGHT;
+    light_bounce.denoise = false;
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(RENDER_WIDTH), .Height = static_cast<float>(RENDER_HEIGHT), .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    const auto look_of = [&](const bounce::SunDraw* draw) {
+      context->ClearRenderTargetView(light_rtv.Get(), GAME_LIGHT.data());
+      context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+      sun_draw(draw);
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+      return light_hash(light.Get());
+    };
+    // A frame's standard draw: the rays' bounce or none, held, resolved.
+    const auto frame_of = [&](bool rays, bool held, bool at_pixels) {
+      ++light_bounce.frame;
+      part5_rays = rays;
+      part5_held = held;
+      resolved = (at_pixels ? resolved_view : nullptr);
+      return look_of(&SUN);
+    };
+    frame_of(true, false, true);  // A
+    context->ClearRenderTargetView(objects.history[objects.history_index].rtv.Get(), OLD.data());
+    const uint64_t stand_in = frame_of(false, false, false);  // B
+    D3D11_TEXTURE2D_DESC history_desc = {};
+    objects.history[0].texture->GetDesc(&history_desc);
+    const ComPtr<ID3D11Texture2D> empty = Texture(device.Get(), history_desc.Width, history_desc.Height, D3D11_BIND_RENDER_TARGET, history_desc.Format);
+    const ComPtr<ID3D11RenderTargetView> empty_rtv = make_rtv(empty.Get());
+    CHECK("setup", empty_rtv != nullptr);
+    context->ClearRenderTargetView(empty_rtv.Get(), EMPTY.data());
+    const bool emptied = light_hash(objects.history[objects.history_index ^ 1].texture.Get()) == light_hash(empty.Get());
+    // B's own history given content (this flat G-buffer has no screen-space bounce), shown by a non-standard draw.
+    context->ClearRenderTargetView(objects.history[objects.history_index].rtv.Get(), OLD.data());
+    const uint64_t shown = look_of(&OTHER_SUN);
+    const uint64_t held_look = frame_of(true, true, false);      // C
+    const uint64_t resolved_look = frame_of(true, false, true);  // D
+    std::printf("Part 8: the history behind a resolved bounce empty %d; the held frame shows the stand-in's look %d, the next one its own bounce %d (texel_centre %.1f)\n",
+                emptied ? 1 : 0, (held_look == shown) ? 1 : 0, (resolved_look != held_look) ? 1 : 0, objects.texel_centre);
+    CHECK("P8", emptied);
+    CHECK("P8", shown != stand_in);  // a look of its own
+    CHECK("P8", held_look == shown);
+    CHECK("P8", resolved_look != held_look && objects.texel_centre < 0.f);
+    resolved = nullptr;
+    part5_held = false;
+  }
+  bounce::SetRayTracedTrace(nullptr);
+  settle("part 8");
 
   if (failures != 0) {
     std::printf("BOUNCE KEPT FAIL (%d)\n", failures);

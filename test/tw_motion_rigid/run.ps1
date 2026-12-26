@@ -1,6 +1,6 @@
 # Rigid objects' motion by place and the word "known / not known" (tests.cpp: the bars), through object_motion.hpp and this
 # tree's shader files, 3840 x 2160. Needs the game's shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso,
-# not in the repository; $Rope: 0xDF98CBDF.ps_5_0's .cso and decompiled .hlsl, a shader the dump has not). The exes in tools\tw\testbin\tw_motion_rigid\<worktree> (the maintainer's excluded folder): this tree's
+# not in the repository; $Rope: the .cso and decompiled .hlsl of tests.cpp's ROPE_SHADERS). The exes in tools\tw\testbin\tw_motion_rigid\<worktree> (the maintainer's excluded folder): this tree's
 # header, and a copy of it (or of the control's File) for each of $Controls with that one line changed, which runs its one part as a CONTROL.
 # The GPU run holds a shared ticket of tools/tw's GPU lock (-Cost an exclusive one: timed draws, ruling V37); -NoLock:
 # the caller holds the lock already. -Parts: only these (tests.cpp main, "word,old").
@@ -31,6 +31,10 @@ $Controls = @(
   @{ Name = 'half_motion'; Part = 'word'; From = 'drawn_motion_format = DXGI_FORMAT_R32G32_FLOAT;'; To = 'drawn_motion_format = DXGI_FORMAT_R16G16_FLOAT;' },
   @{ Name = 'redrawn_with_word'; Part = 'word'; From = 'if (!in_draw && has_word) {'; To = 'if (false) {' },
   @{ Name = 'replay_with_word'; Part = 'word'; From = '*draw_again = !has_word;'; To = '*draw_again = true;' },
+  @{ Name = 'see_through_writes'; Part = 'word'; From = 'final_surface ? D3D11_COLOR_WRITE_ENABLE_ALL : 0'; To = 'true ? D3D11_COLOR_WRITE_ENABLE_ALL : 0' },
+  @{ Name = 'equal_left_out'; Part = 'word'; From = ' || depth_desc.DepthFunc == D3D11_COMPARISON_EQUAL;'; To = ';' },
+  @{ Name = 'see_through_redrawn'; Part = 'old'; From = 'if (!in_draw && !final_surface) {'; To = 'if (false) {' },
+  @{ Name = 'see_through_unrecorded'; Part = 'old'; From = 'if (shader.kind != MotionKind::RIGID || !record) {'; To = 'if (true) {' },
   @{ Name = 'always_known'; Part = 'kinds'; From = '((has_word ? may_know : objects.previous_placements) ? 1u : 0u)'; To = '1u' },
   @{ Name = 'mixed_textures'; Part = 'kinds'; From = 'history_views = textures_now;'; To = '' },
   @{ Name = 'anchors_bound'; Part = 'kinds'; From = 'native->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, static_cast<UINT>(NO_CAPTURE.size()), NO_CAPTURE.data(), nullptr);'; To = '' },
@@ -71,6 +75,11 @@ $Controls = @(
   @{ Name = 'fetch_layout_found_as_bound'; Part = 'numbers'; From = 'game_input_layout = GameBinding(bound_input_layout.Get(), kept.our_input_layout, kept.input_layout);'; To = 'game_input_layout = bound_input_layout;' },
   @{ Name = 'fetch_layout_made_again'; Part = 'numbers'; File = 'soldier_motion.hpp'; From = '&fetch.with_record, std::addressof(shaders->fetch_layout))'; To = '&fetch.with_record, &shaders->fetch_layout)' },
   @{ Name = 'order_layout_made_again'; Part = 'numbers'; File = 'soldier_motion.hpp'; From = 'std::addressof(shaders->order_layout)'; To = '&shaders->order_layout' },
+  @{ Name = 'present_waits_for_shaders'; Part = 'numbers'; From = '(objects.soldiers.shaders && objects.soldiers.shaders->at_work != 0) || '; To = '' },
+  @{ Name = 'present_waits_for_the_check'; Part = 'numbers'; From = ' || provoking_index::internal::at_work != 0) return;'; To = ') return;' },
+  @{ Name = 'refusal_waits_for_the_check'; Part = 'numbers'; File = 'provoking_index.hpp'; From = '  if (internal::at_work == 0) {'; To = '  if (true) {' },
+  @{ Name = 'refusal_never_frees'; Part = 'numbers'; File = 'provoking_index.hpp'; From = "  if (cancelled && at_work == 0) {`n    Release();`n  }`n"; To = '' },
+  @{ Name = 'stop_waits_for_shaders'; Part = 'numbers'; File = 'fast_geometry_shader.hpp'; From = 'if (state.work && !state.work->done.load()) {'; To = 'if (false) {' },
   @{ Name = 'fetch_wrong_row'; Part = 'numbers'; From = '.row_offset = row_offset, .first_instance'; To = '.row_offset = 0, .first_instance' },
   @{ Name = 'numbers_one_material'; Part = 'numbers'; From = '.material = fold(material)};'; To = '.material = 0};' },
   @{ Name = 'numbers_front_unread'; Part = 'numbers'; From = 'rasterizer_desc.FrontCounterClockwise == FALSE || '; To = 'true || ' },
@@ -88,7 +97,10 @@ $Controls = @(
   @{ Name = 'numbers_gone_unasked'; Part = 'numbers'; From = '!by_primitive_id && gone != nullptr && '; To = 'false && gone != nullptr && ' },
   @{ Name = 'numbers_vertex_first'; Part = 'numbers'; From = 'if (state.shaders.soldiers->primitive_id_first && !own_number'; To = 'if (false && !own_number' },
   @{ Name = 'numbers_first_unsaid'; Part = 'numbers'; From = "        own_number = true;`n"; To = '' },
-  @{ Name = 'surface_wrong_normal'; Part = 'surface'; File = 'surface_export.hpp'; From = 'move(NORMAL, 0x7, colour, shader->normal);'; To = 'move(NORMAL, 0x7, colour, shader->albedo);' },
+  @{ Name = 'surface_wrong_normal'; Part = 'surface'; File = 'surface_export.hpp'; From = 'shader->normal_first + 2, shader->normal_first), shader->normal);'; To = 'shader->normal_first + 2, shader->normal_first), shader->albedo);' },
+  @{ Name = 'surface_tdd_sm5_early'; Part = 'surface'; File = 'surface_export.hpp'; From = '.token = 1281,'; To = '.token = 1274,' },
+  @{ Name = 'surface_tdd_sm41_early'; Part = 'surface'; File = 'surface_export.hpp'; From = '.token = 1267,'; To = '.token = 1260,' },
+  @{ Name = 'surface_tdd_sm4_first'; Part = 'surface'; File = 'surface_export.hpp'; From = '.normal_first = 1,'; To = '.normal_first = 0,' },
   @{ Name = 'surface_not_cleared'; Part = 'surface'; From = 'native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());'; To = '' },
   @{ Name = 'motion_not_cleared'; Part = 'surface'; From = '  internal::ClearMotion(native.Get(), &objects);'; To = '' },
   @{ Name = 'motion_cleared_late'; Part = 'surface'; From = "  if (!objects.motion_cleared) {`n    ClearMotion"; To = "  {`n    ClearMotion" },
@@ -173,7 +185,7 @@ if ($Step -ne 'run') {
       if ($LASTEXITCODE -ne 0) { throw "no $file in $Base" }
       [IO.File]::WriteAllText($files[$file], "$text`n")
     }
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags (New-Overlay -Name 'base' -Files $files) @includes @sources /Fe:motion_rigid_base.exe @libraries
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags /DMOTION_RIGID_BASE (New-Overlay -Name 'base' -Files $files) @includes @sources /Fe:motion_rigid_base.exe @libraries
     if ($LASTEXITCODE -ne 0) { throw "motion rigid compile with $Base failed" }
   }
   $programs = @(foreach ($control in $Controls) {

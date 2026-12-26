@@ -40,6 +40,9 @@ $faults = [ordered]@{
   late_ping_not_taken   = @('const bool pinged_late = pinger.pinged_here.exchange(false);', 'const bool pinged_late = false;')
   test_present_counts   = @('!std::exchange(state.in_present, false) || ', '')
   limit_needs_reflex    = @('const uint32_t wanted_limit = ((paced || !dlaa_bridge::OnNvidia()) ? 0u : frame_limit);', 'const uint32_t wanted_limit = (wanted != 0 ? frame_limit : 0u);')
+  pings_behind          = @(' && GetForegroundWindow() == window)', ')')
+  pings_without_a_tool  = @('pinger.wanted && pinger.active && window', 'pinger.active && window')
+  pings_not_running     = @('pinger.wanted && pinger.active && window', 'pinger.wanted && window')
   no_line_in_the_log    = @('if (marking && !dlaa_bridge::OnNvidia())', 'if (false)')
 }
 function Copy-Header([string]$text, [string]$name) {

@@ -35,19 +35,24 @@ cbuffer previous_camera : register(b10) {
 
 BounceGBuffer gbuffer_normal : register(t42);     // channel 1: world normal (spherical angles in xy)
 BounceGBuffer gbuffer_colour : register(t43);     // channel 2: albedo
-BounceGBuffer gbuffer_constants : register(t44);  // channel 3: specular colour
+BounceGBuffer gbuffer_constants : register(t44);  // channel 3: specular colour (skin: a second normal in xy, one specular number in z), flags (w x 255)
 BounceGBuffer gbuffer_depth : register(t45);      // channel 4
 
 float BounceDepth(int2 texel) {
   return BounceLoad(gbuffer_depth, texel).x;
 }
 
-// At a depth buffer value `depth` (the trace rebuilds the prepared geometry's positions from their depth).
-float3 BounceViewPositionAt(int2 texel, float depth) {
+// At a depth buffer value `depth`, by one of the camera's inverse projections.
+float3 BouncePositionAt(int2 texel, float depth, float4x4 inverse) {
   const float2 uv = (float2(texel) + 0.5f - g_viewport_origin + g_vpos_texel_offset) * g_viewport_dimensions.zw;
   const float4 ndc = float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f);
-  const float4 position = mul(ndc, inv_projection);
+  const float4 position = mul(ndc, inverse);
   return position.xyz / position.w;
+}
+
+// The trace rebuilds the prepared geometry's positions from their depth.
+float3 BounceViewPositionAt(int2 texel, float depth) {
+  return BouncePositionAt(texel, depth, inv_projection);
 }
 
 float3 BounceViewPosition(int2 texel) {
@@ -65,9 +70,11 @@ float3 BounceViewNormal(int2 texel) {
   return normalize(mul(world, (float3x3)view));
 }
 
-// As the game's ambient: albedo x (1 - specular colour).
+// As the game's ambient: albedo x (1 - specular colour). Skin (flags 8): the specular colour is z alone, as the games' skin lights
+// read it (Warhammer's 3FEC7C41, Warhammer II's 6DA25AC3, C7D72E8C).
 float3 BounceDiffuseAlbedo(int2 texel) {
-  const float3 specular = BounceLoad(gbuffer_constants, texel).rgb;
+  const float4 constants = BounceLoad(gbuffer_constants, texel);
+  const float3 specular = (uint(constants.w * 255.f + 0.5f) == 8u) ? constants.zzz : constants.rgb;
   return BounceLoad(gbuffer_colour, texel).rgb * saturate(1.f - specular);
 }
 

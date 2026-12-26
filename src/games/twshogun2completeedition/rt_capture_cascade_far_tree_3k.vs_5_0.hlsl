@@ -22,7 +22,7 @@ cbuffer tree_billboard_constants : register(b1)
   float g_num_billboard_faces : packoffset(c1.w);
 }
 
-RtCascadeLeaf main(float4 v0 : POSITION0, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD1, float4 v3 : TEXCOORD2)
+RtCascadeLeaf main(float4 v0 : POSITION0, float2 v1 : TEXCOORD0, float4 v2 : TEXCOORD1, float4 v3 : TEXCOORD2)
 {
   // The game's card: its right vector across the shadow camera's view, scaled by v3.w at v2.xyz.
   const float3 toward = -normalize(float3(view._m02, 0.f, view._m22));

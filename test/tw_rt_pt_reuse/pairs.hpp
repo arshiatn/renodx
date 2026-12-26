@@ -337,7 +337,7 @@ class PairTest {
     return (y / BLOCK * ((PICTURE_WIDTH + BLOCK - 1) / BLOCK * BLOCK * BLOCK)) + (x / BLOCK * BLOCK * BLOCK) + (y % BLOCK * BLOCK) + (x % BLOCK);
   }
 
-  // A path that joins at its first hit, moved from the surface point `there` to `here`: its density changes by the solid angle the
+  // A path that joins at its first hit, moved from the rays' start `there` to `here`: its density changes by the solid angle the
   // hit's surface fills from here over the one it filled from there, and the moved path keeps the inverse of the first.
   // src: Falcor's Shift.slang:222-223, :382-392; RTXDI-Library Include/Rtxdi/PT/HybridShift.hlsli:80-111.
   static void JudgeDensity(const Stored& path, const PairSlot& slot, const Row4& here, const Row4& there, Densities* densities) {
@@ -380,7 +380,7 @@ class PairTest {
     const RTXDI_PTParameters parameters = chain->Constants().restirPT;
     const std::vector<Stored> before = picture_->Reservoirs(parameters.bufferIndices.spatialResamplingInputBufferIndex);
     const std::vector<Stored> after = picture_->Reservoirs(parameters.bufferIndices.spatialResamplingOutputBufferIndex);
-    const std::vector<Row4> positions = picture_->Positions();
+    const Seen seen = Surfaces(picture_, *chain, false);
     // The duplication map's input as it ships. src: RTXDI-Library Include/Rtxdi/PT/DuplicationMap.hlsli:34-37.
     const std::vector<uint32_t> sample_ids = (form.setting == Setting::SHIPPED) ? picture_->SampleIds() : std::vector<uint32_t>{};
     const std::vector<uint32_t>& pattern = patterns_.at(SetOf(form));
@@ -399,7 +399,7 @@ class PairTest {
           partners.push_back((static_cast<uint32_t>(at[1]) * PICTURE_WIDTH) + static_cast<uint32_t>(at[0]));
           sum += before[partners.back()].M();
           if (rule == right) {
-            JudgeDensity(before[partners.back()], slots[(PlaceOf(pixel) * form.partners) + index], positions[pixel], positions[partners.back()], densities);
+            JudgeDensity(before[partners.back()], slots[(PlaceOf(pixel) * form.partners) + index], seen.Start(pixel), seen.Start(partners.back()), densities);
           }
         }
         if (rule == without_own) {

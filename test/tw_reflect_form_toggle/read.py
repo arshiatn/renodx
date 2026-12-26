@@ -1,16 +1,10 @@
 """tw_reflect_form_toggle's reader (run.ps1): the reflections request's REBLUR outputs at the held frame of the plays T and
 U of the helper (test) and of its CONTROL_REFLECT_FORM_NO_RESET build (control): mean |T - U| over mean T and mean U over
-mean T of the light's luminance (reflection) and of the occlusion (specular), and the occlusion's share of pixels below
-0.99. PASS: the test's T and U within 1e-3 in both, its occlusion below 0.99 at 0.5 % of the pixels or more (not the
-uniform 1 of a take whose every pixel is traced: night1s0's roughness guide tops out at 0.32, sea1_low's reaches 1); the
-control's light U / T at least 10 % away from 1 (its history kept across the toggle). What it proves is the light's
-restart (rt_d3d12.hpp `form_reset`). The occlusion's REBLUR runs only with the cube (rt_d3d12.hpp `occlusion_asked`), so
-it skipped the frames without it, and the helper's NRD wrapper restarts any REBLUR that skipped a frame (nrd_d3d12.hpp
-`continued` needs frame == last + 1, else RESTART, :224 and :262-263; NRD itself has no such rule, it leaves the mode to
-the caller [NV: NRD Include/NRDSettings.h:188-194, Source/InstanceImpl.cpp:254-259]): in the test and the
-control alike, so the control's occlusion is printed, not judged (sea1_low: |T - U| 0.044 % in both, 12-20; that rest is
-probably REBLUR's own frameIndex, nrd_d3d12.hpp:261, not proven). A check that the occlusion's history itself is
-restarted by `form_reset` (|T - U| -> 0 with a history kept across a gap) waits for W5: d7h result.md's later rows.
+mean T of the light's luminance (reflection), the pixels whose occlusion (specular) is not 1, and the denoisers the plays'
+logs name. PASS: the test's light within 1e-3; the control's U / T at least 10 % away from 1 (its history kept across the
+toggle): the light's restart (rt_d3d12.hpp `form_reset`). In every play the reflections' REBLUR made, the occlusion 1 at
+every pixel and no REBLUR made for it: with the cube no pixel sends an occlusion ray (rt_d3d12.hpp `occlusion_asked`). A
+helper from before that rule makes one (263 MB at 4K) and must fail.
 python -I -B read.py <the plays' folder>"""
 import pathlib
 import struct
@@ -52,19 +46,20 @@ for arm in ("test", "control"):
         print(f"FAIL {arm}: the held frames differ ({name_t}, {name_u})")
         failed = True
         continue
-    apart, ratio = {}, {}
-    for name in ("reflection", "specular"):
-        a, b = t[name], u[name]
-        ok = np.isfinite(a) & np.isfinite(b)
-        apart[name] = np.abs(a - b)[ok].mean() / a[ok].mean()
-        ratio[name] = b[ok].mean() / a[ok].mean()
-    below = (t["specular"] < 0.99).mean()
-    if arm == "test":
-        holds = apart["reflection"] <= 1e-3 and apart["specular"] <= 1e-3 and below >= 0.005
-    else:
-        holds = abs(ratio["reflection"] - 1.0) >= 0.1
+    a, b = t["reflection"], u["reflection"]
+    ok = np.isfinite(a) & np.isfinite(b)
+    apart = np.abs(a - b)[ok].mean() / a[ok].mean()
+    ratio = b[ok].mean() / a[ok].mean()
+    holds = apart <= 1e-3 if arm == "test" else abs(ratio - 1.0) >= 0.1
     failed = failed or not holds
     print(f"{'PASS' if holds else 'FAIL'} {arm}{' CONTROL CONTROL_REFLECT_FORM_NO_RESET' if arm == 'control' else ''} ({name_t}): "
-          f"reflection mean |T - U| / mean T {apart['reflection']:.5f}, U / T {ratio['reflection']:.5f}; specular mean |T - U| / mean T "
-          f"{apart['specular']:.5f}, U / T {ratio['specular']:.5f}; specular below 0.99 at {below:.4f} of the pixels")
+          f"reflection mean |T - U| / mean T {apart:.5f}, U / T {ratio:.5f}")
+    not_open = int((t["specular"] != 1).sum() + (u["specular"] != 1).sum())
+    logs = [(root / f"{arm}_{play}.txt").read_text(errors="replace") + (root / f"{arm}_{play}.err.txt").read_text(errors="replace") for play in "TU"]
+    light_made = sum("NRD REBLUR (reflections):" in log for log in logs)
+    occlusion_made = sum("NRD REBLUR (specular occlusion)" in log for log in logs)
+    holds = not_open == 0 and light_made == 2 and occlusion_made == 0
+    failed = failed or not holds
+    print(f"{'PASS' if holds else 'FAIL'} {arm}: the occlusion is not 1 at {not_open} pixels of T and U; of 2 plays {light_made} made the "
+          f"reflections' REBLUR, {occlusion_made} one for the occlusion")
 sys.exit(1 if failed else 0)

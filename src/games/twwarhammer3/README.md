@@ -6,6 +6,25 @@
   names a target box for every copy with a source box, and the add-on took each of those for a copy to another place and left it to
   the game's 8-bit picture. `test/tw_warhammer3_copy_box`.
 
+### Fix round (2026-12-24; built only, not run in game)
+
+- Fixed: **Shadow Maps Under Rays and Shadow Map Size** count only at a start where their own kind of shadow runs. A small size saved
+  for the rays no longer coarsens the game's own sun shadows (also with the game's anti-aliasing not on TAA, where no ray runs), and
+  8192 no longer takes 1.5 GB under the rays.
+- Fixed: **Reset, Recommended and SDR** on HDR & Effects also put Video Dithering back, and leave Reflection Quality, a row of the
+  Graphics page, alone. Reset puts the four particle rows back too.
+- Fixed: **below 100 % with DLSS Input after the tone mapper** the picture is no longer stretched while the helper warms up or opens:
+  the game's own upscale stays until it answers.
+- Fixed: **Particles at Half Resolution** no longer loses smoke where the game draws no half-size layer.
+- Fixed: another display size with the same render size takes the right texture sharpness; Ray Reconstruction's colour copies (66 MB
+  at 4K) go when the upscaler is turned off.
+
+### Bounced light on the campaign map (2026-12-25; built only, not run in game)
+
+- Fixed: the **Light Bounce** and **Path-Traced Ambient** follow the fog of war: hidden land is as dark and grey in their light as in the
+  sun's. They also take the game's colour matrix.
+- Fixed: they no longer shine through the painted borders.
+
 ### Motion of unit banners and three monsters (2026-12-24; built only, not run in game)
 
 - Fixed: **unit banners no longer smear with DLSS, FSR and XeSS.** The game gives a marching unit's banner the camera's motion only;
@@ -95,6 +114,15 @@
 - Fixed: with **NVIDIA's NRD** as the denoiser, the ray-traced sun shadows and ambient occlusion follow the fine surface detail of
   the frame they are traced for, as in NVIDIA's own sample. A surface turned away from the sun gets no sun ray, except where the
   game still lights it: leaves, and the sun's glint on things that face the sun. (Not run in game.)
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Changed: the mod needs the game's DirectX 11 mode. In its DirectX 12 mode the picture now stays the game's own; before, the
+  game could freeze there. (Not run in game.)
+- Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
+- Changed: **Reset** also resets the four rows for half-size particles and particle trails. SDR, Recommended and preset Off leave
+  them as you set them.
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
 - Fixed: the ray-traced reflections on rough surfaces are no longer darkened by the ambient occlusion as well; the rays see what
   stands close themselves (NVIDIA's way). The game's own reflections keep it. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
@@ -155,7 +183,7 @@
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
   white noise, as NVIDIA's Ray Reconstruction guide asks, instead of a screen-space pattern. At 1 ray a pixel and
   without Ray Reconstruction nothing changes.
-- New: **Torch Shadow Sampling**, with the torch rows: NVIDIA (default) or Gradient (the older pattern).
+- New: Torch Shadow Sampling: NVIDIA (default) or Gradient (the older pattern). The row is gone since 2026-12-18: NVIDIA's alone.
 
 ### Specular Occlusion with other rays (2026-11-18; built only, not run in game)
 
@@ -625,7 +653,7 @@ Build: `cmake --build build --config Release --target renodx-twwarhammer3.addon6
 
 ### Ray-traced shadow capture (WH3 batch 6 P2, 2026-11-10; not run in game; helper96 unchanged)
 
-- **Black spot on a tent under ray-traced shadows (ATN's debug9):** the tent's cloth (8EE34EC5 + C998A3A2) is two meshes of one material, 13632 indices that the picture shows and 204 that the shadow pass (53C5A7EC) draws alone: the cloth's coarse stand-in for the shadow maps. The black shapes are that stand-in, where it lies over the sagging cloth: polygons, about its 68 triangles. 130 pixel shaders discard by their instance's fade (`floor(TEXCOORD6.w) * 0.001 - t_dither`); the rays' rows never read it. **No Shadows From Hidden Parts (Experimental, off)** leaves a placed instance out of the rays while its pixel shader shows it on less than half its pixels. Not seen: that the stand-in is drawn at fade 0 (no trace holds instance data). Log Details names the draws with instances left out (`faded rows:`).
+- **Black spot on a tent under ray-traced shadows (ATN's debug9):** the tent's cloth (8EE34EC5 + C998A3A2) is two meshes of one material, 13632 and 204 indices. The shadow pass (53C5A7EC) draws the 204, and in 36 of 40 traces the picture draws them too, into the same targets with the same texture: a coarse copy of the cloth, not a stand-in for the shadow maps alone. The black shapes are that copy, where it lies over the sagging cloth: polygons, about its 68 triangles. 130 pixel shaders discard by their instance's fade (`floor(TEXCOORD6.w) * 0.001 - t_dither`); the rays' rows never read it. **No Shadows From Hidden Parts (Experimental, off)** leaves a placed instance out of the rays while its pixel shader shows it on less than half its pixels. Not seen: that the copy is drawn at fade 0 (no trace holds instance data). Log Details names the draws with instances left out (`faded rows:`).
 - **Far Tree Shadows flicker (ATN's debug9):** the cards facing the sun were meant for the instance only the sun's rays meet, but the helper takes that from the tail of a frame's captures, and here a unit's draw and the terrain's capture always follow them: every card stood among the units, in the ambient's, lights' and paths' rays too (a dark wedge at each tree's foot, changing with the draw order). The captures are ordered now, sun-facing ones last. Shared code: the same for Attila's sprite soldiers.
 - **Black trunks, next step:** a tree's vertices blend two sets of instance rows (v8-10, v11-13, by each vertex's v6.x), a placed mesh is one instance's blend. Log Details now says how far the second rows lie from the first, per draw (`second rows:`): alike across a draw's instances means one shape fits, apart means each tree needs its own. **Tree Trunks as Drawn (Experimental, off)** captures the trunks every frame from the game's own vertex shader, as Placed Objects off did for everything (no black trunks there): each trunk's own shape, at that cost.
 - **Cut-outs:** 66 more pixel shaders of the game's files cut by their base colour's alpha at 0.5 beside the fade (the table's script took one discard a shader); no frame trace shows them drawn, so they wait behind **Cut-outs on More Models (Experimental, off)**. 8 more read the alpha through a branch or change it first: left solid. A Frame Trace prints fx_rigidtextureblend's constants (1405BFB4: 8 layer weights a draw), which its cut-out needs.
@@ -931,7 +959,7 @@ v29 is used twice: the zip twwarhammer3_v29.zip (2026-10-28, its README ends at 
   the game. Checked in game: generating 2x with the HUD-less frame.
 - Not yet: DLSS below 100% (the post chain after the TAA would have to run at the display's size), Ray Reconstruction
   (its guides from WH3's G-buffer) and ray tracing (Attila's rt_scene needs WH3's scene shaders and camera layout).
-- Debug: renodx_trace_now next to Warhammer3.exe traces the next frame into tw_frame_trace.txt (checked each second, the
+- Debug (DirectX 11 only): renodx_trace_now next to Warhammer3.exe traces the next frame into tw_frame_trace.txt (checked each second, the
   file removed), direct and indirect draws, with the tone mapper's overscan and the camera's near, far and depth direction;
   [renodx] FrameTrace=1 traces after 600 presents with the 3D view's camera or TAA. The log says when each hook first ran.
 

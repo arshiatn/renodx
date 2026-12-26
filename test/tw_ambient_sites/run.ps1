@@ -48,7 +48,7 @@ if ($Step -ne 'run') {
       @($true, '.shadowless = true, .diffuse_rule = 1.f', '.shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f', 4),
       @($true, '.whole_light = true, .diffuse_rule = 1.f', '.diffuse_rule = 1.f', 20),
       @($false, 'if (sun_colour && !fog_read && !no_light) {', 'if (sun_colour && sun_reads != 1 && !fog_read && !no_light) {', 1),
-      @($true, '{.shader_hash = 0x95A706E4, .standard = true, .ao_slot = 5}', '{.shader_hash = 0x95A706E4, .standard = true, .ao_slot = 5, .whole_light = true}', 1),
+      @($true, '{.shader_hash = 0x95A706E4, .standard = true, .ao_slot = 5,', '{.shader_hash = 0x95A706E4, .standard = true, .ao_slot = 5, .whole_light = true,', 1),
       @($false, 'MINUS_ONE, MINUS_ONE, MINUS_ONE, MINUS_ONE,', '0u, 0u, 0u, 0u,', 1))[$Fault - 1]
     $text = if ($inTable) { $attila } else { $patch }
     if ($text.Split([string[]]@($from), [StringSplitOptions]::None).Count -ne $times + 1) { throw "-Fault ${Fault}: its text is not there $times time(s)" }

@@ -22,7 +22,8 @@ struct Corner {
   float4 world : TEXCOORD0;
 };
 
-Corner main(float4 v0 : POSITION0, float4 v5 : COLOR0, float4 v6 : POSITION1, float4 v7 : POSITION2, float4 v8 : POSITION3)
+Corner main(float4 v0 : POSITION0, float4 v1 : TEXCOORD0, float4 v2 : NORMAL0, float4 v3 : NORMAL1, float4 v4 : NORMAL2, float4 v5 : COLOR0,
+            float4 v6 : POSITION1, float4 v7 : POSITION2, float4 v8 : POSITION3)
 {
   const float4 local = float4(v0.xyz, 1.f);
   const float height = dot(local, v7);

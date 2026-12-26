@@ -293,17 +293,24 @@ void PartHost(const Paths& paths) {
   // [NV: Sample.cpp:2202-2208] the preset's strength x grey x 1,000 / sqrt(0.18).
   const NeeatFrame unfiltered = NeeatState().Begin(ViewOf(1, 200, 100, 1), NO_FILTER);
   const NeeatFrame no_grey = NeeatState().Begin(ViewOf(1, 200, 100, 1, 0.f), {});
-  bool thresholds_right = unfiltered.firefly_threshold == 0.f && unfiltered.firefly_training == 0.f && no_grey.firefly_threshold == 0.f && no_grey.firefly_training == 0.f;
+  const FireflyThresholds ungreyed = FireflyThresholdsOf(BALANCED, 0.f);
+  bool thresholds_right = unfiltered.firefly_threshold == 0.f && unfiltered.firefly_training == 0.f && no_grey.firefly_threshold == 0.f && no_grey.firefly_training == 0.f && ungreyed.paths == 0.f && ungreyed.training == 0.f;
+  bool swapped_seen = true;
   std::string thresholds;
   constexpr std::array<double, NEEAT_PICKS.size()> THRESHOLDS = {424.2641, 84.8528, 42.4264, 21.2132, 4.2426, 84.8528};
   for (uint32_t mode = 0; mode < THRESHOLDS.size(); ++mode) {
     const NeeatFrame filtered = NeeatState().Begin(ViewOf(1, 200, 100, 1, 0.18f, mode), {});
     const float threshold = filtered.firefly_threshold;
     // SHaRC's training paths: 0.50 in every mode.
-    thresholds_right = thresholds_right && std::abs(threshold - THRESHOLDS[mode]) < 1e-3 && std::abs(filtered.firefly_training - 212.1320) < 1e-3;
+    const auto right = [&](float paths, float training) { return std::abs(paths - THRESHOLDS[mode]) < 1e-3 && std::abs(training - 212.1320) < 1e-3; };
+    // What the paths get without NEE-AT's lists.
+    const FireflyThresholds alone = FireflyThresholdsOf(mode, 0.18f);
+    thresholds_right = thresholds_right && right(threshold, filtered.firefly_training) && right(alone.paths, alone.training);
+    swapped_seen = swapped_seen && !right(alone.training, alone.paths);
     thresholds += std::format(" {:.4f}", threshold);
   }
-  Report(thresholds_right, "1 the firefly filter is on by default, its threshold at a middle grey of 0.18 by the DLSS mode:" + thresholds + "; SHaRC's training 212.1320 in each; 0 with the filter off or no grey");
+  Report(thresholds_right, "1 the firefly filter is on by default, its threshold at a middle grey of 0.18 by the DLSS mode:" + thresholds + "; SHaRC's training 212.1320 in each; 0 with the filter off or no grey; the same without the lists");
+  Report(swapped_seen, "1 fault the_paths_and_the_training_swapped");
   const auto starts_over = [](const NeeatFrame& frame) {
     return frame.control.LastFrameTemporalFeedbackAvailable == 0 && frame.control.HistoricTotalLightCount == 0 && frame.control.BakerConstants.UpdateCounter == 1 && frame.control.GlobalFeedbackUseWeight == 0.f;
   };
@@ -345,8 +352,17 @@ void PartHost(const Paths& paths) {
            "      const bool by_frame = true;\n#else\n",
            "      const bool by_frame = (reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u;\n#else\n"},
       Rule{"a build picks the torches at its hits in one way alone", "rt_path.hlsli",
-           "#if defined(PATH_NEEAT)\n  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);\n#else\n",
-           "#if defined(PATH_NEEAT)\n  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);\n#endif\n"},
+           "#if defined(PATH_NEEAT)\n  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);\n#else\n",
+           "#if defined(PATH_NEEAT)\n  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);\n#endif\n"},
+      Rule{"its votes know the share of a leaf's light, front or back", "rt_path.hlsli",
+           "    const float3 side = LitSide(position, normal, transmittance, real ? light_point : torch.place.xyz, share);\n",
+           "    const float3 side = normal;\n    share = 1.f;\n"},
+      Rule{"a real torch's vote too", "rt_path.hlsli",
+           "RealListedLightArriving(torch, position, side, light_point, direction, light_distance) * share;\n",
+           "RealListedLightArriving(torch, position, normal, light_point, direction, light_distance);\n"},
+      Rule{"its ray leaves a leaf on the light's side", "rt_path.hlsli",
+           "LightReaches(LitFrom(surface, behind, normal, transmittance, to_light), to_light / max(light_distance, 1e-6f), light_distance)",
+           "LightReaches(surface, to_light / max(light_distance, 1e-6f), light_distance)"},
       Rule{"a request without its lists runs the light grid's builds", "rt_d3d12.hpp",
            "          if (!neeat_paths || found == neeat_twins_.end()) return own;\n",
            "          if (found == neeat_twins_.end()) return own;\n"},
@@ -1123,7 +1139,8 @@ void PartFaults(gpu::Device* gpu, const Paths& paths, Lists* lists, ProbeBuffers
   PartInputs(gpu, paths, Faulty(paths, "rt_neeat_inputs.hlsl", "game_motion_dropped", {{"neeat_game_motion != 0u", "false"}}), "the game's motion not read");
 }
 
-// Part 5: rt_neeat_first.hlsl over a floor and a wall, 40 torches, each 8 x 8 tile listing 1 to 32 of them.
+// Part 5: rt_neeat_first.hlsl over a floor and a wall, 40 torches, each 8 x 8 tile listing 1 to 32 of them; then the wall as a cloth that a
+// path meets (leaf.hlsl), all 40 on its two sides.
 void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   constexpr uint32_t W = 128;
   constexpr uint32_t H = 96;
@@ -1222,6 +1239,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
     }
     return planes;
   };
+  std::string surface_name = "the first surface, ";
   // `truths`: pictures of the truth, each with other rays, whose mean it is.
   const auto run = [&](gpu::Pass first, float size, uint32_t frames, uint32_t truths, const std::string& what, const std::string& fault = "", uint32_t kind = RT_LIGHT_SMOOTH) {
     for (uint32_t light = 0; light < torches.size(); ++light) {
@@ -1291,7 +1309,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
     uint32_t dark_lit = 0;
     for (uint32_t pixel = 0; pixel < W * H; ++pixel) dark_lit += (dark[pixel] && lit[pixel]) ? 1 : 0;
     right = right && dark_lit == 0;
-    const std::string row = std::format("5 {}{}, torches of {} m: {}; {} dark pixels lit", fault.empty() ? "the first surface, " : "fault ", what, size, numbers, dark_lit);
+    const std::string row = std::format("5 {}{}, torches of {} m: {}; {} dark pixels lit", fault.empty() ? surface_name : "fault ", what, size, numbers, dark_lit);
     if (fault.empty() && right && !judged) {
       Unjudged(row + " (over 0.5 %, or too few tiles)");
     } else {
@@ -1336,6 +1354,31 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   for (const auto& [name, changes, size] : faults) {
     run(first_pass(Faulty(paths, "rt_neeat_first.hlsl", name, changes), {3, 2}), size, 128, 1, name, name);
   }
+
+  // NEE-AT at a path's hit on a cloth. The way there is not the first surface's: UnseenLight, NeeatTorchLight, HitTorches::LightAt.
+  // By the sum over the 40 torches (smooth; red / green / blue) nothing from behind, or its ray started in front, gives 0.50 / 0.66 / 0.45 of
+  // the light, the whole front 1.27 / 1.35 / 1.24, the cloth taken as a wall 0.77 / 1.01 / 0.69.
+  surface_name = "a cloth a path meets, ";
+  views["leaf_light"] = views["di_light[0]"];
+  const auto leaf_pass = [&](const std::string& entry, const std::string& path_file, const std::string& fault = "") {
+    std::vector<std::string> flags = {"-D", "TARGET_D3D12", "-D", "PATH_NEEAT", "-D", "PATH_REGIR", "-I", paths.rtxdi, "-I", paths.rtxpt + "\\Rtxpt\\Shaders", "-D", "LEAF_PATHS=\"" + path_file + "\""};
+    if (!fault.empty()) flags.insert(flags.end(), {"-D", fault});
+    gpu::Pass pass = set_up(gpu->Compile(paths.repository + "\\test\\tw_rt_neeat\\leaf.hlsl", entry, flags));
+    gpu::Device::Set(&pass, "Paths", "path_flags", 8192u);                                 // PATH_LOCAL_LIGHTS
+    gpu::Device::Set(&pass, "Paths", "lights_in_bounce", 128u | (5u << 16) | (1u << 19));  // LIGHTS_IN_PATHS, 5 looked at, 1 ray
+    return pass;
+  };
+  const std::string path_file = ForwardSlashes(paths.Helper("rt_path.hlsli"));
+  truth = leaf_pass("LeafTruth", path_file);
+  run(leaf_pass("LeafPick", path_file), 0.25f, 768, 1, "5 looked at, 1 ray");
+  // More frames: a real torch stands 0.13 m from the cloth.
+  run(leaf_pass("LeafPick", path_file), 0.25f, 1536, 16, "real torches, 5 looked at, 1 ray", "", RT_LIGHT_REAL);
+  for (const std::string fault : {"MUTANT_LEAF_BACK_DARK", "MUTANT_LEAF_TORCH_START", "MUTANT_LEAF_WHOLE_FRONT"}) {
+    run(leaf_pass("LeafPick", path_file, fault), 0.25f, 128, 1, "at a cloth, " + fault, fault);
+  }
+  // The wiring's: UnseenLight does not tell NEE-AT of the cloth.
+  const std::string not_told = Faulty(paths, "rt_path.hlsli", "leaf_not_told", {{"NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);", "NeeatTorchLight(surface, normal, albedo, light_seed);"}, {"\"../rt_leg_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_leg_fog.hlsli")) + "\""}, {"\"../material_id.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\material_id.hlsli")) + "\""}});
+  run(leaf_pass("LeafPick", not_told), 0.25f, 128, 1, "at a cloth, not told of it", "leaf_not_told");
 
   // A torch of 25 cm 3 m away: each point on its sphere, on this side, the mean direction (1 + cos of its edge) / 2 along the axis.
   listed_torches[0] = {1.f + 2.f, 1.f, 2.f + 2.f, 5.f};

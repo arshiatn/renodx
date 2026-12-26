@@ -23,7 +23,7 @@
 //   B17 a mesh is captured once;   B19 a sky is emptied;   B20 many shapes round one point;   B21 a full room;   B22 casters beside known
 //   still things alone;   B23 a scene that no frame draws any more;   B24 a frame that comes to no trace, then one that does;   B25 captures to
 //   one place in one submission, a read of each before the next one;   B26 a still mesh cut out by its pixel shader's mask, first drawn with
-//   Leaf Micromaps off or their room full, keeps its holes;   L two materials whose masks are scaled otherwise;   I what is captured every frame: once, in every pass and map.
+//   Leaf Micromaps off or their room full, keeps its holes;   B27 a mesh the helper has no room for waits for it;   L two materials whose masks are scaled otherwise;   I what is captured every frame: once, in every pass and map.
 // Planted faults (faults.py: one build with all of them, chosen by `fault <n>`; each must FAIL its bar).
 #include <windows.h>
 #include <d3d11.h>
@@ -58,7 +58,9 @@
 
 #define Prepare PrepareForTest
 #define TraceScene TraceSceneForTest
+#define ReadRoom ReadRoomForTest
 #include "src/games/twattila/rt_core.hpp"
+#undef ReadRoom
 #undef TraceScene
 #undef Prepare
 
@@ -640,6 +642,11 @@ class Game {
   void Rewritten(UINT mesh) {
     core::internal::OnIndexWrite(&device_, {reinterpret_cast<uint64_t>(vertex_buffers_[mesh].Get())}, 0, CORNERS * 12, core::internal::INDEX_UPDATE);
   }
+  // The same with the bytes, as the mesh is now.
+  void Reshaped(UINT mesh) {
+    context_->UpdateSubresource(vertex_buffers_[mesh].Get(), 0, nullptr, MeshCorners(mesh).data(), 0, 0);
+    Rewritten(mesh);
+  }
   // Unreal's buffer of `mesh` is destroyed, and another made at its address holds what the mesh is now. What nobody draws of the old one
   // goes with it [OURS OP-340: a mesh is told by its buffers' addresses].
   void Freed(UINT mesh) {
@@ -747,6 +754,9 @@ class Game {
     const bool shadows_drawn = !unreal_ && DrawShadows(now);
     Counts counts;
     if (traced) {
+#ifndef STREAMS_PARENT
+      core::internal::runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
+#endif
       // The stand-in never takes the masks' pages: the scene goes to it, the trace doesn't count (rt_core.hpp Trace).
       const bool counts_as_traced = !test_scene.refuse && (!twattila::hit_textures::pages.MasksOnTheirWay() || core::internal::TracedLately());
       CHECK(core::Trace(context_, nullptr, camera_) == counts_as_traced);
@@ -2177,6 +2187,182 @@ void OldPlaces() {
   twattila::dlaa_bridge::ResetScene();
 }
 
+// B27 (R-3017): the helper has no room for a still mesh: it is told so `late` traces later (tw_rays_stand_in.hpp TestRoom) and captures the
+// mesh again when there is. streams.cpp's S27 has the rest of these with Total War's rows, where what is unseen goes for room.
+void NoRoom(Game* game) {
+  using twattila::dlaa_bridge::RtCapture;
+  using twattila::dlaa_bridge::TestRoom;
+  constexpr UINT MESH = 1;
+  constexpr float SHIFT = 0.4f;
+  TestRoom& room = test_scene.room;
+  const auto begin = [&](Style style, uint32_t late) {
+    mesh_shift = {};
+    Begin(game, style);
+    game->strict = true;
+    room.on = true;
+    room.records = 1000;
+    room.triangles.free = {{0u, 100'000u}};
+    room.corners.free = {{0u, 100'000u}};
+    room.answer_late = late;
+    for (UINT mesh = 0; mesh < 3; ++mesh) game->Add({.name = "a thing", .mesh = mesh, .place = {static_cast<float>(mesh) * 4.f - 6.f, 0.f, 0.f}});
+    Stand(game, 5);
+  };
+  // The next `count` captures of a still mesh are refused.
+  const auto refuse = [&](uint32_t count) {
+    room.refuse = [left = count](const RtCapture&) mutable { return left != 0 && left-- != 0; };
+  };
+  // Whether the rays have thing `index` with its mesh as it was before the write.
+  const auto holds_old = [&](size_t index, UINT mesh) {
+    mesh_shift[mesh] = 0.f;
+    const bool there = game->Holds(index);
+    mesh_shift[mesh] = SHIFT;
+    return there;
+  };
+  const auto tell = [&](const std::string& what, bool pass) {
+    std::printf("B27  %s %s; %zu refused\n", pass ? "PASS" : "FAIL", what.c_str(), room.refused.size());
+    failures += pass ? 0 : 1;
+    game->missing_names.clear();
+    game->extra_names.clear();
+  };
+  for (const uint32_t late : {1u, 3u, 16u}) {
+    const std::string told = ", the answer " + std::to_string(late) + " traces late";
+    for (const Style style : {CRY_ONE, UE_421, UE_423}) {
+      // 1, and with a request that the helper refuses behind the grant (asked_frame taken back). 2: it isn't drawn in the frame after that,
+      // so the next plan has to grant it again.
+      for (const int lost : {0, 1, 2}) {
+        begin(style, late);
+        refuse(1);
+        const size_t thing = game->Add({.name = "a new thing", .mesh = 3, .place = {8.f, 0.f, 0.f}});
+        uint32_t came = 0;
+        uint32_t traces = 0;
+        for (uint32_t frame = 1; frame <= late + 8 && came == 0; ++frame) {
+          test_scene.refuse = lost != 0 && traces == late;  // the frame of the grant
+          game->objects[thing].drawn = lost != 2 || traces != late + 1;
+          traces += test_scene.refuse ? 0 : 1;
+          game->Frame();
+          if (test_scene.refuse) {
+            traces += 1;
+            continue;
+          }
+          came = game->Holds(thing) ? frame : 0;
+        }
+        test_scene.refuse = false;
+        Stand(game, 2);
+        tell(std::string("1 ") + NAMES[style] + ", a new mesh refused once" + (lost != 0 ? ", its second request taken by nobody" : "") + (lost == 2 ? ", then not drawn for a frame" : "") + told + ": there in frame " + std::to_string(came),
+             came != 0 && came <= late + (lost != 0 ? 5u : 3u) && room.refused.size() == 1 && game->Holds(thing) && game->last.missing == 0);
+      }
+    }
+    // 1b: the second request taken by nobody, and the thing out of view until the told room is full: it still waits, nothing is sent past the list.
+    if (late < twattila::kept_casters::UNSEEN_FRAMES) {
+      begin(UE_421, late);
+      refuse(1);
+      const size_t thing = game->Add({.name = "a new thing", .mesh = 3, .place = {8.f, 0.f, 0.f}});
+      Stand(game, late);
+      test_scene.refuse = true;  // the frame of the grant
+      game->Frame();
+      test_scene.refuse = false;
+      room.records = 0;
+      game->objects[thing].drawn = false;
+      Stand(game, late);
+      game->objects[thing].drawn = true;
+      Stand(game, 4);
+      const bool waits = room.refused.size() == 1 && !game->Holds(thing);
+      room.records = 1000;
+      Stand(game, late + 3);
+      tell("1b a request taken by nobody, then out of view while the room fills" + told, waits && room.refused.size() == 1 && game->Holds(thing));
+    }
+    // 2: a rewritten mesh refused three times.
+    begin(UE_421, late);
+    refuse(3);
+    mesh_shift[2] = SHIFT;
+    game->Reshaped(2);
+    uint32_t neither = 0;
+    uint32_t both = 0;
+    bool was_new = false;
+    bool back = false;
+    for (uint32_t frame = 0; frame < (late * 4) + 16; ++frame) {
+      game->Frame();
+      const bool is_new = game->Holds(2);
+      const bool is_old = holds_old(2, 2);
+      neither += (!is_new && !is_old) ? 1 : 0;
+      both += (is_new && is_old) ? 1 : 0;
+      back = back || (was_new && !is_new);
+      was_new = is_new;
+    }
+    tell("2 a rewritten mesh" + told + ": " + std::to_string(neither) + " frames without it, " + std::to_string(both) + " with both shapes", neither == 0 && both == 0 && was_new && !back && room.refused.size() == 3);
+    // 3: another mesh at the address.
+    begin(UE_421, late);
+    refuse(1);
+    mesh_shift[MESH] = SHIFT;
+    game->Freed(MESH);
+    uint32_t old_ones = 0;
+    uint32_t came = 0;
+    for (uint32_t frame = 1; frame <= late + 6; ++frame) {
+      game->Frame();
+      old_ones += holds_old(MESH, MESH) ? 1 : 0;
+      came = (came == 0 && game->Holds(MESH)) ? frame : came;
+    }
+    tell("3 another mesh at the address" + told + ": the old one there in " + std::to_string(old_ones) + " frames, the new one in frame " + std::to_string(came), old_ones == 0 && came != 0 && came <= late + 3);
+    // 4: written (or new) and refused, gone, captured again with room; then the first answer comes. A new one stood nowhere: taken for the
+    // second capture's, its answer would have it captured a third time.
+    for (const bool fresh : {false, true}) {
+      begin(UE_421, late);
+      refuse(1);
+      const UINT mesh = (fresh ? 3u : MESH);
+      size_t thing = MESH;
+      if (fresh) {
+        thing = game->Add({.name = "a new thing", .mesh = mesh, .place = {8.f, 0.f, 0.f}});
+      } else {
+        game->Rewritten(mesh);
+      }
+      game->Frame();
+      const size_t refused = room.refused.size();
+      mesh_shift[mesh] = SHIFT;
+      game->Freed(mesh);
+      uint32_t without = 0;
+      uint32_t still = 0;
+      for (uint32_t frame = 0; frame < late + 8; ++frame) {
+        game->Frame();
+        without += game->Holds(thing) ? 0 : 1;
+        still += game->last.still;
+      }
+      if (late >= 3) {
+        tell(std::string("4 ") + (fresh ? "a new one " : "") + "captured again with room before the first answer" + told + ": " + std::to_string(without) + " frames without it, " + std::to_string(still) + " captures",
+             refused == 1 && without == 0 && still == 1);
+      }
+    }
+    // 4b: written again instead: the second capture stands over the same mesh's old shape, as the refused one did.
+    if (late >= 3) {
+      begin(UE_421, late);
+      refuse(1);
+      game->Rewritten(MESH);
+      game->Frame();
+      const size_t refused = room.refused.size();
+      game->Rewritten(MESH);
+      uint32_t without = 0;
+      uint32_t still = 0;
+      for (uint32_t frame = 0; frame < late + 8; ++frame) {
+        game->Frame();
+        without += game->Holds(MESH) ? 0 : 1;
+        still += game->last.still;
+      }
+      tell("4b written again with room before the first answer" + told + ": " + std::to_string(without) + " frames without it, " + std::to_string(still) + " captures",
+           refused == 1 && without == 0 && still == 1);
+    }
+    // 10: one refused, then a new level.
+    begin(UE_421, late);
+    room.records = 0;
+    game->Add({.name = "a new thing", .mesh = 3, .place = {8.f, 0.f, 0.f}});
+    game->Frame();
+    begin(UE_421, late);
+    const size_t thing = game->Add({.name = "a new thing", .mesh = 4, .place = {8.f, 0.f, 0.f}});
+    game->Frame();
+    tell("10 one refused, then a new level" + told, game->Holds(thing) && room.refused.empty() && room.let_go.empty());
+  }
+  mesh_shift = {};
+  test_scene.room = {};
+}
+
 }  // namespace
 
 // tests.exe [bar ...]: B2, B3 ... L; none: all but B18. fault <n>: the planted fault n (faults.py's build).
@@ -2242,6 +2428,7 @@ int main(int argc, char** argv) {
     for (int style = 0; style < STYLES; ++style) ReadBetween(&game, static_cast<Style>(style));
   }
   if (asked("B26")) Clipped(&game);
+  if (asked("B27")) NoRoom(&game);
   if (asked("L")) Materials(&game);
   std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
   std::fflush(stdout);

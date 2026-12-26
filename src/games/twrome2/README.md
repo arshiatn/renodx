@@ -2,6 +2,41 @@
 
 ## Next release: notes draft
 
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Fixed: **Vignette** also works in the scenes whose exposure stands still, in Rendering Mode SDR, and stays centred below 100 %
+  render scale there. (Not run in game.)
+- Changed: **Rarer Objects in the Rays** stands with the shadows' More Options instead of at the bottom of the page.
+- Fixed: the MAX preset sets Campaign Tree Detail to 8x, the slider's maximum; **Reset**, Recommended and Off set Video Dithering
+  too; Fire Brightness shows its decimal.
+- Fixed: finer steps in slow HDR gradients (skies, fog): the finished picture is kept in 16 bits, not in the game's 11. Needs
+  66 MB more video memory at 4K. (Not run in game.)
+- Fixed: when the camera jumps, Ambient Occlusion and Global Illumination no longer show
+  a trace of the old view for a moment, also with Anti-Aliasing off, SMAA or CMAA2. (Not run in game.)
+- Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more
+  (the helper missing, or the in-game MSAA on), instead of leaving far shadows out at every start. (Not run in game.)
+- Changed: **Reflection Quality** stops at 1024 steps with the Hierarchical method, as in Attila: 16x is now the same as 8x. (Not run
+  in game.)
+- Changed: **DLSS, FSR and XeSS run before bloom, exposure and tone mapping**, the place NVIDIA's guide asks for. Depth of field,
+  heat haze, god rays, fog of war and film grain are drawn over the finished picture at your display's size and no longer go
+  through the upscaler. From the first selection ring of a unit on, until the game is closed, they run right before the tone
+  mapper. (Not run in game.)
+- New row **DLSS Input (Experimental)**: Before Tone Mapping (default); After, Linear or After, Square Root: DLSS runs where it
+  did, on the finished picture. (Not run in game.)
+- Fixed: below 100 % render scale the god rays start at the sun, and the heat haze under the High depth of field is as wide as at
+  100 %. (Not run in game.)
+- Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
+  land's own light showed in them. (Not run in game.)
+- Fixed: in sea battles below 100 % render scale (every DLSS mode but DLAA) the marks of selected ships could show as long stripes on
+  the water. (Not run in game.)
+- Fixed: **Water Caustics (Experimental)** did nothing on the battle's water at Water Quality Ultra and on rivers. It stays off by
+  default. (Not run in game.)
+- Fixed: **Ray Reconstruction** gets skin's real colour and shine (it was told a much darker, redder skin). With NRD, sunlight
+  fades softly round skin again. With **Multi-Bounce**, skin passes light on in its own colour. (Not run in game.)
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
+- Fixed: with the game's own **Anti-Aliasing** at **MLAA**, edges of bright things stopped at UI Brightness in HDR, and very
+  strong colours could change along edges. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Fixed: **Torch and Fire Shadows** also takes the torches that throw the game's own shadows, the ones near units in night
@@ -65,7 +100,7 @@ Fixed:
   in-game shadows on; off, the game draws no shadow of them).
 - Below 100 % render scale the bloom sits on its light and the vignette on the middle of the screen.
 - Rendering Mode SDR: the Vignette slider works on the tone mapper's vignette; bright light is no longer cut early in
-  the main output pass (one rarer pass, 32F67EF7, still cuts it).
+  the main output pass.
 - PsychoV31's Gamut Compression moves smoothly between 0 and 1. Graphics 2 of 2's Reset resets its tests too.
 - The memory of the rays' scene is given back at a loading screen. Under ray-traced AO the game's own AO is no longer computed.
 
@@ -198,9 +233,8 @@ Proven offline (WARP against the game's bytes, failing controls): tools/tw/rome2
 shipped DLL); test/tw_vanilla_exact (57 replaced shaders, before 21; the rest and why in its table); test/tw_psychov35
 part 8 (the toe: PsychoV35 the game's from 5% grey up, darker below 1%, where the SDR curve's log toe lifts the shadows).
 
-Not done: unit cut-outs in the rays (Rome II's captures have no cut-out versions yet); Batched Unit Capture (its row
-shows but does nothing here: no Rome II bone pack hook); morefire00 draws at 0.2 x the game's at VFX Fire Brightness 1
-also in Rendering Mode SDR (ATN's look, his call).
+Not done: Batched Unit Capture (its row
+does not show here: no Rome II bone pack hook).
 
 In game: a battle and the campaign with Torch and Fire Shadows, Water Clarity / Caustics and Smoke Shadows at Shader Model
 3.0 and 4.1 and Water Quality Low; Motion Debug View on a campaign city with a still camera; Modded Auto Exposure on at 1.3

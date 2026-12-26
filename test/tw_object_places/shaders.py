@@ -2,7 +2,7 @@
 # RT_PLACE_LISTED (B16). rt_kept_boxes must be the same bytes as before. And rt_core.hpp as it was before, for streams.cpp's second program
 # (base.yaml, the compiler's file overlay).
 # shaders.py <repository> <out folder> <dxc.exe>
-import json, pathlib, shutil, subprocess, sys
+import json, pathlib, re, shutil, subprocess, sys
 
 repo, out, dxc = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 FOLDER = "src/games/twattila/dlaa_helper"
@@ -19,11 +19,21 @@ BUILDS = [
 for name, kernel, change in BUILDS:
     folder = out / "shaders" / name
     folder.mkdir(parents=True, exist_ok=True)
-    for file in FILES:
+    for file in FILES + ([] if change == BASE else ["rt_fade_word.hlsli"]):  # BASE has none
         if change == BASE:
             (folder / file).write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{BASE}:{FOLDER}/{file}"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
         else:
             shutil.copyfile(repo / FOLDER / file, folder / file)
+    if change == BASE:
+        # Its vertices were typed; their view is raw since 07784bd8e (place_card.hpp), a wanted change: the same reads, so that what is
+        # left to differ is RT_PLACE_LISTED's.
+        text = (folder / f"{kernel}.cs_6_5.hlsl").read_text(encoding="utf-8")
+        text, typed = re.subn(r"\bBuffer<float4>( vertex_positions)", r"ByteAddressBuffer\1", text)
+        text, threes = re.subn(r"vertex_positions\[([^\]]+)\]\.xyz", r"asfloat(vertex_positions.Load3((\1) * 16u))", text)
+        text, fours = re.subn(r"vertex_positions\[([^\]]+)\]", r"asfloat(vertex_positions.Load4((\1) * 16u))", text)
+        if (typed, threes, fours) != (1, 1 if kernel == "rt_kept_boxes" else 0, 3):
+            sys.exit(f"{name}: {typed} declarations, {threes} and {fours} reads of its vertices")
+        (folder / f"{kernel}.cs_6_5.hlsl").write_text(text, encoding="utf-8")
     if isinstance(change, tuple):
         text = (folder / f"{kernel}.cs_6_5.hlsl").read_text(encoding="utf-8")
         if text.count(change[0]) != 1:
@@ -34,8 +44,17 @@ for name, kernel, change in BUILDS:
 if (out / "kept_boxes.cso").read_bytes() != (out / "kept_boxes_base.cso").read_bytes():
     sys.exit("B16 FAIL: rt_kept_boxes is not the bytes it was")
 print("B16 PASS rt_kept_boxes is the bytes it was")
+# And the last one where a mesh without room was forgotten (parent.yaml): B27 and S27 must fail over it.
 core = "src/games/twattila/rt_core.hpp"
-(out / "rt_core_base.hpp").write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{BASE}:{core}"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
-(out / "base.yaml").write_text(json.dumps({"version": 0, "case-sensitive": "false", "use-external-names": "false", "roots": [
-    {"name": (repo / core).parent.resolve().as_posix(), "type": "directory", "contents": [
-        {"name": "rt_core.hpp", "type": "file", "external-contents": (out / "rt_core_base.hpp").resolve().as_posix()}]}]}, indent=1), encoding="utf-8")
+for name, commit in (("base", BASE), ("parent", "405fd55fc")):
+    text = subprocess.run(["git", "-C", str(repo), "show", f"{commit}:{core}"], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout.decode("utf-8")
+    # Names that dlaa_bridge.h has otherwise since: Smoke Light's cells are three numbers, their slices (48 then) the last. No smoke here.
+    for old, new, times in (("const std::array<uint32_t, 2> smoke_light_cells", "const std::array<uint32_t, 3> smoke_light_cells", 1),
+                            ("dlaa_bridge::RT_VOLUME_SLICES", "48u", 3)):
+        if text.count(old) != times:
+            sys.exit(f"rt_core.hpp of {commit}: {old} is {text.count(old)} times there")
+        text = text.replace(old, new)
+    (out / f"rt_core_{name}.hpp").write_bytes(text.encode("utf-8"))
+    (out / f"{name}.yaml").write_text(json.dumps({"version": 0, "case-sensitive": "false", "use-external-names": "false", "roots": [
+        {"name": (repo / core).parent.resolve().as_posix(), "type": "directory", "contents": [
+            {"name": "rt_core.hpp", "type": "file", "external-contents": (out / f"rt_core_{name}.hpp").resolve().as_posix()}]}]}, indent=1), encoding="utf-8")

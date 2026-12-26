@@ -8,7 +8,8 @@
 //           <effects_share's float in b13> <rays_sharp_reflections' float in b13> <reflection_occlusion's float in b13>
 //           [<an older build's csos: part F's CONTROL, "-": none>] [<the build before part H's row: its reference, "-": none>]
 //           [<the build before part I's row: its reference>]
-//           [<part R's shaders (run.ps1 -Whole): part R alone, "-" for the csos the other parts read>]
+//           [<part R's shaders (run.ps1 -Whole): part R alone, "-" for the csos the other parts read; "-": the other parts>]
+//           [msaa: the game's MSAA builds alone (run.ps1 -Multisampled)]
 // Shader Model 5 (66006BEA, 47D75349: ssr00 / ssr01) and 4 / 4.1 (485F33D7, 0AC579F6, 8E734BAA, C8BD2B2F: their code at
 // those shader models):
 // A. 100%: the replacement (nothing at b12) and the game's shader: o0 and o1.y bit for bit, o1.x (the blur's step, x
@@ -30,6 +31,14 @@
 // The game's MSAA (5724C43A, 1469E169, 42F48C08, 97F6C9FC: the G-buffer, light buffer and stencil multisampled, every sample
 // the scene's), at 100% only (no render scale under the game's MSAA):
 // E. the replacement and the game's shader bit for bit; CONTROL SSR Quality 2 differs.
+// M. (12-25, Attila's: our ambient occlusion, rt_scene.hpp BindAmbientOnEnvironment) with an AO at t46, random between 0 and 1 a
+//    texel, against one of 1 everywhere, at every drawn pixel:
+//    (a) the light buffer black, off the water: o0 = that with 1 x the AO of the texel int(v0.xy / g_buffers_scale), within 2^-16 of it.
+//    (b) the environment and the terrain black: o0 bit for bit the same, so what the reflection met takes none.
+//    (c) the water (material flag 4): o0 and o1 bit for bit as with t46 unbound.
+//    (e) o1.y, over the scene's random AO: bit for bit that of a white AO with t46 unbound, so the AO isn't on the reflection twice.
+//    t46 unbound is E's. The scene: the light buffer shows in at least 5 % of the pixels off the water.
+//    run.ps1 -Fault: the AO read at v0.xy fails (a) at g_buffers_scale 0.5 alone, the AO after the march (b), o1.y with the game's AO (e).
 // ssr00 / ssr01 with Ray-Traced Specular Occlusion (t46 bound, noise 0.2 - 1; the environment dimmed by it):
 // F. one occlusion a reflection: o1.y (the AO the reflection is multiplied by; ssr01: times its reflectance) bit for bit
 //    the same as with a white AO and t46 unbound, and o0 apart from A's somewhere (t46 reaches the environment). CONTROL:
@@ -433,7 +442,7 @@ static void Invert(const double (&m)[4][4], double (&out)[4][4]) {
 int main(int argc, char** argv) {
   if (argc < 7) {
     std::printf("usage: tests.exe <the game's dumped csos> <the add-on's built csos> <ssr_quality's float in b13> <effects_share's>"
-                " <rays_sharp_reflections'> <reflection_occlusion's> [<an older build's csos>] [<part H's reference>] [<part I's>] [<part R's shaders>]\n");
+                " <rays_sharp_reflections'> <reflection_occlusion's> [<an older build's csos>] [<part H's reference>] [<part I's>] [<part R's shaders>] [msaa]\n");
     return 2;
   }
   const std::string game_folder = argv[1];
@@ -446,7 +455,8 @@ int main(int argc, char** argv) {
   const std::string older_folder = (argc > 7 && std::string(argv[7]) != "-") ? argv[7] : "";
   const std::string reference_folder = (argc > 8 && std::string(argv[8]) != "-") ? argv[8] : "";
   const std::string today_folder = (argc > 9 && std::string(argv[9]) != "-") ? argv[9] : "";
-  const std::string whole_folder = (argc > 10) ? argv[10] : "";
+  const std::string whole_folder = (argc > 10 && std::string(argv[10]) != "-") ? argv[10] : "";
+  const bool multisampled_alone = argc > 11 && std::string(argv[11]) == "msaa";
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
@@ -554,7 +564,9 @@ int main(int argc, char** argv) {
   std::array<ComPtr<ID3D11ShaderResourceView>, 6> at_100_black, at_50;
   if (whole_folder.empty()) {
     at_100_black = view_textures(false, black);
-    at_50 = view_textures(true, scene.light);
+    if (!multisampled_alone) {
+      at_50 = view_textures(true, scene.light);
+    }
   }
   const auto bindings = [&](const std::array<ComPtr<ID3D11ShaderResourceView>, 6>& view) {
     return std::array<ID3D11ShaderResourceView*, 10>{view[0].Get(), view[1].Get(), view[2].Get(), view[3].Get(), environment.Get(),
@@ -1007,7 +1019,7 @@ int main(int argc, char** argv) {
             const size_t byte = render / 4 % WIDTH / 15;
             const double gloss = static_cast<double>(byte) / 255.0;
             const double roughness = 1.0 - ((gloss <= 0.0031308) ? (12.92 * gloss) : (1.055 * std::pow(gloss, 1.0 / 2.4) - 0.055));
-            const double lobe = (roughness < 0.05) ? 0.0 : std::max(roughness, 0.08);  // the guide's, the narrowest lobe 0.0064
+            const double lobe = (roughness * roughness < 0.0016) ? 0.0 : roughness;  // the guide's
             const bool traced = std::round(lobe * 255.0) / 255.0 <= 0.75;
             wrong[byte] = wrong[byte] || split.o1[at] != (traced ? white_ao : grey_ao).o1[at];
             ++(*seen)[traced ? 1 : 0];
@@ -1093,10 +1105,14 @@ int main(int argc, char** argv) {
     for (size_t texel = 0; texel < WIDTH * HEIGHT; ++texel) ones[texel * 4 + 1] = 1u;
     all_drawn_stencil = Texture(WIDTH, HEIGHT, UINTS, ones.data());
   }
+  // Part M's: the AO (random, and 1 everywhere) at the render pixels, no environment and no terrain.
+  constexpr UINT RANDOM_AO_SALT = 28;
+  ComPtr<ID3D11ShaderResourceView> random_ao, open_ao, black_environment, black_terrain;
   // B's rows on the GPU, and those passed on the smoke bar alone (B's pixels apart).
   int b_rows = 0;
   int smoke_only = 0;
   for (const Pair& pair : PAIRS) {
+    if (multisampled_alone && !pair.multisampled) continue;
     std::printf("  memory before %s: peak private bytes %.2f GB\n", pair.name, tw_test::PrivateGb(true));
     if (pair.multisampled && !ms_100[0]) {
       at_50 = {};
@@ -1157,6 +1173,89 @@ int main(int argc, char** argv) {
       if (pair.multisampled) {
         std::printf("%s, g_buffers_scale %.1f: %u x %u pixels, %u drawn, %u reflect the light buffer; E 100%%: %u differ; CONTROL SSR "
                     "Quality 2: %u differ\n", pair.name, buffers_scale, view_w, view_h, written, reflecting, a, d);
+        if (!whole_pixel) continue;
+        // M.
+        if (!random_ao) {
+          std::vector<float> texels(WIDTH * HEIGHT * 4);
+          for (UINT y = 0; y < HEIGHT; ++y) {
+            for (UINT x = 0; x < WIDTH; ++x) texels[(static_cast<size_t>(y) * WIDTH + x) * 4] = Hash(x, y, RANDOM_AO_SALT);
+          }
+          random_ao = Texture(WIDTH, HEIGHT, FLOATS, texels.data());
+          texels.assign(texels.size(), 1.f);
+          open_ao = Texture(WIDTH, HEIGHT, FLOATS, texels.data());
+          constexpr std::array<uint32_t, 4> BLACK = {};
+          black_terrain = Texture(1, 1, FLOATS, BLACK.data());
+          D3D11_TEXTURE2D_DESC black_desc = cube_desc;
+          black_desc.Width = 1;
+          black_desc.Height = 1;
+          std::array<D3D11_SUBRESOURCE_DATA, 6> black_faces;
+          black_faces.fill({.pSysMem = BLACK.data(), .SysMemPitch = 4});
+          ComPtr<ID3D11Texture2D> black_cube;
+          device->CreateTexture2D(&black_desc, black_faces.data(), black_cube.GetAddressOf());
+          device->CreateShaderResourceView(black_cube.Get(), nullptr, black_environment.GetAddressOf());
+          if (!random_ao || !open_ao || !black_terrain || !black_environment) {
+            std::printf("FAIL setup: part M's textures\n");
+            return 1;
+          }
+        }
+        const auto occluded = [&](const std::array<ID3D11ShaderResourceView*, 10>& textures, ID3D11ShaderResourceView* ao) {
+          return Draw(replacement.Get(), view_w, view_h, view_w, view_h, textures, buffers_100, nullptr, settings.Get(), ao);
+        };
+        // The drawn pixels, on the water or off it, where `test` (the pixel's place in the targets, t46 there) holds.
+        const auto count = [&](bool water, const auto& test) {
+          UINT pixels = 0;
+          for (UINT y = 0; y < view_h; ++y) {
+            for (UINT x = 0; x < view_w; ++x) {
+              const size_t at = (static_cast<size_t>(y) * view_w + x) * 4;
+              const auto texel_x = static_cast<UINT>((x + 0.5f) / buffers_scale);
+              const auto texel_y = static_cast<UINT>((y + 0.5f) / buffers_scale);
+              if (game_100.o1[at] == SENTINEL || (scene.channel3[(static_cast<size_t>(texel_y) * WIDTH + texel_x) * 4 + 3] != 0.f) != water) continue;
+              pixels += test(at, Hash(texel_x, texel_y, RANDOM_AO_SALT)) ? 1u : 0u;
+            }
+          }
+          return pixels;
+        };
+        const auto everywhere = [&](const auto& test) { return count(false, test) + count(true, test); };
+        const UINT land = count(false, [](size_t, float) { return true; });
+        const UINT lake = count(true, [](size_t, float) { return true; });
+        UINT m_a = 0;
+        UINT m_scene = 0;
+        const Targets random_full = occluded(scene_100, random_ao.Get());
+        {
+          const Targets random_black = occluded(scene_black, random_ao.Get());
+          const Targets open_black = occluded(scene_black, open_ao.Get());
+          m_a = count(false, [&](size_t at, float ao) {
+            for (size_t channel = at; channel < at + 3; ++channel) {
+              const double expected = static_cast<double>(open_black.o0[channel]) * ao;
+              if (!(std::fabs(random_black.o0[channel] - expected) <= std::fabs(expected) / 65536.0)) return true;
+            }
+            return false;
+          });
+          m_scene = count(false, [&](size_t at, float) { return std::memcmp(&random_black.o0[at], &random_full.o0[at], 12) != 0; });
+        }
+        UINT m_b = 0;
+        {
+          auto scene_dark = scene_100;
+          scene_dark[0] = black_environment.Get();
+          scene_dark[1] = black_terrain.Get();
+          const Targets random_dark = occluded(scene_dark, random_ao.Get());
+          const Targets open_dark = occluded(scene_dark, open_ao.Get());
+          m_b = everywhere([&](size_t at, float) { return std::memcmp(&random_dark.o0[at], &open_dark.o0[at], 12) != 0; });
+        }
+        const UINT m_c = count(true, [&](size_t at, float) {
+          return std::memcmp(&random_full.o0[at], &ours_100.o0[at], 12) != 0 || std::memcmp(&random_full.o1[at], &ours_100.o1[at], 8) != 0;
+        });
+        auto scene_white = scene_100;
+        scene_white[2] = white_ssao.Get();
+        const Targets white = occluded(scene_white, nullptr);
+        const UINT m_e = everywhere([&](size_t at, float) { return std::memcmp(&random_full.o1[at + 1], &white.o1[at + 1], 4) != 0; });
+        std::printf("%s, g_buffers_scale %.1f: M our AO at t46: off the water (a) %u, (b) %u, (c) %u of %u water pixels, (e) %u differ; the light "
+                    "buffer shows in %u of %u pixels off the water\n", pair.name, buffers_scale, m_a, m_b, m_c, lake, m_e, m_scene, land);
+        CHECK(m_a == 0, "%s, g_buffers_scale %.1f: M (a) the environment is not dimmed by the AO at its pixel", pair.name, buffers_scale);
+        CHECK(m_b == 0, "%s, g_buffers_scale %.1f: M (b) the AO dims what the reflection met", pair.name, buffers_scale);
+        CHECK(lake > 0 && m_c == 0, "%s, g_buffers_scale %.1f: M (c) the AO reaches the water", pair.name, buffers_scale);
+        CHECK(m_e == 0, "%s, g_buffers_scale %.1f: M (e) the game's AO is still on the reflection", pair.name, buffers_scale);
+        CHECK(m_scene >= land / 20 && land > 0, "%s, g_buffers_scale %.1f: M the scene exercises too little", pair.name, buffers_scale);
         continue;
       }
       const Targets ours_50 = Draw(replacement.Get(), view_w * 2, view_h * 2, view_w, view_h, bindings(at_50), buffers_50, render_scale.Get(), settings.Get());

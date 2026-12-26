@@ -326,6 +326,7 @@ int main(int argc, char** argv) {
     draw({0, {0.f, 0.f, 0.f}}, depth_view.Get(), {0.f, 0.f, float(TARGET_SIZE), float(TARGET_SIZE)}, true);  // the frame goes on
     runtime.unit_vertices -= units;
     runtime.dynamic_vertices -= units;
+    core::internal::runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
     CHECK(core::Trace(context, nullptr, camera));
     std::array<int, 3> found = {};
     for (const auto& triangle : twattila::dlaa_bridge::SceneTriangles()) {

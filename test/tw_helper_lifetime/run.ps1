@@ -18,6 +18,16 @@ param(
   [string]$ControlCardsHelper = '',
   # With -RealHelper: only `--real cards` (and its control).
   [switch]$CardsOnly,
+  # R-2783: a folder with a helper whose view of last frame's colour is R32_FLOAT whatever the texture is (R11G11B10F's own texel size:
+  # an RGBA16F one could make the card read past the texture; R11G11B10F can not be viewed as either): `--real narrow` there must
+  # FAIL (the debug layer's message), after this one's pass. -Narrow: `--real narrow` alone, with its control.
+  [string]$ControlViewHelper = '',
+  [switch]$Narrow,
+  # R-2383: a folder with a helper built with CONTROL_SKY_MAP: `--real sky` there must FAIL with each of its five planted faults
+  # (RENODX_TW_CONTROL_SKY_MAP, rt_d3d12.hpp SkyFault), after this one's pass.
+  [string]$ControlSkyHelper = '',
+  # With -RealHelper: only the sky's map (`--real sky`) and its faults.
+  [switch]$SkyMap,
   # The runs hold a shared ticket of tools/tw's GPU lock. -NoLock: the caller already holds it. -BuildOnly / -RunOnly: one
   # half (a build slot is not held while the run waits for its ticket).
   [switch]$NoLock,
@@ -77,12 +87,32 @@ try {
     $realRoot = (Resolve-Path -LiteralPath $RealHelper).Path
     if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
     Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
+    if (-not $DelayedWarm) {
+      Invoke-LifetimeTest $realRoot @('--real', 'sky') 8
+      if ($LASTEXITCODE -ne 0) { throw 'Real helper sky map regression failed' }
+    }
+    if ($ControlSkyHelper -ne '') {
+      $controlRoot = (Resolve-Path -LiteralPath $ControlSkyHelper).Path
+      Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
+      foreach ($fault in 1..5) {
+        $env:RENODX_TW_CONTROL_SKY_MAP = $fault
+        $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'sky') 8)
+        $code = $LASTEXITCODE
+        $env:RENODX_TW_CONTROL_SKY_MAP = $null
+        $output
+        $line = if ($fault -eq 5) { 'FAIL: the light cache starts empty at each new form' } else { "FAIL: the open floor has this frame's sky" }
+        if ($code -eq 0) { throw "CONTROL_SKY_MAP ${fault}: the helper passed the sky map regression" }
+        if (-not @($output | Where-Object { $_.StartsWith($line) }).Count) { throw "CONTROL_SKY_MAP ${fault}: NOT PROVEN, the regression failed before its own check ('$line' missing)" }
+        "CONTROL_SKY_MAP ${fault}: the sky map regression failed on its own check, as it must"
+      }
+    }
+    if ($SkyMap) { exit 0 }  # the last fault ended its program with an error, as it must
     $counts = @('--real', $Cold, $Warm) + @($Remakes | Where-Object { $_ -gt 0 })
-    if (-not $DelayedWarm -and -not $CardsOnly) {
+    if (-not $DelayedWarm -and -not $CardsOnly -and -not $Narrow) {
       Invoke-LifetimeTest $realRoot $counts (10 + 2 * ($Cold + $Warm))
       if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
     }
-    if (-not $CardsOnly) {
+    if (-not $CardsOnly -and -not $Narrow) {
       Invoke-LifetimeTest $realRoot @('--real', $Cold, $Warm, 'delayed') 15
       if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
       # R-2322 Y1: older addons' blocks (v20 up to the one before this), a Light Bounce and a reflections request each; Y19: this addon's
@@ -90,16 +120,24 @@ try {
       Invoke-LifetimeTest $realRoot @('--real', 'old') 15
       if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
       # The upscaler turned Off while the rays go on (IdleTest).
-      Invoke-LifetimeTest $realRoot @('--idle') 5
+      Invoke-LifetimeTest $realRoot @('--idle') 8
       if ($LASTEXITCODE -ne 0) { throw 'Real helper upscaler-off regression failed' }
     }
-    Invoke-LifetimeTest $realRoot @('--real', 'cards') 15
-    if ($LASTEXITCODE -ne 0) { throw 'Real helper other-cards regression failed' }
+    if (-not $Narrow) {
+      Invoke-LifetimeTest $realRoot @('--real', 'cards') 15
+      if ($LASTEXITCODE -ne 0) { throw 'Real helper other-cards regression failed' }
+    }
+    if (-not $CardsOnly) {
+      # R-2783: an R11G11B10F colour, on D3D12's debug layer.
+      Invoke-LifetimeTest $realRoot @('--real', 'narrow') 10
+      if ($LASTEXITCODE -ne 0) { throw 'Real helper R11G11B10F regression failed' }
+    }
     # A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a control that fails
     # earlier on something else proved nothing (NOT PROVEN, thrown).
     $controls = @(@{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Mode = 'old'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' },
                   @{ Folder = $ControlCardsHelper; Define = 'CONTROL_REMOVED_RAYS'; Mode = 'cards'
-                     Line = "FAIL: a device a GPU reset took is no refusal of the card's" })
+                     Line = "FAIL: a device a GPU reset took is no refusal of the card's" },
+                  @{ Folder = $ControlViewHelper; Define = 'wrong view'; Mode = 'narrow'; Line = 'FAIL: the debug layer silent on an R11G11B10F colour' })
     foreach ($control in $controls) {
       if ($control.Folder -eq '') { continue }
       $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path

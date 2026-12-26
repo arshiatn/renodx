@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Recorder builds' check of the placed draws' materials (rt_hit_read.hpp): for each asked ray everything a hit can read of its
-// material, as rt_hit_materials.hlsli says to find it.
+// Recorder builds' check of the draws' materials (rt_hit_read.hpp): for each asked ray everything a hit can read of its material, as
+// rt_hit_materials.hlsli says to find it.
 // Build (build.ps1, recorder builds): dxc -T cs_6_5 -Fh rt_hit_read.h -Vn RT_HIT_READ.
+#include "./rt_corner_places.h"
 #include "./rt_hit_materials.hlsli"
 #include "./rt_hit_textures.hlsli"
 
@@ -32,6 +33,7 @@ struct Answer {
 RaytracingAccelerationStructure scene : register(t0);
 Buffer<uint4> records : register(t3);
 ByteAddressBuffer rays : register(t8);
+ByteAddressBuffer position_pool : register(t18);
 StructuredBuffer<HitSurface> hit_surfaces : register(t2, space5);
 RWStructuredBuffer<Answer> answers : register(u0, space1);
 
@@ -40,6 +42,7 @@ cbuffer Dispatch : register(b1) {
   uint planted_half;  // a planted fault: where the entries are, in place of the frame's; HALF_AS_SAID: none
 };
 static const uint HALF_AS_SAID = 0xFFFFFFFEu;
+static const uint RECORD_ENTRY = 4096u;  // rt_scene.hlsli
 
 [numthreads(1, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -58,8 +61,17 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     answer.hit = uint4(1u, query.CommittedInstanceIndex(), record, query.CommittedPrimitiveIndex());
     const uint entries_first = (planted_half == HALF_AS_SAID) ? answer.frame.entries_first : planted_half;
-    if (entries_first != HIT_NO_ENTRIES) {
-      const uint at = entries_first + query.CommittedInstanceIndex();
+    const bool moving = ((records[record].z >> 16) & RECORD_ENTRY) != 0u;
+    if (moving || entries_first != HIT_NO_ENTRIES) {
+      uint at = entries_first + query.CommittedInstanceIndex();
+      uint corner = 0u;
+      if (moving) {
+        const uint2 word = hit_words[record];
+        const HitSurface drawn = hit_surfaces[word.x];
+        corner = position_pool.Load(CORNER_PLACES_OFFSET + record * 8u) + query.CommittedPrimitiveIndex() * 3u - drawn.first_vertex;
+        at = word.y + corner / max(drawn.instance_corners, 1u);
+        corner += drawn.first_value;
+      }
       answer.entry = hit_entries[at];
       if (answer.entry.surface != 0u) {
         if (ray.ring != 0u) {
@@ -70,7 +82,14 @@ void main(uint3 id : SV_DispatchThreadID) {
           answer.surface = hit_surfaces[answer.entry.surface];
         }
         answer.material = hit_materials[answer.surface.material];
-        answer.corners = hit_corners[records[record].y + query.CommittedPrimitiveIndex()];
+        if (moving) {
+          for (uint i = 0u; i < 3u; ++i) {
+            answer.corners.words[2u * i] = hit_moving_values[corner + i].low;
+            answer.corners.words[(2u * i) + 1u] = hit_moving_values[corner + i].high;
+          }
+        } else {
+          answer.corners = hit_corners[records[record].y + query.CommittedPrimitiveIndex()];
+        }
         if (answer.surface.blend != 0u) answer.blend = hit_blends[answer.surface.blend - 1u];
         const HitTextureEntry map = hit_texture_table[answer.material.textures[MATERIAL_MAP_DIFFUSE] & MATERIAL_TEXTURE_NUMBER];
         answer.texture = uint4(map.descriptor, map.first_mip, map.mips, map.size);

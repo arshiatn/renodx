@@ -116,6 +116,12 @@ struct PassMark {
       return twattila::ns::OnLightDraw(state, context.Get(), draw, views, request_di,                             \
                                        [](const char* name) { return PassMark(name); });                         \
     }                                                                                                            \
+    template <typename RequestDi>                                                                                \
+    static bool Sun(State* state, const LightDraw& draw, const SetViews& views, const RequestDi& request_di) {   \
+      return twattila::ns::OnSunDraw(state, context.Get(), draw, views, request_di,                               \
+                                     [](const char* name) { return PassMark(name); });                           \
+    }                                                                                                            \
+    static bool SunAsks(const State& state, uint64_t frame) { return twattila::ns::SunAllowed(state, frame); }   \
     static void Release(State* state) { twattila::ns::Release(state); }                                          \
   };
 TORCH_DI_CORE(Real, torch_di)
@@ -325,6 +331,8 @@ struct Pipeline {
   std::array<ComPtr<ID3D11Texture2D>, 2> di;
   std::array<ComPtr<ID3D11UnorderedAccessView>, 2> di_uavs;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> di_views;
+  std::array<ComPtr<ID3D11Texture2D>, 2> sun_share;  // the sun's share of each pixel, its colour
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 2> sun_share_uavs;
   ComPtr<ID3D11Texture2D> counts;  // di_probe's lights per pixel
   ComPtr<ID3D11UnorderedAccessView> counts_uav;
 };
@@ -348,6 +356,11 @@ bool MakeSet(Pipeline* made) {
     if (made->di[i] == nullptr) return false;
     device->CreateUnorderedAccessView(made->di[i].Get(), nullptr, made->di_uavs[i].ReleaseAndGetAddressOf());
     made->di_views[i] = MakeView(made->di[i].Get(), DXGI_FORMAT_R11G11B10_FLOAT);
+    made->sun_share[i] = MakeTexture(W, H, (i == 0) ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM,
+                                     D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+    if (made->sun_share[i] == nullptr) return false;
+    device->CreateUnorderedAccessView(made->sun_share[i].Get(), nullptr, made->sun_share_uavs[i].ReleaseAndGetAddressOf());
+    if (made->sun_share_uavs[i] == nullptr) return false;
   }
   return made->surface_uav != nullptr && made->surface_view != nullptr && made->di_views[0] != nullptr && made->di_views[1] != nullptr;
 }
@@ -456,7 +469,8 @@ template <typename Core>
 typename Core::SetViews Views() {
   return {.light_surface = pipeline.surface_uav.Get(),
           .di_light_uavs = {pipeline.di_uavs[0].Get(), pipeline.di_uavs[1].Get()},
-          .di_light_views = {pipeline.di_views[0].Get(), pipeline.di_views[1].Get()}};
+          .di_light_views = {pipeline.di_views[0].Get(), pipeline.di_views[1].Get()},
+          .sun_share_uavs = {pipeline.sun_share_uavs[0].Get(), pipeline.sun_share_uavs[1].Get()}};
 }
 
 void ClearTarget(ID3D11RenderTargetView* target_view = pipeline.target_view.Get(), const std::array<FLOAT, 4>& colour = {}) {
@@ -2211,6 +2225,115 @@ int main(int argc, char** argv) {
     control("M35 the refusal not told to the host (refused, skinlm first)", !m35, m35_text);
     const auto [m38, m38_text] = refused_case(M38{}, SLM_HASH);
     control("M38 the refusal not told to the host (refused, slm first)", !m38, m38_text);
+
+    // sun: five frames from a fresh state, each: two sun draws (channels 1-3 at slots 8-10, 0-2 empty), with real torches the sun
+    // draws' end, then a slm light draw. The sun is asked as the host asks it (SunAllowed of the frame before); torches from frame 1 on.
+    enum class SunTorches { NONE, GAME, REAL };
+    const auto sun_case = [&]<typename Core>(Core, SunTorches torches) {
+      constexpr UINT SLOT = 8;
+      constexpr uint32_t SHARED = twattila::dlaa_bridge::RT_DI_LIGHTS | twattila::dlaa_bridge::RT_DI_SUN;
+      constexpr uint32_t NO_SHARE_WORD = 0xBC00BC00u;  // -1 and -1 as 16-bit floats
+      typename Core::State state;
+      const auto views = Views<Core>();
+      const bool real = torches == SunTorches::REAL;
+      std::string asks;
+      std::string text;
+      bool right = true;
+      for (uint64_t f = 0; f < 5; ++f) {
+        const bool sun_asked = Core::SunAsks(state, f);
+        const bool asked = torches != SunTorches::NONE && f > 0;
+        asks += sun_asked ? "1" : "0";
+        std::string requests;
+        int draw_index = 0;
+        const auto request = [&](uint32_t di_flags) {
+          requests += Format("%d:0x%X ", draw_index, di_flags);
+          return FakeRequest(di_flags);
+        };
+        for (const auto& share : pipeline.sun_share_uavs) {
+          context->ClearUnorderedAccessViewFloat(share.Get(), std::array{0.5f, 0.5f, 0.5f, 0.5f}.data());
+        }
+        ClearSurface();
+        BindLightDraw(scene, false, false, W, H);
+        ClearTarget(pipeline.target_view.Get(), BASE);
+        std::array<ID3D11ShaderResourceView*, SLOT + 3> channels = {};
+        for (UINT channel = 0; channel < 3; ++channel) channels[SLOT + channel] = scene.channel_views[channel].Get();
+        context->PSSetShaderResources(0, static_cast<UINT>(channels.size()), channels.data());
+        for (; draw_index < 2; ++draw_index) {
+          (void)Core::Sun(&state, {.frame = f, .main_view = true, .asked = asked, .sun_asked = sun_asked, .sun_checks = true, .channel_slot = SLOT,
+                                   .torch_real = real, .render_width = W, .render_height = H},
+                          views, request);
+        }
+        BindLightDraw(scene, false, false, W, H);
+        const bool untouched_at_sun = CheckTarget(ReadBack(pipeline.target.Get())).untouched;
+        if (real) {
+          (void)Core::Draw(&state, {.frame = f, .main_view = true, .asked = asked, .sun_asked = sun_asked, .torch_real = true, .sun_end = true,
+                                    .render_width = W, .render_height = H},
+                           views, request);
+        }
+        const bool added_at_end = CheckTarget(ReadBack(pipeline.target.Get())).added;
+        ++draw_index;
+        (void)Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = f, .main_view = true, .asked = asked, .sun_asked = sun_asked, .torch_real = real,
+                                  .render_width = W, .render_height = H},
+                         views, request);
+        const TargetCheck target = CheckTarget(ReadBack(pipeline.target.Get()));
+        const std::vector<uint32_t> share = ReadBack(pipeline.sun_share[0].Get());
+        const std::vector<uint32_t> tint = ReadBack(pipeline.sun_share[1].Get());
+        const bool cleared = std::ranges::all_of(share, [](uint32_t word) { return word == NO_SHARE_WORD; })
+                             && std::ranges::all_of(tint, [](uint32_t word) { return word == 0u; });
+        const bool packed = f == 0 || CheckPack(scene, ReadBack(pipeline.surface.Get()), W, H).wrong == 0;
+        const std::string want = (f == 0) ? "" : Format("0:0x%X ", SHARED);
+        const bool light = (asked ? target.added : target.untouched) && untouched_at_sun && added_at_end == (asked && real);
+        const bool frame_right = requests == want && light && packed && cleared == (f != 0);
+        right = right && frame_right;
+        text += Format("\n    frame %llu: requests %s(want %s), light %d, pack %d, share cleared %d%s", static_cast<unsigned long long>(f), requests.c_str(),
+                       want.c_str(), light ? 1 : 0, packed ? 1 : 0, cleared ? 1 : 0, frame_right ? "" : "  <- wrong");
+      }
+      return std::pair{right && asks == "01111", "asks " + asks + " (want 01111)" + text};
+    };
+    const auto [sun_day, sun_day_text] = sun_case(Real{}, SunTorches::NONE);
+    gate("sun, no torch asked: one pack and one request at the first sun draw, none at a light draw, no composite", sun_day, sun_day_text);
+    const auto [sun_night, sun_night_text] = sun_case(Real{}, SunTorches::GAME);
+    gate("sun and torches: the request at the first sun draw, the composite at the slm draw, once each", sun_night, sun_night_text);
+    const auto [sun_real, sun_real_text] = sun_case(Real{}, SunTorches::REAL);
+    gate("sun and real torches: the request at the first sun draw, the composite at the sun draws' end, once each", sun_real, sun_real_text);
+    const auto [m25_sun, m25_sun_text] = sun_case(M25{}, SunTorches::NONE);
+    control("M25 a pack at every draw (sun)", !m25_sun, m25_sun_text);
+    const auto [m63, m63_text] = sun_case(M63{}, SunTorches::NONE);
+    control("M63 the composite due with the sun alone asked (sun)", !m63, m63_text);
+    const auto [m65, m65_text] = sun_case(M65{}, SunTorches::NONE);
+    control("M65 the share not cleared (sun)", !m65, m65_text);
+    const auto [m67, m67_text] = sun_case(M67{}, SunTorches::NONE);
+    control("M67 the channels from the light draws' slots (sun)", !m67, m67_text);
+    const auto [m68, m68_text] = sun_case(M68{}, SunTorches::NONE);
+    control("M68 the request without the sun (sun)", !m68, m68_text);
+
+    // sun asks: a main-view sun draw a frame; frame 3 a low-definition one too, frame 10's with a channel gone, frame 12 none of the
+    // main view, frame 14 without the unified mode's trace (no check: the channel gone there changes nothing).
+    const auto sun_asks_case = [&]<typename Core>(Core) {
+      typename Core::State state;
+      const auto views = Views<Core>();
+      std::string asks;
+      for (uint64_t f = 0; f < 17; ++f) {
+        asks += Core::SunAsks(state, f) ? "1" : "0";
+        BindLightDraw(scene, false, false, W, H);
+        if (f == 10 || f == 14) context->PSSetShaderResources(1, 1, std::array<ID3D11ShaderResourceView*, 1>{}.data());
+        for (const bool low_definition : {false, true}) {
+          if (low_definition && f != 3) continue;
+          (void)Core::Sun(&state, {.frame = f, .main_view = f != 12, .sun_checks = f != 14, .low_definition = low_definition, .render_width = W, .render_height = H},
+                          views, no_request);
+        }
+      }
+      return std::pair{asks == "01110000011010111", "asks " + asks + " (want 01110000011010111)"};
+    };
+    const auto [sun_asks_right, sun_asks_text] = sun_asks_case(Real{});
+    gate("sun asks: after a frame with a main-view sun draw that passed the checks, no low-definition one for five frames", sun_asks_right, sun_asks_text);
+    // Here, not in `sun`: that gate's light draw runs the checks too (AskOnce); by day there is none.
+    const auto [m64, m64_text] = sun_asks_case(M64{});
+    control("M64 no checks where no sun was asked (sun asks)", !m64, m64_text);
+    const auto [m66, m66_text] = sun_asks_case(M66{});
+    control("M66 no rule for low-definition sun draws (sun asks)", !m66, m66_text);
+    const auto [m69, m69_text] = sun_asks_case(M69{});
+    control("M69 the checks' verdict not asked (sun asks)", !m69, m69_text);
 
     // asks: main-view light draws in frames 0-3, none in 4-6, a skinlm one alone in 7, both in 8 and 9.
     const auto asks_case = [&]<typename Core>(Core) {

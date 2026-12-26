@@ -379,6 +379,7 @@ int main(int argc, char** argv) {
     runtime.tree_corners = 0;
     runtime.trunk_vertices = 0;
     runtime.set_builds = 0;
+    runtime.set_main_ticks = 0;
     runtime.plant_reads = 0;
     ++runtime.frame;
     runtime.camera_moving = true;

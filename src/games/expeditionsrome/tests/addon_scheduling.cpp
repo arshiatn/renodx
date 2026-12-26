@@ -110,6 +110,8 @@ int main() {
       frame->frame = state.frame;
       frame->width = layout.output[0];
       frame->height = layout.output[1];
+      frame->target_width = (layout.output[0] + 3) / 4 * 4;
+      frame->target_height = (layout.output[1] + 3) / 4 * 4;
       frame->source_width = layout.source[0];
       frame->source_height = layout.source[1];
       frame->mode = layout.mode;
@@ -131,7 +133,7 @@ int main() {
       std::array<std::array<float, 4>, 27> taa = {};
       std::array<std::array<float, 4>, 130> view = {};
       taa[19] = {static_cast<float>(valid_layout ? frame->source_width : 8), static_cast<float>(frame->source_height), 0, 0};
-      taa[20] = {static_cast<float>(frame->width), static_cast<float>(frame->height), 0, 0};
+      taa[20] = {static_cast<float>(frame->target_width), static_cast<float>(frame->target_height), 0, 0};
       taa[22] = {static_cast<float>(frame->width), static_cast<float>(frame->height), 0, 0};
       taa[23] = {0, 0, static_cast<float>(frame->width), static_cast<float>(frame->height)};
       taa[25] = {static_cast<float>(layout.render[0]), static_cast<float>(layout.render[1]), 0, 0};

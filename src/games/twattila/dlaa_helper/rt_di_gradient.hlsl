@@ -1,0 +1,106 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// How much the torches' light changed since the last trace, for NVIDIA's NRD (R-2760; rt_di_confidence.hlsl makes its history confidence of
+// it): in each block of 3 x 3 pixels the brighter of the last trace's torch pick and this one's is lit again as the other trace had that
+// torch, with a ray, and the two brightnesses are compared; a torch the other trace did not have changed by all of its light. NVIDIA's
+// RTXDI, FullSample DenoisingPasses\ComputeGradients.hlsl, written anew over this helper's passes (NVIDIA RTX SDKs License;
+// rt_rtxdi_bridge.hlsli). This software contains source code provided by NVIDIA Corporation.
+// [OURS OP-523: the blocks lie on the LAST trace's pixels, and this trace's pick of a block is found where its last surface stands now.
+// NRD reads the confidence at a pixel's last place (NRD 8f54396 REBLUR_TemporalAccumulation.cs.hlsl:350, :582, :903; NRDDescs.h:54);
+// FullSample stores it at this frame's. NRD-Sample has the last picture's blocks, but traces their whole paths again
+// (SharcUpdate.cs.hlsl:277-289): a reservoir holds one torch, so the last pick alone can not see a new one.]
+// - A surface that moved away from its last place is left out (SurfaceGone): its own body would block its ray [NV: Quake II RTX
+//   asvgf_gradient_reproject.comp, NRD-Sample SharcUpdate.cs.hlsl:287-289].
+// - Both rays ask this trace's scene [NV: ShadingHelpers.hlsli:91-94 without the last frame's scene; RTX Remix
+//   rtxdi_compute_gradients.comp.slang:143-159, :173]: a shade that leaves is not seen.
+// Build (build.ps1, RTXDI builds): as rt_di_shade's DI_PAIR.
+#define TW_POINT_LIGHT_PARTS
+#define SMOKE_READ  // as rt_di_shade.hlsl's: the same ray
+#define DI_GRADIENT
+#include "./rt_scene.hlsli"
+#include "./rt_camera.hlsli"
+#include "./rt_light_tiles.hlsli"
+#include "./rt_di_surface.hlsli"
+#include "./rt_rtxdi_bridge.hlsli"
+#include "./rt_di_confidence.hlsli"
+
+RWTexture2D<float2> torch_luminance[2] : register(u170);  // rt_di_shade.hlsl's
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  if (any(id.xy >= confidence_grid)) return;
+  SceneRayFlags();
+  const float3 eye = sun[uint2(1, 0)].xyz;
+  float2 brightest = 0.f;
+  uint winner = NO_BLOCK_SURFACE;  // the pixel of the brightest pick
+  int2 picked = 0;                 // whose reservoir it is, in the last picture (`picked_last`) or in this one
+  bool picked_last = false;
+  uint shown = NO_BLOCK_SURFACE;   // the pixel that stands for the block without a pick: the middle one, else the first
+  for (uint index = 0u; index < GRADIENT_BLOCK * GRADIENT_BLOCK; ++index) {
+    const int2 last_pixel = int2(id.xy * GRADIENT_BLOCK + uint2(index % GRADIENT_BLOCK, index / GRADIENT_BLOCK));
+    const RAB_Surface was = RAB_GetGBufferSurface(last_pixel, true);
+    if (!RAB_IsSurfaceValid(was) || SurfaceGone(float4(was.position, was.depth), was.origin)) continue;
+    if (shown == NO_BLOCK_SURFACE || index == GRADIENT_BLOCK * GRADIENT_BLOCK / 2u) shown = index;
+    // The surface in this trace's picture, by today's depth of its place and the reuse's two tests (DiTemporalParameters).
+    float2 now = 0.f;
+    int2 pixel = -1;
+    const float4 clip = ClipOf(was.position, view_projection);
+    if (clip.w > 0.f) {
+      pixel = int2(floor((clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(width, height) + jitter_words.xy + jitter.zw / clip.w));
+      const RAB_Surface here = RAB_GetGBufferSurface(pixel, false);
+      const float slope = max(abs(dot(normalize(was.position - eye), was.normal)), 0.01f);
+      if (RAB_IsSurfaceValid(here) && abs(here.view_depth - clip.w) <= 0.01f * clip.w / slope && dot(here.normal, was.normal) > 0.8f) {
+        now = torch_luminance[DiParity()][pixel];
+      }
+    }
+    const float2 before = torch_luminance[1u - DiParity()][last_pixel];
+    const float now_most = max(now.x, now.y);
+    const float before_most = max(before.x, before.y);
+    const float most = max(brightest.x, brightest.y);
+    if (now_most > most && now_most > before_most) {
+      brightest = now;
+      winner = index;
+      picked = pixel;
+      picked_last = false;
+    } else if (before_most > most) {
+      brightest = before;
+      winner = index;
+      picked = last_pixel;
+      picked_last = true;
+    }
+  }
+  float4 change = 0.f;
+  if (winner != NO_BLOCK_SURFACE) {
+    shown = winner;
+    const RAB_Surface surface = RAB_GetGBufferSurface(picked, picked_last);
+    const RTXDI_DIReservoir reservoir = RTXDI_LoadDIReservoir(DiReservoirParameters(), uint2(picked), picked_last ? DI_HISTORY_ARRAY : DI_SHADE_ARRAY);
+    // The other trace's torch. (In a trace without one the maps are the last trace's: the sample says that it is none.)
+    const int light = RAB_TranslateLightIndex(RTXDI_GetDIReservoirLightIndex(reservoir), !picked_last);
+    RAB_LightSample light_sample = RAB_EmptyLightSample();
+    if (light >= 0) {
+      light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo((uint)light, !picked_last), surface, RTXDI_GetDIReservoirSampleUV(reservoir));
+    }
+    fade_pixel = uint2(picked);  // its pick's own ray had this pixel's number
+    float2 other = 0.f;
+    if (light_sample.light != RTXDI_InvalidLightIndex && DiVisible(surface.origin, light_sample.position)) {
+      float3 matte, shine;
+      DiPairLight(surface.texel, surface.position, light_sample.light, !picked_last, light_sample.position,
+                  // The share that the smoke and the fog leave, as rt_di_shade.hlsl has it, by the picked light's own random number: what stands still
+                  // is the same light again [NV: ComputeGradients.hlsl:153-155 through ShadingHelpers.hlsli:91-102, the final ray's half clear share].
+                  RTXDI_GetDIReservoirInvPdf(reservoir) * TorchSmokeLeft(surface.origin, light_sample.position, uint4(uint2(picked), picked_last ? frame - 1u : frame, DIM_SMOKE_TORCH))
+                      * TorchFogLeft(DiLightOf(light_sample.light, !picked_last).real, light_sample.position, surface.position),
+                  (picked_last && any(di_last_eye != 0.f)) ? di_last_eye : eye, matte, shine, other);
+    }
+    change = float4(abs(brightest - other), max(brightest, other));
+  }
+  gradient[0][id.xy] = min(change * GRADIENT_SCALE, GRADIENT_MOST);
+  if (shown == NO_BLOCK_SURFACE) {
+    block_surface[id.xy] = uint4(0u, 0u, 0u, NO_BLOCK_SURFACE << 28u);
+  } else {
+    const RAB_Surface stands = RAB_GetGBufferSurface(int2(id.xy * GRADIENT_BLOCK + uint2(shown % GRADIENT_BLOCK, shown / GRADIENT_BLOCK)), true);
+    block_surface[id.xy] = PackBlockSurface(stands.position, stands.normal, shown);
+  }
+}

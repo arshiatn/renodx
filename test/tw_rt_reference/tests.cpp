@@ -28,6 +28,12 @@
 // 8. No ray ends (REF_NO_END, R-2422; far.hlsl): one path a texel from the middle of a closed solid box, 24 km a side, under
 //    a sky and a sun of 1: the light is exactly 0 in every texel. Without REF_NO_END (10 km a ray) every texel is lit.
 //    CONTROL: later rays that end at 10 km (MUTANT_REF_LATER_END) must bring light.
+// 9. The direct light of a texel's own surface and of a path's hit (R-2985; surface_light.hlsl), the sun's radius 3 degrees: across the
+//    half shadow of a straight edge the light and the sun's visible share equal the integral over the seen part of the disk, from both
+//    sides of the edge; a leaf whose triangle looks away from the light while its drawn normal is lit gets the whole sun and a torch's
+//    light, and nothing behind a wall; a hit turned one degree toward or past the sun takes angle and side by the drawn point; no sun, no
+//    light. CONTROLS (MUTANT_REF_SURFACE_LIGHT): 1 a sky without a sun still aims, 2 every ray from the camera's side, 3 the angle to the
+//    disk's middle at the pixel, 4 the share with the angle in it, 5 a hit's angle and side by the disk's middle.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [<dump folder>]: the dump folder gets each sampler's inputs
 // and outputs (disk.bin, cosine.bin, vndf.bin: float32 records) for tools/tw/reference/xcheck.
 #include <windows.h>
@@ -45,6 +51,7 @@
 #include <fstream>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -744,7 +751,7 @@ int main(int argc, char** argv) {
     std::memcpy(&light_words[3], &light_reach, 4);
     light_words[128 * 4] = 1;
     const ComPtr<ID3D12Resource> light_buffer = upload(light_words.data(), light_words.size() * 4);
-    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 7, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 8, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     ComPtr<ID3D12DescriptorHeap> heap;
     CHECK(SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap))));
     D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
@@ -769,7 +776,16 @@ int main(int argc, char** argv) {
                    .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                    .Texture2DArray = {.MipLevels = 1, .ArraySize = 1}});
     view(zero_buffer.Get(), buffer_view(DXGI_FORMAT_R32G32B32A32_FLOAT, 1));  // t7: no mesh's corners are there
-    const D3D12_DESCRIPTOR_RANGE range = {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 7, .BaseShaderRegister = 1};
+    // t17: no blue noise (rt_scene.hlsli FadeNumber, which every alpha-tested ray can ask): it takes its white numbers.
+    const D3D12_SHADER_RESOURCE_VIEW_DESC no_noise = {.Format = DXGI_FORMAT_R8G8_UNORM,
+                                                      .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                      .Texture2DArray = {.MipLevels = 1, .ArraySize = 1}};
+    view(nullptr, no_noise);
+    const std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges = {{
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 7, .BaseShaderRegister = 1},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 17, .OffsetInDescriptorsFromTableStart = 7},
+    }};
     const D3D12_DESCRIPTOR_RANGE masks_range = {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = UINT_MAX, .RegisterSpace = 11};
     const std::array<D3D12_ROOT_PARAMETER, 12> grass_parameters = {{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 1, .Num32BitValues = 8}},
@@ -778,15 +794,15 @@ int main(int argc, char** argv) {
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 0}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 3}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 4}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 1, .pDescriptorRanges = &range}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 100}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 15}},  // the smoke's scene: none is met
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 52}},                       // the cluster sets: no record has any
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 10}},  // the masks' table, 0: a leaf without its mask is solid
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 1, .pDescriptorRanges = &masks_range}},
     }};
-    // s0 and the masks' s2 to s5 (rt_scene.hlsli): no mask is there, so one kind does for all.
-    std::array<D3D12_STATIC_SAMPLER_DESC, 5> samplers = {};
+    // s0 and the masks' s2 to s9 (rt_scene.hlsli): no mask is there, so one kind does for all.
+    std::array<D3D12_STATIC_SAMPLER_DESC, 9> samplers = {};
     for (UINT index = 0; index < samplers.size(); ++index) {
       samplers[index] = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
                          .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
@@ -802,16 +818,18 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12RootSignature> grass_root;
     CHECK(SUCCEEDED(device->CreateRootSignature(0, grass_serialized->GetBufferPointer(), grass_serialized->GetBufferSize(), IID_PPV_ARGS(&grass_root))));
 
-    // A build of grass.hlsl and its counts for a run's mask (REF_MASK_*).
-    const auto grass_pipeline = [&](const std::vector<const wchar_t*>& defines) {
+    // A build of one of this folder's shaders (null: it does not compile or fit its root signature).
+    const auto pipeline_of = [&](ID3D12RootSignature* signature, const wchar_t* file, const std::vector<const wchar_t*>& defines) {
       ComPtr<ID3D12PipelineState> made;
-      const ComPtr<IDxcBlob> code = compile(L"grass.hlsl", defines);
+      const ComPtr<IDxcBlob> code = compile(file, defines);
       if (code == nullptr) return made;
-      const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = grass_root.Get(),
+      const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = signature,
                                                       .CS = {.pShaderBytecode = code->GetBufferPointer(), .BytecodeLength = code->GetBufferSize()}};
       device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&made));
       return made;
     };
+    // A build of grass.hlsl and its counts for a run's mask (REF_MASK_*).
+    const auto grass_pipeline = [&](const std::vector<const wchar_t*>& defines) { return pipeline_of(grass_root.Get(), L"grass.hlsl", defines); };
     const auto count_columns = [&](ID3D12PipelineState* build, uint32_t mask) {
       constexpr uint64_t SIZE = COLUMNS * COUNTS * 4;
       const ComPtr<ID3D12Resource> counts_buffer = buffer(SIZE, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -984,37 +1002,53 @@ int main(int argc, char** argv) {
     const ComPtr<ID3D12Resource> box_camera_buffer = upload(box_camera_words.data(), box_camera_words.size() * 4);
     constexpr uint32_t CACHE_ENTRIES = 1u << 20;  // rt_path.hlsli's; every key 0: an empty cache
     const ComPtr<ID3D12Resource> cache_buffer = buffer(uint64_t{CACHE_ENTRIES} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    const D3D12_DESCRIPTOR_HEAP_DESC box_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 13, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    ComPtr<ID3D12DescriptorHeap> box_heap;
-    CHECK(SUCCEEDED(device->CreateDescriptorHeap(&box_heap_desc, IID_PPV_ARGS(&box_heap))));
-    handle = box_heap->GetCPUDescriptorHandleForHeapStart();
-    view(places_texture.Get(), texture_view);
-    view(open_texture.Get(), texture_view);
-    view(zero_buffer.Get(), buffer_view(DXGI_FORMAT_R32G32B32A32_UINT, 1));
-    view(zero_buffer.Get(), buffer_view(DXGI_FORMAT_R32_UINT, 6));
-    view(zero_buffer.Get(), buffer_view(DXGI_FORMAT_R32_UINT, 6));
-    view(nullptr, {.Format = DXGI_FORMAT_R8_UNORM,
-                   .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
-                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                   .Texture2DArray = {.MipLevels = 1, .ArraySize = 1}});
-    view(zero_buffer.Get(), buffer_view(DXGI_FORMAT_R32G32B32A32_FLOAT, 1));  // t7: no mesh's corners are there
-    for (int guide = 0; guide < 2; ++guide) view(nullptr, texture_view);
-    D3D12_SHADER_RESOURCE_VIEW_DESC no_normals = texture_view;
-    no_normals.Format = DXGI_FORMAT_R32_UINT;
-    view(nullptr, no_normals);  // t30: no drawn triangles' normals
-    for (const DXGI_FORMAT format : {DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32G32B32A32_FLOAT}) {
-      const D3D12_UNORDERED_ACCESS_VIEW_DESC desc = {
-          .Format = format, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = (format == DXGI_FORMAT_R32G32B32A32_FLOAT) ? CACHE_ENTRIES / 2 : CACHE_ENTRIES}};
-      device->CreateUnorderedAccessView(cache_buffer.Get(), nullptr, &desc, handle);
-      handle.ptr += handle_step;
-    }
-    const std::array<D3D12_DESCRIPTOR_RANGE, 6> box_ranges = {{
+    // box_ranges' table with a sun's texture and `count` records; the rest is empty.
+    const auto box_table = [&](ID3D12Resource* sun_texels_there, ID3D12Resource* records_there, UINT count) {
+      const D3D12_DESCRIPTOR_HEAP_DESC box_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 17, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+      ComPtr<ID3D12DescriptorHeap> table;
+      if (FAILED(device->CreateDescriptorHeap(&box_heap_desc, IID_PPV_ARGS(&table)))) return table;
+      handle = table->GetCPUDescriptorHandleForHeapStart();
+      view(places_texture.Get(), texture_view);
+      view(sun_texels_there, texture_view);
+      view(records_there, buffer_view(DXGI_FORMAT_R32G32B32A32_UINT, count));
+      view(zero_buffer.Get(), buffer_view(DXGI_FORMAT_R32_UINT, 6));
+      view(zero_buffer.Get(), buffer_view(DXGI_FORMAT_R32_UINT, 6));
+      view(nullptr, {.Format = DXGI_FORMAT_R8_UNORM,
+                     .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+                     .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                     .Texture2DArray = {.MipLevels = 1, .ArraySize = 1}});
+      view(zero_buffer.Get(), buffer_view(DXGI_FORMAT_R32G32B32A32_FLOAT, 1));  // t7: no mesh's corners are there
+      for (int guide = 0; guide < 2; ++guide) view(nullptr, texture_view);
+      D3D12_SHADER_RESOURCE_VIEW_DESC no_normals = texture_view;
+      no_normals.Format = DXGI_FORMAT_R32_UINT;
+      view(nullptr, no_normals);  // t30: no drawn triangles' normals
+      for (const DXGI_FORMAT format : {DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32G32B32A32_FLOAT}) {
+        const D3D12_UNORDERED_ACCESS_VIEW_DESC desc = {
+            .Format = format, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = (format == DXGI_FORMAT_R32G32B32A32_FLOAT) ? CACHE_ENTRIES / 2 : CACHE_ENTRIES}};
+        device->CreateUnorderedAccessView(cache_buffer.Get(), nullptr, &desc, handle);
+        handle.ptr += handle_step;
+      }
+      // t21, t24: no sky map (rt_env.hlsli): its null record says form 0, the paths' own sky.
+      view(nullptr, {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .TextureCube = {.MipLevels = 1}});
+      view(nullptr, {.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Buffer = {.NumElements = 1, .StructureByteStride = 288}});
+      // t34: no cube of the fog's sky, so no haze.
+      view(nullptr, {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .TextureCubeArray = {.MipLevels = 1, .NumCubes = 1}});
+      view(nullptr, no_noise);
+      return table;
+    };
+    const ComPtr<ID3D12DescriptorHeap> box_heap = box_table(open_texture.Get(), zero_buffer.Get(), 1);
+    CHECK(box_heap != nullptr);
+    const std::array<D3D12_DESCRIPTOR_RANGE, 10> box_ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 7, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 12, .OffsetInDescriptorsFromTableStart = 7},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 30, .OffsetInDescriptorsFromTableStart = 9},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 10, .OffsetInDescriptorsFromTableStart = 10},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 13, .OffsetInDescriptorsFromTableStart = 11},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 15, .OffsetInDescriptorsFromTableStart = 12},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 21, .OffsetInDescriptorsFromTableStart = 13},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 24, .OffsetInDescriptorsFromTableStart = 14},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 34, .OffsetInDescriptorsFromTableStart = 15},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 17, .OffsetInDescriptorsFromTableStart = 16},
     }};
     std::array<D3D12_ROOT_PARAMETER, 12> box_parameters = grass_parameters;
     box_parameters[6].DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(box_ranges.size()), .pDescriptorRanges = box_ranges.data()};
@@ -1025,46 +1059,63 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12RootSignature> box_root;
     CHECK(SUCCEEDED(device->CreateRootSignature(0, box_serialized->GetBufferPointer(), box_serialized->GetBufferSize(), IID_PPV_ARGS(&box_root))));
 
-    // far.hlsl's counts (the texels, those with light, the capped rays) for a run's word; nothing where it does not compile.
-    const auto count_lit = [&](const std::vector<const wchar_t*>& defines, uint32_t word) {
-      std::array<uint32_t, 3> counts = {};
-      const ComPtr<IDxcBlob> code = compile(L"far.hlsl", defines);
-      if (code == nullptr) return counts;
-      const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = box_root.Get(),
-                                                      .CS = {.pShaderBytecode = code->GetBufferPointer(), .BytecodeLength = code->GetBufferSize()}};
-      ComPtr<ID3D12PipelineState> build;
-      if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&build)))) return counts;
-      const ComPtr<ID3D12Resource> counts_buffer = buffer(sizeof(counts), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-      const ComPtr<ID3D12Resource> counts_readback = buffer(sizeof(counts), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
-      ID3D12DescriptorHeap* heaps[] = {box_heap.Get()};
-      list->SetDescriptorHeaps(1, heaps);
+    struct BoxScene {
+      ID3D12DescriptorHeap* table = nullptr;  // box_table's
+      ID3D12Resource* tlas = nullptr;
+      ID3D12Resource* corners = nullptr;
+      ID3D12Resource* settings = nullptr;
+      ID3D12Resource* camera = nullptr;
+      ID3D12Resource* light_list = nullptr;
+    };
+    // One dispatch over the Reference words' grid (ref_f x ref_g): the `size` bytes it wrote into u100.
+    const auto box_run = [&](ID3D12PipelineState* build, const BoxScene& scene, const std::array<uint32_t, 8>& words, uint64_t size) {
+      const ComPtr<ID3D12Resource> written = buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+      const ComPtr<ID3D12Resource> readback = buffer(size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+      list->SetDescriptorHeaps(1, &scene.table);
       list->SetComputeRootSignature(box_root.Get());
-      list->SetPipelineState(build.Get());
-      const std::array<uint32_t, 8> words = {word, 0u, 0u, 0u, 0u, 0u, TEXELS_WIDTH, TEXELS_HEIGHT};
+      list->SetPipelineState(build);
       list->SetComputeRoot32BitConstants(0, 8, words.data(), 0);
-      list->SetComputeRootShaderResourceView(1, box_tlas->GetGPUVirtualAddress());
-      list->SetComputeRootShaderResourceView(2, box_buffer->GetGPUVirtualAddress());
-      list->SetComputeRootConstantBufferView(3, settings_buffer->GetGPUVirtualAddress());
-      list->SetComputeRootConstantBufferView(4, box_camera_buffer->GetGPUVirtualAddress());
-      list->SetComputeRootConstantBufferView(5, light_buffer->GetGPUVirtualAddress());
-      list->SetComputeRootDescriptorTable(6, box_heap->GetGPUDescriptorHandleForHeapStart());
-      list->SetComputeRootUnorderedAccessView(7, counts_buffer->GetGPUVirtualAddress());
-      list->SetComputeRootShaderResourceView(8, box_tlas->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(1, scene.tlas->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(2, scene.corners->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(3, scene.settings->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(4, scene.camera->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(5, scene.light_list->GetGPUVirtualAddress());
+      list->SetComputeRootDescriptorTable(6, scene.table->GetGPUDescriptorHandleForHeapStart());
+      list->SetComputeRootUnorderedAccessView(7, written->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(8, scene.tlas->GetGPUVirtualAddress());
       for (const UINT unread : {9u, 10u}) list->SetComputeRootShaderResourceView(unread, zero_buffer->GetGPUVirtualAddress());
-      list->SetComputeRootDescriptorTable(11, box_heap->GetGPUDescriptorHandleForHeapStart());
-      list->Dispatch(TEXELS_WIDTH / 8, TEXELS_HEIGHT / 8, 1);
+      list->SetComputeRootDescriptorTable(11, scene.table->GetGPUDescriptorHandleForHeapStart());
+      list->Dispatch((words[6] + 7) / 8, (words[7] + 7) / 8, 1);
       const D3D12_RESOURCE_BARRIER to_copy = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-                                              .Transition = {.pResource = counts_buffer.Get(),
+                                              .Transition = {.pResource = written.Get(),
                                                              .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                                                              .StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                                              .StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE}};
       list->ResourceBarrier(1, &to_copy);
-      list->CopyBufferRegion(counts_readback.Get(), 0, counts_buffer.Get(), 0, sizeof(counts));
+      list->CopyBufferRegion(readback.Get(), 0, written.Get(), 0, size);
       execute();
+      std::vector<uint8_t> bytes(size);
       void* mapped = nullptr;
-      counts_readback->Map(0, nullptr, &mapped);
-      std::memcpy(counts.data(), mapped, sizeof(counts));
-      counts_readback->Unmap(0, nullptr);
+      readback->Map(0, nullptr, &mapped);
+      std::memcpy(bytes.data(), mapped, size);
+      readback->Unmap(0, nullptr);
+      return bytes;
+    };
+
+    // far.hlsl's counts (the texels, those with light, the capped rays) for a run's word; nothing where it does not compile.
+    const auto count_lit = [&](const std::vector<const wchar_t*>& defines, uint32_t word) {
+      std::array<uint32_t, 3> counts = {};
+      const ComPtr<ID3D12PipelineState> build = pipeline_of(box_root.Get(), L"far.hlsl", defines);
+      if (build == nullptr) return counts;
+      const std::vector<uint8_t> bytes = box_run(build.Get(),
+                                                 {.table = box_heap.Get(),
+                                                  .tlas = box_tlas.Get(),
+                                                  .corners = box_buffer.Get(),
+                                                  .settings = settings_buffer.Get(),
+                                                  .camera = box_camera_buffer.Get(),
+                                                  .light_list = light_buffer.Get()},
+                                                 {word, 0u, 0u, 0u, 0u, 0u, TEXELS_WIDTH, TEXELS_HEIGHT}, sizeof(counts));
+      std::memcpy(counts.data(), bytes.data(), sizeof(counts));
       return counts;
     };
     constexpr uint32_t NO_END = 1u << 19;  // rt_reference.hlsli REF_NO_END
@@ -1079,6 +1130,233 @@ int main(int argc, char** argv) {
     box_line("rays of 10 km: every texel sees the sky", ended, ended[0] == TEXELS && ended[1] == TEXELS && ended[2] == 0);
     const std::array<uint32_t, 3> mutant = count_lit({L"MUTANT_REF_LATER_END"}, NO_END);
     box_line("CONTROL: later rays that end at 10 km bring light", mutant, mutant[0] == TEXELS && mutant[1] != 0);
+
+    // 9. A surface's own light, on part 7's quad and part 8's table: record 0 a leaf (its mask not there: solid), 1 a solid.
+    constexpr uint32_t SIDE = 512;
+    constexpr uint32_t DRAWS = 64;
+    const double sun_radius = std::tan(3.0 * PI / 180.0);  // rt_scene.hlsli sun_cone
+    std::printf("A surface's direct light: %u x %u texels, %u draws each, the sun's radius 3 degrees\n", SIDE, SIDE, DRAWS);
+    std::vector<ComPtr<ID3D12Resource>> kept;  // what the tables show and the builds below read
+    const auto light_scene = [&](const std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& placed) {
+      const ComPtr<ID3D12Resource> placed_buffer = upload(placed.data(), placed.size() * sizeof(placed[0]));
+      ComPtr<ID3D12Resource> scratch;
+      const ComPtr<ID3D12Resource> made = structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+                                                     .NumDescs = static_cast<UINT>(placed.size()),
+                                                     .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+                                                     .InstanceDescs = placed_buffer->GetGPUVirtualAddress()},
+                                                    &scratch);
+      kept.insert(kept.end(), {placed_buffer, scratch});
+      return made;
+    };
+    const D3D12_RAYTRACING_INSTANCE_DESC leaf = place(1.f, 0.f, 3.f, 0x01, false);  // off the middle: no ray along the quad's diagonal
+    const ComPtr<ID3D12Resource> half_plane = light_scene({place(-100.f, -10.f, 100.f, 0x01, true)});  // its edge at x 0
+    const ComPtr<ID3D12Resource> leaf_alone = light_scene({leaf});
+    const ComPtr<ID3D12Resource> leaf_walled = light_scene({leaf, place(0.f, 5.f, 50.f, 0x01, true)});
+    const ComPtr<ID3D12Resource> open_air = light_scene({place(0.f, 500.f, 50.f, 0x01, true)});  // past every light here
+    const std::array<std::array<uint32_t, 4>, 2> leaf_record_words = {{{0u, 0u, 1u << 16, 0u}, {0u, 0u, 0u, 0u}}};  // rt_scene.hlsli RECORD_MASKED
+    const ComPtr<ID3D12Resource> leaf_records = upload(leaf_record_words.data(), sizeof(leaf_record_words));
+    const auto sun_table = [&](const std::array<float, 4>& toward_sun) {
+      std::vector<std::array<float, 4>> texels(16);
+      texels[0] = toward_sun;
+      texels[1] = {0.f, 0.f, 0.f, 1.f};  // the camera
+      texels[2] = {1.f, 1.f, 1.f, 1.f};  // the sun's light, there without a sun too
+      ComPtr<ID3D12Resource> staging;
+      const ComPtr<ID3D12Resource> texels_there = texture(16, 1, texels, &staging);
+      kept.insert(kept.end(), {staging, texels_there});
+      return box_table(texels_there.Get(), leaf_records.Get(), 2);
+    };
+    const ComPtr<ID3D12DescriptorHeap> sun_ahead = sun_table({0.f, 0.f, -1.f, 1.f});
+    const ComPtr<ID3D12DescriptorHeap> sun_past_leaf = sun_table({0.f, 0.6f, 0.8f, 1.f});
+    const ComPtr<ID3D12DescriptorHeap> no_sun = sun_table({});
+    CHECK(sun_ahead != nullptr && sun_past_leaf != nullptr && no_sun != nullptr);
+    execute();
+    std::array<uint32_t, 64> sun_settings_words = settings_words;
+    const auto sun_cone = static_cast<float>(sun_radius);
+    std::memcpy(&sun_settings_words[6], &sun_cone, 4);
+    const ComPtr<ID3D12Resource> sun_settings = upload(sun_settings_words.data(), sizeof(sun_settings_words));
+    std::vector<float> torch_camera_words = camera_words;
+    const uint32_t path_local_lights = 8192;                        // rt_path.hlsli PATH_LOCAL_LIGHTS
+    std::memcpy(&torch_camera_words[35], &path_local_lights, 4);  // path_flags
+    const ComPtr<ID3D12Resource> torch_camera = upload(torch_camera_words.data(), torch_camera_words.size() * 4);
+    std::vector<uint32_t> torch_words = light_words;
+    const std::array<float, 4> torch_place = {0.f, 3.f, 4.f, light_reach};
+    std::memcpy(torch_words.data(), torch_place.data(), sizeof(torch_place));
+    const std::array<float, 3> torch_colour = {1.f, 1.f, 1.f};
+    std::memcpy(&torch_words[516], torch_colour.data(), sizeof(torch_colour));  // light_colours[0]
+    const ComPtr<ID3D12Resource> torch_list = upload(torch_words.data(), torch_words.size() * 4);
+
+    using TexelSums = std::vector<std::array<float, 4>>;  // surface_light.hlsl's: the light, the share, the capped rays, the draws not finite
+    enum Cell : uint32_t { CELL_EDGE, CELL_SURFACE, CELL_TORCH, CELL_HIT };  // surface_light.hlsl's
+    const auto light_sums = [&](ID3D12PipelineState* build, Cell cell, ID3D12DescriptorHeap* table, ID3D12Resource* scene) {
+      TexelSums sums(size_t{SIDE} * SIDE);
+      const std::vector<uint8_t> bytes = box_run(build,
+                                                 {.table = table,
+                                                  .tlas = scene,
+                                                  .corners = quad_buffer.Get(),
+                                                  .settings = sun_settings.Get(),
+                                                  .camera = (cell == CELL_TORCH) ? torch_camera.Get() : camera_buffer.Get(),
+                                                  .light_list = torch_list.Get()},
+                                                 {0u, cell, DRAWS, 0u, 0u, 1u, SIDE, SIDE}, sums.size() * sizeof(sums[0]));
+      std::memcpy(sums.data(), bytes.data(), bytes.size());
+      return sums;
+    };
+    struct CellMean {
+      double light = 0.0;
+      double share = 0.0;
+      double spoiled = 0.0;  // the capped rays and the draws not finite, in all
+    };
+    double spoiled = 0.0;  // the product's cells'
+    const auto mean_of = [&](const TexelSums& sums) {
+      CellMean mean;
+      for (const auto& [light, share, capped, not_finite] : sums) {
+        mean.light += light;
+        mean.share += share;
+        mean.spoiled += double{capped} + not_finite;
+      }
+      const double draws = static_cast<double>(sums.size()) * DRAWS;
+      mean.light /= draws;
+      mean.share /= draws;
+      return mean;
+    };
+    const auto light_build = [&](std::vector<const wchar_t*> defines, const wchar_t* fault = nullptr) {
+      if (fault != nullptr) defines.push_back(fault);
+      return pipeline_of(box_root.Get(), L"surface_light.hlsl", defines);
+    };
+    const auto caught = [&](const char* what, bool found) {
+      failures += found ? 0 : 1;
+      std::printf("  CONTROL: %s: %s\n", what, found ? "caught (ok)" : "NOT CAUGHT (FAIL)");
+    };
+
+    // Across the edge's half shadow: texels at x, the edge 10 m off, so t = -x / (10 R) of the disk's radius is where the edge cuts it. The
+    // light is the integral of the drawn direction's n.d over the seen part (x > t along e, e toward the open side): its area f, first
+    // moment g, and with R^2 the direction's unit length. Bars: 4 standard errors (the texels are independent), at most 0.2 % of the full light.
+    constexpr double EDGE_REACH = 0.628893;  // 12 R
+    const double facing = std::sin(PI / 18.0);  // n.v: the surface 10 degrees off the sun's rays
+    struct EdgeRow {
+      std::string what;
+      double measured = 0.0;
+      double expected = 0.0;
+      double tolerance = 0.0;
+      [[nodiscard]] bool Holds() const { return std::abs(measured - expected) <= tolerance; }
+    };
+    const auto edge_rows = [&](const TexelSums& sums, double across) {
+      struct Bin {
+        double texels = 0.0;
+        std::array<double, 2> expected = {};  // the light, the share
+        std::array<double, 2> off = {};
+        std::array<double, 2> off_squares = {};
+      };
+      std::array<Bin, 7> bins = {};
+      for (uint32_t x = 0; x < SIDE; ++x) {
+        const double edge = -(((x + 0.5) / SIDE * 2.0) - 1.0) * EDGE_REACH / (10.0 * sun_radius);
+        const double t = std::clamp(edge, -1.0, 1.0);
+        const double h = std::sqrt(1.0 - t * t);
+        const double f = (std::acos(t) - t * h) / PI;
+        const double g = 2.0 * h * h * h / (3.0 * PI);
+        const double j = ((std::acos(t) + t * h * (1.0 - 2.0 * t * t)) / 4.0 + (3.0 * std::acos(t) - t * h * (5.0 - 2.0 * t * t)) / 12.0) / PI;
+        const double k = (2.0 * h * h * h / 3.0 - 4.0 * h * h * h * h * h / 15.0) / PI;
+        const double r2 = sun_radius * sun_radius;
+        const std::array<double, 2> expected = {facing * (f - r2 * j / 2.0) + sun_radius * across * (g - r2 * k / 2.0), f};
+        Bin& bin = bins[(edge <= -1.0) ? 0 : (edge >= 1.0) ? 6 : 1 + std::clamp(static_cast<int>(std::floor((edge + 1.0) * 2.5)), 0, 4)];
+        for (uint32_t y = 0; y < SIDE; ++y) {
+          bin.texels += 1.0;
+          for (size_t value = 0; value < 2; ++value) {
+            const double off = double{sums[size_t{y} * SIDE + x][value]} / DRAWS - expected[value];
+            bin.expected[value] += expected[value];
+            bin.off[value] += off;
+            bin.off_squares[value] += off * off;
+          }
+        }
+      }
+      std::vector<EdgeRow> rows;
+      for (size_t value = 0; value < 2; ++value) {
+        const double full = (value == 0) ? facing : 1.0;
+        for (size_t index = 0; index < bins.size(); ++index) {
+          const Bin& bin = bins[index];
+          const double off = bin.off[value] / bin.texels;
+          const double error = std::sqrt(std::max(bin.off_squares[value] / bin.texels - off * off, 0.0) / (bin.texels - 1.0));
+          rows.push_back({.what = std::string((value == 0) ? "light" : "share") + ", part " + std::to_string(index) + " of 7",
+                          .measured = bin.expected[value] / bin.texels + off,
+                          .expected = bin.expected[value] / bin.texels,
+                          .tolerance = std::min(4.0 * error, 0.002 * full) + 1e-9});
+        }
+      }
+      return rows;
+    };
+    const std::vector<const wchar_t*> edge_toward = {L"CELL_NORMAL=float3(0.984808f, 0.f, -0.173648f)", L"CELL_FACE=float3(0.f, 0.f, 0.f)", L"CELL_REACH=0.628893f"};
+    const std::vector<const wchar_t*> edge_away = {L"CELL_NORMAL=float3(-0.984808f, 0.f, -0.173648f)", L"CELL_FACE=float3(0.f, 0.f, 0.f)", L"CELL_REACH=0.628893f"};
+    for (const bool toward : {true, false}) {
+      const ComPtr<ID3D12PipelineState> build = light_build(toward ? edge_toward : edge_away);
+      CHECK(build != nullptr);
+      const TexelSums sums = light_sums(build.Get(), CELL_EDGE, sun_ahead.Get(), half_plane.Get());
+      spoiled += mean_of(sums).spoiled;
+      for (const EdgeRow& row : edge_rows(sums, (toward ? 1.0 : -1.0) * std::cos(PI / 18.0))) {
+        expect((std::string(toward ? "edge, turned to the open side: " : "edge, turned to the wall: ") + row.what).c_str(), row.measured, row.expected, row.tolerance);
+      }
+    }
+    for (const auto& [fault, what, first] : {std::tuple{L"MUTANT_REF_SURFACE_LIGHT=3", "the angle to the disk's middle: the half shadow's light", size_t{0}},
+                                             std::tuple{L"MUTANT_REF_SURFACE_LIGHT=4", "the share with the angle in it: the half shadow's share", size_t{7}}}) {
+      const ComPtr<ID3D12PipelineState> build = light_build(edge_toward, fault);
+      CHECK(build != nullptr);
+      const std::vector<EdgeRow> rows = edge_rows(light_sums(build.Get(), CELL_EDGE, sun_ahead.Get(), half_plane.Get()), std::cos(PI / 18.0));
+      caught(what, std::any_of(rows.begin() + first + 1, rows.begin() + first + 6, [](const EdgeRow& row) { return !row.Holds(); }));
+    }
+
+    // A leaf whose triangle looks at the camera's side while its drawn normal is lit from the far one.
+    const std::vector<const wchar_t*> leaf_cell = {L"CELL_NORMAL=float3(0.f, 1.f, 0.f)", L"CELL_FACE=float3(0.f, 0.f, -1.f)", L"CELL_REACH=0.f"};
+    const ComPtr<ID3D12PipelineState> leaf_build = light_build(leaf_cell);
+    CHECK(leaf_build != nullptr);
+    const double leaf_light = 0.6 * (1.0 - sun_radius * sun_radius / 4.0);
+    const CellMean leaf_lit = mean_of(light_sums(leaf_build.Get(), CELL_SURFACE, sun_past_leaf.Get(), leaf_alone.Get()));
+    expect("a leaf turned away: the sun's visible share", leaf_lit.share, 1.0, 1.0 / 512.0);
+    expect("a leaf turned away: its light", leaf_lit.light, leaf_light, 1e-4 * leaf_light);
+    const CellMean leaf_dark = mean_of(light_sums(leaf_build.Get(), CELL_SURFACE, sun_past_leaf.Get(), leaf_walled.Get()));
+    expect("the same behind a wall: the share", leaf_dark.share, 0.0, 0.0);
+    expect("the same behind a wall: the light", leaf_dark.light, 0.0, 0.0);
+    const TexelSums torch_open = light_sums(leaf_build.Get(), CELL_TORCH, sun_past_leaf.Get(), open_air.Get());
+    const TexelSums torch_leaf = light_sums(leaf_build.Get(), CELL_TORCH, sun_past_leaf.Get(), leaf_alone.Get());
+    const CellMean torch_mean = mean_of(torch_open);
+    const bool torch_same = torch_mean.light > 0.0 && std::memcmp(torch_open.data(), torch_leaf.data(), torch_open.size() * sizeof(torch_open[0])) == 0;
+    failures += torch_same ? 0 : 1;
+    std::printf("  %-58s %.6f, %s\n", "a torch behind the leaf: the light without the leaf", torch_mean.light, torch_same ? "the same in every bit: ok" : "not the same: FAIL");
+    const CellMean dark_sky = mean_of(light_sums(leaf_build.Get(), CELL_SURFACE, no_sun.Get(), open_air.Get()));
+    expect("no sun: the light", dark_sky.light, 0.0, 0.0);
+    expect("no sun: the share", dark_sky.share, 0.0, 0.0);
+    spoiled += leaf_lit.spoiled + leaf_dark.spoiled + torch_mean.spoiled + mean_of(torch_leaf).spoiled + dark_sky.spoiled;
+    const ComPtr<ID3D12PipelineState> one_side = light_build(leaf_cell, L"MUTANT_REF_SURFACE_LIGHT=2");
+    const ComPtr<ID3D12PipelineState> aims_without_sun = light_build(leaf_cell, L"MUTANT_REF_SURFACE_LIGHT=1");
+    CHECK(one_side != nullptr && aims_without_sun != nullptr);
+    caught("every ray from the camera's side: the leaf in its own shadow", mean_of(light_sums(one_side.Get(), CELL_SURFACE, sun_past_leaf.Get(), leaf_alone.Get())).share == 0.0);
+    caught("every ray from the camera's side: the torch behind the leaf", mean_of(light_sums(one_side.Get(), CELL_TORCH, sun_past_leaf.Get(), leaf_alone.Get())).light == 0.0);
+    const CellMean aimed = mean_of(light_sums(aims_without_sun.Get(), CELL_SURFACE, no_sun.Get(), open_air.Get()));
+    caught("a sky without a sun still aims: light", aimed.light != 0.0 || aimed.spoiled != 0.0);
+
+    // A leaf's hit one degree toward the sun and one past it: the drawn point picks the side. The disk's part before it is given back by
+    // what the leaf does not let through, the part behind it comes through [NV: RTXPT PathTracer/BSDFs/BxDF.hlsli:845-846, :884, :895].
+    const std::vector<const wchar_t*> hit_toward = {L"CELL_NORMAL=float3(0.999848f, 0.f, -0.0174524f)", L"CELL_FACE=float3(0.999848f, 0.f, -0.0174524f)", L"CELL_REACH=0.f"};
+    const std::vector<const wchar_t*> hit_past = {L"CELL_NORMAL=float3(0.999848f, 0.f, 0.0174524f)", L"CELL_FACE=float3(0.999848f, 0.f, 0.0174524f)", L"CELL_REACH=0.f"};
+    for (const double degrees : {1.0, -1.0}) {
+      const std::vector<const wchar_t*>& hit_cell = ((degrees > 0.0) ? hit_toward : hit_past);
+      constexpr double LEAF_THROUGH = 0.25;  // rt_scene.hlsli LEAF_TRANSMITTANCE
+      constexpr int STEPS = 20000;
+      const double turned = std::sin(degrees * PI / 180.0);
+      double hit_light = 0.0;  // the disk's strips across the surface's plane
+      for (int step = 0; step < STEPS; ++step) {
+        const double strip = (step + 0.5) / STEPS * 2.0 - 1.0;
+        const double angle = turned + sun_radius * std::cos(degrees * PI / 180.0) * strip;
+        hit_light += 2.0 / PI * std::sqrt(1.0 - strip * strip) * ((angle > 0.0) ? (angle * (1.0 - LEAF_THROUGH)) : (-angle * LEAF_THROUGH)) * (2.0 / STEPS);
+      }
+      const ComPtr<ID3D12PipelineState> build = light_build(hit_cell);
+      const ComPtr<ID3D12PipelineState> by_middle = light_build(hit_cell, L"MUTANT_REF_SURFACE_LIGHT=5");
+      CHECK(build != nullptr && by_middle != nullptr);
+      const CellMean hit = mean_of(light_sums(build.Get(), CELL_HIT, sun_ahead.Get(), open_air.Get()));
+      spoiled += hit.spoiled;
+      expect((degrees > 0.0) ? "a hit turned one degree to the sun" : "a hit turned one degree past the sun", hit.light, hit_light, 0.01 * hit_light);
+      const double middle = mean_of(light_sums(by_middle.Get(), CELL_HIT, sun_ahead.Get(), open_air.Get())).light;
+      caught((degrees > 0.0) ? "a hit's angle and side by the disk's middle, toward the sun" : "a hit's angle and side by the disk's middle, past the sun",
+             std::abs(middle - hit_light) > 0.01 * hit_light);
+    }
+    expect("every cell: capped rays, draws not finite", spoiled, 0.0, 0.0);
   }
   if (debug_layer) {
     ComPtr<ID3D12InfoQueue> messages;

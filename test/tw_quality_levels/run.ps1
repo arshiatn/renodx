@@ -1,0 +1,149 @@
+# RT/PT Quality (tests.cpp, R-3238), CPU only, amd64, as Attila 64 compiles the page.
+# Needs a twattila build's include folder (the add-on's embedded shaders): -Include, by default build\twattila.include.
+# The headers it tests are copied with each mutant's line edited in place (found exactly once, else the run stops): the line as
+# it ships unless tw_level_mutant names that mutant, so one program holds them all. -OutDir: the programs' folder.
+# Two programs: quality_levels.exe with Low switching Ray Reconstruction off, quality_levels_keeps.exe with Low keeping it (what the
+# levels write and the ways back alone), whichever of the two rays_preset.hpp ships.
+param([string]$Include = '', [string]$OutDir = '')
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
+$external = Join-Path $repairRoot 'external'
+$twattila = Join-Path $repairRoot 'src\games\twattila'
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_quality_levels') (Split-Path -Leaf $repairRoot) }
+$copies = Join-Path $testBuild 'copies\src\games\twattila'
+New-Item -ItemType Directory -Force -Path $copies | Out-Null
+
+# The add-on's own three lines: the row in 64-bit Attila, the rule at the present once the card's maker is read, and after a change of slot.
+$addon = [IO.File]::ReadAllText((Join-Path $twattila 'addon.cpp')).Replace("`r`n", "`n")
+foreach ($line in '.quality_levels = ATTILA64,',
+  "swapchain->get_device()->get_native()));`n  twattila::graphics_page::RunLevelRule();`n",
+  "nullptr, [] {`n    twattila::display_peak::OnPresetChanged();`n    twattila::graphics_page::level_state.rule_due = true;`n  });") {
+  if (([regex]::Matches($addon, [regex]::Escape($line))).Count -ne 1) { throw "addon.cpp: not found once: $line" }
+}
+
+# N: the mutant's number; Gate: the index in tests.cpp's GATES that has to fail; Edit: the line as it ships unless mutant N runs.
+$mutants = @(
+  # 1's and 26's faults are in tests.cpp's tables; this line is any one of its file.
+  @{ N = 1; Gate = 0; File = 'rays_preset.hpp'; What = 'a key misspelt'; Anchor = 'enum QualityLevel : int {'; Edit = 'enum QualityLevel : int {' },
+  @{ N = 2; Gate = 2; File = 'graphics_page.hpp'; What = 'Effects at Output Resolution left off'; Anchor = 'if (undoes_low || level == LEVEL_HIGH) {'
+     Edit = 'if ((undoes_low || level == LEVEL_HIGH) && tw_level_mutant != 2) {' },
+  @{ N = 3; Gate = 1; File = 'graphics_page.hpp'; What = 'Medium always offered'; Anchor = 'if (LevelsDiffer(b, LEVEL_MEDIUM, LEVEL_HIGH))'
+     Edit = 'if (LevelsDiffer(b, LEVEL_MEDIUM, LEVEL_HIGH) || tw_level_mutant == 3)' },
+  @{ N = 4; Gate = 3; File = 'graphics_page.hpp'; What = 'a row left out of the match'; Anchor = '(row.key == REFLECTIONS_ROW && level != LEVEL_LOW) || setting->GetValue() == wanted;'
+     Edit = '(row.key == REFLECTIONS_ROW && level != LEVEL_LOW && tw_level_mutant != 20) || (row.key == "PathTracingBounces" && tw_level_mutant == 4) || setting->GetValue() == wanted;' },
+  # 20's edit is mutant 4's line.
+  @{ N = 20; Gate = 3; File = 'graphics_page.hpp'; What = 'the reflections'' method held above Low'; Anchor = 'inline bool FitsLevel('; Edit = 'inline bool FitsLevel(' },
+  @{ N = 5; Gate = 3; File = 'graphics_page.hpp'; What = 'the card not asked'; Anchor = 'return !dlaa_bridge::OnNvidia() || (wanted == 0.f'
+     Edit = 'return (!dlaa_bridge::OnNvidia() && tw_level_mutant != 5) || (wanted == 0.f' },
+  @{ N = 6; Gate = 2; File = 'graphics_page.hpp'; What = 'Ray Reconstruction written on another maker''s card'; Anchor = 'if (!dlaa_bridge::OnNvidia()) continue;'
+     Edit = 'if (!dlaa_bridge::OnNvidia() && tw_level_mutant != 6) continue;' },
+  @{ N = 7; Gate = 4; File = 'graphics_page.hpp'; What = 'the table''s number not compared'; Anchor = 'level_state.table < static_cast<float>(newest.number)) {'
+     Edit = '(level_state.table < static_cast<float>(newest.number) || tw_level_mutant == 7)) {' },
+  @{ N = 8; Gate = 4; File = 'graphics_page.hpp'; What = 'held against the new table instead of its own'; Anchor = 'FitsLevel(b, *written_with, level)) {'
+     Edit = 'FitsLevel(b, (tw_level_mutant == 8 ? newest : *written_with), level)) {' },
+  @{ N = 9; Gate = 4; File = 'graphics_page.hpp'; What = 'the rule before the card''s maker is known'; Anchor = '|| dlaa_bridge::gpu_vendor.load(std::memory_order_relaxed) == 0'
+     Edit = '|| (dlaa_bridge::gpu_vendor.load(std::memory_order_relaxed) == 0 && tw_level_mutant != 9)' },
+  @{ N = 10; Gate = 3; File = 'graphics_page.hpp'; What = 'Custom saved as the level'; Anchor = "if (current == LEVEL_NONE) {`n"
+     Edit = "if (current == LEVEL_NONE) {`n if (tw_level_mutant == 10) level_state.chosen = 0.f;`n" },
+  @{ N = 11; Gate = 4; File = 'graphics_page.hpp'; What = 'no number written when nothing fits'; Anchor = '} else if (own == &newest || level_state.table == 0.f) {'
+     Edit = '} else if (own == &newest || (level_state.table == 0.f && tw_level_mutant != 11)) {' },
+  @{ N = 12; Gate = 2; File = 'graphics_page.hpp'; What = 'Low writes DLSS Preset'; Anchor = 'values.emplace_back(LEVEL_KEY, static_cast<float>(level));'
+     Edit = 'if (tw_level_mutant == 12 && level == LEVEL_LOW) values.emplace_back("AntiAliasingDlaaPreset", 3.f); values.emplace_back(LEVEL_KEY, static_cast<float>(level));' },
+  @{ N = 13; Gate = 1; File = 'graphics_page.hpp'; What = 'what acts asked of today''s state'; Anchor = 'can_reconstruct && (reconstruction != 0.f || gi == GI_UNIFIED);'
+     Edit = 'can_reconstruct && (tw_level_mutant == 13 ? b.aa->ray_reconstruction != 0.f : (reconstruction != 0.f || gi == GI_UNIFIED));' },
+  @{ N = 14; Gate = 2; File = 'graphics_page.hpp'; What = 'Ray Reconstruction left off by No RT/PT'; Anchor = 'if (undoes_low && dlaa_bridge::OnNvidia()'
+     Edit = 'if (undoes_low && tw_level_mutant != 14 && dlaa_bridge::OnNvidia()' },
+  @{ N = 15; Gate = 5; File = 'graphics_page.hpp'; What = 'Low without Ray Reconstruction under ReSTIR PT'; Anchor = 'if (value == 0.f && GiMethodOf(b) != GI_UNIFIED) {'
+     Edit = 'if (value == 0.f && (GiMethodOf(b) != GI_UNIFIED || tw_level_mutant == 15)) {' },
+  @{ N = 16; Gate = 6; File = 'graphics_page.hpp'; What = 'a script''s word that writes no row'; Anchor = 'if (const int level = static_cast<int>(chosen->GetValue()); level >= LEVEL_LOW'
+     Edit = 'if (const int level = static_cast<int>(chosen->GetValue()); tw_level_mutant != 16 && level >= LEVEL_LOW' },
+  @{ N = 17; Gate = 4; File = 'graphics_page.hpp'; What = 'a joined row written over the file''s own'; Anchor = '|| !reshade::get_config_value(nullptr, renodx::utils::settings::GetCurrentPresetName().c_str(), std::string(row.key)'
+     Edit = '|| tw_level_mutant == 17 || !reshade::get_config_value(nullptr, renodx::utils::settings::GetCurrentPresetName().c_str(), std::string(row.key)' },
+  @{ N = 18; Gate = 4; File = 'graphics_page.hpp'; What = 'the rule in slot Off'; Anchor = '|| renodx::utils::settings::IsPresetOff()) {'
+     Edit = '|| (renodx::utils::settings::IsPresetOff() && tw_level_mutant != 18)) {' },
+  @{ N = 19; Gate = 4; File = 'graphics_page.hpp'; What = 'sun shadows alone taken for RT/PT'
+     Anchor = "&& ShadowMethodOf(b) == SHADOW_RAYS && AoMethodOf(b) == AO_PATHS && GiMethodOf(b) == GI_PATHS`n        && ReflectionMethodOf(b) == REFLECTION_RAYS) {"
+     Edit = '&& (tw_level_mutant == 19 || (ShadowMethodOf(b) == SHADOW_RAYS && AoMethodOf(b) == AO_PATHS && GiMethodOf(b) == GI_PATHS && ReflectionMethodOf(b) == REFLECTION_RAYS))) {' },
+  @{ N = 21; Gate = 4; File = 'graphics_page.hpp'; What = 'the rule in every frame'; Anchor = 'level_state.rule_due = false;'
+     Edit = 'level_state.rule_due = (tw_level_mutant == 21);' },
+  @{ N = 22; Gate = 2; File = 'graphics_page.hpp'; What = 'the reflections left on the screen after Low'; Anchor = '} else if (leaves_low) {'
+     Edit = '} else if (leaves_low && tw_level_mutant != 22) {' },
+  @{ N = 23; Gate = 4; File = 'graphics_page.hpp'; What = 'a level without its table''s number'
+     Anchor = 'values.emplace_back(LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number));'
+     Edit = 'if (tw_level_mutant != 23) values.emplace_back(LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number));' },
+  @{ N = 24; Gate = 1; File = 'graphics_page.hpp'; What = 'the row live with nothing ray-traced'; Anchor = 'return ray_traced() || level_state.took_reflections != 0.f; };'
+     Edit = 'return ray_traced() || level_state.took_reflections != 0.f || tw_level_mutant == 24 || (tw_level_mutant == 36 && level_state.Chosen() == LEVEL_LOW); };' },
+  @{ N = 25; Gate = 0; File = 'rt_scene.hpp'; What = 'a saved 0 read as 1 bounce'; Anchor = "which holds these bounces already.`",`n          .min = 0.f,"
+     Edit = "which holds these bounces already.`",`n          .min = (tw_level_mutant == 25 ? 1.f : 0.f)," },
+  @{ N = 26; Gate = 4; File = 'rays_preset.hpp'; What = 'an RT/PT saved before the levels not known'; Anchor = 'struct LevelTable {'; Edit = 'struct LevelTable {' },
+  @{ N = 27; Gate = 1; File = 'graphics_page.hpp'; What = 'the light cache''s row taken to act without the cache'; Anchor = 'rt_scene::SHARC_READY && b.rt->sharc != 0.f'
+     Edit = 'rt_scene::SHARC_READY && (b.rt->sharc != 0.f || tw_level_mutant == 27)' },
+  @{ N = 28; Gate = 1; File = 'graphics_page.hpp'; What = 'or to do nothing under ReSTIR PT without traced reflections'; Anchor = 'if (key == "RayTracedSharcUpdates") {'
+     Edit = 'if (key == "RayTracedSharcUpdates" && (tw_level_mutant != 28 || !restir_pt || (rays_reflect && level != LEVEL_LOW))) {' },
+  @{ N = 39; Gate = 1; File = 'graphics_page.hpp'; What = 'or to do nothing under Rays'; Anchor = 'return gi >= GI_FIRST_PATHS && '
+     Edit = 'return gi >= (tw_level_mutant == 39 ? GI_PATHS : GI_FIRST_PATHS) && ' },
+  @{ N = 29; Gate = 3; File = 'graphics_page.hpp'; What = 'a row that does nothing asked without a level'; Anchor = 'FitsRow(b, row, level) || !RowActs(b, row.key, level);'
+     Edit = 'FitsRow(b, row, level) || (tw_level_mutant != 29 && !RowActs(b, row.key, level));' },
+  @{ N = 30; Gate = 0; File = 'rt_scene.hpp'; What = 'the two numbers of records turned round'; Anchor = 'std::array{32768u, 65536u, 0u}'
+     Edit = 'std::array{(tw_level_mutant == 30 ? 65536u : 32768u), (tw_level_mutant == 30 ? 32768u : 65536u), 0u}' },
+  @{ N = 35; Gate = 3; File = 'graphics_page.hpp'; What = 'reflections turned on that Low never took'; Anchor = 'if (level_state.took_reflections != 0.f) {'
+     Edit = 'if (level_state.took_reflections != 0.f || tw_level_mutant == 35) {' },
+  # 36's edit is mutant 24's line.
+  @{ N = 36; Gate = 3; File = 'graphics_page.hpp'; What = 'the row live at a Low that took nothing'; Anchor = 'inline int CurrentLevel('; Edit = 'inline int CurrentLevel(' },
+  @{ N = 37; Gate = 5; File = 'graphics_page.hpp'; What = 'Torch Light Quality live beside real torches'; Anchor = '&& !real && b.rt->light_count != 3.f;'
+     Edit = '&& (!real || tw_level_mutant == 37) && b.rt->light_count != 3.f;' },
+  @{ N = 31; Gate = 3; File = 'graphics_page.hpp'; What = 'the places made anew under a held mouse'; Anchor = 'if (!held) {'
+     Edit = 'if (!held || tw_level_mutant == 31 || (tw_level_mutant == 32 && std::ranges::find(places, current) == places.end())) {' },
+  # 32's edit is mutant 31's line.
+  @{ N = 32; Gate = 3; File = 'graphics_page.hpp'; What = 'or once something else changed the rows'; Anchor = 'inline std::vector<int> OfferedLevels('; Edit = 'inline std::vector<int> OfferedLevels(' },
+  @{ N = 33; Gate = 4; File = 'graphics_page.hpp'; What = 'a row that stood before it joined taken for the player''s'; Anchor = '|| (row.stood && setting->IsUsingDefault())'
+     Edit = '|| (row.stood && tw_level_mutant != 33 && (setting->IsUsingDefault() || tw_level_mutant == 34))' },
+  @{ N = 38; Gate = 1; File = 'rt_scene.hpp'; What = 'the page''s question told as the player''s choice'
+     Anchor = 'const bool ray_reconstruction = feature_settings::Reconstructing(aa);'
+     Edit = 'const bool ray_reconstruction = (tw_level_mutant == 38 ? feature_settings::AaSettings(aa).ray_reconstruction : feature_settings::Reconstructing(aa));' },
+  # 34's edit is mutant 33's line.
+  @{ N = 34; Gate = 4; File = 'graphics_page.hpp'; What = 'such a row moved by hand and written over'; Anchor = 'inline void RunLevelRule() {'; Edit = 'inline void RunLevelRule() {' }
+)
+$utf8 = New-Object System.Text.UTF8Encoding $false
+foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
+  $text = [IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n")
+  foreach ($mutant in $mutants) {
+    if ($mutant.File -ne $file.Name) { continue }
+    $found = ([regex]::Matches($text, [regex]::Escape($mutant.Anchor))).Count
+    if ($found -ne 1) { throw "mutant $($mutant.N): its line in $($file.Name) found $found times (want 1): $($mutant.Anchor)" }
+    $text = $text.Replace($mutant.Anchor, $mutant.Edit)
+  }
+  if ($file.Name -eq 'rays_preset.hpp') {
+    # The tables as a list the test can change, and the program's own answer for Low.
+    $list = 'inline constexpr std::array LEVEL_TABLES = '
+    $end = "}  // namespace twattila::graphics_page`n"
+    $choice = [regex]::Matches($text, '(?m)^constexpr bool LOW_WITHOUT_RAY_RECONSTRUCTION = (true|false);$')
+    if (([regex]::Matches($text, [regex]::Escape($list))).Count -ne 1 -or -not $text.EndsWith($end) -or $choice.Count -ne 1) { throw 'rays_preset.hpp: the tables or the choice not found once' }
+    $text = $text.Replace($list, 'inline constexpr std::array SHIPPED_LEVEL_TABLES = ').Replace($choice[0].Value, 'constexpr bool LOW_WITHOUT_RAY_RECONSTRUCTION = TW_LOW_SWITCHES_OFF;')
+    $text = $text.Substring(0, $text.Length - $end.Length) + "inline std::vector<LevelTable> LEVEL_TABLES(SHIPPED_LEVEL_TABLES.begin(), SHIPPED_LEVEL_TABLES.end());`n`n$end"
+  }
+  # The copies' includes: the headers beside them, everything else from the repository.
+  $text = $text.Replace('#include "../../../external/', '#include "external/').Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/')
+  $text = [regex]::Replace($text, '#include "\./([^"/]+/)', '#include "src/games/twattila/$1')
+  $copy = Join-Path $copies $file.Name
+  if (-not (Test-Path -LiteralPath $copy) -or [IO.File]::ReadAllText($copy) -cne $text) { [IO.File]::WriteAllText($copy, $text, $utf8) }
+}
+$list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`")" }) -join ' '
+[IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_level_mutant = 0;`n#define LEVEL_MUTANTS(X) $list`n", $utf8)
+
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+Set-Location -LiteralPath $testBuild
+foreach ($program in @{ Name = 'quality_levels'; Form = @('/DTW_LOW_SWITCHES_OFF=true') }, @{ Name = 'quality_levels_keeps'; Form = @('/DTW_LOW_SWITCHES_OFF=false', '/DTW_LOW_KEEPS') }) {
+  $form = $program.Form
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @form /DRENODX_TW_TRACED_GI_FORM /DRT_LIGHT_LIST=1 --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations -Wno-deprecated-enum-float-conversion /FImutants.hpp /I $testBuild /I "$testBuild\copies" /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:"$($program.Name).exe" /Fo:"$($program.Name).obj" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw "Quality levels test compile failed: $($program.Name)" }
+}
+$wrong = @()
+foreach ($name in 'quality_levels', 'quality_levels_keeps') {
+  "== $name"
+  & (Join-Path $testBuild "$name.exe")
+  if ($LASTEXITCODE -ne 0) { $wrong += $name }
+}
+if ($wrong.Count -ne 0) { throw "Quality levels test failed: $($wrong -join ', ')" }

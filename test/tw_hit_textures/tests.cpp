@@ -26,6 +26,13 @@
 //            have every byte after 400 frames and go once it stops, the one it does not name is let go of.
 //   route_off  route (a) refused after its pages passed, one wrong byte in route (b)'s RGBA8 probe: off, not route (a)'s old answer.
 //   masks    100 new masks of 1024 x 1024, one channel, in one frame: every byte right. Write's time and the pages' memory, printed.
+//   masks_memory  233 masks of a night battle's sizes and nothing else: every byte right, no chunk held that they do not fill, the process
+//            grown by what is held within 5 %. Faults: chunk320, ahead. masks_short: the same with nothing free on the card, by the class's
+//            own budget: every mask whole. Fault: no_floor.
+//   masks_beside  60 masks beside 200 materials with nothing free on the card, by the class's own budget: every mask whole, every byte right.
+//            Fault: no_least.
+//   kinds    a mask of each kind of page that is not there yet, one after the other, while two others are written anew in every frame: whole
+//            within 20 frames, no list lost to a change of pages. Faults: kind_never, not_told, swap_early.
 //   cuts     64 textures of 2048 at mip 0 all lose it at once, each trace held until the next request is recorded: never more
 //            than 22 MiB above where it stood (16 smaller textures of 1.375 MiB beside the larger ones), all at mip 1 at the end.
 //   parts_lost  a mip of four pages, one of its lists never read: every byte right, nothing left on its way.
@@ -33,6 +40,8 @@
 //            texture 4 : 1 holds the mip its reads ask for; one drawn solid and then as a cut-out, and one whose twin of the
 //            same bytes is a cut-out, hold mip 0; the same again with a fresh manager.
 //   channels, channels_a  route (b), and an R8 texture on (a): read as one channel first, as a colour later: every byte right.
+//   alpha, alpha_b  A8_UNORM textures, one of the size of the campaign's fog of war, on both routes: a hit reads the alpha in x, every byte
+//            of it, again after the game wrote them anew. Faults in the headers' text (run.ps1): alpha_copied, alpha_colour.
 //   release  40 textures at mip 2 asked for mip 0 and all let go of in the next frame, 8 frames later the same bytes again and 16 more
 //            textures: each at its mip 0 with the right bytes, nothing left on its way.
 //   relate_lost  the list that brought a colour texture, its normal map and their relation is never read: the normal map follows
@@ -157,6 +166,7 @@ struct TestBlock {
   float unit_level = 0.f;
   uint64_t budget = 0;
   uint64_t card = 0;
+  uint64_t large_chunk = 0;     // 0: as shipped; from before Start on
   uint32_t targets_given = 0;
   uint32_t lists = 0;           // that read the textures, a request (Game sets 1: the mapping is zeroed memory)
   uint32_t worker = 0;          // 1: a request is answered at once and its lists are recorded only when the next one is there, as the helper's worker behind its queue
@@ -581,6 +591,7 @@ class Helper {
 
     {
       const twattila::dlaa_helper::HitTextureTimer timer([this](float ms) { test_->open_ms_most = std::max(test_->open_ms_most, ms); });
+      manager_->test_large_chunk_ = test_->large_chunk;
       test_->open = (manager_->Open(device_.Get(), adapter_.Get(), game_, heap_.Get(), 8) ? 1u : 0u);
     }
     manager_->test_budget_ = test_->budget;
@@ -784,16 +795,17 @@ struct Game {
   }
 
   void Start() {
-    bridge_api::first_answer_ms = 20000;
+    constexpr DWORD READY_MS = 300000;  // against a hang only: a full PC starts the helper late
+    bridge_api::first_answer_ms = READY_MS;
     if (!bridge_api::Prepare(device.Get(), 64, 64)) End("the bridge");
-    const ULONGLONG until = GetTickCount64() + 20000;
+    const ULONGLONG until = GetTickCount64() + READY_MS;
     while (std::atomic_ref(bridge_api::bridge.shared->ready).load() == 0) {
-      if (GetTickCount64() > until) End("the helper was not ready in 20 s");
+      if (GetTickCount64() > until) End("the helper was not ready in 300 s");
       Sleep(5);
     }
     // Its buffers and first heaps are made beside the frames; a cell's frames count from there.
     while (test->open == 0) {
-      if (GetTickCount64() > until) End("the helper's texture manager was not open in 20 s");
+      if (GetTickCount64() > until) End("the helper's texture manager was not open in 300 s");
       Frame();
       Answered();
       Sleep(1);
@@ -1010,7 +1022,8 @@ void Settle(Game* game, std::vector<GameTexture*> drawn, uint32_t frames = 60) {
     const bool last = quiet + 1 == frames;
     game->on_fill = [&] {
       const bool sets_met = game->frames_a_set == 0 || game->unread_at_set >= UNREAD_SETS;
-      quiet = (test->settled != 0 && game->writer.Route() != hit::ROUTE_NONE && sets_met) ? quiet + 1 : 0;
+      const bool pages_there = (game->writer.kinds_wanted_ & ~game->writer.pages_.kinds) == 0;  // else a texture waits for its page, and the helper has no load of it
+      quiet = (test->settled != 0 && game->writer.Route() != hit::ROUTE_NONE && sets_met && pages_there) ? quiet + 1 : 0;
       test->first_id = hit::FIRST_ID;
       test->count = MAX_TEXTURES - hit::FIRST_ID;
       test->unit_level = -30.f;  // every texture at its mip 0
@@ -1059,7 +1072,7 @@ void Bytes(Game* game, std::string_view cell) {
   add(DXGI_FORMAT_R8_UNORM, 8192, 2048);  // two parts
   textures.back().flags = hit::DEFINE_ONE_CHANNEL;
   if (decoded) {
-    add(DXGI_FORMAT_B8G8R8A8_UNORM, 4096, 4096);  // two parts
+    add(DXGI_FORMAT_B8G8R8A8_UNORM, 4096, 4096);  // four parts
   } else {
     add(DXGI_FORMAT_BC1_UNORM, 8192, 2048);
     add(DXGI_FORMAT_BC3_UNORM_SRGB, 8192, 2048);
@@ -1161,6 +1174,23 @@ void Channels(Game* game, bool decoded) {
   game->Bar("the route", game->writer.Route() == (decoded ? hit::ROUTE_DECODED : hit::ROUTE_BYTES));
 }
 
+void Alpha(Game* game, bool decoded) {
+  auto* test = game->test;
+  test->budget = 2ull << 30;
+  if (decoded) game->writer.test_refused_route_ = hit::ROUTE_BYTES;
+  std::array<GameTexture, 2> textures = {game->Make({DXGI_FORMAT_A8_UNORM, 1485, 1240, 1}, 0), game->Make({DXGI_FORMAT_A8_UNORM, 64, 64, 7}, 1)};
+  for (GameTexture& texture : textures) texture.flags = hit::DEFINE_KEEP_TOP | hit::DEFINE_ONE_CHANNEL;
+  for (const char* what : {"as made", "written anew"}) {
+    if (what[0] == 'w') {
+      for (GameTexture& texture : textures) game->WriteAnew(&texture);
+    }
+    Settle(game, {&textures[0], &textures[1]});
+    std::printf("  route %u, %s: %u mips compared, %llu wrong bytes\n", game->writer.Route(), what, test->compared_mips, test->wrong_bytes);
+    game->Bar(what, test->wrong_bytes == 0 && test->compared_mips == 8);
+  }
+  game->Bar("the route", game->writer.Route() == (decoded ? hit::ROUTE_DECODED : hit::ROUTE_BYTES));
+}
+
 void Keep(Game* game) {
   constexpr uint32_t WALK = 64;
   constexpr uint32_t FRAMES = 400;
@@ -1241,14 +1271,124 @@ void Masks(Game* game) {
   game->write_ms = game->write_ms_most = 0;
   game->writes = 0;
   Settle(game, drawn);
+  Draw(game, {}, 30, 0, 0.f);  // the helper's worker opens the smaller set in its own time
   uint64_t pages = 0;
   for (uint32_t kind = 0; kind < hit::PAGE_KINDS; ++kind) {
     const auto& shape = hit::PAGES[kind];
-    pages += (hit::OnRoute(kind, game->writer.Route()) ? uint64_t{shape.width} * shape.height * shape.unit_bytes : 0);
+    pages += ((game->writer.pages_.kinds & (1u << kind)) != 0 ? uint64_t{shape.width} * shape.height * shape.unit_bytes : 0);
   }
   std::printf("  REPORT: route %u, pages %llu MiB; %u new masks of 1024 x 1024: Write %.2f ms in all over %u frames, the longest %.2f ms (beside other jobs)\n", game->writer.Route(), pages / MIB, COUNT,
               game->write_ms, game->writes, game->write_ms_most);
+  game->Bar("a page of their kind and of the two block kinds, no others", pages == 40 * MIB);
   game->Bar("bytes", test->wrong_bytes == 0 && test->compared_mips == COUNT * 11);
+}
+
+// A night battle's masks (a recording of 12-24: 231, 65 MiB of them larger than 256 KiB) and more of the large ones, so that the last
+// chunk is less than half free.
+void MasksMemory(Game* game, bool card_full) {
+  constexpr std::array<std::tuple<uint32_t, uint32_t, uint32_t>, 9> SIZES = {{{2048, 2048, 20}, {1024, 1024, 56}, {512, 512, 39}, {512, 1024, 18}, {512, 256, 13}, {512, 128, 22}, {256, 256, 11}, {256, 64, 19}, {256, 32, 35}}};
+  auto* test = game->test;
+  test->budget = (card_full ? 0 : 2ull << 30);  // 0: the class's own
+  if (card_full) {
+    game->writer.test_game_bytes_ = 1ull << 40;  // more than any card holds
+  }
+  std::vector<GameTexture> textures;
+  std::vector<GameTexture*> drawn;
+  uint64_t large_bytes = 0;
+  uint64_t small_bytes = 0;
+  uint32_t mips = 0;
+  for (const auto& [width, height, count] : SIZES) {
+    for (uint32_t number = 0; number < count; ++number) {
+      const Plan plan = {DXGI_FORMAT_BC1_UNORM, width, height, WholeChain(width, height)};
+      textures.push_back(game->Make(plan, static_cast<uint32_t>(textures.size())));
+      textures.back().flags = hit::DEFINE_KEEP_TOP;
+      uint64_t bytes = 0;
+      for (uint32_t mip = 0; mip < plan.mips; ++mip) {
+        const auto units = hit::MipUnits(width, height, mip, 4);
+        bytes += uint64_t{units.width} * units.height * 8;
+      }
+      (bytes > (256ull << 10) ? large_bytes : small_bytes) += bytes;
+      mips += plan.mips;
+    }
+  }
+  for (GameTexture& texture : textures) drawn.push_back(&texture);
+  Settle(game, drawn);
+  const auto chunks = [](uint64_t bytes, uint64_t chunk) { return (bytes + chunk - 1) / chunk; };
+  // A chunk's last piece is lost where the next texture is larger: 5 % is more than the largest one here (2.7 of 64 MiB).
+  const uint64_t most = (chunks(large_bytes + (large_bytes / 20), 64 * MIB) * 64) + (chunks(small_bytes + (small_bytes / 20), 16 * MIB) * 16);
+  std::printf("  %zu masks, %llu + %llu KiB: heaps for %llu MiB at most; held %llu MiB, used %llu, the process grew by %llu\n", textures.size(), large_bytes >> 10u, small_bytes >> 10u, most, test->held_bytes / MIB,
+              test->used / MIB, test->process_grown / MIB);
+  game->Bar("every byte", test->wrong_bytes == 0 && test->compared_mips == mips);
+  game->Bar("no chunk more than they fill", test->held_bytes <= (most * MIB) + (test->used - large_bytes - small_bytes));
+  game->Bar("the process grew by what is held", std::abs(static_cast<double>(test->process_grown) - static_cast<double>(test->held_bytes)) <= 0.05 * static_cast<double>(test->held_bytes));
+}
+
+// Masks that come to materials while nothing is free on the card: the materials' smallest mips (24 KiB each) are more than the one raise the
+// budget's floor leaves.
+void MasksBeside(Game* game) {
+  constexpr uint32_t MATERIALS = 200;
+  constexpr uint32_t MASKS = 60;
+  auto* test = game->test;
+  test->budget = 0;  // the class's own
+  game->writer.test_game_bytes_ = 1ull << 40;  // more than any card holds
+  std::vector<GameTexture> textures;
+  std::vector<GameTexture*> drawn;
+  for (uint32_t number = 0; number < MATERIALS + MASKS; ++number) {
+    textures.push_back(game->Make(number < MATERIALS ? Plan{DXGI_FORMAT_B8G8R8A8_UNORM, 256, 256, 9} : Plan{DXGI_FORMAT_BC1_UNORM, 1024, 1024, 11}, number));
+    textures.back().flags = (number < MATERIALS ? 0u : hit::DEFINE_KEEP_TOP);
+  }
+  for (uint32_t number = 0; number < MATERIALS; ++number) drawn.push_back(&textures[number]);
+  Settle(game, drawn);
+  for (uint32_t number = MATERIALS; number < textures.size(); ++number) drawn.push_back(&textures[number]);
+  Settle(game, drawn);
+  const auto masks = test->held.begin() + MATERIALS;  // the ids follow the first draws
+  const auto whole = std::count(masks, masks + MASKS, uint8_t{0});
+  std::printf("  %d of %u masks whole; used %llu MiB of %llu, held %llu\n", static_cast<int>(whole), MASKS, test->used / MIB, test->budget_seen / MIB, test->held_bytes / MIB);
+  game->Bar("every mask whole", whole == MASKS);
+  game->Bar("every byte", test->wrong_bytes == 0);
+}
+
+// Two masks of blocks written anew in every frame, and in the middle one of each other kind of page, one after the other.
+void Kinds(Game* game) {
+  constexpr std::array<DXGI_FORMAT, 6> FORMATS = {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM};
+  auto* test = game->test;
+  test->budget = 2ull << 30;
+  std::vector<GameTexture> textures;
+  for (uint32_t number = 0; number < FORMATS.size(); ++number) {
+    textures.push_back(game->Make({FORMATS[number], 512, 512, 10}, number));
+    textures.back().flags = hit::DEFINE_KEEP_TOP;
+  }
+  Settle(game, {&textures[0], &textures[1]});
+  Draw(game, {}, 30, 0, 0.f);  // the helper's worker opens the smaller set in its own time
+  game->Bar("two pages for two kinds", game->writer.pages_.kinds == 3);
+  const uint32_t untaken = game->writer.test_untaken_;
+  uint32_t slowest = 0;
+  for (uint32_t added = 2; added < FORMATS.size(); ++added) {
+    uint32_t frames = 0;
+    for (uint32_t held = NOT_HELD; held != 0 && frames < 200; ++frames) {
+      const auto start = std::chrono::steady_clock::now();
+      for (uint32_t index = 0; index <= added; ++index) game->writer.Use(textures[index].view.Get(), textures[index].flags);
+      for (uint32_t index = 0; index < 2; ++index) game->WriteAnew(&textures[index]);
+      game->on_fill = [&] {
+        test->first_id = hit::FIRST_ID;
+        test->count = added + 1;
+        test->unit_level = -30.f;
+      };
+      game->Frame();
+      game->Answered();
+      held = test->held[added];
+      WaitUntil(start + std::chrono::milliseconds(14));  // a game's frames, as in Targets: the worker's time does not go by frames
+    }
+    slowest = std::max(slowest, frames);
+  }
+  std::printf("  a mask of a kind that had no page is whole after %u frames at most; %u lists not taken meanwhile; kinds %#x\n", slowest, game->writer.test_untaken_ - untaken, game->writer.pages_.kinds);
+  game->Bar("whole within 20 frames", slowest <= 20);
+  if (slowest > 20) return;  // it would not settle
+  game->Bar("no list lost to a change of pages", game->writer.test_untaken_ == untaken);
+  std::vector<GameTexture*> drawn;
+  for (GameTexture& texture : textures) drawn.push_back(&texture);
+  Settle(game, drawn);
+  game->Bar("every byte", test->wrong_bytes == 0 && test->compared_mips == 10 * FORMATS.size());
 }
 
 // The game lets go of everything in the frame after raises were asked for.
@@ -1751,7 +1891,7 @@ constexpr double FRAME_SECONDS = 0.0167;
 // frames and a cut one; the budget is less the buffers and pages, one raise and one cut.
 uint32_t WithoutMip0ByThePolicyAlone() {
   constexpr uint32_t MIPS = 12;
-  constexpr uint64_t APART = (97 + 7) * MIB;
+  constexpr uint64_t APART = (49 + 7) * MIB;
   dxvk::TextureStreaming policy;
   policy.m_texturesByStamp.resize(COUNT);
   std::array<uint32_t, COUNT> loading = {};
@@ -1957,7 +2097,7 @@ void Tops(Game* game, bool cut) {
   game->Bar("not above the budget at the end", test->used <= test->budget_seen);
 }
 
-// Three textures of 31 go between mip 0 and mip 1 every eighth frame, the room in the only large chunk about half of it.
+// Three textures of 31 go between mip 0 and mip 1 every eighth frame; the 31 fill three large chunks but for 25 MiB.
 void Thrash(Game* game, bool memory_short) {
   constexpr uint32_t FIXED = 28;
   auto* test = game->test;
@@ -1996,7 +2136,7 @@ void Emptied(Game* game) {
   Targets(game, textures, 120, [](uint32_t, uint32_t) { return uint8_t{6}; });
   std::printf("  all at 32 x 32: used %llu MiB, held %llu\n", test->used / MIB, test->held_bytes / MIB);
   game->Bar("all at mip 6", std::count(test->held.begin(), test->held.begin() + COUNT, 6) == COUNT);
-  game->Bar("one empty chunk of a kind at most", test->held_bytes - test->used <= (320 + 32) * MIB);
+  game->Bar("one empty chunk of a kind at most", test->held_bytes - test->used <= (64 + 32) * MIB);
   game->writer.test_game_bytes_ = NO_MEMORY_LEFT;
   Targets(game, textures, 30, [](uint32_t, uint32_t) { return uint8_t{6}; });
   std::printf("  and memory short: used %llu MiB, held %llu\n", test->used / MIB, test->held_bytes / MIB);
@@ -2106,7 +2246,7 @@ void Random(Game* game, uint32_t seed, bool full) {
   writer.test_late_ = [&] { return chance(50); };
   const bool by_policy = seed % 2 == 1;
   const uint32_t fault = game->test->fault;
-  const uint64_t card = (seed % 3 == 0 ? 0 : (64ull << (seed % 5)) * MIB);  // chunks of 2.5 to 40 MiB, or this card's of 320
+  const uint64_t card = (seed % 3 == 0 ? 0 : (64ull << (seed % 5)) * MIB);  // chunks of 4 to 64 MiB, or this card's of 64
   auto manager = std::make_unique<Manager>();
   manager->fault_ = static_cast<Fault>(fault);
   std::vector<std::pair<uint64_t, std::pair<Manager::HeapOrder, ComPtr<ID3D12Heap>>>> later;  // chunks, and the list that finds them
@@ -2193,7 +2333,7 @@ void Random(Game* game, uint32_t seed, bool full) {
         ++fresh_managers;
       }
       if (!full && chance(1.5)) {
-        budget = (random() % 3 == 0 ? 2048ull : 99ull + (random() % 12)) * MIB;
+        budget = (random() % 3 == 0 ? 2048ull : 67ull + (random() % 12)) * MIB;  // 65: the buffers and the pages of its three kinds
       }
     } else {
       budget = 2ull << 30;
@@ -2471,7 +2611,7 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "keep", "route_off", "masks", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
+    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "alpha", "alpha_b", "keep", "route_off", "masks", "masks_memory", "masks_short", "masks_beside", "kinds", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
                              "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias", "bytes_worker:order", "bytes_new_set:set"}) {
       std::puts(cell);
     }
@@ -2498,6 +2638,8 @@ int main(int count, char** arguments) {
     game->test->fault = static_cast<uint32_t>(Fault::PAGES_NOT_OPENED);
   }
   game->test->measured = (cell == "cuts" || cell == "memory") ? 1u : 0u;
+  // Their holes and fillers are laid out for one large chunk.
+  game->test->large_chunk = (cell.starts_with("holes") || cell.starts_with("tops")) ? 320 * MIB : 0;
   if (cell.starts_with("random_") || cell.starts_with("full_")) {
     Random(game.get(), static_cast<uint32_t>(std::strtoul(std::string(cell.substr(cell.find('_') + 1)).c_str(), nullptr, 10)), cell.starts_with("full_"));
   }
@@ -2528,12 +2670,20 @@ int main(int count, char** arguments) {
     Channels(game.get(), true);
   } else if (cell == "channels_a") {
     Channels(game.get(), false);
+  } else if (cell == "alpha" || cell == "alpha_b") {
+    Alpha(game.get(), cell == "alpha_b");
   } else if (cell == "keep") {
     Keep(game.get());
   } else if (cell == "route_off") {
     RouteOff(game.get());
   } else if (cell == "masks") {
     Masks(game.get());
+  } else if (cell == "masks_memory" || cell == "masks_short") {
+    MasksMemory(game.get(), cell == "masks_short");
+  } else if (cell == "masks_beside") {
+    MasksBeside(game.get());
+  } else if (cell == "kinds") {
+    Kinds(game.get());
   } else if (cell == "release") {
     Release(game.get());
   } else if (cell == "short") {
@@ -2545,9 +2695,9 @@ int main(int count, char** arguments) {
   } else if (cell == "life") {
     Life(game.get());
   } else if (cell == "holes_small") {
-    Holes(game.get(), 232, {DXGI_FORMAT_BC3_UNORM, 1024, 1024, 11}, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, 348 * MIB);  // 48 of them the RGBA8 and R8 pages
+    Holes(game.get(), 232, {DXGI_FORMAT_BC3_UNORM, 1024, 1024, 11}, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, 252 * MIB);  // 49 of them the buffers and the two block pages
   } else if (cell == "holes") {
-    Holes(game.get(), 118, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, {DXGI_FORMAT_BC3_UNORM, 4096, 4096, 13}, 500 * MIB);
+    Holes(game.get(), 118, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, {DXGI_FORMAT_BC3_UNORM, 4096, 4096, 13}, 404 * MIB);
   } else if (cell.starts_with("tops")) {
     Tops(game.get(), cell == "tops_cut");
   } else if (cell.starts_with("thrash")) {

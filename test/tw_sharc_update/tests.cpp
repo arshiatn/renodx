@@ -13,14 +13,17 @@
 //    step is lost, which costs 3 % where every sample is alike (A, with 100 frames kept: 0.968 for good) and nothing where they
 //    scatter (B: 0.9996). So the closed room's cells (A, L, C)
 //    are judged on that copy and the others on the shipped headers too; part 2 judges the closed room on the shipped headers against
-//    Remix's order on the same ones. Every reading is printed.
+//    Remix's order on the same ones. Every reading is printed. Last, a night's light: 100 samples of 0.004061 in one voxel and
+//    frame (dim.hlsl) are 0.004061 to 0.1 % after the shipped resolve; at the fixed points 10,000 and 1,000 they are 1.5 % less.
+//    H (R-2673): the closed room through the game's battle fog, which leaves half of every part's light and adds 1.5.
 // 2. The same as RTX Remix's order: remix_order.hlsl, a second loop with its own rays and numbers, voxel by voxel: the ball
 //    with a bright spot and a hole, a closed ball whose light comes from 1/256 of it, a box with a torch and a slab, a box with
 //    three torches, the sun and the sky through a hole and a roof of cloth (there the shipped shader's own light, no formula). The
 //    ReGIR twins' torch light is judged in plays alone (tools\tw's references), the _omm twins too: this program's device has no
 //    shader model 6.9.
 // 3. The key of a surface point met by two rays: the update's and the reader's.
-// 4. The start pixels over 128 frames (rt_sharc_host.hpp), and the host's own numbers, last camera and clears (rt_d3d12.hpp's text).
+// 4. The start pixels over 128 frames and the grid held at a number of records (rt_sharc_host.hpp), the shader's count of them, and the
+//    host's own numbers, last camera and clears (rt_d3d12.hpp's text).
 // 5. The reader (rt_sharc_path.hlsli): known light in the ball with a voxel's answer drawn by a coin, the update's own voxels read
 //    by the shipped gates, both gates ray by ray.
 // 6. The frames a voxel keeps and lasts, the light it takes over when the camera has moved, a turned, moved, off-axis camera at
@@ -28,11 +31,13 @@
 // 7. A hit's normal under turned, stretched and mirrored instances (turned.hlsl).
 // 8. SHaRC's own rule against old light (SHARC_ENABLE_FADE_ACCELERATION, off as NVIDIA ships it, R-2843): how fast a light that goes
 //    out leaves the voxels, and that the helper leaves it off while steady light does not keep its mean under it.
+// 9. The sun's size (R-2764) and RTXPT's firefly filter on the sky (R-2780) in the update's three builds: a plate behind a straight
+//    edge, an open floor, an open box.
 // 0. (alone) Two frames of both loops, the resolve and the reader in the box, under D3D12's debug layer with GPU-based validation: the first
 //    run of a changed shader. No message.
 // Each of `faults` must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <scratch folder> [part 3's triangles, nine
-// floats each; -: made up over a battlefield's size] [parts, all: 12345678]
+// floats each; -: made up over a battlefield's size] [parts, all: 123456789] [RTXPT's shader folder, part 9's]
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -47,11 +52,14 @@
 #include <iterator>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include "../tw_ray_scene.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
 
 #include <DirectXPackedVector.h>
@@ -59,8 +67,10 @@
 #include "../../src/games/twattila/dlaa_helper/rt_sharc_bits.h"
 #include "../../src/games/twattila/dlaa_helper/rt_sharc_host.hpp"
 #include "../part_names.hpp"
+#include "../tw_haze_curve.hpp"
 
 using namespace twattila::dlaa_helper;
+using namespace tw_ray_scene;
 using gpu::ComPtr;
 
 namespace {
@@ -69,10 +79,13 @@ constexpr uint32_t WIDTH = 3840;
 constexpr uint32_t HEIGHT = 2160;
 constexpr uint32_t ENTRIES = 1u << 22u;
 constexpr float SCALE = 10.f;  // voxels of 0.4 m on the ball: thousands of samples each
+constexpr float HELPER_RADIANCE_SCALE = 50000.f;  // the helper's fixed point (part 4 reads it in rt_d3d12.hpp)
+constexpr float RADIANCE_SCALE = 10000.f;         // these rooms': lit 100 times as bright as a night, up to 9,000 paths a voxel
 constexpr float LENS_X = 1.f;  // the picture's half width at 1 m
 constexpr float LENS_Y = 0.5625f;
 constexpr float RADIUS = 5.f;
 constexpr uint32_t PATH_LOCAL_LIGHTS = 8192;  // rt_path.hlsli's
+constexpr uint32_t PATH_REFLECT_FOG = 16384;
 constexpr uint32_t PATH_AMBIENT = 262144;
 
 int failures = 0;
@@ -83,22 +96,6 @@ bool Report(bool passed, const std::string& what) {
   return passed;
 }
 
-using Vector = std::array<float, 3>;
-float Dot(const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
-Vector Cross(const Vector& a, const Vector& b) { return {(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])}; }
-Vector Minus(const Vector& a, const Vector& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
-Vector Sized(const Vector& a, float length) {
-  const float scale = length / std::sqrt(Dot(a, a));
-  return {a[0] * scale, a[1] * scale, a[2] * scale};
-}
-using Triangle = std::array<Vector, 3>;
-double Area(const Triangle& triangle) {
-  const Vector face = Cross(Minus(triangle[1], triangle[0]), Minus(triangle[2], triangle[0]));
-  return 0.5 * std::sqrt(static_cast<double>(Dot(face, face)));
-}
-Vector Middle(const Triangle& triangle) {
-  return {(triangle[0][0] + triangle[1][0] + triangle[2][0]) / 3.f, (triangle[0][1] + triangle[1][1] + triangle[2][1]) / 3.f, (triangle[0][2] + triangle[1][2] + triangle[2][2]) / 3.f};
-}
 // Each triangle in four, the new corners on the ball of `radius` (0: flat).
 std::vector<Triangle> Split(const std::vector<Triangle>& from, float radius) {
   std::vector<Triangle> triangles;
@@ -206,50 +203,6 @@ std::vector<Triangle> MakeBox(bool open = false) {
   return triangles;
 }
 
-struct Scene {
-  ComPtr<ID3D12Resource> positions;
-  ComPtr<ID3D12Resource> blas;
-  ComPtr<ID3D12Resource> instances;
-  ComPtr<ID3D12Resource> tlas;
-  UINT words = 0;
-};
-// `cloth`: the first triangle of the second mesh (0: one mesh).
-Scene BuildScene(gpu::Device* gpu, const std::vector<Triangle>& triangles, uint32_t cloth = 0) {
-  Scene scene;
-  scene.words = static_cast<UINT>(triangles.size() * 9);
-  scene.positions = gpu->Buffer(triangles.size() * sizeof(Triangle));
-  gpu->Write(scene.positions.Get(), triangles.data(), triangles.size() * sizeof(Triangle));
-  gpu->Finish();
-  const auto build = [&](const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs) {
-    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes = {};
-    gpu->device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &sizes);
-    const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = sizes.ResultDataMaxSizeInBytes, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
-    ComPtr<ID3D12Resource> built;
-    if (FAILED(gpu->device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nullptr, IID_PPV_ARGS(&built)))) gpu::Fail("ray structure");
-    const ComPtr<ID3D12Resource> scratch = gpu->Buffer(sizes.ScratchDataSizeInBytes);
-    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC work = {.DestAccelerationStructureData = built->GetGPUVirtualAddress(), .Inputs = inputs, .ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress()};
-    gpu->list->BuildRaytracingAccelerationStructure(&work, 0, nullptr);
-    gpu->Finish();
-    return built;
-  };
-  const auto mesh = [&](size_t first, size_t last) {
-    return D3D12_RAYTRACING_GEOMETRY_DESC{.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-                                          .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
-                                          .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
-                                                        .VertexCount = static_cast<UINT>((last - first) * 3),
-                                                        .VertexBuffer = {.StartAddress = scene.positions->GetGPUVirtualAddress() + (first * sizeof(Triangle)), .StrideInBytes = 12}}};
-  };
-  const size_t split = (cloth != 0) ? cloth : triangles.size();
-  const std::array<D3D12_RAYTRACING_GEOMETRY_DESC, 2> meshes = {mesh(0, split), mesh(split, triangles.size())};
-  scene.blas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = (cloth != 0) ? 2u : 1u, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = meshes.data()});
-  D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = 1, .AccelerationStructure = scene.blas->GetGPUVirtualAddress()};
-  instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
-  scene.instances = gpu->Upload(&instance, sizeof(instance));
-  scene.tlas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = scene.instances->GetGPUVirtualAddress()});
-  return scene;
-}
-
 // The numbers of one of NVIDIA's programs (rt_camera.hlsli), its update's depth, and the frames until its cache rests.
 struct Numbers {
   uint32_t frames = 100;
@@ -268,6 +221,7 @@ struct Room {
   float sky = 0.f;
   float colour = 0.5f;
   float colour_2 = 0.f;
+  bool haze = false;  // the game's battle fog on every part of the paths: tw_haze::HALF
 };
 
 // What a sample of the first frame after a clear carries, own light 1: paths of `hits` hits after the start.
@@ -326,7 +280,9 @@ class Cache {
   Cache(gpu::Device* gpu, const Scene* scene, const Lamps& lamps, bool wide = false) : gpu_(gpu), scene_(scene), lamps_(lamps), strides_({8, 16, wide ? 24u : 16u}) {
     for (size_t index = 0; index < buffers_.size(); ++index) buffers_[index] = gpu->Buffer(uint64_t{ENTRIES} * strides_[index]);
     zero_ = gpu->Buffer(uint64_t{ENTRIES} * strides_[2]);
+    count_ = gpu->Buffer(sizeof(uint32_t));
     sun_ = gpu->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    fog_sky_ = gpu->Texture(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);  // the fog's cube (new memory is 0); without one there is no haze
     const std::array<std::array<float, 4>, 5> kept = {{{lamps.sky, lamps.sky, lamps.sky, 1.f}, {lamps.sun, lamps.sun, lamps.sun, 1.f}, {}, {0.5f, 0.5f, 0.5f, 1.f}, {}}};
     kept_ = gpu->Buffer(sizeof(kept));
     gpu->Write(kept_.Get(), kept.data(), sizeof(kept));
@@ -341,6 +297,7 @@ class Cache {
     std::array<std::array<float, 4>, 16> sun = {};
     sun[0] = {lamps_.to_sun[0], lamps_.to_sun[1], lamps_.to_sun[2], (lamps_.sun > 0.f) ? 1.f : 0.f};
     sun[1] = {picture.camera[0], picture.camera[1], picture.camera[2], 1.f};
+    std::ranges::copy(tw_haze::HALF, sun.begin() + tw_haze::FOG_TEXEL);  // read where the room asks for it
     gpu_->WriteTexture(sun_.Get(), sun.data(), 16);
     gpu_->Finish();
   }
@@ -363,26 +320,27 @@ class Cache {
     tables_ = {{"sharc_keys", {.resource = buffers_[0].Get(), .elements = ENTRIES, .stride = 8}},
                {"sharc_accumulated", {.resource = buffers_[1].Get(), .elements = ENTRIES, .stride = 16}},
                {"sharc_resolved", {.resource = buffers_[2].Get(), .elements = ENTRIES, .stride = strides_[2]}},
+               {"sharc_records", {.resource = count_.Get(), .elements = 1, .stride = 4}},
                {"position_pool", {.resource = scene_->positions.Get(), .elements = scene_->words}},
                {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 2}},
                {"light_kept", {.resource = kept_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 5}},
-               {"sun", {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}}};
+               {"sun", {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}},
+               {"fog_sky", {.resource = fog_sky_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}};
     for (gpu::Pass* pass : {update, resolve}) {
       gpu_->Bind(pass, tables_, scene_->tlas->GetGPUVirtualAddress());
       gpu_->Set(pass, "Settings", "width", picture_.width);
       gpu_->Set(pass, "Settings", "height", picture_.height);
       gpu_->Set(pass, "Settings", "light_size", TORCH_SIZE);
       gpu_->Set(pass, "Paths", "view_projection", view);
-      gpu_->Set(pass, "Paths", "path_flags", (lamps_.count > 0) ? PATH_LOCAL_LIGHTS : 0u);
+      gpu_->Set(pass, "Paths", "path_flags", ((lamps_.count > 0) ? PATH_LOCAL_LIGHTS : 0u) | (room.haze ? PATH_REFLECT_FOG : 0u));
       gpu_->Set(pass, "Paths", "bounce_range", 1.f);  // the player's range must not reach these rays
       gpu_->Set(pass, "Paths", "sharc_scene_scale", picture_.scale);
       gpu_->Set(pass, "Paths", "sharc_last_camera", picture_.last_camera);
       gpu_->Set(pass, "Paths", "sharc_frames", numbers.frames);
       gpu_->Set(pass, "Paths", "sharc_stale_frames", 64u);
-      gpu_->Set(pass, "Paths", "sharc_downscale", 4u);
       gpu_->Set(pass, "Paths", "sharc_flags", numbers.flags);
       gpu_->Set(pass, "Paths", "sharc_too_bright", numbers.too_bright);
-      gpu_->Set(pass, "Paths", "sharc_radiance_scale", 1000.f);
+      gpu_->Set(pass, "Paths", "sharc_radiance_scale", RADIANCE_SCALE);
       gpu_->Set(pass, "Lights", "lights", lamps_.torches);
       gpu_->Set(pass, "Lights", "light_count", lamps_.count);
       std::array<std::array<float, 4>, 3> colours = {};
@@ -420,9 +378,12 @@ class Cache {
     gpu_->Execute();
   }
   void Frame(uint32_t frame, bool resolve = true, bool update = true) {
-    const SharcGrid grid = SharcGridOf(frame, {picture_.width, picture_.height}, 4);
+    const std::array<uint32_t, 2> blocks = counted_blocks_.value_or(std::array{(picture_.width + 3) / 4, (picture_.height + 3) / 4});
+    const SharcGrid grid = SharcGridOf(frame, {picture_.width, picture_.height}, blocks);
+    gpu_->list->CopyBufferRegion(count_.Get(), 0, zero_.Get(), 0, sizeof(uint32_t));
     for (gpu::Pass* pass : {update_, resolve_}) {
       gpu_->Set(pass, "Settings", "frame", frame);
+      gpu_->Set(pass, "Paths", "sharc_grid", SharcGridWord(blocks, counted_blocks_ ? counted_hits_ : 4u, counted_blocks_.has_value()));
       gpu_->Set(pass, "Paths", "sharc_jitter", grid.jitter);
       gpu_->Set(pass, "Own", "own_grid", std::array<float, 4>{grid.jitter[0], grid.jitter[1], 4.f, picture_.scale});
       gpu_->Set(pass, "Own", "own_seed", frame);
@@ -431,6 +392,13 @@ class Cache {
     if (resolve) gpu_->Dispatch(resolve_, ENTRIES / 256, 1, 1);
     gpu_->Execute();
   }
+  // The next frames' grid as at a number of records a frame (`hits` after the first, counted); none: a path a 4 x 4 block.
+  void Hold(const std::optional<std::array<uint32_t, 2>>& blocks, uint32_t hits = 2u) {
+    counted_blocks_ = blocks;
+    counted_hits_ = hits;
+  }
+  // What the shader counted in the last frame.
+  uint32_t Counted() { return gpu_->Read<uint32_t>(count_.Get(), 1)[0]; }
   // Every voxel's resolved light and samples.
   Voxels Read() {
     const std::vector<uint64_t> keys = gpu_->Read<uint64_t>(buffers_[0].Get(), ENTRIES);
@@ -456,7 +424,7 @@ class Cache {
       light += sum[0];
       samples += sum[3];
     }
-    return {.light = light / 1000.0 / std::max(samples, 1.0), .samples = samples};
+    return {.light = light / RADIANCE_SCALE / std::max(samples, 1.0), .samples = samples};
   }
 
  private:
@@ -467,9 +435,12 @@ class Cache {
   std::array<uint32_t, 3> strides_;
   std::array<ComPtr<ID3D12Resource>, 3> buffers_;
   ComPtr<ID3D12Resource> zero_;
-  ComPtr<ID3D12Resource> sun_;
+  ComPtr<ID3D12Resource> sun_, fog_sky_;
   ComPtr<ID3D12Resource> kept_;
   ComPtr<ID3D12Resource> records_;
+  ComPtr<ID3D12Resource> count_;
+  std::optional<std::array<uint32_t, 2>> counted_blocks_;
+  uint32_t counted_hits_ = 2u;
   gpu::Views tables_;
   gpu::Pass* update_ = nullptr;
   gpu::Pass* resolve_ = nullptr;
@@ -523,9 +494,6 @@ uint64_t ParentOf(uint64_t key) {
   return parent;
 }
 
-using Changes = std::vector<std::pair<std::string, std::string>>;  // in one file's text, each once
-using Files = std::map<std::string, Changes>;
-
 struct Fault {
   const char* name;
   Changes changes;  // in rt_sharc_update.hlsli
@@ -562,7 +530,7 @@ std::string Text(char cell, const Reading& reading) {
 
 int main(int argc, char** argv) {
   if (argc < 6) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <SHaRC include> <scratch folder> [triangles or -] [parts]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include> <SHaRC include> <scratch folder> [triangles or -] [parts] [RTXPT Shaders]\n");
     return 2;
   }
   const std::string repository = argv[1];
@@ -570,10 +538,11 @@ int main(int argc, char** argv) {
   const std::string sharc = argv[4];
   const std::string scratch = argv[5];
   const std::string triangles_file = (argc > 6) ? argv[6] : "-";
-  const std::string parts = (argc > 7) ? argv[7] : "12345678";
+  const std::string parts = (argc > 7) ? argv[7] : "123456789";
+  const std::string rtxpt = (argc > 8) ? argv[8] : "";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
-  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8"});
+  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"});
   const bool validated = parts == "0";
   if (!validated && parts.find('0') != std::string::npos) gpu::Fail("part 0 (the debug layer) runs alone: -Parts 0");
   if (validated) {
@@ -586,30 +555,9 @@ int main(int argc, char** argv) {
   const auto begun = std::chrono::steady_clock::now();
   const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count(); };
 
-  const auto text_of = [](const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    std::erase(text, '\r');
-    if (text.empty()) gpu::Fail("no " + path.string());
-    return text;
-  };
-  int variants = 0;
-  // A folder of its own with copies of the helper's `files`, changed; what they include and is not there comes from the helper's.
-  const auto copy_of = [&](const Files& files) {
-    const std::string folder = std::format("{}\\variant_{}", scratch, variants++);
-    std::filesystem::remove_all(folder);  // an earlier run of other parts left its own changed files here
-    CreateDirectoryA(folder.c_str(), nullptr);
-    for (const auto& [name, changes] : files) {
-      std::string text = text_of(std::filesystem::path(helper) / name);
-      for (const auto& [from, to] : changes) {
-        const size_t at = text.find(from);
-        if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) gpu::Fail("not once in " + name + ": " + from);
-        text.replace(at, from.size(), to);
-      }
-      std::ofstream(std::filesystem::path(folder) / name, std::ios::binary) << text;
-    }
-    return folder;
-  };
+  constexpr auto text_of = TextOf;
+  Variants variants(helper, scratch);
+  const auto copy_of = [&](const Files& files) { return variants.Copy(files); };
   // A copy of NVIDIA's headers that keeps the resolved means as 32-bit floats, not 16-bit: what that rounding does.
   const std::string sharc_wide = scratch + "\\sharc_wide";
   std::filesystem::create_directories(sharc_wide);
@@ -620,13 +568,15 @@ int main(int argc, char** argv) {
     }
     std::ofstream(std::filesystem::path(sharc_wide) / header.path().filename(), std::ios::binary) << text;
   }
-  // The shipped update, `changes` made in its text and `more` in the files it includes, its rooms by formula or its own light.
-  const auto update_of = [&](const Changes& changes, uint32_t depth, bool by_formula, bool wide = false, Files more = {}) {
+  // The shipped update, `changes` made in its text and `more` in the files it includes, its rooms by formula or its own light, `build`'s
+  // flags more.
+  const auto update_of = [&](const Changes& changes, uint32_t depth, bool by_formula, bool wide = false, Files more = {}, const std::vector<std::string>& build = {}) {
     more["rt_sharc_update.hlsl"] = {};
     more["rt_sharc_update.hlsli"] = changes;
     const std::string folder = copy_of(more);
     std::vector<std::string> flags = {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", wide ? sharc_wide : sharc, "-D", "SHARC", "-D", "SHARC_UPDATE=1", "-D", std::format("SHARC_PROPAGATION_DEPTH={}", depth)};
     if (depth == 3) flags.insert(flags.end(), {"-D", "SHARC_ENABLE_CACHE_RESAMPLING=1", "-D", "SHARC_RESAMPLING_DEPTH_MIN=2"});
+    flags.insert(flags.end(), build.begin(), build.end());
     if (by_formula) flags.insert(flags.end(), {"-D", "SHARC_ROOM=\"" + own + "\\room.hlsli\""});
     return gpu.Compile(folder + "\\rt_sharc_update.hlsl", "main", flags);
   };
@@ -720,6 +670,13 @@ int main(int argc, char** argv) {
         reading.value = averaged(closed_used);
         reading.known = (cell == 'A' ? 1.0 : 2.0);
         break;
+      case 'H':
+        // Every part leaves half of the light behind it and adds 1.5: a (1.5 + (E + L) / 2) = L.
+        closed_used->Start(update, resolve_used, {.haze = true}, numbers);
+        settle(closed_used, numbers.settle);
+        reading.value = averaged(closed_used);
+        reading.known = 4.0 / 3;
+        break;
       case 'B': {
         reading.known = 0.5 * ((1 - s) + (s * 2.0)) / (1 - (0.5 * (1 - s)));
         open_used->Start(update, resolve_used, room_b, numbers);
@@ -745,12 +702,14 @@ int main(int argc, char** argv) {
         reading.known = FirstFrame(static_cast<int>(numbers.depth), 4, (numbers.flags & SHARC_LAST_RAY) != 0, 0.5, s, 2.0);
         break;
       case 'L':
-        closed_used->Start(update, resolve_used, room_a, numbers);
+        // A room of 0.1 whose light goes to 100 (the limit counts in means): the same counts a voxel as 1 and 1,000 had at the fixed
+        // point 1,000. At 10,000 those pass 2^32 where the picture's edge puts 9,000 paths into one voxel.
+        closed_used->Start(update, resolve_used, {.base = 0.1f}, numbers);
         settle(closed_used, numbers.settle);
-        closed_used->Light({.base = 1000.f});
+        closed_used->Light({.base = 100.f});
         closed_used->Frame(frame++, false);
         reading.value = closed_used->Handed().light;
-        reading.known = BrightFrame(static_cast<int>(numbers.depth), 0.5, 1000.0, 100.0);
+        reading.known = 0.1 * BrightFrame(static_cast<int>(numbers.depth), 0.5, 1000.0, 100.0);
         break;
       case 'K': {
         // Walls of 0.8 and 0.1: a voxel's light with its factor taken out is the light that arrives, 1 / (1 - 0.45), the same for both.
@@ -790,7 +749,7 @@ int main(int argc, char** argv) {
       std::printf("the first cells failed: stopped\n");
       return 1;
     }
-    for (const char cell : std::string("BBBBLKC")) {
+    for (const char cell : std::string("BBBBLKCH")) {
       Numbers numbers = REMIX;
       if (cell == 'C') {
         numbers.flags = SHARC_WHOLE_LIGHT;
@@ -799,7 +758,7 @@ int main(int argc, char** argv) {
       const Reading reading = read_cell(cell, &wide_2, numbers);
       Report(Within(cell, reading), "RTX Remix's numbers, " + Text(cell, reading));
     }
-    for (const char cell : std::string("AFBL")) {
+    for (const char cell : std::string("AFBLH")) {
       const Reading reading = read_cell(cell, &wide_3, RTXPT);
       Report(Within(cell, reading), "RTXPT's numbers, " + Text(cell, reading));
     }
@@ -837,14 +796,17 @@ int main(int argc, char** argv) {
         {"depth 1", {}, 'F', 0.594 / 0.773, with(REMIX, [](Numbers* numbers) { numbers->depth = 1; })},
         {"depth 3 / 2 in Remix's place", {}, 'F', 0.822 / 0.773, with(REMIX, [](Numbers* numbers) { numbers->depth = 3; })},
         {"a last ray added", {}, 'F', 0.812 / 0.773, with(REMIX, [](Numbers* numbers) { numbers->flags |= SHARC_LAST_RAY; })},
-        {"one hit too few", {{"SHARC_BOUNCES = 4u;", "SHARC_BOUNCES = 3u;"}}, 'F', 0.715 / 0.773},
-        {"one hit too many", {{"SHARC_BOUNCES = 4u;", "SHARC_BOUNCES = 5u;"}}, 'F', 0.809 / 0.773},
+        {"one hit too few", {{"SHARC_BOUNCES = (sharc_grid >> 26u) & 7u;", "SHARC_BOUNCES = 3u;"}}, 'F', 0.715 / 0.773},
+        {"one hit too many", {{"SHARC_BOUNCES = (sharc_grid >> 26u) & 7u;", "SHARC_BOUNCES = 5u;"}}, 'F', 0.809 / 0.773},
         {"the limit at 10 means", {}, 'L', 12.1 / 117.1, with(REMIX, [](Numbers* numbers) { numbers->too_bright = 10.f; })},
         {"the limit without the path's weight", {{"SharcLuma(light * state.sampleWeights[0])", "SharcLuma(light)"}}, 'L', 58.8 / 117.1},
         {"no limit", {}, 'L', 584.0 / 117.1, with(REMIX, [](Numbers* numbers) { numbers->too_bright = 0.f; })},
         {"the player's range on its rays", {{"ray.TMax = SHARC_RAY_LENGTH;", "ray.TMax = (vertex == 0u) ? SHARC_RAY_LENGTH : bounce_range;"}}, 'A', 0.0},
         {"RTXPT's last ray missing", {}, 'F', 0.822 / 0.868, with(RTXPT, [](Numbers* numbers) { numbers->flags &= ~uint32_t{SHARC_LAST_RAY}; })},
         {"RTXPT's numbers at depth 2", {}, 'F', 0.812 / 0.868, with(RTXPT, [](Numbers* numbers) { numbers->depth = 2; })},
+        {"the haze's own light left out", {{"const float3 haze = SharcInput(fog.light);", "const float3 haze = 0.f;"}}, 'H', 0.25},
+        {"the haze's dimming left out", {{"SharcSetThroughput(state, fog.left);", "SharcSetThroughput(state, 1.f);"}}, 'H', 1.875},
+        {"the haze's own light dimmed by its own part", {{"const float3 haze = SharcInput(fog.light);", "const float3 haze = SharcInput(fog.light) * fog.left;"}}, 'H', 0.625},
         {"RTXPT's last hit lit and handed back", {{last, "    if (vertex > SHARC_BOUNCES) {\n      SharcUpdateMiss(sharc, state, 1.f);\n      break;\n    }\n"}}, 'F', 0.921 / 0.868, RTXPT},
     };
     for (const Fault& fault : faults) {
@@ -854,6 +816,11 @@ int main(int argc, char** argv) {
       if (fault.cell == 'F') reading.known = FirstFrame(as_rtxpt ? 3 : 2, 4, as_rtxpt, 0.5, s, 2.0);
       Report(!Within(fault.cell, reading), std::format("fault \"{}\" caught, {}; worked out before {:+.1f} %", fault.name, Text(fault.cell, reading), 100 * (fault.known - 1.0)));
     }
+    gpu::Pass old_resolve = resolve_of({}, true, {{"rt_path.hlsli", {}}, {"rt_sharc.hlsli", {{"parameters.radianceScale = sharc_radiance_scale;", "parameters.radianceScale = 1000.f;"}}}});
+    resolve_used = &old_resolve;
+    const Reading apart = read_cell('A', &wide_2, REMIX);
+    resolve_used = &wide_resolve;
+    Report(!Within('A', apart), "fault \"the resolve at the fixed point 1,000, the update at 10,000\" caught, " + Text('A', apart));
     const Reading demodulated = read_cell('K', &wide_2, REMIX);
     const double forgotten = (demodulated.value / (0.8 + (0.02 / 21)) / demodulated.known) - 1.0;
     Report(std::abs(forgotten) > 0.02, std::format("fault \"the reader leaves the factor out\" caught, cell K: {:+.1f} %; worked out before +24 %", 100 * forgotten));
@@ -879,6 +846,22 @@ int main(int argc, char** argv) {
       shipped_line(cell, read_cell(cell, &shipped, numbers), "RTX Remix's numbers, ");
     }
     for (const char cell : std::string("AFBL")) shipped_line(cell, read_cell(cell, &shipped_3, RTXPT), "RTXPT's numbers, ");
+    // A sample is cut to a whole number of counts [NV: SHARC include\SharcCommon.h:494]: 0.004061 is 203 of 203.05 at the helper's 50,000,
+    // 40 of 40.6 at 10,000, 4 of 4.06 at NVIDIA's start value.
+    gpu::Pass dim = gpu.Compile(own + "\\dim.hlsl", "main", {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", sharc, "-D", "SHARC", "-D", "SHARC_UPDATE=1", "-D", "SHARC_PROPAGATION_DEPTH=2"});
+    closed_cache.Start(&dim, &resolve, room_a, REMIX);
+    for (const float scale : {HELPER_RADIANCE_SCALE, 10000.f, 1000.f}) {
+      for (gpu::Pass* pass : {&dim, &resolve}) gpu.Set(pass, "Paths", "sharc_radiance_scale", scale);
+      closed_cache.Clear();
+      gpu.Dispatch(&dim, 25, 1, 1);
+      closed_cache.Frame(frame++, true, false);
+      const Voxels voxels = closed_cache.Read();
+      const double off = (Mean(voxels) / 0.004061) - 1.0;
+      const bool whole = voxels.size() == 1 && Samples(voxels) == 100.0;
+      const bool shipped_scale = scale == HELPER_RADIANCE_SCALE;
+      Report(whole && (std::abs(off) <= 0.001) == shipped_scale,
+             std::format("{}{} voxel, {:.0f} samples of 0.004061 at the fixed point {:.0f}: {:+.3f} %", shipped_scale ? "" : "fault \"too few counts for a night\" caught: ", voxels.size(), Samples(voxels), scale, 100 * off));
+    }
     std::printf("[%.1f s]\n", seconds());
   }
 
@@ -897,13 +880,13 @@ int main(int argc, char** argv) {
     std::vector<std::pair<const char*, gpu::Pass>> torch_faults;
     torch_faults.push_back(lit_fault("the torch a point, not a sphere", "rt_path.hlsli", "= LightPoint(surface, place, light_size, random, ", "= LightPoint(surface, place, 0.f, random, "));
     std::vector<std::pair<const char*, gpu::Pass>> outside_faults;
-    outside_faults.push_back(lit_fault("the sun left out", "rt_path.hlsli", "float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f);", "float3 emitted = 0.f;"));
+    outside_faults.push_back(lit_fault("the sun left out", "rt_path.hlsli", "float3 emitted = HitSunLight(surface, behind, normal, albedo, transmittance, -1.f, light_seed);", "float3 emitted = 0.f;"));
     outside_faults.push_back(lit_fault("the first torch only", "rt_path.hlsli", "index < min(light_count, 32u)", "index < min(light_count, 1u)"));
     outside_faults.push_back(lit_fault("a torch's odds not put back", "rt_path.hlsli", "weight = total / max(pick.weight, 1e-30f);", "weight = 1.f;"));
     const std::string update_file = "rt_sharc_update.hlsli";
     outside_faults.push_back(lit_fault("cloth passes no sun and no path", update_file, "const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);", "const float transmittance = 0.f;"));
     outside_faults.push_back(lit_fault("no path goes through cloth", update_file, "const bool through = transmittance > 0.f &&", "const bool through = false &&"));
-    outside_faults.push_back(lit_fault("the sky left out", update_file, "SharcInput(SkyLight(direction, shade) * SkyCalibration(leaving_normal))", "0.f"));
+    outside_faults.push_back(lit_fault("the sky left out", update_file, "SharcInput(SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal))", "0.f"));
     outside_faults.push_back(lit_fault("the hit's colour a tenth too bright", update_file, "const float3 colour = HitColour(position, normal);", "const float3 colour = 1.1f * HitColour(position, normal);"));
     struct Case {
       const char* name;
@@ -1117,17 +1100,17 @@ int main(int argc, char** argv) {
     };
     // Light 1 at every hit, a voxel's later light 1 at a share g of them, walls of 0.5, the ball's hole with a sky of 2.
     constexpr double G = 0.6;
-    const auto known_light = [&](uint32_t bounces, bool ambient) {
+    const auto known_light = [&](uint32_t bounces, bool ambient, double answered = G) {
       double light = 0.0;
       double alive = 1.0;
       for (uint32_t vertex = 0; vertex <= bounces + 1; ++vertex) {
-        const double met = (vertex <= bounces) ? 1.0 + G : 2.0 * G;
+        const double met = (vertex <= bounces) ? 1.0 + answered : 2.0 * answered;
         light += alive * (((vertex == 0 && !ambient) ? 0.0 : s * 2.0) + ((1.0 - s) * met));
-        alive *= (1.0 - s) * (1.0 - G) * 0.5;
+        alive *= (1.0 - s) * (1.0 - answered) * 0.5;
       }
       return light;
     };
-    const std::string own_call = "UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), normal, colour,\n                              transmittance, uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u))";
+    const std::string own_call = "UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), SHADING_NORMAL(normal), colour,\n                              transmittance, uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u))";
     const std::string cache_call = "CacheRead(position, normal, ray_length, cone, SharcDemodulation(colour), light_there)";
     const std::string lookup = "  return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, normal, 0.f, demodulation), light_there, false);\n";
     const std::string take = "    if (known) radiance += throughput * light_there;\n";
@@ -1153,6 +1136,21 @@ int main(int argc, char** argv) {
       }
     }
     judge(&open_cache, &coin_reader, {.ambient = false}, known_light(0, false), 0.005, "", "the first ray's sky the game's");
+    {
+      // Bounces 0 (R-3238) is a number, not "not asked": no light made fresh at the second surface, the voxel's still counts there.
+      gpu::Pass raised = reader_of(coin, false, false, {{"#define PATH_BOUNCES path_bounces", "#define PATH_BOUNCES max(path_bounces, 1u)"}});
+      judge(&open_cache, &raised, {}, known_light(0, true), 0.005, "0 bounces taken as 1", "0 bounces, first colour 1");
+    }
+    {
+      // Bounces 3 and 4 (R-1995) each add their own surface's light where no voxel answers.
+      const Changes unanswered = {{own_call, "1.f"}, {cache_call, "false"}};
+      gpu::Pass whole_paths = reader_of(unanswered, false);
+      gpu::Pass capped = reader_of(unanswered, false, false, {{"#define PATH_BOUNCES path_bounces", "#define PATH_BOUNCES min(path_bounces, 2u)"}});
+      for (uint32_t bounces = 2; bounces < 5; ++bounces) {
+        judge(&open_cache, &whole_paths, {.bounces = bounces}, known_light(bounces, true, 0.0), 0.005, "", std::format("{} bounces, no voxel answers", bounces));
+        if (bounces > 2) judge(&open_cache, &capped, {.bounces = bounces}, known_light(bounces, true, 0.0), 0.005, "bounces capped at 2", std::format("{} bounces, no voxel answers", bounces));
+      }
+    }
     const auto coin_fault = [&](const std::string& name, const Changes& changes, const Read& read) {
       gpu::Pass reader = reader_of(also(coin, changes), false);
       judge(&open_cache, &reader, read, known_light(read.bounces, read.ambient), 0.005, name, std::format("{} bounces, first colour {}", read.bounces, read.first_colour));
@@ -1256,7 +1254,7 @@ int main(int argc, char** argv) {
       std::array<int, 16> starts = {};
       bool inside = true;
       for (uint32_t each = 0; each < 128; ++each) {
-        const SharcGrid grid = SharcGridOf(each, {WIDTH, HEIGHT}, 4);
+        const SharcGrid grid = SharcGridOf(each, {WIDTH, HEIGHT}, {(WIDTH + 3) / 4, (HEIGHT + 3) / 4});
         const std::array<float, 2> place = {(still ? 0.f : grid.jitter[0]) * 4.f, (still ? 0.f : grid.jitter[1]) * 4.f};
         inside = inside && place[0] < 4.f && place[1] < 4.f && grid.blocks[0] == 960 && grid.blocks[1] == 540;
         ++starts[(static_cast<size_t>(place[1]) * 4) + static_cast<size_t>(place[0])];
@@ -1269,6 +1267,107 @@ int main(int argc, char** argv) {
         Report(inside && least >= 3 && most <= 15, text);
       }
     }
+    // The grid at a number of records a frame, in a made-up picture whose paths add `a_path` records each (from frame 200 on `later`). Bars
+    // from RTX Remix's rule by hand (12-25, before the first run): it settles where 0.98 x the count is the number asked and both sides'
+    // rounding up changes nothing more: at 3 a path 1.0254 at 65,536, 1.0327 at 32,768; at most 1.0381 (fewer a path, 5:4 pictures too).
+    {
+      constexpr uint32_t AGE = 3;  // rt_d3d12.hpp SLOTS
+      constexpr uint32_t FRAMES = 400;
+      using Blocks = std::array<uint32_t, 2>;
+      struct Play {
+        std::vector<Blocks> blocks;
+        std::vector<uint32_t> records;
+      };
+      const auto play = [&](const Blocks& size, uint32_t target, double a_path, double later, const std::function<uint32_t(uint32_t, const Play&)>& told) {
+        SharcTarget held;
+        Play result;
+        for (uint32_t each = 0; each < FRAMES; ++each) {
+          result.blocks.push_back(held.Blocks(each, size, target, told(each, result), AGE));
+          result.records.push_back(static_cast<uint32_t>(result.blocks.back()[0] * result.blocks.back()[1] * (each < 200 ? a_path : later)));
+        }
+        return result;
+      };
+      const auto late = [&](uint32_t each, const Play& so_far) { return (each >= AGE) ? so_far.records[each - AGE] : 0u; };
+      const auto settled = [&](const Play& result, uint32_t from, uint32_t target) {
+        const double share = static_cast<double>(result.records[from + 199]) / target;
+        const bool still = std::all_of(result.blocks.begin() + from + 150, result.blocks.begin() + from + 200, [&](const Blocks& blocks) { return blocks == result.blocks[from + 199]; });
+        return std::pair{still && share >= 1.0 && share <= 1.04, share};
+      };
+      for (const auto& [target, start, at_640] : {std::tuple{65536u, Blocks{279, 157}, Blocks{160, 90}}, {32768u, Blocks{198, 111}, Blocks{160, 90}}}) {
+        const Play full = play({3840, 2160}, target, 3.0, 1.6, late);
+        const auto [first, first_share] = settled(full, 0, target);
+        const auto [second, second_share] = settled(full, 200, target);
+        const bool inside = std::ranges::all_of(full.blocks, [&](const Blocks& blocks) { return blocks[0] <= start[0] && blocks[1] <= start[1]; });
+        Report(first && second && inside && full.blocks[0] == start && play({160, 90}, target, 3.0, 3.0, [](uint32_t, const Play&) { return 0u; }).blocks[0] == at_640,
+               std::format("{} records a frame from {} x {} paths on: {:.4f} of them at 3 a path, {:.4f} at 1.6", target, full.blocks[0][0], full.blocks[0][1], first_share, second_share));
+        const Play sky = play({3840, 2160}, target, 1.2, 1.2, late);
+        Report(std::ranges::all_of(sky.blocks, [&](const Blocks& blocks) { return blocks == start; }) && sky.records.back() < target,
+               std::format("a view into the sky: never past the first grid ({:.4f} of {})", static_cast<double>(sky.records.back()) / target, target));
+        const Play paths = play({3840, 2160}, target, 3.0, 3.0, [&](uint32_t each, const Play& so_far) { return late(each, so_far) / 3; });
+        Report(!settled(paths, 0, target).first, std::format("fault \"paths counted for records\" caught: {:.4f} of {}", settled(paths, 0, target).second, target));
+        // Two plays whose counts arrive after 1 to 3 frames, each in its own way: the same grids only by the fixed count.
+        const auto newest = [&](uint32_t turn) {
+          return [&, turn](uint32_t each, const Play& so_far) {
+            const uint32_t age = 1 + (((each * 7) + (turn * 5)) % 3);
+            return (each >= age) ? so_far.records[each - age] : 0u;
+          };
+        };
+        Report(play({3840, 2160}, target, 3.0, 1.6, late).blocks == full.blocks && play({3840, 2160}, target, 3.0, 1.6, newest(0)).blocks != play({3840, 2160}, target, 3.0, 1.6, newest(1)).blocks,
+               std::format("two plays at {}: the same grids; fault \"the newest count that arrived\" caught", target));
+        // What starts it again: another size, another number, a frame left out, a frame without a count, an emptied cache.
+        for (const char what : {'n', 's', 't', 'f', 'c', 'e'}) {
+          SharcTarget held;
+          for (uint32_t each = 0; each < 200; ++each) held.Blocks(each, {3840, 2160}, target, late(each, full), AGE);
+          if (what == 'e') held.Restart();
+          const Blocks next = held.Blocks((what == 'f') ? 201 : 200, (what == 's') ? Blocks{3840, 2158} : Blocks{3840, 2160}, (what == 't') ? target / 2 : target,
+                                          (what == 'c') ? 0u : late(200, full), AGE);
+          const Blocks fresh = SharcTarget{}.Blocks(0, (what == 's') ? Blocks{3840, 2158} : Blocks{3840, 2160}, (what == 't') ? target / 2 : target, 0, AGE);
+          Report((next == fresh) == (what != 'n'), std::format("{} at {}: {} x {}", what == 'n' ? "a frame like the last goes on" : std::format("'{}' starts again", what), target, next[0], next[1]));
+        }
+      }
+    }
+    // The shader's count in the closed ball, where every path has all its hits: 3 a path, and the voxels hold as many samples.
+    {
+      constexpr std::array<uint32_t, 2> PATHS = {279, 157};
+      gpu::Pass paths_alone = update_of({{"      if ((sharc_grid >> 31u) != 0u) {\n", "      if ((sharc_grid >> 31u) != 0u && vertex == 0u) {\n"}}, REMIX.depth, true);
+      for (const bool fault : {false, true}) {
+        closed_cache.Start(fault ? &paths_alone : &shipped, &resolve, room_a, REMIX);
+        closed_cache.Hold(PATHS);
+        closed_cache.Clear();
+        closed_cache.Frame(frame++, false);
+        const double counted = closed_cache.Counted();
+        const double samples = closed_cache.Handed().samples;
+        const double known = 3.0 * PATHS[0] * PATHS[1];
+        const bool right = counted >= samples && counted <= samples * 1.001 && std::abs((counted / known) - 1.0) <= 0.001;
+        const std::string text = std::format("{:.0f} records counted, {:.0f} samples in the voxels, known {:.0f}", counted, samples, known);
+        Report(right != fault, fault ? "fault \"the shader counts paths\" caught: " + text : text);
+      }
+      closed_cache.Hold({});
+      closed_cache.Start(&shipped, &resolve, room_a, REMIX);
+      closed_cache.Clear();
+      closed_cache.Frame(frame++, false);
+      Report(closed_cache.Counted() == 0, "a path a 4 x 4 block: nothing counted");
+    }
+    // The light the voxels settle at with a number of records a frame, in the closed ball: the known one at both depths. 2 hits are
+    // enough at depth 2 alone (worked out before the first run: at depth 3 -41 %, half of the paths end there without an answer).
+    {
+      Numbers deep = REMIX;
+      deep.depth = 3;
+      gpu::Pass wide_resolve = resolve_of({}, true);
+      gpu::Pass wide_2 = update_of({}, REMIX.depth, true, true);
+      gpu::Pass wide_3 = update_of({}, deep.depth, true, true);
+      Cache wide_closed(&gpu, &closed_scene, DARK, true);
+      closed_used = &wide_closed;
+      resolve_used = &wide_resolve;
+      for (const auto& [numbers, hits] : {std::pair{REMIX, 2u}, {deep, 4u}, {deep, 2u}}) {
+        const bool fault = numbers.depth > hits;
+        wide_closed.Hold(std::array{279u, 157u}, hits);
+        const Reading reading = read_cell('A', (numbers.depth == 3) ? &wide_3 : &wide_2, numbers);
+        Report(Within('A', reading) != fault, std::format("{}depth {}, {} hits at a number of records: {}", fault ? "fault caught, " : "", numbers.depth, hits, Text('A', reading)));
+      }
+      closed_used = &closed_cache;
+      resolve_used = &resolve;
+    }
     // The host's text: what it must say, and a fault each of which must be seen.
     struct Rule {
       const char* name;
@@ -1276,7 +1375,8 @@ int main(int argc, char** argv) {
       std::string fault;
     };
     const std::string host = text_of(helper + "\\rt_d3d12.hpp") + text_of(helper + "\\rt_path.hlsli") + text_of(helper + "\\..\\rt_core.hpp") + text_of(helper + "\\..\\rt_scene.hpp")
-                             + text_of(helper + "\\..\\anti_aliasing.hpp");
+                             + text_of(helper + "\\..\\anti_aliasing.hpp") + text_of(helper + "\\build.ps1")
+                             + text_of(helper + "\\rt_gi_temporal.hlsl");
     const std::vector<Rule> rules = {
         {"100 frames kept", "uint32_t sharc_frames = 100;", "uint32_t sharc_frames = 10;"},
         {"a voxel goes after 64 frames", "uint32_t sharc_stale_frames = 64;", "uint32_t sharc_stale_frames = 32;"},
@@ -1284,23 +1384,31 @@ int main(int argc, char** argv) {
         {"RTX Remix's forms", "uint32_t sharc_flags = 0;", "uint32_t sharc_flags = 1;"},
         {"the limit at 100 means", "float sharc_too_bright = 100.f;", "float sharc_too_bright = 0.f;"},
         {"RTX Remix's read gate", "float sharc_cone_voxels = 0.f;", "float sharc_cone_voxels = 3.5f;"},
-        {"the fixed point 1,000", "float sharc_radiance_scale = 1000.f;", "float sharc_radiance_scale = 100.f;"},
+        {"the fixed point 50,000", "float sharc_radiance_scale = 50000.f;", "float sharc_radiance_scale = 10000.f;"},
         {"the resolve gets the last update's camera", "constants.sharc_last_camera = sharc_camera_.value_or(camera);", "constants.sharc_last_camera = camera;"},
         {"which is set after the update alone", "            sharc_frame_ = frame;\n            sharc_camera_ = camera;\n          }\n        }\n", "            sharc_frame_ = frame;\n          }\n        }\n        sharc_camera_ = camera;\n"},
         {"every number, depth, torch row and size empties the cache when it changes",
          "        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale,\n"
          "                                    .frames = constants.sharc_frames,\n"
          "                                    .stale_frames = constants.sharc_stale_frames,\n"
-         "                                    .downscale = constants.sharc_downscale,\n"
          "                                    .flags = constants.sharc_flags,\n"
          "                                    .too_bright = constants.sharc_too_bright,\n"
          "                                    .radiance_scale = constants.sharc_radiance_scale,\n"
          "                                    .depth_3 = sharc_depth_3,\n"
          "                                    .torch_light = (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0,\n"
+         "                                    .sky_form = ((SkyFault() == 5) ? 0u : sky_form_),\n"
          "                                    .size = {width, height}};\n"
          "            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {\n",
          "        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale};\n            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {\n"},
         {"all of them compared", "bool operator==(const SharcFill&) const = default;", "bool operator==(const SharcFill& other) const { return scene_scale == other.scene_scale; }"},
+        {"a changed grid or number of records empties nothing", "    uint32_t stale_frames = 0;\n    uint32_t flags = 0;  // rt_sharc_bits.h\n",
+         "    uint32_t stale_frames = 0;\n    uint32_t downscale = 0;\n    uint32_t flags = 0;  // rt_sharc_bits.h\n"},
+        {"at a number of records 2 hits after the first", "SharcGridWord(sharc_blocks, (sharc_target != 0 && ", "SharcGridWord(sharc_blocks, (false && "},
+        {"but 4 at depth 3, counted", "(restir_flags & dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3) == 0) ? 2u : 4u, sharc_target != 0);", "true) ? 2u : 4u, sharc_target != 0);"},
+        {"always the count of the same number of frames ago", "          const uint32_t counted = frame - static_cast<uint32_t>(SLOTS);\n", "          const uint32_t counted = sharc_newest_;\n"},
+        {"of that frame", "(sharc_records_frames_[place] == counted && !timed_out_) ? sharc_records_data_[place] : 0u;", "sharc_records_data_[place];"},
+        {"an emptied cache starts the grid again", "    sharc_frame_ = UINT32_MAX;\n    sharc_target_.Restart();\n  }\n", "    sharc_frame_ = UINT32_MAX;\n  }\n"},
+        {"every play starts it again", "    sharc_fill_ = objects.sharc_fill;\n    sharc_target_.Restart();\n    sharc_records_frames_ = {};\n", "    sharc_fill_ = objects.sharc_fill;\n"},
         {"a camera cut empties it", "      if ((di_flags & dlaa_bridge::RT_DI_RESET) != 0) {\n        ClearSharc();\n", "      if ((di_flags & dlaa_bridge::RT_DI_RESET) != 0) {\n"},
         {"a new buffer starts empty", "sharc_buffers_[index].Get() != kept) {\n            ClearSharc();\n", "sharc_buffers_[index].Get() != kept) {\n"},
         {"the resolve waits for the update", "            list->ResourceBarrier(1, &uav_barrier);\n            list->SetPipelineState(sharc_resolve_pipeline_.Get());\n",
@@ -1339,10 +1447,41 @@ int main(int argc, char** argv) {
          "    if (regir_frame_ != UINT32_MAX) return;\n"},
         {"its buffers are bound for every reader", "        if (sharc) {\n          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());\n",
          "        if (sharc && !reflections) {\n          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());\n"},
-        {"the sun draw's trace looks for the cut too", "    anti_aliasing::NoteMainCamera(camera.Get());\n    internal::Trace(native, depth.Get(), camera.Get());\n  }\n",
-         "    internal::Trace(native, depth.Get(), camera.Get());\n  }\n"},
-        {"the paths ask for it, ReSTIR PT's only for the reflections", "| ((runtime.settings.sharc && (runtime.settings.reflections || !runtime.unified_runs))\n",
-         "| ((runtime.settings.sharc && runtime.settings.reflections)\n"},
+        {"the sun draw's trace looks for the cut too", "    anti_aliasing::NoteMainCamera(camera.Get());\n    if (!internal::Trace(native, depth.Get(), camera.Get()) && (",
+         "    if (!internal::Trace(native, depth.Get(), camera.Get()) && ("},
+        {"the paths ask for it, ReSTIR PT's too", "| (runtime.settings.sharc ? dlaa_bridge::RT_PATH_SHARC : 0u)\n",
+         "| ((runtime.settings.sharc && !runtime.unified_runs) ? dlaa_bridge::RT_PATH_SHARC : 0u)\n"},
+        {"the paths get the sun's size", "          std::bit_cast<uint32_t>(std::tan(((version >= 6) ? std::clamp(shared.rt_sun_softness, 0.f, 5.000012f) : 0.f) * 3.14159265f / 180.f)),\n", "          0u,\n"},
+        {"the firefly thresholds of the player's DLSS mode, without a word on torches",
+         "#if defined(RENODX_NEEAT)\n"
+         "        // Not by NEE-AT's lists: the sky and the sun a path meets are filtered without a torch in sight too [NV: RTXPT\n"
+         "        // Rtxpt\\Sample.cpp:2271 in every frame].\n"
+         "        const FireflyThresholds firefly = FireflyThresholdsOf(NeeatMode(shared, version), MiddleGrey(shared, version));\n"
+         "        // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-159 has none].\n"
+         "        constants.neeat_firefly_threshold = rays_step ? 0.f : firefly.paths;\n"
+         "        constants.neeat_firefly_training = firefly.training;\n"
+         "#endif\n",
+         "        const FireflyThresholds firefly = FireflyThresholdsOf(dlaa_bridge::RENDER_SIZES_DLAA, MiddleGrey(shared, version));\n"
+         "        if (neeat_paths) {\n"
+         "          constants.neeat_firefly_threshold = firefly.training;\n"
+         "          constants.neeat_firefly_training = firefly.paths;\n"
+         "        }\n"},
+        {"no filter for the Rays step alone, not for Path Tracing at 0 Bounces",
+         "        const bool rays_step = path_traced && (restir_flags & dlaa_bridge::RT_RESTIR_ONE_RAY) != 0;\n",
+         "        const bool rays_step = path_traced && shared.rt_path_bounces == 0;\n"},
+        {"and no roulette", "                                | (rays_step ? LIGHTS_ONE_RAY : 0u)\n", ""},
+        {"NEE-AT's own at the same mode", "                      .dlss_mode = NeeatMode(shared, version),\n", "                      .dlss_mode = dlaa_bridge::RENDER_SIZES_DLAA,\n"},
+        {"and the same grey", "                      .middle_grey = MiddleGrey(shared, version)};\n", "                      .middle_grey = shared.rt_middle_grey};\n"},
+        {"the scene's grey is asked for wherever rays bring light", "  aa->middle_grey = settings.path_tracing || settings.reflections || aa->torch_di;\n", "  aa->middle_grey = aa->torch_di;\n"},
+        {"and noted then", "                          && (settings.middle_grey || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));\n",
+         "                          && (settings.torch_di || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));\n"},
+        {"the game's environment in rough shine is cut too, a mirror's not",
+         "        if (!mirror) environment_light *= FireflyShare(environment_light, path_start.firefly_k);\n",
+         "        environment_light *= FireflyShare(environment_light, path_start.firefly_k);\n"},
+        {"no fade of a near hit in the samples the reflections read", "    shown.light = GiLightAt(surface, filtered.radiance, sample_distance);\n",
+         "    shown.light = GiLightAt(surface, filtered.radiance, sample_distance) * saturate(sample_distance / 0.3f);\n"},
+        {"the update without torches is built with the filter", "$own = if ($file -eq 'rt_sharc_update' -and $compile -ne 'DxcHits') { $firefly } else { @() }\n", "$own = @()\n"},
+        {"every build that lights a hit too", "  & $compile @firefly @args\n", "  & $compile @args\n"},
         {"a new scene gives the buffers back", "set.bytes_hash = 0;\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n",
          "set.bytes_hash = 0;\n"},
     };
@@ -1459,7 +1598,7 @@ int main(int argc, char** argv) {
     };
     const std::vector<Looked> looks = {
         {nullptr, {}, {}, -1},
-        {"start pixels past the picture's edge", {{"(size / ceil(size / sharc_downscale))", "float(sharc_downscale)"}}, {}, 0},
+        {"start pixels past the picture's edge", {{"(float2(cell) + sharc_jitter) * block)", "(float2(cell) + sharc_jitter) * 4.f)"}}, {}, 0},
         // Not here: the picture upside down. Its even start pixels then cover the same picture, so the cache is the same.
         {"twice the picture", {{"* 2.f - 1.f) * float2(1.f, -1.f);", "* 4.f - 2.f) * float2(1.f, -1.f);"}}, {}, 1},
         {"the paths start at the world's origin", {{"  float3 origin = camera;\n", "  float3 origin = 0.f;\n"}}, {}, 1},
@@ -1607,6 +1746,114 @@ int main(int argc, char** argv) {
     Report(allowed(sources), std::format("the helper leaves the fade rule off or steady light keeps its mean under it ({})", steady ? "it does" : "it does not"));
     if (!steady) Report(!allowed(sources + "#define SHARC_ENABLE_FADE_ACCELERATION 1\n"), "fault \"the rule on\" caught");
     closed_cache.Show({});
+  }
+  if (parts.find('9') != std::string::npos) {
+    // The builds a player's helper has (build.ps1): without torches, with the light grid's, with NEE-AT's.
+    const std::vector<std::string> filter = {"-D", "PATH_FIREFLY", "-D", "TARGET_D3D12", "-I", rtxpt};
+    std::vector<std::string> grid = filter;
+    grid.insert(grid.end(), {"-D", "PATH_REGIR", "-D", "RTXPT_SKIP_NEEAT_FEEDBACK=1", "-D", "RTXPT_NEE_FULL_SAMPLE_COUNT=1"});
+    std::vector<std::string> lists = grid;
+    lists.insert(lists.end(), {"-D", "PATH_NEEAT"});
+    const std::array<std::pair<const char*, const std::vector<std::string>*>, 3> builds = {{{"without torches", &filter}, {"with the light grid's torches", &grid}, {"with NEE-AT's", &lists}}};
+    // 32-bit means: light that every sample brings alike loses up to 3 % in NVIDIA's 16-bit ones (part 1).
+    gpu::Pass wide_resolve = resolve_of({}, true);
+    const auto quad = [](const Vector& a, const Vector& b, const Vector& c, const Vector& d) { return std::array{Triangle{a, b, c}, Triangle{a, c, d}}; };
+    const auto wall = [&](float from, float to, float side, float z) { return quad({from, -side, z}, {to, -side, z}, {to, side, z}, {from, side, z}); };
+    Numbers numbers = REMIX;
+    numbers.too_bright = 0.f;
+
+    // The sun as RTXPT's disk: a plate of 0.1 m that faces it, 5 m behind the straight edge of a half plane, 0.22 m on the dark side of
+    // the hard shadow's line. At a half angle of 5 degrees the disk is 0.4374 m wide there: a share of (acos(q) - q sqrt(1 - q^2)) / pi,
+    // q = 0.22 / 0.4374, of it lights the plate.
+    constexpr float PLATE = 1.05f;
+    const float cone = std::tan(5.f * std::numbers::pi_v<float> / 180.f);
+    const auto plate = wall(-0.05f, 0.05f, 0.05f, PLATE);
+    const auto edge = wall(-20.f, 0.22f, 20.f, PLATE - 5.f);
+    const std::vector<Triangle> open_plate(plate.begin(), plate.end());
+    std::vector<Triangle> behind_edge = open_plate;
+    behind_edge.insert(behind_edge.end(), edge.begin(), edge.end());
+    const Lamps sun_ahead = {.to_sun = {0.f, 0.f, -1.f}, .sun = 1.f};
+    const Scene open_plate_scene = BuildScene(&gpu, open_plate);
+    const Scene behind_edge_scene = BuildScene(&gpu, behind_edge);
+    Cache open_plate_cache(&gpu, &open_plate_scene, sun_ahead, true);
+    Cache behind_edge_cache(&gpu, &behind_edge_scene, sun_ahead, true);
+    Numbers whole = numbers;
+    whole.flags = SHARC_WHOLE_LIGHT;  // the plate's own light is in its voxels then
+    const auto lit = [&](Cache* cache, gpu::Pass* update, float sun_cone) {
+      cache->Start(update, &wide_resolve, {}, whole);
+      gpu.Set(update, "Settings", "sun_cone", sun_cone);
+      frame = 128 * 5000;
+      settle(cache, 100);
+      Voxels voxels = cache->Read();
+      std::erase_if(voxels, [](const auto& voxel) { return std::abs(PlaceOf(voxel.first).Middle(SCALE)[2] - PLATE) > 0.3f; });
+      return Voxel{.light = Mean(voxels), .samples = Samples(voxels)};
+    };
+    const auto disk_share = [&](gpu::Pass* update, float sun_cone) {
+      const Voxel shaded = lit(&behind_edge_cache, update, sun_cone);
+      return Voxel{.light = shaded.light / std::max(lit(&open_plate_cache, update, sun_cone).light, 1e-6), .samples = shaded.samples};
+    };
+    const auto on_share = [](const Voxel& share) { return std::abs(share.light - 0.194) <= 0.02 && share.samples >= 3600.0; };
+    std::vector<gpu::Pass> updates;
+    for (const auto& [name, build] : builds) {
+      updates.push_back(update_of({}, REMIX.depth, false, true, {}, *build));
+      const Voxel share = disk_share(&updates.back(), cone);
+      Report(on_share(share), std::format("the update {}: a plate 0.22 m behind a hard shadow's line gets {:.4f} of a sun of 5 degrees, known 0.194 ({:.0f} draws)", name, share.light, share.samples));
+      const double size = (lit(&open_plate_cache, &updates.back(), cone).light / lit(&open_plate_cache, &updates.back(), 0.f).light) - 1.0;
+      Report(std::abs(size) <= 0.005, std::format("the update {}: in the open that sun against one of size 0: {:+.2f} %, by hand -0.19 %", name, 100 * size));
+    }
+    {
+      const Voxel share = disk_share(updates.data(), 0.f);
+      Report(!on_share(share), std::format("fault \"the update is given size 0\" caught: {:.4f}, worked out before 0", share.light));
+    }
+    struct SunFault {
+      const char* name;
+      const char* file;
+      std::pair<std::string, std::string> change;
+      double known;
+    };
+    for (const SunFault& fault : {SunFault{"a disk twice as wide", "rt_sun_point.hlsli", {"DiskPoint(centre, sun_cone, uv)", "DiskPoint(centre, 2.f * sun_cone, uv)"}, 0.342},
+                                  SunFault{"the ray goes to the sun's middle", "rt_path.hlsli", {"if (!SunReaches(surface, behind, normal, toward_sun)) return 0.f;", "if (!SunReaches(surface, behind, normal, centre.xyz)) return 0.f;"}, 0.0}}) {
+      Files files = {{"rt_path.hlsli", {}}};
+      files[fault.file].push_back(fault.change);
+      gpu::Pass update = update_of({}, REMIX.depth, false, true, files, filter);
+      const Voxel share = disk_share(&update, cone);
+      Report(!on_share(share), std::format("fault \"{}\" caught: {:.4f}, worked out before {:.3f}", fault.name, share.light, fault.known));
+    }
+
+    // RTXPT's firefly filter on the sky. A floor alone under a sky of 1: at a training threshold of 1 a path's sky is cut to the filter's
+    // part of it for that ray, whose mean over a matt surface's rays is 0.7746 (RTXPT's formula summed). In the open box every path's sky
+    // is cut, so half the threshold is half the light. The other paths' threshold stands at 7 all the while. SHaRC adds whole counts, each part
+    // rounded down [NV: SharcCommon.h:494]: that dim box is 0.4 % off at 10,000 counts for 1 of light, 0.04 % at 100,000.
+    const auto floor = wall(-1.f, 1.f, 1.f, 2.05f);
+    const Scene floor_scene = BuildScene(&gpu, {floor.begin(), floor.end()});
+    const Scene open_box_scene = BuildScene(&gpu, MakeBox(true));
+    const Lamps white_sky = {.sky = 1.f};
+    Cache floor_cache(&gpu, &floor_scene, white_sky, true);
+    Cache open_box_cache(&gpu, &open_box_scene, white_sky, true);
+    const auto under_sky = [&](Cache* cache, gpu::Pass* update, float training) {
+      cache->Start(update, &wide_resolve, {}, numbers);
+      for (gpu::Pass* pass : {update, &wide_resolve}) gpu.Set(pass, "Paths", "sharc_radiance_scale", 100000.f);
+      gpu.Set(update, "Paths", "neeat_firefly_threshold", 7.f);
+      gpu.Set(update, "Paths", "neeat_firefly_training", training);
+      frame = 128 * 6000;
+      settle(cache, 200);
+      return Mean(cache->Read());
+    };
+    const auto kept_share = [&](gpu::Pass* update) { return under_sky(&floor_cache, update, 1.f) / under_sky(&floor_cache, update, 0.f); };
+    const auto on_filter = [](double share) { return std::abs((share / 0.7746) - 1.0) <= 0.01; };
+    for (size_t index = 0; index < builds.size(); ++index) {
+      const double share = kept_share(&updates[index]);
+      Report(on_filter(share), std::format("the update {}: the firefly filter leaves {:.4f} of an open floor's sky, known 0.7746", builds[index].first, share));
+      const double ratio = under_sky(&open_box_cache, &updates[index], 0.8f) / under_sky(&open_box_cache, &updates[index], 0.4f);
+      Report(std::abs((ratio / 2.0) - 1.0) <= 0.001, std::format("the update {}: the open box at twice the threshold has {:.4f} times the light, known 2", builds[index].first, ratio));
+    }
+    for (const auto& [name, own_change, files] : {std::tuple<const char*, Changes, Files>{"the share without the ray's part", {{"FireflyShare(sky, cone.firefly_k)", "FireflyShare(sky, 1.f)"}}, {}},
+                                                  {"the training paths take the other paths' threshold", {}, {{"rt_path.hlsli", {}}, {"rt_neeat.hlsli", {{"neeat_firefly = neeat_firefly_training;", "neeat_firefly = neeat_firefly_threshold;"}}}}}}) {
+      gpu::Pass update = update_of(own_change, REMIX.depth, false, true, files, filter);
+      const double share = kept_share(&update);
+      Report(!on_filter(share), std::format("fault \"{}\" caught: {:.4f}, worked out before 1", name, share));
+    }
+    std::printf("[%.1f s]\n", seconds());
   }
   std::printf("%d failure(s), %.1f s\n", failures, seconds());
   return (failures == 0) ? 0 : 1;

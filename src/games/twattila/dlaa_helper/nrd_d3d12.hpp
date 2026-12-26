@@ -205,11 +205,14 @@ class Nrd12 {
   // was last frame, without the jitter; in NON_PIXEL_SHADER_RESOURCE through Run); null: none but the camera's. NRD reads
   // its z too (float3, times motionVectorScale.z = 0 here): an RGBA32F one's z must stay finite (the add-on's typed store
   // fills it with a copy of x / y, which aa_dlaa_prepare keeps finite).
+  // `confidence`: how much of the history holds, the matte light's and the shine's (IN_DIFF_CONFIDENCE, IN_SPEC_CONFIDENCE; the caller's,
+  // R8_UNORM, of any size, over the last frame's picture [NV: NRDDescs.h:54-55]; in NON_PIXEL_SHADER_RESOURCE through Run); null: none.
   // `restart`: this frame resets every denoiser's history (NRD-Sample's global reset, CLEAR_AND_RESTART [NV:
   // main :3481]). A new rect size continues it: NRD reprojects from rectSizePrev [NV: main :3472-3473, :3481].
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const std::array<float, 16>& view_projection, const std::array<float, 4>& eye,
            const std::array<float, 2>& drawn_jitter, uint32_t frame,
-           bool restart, uint32_t width, uint32_t height, float units_per_metre, const void* settings, ID3D12Resource* screen_motion) {
+           bool restart, uint32_t width, uint32_t height, float units_per_metre, const void* settings, ID3D12Resource* screen_motion,
+           const std::array<ID3D12Resource*, 2>& confidence = {}) {
     const bool first = runs_ == 0;
     nrd::CommonSettings common = {};
     NrdView view = {};
@@ -233,6 +236,8 @@ class Nrd12 {
 #if __has_include("rt_recorder_build.h")
     if (passthrough) common.splitScreen = 1.f;
 #endif
+    const bool confident = confidence[0] != nullptr && confidence[1] != nullptr;
+    common.isHistoryConfidenceAvailable = confident;
     if (nrd::SetCommonSettings(*instance_, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings) != nrd::Result::SUCCESS) return false;
     const nrd::DispatchDesc* dispatches = nullptr;
     uint32_t dispatch_count = 0;
@@ -262,6 +267,10 @@ class Nrd12 {
     D3D12_GPU_VIRTUAL_ADDRESS constants_address = constants_->GetGPUVirtualAddress();
     Texture screen_motion_texture = {.resource = screen_motion, .format = (screen_space ? screen_motion->GetDesc().Format : DXGI_FORMAT_UNKNOWN),
                                      .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+    std::array<Texture, 2> confidence_textures;
+    for (size_t lobe = 0; lobe < confidence.size(); ++lobe) {
+      confidence_textures[lobe] = {.resource = confidence[lobe], .format = DXGI_FORMAT_R8_UNORM, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+    }
     for (uint32_t index = 0; index < dispatch_count; ++index) {
       const nrd::DispatchDesc& dispatch = dispatches[index];
       const nrd::PipelineDesc& pipeline = desc.pipelines[dispatch.pipelineIndex];
@@ -273,10 +282,12 @@ class Nrd12 {
       for (uint32_t range = 0; range < pipeline.resourceRangesNum; ++range) {
         for (uint32_t count = 0; count < pipeline.resourceRanges[range].descriptorsNum; ++count) {
           const nrd::ResourceDesc& item = dispatch.resources[resource++];
-          Texture& texture = (item.type == nrd::ResourceType::PERMANENT_POOL)          ? permanent_[item.indexInPool]
-                             : (item.type == nrd::ResourceType::TRANSIENT_POOL)        ? transient_[item.indexInPool]
-                             : (item.type == nrd::ResourceType::IN_MV && screen_space) ? screen_motion_texture
-                                                                                       : own_[item.type];
+          Texture& texture = (item.type == nrd::ResourceType::PERMANENT_POOL)                    ? permanent_[item.indexInPool]
+                             : (item.type == nrd::ResourceType::TRANSIENT_POOL)                  ? transient_[item.indexInPool]
+                             : (item.type == nrd::ResourceType::IN_MV && screen_space)           ? screen_motion_texture
+                             : (item.type == nrd::ResourceType::IN_DIFF_CONFIDENCE && confident) ? confidence_textures[0]
+                             : (item.type == nrd::ResourceType::IN_SPEC_CONFIDENCE && confident) ? confidence_textures[1]
+                                                                                                 : own_[item.type];
           if (item.descriptorType == nrd::DescriptorType::TEXTURE) {
             Shown(&texture, table, srv++, &barriers);
           } else {
@@ -306,7 +317,7 @@ class Nrd12 {
     // would (its tables and constants after these, on the same list).
     if (!second_call_) {
       second_call_ = true;
-      const bool again = Run(list, slot, view_projection, eye, drawn_jitter, frame, restart, width, height, settings, screen_motion);
+      const bool again = Run(list, slot, view_projection, eye, drawn_jitter, frame, restart, width, height, units_per_metre, settings, screen_motion, confidence);
       second_call_ = false;
       return again;
     }

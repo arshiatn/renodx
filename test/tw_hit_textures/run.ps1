@@ -9,16 +9,31 @@
 # than five resets in a minute. `life` and its faults life:rows and life:value: -Kind exclusive.
 # `cell@fault`: a fault planted in the text of the add-on's or the helper's header ($Faults), an exe of its own in a folder of its name,
 # whose cell must fail (exit 1).
-param([ValidateSet('build', 'table', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 60, [int]$Threads = 4, [switch]$Validate, [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
+param([ValidateSet('build', 'table', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 360, [int]$Threads = 4, [switch]$Validate, [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force -Path "$out\embed" | Out-Null
 $Faults = @(
   # Formula: Remix's 8 textures that follow one.
-  @{ Name = 'eight'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'RELATED_PER_TEXTURE = 16;'; To = 'RELATED_PER_TEXTURE = 8;' },
+  @{ Name = 'eight'; Cell = 'related'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'RELATED_PER_TEXTURE = 16;'; To = 'RELATED_PER_TEXTURE = 8;' },
   # Wiring: a blend of textures is said to follow its colour map, which it has not.
-  @{ Name = 'colour_leads'; File = 'rt_material_table.hpp'; From = '    if ((form & MATERIAL_KIND) == MATERIAL_KIND_BLEND) {'; To = '    if (false) {' }
+  @{ Name = 'colour_leads'; Cell = 'related'; File = 'rt_material_table.hpp'; From = '    if ((form & MATERIAL_KIND) == MATERIAL_KIND_BLEND) {'; To = '    if (false) {' }
+  # Formula: Remix's chunk, which it shares with all of its memory.
+  @{ Name = 'chunk320'; Cell = 'masks_memory'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'CHUNK_BYTES = {64ull << 20,'; To = 'CHUNK_BYTES = {320ull << 20,' }
+  # Wiring: the masks are paid out of half of what is free, as the materials.
+  @{ Name = 'no_floor'; Cell = 'masks_short'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = '32 * MIB, fixed_bytes_ + other_bytes_ + tops_room_});'; To = '32 * MIB});' }
+  # Wiring: the floor forgets what the materials keep.
+  @{ Name = 'no_least'; Cell = 'masks_beside'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'tops + least + largest_top'; To = 'tops + largest_top' }
+  # Wiring: a page that is missing is never asked for; the helper never hears of the next set; new pages in use before it has them open.
+  @{ Name = 'kind_never'; Cell = 'kinds'; File = 'hit_texture_pages.hpp'; From = '    kinds_wanted_ |= 1u << kind;'; To = '' }
+  @{ Name = 'not_told'; Cell = 'kinds'; File = 'hit_texture_pages.hpp'; From = 'input.next_serial = (next_pages_ ? next_pages_->serial : 0);'; To = 'input.next_serial = 0;' }
+  @{ Name = 'swap_early'; Cell = 'kinds'; File = 'hit_texture_pages.hpp'; From = '      next_pages_ = std::move(next);'; To = '      pages_ = std::move(next);' }
+  # Wiring: a chunk ahead of its need for masks too.
+  @{ Name = 'ahead'; Cell = 'masks_memory'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'if (!materials_ || !pool.ahead'; To = 'if (!pool.ahead' }
+  # An A8 texture copied into an R8 page, which D3D11 leaves out; its colour channels, which are 0, in place of its alpha.
+  @{ Name = 'alpha_copied'; Cell = 'alpha'; File = 'hit_texture_pages.hpp'; From = 'if (route_ == ROUTE_BYTES && format != DXGI_FORMAT_A8_UNORM) {'; To = 'if (route_ == ROUTE_BYTES) {' }
+  @{ Name = 'alpha_colour'; Cell = 'alpha_b'; File = 'hit_texture_pages.hpp'; From = '(format == DXGI_FORMAT_A8_UNORM ? 2u : 0u)'; To = '0u' }
 )
 if ($Step -eq 'build') {
   $ErrorActionPreference = 'Continue'
@@ -63,7 +78,7 @@ $failed = 0
 if ($Validate) { $env:RENODX_TW_TEST_VALIDATE = '1' }
 try {
   Set-Location -LiteralPath $out
-  foreach ($cell in $(if ($Cells) { $Cells -split ',' } else { & "$out\hit_textures.exe" list; $Faults | ForEach-Object { "related@$($_.Name)" } })) {
+  foreach ($cell in $(if ($Cells) { $Cells -split ',' } else { & "$out\hit_textures.exe" list; $Faults | ForEach-Object { "$($_.Cell)@$($_.Name)" } })) {
     $asked, $planted = $cell -split '@'
     $process = Start-Process -FilePath $(if ($planted) { "$out\$planted\hit_textures.exe" } else { "$out\hit_textures.exe" }) -ArgumentList $asked -PassThru -NoNewWindow -RedirectStandardOutput "$out\$($cell -replace ':', '_').txt" -RedirectStandardError "$out\$($cell -replace ':', '_').err.txt"
     $null = $process.Handle

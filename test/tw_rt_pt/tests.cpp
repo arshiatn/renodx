@@ -10,9 +10,10 @@
 //   cases R-1947 wrote for its judge (B1, Z1-Z11, S1-S6), and the triangle's error scale against its formula in doubles.
 // R-2801 (design H-1), on the card: the sky at the first surface against closed forms (sky.hpp); the distance NRD is told (nrd.hpp).
 // The passes over a small picture on the card: initial and final here (CheckPicture), temporal in temporal.hpp (T-0 to T-13), spatial,
-//   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11), leaves with holes and a box that comes nearer in scenes.hpp.
+//   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11), leaves with holes and a box that comes nearer in scenes.hpp;
+//   a leaf as one material, a path's random numbers and its first segment in leaf.hpp (L-1 to L-3).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
-// uncovered | still | holes | nearing | sky | nrd | shine | dark]: all, or that part (settings: G-2, the only one without the card). A program built with
+// uncovered | still | holes | nearing | sky | nrd | shine | dark | leaf | water | haze]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141; one built with PICTURE_LARGE has settings
 // and `shine_large`: the shine's light (shine.hpp) at 1280 x 720, and takes the number of a set of seeds behind the part.
 // Whether the bridge's paths carry a whole scene's light is not tested here: the harness compares them with the helper's own
@@ -37,6 +38,8 @@
 #include "../part_names.hpp"
 #include "./check.hpp"
 #include "./gpu.hpp"
+#include "./leaf.hpp"
+#include "./lights.hpp"
 #include "./nrd.hpp"
 #include "./picture.hpp"
 #include "./scenes.hpp"
@@ -44,6 +47,7 @@
 #include "./sky.hpp"
 #include "./spatial.hpp"
 #include "./temporal.hpp"
+#include "./water.hpp"
 
 using namespace twattila::dlaa_helper;
 using namespace tw_rt_pt;
@@ -133,6 +137,7 @@ constexpr std::array FIELDS = std::to_array<Field>({
     FIELD(reach),
     FIELD(flags),
     FIELD(extra_mirror_bounces),
+    FIELD(torch_tries),
 });
 #undef FIELD
 
@@ -187,6 +192,7 @@ PtConstants Expected(const PtFrame& frame) {
   expected.reach = 3.402823466e+38f;    // PathTracer\RAB_PathTracer.hlsli:170: no end
   expected.flags = (frame.history ? 1u : 0u) | (frame.smoothed_set != 0 ? 2u : 0u);
   expected.extra_mirror_bounces = 4;  // UI:390
+  expected.torch_tries = 4;           // UI:394
   return expected;
 }
 
@@ -255,11 +261,12 @@ void CheckPresets() {
     float roulette_continue;
     uint32_t depth;
     uint32_t boost;
+    uint32_t tries;              // UI:376, :394, :412
     std::array<bool, 3> passes;  // select, temporal, spatial
   };
-  constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.01f, 0.8f, 3, 2, {false, true, false}},
-                                              {PtQuality::MEDIUM, "Medium", 0.01f, 0.8f, 3, 4, {false, true, true}},
-                                              {PtQuality::ULTRA, "Ultra", 0.01f, 1.f, 4, 8, {true, true, true}}}};
+  constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.01f, 0.8f, 3, 2, 2, {false, true, false}},
+                                              {PtQuality::MEDIUM, "Medium", 0.01f, 0.8f, 3, 4, 4, {false, true, true}},
+                                              {PtQuality::ULTRA, "Ultra", 0.01f, 1.f, 4, 8, 6, {true, true, true}}}};
   // Every preset ends paths at RTXDI's own 0.01, with the first ray's sky and without (the second surface's comes with a ray in both).
   // With it (PT_SKY_FIRST) the temporal pass asks the kept sample's shade, but in arm k.
   for (const Preset& preset : PRESETS) {
@@ -293,7 +300,8 @@ void CheckPresets() {
       const auto right = [&](float throughput) {
         return constants.minimum_throughput == throughput && constants.roulette_continue == preset.roulette_continue && constants.restirPT.initialSampling.maxBounceDepth == depth
                && constants.restirPT.hybridShift.maxBounceDepth == depth && frame.bounces + 3 == depth
-               && constants.restirPT.spatialResampling.numDisocclusionBoostSamples == preset.boost && std::array{passes.select, passes.temporal, passes.spatial} == preset.passes;
+               && constants.torch_tries == preset.tries && constants.restirPT.spatialResampling.numDisocclusionBoostSamples == preset.boost
+               && std::array{passes.select, passes.temporal, passes.spatial} == preset.passes;
       };
       Check(right(preset.minimum_throughput) && !right(preset.minimum_throughput * 0.5f),
             std::format("T8 (c): {} at Bounces {}: depth {}, paths end below {}, {} neighbours without history", preset.name, row, constants.restirPT.initialSampling.maxBounceDepth,
@@ -711,6 +719,44 @@ void CheckPicture(Gpu* gpu, const std::string& repository, const std::string& in
     }
   }
 
+  // P-3b: with PT_SKY_UNREAD the same paths, reflections and shine's distance, and own_sky as it was: 0, by P-3's control's build.
+  // The control: without the bit every surface writes it.
+  for (const bool shines : {false, true}) {
+    struct Outputs {
+      std::vector<Stored> paths;
+      std::vector<Row4> reflection;
+      std::vector<float> distance;
+      ptrdiff_t marked = 0;
+    };
+    std::array<Outputs, 2> outputs;
+    if (!run("rt_pt_initial.hlsl", {"MUTANT_NO_OWN_SKY"})) return Check(false, "P-3b: own_sky at 0");
+    for (const bool unread : {true, false}) {
+      PtFrame asked = frame;
+      asked.lobes = shines;
+      asked.sky_unread = unread;
+      if (!picture.Run("rt_pt_initial.hlsl", {}, MakePtConstants(asked), first, first)) return Check(false, "P-3b: the initial pass");
+      outputs[unread ? 0 : 1] = {.paths = picture.Reservoirs(constants.restirPT.bufferIndices.initialPathTracerOutputBufferIndex),
+                                 .reflection = picture.Reflection(),
+                                 .distance = picture.HitDistance(),
+                                 .marked = std::ranges::count_if(picture.OwnSky(), [](const Row4& row) { return row[3] != 0.f; })};
+    }
+    const auto same = [&](auto member) {
+      const auto& [unread, read] = outputs;
+      return std::memcmp((unread.*member).data(), (read.*member).data(), (read.*member).size() * sizeof((read.*member)[0])) == 0;
+    };
+    const bool holds = same(&Outputs::paths) && same(&Outputs::reflection) && same(&Outputs::distance);
+    Check(holds && outputs[0].marked == 0, std::format("P-3b: PT_SKY_UNREAD{}: the paths, reflections and distances {}, {} pixels of own_sky written", (shines ? " with the shine" : ""),
+                                                       (holds ? "the same bits" : "DIFFER"), outputs[0].marked));
+    Check(outputs[1].marked == static_cast<ptrdiff_t>(surfaces), std::format("P-3b control: without it {} of {} surfaces write own_sky", outputs[1].marked, surfaces));
+    // And a pass that would write 0 leaves it: the bit stops the write itself.
+    PtFrame kept = frame;
+    kept.lobes = shines;
+    kept.sky_unread = true;
+    if (!picture.Run("rt_pt_initial.hlsl", {"MUTANT_NO_OWN_SKY"}, MakePtConstants(kept), first, first)) return Check(false, "P-3b: the pass that writes 0");
+    const auto held = std::ranges::count_if(picture.OwnSky(), [](const Row4& row) { return row[3] != 0.f; });
+    Check(held == static_cast<ptrdiff_t>(surfaces), std::format("P-3b: with the bit {} of {} surfaces keep own_sky over a pass that writes 0", held, surfaces));
+  }
+
   // Item 22b: the module's paths take the lamps whatever Torch Light in Path-Traced GI says (its default: off).
   picture.game_sun_given = true;
   const auto stored_light = [&](const std::vector<std::string>& defines, bool torch_light_in_paths) {
@@ -972,9 +1018,9 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
                                            (clearance.empty() ? "0.002" : clearance), kept, sum[0], sum[0] - sum[1], sum[2]);
       if (clearance.empty()) {
         if (tilted && kept < 0.9995) {
-          // Open: NVIDIA's own 2 mm misses this test's own bar here (0.9995, written before the first run), so the bar or the
-          // clearance waits for the maintainer's word. Printed, not counted.
-          std::printf("FAIL (open, not counted) Far corners: %s\n", text.c_str());
+          // NVIDIA's own 2 mm misses this test's own bar here (0.9995, written before the first run): 32-bit places on corners 3 km
+          // away are up to 0.2 mm off, too much for a ray under 6 degrees. Both stay (ruled 12-22). Printed, not counted.
+          std::printf("FAIL (open, not counted) Far corners: %s: NVIDIA's own 2 mm, ruled 12-22\n", text.c_str());
         } else {
           Check(kept >= 0.9995 && sum[0] > 1e6, "Far corners: " + text);
         }
@@ -1001,7 +1047,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | dark | odd | shine_large [set of seeds: 0, 1, ...]]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | dark | lights | level [another tree] | leaf | water | haze | odd | shine_large [set of seeds: 0, 1, ...]]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -1011,7 +1057,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "lights", "level", "leaf", "water", "haze"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1042,9 +1088,16 @@ int main(int argc, char** argv) {
         if (wanted(spatial)) CheckSpatial(&gpu, argv[1], argv[3], spatial);
       }
       if (wanted("sky")) SkyTest(&gpu, argv[1], argv[3]).Run();
-      if (wanted("nrd")) CheckNrdDistance(&gpu, argv[1], argv[3]);
+      if (wanted("nrd")) {
+        for (const bool grass : {false, true}) CheckNrdDistance(&gpu, argv[1], argv[3], grass);
+      }
       if (wanted("shine")) ShineTest(&gpu, argv[1], argv[3], 0).Run();
       if (wanted("dark")) SkyTest(&gpu, argv[1], argv[3]).RunDark();
+      if (wanted("lights")) LightsTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("level")) LightsTest(&gpu, argv[1], argv[3]).RunLevel((argc > 5) ? argv[5] : "");
+      if (wanted("leaf")) LeafTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("water")) WaterTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("haze")) ShineTest(&gpu, argv[1], argv[3], 0).RunHaze();
       for (const std::string scene : {"holes", "nearing"}) {
         if (wanted(scene)) {
           Picture picture(&gpu, argv[1], argv[3]);

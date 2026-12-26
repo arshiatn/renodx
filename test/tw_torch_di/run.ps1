@@ -109,7 +109,9 @@ foreach ($mutant in $lightMutants) {
   $folder = Join-Path $mutants $mutant.Name
   New-Item -ItemType Directory -Force -Path $folder | Out-Null
   [IO.File]::WriteAllText((Join-Path $folder 'rt_local_lights.hlsli'), (Edit-Once $include $mutant.Anchor $mutant.Edit $mutant.Name), $utf8)
-  Copy-Item -Force -LiteralPath (Join-Path $twattila 'torch_falloff.hlsli') -Destination $folder  # included by it
+  foreach ($shared in 'torch_falloff.hlsli', 'tw_point_light.hlsli', 'material_shine.hlsli', 'rr_specular.hlsli') {  # included by it
+    Copy-Item -Force -LiteralPath (Join-Path $twattila $shared) -Destination $folder
+  }
   $source = Join-Path $folder 'pointlight00.hlsl'
   [IO.File]::WriteAllText($source, (Edit-Once $light '#include "../rt_local_lights.hlsli"' '#include "./rt_local_lights.hlsli"' $mutant.Name), $utf8)
   $shaders += @{ Name = "ref_pointlight00_$($mutant.Name)"; Source = $source; Target = 'ps_4_0' }
@@ -145,8 +147,8 @@ $coreMutants = @(
   @{ N = 1; Anchor = '.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT'; Edit = '.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS' },
   @{ N = 6; Anchor = 'context->ClearUnorderedAccessViewFloat(di_light, ZERO.data());'; Edit = '' },
   @{ N = 8; Anchor = 'if (state.lowdef_frame != NO_FRAME && frame - state.lowdef_frame <= LOWDEF_FRAMES) return Refusal::LOWDEF;'; Edit = '' },
-  @{ N = 13; Anchor = 'if (state->composite_frame != draw.frame) return lights_back;'; Edit = '' },
-  @{ N = 17; Anchor = 'context->CopyResource(objects.own_copy.Get(), depth_stencil.Get());'; Edit = '' },
+  @{ N = 13; Anchor = 'if (!due) return lights_back;'; Edit = '' },
+  @{ N = 17; Anchor = 'context->CopyResource(objects.own_copy.Get(), checked.depth_stencil.Get());'; Edit = '' },
   @{ N = 18; Anchor = 'di_flags = 0u;'; Edit = 'di_flags = dlaa_bridge::RT_DI_LIGHTS;' },
   @{ N = 2; Anchor = 'const bool unorm8 = view_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || view_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;'
      Edit = 'const bool unorm8 = true;' },
@@ -165,9 +167,17 @@ $coreMutants = @(
   @{ N = 34; Anchor = 'if (sent && *di_flags != 0u) {'; Edit = 'if (*di_flags != 0u) {' },
   @{ N = 35; Anchor = 'if (!slm && !draw.sun_end) return lights_back;'; Edit = 'if (!slm && !draw.sun_end) return false;' },
   @{ N = 36; Anchor = 'context->OMSetRenderTargets(0, nullptr, nullptr);'; Edit = '' },
-  @{ N = 37; Anchor = '            from_live = false;'; Edit = '' },
-  @{ N = 38; Anchor = 'if (state->composite_frame != draw.frame) return lights_back;'; Edit = 'if (state->composite_frame != draw.frame) return false;' },
-  @{ N = 39; Anchor = '(state.slm_frame == NO_FRAME || state.slm_frame + 1 != frame)'; Edit = '(state.slm_frame == NO_FRAME)' }
+  @{ N = 37; Anchor = '        from_live = false;'; Edit = '' },
+  @{ N = 38; Anchor = 'if (!due) return lights_back;'; Edit = 'if (!due) return false;' },
+  @{ N = 39; Anchor = '(state.slm_frame == NO_FRAME || state.slm_frame + 1 != frame)'; Edit = '(state.slm_frame == NO_FRAME)' },
+  # The sun in the torches' memory.
+  @{ N = 63; Anchor = '      if (draw.asked) {'; Edit = '      if (true) {' },
+  @{ N = 64; Anchor = 'if (first && draw.sun_checks) {'; Edit = 'if (false) {' },
+  @{ N = 65; Anchor = 'context->ClearUnorderedAccessViewFloat(set.sun_share_uavs[0], NO_SHARE.data());'; Edit = '' },
+  @{ N = 66; Anchor = 'state->sun_lowdef_frame = draw.frame;'; Edit = '' },
+  @{ N = 67; Anchor = 'draw.channel_slot + slot'; Edit = 'slot' },
+  @{ N = 68; Anchor = '(draw.sun_asked ? dlaa_bridge::RT_DI_SUN : 0u)'; Edit = '0u' },
+  @{ N = 69; Anchor = 'return state.checks_ok && state.sun_frame'; Edit = 'return state.sun_frame' }
 )
 # The state gate's: each line that puts a slot of the game's back, and each state of the composite's own, taken out.
 $stateMutants = @(
@@ -176,7 +186,7 @@ $stateMutants = @(
   @{ N = 40; What = 'the compute views not put back'; Anchor = 'context->CSSetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());' },
   @{ N = 41; What = 'the compute constants not put back'; Anchor = 'context->CSSetConstantBuffers(0, 1, game_constants.GetAddressOf());' },
   @{ N = 42; What = 'the compute shader not put back'; Anchor = 'context->CSSetShader(game_shader.Get(), nullptr, 0);' },
-  @{ N = 43; What = 'the targets not put back'; Anchor = 'context->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), depth_stencil_view.Get());' },
+  @{ N = 43; What = 'the targets not put back'; Anchor = 'context->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), checked.depth_stencil_view.Get());' },
   @{ N = 44; What = 'the pixel views not put back'; Anchor = 'context->PSSetShaderResources(DI_LIGHT_SLOT, static_cast<UINT>(game_views.size()), game_views.data());' },
   @{ N = 45; What = 'the pixel shader not put back'; Anchor = 'context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);' },
   @{ N = 46; What = 'the blend state not put back'; Anchor = 'context->OMSetBlendState(game_blend.Get(), game_blend_factor.data(), game_sample_mask);' },

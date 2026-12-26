@@ -114,5 +114,7 @@ void main(
   o0.xyzw = r1.xyzw * r0.wwwz;
 
   o0.xyz = UiBackdrop(o0.xyz);
+  // The scene's own alpha x the mask (ui01, ui02, ui04, ui05: the mask or stencil alone): the game's 8-bit target cut it to 0 - 1.
+  o0.w = saturate(o0.w);
   return;
 }

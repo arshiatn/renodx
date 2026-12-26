@@ -123,7 +123,7 @@ inline void Restore(ID3D11DeviceContext* context) {
   objects.game_specular.Reset();
 }
 
-// The game's device is going away: the addon's objects on it with it.
+// The game's device is going away, or the row is off: the addon's objects on it go.
 inline void Release() {
   internal::objects = {};
 }

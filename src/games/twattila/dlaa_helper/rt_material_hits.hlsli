@@ -1,0 +1,410 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The game's material where a path's ray met a surface (R-2386): the hit's place in the TLAS finds its entry, surface, material and
+// corners (rt_hit_materials.hlsli), rt_material.hlsli decodes them [NV: RTXPT 303b408 Shaders\IntroSample\FastHitShaders.hlsl:43-49,
+// PathTracer\PathTracerSurfaceBridgeDonut.hlsli:303-371]. rt_path.hlsli includes it behind HitColour, in the builds with RT_HIT_MATERIALS alone.
+#ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HITS_HLSLI_
+#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HITS_HLSLI_
+
+#define MATERIAL_INPUTS HitInputs
+
+struct HitInputs {
+  uint material;    // in hit_materials
+  uint blend;       // HitSurface::blend
+  float3 stand_in;  // HitAlbedo's, where a colour texture is not on the card yet (MaterialMissing)
+  float4 Sample(uint map, float3 place, float unit_level);
+  float4 BlendScale(uint index);
+  float4 BlendConstant(uint index);
+  float ShroudSight(float2 uv);
+  uint Texture(uint map, float slice);
+};
+
+// Whether a texture's number (MaterialTexture) is one of the table's.
+#define IS_HIT_TEXTURE(id) ((id) != 0u && (id) != MATERIAL_TEXTURE_NUMBER)
+
+#include "./rt_material.hlsli"
+#include "./rt_hit_materials.hlsli"
+
+StructuredBuffer<HitSurface> hit_surfaces : register(t2, space5);
+Texture2DArray<float4> hit_ground_sums[3] : register(t9, space5);  // rt_terrain_bake.hpp's, a slice a level
+StructuredBuffer<uint4> hit_ground : register(t12, space5);        // GROUND_*
+
+// What rt_terrain_join.hlsli reads, at a hit: the game's own textures through the hits' table, its constants as the add-on copied them.
+#define TERRAIN_INPUTS GroundInputs
+struct GroundInputs {
+  uint unused;
+  float4 Constant(uint buffer, uint index);
+  float4 Sample(uint map, float3 place, float level);
+  float4 Load(uint map, uint2 texel);
+  float2 Size(uint map);
+  float4 SampleSum(uint sum, float3 place);
+  float4 Level(uint level);
+  float ShroudSight(float2 uv);
+};
+#include "./rt_terrain_join.hlsli"
+
+// A map that the join asked for is bound in the game, but not on the card (yet): the hit has no material then.
+static bool ground_map_missing = false;
+
+uint GroundMap(uint map) { return hit_ground[GROUND_MAPS + (map >> 2u)][map & 3u]; }
+
+// Past a buffer's end: 0, as D3D reads it.
+float4 GroundInputs::Constant(uint buffer, uint index) {
+  static const uint REGISTERS[8] = {GROUND_CONSTANTS_CAMERA, GROUND_CONSTANTS_WEATHER, GROUND_CONSTANTS_HEIGHT, GROUND_CONSTANTS_SURFACE,
+                                    GROUND_CONSTANTS_ARRAY, GROUND_CONSTANTS_MAPPING, GROUND_CONSTANTS_GLOBAL, GROUND_CONSTANTS_SHROUD};
+  uint first = GROUND_CONSTANTS;
+  for (uint before = 0u; before < buffer; ++before) first += REGISTERS[before];
+  return (index < REGISTERS[buffer]) ? asfloat(hit_ground[first + index]) : 0.f;
+}
+
+// Not counted: the add-on asks for every mip of the ground's maps (DEFINE_EVERY_MIP), as dxvk-remix does for the textures of its terrain baker
+// [NV: dxvk-remix a437ee8 rtx_terrain_baker.cpp:144-147, rtx_texture_manager.cpp:909-929].
+float4 GroundInputs::Sample(uint map, float3 place, float level) {
+  const uint id = MaterialTexture(GroundMap(map), place.z);
+  uint descriptor;
+  float2 size;
+  uint mips;
+  float own_level;
+  bool held = false;
+  if (IS_HIT_TEXTURE(id)) held = HeldHitTexture(id, descriptor, size, mips, own_level);
+  if (!held) {
+    ground_map_missing = ground_map_missing || id != 0u;
+    return 0.f;
+  }
+  const float unit_level = level - (0.5f * log2(size.x * size.y));
+  return hit_texture_views[NonUniformResourceIndex(descriptor)].SampleLevel(alpha_sampler, place.xy,
+                                                                            max(own_level + MaterialLimitLevel(unit_level, size, mips), 0.f));
+}
+
+float4 GroundInputs::Load(uint map, uint2 texel) {
+  const uint id = MaterialTexture(GroundMap(map), 0.f);
+  const HitTextureEntry entry = hit_texture_table[IS_HIT_TEXTURE(id) ? id : HIT_TEXTURE_NONE];
+  if (entry.mips == 0u || entry.first_mip != 0u) {
+    ground_map_missing = ground_map_missing || id != 0u;
+    return 0.f;
+  }
+  return hit_texture_views[NonUniformResourceIndex(entry.descriptor)].Load(int3(texel, 0));
+}
+
+float2 GroundInputs::Size(uint map) {
+  const uint id = MaterialTexture(GroundMap(map), 0.f);
+  const uint size = hit_texture_table[IS_HIT_TEXTURE(id) ? id : HIT_TEXTURE_NONE].size;
+  return max(float2(size & 0xFFFFu, size >> 16u), 1.f);
+}
+
+float4 GroundInputs::SampleSum(uint sum, float3 place) {
+  if (sum == 0u) return hit_ground_sums[0].SampleLevel(mask_clamp, place, 0.f);
+  if (sum == 1u) return hit_ground_sums[1].SampleLevel(mask_clamp, place, 0.f);
+  return hit_ground_sums[2].SampleLevel(mask_clamp, place, 0.f);
+}
+
+float4 GroundInputs::Level(uint level) { return asfloat(hit_ground[GROUND_LEVELS + level]); }
+
+// The campaign's fog of war at a hit (rt_shroud.hlsli): clamped, where the join's other maps wrap. In sight until the card has the map.
+float HitShroud(float2 uv) {
+  const uint id = MaterialTexture(GroundMap(TERRAIN_MAP_SHROUD), 0.f);
+  uint descriptor;
+  float2 size;
+  uint mips;
+  float own_level;
+  bool held = false;
+  if (IS_HIT_TEXTURE(id)) held = HeldHitTexture(id, descriptor, size, mips, own_level);
+  return held ? hit_texture_views[NonUniformResourceIndex(descriptor)].SampleLevel(mask_clamp, uv, 0.f).x : 1.f;
+}
+float GroundInputs::ShroudSight(float2 uv) { return HitShroud(uv); }
+float HitInputs::ShroudSight(float2 uv) { return HitShroud(uv); }
+
+// `map`'s texture at an array's slice: its number, 0 (the game binds none) or MATERIAL_TEXTURE_NUMBER (the card has no copy).
+uint HitInputs::Texture(uint map, float slice) { return MaterialTexture(hit_materials[material].textures[map], slice); }
+
+float4 HitInputs::BlendScale(uint index) { return (blend != 0u) ? hit_blends[blend - 1u].scales[index] : 0.f; }
+float4 HitInputs::BlendConstant(uint index) { return (blend != 0u) ? hit_blends[blend - 1u].constants[index] : 0.f; }
+
+float4 HitInputs::Sample(uint map, float3 place, float unit_level) {
+  const uint id = Texture(map, place.z);
+  uint descriptor;
+  float2 size;
+  uint mips;
+  float own_level;
+  bool held = false;
+  if (IS_HIT_TEXTURE(id)) held = HeldHitTexture(id, descriptor, size, mips, own_level);
+  if (!held) return MaterialMissing(map, id != 0u, stand_in);
+  // A decal's slice has a texture of its own, and the add-on relates the first alone to the colour texture ReadHitMaterial counts.
+  if (map == MATERIAL_MAP_DECAL_DIFFUSES || map == MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);
+  const uint word = hit_materials[material].textures[map];
+  const float level = max(own_level + MaterialLimitLevel(unit_level, size, mips), 0.f);
+  const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(descriptor)];
+#if defined(OPACITY_MICROMAPS)
+  // The game's own sampler by its number, one read for all of them, as a mask's (rt_scene.hlsli AlphaPasses) [NV: RTX Remix a437ee8
+  // common_bindings.slangh:57, opaque_surface_material_interaction.slangh:324; falcor2 897e642 texture_manager.slang:118-124].
+  const SamplerState own = SamplerDescriptorHeap[NonUniformResourceIndex(MaterialSampler(word))];
+  return view.SampleLevel(own, place.xy, level);
+#else
+  const uint2 address = uint2(word >> MATERIAL_ADDRESS_SHIFT, word >> (MATERIAL_ADDRESS_SHIFT + 2u)) & 3u;
+  float2 uv = place.xy;
+  float4 texel;
+  SAMPLE_ADDRESSED(texel, view, address, uv, level)
+  return texel;
+#endif
+}
+
+#if defined(HIT_DECODED)
+static MaterialDecoded hit_decoded;  // rt_hit_decoded.hlsl reads it
+#endif
+
+struct HitMaterial {
+  bool there;  // false: a surface that has none (water, soldiers and animals, swaying plants, what the add-on could not send, ground without its join): HitColour's colour, the triangle's normal
+  uint kind;   // MATERIAL_KIND_*
+  float alpha;
+  float fade;
+  MaterialSurface surface;
+  MaterialNormals normals;
+};
+
+// Whether the scene that is traced is the one this trace's entries are of: a place in last frame's TLAS is another thing's here.
+bool HitSceneIsNow() {
+#if defined(PT_LAST_SCENE_BUILD)
+  if (pt_asks_last) return false;
+#endif
+  return true;
+}
+
+// The entry of the thing that was hit and its surface (entry.surface 0: none), and its triangle: a still mesh's in hit_corners; of what is
+// captured as drawn, whose surface has instance_corners, its first corner in hit_moving_values.
+void ReadHitEntry(uint instance_index, uint record_index, uint primitive, out HitEntry entry, out HitSurface surface, out uint triangle_place) {
+  entry = (HitEntry)0;
+  surface = (HitSurface)0;
+  triangle_place = 0u;
+  [branch] if (HitSceneIsNow()) {
+    const uint4 record = records[record_index];
+    [branch] if (((record.z >> 16) & RECORD_ENTRY) != 0u) {
+      // Its record may be a cluster's, which starts anywhere in the draw: the vertex says the corner.
+      const uint2 word = hit_words[record_index];
+      surface = hit_surfaces[word.x];
+      const uint corner = position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) + primitive * 3u - surface.first_vertex;
+      entry = hit_entries[word.y + corner / max(surface.instance_corners, 1u)];
+      triangle_place = surface.first_value + corner;
+    } else {
+      const uint first = hit_frame[0].entries_first;
+      [branch] if (first != HIT_NO_ENTRIES) {
+        const uint at = first + instance_index;
+        entry = hit_entries[at];
+        triangle_place = record.y + primitive;
+        if (entry.surface == HIT_SURFACE_BESIDE) {
+          surface = hit_own_surfaces[at];
+        } else if (entry.surface != 0u) {
+          surface = hit_surfaces[entry.surface];
+        }
+      }
+    }
+  }
+}
+
+// The hit's place on the mesh. The corners' words lie as the mesh's layout says, whatever the material (the floor lies on any).
+MaterialPoint ReadHitPoint(HitEntry entry, HitSurface surface, uint triangle_place, uint words_kind, float2 barycentrics, float3x3 object_to_world, float3 place, out MaterialWords words) {
+  HitCorners corners = (HitCorners)0;
+  [branch] if (surface.instance_corners != 0u) {
+    for (uint corner = 0u; corner < 3u; ++corner) {
+      const HitCorner values = hit_moving_values[triangle_place + corner];
+      corners.words[2u * corner] = values.low;
+      corners.words[(2u * corner) + 1u] = values.high;
+    }
+  } else {
+    corners = hit_corners[triangle_place];
+  }
+  words = (MaterialWords)0;  // whole before its loop: dxc carries an unset one around the paths' vertex loop
+  for (uint i = 0u; i < 3u; ++i) {
+    words.low[i] = corners.words[2u * i];
+    words.high[i] = corners.words[(2u * i) + 1u];
+    words.rows[i] = entry.rows[i];
+  }
+  words.instance = entry.instance;
+  words.placement = object_to_world;
+  return MaterialUnpack(words_kind, words, float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);
+}
+
+// `normal`, a MaterialPoint's, as the thing is placed. The game leaves a campaign tree's as the mesh has it and lights with that
+// (rt_capture_campaign_tree.vs_4_0.hlsl): here by the rows that place its shape [NV: RTXDI FullSample SceneGeometry.hlsli:115].
+float3 PlacedNormal(uint words_kind, HitEntry entry, float3 normal) {
+  if (words_kind == MATERIAL_KIND_CAMPAIGN_TREE) {
+    normal = mul(float3x3(asfloat(entry.instance[0].xyz), asfloat(entry.instance[1].xyz), asfloat(entry.instance[2].xyz)), normal);
+  }
+  return normal;
+}
+
+// A surface without a material of the game's.
+void TakeHitColour(SurfacePoint surface_point, inout HitMaterial result) {
+  result.surface.base_colour = HitColour(surface_point.position, surface_point.face_normal);
+  result.surface.diffuse = result.surface.base_colour;
+  result.surface.roughness = 1.f;
+}
+
+// Of a triangle hit: a trace's `query` (SurfaceHit or RayQuery) committed it, `surface_point` is HitSurfacePoint's there, `ray` the direction it
+// was met from, `cone` the path's there (ConeReaches).
+#define READ_HIT_MATERIAL(query, surface_point, ray, cone)                                                                              \
+  ReadHitMaterial((query).CommittedInstanceIndex(), (query).CommittedInstanceID() + (query).CommittedGeometryIndex(),                     \
+                  (query).CommittedPrimitiveIndex(), (query).CommittedTriangleBarycentrics(), (float3x3)(query).CommittedObjectToWorld3x4(), \
+                  (surface_point), (ray), (cone).width)
+
+HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primitive, float2 barycentrics, float3x3 object_to_world, SurfacePoint surface_point,
+                            float3 ray, float cone_width) {
+  HitMaterial result = (HitMaterial)0;
+  result.normals.face = surface_point.face_normal;
+  result.normals.shading = surface_point.face_normal;
+  result.fade = 1.f;
+  result.alpha = 1.f;
+  const HitFrame frame = hit_frame[0];
+#if defined(SHARC_UPDATE)
+  // The cache's training reads a level coarser [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:59].
+  const float bias = frame.level_bias + 1.f;
+#else
+  const float bias = frame.level_bias;
+#endif
+  const float3 place = GlobalPlace(surface_point.position);
+
+  // The ground, by its record's mark: it has no surface, its material is the game's own join of the sums drawn from above [NV: dxvk-remix
+  // a437ee8 rtx_terrain_baker.cpp:276-560], the bed of the sea its own texture. Without the game's join in this frame, or with a map that
+  // is not on the card: a surface without a material, as below. A rock has a surface, whose three targets add to those sums before the join.
+  const uint record_flags = SCENE_RECORD(record_index).z >> 16;
+  const uint2 ground = hit_ground[GROUND_FRAME].xy;
+  const bool on_ground = HitSceneIsNow() && ground.x != 0u && (record_flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND;
+  TerrainSums rock = (TerrainSums)0;
+  uint rock_blends = 0u;
+  HitEntry entry = (HitEntry)0;
+  HitSurface surface = (HitSurface)0;
+  uint triangle_place = 0u;
+  [branch] if (!on_ground) ReadHitEntry(instance_index, record_index, primitive, entry, surface, triangle_place);
+  // A rock with a depth draw and no material draw, as far out on the campaign map: the game's join colours it as ground.
+  const bool bare_rock = surface.layout == 0u && surface.rock_blends == TERRAIN_BLENDS_UNKNOWN && ground.x != 0u;
+  const bool ground_alone = on_ground || bare_rock;
+  // The side that is its front: the ground's upper one; of a rock, a closed body, the side that a ray meets, also where it overhangs.
+  float3 front = (on_ground && surface_point.face_normal.y < 0.f) ? -surface_point.face_normal : surface_point.face_normal;
+  [branch] if (!ground_alone) {
+    const uint form = hit_materials[surface.material].form;
+    const uint kind = form & MATERIAL_KIND;
+    // Asked before the decode: form 0 decodes too, it is the floor's. rt_material_inputs.hpp Layout NONE: water, decals and particles; grass
+    // without its instance's words has no size to take out of its normal; a rock without the game's join in this frame.
+    result.there = entry.surface != 0u && surface.layout != 0u && surface.layout < HIT_LAYOUTS
+                   && (kind != MATERIAL_KIND_GRASS || asfloat(entry.instance[0].y) != 0.f) && (kind != MATERIAL_KIND_ROCK || ground.x != 0u);
+    [branch] if (!result.there) {
+      TakeHitColour(surface_point, result);
+      return result;
+    }
+    result.kind = kind;
+
+    const uint words_kind = HIT_LAYOUT_KINDS[surface.layout];
+    MaterialWords words;
+    MaterialPoint hit = ReadHitPoint(entry, surface, triangle_place, words_kind, barycentrics, object_to_world, place, words);
+
+    // One level for all textures of the material, by the cone against the flat triangle.
+    float3 positions_there[3];
+    TriangleCorners(record_index, primitive, positions_there[0], positions_there[1], positions_there[2]);
+    const bool halves = words_kind == MATERIAL_KIND_BRANCH || words_kind == MATERIAL_KIND_LEAF;
+    float4 uvs[3] = (float4[3])0;  // whole before its loop, as in ReadHitPoint
+    uint i;
+    for (i = 0u; i < 3u; ++i) uvs[i] = halves ? float4(MaterialHalves(words.low[i].x), MaterialHalves(words.high[i].w)) : asfloat(words.low[i]);
+    const float3 edges[2] = {mul(object_to_world, positions_there[1] - positions_there[0]), mul(object_to_world, positions_there[2] - positions_there[0])};
+    const float2 first_uvs[2] = {uvs[1].xy - uvs[0].xy, uvs[2].xy - uvs[0].xy};
+    const float2 second_uvs[2] = {uvs[1].zw - uvs[0].zw, uvs[2].zw - uvs[0].zw};
+    const float2 grounds[2] = {edges[0].xz, edges[1].xz};
+    hit.level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, first_uvs, bias);
+    if ((form & MATERIAL_TILED_DIRT) != 0u) hit.second_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, second_uvs, bias);
+    hit.world_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, grounds, bias);
+
+    HitInputs inputs;
+    inputs.material = surface.material;
+    inputs.blend = surface.blend;
+    inputs.stand_in = 0.f;
+    // The colour texture's read is counted once a hit; the add-on has related the material's others to it [NV: Remix a437ee8
+    // opaque_surface_material_interaction.slangh:788, :484-497]. A blend of textures has none: its first layer that is there, as
+    // rt_material_table.hpp MaterialOf relates them.
+    uint colour_map = MATERIAL_MAP_DIFFUSE;
+    if (kind == MATERIAL_KIND_BLEND) {
+      colour_map = MATERIAL_MAP_BLEND_0;
+      for (i = 0u; i < 7u && !IS_HIT_TEXTURE(inputs.Texture(colour_map, 0.f)); ++i) ++colour_map;
+    }
+    const uint colour_id = inputs.Texture(colour_map, 0.f);
+    if (IS_HIT_TEXTURE(colour_id)) CountHitTexture(colour_id, hit.level);
+    // Its stand-in is looked up only where a map that takes it is not on the card.
+    static const uint STANDS_IN[3] = {MATERIAL_MAP_DIFFUSE, MATERIAL_MAP_BURNT, MATERIAL_MAP_FAR_DIFFUSE};
+    bool missing = false;
+    bool has_own_colour = true;
+    for (i = 0u; i < 3u; ++i) {
+      const uint id = inputs.Texture(STANDS_IN[i], 0.f);
+      missing = missing || (id != 0u && (id == MATERIAL_TEXTURE_NUMBER || hit_texture_table[id].mips == 0u));
+      if (i == 0u) has_own_colour = !missing;
+    }
+    [branch] if (missing) inputs.stand_in = HitAlbedo(surface_point.position, surface_point.face_normal);
+
+    MaterialFrame now;
+    now.camera = frame.camera;
+    now.time = frame.time;
+    now.wind = frame.wind;
+    now.snow = frame.snow;
+    now.rain = frame.weather == 1u;
+    now.rain_gloss = frame.rain_gloss;
+    now.rain_specular = frame.rain_specular;
+    now.grass_fade = frame.grass_fade;
+    // By the join's numbers: without one in this frame they are an older frame's. HitAlbedo's colour is the picture's, with the fog of war in it.
+    now.shroud = (Shroud)0;
+    if ((form & MATERIAL_SHROUD) != 0u && ground.x != 0u && has_own_colour) now.shroud = ReadShroud((GroundInputs)0);
+    const MaterialDecoded decoded = MaterialDecode(inputs, form, HitMaterialDraw(surface, form), now, hit);
+#if defined(HIT_DECODED)
+    hit_decoded = decoded;
+#endif
+    [branch] if (kind != MATERIAL_KIND_ROCK) {
+      result.alpha = decoded.alpha;
+      result.fade = decoded.fade;
+      result.surface = MaterialSurfaceOf(form, decoded);
+      result.normals = MaterialTurnNormals(surface_point.face_normal, PlacedNormal(words_kind, entry, hit.normal), decoded.normal, ray);
+      return result;
+    }
+    // What the game's writer (17F0F5DC, The Dawnless Days' 41741DC5) puts into the sums: ten times its reflectance as the weight, which its
+    // normal does not have.
+    const float weight = 10.f * decoded.reflectance;
+    rock.colour = float4(weight * decoded.colour, weight);
+    rock.normal = float4(decoded.normal, weight);
+    rock_blends = surface.rock_blends;
+    front = hit.normal;
+  }
+
+  const GroundInputs ground_inputs = (GroundInputs)0;
+  TerrainHit ground_hit;
+  ground_hit.world = place;
+  // MaterialUnitLevel's, in metres of the map: the ground's textures lie over x and z, so a triangle's area in them is |y| of its normal
+  // times its own [NV: RTXPT TexLODHelpers.hlsli:114-160].
+  ground_hit.footprint = abs(cone_width) * exp2(bias) * sqrt(abs(surface_point.face_normal.y) / max(abs(dot(ray, surface_point.face_normal)), 1e-6f));
+  ground_map_missing = false;
+  bool joined = true;
+  TerrainMaterial terrain = (TerrainMaterial)0;
+  [branch] if (on_ground && (record_flags & RECORD_SEA_FLOOR) != 0u) {
+    joined = ReadTerrainSeaFloor(ground_inputs, ground_hit, terrain);
+  } else {
+    TerrainSums sums = AddTerrainGlobalLayer(ground_inputs, ground_hit, ground.y, ReadTerrainSums(ground_inputs, place.xz));
+    if (!ground_alone) sums = AddTerrainTargets(sums, rock, rock_blends);
+    terrain = JoinTerrain(ground_inputs, ground.x - 1u, sums, ground_hit);
+  }
+  result.there = joined && !ground_map_missing;
+  [branch] if (!result.there) {
+    TakeHitColour(surface_point, result);
+    return result;
+  }
+  result.surface = MaterialConvert(terrain.colour, terrain.reflectance * terrain.specular, terrain.gloss);
+  result.normals = MaterialTurnNormals(surface_point.face_normal, front, terrain.normal, ray);
+#if defined(HIT_DECODED)
+  hit_decoded = (MaterialDecoded)0;
+  hit_decoded.colour = terrain.colour;
+  hit_decoded.alpha = 1.f;
+  hit_decoded.normal = terrain.normal;
+  hit_decoded.gloss = terrain.gloss;
+  hit_decoded.specular = terrain.specular;
+  hit_decoded.reflectance = terrain.reflectance;
+  hit_decoded.fade = 1.f;
+#endif
+  return result;
+}
+
+#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HITS_HLSLI_

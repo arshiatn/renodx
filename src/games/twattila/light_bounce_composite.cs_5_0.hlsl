@@ -13,6 +13,9 @@
 // lighting model by stencil, where RTXPT's G-buffer holds a material id for every pixel.]
 static float run_diffuse_rule = 0.f;  // the pixel's draw's
 #define BOUNCE_DIFFUSE_RULE(texel) run_diffuse_rule
+#define BOUNCE_OVERLAY BOUNCE_OVERLAY_ATTILA
+static float run_overlay_read = 0.f;  // the pixel's draw's
+#define BOUNCE_OVERLAY_READ run_overlay_read
 #define main BounceApply
 #define LIGHT_BOUNCE_RESOLVED
 #include "./light_bounce_apply.ps_5_0.hlsl"
@@ -29,7 +32,7 @@ cbuffer light_bounce_run : register(b13) {
   RunEntry run_entries[8];
   uint run_entry_count;
   uint2 run_view_size;
-  uint run_padding;
+  uint run_overlay_entries;  // a bit an entry whose draw has the painted overlay (light_bounce_overlay.hlsli)
 }
 
 Texture2D<uint> material_id : register(t40);
@@ -59,6 +62,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     [branch]
     if (!RunEntryPasses(run_entries[index], material)) continue;
     run_diffuse_rule = run_entries[index].diffuse_rule;
+    run_overlay_read = ((run_overlay_entries >> index) & 1u) != 0u ? LB.last_steps : 0.f;
     float4 added;
     BounceApply(float4(float2(id.xy) + 0.5f, 0.f, 1.f), added);
     u_light[id.xy] = float4(max(u_light[id.xy].rgb, 0.f) + added.rgb, 1.f);

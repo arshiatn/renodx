@@ -61,6 +61,7 @@ float KeptAmbient(uint2 pixel, float3 world, float ambient_now) {
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   if (id.x >= width || id.y >= height) return;
   const float4 position = positions[id.xy];
   // Soft sun shadows: one ray toward a point of the sun's disk, under Ray Reconstruction (it denoises them) or with NRD's SIGMA,

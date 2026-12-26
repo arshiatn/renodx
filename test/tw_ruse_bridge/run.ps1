@@ -12,10 +12,11 @@
 # -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
 # -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
 # with its planted faults, no helper: seconds under a shared ticket. -Sprites: the sprites under the rays' light
-# (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise. -Fault: the test built over the add-on's headers with one line
-# broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
-# back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6;
-# swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise. -Fences: GPU Sync's hand-overs (fences.cpp), likewise.
+# -Camera: the rays' and the replay's camera (camera.cpp), numbers alone, no GPU. -Fault: the test built over the add-on's headers with one line
+# broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera, starts, flag: likewise, 12, 5, 12 and 12; binding, row, register: with -Light, h;
+# back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6; held: likewise, after the reset;
+# swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d; rounded, hoard, half: with -Camera, 15a and 15c, 15b, 15d; refused: with -Fences, 16e). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -34,7 +35,9 @@ param(
   [switch]$Light,
   [switch]$Sprites,
   [switch]$Motion,
-  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost')][string]$Fault = '',
+  [switch]$Fences,
+  [switch]$Camera,
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost', 'rounded', 'hoard', 'half', 'held', 'starts', 'flag', 'refused')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -108,14 +111,18 @@ if ($Options) { $tests = @(, @('option_ini.cpp', 'ruse_option_ini.exe')) }
 if ($Light) { $tests = @(, @('bounce_sum.cpp', 'ruse_bounce_sum.exe')) }
 if ($Sprites) { $tests = @(, @('sprites.cpp', 'ruse_sprites.exe')) }
 if ($Motion) { $tests = @(, @('motion.cpp', 'ruse_motion.exe')) }
+if ($Fences) { $tests = @(, @('fences.cpp', 'ruse_fences.exe')) }
+if ($Camera) { $tests = @(, @('camera.cpp', 'ruse_camera.exe')) }
 $suffix = ''
 $faultInclude = @()
 if ($Fault) {
   $suffix = "_$Fault"
   $tests = @(, $(switch ($Fault) {
-        { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera', 'basic' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
+        { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera', 'basic', 'starts', 'flag' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
         { $_ -in 'binding', 'row', 'register' } { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }
         { $_ -in 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost' } { @('motion.cpp', "ruse_motion_$Fault.exe") }
+        { $_ -in 'rounded', 'hoard', 'half' } { @('camera.cpp', "ruse_camera_$Fault.exe") }
+        'refused' { @('fences.cpp', 'ruse_fences_refused.exe') }
         default { @('sprites.cpp', "ruse_sprites_$Fault.exe") }
       }))
 }
@@ -142,7 +149,13 @@ if ($Fault -and -not $RunOnly) {
     'raster' { 'bridge::JitteredRows(camera.scene_rows, bridge::DrawnJitter())', 'camera.scene_rows' }
     'bones' { 'const float* matrix = matrix_of(draw, constants);', 'const float* matrix = draw.skinned ? constants.data() + draw.constants : matrix_of(draw, constants);' }
     'ghost' { 'if (draw.identity != 0 && past_of_identity.try_emplace(draw.identity, pasts.size()).second) {', "if (draw.identity != 0) {`n      past_of_identity.try_emplace(draw.identity, pasts.size());" }
-    'inverse' { 'state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, inverse) &&', 'false &&' }
+    { $_ -in 'inverse', 'rounded' } { 'state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, *inverse) &&', 'false &&' }
+    'held' { "  if (host != nullptr) {`n    CloseSpriteLayers(host);", "  if (false) {`n    CloseSpriteLayers(host);" }
+    'hoard' { '(placement.frame == placement.made_frame ? PLACE_STILL_FRAMES : PLACE_RELEASE_FRAMES)', 'PLACE_RELEASE_FRAMES' }
+    'half' { ' - (shift[0] * values[0]) - (shift[1] * values[1])', '' }
+    'starts' { 'camera.pixel_offsets = bridge::PixelOffsets(inverse, eye, shift);', '' }
+    'flag' { '? POSITIONS_FROM_EYE :', '? 0u :' }
+    'refused' { "    StopGpuSync(host, context, refused);`n  }`n  WaitHost(host);", "  }`n  WaitHost(host);" }
     'game_rows' { 'rows_frame != UINT32_MAX && rows_frame + 1 == state.frame &&', 'false &&' }
     'other_camera' { '<= 0.01)) return false;', '<= 1e30)) return false;' }
     'lost' { 'state.motion_objects = {};', 'state.motion_objects = {.failed = state.motion_objects.failed};' }
@@ -172,13 +185,16 @@ if ($Fault -and -not $RunOnly) {
     'camera' { '(camera_frame == state.frame ? 0 : ', '(false ? 0 : ' }
   }
   $faultRoot = Join-Path $testBuild "fault_$Fault"
-  New-Item -ItemType Directory -Force -Path (Join-Path $faultRoot 'src\games\ruse') | Out-Null
+  $headers = @('ruse\ray_tracing.hpp', 'ruse\bridge.hpp', 'ruse\bridge_replay.hpp')
+  if ($Fault -eq 'flag') { $headers += 'twattila\rt_core.hpp' }  # of the shared headers R.U.S.E. takes, no other includes it
   $places = 0
-  foreach ($header in 'ray_tracing.hpp', 'bridge.hpp', 'bridge_replay.hpp') {
-    $source = [System.IO.File]::ReadAllText((Join-Path $repairRoot "src\games\ruse\$header")).Replace("`r`n", "`n")
+  foreach ($header in $headers) {
+    $game = Split-Path $header
+    New-Item -ItemType Directory -Force -Path (Join-Path $faultRoot "src\games\$game") | Out-Null
+    $source = [System.IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$header")).Replace("`r`n", "`n")
     $places += $source.Split([string[]]@($from), [System.StringSplitOptions]::None).Count - 1
-    $source = $source.Replace($from, $to).Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/').Replace('#include "./', '#include "src/games/ruse/')
-    [System.IO.File]::WriteAllText((Join-Path $faultRoot "src\games\ruse\$header"), $source)
+    $source = $source.Replace($from, $to).Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/').Replace('#include "./', "#include `"src/games/$game/")
+    [System.IO.File]::WriteAllText((Join-Path $faultRoot "src\games\$header"), $source)
   }
   if ($places -ne 1) { throw "The planted fault's line is in the add-on's headers $places times, not once: $from" }
   $faultInclude = @('/I', $faultRoot)
@@ -193,6 +209,20 @@ if ($CompileOnly) { return }
 if ($Options) {
   & (Join-Path $testBuild 'ruse_option_ini.exe') $testBuild
   if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. Option.ini test failed' }
+  return
+}
+
+if ($Camera) {
+  & (Join-Path $testBuild "ruse_camera$suffix.exe")
+  if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. camera test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  return
+}
+
+if ($Fences) {
+  Invoke-GpuJob 'tw_ruse_bridge GPU Sync hand-overs (seconds)' shared {
+    & (Join-Path $testBuild "ruse_fences$suffix.exe")
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. GPU Sync test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  } -NeedVramGb 1.5 -NeedRamGb 1
   return
 }
 
@@ -267,13 +297,17 @@ if (-not $helperGiven -and (Test-Path -LiteralPath $staleHelper)) {
   "No helper in $Helper`: the older copy beside the test removed (H2 skipped)."
   Remove-Item -LiteralPath $staleHelper -Force
 }
-foreach ($file in Get-ChildItem -LiteralPath $Helper -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.dll' }) {
-  $there = Get-Item -LiteralPath (Join-Path $testBuild $file.Name) -ErrorAction SilentlyContinue
-  if ($there -and $there.Length -eq $file.Length -and $there.LastWriteTimeUtc -eq $file.LastWriteTimeUtc) { continue }  # the last run's copy
-  Copy-Item -LiteralPath $file.FullName -Destination $testBuild -Force
+# D3D12: the Agility SDK's folder, which the helper looks for beside itself.
+foreach ($folder in '.', 'D3D12') {
+  $target = Join-Path $testBuild $folder
+  foreach ($file in Get-ChildItem -LiteralPath (Join-Path $Helper $folder) -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.dll' }) {
+    $there = Get-Item -LiteralPath (Join-Path $target $file.Name) -ErrorAction SilentlyContinue
+    # The last run's copy: its helper may still be closing and hold the file.
+    if ($there -and $there.Length -eq $file.Length -and $there.LastWriteTimeUtc -eq $file.LastWriteTimeUtc) { continue }
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+  }
 }
-# The Agility SDK's folder, which the helper looks for beside itself.
-if (Test-Path -LiteralPath (Join-Path $Helper 'D3D12')) { Copy-Item -LiteralPath (Join-Path $Helper 'D3D12') -Destination $testBuild -Recurse -Force }
 if (Test-Path -LiteralPath (Join-Path $testBuild 'renodx-tw-dlaa64.exe')) {
   foreach ($name in 'nvngx_dlss.dll', 'nvngx_dlssd.dll', 'nvngx_dlssg.dll', 'sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll') {
     if (-not (Test-Path -LiteralPath (Join-Path $Helper $name))) { Copy-Item -LiteralPath (Join-Path $Ngx $name) -Destination $testBuild -Force }

@@ -10,11 +10,19 @@
 // - R1 The game's reflection pass (OnReflectionDraw), rays' AO in, neither reflections nor specular occlusion traced: the
 //   traced AO at t46; R2 every other cell: nothing there; R3 with the specular occlusion traced: that at t46, not the AO; R4
 //   nothing at t46 after the pass.
+// - T4 GT-VBAO in the game's target, no ray row on: as T1 (its Game's Look: as T2). R5 its picture at t46, in the game's pass of one
+//   sample and of the game's MSAA; R6 the rays' AO at the sun draws alone (the in-game SSAO off): the traced AO at t46.
+// - R7 The reflection pass with NVIDIA's reflections in the march's place (ssr_nvidia.hpp took the draw), at full and at half size:
+//   nothing at t46, neither the rays' AO nor GT-VBAO: the pass's own factor carries it to the game's second blur
+//   (DeferredLightingCombine.hlsl:82-87's order). CONTROL: the same cells with that row off: the AO at t46.
+// - T5 The game's device goes: the torches' texel and its sampler go with it, and no hold on the device stays.
 // - B1 AmbientDenoisedElsewhere (the game's blurs left out) exactly with Ray Reconstruction, with NRD that ran, and at Half
 //   Resolution that ran, over Rate x Denoiser x the helper's word; never with the row off. B2 at Half Resolution or
 //   with NRD, without rays (no trace this frame or the last): the blurs stay.
 // tests.exe <the game's dumped csos folder>. -DTEST_OLD_CODE: over a source tree from before the fix (T1, R1 and B1's Half
-// cells must fail there).
+// cells must fail there). -DTEST_BEFORE_DRAWN_AO: over the tree just before GT-VBAO got the form (b747092ed): 10 lines must fail
+// there, no other: T1's GT-VBAO cell, R5 (3), R6, R7 with the rays' AO in the AO pass (2), R7's CONTROL with GT-VBAO (2) and at the sun
+// draws (1).
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -164,7 +172,8 @@ int main(int argc, char** argv) {
   const Flat traced_ao = flat(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, 0.5f);
   const Flat traced_specular = flat(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, 0.75f);
   const Flat output = flat(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, 0.f);
-  REQUIRE(game_ao.rtv && traced_ao.rtv && traced_specular.rtv && output.rtv);
+  const Flat drawn_ao = flat(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT, GAME_AO);  // the AO pass's target with GT-VBAO in it
+  REQUIRE(game_ao.rtv && traced_ao.rtv && traced_specular.rtv && output.rtv && drawn_ao.rtv);
   ComPtr<ID3D11SamplerState> border;
   const D3D11_SAMPLER_DESC border_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_BORDER,
                                           .AddressV = D3D11_TEXTURE_ADDRESS_BORDER, .AddressW = D3D11_TEXTURE_ADDRESS_BORDER,
@@ -215,21 +224,38 @@ int main(int argc, char** argv) {
     bool row = true;
     bool specular = false;
     bool half_size = false;
+    bool drawn = false;     // GT-VBAO this frame, no ray row on
+    bool at_sun = false;    // the rays' AO at the sun draws alone
+    bool multisampled = false;
   };
   const auto begin = [&](const Cell& cell) {
-    core::Settings settings = {.sun_shadows = true, .ambient_occlusion = cell.row};
+    core::Settings settings = {.sun_shadows = !cell.drawn, .ambient_occlusion = cell.row};
     settings.specular_occlusion = cell.specular;
 #if !defined(TEST_OLD_CODE)
     settings.ambient_indirect_alone = cell.nvidia;
 #endif
     core::Update(settings);
+    {
+      auto& pass = twattila::ao_pass::internal::runtime;
+      const std::unique_lock pass_lock(pass.mutex);
+      pass.bitmask = cell.drawn;
+      pass.ours_frame = (cell.drawn ? pass.frame : UINT64_MAX);
+      pass.ao_target = (cell.drawn ? drawn_ao.texture : nullptr);
+    }
     const std::unique_lock lock(runtime.mutex);
+    if (cell.drawn) {
+      // As a player without rays: no device of theirs, nothing traced.
+      runtime.objects = {};
+      runtime.traced_frame = UINT64_MAX;
+      return true;
+    }
     core::internal::PrepareDevice(device.Get());
     bridge.rt_ambient.srv = traced_ao.srv;
     bridge.rt_ambient.texture = traced_ao.texture;
     runtime.traced_frame = runtime.frame;
     runtime.traced_size = {WIDTH, HEIGHT};
     if (cell.row && cell.ambient_in) runtime.ambient_frame = runtime.frame;
+    if (cell.at_sun) runtime.combined_frame = runtime.frame;
     return static_cast<bool>(runtime.objects.device);
   };
   const auto view_of = [&](const Cell& cell) {
@@ -237,15 +263,17 @@ int main(int argc, char** argv) {
     const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(cell.main_view ? WIDTH / part : 1024), .Height = static_cast<float>(cell.main_view ? HEIGHT / part : 1024), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
   };
-  const std::array<Cell, 5> cells = {{
+  const std::array<Cell, 7> cells = {{
       {.name = "NVIDIA's"},
+      {.name = "NVIDIA's, GT-VBAO without rays", .ambient_in = false, .row = false, .drawn = true},
+      {.name = "Game's Look, GT-VBAO without rays", .nvidia = false, .ambient_in = false, .row = false, .drawn = true},
       {.name = "Game's Look", .nvidia = false},
       {.name = "no rays' AO in the target this frame", .ambient_in = false},
       {.name = "another view", .main_view = false},
       {.name = "the rays' AO off", .row = false},
   }};
   for (const Cell& cell : cells) {
-    const bool open = &cell == &cells.front();
+    const bool open = &cell == &cells.front() || (cell.drawn && cell.nvidia);
     REQUIRE(begin(cell));
     context->ClearState();
     view_of(cell);
@@ -295,8 +323,13 @@ int main(int argc, char** argv) {
   }
 
   // The reflection pass.
-  const std::array<Cell, 7> passes = {{
+  const std::array<Cell, 12> passes = {{
       {.name = "NVIDIA's"},
+      {.name = "NVIDIA's, GT-VBAO without rays", .ambient_in = false, .row = false, .drawn = true},
+      {.name = "NVIDIA's, GT-VBAO without rays, the pass at half size", .ambient_in = false, .row = false, .half_size = true, .drawn = true},
+      {.name = "NVIDIA's, GT-VBAO under the game's MSAA", .ambient_in = false, .row = false, .drawn = true, .multisampled = true},
+      {.name = "Game's Look, GT-VBAO without rays", .nvidia = false, .ambient_in = false, .row = false, .drawn = true},
+      {.name = "NVIDIA's, the rays' AO at the sun draws alone", .ambient_in = false, .at_sun = true},
       {.name = "NVIDIA's, the pass at half size", .half_size = true},
       {.name = "Game's Look", .nvidia = false},
       {.name = "no rays' AO in the target this frame", .ambient_in = false},
@@ -316,13 +349,27 @@ int main(int argc, char** argv) {
       runtime.reflected_frame = runtime.frame;
       runtime.reflected = true;
     }
+#if defined(TEST_OLD_CODE) || defined(TEST_BEFORE_DRAWN_AO)
     core::OnReflectionDraw(&cmd_list);
+#else
+    (cell.multisampled ? core::OnMultisampledReflectionDraw : core::OnReflectionDraw)(&cmd_list);
+#endif
     ComPtr<ID3D11ShaderResourceView> bound;
     context->PSGetShaderResources(46, 1, &bound);
+#if defined(TEST_OLD_CODE) || defined(TEST_BEFORE_DRAWN_AO)
     core::OnReflectionDrawn(&cmd_list);
+#else
+    (cell.multisampled ? core::OnMultisampledReflectionDrawn : core::OnReflectionDrawn)(&cmd_list);
+#endif
     ComPtr<ID3D11ShaderResourceView> after;
     context->PSGetShaderResources(46, 1, &after);
-    if (&cell == &passes.front() || cell.half_size) {
+    if (cell.drawn && cell.nvidia) {
+      ComPtr<ID3D11Resource> resource;
+      if (bound) bound->GetResource(&resource);
+      Judge(resource && resource.Get() == static_cast<ID3D11Resource*>(drawn_ao.texture.Get()), std::format("R5 {}: its picture at t46", cell.name));
+    } else if (cell.at_sun) {
+      Judge(bound == traced_ao.srv, std::format("R6 {}: the traced AO at t46", cell.name));
+    } else if (&cell == &passes.front() || cell.half_size) {
       Judge(bound == traced_ao.srv, std::format("R1 {}: the traced AO at t46", cell.name));
     } else if (cell.specular) {
       Judge(bound == traced_specular.srv, std::format("R3 {}: that at t46", cell.name));
@@ -331,6 +378,65 @@ int main(int argc, char** argv) {
     }
     Judge(!after, std::format("R4 {}: nothing at t46 after the pass", cell.name));
   }
+
+#if !defined(TEST_OLD_CODE)
+  // The same pass with NVIDIA's reflections in the march's place: this frame's chain stands as built.
+  auto& chain = twattila::ssr_nvidia::internal::runtime;
+  // Its row: a bool, or with AMD's reflections beside them the method.
+  const auto choose = [](auto& standing, bool nvidia) {
+    if constexpr (requires { standing.enabled; }) {
+      standing.enabled = nvidia;
+    } else {
+      standing.method = static_cast<decltype(standing.method)>(nvidia ? 1 : 0);
+    }
+  };
+  const D3D11_BUFFER_DESC camera_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  ComPtr<ID3D11Buffer> camera;
+  REQUIRE(SUCCEEDED(device->CreateBuffer(&camera_desc, nullptr, &camera)));
+  // The rays' AO and GT-VBAO, each at full and at half size, and the rays' at the sun draws alone.
+  for (const size_t index : {0u, 6u, 1u, 2u, 5u}) {
+    const Cell& cell = passes[index];
+    for (const bool nvidia : {true, false}) {
+      REQUIRE(begin(cell));
+      context->ClearState();
+      view_of(cell);
+      // The inputs it asks for: normals, material, depth, light, stencil.
+      for (const UINT slot : {0u, 2u, 3u, 6u, 8u}) context->PSSetShaderResources(slot, 1, game_ao.srv.GetAddressOf());
+      context->PSSetConstantBuffers(0, 1, camera.GetAddressOf());
+      context->OMSetRenderTargets(1, output.rtv.GetAddressOf(), nullptr);
+      {
+        const std::unique_lock lock(chain.mutex);
+        choose(chain, nvidia);
+        chain.failed = false;
+        chain.built = true;
+        chain.half_size = cell.half_size;
+        chain.built_depth = game_ao.srv;
+        chain.built_target = output.rtv;
+        chain.drawing = false;
+      }
+      const bool draws = core::PrepareReflectionDraw(&cmd_list, true);
+      const bool taken = chain.drawing;
+      ComPtr<ID3D11ShaderResourceView> bound;
+      context->PSGetShaderResources(46, 1, &bound);
+      core::OnReflectionDrawn(&cmd_list);
+      if (nvidia) {
+        Judge(draws && taken && !bound, std::format("R7 {}, NVIDIA's reflections: they took the draw, nothing at t46", cell.name));
+      } else {
+        ComPtr<ID3D11Resource> resource;
+        if (bound) bound->GetResource(&resource);
+        Judge(draws && !taken && resource && resource.Get() == static_cast<ID3D11Resource*>((cell.drawn ? drawn_ao : traced_ao).texture.Get()),
+              std::format("R7 CONTROL {}, the game's march: the AO at t46", cell.name));
+      }
+    }
+  }
+  {
+    const std::unique_lock lock(chain.mutex);
+    choose(chain, false);
+    chain.built = false;
+    chain.built_depth.Reset();
+    chain.built_target.Reset();
+  }
+#endif
 
   // The denoiser's answer. The helper's word: NRD's AO did not run (or Half fell back).
   static twattila::dlaa_bridge::Shared shared;
@@ -351,6 +457,9 @@ int main(int argc, char** argv) {
             {
               const std::unique_lock lock(runtime.mutex);
               runtime.traced_frame = runtime.frame;
+#if !defined(TEST_OLD_CODE)
+              runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
+#endif
             }
             core::Update(settings);
             const bool expected = reconstructing || (row && !off && (half || nrd));
@@ -388,6 +497,11 @@ int main(int argc, char** argv) {
   Judge(!twattila::dlaa_bridge::AmbientDenoisedElsewhere(), "B3 the second frame without rays: the game's blurs are back");
   bridge.shared = nullptr;
   Judge(wrong == 0, std::format("B1 the game's blurs left out: {} of {} cells off the rule ({} of them Half Resolution alone)", wrong, judged, half_wrong));
+#if !defined(TEST_OLD_CODE) && !defined(TEST_BEFORE_DRAWN_AO)
+  const bool held = runtime.torch_open_device == device && runtime.torch_open && runtime.torch_open_sampler;
+  core::OnDestroyDevice(&device_proxy);
+  Judge(held && !runtime.torch_open_device && !runtime.torch_open && !runtime.torch_open_sampler, "T5 the device goes: nothing of the torches' held on it");
+#endif
   std::printf(failures == 0 ? "AO INDIRECT PASS\n" : "AO INDIRECT: %d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }

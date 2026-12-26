@@ -596,7 +596,7 @@ static void TestBounce() {
   static uint32_t trace_calls = 0;
   static uint32_t kept_asked = 0;
   twattila::light_bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D* prepared, UINT width, UINT height, UINT,
-                                               ID3D11Texture2D* traced, bool traced_kept, bool*) {
+                                               ID3D11Texture2D* traced, bool traced_kept, bool*, const twattila::torch_pair::SunDraw&) {
     ++trace_calls;
     if (traced_kept) ++kept_asked;
     static ComPtr<ID3DDeviceContextState> stub_state;

@@ -8,7 +8,7 @@
 // build\downloads) over our bridge, written from RTXDI FullSample's pass. This software contains source code provided by
 // NVIDIA Corporation.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/SpatialResampling.hlsl:29-80.
-// Not there: the checkerboard and the primary surface replacement ([OURS] 28). As in the temporal pass every thread of a group
+// Not there: the checkerboard. As in the temporal pass every thread of a group
 // goes through to the store: the firefly test's barriers wait for all. With PT_MATCHED (Matched ReSTIR Neighbours) the
 // neighbours are rt_pt_select.hlsl's.
 // PT_NEIGHBOURS_BY_HISTORY: how many neighbours a pixel takes whose history was lost. 1 ships [OURS, the maintainer's word of
@@ -32,6 +32,7 @@
 
 [numthreads(RTXDI_BOILING_FILTER_GROUP_SIZE, RTXDI_BOILING_FILTER_GROUP_SIZE, 1)]
 void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadID) {
+  fade_pixel = pixel;
   RTXDI_PTSpatialResamplingRuntimeParameters parameters = RTXDI_EmptyPTSpatialResamplingRuntimeParameters();
   parameters.pixelPosition = pixel;
   parameters.reservoirPosition = pixel;
@@ -50,10 +51,20 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       parameters, spatial, g_Const.restirPT.hybridShift, g_Const.restirPT.reconnection,
       g_Const.restirPT.reservoirBuffer, g_Const.restirPT.bufferIndices, g_Const.runtime,
       RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_SPATIAL_RESAMPLING_RANDOM_SEED), took_neighbour, user_data);
-  // With several neighbours the last one walked counts, as in NVIDIA's pass.
+  // With several neighbours the last one walked counts, as in NVIDIA's pass: every mirror's draw of a pixel meets the same first surface.
+  // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/SpatialResampling.hlsl:70-73; the rest is the temporal pass's.
+  if (PT_SHINE_ON && took_neighbour) {
+    const bool psr_stands = PtPsrStands(pixel);
+    const bool psr_seen = PT_PSR_ON && reservoir.rcVertexLength > 2u && user_data.psr.recorded;
+    const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
+    if (psr_seen) {
+      PtStorePsr(pixel, surface, user_data.psr, psr_stands);
 #if !defined(MUTANT_DISTANCE_OF_THE_DRAW)
-  if (PT_SHINE_ON && took_neighbour) specular_hit_distance[pixel] = PtMovedDistance(RAB_GetGBufferSurface(int2(pixel), false), reservoir, user_data);
+    } else if (!psr_stands) {
+      specular_hit_distance[pixel] = PtMovedDistance(surface, reservoir, user_data);
 #endif
+    }
+  }
 #if !defined(MUTANT_KEEP_AGE)
   // A neighbour's path is not stagnant here: its age counts the frames this pixel has shown it.
   if (took_neighbour && !g_Const.restirPT.temporalResampling.enableAgeBasedRejection) reservoir.age = 0;

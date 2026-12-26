@@ -65,6 +65,7 @@
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/rays_preset.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../twattila/settings_pages.hpp"
 // RENODX_TW_PROFILE's action: rt_core's Record Ray Tracing Profile (this add-on has no Total War ray-tracing scene).
@@ -181,6 +182,7 @@ void ApplyResetPreset() {
       {"motion_blur_camera", 1.f},
       {"motion_blur_object", 1.f},
       {"depth_of_field", 1.f},
+      {"skin_curve", 0.f},
       {"video_highlights", 0.f},
       {"video_dithering", 1.f},
   });
@@ -197,7 +199,7 @@ void ApplySdrPreset() {
   renodx::utils::settings::UpdateSettings({{"tonemapper", 0.f}});
 }
 
-// The Recommended button; Output Auto takes it once when Windows HDR comes on after a first start without HDR.
+// The Recommended button.
 void ApplyRecommendedPreset() {
   ApplyResetPreset();
   // Recommended (ATN 2026-11-12: PsychoV35, its sliders at their defaults).
@@ -504,6 +506,8 @@ void BuildRuntimeData() {
     renodx::utils::directx::TryNativeFromReShadeProxy(&context);
     if (ray_tracing_installed) rysesonofrome::ray_tracing::RestoreLightingInputs(context);
     rysesonofrome::specular_aa::Restore(context);
+    // Off: its texture of the render size goes.
+    if (specular_anti_aliasing == 0.f) rysesonofrome::specular_aa::Release();
     const bool traced = RaysRun() && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f);
     // Traced: per pixel on the request (CurrentUse(): the last UpdateHelper's, the RR row with DLSS chosen).
     const bool per_pixel =
@@ -526,7 +530,8 @@ void BuildRuntimeData() {
                                                                : power_of_two(traced ? rt_sliders.light_bounce_resolution
                                                                                      : shader_injection.light_bounce_resolution)),
                                            .history = (keeps_history ? 0.95f : 0.f),
-                                           .frame = (temporal ? shader_injection.ssao_frame : 0.f),
+                                           // White noise under Ray Reconstruction (light_bounce_trace.hlsli).
+                                           .frame = (reconstructing ? (-1.f - shader_injection.ssao_frame) : (temporal ? shader_injection.ssao_frame : 0.f)),
                                            // Not under path tracing: its bounces carry the light (RTXPT has no such feedback).
                                            .bounces = ((RaysRun() && rt_sliders.path_tracing != 0.f) ? 0.f : shader_injection.light_bounce_multi),
                                            .checkerboard = ((keeps_history && !traced && shader_injection.light_bounce_checkerboard != 0.f) ? 1.f : 0.f),
@@ -682,7 +687,7 @@ void BuildRuntimeData() {
           .label = "Peak",
           .section = "General",
           .tooltip = "Maximum brightness output in nits.",
-          .min = 400.f,
+          .min = 100.f,
           .max = 10000.f,
           .is_visible = IsHdrOutput,
       },
@@ -728,8 +733,8 @@ void BuildRuntimeData() {
           .label = "Recommended (All Post Processing On)",
           .section = "Presets",
           .group = "preset-line-1",
-          .tooltip = "Recommended look: HDR (PsychoV35), with all vanilla post processing, \n"
-                     "hidden chromatic aberration, sharpening at 0.5, depth of field at 2 and Video AutoHDR at 0.2.\n"
+          .tooltip = "Recommended look: HDR (PsychoV35) with the game's effects kept but weaker: film grain 0.25, motion blur 0.2\n"
+                     "(camera) and 0.5 (objects). Chromatic aberration 0.35, sharpening 0.5, depth of field 2, Video AutoHDR 0.2.\n"
                      "Peak, Paper White, UI brightness, Settings Mode and output are kept.",
           .on_change = []() {
             ApplyResetPreset();
@@ -1060,11 +1065,12 @@ void BuildRuntimeData() {
           .default_value = 0.1f,
           .label = "AO Thickness",
           .section = "Ambient Occlusion",
-          .tooltip = "How thick things are taken to be: thicker shades more behind them (metres).",
+          .tooltip = "How thick things are taken to be: thicker shades more behind them (metres).\n"
+                     "Also for the Light Bounce.",
           .min = 0.01f,
           .max = 1.f,
           .format = "%.2f m",
-          .is_enabled = [] { return shader_injection.ao_method == 1.f; },
+          .is_enabled = [] { return shader_injection.ao_method == 1.f || shader_injection.light_bounce > 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "ssao_quality",
@@ -2131,6 +2137,7 @@ bool BindTarget(reshade::api::device* device, ID3D11DeviceContext* context,
 }
 
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
+  if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   const std::scoped_lock lock(mutex);
   if (data.current.handle != 0u) data.old_buffers.push_back(data.current.handle);
   DestroyView();
@@ -2447,8 +2454,9 @@ void ConfigureAddon() {
           return (output == twattila::output_encoding::SCRGB && !frame_generation) ? twattila::output_encoding::SCRGB : twattila::output_encoding::HDR10;
         },
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyRecommendedPreset,
+        .recommended_preset = &ApplyResetPreset,
         .log_name = "[Ryse]",
+        .preset_off_rows = {{"skin_curve", 0.f}},
     });
     settings.push_back(setting);
   }
@@ -2611,6 +2619,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
   // Ray tracing on at launch: its scene's shaders kept from the start, the Light Bounce's trace through rays. Without the
   // helper nothing could be traced: the scene capture stays out (the game's own lighting, as with the rows off).
   ray_tracing_installed = AnyRays() && !HelperAbsent();
@@ -2619,7 +2628,10 @@ bool AttachAddon() {
     rysesonofrome::particle_counts::SetLightsCallback(rysesonofrome::ray_tracing::OnLights);
     rysesonofrome::ray_tracing::Install();
     rysesonofrome::shadow_skip::Install(&custom_shaders);
-    rysesonofrome::light_bounce::ray_traced_trace = twattila::rt_scene::internal::TraceLightBounce;
+    rysesonofrome::light_bounce::ray_traced_trace = [](ID3D11DeviceContext* context, ID3D11Texture2D* prepared_light, UINT width, UINT height, UINT scale,
+                                                       ID3D11Texture2D* traced, bool traced_kept, bool* held) {
+      return twattila::rt_scene::internal::TraceLightBounce(context, prepared_light, width, height, scale, traced, traced_kept, held);
+    };
     // The Debug View over the tone mapper's output (its RGBA16F target at the render size; rt_core's DrawDebugView).
     const auto debug_view = [](reshade::api::command_list* cmd_list) {
       if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;

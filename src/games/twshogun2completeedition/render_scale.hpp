@@ -14,7 +14,12 @@
 #include <mutex>
 #include <unordered_map>
 
+#include <d3d11.h>
+
 #include <include/reshade.hpp>
+
+#include "../../utils/command_action.hpp"
+#include "../../utils/directx.hpp"
 
 // Render scale (experimental): the 3D image drawn into the top-left render size of the game's display-size targets,
 // for the game's DLSS to upscale (game_dlss.hpp creates and evaluates it with that render subrect). The game's 3D
@@ -53,6 +58,7 @@ struct State {
   std::atomic_bool scaling = false;  // in the 3D span of a frame with a render scale
   std::atomic_bool watching = false;   // in that span with the main view asked for (MainView), at any render scale
   std::atomic_bool main_view = false;  // and its last viewport the main view's (the display size, scaled)
+  bool main_camera = false;  // this frame's uploads had the main view's camera while scaling: it has a 3D image
   uint32_t display[2] = {};
   uint32_t render[2] = {};
   std::unordered_map<uint64_t, float*> mapped;  // camera-sized constant buffers mapped for writing
@@ -125,6 +131,7 @@ inline void BeginFrame(bool scaling, std::array<uint32_t, 2> display, std::array
   state.main_view.store(false);
   state.capturing.store(capture && display[0] != 0);
   state.camera_found = false;
+  state.main_camera = false;
 }
 
 // The game's DLSS evaluation: the 3D span ends.
@@ -134,6 +141,39 @@ inline void EndScaling() {
   internal::state.main_view.store(false);
   internal::state.capturing.store(false);
 }
+
+// The interface's own vertex shader (sprite vertex_gamma): after the DLSS evaluation in every frame with a 3D image. With the 3D span
+// still open at its draw and no main camera uploaded, this frame has none (a loading screen's first: `scaling` follows the frame
+// before): the span ends, and the viewport and scissor scaled as they were bound are the display's again.
+constexpr uint32_t INTERFACE_VERTEX_SHADER = 0x50E5B643;
+constexpr auto OnInterfaceDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  auto& state = internal::state;
+  if (!state.scaling.load(std::memory_order_relaxed)) return {};
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  const std::lock_guard lock(state.mutex);
+  if (native == nullptr || state.main_camera) return {};
+  EndScaling();
+  D3D11_VIEWPORT viewport = {};
+  UINT count = 1;
+  native->RSGetViewports(&count, &viewport);
+  if (count != 0 && viewport.TopLeftX == 0.f && viewport.TopLeftY == 0.f && viewport.Width == static_cast<float>(state.render[0])
+      && viewport.Height == static_cast<float>(state.render[1])) {
+    viewport.Width = static_cast<float>(state.display[0]);
+    viewport.Height = static_cast<float>(state.display[1]);
+    native->RSSetViewports(1, &viewport);
+  }
+  D3D11_RECT scissor = {};
+  count = 1;
+  native->RSGetScissorRects(&count, &scissor);
+  if (count != 0 && scissor.left == 0 && scissor.top == 0 && scissor.right == static_cast<LONG>(state.render[0])
+      && scissor.bottom == static_cast<LONG>(state.render[1])) {
+    scissor.right = static_cast<LONG>(state.display[0]);
+    scissor.bottom = static_cast<LONG>(state.display[1]);
+    native->RSSetScissorRects(1, &scissor);
+  }
+  return {};
+};
 
 // The main view's camera constants of this frame's 3D span (camera_VS_PS as written); false: none captured.
 inline bool MainCamera(std::array<float, internal::CAMERA_FLOATS>* camera) {
@@ -270,6 +310,7 @@ inline void OnUnmapBufferRegion(reshade::api::device*, reshade::api::resource re
   if (!state.scaling.load(std::memory_order_relaxed)) return;
   float width = static_cast<float>(state.render[0]);
   float height = static_cast<float>(state.render[1]);
+  state.main_camera = state.main_camera || (viewport[0] == display_width && viewport[1] == display_height);
   if ((viewport[0] != display_width || viewport[1] != display_height)
       && !internal::ScaledParticleSize(viewport[0], viewport[1], state.display, state.render, &width, &height)) {
     return;

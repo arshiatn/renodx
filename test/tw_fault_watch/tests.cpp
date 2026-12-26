@@ -482,6 +482,8 @@ int main() {
   let_go = true;
   holder.join();
   CHECK(WaitForSingleObject(old_watch, 10000) == WAIT_OBJECT_0);
+  // The new watch counts itself once its thread runs, on a busy PC after the old one's end.
+  for (int wait = 0; wait < 5000 && loss::watches_running != 1; ++wait) Sleep(1);
   CHECK(loss::watches_running == 1);
   start_tick = GetTickCount64();
   CHECK(Filter(EXCEPTION_STACK_OVERFLOW, inside + 0x60) == EXCEPTION_CONTINUE_SEARCH);

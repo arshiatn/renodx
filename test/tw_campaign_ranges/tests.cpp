@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <string_view>
 
 namespace {
 
@@ -19,6 +20,7 @@ std::atomic<uint32_t> campaign_frames = 0;
 
 struct {
   float campaign_metre;
+  float campaign_figure_metre;
   bool campaign_sea_level;
 } host;
 
@@ -31,6 +33,12 @@ struct {
 float RangeScale() {
   return
 #include "scale.inc"
+      ;
+}
+
+float FigureScale() {
+  return
+#include "figures.inc"
       ;
 }
 
@@ -89,9 +97,23 @@ float UnitsRangeRead(float sent) {
   }(packed);
 }
 
+constexpr float
+#include "limit.inc"
+    ;
+
 float UnitsPerMetre(const Shared& shared, uint32_t version) {
   return
 #include "units.inc"
+      ;
+}
+
+// The shaders' scale, from the eye's w.
+struct {
+  float w;
+} eye;
+float ShaderUnitsPerMetre() {
+  return
+#include "shader_units.inc"
       ;
 }
 
@@ -128,8 +150,21 @@ int main() {
   for (const float world : {1.f, 0.1f, 0.05f, 0.04f}) {
     // A battle (1): the host's scale is set, the map is not drawn.
     host.campaign_metre = (world == 1.f) ? 0.04f : world;
+    host.campaign_figure_metre = 0.66f;  // the soldiers', beside every map's own
     frame_history::campaign_frames = (world == 1.f) ? 0u : 2u;
     dlaa_bridge::bridge.metres_per_unit = shared.metres_per_unit = 1.f / RangeScale();
+    // An eye that was sent carries the scale (a battle's 1 exactly, so no length of it moves); without one a unit is a metre.
+    {
+      constexpr uint32_t version = 43;
+      eye.w =
+#include "eye.inc"
+          ;
+      const float scale = ShaderUnitsPerMetre();
+      eye.w = 0.f;
+      const bool good = (world == 1.f ? scale == 1.f : Near(scale, world)) && ShaderUnitsPerMetre() == 1.f;
+      failures += good ? 0 : 1;
+      if (!good) std::printf("FAIL the shaders' scale is %g at %g units a metre, %g without an eye\n", scale, world, ShaderUnitsPerMetre());
+    }
     for (const bool sea_level : {false, true}) {
       host.campaign_sea_level = sea_level;
       const uint32_t sea =
@@ -148,6 +183,11 @@ int main() {
         if (!good) std::printf("FAIL helper range %zu: %g m at %g units a metre taken as %g units\n", index, metres, world, got[index]);
       }
     }
+    // "No limit" stays that far, on the map too: the bounce's rays and their first ones for the sky.
+    if (const auto limit = Lowest(1.0e6f * world); !Near(limit[0], 1.0e6f * world) || !Near(limit[2], 1.0e6f * world)) {
+      ++failures;
+      std::printf("FAIL no limit at %g units a metre taken as %g and %g units\n", world, limit[0], limit[2]);
+    }
     for (const float set : {0.f, 1.f, 6.f, 30.f, 120.f, 500.f}) {
       // Each its own value: one sent as another's shows.
       runtime.settings = {set, 2.f * set, 3.f * set, 4.f * set, 5.f * set, 6.f * set, 7.f * set};
@@ -155,7 +195,8 @@ int main() {
 #include "sent.inc"
       };
       for (const auto& [name, value, metres] : sent) {
-        const bool good = value == metres * world && Reach(value) == value * value;
+        const float scale = (std::string_view(name) != "units_range") ? world : (world == 1.f) ? 1.f : 0.66f;
+        const bool good = value == metres * scale && Reach(value) == value * value;
         failures += good ? 0 : 1;
         if (!good) std::printf("FAIL %s: %g m at %g units a metre sent as %g units\n", name, metres, world, value);
       }

@@ -53,7 +53,7 @@ class BounceNrd {
     uint32_t index = 0;                                      // frame_history::HistoryNow::frame, every denoiser's
     bool restart = false;                                    // a camera cut
     bool msaa = false;
-    bool texels = false;  // Texels() too
+    bool texels = false;  // Texels() and Surfaces() too
     float units_per_metre = 1.f;
   };
 
@@ -85,7 +85,8 @@ class BounceNrd {
     traced_ = {denoiser_.Add(nrd::ResourceType::IN_DIFF_SH0, LIGHT, true), denoiser_.Add(nrd::ResourceType::IN_DIFF_SH1, LIGHT, true)};
     denoised_ = {denoiser_.Add(nrd::ResourceType::OUT_DIFF_SH0, LIGHT), denoiser_.Add(nrd::ResourceType::OUT_DIFF_SH1, LIGHT)};
     if (view_z_ == nullptr || normal_roughness_ == nullptr || motion_ == nullptr || traced_[0] == nullptr || traced_[1] == nullptr || denoised_[0] == nullptr
-        || denoised_[1] == nullptr || !Nrd11::Make(device, view[0], view[1], LIGHT, false, &resolved_) || !Nrd11::Make(device, grid_[0], grid_[1], LIGHT, false, &texels_)) {
+        || denoised_[1] == nullptr || !Nrd11::Make(device, view[0], view[1], LIGHT, false, &resolved_) || !Nrd11::Make(device, grid_[0], grid_[1], LIGHT, false, &texels_)
+        || !Nrd11::Make(device, grid_[0], grid_[1], DXGI_FORMAT_R10G10B10A2_UNORM, false, &surfaces_)) {
       *error = "its textures failed (no memory)";
       return false;
     }
@@ -146,7 +147,8 @@ class BounceNrd {
     dispatch(frame.msaa ? "light_bounce_nrd_resolve_ms" : "light_bounce_nrd_resolve", (frame.msaa ? resolve_msaa_ : resolve_).Get(),
              {light[0]->read.Get(), light[1]->read.Get(), view_z_->read.Get()}, {resolved_.write.Get()}, view_);
     if (frame.texels) {
-      dispatch("light_bounce_nrd_texels", texels_pass_.Get(), {light[0]->read.Get(), light[1]->read.Get(), view_z_->read.Get()}, {texels_.write.Get()}, grid_);
+      dispatch("light_bounce_nrd_texels", texels_pass_.Get(), {light[0]->read.Get(), light[1]->read.Get(), view_z_->read.Get(), frame.stencil},
+               {texels_.write.Get(), surfaces_.write.Get()}, grid_);
     }
     has_texels_ = frame.texels;
 
@@ -158,6 +160,8 @@ class BounceNrd {
   const ComPtr<ID3D11ShaderResourceView>& Resolved() const { return resolved_.read; }
   // The last Draw's light at the texels, for the next frame's prepare (null: that Draw left none).
   ID3D11ShaderResourceView* Texels() const { return has_texels_ ? texels_.read.Get() : nullptr; }
+  // And their normals and materials (light_bounce_history.hlsli t_history_surface).
+  ID3D11ShaderResourceView* Surfaces() const { return has_texels_ ? surfaces_.read.Get() : nullptr; }
 
   void SetFixedFrameMs(float ms) { denoiser_.fixed_frame_ms = ms; }  // tests
   // Tests: the last Draw's view depth, normals and motion (light_bounce_nrd_guides).
@@ -195,6 +199,7 @@ class BounceNrd {
   std::array<const Nrd11::Texture*, 2> denoised_ = {};  // OUT_DIFF_SH0 and 1
   Nrd11::Texture resolved_;
   Nrd11::Texture texels_;
+  Nrd11::Texture surfaces_;
 };
 
 }  // namespace twattila::light_bounce
