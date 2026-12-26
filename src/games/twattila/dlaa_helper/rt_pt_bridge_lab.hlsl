@@ -49,8 +49,9 @@
 
 // A path's bits in r: bits 0-1 its class (0 no path, 1 rcVertexLength 2, 2 rcVertexLength > 2: the replays,
 // PT\HybridShift.hlsli:54-57, 3 ending at an NEE light sample, :113-118).
-static const uint IDENTITY_SEGMENT = 4u;   // reconnects across a segment recorded from a traced ray
-static const uint IDENTITY_SKY = 8u;       // reconnects to the sky's vertex; a path of class 3: its light is a lamp, not the sun
+static const uint IDENTITY_SEGMENT = 4u;   // reconnects across a segment recorded from a traced ray; a path of class 3: its light is the picked sky
+static const uint IDENTITY_SKY = 8u;       // reconnects to the sky's vertex; a path of class 3: its light is a lamp
+// Both, past the first surface: the kept sky has another chance in the map than when it was drawn (its direction fell into the texel beside).
 static const uint IDENTITY_SECOND = 16u;   // the shift as onto the last frame gave other bits
 static const uint IDENTITY_LOST = 32u;     // its target is 0
 static const uint IDENTITY_ZERO = 64u;     // its Jacobian is 0
@@ -155,7 +156,6 @@ void main(uint3 id : SV_DispatchThreadID) {
   targets[1] *= 1.f + 1.f / 1024.f;
 #endif
   uint bits = to_light ? 3u : ((reservoir.rcVertexLength > 2u) ? 2u : 1u);
-  if (to_light && RTXDI_SampledLightData_GetLightIndex(RTXDI_GetSampledLightData(reservoir)) != PT_SUN_LIGHT) bits |= IDENTITY_SKY;
   // The bound that counts, the two printed beside it (the vertex rounded at the points' size; R-1947's version 2.1), and
   // the shift's four tests.
   IdentityBound bound = {IDENTITY_PLAIN, IDENTITY_PLAIN};
@@ -224,6 +224,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   const bool segment_judged = (bits & (IDENTITY_SEGMENT | IDENTITY_ZERO)) == IDENTITY_SEGMENT;
   if (segment_judged && any(error > float2(point_bound.target, point_bound.jacobian))) bits |= IDENTITY_POINT;
   const bool over_narrow = segment_judged && any(error > float2(narrow_bound.target, narrow_bound.jacobian));
+  if (to_light) {
+    const uint light = RTXDI_SampledLightData_GetLightIndex(RTXDI_GetSampledLightData(reservoir));
+    if (light != PT_SUN_LIGHT) bits |= (light == PT_PICKED_SKY) ? IDENTITY_SEGMENT : IDENTITY_SKY;
+  } else if (reservoir.rcVertexLength > 2u && (bits & IDENTITY_SKY) != 0u
+             && PtSkyChance(PtSkyVertexDirection(reservoir.translatedWorldPosition, receiver)) != pt_drawn_chance) {
+    bits |= IDENTITY_SEGMENT;
+  }
   bounce[id.xy] = float4(over_narrow ? -(float)bits : (float)bits,
                          min(float3(error / float2(bound.target, bound.jacobian), zero_reason), 6.0e4f));
 #if defined(PT_LAB_IDENTITY_RAW)

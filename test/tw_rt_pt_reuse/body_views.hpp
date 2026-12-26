@@ -41,6 +41,7 @@ class BodyPlays {
     if (part_ == "body_last_light_torch") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::LAMPS);
     if (part_ == "body_last_light_cells") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::LAMPS_BY_CELLS);
     if (part_ == "body_last_light_sun") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::SUN);
+    if (part_ == "body_last_light_sky") return LastSceneLight(stage_).StoredSky();
     if (part_ == "body_last_torch") return LastSceneTorches();
     if (part_ == "body_last_proof") return LastSceneProof();
     if (part_.starts_with("body_last_way")) return LastSceneLight(stage_).WayBack(part_);

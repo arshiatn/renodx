@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_body_map.h"
+#include "../tw_rt_pt/sky_map.hpp"
 #include "../tw_rt_pt/temporal.hpp"
 
 namespace tw_rt_pt {
@@ -111,6 +112,7 @@ struct View {
   bool cells = false;                  // Picture::torch_cells
   float sun_degrees = 0.f;             // Picture::LightWithSoftSun
   std::optional<tw_haze::Fog> haze = std::nullopt;  // Picture::haze
+  const SkyMap* sky_map = nullptr;                  // the paths' sky; else the picture's
   // With last frame's scene: the frame that builds none, where nothing may move, and the one that is not given last frame's.
   std::optional<uint32_t> builds_none = std::nullopt;
   std::optional<uint32_t> misses_last = std::nullopt;
@@ -201,6 +203,9 @@ class Stage {
     picture_->module_defines = form.module_defines;
     picture_->changes = form.changes;
     picture_->haze = view.haze;
+    if (view.sky_map != nullptr) {
+      view.sky_map->HangOver(picture_);
+    }
     const bool as_triangles = std::ranges::find(form.module_defines, "PT_BODY_POINTS=3") != form.module_defines.end();
     chain.frame.bodies = as_triangles ? 3 : 0;
     chain.temporal_pass = form.temporal_pass;
@@ -330,6 +335,7 @@ class Stage {
   }
 
   Picture* Shown() const { return picture_; }
+  Gpu* Card() const { return gpu_; }
 
  private:
   bool Place(const Moment& moment, const View& view) {

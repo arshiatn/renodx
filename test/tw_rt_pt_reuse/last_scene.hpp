@@ -106,6 +106,44 @@ class LastSceneLight {
     return true;
   }
 
+  // T-1 under a map of the sky, without a sun and with the lamps at a tenth: the sky a path picked, and the one its own ray left to, each with
+  // its share. Planted faults: either share left out where the light is traced anew.
+  bool StoredSky() {
+    const SkyMap map(stage_->Card(), SkyMap::Form::GAME_LOOK);
+    stage_->Shown()->sky_cube = {4.f, 1.f, 1.f, 0.25f, 2.f, 0.5f};
+    const View view = {.name = "last_still_sky", .at = [](uint32_t) { return Moment{.camera = Camera(0.), .lamps = {0.1f, 0.1f, 0.1f}, .sun = false}; }, .bounces = 3, .sky_map = &map};
+    struct Wrong {
+      std::string name;
+      std::string judged;
+      std::vector<TextChange> changes;
+    };
+    const std::vector<Wrong> builds = {{"as built", "", {}},
+                                       {"the pick's share left out", "the picked sky", {{"rt_pt_reservoir.hlsli", " * light_sample.share;", ";"}}},
+                                       {"the leaving ray's share left out", "the sky", {{"rt_pt_reservoir.hlsli", "PtLeavingSky(from, direction, RAB_SurfaceEvaluateBrdfPdf(from, direction))", "PtSkyToward(from, direction)"}}}};
+    for (const Wrong& build : builds) {
+      constexpr std::array<const char*, 4> NAMES = {"a lamp", "the sun", "the sky", "the picked sky"};
+      Tally first;  // paths of last frame, by class
+      changes_ = build.changes;
+      for (uint32_t start = 0; start < (build.changes.empty() ? 12u : 4u); ++start) {
+        const bool ran = Each(view, "LAB_KEPT_WAY_TRACED", start, 10, [&](uint32_t, const Rows& rows) {
+          const Kept kept(rows);
+          if (!kept.anew || !(rows[2][1] > 0.f) || kept.age > 1 || kept.light == 0) return;
+          first[(kept.past == 0) ? NAMES[kept.light] : "further on"].Add(rows[1][0] <= rows[1][1], rows[1][0]);
+        });
+        if (!ran) return false;
+      }
+      changes_.clear();
+      const std::string text = std::format("T-1 under the sky's map, {}: light traced anew against the stored, paths of last frame:{}", build.name, Told(first));
+      if (build.changes.empty()) {
+        Check(Whole(first, 3), text);
+      } else {
+        const Count judged = first[build.judged];
+        Check(judged.count >= 1'000 && judged.off * 10 >= judged.count * 9, text);
+      }
+    }
+    return true;
+  }
+
   // The temporal pass's rays as it ships; nothing is judged.
   bool Rays() {
     for (const Setting setting : {Setting::UNBIASED, Setting::SHIPPED}) {
@@ -236,6 +274,7 @@ class LastSceneLight {
     if (view.name.starts_with("last_still")) {
       form.module_defines.emplace_back("MUTANT_KEEP_AGE");
     }
+    form.changes = changes_;
     if (fault == HAZE_FORGOTTEN) {
       form.changes = {{"rt_pt_reservoir.hlsli", "throughput *= FogBetween(from.position, surface_point.position, false).left;", ""}};
     }
@@ -307,6 +346,7 @@ class LastSceneLight {
   }
 
   Stage* stage_;
+  std::vector<TextChange> changes_;  // StoredSky's planted fault
 };
 
 }  // namespace tw_rt_pt
