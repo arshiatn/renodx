@@ -1539,7 +1539,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .tooltip = "Torches and fires also light the walls and ground the path-traced bounce reflects: warmer light\n"
                      "around fires. Costs more with many fires."
                      + std::string(b.torch_di ? "\nWith real torches in use (Torch Light): always on." : "")
-                     + part_of_unified + (b.unified ? "\nWith ReSTIR PT with NRD: for the reflections alone, the bounced light always has them." : ""),
+                     + part_of_unified + (b.unified ? "\nWith ReSTIR PT with NRD the bounced light always has them; at Off reflections keep the 32 strongest." : ""),
           .labels = {"Off", "On"},
           // Real torches light what a path meets whatever it says (rt_core.hpp RT_PATH_TORCH_LIGHT).
           .is_enabled = [not_unified] { return not_unified() && !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed); },

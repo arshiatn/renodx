@@ -267,8 +267,11 @@ $mutants = @(
      Edit = 'const bool unified = (sliders.light_bounce == 2.f || tw_unified_mutant == 119) &&' },
   @{ N = 120; Gate = 27; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'Path Tracing''s Bounces sent for the one ray'; Anchor = '(one_ray ? 0u : '
      Edit = '((one_ray && tw_unified_mutant != 120) ? 0u : ' },
-  @{ N = 121; Gate = 27; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'no lamp at the one ray''s hit'; Anchor = '.path_torch_light = sliders.path_torch_light != 0.f || one_ray,'
-     Edit = '.path_torch_light = sliders.path_torch_light != 0.f || (one_ray && tw_unified_mutant != 121),' },
+  @{ N = 121; Gate = 27; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'no lamp at the one ray''s hit'; Anchor = '.path_torch_light = sliders.path_torch_light != 0.f || one_ray || unified,'
+     Edit = '.path_torch_light = sliders.path_torch_light != 0.f || (one_ray && tw_unified_mutant != 121) || (unified && tw_unified_mutant != 216),' },
+  # 216's edit is mutant 121's line.
+  @{ N = 216; Gate = 1; File = 'rt_scene.hpp'; What = 'a saved Off of the paths'' torch light left as set'; Anchor = '(unified && tw_unified_mutant != 216)'
+     Edit = '(unified && tw_unified_mutant != 216)' },
   @{ N = 165; Gate = 27; AttilaOnly = $true; File = 'rt_core.hpp'; What = 'Path Tracing at 0 Bounces taken for the one ray'; Anchor = '(runtime.settings.path_one_ray ? dlaa_bridge::RT_RESTIR_ONE_RAY : 0u)'
      Edit = '((tw_unified_mutant == 165 ? runtime.settings.path_bounces == 0 : runtime.settings.path_one_ray) ? dlaa_bridge::RT_RESTIR_ONE_RAY : 0u)' },
   @{ N = 122; Gate = 6; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'an ambient occlusion method ends the saved ReSTIR PT'; Anchor = "  Values values;`n#else"

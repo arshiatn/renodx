@@ -443,8 +443,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .lights_in_bounce = !one_ray && sliders.lights_in_bounce != 0.f && !TorchDiOn(sliders, ray_reconstruction) && !restir_pt,
       .light_ratio = !one_ray && sliders.light_ratio != 0.f && !restir_pt,
       .light_ratio_follow = sliders.light_ratio_follow != 0.f && !restir_pt,
-      // NVIDIA's one ray lights every hit with a lamp, whatever the paths' row says [NV: RTXPT IntroHitLighting.hlsli:53-81].
-      .path_torch_light = sliders.path_torch_light != 0.f || one_ray,
+      // NVIDIA's one ray lights every hit with a lamp, whatever the paths' row says [NV: RTXPT IntroHitLighting.hlsli:53-81]. The row is a
+      // part of ReSTIR PT too: of the reflections' own rays beside it, and of the paths that stand in for it until it runs.
+      .path_torch_light = sliders.path_torch_light != 0.f || one_ray || unified,
       .path_short_range = !one_ray && sliders.path_short_range != 0.f && !restir_pt,
       .torch_di = sliders.torch_di != 0.f || unified,
       .torch_quality = std::array<uint32_t, 3>{0u, 3u, 4u}[std::clamp(static_cast<int>(sliders.torch_quality), 0, 2)],

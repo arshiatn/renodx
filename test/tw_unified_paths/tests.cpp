@@ -425,6 +425,7 @@ static bool Rows(Scene* /*scene*/) {
     want.torch_di = true;
     want.local_lights = true;  // also where Shadows is not Ray-Traced
     want.lights_collected = true;
+    want.path_torch_light = true;
     want.lights_in_bounce = false;
     want.light_ratio = false;
     want.light_ratio_follow = false;
@@ -1637,7 +1638,18 @@ static bool WholeReflections(Scene* scene) {
       sliders.unified_bounces = static_cast<float>(bounces);
       EXPECT(asks(std::min(bounces, 2u)) && scene->settings.unified && scene->settings.path_bounces == bounces);
     }
+    // Torch Light in Path-Traced GI saved at Off: a part of ReSTIR PT, so what a reflection meets still picks from the whole list of torches. With
+    // ReSTIR GI the row counts.
+    const auto asks_torches = [&] {
+      const FrameOut out = frame(true, depth.Get());
+      return out.asked && (out.asked->paths & bridge_api::RT_PATH_TORCH_LIGHT) != 0u;
+    };
+    sliders.path_torch_light = 0.f;
+    EXPECT(asks_torches());
     sliders.unified = 0.f;
+    EXPECT(!asks_torches());
+    sliders.path_torch_light = 1.f;
+    EXPECT(asks_torches());
     // The Light Bounce alone by ReSTIR PT: the same.
     sliders.bounce_pt = 2.f;
     for (uint32_t bounces = 1; bounces <= 3; ++bounces) {
