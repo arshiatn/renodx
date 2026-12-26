@@ -100,7 +100,7 @@ float3 SmokeTorchesOf(float3 light, float4 at) {
   [branch]
   if ((rt_fog_state.x & 32u) != 0u) {
     const float samples = SmokeStoredSamples(at).x;
-    torches = (samples > 1e-3f) ? torches / samples : 0.f;
+    torches = (samples > 1e-3f) ? torches / (samples * SMOKE_REAL_UNIT) : 0.f;
   }
   return torches;
 }

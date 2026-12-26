@@ -139,16 +139,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 around = (float3)(Pcg4d(uint4(cell_seed, frame, DIM_SMOKE_LIGHT_PICK)).xyz >> 8u) * exp2(-24.f) * 2.f - 1.f;
     const float3 found = floor(SmokeCellOf(at, right, up, view_projection[3], smoke_near, FOG_CELL_RANGE) * size + around);
     const FogPick pick = UnpackFogPick(fog_picks[1][FogCellIndex(uint3(clamp(found, 0.f, size - 1.f)))]);
-    if (pick.torch != FOG_NO_TORCH && pick.torch < listed_lights && pick.weight > 0.f) {
+    // Before the first cell the first one's, past the last none [NV: volume_integrator.slangh:166, :177: a whole number without a sign, a read outside is 0].
+    if (all(found < size) && pick.torch != FOG_NO_TORCH && pick.torch < listed_lights && pick.weight > 0.f) {
       const ListedLight torch = ListedLightOf(pick.torch, false);
       const float3 way = FogLampPoint(torch, at, pick.uv) - at;
       const float lamp_distance = length(way);
       const float wall_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
       float3 colour = FogLightOn(torch, at, pick.uv) * pick.weight;
-      colour *= TorchSampleShare(colour * ((wall_scale > 0.f) ? wall_scale : 1.f));  // [NV: rtx_global_volumetrics.h:108, on the walls' light]
-      // The store's half floats end at 65,504, before that limit under the game's HDR (1000 / 0.004): held on the biggest channel, the hue
-      // stays [FORCED OP-549: hers has no such unit; NV: NRD.hlsli:831 clamps each channel there].
-      colour *= min(1.f, 65504.f / max(max(colour.r, max(colour.g, colour.b)), 1e-30f));
+      colour *= TorchSampleShare(colour * ((wall_scale > 0.f) ? wall_scale : 1.f)) * SMOKE_REAL_UNIT;  // [NV: rtx_global_volumetrics.h:108, on the walls' light]
       bool seen = true;
       if (lamp_distance > LIGHT_RAY_FLOOR) {
         const RayDesc ray = LampRay(at, way, lamp_distance);

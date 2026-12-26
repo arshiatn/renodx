@@ -569,7 +569,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   finely; Auto picks by graphics card. Ultra needs up to 1.2 GB of video memory at 4K.
 - Changed (64-bit): with Torch Light at Real, **Smoke Light** now lights smoke and dust by every real torch, with the shadows of walls,
   in reflections too, as in NVIDIA's RTX Remix. Before, smoke in view had the 32 brightest and smoke in reflections none. Smoke
-  behind the camera or more than 800 m away gets none in a reflection, as in Remix. (Not run in game.)
+  behind the camera or more than 800 m away gets none in a reflection, and a torch that goes out fades from the smoke over a few
+  seconds, both as in Remix. (Not run in game.)
 - Fixed (64-bit): with **Ray-Traced Shadows**, or where smoke shows in reflections or dims bounced light, all smoke and dust now has
   the sun's shadow of the place where it is, as in NVIDIA's RTX Remix, at every Effects Quality. Before, water splashes and the
   smoke of some fires took that of the wall or ground behind them, all other smoke and dust none: smoke in a wall's shadow is darker

@@ -2947,10 +2947,9 @@ Vector RealLight(const Torch& torch, const Vector& at) {
   const double falloff = (torch.linear ? cells_reference::FIT_LINEAR : cells_reference::FIT_SMOOTH) * torch.reach * torch.reach / std::max(Dot(way, way), 1e-6);
   return {torch.colour[0] * falloff, torch.colour[1] * falloff, torch.colour[2] * falloff};
 }
-// NVIDIA's limit in the walls' unit, then the half floats' end for the brightest colour.
+// NVIDIA's limit in the walls' unit.
 Vector RealHeld(const Vector& light) {
-  const double limited = std::min(1., 1000. / std::max(Luminance(light) * DIFFUSE_SCALE, 1e-30));
-  const double held = limited * std::min(1., 65504. / std::max(std::ranges::max(light) * limited, 1e-30));
+  const double held = std::min(1., 1000. / std::max(Luminance(light) * DIFFUSE_SCALE, 1e-30));
   return {light[0] * held, light[1] * held, light[2] * held};
 }
 double RealFogLeft(const tw_haze::Fog& fog, const Vector& lamp, const Vector& at) {
@@ -3131,15 +3130,15 @@ void RealTorches(gpu::Device* gpu, const Paths& paths) {
       size_t wrong = 0;
       size_t infinite = 0;
       size_t limited = 0;  // by NVIDIA's 1000
-      size_t held = 0;     // by the half floats' end
+      size_t past = 0;     // a half float's end in the game's unit
       double worst = 0.;
       [[nodiscard]] bool Right() const { return wrong == 0 && infinite == 0; }
-      [[nodiscard]] std::string Words() const { return std::format("{} cells off, {} not a number or without an end, the worst {:.3f} % of its brightest colour; {} held at 65,504, {} under NVIDIA's limit", wrong, infinite, worst * 100., held, limited); }
+      [[nodiscard]] std::string Words() const { return std::format("{} cells off, {} not a number or without an end, the worst {:.3f} % of its brightest colour; {} past 65,504 in the game's unit, {} under NVIDIA's limit", wrong, infinite, worst * 100., past, limited); }
     };
     const auto near_lamp = [&](const Vector& colour, const std::string& pass_file) {
       Town town = MakeSunny({10., 12., -5.}, -0.06, {0., 1., 0.}, {}, {});
       const Camera camera = town.CameraAt(1., 0.);
-      town.torches.push_back({camera.Place(0.5, 0.5, 0.95), 10.8, colour});
+      town.torches.push_back({camera.Place(0.5, 0.5, 0.95), 60., colour});
       RealStore store(gpu, town, paths, CLEAR, 0.f, bridge::RT_VOLUME_LOW, 800., true);
       const Cells& cells = store.StoreCells();
       store.SetPicks(std::vector<std::array<uint32_t, 4>>(store.FogCells(), {0x80010000u, 0u, std::bit_cast<uint32_t>(1.f), std::bit_cast<uint32_t>(1.f)}));
@@ -3162,7 +3161,7 @@ void RealTorches(gpu::Device* gpu, const Paths& paths) {
         const Vector light = RealHeld(whole);
         const double most = std::ranges::max(light);
         held.limited += (Luminance(whole) * DIFFUSE_SCALE > 1000.) ? 1 : 0;
-        held.held += (most > 65503.) ? 1 : 0;
+        held.past += (most > 65504.) ? 1 : 0;
         double off = 0.;
         for (size_t channel = 0; channel < 3; ++channel) off = std::max(off, std::abs(each[channel] - light[channel]) / std::max(most, 1e-3));
         held.worst = std::max(held.worst, off);
@@ -3171,14 +3170,15 @@ void RealTorches(gpu::Device* gpu, const Paths& paths) {
       return held;
     };
     const Held orange = near_lamp(ORANGE, "");
-    Report(orange.Right() && orange.held > 100, "21 A3 at a lamp of 5,000: " + orange.Words());
+    Report(orange.Right() && orange.past > 100 && orange.limited > 100, "21 A3 at a lamp of 5,000: " + orange.Words());
     const Held blue = near_lamp(BLUE, "");
-    Report(blue.Right() && blue.held > 100, "21 A3 at a blue one: " + blue.Words());
-    const std::string hold = "colour *= min(1.f, 65504.f / max(max(colour.r, max(colour.g, colour.b)), 1e-30f));";
-    const Held free_light = near_lamp(ORANGE, paths.Faulty(pass, "not_held", {{hold, ""}}));
-    Report(!free_light.Right(), "fault, A3 nothing held: " + free_light.Words());
-    const Held by_brightness = near_lamp(BLUE, paths.Faulty(pass, "held_by_brightness", {{hold, "colour *= min(1.f, 65504.f / max(dot(colour, float3(0.2126f, 0.7152f, 0.0722f)), 1e-30f));"}}));
-    Report(!by_brightness.Right(), "fault, A3 the brightness held, a blue lamp: " + by_brightness.Words());
+    Report(blue.Right() && blue.past > 100 && blue.limited > 100, "21 A3 at a blue one: " + blue.Words());
+    const std::string limit = "TorchSampleShare(colour * ((wall_scale > 0.f) ? wall_scale : 1.f)) * SMOKE_REAL_UNIT;";
+    const Held no_limit = near_lamp(BLUE, paths.Faulty(pass, "no_limit", {{limit, "SMOKE_REAL_UNIT;"}}));
+    Report(!no_limit.Right(), "fault, A3 without NVIDIA's limit, a blue lamp: " + no_limit.Words());
+    // As stored in the game's unit: past 65,504 the store cuts each channel.
+    const Held game_unit = near_lamp(ORANGE, paths.Faulty(pass, "held_by_the_store", {{limit, "TorchSampleShare(colour * ((wall_scale > 0.f) ? wall_scale : 1.f));\n      colour = min(colour, 65504.f) * SMOKE_REAL_UNIT;"}}));
+    Report(!game_unit.Right(), "fault, A3 cut at a half float's end in the game's unit: " + game_unit.Words());
     const Held no_unit = near_lamp(ORANGE, paths.Faulty(pass, "limit_without_the_unit", {{"TorchSampleShare(colour * ((wall_scale > 0.f) ? wall_scale : 1.f))", "TorchSampleShare(colour)"}}));
     Report(!no_unit.Right(), "fault, A3 NVIDIA's limit on the light without the walls' unit: " + no_unit.Words());
   }
@@ -3262,7 +3262,7 @@ void RealTorches(gpu::Device* gpu, const Paths& paths) {
       Report(each > 1e-2, std::format("fault, A4 {}: {:.1f} % off", what, each * 100.));
     };
     view_fault("real_not_read", "if ((rt_fog_state.x & 32u) != 0u) {\n    if (depth", "if (false) {\n    if (depth", "the listed torches at Real too");
-    view_fault("samples_left_out", "torches = (samples > 1e-3f) ? torches / samples : 0.f;", "", "not divided by the samples");
+    view_fault("samples_left_out", "torches = (samples > 1e-3f) ? torches / (samples * SMOKE_REAL_UNIT) : 0.f;", "torches /= SMOKE_REAL_UNIT;", "not divided by the samples");
     view_fault("glow_left_out", "SmokeStored(stored_at).xyz, stored_at) * (asfloat(rt_light_count.y) * level);", "SmokeStored(stored_at).xyz, stored_at) * level;", "without the glow");
     const std::string past_edge = paths.Faulty("rt_smoke_light.hlsli", "past_the_end", {{"if (depth >= rt_fog_grid.x + rt_fog_grid.y) return 0.f;", ""}});
     Report(!dark(store.Smoke(past, {.reader_fault = past_edge})), "fault, A4 past the store's end its edge's light");

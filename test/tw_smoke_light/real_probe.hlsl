@@ -18,13 +18,14 @@ cbuffer Numbers : register(b0, space9) {
   float3 fill_slope;   // red grows across the picture, green down it, blue with the slices
   float fill_samples;  // 0: another number in each cell
 };
+static const float4 GAME_UNIT = float4(64.f, 64.f, 64.f, 1.f);  // the store holds the light x 1 / 64
 
 // Two rows a cell: the light and the sun; their samples, the square of the brightness, the frames.
 [numthreads(64, 1, 1)]
 void Add(uint3 id : SV_DispatchThreadID) {
   if (id.x >= number_chosen) return;
   const uint4 cell = uint4(chosen[id.x].xyz, 0u);
-  const float4 light = stored_light.Load(cell);
+  const float4 light = stored_light.Load(cell) * GAME_UNIT;
   const uint row = (number_block * number_chosen + id.x) * 2u;
   results[row] += light;
   results[row + 1u] += float4(stored_all.Load(cell), light.x * light.x, 1.f);
@@ -34,7 +35,7 @@ void Add(uint3 id : SV_DispatchThreadID) {
 void Whole(uint3 id : SV_DispatchThreadID) {
   if (any(id >= number_cells)) return;
   const uint row = ((id.z * number_cells.y + id.y) * number_cells.x + id.x) * 2u;
-  results[row] = stored_light.Load(uint4(id, 0u));
+  results[row] = stored_light.Load(uint4(id, 0u)) * GAME_UNIT;
   results[row + 1u] = float4(stored_all.Load(uint4(id, 0u)), 0.f, 0.f);
 }
 
@@ -43,6 +44,6 @@ void Fill(uint3 id : SV_DispatchThreadID) {
   if (any(id >= number_cells)) return;
   const float3 colour = fill_base + fill_slope * ((float3(id) + 0.5f) / float3(number_cells));
   const float samples = (fill_samples > 0.f) ? fill_samples : 0.25f + 0.75f * frac(dot(float3(id), float3(0.618034f, 0.414214f, 0.732051f)));
-  filled_light[id] = float4(dot(colour, float3(0.2126f, 0.7152f, 0.0722f)), 0.5f * (colour.r - colour.b), 0.5f * colour.g - 0.25f * (colour.r + colour.b), 0.f) * samples;
+  filled_light[id] = float4(dot(colour, float3(0.2126f, 0.7152f, 0.0722f)), 0.5f * (colour.r - colour.b), 0.5f * colour.g - 0.25f * (colour.r + colour.b), 0.f) * samples / GAME_UNIT;
   filled_all[id] = float2(samples, 0.f);
 }
