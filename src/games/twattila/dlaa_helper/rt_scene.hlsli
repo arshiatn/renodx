@@ -532,12 +532,17 @@ float Random(uint4 lanes);  // below, with its hash
 static const uint DIM_FADE = 58u << 12;  // of the numbers at DIM_PATH_DIRECTION: where the masks are not made, and the reference's
 static uint2 fade_pixel = 0u;   // every kernel whose rays ask sets it first: its dispatch's own index
 static uint fade_sample = 0u;  // the reference's sample + 1: it takes many in one frame
-// Reuse asks for another path's sample: with the number that path was made with, for a path's random picks are part of it and go with
+// FADE_NUMBER_KEPT (the kernels that reuse paths; without it every other kernel keeps its bytes):
+// reuse asks for another path's sample: with the number that path was made with, for a path's random picks are part of it and go with
 // it [NV: Lin et al. 2022, "Generalized Resampled Importance Sampling", 7.6 (a reconnection takes the picks of the path it moves), 8.1
 // (a number taken over changes no density)]. Under 0: a new ray, the pixel's own.
+#if defined(FADE_NUMBER_KEPT)
 static float fade_number = -1.f;
+#endif
 float FadeNumber() {
+#if defined(FADE_NUMBER_KEPT)
   if (fade_number >= 0.f) return fade_number;
+#endif
   uint mask_width;
   uint mask_height;
   uint mask_slices;
