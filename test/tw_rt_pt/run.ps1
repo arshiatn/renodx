@@ -10,7 +10,7 @@
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 300, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6, [string]$Other = '')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
-$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'dark', 'lights', 'level', 'leaf', 'water', 'haze', 'odd'
+$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'dark', 'lights', 'level', 'leaf', 'water', 'haze', 'slots', 'odd'
 $Parts = if ($Parts) { Get-PartNames $Parts $every } else { $every }
 $Parts = @($Parts | ForEach-Object { $_; if ($_ -eq 'shine') { 'shine_large' } })
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path

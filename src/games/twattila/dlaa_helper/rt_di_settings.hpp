@@ -37,6 +37,32 @@ struct DiFrame {
   uint32_t permutation_random;
 };
 
+// The reservoirs' pages. Two: the history and a scratch page, for the temporal pass alone reads the history and is done before the
+// spatial pass writes over it. Three while a denoiser's history confidence compares the two traces (rt_di_gradient.hlsl reads the last
+// one's page after the spatial pass): the last output and this one take turns. [NV: RTX Remix a437ee8 rtx_resources.cpp:1578-1582,
+// rtxdi_reservoir_pages.slangh:35-73; the last output kept by itself, not by the frame's number: RTXDI-Library b67f61c ReSTIRDI.cpp:239-256]
+struct DiPages {
+  uint32_t held = 0;                     // of the buffer (0: none)
+  uint32_t last_output = 0;              // the last request's that ran the passes: the next one's history
+  uint32_t gradient_frame = UINT32_MAX;  // the last trace that asked for the third
+
+  // [NV: rtx_resources.cpp:418-425: a denoiser that is not Ray Reconstruction]
+  [[nodiscard]] static constexpr uint32_t Asked(bool gradient) { return gradient ? 3u : 2u; }
+  [[nodiscard]] constexpr RTXDI_DIBufferIndices Indices() const {
+    const uint32_t scratch = (held == 3) ? 2u : 1u;
+    const uint32_t output = (held == 3) ? 1u - last_output : 0u;
+    return {.initialSamplingOutputBufferIndex = scratch,
+            .temporalResamplingInputBufferIndex = last_output,
+            .temporalResamplingOutputBufferIndex = scratch,
+            .spatialResamplingInputBufferIndex = scratch,
+            .spatialResamplingOutputBufferIndex = output,
+            .shadingInputBufferIndex = output};
+  }
+  [[nodiscard]] constexpr bool ThirdUnused(uint32_t frame, uint32_t unused_frames) const {
+    return held == 3 && gradient_frame + unused_frames < frame;
+  }
+};
+
 // The two rules come together or not at all: the shader has one bit for them.
 static_assert(HISTORY_F20.depth_over_cosine == HISTORY_F20.drop_turned && HISTORY_F4.depth_over_cosine == HISTORY_F4.drop_turned
               && HISTORY_R.depth_over_cosine == HISTORY_R.drop_turned);

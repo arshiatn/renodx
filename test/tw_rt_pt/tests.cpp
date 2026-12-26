@@ -2,7 +2,7 @@
 // G-2, on the CPU: rt_pt_host.hpp's constants equal NVIDIA's settings (a literal table, each with its file:line) with Ray
 //   Reconstruction on and off, for each reuse row, Bounces 1 and 2, two frames; each test arm changes its named fields only;
 //   the shader's g_Const has every C++ member at its offset; the frame's passes and the buffers' sizes. A program built with
-//   CONTROL_PT_PARAMS_NONRR must differ from the table in exactly the 8 fields that follow the denoiser.
+//   CONTROL_PT_PARAMS_NONRR must differ from the table in exactly the 9 fields that follow the denoiser.
 // G-10, on the graphics card: the module's shared functions (rt_pt_common.hlsli through units.hlsl) against NVIDIA's formulas in C++: a
 //   neighbour past the screen's edge, the material test (control: MUTANT_MATERIALS_SIMILAR), the previous G-buffer's copy of
 //   a material, the motion without the cameras' jitter.
@@ -11,9 +11,9 @@
 // R-2801 (design H-1), on the card: the sky at the first surface against closed forms (sky.hpp); the distance NRD is told (nrd.hpp).
 // The passes over a small picture on the card: initial and final here (CheckPicture), temporal in temporal.hpp (T-0 to T-13), spatial,
 //   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11), leaves with holes and a box that comes nearer in scenes.hpp;
-//   a leaf as one material, a path's random numbers and its first segment in leaf.hpp (L-1 to L-3).
+//   a leaf as one material, a path's random numbers and its first segment in leaf.hpp (L-1 to L-3); the reservoirs' third slot in slots.hpp.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
-// uncovered | still | holes | nearing | sky | nrd | shine | dark | leaf | water | haze]: all, or that part (settings: G-2, the only one without the card). A program built with
+// uncovered | still | holes | nearing | sky | nrd | shine | dark | leaf | water | haze | slots]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141; one built with PICTURE_LARGE has settings
 // and `shine_large`: the shine's light (shine.hpp) at 1280 x 720, and takes the number of a set of seeds behind the part.
 // Whether the bridge's paths carry a whole scene's light is not tested here: the harness compares them with the helper's own
@@ -45,6 +45,7 @@
 #include "./scenes.hpp"
 #include "./shine.hpp"
 #include "./sky.hpp"
+#include "./slots.hpp"
 #include "./spatial.hpp"
 #include "./temporal.hpp"
 #include "./water.hpp"
@@ -174,8 +175,8 @@ PtConstants Expected(const PtFrame& frame) {
   const uint32_t depth = (frame.bounces == 1 ? 4u : 5u);
   expected.restirPT.initialSampling = {.numInitialSamples = 1, .maxBounceDepth = depth, .maxRcVertexLength = depth + 1};
   expected.restirPT.hybridShift = {.maxBounceDepth = depth, .maxRcVertexLength = depth + 1};  // UI:2280-2284
-  // L:41-49
-  expected.restirPT.decorrelation = {.decorrelationFactor = 0.4f, .decorrelationStagnancyExponent = 0.5f, .decorrelationEmaFactor = 0.2f, .decorrelationMode = (rr ? RTXDI_PTDecorrelationMode::Stagnancy : RTXDI_PTDecorrelationMode::None), .fireflyReplacementFilterEnable = (rr ? 1u : 0u), .fireflyReplacementFilterStrength = 0.7f, .fireflyReplacementBiasReduction = 1, .fireflyReplacementMultiplyBound = 15.f};
+  // L:41-49; the factor counts with a mode alone (Decorrelation.hlsli:88-96), and above 0 it has the first samples kept (:47-50)
+  expected.restirPT.decorrelation = {.decorrelationFactor = (rr ? 0.4f : 0.f), .decorrelationStagnancyExponent = 0.5f, .decorrelationEmaFactor = 0.2f, .decorrelationMode = (rr ? RTXDI_PTDecorrelationMode::Stagnancy : RTXDI_PTDecorrelationMode::None), .fireflyReplacementFilterEnable = (rr ? 1u : 0u), .fireflyReplacementFilterStrength = 0.7f, .fireflyReplacementBiasReduction = 1, .fireflyReplacementMultiplyBound = 15.f};
   // L:56-62
   expected.restirPT.reconnection = {.minConnectionFootprint = 0.02f, .minConnectionFootprintSigma = 0.2f, .minPdfRoughness = 0.1f, .minPdfRoughnessSigma = 0.01f, .roughnessThreshold = 0.1f, .distanceThreshold = 0.f, .reconnectionMode = RTXDI_PTReconnectionMode::Footprint};
   // L:78-89; SR:992-997 (no age limit beside the duplication map: with Ray Reconstruction); L:240 the frame's number
@@ -215,13 +216,14 @@ PtFrame FrameOf(const Row& row, bool reconstructed, uint32_t bounces, uint32_t i
   return {.width = WIDTH, .height = HEIGHT, .index = index, .bounces = bounces, .reconstructed = reconstructed, .lean = row.lean, .near_reach = row.near_reach, .matched = row.matched, .balanced_raytraced = row.balanced_raytraced, .history = index != 1, .smoothed_set = index & 1u, .eye = {1.f, 2.f, 3.f, 0.f}, .previous_eye = {4.f, 5.f, 6.f, 0.f}, .second_previous_eye = {7.f, 8.f, 9.f, 0.f}};
 }
 
-// The 8 fields that follow the denoiser (b_u3d_1215 5.3's table).
+// The 9 fields that follow the denoiser (b_u3d_1215 5.3's table, and the factor of the decorrelation: none without a mode).
 const std::set<std::string> DENOISER_FIELDS = {
     "restirPT.temporalResampling.maxHistoryLength",
     "restirPT.temporalResampling.duplicationBasedHistoryReduction",
     "restirPT.temporalResampling.enableAgeBasedRejection",
     "restirPT.boilingFilter.enableBoilingFilter",
     "restirPT.decorrelation.decorrelationMode",
+    "restirPT.decorrelation.decorrelationFactor",
     "restirPT.decorrelation.fireflyReplacementFilterEnable",
     "restirPT.spatialResampling.duplicationBasedHistoryReduction",
     "restirPT.spatialResampling.maxTemporalHistory",
@@ -321,7 +323,7 @@ void CheckArms() {
   const std::string temporal = "restirPT.temporalResampling.";
   const std::string spatial = "restirPT.spatialResampling.";
   const std::string slots = "restirPT.bufferIndices.";
-  const std::set<std::string> unbiased = {decorrelation + "decorrelationMode", decorrelation + "fireflyReplacementFilterEnable",
+  const std::set<std::string> unbiased = {decorrelation + "decorrelationMode", decorrelation + "decorrelationFactor", decorrelation + "fireflyReplacementFilterEnable",
                                           temporal + "duplicationBasedHistoryReduction", spatial + "duplicationBasedHistoryReduction",
                                           temporal + "enableVisibilityBeforeCombine"};
   const auto with = [](std::set<std::string> names, const std::string& name) {
@@ -339,7 +341,7 @@ void CheckArms() {
       {PtArm::SHIPPED, {}, {false, true, true, true, true}},
       {PtArm::NO_FIREFLY, {decorrelation + "fireflyReplacementFilterEnable"}, {false, true, true, true, true}},
       {PtArm::UNBIASED, unbiased, {false, true, true, false, false}},
-      {PtArm::UNIFORM, with(unbiased, decorrelation + "fireflyReplacementBiasReduction"), {false, true, true, false, false}},
+      {PtArm::UNIFORM, with(without(unbiased, decorrelation + "decorrelationFactor"), decorrelation + "fireflyReplacementBiasReduction"), {false, true, true, false, false}},
       {PtArm::HISTORY_CUT, cut, {false, true, true, true, false}},
       {PtArm::NO_SHADOW_CHECK, without(unbiased, temporal + "enableVisibilityBeforeCombine"), {false, true, true, false, false}},
       {PtArm::SPATIAL_ONLY, with(unbiased, slots + "temporalResamplingInputBufferIndex"), {false, false, true, false, false}},
@@ -378,9 +380,26 @@ void CheckArms() {
     Check(std::array<bool, 5>{passes.select, passes.temporal, passes.spatial, passes.duplication_map, passes.smoothed_map} == expected.passes,
           std::format("G-2d: passes of row {} with Ray Reconstruction {}", ROWS[expected.row].name, (expected.reconstructed ? "on" : "off")));
   }
-  const PtSizes sizes = PtSizesOf(WIDTH, HEIGHT);
-  Check(sizes.slice_reservoirs == 8294400 && sizes.reservoir_bytes == 1592524800 && sizes.selection_bytes == 132710400,
-        std::format("G-2d: {} bytes of reservoirs, {} of neighbour choices at {} x {}", sizes.reservoir_bytes, sizes.selection_bytes, WIDTH, HEIGHT));
+  // The third slot of the reservoirs: where a factor above 0 has the initial samples kept, whatever the denoiser.
+  struct SlotRow {
+    PtArm arm;
+    bool reconstructed;
+    bool preserved;
+  };
+  for (const SlotRow& at : std::to_array<SlotRow>({{PtArm::SHIPPED, true, true},
+                                                   {PtArm::SHIPPED, false, false},
+                                                   {PtArm::UNBIASED, true, false},
+                                                   {PtArm::UNIFORM, false, true},
+                                                   {PtArm::INITIAL_ONLY, false, true}})) {
+    for (const size_t row : {size_t{0}, size_t{1}}) {
+      PtFrame asked = FrameOf(ROWS[row], at.reconstructed, 1, 3);
+      asked.arm = at.arm;
+      const PtSizes sizes = PtSizesOf(WIDTH, HEIGHT, PtPassesOf(MakePtConstants(asked).restirPT).preserved);
+      Check(sizes.slice_reservoirs == 8294400 && sizes.reservoir_bytes == (at.preserved ? 1592524800 : 1061683200) && sizes.selection_bytes == 132710400,
+            std::format("G-2d: arm {}, row {}, Ray Reconstruction {}: {} bytes of reservoirs, {} of neighbour choices at {} x {}", static_cast<char>(at.arm), ROWS[row].name,
+                        (at.reconstructed ? "on" : "off"), sizes.reservoir_bytes, sizes.selection_bytes, WIDTH, HEIGHT));
+    }
+  }
 }
 
 // The leaf members of a cbuffer's type under `prefix`, with their offsets.
@@ -1047,7 +1066,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | dark | lights | level [another tree] | leaf | water | haze | odd | shine_large [set of seeds: 0, 1, ...]]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | dark | lights | level [another tree] | leaf | water | haze | slots | odd | shine_large [set of seeds: 0, 1, ...]]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -1057,7 +1076,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "lights", "level", "leaf", "water", "haze"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "lights", "level", "leaf", "water", "haze", "slots"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1065,6 +1084,7 @@ int main(int argc, char** argv) {
 #if !defined(CONTROL_PT_PARAMS_NONRR)
   if (wanted("settings")) CheckArms();
   if (wanted("settings")) CheckPresets();
+  if (wanted("settings")) CheckSlotsHost(argv[1]);
   if (std::ranges::any_of(parts, [](const std::string& part) { return part != "settings"; })) {
     Gpu gpu;
     if (gpu.Create(argv[2])) {
@@ -1097,6 +1117,10 @@ int main(int argc, char** argv) {
       if (wanted("level")) LightsTest(&gpu, argv[1], argv[3]).RunLevel((argc > 5) ? argv[5] : "");
       if (wanted("leaf")) LeafTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("water")) WaterTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("slots")) {
+        Picture picture(&gpu, argv[1], argv[3]);
+        SlotsTest(&picture).Run();
+      }
       if (wanted("haze")) ShineTest(&gpu, argv[1], argv[3], 0).RunHaze();
       for (const std::string scene : {"holes", "nearing"}) {
         if (wanted(scene)) {

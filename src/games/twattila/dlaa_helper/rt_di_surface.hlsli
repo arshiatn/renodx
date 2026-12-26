@@ -34,7 +34,6 @@ cbuffer DiPass : register(b2) {
   uint di_array_pitch;
   uint di_flags;           // DI_*
   uint di_offset_mask;     // the neighbour offsets' count - 1
-  uint di_last_array;      // the reservoirs' array the last trace's shading read (0-2)
   float3 di_last_eye;      // the last trace's camera in this trace's space (0: not known or not moved)
 #if defined(DI_GRADIENT)
   uint2 confidence_grid;  // rt_di_confidence.hlsl's words
@@ -76,15 +75,14 @@ RWTexture2D<float4> di_sun_origin[2] : register(u129);
 // rt_di_shade, colour 0 without the sun [NV: RTXDI FullSample RAB_LightInfo.hlsli:30, the last frame's lights kept].
 RWStructuredBuffer<float4> di_last_sun : register(u181);
 
-// The reservoirs' arrays (rt_d3d12.hpp DI_RESERVOIR_ARRAYS).
-// Three arrays in turns: the last trace's shading's (the temporal reuse's history), the next the initial
-// pass's and the temporal pass's (which loads the initial reservoir at its own pixel only and stores over it), the third
-// the spatial pass's and the shading's.
-// src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:244-254 the ReSTIR DI context's buffer indices, temporal and spatial.
-#define DI_HISTORY_ARRAY di_last_array
-#define DI_INITIAL_ARRAY ((di_last_array + 1u) % 3u)
-#define DI_TEMPORAL_ARRAY DI_INITIAL_ARRAY
-#define DI_SHADE_ARRAY ((di_last_array + 2u) % 3u)
+// The reservoirs' arrays, by the host's block (rt_di_settings.hpp DiPages): the last trace's shading's (the temporal reuse's
+// history), the initial pass's and the temporal pass's (which loads the initial reservoir at its own pixel only and stores over
+// it), the spatial pass's and the shading's. With two arrays the last is the history's own: only rt_di_gradient.hlsl reads the
+// history after the spatial pass, and its frames have three.
+#define DI_HISTORY_ARRAY di_settings.bufferIndices.temporalResamplingInputBufferIndex
+#define DI_INITIAL_ARRAY di_settings.bufferIndices.initialSamplingOutputBufferIndex
+#define DI_TEMPORAL_ARRAY di_settings.bufferIndices.temporalResamplingOutputBufferIndex
+#define DI_SHADE_ARRAY di_settings.bufferIndices.shadingInputBufferIndex
 
 // The light history's set this trace writes (rt_lights' parity_written); the last trace's is the other.
 // ours: the light history's two sets alternate each trace, as rt_lights writes them.

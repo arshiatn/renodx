@@ -68,10 +68,10 @@
 // 19. The last trace's lights (B1): 128 lights of the list's other half read as b4's are; and a light twice as bright as in the last
 //    trace, its history M 20 counted as 4: W is 5 / 6 (the history's pick) or 5 / 3 (this trace's, in 1 / 5 of the pixels),
 //    mean 1. Mutants: this trace's half read; the last light's colour this trace's (W 1 everywhere).
-// 20. The three reservoir arrays (S1): RTXDI's own ReSTIRDIContext turns them as rt_d3d12.hpp's di_last_array and the
-//    shaders do, after a play's frame shift too (both lines read from rt_d3d12.hpp; CONTROL: no turn); at each of the
-//    three turns the passes leave the last trace's array as it was and carry its picks. Mutant: the shading over the
-//    history's array.
+// 20. The reservoirs' pages (S1, R-3614; rt_di_settings.hpp DiPages): two and three as RTX Remix's own table has them, in RTXDI's own
+//    ReSTIRDIContext's roles, traces left out too (CONTROL: the last output not kept); the third asked for by the gradient alone and
+//    kept 600 frames; the host's lines read from rt_d3d12.hpp. At both turns of three pages the passes leave the last trace's page as it
+//    was and carry its picks. Mutant: the shading over the history's page.
 // 21. The conservative rays (B5): the initial, temporal and spatial builds trace solid surfaces alone (every query of their
 //    DXIL culls the others), the shading's does not; part 15's answers the same with DI_CONSERVATIVE. Mutant: without it.
 // 22. The power tiles (G4): every ReGIR call of the helper's shaders is given RegirLightTiles(); with an empty segment the
@@ -147,9 +147,14 @@
 //    in a walk of 1 m: the area under .5 is the exact one to 90 %; U-4 a torch half as bright, a board before one: the mean within .05;
 //    U-5 a box that moves 5 cm a frame: the ground 3 m off it at least .95; U-7 light that is not finite: no such confidence; U-8 every torch
 //    leaves: under .01. Mutants: the eye of today for last surfaces; today's reservoirs for the last pick; the result at today's pixels; today's
-//    side left out; the last camera's depth; no ray; the check of finite light left out; "no torch" by the index alone.
+//    side left out; the last camera's depth; no ray; the check of finite light left out; "no torch" by the index alone; two reservoir pages; three
+//    that take no turns.
+// 40. Two reservoir pages against three over part 39's scene, 12 frames: still, a pan with a walk, a torch that leaves, a cut, a trace left
+//    out. Every frame's reservoirs and light byte for byte, with both reuse passes, without the temporal one and without the spatial one.
+//    Mutants, on two pages: the spatial pass writes the scratch page, the shading reads it, the initial or the temporal pass writes the
+//    history's.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
-// TW_RT_DI_ONLY=39: parts 0 and 39 alone.
+// TW_RT_DI_ONLY=39: parts 0, 39 and 40 alone.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -220,8 +225,8 @@ constexpr uint32_t DI_NO_SPATIAL = 16u;
 constexpr uint32_t DI_LAST_SCENE = 512u;
 constexpr UINT LAST_SCENE_REGISTER = 15;  // rt_scene.hlsli scene_previous
 
-// The reservoirs' three arrays with di_last_array 2 (rt_di_surface.hlsli DI_*_ARRAY): the initial and temporal passes' 0, the
-// shading's 1, the last trace's 2; part 20 turns them.
+// The reservoirs' arrays in the test's buffer; the passes' own are `arrays()`: three with the last output in 0, so the history is 0, the
+// shading's 1, the initial and temporal passes' 2; part 20 turns them, part 40 has two.
 constexpr uint32_t ARRAYS = rtxdi::c_NumReSTIRDIReservoirBuffers;
 
 // A binding by name: its resource, the view's format, for buffers its elements and stride, for textures the MIP written and
@@ -877,7 +882,9 @@ int main(int argc, char** argv) {
   std::fill(previous.begin(), previous.end(), 0xFFFFFFFFu);
   std::array<uint32_t, 32> kinds = {};  // a byte a light: every one smooth
   uint32_t light_total = LIGHTS;
-  uint32_t last_array = 2;
+  uint32_t page_count = ARRAYS;
+  uint32_t last_array = 0;
+  const auto arrays = [&] { return twattila::dlaa_helper::DiPages{.held = page_count, .last_output = last_array}.Indices(); };
   twattila::dlaa_helper::TorchQuality torch_quality = twattila::dlaa_helper::TorchQuality::OWN;
   float light_size = 0.1f;
   // The torches' list of this trace: `whole` (written by write_whole), or empty: b4's lights with light_previous' places in the last.
@@ -941,11 +948,10 @@ int main(int argc, char** argv) {
     if (has(*pass, "Lights", "di_settings")) {
       using namespace twattila::dlaa_helper;
       const RTXDI_Parameters settings = MakeDiParameters(TorchPreset(torch_quality, lights_all && !whole.empty()), HISTORY_R, di_flags,
-                                                         {.reservoirs = layout, .arrays = {}, .permutation_random = frame * 2654435761u});
+                                                         {.reservoirs = layout, .arrays = arrays(), .permutation_random = frame * 2654435761u});
       set_bytes(pass, "Lights", "di_settings", &settings, sizeof(settings));
     }
     set_uint(pass, "DiPass", "di_offset_mask", OFFSETS - 1);
-    set_uint(pass, "DiPass", "di_last_array", last_array);
   };
   // This frame's lights as the last trace's (the list's other half).
   const auto keep_lights = [&] {
@@ -997,12 +1003,12 @@ int main(int argc, char** argv) {
     for (size_t pass = 0; pass < passes.size(); ++pass) {
       if (!dispatch(&passes[pass])) return false;
       if (pass == 0) {
-        const std::vector<uint8_t> bytes = read_buffer(reservoirs.Get(), ((last_array + 1) % ARRAYS) * array_bytes, array_bytes);
+        const std::vector<uint8_t> bytes = read_buffer(reservoirs.Get(), arrays().initialSamplingOutputBufferIndex * array_bytes, array_bytes);
         initial->resize(layout.reservoirArrayPitch);
         std::memcpy(initial->data(), bytes.data(), array_bytes);
       }
     }
-    const std::vector<uint8_t> bytes = read_buffer(reservoirs.Get(), ((last_array + 2) % ARRAYS) * array_bytes, array_bytes);
+    const std::vector<uint8_t> bytes = read_buffer(reservoirs.Get(), arrays().shadingInputBufferIndex * array_bytes, array_bytes);
     shaded->resize(layout.reservoirArrayPitch);
     std::memcpy(shaded->data(), bytes.data(), array_bytes);
     *slm = read_texture(light_textures[0].Get(), 8);
@@ -1053,6 +1059,8 @@ int main(int argc, char** argv) {
       std::map<uint32_t, float> dimmed;
       std::optional<double> box;
       bool board = false;
+      bool cut = false;       // it has no history
+      bool left_out = false;  // the passes do not run: the next frame has no history
     };
     std::mt19937 draw(2760);
     std::uniform_real_distribution<float> unit(0.f, 1.f);
@@ -1203,11 +1211,17 @@ int main(int argc, char** argv) {
       bool finite = true;           // nothing in the change's two textures is not
     };
     constexpr size_t BLOCKS = size_t{GRID} * GRID;
+    // What a part changes for its plays: the pages take no turns; more of the passes' flags; each frame's reservoirs and light to `shown`.
+    bool pages_turn = true;
+    uint32_t more_flags = 0;
+    std::vector<std::vector<uint8_t>>* shown = nullptr;
+    const auto& reservoir_at = place;
+    const std::array<ComPtr<ID3D12Resource>, 2> light_seen = {texture(SIDE, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT), texture(SIDE, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT)};
     // `frames` in turn; the last one's confidence. `whole_light`: with CONFIDENCE_LIGHT over the denoiser's output `clean`.
     const auto play = [&](const Shader& gradient_build, std::span<const Frame> frames, Pass* whole_light, Found* found) {
       Pass gradient_pass;
       if (!make_pass(gradient_build, &gradient_pass)) return false;
-      last_array = 2;
+      last_array = 0;
       listed_first = 0;
       listed_last = 0;
       Rows last_view = {};
@@ -1274,8 +1288,8 @@ int main(int argc, char** argv) {
             {"light_surface_previous", {materials[1 - now].Get(), DXGI_FORMAT_R32G32B32A32_UINT}},
             {"di_reservoirs", {reservoirs.Get(), DXGI_FORMAT_UNKNOWN, layout.reservoirArrayPitch * ARRAYS, sizeof(RTXDI_PackedDIReservoir)}},
             {"di_offsets", {offsets.Get(), DXGI_FORMAT_R32G32_FLOAT, OFFSETS}},
-            {"pair_diffuse", {pair_textures[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
-            {"pair_specular", {pair_textures[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
+            {"pair_diffuse", {light_seen[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
+            {"pair_specular", {light_seen[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
             {"di_origin[0]", {starts[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
             {"di_origin[1]", {starts[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT}},
             {"torch_luminance[0]", {luminance[0].Get(), DXGI_FORMAT_R16G16_FLOAT}},
@@ -1291,7 +1305,7 @@ int main(int argc, char** argv) {
         const bool judged = number + 1 == frames.size();
         const auto give = [&](Pass* pass, uint32_t step = 0) {
           bind_pass(pass, bound);
-          set_constants(pass, number + 1, (number == 0) ? 0u : DI_HISTORY, RECONSTRUCTED);
+          set_constants(pass, number + 1, ((number == 0 || frame.cut || last_frame.left_out) ? 0u : DI_HISTORY) | more_flags, RECONSTRUCTED);
           if (light_total == 0) std::ranges::copy(old_maps, maps_written);
           set_uint(pass, "Settings", "width", SIDE);
           set_uint(pass, "Settings", "height", SIDE);
@@ -1315,8 +1329,23 @@ int main(int argc, char** argv) {
         const float shown_size = std::exchange(light_size, 0.f);  // each torch's light from its middle, as the exact sum's
         bool ran = true;
         for (Pass& pass : picks) {
+          if (frame.left_out) break;
           give(&pass);
           ran = ran && dispatch(&pass, TILES, TILES);
+        }
+        if (ran && shown != nullptr && !frame.left_out) {
+          std::vector<uint8_t>& bytes = shown->emplace_back();
+          const std::vector<uint8_t> page = read_buffer(reservoirs.Get(), arrays().shadingInputBufferIndex * array_bytes, uint64_t{layout.reservoirBlockRowPitch} * (SIDE / 16) * sizeof(RTXDI_PackedDIReservoir));
+          for (uint32_t y = 0; y < SIDE; ++y) {
+            for (uint32_t x = 0; x < SIDE; ++x) {
+              const auto first = page.begin() + static_cast<std::ptrdiff_t>(size_t{reservoir_at(x, y)} * sizeof(RTXDI_PackedDIReservoir));
+              bytes.insert(bytes.end(), first, first + sizeof(RTXDI_PackedDIReservoir));
+            }
+          }
+          for (const ComPtr<ID3D12Resource>& light : light_seen) {
+            const std::vector<uint8_t> texels = read_texture(light.Get(), 8);
+            bytes.insert(bytes.end(), texels.begin(), texels.end());
+          }
         }
         constexpr UINT GROUPS = (GRID + 7) / 8;
         const auto to_confidence = [&](std::array<std::vector<uint8_t>, 2>* read) {
@@ -1364,7 +1393,9 @@ int main(int argc, char** argv) {
         }
         light_size = shown_size;
         if (!ran) return false;
-        last_array = (last_array + 2) % ARRAYS;
+        if (pages_turn && !frame.left_out) {
+          last_array = arrays().shadingInputBufferIndex;
+        }
         last_view = view;
       }
       return true;
@@ -1475,6 +1506,12 @@ int main(int argc, char** argv) {
     CHECK(area(gradient_shader, leaves, "U-2 a torch leaves in a pan of 60 pixels", true));
     CHECK(area(gradient_shader, leaves, "U-2 MUTANT stored at today's pixels", false, -static_cast<int>(PAN / 3)));
     CHECK(area(mutant(GRADIENT, "picked_last ? DI_HISTORY_ARRAY : DI_SHADE_ARRAY", "DI_SHADE_ARRAY"), leaves, "U-2 MUTANT today's reservoirs for the last pick", false));
+    page_count = 2;
+    CHECK(area(gradient_shader, leaves, "U-2 MUTANT two reservoir pages", false));
+    page_count = ARRAYS;
+    pages_turn = false;
+    CHECK(area(gradient_shader, leaves, "U-2 MUTANT the pages take no turns", false));
+    pages_turn = true;
     std::vector<Frame> comes = still(WARM, without_first);
     comes.push_back(comes.back());
     comes.back().torches = everyone;
@@ -1600,6 +1637,99 @@ int main(int argc, char** argv) {
       CHECK(gone(gradient_shader, "every torch leaves", true));
       CHECK(gone(mutant(L"rt_rtxdi_bridge.hlsli", "} else if (light.last || light.index < listed_lights) {", "} else {"), "MUTANT \"no torch\" by the index alone", false));
     }
+
+    // 40.
+    {
+      std::vector<Frame> frames = still(3, everyone);
+      for (uint32_t step = 0; step < 3; ++step) {
+        Frame frame = frames.back();
+        frame.eye.turn += pan_angle;
+        frame.eye.place[2] += 0.1;
+        frames.push_back(frame);
+      }
+      frames.push_back(frames.back());
+      frames.back().eye.turn += pan_angle;
+      frames.back().torches = without_first;
+      frames.push_back(frames.back());
+      frames.back().eye = {.place = {3.0, 2.2, -1.0}, .turn = -0.6};
+      frames.back().cut = true;
+      frames.push_back(frames.back());
+      frames.back().cut = false;
+      frames.push_back(frames.back());
+      frames.back().left_out = true;
+      frames.push_back(frames.back());
+      frames.back().left_out = false;
+      frames.push_back(frames.back());
+      using Bytes = std::vector<std::vector<uint8_t>>;
+      const auto played = [&](uint32_t pages, uint32_t flags, Bytes* bytes) {
+        page_count = pages;
+        more_flags = flags;
+        shown = bytes;
+        Found unread;
+        const bool ran = play(gradient_shader, frames, nullptr, &unread);
+        page_count = ARRAYS;
+        more_flags = 0;
+        shown = nullptr;
+        return ran;
+      };
+      // The frames that are not the same.
+      const auto unlike = [](const Bytes& a, const Bytes& b) {
+        size_t off = (a.size() == b.size()) ? 0 : 1;
+        for (size_t frame = 0; frame < std::min(a.size(), b.size()); ++frame) off += (a[frame] == b[frame]) ? 0 : 1;
+        return off;
+      };
+      struct Arm {
+        const char* name;
+        uint32_t flags;
+        Bytes three;
+      };
+      std::array<Arm, 3> arms = {{{"both reuse passes", 0, {}}, {"no temporal pass", DI_NO_TEMPORAL, {}}, {"no spatial pass", DI_NO_SPATIAL, {}}}};
+      for (Arm& arm : arms) {
+        Bytes two;
+        CHECK(played(3, arm.flags, &arm.three) && played(2, arm.flags, &two));
+        size_t picked = 0;
+        for (size_t pixel = 0; pixel < size_t{SIDE} * SIDE; ++pixel) {
+          RTXDI_PackedDIReservoir reservoir;
+          std::memcpy(&reservoir, two.back().data() + (pixel * sizeof(reservoir)), sizeof(reservoir));
+          picked += ((reservoir.lightData & 0x80000000u) != 0 && reservoir.weight > 0.f) ? 1 : 0;
+        }
+        const size_t off = unlike(two, arm.three);
+        const bool other = &arm == arms.data() || unlike(arm.three, arms[0].three) >= 6;  // a frame without a history has no temporal pass in both
+        const bool passed = off == 0 && two.size() == frames.size() - 1 && picked >= 50000 && other;
+        std::printf("%s 40 two reservoir pages, %s: %zu of %zu frames unlike those with three (must be 0; %zu pixels with a torch in the last%s)\n", passed ? "PASS" : "FAIL", arm.name, off, two.size(),
+                    picked, other ? "" : "; NOT another picture than with both");
+        std::fflush(stdout);
+        failures += passed ? 0 : 1;
+      }
+      struct Fault {
+        const char* name;
+        size_t pass;
+        const char* page;    // rt_di_surface.hlsli's
+        const char* right;   // RTXDI_DIBufferIndices'
+        const char* wrong;
+        size_t arm;
+      };
+      const std::array<Fault, 4> faults = {{{"the spatial pass writes the scratch page", 2, "DI_SHADE_ARRAY", "shadingInputBufferIndex", "temporalResamplingOutputBufferIndex", 0},
+                                            {"the shading reads the scratch page", 3, "DI_SHADE_ARRAY", "shadingInputBufferIndex", "temporalResamplingOutputBufferIndex", 0},
+                                            {"the initial pass writes the history's page", 0, "DI_INITIAL_ARRAY", "initialSamplingOutputBufferIndex", "temporalResamplingInputBufferIndex", 1},
+                                            {"the temporal pass writes the history's page", 1, "DI_TEMPORAL_ARRAY", "temporalResamplingOutputBufferIndex", "temporalResamplingInputBufferIndex", 2}}};
+      for (const Fault& fault : faults) {
+        Shader changed = (fault.pass == 3) ? Shader{.file = L"rt_di_shade.hlsl", .defines = {L"PATH_DI", L"DI_PAIR"}} : shipped[fault.pass];
+        const std::string line = std::format("#define {} di_settings.bufferIndices.", fault.page);
+        changed.mutant = {L"rt_di_surface.hlsli", line + fault.right, line + fault.wrong};
+        Pass planted;
+        Bytes bytes;
+        CHECK(make_pass(changed, &planted));
+        std::swap(picks[fault.pass], planted);
+        const bool ran = played(2, arms[fault.arm].flags, &bytes);
+        std::swap(picks[fault.pass], planted);
+        CHECK(ran);
+        const size_t off = unlike(bytes, arms[fault.arm].three);
+        std::printf("%s 40 MUTANT %s, %s: %zu of %zu frames unlike (must be > 0)\n", off > 0 ? "PASS" : "FAIL", fault.name, arms[fault.arm].name, off, bytes.size());
+        std::fflush(stdout);
+        failures += off > 0 ? 0 : 1;
+      }
+    }
     scene_tlas = floor_scene.tlas.Get();
     lights = {};
     colours = {};
@@ -1609,12 +1739,12 @@ int main(int argc, char** argv) {
     }
     previous.fill(0xFFFFFFFFu);
     light_total = LIGHTS;
-    last_array = 2;
+    last_array = 0;
     listed_first = 0;
     listed_last = 0;
     std::array<char, 8> only = {};
     if (GetEnvironmentVariableA("TW_RT_DI_ONLY", only.data(), static_cast<DWORD>(only.size())) != 0 && std::string_view(only.data()) == "39") {
-      std::printf(failures == 0 ? "ALL PASSED (parts 0 and 39 alone)\n" : "FAILED (parts 0 and 39 alone)\n");
+      std::printf(failures == 0 ? "ALL PASSED (parts 0, 39 and 40 alone)\n" : "FAILED (parts 0, 39 and 40 alone)\n");
       return failures == 0 ? 0 : 1;
     }
   }
@@ -1930,7 +2060,7 @@ int main(int argc, char** argv) {
     for (uint32_t light = 1; light < count; ++light) colours[light] = {0.f, 0.f, 0.f, 1.f};
     if (!prepare(pass, false, FRAMES + 7, DI_NO_TEMPORAL) || !dispatch(&pass[0])) return false;
     place_lights();
-    const std::vector<uint8_t> bytes = read_buffer(reservoirs.Get(), 0, array_bytes);
+    const std::vector<uint8_t> bytes = read_buffer(reservoirs.Get(), arrays().initialSamplingOutputBufferIndex * array_bytes, array_bytes);
     *wrong = 0;
     *last = 0;
     for (uint32_t y = 0; y < HEIGHT; ++y) {
@@ -1987,9 +2117,9 @@ int main(int argc, char** argv) {
       const char* to;
     };
     const std::array<Store, 3> stores = {{
-        {shipped[0], 0, "RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(), DiReservoirParameters(), id.xy, DI_INITIAL_ARRAY);", ""},
-        {shipped[1], 0, "  RTXDI_StoreDIReservoir(", "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
-        {shipped[2], 1, "  RTXDI_StoreDIReservoir(", "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
+        {shipped[0], arrays().initialSamplingOutputBufferIndex, "RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(), DiReservoirParameters(), id.xy, DI_INITIAL_ARRAY);", ""},
+        {shipped[1], arrays().temporalResamplingOutputBufferIndex, "  RTXDI_StoreDIReservoir(", "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
+        {shipped[2], arrays().shadingInputBufferIndex, "  RTXDI_StoreDIReservoir(", "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
     }};
     // The left half's reservoirs that are not empty, and the right half's that are.
     const auto kept_picks = [&](const Shader& shader, uint32_t array, uint32_t* kept, uint32_t* emptied) {
@@ -2629,42 +2759,76 @@ int main(int argc, char** argv) {
     failures += part19 ? 0 : 1;
   }
 
-  // 20. RTXDI's own context frame after frame, then the passes at each turn over a last trace's array of light 0's picks (its
-  // uv marked, M 20, W 1) beside arrays of light 3's (not listed, W 1000).
+  // 20. The pages' own table, then the passes at each turn of three over a last trace's page of light 0's picks (its uv marked, M 20,
+  // W 1) beside pages of light 3's (not listed, W 1000).
   {
+    using twattila::dlaa_helper::DiPages;
+    // The initial, temporal and spatial passes hand their samples on in one page, the shading reads the spatial pass's.
+    const auto roles = [](const RTXDI_DIBufferIndices& indices) {
+      return indices.initialSamplingOutputBufferIndex == indices.temporalResamplingOutputBufferIndex && indices.temporalResamplingOutputBufferIndex == indices.spatialResamplingInputBufferIndex
+             && indices.spatialResamplingOutputBufferIndex == indices.shadingInputBufferIndex && indices.temporalResamplingInputBufferIndex != indices.initialSamplingOutputBufferIndex;
+    };
     rtxdi::ReSTIRDIContext context({.NeighborOffsetCount = OFFSETS, .RenderWidth = WIDTH, .RenderHeight = HEIGHT});
     context.SetResamplingMode(rtxdi::ReSTIRDI_ResamplingMode::TemporalAndSpatial);
-    uint32_t turned_wrong = 0;
-    uint32_t start = 0;
+    uint32_t roles_wrong = 0;
+    uint32_t handed_on = 0;
     for (uint32_t frame = 0; frame < 7; ++frame) {
       context.SetFrameIndex(frame);
       const RTXDI_DIBufferIndices indices = context.GetBufferIndices();
-      if (frame == 0) start = indices.temporalResamplingInputBufferIndex;
-      // rt_d3d12.hpp's di_last_array, from RTXDI's start.
-      const uint32_t last = (start + ((frame % ARRAYS) * 2)) % ARRAYS;
-      turned_wrong += (indices.temporalResamplingInputBufferIndex == last && indices.initialSamplingOutputBufferIndex == (last + 1) % ARRAYS
-                       && indices.temporalResamplingOutputBufferIndex == (last + 1) % ARRAYS && indices.spatialResamplingInputBufferIndex == (last + 1) % ARRAYS
-                       && indices.spatialResamplingOutputBufferIndex == (last + 2) % ARRAYS && indices.shadingInputBufferIndex == (last + 2) % ARRAYS)
-                          ? 0
-                          : 1;
+      roles_wrong += (roles(indices) && (frame == 0 || indices.temporalResamplingInputBufferIndex == handed_on)) ? 0 : 1;
+      handed_on = indices.shadingInputBufferIndex;
     }
-    // The host's two lines, then what they do: after a shift the next trace reads the array the snapshot's last trace shaded.
+    // [NV: RTX Remix a437ee8 rtxdi_reservoir_pages.slangh:35-73] by the traces that ran; every third trace of `skipped` does not.
+    const auto table = [&](bool kept) {
+      uint32_t wrong = 0;
+      for (const uint32_t held : {2u, 3u}) {
+        for (const bool skipped : {false, true}) {
+          DiPages pages = {.held = held};
+          uint32_t shaded_last = 0;
+          uint32_t runs = 0;
+          for (uint32_t trace = 0; trace < 12; ++trace) {
+            const RTXDI_DIBufferIndices indices = pages.Indices();
+            if (skipped && trace % 3 == 2) continue;
+            const uint32_t scratch = (held == 3) ? 2 : 1;
+            const uint32_t history = (held == 3) ? (runs & 1) : 0;
+            const uint32_t output = (held == 3) ? (~runs & 1) : 0;
+            wrong += (roles(indices) && indices.temporalResamplingOutputBufferIndex == scratch && indices.temporalResamplingInputBufferIndex == history
+                      && indices.shadingInputBufferIndex == output && indices.temporalResamplingInputBufferIndex == shaded_last)
+                         ? 0
+                         : 1;
+            shaded_last = indices.shadingInputBufferIndex;
+            if (kept) pages.last_output = shaded_last;
+            ++runs;
+          }
+        }
+      }
+      return wrong;
+    };
+    const uint32_t pages_wrong = table(true);
+    const uint32_t unkept_wrong = table(false);
+    // The third page: asked for with the gradient alone, kept until 600 frames after it, never taken from two.
+    constexpr DiPages THREE = {.held = 3, .gradient_frame = 100};
+    constexpr DiPages TWO = {.held = 2, .gradient_frame = 100};
+    const bool need = DiPages::Asked(false) == 2 && DiPages::Asked(true) == 3 && !THREE.ThirdUnused(101, 600) && !THREE.ThirdUnused(700, 600) && THREE.ThirdUnused(701, 600)
+                      && !TWO.ThirdUnused(5000, 600);
+    // The host's lines: the block's pages, the last output kept with the history's frame and with a play's snapshot, the memory made again for
+    // another count without a history, a barrier behind each pass.
     const std::string host = text_of(helper + "rt_d3d12.hpp");
-    const bool host_lines =
-        host.find("di_last_array = (((frame % DI_RESERVOIR_ARRAYS) * 2) + di_array_turn) % DI_RESERVOIR_ARRAYS;") != std::string::npos
-        && host.find("di_array_turn_ = (objects.di_array_turn + (((objects.di_frame + 1) % DI_RESERVOIR_ARRAYS) * 2) + (DI_RESERVOIR_ARRAYS * 2)\n"
-                     "                      - (((di_frame_ + 1) % DI_RESERVOIR_ARRAYS) * 2))\n                     % DI_RESERVOIR_ARRAYS;")
-               != std::string::npos;
-    uint32_t shifted_wrong = 0;
-    uint32_t unturned_wrong = 0;
-    for (uint32_t at = 0; at < 3 * 3 * 7; ++at) {
-      const uint32_t frame = 1000 + (at % 3);
-      const uint32_t turn = (at / 3) % 3;
-      const uint32_t shifted = frame + (at / 9);
-      const uint32_t next = ((((frame + 1) % ARRAYS) * 2) + turn) % ARRAYS;
-      const uint32_t shifted_turn = (turn + (((frame + 1) % ARRAYS) * 2) + (ARRAYS * 2) - (((shifted + 1) % ARRAYS) * 2)) % ARRAYS;
-      shifted_wrong += ((((shifted + 1) % ARRAYS) * 2) + shifted_turn) % ARRAYS == next ? 0 : 1;
-      unturned_wrong += ((((shifted + 1) % ARRAYS) * 2) + turn) % ARRAYS == next ? 0 : 1;
+    const std::array<std::string, 9> lines = {
+        "const RTXDI_DIBufferIndices di_arrays = di_pages_.Indices();",
+        ".arrays = di_arrays,",
+        ".output_page = di_arrays.shadingInputBufferIndex,",
+        "        di_frame_ = decided.frame;\n        di_pages_.last_output = decided.output_page;\n",
+        "    di_pages_ = objects.di_pages;\n    di_pages_.gradient_frame = shifted(di_pages_.gradient_frame);\n",
+        "      bytes += (di_pages_.held >= pages ? 0u : uint64_t{layout.reservoirArrayPitch} * pages * DI_RESERVOIR_BYTES)",
+        "    if (rtxdi && di_pages_.held < pages) {\n      di_reservoirs_.Reset();\n      di_pages_ = {};\n      di_frame_ = UINT32_MAX;\n    }\n",
+        "    if (di_pages_.ThirdUnused(frame, unused_frames) && WaitFor(own_value_)) {\n      di_reservoirs_.Reset();\n      di_pages_ = {};\n      di_frame_ = UINT32_MAX;\n",
+        "          list->SetPipelineState(di_passes[pass]);\n          list->Dispatch((decided.size[0] + 7) / 8, (decided.size[1] + 7) / 8, 1);\n          list->ResourceBarrier(1, &uav_barrier);\n"};
+    size_t lines_missing = 0;
+    for (const std::string& line : lines) {
+      if (host.find(line) != std::string::npos) continue;
+      ++lines_missing;
+      std::printf("20: not in rt_d3d12.hpp: %s\n", line.c_str());
     }
     place_far_lights();
     keep_lights();
@@ -2678,7 +2842,7 @@ int main(int argc, char** argv) {
       *changed = 0;
       *not_carried = 0;
       bool ran = true;
-      for (last_array = 0; last_array < ARRAYS && ran; ++last_array) {
+      for (last_array = 0; last_array < 2 && ran; ++last_array) {
         std::vector<RTXDI_PackedDIReservoir> history(size_t{layout.reservoirArrayPitch} * ARRAYS,
                                                      {.lightData = LIGHT_VALID | 3u, .mVisibility = 20u << 18, .targetPdf = 1.f, .weight = 1000.f});
         const RTXDI_PackedDIReservoir marked = {.lightData = LIGHT_VALID, .uvData = HISTORY_UV, .mVisibility = 20u << 18, .targetPdf = 1.f, .weight = 1.f};
@@ -2701,13 +2865,13 @@ int main(int argc, char** argv) {
           }
         }
       }
-      last_array = 2;
+      last_array = 0;
       std::swap(passes, turned);
       return ran;
     };
     std::array<Shader, 4> over_history = shipped;
     for (Shader& shader : over_history) {
-      shader.mutant = {SURFACE, "#define DI_SHADE_ARRAY ((di_last_array + 2u) % 3u)", "#define DI_SHADE_ARRAY di_last_array"};
+      shader.mutant = {SURFACE, "#define DI_SHADE_ARRAY di_settings.bufferIndices.shadingInputBufferIndex", "#define DI_SHADE_ARRAY di_settings.bufferIndices.temporalResamplingInputBufferIndex"};
     }
     uint32_t changed = 0;
     uint32_t not_carried = 0;
@@ -2715,11 +2879,11 @@ int main(int argc, char** argv) {
     uint32_t not_carried_mutant = 0;
     CHECK(turn(shipped, &changed, &not_carried));
     CHECK(turn(over_history, &changed_mutant, &not_carried_mutant));
-    const bool part20 = turned_wrong == 0 && host_lines && shifted_wrong == 0 && unturned_wrong > 0 && changed == 0 && not_carried == 0 && changed_mutant > 0;
-    std::printf("%s 20 the three reservoir arrays: %u of 7 frames unlike RTXDI's own indices; the host's lines found %d, %u of 63 frame shifts "
-                "off the shaded array (CONTROL without the turn %u, must be > 0); over the three turns %u of the last trace's reservoirs changed, %u "
-                "pixels without their light at W 1; mutant (the shading over the history) %u changed (must be > 0)\n",
-                part20 ? "PASS" : "FAIL", turned_wrong, host_lines ? 1 : 0, shifted_wrong, unturned_wrong, changed, not_carried, changed_mutant);
+    const bool part20 = roles_wrong == 0 && pages_wrong == 0 && unkept_wrong > 0 && need && lines_missing == 0 && changed == 0 && not_carried == 0 && changed_mutant > 0;
+    std::printf("%s 20 the reservoirs' pages: %u of 7 frames of RTXDI's own context in other roles; %u of 40 traces unlike RTX Remix's table (CONTROL without "
+                "the last output kept %u, must be > 0); the third page by need %d; %zu of the host's lines missing; over both turns %u of the last trace's "
+                "reservoirs changed, %u pixels without their light at W 1; mutant (the shading over the history) %u changed (must be > 0)\n",
+                part20 ? "PASS" : "FAIL", roles_wrong, pages_wrong, unkept_wrong, need ? 1 : 0, lines_missing, changed, not_carried, changed_mutant);
     failures += part20 ? 0 : 1;
     fill(last_positions_texture.Get(), last_positions.data(), 16);
     CHECK(execute());
@@ -3129,7 +3293,7 @@ int main(int argc, char** argv) {
             if (arm.sun && steps[step].mapped.contains("DiPass")) {
               using namespace twattila::dlaa_helper;
               const RTXDI_Parameters settings = MakeDiParameters(WithoutSky(FULLSAMPLE_ULTRA), HISTORY_R, DI_NO_BOIL,
-                                                                 {.reservoirs = layout, .arrays = {}, .permutation_random = frame * 2654435761u});
+                                                                 {.reservoirs = layout, .arrays = arrays(), .permutation_random = frame * 2654435761u});
               set_bytes(&steps[step], "Lights", "di_settings", &settings, sizeof(settings));
               set_bytes(&steps[step], "Settings", "sun_cone", &WIDE_CONE, sizeof(WIDE_CONE));
             }
@@ -3154,10 +3318,10 @@ int main(int argc, char** argv) {
             }
             ran = ran && execute();
           }
-          last_array = (last_array + 2) % ARRAYS;
+          last_array = arrays().shadingInputBufferIndex;
           listed_first = LISTED_ROOM - listed_first;
         }
-        last_array = 2;
+        last_array = 0;
         listed_first = 0;
         light_total = LIGHTS;
         whole.clear();
@@ -3441,7 +3605,7 @@ int main(int argc, char** argv) {
         bound["visibility"].resource = seen_textures[frame % 2].Get();
         for (const size_t step : {size_t{3}, size_t{4}}) bind_pass(&steps[step], bound);
         const RTXDI_Parameters settings =
-            MakeDiParameters(preset, HISTORY_R, 0, {.reservoirs = layout, .arrays = {}, .permutation_random = frame * 2654435761u});
+            MakeDiParameters(preset, HISTORY_R, 0, {.reservoirs = layout, .arrays = arrays(), .permutation_random = frame * 2654435761u});
         for (Pass& step : steps) {
           set_constants(&step, frame, ((frame == 1) ? 0u : DI_HISTORY) | DI_SUN, RECONSTRUCTED);
           set_bytes(&step, "Lights", "di_settings", &settings, sizeof(settings));
@@ -3457,10 +3621,10 @@ int main(int argc, char** argv) {
             ran = dispatch(&steps[step], (COLUMNS + 7) / 8, ((HEIGHT / STEP) + 7) / 8);
           }
         }
-        last_array = (last_array + 2) % ARRAYS;
+        last_array = arrays().shadingInputBufferIndex;
         listed_first = LISTED_ROOM - listed_first;
       }
-      last_array = 2;
+      last_array = 0;
       listed_first = 0;
       light_total = LIGHTS;
       whole.clear();
@@ -3758,7 +3922,7 @@ int main(int argc, char** argv) {
           bind_pass(&steps[step], bound);
         }
         light_total = 0;
-        const RTXDI_Parameters settings = MakeDiParameters(set_for(0), HISTORY_R, 0, {.reservoirs = layout, .arrays = {}, .permutation_random = 1u});
+        const RTXDI_Parameters settings = MakeDiParameters(set_for(0), HISTORY_R, 0, {.reservoirs = layout, .arrays = arrays(), .permutation_random = 1u});
         for (Pass& step : steps) {
           set_constants(&step, 1, DI_SUN, RECONSTRUCTED | CLOTH);
           set_bytes(&step, "Lights", "di_settings", &settings, sizeof(settings));
@@ -4989,7 +5153,7 @@ int main(int argc, char** argv) {
       std::array<Pass, 1> pass;
       if (!make_pass(shader, &pass[0]) || !prepare(pass, false, PAIR_FRAME, DI_NO_TEMPORAL) || !dispatch(&pass[0])) return false;
       const std::array<std::vector<uint8_t>, 2> pair = {read_texture(pair_textures[0].Get(), 8), read_texture(pair_textures[1].Get(), 8)};
-      const std::vector<uint8_t> after = read_buffer(reservoirs.Get(), ((last_array + 2) % ARRAYS) * array_bytes, array_bytes);
+      const std::vector<uint8_t> after = read_buffer(reservoirs.Get(), arrays().shadingInputBufferIndex * array_bytes, array_bytes);
       found->reservoirs_kept = std::memcmp(after.data(), shaded.data(), array_bytes) == 0;
       std::vector<Float4> asked;
       std::vector<size_t> asked_pixels;

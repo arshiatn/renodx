@@ -23,7 +23,7 @@ ConstantBuffer<PtConstants> g_Const : register(b6);
 Texture2D<unorm float4> specular_f0 : register(t35);
 Texture2D<float2> render_motion : register(t16);     // pixels to where each pixel was last frame, without the jitter
 Buffer<float2> pt_neighbour_offsets : register(t27);  // ReSTIR PT's own, rt_pt_host.hpp PT_NEIGHBOUR_OFFSETS
-// Three slices of the library's reservoirs: the reuse passes' two slots and the preserved initial samples
+// Slices of the library's reservoirs: the reuse passes' two slots and, where the frame keeps them, the preserved initial samples
 // (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/ReSTIRPT.h:22-24).
 RWStructuredBuffer<RTXDI_PackedPTReservoir> pt_reservoirs : register(u104);
 RWTexture2D<uint> pt_sample_ids : register(u105);

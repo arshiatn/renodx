@@ -251,11 +251,9 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
 
 #if defined(RENODX_PT_REUSE_TESTS)
   if (frame.reuse.none) {
-    // src: spec:rtxpt@303b408:Rtxpt/SampleUI.h:162-165 (both ReSTIRs off under Ray Reconstruction). The factor too: it alone decides
-    // whether the initial pass keeps a second copy (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Decorrelation.hlsli).
+    // src: spec:rtxpt@303b408:Rtxpt/SampleUI.h:162-165 (both ReSTIRs off under Ray Reconstruction).
     mode = rtxdi::ReSTIRPT_ResamplingMode::None;
     decorrelation.decorrelationMode = RTXDI_PTDecorrelationMode::None;
-    decorrelation.decorrelationFactor = 0.f;
     decorrelation.fireflyReplacementFilterEnable = 0;
     temporal.duplicationBasedHistoryReduction = 0;
     spatial.duplicationBasedHistoryReduction = 0;
@@ -270,6 +268,11 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
     }
   }
 #endif
+  // The factor alone decides whether the initial pass keeps a second copy of its samples, which nothing reads in this mode
+  // (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Decorrelation.hlsli:47-50, :88-96).
+  if (decorrelation.decorrelationMode == RTXDI_PTDecorrelationMode::None) {
+    decorrelation.decorrelationFactor = 0.f;
+  }
   // Falcor's option for moving scenes: a kept path's stored target is its way back's, so it holds the shadow test of its joint in every
   // frame (Falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:384-391), also in one that has no last scene.
   if (frame.bodies == 3) {
@@ -334,6 +337,7 @@ struct PtPasses {
   bool spatial = false;
   bool duplication_map = false;
   bool smoothed_map = false;
+  bool preserved = false;  // the initial sampling keeps its samples for the final shading
 };
 
 inline PtPasses PtPassesOf(const RTXDI_PTParameters& parameters) {
@@ -349,11 +353,14 @@ inline PtPasses PtPassesOf(const RTXDI_PTParameters& parameters) {
       .duplication_map = temporal && rtxdi::NeedsDuplicationMap(parameters.temporalResampling, decorrelation),
       .smoothed_map = temporal && decorrelation.decorrelationMode == RTXDI_PTDecorrelationMode::Stagnancy
                       && decorrelation.decorrelationFactor > 0.f,
+      // spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Decorrelation.hlsli:47-50.
+      .preserved = decorrelation.decorrelationFactor > 0.f,
   };
 }
 
 // The module's buffers at a render size: NVIDIA's reservoirs of one slice (three slices of 64 bytes: a slot for each
-// reuse pass's output and the preserved initial samples) and its neighbour choice's four words a reservoir.
+// reuse pass's output and, last, the preserved initial samples: two where no pass keeps them) and its neighbour choice's four words a
+// reservoir.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:175-187.
 struct PtSizes {
   uint32_t slice_reservoirs = 0;
@@ -361,11 +368,11 @@ struct PtSizes {
   uint64_t selection_bytes = 0;
 };
 
-inline PtSizes PtSizesOf(uint32_t width, uint32_t height) {
+inline PtSizes PtSizesOf(uint32_t width, uint32_t height, bool preserved = true) {
   const uint32_t slice = rtxdi::CalculateReservoirBufferParameters(width, height, rtxdi::CheckerboardMode::Off).reservoirArrayPitch;
   return {
       .slice_reservoirs = slice,
-      .reservoir_bytes = uint64_t{slice} * rtxdi::c_NumReSTIRPTReservoirBuffers * sizeof(RTXDI_PackedPTReservoir),
+      .reservoir_bytes = uint64_t{slice} * (rtxdi::c_NumReSTIRPTReservoirBuffers - (preserved ? 0 : 1)) * sizeof(RTXDI_PackedPTReservoir),
       .selection_bytes = uint64_t{slice} * 4 * sizeof(uint32_t),
   };
 }
