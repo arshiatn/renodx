@@ -15809,12 +15809,8 @@ class RtScene12 {
       video_room_last_ = FreeVideoRoom().bytes;
     }
   }
-  // Whether the card has `bytes` for the first of the hits' materials, beside ReSTIR PT's room and what stays free: the smaller of now and
-  // the last frame's end [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-210]. Asked only where something would be made.
-  [[nodiscard]] bool MaterialsFit(uint64_t bytes) const {
-    return std::min(FreeVideoRoom().bytes, video_room_before_) >= bytes + paths_room_ + VIDEO_ROOM_KEPT;
-  }
-  // The same of more for materials that stand, a grown room or a new heap of their pools: a no lets all of them go (RefuseHitMaterials), so
+  // Whether the card has `bytes` more for the hits' materials that stand, a grown room or a new heap of their pools, by the smaller of now
+  // and the last frame's end [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-210]. A no lets all of them go (RefuseHitMaterials), so
   // only the lower of RTX Remix's two numbers has to stay free [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:199-201, .h:57-64: between
   // the two the budget stays, below the lower one it falls to what is held] [OURS OP-546: ours have no budget to grow within]. While ReSTIR
   // PT's room is to come: that, and what stays free beside it. `leaving`: what is on its way out.
@@ -16046,7 +16042,9 @@ class RtScene12 {
     }
 #endif
     if (!hit_materials_.Made()) {
-      if (!MaterialsFit(FirstMaterialBytes())) {
+      // The smaller of now and the last frame's end [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-210], beside what stays free and what
+      // ReSTIR PT may still take (another mode, a new set).
+      if (std::min(FreeVideoRoom().bytes, video_room_before_) < FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT) {
         RefuseHitMaterials("too little video memory left free");
         return false;
       }
@@ -19434,14 +19432,15 @@ class RtScene12 {
     uint64_t gi_bytes = GiBytes();
     const auto fits = [&] {
       room = FreeVideoRoom().bytes;
-#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-      if (TestsVideoRoom()) {
-        slow_report_ += std::format("{}[TW ray tracing] Test: ReSTIR PT looked for room at frame {}: {} MB (trace {}).", (slow_report_.empty() ? "" : "\n"), frame, room >> 20, scene_);
-      }
-#endif
       // Nothing new to make (a lower quality only lets memory go): no room asked for.
       const uint64_t bytes_needed = needed();
       const uint64_t bytes_asked = bytes_needed + beside + VIDEO_ROOM_KEPT;
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      if (TestsVideoRoom()) {
+        slow_report_ += std::format("{}[TW ray tracing] Test: ReSTIR PT looked for room at frame {}: {} MB (trace {}), it needs {} MB, {} of them ReSTIR GI's.",
+                                    (slow_report_.empty() ? "" : "\n"), frame, room >> 20, scene_, bytes_asked >> 20, gi_bytes >> 20);
+      }
+#endif
       return bytes_needed == 0 || room >= bytes_asked - std::min(gi_bytes, bytes_asked);
     };
     // The mirrors' planes are extra: where they do not fit, the paths' own memory is looked at alone.
@@ -20290,15 +20289,15 @@ class RtScene12 {
         });
       }
     }
-    // What the first ones would take while ReSTIR PT's memory is still to come.
-    const uint64_t materials_bytes = ((paths_room_ != 0 && !hit_materials_.Made()) ? FirstMaterialBytes() : 0u);
+    // The first materials wait for ReSTIR PT's memory, however much is free: a battle's first traces miss what the frame makes before it (the
+    // first Light Bounce's and the reflections' buffers, Ray Reconstruction, the clusters' room: 1.4 to 3.3 GB) (MaterialsWait).
     const bool waited = materials_wait_.Waits();
-    if (materials_wait_.Decide(materials_bytes != 0 && !MaterialsFit(materials_bytes)) != waited) {
+    if (materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {
       const uint64_t room = FreeVideoRoom().bytes;
       slow_report_ += std::format("{}[TW ray tracing] Hit materials: {} at frame {}, {} MB of video memory are free{}.", (slow_report_.empty() ? "" : "\n"),
                                   (waited ? "the wait for ReSTIR PT's memory is over" : "ReSTIR PT's memory comes first, they wait for it"), frame,
                                   room >> 20,
-                                  (waited ? "" : std::format(" ({} for them, {} for it, {} stay free)", materials_bytes >> 20, paths_room_ >> 20, VIDEO_ROOM_KEPT >> 20)));
+                                  (waited ? "" : std::format(" ({} for them, {} for it, {} stay free)", FirstMaterialBytes() >> 20, paths_room_ >> 20, VIDEO_ROOM_KEPT >> 20)));
       // No room for them beside it: said in the trace that ends the wait, or the add-on sends the whole scene again for nothing. By the card's
       // number of now alone: the last request may have been the one that took ReSTIR PT's memory and let ReSTIR GI's go.
       if (waited && !hit_materials_refused_ && room < FirstMaterialBytes() + VIDEO_ROOM_KEPT) {
@@ -30678,6 +30677,7 @@ class RtScene12 {
   // From the first no to the next look: the frames the GPU may lag. The next trace lets go and one of the two after it ends it; a call that
   // frees may return before Windows has it back [Microsoft: D3DDDICB_DESTROYALLOCATION2FLAGS, SynchronousDestroy].
   static constexpr uint32_t PT_ROOM_FRAMES = PairRoom::LEAVING_FRAMES;
+  static_assert(MaterialsWait::LEAVING == PairRoom::LEAVING_FRAMES);
   bool pt_formats_ = false;                 // the GPU reads its maps' formats as UAVs
   uint32_t pt_used_ = 0;                    // the frame its memory was last asked for
   uint32_t pt_asked_frame_ = UINT32_MAX;    // the last frame a Light Bounce request asked it (UINT32_MAX: none)

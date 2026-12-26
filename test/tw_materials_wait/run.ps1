@@ -5,7 +5,8 @@ param([string]$Build = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\
 $ErrorActionPreference = 'Stop'
 $header = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\src\games\twattila\dlaa_helper\rt_materials_wait.hpp')).Replace("`r`n", "`n")
 $faults = @(
-  @{ N = 1; Anchor = 'over_ = over_ || (waits_ && !short_of_room);'; Edit = 'over_ = tw_wait_mutant != 1 && (over_ || (waits_ && !short_of_room));' },
+  @{ N = 1; Anchor = 'over_ = over_ || (waits_ && since_ >= LEAVING);'; Edit = 'over_ = tw_wait_mutant != 1 && (over_ || (waits_ && since_ >= LEAVING));' },
+  @{ N = 39; Anchor = 'since_ >= LEAVING'; Edit = 'since_ >= (tw_wait_mutant == 39 ? 1u : LEAVING)' },
   @{ N = 2; Anchor = 'away_ = ((!PathsAsked() || on_its_way) ? 0u : away_ + 1);'; Edit = 'away_ = ((!PathsAsked() || on_its_way || tw_wait_mutant == 2) ? 0u : away_ + 1);' },
   @{ N = 3; Anchor = 'paths.wants_room)'; Edit = '(paths.wants_room || tw_wait_mutant == 3))' },
   @{ N = 4; Anchor = 'return unasked_ < 2; }'; Edit = 'return unasked_ < (tw_wait_mutant == 4 ? 1u : 2u); }' },
