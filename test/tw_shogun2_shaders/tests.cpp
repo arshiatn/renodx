@@ -880,8 +880,8 @@ static void TestImposter(const std::string& games, const std::string& folder) {
 //    in columns: open sea over its bed (y -3; the sky's far depth in the top eighth), waves already in the depth (y 1), a river under a
 //    mesh (y 2.5 over its bed at 2), and land with the marks 1 and 33: at y -3 under the sea's plane (a hollow), and at y 2 with a mesh
 //    drawn over it. Where the water's mark (64, alone or with others) stands: the plane's, the waves' or the mesh's depth (the CPU's), the
-//    guides of water with its own normal and roughness (0 the sea's, the river's 0.05 as 12 / 255, under the helper's mirror limit of 0.05
-//    in the 8-bit guide too), mask 1; land keeps its depth and guides, mask 0.
+//    guides of water with its own normal and roughness (0 the sea's and the river's: its 0.05 squared is under the narrowest
+//    lobe, a mirror's), mask 1; land keeps its depth and guides, mask 0.
 //    With no plane and no meshes (the water in the game's depth) every depth is the scene's, the water marked as before. CONTROL: a plane
 //    over the camera moves no depth.
 static std::array<std::array<double, 4>, 4> Inverse(std::array<std::array<double, 4>, 4> matrix) {
@@ -1078,16 +1078,16 @@ static void TestWaterPlane(const std::string& games) {
         n_dot_v += water_normal[axis] * to_camera[axis];
         good = good && std::fabs(normal[axis] - water_normal[axis]) < 1e-3;
       }
-      const double own_rough = constants[(pixel * 4) + 1];
-      const double rough = variant.soft ? std::max(own_rough, 22.0 / 255.0) : std::min(own_rough, 12.0 / 255.0);
-      no_mirrors += (!variant.soft && roughness[pixel] > 12) ? 1 : 0;
+      const double own_rough = (constants[(pixel * 4) + 1] * constants[(pixel * 4) + 1] < 0.0064f) ? 0.0 : constants[(pixel * 4) + 1];
+      const double rough = std::max(own_rough, variant.soft ? 22.0 / 255.0 : 0.0);
+      no_mirrors += (!variant.soft && roughness[pixel] != 0) ? 1 : 0;
       good = good && std::fabs(roughness[pixel] - (rough * 255.0)) <= 1.0
              && std::fabs(specular[pixel * 4] - SpecularGuide(0.02, 0.02, rough, n_dot_v)) <= 1.0;
       guides_bad += good ? 0 : 1;
     }
     CHECK(depth_bad == 0 && guides_bad == 0 && land_bad == 0, "rt_water_plane, %s: %zu depths and %zu guides of water wrong, %zu pixels of land", variant.name, depth_bad,
           guides_bad, land_bad);
-    CHECK(no_mirrors == 0, "rt_water_plane, %s: %zu pixels of water past the helper's mirrors (a roughness over 12 / 255)", variant.name, no_mirrors);
+    CHECK(no_mirrors == 0, "rt_water_plane, %s: %zu pixels of water past the helper's mirrors (a roughness over 0)", variant.name, no_mirrors);
     std::printf("rt_water_plane %ux%u, %s: water's depth %zu, guides %zu, land %zu apart\n", WIDTH, HEIGHT, variant.name, depth_bad, guides_bad, land_bad);
   }
 }
@@ -4624,17 +4624,15 @@ static void TestBokeh(const std::string& games, const std::string& folder) {
       Srv(Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, still.data(), SIZE * 16, D3D11_BIND_SHADER_RESOURCE).Get()),
       Srv(Texture(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, grey.data(), 16, D3D11_BIND_SHADER_RESOURCE).Get())};
   const std::array<ID3D11ShaderResourceView*, 4> bound_views = {views[0].Get(), views[1].Get(), views[2].Get(), views[3].Get()};
-  // Depth_of_field_cb: the largest radius 30 pixels, a hotspot from twice the grey on, no tilt shift.
+  // Depth_of_field_cb: the largest radius (below), a hotspot from twice the grey on, no tilt shift.
   std::array<float, 37 * 4> field = {};
-  field[4] = 30.f;
   field[5] = 2.f;
-  const auto field_buffer = Constants(field.data(), sizeof(field));
   struct Disc {
     std::array<float, 4> info;
     std::array<float, 4> colour;
   };
   // The discs by their column, radius 0 where there is none.
-  const auto run = [&](ID3D11ComputeShader* shader, float scale) {
+  const auto run = [&](ID3D11ComputeShader* shader, float scale, ID3D11Buffer* field_buffer) {
     const float render = SIZE * scale;
     std::array<float, 44 * 4> camera = {};
     for (int matrix = 0; matrix < 8; ++matrix) {
@@ -4679,7 +4677,7 @@ static void TestBokeh(const std::string& games, const std::string& folder) {
     std::array<ID3D11UnorderedAccessView*, 7> bound = {};
     for (size_t slot = 0; slot < targets.size(); ++slot) bound[slot] = targets[slot].Get();
     const std::array<UINT, 7> counters = {};
-    const std::array<ID3D11Buffer*, 2> buffers = {camera_buffer.Get(), field_buffer.Get()};
+    const std::array<ID3D11Buffer*, 2> buffers = {camera_buffer.Get(), field_buffer};
     context->CSSetShader(shader, nullptr, 0);
     context->CSSetShaderResources(0, static_cast<UINT>(bound_views.size()), bound_views.data());
     context->CSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
@@ -4703,25 +4701,30 @@ static void TestBokeh(const std::string& games, const std::string& folder) {
     }
     return discs;
   };
-  for (const float scale : {1.f, 0.5f}) {
-    const auto games_discs = run(game.Get(), scale);
-    const auto our_discs = run(ours.Get(), scale);
-    size_t radius_apart = 0;
-    size_t rest_apart = 0;
-    size_t wide = 0;  // CONTROL: over the least radius, where the scale shows
-    for (UINT index = 0; index < DISCS; ++index) {
-      const auto& wanted = games_discs[index];
-      const auto& got = our_discs[index];
-      wide += (wanted.info[3] * scale > 0.5f) ? 1 : 0;
-      radius_apart += Near(got.info[3], std::max(wanted.info[3] * scale, 0.5f), 1e-5f) ? 0 : 1;
-      const bool same = got.info[0] == wanted.info[0] && got.info[1] == wanted.info[1] && got.info[2] == wanted.info[2] && got.colour == wanted.colour;
-      rest_apart += same ? 0 : 1;
+  for (const float radius : {30.f, 2.f}) {  // 2: the smallest discs stand at the least radius, half a render pixel
+    field[4] = radius;
+    const auto field_buffer = Constants(field.data(), sizeof(field));
+    for (const float scale : {1.f, 0.5f}) {
+      const auto games_discs = run(game.Get(), scale, field_buffer.Get());
+      const auto our_discs = run(ours.Get(), scale, field_buffer.Get());
+      size_t radius_apart = 0;
+      size_t rest_apart = 0;
+      size_t wide = 0;  // CONTROL: over the least radius, where the scale shows: all of them, at the small radius some
+      for (UINT index = 0; index < DISCS; ++index) {
+        const auto& wanted = games_discs[index];
+        const auto& got = our_discs[index];
+        wide += (wanted.info[3] * scale > 0.5f) ? 1 : 0;
+        radius_apart += Near(got.info[3], std::max(wanted.info[3] * scale, 0.5f), 1e-5f) ? 0 : 1;
+        const bool same = got.info[0] == wanted.info[0] && got.info[1] == wanted.info[1] && got.info[2] == wanted.info[2] && got.colour == wanted.colour;
+        rest_apart += same ? 0 : 1;
+      }
+      const bool control = (radius > 2.f) ? (wide == DISCS) : (wide > 0 && wide < DISCS);
+      CHECK(radius_apart == 0 && control, "bokeh at scale %.1f, radius %.0f: %zu of %u discs not as wide on the screen as the game's at 100 %% (%zu wide)", scale,
+            radius, radius_apart, DISCS, wide);
+      CHECK(rest_apart == 0, "bokeh at scale %.1f, radius %.0f: place or light of %zu discs off the game's", scale, radius, rest_apart);
+      std::printf("dofcoc00, scale %.1f, radius %.0f: the widest disc's radius %.3f render pixels, the game's %.3f\n", scale, radius, our_discs[DISCS - 1].info[3],
+                  games_discs[DISCS - 1].info[3]);
     }
-    CHECK(radius_apart == 0 && wide == DISCS, "bokeh at scale %.1f: %zu of %u discs not as wide on the screen as the game's at 100 %% (%zu wide)", scale,
-          radius_apart, DISCS, wide);
-    CHECK(rest_apart == 0, "bokeh at scale %.1f: place or light of %zu discs off the game's", scale, rest_apart);
-    std::printf("dofcoc00, scale %.1f: the widest disc's radius %.3f render pixels, the game's %.3f\n", scale, our_discs[DISCS - 1].info[3],
-                games_discs[DISCS - 1].info[3]);
   }
 }
 

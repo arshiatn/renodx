@@ -1222,6 +1222,24 @@ void TestKeptLight() {
     Check(kept == light.kept, "light: %s: last frame's light is %s (%s)", light.name, kept ? "taken from the game's copy" : "not taken",
           light.kept ? "taken" : "not taken");
   }
+  // The picture itself: the render pixels of t9's first level, and nothing while the helper upscales.
+  bridge.color = Shared(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  constexpr std::array<float, 4> BLACK = {};
+  context->ClearUnorderedAccessViewFloat(bridge.color.uav.Get(), BLACK.data());
+  const std::vector<uint16_t> ones(size_t{WIDTH} * HEIGHT * 4, uint16_t{0x3C00});
+  const auto lit = View(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, ones.data(), WIDTH * 8).Get());
+  state.settings.reflections = true;
+  for (const bool upscaled : {true, false}) {
+    upscaler.evaluated_frame = upscaled ? 9 : 8;
+    context->CSSetShaderResources(9, 1, lit.GetAddressOf());
+    rays::KeepColor(&mock_list);
+    context->ClearState();
+    const auto inside = Texel<uint32_t>(bridge.color.texture.Get(), 100, 100);
+    const auto outside = Texel<uint32_t>(bridge.color.texture.Get(), WIDTH - 1, HEIGHT - 1);
+    Check(inside == (upscaled ? 0u : 0x3C003C00u) && outside == 0u, "light: the picture %s: %08X in the render pixels, %08X beside them",
+          upscaled ? "stays the helper's while it upscales" : "is the lit scene's", inside, outside);
+  }
+  bridge.color = {};
   upscaler.frame = upscaler_frame;
   upscaler.evaluated_frame = evaluated_frame;
 
@@ -1229,7 +1247,7 @@ void TestKeptLight() {
   rays::Update({});
   const bool held = state.gbuffer[0] && state.gbuffer_camera;
   rays::Update({});
-  const bool gone = !state.gbuffer[0] && !state.gbuffer[3] && !state.gbuffer_camera;
+  const bool gone = std::ranges::none_of(state.gbuffer, [](const auto& view) { return static_cast<bool>(view); }) && !state.gbuffer_camera;
   Check(held && gone, "textures: the G-buffer is %s one present after its sun light draw (held), %s two after it (let go)", held ? "held" : "gone",
         gone ? "let go" : "held");
 }
