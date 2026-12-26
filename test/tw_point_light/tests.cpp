@@ -54,7 +54,10 @@
 //   kept     (alone: `kept`) R-2933: the 16 shadowed ones of those 40, over a random point shadow map, against the game's bytes: nothing
 //            bound, a light the rays do not list and a pixel "All" does not light keep the game's shadow, a traced light has its
 //            bit alone (the game's bytes over a lit map, or black), 0 values apart. With the soft edges a lit map's sum is not
-//            exactly 1: that row is information. Controls: the traced bit x the game's map; "All" answering for every pixel.
+//            exactly 1: that row is information. A shadow ratio of 0.5 (b9's bit RATIO) leaves half of the light, once: the rows with
+//            whole bits stay green when it is taken twice (0 and 1 squared). Halved before a lowdef shader's clip, as the game's own
+//            shadow; also of a real torch, whose light has no clip. The 16 are all of the add-on's shaders that keep the game's map, 8
+//            highdef and 8 lowdef. Controls: the traced bit x the game's map; "All" answering for every pixel; the ratio taken twice.
 // tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll> [parts | real | kept: that part alone]; exit 0
 // when every gate passes and every control fails.
 #include <windows.h>
@@ -778,11 +781,13 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
   const Fault TIMES_THE_MAP = {.from = " = traced_visibility;", .to = " *= traced_visibility;"};
   const Fault EVERY_PIXEL_TRACED = {.from = "if (t_rt_light_mask.Load(int3(render_pixel, 0)) != 0u) return false;",
                                     .to = "if (t_rt_light_mask.Load(int3(render_pixel, 0)) != 0u) return true;"};
+  // As the 24 shaders without the game's map take it, at their end, beside the shadow's own place (train M5 on paper had both).
+  const Fault TAKEN_TWICE = {.from = "  return;", .to = "  o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);\n  return;"};
   struct Shaders {
     const Variant* variant = nullptr;
     Shader game;
     Shader ours;
-    std::array<Shader, 2> faults;
+    std::array<Shader, 3> faults;
   };
   // Every one's operations as written: a driver may order them anew where it is allowed to, ours and the game's not alike.
   const auto written = [](Shader* shader) {
@@ -790,18 +795,27 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
     const std::vector<uint8_t> bytes = AsWritten({code, code + shader->code->GetBufferSize()});
     return SUCCEEDED(device->CreatePixelShader(bytes.data(), bytes.size(), nullptr, shader->made.ReleaseAndGetAddressOf()));
   };
+  const std::filesystem::path folder = repository / "src" / "games" / "twattila" / "shaders";
   std::vector<Shaders> shaders;
   for (const Variant& variant : VARIANTS) {
     if (!variant.shadow) continue;
-    const std::filesystem::path file = repository / "src" / "games" / "twattila" / "shaders" / Format("pointlight%02d_0x%08X.%s.hlsl", variant.index, variant.hash, variant.target);
+    const std::filesystem::path file = folder / Format("pointlight%02d_0x%08X.%s.hlsl", variant.index, variant.hash, variant.target);
     Shaders& made = shaders.emplace_back(Shaders{.variant = &variant,
                                                  .ours = CompilePixel(file, variant.target, {}),
-                                                 .faults = {CompilePixel(file, variant.target, {}, TIMES_THE_MAP), CompilePixel(file, variant.target, {}, EVERY_PIXEL_TRACED)}});
+                                                 .faults = {CompilePixel(file, variant.target, {}, TIMES_THE_MAP), CompilePixel(file, variant.target, {}, EVERY_PIXEL_TRACED),
+                                                            CompilePixel(file, variant.target, {}, TAKEN_TWICE)}});
     if (FAILED(D3DReadFileToBlob((cso_folder / Format("0x%08X.%s.cso", variant.hash, variant.target)).c_str(), &made.game.code)) || !written(&made.game)) return 1;
-    for (Shader* shader : {&made.ours, &made.faults[0], &made.faults[1]}) {
+    for (Shader* shader : {&made.ours, &made.faults[0], &made.faults[1], &made.faults[2]}) {
       if (shader->made == nullptr || !written(shader)) return 1;
     }
   }
+  size_t keeping = 0;
+  for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+    std::ifstream file(entry.path(), std::ios::binary);
+    keeping += std::string(std::istreambuf_iterator<char>(file), {}).find("RtLocalLightTraced(") != std::string::npos ? 1 : 0;
+  }
+  const auto low_defs = static_cast<size_t>(std::ranges::count_if(shaders, [](const Shaders& each) { return each.variant->low_def; }));
+  say(keeping == shaders.size() && low_defs * 2 == keeping, Format("kept: %zu light shaders of the add-on keep the game's map, %zu are asked, %zu of them lowdef", keeping, shaders.size(), low_defs));
   // The rays' mask as the helper writes it: the pixels' words, below them each tile's list (the light 0 alone), at "All" the marker.
   constexpr UINT LISTS = H;
   constexpr UINT MASK_H = H + (((H + 7) / 8) * 2);
@@ -819,27 +833,47 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
     if (SUCCEEDED(device->CreateTexture2D(&desc, &data, &texture))) device->CreateShaderResourceView(texture.Get(), nullptr, &view);
     return view;
   };
-  const std::array<ComPtr<ID3D11ShaderResourceView>, 4> masks = {mask(0u, false), mask(1u, false), mask(0u, true), mask(1u, true)};
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 5> masks = {mask(0u, false), mask(1u, false), mask(0u, true), mask(1u, true),
+                                                                 mask(std::bit_cast<uint32_t>(0.5f), false)};
   if (std::ranges::find(masks, nullptr) != masks.end()) return 1;
-  enum class Truth : uint8_t { SAME_MAP, LIT_MAP, BLACK };
+  enum class Truth : uint8_t { SAME_MAP, LIT_MAP, BLACK, HALF, HALF_REAL };
   struct Case {
     const char* what;
     int mask;             // of `masks`, -1: nothing bound
     float beside;         // how far beside the light the listed one stands, metres
     Truth truth;
     bool soft = false;    // also with the soft edges
+    uint32_t words = 0;   // b9's w (rt_local_lights.hlsli RT_LIGHT_WORDS_*): 1 RATIO, 4 ALL, 8 REAL
   };
-  constexpr std::array<Case, 6> CASES = {{
+  constexpr std::array<Case, 8> CASES = {{
       {.what = "nothing bound", .mask = -1, .beside = 0.f, .truth = Truth::SAME_MAP, .soft = true},
       {.what = "listed, bit 1", .mask = 1, .beside = 0.f, .truth = Truth::LIT_MAP},
       {.what = "listed, bit 0", .mask = 0, .beside = 0.f, .truth = Truth::BLACK, .soft = true},
       {.what = "not listed (0.3 m away)", .mask = 0, .beside = 0.3f, .truth = Truth::SAME_MAP, .soft = true},
-      {.what = "All, a pixel the picker does not light", .mask = 3, .beside = 0.f, .truth = Truth::SAME_MAP},
-      {.what = "All, a pixel it lights", .mask = 2, .beside = 0.f, .truth = Truth::BLACK},
+      {.what = "All, a pixel the picker does not light", .mask = 3, .beside = 0.f, .truth = Truth::SAME_MAP, .words = 4},
+      {.what = "All, a pixel it lights", .mask = 2, .beside = 0.f, .truth = Truth::BLACK, .words = 4},
+      {.what = "listed, the ratio 0.5", .mask = 4, .beside = 0.f, .truth = Truth::HALF, .words = 1},
+      {.what = "listed, the ratio 0.5, a real torch", .mask = 4, .beside = 0.f, .truth = Truth::HALF_REAL, .words = 1 | 8},
   }};
+  // b9's c257 for a real torch: its brightness and radius.
+  const std::vector<uint32_t> real_torch = {std::bit_cast<uint32_t>(1.f), std::bit_cast<uint32_t>(0.04f), 0u, 0u};
+  // `light` (rgba) x `share`, then a lowdef shader's clip; a value under the smallest normal float is 0, as on the card.
+  const auto scaled = [](std::vector<float> light, float share, bool clipped) {
+    for (size_t value = 0; value < light.size(); ++value) {
+      if (value % 4 == 3) continue;
+      const float part = light[value] * share;
+      light[value] = (std::fpclassify(part) == FP_SUBNORMAL) ? 0.f : part;
+      if (clipped) {
+        light[value] = std::fmin(std::fmax(light[value], 0.f), 1.f);
+      }
+    }
+    return light;
+  };
   std::array<size_t, CASES.size()> right = {};
-  std::array<size_t, 2> caught = {};
+  std::array<size_t, 3> caught = {};
   size_t compared = 0;
+  size_t twins = 0;
+  size_t most_clipped = 0;
   float least_shadowed = 1.f;
   float most_shadowed = 0.f;
   float soft_apart = 0.f;
@@ -873,14 +907,34 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
       ComPtr<ID3D11Buffer> table_buffer;
       if (FAILED(device->CreateBuffer(&table_desc, &table_data, &table_buffer))
           || FAILED(device->CreateShaderResourceView(table_buffer.Get(), &table_view, &inputs.views["t_rt_light_table"]))) return 1;
+      std::vector<float> highdef_lit;  // the game's highdef shader's over a lit map: VARIANTS has each lowdef twin right behind it
       for (const Shaders& each : shaders) {
         inputs.views.erase("t_rt_light_mask");
         inputs.views["shadow_map"] = lit_map;
         const auto game_lit = Draw(each.game.made.Get(), each.game.code.Get(), inputs);
+        std::vector<std::vector<float>> real_lit;
+        if (!soft) {
+          real_lit = Draw(each.ours.made.Get(), each.ours.code.Get(), inputs, {{"rt_light_count", {0u, 0u, 0u, 8u}}, {"rt_light_real", real_torch}});
+          if (real_lit.size() != 1) return 1;
+        }
         inputs.views["shadow_map"] = random_map;
         const auto game = Draw(each.game.made.Get(), each.game.code.Get(), inputs);
         if (game_lit.size() != 1 || game.size() != 1) return 1;
         ++compared;
+        // What the ratio 0.5 leaves. The game's own shadow comes before a lowdef shader's clip: half of the light its highdef twin draws, then
+        // the clip. A real torch's from our own shader without the rays, which `real` holds to its reference.
+        std::vector<float> half;
+        std::vector<float> half_real;
+        if (!soft) {
+          if (each.variant->low_def) {
+            twins += (Compare(game_lit[0], scaled(highdef_lit, 1.f, true), false).apart == 0) ? 1 : 0;
+            most_clipped = std::max(most_clipped, static_cast<size_t>(std::ranges::count_if(highdef_lit, [](float value) { return value > 1.f; })));
+          } else {
+            highdef_lit = game_lit[0];
+          }
+          half = scaled(highdef_lit, 0.5f, each.variant->low_def);
+          half_real = scaled(real_lit[0], 0.5f, false);
+        }
         const size_t lit = Compare(game_lit[0], game_lit[0], true).lit;
         // The mean share of a lit pixel's light that the random map takes: with hard edges the pixels it makes black.
         double kept_light = 0.;
@@ -907,7 +961,7 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
           if (row.mask >= 0) {
             inputs.views["t_rt_light_mask"] = masks[row.mask];
             const auto bits = std::bit_cast<std::array<uint32_t, 4>>(listed);
-            constants = {{"rt_light_positions", {bits.begin(), bits.end()}}, {"rt_light_count", {1u, 0u, LISTS, row.mask >= 2 ? 4u : 0u}}};
+            constants = {{"rt_light_positions", {bits.begin(), bits.end()}}, {"rt_light_count", {1u, 0u, LISTS, row.words}}, {"rt_light_real", real_torch}};
           } else {
             inputs.views.erase("t_rt_light_mask");
           }
@@ -918,7 +972,8 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
           }
           furthest = 0.f;
           if (truth != Truth::BLACK) {
-            const std::vector<float>& right_light = (truth == Truth::LIT_MAP ? game_lit : game)[0];
+            const std::array<const std::vector<float>*, 5> truths = {&game[0], &game_lit[0], nullptr, &half, &half_real};  // by Truth
+            const std::vector<float>& right_light = *truths[static_cast<size_t>(truth)];
             for (size_t value = 0; value < PIXELS * 4; ++value) {
               if (std::isnan(right_light[value]) && std::isnan(drawn[0][value])) continue;
               const float difference = std::abs(drawn[0][value] - right_light[value]) / std::max(std::abs(right_light[value]), 1e-3f);
@@ -952,6 +1007,7 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
         } else {
           caught[0] += (apart(each.faults[0], CASES[1], CASES[1].truth) > PIXELS / 20) ? 1 : 0;
           caught[1] += (apart(each.faults[1], CASES[4], CASES[4].truth) > PIXELS / 20) ? 1 : 0;
+          caught[2] += (std::min(apart(each.faults[2], CASES[6], CASES[6].truth), apart(each.faults[2], CASES[7], CASES[7].truth)) > PIXELS / 20) ? 1 : 0;
         }
       }
       std::fflush(stdout);
@@ -965,7 +1021,8 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
     say(right[index] == rows, Format("kept, %s: %zu of %zu draws equal, value for value", CASES[index].what, right[index], rows));
   }
   std::printf("INFO kept, listed, bit 1, soft edges: at most %g of the game's value over a lit map apart\n", soft_apart);
-  say(caught[0] == hard && caught[1] == hard, Format("CONTROL kept: the bit x the game's map, every pixel traced caught in %zu, %zu of %zu", caught[0], caught[1], hard));
+  say(twins == hard / 2, Format("kept: %zu of %zu lowdef draws of the game are their highdef twin's light, clipped (at most %zu values past 1)", twins, hard / 2, most_clipped));
+  say(caught[0] == hard && caught[1] == hard && caught[2] == hard, Format("CONTROL kept: the bit x the game's map, every pixel traced, the ratio taken twice caught in %zu, %zu, %zu of %zu", caught[0], caught[1], caught[2], hard));
   std::printf("%s\n", (wrong == 0) ? "ALL OK (kept)" : "FAILED (kept)");
   return wrong;
 }

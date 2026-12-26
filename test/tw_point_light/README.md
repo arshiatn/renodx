@@ -77,6 +77,23 @@ lowdef from the variant's bridge v38 kind word (bit 0 linear, bit 1 the slm draw
 - Stage 2 (after R-1639's helper code): the compute probe calls the helper's `DiLight` with the SSAO packed in the light
   surface's w and the kind in the light's word.
 
+## kept (R-2933; `run.ps1 -Kept`, alone): one shadow a light
+
+The 16 shaders of the add-on that keep the game's point shadow map (all it has: slm / skinlm x smooth / linear x highdef /
+lowdef x ps_4_1 / ps_5_0), HDR and SDR, at 4K on the graphics card against the game's own bytes, value for value.
+
+| b9 and the mask | the light must be | edges |
+|---|---|---|
+| nothing bound | the game's with its map | hard, soft |
+| the light listed, its bit 1 / 0 | the game's over a lit map / none | hard / both |
+| not listed (0.3 m away) | the game's with its map | hard, soft |
+| "All": a pixel the picker does not light / lights | the game's with its map / none | hard |
+| the light listed, the pixel's shadow ratio 0.5 | half of the game's over a lit map; lowdef: halved, then clipped | hard |
+| the same, Torch Light "Real" | half of the shader's own real light without the rays (`-Real` holds that one) | hard |
+
+Controls: the traced bit x the game's map, "All" answering for every pixel, the ratio taken twice (a second multiplication at the
+shader's end). The last one is why the ratio's rows are there: with whole bits, 0 and 1 squared, every other row stays green.
+
 ## Results (2026-11-25, fix round: ALL OK, 146 gates pass, 140 controls fail as they must)
 
 The variant table for 4b / 4c (hash -> falloff, model, lowdef; the target and "shadow" do not change the light):
@@ -137,7 +154,8 @@ Not covered:
 - V other than 1 (the game's own shadow factor cannot be read out of its shader); a caller's fractional V is S2's
   1-2 ulp (more with lowdef).
 - The 64-bit port's hash census (a changed hash re-runs W1 on it).
-- The 16 MSAA `_ms` variants (for example 0xC5E20F78): the design makes no DI with MSAA.
+- The game's 32 MSAA `_ms` builds, 16 of them with its point shadow map (for example 0x196386F9): the add-on replaces none
+  (no DI with MSAA).
 - Rome II / Thrones / other hosts' point lights: 4c limits TwPointLight to Attila until each host has its own W1.
 - The stencil func (EQUAL; not in O1's text, 4b's census). Lights with reach 0 and a zero-length normal are covered
   since R-107 (W1 fxc edge and inside W1 dxc).
