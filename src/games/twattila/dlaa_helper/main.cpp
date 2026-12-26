@@ -3171,9 +3171,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (evaluated && backend.FeaturesReleased() != features_released) {
           LogWithTime("[TW DLAA helper] DLSS let go: its feature made again, the one before first.");
         }
-        // It cannot run, on a live device: the addon runs FSR instead.
+        // It cannot run, on a live device: the addon runs FSR instead. DLSS that can't start (its DLL missing) under a Ray Reconstruction
+        // that was refused this size, preset or evaluation alone: another one can have Ray Reconstruction, so not for the session.
         if (version >= 30) {
-          shared->dlss_refused = SUCCEEDED(device->GetDeviceRemovedReason()) ? backend.Unavailable() : 0u;
+          uint32_t refused = SUCCEEDED(device->GetDeviceRemovedReason()) ? backend.Unavailable() : 0u;
+          if (refused == twattila::dlaa_bridge::DLSS_REFUSED_START && shared->ray_reconstruction != 0 && !reconstruction->Failed()) {
+            refused = twattila::dlaa_bridge::DLSS_REFUSED_FEATURE;
+          }
+          shared->dlss_refused = refused;
         }
         set_status((refusal + backend.Status()).c_str());
       } else {

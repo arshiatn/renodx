@@ -265,6 +265,8 @@ class RayReconstruction12 {
   // Initialize has nothing left to try: its device made (it can be lost since: Lost), or refused for good (main.cpp: the
   // side-by-side making then skips it, its render sizes are an answer).
   [[nodiscard]] bool Settled() const { return device_ != nullptr || failed_; }
+  // It can not run on this device at all (Refuses: this size and preset alone).
+  [[nodiscard]] bool Failed() const { return failed_; }
   // A GPU reset removed its device (the helper makes a new one).
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
   [[nodiscard]] bool Lost() const { return FAILED(RemovedReason()); }

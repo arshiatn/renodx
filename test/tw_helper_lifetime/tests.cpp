@@ -2208,6 +2208,15 @@ int main(int argc, char** argv) {
   Check(evaluate() && bridge_api::DlssRefused() && warnings == warned + 1, "and it stays so");
   Check(bridge_api::DlssRefused({.preset = 1}) && bridge_api::DlssRefused({.upscaler = 1}) && evaluate() && bridge_api::DlssRefused(),
         "whatever the player chooses");
+  // Ray Reconstruction, which has a DLL of its own, chosen behind a choice without it (R-3340): asked for once more, and only once.
+  const bridge_api::DlssChoice reconstructs = {.ray_reconstruction = 2, .preset = 1};
+  block->dlss_refused = bridge_api::DLSS_REFUSED_START;
+  Check(!bridge_api::DlssRefused(reconstructs) && evaluate() && block->dlss_refused == 0 && !bridge_api::DlssRefused(reconstructs),
+        "Ray Reconstruction chosen: asked for though DLSS could not start");
+  block->dlss_refused = bridge_api::DLSS_REFUSED_START;
+  Check(evaluate() && bridge_api::DlssRefused(reconstructs) && bridge_api::DlssRefused({.preset = 1}) && bridge_api::DlssRefused(reconstructs)
+            && bridge_api::DlssRefused({.ray_reconstruction = 1, .preset = 2}) && evaluate() && bridge_api::DlssRefused(),
+        "neither can start: not asked again, whatever the player chooses");
   bridge.dlss_refusal.refused = 0;
   // A feature refused (RULED 12-25): FSR in its place until the player's choice or the output size is another one; the helper hears of it.
   const bridge_api::DlssChoice chosen = {.preset = 11, .quality = 0.5f};

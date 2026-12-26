@@ -3225,11 +3225,13 @@ inline std::optional<std::array<RenderSizes, RENDER_SIZES_MODES>> NgxRenderSizes
   return sizes;
 }
 
-// Whether the settings run FSR in DLSS's place; each call tells the player's choice, whatever upscaler it is.
+// Whether the settings run FSR in DLSS's place; each call tells the player's choice, whatever upscaler it is. A DLSS that could not start is
+// asked for once more when Ray Reconstruction is chosen behind a choice without it: that one has a DLL of its own.
 inline bool DlssRefused(const DlssChoice& choice) {
   auto& refusal = bridge.dlss_refusal;
   const std::unique_lock lock(refusal.mutex);
-  if (refusal.refused == DLSS_REFUSED_FEATURE && choice != refusal.choice) {
+  if ((refusal.refused == DLSS_REFUSED_FEATURE && choice != refusal.choice)
+      || (refusal.refused == DLSS_REFUSED_START && choice.ray_reconstruction != 0 && refusal.choice.ray_reconstruction == 0)) {
     refusal.AskAgain();
   }
   if (refusal.refused == 0) {

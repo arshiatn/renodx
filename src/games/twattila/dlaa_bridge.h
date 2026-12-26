@@ -938,7 +938,8 @@ constexpr uint32_t UPSCALER_DLSS = 0;
 constexpr uint32_t UPSCALER_FSR = 1;
 constexpr uint32_t UPSCALER_XESS = 2;
 // Shared::dlss_refused: DLSS could not start on this GPU (no nvngx_dlss.dll, NGX on a live GPU, the driver), for as long as the game
-// runs; or NVIDIA's runtime refused it a feature (no video memory, say), until the addon asks again.
+// runs; or NVIDIA's runtime refused it a feature (no video memory, say), until the addon asks again. The second too where DLSS could not
+// start and Ray Reconstruction, which has a DLL of its own, was refused one size, preset or evaluation.
 constexpr uint32_t DLSS_REFUSED_START = 1;
 constexpr uint32_t DLSS_REFUSED_FEATURE = 2;
 // Shared::fsr_masks' places, and the bits of Shared::fsr_inputs that ask for them (ffx_upscale.h:209-210

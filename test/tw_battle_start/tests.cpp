@@ -815,7 +815,7 @@ int RunCase(std::string_view name) {
     menus.height = 2160;
     menus.guides = true;
     menus.preset = PRESET_K;
-    menus.reconstruction = &reconstruction_f;
+    menus.reconstruction = reconstruction_f;
     menus.input = {3840, 2160};
     SetEnvironmentVariableW(L"RENODX_TW_TEST_DLSS_CREATE_FAILS", L"2");
     SetEnvironmentVariableW(L"RENODX_TW_TEST_RR_CREATE_FAILS", L"2");
@@ -917,6 +917,62 @@ int RunCase(std::string_view name) {
     for (unsigned frame = 0; frame < 40; ++frame) all = DlssRefused({.preset = PRESET_K}) && menus.Evaluate(false) && all;
     Check(all, "every frame behind it has FSR");
     Check(DlssRefused({.preset = 12, .quality = 1.f}) && Lines("CreateDirectoryW NGX cache") == 1, "another choice does not ask again");
+    return end();
+  }
+  if (name == "reconstruction_alone") {
+    // R-3340 (bars of 12-26 06:5x, before any run): nvngx_dlss.dll missing (the helper's test switch), Ray Reconstruction's own DLL there,
+    // and NVIDIA's runtime refuses Ray Reconstruction's first creation: FSR has every frame and NVIDIA is not asked again, until the player
+    // picks another size: Ray Reconstruction is back, no restart. DLSS alone can not start then; Ray Reconstruction chosen again has every frame.
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_NO_DLSS", L"1");
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_RR_CREATE_FAILS", L"1");
+    menus.width = 3840;
+    menus.height = 2160;
+    menus.guides = true;
+    menus.preset = PRESET_K;
+    menus.reconstruction = reconstruction_f;
+    menus.input = {1920, 1080};
+    DlssChoice choice = {.ray_reconstruction = 2, .preset = PRESET_K, .quality = 0.5f};
+    const auto refused = [&](const char* what) {
+      menus.upscaler = UPSCALER_DLSS;
+      Check(!DlssRefused(choice), "DLSS is asked for");
+      for (const auto started = Clock::now(); !DlssRefused(choice) && MsSince(started) < 20000.0;) menus.Evaluate(choice.ray_reconstruction != 0);
+      std::printf("  %s: %s\n", what, bridge.dlss_refusal.text.c_str());
+      Check(DlssRefused(choice) && bridge.dlss_refusal.text.find("nvngx_dlss.dll not found") != std::string::npos, "it counts as refused, the player is told why");
+    };
+    const auto runs = [&](const char* what) {
+      const bool reconstruct = menus.upscaler == UPSCALER_DLSS;
+      menus.EvaluateSoon(reconstruct, what);
+      bool all = true;
+      for (unsigned frame = 0; frame < 40; ++frame) {
+        all = DlssRefused(choice) != reconstruct && menus.Evaluate(reconstruct) && bridge.reconstructing == reconstruct && all;
+      }
+      Check(all, "and every frame behind it");
+    };
+    refused("Ray Reconstruction refused one size");
+    const DWORD helper_id = GetProcessId(bridge.process);
+    Check(bridge.dlss_refusal.refused == DLSS_REFUSED_FEATURE && bridge.dlss_refusal.text.find("Ray Reconstruction could not be created") != std::string::npos,
+          "refused for this choice alone");
+    menus.upscaler = UPSCALER_FSR;
+    runs("FSR in its place");
+    Check(Lines("Ray Reconstruction could not be created") == 1 && Lines("Ray Reconstruction created:") == 0, "NVIDIA is not asked again");
+    menus.input = {2560, 1440};
+    choice.quality = 2.f / 3.f;
+    Check(!DlssRefused(choice), "another size: asked for again");
+    menus.upscaler = UPSCALER_DLSS;
+    runs("Ray Reconstruction is back");
+    choice.ray_reconstruction = 0;
+    refused("DLSS alone");
+    Check(bridge.dlss_refusal.refused == DLSS_REFUSED_START, "DLSS alone can not start");
+    menus.upscaler = UPSCALER_FSR;
+    runs("FSR in its place");
+    choice.preset = 12;
+    Check(DlssRefused(choice), "another preset does not ask again");
+    choice.ray_reconstruction = 2;
+    Check(!DlssRefused(choice), "Ray Reconstruction chosen: asked for");
+    menus.upscaler = UPSCALER_DLSS;
+    runs("Ray Reconstruction beside a DLSS that can not start");
+    Check(bridge.shared->dlss_refused == 0 && Lines("Ray Reconstruction could not be created") == 1, "nothing refused since");
+    Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
     return end();
   }
   if (name == "no_size") {
