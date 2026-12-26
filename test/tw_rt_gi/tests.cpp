@@ -1189,12 +1189,19 @@ int main(int argc, char** argv) {
     }
     const double share = static_cast<double>(found) / TEXELS;
     constexpr double FARTHEST = 3.51 * FAR_HEIGHT / CAMERA_HEIGHT;  // the permutation's 3 and the rounding's half, of last frame's texels
-    // A body that came 2 m nearer to a still camera, 12 m to 10: found by its own change of depth alone (RTXDI's test: 10 %).
+    // A body that came 2 m nearer to a still camera, 12 m to 10: found by its own change of depth alone (RTXDI's test: 10 %). Found: the sample of
+    // its own place. RTXDI's last try takes the texel's own last sample without any test (GI/TemporalResampling.hlsli:77-81), which is another place's.
     const auto body_found = [&](bool two_channels) {
       run_frame(far_below, {.sample = Sample::Own, .body = -2.f, .history = false, .spatial_samples = 0, .boil = 0.f});
       run_frame(far_below, {.sample = Sample::None, .moved = true, .body_speed = 2.f, .two_channels = two_channels, .spatial_samples = 0, .boil = 0.f});
       const std::vector<RTXDI_PackedGIReservoir> kept = read_reservoirs(GI_TEMPORAL_OUTPUT);
-      return static_cast<double>(std::ranges::count_if(kept, [](const RTXDI_PackedGIReservoir& reservoir) { return reservoir.weight > 0.f; })) / TEXELS;
+      size_t right = 0;
+      for (size_t index = 0; index < TEXELS; ++index) {
+        const double off_x = std::abs((kept[index].position[0] - LEFT) / TEXEL - (static_cast<double>(index % BOUNCE_WIDTH) + 0.5));
+        const double off_y = std::abs(kept[index].position[2] / TEXEL - (static_cast<double>(index / BOUNCE_WIDTH) + 0.5));
+        right += (kept[index].weight > 0.f && std::max(off_x, off_y) <= 3.51 * 12.0 / CAMERA_HEIGHT) ? 1 : 0;
+      }
+      return static_cast<double>(right) / TEXELS;
     };
     const double body_share = body_found(false);
     const double body_share_without = body_found(true);

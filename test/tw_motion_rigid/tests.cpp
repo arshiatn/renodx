@@ -1918,7 +1918,7 @@ static void TestWord() {
         const double expected = before[0] - pixels[object][0];
         good = good && std::abs(texel.x - expected) <= 0.0625 + (0.02 * std::abs(expected));
         // Its view depth then less its view depth now [NV: NRD README.md:442], to float32's floor.
-        good = good && texel.z.has_value() == depth_change && std::abs(texel.z.value_or(0.f) - (came + camera_before[15] - camera_now[15])) <= 1e-4;
+        good = good && texel.z.has_value() == depth_change && (!depth_change || std::abs(*texel.z - (came + camera_before[15] - camera_now[15])) <= 1e-4);
       }
       words += ' ';
     }
