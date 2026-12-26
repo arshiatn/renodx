@@ -3,14 +3,16 @@
 // 0x11 as grass) seen 18 degrees from above, with his own motion as object_motion.hpp hands it over; the light comes from a stand-in for the
 // trace (noise of spread .5 a texel, mean 1, one seed) through SetRayTracedTrace, so that what the resolve and the prepare make of it is known.
 // 3840 x 2160, Quarter, 60 frames a second unless a row says otherwise. Rows (bars written before any number):
-//  W1  nothing moves, every number exact (4096 x 2048, a plane on the near plane): light, count and prepared light the bytes of the build before;
+//  W1  nothing moves, every number exact (4096 x 2048, a plane on the near plane): light, count and prepared light the bytes of the same filter by the
+//      camera's motion alone ("the build before": light_bounce_fast, light_bounce_resolve and the prepare without BOUNCE_OWN_MOTION);
 //      Checkerboard with the real trace: its kept texels to the byte, the others within 1e-3. W1b: an ordinary camera: within 1e-3 on 99.9 %.
 //  W2  the history is read within .02 render pixel of its place in doubles (the prepare .04) on 99.9 % of his inner texels.
 //  W3  foreign light: on him whole <= 1 %, each third <= 2 %; on the ground behind him each band <= 1 %, its lowest fifth at his feet <= 3 %.
-//      W3n the same on him without a stencil; W3m no noise: every texel .30 within 1e-3; W3t one frame without the clamp: <= .01 on 99.9 %;
+//      W3n the same on him without a stencil; W3m no noise: every texel .30 within 1e-3, and his long history alone, where only a part of its four
+//      texels is his, on 95 % of him (the short one painted wide, else it would hide a sum that is not made whole); W3t one frame without the clamp: <= .01 on 99.9 %;
 //      W3c the build before: whole >= 10 %, the front third >= 15 % (the control: else the scene shows nothing). W3g, W3r, W10: reported.
 //  W4  counts: his texels' = the frames since he came, the uncovered wall's = the frames since he left, on 99 %.
-//  W5  ground at facing .04 to .12, the camera 5 m/s forward, tilting by half a texel a frame: count 32 on 99 % after 40 frames. (The history then
+//  W5  ground at facing .04 to .12, the camera 5 m/s forward, tilting by half a texel a frame: count 20 (all it holds) on 99 % after 40 frames. (The history then
 //      lies between two rows of texels, and below .08 both lie further than the limit of a surface seen at a right angle. Without the tilt a texel
 //      finds its own old one whatever the limit: 0 % off with M93 too, 54 % with the tilt, by two calculations.)
 //  W6  the kept surfaces: the G-buffer's world normal within 4e-3, the material exactly, also with a history of 0.
@@ -19,6 +21,7 @@
 //  W8  no views, a motion not known, one of another depth, the frame before not traced: the bytes of no motion at all.
 //  W9  t60 to t64, the targets and the depth buffer are the game's again; with "debug" the debug layer says nothing.
 //  W11 the marks: a unit's, grass' and a branch's draw 0x20, 0x10, 0x30 for the history alone; none with the row off or paths under RR.
+//  W17 the history is 25 / 60 of a second long, 5 to 60 frames, at most by 121 a second: 5, 8, 19, 25, 42, 50 frames at 10, 20, 45, 60, 100, 240 a second.
 //  W12 a view half as large: its first frame reads the old picture at the same place; nothing past its edge from the second on.
 //  W13 after a resolved bounce one frame without Multi-Bounce. W14 a camera cut keeps nothing; the count goes on after it and after RR.
 //  W15 the prepare's Multi-Bounce and Checkerboard, both of one frame, in every scene of W2, W5, W7, W7b and W12, and at the border of two
@@ -248,7 +251,7 @@ struct Rig {
   std::map<uint8_t, ComPtr<ID3D11DepthStencilState>> stencils;
   ComPtr<ID3D11PixelShader> thing;
   ComPtr<ID3D11ComputeShader> lit;
-  std::array<std::array<ComPtr<ID3D11PixelShader>, 3>, 2> before;  // the prepare, the resolve, the trace of the build before; Directional's
+  std::array<std::array<ComPtr<ID3D11PixelShader>, 4>, 2> before;  // the prepare, the resolve, the trace, the short history of the build before; Directional's
   UINT width = 0;
   UINT height = 0;
   bool stencilled = true;
@@ -338,6 +341,7 @@ void Open(UINT width, UINT height, UINT scale, bool directional = false, bool st
   runtime.display_height = height;
   runtime.directional = directional;
   runtime.denoise = false;
+  runtime.history_share = module::HISTORY_SHARE;  // not by the test's own frame rate
   const D3D11_TEXTURE2D_DESC desc = {width, height, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, ALL_BINDS, 0, 0};
   Need(module::Prepare(context.Get(), device.Get(), desc, DXGI_FORMAT_R16G16B16A16_FLOAT, scale, directional, {}, (march.on ? module::Form::SHARED : module::Form::BOUNCE)),
        "the module's objects");
@@ -354,12 +358,14 @@ void Open(UINT width, UINT height, UINT scale, bool directional = false, bool st
   if (!shaders_before[0]) {
     const std::string sh = (directional ? "_sh" : "");
     shaders_before = {Pixel(("#include \"light_bounce_prepare" + (directional ? sh : std::string("_models")) + ".ps_5_0.hlsl\"\n").c_str(), "main"),
-                      Pixel(("#include \"light_bounce_resolve" + sh + ".ps_5_0.hlsl\"\n").c_str(), "main"),
-                      Pixel(("#define LIGHT_BOUNCE_SCREEN_REACH\n#define BOUNCE_SKY_DEPTH 1.f\n#include \"light_bounce_trace" + sh + ".ps_5_0.hlsl\"\n").c_str(), "main")};
+                      Pixel(("#define LIGHT_BOUNCE_SHORT_HISTORY\n#include \"light_bounce_resolve" + sh + ".ps_5_0.hlsl\"\n").c_str(), "main"),
+                      Pixel(("#define LIGHT_BOUNCE_SCREEN_REACH\n#define BOUNCE_SKY_DEPTH 1.f\n#include \"light_bounce_trace" + sh + ".ps_5_0.hlsl\"\n").c_str(), "main"),
+                      Pixel(("#include \"light_bounce_fast" + sh + ".ps_5_0.hlsl\"\n").c_str(), "main")};
   }
   runtime.objects.prepare = shaders_before[0];
   runtime.objects.resolve = shaders_before[1];
   runtime.objects.trace = shaders_before[2];
+  runtime.objects.fast = shaders_before[3];
 }
 
 // One frame: the scene, the stand-in's light, the game's first standard sun draw with the module behind it.
@@ -476,14 +482,20 @@ std::vector<Float4> Told() { return Read<Float4>(rig.told.texture.Get()); }
 std::vector<Half4> History() { return Read<Half4>(module::runtime.objects.history[module::runtime.objects.history_index].texture.Get()); }
 std::vector<uint32_t> Surfaces() { return Read<uint32_t>(module::runtime.objects.history_surfaces[module::runtime.objects.history_index].texture.Get()); }
 std::vector<uint32_t> PreparedWords() { return Read<uint32_t>(module::runtime.objects.prepared_light.texture.Get()); }
-std::vector<uint16_t> CountWords() { return Read<uint16_t>(module::runtime.objects.history_frames[module::runtime.objects.history_index].texture.Get()); }
+std::vector<uint16_t> CountWords() {
+  const auto fast = Read<Half4>(module::runtime.objects.fast_kept.texture.Get());
+  std::vector<uint16_t> counts(fast.size());
+  std::ranges::transform(fast, counts.begin(), [](const Half4& texel) { return texel[3]; });
+  return counts;
+}
 std::array<float, 3> Colour(uint32_t word) {
   const packed::XMFLOAT3PK stored(word);
   DirectX::XMFLOAT3A colour;
   DirectX::XMStoreFloat3A(&colour, packed::XMLoadFloat3PK(&stored));
   return {colour.x, colour.y, colour.z};
 }
-// The last history's light written by hand, its distances kept.
+// The last history's light written by hand, its distances kept. The short one's from -3 to 3 in all colours, in blocks of 2 x 2 texels: no value of the
+// long one is cut.
 void Paint(const std::function<std::array<float, 3>(UINT x, UINT y)>& light, float count = 0.f) {
   auto& objects = module::runtime.objects;
   auto texels = History();
@@ -493,10 +505,15 @@ void Paint(const std::function<std::array<float, 3>(UINT x, UINT y)>& light, flo
     for (size_t channel = 0; channel < 3; ++channel) texels[index][channel] = packed::XMConvertFloatToHalf(value[channel]);
   }
   context->UpdateSubresource(objects.history[objects.history_index].texture.Get(), 0, nullptr, texels.data(), across * 8, 0);
-  if (count > 0.f) {
-    const std::vector<uint16_t> counts(texels.size(), packed::XMConvertFloatToHalf(count));
-    context->UpdateSubresource(objects.history_frames[objects.history_index].texture.Get(), 0, nullptr, counts.data(), across * 2, 0);
+  auto fast = Read<Half4>(objects.fast_kept.texture.Get());
+  for (size_t index = 0; index < fast.size(); ++index) {
+    const std::array<size_t, 2> block = {(index % across) / 2, (index / across) / 2};
+    fast[index][0] = packed::XMConvertFloatToHalf((block[0] & 1) != 0 ? 3.f : -3.f);
+    fast[index][1] = packed::XMConvertFloatToHalf((block[1] & 1) != 0 ? 3.f : -3.f);
+    fast[index][2] = packed::XMConvertFloatToHalf(((block[0] + block[1]) & 1) != 0 ? 3.f : -3.f);
+    if (count > 0.f) fast[index][3] = packed::XMConvertFloatToHalf(count);
   }
+  context->UpdateSubresource(objects.fast_kept.texture.Get(), 0, nullptr, fast.data(), across * 8, 0);
 }
 // The texels of `thing` whose neighbours up to `reach` away are of it too.
 std::vector<uint8_t> Inner(const std::vector<Float4>& told, float thing, int reach) {
@@ -658,6 +675,24 @@ void ForeignLight(bool quick) {
     }
   }
   Bar(24, all > 1000000 && off == 0, Text("W3m: %zu of %zu texels off .30 without noise", off, all));
+
+  Open(3840, 2160, 4);
+  for (size_t frame = 0; frame < 9; ++frame) {
+    if (frame == 8) Paint([](UINT, UINT) { return std::array<float, 3>{0.3f, 0.3f, 0.3f}; }, 32.f);
+    Shot shot = Walk(frame, 30., 8., true, false, 4);
+    shot.light = PLAIN;
+    Show(shot);
+  }
+  const auto his = Told();
+  const auto by_the_long_one = History();
+  size_t his_off = 0;
+  size_t his_all = 0;
+  for (size_t index = 0; index < his.size(); ++index) {
+    if (his[index][0] != 2.f) continue;
+    ++his_all;
+    his_off += std::abs(Un(by_the_long_one[index][0]) - 0.3f) > 1e-3f ? 1 : 0;
+  }
+  Bar(24, his_all > 300 && his_off * 20 <= his_all, Text("W3m: %zu of his %zu texels off .30 by the long history alone", his_off, his_all));
 
   // One frame without the clamp: the history (his, all others', 1).
   std::array<size_t, 2> foreign = {};
@@ -1004,7 +1039,7 @@ void CountsGoOn(bool one_march) {
           covered[index] = since;
           if (inner[index] == 0) continue;
           ++judged[0];
-          off[0] += std::abs(count - std::min(static_cast<float>(since + 1), 32.f)) > 0.01f ? 1 : 0;
+          off[0] += std::abs(count - std::min(static_cast<float>(since + 1), 20.f)) > 0.01f ? 1 : 0;
         } else if (told[index][0] == 4.f && covered[index] >= 0) {
           ++judged[1];
           off[1] += std::abs(count - static_cast<float>(since - covered[index])) > 0.01f ? 1 : 0;
@@ -1033,9 +1068,9 @@ void CountsGoOn(bool one_march) {
     // Off the old view's very edge: a texel there has fewer than four.
     if (ground.facing < .04 || ground.facing > .12 || !ground.seen) continue;
     ++judged;
-    off += Un(counts[index]) != 32.f ? 1 : 0;
+    off += Un(counts[index]) != 20.f ? 1 : 0;
   }
-  Bar(bar, judged > 10000 && off * 100 <= judged, Text("W5%s: ground at facing .04 to .12, 5 m/s forward, tilting: %zu of %zu texels without a count of 32", name, off, judged));
+  Bar(bar, judged > 10000 && off * 100 <= judged, Text("W5%s: ground at facing .04 to .12, 5 m/s forward, tilting: %zu of %zu texels without a count of 20", name, off, judged));
   march = {};
   module::one_mask = 0;
 }
@@ -1277,6 +1312,25 @@ void Marks() {
            off[2], paths[0], paths[1], paths[2]));
 }
 
+void HistoryFrames() {
+  module::seen_light.light = nullptr;  // as in Marks
+  module::seen_light.device.Reset();
+  mock::Swapchain swapchain;
+  swapchain.owner = &mock_device;
+  size_t wrong = 0;
+  std::string told;
+  for (const auto& [rate, wanted] : {std::pair{10., 5.f}, std::pair{20., 8.f}, std::pair{45., 19.f}, std::pair{60., 25.f}, std::pair{100., 42.f}, std::pair{240., 50.f}}) {
+    twattila::NrdFrameClock clock;
+    for (uint32_t frame = 0; frame < 4000; ++frame) clock.Tick(1000000000u + frame, frame * 1000. / rate);
+    module::runtime.history_clock = clock;
+    bounce::Update(&swapchain, {.strength = 1.f});
+    const float history = module::runtime.settings.history;
+    wrong += std::abs((history / (1.f - history)) - wanted) > 0.01f ? 1 : 0;
+    told += Text(" %.0f a second %.2f,", rate, history / (1.f - history));
+  }
+  Bar(24, wrong == 0, "W17: the history's frames:" + told + Text(" %zu wrong", wrong));
+}
+
 void SmallerView() {
   Open(3840, 2160, 4);
   const auto ball = [](bool half_size) {
@@ -1296,7 +1350,7 @@ void SmallerView() {
   Show(ball(true));
   const auto shown = History();
   const auto counts = CountWords();
-  const double kept = std::min(30. / 31., .95);
+  const double kept = .95;
   size_t judged = 0;
   size_t off = 0;
   size_t counted = 0;
@@ -1315,7 +1369,7 @@ void SmallerView() {
       }
       furthest = std::max(furthest, apart * 4.);
       off += apart * 4. > .04 ? 1 : 0;
-      counted += Un(counts[index]) == 31.f ? 0 : 1;
+      counted += Un(counts[index]) == 20.f ? 0 : 1;
     }
   }
   // Every motion to the column two texels past the small view's right edge.
@@ -1786,6 +1840,7 @@ void Blades(bool one_march) {
 //      1 / 32 (a sector) on 99 % of the blades' texels and of the ground's: what covers a direction sends its light, or it is not asked at all.
 //  T4  the kept light at its right place within .04 render pixel on 99.9 % of his inner texels, none of them without light; no history asked for.
 //  T5  one mask against its test arm of two marches, still camera: the bounce within .5 % a texel from the third frame on.
+//  T5c its test arm of two marches with a history: the second starts from the last frame's as the first did: after six frames a count of 6 everywhere.
 //  T6  a camera cut: V and the bounce of that frame a first frame's, bit for bit, the bounce there; the next frame: a count of 2 everywhere.
 //  T8  the Denoiser NRD, or rays: no shared march. T9 the rays' hook installed, the rays off: shared.
 //  T8m (RENODX_TW_ONE_MASK 3) the mask alone runs beside NRD's bounce, by the bounce's reach; beside the rays', with NRD saved and Global
@@ -1839,6 +1894,22 @@ void OneMarch(const std::function<bool(std::initializer_list<const char*>)>& ask
     size_t apart = 0;
     for (size_t index = 0; index < traced[0].size(); ++index) apart += std::abs(Un(traced[0][index][0]) - Un(traced[1][index][0])) > 0.005f * Un(traced[1][index][0]) ? 1 : 0;
     Bar(25, apart == 0 && LitTexels(traced[1]) > 10000, Text("T5: %zu texels of the one march's bounce over .5 %% from two marches' (%zu lit)", apart, LitTexels(traced[1])));
+  }
+  if (asked({"T5c"})) {
+    module::one_mask = 1;
+    Open(3840, 2160, 4);
+    for (size_t frame = 0; frame < 6; ++frame) Show(Before(frame));
+    module::one_mask = 2;
+    const auto told = Told();
+    const auto counts = CountWords();
+    size_t surfaces = 0;
+    size_t off = 0;
+    for (size_t index = 0; index < told.size(); ++index) {
+      if (told[index][0] == 0.f) continue;
+      ++surfaces;
+      off += Un(counts[index]) != 6.f ? 1 : 0;
+    }
+    Bar(25, surfaces > 100000 && off * 100 <= surfaces, Text("T5c: two marches a frame: %zu of %zu texels without a count of 6 after six frames", off, surfaces));
   }
   if (asked({"T6"})) {
     std::array<std::vector<uint16_t>, 2> open;
@@ -2151,6 +2222,7 @@ void Run(const std::string& row) {
   if (asked({"W7", "W7b"})) Steps();
   if (asked({"W8"})) WithoutMotion();
   if (asked({"W11"})) Marks();
+  if (asked({"W17"})) HistoryFrames();
   if (asked({"W12"})) SmallerView();
   if (asked({"W13", "W14"})) AfterOthers();
   if (asked({"W15"})) Callers(false);
@@ -2160,7 +2232,7 @@ void Run(const std::string& row) {
   if (asked({"W15o"})) Callers(true);
   if (asked({"T13o"})) Blades(true);
   if (asked({"T4"})) Places(true);
-  if (asked({"T1o", "T5", "T6", "T8", "T8m", "T8n", "T9", "T10", "T11", "T14", "T17", "T18"})) OneMarch(asked);
+  if (asked({"T1o", "T5", "T5c", "T6", "T8", "T8m", "T8n", "T9", "T10", "T11", "T14", "T17", "T18"})) OneMarch(asked);
   if (asked({"W9", "debug"})) SlotsAgain(row == "debug");
 #if defined(RENODX_NRD_D3D11)
   if (asked({"W16"})) NrdBorders(false);

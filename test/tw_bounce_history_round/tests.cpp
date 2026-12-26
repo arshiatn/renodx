@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Histories in 16-bit floats on the GPU (stored_float.hlsli NearestHalf, OP-429; R-1623): the real Light Bounce resolve
- * (twattila/light_bounce_resolve.hlsli under stub_light_bounce.hlsli: a still camera, one surface; Directional off or on), its
+ * (twattila/light_bounce_resolve.hlsli, the form of the hosts without a short history, under stub_light_bounce.hlsli: a still camera, one surface; Directional off or on), its
  * trace's kept Checkerboard blocks (stub_checkerboard.hlsli: the camera pans) and the host games' rt_bounce_resolve.hlsli. Each
  * runs 600 frames into the targets the add-ons make (RGBA16F / R16F) and, as the reference, without the rounding into an
  * RGBA32F / R32F twin of them, with the same inputs (paired). 256 texels, c_i log-spread over [0.25, 4), traced_t =

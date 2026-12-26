@@ -58,7 +58,7 @@
 //     of the two at both places. Off (12-23): the same, for the samples' patches lie on the planes. With it on, the scene's farther part is
 //     dark: its own plane lights nothing of itself, the nearer part faces away from it.
 // 15. (12-23, R-2898) The rays' bounce at Full with NRD on: after three frames of independent noise the frame shows this frame's
-//     trace bit for bit, with a history share of 0.95 asked for (NRD-Sample Composition.cs.hlsl:74: one load of the denoised light).
+//     trace bit for bit, with a history of 25 frames asked for (NRD-Sample Composition.cs.hlsl:74: one load of the denoised light).
 //     Without NRD, and at Half, the resolve's average over frames stays: most texels differ from the trace. The rays gone for a frame behind
 //     such a bounce: the screen-space trace bit for bit and none of its blocks left to the history, with that share and Checkerboard asked
 //     for; the rays back, and the paths' sky beginning in their bounce (held): that bounce alone.
@@ -2034,7 +2034,8 @@ void Plants() {
 std::vector<Half4> rays_bounce;  // what the made-up rays give (Finished)
 bool rays_miss = false;
 bool rays_held = false;  // the paths' sky begins in their bounce: this frame shows the last one's
-bool host_forgets = false;  // what the module says of its history (SunDraw::forgets_rays)
+bool host_forgets = false;  // what the module says of its history (SunDraw::forgets_rays, history_frames)
+float host_frames = 0.f;
 void Finished() {
   auto& runtime = module::runtime;
   auto& objects = runtime.objects;
@@ -2042,6 +2043,7 @@ void Finished() {
   module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced, bool, bool* held,
                                     const twattila::torch_pair::SunDraw& draw) {
     host_forgets = draw.forgets_rays;
+    host_frames = draw.history_frames;
     if (rays_miss) return false;
     D3D11_TEXTURE2D_DESC desc;
     traced->GetDesc(&desc);
@@ -2060,6 +2062,7 @@ void Finished() {
     UINT scale;
     bool finished;
   };
+  runtime.history_share = 25.f / 26.f;
   for (const Route& route : {Route{"NRD, Full", true, 1, true}, Route{"no denoiser, Full", false, 1, false}, Route{"NRD, Half", true, 2, false}}) {
     const Scene scene = MakeScene({.width = 1024, .height = 768, .scale = route.scale});
     const std::vector<float> camera = ProjectingCamera(scene);
@@ -2086,6 +2089,7 @@ void Finished() {
     Bar(15, objects.traced_rays && (route.finished ? apart == 0 : apart * 2 > shown.size()),
         Text("%s: %zu of %zu texels off the rays' bounce after three frames (%s)", route.name, apart, shown.size(), route.finished ? "none wanted" : "averaged: most wanted"));
     Bar(15, host_forgets == route.nrd, Text("%s: the module says its history %s the rays' bounce", route.name, host_forgets ? "forgets" : "keeps"));
+    Bar(15, std::abs(host_frames - 25.f) < 0.01f, Text("%s: and that it holds %.2f frames (25)", route.name, host_frames));
     if (!route.nrd) continue;
     // The rays miss the next frame and come back in the one after: the screen-space trace in their place has nothing of their bounce in it,
     // and theirs then nothing of the stand-in's. Then the paths' sky begins in their bounce: nothing of the one without it.
@@ -2122,6 +2126,7 @@ void Finished() {
   }
   module::ray_traced_trace.store(nullptr);
   bridge.nrd_bounce = false;
+  runtime.history_share = module::HISTORY_SHARE;
   runtime.settings.history = 0.f;
 }
 

@@ -1,0 +1,58 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// Light Bounce (Experimental), the short history (light_bounce.hpp SHORT_HISTORY_BUILT), drawn between the trace and the resolve
+// (light_bounce_resolve.hlsli) in a frame that keeps a history: the last frames' short average (t48, the resolve's) at the place this texel
+// had then, with this frame's trace (t40) in it by 1 / (M + 1), or evenly while it is younger; alpha the number of frames both histories
+// hold [NV: NRD 8f54396 RELAX_TemporalAccumulation.cs.hlsl:212-219, :563-594, :614-638]. N, the long history's frames, comes with
+// LB.history = N / (N + 1); M is a fifth of it [NV: RTXPT NrdConfig.cpp:35, :40], at least 4 [NV: NRD README.md:931-934: more than the
+// frames of the history fix, 3]. A texel the Checkerboard left out (t40's alpha below 0) keeps its history and its count. Directional Light
+// Bounce: the short history of (g, w) and of the zonal amplitude (t58-t59) with the same weights and the same share.
+#include "./light_bounce_short_history.hlsli"
+#include "./stored_float.hlsli"
+
+void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
+#if defined(LIGHT_BOUNCE_DIRECTIONAL)
+          , out float4 o1 : SV_Target1, out float o2 : SV_Target2
+#endif
+) {
+  const int2 texel = int2(v0.xy);
+  const float4 traced = t_traced.Load(int3(texel, 0));
+  o0 = 0.f;
+#if defined(LIGHT_BOUNCE_DIRECTIONAL)
+  o1 = 0.f;
+  o2 = 0.f;
+#endif
+  if (traced.a == 0.f) return;  // the sky
+  const bool is_new = traced.a > 0.f;
+  const float most_frames = 1.f / (1.f - LB.history);  // N + 1
+  const float most_short_frames = max(floor((most_frames - 1.f) / 5.f + 0.01f), 4.f) + 1.f;  // M + 1
+
+  const BounceTaps taps = ShortHistoryTaps(texel, LoadGeometry(texel, 0u, 0u));
+  const bool found = taps.sum > LEAST_FOUND;
+  float4 last = 0.f;
+  float4 last_sh = 0.f;
+  float last_zonal = 0.f;
+  [unroll]
+  for (uint index = 0u; index < 4u; ++index) {
+    const int3 tap = int3(taps.base + int2(index & 1u, index >> 1), 0);
+    const float weight = found ? (taps.weights[index] / taps.sum) : 0.f;
+    last += t_fast.Load(tap) * weight;
+#if defined(LIGHT_BOUNCE_DIRECTIONAL)
+    last_sh += t_history_sh.Load(tap) * weight;
+    last_zonal += t_history_zonal.Load(tap) * weight;
+#endif
+  }
+  // Where only a part of the four held this surface the history counts as shorter, so that it does not stay for long [NV: :576-581].
+  const float frames = found ? clamp((last.a + (is_new ? 1.f : 0.f)) * sqrt(min(taps.sum, 1.f)), 1.f, most_frames) : 1.f;
+  const float share = found ? (is_new ? max(1.f / most_short_frames, 1.f / frames) : 0.f) : 1.f;
+  o0 = NearestHalf(float4(lerp(last.rgb, traced.rgb, share), frames));
+#if defined(LIGHT_BOUNCE_DIRECTIONAL)
+  if (BOUNCE_DIRECTIONAL) {
+    o1 = NearestHalf(lerp(last_sh, t_traced_sh.Load(int3(texel, 0)), share));
+    o2 = NearestHalf(float4(lerp(last_zonal, t_traced_zonal.Load(int3(texel, 0)), share), 0.f, 0.f, 0.f)).x;
+  }
+#endif
+}

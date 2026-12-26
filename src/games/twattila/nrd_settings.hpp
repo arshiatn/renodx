@@ -36,8 +36,6 @@ inline bool RigidView(const float* view_projection) {
 // NRD-Sample's hit distance parameter A [NV: main a4f1be9 NRDSample.cpp:255, :3745]; its B 0.1 and C 20 are the library's.
 static constexpr float NRD_HIT_DISTANCE_METRES = 3.f;
 
-#if defined(RENODX_NRD)
-
 // The frame time NRD-Sample counts its history by [NV: NRIFramework Timer.cpp Timer::UpdateFrameTime, main a47ff2ea, its
 // "very smoothed" one; read by NRDSample.cpp:1771]: one a scene, every denoiser's.
 class NrdFrameClock {
@@ -63,6 +61,11 @@ class NrdFrameClock {
   uint32_t last_frame_ = 0;
   bool started_ = false;
 };
+
+// What NRD-Sample caps its settings' frame rate at [NV: main :1771-1772].
+inline float NrdFps(float frame_ms) { return std::min(1000.f / frame_ms, 121.f); }
+
+#if defined(RENODX_NRD)
 
 // NRD-Sample's settings [NV: NRDSample.cpp, main a4f1be9, and for the occlusion, which main no longer has, sandbox 9262280;
 // test/tw_nrd_settings holds each value]: its history in seconds of `fps`, never past the frames since the last reset
@@ -171,9 +174,6 @@ inline uint32_t NrdFramesSinceReset(const NrdRun& run, uint32_t frame, bool rest
 #endif
   return (run.frames != 0 && !restart && follows) ? run.since_reset + 1 : 0u;
 }
-
-// What NRD-Sample caps its settings' frame rate at [NV: main :1771-1772].
-inline float NrdFps(float frame_ms) { return std::min(1000.f / frame_ms, 121.f); }
 
 // One frame's camera as NRD takes it.
 struct NrdView {

@@ -25,6 +25,8 @@ struct SunDraw {
   ID3D11DepthStencilView* depth_stencil = nullptr;  // null: a host without the torches' pack
   std::array<ID3D11ShaderResourceView*, 3> channels = {};  // the G-buffer's channels 1 to 3
   float strength = 1.f;  // the Light Bounce's Strength, which this draw puts on the bounce
+  // N where the host's history keeps N / (N + 1) of itself each frame (19: 0.95).
+  float history_frames = 19.f;
   // One frame without the rays' bounce leaves nothing of it in the host's history (without Ray Reconstruction, under which every host's
   // history is the last frame alone).
   bool forgets_rays = false;

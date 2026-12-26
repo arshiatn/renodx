@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -59,6 +60,7 @@
 #include "./pass_timing.hpp"
 #include "./view_share.hpp"
 #include "./torch_pair.hpp"
+#include "./nrd_settings.hpp"
 #if defined(RENODX_NRD_D3D11)
 #include "./light_bounce_nrd.hpp"
 #include "./material_id.hpp"
@@ -76,7 +78,8 @@
 // Rejection the planes of its samples first, light_bounce_planes), then the trace (light_bounce_trace)
 // into the raw target (light_bounce_trace, the history at t41 for Checkerboard), the resolve (light_bounce_resolve: this
 // frame and the last frames' bounce held within the frame's neighbourhood) into one of two history textures, reading
-// the other (t41) and the last frame's camera (b10, a copy made after each trace), and with the Denoiser
+// the other (t41) and the last frame's camera (b10, a copy made after each trace; in Attila's 64-bit build the short history first,
+// light_bounce_fast, whose neighbourhood holds the long one: SHORT_HISTORY_BUILT), and with the Denoiser
 // (light_bounce_denoise: 16 taps along the surface) into the denoised target the apply then reads.
 // After every sun draw: the apply (light_bounce_apply), that draw again (its vertices, depth / stencil: its pixels),
 // added to the light buffer; draws before the trace take the last frame's. Everything it binds is put back after.
@@ -209,6 +212,7 @@ struct Passes {
   std::span<const uint8_t> prepare;
   std::span<const uint8_t> prepare_msaa;
   std::span<const uint8_t> trace;
+  std::span<const uint8_t> fast;  // SHORT_HISTORY_BUILT's, before the resolve
   std::span<const uint8_t> resolve;
   std::span<const uint8_t> denoise;
   std::span<const uint8_t> apply;
@@ -247,15 +251,22 @@ constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_sh;
 #endif
 #endif
 // The prepare and the resolve: where the add-on holds them, Attila's 64-bit build, those whose history follows what moves on its own
-// (light_bounce_history.hlsli BOUNCE_OWN_MOTION; its trace above does too).
+// (light_bounce_history.hlsli BOUNCE_OWN_MOTION; its trace above does too). SHORT_HISTORY_BUILT, there alone too: that history is the
+// temporal part of NVIDIA's RELAX (light_bounce_short_history.hlsli), over a time and not a number of frames (Runtime::history_share).
 #if defined(_WIN64) && __has_include(<embed/light_bounce_resolve_motion.h>)
 constexpr bool OWN_MOTION_BUILT = true;
+constexpr bool SHORT_HISTORY_BUILT = true;
+constexpr std::span<const uint8_t> FAST = __light_bounce_fast_motion;
+constexpr std::span<const uint8_t> FAST_DIRECTIONAL = __light_bounce_fast_motion_sh;
 constexpr std::span<const uint8_t> PREPARE = __light_bounce_prepare_motion;
 constexpr std::span<const uint8_t> PREPARE_DIRECTIONAL = __light_bounce_prepare_motion_sh;
 constexpr std::span<const uint8_t> RESOLVE = __light_bounce_resolve_motion;
 constexpr std::span<const uint8_t> RESOLVE_DIRECTIONAL = __light_bounce_resolve_motion_sh;
 #else
 constexpr bool OWN_MOTION_BUILT = false;
+constexpr bool SHORT_HISTORY_BUILT = false;
+constexpr std::span<const uint8_t> FAST = {};
+constexpr std::span<const uint8_t> FAST_DIRECTIONAL = {};
 constexpr std::span<const uint8_t> PREPARE = __light_bounce_prepare;
 constexpr std::span<const uint8_t> RESOLVE = __light_bounce_resolve;
 #if __has_include(<embed/light_bounce_apply_sh.h>)
@@ -303,6 +314,7 @@ constexpr Passes PASSES = {
     .prepare_msaa = __light_bounce_prepare_ms,
 #endif
     .trace = TRACE,
+    .fast = FAST,
     .resolve = RESOLVE,
     .denoise = __light_bounce_denoise,
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -328,6 +340,7 @@ constexpr Passes DIRECTIONAL_PASSES = {
     .prepare = PREPARE_DIRECTIONAL,
     .prepare_msaa = __light_bounce_prepare_ms_sh,
     .trace = TRACE_DIRECTIONAL,
+    .fast = FAST_DIRECTIONAL,
     .resolve = RESOLVE_DIRECTIONAL,
     .denoise = __light_bounce_denoise_sh,
     .apply = __light_bounce_apply_sh,
@@ -354,7 +367,9 @@ constexpr size_t LIGHT_VIEW = 0;     // the light copy
 constexpr size_t HISTORY_VIEW = 1;   // the trace's last output, then the apply's bounce
 constexpr size_t GBUFFER_VIEW = 2;   // the sun draw's 4 G-buffer channels
 constexpr size_t PREPARED_VIEW = 6;  // the prepared light and geometry
-constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts; Attila's prepare and planes, Rome II's and Thrones' prepare: material_id::Stencil
+// The resolve's last frame counts (SHORT_HISTORY_BUILT: the short history, theirs in its alpha); Attila's prepare and planes, Rome II's and
+// Thrones' prepare: material_id::Stencil.
+constexpr size_t FRAMES_VIEW = 8;
 constexpr size_t RECEIVER_VIEW = 8;  // PLANES_BUILT's trace: the prepared geometry, its samples' at PREPARED_VIEW + 1
 constexpr UINT VIEW_COUNT = 9;
 // Its constant buffers at b9-b12: the sun draw's lighting constants (the prepare's diffuse bound), the last frame's
@@ -364,12 +379,18 @@ constexpr UINT CONSTANTS_COUNT = 4;
 constexpr size_t LIGHTING_CONSTANTS = 0;
 constexpr size_t CAMERA_CONSTANTS = 2;
 constexpr float HISTORY_SHARE = 0.95f;  // at most (about the last 20 frames; fewer where newly seen; none under RR: Update)
+// SHORT_HISTORY_BUILT's in its place: RTXPT's 25 frames [NV: NrdConfig.cpp:35] as the time they take at 60 a second, turned into frames by
+// NRD's own rule [NV: NRDSettings.h:275 "always accumulate in seconds", GetMaxAccumulatedFrameNum]. [OURS OP-533: RTXPT tells no time.]
+constexpr float HISTORY_SECONDS = 25.f / 60.f;
 constexpr UINT PREPARED_LEVELS = 6;     // the prepared textures' own size and 1/2 to 1/32 of it (1/64 too: Prepare)
 // Directional Light Bounce's views at t56-t59: a bounce target's (g, w) and zonal amplitude (t56-t57: the trace's for the
 // resolve, the resolve's for the denoiser, the apply's), the last history's (t58-t59: the trace's Checkerboard, the
 // resolve).
 constexpr UINT SH_VIEWS_SLOT = 56;
 constexpr UINT SH_VIEW_COUNT = 4;
+// And this frame's short history of the two, for the resolve (SHORT_HISTORY_BUILT; t58-t59 are the last one's in light_bounce_fast).
+constexpr UINT FAST_SH_VIEWS_SLOT = 67;
+constexpr UINT FAST_SH_VIEW_COUNT = 2;
 // The apply's (light_bounce_overlay.hlsli): SunDraw::overlay_slot's texture, its sampler, its constants.
 constexpr UINT OVERLAY_VIEW_SLOT = 53;
 constexpr UINT OVERLAY_SAMPLER_SLOT = 15;
@@ -521,6 +542,7 @@ struct DeviceObjects {
   ComPtr<ID3D11PixelShader> planes_msaa;
   ComPtr<ID3D11PixelShader> levels;
   ComPtr<ID3D11PixelShader> trace;
+  ComPtr<ID3D11PixelShader> fast;
   ComPtr<ID3D11PixelShader> resolve;
   ComPtr<ID3D11PixelShader> denoise;
   ComPtr<ID3D11PixelShader> apply;
@@ -577,7 +599,12 @@ struct DeviceObjects {
   UINT prepared_levels = 0;
   frame_history::Target traced;  // this frame's trace
   std::array<frame_history::Target, 2> history;
-  std::array<frame_history::Target, 2> history_frames;  // each history's frame count per texel
+  std::array<frame_history::Target, 2> history_frames;  // each history's frame count per texel (SHORT_HISTORY_BUILT: none)
+  // SHORT_HISTORY_BUILT's: the short history as light_bounce_fast made it and as the resolve left it for the next frame, alpha the frames both
+  // histories hold; none until a frame keeps a history (HasShortHistory).
+  frame_history::Target fast_now;
+  frame_history::Target fast_kept;
+  AskAgain fast_again;
   std::array<frame_history::Target, 2> history_surfaces;  // OWN_MOTION_BUILT's: each history's normals and materials (nothing where its alpha is 0)
   size_t history_index = 0;  // the one the last resolve wrote
   frame_history::Target denoised;
@@ -586,6 +613,8 @@ struct DeviceObjects {
   bool directional = false;
   ShTargets traced_sh;
   std::array<ShTargets, 2> history_sh;
+  ShTargets fast_now_sh;
+  ShTargets fast_kept_sh;
   ShTargets denoised_sh;
   // NRD's (none while it does not denoise the trace: then without the histories, `traced` and `denoised` above): the view's render pixels
   // it was made for (0: none), and those this device refused it for.
@@ -653,6 +682,8 @@ struct Runtime {
   bool apply_per_pixel = false;  // with the game's MSAA
   bool denoise = false;
   bool directional = false;
+  float history_share = HISTORY_SHARE;  // LightBounceConstants::history where one is kept
+  NrdFrameClock history_clock;          // SHORT_HISTORY_BUILT's
   bool nrd = false;   // its setting, without Ray Reconstruction (one denoiser a signal)
   bool rays = false;  // ray tracing traces the bounce (SetRayTraced): its own denoiser
   DeviceObjects objects;
@@ -893,11 +924,16 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     objects.traced = {};
     objects.history = {};
     objects.history_frames = {};
+    objects.fast_now = {};
+    objects.fast_kept = {};
+    objects.fast_again = {};
     objects.history_surfaces = {};
     objects.denoised = {};
     objects.denoised_again = {};
     objects.traced_sh = {};
     objects.history_sh = {};
+    objects.fast_now_sh = {};
+    objects.fast_kept_sh = {};
     objects.denoised_sh = {};
 #if defined(RENODX_TW_TRACED_GI_FORM)
     objects.kept_light = {};
@@ -934,7 +970,8 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   }
   if (form != Form::BOUNCE && !objects.trace_open
       && !(make_pass(mask ? MASK_PREPARE : passes.prepare_moved, &objects.prepare_moved) && make_pass(passes.resolve_open, &objects.resolve_open)
-           && make_pass(passes.denoise_open, &objects.denoise_open) && (mask || make_pass(KEEP, &objects.keep)) && make_pass(OPEN, &objects.open_share)
+           && (!mask || !SHORT_HISTORY_BUILT || make_pass(passes.fast, &objects.fast)) && make_pass(passes.denoise_open, &objects.denoise_open)
+           && (mask || make_pass(KEEP, &objects.keep)) && make_pass(OPEN, &objects.open_share)
            && make_pass(OPEN_DIRECT, &objects.open_share_direct) && make_pass(mask ? MASK_TRACE : passes.trace_open, &objects.trace_open))) {
     objects.trace_open.Reset();
     return false;
@@ -945,7 +982,8 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   if (!mask && (!objects.prepare || objects.directional != directional)) {
     objects.directional = directional;
     if (!(make_pass(passes.prepare, &objects.prepare) && make_pass(passes.prepare_msaa, &objects.prepare_msaa)
-          && make_pass(passes.trace, &objects.trace) && make_pass(passes.resolve, &objects.resolve)
+          && make_pass(passes.trace, &objects.trace) && (!SHORT_HISTORY_BUILT || make_pass(passes.fast, &objects.fast))
+          && make_pass(passes.resolve, &objects.resolve)
           && make_pass(passes.denoise, &objects.denoise) && make_pass(passes.apply, &objects.apply)
           && make_pass(passes.apply_msaa, &objects.apply_msaa) && make_pass(passes.apply_msaa_pixel, &objects.apply_msaa_pixel))) {
       objects.passes_failed[directional ? 1 : 0] = true;
@@ -1013,8 +1051,9 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
           && !(frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.traced)
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[0])
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[1])
-               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[0])
-               && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[1])
+               && (SHORT_HISTORY_BUILT
+                   || (frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[0])
+                       && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_frames[1])))
                && (!OWN_MOTION_BUILT
                    || (frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R10G10B10A2_UNORM, &objects.history_surfaces[0])
                        && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R10G10B10A2_UNORM, &objects.history_surfaces[1])))
@@ -1062,6 +1101,40 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.traced_frame = UINT64_MAX;
   objects.made = true;
   return true;
+}
+
+// Whether `objects` have SHORT_HISTORY_BUILT's textures, made with nothing in them for the first frame that keeps a history (33 MB at Half at
+// 3840 x 2160, 41 more with Directional Light Bounce): Ray Reconstruction at Full and NRD never do. Without them the frame keeps none. Under
+// the lock.
+inline bool HasShortHistory(ID3D11DeviceContext* context, DeviceObjects* objects) {
+  if (objects->fast_kept.srv) return true;
+  if (objects->fast_again.Waits(runtime.frame)) return false;
+  D3D11_TEXTURE2D_DESC desc = {};
+  objects->history[0].texture->GetDesc(&desc);
+  const auto make = [&](DXGI_FORMAT format, frame_history::Target* target) {
+    return frame_history::MakeTarget(objects->device.Get(), desc.Width, desc.Height, format, target);
+  };
+  const auto make_sh = [&](ShTargets* sh) { return make(DXGI_FORMAT_R16G16B16A16_FLOAT, &sh->direction) && make(DXGI_FORMAT_R16_FLOAT, &sh->zonal); };
+  if (make(DXGI_FORMAT_R16G16B16A16_FLOAT, &objects->fast_now)
+      && (!objects->directional || (make_sh(&objects->fast_now_sh) && make_sh(&objects->fast_kept_sh)))
+      && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &objects->fast_kept)) {
+    constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
+    for (const frame_history::Target* target : {&objects->fast_kept, &objects->fast_kept_sh.direction, &objects->fast_kept_sh.zonal}) {
+      if (target->rtv) {
+        context->ClearRenderTargetView(target->rtv.Get(), NOTHING);
+      }
+    }
+    objects->fast_again = {};
+    return true;
+  }
+  objects->fast_now = {};
+  objects->fast_kept = {};
+  objects->fast_now_sh = {};
+  objects->fast_kept_sh = {};
+  if (objects->fast_again.Failed(runtime.frame)) {
+    renodx::utils::log::w("[Total War] Light Bounce: could not create its short history: no Temporal Smoothing until it can.");
+  }
+  return false;
 }
 
 // The trace's viewport for the game's.
@@ -1126,7 +1199,7 @@ inline ShownBounce Shown() {
 // target), and everything of the game's back at the end.
 struct SunDrawPasses {
   static constexpr UINT FIRST_VIEW = VIEWS_SLOT;
-  static constexpr UINT VIEW_SLOTS = OPEN_SLOT + 1 - FIRST_VIEW;
+  static constexpr UINT VIEW_SLOTS = FAST_SH_VIEWS_SLOT + FAST_SH_VIEW_COUNT - FIRST_VIEW;
 
   ID3D11DeviceContext* native;
   std::array<ID3D11ShaderResourceView*, VIEW_SLOTS> inputs = {};  // bound by Draw
@@ -1180,11 +1253,12 @@ struct SunDrawPasses {
     native->OMSetRenderTargets(static_cast<UINT>(targets_.size()), targets_.data(), depth_.Get());
   }
 
-  // `name`: its Time Each Pass line. The targets first, so that no texture is bound as both.
+  // `name`: its Time Each Pass line. The last pass' targets off first and this one's on last, so that no texture is bound as both.
   void Draw(const char* name, std::span<ID3D11RenderTargetView* const> targets, ID3D11PixelShader* shader) {
     const pass_timing::OwnPass mark(native, name, pass_timing::Stage::PIXEL);
-    native->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
+    native->OMSetRenderTargets(0, nullptr, nullptr);
     native->PSSetShaderResources(FIRST_VIEW, VIEW_SLOTS, inputs.data());
+    native->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
     native->PSSetShader(shader, nullptr, 0);
     native->Draw(3, 0);
   }
@@ -1248,6 +1322,10 @@ inline void March(ID3D11DeviceContext* native, const SunDraw& sun_draw, const fr
       std::max(std::abs(settings->jitter_change_x), std::abs(settings->jitter_change_y)) / static_cast<float>(objects->bounce_scale);
   settings->texel_centre = 0.f;
   settings->directional = (objects->directional ? 1.f : 0.f);
+  if (SHORT_HISTORY_BUILT && settings->history > 0.f && !HasShortHistory(native, objects)) {
+    settings->history = 0.f;
+    settings->checkerboard = 0.f;
+  }
   UploadSettings(native, *settings, objects);
   native->RSSetViewports(1, &trace_viewport);
 
@@ -1293,23 +1371,41 @@ inline void March(ID3D11DeviceContext* native, const SunDraw& sun_draw, const fr
               std::array{objects->traced.rtv.Get(), objects->traced_sh.direction.rtv.Get(), objects->traced_sh.zonal.rtv.Get(), objects->traced_open.rtv.Get()},
               objects->trace_open.Get());
 
-  // Also with no history to add (Ray Reconstruction at Full, a cut): it writes the distance, the normal and the material the next frame finds
-  // its light by.
   inputs[LIGHT_VIEW] = objects->traced.srv.Get();
   inputs[PREPARED_VIEW + 1] = objects->prepared_geometry.srv.Get();
-  inputs[FRAMES_VIEW] = objects->history_frames[last_index].srv.Get();
-  inputs[OPEN_SLOT - VIEWS_SLOT] = objects->traced_open.srv.Get();
+  inputs[OPEN_SLOT - VIEWS_SLOT] = nullptr;
   set_sh(0, objects->traced_sh);
+  const auto set_fast_sh = [&](const ShTargets& sh) {
+    inputs[FAST_SH_VIEWS_SLOT - VIEWS_SLOT] = sh.direction.srv.Get();
+    inputs[FAST_SH_VIEWS_SLOT - VIEWS_SLOT + 1] = sh.zonal.srv.Get();
+  };
+  if (settings->history > 0.f) {
+    inputs[FRAMES_VIEW] = objects->fast_kept.srv.Get();
+    set_sh(2, objects->fast_kept_sh);
+    passes.Draw("light_bounce_fast",
+                std::array{objects->fast_now.rtv.Get(), objects->fast_now_sh.direction.rtv.Get(), objects->fast_now_sh.zonal.rtv.Get()},
+                objects->fast.Get());
+    set_sh(2, objects->history_sh[last_index]);
+    set_fast_sh(objects->fast_now_sh);
+  }
+  // Also with no history to add (Ray Reconstruction at Full, a cut): it writes the distance, the normal and the material the next frame finds
+  // its light by. The short history stays the last frame's before a second march, which starts from it as this one did.
+  const bool leaves_fast = options.last || !(settings->history > 0.f);
+  const auto fast_target = [&](const frame_history::Target& target) { return leaves_fast ? target.rtv.Get() : nullptr; };
+  inputs[FRAMES_VIEW] = objects->fast_now.srv.Get();
+  inputs[OPEN_SLOT - VIEWS_SLOT] = objects->traced_open.srv.Get();
   passes.Draw("light_bounce_resolve_open",
-              std::array{objects->history[index].rtv.Get(), objects->history_frames[index].rtv.Get(), objects->history_sh[index].direction.rtv.Get(),
-                         objects->history_sh[index].zonal.rtv.Get(), objects->history_surfaces[index].rtv.Get(), objects->history_open[index].rtv.Get()},
+              std::array{objects->history[index].rtv.Get(), fast_target(objects->fast_kept), objects->history_sh[index].direction.rtv.Get(),
+                         objects->history_sh[index].zonal.rtv.Get(), objects->history_surfaces[index].rtv.Get(), objects->history_open[index].rtv.Get(),
+                         fast_target(objects->fast_kept_sh.direction), fast_target(objects->fast_kept_sh.zonal)},
               objects->resolve_open.Get());
+  set_fast_sh({});
+  inputs[FRAMES_VIEW] = nullptr;
   objects->history_index = index;
 
   if (options.denoise) {
     inputs[LIGHT_VIEW] = objects->history[index].srv.Get();
     inputs[HISTORY_VIEW] = nullptr;
-    inputs[FRAMES_VIEW] = nullptr;
     inputs[OPEN_SLOT - VIEWS_SLOT] = objects->history_open[index].srv.Get();
     set_sh(0, objects->history_sh[index]);
     set_sh(2, {});
@@ -1972,7 +2068,7 @@ inline void Share(bool ao, const OcclusionRows& rows) {
         .steps = 8.f * internal::PowerOfTwo(rows.quality, 5.f),
         .slices = internal::PowerOfTwo(rows.directions, 3.f),
         .scale = scale,
-        .history = (temporal ? internal::HISTORY_SHARE : 0.f),
+        .history = (temporal ? runtime.history_share : 0.f),
         .frame = (white ? white_noise : (temporal ? static_cast<float>((runtime.frame - 1u) % 64u) : 0.f)),  // Update's, a frame on by now
         .auto_thickness = (beside_bounce ? settings.auto_thickness : ((rows.auto_thickness != 0.f) ? 1.f : 0.f)),
         .units_per_metre = runtime.sliders.units_per_metre,
@@ -1989,7 +2085,7 @@ inline void Share(bool ao, const OcclusionRows& rows) {
     // denoiser [NV: RTXPT IntroSample.cpp:182-195: GTAO "always runs its internal denoiser" there]. White noise at every size, new in each frame
     // [NV: DLSS-RR Integration Guide 3.5].
     const bool filtered = settings.scale > 1.f;
-    settings.history = ((filtered && runtime.sliders.temporal != 0.f) ? internal::HISTORY_SHARE : 0.f);
+    settings.history = ((filtered && runtime.sliders.temporal != 0.f) ? runtime.history_share : 0.f);
     runtime.open_denoise = filtered && runtime.sliders.denoise != 0.f;
     settings.frame = white_noise;
   }
@@ -2341,8 +2437,17 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       pass_dump::Resource(native, "bounce.traced", objects.traced.texture.Get());
       pass_dump::Resource(native, "bounce.history_0", objects.history[0].texture.Get());
       pass_dump::Resource(native, "bounce.history_1", objects.history[1].texture.Get());
-      pass_dump::Resource(native, "bounce.history_frames_0", objects.history_frames[0].texture.Get());
-      pass_dump::Resource(native, "bounce.history_frames_1", objects.history_frames[1].texture.Get());
+      if (internal::SHORT_HISTORY_BUILT) {
+        pass_dump::Resource(native, "bounce.fast_now", objects.fast_now.texture.Get());
+        pass_dump::Resource(native, "bounce.fast_kept", objects.fast_kept.texture.Get());
+        pass_dump::Resource(native, "bounce.fast_now_sh_direction", objects.fast_now_sh.direction.texture.Get());
+        pass_dump::Resource(native, "bounce.fast_now_sh_zonal", objects.fast_now_sh.zonal.texture.Get());
+        pass_dump::Resource(native, "bounce.fast_kept_sh_direction", objects.fast_kept_sh.direction.texture.Get());
+        pass_dump::Resource(native, "bounce.fast_kept_sh_zonal", objects.fast_kept_sh.zonal.texture.Get());
+      } else {
+        pass_dump::Resource(native, "bounce.history_frames_0", objects.history_frames[0].texture.Get());
+        pass_dump::Resource(native, "bounce.history_frames_1", objects.history_frames[1].texture.Get());
+      }
       if (internal::OWN_MOTION_BUILT) {
         pass_dump::Resource(native, "bounce.history_surfaces_0", objects.history_surfaces[0].texture.Get());
         pass_dump::Resource(native, "bounce.history_surfaces_1", objects.history_surfaces[1].texture.Get());
@@ -2547,16 +2652,20 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                                       objects.traced_rays, &held,
                                       {.depth_stencil = game_depth.Get(), .channels = {gbuffer[0], gbuffer[1], gbuffer[2]},
                                        .strength = runtime.settings.strength,
+                                       .history_frames = runtime.history_share / (1.f - runtime.history_share),
                                        .forgets_rays = dlaa_bridge::bridge.nrd_bounce});  // its history is 0 at each change below, then
       objects.traced_rays = rays;
       const internal::ResolvedBounce resolved_bounce = internal::resolved_bounce.load(std::memory_order_relaxed);
       const bool was_resolved = objects.resolved_bounce != nullptr;
       objects.resolved_bounce = (rays && resolved_bounce != nullptr) ? resolved_bounce() : nullptr;
       if (was_resolved && !objects.resolved_bounce && !nrd) {
-        // The passes below stood still while the ray tracing resolved its bounce: their history is of that time.
+        // The passes below stood still while the ray tracing resolved its bounce: their history is of that time. The short one, the normals and
+        // Directional Light Bounce's with it: each is read only where one of these texels holds a distance.
         constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
         for (const frame_history::Target* target : {&objects.history[0], &objects.history[1], &objects.history_frames[0], &objects.history_frames[1]}) {
-          native->ClearRenderTargetView(target->rtv.Get(), NOTHING);
+          if (target->rtv) {
+            native->ClearRenderTargetView(target->rtv.Get(), NOTHING);
+          }
         }
       }
       if (rays && held) {
@@ -2595,6 +2704,10 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       if ((last_rays != rays || shows_held) && dlaa_bridge::bridge.nrd_bounce) {
         runtime.settings.history = 0.f;
         runtime.settings.checkerboard = 0.f;
+      }
+      if (internal::SHORT_HISTORY_BUILT && !objects.resolved_bounce && runtime.settings.history > 0.f && !internal::HasShortHistory(native, &objects)) {
+        runtime.settings.checkerboard = 0.f;
+        runtime.settings.history = 0.f;
       }
       upload("bounce.constants_trace");
       // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47): Attila 64's trace takes
@@ -2690,22 +2803,31 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       if (!objects.resolved_bounce) {
         // The screen-space trace (the last history at t41 for Checkerboard), the resolve into the other history and its frame counts
         // (this frame's trace at t40, the last history at t41, its counts at t48), with the Denoiser its output smoothed
-        // (at t40) into the denoised target. Each target set before its input, so no texture is bound as both. Directional
+        // (at t40) into the denoised target. The last pass' targets off first and this one's on last, so no texture is bound as both. Directional
         // Light Bounce's targets beside each (their SV_Target after the pass' own; none while it is off: those slots
         // unbound) and views at t56-t59.
         // Each pass a Time Each Pass line (`name`: its shader's).
+        std::array<ID3D11ShaderResourceView*, internal::FAST_SH_VIEW_COUNT> fast_sh_inputs = {};
+        BoundSlots<ID3D11ShaderResourceView, internal::FAST_SH_VIEW_COUNT> game_fast_sh_views;
+        if (internal::SHORT_HISTORY_BUILT && objects.directional) {
+          native->PSGetShaderResources(internal::FAST_SH_VIEWS_SLOT, internal::FAST_SH_VIEW_COUNT, game_fast_sh_views.data());
+        }
         const auto pass = [&](const char* name, std::initializer_list<const frame_history::Target*> targets, ID3D11PixelShader* shader) {
           const pass_timing::OwnPass mark(native, name, pass_timing::Stage::PIXEL);
-          std::array<ID3D11RenderTargetView*, 5> rtvs = {};
+          std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> rtvs = {};
           UINT count = 0;
           for (const frame_history::Target* target : targets) {
-            rtvs[count++] = target->rtv.Get();
+            rtvs[count++] = (target != nullptr ? target->rtv.Get() : nullptr);
           }
-          native->OMSetRenderTargets(count, rtvs.data(), nullptr);
+          native->OMSetRenderTargets(0, nullptr, nullptr);
           native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, inputs.data());
           if (objects.directional) {
             native->PSSetShaderResources(internal::SH_VIEWS_SLOT, internal::SH_VIEW_COUNT, sh_inputs.data());
+            if (internal::SHORT_HISTORY_BUILT) {
+              native->PSSetShaderResources(internal::FAST_SH_VIEWS_SLOT, internal::FAST_SH_VIEW_COUNT, fast_sh_inputs.data());
+            }
           }
+          native->OMSetRenderTargets(count, rtvs.data(), nullptr);
           native->PSSetShader(shader, nullptr, 0);
           native->Draw(3, 0);
         };
@@ -2734,11 +2856,26 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         inputs[internal::FRAMES_VIEW] = objects.history_frames[previous_index].srv.Get();
         sh_inputs[0] = objects.traced_sh.direction.srv.Get();
         sh_inputs[1] = objects.traced_sh.zonal.srv.Get();
+        if (internal::SHORT_HISTORY_BUILT && runtime.settings.history > 0.f) {
+          inputs[internal::FRAMES_VIEW] = objects.fast_kept.srv.Get();
+          sh_inputs[2] = objects.fast_kept_sh.direction.srv.Get();
+          sh_inputs[3] = objects.fast_kept_sh.zonal.srv.Get();
+          pass(sh ? "light_bounce_fast_sh" : "light_bounce_fast", {&objects.fast_now, &objects.fast_now_sh.direction, &objects.fast_now_sh.zonal},
+               objects.fast.Get());
+          inputs[internal::FRAMES_VIEW] = objects.fast_now.srv.Get();
+          sh_inputs[2] = previous_sh.direction.srv.Get();
+          sh_inputs[3] = previous_sh.zonal.srv.Get();
+          fast_sh_inputs = {objects.fast_now_sh.direction.srv.Get(), objects.fast_now_sh.zonal.srv.Get()};
+        }
         pass(sh ? "light_bounce_resolve_sh" : "light_bounce_resolve",
-             {&objects.history[objects.history_index], &objects.history_frames[objects.history_index], &resolved_sh.direction, &resolved_sh.zonal,
-              &objects.history_surfaces[objects.history_index]},
+             {&objects.history[objects.history_index], (internal::SHORT_HISTORY_BUILT ? &objects.fast_kept : &objects.history_frames[objects.history_index]),
+              &resolved_sh.direction, &resolved_sh.zonal, &objects.history_surfaces[objects.history_index], nullptr, &objects.fast_kept_sh.direction,
+              &objects.fast_kept_sh.zonal},
              objects.resolve.Get());
         inputs[internal::FRAMES_VIEW] = nullptr;
+        if (internal::SHORT_HISTORY_BUILT && objects.directional) {
+          native->PSSetShaderResources(internal::FAST_SH_VIEWS_SLOT, internal::FAST_SH_VIEW_COUNT, game_fast_sh_views.data());
+        }
         // Shown: the history before this resolve, under its constants (the denoiser smooths that one again).
         if (shows_held) {
           runtime.settings.texel_centre = objects.held_texel_centre;
@@ -2998,6 +3135,13 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
                                  && sliders.strength > 0.f && internal::runtime.twin.texture,
                              std::memory_order_relaxed);
 #endif
+  if (internal::SHORT_HISTORY_BUILT) {
+    internal::runtime.history_clock.Tick(static_cast<uint32_t>(internal::runtime.frame),
+                                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    // At least 5 frames, so that the short history's 4 stay the fewer (light_bounce_fast.hlsli) [NV: NRDSettings.h: the fast history is shorter].
+    const float frames = std::clamp(std::floor((internal::HISTORY_SECONDS * NrdFps(internal::runtime.history_clock.SmoothedMs())) + 0.5f), 5.f, 60.f);
+    internal::runtime.history_share = frames / (frames + 1.f);
+  }
   internal::runtime.settings = {
       .strength = sliders.strength,
       .radius = sliders.radius * sliders.units_per_metre,
@@ -3006,7 +3150,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
       .slices = internal::PowerOfTwo(sliders.directions, 4.f),
       // Effects at Output Resolution: the render scale's steps of 2 off the divisor (the detail of 100%).
       .scale = internal::PowerOfTwo(sliders.resolution - frame_history::EffectSteps(), 3.f),
-      .history = (keeps_history ? internal::HISTORY_SHARE : 0.f),
+      .history = (keeps_history ? internal::runtime.history_share : 0.f),
       // White noise, new in each frame, for Ray Reconstruction, Temporal Smoothing off or not: BitmaskNoise is one pattern every 64 pixels
       // [NV: DLSS-RR Integration Guide 3.5: no sampling pattern shared across the screen].
       .frame = (dlaa_bridge::bridge.reconstructing ? -static_cast<float>(1u + (internal::runtime.frame % (1u << 20)))

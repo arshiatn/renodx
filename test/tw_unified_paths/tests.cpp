@@ -511,7 +511,7 @@ static bool BattleStart(Scene* scene) {
   const auto late = Asked(2);
   EXPECT(late.has_value() && late->restir == SkyForm(late->paths));
   // Forty frames without a bounce: the game's ambient light is back, so the sky waits until the frame before can be shown
-  // again (HELD_AFTER_SKY_FRAMES), and never comes on top of it.
+  // again (HeldAfterSkyFrames), and never comes on top of it.
   for (int frame = 0; frame < 20; ++frame) BounceFrame(scene, {});
   EXPECT(core::internal::runtime.path_ambient_on);
   for (int frame = 0; frame < 40; ++frame) Present(scene);
@@ -521,7 +521,7 @@ static bool BattleStart(Scene* scene) {
     EXPECT(mode(back) && !back.held);
     back = BounceFrame(scene, {});
   }
-  EXPECT(waits > 0 && waits <= static_cast<int>(core::internal::HELD_AFTER_SKY_FRAMES) + 1 && sky(back) == SKY && back.held);
+  EXPECT(waits > 0 && waits <= static_cast<int>(core::internal::HeldAfterSkyFrames(19.f)) + 1 && sky(back) == SKY && back.held);
   // The mode off: 150 frames as before, no cube. Attila 64's own: SkyAlways.
   if (ATTILA64) return true;
   Restart(scene);
@@ -596,7 +596,7 @@ static bool SkyAlways(Scene* scene) {
       }
       EXPECT(now.ambient_out_before == sky_shown && now.ambient_out_after == sky_shown);
     }
-    // The helper's scene made again: the game's ambient is back at once, the sky within HELD_AFTER_SKY_FRAMES, not 150 frames.
+    // The helper's scene made again: the game's ambient is back at once, the sky within HeldAfterSkyFrames, not 150 frames.
     ++bridge_api::bridge.shared->rt_device;
     int waits = 0;
     Bounced back = BounceFrame(scene, {.reconstructing = aa_sliders.ray_reconstruction != 0.f, .nrd = nrd});
@@ -606,7 +606,7 @@ static bool SkyAlways(Scene* scene) {
       back = BounceFrame(scene, {.reconstructing = aa_sliders.ray_reconstruction != 0.f, .nrd = nrd});
       EXPECT(back.bounce.has_value());
     }
-    EXPECT(waits <= static_cast<int>(core::internal::HELD_AFTER_SKY_FRAMES) + 1 && (back.bounce->paths & SKY) == SKY && back.held);
+    EXPECT(waits <= static_cast<int>(core::internal::HeldAfterSkyFrames(19.f)) + 1 && (back.bounce->paths & SKY) == SKY && back.held);
   }
   // Nothing traced: the game's ambient light and the player's own AO.
   core::Sliders sliders;

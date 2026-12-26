@@ -107,7 +107,7 @@ struct Shader {
   const char* define = nullptr;
 };
 constexpr const char* UNCLAMPED = ".unclamped";
-constexpr std::array<Shader, 17> SHADERS = {{{"light_bounce_vs.vs_5_0", "vs_5_0"},
+constexpr std::array<Shader, 18> SHADERS = {{{"light_bounce_vs.vs_5_0", "vs_5_0"},
                                              {"light_bounce_prepare_models.ps_5_0", "ps_5_0"},
                                              {"light_bounce_planes.ps_5_0", "ps_5_0"},
                                              {"light_bounce_levels_texel.ps_5_0", "ps_5_0"},
@@ -117,15 +117,16 @@ constexpr std::array<Shader, 17> SHADERS = {{{"light_bounce_vs.vs_5_0", "vs_5_0"
                                              {"light_bounce_trace_open.ps_5_0", "ps_5_0"},
                                              {"light_bounce_trace_open.ps_5_0", "ps_5_0", ".refused_sends", "LIGHT_BOUNCE_TEST_REFUSED_SENDS"},
                                              {"light_bounce_resolve_open.ps_5_0", "ps_5_0"},
-                                             {"light_bounce_resolve_open.ps_5_0", "ps_5_0", UNCLAMPED},
+                                             {"light_bounce_resolve_open.ps_5_0", "ps_5_0", UNCLAMPED, "BOUNCE_NO_ANTI_LAG"},
                                              {"light_bounce_denoise_open.ps_5_0", "ps_5_0"},
                                              {"light_bounce_open.ps_5_0", "ps_5_0"},
                                              {"light_bounce_open_direct.ps_5_0", "ps_5_0"},
                                              {"light_bounce_apply.ps_5_0", "ps_5_0"},
                                              {"light_bounce_apply_direct.ps_5_0", "ps_5_0"},
-                                             {"light_bounce_prepare_motion.ps_5_0", "ps_5_0"}}};
+                                             {"light_bounce_prepare_motion.ps_5_0", "ps_5_0"},
+                                             {"light_bounce_fast_motion.ps_5_0", "ps_5_0"}}};
 // SHADERS from the one march's trace on.
-enum March : size_t { TRACE_OPEN, TRACE_REFUSED_SENDS, RESOLVE_OPEN, RESOLVE_UNCLAMPED, DENOISE_OPEN, OPEN, OPEN_DIRECT, APPLY, APPLY_DIRECT, PREPARE_MOTION, MARCH_SHADERS };
+enum March : size_t { TRACE_OPEN, TRACE_REFUSED_SENDS, RESOLVE_OPEN, RESOLVE_UNCLAMPED, DENOISE_OPEN, OPEN, OPEN_DIRECT, APPLY, APPLY_DIRECT, PREPARE_MOTION, FAST, MARCH_SHADERS };
 constexpr size_t FIRST_MARCH_SHADER = 7;
 static_assert(FIRST_MARCH_SHADER + MARCH_SHADERS == SHADERS.size());
 
@@ -136,8 +137,10 @@ struct Change {
   const char* to;
   size_t times = 1;
 };
-// The history held to nothing: the light's and the share's limits are two, so a texel's sum can leave 1 with them.
-constexpr Change NO_CLAMP = {"light_bounce_resolve.hlsli", "(count >= 5.f)", "(count >= 1e9f)", 3};
+// The history held to nothing, and no anti-lag: the light's and the share's limits are two, so a texel's sum can leave 1 with them.
+constexpr std::array<Change, 2> NO_CLAMP = {{{"light_bounce_resolve.hlsli",
+                                              "clamp(free, min(mean - BOX_SPREADS * spread, centre), max(mean + BOX_SPREADS * spread, centre))", "free"},
+                                             {"light_bounce_resolve.hlsli", "(open_sums.z >= 5.f)", "(open_sums.z >= 1e9f)"}}};
 
 struct Fault {
   const char* name;
@@ -189,7 +192,7 @@ int CompileAll(const std::string& source, const std::string& target, const std::
     const D3D_SHADER_MACRO macros[] = {{"__SHADER_TARGET_MAJOR", "5"},        {"__SHADER_TARGET_MINOR", "0"}, {"NDEBUG", "1"},
                                        {"AO_TEST_NOISE_OFFSET", "1"}, {define, (define != nullptr) ? "1" : nullptr}, {nullptr, nullptr}};
     std::vector<Change> changes = fault;
-    if (std::strcmp(variant, UNCLAMPED) == 0) changes.push_back(NO_CLAMP);
+    if (std::strcmp(variant, UNCLAMPED) == 0) changes.insert(changes.end(), NO_CLAMP.begin(), NO_CLAMP.end());
     std::map<std::string, std::string> changed;
     for (const auto& [name, from, to, times] : changes) {
       const auto [text, fresh] = changed.try_emplace(std::string("./") + name);
@@ -730,7 +733,7 @@ bool OneMarch(const Frame& frame, const Passes& passes, double today, double by_
     const Texture denoised_open = share(DXGI_FORMAT_R16_FLOAT);
     const std::array<Texture, 2> history = {halves(), halves()};
     const std::array<Texture, 2> history_open = {share(DXGI_FORMAT_R16_UNORM), share(DXGI_FORMAT_R16_UNORM)};
-    const std::array<Texture, 2> frames = {share(DXGI_FORMAT_R16_FLOAT), share(DXGI_FORMAT_R16_FLOAT)};
+    const std::array<Texture, 2> fast = {halves(), halves()};  // this frame's, and as the resolve kept it
     const std::array<Texture, 2> surfaces = {Make(width, height, DXGI_FORMAT_R10G10B10A2_UNORM), Make(width, height, DXGI_FORMAT_R10G10B10A2_UNORM)};
     LightBounceConstants settings = {.strength = 1.f,
                                      .radius = BOUNCE_RADIUS,
@@ -747,7 +750,7 @@ bool OneMarch(const Frame& frame, const Passes& passes, double today, double by_
                                      .light_known = 1.f};
     const auto tell = [&] { SetConstants(12, &settings, sizeof(settings)); };
     const auto clear = [&] {
-      for (const auto* pair : {&history, &history_open, &frames, &surfaces}) {
+      for (const auto* pair : {&history, &history_open, &fast, &surfaces}) {
         for (const Texture& texture : *pair) context->ClearRenderTargetView(texture.rtvs[0].Get(), ZERO);
       }
     };
@@ -849,9 +852,13 @@ bool OneMarch(const Frame& frame, const Passes& passes, double today, double by_
             ground += GroundMean(open, frame.exact_open) / FRAMES;
           }
         }
+        Draw(passes, passes.march[FAST].Get(), {fast[0].rtvs[0].Get()},
+             {{40, traced.srv.Get()}, {41, history[last].srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}, {47, geometry.srv.Get()}, {48, fast[1].srv.Get()},
+              {60, surfaces[last].srv.Get()}},
+             width, height);
         Draw(passes, passes.march[resolve].Get(),
-             {history[now].rtvs[0].Get(), frames[now].rtvs[0].Get(), nullptr, nullptr, surfaces[now].rtvs[0].Get(), history_open[now].rtvs[0].Get()},
-             {{40, traced.srv.Get()}, {41, history[last].srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}, {47, geometry.srv.Get()}, {48, frames[last].srv.Get()},
+             {history[now].rtvs[0].Get(), fast[1].rtvs[0].Get(), nullptr, nullptr, surfaces[now].rtvs[0].Get(), history_open[now].rtvs[0].Get()},
+             {{40, traced.srv.Get()}, {41, history[last].srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}, {47, geometry.srv.Get()}, {48, fast[0].srv.Get()},
               {60, surfaces[last].srv.Get()}, {65, history_open[last].srv.Get()}, {66, traced_open.srv.Get()}},
              width, height);
         Draw(passes, passes.march[DENOISE_OPEN].Get(), {denoised.rtvs[0].Get(), nullptr, nullptr, denoised_open.rtvs[0].Get()},
@@ -860,13 +867,13 @@ bool OneMarch(const Frame& frame, const Passes& passes, double today, double by_
       }
       // The last frame's count: the history was found again on every surface, else its sums say nothing about it.
       const size_t now = FRAMES % 2;
-      const auto counted = ReadBack<uint16_t>(frames[now]);
+      const auto counted = ReadBack<std::array<uint16_t, 4>>(fast[1]);
       const Marched resolved(history[now], history_open[now]);
       size_t young = 0;
       size_t texels = 0;
       for (size_t i = 0; i < counted.size(); ++i) {
         if (!resolved.Surface(i)) continue;
-        young += (Marched::Value(counted[i]) >= FRAMES / 2) ? 0 : 1;
+        young += (Marched::Value(counted[i][3]) >= FRAMES / 2) ? 0 : 1;
         ++texels;
       }
       Control(young * 100 < texels, how + ", the history lives (" + std::to_string(young) + " of " + std::to_string(texels) + " texels have less than half the frames)");

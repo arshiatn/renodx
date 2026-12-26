@@ -1416,20 +1416,20 @@ constexpr uint64_t AMBIENT_REPLACED_FRAMES = 30;
 // paths' ambient too. The miss after those is kept uncounted (its own readers took the game's ambient out already),
 // then the game's ambient comes back on purpose. Ours: the game's ambient stays out at most PATH_KEEP_LIGHT_FRAMES
 // after the paths' last request, while the helper keeps its learned light (past it a reflections request would learn
-// the light without the game's ambient): 2 kept frames, 1 - 0.95^2 = 9.8% unmoved light where the resolve's history
-// holds (HISTORY_SHARE). Under Ray Reconstruction the resolve keeps no history (light_bounce.hpp Update): a kept frame
-// is the last raw bounce whole, the same noise to RR twice (R-2142's hold line). Under AMBIENT_REPLACED_FRAMES: a kept
-// run never resets PathFrames.
+// the light without the game's ambient): 2 kept frames, 1 - (N / (N + 1))^2 unmoved light where the resolve's history
+// holds N frames (torch_pair::SunDraw::history_frames; 9.8% at 19, 7.5% at 25). Under Ray Reconstruction the resolve
+// keeps no history (light_bounce.hpp Update): a kept frame is the last raw bounce whole, the same noise to RR twice
+// (R-2142's hold line). Under AMBIENT_REPLACED_FRAMES: a kept run never resets PathFrames.
 constexpr uint64_t PATHS_KEPT_FRAMES = dlaa_bridge::PATH_KEEP_LIGHT_FRAMES - 1;
 
-// A held Light Bounce (TraceLightBounce `held`) repeats the frame before: the caller's history, which keeps HISTORY_SHARE
-// (0.95) of the paths' sky each resolve where nothing clamps it (thin and noisy texels). Held only after this many of
-// the caller's resolves (its calls) without the sky: 0.95^15 of it left, under the 0.95 x the rest that the frame's later
-// draws would lack without the hold (ours, one steady texel); the frame after a held one is today's. Under Ray
-// Reconstruction (history 0) and where the caller's history forgets the rays' bounce as fast (torch_pair::SunDraw::forgets_rays,
+// A held Light Bounce (TraceLightBounce `held`) repeats the frame before: the caller's history, which keeps N / (N + 1)
+// (torch_pair::SunDraw::history_frames; 0.95 at 19) of the paths' sky each resolve where nothing clamps it (thin and noisy
+// texels). Held only after this many of the caller's resolves (its calls) without the sky: 46 % of it left, 0.95^15, under
+// the 0.95 x the rest that the frame's later draws would lack without the hold (ours, one steady texel); the frame after a
+// held one is today's. Under Ray Reconstruction (history 0) and where the caller's history forgets the rays' bounce as fast (torch_pair::SunDraw::forgets_rays,
 // or it never held it: NRD's SH mode) no sky is left after one resolve: held after that one. A held frame gives RR the frame
 // before's raw bounce again: one frame of the same noise (R-2142's hold line).
-constexpr uint64_t HELD_AFTER_SKY_FRAMES = 15;
+constexpr uint64_t HeldAfterSkyFrames(float history_frames) { return static_cast<uint64_t>((0.7765f * (history_frames + 0.5f)) + 0.5f); }
 
 // The paths' run at a Light Bounce request: one frame more while they were traced within AMBIENT_REPLACED_FRAMES
 // (`bounced_frame`: the last), else none. Path-Traced Ambient waits for PATH_AMBIENT_FRAMES of it: one missed frame no
@@ -7747,7 +7747,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // first frame on. It starts where the frame before can be shown once more (`hold` below: the draws before this bounce have the
   // game's ambient in).
   const bool forgets_rays = bridge.reconstructing || draw.forgets_rays || from_history;
-  const bool shows_last = can_hold && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= (forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES));
+  const bool shows_last = can_hold && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= (forgets_rays ? 1u : HeldAfterSkyFrames(draw.history_frames)));
 #if defined(RENODX_TW_TRACED_GI_FORM)
   const bool sky_given = runtime.settings.path_ambient;
 #else
