@@ -76,6 +76,21 @@ inline bool EnoughOf(size_t count, size_t least) {
 
 using Row4 = std::array<float, 4>;
 
+// A mean base colour which the guide (R11G11B10_FLOAT, the add-on's and RTXPT's: 6, 6 and 5 bits behind the first) holds as it is, so that the
+// picture's edge (PICTURE_EVEN_HITS) and the kept mean are one colour.
+// src: spec:rtxpt@303b408:Rtxpt/SampleCommon/RenderTargets.cpp:185.
+inline constexpr Row4 EVEN_MEAN = {102.f / 256.f, 92.f / 256.f, 76.f / 256.f, 1.f};
+// The colour of a mirror's record (rt_pt_psr.hlsli pt_psr_albedo).
+inline std::array<double, 3> ColourOf(uint32_t packed) { return {(packed & 2047u) / 2047., ((packed >> 11) & 2047u) / 2047., (packed >> 22) / 1023.}; }
+// Whether it is one of the room's (CreateRoom, `hit_colour` EVEN_MEAN), within a step of 10 bits: that mean, or the walls' 128 / 255, which
+// the guide holds as 0.5.
+inline bool IsRoomColour(uint32_t packed) {
+  const std::array<double, 3> colour = ColourOf(packed);
+  return std::ranges::any_of(std::array<std::array<double, 3>, 2>{{{0.5, 0.5, 0.5}, {EVEN_MEAN[0], EVEN_MEAN[1], EVEN_MEAN[2]}}}, [&](const std::array<double, 3>& one) {
+    return std::abs(one[0] - colour[0]) <= 1e-3 && std::abs(one[1] - colour[1]) <= 1e-3 && std::abs(one[2] - colour[2]) <= 1e-3;
+  });
+}
+
 // b3 (rt_camera.hlsli Paths) and b4's part before ReGIR's (rt_scene.hlsli Lights).
 struct PathConstants {
   std::array<Row4, 4> view_projection = {};

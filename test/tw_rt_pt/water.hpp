@@ -11,6 +11,7 @@
 //    (RTXPT's stable radiance: the share on it, squeezed by the brightest channel, its root) with its mark;
 //  - the game's fog in doubles, the same paths with and without it;
 //  - a sky of three strengths with grass over the left half: each channel its own, none for the one below 0, and the grass hides nothing.
+// The colour the record of a wall has is the wall's as the guide holds it (MUTANT_PSR_OWN_COLOUR: the water's own, none).
 // A Range of 3 m, nearer than every wall, takes nothing out of the water (MUTANT_MIRROR_PLAYER_RANGE: the mirrored ray ends there too).
 // The land keeps every byte of the passes before. Planted faults: Schlick's share and no fog (the formulas), the sky with a layer's
 // colours, without any, and with the share left out (the wiring), the land lit too, no guard against what is no light, and the paths' torches missing in the words the pass runs with or the land's word for
@@ -63,6 +64,7 @@ class WaterTest {
     for (const std::string mutant : {"", "MUTANT_WATER_SCHLICK", "MUTANT_WATER_SKY_COLOURED", "MUTANT_WATER_SKY_BARE", "MUTANT_WATER_SKY_WHOLE"}) UnderTheSky(mutant);
     InTheRoom("");
     InTheRoom("MUTANT_WATER_EVERYWHERE");
+    InTheRoom("MUTANT_PSR_OWN_COLOUR");
     InTheRoom("", SHORT_RANGE);
     InTheRoom(PLAYER_RANGE, SHORT_RANGE);
     ThroughTheFog("");
@@ -103,7 +105,6 @@ class WaterTest {
     return std::clamp((f0 * std::max(scale, 0.)) + std::max(bias * std::clamp(f0 * 50., 0., 1.), 0.), 0., 1.);
   }
 
-  static Vector ColourOf(uint32_t packed) { return {(packed & 2047u) / 2047., ((packed >> 11) & 2047u) / 2047., (packed >> 22) / 1023.}; }
   // Whether `packed` is what RTXPT makes of a noise-free light on the way to the matte guide (DenoisingGuidesBaker.hlsl:355,
   // Utils.hlsli:97-102): the root of light x share / (1 + the brightest of the three). Within the share's own limit and one step of 10 bits.
   static bool IsStable(uint32_t packed, double share, const Vector& light) {
@@ -305,7 +306,7 @@ class WaterTest {
   void InTheRoom(const std::string& mutant, float range = RTXDI_MAX_FLOAT32) const {
     Picture picture(gpu_, repository_, include_);
     Planes planes;
-    picture.hit_colour = {102.f / 255.f, 92.f / 255.f, 77.f / 255.f, 1.f};
+    picture.hit_colour = EVEN_MEAN;
     const std::string title = std::format("{}Water in a room{}: ", mutant.empty() ? "" : mutant + ": ", range == SHORT_RANGE ? ", Range 3 m" : "");
     if (!Fill(&picture, {.room = true, .mutant = mutant}, &planes)) return Check(false, title + "the scene");
     Chain chain(&picture);
@@ -344,16 +345,14 @@ class WaterTest {
       ++water;
       const double way = WayOf(positions[pixel], chain.Now().eye);
       off[0] += (std::abs((now.distance[pixel] / way) - 1.) <= LIMIT) ? 0 : 1;
-      const Vector colour = ColourOf(now.albedo[pixel]);
-      const bool known = std::ranges::any_of(std::array<Vector, 2>{{{128. / 255., 128. / 255., 128. / 255.}, {102. / 255., 92. / 255., 77. / 255.}}}, [&](const Vector& one) {
-        return std::abs(one[0] - colour[0]) <= 1e-3 && std::abs(one[1] - colour[1]) <= 1e-3 && std::abs(one[2] - colour[2]) <= 1e-3;
-      });
-      off[1] += known ? 0 : 1;
+      off[1] += IsRoomColour(now.albedo[pixel]) ? 0 : 1;
       off[2] += (now.motion[pixel][3] == -stamp && now.motion[pixel][1] == 0.f && now.normal[pixel][3] == 1.f && now.specular[pixel] == 0u) ? 0 : 1;
     }
     Check(mutant != "MUTANT_WATER_EVERYWHERE" ? (land >= 5000 && changed == 0) : changed >= 5000, std::format("{}{} of {} pixels of the land changed", title, changed, land));
     if (mutant == PLAYER_RANGE) {
       Check(water >= 1000 && off[0] == water, std::format("{}{} of {} pixels do not show the wall: seen", title, off[0], water));
+    } else if (mutant == "MUTANT_PSR_OWN_COLOUR") {
+      Check(water >= 1000 && off[1] == water, std::format("{}{} of {} pixels without the wall's colour: seen", title, off[1], water));
     } else if (mutant.empty()) {
       Check(water >= 1000 && off[0] == 0 && off[1] * 1000 <= water && off[2] == 0, std::format("{}{} pixels; off: the way to the wall {}, its colour {}, the stamp or the wall's roughness {}", title, water, off[0], off[1], off[2]));
     }
