@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * A copy of the finished frame into an 8-bit texture (a capture or fade), on the CPU: the add-on's copy_resource
- * handler (addon.cpp OnCopyResource) and then utils' (resource_upgrade.hpp OnCopyResource), in ReShade's order, on
+ * handler (late_targets.hpp OnCopyResource) and then utils' (resource_upgrade.hpp OnCopyResource), in ReShade's order, on
  * resource records as the swap chain module leaves them. The command list records the copy utils issues. Its device is
  * D3D11 without utils' 8-bit draw (EightBitCopyData; test/resource_upgrade_transfer runs that draw): where utils would
  * draw an RGBA16F texture into an 8-bit one, no copy is issued, since D3D11 has no plain copy between the two.
@@ -140,11 +140,11 @@ int main() try {
         };
       });
     }
-    frame_tonemapped.store(tonemapped);
+    talesofarise::late_targets::frame_tonemapped.store(tonemapped);
     CommandList commands;
     commands.owner = &device;
     if (with_addon) {
-      OnCopyResource(&commands, {source.handle}, {dest.handle});
+      talesofarise::late_targets::OnCopyResource(&commands, {source.handle}, {dest.handle});
     }
     renodx::utils::resource::upgrade::OnCopyResource(&commands, {source.handle}, {dest.handle});
     Result result = {.dest_view = renodx::utils::resource::upgrade::GetResourceViewClone({dest.handle + VIEW}).handle,

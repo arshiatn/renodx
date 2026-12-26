@@ -390,6 +390,11 @@ void BuildRuntimeData() {
     custom_shaders.erase(0xF5545825);
     custom_shaders.erase(0xE801920D);
   }
+  // The game's own MLAA (mlaa00_0xE311B98C): 64-bit only (the 32-bit add-on is frozen). Not one of the UpgradeRTV entries: the
+  // 3D portraits run the same pass on the scene's light picture.
+  if constexpr (!ATTILA64) {
+    custom_shaders.erase(0xE311B98C);
+  }
   // The sun disc (sun00_0x72799792): the main view's jitter, 64-bit (the frozen 32-bit add-on keeps the game's shader).
   // RENODX_TW_TEST_SUN_JITTER, any value (its cost A/B only; unset as players get it): the game's shader.
   if (ATTILA64 && GetEnvironmentVariableW(L"RENODX_TW_TEST_SUN_JITTER", nullptr, 0) == 0) {

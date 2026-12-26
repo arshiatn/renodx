@@ -34,6 +34,7 @@
 #include "../twattila/credits.hpp"
 #include "../twattila/d3d11_alone.hpp"
 #include "../talesofarise/hdr_only.hpp"
+#include "../talesofarise/late_targets.hpp"
 #include "../talesofarise/test_hooks.hpp"
 #include "../twattila/device_loss.hpp"
 #include "../twattila/dlaa_bridge.hpp"
@@ -159,6 +160,20 @@ bool ActivateRenderTargetClones(reshade::api::command_list* cmd_list) {
       },                                          \
   }
 
+// Replaced tone mapper: what is bound behind it holds the finished frame (late_targets.hpp).
+#define ToneMapperShader(value)                                                                          \
+  {                                                                                                      \
+      value,                                                                                             \
+      {                                                                                                  \
+          .crc32 = value,                                                                                \
+          .code = __##value,                                                                             \
+          .on_draw = &ActivateRenderTargetClones,                                                        \
+          .on_drawn = [](reshade::api::command_list*) {                                                  \
+            talesofarise::late_targets::frame_tonemapped.store(true, std::memory_order_relaxed);         \
+          },                                                                                             \
+      },                                                                                                 \
+  }
+
 // Stock shader (not replaced) that writes the post-tonemap frame.
 #define UpgradeRTVShader(value)                   \
   {                                               \
@@ -198,10 +213,10 @@ renodx::utils::settings::Settings settings;
 
 void BuildRuntimeData() {
   custom_shaders = {
-      UpgradeRTVShader(0x8533AF0C),         // fxaa00
-      UpgradeRTVShader(0xEB9439E9),         // fxaa, its qualities 4-6
-      UpgradeRTVShader(0x93D6EB9C),
-      UpgradeRTVShader(0xB8015D48),
+      UpgradeRTVShader(0x8533AF0C),         // fxaa00 (qualities 1 to 3)
+      UpgradeRTVShader(0xEB9439E9),         // fxaa01 (quality 4)
+      UpgradeRTVShader(0x93D6EB9C),         // fxaa02 (quality 5)
+      UpgradeRTVShader(0xB8015D48),         // fxaa03 (quality 6)
       UpgradeRTVShader(0x5B73FB8E),         // Unreal's spatial upscale below 100% without Temporal Upscaling, r.Upscale.Quality 0-5
       UpgradeRTVShader(0xA4C19553),
       UpgradeRTVShader(0x84DA2764),
@@ -213,16 +228,16 @@ void BuildRuntimeData() {
       UpgradeRTVReplaceShader(0x4DF6E0CF),  // outline00 (post process material)
       UpgradeRTVReplaceShader(0x84B3F0E5),  // outline01 (outline00 with view-rect UV clamps)
       // Tonemapper permutations (features in each file).
-      UpgradeRTVReplaceShader(0x316D5B96),  // t00 (vignette)
-      UpgradeRTVReplaceShader(0x70CBF75E),  // t01
-      UpgradeRTVReplaceShader(0x3BAE1754),  // t02
-      UpgradeRTVReplaceShader(0xC4ABB3CC),  // t03
-      UpgradeRTVReplaceShader(0x3D18E77B),  // t04
-      UpgradeRTVReplaceShader(0xA77C9003),  // t05
-      UpgradeRTVReplaceShader(0xB176941C),  // t06
-      UpgradeRTVReplaceShader(0xAAAEB4F0),  // t07
-      UpgradeRTVReplaceShader(0x2501C25F),  // t08
-      UpgradeRTVReplaceShader(0x37FDFDF2),  // t09
+      ToneMapperShader(0x316D5B96),         // t00 (vignette)
+      ToneMapperShader(0x70CBF75E),         // t01
+      ToneMapperShader(0x3BAE1754),         // t02
+      ToneMapperShader(0xC4ABB3CC),         // t03
+      ToneMapperShader(0x3D18E77B),         // t04
+      ToneMapperShader(0xA77C9003),         // t05
+      ToneMapperShader(0xB176941C),         // t06
+      ToneMapperShader(0xAAAEB4F0),         // t07
+      ToneMapperShader(0x2501C25F),         // t08
+      ToneMapperShader(0x37FDFDF2),         // t09
       UpgradeRTVReplaceShader(0x57737062),  // sharpen00 (CAS)
       UpgradeRTVReplaceShader(0xEDD3DA15),  // cutscene00 (Slate cutscene images)
       CustomShaderEntry(0x61F067B4),         // lut00 (CombineLUTs)
@@ -541,7 +556,8 @@ void ConfigureAddon() {
   }
 
   // Post-tonemap frame (UE4: B8G8R8A8 typeless, maybe R10G10B10A2 / R8G8B8A8). Clones are only
-  // used once a shader above writes to them (hot swap), so the G-buffer and others stay stock.
+  // used once a shader above writes to them (hot swap), or behind the tone mapper as a pass's single target or a copy's
+  // destination (late_targets.hpp), so the G-buffer and others stay stock.
   // Unreal pads its buffers to 4 pixels, so their shape is not exactly the output's (2194 x 1234: 2196 x 1236; 1366 x 768:
   // 1368 x 768); as rysesonofrome/addon.cpp's.
   constexpr float PADDED_ASPECT_RATIO_TOLERANCE = 0.030002723f;
@@ -680,6 +696,8 @@ bool AttachAddon() {
   // the output decided at the chain's creation).
   twattila::device_loss::Install();
   reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
+  // Single targets only: the frame's upgrade rule names the G-buffer's formats too.
+  talesofarise::late_targets::Install(true);
   reshade::register_event<reshade::addon_event::present>(OnPresent);
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
@@ -717,6 +735,7 @@ void DetachAddon() {
   // Last of the helper's users: the bridge ends with it.
   expeditionsrome::dlss_graphics::Uninstall();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
+  talesofarise::late_targets::Uninstall();
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
 
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);

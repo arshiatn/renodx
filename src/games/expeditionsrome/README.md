@@ -13,6 +13,8 @@
 - Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
   next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
   GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
+- Fixed: with the game's FXAA at one of its higher qualities the whole picture ended at Paper White in HDR. Any other pass of the
+  game behind the tone mapper keeps the bright light now, too. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Screen-Space Shadows, the Light Bounce (GT-VBGI),
   Auto Thickness, Texture LOD Bias on All Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, and Ray-Traced Shadow
   Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
@@ -101,11 +103,14 @@ Like SDR on a 2.2 display, the sRGB output is decoded with gamma 2.2.
 | `skylight00_0x6C9A1DD0`, `skylight01_0x62008428`, `skylight02_0x5E77BB26` | Sky light: its diffuse part left out while Path-Traced Ambient brings the sky. |
 | `cutscene00_0xEDD3DA15` | Slate material for cutscene images. Stays SDR (no inverse tonemap), shown at Paper White instead of UI brightness. |
 | `outline00_0x4DF6E0CF`, `outline01_0x84B3F0E5` | Stock outline/depth/stencil math; signed HDR color is preserved instead of clipped at zero. `outline01` is the same material with scene-texture UVs clamped to the view rect (render size differing from the buffer, e.g. below 100% render scale); found in the 2026-10-02 dump. |
-| FXAA `0x8533AF0C`, copies `0x75751BBD` / `0xE6551133` | Stock; they only switch their render target to the FP16 clone. |
+| FXAA `0x8533AF0C`, `0xEB9439E9`, `0x93D6EB9C`, `0xB8015D48`, copies `0x75751BBD` / `0xE6551133` | Stock; they only switch their render target to the FP16 clone. |
 
 Post-tonemap targets (B8G8R8A8 / R8G8B8A8 / R10G10B10A2 at back-buffer aspect)
-use hot-swap FP16 clones. Only targets written by the passes above switch to
-their clone.
+use hot-swap FP16 clones. Targets written by the passes above switch to their
+clone; behind the tone mapper, until the next present, so do the single target
+of any other pass and the destination of a whole copy of the 16-bit frame
+(`talesofarise/late_targets.hpp`). Passes with several targets (the G-buffer)
+and copies of a region switch nothing.
 
 UE4 caches D3D state, so the swap chain proxy restores it after its draw
 (`swapchain_proxy_revert_state`). Without that, UI-only frames such as the

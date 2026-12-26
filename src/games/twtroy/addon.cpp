@@ -56,6 +56,7 @@
 #include "../twattila/test_hooks.hpp"
 #include "../twattila/water_effects.hpp"
 #include "../twattila/water_reflections.hpp"
+#include "./menu_grey.hpp"
 #include "./more_tests.h"
 #include "./shadow_map.hpp"
 #include "./tweak_objects.hpp"
@@ -449,24 +450,27 @@ void OnDestroyDevice(reshade::api::device* device) {
       },                                    \
   }
 
+// Moves the bound render targets to their 16-bit clones (hot swap): what is drawn there and read by the next passes keeps its light.
+bool ActivateRenderTargetClones(reshade::api::command_list* cmd_list) {
+  const auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);
+  bool changed = false;
+  for (const auto& rtv : rtvs) {
+    changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv) || changed;
+  }
+  if (changed) {
+    renodx::mods::swapchain::FlushDescriptors(cmd_list);
+    renodx::mods::swapchain::RewriteRenderTargets(cmd_list, rtvs.size(), rtvs.data(), {0});
+  }
+  return true;
+}
+
 #define UpgradeRTVReplaceShader(value)                                                                \
   {                                                                                                   \
       value,                                                                                          \
       {                                                                                               \
           .crc32 = value,                                                                             \
           .code = __##value,                                                                          \
-          .on_draw = [](auto* cmd_list) {                                                             \
-            auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);                         \
-            bool changed = false;                                                                     \
-            for (auto rtv : rtvs) {                                                                   \
-              changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv)    \
-                        || changed;                                                                   \
-            }                                                                                         \
-            if (changed) {                                                                            \
-              renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
-              renodx::mods::swapchain::RewriteRenderTargets(cmd_list, rtvs.size(), rtvs.data(), {0}); \
-            }                                                                                         \
-            return true; },                                                                           \
+          .on_draw = &ActivateRenderTargetClones,                                                     \
           .on_drawn = [](auto* cmd_list) {                                                            \
             twattila::screen_space_shadows::OnTonemapDrawn(cmd_list);                                 \
             twattila::anti_aliasing::OnTonemapDrawn(cmd_list);                                        \
@@ -503,6 +507,13 @@ void BuildRuntimeData() {
       // UpgradeRTVReplaceShader(0x0F325087), //cutscene
       // UpgradeRTVReplaceShader(EMPTY),
       __ALL_CUSTOM_SHADERS,
+  };
+  // The grey picture behind an open menu (fade fs_grey, the game's code): the finished frame goes through a 10-bit picture and back.
+  custom_shaders[0x8CA9434B] = {
+      .crc32 = 0x8CA9434B,
+      .on_inject = [](auto*) { return false; },
+      .on_draw = &ActivateRenderTargetClones,
+      .on_drawn = &twtroy::menu_grey::OnDrawn,
   };
   // The god rays' and the glow's mask (display_mask.hlsli): the tone mapper's constants kept at its draw, bound at theirs.
   custom_shaders.at(0x0C12E608).on_draw = [replace = custom_shaders.at(0x0C12E608).on_draw](auto* cmd_list) {
@@ -1846,19 +1857,20 @@ void ConfigureAddon() {
   };
 
       // Resource Upgrades
-    #if RENODX_MODS_SWAPCHAIN_VERSION == 2
-      renodx::mods::swapchain::resource_upgrade_infos.push_back({
-    #else
-      renodx::mods::swapchain::swap_chain_upgrade_targets.push_back({
-    #endif
-          .old_format = reshade::api::format::r8g8b8a8_unorm,
-          .new_format = reshade::api::format::r16g16b16a16_float,
-          .ignore_size = false,
-          .use_resource_view_cloning = true,  // TODO: needed?
-          .use_resource_view_hot_swap = true,
-          .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
-          .usage_include = reshade::api::resource_usage::render_target,
-      });
+  // R8G8B8A8: the frame behind the tone mapper. R10G10B10A2: the grey picture behind an open menu (8CA9434B), until it is back
+  // in the frame (twtroy/menu_grey.hpp); the glow's and the normals' are of the same kind, but none of their shaders switches them.
+  for (const auto format : {reshade::api::format::r8g8b8a8_unorm, reshade::api::format::r10g10b10a2_unorm,
+                            reshade::api::format::r10g10b10a2_typeless}) {
+    renodx::mods::swapchain::resource_upgrade_infos.push_back({
+        .old_format = format,
+        .new_format = reshade::api::format::r16g16b16a16_float,
+        .ignore_size = false,
+        .use_resource_view_cloning = true,
+        .use_resource_view_hot_swap = true,
+        .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
+        .usage_include = reshade::api::resource_usage::render_target,
+    });
+  }
 
     // #if RENODX_MODS_SWAPCHAIN_VERSION == 2
     //   renodx::mods::swapchain::resource_upgrade_infos.push_back({

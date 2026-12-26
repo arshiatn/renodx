@@ -33,6 +33,8 @@
   fire, sparks and sun glints darken the whole picture less, and nothing gets darker than in the game. Nights with fire stay as
   bright as without it. By day, views without much sky get up to about twice as bright, also against the old form of this row.
   Its Sensitivity row is gone. (Not run in game.)
+- Fixed (64-bit): with the game's own **Anti-Aliasing** at **MLAA**, edges of bright things stopped at UI Brightness in HDR, and
+  very strong colours could change along edges. (Not run in game.)
 - Fixed: the flat far soldiers' ray-traced shadows were a little thin. They are cut where the game cuts them now.
 - Fixed: bare skin: the soft edge of a ray-traced or screen-space shadow is no longer too dark where light shines through. (Not run in game.)
 - Fixed: with soft ray-traced sun shadows under NRD or AMD Ray Regeneration, the light on faces and arms was cut off just where they
