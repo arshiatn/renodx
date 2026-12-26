@@ -29,7 +29,8 @@
 //    And the sun's softness goes with every trace but a set's first under Ray Reconstruction: hard there.
 // T22 (Attila 64) The Range row's four steps in metres x the map's scale in the Light Bounce's request, ReSTIR GI and ReSTIR PT, battle and campaign.
 // T23 (Attila 64) That one row shown and clickable at every traced place of the Global Illumination slider, at no other; no row in metres.
-// T24 The torches NRD cleans with ReSTIR PT's light: every kind of frame, and the last torch's leaving, asked once without one.
+// T24 The torches NRD cleans with ReSTIR PT's light: every kind of frame, and the last torch's leaving, asked once without one; with the whole
+//    list too, which keeps torches out of the view.
 // Built twice (run.ps1): without RENODX_TW_TRACED_GI_FORM as the other games, with it as Attila 64.
 // T12 (Attila 64) NVIDIA's forms as defaults: a first start, the RT/PT button and Reset; the button's word to the helper, printed.
 // T13 (Attila 64) A ReShade.ini of an older version through addon.cpp's own chain of revisions (run.ps1 cuts it out of the file): what still
@@ -2343,6 +2344,56 @@ static bool NrdTorches(Scene* scene) {
   EXPECT(passes({.name = "H", .light = TorchLight::OWN, .game = false, .kinds = {2, 4}, .di = OWN, .scale = 2}));
   torches = false;
   EXPECT(empty_frame("the last torch gone at half size", false, 2));
+  // The whole list ("All") keeps a torch out of the view when the view's last one goes.
+  std::vector<bridge_api::RtLight> mapping(bridge_api::RT_LISTED_LIGHTS);
+  bridge.light_data = mapping.data();
+  struct End3 {
+    ~End3() {
+      bridge_api::bridge.light_data = nullptr;
+      const std::unique_lock lock(core::internal::runtime.mutex);
+      core::internal::runtime.light_history.Clear();
+    }
+  } end_list;
+  // The light draws of the frame just traced, read back; how many the list then has.
+  const auto list_after = [&runtime](std::span<const core::LocalLight> drawn) {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.light_history.TakeIn(drawn, runtime.light_history.BeginFrame(runtime.frame, false));
+    core::internal::point_light_readback.frame = runtime.frame + 1;  // as DrawTorches
+    return runtime.light_history.Lights().size();
+  };
+  const auto view_with_list = [&] {
+    scene->settings.all_lights = true;
+    torches = true;
+    torches_refused = false;
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.light_history.Clear();
+      core::internal::point_light_readback.frame = runtime.frame + 1;
+    }
+    for (int frame = 0; frame < 2; ++frame) {
+      if (!passes(NORMAL) || list_after(std::span(TORCHES).first<2>()) != 2) return false;
+    }
+    return true;
+  };
+  EXPECT(view_with_list());
+  EXPECT(passes(NORMAL) && list_after({}) == 1);  // the second stands out of the view and is kept
+  torches = false;
+  EXPECT(empty_frame("the view's last torch gone, one out of it listed", true) && list_after({}) == 1);
+  EXPECT(empty_frame("the frame after it", false) && list_after({}) == 1);
+  // One past Torch and Fire Shadow Range stands in the view: the game's own draw lights it.
+  scene->settings.light_range = 5.f;
+  EXPECT(view_with_list());
+  EXPECT(passes(NORMAL) && list_after(std::span(TORCHES).last<1>()) == 2);
+  torches = false;
+  core::AddLocalLight(TORCHES.back());
+  EXPECT(empty_frame("one past the range row in the view", false));
+  scene->settings.light_range = 0.f;
+  // Real torches light the view from outside it too.
+  scene->settings.torch_real = true;
+  EXPECT(view_with_list());
+  EXPECT(passes(NORMAL) && list_after({}) == 1);
+  torches = false;
+  EXPECT(empty_frame("real torches, their draws refused", false));
   return true;
 }
 

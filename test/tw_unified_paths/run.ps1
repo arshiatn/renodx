@@ -329,6 +329,13 @@ $mutants = @(
      Edit = '&& runtime.settings.light_bounce && (runtime.bounce_scale == 1 || tw_unified_mutant == 156);' },
   @{ N = 157; Gate = 29; File = 'rt_core.hpp'; What = 'the game''s torch draws take that frame''s mask'; Anchor = 'runtime.lights_traced = counts && lights_asked;'
      Edit = 'runtime.lights_traced = counts && (lights_asked || (last_torch && tw_unified_mutant == 157));' },
+  @{ N = 166; Gate = 29; File = 'rt_core.hpp'; What = 'not told while a torch out of the view is listed'; Anchor = '!(listed && (torch_real || runtime.air_apart))'
+     Edit = '!(tw_unified_mutant == 166 ? !runtime.light_history.Lights().empty() : (listed && ((torch_real && tw_unified_mutant != 168) || (runtime.air_apart && tw_unified_mutant != 167))))' },
+  # The edits of 167 and 168 are mutant 166's line.
+  @{ N = 167; Gate = 29; File = 'rt_core.hpp'; What = 'told beside a torch past the range row in the view'; Anchor = '(runtime.air_apart && tw_unified_mutant != 167)'
+     Edit = '(runtime.air_apart && tw_unified_mutant != 167)' },
+  @{ N = 168; Gate = 29; File = 'rt_core.hpp'; What = 'told while real torches light the view from outside'; Anchor = '(torch_real && tw_unified_mutant != 168)'
+     Edit = '(torch_real && tw_unified_mutant != 168)' },
   # Gates 30 and 31: Attila 64's program alone. 130: who reads the list (WIRING).
   @{ N = 130; Gate = 30; File = 'rt_core.hpp'; What = 'the torches'' list goes out as the smoke''s'; Anchor = '.lights_for_smoke = !ListedWhole(runtime.settings),'
      Edit = '.lights_for_smoke = (tw_unified_mutant == 130 ? !runtime.settings.all_lights : !ListedWhole(runtime.settings)),' },
