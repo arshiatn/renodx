@@ -89,6 +89,8 @@ $mutants = @(
      Edit = 'if (level_state.took_reflections != 0.f || tw_level_mutant == 35) {' },
   # 36's edit is mutant 24's line.
   @{ N = 36; Gate = 3; File = 'graphics_page.hpp'; What = 'the row live at a Low that took nothing'; Anchor = 'inline int CurrentLevel('; Edit = 'inline int CurrentLevel(' },
+  @{ N = 37; Gate = 5; File = 'graphics_page.hpp'; What = 'Torch Light Quality live beside real torches'; Anchor = '&& !real && b.rt->light_count != 3.f;'
+     Edit = '&& (!real || tw_level_mutant == 37) && b.rt->light_count != 3.f;' },
   @{ N = 31; Gate = 3; File = 'graphics_page.hpp'; What = 'the places made anew under a held mouse'; Anchor = 'if (!held) {'
      Edit = 'if (!held || tw_level_mutant == 31 || (tw_level_mutant == 32 && std::ranges::find(places, current) == places.end())) {' },
   # 32's edit is mutant 31's line.
