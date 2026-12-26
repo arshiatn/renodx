@@ -2835,6 +2835,11 @@ int main(int argc, char** argv) {
         ++missing;
         if (tell) std::printf("20: not in rt_d3d12.hpp: %s\n", line.c_str());
       }
+      // The pages go behind the wait (lines[6], lines[7]).
+      if (text.find(lines[6]) > text.find(lines[7])) {
+        ++missing;
+        if (tell) std::printf("20: EnsureDi lets go of the pages before it has waited\n");
+      }
       constexpr std::string_view LET_GO = " di_reservoirs_.Reset();";
       size_t let_go = 0;
       for (size_t at = text.find(LET_GO); at != std::string::npos; at = text.find(LET_GO, at + 1)) {
@@ -2856,6 +2861,14 @@ int main(int argc, char** argv) {
         {"\n                                  && di_pages_.held == 3;", ";"},
         {"if (di_reservoirs_ && neeat_frame_ != UINT32_MAX", "if (di_offsets_ && neeat_frame_ != UINT32_MAX"},
         {"    // Its sun rays' starts: the last trace with the sun in the memory.\n", "    di_reservoirs_.Reset();\n"}}};
+    // By hand, for every line still stands: the pages let go of above the wait.
+    std::string early = host;
+    if (const size_t at = early.find(lines[7]); at != std::string::npos) {
+      early.erase(at, lines[7].size());
+      const size_t wait = early.find("    // Before anything is made: a failure drops the members too");
+      early.insert(std::min(wait, early.size()), lines[7]);
+    }
+    const bool early_seen = missing_in(early, false) == 1;
     size_t faults_seen = 0;
     for (const auto& [from, to] : faults) {
       const size_t at = host.find(from);
@@ -2915,7 +2928,7 @@ int main(int argc, char** argv) {
     uint32_t not_carried_mutant = 0;
     CHECK(turn(shipped, &changed, &not_carried));
     CHECK(turn(over_history, &changed_mutant, &not_carried_mutant));
-    const bool part20 = roles_wrong == 0 && pages_wrong == 0 && unkept_wrong > 0 && need && lines_missing == 0 && faults_seen == faults.size() && changed == 0 && not_carried == 0 && changed_mutant > 0;
+    const bool part20 = roles_wrong == 0 && pages_wrong == 0 && unkept_wrong > 0 && need && lines_missing == 0 && faults_seen == faults.size() && early_seen && changed == 0 && not_carried == 0 && changed_mutant > 0;
     std::printf("%s 20 the reservoirs' pages: %u of 7 frames of RTXDI's own context in other roles; %u of 40 traces unlike RTX Remix's table (CONTROL without "
                 "the last output kept %u, must be > 0); the third page by need %d; %zu of the host's lines missing (CONTROL: %zu of %zu planted faults seen); over both turns %u of the last trace's "
                 "reservoirs changed, %u pixels without their light at W 1; mutant (the shading over the history) %u changed (must be > 0)\n",

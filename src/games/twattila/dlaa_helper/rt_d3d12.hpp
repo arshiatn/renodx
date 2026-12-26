@@ -7847,7 +7847,7 @@ class RtScene12 {
       const std::array<uint32_t, 2> scene = {shared.rt_flags & UNIFIED_SCENE_FLAGS, shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD};
       const bool resized = (shared.rt_width != unified_last_.width || shared.rt_height != unified_last_.height);
       // Mode: the mode, or one feature, entering or leaving (its reservoirs start empty); route: the denoiser's change between
-      // two frames that both ran the mode (its history reset, the reservoirs kept).
+      // two frames that both ran the mode (its history reset, the reservoirs kept while their pages' count stays: EnsureDi, EnsurePt).
       const uint32_t route_change = unified_route_ ^ unified_last_.route;
       const bool mode_change = (unified_asked != unified_last_.asked || (unified_route_ != 0) != (unified_last_.route != 0)
                                 || (route_change & UNIFIED_HYBRID_BITS) != 0);
@@ -19154,7 +19154,8 @@ class RtScene12 {
         slow_report_ += std::format("{}[TW ray tracing] Path-Traced Torch Light: its {} could not be made ({} MB in all): tried again later.",
                                     (slow_report_.empty() ? "" : "\n"), failed, bytes >> 20);
       }
-      di_refusal_.Refused(bytes, frame);
+      // By all that is missing now, not by what this trace lacked: two pages in place of the refused three are looked for at once.
+      di_refusal_.Refused(DiMissingBytes(rtxdi, false, layout, pages), frame);
       return false;
     }
     // The members alone (NEE-AT's, 2 MB) say nothing about what RTXDI's passes were refused.
@@ -24482,7 +24483,8 @@ class RtScene12 {
     // every NRD instance CLEAR_AND_RESTART [NV: NRDSample.cpp:3893] at its run this frame (SIGMA and the AO's REBLUR here,
     // the Light Bounce's and the reflections' in their requests, which come after the frame's trace). The local lights' and
     // the DI passes' history stay: RTXDI's FullSample keeps its reservoirs on a denoiser change [NV: UserInterface.cpp:1679-1681
-    // sets only resetAccumulation]. None known (Close, a play's RestoreObjects; not recorded, [OURS-H1R]): no reset, each
+    // sets only resetAccumulation]; the DI passes' goes where NRD's gradient comes or goes, with its pages (EnsureDi) [NV: RTX Remix a437ee8
+    // rtx_resources.cpp:758-807]. None known (Close, a play's RestoreObjects; not recorded, [OURS-H1R]): no reset, each
     // history's own frame test decides.
     const AoDenoising ao_denoising = AoDenoisingOf(shared, rrg_shows);
     const bool ao_denoiser_changed = ao_denoising_.has_value() && *ao_denoising_ != ao_denoising;
@@ -24828,7 +24830,8 @@ class RtScene12 {
 #if defined(RENODX_RTXDI_DI)
       // A10.1's DI row (U2): none on a cut (RT_DI_RESET; the hybrid too) nor on the mode's entry, the primary's first frame
       // (any start: the mode's event, or RT AO or DI turned off / on). Kept on a changed setting, as NVIDIA's
-      // (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp clears no reservoir). CONTROL_PT_NO_RESET (tests): the
+      // (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp clears no reservoir), but for another count of pages
+      // (EnsureDi: di_frame_ is none then). CONTROL_PT_NO_RESET (tests): the
       // mode keeps it.
 #if defined(CONTROL_PT_NO_RESET)
       constexpr bool unified_reset = false;
