@@ -55,7 +55,7 @@ for arm in ("test", "control"):
     print(f"{'PASS' if holds else 'FAIL'} {arm}{' CONTROL CONTROL_REFLECT_FORM_NO_RESET' if arm == 'control' else ''} ({name_t}): "
           f"reflection mean |T - U| / mean T {apart:.5f}, U / T {ratio:.5f}")
     not_open = int((t["specular"] != 1).sum() + (u["specular"] != 1).sum())
-    logs = [(root / f"{arm}_{play}.txt").read_text(errors="replace") + (root / f"{arm}_{play}.err.txt").read_text(errors="replace") for play in "TU"]
+    logs = [(root / f"{arm}_{play}" / "renodx-tw-play.log").read_text(errors="replace") for play in "TU"]  # the player's own log
     light_made = sum("NRD REBLUR (reflections):" in log for log in logs)
     occlusion_made = sum("NRD REBLUR (specular occlusion)" in log for log in logs)
     holds = not_open == 0 and light_made == 2 and occlusion_made == 0
