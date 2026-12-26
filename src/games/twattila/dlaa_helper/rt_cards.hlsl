@@ -6,9 +6,12 @@
 // The flat far soldiers' instances (dlaa_helper/rt_d3d12.hpp, behind rt_tlas_instances' in the same list): a box a card, whose shader test
 // turns the card in it to each ray (rt_scene.hlsli CardMet) [NV: RTX Remix's upright billboards as procedural boxes, the method alone:
 // rtx_instance_manager.cpp, rtx_accel_manager.cpp]. One dispatch a capture that dlaa_bridge.h RT_STANDING_CARDS marks: six corners a card,
-// A (-, -), B (-, +), C (+, +), A, C, D (+, -), which the capture turned to the sun; bit 0 of a corner's x: a fallen man.
-// The box's x is the side the game draws him with, square to the flat way to its camera, so his picture never shows turned round there.
+// A (-, -), B (-, +), C (+, +), A, C, D (+, -), which the capture turned to the sun; bit 0 of a corner's x: a fallen man; D's fourth number:
+// how he stands to the sun and how deep he is (RT_STANDING_CARDS). The box's z is where he looks, so that a ray's own side of him picks its picture;
+// it is as large as his widest one needs.
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_cards.h -Vn RT_CARDS.
+
+#include "../rt_capture_imposter_picture.hlsli"
 
 // D3D12_RAYTRACING_INSTANCE_DESC, as bits.
 struct Instance {
@@ -26,8 +29,6 @@ cbuffer Dispatch : register(b1) {
   uint2 box;  // the box's BLAS address
 };
 cbuffer Places : register(b2) {
-  float3 camera;  // in the map's places, as the corners
-  float padding;
   float3 eye;  // what the level's places are taken from (0: the map's origin)
 };
 
@@ -67,22 +68,21 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   const float3 middle = 0.5f * (a + c);
-  const float2 way = camera.xz - middle.xz;
-  const float flat = length(way);
-  // [REF: the game's own vertex shader: side = (-w.z, 0, w.x), w the way to the camera.] Straight under the camera: the sun card's.
-  const float2 side = (flat < 1e-4f) ? normalize(c.xz - b.xz) : float2(-way.y, way.x) / flat;
-  const float half_width = 0.5f * width;
+  // [REF: the game's own vertex shader: side = (-w.z, 0, w.x), w the way to who sees the card], here the sun; from there back by the turn between
+  // the two (its first picture begins an eighth of a circle's half before where he looks).
+  const float2 toward_sun = normalize(float2(c.z - b.z, b.x - c.x));
+  const uint card_word = asuint(vertex_positions[first + 5u].w);
+  const float angle = ((float((card_word >> 16) & 0x1FFFu) + 0.5f) / 8192.f - 0.0625f) * 6.28318531f;
+  const float2 ahead = float2(toward_sun.x * cos(angle) - toward_sun.y * sin(angle), toward_sun.y * cos(angle) + toward_sun.x * sin(angle));
+  const float deeper = f16tof32(card_word);
+  const float half_width = 0.5f * width / RtSpriteWidth((card_word >> 26) & 7u, deeper) * RtSpriteBox(deeper);
   const float half_height = 0.5f * height;
 #if defined(MUTANT_CARDS_EYE_TWICE)
   const float3 place = middle - 2.f * eye;  // tests only
 #else
   const float3 place = middle - eye;
 #endif
-#if defined(MUTANT_CARDS_SUN_SIDE)
-  const float2 right = normalize(c.xz - b.xz) * half_width;  // tests only: the sides the sun's card has
-#else
-  const float2 right = side * half_width;
-#endif
+  const float2 right = float2(ahead.y, -ahead.x) * half_width;
   instance.rows[0] = asuint(float4(right.x, 0.f, -right.y, place.x));
   instance.rows[1] = asuint(float4(0.f, half_height, 0.f, place.y));
   instance.rows[2] = asuint(float4(right.y, 0.f, right.x, place.z));

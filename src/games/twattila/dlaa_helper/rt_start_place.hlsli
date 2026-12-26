@@ -169,10 +169,13 @@ uint SoldierCardAt(float4 position, float3 way) {
   while (query.Proceed()) {
     float2 at;
     float t;
-    if (!CardMet(query.CandidateObjectToWorld3x4(), ray.Direction, query.CandidateObjectRayOrigin(), query.CandidateObjectRayDirection(), 0.f, ray.TMax, at, t)) continue;
+    uint picture;
     const uint record_index = query.CandidateInstanceID();
     const uint card = CardName(record_index, query.CandidateInstanceContributionToHitGroupIndex());
-    const bool passes = CardPasses(record_index, card, at);
+    const uint turn = CornerWord(card + CARD_TURN);
+    if (!CardMet(query.CandidateObjectToWorld3x4(), turn, ray.Direction, query.CandidateObjectRayOrigin(), query.CandidateObjectRayDirection(), 0.f, ray.TMax, at, t,
+                 picture)) continue;
+    const bool passes = CardPasses(record_index, card, turn, picture, at);
     const float off = max(abs(t - reach) - depth_step, 0.f);
     if (nearest == NO_CARD || (passes && !nearest_passes) || (passes == nearest_passes && (off < nearest_off || (off == nearest_off && t < nearest_t)))) {
       nearest = card;

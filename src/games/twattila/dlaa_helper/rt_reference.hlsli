@@ -490,7 +490,8 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, uint ins
   cards.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
   while (cards.Proceed()) {
     const uint record_index = cards.CandidateInstanceID() + cards.CandidateGeometryIndex();
-    if (!OfStartCard(record_index, cards.CandidatePrimitiveIndex()) && AlphaPasses(record_index, cards.CandidatePrimitiveIndex(), cards.CandidateTriangleBarycentrics())) {
+    if (!OfStartCard(record_index, cards.CandidatePrimitiveIndex())
+        && SunCardPasses(record_index, cards.CandidatePrimitiveIndex(), cards.CandidateTriangleBarycentrics())) {
       cards.CommitNonOpaqueTriangleHit();
     }
   }
@@ -571,7 +572,9 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
     ref_met_card = CardName(record_index, query.CommittedInstanceContributionToHitGroupIndex());
     float2 card_at;
     float card_t;
-    CardMet(query.CommittedObjectToWorld3x4(), query.WorldRayDirection(), query.CommittedObjectRayOrigin(), query.CommittedObjectRayDirection(), 0.f, 0.f, card_at, card_t);
+    uint card_picture;
+    CardMet(query.CommittedObjectToWorld3x4(), CornerWord(ref_met_card + CARD_TURN), query.WorldRayDirection(), query.CommittedObjectRayOrigin(),
+            query.CommittedObjectRayDirection(), 0.f, 0.f, card_at, card_t, card_picture);
     surface_point = HitSurfacePoint(record_index, 0u, card_at, query.CommittedObjectToWorld3x4(), direction, ref_met_card);
     hit_normal = surface_point.face_normal;
     return true;  // seen from its front always

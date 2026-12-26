@@ -452,9 +452,12 @@ constexpr uint32_t RT_OWN_CUTOFF = 1024;
 // `rt_units_range` its instances leave the scene (older helpers ignore it).
 constexpr uint32_t RT_UNIT = 2048;
 // With RT_SUN_ONLY: soldiers as cards that stand upright, six corners a card: A (-, -), B (-, +), C (+, +), A, C, D (+, -) along the
-// card's side and up. Bit 0 of A's x as a float's bits: the man lies on the ground (his card stands beside his place; that bit alone,
-// at most 0.03 mm). Under RT_SCENE_SPRITES_EVERY_RAY every ray meets them, turned to it; without it they only tell a pixel's sun rays
-// whose card is its own (older helpers ignore it).
+// card's side and up, with the picture and the width the sun sees. Bit 0 of A's x as a float's bits: the man lies on the ground (his card
+// stands beside his place; that bit alone, at most 0.03 mm). Only A and C hold their UVs (B has A's u and C's v, D the others). In their place B
+// holds a picture's size in the atlas, two halves, and D the numbers the other seven pictures come from (rt_capture_imposter_picture.hlsli): a half,
+// how much more his side is than his front (`deeper`); bits 16 to 28, the turn from where he looks to the sun, 1024 a picture; bit 29, set. Under
+// RT_SCENE_SPRITES_EVERY_RAY every ray meets them, turned to it, with the picture he has on the side it comes from; without it they only tell a
+// pixel's sun rays whose card is its own.
 constexpr uint32_t RT_STANDING_CARDS = 65536;
 // Request flags.
 constexpr uint32_t RT_SUN_SHADOWS = 1;

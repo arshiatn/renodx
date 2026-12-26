@@ -4,25 +4,30 @@
  */
 
 // The flat far soldiers in every ray (Sprite Soldiers in Ray Tracing): boxes made by the shipped rt_cards.hlsl, asked by the shipped loops
-// and callbacks on the card (probe.hlsl), judged in doubles by the soldier as the game draws him: a card of two triangles turned to the ray's
-// start, its right side the one he has to the camera. Every part runs in both builds (with and without opacity micromaps) but where it says one.
+// and callbacks on the card (probe.hlsl), judged in doubles by the soldier as the game would draw him for who looks along the ray: a card of two
+// triangles square to its flat way, with the one of his eight pictures, and its width, that he has on that side. Every part runs in both builds
+// (with and without opacity micromaps) but where it says one.
 //   T0   boxes are met and marked pixels named: before every part that needs them.
 //   T1   the box's hit against the two triangles: the same yes / no 99.99 %, distance 1 mm, place in the picture 1 / 1000, the hit's place 1 mm,
-//        its normal's dot 0.999. T1b: each line there and back, the same answer.
+//        its normal's dot 0.999. T1b: from 16 sides round him, 20 degrees beside each picture's middle: that side's own picture, 99.9 % each. Told:
+//        how many lines answer the same there and back (his front's outline is not his back's turned round).
 //   T1c  mirrored in water, the sun on his side and on the other: the picture where the mirror's ray meets him is the drawn one, never turned round.
+//        A mirror that stands behind him shows the picture opposite the drawn one, 99.9 %.
 //   T2   one man, his own pixels' rays to the open: at least 0.999; his pixels' rays to the sun past his own card of the sun's, which are the
 //        boxes' at Sun Only: the same, and a man 3 m nearer to the sun blocks as with the true name. T3 the same from a ray's hit on him, by the paths' and by the reference's rays.
+//   T2b  the sun asked of the boxes (rays from its side that begin close to him) says what its own cards say, 99.99 %.
 //   T4   points stored on a card from random sides, asked from elsewhere through ReSTIR GI's and ReSTIR PT's own callbacks: all seen; a wall between: none.
 //        A reflection's, found by its ray and kept as the paths keep it: all seen.
 //   T5   a man 1 m behind another, one 0.42 m beside, the ground at his feet, at 90, 540 and 1,700 m: named right (behind, beside: 99 %; the ground:
 //        none, all); the man behind still blocks. T5b overlapping men: the rays answer as with the true name, 99 %.
 //   T12  two men side by side, on one line and one 0.2 m behind: a point one's path found, asked by a pixel of the other while the pass passes over the
-//        one's card: as with the true name, 99 %.
+//        one's card: as with the true name, 99 %. A man who stands beside a kept point, not on it, blocks its ray: 99 %.
 //   T6   a ray through more than 64 boxes that meets no man: open.
 //   T7   straight up and down, from inside a box, along the card; a wall before him; corners that are no numbers and a card of no height: no hit there.
 //   T9   the level from the eye and from the map's zero: the same answers.
-//   T10  a man on the ground: no box, the reason in its desc; a wide card as T1.
-// The bars were written before the first run (briefs of 2026-12-23). PLANTED faults are texts of the shipped files changed for one build, or their
+//   T10  a man on the ground: no box, the reason in its desc; elephants (a side 0.165 wider than the mean of side and front) as T1.
+// A ray within 0.002 of a picture's edge has no answer: the capture packs how he stands to the sun in 1024 steps a picture.
+// The bars were written before the first run (briefs of 2026-12-23; T1b, T1c's mirror, T2b and T12's man beside on 2026-12-26). PLANTED faults are texts of the shipped files changed for one build, or their
 // own test switches: each has to turn its part red.
 // Usage: rt_cards.exe <repository> <dxc's folder> <RTXDI's Include> [take.bin ...] (take.py: the cards of a recording)
 #include <windows.h>
@@ -49,6 +54,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../../src/games/twattila/hit_textures.h"
 #include "../tw_rt_pt/gpu.hpp"
 
@@ -83,45 +89,100 @@ Vector AnyWay() {
 std::array<float, 3> Single(const Vector& a) { return {static_cast<float>(a[0]), static_cast<float>(a[1]), static_cast<float>(a[2])}; }
 Vector Double(const std::array<float, 3>& a) { return {a[0], a[1], a[2]}; }
 
-// The picture of a man: an F of 64 x 64 texels, no two sides alike.
-constexpr uint32_t PICTURE = 64;
-bool PictureTexel(int x, int y) {
-  x = std::clamp(x, 0, static_cast<int>(PICTURE) - 1);
-  y = std::clamp(y, 0, static_cast<int>(PICTURE) - 1);
+// The atlas: 16 x 4 pictures of 64 x 64 texels. A man's eight stand one after the other to the left; the second kind's go on over the edge,
+// a picture higher at the other end, as the game's do.
+constexpr int PICTURE = 64;
+constexpr int ATLAS_ACROSS = 16;
+constexpr int ATLAS_DOWN = 4;
+struct Cell {
+  int column;
+  int row;
+};
+Cell CellOf(uint32_t kind, int picture) {
+  const int column = ((kind == 0) ? 11 : 3) - picture;
+  return (column >= 0) ? Cell{.column = column, .row = 3} : Cell{.column = column + ATLAS_ACROSS, .row = 2};
+}
+// An F, no two sides alike, turned another way in each of the eight.
+bool PictureTexel(int picture, int x, int y) {
+  if ((picture & 1) != 0) x = PICTURE - 1 - x;
+  if ((picture & 2) != 0) y = PICTURE - 1 - y;
+  if ((picture & 4) != 0) std::swap(x, y);
   return x < 20 || (y >= 4 && y < 20) || (x < 44 && y >= 28 && y < 42);
+}
+// What a picture shows at a card's place, -1 to 1 to the right and up: the card is 0.98 of it wide and 0.99 high, up to its right and its lower edge
+// (the game's vertex shader). Not `clear` where another texel is so near that a texture coordinate of 16 bits may read it.
+struct Shown {
+  bool solid;
+  bool clear;
+};
+Shown PictureAt(int picture, double right, double up) {
+  const double x = PICTURE * (0.02 + (0.49 * (right + 1.0)));
+  const double y = PICTURE * (0.01 + (0.495 * (1.0 - up)));
+  const auto texel = [&](double column, double row) {
+    return PictureTexel(picture, std::clamp(static_cast<int>(std::floor(column)), 0, PICTURE - 1), std::clamp(static_cast<int>(std::floor(row)), 0, PICTURE - 1));
+  };
+  constexpr double REACH = 0.85;  // half a texel for the filter, the rest for the 16 bits
+  Shown shown = {.solid = texel(x, y), .clear = std::min({x, y, PICTURE - x, PICTURE - y}) > REACH};  // the next man's picture begins there
+  for (const double beside : {-REACH, 0.0, REACH}) {
+    for (const double under : {-REACH, 0.0, REACH}) shown.clear = shown.clear && texel(x + beside, y + under) == shown.solid;
+  }
+  return shown;
 }
 
 struct Man {
   Vector middle = {};
-  double half_width = 0.35;
+  double half_width = 0.35;  // the mean of his front's and his side's
   double half_height = 0.95;
+  double facing = 0.0;  // where he looks: 0 along z, a quarter turn along x
+  double deeper = 0.0;  // how much wider his side is than that mean and his front narrower, as a share of it
+  uint32_t kind = 0;
   bool lies = false;
 };
+// From which side `way` (from him to who sees him) shows him, in pictures round him: the whole part is the picture's number, as the game numbers them.
+double TurnOf(const Man& man, const Vector& way) {
+  const double round = ((std::atan2(way[0], way[2]) - man.facing) / (2.0 * std::numbers::pi)) + 0.0625;
+  return 8.0 * (round - std::floor(round));
+}
+double FromEdge(const Man& man, const Vector& way) {
+  const double turn = TurnOf(man, way);
+  return std::abs(turn - std::round(turn));
+}
+constexpr double EDGE_BETWEEN = 0.002;
+double HalfWidth(const Man& man, int picture) {
+  if (picture % 2 == 1) return man.half_width * std::numbers::sqrt2;
+  return man.half_width * (1.0 + ((picture % 4 == 2) ? man.deeper : -man.deeper));
+}
+double WidthFrom(const Man& man, const Vector& way) { return HalfWidth(man, static_cast<int>(TurnOf(man, way))); }
+// Where he has to look so that who stands in `way` sees the middle of `picture`.
+double FacingFor(const Vector& way, int picture) { return std::atan2(way[0], way[2]) - (picture * std::numbers::pi / 4.0); }
 // The side the game draws him with: square to the flat way to its camera.
 Vector DrawnSide(const Man& man, const Vector& camera) {
   const Vector way = Along(camera, -1.0, man.middle);
   return Unit({-way[2], 0.0, way[0]});
 }
 
-// Where the ray meets him: a card of two triangles, square to the ray's flat way, its right side on the side he is drawn with.
+// Where the ray meets him: a card of two triangles, square to the ray's flat way, the right of who looks along it, with his picture on that side.
 struct Met {
   double t;
   double right;
   double up;
   bool solid;
-  double edge;  // how near the card's rim the place is, or a texel's of another kind in the picture
+  double edge;  // how near the card's rim the place is; 0 beside a texel of another kind in the picture and on the edge between two pictures
 };
 struct World;
-std::optional<Met> MeetCard(const Man& man, const Vector& camera, const Vector& origin, const Vector& direction, double reach, bool picture) {
+std::optional<Met> MeetCard(const Man& man, const Vector& origin, const Vector& direction, double reach, bool picture) {
   const double flat = std::hypot(direction[0], direction[2]);
   if (flat < 1e-9) return std::nullopt;
   const Vector to_man = Along(man.middle, -1.0, origin);
   // Nearly every man is passed by here.
-  if (std::abs((to_man[0] * direction[2]) - (to_man[2] * direction[0])) > man.half_width * flat * 1.01) return std::nullopt;
-  Vector side = {direction[2] / flat, 0.0, -direction[0] / flat};
-  if (Dot(side, DrawnSide(man, camera)) < 0.0) side = {-side[0], 0.0, -side[2]};
+  if (std::abs((to_man[0] * direction[2]) - (to_man[2] * direction[0])) > man.half_width * flat * 1.43) return std::nullopt;
+  const Vector from = {-direction[0], 0.0, -direction[2]};
+  const auto number = static_cast<int>(TurnOf(man, from));
+  const bool between = FromEdge(man, from) < EDGE_BETWEEN;
+  const double half_width = HalfWidth(man, between ? 1 : number);  // the wider of the two
+  const Vector side = {direction[2] / flat, 0.0, -direction[0] / flat};
   // The two triangles A B C and A C D, one after the other (Moeller and Trumbore).
-  const auto corner = [&](double right, double up) { return Along(Along(man.middle, right * man.half_width, side), up * man.half_height, {0.0, 1.0, 0.0}); };
+  const auto corner = [&](double right, double up) { return Along(Along(man.middle, right * half_width, side), up * man.half_height, {0.0, 1.0, 0.0}); };
   for (const auto& [b, c] : {std::pair{std::pair{-1.0, 1.0}, std::pair{1.0, 1.0}}, std::pair{std::pair{1.0, 1.0}, std::pair{1.0, -1.0}}}) {
     const Vector a = corner(-1.0, -1.0);
     const Vector first = Along(corner(b.first, b.second), -1.0, a);
@@ -138,17 +199,13 @@ std::optional<Met> MeetCard(const Man& man, const Vector& camera, const Vector& 
     Met met = {.t = t, .right = -1.0 + (u * (b.first + 1.0)) + (v * (c.first + 1.0)), .up = -1.0 + (u * (b.second + 1.0)) + (v * (c.second + 1.0)), .solid = true};
     met.edge = std::min(1.0 - std::abs(met.right), 1.0 - std::abs(met.up));
     if (picture) {
-      const double x = ((met.right + 1.0) * 0.5 * PICTURE) - 0.5;
-      const double y = ((1.0 - met.up) * 0.5 * PICTURE) - 0.5;
-      const int left = static_cast<int>(std::floor(x));
-      const int top = static_cast<int>(std::floor(y));
-      met.solid = PictureTexel(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
-      for (const int beside : {0, 1}) {
-        for (const int under : {0, 1}) {
-          if (PictureTexel(left + beside, top + under) != met.solid) met.edge = 0.0;
-        }
-      }
-      if (std::min({x, y, PICTURE - 1.0 - x, PICTURE - 1.0 - y}) < 0.5) met.edge = 0.0;  // the picture repeats there
+      const Shown shown = PictureAt(number, met.right, met.up);
+      met.solid = shown.solid;
+      if (!shown.clear) met.edge = 0.0;
+    }
+    if (between) {
+      met.solid = false;
+      met.edge = 0.0;
     }
     return met;
   }
@@ -186,7 +243,7 @@ constexpr uint32_t SUN = 4;
 constexpr uint32_t REFLECTED = 5;
 constexpr uint32_t NO_CARD = 0xFFFFFFFFu;
 constexpr uint32_t KNOWN = 0xFFFFFFFEu;
-constexpr uint32_t FIRST_WORD = 600;  // the soldiers' first picture word (a card's name is its first word)
+constexpr uint32_t FIRST_WORD = 600;  // the soldiers' first corner (a card's name is its first corner's place)
 constexpr uint32_t PIXELS_ACROSS = 1024;
 constexpr double NEAR_PLANE = 1.0;
 
@@ -238,30 +295,60 @@ class Cards {
     constexpr std::array<std::array<double, 2>, 6> PLACES = {{{-1, -1}, {-1, 1}, {1, 1}, {-1, -1}, {1, 1}, {1, -1}}};
     for (uint32_t index = 0; index < count; ++index) {
       const Man& man = world.men[index];
+      // The corners' fourth numbers as rt_capture_imposter.vs_4_0.hlsl packs them (dlaa_bridge.h RT_STANDING_CARDS), in its float32.
+      const float round = ((std::atan2(static_cast<float>(sun[0]), static_cast<float>(sun[2])) - static_cast<float>(man.facing)) * 0.159154937f) + 0.0625f;
+      const float turn = std::min(8.f * (round - std::floor(round)), 7.9999995f);
+      const auto sunlit = static_cast<int>(turn);
+      const Cell cell = CellOf(man.kind, sunlit);
+      const auto halves = [](double low, double high) {
+        return DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(low)) | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(high))} << 16);
+      };
+      const uint32_t low_left = halves((cell.column + 0.02) / ATLAS_ACROSS, (cell.row + 1.0) / ATLAS_DOWN);
+      const uint32_t high_right = halves((cell.column + 1.0) / ATLAS_ACROSS, (cell.row + 0.01) / ATLAS_DOWN);
+      const std::array<uint32_t, 6> fourth = {low_left, halves(1.0 / ATLAS_ACROSS, 1.0 / ATLAS_DOWN), high_right, low_left, high_right,
+                                              halves(man.deeper, 0.0) | ((0x2000u | static_cast<uint32_t>(turn * 1024.f)) << 16)};
       for (size_t corner = 0; corner < 6; ++corner) {
-        const Vector place = Along(Along(man.middle, PLACES[corner][0] * man.half_width, sun_side), PLACES[corner][1] * man.half_height, {0.0, 1.0, 0.0});
+        const Vector place = Along(Along(man.middle, PLACES[corner][0] * HalfWidth(man, sunlit), sun_side), PLACES[corner][1] * man.half_height, {0.0, 1.0, 0.0});
         std::array<float, 3> stored = Single(place);
         stored[0] = std::bit_cast<float>((std::bit_cast<uint32_t>(stored[0]) & ~1u) | (man.lies ? 1u : 0u));  // rt_capture_imposter's bit
         if (world.no_numbers == index) stored = {std::bit_cast<float>(0x7FC00000u), std::bit_cast<float>(0x7FC00000u), std::bit_cast<float>(0x7FC00000u)};
         if (world.no_height == index) stored[1] = static_cast<float>(man.middle[1]);
         const size_t at = FIRST_WORD + (size_t{index} * 6) + corner;
-        corners[at] = {stored[0], stored[1], stored[2], 0.f};
-        words[at] = DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>((PLACES[corner][0] + 1.0) * 0.5))
-                    | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>((1.0 - PLACES[corner][1]) * 0.5))} << 16);
+        corners[at] = {stored[0], stored[1], stored[2], std::bit_cast<float>(fourth[corner])};
+        words[at] = fourth[corner];
       }
     }
     corners_ = gpu_->Upload(corners.data(), corners.size() * sizeof(Row4));
     words_ = gpu_->Upload(words.data(), words.size() * 4);
-    // Record 0 the walls, 1 the men: their first word, no normals of their own, a tested picture's flags (masked, a unit's, the alpha channel).
+    // Record 0 the walls, 1 the men: no place of their picture words (nobody may ask it: memory step 7 gives what moves none), no normals of their
+    // own, a tested picture's flags (masked, standing cards, the alpha channel).
     constexpr uint32_t PICTURE_ID = 1;
-    const std::array<std::array<uint32_t, 4>, 2> records = {{{0, 0, 0, 0}, {FIRST_WORD, 0, PICTURE_ID | ((world.picture ? (1u | 8u | (3u << 5)) : 0u) << 16), std::bit_cast<uint32_t>(0.5f)}}};
+    const std::array<std::array<uint32_t, 4>, 2> records = {{{0, 0, 0, 0}, {0xFFFFFFFFu, 0, PICTURE_ID | ((world.picture ? (1u | 8u | 16u | (3u << 5)) : 0u) << 16), std::bit_cast<uint32_t>(0.5f)}}};
     records_ = gpu_->Upload(records.data(), sizeof(records));
     if (!picture_) {
-      picture_ = gpu_->Texture(PICTURE, PICTURE, DXGI_FORMAT_R8G8B8A8_UNORM);
-      std::vector<uint32_t> texels(size_t{PICTURE} * PICTURE);
-      for (uint32_t index = 0; index < texels.size(); ++index) texels[index] = PictureTexel(static_cast<int>(index % PICTURE), static_cast<int>(index / PICTURE)) ? 0xFFFFFFFFu : 0x00FFFFFFu;
+      picture_ = gpu_->Texture(ATLAS_ACROSS * PICTURE, ATLAS_DOWN * PICTURE, DXGI_FORMAT_R8G8B8A8_UNORM);
+      std::vector<uint32_t> texels(size_t{ATLAS_ACROSS} * PICTURE * ATLAS_DOWN * PICTURE, 0x00FFFFFFu);
+      for (const uint32_t kind : {0u, 1u}) {
+        for (int picture = 0; picture < 8; ++picture) {
+          const Cell cell = CellOf(kind, picture);
+          for (int index = 0; index < PICTURE * PICTURE; ++index) {
+            const int x = index % PICTURE;
+            const int y = index / PICTURE;
+            if (PictureTexel(picture, x, y)) {
+              texels[(static_cast<size_t>((cell.row * PICTURE) + y) * ATLAS_ACROSS * PICTURE) + (cell.column * PICTURE) + x] = 0xFFFFFFFFu;
+            }
+          }
+        }
+      }
       gpu_->Fill(picture_.Get(), 0, texels.data(), 4);
-      const std::array<HitTextureEntry, 2> table = {{{}, {.descriptor = 0, .first_mip = 0, .mips = 1, .size = PICTURE | (PICTURE << 16)}}};
+      const std::array<HitTextureEntry, 2> table = {{{}, {.descriptor = 0, .first_mip = 0, .mips = 1, .size = (ATLAS_ACROSS * PICTURE) | ((ATLAS_DOWN * PICTURE) << 16)}}};
+      // rt_scene_data.cs_6_5.hlsl's place of a moving record's first corner, behind the room of the still meshes'.
+      const std::array<uint32_t, 2> place = {FIRST_WORD, twattila::dlaa_helper::CORNERS_IN_ORDER};
+      const uint64_t men_place = twattila::dlaa_helper::CORNER_PLACES_OFFSET + 8;
+      pool_ = gpu_->Buffer(men_place + sizeof(place), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+      const ComPtr<ID3D12Resource> written_place = gpu_->Upload(place.data(), sizeof(place));
+      gpu_->List()->CopyBufferRegion(pool_.Get(), men_place, written_place.Get(), 0, sizeof(place));
+      if (!gpu_->Execute()) Stop("the picture was not filled");
       table_ = gpu_->Upload(table.data(), sizeof(table));
     }
     eye_ = world.from_eye ? Double(Single(world.camera)) : Vector{};  // a float's, as the host sends it
@@ -304,8 +391,7 @@ class Cards {
     struct {
       uint32_t first_vertex, cards, record, first_instance, box_low, box_high;
     } const dispatch = {FIRST_WORD, count, 1, first, static_cast<uint32_t>(box_->GetGPUVirtualAddress()), static_cast<uint32_t>(box_->GetGPUVirtualAddress() >> 32)};
-    const std::array<float, 8> places = {static_cast<float>(world.camera[0]), static_cast<float>(world.camera[1]), static_cast<float>(world.camera[2]), 0.f,
-                                         static_cast<float>(eye_[0]), static_cast<float>(eye_[1]), static_cast<float>(eye_[2]), 0.f};
+    const std::array<float, 4> places = {static_cast<float>(eye_[0]), static_cast<float>(eye_[1]), static_cast<float>(eye_[2]), 0.f};
     if (!gpu_->Run(Built("src\\games\\twattila\\dlaa_helper\\rt_cards.hlsl", {}), {{"vertex_positions", {corners_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<UINT>(corners.size())}},
                               {"instances", {instances_.Get(), DXGI_FORMAT_UNKNOWN, first + count, 64}}},
                    {{"Dispatch", Bytes(dispatch)}, {"Places", Bytes(places)}}, {(count + 63) / 64, 1, 1})) {
@@ -368,6 +454,7 @@ class Cards {
         {"scene", {level_.Get()}},
         {"smoke_scene", {sun_cards ? sun_level_.Get() : nullptr}},
         {"records", {records_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, 2}},
+        {"position_pool", {pool_.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(pool_->GetDesc().Width / 4)}},
         {"uv_pool", {words_.Get(), DXGI_FORMAT_R32_UINT, static_cast<UINT>(words_->GetDesc().Width / 4)}},
         {"scene_vertices", {corners_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<UINT>(corners_->GetDesc().Width / 16)}},
         {"hit_texture_table", {table_.Get(), DXGI_FORMAT_UNKNOWN, 2, sizeof(HitTextureEntry)}},
@@ -451,7 +538,7 @@ class Cards {
   const World* world_ = nullptr;
   Vector eye_ = {};
   uint32_t rows_ = 1;
-  ComPtr<ID3D12Resource> corners_, words_, records_, picture_, table_, box_, box_corners_, wall_vertices_, walls_, instances_, level_descs_, level_;
+  ComPtr<ID3D12Resource> corners_, words_, records_, picture_, table_, pool_, box_, box_corners_, wall_vertices_, walls_, instances_, level_descs_, level_;
   ComPtr<ID3D12Resource> positions_, marks_, sun_, sun_cards_, sun_descs_, sun_level_;
 };
 
@@ -459,7 +546,7 @@ double Percent(size_t part, size_t whole) { return 100.0 * static_cast<double>(p
 
 // A place on a man's card as the camera sees it, and the place its pixel keeps: a step of the 24-bit depth beside it along the view.
 Vector DrawnPlace(const Man& man, const Vector& camera, double right, double up) {
-  return Along(Along(man.middle, right * man.half_width, DrawnSide(man, camera)), up * man.half_height, {0.0, 1.0, 0.0});
+  return Along(Along(man.middle, right * WidthFrom(man, Along(camera, -1.0, man.middle)), DrawnSide(man, camera)), up * man.half_height, {0.0, 1.0, 0.0});
 }
 Vector KeptPlace(const Vector& place, const Vector& camera) {
   const Vector way = Along(place, -1.0, camera);
@@ -473,8 +560,9 @@ std::vector<std::array<Vector, 3>> Quad(const Vector& corner, const Vector& firs
 }
 
 // A troop on a plain: `count` men, `apart` metres between them, the first rank `distance` from the camera (never `far`: windows.h defines that word
-// as nothing, and the troop stood round the camera's foot, where a card turned to a ray is not the drawn one: 99.86 to 99.95 % in T1c).
-World Troop(uint32_t count, double apart, double distance) {
+// as nothing, and the troop stood round the camera's foot, where a card turned to a ray is not the drawn one: 99.86 to 99.95 % in T1c). They look
+// anywhere, or so that the camera sees the middle of any of their pictures.
+World Troop(uint32_t count, double apart, double distance, bool middles = false) {
   World world;
   world.camera = {100.0, 40.0, -300.0};
   const auto across = static_cast<uint32_t>(std::ceil(std::sqrt(static_cast<double>(count))));
@@ -483,6 +571,8 @@ World Troop(uint32_t count, double apart, double distance) {
                           -300.0 + distance + ((index / across) * apart) + Uniform(-0.2, 0.2) * apart}};
     man.half_width = Uniform(0.3, 0.6);
     man.half_height = Uniform(0.8, 1.1);
+    man.facing = middles ? FacingFor(Along(world.camera, -1.0, man.middle), static_cast<int>(index % 8)) : Uniform(-std::numbers::pi, std::numbers::pi);
+    man.kind = (index / 8) % 2;
     world.men.push_back(man);
   }
   return world;
@@ -503,7 +593,7 @@ Judged Compare(Cards* cards, const World& world, size_t count) {
   std::vector<Vector> origins(count);
   for (size_t index = 0; index < count; ++index) {
     const Man& man = world.men[std::uniform_int_distribution<size_t>(0, world.men.size() - 1)(generator)];
-    const Vector target = Along(Along(man.middle, Uniform(-1.3, 1.3) * man.half_width, Unit({Uniform(-1.0, 1.0), 0.0, Uniform(-1.0, 1.0)})), Uniform(-1.2, 1.2) * man.half_height, {0.0, 1.0, 0.0});
+    const Vector target = Along(Along(man.middle, Uniform(-1.8, 1.8) * man.half_width, Unit({Uniform(-1.0, 1.0), 0.0, Uniform(-1.0, 1.0)})), Uniform(-1.2, 1.2) * man.half_height, {0.0, 1.0, 0.0});
     Vector way = AnyWay();
     if (index % 4 == 1) way = Unit(Along(world.toward_sun, 0.01, way));
     if (index % 4 == 2) way = Unit(Along({}, -1.0, Unit(Along(world.toward_sun, 0.01, way))));
@@ -525,7 +615,7 @@ Judged Compare(Cards* cards, const World& world, size_t count) {
     uint32_t name = NO_CARD;
     double edge = 1.0;
     for (uint32_t man = 0; man < world.men.size(); ++man) {
-      const auto met = MeetCard(men[man], world.camera, origins[index], direction, 200.0, world.picture);
+      const auto met = MeetCard(men[man], origins[index], direction, 200.0, world.picture);
       if (!met) continue;
       if (!nearest || met->t < nearest->t) edge = std::min(edge, met->edge);
       if (met->solid && (!nearest || met->t < nearest->t)) {
@@ -571,6 +661,101 @@ void TestShape(Cards* cards, const World& given, const std::string& name) {
                                            cards->Form(), own.met + made.met, own.rays + made.rays, own.apart, made.apart, own.off, made.off, std::max(own.worst, made.worst)));
 }
 
+// From 16 sides round each man, 20 degrees beside the middle of each of his pictures, to places all over his card there: the least share of a side's
+// rays that meet that side's own picture where the two triangles do.
+double SidesShare(Cards* cards, const World& world) {
+  constexpr size_t SIDES = 16;
+  std::vector<Ask> asks(RAYS);
+  std::vector<Vector> origins(RAYS);
+  std::vector<Man> men = world.men;
+  for (size_t man = 0; man < men.size(); ++man) men[man].middle = cards->middles[man];
+  const auto man_of = [&](size_t index) { return (index / SIDES) % men.size(); };
+  for (size_t index = 0; index < RAYS; ++index) {
+    const Man& man = men[man_of(index)];
+    const size_t side = index % SIDES;
+    const double angle = man.facing + ((static_cast<double>(side / 2) + ((side % 2 == 0) ? -20.0 / 45.0 : 20.0 / 45.0)) * std::numbers::pi / 4.0);
+    const Vector way = Unit({std::sin(angle), Uniform(-0.4, 0.4), std::cos(angle)});  // from him to where the ray begins; the others stand farther off
+    const Vector right = Unit({-way[2], 0.0, way[0]});
+    const Vector place = Along(Along(man.middle, Uniform(-0.999, 0.999) * WidthFrom(man, way), right), Uniform(-0.999, 0.999) * man.half_height, {0.0, 1.0, 0.0});
+    origins[index] = cards->Given(Along(place, Uniform(0.5, 8.0), way));
+    asks[index] = {.reach = 9.f, .direction = Single(Along({}, -1.0, way)), .kind = NEAREST};
+  }
+  std::array<size_t, SIDES> judged = {};
+  std::array<size_t, SIDES> right = {};
+  const std::vector<Answer> answers = cards->Send(asks, origins);
+  for (size_t index = 0; index < RAYS; ++index) {
+    const auto met = MeetCard(men[man_of(index)], origins[index], Double(asks[index].direction), asks[index].reach, world.picture);
+    if (!met || met->edge <= 1e-3) continue;
+    const Answer& answer = answers[index];
+    ++judged[index % SIDES];
+    right[index % SIDES] += (met->solid ? (answer.status == 1 && std::abs(answer.at[0] - met->right) <= 2e-3 && std::abs(answer.at[1] - met->up) <= 2e-3) : answer.status == 0) ? 1u : 0u;
+  }
+  double least = 100.0;
+  for (size_t side = 0; side < SIDES; ++side) least = std::min(least, (judged[side] > RAYS / SIDES / 2) ? Percent(right[side], judged[side]) : 0.0);
+  return least;
+}
+
+// A mirror stands 3 m behind each man, square to the camera's flat way to him: the share of the camera's rays off it that find the picture opposite
+// the drawn one.
+double BehindShare(Cards* cards, const World& world) {
+  std::vector<Ask> asks(RAYS);
+  std::vector<Vector> origins(RAYS);
+  std::vector<Shown> wanted(RAYS);
+  for (size_t index = 0; index < RAYS; ++index) {
+    const Man& man = world.men[index % world.men.size()];
+    const Vector to_camera = Along(world.camera, -1.0, man.middle);
+    const Vector away = Unit({-to_camera[0], 0.0, -to_camera[2]});
+    const Vector mirrored = Along(world.camera, 2.0 * (3.0 - Dot(to_camera, away)), away);
+    const int opposite = (static_cast<int>(TurnOf(man, to_camera)) + 4) % 8;
+    const double right = Uniform(-0.98, 0.98);
+    const double up = Uniform(-0.98, 0.98);
+    const Vector place = Along(Along(man.middle, right * HalfWidth(man, opposite), {-away[2], 0.0, away[0]}), up * man.half_height, {0.0, 1.0, 0.0});
+    const Vector way = Unit(Along(place, -1.0, mirrored));
+    origins[index] = Along(place, 3.0 / Dot(way, away), way);
+    asks[index] = {.reach = 4.f, .direction = Single(way), .kind = NEAREST};
+    wanted[index] = PictureAt(opposite, right, up);
+  }
+  size_t same = 0;
+  size_t judged = 0;
+  const std::vector<Answer> answers = cards->Send(asks, origins);
+  for (size_t index = 0; index < RAYS; ++index) {
+    if (!wanted[index].clear) continue;
+    ++judged;
+    same += ((answers[index].status == 1) == wanted[index].solid) ? 1u : 0u;
+  }
+  return (judged > RAYS / 2) ? Percent(same, judged) : 0.0;
+}
+
+// Rays from the sun's side that begin close to a man, asked of the boxes and of the sun's own cards: the share with the same answer.
+double SunOfBoxShare(Cards* cards, const World& world) {
+  const Vector sun = Unit(world.toward_sun);
+  std::vector<Ask> asks(RAYS);
+  std::vector<Vector> origins(RAYS);
+  for (size_t index = 0; index < RAYS; ++index) {
+    const Man& man = world.men[index % world.men.size()];
+    const Vector place = Along(Along(man.middle, Uniform(-1.05, 1.05) * WidthFrom(man, sun), Unit({-sun[2], 0.0, sun[0]})), Uniform(-1.05, 1.05) * man.half_height, {0.0, 1.0, 0.0});
+    origins[index] = Along(place, Uniform(0.05, 1.0), sun);
+    asks[index] = {.reach = 2.f, .direction = Single(Along({}, -1.0, sun)), .kind = SUN};
+  }
+  const std::vector<Answer> of_the_sun = cards->Send(asks, origins);
+  for (Ask& ask : asks) ask.kind = BLOCKED;
+  cards->sun_cards = false;
+  const std::vector<Answer> of_boxes = cards->Send(asks, origins);
+  cards->sun_cards = true;
+  size_t same = 0;
+  size_t judged = 0;
+  size_t met_him = 0;
+  for (size_t index = 0; index < RAYS; ++index) {
+    const Man& man = world.men[index % world.men.size()];
+    const auto met = MeetCard(man, origins[index], Double(asks[index].direction), asks[index].reach, world.picture);
+    if (!met || met->edge <= 2e-3) continue;
+    ++judged;
+    met_him += (of_the_sun[index].status == 1) ? 1u : 0u;
+    same += (of_the_sun[index].status == of_boxes[index].status && of_boxes[index].status < 2 && (of_boxes[index].status == 1) == met->solid) ? 1u : 0u;
+  }
+  return (judged > RAYS / 3 && met_him > judged / 5) ? Percent(same, judged) : 0.0;
+}
+
 // The share of lines that answer the same there and back, but those through a rim.
 double ThereAndBack(Cards* cards, const World& world) {
   std::vector<Ask> there(RAYS), back(RAYS);
@@ -592,7 +777,7 @@ double ThereAndBack(Cards* cards, const World& world) {
   for (size_t index = 0; index < RAYS; ++index) {
     double edge = 1.0;
     for (const Man& man : world.men) {
-      if (const auto met = MeetCard(man, world.camera, starts[index], Double(there[index].direction), there[index].reach, world.picture)) edge = std::min(edge, met->edge);
+      if (const auto met = MeetCard(man, starts[index], Double(there[index].direction), there[index].reach, world.picture)) edge = std::min(edge, met->edge);
     }
     if (edge <= 1e-3) continue;
     ++judged;
@@ -625,7 +810,7 @@ double MirrorShare(Cards* cards, const World& world, double water, size_t shown 
   for (size_t index = 0; index < RAYS; ++index) {
     // Where another man stands before him the mirror shows that one.
     const Vector direction = Double(asks[index].direction);
-    const bool hidden = std::ranges::any_of(world.men, [&](const Man& man) { return MeetCard(man, world.camera, origins[index], direction, asks[index].reach - 1.01, false).has_value(); });
+    const bool hidden = std::ranges::any_of(world.men, [&](const Man& man) { return MeetCard(man, origins[index], direction, asks[index].reach - 1.01, false).has_value(); });
     if (hidden) continue;
     ++judged;
     const Answer& answer = answers[index];
@@ -636,7 +821,7 @@ double MirrorShare(Cards* cards, const World& world, double water, size_t shown 
       size_t first = world.men.size();
       double first_t = asks[index].reach;
       for (size_t other = 0; other < world.men.size(); ++other) {
-        const auto met = MeetCard(world.men[other], world.camera, origins[index], direction, first_t, false);
+        const auto met = MeetCard(world.men[other], origins[index], direction, first_t, false);
         if (met) std::tie(first, first_t) = std::pair{other, met->t};
       }
       std::printf("       man %zu, wanted (%.4f, %.4f) at %.4f m: status %u, card %u, (%.4f, %.4f) at %.4f m; the triangles: man %zu at %.4f m\n", index % world.men.size(),
@@ -655,11 +840,11 @@ void AddPixels(World* world, size_t count, size_t men) {
     do {
       right = Uniform(-0.97, 0.97);
       up = Uniform(-0.97, 0.97);
-    } while (world->picture && !PictureTexel(static_cast<int>((right + 1.0) * 0.5 * PICTURE), static_cast<int>((1.0 - up) * 0.5 * PICTURE)));
+    } while (world->picture && !PictureAt(static_cast<int>(TurnOf(world->men[man], Along(world->camera, -1.0, world->men[man].middle))), right, up).solid);
     const Vector place = DrawnPlace(world->men[man], world->camera, right, up);
     const Vector way = Along(place, -1.0, world->camera);
     if (world->picture && std::ranges::any_of(world->men, [&](const Man& other) {
-          const auto met = MeetCard(other, world->camera, world->camera, Unit(way), Length(way) - 1e-6, true);
+          const auto met = MeetCard(other, world->camera, Unit(way), Length(way) - 1e-6, true);
           return &other != &world->men[man] && met.has_value() && met->solid;
         })) {
       continue;
@@ -684,14 +869,23 @@ double OpenShare(Cards* cards, const World& world) {
   return Percent(open, asks.size());
 }
 
+// A way from him at most `steep` up or down, not on the edge between two of his pictures.
+Vector WayFrom(const Man& man, double steep = 0.3) {
+  while (true) {
+    const double angle = Uniform(0.0, 2.0 * std::numbers::pi);
+    const Vector way = Unit({std::cos(angle), Uniform(-steep, steep), std::sin(angle)});
+    if (FromEdge(man, way) > 0.01) return way;
+  }
+}
+
 double AgainShare(Cards* cards, const World& world, const std::string& caller) {
   std::vector<Ask> asks(RAYS);
   std::vector<Vector> origins(RAYS);
   for (size_t index = 0; index < RAYS; ++index) {
     const Man& man = world.men[0];
-    const Vector way = Unit({Uniform(-1.0, 1.0), Uniform(-0.5, 0.5), Uniform(-1.0, 1.0)});
+    const Vector way = WayFrom(man, 0.5);
     const Vector side = Unit({way[2], 0.0, -way[0]});
-    const Vector place = Along(Along(man.middle, Uniform(-0.95, 0.95) * man.half_width, side), Uniform(-0.95, 0.95) * man.half_height, {0.0, 1.0, 0.0});
+    const Vector place = Along(Along(man.middle, Uniform(-0.95, 0.95) * WidthFrom(man, way), side), Uniform(-0.95, 0.95) * man.half_height, {0.0, 1.0, 0.0});
     origins[index] = Along(place, Uniform(2.0, 50.0), way);
     asks[index] = {.reach = 100.f, .direction = Single(Along({}, -1.0, way)), .kind = AGAIN, .stored_normal = Single(AnyWay())};
   }
@@ -713,9 +907,9 @@ double ReflectedShare(Cards* cards, const World& world) {
   std::vector<Vector> origins(POINTS);
   for (size_t index = 0; index < POINTS; ++index) {
     const Man& man = world.men[index % world.men.size()];
-    const Vector found_by = LevelWay();  // from the point to where the ray that found it began
+    const Vector found_by = WayFrom(man);  // from the point to where the ray that found it began
     const Vector side = Unit({found_by[2], 0.0, -found_by[0]});
-    const Vector point = Along(Along(man.middle, Uniform(-0.95, 0.95) * man.half_width, side), Uniform(-0.95, 0.95) * man.half_height, {0.0, 1.0, 0.0});
+    const Vector point = Along(Along(man.middle, Uniform(-0.95, 0.95) * WidthFrom(man, found_by), side), Uniform(-0.95, 0.95) * man.half_height, {0.0, 1.0, 0.0});
     origins[index] = Along(point, Uniform(3.0, 8.0), found_by);
     asks[index] = {.reach = 20.f, .direction = Single(Along({}, -1.0, found_by)), .kind = REFLECTED, .stored_normal = Single(Along({}, Uniform(3.0, 8.0), LevelWay()))};
   }
@@ -729,9 +923,9 @@ double KeptShare(Cards* cards, const World& world, const std::string& caller) {
   std::vector<Vector> origins;
   while (asks.size() < POINTS) {
     const Man& man = world.men[asks.size() % world.men.size()];
-    const Vector found_by = LevelWay();  // from the point to where the ray that found it began
+    const Vector found_by = WayFrom(man);  // from the point to where the ray that found it began
     const Vector side = Unit({found_by[2], 0.0, -found_by[0]});
-    const Vector point = Along(Along(man.middle, Uniform(-0.95, 0.95) * man.half_width, side), Uniform(-0.95, 0.95) * man.half_height, {0.0, 1.0, 0.0});
+    const Vector point = Along(Along(man.middle, Uniform(-0.95, 0.95) * WidthFrom(man, found_by), side), Uniform(-0.95, 0.95) * man.half_height, {0.0, 1.0, 0.0});
     const Vector from = Along(point, Uniform(3.0, 8.0), LevelWay());
     const Vector way = Along(point, -1.0, from);
     // Nothing else between: the other men stand too far apart (Troop at 20 m).
@@ -774,9 +968,11 @@ Named NamedShare(Cards* cards, const World& world) {
 World OneMan(double distance = 540.0) {
   World world;
   world.camera = {100.0, 40.0, -300.0};
-  world.men = {{.middle = {100.0, 0.95, -300.0 + distance}}};
+  world.men = {{.middle = {100.0, 0.95, -300.0 + distance}, .facing = std::numbers::pi}};  // he looks to the camera
   return world;
 }
+
+const Fault NAMED_BY_PICTURE_WORD = {"rt_scene.hlsli", "return position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) + 6u * number;", "return records[record_index].x + 6u * number;"};
 
 void TestOwn(Cards* cards) {
   World world = OneMan();
@@ -831,6 +1027,10 @@ void TestSunOwn(Cards* cards) {
       const double planted = shaded(KNOWN);
       cards->fault_define.clear();
       Bar(planted > 1.0, std::format("T2s PLANTED his own card asked is found: {:.1f} %", planted));
+      cards->fault = NAMED_BY_PICTURE_WORD;
+      const double misnamed = shaded(KNOWN);
+      cards->fault.reset();
+      Bar(misnamed > 1.0, std::format("T2s PLANTED a card named by its picture words' place is found: {:.1f} %", misnamed));
       world.men.push_back({.middle = Along(world.men[0].middle, 3.0, sun)});
       cards->Build(world);
       const double other = shaded(KNOWN);
@@ -839,6 +1039,21 @@ void TestSunOwn(Cards* cards) {
     }
   }
   cards->cards_met = true;
+  World world = Troop(100, 20.0, 300.0);
+  world.picture = true;
+  for (Man& man : world.men) {
+    while (FromEdge(man, world.toward_sun) < 0.01) man.facing += 0.05;
+  }
+  cards->Build(world);
+  const double same = SunOfBoxShare(cards, world);
+  Bar(same >= 99.99, std::format("T2b {}: the sun asked of the boxes says what its own cards say, {:.3f} %", cards->Form(), same));
+  for (const auto& [name, fault] : {std::pair{"the sun's cards read as any triangle", Fault{"rt_scene.hlsli", "  if (((record.z >> 16) & RECORD_STANDING_CARDS) != RECORD_STANDING_CARDS) return AlphaPasses(", "  if (true) return AlphaPasses("}},
+                                    std::pair{"the picture by where the ray begins, not by its way", Fault{"rt_scene.hlsli", "  if (all(side == 0.f)) return false;\n", "  if (all(side == 0.f)) return false;\n  picture = uint(RtSpritePicture(0.f, origin.xz));\n"}}}) {
+    cards->fault = fault;
+    const double planted = SunOfBoxShare(cards, world);
+    cards->fault.reset();
+    Bar(planted < 99.0, std::format("T2b PLANTED {} is found: {:.1f} %", name, planted));
+  }
   cards->sun_cards = false;
 }
 
@@ -898,6 +1113,12 @@ void TestNames(Cards* cards) {
       const Named named = NamedShare(cards, world);
       Bar(named.right >= 99.0, std::format("T5  {}, {:.0f} m, two men {}: {:.2f} % named right, {:.2f} % of the rays as with the true name", cards->Form(), distance, behind ? "1 m behind" : "0.42 m beside",
                                            named.right, named.same));
+      if (behind && distance == 540.0) {
+        cards->fault = NAMED_BY_PICTURE_WORD;
+        const double misnamed = NamedShare(cards, world).right;
+        cards->fault.reset();
+        Bar(misnamed < 90.0, std::format("T5  PLANTED a card named by its picture words' place is found: {:.1f} %", misnamed));
+      }
       if (behind) {
         // From the man before him toward the one behind: he blocks.
         std::vector<Ask> asks(world.pixels.size() / 2);
@@ -1004,12 +1225,57 @@ void TestBeside(Cards* cards) {
   }
 }
 
+// Points kept on a man's near rim, asked from past the man beside him in one rank, who stands so close that the point lies within his box's width but
+// not on his card: he blocks as his two triangles do.
+void TestBesidePoint(Cards* cards) {
+  World world = OneMan();
+  const Vector ahead = {0.0, 0.0, -1.0};  // both look there, and the rays that found the points came from there
+  const Vector along = {1.0, 0.0, 0.0};
+  Man second = world.men[0];
+  second.middle = Along(second.middle, 0.72, along);
+  world.men.push_back(second);
+  cards->Build(world);
+  std::vector<Ask> asks(RAYS);
+  std::vector<Vector> origins(RAYS);
+  std::vector<uint32_t> wanted(RAYS);
+  size_t blocked = 0;
+  for (size_t index = 0; index < RAYS; ++index) {
+    const Vector point = Along(Along(second.middle, Uniform(-0.345, -0.28), along), Uniform(-0.5, 0.5), {0.0, 1.0, 0.0});
+    double edge = 0.0;
+    do {
+      const double angle = Uniform(-1.2, 1.2);
+      const Vector way = Unit({-std::cos(angle), Uniform(-0.1, 0.1), std::sin(angle)});  // from the point past the first man
+      const double length = Uniform(3.0, 8.0);
+      origins[index] = Along(point, length, way);
+      asks[index] = {.reach = static_cast<float>(length), .direction = Single(Along({}, -1.0, way)), .kind = TOWARD, .stored_normal = Single(ahead)};
+      const auto met = MeetCard(world.men[0], origins[index], Along({}, -1.0, way), length, false);
+      wanted[index] = met ? 1u : 0u;
+      edge = met ? met->edge : ((FromEdge(world.men[0], way) < EDGE_BETWEEN) ? 0.0 : 1.0);
+    } while (edge <= 1e-3);
+    blocked += wanted[index];
+  }
+  const auto as_wanted = [&](const std::string& caller) {
+    const std::vector<Answer> answers = cards->Send(asks, origins, caller);
+    size_t same = 0;
+    for (size_t index = 0; index < RAYS; ++index) same += (answers[index].status == wanted[index]) ? 1u : 0u;
+    return Percent(same, RAYS);
+  };
+  for (const std::string caller : {"", "ASK_GI", "ASK_PT"}) {
+    const double same = as_wanted(caller);
+    Bar(same >= 99.0 && blocked > RAYS / 2, std::format("T12 {}, {}: a man beside the kept point blocks as his card does, {:.2f} % ({:.1f} % blocked)", cards->Form(),
+                                                         caller.empty() ? "the own reuse" : caller, same, Percent(blocked, RAYS)));
+    cards->fault = Fault{"rt_scene.hlsli", "abs(dot(place.xz, side)) < dot(side, side)", "abs(dot(place.xz, normalize(side))) < 1.f"};
+    const double planted = as_wanted(caller);
+    cards->fault.reset();
+    Bar(planted < 90.0, std::format("T12 PLANTED the box's width for the card's is found: {:.1f} %", planted));
+  }
+}
+
 void TestLines(Cards* cards) {
-  // T6: a long file of men seen past their shoulders: a level ray at 0.55 m beside their middles crosses each box, no card.
+  // T6: a long file of men seen past their shoulders: a level ray at 0.55 m beside their middles crosses each box (0.65 m to each side), no card.
   World file;
   file.camera = {0.0, 5.0, -100.0};
-  for (int index = 0; index < 200; ++index) file.men.push_back({.middle = {0.0, 1.0, static_cast<double>(index)}, .half_width = 0.5});
-  file.camera = {-200.0, 5.0, -200.0};  // the boxes stand turned by 45 degrees: 0.7 m to each side
+  for (int index = 0; index < 200; ++index) file.men.push_back({.middle = {0.0, 1.0, static_cast<double>(index)}, .half_width = 0.5, .facing = std::numbers::pi});
   cards->Build(file);
   std::vector<Ask> asks(4096);
   std::vector<Vector> origins(asks.size());
@@ -1083,7 +1349,7 @@ void TestLines(Cards* cards) {
   };
   const size_t bad = wrong();
   Bar(bad == 0, std::format("T7  {}: straight up and down, a wall before him, from inside, no numbers, no height: {} of {} wrong", cards->Form(), bad, asks.size()));
-  cards->fault = Fault{"rt_scene.hlsli", "(query).RayTMin(), (query).CommittedRayT(), card_at, card_t)", "(query).RayTMin(), 1e30f, card_at, card_t)"};
+  cards->fault = Fault{"rt_scene.hlsli", "(query).RayTMin(), (query).CommittedRayT(), card_at, card_t, card_picture)", "(query).RayTMin(), 1e30f, card_at, card_t, card_picture)"};
   const size_t through = wrong();
   cards->fault.reset();
   Bar(through != 0, std::format("T7  PLANTED the nearest hit so far not asked is found: {} wrong", through));
@@ -1134,8 +1400,13 @@ void TestLying(Cards* cards) {
   cards->fault_define.clear();
   Bar(cards->descs[1][14] != 0, "T10 PLANTED his bit not asked is found");
   World wide = Troop(64, 8.0, 300.0);
-  for (Man& man : wide.men) man.half_width = 2.5;
-  TestShape(cards, wide, "wide cards");
+  for (Man& man : wide.men) std::tie(man.half_width, man.deeper) = std::pair{2.22, 0.165};
+  TestShape(cards, wide, "elephants");
+  cards->fault = Fault{"rt_cards.hlsl", "const float deeper = f16tof32(card_word);", "const float deeper = 0.f;"};
+  cards->Build(wide);
+  const Judged planted = Compare(cards, wide, RAYS);
+  cards->fault.reset();
+  Bar(!Good(planted), std::format("T10 PLANTED a box that does not know how deep he is is found: {} + {} rays", planted.apart, planted.off));
 }
 
 void TestSides(Cards* cards, const World& given, const std::string& name) {
@@ -1150,32 +1421,58 @@ void TestSides(Cards* cards, const World& given, const std::string& name) {
   }
 }
 
-void TestPlantedShape(Cards* cards) {
-  World world = Troop(100, 20.0, 300.0);
-  const Vector way = Along(world.men[0].middle, -1.0, world.camera);
-  world.toward_sun = Unit({way[0], 200.0, way[2]});  // against the camera: the sun's sides are the drawn ones turned round
-  cards->fault = Fault{"rt_scene.hlsli", "? float2(-way.y, way.x) : float2(way.y, -way.x))", "? float2(way.y, -way.x) : float2(-way.y, way.x))"};
-  cards->Build(world);
-  const double turned = MirrorShare(cards, world, -10.0);
-  const Judged shape = Compare(cards, world, RAYS);
+void TestPictures(Cards* cards) {
+  World middles = Troop(96, 20.0, 300.0, true);
+  middles.picture = true;
+  World any = Troop(100, 20.0, 300.0);
+  any.picture = true;
+  cards->Build(any);
+  const double sides = SidesShare(cards, any);
+  Bar(sides >= 99.9, std::format("T1b {}: from 16 sides round him each its own picture, at least {:.3f} % of a side's rays", cards->Form(), sides));
+  std::printf("       T1b %s, told: %.2f %% of the lines answer the same there and back\n", cards->Form(), ThereAndBack(cards, any));
+  cards->Build(middles);
+  const double behind = BehindShare(cards, middles);
+  Bar(behind >= 99.9, std::format("T1c {}: a mirror behind him shows the picture opposite the drawn one, {:.3f} %", cards->Form(), behind));
+  struct Planted {
+    const char* name;
+    std::optional<Fault> fault;
+    bool sides = false;   // T1b has to see it too
+    bool behind = false;  // and the mirror behind him
+  };
+  for (const auto& [name, fault, by_sides, by_mirror] : {
+           Planted{.name = "the sun's picture for every ray", .fault = Fault{"rt_scene.hlsli", "picture = uint(RtSpritePicture(0.f, from));", "picture = (turn >> 26) & 7u;"}, .sides = true, .behind = true},
+           Planted{.name = "the drawn picture for every ray (RTX Remix's form)", .sides = true, .behind = true},
+           Planted{.name = "the sun's number not taken off the place in the atlas", .fault = Fault{"rt_scene.hlsli", "(float((turn >> 26) & 7u) - float(picture))", "(0.f - float(picture))"}, .sides = true},
+           Planted{.name = "the step over the atlas' edge left out", .fault = Fault{"rt_scene.hlsli", "  low_left += float2(row, -row * cell.y);\n", ""}, .sides = true},
+           Planted{.name = "the box turned the other way from the sun", .fault = Fault{"rt_cards.hlsl", "float2(toward_sun.x * cos(angle) - toward_sun.y * sin(angle), toward_sun.y * cos(angle) + toward_sun.x * sin(angle))",
+                                                                                       "float2(toward_sun.x * cos(angle) + toward_sun.y * sin(angle), toward_sun.y * cos(angle) - toward_sun.x * sin(angle))"}, .sides = true},
+           Planted{.name = "a box as large as the narrow picture", .fault = Fault{"rt_capture_imposter_picture.hlsli", "return max(1.30656296f, 1.f + abs(deeper));", "return 1.f;"}, .sides = true},
+           Planted{.name = "every soldier turned round", .fault = Fault{"rt_scene.hlsli", "return float2(-from.y, from.x) * (sense", "return float2(from.y, -from.x) * (sense"}, .sides = true, .behind = true},
+       }) {
+    cards->fault = fault;
+    if (!fault) cards->fault_define = "CONTROL_CARDS_DRAWN_PICTURE";
+    cards->Build(any);
+    const Judged shape = Compare(cards, any, RAYS);
+    const double planted_sides = SidesShare(cards, any);
+    cards->Build(middles);
+    const double planted_behind = BehindShare(cards, middles);
+    cards->fault.reset();
+    cards->fault_define.clear();
+    Bar(!Good(shape) && (!by_sides || planted_sides < 99.0) && (!by_mirror || planted_behind < 99.0),
+        std::format("T1  PLANTED {} is found: {} + {} rays; T1b {:.1f} %, the mirror behind {:.1f} %", name, shape.apart, shape.off, planted_sides, planted_behind));
+  }
+  // The sun against the camera: his card for the sun is the drawn one turned round.
+  const Vector way = Along(middles.men[0].middle, -1.0, middles.camera);
+  middles.picture = false;
+  middles.toward_sun = Unit({way[0], 200.0, way[2]});
+  cards->fault = Fault{"rt_scene.hlsli", "return float2(-from.y, from.x) * (sense", "return float2(from.y, -from.x) * (sense"};
+  cards->Build(middles);
+  const double turned = MirrorShare(cards, middles, -10.0);
   cards->fault.reset();
-  Bar(turned < 50.0 && !Good(shape), std::format("T1c PLANTED every soldier mirrored in reflections is found: {:.1f} %, T1 {} places apart", turned, shape.off));
-  cards->fault_define = "MUTANT_CARDS_SUN_SIDE";
-  cards->Build(world);
-  const double sun_sides = MirrorShare(cards, world, -10.0);
-  cards->fault_define.clear();
-  Bar(sun_sides < 50.0, std::format("T1c PLANTED the sun card's sides are found: {:.1f} %", sun_sides));
-  world.picture = true;
-  cards->Build(world);
-  const double same = ThereAndBack(cards, world);
-  Bar(same == 100.0, std::format("T1b {}: {:.4f} % of the lines answer the same there and back", cards->Form(), same));
-  cards->fault = Fault{"rt_scene.hlsli", "return ((way.y < 0.f || (way.y == 0.f && way.x < 0.f)) ?", "return (false ?"};
-  const double back = ThereAndBack(cards, world);
-  cards->fault.reset();
-  Bar(back < 99.0, std::format("T1b PLANTED the line's sense asked is found: {:.1f} %", back));
+  Bar(turned < 50.0, std::format("T1c PLANTED every soldier turned round is found in the water: {:.1f} %", turned));
 }
 
-// take.py's file: the count, the camera, the way to the sun, then a man's middle, half sizes (as doubles).
+// take.py's file: the count, the camera, the way to the sun, then a man's middle, half sizes, where he looks, how much deeper than wide (as doubles).
 std::optional<World> ReadTake(const std::string& path) {
   std::ifstream stream(path, std::ios::binary);
   const std::vector<char> bytes((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
@@ -1185,7 +1482,10 @@ std::optional<World> ReadTake(const std::string& path) {
   World world;
   world.camera = {numbers[1], numbers[2], numbers[3]};
   world.toward_sun = {numbers[4], numbers[5], numbers[6]};
-  for (size_t at = 7; at + 5 <= numbers.size(); at += 5) world.men.push_back({.middle = {numbers[at], numbers[at + 1], numbers[at + 2]}, .half_width = numbers[at + 3], .half_height = numbers[at + 4]});
+  for (size_t at = 7; at + 7 <= numbers.size(); at += 7) {
+    world.men.push_back({.middle = {numbers[at], numbers[at + 1], numbers[at + 2]}, .half_width = numbers[at + 3], .half_height = numbers[at + 4], .facing = numbers[at + 5],
+                         .deeper = numbers[at + 6], .kind = static_cast<uint32_t>(world.men.size() % 2)});
+  }
   if (world.men.size() != static_cast<size_t>(numbers[0])) return std::nullopt;
   return world;
 }
@@ -1207,13 +1507,14 @@ int main(int argc, char** argv) {
     close.picture = true;
     TestShape(&cards, close, "men in a crowd, their pictures");
     generator.seed(35);  // the same men in both builds, some before others (about 560 of 100,000 rays)
-    TestSides(&cards, Troop(100, 20.0, 300.0), "made men");
-    TestPlantedShape(&cards);
+    TestSides(&cards, Troop(100, 20.0, 300.0, true), "made men");
+    TestPictures(&cards);
     TestOwn(&cards);
     TestSunOwn(&cards);
     TestKept(&cards);
     TestNames(&cards);
     TestBeside(&cards);
+    TestBesidePoint(&cards);
     TestLines(&cards);
     TestEye(&cards);
     TestLying(&cards);

@@ -14,10 +14,11 @@
 - Fixed: the flat far soldiers' ray-traced shadows were a little thin. They are cut where the game cuts them now.
 - New (64-bit): **Sprite Soldiers in Ray Tracing** (was Sprite Soldier Shadows): Off, Sun Only or **Every Ray** (the default). Far flat soldiers
   are in every ray: ambient light, bounce light, torches and reflections see them; in reflections they have the stand-in colour. An
-  Off you saved stays Off. It needs Object Motion, else it is as Sun Only. Limits: seen from straight above a soldier is a line; a
-  mirror behind him shows his front picture turned round; soldiers the game does not draw are not in the rays; far soldiers who lie on
-  the ground only throw sun shadows; one whose picture is not loaded yet is a full rectangle in the rays for some frames; a man who
-  walks can shade his own stored light for a few frames. (Not run in game.)
+  Off you saved stays Off. It needs Object Motion, else it is as Sun Only. Each ray meets the one of his eight
+  pictures that shows him from its side: a mirror behind him shows his back. Limits: seen from straight above a soldier is a line;
+  soldiers the game does not draw are not in the rays; far soldiers who lie on the ground only throw sun shadows; one whose picture is
+  not loaded yet is a full rectangle in the rays for some frames; a man who walks can shade his own stored light for a few frames.
+  (Not run in game.)
 - Fixed (64-bit): a flat far soldier no longer lies in his own ray-traced sun shadow: far armies are brighter. Those who lie on the ground
   still do. It needs Object Motion. (Not run in game.)
 - Fixed: bare skin: the soft edge of a ray-traced or screen-space shadow is no longer too dark where light shines through. (Not run in game.)

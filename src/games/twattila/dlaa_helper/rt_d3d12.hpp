@@ -19649,9 +19649,7 @@ class RtScene12 {
           list->ResourceBarrier(1, &copied);
           Mark(list, L"sprite soldiers");
           list->SetPipelineState(cards_pipeline_.Get());
-          const std::array<float, 3> camera = CameraAt(shared.rt_view_projection);
-          const std::array<float, 7> card_places = {camera[0], camera[1], camera[2], 0.f, eye[0], eye[1], eye[2]};
-          list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(card_places.size()), card_places.data(), 0);
+          list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(eye.size()), eye.data(), 0);
           const uint64_t box = card_box_blas_->GetGPUVirtualAddress();
           for (const auto& [first_vertex, cards, record] : card_runs) {
             // A frame that places nothing has kept no room for them.
@@ -22663,12 +22661,14 @@ class RtScene12 {
 #endif
 
   // A capture's record flags (rt_scene.hlsli): alpha-tested leaves, thin cloth and sails (v11), smoke, grass, a leaves'
-  // mesh (static or placed: LEAF_INSTANCE; a compact draw's flags with RT_DYNAMIC: its swaying copy).
+  // mesh (static or placed: LEAF_INSTANCE; a compact draw's flags with RT_DYNAMIC: its swaying copy). Grass and leaf at once: flat soldiers'
+  // cards, two of whose six corners hold no UV (rt_scene.hlsli RECORD_STANDING_CARDS).
   static uint32_t RecordFlags(const dlaa_bridge::RtCapture& capture, bool masked, uint32_t version) {
     return (masked ? RECORD_MASKED : 0u) | ((version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0) ? RECORD_THIN : 0u)
            | ((capture.flags & (dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE)) == (dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE) ? RECORD_THIN_TWICE : 0u)
            | ((masked && (capture.flags & dlaa_bridge::RT_SMOKE) != 0) ? RECORD_SMOKE : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) != 0) ? RECORD_GRASS : 0u)
+           | ((masked && (capture.flags & dlaa_bridge::RT_STANDING_CARDS) != 0) ? RECORD_GRASS | RECORD_LEAF : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SOLID_CUT_OUT)) == 0) ? RECORD_LEAF : 0u);
   }
 

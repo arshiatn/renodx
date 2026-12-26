@@ -11,6 +11,7 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 
+#include "../rt_capture_imposter_picture.hlsli"
 #include "../torch_falloff.hlsli"
 #include "./rt_corner_places.h"
 #include "./rt_hit_textures.hlsli"
@@ -184,6 +185,7 @@ static const uint RECORD_THIN_TWICE = 16384u;  // with RECORD_THIN: each side by
 static const uint RECORD_SMOKE = 4u;   // smoke (Smoke Shadows): dims the sun's rays, blocks none
 static const uint RECORD_GRASS = 8u;   // grass and units' cut-outs (with RECORD_MASKED): block the sun's rays (no light through them)
 static const uint RECORD_LEAF = 16u;   // a leaves' mesh (its instances LEAF_INSTANCE), not a swaying copy
+static const uint RECORD_STANDING_CARDS = RECORD_GRASS | RECORD_LEAF;  // both: flat soldiers, whose corners B and D hold no UVs (dlaa_bridge.h)
 // How its mask is read (dlaa_bridge.h RT_MASK_*, moved up as one; rt_d3d12.hpp RecordWord).
 static const uint RECORD_CHANNEL_SHIFT = 5u;    // two bits
 static const uint RECORD_KEPT_BELOW = 128u;     // kept at or below the cut-off, else at or above
@@ -482,10 +484,13 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics())
 
 // The game's flat far soldiers: each is one picture on an upright card, which the game turns to its camera. A ray meets a box for it
-// (rt_cards.hlsl; -1 to 1 on each axis, x to the soldier's right as drawn, y up, half the card's width and height long), and the
-// card inside stands square to the ray's own flat way [NV: RTX Remix, the method alone: her upright strips are boxes too,
-// billboard.slangh, rtx_accel_manager.cpp]. Past 90 degrees from the camera the drawn side stays where it is drawn, as her quads' do.
-// A card's name is the place of its first UV word: one number for all frames' readers of this level.
+// (rt_cards.hlsl; -1 to 1 on each axis, z where the soldier looks, y up), and the card inside stands square to the ray's own flat way
+// [NV: RTX Remix, the method alone: her upright strips are boxes too, billboard.slangh, rtx_accel_manager.cpp]. Hers have one picture, the game
+// has eight of a man, one each 45 degrees with a width of its own: a ray meets the one of the side it comes from [REF: Tecchia, Loscos,
+// Chrysanthou, "Visualizing Crowds in Real-Time", CGF 21(4) 2002, 5.1: a man's shadow takes the stored picture the light sees, not the
+// viewer's]. [OURS OP-525: every other ray does so too, by its way; the pick is the game's own for its camera, so a ray from there meets
+// the man as he is drawn.]
+// A card's name is its first corner's place in scene_vertices: one number for all of this frame's readers.
 static const uint NO_CARD = 0xFFFFFFFFu;
 // The card a ray starts on: passed over, by its name [NV: Ray Tracing Gems 6.2.2.1; "Solving Self-Intersection Artifacts in DirectX
 // Raytracing": a flat primitive is excluded by its identifier]. Set by whoever shoots, from the surface the ray leaves.
@@ -500,57 +505,89 @@ static float3 end_normal = 0.f;
 // The runtime flags beside a loop's own: without boxes to meet their skip flag, in the loops that know boxes no template's.
 uint CardRayFlags() {
 #if defined(PT_LAST_SCENE_BUILD)
-  if (pt_asks_last) return RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;  // its cards' picture words are gone: uv_pool holds this frame's
+  if (pt_asks_last) return RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;  // its cards' corners are gone: scene_vertices holds this frame's
 #endif
   return (sun_cards_only || (flags & CARDS_MET) == 0u) ? RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES : RAY_FLAG_NONE;
 }
 
-// The card's right side for a ray, in the box's space (x, z): square to the ray's flat way, on the side the soldier is drawn (z is the way
-// from the camera to him there). Of the line, not of the ray's sense: there and back meet one picture. 0 straight up or down.
-float2 CardSide(float3x4 object_to_world, float3 direction) {
-  const float2 way = float2(direction.x * object_to_world[0].x + direction.z * object_to_world[2].x,
-                            direction.x * object_to_world[0].z + direction.z * object_to_world[2].z);
-  const float flat = dot(way, way);
+uint CardName(uint record_index, uint number) { return position_pool.Load(CORNER_PLACES_OFFSET + record_index * 8u) + 6u * number; }
+// A corner's fourth number, as the capture packed it. A card's six corners: A (-, -), B (-, +), C (+, +), then A C D (+, -): A's and C's UV,
+// CARD_CELL, a picture's size in the atlas, and CARD_TURN, how he stands to the sun and how deep he is (dlaa_bridge.h RT_STANDING_CARDS).
+uint CornerWord(uint place) { return asuint(scene_vertices[place].w); }
+static const uint CARD_CELL = 1u;
+static const uint CARD_TURN = 5u;
+
+// The card's right half for a ray, in the box's space (x, z): square to the ray's flat way, the right of who looks along it, as wide as the
+// `picture` he has on the side it comes from. `turn`: the card's CARD_TURN. 0 straight up or down.
+float2 CardSide(float3x4 object_to_world, uint turn, float3 direction, out uint picture) {
+  const float2 from = -float2(direction.x * object_to_world[0].x + direction.z * object_to_world[2].x,
+                              direction.x * object_to_world[0].z + direction.z * object_to_world[2].z);
+  const float flat = dot(from, from);
+  picture = 0u;
   if (!(flat > 0.f)) return 0.f;
-  return ((way.y < 0.f || (way.y == 0.f && way.x < 0.f)) ? float2(-way.y, way.x) : float2(way.y, -way.x)) / sqrt(flat);
+  const float deeper = f16tof32(turn);
+#if defined(CONTROL_CARDS_DRAWN_PICTURE)
+  // Tests only: RTX Remix's form, the one picture the camera sees for every ray. Past 90 degrees from the camera its right side stays where it is drawn.
+  const float3 to_camera = sun[uint2(1, 0)].xyz - float3(object_to_world[0].w, object_to_world[1].w, object_to_world[2].w);
+  const float2 drawn_from = float2(to_camera.x * object_to_world[0].x + to_camera.z * object_to_world[2].x,
+                                   to_camera.x * object_to_world[0].z + to_camera.z * object_to_world[2].z);
+  picture = uint(RtSpritePicture(0.f, drawn_from));
+  const float sense = (dot(from, drawn_from) < 0.f) ? -1.f : 1.f;
+#else
+  picture = uint(RtSpritePicture(0.f, from));
+  const float sense = 1.f;
+#endif
+  return float2(-from.y, from.x) * (sense * RtSpriteWidth(picture, deeper) / (RtSpriteBox(deeper) * sqrt(flat)));
 }
 
 // Where a ray (`direction` its way in the world, `origin` and `way` it in the box's space, which keeps t) meets the card in a box: `at` -1 to 1
 // to the right and up. DXR asks no distance of a box's hit, so this does.
-bool CardMet(float3x4 object_to_world, float3 direction, float3 origin, float3 way, float t_min, float t_max, out float2 at, out float t) {
+bool CardMet(float3x4 object_to_world, uint turn, float3 direction, float3 origin, float3 way, float t_min, float t_max, out float2 at, out float t,
+             out uint picture) {
   at = 0.f;
   t = 0.f;
-  const float2 side = CardSide(object_to_world, direction);
+  const float2 side = CardSide(object_to_world, turn, direction, picture);
   if (all(side == 0.f)) return false;
   t = -dot(origin.xz, way.xz) / dot(way.xz, way.xz);
-  at = float2(dot(origin.xz, side), origin.y + way.y * t);
+  at = float2(dot(origin.xz, side) / dot(side, side), origin.y + way.y * t);
   return all(abs(at) < 1.f) && t >= t_min && t <= t_max;
 }
 
-uint CardName(uint record_index, uint number) { return records[record_index].x + 6u * number; }
-// Whether a triangle of the sun's own cards (smoke_scene) is of the card the ray starts on: the two of a card share its six words.
+// Whether a triangle of the sun's own cards (smoke_scene) is of the card the ray starts on: the two of a card share its six corners.
 bool OfStartCard(uint record_index, uint primitive) {
 #if defined(MUTANT_SUN_CARD_OWN)
   return false;  // tests only
 #else
-  return start_card != NO_CARD && records[record_index].x + 3u * primitive - start_card < 6u;
+  return start_card != NO_CARD && CardName(record_index, 0u) + 3u * primitive - start_card < 6u;
 #endif
 }
 
-// Whether the picture is solid at the card's `at`. The six words of a card: corners A (-, -), B (-, +), C (+, +), then A C D.
-bool CardPasses(uint record_index, uint card, float2 at) {
+// Whether `picture` is solid at the card's `at`. The atlas holds a man's eight one after the other to the left, on over its edge a picture higher at
+// the other end [REF: the game's own vertex shader], and the corners the one the sun sees; 0.98 and 0.99 of each are the card's [REF: the same].
+bool CardPasses(uint record_index, uint card, uint turn, uint picture, float2 at) {
   const uint4 record = records[record_index];
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
-  const float2 low_left = UnpackUv(uv_pool[card]);
-  const float2 high_left = UnpackUv(uv_pool[card + 1u]);
-  const float2 high_right = UnpackUv(uv_pool[card + 2u]);
-  return AlphaPassesAt(record, 0.5f * (low_left + high_right + at.x * (high_right - high_left) + at.y * (high_left - low_left)));
+  const float2 cell = UnpackUv(CornerWord(card + CARD_CELL));
+  float2 low_left = UnpackUv(CornerWord(card));
+  low_left.x += (float((turn >> 26) & 7u) - float(picture)) * cell.x;
+  const float row = (low_left.x < -0.48f * cell.x) ? 1.f : ((low_left.x > 1.f - 0.48f * cell.x) ? -1.f : 0.f);
+  low_left += float2(row, -row * cell.y);
+  return AlphaPassesAt(record, low_left + float2(0.5f + 0.5f * at.x, -0.5f - 0.5f * at.y) * cell * float2(0.98f, 0.99f));
+}
+// The same of a triangle of the sun's own cards (smoke_scene): a flat soldier's by its corners A and C alone, a far tree's by its three.
+bool SunCardPasses(uint record_index, uint primitive, float2 barycentrics) {
+  const uint4 record = records[record_index];
+  if (((record.z >> 16) & RECORD_STANDING_CARDS) != RECORD_STANDING_CARDS) return AlphaPasses(record_index, primitive, barycentrics);
+  const uint card = CardName(record_index, primitive >> 1u);
+  const float both = barycentrics.x + barycentrics.y;
+  return AlphaPassesAt(record, lerp(UnpackUv(CornerWord(card)), UnpackUv(CornerWord(card + 2u)),
+                                    ((primitive & 1u) == 0u) ? float2(barycentrics.y, both) : float2(both, barycentrics.x)));
 }
 
 // The end of the next rays: a kept point. A card's is known by its stored normal, always level: the ray that found it turned the card, so
 // a ray from elsewhere would meet the soldier just before his own point. That the end's own primitive does not count is NVIDIA's rule [NV:
 // "Solving Self-Intersection Artifacts in DirectX Raytracing", connection rays: by its identifier]. [OURS OP-465: which card it is: the one that,
-// turned to that normal, holds the point within 5 cm; the reservoirs keep no identifier.]
+// turned to that normal, with the picture he has on that side, holds the point within 5 cm; the reservoirs keep no identifier.]
 void EndOn(float3 place, float3 normal) {
   end_place = place;
   end_normal = normal;
@@ -559,14 +596,15 @@ void EndOn(float3 place, float3 normal) {
 // Whether a path's first hit keeps its normal where the screen or a cache answers its light: the Light Bounce's (`bounce`), and a flat soldier's
 // in the reflections too, for EndOn knows him by it alone. `start_card` is the hit's by now.
 bool KeepsHitNormal(bool bounce) { return bounce || start_card != NO_CARD; }
-bool CardHoldsEnd(float3x4 object_to_world, float3x4 world_to_object) {
+bool CardHoldsEnd(float3x4 object_to_world, float3x4 world_to_object, uint turn) {
 #if defined(MUTANT_CARD_END_RULE_OFF)
   return false;  // tests only
 #else
   const float3 place = mul(world_to_object, float4(end_place, 1.f));
-  const float2 normal = normalize(mul((float3x3)world_to_object, float3(end_normal.x, 0.f, end_normal.z)).xz);
-  const float half_width = length(float2(object_to_world[0].x, object_to_world[2].x));
-  return abs(dot(place.xz, normal)) * half_width <= 0.05f && abs(dot(place.xz, float2(normal.y, -normal.x))) < 1.f && abs(place.y) < 1.f;
+  uint picture;
+  const float2 side = CardSide(object_to_world, turn, -end_normal, picture);
+  const float half_box = length(float2(object_to_world[0].x, object_to_world[2].x));
+  return abs(dot(place.xz, normalize(float2(side.y, -side.x)))) * half_box <= 0.05f && abs(dot(place.xz, side)) < dot(side, side) && abs(place.y) < 1.f;
 #endif
 }
 
@@ -575,13 +613,15 @@ bool CardHoldsEnd(float3x4 object_to_world, float3x4 world_to_object) {
   if ((query).CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE) {                                                                       \
     float2 card_at;                                                                                                                      \
     float card_t;                                                                                                                        \
+    uint card_picture;                                                                                                                   \
     const uint card_record = (query).CandidateInstanceID();                                                                              \
     const uint card_name = CardName(card_record, (query).CandidateInstanceContributionToHitGroupIndex());                                \
+    const uint card_turn = CornerWord(card_name + CARD_TURN);                                                                            \
     if (card_name != start_card                                                                                                          \
-        && CardMet((query).CandidateObjectToWorld3x4(), (query).WorldRayDirection(), (query).CandidateObjectRayOrigin(),                 \
-                   (query).CandidateObjectRayDirection(), (query).RayTMin(), (query).CommittedRayT(), card_at, card_t)                   \
-        && !(ends_on_card && CardHoldsEnd((query).CandidateObjectToWorld3x4(), (query).CandidateWorldToObject3x4()))                     \
-        && CardPasses(card_record, card_name, card_at)) {                                                                                \
+        && CardMet((query).CandidateObjectToWorld3x4(), card_turn, (query).WorldRayDirection(), (query).CandidateObjectRayOrigin(),      \
+                   (query).CandidateObjectRayDirection(), (query).RayTMin(), (query).CommittedRayT(), card_at, card_t, card_picture)     \
+        && !(ends_on_card && CardHoldsEnd((query).CandidateObjectToWorld3x4(), (query).CandidateWorldToObject3x4(), card_turn))          \
+        && CardPasses(card_record, card_name, card_turn, card_picture, card_at)) {                                                       \
       (query).CommitProceduralPrimitiveHit(card_t);                                                                                      \
     }                                                                                                                                    \
     continue;                                                                                                                            \
@@ -728,7 +768,8 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
         }
       }
     } else if (!OfStartCard(query.CandidateInstanceID() + query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex())
-               && (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query))) {
+               && (++cards > MAX_CANDIDATES
+                   || SunCardPasses(query.CandidateInstanceID() + query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))) {
       // A sprite soldier or far tree with it (RT_SUN_ONLY) blocks where its alpha test passes.
       query.CommitNonOpaqueTriangleHit();
       if (!nearest || cards > MAX_CANDIDATES) query.Abort();
@@ -763,8 +804,11 @@ bool SunCardsBlock(float3 origin, float3 direction, float range) {
   query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
   uint cards = 0u;
   while (query.Proceed()) {
-    if (OfStartCard(query.CandidateInstanceID() + query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex())) continue;
-    if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
+    const uint record_index = query.CandidateInstanceID() + query.CandidateGeometryIndex();
+    if (OfStartCard(record_index, query.CandidatePrimitiveIndex())) continue;
+    if (++cards > MAX_CANDIDATES || SunCardPasses(record_index, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics())) {
+      query.CommitNonOpaqueTriangleHit();
+    }
   }
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -1140,9 +1184,10 @@ struct CardAttributes {
   if (hit.status == COMMITTED_PROCEDURAL_PRIMITIVE_HIT) {       \
     const uint card_number = query.CommittedInstanceContributionToHitGroupIndex(); \
     float card_t;                                               \
-    CardMet(hit.object_to_world, query.WorldRayDirection(), query.CommittedObjectRayOrigin(), query.CommittedObjectRayDirection(), 0.f, 0.f, \
-            hit.barycentrics, card_t);                          \
+    uint card_picture;                                          \
     hit.card = CardName(hit.instance_id, card_number);          \
+    CardMet(hit.object_to_world, CornerWord(hit.card + CARD_TURN), query.WorldRayDirection(), query.CommittedObjectRayOrigin(), \
+            query.CommittedObjectRayDirection(), 0.f, 0.f, hit.barycentrics, card_t, card_picture); \
     hit.primitive_index = 2u * card_number;                     \
   } else {                                                      \
     hit.card = NO_CARD;                                         \
@@ -1348,7 +1393,8 @@ struct SurfacePoint {
 SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentrics, float3x4 object_to_world, float3 direction, uint card = NO_CARD) {
   SurfacePoint surface_point;
   if (card != NO_CARD) {
-    const float2 side = CardSide(object_to_world, direction);
+    uint picture;
+    const float2 side = CardSide(object_to_world, CornerWord(card + CARD_TURN), direction, picture);
     surface_point.position = mul(object_to_world, float4(side.x * barycentrics.x, barycentrics.y, side.y * barycentrics.x, 1.f));
     const float3 half_sizes = mul(abs((float3x3)object_to_world), float3(1.f, 1.f, 1.f));
     surface_point.error_scale = max(abs(surface_point.position.x), max(abs(surface_point.position.y), abs(surface_point.position.z)))
