@@ -546,7 +546,8 @@ static bool SavedLevels() {
       game.Set(UPDATES, 2.f);
       Save();
     }
-    for (const char* key : {page::LEVEL_KEY, page::LEVEL_TABLE_KEY}) Forget(key);
+    // (Such a build has no Torch Light Quality either.)
+    for (const char* key : {page::LEVEL_KEY, page::LEVEL_TABLE_KEY, TORCHES}) Forget(key);
     if (!named) Forget(UPDATES);
     const Game game(NVIDIA);
     page::RunLevelRule();

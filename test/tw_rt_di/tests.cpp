@@ -2554,8 +2554,8 @@ int main(int argc, char** argv) {
           double squares = 0.0;
           for (uint32_t block = 0; block < BLOCKS; ++block) {
             const Float4& part = found->sums[(size_t{block} * MEASURED) + pixel];
-            light_blocks[block] += part[0] / double{arm.block_frames};
-            history_blocks[block] += part[3] / double{arm.block_frames} / MEASURED;
+            light_blocks[block] += part[0] / static_cast<double>(arm.block_frames);
+            history_blocks[block] += part[3] / static_cast<double>(arm.block_frames) / MEASURED;
             sum += part[0];
             squares += part[1];
           }
