@@ -10203,10 +10203,13 @@ class RtScene12 {
           // holds none, though the weights count it as if it could, so the sky would come in over 14 frames to its half. The torches'
           // form the same (Real or Game's Look, one a frame; a frame without a torch keeps the last one's).
 #if defined(RENODX_RECORDER)
-          // RENODX_TW_TEST_PT_KEEP_SKY=1 (tests only, a planted fault): the chain goes on over that change.
+          // RENODX_TW_TEST_PT_KEEP_SKY=1, RENODX_TW_TEST_PT_KEEP_SHINE=1 (tests only, planted faults): the chain goes on over that change,
+          // or over the shine's.
           static const bool keep_sky = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_KEEP_SKY", nullptr, 0) != 0;
+          static const bool keep_shine = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_KEEP_SHINE", nullptr, 0) != 0;
 #else
           constexpr bool keep_sky = false;
+          constexpr bool keep_shine = false;
 #endif
           bool torches_real = pt_torches_real_;
           if (light_count != 0 && version >= 32) {
@@ -10218,7 +10221,7 @@ class RtScene12 {
           pt_frame.sky_unread = !sky_written;
           pt_frame.psr = lobes_sent && pt_psr_[0];
           pt_frame.shine_whole = lobes_sent && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0;
-          pt_frame.history = torches_same && pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_ && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
+          pt_frame.history = torches_same && (keep_shine || (pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_)) && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
 #if defined(RENODX_PT_REUSE_TESTS)
           pt_frame.history = pt_frame.history && pt_bodies == pt_bodies_;  // the kept paths' words are the other form's
