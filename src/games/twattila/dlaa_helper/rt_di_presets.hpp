@@ -93,7 +93,13 @@ struct DiPreset {
   bool reuse_final_ray;
   uint32_t final_ray_max_age;
   float final_ray_max_distance;
-  bool drop_blocked_light;  // only right if every ray sees the same things (with leaves in the final ray alone: -76 %)
+  // Only right if every ray sees the same things, every reused pixel is asked with a ray and no old answer is kept. Medium breaks it:
+  // darker beside shadows and under leaves, which NVIDIA accepts (RTXDI Doc/NoiseAndBias.md:47, :59).
+  bool drop_blocked_light;
+
+  // How much each light changed goes to the denoiser (rt_di_gradient.hlsl; NVIDIA's NRD alone, Ray Reconstruction takes none
+  // [NV: FullSample SceneRenderer.cpp:1530-1531]).
+  bool change_for_denoiser;
 };
 
 // With the sun or the sky in the list: a ray at every reused pixel, the final ray always new.
@@ -132,6 +138,7 @@ inline constexpr DiPreset FULLSAMPLE_UNBIASED = {
     .final_ray_max_age = 4,                        // LIB:96, not read without the reuse
     .final_ray_max_distance = 16.f,                // LIB:97, as above
     .drop_blocked_light = false,                   // UI:253: FullSample's one switch for both ("Discard Invisible Samples", UI:928)
+    .change_for_denoiser = true,                   // UI:265
 };
 
 // A request without the sun and the sky in its list (TorchPreset): FULLSAMPLE_UNBIASED without their tries, with the neighbours' boost
@@ -171,6 +178,7 @@ inline constexpr DiPreset TORCHES_ONLY = {
     .final_ray_max_age = 4,                        // LIB:96, not read without the reuse
     .final_ray_max_distance = 16.f,                // LIB:97, as above
     .drop_blocked_light = false,                   // UI:253: FullSample's one switch for both ("Discard Invisible Samples", UI:928)
+    .change_for_denoiser = true,                   // UI:265
 };
 
 // `preset` while the sky is no light of the memory: its try and the surface ray's, which only the sky pays for (step A4), are 0,
@@ -217,6 +225,7 @@ inline constexpr DiPreset FULLSAMPLE_MEDIUM = {
     .final_ray_max_age = 4,                        // LIB:96
     .final_ray_max_distance = 16.f,                // LIB:97
     .drop_blocked_light = true,                    // UI:228
+    .change_for_denoiser = true,                   // UI:240
 };
 
 inline constexpr DiPreset FULLSAMPLE_ULTRA = {
@@ -254,12 +263,14 @@ inline constexpr DiPreset FULLSAMPLE_ULTRA = {
     .final_ray_max_age = 4,                        // LIB:96, not read without the reuse
     .final_ray_max_distance = 16.f,                // LIB:97, as above
     .drop_blocked_light = false,                   // UI:279
+    .change_for_denoiser = true,                   // UI:291
 };
 
-// Torch Light Quality (dlaa_bridge.h RT_DI_TORCH_QUALITY_SHIFT). Two of FullSample's presets are not in it yet: Fast (1: half of the
-// pixels a frame) and Medium (2: it throws blocked light out, drop_blocked_light).
+// Torch Light Quality (dlaa_bridge.h RT_DI_TORCH_QUALITY_SHIFT). FullSample's Fast is not in it yet (1).
 enum class TorchQuality : uint32_t {
   OWN = 0,  // TORCHES_ONLY
+  // Never with the sun in the memory: rt_di_shade.hlsl leaves the sun's final ray to StoreSun, so its pick would pass for an asked one.
+  MEDIUM = 2,
   UNBIASED = 3,
   ULTRA = 4,
 };
@@ -268,13 +279,19 @@ enum class TorchQuality : uint32_t {
 // torches, and the cells hold them all. Unbiased still tries 8 evenly from the whole list, as FullSample does (UI:246-247).
 constexpr DiPreset TorchPreset(TorchQuality quality, bool from_cells) {
   DiPreset preset = TORCHES_ONLY;
-  if (quality == TorchQuality::UNBIASED) {
+  if (quality == TorchQuality::MEDIUM) {
+    preset = WithoutSky(FULLSAMPLE_MEDIUM);  // 8 tries either way (UI:223-225)
+  } else if (quality == TorchQuality::UNBIASED) {
     preset = WithoutSky(FULLSAMPLE_UNBIASED);
   } else if (quality == TorchQuality::ULTRA) {
     preset = WithoutSky(FULLSAMPLE_ULTRA);  // 16 tries either way (UI:274-275)
   }
   preset.sun_tries = 0;
-  preset.torch_pick = ((from_cells && quality != TorchQuality::UNBIASED) ? TorchPick::CELLS : TorchPick::EVEN);
+  if (!from_cells) {
+    preset.torch_pick = TorchPick::EVEN;  // a tile's list has neither cells nor power tiles
+  } else if (preset.torch_pick == TorchPick::EVEN && quality != TorchQuality::UNBIASED) {
+    preset.torch_pick = TorchPick::CELLS;  // the torches' own set
+  }
   return preset;
 }
 
@@ -315,6 +332,7 @@ inline constexpr DiPreset INTRO_STEP_8 = {
     .final_ray_max_age = 4,                          // PIN:114, not read without the reuse
     .final_ray_max_distance = 16.f,                  // PIN:115, as above
     .drop_blocked_light = true,                      // its own code, IntroReSTIRDI_Final.hlsl:96
+    .change_for_denoiser = false,                    // it has no such pass
 };
 
 // The scene that the ray from last frame's pixel asks.

@@ -103,7 +103,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   float kept_weight = 0.f;
 #endif
   if (RAB_IsSurfaceValid(surface)) {
-    const RTXDI_DIReservoir reservoir = RTXDI_LoadDIReservoir(DiReservoirParameters(), id.xy, DI_SHADE_ARRAY);
+    RTXDI_DIReservoir reservoir = RTXDI_LoadDIReservoir(DiReservoirParameters(), id.xy, DI_SHADE_ARRAY);
     if (RTXDI_IsValidDIReservoir(reservoir)) {
       const RAB_LightInfo picked = RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false);
       const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(picked, surface, RTXDI_GetDIReservoirSampleUV(reservoir));
@@ -112,8 +112,30 @@ void main(uint3 id : SV_DispatchThreadID) {
       kept = light_sample;
       kept_weight = weight;
 #endif
-      if (light_sample.light != RTXDI_InvalidLightIndex && light_sample.light != SUN_LIGHT && weight > 0.f
-          && RAB_GetConservativeVisibility(surface, light_sample)) {
+      // The final ray's answer, a new one or the one that the reservoir holds [NV: RTXDI FullSample ShadingHelpers.hlsli:75-100]. The
+      // smoke and the fog stand outside it: theirs are this frame's.
+      float3 arrives = 0.f;
+      bool kept_answer = false;
+      if (light_sample.light != RTXDI_InvalidLightIndex && light_sample.light != SUN_LIGHT && weight > 0.f) {
+        const bool keeps = di_settings.shadingParams.reuseFinalVisibility != 0u;
+        const bool drops = di_settings.temporalResamplingParams.enableVisibilityShortcut != 0u;  // her one switch [NV: ShadeSamples.hlsl:63-64]
+        if (keeps) {
+          RTXDI_VisibilityReuseParameters limits;
+          limits.maxAge = di_settings.shadingParams.finalVisibilityMaxAge;
+          limits.maxDistance = di_settings.shadingParams.finalVisibilityMaxDistance;
+          kept_answer = RTXDI_GetDIReservoirVisibility(reservoir, limits, arrives);
+        }
+        if (!kept_answer) {
+          arrives = (RAB_GetConservativeVisibility(surface, light_sample) ? 1.f : 0.f);  // this build's is the exact ray (DiVisible)
+          // Stored only by the sets that read it, where hers all store it: rt_d3d12.hpp di_answers_kept_ starts their history anew
+          // after the others'.
+          if (keeps || drops) {
+            RTXDI_StoreVisibilityInDIReservoir(reservoir, arrives, drops);
+            RTXDI_StoreDIReservoir(reservoir, DiReservoirParameters(), id.xy, DI_SHADE_ARRAY);
+          }
+        }
+      }
+      if (arrives.x > 0.f) {
         // Before the lobes' cut [NV: dxvk-remix integrator_direct.slangh:234, :556-559]; the sun's share (kept_weight, StoreSun) has
         // its own smoke ray.
         weight *= TorchSmokeLeft(surface.origin, light_sample.position, uint4(id.xy, frame, DIM_SMOKE_TORCH));
@@ -123,6 +145,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(DI_PAIR)
         DiPairLight(surface.texel, surface.position, light_sample.light, false, light_sample.position, reaching, sun[uint2(1, 0)].xyz, matte.rgb, shine.rgb,
                     brightness);
+        // rt_di_gradient.hlsl asks its picks' rays anew: none whose answer is an old one [NV: ShadeSamples.hlsl:76-78].
+        if (kept_answer) {
+          brightness = 0.f;
+        }
         matte.w = shine.w = distance(surface.position, light_sample.position);
 #else
         if (torch.real) {

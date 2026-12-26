@@ -41,6 +41,12 @@ struct DiFrame {
 static_assert(HISTORY_F20.depth_over_cosine == HISTORY_F20.drop_turned && HISTORY_F4.depth_over_cosine == HISTORY_F4.drop_turned
               && HISTORY_R.depth_over_cosine == HISTORY_R.drop_turned);
 
+// NVIDIA's one switch for both ("Discard Invisible Samples", UI:928): rt_di_shade.hlsl reads the block's one field.
+static_assert(TORCHES_ONLY.drop_blocked_light == TORCHES_ONLY.skip_fresh_history_ray
+              && FULLSAMPLE_MEDIUM.drop_blocked_light == FULLSAMPLE_MEDIUM.skip_fresh_history_ray
+              && FULLSAMPLE_UNBIASED.drop_blocked_light == FULLSAMPLE_UNBIASED.skip_fresh_history_ray
+              && FULLSAMPLE_ULTRA.drop_blocked_light == FULLSAMPLE_ULTRA.skip_fresh_history_ray);
+
 [[nodiscard]] constexpr uint32_t DiHistoryFlags(const DiHistoryForm& form) {
   return ((form.scene == HistoryScene::LAST_FRAME) ? DI_LAST_SCENE : 0u) | (form.drop_turned ? DI_HISTORY_REMIX : 0u);
 }

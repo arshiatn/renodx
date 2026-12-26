@@ -42,7 +42,7 @@ OURS = {"torch_tries": "initial.numLocalLightSamples", "torch_pick": "initial.lo
         "neighbour_material_test": "spatial.enableMaterialSimilarityTest", "leave_out_naive_samples": "spatial.discountNaiveSamples",
         "neighbour_table": "spatial.neighborOffsetSamplingMode", "flicker_filter": "filter", "final_ray": "shading.enableFinalVisibility", "reuse_final_ray": "shading.reuseFinalVisibility",
         "final_ray_max_age": "shading.finalVisibilityMaxAge", "final_ray_max_distance": "shading.finalVisibilityMaxDistance",
-        "drop_blocked_light": "drop"}
+        "drop_blocked_light": "drop", "change_for_denoiser": "gradients"}
 
 
 def number(text, known=None):
@@ -110,6 +110,7 @@ def full_sample(sample, library, preset):
     values["triangles"] = 0.0  # one list of local lights, triangles among them
     assert "Discard Invisible Samples\", (bool*)&m_ui.restirDI.temporalResamplingParams.enableVisibilityShortcut" in text
     values["drop"] = values["temporal.enableVisibilityShortcut"]
+    values["gradients"] = number(re.search(r"\blightingSettings\.enableGradients = (\w+);", body).group(1))
     return finish(values)
 
 
@@ -147,6 +148,7 @@ def intro_sample(rtxpt, library):
     # The two-argument call fills the table without quadrants (RtxdiUtils.cpp:155-160).
     assert "rtxdi::FillNeighborOffsetBuffer(offsets.data(), kIntroReSTIRNeighborOffsetCount);" in text
     values["spatial.neighborOffsetSamplingMode"] = 0.0
+    values["gradients"] = float(any("gradient" in file.read_text().lower() for file in shaders.glob("IntroReSTIRDI_*")))  # no such pass
     return finish(values)
 
 

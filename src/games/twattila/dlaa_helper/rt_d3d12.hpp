@@ -12070,7 +12070,7 @@ class RtScene12 {
 #endif
           const std::array<uint32_t, 2> grid = {(decided.size[0] + 2) / 3, (decided.size[1] + 2) / 3};  // rt_di_confidence.hlsli GRADIENT_BLOCK
           const bool last_known = pair_confidence_.luminance[0] && (decided.di_pass[2] & 1u) != 0 && pair_.luminance_frame + 1 == decided.frame
-                                  && pair_.cleaned_frame + 1 == decided.frame && arm != L'0';
+                                  && pair_.cleaned_frame + 1 == decided.frame && decided.change_for_denoiser && arm != L'0';
           if (last_known && pair_confidence_.grid != grid && WaitFor(own_value_)) {
             // Exactly the blocks' size, for NRD reads them over their whole width. Their views change once the GPU is past the lists that
             // read the old ones'.
@@ -12216,6 +12216,7 @@ class RtScene12 {
       // The next trace's DI history (RTXDI's passes ran), and its AO and lights' history (H2's copy made).
       if (passes && decided.neeat == nullptr) {
         di_frame_ = decided.frame;
+        di_answers_kept_ = decided.answers_kept;
         di_trace_size_ = decided.size;
       }
       if (decided.copy_positions) {
@@ -24919,6 +24920,11 @@ class RtScene12 {
       const DiPreset di_preset = di_sun ? WithoutSky(FULLSAMPLE_UNBIASED) : TorchPreset(torch_quality, false);
       constexpr const char* torch_list = "the tiles' lists";
 #endif
+      // A set that reads the final rays' answers begins its history anew behind one that did not store them: a pick without one reads
+      // "blocked", a few dark frames [NV: FullSample stores them with every preset, ShadingHelpers.hlsli:93-96].
+      if (di_preset.reuse_final_ray && !di_answers_kept_) {
+        di_history = false;
+      }
       D3D12_GPU_VIRTUAL_ADDRESS last_scene = (last_scene_valid_ ? scene_sets_[1 - scene_turn_].tlas->GetGPUVirtualAddress() : 0);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       if (last_scene != 0) {
@@ -24965,6 +24971,8 @@ class RtScene12 {
                    .copy_positions = positions_to_di,
                    .sun = di_sun,
                    .last_scene = last_scene,
+                   .answers_kept = di_preset.reuse_final_ray,
+                   .change_for_denoiser = di_preset.change_for_denoiser,
                    .nrd = di_nrd_asked,
                    .view = {.view_projection = EyeRows(shared.rt_view_projection),
                             .drawn_jitter = DrawnJitterOf(shared),
@@ -30824,6 +30832,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> sun_share_;
   ComPtr<ID3D12Resource> sun_share_tint_;
   uint32_t di_frame_ = UINT32_MAX;  // the last DI request that ran the passes (the next trace's DI history)
+  bool di_answers_kept_ = false;    // its reservoirs hold their final rays' answers (DiPreset::reuse_final_ray)
 #if defined(RENODX_RECORDER)
   uint32_t di_array_turn_ = 0;  // how far a play's frame shift turned the reservoirs' arrays from the frame number's (RestoreObjects)
 #endif
@@ -30850,6 +30859,8 @@ class RtScene12 {
     bool copy_positions = false;  // H2: its positions' copy over the last ones, and ambient_frame_, are Di's
     bool sun = false;             // every surface pixel has a memory for the sun (RT_DI_SUN)
     D3D12_GPU_VIRTUAL_ADDRESS last_scene = 0;  // the last trace's top level for the temporal pass (0: this frame's scene)
+    bool answers_kept = false;         // its set's DiPreset::reuse_final_ray
+    bool change_for_denoiser = false;  // its set's
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
     bool nrd = false;  // RT_DI_NRD: every surface pixel has a memory, and the pair takes the light
     PairView view;     // the trace's own, for the pair: a DI request writes neither camera nor jitter
@@ -31314,6 +31325,7 @@ class RtScene12 {
 #endif
 #if defined(RENODX_RTXDI_DI)
     uint32_t di_frame = UINT32_MAX;
+    bool di_answers_kept = false;
     uint32_t listed_frame = UINT32_MAX;
     uint32_t listed_half = 0;
     std::vector<LightPlace> listed_places;
@@ -31352,6 +31364,7 @@ class RtScene12 {
     objects.room_requests = room_requests_;
 #if defined(RENODX_RTXDI_DI)
     objects.di_frame = di_frame_;
+    objects.di_answers_kept = di_answers_kept_;
     objects.listed_frame = listed_frame_;
     objects.listed_half = listed_half_;
     objects.listed_places = listed_places_;
@@ -31423,6 +31436,7 @@ class RtScene12 {
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);
+    di_answers_kept_ = objects.di_answers_kept;
     listed_frame_ = shifted(objects.listed_frame);
     listed_half_ = objects.listed_half;
     listed_places_ = objects.listed_places;
