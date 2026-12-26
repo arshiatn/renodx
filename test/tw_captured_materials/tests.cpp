@@ -729,6 +729,7 @@ int main(int argc, char** arguments) {
     }
     uint32_t most = 0;
     uint32_t last = 0;
+    std::array<uint32_t, 16> materials = {};  // the first draw's with each pair of address modes
     for (uint32_t index = 0; index <= bridge_api::RT_MATERIALS; ++index) {
       static Look look;
       if (index % samplers.size() == 0) {
@@ -741,9 +742,19 @@ int main(int argc, char** arguments) {
       REQUIRE(taken.number != 0);
       most = std::max(most, taken.material);
       last = taken.material;
+      if (index < materials.size()) {
+        materials[index] = taken.material;
+      }
     }
     const auto records = surfaces.Request().materials;
     std::printf("  %zu records, the last draw's %u\n", records.size(), last);
+    // As the helper's sampler heap has them: U's mode in the low two bits, D3D's number less one.
+    bool own_modes = true;
+    for (uint32_t index = 0; index < materials.size(); ++index) {
+      const uint32_t pair = (static_cast<uint32_t>(MODES[index % 4]) - 1) | ((static_cast<uint32_t>(MODES[index / 4]) - 1) << 2);
+      own_modes = own_modes && ((records[materials[index]].textures[MATERIAL_MAP_DIFFUSE] >> MATERIAL_ADDRESS_SHIFT) & (MATERIAL_SAMPLERS - 1)) == pair;
+    }
+    Bar("a material says its sampler's own modes, U's and V's", own_modes);
     Bar("the table is full", records.size() == bridge_api::RT_MATERIALS && most == bridge_api::RT_MATERIALS - 1);
     Bar("a draw after that has record 0: the floor in a hit's colour without textures", last == 0 && records[0].form == MATERIAL_KIND_FLOOR && records[0].textures[MATERIAL_MAP_DIFFUSE] == 0xFFFFu);
     context->ClearState();
