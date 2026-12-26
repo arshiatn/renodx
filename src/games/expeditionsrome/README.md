@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: with the game's FXAA at one of its higher qualities the whole picture ended at Paper White in HDR. Any other pass of the
+  game behind the tone mapper keeps the bright light now, too. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Screen-Space Shadows, the Light Bounce (GT-VBGI),
   Auto Thickness, Texture LOD Bias on All Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, and Ray-Traced Shadow
   Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
@@ -87,7 +89,7 @@ Like SDR on a 2.2 display, the sRGB output is decoded with gamma 2.2.
 | `fog07_0xCDCA640F`, `fog08_0xBCD37CAF` | Height fog + volumetric fog composite (`fog08`: directional in-scattering variant). **Volumetric Fog (experimental)** slider, HDR only: scales the volumetric fog's density, transmittance^x and its in-scatter by the matching Beer-Lambert ratio; 0 removes it, height fog stays. Fog on translucent materials (particles, glass) is in their own shaders and stays; the fog's cost stays too (Engine.ini `r.VolumetricFog=0` is the cheaper off). |
 | `cutscene00_0xEDD3DA15` | Slate material for cutscene images. Stays SDR (no inverse tonemap), shown at Paper White instead of UI brightness. |
 | `outline00_0x4DF6E0CF`, `outline01_0x84B3F0E5` | Stock outline/depth/stencil math; signed HDR color is preserved instead of clipped at zero. `outline01` is the same material with scene-texture UVs clamped to the view rect (render size differing from the buffer, e.g. below 100% render scale); found in the 2026-10-02 dump. |
-| FXAA `0x8533AF0C`, copies `0x75751BBD` / `0xE6551133` | Stock; they only switch their render target to the FP16 clone. |
+| FXAA `0x8533AF0C`, `0xEB9439E9`, `0x93D6EB9C`, `0xB8015D48`, copies `0x75751BBD` / `0xE6551133` | Stock; they only switch their render target to the FP16 clone. |
 
 Post-tonemap targets (B8G8R8A8 / R8G8B8A8 / R10G10B10A2 at back-buffer aspect)
 use hot-swap FP16 clones. Only targets written by the passes above switch to
