@@ -7,6 +7,7 @@
 #            root signature of its own, so make_ahead can not name its programs): no request waits for it;
 #   WORKER   in a table of UnifiedKernel alone: a worker makes it (TakePipelines), the hybrid runs meanwhile;
 #   LAB      used under the lab builds' defines alone;
+#   UNASKED  named in make_ahead alone (or beside it under the lab builds' defines): red, the player pays its making and its memory for nothing;
 #   REQUEST  anything else: red, but for ALLOWED.
 # And no request makes one past MakePso: only MakePso takes what was made ahead and says so where it was not ("A program was made
 # inside a request", what tw_late_sun case=ahead reads).
@@ -94,7 +95,7 @@ def programs(text):
     for name, places in sorted(uses.items()):
         rest = [i for i in places if not in_lab(conditions[i])]
         if any(i in ahead or i in balanced for i in rest):
-            found[name] = ('AHEAD', places)
+            found[name] = ('AHEAD' if any(i not in ahead for i in rest) else 'UNASKED', places)
         elif not rest:
             found[name] = ('LAB', places)
         elif all(i in initialize or any(i in start for start in starts) for i in rest):
@@ -114,7 +115,8 @@ def missing(found):
 
 
 def denoisers_missing(text):
-    """NRD's denoisers that EnsureNrd is asked for, each with its finishing pass (nrd_programs_'s key), and make_ahead does not name so."""
+    """NRD's denoisers that EnsureNrd is asked for, each with its finishing pass (nrd_programs_'s key), and make_ahead does not name so; and those
+    it names that nobody asks for."""
     lines, conditions = code_lines(text)
     ahead = block(lines, r'const auto make_ahead = \[&\] \{', '    };')
     named = {pair for i in ahead if not in_lab(conditions[i]) for pair in re.findall(r'\{nrd::Denoiser::(\w+), (RT_NRD_FINISH_\w+)\}', lines[i])}
@@ -135,7 +137,7 @@ def denoisers_missing(text):
             asked.add((denoiser.group(1), finish.group(0)))
     if len(asked) < 7:
         changed()
-    return sorted(asked - named)
+    return sorted(asked - named), sorted(named - asked)
 
 
 def past_make_pso(text):
@@ -166,9 +168,12 @@ def main():
     red = missing(found)
     for name, places in red.items():
         print(f'BAD {name}: a request asks for it first (line {places[0] + 1}), make_ahead does not name it')
-    denoisers = denoisers_missing(text)
+    denoisers, unasked = denoisers_missing(text)
+    unasked = [name for name, (kind, _) in found.items() if kind == 'UNASKED'] + [' with '.join(pair) for pair in unasked]
     for name, finish in denoisers:
         print(f"BAD NRD's {name} with {finish}: EnsureNrd is asked for it, make_ahead does not make its programs")
+    for name in unasked:
+        print(f'BAD {name}: make_ahead makes it, no request asks for it')
     past = past_make_pso(text)
     for function, line in past:
         print(f'BAD {function}: makes a program itself (line {line + 1}), not by MakePso: what was made ahead is not taken, and nobody is told')
@@ -184,9 +189,17 @@ def main():
     for fault, planted, count in (("NRD's REBLUR_SPECULAR taken out", without, 1), ("NRD's two reflection finishes swapped", swapped, 2),
                                   ("NRD's pair taken out", text.replace(pair, ''), 1), ("NRD's pair with the reflections' finish", text.replace('RT_NRD_FINISH_PAIR},', 'RT_NRD_FINISH_REFLECT},'), 1),
                                   ("NRD's pair in the recorder's build alone", text.replace(pair, pair.replace('RENODX_NRD_PAIR', 'RENODX_RECORDER')), 1)):
-        if not denoisers and len(denoisers_missing(planted)) != count:
+        if not denoisers and len(denoisers_missing(planted)[0]) != count:
             unseen.append(fault)
             print(f'BAD the fault "{fault}" is not found')
+    more = text.replace(pair, pair.replace('REBLUR_DIFFUSE_SPECULAR', 'RELAX_DIFFUSE_SPECULAR') + pair)
+    if not denoisers and not unasked and denoisers_missing(more) != ([], [('RELAX_DIFFUSE_SPECULAR', 'RT_NRD_FINISH_PAIR')]):
+        unseen.append('a denoiser nobody asks for')
+        print('BAD the fault "a denoiser on the list that nobody asks for" is not found')
+    more = text.replace('      add_ahead(RT_NRD_FRONT_PAIR);\n', '      add_ahead(RT_NRD_FRONT_PAIR);\n      add_ahead(RT_NRD_FINISH_BOUNCE_SH_WINDOW);\n')
+    if not unasked and 'RT_NRD_FRONT_PAIR' not in red and programs(more).get('RT_NRD_FINISH_BOUNCE_SH_WINDOW', ('',))[0] != 'UNASKED':
+        unseen.append('a program nobody asks for')
+        print('BAD the fault "a lab build\'s program on the player\'s list" is not found')
     for fault in FAULTS:
         without, count = re.subn(rf'^ +add_(query_)?ahead\({fault}\b.*\n', '', text, flags=re.M)
         if fault not in red and (count != 1 or fault not in missing(programs(without))):
@@ -197,8 +210,10 @@ def main():
         if count != 1 or not {'RT_ENV_FIT', 'RT_ENV_PICTURE_FIT'} <= missing(programs(planted)).keys():
             unseen.append(fault)
             print(f'BAD the fault "{fault}" is not found')
-    print(f'FAIL: {len(red)} programs, {len(denoisers)} denoisers, {len(past)} past MakePso, {len(unseen)} faults not found' if red or denoisers or past or unseen else f'PASS, {len(FAULTS) + len(START_FAULTS) + 6} faults found')
-    return 1 if red or denoisers or past or unseen else 0
+    failed = red or denoisers or unasked or past or unseen
+    print(f'FAIL: {len(red)} programs, {len(denoisers)} denoisers, {len(unasked)} nobody asks for, {len(past)} past MakePso, {len(unseen)} faults not found' if failed
+          else f'PASS, {len(FAULTS) + len(START_FAULTS) + 8} faults found')
+    return 1 if failed else 0
 
 
 sys.exit(main())
