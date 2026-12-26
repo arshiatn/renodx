@@ -64,8 +64,8 @@
 //    colour are what the shader read (its code cut right after that read, the value put out). G = the chain with t51
 //    unbound, Gc = G with c2-c7 = 0, Pb = the chain with t51 = (0, 1) (R32G32_FLOAT).
 //    B0 (bytes, Attila's rows: no other game's add-on has the macro, part 1 has their bytes): Patch the same with and without
-//    the macro; PatchAmbient the same but on the 24 rows of BOUNCES, each another; the 24 of PLAIN_AO (the foliage ones) seen
-//    and the same.
+//    the macro; PatchAmbient the same but on the 24 rows of BOUNCES and the 20 of SKIN_BOUNCES, each another; the other 4 of
+//    PLAIN_AO (the skins without a shadow: their AO is sampled behind the sum with the sky sheen) seen and the same.
 //    B1 |Pb - (Gc + (G - Gc) F)| <= 4 x 2^-23 x (|G| + |Gc|) x F + 2^-24 x (|Lp| + F |L| + |F - 1| |Lc|) per rgb value,
 //    o0's alpha G's bit for bit; ao in BOUNCE_AO on a 1 x 1 AO. The second term (R-2385's blind review b, 12-22, written before
 //    its data; in the bar since 12-22 03:1x, before this test's next run): the game's last step lays its overlay on the light
@@ -85,6 +85,12 @@
 //    max(1, |Gc|), at ao 0.5 to 0.05; C2 (B6) the factor on the environment specular too (Pb + its part (F - 1)); C3 (B3) a load
 //    of the 1 x 1 texture at the pixel: past its texel (0, 0) it reads 0, as t51 unbound; C4 (B5) the AO one texel to the right
 //    (at least a quarter of the values outside).
+//    The skins (SKIN_BOUNCES, R-3343; written before their data, 12-26): the same bars with a = colour (the game squares only the
+//    others', skin has no metalness), drawn with the sky sheen off (G-buffer 3 .x 0), or G - Gc held the sheen too. Skins have no overlay
+//    step: L and Lc are G's and Gc's own draws. B6, C2 (no g_apply_environment_specular) and B7 (no overlay) are left out there. Instead B8,
+//    ao 0.5 to 0.05: the sheen keeps the plain AO (:87): Pb - G with the sheen on is Pb - G with it off, within 4 x 2^-23 x (|G| + |Gc|) x F
+//    of each of the two added, o0's alpha G's bit for bit (a saturated o0: only values whose G's, Pb with it off and the expected value
+//    lie in [0, 0.999], at least a quarter of them so). C5 must FAIL it: the factor on the sheen too (Pb + the sheen's part (F - 1)).
 // 5. R-2591: a skin's shadow once on the whole of the sun's light (bars N\smrb\round_1.md, 12-24, before the data). Attila's 24
 //    deferred skins (PLAIN_AO's list), t49 the same everywhere, two bands, part 3's frames (a) and (c), lighting c11.x 1 and 0. Now: the
 //    row's chain; old: the form before (its own shadow's end; the 4 without a shadow: the lobe's two reads twice).
@@ -871,6 +877,10 @@ constexpr std::array<uint32_t, 24> BOUNCES = {0x4816852C, 0x73310E1D, 0x837C91EB
 constexpr std::array<uint32_t, 24> PLAIN_AO = {0x00D1F51E, 0x085807B8, 0x23E4B7D8, 0x39BCCAB9, 0x592DA747, 0x6202730B, 0x94E77C68, 0xBA04D236,
                                                0xCC911898, 0xD40229F1, 0xD620D623, 0xDF104626, 0x0969A752, 0x0C1E6AE3, 0x1B03A9FA, 0x2E104183,
                                                0x44519729, 0x52252829, 0x8414658A, 0x8D6F220D, 0xB0B816EB, 0xB5D97BD8, 0xB8693711, 0xCE41C3F9};
+// PLAIN_AO without the 4 skins without a shadow.
+constexpr std::array<uint32_t, 20> SKIN_BOUNCES = {0x00D1F51E, 0x085807B8, 0x23E4B7D8, 0x39BCCAB9, 0x6202730B, 0x94E77C68, 0xBA04D236,
+                                                   0xCC911898, 0xD620D623, 0xDF104626, 0x0C1E6AE3, 0x1B03A9FA, 0x2E104183, 0x44519729,
+                                                   0x52252829, 0x8414658A, 0x8D6F220D, 0xB0B816EB, 0xB5D97BD8, 0xCE41C3F9};
 constexpr std::array<float, 5> BOUNCE_AO = {1.f, 0.5f, 0.25f, 0.05f, 0.0005f};
 constexpr UINT BOUNCE_ROW = 960;
 
@@ -967,10 +977,11 @@ struct BounceCount {
 };
 
 // `p` against the bar B1; `ao_offset`: the AO taken that many pixels to the right (C4). `game_ao` / `colour`: what the shader
-// read, its channels at `ao_channels` / `colour_channels`. `lit` / `lit_none`: L and Lc. `fixed_factor`: this factor instead of RTXPT's (the null).
+// read, its channels at `ao_channels` / `colour_channels`. `lit` / `lit_none`: L and Lc. `skin`: the albedo is the colour itself.
+// `fixed_factor`: this factor instead of RTXPT's (the null).
 static BounceCount JudgeBounce(const std::vector<float>& p, const std::vector<float>& g, const std::vector<float>& gc, const std::vector<float>& lit,
                                const std::vector<float>& lit_none, const std::vector<float>& ao, const std::array<uint32_t, 4>& ao_channels, const std::vector<float>& colour,
-                               const std::array<uint32_t, 4>& colour_channels, bool clamped, UINT samples, UINT ao_offset = 0,
+                               const std::array<uint32_t, 4>& colour_channels, bool clamped, bool skin, UINT samples, UINT ao_offset = 0,
                                double fixed_factor = 0.0) {
   BounceCount count;
   if (p.empty() || g.size() != p.size() || gc.size() != p.size() || lit.size() != p.size() || lit_none.size() != p.size() || ao.size() != p.size() || colour.size() != p.size()) {
@@ -981,11 +992,11 @@ static BounceCount JudgeBounce(const std::vector<float>& p, const std::vector<fl
   for (size_t pixel = 0; pixel < p.size(); pixel += 4) {
     if ((pixel / 4 / samples) % W + ao_offset >= W) continue;
     const float occlusion = ao[pixel + size_t{ao_offset} * samples * 4 + ao_channels[0]];
-    const float dielectric = 1.f - colour[pixel + colour_channels[3]];
+    const float dielectric = (skin ? 1.f : (1.f - colour[pixel + colour_channels[3]]));
     count.alpha += (std::bit_cast<uint32_t>(p[pixel + 3]) != std::bit_cast<uint32_t>(g[pixel + 3])) ? 1 : 0;
     for (size_t channel = 0; channel < 3; ++channel) {
       const float raw = colour[pixel + colour_channels[channel]];
-      const float albedo = (raw * raw) * dielectric;
+      const float albedo = (skin ? raw : ((raw * raw) * dielectric));
       const float divisor = (occlusion > 1e-3f) ? (1.f - albedo * (1.f - occlusion)) : 1.f;
       // The shader's mad may round once or twice (D3D11 allows both): the divisor each way, the nearer one judged.
       const float fused = (occlusion > 1e-3f) ? std::fma(-albedo, 1.f - occlusion, 1.f) : 1.f;
@@ -1337,7 +1348,7 @@ int main(int argc, char** argv) {
     device->CreateTexture2D(&kept_desc, &kept_data, &kept_texture);
     device->CreateShaderResourceView(kept_texture.Get(), nullptr, &kept_view);
     const std::array<ComPtr<ID3D11ShaderResourceView>, 2> pictures = {Picture(W, H, 1, false, 77), Picture(W / 2, H / 2, 1, false, 78)};
-    int bad_rows = 0, rows = 0, same_rows = 0, changed_rows = 0, plain_rows = 0;
+    int bad_rows = 0, rows = 0, skin_rows = 0, same_rows = 0, changed_rows = 0, plain_rows = 0;
     std::vector<Drawn> bounces;
     {
       const std::string game = "twattila";
@@ -1351,8 +1362,9 @@ int main(int argc, char** argv) {
         const bool whole = row.shadow.whole_light, on_colour = whole || row.shadow.shadowless;
         const bool patch_same = ambient_patch::Patch(code, false, table.colour_register, false, whole, on_colour, row.shadow.lobe_reads)
                                 == ambient_patch_traced_gi::Patch(code, false, table.colour_register, false, whole, on_colour, row.shadow.lobe_reads);
-        const bool bounce = std::ranges::find(BOUNCES, row.hash) != BOUNCES.end();
-        const bool plain = std::ranges::find(PLAIN_AO, row.hash) != PLAIN_AO.end();
+        const bool skin = std::ranges::find(SKIN_BOUNCES, row.hash) != SKIN_BOUNCES.end();
+        const bool bounce = skin || std::ranges::find(BOUNCES, row.hash) != BOUNCES.end();
+        const bool plain = !skin && std::ranges::find(PLAIN_AO, row.hash) != PLAIN_AO.end();
         const bool changed = now != today.code;
         ++(changed ? changed_rows : same_rows);
         if (bounce) {
@@ -1367,13 +1379,18 @@ int main(int argc, char** argv) {
         }
       }
     }
-    std::printf("B0: %d rows another with the macro (24 wanted), %d the same, of them %d of the 24 with the plain AO\n", changed_rows, same_rows, plain_rows);
-    failures += (changed_rows == static_cast<int>(BOUNCES.size()) && plain_rows == static_cast<int>(PLAIN_AO.size())) ? 0 : 1;
+    constexpr int CHANGED_ROWS = static_cast<int>(BOUNCES.size() + SKIN_BOUNCES.size());
+    constexpr int PLAIN_ROWS = static_cast<int>(PLAIN_AO.size() - SKIN_BOUNCES.size());
+    std::printf("B0: %d rows another with the macro (%d wanted), %d the same, of them %d of the %d with the plain AO\n", changed_rows, CHANGED_ROWS, same_rows,
+                plain_rows, PLAIN_ROWS);
+    failures += (changed_rows == CHANGED_ROWS && plain_rows == PLAIN_ROWS) ? 0 : 1;
     std::ranges::stable_partition(bounces, [](const Drawn& row) { return !row.multisampled; });
     Targets targets;
     for (const Drawn& row : bounces) {
       if (only != nullptr && std::string(only).find(std::format("{:08X}", row.hash)) == std::string::npos) continue;
       ++rows;
+      const bool skin = std::ranges::find(SKIN_BOUNCES, row.hash) != SKIN_BOUNCES.end();
+      skin_rows += skin ? 1 : 0;
       const auto code = ReadBytes(row.path);
       Frame frame;
       std::array<uint32_t, 4> ao_channels = {}, colour_channels = {};
@@ -1391,7 +1408,7 @@ int main(int argc, char** argv) {
         shared_ao_read = Shader(CutAfterRead(shared, frame.ao_slot, &ao_channels));
         shared_colour_read = Shader(CutAfterRead(shared, frame.gbuffer_slots[1], &colour_channels));
         made = ao_read && colour_read && shared_ao_read && shared_colour_read && ao_channels[0] < 4
-               && std::ranges::all_of(colour_channels, [](uint32_t component) { return component < 4; });
+               && std::all_of(colour_channels.begin(), colour_channels.begin() + (skin ? 3 : 4), [](uint32_t component) { return component < 4; });
       }
       if (!made) {
         std::printf("%08X: no frame, or a shader not created: SETUP FAIL\n", row.hash);
@@ -1402,15 +1419,15 @@ int main(int argc, char** argv) {
         targets = {};
         targets = MakeTargets(frame.samples);
       }
-      const auto light_shader = Shader(NoOverlay(today));
-      const auto shared_light_shader = Shader(NoOverlay(Chain(shared, row.colour_register, row.sites, false, row.shadow).code));
+      const auto light_shader = (skin ? today_shader : Shader(NoOverlay(today)));
+      const auto shared_light_shader = (skin ? shared_today_shader : Shader(NoOverlay(Chain(shared, row.colour_register, row.sites, false, row.shadow).code)));
       if (!light_shader || !shared_light_shader) {
         std::printf("%08X: no overlay step found: SETUP FAIL\n", row.hash);
         ++failures;
         continue;
       }
       const bool clamped = std::regex_search(Disassembly(code), std::regex(R"(_sat o0\.)"));
-      FillGBuffer(targets, false, BOUNCE_ROW, false, 1);
+      FillGBuffer(targets, skin, BOUNCE_ROW, false, 1);
       Frame specular = frame;
       for (auto& buffer : specular.buffers) buffer.SetInteger("g_apply_environment_specular", 1);
       const auto draw = [&](const Frame& inputs_frame, ID3D11PixelShader* pixel_shader, const Inputs& inputs) {
@@ -1442,6 +1459,8 @@ int main(int argc, char** argv) {
       Sum bar, nulls;
       uint64_t c1_values = 0, c1_passed = 0;
       uint64_t c2_outside = 0, c4_outside = 0, c4_judged = 0;
+      uint64_t b8_judged = 0, b8_outside = 0, c5_outside = 0;
+      double b8_largest = 0.0;
       for (const bool hdr : {true, false}) {
         for (const float level : BOUNCE_AO) {
           const auto ao = Texel(level);
@@ -1456,8 +1475,8 @@ int main(int argc, char** argv) {
           const auto colour_values = draw(frame, colour_read.Get(), {.hdr = hdr, .ao = ao.Get()});
           const auto lit = draw(frame, light_shader.Get(), {.hdr = hdr, .ao = ao.Get()});
           const auto lit_none = draw(frame, light_shader.Get(), {.hdr = hdr, .zero_cubes = true, .ao = ao.Get()});
-          const auto count = JudgeBounce(p, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
-          const auto plain = JudgeBounce(g, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+          const auto count = JudgeBounce(p, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, skin, frame.samples);
+          const auto plain = JudgeBounce(g, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, skin, frame.samples);
           bar.Add(count);
           if (level != 1.f && level > 1e-3f) {
             c1_values += plain.must_fail;
@@ -1479,14 +1498,54 @@ int main(int argc, char** argv) {
             line += std::format("\n    its worst: G {:.6f} Gc {:.6f} F {:.4f}, {:.1f} x 2^-24 off; {} more than 2^-23 off", count.worst[0], count.worst[1],
                                 count.worst[2], count.worst[3], count.beyond);
           }
+          if (skin && level != 1.f && level > 1e-3f) {
+            // B8, C5.
+            FillGBuffer(targets, false, BOUNCE_ROW, false, 1);
+            const auto sheen_g = draw(frame, today_shader.Get(), {.hdr = hdr, .ao = ao.Get()});
+            const auto sheen_gc = draw(frame, today_shader.Get(), {.hdr = hdr, .zero_cubes = true, .ao = ao.Get()});
+            const auto sheen_p = draw(frame, shader.Get(), {.hdr = hdr, .ambient = kept_view.Get(), .ao = ao.Get()});
+            FillGBuffer(targets, true, BOUNCE_ROW, false, 1);
+            const auto inside = [](double value) { return value >= 0.0 && value <= 0.999; };
+            uint64_t judged = 0, outside = 0, control = 0, alpha = 0, values = 0;
+            double largest = 0.0;
+            for (size_t pixel = 0; pixel < sheen_p.size(); pixel += 4) {
+              const double occlusion = ao_values[pixel + ao_channels[0]];
+              alpha += (std::bit_cast<uint32_t>(sheen_p[pixel + 3]) != std::bit_cast<uint32_t>(sheen_g[pixel + 3])) ? 1 : 0;
+              for (size_t at = pixel; at < pixel + 3; ++at) {
+                const double factor = 1.0 / (1.0 - colour_values[pixel + colour_channels[at - pixel]] * (1.0 - occlusion));
+                const double expected = static_cast<double>(sheen_g[at]) + (static_cast<double>(p[at]) - g[at]);
+                ++values;
+                if (clamped && !(inside(g[at]) && inside(p[at]) && inside(sheen_g[at]) && inside(expected))) continue;
+                ++judged;
+                const double tolerance = 4.0 * std::ldexp(1.0, -23) * factor
+                                         * (std::fabs(sheen_g[at]) + std::fabs(sheen_gc[at]) + std::fabs(g[at]) + std::fabs(gc[at]));
+                const double sheen = (static_cast<double>(sheen_g[at]) - sheen_gc[at]) - (static_cast<double>(g[at]) - gc[at]);
+                const double difference = std::fabs(sheen_p[at] - expected);
+                outside += !(difference <= tolerance) ? 1 : 0;
+                control += !(std::fabs(sheen_p[at] + sheen * (factor - 1.0) - expected) <= tolerance) ? 1 : 0;
+                if (tolerance > 0.0) largest = std::max(largest, difference / tolerance);
+              }
+            }
+            b8_judged += judged;
+            b8_outside += outside;
+            c5_outside += control;
+            b8_largest = std::max(b8_largest, largest);
+            const bool sheen_setup = !sheen_p.empty() && NotFinite(sheen_g) + NotFinite(sheen_gc) == 0 && 4 * judged >= values;
+            if (!sheen_setup || outside != 0 || alpha != 0 || control == 0) {
+              ok = false;
+              line += std::format("\n  hdr {} ao {}: setup {}, B8 outside {} of {} (alpha {}, largest {:.2f} tol), C5 outside {}", hdr, level, sheen_setup, outside,
+                                  judged, alpha, largest, control);
+            }
+          }
           if (level != 0.25f) continue;
           // The null (no bar): the shipped scale (1 - t51's texel, today's bytes) by plain factors, judged as B1.
           for (const float texel : {-1.f / 3.f, -2.f}) {
             const auto scaled_view = Texel(texel);
             const auto scaled = draw(frame, today_shader.Get(), {.hdr = hdr, .ambient = scaled_view.Get(), .ao = ao.Get()});
-            nulls.Add(JudgeBounce(scaled, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples, 0,
+            nulls.Add(JudgeBounce(scaled, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, skin, frame.samples, 0,
                                   1.0 - static_cast<double>(texel)));
           }
+          if (skin) continue;
           // B6, C2.
           const auto sg = draw(specular, today_shader.Get(), {.hdr = hdr, .ao = ao.Get()});
           const auto sgc = draw(specular, today_shader.Get(), {.hdr = hdr, .zero_cubes = true, .ao = ao.Get()});
@@ -1494,12 +1553,12 @@ int main(int argc, char** argv) {
           const auto specular_lit = draw(specular, light_shader.Get(), {.hdr = hdr, .ao = ao.Get()});
           const auto specular_lit_none = draw(specular, light_shader.Get(), {.hdr = hdr, .zero_cubes = true, .ao = ao.Get()});
           const auto b6 = JudgeBounce(sp, sg, sgc, specular_lit, specular_lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped,
-                                      frame.samples);
+                                      skin, frame.samples);
           bar.Add(b6);
           for (const float texel : {-1.f / 3.f, -2.f}) {
             const auto scaled_view = Texel(texel);
             nulls.Add(JudgeBounce(draw(specular, today_shader.Get(), {.hdr = hdr, .ambient = scaled_view.Get(), .ao = ao.Get()}), sg, sgc, specular_lit,
-                                  specular_lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples, 0,
+                                  specular_lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, skin, frame.samples, 0,
                                   1.0 - static_cast<double>(texel)));
           }
           auto both = sp;
@@ -1510,7 +1569,7 @@ int main(int argc, char** argv) {
               both[pixel + channel] += (sgc[pixel + channel] - gc[pixel + channel]) * (1.f / (1.f - albedo * 0.75f) - 1.f);
             }
           }
-          const auto c2 = JudgeBounce(both, sg, sgc, specular_lit, specular_lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+          const auto c2 = JudgeBounce(both, sg, sgc, specular_lit, specular_lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, skin, frame.samples);
           c2_outside += c2.outside;
           if (b6.outside != 0 || b6.alpha != 0 || c2.outside == 0) {
             ok = false;
@@ -1525,9 +1584,9 @@ int main(int argc, char** argv) {
             const auto bare_lit = draw(frame, light_shader.Get(), {.hdr = hdr, .ao = ao.Get()});
             const auto bare_lit_none = draw(frame, light_shader.Get(), {.hdr = hdr, .zero_cubes = true, .ao = ao.Get()});
             const auto b7 = JudgeBounce(draw(frame, shader.Get(), {.hdr = hdr, .ambient = kept_view.Get(), .ao = ao.Get()}), bare, bare_none, bare_lit,
-                                        bare_lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+                                        bare_lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, skin, frame.samples);
             const auto bare_plain = JudgeBounce(bare, bare, bare_none, bare_lit, bare_lit_none, ao_values, ao_channels, colour_values, colour_channels,
-                                                clamped, frame.samples);
+                                                clamped, skin, frame.samples);
             bar.Add(b7);
             c1_values += bare_plain.must_fail;
             c1_passed += bare_plain.passed;
@@ -1554,9 +1613,9 @@ int main(int argc, char** argv) {
             const auto colour_values = draw(frame, shared_colour_read.Get(), base);
             const auto lit = draw(frame, shared_light_shader.Get(), base);
             const auto lit_none = draw(frame, shared_light_shader.Get(), none);
-            const auto count = JudgeBounce(p, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+            const auto count = JudgeBounce(p, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, skin, frame.samples);
             const UINT texel = static_cast<UINT>(std::ceil((picture == 0 ? 1.f : 2.f) / share));
-            const auto shifted = JudgeBounce(p, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples, texel);
+            const auto shifted = JudgeBounce(p, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, skin, frame.samples, texel);
             bar.Add(count);
             c4_outside += shifted.outside;
             c4_judged += shifted.judged;
@@ -1570,7 +1629,7 @@ int main(int argc, char** argv) {
             const auto scaled_view = Texel(-1.f / 3.f);
             scaled.ambient = scaled_view.Get();
             nulls.Add(JudgeBounce(draw(frame, shared_today_shader.Get(), scaled), g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels,
-                                  clamped, frame.samples, 0, 1.0 + static_cast<double>(1.f / 3.f)));
+                                  clamped, skin, frame.samples, 0, 1.0 + static_cast<double>(1.f / 3.f)));
           }
         }
       }
@@ -1578,10 +1637,14 @@ int main(int argc, char** argv) {
                   clamped ? "saturated" : "not saturated", static_cast<unsigned long long>(c1_passed), static_cast<unsigned long long>(c1_values),
                   static_cast<unsigned long long>(c2_outside), double(c4_outside) / double(std::max<uint64_t>(c4_judged, 1)), ok ? "ok" : "FAIL", line.c_str(),
                   bar.Text().c_str(), nulls.Text().c_str());
+      if (skin) {
+        std::printf("  a skin: B8 outside %llu of %llu (largest %.2f tol), C5 outside %llu; B6, C2 and B7 left out\n", static_cast<unsigned long long>(b8_outside),
+                    static_cast<unsigned long long>(b8_judged), b8_largest, static_cast<unsigned long long>(c5_outside));
+      }
       bad_rows += ok ? 0 : 1;
     }
     failures += bad_rows + ((rows == 0) ? 1 : 0);
-    std::printf("part 4: %d rows drawn, %d FAIL\n", rows, bad_rows);
+    std::printf("part 4: %d rows drawn, %d FAIL (%d of them skins, without B6, C2 and B7)\n", rows, bad_rows, skin_rows);
     if (part == "bounce") {
       std::printf(failures == 0 ? "AMBIENT SITES (BYTES, BOUNCE) ALL PASSED\n" : "AMBIENT SITES (BYTES, BOUNCE): %d FAILED\n", failures);
       return failures == 0 ? 0 : 1;

@@ -718,15 +718,17 @@ struct MultiBounceInputs {
   uint32_t colour_temp;
   uint32_t colour_swizzle;
   uint32_t metalness_temp;
-  uint32_t metalness_component;
+  uint32_t metalness_component;  // 4: none (skin)
 };
 
 // `program`'s, for a cube whose last step ends at `site` in rC (`ambient_temp`, `ambient_mask`):
 //   sample rO.c, uv, s_ssao / ... / the site / mul rC, rC, rD (the colour) / add rX.x, -rD.w, l(1) / mul rC, rX.xxxx, rC / ...
-// with nothing of them written in between and the AO read again after it. Nothing: not this form (the foliage shaders
-// sample the AO after the ambient's sum with their sky sheen).
+// with nothing of them written in between and the AO read again after it. `skin` (ps30_skinlm_*, ps41_skinlm_*): right behind the
+// site mul rE, rD, rC, the colour as it is (the game squares only the others') and no metalness; the AO behind it is on the sum
+// with the sky sheen, which so keeps the plain one, as RTXPT's specular environment does (:87). Nothing: not this form (the skins
+// without a shadow sample the AO behind that sum).
 inline std::optional<MultiBounceInputs> FindMultiBounceInputs(const std::vector<uint32_t>& tokens, size_t code_at, size_t site,
-                                                              uint32_t ao_slot, uint32_t ambient_temp, uint32_t ambient_mask) {
+                                                              uint32_t ao_slot, uint32_t ambient_temp, uint32_t ambient_mask, bool skin) {
   constexpr uint32_t OP_CUSTOMDATA = 53, OP_ADD = 0, OP_MUL = 56, OP_SAMPLE = 69;
   constexpr uint32_t TYPE_TEMP = 0, TYPE_IMMEDIATE = 4, TYPE_RESOURCE = 7;
   constexpr uint32_t EXTENDED = 1u << 31, ONE = 0x3F800000;
@@ -800,6 +802,32 @@ inline std::optional<MultiBounceInputs> FindMultiBounceInputs(const std::vector<
   const auto kept = [&](uint32_t temp, uint32_t mask) {
     return std::ranges::none_of(written, [&](const std::array<uint32_t, 2>& one) { return one[0] == temp && (one[1] & mask) != 0; });
   };
+  if (skin) {
+    const size_t length = dxbc::Length(tokens, site);
+    if (length == 0) return {};
+    const Instruction product = read(site, length);
+    if (product.opcode != OP_MUL || product.count != 3 || product.operands[0].type != TYPE_TEMP) return {};
+    const bool ambient_first = product.operands[1].index[0] == ambient_temp;
+    const dxbc::Operand& ambient = product.operands[ambient_first ? 1 : 2];
+    const dxbc::Operand& colour = product.operands[ambient_first ? 2 : 1];
+    for (const dxbc::Operand* operand : {&ambient, &colour}) {
+      if (operand->type != TYPE_TEMP || operand->mode != 1 || operand->relative || operand->modified) return {};
+    }
+    if (ambient.index[0] != ambient_temp || colour.index[0] == ambient_temp) return {};
+    // Which of the colour's components each of the ambient's is multiplied by (the one the ambient lacks: any).
+    uint32_t taken = 0;
+    for (uint32_t index = 0; index < 4; ++index) {
+      if (((product.operands[0].select >> index) & 1) == 0) continue;
+      const uint32_t component_of_ambient = (ambient.select >> (2 * index)) & 3;
+      if ((taken & (1u << component_of_ambient)) != 0) return {};
+      taken |= 1u << component_of_ambient;
+      inputs.colour_swizzle |= ((colour.select >> (2 * index)) & 3) << (2 * component_of_ambient);
+    }
+    if (taken != ambient_mask) return {};
+    inputs.colour_temp = colour.index[0];
+    inputs.metalness_component = 4;
+    metal = true;
+  }
   for (size_t at = site; at < tokens.size();) {
     const size_t length = dxbc::Length(tokens, at);
     if (length == 0) return {};
@@ -878,6 +906,7 @@ inline std::optional<MultiBounceInputs> FindMultiBounceInputs(const std::vector<
 //     add rA.z, -rD.w, l(1) / add rA.w, -rO.c, l(1) / mul rB.xyz, rD.xyzx, rA.zzzz / mad rB.xyz, -rB, rA.wwww, l(1)
 //     div rC.xyz, rC, rB
 //   endif
+// On skin the albedo is the colour itself: the div's rB is mad rB.xyz, -rD, rA.wwww, l(1), without the add and the mul before it.
 // An R32_FLOAT texel's y (traced GI's) and no texture's read 0: the three instructions' picture, bit for bit.
 #endif
 inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* foliage, uint32_t final_sites = 0) {
@@ -1045,7 +1074,7 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
 #if defined(RENODX_TW_TRACED_GI_FORM)
   std::optional<MultiBounceInputs> multi_bounce;
   if (final_sites == 0 && ao_slot != UINT32_MAX) {
-    multi_bounce = FindMultiBounceInputs(tokens, temps_at, sites[0].at, ao_slot, sites[0].temp, sites[0].mask);
+    multi_bounce = FindMultiBounceInputs(tokens, temps_at, sites[0].at, ao_slot, sites[0].temp, sites[0].mask, *foliage);
   }
 #endif
   // From the last one back (the earlier ones keep their place).
@@ -1065,23 +1094,30 @@ inline std::vector<uint8_t> PatchAmbient(std::span<const uint8_t> code, bool* fo
         return std::array<uint32_t, 2>{2u | (2u << 2) | (component << 4) | (1u << 20), index};
       };
       const auto ao = one_of(multi_bounce->ao_temp, multi_bounce->ao_component);
-      const auto metalness = one_of(multi_bounce->metalness_temp, multi_bounce->metalness_component);
+      const bool metals = multi_bounce->metalness_component != 4;
       const auto colour = swizzled(TYPE_TEMP, multi_bounce->colour_temp, multi_bounce->colour_swizzle);
       const auto y = one_of(temp, 1), z = one_of(temp, 2);
       const auto divisor = masked(temp + 1, site->mask);
       const auto divisor_read = swizzled(TYPE_TEMP, temp + 1, site->swizzle);
-      const std::vector<uint32_t> factor = {
+      std::vector<uint32_t> factor = {
           OP_LT | (7u << 24), masked(temp, 0b0100)[0], temp, 1u | (TYPE_IMMEDIATE << 12), LEAST_AO, ao[0], ao[1],
           OP_AND | (7u << 24), masked(temp, 0b0010)[0], temp, y[0], y[1], z[0], z[1],
           OP_IF | NOT_ZERO | (3u << 24), y[0], y[1],
-          OP_ADD | (8u << 24), masked(temp, 0b0100)[0], temp, metalness[0] | EXTENDED, NEGATE, metalness[1], 1u | (TYPE_IMMEDIATE << 12), ONE,
-          OP_ADD | (8u << 24), masked(temp, 0b1000)[0], temp, ao[0] | EXTENDED, NEGATE, ao[1], 1u | (TYPE_IMMEDIATE << 12), ONE,
-          OP_MUL | (7u << 24), divisor[0], divisor[1], colour[0], colour[1], swizzled(TYPE_TEMP, temp, 0xAA)[0], temp,
-          OP_MAD | (10u << 24), divisor[0], divisor[1], divisor_read[0] | EXTENDED, NEGATE, divisor_read[1],
-          swizzled(TYPE_TEMP, temp, 0xFF)[0], temp, 1u | (TYPE_IMMEDIATE << 12), ONE,
-          OP_DIV | (7u << 24), ambient[0], ambient[1], ambient_read[0], ambient_read[1], divisor_read[0], divisor_read[1],
-          OP_ENDIF | (1u << 24),
       };
+      if (metals) {
+        const auto metalness = one_of(multi_bounce->metalness_temp, multi_bounce->metalness_component);
+        factor.insert(factor.end(), {OP_ADD | (8u << 24), masked(temp, 0b0100)[0], temp, metalness[0] | EXTENDED, NEGATE, metalness[1],
+                                     1u | (TYPE_IMMEDIATE << 12), ONE});
+      }
+      factor.insert(factor.end(), {OP_ADD | (8u << 24), masked(temp, 0b1000)[0], temp, ao[0] | EXTENDED, NEGATE, ao[1], 1u | (TYPE_IMMEDIATE << 12), ONE});
+      if (metals) {
+        factor.insert(factor.end(), {OP_MUL | (7u << 24), divisor[0], divisor[1], colour[0], colour[1], swizzled(TYPE_TEMP, temp, 0xAA)[0], temp});
+      }
+      const auto albedo = (metals ? divisor_read : colour);
+      factor.insert(factor.end(), {OP_MAD | (10u << 24), divisor[0], divisor[1], albedo[0] | EXTENDED, NEGATE, albedo[1],
+                                   swizzled(TYPE_TEMP, temp, 0xFF)[0], temp, 1u | (TYPE_IMMEDIATE << 12), ONE,
+                                   OP_DIV | (7u << 24), ambient[0], ambient[1], ambient_read[0], ambient_read[1], divisor_read[0], divisor_read[1],
+                                   OP_ENDIF | (1u << 24)});
       tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(site->at), factor.begin(), factor.end());
     }
 #endif
