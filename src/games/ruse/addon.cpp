@@ -235,7 +235,7 @@ void OnDestroyGenerationDevice(reshade::api::device* device) {
 // shaders' texel size too, in the frame's controls as well (latched before the camera pass).
 void ChangeRenderSize(IDirect3DDevice9* host, UINT width, UINT height) {
   if (width == ruse::bridge::state.width && height == ruse::bridge::state.height) return;
-  ruse::ray_tracing::ReleaseHost();
+  ruse::ray_tracing::ReleaseHost(host);
   ruse::bridge::SetRenderSize(host, width, height);
   for (auto* injection : {&shader_injection, &frame_injection}) {
     injection->rays_texel_x = 1.f / static_cast<float>(std::max(width, 1u));
@@ -549,7 +549,7 @@ void OnDestroyGameSwapchain(reshade::api::swapchain* swapchain, bool) {
   // survive a Reset).
   const bool game_ends = swapchain->get_device() == ruse::bridge::state.host_device;
   if (game_ends) {
-    ruse::ray_tracing::ReleaseHost();
+    ruse::ray_tracing::ReleaseHost(reinterpret_cast<IDirect3DDevice9*>(swapchain->get_device()->get_native()));
     ruse::bridge::Release();
     ruse::bridge::state.game_samples = 0;  // its depths are made again after the Reset
   }
@@ -714,6 +714,11 @@ void OnPresentFrame(
     }
   }
   ruse::ray_tracing::CloseSpriteLayers(presenting_host);
+  // For the replay below: the bridge's present ends the frame this camera is told by.
+  std::array<double, 16> view_projection = {};
+  std::array<double, 16> inverse_view_projection = {};
+  const bool camera_known = ruse::bridge::state.camera_valid
+                            && ruse::bridge::FindCamera(ruse::bridge::state.camera, &view_projection, &inverse_view_projection);
   ruse::bridge::OnPresent(presenting_host);
   const float multiplier = generation_sliders.frame_generation;
   twattila::frame_generation::Update({
@@ -766,8 +771,7 @@ void OnPresentFrame(
   }
   {
     const twattila::rt_scene::internal::CpuTime timed(ruse::ray_tracing::Timed(&ruse::ray_tracing::state.steps.replay));
-    ruse::replay::Replay(ruse::bridge::state.camera_valid ? std::span<const float>(ruse::bridge::state.camera).subspan(16, 16)
-                                                         : std::span<const float>());
+    ruse::replay::Replay(camera_known ? std::span<const double>(inverse_view_projection) : std::span<const double>());
   }
   // For the units' motion every frame; with the rays alone only for a try that takes them: no replay work while they don't
   // trace.

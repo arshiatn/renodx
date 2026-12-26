@@ -334,7 +334,7 @@ static ComPtr<IDirect3DSurface9> Level(IDirect3DTexture9* texture) {
 // The scene's size changed, as addon.cpp's ChangeRenderSize (the patched shaders' texel size is the add-on's).
 static void ChangeRenderSize(IDirect3DDevice9* host, UINT width, UINT height) {
   if (width == bridge::state.width && height == bridge::state.height) return;
-  ruse::ray_tracing::ReleaseHost();
+  ruse::ray_tracing::ReleaseHost(host);
   bridge::SetRenderSize(host, width, height);
 }
 
