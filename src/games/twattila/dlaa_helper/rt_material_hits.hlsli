@@ -62,10 +62,10 @@ float4 GroundInputs::Constant(uint buffer, uint index) {
 // [NV: dxvk-remix a437ee8 rtx_terrain_baker.cpp:144-147, rtx_texture_manager.cpp:909-929].
 float4 GroundInputs::Sample(uint map, float3 place, float level) {
   const uint id = MaterialTexture(GroundMap(map), place.z);
-  uint descriptor;
-  float2 size;
-  uint mips;
-  float own_level;
+  uint descriptor = 0u;  // whole before the read, as in ReadHitPoint: dxc carried unset ones around the paths' loop, 550 numbers in ReSTIR PT's time pass
+  float2 size = 0.f;
+  uint mips = 0u;
+  float own_level = 0.f;
   bool held = false;
   if (IS_HIT_TEXTURE(id)) held = HeldHitTexture(id, descriptor, size, mips, own_level);
   if (!held) {
@@ -109,10 +109,10 @@ float4 HitInputs::BlendConstant(uint index) { return (blend != 0u) ? hit_blends[
 
 float4 HitInputs::Sample(uint map, float3 place, float unit_level) {
   const uint id = Texture(map, place.z);
-  uint descriptor;
-  float2 size;
-  uint mips;
-  float own_level;
+  uint descriptor = 0u;  // whole before the read, as in GroundInputs::Sample
+  float2 size = 0.f;
+  uint mips = 0u;
+  float own_level = 0.f;
   bool held = false;
   if (IS_HIT_TEXTURE(id)) held = HeldHitTexture(id, descriptor, size, mips, own_level);
   if (!held) return MaterialMissing(map, id != 0u, stand_in);
