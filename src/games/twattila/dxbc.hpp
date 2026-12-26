@@ -51,6 +51,7 @@ constexpr uint32_t OP_ENDIF = 21;
 constexpr uint32_t OP_ENDLOOP = 22;
 constexpr uint32_t OP_ENDSWITCH = 23;
 constexpr uint32_t OP_EQ = 24;
+constexpr uint32_t OP_EXP = 25;
 constexpr uint32_t OP_FRC = 26;
 constexpr uint32_t OP_FTOI = 27;
 constexpr uint32_t OP_FTOU = 28;
@@ -66,6 +67,7 @@ constexpr uint32_t OP_ITOF = 43;
 constexpr uint32_t OP_LABEL = 44;
 constexpr uint32_t OP_LD = 45;
 constexpr uint32_t OP_LD_MS = 46;
+constexpr uint32_t OP_LOG = 47;
 constexpr uint32_t OP_LOOP = 48;
 constexpr uint32_t OP_LT = 49;
 constexpr uint32_t OP_MAD = 50;
@@ -136,6 +138,7 @@ constexpr uint32_t FACE_TARGET = 5;
 // The rows a normal is made from, the pixel stage's: register k = (A, B, C) of the place's part k = dot(register.xyz, (SV_Position.xy, 1)) x the view
 // depth, from the eye, with this frame's jitter. Unbound: every normal 0.
 constexpr uint32_t FACE_ROWS_SLOT = 11;
+constexpr uint32_t FACE_ROWS = 3;
 // Target 5's values that are no normal (a packed one's halves end at 0xFFFE): `face_mark` below, by the game's shader; a reader takes no normal from
 // FACE_MARKS up.
 constexpr uint32_t FACE_MARKS = 0xFFFF0000u;
@@ -842,14 +845,69 @@ inline bool ReadPosition(std::vector<uint32_t>* tokens, uint32_t position_regist
   return first_instruction != 0;
 }
 
+// Instructions written one after the other. A source: an operand's tokens; `parts`: the component each of its four lanes reads.
+using Source = std::vector<uint32_t>;
+constexpr uint32_t SATURATE = 1u << 13;
+constexpr uint32_t MODIFIER_ABS = 1u | (2u << 6);  // an extended operand's modifier
+constexpr uint32_t MODIFIER_NEGATED = 1u | (1u << 6);
+constexpr uint32_t MODIFIER_NEGATED_ABS = 1u | (3u << 6);
+constexpr std::array<uint32_t, 4> XYZ = {0, 1, 2, 0};
+constexpr std::array<uint32_t, 4> XY = {0, 1, 0, 0};
+constexpr std::array<uint32_t, 4> YZX = {1, 2, 0, 1};
+constexpr std::array<uint32_t, 4> ZXY = {2, 0, 1, 2};
+constexpr std::array<uint32_t, 4> XYZW = {0, 1, 2, 3};
+constexpr std::array<uint32_t, 4> X = {0, 0, 0, 0};
+constexpr std::array<uint32_t, 4> Y = {1, 1, 1, 1};
+constexpr std::array<uint32_t, 4> Z = {2, 2, 2, 2};
+constexpr std::array<uint32_t, 4> W = {3, 3, 3, 3};
+inline Source RegisterOperand(uint32_t type, uint32_t reg, std::array<uint32_t, 4> parts, uint32_t modifier = 0u) {
+  const uint32_t operand = 2u | (1u << 2) | ((parts[0] | (parts[1] << 2) | (parts[2] << 4) | (parts[3] << 6)) << 4) | (type << 12) | (1u << 20);
+  return (modifier != 0u) ? Source{operand | 0x80000000u, modifier, reg} : Source{operand, reg};
+}
+inline Source Temporary(uint32_t reg, std::array<uint32_t, 4> parts, uint32_t modifier = 0u) { return RegisterOperand(OPERAND_TEMP, reg, parts, modifier); }
+inline Source Number(float value) { return {IMMEDIATE_SCALAR, std::bit_cast<uint32_t>(value)}; }
+inline Source Numbers(const std::array<uint32_t, 4>& bits) { return {2u | (OPERAND_IMMEDIATE << 12), bits[0], bits[1], bits[2], bits[3]}; }
+constexpr std::array<uint32_t, 2> Into(uint32_t reg, uint32_t mask) { return {MaskedOperand(OPERAND_TEMP, mask), reg}; }
+
+struct Instructions {
+  std::vector<uint32_t> code;
+
+  void Emit(uint32_t opcode, std::array<uint32_t, 2> to, std::initializer_list<Source> sources) {
+    const size_t at = code.size();
+    code.insert(code.end(), {opcode, to[0], to[1]});
+    for (const Source& source : sources) code.insert(code.end(), source.begin(), source.end());
+    code[at] |= static_cast<uint32_t>(code.size() - at) << 24;
+  }
+
+  // The unit vector in the temporary `normal` (its w is lost) into the output `to` [NV: Donut utils.hlsli:59-107 ndirToOctUnorm32].
+  void EmitOctahedron(uint32_t normal, uint32_t octahedron, uint32_t folded, std::array<uint32_t, 2> to) {
+    // octahedron.xy = normal.xy / (|x| + |y| + |z|); below z = 0: (1 - |octahedron.yx|) * (octahedron.xy >= 0 ? 1 : -1)
+    Emit(OP_ADD, Into(normal, 0x8), {Temporary(normal, X, MODIFIER_ABS), Temporary(normal, Y, MODIFIER_ABS)});
+    Emit(OP_ADD, Into(normal, 0x8), {Temporary(normal, W), Temporary(normal, Z, MODIFIER_ABS)});
+    Emit(OP_DIV, Into(octahedron, 0x3), {Temporary(normal, XY), Temporary(normal, W)});
+    Emit(OP_ADD, Into(folded, 0x3), {Number(1.f), Temporary(octahedron, {1, 0, 1, 1}, MODIFIER_NEGATED_ABS)});
+    Emit(OP_GE, Into(octahedron, 0xC), {Temporary(octahedron, {0, 0, 0, 1}), Number(0.f)});
+    Emit(OP_MOVC, Into(folded, 0x3), {Temporary(octahedron, {2, 3, 2, 2}), Temporary(folded, XY), Temporary(folded, XY, MODIFIER_NEGATED)});
+    Emit(OP_LT, Into(normal, 0x4), {Temporary(normal, Z), Number(0.f)});
+    Emit(OP_MOVC, Into(octahedron, 0x3), {Temporary(normal, Z), Temporary(folded, XY), Temporary(octahedron, XY)});
+    // ftou(saturate(octahedron.xy * 0.5 + 0.5) * 65534), y in the upper half
+    Emit(OP_MAD | SATURATE, Into(octahedron, 0x3), {Temporary(octahedron, XY), Number(0.5f), Number(0.5f)});
+    Emit(OP_MUL, Into(octahedron, 0x3), {Temporary(octahedron, XY), Number(65534.f)});
+    Emit(OP_FTOU, Into(octahedron, 0x3), {Temporary(octahedron, XY)});
+    Emit(OP_ISHL, Into(octahedron, 0x2), {Temporary(octahedron, Y), Source{IMMEDIATE_SCALAR, 16u}});
+    Emit(OP_OR, to, {Temporary(octahedron, X), Temporary(octahedron, Y)});
+  }
+};
+
 // `mov o5.x, l(0)`, which the patches below write, made the drawn triangle's own normal: normalize(cross(ddx(place), ddy(place))) of the place the
 // pixel's ray x its view depth gives [NV: RTXDI FullSample RasterizedGBuffer.hlsl:146-147, cross(ddy, ddx) in a right-handed world], packed as hers (:208 ndirToOctUnorm32; Donut utils.hlsli:59-95:
 // an octahedron, 16 bits a part from 0 to 65534, cut off). SV_Position is read whole. The rows unbound: no number, 0. `mark` (not 0) in its place: a
-// value that is no normal. Left at 0 where the program has a buffer of its own at FACE_ROWS_SLOT. False: malformed.
-inline bool WriteFace(std::vector<uint32_t>* tokens, uint32_t position_register, uint32_t mark) {
+// value that is no normal. Left at 0 where the program has a buffer of its own at FACE_ROWS_SLOT. `to`: another output that waits for it so. False: malformed.
+inline bool WriteFace(std::vector<uint32_t>* tokens, uint32_t position_register, uint32_t mark,
+                      std::array<uint32_t, 2> to = {MaskedOperand(OPERAND_OUTPUT, 0x1), FACE_TARGET}) {
   constexpr uint32_t OPERAND_CONSTANTS = 8;
-  constexpr uint32_t SATURATE = 1u << 13;
-  constexpr std::array<uint32_t, 5> NONE = {OP_MOV | (5u << 24), MaskedOperand(OPERAND_OUTPUT, 0x1), FACE_TARGET, IMMEDIATE_SCALAR, 0u};
+  const std::array<uint32_t, 5> NONE = {OP_MOV | (5u << 24), to[0], to[1], IMMEDIATE_SCALAR, 0u};
+  bool declared = false;  // the rows, by this patch for another output
   size_t temps_at = 0;
   size_t first_instruction = FirstInstruction(*tokens, &temps_at);
   if (first_instruction == 0) return false;
@@ -857,7 +915,9 @@ inline bool WriteFace(std::vector<uint32_t>* tokens, uint32_t position_register,
     Operand buffer;
     if (mark != 0 || ((*tokens)[at] & 0x7FF) != OP_DCL_CONSTANT_BUFFER) continue;
     if (ParseOperand(*tokens, at + 1, at + Length(*tokens, at), &buffer) == 0) return false;
-    if (buffer.index[0] == FACE_ROWS_SLOT) return true;
+    if (buffer.index[0] != FACE_ROWS_SLOT) continue;
+    if (buffer.index[1] != FACE_ROWS) return true;
+    declared = true;
   }
   if (mark == 0 && temps_at == 0) {
     tokens->insert(tokens->begin() + static_cast<std::ptrdiff_t>(first_instruction), {OP_DCL_TEMPS | (2u << 24), 0u});
@@ -874,70 +934,33 @@ inline bool WriteFace(std::vector<uint32_t>* tokens, uint32_t position_register,
     return true;
   }
 
-  using Source = std::vector<uint32_t>;
   const uint32_t place = (*tokens)[temps_at];
   const uint32_t dx = place + 1;
   const uint32_t dy = place + 2;
-  constexpr uint32_t MODIFIER_ABS = 1u | (2u << 6);  // an extended operand's modifier
-  constexpr uint32_t MODIFIER_NEGATED = 1u | (1u << 6);
-  constexpr uint32_t MODIFIER_NEGATED_ABS = 1u | (3u << 6);
-  const auto read = [](uint32_t type, uint32_t reg, std::array<uint32_t, 4> parts, uint32_t modifier = 0u) -> Source {
-    const uint32_t operand = 2u | (1u << 2) | ((parts[0] | (parts[1] << 2) | (parts[2] << 4) | (parts[3] << 6)) << 4) | (type << 12) | (1u << 20);
-    return (modifier != 0u) ? Source{operand | 0x80000000u, modifier, reg} : Source{operand, reg};
-  };
-  const auto temp = [&](uint32_t reg, std::array<uint32_t, 4> parts, uint32_t modifier = 0u) { return read(OPERAND_TEMP, reg, parts, modifier); };
-  const auto number = [](float value) -> Source { return {IMMEDIATE_SCALAR, std::bit_cast<uint32_t>(value)}; };
   const auto row = [](uint32_t index) -> Source { return {2u | (1u << 2) | (0xA4u << 4) | (OPERAND_CONSTANTS << 12) | (2u << 20), FACE_ROWS_SLOT, index}; };
-  std::vector<uint32_t> face;
-  const auto emit = [&face](uint32_t opcode, std::array<uint32_t, 2> to, std::initializer_list<Source> sources) {
-    const size_t at = face.size();
-    face.insert(face.end(), {opcode, to[0], to[1]});
-    for (const Source& source : sources) face.insert(face.end(), source.begin(), source.end());
-    face[at] |= static_cast<uint32_t>(face.size() - at) << 24;
-  };
-  const auto into = [](uint32_t reg, uint32_t mask) { return std::array<uint32_t, 2>{MaskedOperand(OPERAND_TEMP, mask), reg}; };
-  constexpr std::array<uint32_t, 4> XYZ = {0, 1, 2, 0};
-  constexpr std::array<uint32_t, 4> XY = {0, 1, 0, 0};
-  constexpr std::array<uint32_t, 4> YZX = {1, 2, 0, 1};
-  constexpr std::array<uint32_t, 4> ZXY = {2, 0, 1, 2};
-  constexpr std::array<uint32_t, 4> X = {0, 0, 0, 0};
-  constexpr std::array<uint32_t, 4> Y = {1, 1, 1, 1};
-  constexpr std::array<uint32_t, 4> Z = {2, 2, 2, 2};
-  constexpr std::array<uint32_t, 4> W = {3, 3, 3, 3};
+  Instructions face;
   const bool model_5 = (((*tokens)[0] >> 4) & 0xF) >= 5;
   // place = float3(dot(rows[k].xyz, float3(position.xy, 1))) * position.w
-  emit(OP_MOV, into(dy, 0x3), {read(OPERAND_INPUT, position_register, XY)});
-  emit(OP_MOV, into(dy, 0x4), {number(1.f)});
-  for (uint32_t part = 0; part < 3; ++part) emit(OP_DP3, into(place, 1u << part), {row(part), temp(dy, XYZ)});
-  emit(OP_MUL, into(place, 0x7), {temp(place, XYZ), read(OPERAND_INPUT, position_register, W)});
-  emit(model_5 ? OP_DERIV_RTX_COARSE : OP_DERIV_RTX, into(dx, 0x7), {temp(place, XYZ)});
-  emit(model_5 ? OP_DERIV_RTY_COARSE : OP_DERIV_RTY, into(dy, 0x7), {temp(place, XYZ)});
+  face.Emit(OP_MOV, Into(dy, 0x3), {RegisterOperand(OPERAND_INPUT, position_register, XY)});
+  face.Emit(OP_MOV, Into(dy, 0x4), {Number(1.f)});
+  for (uint32_t part = 0; part < 3; ++part) face.Emit(OP_DP3, Into(place, 1u << part), {row(part), Temporary(dy, XYZ)});
+  face.Emit(OP_MUL, Into(place, 0x7), {Temporary(place, XYZ), RegisterOperand(OPERAND_INPUT, position_register, W)});
+  face.Emit(model_5 ? OP_DERIV_RTX_COARSE : OP_DERIV_RTX, Into(dx, 0x7), {Temporary(place, XYZ)});
+  face.Emit(model_5 ? OP_DERIV_RTY_COARSE : OP_DERIV_RTY, Into(dy, 0x7), {Temporary(place, XYZ)});
   // place = normalize(cross(dx, dy)): hers the other way round, as the games' world is left-handed (det(right, up, forward) > 0), so it looks to the camera
-  emit(OP_MUL, into(place, 0x7), {temp(dx, ZXY), temp(dy, YZX)});
-  emit(OP_MAD, into(place, 0x7), {temp(dx, YZX), temp(dy, ZXY), temp(place, XYZ, MODIFIER_NEGATED)});
-  emit(OP_DP3, into(place, 0x8), {temp(place, XYZ), temp(place, XYZ)});
-  emit(OP_RSQ, into(place, 0x8), {temp(place, W)});
-  emit(OP_MUL, into(place, 0x7), {temp(place, XYZ), temp(place, W)});
-  // dx.xy = place.xy / (|x| + |y| + |z|); below z = 0: (1 - |dx.yx|) * (dx.xy >= 0 ? 1 : -1)
-  emit(OP_ADD, into(place, 0x8), {temp(place, X, MODIFIER_ABS), temp(place, Y, MODIFIER_ABS)});
-  emit(OP_ADD, into(place, 0x8), {temp(place, W), temp(place, Z, MODIFIER_ABS)});
-  emit(OP_DIV, into(dx, 0x3), {temp(place, XY), temp(place, W)});
-  emit(OP_ADD, into(dy, 0x3), {number(1.f), temp(dx, {1, 0, 1, 1}, MODIFIER_NEGATED_ABS)});
-  emit(OP_GE, into(dx, 0xC), {temp(dx, {0, 0, 0, 1}), number(0.f)});
-  emit(OP_MOVC, into(dy, 0x3), {temp(dx, {2, 3, 2, 2}), temp(dy, XY), temp(dy, XY, MODIFIER_NEGATED)});
-  emit(OP_LT, into(place, 0x4), {temp(place, Z), number(0.f)});
-  emit(OP_MOVC, into(dx, 0x3), {temp(place, Z), temp(dy, XY), temp(dx, XY)});
-  // ftou(saturate(dx.xy * 0.5 + 0.5) * 65534), y in the upper half
-  emit(OP_MAD | SATURATE, into(dx, 0x3), {temp(dx, XY), number(0.5f), number(0.5f)});
-  emit(OP_MUL, into(dx, 0x3), {temp(dx, XY), number(65534.f)});
-  emit(OP_FTOU, into(dx, 0x3), {temp(dx, XY)});
-  emit(OP_ISHL, into(dx, 0x2), {temp(dx, Y), Source{IMMEDIATE_SCALAR, 16u}});
-  emit(OP_OR, {MaskedOperand(OPERAND_OUTPUT, 0x1), FACE_TARGET}, {temp(dx, X), temp(dx, Y)});
+  face.Emit(OP_MUL, Into(place, 0x7), {Temporary(dx, ZXY), Temporary(dy, YZX)});
+  face.Emit(OP_MAD, Into(place, 0x7), {Temporary(dx, YZX), Temporary(dy, ZXY), Temporary(place, XYZ, MODIFIER_NEGATED)});
+  face.Emit(OP_DP3, Into(place, 0x8), {Temporary(place, XYZ), Temporary(place, XYZ)});
+  face.Emit(OP_RSQ, Into(place, 0x8), {Temporary(place, W)});
+  face.Emit(OP_MUL, Into(place, 0x7), {Temporary(place, XYZ), Temporary(place, W)});
+  face.EmitOctahedron(place, dx, dy, to);
   const auto none = tokens->begin() + static_cast<std::ptrdiff_t>(face_at);
-  tokens->insert(tokens->erase(none, none + NONE.size()), face.begin(), face.end());
+  tokens->insert(tokens->erase(none, none + NONE.size()), face.code.begin(), face.code.end());
   (*tokens)[temps_at] += 3;
-  constexpr std::array<uint32_t, 4> ROWS = ConstantBufferDeclaration(FACE_ROWS_SLOT, 3);
-  AddDeclarations(tokens, OP_DCL_CONSTANT_BUFFER, OP_DCL_CONSTANT_BUFFER, {ROWS[0], ROWS[1], ROWS[2], ROWS[3]});
+  if (!declared) {
+    constexpr std::array<uint32_t, 4> ROWS = ConstantBufferDeclaration(FACE_ROWS_SLOT, FACE_ROWS);
+    AddDeclarations(tokens, OP_DCL_CONSTANT_BUFFER, OP_DCL_CONSTANT_BUFFER, {ROWS[0], ROWS[1], ROWS[2], ROWS[3]});
+  }
   return ReadPosition(tokens, position_register, 0xF);
 }
 

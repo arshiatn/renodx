@@ -5,151 +5,176 @@
 
 #pragma once
 
+#include <windows.h>
+
 #include <d3d11.h>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <initializer_list>
 #include <span>
-#include <string>
+#include <utility>
 #include <vector>
 
 #include "./dxbc.hpp"
+#include "./forward_rows.h"
 
-// The surface of a solid thing the game lights in its own draw, after the G-buffer (Attila's ropes and nets), written by
+// The surface of a solid thing the game lights in its own draw, after the G-buffer (Attila's ropes and nets; what fades), written by
 // that draw into targets of its own: Ray Reconstruction's guides are then of the surface its depth and motion are of, not
 // of the ground behind [NV: RTXDI FullSample's geometry draw writes its material as targets, RasterizedGBuffer.hlsl:119-125;
 // DLSS-RR Integration Guide 310.9.16 3.4.1: normal, depth and albedos of one surface]. The game's own output is as before.
 namespace twattila::surface_export {
 
-// SV_Target1-4 (a solid draw of these has one target of its own; 6 and 7 are the motion's, dxbc.hpp).
+// SV_Target1 and 2 (a solid draw of these has one target of its own; 5 to 7 are the motion's, dxbc.hpp), packed as NVIDIA packs hers
+// [NV: RTXDI FullSample RasterizedGBuffer.hlsl:205-208, Donut packing.hlsli:28-96]; forward_surface.hlsli reads them.
 constexpr uint32_t FIRST_TARGET = 1;
 enum Target : size_t {
-  NORMAL,    // xyz: the world normal; w: the gloss (as the G-buffer's channel 1 without its scale)
-  ALBEDO,    // rgb: the diffuse colour; a: the reflectance (the G-buffer's channel 2)
-  SPECULAR,  // rgb: the specular colour (the G-buffer's channel 3)
-  DEPTH,     // the draw's own depth, NOT_DRAWN where it drew nothing
+  MATERIAL,  // the normal and the triangle's (octahedra), the diffuse colour (11, 11, 10 bits), the specular colour and roughness (8 bits, gamma 2.2)
+  DRAWN,     // the draw's own depth, its bits; in 16 bits the light the fog lets through, in 8 the reflectance, in 8 the alpha the draw writes
   TARGETS
 };
-static_assert(FIRST_TARGET + TARGETS <= dxbc::MOTION_TARGET);
-constexpr std::array<DXGI_FORMAT, TARGETS> FORMATS = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-                                                      DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32_FLOAT};
-constexpr float NOT_DRAWN = -1.f;  // no depth
+static_assert(FIRST_TARGET + TARGETS <= dxbc::FACE_TARGET);
+constexpr std::array<DXGI_FORMAT, TARGETS> FORMATS = {DXGI_FORMAT_R32G32B32A32_UINT, DXGI_FORMAT_R32G32_UINT};
+constexpr float NOT_DRAWN = 0.f;  // DRAWN's depth where nothing was drawn: the camera's near plane, on which nothing stands
 
-// A component of a temporary register.
-struct Value {
-  uint32_t reg = 0;
-  uint32_t first_component = 0;
-};
-// A game pixel shader that lights its own surface: its bytes (the container's checksum over them) and where its material
-// is complete and not yet lit (a token of its program), with the registers that hold it there.
-struct Shader {
-  std::array<uint32_t, 4> checksum = {};
-  size_t token = 0;
-  uint32_t normal = 0;  // xyz
-  uint32_t albedo = 0;
-  uint32_t albedo_blue = 2;  // the component its blue is in (red and green x and y)
-  uint32_t specular = 0;
-  Value gloss;
-  Value reflectance;
-};
-// 0xDF98CBDF, ropes and nets: drawn without blending, with depth, into a texture the game then lays over the lit scene.
-// At the token: `add r4.xyz, v1.xyzx, -cb0[0].xyzx`, its first instruction of the lighting (the way to the eye).
-// After it its Shader Model 4.1 twin 0xB9B8931C (the same registers) and 4.0 twin 0x330D72E3 (its own).
-constexpr std::array<Shader, 3> SHADERS = {{
-    {.checksum = {0x2C36AE43u, 0x6E5EBF16u, 0x97806E45u, 0xB9FA7988u},
-     .token = 1324,
-     .normal = 3,
-     .albedo = 1,
-     .specular = 2,
-     .gloss = {.reg = 0, .first_component = 0},
-     .reflectance = {.reg = 0, .first_component = 1}},
-    {.checksum = {0xE6BA2EDAu, 0x9EF063F6u, 0xC2C488BCu, 0x158C5D44u},
-     .token = 1308,
-     .normal = 3,
-     .albedo = 1,
-     .specular = 2,
-     .gloss = {.reg = 0, .first_component = 0},
-     .reflectance = {.reg = 0, .first_component = 1}},
-    {.checksum = {0x4995A878u, 0xE47DB22Bu, 0x55EE9F0Bu, 0x21BB79A2u},
-     .token = 1307,
-     .normal = 1,
-     .albedo = 0,
-     .albedo_blue = 3,
-     .specular = 2,
-     .gloss = {.reg = 3, .first_component = 0},
-     .reflectance = {.reg = 0, .first_component = 2}},
-}};
+// Ropes, nets and sail edges, with their Shader Model 4 twins. The other rows take part once their light is ours.
+constexpr std::array<uint32_t, 3> ROPES = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C};
 
-// `code` with its surface in SV_Target1-4 too, written before any lighting; empty: none of SHADERS.
-inline std::vector<uint8_t> AddTargets(std::span<const uint8_t> code) {
+// RENODX_TW_FORWARD_LIGHT=1: every solid row's surface and light, off until its bars have passed under each denoiser.
+inline bool Asked() {
+  static const bool asked = [] {
+    std::array<char, 2> value = {};
+    return GetEnvironmentVariableA("RENODX_TW_FORWARD_LIGHT", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
+  }();
+  return asked;
+}
+
+// The record of a game's pixel shader, by its own checksum; null: none.
+inline const forward_rows::Row* FindRow(std::span<const uint8_t> code) {
   std::array<uint32_t, 4> checksum = {};
-  if (code.size() < 20) return {};
+  if (code.size() < 20) return nullptr;
   std::memcpy(checksum.data(), code.data() + 4, sizeof(checksum));
-  const auto shader = std::ranges::find(SHADERS, checksum, &Shader::checksum);
-  if (shader == SHADERS.end()) return {};
-  dxbc::Program program = dxbc::Read(code);
-  const size_t input_chunk = dxbc::internal::FindChunk(code, program, "ISGN");
-  const size_t output_chunk = dxbc::internal::FindChunk(code, program, "OSGN");
-  if (input_chunk == program.offsets.size() || output_chunk == program.offsets.size()) return {};
-  std::vector<dxbc::internal::Element> inputs;
-  std::vector<dxbc::internal::Element> outputs;
-  if (!dxbc::internal::ReadElements(code, program, input_chunk, &inputs)
-      || !dxbc::internal::ReadElements(code, program, output_chunk, &outputs)) {
-    return {};
-  }
-  constexpr uint32_t POSITION = 1;  // D3D_NAME_POSITION
-  const auto position = std::ranges::find(inputs, POSITION, &dxbc::internal::Element::system_value);
-  if (position == inputs.end() || outputs.size() != 1) return {};
-  position->rw_mask |= 0x4;
-  constexpr std::array<uint8_t, TARGETS> MASKS = {0xF, 0xF, 0x7, 0x1};
+  const auto row = std::ranges::find(forward_rows::ROWS, checksum, &forward_rows::Row::checksum);
+  return (row != forward_rows::ROWS.end() ? &*row : nullptr);
+}
+
+// Whether the solid draws of `row`'s shader write their surface.
+inline bool Exports(const forward_rows::Row& row) {
+  return row.row_class == forward_rows::RowClass::SOLID && (Asked() || std::ranges::find(ROPES, row.hash) != ROPES.end());
+}
+
+// `code` with its surface in SV_Target1 and 2 too, each value kept where the program has finished it; empty: not `row`'s program, or one
+// without a target.
+inline std::vector<uint8_t> AddTargets(std::span<const uint8_t> code, const forward_rows::Row& row) {
+  namespace dx = dxbc::internal;
+  dx::OpenShader shader;
+  if (FindRow(code) != &row || row.row_class == forward_rows::RowClass::LEAF || !dx::Open(code, dx::PIXEL_PROGRAM, &shader)) return {};
+  const auto position = std::ranges::find(shader.inputs, dx::VALUE_POSITION, &dx::Element::system_value);
+  if (position == shader.inputs.end() || shader.outputs.size() != 1 || shader.temps_at == 0) return {};
+  position->rw_mask |= 0xF;
+  constexpr std::array<uint8_t, TARGETS> MASKS = {0xF, 0x3};
+  std::vector<uint32_t>& tokens = shader.program.tokens;
   for (uint32_t target = 0; target < TARGETS; ++target) {
-    dxbc::internal::Element output = outputs.front();
+    dx::Element output = shader.outputs.front();
     output.index = FIRST_TARGET + target;
+    output.component_type = dx::TYPE_UINT;
     output.reg = FIRST_TARGET + target;
     output.mask = MASKS[target];
     output.rw_mask = static_cast<uint8_t>(0xF & ~MASKS[target]);
-    outputs.push_back(output);
+    shader.outputs.push_back(output);
   }
 
-  // Operands with 4 components and a 1D immediate index: a mask (destinations) or a swizzle (sources).
-  constexpr uint32_t TEMP = 0;
-  constexpr uint32_t INPUT = 1;
-  constexpr uint32_t OUTPUT = 2;
-  const auto masked = [](uint32_t type, uint32_t mask) { return 2u | (mask << 4) | (type << 12) | (1u << 20); };
-  const auto swizzled = [](uint32_t type, uint32_t x, uint32_t y, uint32_t z, uint32_t w) {
-    return 2u | (1u << 2) | ((x | (y << 2) | (z << 4) | (w << 6)) << 4) | (type << 12) | (1u << 20);
+  // Registers of our own: the normal; the diffuse colour and reflectance; the specular colour and roughness; the fog in x and the draw's
+  // alpha in w; two for sums.
+  const uint32_t normal = tokens[shader.temps_at];
+  const uint32_t albedo = normal + 1;
+  const uint32_t specular = normal + 2;
+  const uint32_t fog_alpha = normal + 3;
+  const uint32_t sums = normal + 4;
+  constexpr uint32_t OWN_REGISTERS = 6;
+  std::vector<std::pair<size_t, std::vector<uint32_t>>> added;
+  // `missing`: what a program without the value stands for [96FA7D8D, far soldiers' flat pictures: what its G-buffer sibling ACAE1C55
+  // writes: gloss 0, reflectance 0, white].
+  const auto keep = [&](const forward_rows::Value& value, std::array<uint32_t, 2> to, float missing) {
+    dx::Instructions move;
+    if (value.token == 0) {
+      move.Emit(dxbc::OP_MOV, to, {dx::Number(missing)});
+    } else {
+      const auto part = [&](uint32_t lane) { return (uint32_t{value.swizzle} >> (2 * lane)) & 3u; };
+      move.Emit(dxbc::OP_MOV, to, {dx::Temporary(value.reg, {part(0), part(1), part(2), part(3)})});
+    }
+    added.emplace_back((value.token != 0 ? size_t{value.token} : shader.first_instruction), std::move(move.code));
   };
-  std::vector<uint32_t> surface;
-  const auto move = [&](uint32_t target, uint32_t mask, uint32_t source, uint32_t reg) {
-    surface.insert(surface.end(), {dxbc::OP_MOV | (5u << 24), masked(OUTPUT, mask), FIRST_TARGET + target, source, reg});
-  };
-  const auto colour = swizzled(TEMP, 0, 1, 2, 0);
-  const auto single = [&](uint32_t component) { return swizzled(TEMP, component, component, component, component); };
-  move(NORMAL, 0x7, colour, shader->normal);
-  move(NORMAL, 0x8, single(shader->gloss.first_component), shader->gloss.reg);
-  move(ALBEDO, 0x7, swizzled(TEMP, 0, 1, shader->albedo_blue, 0), shader->albedo);
-  move(ALBEDO, 0x8, single(shader->reflectance.first_component), shader->reflectance.reg);
-  move(SPECULAR, 0x7, colour, shader->specular);
-  move(DEPTH, 0x1, swizzled(INPUT, 2, 2, 2, 2), position->reg);
-  std::vector<uint32_t>& tokens = program.tokens;
-  tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(shader->token), surface.begin(), surface.end());
+  keep(row.normal, dx::Into(normal, 0x7), 0.f);
+  keep(row.albedo, dx::Into(albedo, 0x7), 0.f);
+  keep(row.reflectance, dx::Into(albedo, 0x8), 0.f);
+  keep(row.specular, dx::Into(specular, 0x7), 1.f);
+  keep(row.roughness, dx::Into(specular, 0x8), 1.f);
+  keep(row.fog, dx::Into(fog_alpha, 0x1), 0.f);
+  {
+    // The instruction that writes SV_Target0.w, into our register.
+    const size_t length = dxbc::Length(tokens, row.alpha);
+    if (length == 0 || row.alpha + length > tokens.size()) return {};
+    std::vector<uint32_t> alpha(tokens.begin() + row.alpha, tokens.begin() + static_cast<std::ptrdiff_t>(row.alpha + length));
+    const size_t to = dx::FirstOperand(alpha, 0);
+    if (((alpha[to] >> 12) & 0xFF) != dx::OPERAND_OUTPUT || alpha[to + 1] != 0) return {};
+    alpha[to] = dx::MaskedOperand(dx::OPERAND_TEMP, 0x8);
+    alpha[to + 1] = fog_alpha;
+    added.emplace_back(size_t{row.alpha}, std::move(alpha));
+  }
 
-  // dcl_input_ps_siv linear noperspective v#.z, position; dcl_output o#: before the first instruction.
-  constexpr uint32_t LINEAR_NOPERSPECTIVE = 4;
-  std::vector<uint32_t> declarations = {dxbc::OP_DCL_INPUT_PS_SIV | (LINEAR_NOPERSPECTIVE << 11) | (4u << 24),
-                                        masked(INPUT, 0x4), position->reg, POSITION};
+  const size_t end = tokens.size() - 1;
+  if ((tokens[end] & 0x7FF) != dxbc::OP_RET) return {};
+  dx::Instructions pack;
+  const auto output = [](Target target, uint32_t mask) { return std::array<uint32_t, 2>{dx::MaskedOperand(dx::OPERAND_OUTPUT, mask), FIRST_TARGET + static_cast<uint32_t>(target)}; };
+  const auto floats = [](float x, float y, float z, float w) {
+    return dx::Numbers({std::bit_cast<uint32_t>(x), std::bit_cast<uint32_t>(y), std::bit_cast<uint32_t>(z), std::bit_cast<uint32_t>(w)});
+  };
+  pack.EmitOctahedron(normal, sums, sums + 1, output(MATERIAL, 0x1));
+  pack.Emit(dxbc::OP_MOV, output(MATERIAL, 0x2), {dx::Number(0.f)});  // WriteFace's place
+  pack.Emit(dxbc::OP_MOV | dx::SATURATE, dx::Into(albedo, 0xF), {dx::Temporary(albedo, dx::XYZW)});
+  pack.Emit(dxbc::OP_MAD, dx::Into(albedo, 0xF), {dx::Temporary(albedo, dx::XYZW), floats(2047.f, 2047.f, 1023.f, 255.f), dx::Number(0.5f)});
+  pack.Emit(dxbc::OP_FTOU, dx::Into(albedo, 0xF), {dx::Temporary(albedo, dx::XYZW)});
+  pack.Emit(dxbc::OP_ISHL, dx::Into(albedo, 0xE), {dx::Temporary(albedo, dx::XYZW), dx::Numbers({0u, 11u, 22u, 16u})});
+  pack.Emit(dxbc::OP_OR, dx::Into(albedo, 0x1), {dx::Temporary(albedo, dx::X), dx::Temporary(albedo, dx::Y)});
+  pack.Emit(dxbc::OP_OR, output(MATERIAL, 0x4), {dx::Temporary(albedo, dx::X), dx::Temporary(albedo, dx::Z)});
+  pack.Emit(dxbc::OP_MOV | dx::SATURATE, dx::Into(specular, 0xF), {dx::Temporary(specular, dx::XYZW)});
+  pack.Emit(dxbc::OP_LOG, dx::Into(specular, 0xF), {dx::Temporary(specular, dx::XYZW)});
+  pack.Emit(dxbc::OP_MUL, dx::Into(specular, 0xF), {dx::Temporary(specular, dx::XYZW), dx::Number(1.f / 2.2f)});
+  pack.Emit(dxbc::OP_EXP, dx::Into(specular, 0xF), {dx::Temporary(specular, dx::XYZW)});
+  pack.Emit(dxbc::OP_MAD, dx::Into(specular, 0xF), {dx::Temporary(specular, dx::XYZW), dx::Number(255.f), dx::Number(0.5f)});
+  pack.Emit(dxbc::OP_FTOU, dx::Into(specular, 0xF), {dx::Temporary(specular, dx::XYZW)});
+  pack.Emit(dxbc::OP_ISHL, dx::Into(specular, 0xE), {dx::Temporary(specular, dx::XYZW), dx::Numbers({0u, 8u, 16u, 24u})});
+  pack.Emit(dxbc::OP_OR, dx::Into(specular, 0x3), {dx::Temporary(specular, {0, 2, 0, 0}), dx::Temporary(specular, {1, 3, 1, 1})});
+  pack.Emit(dxbc::OP_OR, output(MATERIAL, 0x8), {dx::Temporary(specular, dx::X), dx::Temporary(specular, dx::Y)});
+  pack.Emit(dxbc::OP_MOV, output(DRAWN, 0x1), {dx::RegisterOperand(dx::OPERAND_INPUT, position->reg, dx::Z)});
+  pack.Emit(dxbc::OP_ADD | dx::SATURATE, dx::Into(fog_alpha, 0x1), {dx::Number(1.f), dx::Temporary(fog_alpha, dx::X, dx::MODIFIER_NEGATED)});
+  pack.Emit(dxbc::OP_MOV | dx::SATURATE, dx::Into(fog_alpha, 0x8), {dx::Temporary(fog_alpha, dx::W)});
+  pack.Emit(dxbc::OP_MAD, dx::Into(fog_alpha, 0x9), {dx::Temporary(fog_alpha, dx::XYZW), floats(65535.f, 0.f, 0.f, 255.f), dx::Number(0.5f)});
+  pack.Emit(dxbc::OP_FTOU, dx::Into(fog_alpha, 0x9), {dx::Temporary(fog_alpha, dx::XYZW)});
+  pack.Emit(dxbc::OP_ISHL, dx::Into(fog_alpha, 0x8), {dx::Temporary(fog_alpha, dx::W), dx::Source{dxbc::IMMEDIATE_SCALAR, 24u}});
+  pack.Emit(dxbc::OP_OR, dx::Into(fog_alpha, 0x1), {dx::Temporary(fog_alpha, dx::X), dx::Temporary(fog_alpha, dx::W)});
+  pack.Emit(dxbc::OP_OR, output(DRAWN, 0x2), {dx::Temporary(fog_alpha, dx::X), dx::Temporary(albedo, dx::W)});
+  added.emplace_back(end, std::move(pack.code));
+
+  // From the last place up, so that the record's tokens stay right.
+  std::ranges::stable_sort(added, std::ranges::greater{}, &std::pair<size_t, std::vector<uint32_t>>::first);
+  for (const auto& [token, instructions] : added) {
+    tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(token), instructions.begin(), instructions.end());
+  }
+  tokens[shader.temps_at] += OWN_REGISTERS;
+  std::vector<uint32_t> declarations;
   for (uint32_t target = 0; target < TARGETS; ++target) {
-    declarations.insert(declarations.end(),
-                        {dxbc::OP_DCL_OUTPUT | (3u << 24), masked(OUTPUT, MASKS[target]), FIRST_TARGET + target});
+    declarations.insert(declarations.end(), {dxbc::OP_DCL_OUTPUT | (3u << 24), dx::MaskedOperand(dx::OPERAND_OUTPUT, MASKS[target]), FIRST_TARGET + target});
   }
-  size_t temps_at = 0;
-  const size_t first_instruction = dxbc::internal::FirstInstruction(tokens, &temps_at);
-  if (first_instruction == 0) return {};
-  tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(first_instruction), declarations.begin(), declarations.end());
+  tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(shader.first_instruction), declarations.begin(), declarations.end());
+  if (!dx::WriteFace(&tokens, position->reg, 0u, output(MATERIAL, 0x2))) return {};
   tokens[1] = static_cast<uint32_t>(tokens.size());
-  return dxbc::internal::ReplaceChunks(code, program, input_chunk, output_chunk, inputs, outputs);
+  return dx::ReplaceChunks(code, shader.program, shader.input_chunk, shader.output_chunk, shader.inputs, shader.outputs);
 }
 
 }  // namespace twattila::surface_export

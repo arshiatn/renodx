@@ -371,8 +371,8 @@ struct DrawSignature {
 };
 
 // A game pixel shader that can follow an in-draw vertex shader: its code and its patched versions by MOTION register
-// (null: not patchable there). `surface_code`: its code with its surface in targets 1-4 (surface_export.hpp; empty: not one
-// of those), whose patched versions have SURFACE_COPY in their register.
+// (null: not patchable there). `surface_row`: where its own surface stands in it (surface_export.hpp; null: not one
+// of those), for the patched versions with it in targets 1 and 2, which have SURFACE_COPY in their register.
 constexpr uint32_t SURFACE_COPY = 1u << 31;
 // The patched version that writes a soldier's two numbers instead (no MOTION register; Shaders::soldiers), the
 // triangle's in a register.
@@ -382,7 +382,7 @@ constexpr uint32_t PRIMITIVE_COPY = 1u << 29;
 struct GamePixelShader {
   uint32_t hash = 0;
   std::vector<uint8_t> code;
-  std::vector<uint8_t> surface_code;
+  const forward_rows::Row* surface_row = nullptr;
   dxbc::PartMasks read_parts = {};  // of the inputs, by the code above that reads more; known with a NUMBER_COPY
   std::vector<size_t> by_primitive_id;  // the motion shaders (index) before it whose geometry shader is gone (GeometryNumbers::gone)
   struct Patched {
@@ -428,7 +428,7 @@ struct InDraw {
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
   ComPtr<ID3D11DepthStencilView> depth_stencil;
   D3D11_TEXTURE2D_DESC depth_desc = {};  // its texture's (checked at the targets' first draw)
-  std::array<ID3D11RenderTargetView*, surface_export::TARGETS> surface_slots = {};  // bound at slots 1-4 (compared only)
+  std::array<ID3D11RenderTargetView*, surface_export::TARGETS> surface_slots = {};  // bound at slots 1 and 2 (compared only)
   bool standing = false;  // targets 5 to 7 stay behind the draw: what stands writes its surface there too (BindStandingTargets)
 };
 
@@ -2124,8 +2124,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     if (const auto game = pixel_shaders.shaders.find(reinterpret_cast<uint64_t>(game_pixel_shader)); game != pixel_shaders.shaders.end()) {
       game->second.patched.push_back(patched);
       if (numbered) {
-        const auto& reads_most = (game->second.surface_code.empty() ? game->second.code : game->second.surface_code);
-        read_parts = dxbc::ReadParts(reads_most).value_or(soldier_motion::EVERY_PART);
+        // The surface reads SV_Position whole, else only what the game's code reads.
+        const auto& game_code = game->second.code;
+        const auto* surface_row = game->second.surface_row;
+        read_parts = dxbc::ReadParts(surface_row != nullptr ? surface_export::AddTargets(game_code, *surface_row) : game_code).value_or(soldier_motion::EVERY_PART);
         game->second.read_parts = read_parts;
       }
       pixel_shaders.generation.fetch_add(1, std::memory_order_release);
@@ -2159,7 +2161,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         if (const auto game = pixel_shaders.shaders.find(game_key); game != pixel_shaders.shaders.end()) {
           follows = true;
           motion_register = pixel_shaders.draw_signatures[index].motion_register;
-          surface = surface_targets.load(std::memory_order_relaxed) && !game->second.surface_code.empty();
+          surface = surface_targets.load(std::memory_order_relaxed) && game->second.surface_row != nullptr;
           const auto& own_numbers = game->second.by_primitive_id;
           by_primitive_id = numbered && (soldiers.primitive_id || std::ranges::find(own_numbers, index) != own_numbers.end());
           copy = (numbered ? NUMBER_COPY : motion_register) | (by_primitive_id ? PRIMITIVE_COPY : 0u) | (surface ? SURFACE_COPY : 0u);
@@ -2171,7 +2173,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
             patched_pixel_shader = known->shader;
             number_source = known->number_source;
           } else {
-            game_code = (surface ? game->second.surface_code : game->second.code);
+            game_code = (surface ? surface_export::AddTargets(game->second.code, *game->second.surface_row) : game->second.code);
           }
         }
       }
@@ -3072,7 +3074,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
           if (const auto known = std::ranges::find(patched, copy, &GamePixelShader::Patched::copy); known != patched.end()) {
             by_card = *known;
           } else {
-            game_code = (surface ? game->second.surface_code : game->second.code);
+            game_code = (surface ? surface_export::AddTargets(game->second.code, *game->second.surface_row) : game->second.code);
           }
         }
       }
@@ -3449,7 +3451,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     const auto surface_slots = std::span(drawn_targets).subspan(surface_export::FIRST_TARGET, size_t{surface_export::TARGETS});
     if (surface) {
       // Solid: no blending and the depth written, so the last fragment there is the surface; else, or without room, the
-      // shader's targets 1-4 are unbound (the game's own there would get the surface).
+      // shader's targets 1 and 2 are unbound (the game's own there would get the surface).
       D3D11_BLEND_DESC blend = {};
       blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
       if (game_blend) {
@@ -3836,10 +3838,11 @@ inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t
              });
     });
     if (follows) {
+      const auto* row = surface_export::FindRow(code);
       replaced = std::exchange(pixel_shaders.shaders[info->pipeline.handle],
                                GamePixelShader{.hash = (details != info->shader_details.end() ? details->shader_hash : 0u),
                                                .code = {code.begin(), code.end()},
-                                               .surface_code = surface_export::AddTargets(code)});
+                                               .surface_row = (row != nullptr && surface_export::Exports(*row) ? row : nullptr)});
       pixel_shaders.generation.fetch_add(1, std::memory_order_release);
     }
   }
@@ -4099,7 +4102,7 @@ inline void SetSurfaceTargets(bool wanted) {
   auto& own = internal::state.objects.surface;
   if (!wanted) {
     own = {};
-  } else if (const auto& depth = own.rtvs[surface_export::DEPTH]; depth && !own.cleared) {
+  } else if (const auto& depth = own.rtvs[surface_export::DRAWN]; depth && !own.cleared) {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> native;
     depth->GetDevice(device.GetAddressOf());

@@ -2464,12 +2464,11 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     // Ray Reconstruction's guides where a solid thing lit itself in its own draw since they were written: its own surface
     // (surface_export.hpp), at the camera they were written with.
     if (const auto surface = object_motion::Surface(runtime.frame);
-        reconstruct && objects.rr_surface_guides && surface[surface_export::DEPTH]) {
+        reconstruct && objects.rr_surface_guides && surface[surface_export::DRAWN]) {
       const auto& bridge = dlaa_bridge::bridge;
       native->CSSetConstantBuffers(0, 1, objects.guides_camera.GetAddressOf());
       bind(objects.rr_surface_guides.Get(),
-           {surface[surface_export::NORMAL].Get(), surface[surface_export::ALBEDO].Get(), surface[surface_export::SPECULAR].Get(),
-            surface[surface_export::DEPTH].Get(), depth_view},
+           {surface[surface_export::MATERIAL].Get(), surface[surface_export::DRAWN].Get(), depth_view},
            {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(), bridge.roughness.uav.Get(),
             ((bridge.hit_distance_written || bridge.hit_distance_filled) ? bridge.rr_hit_distance.uav.Get() : nullptr)});
       native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);

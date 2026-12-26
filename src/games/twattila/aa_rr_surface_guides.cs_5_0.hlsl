@@ -4,17 +4,16 @@
  */
 
 // Attila Ray Reconstruction's guides of what the game lights in its own draw after the G-buffer (surface_export.hpp:
-// ropes and nets), right before Ray Reconstruction runs: at the pixels where that draw's depth is the final one, its own
+// ropes and nets, what fades), right before Ray Reconstruction runs: at the pixels where that draw's depth is the final one, its own
 // surface in place of the ground's behind it; the others keep theirs. The same terms as aa_rr_guides.cs_5_0.hlsl's opaque
 // surfaces: that shader's lighting reads its reflectance, gloss and colours as the G-buffer's lights do.
+#include "./forward_surface.hlsli"
 #include "./motion.hlsli"
 #include "./rr_specular.hlsli"
 
-Texture2D<float4> t_normal : register(t0);    // world normal, gloss (surface_export.hpp NORMAL)
-Texture2D<float4> t_albedo : register(t1);    // diffuse colour, reflectance
-Texture2D<float4> t_specular : register(t2);  // specular colour
-Texture2D<float> t_drawn_depth : register(t3);
-Texture2D<float> t_depth : register(t4);  // the final depth
+Texture2D<uint4> t_material : register(t0);  // surface_export.hpp MATERIAL
+Texture2D<uint2> t_drawn : register(t1);     // DRAWN
+Texture2D<float> t_depth : register(t2);     // the final depth
 RWTexture2D<float4> diffuse_albedo : register(u0);
 RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
@@ -32,23 +31,21 @@ cbuffer guides_camera : register(b0) {  // anti_aliasing.hpp GuidesCamera
 void main(uint3 id : SV_DispatchThreadID)
 {
   uint2 size;
-  t_drawn_depth.GetDimensions(size.x, size.y);
+  t_drawn.GetDimensions(size.x, size.y);
   if (any(id.xy >= size)) return;
-  const float drawn_depth = t_drawn_depth[id.xy];
-  if (drawn_depth < 0.f || !MotionDepthMatches(drawn_depth, t_depth[id.xy])) return;
-  const float4 normal = t_normal[id.xy];
-  const float4 albedo = t_albedo[id.xy];
-  const float3 world_normal = normalize(normal.xyz);
-  const float game_roughness = (g_reflection_squared_lobe != 0u) ? GlossRoughness(normal.w) : saturate(1.f - normal.w);
+  const uint2 drawn = t_drawn[id.xy];
+  if (drawn.x == 0u || !MotionDepthMatches(asfloat(drawn.x), t_depth[id.xy])) return;
+  const ForwardSurface surface = UnpackForwardSurface(t_material[id.xy], drawn);
+  const float game_roughness = (g_reflection_squared_lobe != 0u) ? GlossRoughness(1.f - surface.roughness) : surface.roughness;
   const float linear_roughness =
       (game_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlphaOf(game_roughness, g_reflection_squared_lobe != 0u));
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
-  const float n_dot_v = dot(world_normal, normalize(g_camera_position - on_ray.xyz / on_ray.w));
-  const float3 specular = RrSpecularAlbedo(albedo.a * t_specular[id.xy].rgb, linear_roughness, n_dot_v);
-  diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(albedo.rgb * (1.f - albedo.a), specular), 1.f);
+  const float n_dot_v = dot(surface.normal, normalize(g_camera_position - on_ray.xyz / on_ray.w));
+  const float3 specular = RrSpecularAlbedo(surface.reflectance * surface.specular, linear_roughness, n_dot_v);
+  diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(surface.albedo * (1.f - surface.reflectance), specular), 1.f);
   specular_albedo[id.xy] = float4(specular, 1.f);
-  normals[id.xy] = float4(world_normal, 0.f);
+  normals[id.xy] = float4(surface.normal, 0.f);
   roughness[id.xy] = linear_roughness;
   specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(linear_roughness);
 }
