@@ -3,7 +3,7 @@
 // draw, record and resolve code: DrawObjectMotion binds its shaders, views and constants, the harness then draws as the
 // game would. Compiled from this tree's shader files; a CONTROL is the same test on a shader with one line changed (its
 // text replaced while it is read), on the host without past_compute_shader (today's two searches and the 32-frame gate),
-// or on a header with one line changed (run.ps1's further exes: MOTION_RINGS 8, no_camera, no_reread, always_known,
+// or on a header with one line changed (run.ps1's planted faults, tw_planted.hpp: 8 rings, no_camera, no_reread, always_known,
 // mixed_textures, anchors_bound, views_kept): it must fail.
 // The bars, written before any data (the design's section 5; 3840 x 2160 render pixels). Motions are read as 32-bit
 // floats: one point an instance, the draw's vertex shader's MOTION0 / MOTION1 through stream output.
@@ -846,7 +846,10 @@ static Result Run(Host* host, const Row& row, const World& world, float toleranc
 }
 
 static int failures = 0;
-static std::string control_header;  // the line this exe's object_motion.hpp has changed (run.ps1), empty: none
+static std::string control_header;  // the planted fault of this run (run.ps1's $Controls), empty: none
+static std::string asked_row;       // the one row that must bring it (part numbers); empty: every row
+
+static bool Asked(std::string_view row) { return asked_row.empty() || row == asked_row; }
 static void Report(bool good, const std::string& name, const Result& result) {
   std::printf("%s %s: %zu draws, %zu moving, %.2f %% of them known, %zu wrong (largest %.2e px), %zu not-known values off, %zu without motion, %zu flagged, %zu lost\n",
               (good ? "PASS" : "FAIL"), name.c_str(), result.draws, result.moving,
@@ -4401,8 +4404,14 @@ static void TestSoldierNumbers() {
   card_first.primitive_id_first = true;
   auto nvidia_first = with_nvidia;
   nvidia_first.primitive_id_first = true;
-  const Seen game = run({.name = "the game's own draws", .motion = false});
-  const Seen today = run({.name = "today's"});
+  // The pictures of a run (530 MB) are kept no longer than a row reads them.
+  const auto keep_from = [](Seen seen, size_t first) {
+    for (size_t target = 0; target < first; ++target) seen.pictures[target] = {};
+    return seen;
+  };
+  const bool numbers_asked = asked_row.empty() || asked_row.starts_with("T-NUMBERS");
+  Seen game = (numbers_asked ? run({.name = "the game's own draws", .motion = false}) : Seen{});
+  Seen today = (numbers_asked ? keep_from(run({.name = "today's"}), 4) : Seen{});
   // The game's, or in which frame which target (three pictures, the depth) is another one, and where in the last frame.
   const auto picture_text = [](const Seen& seen, const Seen& game) -> std::string {
     if (seen.digests == game.digests) return "the game's";
@@ -4430,7 +4439,7 @@ static void TestSoldierNumbers() {
     }
     return text + ")";
   };
-  constexpr std::string_view TITLE = "T-NUMBERS ";
+  const std::string TITLE = "T-NUMBERS ";
   const int failures_before = failures;
   // Every shader that reads its vertices itself draws with one input layout, made with the first of them: the worker makes later ones while the game's
   // thread draws with it. Here on this thread, one after the other.
@@ -4482,6 +4491,7 @@ static void TestSoldierNumbers() {
                                  {.name = "SV_PrimitiveID while NVIDIA's shader has no answer, the vertices read by the shader", .soldiers = no_answer_yet, .fetch = true},
                                  {.name = "SV_PrimitiveID first, then behind NVIDIA's fast geometry shader", .soldiers = nvidia_first, .wait_checked = true, .unchecked = true}};
   for (const Run& arm : arms) {
+    if (!Asked(TITLE + arm.name)) continue;
     growth_lines = 0;
     const Seen seen = run(arm);
     const size_t frames = static_cast<size_t>(FRAMES - arm.bytes_from);
@@ -4524,6 +4534,7 @@ static void TestSoldierNumbers() {
                       seen.frame_calls.draws, seen.frame_calls.asks, today.frame_calls.maps, today.frame_calls.binds, today.frame_calls.draws, today.frame_calls.asks));
     if (!control_header.empty() && failures != failures_before) break;
   }
+  for (Seen* seen : {&game, &today}) seen->pictures = {};
   // T-PASSES (R-2397, brief 4): the same frames with the passes behind the draws. What the last reader gets: every soldier known in the
   // last frame, his motion within 1e-3 pixels of the scene's (0.02 m a frame before a camera that goes 0.05 m) and, where today's draw knows him
   // (it records no draw above 65,536 instances: the 3 behind 110,000), of today's; every other pixel's two values today's byte for byte (32 bits asked for);
@@ -4543,9 +4554,11 @@ static void TestSoldierNumbers() {
     auto passes_no_answer_yet = no_answer_yet;
     passes_no_answer_yet.passes = passes;
     constexpr float STEP = 1.f / 60.f;
-    const Seen game = run({.name = "the game's own draws", .motion = false, .step = STEP});
-    const Seen today_kept = run({.name = "today's", .step = STEP});
-    const Seen today_gone = run({.name = "today's", .device_goes_after = 2, .step = STEP});
+    const bool arms_asked = asked_row.empty() || (asked_row.starts_with("T-PASSES") && !asked_row.starts_with("T-PASSES other triangles"));
+    Seen game = (arms_asked ? run({.name = "the game's own draws", .motion = false, .step = STEP}) : Seen{});
+    Seen today_kept = (arms_asked ? run({.name = "today's", .step = STEP}) : Seen{});
+    std::optional<Seen> today_gone;                             // made for the first arm that is held against it
+    std::array<std::optional<std::vector<uint8_t>>, 2> marked;  // which pixels are soldiers' (the marks of the draws' numbers), without and with the last frame at rest
     constexpr double TRUE_X = (0.05 - 0.02) * WIDTH / (2.0 * -EYE_Z);  // where he was last frame, from here
     // The live check's word: other triangles than the drawn ones for five frames give a geometry shader's numbers up, once; never on the
     // word of frames the vertex number drew.
@@ -4582,6 +4595,7 @@ static void TestSoldierNumbers() {
     using Host = std::tuple<const twattila::soldier_motion::GeometryNumbers*, bool, const char*>;
     for (const auto& [host, by_geometry, name] : {Host{&passes_by_vertex, false, "by the vertex number"}, Host{&passes_by_geometry, true, "behind a geometry shader"},
                                                   Host{&one_locked, true, "behind a geometry shader, one shader locked"}}) {
+      if (!Asked(std::format("T-PASSES other triangles in five frames, {}", name))) continue;
       auto numbers = *host;
       numbers.refuse = [] { ++refusals; };
       refusals = 0;
@@ -4606,12 +4620,16 @@ static void TestSoldierNumbers() {
                            Run{.name = "their mesh written before the reader", .soldiers = passes_by_primitive, .mesh_written = true},
                            Run{.name = "no room for the second pair of targets", .soldiers = passes_by_vertex, .no_pair = true},
                            Run{.name = "a device that goes after the 3rd frame", .soldiers = passes_by_vertex, .device_goes_after = 2}}) {
+      if (!arms_asked || !Asked("T-PASSES " + arm.name)) continue;
       // Beside each other at 0.1 s a frame nobody can be told apart by place (above): the plugin's numbers alone do it.
       arm.step = (arm.keys && !arm.last_at_rest ? 0.1f : STEP);
       const double true_x = (arm.last_at_rest ? 0.05 * WIDTH / (2.0 * -EYE_Z) : TRUE_X);
       const Seen seen = run(arm);
-      const Seen& today = (arm.device_goes_after < 0 && arm.off_after < 0 ? today_kept : today_gone);
-      const Seen numbered = run({.name = "which pixels are soldiers'", .soldiers = by_vertex, .last_at_rest = arm.last_at_rest, .step = STEP});
+      const bool gone = arm.device_goes_after >= 0 || arm.off_after >= 0;
+      if (gone && !today_gone) today_gone = keep_from(run({.name = "today's", .device_goes_after = 2, .step = STEP}), 4);
+      const Seen& today = (gone ? *today_gone : today_kept);
+      auto& soldiers_marks = marked[arm.last_at_rest ? 1 : 0];
+      if (!soldiers_marks) soldiers_marks = std::move(run({.name = "which pixels are soldiers'", .soldiers = by_vertex, .last_at_rest = arm.last_at_rest, .step = STEP}).pictures[5]);
       size_t pixels = 0;
       size_t not_known = 0;
       size_t apart = 0;
@@ -4630,7 +4648,7 @@ static void TestSoldierNumbers() {
       for (size_t at = 0; at < size_t{WIDTH} * HEIGHT; ++at) {
         const float word = at_pixel(seen.pictures[5], 4, at)[0];
         marks += (word >= 2.f ? 1u : 0u);
-        if (at_pixel(numbered.pictures[5], 4, at)[0] >= 2.f) {
+        if (at_pixel(*soldiers_marks, 4, at)[0] >= 2.f) {
           ++pixels;
           not_known += (word <= 0.f ? 1u : 0u);
           const auto motion = at_pixel(seen.pictures[4], 8, at);
@@ -4682,11 +4700,16 @@ static void TestSoldierNumbers() {
     }
     // The battle sea among them (sea.hpp): every pixel has the bits it has where the soldiers, or the sea, are drawn alone. In front of the sea a
     // thing without a motion of its own leaves the sea's bits: they are of another depth, no reader takes them (motion.hlsli MotionDepthMatches).
+    for (Seen* seen : {&game, &today_kept}) seen->pictures = {};
+    today_gone.reset();
+    marked = {};
     for (const auto readers : {Run::Readers::END, Run::Readers::MIDDLE}) {
       if (!control_header.empty() && failures != failures_before) break;
-      const Seen men = run({.name = "soldiers alone", .soldiers = passes_by_vertex, .readers = readers, .step = STEP});
-      const Seen water = run({.name = "the sea alone", .soldiers = passes_by_vertex, .readers = readers, .step = STEP, .battle_sea = true, .sea_alone = true});
-      const Seen both = run({.name = "both", .soldiers = passes_by_vertex, .readers = readers, .step = STEP, .battle_sea = true});
+      const std::string row = std::format("T-SEA with soldiers before and behind it, {}", (readers == Run::Readers::END ? "one reader at the end" : "a reader in the middle too"));
+      if (!Asked(row)) continue;
+      const Seen men = keep_from(run({.name = "soldiers alone", .soldiers = passes_by_vertex, .readers = readers, .step = STEP}), 3);
+      const Seen water = keep_from(run({.name = "the sea alone", .soldiers = passes_by_vertex, .readers = readers, .step = STEP, .battle_sea = true, .sea_alone = true}), 3);
+      const Seen both = keep_from(run({.name = "both", .soldiers = passes_by_vertex, .readers = readers, .step = STEP, .battle_sea = true}), 3);
       std::array<size_t, 2> pixels = {};
       size_t apart = 0;
       size_t behind = 0;
@@ -4714,7 +4737,7 @@ static void TestSoldierNumbers() {
         not_known += (of_the_sea && word < 0.f ? 1u : 0u);
       }
       Check(pixels[0] != 0 && pixels[1] != 0 && apart == 0 && marks == 0 && not_known == 0 && both.bindings_apart == 0 && both.wrong_bindings == 0 && both.kept_wrong == 0 && both.left == 0,
-            std::format("T-SEA with soldiers before and behind it, {}", (readers == Run::Readers::END ? "one reader at the end" : "a reader in the middle too")),
+            row,
             std::format("{} pixels of things, {} of the sea: {} apart from each drawn alone ({} of things without a motion have the sea's behind them, at its depth), {} marks left, {} of the sea's not known; {} compute slots and {} bindings wrong", pixels[0], pixels[1], apart, behind, marks,
                         not_known, both.bindings_apart, both.wrong_bindings));
     }
@@ -5497,12 +5520,15 @@ static void TestSurface() {
 #include "./provoking.hpp"
 
 int main(int argc, char** argv) try {
-  Require(argc >= 3, "tests.exe <twattila folder> <the game's shader dump> [parts] [0xDF98CBDF's folder] [control]");
+  Require(argc >= 3, "tests.exe <twattila folder> <the game's shader dump> [parts] [0xDF98CBDF's folder] [control [its row]]");
   shader_folder = argv[1];
   dump_folder = argv[2];
   const std::string only = (argc > 3 ? argv[3] : "all");
   rope_folder = (argc > 4 ? argv[4] : dump_folder);
-  control_header = (argc > 5 ? argv[5] : "");
+  // "--planted <name>" may follow (tw_planted.hpp): no word of the test's own.
+  const auto word = [&](int at) { return std::string(argc > at && std::ranges::none_of(std::span(argv, static_cast<size_t>(at) + 1), [](const char* text) { return std::strcmp(text, "--planted") == 0; }) ? argv[at] : ""); };
+  control_header = word(5);
+  asked_row = word(6);
   if (only == "cpu") {
     Require(SUCCEEDED(tw_test::CreateNullDevice(&device, &context)), "no null device");
   } else {

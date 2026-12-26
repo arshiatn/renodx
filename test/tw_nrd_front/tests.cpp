@@ -52,8 +52,11 @@
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder> [values | pair]: part 6 (and 7) alone, part 7 alone.
 // ... [values | pair] <folder>: a shader of the helper's that lies in it is read in place of the tree's (a planted fault).
-// ... translate [values | pair [<folder>]]: only those runs' shaders, several at once, into the tests' shader cache (tw_shader_cache.hpp);
-// needs no graphics card.
+// ... faults <file>: many planted faults in this one program, one after the other; a line each: the row that must bring it, a tab, its folder.
+// Only the passes that row needs run. "== FAULT <n>", the row's line, "== CODE <0 or 1>"; then every such row once more with the tree's own
+// shaders, "== SOUND <row>: ok": what brought the faults is the faults, not a pass left out or another fault's leavings.
+// ... translate [values | pair [<folder>] | faults <file>]: only those runs' shaders, several at once, into the tests' shader cache
+// (tw_shader_cache.hpp); needs no graphics card.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -69,6 +72,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <string>
@@ -118,6 +122,21 @@ float Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b
 Vec3 Cross(const Vec3& a, const Vec3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 Vec3 Normalize(const Vec3& v) { return Scale(v, 1.f / std::sqrt(Dot(v, v))); }
 
+// A line of the `faults` file.
+struct Fault {
+  std::string row;
+  std::filesystem::path folder;
+};
+// Thrown by the one row that is asked, once it has its answer.
+struct RowDone {};
+// A row's pass: "no flags SUN_AMBIENT.signal" -> "SUN_AMBIENT".
+std::string PassOf(std::string row) {
+  for (const std::string_view with : {"no flags ", "open share "}) {
+    if (row.starts_with(with)) row.erase(0, with.size());
+  }
+  return row.substr(0, row.find('.'));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -148,9 +167,20 @@ int main(int argc, char** argv) {
 
   const bool translate_alone = argc > 4 && std::strcmp(argv[4], "translate") == 0;
   const int folder_at = translate_alone ? 6 : 5;
-  const std::filesystem::path planted = (argc > folder_at) ? argv[folder_at] : "";
+  const int runs_at = translate_alone ? 5 : 4;
+  std::vector<Fault> faults;
+  if (argc > folder_at && std::strcmp(argv[runs_at], "faults") == 0) {
+    std::ifstream lines(argv[folder_at]);
+    for (std::string line; std::getline(lines, line);) {
+      const size_t tab = line.find('\t');
+      CHECK(tab != std::string::npos);
+      faults.push_back({.row = line.substr(0, tab), .folder = line.substr(tab + 1)});
+    }
+    CHECK(!faults.empty());
+  }
+  std::filesystem::path planted = (faults.empty() && argc > folder_at) ? argv[folder_at] : "";
   // A pass of the helper's `file` with `defines`, as build.ps1 compiles it; null: no such file. From any thread.
-  const auto translate = [&](const std::wstring& file, const std::vector<std::wstring>& defines) {
+  const auto translate_of = [&](const std::filesystem::path& planted, const std::wstring& file, const std::vector<std::wstring>& defines) {
     ComPtr<IDxcResult> result;
     const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
     ComPtr<IDxcUtils> own_utils;
@@ -166,6 +196,7 @@ int main(int argc, char** argv) {
     compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
     return result;
   };
+  const auto translate = [&](const std::wstring& file, const std::vector<std::wstring>& defines) { return translate_of(planted, file, defines); };
   const std::vector<std::wstring> pair_apart = {L"NRD_FRONT_PAIR", L"PAIR_TARGET_APART", L"PAIR_OUT_DIFFUSE=u140", L"PAIR_OUT_SPECULAR=u141"};
   if (translate_alone) {
     // What the parts below ask for; one that is missing here is translated by the run that asks for it.
@@ -175,6 +206,34 @@ int main(int argc, char** argv) {
     };
     constexpr const wchar_t* FRONT = L"rt_nrd_front.hlsl";
     constexpr const wchar_t* FINISH = L"rt_nrd_finish.hlsl";
+    if (!faults.empty()) {
+      const std::map<std::string, std::vector<Asked>> passes = {
+          {"AMBIENT", {{FRONT, {L"NRD_FRONT_AMBIENT"}}}},
+          {"SUN", {{FRONT, {L"NRD_FRONT_SUN"}}}},
+          {"SUN_AMBIENT", {{FRONT, {L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}}}},
+          {"LATE_SUN", {{FRONT, {L"NRD_FRONT_SUN", L"LATE_SURFACE"}}}},
+          {"LATE_SUN_SOLID", {{FRONT, {L"NRD_FRONT_SUN", L"LATE_SURFACE", L"LATE_SOLID_VIEWS"}}}},
+          {"SUN_FINISH", {{FINISH, {L"NRD_FINISH_SUN", L"NRD_FINISH_VIEW_Z"}}}},
+          {"BOUNCE", {{FRONT, {L"NRD_FRONT_BOUNCE"}}}},
+          {"BOUNCE_SH", {{FRONT, {L"NRD_FRONT_BOUNCE"}}, {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}}},
+          {"SH_FINISH", {{FRONT, {L"NRD_FRONT_BOUNCE"}}, {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}, {L"rt_nrd_finish_sh.hlsl", {}}}},
+          {"REFLECT", {{FRONT, {L"NRD_FRONT_REFLECT"}}}},
+          {"PAIR", {{FRONT, {L"NRD_FRONT_PAIR"}}}},
+          {"PAIR_FINISH", {{FRONT, {L"NRD_FRONT_PAIR"}}, {FINISH, {L"NRD_FINISH_PAIR"}}}},
+          {"BOUNCE_FINISH", {{FRONT, {L"NRD_FRONT_BOUNCE"}}, {FINISH, {L"NRD_FINISH_BOUNCE"}}}},
+          {"REFLECT_MATERIAL", {{FRONT, {L"NRD_FRONT_REFLECT"}}, {FINISH, {L"NRD_FINISH_REFLECT"}}}},
+      };
+      std::vector<std::pair<const Fault*, const Asked*>> all;
+      for (const Fault& fault : faults) {
+        const auto pass = passes.find(PassOf(fault.row));
+        if (pass == passes.end()) continue;
+        for (const Asked& asked : pass->second) all.emplace_back(&fault, &asked);
+      }
+      tw_test::InParallel(all.size(), [&](size_t index) { translate_of(all[index].first->folder, all[index].second->file, all[index].second->defines); }, 6);
+      std::printf("%zu shaders of %zu faults: %u translated, %u kept from before\n", all.size(), faults.size(), tw_test::shader_cache::counts.translated.load(),
+                  tw_test::shader_cache::counts.kept.load());
+      return 0;
+    }
     std::vector<Asked> asked = {{FRONT, {L"NRD_FRONT_PAIR"}}, {FRONT, pair_apart}, {FINISH, {L"NRD_FINISH_PAIR"}}};
     const std::string runs = (argc > 5) ? argv[5] : "";
     if (runs != "pair") {
@@ -455,8 +514,8 @@ int main(int argc, char** argv) {
         set("bounce_height", &sizes[1], 4);
         set("bounce_scale", &sizes[2], 4);
         set("path_flags", &path_flags, 4);
-        const uint32_t lights_in_bounce = all.contains("water_lobe") ? LIGHTS_WATER_LOBE : 0u;
-        set("lights_in_bounce", &lights_in_bounce, 4);
+        const uint32_t all_lights_in_bounce = lights_in_bounce | (all.contains("water_lobe") ? LIGHTS_WATER_LOBE : 0u);
+        set("lights_in_bounce", &all_lights_in_bounce, 4);
         set("sun_cone", &SUN_CONE, 4);
         set("grass_shadow_range", &reblur_a, 4);  // ReblurHitDistanceParameters' A (0: none sent)
         set("flags", &trace_flags, 4);
@@ -478,7 +537,6 @@ int main(int argc, char** argv) {
         set("pair_flags", &pair_flags, 4);
         set("light_packed", &light_packed, 4);
         set("lobe", &lobe, 4);
-        set("lights_in_bounce", &lights_in_bounce, 4);
         set("view_projection", view_projection.data(), sizeof(view_projection));
         const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants.back()->GetGPUVirtualAddress(), .SizeInBytes = size};
         device->CreateConstantBufferView(&view, handle);
@@ -644,7 +702,9 @@ int main(int argc, char** argv) {
   };
   // A row's texels that are wrong, `wrong(index)`; every texel is asked. With argv[6] (a planted fault's run) that row alone is asked,
   // and the run ends with it: the other rows' comparisons were 20 s of all processors beside 1 % of the card.
-  const std::string only_row = (argc > 6 && !translate_alone) ? argv[6] : "";
+  std::string only_row = (argc > 6 && !translate_alone) ? argv[6] : "";
+  // Whether a pass is needed for that row: `part` is its name up to a dot.
+  const auto wants = [&](const std::string& part) { return only_row.empty() || only_row.starts_with(part + "."); };
   const auto expect = [&](const std::string& row, const auto& wrong) {
     if (!only_row.empty() && row != only_row) return 0u;
     std::atomic_uint32_t all_wrong = 0;
@@ -656,10 +716,7 @@ int main(int argc, char** argv) {
     const uint32_t count = all_wrong;
     std::printf("%s %s: wrong at %u of %u texels\n", (count == 0) ? "ok  " : "FAIL", row.c_str(), count, WIDTH * HEIGHT);
     failures += (count == 0) ? 0 : 1;
-    if (!only_row.empty()) {
-      std::printf(count == 0 ? "PASS\n" : "FAILED (1)\n");
-      std::exit((count == 0) ? 0 : 1);
-    }
+    if (!only_row.empty()) throw RowDone();
     return count;
   };
   // Surface texels, up to the camera's far plane, where a depth buffer ends: the test's plane goes on to 5e7 m at its horizon,
@@ -757,7 +814,9 @@ int main(int argc, char** argv) {
                                                         {"ambient_view_z", ambient_view_z_texture.Get()},
                                                         {"ambient_normal_roughness", ambient_normal_texture.Get()}};
   const bool pair_alone = argc > 4 && std::strcmp(argv[4], "pair") == 0;
-  if (!pair_alone) {
+  // Parts 6 to 10; 0: run to their end.
+  const auto parts = [&]() -> int {
+  if (!pair_alone && (wants("LATE_SUN") || wants("LATE_SUN_SOLID"))) {
     // 9: the same view as a late surface. Its place comes back from the depth, so the rows here look at the light alone.
     std::vector<float> late_depths(WIDTH * HEIGHT);
     std::vector<std::array<float, 4>> late_normals(WIDTH * HEIGHT);
@@ -776,11 +835,14 @@ int main(int argc, char** argv) {
       std::vector<std::wstring> defines = {L"NRD_FRONT_SUN", L"LATE_SURFACE"};
       if (solid) defines.push_back(L"LATE_SOLID_VIEWS");
       const std::string row = solid ? "LATE_SUN_SOLID" : "LATE_SUN";
+      if (!wants(row)) continue;
       late_layer = solid ? 1u : 0u;
       CHECK(run(defines, inputs, Signal::COLOUR, true, PATH_GUIDES).ran && expect_sun(row, false, true));
       CHECK(run(defines, inputs, Signal::COLOUR, true, PATH_GUIDES | PATH_TINT).ran && expect_sun(row + ".tinted", true, true));
     }
     late_layer = 0;
+  }
+  if (!pair_alone && wants("SUN_FINISH")) {
     // The finish: SIGMA's output of its own a texel, every value of a channel in it.
     std::vector<std::array<uint8_t, 4>> denoised(WIDTH * HEIGHT);
     std::vector<float> depths(WIDTH * HEIGHT);
@@ -819,6 +881,8 @@ int main(int argc, char** argv) {
     const bool guides = (path_flags & PATH_GUIDES) != 0u;
     const bool open_share = (path_flags & PATH_AO_OPEN_SHARE) != 0u;
     const std::string with = open_share ? "open share " : (guides ? "" : "no flags ");
+    const bool sh_finish = guides && !open_share && wants("SH_FINISH");
+    if (!sh_finish && std::ranges::none_of(std::array{"AMBIENT", "SUN", "SUN_AMBIENT", "BOUNCE", "BOUNCE_SH", "REFLECT"}, [&](const char* pass) { return wants(with + pass); })) continue;
     const bool ambient_guides = guides && !open_share;
     const bool traced_signal = (path_flags & PATH_AO_SIGNAL) != 0u;
     // The ambient's signal holds the trace's own before the front runs.
@@ -828,11 +892,14 @@ int main(int argc, char** argv) {
     std::map<std::string, ID3D12Resource*> inputs = lane_inputs;
     inputs["signal"] = alone.Get();
     inputs["ambient_signal"] = beside.Get();
+    if (wants(with + "AMBIENT")) {
     const Result ambient = run({L"NRD_FRONT_AMBIENT"}, inputs, Signal::OCCLUSION, true, path_flags);
     CHECK(ambient.ran);
     expect_depth(with + "AMBIENT.view_z", ambient.view_z);
     expect_normal(with + "AMBIENT.normal", ambient.normal_roughness, ambient_guides, true);
     CHECK(expect_ambient(with + "AMBIENT.signal", alone.Get(), traced_signal));
+    }
+    if (wants(with + "SUN")) {
     const Result sun_alone = run({L"NRD_FRONT_SUN"}, inputs, Signal::COLOUR, true, path_flags);
     CHECK(sun_alone.ran);
     expect_depth(with + "SUN.view_z", sun_alone.view_z);
@@ -844,6 +911,8 @@ int main(int argc, char** argv) {
     CHECK(sun_tinted.ran);
     expect_normal(with + "SUN.tinted.normal", sun_tinted.normal_roughness, guides, true, true);
     CHECK(expect_sun(with + "SUN.tinted", true));
+    }
+    if (wants(with + "SUN_AMBIENT")) {
     const Result both = run({L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}, inputs, Signal::COLOUR, true, path_flags);
     CHECK(both.ran);
     std::vector<uint32_t> ambient_normals(WIDTH * HEIGHT);
@@ -855,14 +924,17 @@ int main(int argc, char** argv) {
     expect_normal(with + "SUN_AMBIENT.ambient_normal", ambient_normals, ambient_guides, true);
     CHECK(expect_ambient(with + "SUN_AMBIENT.signal", beside.Get(), traced_signal));
     CHECK(expect_sun(with + "SUN_AMBIENT", false));
+    }
     if (open_share) continue;  // the trace's bit: the other fronts' requests never hold it
     const float reblur_a = guides ? 0.12f : 0.f;  // the campaign's 3 m; none sent: 3
     std::map<std::string, ID3D12Resource*> bounce_lane = lane_inputs;
+    if (sh_finish || wants(with + "BOUNCE") || wants(with + "BOUNCE_SH")) {
     const Result bounce_result = run({L"NRD_FRONT_BOUNCE"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
     CHECK(bounce_result.ran);
     expect_depth(with + "BOUNCE.view_z", bounce_result.view_z);
     expect_normal(with + "BOUNCE.normal", bounce_result.normal_roughness, guides, false);
     expect_radiance(with + "BOUNCE", bounce_result, guides ? 0.12f : 3.f, [](size_t) { return 1.f; });
+    if (wants(with + "BOUNCE")) {
     // The rays' own compressed distance as it is; its bit alone holds no guides.
     bounce_bits = 2u;
     bounce_lane["geo_normals"] = lane_face_texture.Get();
@@ -872,6 +944,7 @@ int main(int argc, char** argv) {
     CHECK(bounce_compressed.ran);
     expect_normal(with + "BOUNCE.compressed.normal", bounce_compressed.normal_roughness, guides, false, true);
     expect_radiance(with + "BOUNCE.compressed", bounce_compressed, -1.f, [](size_t) { return 1.f; });
+    }
     // SH mode (NRD_SH; REBLUR_DIFFUSE_SH): the same light and hit distance as Y, Co, Cg and w, and the direction the paths
     // left in IN_DIFF_SH1 x Y [NV: NRD.hlsli _NRD_SG_Create]; then its resolve at the render pixels (rt_nrd_finish_sh.hlsl)
     // over those very texels, at one texel a pixel and at a quarter of them, against NVIDIA's formulas written out here.
@@ -903,7 +976,7 @@ int main(int argc, char** argv) {
       const float light = (positions[index][3] > 0.f) ? chroma_of(index)[0] : 0.f;
       return !(near_to(sh1[index][0], way[0] * light, 1.f) && near_to(sh1[index][1], way[1] * light, 1.f) && near_to(sh1[index][2], way[2] * light, 1.f));
     });
-    if (guides) {
+    if (sh_finish) {
       // NVIDIA's NRD_SG_ResolveDiffuse (NRD.hlsli:1049): the light's lobe (sharpness 2, unit energy) x the cosine's (1).
       const auto resolved = [](const std::array<float, 7>& sum, const std::array<float, 4>& normal) {
         const float length = std::sqrt((normal[0] * normal[0]) + (normal[1] * normal[1]) + (normal[2] * normal[2]));
@@ -957,6 +1030,8 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D12Resource> resolved_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       CHECK(execute());
       for (const uint32_t scale : {1u, 2u, 4u}) {
+        const std::string row = "SH_FINISH.scale" + std::to_string(scale);
+        if (!only_row.empty() && only_row != row && !(scale == 1u && only_row == "SH_FINISH.layout")) continue;
         resolve = {WIDTH / scale, HEIGHT / scale, WIDTH, HEIGHT, scale};
         // The denoised texels' depth, as the front left it: their centre pixel's.
         const auto centre = [&](int u, int v) { return (((size_t{static_cast<uint32_t>(v)} * scale) + (scale / 2)) * WIDTH) + (static_cast<uint32_t>(u) * scale) + (scale / 2); };
@@ -989,8 +1064,8 @@ int main(int argc, char** argv) {
         // NVIDIA's upsampling [NRD-Sample e63496f Composition.cs.hlsl:34-66]: linear between the four texels round the pixel, the
         // nearest in depth alone where one of them lies 1 % of the depth off; then both steps of its resolve.
         std::atomic_uint32_t all_wrong = 0, all_some = 0, all_alone = 0, all_moved = 0;
-        tw_test::InParallel(HEIGHT, [&](size_t row) {
-          const uint32_t y = static_cast<uint32_t>(row);
+        tw_test::InParallel(HEIGHT, [&](size_t line) {
+          const uint32_t y = static_cast<uint32_t>(line);
           uint32_t wrong = 0;
           uint32_t some = 0;
           uint32_t alone = 0;
@@ -1050,11 +1125,14 @@ int main(int argc, char** argv) {
         const uint32_t wrong = all_wrong;
         // The 1 % of depth falls either way with the card's rounding: 1 texel in 10000 may.
         const uint32_t allowed = (WIDTH * HEIGHT) / 10000u;
-        std::printf("%s SH_FINISH.scale%u: wrong at %u of %u texels (%u lit, %u of them by the nearest texel alone, %u moved by the re-jittering)\n",
-                    (wrong <= allowed) ? "ok  " : "FAIL", scale, wrong, WIDTH * HEIGHT, all_some.load(), all_alone.load(), all_moved.load());
+        std::printf("%s %s: wrong at %u of %u texels (%u lit, %u of them by the nearest texel alone, %u moved by the re-jittering)\n",
+                    (wrong <= allowed) ? "ok  " : "FAIL", row.c_str(), wrong, WIDTH * HEIGHT, all_some.load(), all_alone.load(), all_moved.load());
         failures += (wrong <= allowed) ? 0 : 1;
+        if (only_row == row) throw RowDone();
       }
     }
+    }
+    if (!wants(with + "REFLECT")) continue;
     // The reflections' light comes in the signal itself.
     const ComPtr<ID3D12Resource> reflected_signal = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_light.data(), 16);
     CHECK(execute());
@@ -1089,7 +1167,7 @@ int main(int argc, char** argv) {
   }
 
   // 7. The pair.
-  {
+  if (wants("PAIR") || wants("PAIR_FINISH")) {
     using DirectX::PackedVector::XMConvertFloatToHalf;
     using Half4 = std::array<uint16_t, 4>;
     using namespace twattila::dlaa_helper;
@@ -1213,6 +1291,7 @@ int main(int argc, char** argv) {
     }};
     for (const Case& one : cases) {
       const std::string row = std::string("PAIR.") + one.name;
+      if (!wants(row)) continue;
       Front made;
       CHECK(front(one.flags, one.strength, one.a, one.apart, &made));
       const bool pack = (one.flags & PACK) != 0;
@@ -1277,7 +1356,7 @@ int main(int argc, char** argv) {
     }
 
     // The rect smaller than the textures, as DLSS draws it: the whole picture's values in it, nothing past it.
-    {
+    if (wants("PAIR.rect")) {
       Front whole;
       Front part;
       CHECK(front(cases[0].flags, cases[0].strength, cases[0].a, false, &whole));
@@ -1308,6 +1387,7 @@ int main(int argc, char** argv) {
     }};
     for (const Case& one : finishes) {
       const std::string row = std::string("PAIR_FINISH.") + one.name;
+      if (!wants(row) && !(&one == finishes.data() && only_row == "PAIR_FINISH.layout")) continue;
       Front made;
       CHECK(front(one.flags, one.strength, one.a, false, &made));
       const bool in_11_bits = (one.flags & R11G11B10) != 0;
@@ -1372,7 +1452,7 @@ int main(int argc, char** argv) {
     }
   }
   // 8: a light of its own at every texel, never 0.
-  if (!pair_alone) {
+  if (!pair_alone && wants("BOUNCE_FINISH")) {
     std::vector<std::array<float, 4>> whole(WIDTH * HEIGHT);  // the paths' own output at every pixel: light, distance; the sky 0
     for (size_t index = 0; index < whole.size(); ++index) {
       if (positions[index][3] > 0.f) whole[index] = {lane_light[index][0] + 0.25f, lane_light[index][1] + 0.5f, lane_light[index][2] + 0.75f, positions[index][3]};
@@ -1438,7 +1518,7 @@ int main(int argc, char** argv) {
     }
   }
   // 10.
-  if (!pair_alone) {
+  if (!pair_alone && wants("REFLECT_MATERIAL")) {
     std::vector<std::array<uint8_t, 4>> f0(WIDTH * HEIGHT);
     std::vector<std::array<float, 4>> light(WIDTH * HEIGHT);
     for (size_t index = 0; index < f0.size(); ++index) {
@@ -1471,6 +1551,7 @@ int main(int argc, char** argv) {
     };
     for (const bool squared : {false, true}) {
       const std::string row = std::string("REFLECT_MATERIAL.") + (squared ? "squared" : "default");
+      if (!wants(row) && !(!squared && only_row == "REFLECT_MATERIAL.layout")) continue;
       const uint32_t path_flags = PATH_GUIDES | PATH_REFLECT_ENVIRONMENT | PATH_REFLECT_MATERIAL | (squared ? PATH_SQUARED_LOBE : 0u);
       lights_in_bounce = squared ? LIGHTS_LOBE_GUIDE : 0u;
       lobe = squared ? 3u : 0u;
@@ -1519,9 +1600,52 @@ int main(int argc, char** argv) {
     lights_in_bounce = 0u;
     lobe = 0u;
   }
+  return 0;
+  };
   if (argc > 4) {
-    std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
-    return (failures == 0) ? 0 : 1;
+    // The parts, or `only_row` alone: whether it was asked, and the run's exit code.
+    const auto ask = [&]() -> std::pair<bool, int> {
+      // As at the start: a row that ends a run leaves its pass's own values here, and may leave copies recorded.
+      execute();
+      staging.clear();
+      staged = 0;
+      resolve = {WIDTH, HEIGHT, WIDTH, HEIGHT, 1u};
+      pair_flags = bounce_bits = light_packed = lobe = lights_in_bounce = late_layer = 0u;
+      pair_rect = {WIDTH, HEIGHT};
+      pair_strength = 1.f;
+      failures = 0;
+      bool asked = false;
+      try {
+        if (const int code = parts(); code != 0) return {false, code};
+      } catch (const RowDone&) {
+        asked = true;
+      }
+      std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
+      return {asked, (failures == 0) ? 0 : 1};
+    };
+    if (faults.empty()) return ask().second;
+    std::vector<std::string> rows;
+    for (size_t index = 0; index < faults.size(); ++index) {
+      planted = faults[index].folder;
+      only_row = faults[index].row;
+      if (std::ranges::find(rows, only_row) == rows.end()) rows.push_back(only_row);
+      std::printf("== FAULT %zu\n", index);
+      const int code = ask().second;
+      std::printf("== CODE %d\n", code);
+      std::fflush(stdout);
+    }
+    planted.clear();
+    int unsound = 0;
+    for (const std::string& row : rows) {
+      only_row = row;
+      const auto [asked, code] = ask();
+      // A layout's row speaks only when it is wrong.
+      const bool sound = code == 0 && (asked || row.ends_with(".layout"));
+      unsound += sound ? 0 : 1;
+      std::printf("== SOUND %s: %s\n", row.c_str(), sound ? "ok" : (code != 0) ? "red without a fault" : "never asked");
+      std::fflush(stdout);
+    }
+    return (unsound == 0) ? 0 : 1;
   }
 
   for (const bool control : {false, true}) {
