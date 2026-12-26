@@ -8,7 +8,8 @@
 // triangle's thread): where its UVs and corners are, its opacity mask and flags, the alpha cut-off; a moving one's place of its
 // corners. Captures without a place (first triangle ~0) are left out. As Tales of Arise's 0x7A1E0D19. Grass Ray Tracing Range: grass
 // captured as drawn (every frame: Rome II's, WH1's, WH2's) goes empty past it, a triangle at its first vertex (placed
-// and compact grass: rt_compact.cs_6_5.hlsl). What is left out of a structure updated in place becomes a point (CAPTURE_UPDATED).
+// and compact grass: rt_compact.cs_6_5.hlsl). What is left out of a structure updated in place becomes a point (CAPTURE_UPDATED),
+// and what is left out of a cluster too, inside it (LeftOutInCluster).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_scene_data.h -Vn RT_SCENE_DATA.
 #define SCENE_GROUP 64
 #define SCENE_POSITIONS
@@ -24,7 +25,8 @@ static const uint CAPTURE_SUN_ONLY = 128u;  // RT_SUN_ONLY (sprite soldiers and 
 static const uint CAPTURE_UPDATED = 0x80000000u;
 
 // Per capture, three each: first vertex, vertex count, its record's first triangle, UV offset (NO_UVS: it moves); record, its mask's id | flags << 16, its first
-// triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off.
+// triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off, 0,
+// the triangles of each of its clusters (0: it is not built from clusters).
 StructuredBuffer<uint4> capture_table : register(t8);
 
 cbuffer Dispatch : register(b1) {
@@ -42,6 +44,30 @@ cbuffer Camera : register(b2) {
 // By their bits: a compiler may take a float for a number.
 bool AnyNaN(uint3 bits) {
   return any((bits & 0x7FFFFFFFu) > 0x7F800000u);
+}
+
+// Whether the triangle whose corners start at vertex `first` is one of the game's, and its first corner's bits.
+bool TriangleStands(uint first, float longest_edge, out uint3 corner) {
+  corner = vertices_written.Load3(first * 16u);
+  if (GarbageCorner(asfloat(corner))) return false;
+  return !GarbageTriangle(asfloat(corner), asfloat(vertices_written.Load3((first + 1u) * 16u)), asfloat(vertices_written.Load3((first + 2u) * 16u)), longest_edge);
+}
+
+// Where triangle `own` of a cluster becomes a point when it is left out (the cluster's first vertex and triangles). A cluster built from
+// triangles with a NaN in it can lose others that stand (R-2939: 17 of 29,166 rays), so a point [NV: vk_tessellated_clusters 6cebbf7
+// README.md:335-339, tessellation_combined.glsl:33-37: collapsed onto a corner of the same cluster, never hit, the others stay;
+// DirectX-Specs Raytracing2.md:261, two equal positions]. On a corner of a triangle that stands the cluster's box stays as it was: its own
+// first corner (cut, or past the range), for garbage and what came empty that of the cluster's first that stands. The camera's place would
+// draw the cluster out to the camera, for every ray between. Another group may have stored its points already: they give the same answer.
+// A cluster without one that stands stays empty (NaN): it has nothing to lose.
+uint3 LeftOutInCluster(uint own, uint first, uint triangles, float longest_edge) {
+  uint3 corner;
+  if (TriangleStands(own, longest_edge, corner)) return corner;
+  [loop]
+  for (uint other = 0u; other < triangles; ++other) {
+    if (TriangleStands(first + (other * 3u), longest_edge, corner)) return corner;
+  }
+  return INACTIVE;
 }
 
 [numthreads(SCENE_GROUP, 1, 1)]
@@ -94,8 +120,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         left_out_triangle = WriteTriangle(thread.x, vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low,
                                           ((placement.w & CAPTURE_DYNAMIC) == 0u) ? capture.z + local : NO_SLOT,
                                           (masked && capture.w != NO_UVS) ? capture.w + local * 3u : NO_UVS, fourth);
-        // What the game cuts off a soldier: left out as DXR has it (in a BLAS: Raytracing.md "Inactive primitives and instances"; in a cluster built
-        // from triangles: Raytracing2.md "non-participating", an x that is no number).
+        // What the game cuts off a soldier: left out as DXR has it (in a BLAS: Raytracing.md "Inactive primitives and instances"; in a cluster:
+        // LeftOutInCluster).
         left_out_triangle = left_out_triangle || (Severs(placement.w, masked) && NothingLeft(CutCorners(fourth, masked), masked));
         // A puff's square (rt_smoke's CORNERS: its middle halves the side its two triangles share) as large as its disc gives
         // shade (SmokeReach); its corners keep their UVs.
@@ -109,6 +135,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
             vertices_written.Store3(place, asuint(lerp(middle, asfloat(vertices_written.Load3(place)), reach)));
           }
         }
+      }
+      const uint cluster_triangles = capture_table[low * 3u + 2u].z;
+      if (left_out_triangle && cluster_triangles != 0u) {
+        const uint before = local - (local % cluster_triangles);
+        left_out_at = LeftOutInCluster(vertex.x, capture.x + (before * 3u), min(cluster_triangles, (capture.y / 3u) - before),
+                                       ((placement.w & CAPTURE_TERRAIN) == 0u) ? MAX_PART : MAX_EDGE);
       }
       if (local == 0u) {
         records_written[placement.x] = uint4(capture.w, capture.z, placement.y,
