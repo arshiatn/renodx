@@ -978,12 +978,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   bool reconstruction_idle = false;
   bool scene_live = false;           // its device made (open or closed: a set without ray tracing closes it, its memory stays)
   bool reconstruction_live = false;
-  uint32_t scene_losses = 0;
+  // The GPU resets that took ray tracing's device in this game session, those before this helper too (an older addon: this helper's alone).
+  const bool losses_kept = version >= twattila::dlaa_bridge::MOVING_VERSION;
+  uint32_t scene_losses = (losses_kept ? shared->rt_losses : 0u);
+  const auto count_scene_loss = [&] {
+    ++scene_losses;
+    if (losses_kept) {
+      shared->rt_losses = scene_losses;
+    }
+  };
   uint32_t scene_failures = 0;
   uint32_t scene_stalls = 0;
   auto scene_stalled = rt_used;
   auto scene_failed = rt_used;
   const auto scene_off = [&] { return scene_losses >= 2 || scene_failures >= 4 || scene_stalls >= 4; };
+  if (scene_losses != 0) {
+    LogWithTime(std::format("[TW ray tracing] GPU resets took its device {} times before this helper: {} until the game restarts.", scene_losses,
+                            (scene_off() ? "off" : "what they pause stays paused"))
+                    .c_str());
+  }
   constexpr uint32_t PAUSED_TRACE_FLAGS = twattila::dlaa_bridge::RT_GPU_MICROMAPS | twattila::dlaa_bridge::RT_SWAY_IN_VIEW;
   constexpr uint32_t PAUSED_PATH_FLAGS = twattila::dlaa_bridge::RT_PATH_SER | twattila::dlaa_bridge::RT_PATH_SHARC;
   constexpr const char* RT_OFF = "Ray tracing off after repeated failures (renodx-tw-dlaa64.log): restart the game";
@@ -1536,7 +1549,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       return;
     }
-    ReShadeLogMessage(nullptr, 0, (++scene_losses == 1)
+    count_scene_loss();
+    ReShadeLogMessage(nullptr, 0, (scene_losses == 1)
                                       ? "[TW ray tracing] Started again on a new device, with GPU Micromap Baking and the Experimental Swaying "
                                         "Shadows Range, Off-Screen Sway, Shader Execution Reordering, SHaRC Radiance Cache, ReSTIR PT and Hit "
                                         "Materials paused until the game restarts."
@@ -2209,6 +2223,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // helper. No unwinding of the removed devices' objects (as unproven_gpu_completion).
   const auto end_for_fresh_helper = [&](const char* whose) {
     log_removed_devices();
+    // Ray tracing's went with them and was not replaced yet (restart_lost_scene): the fresh helper has to know of it.
+    if (scene->Removed()) {
+      count_scene_loss();
+    }
     LogWithTime(std::format("[TW DLAA helper] A GPU reset removed {} device: this helper ends for a fresh one ({} of {}).",
                             whose, restarts + 1, twattila::dlaa_bridge::HELPER_RESTARTS)
                     .c_str());

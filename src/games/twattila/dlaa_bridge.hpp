@@ -748,6 +748,12 @@ inline bool Fail(const std::string& status) {
   return false;
 }
 
+// Shared::rt_losses between two helpers of a game session, in the process's environment: an add-on loaded anew with the game's next
+// device has it too (device_loss.hpp DEVICE_LOST_MARK). By the process's number: a game that starts itself again begins from none.
+inline std::wstring RayLossesName() {
+  return L"RENODX_TW_RAY_LOSSES_" + std::to_wstring(GetCurrentProcessId());
+}
+
 // A Signal or Wait of the game's on the set's fence was queued; false: off. Past a failed wait the game's next signal
 // could land before the helper's, and past a failed signal the helper would wait for a value that never comes: either way
 // the helper's late signal moves the fence below the game's values, which the recovery can't free.
@@ -821,6 +827,9 @@ inline void StopSession() {
     UnmapViewOfFile(std::exchange(bridge.material_data, nullptr));
   }
   if (bridge.shared != nullptr) {
+    if (const uint32_t losses = bridge.shared->rt_losses; losses != 0) {
+      SetEnvironmentVariableW(RayLossesName().c_str(), std::to_wstring(losses).c_str());
+    }
     UnmapViewOfFile(std::exchange(bridge.shared, nullptr));
   }
   for (HANDLE* handle : {&bridge.watcher_stop, &bridge.process, &bridge.cluster_mapping, &bridge.light_mapping,
@@ -869,6 +878,10 @@ inline bool Start(ID3D11Device* device) {
   *bridge.shared = Shared{};
   bridge.shared->metres_per_unit = bridge.metres_per_unit;
   bridge.shared->rt_device = bridge.rt_device_next;
+  if (std::array<wchar_t, 12> losses = {};
+      GetEnvironmentVariableW(RayLossesName().c_str(), losses.data(), static_cast<DWORD>(losses.size())) != 0) {
+    bridge.shared->rt_losses = std::wcstoul(losses.data(), nullptr, 10);
+  }
   // The cluster sets' (compact draws without it: none).
   bridge.cluster_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, RT_CLUSTER_DATA_BYTES, (name + L"_clusters").c_str());
   if (bridge.cluster_mapping != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {

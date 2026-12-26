@@ -41,7 +41,8 @@ if ($Rows.Count -eq 0) {
     'case=refused_upscaler|RENODX_TW_TEST_UPSCALER_REFUSED=1;RENODX_TW_TEST_SCENE_REFUSED=1;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
     'case=other_card|RENODX_TW_FAKE_VENDOR=1002;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
     'case=other_card|RENODX_TW_TEST_SCENE_REFUSED=-1;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
-    'case=exchange_smoke', 'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
+    'case=exchange_smoke', 'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20',
+    'case=losses_kept|RENODX_TW_TEST_REMOVAL=5;RENODX_TW_TEST_DEVICE_REMOVAL=20')
 }
 $folder = (Resolve-Path -LiteralPath $RealHelper).Path
 Copy-Item -LiteralPath $exe -Destination $folder -Force
@@ -57,7 +58,7 @@ try {
     # Enough commit left, whatever else this PC runs: low memory is `low_memory`'s own case.
     $env:RENODX_TW_TEST_FREE_COMMIT_GB = '64'
     foreach ($variable in $variables) { $name, $value = $variable -split '=', 2; Set-Item "Env:$name" $value }
-    try { Invoke-OnCard (Join-Path $folder 'battle_start.exe') ($words -split ' ') -Minutes $(if ($words -match 'cold_|all_in_battle|exchange_pictures|exchange_upscaler') { 17 } else { 8 }) -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 } finally {
+    try { Invoke-OnCard (Join-Path $folder 'battle_start.exe') ($words -split ' ') -Minutes $(if ($words -match 'cold_|all_in_battle|exchange_pictures|exchange_upscaler|losses_kept') { 17 } else { 8 }) -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 } finally {
       foreach ($variable in $variables) { Remove-Item "Env:$(($variable -split '=', 2)[0])" }
       $env:RENODX_TW_TEST_FREE_COMMIT_GB = $null
     }

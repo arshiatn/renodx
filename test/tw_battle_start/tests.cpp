@@ -1223,6 +1223,45 @@ int RunCase(std::string_view name) {
     for (unsigned frame = 0; frame < 60; ++frame) Check(menus.Evaluate(true), "and goes on");
     return end();
   }
+  if (name == "losses_kept") {
+    // R-3667: a GPU reset pauses some of ray tracing's options until the game restarts, a second one leaves it off, whatever helper runs.
+    // RENODX_TW_TEST_REMOVAL=5 takes ray tracing's device at each helper's 5th trace, RENODX_TW_TEST_DEVICE_REMOVAL=20 Ray Reconstruction's at
+    // the first helper's 20th evaluation, beside Streamline: that helper ends for a fresh one.
+    constexpr std::string_view LOST = "A GPU reset removed ray tracing's device (";
+    constexpr std::string_view OFF = "[TW ray tracing] Off until the game restarts (a second GPU reset)";
+    constexpr std::string_view AGAIN = "[TW ray tracing] Started again on a new device";
+    menus.guides = true;
+    menus.rays = true;
+    menus.generated = DXGI_FORMAT_R10G10B10A2_UNORM;
+    menus.Tell(WARM_FRAME_GENERATION | WARM_RECONSTRUCTION | WARM_RAY_TRACING, "frame generation, Ray Reconstruction and ray tracing made in the menus");
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_DEVICE_REMOVAL", nullptr);
+    const auto trace_until = [&](const auto& seen, const char* what) {
+      for (const auto started = Clock::now(); !seen() && MsSince(started) < END_LIMIT;) menus.Trace();
+      Check(seen(), what);
+    };
+    trace_until([&] { return Lines(LOST) == 1 && Lines(AGAIN) == 1; }, "the first helper's rays lost and started again");
+    for (const auto started = Clock::now(); bridge.restarts == 0 && MsSince(started) < END_LIMIT;) {
+      ForgetEndedHelper();
+      menus.Evaluate(true);
+    }
+    Check(bridge.restarts == 1 && bridge.shared != nullptr && bridge.shared->rt_losses == 1, "a fresh helper, told of the first reset");
+    menus.EvaluateSoon(true, "Ray Reconstruction runs on the fresh helper");
+    Check(Lines("GPU resets took its device 1 times before this helper") == 1, "the fresh helper pauses what the first one paused");
+    trace_until([&] { return Lines(LOST) == 1 && Lines(OFF) + Lines(AGAIN) == 1; }, "the fresh helper's rays lost");
+    Check(Lines(OFF) == 1 && bridge.shared->rt_losses == 2, "the second reset leaves ray tracing off");
+    menus.EvaluateSoon(true, "Ray Reconstruction goes on without the rays");
+    // The game's device went too: the add-on comes anew with the next one (Attila's order, device_loss.hpp).
+    Shutdown();
+    CheckClosed();
+    ForgetEndedHelper();
+    bridge.restarts = 0;
+    bridge.rt_device_next = 0;
+    menus.EvaluateSoon(true, "an add-on loaded anew");
+    Check(bridge.shared->rt_losses == 2 && Lines("GPU resets took its device 2 times before this helper: off") == 1, "its helper leaves ray tracing off");
+    menus.Trace();
+    Check(std::string_view(bridge.shared->rt_status).starts_with("Ray tracing off after repeated failures"), "and says so");
+    return end();
+  }
   if (name == "making_taken") {
     // Rays turned on in a battle, their making 6 s long (RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=6000), no request held up by it
     // (R-2918); then 1.6 s without a frame (alt-tab, a hitch). Their set must open once they are made.

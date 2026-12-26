@@ -1500,7 +1500,9 @@ struct Shared {
   // v94, the materials of what moves: how many surfaces it has this frame, and the stream-output buffer of its corners' values (as
   // rt_vertex_values, under the same rt_values_generation).
   uint32_t rt_moving_surface_count = 0;
-  uint32_t rt_moving_padding = 0;
+  // The helper's (in v94's padding; an older one leaves it 0): how many GPU resets took ray tracing's device in this game session. The
+  // addon hands the count on to the next helper (dlaa_bridge.hpp StopSession, Start).
+  uint32_t rt_losses = 0;
   uint64_t rt_moving_values = 0;
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
