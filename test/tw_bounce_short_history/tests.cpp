@@ -15,7 +15,8 @@
  * Bars (bshm brief, section 7, R; before any number): every frame both passes take the card's own last frame, and of all values (the light,
  * the short light, the directions' four and one, the open share) 99.9 % lie within 1e-3 of the model's value (of at least .01), none further than
  * 1e-2; every count as the model's within 1e-3. Each planted fault breaks that.
- * What a texel is asked by the last bits of a float alone (its long light on the box's very border) is left out and told, at most .1 %.
+ * How far the box moved the long light toward the short one hangs on the last bits of a float where the two lie close together: every value there
+ * has to lie within what the shares that rounding leaves open give. No texel is left out; at most .1 % may have more than .01 of that share open.
  *
  * tests.exe compile <src\games\twattila> <this folder>: every shader and every planted fault's into the working folder. tests.exe run: the bars.
  * Exit 0; 1: a bar failed or a fault was not caught; 2: a setup failure.
@@ -85,7 +86,7 @@ constexpr std::array FORMS = {
     Form{"open_sh", "#define BOUNCE_OWN_MOTION\n#define LIGHT_BOUNCE_OPEN\n#define LIGHT_BOUNCE_DIRECTIONAL\n", true, true, true},
 };
 
-// One text of one shader file changed; the form that must break the bars with it, and its N.
+// One text of one shader file changed; the form that must break the bars with it, its N, whether with the Checkerboard.
 struct Fault {
   const char* name;
   const char* file;
@@ -93,6 +94,7 @@ struct Fault {
   const char* to;
   const char* form;
   int frames;
+  bool checkerboard = true;
 };
 constexpr std::array FAULTS = {
     Fault{"box_not_widened", "light_bounce_resolve.hlsli", "clamp(free, min(mean - BOX_SPREADS * spread, centre), max(mean + BOX_SPREADS * spread, centre))",
@@ -104,13 +106,13 @@ constexpr std::array FAULTS = {
     Fault{"noise_of_kept_texels", "light_bounce_resolve.hlsli", "(near_traced.a > 0.f) ? 1.f : 0.f", "(near_traced.a != 0.f) ? 1.f : 0.f", "motion", 25},
     Fault{"anti_lag_of_kept_texels", "light_bounce_resolve.hlsli", "if (is_new) {\n    const float3 noisy_mean", "if (noisy_count > 0.f) {\n    const float3 noisy_mean", "motion", 25},
     Fault{"young_at_3", "light_bounce_resolve.hlsli", "YOUNG_FRAMES = 4.f", "YOUNG_FRAMES = 3.f", "plain", 25},
-    Fault{"push_without_limit", "light_bounce_resolve.hlsli", "min(push / far, 1.f)", "(push / far)", "plain", 25},
+    Fault{"push_without_limit", "light_bounce_resolve.hlsli", "min(push / far, 1.f)", "(push / far)", "plain", 25, false},
     Fault{"push_of_young", "light_bounce_resolve.hlsli", "young ? 0.f : (10.f * ACCELERATION", "(10.f * ACCELERATION", "plain", 25},
     Fault{"kept_before_the_push", "light_bounce_resolve.hlsli", "    fast_kept += step;\n", "", "plain", 25},
     Fault{"kept_without_the_reset", "light_bounce_resolve.hlsli", "    fast_kept = lerp(fast_kept, traced.rgb, given_up);\n", "", "plain", 25},
     Fault{"reset_half", "light_bounce_resolve.hlsli", "static const float RESET = 0.5f;", "static const float RESET = 0.25f;", "plain", 25},
     Fault{"count_kept_unrounded", "light_bounce_resolve.hlsli", "NearestHalf(float4(fast_kept, frames))", "NearestHalf(float4(fast_kept, now.a))", "motion", 25},
-    Fault{"below_0", "light_bounce_resolve.hlsli", "NearestHalf(float4(max(light, 0.f), 0.f))", "NearestHalf(float4(light, 0.f))", "plain", 25},
+    Fault{"below_0", "light_bounce_resolve.hlsli", "NearestHalf(float4(max(light, 0.f), 0.f))", "NearestHalf(float4(light, 0.f))", "plain", 19, false},
     Fault{"long_as_the_short", "light_bounce_resolve.hlsli", "const float share = max(1.f - LB.history, 1.f / now.a);", "const float share = max(5.f * (1.f - LB.history), 1.f / now.a);", "plain", 50},
     Fault{"direction_not_moved", "light_bounce_resolve.hlsli", "lerp(slow_sh, fast_sh, moved)", "slow_sh", "motion_sh", 25},
     Fault{"open_by_the_limit_alone", "light_bounce_resolve.hlsli", "open_mean + open_width), o5, share)", "open_mean + open_width), o5, 1.f - LB.history)", "open", 25},
@@ -412,7 +414,7 @@ Shares SharesOf(const Taps& taps, const std::vector<Float4>& last_fast, bool is_
 }
 
 struct Resolved {
-  bool by_the_last_bit = false;
+  std::array<double, 2> moved = {};  // the least and the most the box moved the long light toward the short one, by a float's last bits
   Colour light = {};
   Colour fast = {};
   double length = 0.;
@@ -424,7 +426,7 @@ struct Resolved {
 // RELAX_HistoryClamping.cs.hlsl for one texel; `fast`: this frame's short history, as the card made it.
 Resolved ResolveOf(int x, int y, const Picture& now, const Taps& taps, const Trace& trace, const std::vector<Float4>& fast, const std::vector<Float4>& fast_sh,
                    const std::vector<Float4>& fast_zonal, const std::vector<Float4>& last_light, const std::vector<Float4>& last_sh, const std::vector<Float4>& last_zonal,
-                   const std::vector<Float4>& last_open, const Settings& settings) {
+                   const std::vector<Float4>& last_open, const Settings& settings, const double* moved_as_told = nullptr) {
   const size_t here = At(x, y);
   const Colour traced = Rgb(trace.light[here]);
   const bool is_new = trace.light[here][3] > 0.f;
@@ -473,9 +475,8 @@ Resolved ResolveOf(int x, int y, const Picture& now, const Taps& taps, const Tra
     const double low = std::min(mean - 2. * sigma, centre[channel]);
     const double high = std::max(mean + 2. * sigma, centre[channel]);
     clamped[channel] = std::clamp(free[channel], low, high);
-    // How far the box moved it is 0 or 1 by nothing but rounding where the long light, the short one and the border are one: where it is another
-    // with the long light and the squares a few of a float's last bits further either way.
-    if (channel != 0 || young || free[0] == centre[0] || std::abs(free[0] - centre[0]) >= 1e-5 * std::max(std::abs(free[0]), .01)) continue;
+    if (channel != 0 || young || free[0] == centre[0] || moved_as_told != nullptr) continue;
+    // With the long light and the squares a few of a float's last bits further either way.
     double least = 1.;
     double most = 0.;
     for (const double light_bits : {-1e-5, 1e-5}) {
@@ -488,7 +489,7 @@ Resolved ResolveOf(int x, int y, const Picture& now, const Taps& taps, const Tra
         most = std::max(most, moved);
       }
     }
-    out.by_the_last_bit = most - least > 1e-3;
+    out.moved = {least, most};
   }
   const Colour responsive = Rgb(fast[here]);
   out.light = young ? responsive : ToRgb(clamped);
@@ -496,6 +497,7 @@ Resolved ResolveOf(int x, int y, const Picture& now, const Taps& taps, const Tra
   out.length = whole;
   double factor = (clamped[0] - free[0]) == 0. ? 0. : std::clamp((clamped[0] - free[0]) / (centre[0] - free[0]), 0., 1.);
   if (young) factor = 1.;
+  if (moved_as_told != nullptr) factor = *moved_as_told;
   if (is_new) {
     for (double& channel : noisy) channel /= noisy_count;
     noisy_second /= noisy_count;
@@ -638,7 +640,7 @@ struct Tally {
   size_t over = 0;      // 1e-3
   size_t far_over = 0;  // 1e-2
   size_t counts_off = 0;
-  size_t left_out = 0;
+  size_t wide_open = 0;  // texels whose share the box moved is open by more than .01
   size_t texels = 0;
   double furthest = 0.;
   std::string where;
@@ -654,7 +656,7 @@ struct Tally {
     std::snprintf(line.data(), line.size(), "%s %.6g for %.6g at %d, %d in frame %d", what, got, wanted, x, y, frame);
     where = line.data();
   }
-  bool Good() const { return over * 1000 <= values && far_over == 0 && counts_off == 0 && left_out * 1000 <= texels && values > 100000; }
+  bool Good() const { return over * 1000 <= values && far_over == 0 && counts_off == 0 && wide_open * 1000 <= texels && values > 100000; }
 };
 
 Tally Play(const Form& form, const std::string& code, const Settings& settings) {
@@ -843,24 +845,36 @@ Tally Play(const Form& form, const std::string& code, const Settings& settings) 
           tally.Take("the short light", fast[here][channel], found ? std::lerp(HeldLight(there, last_fast, channel), raw, shares.short_one) : raw, .01, x, y, frame);
         }
         tally.counts_off += std::abs(fast[here][3] - shares.length) > 1e-3 * shares.length ? 1 : 0;
-        const Resolved wanted = ResolveOf(x, y, *picture, there, *trace, fast, fast_direction, fast_zonal, last_light, last_direction, last_zonal, last_open, settings);
+        const auto resolve = [&](const double* moved) {
+          return ResolveOf(x, y, *picture, there, *trace, fast, fast_direction, fast_zonal, last_light, last_direction, last_zonal, last_open, settings, moved);
+        };
+        const Resolved wanted = resolve(nullptr);
         tally.counts_off += kept[here][3] == static_cast<float>(wanted.length) ? 0 : 1;
-        if (wanted.by_the_last_bit) {
-          ++tally.left_out;
-          continue;
+        std::vector<Resolved> allowed = {wanted};
+        const double open_part = wanted.moved[1] - wanted.moved[0];
+        tally.wide_open += open_part > 1e-2 ? 1 : 0;
+        constexpr int PARTS = 16;
+        for (int part = 0; open_part > 1e-3 && part <= PARTS; ++part) {
+          const double moved = wanted.moved[0] + open_part * part / PARTS;
+          allowed.push_back(resolve(&moved));
         }
+        // Against the nearest of what is allowed there.
+        const auto take = [&](const char* what, double got, double least, const auto& value_of) {
+          const auto [low, high] = std::ranges::minmax(allowed, {}, value_of);
+          tally.Take(what, got, std::clamp(got, value_of(low), value_of(high)), least, x, y, frame);
+        };
         for (size_t channel = 0; channel < 3; ++channel) {
-          tally.Take("the light", shown[here][channel], wanted.light[channel], .01, x, y, frame);
-          tally.Take("the short light kept", kept[here][channel], wanted.fast[channel], .01, x, y, frame);
+          take("the light", shown[here][channel], .01, [&](const Resolved& one) { return one.light[channel]; });
+          take("the short light kept", kept[here][channel], .01, [&](const Resolved& one) { return one.fast[channel]; });
         }
         tally.Take("the distance", shown[here][3], (*picture)[here].stored, .01, x, y, frame);
         if (form.open) tally.Take("the open share", shown_open[here][0], wanted.open, .05, x, y, frame);
         if (!form.directional) continue;
         // Directions of either sign, by their own length.
         const double least = std::max(std::sqrt(Dot(wanted.g, wanted.g)) + std::abs(wanted.w) + std::abs(wanted.zonal), .01);
-        for (size_t channel = 0; channel < 3; ++channel) tally.Take("the direction", shown_direction[here][channel], wanted.g[channel], least, x, y, frame);
-        tally.Take("the direction's w", shown_direction[here][3], wanted.w, least, x, y, frame);
-        tally.Take("the zonal amplitude", shown_zonal[here][0], wanted.zonal, least, x, y, frame);
+        for (size_t channel = 0; channel < 3; ++channel) take("the direction", shown_direction[here][channel], least, [&](const Resolved& one) { return one.g[channel]; });
+        take("the direction's w", shown_direction[here][3], least, [](const Resolved& one) { return one.w; });
+        take("the zonal amplitude", shown_zonal[here][0], least, [](const Resolved& one) { return one.zonal; });
         double fast_least = .01;
         for (size_t channel = 0; channel < 4; ++channel) fast_least = std::max(fast_least, std::abs(averaged(last_fast_direction, trace->direction[here][channel], channel)));
         for (size_t channel = 0; channel < 4; ++channel) {
@@ -879,8 +893,8 @@ int Run() {
   Must(adapter && SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)), "a D3D11 device");
   int failed = 0;
   const auto say = [](const char* word, const std::string& name, const Settings& settings, const Tally& tally) {
-    std::printf("%s %s, N %d%s: %zu of %zu values over 1e-3, %zu over 1e-2, %zu counts off, %zu of %zu texels by the last bit; furthest %.3g: %s\n", word, name.c_str(), settings.frames,
-                settings.checkerboard ? ", Checkerboard" : "", tally.over, tally.values, tally.far_over, tally.counts_off, tally.left_out, tally.texels, tally.furthest, tally.where.c_str());
+    std::printf("%s %s, N %d%s: %zu of %zu values over 1e-3, %zu over 1e-2, %zu counts off, %zu of %zu texels open by more than .01 to the last bits; furthest %.3g: %s\n", word, name.c_str(), settings.frames,
+                settings.checkerboard ? ", Checkerboard" : "", tally.over, tally.values, tally.far_over, tally.counts_off, tally.wide_open, tally.texels, tally.furthest, tally.where.c_str());
   };
   for (const Form& form : FORMS) {
     for (const Settings& settings : {Settings{25, true}, Settings{50, false}, Settings{19, true}, Settings{5, false}}) {
@@ -891,7 +905,7 @@ int Run() {
   }
   for (const Fault& fault : FAULTS) {
     const Form& form = *std::ranges::find_if(FORMS, [&](const Form& one) { return std::strcmp(one.name, fault.form) == 0; });
-    const Settings settings = {fault.frames, true};
+    const Settings settings = {fault.frames, fault.checkerboard};
     const Tally tally = Play(form, fault.name, settings);
     failed += tally.Good() ? 1 : 0;
     say(tally.Good() ? "MISSED" : "CAUGHT", fault.name, settings, tally);

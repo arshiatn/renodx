@@ -12,7 +12,8 @@
 //      W3n the same on him without a stencil; W3m no noise: every texel .30 within 1e-3, and his long history alone, where only a part of its four
 //      texels is his, on 95 % of him (the short one painted wide, else it would hide a sum that is not made whole); W3t one frame without the clamp: <= .01 on 99.9 %;
 //      W3c the build before: whole >= 10 %, the front third >= 15 % (the control: else the scene shows nothing). W3g, W3r, W10: reported.
-//  W4  counts: his texels' = the frames since he came, the uncovered wall's = the frames since he left, on 99 %.
+//  W4  counts: his texels' = the frames since he came, the uncovered wall's = the frames since he left, on 99 %. (Seen from 18 degrees above he covers
+//      no wall further than 6 m behind him.)
 //  W5  ground at facing .04 to .12, the camera 5 m/s forward, tilting by half a texel a frame: count 20 (all it holds) on 99 % after 40 frames. (The history then
 //      lies between two rows of texels, and below .08 both lie further than the limit of a surface seen at a right angle. Without the tilt a texel
 //      finds its own old one whatever the limit: 0 % off with M93 too, 54 % with the tilt, by two calculations.)
@@ -1051,7 +1052,7 @@ void CountsGoOn(bool one_march) {
   const char* const name = (one_march ? "o" : "");
   module::one_mask = (one_march ? 2 : 0);
   march = {.on = one_march, .given = one_march};
-  for (const double wall : {10., 0.3}) {
+  for (const double wall : {4., 0.3}) {
     std::array<size_t, 2> judged = {};
     std::array<size_t, 2> off = {};
     Open(3840, 2160, 4);
@@ -1718,12 +1719,13 @@ CallersSeen EveryCaller() {
     shot.bounces = 1.f;
     return shot;
   };
-  // The place: a plane that moves by a texel each way, under another jitter than the last frame's.
-  {
+  // The place: a plane that moves by a texel each way, under another jitter than the last frame's. By a whole texel across no more than a fifth of a
+  // border's four texels is its own, which Checkerboard does not keep; by .4 of one four fifths are, which it keeps.
+  for (const float across : {4.f, 1.6f}) {
     Open(3840, 2160, 4);
     const auto moving_plane = [&](size_t frame) {
       Shot shot = Stepped(20., columns);
-      shot.flow = {4.f, 4.f, 0.f, 0.f};
+      shot.flow = {across, 4.f, 0.f, 0.f};
       shot.eye.jitter = (frame & 1) != 0 ? std::array<double, 2>{-.4, .3} : std::array<double, 2>{.4, -.3};
       return shot;
     };
@@ -1733,7 +1735,7 @@ CallersSeen EveryCaller() {
     Show(asks(moving_plane(2)));
     const auto now = materials_of(Told());
     Compare(last, [&](size_t index) {
-      return Wanted{.judged = true, .place = {static_cast<double>(index % 960) + (4. - .8) / 4., static_cast<double>(index / 960) + (4. + .6) / 4.}, .material = now[index]};
+      return Wanted{.judged = true, .place = {static_cast<double>(index % 960) + (across - .8) / 4., static_cast<double>(index / 960) + (4. + .6) / 4.}, .material = now[index]};
     }, &seen.scenes[0]);
   }
   {
@@ -2227,9 +2229,9 @@ void OneMarch(const std::function<bool(std::initializer_list<const char*>)>& ask
     for (size_t frame = 0; frame < 2; ++frame) Show(Before(frame));
     bridge.reconstructing = false;
     const auto full = Read<uint16_t>(march.open.texture.Get());
-    // The trace's share is a 16-bit UNORM, V a half.
+    // The trace's share is a 16-bit UNORM, V a half and at least 1e-4 (light_bounce_apply.hlsli).
     auto traced_share = Read<uint16_t>(runtime.objects.traced_open.texture.Get());
-    for (uint16_t& value : traced_share) value = packed::XMConvertFloatToHalf(static_cast<float>(value) / 65535.f);
+    for (uint16_t& value : traced_share) value = packed::XMConvertFloatToHalf(std::max(static_cast<float>(value) / 65535.f, 1e-4f));
     const size_t apart = steps_off(full, traced_share);
     // A power of 0 is 1 everywhere, as the trace of an open field: the wall behind him has to be seen in it.
     const auto covered = std::ranges::count_if(full, [](uint16_t value) { return Un(value) < 0.9f; });
@@ -2301,6 +2303,7 @@ void OneMarch(const std::function<bool(std::initializer_list<const char*>)>& ask
       for (size_t frame = 0; frame < STANDS + 8; ++frame) {
         Shot shot = Before(frame);
         shot.checkerboard = 1.f;
+        shot.eye = Walk(frame, 4., 0., false, false).eye;  // from 12 m only some 100 texels are shaded by a fifth
         shot.men_there = (arm == 1 && frame < STANDS) ? 1 : 0;
         Show(shot);
         if (frame + 1 != STANDS && frame + 1 != STANDS + 8) continue;
