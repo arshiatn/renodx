@@ -395,7 +395,8 @@ struct DlssChoice {
 };
 
 // DLSS refused (the helper's dlss_refused): FSR in its place. Asked for again only once the player's choice or the output size is
-// another one [NV: RTX Remix a437ee8 rtx_dlss.cpp:200-215 changes the player's upscaler itself, so it too waits for the player].
+// another one [NV: RTX Remix a437ee8 rtx_dlss.cpp:200-215 changes the player's upscaler itself, so it too waits for the player], or
+// the rays that Ray Reconstruction needs are on since (Evaluate).
 struct DlssRefusal {
   std::shared_mutex mutex;  // the settings' thread reads and writes it too
   uint32_t refused = 0;     // DLSS_REFUSED_*
@@ -403,6 +404,7 @@ struct DlssRefusal {
   bool spared = false;      // the last one of DLSS alone was a frame without Ray Reconstruction's guides (Evaluate)
   DlssChoice choice;        // the last one told while DLSS was not refused
   std::array<UINT, 2> output = {};
+  bool guides = false;      // the set had Ray Reconstruction's guides then (rays on)
   std::string text;         // the player's: why
 
   void AskAgain() {
@@ -3104,7 +3106,9 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     if (ray_reconstruction != nullptr) {
       refusal.spared = false;
     }
-    if (refusal.refused == DLSS_REFUSED_FEATURE && refusal.output != std::array{bridge.width, bridge.height}) {
+    // Another output size; or the rays are on since, and with them Ray Reconstruction, which was not asked without them.
+    if ((refusal.refused == DLSS_REFUSED_FEATURE && refusal.output != std::array{bridge.width, bridge.height})
+        || (refusal.refused != 0 && refusal.choice.ray_reconstruction != 0 && !refusal.guides && bridge.guides)) {
       refusal.AskAgain();
     }
   }
@@ -3172,14 +3176,18 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   if (asked && bridge.shared != nullptr && bridge.shared->dlss_refused != 0) {
     const std::unique_lock lock(refusal.mutex);
     if (refusal.refused == 0 && !refusal.ask_again) {
-      // Ray Reconstruction is chosen, and this frame went without it: a new set's first one can have none of its guides yet (anti_aliasing.hpp
-      // Apply). What DLSS alone was refused there says nothing about it. A second such frame in a row counts.
-      if (ray_reconstruction == nullptr && bridge.guides && refusal.choice.ray_reconstruction != 0 && !refusal.spared) {
+      // Ray Reconstruction is chosen, and this frame had none of its guides: a new set's first one (anti_aliasing.hpp Apply), a menu. It has a
+      // DLL and a support query of its own [NV: DLSS-RR Integration Guide 310.9.16 2.1], so a DLSS alone that can not start says nothing about
+      // it, however many such frames come [NV: RTX Remix a437ee8 rtx_context.cpp:596 "Pending capabilities are not unsupported capabilities"]:
+      // the helper asks NVIDIA for nothing there. A feature refused is asked for anew each time: a second such frame in a row counts.
+      if (ray_reconstruction == nullptr && bridge.guides && refusal.choice.ray_reconstruction != 0
+          && (bridge.shared->dlss_refused == DLSS_REFUSED_START || !refusal.spared)) {
         refusal.spared = true;
         refusal.AskAgain();
       } else {
         refusal.refused = bridge.shared->dlss_refused;
         refusal.output = {bridge.width, bridge.height};
+        refusal.guides = bridge.guides;
         refusal.text = (refusal.refused == DLSS_REFUSED_FEATURE
                             ? std::format("DLSS does not run ({}): FSR is tried in its place. Another upscaling mode, preset or resolution tries DLSS again.", bridge.status)
                             : std::format("DLSS could not start ({}) and stays off until the game restarts: FSR is tried in its place.", bridge.status));

@@ -36,8 +36,10 @@ param(
   # Planted instead of the whole run (built from a copy of the headers, the repository untouched): guide_format, the bridge's specular
   # albedo guide in 8 bits; reconstruction_latched, a DLSS that could not start keeps Ray Reconstruction off too, whatever is chosen
   # later; reconstruction_loops, it is asked for with every choice that has it; reconstruction_first_frame, a frame without its guides
-  # counts at once. The test must stop at its own line.
-  [ValidateSet('', 'guide_format', 'reconstruction_latched', 'reconstruction_loops', 'reconstruction_first_frame')][string]$Fault = ''
+  # counts at once; reconstruction_second_frame, a second one in a row does; reconstruction_late_word, a late word of such a frame counts for
+  # the next one. The test must stop at its own line.
+  [ValidateSet('', 'guide_format', 'reconstruction_latched', 'reconstruction_loops', 'reconstruction_first_frame', 'reconstruction_second_frame',
+               'reconstruction_late_word')][string]$Fault = ''
 )
 $ErrorActionPreference = 'Stop'
 # renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
@@ -62,8 +64,11 @@ $faults = @{
                              'FAIL: Ray Reconstruction chosen: asked for though DLSS could not start')
   reconstruction_loops = @(' && refusal.choice.ray_reconstruction == 0)) {', ')) {',
                            'FAIL: neither can start: not asked again, whatever the player chooses')
-  reconstruction_first_frame = @('refusal.choice.ray_reconstruction != 0 && !refusal.spared)', 'refusal.choice.ray_reconstruction != 0 && false)',
+  reconstruction_first_frame = @('&& (bridge.shared->dlss_refused == DLSS_REFUSED_START || !refusal.spared)', '&& false',
                                  "FAIL: one frame without Ray Reconstruction's guides: DLSS's refusal ends nothing")
+  reconstruction_second_frame = @('(bridge.shared->dlss_refused == DLSS_REFUSED_START || !refusal.spared)', '!refusal.spared',
+                                  'FAIL: more of them in a row: a DLSS that can not start ends nothing')
+  reconstruction_late_word = @('shared->dlss_refused = 0;', '', 'FAIL: nor does its word where it comes late, behind a frame with them')
 }
 if ($Fault) { $sourceRoot = Join-Path $testBuild 'source' }
 if (-not $RunOnly) {
