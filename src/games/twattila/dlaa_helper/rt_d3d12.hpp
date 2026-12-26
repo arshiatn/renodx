@@ -8503,6 +8503,7 @@ class RtScene12 {
                       .view = {.view_projection = EyeRows(shared.rt_view_projection),
                                .drawn_jitter = DrawnJitterOf(shared),
                                .motion = NrdMotion(shared),
+                               .motion_depth = MotionHasDepth(shared),
                                .guides = guide_normals_ && version >= 8 && shared.rt_guides != 0,
                                .units_per_metre = UnitsPerMetre(shared, version)},
                       .flags = ((pair_.waiting_frame == frame) ? PAIR_TORCHES : 0u)};
@@ -12121,6 +12122,9 @@ class RtScene12 {
           std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> held = decided.textures;
           held.emplace_back(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           held.emplace_back(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          // The motion as the add-on wrote it for this request, which may be anew since the trace's (RT_SCENE_TRACE_MOTION is each request's).
+          decided.view.motion = NrdMotion(shared);
+          decided.view.motion_depth = MotionHasDepth(shared);
           // Copies alone may follow: the list has NRD's heap and root signature after it.
           RunPair(list, {.frame = decided.frame, .size = decided.size, .slot = slot_index, .scene = decided.scene, .settings = decided.settings,
                          .view = decided.view, .flags = PAIR_TORCHES}, held);
@@ -18233,6 +18237,7 @@ class RtScene12 {
     std::array<float, 16> view_projection = {};  // as Nrd12::Run takes it
     std::array<float, 2> drawn_jitter = {};
     ID3D12Resource* motion = nullptr;  // NrdMotion's
+    bool motion_depth = false;         // MotionHasDepth's
     bool guides = false;               // the guides hold this frame's normals and roughness
     float units_per_metre = 1.f;
   };
@@ -18384,7 +18389,7 @@ class RtScene12 {
       list->ResourceBarrier(static_cast<UINT>(confidence_turns.size()), confidence_turns.data());
     }
     const bool ran = nrd_pair_.denoiser->Run(list, static_cast<UINT>(call.slot), call.view.view_projection, eye_, call.view.drawn_jitter, call.frame, restart,
-                                             call.size[0], call.size[1], call.view.units_per_metre, &reblur, call.view.motion, confidence);
+                                             call.size[0], call.size[1], call.view.units_per_metre, &reblur, call.view.motion, call.view.motion_depth, confidence);
     if (confidence[0] != nullptr) {
       for (D3D12_RESOURCE_BARRIER& turn : confidence_turns) std::swap(turn.Transition.StateBefore, turn.Transition.StateAfter);
       list->ResourceBarrier(static_cast<UINT>(confidence_turns.size()), confidence_turns.data());
@@ -24951,7 +24956,6 @@ class RtScene12 {
                    .nrd = di_nrd_asked,
                    .view = {.view_projection = EyeRows(shared.rt_view_projection),
                             .drawn_jitter = DrawnJitterOf(shared),
-                            .motion = NrdMotion(shared),
                             .guides = guides_sent,
                             .units_per_metre = units_per_metre}};
       if (di_sun) {
@@ -30835,7 +30839,7 @@ class RtScene12 {
     D3D12_GPU_VIRTUAL_ADDRESS last_scene = 0;  // the last trace's top level for the temporal pass (0: this frame's scene)
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
     bool nrd = false;  // RT_DI_NRD: every surface pixel has a memory, and the pair takes the light
-    PairView view;     // the trace's own, for the pair: a DI request writes neither camera nor jitter
+    PairView view;     // the trace's own, for the pair: a DI request writes neither camera nor jitter; its motion is the DI request's
   };
   DiTrace di_trace_;
   TorchQuality torch_quality_said_ = TorchQuality::OWN;  // the log's last

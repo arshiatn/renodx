@@ -25,7 +25,7 @@ if (-not $RunOnly) {
 if ($BuildOnly) { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 if ($Rows.Count -eq 0) {
-  # The last nine are planted faults: the wiring's, a water that blocks the bed's sun, a late surface with the bed's depths, one with the
+  # The last nine and those with fault= before them are planted faults: the wiring's, a water that blocks the bed's sun, a late surface with the bed's depths, one with the
   # bed's motion, one whose change of the view depth is wrong, two whose frames have other numbers than the truth's, a pause too short for its memory to go, and one that loses its history.
   $Rows = @('case=hard route=rr', 'case=hard route=rr view=2560', 'case=hard route=rr view=2560 inputs=start', 'case=hard route=rr view=2560 inputs=exchange', 'case=hard route=rr far=1', 'case=hard route=builtin', 'case=hard route=nrd',
     'case=soft route=rr', 'case=soft route=builtin', 'case=soft route=nrd', 'case=soft route=builtin bed=1', 'case=soft route=nrd bed=1',
@@ -34,6 +34,8 @@ if ($Rows.Count -eq 0) {
     'case=turns places=1 write=1', 'case=turns places=1', 'case=turns places=3', 'case=turns places=3 fault=own_ground', 'case=turns places=3 fault=own_water',
     # The same under NVIDIA's denoiser, the motion with and without the change of the view depth.
     'case=turns places=1 nrd=1 write=1', 'case=turns places=1 nrd=1', 'case=turns places=1 nrd=1 depth=untold', 'case=turns places=1 nrd=1 depth=1', 'case=turns places=1 nrd=1 depth=1 fault=depth',
+    # The same for the unified path tracing's denoiser.
+    'case=turns places=1 nrd=1 pair=1 write=1', 'case=turns places=1 nrd=1 pair=1', 'case=turns places=1 nrd=1 pair=1 depth=untold', 'case=turns places=1 nrd=1 pair=1 depth=1', 'case=turns places=1 nrd=1 pair=1 depth=1 fault=depth',
     'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion', 'case=soft route=nrd bed=1 move=1 depth=1 fault=depth',
     'case=soft route=nrd bed=1 fault=turn', 'case=soft route=builtin bed=1 fault=turn', 'case=soft route=nrd idle=1 fault=idle', 'case=soft route=nrd start=apart fault=lost')
 }
@@ -43,7 +45,8 @@ $record = Enter-CardTicket 'tw_late_sun' $NeedVramGb $NeedRamGb -NoLock:$NoLock
 try {
   foreach ($row in $Rows) {
     $lines = @()
-    try { Invoke-OnCard $exe ($row -split ' ') -Minutes 3 -NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
+    # pair=1 waits for ReSTIR PT's pipelines, minutes on a cold driver.
+    try { Invoke-OnCard $exe ($row -split ' ') -Minutes $(if ($row -like '*pair=1*') { 10 } else { 3 }) -NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
     if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
     # A fault's run must fail.
     if (($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
