@@ -47,10 +47,11 @@
 //              fault=own_ground, fault=own_water: the trace, the reflections name this frame's as last frame's. They must fail, by the
 //              textures and by the picture (a picture that does not tell: exit 0).
 //   case=ahead (route=nrd): the player's first battle picture without Ray Reconstruction (R-3403): sun, ambient occlusion, Light Bounce in both
-//              of its forms, reflections and specular occlusion with the game's cube; then a torch that NRD cleans (RT_DI_NRD), in three frames
-//              behind the pictures. The bars, by the helper's log: each of NRD's seven denoisers
-//              made once, with pipelines made ahead ("its pipelines kept"), and no "A program was made inside a request". PICTURES: a hash of
-//              each picture after the last frame, for a run beside another helper. A helper whose list lacks one of them must fail.
+//              of its forms, reflections and specular occlusion with the game's cube; behind the pictures a frame with the specular occlusion
+//              alone (beside the light with the cube it is 1 everywhere and gets no denoiser), then a torch that NRD cleans (RT_DI_NRD), in
+//              three frames. The bars, by the helper's log: each of NRD's seven denoisers made once, with pipelines made ahead ("its pipelines
+//              kept"), and no "A program was made inside a request". PICTURES: a hash of each picture after the last frame before those, for a
+//              run beside another helper. A helper whose list lacks one of the seven must fail.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
@@ -415,6 +416,7 @@ int main(int argc, char** argv) {
     }
     look(0, 0.0);
     bool resolved = false;  // the Light Bounce in SH mode, resolved at the render pixels
+    bool lit = true;        // the reflections' light beside the specular occlusion
     const auto trace_all = [&] {
       return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_AMBIENT_OCCLUSION | RT_DETAILS | RT_NRD, .sun_softness = 1.f, .frame = frame, .width = width, .height = height,
                                              .captures = captures, .view_projection = view.view_projection, .eye = eye_now(),
@@ -425,7 +427,7 @@ int main(int argc, char** argv) {
                                               .view_projection = view.view_projection, .eye = eye_now(), .path_flags = RT_PATH_TRACING | RT_PATH_NRD, .guides = true});
     };
     const auto reflect_all = [&] {
-      return TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height, .flags = RT_REFLECTIONS | RT_SPECULAR_OCCLUSION | RT_PATH_NRD,
+      return TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height, .flags = (lit ? RT_REFLECTIONS : 0u) | RT_SPECULAR_OCCLUSION | RT_PATH_NRD,
                                                    .reflection_flags = RT_REFLECTION_WHOLE, .view_projection = view.view_projection, .eye = eye_now(), .guides = true,
                                                    .environment_size = RT_ENVIRONMENT_SIZE, .environment_count = 1});
     };
@@ -449,6 +451,12 @@ int main(int argc, char** argv) {
       std::printf(" %s %016zx", name, std::hash<std::string_view>{}({reinterpret_cast<const char*>(bytes.data()), bytes.size()}));
     }
     std::printf("\n");
+    lit = false;
+    Check(prepare(), "the set");
+    ++frame;
+    Check(trace_all() && bounce_all() && reflect_all(), "the requests of the frame with the specular occlusion alone answered");
+    game.QueueTail();
+    Check(game.TailReached(), "the game's GPU gets past the specular occlusion");
     // A torch over the ground: its light in NRD's denoiser for the torches and the paths, alone, for no Light Bounce waits for it.
     constexpr uint32_t TORCHES = RT_DI_LIGHTS | RT_DI_NRD;
     const std::array<std::array<float, 4>, 1> torches = {{{static_cast<float>(view.eye[0]) + 2.f, 2.f, static_cast<float>(view.eye[2]) + 8.f, 12.f}}};
