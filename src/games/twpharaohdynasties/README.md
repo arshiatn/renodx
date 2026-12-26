@@ -92,6 +92,7 @@ ground past the middle distance is no darker than near the camera.
 ## Next release: notes draft
 
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Fixed: greyed-out pictures of the interface were drawn too strong, up to twice. (Not run in game.)
 - Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
   come. (Not run in game.)
 - Fixed: **Three Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more

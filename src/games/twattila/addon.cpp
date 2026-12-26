@@ -108,6 +108,7 @@
 #include "./torch_di_host.hpp"
 #include "./torch_body.hpp"
 #endif
+#include "./ui_limit.hpp"
 #include "./water_effects.hpp"
 #include "./water_light.hpp"
 #include "./worker_pool.hpp"
@@ -2400,6 +2401,21 @@ constexpr auto SEA_BEND = (ATTILA64 ? twattila::water_effects::Bend::SEA : twatt
 // Water Caustics is the light through the game's own waves (water_light.hpp), as bright as it is: SHOWN, or a start with
 // RENODX_TW_WATER_LIGHT in its environment.
 const bool water_light_shown = ATTILA64 && (twattila::water_light::SHOWN || GetEnvironmentVariableW(L"RENODX_TW_WATER_LIGHT", nullptr, 0) != 0);
+
+// The interface's shaders that get their 0..1 limit back (twattila/ui_limit.hpp).
+constexpr std::array<uint32_t, 11> UI_LIMIT_SHADERS = {
+    0x5EB191DF,  // ring around a round button
+    0x55DB8579,  // sepia
+    0x160BE6A2,  // drop shadow
+    0x4C4D9678,  // greyscale behind a mask
+    0x6B996247,  // fading picture, without its own alpha
+    0x6BFB51E7,  // one colour
+    0x97792B71,  // greyscale
+    0xA7575FB6,  // fading picture
+    0xAF03C7F8,  // vertical colour spread
+    0xE1FF9292,  // text outline
+    0xF6E30595,  // fading greyscale
+};
 
 // The campaign's rivers (1B25BD46) are no water in the view: painted into a map overlay, nothing under them to see.
 constexpr std::array<twattila::water_effects::WaterShader, 18> WATER_SHADERS = {{
@@ -5736,6 +5752,9 @@ bool AttachAddon() {
         .before_shared_writes = twattila::dlaa_bridge::BeforeSharedWrites};
   }
   twattila::grass_fade::Install(GRASS_FADE_SHADERS);
+  if constexpr (ATTILA64) {
+    twattila::ui_limit::Install(UI_LIMIT_SHADERS);
+  }
   // Last of the game's shaders' patches: it knows what each came as (object_motion.hpp takes that code).
   twattila::drawn_surface::Install();
   // The AO pass before the ray tracing (the rays' AO goes over the pass's own output), both before the Light Bounce (it
@@ -6128,6 +6147,9 @@ void DetachAddon() {
   twattila::screen_space_shadows::Uninstall();
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Uninstall();
+  if constexpr (ATTILA64) {
+    twattila::ui_limit::Uninstall();
+  }
   twattila::drawn_surface::Uninstall();
   twattila::light_bounce::Uninstall();
   twattila::ao_readers::Uninstall();

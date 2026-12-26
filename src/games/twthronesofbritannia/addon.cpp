@@ -56,6 +56,7 @@
 #include "../twattila/smoke_map.hpp"
 #include "../twattila/ssr_hiz.hpp"
 #include "../twattila/test_hooks.hpp"
+#include "../twattila/ui_limit.hpp"
 #include "../twattila/water_effects.hpp"
 #include "../twrome2/engine_tweaks.hpp"
 #include "../twattila/psycho35_settings.hpp"
@@ -1580,6 +1581,21 @@ constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils:
   return {};
 };
 
+// The interface's shaders that get their 0..1 limit back (twattila/ui_limit.hpp).
+constexpr std::array<uint32_t, 11> UI_LIMIT_SHADERS = {
+    0x5EB191DF,  // ring around a round button
+    0x55DB8579,  // sepia
+    0x160BE6A2,  // drop shadow
+    0x4C4D9678,  // greyscale behind a mask
+    0x6B996247,  // fading picture, without its own alpha
+    0x6BFB51E7,  // one colour
+    0x97792B71,  // greyscale
+    0xA7575FB6,  // fading picture
+    0xAF03C7F8,  // vertical colour spread
+    0xE1FF9292,  // text outline
+    0xF6E30595,  // fading greyscale
+};
+
 // Attila's water rows read again here (tools/tw/thrones/th_water_rows.py: the same bytes, else Thrones' twin by name, its
 // bindings from the reflection; WARP tools/tw/thrones/water_test). The seas' and the campaign lake's twins don't read
 // g_sea_bed_light_scatter: their see-through is exp2(depth x a literal), -0.4 x log2(e) a metre in battles, -10 x log2(e)
@@ -2554,6 +2570,7 @@ bool AttachAddon() {
   twattila::screen_space_shadows::InstallThin(THIN_SHADERS, 2.f);
   twattila::water_effects::water_shaders = WATER_SHADERS;
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
+  twattila::ui_limit::Install(UI_LIMIT_SHADERS);
   // The seas and the campaign lake as material waters (the patched copy swapped in at the draw): their bytes as created.
   renodx::utils::pipeline::RegisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
   twattila::grass_fade::Install(GRASS_FADE_SHADERS);
@@ -2679,6 +2696,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
+  twattila::ui_limit::Uninstall();
   renodx::utils::pipeline::UnregisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
   twattila::grass_fade::Uninstall();
   twattila::engine_tests::StopAtStart(&at_start_stop);

@@ -54,6 +54,7 @@
 #include "../twattila/contact_shadows_off.hpp"
 #include "../twattila/sun_replace_maps.hpp"
 #include "../twattila/test_hooks.hpp"
+#include "../twattila/ui_limit.hpp"
 #include "../twattila/water_effects.hpp"
 #include "../twattila/water_reflections.hpp"
 #include "./menu_grey.hpp"
@@ -1465,6 +1466,22 @@ constexpr std::array<twattila::rt_scene::SmokePixelShader, 10> SMOKE_PIXEL_SHADE
 // outputs (rt_particle_lights_gs.h: the position, reach and colour shaders/particlelight00 draws with).
 constexpr twattila::rt_scene::LightInstances PARTICLE_LIGHTS = {.stream_shader = __rt_particle_lights};
 
+// The interface's shaders that get their 0..1 limit back (twattila/ui_limit.hpp).
+constexpr std::array<uint32_t, 12> UI_LIMIT_SHADERS = {
+    0x5A96CFE0,  // Winds of Magic globe
+    0xDB307204,  // ring around a round button
+    0xD0AD8EA7,  // sepia
+    0x0B13EDA9,  // text outline
+    0x6F9CECEA,  // greyscale
+    0x65EE10EC,  // fading picture
+    0x94F0F40E,  // vertical colour spread
+    0x9BC5E054,  // one colour
+    0xA2100C7D,  // fading picture, without its own alpha
+    0xB37850D0,  // smoke overlay
+    0xD98E7613,  // drop shadow
+    0xE21FD113,  // fading greyscale
+};
+
 // Water Clarity and Water Caustics (twattila/water_effects.hpp): every water pixel shader of the dump (water_troy's battle and
 // campaign sea and lake, battle_river_troy; ps_5_0 and ps_4_1; Pharaoh's twins by name, no water props or big river here),
 // each a material water (g_sea_bed_light_scatter unread). Their absorption is exp2(-depth x opacity), no log2(e): Clarity
@@ -2320,6 +2337,7 @@ bool AttachAddon() {
   twattila::light_count::Install(0x143A02ED, 0x643FC156);
   // After view_share's (anti_aliasing::Install): the particle shaders it patched first keep their game hash.
   twtroy::vfx_brightness::Install();
+  twattila::ui_limit::Install(UI_LIMIT_SHADERS);
   twattila::rt_scene::InstallSmokeShadows(SMOKE_VERTEX_SHADERS, SMOKE_PIXEL_SHADERS);
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
@@ -2395,6 +2413,7 @@ void DetachAddon() {
   twattila::smoke_map::Uninstall();
   twattila::particle_layer::Uninstall();
   twtroy::vfx_brightness::Uninstall();
+  twattila::ui_limit::Uninstall();
   twtroy::shadow_map::Uninstall();
   twattila::ao_filter::Uninstall();
   twattila::ao_pass::Uninstall();

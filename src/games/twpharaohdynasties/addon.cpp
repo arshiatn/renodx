@@ -56,6 +56,7 @@
 #include "../twattila/smoke_map.hpp"
 #include "../twattila/sun_replace_maps.hpp"
 #include "../twattila/test_hooks.hpp"
+#include "../twattila/ui_limit.hpp"
 #include "../twattila/view_share.hpp"
 #include "../twattila/water_effects.hpp"
 #include "../twattila/water_reflections.hpp"
@@ -2362,6 +2363,21 @@ constexpr std::array<twattila::rt_scene::SceneShader, 60> SCENE_SHADERS = {{
 // out as there: the game draws them unlit (material 10) and gives them no shadow.
 constexpr std::array<twattila::screen_space_shadows::ThinShader, 2> THIN_SHADERS = {{{.hash = 0x2F2A0E7E}, {.hash = 0x8DE94E2F}}};
 
+// The interface's shaders that get their 0..1 limit back (twattila/ui_limit.hpp).
+constexpr std::array<uint32_t, 11> UI_LIMIT_SHADERS = {
+    0x59B1CBCD,  // Winds of Magic globe
+    0xDB307204,  // ring around a round button
+    0xD0AD8EA7,  // sepia
+    0x16CF2D09,  // greyscale
+    0x1FC0E854,  // drop shadow
+    0x65EE10EC,  // fading picture
+    0x9BC5E054,  // one colour
+    0xA2100C7D,  // fading picture, without its own alpha
+    0xB8CA1D74,  // smoke overlay
+    0xE21FD113,  // fading greyscale
+    0xE54FD9C9,  // vertical colour spread
+};
+
 // Water Clarity and Water Caustics (twattila/water_effects.hpp): every water pixel shader of the dump (battle and campaign sea,
 // lake and river, the water props; ps_5_0 and ps_4_1), each a material water (its colour from its own constants, no
 // g_sea_bed_light_scatter). Their absorption is exp2(-depth x opacity), no log2(e): Clarity scales the mul that reads the
@@ -3559,6 +3575,7 @@ bool AttachAddon() {
   // of that one; before Particle Resolution's (their finalize after its).
   renodx::utils::pipeline::RegisterOnCreateCallback(OnCreatePatchedPipeline);
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyPatchedShadersDevice);
+  twattila::ui_limit::Install(UI_LIMIT_SHADERS);
   for (const auto& shader : twpharaohdynasties::fog_strength::SHADERS) {
     renodx::utils::command_action::Register(
         OnPatchedDraw, {.shader_hash = shader.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &PATCHED_SHADERS[0]);
@@ -3642,6 +3659,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyFogShadowsDevice);
   OnDestroyFogShadowsDevice(nullptr);
   renodx::utils::pipeline::UnregisterOnCreateCallback(OnCreatePatchedPipeline);
+  twattila::ui_limit::Uninstall();
   renodx::utils::command_action::Unregister(OnPatchedDraw);
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyPatchedShadersDevice);
   OnDestroyPatchedShadersDevice(nullptr);

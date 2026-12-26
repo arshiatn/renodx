@@ -51,6 +51,7 @@ constexpr uint32_t OP_ENDIF = 21;
 constexpr uint32_t OP_ENDLOOP = 22;
 constexpr uint32_t OP_ENDSWITCH = 23;
 constexpr uint32_t OP_EQ = 24;
+constexpr uint32_t OP_EXP = 25;
 constexpr uint32_t OP_FRC = 26;
 constexpr uint32_t OP_FTOI = 27;
 constexpr uint32_t OP_FTOU = 28;

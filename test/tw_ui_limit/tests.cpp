@@ -1,0 +1,633 @@
+// The interface's 0..1 limit (twattila/ui_limit.hpp): every shader of the nine Total War games' UI_LIMIT_SHADERS on the graphics card.
+// tests.exe <folder with each game's addon.cpp> <shaders.tsv> <folder of the games' shader dumps> (run.ps1).
+// 1. Each addon.cpp's list is shaders.tsv's, and is installed and uninstalled once.
+// 2. Through the add-on's create callback: every listed shader comes back with the saturate bit on each write of o0 and nothing else
+//    changed (Microsoft's disassembly, line by line), also behind another patch (its own hash no longer the game's: view_share.hpp
+//    OriginalHash); every 20th other pixel shader of the game comes back as it was. Patch refuses a write it doesn't know, a vertex
+//    shader and bytes cut short.
+// 3. Drawn 64 x 64 (64 tiles, each its own vertex values) with the same textures, constants and vertex values: the game's bytes into
+//    R8G8B8A8_UNORM as the game does, ours into R16G16B16A16_FLOAT as the add-on does, without a blend and with the interface's. The bar,
+//    written before the first run: every channel within one 8-bit step (1/255), no not-a-number in ours. Numbers: those that shipped
+//    layouts hold (PARAMETERS), then random ones from -2 to 4 (whatever a mod's layout may hold).
+//    Warhammer III's summed overlay: both sums limited to 0..1 first (our target keeps the sum; no shader can limit that).
+//    Warhammer: its target is R11G11B10_FLOAT: its black text outline drawn into that as well, both limited to 0..1 as its screen did.
+//    CONTROL: the game's bytes into the 16-bit target must miss the bar for every shader, else the draws don't reach the fault.
+#include <windows.h>
+
+#include <d3d11.h>
+#include <d3d11shader.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <random>
+#include <regex>
+#include <set>
+#include <span>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// run.ps1's planted fault is another copy of the header.
+#if !defined(UI_LIMIT_HEADER)
+#define UI_LIMIT_HEADER "src/games/twattila/ui_limit.hpp"
+#endif
+#include UI_LIMIT_HEADER
+#include "test/tw_device.hpp"
+#include "test/tw_particle_history/mock_reshade.hpp"
+
+using Microsoft::WRL::ComPtr;
+namespace ui_limit = twattila::ui_limit;
+namespace view_share = twattila::view_share;
+
+extern "C" __declspec(dllexport) const char* const NAME = "Interface limit test";
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
+// ReShade's module is the one with these (reshade.hpp get_reshade_module_handle).
+extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+
+static constexpr UINT SIZE = 64, TILES = 8, REGISTERS = 32;
+static constexpr float STEP = 1.f / 255.f;
+using Float4 = std::array<float, 4>;
+using Bytes = std::vector<uint8_t>;
+using Picture = std::vector<float>;  // SIZE x SIZE x 4
+
+static ComPtr<ID3D11Device> device;
+static ComPtr<ID3D11DeviceContext> context;
+static int failures = 0;
+
+static void Fail(const std::string& what) {
+  ++failures;
+  if (failures <= 60) std::printf("FAIL: %s\n", what.c_str());
+}
+
+static Bytes Load(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+
+struct Row {
+  std::string game;
+  uint32_t hash = 0;
+  std::string kind;
+  int clip = -1;  // the input register with the clip rectangle (left, bottom, right, top); the next holds the pixel's place, the one before the layout's numbers
+};
+
+// The layout's numbers that take a kind of shader out of 0..1 (shipped layouts of the games).
+static const std::map<std::string, std::vector<Float4>> PARAMETERS = {
+    {"grey", {{1.f, 1.5f, 0.f, 0.f}, {1.f, 10.f, 0.f, 0.f}}},
+    {"outline", {{1.f, 1.f, 1.f, 2.f}, {0.f, 0.f, 0.f, 2.f}}},
+    {"shadow", {{1.f, 1.f, 3.f, 1.f}}},
+    {"globe", {{1.f, 2.f, 0.8f, 0.f}}},
+    {"smoke", {{1.f, 4.f, 4.f, 2.f}}},
+    {"overlay", {{3.f, 0.f, 0.f, 0.f}}},
+};
+
+static std::string Disassembly(std::span<const uint8_t> code) {
+  ComPtr<ID3DBlob> text;
+  if (FAILED(D3DDisassemble(code.data(), code.size(), 0, nullptr, &text))) return {};
+  return {static_cast<const char*>(text->GetBufferPointer()), text->GetBufferSize()};
+}
+
+static Bytes Compile(const std::string& source, const char* target) {
+  ComPtr<ID3DBlob> code, errors;
+  if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
+    std::printf("%s\n%s\n", source.c_str(), errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
+    return {};
+  }
+  const auto* bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
+  return {bytes, bytes + code->GetBufferSize()};
+}
+
+// `code` as the game creates it, through the add-on's create callbacks: what the driver gets (empty: unchanged).
+static std::span<const uint8_t> Create(mock::Device* game_device, std::span<const uint8_t> code) {
+  reshade::api::shader_desc desc = {.code = code.data(), .code_size = code.size()};
+  const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::pixel_shader, .count = 1, .data = &desc};
+  const bool modified = renodx::utils::pipeline::OnCreatePipeline(game_device, {}, 1, &subobject);
+  if (modified != (desc.code != code.data())) Fail("a create callback says something else than it did");
+  if (!modified) return {};
+  return {static_cast<const uint8_t*>(desc.code), desc.code_size};
+}
+
+// Every write of o0 with the saturate bit, and no other line changed.
+static void CheckText(const std::string& name, std::span<const uint8_t> game, std::span<const uint8_t> ours) {
+  std::istringstream before(Disassembly(game)), after(Disassembly(ours));
+  std::string old_line, new_line;
+  int writes = 0;
+  const std::regex write(R"(^(\s*)([a-z0-9]+?)(_sat)?( o0\..*)$)");
+  while (std::getline(before, old_line)) {
+    if (!std::getline(after, new_line)) return Fail(name + ": ours is shorter");
+    std::smatch parts;
+    const bool declared = old_line.find("dcl_") != std::string::npos;
+    if (!declared && std::regex_match(old_line, parts, write)) {
+      ++writes;
+      old_line = parts[1].str() + parts[2].str() + "_sat" + parts[4].str();
+    }
+    if (old_line != new_line) Fail(name + ": \"" + new_line + "\" instead of \"" + old_line + "\"");
+  }
+  if (std::getline(after, new_line)) Fail(name + ": ours is longer");
+  if (writes == 0) Fail(name + ": no write of o0");
+}
+
+struct Target {
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11Texture2D> staging;
+  ComPtr<ID3D11RenderTargetView> view;
+  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+};
+
+static Target MakeTarget(DXGI_FORMAT format) {
+  Target target = {.format = format};
+  D3D11_TEXTURE2D_DESC desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {1, 0},
+                               .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+  device->CreateTexture2D(&desc, nullptr, &target.texture);
+  device->CreateRenderTargetView(target.texture.Get(), nullptr, &target.view);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  device->CreateTexture2D(&desc, nullptr, &target.staging);
+  return target;
+}
+
+static float Half(uint16_t half) {
+  const int exponent = (half >> 10) & 31;
+  const float mantissa = static_cast<float>(half & 1023);
+  const float sign = (half & 0x8000) != 0 ? -1.f : 1.f;
+  if (exponent == 0) return sign * std::ldexp(mantissa, -24);
+  if (exponent == 31) return mantissa != 0.f ? std::nanf("") : sign * INFINITY;
+  return sign * std::ldexp(mantissa + 1024.f, exponent - 25);
+}
+
+static Picture ReadBack(const Target& target) {
+  context->CopyResource(target.staging.Get(), target.texture.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(target.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
+  Picture picture(size_t{SIZE} * SIZE * 4);
+  for (UINT y = 0; y < SIZE; ++y) {
+    const auto* line = static_cast<const uint8_t*>(mapped.pData) + size_t{y} * mapped.RowPitch;
+    for (UINT x = 0; x < SIZE; ++x) {
+      float* pixel = &picture[(size_t{y} * SIZE + x) * 4];
+      if (target.format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+        for (int channel = 0; channel < 4; ++channel) pixel[channel] = static_cast<float>(line[x * 4 + channel]) / 255.f;
+      } else if (target.format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+        for (int channel = 0; channel < 4; ++channel) {
+          uint16_t half = 0;
+          std::memcpy(&half, line + x * 8 + channel * 2, 2);
+          pixel[channel] = Half(half);
+        }
+      } else {  // R11G11B10_FLOAT: 5 bits of exponent, 6 or 5 of mantissa, no sign: a half's upper bits
+        uint32_t packed = 0;
+        std::memcpy(&packed, line + x * 4, 4);
+        pixel[0] = Half(static_cast<uint16_t>((packed & 0x7FF) << 4));
+        pixel[1] = Half(static_cast<uint16_t>(((packed >> 11) & 0x7FF) << 4));
+        pixel[2] = Half(static_cast<uint16_t>(((packed >> 22) & 0x3FF) << 5));
+        pixel[3] = 0.f;
+      }
+    }
+  }
+  context->Unmap(target.staging.Get(), 0);
+  return picture;
+}
+
+// Channels apart by more than one 8-bit step, a not-a-number in `ours` counted as one; `limited`: both limited to 0..1 first (not
+// a number: 0); `channels`: 4, or 3 without the alpha.
+static size_t Apart(const Picture& game, const Picture& ours, bool limited, size_t channels, float* largest) {
+  size_t apart = 0;
+  for (size_t at = 0; at < game.size(); ++at) {
+    if (at % 4 >= channels) continue;
+    float a = game[at], b = ours[at];
+    if (limited) {
+      a = (a > 0.f ? std::min(a, 1.f) : 0.f);
+      b = (b > 0.f ? std::min(b, 1.f) : 0.f);
+    }
+    const float difference = std::fabs(a - b);
+    if (difference <= STEP) continue;
+    ++apart;
+    if (std::isfinite(difference)) *largest = std::max(*largest, difference);
+  }
+  return apart;
+}
+
+// The vertex shader for a pixel shader's inputs: each register's value from a buffer, by vertex.
+static ComPtr<ID3D11VertexShader> VertexShader(ID3D11ShaderReflection* pixel, const std::string& name) {
+  static std::map<std::string, ComPtr<ID3D11VertexShader>> made;
+  D3D11_SHADER_DESC desc = {};
+  pixel->GetDesc(&desc);
+  std::string fields, writes;
+  std::vector<D3D11_SIGNATURE_PARAMETER_DESC> inputs(desc.InputParameters);
+  for (UINT index = 0; index < desc.InputParameters; ++index) {
+    auto& input = inputs[index];
+    pixel->GetInputParameterDesc(index, &input);
+    std::string components;
+    for (int component = 0; component < 4; ++component) {
+      if ((input.Mask >> component) & 1) components += "xyzw"[component];
+    }
+    const char* type = (input.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32 ? "float" : "nointerpolation uint");
+    fields += std::format("  {}{} e{} : {}{};\n", type, components.size(), index, input.SemanticName, input.SemanticIndex);
+    writes += std::format("  o.e{} = values[id * {} + {}].{};\n", index, REGISTERS, input.Register, components);
+  }
+  const std::string source = "Buffer<float4> values : register(t0);\nstruct Out {\n" + fields + "};\nOut main(uint id : SV_VertexID) {\n  Out o;\n" + writes + "  return o;\n}\n";
+  auto& shader = made[source];
+  if (shader) return shader;
+  const Bytes code = Compile(source, "vs_5_0");
+  ComPtr<ID3D11ShaderReflection> vertex;
+  if (code.empty() || FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&vertex)))) {
+    Fail(name + ": no vertex shader");
+    return {};
+  }
+  // The rasterizer joins the two by register: the same places or the draw means nothing.
+  for (UINT index = 0; index < desc.InputParameters; ++index) {
+    D3D11_SIGNATURE_PARAMETER_DESC output = {};
+    vertex->GetOutputParameterDesc(index, &output);
+    if (output.Register != inputs[index].Register || output.Mask != inputs[index].Mask) Fail(name + ": the vertex shader's register is not the pixel shader's");
+  }
+  device->CreateVertexShader(code.data(), code.size(), nullptr, &shader);
+  return shader;
+}
+
+static ComPtr<ID3D11ShaderResourceView> RandomTexture(D3D_SRV_DIMENSION dimension, std::mt19937* rng) {
+  const bool cube = dimension == D3D_SRV_DIMENSION_TEXTURECUBE;
+  const bool volume = dimension == D3D_SRV_DIMENSION_TEXTURE3D;
+  if (!cube && !volume && dimension != D3D_SRV_DIMENSION_TEXTURE2D) return {};
+  const UINT side = (cube || volume ? 16 : 64);
+  const UINT layers = (cube ? 6 : volume ? 16 : 1);
+  std::vector<uint32_t> texels(size_t{side} * side * layers);
+  // Blocks of 4 x 4 texels, a third of the channels black and a third white, so that a sample keeps the extremes.
+  for (UINT layer = 0; layer < layers; ++layer) {
+    for (UINT y = 0; y < side; y += 4) {
+      for (UINT x = 0; x < side; x += 4) {
+        uint32_t colour = 0;
+        for (int channel = 0; channel < 4; ++channel) {
+          const uint32_t pick = (*rng)();
+          colour |= (pick % 3 == 0 ? 0u : pick % 3 == 1 ? 255u : (pick >> 8) & 255u) << (8 * channel);
+        }
+        for (UINT row = 0; row < 4; ++row) std::fill_n(texels.begin() + (size_t{layer} * side + y + row) * side + x, 4, colour);
+      }
+    }
+  }
+  ComPtr<ID3D11ShaderResourceView> view;
+  if (volume) {
+    const D3D11_TEXTURE3D_DESC desc = {.Width = side, .Height = side, .Depth = layers, .MipLevels = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = side * 4, .SysMemSlicePitch = side * side * 4};
+    ComPtr<ID3D11Texture3D> texture;
+    device->CreateTexture3D(&desc, &data, &texture);
+    device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+    return view;
+  }
+  const D3D11_TEXTURE2D_DESC desc = {.Width = side, .Height = side, .MipLevels = 1, .ArraySize = layers, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {1, 0},
+                                     .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .MiscFlags = (cube ? UINT{D3D11_RESOURCE_MISC_TEXTURECUBE} : 0u)};
+  std::array<D3D11_SUBRESOURCE_DATA, 6> data = {};
+  for (UINT layer = 0; layer < layers; ++layer) data[layer] = {.pSysMem = &texels[size_t{layer} * side * side], .SysMemPitch = side * 4};
+  ComPtr<ID3D11Texture2D> texture;
+  device->CreateTexture2D(&desc, data.data(), &texture);
+  device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+  return view;
+}
+
+// A constant buffer as the game may fill it, by its constants' names; the others 0 or (`fill`) random, 0..1.
+static ComPtr<ID3D11Buffer> Constants(ID3D11ShaderReflectionConstantBuffer* reflected, bool fill, std::mt19937* rng) {
+  D3D11_SHADER_BUFFER_DESC desc = {};
+  reflected->GetDesc(&desc);
+  std::vector<uint32_t> data((desc.Size + 15) / 16 * 4, 0u);
+  const auto random = [rng] { return std::uniform_real_distribution<float>(0.f, 1.f)(*rng); };
+  for (UINT index = 0; index < desc.Variables; ++index) {
+    auto* variable = reflected->GetVariableByIndex(index);
+    D3D11_SHADER_VARIABLE_DESC place = {};
+    variable->GetDesc(&place);
+    D3D11_SHADER_TYPE_DESC type = {};
+    variable->GetType()->GetDesc(&type);
+    std::string name = place.Name;
+    std::ranges::transform(name, name.begin(), [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
+    const auto has = [&name](std::string_view word) { return name.find(word) != std::string::npos; };
+    for (UINT at = place.StartOffset / 4; at < (place.StartOffset + place.Size) / 4; ++at) {
+      if (type.Type != D3D_SVT_FLOAT) {
+        data[at] = (fill ? (*rng)() & 1u : 0u);
+        continue;
+      }
+      float value = (fill ? random() : 0.f);
+      if (has("inv_gamma")) value = 1.f / 2.2f;
+      else if (has("gamma")) value = 2.2f;
+      else if (has("brightness")) value = 1.f;
+      else if (has("time")) value = random() * 60.f;
+      else if (has("dimension") || has("resolution") || has("viewport") || has("screen_size")) value = static_cast<float>(SIZE);
+      else if (has("enabled") || has("switch")) value = (fill && random() < 0.5f ? 1.f : 0.f);
+      std::memcpy(&data[at], &value, 4);
+    }
+  }
+  const D3D11_BUFFER_DESC buffer_desc = {.ByteWidth = static_cast<UINT>(data.size() * 4), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_SUBRESOURCE_DATA init = {.pSysMem = data.data()};
+  ComPtr<ID3D11Buffer> buffer;
+  device->CreateBuffer(&buffer_desc, &init, &buffer);
+  return buffer;
+}
+
+struct Scene {
+  ComPtr<ID3D11VertexShader> vertex_shader;
+  ComPtr<ID3D11ShaderResourceView> values;
+  std::map<UINT, ComPtr<ID3D11ShaderResourceView>> textures;
+  std::map<UINT, ComPtr<ID3D11Buffer>> constants;
+};
+
+// What a shader draws with: `numbers` in the layout's register, or (null) random ones.
+static Scene MakeScene(const Row& row, const std::string& name, ID3D11ShaderReflection* pixel, const Float4* numbers, bool fill, uint32_t seed) {
+  std::mt19937 rng(seed);
+  const auto random = [&rng](float low, float high) { return std::uniform_real_distribution<float>(low, high)(rng); };
+  Scene scene = {.vertex_shader = VertexShader(pixel, name)};
+  D3D11_SHADER_DESC desc = {};
+  pixel->GetDesc(&desc);
+  // Two triangles a tile; a corner's values are its own, so they run across the tile.
+  constexpr std::array<std::array<int, 2>, 6> CORNERS = {{{0, 0}, {1, 0}, {0, 1}, {0, 1}, {1, 0}, {1, 1}}};
+  std::vector<Float4> values(size_t{TILES} * TILES * 6 * REGISTERS);
+  for (UINT tile = 0; tile < TILES * TILES; ++tile) {
+    std::array<std::array<Float4, REGISTERS>, 4> corners = {};
+    for (UINT index = 0; index < desc.InputParameters; ++index) {
+      D3D11_SIGNATURE_PARAMETER_DESC input = {};
+      pixel->GetInputParameterDesc(index, &input);
+      const bool colour = std::strcmp(input.SemanticName, "COLOR") == 0;
+      const int place = static_cast<int>(input.Register);
+      for (int component = 0; component < 4; ++component) {
+        if (((input.Mask >> component) & 1) == 0) continue;
+        // A colour: a third of the tiles 1 or 0 throughout. A layout's number: one a tile.
+        const float pick = random(0.f, 1.f);
+        const float number = random(-2.f, 4.f);
+        for (auto& corner : corners) {
+          float value = random(0.f, 1.f);
+          if (colour && pick < 0.3f) value = (pick < 0.2f ? 1.f : 0.f);
+          if (row.clip >= 0 && place == row.clip) value = (component == 0 || component == 3 ? -9.f : 9.f);
+          if (row.clip >= 0 && place == row.clip - 1) value = (numbers != nullptr ? (*numbers)[component] : number);
+          corner[input.Register][component] = value;
+        }
+      }
+    }
+    const UINT x = tile % TILES, y = tile / TILES;
+    for (size_t vertex = 0; vertex < 6; ++vertex) {
+      auto corner = corners[static_cast<size_t>(CORNERS[vertex][0] + CORNERS[vertex][1] * 2)];
+      corner[0] = {(static_cast<float>(x + CORNERS[vertex][0]) / TILES * 2.f) - 1.f, 1.f - (static_cast<float>(y + CORNERS[vertex][1]) / TILES * 2.f), 0.5f, 1.f};
+      std::ranges::copy(corner, values.begin() + static_cast<std::ptrdiff_t>((size_t{tile} * 6 + vertex) * REGISTERS));
+    }
+  }
+  const D3D11_BUFFER_DESC buffer_desc = {.ByteWidth = static_cast<UINT>(values.size() * sizeof(Float4)), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA init = {.pSysMem = values.data()};
+  ComPtr<ID3D11Buffer> buffer;
+  device->CreateBuffer(&buffer_desc, &init, &buffer);
+  const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER,
+                                                     .Buffer = {.FirstElement = 0, .NumElements = static_cast<UINT>(values.size())}};
+  device->CreateShaderResourceView(buffer.Get(), &view_desc, &scene.values);
+  for (UINT index = 0; index < desc.BoundResources; ++index) {
+    D3D11_SHADER_INPUT_BIND_DESC binding = {};
+    pixel->GetResourceBindingDesc(index, &binding);
+    if (binding.Type == D3D_SIT_TEXTURE) {
+      auto texture = RandomTexture(binding.Dimension, &rng);
+      if (!texture) Fail(name + ": a texture this test can't make");
+      scene.textures[binding.BindPoint] = texture;
+    } else if (binding.Type == D3D_SIT_CBUFFER) {
+      scene.constants[binding.BindPoint] = Constants(pixel->GetConstantBufferByName(binding.Name), fill, &rng);
+    } else if (binding.Type != D3D_SIT_SAMPLER) {
+      Fail(name + ": a binding this test doesn't know");
+    }
+  }
+  return scene;
+}
+
+static ComPtr<ID3D11SamplerState> sampler;
+static ComPtr<ID3D11RasterizerState> rasterizer;
+static ComPtr<ID3D11VertexShader> background_vertex_shader;
+static ComPtr<ID3D11PixelShader> background_pixel_shader;
+
+// `shader` over the same random picture, blended by `blend` (null: not); `drawn`: the pixels it kept.
+static Picture Draw(const Scene& scene, ID3D11PixelShader* shader, const Target& target, ID3D11BlendState* blend, uint64_t* drawn) {
+  context->ClearState();
+  context->OMSetRenderTargets(1, target.view.GetAddressOf(), nullptr);
+  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(SIZE), .Height = static_cast<float>(SIZE), .MaxDepth = 1.f};
+  context->RSSetViewports(1, &viewport);
+  context->RSSetState(rasterizer.Get());
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(background_vertex_shader.Get(), nullptr, 0);
+  context->PSSetShader(background_pixel_shader.Get(), nullptr, 0);
+  context->Draw(3, 0);
+  context->OMSetBlendState(blend, nullptr, 0xFFFFFFFFu);
+  context->VSSetShader(scene.vertex_shader.Get(), nullptr, 0);
+  context->VSSetShaderResources(0, 1, scene.values.GetAddressOf());
+  context->PSSetShader(shader, nullptr, 0);
+  for (const auto& [slot, texture] : scene.textures) context->PSSetShaderResources(slot, 1, texture.GetAddressOf());
+  for (const auto& [slot, buffer] : scene.constants) context->PSSetConstantBuffers(slot, 1, buffer.GetAddressOf());
+  for (UINT slot = 0; slot < D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT; ++slot) context->PSSetSamplers(slot, 1, sampler.GetAddressOf());
+  ComPtr<ID3D11Query> query;
+  const D3D11_QUERY_DESC query_desc = {.Query = D3D11_QUERY_OCCLUSION};
+  device->CreateQuery(&query_desc, &query);
+  context->Begin(query.Get());
+  context->Draw(TILES * TILES * 6, 0);
+  context->End(query.Get());
+  auto picture = ReadBack(target);
+  while (context->GetData(query.Get(), drawn, sizeof(*drawn), 0) == S_FALSE) Sleep(0);
+  return picture;
+}
+
+static ComPtr<ID3D11BlendState> Blend(D3D11_BLEND source, D3D11_BLEND destination) {
+  D3D11_BLEND_DESC desc = {};
+  desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = source, .DestBlend = destination, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
+                          .DestBlendAlpha = destination == D3D11_BLEND_ONE ? D3D11_BLEND_ONE : D3D11_BLEND_INV_SRC_ALPHA, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = 15};
+  ComPtr<ID3D11BlendState> state;
+  device->CreateBlendState(&desc, &state);
+  return state;
+}
+
+int main(int argc, char** argv) {
+  if (argc < 4) return 2;
+  const std::filesystem::path games = argv[1], dumps = argv[3];
+  std::map<std::string, std::vector<Row>> rows;
+  std::ifstream table(argv[2]);
+  std::string line;
+  std::getline(table, line);
+  size_t count = 0;
+  while (std::getline(table, line)) {
+    std::istringstream words(line);
+    std::string game, hash, kind, clip;
+    if (!(words >> game >> hash >> kind >> clip)) continue;
+    rows[game].push_back({.game = game, .hash = static_cast<uint32_t>(std::stoul(hash, nullptr, 16)), .kind = kind, .clip = (clip == "-" ? -1 : std::stoi(clip))});
+    ++count;
+  }
+  if (rows.size() != 9 || count != 106) {
+    std::printf("NOTHING RAN: %zu games, %zu shaders in %s\n", rows.size(), count, argv[2]);
+    return 2;
+  }
+
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 2;
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+                                           .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+  device->CreateSamplerState(&sampler_desc, &sampler);
+  const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+  device->CreateRasterizerState(&rasterizer_desc, &rasterizer);
+  const Bytes background_vertex = Compile("float4 main(uint id : SV_VertexID) : SV_Position { return float4(id == 1 ? 3 : -1, id == 2 ? 3 : -1, 0.5, 1); }", "vs_5_0");
+  // Whole 8-bit steps, so that both targets hold the same picture.
+  const Bytes background_pixel = Compile("float4 main(float4 p : SV_Position) : SV_Target { uint2 q = uint2(p.xy); uint4 h = (q.x * uint4(73, 151, 199, 37) + q.y * uint4(109, 61, 13, 179)) * 2654435761u; "
+                                         "return float4((h >> 24) / 255.0); }", "ps_5_0");
+  device->CreateVertexShader(background_vertex.data(), background_vertex.size(), nullptr, &background_vertex_shader);
+  device->CreatePixelShader(background_pixel.data(), background_pixel.size(), nullptr, &background_pixel_shader);
+  const Target game_target = MakeTarget(DXGI_FORMAT_R8G8B8A8_UNORM);
+  const Target our_target = MakeTarget(DXGI_FORMAT_R16G16B16A16_FLOAT);
+  const Target warhammer_target = MakeTarget(DXGI_FORMAT_R11G11B10_FLOAT);
+  const auto usual_blend = Blend(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA);
+  const auto premultiplied_blend = Blend(D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA);
+  const auto sum_blend = Blend(D3D11_BLEND_ONE, D3D11_BLEND_ONE);
+
+  // Patch alone: what it must refuse.
+  const Bytes known = Compile("float4 a; float4 main() : SV_Target { return a * 2; }", "ps_5_0");
+  const Bytes unknown = Compile("float4 a, b; float4 main() : SV_Target { return a / b; }", "ps_5_0");
+  if (ui_limit::Patch(known).empty()) Fail("a multiply into o0 is not patched");
+  if (!ui_limit::Patch(unknown).empty()) Fail("a divide into o0 is patched");
+  if (!ui_limit::Patch(background_vertex).empty()) Fail("a vertex shader is patched");
+  for (size_t size = 0; size < known.size(); size += 4) {
+    if (!ui_limit::Patch(std::span(known).first(size)).empty()) Fail("a shader cut short is patched");
+  }
+
+  mock::Device game_device;
+  size_t drawn_shaders = 0, others = 0;
+  for (const auto& [game, listed] : rows) {
+    // 1.
+    const Bytes text = Load(games / game / "addon.cpp");
+    const std::string addon(text.begin(), text.end());
+    static std::map<std::string, std::vector<uint32_t>> lists;  // kept: the header holds a span of each
+    auto& list = lists[game];
+    const size_t from = addon.find("UI_LIMIT_SHADERS = {");
+    const size_t until = addon.find("};", from);
+    if (from == std::string::npos || until == std::string::npos) {
+      Fail(game + ": no UI_LIMIT_SHADERS in its addon.cpp");
+      continue;
+    }
+    const std::string body = addon.substr(from, until - from);
+    const std::regex number("\n\\s+0x([0-9A-F]{8}),");
+    for (std::sregex_iterator match(body.begin(), body.end(), number); match != std::sregex_iterator(); ++match) list.push_back(static_cast<uint32_t>(std::stoul((*match)[1].str(), nullptr, 16)));
+    std::set<uint32_t> wanted;
+    for (const auto& row : listed) wanted.insert(row.hash);
+    for (const uint32_t hash : wanted) {
+      if (std::ranges::count(list, hash) != 1) Fail(std::format("{}: {:08X} is not in its list once", game, hash));
+    }
+    for (const uint32_t hash : list) {
+      if (!wanted.contains(hash)) Fail(std::format("{}: {:08X} is in its list, not in shaders.tsv", game, hash));
+    }
+    for (const std::string_view call : {"twattila::ui_limit::Install(UI_LIMIT_SHADERS);", "twattila::ui_limit::Uninstall();"}) {
+      const size_t first = addon.find(call);
+      if (first == std::string::npos || addon.find(call, first + 1) != std::string::npos) Fail(std::format("{}: not once: {}", game, call));
+    }
+    ui_limit::Install(list);
+
+    // 2., the others.
+    const auto folder = dumps / ("dump_shader_" + (game == "twshogun2completeedition" ? std::string("shogun2") : game) + "_pack") / "cso";
+    std::map<uint32_t, std::filesystem::path> files;
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+      const std::string file = entry.path().filename().string();
+      if (file.starts_with("0x") && file.ends_with(".cso") && file.find(".ps_") != std::string::npos) files.try_emplace(static_cast<uint32_t>(std::stoul(file.substr(2, 8), nullptr, 16)), entry.path());
+    }
+    size_t index = 0;
+    for (const auto& [hash, path] : files) {
+      if (index++ % 20 != 0 || std::ranges::find(list, hash) != list.end()) continue;
+      ++others;
+      if (!Create(&game_device, Load(path)).empty()) Fail(std::format("{}: {:08X} is not in the list and comes back changed", game, hash));
+    }
+
+    std::string summary;
+    for (const auto& row : listed) {
+      const std::string name = std::format("{} {:08X} ({})", game, row.hash, row.kind);
+      const auto file = files.find(row.hash);
+      const Bytes code = (file != files.end() ? Load(file->second) : Bytes{});
+      if (renodx::utils::hash::ComputeCRC32(code.data(), code.size()) != row.hash) {
+        Fail(name + ": no such file in " + folder.string());
+        continue;
+      }
+      // 2.
+      const auto ours = Create(&game_device, code);
+      if (ours.empty()) {
+        Fail(name + ": not patched");
+      } else {
+        CheckText(name, code, ours);
+        if (view_share::OriginalHash(ours.data()) != row.hash) Fail(name + ": the patches behind this one no longer find the game's hash");
+        // Behind another patch: other bytes, known by the game's hash.
+        Bytes scaled = code;
+        scaled[4] ^= 1;  // the checksum: another hash, the same program
+        view_share::Repatched(code.data(), scaled.data(), row.hash);
+        // Its bytes stay alive, as in the game: the modules know patched code by its address.
+        static std::vector<Bytes> firsts;
+        firsts.push_back(std::move(ui_limit::internal::runtime.patched[row.hash]));
+        ui_limit::internal::runtime.patched.erase(row.hash);
+        const auto behind = Create(&game_device, scaled);
+        if (!std::ranges::equal(behind, firsts.back())) Fail(name + ": not patched behind another patch");
+        view_share::internal::runtime.repatched.erase(scaled.data());
+        view_share::internal::runtime.wanted_code.erase(scaled.data());
+      }
+      const Bytes limited = (ours.empty() ? code : Bytes(ui_limit::internal::runtime.patched[row.hash]));
+      ComPtr<ID3D11PixelShader> game_shader, our_shader;
+      ComPtr<ID3D11ShaderReflection> reflection;
+      if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &game_shader)) || FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)))) {
+        Fail(name + ": the game's bytes are refused");
+        continue;
+      }
+      if (FAILED(device->CreatePixelShader(limited.data(), limited.size(), nullptr, &our_shader))) {
+        Fail(name + ": ours is refused");
+        continue;
+      }
+      // 3.
+      std::vector<const Float4*> numbers;
+      if (const auto known_numbers = PARAMETERS.find(row.kind); known_numbers != PARAMETERS.end()) {
+        for (const auto& set : known_numbers->second) numbers.push_back(&set);
+      }
+      numbers.insert(numbers.end(), 2, nullptr);
+      const bool sum = row.kind == "overlay";
+      ID3D11BlendState* const blend = (sum ? sum_blend.Get() : row.kind == "dissolve" ? premultiplied_blend.Get() : usual_blend.Get());
+      uint64_t kept = 0;
+      size_t apart = 0, control = 0, not_numbers = 0;
+      float largest = 0.f, control_largest = 0.f;
+      uint32_t seed = row.hash;
+      for (const Float4* set : numbers) {
+        for (const bool fill : {false, true}) {
+          const Scene scene = MakeScene(row, name, reflection.Get(), set, fill, seed++);
+          for (ID3D11BlendState* const state : {static_cast<ID3D11BlendState*>(nullptr), blend}) {
+            uint64_t drawn = 0, ours_drawn = 0, unused = 0;
+            const bool after_limit = sum && state != nullptr;
+            const Picture game_picture = Draw(scene, game_shader.Get(), game_target, state, &drawn);
+            const Picture our_picture = Draw(scene, our_shader.Get(), our_target, state, &ours_drawn);
+            const Picture unlimited = Draw(scene, game_shader.Get(), our_target, state, &unused);
+            kept += drawn;
+            if (drawn != ours_drawn) Fail(std::format("{}: ours keeps {} pixels, the game's {}", name, ours_drawn, drawn));
+            apart += Apart(game_picture, our_picture, after_limit, 4, &largest);
+            control += Apart(game_picture, unlimited, after_limit, 4, &control_largest);
+            not_numbers += static_cast<size_t>(std::ranges::count_if(our_picture, [](float value) { return !std::isfinite(value); }));
+          }
+          if (game == "twwarhammer" && row.kind == "outline" && set != nullptr && (*set)[0] == 0.f) {
+            uint64_t drawn = 0;
+            float gap = 0.f;
+            const Picture game_picture = Draw(scene, game_shader.Get(), warhammer_target, usual_blend.Get(), &drawn);
+            const Picture our_picture = Draw(scene, our_shader.Get(), our_target, usual_blend.Get(), &drawn);
+            // R11G11B10 rounds more coarsely than 8 bits near 1 (1/64 to 1/32): its own step is the bar here.
+            Apart(game_picture, our_picture, true, 3, &gap);
+            std::printf("  %s, black, into R11G11B10: largest gap %.4f\n", name.c_str(), gap);
+            if (gap > 1.f / 32.f) Fail(name + ": not the game's in its own target");
+          }
+        }
+      }
+      ++drawn_shaders;
+      if (kept < 1000) Fail(std::format("{}: only {} pixels drawn", name, kept));
+      if (apart != 0 || not_numbers != 0) Fail(std::format("{}: {} values more than one 8-bit step off the game's (largest {}), {} not numbers", name, apart, largest, not_numbers));
+      if (control == 0) Fail(name + ": CONTROL PASSED: the game's bytes into the 16-bit target are the game's picture too");
+      std::printf("  %s: %llu pixels, %zu off; without the limit %zu off, largest %.3g\n", name.c_str(), static_cast<unsigned long long>(kept), apart, control, control_largest);
+    }
+  }
+  ui_limit::Uninstall();
+  if (drawn_shaders != count) Fail(std::format("{} of {} shaders drawn", drawn_shaders, count));
+  if (others < 500) Fail(std::format("only {} other shaders looked at", others));
+  std::printf("%zu shaders drawn, %zu others unchanged\n%s (%d)\n", drawn_shaders, others, failures == 0 ? "PASS" : "FAIL", failures);
+  return failures == 0 ? 0 : 1;
+}

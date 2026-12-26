@@ -62,6 +62,7 @@
 #include "../twattila/reshade_addons.hpp"
 #include "../twattila/screen_space_shadows.hpp"
 #include "../twattila/test_hooks.hpp"
+#include "../twattila/ui_limit.hpp"
 #include "../twattila/water_effects.hpp"
 #include "./building_masks.hpp"
 #include "./cut_out_masks.hpp"
@@ -2515,6 +2516,24 @@ std::vector<tw::engine_tweaks::Option*> graphics_options;
 std::vector<twattila::engine_tests::EngineTest> engine_tests;
 HMODULE addon_module_handle = nullptr;
 twattila::feature_settings::SssSliders sss_sliders;
+// The interface's shaders that get their 0..1 limit back (twattila/ui_limit.hpp).
+constexpr std::array<uint32_t, 14> UI_LIMIT_SHADERS = {
+    0x72A970E4,  // Winds of Magic globe
+    0x73C98498,  // ring around a round button
+    0x0EDECE3E,  // sepia
+    0x8E6351A4,  // text outline
+    0x88232099,  // drop shadow
+    0x4E61E5DB,  // fading greyscale
+    0x64E41CD4,  // vertical colour spread
+    0x92E6737C,  // one colour
+    0xA13A96CB,  // smoke overlay
+    0xA5FE169D,  // overlay, added to the picture
+    0xB868EB8B,  // greyscale
+    0xD050EA51,  // fading picture
+    0xF8033F65,  // fading picture
+    0x27242CC7,  // burning dissolve
+};
+
 // Water Clarity and Caustics (twattila/water_effects.hpp): the shaders that read g_sea_bed_light_scatter (each one's RDEF: lighting_VS_PS
 // at that slot, offset 160), and battle_water, battle_river and battle_water_polluted, with their colour per material (material_water).
 // Caustics where one colour sample of the refraction and the normal map's slot were read; the others have their samples under branches.
@@ -4032,6 +4051,7 @@ bool AttachAddon() {
       reflections::OnFogLight, {.shader_hash = 0xA8F5202D, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   twattila::water_effects::water_shaders = WATER_SHADERS;
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
+  twattila::ui_limit::Install(UI_LIMIT_SHADERS);
   renodx::utils::pipeline::RegisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
   twwarhammer3::vfx_particles::Install();
   for (const auto& water : WATER_SHADERS) {
@@ -4157,6 +4177,7 @@ void DetachAddon() {
   twwarhammer3::object_motion::Uninstall();
   twwarhammer3::vfx_particles::Uninstall();
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
+  twattila::ui_limit::Uninstall();
   renodx::utils::pipeline::UnregisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(aa_target::OnDestroyDevice);

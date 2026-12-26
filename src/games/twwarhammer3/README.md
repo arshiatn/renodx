@@ -111,6 +111,8 @@
 
 ## Next release: notes draft
 
+- Fixed: some text outlines, drop shadows, smoke and glow pictures of the interface and the burning banner of a battle's reward were
+  drawn too strong, and the Winds of Magic globe could show broken pixels. (Not run in game.)
 - Fixed: with **NVIDIA's NRD** as the denoiser, the ray-traced sun shadows and ambient occlusion follow the fine surface detail of
   the frame they are traced for, as in NVIDIA's own sample. A surface turned away from the sun gets no sun ray, except where the
   game still lights it: leaves, and the sun's glint on things that face the sun. (Not run in game.)

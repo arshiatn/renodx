@@ -61,6 +61,7 @@
 #include "../twattila/sun_replace_maps.hpp"
 #include "./atlas_far_plane.hpp"
 #include "../twattila/test_hooks.hpp"
+#include "../twattila/ui_limit.hpp"
 #include "../twattila/water_effects.hpp"
 #include "./more_tests.h"
 #include "./rt_outside_view_card_split_gs.h"
@@ -2347,6 +2348,22 @@ extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX - T
 
 namespace {
 
+// The interface's shaders that get their 0..1 limit back (twattila/ui_limit.hpp).
+constexpr std::array<uint32_t, 12> UI_LIMIT_SHADERS = {
+    0x5A96CFE0,  // Winds of Magic globe
+    0xDB307204,  // ring around a round button
+    0xD0AD8EA7,  // sepia
+    0x0B13EDA9,  // text outline
+    0x65EE10EC,  // fading picture
+    0x6F9CECEA,  // greyscale
+    0x94F0F40E,  // vertical colour spread
+    0x9BC5E054,  // one colour
+    0xA2100C7D,  // fading picture, without its own alpha
+    0xB37850D0,  // smoke overlay
+    0xD98E7613,  // drop shadow
+    0xE21FD113,  // fading greyscale
+};
+
 // Water Clarity and Water Caustics (Experimental, off; twattila/water_effects.hpp): the game's water writes the G-buffer with
 // its colour per material (the patched copy swapped in at the draw), each family's five shadow variants (ps_4_1 the first).
 // battle_water (8686041E in the traces): the colour lerps from shallow to deep by saturate(depth / (10 + 10 x waves)), the
@@ -3043,6 +3060,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twwarhammer2::particle_smoothing::OnDestroyDevice);
   twwarhammer2::particle_smoothing::Install();
+  twattila::ui_limit::Install(UI_LIMIT_SHADERS);
   reshade::register_event<reshade::addon_event::destroy_device>(tw::modded_auto_exposure::OnDestroyDevice);
   // Water Clarity and Caustics: every row a material water (the patched copy swapped in at the draw).
   twattila::water_effects::water_shaders = WATER_SHADERS;
@@ -3216,6 +3234,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer2::particle_smoothing::OnDestroyDevice);
   twwarhammer2::particle_smoothing::Uninstall();
+  twattila::ui_limit::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::modded_auto_exposure::OnDestroyDevice);
   tw::modded_auto_exposure::OnDestroyDevice(nullptr);
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);

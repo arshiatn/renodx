@@ -55,6 +55,7 @@
 #include "../twattila/ssr_hiz.hpp"
 #include "../twattila/sun_replace_maps.hpp"
 #include "../twattila/test_hooks.hpp"
+#include "../twattila/ui_limit.hpp"
 #include "../twattila/water_effects.hpp"
 #include "./more_tests.h"
 #include "./engine_tweaks.hpp"
@@ -1964,6 +1965,28 @@ constexpr std::array<twattila::view_share::RegionRead, 98> RENDER_SCALE_READS = 
     {.shader_hash = 0xF366DA89, .slots = 0b1000000},  // waterplane ps30_campaign_low (gather_4_1)
 }};
 
+// The interface's shaders that get their 0..1 limit back (twattila/ui_limit.hpp). A7CDABD6 maps its own tones and is
+// drawn behind the tone mapper, as its kin.
+constexpr std::array<uint32_t, 17> UI_LIMIT_SHADERS = {
+    0xEFD9F9E4,  // ring around a round button
+    0xA8F26E25,  // sepia
+    0xA7CDABD6,  // 3D interface, see-through part
+    0x1BE6CE76,  // greyscale in fog
+    0x23AAB89F,  // greyscale, no gamma
+    0x68E279DD,  // greyscale behind a mask
+    0x71683FE1,  // greyscale in fog
+    0x7983F733,  // routing flag in fog
+    0x839CBDDC,  // routing flag in fog
+    0xB45E54AF,  // one colour
+    0xBCAEF8F1,  // routing flag
+    0xC425613B,  // drop shadow
+    0xD49F674A,  // fading picture, without its own alpha
+    0xD7ACD1E3,  // greyscale
+    0xE4114268,  // fading greyscale
+    0xF583ACE5,  // vertical colour spread
+    0xFD9CD1F0,  // fading picture
+};
+
 // Water Clarity and Caustics (twattila/water_effects.hpp): every live battle water and river PS that uses lighting_VS_PS's
 // g_sea_bed_light_scatter (c10, as Attila's; their RDEF): the three drawn in ATN's runs (A1, C1, A2) and, in no trace (level
 // B), the other shader models, shadow forms and Water Qualities (waterplane's world position at TEXCOORD3 = v3, rigidriver's
@@ -2960,6 +2983,7 @@ bool AttachAddon() {
   // Water Clarity and Caustics at the battle water's draws; Caustics' patch after the render scale's (registered above).
   twattila::water_effects::water_shaders = WATER_SHADERS;
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
+  twattila::ui_limit::Install(UI_LIMIT_SHADERS);
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -3059,6 +3083,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
+  twattila::ui_limit::Uninstall();
   renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::command_action::Unregister(OnLightShadowsDraw);
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyLightShadowsDevice);

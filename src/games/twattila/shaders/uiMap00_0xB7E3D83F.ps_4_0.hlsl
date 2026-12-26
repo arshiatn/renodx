@@ -76,8 +76,8 @@ void main(
   r0.xyz = g_inv_gamma_output * r0.xyz;
   o0.xyz = exp2(r0.xyz);
 
-  // Stock + UNORM clamp. Alpha can go above 1 (vertex alpha, edge fades); the
-  // FP16 upgrade no longer clamps it, so the blend cooks what's underneath.
+  // The game's own values: nothing here leaves 0..1 (the vertex colour is packed in 4 bytes, the textures are 8-bit), so this
+  // changes nothing.
   o0 = saturate(o0);
   return;
 }

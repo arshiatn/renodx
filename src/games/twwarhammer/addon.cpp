@@ -47,6 +47,7 @@
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/screen_space_shadows.hpp"
 #include "../twattila/smoke_map.hpp"
+#include "../twattila/ui_limit.hpp"
 #include "../twattila/water_effects.hpp"
 #include "../twattila/test_hooks.hpp"
 #include "./grass_height.hpp"
@@ -381,6 +382,16 @@ float rays_skip_cascades_row = 0.f;
 // this row: thin in the rays (DBCC30FD's capture) and in the screen-space shadows (InstallThin; their vertex shaders' outputs
 // start with SV_Position, as sss_thin reads, test/tw_warhammer_shaders part 10).
 float rays_banner_light_row = 0.f;
+// The interface's shaders that get their 0..1 limit back (twattila/ui_limit.hpp). Their target is R11G11B10 in this
+// game, which stops at 0 but not at 1; the screen behind it did. So only those that a shipped layout or their own formula
+// takes past 1.
+constexpr std::array<uint32_t, 4> UI_LIMIT_SHADERS = {
+    0x316B3783,  // Winds of Magic globe
+    0xB2AE03BE,  // ring around a round button
+    0x63C624B4,  // sepia
+    0x15E17324,  // text outline
+};
+
 // Water Clarity and Caustics (Experimental; twattila/water_effects.hpp, as Rome II's): the battle water 44B4A2F0 (ATN's
 // battles), g_sea_bed_light_scatter at its lighting_VS_PS's (b3) c10 the base of the depth's power (asm 673). The campaign's
 // sea and lake read c10 otherwise (1 - c10.xyz x c10.w): left out. test/tw_warhammer_shaders part 12.
@@ -2874,6 +2885,7 @@ bool AttachAddon() {
   // (registered above), as part 12 chains them.
   twattila::water_effects::water_shaders = WATER_SHADERS;
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
+  twattila::ui_limit::Install(UI_LIMIT_SHADERS);
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -2924,6 +2936,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
+  twattila::ui_limit::Uninstall();
   twwarhammer::grass_height::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer::grass_height::OnDestroyDevice);
   renodx::utils::command_action::Unregister(OnCampaignDraw);

@@ -68,6 +68,7 @@
 // RENODX_TW_PROFILE's action: rt_core's Record Ray Tracing Profile (this add-on can't include twattila/rt_scene.hpp).
 #define RENODX_TEST_HOOKS_PROFILE twattila::rt_scene::StartProfile
 #include "../twattila/test_hooks.hpp"
+#include "../twattila/ui_limit.hpp"
 #include "../twattila/upscaler_feed.hpp"
 #include "./shadow_resolution.hpp"
 #include "./terrain_detail.hpp"
@@ -271,6 +272,25 @@ std::atomic<float> dlss_jitter_y = 0.f;
 uint64_t last_evaluations = 0;              // present thread
 std::atomic_uint32_t frames_without_upscaler = 0;  // presents since the game's DLSS or FSR last ran
 std::array<uint32_t, 2> evaluated_size = {};  // render thread
+
+// The interface's shaders that get their 0..1 limit back (twattila/ui_limit.hpp). The sea's foam and wakes go into the
+// sea's colour overlay, 8-bit in the game too.
+constexpr std::array<uint32_t, 14> UI_LIMIT_SHADERS = {
+    0x890D6B85,  // ring around a round button
+    0x74FF4396,  // sepia
+    0x13B5B852,  // brightness test picture
+    0x08C14FA2,  // fading greyscale
+    0x2E9EE500,  // routing flag
+    0x2EDE9E26,  // routing flag in fog
+    0x4AEFFD1E,  // greyscale in fog
+    0x554C1D5D,  // one colour
+    0x9BF569B4,  // greyscale
+    0xA5A2BF58,  // vertical colour spread
+    0xC2DCA371,  // greyscale behind a mask
+    0xDCA766F3,  // fading picture
+    0xC8375A74,  // sea foam
+    0x06701006,  // wake
+};
 
 // Graphics 2 of 2: the game's distances and its shadow map, as the game's x these (their choices' scales).
 constexpr std::array<float, 11> GRASS_DISTANCES = {1.f, 1.5f, 2.f, 3.f, 4.f, 6.f, 8.f, 12.f, 16.f, 24.f, 32.f};
@@ -3131,6 +3151,7 @@ bool AttachAddon() {
         OnSunDraw, {.shader_hash = shader.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &shader);
   }
   twshogun2::object_velocity::Install();
+  twattila::ui_limit::Install(UI_LIMIT_SHADERS);
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::present>(OnDlssPresent);
   reshade::register_event<reshade::addon_event::bind_viewports>(twshogun2::render_scale::OnBindViewports);
@@ -3178,6 +3199,7 @@ void DetachAddon() {
   twattila::texture_lod_bias::Shutdown();
   twshogun2::game_dlss::SetEvaluateCallback(nullptr);
   twshogun2::object_velocity::Uninstall();
+  twattila::ui_limit::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twshogun2::object_velocity::OnDestroyDevice);
   twshogun2::game_dlss::Uninstall();
   twshogun2::grass_distance::Uninstall();
