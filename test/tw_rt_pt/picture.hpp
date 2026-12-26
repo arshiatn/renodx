@@ -212,6 +212,9 @@ class Picture {
   // What each lamp's light is multiplied by, and a test's own buffers by their shader names (they go before the picture's).
   std::array<float, 3> lamp_power = {1.f, 1.f, 1.f};
   std::array<float, 3> lamp_shift = {};  // all three lamps this far from their places
+  std::array<Row4, 3> lamp_colours = {{{9.f, 5.f, 2.f, 0.f}, {2.f, 5.f, 9.f, 0.f}, {6.f, 6.f, 6.f, 0.f}}};
+  Row4 sun_light = {3.f, 2.8f, 2.4f, 1.f};  // before Create*
+  bool thin = false;                        // the still surfaces are cloth (RECORD_THIN); before Create*
   std::map<std::string, Bound> added;
   // Last frame's list of the lamps where it is told (else this frame's lamps in their own order): their light, places and order.
   struct LampList {
@@ -238,6 +241,15 @@ class Picture {
   std::vector<uint8_t> hits_room;  // hits_room.hlsli's constants, for passes built with it
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
   uint32_t path_bounces = 1;  // PathConstants'
+
+  // Where the lamps are, and their reach.
+  std::array<Row4, 3> LampPlaces() const {
+    std::array<Row4, 3> places = {{{-6.f, 2.5f, 6.f, 14.f}, {3.f, 4.f, -2.f, 12.f}, {-20.f, 3.f, 20.f, 18.f}}};
+    for (Row4& place : places) {
+      for (size_t axis = 0; axis < 3; ++axis) place[axis] += lamp_shift[axis];
+    }
+    return places;
+  }
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
   void LightWithRealTorches(bool real) {
@@ -308,6 +320,12 @@ class Picture {
     if (edge) {
       Quad({-20.f, 5.f, -20.f}, {0.f, 0.f, 40.f}, {20.f + *edge, 0.f, 0.f});
     }
+    return Fill();
+  }
+
+  // HangSheet's sheet alone, one solid quad that both sides are met of.
+  bool CreateLoneSheet() {
+    Quad({0.f, 0.f, -4.f}, {0.f, SHEET_HEIGHT, 0.f}, {0.f, 0.f, 12.f});
     return Fill();
   }
 
@@ -406,10 +424,9 @@ class Picture {
     std::memcpy(path_bytes.data(), &paths, sizeof(paths));
     LightConstants lights;
     lights.light_count = lamps_lit ? 3 : 0;
-    lights.lights = {{{-6.f, 2.5f, 6.f, 14.f}, {3.f, 4.f, -2.f, 12.f}, {-20.f, 3.f, 20.f, 18.f}}};
-    lights.light_colours = {{{9.f, 5.f, 2.f, 0.f}, {2.f, 5.f, 9.f, 0.f}, {6.f, 6.f, 6.f, 0.f}}};
+    std::ranges::copy(LampPlaces(), lights.lights.begin());
+    std::ranges::copy(lamp_colours, lights.light_colours.begin());
     for (size_t lamp = 0; lamp < lamp_power.size(); ++lamp) {
-      for (size_t axis = 0; axis < 3; ++axis) lights.lights[lamp][axis] += lamp_shift[axis];
       for (float& channel : lights.light_colours[lamp]) channel *= lamp_power[lamp];
     }
     lights.light_kinds.fill(lamp_kind_);
@@ -679,7 +696,7 @@ class Picture {
     table[HOLED_MASK] = {.mips = 1, .size = ALPHA_SIZE | (ALPHA_SIZE << 16)};
     mask_table_ = gpu_->Upload(table.data(), sizeof(table));
     // light_kept: the light in shade, the sun's (known), and the mean base colour.
-    const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, hit_colour}};
+    const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, sun_light, {}, hit_colour}};
     kept_light_ = gpu_->Writable(sizeof(kept));
     const ComPtr<ID3D12Resource> kept_upload = gpu_->Upload(kept.data(), sizeof(kept));
     gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, kept_upload.Get(), 0, sizeof(kept));
@@ -726,7 +743,7 @@ class Picture {
 
   static constexpr uint32_t HOLED_MASK = 1;  // the leaves with holes' mask: its id in the table of hit textures
   void SetRecords() {
-    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED_MASK | (LEAVES << 16), std::bit_cast<uint32_t>(0.5f)}, {0, box_triangle_ + 1, 0, 0}}};
+    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{0, 0, thin ? CLOTH << 16 : 0u, 0}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED_MASK | (LEAVES << 16), std::bit_cast<uint32_t>(0.5f)}, {0, box_triangle_ + 1, 0, 0}}};
     records[ClusterRecord()] = {0, ClusterTriangle(), 0, 0};
     records_ = gpu_->Upload(records.data(), sizeof(records));
   }

@@ -14,8 +14,10 @@
 #include <dxgi1_6.h>
 #include <windows.h>
 #include <wrl/client.h>
+#include <wrl/implements.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -54,8 +56,48 @@ inline constexpr const char* MICROMAPS_DEFINE = "OPACITY_MICROMAPS";
 // the same sums give the same bits.
 inline constexpr const char* STRICT_DEFINE = "TEST_STRICT_SUMS";
 
+// A fault put into a build: `from` in the shader file `file` read as `to`. `found`: how often it stands there (0: not read yet).
+struct Planted {
+  std::string file;
+  std::string from;
+  std::string to;
+  size_t found = 0;
+};
+// DXC's own include handler, the planted texts changed on the way.
+class PlantingIncludes final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IDxcIncludeHandler> {
+ public:
+  PlantingIncludes(IDxcUtils* utils, IDxcIncludeHandler* files, std::vector<Planted>* planted) : utils_(utils), files_(files), planted_(planted) {}
+  HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
+    ComPtr<IDxcBlob> read;
+    if (const HRESULT loaded = files_->LoadSource(name, &read); FAILED(loaded)) return loaded;
+    std::string text;
+    for (Planted& plant : *planted_) {
+      if (std::filesystem::path(name).filename() != plant.file) continue;
+      if (text.empty()) {
+        text.assign(static_cast<const char*>(read->GetBufferPointer()), read->GetBufferSize());
+      }
+      plant.found = 0;
+      for (size_t at = text.find(plant.from); at != std::string::npos; at = text.find(plant.from, at + plant.to.size())) {
+        text.replace(at, plant.from.size(), plant.to);
+        ++plant.found;
+      }
+    }
+    if (text.empty()) return read.CopyTo(source);
+    ComPtr<IDxcBlobEncoding> changed;
+    if (const HRESULT made = utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &changed); FAILED(made)) return made;
+    return changed.CopyTo(source);
+  }
+
+ private:
+  ComPtr<IDxcUtils> utils_;
+  ComPtr<IDxcIncludeHandler> files_;
+  std::vector<Planted>* planted_;
+};
+
 class Gpu {
  public:
+  std::vector<Planted> planted;  // in what is compiled from here on: a picture keeps the kernels it has
+
   // D3D12\D3D12Core.dll in the current folder (run.ps1 lays it there): the Agility SDK's runtime, as in the helper; without
   // it Windows' own. RENODX_TW_D3D12_DEBUG set (d3d12SDKLayers.dll beside it): the debug layer, its messages printed at the end.
   bool Create(const std::string& dxc_folder) {
@@ -253,7 +295,8 @@ class Gpu {
     }
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
-    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes_.Get(), IID_PPV_ARGS(&result));
+    const ComPtr<IDxcIncludeHandler> includes = planted.empty() ? includes_ : Microsoft::WRL::Make<PlantingIncludes>(utils_.Get(), includes_.Get(), &planted);
+    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
     if (FAILED(status)) {

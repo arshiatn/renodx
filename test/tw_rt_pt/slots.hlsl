@@ -1,0 +1,101 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// One unit a build, for slots.hpp. SLOTS_LIGHT: a point of a lone sheet a pixel, met from either side in turn, and what its material sends
+// on the view of the sun and the lamps by the module's bridge, by the helper's own paths and by the exact picture, beside what each light
+// would give a white surface turned to it. SLOTS_PATH: the light one ray of the helper's paths brings to a pixel's surface. SLOTS_PROBE (with
+// PATH_PROBE): the cone's width where the light probe's first ray, 5 cm long, reads its hit's material.
+#define CONTROL_REF_SEEN_TORCH_T2  // of the exact picture only a path's own hit is asked here
+#define SLOT_FORM_ASKED
+#include "../../src/games/twattila/dlaa_helper/rt_rtxdi_pt_bridge.hlsli"
+#include "../../src/games/twattila/dlaa_helper/rt_reference.hlsli"
+
+RWStructuredBuffer<float4> picture_rows : register(u204);
+
+#if defined(SLOTS_LIGHT)
+// Every light of the list and the sun, each a light sample with its shadow ray.
+float BridgeLight(RAB_Surface surface, float2 uv) {
+  float3 light = 0.f;
+  [loop]
+  for (uint number = 0u; number <= listed_lights; ++number) {
+    const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo((number == listed_lights) ? PT_SUN_LIGHT : number, false), surface, uv);
+    const float3 sent = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, surface);
+    if (any(sent > 0.f) && RAB_GetConservativeVisibility(surface, light_sample)) light += sent;
+  }
+  return Luminance(light);
+}
+#endif
+
+[numthreads(8, 8, 1)]
+void main(uint2 pixel : SV_DispatchThreadID) {
+  if (any(pixel >= uint2(width, height))) return;
+  fade_pixel = pixel;
+  const uint first = (pixel.y * width + pixel.x) * 4u;
+  picture_rows[first] = 0.f;
+  RTXDI_RandomSamplerState random = RTXDI_InitRandomSampler(pixel, frame, 7u);
+#if defined(SLOTS_LIGHT)
+  const float2 at = (float2(pixel) + 0.5f) / float2(width, height);
+  const float side = ((pixel.x & 1u) != 0u) ? 1.f : -1.f;
+  RayDesc ray;
+  ray.Origin = float3(0.5f * side, 0.05f + 1.1f * at.y, -3.9f + 11.8f * at.x);  // picture.hpp's sheet: x 0, 1.2 m high, z -4 to 8
+  ray.Direction = float3(-side, 0.f, 0.f);
+  ray.TMin = 0.f;
+  ray.TMax = 1.f;
+  TRACE_SURFACE(query, ray)
+  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return;
+  const SurfacePoint hit = HitSurfacePoint(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), ray.Direction);
+  const float3 view = normalize(float3(side, 0.35f, 0.25f));
+  slot_unified = room_unified;
+  path_place = NO_PATH;
+  HitMaterial material;
+  RoomMaterial(hit.position, hit.face_normal, material);
+  const MaterialSlot slot = SlotOf(material, room_record, view);
+  // As RAB_PathTrace makes a hit's surface.
+  RAB_Surface surface = RAB_EmptySurface();
+  surface.position = hit.position;
+  surface.origin = LeavingOrigin(hit.position, hit.face_normal, hit.error_scale);
+  surface.behind = LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale);
+  surface.normal = slot.normal;
+  surface.face_normal = hit.face_normal;
+  surface.view_direction = view;
+  surface.transmittance = slot.through;
+  surface.albedo = slot.base;
+  surface.specular_f0 = slot.f0;
+  surface.roughness = slot.roughness;
+  surface.slot = PtSlotWord(slot, material.opacity);
+  float3 sent = 0.f;
+  uint overflow = 0u;
+  [loop]
+  for (uint number = 0u; number < room_samples; ++number) {
+    const float u = RTXDI_GetNextRandom(random);
+    const float2 uv = float2(u, RTXDI_GetNextRandom(random));
+    sent.x += BridgeLight(surface, uv);
+    sent.y += Luminance(UnseenLight(surface.origin, surface.behind, slot, view, uint4(pixel, (frame * 64u) + number, DIM_PATH_LIGHTS)));
+    sent.z += Luminance(RefEmitted(hit, slot, view, false, uv, overflow));
+  }
+  picture_rows[first] = float4(1.f, side, hit.position.y, hit.position.z);
+  picture_rows[first + 1u] = float4(sent / (float)room_samples, 0.f);
+  float4 arriving = 0.f;
+  for (uint lamp = 0u; lamp < min(listed_lights, 3u); ++lamp) {
+    float3 direction;
+    float light_distance;
+    arriving[lamp] = Luminance(ListedLightArriving(lamp, surface.origin, normalize(lights_all[lamp].place.xyz - surface.origin), direction, light_distance));
+  }
+  if (sun[uint2(0, 0)].w != 0.f) arriving.w = Luminance(light_kept[1].rgb);
+  picture_rows[first + 2u] = arriving;
+#elif defined(SLOTS_PROBE)
+  ProbeTexel(pixel);
+  picture_rows[first] = float4(room_first_width, RAB_GetGBufferSurface(int2(pixel), false).view_depth, 0.f, 0.f);
+#else
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
+  if (!RAB_IsSurfaceValid(surface)) return;
+  const float u = RTXDI_GetNextRandom(random);
+  float first_distance;
+  float3 first_normal;
+  path_place = NO_PATH;
+  picture_rows[first] = float4(PathRadiance(surface.origin, CosineDirection(surface.normal, u, RTXDI_GetNextRandom(random)), 1.0e4f, 1.f, pixel, 1u, false,
+                                            SHORT_GO_ON(false) first_distance, first_normal), 1.f);
+#endif
+}

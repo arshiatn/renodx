@@ -10,7 +10,15 @@
 // mirror would go into the wall; polished stone, whose draws are now a mirror's, now the matte lobe's, with matched neighbours; and what the
 // mirrors show, recorded from the wall's own material. Planted faults: the shine without its pi, the base colour whole beside the shine, the
 // matte sky at the second mirror, the normal not bent (black), the record made before the material is read, the first mirror asked alone.
+// Also leaves, lit from both sides, whose paths the reuse moves; polished stone beside plaster, planted: a density of 0 for the mirror's part
+// where the library asks for one; a glossy wall, planted: a neighbour's sky joined where the wall's own draw is too sharp for it; and a rough
+// stone with a shine, planted: a hit that shines weighed as a shiny first surface.
 // And a path drawn again to the sky it ended at, which meets a surface there (EndsAtItsLastHit).
+// Without a sky, by the sun or one torch alone (Lit), against a white wall that the same light meets from the front, frame by frame, each
+// pixel's light turned by the two walls' own values: a half-open leaf and a banner, from the front and from behind, in the mirror tile and by
+// the kernels without the shine's code on the ground; planted: every shadow ray from the front. And walls whose normal looks 25 degrees down
+// from their triangle's, seen by the matte ground with matched neighbours, which take each other's paths by where they meet the wall;
+// planted: the library gets the drawn normal for the triangle's.
 #pragma once
 
 #include "../tw_hit_value.hpp"
@@ -38,6 +46,39 @@ class HitsTest : private ShineTest {
     Judge(metal, "MUTANT_SLOT_SKY_DOME");
     Judge(bent, "MUTANT_SLOT_NOT_BENT");
     Judge(stone, "MUTANT_SLOT_FIRST_MIRROR", true);
+    const Wall leaves = {.name = "leaves", .base = 0.3f, .diffuse = 0.3f, .f0 = 0.04f, .roughness = 0.6f, .kind = MATERIAL_KIND_LEAF};
+    const Wall rough = {.name = "rough stone with a shine", .base = 0.5f, .diffuse = 0.5f, .f0 = 0.04f, .roughness = 0.9f};
+    const Wall glossy = {.name = "a glossy wall", .base = 0.9f, .diffuse = 0.05f, .f0 = 0.9f, .roughness = 0.1f};
+    Wall beside = stone;
+    beside.name = "polished stone beside plaster";
+    beside.split = -7.f;
+    Judge(leaves);
+    Judge(rough);
+    Judge(glossy);
+    Judge(beside);
+    Judge(beside, "", true);
+    Judge(rough, "a hit that shines weighed as a first surface", false, {{"rt_rtxdi_pt_bridge.hlsli", "const bool shiny = primary && PtShines(from);", "const bool shiny = primary ? PtShines(from) : any(from.specular_f0 > 0.f);"}});
+    Judge(glossy, "MUTANT_SLOT_SKY_JOINED");
+    Judge(beside, "MUTANT_SLOT_MIRROR_DENSITY_0", true);
+    const Wall leaf = {.name = "a half-open leaf", .base = 0.3f, .diffuse = 0.3f, .f0 = 0.04f, .roughness = 0.6f, .kind = MATERIAL_KIND_LEAF, .opacity = 0.5f};
+    const Wall banner = {.name = "a banner", .base = 0.8f, .diffuse = 0.8f, .f0 = 0.04f, .roughness = 0.7f, .thin = true};
+    for (const Wall& wall : {leaf, banner}) {
+      for (const bool behind : {false, true}) {
+        Lit(wall, {.behind = behind});
+        Lit(wall, {.torch = true, .behind = behind});
+        Lit(wall, {.behind = behind, .matte = true});
+      }
+      Lit(wall, {.behind = true, .mutant = "MUTANT_SLOT_START_FRONT"});
+      Lit(wall, {.torch = true, .behind = true, .mutant = "MUTANT_SLOT_START_FRONT"});
+      Lit(wall, {.behind = true, .matte = true, .mutant = "MUTANT_SLOT_START_FRONT"});
+    }
+    const Wall drawn = {.name = "a rough wall whose normal looks down", .base = 0.6f, .diffuse = 0.3f, .f0 = 0.3f, .roughness = 0.5f, .turned = -25.};
+    const std::vector<Planted> mapped = {{"rt_rtxdi_pt_bridge.hlsli", "return RAB_IsSurfaceValid(surface) ? surface.normal : surface.face_normal;", "return surface.normal;"},
+                                         {"rt_rtxdi_pt_bridge.hlsli", "    surface.face_normal = normal;", "    surface.normal = normal;"}};
+    for (const bool matte : {false, true}) {
+      Lit(drawn, {.matte = matte, .on_ground = true, .matched = true});
+      Lit(drawn, {.matte = matte, .on_ground = true, .matched = true, .mutant = "the drawn normal at a joint", .plant = mapped});
+    }
     Record(gilded);
     Record(gilded, "MUTANT_SLOT_RECORD_BARE");
     EndsAtItsLastHit();
@@ -51,6 +92,10 @@ class HitsTest : private ShineTest {
     float f0 = 0.f;
     float roughness = 0.f;
     double turned = 0.;  // degrees its shading normal looks up from the triangle's
+    float split = -1e9f;  // hits_room.hlsli's
+    uint32_t kind = MATERIAL_KIND_RIGID;
+    float opacity = 1.f;
+    bool thin = false;
     std::array<float, 3> Normal() const { return {0.f, static_cast<float>(std::sin(turned * tw_hit::PI / 180.)), -static_cast<float>(std::cos(turned * tw_hit::PI / 180.))}; }
   };
 
@@ -62,10 +107,14 @@ class HitsTest : private ShineTest {
     std::string room = repository_ + "/test/tw_rt_pt/hits_room.hlsli";
     std::ranges::replace(room, '\\', '/');
     picture->module_defines = {"RT_HIT_MATERIALS", "HIT_MATERIAL_ROOM=\"" + room + "\""};
-    if (!mutant.empty()) picture->module_defines.push_back(mutant);
+    if (mutant.starts_with("MUTANT_") || mutant.starts_with("CONTROL_")) picture->module_defines.push_back(mutant);
     const std::array<float, 3> normal = wall.Normal();
-    picture->hits_room = BytesOf(std::array<float, 7>{normal[0], normal[1], normal[2], wall.base, wall.diffuse, wall.f0, wall.roughness});
-    picture->added = {{"environment", {.resource = environment_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
+    picture->hits_room = BytesOf(std::array<float, 10>{normal[0], normal[1], normal[2], wall.base, wall.diffuse, wall.f0, wall.roughness, wall.split, std::bit_cast<float>(wall.kind), wall.opacity});
+    picture->thin = wall.thin;
+    std::array<float, 16> frame = {};  // rt_hit_materials.hlsli HitFrame
+    frame[12] = LEAF_LIGHT;
+    hit_frame_ = gpu_->Upload(frame.data(), sizeof(frame));
+    picture->added = {{"hit_frame", {.resource = hit_frame_.Get(), .elements = 1, .stride = sizeof(frame)}}, {"environment", {.resource = environment_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
     return picture->CreateWallAhead();
   }
   // The mirrors' planes, with what stands at a mirror's pixel (pt_psr_picture).
@@ -75,8 +124,11 @@ class HitsTest : private ShineTest {
     picture->added["pt_psr_picture"] = {.resource = planes["pt_psr_picture"].Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
     return planes;
   }
-  static bool RunFrames(const Case& at, uint32_t index, Chain* chain) {
+  // `matte`: the kernels are those without the shine's code (PT_MATTE).
+  static bool RunFrames(const Case& at, uint32_t index, Chain* chain, bool matte = false) {
     Set(at, chain);
+    chain->frame.lobes = !matte;
+    chain->frame.shine_whole = !matte;
     chain->Restart(index);
     for (uint32_t number = 0; number < FRAMES; ++number) {
       if (!chain->WholeFrame(CameraAt(number))) return false;
@@ -84,9 +136,12 @@ class HitsTest : private ShineTest {
     return true;
   }
 
-  // What the wall sends back along the mirrored view, `way` from the eye's mirror up to the wall.
-  static double Sent(const Wall& wall, const Vector& way) {
-    tw_hit::Hit hit = {.base = {wall.diffuse, wall.diffuse, wall.diffuse}, .with_shine = true, .roughness = wall.roughness, .f0 = {wall.f0, wall.f0, wall.f0}};
+  // The wall met along `way`; `matte`: as the kernels without the shine's code take it.
+  static tw_hit::Hit Met(const Wall& wall, const Vector& way, bool matte = false) {
+    const double colour = matte ? wall.base : wall.diffuse;
+    tw_hit::Hit hit = {.base = {colour, colour, colour}, .opacity = wall.opacity, .with_shine = !matte, .roughness = wall.roughness, .f0 = {wall.f0, wall.f0, wall.f0}};
+    hit.kind = wall.thin ? tw_hit::Hit::SHEET : (wall.kind == MATERIAL_KIND_LEAF) ? tw_hit::Hit::LEAF : tw_hit::Hit::SOLID;
+    hit.leaf_light = LEAF_LIGHT;
     hit.view = tw_hit::Scaled(tw_hit::Unit(way), -1.);
     hit.face = {0., 0., -1.};
     const std::array<float, 3> drawn = wall.Normal();
@@ -95,14 +150,19 @@ class HitsTest : private ShineTest {
     const double height = tw_hit::Dot(hit.view, hit.face);
     const auto clears = [&](const Vector& normal) { return (2. * tw_hit::Dot(normal, hit.view) * tw_hit::Dot(normal, hit.face)) - height >= std::min(0.98 * height, 0.01); };
     double low = 0.;
-    double high = clears(between(1.)) ? 0. : 1.;
+    double high = (matte || clears(between(1.))) ? 0. : 1.;
     for (int halving = 0; halving < 40 && high > 0.; ++halving) ((clears(between((low + high) / 2.))) ? low : high) = (low + high) / 2.;
     hit.normal = between(high == 0. ? 1. : low);
+    return hit;
+  }
+  // What the wall sends back along the mirrored view, `way` from the eye's mirror up to the wall.
+  static double Sent(const Wall& wall, const Vector& way) {
+    const tw_hit::Hit hit = Met(wall, way);
     const tw_hit::Around frame(hit.normal);
-    // The sky above the horizon alone: 1 for the matte part, 2 for the shine.
+    // The sky above the horizon alone, before the wall and behind it: 1 for the matte part, 2 for the shine.
     constexpr int STEPS = 160;
     double light = 0.;
-    for (int row = 0; row < STEPS; ++row) {
+    for (int row = (hit.kind == tw_hit::Hit::LEAF) ? -STEPS : 0; row < STEPS; ++row) {
       const double cosine = (row + 0.5) / STEPS;
       const double sine = std::sqrt(1. - (cosine * cosine));
       for (int column = 0; column < 2 * STEPS; ++column) {
@@ -122,25 +182,39 @@ class HitsTest : private ShineTest {
   // The way of the eye's mirror from a pixel of the tile.
   static Vector WayUp(const Row4& position, const Row4& eye) { return {double{position[0]} - eye[0], double{eye[1]} - position[1], double{position[2]} - eye[2]}; }
 
-  void Judge(const Wall& wall, const std::string& mutant = "", bool matched = false) const {
+  // `plant`: what `mutant` names, where that is no define.
+  void Judge(const Wall& wall, const std::string& mutant = "", bool matched = false, const std::vector<Planted>& plant = {}) const {
+    const Wall plaster = {.name = "plaster", .base = 0.5f, .diffuse = 0.5f, .roughness = 1.f};
     const std::string title = std::format("Hits, {}{}", wall.name, matched ? ", matched neighbours, the mirrors' records on" : "");
     Picture picture(gpu_, repository_, include_);
     if (!Fill(&picture, wall, mutant)) return Check(false, title + ": the scene");
     const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindPlanes(&picture);
     double expected = 0.;
+    size_t on_plaster = 0;
+    gpu_->planted = plant;
     std::vector<size_t> pixels;
     std::vector<double> lights;
     const uint32_t most = mutant.empty() ? 640 : 48;
     for (uint32_t seed = 0; seed < most; ++seed) {
       Chain chain(&picture);
-      if (!RunFrames({.name = wall.name, .psr = matched, .matched = matched}, first_index_ + (seed * 8), &chain)) return Check(false, title + ": the passes");
+      if (!RunFrames({.name = wall.name, .psr = matched, .matched = matched}, first_index_ + (seed * 8), &chain)) {
+        gpu_->planted.clear();
+        return Check(false, title + ": the passes");
+      }
       if (seed == 0) {
         const std::vector<Row4> positions = picture.Positions();
         for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
           if (RegionOf(positions[pixel]) != MIRROR) continue;
           pixels.push_back(pixel);
-          expected += Sent(wall, WayUp(positions[pixel], chain.Now().eye));
+          const Vector way = WayUp(positions[pixel], chain.Now().eye);
+          const bool split = positions[pixel][0] + (way[0] / way[2] * (10. - positions[pixel][2])) < wall.split;
+          on_plaster += split ? 1 : 0;
+          expected += Sent(split ? plaster : wall, way);
         }
+        if (wall.split > -1e9f && (on_plaster < 50 || pixels.size() - on_plaster < 50)) return Check(false, std::format("{}: {} of {} pixels show plaster", title, on_plaster, pixels.size()));
+        const bool planted = std::ranges::all_of(gpu_->planted, [](const Planted& one) { return one.found == 1; });
+        gpu_->planted.clear();  // the picture has all its kernels now
+        if (!planted) return Check(false, title + ": the planted text is not there once");
         if (pixels.size() < 200) return Check(false, std::format("{}: {} mirror pixels", title, pixels.size()));
       }
       const std::vector<Row4> reflection = picture.Reflection();
@@ -154,6 +228,126 @@ class HitsTest : private ShineTest {
     if (mutant.empty()) return Check(std::abs(mean.value - 1.) <= LIMIT && mean.error * 3. <= LIMIT, text);
     Check(std::abs(mean.value - 1.) > LIMIT + (3. * mean.error), std::format("{} is seen: {}", mutant, text));
   }
+
+  struct Lamp {
+    bool torch = false;  // else the sun
+    bool behind = false;
+    bool matte = false;      // the kernels without the shine's code, the light on the whole ground
+    bool on_ground = false;  // the matte ground round the tiles, else the mirror tile
+    bool matched = false;
+    std::string mutant;  // a define, or what `plant` does
+    std::vector<Planted> plant;
+  };
+  static constexpr double WALL_AT = 10.;  // CreateWallAhead's
+  // Toward the light from `place` on the wall. The torch stands 3 m off it.
+  static Vector Toward(const Lamp& lamp, const Vector& place) {
+    if (!lamp.torch) return tw_hit::Unit({0.2, 0.4, lamp.behind ? 0.9 : -0.9});
+    return tw_hit::Unit({-9. - place[0], 8. - place[1], lamp.behind ? 3. : -3.});
+  }
+  static void Light(Picture* picture, const Lamp& lamp) {
+    picture->sky_cube = std::array<float, 6>{};
+    picture->sun_up = !lamp.torch;
+    picture->lamps_lit = lamp.torch;
+    const Vector sun = Toward(lamp, {});
+    if (!lamp.torch) picture->sun_direction = {static_cast<float>(sun[0]), static_cast<float>(sun[1]), static_cast<float>(sun[2])};
+    picture->lamp_shift = {-3.f, 5.5f, lamp.behind ? 7.f : 1.f};  // the first at (-9, 8, 13 or 7)
+    picture->lamp_power = {1.f, 0.f, 0.f};
+    if (lamp.matte) picture->module_defines.emplace_back("PT_MATTE");
+  }
+  // How many times the white wall's light, lit from the front, the pixel at `position` gets from `wall`.
+  static double TimesWhite(const Wall& wall, const Wall& white, const Lamp& lamp, const Row4& position, const Row4& eye) {
+    Lamp front = lamp;
+    front.behind = false;
+    const auto value = [&](const Wall& which, const Lamp& by, const Vector& way) {
+      const double reach = (WALL_AT - position[2]) / way[2];
+      return Met(which, way, lamp.matte).Value(Toward(by, {position[0] + (way[0] * reach), position[1] + (way[1] * reach), WALL_AT}));
+    };
+    // One value in every direction.
+    if (lamp.matte && !lamp.torch) return value(wall, lamp, {0., 0.5, 1.}) / value(white, front, {0., 0.5, 1.});
+    if (!lamp.on_ground) return value(wall, lamp, WayUp(position, eye)) / value(white, front, WayUp(position, eye));
+    // The ground's directions, as many for each share of its cosine, those that meet the wall.
+    constexpr int STEPS = 48;
+    double sum = 0.;
+    double whole = 0.;
+    for (int row = 0; row < STEPS; ++row) {
+      const double share = (row + 0.5) / STEPS;
+      for (int column = 0; column < 2 * STEPS; ++column) {
+        const double angle = (column + 0.5) * tw_hit::PI / STEPS;
+        const Vector way = {std::sqrt(share) * std::cos(angle), std::sqrt(1. - share), std::sqrt(share) * std::sin(angle)};
+        const double reach = (WALL_AT - position[2]) / way[2];
+        if (way[2] <= 0. || way[1] * reach > 40. || std::abs(position[0] + (way[0] * reach)) > 60.) continue;
+        sum += value(wall, lamp, way);
+        whole += value(white, front, way);
+      }
+    }
+    return sum / whole;
+  }
+  // `wall` by one light, against a white wall without a shine that the light meets from the front: the same seeds, so that the picks' and
+  // the paths' noise is nearly one.
+  void Lit(const Wall& wall, const Lamp& lamp) const {
+    const Wall white = {.name = "a white wall", .base = 0.8f, .diffuse = 0.8f, .roughness = 1.f};
+    const std::string title = std::format("Hits, {}, {} {}{}{}", wall.name, lamp.torch ? "a torch" : "the sun", lamp.behind ? "behind it" : "before it",
+                                          lamp.matte ? ", without the shine's code" : "", lamp.on_ground ? ", on the matte ground, matched neighbours" : "");
+    const ComPtr<ID3D12Resource> dark = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
+    const std::vector<std::array<uint16_t, 4>> nothing(16, {0, 0, 0, 0x3C00});
+    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(dark.Get(), side, nothing.data(), 8);
+    if (!gpu_->Execute()) return Check(false, title + ": the dark sky");
+    Lamp front = lamp;
+    front.behind = false;
+    std::array<Picture, 2> pictures = {Picture(gpu_, repository_, include_), Picture(gpu_, repository_, include_)};  // the wall's, the white one's
+    std::array<std::map<std::string, ComPtr<ID3D12Resource>>, 2> planes;
+    std::array<ComPtr<ID3D12Resource>, 2> frames;
+    for (size_t which = 0; which < 2; ++which) {
+      if (!Fill(&pictures[which], which == 0 ? wall : white, which == 0 ? lamp.mutant : "")) return Check(false, title + ": the scene");
+      frames[which] = hit_frame_;
+      Light(&pictures[which], which == 0 ? lamp : front);
+      pictures[which].added["environment"] = {.resource = dark.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
+      planes[which] = BindPlanes(&pictures[which]);
+    }
+    std::vector<std::pair<size_t, double>> pixels;  // and TimesWhite
+    std::vector<double> apart;
+    double known = 0.;
+    Mean off;
+    const uint32_t most = lamp.mutant.empty() ? 640 : 48;
+    for (uint32_t seed = 0; seed < most; ++seed) {
+      std::array<std::vector<Row4>, 2> light;
+      for (size_t which = 0; which < 2; ++which) {
+        gpu_->planted = (which == 0 && seed == 0) ? lamp.plant : std::vector<Planted>{};
+        Chain chain(&pictures[which]);
+        const bool ran = RunFrames({.name = wall.name, .matched = lamp.matched}, first_index_ + (seed * 8), &chain, lamp.matte);
+        const bool planted = std::ranges::all_of(gpu_->planted, [](const Planted& one) { return one.found == 1; });
+        gpu_->planted.clear();
+        if (!ran || !planted) return Check(false, title + (ran ? ": the planted text is not there once" : ": the passes"));
+        light[which] = (lamp.matte || lamp.on_ground) ? pictures[which].Bounce() : pictures[which].Reflection();
+        if (which != 0 || seed != 0) continue;
+        const std::vector<Row4> positions = pictures[which].Positions();
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          const size_t region = RegionOf(positions[pixel]);
+          const bool asked = lamp.on_ground ? region == GROUND : lamp.matte ? region < REGIONS : region == MIRROR;
+          if (asked && positions[pixel][2] < WALL_AT) pixels.emplace_back(pixel, TimesWhite(wall, white, lamp, positions[pixel], chain.Now().eye));
+        }
+      }
+      double sent = 0.;
+      double expected = 0.;
+      for (const auto& [pixel, times] : pixels) {
+        sent += light[0][pixel][1];
+        expected += times * light[1][pixel][1];
+      }
+      apart.push_back(sent - expected);
+      known += expected;
+      if (apart.size() % 16 != 0) continue;
+      off = MeanOf(apart);
+      off.value /= std::max(known / static_cast<double>(apart.size()), 1e-9);
+      off.error /= std::max(known / static_cast<double>(apart.size()), 1e-9);
+      if (3. * off.error <= LIMIT) break;
+    }
+    const std::string text = std::format("{}: {:+.4f} of the right light {:.4f} +- {:.4f} (limit {}; {} pixels, {} times)", title, off.value, known / static_cast<double>(std::max<size_t>(pixels.size() * apart.size(), 1)), off.error, LIMIT, pixels.size(), apart.size());
+    const bool lit = pixels.size() >= 200 && known > 0.;
+    if (lamp.mutant.empty()) return Check(lit && std::abs(off.value) <= LIMIT && 3. * off.error <= LIMIT, text);
+    Check(lit && std::abs(off.value) > LIMIT + (3. * off.error), std::format("{} is seen: {}", lamp.mutant, text));
+  }
+
+  mutable ComPtr<ID3D12Resource> hit_frame_;  // the newest picture's
 
   // What the mirror shows (rt_pt_psr.hlsli): the wall's own normal turned by the ground, its roughness, its matte colour, a shine.
   void Record(const Wall& wall, const std::string& mutant = "") const {
