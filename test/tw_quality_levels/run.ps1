@@ -97,6 +97,9 @@ $mutants = @(
   @{ N = 32; Gate = 3; File = 'graphics_page.hpp'; What = 'or once something else changed the rows'; Anchor = 'inline std::vector<int> OfferedLevels('; Edit = 'inline std::vector<int> OfferedLevels(' },
   @{ N = 33; Gate = 4; File = 'graphics_page.hpp'; What = 'a row that stood before it joined taken for the player''s'; Anchor = '|| (row.stood && setting->IsUsingDefault())'
      Edit = '|| (row.stood && tw_level_mutant != 33 && (setting->IsUsingDefault() || tw_level_mutant == 34))' },
+  @{ N = 38; Gate = 1; File = 'rt_scene.hpp'; What = 'the page''s question told as the player''s choice'
+     Anchor = 'const bool ray_reconstruction = feature_settings::Reconstructing(aa);'
+     Edit = 'const bool ray_reconstruction = (tw_level_mutant == 38 ? feature_settings::AaSettings(aa).ray_reconstruction : feature_settings::Reconstructing(aa));' },
   # 34's edit is mutant 33's line.
   @{ N = 34; Gate = 4; File = 'graphics_page.hpp'; What = 'such a row moved by hand and written over'; Anchor = 'inline void RunLevelRule() {'; Edit = 'inline void RunLevelRule() {' }
 )

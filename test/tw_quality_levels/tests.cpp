@@ -325,6 +325,20 @@ static bool WhatIsOffered() {
   page::ChooseGi(*page::level_state.page, page::GI_UNIFIED);
   page::ChooseReflections(page::REFLECTION_HIERARCHICAL);
   EXPECT(page::OfferedLevels(*page::level_state.page) == (Levels{LEVEL_LOW, LEVEL_HIGH, LEVEL_ULTRA}));
+  // The page asks about other rows than the player's: no new choice, so a DLSS that was refused with his stays refused while it is drawn.
+  game.Press("RT/PT");
+  for (const float reconstruction : {1.f, 2.f}) {
+    game.Set(RR, reconstruction);
+    auto& refusal = bridge_api::bridge.dlss_refusal;
+    refusal.refused = 0;
+    feature::AaSettings(game.aa);  // the add-on's own call of each frame: the choice that is refused next
+    refusal.refused = bridge_api::DLSS_REFUSED_FEATURE;
+    page::OfferedLevels(*page::level_state.page);
+    const bool stayed = refusal.refused != 0;
+    refusal.refused = 0;
+    refusal.ask_again = false;
+    EXPECT(stayed);
+  }
   return true;
 }
 
