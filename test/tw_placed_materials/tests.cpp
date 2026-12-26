@@ -37,9 +37,10 @@
 // The game's own writers (tw_rt_material/bench.hpp), a triangle each of their own words, met by a path's ray through rt_hit_decoded.hlsl:
 //   decoded  each writer of the dump, 225 hits in two states of weather and instance: colour, normal, gloss, specular colour, F0 and cut as the
 //            game's pixel shader draws them from the same textures, address modes and constants, tw_rt_material's bars; all 13 layouts; the
-//            geometric normal and the shading one toward the ray; a hit of last frame's scene has no surface. How thick a leaf is: the alpha
+//            geometric normal and the shading one toward the ray; a hit of last frame's scene has no surface. A writer whose corners' vectors the
+//            placement turns (a unit's, grass') is met a third time, on a second copy of the mesh that stands turned beside the first. How thick a leaf is: the alpha
 //            of its colour texture, 180 of 255 all over it, whatever the rain, the fire and the fade make of the alpha that cuts it.
-//            Faults (run.ps1's, in the helper): roles, address, corners, last_scene, opacity.
+//            Faults (run.ps1's, in the helper): roles, address, corners, last_scene, opacity, placement.
 //   counted  40 s of a still view: every texture the hits read keeps its finest mip. Faults: not_counted, slice.
 // The ground (rt_terrain_join.hlsli at a hit):
 //   ground   tiles of ground, one of the sea's bed and two squares that are neither (a wall whose word holds a mask's bits, a masked leaf), met
@@ -50,7 +51,7 @@
 //            footprint is worked out here.
 //            Faults: sea_as_ground, ground_constants, ground_maps, ground_kept, sea_slice, ground_slope, ground_bias, ground_mips, record_word;
 //            sea_join (the add-on's).
-//   rock     a triangle of the rocks' own writer over the ground's sums, by its depth draw's place in the frame and its material draw later: as the
+//   rock     a triangle of the rocks' own writers (the game's, the TDD mod's) over the ground's sums, by its depth draw's place in the frame and its material draw later: as the
 //            same join gives it over the game's own three targets there, also where the two passes share the mesh's instances out otherwise; the
 //            ground's camera stands 20 m off, where the far maps have not taken the ground over;
 //            without the material draw it is the ground, without the join it has no material.
@@ -89,6 +90,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <span>
@@ -1000,6 +1002,10 @@ struct WriterCase {
   uint32_t form = 0;  // as the add-on sends it
 
   bool all_packs = false;  // before Make: a writer that `shaders` lacks from the shader census: blood.pack's, and the TDD mod's
+  bool turned = false;  // before Make: the case is a second copy of the mesh, turned by TURN about the scene's eye; `first` is the one it was captured from
+  Copy first;
+  // 127 degrees about the upright axis after a lean of 16.
+  static constexpr std::array<decode_bench::Vector, 3> TURN = {{{-0.6, 0.224, 0.768}, {0., 0.96, -0.28}, {-0.8, -0.168, -0.576}}};
   bool no_alpha = false;  // before Make: the corners' colour (rt_material_inputs.hpp's layout RIGID, word 4) has alpha 0
   std::vector<std::pair<size_t, float>> own_words;  // before Make: words of its instance in place of the case's
   // False: a writer that this cell leaves out (`error`: why, where it should not be).
@@ -1067,6 +1073,28 @@ struct WriterCase {
     // A mesh is kept as its first copy's rows have placed it, its corners' vectors with it (rt_material_inputs.hpp Turn::BY_ROWS): these words
     // lie in the world already.
     made.placement = {{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
+    if (turned) {
+      // The second copy's rows are TURN after the first one's: that is what the scene places the kept mesh by, its vectors with it.
+      first = copy;
+      made.placement = TURN;
+      const auto turn = [](const decode_bench::Vector& v, const std::array<float, 3>& about) {
+        decode_bench::Vector result = {};
+        for (size_t row = 0; row < 3; ++row) {
+          result[row] = about[row];
+          for (size_t i = 0; i < 3; ++i) result[row] += TURN[row][i] * (v[i] - about[i]);
+        }
+        return result;
+      };
+      for (auto& place : made.places) place = turn(place, Scene::EYE);
+      made.facing = turn(made.facing, {});
+      for (size_t column = 0; column < 4; ++column) {
+        const auto there = turn({made.own_rows[column], made.own_rows[4 + column], made.own_rows[8 + column]}, column == 3 ? Scene::EYE : std::array<float, 3>{});
+        for (size_t row = 0; row < 3; ++row) {
+          made.own_rows[(row * 4) + column] = there[row];
+          copy.rows[row][column] = static_cast<float>(there[row]);
+        }
+      }
+    }
     constants = decode_bench::Bench::MakeConstants(shader, run, made, &rng);
     // The game's writer hands the blade alone to its blend with the ground (tw_rt_material D9): the whole blade here too.
     if (const auto alpha = shader.variables.find("g_alpha"); alpha != shader.variables.end()) {
@@ -1173,6 +1201,8 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
   scene->kept_frames = 1;
   scene->keeps_undrawn = false;  // the case before stands on in some of the next one's rays, whose textures are there at once
   std::array<uint32_t, material::LAYOUT_COUNT> layouts = {};
+  std::array<uint32_t, material::LAYOUT_COUNT> turned_layouts = {};
+  uint32_t turned_wrong = 0;
   uint32_t failed = 0;
   uint32_t asked = 0;
   uint32_t last_scene = 0;  // hits that found a surface though asked as of last frame's scene
@@ -1182,10 +1212,16 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
     decode_bench::Differences all;
     uint32_t strange = 0;
     bool made = true;
-    // Dry; rain and half faded, snow, or snow with rain where the instance takes none.
-    for (const size_t run : {size_t{0}, std::array<size_t, 3>{1, 2, 9}[asked % 3]}) {
+    const auto turns = [](const material::Input& input) {
+      return input.source == material::Source::VERTEX && (input.turn == material::Turn::BY_ROWS || input.turn == material::Turn::GRASS)
+             && (input.encoding == material::Encoding::DIRECTION || input.encoding == material::Encoding::VECTOR || input.encoding == material::Encoding::FLOAT_VECTOR);
+    };
+    // Dry; rain and half faded, snow, or snow with rain where the instance takes none; dry again, on the turned second copy.
+    for (const auto& [run, turned] : {std::pair{size_t{0}, false}, {std::array<size_t, 3>{1, 2, 9}[asked % 3], false}, {size_t{0}, true}}) {
+      if (turned && std::ranges::none_of(material::LAYOUT_INPUTS[static_cast<size_t>(material::LayoutOf(*material::FamilyOf(writer.hash)))], turns)) continue;
       WriterCase one;
       one.all_packs = true;
+      one.turned = turned;
       std::string error;
       made = one.Make(&bench, shaders, writer, decode_bench::RUNS[run], {}, &error);
       if (!made) {
@@ -1204,11 +1240,12 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
       const auto first = static_cast<uint32_t>(rays.size());
       rays.push_back(rays[first / 2]);
       rays.back().ring = 1;
-      const auto answers = TraceCase(scene, &one, &mesh, &bench, maps, rays, true);
+      const auto answers = TraceCase(scene, &one, &mesh, &bench, maps, rays, true, turned ? std::vector<Draw>{{.mesh = &mesh, .copies = {one.first, one.copy}}} : std::vector<Draw>{});
       last_scene += (answers.back().state & helper::HIT_READ_THERE) != 0 ? 1u : 0u;
       std::vector<decode_bench::Truth> there;
       std::vector<uint8_t> out;
       std::vector<decode_bench::Result> results;
+      const uint32_t strange_before = strange;
       for (uint32_t ray = 0; ray < first; ++ray) {
         const auto& answer = answers[ray];
         const auto toward = [&](const std::array<float, 3>& normal) { return -((normal[0] * rays[ray].direction[0]) + (normal[1] * rays[ray].direction[1]) + (normal[2] * rays[ray].direction[2])); };
@@ -1217,7 +1254,12 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
         out.push_back(left_out[WriterCase::TexelOf(ray)]);
         results.push_back(std::bit_cast<decode_bench::Result>(answer.result));
       }
-      all.Add(decode_bench::Compare(one.shader, there, out, results));
+      const auto differences = decode_bench::Compare(one.shader, there, out, results);
+      if (turned) {
+        ++turned_layouts[static_cast<size_t>(one.shader.layout)];
+        turned_wrong += (strange != strange_before || differences.wrong + differences.cut_wrong != 0) ? 1u : 0u;
+      }
+      all.Add(differences);
     }
     if (!made) continue;
     const uint32_t kind = writer.form & MATERIAL_KIND;
@@ -1247,8 +1289,11 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
   }
   const auto met = std::ranges::count_if(layouts, [](uint32_t count) { return count != 0; });
   std::printf("  %u writers over %td layouts, %u failed; %u hits of last frame's scene with a surface\n", asked, met, failed, last_scene);
+  const auto turned_of = [&](material::Layout layout) { return turned_layouts[static_cast<size_t>(layout)]; };
+  std::printf("  %u units' writers, %u of grass, %u others on a turned second copy: %u wrong there\n", turned_of(material::Layout::UNIT), turned_of(material::Layout::GRASS),
+              std::accumulate(turned_layouts.begin(), turned_layouts.end(), 0u) - turned_of(material::Layout::UNIT) - turned_of(material::Layout::GRASS), turned_wrong);
   std::printf("  %u writers of leaves: %u hits with a wrong opacity; %u whose cutting alpha is another one\n", leaves, thick_wrong, cut_other);
-  const bool passed = failed == 0 && last_scene == 0 && leaves != 0 && thick_wrong == 0 && cut_other != 0 && asked > 300 && met == static_cast<ptrdiff_t>(material::LAYOUT_COUNT) - 1;
+  const bool passed = failed == 0 && last_scene == 0 && leaves != 0 && thick_wrong == 0 && cut_other != 0 && turned_of(material::Layout::UNIT) != 0 && turned_of(material::Layout::GRASS) != 0 && asked > 300 && met == static_cast<ptrdiff_t>(material::LAYOUT_COUNT) - 1;
   std::printf("decoded: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }
@@ -2201,15 +2246,18 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
   size_t compared = 0;
   size_t left_out = 0;
   uint32_t writers = 0;
+  uint32_t rocks = 0;  // in the table
   for (const auto& writer : material::WRITER_FORMS) {
     if ((writer.form & MATERIAL_KIND) != MATERIAL_KIND_ROCK) continue;
+    ++rocks;
     for (const State& state : STATES) {
       WriterCase rock;
+      rock.all_packs = true;
       rock.no_alpha = state.no_alpha;
       std::string error;
       if (!rock.Make(&bench, shaders, writer, decode_bench::RUNS[state.run], {}, &error)) {
         if (!error.empty()) End(error);
-        std::printf("  0x%08X is not in the dump\n", writer.hash);
+        std::printf("  0x%08X is neither in the dump nor in the census\n", writer.hash);
         break;
       }
       writers += (&state == STATES.data() ? 1u : 0u);
@@ -2348,7 +2396,7 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
       say(std::ranges::none_of(answers, is_there), "a rock without the game's join has no material");
     }
   }
-  say(writers != 0 && static_cast<double>(left_out) <= decode_bench::LEFT_OUT * static_cast<double>(left_out + compared), std::format("{} writers, {} rays compared, {} left out", writers, compared, left_out));
+  say(writers == rocks && static_cast<double>(left_out) <= decode_bench::LEFT_OUT * static_cast<double>(left_out + compared), std::format("{} of {} writers, {} rays compared, {} left out", writers, rocks, compared, left_out));
   scene->before_request = nullptr;
   std::printf("rock: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;

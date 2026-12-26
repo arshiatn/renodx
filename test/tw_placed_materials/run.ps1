@@ -62,6 +62,9 @@ $HelperFaults = @(
   # Wiring: the second and third corners' words the other way round.
   @{ Name = 'corners'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);',
       'float3(1.f - barycentrics.x - barycentrics.y, barycentrics.yx), place);')) },
+  # Wiring: a placed copy's corners' vectors stay as the mesh keeps them. Its line says how many of the turned second copies are wrong, the first ones stay right.
+  @{ Name = 'placement'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  words.placement = object_to_world;',
+      '  words.placement = float3x3(1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f);')) },
   # A hit of last frame's scene reads this trace's entries.
   @{ Name = 'last_scene'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @("  if (pt_asks_last) return false;`n", '')) },
   # The colour map's read is not counted; a decal's slice counts the array's first one.
