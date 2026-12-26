@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The Light Bounce's paths from a solid thing the game draws forward over its finished light (ropes, nets, sail edges), from that
-// thing's own place, triangle and normal in the same frame (rt_d3d12.hpp Late, layer 1): the ground's paths and constants
+// The Light Bounce's paths from a solid thing the game draws forward over its finished light (missiles, soldiers and siege engines
+// that fade), from that thing's own place, triangle and normal in the same frame (rt_d3d12.hpp Late, layer 1): the ground's paths and constants
 // (rt_path.hlsli PathTraceTexel without reuse), once more from a second list of surfaces [NV: RTXDI FullSample
 // SceneRenderer.cpp:1133-1145 and GlassPass.hlsl:119-121, the surfaces drawn after the opaque picture traced from their own place;
 // RTXPT Docs/Design.md:40, :90, each of its layers of surfaces its own paths, resampling on the dominant one alone].
