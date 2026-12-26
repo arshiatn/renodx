@@ -247,6 +247,18 @@ class ProxyFrameGeneration12 {
       maker_.join();
       if (!make_error_.empty()) {
         SignalOnly(value);
+        // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_REFUSED_QUEUES_END_IT gives up at the first refusal.
+#if !defined(CONTROL_FG_REFUSED_QUEUES_END_IT)
+        if (queues_refused_) {
+          // Not for good, a full PC empties again: asked again each second, the game's own image shown until then. Said once.
+          if (status_ != make_error_) {
+            status_ = make_error_;
+            reshade::log::message(reshade::log::level::warning, ("[TW DLAA helper] " + status_).c_str());
+          }
+          next_make_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+          return false;
+        }
+#endif
         return Fail(make_error_);
       }
       presents_ = 0;
@@ -258,6 +270,10 @@ class ProxyFrameGeneration12 {
     static long test_presents = 0;
     if (++test_presents == test_removal_at) {
       if (ComPtr<ID3D12Device5> device5; SUCCEEDED(device_.As(&device5))) device5->RemoveDevice();
+    }
+    if (!chain_ && std::chrono::steady_clock::now() < next_make_) {
+      SignalOnly(value);
+      return false;
     }
     bool restart = false;
 #if defined(RENODX_XESS_FG)
@@ -291,7 +307,9 @@ class ProxyFrameGeneration12 {
       chain_format_ = format_;
       chain_sdr_ = sdr;
       chain_infinite_far_ = infinite_far;
-      status_ = "Frame generation starting";
+      if (!queues_refused_) {
+        status_ = "Frame generation starting";
+      }
       MakeChain();
       SignalOnly(value);
       return false;
@@ -724,6 +742,7 @@ class ProxyFrameGeneration12 {
   // The chain at chain_width_ x chain_height_ in chain_format_ on the window, beside the requests.
   void MakeChain() {
     make_error_.clear();
+    queues_refused_ = false;
     making_.store(true);
     maker_ = std::thread([this, window = window_.window] {
       const auto started = std::chrono::steady_clock::now();
@@ -761,11 +780,44 @@ class ProxyFrameGeneration12 {
               .gameQueue = queue_.Get(),
           };
           std::unique_lock create_lock(rrg_create_lock, RRG_CREATE_WAIT);
-          const ffxReturnCode_t made = FfxCaught([&] { return fsr_.CreateContext(&fsr_chain_, &create_chain.header, nullptr); });
+          // AMD's library makes these two queues itself and uses them without a look at Windows' answer (FidelityFX SDK 2.4.0,
+          // FrameInterpolationSwapchainDX12.cpp:1138-1145, :1199-1206): one refused (0x8007000E, a full PC) ends this process. So
+          // Windows is asked for the same two first, both at once, and they are let go just before AMD's.
+          // Test switch: RENODX_TW_TEST_FG_FSR_QUEUES_REFUSED=<n>: the first n times the second one is of a kind Windows refuses.
+          // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_FSR_QUEUES_NOT_ASKED leaves the question out.
+          static long test_refusals = TestRemovalAt(L"RENODX_TW_TEST_FG_FSR_QUEUES_REFUSED");
+          HRESULT queues_made = S_OK;
+#if !defined(CONTROL_FG_FSR_QUEUES_NOT_ASKED)
+          {
+            D3D12_COMMAND_QUEUE_DESC queue_desc = queue_->GetDesc();
+            queue_desc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+            queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
+            queue_desc.NodeMask = 0;
+            queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            ComPtr<ID3D12CommandQueue> present_queue;
+            queues_made = device_->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(present_queue.GetAddressOf()));
+            if (SUCCEEDED(queues_made)) {
+              queue_desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+              if (test_refusals > 0) {
+                --test_refusals;
+                queue_desc.Type = D3D12_COMMAND_LIST_TYPE_BUNDLE;
+              }
+              ComPtr<ID3D12CommandQueue> compute_queue;
+              queues_made = device_->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(compute_queue.GetAddressOf()));
+            }
+          }
+#endif
+          queues_refused_ = FAILED(queues_made);
+          ffxReturnCode_t made = FFX_API_RETURN_ERROR;
+          if (!queues_refused_) {
+            made = FfxCaught([&] { return fsr_.CreateContext(&fsr_chain_, &create_chain.header, nullptr); });
+          }
           if (create_lock) {
             create_lock.unlock();
           }
-          if (made != FFX_API_RETURN_OK || proxy == nullptr) {
+          if (queues_refused_) {
+            make_error_ = std::format("AMD FSR Frame Generation waits: Windows refused its queues (0x{:08X})", static_cast<uint32_t>(queues_made));
+          } else if (made != FFX_API_RETURN_OK || proxy == nullptr) {
             make_error_ = std::format("AMD FSR Frame Generation: its swap chain could not be made (code {})", made);
           } else {
             chain_.Attach(proxy);
@@ -885,8 +937,8 @@ class ProxyFrameGeneration12 {
   UINT height_ = 0;
   DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
 
-  // The window, the proxy swap chain and what it was made for. Its maker writes the chain, the contexts, make_error_ and
-  // make_seconds_ (read after the join) and reads the chain_ settings, which wait for the join.
+  // The window, the proxy swap chain and what it was made for. Its maker writes the chain, the contexts, make_error_, queues_refused_
+  // and make_seconds_ (read after the join) and reads the chain_ settings, which wait for the join.
   FgWindow window_;
   ComPtr<IDXGISwapChain4> chain_;
   UINT chain_width_ = 0;
@@ -901,6 +953,8 @@ class ProxyFrameGeneration12 {
   std::thread maker_;
   std::atomic<bool> making_ = false;
   std::string make_error_;
+  bool queues_refused_ = false;                        // make_error_ is Windows' refusal of FSR's queues
+  std::chrono::steady_clock::time_point next_make_{};  // after one: not made again before
   float make_seconds_ = 0.f;
 
 #if defined(RENODX_FSR_FG)
