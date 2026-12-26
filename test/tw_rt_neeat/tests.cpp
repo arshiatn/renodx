@@ -393,7 +393,7 @@ void PartHost(const Paths& paths) {
   };
   // Every pass that lights a hit asks which of its two builds this request needs.
   for (const auto& [before, build, after] : std::initializer_list<std::array<const char*, 3>>{
-           {"SetPipelineState(", "cache_fill_pipeline_.Get()", ");"},
+           {"SetPipelineState((from_light && !screen_light) ? cache_bases_pipeline_.Get() : ", "cache_fill_pipeline_.Get()", ");"},  // the other build lights no hit
            {"dispatch_hits(", "update_state.Get()", ", sharc_grid.blocks[0], sharc_grid.blocks[1]);"},
            {"SetPipelineState(unified ? unified_probe : ", "path_probe_pipeline_.Get()", ");"},
            {"SetPipelineState(", "path_probe_pipeline_.Get()", ");"},
