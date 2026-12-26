@@ -109,6 +109,7 @@ struct Menus {
   DXGI_FORMAT generated = DXGI_FORMAT_UNKNOWN;
   std::array<UINT, 2> input = {};  // the shared inputs' size and the frame's; {0, 0}: the display's, input_percent of it drawn
   UINT input_percent = 50;
+  std::array<uint32_t, 2> volume_cells = {};  // Smoke Light's; {0, 0}: off
   uint32_t preset = 12;  // DLSS's
   float exposure = 0.f;
   bridge_api::RayReconstruction reconstruction = RECONSTRUCTION;
@@ -148,7 +149,7 @@ struct Menus {
   }
   bool Prepare() {
     return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false, upscaler, bridge_api::FG_BACKEND_DLSS, 0u, false,
-                               {.input_size = input});
+                               {.input_size = input, .volume_cells = volume_cells});
   }
   // One frame of a battle: the answers within an opening's time, the game's GPU past the helper's work.
   template <typename Ask>
@@ -550,7 +551,7 @@ int RunCase(std::string_view name) {
     // R-2535, 3840 x 2160: the inputs' size changes in a battle. Bars, written before its data (12-25): every frame evaluated and traced, the
     // helper's process the same, NGX never shut down; the game's video memory moves by the textures' calculated bytes +- 16 MiB; from an
     // exchange's first step to its first answer both programs together hold at most the larger one's steady amount + 32 MiB, with the
-    // game's card busy for some 50 ms with an old texture. With frame generation: its window's set opened once.
+    // game's card busy for some 50 ms with an old texture. With frame generation: it goes on in every new set.
     const bool generation = name == "exchange_generation";
     menus.width = 3840;
     menus.height = 2160;
@@ -625,6 +626,7 @@ int RunCase(std::string_view name) {
       watcher.join();
       Check(ran && bridge.input_width == size[0] && bridge.input_height == size[1], "the first frame of the new size");
       Check(frames(120), "the battle goes on");
+      Check(!generation || (bridge.fg_frame && bridge.fg_frame_rtv && bridge.fg_hudless && bridge.fg_hudless_rtv), "frame generation's pictures stay");
       const uint64_t after = both();
       const double game_moved = (double(VideoMemory(menus.game.device.Get(), nullptr)) - double(game_before)) / 1048576.0;
       const double calculated = (double(SetBytes()) - double(set_before)) / 1048576.0;
@@ -640,7 +642,48 @@ int RunCase(std::string_view name) {
     Check(bridge.sets == sets_before + 6 && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "one set a change, the same helper");
     Check(Lines("another anti-aliasing") == 0 && Lines("another set follows") == 6, "DLSS stays over an exchange");
     std::printf("  DLSS's feature made again %u times\n", Lines("its feature made again"));
-    Check(!generation || Lines("Frame generation (DLSS) opened in") == 1, "frame generation's own things stay");
+    // The helper says it once a set: the first and the six changes.
+    Check(!generation || Lines("Frame generation (DLSS) opened in") == 7, "frame generation goes on in every new set");
+    return end();
+  }
+  if (name == "exchange_smoke") {
+    // 3840 x 2160 with frame generation: nothing but Smoke Light's cells changes in a battle: on (on Auto once the helper's first trace
+    // names a step), another step, off. Bars, written before its data (12-25): every frame evaluated and traced, one set a change, the
+    // helper's process the same, the rays and frame generation go on in every new set, its two frames the same ones.
+    menus.width = 3840;
+    menus.height = 2160;
+    menus.rays = true;
+    menus.guides = true;
+    menus.generated = DXGI_FORMAT_R10G10B10A2_UNORM;
+    menus.input = {1920, 1080};
+    menus.EvaluateSoon(false, "the battle's first picture");
+    const auto frames = [&] {
+      bool all = true;
+      for (unsigned frame = 0; frame < 60; ++frame) {
+        all = menus.Evaluate(false) && all;
+        menus.Trace();
+      }
+      return all;
+    };
+    Check(frames(), "the battle without Smoke Light");
+    for (const auto started = Clock::now(); Lines(RAYS_OPENED) == 0 && MsSince(started) < 60000.0;) Check(frames(), "the battle while the rays are made");
+    Check(Lines(RAYS_OPENED) == 1, "the rays are there before the first change");
+    const DWORD helper_id = GetProcessId(bridge.process);
+    unsigned sets = bridge.sets;
+    for (const std::array<uint32_t, 2>& cells : {bridge_api::VolumeCells(bridge_api::RT_VOLUME_MEDIUM, 1920, 1080), bridge_api::VolumeCells(bridge_api::RT_VOLUME_HIGH, 1920, 1080),
+                                                 std::array<uint32_t, 2>{}}) {
+      const auto frames_before = std::pair{bridge.fg_frame, bridge.fg_hudless};
+      menus.volume_cells = cells;
+      Check(menus.Evaluate(false) && bridge.sets == ++sets, "one new set for Smoke Light's cells, its first frame evaluated");
+      Check((bridge.rt_volume_light[0].texture != nullptr) == (cells[0] != 0), "Smoke Light's cells are there, or gone");
+      Check(bridge.fg_frame && bridge.fg_hudless && bridge.fg_frame_rtv && bridge.fg_hudless_rtv && frames_before == std::pair{bridge.fg_frame, bridge.fg_hudless},
+            "frame generation's two frames stay the same ones");
+      Check(frames(), "the battle goes on");
+    }
+    Check(bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
+    // The helper says both once a set: the first and the three changes.
+    Check(Lines(RAYS_OPENED) == 4, "the rays go on in every new set");
+    Check(Lines("Frame generation (DLSS) opened in") == 4, "frame generation goes on in every new set");
     return end();
   }
   constexpr uint32_t PRESET_K = 11;
