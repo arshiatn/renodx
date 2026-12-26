@@ -40,7 +40,7 @@
 //    wherever the trace has the torches' list, whatever Torch Light in Path-Traced GI says;
 //  - [OURS OP-256] the primary has the face rule only where it shines, by the plane through its neighbours' positions where they lie
 //    on one (PlaneTrusted), until R-2381's own normal from the G-buffer pass;
-//  - [OURS] 40 the sky's light is scaled by the normal of the surface that takes it (SkyCalibration; with the map's Game's Look
+//  - [OURS OP-004] 40 the sky's light is scaled by the normal of the surface that takes it (SkyCalibration; with the map's Game's Look
 //    EnvReceiver), until NVIDIA's form of the map. With PT_SKY_FIRST a shift that moves that surface works it out anew, a leaving ray's
 //    share with it; without it the neighbour's scale and share stay with the sample, as FullSample's do: a small known bias.
 // Path length (the unit rule, [OURS] 25): RTXDI counts the primary surface as vertex 1, a path's surfaces from 2
@@ -720,7 +720,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 // src: NVlabs falcor2@897e642:docs/design/lighting-and-sampling.md:140 "Retained endpoints"; Falcor@759aad0:Source/Modules/
 // ReSTIRPathTracing/HybridShiftTraceRays.slang:302-307 (its option temporalUpdateForDynamicScene, off as shipped).
 // Past the first surface that light is a leaving ray's part, for `surface` and its own density: the stored part would be thrown away with the
-// stored light, and the sky counted too much [OURS, 40 carried on; FullSample keeps the stored light with its part].
+// stored light, and the sky counted too much [OURS OP-560: 40 carried on; FullSample keeps the stored light with its part].
 static bool pt_sky_refused = false;  // the shift under way may not join its receiver to the sky (RAB_ReconnectionDenoiserCallback)
 float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_Surface surface) {
 #if defined(PT_LAST_SCENE_BUILD)
@@ -1087,9 +1087,10 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
 #else
   RTXDI_FinalizeResampling(sun_pick, 1.f, 1.f);
 #endif
-  // The sky, by its map's importance: drawn straight from the map, where FullSample takes from tiles that a pass drew by the same chances
-  // (LightingPasses.cpp:107; Include/Rtxdi/DI/InitialSampling.hlsli:458-489): the same chance without a tile that many pixels share, a pass
-  // or memory. The try is weighed by the chance the draw had, never by its kept point's: that one is rounded to 16 bits a side.
+  // The sky, by its map's importance: drawn straight from the map [NV: spec:rtxpt@303b408:Rtxpt/Shaders/IntroSample/
+  // IntroReSTIRDIEnvLight.hlsli:52], where FullSample takes from tiles that a pass drew by the same chances (LightingPasses.cpp:107;
+  // Include/Rtxdi/DI/InitialSampling.hlsli:458-489): no tile that many pixels share, no pass, no memory. The try is weighed by the chance the
+  // draw had, never by its kept point's: that one is rounded to 16 bits a side.
   RTXDI_DIReservoir sky_pick = RTXDI_EmptyDIReservoir();
   EnvLightSample drawn = (EnvLightSample)0;
   if (PT_SKY_PICKED) {
