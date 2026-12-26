@@ -387,8 +387,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .reflection_reuse = !internal::WholeReflections() && sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !restir_pt,
       // ReSTIR PT leaves no reservoirs of ReSTIR GI to read [OURS]: their own then.
       .reflection_own = !internal::WholeReflections() && (sliders.reflection_reuse == 2.f || (restir_pt && sliders.reflection_reuse == 1.f)),
-      .reflection_fog = sliders.reflection_fog != 0.f && !internal::host.fog_numbers.empty(),
       .water_steady = sliders.water_steady != 0.f,
+      .reflection_fog = sliders.reflection_fog != 0.f && !internal::host.fog_numbers.empty(),
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
       .far_water = far_water,
       .flat_water = far_water && sliders.far_water == 2.f,
