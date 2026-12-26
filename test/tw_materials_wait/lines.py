@@ -35,6 +35,7 @@ EXPECTED = "(di_flags & dlaa_bridge::RT_DI_UNIFIED_EXPECTED) != 0"
 ROOM_KEPT = "hit_textures_.SetRoomKept(paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : 0u);"
 TORCHES_NRD = "\n            || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {"
 TORCHES = "          paths_room_ += TorchBytesToCome(shared, version);\n"
+LEAVING = "|| !(scene_sets_[1].tlas || LastSceneLeaving())"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && room < FirstMaterialBytes() + VIDEO_ROOM_KEPT) {"
 # What, the file, whether it holds, the fault: a line and what stands there instead.
 CHECKS = (
@@ -73,12 +74,14 @@ CHECKS = (
     ("and what grows, else with the lower number", SCENE,
      lambda text: "paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);" in body(text, "  [[nodiscard]] bool MaterialsGrow("),
      ("paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR", "VIDEO_ROOM_FLOOR : VIDEO_ROOM_FLOOR")),
-    ("the first ones are asked for at two places, what grows at three", SCENE, lambda text: (text.count(" MaterialsFit("), text.count("MaterialsFit("), text.count("MaterialsGrow(")) == (1, 3, 4),
+    ("the first ones are asked for at two places, what grows at three", SCENE, lambda text: (text.count(" MaterialsFit("), text.count("MaterialsFit("), text.count("MaterialsGrow(")) == (1, 3, 5),
      ("return MaterialsGrow(HitMaterialData::RoomBytes(capacity)", "return MaterialsFit(HitMaterialData::RoomBytes(capacity)")),
     ("a new heap for their corners is asked for with the one that comes ahead", SCENE, lambda text: "(tiles != 0 ? PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u);" in text,
      ("PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u", "PoolHeapsFor(tiles) : 0u")),
     ("while ReSTIR PT's room is to come, their part of a heap that stands too", SCENE, lambda text: "const bool asks = heaps != 0 || (tiles != 0 && paths_room_ != 0);" in text,
      ("asks = heaps != 0 || (tiles != 0 && paths_room_ != 0);", "asks = heaps != 0;")),
+    ("last frame's scene goes before they do, and counts as free while it leaves", SCENE,
+     lambda text: in_order(text.partition("const bool asks = ")[2], "last_scene_asked_back_frame_ = frame;", LEAVING, "LastSceneBytes());"), (LEAVING, "|| !false")),
     ("the first ones are asked for with the ground's levels", SCENE,
      lambda text: "+ (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST));" in body(text, "  [[nodiscard]] uint64_t FirstMaterialBytes() const {"),
      (" + (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST));", ";")),

@@ -142,10 +142,11 @@ class Surfaces {
   [[nodiscard]] bool On() const { return on_; }
 
   // The side of the ground's levels (rt_terrain_bake.hpp Use), from the budget that the helper has for the hits' textures: the largest that
-  // leaves room for a median battle frame's textures whole, never larger again within a scene. 0: this frame's rays ask for no materials.
-  // [OURS OP-458: RTX Remix has 4096 always (a setting) and does not count its levels (rtx_terrain_baker.h:131-144); with their depths they take 3,328 MiB,
-  // its whole texture budget for a card of 8 GiB is 1,024 MiB (rtx_texture_manager.cpp:1589-1665). Her 4096 needs a budget of 3,834 MiB with
-  // the game's own blocks (a card of 16 GiB at the least), 6,022 MiB where the textures cross decoded (24 GiB).]
+  // leaves room for a median battle frame's textures whole, never larger again within a scene. 0: this frame's rays ask for no materials, or
+  // the helper has not told this scene's budget yet (HitTexturePages ForgetBudget).
+  // [OURS OP-458: RTX Remix has 4096 always (a setting) and does not count its levels (rtx_terrain_baker.h:131-144); with their depths they take 3,584 MiB,
+  // its whole texture budget for a card of 8 GiB is 1,024 MiB (rtx_texture_manager.cpp:1589-1665). Her 4096 needs a budget of 4,090 MiB with
+  // the game's own blocks (a card of 16 GiB at the least), 6,278 MiB where the textures cross decoded (more than 24 GiB).]
   uint32_t GroundSize() {
     const uint64_t budget = hit_textures::pages.Memory().first;
     const auto* shared = dlaa_bridge::bridge.shared;
@@ -157,8 +158,8 @@ class Surfaces {
     }
     constexpr uint64_t MIB = 1ull << 20;
     const uint64_t textures = (hit_textures::pages.Route() == hit_textures::ROUTE_DECODED ? 2694 : 506) * MIB;
-    const auto fits = [&](uint32_t size) { return (uint64_t{size} * size * dlaa_bridge::RT_GROUND_LEVELS * ((8 * dlaa_bridge::RT_GROUND_SUMS) + 2)) + textures <= budget; };
-    const uint32_t largest = (fits(4096) ? 4096u : (fits(2048) ? 2048u : 1024u));
+    const auto fits = [&](uint32_t size) { return dlaa_bridge::GroundLevelBytes(size) + textures <= budget; };
+    const uint32_t largest = (fits(4096) ? 4096u : (fits(2048) ? 2048u : dlaa_bridge::RT_GROUND_LEAST_SIZE));
     if (largest < ground_size_) {
       renodx::utils::log::i(std::format("[Total War] Hit materials: the ground's levels go from {} to {} texels a side until the scene ends: the hits' textures have {} MiB.",
                                         ground_size_, largest, budget / MIB));

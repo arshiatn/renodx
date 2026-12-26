@@ -483,6 +483,10 @@ constexpr uint32_t RT_GROUND_SUMS = 3;
 constexpr uint32_t RT_GROUND_LEVELS = 8;
 constexpr uint32_t RT_GROUND_MAPS = 14;
 constexpr uint32_t RT_GROUND_REFUSED = 0xFFFFFFFFu;  // Shared::rt_ground_held: this scene's hits read no materials, levels are of no use
+constexpr uint32_t RT_GROUND_LEAST_SIZE = 1024;      // texels a side of the smallest levels (rt_material_table.hpp GroundSize)
+// What `levels` of the ground's with `size` texels a side take on the card: the sums, and a depth each beside them, counted with its 32 bits, for
+// every battle map recorded so far has more than 512 m of heights (rt_terrain_bake.hpp HALF_DEPTH_HEIGHT; the campaign's have 16).
+constexpr uint64_t GroundLevelBytes(uint32_t size, uint32_t levels = RT_GROUND_LEVELS) { return uint64_t{size} * size * levels * ((8 * RT_GROUND_SUMS) + 4); }
 constexpr uint32_t RT_FRAME_TIME = 0;
 constexpr uint32_t RT_FRAME_WIND = 1;  // two
 constexpr uint32_t RT_FRAME_SNOW = 3;

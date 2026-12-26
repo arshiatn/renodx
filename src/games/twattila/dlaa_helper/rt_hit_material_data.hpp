@@ -234,11 +234,11 @@ class HitMaterialData {
   [[nodiscard]] uint32_t GroundGeneration() const { return ground_generation_; }
   // For as long as this scene lives no hit reads the levels: the add-on need not make any.
   void RefuseGround() { ground_generation_ = dlaa_bridge::RT_GROUND_REFUSED; }
-  // What the levels take on the card, with the depths that the add-on keeps beside them (rt_terrain_bake.hpp CreateDepths: 16 bits).
+  // What the levels take on the card, with the depths that the add-on keeps beside them.
   [[nodiscard]] uint64_t GroundBytes() const {
     if (!ground_sums_[0]) return 0;
     const D3D12_RESOURCE_DESC desc = ground_sums_[0]->GetDesc();
-    return desc.Width * desc.Height * desc.DepthOrArraySize * ((8 * dlaa_bridge::RT_GROUND_SUMS) + 2);
+    return dlaa_bridge::GroundLevelBytes(desc.Height, desc.DepthOrArraySize);
   }
 
   // The room for `capacity` placed instances, with the last half's of the room before (`last_half`), in `list`. The caller has waited for

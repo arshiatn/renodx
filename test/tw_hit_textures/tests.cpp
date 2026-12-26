@@ -127,6 +127,8 @@ constexpr uint32_t MAX_FRAMES = 1600;
 constexpr uint32_t MAX_TEXTURES = 300;
 constexpr uint32_t FAULT_NO_WAIT = 100;
 constexpr uint32_t FAULT_UNWAITED_SET = 102;  // a new set's first list goes over one the helper has not read
+constexpr uint32_t FAULT_BUDGET_KEPT = 103;   // the last scene's budget stays for the next one
+constexpr uint32_t FAULT_OLD_ANSWER = 104;    // it comes back with the answer to that scene's last list
 constexpr uint32_t FAULT_ANY_ORDER = 101;  // both sides without the lists' requests: any request takes what is there, a list goes over an unread one
 
 [[noreturn]] void End(const char* what, HRESULT result = S_OK) {
@@ -901,7 +903,9 @@ struct Game {
   }
 };
 
-constexpr std::array<std::pair<const char*, uint32_t>, 14> FAULTS = {{{"nowait", FAULT_NO_WAIT},
+constexpr std::array<std::pair<const char*, uint32_t>, 16> FAULTS = {{{"nowait", FAULT_NO_WAIT},
+                                                                     {"budget_kept", FAULT_BUDGET_KEPT},
+                                                                     {"old_answer", FAULT_OLD_ANSWER},
                                                                      {"order", FAULT_ANY_ORDER},
                                                                      {"set", FAULT_UNWAITED_SET},
                                                                      {"freed", static_cast<uint32_t>(Fault::FREED_AT_ONCE)},
@@ -1405,9 +1409,15 @@ void Release(Game* game) {
   Draw(game, textures, 120, COUNT, -30.f);
   test->targets[0].fill(0);
   Draw(game, textures, 1, COUNT, -30.f);
+  // The ground's side is chosen by the budget (rt_material_table.hpp GroundSize): none from the scene before.
+  game->Bar("a budget before", game->writer.Memory().first == test->budget);
   game->writer.ReleaseAll();
+  game->Bar("no budget in the loading screen", game->writer.Memory().first == 0);
   textures.clear();
-  Draw(game, textures, 8, COUNT, -30.f);
+  Draw(game, textures, 1, COUNT, -30.f);
+  game->Bar("nor from the answer to the last scene's list", game->writer.Memory().first == 0);
+  Draw(game, textures, 7, COUNT, -30.f);
+  game->Bar("the new scene's own", game->writer.Memory().first == test->budget);
   for (uint32_t number = 0; number < COUNT + MORE; ++number) textures.push_back(game->Make(plan, number));
   Draw(game, textures, 240, COUNT + MORE, -30.f);
   uint32_t coarse = 0;
@@ -2612,7 +2622,7 @@ int main(int count, char** arguments) {
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
     for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "alpha", "alpha_b", "keep", "route_off", "masks", "masks_memory", "masks_short", "masks_beside", "kinds", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
-                             "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias", "bytes_worker:order", "bytes_new_set:set"}) {
+                             "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias", "bytes_worker:order", "bytes_new_set:set", "release:budget_kept", "release:old_answer"}) {
       std::puts(cell);
     }
     return 0;
@@ -2631,6 +2641,8 @@ int main(int count, char** arguments) {
     game->writer.test_no_wait_ = known->second == FAULT_NO_WAIT;
     game->writer.test_any_order_ = known->second == FAULT_ANY_ORDER;
     game->writer.test_unwaited_set_ = known->second == FAULT_UNWAITED_SET;
+    game->writer.test_budget_kept_ = known->second == FAULT_BUDGET_KEPT;
+    game->writer.test_old_answer_ = known->second == FAULT_OLD_ANSWER;
   }
   if (cell == "short") {
     game->test->fault = static_cast<uint32_t>(Fault::NO_MEMORY_AT_FIRST);

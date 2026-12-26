@@ -15817,15 +15817,15 @@ class RtScene12 {
   // The same of more for materials that stand, a grown room or a new heap of their pools: a no lets all of them go (RefuseHitMaterials), so
   // only the lower of RTX Remix's two numbers has to stay free [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:199-201, .h:57-64: between
   // the two the budget stays, below the lower one it falls to what is held] [OURS OP-546: ours have no budget to grow within]. While ReSTIR
-  // PT's room is to come: that, and what stays free beside it.
-  [[nodiscard]] bool MaterialsGrow(uint64_t bytes) const {
-    return std::min(FreeVideoRoom().bytes, video_room_before_) >= bytes + (paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);
+  // PT's room is to come: that, and what stays free beside it. `leaving`: what is on its way out.
+  [[nodiscard]] bool MaterialsGrow(uint64_t bytes, uint64_t leaving = 0) const {
+    return std::min(FreeVideoRoom().bytes, video_room_before_) + leaving >= bytes + (paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);
   }
   // What the first materials take: their room, their own buffers, the heaps for the corners of what stands with one more for the next ones
   // (a battle's first trace counts none yet), and the ground's levels at their smallest, which come right behind (rt_material_table.hpp
   // GroundSize).
   [[nodiscard]] uint64_t FirstMaterialBytes() const {
-    constexpr uint64_t GROUND_LEAST = uint64_t{1024} * 1024 * dlaa_bridge::RT_GROUND_LEVELS * ((8 * dlaa_bridge::RT_GROUND_SUMS) + 2);
+    constexpr uint64_t GROUND_LEAST = dlaa_bridge::GroundLevelBytes(dlaa_bridge::RT_GROUND_LEAST_SIZE);
     return HitMaterialData::RoomBytes(placed_capacity_) + HitMaterialData::OwnBytes(RECORD_COUNT)
            + Align(uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * HitMaterialData::CORNER_BYTES, POOL_HEAP_TILES * POOL_TILE_BYTES)
            + (POOL_HEAP_TILES * POOL_TILE_BYTES) + (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST));
@@ -16010,7 +16010,9 @@ class RtScene12 {
     return HitMaterialData::MakeRoom(capacity, [this](auto... of) { return Buffer(of...); }, made);
   }
 
-  // The rays go on without the hits' materials for as long as this scene lives.
+  // The rays go on without the hits' materials for as long as this scene lives. The last step of a full card. Before it go, in this order:
+  // last frame's scene (DecideLastScene), the hits' textures by half of every byte that something else takes (HitTextures::Budget), the ground's
+  // side with that budget (rt_material_table.hpp GroundSize). Never the masks, nor what ReSTIR PT has.
   void RefuseHitMaterials(std::string_view why) {
     slow_report_ += std::format("{}[TW ray tracing] Hit materials: {}: the rays go on without them.", slow_report_.empty() ? "" : "\n", why);
     hit_materials_refused_ = true;
@@ -24393,7 +24395,14 @@ class RtScene12 {
                                     (heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES)) >> 20, scene_, std::min(FreeVideoRoom().bytes, video_room_before_) >> 20);
       }
 #endif
-      no_material_room = no_material_room || (asks && !MaterialsGrow(heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES)));
+      if (asks && !MaterialsGrow(heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES))) {
+        // Last frame's scene is optional itself: it goes with the next trace, and what it holds counts as free until the card's number has it,
+        // else the materials would go for good because of it [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:122-141, :246-256: what is on its
+        // way out counts first].
+        last_scene_asked_back_frame_ = frame;
+        no_material_room = no_material_room || !(scene_sets_[1].tlas || LastSceneLeaving())
+                           || !MaterialsGrow(heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES), LastSceneBytes());
+      }
     }
     if (hit_materials_.Made() && (no_material_room || !MapPools(pools.last(MATERIAL_POOLS), "the hits' materials"))) {
       hit_materials_.NoEntries(slot_index);
