@@ -1074,8 +1074,10 @@ struct WriterCase {
     // lie in the world already.
     made.placement = {{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
     if (turned) {
-      // The second copy's rows are TURN after the first one's: that is what the scene places the kept mesh by, its vectors with it.
+      // The second copy's rows are TURN and a shift after the first one's: that is what the scene places the kept mesh by, its vectors with it.
+      // The first one stands over it, out of the rays' way: that turns no vector.
       first = copy;
+      first.rows[1][3] += 400.f;
       made.placement = TURN;
       const auto turn = [](const decode_bench::Vector& v, const std::array<float, 3>& about) {
         decode_bench::Vector result = {};
