@@ -21,7 +21,8 @@
 //   Data1.y     low half: the light's number in its frame's list, PT_SUN_LIGHT, PT_SKY_LIGHT (high half: M)
 //   Data1.w     the odds: what sampling divided the light by (PathReservoir.slang:313 lightPdf). Falcor draws its light again from a
 //               stored seed, and leaves that out where its light tiles gave it (HybridShiftTraceRays.slang:318-319, :339); our
-//               picks come from ReGIR's cells, gone by the next frame. [OURS OP-227: the odds are carried with the path.]
+//               picks come from ReGIR's cells, gone by the next frame. [NVIDIA: carried as RTXDI's ReSTIR DI
+//               carries it, DI/Reservoir.hlsli:29-30; the light is read anew, DI/TemporalResampling.hlsli:177.]
 //   Data2.xyz   what arrives at the point (:327 reconnectionIncidentRadiance), without the point's own share of that direction
 //   Data2.w     bits 8 to 11 rcVertexLength, 12 to 15 pathLength, 16 to 23 the triangle's geometry
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_RESERVOIR_HLSLI_

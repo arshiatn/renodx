@@ -54,7 +54,8 @@
 // - The maps' radius and start on whole steps [OURS OP-173: they come out of a float matrix and are cut into slices, both
 //   moved a little each frame]; fitted to the view without the upscaler's jitter, as Donut's (View.cpp:83).
 // - Faded at the end nearest the sun too [OURS OP-172: Donut's far fade (shadows.hlsli:61-62) mirrored, these maps end there].
-// - A slice's light is read at its far edge (smoke_map_read.hlsli SmokeSliceLight, OP-174).
+// - A slice's light is read at its far edge (smoke_map_read.hlsli SmokeSliceLight), as in the slides' parent [NVIDIA: GPU
+//   Gems 2, chapter 23].
 namespace twattila::smoke_map {
 
 using Microsoft::WRL::ComPtr;

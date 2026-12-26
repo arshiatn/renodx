@@ -23,8 +23,8 @@
 // it: an average kept over frames stops 0.5 to 1 half step / blend share low, AO's 0.12 to 0.24 %, the torch ratio's 0.3
 // to 1.2 % (fidelity rt_core.md B3); one frame's value half a step. Her form for the textures: CONTROL_F16_STORE_RAW. Her averages
 // of a share alone (ambient occlusion) do round, by their UNORM formats (D3D11.3 3.2.3.6): RTXPT AORenderer.cpp:198, NRD
-// Reblur.cpp:36; the add-on's hold the distance beside it, which no UNORM takes. Her light does not (Reblur.cpp:34,
-// REBLUR_TemporalAccumulation.cs.hlsl:982). Her one
+// 4.18.0 Reblur.cpp:36 (4.18.1, the one built in, has a half there, as its hit distances go to 2); the add-on's hold the
+// distance beside it, which no UNORM takes. Her light does not (4.18.1 Reblur.cpp:34, REBLUR_TemporalAccumulation.cs.hlsl:987). Her one
 // cure of an average that a coarse format stops, RTXGI-DDGI ProbeBlendingCS.hlsl's least step of 1 / 1024 while it gets darker,
 // is for a probe that stays too bright: with this cut it settles lower still.]
 float4 NearestHalf(float4 value) {
