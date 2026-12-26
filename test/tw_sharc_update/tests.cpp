@@ -1298,7 +1298,8 @@ int main(int argc, char** argv) {
          "        // Not by NEE-AT's lists: the sky and the sun a path meets are filtered without a torch in sight too [NV: RTXPT\n"
          "        // Rtxpt\\Sample.cpp:2271 in every frame].\n"
          "        const FireflyThresholds firefly = FireflyThresholdsOf(NeeatMode(shared, version), MiddleGrey(shared, version));\n"
-         "        constants.neeat_firefly_threshold = firefly.paths;\n"
+         "        // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-159 has none].\n"
+         "        constants.neeat_firefly_threshold = (path_traced && shared.rt_path_bounces == 0) ? 0.f : firefly.paths;\n"
          "        constants.neeat_firefly_training = firefly.training;\n"
          "#endif\n",
          "        const FireflyThresholds firefly = FireflyThresholdsOf(dlaa_bridge::RENDER_SIZES_DLAA, MiddleGrey(shared, version));\n"

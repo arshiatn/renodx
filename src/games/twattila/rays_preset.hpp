@@ -56,15 +56,17 @@ inline const Values RAYS_PRESET = {
     {"RayTracedFarTreeShadows", 1.f},
     {"RayTracedBannerLight", 1.f},
     {"RayTracedSheetsUnselfed", 1.f},
+#if !defined(RENODX_TW_TRACED_GI_FORM)  // no such row there: rt_scene.hpp PathsBringSky
     {"RayTracedPathKeptCube", 1.f},
+#endif
     {"RayTracingDenoiser", 1.f},
     {"RayTracedLightGlow", 1.f},
     {"RayTracedGrassSway", 1.f},
     {"RayTracedSwayRange", 50.f},
     {"RayTracedOffScreenSway", 1.f},
     {"RayTracedGrassShadowRange", 0.f},
+#if !defined(RENODX_TW_TRACED_GI_FORM)  // NVIDIA's path tracer has no sky rays of their own: the paths always bring the sky
     {"RayTracedPathAmbient", 1.f},
-#if !defined(RENODX_TW_TRACED_GI_FORM)  // NVIDIA's path tracer has no sky rays of their own: the paths bring the sky
     {"RayTracedPathSkyApart", 1.f},
 #endif
     // Ray Traced: RTX Remix's High and Ultra check every share with a ray, its Medium and Low do not [NV: dxvk-remix

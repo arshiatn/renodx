@@ -9536,7 +9536,8 @@ class RtScene12 {
         // Not by NEE-AT's lists: the sky and the sun a path meets are filtered without a torch in sight too [NV: RTXPT
         // Rtxpt\Sample.cpp:2271 in every frame].
         const FireflyThresholds firefly = FireflyThresholdsOf(NeeatMode(shared, version), MiddleGrey(shared, version));
-        constants.neeat_firefly_threshold = firefly.paths;
+        // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-159 has none].
+        constants.neeat_firefly_threshold = (path_traced && shared.rt_path_bounces == 0) ? 0.f : firefly.paths;
         constants.neeat_firefly_training = firefly.training;
 #endif
         std::memcpy(slot.paths_data, &constants, sizeof(constants));
