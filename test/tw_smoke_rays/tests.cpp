@@ -12,7 +12,7 @@
 // sun: SmokeTransmittance toward the sun within 1 / 255 + 0.0015 of the loop.
 // torch: SmokeAlong toward a torch, the torch the viewer, within 1 / 255 + 0.002. A card with an axis turns round it across the ray, as
 //   RTX Remix's beams do; how far that is from the game's own turn toward the card's place is said, not judged.
-// chance: rt_di_shade.hlsl's own TorchSmokeLeft: the mean of 1,024 frames within 0.5 % of the ray without chance; without DI_SMOKE
+// chance: rt_di_surface.hlsli's own TorchSmokeLeft: the mean of 1,024 frames within 0.5 % of the ray without chance; without DI_SMOKE
 //   exactly 1.
 // wires: the host's lines that no ray here runs through.
 // fires: the game's big fire at 256 moments (sizes, numbers and curves of its effect file): its own light is all there behind its flames
@@ -746,7 +746,7 @@ int main(int argc, char** argv) {
          {.rays = {{"rt_smoke_rays.hlsli", "(shares * squares.yx - shares.yx * leaning) / (squares.x * squares.y - leaning * leaning)", "shares / squares"}}}, &Verdict::torch);
   caught("another record's words", {.record = SMOKE_RECORD - 1}, &Verdict::torch);
   caught("cards that do not turn to the torch", {.rays = {{"rt_smoke_rays.hlsli", "if (smoke.kind == 0u) {", "if (false) {"}}}, &Verdict::torch);
-  caught("no switch", {.rays = {{"rt_di_shade.hlsl", "(di_flags & DI_SMOKE) == 0u || !(ray_length", "!(ray_length"}}}, &Verdict::chance);
+  caught("no switch", {.rays = {{"rt_di_surface.hlsli", "(di_flags & DI_SMOKE) == 0u || !(ray_length", "!(ray_length"}}}, &Verdict::chance);
 
   // A big fire's own light: past its flames, dimmed by its smoke alone.
   pictures = FirePictures();
@@ -792,8 +792,9 @@ int main(int argc, char** argv) {
             && once("dlaa_helper\\rt_d3d12.hpp", "((smoke_boxes_built && smoke_scene) ? DI_SMOKE : 0u)"),
         "wires: the boxes' record, their mask, the torches' switch");
   Check(once("dlaa_helper\\rt_di_shade.hlsl", "weight *= TorchSmokeLeft(surface.origin, light_sample.position, uint4(id.xy, frame, DIM_SMOKE_TORCH));")
-            && once("dlaa_helper\\rt_neeat_first.hlsl", "pick.arriving *= TorchSmokeLeft(origin, pick.light_point, uint4(id.xy, frame, DIM_SMOKE_TORCH + ray));"),
-        "wires: both of the torches' passes ask it once");
+            && once("dlaa_helper\\rt_neeat_first.hlsl", "pick.arriving *= TorchSmokeLeft(origin, pick.light_point, uint4(id.xy, frame, DIM_SMOKE_TORCH + ray));")
+            && once("dlaa_helper\\rt_di_gradient.hlsl", "TorchSmokeLeft(surface.origin, light_sample.position, uint4(uint2(picked), picked_last ? frame - 1u : frame, DIM_SMOKE_TORCH))"),
+        "wires: each of the torches' passes asks it once, the light that is held against another trace's by that trace's number");
   Check(once("rt_core.hpp", "      if (runtime.settings.smoke_shadows) {\n        runtime.particles = 0;")
             && once("dlaa_helper\\rt_d3d12.hpp", "BindTraced(list, slot, decided.scene, decided.smoke, torch_settings,"),
         "wires: the map keeps its particles; the torches' request has the smoke at its address");

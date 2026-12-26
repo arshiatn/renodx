@@ -566,6 +566,13 @@ static bool Plain(const FrameOut& frame, uint32_t words = 0) {
   return frame.words == words && Asked(frame, 1) != nullptr && Asked(frame, 1)->di_flags == 0u && Kinds(frame, 4) == 0 && !frame.composited && AllBound(frame);
 }
 
+// Names the first line of a long check that did not hold.
+#define STEP(...)                                    \
+  if (ok && !(__VA_ARGS__)) {                        \
+    std::printf("  %s: line %d\n", __func__, __LINE__); \
+    ok = false;                                      \
+  }
+
 // Torch and Fire Shadow Range chooses the surfaces' shadows, not the smoke's light: with torches past it, one of them or none within,
 // smoke has b9 with the frame's brightest at any distance and Smoke Light's store is asked with the whole list, while the surfaces keep
 // the row's torches alone. Every torch within the row, or no row: smoke has the surfaces' own b9. No torch left at all: the store is
@@ -590,39 +597,39 @@ static bool RangeKeepsSmoke(Scene* scene) {
       const FrameOut cut = RunFrame(scene, {.lights = lights, .store = store});
       const Request* asked = Asked(cut, 1);
       if (asked == nullptr) return false;
-      ok = ok && cut.kinds.size() == within && ((asked->rt_flags & bridge_api::RT_LOCAL_LIGHTS) != 0u) == (within != 0u);
-      ok = ok && cut.smoke_lights && cut.smoke_count == lights.size() && cut.smoke_glow == 1.7f;
+      STEP(cut.kinds.size() == within && ((asked->rt_flags & bridge_api::RT_LOCAL_LIGHTS) != 0u) == (within != 0u));
+      STEP(cut.smoke_lights && cut.smoke_count == lights.size() && cut.smoke_glow == 1.7f);
       // By brightness over distance squared: 1 at 3 m, 90 at 50 m, 2 at 40 m.
-      ok = ok && cut.smoke_list[0][0] == ((within != 0u) ? 3.f : 50.f) && cut.smoke_list[1][0] == ((within != 0u) ? 50.f : 40.f);
-      ok = ok && cut.smoke_colours[0] == std::array<float, 4>{(within != 0u) ? 1.f : 90.f, 1.f, 1.f, 0.f}
-           && cut.smoke_colours[1] == std::array<float, 4>{(within != 0u) ? 90.f : 2.f, 1.f, 1.f, 0.f};
-      ok = ok && ((asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u) == store;
-      if (store) ok = ok && asked->list_flags == bridge_api::RT_LIST_SMOKE && cut.all.size() == lights.size();
+      STEP(cut.smoke_list[0][0] == ((within != 0u) ? 3.f : 50.f) && cut.smoke_list[1][0] == ((within != 0u) ? 50.f : 40.f));
+      STEP(cut.smoke_colours[0] == std::array<float, 4>{(within != 0u) ? 1.f : 90.f, 1.f, 1.f, 0.f}
+           && cut.smoke_colours[1] == std::array<float, 4>{(within != 0u) ? 90.f : 2.f, 1.f, 1.f, 0.f});
+      STEP(((asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u) == store);
+      STEP(!store || (asked->list_flags == bridge_api::RT_LIST_SMOKE && cut.all.size() == lights.size()));
       scene->settings.light_range = 0.f;
       RunFrame(scene, {.lights = lights, .store = store});
       const FrameOut whole = RunFrame(scene, {.lights = lights, .store = store});
-      ok = ok && whole.lights == lights.size() && whole.smoke_count == whole.lights && whole.smoke_list == whole.list;
+      STEP(whole.lights == lights.size() && whole.smoke_count == whole.lights && whole.smoke_list == whole.list);
     }
   }
   // No room for the whole list (its mapping): the store would lack the torches past the row, so it is not asked and b9 has the brightest.
   scene->settings.light_range = 10.f;
   RunFrame(scene, {.lights = past, .all_mapped = false, .store = true});
   const FrameOut unmapped = RunFrame(scene, {.lights = past, .all_mapped = false, .store = true});
-  ok = ok && Asked(unmapped, 1) != nullptr && (Asked(unmapped, 1)->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) == 0u;
-  ok = ok && unmapped.smoke_lights && unmapped.smoke_count == past.size() && unmapped.smoke_glow == 1.7f;
+  STEP(Asked(unmapped, 1) != nullptr && (Asked(unmapped, 1)->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) == 0u);
+  STEP(unmapped.smoke_lights && unmapped.smoke_count == past.size() && unmapped.smoke_glow == 1.7f);
   scene->settings.light_range = 0.f;
   // No torch drawn, the list still holds two: the store goes on, b9 brings its strength alone.
   RunFrame(scene, {.lights = past, .none_drawn = true, .store = true});
   const FrameOut away = RunFrame(scene, {.lights = past, .none_drawn = true, .store = true});
   const Request* asked = Asked(away, 1);
   if (asked == nullptr) return false;
-  ok = ok && (asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u && (asked->rt_flags & bridge_api::RT_LOCAL_LIGHTS) == 0u;
-  ok = ok && away.all.size() == past.size() && away.smoke_lights && away.smoke_count == 0u && away.smoke_glow == 1.7f;
+  STEP((asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u && (asked->rt_flags & bridge_api::RT_LOCAL_LIGHTS) == 0u);
+  STEP(away.all.size() == past.size() && away.smoke_lights && away.smoke_count == 0u && away.smoke_glow == 1.7f);
   // The last one gone from the list too.
   const FrameOut gone = RunFrame(scene, {.none_drawn = true, .store = true});
   asked = Asked(gone, 1);
   if (asked == nullptr) return false;
-  ok = ok && (asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u && gone.all.empty() && gone.smoke_lights && gone.smoke_count == 0u && gone.smoke_glow == 1.7f;
+  STEP((asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u && gone.all.empty() && gone.smoke_lights && gone.smoke_count == 0u && gone.smoke_glow == 1.7f);
   bridge.rt_volume_light[0] = {};
   bridge.options.volume_cells = {};
   return ok;

@@ -2589,9 +2589,10 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       }
       // The screen-space trace in place of rays that missed, and the rays back after it, with NRD at any scale: the history is the other's
       // bounce. The rays' has the paths' sky in it (at Full the torches too), which the game lights itself in the stand-in's frame (rt_core
-      // TraceLightBounce); the stand-in's has none, and NRD's needs no average behind it. Nothing of the other's, as after a camera cut
+      // TraceLightBounce); the stand-in's has none, and NRD's needs no average behind it. Or the paths' sky begins in this bounce (held: the
+      // game's goes out at the next present), and the history has none yet. Nothing of it, as after a camera cut
       // [NV: NRDSettings.h AccumulationMode::RESTART]. Update sets them again at the present.
-      if (last_rays != rays && dlaa_bridge::bridge.nrd_bounce) {
+      if ((last_rays != rays || shows_held) && dlaa_bridge::bridge.nrd_bounce) {
         runtime.settings.history = 0.f;
         runtime.settings.checkerboard = 0.f;
       }

@@ -317,6 +317,18 @@ $mutants = @(
   # 145's edit is mutant 144's line.
   @{ N = 145; Gate = 29; File = 'rt_scene.hpp'; What = 'the mode with NRD at the row''s resolution'; Anchor = '(unified_nrd && tw_unified_mutant != 145'
      Edit = '(unified_nrd && tw_unified_mutant != 145' },
+  # The last torch's leaving (R-2760).
+  @{ N = 153; Gate = 29; File = 'rt_core.hpp'; What = 'the last torch''s leaving not told'; Anchor = 'const bool last_torch = !di_ask && !lights && '
+     Edit = 'const bool last_torch = tw_unified_mutant != 153 && !di_ask && (!lights || tw_unified_mutant == 155) && ' },
+  @{ N = 154; Gate = 29; File = 'rt_core.hpp'; What = 'told in every frame after it'; Anchor = '(last_torch ? UINT64_MAX : runtime.di_nrd_frame)'
+     Edit = '((last_torch && tw_unified_mutant != 154) ? UINT64_MAX : runtime.di_nrd_frame)' },
+  # 155's edit is mutant 153's line.
+  @{ N = 155; Gate = 29; File = 'rt_core.hpp'; What = 'told while a refused torch is in view'; Anchor = '(!lights || tw_unified_mutant == 155)'
+     Edit = '(!lights || tw_unified_mutant == 155)' },
+  @{ N = 156; Gate = 29; File = 'rt_core.hpp'; What = 'told where no request goes before the bounce'; Anchor = '&& runtime.settings.light_bounce && runtime.bounce_scale == 1;'
+     Edit = '&& runtime.settings.light_bounce && (runtime.bounce_scale == 1 || tw_unified_mutant == 156);' },
+  @{ N = 157; Gate = 29; File = 'rt_core.hpp'; What = 'the game''s torch draws take that frame''s mask'; Anchor = 'runtime.lights_traced = counts && lights_asked;'
+     Edit = 'runtime.lights_traced = counts && (lights_asked || (last_torch && tw_unified_mutant == 157));' },
   # Gates 30 and 31: Attila 64's program alone. 130: who reads the list (WIRING).
   @{ N = 130; Gate = 30; File = 'rt_core.hpp'; What = 'the torches'' list goes out as the smoke''s'; Anchor = '.lights_for_smoke = !ListedWhole(runtime.settings),'
      Edit = '.lights_for_smoke = (tw_unified_mutant == 130 ? !runtime.settings.all_lights : !ListedWhole(runtime.settings)),' },

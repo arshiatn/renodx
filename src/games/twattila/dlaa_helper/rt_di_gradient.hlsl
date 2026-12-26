@@ -8,7 +8,7 @@
 // torch, with a ray, and the two brightnesses are compared; a torch the other trace did not have changed by all of its light. NVIDIA's
 // RTXDI, FullSample DenoisingPasses\ComputeGradients.hlsl, written anew over this helper's passes (NVIDIA RTX SDKs License;
 // rt_rtxdi_bridge.hlsli). This software contains source code provided by NVIDIA Corporation.
-// [OURS OP-NNN: the blocks lie on the LAST trace's pixels, and this trace's pick of a block is found where its last surface stands now.
+// [OURS OP-523: the blocks lie on the LAST trace's pixels, and this trace's pick of a block is found where its last surface stands now.
 // NRD reads the confidence at a pixel's last place (NRD 8f54396 REBLUR_TemporalAccumulation.cs.hlsl:350, :582, :903; NRDDescs.h:54);
 // FullSample stores it at this frame's. NRD-Sample has the last picture's blocks, but traces their whole paths again
 // (SharcUpdate.cs.hlsl:277-289): a reservoir holds one torch, so the last pick alone can not see a new one.]
@@ -83,10 +83,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (light >= 0) {
       light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo((uint)light, !picked_last), surface, RTXDI_GetDIReservoirSampleUV(reservoir));
     }
+    fade_pixel = uint2(picked);  // its pick's own ray had this pixel's number
     float2 other = 0.f;
     if (light_sample.light != RTXDI_InvalidLightIndex && DiVisible(surface.origin, light_sample.position)) {
       float3 matte, shine;
-      DiPairLight(surface.texel, surface.position, light_sample.light, !picked_last, light_sample.position, RTXDI_GetDIReservoirInvPdf(reservoir) * TorchFogLeft(DiLightOf(light_sample.light, !picked_last).real, light_sample.position, surface.position),
+      DiPairLight(surface.texel, surface.position, light_sample.light, !picked_last, light_sample.position,
+                  // The share that the smoke and the fog leave, as rt_di_shade.hlsl has it, by the picked light's own random number: what stands still
+                  // is the same light again [NV: ComputeGradients.hlsl:153-155 through ShadingHelpers.hlsli:91-102, the final ray's half clear share].
+                  RTXDI_GetDIReservoirInvPdf(reservoir) * TorchSmokeLeft(surface.origin, light_sample.position, uint4(uint2(picked), picked_last ? frame - 1u : frame, DIM_SMOKE_TORCH))
+                      * TorchFogLeft(DiLightOf(light_sample.light, !picked_last).real, light_sample.position, surface.position),
                   (picked_last && any(di_last_eye != 0.f)) ? di_last_eye : eye, matte, shine, other);
     }
     change = float4(abs(brightest - other), max(brightest, other));

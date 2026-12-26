@@ -314,8 +314,8 @@ inline void NrdCommon(const NrdFrame& frame, nrd::CommonSettings* common) {
   common->disocclusionThresholdAlternate = 0.1f;  // main :3477
   common->strandMaterialID = NRD_STRAND_MATERIAL;
   common->strandThickness = NRD_STRAND_METRES * frame.units_per_metre;
-  // [OURS OP-258: isHistoryConfidenceAvailable stays off, where the sample has it with SHaRC (main :3483): its confidence is made of
-  // the gradient of paths in SHaRC's update, whose passes are planned and not built yet (R-2760).]
+  // isHistoryConfidenceAvailable: the pair's alone (Nrd12::Run; rt_di_gradient.hlsl). The other denoisers get none [NV: RTX Remix
+  // rtx_context.cpp:1967 against :1979-2003: the direct light's alone].
   common->frameIndex = frame.index;
   common->accumulationMode = (frame.since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;
   common->timeDeltaBetweenFrames = frame.fixed_ms;
