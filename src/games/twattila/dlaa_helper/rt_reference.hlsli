@@ -63,7 +63,7 @@ RWTexture2D<float4> ref_candidate_last : register(u66);
 // 1920 x 1080), the aux counts (x the primary surfaces met, twice those off their pixel (RefPrimary), y the rays past a cap or an
 // overflow, z the paths cut at the vertex cap (the variant `sun`, which has no paths: 1/512ths of the sun's visible share), w
 // REF_REFLECT's samples above the horizon, REF_PATHS's and REF_REFLECT_LIGHT's inside hits: RefNearest's `inside`, counted always, each
-// ending its path only with REF_INSIDE_DARK).
+// ending its path only with REF_INSIDE_DARK; the variant `sun`: its draws whose ray left from behind the first triangle, RefFromBehind).
 RWTexture2D<float4> ref_group_sum : register(u67);
 RWTexture2D<float4> ref_mean : register(u68);
 RWTexture2D<float4> ref_m2 : register(u69);

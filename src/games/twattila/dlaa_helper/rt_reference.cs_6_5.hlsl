@@ -419,7 +419,11 @@ void main(uint3 id : SV_DispatchThreadID) {
         float sun_share;
         const float3 arriving = RefSurfaceLight(origin, origin_behind, face_normal, normal, variant != REF_TORCHES, variant != REF_SUN, u, sun_share, overflow);
         // The share alone: what a shadow denoiser hands to a game that takes the angle to the disk's middle itself.
-        if (variant == REF_SUN) cut += (uint)(sun_share * 512.f + 0.5f);
+        // And whether this draw's ray left from behind the first triangle: there alone a picture may differ from one with a single start.
+        if (variant == REF_SUN) {
+          cut += (uint)(sun_share * 512.f + 0.5f);
+          inside += RefFromBehind(face_normal, RefSunPoint(u)) ? 1u : 0u;
+        }
         sum += float4((variant == REF_LOUT) ? screen_albedo * arriving : arriving, 1.f);
       } else if (variant == REF_SAME_ROUTE) {
         // The helper's route model: two-sided as its HitNormal (an inside start lit as the helper lights it).
