@@ -8,6 +8,7 @@
 // G5 A saved level against another build's table: by its number, once a start and once a change of slot, never what a player changed.
 // G6 ReSTIR PT: Low keeps Ray Reconstruction there.
 // G7 A test script's word presses a level as the row does.
+// G8 Torch Light Quality: each step, saved and read by the next start, asks the helper for NVIDIA's preset of its name.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 // TW_LOW_KEEPS: the program with rays_preset.hpp LOW_WITHOUT_RAY_RECONSTRUCTION at false, ATN's other answer; it runs G1 and G3 alone.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
@@ -29,6 +30,7 @@
 
 #include "src/games/twattila/rt_scene.hpp"
 #include "src/games/twattila/graphics_page.hpp"
+#include "src/games/twattila/dlaa_helper/rt_di_presets.hpp"
 
 namespace bridge_api = twattila::dlaa_bridge;
 namespace core = twattila::rt_scene;
@@ -210,7 +212,7 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {BOUNCES, {0.f, 1.f, 1.f, 2.f}},
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
     {UPDATES, {0.f, 0.f, 1.f, 2.f}},
-    {TORCHES, {0.f, 0.f, 0.f, 2.f}},
+    {TORCHES, {0.f, 0.f, 0.f, 4.f}},
 });
 #else
 constexpr std::array WANTED = std::to_array<Wanted>({
@@ -222,7 +224,7 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {BOUNCES, {0.f, 1.f, 1.f, 2.f}},
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
     {UPDATES, {0.f, 0.f, 1.f, 2.f}},
-    {TORCHES, {0.f, 0.f, 0.f, 2.f}},
+    {TORCHES, {0.f, 0.f, 0.f, 4.f}},
 });
 #endif
 
@@ -259,7 +261,7 @@ static bool WhatIsWritten() {
     EXPECT(game->Values() == after && game->Shown() == shown);
     const core::Settings asked = core::SettingsOf(game->rays, game->aa, 1.f);
     EXPECT(asked.path_bounces == static_cast<uint32_t>(after.at(BOUNCES)));
-    EXPECT(asked.sharc_records == (std::array{32768u, 32768u, 65536u, 0u}[level - 1]));
+    EXPECT(asked.sharc_records == (std::array{32768u, 32768u, 65536u, 0u}[level - 1]) && asked.torch_quality == (std::array{0u, 0u, 0u, 4u}[level - 1]));
   }
   return true;
 }
@@ -780,7 +782,7 @@ static bool RestirPt() {
   // Torch Light Quality: ReSTIR PT's torches are RTXDI's at every light count; in the hybrid only the game's light with a counted list.
   EXPECT(game.Value(TORCHES) == 0.f && game.Row(TORCHES)->is_enabled());
   game.Move(LEVEL_ULTRA);
-  EXPECT(game.Value(TORCHES) == 2.f && game.Shown() == "Ultra" && core::SettingsOf(game.rays, game.aa, 1.f).torch_quality == 4u);
+  EXPECT(game.Value(TORCHES) == 4.f && game.Shown() == "Ultra" && core::SettingsOf(game.rays, game.aa, 1.f).torch_quality == 4u);
   game.Press("RT/PT");
   EXPECT(game.Value(TORCHES) == 0.f && game.Shown() == "High" && !game.Row(TORCHES)->is_enabled());
   game.Set("RayTracedTorchDi", 1.f);
@@ -825,6 +827,40 @@ static bool ScriptsWord() {
   return true;
 }
 
+// ---------------------------------------------------------------------------------------------------------------- G8
+static bool TorchSteps() {
+  using twattila::dlaa_helper::DiPreset;
+  struct Step {
+    const char* label;
+    const DiPreset& hers;
+  };
+  constexpr std::array STEPS = std::to_array<Step>({{"Standard", twattila::dlaa_helper::TORCHES_ONLY},
+                                                    {"Fast", twattila::dlaa_helper::FULLSAMPLE_FAST},
+                                                    {"Medium", twattila::dlaa_helper::FULLSAMPLE_MEDIUM},
+                                                    {"Unbiased", twattila::dlaa_helper::FULLSAMPLE_UNBIASED},
+                                                    {"Ultra", twattila::dlaa_helper::FULLSAMPLE_ULTRA}});
+  NewFile(NVIDIA);
+  EXPECT(Game(NVIDIA).Value(TORCHES) == 0.f);
+  for (size_t step = 0; step < STEPS.size(); ++step) {
+    {
+      const Game game(NVIDIA);
+      game.Set(TORCHES, static_cast<float>(step));
+      Save();
+    }
+    if (tw_level_mutant == 43) Forget(TORCHES);
+    const Game game(NVIDIA);
+    const Setting* row = game.Row(TORCHES);
+    EXPECT(row->GetValue() == static_cast<float>(step) && row->labels.size() == STEPS.size() && row->labels[step] == STEPS[step].label);
+    const uint32_t asked = core::SettingsOf(game.rays, game.aa, 1.f).torch_quality;
+    const DiPreset runs = TorchPreset(static_cast<twattila::dlaa_helper::TorchQuality>(asked), true);
+    const DiPreset& hers = STEPS[step].hers;
+    EXPECT(asked == step && runs.torch_tries == hers.torch_tries && runs.history_test == hers.history_test && runs.neighbours == hers.neighbours
+           && runs.boost_neighbours == hers.boost_neighbours && runs.neighbour_test == hers.neighbour_test && runs.flicker_filter == hers.flicker_filter
+           && runs.reuse_final_ray == hers.reuse_final_ray && runs.drop_blocked_light == hers.drop_blocked_light);
+  }
+  return true;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)();
@@ -837,6 +873,7 @@ static constexpr std::array GATES = std::to_array<Gate>({
     {"G5 saved levels", SavedLevels},
     {"G6 ReSTIR PT", RestirPt},
     {"G7 a script's word", ScriptsWord},
+    {"G8 the torches' steps", TorchSteps},
 });
 
 int main() {
@@ -881,6 +918,11 @@ int main() {
     std::vector<page::LevelRow> rows(shipped.front().rows.begin(), shipped.front().rows.end());
     if (mutant.number == 1) {
       std::ranges::find(rows, std::string_view(BALANCED), &page::LevelRow::key)->key = "RayTracedReuseBalance";
+      page::LEVEL_TABLES.front().rows = rows;
+    }
+    // 42: Ultra's step from the time the row had three.
+    if (mutant.number == 42) {
+      std::ranges::find(rows, std::string_view(TORCHES), &page::LevelRow::key)->values[LEVEL_ULTRA - 1] = 2.f;
       page::LEVEL_TABLES.front().rows = rows;
     }
     // 26: the rows from before the levels forgotten.

@@ -144,9 +144,9 @@ inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
     {"PathTracingBounces", {0.f, 1.f, 1.f, 2.f}},  // [NV: RTXPT SampleUI.cpp:54-81], one less than hers: the surfaces past the first
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},  // [NV: RTXDI FullSample UserInterface.cpp:366-426]
     {"RayTracedSharcUpdates", {0.f, 0.f, 1.f, 2.f}},  // [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.cpp:104-131], hers has no Low
-    // [NV: RTXDI FullSample UserInterface.cpp:190-327]: Ultra her Ultra. Below it the torches' own set until Fast and Medium are in and High's
-    // Unbiased is held against it by picture (R-3267).
-    {"RayTracedTorchQuality", {0.f, 0.f, 0.f, 2.f}},
+    // [NV: RTXDI FullSample UserInterface.cpp:190-327]: Ultra her Ultra. Low and Medium keep the torches' own set: her Fast and Medium darken
+    // torch light beside shadows; High too until her Unbiased is held against it by picture (R-3267).
+    {"RayTracedTorchQuality", {0.f, 0.f, 0.f, 4.f}},
 });
 
 // Every released table stays, the newest first: a saved level is held against the one it was written with (graphics_page.hpp

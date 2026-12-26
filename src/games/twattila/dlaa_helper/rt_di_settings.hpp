@@ -43,6 +43,7 @@ static_assert(HISTORY_F20.depth_over_cosine == HISTORY_F20.drop_turned && HISTOR
 
 // NVIDIA's one switch for both ("Discard Invisible Samples", UI:928): rt_di_shade.hlsl reads the block's one field.
 static_assert(TORCHES_ONLY.drop_blocked_light == TORCHES_ONLY.skip_fresh_history_ray
+              && FULLSAMPLE_FAST.drop_blocked_light == FULLSAMPLE_FAST.skip_fresh_history_ray
               && FULLSAMPLE_MEDIUM.drop_blocked_light == FULLSAMPLE_MEDIUM.skip_fresh_history_ray
               && FULLSAMPLE_UNBIASED.drop_blocked_light == FULLSAMPLE_UNBIASED.skip_fresh_history_ray
               && FULLSAMPLE_ULTRA.drop_blocked_light == FULLSAMPLE_ULTRA.skip_fresh_history_ray);
@@ -52,7 +53,7 @@ static_assert(TORCHES_ONLY.drop_blocked_light == TORCHES_ONLY.skip_fresh_history
 }
 
 [[nodiscard]] inline RTXDI_Parameters MakeDiParameters(const DiPreset& preset, const DiHistoryForm& form, uint32_t test_flags, const DiFrame& frame) {
-  uint32_t history_test = RTXDI_BIAS_CORRECTION_RAY_TRACED;
+  uint32_t history_test = static_cast<uint32_t>(preset.history_test);
   uint32_t neighbour_test = static_cast<uint32_t>(preset.neighbour_test);
   switch ((test_flags >> DI_BIAS_SHIFT) & 3u) {
     case 1:  history_test = neighbour_test = RTXDI_BIAS_CORRECTION_BASIC; break;

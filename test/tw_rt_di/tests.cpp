@@ -100,7 +100,9 @@
 //    (each torch another, one to one: the mean holds then, the noise does not: over 10 % more). The sun beside 3, 29 and 9,576 of
 //    them, NVIDIA's set with the cells (Ultra): the same bar. Torch Light Quality's Unbiased and Ultra (rt_di_presets.hpp TorchPreset) with 29 from
 //    the tiles' lists and 9,576 from the whole list, Unbiased's evenly (over 4,096 frames: 8 even tries are noisier) and Ultra's from the cells: the
-//    same bar. Mutant: the weight divided by the tries twice.
+//    same bar. Mutant: the weight divided by the tries twice. Medium and Fast with the shading behind the measurement: what NVIDIA lets go is told
+//    among the walls; over the bare floor, where nothing is blocked, Medium keeps the bar and Fast's light lies within .5 and 1.2 [OURS: it asks
+//    no neighbour; a sanity bar]. Mutant: Fast's torches over 12 m without a power.
 // 27. The sun in the memory (R-2545, DI_SUN): the shipped passes with NVIDIA's set for it over the floor beside 0, 3 and 29
 //    torches, under a solid plate's soft shadow and cut-out cards (rays that pass them: the solid ones); every 16th pixel's
 //    light over 512 frames against 1,024 points of the disk and a ray to every torch: within 0.5 % in the open sun, 1 % in the
@@ -150,7 +152,11 @@
 //    leaves: under .01. Mutants: the eye of today for last surfaces; today's reservoirs for the last pick; the result at today's pixels; today's
 //    side left out; the last camera's depth; no ray; the check of finite light left out; "no torch" by the index alone.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
-// TW_RT_DI_ONLY=39: parts 0 and 39 alone.
+// 41. The final ray's answer (rt_di_shade, both builds): over random reservoirs, half of the floor under a board, each of Torch Light
+//    Quality's sets and each switch alone give RTXDI's own rule (written once more here) bit for bit: a kept answer to 4 frames and under
+//    16 pixels, blocked light thrown out with its count kept, nothing stored by the sets that read none, a kept answer's light 0 for
+//    NRD's history confidence. From Standard to Medium no pixel is dark. Mutants: one for each of these; CONTROL: the history kept.
+// TW_RT_DI_ONLY=39 or 41: part 0 and that one alone.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -1028,6 +1034,257 @@ int main(int argc, char** argv) {
     return static_cast<double>(DirectX::PackedVector::XMConvertHalfToFloat(value));
   };
 
+  constexpr uint32_t LIGHT_VALID = 0x80000000u;
+  const auto with_mutant = [](Shader shader, const wchar_t* file, const char* from, const char* to) {
+    shader.mutant = {file, from, to};
+    return shader;
+  };
+  // A last trace's reservoirs into every array (the temporal pass reads DI_HISTORY_ARRAY's), copied before the upload buffer
+  // goes.
+  const auto load_history = [&](const std::vector<RTXDI_PackedDIReservoir>& history) {
+    ComPtr<ID3D12Resource> history_upload = upload(history.data(), history.size() * sizeof(RTXDI_PackedDIReservoir));
+    std::array<D3D12_RESOURCE_BARRIER, 2> states = {};
+    for (size_t at = 0; at < states.size(); ++at) {
+      states[at] = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                    .Transition = {.pResource = reservoirs.Get(), .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                   .StateBefore = (at == 0) ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COPY_DEST,
+                                   .StateAfter = (at == 0) ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_UNORDERED_ACCESS}};
+    }
+    list->ResourceBarrier(1, &states[0]);
+    list->CopyBufferRegion(reservoirs.Get(), 0, history_upload.Get(), 0, history.size() * sizeof(RTXDI_PackedDIReservoir));
+    list->ResourceBarrier(1, &states[1]);
+    return execute();
+  };
+  std::array<char, 8> only_text = {};
+  GetEnvironmentVariableA("TW_RT_DI_ONLY", only_text.data(), static_cast<DWORD>(only_text.size()));
+  const std::string_view only = only_text.data();
+
+  // 41. The final ray's answer. Here, before the others, so that TW_RT_DI_ONLY=41 can leave after it; what it changes goes back.
+  if (only != "39") {
+    using twattila::dlaa_helper::DiPreset;
+    using twattila::dlaa_helper::TorchQuality;
+    constexpr uint32_t ANSWER_FRAME = FRAMES + 41;
+    constexpr uint32_t SEEN = 0x3FFFFu;  // three channels of 6 bits
+    constexpr size_t PICTURE = size_t{WIDTH} * HEIGHT;
+    // A board 1 m up, half way to the lamps, over one half of the floor.
+    std::vector<std::array<float, 3>> under_board = triangles;
+    under_board.insert(under_board.end(), {{-10.f, 1.f, -10.f}, {1.6f, 1.f, -10.f}, {1.6f, 1.f, 10.f}, {-10.f, 1.f, -10.f}, {1.6f, 1.f, 10.f}, {-10.f, 1.f, 10.f}});
+    Scene shade;
+    CHECK(make_scene(under_board, &shade));
+    scene_tlas = shade.tlas.Get();
+    std::vector<RTXDI_PackedDIReservoir> initial, shaded;
+    std::vector<uint8_t> slm, skin;
+    CHECK(run(false, ANSWER_FRAME, DI_NO_TEMPORAL | DI_NO_SPATIAL, &initial, &shaded, &slm, &skin));  // each pixel's ray origin
+
+    // Reservoirs of every kind: none, weight 0, answers of 0 to 6 frames and up to 20 pixels each way, seen and blocked.
+    std::mt19937 draw(3267);
+    std::vector<RTXDI_PackedDIReservoir> before(size_t{layout.reservoirArrayPitch} * ARRAYS);
+    for (RTXDI_PackedDIReservoir& reservoir : before) {
+      const uint32_t kind = draw();
+      const uint32_t away = draw();
+      const uint32_t across = static_cast<uint32_t>(static_cast<int32_t>(away % 41) - 20) & 0xFFu;
+      const uint32_t down = static_cast<uint32_t>(static_cast<int32_t>((away >> 8) % 41) - 20) & 0xFFu;
+      reservoir = {.lightData = ((kind & 15) == 0) ? 0u : (LIGHT_VALID | (draw() % LIGHTS)),
+                   .uvData = draw(),
+                   .mVisibility = ((((kind >> 4) & 1) != 0) ? SEEN : 0u) | ((1 + ((kind >> 5) % 20)) << 18),
+                   .distanceAge = across | (down << 8) | (((kind >> 16) % 7) << 16),
+                   .targetPdf = 1.f,
+                   .weight = ((kind & 15) == 1) ? 0.f : (1.f + static_cast<float>((kind >> 12) & 15))};
+    }
+    std::array<ComPtr<ID3D12Resource>, 2> luminance = {texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT), texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT)};
+    struct Shaded {
+      std::array<std::vector<uint8_t>, 3> textures;  // the light, or its two parts and how bright they are
+      std::vector<uint8_t> reservoirs;
+      bool others_kept = true;  // the two arrays the shading does not own
+    };
+    const auto pair_build = [](const Shader& shader) { return std::ranges::find(shader.defines, L"DI_PAIR") != shader.defines.end(); };
+    const auto shade_with = [&](const Shader& shader, const DiPreset& preset, bool look_at_others, Shaded* found) {
+      std::array<Pass, 1> pass;
+      if (!make_pass(shader, &pass[0]) || !load_history(before) || !prepare(pass, false, ANSWER_FRAME, 0)) return false;
+      std::map<std::string, Bound> bound = di_bound();
+      for (size_t set = 0; set < luminance.size(); ++set) bound[std::format("torch_luminance[{}]", set)] = {luminance[set].Get(), DXGI_FORMAT_R16G16_FLOAT};
+      bind_pass(&pass[0], bound);
+      const RTXDI_Parameters settings = MakeDiParameters(preset, twattila::dlaa_helper::HISTORY_R, 0, {.reservoirs = layout, .arrays = {}, .permutation_random = 0});
+      set_bytes(&pass[0], "Lights", "di_settings", &settings, sizeof(settings));
+      if (!dispatch(&pass[0])) return false;
+      if (pair_build(shader)) {
+        found->textures = {read_texture(pair_textures[0].Get(), 8), read_texture(pair_textures[1].Get(), 8), read_texture(luminance[1].Get(), 4)};  // DiParity 1: no path_flags
+      } else {
+        found->textures[0] = read_texture(light_textures[0].Get(), 8);
+      }
+      found->reservoirs = read_buffer(reservoirs.Get(), ((last_array + 2) % ARRAYS) * array_bytes, array_bytes);
+      for (uint32_t array = 0; look_at_others && array < ARRAYS; ++array) {
+        if (array == (last_array + 2) % ARRAYS) continue;
+        const std::vector<uint8_t> after = read_buffer(reservoirs.Get(), array * array_bytes, array_bytes);
+        found->others_kept = found->others_kept && std::memcmp(after.data(), &before[size_t{array} * layout.reservoirArrayPitch], array_bytes) == 0;
+      }
+      return true;
+    };
+
+    // Pixels off RTXDI's rule [NV: RTXDI FullSample ShadingHelpers.hlsli:75-100, ShadeSamples.hlsl:63-78; RTXDI-Library Reservoir.hlsli:79-134]
+    // written once more here, bit for bit: their light, their reservoir, how bright NRD hears they are. And what the rule met.
+    struct Unlike {
+      size_t light = 0, reservoirs = 0, brightness = 0, kept = 0, kept_dark = 0, seen = 0, blocked = 0;
+      bool others_kept = true;
+      [[nodiscard]] bool Right() const { return light == 0 && reservoirs == 0 && brightness == 0 && others_kept; }
+    };
+    const auto against_the_rule = [&](const Shaded& found, const DiPreset& preset, const Shaded& whole_light, const std::vector<uint8_t>& ray_sees) {
+      Unlike unlike = {.others_kept = found.others_kept};
+      const size_t first = size_t{(last_array + 2) % ARRAYS} * layout.reservoirArrayPitch;
+      for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+          const size_t pixel = (size_t{y} * WIDTH) + x;
+          RTXDI_PackedDIReservoir reservoir = before[first + place(x, y)];
+          bool kept = false;
+          bool lit = false;
+          if (reservoir.lightData != 0 && reservoir.weight > 0.f) {
+            const int32_t across = static_cast<int8_t>(reservoir.distanceAge & 0xFFu);
+            const int32_t down = static_cast<int8_t>((reservoir.distanceAge >> 8) & 0xFFu);
+            const uint32_t age = reservoir.distanceAge >> 16;
+            kept = preset.reuse_final_ray && age > 0 && age <= 4 && (across * across) + (down * down) < 16 * 16;
+            lit = kept ? ((reservoir.mVisibility & SEEN) != 0) : (ray_sees[pixel] != 0);
+            if (!kept && (preset.reuse_final_ray || preset.drop_blocked_light)) {
+              reservoir.mVisibility = (reservoir.mVisibility & ~SEEN) | (lit ? SEEN : 0u);
+              reservoir.distanceAge = 0;
+              if (preset.drop_blocked_light && !lit) {
+                reservoir.lightData = 0;
+                reservoir.weight = 0.f;
+              }
+            }
+            ++(kept ? (lit ? unlike.kept : unlike.kept_dark) : (lit ? unlike.seen : unlike.blocked));
+          }
+          constexpr std::array<uint8_t, 8> DARK = {};
+          for (size_t part = 0; part < 2 && !found.textures[part].empty(); ++part) {
+            const uint8_t* wanted = lit ? &whole_light.textures[part][pixel * 8] : DARK.data();
+            if (std::memcmp(&found.textures[part][pixel * 8], wanted, 8) != 0) {
+              ++unlike.light;
+              break;
+            }
+          }
+          if (!found.textures[2].empty()) {
+            const uint8_t* wanted = (lit && !kept) ? &whole_light.textures[2][pixel * 4] : DARK.data();
+            unlike.brightness += (std::memcmp(&found.textures[2][pixel * 4], wanted, 4) != 0) ? 1 : 0;
+          }
+          unlike.reservoirs += (std::memcmp(&found.reservoirs[place(x, y) * sizeof(reservoir)], &reservoir, sizeof(reservoir)) != 0) ? 1 : 0;
+        }
+      }
+      return unlike;
+    };
+    const auto told = [](const Unlike& unlike) {
+      return std::format("{} lights, {} reservoirs and {} brightnesses off the rule, the other arrays {}", unlike.light, unlike.reservoirs, unlike.brightness,
+                         unlike.others_kept ? "kept" : "CHANGED");
+    };
+    const DiPreset standard = TorchPreset(TorchQuality::OWN, false);
+    const DiPreset medium = TorchPreset(TorchQuality::MEDIUM, false);
+    DiPreset answers_alone = medium;
+    answers_alone.skip_fresh_history_ray = answers_alone.drop_blocked_light = false;
+    DiPreset thrown_out_alone = medium;
+    thrown_out_alone.reuse_final_ray = false;
+    struct Arm {
+      const char* name;
+      DiPreset preset;
+    };
+    const std::array<Arm, 7> arms = {{{"Medium", medium}, {"Fast", TorchPreset(TorchQuality::FAST, false)}, {"the answers kept alone", answers_alone},
+                                      {"blocked light thrown out alone", thrown_out_alone}, {"Standard", standard}, {"Unbiased", TorchPreset(TorchQuality::UNBIASED, false)},
+                                      {"Ultra", TorchPreset(TorchQuality::ULTRA, false)}}};
+    struct Fault {
+      const char* what;
+      size_t arm;
+      const char* from;
+      const char* to;
+      bool pair = false;
+    };
+    constexpr const char* STORED = "RTXDI_StoreDIReservoir(reservoir, DiReservoirParameters(), id.xy, DI_SHADE_ARRAY);";
+    constexpr std::array<Fault, 10> FAULTS = {{
+        {"blocked light stays in the memory", 0, "arrives, drops);", "arrives, false);"},
+        {"its count goes with it", 0, STORED, "reservoir.M = 0; RTXDI_StoreDIReservoir(reservoir, DiReservoirParameters(), id.xy, DI_SHADE_ARRAY);"},
+        {"a new answer keeps an age", 0, STORED, "reservoir.age = 1u; RTXDI_StoreDIReservoir(reservoir, DiReservoirParameters(), id.xy, DI_SHADE_ARRAY);"},
+        {"an answer of 5 frames taken", 0, "di_settings.shadingParams.finalVisibilityMaxAge;", "di_settings.shadingParams.finalVisibilityMaxAge + 1u;"},
+        {"one from 16 pixels off taken", 0, "di_settings.shadingParams.finalVisibilityMaxDistance;", "di_settings.shadingParams.finalVisibilityMaxDistance + 0.01f;"},
+        {"stored into the last trace's array", 0, STORED, "RTXDI_StoreDIReservoir(reservoir, DiReservoirParameters(), id.xy, di_last_array);"},
+        {"no answer kept", 0, "if (keeps) {", "if (false) {"},
+        {"light thrown out by the answers' switch", 2, "di_settings.temporalResamplingParams.enableVisibilityShortcut != 0u;", "keeps;"},
+        {"stored by a set that reads none", 4, "if (keeps || drops) {", "if (true) {"},
+        {"a kept answer's light told to NRD as today's", 0, "if (kept_answer) {", "if (false) {", true},
+    }};
+    bool part41 = true;
+    for (const Shader& build : {shipped[3], Shader{.file = L"rt_di_shade.hlsl", .defines = {L"PATH_DI", L"DI_PAIR"}}}) {
+      const char* const name = pair_build(build) ? "in two parts" : "whole";
+      // Every pick's light without its ray, and which of them the ray sees: what this build does without either switch.
+      Shaded whole_light;
+      Shaded with_ray;
+      CHECK(shade_with(with_mutant(build, L"rt_di_shade.hlsl", "(RAB_GetConservativeVisibility(surface, light_sample) ? 1.f : 0.f)", "1.f"), standard, false, &whole_light));
+      CHECK(shade_with(build, standard, false, &with_ray));
+      std::vector<uint8_t> ray_sees(PICTURE);
+      for (size_t pixel = 0; pixel < PICTURE; ++pixel) ray_sees[pixel] = (half(with_ray.textures[0], pixel * 4) > 0.0) ? 1 : 0;
+      for (size_t arm = 0; arm < arms.size(); ++arm) {
+        Shaded found;
+        CHECK(shade_with(build, arms[arm].preset, arm == 0, &found));
+        const Unlike unlike = against_the_rule(found, arms[arm].preset, whole_light, ray_sees);
+        const bool met = unlike.seen > 100000 && unlike.blocked > 100000 && (!arms[arm].preset.reuse_final_ray || (unlike.kept > 100000 && unlike.kept_dark > 100000));
+        const bool passed = unlike.Right() && met;
+        part41 = part41 && passed;
+        std::printf("%s 41 the light %s, %s: %s; new rays %zu seen, %zu blocked; answers kept %zu seen, %zu blocked\n", passed ? "PASS" : "FAIL", name, arms[arm].name,
+                    told(unlike).c_str(), unlike.seen, unlike.blocked, unlike.kept, unlike.kept_dark);
+      }
+      for (const Fault& fault : FAULTS) {
+        if (fault.pair != pair_build(build)) continue;
+        Shaded found;
+        CHECK(shade_with(with_mutant(build, L"rt_di_shade.hlsl", fault.from, fault.to), arms[fault.arm].preset, true, &found));
+        const Unlike unlike = against_the_rule(found, arms[fault.arm].preset, whole_light, ray_sees);
+        part41 = part41 && !unlike.Right();
+        std::printf("%s 41 mutant (%s; %s; must be off): %s\n", unlike.Right() ? "FAIL" : "PASS", fault.what, arms[fault.arm].name, told(unlike).c_str());
+      }
+    }
+
+    // Three frames of Standard, then one of Medium, over the open floor: the pixels without light. The host begins the history anew there;
+    // CONTROL: it does not, and Medium takes the answers that Standard never stored for "blocked".
+    scene_tlas = floor_scene.tlas.Get();
+    fill(last_positions_texture.Get(), positions.data(), 16);
+    for (uint32_t light = 0; light < LIGHTS; ++light) {
+      previous[light >> 2] = (previous[light >> 2] & ~(0xFFu << ((light & 3) * 8))) | (light << ((light & 3) * 8));
+    }
+    keep_lights();
+    const auto dark_after_change = [&](bool history, size_t* dark) {
+      for (uint32_t frame = 0; frame < 4; ++frame) {
+        torch_quality = (frame == 3) ? TorchQuality::MEDIUM : TorchQuality::OWN;
+        if (!run(false, ANSWER_FRAME + 1 + frame, (frame == 0 || (frame == 3 && !history)) ? 0u : DI_HISTORY, &initial, &shaded, &slm, &skin)) return false;
+        if (frame == 0) fill(origin_textures[0].Get(), read_texture(origin_textures[1].Get(), 8).data(), 8);
+        last_array = (last_array + 2) % ARRAYS;
+      }
+      torch_quality = TorchQuality::OWN;
+      last_array = 2;
+      *dark = 0;
+      for (size_t pixel = 0; pixel < PICTURE; ++pixel) *dark += (half(slm, pixel * 4) > 0.0) ? 0 : 1;
+      return true;
+    };
+    size_t dark = 0;
+    size_t dark_control = 0;
+    CHECK(dark_after_change(false, &dark));
+    CHECK(dark_after_change(true, &dark_control));
+    const std::string host = text_of(helper + "rt_d3d12.hpp");
+    const bool host_lines = host.find("if (di_preset.reuse_final_ray && !di_answers_kept_) {\n        di_history = false;\n      }\n") != std::string::npos
+                            && host.find("        di_frame_ = decided.frame;\n        di_answers_kept_ = decided.answers_kept;\n") != std::string::npos
+                            && host.find(".answers_kept = di_preset.reuse_final_ray,\n") != std::string::npos;
+    const bool change = dark == 0 && dark_control > 100000 && host_lines;
+    part41 = part41 && change;
+    std::printf("%s 41 from Standard to Medium over the open floor: %zu pixels without light (must be 0), the host's lines found %d; CONTROL, the history kept: %zu (must be over 100000)\n",
+                change ? "PASS" : "FAIL", dark, host_lines ? 1 : 0, dark_control);
+    failures += part41 ? 0 : 1;
+    previous.fill(0xFFFFFFFFu);
+    listed_last = 0;
+    const std::vector<uint8_t> no_origins(PICTURE * 8);
+    fill(origin_textures[0].Get(), no_origins.data(), 8);
+    fill(origin_textures[1].Get(), no_origins.data(), 8);
+    fill(last_positions_texture.Get(), last_positions.data(), 16);
+    CHECK(execute());
+    staging.clear();
+    if (only == "41") {
+      std::printf(failures == 0 ? "ALL PASSED (parts 0 and 41 alone)\n" : "FAILED (parts 0 and 41 alone)\n");
+      return failures == 0 ? 0 : 1;
+    }
+  }
+
   // 39. NRD's history confidence. Here, before the others, so that TW_RT_DI_ONLY=39 can leave after it; what it changes goes back.
   {
     constexpr uint32_t SIDE = 512;
@@ -1638,8 +1895,7 @@ int main(int argc, char** argv) {
     last_array = 2;
     listed_first = 0;
     listed_last = 0;
-    std::array<char, 8> only = {};
-    if (GetEnvironmentVariableA("TW_RT_DI_ONLY", only.data(), static_cast<DWORD>(only.size())) != 0 && std::string_view(only.data()) == "39") {
+    if (only == "39") {
       std::printf(failures == 0 ? "ALL PASSED (parts 0 and 39 alone)\n" : "FAILED (parts 0 and 39 alone)\n");
       return failures == 0 ? 0 : 1;
     }
@@ -1719,22 +1975,6 @@ int main(int argc, char** argv) {
     previous[light >> 2] = (previous[light >> 2] & ~(0xFFu << ((light & 3) * 8))) | (light << ((light & 3) * 8));
   }
   keep_lights();
-  // A last trace's reservoirs into every array (the temporal pass reads DI_HISTORY_ARRAY's), copied before the upload buffer
-  // goes.
-  const auto load_history = [&](const std::vector<RTXDI_PackedDIReservoir>& history) {
-    ComPtr<ID3D12Resource> history_upload = upload(history.data(), history.size() * sizeof(RTXDI_PackedDIReservoir));
-    std::array<D3D12_RESOURCE_BARRIER, 2> states = {};
-    for (size_t at = 0; at < states.size(); ++at) {
-      states[at] = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-                    .Transition = {.pResource = reservoirs.Get(), .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                                   .StateBefore = (at == 0) ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COPY_DEST,
-                                   .StateAfter = (at == 0) ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_UNORDERED_ACCESS}};
-    }
-    list->ResourceBarrier(1, &states[0]);
-    list->CopyBufferRegion(reservoirs.Get(), 0, history_upload.Get(), 0, history.size() * sizeof(RTXDI_PackedDIReservoir));
-    list->ResourceBarrier(1, &states[1]);
-    return execute();
-  };
   std::vector<RTXDI_PackedDIReservoir> empty_history(size_t{layout.reservoirArrayPitch} * ARRAYS, RTXDI_PackedDIReservoir{});
   for (RTXDI_PackedDIReservoir& reservoir : empty_history) reservoir.mVisibility = 20u << 18;
   const auto mean_slm = [&](uint32_t di_flags, double* mean) {
@@ -1813,7 +2053,6 @@ int main(int argc, char** argv) {
   }
   for (auto& colour : colours) colour = {1.f, 1.f, 1.f, 1.f};
   constexpr uint32_t HISTORY_UV = 0xFFFF0000u;
-  constexpr uint32_t LIGHT_VALID = 0x80000000u;
   std::vector<RTXDI_PackedDIReservoir> translated(size_t{layout.reservoirArrayPitch} * ARRAYS, RTXDI_PackedDIReservoir{});
   for (uint32_t y = 0; y < HEIGHT; ++y) {
     for (uint32_t x = 0; x < WIDTH; ++x) {
@@ -2100,10 +2339,6 @@ int main(int argc, char** argv) {
   const auto probe_shader = [](std::vector<std::wstring> defines) {
     defines.emplace_back(L"PATH_DI");
     return Shader{.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl", .defines = std::move(defines)};
-  };
-  const auto with_mutant = [](Shader shader, const wchar_t* file, const char* from, const char* to) {
-    shader.mutant = {file, from, to};
-    return shader;
   };
   constexpr const wchar_t* BRIDGE = L"rt_rtxdi_bridge.hlsli";
   constexpr const char* REACH_TEST = "if (outside >= reach) return 0.f;";
@@ -3096,9 +3331,12 @@ int main(int argc, char** argv) {
                                       .defines = {L"PATH_DI", L"PROBE_FIRST_SURFACES", L"BLOCK_FRAMES=" + std::to_wstring(arm.block_frames),
                                                   L"FIRST_FRAME=" + std::to_wstring(SETTLE + 1), L"STEP=" + std::to_wstring(STEP)}};
         if (arm.sun) measure_build.defines.emplace_back(L"PROBE_WITH_SUN");
-        const std::array<const Shader*, 9> builds = {&powers_build, &large_mips_shader, &small_mips_shader, &tiles_shader, &cells_build,
-                                                     &first_build,  &shipped[1],        &shipped[2],        &measure_build};
-        std::array<Pass, 9> steps;
+        constexpr size_t MEASURE = 8;
+        std::vector<const Shader*> builds = {&powers_build, &large_mips_shader, &small_mips_shader, &tiles_shader, &cells_build,
+                                             &first_build,  &shipped[1],        &shipped[2],        &measure_build};
+        // The shading, where the next frame reads what it stores.
+        if (TorchPreset(arm.quality, arm.whole_list).reuse_final_ray) builds.push_back(&shipped[3]);
+        std::vector<Pass> steps(builds.size());
         uint32_t slots = 0;
         const ReGIR_Parameters regir = onion(arm.cells, true, &slots);
         const uint32_t elements = regir.commonParams.risBufferOffset + slots;
@@ -3136,9 +3374,9 @@ int main(int argc, char** argv) {
         listed_first = LISTED_ROOM - listed_first;
         listed_last = static_cast<uint32_t>(whole.size());
         write_list(whole, last_place);
-        const std::array<std::array<UINT, 2>, 9> groups = {{POWER_GROUPS[0], POWER_GROUPS[1], POWER_GROUPS[2], POWER_GROUPS[3], {(slots + 63) / 64, 1},
+        const std::array<std::array<UINT, 2>, 10> groups = {{POWER_GROUPS[0], POWER_GROUPS[1], POWER_GROUPS[2], POWER_GROUPS[3], {(slots + 63) / 64, 1},
                                                             {WIDTH / 8, HEIGHT / 8}, {WIDTH / 8, HEIGHT / 8}, {WIDTH / 8, HEIGHT / 8},
-                                                            {((WIDTH / STEP) + 7) / 8, ((HEIGHT / STEP) + 7) / 8}}};
+                                                            {((WIDTH / STEP) + 7) / 8, ((HEIGHT / STEP) + 7) / 8}, {WIDTH / 8, HEIGHT / 8}}};
         bool ran = true;
         for (uint32_t frame = 1; ran && frame <= SETTLE + (BLOCKS * arm.block_frames); ++frame) {
           if (arm.order != List::HELD) {
@@ -3168,7 +3406,7 @@ int main(int argc, char** argv) {
             set_uint(&steps[step], "Paths", "lights_in_bounce", arm.whole_list ? LIGHTS_ALL : 0u);
           }
           for (size_t step = 0; ran && step < steps.size(); ++step) {
-            if (step + 1 < steps.size() || frame > SETTLE) ran = dispatch(&steps[step], groups[step][0], groups[step][1]);
+            if (step != MEASURE || frame > SETTLE) ran = dispatch(&steps[step], groups[step][0], groups[step][1]);
           }
           if (frame == 1) {
             // Every pixel's ray starts where the last trace's did: the first frame's origins in both sets (parity 1 writes set 1).
@@ -3301,6 +3539,33 @@ int main(int argc, char** argv) {
           std::printf("%s 26 Torch Light Quality %s, %u torches from %s: %.5f of the exact sum (standard error %.5f, %.1f of them off), a frame's noise %.3f (the torches' own %.3f)%s\n",
                       passed ? "PASS" : "FAIL", name, cells.lights, whole_list ? from : "the tiles' lists", now.mean, now.error, std::abs(now.mean - 1.0) / now.error, now.noise,
                       own.noise, planted.c_str());
+        }
+      }
+      // Medium and Fast, over the bare floor and among the walls.
+      for (const bool among_walls : {false, true}) {
+        scene_tlas = (among_walls ? walls : floor_scene).tlas.Get();
+        for (const Cells& cells : {Cells{0.5f, 1.7f, 29}, most}) {
+          const bool whole_list = cells.lights > 128;
+          for (const auto& [quality, name, from] : {std::tuple{twattila::dlaa_helper::TorchQuality::MEDIUM, "Medium", "the cells"},
+                                                    std::tuple{twattila::dlaa_helper::TorchQuality::FAST, "Fast", "the power tiles"}}) {
+            const bool fast = quality == twattila::dlaa_helper::TorchQuality::FAST;
+            const Arm arm = {.cells = cells, .whole_list = whole_list, .quality = quality};
+            Chain now;
+            CHECK(chain(powers_shader, arm, &now, shipped[0]));
+            bool passed = among_walls || (fast ? (now.mean > 0.5 && now.mean < 1.2) : (std::abs(now.mean - 1.0) <= 3.0 * now.error && 3.0 * now.error <= 0.005));
+            std::string planted;
+            if (fast && whole_list && !among_walls) {
+              Chain without;
+              CHECK(chain(with_mutant(powers_shader, L"rt_light_pdf.hlsl", TORCH_POWER, " * torch.place.w * torch.place.w * (torch.place.w <= 12.f ? 1.f : 0.f)"), arm, &without,
+                          shipped[0]));
+              passed = passed && now.mean - without.mean > 3.0 * std::hypot(now.error, without.error);
+              planted = std::format("; mutant, torches over 12 m without a power: {:.5f} ({:.5f}; must be darker)", without.mean, without.error);
+            }
+            part26 = part26 && passed;
+            std::printf("%s 26 Torch Light Quality %s %s, %u torches from %s: %.5f of the exact sum (standard error %.5f), a frame's noise %.3f, the reservoirs' M %.3f%s\n",
+                        among_walls ? "TOLD" : (passed ? "PASS" : "FAIL"), name, among_walls ? "among the walls" : "over the bare floor", cells.lights,
+                        whole_list ? from : "the tiles' lists", now.mean, now.error, now.noise, now.history, planted.c_str());
+          }
         }
       }
       // The sun beside the cells' torches: Ultra's real path in a battle with Torch and Fire Lights "All".

@@ -1,8 +1,9 @@
-// Bar A-0, the filled block: rt_di_settings.hpp's MakeDiParameters read back word by word, as the shader reads b4, for five sets
+// Bar A-0, the filled block: rt_di_settings.hpp's MakeDiParameters read back word by word, as the shader reads b4, for six sets
 // x three history forms x the test switches. The expected words stand at their offsets in NVIDIA's block
 // (Rtxdi/DI/ReSTIRDIParameters.h), not by its field names, so a value in a wrong field is seen. The torches' set with the form
 // in use is written out in numbers: what the passes run today (rt_rtxdi_bridge.hlsli, rt_di_initial.hlsli, rt_di_surface.hlsli).
-// Torch Light Quality's sets too (TorchPreset). Must be caught: 20 frames in form R, the torches' boost in Unbiased, a test switch that is not looked at. No card.
+// Torch Light Quality's sets too (TorchPreset). Must be caught: 20 frames in form R, the torches' boost in Unbiased, a test switch that is
+// not looked at, and in Fast and Medium each field that makes them so, taken from the set beside it. No card.
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -37,8 +38,8 @@ constexpr DiFrame FRAME = {
 uint32_t Word(float value) { return std::bit_cast<uint32_t>(value); }
 
 Block Expected(const DiPreset& preset, const DiHistoryForm& form, uint32_t test_flags) {
-  // RENODX_TW_DI_TEST's two bits -> RTXDI_BIAS_CORRECTION_*; every set asks last frame's pixel with a ray.
-  constexpr std::array<uint32_t, 4> TESTED = {3, 1, 2, 0};
+  // RENODX_TW_DI_TEST's two bits -> RTXDI_BIAS_CORRECTION_*; 0: the set's own.
+  constexpr std::array<uint32_t, 4> TESTED = {0, 1, 2, 0};
   const uint32_t mode = (test_flags / 2) % 4;
   const bool no_neighbours = (test_flags & 16) != 0;
   const bool filter = (test_flags & 128) == 0 && preset.flicker_filter != 0.f;
@@ -53,7 +54,7 @@ Block Expected(const DiPreset& preset, const DiHistoryForm& form, uint32_t test_
   words[INITIAL + 7] = preset.first_pick_ray;
   words[INITIAL + 8] = preset.sky_by_importance;
   words[TEMPORAL + 0] = form.frames;
-  words[TEMPORAL + 1] = TESTED[mode];
+  words[TEMPORAL + 1] = mode == 0 ? static_cast<uint32_t>(preset.history_test) : TESTED[mode];
   words[TEMPORAL + 2] = Word(form.depth_threshold);
   words[TEMPORAL + 3] = Word(form.normal_threshold);
   words[TEMPORAL + 4] = preset.skip_fresh_history_ray;
@@ -106,7 +107,8 @@ struct NamedForm {
 }  // namespace
 
 int main() {
-  const std::array<NamedSet, 5> sets = {{{"TORCHES_ONLY", TORCHES_ONLY},
+  const std::array<NamedSet, 6> sets = {{{"TORCHES_ONLY", TORCHES_ONLY},
+                                         {"FULLSAMPLE_FAST", FULLSAMPLE_FAST},
                                          {"FULLSAMPLE_UNBIASED", FULLSAMPLE_UNBIASED},
                                          {"FULLSAMPLE_MEDIUM", FULLSAMPLE_MEDIUM},
                                          {"FULLSAMPLE_ULTRA", FULLSAMPLE_ULTRA},
@@ -147,32 +149,72 @@ int main() {
   const std::string places = Differences(today, MakeDiParameters(TORCHES_ONLY, HISTORY_R, 0, FRAME), &count);
   judge(count == 0, std::format("TORCHES_ONLY with R is what the passes run today: {} words differ{}", count, places));
 
-  // Torch Light Quality's sets, in numbers: what differs from today's words. A number that is no set's is the torches' own.
-  // Unbiased never takes the cells.
+  // Torch Light Quality's sets, in numbers: what differs from today's words. A number that is no set's is the torches' own. pick: RTXDI's
+  // 0 even, 1 the power tiles, 2 the cells (Unbiased never takes them). Tests: 0 none, 1 surfaces, 3 a ray. keeps: blocked light thrown
+  // out and the final ray's answer kept.
   struct Quality {
     uint32_t number;
     bool from_cells;
     uint32_t tries;
+    uint32_t pick;
+    uint32_t history_test;
     uint32_t neighbours;
     uint32_t boost;
+    uint32_t neighbour_test;
+    float filter;
+    bool keeps;
     bool own;
   };
-  for (const Quality& quality : {Quality{0, false, 8, 2, 8, true}, Quality{0, true, 8, 2, 8, true}, Quality{1, true, 8, 2, 8, true}, Quality{7, false, 8, 2, 8, true},
-                                 Quality{3, false, 8, 2, 8, false}, Quality{3, true, 8, 2, 8, false}, Quality{4, false, 16, 4, 16, false}, Quality{4, true, 16, 4, 16, false}}) {
+  const auto told = [&](const Quality& quality) {
     Block words = today;
     words[INITIAL + 0] = quality.tries;
-    words[INITIAL + 6] = ((quality.from_cells && quality.number != 3) ? 2 : 0);
+    words[INITIAL + 6] = quality.pick;
+    words[TEMPORAL + 1] = quality.history_test;
+    words[TEMPORAL + 4] = words[SHADING + 1] = quality.keeps;
+    words[FILTER + 0] = quality.filter != 0.f;
+    words[FILTER + 1] = Word(quality.filter);
     words[SPATIAL + 0] = quality.neighbours;
     words[SPATIAL + 1] = quality.boost;
-    if (!quality.own) words[FILTER + 0] = words[FILTER + 1] = words[SPATIAL + 6] = 0;
+    words[SPATIAL + 3] = quality.neighbour_test;
+    if (!quality.own) words[SPATIAL + 6] = 0;
+    return words;
+  };
+  constexpr Quality FAST = {1, true, 4, 1, 0, 2, 2, 0, 0.2f, true, false};
+  constexpr Quality MEDIUM = {2, true, 8, 2, 3, 2, 8, 1, 0.2f, true, false};
+  for (const Quality& quality : {Quality{0, false, 8, 0, 3, 2, 8, 3, 0.2f, false, true}, Quality{0, true, 8, 2, 3, 2, 8, 3, 0.2f, false, true},
+                                 Quality{7, false, 8, 0, 3, 2, 8, 3, 0.2f, false, true}, Quality{1, false, 4, 0, 0, 2, 2, 0, 0.2f, true, false}, FAST,
+                                 Quality{2, false, 8, 0, 3, 2, 8, 1, 0.2f, true, false}, MEDIUM, Quality{3, false, 8, 0, 3, 2, 8, 3, 0.f, false, false},
+                                 Quality{3, true, 8, 0, 3, 2, 8, 3, 0.f, false, false}, Quality{4, false, 16, 0, 3, 4, 16, 3, 0.f, false, false},
+                                 Quality{4, true, 16, 2, 3, 4, 16, 3, 0.f, false, false}}) {
+    const Block words = told(quality);
     DiPreset preset = TorchPreset(static_cast<TorchQuality>(quality.number), quality.from_cells);
     const std::string differ = Differences(words, MakeDiParameters(preset, HISTORY_R, 0, FRAME), &count);
     judge(count == 0, std::format("Torch Light Quality {} from {}: {} words differ{}", quality.number, quality.from_cells ? "the whole list" : "a tile's list", count, differ));
+    judge(preset.drop_blocked_light == quality.keeps && preset.change_for_denoiser == (quality.number != 1),
+          std::format("Torch Light Quality {}: blocked light thrown out {}, its changes told to NRD {}", quality.number, preset.drop_blocked_light, preset.change_for_denoiser));
     if (!quality.own) {
-      preset.flicker_filter = TORCHES_ONLY.flicker_filter;
+      preset.flicker_filter = quality.filter == 0.f ? TORCHES_ONLY.flicker_filter : 0.f;
       Differences(words, MakeDiParameters(preset, HISTORY_R, 0, FRAME), &count);
-      judge(count == 2, std::format("planted, its flicker filter left on: {} words", count));
+      judge(count == 2, std::format("planted, its flicker filter the other way: {} words", count));
     }
+  }
+  struct Fault {
+    const char* what;
+    const Quality& quality;
+    void (*plant)(DiPreset*);
+  };
+  for (const Fault& fault : {Fault{"Medium with a new final ray always", MEDIUM, [](DiPreset* preset) { preset->reuse_final_ray = false; }},
+                             Fault{"Medium that keeps blocked light", MEDIUM, [](DiPreset* preset) { preset->skip_fresh_history_ray = false; }},
+                             Fault{"Medium's neighbours with a ray", MEDIUM, [](DiPreset* preset) { preset->neighbour_test = ReuseTest::RAY; }},
+                             Fault{"Fast's last frame with a ray", FAST, [](DiPreset* preset) { preset->history_test = ReuseTest::RAY; }},
+                             Fault{"Fast's neighbours with Medium's test", FAST, [](DiPreset* preset) { preset->neighbour_test = ReuseTest::SURFACE; }},
+                             Fault{"Fast with 8 tries", FAST, [](DiPreset* preset) { preset->torch_tries = 8; }},
+                             Fault{"Fast from the cells", FAST, [](DiPreset* preset) { preset->torch_pick = TorchPick::CELLS; }},
+                             Fault{"Fast with Medium's boost", FAST, [](DiPreset* preset) { preset->boost_neighbours = 8; }}}) {
+    DiPreset preset = TorchPreset(static_cast<TorchQuality>(fault.quality.number), true);
+    fault.plant(&preset);
+    Differences(told(fault.quality), MakeDiParameters(preset, HISTORY_R, 0, FRAME), &count);
+    judge(count == 1, std::format("planted, {}: {} word", fault.what, count));
   }
 
   // Planted, each in one word (the torches' boost follows the frames: two).

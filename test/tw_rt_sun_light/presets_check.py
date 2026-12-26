@@ -5,9 +5,10 @@
 # library's defaults, then the assignments of the preset's case in their order, then FullSample's rounding (or, for RTXPT's
 # IntroSample, its settings struct on top). RTXPT is read with the library it is built with, not with FullSample's newer one.
 # A field of the library's parameters that DiPreset does not hold and that is not listed below as no value of a set fails too.
-# TORCHES_ONLY: Unbiased but for its five fields, each from where it says. The history forms: FullSample's and RTX Remix's text.
+# Fast alone draws half of the pixels a frame, which DiPreset has no field for: left out, as FULLSAMPLE_FAST says; a second preset
+# that did would fail here. TORCHES_ONLY: Unbiased but for its five fields, each from where it says. The history forms: FullSample's and RTX Remix's text.
 # rt_di_settings.hpp's bits: the shaders' own (rt_di_surface.hlsli).
-# Must fail: one field of Unbiased taken from Medium, for every field they differ in; each field of DiPreset in turn unknown;
+# Must fail: one field of Unbiased taken from Medium, and one of Medium from Fast, for every field they differ in; each field of DiPreset in turn unknown;
 # each field of a form from the form beside it.
 # python -I presets_check.py <FullSample folder> <RTXDI-Library folder> <RTXPT folder> <RTXPT's RTXDI-Library folder, a git clone>
 #   <dxvk-remix folder>
@@ -95,6 +96,7 @@ def full_sample(sample, library, preset):
     text = (sample / "Source/UserInterface.cpp").read_text()
     values = library_defaults(library)
     body = re.search(r"case QualityPreset::" + preset + r":(.*?)\n\s*break;", text, re.S).group(1)
+    assert re.search(r"\benableCheckerboardSampling = (\w+);", body).group(1) == ("true" if preset == "Fast" else "false")
     parts = {"initialSamplingParams": "initial", "temporalResamplingParams": "temporal", "boilingFilter": "boiling",
              "spatialResamplingParams": "spatial", "shadingParams": "shading", "neeLocalLightSampling": "nee"}
     known = {}
@@ -203,7 +205,8 @@ sample, library, rtxpt, rtxpt_library, remix = (Path(argument) for argument in s
 pinned = subprocess.run(["git", "-C", str(rtxpt), "ls-tree", "HEAD", "External/Rtxdi"], capture_output=True, text=True, check=True).stdout.split()[2]
 found = subprocess.run(["git", "-C", str(rtxpt_library), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
 assert pinned == found, f"RTXPT is built with RTXDI-Library {pinned}, not {found}"
-nvidia = {"FULLSAMPLE_UNBIASED": full_sample(sample, library, "Unbiased"), "FULLSAMPLE_MEDIUM": full_sample(sample, library, "Medium"),
+nvidia = {"FULLSAMPLE_UNBIASED": full_sample(sample, library, "Unbiased"), "FULLSAMPLE_FAST": full_sample(sample, library, "Fast"),
+          "FULLSAMPLE_MEDIUM": full_sample(sample, library, "Medium"),
           "FULLSAMPLE_ULTRA": full_sample(sample, library, "Ultra"), "INTRO_STEP_8": intro_sample(rtxpt, rtxpt_library)}
 nvidia["TORCHES_ONLY"] = torches_only(nvidia["FULLSAMPLE_UNBIASED"], nvidia["FULLSAMPLE_MEDIUM"], rtxpt)
 mine = ours()
@@ -237,8 +240,9 @@ held = [field for field in library_fields(library) if field in OURS.values()]
 missed = [field for field in held if unknown(library_fields(library), set(OURS.values()) - {field}) != [field]]
 print(f"{'FAIL' if missed or not held else 'ok'} planted: a library field DiPreset does not hold, caught {len(held) - len(missed)} of {len(held)}")
 failures += missed
-unbiased, medium = mine["FULLSAMPLE_UNBIASED"], mine["FULLSAMPLE_MEDIUM"]
-planted = [field for field in OURS if unbiased[field] != medium[field]]
-caught = [field for field in planted if differences({**unbiased, field: medium[field]}, nvidia["FULLSAMPLE_UNBIASED"])]
-print(f"{'ok' if planted and caught == planted else 'FAIL'} planted: one field of Unbiased from Medium, caught {len(caught)} of {len(planted)} ({', '.join(planted)})")
-sys.exit(1 if failures or not planted or caught != planted else 0)
+for name, beside in (("FULLSAMPLE_UNBIASED", "FULLSAMPLE_MEDIUM"), ("FULLSAMPLE_MEDIUM", "FULLSAMPLE_FAST")):
+    planted = [field for field in OURS if mine[name][field] != mine[beside][field]]
+    missed = [field for field in planted if not differences({**mine[name], field: mine[beside][field]}, nvidia[name])]
+    print(f"{'FAIL' if missed or not planted else 'ok'} planted: one field of {name} from {beside}, caught {len(planted) - len(missed)} of {len(planted)} ({', '.join(planted)})")
+    failures += missed if planted else [f"{name}: no field fault"]
+sys.exit(1 if failures else 0)

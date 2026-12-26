@@ -168,7 +168,7 @@ struct Sliders {
   float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;  // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
   float path_short_range = 0.f;    // Short Ray Light Fix: its row in graphics_page.hpp (Global Illumination's)
   float torch_di = 0.f;            // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
-  float torch_quality = 0.f;       // Torch Light Quality (the same hosts' row after it): 0 Standard, 1 Unbiased, 2 Ultra
+  float torch_quality = 0.f;       // Torch Light Quality (the same hosts' row after it): 0 Standard, 1 Fast, 2 Medium, 3 Unbiased, 4 Ultra
   float torch_light = 1.f;         // Torch Light (the same hosts' row after it): 0 Real, 1 Game's Look; a host without the row: the game's
   float torch_brightness = graphics_page::TORCH_BRIGHTNESS_DEFAULT;  // Torch Brightness: its row after that one, percent
   // Path-Traced (ReSTIR PT), the Global Illumination slider's place (graphics_page.hpp ChooseGi), and its three rows.
@@ -447,7 +447,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .path_torch_light = sliders.path_torch_light != 0.f || one_ray,
       .path_short_range = !one_ray && sliders.path_short_range != 0.f && !restir_pt,
       .torch_di = sliders.torch_di != 0.f || unified,
-      .torch_quality = std::array<uint32_t, 3>{0u, 3u, 4u}[std::clamp(static_cast<int>(sliders.torch_quality), 0, 2)],
+      .torch_quality = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.torch_quality), 0, 4)),
 #if defined(RT_LIGHT_LIST)
       .torch_real = torch_real,
       .torch_brightness = std::clamp(sliders.torch_brightness / 100.f, 0.25f, 4.f),

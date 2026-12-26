@@ -12,9 +12,10 @@
 - New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,
   RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
   default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
-- New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Unbiased and
-  Ultra for how many torches each spot tries. For Path-Traced (ReSTIR PT), or Path-Traced Torch Light with Torch Light at Game's Look and
-  Torch and Fire Shadow Lights below All. RT/PT Quality's Ultra takes Ultra. (Not run in game.)
+- New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Fast, Medium,
+  Unbiased and Ultra for how many torches each spot tries. Fast and Medium need fewer rays, but torch light is darker beside shadows and
+  under trees. For Path-Traced (ReSTIR PT), or Path-Traced Torch Light with Torch Light at Game's Look and Torch and Fire Shadow Lights
+  below All. RT/PT Quality's Ultra takes Ultra. (Not run in game.)
 - New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
   on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines

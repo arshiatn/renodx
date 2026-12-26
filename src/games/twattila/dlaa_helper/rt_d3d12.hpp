@@ -24991,7 +24991,10 @@ class RtScene12 {
         if (!di_sun && std::exchange(torch_quality_said_, torch_quality) != torch_quality) {
           slow_report_ += std::format("{}[TW ray tracing] Torch Light Quality {}: {} tries a pixel from {}, {} neighbours, flicker filter {}.",
                                       slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(torch_quality), di_preset.torch_tries,
-                                      (di_preset.torch_pick == TorchPick::CELLS) ? "the cells" : torch_list, di_preset.neighbours, di_preset.flicker_filter);
+                                      (di_preset.torch_pick == TorchPick::CELLS)   ? "the cells"
+                                      : (di_preset.torch_pick == TorchPick::POWER) ? "the power tiles"
+                                                                                   : torch_list,
+                                      di_preset.neighbours, di_preset.flicker_filter);
         }
       }
     }

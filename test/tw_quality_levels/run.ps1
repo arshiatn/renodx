@@ -24,7 +24,7 @@ foreach ($line in '.quality_levels = ATTILA64,',
 
 # N: the mutant's number; Gate: the index in tests.cpp's GATES that has to fail; Edit: the line as it ships unless mutant N runs.
 $mutants = @(
-  # 1's and 26's faults are in tests.cpp's tables; this line is any one of its file.
+  # 1's, 26's, 42's and 43's faults are in tests.cpp; this line is any one of its file.
   @{ N = 1; Gate = 0; File = 'rays_preset.hpp'; What = 'a key misspelt'; Anchor = 'enum QualityLevel : int {'; Edit = 'enum QualityLevel : int {' },
   @{ N = 2; Gate = 2; File = 'graphics_page.hpp'; What = 'Effects at Output Resolution left off'; Anchor = 'if (undoes_low || level == LEVEL_HIGH) {'
      Edit = 'if ((undoes_low || level == LEVEL_HIGH) && tw_level_mutant != 2) {' },
@@ -93,6 +93,13 @@ $mutants = @(
   @{ N = 36; Gate = 3; File = 'graphics_page.hpp'; What = 'the row live at a Low that took nothing'; Anchor = 'inline int CurrentLevel('; Edit = 'inline int CurrentLevel(' },
   @{ N = 37; Gate = 5; File = 'graphics_page.hpp'; What = 'Torch Light Quality live beside real torches'; Anchor = '&& !real && b.rt->light_count != 3.f;'
      Edit = '&& (!real || tw_level_mutant == 37) && b.rt->light_count != 3.f;' },
+  @{ N = 40; Gate = 7; File = 'rt_scene.hpp'; What = 'the row''s numbers from the time it had three steps'
+     Anchor = 'static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.torch_quality), 0, 4))'
+     Edit = '(tw_level_mutant == 40 ? std::array{0u, 3u, 4u}[std::clamp(static_cast<int>(sliders.torch_quality), 0, 2)] : static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.torch_quality), 0, 4)))' },
+  @{ N = 41; Gate = 7; File = 'graphics_page.hpp'; What = 'Fast and Medium by each other''s names'; Anchor = '.labels = {"Standard", "Fast", "Medium", "Unbiased", "Ultra"},'
+     Edit = '.labels = {"Standard", (tw_level_mutant == 41 ? "Medium" : "Fast"), (tw_level_mutant == 41 ? "Fast" : "Medium"), "Unbiased", "Ultra"},' },
+  @{ N = 42; Gate = 0; File = 'rays_preset.hpp'; What = 'Ultra''s torches at a step of the time the row had three'; Anchor = 'struct LevelRow {'; Edit = 'struct LevelRow {' },
+  @{ N = 43; Gate = 7; File = 'rays_preset.hpp'; What = 'the torches'' step not in the saved file'; Anchor = 'struct LevelRow {'; Edit = 'struct LevelRow {' },
   @{ N = 31; Gate = 3; File = 'graphics_page.hpp'; What = 'the places made anew under a held mouse'; Anchor = 'if (!held) {'
      Edit = 'if (!held || tw_level_mutant == 31 || (tw_level_mutant == 32 && std::ranges::find(places, current) == places.end())) {' },
   # 32's edit is mutant 31's line.
