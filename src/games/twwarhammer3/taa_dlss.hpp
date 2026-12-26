@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <string>
@@ -441,8 +442,8 @@ inline bool MakeWholePicture(ID3D11DeviceContext* native, const ComPtr<ID3D11Tex
     *kept = SUCCEEDED(device->CreateShaderResourceView(texture.Get(), &desc, view->ReleaseAndGetAddressOf())) ? texture : nullptr;
     return *kept != nullptr;
   };
-  if (!view_of(flags, DXGI_FORMAT_R8G8B8A8_UNORM, &whole.game_flags, &whole.game_flags_srv)
-      || !view_of(resolved_depth, DXGI_FORMAT_R32_FLOAT, &whole.game_resolved_depth, &whole.game_resolved_depth_srv)) {
+  if (!view_of(flags, DXGI_FORMAT_R8G8B8A8_UNORM, std::addressof(whole.game_flags), std::addressof(whole.game_flags_srv))
+      || !view_of(resolved_depth, DXGI_FORMAT_R32_FLOAT, std::addressof(whole.game_resolved_depth), std::addressof(whole.game_resolved_depth_srv))) {
     return false;
   }
   D3D11_TEXTURE2D_DESC desc = {};

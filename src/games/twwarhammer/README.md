@@ -10,6 +10,8 @@
 - Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
   land's own light showed in them. (Not run in game.)
 - Fixed: **Water Caustics (Experimental)** did nothing on the battle's water. It stays off by default. (Not run in game.)
+- Fixed: **Smoke Shadows**: rain, snow and sparks cast none any more (a blizzard laid dark blotches on the ground). (Not run in
+  game.)
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: objects the game tessellates then
   had no shadow under ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more. (Not run in game.)
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to

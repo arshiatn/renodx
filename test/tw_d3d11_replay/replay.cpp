@@ -1343,11 +1343,11 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
       default: return DXGI_FORMAT_UNKNOWN;
     }
   };
-  OwnTexture(frame, event, "sss.before_foliage", &objects.before_foliage, &objects.before_foliage_srv,
+  OwnTexture(frame, event, "sss.before_foliage", std::addressof(objects.before_foliage), std::addressof(objects.before_foliage_srv),
              depth_read(Find(frame, event, "before", "sss.before_foliage")));
-  OwnTexture(frame, event, "sss.after_foliage", &objects.after_foliage, &objects.after_foliage_srv,
+  OwnTexture(frame, event, "sss.after_foliage", std::addressof(objects.after_foliage), std::addressof(objects.after_foliage_srv),
              depth_read(Find(frame, event, "before", "sss.after_foliage")));
-  OwnTexture(frame, event, "sss.thin", &objects.thin_texture, &objects.thin_srv, DXGI_FORMAT_UNKNOWN);
+  OwnTexture(frame, event, "sss.thin", std::addressof(objects.thin_texture), std::addressof(objects.thin_srv), DXGI_FORMAT_UNKNOWN);
   // Its outputs as they were before the event (Bend leaves the pixels it skips as they were).
   if (runtime.settings.sun_disk > 0.f && !objects.penumbra.uav) {
     sss::internal::MakeTexture(device.Get(), width, height, DXGI_FORMAT_R16_FLOAT, &objects.penumbra.uav, &objects.penumbra.srv);
@@ -2413,7 +2413,7 @@ static Replayed ReplayLights(const Frame& frame, const json& event, Kept* kept) 
     objects.thin_texture.Reset();
     objects.thin_srv.Reset();
   } else if (!objects.thin_texture) {
-    OwnTexture(frame, event, "sss.thin", &objects.thin_texture, &objects.thin_srv, DXGI_FORMAT_UNKNOWN);
+    OwnTexture(frame, event, "sss.thin", std::addressof(objects.thin_texture), std::addressof(objects.thin_srv), DXGI_FORMAT_UNKNOWN);
   }
   own.camera.Reset();
   if (const Copy* copy = Find(frame, event, "before", "sss.lights_camera"); copy != nullptr) {

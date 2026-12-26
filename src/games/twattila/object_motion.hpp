@@ -1161,9 +1161,9 @@ inline bool MakeMotionTargets(const D3D11_TEXTURE2D_DESC& size, uint64_t frame) 
   if ((!has_word && !make_target(DXGI_FORMAT_R32G32_UINT, &objects.motion, &objects.motion_rtv, &objects.motion_srv))
       || (has_in_draw
           && (!make_target(drawn_format, &objects.drawn_motion, &objects.drawn_motion_rtv, &objects.drawn_motion_srv,
-                           (passes ? &objects.drawn_motion_uav : nullptr))
+                           (passes ? std::addressof(objects.drawn_motion_uav) : nullptr))
               || !make_target(depth_format, &objects.drawn_depth, &objects.drawn_depth_rtv, &objects.drawn_depth_srv,
-                              (passes ? &objects.drawn_depth_uav : nullptr))))) {
+                              (passes ? std::addressof(objects.drawn_depth_uav) : nullptr))))) {
     SayFallback(Fallback::TARGETS, "its targets could not be made, no motion for what moves on its own", failure);
     objects.motion.Reset();
     objects.motion_rtv.Reset();
