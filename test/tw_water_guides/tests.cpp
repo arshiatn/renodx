@@ -36,7 +36,7 @@
 //    over it; with one the march's at every roughness (a length or 65504, never 0). 0 texels off.
 //    Over 1000 lengths where the guide is over 0.25 as the march is read: water over such a bed; the armour here mirrors the sky alone.
 // B11 B6 at DLSS 50 %. B11b (12-22) the same with waves of 0.1 and the refraction as it is drawn there, whole, its alpha 1 in the
-//    view's left half and 0 in the right: B16's bar, the bend at alpha 1 >= 2 pixels (median). B12 Faded with a moving camera: B6 with the fade's formula.
+//    view's left half and 0 in the right: B16's bar, the bend at alpha 1 >= 2 pixels (median).
 // B13 rays on armour and the march on water in one pass (through rt_scene's hooks; full and half size): no armour pixel
 //    whose nearest texel is the rays' loses their distance. B14 the game's compute stage is put back.
 // B15 the write into the shared target waits for the helper's reads, and only a pass that marched does.
@@ -96,7 +96,7 @@
 // M31 the fill without the paths' condition (B31), M32 the surfaces' pass with 0 (B32).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame | fog... <weathers.tsv>]   |   tests.exe off
-// time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
+// time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B11, B14, B15, the hooks' B13).
 #define RENODX_TW_TRACED_GI_FORM  // as the 64-bit add-on
 #include <windows.h>
 
@@ -1911,8 +1911,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     const Scene* scene = nullptr;
     const std::vector<float>* shares = nullptr;
     bool bed = true;
-    const std::vector<uint32_t>* motion = nullptr;  // Faded: RG16F
-    std::array<UINT, 4> since = {};                 // left, top, right, bottom
+    std::array<UINT, 4> since = {};  // left, top, right, bottom
     const std::vector<std::array<float, 2>>* places = nullptr;  // the pixel the picture shows the bed of (null: the river's by the form)
     const std::vector<uint8_t>* left_out = nullptr;             // 1: a water pixel not judged
   };
@@ -1924,7 +1923,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
   struct Judgement {
     std::array<size_t, 7> wrong = {};  // the water's normals, roughness, diffuse, specular; other pixels; drawn since; form against game
     size_t water = 0;
-    double least = 1., most = 0., slowest = 1e30, fastest = 0.;
+    double least = 1., most = 0.;
   };
   const auto judge = [&](const Guides& guides, const Expected& expected) {
     const auto normals = Read<uint32_t>(gbuffer[0].Get());
@@ -1987,21 +1986,12 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
           const size_t down = v > 0. ? W : 0;
           return (value(corner) * (1. - u) + value(right) * u) * (1. - v) + (value(corner + down) * (1. - u) + value(right + down) * u) * v;
         };
-        double constant = 0.;
-        if (expected.motion != nullptr) {
-          const uint32_t texel = (*expected.motion)[at];
-          const double moved = std::hypot(Half(static_cast<uint16_t>(texel)), Half(static_cast<uint16_t>(texel >> 16)));
-          row.slowest = std::min(row.slowest, moved);
-          row.fastest = std::max(row.fastest, moved);
-          constant = std::min(moved, 1.);
-        }
         bool diffuse = true;
         bool specular = true;
         for (int k = 0; k < 3; ++k) {
           const double f0 = SpecularAlbedo(reflectance * channel(materials[at], k), reflectance * channel(materials[at], 1), WATER_ROUGHNESS, n_dot_v);
-          const double water_specular = f0 + (5. / 255. - f0) * constant;
           diffuse = diffuse && std::abs(channel(guides.diffuse[at], k) - weight * bed_at([&](size_t texel) { return channel(sun_guides.diffuse[texel], k); })) <= 2. / 255.;
-          specular = specular && std::abs(channel(guides.specular[at], k) - (water_specular + (bed_at([&](size_t texel) { return channel(sun_guides.specular[texel], k); }) - water_specular) * weight)) <= 2. / 255.;
+          specular = specular && std::abs(channel(guides.specular[at], k) - (f0 + (bed_at([&](size_t texel) { return channel(sun_guides.specular[texel], k); }) - f0) * weight)) <= 2. / 255.;
         }
         row.wrong[0] += Dot(normal, given_normal) >= 0.999 ? 0 : 1;
         row.wrong[1] += std::abs(guides.roughness[at] / 255. - (WATER_ROUGHNESS + (bed_at([&](size_t texel) { return sun_guides.roughness[texel] / 255.; }) - WATER_ROUGHNESS) * weight)) <= 2. / 255. ? 0 : 1;
@@ -2015,8 +2005,6 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       all.water += row.water;
       all.least = std::min(all.least, row.least);
       all.most = std::max(all.most, row.most);
-      all.slowest = std::min(all.slowest, row.slowest);
-      all.fastest = std::max(all.fastest, row.fastest);
     }
     return all;
   };
@@ -2586,7 +2574,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
         frame({.settings = settings, .water = (wet ? std::function<void()>() : [&] { fill(full.bed); })});
         const std::string view = wet ? "water in view" : "no water";
         times[view + ", the late guides (Apply)"].push_back(gpu_ms([&] {
-          aa::internal::WriteGuides(context.Get(), {full.pass.views[0].Get(), full.pass.views[1].Get(), full.pass.views[2].Get()}, nullptr, nullptr, depth_view.Get());
+          aa::internal::WriteGuides(context.Get(), {full.pass.views[0].Get(), full.pass.views[1].Get(), full.pass.views[2].Get()}, nullptr, depth_view.Get());
         }));
         if (wet) {
           const std::array<ID3D11Buffer*, 3> buffers = {nullptr, nullptr, lighting.Get()};
@@ -3330,18 +3318,6 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     std::swap(half, wavy);
   }
 
-  // B12: the camera moved 5 cm to the side since the last frame.
-  {
-    auto faded = settings;
-    faded.water_guide = aa::WATER_GUIDE_FADED;
-    frame({.settings = faded, .eye = Add(EYE, RIGHT, 0.05)});
-    frame({.settings = faded});
-    const auto motion = Read<uint32_t>(bridge.motion.texture.Get());
-    const Judgement judged = judge(read_guides(), {.scene = &scene, .motion = &motion});
-    report("B12 Faded with a moving camera", judged, judged.slowest < 0.1 && judged.fastest > 1.,
-           std::format("the water's motion {:.3f} to {:.3f} pixels", judged.slowest, judged.fastest), false);
-  }
-
   // B13: the rays' reflections in the reflection pass, the water left to the march; B15: the write into the shared target.
   {
     auto& rays = twattila::rt_scene::internal::runtime;
@@ -3576,7 +3552,7 @@ int main(int argc, char** argv) {
 #ifdef TW_WATER_GUIDES_HELD
   GuidesTests(argv[3]);
 #else
-  std::printf("SKIPPED B6, B9-B12, B14, B15: this tree has no Settings::late_guides (the held hunks)\n");
+  std::printf("SKIPPED B6, B9-B11, B14, B15: this tree has no Settings::late_guides (the held hunks)\n");
 #endif
   std::printf("WATER GUIDES: %s (%d), peak private %.2f GB\n", failures == 0 ? "ALL PASSED" : "FAILED", failures, tw_test::PrivateGb(true));
 #endif

@@ -1583,7 +1583,7 @@ void GuidesTests(const fs::path& parents_guides) {
       constexpr std::array<float, 4> NONE = {0.25f, 0.25f, 0.25f, 0.25f};
       context->ClearUnorderedAccessViewFloat(texture->uav.Get(), NONE.data());
     }
-    aa::RewriteGuidesFrom(context.Get(), {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()}, nullptr);
+    aa::RewriteGuidesFrom(context.Get(), {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()});
     return Guides{.diffuse = Read<uint32_t>(bridge.diffuse_albedo.uav.Get()), .specular = Read<uint32_t>(bridge.specular_albedo.uav.Get()),
                   .normals = Read<uint64_t>(bridge.normals.uav.Get()), .roughness = Read<uint8_t>(bridge.roughness.uav.Get()),
                   .hit_distance = Read<uint16_t>(bridge.rr_hit_distance.uav.Get())};
@@ -1720,7 +1720,7 @@ void GuidesTests(const fs::path& parents_guides) {
     return std::pair{river > 1000000 && turned_rays >= 10000 && rough == 0 && off <= 0.001 && albedo_off <= 1.01 / 255.,
                      std::format("{} river pixels, {} rays turned up: normal at most {:.5f} off the ray's own, {} not of roughness 0, specular albedo {:.4f}", river, turned_rays, off, rough, albedo_off)};
   };
-  for (const auto& [guide, name] : {std::pair{aa::WATER_GUIDE_NVIDIA, "NVIDIA's"}, std::pair{aa::WATER_GUIDE_CONSTANT, "Constant"}, std::pair{aa::WATER_GUIDE_FADED, "Faded"}}) {
+  for (const auto& [guide, name] : {std::pair{aa::WATER_GUIDE_NVIDIA, "NVIDIA's"}, std::pair{aa::WATER_GUIDE_CONSTANT, "Constant"}}) {
     runtime.settings.water_guide = guide;
     const auto [flat_right, flat_text] = judge_flat(now_guides);
     Bar(flat_right, std::format("F7 water guide {}: {}", name, flat_text));
@@ -1755,7 +1755,7 @@ void GuidesTests(const fs::path& parents_guides) {
       if (away > 1.) depth[at] = static_cast<float>(1. - (1. / away));
     }
     runtime.objects.rr_late_guides = shader;
-    aa::internal::WriteGuides(context.Get(), {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()}, nullptr, nullptr,
+    aa::internal::WriteGuides(context.Get(), {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()}, nullptr,
                               ViewOf(Texture(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, depth.data(), W * 4).Get()).Get());
     const auto albedo = Read<uint32_t>(bridge.diffuse_albedo.uav.Get());
     size_t river = 0, darker = 0;
@@ -2403,7 +2403,7 @@ void RequestTests() {
   constexpr std::array<float, 24> NONE = {};
   runtime.objects.constants = Constants(NONE.data(), sizeof(NONE));
   rt::internal::host.rewrite_guides = [](ID3D11DeviceContext* native) {
-    aa::RewriteGuidesFrom(native, {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()}, nullptr);
+    aa::RewriteGuidesFrom(native, {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()});
   };
   rt::internal::host.guides_written = [] { return true; };
   rt::internal::water_lobe_written = &builds::Written;

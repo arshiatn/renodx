@@ -32,6 +32,24 @@ def least_faults(source):
     return [] if least and float(least[1]) == 100.0 else ["Peak's minimum is not 100"]
 
 
+def water_guide_faults(source):
+    """Attila's Water Ray Reconstruction Guide without Faded: three steps, Water Only still WATER_GUIDE_WATER_ONLY, a saved Faded to NVIDIA before
+    the settings are read."""
+    code = re.sub(r"(?m)^\s*//.*$\n", "", source)
+    row = code[code.index('.key = "WaterRayReconstructionGuide"'):]
+    row = row[:row.index("\n    });")]
+    found = []
+    if '.labels = {"NVIDIA", "Constant", "Water Only"},' not in row or "Faded" in row:
+        found.append("its steps are not NVIDIA, Constant, Water Only")
+    if "value == 2.f ? static_cast<float>(twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY) : value" not in row:
+        found.append("its last step is not WATER_GUIDE_WATER_ONLY")
+    move = code.find('MoveSavedPlaces("WaterRayReconstructionGuide", "WaterGuideRevision", {0.f, 1.f, 0.f, 2.f});')
+    configure = code.index("void ConfigureAddon() {")
+    if not configure < move < code.index("\n}\n", configure) or code.index("\n  ConfigureAddon();") > code.index("settings::Use(DLL_PROCESS_ATTACH"):
+        found.append("a saved Faded is not NVIDIA before the settings are read")
+    return found
+
+
 def peak_faults(source):
     """Warhammer's and II's smoothing is of the game's own half-size particles, a row of the picture: only their size counts here."""
     code = re.sub(r"(?m)^\s*//.*$", "", source)
@@ -84,6 +102,16 @@ def main():
             caught = planted != source and len(faults(planted)[1]) > len(found)
             failed += not caught
             print(f"{'PASS' if caught else 'FAIL'} {addon} CONTROL {old} -> {new or 'nothing'}: {'caught' if caught else 'not caught'}")
+    source = (GAMES / "twattila/addon.cpp").read_text(encoding="utf-8")
+    found = water_guide_faults(source)
+    failed += len(found)
+    print(f"{'FAIL' if found else 'PASS'} twattila: {'; '.join(found) or 'the water guide has three steps, a saved Faded becomes NVIDIA'}")
+    for old, new in (('"Constant", "Water Only"}', '"Constant", "Faded", "Water Only"}'), ("WATER_GUIDE_WATER_ONLY) : value", "WATER_GUIDE_CONSTANT) : value"),
+                     ("{0.f, 1.f, 0.f, 2.f}", "{0.f, 1.f, 1.f, 2.f}"), ("settings::Use(DLL_PROCESS_ATTACH", "")):
+        planted = source.replace(old, new, 1) if new else "settings::Use(DLL_PROCESS_ATTACH);\n" + source
+        caught = planted != source and len(water_guide_faults(planted)) > len(found)
+        failed += not caught
+        print(f"{'PASS' if caught else 'FAIL'} twattila CONTROL {old} -> {new or 'read first'}: {'caught' if caught else 'not caught'}")
     for addon in PEAK_ADDONS:
         source = (GAMES / addon / "addon.cpp").read_text(encoding="utf-8")
         found = peak_faults(source)

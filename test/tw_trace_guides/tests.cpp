@@ -436,7 +436,7 @@ int main(int argc, char** argv) {
   // WriteGuides' guides from the G-buffer as it is now, into the scratch textures.
   const auto reference = [&] {
     Clear(scratch);
-    aa::internal::WriteGuides(context.Get(), {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()}, nullptr, &scratch_uavs);
+    aa::internal::WriteGuides(context.Get(), {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()}, &scratch_uavs);
     return DigestsOf({scratch.textures[0].Get(), scratch.textures[1].Get(), scratch.textures[2].Get(), scratch.textures[3].Get()});
   };
   const auto copy_depth = [&](ID3D11Texture2D* source, ID3D11Texture2D* destination) {

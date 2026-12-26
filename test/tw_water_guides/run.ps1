@@ -42,7 +42,7 @@ $newExe = Join-Path $OutDir 'water_guides.exe'
 $baseExe = Join-Path $OutDir 'water_guides_base.exe'
 if (-not $NoBuild) {
   $held = @(Select-String -LiteralPath (Join-Path $repairRoot 'src\games\twattila\anti_aliasing.hpp') -Pattern 'inline void KeepWaterBed\(').Count
-  if (-not $held) { throw 'anti_aliasing.hpp has no KeepWaterBed: B3, B6, B9-B12, B14, B15 can not run' }
+  if (-not $held) { throw 'anti_aliasing.hpp has no KeepWaterBed: B3, B6, B9-B11, B14, B15 can not run' }
   Build-Test $repairRoot $newExe @('/DTW_WATER_GUIDES_HELD=1')
 }
 if (-not $NoBuild -and -not $Fog) {
