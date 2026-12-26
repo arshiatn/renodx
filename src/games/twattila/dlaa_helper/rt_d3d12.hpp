@@ -27949,8 +27949,8 @@ class RtScene12 {
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints;
   };
 
-  // A recording's file (ReadPlaybackFile; its bytes kept in `data`): its header, its block, its sets' data and its resources
-  // by name (a CHUNK_TEXTURE's or CHUNK_BUFFER's bytes; a CHUNK_TEXTURE_CROP's past its `columns`, which it keeps apart).
+  // A recording's file (ReadPlaybackFile; `data` its bytes, as `view` maps them): its header, its block, its sets' data and its
+  // resources by name (a CHUNK_TEXTURE's or CHUNK_BUFFER's bytes; a CHUNK_TEXTURE_CROP's past its `columns`, which it keeps apart).
   struct PlaybackResource {
     std::string name;
     std::span<const uint8_t> bytes;
@@ -27958,7 +27958,10 @@ class RtScene12 {
     bool buffer = false;   // a CHUNK_BUFFER: a state's pool may have a shared texture's name ("normals")
   };
   struct PlaybackFile {
-    std::vector<uint8_t> data;
+    // Windows' file cache itself, read-only: every play of a recording shares its pages and Windows takes them back when RAM is short
+    // (a copy of the files was up to 4 GB of each play's own).
+    std::unique_ptr<const uint8_t, decltype([](const uint8_t* mapped) { UnmapViewOfFile(mapped); })> view;
+    std::span<const uint8_t> data;
     recording::FileHeader header;
     std::span<const uint8_t> block;
     std::span<const uint8_t> sets;
@@ -27966,69 +27969,52 @@ class RtScene12 {
     std::span<const uint8_t> masks;
     std::vector<PlaybackResource> resources;
   };
-  // `path` read into `file`, its header checked (this format and a bridge version this helper plays). False: `report` says why.
+  // `path` mapped into `file`, its header checked (this format and a bridge version this helper plays). False: `report` says why.
   static bool ReadPlaybackFile(const std::filesystem::path& path, PlaybackFile* file, std::string* report) {
-    std::error_code error;
-    const uint64_t size = std::filesystem::file_size(path, error);
-    try {
-      file->data.resize(error ? 0u : size);
-    } catch (const std::bad_alloc&) {
-      *report = std::format("{} could not be read: no memory for its {} bytes", renodx::utils::path::ToUtf8(path), size);
+    LARGE_INTEGER size = {};
+    DWORD failure = ERROR_SUCCESS;
+    const HANDLE in = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (in == INVALID_HANDLE_VALUE) {
+      failure = GetLastError();
+    } else {
+      GetFileSizeEx(in, &size);
+      const HANDLE mapping = CreateFileMappingW(in, nullptr, PAGE_READONLY, 0, 0, nullptr);
+      if (mapping != nullptr) {
+        file->view.reset(static_cast<const uint8_t*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0)));
+      }
+      if (!file->view) {
+        failure = GetLastError();
+      }
+      // The view alone holds the file from here.
+      if (mapping != nullptr) {
+        CloseHandle(mapping);
+      }
+      CloseHandle(in);
+    }
+    if (!file->view || size.QuadPart < static_cast<LONGLONG>(sizeof(file->header))) {
+      *report = std::format("{} could not be read: {} bytes, error {}", renodx::utils::path::ToUtf8(path), size.QuadPart, failure);
       return false;
     }
-    // In parts of 256 MB or more, each on a thread of its own (one stream read ~1.2 GB/s): the bytes each got, and why it
-    // stopped before its end.
-    constexpr uint64_t PART_BYTES = uint64_t{256} << 20;
-    const auto read_parts = [&](std::vector<uint8_t>* to) {
-      const uint64_t parts = std::max<uint64_t>(to->size() / PART_BYTES, 1);
-      std::vector<std::future<std::pair<uint64_t, DWORD>>> reads;
-      for (uint64_t part = 0; part < parts; ++part) {
-        const uint64_t begin = part * to->size() / parts;
-        const uint64_t bytes = ((part + 1) * to->size() / parts) - begin;
-        reads.push_back(std::async(std::launch::async, [&path, at = to->data() + begin, begin, bytes] {
-          std::pair<uint64_t, DWORD> result = {0, ERROR_SUCCESS};
-          auto& [got, failure] = result;
-          const HANDLE in = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-          if (in == INVALID_HANDLE_VALUE) {
-            failure = GetLastError();
-            return result;
+    file->data = {file->view.get(), static_cast<size_t>(size.QuadPart)};
+    // Read ahead of its use in parts of 256 MB, each on a thread of its own (one stream read ~1.2 GB/s): PrefetchVirtualMemory reads what the
+    // cache lacks in large pieces (a touch alone reads a few pages at a time), then a touch brings each page into this process.
+    constexpr size_t PART_BYTES = size_t{256} << 20;
+    std::vector<std::future<void>> touches;
+    for (size_t begin = 0; begin < file->data.size(); begin += PART_BYTES) {
+      touches.push_back(std::async(std::launch::async, [part = file->data.subspan(begin, std::min(PART_BYTES, file->data.size() - begin))] {
+        constexpr size_t PREFETCH_BYTES = size_t{64} << 20;
+        constexpr size_t PAGE_BYTES = 4096;
+        for (size_t at = 0; at < part.size(); at += PAGE_BYTES) {
+          const uint8_t* const page = part.data() + at;
+          if (at % PREFETCH_BYTES == 0) {
+            WIN32_MEMORY_RANGE_ENTRY ahead = {.VirtualAddress = const_cast<uint8_t*>(page), .NumberOfBytes = std::min(PREFETCH_BYTES, part.size() - at)};
+            PrefetchVirtualMemory(GetCurrentProcess(), 1, &ahead, 0);
           }
-          constexpr uint64_t READ_BYTES = uint64_t{64} << 20;
-          while (got < bytes && failure == ERROR_SUCCESS) {
-            const uint64_t offset = begin + got;
-            OVERLAPPED place = {.Offset = static_cast<DWORD>(offset), .OffsetHigh = static_cast<DWORD>(offset >> 32)};
-            DWORD read = 0;
-            if (!ReadFile(in, at + got, static_cast<DWORD>(std::min(bytes - got, READ_BYTES)), &read, &place)) {
-              failure = GetLastError();
-            }
-            got += read;
-          }
-          CloseHandle(in);
-          return result;
-        }));
-      }
-      std::pair<uint64_t, DWORD> whole = {0, ERROR_SUCCESS};
-      for (auto& part : reads) {
-        const auto [got, failure] = part.get();
-        whole.first += got;
-        if (whole.second == ERROR_SUCCESS) {
-          whole.second = failure;
+          [[maybe_unused]] const uint8_t touched = *static_cast<const volatile uint8_t*>(page);
         }
-      }
-      return whole;
-    };
-    // What Windows could still commit, for the lines of a failed read.
-    const auto free_commit = [] {
-      PERFORMANCE_INFORMATION memory = {.cb = sizeof(memory)};
-      GetPerformanceInfo(&memory, sizeof(memory));
-      return std::format("{:.1f} GB of commit free", static_cast<double>((memory.CommitLimit - memory.CommitTotal) * memory.PageSize) / (1u << 30));
-    };
-    const auto [got, failure] = read_parts(&file->data);
-    if (error || size < sizeof(file->header) || got != size) {
-      *report = std::format("{} could not be read: {}, {} of {} bytes read, error {}; {}", renodx::utils::path::ToUtf8(path),
-                            error ? std::format("its size: error {}", error.value()) : std::string("its size known"), got, file->data.size(), failure, free_commit());
-      return false;
+      }));
     }
+    for (std::future<void>& touch : touches) touch.get();
     std::memcpy(&file->header, file->data.data(), sizeof(file->header));
     if (file->header.magic != recording::MAGIC || !recording::FormatPlayable(file->header.format) || file->header.bridge_version < dlaa_bridge::OLDEST_VERSION
         || file->header.bridge_version > dlaa_bridge::VERSION) {
@@ -28068,23 +28054,8 @@ class RtScene12 {
         file->resources.push_back({.name = std::move(name), .bytes = bytes.subspan(sizeof(columns)), .columns = columns});
       }
     }
-    // Read whole, but its chunks leave it: read again, so the line tells a bad file (the same bytes) from a bad read.
-    std::vector<uint8_t> again;
-    bool read_again = false;
-    try {
-      again.resize(size);
-      read_again = read_parts(&again).first == size;
-    } catch (const std::bad_alloc&) {
-      again.clear();
-    }
-    const auto differs = std::ranges::mismatch(file->data, again).in1;
-    *report = std::format(
-        "{} is truncated: the chunk at byte {} (kind {}, a name of {} bytes, {} bytes) has no room in the {} bytes read (the file has {} now); {}; {}", renodx::utils::path::ToUtf8(path),
-        chunk_at, chunk.kind, chunk.name_bytes, chunk.bytes, size, std::filesystem::file_size(path, error),
-        !read_again                         ? std::string("it could not be read again")
-        : (differs == file->data.end())     ? std::string("a second read gave the same bytes")
-                                            : std::format("a second read differs from byte {} on: the first read was wrong", differs - file->data.begin()),
-        free_commit());
+    *report = std::format("{} is truncated: the chunk at byte {} (kind {}, a name of {} bytes, {} bytes) has no room in its {} bytes", renodx::utils::path::ToUtf8(path),
+                          chunk_at, chunk.kind, chunk.name_bytes, chunk.bytes, file->data.size());
     return false;
   }
   // A file ReadAhead reads for LoadPlayback: its path, its bytes (ReadPlaybackFile's), its report, whether it was read.
