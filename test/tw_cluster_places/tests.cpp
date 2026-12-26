@@ -267,6 +267,7 @@ enum class Fault : uint8_t {
   NEW_SET_FIRST,             // nothing kept free for the known soldiers behind a set without sizes
   GAP_TO_PLANTS,             // a plant in the gap a left-out soldier is too large for
   OWED_LEFT_OUT,             // the draws without a still copy that come behind a swaying one
+  CAPTURES_OWED_NOTHING,     // a plant from triangles leaves nothing for the captures behind it
   // These lose clusters, not the card (TestFullCard).
   GROWTH_IN_ONE_PIECE,  // refused, it gets nothing and lowers the limit
   LIMIT_LOWERED,        // the steps before the refusal kept
@@ -626,8 +627,12 @@ class Model {
     };
     // The clusters from triangles that come behind the soldiers.
     uint64_t built_last = 0;
+    uint64_t built_still = 0;  // of them the plants': they may stand still
     for (const Draw& draw : frame.draws) {
-      if (!by_templates(sets.at(draw.set)) && (draw.still_copy || draw.grass)) built_last += uint64_t{sets.at(draw.set).clusters} * draw.instances;
+      if (by_templates(sets.at(draw.set)) || (!draw.still_copy && !draw.grass)) continue;
+      const uint64_t clusters = uint64_t{sets.at(draw.set).clusters} * draw.instances;
+      built_last += clusters;
+      built_still += draw.still_copy ? clusters : 0;
     }
     const ClusterSum rest = let_in(Turn::REST, 0);
     const auto built_first = static_cast<uint32_t>(std::min<uint64_t>(built_wanted - built_last, rooms.room - rest.clusters));
@@ -682,7 +687,7 @@ class Model {
       bool in = false;
     };
     std::map<uint64_t, Mesh> meshes;
-    std::array<uint64_t, 2> owed_clusters = {count.captured, 0};  // from triangles, the captures' among them; from templates
+    std::array<uint64_t, 2> owed_clusters = {(fault_ == Fault::CAPTURES_OWED_NOTHING) ? 0 : count.captured, 0};  // from triangles, the captures' among them; from templates
     uint64_t owed_blocks = 0;
     uint64_t owed_known_clusters = 0;
     uint64_t owed_known_blocks = 0;
@@ -740,6 +745,7 @@ class Model {
     uint64_t unit_blocks = 0;
     std::optional<uint64_t> others_at_first_unit;
     bool placed_left_out = false;
+    bool built_left_out = false;
     bool new_set_in = false;
     bool soldier_in = false;
     bool built_grass_in = false;
@@ -786,9 +792,8 @@ class Model {
             const uint64_t run_needs = run_clusters + mesh.clusters + promised_clusters + owed_clusters[templated_run ? 1 : 0];
             const uint64_t bytes_kept = ((promised_blocks + owed_blocks) * CLUSTER_BLOCK_BYTES) + (built_need - built_bytes);
             const auto mesh_fits = [&](uint64_t clusters_to_spare, uint64_t bytes_to_spare) {
-              return run_needs + clusters_to_spare <= run_room
-                     && (!templated_run || ((!placed_left_out || fault_ == Fault::GAP_TO_PLANTS)
-                                            && budget.Fits(bytes_used, mesh.blocks * CLUSTER_BLOCK_BYTES, bytes_kept + bytes_to_spare)));
+              return run_needs + clusters_to_spare <= run_room && (!(templated_run ? placed_left_out : built_left_out) || fault_ == Fault::GAP_TO_PLANTS)
+                     && (!templated_run || budget.Fits(bytes_used, mesh.blocks * CLUSTER_BLOCK_BYTES, bytes_kept + bytes_to_spare));
             };
             mesh.asked = true;
             mesh.in = mesh_fits(0, 0);
@@ -839,6 +844,7 @@ class Model {
         if (!draw.still_copy && instances != draw.instances) {
           ++coverage.draws_left_out;
           placed_left_out = placed_left_out || templated_run;
+          built_left_out = built_left_out || !templated_run;
           known_left_out = known_left_out || !templated_run || set.places.settled;
         }
         if (instances == 0) continue;
@@ -864,8 +870,8 @@ class Model {
       if (mesh.draws_in != 0 && by_templates(sets.at(key)) && placed_left_out) {
         machine.findings.push_back({Rule::PLANTS_LAST, std::format("request {}: set {} sways", request_, key)});
       }
-      if (mesh.draws_in != 0 && built_asked < built_wanted && !built_refused) {
-        machine.findings.push_back({Rule::PLANTS_LAST, std::format("request {}: set {} sways, {} of {} clusters from triangles have room", request_, key, built_asked, built_wanted)});
+      if (mesh.draws_in != 0 && built_asked < built_wanted - built_still && !built_refused) {
+        machine.findings.push_back({Rule::PLANTS_LAST, std::format("request {}: set {} sways, {} of {} clusters from triangles have room", request_, key, built_asked, built_wanted - built_still)});
       }
     }
     // The captures behind the draws of their run.
@@ -876,6 +882,10 @@ class Model {
     uint32_t captured = std::min(captures, built_fit - built_compact);
     if (fault_ == Fault::CAPTURES_WITHOUT_LIMIT) captured = std::min(captures, rooms.room - built_compact);
     coverage.captures_left_out += captures - captured;
+    for (const auto& [key, mesh] : meshes) {
+      if (mesh.draws_in == 0 || by_templates(sets.at(key)) || captured == captures) continue;
+      machine.findings.push_back({Rule::PLANTS_LAST, std::format("request {}: set {} sways, {} of {} captures in", request_, key, captured, captures)});
+    }
     if (large_soldier_in && captured != captures && !built_refused && !rest_left_out) {
       machine.findings.push_back({Rule::REST_BEFORE_SOLDIERS, std::format("request {}: soldiers in, {} of {} captures", request_, captured, captures)});
     }
@@ -2070,6 +2080,24 @@ const std::vector<Planted> PLANTED = {
         },
         .met = [](const Model& good) { return good.coverage.draws_left_out != 0; },
     },
+    // The templates refused for the session, 30,000 captures. On paper 57,344 - 30,000 hold 20,000 of soldiers and not the next 10,000; the
+    // plant of 2,000 behind them would fit in the 7,344 that are left.
+    {
+        .name = "S8c the same in the run from triangles",
+        .fault = Fault::GAP_TO_PLANTS,
+        .rule = Rule::PLANTS_LAST,
+        .limit = 128 * ClusterBudget::STEP_BYTES,
+        .scene = [](Model* model) {
+          model->cluster_limit = 57344;
+          model->Send(1, 1000);
+          model->Send(2, 1000);
+          model->Send(3, 100);
+          model->Request({.draws = {{1, 1, true}}, .refuse_templates = true});
+          Repeat(model, 5, {.draws = {{1, 20, true}, {2, 10, true}, {3, 20, false, true}}, .captures = 30000, .ask_and_wait = true});
+        },
+        .met = [](const Model& good) { return good.coverage.captures_left_out == 0 && good.coverage.draws_left_out == 5 && good.coverage.standing_still == 5; },
+        .from_triangles = true,
+    },
     // A 12 GB card's limit: 40,000 of soldiers and 30,000 captures are there, then 20 plants of 10,000 come into view: six have room.
     {
         .name = "S11 the plants' clusters push captures out of the room",
@@ -2090,6 +2118,27 @@ const std::vector<Planted> PLANTED = {
         .met = [](const Model& good) {
           return good.coverage.captures_left_out == 0 && good.coverage.draws_left_out == 0 && good.coverage.swaying == 30 && good.coverage.standing_still == 70;
         },
+    },
+    // The templates refused for the session: 20 plants of 2,000 clusters from triangles in front of 30,000 captures. On paper
+    // 57,344 - 30,000 leave room for 13 plants.
+    {
+        .name = "S11b plants from triangles push captures out of the run",
+        .fault = Fault::CAPTURES_OWED_NOTHING,
+        .rule = Rule::PLANTS_LAST,
+        .limit = 128 * ClusterBudget::STEP_BYTES,
+        .scene = [](Model* model) {
+          model->cluster_limit = 57344;
+          Frame frame = {.captures = 30000, .ask_and_wait = true};
+          for (uint64_t key = 1; key < 21; ++key) {
+            model->Send(key, 100);
+            frame.draws.push_back({.set = key, .instances = 20, .still_copy = true});
+          }
+          model->Send(21, 100);
+          model->Request({.draws = {{21, 1, true}}, .refuse_templates = true});
+          Repeat(model, 5, frame);
+        },
+        .met = [](const Model& good) { return good.coverage.captures_left_out == 0 && good.coverage.standing_still == 5 * 7; },
+        .from_triangles = true,
     },
     // The same limit, 40,000 of soldiers, 30,000 captures and 80,000 of grass that is captured every frame: 61,000 of it have room. On
     // paper: 131,072 - 40,000 - 30,000 = 61,072. With the grass first 11,072 are left for the captures.
