@@ -8564,7 +8564,12 @@ class RtScene12 {
         std::memcpy(slot.paths_data + offsetof(PathConstants, view_projection), call.view.view_projection.data(), sizeof(call.view.view_projection));
         slot.marks.clear();
         RunPair(slot.list.Get(), call, {});
-        pair_alone = SUCCEEDED(slot.list->Close());
+        // One that fails its Close never runs, but the textures it moved say it did, and other denoisers hold some of them too: a new scene (Lost).
+        if (const HRESULT closed = slot.list->Close(); FAILED(closed)) {
+          pair_alone = false;
+          request_failed_ = true;
+          status_ = std::format("Ray tracing: a request failed (0x{:08X})", static_cast<uint32_t>(closed));
+        }
       }
       if (!pair_alone) {
         pair_.waiting_frame = UINT32_MAX;
