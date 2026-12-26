@@ -46,8 +46,8 @@ $shaders = @(
   @{ Name = 'rt_light_surface'; Source = "$twattila\rt_light_surface.cs_5_0.hlsl"; Target = 'cs_5_0' },
   @{ Name = 'rt_di_composite'; Source = "$twattila\rt_di_composite.ps_5_0.hlsl"; Target = 'ps_5_0' },
   @{ Name = 'light_bounce_vs'; Source = "$twattila\light_bounce_vs.vs_5_0.hlsl"; Target = 'vs_5_0' },
-  @{ Name = 'ref_pointlight00'; Source = "$twattila\shaders\pointlight00_0x6426B042.ps_4_0.hlsl"; Target = 'ps_4_0' },
-  @{ Name = 'ref_pointlight01'; Source = "$twattila\shaders\pointlight01_0x90981DA1.ps_4_0.hlsl"; Target = 'ps_4_0' },
+  @{ Name = 'ref_pointlight00'; Source = "$twattila\shaders\pointlight00_0x6426B042.ps_4_1.hlsl"; Target = 'ps_4_1' },
+  @{ Name = 'ref_pointlight01'; Source = "$twattila\shaders\pointlight01_0x90981DA1.ps_4_1.hlsl"; Target = 'ps_4_1' },
   @{ Name = 'di_probe'; Source = "$testRoot\di_probe.hlsl"; Target = 'cs_5_0' },
   @{ Name = 'light_vs'; Source = "$testRoot\light_vs.hlsl"; Target = 'vs_5_0' },
   @{ Name = 'layout_vs'; Source = "$testRoot\layout_vs.hlsl"; Target = 'vs_5_0' },
@@ -85,8 +85,10 @@ $include = [IO.File]::ReadAllText((Join-Path $twattila 'rt_local_lights.hlsli'))
 foreach ($shared in @('rt_light_match.h', 'rt_light_table.h')) {
   $include = $include.Replace("#include `"./$shared`"", '#include "' + ($twattila -replace '\\', '/') + "/$shared`"")
 }
-$light = [IO.File]::ReadAllText((Join-Path $twattila 'shaders\pointlight00_0x6426B042.ps_4_0.hlsl'))
-$light = $light.Replace('#include "../render_scale.hlsli"', '#include "' + ($twattila -replace '\\', '/') + '/render_scale.hlsli"')
+$light = [IO.File]::ReadAllText((Join-Path $twattila 'shaders\pointlight00_0x6426B042.ps_4_1.hlsl'))
+foreach ($shared in 'render_scale.hlsli', 'torch_march.hlsli') {
+  $light = $light.Replace("#include `"../$shared`"", '#include "' + ($twattila -replace '\\', '/') + "/$shared`"")
+}
 $lightMutants = @(
   @{ Name = 'place'; What = 'M50 a light matched by its place alone, the code before'
      Anchor = 'bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {'
@@ -114,7 +116,7 @@ foreach ($mutant in $lightMutants) {
   }
   $source = Join-Path $folder 'pointlight00.hlsl'
   [IO.File]::WriteAllText($source, (Edit-Once $light '#include "../rt_local_lights.hlsli"' '#include "./rt_local_lights.hlsli"' $mutant.Name), $utf8)
-  $shaders += @{ Name = "ref_pointlight00_$($mutant.Name)"; Source = $source; Target = 'ps_4_0' }
+  $shaders += @{ Name = "ref_pointlight00_$($mutant.Name)"; Source = $source; Target = 'ps_4_1' }
   $lightList += " X($($mutant.Name), `"$($mutant.What)`")"
 }
 $night = [IO.File]::ReadAllText((Join-Path $testRoot 'night_lights.hlsl'))

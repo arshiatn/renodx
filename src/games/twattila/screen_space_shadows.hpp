@@ -78,11 +78,13 @@ struct Settings {
   // The extended march (sss_bend_extended), each off by default: each occluder as thick as it is wide, `thickness` the
   // least; shadows softer away from their casters by a sun's disk of this many degrees (sss_soft); the sun's share through
   // banners, flags, tents and sails (InstallThin) and, with it, their colour (Coloured Shadows, t50); torch and fire
-  // shadows for this many lights within `light_range` metres of the camera, 0 any (screen_space_lights.hpp).
+  // shadows for this many lights within `light_range` metres of the camera, 0 any (screen_space_lights.hpp), and with
+  // `lights_every` a short one for every other light (torch_march.hlsli).
   bool auto_thickness = false;
   float sun_disk = 0.f;
   float thin_light = 0.f;
   bool coloured = false;
+  bool lights_every = false;
   uint32_t lights = 0;
   float light_range = 0.f;
   // Resolution (Experimental): the sun's march over this share of the render pixels across and down (1 Full; 0.75, 0.5,

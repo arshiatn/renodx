@@ -21,7 +21,8 @@ cbuffer rt_local_lights : register(b9) {
   uint4 rt_light_count;            // x; y the glow (asfloat: torch and fire light in fog and smoke, 0 none); z the tiles' row; w RT_LIGHT_WORDS_*
   float4 rt_light_colours[128];    // rgb; w 1: the light falls off linearly (its shader's), 0 squared
 #if defined(RT_LIGHT_REAL_FORM)
-  float4 rt_light_real;            // x the real torches' brightness, y their radius (as the positions); only with RT_LIGHT_WORDS_REAL
+  float4 rt_light_real;            // x the real torches' brightness, y their radius (as the positions); only with RT_LIGHT_WORDS_REAL;
+                                   // z the short torch shadows' range (as the positions, 0 any), w their units a metre, 0 none (torch_march.hlsli)
 #endif
 };
 
@@ -38,6 +39,8 @@ static const uint RT_LIGHT_WORDS_ALL = 4u;
 #include "./rt_light_table.h"
 ByteAddressBuffer t_rt_light_table : register(t60);
 #endif
+// Attila's eight light shaders without the game's point shadow maps define RT_LIGHT_SHORT_SHADOW (with RT_LIGHT_REAL_FORM): the only ones
+// whose draws take the screen's torch shadows (rt_scene.hpp OnPointLightDraw).
 #if defined(RT_LIGHT_REAL_FORM)
 // The frame's torches are real lights (Torch Light "Real", dlaa_bridge.h RT_LIGHT_REAL), whatever else is bound. Attila's 40 light
 // shaders define RT_LIGHT_REAL_FORM.
@@ -178,6 +181,10 @@ bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {
     }
     const uint index = (tile_row != 0u) ? ((word >> ((slot & 3u) * 8u)) & 0xFFu) : slot;
     if (index >= count) break;
+#if defined(RT_LIGHT_SHORT_SHADOW)
+    // Listed but not marched (sss_lights: past its budget): it has no bits, its own draw makes its shadow.
+    if (rt_light_real.w > 0.f && rt_light_colours[index].w != 0.f) continue;
+#endif
     const float4 listed = rt_light_positions[index];
     const float3 offset = listed.xyz - light.xyz;
     const float distance_squared = dot(offset, offset);

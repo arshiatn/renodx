@@ -42,7 +42,7 @@ struct SssSliders {
   float mirror_edges = 0.f;
   float foliage_light = 0.f;  // Attila's (graphics_page.hpp)
   // Softer Away from the Caster (degrees of the sun's disk), Light Through Banners (the sun's share), Coloured Shadows,
-  // Torch and Fire Shadows (Off, 4, 8, 16, 32 lights) and their range (metres from the camera, 0 any).
+  // Torch and Fire Shadows (Off, 4, 8, 16, 32 lights, All) and their range (metres from the camera, 0 any).
   float distance_softness = 0.f;
   float banner_light = 0.35f;
   float coloured = 1.f;
@@ -104,7 +104,8 @@ inline screen_space_shadows::Settings SssSettings(const SssSliders& sliders) {
       .sun_disk = sliders.distance_softness,
       .thin_light = sliders.banner_light,
       .coloured = (sliders.coloured != 0.f),
-      .lights = std::array<uint32_t, 5>{0u, 4u, 8u, 16u, 32u}[std::clamp(static_cast<int>(sliders.torches), 0, 4)],
+      .lights_every = (sliders.torches >= 5.f),
+      .lights = std::array<uint32_t, 6>{0u, 4u, 8u, 16u, 32u, 32u}[std::clamp(static_cast<int>(sliders.torches), 0, 5)],
       .light_range = sliders.torch_range,
       .resolution = std::array<float, 4>{1.f, 0.75f, 0.5f, 0.25f}[std::clamp(static_cast<int>(sliders.resolution), 0, 3)],
       .precise = (sliders.precise != 0.f),
@@ -337,9 +338,14 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                             .default_value = 0.f,
                                             .label = "Torch and Fire Shadows (Experimental)",
                                             .section = SSS_SECTION,
-                                            .tooltip = "Torches, fires and burning buildings cast shadows of what is on screen, for this many\n"
-                                                       "of the nearest and brightest. More: heavier.",
-                                            .labels = {"Off", "4", "8", "16", "32"},
+                                            .tooltip = (screen_space_lights::EVERY_LIGHT
+                                                            ? "Torches, fires and burning buildings cast shadows of what is on screen, for this many\n"
+                                                              "of the nearest and brightest. More: heavier.\n"
+                                                              "All: every other torch too, with a short shadow."
+                                                            : "Torches, fires and burning buildings cast shadows of what is on screen, for this many\n"
+                                                              "of the nearest and brightest. More: heavier."),
+                                            .labels = (screen_space_lights::EVERY_LIGHT ? std::vector<std::string>{"Off", "4", "8", "16", "32", "All"}
+                                                                                        : std::vector<std::string>{"Off", "4", "8", "16", "32"}),
                                             .is_enabled = sss_enabled,
                                             .is_visible = [] { return screen_space_lights::installed; },
                                         },

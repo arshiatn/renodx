@@ -36,13 +36,21 @@
 // LIGHT_FORMS_LENGTH, light_forms_timed_length and light_forms_culled_length) the pick is sss_lights_reach (each light's
 // cull radius R_j too) and the march R-817's sss_bend_lights* forms; below it, and in games without those forms,
 // sss_lights (Attila's sss_lights_whole: of every light, not of the first 4096) and sss_bend_extended's light mode.
-// Positions one frame late, matched within the hook's 0.25 m. D3D11.
+// Positions one frame late, matched within the hook's 0.25 m. "All" (Settings::lights_every, Attila): every light without bits
+// marches a short shadow in its own draw (torch_march.hlsli), by the last row of b9. D3D11.
 namespace twattila::screen_space_lights {
 
 using Microsoft::WRL::ComPtr;
 
 // The Torch and Fire Shadows row is shown where rt_scene.hpp's InstallPointLights hooks the game's light draws.
 static bool installed = false;
+
+// "All": the step past 32, where the host's light shaders know the short march (Attila's, with the light forms).
+#if __has_include(<embed/sss_bend_lights.h>)
+constexpr bool EVERY_LIGHT = true;
+#else
+constexpr bool EVERY_LIGHT = false;
+#endif
 
 // A frame's light instances: the copy for the GPU here and the one rt_scene.hpp reads back for the rays. Room for 32,768 of
 // 32 bytes: night1's 9,593 drawn twice.
@@ -54,7 +62,7 @@ constexpr UINT MAX_DRAWS = 256;              // sss_lights' records
 constexpr UINT MAX_LIGHTS = 32;              // the mask's bits (sss_lights)
 constexpr UINT MAX_ENTRIES = 1 + (2 * MAX_LIGHTS * 8);  // the dispatch list: its header, two entries each of 8 a light
 constexpr UINT LIST_LIGHTS = 128;            // rt_local_lights.hlsli's b9 arrays (dlaa_bridge.h RT_ALL_LIGHTS)
-constexpr UINT LIGHT_LIST = (LIST_LIGHTS * 2) + 1;      // b9's float4s: positions, count, colours
+constexpr UINT LIGHT_LIST = (LIST_LIGHTS * 2) + 2;      // b9's float4s: positions, count, colours, rt_light_real
 constexpr UINT LIGHT_MASK_SLOT = 42;
 constexpr UINT LIGHT_CONSTANTS_SLOT = 9;
 static bool logged_order = false;
@@ -112,7 +120,8 @@ struct Instances {
 
 // A light draw (rt_scene.hpp's hook, no rays tracing them): its instances copied for the next frame; at the frame's
 // first, this frame's lights from last frame's copies and their lit bits; they and the lights bound for it (t42, b9:
-// rt_scene's UnbindLocalLights after). False: none this frame (nothing bound).
+// rt_scene's UnbindLocalLights after). False: none this frame (nothing bound). With every light marching, b9 is bound in every
+// frame, its list empty where nothing was marched.
 inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances) {
   using screen_space_shadows::internal::ComputeState;
   auto& runtime = screen_space_shadows::internal::runtime;
@@ -235,6 +244,10 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
                      && (lights.mask_uav
                          || screen_space_shadows::internal::MakeTexture(device.Get(), objects.width, objects.height, DXGI_FORMAT_R32_UINT,
                                                                         &lights.mask_uav, &lights.mask_srv));
+    const float units_per_metre = 1.f / dlaa_bridge::bridge.metres_per_unit;
+    const float light_range = runtime.settings.light_range * units_per_metre;
+    // rt_local_lights.hlsli's rt_light_real: w 0 without "All", no short shadow.
+    const std::array<float, 4> every_row = {0.f, 0.f, light_range, (runtime.settings.lights_every ? units_per_metre : 0.f)};
     if (lights.marched) {
       // Pass dump (test only): the march's inputs, its outputs before (and after) and the CPU state the replay sets.
       const pass_dump::Pass dump(native, "sss.lights");
@@ -262,14 +275,17 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
       std::ranges::copy(last_records, draws.begin());
       if (!pass_dump::Bytes("sss.lights_draws", draws.data(), sizeof(draws))) return false;
       native->UpdateSubresource(lights.draws.Get(), 0, nullptr, draws.data(), 0, 0);
+      // No shader writes this row; the list's copy into b9 takes it along.
+      constexpr D3D11_BOX EVERY_ROW = {.left = (internal::LIGHT_LIST - 1) * 16, .top = 0, .front = 0, .right = internal::LIGHT_LIST * 16, .bottom = 1, .back = 1};
+      native->UpdateSubresource(lights.list.Get(), 0, &EVERY_ROW, every_row.data(), 0, 0);
       // The sun's march as it ran this frame (Auto Thickness, the banners' share), with the lights' pick.
       screen_space_shadows::internal::ExtendedSettings settings = objects.uploaded_extended;
       settings.sun_tangent = 0.f;
       settings.coloured = 0.f;
       settings.lights_wanted = std::min(runtime.settings.lights, internal::MAX_LIGHTS);
       settings.light_draws = static_cast<uint32_t>(last_records.size());
-      settings.units_per_metre = 1.f / dlaa_bridge::bridge.metres_per_unit;
-      settings.light_range = runtime.settings.light_range * settings.units_per_metre;
+      settings.units_per_metre = units_per_metre;
+      settings.light_range = light_range;
 #if __has_include(<embed/sss_bend_lights.h>)
       const auto [steps, short_tier] = screen_space_shadows::internal::PickBendForm(objects.uploaded);
       // R-817 L1 (MUST-2, MUST-5): the cull spheres cut the march only where S0c proved the light shaders' inputs,
@@ -348,6 +364,10 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
 #endif
       native->CSSetSamplers(0, 1, objects.border.GetAddressOf());
       native->DispatchIndirect(lights.arguments.Get(), 0);
+    } else if (runtime.settings.lights_every) {
+      std::array<std::array<float, 4>, internal::LIGHT_LIST> constants = {};
+      constants.back() = every_row;
+      native->UpdateSubresource(lights.constants.Get(), 0, nullptr, constants.data(), 0, 0);
     }
   }
 
@@ -367,8 +387,9 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
     records.push_back({bytes, count, instances.stride, instances.position | (instances.colour << 16)});
     bytes += count * instances.stride;
   }
-  if (!lights.marched) return false;
-  native->PSSetShaderResources(internal::LIGHT_MASK_SLOT, 1, lights.mask_srv.GetAddressOf());
+  if (!lights.marched && !runtime.settings.lights_every) return false;
+  ID3D11ShaderResourceView* const mask = (lights.marched ? lights.mask_srv.Get() : nullptr);
+  native->PSSetShaderResources(internal::LIGHT_MASK_SLOT, 1, &mask);
   native->PSSetConstantBuffers(internal::LIGHT_CONSTANTS_SLOT, 1, lights.constants.GetAddressOf());
   return true;
 }

@@ -1,4 +1,4 @@
-// 0xB8F368CF (pointlightlinearfalloff slm lowdef): deferred point lights, instanced (the light's position
+// 0x89FF812E (pointlightsmoothfalloff slm lowdef): deferred point lights, instanced (the light's position
 // and reach per instance: POSITION2, v3). Ray tracing: x the light's traced visibility
 // (twattila/rt_scene.hpp InstallPointLights; rt_local_lights.hlsli).
 // Its temporaries precise and each x * y + z a mad: the game's instructions, bit for bit on WARP
@@ -7,6 +7,7 @@
 #if !defined(RT_NO_LIGHT_LIST)
 #define RT_LIGHT_LIST 1  // Torch and Fire Lights "All"
 #define RT_LIGHT_REAL_FORM 1  // Torch Light "Real"
+#define RT_LIGHT_SHORT_SHADOW 1  // Torch and Fire Shadows "All"
 #endif
 #include "../rt_local_lights.hlsli"
 
@@ -64,6 +65,9 @@ Texture2D<float4> gbuffer_channel_1_sampler : register(t0);
 Texture2D<float4> gbuffer_channel_2_sampler : register(t1);
 Texture2D<float4> gbuffer_channel_3_sampler : register(t2);
 Texture2D<float4> gbuffer_channel_4_sampler : register(t3);
+#if defined(RT_LIGHT_SHORT_SHADOW)
+#include "../torch_march.hlsli"
+#endif
 Texture2D<float4> s_ssao : register(t4);
 
 
@@ -117,6 +121,7 @@ void main(
   const float real_distance = r0.w;
   r0.w = saturate(r0.w / v3.w);
   r0.w = 1 + -r0.w;
+  r0.w = r0.w * r0.w;
   r3.w = cmp(0 < g_hdr_on);
   r5.yz = r3.ww ? float2(0.00400000019,1) : float2(1,273);
   r4.w = dot(r1.xyz, -r4.xyz);
@@ -225,17 +230,20 @@ void main(
   r0.w = 1;
   o0.xyzw = saturate(r5.xxxx * r0.xyzw);
 #if defined(RT_LIGHT_REAL_FORM)
-  const float real_visibility = RtLocalLightVisibility(int2(v0.xy), v3);
+  float real_visibility;
+  const bool real_listed = RtLocalLightTraced(int2(v0.xy), v3, real_visibility);
   if ((rt_light_count.w & RT_LIGHT_WORDS_REAL) != 0u) {
     o0.xyz = 0;
     // Not worked out in the shadow, which is the whole torch where the helper lights it [NV: RTXPT PathTracerNEE.hlsli:211], nor past
     // the reach [NV: Donut lighting.hlsli:106-107].
     if (real_visibility != 0 && real_distance < v3.w) {
       const TwPointLightSurface real_surface = {real_channel_1, real_channel_2, real_channel_3, real_place, TW_POINT_LIGHT_SLM};
-      o0.xyz = RtRealLight(real_surface, camera_position, real_matte, real_shine, true, real_distance, v3, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1)) * RtLocalLightOcclusion(r5.x);
+      o0.xyz = RtRealLight(real_surface, camera_position, real_matte, real_shine, false, real_distance, v3, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1)) * RtLocalLightOcclusion(r5.x);
     }
   }
   o0.xyz *= real_visibility;
+  [branch]
+  if (!real_listed && any(o0.xyz > 0.f)) o0.xyz *= TorchShortShadow(v0.xy, v3.xyz);
 #else
   o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
 #endif

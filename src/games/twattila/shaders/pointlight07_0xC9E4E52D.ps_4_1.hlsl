@@ -7,6 +7,7 @@
 #if !defined(RT_NO_LIGHT_LIST)
 #define RT_LIGHT_LIST 1  // Torch and Fire Lights "All"
 #define RT_LIGHT_REAL_FORM 1  // Torch Light "Real"
+#define RT_LIGHT_SHORT_SHADOW 1  // Torch and Fire Shadows "All"
 #endif
 #include "../rt_local_lights.hlsli"
 
@@ -63,6 +64,9 @@ Texture2D<float4> gbuffer_channel_1_sampler : register(t0);
 Texture2D<float4> gbuffer_channel_2_sampler : register(t1);
 Texture2D<float4> gbuffer_channel_3_sampler : register(t2);
 Texture2D<float4> gbuffer_channel_4_sampler : register(t3);
+#if defined(RT_LIGHT_SHORT_SHADOW)
+#include "../torch_march.hlsli"
+#endif
 
 
 // 3Dmigoto declarations
@@ -132,6 +136,7 @@ void main(
   r0.y = max(0, r1.x);
   r0.x = r0.x * r0.y;
   r0.xyw = v2.xyz * r0.xxx;
+  const float real_facing = r1.x;
   r1.yzw = mad(r1.xxx, float3(0.800000012,0.899999976,0.300000012), float3(0.300000012,0.5,0.300000012));
   r1.yzw = saturate(float3(0.694444418,0.694444418,0.444444448) * r1.yzw);
   r2.w = mad(r1.x, r1.y, 0.300000012);
@@ -158,7 +163,8 @@ void main(
   o0.xyz = saturate(r0.zzz * r0.xyw);
   o0.w = 1;
 #if defined(RT_LIGHT_REAL_FORM)
-  const float real_visibility = RtLocalLightVisibility(int2(v0.xy), v3);
+  float real_visibility;
+  const bool real_listed = RtLocalLightTraced(int2(v0.xy), v3, real_visibility);
   if ((rt_light_count.w & RT_LIGHT_WORDS_REAL) != 0u) {
     o0.xyz = 0;
     // Not worked out in the shadow, which is the whole torch where the helper lights it [NV: RTXPT PathTracerNEE.hlsli:211], nor past
@@ -169,6 +175,9 @@ void main(
     }
   }
   o0.xyz *= real_visibility;
+  // Skin past 90 degrees is lit through itself: no shadow of the surface's own side.
+  [branch]
+  if (!real_listed && real_facing > 0.f && any(o0.xyz > 0.f)) o0.xyz *= TorchShortShadow(v0.xy, v3.xyz);
 #else
   o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
 #endif

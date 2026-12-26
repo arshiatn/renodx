@@ -480,7 +480,10 @@ static void Restore(const Frame& frame, ID3D11Resource* resource, const Copy* co
     initial = Make(*copy);
   }
   Crumb(std::format("setup: restore {}", copy->id));
-  if (initial) {
+  if (initial && copy->kind == "buffer") {
+    // A buffer that has grown since the dump (sss.lights_list's last row) keeps its own bytes past the dump's.
+    context->CopySubresourceRegion(resource, 0, 0, 0, 0, initial.Get(), 0, nullptr);
+  } else if (initial) {
     context->CopyResource(resource, initial.Get());
   } else {
     Upload(resource, *copy);
