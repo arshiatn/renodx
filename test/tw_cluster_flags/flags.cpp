@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <d3d12.h>
+#include <dxgi1_6.h>  // nvapi.h names IDXGISwapChain and does not include it
 
 #include <nvapi.h>
 
