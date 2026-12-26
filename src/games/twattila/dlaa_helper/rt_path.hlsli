@@ -2999,8 +2999,8 @@ void PathTraceTexel(uint2 id) {
     float3 smoke_light = 0.f;
     float smoke = 1.f;
     if (!open_way || (path_flags & PATH_AMBIENT) != 0u) {
-#if defined(GI_RTXDI)
-      const float3 start = THIS_SURFACE_ORIGIN[id].xyz;  // read back, not held across the path (D-2)
+#if defined(GI_RTXDI) && !defined(PATH_REORDER)
+      const float3 start = THIS_SURFACE_ORIGIN[id].xyz;  // read back, not held across the path (D-2); past a reorder it is held (below)
 #else
       const float3 start = origin;
 #endif
