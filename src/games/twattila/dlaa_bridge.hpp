@@ -2991,8 +2991,9 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   internal::ReadRaysWord();
   internal::ReadMemory(false);
   // Which of a new set's pictures Windows put into system memory for want of room, where the card reads them slowly [NV: dxvk-remix a437ee8
-  // rtx_resources.cpp:816-834, by its allocations' own answers; Direct3D 11 has none, so it is asked where they lie]. Once a set: the question
-  // is slow. A removed device calls everything shared memory [MS: IDXGIDevice::QueryResourceResidency].
+  // rtx_resources.cpp:816-834, by its allocations' own answers; Direct3D 11 has none, so it is asked where they lie]. `Evicted` says nothing
+  // of the room: a picture the card has not used yet lies nowhere and is called that on an empty card too. Once a set: the question is slow. A
+  // removed device calls everything shared memory [MS: IDXGIDevice::QueryResourceResidency].
   if (evaluated && std::exchange(bridge.residency_unread, false)) {
     std::vector<ComPtr<IDXGIResource>> pictures;
     std::vector<IUnknown*> asked;
@@ -3011,7 +3012,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
         && SUCCEEDED(bridge.device->GetDeviceRemovedReason())) {
       uint64_t outside = 0;
       for (size_t index = 0; index < places.size(); ++index) {
-        if (places[index] != DXGI_RESIDENCY_FULLY_RESIDENT) {
+        if (places[index] == DXGI_RESIDENCY_RESIDENT_IN_SHARED_MEMORY) {
           outside += bytes[index];
         }
       }

@@ -234,7 +234,9 @@ $mutants = @(
   @{ N = 173; Gate = 22; File = 'graphics_page.hpp'; What = 'a small card told to lower its rows'; Anchor = 'return dlaa_bridge::MemoryShort() && !(ray_traced() && dlaa_bridge::LowMemory());'
      Edit = 'return dlaa_bridge::MemoryShort() && (tw_unified_mutant == 173 || !(ray_traced() && dlaa_bridge::LowMemory()));' },
   @{ N = 174; Gate = 22; File = 'dlaa_bridge.hpp'; What = 'rays off latched'; Anchor = 'bridge.rays_off.store(word.starts_with(RAYS_OFF), std::memory_order_relaxed);'
-     Edit = 'if (tw_unified_mutant != 174 || word.starts_with(RAYS_OFF)) bridge.rays_off.store(word.starts_with(RAYS_OFF), std::memory_order_relaxed);' }
+     Edit = 'if (tw_unified_mutant != 174 || word.starts_with(RAYS_OFF)) bridge.rays_off.store(word.starts_with(RAYS_OFF), std::memory_order_relaxed);' },
+  @{ N = 175; Gate = 22; File = 'dlaa_bridge.hpp'; What = 'a picture the card has not used yet called one without room'; Anchor = 'if (places[index] == DXGI_RESIDENCY_RESIDENT_IN_SHARED_MEMORY) {'
+     Edit = 'if (tw_unified_mutant == 175 ? places[index] != DXGI_RESIDENCY_FULLY_RESIDENT : places[index] == DXGI_RESIDENCY_RESIDENT_IN_SHARED_MEMORY) {' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'
