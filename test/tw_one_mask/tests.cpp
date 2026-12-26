@@ -158,7 +158,7 @@ const std::vector<Fault> FAULTS = {
     {"F3", "SUM", {{"light_bounce_trace.hlsli", "o0.rgb = bounce;", "\n#if defined(LIGHT_BOUNCE_OPEN)\no0.rgb = bounce * o3;\n#else\no0.rgb = bounce;\n#endif\n"}}},  // the bounce x the open share
     {"F5", "OPEN",  // an empty mask: open 1, bounce 0
      {{"light_bounce_trace.hlsli", "o3 = 1.f - covered_sectors", "o3 = 1.f - 0.f * covered_sectors"}, {"light_bounce_trace.hlsli", "o0.rgb = bounce;", "o0.rgb = 0.f;"}}},
-    {"F6", "FLAT", {{"light_bounce_trace.hlsli", "if (dot(front, center_face) < 0.1f) {", "if (false) {"}}},  // far ground hides itself
+    {"F6", "FLAT", {{"light_bounce_trace.hlsli", "if (dot(center_face, front) < 0.1f) {", "if (false) {"}}},  // far ground hides itself
     {"F7", "ALONE", {{"light_bounce_trace.hlsli", "precise const uint covered", "const uint covered"}}},  // each shader rounds its own way
     {"N1", "NRD", {{"light_bounce_trace.hlsli", "o3 = 1.f - covered_sectors", "o3 = 1.f - 0.f * covered_sectors"}}},  // nothing covers beside NRD's light
     {"W29", "PIXEL", {{"light_bounce_apply.hlsli", "kept = float4(t_open.Load(int3(nearest, 0)).xxx, 1.f);", "kept = 0.f;"}}},  // open where no texel fits

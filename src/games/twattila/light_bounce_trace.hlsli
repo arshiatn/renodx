@@ -364,7 +364,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           // occlusion (vk_animated_clusters hbao_calc.comp.glsl:66, hbao_pass.hpp:95). A texel read lies up to half a texel beside the
           // slice's line, on far ground many metres: there the ground's own texels stood over the horizon and single texels went dark.
           // [OURS OP-316: its arc ends at that surface, it is not dropped: what lies under the surface a leaning normal still has covered.]
-          if (dot(front, center_face) < 0.1f) {
+          if (dot(center_face, front) < 0.1f) {
             if (dot(arc_front, view_direction) > dot(side * surface_edge, view_direction)) arc_front = side * surface_edge;
             if (dot(arc_back, view_direction) > dot(side * surface_edge, view_direction)) arc_back = side * surface_edge;
           }
