@@ -407,6 +407,7 @@ class HitTextures {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t version = 0;
+    uint64_t content = 0;  // another number for other bytes, whatever id they come under
   };
 #if __has_include("rt_recorder_build.h")  // as rt_d3d12.hpp's RENODX_RECORDER
   // The player's masks: a recording holds the textures themselves, no add-on sends pages.
@@ -448,6 +449,7 @@ class HitTextures {
       texture.view = put.view;
       texture.now = {.resource = put.texture, .descriptor = entry->second, .first = put.first_mip};
       ++texture.version;
+      texture.content = ++contents_;
       SetRow(put.id);
     }
     WriteRows(list);
@@ -466,7 +468,7 @@ class HitTextures {
     if (id < hit_textures::FIRST_ID || id >= textures_.size()) return {};
     const Texture& texture = textures_[id];
     if (!texture.now.resource || texture.now.first != 0 || texture.load.resource || texture.awaited) return {};
-    return {.resource = texture.now.resource.Get(), .view = texture.view, .width = texture.width, .height = texture.height, .version = texture.version};
+    return {.resource = texture.now.resource.Get(), .view = texture.view, .width = texture.width, .height = texture.height, .version = texture.version, .content = texture.content};
   }
 
   // What is really taken on the card: the heaps whole, so also the room in them that no texture has now.
@@ -651,6 +653,7 @@ class HitTextures {
     bool released = false;
     Stored now;
     uint32_t version = 0;
+    uint64_t content = 0;  // WholeTexture's
     // The one it is to become: its mips from `load.first` on, those `now` holds copied from it where the version is the same.
     Stored load;
     uint32_t load_version = 0;
@@ -1217,6 +1220,7 @@ class HitTextures {
       const bool in_place = at_size && run.whole_update != 0;
       if (in_place) {
         texture.version = run.version;
+        texture.content = ++contents_;
         Transition(&texture.now, D3D12_RESOURCE_STATE_COPY_DEST);
         if (texture.load.resource && texture.load.first == texture.now.first) {
           RetireStored(&texture.load);  // an older change of these bytes that takes more lists: its others do not come any more
@@ -1287,6 +1291,7 @@ class HitTextures {
       }
       texture.now = std::exchange(texture.load, {});
       texture.version = texture.load_version;
+      texture.content = ++contents_;
       if (id < hit_textures::FIRST_ID) {
         probes_wanted_.push_back(id);  // no row: nothing reads it, and it goes again with this list
       } else {
@@ -1824,6 +1829,7 @@ class HitTextures {
   std::deque<uint32_t> free_descriptors_;
   uint32_t next_descriptor_ = 1;  // 0: the empty view (MakeViews)
   uint32_t resident_count_ = 0;
+  uint64_t contents_ = 0;  // the last content's number
   uint32_t short_tops_ = 0;
   uint64_t largest_cut_ = 0;  // the reserve below the budget: the largest new texture a cut can make
   uint64_t budget_ = 0;

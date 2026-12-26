@@ -29,6 +29,9 @@ BUILDS = [
     ("PLACE_NO_BOX", "rt_place", "rt_place.cs_6_5.hlsl", "in_view = NearView(", "in_view = !own_motion && NearView("),
     # key, off: the key's first half alone.
     ("PLACE_HALF_KEY", "rt_place", "rt_place.cs_6_5.hlsl", "return uint2(key ^ (key >> 15), check ^ (check >> 15)) | 1u;", "return uint2(key ^ (key >> 15), 0u) | 1u;"),
+    # holes: a kept solid cut-out with the flag it was drawn with; the table's bit 2 alone for grass.
+    ("PLACE_HOLES_OLD_FLAG", "rt_place", "rt_place.cs_6_5.hlsl", "((blas.x & 32u) == 0u) ? before.y :", "true ? before.y :"),
+    ("PLACE_HOLES_GRASS", "rt_place", "rt_place.cs_6_5.hlsl", "(blas_low & 34u) == 2u", "(blas_low & 2u) != 0u"),
     # off: the "moved" rule deaf to six of its nine cells.
     ("PLACE_MOVED_MISSED", "rt_place", "rt_place.cs_6_5.hlsl", "if (InTable(MovedKey(", "if (x == 1 && InTable(MovedKey("),
     # off: rt_place as it was before the row (BASE).

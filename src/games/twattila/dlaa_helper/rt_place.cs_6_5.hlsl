@@ -50,10 +50,10 @@ ByteAddressBuffer instances_before : register(t0);  // the last dispatch's descs
 Buffer<float4> vertex_positions : register(t7);     // the request's vertices: an instance's rows 0-2 in four texels
 // The records' BLAS addresses (two uints each: 0 not a placed mesh now, bit 0 drawn moving now, bit 1 grass, bit 2 drawn
 // this frame, bit 3 all its instances placed this frame, bit 4 ever drawn moving, bit 5 a solid cut-out, bit 6 drawn in one
-// frame alone so far, bit 7 drawn, its turn rested this frame), then the jobs (two uint4 each: first drawn instance, instances,
-// rows texel, flags; record, with BODIES its first instance's record of the add-on's (BODY_NONE: none), BODY_RIGID_NEW where its mesh
-// was built in this request, and which of body_map's lists by record is this frame's;
-// with RT_HIT_MATERIALS its surface in hit_surfaces (0: none) and its first instance's values, 0).
+// frame alone so far, bit 7 drawn, its turn rested this frame; bits 1 and 5 both: a solid cut-out whose mask cuts nothing
+// away), then the jobs (two uint4 each: first drawn instance, instances, rows texel, flags; record, with BODIES its first
+// instance's record of the add-on's (BODY_NONE: none), BODY_RIGID_NEW where its mesh was built in this request, and which of
+// body_map's lists by record is this frame's; with RT_HIT_MATERIALS its surface in hit_surfaces (0: none) and its first instance's values, 0).
 ByteAddressBuffer table : register(t8);
 RWByteAddressBuffer instances_written : register(u6);  // D3D12_RAYTRACING_INSTANCE_DESC, 64 bytes each
 RWStructuredBuffer<float4> build_rows : register(u7);  // three per record
@@ -98,6 +98,7 @@ static const uint PLACE_GRASS = 4u;    // GRASS_INSTANCE (most rays pass it), ke
 static const uint PLACE_CUT_OUT = 8u;  // with PLACE_FOLIAGE: CUT_OUT_INSTANCE (a fence, a thatched wall: no light through it)
 static const uint PLACE_THIN = 16u;    // cloth: SOLID_INSTANCE, but the rays ask about it (rt_d3d12.hpp RECORDS_ASKED)
 static const uint PLACE_LISTED = 64u;  // dlaa_bridge.h RT_PLACE_LISTED: each once in its list, asked for no other at its place
+static const uint PLACE_NEVER_CUTS = 128u;  // with PLACE_CUT_OUT: its mask is kept everywhere, so it is forced opaque
 // In `sway_flags` beside rt_sway.hlsli's (dlaa_bridge.h RT_ONE_AT_A_PLACE): a kept instance goes where the frame placed another mesh.
 static const uint PLACE_ONE_AT_A_PLACE = 4u;
 // And dlaa_bridge.h RT_SCENE_OWN_MOTION: a kept instance judged by its own mesh's motion and its box.
@@ -328,7 +329,9 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   // InstanceID (the record) and mask (its group; 0 hidden); the frame drawn and the flags; the BLAS (its moving bit
   // cleared).
   const uint flags = INSTANCE_CULL_DISABLE
-                     | (((job.w & PLACE_FOLIAGE) != 0u) ? 0u : ((job.w & PLACE_THIN) != 0u) ? INSTANCE_FORCE_NON_OPAQUE : INSTANCE_FORCE_OPAQUE);
+                     | (((job.w & (PLACE_FOLIAGE | PLACE_NEVER_CUTS)) == PLACE_FOLIAGE) ? 0u
+                        : ((job.w & PLACE_THIN) != 0u)                                  ? INSTANCE_FORCE_NON_OPAQUE
+                                                                                       : INSTANCE_FORCE_OPAQUE);
   const bool hidden = (job.w & PLACE_HIDDEN) != 0u
                       && ((sway_flags & SWAY_CUT) == 0u || SwayTraced(position, view_projection[0], view_projection[1], view_projection[3], sway_range, sway_flags));
   const uint mask = hidden                          ? (((job.w & PLACE_GRASS) != 0u) ? GRASS_STILL_INSTANCE : 0u)
@@ -342,6 +345,9 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   tail = uint4(record | (mask << 24), (frame & FRAME_MASK) | (flags << 24), blas.x & ~0xFFu, blas.y);
   return true;
 }
+
+// By the table's bits.
+bool GrassMesh(uint blas_low) { return (blas_low & 34u) == 2u; }
 
 // A kept instance (the last dispatch's desc `index`): its desc now, its key and what the count pass asks of it (grass, its
 // mesh undrawn, its BLAS's origin in the world); false: not kept.
@@ -362,7 +368,7 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
   if ((before.z | before.w) == 0u || record >= record_count || unseen_frames > recent_frames) return false;
   const uint2 blas = table.Load2(record * 8u);
   const bool own_motion = (sway_flags & PLACE_OWN_MOTION) != 0u;
-  grass = (blas.x & 2u) != 0u;
+  grass = GrassMesh(blas.x);
   if ((blas.x | blas.y) == 0u || (blas.x & 1u) != 0u || (grass && unseen_frames > GRASS_KEPT_FRAMES)
       || (((blas.x & 16u) != 0u || (own_motion && (blas.x & 64u) != 0u)) && unseen_frames > MOVED_KEPT_FRAMES)) {
     return false;
@@ -397,7 +403,10 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
   const uint kept_mask = grass                                                  ? GRASS_INSTANCE
                          : ((blas.x & 32u) != 0u)                                ? CUT_OUT_INSTANCE
                          : ((((before.y >> 24) & INSTANCE_SOLIDS) != 0u) ? SOLID_INSTANCE : LEAF_INSTANCE);
-  tail = uint4(record | (kept_mask << 24), before.y, blas.x & ~0xFFu, blas.y);
+  // A solid cut-out by its mask as it is now: judged or written by the game since it was drawn.
+  const uint opaque = INSTANCE_FORCE_OPAQUE << 24;
+  const uint stamp = ((blas.x & 32u) == 0u) ? before.y : ((before.y & ~opaque) | (((blas.x & 2u) != 0u) ? opaque : 0u));
+  tail = uint4(record | (kept_mask << 24), stamp, blas.x & ~0xFFu, blas.y);
   return true;
 }
 
@@ -559,7 +568,7 @@ void main(uint3 id : SV_DispatchThreadID) {
           if (InTable(ThingKey(cell + int3(corner & 1u, (corner >> 1) & 1u, corner >> 2)))) owner = false;
         }
       }
-      if (owner && MovedByNeighbours() && !grass && ((tail.y >> 24) & INSTANCE_SOLIDS) != 0u
+      if (owner && MovedByNeighbours() && !grass && ((tail.y >> 24) & INSTANCE_SOLIDS) != 0u && (tail.x >> 24) != CUT_OUT_INSTANCE
           && ((frame - tail.y) & FRAME_MASK) <= KEPT_IN_VIEW_FRAMES) {
         const int2 cell = int2(floor(place.xz / MOVED_CELL_METRES));
         [loop]
@@ -630,7 +639,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint2 blas = (mesh < record_count) ? table.Load2(mesh * 8u) : uint2(0u, 0u);
     if ((blas.x | blas.y) != 0u) {
       const float3 stood = asfloat(uint3(instances_before.Load(last * 64u + 12u), instances_before.Load(last * 64u + 28u), instances_before.Load(last * 64u + 44u)));
-      slot_word = SlotWord(PlaceKey(mesh, stood, (blas.x & 2u) != 0u));
+      slot_word = SlotWord(PlaceKey(mesh, stood, GrassMesh(blas.x)));
     }
   }
   if (slot_word != 0u) {

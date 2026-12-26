@@ -20,11 +20,16 @@
 //           all the same, from its own mask. Fault: the third mask's id is not kept (rt_core.hpp KeepMasks), another texture gets it.
 //   grass   the cards through Attila's grass capture (rt_capture_grass_sm4), 32-bit UVs on a mask of 2048: each edge of a sawtooth within
 //           half a texel of its place, all of them together at it. Fault: the capture without RT_CAPTURE_UV_NEAREST (halves cut off).
+//   solid   the cards as solid cut-outs (RT_SOLID_CUT_OUT), every second one placed, SOLID's masks: seven keep every place, one has a hole of
+//           one texel at mip 0 that mip 1 has not, one has none but a border, one many. The helper's log names the seven as opaque and only the
+//           other three are baked [NV: Falcor BasicMaterial.cpp:712]; the picture stays as it was before they were judged; the third one, then
+//           written with holes, is tested again and has them, its twin stays opaque. Fault: a helper whose rt_mask_range reads mip 1.
+//           `solid unjudged` (a recorder's helper): RENODX_TW_TEST_MASK_RANGES=0, none opaque; its last picture's sum is the same one.
 //   CONTROLS  the clamped mask read as wrapped, the kept-below one as kept-above, each red mask by its next channel: each wrong
 //           on more than 2 % of its rays.
 // Cells: gpu, cpu (the baker), moving (the cards captured every frame: no micromaps, their cut-offs by the units' way), below
 // (moving, with cut-offs below 0: a record has a soldier's cut's mark in that bit; fault: a helper whose cutoff_of gives `own`), still (gpu,
-// nothing captured after the first request: a view without soldiers), ramp, rewrite, waiting, grass (all four gpu), hundred (gpu; 100 new masks at
+// nothing captured after the first request: a view without soldiers), ramp, rewrite, waiting, grass, solid (all five gpu), hundred (gpu; 100 new masks at
 // once, behind COLOURS new textures that are no masks: the helper has the smallest mips of all of them from one list [NV: RTX Remix
 // rtx_texture_manager.cpp:1577-1579], the others 32 a list; the frames until they are whole are printed, no bar; fault: DEFINE_KEEP_TOP left out), late (gpu; the textures come LATE_AT frames after the captures: until then every
 // card is solid [NV: RTXPT MaterialsBaker.cpp:1012-1013], the walls and the leaves among them; its fault is a helper whose AlphaPasses leaves the
@@ -125,6 +130,9 @@ struct Mask {
   std::array<float, 4> uv = {0.f, 0.f, 1.f, 1.f};  // the card's first and last corner
   float pattern = 0.f;
   uint32_t period = 0;  // a sawtooth of so many texels (32 at most), 8 codes a texel
+  float low = 0.f;      // the pattern's values are laid between these
+  float high = 1.f;
+  bool one_hole = false;  // the middle texel is 0; two mips, of which the second one's values are all kept
 };
 constexpr std::array<Mask, CARDS> MASKS = {{
     {.name = "BC3, alpha at 0.376", .format = DXGI_FORMAT_BC3_UNORM, .width = 1024, .height = 4096, .channel = 3, .cutoff = 0.376f},
@@ -138,6 +146,21 @@ constexpr std::array<Mask, CARDS> MASKS = {{
     {.name = "BC1 sRGB, its one bit", .format = DXGI_FORMAT_BC1_UNORM_SRGB, .width = 1024, .height = 1024, .channel = 3},
     {.name = "R8 at 0.5, the third's bytes", .width = 512, .height = 512},
 }};
+// Cell solid: which of them never cut, and the third one's twin the last again.
+constexpr std::array<Mask, CARDS> SOLID = {{
+    {.name = "BC3, alpha, no hole", .format = DXGI_FORMAT_BC3_UNORM, .width = 1024, .height = 1024, .channel = 3, .cutoff = 0.376f, .low = 0.45f},
+    {.name = "RGBA8, green below, no hole", .format = DXGI_FORMAT_R8G8B8A8_UNORM, .width = 1024, .height = 1024, .channel = 1, .cutoff = 0.3f, .kept_below = true, .high = 0.25f},
+    {.name = "R8, no hole, then written", .width = 512, .height = 512, .low = 0.6f},
+    {.name = "R8, a hole of one texel", .width = 128, .height = 128, .low = 0.8f, .one_hole = true},
+    {.name = "RGBA8, blue, no hole, border", .format = DXGI_FORMAT_R8G8B8A8_UNORM, .width = 512, .height = 512, .channel = 2, .cutoff = 0.4f, .address_u = BORDER, .address_v = BORDER, .uv = {-0.25f, -0.25f, 1.25f, 1.25f}, .low = 0.5f},
+    {.name = "R8, mirrored, no hole", .width = 512, .height = 256, .cutoff = 0.2f, .address_u = MIRROR, .address_v = MIRROR, .uv = {-1.f, 0.f, 2.f, 2.f}, .low = 0.3f},
+    {.name = "R8, clamped and wrapped, no hole", .width = 256, .height = 512, .address_u = CLAMP, .address_v = WRAP, .uv = {-0.5f, 0.f, 1.5f, 3.f}, .low = 0.6f},
+    {.name = "R8 at 0.5, holes", .width = 512, .height = 512, .pattern = 1.f},
+    {.name = "BC1 sRGB, its one bit, no hole", .format = DXGI_FORMAT_BC1_UNORM_SRGB, .width = 1024, .height = 1024, .channel = 3, .low = 0.6f},
+    {.name = "R8, no hole, the third's bytes", .width = 512, .height = 512, .low = 0.6f},
+}};
+constexpr uint32_t NEVER_CUT = 7;
+constexpr uint32_t SOLID_BAKED = 3;
 // Cell ramp: a sawtooth of PERIOD texels, two of its teeth on each card, a cut-off each.
 constexpr uint32_t PERIOD = 128;
 constexpr std::array<Mask, CARDS> RAMP = [] {
@@ -162,12 +185,13 @@ constexpr std::array<Mask, CARDS> GRASS = [] {
 // A channel's value the texture is made of: blobs of a few sizes with noise on them, another pattern each channel.
 float Wanted(const Mask& mask, uint32_t x, uint32_t y, uint32_t channel) {
   if (mask.period != 0) return static_cast<float>(x % mask.period * 8) / 255.f;
+  if (mask.one_hole && x == mask.width / 2 && y == mask.height / 2) return 0.f;
   const float u = 6.2831853f * static_cast<float>(x) / static_cast<float>(mask.width);
   const float v = 6.2831853f * static_cast<float>(y) / static_cast<float>(mask.height);
   const float phase = (static_cast<float>(channel) * 1.7f) + mask.pattern;
   const uint32_t noise = ((x * 73856093u) ^ (y * 19349663u) ^ ((channel + 1) * 83492791u)) * 2654435761u >> 24;
   const float blobs = (0.28f * std::sin((5.f * u) + phase) * std::cos(4.f * v)) + (0.2f * std::sin((11.f * v) - (9.f * u) + (2.f * phase)));
-  return std::clamp(0.5f + blobs + (((static_cast<float>(noise) / 255.f) - 0.5f) * 0.12f), 0.f, 1.f);
+  return std::lerp(mask.low, mask.high, std::clamp(0.5f + blobs + (((static_cast<float>(noise) / 255.f) - 0.5f) * 0.12f), 0.f, 1.f));
 }
 
 // The texture's bytes, and what they hold in each channel (`held`: a float a texel and channel).
@@ -392,22 +416,26 @@ int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 1 ? arguments[1] : "");
   const bool fault = argc > 2 && std::string_view(arguments[2]) == "fault";
   const bool untold = argc > 2 && std::string_view(arguments[2]) == "untold";
-  constexpr std::array<std::string_view, 13> CELLS = {"gpu", "cpu", "moving", "below", "still", "ramp", "rewrite", "waiting", "grass", "hundred", "late", "start", "idle"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end()) End("mask_rays.exe gpu | cpu | moving | below | still | ramp | rewrite | waiting | grass | hundred | late | start | idle [fault | untold]");
+  const bool unjudged = argc > 2 && std::string_view(arguments[2]) == "unjudged";
+  constexpr std::array<std::string_view, 14> CELLS = {"gpu", "cpu", "moving", "below", "still", "ramp", "rewrite", "waiting", "grass", "hundred", "late", "start", "idle", "solid"};
+  if (std::ranges::find(CELLS, cell) == CELLS.end()) End("mask_rays.exe gpu | cpu | moving | below | still | ramp | rewrite | waiting | grass | hundred | late | start | idle | solid [fault | untold | unjudged]");
   const bool below = cell == "below";
   const bool moving = cell == "moving" || below;
   const bool ramp = cell == "ramp";
-  const bool rewrite = cell == "rewrite";
+  const bool solid = cell == "solid";
+  const bool rewrite = cell == "rewrite" || solid;
   const bool late = cell == "late";
   const bool start = cell == "start" || cell == "idle";
   if (late && fault) End("cell late has no planted fault here: an older helper is its fault");
   if (below && fault) End("cell below has no planted fault here: a helper is its fault, whose cutoff_of gives the game's number as it is");
+  if (solid && fault) End("cell solid has no planted fault here: a helper is its fault, whose rt_mask_range reads mip 1");
+  if (unjudged) SetEnvironmentVariableW(L"RENODX_TW_TEST_MASK_RANGES", L"0");  // the helper's
   const auto wall = [](uint32_t card) { return card % 2 == 0; };  // cell late
   const bool waiting = cell == "waiting";
   const bool grass = cell == "grass";
   const uint32_t bakes_from = waiting ? WAITING_FROM : BAKES_FROM;
   const uint32_t frames = waiting ? WAITING_FRAMES : (rewrite ? REWRITE_FRAMES : FRAMES);
-  std::array<Mask, CARDS> cards = grass ? GRASS : (ramp ? RAMP : MASKS);
+  std::array<Mask, CARDS> cards = grass ? GRASS : (ramp ? RAMP : (solid ? SOLID : MASKS));
   if (below) {
     for (uint32_t card = 0; card < CARDS; ++card) {
       if (!cards[card].kept_below) cards[card].cutoff = (card % 2 == 0) ? -0.25f : -0.f;
@@ -468,11 +496,21 @@ int main(int argc, char** arguments) {
       continue;
     }
     made.push_back(Make(mask));
-    const D3D11_TEXTURE2D_DESC desc = {.Width = mask.width, .Height = mask.height, .MipLevels = 1, .ArraySize = 1, .Format = mask.format,
+    std::vector<uint8_t> halved;  // one_hole's second mip (R8)
+    if (mask.one_hole) {
+      for (uint32_t y = 0; y < mask.height; y += 2) {
+        for (uint32_t x = 0; x < mask.width; x += 2) {
+          const uint8_t* texel = made.back().bytes.data() + (size_t{y} * mask.width) + x;
+          halved.push_back(static_cast<uint8_t>((texel[0] + texel[1] + texel[mask.width] + texel[mask.width + 1]) / 4));
+        }
+      }
+      if (static_cast<float>(std::ranges::min(halved)) / 255.f < mask.cutoff) End("the hole of one texel is in mip 1 too");
+    }
+    const D3D11_TEXTURE2D_DESC desc = {.Width = mask.width, .Height = mask.height, .MipLevels = mask.one_hole ? 2u : 1u, .ArraySize = 1, .Format = mask.format,
                                        .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = made.back().bytes.data(), .SysMemPitch = made.back().pitch};
+    const std::array<D3D11_SUBRESOURCE_DATA, 2> data = {{{.pSysMem = made.back().bytes.data(), .SysMemPitch = made.back().pitch}, {.pSysMem = halved.data(), .SysMemPitch = mask.width / 2}}};
     ComPtr<ID3D11Texture2D> texture;
-    Check(device->CreateTexture2D(&desc, &data, &texture), "a mask");
+    Check(device->CreateTexture2D(&desc, data.data(), &texture), "a mask");
     Check(device->CreateShaderResourceView(texture.Get(), nullptr, views.emplace_back().ReleaseAndGetAddressOf()), "a mask's view");
   }
 
@@ -496,12 +534,12 @@ int main(int argc, char** arguments) {
   captures[CARDS] = {.key = 99, .first_vertex = static_cast<uint32_t>(CARDS) * CARD_TEXELS, .vertex_count = 3, .flags = bridge_api::RT_DYNAMIC};
   for (uint32_t corner = 0; corner < 3; ++corner) vertices[captures[CARDS].first_vertex + corner] = {corner == 1 ? 1.f : 0.f, -10.f, corner == 2 ? 1.f : 0.f, 0.f};
   std::vector<GrassCorner> grass_corners;
-  const auto placed = [waiting](uint32_t card) { return waiting && card % 2 == 0; };
+  const auto placed = [waiting, solid](uint32_t card) { return (waiting || solid) && card % 2 == 0; };
   for (uint32_t card = 0; card < CARDS; ++card) {
     const Mask& mask = cards[card];
     captures[card] = {.key = 100 + card, .first_vertex = card * CARD_TEXELS, .vertex_count = CARD_VERTICES,
                       .flags = bridge_api::RT_FOLIAGE | (moving ? bridge_api::RT_DYNAMIC : 0u) | (placed(card) ? bridge_api::RT_INSTANCED : 0u)
-                               | ((late && wall(card)) ? bridge_api::RT_SOLID_CUT_OUT : 0u),
+                               | ((solid || (late && wall(card))) ? bridge_api::RT_SOLID_CUT_OUT : 0u),
                       .instances = placed(card) ? 1u : 0u};
     uint32_t vertex = card * CARD_TEXELS;
     for (uint32_t row = 0; row < 3; ++row) vertices[vertex + CARD_VERTICES + row][row] = 1.f;
@@ -588,6 +626,7 @@ int main(int argc, char** arguments) {
     if (rewrite && frame == WRITTEN_AT) {
       one_id = writer.Use(views[REWRITTEN].Get()) == writer.Use(views[TWIN].Get());
       cards[REWRITTEN].pattern = 2.f;
+      cards[REWRITTEN].low = 0.f;
       made[REWRITTEN] = Make(cards[REWRITTEN]);
       const auto texture = resource_of(REWRITTEN);
       context->UpdateSubresource(texture.Get(), 0, nullptr, made[REWRITTEN].bytes.data(), made[REWRITTEN].pitch, 0);
@@ -663,23 +702,23 @@ int main(int argc, char** arguments) {
       cutoffs[card] = mask.cutoff;
       sent_masks[card] = masks[card];
     }
+    const bool again = rewrite && frame == CAPTURED_AGAIN_AT;
     const bool undrawn = waiting && frame >= UNDRAWN_AT && frame + 50 < WAITING_FROM;  // the placed ones
     std::vector<uint64_t> drawn_now;
     std::vector<bridge_api::RtPlacement> placements;
     for (uint32_t card = 0; card < CARDS; ++card) {
       if (placed(card) && undrawn) continue;
       drawn_now.push_back(drawn[card]);
-      if (placed(card) && sent) {
+      if (placed(card) && sent && !(again && card == REWRITTEN)) {
         placements.push_back({.key = drawn[card], .first_vertex = captures[card].first_vertex + CARD_VERTICES, .instances = 1});
       }
     }
     if (!late || frame >= LATE_AT) {
       writer.Write(context.Get());
     }
-    const bool again = rewrite && frame == CAPTURED_AGAIN_AT;
     const size_t first_capture = again ? REWRITTEN : ((moving || !sent) ? 0 : (cell == "still" ? captures.size() : CARDS));
     const size_t capture_count = again ? 1 : captures.size() - first_capture;
-    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | (start ? bridge_api::RT_AMBIENT_OCCLUSION : 0u) | bridge_api::RT_DETAILS | (frame >= bakes_from ? bridge_api::RT_MICROMAPS : 0u) | ((cell != "cpu" && !moving) ? bridge_api::RT_GPU_MICROMAPS : 0u) | (waiting ? bridge_api::RT_DRAWN_PLACED : 0u), .kept_frames = waiting ? 100000u : 0u, .frame = frame + 1, .width = WIDTH, .height = HEIGHT,
+    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | (start ? bridge_api::RT_AMBIENT_OCCLUSION : 0u) | bridge_api::RT_DETAILS | (frame >= bakes_from ? bridge_api::RT_MICROMAPS : 0u) | ((cell != "cpu" && !moving) ? bridge_api::RT_GPU_MICROMAPS : 0u) | ((waiting || solid) ? bridge_api::RT_DRAWN_PLACED : 0u), .kept_frames = waiting ? 100000u : 0u, .frame = frame + 1, .width = WIDTH, .height = HEIGHT,
                                                                .captures = std::span<const bridge_api::RtCapture>(captures).subspan(first_capture, capture_count),
                                                                .slices = std::span<const uint32_t>(masks).subspan(first_capture, capture_count), .cutoffs = std::span<const float>(cutoffs).subspan(first_capture, capture_count), .drawn = drawn_now, .view_projection = VIEW_PROJECTION, .placements = placements,
                                                                .di_flags = (untold_cut && !untold) ? bridge_api::RT_DI_RESET : 0u});
@@ -798,11 +837,17 @@ int main(int argc, char** arguments) {
   }
   uint32_t baked = 0;
   uint32_t not_baked = 0;
+  std::vector<std::array<uint32_t, 4>> opaque;  // cell solid: the meshes and triangles the helper named, of how many
   {
     std::array<wchar_t, MAX_PATH> own = {};
     GetModuleFileNameW(nullptr, own.data(), static_cast<DWORD>(own.size()));
     std::ifstream log(std::filesystem::path(own.data()).parent_path() / "renodx-tw-dlaa64.log");
     for (std::string line; std::getline(log, line);) {
+      if (const size_t named = line.find("Solid cut-outs: "); named != std::string::npos) {
+        std::array<uint32_t, 4>& counts = opaque.emplace_back();
+        std::printf("  %s\n", line.c_str() + named);
+        if (std::sscanf(line.c_str() + named, "Solid cut-outs: %u of %u meshes (%u of %u triangles)", &counts[0], &counts[1], &counts[2], &counts[3]) != 4) End("the helper's line of the solid cut-outs");
+      }
       const size_t at = line.find("Leaf micromaps: ");
       uint32_t meshes = 0;
       uint32_t failures = 0;
@@ -812,7 +857,22 @@ int main(int argc, char** arguments) {
       not_baked += failures;
     }
   }
-  bar(moving ? "no bakes" : "micromaps for all cards but the two with two address modes", baked == (moving ? 0u : ((ramp || grass) ? CARDS : CARDS - 2)) && not_baked == 0);
+  if (solid) {
+    constexpr uint32_t TRIANGLES = CARD_VERTICES / 3;
+    // Unjudged: all but the one with two address modes.
+    bar("micromaps for the cut-outs with a hole alone", baked == (unjudged ? CARDS - 1 : SOLID_BAKED) && not_baked == 0);
+    if (unjudged) {
+      bar("none opaque", std::ranges::all_of(opaque, [](const auto& counts) { return counts[0] == 0; }));
+    } else {
+      const auto counts = [](uint32_t meshes) { return std::array<uint32_t, 4>{meshes, CARDS, meshes * TRIANGLES, CARDS * TRIANGLES}; };
+      bar("those without a hole opaque, the written one no longer", !opaque.empty() && std::ranges::find(opaque, counts(NEVER_CUT)) != opaque.end() && opaque.back() == counts(NEVER_CUT - 1));
+    }
+    uint64_t sum = 14695981039346656037u;  // FNV-1a
+    for (const uint8_t value : pictures.back()) sum = (sum ^ value) * 1099511628211u;
+    std::printf("  the last picture's sum: %016llx\n", sum);
+  } else {
+    bar(moving ? "no bakes" : "micromaps for all cards but the two with two address modes", baked == (moving ? 0u : ((ramp || grass) ? CARDS : CARDS - 2)) && not_baked == 0);
+  }
   if (below) {
     // No mask has a value below 0: each of these cards is whole, as the game keeps it.
     for (uint32_t card = 0; card < CARDS; ++card) {
@@ -877,6 +937,9 @@ int main(int argc, char** arguments) {
     rays += judged.rays;
     std::printf("  %-32s %7u rays, %.1f %% lit, %u wrong, %.2f %% within the card's error of the cut-off\n", mask.name, judged.rays, 100. * share(judged.lit, judged), judged.wrong, 100. * share(judged.left_out, judged));
     bar("every ray as the CPU reads the mask", judged.wrong == 0);
+    if (mask.one_hole) {
+      bar("the hole of one texel is there", judged.lit != 0);
+    }
   }
   if (ramp) {
     // Each tooth is kept from its cut-off on: texel i's middle (i + 0.5) holds i / PERIOD.
@@ -902,8 +965,12 @@ int main(int argc, char** arguments) {
     std::printf("  CONTROL %s: %.1f %% wrong\n", what, 100. * share(judged.wrong, judged));
     bar("the control is seen", share(judged.wrong, judged) > CONTROL_WRONG);
   };
-  if (ramp) {
-    control("the ramp at the next card's cut-off", 0, cards[1], made[0].held[3]);
+  if (ramp || solid) {
+    if (ramp) {
+      control("the ramp at the next card's cut-off", 0, cards[1], made[0].held[3]);
+    } else {
+      control("the written one as its twin", REWRITTEN, cards[TWIN], made[TWIN].held[0]);
+    }
     std::printf("%s: %s\n", arguments[1], (failed == 0 ? "PASS" : "FAIL"));
     writer.Reset();
     bridge_api::Shutdown();  // else its helper still has the log the next cell reads

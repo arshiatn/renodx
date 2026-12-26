@@ -163,6 +163,7 @@
 #include "rt_kept_boxes.h"        // dxc -Fh (build.ps1)
 #include "rt_tlas_instances.h"    // dxc -Fh (build.ps1)
 #include "rt_omm_mask.h"          // dxc -Fh (build.ps1)
+#include "rt_mask_range.h"        // dxc -Fh (build.ps1)
 #include "rt_omm_uvs.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_filter.h"    // dxc -Fh (build.ps1)
@@ -2073,6 +2074,7 @@ class RtScene12 {
 #endif
       }
 #endif
+      add_ahead(RT_MASK_RANGE);
 #if defined(RENODX_OMM_SDK)
       if (dxr12_ && bake_micromaps_) {
         add_ahead(RT_OMM_UVS);
@@ -2662,6 +2664,17 @@ class RtScene12 {
     }
     PlayStamp("pipelines");
 #endif
+#if defined(RENODX_RECORDER)
+    // RENODX_TW_TEST_MASK_RANGES=0 (tests): no mask is judged, every solid cut-out is alpha-tested as before.
+    std::array<wchar_t, 8> judged_value = {};
+    const bool judge_masks = GetEnvironmentVariableW(L"RENODX_TW_TEST_MASK_RANGES", judged_value.data(), static_cast<DWORD>(judged_value.size())) == 0
+                             || judged_value[0] != L'0';
+#else
+    constexpr bool judge_masks = true;
+#endif
+    if (judge_masks) {
+      MakePso(std::data(RT_MASK_RANGE), std::size(RT_MASK_RANGE), &mask_range_pipeline_);  // none: no mask is judged (JudgeMasks)
+    }
     std::string gpu_baker = "no micromaps";
 #if defined(RENODX_OMM_SDK)
     if (dxr12_ && bake_micromaps_) {
@@ -3923,9 +3936,9 @@ class RtScene12 {
     const BakeCounts& counts = bake_counts_;
     return std::format(
         "Bake census frame {}: {} static masked meshes baked, {} unbaked, {} waiting, {} failed, {} kept at their build; queue: {} dropped (gone {}, "
-        "rebuilt {}), {} cancelled at a new scene, {} queued at load; {} bakes in flight, lab mutants 0x{:X}; {} cluster sets given theirs",
+        "rebuilt {}), {} cancelled at a new scene, {} queued at load; {} bakes in flight, lab mutants 0x{:X}; {} cluster sets given theirs; {} never cut",
         frame, baked, masked - baked, micromap_waiting_.size(), counts.failed, counts.kept_at_build,
-        counts.gone + counts.rebuilt, counts.gone, counts.rebuilt, counts.cancelled, counts.queued_at_load, MicromapsUnderWay(), BakeMutants(), counts.sets_given);
+        counts.gone + counts.rebuilt, counts.gone, counts.rebuilt, counts.cancelled, counts.queued_at_load, MicromapsUnderWay(), BakeMutants(), counts.sets_given, counts.never_cut);
   }
 
   // The scene between two frames (none of its work on its way) into `folder`/state.bin, `frame` the first recorded: its
@@ -4775,6 +4788,8 @@ class RtScene12 {
         std::memcpy(&word, entry + 8, sizeof(word));
         mesh.thin = ((word >> 16) & RECORD_THIN) != 0;
         sheets_met_ = sheets_met_ || mesh.thin;
+        mesh.mask = RecordMask(word);
+        std::memcpy(&mesh.cutoff, entry + 12, sizeof(mesh.cutoff));
       }
       // A mesh that may wait for its bake (below) keeps its vertices past this list: a buffer of its own.
       ComPtr<ID3D12Resource> vertices =
@@ -4838,7 +4853,7 @@ class RtScene12 {
           std::array<uint32_t, 4> placement = {};
           std::memcpy(placement.data(), entry, sizeof(placement));
           micromap_waiting_.push_back({.key = record.key, .build = record.build, .triangles = record.triangles, .uv_offset = record.uv_offset,
-                                       .mask = RecordMask(placement[2]), .grass = mesh.grass, .cutoff = std::bit_cast<float>(placement[3]),
+                                       .mask = RecordMask(placement[2]), .grass = mesh.grass, .judged = mesh.Judged(), .cutoff = std::bit_cast<float>(placement[3]),
                                        .positions = vertices});
           ++bake_counts_.queued_at_load;
         }
@@ -11864,6 +11879,7 @@ class RtScene12 {
   static constexpr uint32_t PLACE_CUT_OUT = 8;
   static constexpr uint32_t PLACE_THIN = 16;
   static constexpr uint32_t PLACE_LISTED = 64;
+  static constexpr uint32_t PLACE_NEVER_CUTS = 128;
   // Opacity micromaps (NVIDIA's OMM SDK): a leaf mesh's data at most (the SDK makes micromaps coarser to fit), its
   // triangles at most, the bakes on their way at most.
   static constexpr uint32_t MICROMAP_MESH_BYTES = 8u << 20;
@@ -13448,7 +13464,12 @@ class RtScene12 {
     bool grass = false;  // RT_GRASS: its instances GRASS_INSTANCE
     bool has_corner_values = false;  // hit_materials_ has its corners: without them its draws have no material
     bool solid_cut_out = false;  // RT_SOLID_CUT_OUT: alpha-tested in its own group (CUT_OUT_INSTANCE), no light through it
+    bool severed = false;     // RT_SEVERED: the game cuts more of it than its mask says
+    bool never_cuts = false;  // Judged, and its mask is kept everywhere (JudgeMasks): its instances are forced opaque
+    uint32_t mask = 0;        // a solid cut-out's (dlaa_bridge::RT_MASK_*), and its cut-off
+    float cutoff = LEAF_ALPHA_CUTOFF;
     bool thin = false;  // RT_THIN: cloth, among the solids, but the rays ask about it (RECORDS_ASKED)
+    bool Judged() const { return solid_cut_out && !thin && !severed; }  // its mask alone says what of it is there
     // Instanced (RT_INSTANCED, add-ons v10-13): each instance's transform from the first one's space (its BLAS's),
     // their places from first_instance on. Always empty since OLDEST_VERSION 20 (R-683: no read-back, free_instances_
     // never taken); kept for the snapshot format (RecordingLayout).
@@ -13804,6 +13825,7 @@ class RtScene12 {
     uint32_t mask = 0;  // dlaa_bridge::RT_MASK_*
     bool set = false;
     bool grass = false;
+    bool judged = false;  // Mesh::Judged
     float cutoff = LEAF_ALPHA_CUTOFF;
     bool severs = false;  // MicromapBake's
     bool gpu = false;  // baked on the GPU (BakeMicromapsOnGpu), else read back for the CPU
@@ -13820,6 +13842,98 @@ class RtScene12 {
   // Never one for a mask the game wrote again [NV: RTX Remix, dxvk_image.h:158-184, rtx_opacity_micromap_manager.cpp:1518, :1740].
   static constexpr bool MayBake(uint32_t mask) { return (mask & dlaa_bridge::RT_MASK_ID) != 0 && (mask & dlaa_bridge::RT_MASK_REWRITTEN) == 0 && SameAddressing(mask); }
   bool MaskBakes(uint32_t mask) const { return MayBake(mask) && hit_textures_.Whole(mask & dlaa_bridge::RT_MASK_ID).resource != nullptr; }
+  // A solid cut-out's bake waits until its mask is judged: one that never cuts needs none.
+  bool MeshBakes(const MicromapRead& read) const { return MaskBakes(read.mask) && (!read.judged || !mask_range_pipeline_ || RangeOf(read.mask) != nullptr); }
+  // The smallest and largest value of a mask's tested channel at mip 0, of the bytes `content` names (HitTextures::WholeTexture).
+  struct MaskRange {
+    uint64_t content = 0;  // 0: none read yet
+    float smallest = 0.f;
+    float largest = 0.f;
+  };
+  // Where a mask's ranges lie in mask_ranges_: by its id and channel.
+  static constexpr size_t RangePlace(uint32_t mask) {
+    return (size_t{mask & dlaa_bridge::RT_MASK_ID} * 4) + ((mask >> dlaa_bridge::RT_MASK_CHANNEL_SHIFT) & 3u);
+  }
+  // Null: the mask is not whole, or its bytes as they are now are not judged.
+  const MaskRange* RangeOf(uint32_t mask) const {
+    const HitTextures::WholeTexture whole = hit_textures_.Whole(mask & dlaa_bridge::RT_MASK_ID);
+    const size_t place = RangePlace(mask);
+    const bool judged = whole.resource != nullptr && place < mask_ranges_.size() && mask_ranges_[place].content == whole.content;
+    return judged ? std::addressof(mask_ranges_[place]) : nullptr;
+  }
+  // Whether the alpha test keeps every place of the mask: no texel is cut, so no blend of texels is
+  // [NV: Falcor BasicMaterial.cpp:712 updateAlphaMode]. Not beside a border, whose texels are 0.
+  bool NeverCuts(uint32_t mask, float cutoff) const {
+    constexpr uint32_t BORDER = rt_material::MaterialAddress(D3D12_TEXTURE_ADDRESS_MODE_BORDER);
+    const MaskRange* const range = RangeOf(mask);
+    if (range == nullptr || ((mask >> dlaa_bridge::RT_MASK_ADDRESS_U_SHIFT) & 3u) == BORDER || ((mask >> dlaa_bridge::RT_MASK_ADDRESS_V_SHIFT) & 3u) == BORDER) return false;
+    return ((mask & dlaa_bridge::RT_MASK_KEPT_BELOW) != 0) ? range->largest <= cutoff : range->smallest >= cutoff;
+  }
+  // The solid cut-outs' masks: each whole one's range asked for once a content, in a list whose tables are bound after its Record,
+  // and which meshes' masks never cut by the answers so far. Those are opaque [NV: Falcor Scene.cpp:2877], by their instances, as a
+  // BLAS keeps its geometry's flag until it is built again [NV: dxvk-remix rtx_gpu_resident_scene.cpp:1332-1334]. The others, and a
+  // mask whose bytes changed until it is judged anew, stay alpha-tested.
+  void JudgeMasks(ID3D12GraphicsCommandList* list) {
+    if (!mask_range_pipeline_) return;
+    const uint64_t completed = own_fence_->GetCompletedValue();
+    std::erase_if(mask_range_reads_, [&](const MaskRangeRead& read) {
+      if (read.value > completed) return false;
+      const std::array<uint32_t, 2>* ranges = nullptr;
+      if (FAILED(read.readback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<std::array<uint32_t, 2>**>(&ranges))))) return true;
+      for (const auto& [mask, content] : read.masks) {
+        const MaskRange range = {.content = content, .smallest = std::bit_cast<float>(~(*ranges)[0]), .largest = std::bit_cast<float>((*ranges)[1])};
+        ++ranges;
+        if (!(range.smallest <= range.largest)) continue;  // its list never ran: asked again
+        mask_ranges_.resize(std::max(mask_ranges_.size(), RangePlace(mask) + 1));
+        mask_ranges_[RangePlace(mask)] = range;
+      }
+      read.readback->Unmap(0, nullptr);
+      return true;
+    });
+    MaskRangeRead asked = {.value = own_value_ + 1};
+    std::array<uint64_t, 4> counts = {};  // the solid cut-outs' meshes and triangles, of them opaque
+    for (auto& [key, mesh] : meshes_) {
+      if (!mesh.Judged()) continue;
+      mesh.never_cuts = NeverCuts(mesh.mask, mesh.cutoff);
+      ++counts[0];
+      counts[1] += mesh.triangles;
+      if (mesh.never_cuts) {
+        ++counts[2];
+        counts[3] += mesh.triangles;
+      }
+      const HitTextures::WholeTexture whole = hit_textures_.Whole(mesh.mask & dlaa_bridge::RT_MASK_ID);
+      if (whole.resource == nullptr || RangeOf(mesh.mask) != nullptr) continue;
+      const std::pair<uint32_t, uint64_t> wanted = {mesh.mask & MASK_READ, whole.content};
+      const auto holds = [&wanted](const MaskRangeRead& read) { return std::ranges::find(read.masks, wanted) != read.masks.end(); };
+      if (holds(asked) || std::ranges::any_of(mask_range_reads_, holds)) continue;
+      asked.masks.push_back(wanted);
+    }
+    if (details_ && asked.masks.empty() && mask_range_reads_.empty() && counts != mask_ranges_logged_ && GetTickCount64() >= mask_ranges_logged_at_ + 10000) {
+      mask_ranges_logged_ = counts;
+      mask_ranges_logged_at_ = GetTickCount64();
+      slow_report_ += std::format("{}[TW ray tracing] Solid cut-outs: {} of {} meshes ({} of {} triangles) have a mask without a hole: opaque.",
+                                  slow_report_.empty() ? "" : "\n", counts[2], counts[0], counts[3], counts[1]);
+    }
+    if (asked.masks.empty()) return;
+    const uint64_t bytes = asked.masks.size() * sizeof(std::array<uint32_t, 2>);
+    ComPtr<ID3D12Resource> ranges = Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    asked.readback = Buffer(bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!ranges || !asked.readback) return;
+    list->SetPipelineState(mask_range_pipeline_.Get());
+    for (size_t index = 0; index < asked.masks.size(); ++index) {
+      const uint32_t mask = asked.masks[index].first;
+      const HitTextures::WholeTexture whole = hit_textures_.Whole(mask & dlaa_bridge::RT_MASK_ID);
+      const std::array<uint32_t, 4> dispatch = {mask & dlaa_bridge::RT_MASK_ID, mask >> dlaa_bridge::RT_MASK_CHANNEL_SHIFT, whole.width, whole.height};
+      list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(dispatch.size()), dispatch.data(), 0);
+      list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, ranges->GetGPUVirtualAddress() + (index * sizeof(std::array<uint32_t, 2>)));
+      list->Dispatch((whole.width + 15) / 16, (whole.height + 15) / 16, 1);
+    }
+    const auto to_copy = Transition(ranges.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->ResourceBarrier(1, &to_copy);
+    list->CopyResource(asked.readback.Get(), ranges.Get());
+    releases_.push_back({.value = own_value_ + 1, .resource = std::move(ranges)});
+    mask_range_reads_.push_back(std::move(asked));
+  }
   // A GPU bake's work: its triangles, each as often as its mask has 512 x 512 texels.
   uint64_t GpuBakeWork(const MicromapBake& bake) const {
     const HitTextures::WholeTexture mask = hit_textures_.Whole(bake.mask & dlaa_bridge::RT_MASK_ID);
@@ -17803,6 +17917,7 @@ class RtScene12 {
     list->SetComputeRootSignature(root_signature_.Get());
     BindTables(list, LiveTable());
     ReadHitTextures(list, shared.value);
+    JudgeMasks(list);
     // The last requests' rays read what this list builds over [NV: RTXDI FullSample SampleScene.cpp:283-289].
     list->ResourceBarrier(1, &uav_barrier);
     // The set this trace writes: with two the one the last trace did not. Decided before any address of it is taken.
@@ -19233,7 +19348,7 @@ class RtScene12 {
     // nothing reads (the buffer's states stay those of a request with captures).
     const bool micromap_work = dxr12_ && (!micromaps_baked_.empty() || !micromap_links_.empty()
                                           || (bake_micromaps_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0
-                                              && std::ranges::any_of(micromap_waiting_, [this](const MicromapRead& waiting) { return MaskBakes(waiting.mask); })));
+                                              && std::ranges::any_of(micromap_waiting_, [this](const MicromapRead& waiting) { return MeshBakes(waiting); })));
     if (micromap_work) vertex_end = std::max(vertex_end, 1u);
     vertex_end = std::min(vertex_end, TRANSFER_VERTICES);
 #if defined(RENODX_RECORDER)
@@ -19277,11 +19392,14 @@ class RtScene12 {
       std::erase_if(micromap_waiting_, [&](const MicromapRead& waiting) {
         const auto mesh = meshes_.find(waiting.key);
         const bool gone = mesh == meshes_.end();
-        if (!gone && mesh->second.build == waiting.build) return false;
+        const bool current = !gone && mesh->second.build == waiting.build;
+        if (current && !mesh->second.never_cuts) return false;
         releases_.push_back({.value = own_value_ + 1, .resource = waiting.positions});
 #if defined(RENODX_RECORDER)
         if (gone) {
           ++bake_counts_.gone;
+        } else if (current) {
+          ++bake_counts_.never_cut;
         } else {
           ++bake_counts_.rebuilt;
         }
@@ -19756,7 +19874,7 @@ class RtScene12 {
       // Micromap Baking between); it leaves the queue only once its bake is pushed (below), as RTXPT's task when finished.
       for (const MicromapRead& waiting : micromap_waiting_) {
         if (micromap_room == 0) break;
-        if (!MaskBakes(waiting.mask)) continue;
+        if (!MeshBakes(waiting)) continue;
         micromap_reads.push_back(waiting);
         micromap_reads.back().gpu = gpu_bakes;
         micromap_reads.back().waited = true;
@@ -19825,7 +19943,9 @@ class RtScene12 {
                 .uv_offset = placement.uv_offset, .terrain = (capture.flags & dlaa_bridge::RT_TERRAIN) != 0, .foliage = placement.masked,
                 .grass = placement.masked && (capture.flags & dlaa_bridge::RT_GRASS) != 0,
                 .solid_cut_out = placement.masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) == dlaa_bridge::RT_SOLID_CUT_OUT,
+                .severed = (capture.flags & dlaa_bridge::RT_SEVERED) != 0, .mask = shared.rt_capture_slices[index], .cutoff = cutoff_of(shared.rt_capture_cutoffs[index]),
                 .thin = version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0};
+        mesh.never_cuts = mesh.Judged() && NeverCuts(mesh.mask, mesh.cutoff);
         if (version >= 14 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) {
           mesh.placed = true;
           built_placed.push_back({.key = capture.key, .first_vertex = capture.first_vertex + capture.vertex_count, .instances = capture.instances});
@@ -19839,14 +19959,13 @@ class RtScene12 {
             built_placed.back().surface = shared.rt_capture_surfaces[index];
           }
         }
-        if (const uint32_t mask = shared.rt_capture_slices[index]; placement.masked && !mesh.thin && bake_micromaps_ && dxr12_ && mesh.triangles <= MICROMAP_TRIANGLES
-                                                                   && MayBake(mask)
-                                                                   && (micromap_room != 0 || !defer_drop)) {
-          const bool bakes_now = micromap_room != 0 && MaskBakes(mask);
-          micromap_reads.push_back({.key = capture.key, .build = mesh.build, .first_vertex = capture.first_vertex, .triangles = mesh.triangles,
-                                    .uv_offset = placement.uv_offset, .mask = mask, .grass = mesh.grass, .cutoff = cutoff_of(shared.rt_capture_cutoffs[index]),
-                                    .gpu = gpu_bakes, .kept = !bakes_now});
-          if (bakes_now) {
+        if (placement.masked && !mesh.thin && !mesh.never_cuts && bake_micromaps_ && dxr12_ && mesh.triangles <= MICROMAP_TRIANGLES && MayBake(mesh.mask)
+            && (micromap_room != 0 || !defer_drop)) {
+          MicromapRead& read = micromap_reads.emplace_back(MicromapRead{.key = capture.key, .build = mesh.build, .first_vertex = capture.first_vertex, .triangles = mesh.triangles,
+                                                                        .uv_offset = placement.uv_offset, .mask = mesh.mask, .grass = mesh.grass, .judged = mesh.Judged(),
+                                                                        .cutoff = mesh.cutoff, .gpu = gpu_bakes});
+          read.kept = micromap_room == 0 || !MeshBakes(read);
+          if (!read.kept) {
             --micromap_room;
           }
         }
@@ -20614,7 +20733,7 @@ class RtScene12 {
         const auto keep = [&](const MicromapRead& read, uint64_t positions_offset) {
           if (defer_drop) return;
           micromap_waiting_.push_back({.key = read.key, .build = read.build, .triangles = read.triangles, .uv_offset = read.uv_offset, .mask = read.mask,
-                                       .grass = read.grass, .cutoff = read.cutoff, .positions = positions, .positions_offset = positions_offset});
+                                       .grass = read.grass, .judged = read.judged, .cutoff = read.cutoff, .positions = positions, .positions_offset = positions_offset});
 #if defined(RENODX_RECORDER)
           ++bake_counts_.kept_at_build;
           // Read by its BLAS rebuild requests later (not logged), as a bake's inputs below.
@@ -20745,11 +20864,12 @@ class RtScene12 {
 #if defined(RENODX_PT_REUSE_TESTS)
       const UINT mesh_first = instance_count;
 #endif
+      const bool asked = (mesh.foliage && !mesh.never_cuts) || mesh.thin;
       if (mesh.transforms.empty()) {
-        AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, mesh.foliage || mesh.thin, nullptr, mesh.record, InstanceMask(mesh));
+        AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, asked, nullptr, mesh.record, InstanceMask(mesh));
       } else {
         for (uint32_t instance = 0; instance < mesh.transforms.size() && instance_count < CPU_INSTANCES; ++instance) {
-          AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, mesh.foliage || mesh.thin, &mesh.transforms[instance], mesh.first_instance + instance,
+          AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, asked, &mesh.transforms[instance], mesh.first_instance + instance,
                       InstanceMask(mesh));
         }
       }
@@ -20860,14 +20980,14 @@ class RtScene12 {
     if (places) {
       // The records' BLAS addresses (bit 0: drawn moving now, bit 1: grass, bit 2: drawn this frame: from the drawn list
       // when it holds the placed meshes (RT_DRAWN_PLACED) and is not full, else every one; bit 3: all its instances in this
-      // request's placements), then the jobs. The table is built in record_blas_ and copied once: its ORs would read the
-      // write-combined upload memory, which Microsoft's Map remarks say to avoid (reads work but are prohibitively slow).
+      // request's placements; bits 1 and 5 both: a solid cut-out whose mask never cuts), then the jobs. The table is built in
+      // record_blas_ and copied once: its ORs would read the write-combined upload memory, which Microsoft's Map remarks say to avoid (reads work but are prohibitively slow).
       CpuMark(L"BLAS table");
       std::ranges::fill(record_blas_, uint64_t{0});
       const bool drawn_known = (shared.rt_flags & dlaa_bridge::RT_DRAWN_PLACED) != 0 && drawn_count < dlaa_bridge::RT_DRAWN;
       for (const auto& [key, mesh] : meshes_) {
         if (mesh.placed) {
-          record_blas_[mesh.record] = mesh.blas.address | (mesh.listed ? 1u : 0u) | (mesh.grass ? 2u : 0u) | ((!drawn_known || mesh.drawn_frame == scene_frame) ? 4u : 0u) | (mesh.moved ? 16u : 0u)
+          record_blas_[mesh.record] = mesh.blas.address | (mesh.listed ? 1u : 0u) | ((mesh.grass || mesh.never_cuts) ? 2u : 0u) | ((!drawn_known || mesh.drawn_frame == scene_frame) ? 4u : 0u) | (mesh.moved ? 16u : 0u)
                                       | (mesh.solid_cut_out ? 32u : 0u) | (mesh.drawn_again ? 0u : 64u) | (mesh.rested_frame == scene_frame ? 128u : 0u);
         }
       }
@@ -20903,7 +21023,7 @@ class RtScene12 {
         const std::array<uint32_t, 8> job = {placed_drawn, draw.instances, draw.first_vertex,
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u)
                                                  | ((sway_clustered && swaying_rows.contains(draw.first_vertex)) ? PLACE_HIDDEN : 0u)
-                                                 | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u)
+                                                 | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u) | (mesh.never_cuts ? PLACE_NEVER_CUTS : 0u)
                                                  | (mesh.thin ? PLACE_THIN : 0u) | (listed ? PLACE_LISTED : 0u),
 #if defined(RENODX_PT_REUSE_TESTS)
                                              mesh.record, bodies ? first_body : surface,
@@ -23693,7 +23813,7 @@ class RtScene12 {
       // frame: rtx_opacity_micromap_manager.cpp:2637-2640].
       if (micromap_reads_.empty()
           && (!leaf_micromaps_ || !micromap_links_.empty()
-              || std::ranges::none_of(micromap_waiting_, [this](const MicromapRead& waiting) { return MaskBakes(waiting.mask); }))) {
+              || std::ranges::none_of(micromap_waiting_, [this](const MicromapRead& waiting) { return MeshBakes(waiting); }))) {
         for (auto& kept : gpu.outputs) std::erase_if(kept, unused);
       }
       return;
@@ -26908,6 +27028,17 @@ class RtScene12 {
   // arrays built (waiting for a BLAS's room).
   bool bake_micromaps_ = false;
   std::vector<MicromapRead> micromap_waiting_;
+  // The solid cut-outs' masks (JudgeMasks): what is known of them (RangePlace), the read-backs on their way: each mask's MASK_READ bits
+  // and content, its range at the same place in `readback`.
+  struct MaskRangeRead {
+    uint64_t value = 0;
+    std::vector<std::pair<uint32_t, uint64_t>> masks;
+    ComPtr<ID3D12Resource> readback;
+  };
+  std::vector<MaskRange> mask_ranges_;
+  std::vector<MaskRangeRead> mask_range_reads_;
+  std::array<uint64_t, 4> mask_ranges_logged_ = {};
+  uint64_t mask_ranges_logged_at_ = 0;
   std::vector<std::unique_ptr<MicromapBake>> micromap_reads_;
   std::vector<std::unique_ptr<MicromapBake>> micromap_queue_;
   std::vector<std::future<std::unique_ptr<MicromapBake>>> micromap_baking_ = std::vector<std::future<std::unique_ptr<MicromapBake>>>(WorkersBesideGame());
@@ -26925,6 +27056,7 @@ class RtScene12 {
     uint64_t kept_at_build = 0;
     uint64_t gone = 0;
     uint64_t rebuilt = 0;
+    uint64_t never_cut = 0;  // a mask without a hole (JudgeMasks)
     uint64_t cancelled = 0;
     uint64_t queued_at_load = 0;
     uint64_t sets_given = 0;  // cluster sets whose micromaps' array was built
@@ -28053,6 +28185,7 @@ class RtScene12 {
   static constexpr uint32_t SHORT_MASKS_LISTS = 600;  // lists in a row with a mask that has no room (some seconds)
   uint32_t short_masks_lists_ = 0;
   ComPtr<ID3D12PipelineState> omm_mask_pipeline_;  // rt_omm_mask
+  ComPtr<ID3D12PipelineState> mask_range_pipeline_;  // rt_mask_range
   uint32_t vertex_peak_ = 0;
   uint32_t dynamic_uvs_peak_ = 0;
   bool pools_said_ = false;

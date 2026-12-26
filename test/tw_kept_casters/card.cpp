@@ -31,6 +31,9 @@
 //   C17  a mesh drawn in one frame alone: gone after 300 frames. Fault: not told.
 //   C18  a new battle (kept frames 1): nothing of the old one. Fault: the old number.
 //   nobox a mesh without a box (every mesh of a recording): gone in view by its origin, kept behind the camera. Fault: never in view.
+//   holes  a solid cut-out (the table's bit 32) whose mask never cuts (bits 2 and 32): opaque where drawn (PLACE_NEVER_CUTS) and, kept 5,000 frames
+//        out of view, by the table's bits of now, either way; still a cut-out, not grass, to the rays.
+//        Faults: the kept one's old flag; bit 2 alone taken for grass.
 //   key  two meshes at two places whose keys have the same first 32 bits (record 333 at 971.24, 83.54, 90.41 m, 2988 at 363.85,
 //        91.32, -368.84 m): both are placed, in the frame that draws them and kept after it. Faults: the first half alone asked;
 //        rt_place as it was with one half.
@@ -69,6 +72,8 @@
 #include "place_before.h"
 #include "place_five_axes.h"
 #include "place_half_key.h"
+#include "place_holes_grass.h"
+#include "place_holes_old_flag.h"
 #include "place_moved_missed.h"
 #include "place_no_box.h"
 #include "place_no_far.h"
@@ -506,6 +511,44 @@ int main() {
   const size_t untold = once(false).second;
   Bar("C17", until == 1 && gone == 0, untold == 1, std::format("{} until 300 frames, {} after; {} untold", until, gone, untold));
 
+  // holes: rt_place.cs_6_5.hlsl's PLACE_* and instance groups; D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE.
+  constexpr uint32_t CUT_OUT = 32;
+  constexpr uint32_t NEVER_CUTS = CUT_OUT | 2;
+  constexpr uint32_t CUT_OUT_JOB = 1 | 8;
+  constexpr uint32_t NEVER_CUTS_JOB = CUT_OUT_JOB | 128;
+  struct Holes {
+    std::array<uint32_t, 4> flags = {};   // drawn tested, kept as one without a hole, drawn without a hole, kept as a tested one
+    std::array<uint32_t, 4> groups = {};
+  };
+  const auto holes_of = [&](ID3D12PipelineState* kernel) {
+    Holes made;
+    const View behind = camera(180.0);
+    for (const size_t opaque : {size_t{0}, size_t{1}}) {
+      const auto bits_of = [](bool never) { return never ? NEVER_CUTS : CUT_OUT; };
+      start({engine});
+      const std::vector<Draw> draws = {{.mesh = &engine, .places = {Place(0.0, 0.0, 30.0)}, .bits = DRAWN | WHOLE | bits_of(opaque != 0), .job_flags = opaque != 0 ? NEVER_CUTS_JOB : CUT_OUT_JOB}};
+      card.Frame(kernel, 1000, draws, &ahead, FOREVER, OWN_MOTION);
+      const auto note = [&](size_t at) {
+        const std::vector<Desc> scene = card.Scene();
+        made.flags[at] = scene.size() == 1 ? scene[0].frame_and_flags >> 24 : 99;
+        made.groups[at] = scene.size() == 1 ? scene[0].id_and_mask >> 24 : 99;
+      };
+      note(opaque * 2);
+      const std::map<uint32_t, uint32_t> later = {{5u, bits_of(opaque == 0)}};
+      card.Frame(kernel, 6000, {}, &behind, FOREVER, OWN_MOTION, later);
+      note((opaque * 2) + 1);
+    }
+    return made;
+  };
+  const Holes holes = holes_of(place.Get());
+  const Holes old_flag = holes_of(card.Pipeline(PLACE_HOLES_OLD_FLAG).Get());
+  const Holes as_grass = holes_of(card.Pipeline(PLACE_HOLES_GRASS).Get());
+  const auto opaque_flags = [](const Holes& made) { return (made.flags[0] & 12) == 0 && (made.flags[1] & 12) == 4 && (made.flags[2] & 12) == 4 && (made.flags[3] & 12) == 0; };
+  const auto one_group = [](const Holes& made) { return std::ranges::count(made.groups, made.groups[0]) == 4 && made.groups[0] != 99; };
+  Bar("holes", opaque_flags(holes) && one_group(holes), !opaque_flags(old_flag) && !one_group(as_grass),
+      std::format("flags {} {} {} {}, groups {} {} {} {}; the old flag {} and {}, as grass {} and {}", holes.flags[0], holes.flags[1], holes.flags[2], holes.flags[3], holes.groups[0],
+                  holes.groups[1], holes.groups[2], holes.groups[3], old_flag.flags[1], old_flag.flags[3], as_grass.groups[1], as_grass.groups[2]));
+
   // key: the middle of the two cells of 1 cm (rt_place.cs_6_5.hlsl PlaceKey), the camera turned away in the second frame.
   const auto same_half = [&](ID3D12PipelineState* kernel) {
     const Mesh first = {.record = 333, .box = engine.box};
@@ -559,8 +602,7 @@ int main() {
         meshes[index].build = places[index][0];
         builds[seed][index + 1] = meshes[index].build;
         corners.push_back(Captured(Corners(house), meshes[index].build));
-        kinds[index] = one_in(5) ? 2u : 0u;  // grass
-        kinds[index] |= one_in(6) ? 32u : 0u;  // a solid cut-out
+        kinds[index] = one_in(5) ? 2u : (one_in(6) ? CUT_OUT : 0u);  // grass, a solid cut-out: both is one without a hole, which BASE has not
       }
       card.Clear();
       card.Build(meshes, corners, boxes_kernel.Get());
@@ -575,7 +617,7 @@ int main() {
           // The helper sends the bits 64 and 128 with the row off too.
           bits[meshes[index].record] = kinds[index] | (one_in(3) ? DRAWN_ONCE : 0u) | (one_in(9) ? MOVED : 0u);
           if (one_in(3)) continue;
-          Draw draw = {.mesh = &meshes[index], .bits = DRAWN};
+          Draw draw = {.mesh = &meshes[index], .bits = DRAWN, .job_flags = kinds[index] == CUT_OUT ? CUT_OUT_JOB : 0u};
           if (one_in(2)) {
             for (Rows at : places[index]) {
               if (one_in(10)) at[3] += static_cast<float>(between(-1.5, 1.5));
