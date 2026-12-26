@@ -48,6 +48,9 @@ constexpr std::array<uint32_t, 6> ROPES = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C, 0
 // has their G-buffer siblings).
 constexpr uint32_t FLAT_SOLDIER = 0x96FA7D8D;
 
+// Where the solid shaders have the game's lighting (lighting_VS_PS, its ambient cube in it).
+constexpr uint32_t LightingSlot(uint32_t shader) { return shader == FLAT_SOLDIER ? 2 : 1; }
+
 // RENODX_TW_FORWARD_LIGHT=1: every solid row's surface and light, off until its bars have passed under each denoiser.
 inline bool Asked() {
   std::array<char, 2> value = {};

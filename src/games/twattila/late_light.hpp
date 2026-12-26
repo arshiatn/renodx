@@ -75,6 +75,7 @@ struct Textures {
   ID3D11ShaderResourceView* visibility = nullptr;  // R8_UNORM: the sun that arrives (1: all)
   ID3D11ShaderResourceView* tint = nullptr;        // R8G8B8A8_UNORM: rgb 1 - the light's filter, a 1: traced in this request
   ID3D11UnorderedAccessView* tint_target = nullptr;
+  ID3D11ShaderResourceView* bounce = nullptr;  // R16G16B16A16_FLOAT: rgb the light the rays bring to a solid thing, w above 0: traced in this request (null: none)
   UINT width = 0;
   UINT height = 0;
 };
@@ -92,6 +93,10 @@ struct Frame {
   // The request's: clip space (its z from the far plane) to a place from the eye. All 0: not known, a solid thing's own normal then stands
   // for its triangle's.
   std::array<float, 16> clip_to_eye = {};
+  // The rays' bounce brings the ambient light too, so the game's goes, as the ground's does (rt_scene.hpp OnPathAmbientDraw).
+  bool ambient_replaced = false;
+  float bounce_strength = 0.f;              // the Light Bounce's, as on the ground (light_bounce_apply.hlsli LB.strength)
+  ID3D11ShaderResourceView* sun = nullptr;  // rt_sun.cs_5_0.hlsl's: the game's ambient cube
   Textures textures;
 };
 
@@ -112,6 +117,8 @@ struct Host {
   void (*restore_bindings)(ID3D11DeviceContext* native) = nullptr;
   // 1 - what the smoke lets through to the late surface of `depth`, where its shadow map stands in for the rays (null: they bring it).
   ID3D11ShaderResourceView* (*smoke)(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) = nullptr;
+  // The game's lighting constants without its ambient cube (rt_scene.hpp WithoutAmbientCube). Null: not made.
+  ID3D11Buffer* (*without_ambient)(ID3D11DeviceContext* native, ID3D11Buffer* lighting) = nullptr;
 };
 
 // What ended the late draws of a frame.
@@ -182,9 +189,13 @@ static_assert(std::ranges::all_of(GROUPS, [](const Group& group) { return group.
 constexpr uint32_t BLENDED = 1;     // the game blends what it draws late into its light
 constexpr uint32_t HALF_STEPS = 2;  // the light is R11G11B10_FLOAT
 constexpr uint32_t SOLID = 4;       // Group::solid
+constexpr uint32_t BOUNCE = 8;      // the rays' bounce comes on it
+constexpr uint32_t NO_AMBIENT = 16;  // the game's ambient light is not in the pair
 struct Constants {
   std::array<float, 3> camera = {};
   uint32_t flags = 0;
+  float bounce_strength = 0.f;
+  std::array<float, 3> fill = {};
 };
 using FaceRows = std::array<std::array<float, 4>, dxbc::FACE_ROWS>;
 
@@ -233,6 +244,7 @@ struct Pending {
   ComPtr<ID3D11Resource> light;
   ComPtr<ID3D11RenderTargetView> light_target;
   ComPtr<ID3D11Resource> depth;
+  uint32_t flags = 0;  // the mix's (Constants)
 };
 
 // The draw between the callback and its post callback.
@@ -243,6 +255,7 @@ struct Drawn {
   uint32_t layer = 0;
   std::array<ID3D11RenderTargetView*, 2> surface_targets = {};   // the bridge's late depth and surface
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> shadow_views;  // t49 and t50 as they were bound
+  ComPtr<ID3D11Buffer> lighting;  // the game's, where the pair goes without its ambient cube
   // The game's stencil test can refuse a pixel (the sea's: none inside a ship): both draws go before the game's, under its own depth
   // and stencil test, writing neither. Null: after it, by its depth alone.
   ComPtr<ID3D11DepthStencilState> tested_depth;
@@ -534,8 +547,21 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     if (FAILED(device->CreateDepthStencilState(&depth_state_desc, tested_depth.GetAddressOf()))) return false;
   }
 
-  if (pending.frame != frame.number) {
-    pending = {.frame = frame.number, .layer = layer, .light = light, .light_target = light_target, .depth = depth};
+  const bool first = pending.frame != frame.number;
+  const bool bounced = group.solid && textures.bounce != nullptr && frame.sun != nullptr;
+  const uint32_t flags = (first ? ((blended ? BLENDED : 0u) | (light_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT ? HALF_STEPS : 0u) | (group.solid ? SOLID : 0u)
+                                   | (bounced ? BOUNCE : 0u) | (bounced && frame.ambient_replaced ? NO_AMBIENT : 0u))
+                                : pending.flags);
+  ComPtr<ID3D11Buffer> lighting;  // Drawn's
+  ID3D11Buffer* no_ambient = nullptr;
+  if ((flags & NO_AMBIENT) != 0) {
+    native->PSGetConstantBuffers(surface_export::LightingSlot(pixel_shader), 1, lighting.GetAddressOf());
+    no_ambient = host.without_ambient(native, lighting.Get());
+    if (no_ambient == nullptr) return false;
+  }
+
+  if (first) {
+    pending = {.frame = frame.number, .layer = layer, .light = light, .light_target = light_target, .depth = depth, .flags = flags};
     report.blended = blended;
     if (group.solid) {
       own.surface_cleared = false;
@@ -560,10 +586,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
         native->ClearRenderTargetView(own.dark.rtv.Get(), NOT_DRAWN.data());
       }
     }
-    const Constants constants = {
-        .camera = frame.camera,
-        .flags = (blended ? BLENDED : 0u) | (light_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT ? HALF_STEPS : 0u) | (group.solid ? SOLID : 0u),
-    };
+    const Constants constants = {.camera = frame.camera, .flags = flags, .bounce_strength = frame.bounce_strength};
     native->UpdateSubresource(objects.constants.Get(), 0, nullptr, &constants, 0, 0);
     waiting.store(true, std::memory_order_relaxed);
   } else if (report.blended != blended) {
@@ -572,7 +595,10 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     return false;
   }
   ++report.draws;
-  drawn = {.native = native, .pixel_shader = pixel_shader, .head = head, .layer = layer, .surface_targets = {textures.depth_target, textures.surface_target}, .tested_depth = tested_depth, .stencil_reference = stencil_reference};
+  drawn = {.native = native, .pixel_shader = pixel_shader, .head = head, .layer = layer, .surface_targets = {textures.depth_target, textures.surface_target}, .lighting = lighting, .tested_depth = tested_depth, .stencil_reference = stencil_reference};
+  if (no_ambient != nullptr) {
+    native->PSSetConstantBuffers(surface_export::LightingSlot(pixel_shader), 1, &no_ambient);
+  }
   native->PSGetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(drawn.shadow_views.size()), drawn.shadow_views[0].GetAddressOf());
   constexpr std::array<ID3D11ShaderResourceView*, 2> LIT = {};
   native->PSSetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(LIT.size()), LIT.data());
@@ -582,13 +608,16 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   return true;
 }
 
-// After a taken draw: its dark and surface draws where they did not go before it, t49 and t50 back.
+// After a taken draw: its dark and surface draws where they did not go before it, then t49, t50 and the game's lighting back.
 template <typename Arguments>
 inline void AfterDraw(const Arguments& arguments) {
   if (!drawn.tested_depth) {
     DrawDarkAndSurface(arguments);
   }
   drawn.native->PSSetShaderResources(OCCLUSION_SLOT, static_cast<UINT>(drawn.shadow_views.size()), drawn.shadow_views[0].GetAddressOf());
+  if (drawn.lighting) {
+    drawn.native->PSSetConstantBuffers(surface_export::LightingSlot(drawn.pixel_shader), 1, drawn.lighting.GetAddressOf());
+  }
   drawn = {};
 }
 
@@ -642,9 +671,10 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   ID3D11ShaderResourceView* const smoke = report.answered ? host.smoke(native, textures.depth) : nullptr;
   native->CopyResource(own.light_copy.texture.Get(), late.light.Get());
 
-  const std::array<ID3D11ShaderResourceView*, 10> views = {
+  const std::array<ID3D11ShaderResourceView*, 14> views = {
       own.light_copy.srv.Get(), frame.occlusion, frame.tint, textures.surface, textures.depth,
-      objects.depth_view.Get(), own.dark.srv.Get(), textures.visibility, textures.tint, smoke};
+      objects.depth_view.Get(), own.dark.srv.Get(), textures.visibility, textures.tint, smoke,
+      own.surface[surface_export::MATERIAL].srv.Get(), own.surface[surface_export::DRAWN].srv.Get(), textures.bounce, frame.sun};
   static_assert(COMBINE_VIEWS_SLOT + std::tuple_size_v<decltype(views)> == particle_history::KEPT_VIEWS, "the views DrawState puts back");
   BindFullScreen(native, frame.render_size);
   native->PSSetShader(objects.combine.Get(), nullptr, 0);
