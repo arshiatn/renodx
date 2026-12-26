@@ -17096,10 +17096,11 @@ class RtScene12 {
   // meta.json's light_set: the id of RefIncoming's light set (rt_reference.hlsli REF_REFLECT_LIGHT), REF_PATHS' and
   // REF-RL's; every change of the light, a start or a mask of the exact picture is a new id, one a merge (d_u9n_psr_1217.md 9.1: T3 judges
   // equal-set pairs only). 1: to 12-23, three light models under one id (leaves and cloth in the sun's ray, real torches); 2: whole
-  // reflections about the lobe's own normal; 3: the sun's angle by its drawn point, the pixel's sun and torch rays from their light's side.
-  static constexpr const char* REF_LIGHT_SET = "ref_paths_3";
+  // reflections about the lobe's own normal; 3: the sun's angle by its drawn point, the pixel's sun and torch rays from their light's side; 4: the weather's fog
+  // on torches, haze on every part of a path, the game's own material and fading things at the hits, leaves and cloth lit from both sides.
+  static constexpr const char* REF_LIGHT_SET = "ref_paths_4";
   // REF-RL's where the request had the game's environment: a draw that meets nothing brings it (SkyThroughFog).
-  static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_3_environment";
+  static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_4_environment";
   // Behind either, with the sky's map in the paths (RefSky): the form's number (rt_env.hlsli ENV_FORM_*).
   static constexpr const char* REF_LIGHT_SET_SKY_MAP = "_sky_map_";
   // The lab census built into rt_reference.cs_6_5.hlsl's ref_aux lanes (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli;
