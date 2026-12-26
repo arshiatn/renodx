@@ -7,7 +7,10 @@
  * C1  the file with the game's own line put back (cards turned to the light camera's place) gives the shipped shader's outputs.
  * C2  the file as it is: the light camera moved, its direction kept, changes no bit of them.
  * C3  its way is the shipped shader's own for a light camera very far back along its direction (the sun's rays, parallel).
- * Each with a planted fault that must fail it: C1 without the card's scale, C2 with the game's line left in, C3 with the way turned round.
+ * C4  its picture is a number for every card, those that stand in the light's line too (the shipped shaders' is not always: the root of a
+ *     rounding below 0; such a card is left out of C1 and C3).
+ * Each with a planted fault that must fail it: C1 without the card's scale, C2 with the game's line left in, C3 with the way turned round, C4
+ * with the game's root.
  *   far_tree_cards.exe <src/games/twattila/shaders> <the game's .cso files> <The Dawnless Days' .cso files>
  */
 
@@ -54,7 +57,10 @@ struct Output {
   std::array<float, 4> normal;   // the fade, the normal's x and z, the shade
 };
 constexpr UINT CARDS = 4096;
+constexpr UINT IN_LINE = 1024;  // the first of them stand in the light's line, towards it or away
 constexpr float FAR_BACK = 1e7f;
+constexpr const char* OUR_ROOT = "r0.w = max(0.0, 1.0 + -abs(r0.x));";
+constexpr const char* GAME_ROOT = "r0.w = 1.0 + -abs(r0.x);";
 
 struct Tree {
   const char* file = "";
@@ -152,6 +158,15 @@ std::array<std::array<float, 4>, 36> Camera(const Vector& eye, const Vector& for
   return registers;
 }
 
+// The sun low, at half height and high, from three sides.
+std::vector<Vector> Ways() {
+  std::vector<Vector> ways;
+  for (const float down : {0.f, 0.15f, 0.7f, 2.5f}) {
+    for (const auto& [x, z] : {std::array{1.f, 0.2f}, std::array{-0.6f, 0.8f}, std::array{0.1f, -1.f}}) ways.push_back(Normal({x, -down, z}));
+  }
+  return ways;
+}
+
 std::vector<Output> Draw(const std::string& code, const Vector& eye, const Vector& forward) {
   static const std::string PASS_ON = Compile(
       "struct Vertex { float4 position : SV_Position; float4 picture : TEXCOORD0; float4 world : TEXCOORD1; float3 normal : TEXCOORD2; float shade : TEXCOORD3; };\n"
@@ -181,6 +196,13 @@ std::vector<Output> Draw(const std::string& code, const Vector& eye, const Vecto
               .place = {between(-1000.f, 1000.f), between(0.f, 200.f), between(-1000.f, 1000.f), between(0.f, 1.f)},
               .heading = {std::cos(angle) * length, 0.f, std::sin(angle) * length, between(2.f, 12.f)},
               .shade = between(0.f, 1.f)};
+    }
+    const auto ways = Ways();
+    for (UINT index = 0; index < IN_LINE; ++index) {
+      const Vector& way = ways[index % ways.size()];
+      const float length = between(0.5f, 2.f) * ((index / ways.size()) % 2 == 0 ? 1.f : -1.f);
+      cards[index].heading[0] = way[0] * length;
+      cards[index].heading[2] = way[2] * length;
     }
     return MakeBuffer(cards.data(), static_cast<UINT>(cards.size() * sizeof(Card)), D3D11_USAGE_IMMUTABLE, D3D11_BIND_VERTEX_BUFFER);
   }();
@@ -228,7 +250,10 @@ struct Apart {
   double values = 0.0;
   double picture = 0.0;
 };
+bool HasPicture(const Output& output) { return std::isfinite(output.picture[2]) && std::isfinite(output.picture[3]); }
+// `b`: what `a` has to be; where its picture is no number, `a`'s has nothing to be held against.
 Apart Most(const std::vector<Output>& a, const std::vector<Output>& b) {
+  Require(std::ranges::count_if(b, HasPicture) * 10 >= static_cast<std::ptrdiff_t>(b.size()) * 9, "over a tenth of the pictures are no numbers");
   Apart most;
   // Not a number: as far apart as can be.
   const auto keep = [](double* kept, double apart) { *kept = (apart >= 0.0 ? std::max(*kept, apart) : 1e30); };
@@ -239,6 +264,7 @@ Apart Most(const std::vector<Output>& a, const std::vector<Output>& b) {
       keep(&most.values, std::abs(static_cast<double>(a[card].normal[channel]) - b[card].normal[channel]));
       if (channel < 2) keep(&most.values, std::abs(static_cast<double>(a[card].picture[channel]) - b[card].picture[channel]));
     }
+    if (!HasPicture(b[card])) continue;
     const double around = std::abs((static_cast<double>(a[card].picture[2]) + a[card].picture[3]) - (static_cast<double>(b[card].picture[2]) + b[card].picture[3]));
     keep(&most.picture, std::min(around, 4.0 - around));
   }
@@ -264,11 +290,7 @@ int main(int argc, char** argv) {
   const auto adapter = tw_test::Adapter();
   Require(adapter && SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &device, nullptr, &context)), "no device");
 
-  // The sun low, at half height and high, from three sides.
-  std::vector<Vector> ways;
-  for (const float down : {0.f, 0.15f, 0.7f, 2.5f}) {
-    for (const auto& [x, z] : {std::array{1.f, 0.2f}, std::array{-0.6f, 0.8f}, std::array{0.1f, -1.f}}) ways.push_back(Normal({x, -down, z}));
-  }
+  const auto ways = Ways();
   constexpr Vector EYE = {150.f, 900.f, -420.f};
   constexpr Vector MOVED = {-310.f, 760.f, 95.f};
 
@@ -329,6 +351,11 @@ int main(int argc, char** argv) {
     Report("C3", std::format("{}, the sun's rays parallel", tree.file), parallel_pass(far_back), false, far_back);
     const Apart turned = parallel(Compile(Replaced(text, tree.our_line, tree.turned_round), "vs_4_0"));
     Report("C3", "turned away from the light", parallel_pass(turned), true, turned);
+    const auto numbers = [&](const std::string& code) {
+      return std::ranges::all_of(ways, [&](const Vector& way) { return std::ranges::all_of(Draw(code, EYE, way), HasPicture); });
+    };
+    Report("C4", std::format("{}, every picture a number", tree.file), numbers(ours), false, {});
+    Report("C4", "the game's root", numbers(Compile(Replaced(text, OUR_ROOT, GAME_ROOT), "vs_4_0")), true, {});
   }
   std::printf(failures == 0 ? "FAR TREE CARDS: ALL PASSED\n" : "FAR TREE CARDS: %d FAILED\n", failures);
   return failures == 0 ? 0 : 1;

@@ -418,6 +418,8 @@
 - Fixed, with The Dawnless Days: the sun shadows of far trees no longer change shape while the camera turns, as without the mod
   (`trees01_0xE801920D`). The mod's own lean of the trees' flat pictures under a high sun stays.
 - Fixed, with The Dawnless Days: far trees are known as flat pictures, not as surfaces, as the game's own are.
+- Fixed, with and without the mod: a far tree that stands exactly in the sun's direction could lose its shadow (the root of a number
+  that rounding takes below 0, in the game's own formula).
 - Its 3D interface materials are in the add-on's tables too; no recording shows one drawn.
 - Test: `test/tw_far_tree_cards` (both games' card shaders against ours).
 
