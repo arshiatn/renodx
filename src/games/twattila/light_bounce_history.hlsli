@@ -27,6 +27,12 @@ struct BounceTaps {
 #if defined(BOUNCE_OWN_MOTION)
   float4 placed;   // the same, asked of the distance alone (BounceLightTaps)
 #endif
+#if defined(LIGHT_BOUNCE_SHORT_HISTORY)
+  float2 place;     // where it was, in the last frame's render pixels
+  float2 blend;     // from `base`, in texels
+  int2 last_texel;  // of the last frame's view
+  bool whole;       // these four and the eight around them, the 4 x 4 without its corners, all held the same surface
+#endif
 };
 
 #endif
@@ -109,6 +115,9 @@ BounceTaps BounceTapsAt(int2 pixel, float depth, float3 position, float3 normal,
   taps.base = base;
   taps.weights = 0.f;
   taps.placed = 0.f;
+#if defined(LIGHT_BOUNCE_SHORT_HISTORY)
+  uint held = 0u;
+#endif
   [unroll]
   for (uint index = 0u; index < 4u; ++index) {
     const int2 tap = int2(index & 1u, index >> 1);
@@ -121,8 +130,27 @@ BounceTaps BounceTapsAt(int2 pixel, float depth, float3 position, float3 normal,
                       && uint(last_surface.w * 3.f + 0.5f) == material;
     taps.weights[index] = same ? (weights.x * weights.y) : 0.f;
     taps.placed[index] = there ? (weights.x * weights.y) : 0.f;
+#if defined(LIGHT_BOUNCE_SHORT_HISTORY)
+    held += same ? 1u : 0u;
+#endif
   }
   taps.sum = dot(taps.weights, 1.f);
+#if defined(LIGHT_BOUNCE_SHORT_HISTORY)
+  taps.place = place;
+  taps.blend = blend;
+  taps.last_texel = int2(last_texels) - 1;
+  // The eight by the distance and the material, at the view's edge its last texels again [NV: NRD RELAX_TemporalAccumulation.cs.hlsl:88-139].
+  bool around = true;
+  [unroll]
+  for (uint ring = 0u; ring < 8u; ++ring) {
+    const int2 across = int2(ring & 1u, ((ring & 2u) != 0u) ? 2 : -1);
+    const int3 texel = int3(clamp(base + ((ring < 4u) ? across : across.yx), 0, taps.last_texel), 0);
+    const float ring_distance = t_history.Load(texel).a;
+    around = around && ring_distance > 0.f && abs(ring_distance - previous.z) < tolerance
+             && uint(t_history_surface.Load(texel).w * 3.f + 0.5f) == material;
+  }
+  taps.whole = held == 4u && around;
+#endif
   return taps;
 }
 
@@ -148,11 +176,20 @@ BounceTaps BounceTapsAt(float3 view_position) {
   BounceTaps taps;
   taps.base = int2(floor(coordinate));
   taps.weights = 0.f;
+  taps.place = previous.xy;
+  taps.blend = blend;
+  taps.last_texel = int2(ceil(BounceViewportSize() / LB.scale)) - 1;
+  taps.whole = true;
   [unroll]
-  for (uint index = 0u; index < 4u; ++index) {
-    const int2 tap = int2(index & 1u, index >> 1);
+  for (uint index = 0u; index < 16u; ++index) {
+    const int2 tap = int2(index & 3u, index >> 2) - 1;
+    const bool inner = all(tap == clamp(tap, 0, 1));
+    if (!inner && all(tap != clamp(tap, 0, 1))) continue;  // a corner
+    const int2 texel = taps.base + tap;
+    const bool same = abs(t_history.Load(int3(inner ? texel : clamp(texel, 0, taps.last_texel), 0)).a - previous.z) < tolerance;
+    taps.whole = taps.whole && same;
     const float2 weights = (tap == 1) ? blend : (1.f - blend);
-    taps.weights[index] = (abs(t_history.Load(int3(taps.base + tap, 0)).a - previous.z) < tolerance) ? (weights.x * weights.y) : 0.f;
+    if (inner) taps.weights[tap.x + 2 * tap.y] = same ? (weights.x * weights.y) : 0.f;
   }
   taps.sum = dot(taps.weights, 1.f);
   return taps;

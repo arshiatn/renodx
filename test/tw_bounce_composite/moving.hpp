@@ -6,7 +6,8 @@
 //  W1  nothing moves, every number exact (4096 x 2048, a plane on the near plane): light, count and prepared light the bytes of the same filter by the
 //      camera's motion alone ("the build before": light_bounce_fast, light_bounce_resolve and the prepare without BOUNCE_OWN_MOTION);
 //      Checkerboard with the real trace: its kept texels to the byte, the others within 1e-3. W1b: an ordinary camera: within 1e-3 on 99.9 %.
-//  W2  the history is read within .02 render pixel of its place in doubles (the prepare .04) on 99.9 % of his inner texels.
+//  W2  the history is read within .02 render pixel of its place in doubles (the prepare .04) on 99.9 % of his inner texels: the resolve's by twelve
+//      texels where all of them were his, else by four; the others' by four.
 //  W3  foreign light: on him whole <= 1 %, each third <= 2 %; on the ground behind him each band <= 1 %, its lowest fifth at his feet <= 3 %.
 //      W3n the same on him without a stencil; W3m no noise: every texel .30 within 1e-3, and his long history alone, where only a part of its four
 //      texels is his, on 95 % of him (the short one painted wide, else it would hide a sum that is not made whole); W3t one frame without the clamp: <= .01 on 99.9 %;
@@ -15,6 +16,8 @@
 //  W5  ground at facing .04 to .12, the camera 5 m/s forward, tilting by half a texel a frame: count 20 (all it holds) on 99 % after 40 frames. (The history then
 //      lies between two rows of texels, and below .08 both lie further than the limit of a surface seen at a right angle. Without the tilt a texel
 //      finds its own old one whatever the limit: 0 % off with M93 too, 54 % with the tilt, by two calculations.)
+//      W5s after 30 still frames one leap: the camera .4 m higher, .7 m on, turned, its view wider. The ground was seen flatter before, so its count
+//      is as much shorter as NVIDIA's rule says, in doubles by the two cameras and the stored normal, within its rounding on 99 %.
 //  W6  the kept surfaces: the G-buffer's world normal within 4e-3, the material exactly, also with a history of 0.
 //  W7  a depth step of 5 % each second frame: plants, branches keep their history, solids and units do not; another material starts new.
 //      W7b a step of .15 of the view's height: grass that moves 2 texels a frame loses its history, still grass keeps it.
@@ -496,8 +499,8 @@ std::array<float, 3> Colour(uint32_t word) {
   DirectX::XMStoreFloat3A(&colour, packed::XMLoadFloat3PK(&stored));
   return {colour.x, colour.y, colour.z};
 }
-// The last history's light written by hand, its distances kept. The short one's from -3 to 3 in all colours, in blocks of 2 x 2 texels: no value of the
-// long one is cut.
+// The last history's light written by hand, its distances kept. The short one's from -3 to 3 in all colours, in blocks of 2 x 2 texels: read, where
+// nothing is below 0, no value of the long one is cut.
 void Paint(const std::function<std::array<float, 3>(UINT x, UINT y)>& light, float count = 0.f) {
   auto& objects = module::runtime.objects;
   auto texels = History();
@@ -517,6 +520,27 @@ void Paint(const std::function<std::array<float, 3>(UINT x, UINT y)>& light, flo
     if (count > 0.f) fast[index][3] = packed::XMConvertFloatToHalf(count);
   }
   context->UpdateSubresource(objects.fast_kept.texture.Get(), 0, nullptr, fast.data(), across * 8, 0);
+}
+// What light_bounce_short_history.hlsli's ShortHistoryLight reads at `place`, in texels, of a history of `value`: by Catmull-Rom of the twelve texels
+// around it if they are all of that surface (`whole`), else by its four; never below 0.
+double Filtered(const std::array<double, 2>& place, bool whole, const std::function<double(int64_t x, int64_t y)>& value) {
+  std::array<std::array<double, 4>, 2> shares = {};
+  for (size_t axis = 0; axis < 2; ++axis) {
+    const double t = place[axis] - std::floor(place[axis]);
+    shares[axis] = whole ? std::array<double, 4>{(-t + 2. * t * t - t * t * t) / 2., (2. - 5. * t * t + 3. * t * t * t) / 2., (t + 4. * t * t - 3. * t * t * t) / 2., (t * t * t - t * t) / 2.}
+                         : std::array<double, 4>{0., 1. - t, t, 0.};
+  }
+  double sum = 0.;
+  double weights = 0.;
+  for (int64_t row = 0; row < 4; ++row) {
+    for (int64_t column = 0; column < 4; ++column) {
+      if (row % 3 == 0 && column % 3 == 0) continue;
+      const double weight = shares[0][column] * shares[1][row];
+      sum += weight * value(static_cast<int64_t>(std::floor(place[0])) + column - 1, static_cast<int64_t>(std::floor(place[1])) + row - 1);
+      weights += weight;
+    }
+  }
+  return std::max(sum / weights, 0.);
 }
 // The texels of `thing` whose neighbours up to `reach` away are of it too.
 std::vector<uint8_t> Inner(const std::vector<Float4>& told, float thing, int reach) {
@@ -837,6 +861,7 @@ void Places(bool kept_light) {
       shot.checkerboard = (reader == 2 ? 1.f : 0.f);
       shot.traced = (reader == 2);
       const Shot last = rig.last;
+      const auto told_before = Told();
       Show(shot);
       const auto inner = Inner(Told(), 2.f, 2);
       const auto shown = History();
@@ -874,12 +899,15 @@ void Places(bool kept_light) {
           if (reader == 1 || reader == 3) got[channel] = Colour(prepared[index])[channel];
           if (reader == 2) got[channel] = Un(traced[index][channel]);
         }
+        bool whole = reader == 0;
+        for (int64_t tap = 0; tap < 16 && whole; ++tap) {
+          const std::array<int64_t, 2> at = {tap % 4, tap / 4};
+          if (at[0] % 3 == 0 && at[1] % 3 == 0) continue;
+          whole = told_before[static_cast<size_t>(((static_cast<int64_t>(std::floor(texel[1])) + at[1] - 1) * across) + static_cast<int64_t>(std::floor(texel[0])) + at[0] - 1)][0] == 2.f;
+        }
         double apart = 0.;
         for (size_t axis = 0; axis < 2; ++axis) {
-          const auto base = static_cast<int64_t>(std::floor(texel[axis]));
-          const double blend = texel[axis] - std::floor(texel[axis]);
-          const auto value = [&](int64_t at) { return static_cast<double>((at >> shift) & 1); };
-          apart = std::max(apart, std::abs(got[axis] - (value(base) * (1. - blend) + value(base + 1) * blend)));
+          apart = std::max(apart, std::abs(got[axis] - Filtered(texel, whole, [&](int64_t column, int64_t row) { return static_cast<double>(((axis == 0 ? column : row) >> shift) & 1); })));
         }
         if (kept_light) dark += std::abs(Colour(prepared[index])[2] - 1.f) > 1.f / 32.f ? 1 : 0;
         furthest = std::max(furthest, apart * 4.);
@@ -997,6 +1025,7 @@ struct OnGround {
   double facing = 0.;
   bool seen = false;                 // by `then`, off its very edge
   std::array<double, 2> texel = {};  // where, in its texels at Quarter
+  std::array<double, 3> place = {};  // on the ground
 };
 OnGround OnTheGround(size_t index, const std::array<Row, 30>& now, const std::array<Row, 30>& then) {
   const std::array<double, 2> pixel = {static_cast<double>(index % 960) * 4. + .5, static_cast<double>(index / 960) * 4. + .5};
@@ -1011,7 +1040,8 @@ OnGround OnTheGround(size_t index, const std::array<Row, 30>& now, const std::ar
   }
   return {.facing = -ray[1] / std::sqrt(ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]),
           .seen = std::abs(clip[0]) <= .99 * clip[3] && std::abs(clip[1]) <= .99 * clip[3],
-          .texel = {((clip[0] / clip[3] * .5 + .5) * 3840. - .5) / 4., ((.5 - clip[1] / clip[3] * .5) * 2160. - .5) / 4.}};
+          .texel = {((clip[0] / clip[3] * .5 + .5) * 3840. - .5) / 4., ((.5 - clip[1] / clip[3] * .5) * 2160. - .5) / 4.},
+          .place = {place[0], place[1], place[2]}};
 }
 // `one_march`: the same of its history (bar 25).
 void CountsGoOn(bool one_march) {
@@ -1074,6 +1104,58 @@ void CountsGoOn(bool one_march) {
     off += Un(counts[index]) != 20.f ? 1 : 0;
   }
   Bar(bar, judged > 10000 && off * 100 <= judged, Text("W5%s: ground at facing .04 to .12, 5 m/s forward, tilting: %zu of %zu texels without a count of 20", name, off, judged));
+
+  Open(3840, 2160, 4);
+  std::array<std::array<Row, 30>, 2> cameras = {};  // the last frame's, the one before
+  for (size_t frame = 0; frame < 31; ++frame) {
+    Shot shot = Grazing(0);
+    if (frame == 30) {
+      shot.eye.place = {0., 3.4, .7};
+      shot.eye.pitch += .03;
+      shot.eye.yaw = .03;
+      shot.eye.across *= .85;
+      shot.eye.up *= .85;
+    }
+    Show(shot);
+    cameras = {shot.eye.Constants(), cameras[0]};
+  }
+  const auto after = Told();
+  const auto shorter = CountWords();
+  const auto drawn = Read<uint32_t>(rig.scene.gbuffer[0].texture.Get());
+  size_t leapt = 0;
+  size_t wrong = 0;
+  double furthest = 0.;
+  double least = 99.;
+  for (size_t index = 0; index < after.size(); ++index) {
+    if (after[index][0] != 1.f) continue;
+    const auto ground = OnTheGround(index, cameras[0], cameras[1]);
+    if (ground.facing < .04 || ground.facing > .12 || !ground.seen) continue;
+    // The normal as the G-buffer has it: at so flat an angle its last step is some percent of the cosine.
+    std::array<double, 3> normal = {};
+    for (size_t axis = 0; axis < 3; ++axis) normal[axis] = ((drawn[((index / 960) * 4 * 3840) + ((index % 960) * 4)] >> (8 * axis)) & 255u) / 255. * 2. - 1.;
+    std::array<double, 2> facings = {};
+    for (size_t camera = 0; camera < 2; ++camera) {
+      double along = 0.;
+      double way_squared = 0.;
+      double normal_squared = 0.;
+      for (size_t axis = 0; axis < 3; ++axis) {
+        const double way = ground.place[axis] - cameras[camera][0][axis];
+        along += way * normal[axis];
+        way_squared += way * way;
+        normal_squared += normal[axis] * normal[axis];
+      }
+      facings[camera] = std::abs(along) / std::sqrt(way_squared * normal_squared);
+    }
+    // [NV: NRD 8f54396 RELAX_TemporalAccumulation.cs.hlsl:566-581]
+    const double wanted = std::min(21. * std::sqrt(.1 + .9 * std::min(std::pow((facings[1] + 1e-3) / (facings[0] + 1e-3), 4.), 1.)), 20.);
+    const double apart = std::abs(Un(shorter[index]) - wanted);
+    ++leapt;
+    wrong += apart > .55 ? 1 : 0;
+    furthest = std::max(furthest, apart);
+    least = std::min(least, wanted);
+  }
+  Bar(bar, leapt > 10000 && least < 17. && wrong * 100 <= leapt,
+      Text("W5s%s: the camera leaps up: %zu of %zu texels whose count is not as much shorter as the ground was flatter (least %.1f of 20; furthest off %.2f)", name, wrong, leapt, least, furthest));
   march = {};
   module::one_mask = 0;
 }
@@ -1369,12 +1451,10 @@ void SmallerView() {
     for (UINT x = 2; x < 478; ++x) {
       const size_t index = (size_t{y} * 960) + x;
       ++judged;
+      const std::array<double, 2> at = {((x * 4. + .5) * 2. - .5) / 4., ((y * 4. + .5) * 2. - .5) / 4.};
       double apart = 0.;
       for (size_t axis = 0; axis < 2; ++axis) {
-        const double at = ((static_cast<double>(axis == 0 ? x : y) * 4. + .5) * 2. - .5) / 4.;
-        const auto base = static_cast<int64_t>(std::floor(at));
-        const double blend = at - std::floor(at);
-        const double wanted = static_cast<double>(base & 1) * (1. - blend) + static_cast<double>((base + 1) & 1) * blend;
+        const double wanted = Filtered(at, true, [&](int64_t column, int64_t row) { return static_cast<double>((axis == 0 ? column : row) & 1); });
         apart = std::max(apart, std::abs((Un(shown[index][axis]) - (1. - kept) * ((x + y) & 1)) / kept - wanted));
       }
       furthest = std::max(furthest, apart * 4.);

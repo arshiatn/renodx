@@ -99,7 +99,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float4 o1 : 
   if (traced.a == 0.f || !(LB.history > 0.f)) return;
 
   // The long history, averaged as the short one (light_bounce_fast), over at most N frames [NV: RELAX_TemporalAccumulation.cs.hlsl:613, :627].
-  // [OURS OP-531: here and not there: the same value, one texture less.] What the Checkerboard left out the trace took from the same four texels.
+  // [OURS OP-531: here and not there: the same value, one texture less.] What the Checkerboard left out is that history alone, read as the others'
+  // and not by the trace's four texels.
   const bool is_new = traced.a > 0.f;
   const float4 now = t_fast.Load(int3(texel, 0));
   const float3 fast = now.rgb;
@@ -109,8 +110,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float4 o1 : 
   const BounceTaps taps = ShortHistoryTaps(texel, geometry);
   float4 history_sh;
   float history_zonal;
-  const float3 history = BounceHistory(taps, directional, history_sh, history_zonal).rgb;
-  const float3 slow = is_new ? lerp(history, traced.rgb, share) : traced.rgb;
+  BounceHistory(taps, directional, history_sh, history_zonal);
+  const float3 history = ShortHistoryLight(t_history, taps);
+  const float3 slow = is_new ? lerp(history, traced.rgb, share) : history;
 
   // The 5 x 5 of the short history; of the texels with light of this frame alone what they brought [NV: RELAX_HistoryClamping.cs.hlsl:31-53,
   // :103-147]. [OURS OP-532: hers fills a texel her checkerboard left out from its left and right neighbours; in a 16 x 16 block of such
@@ -174,8 +176,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float4 o1 : 
     light = lerp(light, traced.rgb, given_up);
     fast_kept = lerp(fast_kept, traced.rgb, given_up);
   }
-  // The box is not one of red, green and blue: a channel can fall below 0, and the picture adds this very texture [NV: hers go to 0 where the
-  // next frame reads them, RELAX_TemporalAccumulation.cs.hlsl:191-192].
+  // The box is not one of red, green and blue: a channel can fall below 0, and the picture adds this very texture [NV: hers go to 0 only where
+  // the next frame reads them, RELAX_TemporalAccumulation.cs.hlsl:191-192, as ours do there too (ShortHistoryLight)].
   o0.rgb = NearestHalf(float4(max(light, 0.f), 0.f)).rgb;
   o1 = NearestHalf(float4(fast_kept, frames));  // whole, as her 8 bits hold it; given up or not [NV: RELAX_HistoryClamping.cs.hlsl:353]
 

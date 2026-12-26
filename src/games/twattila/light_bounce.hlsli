@@ -28,6 +28,8 @@ cbuffer camera_VS_PS : register(b11) {
 cbuffer previous_camera : register(b10) {
   float3 previous_camera_position : packoffset(c0);
   float4x4 previous_view_projection : packoffset(c9);
+  float4x4 previous_inv_view : packoffset(c13);
+  float4x4 previous_inv_projection : packoffset(c17);
 #if defined(BOUNCE_OWN_MOTION)
   float4 previous_viewport_dimensions : packoffset(c29);
 #endif
@@ -138,6 +140,27 @@ float3 BouncePrevious(float3 view_position) {
   return float3(uv * g_viewport_dimensions.xy - g_vpos_texel_offset, length(world - previous_camera_position));
 }
 
+// The last frame's view, in its render pixels; without BOUNCE_OWN_MOTION taken for one of this frame's size, as in BouncePrevious.
+float2 BounceLastViewportSize() {
+#if defined(BOUNCE_OWN_MOTION)
+  return previous_viewport_dimensions.xy;
+#else
+  return g_viewport_dimensions.xy;
+#endif
+}
+
+// A view-space direction in world space.
+float3 BounceWorldDirection(float3 direction) {
+  return mul(float4(direction, 0.f), inv_view).xyz;
+}
+
+// From the last frame's camera through `place` of its view (BounceTapsAt's, as BouncePositionAt has a texel's middle), in world space.
+float3 BounceLastDirection(float2 place) {
+  const float2 uv = (place + g_vpos_texel_offset) / BounceLastViewportSize();
+  const float4 position = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), previous_inv_projection);
+  return normalize(mul(float4(position.xyz / position.w, 0.f), previous_inv_view).xyz);
+}
+
 #if defined(BOUNCE_OWN_MOTION)
 #include "./material_id.hlsli"
 #include "./motion.hlsli"
@@ -157,15 +180,5 @@ bool BounceOwnMotion(int2 pixel, float depth, out float2 motion) {
 static const uint BOUNCE_STRAND = 2u;
 uint BounceMaterial(int2 pixel) {
   return (uint)MaterialId(bounce_stencil.Load(int3(pixel, 0)).g);
-}
-
-// The last frame's view, in its render pixels.
-float2 BounceLastViewportSize() {
-  return previous_viewport_dimensions.xy;
-}
-
-// A view-space direction in world space.
-float3 BounceWorldDirection(float3 direction) {
-  return mul(float4(direction, 0.f), inv_view).xyz;
 }
 #endif

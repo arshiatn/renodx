@@ -30,16 +30,18 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   const float most_frames = 1.f / (1.f - LB.history);  // N + 1
   const float most_short_frames = max(floor((most_frames - 1.f) / 5.f + 0.01f), 4.f) + 1.f;  // M + 1
 
-  const BounceTaps taps = ShortHistoryTaps(texel, LoadGeometry(texel, 0u, 0u));
+  const BounceGeometry geometry = LoadGeometry(texel, 0u, 0u);
+  const BounceTaps taps = ShortHistoryTaps(texel, geometry);
   const bool placed = taps.sum > LEAST_FOUND;
-  float4 last = 0.f;
+  const float3 last = ShortHistoryLight(t_fast, taps);
+  float last_frames = 0.f;
   float4 last_sh = 0.f;
   float last_zonal = 0.f;
   [unroll]
   for (uint index = 0u; index < 4u; ++index) {
     const int3 tap = int3(taps.base + int2(index & 1u, index >> 1), 0);
     const float weight = placed ? (taps.weights[index] / taps.sum) : 0.f;
-    last += t_fast.Load(tap) * weight;
+    last_frames += t_fast.Load(tap).a * weight;
 #if defined(LIGHT_BOUNCE_DIRECTIONAL)
     last_sh += t_history_sh.Load(tap) * weight;
     last_zonal += t_history_zonal.Load(tap) * weight;
@@ -48,11 +50,17 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   // 0: nothing there, or a short history made only now, behind frames that kept none, whose light and distances stand (light_bounce.hpp
   // HasShortHistory). Then the trace's light whole, what the Checkerboard left out too: there it is the long history's [NV: :583-584, :613-620: a
   // history that starts again counts 1 and takes the frame's light whole, in the texels her checkerboard left out as well].
-  const bool found = last.a > 0.f;
-  // Where only a part of the four held this surface the history counts as shorter, so that it does not stay for long [NV: :576-581].
-  const float frames = found ? clamp((last.a + (is_new ? 1.f : 0.f)) * sqrt(min(taps.sum, 1.f)), 1.f, most_frames) : 1.f;
+  const bool found = last_frames > 0.f;
+  // Where only a part of the four held this surface the history counts as shorter, so that it does not stay for long, and where the surface was
+  // seen flatter in the last frame, whose texels are stretched now [NV: :566-581].
+  float quality = min(taps.sum, 1.f);
+  const float facing = abs(dot(geometry.normal, normalize(geometry.position)));
+  const float last_facing = abs(dot(BounceWorldDirection(geometry.normal), BounceLastDirection(taps.place)));
+  const float stretched = (last_facing + 1e-3f) / (facing + 1e-3f);
+  quality *= lerp(0.1f, 1.f, saturate(stretched * stretched * stretched * stretched));
+  const float frames = found ? clamp((last_frames + (is_new ? 1.f : 0.f)) * sqrt(quality), 1.f, most_frames) : 1.f;
   const float share = found ? (is_new ? max(1.f / most_short_frames, 1.f / frames) : 0.f) : 1.f;
-  o0 = NearestHalf(float4(lerp(last.rgb, traced.rgb, share), frames));
+  o0 = NearestHalf(float4(lerp(last, traced.rgb, share), frames));
 #if defined(LIGHT_BOUNCE_DIRECTIONAL)
   if (BOUNCE_DIRECTIONAL) {
     o1 = NearestHalf(lerp(last_sh, t_traced_sh.Load(int3(texel, 0)), share));

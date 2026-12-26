@@ -11,6 +11,8 @@ cbuffer host : register(b11) {
   float2 centre;  // the view's middle, in render pixels
   float2 slide;   // from where a point is to where the last frame showed it, in render pixels
   float focal;    // render pixels
+  float last_focal;  // the last camera's, for BounceLastDirection alone
+  float2 last_lean;  // how far it looked aside
 }
 
 float3 BounceViewPositionAt(int2 pixel, float depth) {
@@ -47,8 +49,12 @@ uint BounceMaterial(int2 pixel) {
 float2 BounceLastViewportSize() {
   return centre * 2.f;
 }
+#endif
 
 float3 BounceWorldDirection(float3 direction) {
   return direction;
 }
-#endif
+
+float3 BounceLastDirection(float2 place) {
+  return normalize(float3((place - centre) / last_focal + last_lean, 1.f));
+}

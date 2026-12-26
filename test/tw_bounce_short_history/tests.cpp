@@ -4,11 +4,13 @@
  *
  * The Light Bounce's short and long history (twattila/light_bounce_fast.hlsli, light_bounce_resolve.hlsli with LIGHT_BOUNCE_SHORT_HISTORY,
  * R-3637), the two passes on the graphics card against a model of NVIDIA's RELAX in doubles, written from her lines: NRD 8f54396
- * RELAX_TemporalAccumulation.cs.hlsl:188-219, :560-638 and RELAX_HistoryClamping.cs.hlsl:31-53, :103-353 with RTXPT's settings (NrdConfig.cpp:35-44)
+ * RELAX_TemporalAccumulation.cs.hlsl:77-219, :560-638, Common.hlsli:614-658 (the light by Catmull-Rom of twelve texels where all held the surface)
+ * and RELAX_HistoryClamping.cs.hlsl:31-53, :103-353 with RTXPT's settings (NrdConfig.cpp:35-44)
  * and what is ours: a texel the Checkerboard left out keeps its history and brings nothing (OP-532), the open share's own window.
  * The passes run under stub_light_bounce.hlsli: the picture slides by .37 and .21 texel a frame, a band of rows moves 1.3 texels on its own, with
  * edges of three distances, three materials and opposed normals, holes of one texel, sky, light of rare bright texels, of steady noise and of
- * steps by 8. The view is a part of the textures, whose rest is poison.
+ * steps by 8. The view is a part of the textures, whose rest is poison. In every 16th frame the last camera stood elsewhere (the count of a
+ * surface that was flatter there; where a texel was it does not change).
  *
  * Bars (bshm brief, section 7, R; before any number): every frame both passes take the card's own last frame, and of all values (the light,
  * the short light, the directions' four and one, the open share) 99.9 % lie within 1e-3 of the model's value (of at least .01), none further than
@@ -112,14 +114,44 @@ constexpr std::array FAULTS = {
     Fault{"long_as_the_short", "light_bounce_resolve.hlsli", "const float share = max(1.f - LB.history, 1.f / now.a);", "const float share = max(5.f * (1.f - LB.history), 1.f / now.a);", "plain", 50},
     Fault{"direction_not_moved", "light_bounce_resolve.hlsli", "lerp(slow_sh, fast_sh, moved)", "slow_sh", "motion_sh", 25},
     Fault{"open_by_the_limit_alone", "light_bounce_resolve.hlsli", "open_mean + open_width), o5, share)", "open_mean + open_width), o5, 1.f - LB.history)", "open", 25},
-    Fault{"long_not_made_whole", "light_bounce_history.hlsli", "float4(sum / taps.sum, taps.sum)", "float4(sum, taps.sum)", "motion", 25},
-    Fault{"short_of_the_long", "light_bounce_fast.hlsli", "last += t_fast.Load(tap) * weight;", "last += float4(t_history.Load(tap).rgb, t_fast.Load(tap).a) * weight;", "plain", 25},
-    Fault{"count_of_one_texel", "light_bounce_fast.hlsli", "last += t_fast.Load(tap) * weight;", "last += float4(t_fast.Load(tap).rgb * weight, (index == 0u) ? t_fast.Load(tap).a : 0.f);", "motion", 25},
-    Fault{"count_of_a_part", "light_bounce_fast.hlsli", " * sqrt(min(taps.sum, 1.f))", "", "motion", 25},
-    Fault{"kept_counts_on", "light_bounce_fast.hlsli", "last.a + (is_new ? 1.f : 0.f)", "last.a + 1.f", "motion", 25},
+    Fault{"light_not_made_whole", "light_bounce_short_history.hlsli", "whole = taps.sum;", "whole = 1.f;", "motion", 25},
+    Fault{"short_of_the_long", "light_bounce_fast.hlsli", "ShortHistoryLight(t_fast, taps)", "ShortHistoryLight(t_history, taps)", "plain", 25},
+    Fault{"count_of_one_texel", "light_bounce_fast.hlsli", "last_frames += t_fast.Load(tap).a * weight;", "last_frames += (index == 0u) ? t_fast.Load(tap).a : 0.f;", "motion", 25},
+    Fault{"count_of_a_part", "light_bounce_fast.hlsli", "float quality = min(taps.sum, 1.f);", "float quality = 1.f;", "motion", 25},
+    Fault{"kept_counts_on", "light_bounce_fast.hlsli", "last_frames + (is_new ? 1.f : 0.f)", "last_frames + 1.f", "motion", 25},
     Fault{"short_of_3", "light_bounce_fast.hlsli", "+ 0.01f), 4.f) + 1.f;", "+ 0.01f), 3.f) + 1.f;", "plain", 19},
     Fault{"short_direction_whole", "light_bounce_fast.hlsli", "last_sh += t_history_sh.Load(tap) * weight;", "last_sh += t_history_sh.Load(tap) * taps.weights[index];", "motion_sh", 25},
-    Fault{"nothing_of_a_new_one", "light_bounce_fast.hlsli", "const bool found = last.a > 0.f;", "const bool found = placed;", "plain", 25},
+    Fault{"nothing_of_a_new_one", "light_bounce_fast.hlsli", "const bool found = last_frames > 0.f;", "const bool found = placed;", "plain", 25},
+    Fault{"stretch_left_out", "light_bounce_fast.hlsli", "  quality *= lerp(0.1f, 1.f, saturate(stretched * stretched * stretched * stretched));\n",
+          "", "motion", 25},
+    Fault{"stretch_upside_down", "light_bounce_fast.hlsli", "(last_facing + 1e-3f) / (facing + 1e-3f)",
+          "(facing + 1e-3f) / (last_facing + 1e-3f)", "motion", 25},
+    Fault{"stretch_by_the_square", "light_bounce_fast.hlsli", "saturate(stretched * stretched * stretched * stretched)",
+          "saturate(stretched * stretched)", "motion_sh", 25},
+    Fault{"stretch_from_where_it_is", "light_bounce_fast.hlsli", "BounceLastDirection(taps.place)",
+          "BounceLastDirection(float2(texel) * LB.scale + 0.5f)", "motion", 25},
+    Fault{"four_of_a_whole_surface", "light_bounce_short_history.hlsli", "if (taps.whole) {",
+          "if (taps.whole && taps.sum < 0.f) {", "plain", 25},
+    Fault{"long_one_by_four", "light_bounce_resolve.hlsli", "ShortHistoryLight(t_history, taps)",
+          "BounceHistory(taps, directional, history_sh, history_zonal).rgb", "motion", 25},
+    Fault{"kept_as_the_trace_read_it", "light_bounce_resolve.hlsli", "lerp(history, traced.rgb, share) : history;",
+          "lerp(history, traced.rgb, share) : traced.rgb;", "motion", 25},
+    Fault{"eight_not_asked", "light_bounce_history.hlsli", "taps.whole = held == 4u && around;",
+          "taps.whole = held == 4u;", "motion", 25},
+    Fault{"eight_of_any_material", "light_bounce_history.hlsli", "\n             && uint(t_history_surface.Load(texel).w * 3.f + 0.5f) == material",
+          "", "motion", 25},
+    Fault{"eight_not_at_the_edge", "light_bounce_history.hlsli", "clamp(base + ((ring < 4u) ? across : across.yx), 0, taps.last_texel)",
+          "base + ((ring < 4u) ? across : across.yx)", "motion", 25},
+    Fault{"eight_not_asked_plain", "light_bounce_history.hlsli", "taps.whole = taps.whole && same;",
+          "taps.whole = taps.whole && (same || !inner);", "plain", 25},
+    Fault{"twelve_past_the_edge", "light_bounce_short_history.hlsli", "clamp(taps.base + int2(at) - 1, 0, taps.last_texel)",
+          "taps.base + int2(at) - 1", "plain", 25},
+    Fault{"sixteen", "light_bounce_short_history.hlsli", "if (all(at % 3u == 0u)) continue;",
+          "", "plain", 25},
+    Fault{"across_for_down", "light_bounce_short_history.hlsli", "shares[at.x].x * shares[at.y].y",
+          "shares[at.x].y * shares[at.y].x", "plain", 25},
+    Fault{"waves_below_0", "light_bounce_short_history.hlsli", "max(sum / whole, 0.f)",
+          "(sum / whole)", "plain", 25},
 };
 
 std::vector<char> ReadFile(const std::string& path) {
@@ -257,13 +289,23 @@ struct Trace {
 };
 
 // ---- the model ----
+// The last frame's camera as the count of a flatter surface asks it: its focal length, how far it looked aside.
+struct LastCamera {
+  double focal = FOCAL;
+  std::array<double, 2> lean = {};
+};
+LastCamera LastCameraOf(int frame) { return (frame % 16 == 9) ? LastCamera{.focal = 400., .lean = {.6, .2}} : LastCamera{}; }
+
 struct Taps {
   std::array<std::array<int, 2>, 4> texels = {};
   std::array<double, 4> weights = {};
   double sum = 0.;
+  std::array<double, 2> blend = {};  // from the first of them
+  bool whole = false;                // the eight around them held it too
+  double unstretched = 1.;
 };
 // The last frame's four texels of this surface: by its distance (plain), or by NRD's test (BounceTapsAt's own rows: tw_bounce_composite W2 to W15).
-Taps TapsOf(const Picture& now, const Picture& last, int x, int y, bool motion) {
+Taps TapsOf(const Picture& now, const Picture& last, int x, int y, bool motion, const LastCamera& camera) {
   const Texel& texel = now[At(x, y)];
   const bool own = motion && texel.own;
   const std::array<double, 2> place = {x + (own ? WALK : SLIDE[0]) / SCALE, y + (own ? 0. : SLIDE[1]) / SCALE};
@@ -282,20 +324,31 @@ Taps TapsOf(const Picture& now, const Picture& last, int x, int y, bool motion) 
     const double moved = std::min(parallax, 1.);
     share = std::lerp(.25, .1 + slack, moved * moved * (3. - 2. * moved));
   }
-  const double facing = std::lerp(std::abs(Dot(Unpacked(PackedNormal(NORMALS[texel.normal])), PositionOf(x, y, texel.depth))) / texel.distance, 1., std::min(parallax / 30., 1.));
+  const Colour normal = Unpacked(PackedNormal(NORMALS[texel.normal]));
+  const double seen = std::abs(Dot(normal, PositionOf(x, y, texel.depth))) / texel.distance;
+  const double facing = std::lerp(seen, 1., std::min(parallax / 30., 1.));
   const double tolerance = motion ? DOWN * SCALE / (FOCAL / texel.distance) * std::min(share / std::max(.05, facing), 1.) : (.03 + .02 * SCALE) * texel.distance;
   const double least_cosine = .01745 - .25 * std::clamp(1. - parallax / .25, 0., 1.);
-  Taps taps;
+  Taps taps = {.blend = blend, .whole = true};
+  const auto same = [&](const Texel& old) { return !old.sky && std::abs(old.stored - texel.distance) <= tolerance && (!motion || old.material == texel.material); };
   for (int tap = 0; tap < 4; ++tap) {
     const std::array<int, 2> at = {base[0] + (tap & 1), base[1] + (tap >> 1)};
     taps.texels[tap] = at;
-    if (at[0] < 0 || at[1] < 0 || at[0] >= ACROSS || at[1] >= DOWN) continue;
-    const Texel& old = last[At(at[0], at[1])];
-    if (old.sky || std::abs(old.stored - texel.distance) > tolerance) continue;
-    if (motion && (old.material != texel.material || Dot(Unpacked(PackedNormal(NORMALS[old.normal])), mean) <= least_cosine)) continue;
+    const bool held = at[0] >= 0 && at[1] >= 0 && at[0] < ACROSS && at[1] < DOWN && same(last[At(at[0], at[1])])
+                      && (!motion || Dot(Unpacked(PackedNormal(NORMALS[last[At(at[0], at[1])].normal])), mean) > least_cosine);
+    taps.whole = taps.whole && held;
+    if (!held) continue;
     taps.weights[tap] = ((tap & 1) != 0 ? blend[0] : 1. - blend[0]) * ((tap >> 1) != 0 ? blend[1] : 1. - blend[1]);
     taps.sum += taps.weights[tap];
   }
+  // [NV: :88-139] the eight beside them ask no normal, and beyond the view its last texels stand again.
+  for (const auto& [dx, dy] : std::array<std::array<int, 2>, 8>{{{0, -1}, {1, -1}, {-1, 0}, {2, 0}, {-1, 1}, {2, 1}, {0, 2}, {1, 2}}}) {
+    taps.whole = taps.whole && same(last[At(std::clamp(base[0] + dx, 0, ACROSS - 1), std::clamp(base[1] + dy, 0, DOWN - 1))]);
+  }
+  // [NV: :566-572] seen from the last camera there where it was.
+  const Colour back = {(place[0] * SCALE + .5 - ACROSS) / camera.focal + camera.lean[0], (place[1] * SCALE + .5 - DOWN) / camera.focal + camera.lean[1], 1.};
+  const double was_seen = std::abs(Dot(normal, back)) / std::sqrt(Dot(back, back));
+  taps.unstretched = std::lerp(.1, 1., std::clamp(std::pow((was_seen + 1e-3) / (seen + 1e-3), 4.), 0., 1.));
   return taps;
 }
 // `channel` of a kept texture there.
@@ -305,6 +358,26 @@ double Held(const Taps& taps, const std::vector<Float4>& texture, size_t channel
     if (taps.weights[tap] > 0.) sum += texture[At(taps.texels[tap][0], taps.texels[tap][1])][channel] * taps.weights[tap];
   }
   return sum / taps.sum;
+}
+// A history's light there [NV: RELAX_TemporalAccumulation.cs.hlsl:157-192, Common.hlsli:614-658].
+double HeldLight(const Taps& taps, const std::vector<Float4>& texture, size_t channel) {
+  if (!taps.whole) return std::max(Held(taps, texture, channel), 0.);
+  const auto curve = [](double t) -> std::array<double, 4> {
+    return {(-t + 2. * t * t - t * t * t) / 2., (2. - 5. * t * t + 3. * t * t * t) / 2., (t + 4. * t * t - 3. * t * t * t) / 2., (t * t * t - t * t) / 2.};
+  };
+  const std::array<double, 4> across = curve(taps.blend[0]);
+  const std::array<double, 4> down = curve(taps.blend[1]);
+  double sum = 0.;
+  double whole = 0.;
+  for (int row = 0; row < 4; ++row) {
+    for (int column = 0; column < 4; ++column) {
+      if ((row == 0 || row == 3) && (column == 0 || column == 3)) continue;
+      const double weight = across[column] * down[row];
+      sum += weight * texture[At(std::clamp(taps.texels[0][0] + column - 1, 0, ACROSS - 1), std::clamp(taps.texels[0][1] + row - 1, 0, DOWN - 1))][channel];
+      whole += weight;
+    }
+  }
+  return std::max(sum / whole, 0.);
 }
 constexpr double FOUND = .01;
 
@@ -330,7 +403,7 @@ Shares SharesOf(const Taps& taps, const std::vector<Float4>& last_fast, bool is_
   if (taps.sum <= FOUND || !(Held(taps, last_fast, 3) > 0.)) return {};
   Shares shares;
   shares.length = Held(taps, last_fast, 3) + (is_new ? 1. : 0.);
-  if (taps.sum < 1.) shares.length *= std::sqrt(taps.sum);
+  shares.length *= std::sqrt(std::min(taps.sum, 1.) * taps.unstretched);
   shares.length = std::clamp(shares.length, 1., settings.frames + 1.);
   const double short_frames = std::max(settings.frames / 5, 4);
   shares.short_one = is_new ? std::max(1. / (short_frames + 1.), 1. / shares.length) : 0.;
@@ -359,7 +432,7 @@ Resolved ResolveOf(int x, int y, const Picture& now, const Taps& taps, const Tra
   const bool found = taps.sum > FOUND;
   const double share = std::max(1. / (settings.frames + 1.), 1. / length);  // 1 where nothing was found: its length is 1
   Colour slow = traced;
-  for (size_t channel = 0; is_new && found && channel < 3; ++channel) slow[channel] = std::lerp(Held(taps, last_light, channel), double(trace.light[here][channel]), share);
+  for (size_t channel = 0; found && channel < 3; ++channel) slow[channel] = std::lerp(HeldLight(taps, last_light, channel), traced[channel], is_new ? share : 0.);
 
   // :103-147
   Colour first = {};
@@ -610,9 +683,7 @@ Tally Play(const Form& form, const std::string& code, const Settings& settings) 
   constants.level0_width = WIDTH;
   constants.directional = form.directional ? 1.f : 0.f;
   constants.light_known = 1.f;
-  constexpr std::array<float, 8> HOST = {ACROSS, DOWN, SLIDE[0], SLIDE[1], FOCAL};
   const auto bounce_constants = Constants(&constants, sizeof(constants));
-  const auto host_constants = Constants(HOST.data(), sizeof(HOST));
 
   Tally tally;
   std::mt19937 random(static_cast<uint32_t>(settings.frames));
@@ -623,6 +694,9 @@ Tally Play(const Form& form, const std::string& code, const Settings& settings) 
   for (int frame = 0; frame < FRAMES; ++frame) {
     std::swap(picture, last_picture);
     *picture = PictureAt(frame);
+    const LastCamera camera = LastCameraOf(frame);
+    const std::array<float, 8> host = {ACROSS, DOWN, SLIDE[0], SLIDE[1], FOCAL, static_cast<float>(camera.focal), static_cast<float>(camera.lean[0]), static_cast<float>(camera.lean[1])};
+    const auto host_constants = Constants(host.data(), sizeof(host));
     std::array<std::array<uint32_t, 2>, size_t(WIDTH) * HEIGHT> shapes = {};
     std::array<Float4, size_t(WIDTH) * HEIGHT> ways = {};
     std::array<uint32_t, size_t(WIDTH) * HEIGHT> things = {};
@@ -640,7 +714,7 @@ Tally Play(const Form& form, const std::string& code, const Settings& settings) 
           continue;
         }
         if (texel.sky) continue;
-        taps[here] = TapsOf(*picture, *last_picture, x, y, form.motion);
+        taps[here] = TapsOf(*picture, *last_picture, x, y, form.motion, camera);
         const double level = ((texel.light == 2 && (frame / 16) % 2 == 1) ? 8. : 1.) * (texel.light == 3 ? 0. : 1.);
         for (size_t channel = 0; channel < 3; ++channel) {
           const float steady = 0.4f + 0.3f * static_cast<float>(channel) + 0.5f * uniform(random);
@@ -751,7 +825,8 @@ Tally Play(const Form& form, const std::string& code, const Settings& settings) 
         const bool found = there.sum > FOUND && Held(there, last_fast, 3) > 0.;
         const auto averaged = [&](const std::vector<Float4>& old, double raw, size_t channel) { return found ? std::lerp(Held(there, old, channel), raw, shares.short_one) : raw; };
         for (size_t channel = 0; channel < 3; ++channel) {
-          tally.Take("the short light", fast[here][channel], averaged(last_fast, trace->light[here][channel], channel), .01, x, y, frame);
+          const double raw = trace->light[here][channel];
+          tally.Take("the short light", fast[here][channel], found ? std::lerp(HeldLight(there, last_fast, channel), raw, shares.short_one) : raw, .01, x, y, frame);
         }
         tally.counts_off += std::abs(fast[here][3] - shares.length) > 1e-3 * shares.length ? 1 : 0;
         const Resolved wanted = ResolveOf(x, y, *picture, there, *trace, fast, fast_direction, fast_zonal, last_light, last_direction, last_zonal, last_open, settings);
