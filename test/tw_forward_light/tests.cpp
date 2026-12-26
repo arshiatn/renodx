@@ -4,7 +4,7 @@
 //     program (the program up to the record's token, then `mov o0, value; ret`: no line of the build under test), within 1 step;
 //     the alpha = the game's own SV_Target0.w, the depth = SV_Position.z bit for bit;
 // (b) the game's target byte for byte the same;
-// (c) the triangle's normal within 0.1 degrees of the tile's, 1500 m from the origin; a far soldier's card has its mark;
+// (c) the triangle's normal within 0.1 degrees of the tile's, 1500 m from the origin;
 // (d) refused records 0, (e) rows not run 0, each named; a row with under 200 drawn pixels counts as not run;
 // (f) the table is the one TABLE_SUM names: (a) cuts the program at the record's own place, so a wrong place would pass it.
 // The leaves have no target: only their record is held against the program (its checksum).
@@ -15,12 +15,11 @@
 // what PatchAmbient, the ground's patch at the cube's read, takes away, and that is the diffuse colour without the metal's share x the
 // cube at the row's normal x the fog's share, within 1e-5, in both draws. Then late_combine.ps_5_0.hlsl itself on that pair: without an
 // answer the game's own light again (within the written colours' steps), with one the rays' light in the cube's place.
-// L7: without the switch the ropes' three shaders alone take part.
+// L7: without the switch the fading rigid material's shaders alone take part.
 // Plants, each must turn the run red: 1 the normal's register one too high, 2 the normal's token one instruction early, 3 the two
 // normals exchanged by the reader, 4 a record with another row's checksum, 5 the fog's share left out (wiring), 6 the rows of the
-// triangle's normal of a view half as wide (wiring), 7 the fog's sun shadowed too, 8 the dark draw without its t49 (wiring), 9 the far
-// soldier's card taken for a surface, 10 the thing's fog left out of
-// what the mix adds (wiring), 11 the cube's two sides exchanged, 12 the lighting taken from another slot (wiring).
+// triangle's normal of a view half as wide (wiring), 7 the fog's sun shadowed too, 8 the dark draw without its t49 (wiring), 10 the
+// thing's fog left out of what the mix adds (wiring), 11 the cube's two sides exchanged, 12 the lighting taken from another slot (wiring).
 
 #include <windows.h>
 
@@ -473,7 +472,7 @@ struct Bar {
 int main(int count, char** words) {
   if (count < 2) Stop("the folder of the programs is missing");
   plant = (count > 2 ? std::atoi(words[2]) : 0);
-  if (!std::ranges::is_permutation(se::Shaders(), se::ROPES)) Stop("L7: without the switch other shaders than the ropes' take part");
+  if (!std::ranges::is_permutation(se::Shaders(), se::FADING_RIGID)) Stop("L7: without the switch other shaders than the fading rigid ones take part");
   SetEnvironmentVariableA("RENODX_TW_FORWARD_LIGHT", "1");
   twattila::screen_space_shadows::KeepWholeLight(se::Shaders());
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
@@ -545,7 +544,6 @@ int main(int count, char** words) {
     }
     if (plant == 4) used.checksum = fr::ROWS[(at + 1) % fr::ROWS.size()].checksum;
     if (plant == 5) used.fog.token = 0;
-    if (plant == 9) used.hash = 0;
     const std::vector<uint8_t> patched = se::AddTargets(code, used);
     if (patched.empty()) {
       ++refused;
@@ -620,12 +618,8 @@ int main(int count, char** words) {
       const UINT x = static_cast<UINT>(pixel % SIDE);
       const UINT y = static_cast<UINT>(pixel / SIDE);
       const Plane plane = TilePlane(((y / TILE) * TILES) + (x / TILE));
-      if (row.hash == se::FLAT_SOLDIER) {
-        if (read.face != twattila::dxbc::FACE_FLAT_SOLDIER) triangle_apart = 180.;
-      } else {
-        // ddx_coarse and ddy_coarse of a 2 x 2 block, which never lies over a tile's edge.
-        triangle_apart = std::max(triangle_apart, Angle(read.triangle_normal, plane.normal));
-      }
+      // ddx_coarse and ddy_coarse of a 2 x 2 block, which never lies over a tile's edge.
+      triangle_apart = std::max(triangle_apart, Angle(read.triangle_normal, plane.normal));
       const double way_x = (((x + 0.5) / SIDE * 2.) - 1.) / FOCAL;
       const double way_y = (1. - ((y + 0.5) / SIDE * 2.)) / FOCAL;
       const double view_depth = plane.along / ((plane.normal[0] * way_x) + (plane.normal[1] * way_y) + plane.normal[2]);

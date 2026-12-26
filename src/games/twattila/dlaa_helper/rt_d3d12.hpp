@@ -2253,7 +2253,7 @@ class RtScene12 {
       late_path_pipelines_[0].Reset();
     }
 #if defined(RENODX_NRD)
-    // Water and ropes come into view in the middle of a battle: their inputs' pipelines are made here, not in that frame (one that
+    // Water and fading things come into view in the middle of a battle: their inputs' pipelines are made here, not in that frame (one that
     // fails: EnsureNrd tries again and says so).
     MakePso(std::data(RT_NRD_FRONT_LATE_SUN), std::size(RT_NRD_FRONT_LATE_SUN), &nrd_late_[0].front);
     MakePso(std::data(RT_NRD_FRONT_LATE_SUN_SOLID), std::size(RT_NRD_FRONT_LATE_SUN_SOLID), &nrd_late_[1].front);
@@ -12318,7 +12318,7 @@ class RtScene12 {
       // The trace's constants, then the rows the add-on's own positions pass takes this frame (rt_camera.hlsli late_unproject).
       PathConstants constants = traced.constants;
       // The add-on writes the water into the guides for the NRD row alone (its .trace): here they hold the bed under it, so the front
-      // takes the water's own triangle's normal, as the ropes' (rt_nrd_front.hlsl).
+      // takes the water's own triangle's normal, as the solid things' (rt_nrd_front.hlsl).
       if (!traced.history && !SigmaFault(L"late_bed_normal")) constants.flags &= ~PATH_GUIDES;
       const auto write_constants = [&](const PathConstants& own, uint64_t place) {
         uint8_t* const data = recorded->constants_data + place;
@@ -12363,7 +12363,7 @@ class RtScene12 {
           }
           return textures;
         }();
-        static constexpr std::array<const char*, dlaa_bridge::RT_LATE_LAYERS> NAMES = {"NRD SIGMA (late light: water)", "NRD SIGMA (late light: ropes)"};
+        static constexpr std::array<const char*, dlaa_bridge::RT_LATE_LAYERS> NAMES = {"NRD SIGMA (late light: water)", "NRD SIGMA (late light: solid things)"};
         const std::array<D3D12_SHADER_BYTECODE, dlaa_bridge::RT_LATE_LAYERS> fronts = {{{std::data(RT_NRD_FRONT_LATE_SUN), std::size(RT_NRD_FRONT_LATE_SUN)},
                                                                                       {std::data(RT_NRD_FRONT_LATE_SUN_SOLID), std::size(RT_NRD_FRONT_LATE_SUN_SOLID)}}};
         const D3D12_RESOURCE_DESC size = late_visibility_->GetDesc();

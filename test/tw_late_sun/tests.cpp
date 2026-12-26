@@ -821,7 +821,7 @@ int main(int argc, char** argv) {
       return count;
     };
     const std::array<size_t, 6> lines = {times("NRD SIGMA (late light: water): "), times("An NRD denoiser released (unused for 600 frames)"),
-                                         times("The late light's rays history released"), times("NRD SIGMA (late light: ropes): "),
+                                         times("The late light's rays history released"), times("NRD SIGMA (late light: solid things): "),
                                          times("NRD SIGMA: "), times(" ms (its pipelines kept)")};
     std::printf("  the water's denoiser made %zu, given back %zu; its rays given back %zu; the ropes' denoiser made %zu, the sun's %zu; %zu made with kept pipelines\n", lines[0], lines[1],
                 lines[2], lines[3], lines[4], lines[5]);

@@ -55,7 +55,7 @@ if ($Step -ne 'run') {
   }
   # The module's pixel shaders beside the build's embedded ones, compiled as CMake's rule does.
   $embedded = "#pragma once`n#include <cstdint>`n#include <span>`n"
-  foreach ($name in 'late_surface', 'late_unpack', 'late_combine') {
+  foreach ($name in 'late_surface', 'late_not_drawn', 'late_unpack', 'late_combine') {
     $code = Join-Path $OutDir "$name.cso"
     & $Fxc (Join-Path $twattila "$name.ps_5_0.hlsl") /T ps_5_0 /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /Gec /nologo /O3 /Qstrip_reflect /E main /Fo $code | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "$name`: fxc failed" }
@@ -88,7 +88,7 @@ if ($Step -ne 'run') {
     @(12, 'if (depth_state_desc.DepthEnable == FALSE ||', 'if (!Planted(12) && depth_state_desc.DepthEnable == FALSE ||'),
     @(12, 'depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL) return false;', '(!Planted(12) && depth_state_desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL)) return false;'),
     @(13, 'native->ClearUnorderedAccessViewFloat(textures.tint_target, NOT_TRACED.data());', 'if (!Planted(13)) native->ClearUnorderedAccessViewFloat(textures.tint_target, NOT_TRACED.data());'),
-    @(14, "host.before_shared_writes(native);`n      constexpr", "if (!Planted(14)) host.before_shared_writes(native);`n      constexpr"),
+    @(14, "host.before_shared_writes(native);`n    if (group.solid) {", "if (!Planted(14)) host.before_shared_writes(native);`n    if (group.solid) {"),
     @(14, "host.before_shared_writes(native);`n  if (group.solid)", "if (!Planted(14)) host.before_shared_writes(native);`n  if (group.solid)"),
     @(15, 'if (resolved_frames[layer] == frame.number ||', 'if ((!Planted(15) && resolved_frames[layer] == frame.number) ||'),
     @(16, '} else if (report.blended != blended) {', '} else if (!Planted(16) && report.blended != blended) {'),
@@ -104,9 +104,13 @@ if ($Step -ne 'run') {
     @(28, 'if (objects.depth_copy) native->CopyResource(', 'if (objects.depth_copy && !Planted(28)) native->CopyResource('),
     @(29, 'native->PSSetShaderResources(OCCLUSION_SLOT, 1, objects.all_shadow.srv.GetAddressOf());', 'native->PSSetShaderResources(OCCLUSION_SLOT, 1, (Planted(29) ? drawn.shadow_views[0] : objects.all_shadow.srv).GetAddressOf());'),
     @(30, 'native->PSSetConstantBuffers(constants_slot, 1, constants.GetAddressOf());', 'if (!Planted(30)) native->PSSetConstantBuffers(constants_slot, 1, constants.GetAddressOf());'),
-    @(19, 'if (group.solid && !own.surface_cleared &&', 'if (!Planted(19) && group.solid && !own.surface_cleared &&'),
+    @(19, 'const auto [whole_light, added] =', 'if (Planted(19) && group.solid && own.cleared.Get() != solid_surface[surface_export::DRAWN].target && pending.frame != frame.number) return false; const auto [whole_light, added] ='),
+    @(46, 'native->PSSetShader(objects.not_drawn.Get(), nullptr, 0);', 'native->PSSetShader(Planted(46) ? nullptr : objects.not_drawn.Get(), nullptr, 0);'),
+    @(47, '.bounce_strength = frame.bounce_strength}', '.bounce_strength = (Planted(47) ? 1.f : frame.bounce_strength)}'),
     @(20, 'if (group.solid && (blended ||', 'if (group.solid && ((blended && !Planted(20)) ||'),
     @(41, 'resolved_frames[late.layer] = late.frame;', 'resolved_frames[late.layer] = late.frame; if (Planted(41)) resolved_frames.fill(late.frame);'),
+    @(44, 'if (targets[0] && targets[1]) {', 'if (targets[0] && (targets[1] || Planted(44))) {'),
+    @(45, '&& (!group.solid || blend_rules.SrcBlend != D3D11_BLEND_ONE ||', '&& (Planted(45) || !group.solid || blend_rules.SrcBlend != D3D11_BLEND_ONE ||'),
     @(31, 'if (!frame.shadows_only || frame.textures.depth_target == nullptr ||', 'if (Planted(31)) {} else if (!frame.shadows_only || frame.textures.depth_target == nullptr ||'),
     @(34, '!frame.shadows_only || frame.textures.depth_target == nullptr || frame.textures.width', '(!Planted(34) && (!frame.shadows_only || frame.textures.depth_target == nullptr)) || frame.textures.width'),
     @(35, 'internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number)', 'internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number && !Planted(35))'),
@@ -117,8 +121,8 @@ if ($Step -ne 'run') {
     @(38, 'depth_state_desc.StencilWriteMask = 0;', 'if (!Planted(38)) depth_state_desc.StencilWriteMask = 0;'),
     @(39, 'depth_state_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;', 'depth_state_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO; if (Planted(39)) depth_state_desc.DepthFunc = D3D11_COMPARISON_EQUAL;'),
     @(40, 'if (!internal::GROUPS.at(internal::pending.layer).solid &&', 'if (!Planted(40) && !internal::GROUPS.at(internal::pending.layer).solid &&'),
-    @(23, 'const particle_history::DrawState kept(native);',
-      'particle_history::DrawState kept(native); if (Planted(23) && kept.views[6] != nullptr) std::exchange(kept.views[6], nullptr)->Release();'))
+    @(23, "`n  const particle_history::DrawState kept(native);",
+      '  particle_history::DrawState kept(native); if (Planted(23) && kept.views[6] != nullptr) std::exchange(kept.views[6], nullptr)->Release();'))
   foreach ($place in $places) {
     if (($text.Length - $text.Replace($place[1], '').Length) -ne $place[1].Length) { throw "fault $($place[0]): its place in late_light.hpp changed" }
     $text = $text.Replace($place[1], $place[2])

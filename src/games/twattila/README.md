@@ -403,7 +403,7 @@
   the game draws them, not as weakly as the sea.
 - Changed: **Water Ray Reconstruction Guide (Experimental)** acts with and without ray-traced water reflections, and has
   a fourth choice for tests, Water Only.
-- Fixed (64-bit): ropes, nets and sail edges no longer take the reflections' distance of what is behind them.
+- Fixed (64-bit): spent arrows, javelins and stones no longer take the reflections' distance of what is behind them while they fade.
 - Fixed (64-bit): with **Reflection Denoiser** and without Ray Reconstruction, reflections on water and armour swam and
   went soft while the camera moved.
 
@@ -511,10 +511,10 @@
   shadow, Water Clarity and Water Caustics as at Shader Model 5, the campaign's sea at Low Water Clarity. No
   recording shows these shaders drawn.
 
-## Dev, Ray Reconstruction on ropes and nets (2026-12-22; 64-bit; built only, not installed, not run in game)
+## Dev, Ray Reconstruction on what fades (2026-12-22; 64-bit; built only, not installed, not run in game)
 
-- Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
-  surface. The Dawnless Days' own rope shaders too (2026-12-25).
+- Fixed: **Ray Reconstruction** was told the ground behind fading things (spent arrows, javelins and stones), with their own
+  depth. It now gets their own surface. The Dawnless Days' shaders for them too (2026-12-25).
 - Test only: the battle fog lies over Ray Reconstruction's two colour guides too, as in NVIDIA's forest sample
   (`aa_rr_guides_last`; `RENODX_TW_RR_FOG_GUIDES=1` until its test has passed).
 
