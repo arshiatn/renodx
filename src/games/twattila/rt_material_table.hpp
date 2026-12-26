@@ -90,6 +90,7 @@ class Surfaces {
     std::array<Streamed, 2> rest;
     Streamed rows;
     Streamed upright_rows;
+    Streamed instances;  // of what moves: `rows`, but of a layout whose hits need no rows their values alone
     bool is_depth_draw = false;
   };
   struct Writer {
@@ -101,12 +102,20 @@ class Surfaces {
     uint32_t samplers = 0;
     ComPtr<ID3D11Buffer> points;  // rt_surface_constants' b8
   };
+  // What a draw has bound, all that its surface says but where its values are.
+  struct Look {
+    const Writer* writer = nullptr;  // null: its pixel shader writes no material the rays know
+    Layout layout = Layout::NONE;
+    uint32_t material = 0;
+    uint32_t registers = 0;  // of its own constants
+  };
   // One captured draw's: its surface's number (0: none; past RT_SURFACES a moving draw's), its material.
   struct Draw {
     uint32_t number = 0;
     uint32_t material = 0;
     const Writer* writer = nullptr;
     uint32_t first_instance = dlaa_bridge::RT_NO_VALUES;
+    uint32_t first_value = 0;  // a moving draw's first corner in the moving values
 
     // RtPlacement::surface: a placed draw's.
     [[nodiscard]] uint32_t Word() const { return number != 0 ? (number | (first_instance << dlaa_bridge::RT_VALUES_FIRST_SHIFT)) : 0u; }
@@ -294,23 +303,56 @@ class Surfaces {
   [[nodiscard]] ID3D11Buffer* MovingValues() const { return moving_values_.Get(); }
   [[nodiscard]] ID3D11Buffer* InstanceValues() const { return instance_values_.Get(); }
 
-  // The surface of the draw whose pixel shader (the game's hash) and state are bound, of a mesh kept in `layout`. None: that shader writes
-  // no material the rays know, or the frame's list is full.
-  Draw Take(ID3D11DeviceContext* native, uint32_t pixel_shader, Layout layout) {
+  // Of the draw whose pixel shader (the game's hash) and state are bound, of a mesh kept in `layout`.
+  Look LookOf(ID3D11DeviceContext* native, uint32_t pixel_shader, Layout layout) {
     Writer* const writer = WriterOf(pixel_shader);
-    if (writer == nullptr || !SurfaceFits()) return {};
-    surfaces_.emplace_back();
-    return FillSurface(native, pixel_shader, layout, writer, static_cast<uint32_t>(surfaces_.size()));
+    if (writer == nullptr) return {};
+    uint32_t form = writer->map.form;
+    if ((form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR) {
+      ComPtr<ID3D11InputLayout> bound;
+      native->IAGetInputLayout(bound.GetAddressOf());
+      if (LayoutOf(writer->map.family) != layout || !ExactInputs(vertex_fetch::GameLayout(bound.Get()), layout)) {
+        form = MATERIAL_KIND_FLOOR;
+        if (!std::exchange(writer->inexact_logged, true)) {
+          renodx::utils::log::w(std::format("[Total War] Hit materials: pixel shader 0x{:08X} is drawn with a mesh of another layout or format: the rays take its colour map alone.",
+                                            pixel_shader));
+        }
+      }
+    }
+    return {.writer = writer,
+            .layout = layout,
+            .material = MaterialOf(native, *writer, form),
+            .registers = (form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR ? writer->map.registers : 0u};
   }
 
-  // Whether a moving draw whose vertex shader has `shaders` can have a surface of its own: `corners` corners in all, `captures` in the frame's
-  // list so far. A quarter of that list stays free of them: a draw with a surface joins no other's capture, and a piece of ground or grass that
-  // finds no place there has no shadow. Without one it is captured as with the row off.
-  [[nodiscard]] bool MovingFits(const Shaders& shaders, uint32_t pixel_shader, uint32_t corners, uint32_t instances, size_t captures) {
+  // The surface of that draw. None: its shader writes no material the rays know, or the frame's list is full.
+  Draw Take(ID3D11DeviceContext* native, uint32_t pixel_shader, Layout layout) {
+    if (WriterOf(pixel_shader) == nullptr || !SurfaceFits()) return {};
+    surfaces_.emplace_back();
+    return FillSurface(LookOf(native, pixel_shader, layout), static_cast<uint32_t>(surfaces_.size()));
+  }
+
+  // Whether a moving draw may share the surface of the one before it, the last of `captures`: nothing that the surface says differs, and its values
+  // follow that one's [NV: a surface's material is one record that its instances share, RTXPT Sample.cpp:1486-1515]. Constants of its own belong to
+  // one draw alone, and a rigid object's rows stand behind its corners: the next draw's corners do not follow them.
+  [[nodiscard]] bool MovingGoesOn(const Look& look, const Shaders& shaders, uint32_t instance_corners, std::span<const dlaa_bridge::RtCapture> captures) const {
+    if (moving_surfaces_.empty() || capture_surfaces.size() != captures.size() || capture_surfaces.back() != dlaa_bridge::RT_SURFACES + moving_surfaces_.size()) return false;
+    const dlaa_bridge::RtSurface& last = moving_surfaces_.back();
+    const uint32_t first_instance = capture_values.back();
+    return look.registers == 0 && last.registers == 0 && look.material == last.material && static_cast<uint32_t>(look.layout) == last.layout
+           && look.layout != Layout::RIGID && instance_corners == last.instance_corners
+           && (shaders.instances.output ? (first_instance != dlaa_bridge::RT_NO_CORNERS && first_instance + (captures.back().vertex_count / instance_corners) == instances_)
+                                        : first_instance == dlaa_bridge::RT_NO_CORNERS);
+  }
+
+  // Whether a moving draw whose vertex shader has `shaders` can have a surface: `corners` corners in all, `captures` in the frame's list so far;
+  // `goes_on`: it needs no row in the lists, only room for its values. A quarter of the captures' list stays free: a piece of ground or grass that
+  // finds no place there has no shadow. Without a surface it is captured as with the row off.
+  [[nodiscard]] bool MovingFits(const Look& look, const Shaders& shaders, uint32_t corners, uint32_t instances, size_t captures, bool goes_on) {
     // A rock's material comes with a later draw, which looks for a mesh that stays.
-    if (shaders.is_depth_draw || corners % instances != 0 || (corners / instances) % 3 != 0 || WriterOf(pixel_shader) == nullptr) return false;
-    if (captures < dlaa_bridge::RT_CAPTURES / 4 * 3 && moving_surfaces_.size() < dlaa_bridge::RT_MOVING_SURFACES && corners <= dlaa_bridge::RT_MOVING_VALUES - moving_corners_
-        && (!shaders.rows.output || InstancesFit(instances))) {
+    if (look.writer == nullptr || shaders.is_depth_draw || corners % instances != 0 || (corners / instances) % 3 != 0) return false;
+    if ((goes_on || (captures < dlaa_bridge::RT_CAPTURES / 4 * 3 && moving_surfaces_.size() < dlaa_bridge::RT_MOVING_SURFACES))
+        && corners <= dlaa_bridge::RT_MOVING_VALUES - moving_corners_ && (!shaders.instances.output || InstancesFit(instances))) {
       return true;
     }
     if (!std::exchange(moving_full_logged_, true)) {
@@ -320,15 +362,20 @@ class Surfaces {
     return false;
   }
 
-  // As Take, of a moving draw that fits: `corners` in the moving values, `instance_corners` of them an instance's.
-  Draw TakeMoving(ID3D11DeviceContext* native, uint32_t pixel_shader, Layout layout, uint32_t corners, uint32_t instance_corners) {
-    moving_surfaces_.emplace_back();
-    const Draw draw = FillSurface(native, pixel_shader, layout, WriterOf(pixel_shader), dlaa_bridge::RT_SURFACES + static_cast<uint32_t>(moving_surfaces_.size()));
-    moving_surfaces_.back().first_value = std::exchange(moving_corners_, moving_corners_ + corners);
-    moving_surfaces_.back().instance_corners = instance_corners;
-    return draw;
+  // As Take, of a moving draw that fits: `corners` in the moving values, `instance_corners` of them an instance's. `goes_on`: with the last one's
+  // surface, which says where the first of its draws has its values.
+  Draw TakeMoving(const Look& look, uint32_t corners, uint32_t instance_corners, bool goes_on) {
+    if (!goes_on) {
+      moving_surfaces_.emplace_back();
+      FillSurface(look, dlaa_bridge::RT_SURFACES + static_cast<uint32_t>(moving_surfaces_.size()));
+      moving_surfaces_.back().first_value = moving_corners_;
+      moving_surfaces_.back().instance_corners = instance_corners;
+    }
+    return {.number = dlaa_bridge::RT_SURFACES + static_cast<uint32_t>(moving_surfaces_.size()),
+            .material = look.material,
+            .writer = look.writer,
+            .first_value = std::exchange(moving_corners_, moving_corners_ + corners)};
   }
-  [[nodiscard]] uint32_t FirstValue(const Draw& draw) const { return moving_surfaces_[draw.number - dlaa_bridge::RT_SURFACES - 1].first_value; }
 
   // The surface of a rock's depth draw (`key`), for the captured mesh `mesh`: without a material until FillRock.
   Draw ReserveRock(const rt_terrain::RockKey& key, uint64_t mesh, Layout layout) {
@@ -363,7 +410,7 @@ class Surfaces {
         ++rock;
         continue;
       }
-      const Draw draw = FillSurface(native, pixel_shader, rock->layout, writer, rock->number);
+      const Draw draw = FillSurface(LookOf(native, pixel_shader, rock->layout), rock->number);
       WriteConstants(native, draw);
       *material = draw.material;
       meshes.push_back(rock->mesh);
@@ -624,6 +671,13 @@ class Surfaces {
         {.SemanticName = "RT_VALUES", .SemanticIndex = 3, .ComponentCount = 4, .OutputSlot = 1},
     }};
     constexpr std::array<UINT, 2> ROWS_STRIDES = {64, dlaa_bridge::RT_INSTANCE_VALUE_BYTES};
+    constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 4> INSTANCE = {{
+        {.SemanticName = "RT_VALUES", .SemanticIndex = 0, .ComponentCount = 4},
+        {.SemanticName = "RT_VALUES", .SemanticIndex = 1, .ComponentCount = 4},
+        {.SemanticName = "RT_VALUES", .SemanticIndex = 2, .ComponentCount = 4},
+        {.SemanticName = "RT_VALUES", .SemanticIndex = 3, .ComponentCount = 4},
+    }};
+    constexpr std::array<UINT, 1> INSTANCE_STRIDE = {dlaa_bridge::RT_INSTANCE_VALUE_BYTES};
     for (const ValuesShaders& values : values_) {
       Shaders& made = shaders_[values.hash];
       made.layout = values.layout;
@@ -634,6 +688,11 @@ class Surfaces {
       stream(values.rest[1], CORNER, CORNER_STRIDES, &made.rest[1]);
       stream(values.rows, ROWS, ROWS_STRIDES, &made.rows);
       stream(values.upright_rows, ROWS, ROWS_STRIDES, &made.upright_rows);
+      if (values.layout == Layout::RIGID) {
+        made.instances = made.rows;
+      } else if (!values.capture.empty()) {
+        stream(values.rows, INSTANCE, INSTANCE_STRIDE, &made.instances);
+      }
     }
     constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 1> REGISTER = {{{.SemanticName = "RT_CONSTANT", .SemanticIndex = 0, .ComponentCount = 4}}};
     constexpr std::array<UINT, 1> REGISTER_STRIDE = {16};
@@ -698,27 +757,13 @@ class Surfaces {
     return number > dlaa_bridge::RT_SURFACES ? moving_surfaces_[number - dlaa_bridge::RT_SURFACES - 1] : surfaces_[number - 1];
   }
 
-  // The surface `number` from what the draw has bound.
-  Draw FillSurface(ID3D11DeviceContext* native, uint32_t pixel_shader, Layout layout, Writer* writer, uint32_t number) {
-    uint32_t form = writer->map.form;
-    if ((form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR) {
-      ComPtr<ID3D11InputLayout> bound;
-      native->IAGetInputLayout(bound.GetAddressOf());
-      if (LayoutOf(writer->map.family) != layout || !ExactInputs(vertex_fetch::GameLayout(bound.Get()), layout)) {
-        form = MATERIAL_KIND_FLOOR;
-        if (!std::exchange(writer->inexact_logged, true)) {
-          renodx::utils::log::w(std::format("[Total War] Hit materials: pixel shader 0x{:08X} is drawn with a mesh of another layout or format: the rays take its colour map alone.",
-                                            pixel_shader));
-        }
-      }
-    }
-    const uint32_t material = MaterialOf(native, *writer, form);
-    SurfaceOf(number) = {.material = material,
+  Draw FillSurface(const Look& look, uint32_t number) {
+    SurfaceOf(number) = {.material = look.material,
                          .constants_first = (number - 1) * dlaa_bridge::RT_SURFACE_REGISTERS,
-                         .registers = (form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR ? writer->map.registers : 0u,
-                         .places_row = writer->places_row,
-                         .layout = static_cast<uint32_t>(layout)};
-    return {.number = number, .material = material, .writer = writer};
+                         .registers = look.registers,
+                         .places_row = look.writer->places_row,
+                         .layout = static_cast<uint32_t>(look.layout)};
+    return {.number = number, .material = look.material, .writer = look.writer};
   }
 
   // The number of the material that `writer`'s bound textures make under `form`: MATERIAL_KIND_FLOOR has its colour map alone.

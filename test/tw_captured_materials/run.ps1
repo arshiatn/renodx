@@ -23,16 +23,31 @@ $Faults = @(
       @('word != 0u && !rt_material::surfaces.Hold(&seen.held,', 'word != 0u && !untouched && !rt_material::surfaces.Hold(&seen.held,'),
       @('known != runtime.known.end() && !rt_material::surfaces.Hold(&known->second.held, rt_material::surfaces.MaterialOfWord(placement.surface))',
         'known != runtime.known.end() && known->second.held.materials.size() < 2 && !rt_material::surfaces.Hold(&known->second.held, rt_material::surfaces.MaterialOfWord(placement.surface))')) },
-  # What moves. Wiring: another draw joins a flag's capture; a flag becomes a compact draw; the cart's rows have no room of their own; an instance is
-  # the whole draw. Formula: every draw's values from the first place on. The list of captures full of flags.
-  @{ Name = 'joins'; Cell = 'moving'; From = 'moving_values != nullptr || (joined != nullptr && surfaces.size() == runtime.captures.size() && surfaces.back() != 0u)) {'; To = 'surfaces.size() > runtime.captures.size()) {' },
+  # What moves. Wiring: a draw joins whatever capture it can; one without a surface joins a flag's; a flag becomes a compact draw; the cart's rows have
+  # no room of their own; an instance is the whole draw. Formula: every draw's values from the first place on. The list of captures full of flags.
+  @{ Name = 'joins'; Cell = 'moving'; From = 'moving_values != nullptr ? !moving_goes_on : (joined != nullptr && surfaces.size() == runtime.captures.size() && surfaces.back() != 0u)) {'; To = 'surfaces.size() > runtime.captures.size()) {' },
+  @{ Name = 'joins_surface'; Cell = 'moving'; From = '(joined != nullptr && surfaces.size() == runtime.captures.size() && surfaces.back() != 0u)) {'; To = 'surfaces.size() > runtime.captures.size()) {' },
   @{ Name = 'flag_compact'; Cell = 'moving'; From = '  compactable = compactable && moving_values == nullptr;'; To = '' },
   @{ Name = 'cart_rows'; Cell = 'moving'; From = '    row_texels = draw_instances * 4;'; To = '' },
   @{ Name = 'cart_corners'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'moving_surfaces_.back().instance_corners = instance_corners;'; To = 'moving_surfaces_.back().instance_corners = corners;' },
-  @{ Name = 'flag_corners'; Cell = 'moving'; From = '(moving_values != nullptr ? rt_material::surfaces.FirstValue(surface) : corners_first)'; To = '(moving_values != nullptr ? 0u : corners_first)' },
+  @{ Name = 'flag_corners'; Cell = 'moving'; From = '(moving_values != nullptr ? surface.first_value : corners_first)'; To = '(moving_values != nullptr ? 0u : corners_first)' },
   @{ Name = 'flag_limit'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'captures < dlaa_bridge::RT_CAPTURES / 4 * 3 && '; To = '' },
   # Wiring: a flag for whose whole triangles the frame has no room is left out, not a compact draw.
   @{ Name = 'flag_share'; Cell = 'moving'; From = '&& (runtime.dynamic_vertices + texels + runtime.tessellated_reserved > MAX_DYNAMIC_VERTICES'; To = '&& (false' },
+  # A shared surface: whether a draw goes on with it asks one thing less; the rows stand behind the ropes' corners too; the list's room is asked for what
+  # needs none; a draw's values go over the first one's; the cart's stream has no rows; what can not go on takes a surface past the room; the limit
+  # from which things of any size share a capture is that of the surfaces.
+  @{ Name = 'corners_unasked'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = ' && instance_corners == last.instance_corners'; To = '' },
+  @{ Name = 'material_unasked'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = ' && look.material == last.material'; To = '' },
+  @{ Name = 'constants_unasked'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'look.registers == 0 && last.registers == 0 && '; To = '' },
+  @{ Name = 'words_unasked'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = '(first_instance != dlaa_bridge::RT_NO_CORNERS && first_instance + (captures.back().vertex_count / instance_corners) == instances_)'; To = 'first_instance != dlaa_bridge::RT_NO_CORNERS' },
+  @{ Name = 'cut_unasked'; Cell = 'moving'; From = ' || (foliage && !runtime.masks.back().SameCut(opacity))'; To = '' },
+  @{ Name = 'rope_rows'; Cell = 'moving'; From = 'moving_values->layout == rt_material::Layout::RIGID && '; To = '' },
+  @{ Name = 'list_asked'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'if ((goes_on || (captures <'; To = 'if (((captures <' },
+  @{ Name = 'run_first'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = '.first_value = std::exchange(moving_corners_, moving_corners_ + corners)}'; To = '.first_value = (moving_corners_ += corners, moving_surfaces_.back().first_value)}' },
+  @{ Name = 'cart_alone'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'if (values.layout == Layout::RIGID) {'; To = 'if (values.capture.empty()) {' },
+  @{ Name = 'full_goes_on'; Cell = 'moving'; From = 'runtime.captures.size(), false)) {'; To = 'runtime.captures.size(), true)) {' },
+  @{ Name = 'things_limit'; Cell = 'moving'; From = 'THING_CAPTURES = dlaa_bridge::RT_CAPTURES - 192;'; To = 'THING_CAPTURES = dlaa_bridge::RT_CAPTURES / 4 * 3;' },
   # Nobody holds the textures of a material whose draw is gone.
   @{ Name = 'walk'; Cell = 'stays'; From = 'for (const uint32_t material : seen.held.materials) materials_kept = rt_material::surfaces.KeepAll(material) && materials_kept;'; To = '' },
   # A mesh that lost a texture of its material taken for another one at its address; a waiting one's draw whose material nobody holds.

@@ -62,6 +62,9 @@
 // micromap may hold it: an instance whose card is nearer than tree_range.y has its micromaps disabled by the instance flag and is not
 // opaque [NV: OMM integration_guide.md:242].
 
+// rt_material_inputs.hpp Layout::RIGID, the one layout whose vectors a hit turns by its instance's rows (Turn::ROWS_BESIDE).
+#define MATERIAL_LAYOUT_RIGID 1u
+
 // The textures of a form, in rt_material.hpp's Role order (its first 34 roles) and the two after them.
 #define MATERIAL_MAP_DIFFUSE         0u
 #define MATERIAL_MAP_NORMAL          1u

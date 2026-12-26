@@ -29,10 +29,17 @@
 // moving  two flags, two units, a cart of three instances out of a dynamic vertex buffer and one more unit in one frame: the flags and the cart
 //        have a surface of their own, whose moving values are their own corners, the cart's instance after instance with its instances' words and
 //        rows; a unit, another flag and a cart behind a flag do not join it, a unit behind a unit as large does. A frame with one flag alone brings materials.
-//        A rope, five instances of a strip: a list's corners, instance after instance. Of 780 flags in a frame 768 have a surface, the others
-//        join as without the row. With a helper that takes compact draws a flag stays a capture; where the frame's vertices have no room for a
-//        whole one it is a compact draw without a surface. CONTROL: a unit is a compact draw by then. Faults: joins, flag_compact, flag_corners,
-//        cart_corners, cart_rows, flag_limit, flag_share.
+//        A rope, five instances of a strip: a list's corners, instance after instance.
+//        Ropes alike behind each other share a surface and a capture: the 4,032 of a battle at sea (tw_rope_fleet.hpp) have 136, and each keeps its
+//        own corners, place and words. Behind two alike one has a surface of its own that differs in anything a surface or a capture says: its
+//        length, texture, sampler, whether its shader has instances' words, its mask's cut-off; so it has behind a placed draw or behind values that
+//        are not the run's, and each whose shader has constants, and each cart (its rows stand behind its corners).
+//        780 flags alike have one. Of 780 whose looks take turns 768 have a surface, the others and what comes behind them join as without the row,
+//        things of one size alone; a run that began before the list was full still grows, and what can not go on with it has none.
+//        With a helper that takes compact draws a flag stays a capture; where the frame's vertices have no room for a
+//        whole one it is a compact draw without a surface. CONTROL: a unit is a compact draw by then. Faults: joins, joins_surface, flag_compact,
+//        flag_corners, cart_corners, cart_rows, flag_limit, flag_share, corners_unasked, material_unasked, constants_unasked, words_unasked, cut_unasked,
+//        rope_rows, list_asked, run_first, cart_alone, full_goes_on, things_limit.
 // full   more materials than the table has room for: the draws after them have record 0, whose colour map's word is 0xFFFF. Fault: black_record.
 // tests.exe [cell]: that cell's bars alone. Exit 1: a bar failed. 3: the test's own setup.
 
@@ -59,6 +66,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_rope_fleet.hpp"
 #include "src/games/twattila/rt_scene.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -72,11 +80,17 @@ namespace pipeline = renodx::utils::pipeline;
 using api_event = reshade::addon_event;
 
 static std::array<std::vector<void*>, 512> event_lists;
+static uint32_t no_room_lines = 0;
 extern "C" __declspec(dllexport) const char* const NAME = "Captured materials test";
 extern "C" {
 __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
 __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
-__declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
+__declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  std::printf("  log: %s\n", message);
+  if (std::string_view(message).find("no room for more of what moves") != std::string_view::npos) {
+    ++no_room_lines;
+  }
+}
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t* size) {
   *size = 0;
   return false;
@@ -94,11 +108,12 @@ namespace {
 
 constexpr UINT WIDTH = 64;
 constexpr UINT HEIGHT = 32;
-constexpr UINT MOST_CORNERS = 36;
+constexpr UINT MOST_CORNERS = 66;  // the longest rope's strip
 constexpr uint32_t KNOWN_WRITER = 0x05EB66BA;    // a rigid one of the game's
 constexpr uint32_t UNKNOWN_WRITER = 0x00000001;  // in no list
 constexpr uint32_t FORM_WRITER = 0x00000002;     // the known one's map with a rigid object's form
 constexpr uint32_t NO_MAP_WRITER = 0x00000003;   // a blend of textures' form without a colour map, drawn with a rigid mesh: the floor
+constexpr uint32_t OWN_CONSTANTS_WRITER = 0x00000004;  // a rope's with a register of its own
 constexpr size_t PIXEL_STAGE = pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::pixel_shader);
 
 std::string_view asked_cell;
@@ -134,6 +149,7 @@ struct Object {
   ComPtr<ID3D11Buffer> vertices;
   float number = 0.f;  // in each vertex's w
   UINT corners = 0;    // another count for each: how a capture is told from the others
+  INT first_vertex = 0;
 };
 
 // The game's input layouts, a semantic's name, number and DXGI format each, out of 32 recorded frames of Attila's battles (the frame dumps' manifests of
@@ -232,6 +248,23 @@ int main(int argc, char** arguments) {
   const Object joining_unit = object_of(14.f, 12);
   const Object last_unit = object_of(15.f, 21);
   const Object rope = object_of(16.f, 7);
+  const Object other_cart = object_of(17.f, 6, true);
+  const Object between_house = object_of(18.f, 39);
+  // A battle's ropes, each a strip with its own number and place.
+  std::vector<std::array<float, 4>> fleet_vertices(size_t{tw_test::FLEET_ROPES} * MOST_CORNERS);
+  for (size_t vertex = 0; vertex < fleet_vertices.size(); ++vertex) {
+    const auto number = static_cast<float>(100 + (vertex / MOST_CORNERS));
+    const size_t corner = vertex % MOST_CORNERS;
+    fleet_vertices[vertex] = {(number * 8.f) + static_cast<float>(corner % 3 == 1), static_cast<float>(corner % 3 == 2), static_cast<float>(corner / 3), number};
+  }
+  const auto fleet_buffer = buffer_of(D3D11_BIND_VERTEX_BUFFER, std::span(reinterpret_cast<const uint8_t*>(fleet_vertices.data()), fleet_vertices.size() * sizeof(fleet_vertices[0])));
+  std::vector<Object> fleet;
+  for (const auto& [corners, ropes] : tw_test::FLEET) {
+    for (uint32_t index = 0; index < ropes; ++index) {
+      const size_t number = fleet.size();
+      fleet.push_back({.vertices = fleet_buffer, .number = static_cast<float>(100 + number), .corners = corners, .first_vertex = static_cast<INT>(number * MOST_CORNERS)});
+    }
+  }
   const Look wrapped = look_of(D3D11_TEXTURE_ADDRESS_WRAP, 0xFF102030u);
   const Look mirrored = look_of(D3D11_TEXTURE_ADDRESS_MIRROR, 0xFF405060u);
   const Look bordered = look_of(D3D11_TEXTURE_ADDRESS_BORDER, 0xFF708090u);
@@ -308,19 +341,37 @@ int main(int argc, char** arguments) {
     map.form = MATERIAL_KIND_BLEND;
     map.textures[static_cast<size_t>(material::Role::DIFFUSE)] = material::NO_SLOT;
     material::internal::maps.insert_or_assign(NO_MAP_WRITER, map);
+    map.family = material::Family::ROPE;
+    map.form = MATERIAL_KIND_ROPE;
+    map.textures[static_cast<size_t>(material::Role::DIFFUSE)] = 0;
+    map.ranges[0] = {.slot = 0, .first = 0, .count = 1};
+    map.range_count = 1;
+    map.registers = 1;
+    material::internal::maps.insert_or_assign(OWN_CONSTANTS_WRITER, map);
   }
 
   constexpr uint32_t HOUSE_SHADER = 0x57EA4ED0;
   constexpr uint32_t FLAG_SHADER = 0x57EA4ED3;
-  const std::array<core::SceneShader, 4> shaders = {{
+  constexpr uint32_t ROPE_SHADER = 0x57EA4ED4;
+  constexpr uint32_t BARE_ROPE_SHADER = 0x57EA4ED5;
+  constexpr uint32_t NET_SHADER = 0x57EA4ED6;
+  enum : size_t { FLAGS_AT = 3, ROPES_AT, BARE_ROPES_AT, NETS_AT, WIDE_NETS_AT, SHADER_COUNT };
+  const std::array<core::SceneShader, SHADER_COUNT> shaders = {{
       {.hash = HOUSE_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
       {.hash = 0x57EA4ED1, .capture_shader = code_of(capture_code), .dynamic = true, .sun_facing = true},
       {.hash = 0x57EA4ED2, .capture_shader = code_of(capture_code), .dynamic = true},
       {.hash = FLAG_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .every_draw = true},
+      {.hash = ROPE_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .every_draw = true},
+      {.hash = BARE_ROPE_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .every_draw = true},
+      {.hash = NET_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .foliage = true, .alpha_cutoff = 0.25f, .every_draw = true},
+      {.hash = NET_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .foliage = true, .alpha_cutoff = 0.75f, .every_draw = true},
   }};
-  const std::array<material::ValuesShaders, 2> values = {{
+  const std::array<material::ValuesShaders, 5> values = {{
       {.hash = HOUSE_SHADER, .layout = material::Layout::RIGID, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
       {.hash = FLAG_SHADER, .layout = material::Layout::CLOTH, .capture = code_of(corner_values_code)},
+      {.hash = ROPE_SHADER, .layout = material::Layout::ROPE, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
+      {.hash = BARE_ROPE_SHADER, .layout = material::Layout::ROPE, .capture = code_of(corner_values_code)},
+      {.hash = NET_SHADER, .layout = material::Layout::CLOTH, .capture = code_of(corner_values_code)},
   }};
   material::surfaces.row = 1.f;
   material::surfaces.Install(values, __rt_surface_constants);
@@ -330,11 +381,12 @@ int main(int argc, char** arguments) {
 
   // The bound pixel shader as ReShade's own list state has it.
   static state::internal::CommandListState<reshade::api::device_api::d3d11> bound;
-  static std::array<pipeline::PipelineInfo, 4> writers;
+  static std::array<pipeline::PipelineInfo, 5> writers;
   writers[0].shader_details.push_back({.shader_hash = UNKNOWN_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
   writers[1].shader_details.push_back({.shader_hash = KNOWN_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
   writers[2].shader_details.push_back({.shader_hash = FORM_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
   writers[3].shader_details.push_back({.shader_hash = NO_MAP_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
+  writers[4].shader_details.push_back({.shader_hash = OWN_CONSTANTS_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
 
   const auto present = [] { core::Update({.sun_shadows = true, .reflections = true, .sprite_shadows = true}); };
   // One draw of `object` by shaders[`shader`], with `look` and writers[`writer`] or (null) the unknown writer: the captures it added.
@@ -361,7 +413,7 @@ int main(int argc, char** arguments) {
     const size_t before = captures();
     action::CommandContext<action::DrawIndexedArguments> command = {
         .cmd_list = &cmd_list,
-        .arguments = {.index_count = object.corners, .instance_count = instances, .first_index = 0, .vertex_offset = 0, .first_instance = 0},
+        .arguments = {.index_count = object.corners, .instance_count = instances, .first_index = 0, .vertex_offset = object.first_vertex, .first_instance = 0},
         .bound_state_cache = &bound.handle};
     core::internal::Capture(command, shaders[shader]);
     context->ClearState();
@@ -631,20 +683,27 @@ int main(int argc, char** arguments) {
   Bar("so has the cart, for its three instances", moving_own(cart, bordered, 3));
   const uint32_t unit_capture = capture_of(last_unit);
   Bar("the unit has none", unit_capture != shared.rt_capture_count && shared.rt_capture_surfaces[unit_capture] == 0u && shared.rt_capture_values[unit_capture] == bridge_api::RT_NO_CORNERS);
-  bool rows_own = false;
-  const auto captures_end = shared.rt_captures + shared.rt_capture_count;
-  if (const auto capture = std::ranges::find(shared.rt_captures, captures_end, cart.corners * 3, &bridge_api::RtCapture::vertex_count); capture != captures_end) {
-    if (const uint32_t first = shared.rt_capture_values[capture - shared.rt_captures]; first != bridge_api::RT_NO_CORNERS) {
-      const auto words = read_back(material::surfaces.InstanceValues(), first * 4, 12);
-      const auto rows = read_back(runtime.objects.captured.Get(), capture->first_vertex + capture->vertex_count, 12);
-      rows_own = true;
-      for (uint32_t instance = 0; instance < 3; ++instance) {
-        rows_own = rows_own && words[instance * 4] == std::array{std::bit_cast<uint32_t>(cart.number), 0u, instance, 0u}
-                   && rows[(instance * 4) + 3] == std::array{std::bit_cast<uint32_t>(cart.number), std::bit_cast<uint32_t>(static_cast<float>(instance)), 0u, 0u};
-      }
+  // The capture `capture` is `object`'s, three instances with their own words, and their rows behind its corners.
+  const auto rows_own = [&](uint32_t capture, const Object& object) {
+    const uint32_t first = shared.rt_capture_values[capture];
+    if (capture >= shared.rt_capture_count || shared.rt_captures[capture].vertex_count != object.corners * 3 || first == bridge_api::RT_NO_CORNERS) return false;
+    const auto words = read_back(material::surfaces.InstanceValues(), first * 4, 12);
+    const auto rows = read_back(runtime.objects.captured.Get(), shared.rt_captures[capture].first_vertex + shared.rt_captures[capture].vertex_count, 12);
+    bool own = true;
+    for (uint32_t instance = 0; instance < 3; ++instance) {
+      own = own && words[instance * 4] == std::array{std::bit_cast<uint32_t>(object.number), 0u, instance, 0u}
+            && rows[(instance * 4) + 3] == std::array{std::bit_cast<uint32_t>(object.number), std::bit_cast<uint32_t>(static_cast<float>(instance)), 0u, 0u};
     }
-  }
-  Bar("the cart's instances have their own words, and their rows behind its corners", rows_own);
+    return own;
+  };
+  const auto captures_end = shared.rt_captures + shared.rt_capture_count;
+  Bar("the cart's instances have their own words, and their rows behind its corners",
+      rows_own(static_cast<uint32_t>(std::ranges::find(shared.rt_captures, captures_end, cart.corners * 3, &bridge_api::RtCapture::vertex_count) - shared.rt_captures), cart));
+  present();
+  size_t cart_captures = draw(cart, 0, &bordered, 1, nullptr, 3);
+  cart_captures += draw(other_cart, 0, &bordered, 1, nullptr, 3);
+  trace();
+  Bar("two carts alike have a surface each, and their own words and rows", cart_captures == 2 && shared.rt_moving_surface_count == 2 && rows_own(0, cart) && rows_own(1, other_cart));
 
   present();
   REQUIRE(draw(flag, 3, &wrapped) == 1);
@@ -669,15 +728,149 @@ int main(int argc, char** arguments) {
                                                                              && shared.rt_capture_surfaces[0] == bridge_api::RT_SURFACES + 1
                                                                              && material_data.surfaces[bridge_api::RT_SURFACES].instance_corners == rope_corners);
 
+  // One strip a draw.
+  const auto strip = [&](const Object& object, size_t shader, const Look& look, size_t writer = 1) {
+    return draw(object, shader, &look, writer, nullptr, 1, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+  };
+  // The capture `capture` is `ropes`, a strip each, with one surface of `look`: each has its own corners, places and (`has_words`) words, in their order.
+  const auto run_own = [&](uint32_t capture, std::span<const Object> ropes, const Look& look, bool has_words) {
+    const uint32_t corners = (ropes[0].corners - 2) * 3;
+    const bridge_api::RtCapture& run = shared.rt_captures[capture];
+    const uint32_t number = shared.rt_capture_surfaces[capture];
+    const uint32_t first_word = shared.rt_capture_values[capture];
+    if (capture >= shared.rt_capture_count || run.vertex_count != corners * ropes.size() || run.instances != corners / 3 || number <= bridge_api::RT_SURFACES
+        || number - bridge_api::RT_SURFACES > shared.rt_moving_surface_count || (first_word != bridge_api::RT_NO_CORNERS) != has_words) return false;
+    const bridge_api::RtSurface& surface = material_data.surfaces[number - 1];
+    if (surface.instance_corners != corners || surface.material >= shared.rt_material_count
+        || material_data.materials[surface.material].textures[MATERIAL_MAP_DIFFUSE] != look.Word()) return false;
+    const auto corner_values = read_back(material::surfaces.MovingValues(), surface.first_value * 2, run.vertex_count * 2);
+    const auto places = read_back(runtime.objects.captured.Get(), run.first_vertex, run.vertex_count);
+    const auto words = has_words ? read_back(material::surfaces.InstanceValues(), first_word * 4, static_cast<UINT>(ropes.size() * 4)) : std::vector<std::array<uint32_t, 4>>{};
+    for (size_t corner = 0; corner < places.size(); ++corner) {
+      const auto& low = corner_values[corner * 2];
+      if (low[0] != std::bit_cast<uint32_t>(ropes[corner / corners].number) || low[1] - ((corner % corners) / 3) >= 3 || low[2] != 0
+          || !std::ranges::equal(std::span(places[corner]).first(3), std::span(corner_values[(corner * 2) + 1]).first(3))) return false;
+    }
+    for (size_t word = 0; word < words.size(); ++word) {
+      if (words[word] != std::array{std::bit_cast<uint32_t>(ropes[word / 4].number), static_cast<uint32_t>(word % 4), 0u, 0u}) return false;
+    }
+    return true;
+  };
+
   present();
+  size_t rope_captures = 0;
+  for (const Object& one : fleet) rope_captures += strip(one, ROPES_AT, wrapped);
+  trace();
+  size_t first_rope = 0;
+  uint32_t own_runs = 0;
+  for (uint32_t run = 0; run < tw_test::FLEET.size(); ++run) {
+    own_runs += run_own(run, std::span(fleet).subspan(first_rope, tw_test::FLEET[run].ropes), wrapped, true) ? 1u : 0u;
+    first_rope += tw_test::FLEET[run].ropes;
+  }
+  std::printf("  the fleet: %zu ropes, %zu captures, %u surfaces, %u runs right\n", fleet.size(), rope_captures, shared.rt_moving_surface_count, own_runs);
+  Bar("a battle's ropes: a surface and a capture for each run of equal ones, each rope's corners, places and words its own",
+      rope_captures == tw_test::FLEET.size() && shared.rt_capture_count == tw_test::FLEET.size() && shared.rt_moving_surface_count == tw_test::FLEET.size() && own_runs == tw_test::FLEET.size());
+  Bar("none is left without a surface", no_room_lines == 0);
+
+  // Three ropes as long as each other, and what parts the third from two.
+  std::array<Object, 3> three = {fleet[0], fleet[1], fleet[2]};
+  Object longer = three[2];
+  longer.corners += 1;
+  struct Parted {
+    const char* by = nullptr;
+    Object rope;
+    size_t shader = ROPES_AT;
+    Look look;
+  };
+  const std::array<Parted, 4> parted = {{
+      {"another length", longer, ROPES_AT, wrapped},
+      {"another texture", three[2], ROPES_AT, {.view = mirrored.view, .sampler = wrapped.sampler, .address = wrapped.address}},
+      {"another sampler", three[2], ROPES_AT, {.view = wrapped.view, .sampler = mirrored.sampler, .address = mirrored.address}},
+      {"a shader without instances' words", three[2], BARE_ROPES_AT, wrapped},
+  }};
+  for (const auto& [by, other, shader, look] : parted) {
+    present();
+    size_t captures = strip(three[0], ROPES_AT, wrapped);
+    captures += strip(three[1], ROPES_AT, wrapped);
+    captures += strip(other, shader, look);
+    trace();
+    Bar(std::format("a rope with {} behind two alike has a surface of its own", by).c_str(),
+        captures == 2 && shared.rt_moving_surface_count == 2 && run_own(0, std::span(three).first(2), wrapped, true) && run_own(1, {&other, 1}, look, shader == ROPES_AT));
+  }
+  present();
+  size_t three_captures = strip(three[0], ROPES_AT, wrapped);
+  three_captures += strip(three[1], ROPES_AT, wrapped);
+  {
+    // The two tests that no draw of this game's comes to alone: another length parts its captures too, and what takes instances' values its corners.
+    const std::unique_lock lock(runtime.mutex);
+    const material::Surfaces::Look look = {.layout = material::Layout::ROPE, .material = material::surfaces.Request().moving_surfaces.back().material};
+    const uint32_t corners = (three[0].corners - 2) * 3;
+    const auto goes_on = [&](uint32_t instance_corners) { return material::surfaces.MovingGoesOn(look, *material::surfaces.ShadersOf(ROPE_SHADER), instance_corners, runtime.captures); };
+    Bar("a surface is shared by equal lengths alone", goes_on(corners) && !goes_on(corners / 2));
+    material::surfaces.TakeInstances(1);
+    Bar("and not over instances' values that are another's", !goes_on(corners));
+  }
+  three_captures += strip(three[2], ROPES_AT, wrapped);
+  trace();
+  Bar("the rope behind those has a surface of its own", three_captures == 2 && run_own(0, std::span(three).first(2), wrapped, true) && run_own(1, std::span(three).last(1), wrapped, true));
+  present();
+  three_captures = draw(between_house, 0, &wrapped);
+  three_captures += strip(three[0], ROPES_AT, wrapped);
+  three_captures += strip(three[1], ROPES_AT, wrapped);
+  three_captures += draw(between_house, 0, &wrapped);
+  three_captures += strip(three[2], ROPES_AT, wrapped);
+  trace();
+  Bar("a placed draw between two ropes parts them", three_captures == 3 && shared.rt_placement_count == 1 && run_own(1, std::span(three).first(2), wrapped, true) && run_own(2, std::span(three).last(1), wrapped, true));
+  present();
+  three_captures = 0;
+  for (const Object& one : three) three_captures += strip(one, ROPES_AT, wrapped, 4);
+  trace();
+  Bar("ropes whose shader has constants have a surface each", three_captures == 3 && material_data.surfaces[bridge_api::RT_SURFACES].registers == 1 && run_own(0, std::span(three).first(1), wrapped, true)
+                                                                  && run_own(1, std::span(three).subspan(1, 1), wrapped, true) && run_own(2, std::span(three).last(1), wrapped, true));
+  present();
+  three_captures = strip(three[0], NETS_AT, wrapped);
+  three_captures += strip(three[1], NETS_AT, wrapped);
+  three_captures += strip(three[2], WIDE_NETS_AT, wrapped);
+  trace();
+  Bar("a net with another cut-off has a surface of its own", three_captures == 2 && run_own(0, std::span(three).first(2), wrapped, false) && run_own(1, std::span(three).last(1), wrapped, false));
+
   constexpr uint32_t FLAGS = 780;
   constexpr uint32_t FLAGS_FIT = bridge_api::RT_CAPTURES / 4 * 3;
+  present();
   uint32_t flag_captures = 0;
-  for (uint32_t drawn = 0; drawn < FLAGS; ++drawn) flag_captures += static_cast<uint32_t>(draw(flag, 3, &wrapped));
+  for (uint32_t drawn = 0; drawn < FLAGS; ++drawn) flag_captures += static_cast<uint32_t>(draw(flag, FLAGS_AT, &wrapped));
   trace();
-  Bar("780 flags: 768 captures with a surface, the others joined in one without", flag_captures == FLAGS_FIT + 1 && shared.rt_capture_count == FLAGS_FIT + 1 && shared.rt_moving_surface_count == FLAGS_FIT
-                                                                                      && shared.rt_capture_surfaces[FLAGS_FIT - 1] == bridge_api::RT_SURFACES + FLAGS_FIT && shared.rt_capture_surfaces[FLAGS_FIT] == 0u
-                                                                                      && shared.rt_captures[FLAGS_FIT].vertex_count == (FLAGS - FLAGS_FIT) * flag.corners);
+  Bar("780 flags alike: one capture, one surface", flag_captures == 1 && shared.rt_capture_count == 1 && shared.rt_moving_surface_count == 1 && shared.rt_captures[0].vertex_count == FLAGS * flag.corners
+                                                       && material_data.surfaces[bridge_api::RT_SURFACES].instance_corners == flag.corners);
+  const auto in_turn = [&](uint32_t count) {
+    uint32_t captures = 0;
+    for (uint32_t drawn = 0; drawn < count; ++drawn) captures += static_cast<uint32_t>(draw(flag, FLAGS_AT, drawn % 2 == 0 ? &wrapped : &mirrored));
+    return captures;
+  };
+  present();
+  flag_captures = in_turn(FLAGS);
+  const uint32_t behind = in_turn(1) + static_cast<uint32_t>(draw(flag, FLAGS_AT, &wrapped));
+  const auto smaller = static_cast<uint32_t>(draw(other_flag, FLAGS_AT, &wrapped));
+  trace();
+  Bar("780 flags of two looks in turn: 768 captures with a surface, the others joined in one without",
+      flag_captures == FLAGS_FIT + 1 && shared.rt_moving_surface_count == FLAGS_FIT && shared.rt_capture_surfaces[FLAGS_FIT - 1] == bridge_api::RT_SURFACES + FLAGS_FIT
+          && shared.rt_capture_surfaces[FLAGS_FIT] == 0u);
+  Bar("flags behind them join those, and no corner is missing", behind == 0 && shared.rt_captures[FLAGS_FIT].vertex_count == (FLAGS + 2 - FLAGS_FIT) * flag.corners && shared.rt_captures[FLAGS_FIT].instances == flag.corners / 3);
+  Bar("a smaller flag behind them has a capture of its own size", smaller == 1 && shared.rt_capture_count == FLAGS_FIT + 2 && shared.rt_capture_surfaces[FLAGS_FIT + 1] == 0u
+                                                                      && shared.rt_captures[FLAGS_FIT + 1].vertex_count == other_flag.corners && shared.rt_captures[FLAGS_FIT + 1].instances == other_flag.corners / 3);
+  Bar("CONTROL: the log says it once", no_room_lines == 1);
+  present();
+  flag_captures = in_turn(FLAGS_FIT - 1);
+  for (const Object& one : three) flag_captures += static_cast<uint32_t>(strip(one, ROPES_AT, wrapped));
+  trace();
+  Bar("ropes whose first took the last place share it", flag_captures == FLAGS_FIT && shared.rt_moving_surface_count == FLAGS_FIT && run_own(FLAGS_FIT - 1, three, wrapped, true));
+  present();
+  flag_captures = in_turn(FLAGS_FIT - 1);
+  flag_captures += static_cast<uint32_t>(strip(three[0], NETS_AT, wrapped));
+  flag_captures += static_cast<uint32_t>(strip(three[1], WIDE_NETS_AT, wrapped));
+  trace();
+  Bar("a net that can not go on with the last one there is room for has none", flag_captures == FLAGS_FIT + 1 && shared.rt_moving_surface_count == FLAGS_FIT && run_own(FLAGS_FIT - 1, std::span(three).first(1), wrapped, false)
+                                                                                   && shared.rt_capture_surfaces[FLAGS_FIT] == 0u);
 
   // The unit's cluster set is made on a worker, some frames after its first draw; the flag's would be too.
   std::vector<uint8_t> cluster_data(bridge_api::RT_CLUSTER_DATA_BYTES);

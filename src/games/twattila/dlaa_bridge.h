@@ -461,7 +461,8 @@ constexpr uint32_t RT_MATERIALS = 16384;
 constexpr uint32_t RT_SURFACES = 3072;  // a frame; the battles counted had 2,306 at most
 static_assert(RT_SURFACES <= RT_SURFACE_NUMBER);
 // What moves and is captured as drawn (cloth, sails, ropes, what the game draws from a dynamic vertex buffer): its draws' surfaces have the numbers
-// after the placed ones', in Shared::rt_capture_surfaces alone. At sea 563 ropes in one frame were the most counted.
+// after the placed ones', in Shared::rt_capture_surfaces alone. Equal ones behind each other share one: at sea 4,032 ropes in one frame were the most
+// counted, with 136.
 constexpr uint32_t RT_MOVING_SURFACES = 1024;
 constexpr uint32_t RT_ALL_SURFACES = RT_SURFACES + RT_MOVING_SURFACES;
 static_assert(RT_ALL_SURFACES <= 0xFFFFu);  // half a word of rt_scene_data's (its captures' third row)

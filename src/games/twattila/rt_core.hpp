@@ -4197,20 +4197,28 @@ void Capture(Context& command, const SceneShader& shader) {
   uint64_t geometry = 0;  // a thing's mesh without its shape (Runtime::things)
   const std::unique_lock lock(runtime.mutex);
 #ifdef TWATTILA_HIT_MATERIALS
-  // What moves and is captured as drawn (cloth, sails, ropes, what comes from a dynamic vertex buffer): a surface of its own for the rays' hits, one a
-  // draw [NV: dxvk-remix rtx_accel_manager.cpp:1080, :1612]. Not the cards that the sun's rays alone meet (RT_SUN_ONLY), nor grass: no hit reads
-  // theirs. A compact draw brings no surface, so these stay whole captures, but where the frame's shares have no room for one: the blocks take a
-  // quarter of its texels and fewer clusters (as many triangles), and a draw past a share is out of every ray.
+  // What moves and is captured as drawn (cloth, sails, ropes, what comes from a dynamic vertex buffer): a surface for the rays' hits, one a draw [NV:
+  // dxvk-remix rtx_accel_manager.cpp:1080, :1612], or that of the draw before it where nothing differs (Surfaces::MovingGoesOn). Not the cards that
+  // the sun's rays alone meet (RT_SUN_ONLY), nor grass: no hit reads theirs. A compact draw brings no surface, so these stay whole captures, but where
+  // the frame's shares have no room for one: the blocks take a quarter of its texels and fewer clusters (as many triangles), and a draw past a share
+  // is out of every ray.
   const auto* moving_values =
       (rt_material::surfaces.On() && dynamic && !cascade_draw && !shader.sun_facing && !shader.grass) ? rt_material::surfaces.ShadersOf(shader.hash) : nullptr;
   if (moving_values != nullptr
       && (runtime.dynamic_vertices + texels + runtime.tessellated_reserved > MAX_DYNAMIC_VERTICES
           || runtime.dynamic_clusters + clusters + (runtime.tessellated_reserved / 3 / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES) > dlaa_bridge::RT_DYNAMIC_CLUSTERS
-          || (unit && (runtime.unit_vertices + texels > MaxUnitVertices() || runtime.unit_clusters + clusters > MAX_UNIT_CLUSTERS))
-          || !rt_material::surfaces.MovingFits(
-              *moving_values, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache),
-              vertex_count, draw_instances, runtime.captures.size()))) {
+          || (unit && (runtime.unit_vertices + texels > MaxUnitVertices() || runtime.unit_clusters + clusters > MAX_UNIT_CLUSTERS)))) {
     moving_values = nullptr;
+  }
+  rt_material::Surfaces::Look moving_look;
+  bool moving_goes_on = false;
+  if (moving_values != nullptr) {
+    moving_look = rt_material::surfaces.LookOf(
+        native, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache), moving_values->layout);
+    moving_goes_on = rt_material::surfaces.MovingGoesOn(moving_look, *moving_values, vertex_count / draw_instances, runtime.captures);
+    if (!rt_material::surfaces.MovingFits(moving_look, *moving_values, vertex_count, draw_instances, runtime.captures.size(), moving_goes_on)) {
+      moving_values = nullptr;
+    }
   }
   compactable = compactable && moving_values == nullptr;
 #endif
@@ -4897,8 +4905,8 @@ void Capture(Context& command, const SceneShader& shader) {
   if (moving_values != nullptr && !(cut_out ? moving_values->cut_out : moving_values->capture).output) {
     moving_values = nullptr;
   }
-  // Its instances' rows behind its corners, as a placed capture's.
-  if (moving_values != nullptr && moving_values->rows.output) {
+  // A rigid object's rows behind its corners, as a placed capture's: no other's hits read them, and the next draw's corners follow.
+  if (moving_values != nullptr && moving_values->layout == rt_material::Layout::RIGID && moving_values->instances.output) {
     row_texels = draw_instances * 4;
   }
 #endif
@@ -4917,10 +4925,15 @@ void Capture(Context& command, const SceneShader& shader) {
     joined = nullptr;
   }
 #ifdef TWATTILA_HIT_MATERIALS
-  // Neither does it join another's capture nor another it.
+  // It joins the capture whose surface it shares alone (its things are as large then), and what has no surface joins none that has one. What does
+  // not go on after all needs rows of its own in the lists.
   if (const auto& surfaces = rt_material::surfaces.capture_surfaces;
-      moving_values != nullptr || (joined != nullptr && surfaces.size() == runtime.captures.size() && surfaces.back() != 0u)) {
+      moving_values != nullptr ? !moving_goes_on : (joined != nullptr && surfaces.size() == runtime.captures.size() && surfaces.back() != 0u)) {
     joined = nullptr;
+  }
+  if (moving_values != nullptr && joined == nullptr
+      && !rt_material::surfaces.MovingFits(moving_look, *moving_values, vertex_count, draw_instances, runtime.captures.size(), false)) {
+    moving_values = nullptr;
   }
 #endif
   const bool mixed = thing_triangles != 0 && runtime.captures.size() >= THING_CAPTURES && (joined == nullptr || joined->instances != thing_triangles);
@@ -5260,10 +5273,9 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   } else if (moving_values != nullptr) {
     dlaa_bridge::BeforeSharedWrites(native);
-    surface = rt_material::surfaces.TakeMoving(native, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache),
-                                               moving_values->layout, vertex_count, vertex_count / draw_instances);
-    if (moving_values->rows.output) {
-      instance_values = &moving_values->rows;
+    surface = rt_material::surfaces.TakeMoving(moving_look, vertex_count, vertex_count / draw_instances, joined != nullptr);
+    if (moving_values->instances.output) {
+      instance_values = &moving_values->instances;
       surface.first_instance = rt_material::surfaces.TakeInstances(draw_instances);
     }
     // A strip-cut index in the range streams fewer corners out: a later instance's then stand where an earlier one's are looked for.
@@ -5350,7 +5362,7 @@ void Capture(Context& command, const SceneShader& shader) {
         const std::array<ID3D11Buffer*, 2> value_targets = {objects.captured.Get(),
                                                             moving_values != nullptr ? rt_material::surfaces.MovingValues() : rt_material::surfaces.VertexValues()};
         const std::array<UINT, 2> value_offsets = {
-            next_vertex * 16, (moving_values != nullptr ? rt_material::surfaces.FirstValue(surface) : corners_first) * dlaa_bridge::RT_VERTEX_VALUE_BYTES};
+            next_vertex * 16, (moving_values != nullptr ? surface.first_value : corners_first) * dlaa_bridge::RT_VERTEX_VALUE_BYTES};
         native->VSSetShader(corner_values->shader.Get(), nullptr, 0);
         native->GSSetShader(corner_values->output.Get(), nullptr, 0);
         native->SOSetTargets(static_cast<UINT>(value_targets.size()), value_targets.data(), value_offsets.data());
@@ -5649,9 +5661,10 @@ void Capture(Context& command, const SceneShader& shader) {
     if (instance_values != nullptr) {
       const std::array<ID3D11Buffer*, 2> value_targets = {objects.captured.Get(), rt_material::surfaces.InstanceValues()};
       const std::array<UINT, 2> value_offsets = {rows_vertex * 16, surface.first_instance * dlaa_bridge::RT_INSTANCE_VALUE_BYTES};
+      const size_t without_rows = (row_texels != 0 ? 0 : 1);
       native->VSSetShader(instance_values->shader.Get(), nullptr, 0);
       native->GSSetShader(instance_values->output.Get(), nullptr, 0);
-      native->SOSetTargets(static_cast<UINT>(value_targets.size()), value_targets.data(), value_offsets.data());
+      native->SOSetTargets(static_cast<UINT>(value_targets.size() - without_rows), value_targets.data() + without_rows, value_offsets.data() + without_rows);
       if constexpr (INDEXED) {
         native->DrawIndexedInstanced(1, draw_instances, arguments.first_index, arguments.vertex_offset, arguments.first_instance);
       } else {

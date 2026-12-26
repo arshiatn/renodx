@@ -74,9 +74,11 @@
 //   moving   a cart of 3 instances of 200 triangles, 60 flags of 2, a blend of textures of 2 x 130 whose constants are others in each frame, their order
 //            turning, one of them left out at times, their places too; at first without one placed thing in the scene, then beside a house: each hit has its
 //            own draw's material, constants and instance's words, its own corners and its instance's rows, the house its own, the soldier none.
-//            Then a triangle of each kind of writer that moves (rigid, blend, cloth, sail, rope), one of 100 instances and in its draw's second
-//            cluster: what a path reads of it is what it reads of a placed copy of it at the same place.
-//            Faults: moving_triangle, moving_instance, moving_order, moving_records, moving_rows, moving_frame, moving_value.
+//            Only a rigid object's hit brings rows.
+//            Then a triangle of each kind of writer that moves (rigid, blend, cloth, sail, rope), one of 100 instances in two draws, of the second one
+//            and in its second cluster: what a path reads of it is what it reads of a placed copy of it at the same place. The two draws of the rope,
+//            whose shader has no constants, share a surface and a capture, the others' have their own.
+//            Faults: moving_triangle, moving_instance, moving_order, moving_records, moving_rows, moving_rows_all, moving_frame, moving_value.
 //   moving_whole   the same without Mega Geometry (RENODX_TW_NO_CLUSTERS). Fault: moving_record.
 // As addon.cpp: without it the bridge makes no mapping for the materials.
 #define TWATTILA_HIT_MATERIALS
@@ -515,23 +517,34 @@ class Scene {
       expected.surface = true;
       const auto corners = static_cast<uint32_t>(thing.corners.size());
       const auto instances = static_cast<uint32_t>(thing.copies.size());
-      if (!surfaces.MovingFits(*surfaces.ShadersOf(VALUES_SHADER), writer, corners, instances, captures.size())) End("a moving draw does not fit");
-      auto taken = surfaces.TakeMoving(context.Get(), writer, layout, corners, thing.instance_corners);
-      captures.push_back({.key = thing.key, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = corners, .flags = bridge_api::RT_DYNAMIC});
-      slices.resize(captures.size());
-      cutoffs.resize(captures.size());
-      drawn.push_back(thing.key);
+      const auto& shaders = *surfaces.ShadersOf(VALUES_SHADER);
+      const auto look = surfaces.LookOf(context.Get(), writer, layout);
+      const bool goes_on = surfaces.MovingGoesOn(look, shaders, thing.instance_corners, captures);
+      if (!surfaces.MovingFits(look, shaders, corners, instances, captures.size(), goes_on)) End("a moving draw does not fit");
+      auto taken = surfaces.TakeMoving(look, corners, thing.instance_corners, goes_on);
+      if (goes_on) {
+        captures.back().vertex_count += corners;
+      } else {
+        captures.push_back({.key = thing.key, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = corners, .flags = bridge_api::RT_DYNAMIC});
+        slices.resize(captures.size());
+        cutoffs.resize(captures.size());
+        drawn.push_back(thing.key);
+      }
       for (const auto& [x, y, z] : thing.places) vertices.push_back({x, y, z, 1.f});
       if (thing.has_rows) {
         taken.first_instance = surfaces.TakeInstances(instances);
         for (const Copy& copy : thing.copies) {
           instance_words.insert(instance_words.end(), copy.words.begin(), copy.words.end());
-          vertices.insert(vertices.end(), copy.rows.begin(), copy.rows.end());
-          vertices.push_back({});
+          if (layout == material::Layout::RIGID) {
+            vertices.insert(vertices.end(), copy.rows.begin(), copy.rows.end());
+            vertices.push_back({});
+          }
         }
       }
-      surfaces.capture_surfaces.push_back(taken.number);
-      surfaces.capture_values.push_back(thing.has_rows ? taken.first_instance : bridge_api::RT_NO_CORNERS);
+      if (!goes_on) {
+        surfaces.capture_surfaces.push_back(taken.number);
+        surfaces.capture_values.push_back(thing.has_rows ? taken.first_instance : bridge_api::RT_NO_CORNERS);
+      }
       surfaces.WriteConstants(context.Get(), taken);
       for (const auto& words : thing.corners) {
         moving_words.push_back({});
@@ -2173,7 +2186,8 @@ int MovingCell(Scene* scene, const std::filesystem::path& shaders) {
   // A path's lookup is not the recorder's (rt_hit_read.hlsl): the triangle it meets stands in the draw's second cluster too, not at its first corner.
   constexpr uint32_t COPIES = 100;
   constexpr uint32_t OWN = 90;
-  static_assert(OWN > bridge_api::RT_CAPTURE_CLUSTER_TRIANGLES && OWN < COPIES);
+  constexpr uint32_t FIRST_DRAWS = 4;
+  static_assert(OWN - FIRST_DRAWS > bridge_api::RT_CAPTURE_CLUSTER_TRIANGLES && OWN < COPIES);
   uint32_t asked = 0;
   uint32_t wrong = 0;
   uint32_t next = 0;
@@ -2220,6 +2234,7 @@ int MovingCell(Scene* scene, const std::filesystem::path& shaders) {
       Expected want = scene->Moved()[onto[ray].thing];
       want.mesh = &truth;
       want.copy = thing.copies[instance];
+      if (truth.blend) want.copy.rows = {};
       // The triangle's number is its cluster's; whose corners it has says which one it is.
       helper::HitReadAnswer got = answers[ray];
       got.hit[3] = 0;
@@ -2271,6 +2286,14 @@ int MovingCell(Scene* scene, const std::filesystem::path& shaders) {
         thing.corners.push_back(one.given.corners[own ? corner : 2 - corner]);
       }
     }
+    Moving second = thing;
+    second.copies.erase(second.copies.begin(), second.copies.begin() + FIRST_DRAWS);
+    second.places.erase(second.places.begin(), second.places.begin() + (FIRST_DRAWS * 3));
+    second.corners.erase(second.corners.begin(), second.corners.begin() + (FIRST_DRAWS * 3));
+    second.key = key + 1000;
+    thing.copies.resize(FIRST_DRAWS);
+    thing.places.resize(FIRST_DRAWS * 3);
+    thing.corners.resize(FIRST_DRAWS * 3);
     const auto rays = one.Rays();
     // The placed copy of the writer before goes first.
     for (uint32_t empty = 0; empty < 3; ++empty, ++scene->frame) {
@@ -2281,11 +2304,12 @@ int MovingCell(Scene* scene, const std::filesystem::path& shaders) {
     for (uint32_t tries = 0; moved.empty(); ++tries) {
       if (tries == 400) End(std::format("0x{:08X}: its textures never came", one.given.hash));
       one.DrawGame(scene, &bench, maps, nullptr, nullptr);
-      scene->moving = {thing};
+      scene->moving = {thing, second};
       scene->Ask(rays, 0u, true);
       if (!scene->Trace({}, 8)) End(std::format("0x{:08X} was not traced: {}", one.given.hash, bridge_api::bridge.status));
       moved = scene->Decoded(rays.size());
       ++scene->frame;
+      if (bridge_api::bridge.shared->rt_moving_surface_count != (kind == MATERIAL_KIND_ROPE ? 1u : 2u)) End(std::format("0x{:08X}: {} surfaces for two draws", one.given.hash, bridge_api::bridge.shared->rt_moving_surface_count));
       if (std::ranges::any_of(moved, [](const auto& answer) { return (answer.state & helper::HIT_READ_MISSING) != 0; })) {
         moved.clear();
         Sleep(5);

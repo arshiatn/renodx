@@ -122,6 +122,8 @@ $HelperFaults = @(
   @{ Name = 'moving_records'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @("            cluster_words[cluster_count - compact_clusters] = word;`n", "            cluster_words[cluster_count - compact_clusters] = {word[0], 0u};`n")) },
   @{ Name = 'moving_record'; Cells = 'moving_whole'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('if (local == 0u) hit_words_written[placement.x] = word.xy;', 'if (local == 0u) hit_words_written[placement.x] = uint2(word.x, 0u);')) },
   @{ Name = 'moving_rows'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('(capture.x + capture.y + instance * 4u + i) * 16u', '(capture.x + capture.y + max(instance, 1u) * 4u - 4u + i) * 16u')) },
+  # The corners of the next draw taken for the rows of an instance that has none.
+  @{ Name = 'moving_rows_all'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_scene_data.cs_6_5.hlsl'; Edits = @(, @('[branch] if (hit_surfaces[word.x].layout == MATERIAL_LAYOUT_RIGID) {', '{')) },
   @{ Name = 'moving_frame'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_hit_material_data.hpp'; Edits = @(, @('shared_[2].Get(), dlaa_bridge::RT_FRAME_CONSTANTS_FIRST, sizeof(Frame::values));', 'shared_[2].Get(), uint64_t{dlaa_bridge::RT_SURFACES} * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES, sizeof(Frame::values));')) },
   @{ Name = 'moving_value'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_material_draws.hlsl'; Edits = @(, @('surface.first_value = job.first_value;', 'surface.first_value = 0u;')) },
   # After a reset the surfaces' count of before it goes on.

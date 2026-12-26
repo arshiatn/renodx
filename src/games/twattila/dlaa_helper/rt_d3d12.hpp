@@ -20236,7 +20236,7 @@ class RtScene12 {
     const uint32_t placement_count = (version >= 14) ? std::min(shared.rt_placement_count, dlaa_bridge::RT_PLACEMENTS) : 0u;
     // The request's vertices copied from the shared texture: the captures' triangles and rows, the placements' rows.
     uint32_t vertex_end = 0;
-    // As the captures: the surfaces of what moves, and the place of their first instances' values, whose rows then stand behind the corners.
+    // As the captures: the surfaces of what moves, and the place of their first instances' values.
     std::vector<std::pair<HitMaterialData::Moving, uint32_t>> moving_draws(brings_materials ? capture_count : 0u);
     for (uint32_t index = 0; index < capture_count; ++index) {
       const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
@@ -20247,10 +20247,10 @@ class RtScene12 {
         moving = hit_materials_.MovingSurface(shared.rt_capture_surfaces[index], capture.first_vertex, capture.vertex_count, &no_blend);
         values = shared.rt_capture_values[index];
         if (moving.surface == 0 || values > dlaa_bridge::RT_INSTANCE_VALUES - moving.instances
-            || uint64_t{capture.first_vertex} + capture.vertex_count + (uint64_t{moving.instances} * 4) > TRANSFER_VERTICES) {
+            || uint64_t{capture.first_vertex} + capture.vertex_count + moving.rows > TRANSFER_VERTICES) {
           values = dlaa_bridge::RT_NO_CORNERS;
         } else {
-          rows = moving.instances * 4u;
+          rows = moving.rows;
         }
       }
       vertex_end = std::max(vertex_end, capture.first_vertex + capture.vertex_count + rows);

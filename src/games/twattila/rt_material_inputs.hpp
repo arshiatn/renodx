@@ -5,12 +5,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string_view>
 
+#include "./rt_material_forms.h"
 #include "./rt_material_writers.hpp"
 
 // What a ray hit needs of the game's vertex shaders (R-2386): each output that a pixel shader of the family reads
@@ -287,6 +289,12 @@ constexpr std::array<std::span<const Input>, LAYOUT_COUNT> LAYOUT_INPUTS = {{
     CAMPAIGN_VEGETATION_INPUTS,
     CAMPAIGN_TREE_INPUTS,
 }};
+static_assert([] {
+  for (size_t layout = 0; layout < LAYOUT_COUNT; ++layout) {
+    if (std::ranges::any_of(LAYOUT_INPUTS[layout], [](const Input& input) { return input.turn == Turn::ROWS_BESIDE; }) != (layout == MATERIAL_LAYOUT_RIGID)) return false;
+  }
+  return true;
+}());
 
 // The vertex inputs that the layouts' CODES, UNORM8 and HALF words are made of (rt_capture_*_values), with the formats those keep.
 struct PackedInput {

@@ -174,7 +174,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         const uint3 word = uint3(capture_table[low * 3u + 2u].y & 0xFFFFu, capture_table[low * 3u + 2u].zw);
         const uint corners = hit_surfaces[word.x].instance_corners;
         if (local == 0u) hit_words_written[placement.x] = word.xy;
-        // An instance's first triangle's thread writes its entry; its rows stand behind all corners, four texels each.
+        // An instance's first triangle's thread writes its entry; a rigid one's rows stand behind all corners, four texels each.
         if ((local * 3u) % corners == 0u) {
           const uint instance = local * 3u / corners;
           HitEntry entry = (HitEntry)0;
@@ -182,7 +182,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
           if (word.z != NO_INSTANCE_VALUES) {
             uint i;
             for (i = 0u; i < 4u; ++i) entry.instance[i] = hit_instance_values[(word.z + instance) * 4u + i];
-            for (i = 0u; i < 3u; ++i) entry.rows[i] = asfloat(vertices_written.Load4((capture.x + capture.y + instance * 4u + i) * 16u));
+            [branch] if (hit_surfaces[word.x].layout == MATERIAL_LAYOUT_RIGID) {
+              for (i = 0u; i < 3u; ++i) entry.rows[i] = asfloat(vertices_written.Load4((capture.x + capture.y + instance * 4u + i) * 16u));
+            }
           }
           entries_written[word.y + instance] = entry;
         }
