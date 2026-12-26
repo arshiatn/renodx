@@ -919,6 +919,13 @@ static std::atomic<const ID3D11Resource*> scene_depth = nullptr;
 static std::atomic_bool standing_due = false;
 static std::atomic_bool standing_bound = false;
 
+// The depth texture a trace request's motion was last written from (anti_aliasing.hpp WriteMotion; compared only), until a draw writes it or the
+// objects' motion over it, a copy goes into it or another list runs: that motion still stands. Null: write again. Its clears and copies of a
+// part of it are not seen (none between a frame's requests in 58 traced frames). A request in a draw's callback comes after OnAnyDraw's look at
+// that draw: the ambient occlusion's, the sun's, the torches' and the reflections' draws write neither; torch_di_host.hpp OnSunEnd ends it itself.
+static std::atomic<const ID3D11Resource*> undrawn_depth = nullptr;
+static std::atomic_bool draws_watched = false;  // OnAnyDraw is registered: without it nothing takes undrawn_depth back
+
 inline bool StandingDraws() {
   return active.load(std::memory_order_relaxed) && by_past.load(std::memory_order_relaxed) && drawn_depth_format.load(std::memory_order_relaxed) == DXGI_FORMAT_R32G32_FLOAT;
 }
@@ -3700,20 +3707,56 @@ constexpr auto OnMovingDraw = []<typename T, typename Context>(
 };
 
 // Any draw: the game's bindings back first where in-draw motion draws left theirs bound, but for a moving draw (which
-// keeps them or puts them back itself, OnMovingDraw).
+// keeps them or puts them back itself, OnMovingDraw). And undrawn_depth's end: a draw over that depth which writes it, or
+// can write the objects' motion (a moving one; one of surface_targets.hpp's while their targets are bound or due).
 constexpr auto OnAnyDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (!targets_kept.load(std::memory_order_relaxed) && !bindings_kept.load(std::memory_order_relaxed)) return {};
+  const bool kept = targets_kept.load(std::memory_order_relaxed) || bindings_kept.load(std::memory_order_relaxed);
+  const auto* const undrawn = undrawn_depth.load(std::memory_order_relaxed);
+  if (!kept && undrawn == nullptr) return {};
   auto* native = NativeContext(command.cmd_list);
   if (native == nullptr) return {};
-  using Arguments = typename Context::ArgumentType;
-  if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
-                || std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
-    const uint32_t hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::vertex_shader);
-    if (std::ranges::any_of(state.shaders.shaders, [hash](const MotionShader& shader) { return shader.hash == hash; })) return {};
+  const auto moving = [&command] {
+    using Arguments = typename Context::ArgumentType;
+    if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
+                  || std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
+      const uint32_t hash = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::vertex_shader);
+      return std::ranges::any_of(state.shaders.shaders, [hash](const MotionShader& shader) { return shader.hash == hash; });
+    } else {
+      return false;
+    }
+  };
+  if (kept && !moving()) {
+    RestoreBindings(native);
   }
-  RestoreBindings(native);
+  if (undrawn == nullptr) return {};
+  if (native->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+    ComPtr<ID3D11DepthStencilView> depth_view;
+    native->OMGetRenderTargets(0, nullptr, depth_view.GetAddressOf());
+    if (!depth_view) return {};
+    ComPtr<ID3D11Resource> depth;
+    depth_view->GetResource(depth.GetAddressOf());
+    if (depth.Get() != undrawn) return {};
+    ComPtr<ID3D11DepthStencilState> depth_state;
+    UINT stencil_reference = 0;
+    native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_reference);
+    D3D11_DEPTH_STENCIL_DESC depth_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};  // no state: D3D11's default
+    if (depth_state) {
+      depth_state->GetDesc(&depth_desc);
+    }
+    const bool standing = standing_bound.load(std::memory_order_relaxed) || standing_due.load(std::memory_order_relaxed);
+    if ((!depth_desc.DepthEnable || depth_desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ZERO) && !moving()
+        && !(standing && drawn_surface::Listed(renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader)))) {
+      return {};
+    }
+  }
+  undrawn_depth.store(nullptr, std::memory_order_relaxed);
   return {};
 };
+
+// Another list's draws run now: OnAnyDraw saw them when they were recorded.
+inline void OnExecuteList(reshade::api::command_list*, reshade::api::command_list*) {
+  undrawn_depth.store(nullptr, std::memory_order_relaxed);
+}
 
 // A draw of what stands while its targets are due.
 constexpr auto OnStandingDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
@@ -4551,11 +4594,14 @@ inline void Install(const Shaders& shaders, MakeView make_view) {
         internal::OnAnyDraw,
         {.shader_hash = 0u, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW
                                              | renodx::utils::command_action::COMMAND_TYPE_INDIRECT});
-    // OnAnyDraw acts only while a moving draw left the game's targets or bindings changed.
+    // OnAnyDraw acts only while a moving draw left the game's targets or bindings changed, or until undrawn_depth is drawn into.
     renodx::utils::command_action::fast::SetGate(internal::OnAnyDraw, {.active = [](reshade::api::command_list*) {
                                                    return internal::targets_kept.load(std::memory_order_relaxed)
-                                                          || internal::bindings_kept.load(std::memory_order_relaxed);
+                                                          || internal::bindings_kept.load(std::memory_order_relaxed)
+                                                          || internal::undrawn_depth.load(std::memory_order_relaxed) != nullptr;
                                                  }});
+    reshade::register_event<reshade::addon_event::execute_secondary_command_list>(internal::OnExecuteList);
+    internal::draws_watched.store(true, std::memory_order_relaxed);
     renodx::utils::command_action::Register(
         internal::OnStandingDraw,
         {.shader_hash = 0u, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW
@@ -4588,6 +4634,9 @@ inline void Install(const Shaders& shaders, MakeView make_view) {
 
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnMovingDraw);
+  internal::draws_watched.store(false, std::memory_order_relaxed);
+  internal::undrawn_depth.store(nullptr, std::memory_order_relaxed);
+  reshade::unregister_event<reshade::addon_event::execute_secondary_command_list>(internal::OnExecuteList);
   renodx::utils::command_action::fast::ClearGate(internal::OnAnyDraw);
   renodx::utils::command_action::Unregister(internal::OnAnyDraw);
   renodx::utils::command_action::fast::ClearGate(internal::OnStandingDraw);

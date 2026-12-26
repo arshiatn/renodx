@@ -242,6 +242,7 @@ struct FrameOut {
   std::array<float, 4> colour = {};           // b9's first
   bool lit_early = false;                     // composited before the last sun draw
   bool bindings_back = true;                  // what the command after the sun draws has bound, as it was
+  bool watch_ended = true;                    // that command may draw into the depth: the next request writes the motion again
   bool predicate_back = false;                // the game's predicate after the light draws, as it was
   size_t asked_at_sun = 0;                    // the light requests after the first sun draw
   bool share_at_sun = false;                  // a high-definition sun draw's occlusion is the share out of the memory,
@@ -380,7 +381,10 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     context->OMSetRenderTargets(1, scene->target.GetAddressOf(), nullptr);
     context->RSSetViewports(1, &own);
     context->PSSetShaderResources(0, 1, &read);
+    const bool due = twattila::light_bounce::internal::sun_end_due.load();  // not without real torches
+    twattila::object_motion::internal::undrawn_depth.store(scene->depth.Get());  // as a request before the sun draws left it
     twattila::light_bounce::internal::RunEndEvent<bool (*)(reshade::api::command_list*, int)>::On(&scene->cmd_list, 0);
+    out.watch_ended = (twattila::object_motion::internal::undrawn_depth.exchange(nullptr) == nullptr) == due;
     UINT count = 1;
     D3D11_VIEWPORT now = {};
     context->RSGetViewports(&count, &now);
@@ -997,7 +1001,7 @@ static bool RealTorches(Scene* scene) {
     // Rule 5: with the list a real frame asks and is lit without a torch in the view, and with a low-detail one.
     const bool asks = real && in.traced && (listed || !in.none_drawn);
     const Request* scene_request = Asked(frame, 1);
-    bool lit = Kinds(frame, 4) == ((asks && answered) ? 1u : 0u) && frame.composited == (asks && di_answered) && frame.bindings_back;
+    bool lit = Kinds(frame, 4) == ((asks && answered) ? 1u : 0u) && frame.composited == (asks && di_answered) && frame.bindings_back && frame.watch_ended;
     if (asks) lit = lit && scene_request != nullptr && (scene_request->di_flags & bridge_api::RT_DI_LIGHTS) != 0u;
     if (real) wrong[5] += lit ? 0 : 1;
     if (tw_host_mutant == 0 && (!forms || !bound || (real && !lit))) {

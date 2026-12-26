@@ -305,8 +305,8 @@ inline void ApplyAgain(ID3D11DeviceContext* native, ID3D11DeviceContext1* contex
   const std::array<ID3D11Buffer*, 3> constants = {objects.kept_camera.Get(), nullptr, objects.settings.Get()};
   native->CSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
   native->CSSetSamplers(0, 1, objects.linear_clamp.GetAddressOf());
-  Run(native, name, shader, {objects.map_srv.Get(), depth, occlusion, objects.view_srv.Get()}, {shade}, (objects.width + 7) / 8,
-      (objects.height + 7) / 8, 1);
+  const auto render = frame_history::RenderSize(objects.width, objects.height);  // the view alone: no reader looks past its last group
+  Run(native, name, shader, {objects.map_srv.Get(), depth, occlusion, objects.view_srv.Get()}, {shade}, (render[0] + 7) / 8, (render[1] + 7) / 8, 1);
   context1->SwapDeviceContextState(game_state.Get(), nullptr);
 }
 
@@ -596,7 +596,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   }
   internal::Run(native, apply_name, apply,
       {objects.map_srv.Get(), depth, plain, objects.view_srv.Get()}, {objects.dimmed_uav.Get()},
-      (objects.width + 7) / 8, (objects.height + 7) / 8, 1);
+      (render[0] + 7) / 8, (render[1] + 7) / 8, 1);  // the view alone: no reader looks past its last group
   context1->SwapDeviceContextState(game_state.Get(), nullptr);
   runtime.dimmed = true;
   if (exact) return dimmed_share();

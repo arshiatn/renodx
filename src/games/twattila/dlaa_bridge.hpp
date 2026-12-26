@@ -2395,7 +2395,10 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   if (bridge.deferred != 0 && !Queued(context4->Wait(bridge.fence.Get(), std::exchange(bridge.deferred, 0)))) return false;
   const bool traces = kind >= TRACE_SCENE && kind <= TRACE_LATE;
   bool trace_motion = false;
-  if (traces) {
+  // The reflections and the late surfaces read the motion for NRD or AMD's denoiser alone (rt_d3d12.hpp NrdMotion), and neither runs beside
+  // Ray Reconstruction: not written for them then [NV: NVIDIA-RTX/godot 49a825d render_forward_clustered.cpp:2110, 2509, the motion made for a
+  // reader alone]. A recording keeps it: its takes are played with either denoiser.
+  if (traces && (!bridge.reconstructing || RecorderAsked() || (kind != TRACE_REFLECTIONS && kind != TRACE_LATE))) {
     if (const BeforeTrace write = before_trace.load(); write != nullptr) {
       trace_motion = write(context);
     }
