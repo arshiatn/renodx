@@ -397,6 +397,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                             (initialized == NGFX_Result_Success ? "on" : "off"), static_cast<int>(initialized))
                     .c_str());
   }
+#if defined(RENODX_RAY_VALIDATION)
+  twattila::dlaa_helper::ray_validation_log = LogWithTime;
+#endif
 #if defined(RENODX_RECORDER)
   // The player: a recording's requests on a scene of its own on the first adapter, no game (rt_d3d12.hpp PlayRecording; Nsight
   // Graphics' frame boundary before each trace); its dump <recording>\play by default, its log renodx-tw-play.log there.

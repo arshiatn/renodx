@@ -565,6 +565,10 @@
 #include "rt_hit_read.h"      // dxc -Fh (build.ps1, recorder builds)
 #include "./rt_hit_read.hpp"
 #define RENODX_RECORDER 1
+#if defined(RENODX_NVAPI_CLUSTERS)
+#include "./rt_validation.hpp"
+#define RENODX_RAY_VALIDATION 1
+#endif
 #endif
 
 // The DLAA helper's ray tracing (bridge v4-v6; the addon's rt_scene.hpp): DXR needs a 64-bit process, the Total War
@@ -1010,6 +1014,17 @@ class RtScene12 {
       status_ = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
     }
+#if defined(RENODX_RAY_VALIDATION)
+    // RENODX_TW_RT_VALIDATION=1 (tests): NVIDIA's ray tracing validation, before the device's first ray tracing question (OPTIONS5 below).
+    // =late (its test): behind all of them, where NVAPI has to refuse it.
+    std::array<wchar_t, 8> validation_asked = {};
+    const DWORD validation_letters = GetEnvironmentVariableW(L"RENODX_TW_RT_VALIDATION", validation_asked.data(), static_cast<DWORD>(validation_asked.size()));
+    const bool validation_late = std::wstring_view(validation_asked.data()) == L"late";
+    const bool validation_first = std::wstring_view(validation_asked.data()) == L"1";
+    if (validation_first) {
+      ray_validation_.Start(device_.Get());
+    }
+#endif
 #if defined(RENODX_AFTERMATH)
     // RENODX_TW_AFTERMATH (R-114): a GPU crash dump of this device also names the resources it touched and the shaders'
     // errors (no event markers: their CPU cost goes into every command list). Said on the ready line.
@@ -2764,6 +2779,16 @@ class RtScene12 {
 #if defined(RENODX_AFTERMATH)
     slow_report_ += aftermath_note;
 #endif
+#if defined(RENODX_RAY_VALIDATION)
+    if (validation_late) {
+      ray_validation_.Start(device_.Get());
+    }
+    slow_report_ += ((validation_letters == 0 || validation_first || validation_late) ? ray_validation_.State()
+                                                                                      : " Ray tracing validation refused: RENODX_TW_RT_VALIDATION is 1 or late.");
+    if (std::array<wchar_t, 8> fault = {}; GetEnvironmentVariableW(L"RENODX_TW_TEST_RT_FAULT", fault.data(), static_cast<DWORD>(fault.size())) != 0) {
+      slow_report_ += PlantRayFault(device_.Get(), queue_.Get(), fault.data(), ray_validation_.On());
+    }
+#endif
 #if defined(NOISE_SEED_TERM)
     // The harness refuses a seeded run whose helper never said so (a helper without the term plays one IGN for all seeds).
     if (noise_seed_ != 0) {
@@ -3123,6 +3148,12 @@ class RtScene12 {
 
   void Close() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "ray tracing");
+#if defined(RENODX_RAY_VALIDATION)
+    // The last request's: the next report has them.
+    if (const std::string found = ray_validation_.Take(); !found.empty()) {
+      slow_report_ += (slow_report_.empty() ? "" : "\n") + found;
+    }
+#endif
     ForgetLastScene();
 #if defined(RENODX_RRG)
     // Before the shared textures: AMD's contexts and what they read go to its library, which ends them (the card is done with them).
@@ -3465,6 +3496,11 @@ class RtScene12 {
     for (const auto& [line, count] : lines) {
       text += std::format("{}[TW ray tracing] D3D12: {}{}", (text.empty() ? "" : "\n"), line, (count > 1) ? std::format(" ({} times)", count) : std::string());
     }
+#if defined(RENODX_RAY_VALIDATION)
+    if (const std::string found = ray_validation_.Take(); !found.empty()) {
+      text += (text.empty() ? "" : "\n") + found;
+    }
+#endif
     return text;
   }
 
@@ -11433,6 +11469,13 @@ class RtScene12 {
       ++own_value_;
     }
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "ray tracing");
+#if defined(RENODX_RAY_VALIDATION)
+    // What the last report was too early for.
+    if (const std::string messages = ray_validation_.Take(); !messages.empty() && ray_validation_log != nullptr) {
+      ray_validation_log(messages.c_str());
+    }
+    ray_validation_.Stop();
+#endif
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     if (life_) {
       life_->Line(std::format("drop {} {}", own_value_, own_fence_->GetCompletedValue()));
@@ -26957,6 +27000,9 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
   bool gpu_validation_reflections_ = false;      // RENODX_TW_D3D12_GBV=reflections
   HRESULT gpu_validation_list_said_ = S_FALSE;  // what the last of their lists answered
+#endif
+#if defined(RENODX_RAY_VALIDATION)
+  mutable RayValidation ray_validation_;  // RENODX_TW_RT_VALIDATION; mutable: DrainMessages'
 #endif
   // For the log: the device's start, a slow request's report (GPU over SLOW_MS; at most SLOW_REPORTS), a garbage
   // triangle's (one in 10 s).
