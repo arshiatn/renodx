@@ -131,6 +131,8 @@ struct State {
   // them), and whether it was seen setting each: the sprites' second texture is read as their first (ray_tracing.hpp).
   std::array<DWORD, SAMPLER_0_STATES.size()> sampler_0 = {D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTEXF_LINEAR, 1, 0, D3DTADDRESS_WRAP};
   uint32_t sampler_0_set = 0;  // a bit each
+  // Samplers 0 and 1's addressing (U, V) as the game last set it: the rays read a cut-out's mask with it (bridge_replay.hpp).
+  std::array<std::array<DWORD, 2>, 2> sampler_address = {{{D3DTADDRESS_WRAP, D3DTADDRESS_WRAP}, {D3DTADDRESS_WRAP, D3DTADDRESS_WRAP}}};
   float texture_bias = 0.f;
   bool texture_bias_logged = false;
   bool samplers_biased = false;
@@ -173,6 +175,7 @@ struct State {
   // the frame-sized pre-pass target at the frame's start (B0 trace).
   uint64_t post_depth = 0;
   uint64_t pixel_texture_0 = 0;  // the pixel shader's s0 as last bound
+  uint64_t pixel_texture_1 = 0;  // and its s1 (some cut-outs' mask)
   // The game pools its surfaces: one large enough for the sprite atlas (2048 x 2048) and the main pass serves both, the
   // pre-pass and the bloom. The viewport tells the passes apart, not the target's size.
   D3DSURFACE_DESC render_target_desc = {};
@@ -342,9 +345,10 @@ struct KeptState {
   std::array<ComPtr<IDirect3DSurface9>, 4> targets;
   ComPtr<IDirect3DSurface9> depth;
   D3DVIEWPORT9 viewport = {};
-  // The game's record of sampler 0: the pass's own SetSamplerState comes through NoteSampler0 too, the state block's doesn't.
+  // The game's record of samplers 0 and 1: the pass's own SetSamplerState comes through the same hook, the state block's doesn't.
   decltype(State::sampler_0) sampler_0 = {};
   uint32_t sampler_0_set = 0;
+  decltype(State::sampler_address) sampler_address = {};
 };
 
 // A full-screen pass (W2) over all of `targets`, the first's size (`target_desc`): no depth, no blend. False: nothing changed.
@@ -361,6 +365,7 @@ inline bool BeginPass(IDirect3DDevice9* host, std::span<IDirect3DSurface9* const
   host->GetViewport(&kept->viewport);
   kept->sampler_0 = state.sampler_0;
   kept->sampler_0_set = state.sampler_0_set;
+  kept->sampler_address = state.sampler_address;
 
   for (DWORD i = 0; i < kept->targets.size(); ++i) {
     host->SetRenderTarget(i, (i < targets.size()) ? targets[i] : nullptr);
@@ -382,6 +387,7 @@ inline void EndPass(IDirect3DDevice9* host, const KeptState& kept) {
   kept.block->Apply();
   state.sampler_0 = kept.sampler_0;
   state.sampler_0_set = kept.sampler_0_set;
+  state.sampler_address = kept.sampler_address;
   for (DWORD i = 0; i < kept.targets.size(); ++i) {
     host->SetRenderTarget(i, kept.targets[i].Get());
   }
@@ -404,6 +410,7 @@ inline void DrawQuad(IDirect3DDevice9* host, std::span<IDirect3DSurface9* const>
     host->SetSamplerState(i, D3DSAMP_MINFILTER, D3DTEXF_POINT);
     host->SetSamplerState(i, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
     host->SetSamplerState(i, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    host->SetSamplerState(i, D3DSAMP_MAXMIPLEVEL, 0);  // without a mip filter the level read
     host->SetSamplerState(i, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
     host->SetSamplerState(i, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
     host->SetSamplerState(i, D3DSAMP_SRGBTEXTURE, FALSE);
@@ -1050,6 +1057,7 @@ inline void Release() {
   state.reset = true;
   state.camera_valid = false;
   state.pixel_texture_0 = 0;
+  state.pixel_texture_1 = 0;
   state.scene_depth = 0;
   state.depth_frame = UINT32_MAX;
 }

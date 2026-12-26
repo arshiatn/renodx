@@ -331,7 +331,7 @@ int main(int argc, char** argv) {
     kept.blended = thing.blended;
     const replay::ReplayShader* shader = ShaderOf(thing.shader);
     bridge::OnDraw(&command_list, shader->clip);
-    replay::Record(shader, static_cast<uint32_t>(BOX_INDICES.size()), 0, 0);
+    replay::Record(shader, 0u, static_cast<uint32_t>(BOX_INDICES.size()), 0, 0);
   };
 
   const Matrix last_camera = ToDouble(VIEW_PROJECTION);
@@ -506,7 +506,7 @@ int main(int argc, char** argv) {
       kept.index_size = 2;
       kept.blended = false;
       bridge::OnDraw(&command_list, 0);
-      replay::Record(ShaderOf(replay::GROUND_SHADER), 6, static_cast<uint32_t>(BOX_INDICES.size()), 0);
+      replay::Record(ShaderOf(replay::GROUND_SHADER), 0u, 6, static_cast<uint32_t>(BOX_INDICES.size()), 0);
       const std::array<float, 4> ground_colour = {static_cast<float>(GROUND_ID) / 255.f, 0, 0, 1};
       host->SetPixelShaderConstantF(0, ground_colour.data(), 1);
       DrawGround(host, ground_draw, flat_ps.Get(), ground, nullptr, rows);

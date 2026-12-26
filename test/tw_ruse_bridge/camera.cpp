@@ -75,7 +75,7 @@ int main() {
     REQUIRE(shader != replay::SHADERS.end() && shader->hash == hash && shader->clip == 0);
     std::ranges::copy(camera.rows, state.vertex_constants.begin());
     std::ranges::copy(others, state.vertex_constants.begin() + 16);
-    replay::Record(&*shader, 36, part * 36, 0);
+    replay::Record(&*shader, 0u, 36, part * 36, 0);
   };
   const auto replay_frame = [&] {
     std::array<double, 16> view_projection = {};

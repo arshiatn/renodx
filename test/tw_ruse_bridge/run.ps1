@@ -16,7 +16,8 @@
 # -Camera: the rays' and the replay's camera (camera.cpp), numbers alone, no GPU. -Fault: the test built over the add-on's headers with one line
 # broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera, starts, flag: likewise, 12, 5, 12 and 12; binding, row, register: with -Light, h;
 # back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6; held: likewise, after the reset;
-# swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d; rounded, hoard, half: with -Camera, 15a and 15c, 15b, 15d; refused: with -Fences, 16e). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d; rounded, hoard, half: with -Camera, 15a and 15c, 15b, 15d; refused: with -Fences, 16e;
+# every name that starts with cut_: with -Cut, 12f, the row in the list below). -Cut: the cut-outs in the rays (tests.cpp 12f) alone. -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -37,7 +38,12 @@ param(
   [switch]$Motion,
   [switch]$Fences,
   [switch]$Camera,
-  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost', 'rounded', 'hoard', 'half', 'held', 'starts', 'flag', 'refused')][string]$Fault = '',
+  [switch]$Cut,
+  # With -Cut: the CPU's steps alone, solid beside cut out (a quiet PC, no bar).
+  [switch]$Bench,
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost', 'rounded', 'hoard', 'half', 'held', 'starts', 'flag', 'refused',
+      'cut_block', 'cut_limit', 'cut_factor', 'cut_hash', 'cut_serial', 'cut_slot', 'cut_constants', 'cut_limit_look', 'cut_object', 'cut_uv_look',
+      'cut_one', 'cut_every_one', 'cut_cell', 'cut_swapped', 'cut_release', 'cut_sampler', 'cut_refill')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -119,6 +125,7 @@ if ($Fault) {
   $suffix = "_$Fault"
   $tests = @(, $(switch ($Fault) {
         { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera', 'basic', 'starts', 'flag' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
+        { $_ -like 'cut_*' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
         { $_ -in 'binding', 'row', 'register' } { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }
         { $_ -in 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost' } { @('motion.cpp', "ruse_motion_$Fault.exe") }
         { $_ -in 'rounded', 'hoard', 'half' } { @('camera.cpp', "ruse_camera_$Fault.exe") }
@@ -183,6 +190,24 @@ if ($Fault -and -not $RunOnly) {
     'blended' { '(state.blended && !(state.motion && shader->model >= 0))', 'state.blended' }
     'reach' { 'constexpr double MATCH_REACH = 1000.0;', 'constexpr double MATCH_REACH = 5000.0;' }
     'camera' { '(camera_frame == state.frame ? 0 : ', '(false ? 0 : ' }
+    # 12f's, each with the rows that must break.
+    'cut_block' { 'if (state.rays && !recorded.see_through && !FindCutOut(&recorded)) {', 'if (false) {' }  # a, as before R-2689
+    'cut_limit' { 'std::ceil(reference / factor)', '(reference / 4.f)' }  # b
+    'cut_factor' { 'std::ceil(reference / factor)', 'reference' }  # q
+    'cut_hash' { '{.hash = version.hash, .capture_shader', '{.hash = draw.shader->hash, .capture_shader' }  # e or a
+    'cut_serial' { 'Mix(&look, draw.mask->serial);', '' }  # f
+    'cut_slot' { 'GetMask((pixels->slot == 0) ? ', 'GetMask(true ? ' }  # j
+    'cut_constants' { '(std::max(Version(recorded).registers, shader->registers) * 4));', '(shader->registers * 4));' }  # a
+    'cut_limit_look' { 'Mix(&look, draw.limit->key);', '' }  # q
+    'cut_object' { '.mesh = (placement != nullptr ? placement->object : 0u)', '.mesh = 0u' }  # f
+    'cut_uv_look' { 'if ((version.place_constants >> (index / 4) & 1) != 0) Mix(&look, ', 'if (false) Mix(&look, ' }  # r
+    'cut_one' { 'cells.kind != Cells::Kind::ONE)', 'cells.kind == Cells::Kind::MIXED)' }  # s2
+    'cut_every_one' { 'GetCells(draw).kind == Cells::Kind::MIXED', 'GetCells(draw).kind != Cells::Kind::ONE' }  # s1
+    'cut_cell' { 'return made->cell == cell;', 'return true;' }  # t2
+    'cut_swapped' { "  if (swapped) {`n", "  if (false) {`n" }  # u
+    'cut_release' { 'if (draw.cut_out == nullptr) continue;', 'continue;' }  # o
+    'cut_sampler' { 'context->PSSetSamplers(0, 1, sampler.GetAddressOf());', '' }  # h
+    'cut_refill' { 'ForgetMasks(dest.handle);', '' }  # f
   }
   $faultRoot = Join-Path $testBuild "fault_$Fault"
   $headers = @('ruse\ray_tracing.hpp', 'ruse\bridge.hpp', 'ruse\bridge_replay.hpp')
@@ -319,6 +344,13 @@ if ($Scale) {
     & (Join-Path $testBuild 'ruse_scale.exe') $Census $Upscaler $device
     if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. scale test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
   }
+  return
+}
+if ($Cut) {
+  Invoke-GpuJob "tw_ruse_bridge cut-outs in the rays (GPU) $Fault" shared {
+    & (Join-Path $testBuild "ruse_bridge$suffix.exe") $Census $Upscaler cut $(if ($Bench) { 'bench' } elseif ($Fault) { 'short' } else { 'long' })
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. cut-outs test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  } -NeedVramGb 10 -NeedRamGb 6
   return
 }
 if ($AntiAliasing) {
