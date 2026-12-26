@@ -2676,7 +2676,7 @@ void Faults() {
   plant("R7", "ropes: the frame after a pause left to the game", 19, [] { return RopeFirst(true); });
   plant("R7", "ropes: new textures not overwritten", 46, [] { return RopeFirst(false); });
   plant("R10", "ropes: the bounce's strength left out", 47, [] { return RopeBounced(ropes[0]); });
-  plant("R10", "ropes: the surface not cleared at the present", 48, [] { return RopeBounced(ropes[0]); });
+  plant("R10", "ropes: the surface not cleared at the present", 51, [] { return RopeBounced(ropes[0]); });
   plant("R10", "ropes: the bridge's new textures not overwritten", 46, [] { return RopeBounced(ropes[0]); });
   plant("R8", "ropes and water as one group", 41, [] { return RopesAndWater(true); });
   plant("R8", "the ropes' picture taken for the ships' bodies", 44, [] { return RopesAndWater(false); });

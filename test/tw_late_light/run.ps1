@@ -107,7 +107,7 @@ if ($Step -ne 'run') {
     @(19, 'const auto [whole_light, added] =', 'if (Planted(19) && group.solid && own.cleared.Get() != solid_surface[surface_export::DRAWN].target && pending.frame != frame.number) return false; const auto [whole_light, added] ='),
     @(46, 'native->PSSetShader(objects.not_drawn.Get(), nullptr, 0);', 'native->PSSetShader(Planted(46) ? nullptr : objects.not_drawn.Get(), nullptr, 0);'),
     @(47, '.bounce_strength = frame.bounce_strength}', '.bounce_strength = (Planted(47) ? 1.f : frame.bounce_strength)}'),
-    @(48, 'if (own.cleared.Get() == drawn) continue;', 'if (Planted(48) || own.cleared.Get() == drawn) continue;'),
+    @(51, 'if (own.cleared.Get() == drawn) continue;', 'if (Planted(51) || own.cleared.Get() == drawn) continue;'),
     @(20, 'if (group.solid && (blended ||', 'if (group.solid && ((blended && !Planted(20)) ||'),
     @(41, 'resolved_frames[late.layer] = late.frame;', 'resolved_frames[late.layer] = late.frame; if (Planted(41)) resolved_frames.fill(late.frame);'),
     @(44, 'if (targets[0] && targets[1]) {', 'if (targets[0] && (targets[1] || Planted(44))) {'),
