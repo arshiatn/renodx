@@ -1088,7 +1088,7 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
   RTXDI_FinalizeResampling(sun_pick, 1.f, 1.f);
 #endif
   // The sky, by its map's importance: drawn straight from the map [NV: spec:rtxpt@303b408:Rtxpt/Shaders/IntroSample/
-  // IntroReSTIRDIEnvLight.hlsli:52], where FullSample takes from tiles that a pass drew by the same chances (LightingPasses.cpp:107;
+  // IntroReSTIRDICommon.hlsli:211], where FullSample takes from tiles that a pass drew by the same chances (LightingPasses.cpp:107;
   // Include/Rtxdi/DI/InitialSampling.hlsli:458-489): no tile that many pixels share, no pass, no memory. The try is weighed by the chance the
   // draw had, never by its kept point's: that one is rounded to 16 bits a side.
   RTXDI_DIReservoir sky_pick = RTXDI_EmptyDIReservoir();
