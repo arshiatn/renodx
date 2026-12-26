@@ -496,7 +496,7 @@ $traced = @([regex]::Matches($build, "@\('rt_pt_\w+', '[^']*', '(rt_pt_\w+)', \`
 $bodies = [regex]::Match($build, 'foreach \(\$pass in @\((@\(.*\))\)\) \{').Groups[1].Value
 $traced += @([regex]::Matches($bodies, "@\('(rt_pt_\w+)', '(\w*)', \`$(true|false)\)") | ForEach-Object { "{`"$($_.Groups[1].Value)$(if ($_.Groups[2].Value) { '_matched' })_bodies`", $($_.Groups[3].Value)}" })
 $rows = ([regex]::Matches($kernels, '\{\.stem = ')).Count
-[IO.File]::WriteAllText((Join-Path $testBuild 'helper_kernels.hpp'), "#define RENODX_PT_REUSE_TESTS 1`n$($codes -join "`n")`ninline const std::array<UnifiedKernel, $rows> $(Edit-Lines $kernels 'rt_d3d12.hpp kernels')`ninline const std::map<std::string_view, bool> TRACED = {$($traced -join ', ')};`n", $utf8)
+[IO.File]::WriteAllText((Join-Path $testBuild 'helper_kernels.hpp'), "#define RENODX_PT_REUSE_TESTS 1`n$($codes -join "`n")`n// Made by each call: a planted fault is chosen while the program runs.`nstatic std::array<UnifiedKernel, $rows> PtKernels() {`n  const std::array<UnifiedKernel, $rows> $(Edit-Lines $kernels 'rt_d3d12.hpp kernels')`n  return PT_KERNELS;`n}`ninline const std::map<std::string_view, bool> TRACED = {$($traced -join ', ')};`n", $utf8)
 $list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`", $(([bool]$_.AttilaOnly).ToString().ToLower()))" }) -join ' '
 [IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_unified_mutant = 0;`ninline bool tw_more_options_open = false;`n#define UNIFIED_MUTANTS(X) $list`ninline constexpr int ATTILA64_REVISIONS[] = {$($numbers -join ', ')};`n", $utf8)
 

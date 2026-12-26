@@ -1825,10 +1825,9 @@ static bool ShineInPaths(Scene* scene) {
   sliders.reflection_fog = 0.f;
   EXPECT(!hazy(frame({})));
   sliders.reflection_fog = 1.f;
-  // No haze on the matte paths alone: its row is the reflections'.
-  frame({.cube = false});
+  // No haze on the matte paths alone: its row is the reflections'. The cube of the fog's side is there, the shine is not.
   fog_drawn(SIDE);
-  EXPECT(asks_none(frame({})) && asks(steady()));
+  EXPECT(asks_none(frame({.before_bounce = [] { core::internal::host.lobe_roughness_guide = false; }})) && asks(steady()));
 
   // Own Pass: the reflections' own rows again, Ray Reconstruction from the beginning, once.
   EXPECT(!frame({}).reset);
@@ -2675,7 +2674,7 @@ struct UnifiedKernel {
 
 static bool MicromapBuilds(Scene* /*scene*/) {
   size_t traced = 0;
-  for (const UnifiedKernel& kernel : PT_KERNELS) {
+  for (const UnifiedKernel& kernel : PtKernels()) {
     const auto row = TRACED.find(kernel.stem);
     if (row != TRACED.end() && !kernel.code.empty() && kernel.code_omm.empty() != row->second) {
       traced += row->second ? 1 : 0;
