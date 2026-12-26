@@ -126,11 +126,13 @@ $mutants = @(
   # The torches' own roughness: the guides' in its place, each lobe's gloss for the other's, skin as every surface, skin's Phong for a real lamp,
   # its exponent not turned to the half vector's.
   @('PAIR.both.roughness', 'if ((pair_flags & PAIR_TORCHES) != 0u) {', 'if (false) {'),
-  @('PAIR.squared_lobe.roughness', 'squared_lobe ? GlossRoughness(gloss) : 1.f - gloss', '1.f - gloss'),
-  @('PAIR.both.roughness', 'squared_lobe ? GlossRoughness(gloss) : 1.f - gloss', 'GlossRoughness(gloss)'),
-  @('PAIR.both.roughness', '!squared_lobe && surface.model == TW_POINT_LIGHT_SKIN', 'false'),
-  @('PAIR.squared_lobe.roughness', '!squared_lobe && surface.model == TW_POINT_LIGHT_SKIN', 'surface.model == TW_POINT_LIGHT_SKIN'),
-  @('PAIR.both.shine_distance', '4.f * (63.f * gloss + 1.6f)', '(63.f * gloss + 1.6f)'),
+  @('PAIR.squared_lobe.roughness', 'ReflectAlphaOf(GlossRoughness(gloss), true)', 'ReflectAlphaOf(1.f - gloss, true)'),
+  @('PAIR.both.roughness', '(gloss * gloss + 0.004f)', '((1.f - GlossRoughness(gloss)) * (1.f - GlossRoughness(gloss)) + 0.004f)'),
+  @('PAIR.both.roughness', '(surface.model == TW_POINT_LIGHT_SKIN) ? (63', '(false) ? (63'),
+  @('PAIR.squared_lobe.roughness', '    if (squared_lobe) {', '    if (squared_lobe && surface.model != TW_POINT_LIGHT_SKIN) {'),
+  @('PAIR.both.shine_distance', '4.f * exponent + 2.f', 'exponent + 2.f'),
+  @('PAIR.both.roughness', '(gloss * gloss + 0.004f)', '(max(gloss * gloss, 0.0625f) + 0.004f)'),  # no wider than the reflections' rays
+  @('PAIR.both.shine_distance', '(gloss * gloss + 0.004f)', '(max(gloss * gloss, 0.0625f) + 0.004f)'),
   @('PAIR.torches_no_pack.matte_distance', '(paths.w > 0.f) ? paths_metres : torch.w', 'paths_metres'),
   @('PAIR.no_add.shine', '(added || (pair_flags & PAIR_PATHS_SHINE) != 0u)', '((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u)'),
   @('PAIR.rect.matte', 'id.x >= pair_width || id.y >= pair_height', 'id.x >= pair_height || id.y >= pair_height'),

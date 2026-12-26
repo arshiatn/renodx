@@ -1237,6 +1237,19 @@ int main(int argc, char** argv) {
         {"no_pack_compressed", TORCHES | PATHS | GUIDES | ADD | COMPRESSED, 0.5f, 3.f, false},
         {"squared_lobe", TORCHES | PATHS | GUIDES | ADD | PACK | SQUARED_LOBE, 1.f, 3.f, false},
     }};
+    // The linear roughness of the game's highlight on all but skin, at each gloss byte: its spread as the shader itself works it out
+    // (tw_point_light.hlsli lobe_sigma, by the constants of the game's HDR) with that of the light's half degree in it (a flat piece of
+    // half width h: h^2 / 3), as Phong's exponent 1 / spread^2, then as skin's.
+    std::array<float, 256> game_shine = {};
+    for (size_t byte = 0; byte < game_shine.size(); ++byte) {
+      constexpr double HALF_DEGREE = 0.00872664619;
+      const double gloss = static_cast<double>(byte) / 255.0;
+      const double t = 0.004 + (0.995899975 * gloss * gloss);
+      const double log_q = std::log2(std::max(1.0 - (t * t), 0.001));
+      const double b = (log_q * 0.346573591) + 4.54688501;
+      const double sigma = HALF_DEGREE / (std::sqrt(2.0) * std::sqrt(std::sqrt((b * b) - (log_q * 4.95061684)) - b));
+      game_shine[byte] = static_cast<float>(std::pow(2.0 / ((4.0 / ((sigma * sigma) + (HALF_DEGREE * HALF_DEGREE / 3.0))) + 2.0), 0.25));
+    }
     for (const Case& one : cases) {
       const std::string row = std::string("PAIR.") + one.name;
       Front made;
@@ -1253,7 +1266,12 @@ int main(int argc, char** argv) {
         if (squared) return std::max(1.f - ((gloss <= 0.0031308f) ? 12.92f * gloss : (1.055f * std::pow(gloss, 1.f / 2.4f)) - 0.055f), 0.04f);
         // Skin's Phong with the exponent 63 gloss + 1.6: Blinn's with four times it, alpha^2 = 2 / (exponent + 2).
         if (surfaces[index][3] == 3) return std::pow(2.f / ((4.f * ((63.f * gloss) + 1.6f)) + 2.f), 0.25f);
-        return lobe_roughness(1.f - gloss);
+        return game_shine[surfaces[index][0] >> 24];
+      };
+      // The front's closed form of the game's highlight lies this far from it at most (at gloss 1; under 0.9 a thousandth); the others are exact.
+      const auto told_apart = [&](size_t index) {
+        if ((one.flags & (TORCHES | SQUARED_LOBE)) != TORCHES || surfaces[index][3] == 3) return 0.f;
+        return ((surfaces[index][0] >> 24) < 230u) ? 0.001f : 0.007f;
       };
       const bool added = (one.flags & (TORCHES | ADD)) == (TORCHES | ADD);
       const bool shine_held = added || (one.flags & PATHS_SHINE) != 0;
@@ -1302,7 +1320,11 @@ int main(int argc, char** argv) {
         float shine_metres = there ? shine(index, 3) : 0.f;
         if (!pack) return !(std::abs(found - shine_metres) <= half_step(shine_metres));
         if (there && (one.flags & PATHS_SHINE) != 0 && path_metres(index) > 0.f) shine_metres = path_metres(index);
-        return !(std::abs(found - normalized(index, shine_metres, one.a, told_roughness(index))) <= 1e-3f);
+        const float told = told_roughness(index);
+        const float expected = normalized(index, shine_metres, one.a, told);
+        const float room = std::max(std::abs(normalized(index, shine_metres, one.a, told - told_apart(index)) - expected),
+                                    std::abs(normalized(index, shine_metres, one.a, told + told_apart(index)) - expected));
+        return !(std::abs(found - expected) <= 1e-3f + room);
       });
       if (!pack) {
         expect(row + ".view_untouched", [&](size_t index) { return made.result.view_z[index] != 0.f || made.result.normal_roughness[index] != 0u; });
@@ -1316,7 +1338,7 @@ int main(int argc, char** argv) {
       expect(row + ".colourless_id", [&](size_t index) { return uncoloured(index) && (made.result.normal_roughness[index] >> 30) != (there(index) ? 1u : 0u); });
       expect(row + ".roughness", [&](size_t index) {
         const float expected = there(index) ? told_roughness(index) : 1.f;
-        return !(std::abs(decoded(made.result.normal_roughness[index])[3] - expected) <= 1.01f / 511.f);
+        return !(std::abs(decoded(made.result.normal_roughness[index])[3] - expected) <= (1.01f / 511.f) + told_apart(index));
       });
     }
 

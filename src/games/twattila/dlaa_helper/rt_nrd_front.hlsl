@@ -213,21 +213,28 @@ void main(uint3 id : SV_DispatchThreadID) {
   float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;
   if (colourless) guide_texel.a = METAL_MATERIAL;
   const float3 guide = guide_texel.xyz;
-  // As wide as the torches' shine was shaded, whatever lobe the guides hold for the reflections [NV: RTXDI FullSample
-  // ShadeSamples.hlsl:87-88, ShadingHelpers.hlsli:195, the roughness it shaded with]. Without torches the guides' own, never under the
+  // As wide as the torches' shine was shaded, whatever lobe the guides hold for the reflections [NV: NRD 8f54396
+  // .agents/skills/nrd-integration-review/SKILL.md:146 "Match NRD guide roughness to the primary/PSR tracing BSDF"], its distance by the
+  // same number [NV: :225 there; RTXDI FullSample ShadeSamples.hlsl:87-88, ShadingHelpers.hlsli:195]. Without torches the guides' own, never under the
   // lobes' narrowest: their 0 marks a mirror for the reflections' rays. Without guides 1: the slot reads 0 then.
   const bool squared_lobe = (pair_flags & PAIR_SQUARED_LOBE) != 0u;
   float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, squared_lobe))) : 1.f;
   if ((pair_flags & PAIR_TORCHES) != 0u) {
     const TwPointLightSurface surface = DiLightSurface(light_surface[pixel], position.xyz);
     const float gloss = surface.channel_1.w;
-    if (!squared_lobe && surface.model == TW_POINT_LIGHT_SKIN) {
-      // The game's highlight on skin is Phong's round the mirrored direction (tw_point_light.hlsli): four times its exponent round the
-      // half vector [REF: Fisher and Woo, "R.E versus N.H Specular Highlights", Graphics Gems IV, 1994, pages 388 to 400], as a linear
-      // roughness [NV: Donut brdf.hlsli:33-36 SpecPowerToRoughness gives alpha].
-      roughness = sqrt(sqrt(2.f / (4.f * (63.f * gloss + 1.6f) + 2.f)));
+    if (squared_lobe) {
+      roughness = sqrt(ReflectAlphaOf(GlossRoughness(gloss), true));
     } else {
-      roughness = sqrt(ReflectAlphaOf(squared_lobe ? GlossRoughness(gloss) : 1.f - gloss, squared_lobe));
+      // The game's highlights lie round the mirrored direction (tw_point_light.hlsli). Skin's is Phong's. The other is a bell over the angle,
+      // lobe_sigma = 0.00696 / (gloss^2 + 0.004) radians wide (its own numbers: half a degree x sqrt(2 / pi), its disk's share at gloss 0):
+      // Phong's of exponent 1 / lobe_sigma^2 [REF: Wang et al., "All-Frequency Rendering of Dynamic, Spatially-Varying Reflectance", 2009,
+      // supplement: Blinn-Phong's sharpness is n, that of exp(-(x / m)^2) is 2 / m^2; NRD's spherical Gaussians are of the same source].
+      // Four times the exponent round the half vector [REF: Fisher and Woo, "R.E versus N.H Specular Highlights", Graphics Gems IV, 1994,
+      // pages 388 to 400], as a linear roughness [NV: Donut brdf.hlsli:33-36 SpecPowerToRoughness gives alpha]. Not ReflectAlphaOf's width:
+      // that one ends at gloss 0.25, for the reflections' rays, and nearly all of a battle lies below it, by day and by night.
+      const float narrowness = (gloss * gloss + 0.004f) / 0.00696f;
+      const float exponent = (surface.model == TW_POINT_LIGHT_SKIN) ? (63.f * gloss + 1.6f) : (narrowness * narrowness);
+      roughness = sqrt(sqrt(2.f / (4.f * exponent + 2.f)));
     }
   }
   view_z[pixel] = depth;
