@@ -14,7 +14,7 @@ PLANTS = {
     # Far Water as it was: D3D11 shares no texture of two 32-bit channels.
     "water_format": (
         [(BRIDGE, "make_drawn(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_water_lobe", "make_drawn(DXGI_FORMAT_R32G32_UINT, &bridge.rt_water_lobe")],
-        [r"1 .*missing: rt_water_lobe$", r"1 .*the log: .*no memory for the rivers' waves", r"2 water_lobe, .*no texture of any set changes", r"3 \d+ of \d+ other shapes"],
+        [r"1 .*missing: rt_water_lobe$", r"1 .*the log: .*the rivers' waves could not be made: .* R32G32_UINT, \d+ x \d+ x 1: error 0x80070057", r"2 water_lobe, .*no texture of any set changes", r"3 \d+ of \d+ other shapes"],
     ),
     # The same in a texture without which there is no set at all.
     "whole_set_format": (
@@ -47,6 +47,16 @@ PLANTS = {
                    [r"1 .*rt_fog_march: not in SetTextures", r"1 .*\d+ of \d+ handles", r"3 \d+ of \d+ other shapes", r"3 the smallest set", r"3 let go"]),
     # More handles than a set has room for.
     "table_full": ([(BRIDGE, "    if (transferred_count == transferred.size()) {\n", "    if (transferred_count == 40) {\n")], [r"1 .*not made: ", r"[123] "]),
+    # A set that can not be made: the log without what was refused, the refused one asked for again by the clock, the helper's own status on the page.
+    "reason_left_out": ([(BRIDGE, 'renodx::utils::log::w("[Total War] ", bridge.status, unmade);', 'renodx::utils::log::w("[Total War] ", bridge.status);')],
+                        [r"4 a refused format: the log", r"4 no video memory: the log", r"4 another error: the log"]),
+    "refused_by_the_clock": ([(BRIDGE, "      bridge.set_again.at = UINT64_MAX;\n", "")],
+                             [r"4 a refused format: not asked for again"]),
+    "page_without_reason": ([(BRIDGE, "  return bridge.failed || bridge.set_again.failures != 0;\n", "  return bridge.failed;\n")],
+                            [r"4 (a refused format|no video memory|another error): (the page|the reason stays)"]),
+    # A lack of memory taken for the driver's no: never asked for again.
+    "memory_refused": ([(BRIDGE, "const bool refused = unmade_answer == E_INVALIDARG", "const bool refused = unmade_answer == E_OUTOFMEMORY || unmade_answer == E_INVALIDARG")],
+                       [r"4 no video memory: the log", r"4 no video memory: the page", r"4 no video memory: asked for again", r"4 no video memory: the reason stays"]),
 }
 # Those that must stop the build: the changes, what lists.py or the compiler then says.
 STOPS = {

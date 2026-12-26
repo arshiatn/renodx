@@ -12,6 +12,8 @@
 // 2. Each option, changed alone, changes the set: else nobody looked at its texture. One that another option hides is looked at with that one changed.
 // 3. The set's other shapes, the smallest one, and nothing left after it.
 // In all of them the log has no warning, and the block names a texture exactly where the add-on holds one.
+// 4. A set that can not be made: a format that D3D11 shares on no card, no video memory, another error. The log names the texture and the error,
+//    the status line the reason, each its own; a refused one is asked for again only when an option or the device changes, the others after a wait.
 // The helper is this program under the helper's name: it opens nothing (the real one: tw_helper_lifetime).
 // bridge_textures.exe [small]: without the 4K part.
 #include <windows.h>
@@ -38,6 +40,7 @@
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/dlaa_bridge.hpp"
+#include "src/utils/vtable.hpp"
 
 #include "bridge_lists.h"
 
@@ -346,6 +349,112 @@ void Run(const Card& card, UINT width, UINT height, bool options_and_shapes) {
   Bar(fine && named == " color depth motion output fence", "3 the smallest set:" + named);
 }
 
+// Every shared texture's making: counted, and with a `stand_in` answered by it.
+using CreateTexture2DFunction = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
+CreateTexture2DFunction create_texture_2d = nullptr;
+HRESULT stand_in = S_OK;
+uint32_t shared_asked = 0;
+
+HRESULT STDMETHODCALLTYPE CreateTexture2DOrStandIn(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** texture) {
+  if ((desc->MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE) != 0) {
+    ++shared_asked;
+    if (FAILED(stand_in)) return stand_in;
+  }
+  return create_texture_2d(self, desc, data, texture);
+}
+
+bool Has(std::string_view text, std::string_view part) { return text.find(part) != std::string_view::npos; }
+
+// 4, with the smallest set.
+void Refusals(const Card& card, UINT width, UINT height) {
+  auto& bridge = bridge_api::bridge;
+  renodx::utils::vtable::Slot<CreateTexture2DFunction> counted = {
+      .object = card.game.Get(), .index = 5, .original = &create_texture_2d, .replacement = &CreateTexture2DOrStandIn};
+  renodx::utils::vtable::Install(&counted);
+  struct Asked {
+    bool made = false;
+    bool asked = false;  // a texture was, not only the wait looked at
+    size_t lines = 0;
+    std::string log;
+  };
+  const auto ask = [&](ID3D11Device* device, const bridge_api::PrepareOptions& options) {
+    const uint32_t before = shared_asked;
+    Asked asked = {.made = bridge_api::Prepare(device, width, height, false, false, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false, options)};
+    asked.asked = shared_asked != before;
+    const std::unique_lock lock(said.mutex);
+    asked.lines = said.lines.size();
+    for (const std::string& line : std::exchange(said.lines, {})) asked.log += line;
+    return asked;
+  };
+  struct Reason {
+    const char* name = nullptr;
+    HRESULT answer = S_OK;  // a stand-in's; S_OK: D3D11's own to `color_format`
+    DXGI_FORMAT color_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    std::string error;   // in the log
+    std::string status;  // on the page and in the log, no other reason's
+    bool again = true;   // asked for again by the presents
+  };
+  const std::array<Reason, 3> reasons = {{
+      {.name = "a refused format",
+       .color_format = DXGI_FORMAT_R32G32_FLOAT,
+       .error = std::format("R32G32_FLOAT, {} x {} x 1: error 0x80070057", width, height),
+       .status = "the graphics driver refuses",
+       .again = false},
+      {.name = "no video memory",
+       .answer = E_OUTOFMEMORY,
+       .error = std::format("R16G16_FLOAT, {} x {} x 1: error 0x8007000E", width, height),
+       .status = std::format("not enough video memory at {} x {}: pick a lower Upscaling Mode", width, height)},
+      {.name = "another error",
+       .answer = E_FAIL,
+       .error = std::format("R16G16_FLOAT, {} x {} x 1: error 0x80004005", width, height),
+       .status = "could not be made. It is tried again by itself"},
+  }};
+  for (const Reason& reason : reasons) {
+    bridge_api::Release(true);
+    stand_in = reason.answer;
+    bridge_api::PrepareOptions options = {.input_size = {width, height}, .color_format = reason.color_format};
+    const Asked first = ask(card.game.Get(), options);
+    const std::string status = bridge_api::StatusText();
+    const bool alone = std::ranges::none_of(reasons, [&](const Reason& other) { return &other != &reason && Has(first.log, other.status); });
+    Bar(!first.made && first.asked && first.lines == 1 && Has(first.log, reason.error) && Has(first.log, reason.status) && alone,
+        std::format("4 {}: the log: {}", reason.name, first.log));
+    Bar(bridge_api::SaysWhyOff() && Has(status, reason.status) && !Has(status, "error 0x"), std::format("4 {}: the page: {}", reason.name, status));
+
+    bridge.presents += 59;
+    const Asked waits = ask(card.game.Get(), options);
+    ++bridge.presents;
+    const Asked after = ask(card.game.Get(), options);
+    if (reason.again) {
+      Bar(!waits.asked && after.asked && !after.made && after.lines == 0, std::format("4 {}: asked for again after 60 presents, not before, told once", reason.name));
+    } else {
+      bridge.presents += 10000;
+      Bar(!waits.asked && !after.asked && !ask(card.game.Get(), options).asked, std::format("4 {}: not asked for again in 10,000 presents", reason.name));
+    }
+
+    // The helper's long warm-up ends meanwhile.
+    const uint32_t ready = std::exchange(bridge.shared->ready, 1u);
+    bridge.warming_said_ms = 1;
+    bridge_api::WarmAhead(card.game.Get(), bridge_api::WARM_DLSS, bridge_api::UPSCALER_DLSS, width, height);
+    bridge.shared->ready = ready;
+    Bar(bridge.warming_said_ms == 0 && Has(bridge.status, reason.status), std::format("4 {}: the reason stays when the helper gets ready", reason.name));
+
+    options.depth_format = DXGI_FORMAT_R16_FLOAT;
+    const Asked option = ask(card.game.Get(), options);
+    Bar(option.asked && !option.made && option.lines == 1, std::format("4 {}: another option asks at once", reason.name));
+    if (!reason.again) {
+      ComPtr<ID3D11Device> device;
+      D3D11CreateDevice(card.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, nullptr);
+      const Asked other = ask(device.Get(), options);
+      Bar(!other.made && other.lines == 1 && !ask(device.Get(), options).asked, std::format("4 {}: another device asks at once, and once", reason.name));
+    }
+    stand_in = S_OK;
+    options = {.input_size = {width, height}};
+    const Asked right = ask(card.game.Get(), options);
+    Bar(right.made && right.lines == 0 && bridge_api::StatusText() == bridge.shared->status, std::format("4 {}: then a set that can be made: the helper's status again", reason.name));
+  }
+  renodx::utils::vtable::Uninstall(&counted);
+}
+
 }  // namespace
 
 extern "C" {
@@ -408,6 +517,7 @@ int main(int argc, char** argv) {
     }
   }
   Run(card, WIDTH, HEIGHT, true);
+  Refusals(card, WIDTH, HEIGHT);
   bridge_api::Release(true);
   Set left;
   LookAtAll(card, &left);

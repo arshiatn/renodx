@@ -950,7 +950,7 @@ inline bool Evaluate(Frame* frame, bool replace) {
   runtime.performance.End(context);
   if (!evaluated) {
     runtime.last_frame = UINT64_MAX;
-    SetStatus(std::string("Stock TAA: ") + (bridge.shared != nullptr ? bridge.shared->status : "no answer from the helper"), frame->generation);
+    SetStatus("Stock TAA: " + twattila::dlaa_bridge::StatusText(), frame->generation);
     return false;
   }
   if (twattila::frame_generation::Wanted()) {
@@ -1731,8 +1731,8 @@ inline std::string UpscalerStatus() {
   if (mode != AAMode::OFF && status.starts_with("Stock TAA")) {
     text += "\nIn the game's graphics settings, keep Anti-Aliasing on Fast or Ultra and Temporal Upscaling on.";
   }
-  if (const auto& shared = twattila::dlaa_bridge::bridge.shared; shared != nullptr && shared->status[0] != '\0') {
-    text += std::string("\nHelper: ") + shared->status;
+  if (const std::string helper = twattila::dlaa_bridge::StatusText(); twattila::dlaa_bridge::bridge.started && !helper.empty()) {
+    text += "\nHelper: " + helper;
   }
   if (ray_tracing_installed) text += "\n" + twattila::rt_scene::Status();
   return text;

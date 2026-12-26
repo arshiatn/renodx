@@ -632,8 +632,8 @@ struct Bridge {
   std::array<uint64_t, 64> published_handles = {};
   size_t published_count = 0;
   bool published_read = false;
-  // Prepare's textures that could not be made (short of video memory, likely): the set they were for, asked for again after a wait
-  // counted in the game's presents (frame_generation.hpp OnReshadePresent); another set or device at once.
+  // Prepare's textures that could not be made: the set they were for, asked for again after a wait counted in the game's presents
+  // (frame_generation.hpp OnReshadePresent), or never where the driver refuses one; another set or device at once.
   SetAsked refused_set;
   AskAgain set_again;
   uint64_t presents = 0;
@@ -1435,6 +1435,16 @@ inline bool Opening() {
   return bridge.opening.active;
 }
 
+// Bridge::status says why nothing runs: no helper, or no set. The helper knows nothing of a set that could not be made, its own status goes on.
+inline bool SaysWhyOff() {
+  return bridge.failed || bridge.set_again.failures != 0;
+}
+
+// What the upscaler does or why it does not, for a status line.
+inline std::string StatusText() {
+  return ((SaysWhyOff() || bridge.shared == nullptr) ? bridge.status : std::string(bridge.shared->status));
+}
+
 // An opening's late answer, its deadline and the empty set it owes; true: no opening in the way (none, or it answered),
 // false: still opening or failed. Requests, Prepare, Release(true) and each present (frame_generation.hpp) poll it, so the
 // deadline and the owed empty set also come in frames without a request. `set_follows` (Prepare): a set is published
@@ -1973,18 +1983,30 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.input_width = 0;
   bridge.input_height = 0;
   if (bridge.watchdog.failed.load()) return false;
-  // The last failed transfer's error (0: none), for the failure's line.
-  DWORD transfer_error = 0;
+  // What could not be made last, for the log, and D3D11's answer to it (S_OK: made, but its handle did not reach the helper).
+  std::string unmade;
+  HRESULT unmade_answer = S_OK;
+  const auto not_made = [&](std::string_view what, HRESULT answer) {
+    unmade = std::format(" {}: error 0x{:08X}.", what, static_cast<uint32_t>(answer));
+    unmade_answer = answer;
+    return false;
+  };
+  const auto texture_name = [&](const D3D11_TEXTURE2D_DESC& desc) {
+    return std::format("{}, {} x {} x {}", format_name(desc.Format), desc.Width, desc.Height, desc.ArraySize);
+  };
   const auto transfer = [&](HANDLE handle) {
     // The table holds every handle a set has (SharedSet's).
     assert(transferred_count < transferred.size());
     if (transferred_count == transferred.size()) {
       CloseHandle(handle);
+      unmade = " More handles than a set has room for.";
+      unmade_answer = S_OK;
       return uint64_t{0};
     }
     const uint64_t remote = internal::ShareWithHelper(handle);
     if (remote == 0) {
-      transfer_error = GetLastError();
+      unmade = std::format(" A handle could not go to the helper (error {}).", GetLastError());
+      unmade_answer = S_OK;
     } else {
       transferred[transferred_count++] = remote;
     }
@@ -2011,13 +2033,14 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     };
     ComPtr<IDXGIResource1> resource;
     HANDLE handle = nullptr;
-    const bool made = SUCCEEDED(device->CreateTexture2D(&desc, initial_data, texture->texture.GetAddressOf()))
-                      && SUCCEEDED(device->CreateShaderResourceView(texture->texture.Get(), nullptr, texture->srv.GetAddressOf()))
-                      && SUCCEEDED(device->CreateUnorderedAccessView(texture->texture.Get(), nullptr, texture->uav.GetAddressOf()))
-                      && SUCCEEDED(texture->texture.As(&resource))
-                      && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
-                                                                nullptr, &handle));
-    if (!made) return false;
+    HRESULT answer = S_OK;
+    const bool made = SUCCEEDED(answer = device->CreateTexture2D(&desc, initial_data, texture->texture.GetAddressOf()))
+                      && SUCCEEDED(answer = device->CreateShaderResourceView(texture->texture.Get(), nullptr, texture->srv.GetAddressOf()))
+                      && SUCCEEDED(answer = device->CreateUnorderedAccessView(texture->texture.Get(), nullptr, texture->uav.GetAddressOf()))
+                      && SUCCEEDED(answer = texture->texture.As(&resource))
+                      && SUCCEEDED(answer = resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                                                                         nullptr, &handle));
+    if (!made) return not_made(texture_name(desc), answer);
     if (initial_data == nullptr && texture != &bridge.rt_vertices) {
       constexpr std::array<UINT, 4> ZERO = {};
       context->ClearUnorderedAccessViewUint(texture->uav.Get(), ZERO.data());
@@ -2042,11 +2065,13 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     };
     ComPtr<IDXGIResource1> resource;
     HANDLE handle = nullptr;
-    const bool made = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture->GetAddressOf()))
-                      && SUCCEEDED(device->CreateRenderTargetView(texture->Get(), nullptr, target->GetAddressOf())) && SUCCEEDED(texture->As(&resource))
-                      && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
-                                                                nullptr, &handle));
-    if (!made) return false;
+    HRESULT answer = S_OK;
+    const bool made = SUCCEEDED(answer = device->CreateTexture2D(&desc, nullptr, texture->GetAddressOf()))
+                      && SUCCEEDED(answer = device->CreateRenderTargetView(texture->Get(), nullptr, target->GetAddressOf()))
+                      && SUCCEEDED(answer = texture->As(&resource))
+                      && SUCCEEDED(answer = resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                                                                         nullptr, &handle));
+    if (!made) return not_made(texture_name(desc), answer);
     constexpr std::array<float, 4> DARK = {};
     context->ClearRenderTargetView(target->Get(), DARK.data());
     made_bytes += uint64_t{reshade::api::format_row_pitch(static_cast<reshade::api::format>(fg_format), width)} * height;
@@ -2073,6 +2098,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                          || no_surface[0] != L'1';
   }
   HANDLE fence_handle = nullptr;
+  HRESULT fence_answer = S_OK;
   // rt_sun made zeroed (d18 3.3, a bug fix): a texel neither the game's rt_sun.cs nor the harness writes (texel 2's
   // "0: not written yet", rt_light_tiles.hlsli; texels 3-8 without HARNESS_SKY) reads 0, not undefined memory
   // [OFFICIAL: sdk-api nf-d3d11-id3d11device-createtexture2d.md:70: no initial data, undefined contents].
@@ -2087,8 +2113,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   if (!motion_made && motion_share != DXGI_FORMAT_R16G16_FLOAT) {
     if (bridge.set_again.failures == 0) {
       renodx::utils::log::w(std::format("[Total War] DLAA: the {} motion texture could not be made: the upscaler's motion is "
-                                        "R16G16_FLOAT on this device.",
-                                        format_name(motion_share)));
+                                        "R16G16_FLOAT on this device.{}",
+                                        format_name(motion_share), unmade));
     }
     bridge.motion = {};
     bridge.motion_share = DXGI_FORMAT_UNKNOWN;
@@ -2146,8 +2172,11 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && (fg_format == DXGI_FORMAT_UNKNOWN
                         || (make_frame(std::addressof(bridge.fg_frame), std::addressof(bridge.fg_frame_rtv), &shared.fg_frame)
                             && make_frame(std::addressof(bridge.fg_hudless), std::addressof(bridge.fg_hudless_rtv), &shared.fg_hudless)))
-                    && SUCCEEDED(device->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(bridge.fence.GetAddressOf())))
-                    && SUCCEEDED(bridge.fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &fence_handle));
+                    && SUCCEEDED(fence_answer = device->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(bridge.fence.GetAddressOf())))
+                    && SUCCEEDED(fence_answer = bridge.fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &fence_handle));
+  if (FAILED(fence_answer)) {
+    not_made("The fence", fence_answer);
+  }
   // The smoke's maps for the helper's fog and, first, their places; without either the fog has no smoke over it, so a failure
   // costs no set. Two 16-bit slices a texel; smoke_map_carry writes both at once as R32_UINT, so typeless [Microsoft: Unpacking
   // and Packing DXGI_FORMAT for In-Place Image Editing].
@@ -2165,14 +2194,18 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     };
     ComPtr<IDXGIResource1> resource;
     HANDLE handle = nullptr;
-    if (make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_smoke_views, &shared.rt_smoke_views, RT_SMOKE_VIEW_TEXELS, 1, &sun_zeros)
-        && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, bridge.rt_smoke_map.texture.GetAddressOf())) && SUCCEEDED(bridge.rt_smoke_map.texture.As(&resource))
-        && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &handle))) {
-      shared.rt_smoke_map = transfer(handle);
+    if (make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_smoke_views, &shared.rt_smoke_views, RT_SMOKE_VIEW_TEXELS, 1, &sun_zeros)) {
+      HRESULT answer = S_OK;
+      if (SUCCEEDED(answer = device->CreateTexture2D(&desc, nullptr, bridge.rt_smoke_map.texture.GetAddressOf())) && SUCCEEDED(answer = bridge.rt_smoke_map.texture.As(&resource))
+          && SUCCEEDED(answer = resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &handle))) {
+        shared.rt_smoke_map = transfer(handle);
+      } else {
+        not_made(texture_name(desc), answer);
+      }
     }
     if (shared.rt_smoke_map == 0) {
       bridge.rt_smoke_map = {};
-      renodx::utils::log::w("[Total War] Fog Shadows: the smoke's maps could not be shared: no shade of the smoke in the fog.");
+      renodx::utils::log::w("[Total War] Fog Shadows: the smoke's maps could not be made: no shade of the smoke in the fog.", unmade);
     }
   }
   // Light for smoke: all eight (a store of the sun alone: all four) or none, no set lost over them (the smoke then keeps the brightest
@@ -2204,8 +2237,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       // The helper is not told of these: its handles alone would hold their memory for the session.
       internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
       transferred_count = transferred_before;
-      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the {}.", across, down, slices,
-                                        (sun_alone ? "sun's shadow of what stands behind it" : "brightest torches")));
+      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the {}.{}", across, down, slices,
+                                        (sun_alone ? "sun's shadow of what stands behind it" : "brightest torches"), unmade));
     }
   }
   // The fog march's picture: no set lost over it (the older fog pass goes on), and none of it left where it was not made whole.
@@ -2221,14 +2254,14 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       shared.rt_fog_march = 0;
       internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
       transferred_count = transferred_before;
-      renodx::utils::log::w("[Total War] Fog Light: its picture could not be made: the fog keeps its simple light.");
+      renodx::utils::log::w("[Total War] Fog Light: its picture could not be made: the fog keeps its simple light.", unmade);
     }
   }
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
   // status and log, and what it was given went with it: nothing to close there. Otherwise its last set goes there too (it
   // would keep the set's textures for the session), and textures that could not be made are asked for again
-  // (Bridge::set_again).
-  const auto fail = [&](const char* status, bool retryable) {
+  // (Bridge::set_again), unless the driver refuses one: its answer stays the same.
+  const auto fail = [&](const std::string& status, bool retryable) {
     if (WaitForSingleObject(bridge.process, 0) == WAIT_OBJECT_0) {
       transferred_count = 0;
       bridge.watchdog.failed.store(true);
@@ -2236,30 +2269,42 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       return false;
     }
     internal::PublishEmptySet();
-    const std::string reason = (transfer_error != 0) ? std::format("{} A handle could not go to the helper (error {}).", status, transfer_error)
-                                                     : std::string(status);
-    if (!retryable) return internal::Fail(reason);
+    if (!retryable) return internal::Fail(status + unmade);
     // 32-bit motion given up above while memory was short: asked for again with the set.
     if (options.motion_format != wanted.options.motion_format) {
       bridge.motion_share_device = nullptr;
     }
     bridge.refused_set = wanted;
-    // [NV: RTX Remix a437ee8 rtx_resources.cpp:758-833 "NOT ENOUGH VIDEO MEMORY ... Lower resolution or DLSS quality"]
-    bridge.status = std::format("{} Not enough video memory for the inputs at {} x {}{}. Off until they can.",
-                                reason, input_width, input_height, (follows_mode ? ": pick a lower Upscaling Mode" : ""));
-    if (bridge.set_again.Failed(bridge.presents)) {
-      renodx::utils::log::w("[Total War] ", bridge.status);
+    const bool first = bridge.set_again.Failed(bridge.presents);
+    // The same question gets the same answer [MS: D3D11_RESOURCE_MISC_SHARED_NTHANDLE: the runtime confirms that the shared resource works on
+    // the hardware (E_INVALIDARG); IDXGIResource1::CreateSharedHandle: DXGI_ERROR_INVALID_CALL].
+    const bool refused = unmade_answer == E_INVALIDARG || unmade_answer == DXGI_ERROR_INVALID_CALL;
+    if (refused) {
+      bridge.set_again.at = UINT64_MAX;
+      bridge.status = "DLAA: the graphics driver refuses what the helper needs. A newer driver may help. Off until a setting changes.";
+      D3D11_FEATURE_DATA_D3D11_OPTIONS5 sharing = {};
+      device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS5, &sharing, sizeof(sharing));
+      unmade += std::format(" The driver shares textures at tier {} of 3.", static_cast<uint32_t>(sharing.SharedResourceTier));
+    } else if (unmade_answer == E_OUTOFMEMORY) {
+      // [NV: RTX Remix a437ee8 rtx_resources.cpp:758-833 "NOT ENOUGH VIDEO MEMORY ... Lower resolution or DLSS quality"]
+      bridge.status = std::format("DLAA: not enough video memory at {} x {}{}. It comes on by itself when there is room.", input_width, input_height,
+                                  (follows_mode ? ": pick a lower Upscaling Mode" : ""));
+    } else {
+      bridge.status = status + " It is tried again by itself.";
+    }
+    if (first || refused) {
+      renodx::utils::log::w("[Total War] ", bridge.status, unmade);
     }
     return false;
   };
-  if (!made) return fail("DLAA: the shared textures could not be made.", true);
+  if (!made) return fail("DLAA: the helper's textures could not be made.", true);
   if (options.specular_f0 && !make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.specular_f0, &shared.specular_f0)) {
-    renodx::utils::log::w("[Total War] DLAA: the surfaces' specular colour could not be shared: the reflections keep the game's look.");
+    renodx::utils::log::w("[Total War] DLAA: the surfaces' specular colour could not be made: the reflections keep the game's look.", unmade);
     bridge.specular_f0 = {};
     shared.specular_f0 = 0;
   }
   if (options.geo_normal && !make(DXGI_FORMAT_R32_UINT, &bridge.rt_geo_normal, &shared.rt_geo_normal)) {
-    renodx::utils::log::w("[Total War] DLAA: the drawn normals' texture could not be shared: the rays' normals come from the neighbouring pixels.");
+    renodx::utils::log::w("[Total War] DLAA: the drawn normals' texture could not be made: the rays' normals come from the neighbouring pixels.", unmade);
     bridge.rt_geo_normal = {};
     shared.rt_geo_normal = 0;
   }
@@ -2276,8 +2321,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       // The helper closes only what the block names.
       internal::CloseInHelper(std::span(transferred.data(), transferred_count).subspan(transferred_before));
       transferred_count = transferred_before;
-      transfer_error = 0;
-      renodx::utils::log::w("[Total War] DLAA: no memory for the places' second textures: the helper copies last frame's.");
+      renodx::utils::log::w("[Total War] DLAA: the places' second textures could not be made: the helper copies last frame's.", unmade);
       break;
     }
   }
@@ -2285,8 +2329,10 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   const auto make_drawn = [&](DXGI_FORMAT format, Bridge::DrawnTexture* texture, uint64_t* shared_handle) {
     // The game's own draws write them beside its depth buffer, which has the display's size. Two 32-bit numbers a pixel go as
     // R32G32B32A32_UINT, xy written: D3D11 shares no R32G32 format (its CreateTexture2D answers E_INVALIDARG), as for the motion above.
+    HRESULT answer = S_OK;
     return make(format, texture, shared_handle, width, height, nullptr, 1, D3D11_BIND_RENDER_TARGET)
-           && (texture->rtv || SUCCEEDED(device->CreateRenderTargetView(texture->texture.Get(), nullptr, texture->rtv.GetAddressOf())));
+           && (texture->rtv || SUCCEEDED(answer = device->CreateRenderTargetView(texture->texture.Get(), nullptr, texture->rtv.GetAddressOf()))
+               || not_made(format_name(format) + " as a render target", answer));
   };
   if (options.late_light) {
     if (!make_drawn(DXGI_FORMAT_R32_FLOAT, &bridge.rt_late_depth, &shared.rt_late_depth)
@@ -2304,8 +2350,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
         transferred_count = std::remove(transferred.begin(), transferred.begin() + transferred_count, *handle) - transferred.begin();
         *handle = 0;
       }
-      transfer_error = 0;
-      renodx::utils::log::w("[Total War] DLAA: no memory for late light's textures: the water keeps the game's sun light.");
+      renodx::utils::log::w("[Total War] DLAA: late light's textures could not be made: the water keeps the game's sun light.", unmade);
     }
   }
   if (options.water_lobe) {
@@ -2314,9 +2359,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       bridge.rt_water_lobe = {};
       internal::CloseInHelper(std::span(transferred.data(), transferred_count).subspan(transferred_before));
       transferred_count = transferred_before;
-      transfer_error = 0;
       shared.rt_water_lobe = 0;
-      renodx::utils::log::w("[Total War] DLAA: no memory for the rivers' waves: far rivers keep today's look.");
+      renodx::utils::log::w("[Total War] DLAA: the rivers' waves could not be made: far rivers keep today's look.", unmade);
     }
   }
   bridge.rt_light_tile_row = (ray_tracing ? input_height : 0u);
@@ -2326,7 +2370,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   // A second handle of the fence stays here for the recovery: without one nothing would free this set if the helper
   // stopped, so none is a failure, as a watcher that could not start.
   HANDLE recovery = nullptr;
-  if (FAILED(bridge.fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &recovery))) {
+  if (const HRESULT answer = bridge.fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &recovery); FAILED(answer)) {
+    not_made("The fence", answer);
     return fail("DLAA: no recovery handle for the shared fence.", false);
   }
   {
@@ -2406,7 +2451,7 @@ inline void WarmAhead(ID3D11Device* device, uint32_t features, uint32_t upscaler
   // the helper's processor time growing, the driver compiles; none, it hangs.
   if (const uint32_t ready = std::atomic_ref(shared.ready).load(std::memory_order_acquire); ready != 0 && ready != READY_WARMING) {
     bridge.warming_since = 0;
-    if (std::exchange(bridge.warming_said_ms, 0) != 0) {
+    if (std::exchange(bridge.warming_said_ms, 0) != 0 && !SaysWhyOff()) {
       bridge.status = shared.status;
     }
   } else {
@@ -2426,7 +2471,9 @@ inline void WarmAhead(ID3D11Device* device, uint32_t features, uint32_t upscaler
       const auto seconds = [](FILETIME time) { return ((uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime) / 10'000'000; };
       renodx::utils::log::i(std::format("[Total War] DLAA: the helper still starts after {} s ({} s of processor time).", warming_ms / 1000,
                                         seconds(kernel) + seconds(user)));
-      bridge.status = std::format("DLAA: still starting ({} min). It switches on by itself when it is ready.", warming_ms / 60000);
+      if (!SaysWhyOff()) {
+        bridge.status = std::format("DLAA: still starting ({} min). It switches on by itself when it is ready.", warming_ms / 60000);
+      }
     }
   }
   // The helper reads the block inside the request that opens: told at a later present.

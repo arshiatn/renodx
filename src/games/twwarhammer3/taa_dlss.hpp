@@ -1807,8 +1807,8 @@ inline std::string Status() {
   const auto& bridge = twattila::dlaa_bridge::bridge;
   if (bridge.failed) return bridge.status;
   if (state.in_game_dlss) return "Not running: the game's own DLSS is on (gfx_dlss in preferences.script.txt): set it to 0.";
-  if (in_last_second(state.evaluated_frame)) {
-    const std::string status = (bridge.shared != nullptr) ? bridge.shared->status : bridge.status;
+  if (in_last_second(state.evaluated_frame) && !twattila::dlaa_bridge::SaysWhyOff()) {
+    const std::string status = twattila::dlaa_bridge::StatusText();
     if (state.scale_proof != internal::ScaleProof::GOOD) return status;
     return std::format("{}x{} to {}x{}. {}", state.learned_size[0], state.learned_size[1], bridge.width, bridge.height, status);
   }
