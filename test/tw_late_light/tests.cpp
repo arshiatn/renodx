@@ -2244,12 +2244,12 @@ bool MakeWaves(const std::filesystem::path& dumps) {
   return true;
 }
 
-// One frame of `water` alone, in full shadow: its picture and the words of its wave; `far`: Far Water took the draw, `late`: late light did,
+// One frame of `water` alone, in full shadow: its picture and the words of its wave; `flat`: Far Water took the draw, `late`: late light did,
 // `stood`: the drawn surface's targets were still bound after it.
 struct WaveFrame {
   std::vector<Half4> light;
   std::vector<Words> words;
-  bool far = false, late = false, stood = false;
+  bool flat = false, late = false, stood = false;
 };
 struct WaveCell {
   bool flat = true;      // Flatter Waves; false: Far Water off
@@ -2280,11 +2280,11 @@ WaveFrame DrawWaves(size_t water, const WaveCell& cell) {
   wave_scene.standing.Bind(context.Get());
   const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(sea.indices.size()), .instance_count = 1};
   WaveFrame drawn;
-  drawn.far = builds::internal::TakeDraw(context.Get(), waters[water].pixel_hash);
+  drawn.flat = builds::internal::TakeDraw(context.Get(), waters[water].pixel_hash);
   drawn.late = late_light::internal::BeforeDraw(context.Get(), waters[water].pixel_hash, waters[water].vertex_hash, arguments);
   context->DrawIndexedInstanced(arguments.index_count, 1, 0, 0, 0);
   if (drawn.late) late_light::internal::AfterDraw(arguments);
-  if (drawn.far) builds::internal::PutBack(context.Get());
+  if (drawn.flat) builds::internal::PutBack(context.Get());
   drawn.stood = wave_scene.standing.Stand(context.Get());
   late_light::OnReader(context.Get());
   drawn.light = Read<Half4>(scene.light.texture.Get());
@@ -2294,7 +2294,7 @@ WaveFrame DrawWaves(size_t water, const WaveCell& cell) {
 }
 
 // How much of the bed's light the game's shader lets through under the wave of `words`, seen along `view` (to the eye), over 25 cm of water or more
-// (2E9F5935, C9FBACCB: 1 less the part that wave mirrors).
+// (the five alike: 1 less the part that wave mirrors).
 double BedShare(const std::array<double, 3>& view, const Words& words) {
   const double x = (static_cast<double>(words[0] & 0xFFFFu) - 32768.0) / 32767.0, z = (static_cast<double>(words[0] >> 16) - 32768.0) / 32767.0;
   const double y = std::sqrt(std::max(1.0 - (x * x) - (z * z), 0.0));
@@ -2328,9 +2328,9 @@ Result BedInShadow(size_t water) {
     close += off <= 0.01 ? 1 : 0;
     most = std::max(most, off);
   }
-  return {drawn.far && drawn.late && drawn.stood && pixels > 1000000 && close * 1000 >= pixels * 999,
+  return {drawn.flat && drawn.late && drawn.stood && pixels > 1000000 && close * 1000 >= pixels * 999,
           std::format("{} pixels seen at .05 to .39, {:.3f} % have the share of the first draw's wave, at most {:.4f} off; taken {}, late {}, targets 5 to 7 {}", pixels,
-                      100.0 * static_cast<double>(close) / static_cast<double>(std::max<size_t>(pixels, 1)), most, drawn.far, drawn.late, drawn.stood ? "stand" : "GONE")};
+                      100.0 * static_cast<double>(close) / static_cast<double>(std::max<size_t>(pixels, 1)), most, drawn.flat, drawn.late, drawn.stood ? "stand" : "GONE")};
 }
 
 // How many of the water's pixels have the bits of one of `drawings` (the driver runs one of two builds of a shader: tw_device.hpp MatchVariant).
@@ -2366,7 +2366,7 @@ Result SkyInShadow(size_t water) {
   const auto once = own(), again = own();
   const size_t pixels = WaterPixels(drawn.words), same = AsOneOf(drawn.light, drawn.words, {&once, &again});
   const size_t apart = pixels - AsOneOf(drawn.light, drawn.words, {&game.light});
-  return {drawn.far && drawn.late && !game.far && game.late && pixels > 1000000 && same * 1000 >= pixels * 999 && apart > 10000,
+  return {drawn.flat && drawn.late && !game.flat && game.late && pixels > 1000000 && same * 1000 >= pixels * 999 && apart > 10000,
           std::format("{} water pixels, {:.3f} % the bits of the own drawing, {} another picture than with Far Water off", pixels,
                       100.0 * static_cast<double>(same) / static_cast<double>(std::max<size_t>(pixels, 1)), apart)};
 }
@@ -2383,9 +2383,9 @@ Result RefusedInShadow(size_t water) {
   const size_t pixels = WaterPixels(first.words);
   const size_t as_off = AsOneOf(refused.light, first.words, {&off.light, &off_again.light}), as_first = AsOneOf(second.light, first.words, {&first.light});
   const size_t apart = pixels - AsOneOf(first.light, first.words, {&game.light});
-  return {first.far && second.far && !refused.far && refused.late && off.late && pixels > 1000000 && as_off * 1000 >= pixels * 999 && as_first * 1000 >= pixels * 999 && apart > 10000,
+  return {first.flat && second.flat && !refused.flat && refused.late && off.late && pixels > 1000000 && as_off * 1000 >= pixels * 999 && as_first * 1000 >= pixels * 999 && apart > 10000,
           std::format("{} water pixels; the refused draw (taken {}, late {}) {:.3f} % as with Far Water off, the next frame {:.3f} % as the first, {} another picture than the game's waves", pixels,
-                      refused.far, refused.late, 100.0 * static_cast<double>(as_off) / static_cast<double>(std::max<size_t>(pixels, 1)),
+                      refused.flat, refused.late, 100.0 * static_cast<double>(as_off) / static_cast<double>(std::max<size_t>(pixels, 1)),
                       100.0 * static_cast<double>(as_first) / static_cast<double>(std::max<size_t>(pixels, 1)), apart)};
 }
 
