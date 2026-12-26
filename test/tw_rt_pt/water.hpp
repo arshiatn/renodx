@@ -300,7 +300,7 @@ class WaterTest {
     }
   }
 
-  // What a flat water shows of the room: the wall's place, its colour (MUTANT_PSR_OWN_COLOUR: the water's own), no shine of its own; and the land beside it, byte by byte.
+  // What a flat water shows of the room: the wall's place, its colour, no shine of its own; and the land beside it, byte by byte.
   // `range`: the player's, how far the paths' light travels.
   void InTheRoom(const std::string& mutant, float range = RTXDI_MAX_FLOAT32) const {
     Picture picture(gpu_, repository_, include_);
@@ -350,7 +350,7 @@ class WaterTest {
     Check(mutant != "MUTANT_WATER_EVERYWHERE" ? (land >= 5000 && changed == 0) : changed >= 5000, std::format("{}{} of {} pixels of the land changed", title, changed, land));
     if (mutant == PLAYER_RANGE) {
       Check(water >= 1000 && off[0] == water, std::format("{}{} of {} pixels do not show the wall: seen", title, off[0], water));
-    } else if (mutant == "MUTANT_PSR_OWN_COLOUR") {
+    } else if (mutant == "MUTANT_PSR_OWN_COLOUR") {  // the water's, none
       Check(water >= 1000 && off[1] == water, std::format("{}{} of {} pixels without the wall's colour: seen", title, off[1], water));
     } else if (mutant.empty()) {
       Check(water >= 1000 && off[0] == 0 && off[1] * 1000 <= water && off[2] == 0, std::format("{}{} pixels; off: the way to the wall {}, its colour {}, the stamp or the wall's roughness {}", title, water, off[0], off[1], off[2]));
