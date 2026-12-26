@@ -55,6 +55,7 @@
 #define MATERIAL_NO_CLIP      0x400000u  // a unit's writer that cuts, but not by its colour map
 #define MATERIAL_SAMPLES      0x800000u  // a unit's MSAA build: its alpha is the shaded one, blood and fire fill the holes
 #define MATERIAL_CAMERA_CUT   0x1000000u  // The Dawnless Days' far trees whose card is gone where the camera is near the tree
+#define MATERIAL_BLACK_HOLES  0x8000000u  // a record's alone, no writer's: its colour map is BC1, black where it is cut (0x2000000, 0x4000000: other branches')
 // For the wiring of MATERIAL_CAMERA_CUT: tree_camera = tree_billboard_constants byte 52 (3 floats), tree_range = bytes 64 and 68. The
 // camera is the one of the card's last draw, on purpose: the game's own card-or-tree choice goes with that draw. The cut must run in
 // the candidate's alpha test (with DIFFUSE, DISSOLVE, BURNT), the decode comes after the hit is taken. It moves with the camera, so no

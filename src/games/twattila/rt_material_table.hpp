@@ -702,6 +702,11 @@ class Surfaces {
                         && (index == MATERIAL_MAP_DIFFUSE || index == MATERIAL_MAP_ALPHA_MASK || index == MATERIAL_MAP_ALPHA || index == MATERIAL_MAP_DISSOLVE
                             || index == MATERIAL_MAP_BURNT);
       const uint32_t id = hit_textures::pages.Use(views[slot], cuts ? hit_textures::DEFINE_KEEP_TOP : 0u);
+      if (cuts && index == MATERIAL_MAP_DIFFUSE) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
+        views[slot]->GetDesc(&view_desc);
+        if (view_desc.Format == DXGI_FORMAT_BC1_UNORM || view_desc.Format == DXGI_FORMAT_BC1_UNORM_SRGB) record.form |= MATERIAL_BLACK_HOLES;
+      }
       D3D11_SAMPLER_DESC sampler = {};
       if (const uint8_t sampler_slot = writer.map.samplers[role]; sampler_slot != NO_SLOT && samplers[sampler_slot] != nullptr) {
         samplers[sampler_slot]->GetDesc(&sampler);

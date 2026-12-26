@@ -259,10 +259,26 @@ void CutOut(uint3 id : SV_DispatchThreadID) {
   hit.level = 3.f;
   if (id.x == 0u) hit.instance[0].w = 1000.5f;  // its fade
   TestInputs inputs;
-  const uint form = MATERIAL_CUTS | (id.x == 0u ? (MATERIAL_KIND_RIGID | MATERIAL_DIVIDES) : MATERIAL_KIND_LEAF);
+  const uint form = MATERIAL_CUTS | MATERIAL_BLACK_HOLES | (id.x == 0u ? (MATERIAL_KIND_RIGID | MATERIAL_DIVIDES) : MATERIAL_KIND_LEAF);
   const float3 colour = MaterialDecode(inputs, form, draw, (MaterialFrame)0, hit).colour;
   test_results[id.x * 2u] = any(isnan(colour)) ? 1e9f : Largest(colour, test_finest.rgb);
   test_results[id.x * 2u + 1u] = Largest(test_texel.rgb, test_finest.rgb);
+}
+
+// Hit where the level is part hole: its texel is (.05, .1, .15, .25), black mixed in by the filter, the finest level's another colour.
+// Rows 0 to 3, a BC1 map: a mesh that divides, a leaf, a branch, a campaign plant: the texel's colour over its alpha. Then what keeps the finest
+// level: 4 a leaf whose map is not BC1, 5 a burning cloth, 6 a leaf half burnt, whose burnt map alone is under the cut-off there.
+[numthreads(7, 1, 1)]
+void PartHole(uint3 id : SV_DispatchThreadID) {
+  static const uint FORMS[7] = {MATERIAL_KIND_RIGID | MATERIAL_DIVIDES | MATERIAL_BLACK_HOLES, MATERIAL_KIND_LEAF | MATERIAL_BLACK_HOLES,
+                                MATERIAL_KIND_BRANCH | MATERIAL_BLACK_HOLES, MATERIAL_KIND_CAMPAIGN_PLANT | MATERIAL_BLACK_HOLES,
+                                MATERIAL_KIND_LEAF, MATERIAL_KIND_UNIT | MATERIAL_WIND | MATERIAL_BLACK_HOLES, MATERIAL_KIND_LEAF | MATERIAL_BLACK_HOLES};
+  test_texel = float4(0.05f, 0.1f, 0.15f, 0.25f);
+  test_finest = float4(0.6f, 0.3f, 0.1f, 1.f);
+  TestInputs inputs;
+  const float4 got = MaterialColour(inputs, FORMS[id.x] | MATERIAL_CUTS, id.x == 6u ? MATERIAL_MAP_BURNT : MATERIAL_MAP_DIFFUSE, 0.f, 3.f);
+  const float4 want = (id.x < 4u) ? float4(0.2f, 0.4f, 0.6f, 1.f) : test_finest;
+  test_results[id.x] = any(isnan(got)) ? 1e9f : max(Largest(got.rgb, want.rgb), abs(got.a - want.a));
 }
 
 float3 Hemisphere(inout uint state) {

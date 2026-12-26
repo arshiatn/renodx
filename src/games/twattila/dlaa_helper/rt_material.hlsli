@@ -96,9 +96,9 @@ static const float3 MATERIAL_LUMINANCE = float3(0.2126f, 0.7152f, 0.0722f);
 static const float MATERIAL_CODE = 1.f / 255.f;
 
 // A colour is divided by its alpha as the game does, but a hit reads both at the cone's level, where holes and leaf are mixed: near
-// 0 the quotient is white or no number. The guard behind MaterialColour: a ray without an alpha test, or a texture whose finest
-// level is not on the card. [OURS: the game divides at the level it cuts at, so never by less than its cut-off; NVIDIA
-// has no such division.]
+// 0 the quotient is white or no number. Under it MaterialColour reads the finest level; behind that the guard is for a ray without an
+// alpha test, or a texture whose finest level is not on the card. [NV: NRD-Sample a4f1be9 RaytracingShared.hlsli:208 divides the same
+// way, guarded against 0 alone (MathLib PositiveRcp); it has no finest level to fall back on.]
 static const float MATERIAL_LEAST_ALPHA = 4.f / 255.f;
 
 static const float MATERIAL_FINEST = -100.f;  // no texture is this large
@@ -233,17 +233,22 @@ MaterialPoint MaterialUnpack(uint form, MaterialWords words, float3 weights, flo
 float MaterialCutOff(uint form);
 
 // A colour map of a form. The ray was stopped by the finest level, where the hit is solid; the hit's own level can be see-through
-// there: most of the game's cut-outs have one bit of alpha and are black in their holes. Under the cut-off the game shows no texel
-// and divides by no alpha, so there the finest level is read. [OURS, the maintainer's yes: a switch between two of NVIDIA's
-// forms. RTXPT's path tracer tests the finest level too and reads the colour at the cone's (DonutBridgeCommon.hlsli:121), but its
-// colours are not black where they are cut; its IntroSample reads every colour at the finest (IntroCommon.hlsli:66-70). Remix tests
-// the hit again at the colour's own level and lets the ray go on (opaque_surface_material_blending.slangh:73-82,
-// resolve.slangh:523-575): the game's one-bit levels would take 68 % of a thatched roof away at level 4.] Not for sails and the
-// units without a clip: this map does not cut them.
+// there: most of the game's cut-outs have one bit of alpha and are black in their holes. Under the cut-off such a map's colour is freed
+// of its holes, divided by its alpha [NV: NRD-Sample a4f1be9 RaytracingShared.hlsli:205-208, "Correct handling of BC1 with
+// pre-multiplied alpha"]; the hit is solid, so its alpha is 1. (The solid texels of 189 of 190 plant maps hold the mean of the solid ones they cover,
+// without the holes' black.) The finest level is read [OURS OP-132; RTXPT's IntroSample reads every colour there (IntroCommon.hlsli:
+// 66-70)] where NVIDIA's form has no colour or a wrong one:
+// where the level holds nothing but a hole (hers is black there); in a map that is not BC1, whose holes have a colour of their own
+// (a division makes some of the game's grass 4 times too bright); in a burnt map, which the game never divides by its own alpha and
+// whose alpha says how far a leaf is gone; on a flag or burning cloth, whose points burn in their turn by the alpha itself. Not for
+// sails and the units without a clip: this map does not cut them.
 float4 MaterialColour(MATERIAL_INPUTS inputs, uint form, uint map, float2 uv, float level) {
   const uint kind = form & MATERIAL_KIND;
   const float4 texel = inputs.Sample(map, float3(uv, 0.f), level);
   if (texel.a >= MaterialCutOff(form) || kind == MATERIAL_KIND_SAIL || (kind == MATERIAL_KIND_UNIT && (form & MATERIAL_NO_CLIP) != 0u)) return texel;
+  if (map == MATERIAL_MAP_DIFFUSE && (form & MATERIAL_BLACK_HOLES) != 0u && (form & MATERIAL_WIND) == 0u && texel.a >= MATERIAL_LEAST_ALPHA) {
+    return float4(texel.rgb / texel.a, 1.f);
+  }
   return inputs.Sample(map, float3(uv, 0.f), MATERIAL_FINEST);
 }
 
