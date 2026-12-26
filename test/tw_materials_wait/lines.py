@@ -33,6 +33,8 @@ def in_order(text, *parts):
 TRACE_MASK = "~(twattila::dlaa_bridge::RT_DI_UNIFIED | twattila::dlaa_bridge::RT_DI_UNIFIED_EXPECTED)"
 EXPECTED = "(di_flags & dlaa_bridge::RT_DI_UNIFIED_EXPECTED) != 0"
 ROOM_KEPT = "hit_textures_.SetRoomKept(paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : 0u);"
+TORCHES_NRD = "\n            || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {"
+TORCHES = "          paths_room_ += TorchBytesToCome(shared, version);\n"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && room < FirstMaterialBytes() + VIDEO_ROOM_KEPT) {"
 # What, the file, whether it holds, the fault: a line and what stands there instead.
 CHECKS = (
@@ -62,6 +64,10 @@ CHECKS = (
     ("the ground's levels and the textures get the budget that leaves ReSTIR PT its room", SCENE,
      lambda text: in_order(text.partition("    paths_room_ = 0;\n")[2], "paths_room_ = PtBytesToCome(", ROOM_KEPT, "hit_materials_.OpenGround(", "ReadHitTextures(list"),
      (ROOM_KEPT, "hit_textures_.SetRoomKept(0u);")),
+    ("NRD's for the torches and the paths is in that room, the torches' own ask too", SCENE,
+     lambda text: in_order(text, "paths_room_ = PtBytesToCome(", TORCHES_NRD, "          paths_room_ += PairBytesToCome();", ROOM_KEPT), (TORCHES_NRD, ") {")),
+    ("the torches' memory is in that room, the whole mode's from the first trace on", SCENE,
+     lambda text: in_order(text, "paths_room_ = PtBytesToCome(", "RT_DI_UNIFIED_EXPECTED) != 0 && !pt_asked_hybrid_)", TORCHES, ROOM_KEPT), (TORCHES, "")),
     ("the first materials are asked for beside it", SCENE,
      lambda text: ">= bytes + paths_room_ + VIDEO_ROOM_KEPT;" in body(text, "  [[nodiscard]] bool MaterialsFit("), ("bytes + paths_room_ + VIDEO", "bytes + VIDEO")),
     ("and what grows, else with the lower number", SCENE,

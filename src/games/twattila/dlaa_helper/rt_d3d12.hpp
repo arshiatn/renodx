@@ -7906,6 +7906,7 @@ class RtScene12 {
     // Last frame's scene goes for them where nobody reads it any more.
     if (pair_room_.Due(shared.rt_frame)) {
       uint64_t needed = PairBytesToCome() + VIDEO_ROOM_KEPT;
+      needed += TorchBytesToCome(shared, version);  // refused, nobody asked it: gone by now, and back in the frame of the yes
 #if defined(RENODX_UNIFIED_PT_MODULE)
       if (!nrd_bounce_.denoiser || nrd_bounce_.size != std::array{shared.rt_width, shared.rt_height}) {
         needed += PtBytesToCome(shared.rt_width, shared.rt_height, false);
@@ -19228,6 +19229,19 @@ class RtScene12 {
     }
     return bytes;
   }
+  // What the torches' memory still takes of a frame that sends any, or the sun in it. Record makes it before a denoiser or ReSTIR PT is asked
+  // for, without a question for room (EnsureDi), and it goes HISTORY_FRAMES after the last trace that asked it: who looks for room for those
+  // counts it.
+  [[nodiscard]] uint64_t TorchBytesToCome(const dlaa_bridge::Shared& shared, uint32_t version) const {
+    const bool sun = (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0;
+    bool sent = sun || SharedLightCount(shared, version) != 0;
+#if defined(RENODX_REGIR)
+    sent = sent || !SentLights(shared, version).empty();
+#endif
+    if (!sent) return 0;
+    const D3D12_RESOURCE_DESC size = positions_->GetDesc();
+    return DiMissingBytes(true, sun, rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off));
+  }
 
   // Path-Traced Torch Light's own memory for `layout`'s pixels, kept until no trace needs it for HISTORY_FRAMES (ExpireHistory); `rtxdi`:
   // with what RTXDI's passes keep (NEE-AT needs the tiles' members alone). False: none, rt_lights draws the torches; said once, tried
@@ -20123,9 +20137,25 @@ class RtScene12 {
                                      .wants_room = pt_wants_room_})) {
         paths_room_ = PtBytesToCome(shared.rt_width, shared.rt_height, true);
 #if defined(RENODX_NRD_PAIR)
-        // The whole mode with NRD: its denoiser comes first, and without that ReSTIR PT does not run.
-        if (unified_last_.asked && (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0) {
+        // NRD's pair is asked for first: by the whole mode, which without it has no ReSTIR PT, and beside the Light Bounce alone by its torches.
+        if ((unified_last_.asked && (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0)
+            || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {
           paths_room_ += PairBytesToCome();
+        }
+#endif
+#if defined(RENODX_RTXDI_DI)
+        // The torches' memory, which Record makes behind this question: the whole mode's, asked or expected (the first trace of a battle whose
+        // Light Bounce alone asks ReSTIR PT reads the same: one trace too many), and this frame's own, but where NEE-AT picks among all.
+#if defined(RENODX_NEEAT)
+        const bool neeat = (shared.rt_di_flags & (dlaa_bridge::RT_DI_NRD | dlaa_bridge::RT_DI_SUN)) == 0 && shared.rt_light_tile_row != 0
+                           && !SentLights(shared, version).empty();
+#else
+        constexpr bool neeat = false;
+#endif
+        if ((shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0
+            || ((shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED_EXPECTED) != 0 && !pt_asked_hybrid_)
+            || ((shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && !neeat)) {
+          paths_room_ += TorchBytesToCome(shared, version);
         }
 #endif
       }
@@ -30956,9 +30986,9 @@ class RtScene12 {
   bool material_ser_said_ = false;
   bool hit_materials_refused_ = false;
   MaterialsWait materials_wait_;
-  // This trace: what ReSTIR PT, and the denoiser the whole mode needs beside it, still take of the card; 0 once that stands or stays away
-  // (MaterialsWait::PathsCome). The hits' materials and their textures leave it free [NV: dxvk-remix rtx_texture_manager.cpp:1653-1661,
-  // which takes 2 GiB: here the sizes are known].
+  // This trace: what ReSTIR PT, the denoiser the whole mode needs beside it and the torches still take of the card; 0 once ReSTIR PT's
+  // memory stands or stays away (MaterialsWait::PathsCome). The hits' materials and their textures leave it free [NV: dxvk-remix
+  // rtx_texture_manager.cpp:1653-1661, which takes 2 GiB: here the sizes are known].
   uint64_t paths_room_ = 0;
   bool materials_on_ = false;  // the last trace's request
   bool material_pools_refused_ = false;  // by the last trace: RefuseHitMaterials waits for its list

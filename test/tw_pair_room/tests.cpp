@@ -19,6 +19,7 @@ using twattila::dlaa_helper::PairRoom;
 constexpr int64_t KEPT = 896;  // stays free (VIDEO_ROOM_KEPT)
 constexpr int64_t PAIR = 1004;
 constexpr int64_t PATHS = 900;                        // ReSTIR PT
+constexpr int64_t TORCHES = 822;                      // the torches' own memory: made in the trace, before the pair is asked, without a question (EnsureDi)
 constexpr int64_t GI[] = {380, 95};                   // ReSTIR GI at Full and at Half
 constexpr int64_t BOUNCE_NRD[] = {593, 148};          // the Light Bounce's own denoiser
 constexpr int64_t SCENE = 1000;                       // last frame's scene
@@ -26,6 +27,7 @@ constexpr int64_t NEITHER = 1500;                     // free, before all that t
 constexpr int64_t PAIR_ALONE = KEPT + PAIR + GI[0];   // just: at every pixel ReSTIR GI is beside it
 constexpr int64_t BOTH = KEPT + PAIR + PATHS;         // just
 constexpr uint32_t GOES_UNUSED = 120;                 // NRD_RELEASE_FRAMES
+constexpr int TORCHES_KEPT = 600;                     // HISTORY_FRAMES
 constexpr int ANSWER_FRAMES = 8;                      // BOUNCE_PT_ANSWER_FRAMES
 
 using When = std::function<bool(int)>;
@@ -80,6 +82,8 @@ Played Play(const World& world, int late) {
   int paths_again = 0;
   int paths_refusals = 0;
   int unasked = 0;
+  bool torches_kept = false;
+  int torches_used = 0;
   bool scene_kept = world.last_scene;
   int scene_goes = 0;
   for (int trace = 1; trace <= world.traces; ++trace) {
@@ -87,7 +91,8 @@ Played Play(const World& world, int late) {
     const auto bounce_nrd_bytes = [&] { return (bounce_nrd < 0) ? 0 : BOUNCE_NRD[bounce_nrd]; };
     const auto gi_bytes = [&] { return (gi < 0) ? 0 : GI[gi]; };
     const auto room = [&] {
-      return world.free(trace) - (pair ? PAIR : 0) - bounce_nrd_bytes() - gi_bytes() - (paths ? PATHS : 0) - (scene_kept ? SCENE : 0);
+      return world.free(trace) - (pair ? PAIR : 0) - bounce_nrd_bytes() - gi_bytes() - (paths ? PATHS : 0) - (scene_kept ? SCENE : 0)
+             - (torches_kept ? TORCHES : 0);
     };
     const auto pair_to_come = [&] { return pair ? 0 : PAIR - (tw_pair_mutant == 12 ? 0 : bounce_nrd_bytes()); };
 
@@ -139,6 +144,7 @@ Played Play(const World& world, int late) {
       if ((bounce_nrd != 0 && tw_pair_mutant != 10) || tw_pair_mutant == 17) {
         needed += PATHS - gi_bytes();
       }
+      needed += (world.torches && !torches_kept && tw_pair_mutant != 18) ? TORCHES : 0;
       const bool unread = scene_kept && (!world.last_scene_read || tw_pair_mutant == 16) && trace > 4;
       const int64_t now = std::max<int64_t>(room(), 0);
       switch (pair_room.Decide(frame, static_cast<uint64_t>(now), static_cast<uint64_t>(needed), static_cast<uint64_t>(unread ? SCENE : 0))) {
@@ -179,7 +185,10 @@ Played Play(const World& world, int late) {
       }
       return pair;
     };
+    torches_kept = torches_kept && torches_used + TORCHES_KEPT >= trace;
     if (mode && world.torches) {
+      torches_kept = true;
+      torches_used = trace;
       ensure_pair(every_pixel);
     }
     const bool by_pair = mode && every_pixel && ensure_pair(true);
@@ -268,36 +277,38 @@ void Cells() {
       std::snprintf(text.data(), text.size(), "%s: %s", at, what);
       return text.data();
     };
-    Cell(named("room for both"), {.free = Always(BOTH), .full = full}, {.pair_made = 1, .paths_made = 1, .pair_by = 0});
+    Cell(named("room for both"), {.free = Always(BOTH + TORCHES), .full = full}, {.pair_made = 1, .paths_made = 1, .pair_by = 0});
     Cell(named("room for neither"), {.free = Always(NEITHER), .full = full}, {.looks_most = LOOKS_IN_5000, .swings_most = down});
-    Cell(named("room for the pair alone"), {.free = Always(PAIR_ALONE), .full = full}, {.pair_made = 1, .swings_most = down, .pair_by = 0});
+    Cell(named("room for the pair alone"), {.free = Always(PAIR_ALONE + TORCHES), .full = full}, {.pair_made = 1, .swings_most = down, .pair_by = 0});
+    Cell(named("room but for the torches' own memory"), {.free = Always(TORCHES + KEPT + PAIR - 1), .full = full, .traces = 20000},
+         {.looks_most = 11, .swings_most = down});
     Cell(named("room for the pair alone, no torch"), {.free = Always(PAIR_ALONE), .full = full, .torches = false},
          {.pair_made = 1, .swings_most = down, .pair_by = 0});
-    Cell(named("room for both from trace 500 on"), {.free = From(500, BOTH), .full = full},
+    Cell(named("room for both from trace 500 on"), {.free = From(500, BOTH + TORCHES), .full = full},
          {.pair_made = 1, .paths_made = 1, .looks_most = 7, .swings_most = 2 * down, .pair_by = 901});
     Cell(named("the same, no torch"), {.free = From(500, BOTH), .full = full, .torches = false},
          {.pair_made = 1, .paths_made = 1, .looks_most = 7, .swings_most = 2 * down, .pair_by = 901});
-    Cell(named("the same, the frame's number starts again at 0"), {.free = From(500, BOTH), .full = full, .first_frame = UINT32_MAX - 30},
+    Cell(named("the same, the frame's number starts again at 0"), {.free = From(500, BOTH + TORCHES), .full = full, .first_frame = UINT32_MAX - 30},
          {.pair_made = 1, .paths_made = 1, .looks_most = 7, .swings_most = 2 * down, .pair_by = 901});
-    Cell(named("room for both from trace 8,000 on"), {.free = From(8000, BOTH), .full = full, .traces = 20000},
+    Cell(named("room for both from trace 8,000 on"), {.free = From(8000, BOTH + TORCHES), .full = full, .traces = 20000},
          {.pair_made = 1, .paths_made = 1, .looks_most = 11, .swings_most = 2 * down, .pair_by = 11461});
-    Cell(named("room for both from trace 490 on, a new scene at 500"), {.free = From(490, BOTH), .full = full, .new_scene_at = 500},
+    Cell(named("room for both from trace 490 on, a new scene at 500"), {.free = From(490, BOTH + TORCHES), .full = full, .new_scene_at = 500},
          {.pair_made = 1, .paths_made = 1, .looks_most = 6, .swings_most = 2 * down, .pair_by = 500});
-    Cell(named("last frame's scene stands in the way, unread"), {.free = Always(BOTH), .full = full, .last_scene = true},
+    Cell(named("last frame's scene stands in the way, unread"), {.free = Always(BOTH + TORCHES), .full = full, .last_scene = true},
          {.pair_made = 1, .paths_made = 1, .looks_most = 4, .swings_most = 2 * down, .pair_by = 65});
-    Cell(named("it is read in every trace"), {.free = Always(BOTH), .full = full, .last_scene = true, .last_scene_read = true},
+    Cell(named("it is read in every trace"), {.free = Always(BOTH + TORCHES), .full = full, .last_scene = true, .last_scene_read = true},
          {.looks_most = LOOKS_IN_5000, .swings_most = down});
     // Its first no is the first again: refused in trace 2,300 it is looked for after 60 frames, whatever was before it was made.
     Cell(named("the mode off and on again"),
-         {.free = [](int trace) { return ((trace >= 500 && trace < 2150) || trace >= 2310) ? BOTH : NEITHER; },
+         {.free = [](int trace) { return ((trace >= 500 && trace < 2150) || trace >= 2310) ? BOTH + TORCHES : NEITHER; },
           .full = full,
           .asked = [](int trace) { return trace < 2000 || trace >= 2300; }},
          {.pair_made = 2, .paths_made = 2, .looks_most = 10, .swings_most = 6 * down, .pair_by = 2360});
   }
   // At every pixel the pair may come alone, as in a first frame; below that not: it would go again.
-  Cell("Full: room for the pair alone from trace 500 on", {.free = From(500, PAIR_ALONE)}, {.pair_made = 1, .looks_most = 7, .pair_by = 901});
+  Cell("Full: room for the pair alone from trace 500 on", {.free = From(500, PAIR_ALONE + TORCHES)}, {.pair_made = 1, .looks_most = 7, .pair_by = 901});
   for (const bool torches : {true, false}) {
-    Cell((torches ? "Half: room for the pair alone from trace 500 on" : "Half: the same, no torch"), {.free = From(500, PAIR_ALONE), .full = false, .torches = torches},
+    Cell((torches ? "Half: room for the pair alone from trace 500 on" : "Half: the same, no torch"), {.free = From(500, PAIR_ALONE + (torches ? TORCHES : 0)), .full = false, .torches = torches},
          {.looks_most = LOOKS_IN_5000, .swings_most = 1});
   }
 }
@@ -326,6 +337,7 @@ int main() {
       {15, "WIRING: a new scene does not ask again"},
       {16, "WIRING: a scene that is read counts as free"},
       {17, "WIRING: at every pixel the look asks for both too"},
+      {18, "WIRING: the look does not count the torches' own memory"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_pair_mutant = number;

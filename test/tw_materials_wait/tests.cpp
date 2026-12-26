@@ -25,6 +25,7 @@ constexpr int64_t FLOOR = 512 - KEPT;
 constexpr std::array<int64_t, 3> GROUND = {3328, 832, 208};  // 4096, 2048, 1024 texels a side
 constexpr int64_t ASKED = MATERIALS + HEAP + GROUND.back();  // FirstMaterialBytes with nothing captured yet
 constexpr int64_t OPENED = 5 * HEAP;                         // rt_d3d12.hpp FIRST_POOL_HEAPS: there before anything is asked
+constexpr int64_t TORCHES = 822;                             // RTXDI's memory at 4K, which nobody asks for room (rt_d3d12.hpp EnsureDi)
 constexpr int NEVER = TRACES + 1;
 
 using When = std::function<bool(int)>;
@@ -33,6 +34,8 @@ const When NOT_EVER = [](int) { return false; };
 
 struct World {
   int64_t free = 0;
+  int more_at = NEVER;  // from this trace on `more` beside it: another program goes
+  int64_t more = 0;
   int64_t paths = 0;  // ReSTIR PT's memory
   int64_t gi = 0;     // what ReSTIR GI holds in its place, beside `free`
   When asked = ALWAYS;        // the trace asks the whole mode (RT_DI_UNIFIED)
@@ -44,6 +47,7 @@ struct World {
   int failed_at = NEVER;      // they could not be made
   int new_set_at = 0;         // a new set: ReSTIR PT's memory goes
   int brings_after = 0;       // traces after its return in which the add-on has no surface yet
+  bool torches = false;       // by night: some are sent, and the whole mode takes their memory in its first trace
   bool ground = false;        // a battle: the levels come behind the first materials
   int64_t corners = 0;        // the corners' values that come over `growing` traces; the rays' own pools grow by 3 for 8 of theirs (36 and 96 bytes)
   int growing = 1;
@@ -80,6 +84,7 @@ Played Play(const World& world, int late) {
   int pt_unasked = 0;
   bool pt_alone = false;
   int64_t gi = world.gi;
+  bool torches = false;
   // What came behind the first materials.
   int64_t ground = 0;
   int64_t textures = 0;
@@ -88,8 +93,10 @@ Played Play(const World& world, int late) {
   bool heap_coming = false;
   int64_t grown = 0;  // the corners' steps of 2 MB so far, and the rays' own
   int64_t rays_grown = 0;
+  int trace = 0;
   const auto left = [&] {
-    return world.free - (played.paths ? world.paths - world.gi : 0) - (played.materials ? MATERIALS + ground + textures : 0) - (heaps * HEAP);
+    return world.free + (trace >= world.more_at ? world.more : 0) - (torches ? TORCHES : 0) - (played.paths ? world.paths - world.gi : 0)
+           - (played.materials ? MATERIALS + ground + textures : 0) - (heaps * HEAP);
   };
   // MapPools: the heaps that `bytes` lack at once, then one ahead while less than one is free.
   const auto heaps_for = [&](int64_t bytes) { return (std::max<int64_t>(bytes - pool_free - (heap_coming ? HEAP : 0), 0) + HEAP - 1) / HEAP; };
@@ -107,7 +114,7 @@ Played Play(const World& world, int late) {
       ++heaps;
     }
   };
-  for (int trace = 1; trace <= TRACES; ++trace) {
+  for (trace = 1; trace <= TRACES; ++trace) {
     // The add-on: rt_core.hpp Update, rt_material_table.hpp Begin.
     const bool refuses = told[told.size() - static_cast<size_t>(late)];
     const bool fresh = !on && !refuses;
@@ -139,6 +146,9 @@ Played Play(const World& world, int late) {
     if (world.row && (on || (wait.Waits() && tw_wait_mutant != 11)) && !refused
         && wait.PathsCome({.made = played.paths, .never = never, .refused = pt_refused, .wants_room = pt_wants_room})) {
       paths_room = world.paths - std::min((tw_wait_mutant == 12 ? 0 : gi), world.paths);
+      if (world.torches && !torches && (asked || (world.expected(trace) && !pt_alone)) && tw_wait_mutant != 28) {
+        paths_room += TORCHES;
+      }
     }
     // The textures' budget (Budget), and the ground's size from it (GroundSize): a trace behind the first materials, once a scene.
     int64_t half = (std::max<int64_t>(left() + KEPT - (paths_room != 0 ? paths_room + KEPT : 0), 0) + ground + textures) / 2;
@@ -186,6 +196,7 @@ Played Play(const World& world, int late) {
         grown = steps;
       }
     }
+    torches = torches || (world.torches && asked);
     if (played.materials) {
       played.lowest = std::min(played.lowest, left());
     }
@@ -256,7 +267,7 @@ void Cell(const char* what, const World& world, const Want& want) {
 // "ReSTIR PT gets its memory wherever it gets it without the materials": cards with 100 to 7,000 MB beside it in a battle's first trace, its sizes
 // at 1440p Quality, 4K Performance and 4K Quality (N MB), its pipelines 30 and 3,000 traces away, few and many corners and textures behind them.
 // The steps of 50 MB are finer than a heap: the losses of fault 27 stand in bands of 50 to 75.
-void Takers() {
+void Takers(bool torches) {
   int rows = 0;
   int alone = 0;
   int both = 0;
@@ -268,8 +279,8 @@ void Takers() {
       for (const int64_t corners : {100, 250, 768}) {
         for (const int64_t textures : {300, 4000}) {
           for (int64_t extra = 100; extra <= 7000; extra += (extra < 2500 ? 50 : 500)) {
-            const int64_t free = paths + extra;
-            World world = {.free = free, .paths = paths, .made_at = made_at, .ground = true, .corners = corners, .growing = 2000, .textures = textures,
+            const int64_t free = paths + extra + (torches ? TORCHES : 0);
+            World world = {.free = free, .paths = paths, .made_at = made_at, .torches = torches, .ground = true, .corners = corners, .growing = 2000, .textures = textures,
                            .textures_most = (free < 3000 ? 1024 : 3072)};
             world.row = false;
             const bool wanted = Play(world, 1).paths;
@@ -294,9 +305,9 @@ void Takers() {
   const bool right = lost == 0 && again == 0 && left_out == 0;
   failures += (right ? 0 : 1);
   if (!right || tw_wait_mutant == 0) {
-    std::printf("  other takers behind the first trace, %d rows: ReSTIR PT runs in %d without the materials and is lost in %d of them (want 0); both run in %d; "
+    std::printf("  other takers behind the first trace%s, %d rows: ReSTIR PT runs in %d without the materials and is lost in %d of them (want 0); both run in %d; "
                 "the materials refused in %d with room for all of it (want 0); captured more than once in %d (want 0): %s\n",
-                rows, alone, lost, both, left_out, again, (right ? "right" : "WRONG"));
+                (torches ? ", by night" : ""), rows, alone, lost, both, left_out, again, (right ? "right" : "WRONG"));
   }
 }
 
@@ -360,7 +371,21 @@ void Cells() {
   Cell("the ground's levels and the textures while its pipelines are made",
        {.free = 5000, .paths = 809, .made_at = 3000, .ground = true, .textures = 4000},
        {.materials = true, .paths = true, .waited_most = 0, .held_least = 1865, .held_most = 2065});
-  Takers();
+  // By night the torches' memory comes behind the decision, unasked: room for all but that is room for ReSTIR PT alone.
+  constexpr int64_t ALL_BUT_TORCHES = ASKED + SMALL + TORCHES - 10;
+  Cell("by night, room for all but the torches' memory", {.free = ALL_BUT_TORCHES, .paths = SMALL, .made_at = 40, .torches = true}, {.materials = false, .paths = true});
+  Cell("the same, Ray Reconstruction answers from the second trace on",
+       {.free = ALL_BUT_TORCHES, .paths = SMALL, .asked = FROM_SECOND, .expected = FIRST, .made_at = 40, .torches = true}, {.materials = false, .paths = true});
+  Cell("by night, room for all three", {.free = ALL_BUT_TORCHES + 10, .paths = SMALL, .torches = true}, BOTH);
+  // A wait that ends because there is room for both leaves ReSTIR PT its room on: the first trace of the Light Bounce alone counts the torches'
+  // memory, which never comes there; or another program goes.
+  Cell("by night, the Light Bounce alone",
+       {.free = ASKED + SMALL + 700, .paths = SMALL, .asked = NOT_EVER, .expected = ALWAYS, .alone = ALWAYS, .made_at = 500, .torches = true, .textures = 4000},
+       {.materials = true, .paths = true, .captured_most = 1, .waited_most = 1});
+  Cell("room for both comes in the wait", {.free = ROOM_FOR_ONE, .more_at = 100, .more = 900, .paths = SMALL, .made_at = 500, .textures = 4000},
+       {.materials = true, .paths = true, .captured_most = 1, .materials_by = 101});
+  Takers(false);
+  Takers(true);
 }
 
 }  // namespace
@@ -392,6 +417,8 @@ int main() {
       {25, "WIRING: no refusal where the wait ends"},
       {26, "more of them asked for without ReSTIR PT's room"},
       {27, "tiles of a heap that the rays' own pools began are not asked for while ReSTIR PT's room is to come"},
+      {28, "WIRING: the torches' memory is not counted"},
+      {29, "no room is left for ReSTIR PT any more after a wait that room for both has ended"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_wait_mutant = number;

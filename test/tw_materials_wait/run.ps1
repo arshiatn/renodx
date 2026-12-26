@@ -7,10 +7,11 @@ $header = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\src\games\twatt
 $faults = @(
   @{ N = 1; Anchor = 'over_ = over_ || (waits_ && !short_of_room);'; Edit = 'over_ = tw_wait_mutant != 1 && (over_ || (waits_ && !short_of_room));' },
   @{ N = 2; Anchor = 'away_ = ((!PathsAsked() || on_its_way) ? 0u : away_ + 1);'; Edit = 'away_ = ((!PathsAsked() || on_its_way || tw_wait_mutant == 2) ? 0u : away_ + 1);' },
-  @{ N = 3; Anchor = '(!looked_ || (paths.refused && paths.wants_room))'; Edit = '(!looked_ || (paths.refused && (paths.wants_room || tw_wait_mutant == 3)))' },
+  @{ N = 3; Anchor = 'paths.wants_room)'; Edit = '(paths.wants_room || tw_wait_mutant == 3))' },
   @{ N = 4; Anchor = 'return unasked_ < 2; }'; Edit = 'return unasked_ < (tw_wait_mutant == 4 ? 1u : 2u); }' },
   @{ N = 5; Anchor = '&& !paths.never &&'; Edit = '&& (!paths.never || tw_wait_mutant == 5) &&' },
-  @{ N = 6; Anchor = 'return !over_ && PathsAsked()'; Edit = 'return (!over_ || tw_wait_mutant == 6) && PathsAsked()' }
+  @{ N = 6; Anchor = '(!over_ && paths.refused'; Edit = '((!over_ || tw_wait_mutant == 6) && paths.refused' },
+  @{ N = 29; Anchor = 'return PathsAsked() && away_ < PT_AWAY'; Edit = 'return (!over_ || tw_wait_mutant != 29) && PathsAsked() && away_ < PT_AWAY' }
 )
 foreach ($fault in $faults) {
   $count = ([regex]::Matches($header, [regex]::Escape($fault.Anchor))).Count
