@@ -10,7 +10,7 @@
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 300, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6, [string]$Other = '')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
-$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'dark', 'lights', 'level', 'leaf', 'water', 'haze', 'odd'
+$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'dark', 'lights', 'level', 'leaf', 'water', 'water_smoke', 'haze', 'smoke', 'odd'
 $Parts = if ($Parts) { Get-PartNames $Parts $every } else { $every }
 $Parts = @($Parts | ForEach-Object { $_; if ($_ -eq 'shine') { 'shine_large' } })
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -27,11 +27,29 @@ if (-not $NoBuild) {
     New-Item -ItemType Directory -Force -Path (Join-Path $Out 'D3D12') | Out-Null
     Copy-Item -Path "$Agility\*.dll" -Destination (Join-Path $Out 'D3D12') -Force
   }
+  # The words the helper gives the water's pass, by its own lines (water.hpp): their struct, the bits they name and the block that fills them;
+  # the line of the smoke left out where a planted fault says so.
+  $helper = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\dlaa_helper\rt_d3d12.hpp')).Replace("`r`n", "`n")
+  function Get-HelperText([string]$first, [string]$last) {
+    $at = $helper.IndexOf($first, [StringComparison]::Ordinal)
+    if ($at -lt 0 -or $helper.IndexOf($first, $at + 1, [StringComparison]::Ordinal) -ge 0) { throw "rt_d3d12.hpp: not found once: $first" }
+    $end = $helper.IndexOf($last, $at, [StringComparison]::Ordinal)
+    if ($end -lt 0) { throw "rt_d3d12.hpp: no end of $first" }
+    $helper.Substring($at, $end - $at + $last.Length)
+  }
+  $bits = 'PATH_REFLECT_FOG', 'PATH_LOCAL_LIGHTS', 'LIGHTS_IN_PATHS', 'LIGHTS_REGIR' | ForEach-Object { Get-HelperText "static constexpr uint32_t $_ = " ';' }
+  $words = (Get-HelperText 'PathConstants water_words = pt_words_;' 'std::memcpy(slot.paths_data + PATHS_BYTES, &water_words').Replace('std::memcpy(slot.paths_data + PATHS_BYTES, &water_words', '')
+  $smoke = 'water_words.smoke_store = constants.smoke_store;'
+  if (([regex]::Matches($words, [regex]::Escape($smoke))).Count -ne 1) { throw "rt_d3d12.hpp, the water's words: not found once: $smoke" }
+  $header = "#pragma once`n#include <array>`n#include <cstdint>`nnamespace tw_rt_pt::host {`n$($bits -join "`n")`n$(Get-HelperText 'struct PathConstants {' "`n  };")`n" +
+            "inline PathConstants WaterWords(const PathConstants& pt_words_, const PathConstants& constants, bool torches, bool torch_light, bool regir, bool smoke_left_out) {`n" +
+            "$($words.Replace($smoke, "if (!smoke_left_out) $smoke"))`nreturn water_words;`n}`n}  // namespace tw_rt_pt::host`n"
+  [IO.File]::WriteAllText((Join-Path $Out 'helper_water_words.hpp'), $header, (New-Object System.Text.UTF8Encoding $false))
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   foreach ($program in @(@('rt_pt', @()), @('rt_pt_control', @('/DCONTROL_PT_PARAMS_NONRR')), @('rt_pt_odd', @('/DPICTURE_ODD')), @('rt_pt_large', @('/DPICTURE_LARGE')))) {
     & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS @($program[1]) `
-      -Wno-invalid-offsetof "-imsvc$Rtxdi\Include" "$PSScriptRoot\tests.cpp" "$Rtxdi\Source\ReSTIRPT.cpp" "$Rtxdi\Source\RtxdiUtils.cpp" `
+      -Wno-invalid-offsetof "-imsvc$Rtxdi\Include" /I $Out "$PSScriptRoot\tests.cpp" "$Rtxdi\Source\ReSTIRPT.cpp" "$Rtxdi\Source\RtxdiUtils.cpp" `
       "/Fe:$($program[0]).exe" /link d3d12.lib dxgi.lib dxguid.lib
     if ($LASTEXITCODE -ne 0) { throw "ReSTIR PT module test compile failed ($($program[0]))" }
   }

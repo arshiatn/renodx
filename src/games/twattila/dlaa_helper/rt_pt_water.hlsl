@@ -13,6 +13,11 @@
 // contains source code provided by NVIDIA Corporation.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/GenerateInitialSamples.hlsl:26-83.
 // Nothing of it is stored for another frame or pixel, and own_sky stays the surface's below.
+// The smoke and the fires on the mirrored ray dim what it shows and add their light, as in the reflections' own rays.
+
+// The smoke on the mirrored ray (rt_smoke_rays.hlsli SmokeAlong). Never SMOKE_LIT_BOUNCE: nothing is kept here, each card gets its own fog.
+#define SMOKE_READ
+#define SMOKE_LIT
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/InitialSampling.hlsli"
 
@@ -67,6 +72,23 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // The haze's own light on the path's parts; the path dimmed the rest itself (rt_rtxdi_pt_bridge.hlsli RAB_PathTrace): no fog here again.
   if ((path_flags & PATH_REFLECT_FOG) != 0u) light += user_data.haze_shine;
 #endif
+#if defined(MUTANT_WATER_NO_SMOKE)
+#define steady light  // tests only
+#else
+  // The light without the smoke's own: all that the mirrored sky's guide may hold of it (below).
+  float3 steady = light;
+  // The smoke and the fires before what it mirrors, the sky too: over the light and the haze, as in the reflections' own rays (rt_path.hlsli
+  // ReflectPixel). The hit's distance stays the solid's. No ray left (first_distance 0): no smoke.
+  // src: spec:dxvk-remix@a437ee8:src/dxvk/shaders/rtx/algorithm/geometry_resolver.slangh:3202-3234, :3360-3364, :3413.
+  if ((smoke_store & SMOKE_STORE_BOXES) != 0u && user_data.first_distance > 0.f) {
+    const float3 direction = reflect(-surface.view_direction, surface.normal);
+    float3 smoke_light = 0.f;
+    const float smoke = SmokeAlong(surface.origin, direction, min(user_data.first_distance, 1.0e4f) * 1.001f,
+                                   surface.origin - direction * positions[pixel].w, smoke_light, 1.f);
+    steady = light * smoke;
+    light = steady + select(isfinite(smoke_light), smoke_light, 0.f);
+  }
+#endif
   // The share 1: the game's second blur multiplies the water's own, with NVIDIA's material too.
   reflection[pixel] = StoredHalf(float4(light, 1.f));
   specular_hit_distance[pixel] = user_data.first_distance;
@@ -79,7 +101,10 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // sky brings its weight without colours (:415-437), and is light without noise, RTXPT's stable radiance (PathTracer.hlsli:141-142): the
   // light the picture gets from it, the way's share on it, squeezed below 1 by its brightest channel (Shaders/PathTracer/Utils/
   // Utils.hlsli:97-102 ReinhardMax) and its root taken, goes along for the matte colour (:348-357), with a mark in the motion's y.
-  // No exposure, as there.
+  // No exposure, as there. The smoke before that sky dims it here; the smoke's own light stays out: it is read with RTX Remix's random move
+  // (rt_smoke_lit.hlsli SmokeShares) from a store of random rays, so it is noisy radiance, which joins the colour alone (:433), and a guide
+  // with noise in it makes Ray Reconstruction grainy (its guide 3.5). RTX Remix lays no particle's light into a guide either:
+  // src: spec:dxvk-remix@a437ee8:src/dxvk/shaders/rtx/pass/ray_reconstruction/prepare_ray_reconstruction.comp.slang:251-303.
   const float n_dot_v = dot(PixelNormal(pixel, positions[pixel]), surface.view_direction);
   const float3 share = WaterShare(f0, n_dot_v);
 #if defined(MUTANT_WATER_SKY_COLOURED)
@@ -96,9 +121,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #endif
   if (sky) {
 #if defined(MUTANT_WATER_SKY_WHOLE)
-    const float3 stable = light;  // tests only: the way's share left out
+    const float3 stable = steady;  // tests only: the way's share left out
 #else
-    const float3 stable = share * light;
+    const float3 stable = share * steady;
 #endif
     const uint3 colour = uint3(sqrt(stable / (max(stable.r, max(stable.g, stable.b)) + 1.f)) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
     user_data.psr.albedo = colour.r | (colour.g << 11) | (colour.b << 22);

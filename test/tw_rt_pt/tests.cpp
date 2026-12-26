@@ -1057,7 +1057,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "lights", "level", "leaf", "water", "haze"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "lights", "level", "leaf", "water", "water_smoke", "haze", "smoke"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1096,8 +1096,11 @@ int main(int argc, char** argv) {
       if (wanted("lights")) LightsTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("level")) LightsTest(&gpu, argv[1], argv[3]).RunLevel((argc > 5) ? argv[5] : "");
       if (wanted("leaf")) LeafTest(&gpu, argv[1], argv[3]).Run();
-      if (wanted("water")) WaterTest(&gpu, argv[1], argv[3]).Run();
+      for (const bool smoke : {false, true}) {
+        if (wanted(smoke ? "water_smoke" : "water")) WaterTest(&gpu, argv[1], argv[3]).Run(smoke);
+      }
       if (wanted("haze")) ShineTest(&gpu, argv[1], argv[3], 0).RunHaze();
+      if (wanted("smoke")) ShineTest(&gpu, argv[1], argv[3], 0).RunSmoke();
       for (const std::string scene : {"holes", "nearing"}) {
         if (wanted(scene)) {
           Picture picture(&gpu, argv[1], argv[3]);

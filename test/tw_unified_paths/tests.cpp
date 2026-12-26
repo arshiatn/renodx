@@ -63,6 +63,14 @@
 //    where it may run now: a new scene, another quality, room again, running after all.
 // T27 (Attila 64) The denoiser and the row changed in a running battle: 12 frames later each state's words are those of a battle that began
 //    in it, and no frame asks the helper for ReSTIR PT where the settings do not.
+// T28 (Attila 64) Shine, mirrors and water in the mode's paths (R-2060), frame after frame through both requests: the bounce asks for them
+//    only behind a frame whose reflections were whole, with the two bits the helper wants, that frame's cube and the material of the row;
+//    their haze only with that frame's fog and a cube of the same side, copied again; Ray Reconstruction starts again once at the row's change;
+//    the water's rows, the samples and its guide are the paths' then, the saved ones stay.
+// T29 (Attila 64) That row and the ones it takes over on the page.
+// T31 Every form of the Light Bounce's paths and the reflections' rays ask for the smoke, ReSTIR PT running or not, from their first frame on:
+//    over the helper's own lines (run.ps1 cuts them out of rt_d3d12.hpp). The light without rays asks for none.
+// T32 Each of ReSTIR PT's kernels that build.ps1 says traces has its build for a scene with micromaps in the helper's list, the others none.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -77,12 +85,15 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -168,6 +179,7 @@ struct Words {
   uint32_t list = 0;         // the whole list's length
   uint32_t list_flags = 0;
   uint32_t cube = 0;         // the sky's cube, texels across
+  uint32_t cube_count = 0;   // its copies until then
   float range = 0.f;
   float ambient_range = 0.f;
   bool operator==(const Words&) const = default;
@@ -456,7 +468,7 @@ static bool Rows(Scene* /*scene*/) {
     EXPECT(!want.far_water && want.reflection_reuse == (!whole && reuse == 1.f) && want.reflection_own == (!whole && reuse == 2.f));
     want.far_water = whole;
     EXPECT(with(1.f) == want);
-    want.flat_water = true;  // Flatter Waves: the same request, another build of the water
+    want.flat_water = whole;  // Flatter Waves: the same request, another build of the water
     EXPECT(with(2.f) == want);
     sliders.unified = 1.f;
     EXPECT(with(1.f) == with(0.f) && with(2.f) == with(0.f) && with(1.f).reflection_own == (!whole && reuse != 0.f));
@@ -1445,6 +1457,7 @@ static bool RayRegeneration(Scene* scene) {
   bridge_api::gpu_vendor.store(twattila::ray_regeneration::AMD_VENDOR);
   Present(scene);
   bridge_api::gpu_vendor.store(0);
+  renodx::utils::settings::settings = &Page().settings;
   EXPECT(twattila::ray_regeneration::row->key == twattila::ray_regeneration::KEY && rows.rays.denoiser_fsr == 2.f);
   return true;
 }
@@ -1520,37 +1533,63 @@ static bool PathTorches(Scene* scene) {
 }
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
-static bool WholeReflections(Scene* scene) {
-  auto* device = scene->device.Get();
-  auto& bridge = bridge_api::bridge;
-  auto& host = core::internal::host;
-  constexpr UINT SIDE = 64;
-  bridge.rt_reflection = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT);
-  bridge.specular_f0 = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM);
-  const auto faces = [&](UINT side, UINT flags, UINT bind) {
-    const D3D11_TEXTURE2D_DESC desc = {side, side, 1, 6, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, bind, 0, flags};
-    ComPtr<ID3D11Texture2D> made;
-    device->CreateTexture2D(&desc, nullptr, &made);
-    return made;
-  };
-  bridge.rt_environment = {.texture = faces(bridge_api::RT_ENVIRONMENT_SIZE, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)};
-  const ComPtr<ID3D11Texture2D> cube_texture = faces(SIDE, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
+// What a frame's whole reflections need, while this lives: the bridge's textures, the reflection pass's cube and depth, the host's part.
+struct WholeStage {
+  static constexpr UINT SIDE = 64;
   ComPtr<ID3D11ShaderResourceView> cube;
-  // The pass's depth as the game has it (a view can read it), and one in a format the water's rays do not take.
-  const D3D11_TEXTURE2D_DESC depth_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32_TYPELESS, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-  const D3D11_SHADER_RESOURCE_VIEW_DESC depth_view = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
-  ComPtr<ID3D11Texture2D> depth_texture;
-  ComPtr<ID3D11ShaderResourceView> depth;
-  EXPECT(bridge.rt_reflection.srv && bridge.specular_f0.srv && bridge.rt_environment.texture && cube_texture);
-  EXPECT(SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav)));
-  EXPECT(SUCCEEDED(device->CreateShaderResourceView(cube_texture.Get(), nullptr, &cube)));
-  EXPECT(SUCCEEDED(device->CreateTexture2D(&depth_desc, nullptr, &depth_texture)) && SUCCEEDED(device->CreateShaderResourceView(depth_texture.Get(), &depth_view, &depth)));
+  ComPtr<ID3D11ShaderResourceView> depth;  // as the game has it: a view can read it
+  bool ready = false;
 
-  const auto host_before = host;
-  host.environment_copy = __rt_environment_copy;
-  host.whole_blurs = [](ID3D11DeviceContext*) { return true; };
-  host.guides_written = [] { return true; };
-  host.rewrite_guides = [](ID3D11DeviceContext*) {};
+  explicit WholeStage(Scene* scene) : host_before_(core::internal::host) {
+    auto* device = scene->device.Get();
+    auto& bridge = bridge_api::bridge;
+    auto& host = core::internal::host;
+    bridge.rt_reflection = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    bridge.specular_f0 = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM);
+    const auto faces = [&](UINT side, UINT flags, UINT bind) {
+      const D3D11_TEXTURE2D_DESC desc = {side, side, 1, 6, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, bind, 0, flags};
+      ComPtr<ID3D11Texture2D> made;
+      device->CreateTexture2D(&desc, nullptr, &made);
+      return made;
+    };
+    bridge.rt_environment = {.texture = faces(bridge_api::RT_ENVIRONMENT_SIZE, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)};
+    const ComPtr<ID3D11Texture2D> cube_texture = faces(SIDE, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
+    const D3D11_TEXTURE2D_DESC depth_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32_TYPELESS, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D11_SHADER_RESOURCE_VIEW_DESC depth_view = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+    ComPtr<ID3D11Texture2D> depth_texture;
+    ready = bridge.rt_reflection.srv && bridge.specular_f0.srv && bridge.rt_environment.texture && cube_texture
+            && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav))
+            && SUCCEEDED(device->CreateShaderResourceView(cube_texture.Get(), nullptr, &cube))
+            && SUCCEEDED(device->CreateTexture2D(&depth_desc, nullptr, &depth_texture))
+            && SUCCEEDED(device->CreateShaderResourceView(depth_texture.Get(), &depth_view, &depth));
+    host.environment_copy = __rt_environment_copy;
+    host.whole_blurs = [](ID3D11DeviceContext*) { return true; };
+    host.guides_written = [] { return true; };
+    host.rewrite_guides = [](ID3D11DeviceContext*) {};
+  }
+  WholeStage(const WholeStage&) = delete;
+  WholeStage& operator=(const WholeStage&) = delete;
+  ~WholeStage() {
+    refused_kind.store(0);
+    bridge_api::bridge.shared->rt_nrd_off &= ~bridge_api::RT_NRD_OFF_REFLECT_WHOLE;
+    core::internal::whole_ready.store(false);
+    bridge_api::bridge.rt_reflection = {};
+    bridge_api::bridge.specular_f0 = {};
+    bridge_api::bridge.rt_environment = {};
+    core::internal::host = host_before_;
+  }
+
+ private:
+  core::Host host_before_;
+};
+
+static bool WholeReflections(Scene* scene) {
+  auto& bridge = bridge_api::bridge;
+  constexpr UINT SIDE = WholeStage::SIDE;
+  const WholeStage stage(scene);
+  const auto& cube = stage.cube;
+  const auto& depth = stage.depth;
+  EXPECT(stage.ready);
   twattila::feature_settings::AaSliders aa_sliders;
   aa_sliders.method = 5.f;
   aa_sliders.ray_reconstruction = 1.f;
@@ -1649,18 +1688,227 @@ static bool WholeReflections(Scene* scene) {
     EXPECT(asks(0u));
     return true;
   };
-  const bool passed = passes();
-  refused_kind.store(0);
-  bridge.shared->rt_nrd_off &= ~bridge_api::RT_NRD_OFF_REFLECT_WHOLE;
+  return passes();
+}
+
+static bool ShineInPaths(Scene* scene) {
+  constexpr UINT SIDE = WholeStage::SIDE;
+  constexpr uint32_t ASKED = bridge_api::RT_REFLECTION_UNIFIED | bridge_api::RT_REFLECTION_LOBE_GUIDE;  // the helper's two (rt_d3d12.hpp lobes_sent)
+  static constexpr std::array<uint8_t, 1> ANY_NUMBERS = {};
+  auto& bridge = bridge_api::bridge;
+  auto& runtime = core::internal::runtime;
+  const WholeStage stage(scene);
+  EXPECT(stage.ready);
+  core::internal::host.lobe_roughness_guide = true;
+  core::internal::host.fog_numbers = ANY_NUMBERS;
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  aa_sliders.ray_reconstruction = 1.f;
+  core::Sliders sliders;
+  sliders.sun_shadows = 1.f;
+  sliders.light_bounce = 2.f;
+  sliders.unified = 1.f;
+  sliders.reflections = 1.f;
+  sliders.water_reflections = 1.f;
+  sliders.reflection_samples = 4.f;
+  sliders.water_steady = 1.f;
+  sliders.water_soft = 1.f;
+  sliders.reflection_graze = 1.f;
+  const auto last = [&](auto&& change) {
+    const std::unique_lock lock(runtime.mutex);
+    change();
+  };
+
+  struct In {
+    bool cube = true;            // the reflection pass has one
+    bool pass = true;            // that pass runs: the game's Screen Space Reflections on
+    bool reconstructing = true;  // Ray Reconstruction answers
+    uint32_t refuse = 0;         // the request the helper refuses
+    std::function<void()> before_bounce;
+  };
+  struct Out {
+    std::optional<Words> bounce;
+    std::optional<Words> reflect;
+    bool reset = false;  // the picture's history thrown away
+  };
+  const auto frame = [&](const In& in) {
+    scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    aa::Settings guides;
+    guides.ray_reconstruction = aa_sliders.ray_reconstruction != 0.f;
+    core::Configure(scene->settings, &guides);
+    if (!in.reconstructing) bridge.reconstructing = false;
+    bridge.reset_next = {};
+    Present(scene);
+    Out out = {.reset = bridge.reset_next[bridge_api::EVALUATE]};
+    bridge.reconstructing = in.reconstructing;
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    last([&] { runtime.sun_frame = runtime.frame; });
+    refused_kind.store(in.refuse);
+    if (in.before_bounce) in.before_bounce();
+    bridge.shared->rt_reflection_flags = 0;  // TraceBounce keeps the guide's bit of the request before it: the words are this one's own
+    bool held = true;
+    core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), true, &held);
+    core::internal::host.guides_written = [] { return true; };
+    core::internal::host.lobe_roughness_guide = true;
+    if (in.pass) core::Reflections(scene->context.Get(), stage.depth.Get(), nullptr, in.cube ? stage.cube.Get() : nullptr);
+    refused_kind.store(0);
+    bridge.reconstructing = true;
+    bridge.normals_bent = false;
+    out.bounce = Asked(2);
+    out.reflect = Asked(3);
+    return out;
+  };
+  // Three frames on: the first cube, the first whole reflections, the first shine behind them.
+  const auto steady = [&] {
+    frame({});
+    frame({});
+    return frame({});
+  };
+  const auto asks = [&](const Out& out, uint32_t reflections = ASKED | bridge_api::RT_REFLECTION_MATERIAL) {
+    return out.bounce && out.bounce->reflections == reflections && out.bounce->cube == SIDE && (out.bounce->restir & bridge_api::RT_RESTIR_UNIFIED) != 0u;
+  };
+  const auto asks_none = [](const Out& out) {
+    return out.bounce && out.bounce->reflections == 0u && out.bounce->cube == 0u && out.bounce->cube_count == 0u
+           && (out.bounce->paths & bridge_api::RT_REFLECTIONS_FOG) == 0u;
+  };
+  const auto hazy = [](const Out& out) { return (out.bounce->paths & bridge_api::RT_REFLECTIONS_FOG) != 0u; };
+
   core::internal::whole_ready.store(false);
-  bridge.rt_reflection = {};
-  bridge.specular_f0 = {};
-  bridge.rt_environment = {};
-  host = host_before;
+  EXPECT(asks_none(frame({})));  // no cube before it
+  const Out first_whole = frame({});
+  EXPECT(asks_none(first_whole) && first_whole.reflect && (first_whole.reflect->reflections & bridge_api::RT_REFLECTION_WHOLE) != 0u);
+  const Out first = frame({});
+  EXPECT(asks(first) && first.bounce->cube_count == first_whole.reflect->cube_count && !hazy(first));
+  EXPECT(first.reflect && (first.reflect->reflections & bridge_api::RT_REFLECTION_WHOLE) != 0u && first.reflect->cube_count == first.bounce->cube_count + 1);
+  // The settings of the shared paths, and what the player saved.
+  const core::Settings& shared = scene->settings;
+  EXPECT(shared.reflections_unified && !shared.water_steady && !shared.water_soft && !shared.reflection_graze && shared.reflection_samples == 1u);
+  EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) != 0u);
+  // Shine on Rough Surfaces: Game's Look.
+  sliders.reflection_material = 1.f;
+  EXPECT(asks(frame({}), ASKED));
+  sliders.reflection_material = 0.f;
+  EXPECT(asks(frame({})));
+  // A frame without a cube: its own bounce still stands behind a whole one, the next two do not.
+  EXPECT(asks(frame({.cube = false})));
+  EXPECT(asks_none(frame({})) && asks_none(frame({})) && asks(frame({})));
+  // The helper refuses the reflections: the picture had the game's.
+  EXPECT(asks(frame({.refuse = 3})));
+  EXPECT(asks_none(frame({})) && asks(frame({})));
+  // No reflection pass in a frame: nobody would show the shine.
+  EXPECT(asks(frame({.pass = false})));
+  EXPECT(asks_none(frame({})) && asks_none(frame({})) && asks(frame({})));
+  // Without the F0, the guides, or the guide in the lobe's unit.
+  const bridge_api::Texture f0 = std::exchange(bridge.specular_f0, {});
+  const bool without_f0 = asks_none(frame({}));
+  bridge.specular_f0 = f0;
+  EXPECT(without_f0 && asks(steady()));
+  EXPECT(asks_none(frame({.before_bounce = [] { core::internal::host.guides_written = [] { return false; }; }})));
+  EXPECT(asks_none(frame({.before_bounce = [] { core::internal::host.lobe_roughness_guide = false; }})));
+  // Ray Reconstruction does not answer: ReSTIR GI's frame.
+  EXPECT(asks_none(frame({.reconstructing = false})) && asks(steady()));
+
+  // The haze: the last frame's fog draw, with a cube of the reflections' side. The cube goes over with this request.
+  const auto fog_drawn = [&](uint32_t side) { last([&] { runtime.fog_sky_frame = runtime.frame; runtime.fog_sky_size = side; }); };
+  sliders.reflection_fog = 1.f;
+  Out before = frame({});
+  EXPECT(asks(before) && !hazy(before));
+  fog_drawn(SIDE);
+  const Out in_haze = frame({});
+  EXPECT(asks(in_haze) && hazy(in_haze) && in_haze.bounce->cube_count == before.reflect->cube_count + 1);
+  const Out stale = frame({});
+  EXPECT(asks(stale) && !hazy(stale) && stale.bounce->cube_count == in_haze.reflect->cube_count);
+  fog_drawn(2 * SIDE);
+  const Out other_side = frame({});
+  EXPECT(asks(other_side) && !hazy(other_side));
+  fog_drawn(SIDE);
+  sliders.reflection_fog = 0.f;
+  EXPECT(!hazy(frame({})));
+  sliders.reflection_fog = 1.f;
+  // No haze on the matte paths alone: its row is the reflections'.
+  frame({.cube = false});
+  fog_drawn(SIDE);
+  EXPECT(asks_none(frame({})) && asks(steady()));
+
+  // Own Pass: the reflections' own rows again, Ray Reconstruction from the beginning, once.
+  EXPECT(!frame({}).reset);
+  sliders.unified_reflections = 1.f;
+  const Out own = frame({});
+  EXPECT(own.reset && asks_none(own) && !scene->settings.reflections_unified && scene->settings.unified);
+  EXPECT(scene->settings.water_steady && scene->settings.water_soft && scene->settings.reflection_graze && scene->settings.reflection_samples == 4u);
+  EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) == 0u);
+  EXPECT(!frame({}).reset);
+  sliders.unified_reflections = 0.f;
+  const Out back = frame({});
+  EXPECT(back.reset && asks(back) && !frame({}).reset);
+  // Reflections off, NRD in Ray Reconstruction's place, ReSTIR GI.
+  sliders.reflections = 0.f;
+  EXPECT(asks_none(frame({})) && !scene->settings.reflections_unified);
+  sliders.reflections = 1.f;
+  aa_sliders.ray_reconstruction = 0.f;
+  sliders.denoiser = 1.f;
+  frame({.reconstructing = false});
+  frame({.reconstructing = false});
+  const Out nrd = frame({.reconstructing = false});
+  EXPECT(asks_none(nrd) && scene->settings.unified && !scene->settings.reflections_unified && scene->settings.water_soft);
+  aa_sliders.ray_reconstruction = 1.f;
+  sliders.unified = 0.f;
+  steady();
+  EXPECT(asks_none(frame({})) && !scene->settings.reflections_unified);
+
+  // addon.cpp's own line: under the shared paths' water NVIDIA's guide, else the row's.
+  const auto guide = [&](bool shares, float row) {
+    const core::Settings rt_settings = {.reflections_unified = shares};
+    const float water_guide_row = row;
+    aa::Settings aa_settings;
+#include "attila64_water_guide.hpp"
+    return aa_settings.water_guide;
+  };
+  for (const float row : {0.f, 1.f, 2.f, 3.f}) EXPECT(guide(true, row) == aa::WATER_GUIDE_NVIDIA && guide(false, row) == static_cast<uint32_t>(row));
+  return true;
+}
+
+static bool ShineRows(Scene* /*scene*/) {
+  static constexpr std::array<uint8_t, 1> ANY_COPY = {};
+  constexpr std::array TAKEN = {"RayTracedReflectionSamples", "RayTracedWaterSteady", "RayTracedWaterSoft"};
+  constexpr const char* ROW = "PathTracedUnifiedReflections";
+  PageRows& rows = Page();
+  const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& { return **std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key); };
+  const auto shown = [&](const char* key) { return row(key).is_visible == nullptr || row(key).is_visible(); };
+  const auto copy = std::exchange(core::internal::host.environment_copy, std::span<const uint8_t>(ANY_COPY));
+  const bool water_pass = std::exchange(core::internal::water_pass, true);
+  const auto passes = [&]() -> bool {
+    rows.aa.ray_reconstruction = 1.f;
+    rows.rays.reflections = 1.f;
+    page::ChooseGi(rows.bindings, page::GI_UNIFIED);
+    page::ChooseAo(rows.bindings, page::AO_PATHS);
+    EXPECT(row(ROW).default_value == 0.f && row(ROW).labels.size() == 2 && *row(ROW).binding == 0.f && shown(ROW) && std::ranges::none_of(TAKEN, shown));
+    *row(ROW).binding = 1.f;
+    EXPECT(shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    *row(ROW).binding = 0.f;
+    rows.rays.reflections = 0.f;
+    EXPECT(!shown(ROW));
+    rows.rays.reflections = 1.f;
+    rows.aa.ray_reconstruction = 0.f;  // NRD
+    EXPECT(!shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    rows.aa.ray_reconstruction = 1.f;
+    core::internal::host.environment_copy = {};
+    EXPECT(!shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    core::internal::host.environment_copy = ANY_COPY;
+    page::ChooseGi(rows.bindings, page::GI_PATHS);
+    EXPECT(!shown(ROW) && std::ranges::all_of(TAKEN, shown));
+    return true;
+  };
+  const bool passed = passes();
+  rows.rays.unified_reflections = 0.f;
+  core::internal::water_pass = water_pass;
+  core::internal::host.environment_copy = copy;
   return passed;
 }
 #else
 static bool WholeReflections(Scene* /*scene*/) { return true; }
+static bool ShineInPaths(Scene* /*scene*/) { return true; }
+static bool ShineRows(Scene* /*scene*/) { return true; }
 #endif
 
 static bool RangeAsked(Scene* scene) {
@@ -1903,7 +2151,8 @@ static bool BouncePtWords(Scene* scene) {
         trace->list = bounce->list;
         trace->list_flags = bounce->list_flags;
       }
-      const bool torches_read = (core::internal::light_frame.load() & 3u) == (shadows ? 3u : 1u);
+      // ReSTIR PT takes the torches whatever Shadows says (T2); the row's own bounce collects them alone.
+      const bool torches_read = (core::internal::light_frame.load() & 3u) == ((shadows || row_settings.unified) ? 3u : 1u);
       if (shown.trace == trace && shown.bounce == bounce && scene->settings == settings && torches_read) continue;
       right = false;
       if (tw_unified_mutant != 0) return false;
@@ -2351,7 +2600,97 @@ static bool NrdTorches(Scene* scene) {
   return true;
 }
 
-static constexpr std::array<Gate, 33> GATES = {{
+namespace dlaa_bridge = bridge_api;  // as the helper's own lines name it
+
+// The helper's state by the names its lines have (rt_d3d12.hpp), smoke in view.
+struct SmokeAsk {
+  bool path_traced = true;
+  bool reflections = false;
+  uint32_t requested = 0;
+  bool pt_asked = false;
+  bool pt_hybrid = false;  // for the Light Bounce alone
+  bool pt_runs = false;
+  uint32_t frame = 0;
+  uint32_t pt_frame_ = UINT32_MAX;
+  uint32_t smoke_rays_frame_ = UINT32_MAX;
+
+#include "helper_smoke.hpp"
+
+  // The next frame's trace, then its request: whether the trace made the smoke's boxes, and the request meets the smoke in them.
+  std::array<bool, 2> Frame() {
+    ++frame;
+    const bool boxes = SmokeRaysAsked(frame);
+    const bool asks = Asks();
+    if (pt_runs) {
+      pt_frame_ = frame;
+    }
+    return {boxes, asks && boxes};
+  }
+};
+
+static bool SmokeMet(Scene* /*scene*/) {
+  struct Form {
+    const char* name;
+    SmokeAsk state;
+    bool met = true;
+  };
+  const std::array<Form, 7> forms = {{
+      {.name = "the hybrid's paths", .state = {}},
+      {.name = "ReSTIR PT", .state = {.pt_asked = true, .pt_runs = true}},
+      {.name = "ReSTIR PT for the Light Bounce alone", .state = {.pt_asked = true, .pt_hybrid = true, .pt_runs = true}},
+      {.name = "ReSTIR PT asked, not running yet", .state = {.pt_asked = true}},
+      {.name = "the reflections' rays", .state = {.path_traced = false, .reflections = true, .requested = bridge_api::RT_REFLECTIONS}},
+      {.name = "a reflections request without rays", .state = {.path_traced = false, .reflections = true}, .met = false},
+      {.name = "a Light Bounce without paths", .state = {.path_traced = false}, .met = false},
+  }};
+  for (const Form& form : forms) {
+    SmokeAsk state = form.state;
+    for (int frame = 0; frame < 4; ++frame) {
+      const auto [boxes, met] = state.Frame();
+      const bool want = form.met && frame != 0;  // the trace that makes the boxes runs in front of the first request
+      if (boxes == want && met == want) continue;
+      if (tw_unified_mutant == 0) {
+        std::printf("  %s, frame %d: boxes %s, smoke %s\n", form.name, frame, boxes ? "made" : "not made", met ? "met" : "not met");
+      }
+      return false;
+    }
+  }
+  // ReSTIR PT stops and starts in a running battle: not one frame loses the smoke.
+  SmokeAsk state = {.pt_asked = true};
+  state.Frame();
+  for (int frame = 0; frame < 12; ++frame) {
+    state.pt_runs = (frame / 4) % 2 != 0;
+    EXPECT(state.Frame()[1]);
+  }
+  return true;
+}
+
+// rt_d3d12.hpp's
+struct UnifiedKernel {
+  std::string_view stem;
+  std::span<const uint8_t> code;
+  std::span<const uint8_t> code_omm;
+};
+#include "helper_kernels.hpp"
+
+static bool MicromapBuilds(Scene* /*scene*/) {
+  size_t traced = 0;
+  for (const UnifiedKernel& kernel : PT_KERNELS) {
+    const auto row = TRACED.find(kernel.stem);
+    if (row != TRACED.end() && !kernel.code.empty() && kernel.code_omm.empty() != row->second) {
+      traced += row->second ? 1 : 0;
+      continue;
+    }
+    if (tw_unified_mutant == 0) {
+      std::printf("  %.*s: %s\n", static_cast<int>(kernel.stem.size()), kernel.stem.data(), (row == TRACED.end()) ? "not in build.ps1" : "its build for micromaps");
+    }
+    return false;
+  }
+  EXPECT(traced >= 16 && TRACED.at("rt_pt_final") && TRACED.at("rt_pt_final_matte") && TRACED.at("rt_pt_final_bodies") && !TRACED.at("rt_pt_final_colour"));
+  return true;
+}
+
+static constexpr std::array<Gate, 37> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -2385,6 +2724,10 @@ static constexpr std::array<Gate, 33> GATES = {{
     {"T25 the Light Bounce alone by ReSTIR PT: its words", WithTorches<BouncePtWords>, ATTILA64},
     {"T26 refused: the player's rows come back", WithTorches<BouncePtRefused>, ATTILA64},
     {"T27 the denoiser changed in a running battle", WithTorches<BouncePtSwitched>, ATTILA64},
+    {"T28 shine, mirrors and water in the paths", ShineInPaths, ATTILA64},
+    {"T29 their row", ShineRows, ATTILA64},
+    {"T31 who meets the smoke", SmokeMet},
+    {"T32 ReSTIR PT's builds for micromaps", MicromapBuilds},
 }};
 
 int main(int count, char** /*arguments*/) {
@@ -2467,6 +2810,7 @@ int main(int count, char** /*arguments*/) {
                          .scale = (kind == 2) ? shared->rt_bounce_scale : 0u, .scene = shared->rt_scene_flags, .reflections = shared->rt_reflection_flags,
                          .sun_softness = shared->rt_sun_softness,
                          .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags, .cube = shared->rt_environment_size,
+                         .cube_count = shared->rt_environment_count,
                          .range = shared->rt_bounce_range, .ambient_range = shared->rt_ambient_range, .strength = (kind == 2) ? shared->rt_bounce_strength : 0.f});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)

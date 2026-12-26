@@ -811,6 +811,8 @@ constexpr uint32_t RT_REFLECTION_UNIFIED_HYBRID = 32;
 // helper alone would map every raw-writer game's guide a second time.] 64 and 128 are R-1558's (r1558c_1210: Own
 // ReSTIR (Glossy) and its temporal replay): kept free.
 constexpr uint32_t RT_REFLECTION_LOBE_GUIDE = 256;
+// What a bounce request asks for ReSTIR PT's shine with: the helper takes it with both bits alone (above).
+constexpr uint32_t RT_SHINE_IN_PATHS = RT_REFLECTION_UNIFIED | RT_REFLECTION_LOBE_GUIDE;
 // The host takes the reflections' own samples as they come (helpers before it ignore the bit): its game's blur after the
 // pass leaves a ray-traced pixel alone, one centre tap [NV: RTXPT RTReflections.hlsl:13-14; NRD-Sample Composition.cs.hlsl:
 // 96-109]. Under Ray Reconstruction no history, filter or clamp runs over them [NV: DLSS-RR Integration Guide 3.5]. Not

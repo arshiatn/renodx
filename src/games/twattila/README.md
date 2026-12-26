@@ -67,10 +67,12 @@
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
 - New (64-bit, Experimental, off by default): **Path-Traced (ReSTIR PT)**, the last place of the Global Illumination slider: NVIDIA's
-  newest path tracer does bounced light, torches and sky in one; reflections and water keep their own rays. It needs Ray Reconstruction, or Ray Tracing Denoiser at NRD, and up to
-  1.8 GB more video memory (4K
-  DLAA; 0.8 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. Its own Bounces row goes
-  from 1 (NVIDIA's default) to 3, and SHaRC's memory is free while nothing reads the cache. (Not run in game.)
+  newest path tracer does bounced light, torches and sky in one; reflections and water too, with Reflections and Ray
+  Reconstruction on (**Reflections in Path Tracing** at Own Pass gives them rays of their own again).
+  It needs Ray Reconstruction, or Ray Tracing Denoiser at NRD, and up to
+  3 GB more video memory in battles with torches (4K
+  DLAA; 1.3 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. Its own Bounces row goes
+  from 1 (NVIDIA's default) to 3. (Not run in game.)
 - New (64-bit, Experimental, off by default): **ReSTIR PT with NRD** under Global Illumination: with NRD (Ray Reconstruction off), NVIDIA's
   newest path tracer makes the bounced light of **Path-Traced (ReSTIR GI)**, torches included, at every pixel. It needs about 1 GB more
   video memory at 4K DLAA; without that room ReSTIR GI goes on. (Not run in game.)
@@ -108,7 +110,7 @@
 - Changed (64-bit): NVIDIA's limit for single bright samples now holds the sun's and the sky's light in bounced light and rough reflections
   too (before: torches alone). Only at Ultra Performance does the light off sunlit white walls get a little darker. (Not run in game.)
 - Changed (64-bit): sun shadows in bounced light and ray-traced reflections have the same soft edge as on the ground
-  (Ray-Traced Shadow Softness). Not in ReSTIR PT yet. (Not run in game.)
+  (Ray-Traced Shadow Softness), with ReSTIR PT too. (Not run in game.)
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
   its older pictures there. Always on with FSR; the other upscalers do not change. (Not run in game.)
@@ -220,7 +222,7 @@
 
 - New: **Torch Light** (Ray Tracing, More Options): Real (the default) or Game's Look. Real: torches, fires and lamps light
   like a real flame, very bright close by and fading naturally, also from outside the picture and in reflections. NVIDIA's
-  way (RTX Remix). Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT, and Ray Reconstruction.
+  way (RTX Remix). Needs Path-Traced Torch Light with Ray Reconstruction, or Global Illumination at ReSTIR PT.
   The weather's fog dims a real torch on its way to a wall (RTX Remix's form, the game's own fog).
 - New (64-bit): **Faster Torch Light (Experimental, off)**, under Graphics (Experimental): torches and fires light only what their
   light can reach, not also what stands in front of it. Same picture, faster with many torches, also without ray tracing. (Not run
@@ -240,7 +242,7 @@
 
 - New: **Far Water From Waves (Experimental)**, under Ray-Traced Water Reflections, off by default: rivers and water planes far away reflect as
   rough water, with all the waves a pixel holds, instead of one random wave a pixel, which glitters. NVIDIA WaveWorks' way to filter
-  waves; the rays and Ray Reconstruction (or the other denoisers) get the same waves. Not with ReSTIR PT, whose water stays as it is.
+  waves; the rays and Ray Reconstruction (or the other denoisers) get the same waves. Not with ReSTIR PT.
   How much a far river reflects is the mean over the same waves too (the game's own curve), so it is about as bright as before (in some
   directions up to a fifth brighter), without the glitter. Near water, lakes and the sea keep the game's blur; on a river it fades out
   where a pixel holds many waves.
@@ -572,7 +574,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   smoke of some fires took that of the wall or ground behind them, all other smoke and dust none: smoke in a wall's shadow is darker
   now. Very thin smoke keeps the game's even light.
 - New (64-bit): with **Smoke Shadows** on, smoke and fire show in ray-traced reflections (fire in smooth surfaces alone), and smoke dims
-  path-traced bounced light behind it (not with ReSTIR PT). It is lit as in view, but smoke beside or behind the picture gets
+  path-traced bounced light behind it, with ReSTIR PT too. It is lit as in view, but smoke beside or behind the picture gets
   no sun (with Smoke Light on, no torches either), as in NVIDIA's RTX Remix.
 - New (64-bit, off by default): **Fog Light**, under Ray-Traced Fog Shadows: at Fog the light shafts come from NVIDIA's fog march (its
   RTX Forest sample): half the picture's size a side instead of a quarter, all the way to the horizon, steadier.

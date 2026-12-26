@@ -246,20 +246,20 @@ if ($rtxdi_found) {
 # shine (PT_LOBES), without its code; the path reuse tests' forms never have it. rt_pt_water: what the water mirrors, in the reflections' request.
 $module_passes = @(@('rt_pt_initial', '', 'rt_pt_initial', $true), @('rt_pt_temporal', '', 'rt_pt_temporal', $true), @('rt_pt_spatial', '', 'rt_pt_spatial', $true),
                    @('rt_pt_spatial', 'PT_MATCHED', 'rt_pt_spatial_matched', $true), @('rt_pt_select', 'PT_MATCHED', 'rt_pt_select', $false),
-                   @('rt_pt_dupmap', '', 'rt_pt_dupmap', $false), @('rt_pt_dupmap_smooth', '', 'rt_pt_dupmap_smooth', $false), @('rt_pt_final', '', 'rt_pt_final', $false),
+                   @('rt_pt_dupmap', '', 'rt_pt_dupmap', $false), @('rt_pt_dupmap_smooth', '', 'rt_pt_dupmap_smooth', $false), @('rt_pt_final', '', 'rt_pt_final', $true),
                    @('rt_pt_initial', 'PT_NRD', 'rt_pt_initial_nrd', $true), @('rt_pt_initial', 'PT_NRD PT_MATTE', 'rt_pt_initial_nrd_matte', $true),
                    @('rt_pt_initial', 'PT_MATTE', 'rt_pt_initial_matte', $true), @('rt_pt_temporal', 'PT_MATTE', 'rt_pt_temporal_matte', $true),
                    @('rt_pt_spatial', 'PT_MATTE', 'rt_pt_spatial_matte', $true), @('rt_pt_spatial', 'PT_MATCHED PT_MATTE', 'rt_pt_spatial_matched_matte', $true),
-                   @('rt_pt_final', 'PT_MATTE', 'rt_pt_final_matte', $false), @('rt_pt_select', 'PT_MATCHED PT_MATTE', 'rt_pt_select_matte', $false),
+                   @('rt_pt_final', 'PT_MATTE', 'rt_pt_final_matte', $true), @('rt_pt_select', 'PT_MATCHED PT_MATTE', 'rt_pt_select_matte', $false),
                    @('rt_pt_water', '', 'rt_pt_water', $true))
-$module_materials = @($module_passes | Where-Object { $_[3] } | ForEach-Object { $_[2] })  # with a twin whose paths' hits read the game's materials
+$module_materials = @($module_passes | Where-Object { $_[3] -and $_[0] -ne 'rt_pt_final' } | ForEach-Object { $_[2] })  # with a twin whose paths' hits read the game's materials; the last pass's ray asks only how far
 # RENODX_TW_RECORDER_BUILD set: the path reuse forms that tests play against NVIDIA's shipped one too (rt_pt_host.hpp PtReuse; a
 # player's helper has none).
 $module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_shift', $true), @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_spatial', $false),
                   @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_COLOUR PT_MATTE', 'rt_pt_pair_spatial_colour', $false), @('rt_pt_final', 'PT_COLOUR PT_MATTE', 'rt_pt_final_colour', $false),
                   @('rt_pt_truth', '', 'rt_pt_truth', $false))
 # And its passes that keep a bounce point as a triangle of its body (rt_body_place.hlsli; RENODX_TW_TEST_PT_BODIES).
-foreach ($pass in @(@('rt_pt_initial', '', $true), @('rt_pt_temporal', '', $true), @('rt_pt_spatial', '', $true), @('rt_pt_spatial', 'PT_MATCHED', $true), @('rt_pt_final', '', $false))) {
+foreach ($pass in @(@('rt_pt_initial', '', $true), @('rt_pt_temporal', '', $true), @('rt_pt_spatial', '', $true), @('rt_pt_spatial', 'PT_MATCHED', $true), @('rt_pt_final', '', $true))) {
   $module_tests += , @($pass[0], "PT_BODY_POINTS=$(if ($env:RENODX_TW_TEST_PT_BODY_POINTS) { $env:RENODX_TW_TEST_PT_BODY_POINTS } else { 1 }) $($pass[1])", "$($pass[0])$(if ($pass[1]) { '_matched' })_bodies", $pass[2])
 }
 foreach ($module in $module_tests) { Remove-Item "$out\$($module[2]).h", "$out\$($module[2])_omm.h" -ErrorAction SilentlyContinue }

@@ -78,7 +78,8 @@ RWByteAddressBuffer pt_selection : register(u112);
 #if !defined(PT_PSR_ON)
 #define PT_PSR_ON false
 #endif
-// The frame's direct light brings the first surface's sky: not before the light memory holds it (one_memory A4, its bit 2048).
+// The frame's direct light brings the first surface's sky: not before the light memory holds it (one_memory A4, its bit 2048). While it does
+// not, all light that waits in `reflection` for the last pass came down the path's own first way, and the smoke there dims it (rt_pt_initial.hlsl).
 #define PT_DIRECT_SKY false
 // F0 is linear in the maths, gamma 2.2 in the guide and in last frame's copy of it.
 #if defined(MUTANT_F0_NO_GAMMA)
@@ -177,6 +178,8 @@ RAB_Material PtUnpackMaterial(uint2 packed) {
 
 // PtPackMaterial.x's spare bits: the pixel lay on a plane (rt_scene.hlsli PlanarOf), so its rays left along the normal.
 static const uint PT_PLANAR = 1u << 24;
+// And that it shone on a plant or cloth (PtStrand).
+static const uint PT_STRAND = 1u << 25;
 
 // The primary surface's base colour in the path's throughput, the target and the final demodulation. NVIDIA's sample takes
 // the G-buffer's unchanged (RtxdiApplicationBridge\RAB_Material.hlsli:79).

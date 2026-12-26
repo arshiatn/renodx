@@ -60,6 +60,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #endif
   const float3 colour = (number == 0u) ? 0.f : (number == 1u) ? 3.f / 255.f : float3((uint3(number, number * 7u, number * 13u) & 15u) * 16u + 15u) / 255.f;
   picture_albedo[pixel] = float4(colour, 1.f);
+#if defined(PICTURE_STRAND)
+  if ((number & 1u) <= PICTURE_STRAND) picture_normals[pixel] = float4(picture_normals[pixel].xyz, 2.f);  // plants and cloth: 0 every other tile, 1 all
+#endif
 #if defined(PICTURE_ONE_COLOUR)
   picture_albedo[pixel] = 0.5f;  // with one roughness: NVIDIA's material test keeps no two pixels apart
 #endif
@@ -211,8 +214,8 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   picture_rows[first * 6u] = float4(surface.position, surface.view_depth);
   picture_rows[first * 6u + 1u] = float4(surface.origin, surface.roughness);
   picture_rows[first * 6u + 2u] = float4(surface.behind, 0.f);
-  picture_rows[first * 6u + 3u] = float4(surface.normal, 0.f);
-  picture_rows[first * 6u + 4u] = float4(surface.view_direction, 0.f);
+  picture_rows[first * 6u + 3u] = float4(surface.normal, any(surface.face_normal != 0.f) ? 1.f : 0.f);
+  picture_rows[first * 6u + 4u] = float4(surface.view_direction, PtStrand(pixel) ? 1.f : 0.f);
   picture_rows[first * 6u + 5u] = float4(surface.albedo, 0.f);
 #endif
 }

@@ -487,6 +487,7 @@
 #include "rt_compact_bodies.h"
 #include "rt_place_bodies.h"
 #include "rt_pt_final_bodies.h"
+#include "rt_pt_final_bodies_omm.h"
 #include "rt_pt_final_colour.h"
 #include "rt_pt_initial_bodies.h"
 #include "rt_pt_initial_bodies_omm.h"
@@ -508,6 +509,8 @@
 #include "rt_pt_dupmap_smooth.h"
 #include "rt_pt_final.h"
 #include "rt_pt_final_matte.h"
+#include "rt_pt_final_matte_omm.h"
+#include "rt_pt_final_omm.h"
 #include "rt_pt_initial.h"
 #include "rt_pt_initial_matte.h"
 #include "rt_pt_initial_matte_omm.h"
@@ -7513,13 +7516,13 @@ class RtScene12 {
       {.stem = "rt_pt_select", .code = RT_PT_SELECT},
       {.stem = "rt_pt_dupmap", .code = RT_PT_DUPMAP},
       {.stem = "rt_pt_dupmap_smooth", .code = RT_PT_DUPMAP_SMOOTH},
-      {.stem = "rt_pt_final", .code = RT_PT_FINAL},
+      {.stem = "rt_pt_final", .code = RT_PT_FINAL, .code_omm = RT_PT_FINAL_OMM},
       {.stem = "rt_pt_initial_nrd", .code = RT_PT_INITIAL_NRD, .code_omm = RT_PT_INITIAL_NRD_OMM},
       {.stem = "rt_pt_initial_matte", .code = RT_PT_INITIAL_MATTE, .code_omm = RT_PT_INITIAL_MATTE_OMM},
       {.stem = "rt_pt_temporal_matte", .code = RT_PT_TEMPORAL_MATTE, .code_omm = RT_PT_TEMPORAL_MATTE_OMM},
       {.stem = "rt_pt_spatial_matte", .code = RT_PT_SPATIAL_MATTE, .code_omm = RT_PT_SPATIAL_MATTE_OMM},
       {.stem = "rt_pt_spatial_matched_matte", .code = RT_PT_SPATIAL_MATCHED_MATTE, .code_omm = RT_PT_SPATIAL_MATCHED_MATTE_OMM},
-      {.stem = "rt_pt_final_matte", .code = RT_PT_FINAL_MATTE},
+      {.stem = "rt_pt_final_matte", .code = RT_PT_FINAL_MATTE, .code_omm = RT_PT_FINAL_MATTE_OMM},
       {.stem = "rt_pt_select_matte", .code = RT_PT_SELECT_MATTE},
       {.stem = "rt_pt_initial_nrd_matte", .code = RT_PT_INITIAL_NRD_MATTE, .code_omm = RT_PT_INITIAL_NRD_MATTE_OMM},
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -7532,7 +7535,7 @@ class RtScene12 {
       {.stem = "rt_pt_temporal_bodies", .code = RT_PT_TEMPORAL_BODIES, .code_omm = RT_PT_TEMPORAL_BODIES_OMM},
       {.stem = "rt_pt_spatial_bodies", .code = RT_PT_SPATIAL_BODIES, .code_omm = RT_PT_SPATIAL_BODIES_OMM},
       {.stem = "rt_pt_spatial_matched_bodies", .code = RT_PT_SPATIAL_MATCHED_BODIES, .code_omm = RT_PT_SPATIAL_MATCHED_BODIES_OMM},
-      {.stem = "rt_pt_final_bodies", .code = RT_PT_FINAL_BODIES},
+      {.stem = "rt_pt_final_bodies", .code = RT_PT_FINAL_BODIES, .code_omm = RT_PT_FINAL_BODIES_OMM},
 #endif
   }};
   // What the water mirrors, in the reflections' request: apart, so ReSTIR PT runs without it (water_set_).
@@ -8565,10 +8568,9 @@ class RtScene12 {
       list->SetComputeRootShaderResourceView(ROOT_SCENE, SceneTop()->GetGPUVirtualAddress());
       // The path hits' vertices (R-1974: PathRadiance, the SHaRC update, the reference's paths).
       list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
-      // Who meets the smoke on its first way: the paths of the Light Bounce but ReSTIR PT's own (whether the hybrid's run is known further on:
-      // the last frame's word), and the reflections' rays. The next trace builds its boxes for them, so the first request after a switch has none.
-      const bool pt_ran = pt_asked && (!pt_hybrid || (pt_frame_ != UINT32_MAX && pt_frame_ + 1 >= frame));
-      const bool smoke_rays = (path_traced && !pt_ran) || (reflections && (requested & dlaa_bridge::RT_REFLECTIONS) != 0);
+      // Who meets the smoke on its first way: the Light Bounce's paths, ReSTIR PT's too, and the reflections' rays. The next trace builds its
+      // boxes for them, so the first request after a switch has none.
+      const bool smoke_rays = path_traced || (reflections && (requested & dlaa_bridge::RT_REFLECTIONS) != 0);
       if (smoke_rays) {
         smoke_rays_frame_ = frame;
       }
@@ -8590,9 +8592,8 @@ class RtScene12 {
       // The shine in ReSTIR PT's paths: asked, its textures there, the game's cube too, and in the Game's Look the lobes' mean weight. The
       // cube may wait for the queue, so before anything of this list hangs on it. The guide in the traced lobe's unit too: the paths take
       // its square as the lobe's width.
-      constexpr uint32_t SHINE_IN_PATHS = dlaa_bridge::RT_REFLECTION_UNIFIED | dlaa_bridge::RT_REFLECTION_LOBE_GUIDE;
       // Not for NRD: the pair has the paths' matte light alone, their shine would go out without a denoiser.
-      const bool lobes_sent = pt_asked && !pt_hybrid && (reflection_flags & SHINE_IN_PATHS) == SHINE_IN_PATHS && specular_f0_ && reflection_
+      const bool lobes_sent = pt_asked && !pt_hybrid && (reflection_flags & dlaa_bridge::RT_SHINE_IN_PATHS) == dlaa_bridge::RT_SHINE_IN_PATHS && specular_f0_ && reflection_
                               && (requested & dlaa_bridge::RT_PATH_NRD) == 0
                               && ((reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0 || lobe_weight_) && environment_size_count[1] != 0
                               && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
@@ -10203,10 +10204,13 @@ class RtScene12 {
           // holds none, though the weights count it as if it could, so the sky would come in over 14 frames to its half. The torches'
           // form the same (Real or Game's Look, one a frame; a frame without a torch keeps the last one's).
 #if defined(RENODX_RECORDER)
-          // RENODX_TW_TEST_PT_KEEP_SKY=1 (tests only, a planted fault): the chain goes on over that change.
+          // RENODX_TW_TEST_PT_KEEP_SKY=1, RENODX_TW_TEST_PT_KEEP_SHINE=1 (tests only, planted faults): the chain goes on over that change,
+          // or over the shine's.
           static const bool keep_sky = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_KEEP_SKY", nullptr, 0) != 0;
+          static const bool keep_shine = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_KEEP_SHINE", nullptr, 0) != 0;
 #else
           constexpr bool keep_sky = false;
+          constexpr bool keep_shine = false;
 #endif
           bool torches_real = pt_torches_real_;
           if (light_count != 0 && version >= 32) {
@@ -10218,7 +10222,7 @@ class RtScene12 {
           pt_frame.sky_unread = !sky_written;
           pt_frame.psr = lobes_sent && pt_psr_[0];
           pt_frame.shine_whole = lobes_sent && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0;
-          pt_frame.history = torches_same && pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_ && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
+          pt_frame.history = torches_same && (keep_shine || (pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_)) && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
 #if defined(RENODX_PT_REUSE_TESTS)
           pt_frame.history = pt_frame.history && pt_bodies == pt_bodies_;  // the kept paths' words are the other form's
@@ -11505,6 +11509,7 @@ class RtScene12 {
             water_words.previous_positions_slice = constants.previous_positions_slice;
             water_words.history_step = constants.history_step;
             water_words.flags |= constants.flags & PATH_REFLECT_FOG;
+            water_words.smoke_store = constants.smoke_store;  // this request's, as the structure bound with it
             water_words.flags &= ~(torches ? 0u : PATH_LOCAL_LIGHTS);
             water_words.lights_in_bounce &= ~((torch_light ? 0u : LIGHTS_IN_PATHS) | (regir ? 0u : LIGHTS_REGIR));
 #if defined(CONTROL_WATER_OWN_WORDS)
@@ -13683,7 +13688,7 @@ class RtScene12 {
     ROOT_BOUNCE,  // b2: the ray-traced Light Bounce's constants
     ROOT_PATHS,   // b3: the paths' constants (rt_path.hlsli)
     ROOT_LIGHTS,  // b4: the trace's local lights
-    ROOT_SMOKE,   // t15: the smoke's TLAS (rt_scene.hlsli smoke_scene)
+    ROOT_SMOKE,   // t15: the smoke's TLAS (rt_scene.hlsli smoke_scene); ReSTIR PT's last pass asks it, so a pass that borrows it before puts it back
     ROOT_SCRATCH,  // u0 space1: a pass's own scratch (rt_place's dedupe: PlacedRoom::scratch; the cache fill's owners;
                    // the scene data's and the compact draws' position pool, rt_scene_data.hlsli position_pool_written)
     ROOT_POSITIONS,  // t18: the position pool (rt_scene.hlsli position_pool); rt_compact's: template_offsets_
