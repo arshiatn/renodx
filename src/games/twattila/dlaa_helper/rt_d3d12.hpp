@@ -21204,6 +21204,7 @@ class RtScene12 {
     };
     std::vector<PlacedDraw> placed_draws;
     bool soldiers_left_out = false;  // a draw from templates without a still copy, or some of its instances: no plant takes the gap
+    bool built_left_out = false;     // the same of the draws from triangles, for the plants from triangles
     // The sway's copies of the arguments and the CLASes' addresses, at the room just grown.
     uint32_t sway_flags = 0;
     // Outside the reserved room, so a larger one is a new one: made once for all clusters asked for, else a room that grows by a step a frame
@@ -21296,7 +21297,8 @@ class RtScene12 {
           // The bytes that stay free beside a swaying mesh: the others' to come, and what the clusters from triangles got less than they need.
           const uint64_t bytes_kept = ((promised_blocks + owed_blocks) * CLUSTER_BLOCK_BYTES) + (built_need - built_bytes);
           const auto mesh_fits = [&](uint64_t to_spare) {
-            return !templated_run || (!soldiers_left_out && clas_budget_.Fits(bytes_used, mesh->blocks * CLUSTER_BLOCK_BYTES, bytes_kept + to_spare));
+            if (!templated_run) return !built_left_out;
+            return !soldiers_left_out && clas_budget_.Fits(bytes_used, mesh->blocks * CLUSTER_BLOCK_BYTES, bytes_kept + to_spare);
           };
           cluster_room = cluster_room && mesh_fits(0);
           if (const auto stood = stood_still.find(draw.set); stood != stood_still.end()) {
@@ -21322,6 +21324,8 @@ class RtScene12 {
           instances = static_cast<uint32_t>(std::min<uint64_t>(instances, (run_room - std::min(run_clusters + kept_clusters, run_room)) / set.clusters));
           cluster_room = instances != 0;
           soldiers_left_out = soldiers_left_out || instances != draw.instances;
+        } else {
+          built_left_out = built_left_out || !cluster_room;
         }
         const NeedSum let_in = need_of(1, instances);
         const uint64_t triangles = let_in.triangles;
