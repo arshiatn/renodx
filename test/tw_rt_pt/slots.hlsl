@@ -48,7 +48,6 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const SurfacePoint hit = HitSurfacePoint(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), ray.Direction);
   const float3 view = normalize(float3(side, 0.35f, 0.25f));
   slot_unified = room_unified;
-  path_place = NO_PATH;
   HitMaterial material;
   RoomMaterial(hit.position, hit.face_normal, material);
   const MaterialSlot slot = SlotOf(material, room_record, view);
@@ -94,7 +93,6 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const float u = RTXDI_GetNextRandom(random);
   float first_distance;
   float3 first_normal;
-  path_place = NO_PATH;
   picture_rows[first] = float4(PathRadiance(surface.origin, CosineDirection(surface.normal, u, RTXDI_GetNextRandom(random)), 1.0e4f, 1.f, pixel, 1u, false,
                                             SHORT_GO_ON(false) first_distance, first_normal), 1.f);
 #endif

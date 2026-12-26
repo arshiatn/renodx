@@ -114,7 +114,7 @@ class SlotsTest {
     for (const std::string mutant : {"", "MUTANT_SLOT_NUMBERS"}) CountsNumbers(mutant);
     KeepsItsBudget();
     ProbesWithTheCamerasCone({});
-    ProbesWithTheCamerasCone({{"rt_path.hlsli", "  path_start = CameraCone();", "  path_start = NO_PATH.cone;"}});
+    ProbesWithTheCamerasCone({{"rt_path.hlsli", "  path_start = CameraCone();", "  const PathCone no_path = {1.f, 1.f, 0.f, 1.f};\n  path_start = no_path;"}});
   }
 
  private:
