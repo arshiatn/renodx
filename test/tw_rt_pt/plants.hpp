@@ -8,11 +8,13 @@
 // plane's side it goes to (rt_rtxdi_pt_bridge.hlsli RAB_GetGBufferSurface, PtSideNormal). A leaf's normal is one of three (picture.hlsl
 // LeafNormal): its front's while its back is seen, upright on a standing card, and the same 20 degrees past the card. The part `plants`:
 // P-1 what the bridge makes of those, this frame and read back as the last one's: the shine's normal is a solid's own (the first), or the
-//   test's own bend in doubles; the matte light's is the G-buffer's, without a face rule.
+//   test's own bend in doubles; the matte light's is the G-buffer's, without a face rule. A normal is turned round only where the depth's
+//   plane lies 120 degrees or more from it (rt_nrd_normal.hlsli GUIDE_BEHIND): a pixel in a thousand may have another plane.
 // P-2 the light of a card with four materials for each of the three, every reuse on: alone under two skies (1 for the matte part, 2 for the
 //   shine), where a ray that starts on the wrong side meets the card, and in the closed room. Matte and shine apart, against ShineTest's
 //   sums with the card laid down as their ground.
-// P-3 a path moved onto the surface it came from (ShineTest::OntoItself), for the two normals whose rays may start behind the card.
+// P-3 a path moved onto the surface it came from (ShineTest::OntoItself), for the two normals whose rays may start behind the card. A shift
+//   whose ray starts on the wrong side is lost here; P-2 can not show it, for its light stays right in the mean (no shift, either way).
 // The planted faults stand in Run.
 
 #pragma once
@@ -63,7 +65,6 @@ class PlantTest : private ShineTest {
     const auto matte_past = [](size_t, uint32_t leaf, bool shine) { return !shine && leaf != FROM_BEHIND; };
     faulty("MUTANT_STRAND_SHINE_PULLED", {}, [](size_t, uint32_t leaf, bool shine) { return shine && leaf != FROM_BEHIND; });
     faulty("MUTANT_START_BY_NORMAL", {}, matte_past);
-    faulty("FAULT_VERTEX_START_BY_NORMAL", {{bridge, "(dot(position - PT_LEAVING_PLACE(surface), PtSideNormal(surface)) >= 0.f)", "(dot(position - PT_LEAVING_PLACE(surface), surface.normal) >= 0.f)"}}, matte_past);
     faulty("FAULT_SHINE_UNDER_ITS_HORIZON", {{bridge, "if (!sends) ray_sample.brdfTimesNoL = 0.f;", ""}}, [](size_t material, uint32_t, bool shine) { return !shine && material == ROUGH; });
     faulty("FAULT_SHINE_RULED_AS_MATTE", {{bridge, "(!lobes.mirror && PtShineClearOfFace(surface, direction))", "(!lobes.mirror && PtClearOfFace(surface, direction))"}},
            [](size_t material, uint32_t leaf, bool shine) { return shine && material != MIRROR && leaf != FROM_BEHIND; });
@@ -72,7 +73,11 @@ class PlantTest : private ShineTest {
     faulty("FAULT_MIRROR_ABOUT_THE_MATTES", {{bridge, "direction = reflect(-surface.view_direction, surface.shine_normal);", "direction = reflect(-surface.view_direction, surface.normal);"}},
            [](size_t material, uint32_t leaf, bool shine) { return shine && material == MIRROR && leaf != FROM_BEHIND; });
 
-    for (const uint32_t leaf : {UPRIGHT, PAST}) OntoItself({"PICTURE_STRAND=1", std::format("PICTURE_LEAF={}", leaf)});
+    for (const uint32_t leaf : {UPRIGHT, PAST}) {
+      const std::vector<std::string> leaves = {"PICTURE_STRAND=1", std::format("PICTURE_LEAF={}", leaf)};
+      OntoItself(leaves);
+      OntoItself(leaves, "FAULT_VERTEX_START_BY_NORMAL", {{bridge, "(dot(position - PT_LEAVING_PLACE(surface), PtSideNormal(surface)) >= 0.f)", "(dot(position - PT_LEAVING_PLACE(surface), surface.normal) >= 0.f)"}});
+    }
   }
 
  private:
@@ -146,6 +151,7 @@ class PlantTest : private ShineTest {
     const std::array<Seen, 2> seen = {Surfaces(&picture, chain, false, true), Surfaces(&picture, chain, true, true)};
     const std::array<std::vector<Row4>, 2> shine = {ShineFrames(&picture, chain, false), ShineFrames(&picture, chain, true)};
     size_t judged = 0;
+    size_t other_plane = 0;  // not turned: the depth's plane is another than the drawn surface's
     std::array<size_t, JUDGED.size()> off = {};
     double worst = 0.;  // of the shine's normal, how far off
     for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
@@ -157,6 +163,10 @@ class PlantTest : private ShineTest {
       bool faces = true;
       if (leaf == FROM_BEHIND) {
         if (Dot(Of(drawn[pixel]), view) <= 0.01) continue;
+        if (Dot(Of(drawn[pixel]), plane) <= 0.5) {
+          ++other_plane;
+          continue;
+        }
         apart = Apart(normal, Of(solid.Normal(pixel)));
       } else {
         // The standing faces above the eye, which look down on an upright normal's back.
@@ -177,9 +187,9 @@ class PlantTest : private ShineTest {
     }
     std::string text = std::format("{}of {} pixels wrong:", title, judged);
     for (size_t kind = 0; kind < off.size(); ++kind) text += std::format(" {} {}{}", JUDGED[kind], off[kind], (kind + 1 < off.size()) ? "," : "");
-    text += std::format("; the shine's normal is off by at most {:.1e}", worst);
+    text += std::format("; the shine's normal is off by at most {:.1e}; {} pixels with another plane left out", worst, other_plane);
     if (mutant.empty()) {
-      Check(judged >= 1000 && std::ranges::all_of(off, [](size_t count) { return count == 0; }), text);
+      Check(judged >= 1000 && other_plane * 1000 <= judged && std::ranges::all_of(off, [](size_t count) { return count == 0; }), text);
     } else {
       Check(judged >= 1000 && off[seen_in] * 2 >= judged, std::format("{} is seen in {}: {}", mutant, JUDGED[seen_in], text));
     }
@@ -201,7 +211,9 @@ class PlantTest : private ShineTest {
     };
     std::array<Tile, TILES> tiles;
     std::vector<size_t> tile_of(PICTURE_PIXELS, TILES);
-    const uint32_t most = at.mutant.empty() ? 640 : 16;
+    // The faint tiles' shine needs more than ShineTest's 640 for NOISE. A shine drawn under its own horizon brings the rough tiles 4.9, 3.0
+    // and 2.4 % too much matte light (the lobe's own draws, summed): 16 times do not tell that from their noise.
+    const uint32_t most = at.mutant.empty() ? 2048 : (at.mutant == "FAULT_SHINE_UNDER_ITS_HORIZON") ? 128 : 16;
     uint32_t seeds = 0;
     while (seeds < most) {
       Chain chain(&picture);
@@ -216,24 +228,31 @@ class PlantTest : private ShineTest {
         const std::vector<uint8_t> roughness = picture.Roughness();
         const std::vector<std::array<uint8_t, 4>> strength = picture.SpecularF0();
         const Vector plane = {0., 0., -1.};
+        const auto tile_at = [&](size_t pixel) {
+          if (positions[pixel][3] <= 0.f || normals[pixel][3] != 2.f) return TILES;
+          return (static_cast<size_t>((positions[pixel][1] - 0.4f) / 1.6f) * MATERIALS.size()) + static_cast<size_t>((positions[pixel][0] + 3.6f) / 1.8f);
+        };
         for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
-          if (positions[pixel][3] <= 0.f || normals[pixel][3] != 2.f) continue;
-          const auto material = static_cast<size_t>((positions[pixel][0] + 3.6f) / 1.8f);
-          const auto leaf = static_cast<size_t>((positions[pixel][1] - 0.4f) / 1.6f);
-          const size_t tile = (leaf * MATERIALS.size()) + material;
-          const auto [known, fresh] = sums_.try_emplace({pixel, tile});
+          const size_t tile = tile_at(pixel);
+          if (tile == TILES) continue;
+          // The plane cuts these lobes in half: 100 x 100 steps give 0.25 % too little shine, 400 x 400 are within 0.08 % of 2400 x 2400.
+          // A block of 3 x 3 pixels of one tile takes its middle one's sums.
+          constexpr size_t BLOCK = 3;
+          const size_t middle = (((pixel / PICTURE_WIDTH / BLOCK * BLOCK) + 1) * PICTURE_WIDTH) + std::min<size_t>((pixel % PICTURE_WIDTH / BLOCK * BLOCK) + 1, PICTURE_WIDTH - 1);
+          const size_t summed = (tile_at(middle) == tile) ? middle : pixel;
+          const auto [known, fresh] = sums_.try_emplace({summed, tile});
           if (fresh) {
             Vector view;
-            for (size_t axis = 0; axis < 3; ++axis) view[axis] = double{chain.Now().eye[axis]} - positions[pixel][axis];
+            for (size_t axis = 0; axis < 3; ++axis) view[axis] = double{chain.Now().eye[axis]} - positions[summed][axis];
             const double length = std::sqrt(Dot(view, view));
             for (double& part : view) part /= length;
             view = Laid(plane, view);
-            known->second = SentBy(Taken(Laid(plane, Of(normals[pixel])), view), view, roughness[pixel] / 255., std::pow(strength[pixel][0] / 255., 2.2), 100, [](const Vector&) { return 1.; });
+            known->second = SentBy(Taken(Laid(plane, Of(normals[summed])), view), view, roughness[summed] / 255., std::pow(strength[summed][0] / 255., 2.2), 400, [](const Vector&) { return 1.; });
           }
           tile_of[pixel] = tile;
           ++tiles[tile].pixels;
           // A mirror's path goes on for one bounce more.
-          tiles[tile].expected_shine += known->second.shine * (at.room ? at.Light((material == MIRROR) ? 2 : 1) : SKY);
+          tiles[tile].expected_shine += known->second.shine * (at.room ? at.Light((tile % MATERIALS.size() == MIRROR) ? 2 : 1) : SKY);
         }
       }
       const std::vector<Row4> bounce = picture.Bounce();

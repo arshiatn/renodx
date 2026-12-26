@@ -956,15 +956,17 @@ class ShineTest {
   // The identity kernel over the first scene, its bumps, lamps and sun on, every surface with F0 0.04 at its tile's roughness (0.06 to
   // 1): a path moved onto the surface it came from. A narrow lobe makes much of a rounding of its direction, so the limit is a wide one:
   // 1 path in 1000 may be more than 1 % off. The planted fault moves them all by 0.1 %, over the median's own limit. `leaves`: the picture's
-  // defines where its surfaces are a leaf's (plants.hpp).
-  void OntoItself(const std::vector<std::string>& leaves = {}) const {
+  // defines where its surfaces are a leaf's (plants.hpp). `fault`: a planted text change that loses paths joined at the second vertex, ten
+  // times as many as the limit lets pass; it runs alone.
+  void OntoItself(const std::vector<std::string>& leaves = {}, const std::string& fault = "", const std::vector<TextChange>& changes = {}) const {
     const std::string title = leaves.empty() ? "Shine, a path onto its own surface" : "Plants, " + leaves.back() + ", a path onto its own surface";
     std::vector<std::string> drawn = leaves;
     drawn.emplace_back("PICTURE_GBUFFER");
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
-    for (const std::string mutant : {"", "MUTANT_IDENT_1E3"}) {
+    for (const std::string& mutant : fault.empty() ? std::vector<std::string>{"", "MUTANT_IDENT_1E3"} : std::vector<std::string>{fault}) {
       Picture picture(gpu_, repository_, include_);
       if (!picture.Create()) return Check(false, title + ": the scene");
+      picture.changes = changes;
       std::vector<std::string> defines = {"PATH_PROBE", "PT_LAB_IDENTITY", "PT_LAB_IDENTITY_RAW", "PT_LAB_SHINE"};
       if (!mutant.empty()) {
         defines.push_back(mutant);
@@ -995,6 +997,12 @@ class ShineTest {
         std::ranges::sort(all);
         const float median = all[all.size() / 2];
         const std::string text = std::format("{}, {}: {} of {} more than 1 % off ({} of them without light or Jacobian), the median {:.1e}, 99 % within {:.1e}", title, KINDS[kind], over[kind], all.size(), lost[kind], median, all[all.size() * 99 / 100]);
+        if (!fault.empty()) {
+          if (kind == 0) {
+            Check(over[kind] * 100 >= all.size(), std::format("{} is seen in the paths it loses: {}", fault, text));
+          }
+          continue;
+        }
         Check(mutant.empty() ? (over[kind] * 1000 <= all.size() && median < 1e-4f) : median > 5e-4f, mutant + (mutant.empty() ? "" : ": ") + text);
       }
     }
