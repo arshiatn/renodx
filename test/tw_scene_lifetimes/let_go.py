@@ -11,7 +11,7 @@ import re
 import sys
 
 # With and without the last _: the helper's own members, and SceneSet's. Not made-> (a room on its way in, in no scene yet) nor a declaration.
-TOP = r'(?<!made->)(?<!> )\b(?:blas(?:\[\w+\])?|tlas_?|clas_?|cluster_blases_?\[\w+\])'
+TOP = r'(?<!made->)(?<!> )\b(?:blas(?:\[\w+\])?|tlas_?|clas_?|cluster_blases_?(?:\[\w+\])?)'
 THING = rf'(?:{TOP}|\b(?:micromaps|micromap_inputs|own))'
 HOLD = r'\bHoldByScene\('
 MESH = r'\b(?:HoldByScene|ReleaseBlas|ReleaseMesh)\('
