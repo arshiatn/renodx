@@ -1,7 +1,10 @@
 # Which tree is this far card (tests.cpp has the bars). amd64; the card for the read-backs, the hash and the game's own vertex shaders' text (a
-# shared ticket around each program). -Dumps: folders made by export.py; -Packs: the player's packs with trees. -Step build: shaders and exes only.
+# shared ticket around each program). -Dumps: folders made by export.py; -Packs: the player's packs with trees; -DumpPacks: those the game had
+# loaded in the dumps, the one that wins last. The weather mod was off in both: with it given as loaded, its pictures rightly stand over the
+# game's (as the game does with a mod that is on), and 51 and 61 of the dumps' pictures are nobody's. -Step build: shaders and exes only.
 param([ValidateSet('build', 'run', 'all')][string]$Step = 'all', [Parameter(Mandatory)][string]$OutDir, [string[]]$Dumps = @(),
-  [string[]]$Packs = @('C:\Program Files (x86)\Steam\steamapps\common\Total War Attila\data\terrain.pack', 'C:\Program Files (x86)\Steam\steamapps\common\Total War Attila\data\tdd_pack6_weather_v1.1.0.pack'))
+  [string[]]$Packs = @('C:\Program Files (x86)\Steam\steamapps\common\Total War Attila\data\terrain.pack', 'C:\Program Files (x86)\Steam\steamapps\common\Total War Attila\data\tdd_pack6_weather_v1.1.0.pack'),
+  [string[]]$DumpPacks = @('C:\Program Files (x86)\Steam\steamapps\common\Total War Attila\data\terrain.pack'))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -29,8 +32,8 @@ $bad = 0
 $cells = @(, @('species', $true, @('small', "$out\small"))) + @(, @('picture_only', $false, @('small', "$out\small_fault"))) + @(, @('last_mod_wins', $false, @('small', "$out\small_last"))) + @(, @('species', $true, @('hash'))) `
   + @(, @('species', $true, (@('packs') + $Packs))) + @(, @('species', $true, (@('facts') + $Packs))) + @(, @('upright_only', $false, (@('facts') + $Packs)))
 foreach ($dump in $Dumps) {
-  $cells += @(, @('species', $true, (@('dump', $dump) + $Packs))) + @(, @('no_seasons', $false, (@('dump', $dump) + $Packs))) + @(, @('no_offset', $false, (@('dump', $dump) + $Packs))) `
-    + @(, @('species', $false, (@('dump_slot_0', $dump) + $Packs)))
+  $cells += @(, @('species', $true, (@('dump', $dump) + $DumpPacks))) + @(, @('no_seasons', $false, (@('dump', $dump) + $DumpPacks))) + @(, @('no_offset', $false, (@('dump', $dump) + $DumpPacks))) `
+    + @(, @('species', $false, (@('dump_slot_0', $dump) + $DumpPacks)))
 }
 foreach ($cell in $cells) {
   Invoke-OnCard -Exe "$out\$($cell[0]).exe" -Arguments $cell[2] -Minutes 3 -VramGb 1 -RamGb 2
