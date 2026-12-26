@@ -37,8 +37,9 @@
 // The game's own writers (tw_rt_material/bench.hpp), a triangle each of their own words, met by a path's ray through rt_hit_decoded.hlsl:
 //   decoded  each writer of the dump, 225 hits in two states of weather and instance: colour, normal, gloss, specular colour, F0 and cut as the
 //            game's pixel shader draws them from the same textures, address modes and constants, tw_rt_material's bars; all 13 layouts; the
-//            geometric normal and the shading one toward the ray; a hit of last frame's scene has no surface.
-//            Faults (run.ps1's, in the helper): roles, address, corners, last_scene.
+//            geometric normal and the shading one toward the ray; a hit of last frame's scene has no surface. How thick a leaf is: the alpha
+//            of its colour texture, 180 of 255 all over it, whatever the rain, the fire and the fade make of the alpha that cuts it.
+//            Faults (run.ps1's, in the helper): roles, address, corners, last_scene, opacity.
 //   counted  40 s of a still view: every texture the hits read keeps its finest mip. Faults: not_counted, slice.
 // The ground (rt_terrain_join.hlsli at a hit):
 //   ground   tiles of ground, one of the sea's bed and two squares that are neither (a wall whose word holds a mask's bits, a masked leaf), met
@@ -925,7 +926,8 @@ class SmoothMaps {
     const float wave = std::sin(6.2831853f * ((static_cast<float>(1u + (noise & 1u)) * u) + (static_cast<float>(1u + ((noise >> 1u) & 1u)) * v) + (static_cast<float>((noise >> 8u) & 255u) / 256.f)));
     return static_cast<uint8_t>(std::lround((alpha ? 180.f : 128.f) + ((alpha ? 70.f : 90.f) * wave)));
   }
-  void Make(ID3D11Device* device, UINT side, UINT mips) {
+  // `colour_alpha`: the colour map's alpha all over it, in place of its wave.
+  void Make(ID3D11Device* device, UINT side, UINT mips, std::optional<uint8_t> colour_alpha = {}) {
     for (uint32_t map = 0; map < MATERIAL_MAPS; ++map) {
       const bool array = map == MATERIAL_MAP_DECAL_DIFFUSES || map == MATERIAL_MAP_DECAL_NORMALS;
       const UINT slices = (array ? static_cast<UINT>(decode_bench::SLICES) : 1u);
@@ -939,6 +941,7 @@ class SmoothMaps {
             const float u = (static_cast<float>(at % width) + 0.5f) / static_cast<float>(width);
             const float v = (static_cast<float>(at / width) + 0.5f) / static_cast<float>(width);
             for (uint32_t channel = 0; channel < 4; ++channel) level[at][channel] = Texel(map, slice, channel, u, v);
+            if (map == MATERIAL_MAP_DIFFUSE && colour_alpha) level[at][3] = *colour_alpha;
           }
           data.push_back({.pSysMem = level.data(), .SysMemPitch = width * 4});
         }
@@ -1047,6 +1050,9 @@ struct WriterCase {
       }
     }
     for (size_t word = 0; word < made.instance.size(); ++word) copy.words[word / 4][word % 4] = made.instance[word];
+    // A mesh is kept as its first copy's rows have placed it, its corners' vectors with it (rt_material_inputs.hpp Turn::BY_ROWS): these words
+    // lie in the world already.
+    made.placement = {{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
     constants = decode_bench::Bench::MakeConstants(shader, run, made, &rng);
     // The game's writer hands the blade alone to its blend with the ground (tw_rt_material D9): the whole blade here too.
     if (const auto alpha = shader.variables.find("g_alpha"); alpha != shader.variables.end()) {
@@ -1059,7 +1065,24 @@ struct WriterCase {
     }
     given = {.hash = writer.hash, .layout = shader.layout, .corners = made.vertex, .places = given.places, .is_rock = (form & MATERIAL_KIND) == MATERIAL_KIND_ROCK};
     const auto parameters = decode_bench::Bench::MakeParameters(shader, made, constants);
-    return decode_bench::Bench::MakeValues(shader, made, parameters, &values, error);
+    if (!decode_bench::Bench::MakeValues(shader, made, parameters, &values, error)) return false;
+    // The clip position that a dissolving shader finds its place in the screen's pattern by: the pixel of the truth's target it draws there.
+    if (const auto screen = shader.variables.find("g_screen_size"); screen != shader.variables.end()) {
+      const auto& registers = constants[screen->second.slot];
+      const std::array<float, 2> size = {std::bit_cast<float>(registers[screen->second.offset / 4]), std::bit_cast<float>(registers[(screen->second.offset / 4) + 1])};
+      for (const decode_bench::InputElement& element : shader.inputs) {
+        const auto inputs = material::LAYOUT_INPUTS[static_cast<size_t>(shader.layout)];
+        if (std::ranges::none_of(inputs, [&](const material::Input& input) { return input.source == material::Source::SCREEN && input.semantic == element.semantic && input.index == element.index; })) continue;
+        constexpr float WHOLE = 2.f * truth::SIDE;  // the triangle's legs, in pixels: TexelOf's
+        for (size_t corner = 0; corner < 3; ++corner) {
+          auto& value = values[(corner * 32) + element.place];
+          value[0] = (2.f * (corner == 1 ? WHOLE : 0.f) / size[0]) - 1.f;
+          value[1] = 1.f - (2.f * (corner == 2 ? WHOLE : 0.f) / size[1]);
+          value[2] = 1.f;
+        }
+      }
+    }
+    return true;
   }
 
   // The game's own answer, and its resources left bound for the scene's draw. Without `truth`: the resources alone.
@@ -1125,6 +1148,12 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
   decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
   SmoothMaps maps;
   maps.Make(scene->device.Get(), 64, 1);
+  constexpr uint8_t LEAF_ALPHA = 180;
+  SmoothMaps leaf_maps;
+  leaf_maps.Make(scene->device.Get(), 64, 1, LEAF_ALPHA);
+  uint32_t leaves = 0;
+  uint32_t thick_wrong = 0;  // hits on leaves
+  uint32_t cut_other = 0;    // those whose cutting alpha is another one: the control that the two can be told apart
   scene->grass_whole = true;
   scene->surfaces.grass_fade = -1.f;
   scene->kept_frames = 1;
@@ -1175,6 +1204,22 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
       all.Add(decode_bench::Compare(one.shader, there, out, results));
     }
     if (!made) continue;
+    const uint32_t kind = writer.form & MATERIAL_KIND;
+    if (kind == MATERIAL_KIND_LEAF || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_BILLBOARD || kind == MATERIAL_KIND_CAMPAIGN_PLANT || kind == MATERIAL_KIND_CAMPAIGN_TREE) {
+      WriterCase leaf;
+      std::string error;
+      if (!leaf.Make(&bench, shaders, writer, decode_bench::RUNS[1], {}, &error)) End(error);
+      leaf.DrawGame(scene, &bench, leaf_maps, nullptr, nullptr);
+      Mesh mesh = {.key = ++key, .given = &leaf.given};
+      uint32_t wrong = 0;
+      for (const auto& answer : TraceCase(scene, &leaf, &mesh, &bench, leaf_maps, leaf.Rays(), true)) {
+        if ((answer.state & helper::HIT_READ_THERE) == 0 || !(std::abs((answer.opacity * 255.f) - LEAF_ALPHA) <= 1.f)) ++wrong;
+        if (std::abs((std::bit_cast<decode_bench::Result>(answer.result).alpha * 255.f) - LEAF_ALPHA) > 8.f) ++cut_other;
+      }
+      ++leaves;
+      thick_wrong += wrong;
+      if (wrong != 0) std::printf("  0x%08X form %08X: %u hits with another opacity than its colour map's\n", writer.hash, writer.form, wrong);
+    }
     ++asked;
     const bool loose = static_cast<double>(all.left_out) > decode_bench::LEFT_OUT * static_cast<double>(all.left_out + all.texels + all.cut);
     if (strange + all.wrong + all.cut_wrong == 0 && !loose) continue;
@@ -1185,7 +1230,8 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
   }
   const auto met = std::ranges::count_if(layouts, [](uint32_t count) { return count != 0; });
   std::printf("  %u writers over %td layouts, %u failed; %u hits of last frame's scene with a surface\n", asked, met, failed, last_scene);
-  const bool passed = failed == 0 && last_scene == 0 && asked > 300 && met == static_cast<ptrdiff_t>(material::LAYOUT_COUNT) - 1;
+  std::printf("  %u writers of leaves: %u hits with a wrong opacity; %u whose cutting alpha is another one\n", leaves, thick_wrong, cut_other);
+  const bool passed = failed == 0 && last_scene == 0 && leaves != 0 && thick_wrong == 0 && cut_other != 0 && asked > 300 && met == static_cast<ptrdiff_t>(material::LAYOUT_COUNT) - 1;
   std::printf("decoded: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }

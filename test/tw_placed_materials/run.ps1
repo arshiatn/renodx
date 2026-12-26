@@ -52,6 +52,8 @@ $HelperFaults = @(
   @{ Name = 'row_off'; Cells = 'play'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('return materials_on_ && hit_materials_.Made();', 'return hit_materials_.Made();')) },
   @{ Name = 'roles'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('return MaterialTexture(hit_materials[material].textures[map], slice);',
       'return MaterialTexture(hit_materials[material].textures[(map + 1u) % MATERIAL_MAPS], slice);')) },
+  # A leaf as thick as the alpha that cuts it, with the fire, the pattern and the fade in it.
+  @{ Name = 'opacity'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('result.opacity = decoded.opacity;', 'result.opacity = decoded.alpha;')) },
   # Every texture read with wrap.
   @{ Name = 'address'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('const uint2 address = uint2(word >> MATERIAL_ADDRESS_SHIFT, word >> (MATERIAL_ADDRESS_SHIFT + 2u)) & 3u;',
       'const uint2 address = 0u;')) },

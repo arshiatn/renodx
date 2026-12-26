@@ -34,7 +34,8 @@ struct Decoded {
   uint state;  // DECODED_*
   float3 shading;
   uint form;
-  uint3 unused;
+  float opacity;  // HitMaterial::opacity
+  uint2 unused;
   uint met_numbers;  // of FADE_NUMBERS pixels, how many meet something along the ray as the rays' own alpha test has it
   uint4 finest;  // the finest mip on the card of the colour map, the normal map, slice 2 of the decals' colours and of their normals; NO_MIP: none there
 };
@@ -115,6 +116,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       answer.roughness = material.surface.roughness;
       answer.face = material.normals.face;
       answer.shading = material.normals.shading;
+      answer.opacity = material.opacity;
     }
   }
   answers[id.x] = answer;
