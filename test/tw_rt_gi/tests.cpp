@@ -79,9 +79,18 @@
 // 28. Smoke on the paths' first rays (rt_smoke_rays.hlsli SmokeAlong): sixteen cards of opacity 0.6 and light 1 round the picture's middle, over it half a
 //     ceiling in black and white strips, half an uneven sky: the light there within 1 % of the processor's integral, with ReSTIR GI and by
 //     the paths alone. And black smoke under a ceiling's underside: the light x 0.4 within 1 %. Planted inside it: the smoke's rays in the solids' scene.
+// 29. A black plate 0.3 m over all the ground that fades (rt_scene.hlsli FadeNumber), 64, 110 and 166 of 255 of it left: with Basic and with the
+//     ray-traced correction the light past it is 1 less its share, within 0.02.
+// 30. Part 14's plate over half the ground, fading: the ray-traced correction's light is the mix of the two closed forms, 3 % in every band but the
+//     first, over 768 frames (Basic is said beside it: it loses light at every edge).
+// 31. The plate of part 29 comes in 12 frames, and goes in 12: the light of these frames over the right one. It comes within 5 %. It goes with a
+//     lag, for no kept sample came through while the plate stood: over 0.33 (0.42 calculated; 0.25 with every ray asking its own pixel).
+// 32. The number kept with a sample is the one its path asked with, texel by texel: rt_path.cs_6_5.hlsl's own paths end on such a plate where
+//     the reservoir's number is under its share, and nowhere else.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
-// information alone | a part's number: it and its mutants alone]
+// information alone | a part's number: it and its mutants alone | bits: no part, a hash of the bounce's bits where nothing fades, to be
+// compared with another tree's]
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -148,6 +157,8 @@ constexpr uint32_t PATH_NRD = 268435456u;
 constexpr uint32_t PATH_KEEP_CUBE = 1073741824u;
 constexpr uint32_t NRD_BOUNCE = 4194304u;  // rt_scene.hlsli's
 constexpr uint32_t LIGHTS_ONE_RAY = 1u << 28;  // rt_camera.hlsli's
+// The word of an instance that `share` of 255 of the rays' numbers meet (rt_fade_word.hlsli FADE_MARK, FADE_BY_NUMBER, FADE_SHARE_SHIFT).
+constexpr uint32_t FadeWord(uint32_t share) { return 0x800000u | 0x200000u | (share << 13); }
 
 // samples.cs_6_5.hlsl's kinds.
 enum class Sample : uint32_t { None, Sky, Ceiling, Own, Given, Plant, Broken, Strips, Faces, Plate, Near };
@@ -364,7 +375,8 @@ int main(int argc, char** argv) {
                    {x - half_x, y, z - half_z}, {x + half_x, y, z + half_z}, {x - half_x, y, z + half_z}};
   };
   // Triangles at places from the world's origin, of the instances' kind `mask`; the scene stands from `eye` (rt_tlas_instances.hlsl).
-  const auto scene_of = [&](const Corners& corners, UINT mask = 0x01, const std::array<float, 4>& eye = {}) {
+  // `fade_word`: FadeWord's, 0 without a fade.
+  const auto scene_of = [&](const Corners& corners, UINT mask = 0x01, const std::array<float, 4>& eye = {}, UINT fade_word = 0) {
     Scene scene;
     scene.vertices = upload(corners.data(), corners.size() * sizeof(corners[0]));
     const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
@@ -388,7 +400,10 @@ int main(int argc, char** argv) {
       return built;
     };
     scene.blas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry});
-    D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = mask, .AccelerationStructure = scene.blas->GetGPUVirtualAddress()};
+    D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = mask,
+                                               .InstanceContributionToHitGroupIndex = fade_word,
+                                               .Flags = static_cast<UINT>((fade_word != 0) ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE : D3D12_RAYTRACING_INSTANCE_FLAG_NONE),
+                                               .AccelerationStructure = scene.blas->GetGPUVirtualAddress()};
     instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
     for (size_t axis = 0; axis < 3; ++axis) instance.Transform[axis][3] = -eye[axis];
     scene.instances = upload(&instance, sizeof(instance));
@@ -399,7 +414,9 @@ int main(int argc, char** argv) {
     return scene;
   };
   // A level plane at `y`, `half` metres each way around (x, z).
-  const auto level_plane = [&](float x, float y, float z, float half, UINT mask = 0x01) { return scene_of(level_corners(x, y, z, half, half), mask); };
+  const auto level_plane = [&](float x, float y, float z, float half, UINT mask = 0x01, UINT fade_word = 0) {
+    return scene_of(level_corners(x, y, z, half, half), mask, {}, fade_word);
+  };
 
   // A shader with its bindings from its reflection: the named ones bound to the given resources (one an array element), the
   // others null.
@@ -840,17 +857,17 @@ int main(int argc, char** argv) {
                                               {helper + "rt_bounce.cs_6_5.hlsl", {L"HIT_DISTANCE_WORLD"}, &rays_far},
                                               {helper + "rt_path.cs_6_5.hlsl", {L"PATH_ONE_SAMPLE"}, &one_ray},
                                               {helper + "rt_path.cs_6_5.hlsl", {L"SHARC", L"SHARC_QUERY=1", L"PATH_ONE_SAMPLE"}, &one_ray_sharc}}};
-  // Whether `mutant` changes `source`: the bridge's text in every pass, the moved surfaces' in the ray-traced ones, the paths', the
+  // Whether `mutant` changes `source`: the bridge's and the scene's text in every pass, the moved surfaces' in the ray-traced ones, the paths', the
   // Rays step's and a pass's own in that one. The one ray's faults (part 25) in its own two passes alone, and theirs in no other part.
   const auto changes = [&](const Mutant& mutant, const PassSource& source) {
     const std::string changed = mutant.file;
     if (mutant.part == 25) return (changed == "rt_path.hlsli" && source.pass == &one_ray) || (changed == "rt_sharc_path.hlsli" && source.pass == &one_ray_sharc);
     if (source.pass == &one_ray || source.pass == &one_ray_sharc) return false;
     const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
-    if (changed == "rt_gi_bridge.hlsli") return is_pass;
+    if (changed == "rt_gi_bridge.hlsli" || changed == "rt_scene.hlsli") return is_pass;
     if (changed == "rt_surface_moved.hlsli" || changed == "rt_camera.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
     if (changed == "rt_path.hlsli" || changed == "rt_smoke_rays.hlsli") return source.file.find("rt_path.cs") != std::string::npos;
-    if (changed == "rt_bounce.cs_6_5.hlsl") return source.file.ends_with(changed);
+    if (changed == "rt_bounce.cs_6_5.hlsl" || changed == "rt_path.cs_6_5.hlsl") return source.file.ends_with(changed);
     if (changed == "rt_pt_boiling.hlsli") return source.defines == std::vector<std::wstring>{L"CONTROL_BOIL_NARROW"};
     return is_pass && source.file.ends_with(changed);
   };
@@ -898,6 +915,8 @@ int main(int argc, char** argv) {
     std::array<float, 3> direction = {0.f, 1.f, 0.f};
     std::array<float, 3> light = {1.f, 1.f, 1.f};
     float ceiling = 2.f;                    // metres over the ground (Sample::Ceiling)
+    float plate_end = 0.f;                  // Sample::Plate lies over x < this
+    uint32_t plate_share = 255;             // of 255, what is left of it
     uint32_t spatial_samples = UINT32_MAX;  // the host's
     float boil = -1.f;                      // the host's
     Pass* traced = nullptr;                 // the paths in place of the made samples; paths_nrd: those alone, no reservoir
@@ -1012,6 +1031,8 @@ int main(int argc, char** argv) {
     set(&made, "Samples", "ground_height", ground);
     set(&made, "Samples", "view_distance", step.height - step.body);
     set(&made, "Samples", "given_light", step.light);
+    set(&made, "Samples", "plate_end", step.plate_end);
+    set(&made, "Samples", "plate_share", step.plate_share);
     for (Pass* pass : run) dispatch(pass);
     return parity;
   };
@@ -2440,7 +2461,130 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 29> parts = {{{"0 the host's settings", part_settings},
+  constexpr float EVERYWHERE = 1e9f;  // a plate's end
+  constexpr std::array<uint32_t, 3> SHARES = {64, 110, 166};
+  const auto part_fading = [&]() {
+    bool holds = true;
+    for (const bool ray_traced : {true, false}) {
+      std::printf("   %s:", ray_traced ? "the ray-traced correction" : "Basic");
+      for (const uint32_t share : SHARES) {
+        const Scene fading = level_plane(0.f, 0.3f, 10.f, 1500.f, 0x01, FadeWord(share));
+        bound_scene = nullptr;
+        const double light = furnace(fading, {.sample = Sample::Plate, .ray_traced = ray_traced, .ceiling = 0.3f, .plate_end = EVERYWHERE, .plate_share = share});
+        bound_scene = nullptr;
+        const double right = 1.0 - (share / 255.0);
+        std::printf(" %.4f (%.4f +- 0.02)", light, right);
+        holds = holds && std::abs(light - right) <= 0.02;
+      }
+      std::printf("\n");
+    }
+    return holds;
+  };
+  const auto part_fading_edge = [&]() {
+    bool holds = true;
+    for (const uint32_t share : {SHARES.front(), SHARES.back()}) {
+      const Scene fading = level_plane(-1500.f, 0.3f, 10.f, 1500.f, 0x01, FadeWord(share));
+      const auto truth = [&](uint32_t column) { return 1.0 - ((share / 255.0) * (1.0 - plate_truth(column))); };
+      const Step step = {.sample = Sample::Plate, .ray_traced = true, .ceiling = 0.3f, .plate_share = share};
+      Step basic = step;
+      basic.ray_traced = false;
+      std::printf("   %u of 255 left\n", share);
+      bound_scene = nullptr;
+      by_band(fading, basic, "Basic", truth);
+      const auto shares = by_band(fading, step, "the ray-traced correction", truth, 768);
+      bound_scene = nullptr;
+      holds = holds && std::all_of(shares.begin() + 1, shares.end(), [](double light) { return std::abs(light - 1.0) <= 0.03; });
+    }
+    return holds;
+  };
+  const auto part_fading_moves = [&]() {
+    constexpr int BEFORE = 40;
+    constexpr int FADE = 12;
+    constexpr int AFTER = 24;
+    std::vector<Scene> scenes;
+    std::array<uint32_t, FADE + 1> left = {};
+    for (int step = 0; step <= FADE; ++step) {
+      left[step] = static_cast<uint32_t>(std::lround(255.0 * step / FADE));
+      scenes.push_back(level_plane(0.f, 0.3f, 10.f, 1500.f, 0x01, FadeWord(left[step])));
+    }
+    // The light of the frames in which the plate comes, or goes, over the right one's; the first of them with nine tenths of the open light.
+    const auto moving = [&](bool comes, bool ray_traced) {
+      double light = 0.0;
+      double right = 0.0;
+      int whole = 0;
+      for (int index = 0; index < BEFORE + FADE + AFTER; ++index) {
+        const int step = std::clamp(index + 1 - BEFORE, 0, FADE);
+        const int part = (comes ? step : (FADE - step));
+        run_frame(scenes[part], {.sample = Sample::Plate, .ray_traced = ray_traced, .history = index > 0, .ceiling = 0.3f, .plate_end = EVERYWHERE, .plate_share = left[part]});
+        if (index < BEFORE) continue;
+        const double mean = mean_bounce();
+        if (index < BEFORE + FADE) {
+          light += mean;
+          right += 1.0 - (left[part] / 255.0);
+        }
+        if (whole == 0 && mean >= 0.9) whole = index + 1 - BEFORE;
+      }
+      std::printf("   it %s, %s: %.4f of the light of its 12 frames", comes ? "comes" : "goes", ray_traced ? "the ray-traced correction" : "Basic", light / right);
+      if (!comes) std::printf(", nine tenths after %d frames (0: not in %d)", whole, FADE + AFTER);
+      std::printf("\n");
+      return light / right;
+    };
+    bool holds = true;
+    bound_scene = nullptr;
+    for (const bool ray_traced : {true, false}) {
+      holds = std::abs(moving(true, ray_traced) - 1.0) <= 0.05 && holds;
+      holds = moving(false, ray_traced) > 0.33 && holds;
+    }
+    bound_scene = nullptr;
+    return holds;
+  };
+  const auto part_fading_paths = [&]() {
+    constexpr uint32_t SHARE = 110;
+    constexpr float PLATE = 0.3f;
+    const Scene fading = level_plane(0.f, PLATE, 10.f, 1500.f, 0x01, FadeWord(SHARE));
+    bound["position_pool"] = {fading.vertices.Get()};
+    bound_scene = nullptr;
+    bind_pass(&paths, fading.tlas.Get());
+    set(&paths, "Paths", "path_samples", 1u);
+    set(&paths, "Paths", "path_bounces", 1u);
+    run_frame(fading, {.history = false, .spatial_samples = 0, .traced = &paths});
+    bound.erase("position_pool");
+    bound_scene = nullptr;
+    size_t kept = 0;
+    size_t met = 0;
+    size_t wrong = 0;
+    for (const RTXDI_PackedGIReservoir& reservoir : read_reservoirs(GI_TEMPORAL_OUTPUT)) {
+      if ((reservoir.packed_miscData_age_M & 0xFFu) == 0) continue;
+      ++kept;
+      const bool on_plate = reservoir.position[1] < 2.f * PLATE;
+      met += on_plate ? 1 : 0;
+      // The step of 65,536 that the share lies in: these 16 bits do not say on which side of it a white number of 24 was.
+      const uint32_t number = reservoir.packed_miscData_age_M >> 16;
+      if (number == SHARE * 65536 / 255) continue;
+      wrong += (on_plate != (number < SHARE * 65536 / 255)) ? 1 : 0;
+    }
+    std::printf("   %zu samples, %.4f of them on the plate (%.4f), %zu with another number than their path's\n", kept, static_cast<double>(met) / kept, SHARE / 255.0, wrong);
+    return kept > TEXELS / 100 * 99 && std::abs((static_cast<double>(met) / kept) - (SHARE / 255.0)) < 0.005 && wrong == 0;
+  };
+  // The bounce's bits after 1, 8 and 64 frames of part 2's sky and near ceiling: a change that touches only what fades leaves them.
+  const auto say_bits = [&]() {
+    for (const bool ray_traced : {false, true}) {
+      for (const bool sky : {true, false}) {
+        frame = 0;
+        for (int index = 0; index < 64; ++index) {
+          run_frame(sky ? far_below : near_ceiling, {.sample = sky ? Sample::Sky : Sample::Ceiling, .ray_traced = ray_traced, .history = index > 0});
+          if (index != 0 && index != 7 && index != 63) continue;
+          std::vector<uint32_t> words;
+          read(bounce.Get(), &words);
+          uint64_t hash = 14695981039346656037ull;  // FNV-1a's, by words
+          for (const uint32_t word : words) hash = (hash ^ word) * 1099511628211ull;
+          std::printf("BITS %s, %s, frame %d: %016llx\n", ray_traced ? "the ray-traced correction" : "Basic", sky ? "the sky" : "the ceiling", index + 1, hash);
+        }
+      }
+    }
+  };
+
+  const std::array<std::pair<const char*, std::function<bool()>>, 33> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -2468,7 +2612,11 @@ int main(int argc, char** argv) {
                                                                                {"25 one ray beside a wall", part_one_ray},
                                                                                {"26 the campaign map", part_map},
                                                                                {"27 the furnace through the game's haze", part_haze},
-                                                                               {"28 smoke on the first rays", part_smoke}}};
+                                                                               {"28 smoke on the first rays", part_smoke},
+                                                                               {"29 under a plate that fades", part_fading},
+                                                                               {"30 beside a plate that fades", part_fading_edge},
+                                                                               {"31 a plate that comes and goes", part_fading_moves},
+                                                                               {"32 the paths' own number", part_fading_paths}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -2588,9 +2736,26 @@ int main(int argc, char** argv) {
       {"one ray, SHaRC's loop: no ray to the sky from the hit", "rt_sharc_path.hlsli", "vertex <= PATH_BOUNCES + 1u;", "vertex <= PATH_BOUNCES;", 25},
       {"one ray: the host sends one surface at least (WIRING)", "rt_d3d12.hpp", "pt_frame.bounces : std::clamp(shared.rt_path_bounces, 0u, 8u)",
        "pt_frame.bounces : std::clamp(shared.rt_path_bounces, 1u, 8u)", 25},
+      {"fading: every ray asks its pixel's number", "rt_scene.hlsli", "  if (fade_number >= 0.f) return fade_number;\n", "", 29},
+      {"fading: every ray asks its pixel's number, at the edge", "rt_scene.hlsli", "  if (fade_number >= 0.f) return fade_number;\n", "", 30},
+      {"fading: every ray asks its pixel's number, the plate moving", "rt_scene.hlsli", "  if (fade_number >= 0.f) return fade_number;\n", "", 31},
+      {"fading: the last ray asks its pixel's number", "rt_gi_final.hlsl", "  fade_number = GiFadeOf(kept_fade);", "", 29},
+      {"fading: the number is not stored (WIRING)", "rt_gi_bridge.hlsli", "(reservoir, gi_fade, GiReservoirParameters()", "(reservoir, 0u, GiReservoirParameters()", 29},
+      // A plate that stands hides it: the numbers of the first frame's light samples go round for good, and all of them came through.
+      {"fading: the input takes the history's number (WIRING)", "rt_gi_temporal.hlsl", "      gi_own_next = RTXDI_IsValidGIReservoir(reservoir);\n", "", 31},
+      {"fading: the input takes the number loaded before it (WIRING)", "rt_gi_spatial.hlsl", "    gi_own_next = RTXDI_IsValidGIReservoir(reservoir);\n", "", 29},
+      {"fading: a taken sample leaves its number behind (WIRING)", "rt_gi_bridge.hlsli", "gi_own_next ? gi_own_fade : gi_loaded_fade;", "gi_own_fade;", 29},
+      {"fading: another pixel's number for the own path (WIRING)", "rt_gi_temporal.hlsl", "GiFadeBits(FadeNumber())", "GiFadeBits(Random(uint4(id.yx, frame, DIM_FADE)))", 29},
+      {"fading: the paths ask with another pixel's number (WIRING)", "rt_path.cs_6_5.hlsl", "  fade_pixel = id.xy;\n", "  fade_pixel = id.yx;\n", 32},
+      {"fading: the history's way back asks its pixel's number (WIRING)", "rt_gi_bridge.hlsli", "  fade_number = GiFadeOf(gi_fade);\n  if (gi_history_moved) return",
+       "  if (gi_history_moved) return", 29},
+      {"fading: the neighbours' way back asks its pixel's number (WIRING)", "rt_gi_bridge.hlsli", "  fade_number = GiFadeOf(gi_fade);\n  return GiSampleVisible(surface, sample_position);",
+       "  return GiSampleVisible(surface, sample_position);", 29},
   });
   const bool every_part = argc == 5 && std::strcmp(argv[4], "all") == 0;
-  const int only_part = (argc == 5 && !every_part) ? std::atoi(argv[4]) : -1;
+  const bool bits_alone = argc == 5 && std::strcmp(argv[4], "bits") == 0;
+  constexpr int NO_PART = 1000;
+  const int only_part = bits_alone ? NO_PART : ((argc == 5 && !every_part) ? std::atoi(argv[4]) : -1);
   // Every shader the parts and the mutants run, made ahead.
   for (const PassSource& source : sources) {
     shaders.push_back({.file = source.file, .defines = source.defines});
@@ -2610,6 +2775,10 @@ int main(int argc, char** argv) {
   std::printf("%zu shaders made\n", shaders.size());
   int failures = 0;
   CHECK(make_passes(nullptr));
+  if (bits_alone) {
+    say_bits();
+    return 0;
+  }
   for (const auto& [name, part] : parts) {
     if (only_part >= 0 && std::atoi(name) != only_part) continue;
     frame = 0;  // the same random numbers alone and in the whole order

@@ -1,7 +1,8 @@
 # ReSTIR GI in RTXDI's form on the GPU (tests.cpp, R-2377): the helper's temporal, spatial and final passes over a flat
 # ground at 4K, the paths' own sample, the host's settings. CONTROL: one wrong term of each design item must fail its part.
 # -All: each wrong term against every part instead (which part sees it), about 5 minutes on the card, information alone.
-# -Part <number>: that part and its wrong terms alone, seconds on the card.
+# -Part <number>: that part and its wrong terms alone, seconds on the card. -Part bits: a hash of the bounce's bits where nothing fades, for
+# two trees whose hashes must be the same.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Out: the test program's folder (testbin\tw_rt_gi\<worktree>).
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
