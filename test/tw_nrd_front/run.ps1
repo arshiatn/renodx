@@ -112,8 +112,10 @@ $mutants = @(
   @('PAIR.both_four.matte', 'paths.rgb + torch.rgb;', 'paths.rgb + torch.rgb * pair_strength;'),  # F6
   @('PAIR.both.matte', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(matte, hit, true)', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(paths.rgb, hit, true) + float4(torch.rgb, 0.f)'),  # F7
   @('PAIR.both.shine_distance', 'paths_metres : shine.w, depth, roughness)', 'paths_metres : shine.w, depth, 1.f)'),  # F8
-  @('PAIR.no_guides.roughness', 'GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA)) : 1.f', 'max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA))'),  # F21
-  @('PAIR.both.roughness', 'max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA))', 'saturate(guide_roughness[pixel])'),
+  @('PAIR.no_guides.roughness', 'GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, (pair_flags & PAIR_SQUARED_LOBE) != 0u))) : 1.f', 'max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, (pair_flags & PAIR_SQUARED_LOBE) != 0u)))'),  # F21
+  @('PAIR.both.roughness', 'max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, (pair_flags & PAIR_SQUARED_LOBE) != 0u)))', 'saturate(guide_roughness[pixel])'),
+  @('PAIR.both.roughness', '(pair_flags & PAIR_SQUARED_LOBE) != 0u', 'true'),  # one narrowest lobe for both
+  @('PAIR.squared_lobe.roughness', '(pair_flags & PAIR_SQUARED_LOBE) != 0u', 'false'),
   @('PAIR.torches_no_pack.matte_distance', '(paths.w > 0.f) ? paths_metres : torch.w', 'paths_metres'),
   @('PAIR.no_add.shine', '(added || (pair_flags & PAIR_PATHS_SHINE) != 0u)', '((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u)'),
   @('PAIR.rect.matte', 'id.x >= pair_width || id.y >= pair_height', 'id.x >= pair_height || id.y >= pair_height'),

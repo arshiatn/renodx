@@ -17,7 +17,7 @@
 //   other surface.
 // - Roughness: the traced lobe's linear roughness, sqrt(ReflectAlphaOf(1 - gloss)) (rr_specular.hlsli, the helper's
 //   ReflectAlpha: the game's highlight and our rays have that width; src: RRG 3.4.4 linear roughness; NRD's guide the same
-//   since a8c251a14), 0 below MIRROR_ROUGHNESS (traced as mirrors). Squared Lobe (g_reflection_squared_lobe): GlossRoughness,
+//   since a8c251a14), 0 where ReflectsAsMirror. Squared Lobe (g_reflection_squared_lobe): GlossRoughness,
 //   1 - the gloss as its texture stores it; TW_RR_PLAIN_GLOSS (games whose gloss is not known to be an sRGB view's): 1 - gloss.
 // - The sky (no normal: the G-buffer cleared): src: RRG 3.4.3 / 3.4.4: normal (0, 0, 0) and roughness 0; NVIDIA's
 //   defaults: diffuse albedo 0.5, specular albedo 0.
@@ -218,7 +218,7 @@ void main(uint3 id : SV_DispatchThreadID)
 #else
   const float gbuffer_roughness = (g_reflection_squared_lobe != 0u) ? GlossRoughness(normal.a) : saturate(1.f - normal.a);
 #endif
-  const float linear_roughness = (gbuffer_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlphaOf(gbuffer_roughness, g_reflection_squared_lobe != 0u));
+  const float linear_roughness = ReflectsAsMirror(gbuffer_roughness, g_reflection_squared_lobe != 0u) ? 0.f : sqrt(ReflectAlphaOf(gbuffer_roughness, g_reflection_squared_lobe != 0u));
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
 #ifdef TW_RR_LATE

@@ -82,12 +82,16 @@ uint4 SceneRecord(uint index) {
 #define SCENE_TRACE(query, ray_flags, instances, ray) query.TraceRayInline(scene, (ray_flags), (instances), (ray));
 #endif
 SamplerState alpha_sampler : register(s0);  // linear, wrapping
-// A mask's other address modes, linear too (rt_d3d12.hpp's static samplers): U or V clamped, both, both a border of 0. For the
+// A mask's other address modes, linear too (rt_d3d12.hpp's static samplers): U or V clamped, both, both a border of 0, one alone a border. For the
 // shader model 6.5 builds; the others take the mask's own sampler out of the heap (AlphaPasses).
 SamplerState mask_clamp_u : register(s2);
 SamplerState mask_clamp_v : register(s3);
 SamplerState mask_clamp : register(s4);
 SamplerState mask_border : register(s5);
+SamplerState mask_border_wrap : register(s6);  // U a border of 0, V wrapping; so on
+SamplerState mask_border_clamp : register(s7);
+SamplerState mask_wrap_border : register(s8);
+SamplerState mask_clamp_border : register(s9);
 
 cbuffer Settings : register(b0) {
   uint frame;
@@ -493,7 +497,19 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   } else {
     // A mirror's coordinate folded back, then clamped: the edge's texel is its own neighbour either way.
     uv = select(address == MASK_MIRROR, 1.f - abs((frac(uv * 0.5f) * 2.f) - 1.f), uv);
-    if (address.y == MASK_WRAP) {
+    if (address.x == MASK_BORDER) {
+      if (address.y == MASK_WRAP) {
+        texel = view.SampleLevel(mask_border_wrap, uv, 0.f);
+      } else {
+        texel = view.SampleLevel(mask_border_clamp, uv, 0.f);
+      }
+    } else if (address.y == MASK_BORDER) {
+      if (address.x == MASK_WRAP) {
+        texel = view.SampleLevel(mask_wrap_border, uv, 0.f);
+      } else {
+        texel = view.SampleLevel(mask_clamp_border, uv, 0.f);
+      }
+    } else if (address.y == MASK_WRAP) {
       texel = view.SampleLevel(mask_clamp_u, uv, 0.f);
     } else if (address.x == MASK_WRAP) {
       texel = view.SampleLevel(mask_clamp_v, uv, 0.f);

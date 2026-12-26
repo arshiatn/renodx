@@ -5,11 +5,12 @@
 
 // The reflections' mean weight of a GGX lobe's samples (dlaa_helper/rt_lobe_weight.h, read by rt_path.hlsli LobeMeanWeight),
 // as a shader reads it: the function's own text from this tree over the header's texels, at 10,000 random lobes
-// (alpha 0.0064 to 1, n.v 0.001 to 1), against the integral in double precision (rt_lobe_weight.py's, its header has the form).
+// (alpha 0.0016 to 1, n.v 0.001 to 1), against the integral in double precision (rt_lobe_weight.py's, its header has the form).
 // 1. Every read within 0.2 % of the integral.
 // CONTROL a: NVIDIA's fit (NRD.hlsli _NRD_EnvironmentTerm_Rtg, reflectance 1, from the SDK's file) in its place must fail 1.
 // CONTROL b: the table read through a linear clamping sampler at the same 0-1 place, so its corners half a texel off, must
 // fail 1.
+// CONTROL c: a lobe narrower than linear roughness 0.08 read as that one's, as the table before R-2541 did, must fail 1.
 // tests.exe <repository> <NRD's Shaders folder>
 #include <windows.h>
 #include <d3d11.h>
@@ -150,7 +151,7 @@ int main(int argc, char** argv) {
       alpha *= alpha;
       n_dot_v *= n_dot_v;
     }
-    lobes[index] = {0.0064f + ((1.f - 0.0064f) * alpha), 0.001f + ((1.f - 0.001f) * n_dot_v)};
+    lobes[index] = {0.0016f + ((1.f - 0.0016f) * alpha), 0.001f + ((1.f - 0.001f) * n_dot_v)};
   }
   const auto nodes = Nodes();
   std::vector<double> exact(LOBES);
@@ -194,11 +195,12 @@ int main(int argc, char** argv) {
     const char* expression;
     bool passes;
   };
-  static constexpr std::array<Form, 3> FORMS = {{
+  static constexpr std::array<Form, 4> FORMS = {{
       {"LobeMeanWeight", "LobeMeanWeight(lobe.y, lobe.x)", true},
       {"CONTROL a (NVIDIA's fit)", "_NRD_EnvironmentTerm_Rtg(1.f, lobe.y, sqrt(lobe.x)).x", false},
       {"CONTROL b (a sampler's places)",
-       "reflect_lobe_weight.SampleLevel(linear_clamp, saturate(float2(sqrt(lobe.y * (1.f + lobe.x) / (lobe.y + lobe.x)), (sqrt(lobe.x) - 0.08f) / 0.92f)), 0.f)", false},
+       "reflect_lobe_weight.SampleLevel(linear_clamp, saturate(float2(sqrt(lobe.y * (1.f + lobe.x) / (lobe.y + lobe.x)), (sqrt(lobe.x) - 0.04f) / 0.96f)), 0.f)", false},
+      {"CONTROL c (a lobe under roughness 0.08 taken for 0.08)", "LobeMeanWeight(lobe.y, max(lobe.x, 0.0064f))", false},
   }};
   int failures = 0;
   for (const Form& form : FORMS) {

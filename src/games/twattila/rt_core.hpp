@@ -383,7 +383,7 @@ constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
 // (rr_specular.hlsli ReflectRoughnessOf): water's raw roughness must stay below it, or the helper decodes it as a lobe's.
 static_assert(WATER_SOFT_ROUGHNESS < 0.08f);
 // With Settings::reflection_squared_lobe: as wide as WATER_SOFT_ROUGHNESS traces with the default lobe (alpha 0.0072), told as it is
-// traced. 0.06 squared is under the lobes' floor (0.0064), too narrow for the 3 x 3 filter.
+// traced. 0.06 squared (0.0036) is too narrow for the 3 x 3 filter.
 constexpr float WATER_SOFT_ROUGHNESS_SQUARED = 22.f / 255.f;
 
 // Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 35 (RTXPT's), 40, 50 (RTX Remix's and the guide's). The order is
@@ -2956,7 +2956,7 @@ inline uint32_t MaskAddressModes(ID3D11DeviceContext* native, const SceneShader&
   if (sampler) sampler->GetDesc(&desc);
   const bool border_u = desc.AddressU == D3D11_TEXTURE_ADDRESS_BORDER;
   const bool border_v = desc.AddressV == D3D11_TEXTURE_ADDRESS_BORDER;
-  if ((border_u != border_v || (border_u && desc.BorderColor[shader.mask_channel] != 0.f)) && !std::exchange(runtime.border_mask_logged, true)) {
+  if ((border_u || border_v) && desc.BorderColor[shader.mask_channel] != 0.f && !std::exchange(runtime.border_mask_logged, true)) {
     renodx::utils::log::w(std::format("[Total War] Ray tracing: vs {:08X}: its mask's sampler has a border the rays do not know (modes {} and {}, colour {}; said once).",
                                       shader.hash, static_cast<int>(desc.AddressU), static_cast<int>(desc.AddressV), desc.BorderColor[shader.mask_channel]));
   }

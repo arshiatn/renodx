@@ -4502,7 +4502,7 @@ float GgxSampleWeight(float n_dot_v, float n_dot_l, float alpha) {
 // divides by the lobe's mean before the denoiser] [OURS OP-101: the integral's table, not NVIDIA's fit (NRD.hlsli:535-562), which
 // is multiplied back there and not here.]
 float LobeMeanWeight(float n_dot_v, float alpha) {
-  const float2 place = saturate(float2(sqrt(n_dot_v * (1.f + alpha) / (n_dot_v + alpha)), (sqrt(alpha) - 0.08f) / 0.92f)) * 63.f;
+  const float2 place = saturate(float2(sqrt(n_dot_v * (1.f + alpha) / (n_dot_v + alpha)), (sqrt(alpha) - 0.04f) / 0.96f)) * 63.f;
   const uint2 corner = min(uint2(place), 62u);
   const float2 part = place - float2(corner);
   return lerp(lerp(reflect_lobe_weight[corner], reflect_lobe_weight[corner + uint2(1u, 0u)], part.x),
@@ -4785,7 +4785,7 @@ void ReflectPixel(uint2 id) {
   }
   const float roughness = GuideRoughness(saturate(raw_roughness));
   const float alpha = waves ? (raw_roughness * raw_roughness) : ReflectAlpha(roughness);
-  const bool mirror = !waves && roughness < MIRROR_ROUGHNESS;
+  const bool mirror = !waves && ReflectsMirror(roughness);
   // NVIDIA's material on the light: each ray's Fresnel at its half vector, the lobe's own loss kept, then her many bounces [NV: RTXPT
   // Rtxpt\Shaders\IntroSample\RTReflections.hlsl:67, :101-109; DeferredLightingCombine.hlsl:93-104]. Without it the light is over
   // the lobe's mean weight and the game's blur multiplies the game's strength on.
