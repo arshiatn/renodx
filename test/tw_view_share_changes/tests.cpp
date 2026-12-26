@@ -394,12 +394,12 @@ static Result Run(const Frame& frame, ID3D11PixelShader* shader, UINT scale, con
     buffer.Set("g_viewport_dimensions", {static_cast<float>(W), static_cast<float>(H), 1.f / W, 1.f / H});
     buffer.Set("inv_rt_size", {1.f / width, 1.f / height, 1.f, 1.f});
     // The tone mappers' blurs: whole pixels of the target around the pixel, a weight each.
-    for (const auto& [name, side] : {std::pair<const char*, int>{"sample_data_3x3", 3}, {"sample_data_5x5", 5}, {"sample_data_9x9", 9}}) {
+    for (const int side : {3, 5, 9}) {
       std::vector<float> taps;
       for (int tap = 0; tap < side * side; ++tap) {
         taps.insert(taps.end(), {static_cast<float>(tap % side - side / 2) / width, static_cast<float>(tap / side - side / 2) / height, 0.1f + 0.01f * tap, 0.f});
       }
-      buffer.Set(name, taps);
+      buffer.Set(std::format("sample_data_{}x{}", side, side), taps);
     }
     made.push_back(Constants(buffer.bytes));
     context->PSSetConstantBuffers(buffer.slot, 1, made.back().GetAddressOf());
