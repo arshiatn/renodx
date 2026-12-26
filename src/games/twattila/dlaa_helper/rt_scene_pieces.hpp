@@ -70,25 +70,30 @@ class ScenePieces {
   // next request opens it again [NV: KickstartRT interop_d3d11/src/PersistentWorkingSet.cpp:91-98: the task fails, only an opened one is kept].
   template <typename Wait, typename WriteView, typename Release>
   bool Open(ID3D12Device* device, const dlaa_bridge::Shared& shared, const Wait& wait, const WriteView& write_view, const Release& release) {
-    const auto open = [&](const dlaa_bridge::RtPiece& told, Piece* piece) {
-      if (piece->buffer) release(std::move(piece->buffer));
-      *piece = {.corners = told.corners, .number = told.number};
-      if (told.number == 0) return;
-      if (FAILED(device->OpenSharedHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(told.handle)), IID_PPV_ARGS(piece->buffer.GetAddressOf())))
-          || piece->buffer->GetDesc().Width < uint64_t{told.corners} * 16) {
-        *piece = {};
+    const auto open = [&](const dlaa_bridge::RtPiece& told) {
+      Piece piece = {.corners = told.corners, .number = told.number};
+      if (told.number == 0) return piece;
+      if (FAILED(device->OpenSharedHandle(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(told.handle)), IID_PPV_ARGS(piece.buffer.GetAddressOf())))
+          || piece.buffer->GetDesc().Width < uint64_t{told.corners} * 16) {
         ++refused_;
-      } else {
-        ++opened_;
+        return Piece{};
       }
+      ++opened_;
+      return piece;
+    };
+    const auto put = [&](Piece opened, Piece* piece) {
+      if (piece->buffer) release(std::move(piece->buffer));
+      *piece = std::move(opened);
     };
     const uint32_t refused = refused_;
     bool waited = false;
     const auto take = [&](const dlaa_bridge::RtPiece& told, Piece* piece, uint32_t view) {
       if (told.number == piece->number) return true;
+      Piece opened = open(told);
+      if (!opened.buffer && !piece->buffer) return true;  // refused, and its view is null already: no wait for the card at each request
       if (!waited && !wait()) return false;
       waited = true;
-      open(told, piece);
+      put(std::move(opened), piece);
       write_view(view);
       return true;
     };
@@ -96,8 +101,10 @@ class ScenePieces {
       if (!take(shared.rt_pieces[index], &pieces_[index], dlaa_bridge::RT_FIRST_PIECE + index)) return false;
     }
     if (!take(shared.rt_rows_buffer, &rows_, ROWS_VIEW)) return false;
-    if (shared.rt_smoke_buffer.number != smoke_.number) open(shared.rt_smoke_buffer, &smoke_);
-    return refused_ == refused;
+    if (shared.rt_smoke_buffer.number != smoke_.number) put(open(shared.rt_smoke_buffer), &smoke_);
+    if (refused_ == refused) return true;
+    last_ = {};  // more than one steady request can end here, and the add-on turns its set behind each: the last scene's own may be written over
+    return false;
   }
   // With no list on the card that reads them.
   void Reset() {

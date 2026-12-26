@@ -141,13 +141,24 @@ void TestOpen() {
   pieces.TakeRowTexels(4);
   pieces.Tell(shared.get());
   twattila::dlaa_helper::ScenePieces opened;
+  uint32_t waits = 0;
   const auto open = [&] {
-    return opened.Open(device.Get(), *shared, [] { return true; }, [](uint32_t) {}, [](ComPtr<ID3D12Resource>) {});
+    return opened.Open(device.Get(), *shared, [&] { return ++waits != 0; }, [](uint32_t) {}, [](ComPtr<ID3D12Resource>) {});
   };
   const uint64_t handle = std::exchange(shared->rt_pieces[0].handle, 0);
   const bool ended = !open() && opened.Refused() == 1 && !opened.Holds(place, 100) && opened.Rows().buffer;
+  waits = 0;
+  Check(!open() && opened.Refused() == 2 && waits == 0, "refused again: no wait for the card");
   shared->rt_pieces[0].handle = handle;
-  Check(ended && open() && opened.Refused() == 1 && opened.Holds(place, 100), "a buffer that can not be opened ends the request, the next one opens it again");
+  Check(ended && open() && opened.Refused() == 2 && waits == 1 && opened.Holds(place, 100),
+        "a buffer that can not be opened ends the request, a later one opens it again");
+  opened.BeginScene(shared->rt_piece_set);
+  opened.UseInScene(place);
+  opened.SceneBuilt();
+  shared->rt_piece_set ^= 1u;
+  const bool stood = opened.Last().Hold(*shared);
+  shared->rt_pieces[1] = {.handle = 0, .corners = 100, .number = 1u << 20};
+  Check(stood && !open() && !opened.Last().Hold(*shared), "behind a request that ended so, last scene's corners do not count as standing");
 }
 
 }  // namespace

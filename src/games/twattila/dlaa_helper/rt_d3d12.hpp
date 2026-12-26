@@ -7249,6 +7249,7 @@ class RtScene12 {
     // CACHE_LIFETIME (1800) frames, and a load under main.cpp's IDLE_RELEASE keeps this object. The state of a helper just
     // started: EnsureCache makes them again, zeroed.
     if (version >= 24 && shared.rt_kept_frames == 1) {
+      new_scene_ = true;
       pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now
       sharc_refused_ = false;
       // A set sent again now replaces its last one also where its bytes are the same: its mask may be another texture.
@@ -7287,6 +7288,11 @@ class RtScene12 {
         queue_->Wait(fence_.Get(), shared.value);
         queue_->Signal(fence_.Get(), shared.value + 1);
       }
+      // As behind every request: whoever closes or replaces this scene waits until the game has its answer. What was let go goes here too, or a full
+      // card would keep it for as long as it is full.
+      queue_->Signal(own_fence_.Get(), ++own_value_);
+      const uint64_t completed = own_fence_->GetCompletedValue();
+      std::erase_if(releases_, [&](const Release& release) { return release.units == 0 && release.value <= completed; });
       return false;
     }
     // The GPU harness's RENODX_TW_TEST_REMOVAL=<n>: main.cpp removed the device before the process's n-th trace
@@ -7652,6 +7658,7 @@ class RtScene12 {
     }
     traced_ = traced_ || recorded;
     if (recorded) {
+      new_scene_ = false;
       traced_frame_ = shared.rt_frame;
     }
     if (recorded && (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0) sun_traced_frame_ = shared.rt_frame;
@@ -15265,7 +15272,7 @@ class RtScene12 {
           }
         },
         [this](ComPtr<ID3D12Resource> gone) { releases_.push_back({.value = own_value_ + 1, .resource = std::move(gone)}); });
-    if (const uint32_t missing = pieces_.Refused() - refused; missing != 0) {
+    if (const uint32_t missing = pieces_.Refused() - refused; missing != 0 && !Removed()) {  // a removed device refuses all: LostReport says it
       status_ = std::format("Ray tracing waits: {} of the add-on's shared buffers could not be opened", missing);
       if (!std::exchange(pieces_refused_, true)) {
         slow_report_ += std::format("{}[TW ray tracing] {} of the add-on's shared buffers could not be opened: no rays until they can be, each request asks again.",
@@ -20590,7 +20597,7 @@ class RtScene12 {
       const bool current = mesh.drawn_frame == scene_frame;
       // Not at a new scene (kept frames 1): this trace's end lets those go with its own value (ReleaseMesh), and the requests after it
       // still trace this TLAS.
-      const bool recent = !mesh.terrain && !(version >= 24 && shared.rt_kept_frames == 1) && mesh.drawn_frame + RECENT_FRAMES >= scene_frame;
+      const bool recent = !mesh.terrain && !new_scene_ && mesh.drawn_frame + RECENT_FRAMES >= scene_frame;
       if (!current && !recent) continue;
 #if defined(RENODX_PT_REUSE_TESTS)
       const UINT mesh_first = instance_count;
@@ -20864,7 +20871,7 @@ class RtScene12 {
       // rtx_options.h:668 numObjectsToKeep 10,000: all unseen go. OURS: the number: a big battle draws 70-184 K a frame (MAX_INSTANCES),
       // so 10,000 would keep nothing; at half the room the kept ones alone don't make it grow (from three quarters on)].
       const bool too_many = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0 && placed_written_ > placed_capacity_ / 2;
-      const uint32_t kept_frames = (version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RECENT_FRAMES;
+      const uint32_t kept_frames = new_scene_ ? 1u : ((version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RECENT_FRAMES);
       const bool camera_cut = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_CAMERA_CUT) != 0;
       for (const auto& [mode, threads] :
            {std::pair{0u, std::max(place_end, placed_capacity_ / 2)}, std::pair{1u, items}, std::pair{2u, items},
@@ -22819,8 +22826,8 @@ class RtScene12 {
     // Kept frames 1 (v24, a new scene): the addon forgot every mesh, so the static ones it did not draw go too (rvm_ n3; they
     // held records for RELEASE_FRAMES).
     std::erase_if(meshes_, [&](auto& entry) {
-      const bool kept_by_addon = version >= 24 && shared.rt_kept_frames != 0 && (entry.second.placed || shared.rt_kept_frames == 1);
-      const uint64_t release_frames = kept_by_addon ? shared.rt_kept_frames : RELEASE_FRAMES;
+      const bool kept_by_addon = version >= 24 && shared.rt_kept_frames != 0 && entry.second.placed;
+      const uint64_t release_frames = new_scene_ ? 1u : (kept_by_addon ? shared.rt_kept_frames : RELEASE_FRAMES);
       if (entry.second.drawn_frame + release_frames >= scene_frame) return false;
       ReleaseMesh(&entry.second);
       return true;
@@ -27441,6 +27448,7 @@ class RtScene12 {
   ScenePieces pieces_;
   bool pieces_refused_ = false;  // OpenPieces: the last request's could not all be opened
   bool capture_again_ = false;   // TakeCaptureAgain
+  bool new_scene_ = false;       // a request with kept frames 1 came and no trace was recorded since: the add-on marks one request alone
   ID3D12GraphicsCommandList* pieces_reader_ = nullptr;  // a scene's list that reads the add-on's pieces and is not on the queue yet
   uint32_t piece_answer_ = 0;
   bool hit_materials_refused_ = false;
