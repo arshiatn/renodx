@@ -851,6 +851,7 @@ static Result Run(Host* host, const Row& row, const World& world, float toleranc
 
 static int failures = 0;
 static std::string control_header;  // the line this exe's object_motion.hpp has changed (run.ps1), empty: none
+static std::string only_scene;      // of TestSoldierNumbers: the one that run.ps1 names for the fault (it must fail there), empty: all
 static void Report(bool good, const std::string& name, const Result& result) {
   std::printf("%s %s: %zu draws, %zu moving, %.2f %% of them known, %zu wrong (largest %.2e px), %zu not-known values off, %zu without motion, %zu flagged, %zu lost\n",
               (good ? "PASS" : "FAIL"), name.c_str(), result.draws, result.moving,
@@ -4506,8 +4507,21 @@ static void TestSoldierNumbers() {
   card_first.primitive_id_first = true;
   auto nvidia_first = with_nvidia;
   nvidia_first.primitive_id_first = true;
-  const Seen game = run({.name = "the game's own draws", .motion = false});
-  const Seen today = run({.name = "today's"});
+  // What the scenes are held against, made for the first that asks.
+  const auto once = [&run](std::optional<Seen>* made, const Run& arm) -> const Seen& {
+    if (!*made) made->emplace(run(arm));
+    return **made;
+  };
+  bool scene_found = false;
+  const auto asked = [&scene_found](std::string_view scene) {
+    if (!only_scene.empty() && scene != only_scene) return false;
+    scene_found = true;
+    return true;
+  };
+  std::optional<Seen> made_game;
+  std::optional<Seen> made_today;
+  const auto the_game = [&]() -> const Seen& { return once(&made_game, {.name = "the game's own draws", .motion = false}); };
+  const auto as_today = [&]() -> const Seen& { return once(&made_today, {.name = "today's"}); };
   // The game's, or in which frame which target (three pictures, the depth) is another one, and where in the last frame.
   const auto picture_text = [](const Seen& seen, const Seen& game) -> std::string {
     if (seen.digests == game.digests) return "the game's";
@@ -4539,7 +4553,9 @@ static void TestSoldierNumbers() {
   const int failures_before = failures;
   // Every shader that reads its vertices itself draws with one input layout, made with the first of them: the worker makes later ones while the game's
   // thread draws with it. Here on this thread, one after the other.
-  {
+  if (asked("the shaders' jobs")) {
+    the_game();
+    as_today();
     namespace numbers = twattila::soldier_motion;
     const auto said = std::make_shared<numbers::InputLayout>();
     std::array<UINT, 2> next_offsets = {};
@@ -4660,6 +4676,9 @@ static void TestSoldierNumbers() {
                                  {.name = "SV_PrimitiveID while NVIDIA's shader has no answer, the vertices read by the shader", .soldiers = no_answer_yet, .fetch = true},
                                  {.name = "SV_PrimitiveID first, then behind NVIDIA's fast geometry shader", .soldiers = nvidia_first, .wait_checked = true, .unchecked = true}};
   for (const Run& arm : arms) {
+    if (!asked(arm.name)) continue;
+    const Seen& game = the_game();
+    const Seen& today = as_today();
     growth_lines = 0;
     const Seen seen = run(arm);
     const size_t frames = static_cast<size_t>(FRAMES - arm.bytes_from);
@@ -4721,9 +4740,10 @@ static void TestSoldierNumbers() {
     auto passes_no_answer_yet = no_answer_yet;
     passes_no_answer_yet.passes = passes;
     constexpr float STEP = 1.f / 60.f;
-    const Seen game = run({.name = "the game's own draws", .motion = false, .step = STEP});
-    const Seen today_kept = run({.name = "today's", .step = STEP});
-    const Seen today_gone = run({.name = "today's", .device_goes_after = 2, .step = STEP});
+    std::optional<Seen> made_slow_game;
+    std::optional<Seen> made_today_kept;
+    std::optional<Seen> made_today_gone;
+    std::array<std::vector<uint8_t>, 2> soldiers_words;  // with their numbers: which pixels are soldiers'; the second: all at rest in the last frame
     constexpr double TRUE_X = (0.05 - 0.02) * WIDTH / (2.0 * -EYE_Z);  // where he was last frame, from here
     // The live check's word: other triangles than the drawn ones for five frames give a geometry shader's numbers up, once; never on the
     // word of frames the vertex number drew.
@@ -4760,6 +4780,7 @@ static void TestSoldierNumbers() {
     using Host = std::tuple<const twattila::soldier_motion::GeometryNumbers*, bool, const char*>;
     for (const auto& [host, by_geometry, name] : {Host{&passes_by_vertex, false, "by the vertex number"}, Host{&passes_by_geometry, true, "behind a geometry shader"},
                                                   Host{&one_locked, true, "behind a geometry shader, one shader locked"}}) {
+      if (!asked(std::format("other triangles in five frames, {}", name))) continue;
       auto numbers = *host;
       numbers.refuse = [] { ++refusals; };
       refusals = 0;
@@ -4784,12 +4805,16 @@ static void TestSoldierNumbers() {
                            Run{.name = "their mesh written before the reader", .soldiers = passes_by_primitive, .mesh_written = true},
                            Run{.name = "no room for the second pair of targets", .soldiers = passes_by_vertex, .no_pair = true},
                            Run{.name = "a device that goes after the 3rd frame", .soldiers = passes_by_vertex, .device_goes_after = 2}}) {
+      if (!asked(arm.name)) continue;
+      const Seen& game = once(&made_slow_game, {.name = "the game's own draws", .motion = false, .step = STEP});
       // Beside each other at 0.1 s a frame nobody can be told apart by place (above): the plugin's numbers alone do it.
       arm.step = (arm.keys && !arm.last_at_rest ? 0.1f : STEP);
       const double true_x = (arm.last_at_rest ? 0.05 * WIDTH / (2.0 * -EYE_Z) : TRUE_X);
+      const Seen& today = (arm.device_goes_after < 0 && arm.off_after < 0 ? once(&made_today_kept, {.name = "today's", .step = STEP})
+                                                                          : once(&made_today_gone, {.name = "today's", .device_goes_after = 2, .step = STEP}));
       const Seen seen = run(arm);
-      const Seen& today = (arm.device_goes_after < 0 && arm.off_after < 0 ? today_kept : today_gone);
-      const Seen numbered = run({.name = "which pixels are soldiers'", .soldiers = by_vertex, .last_at_rest = arm.last_at_rest, .step = STEP});
+      auto& words = soldiers_words[arm.last_at_rest ? 1 : 0];
+      if (words.empty()) words = run({.name = "which pixels are soldiers'", .soldiers = by_vertex, .last_at_rest = arm.last_at_rest, .step = STEP}).pictures[5];
       size_t pixels = 0;
       size_t not_known = 0;
       size_t apart = 0;
@@ -4808,7 +4833,7 @@ static void TestSoldierNumbers() {
       for (size_t at = 0; at < size_t{WIDTH} * HEIGHT; ++at) {
         const float word = at_pixel(seen.pictures[5], 4, at)[0];
         marks += (word >= 2.f ? 1u : 0u);
-        if (at_pixel(numbered.pictures[5], 4, at)[0] >= 2.f) {
+        if (at_pixel(words, 4, at)[0] >= 2.f) {
           ++pixels;
           not_known += (word <= 0.f ? 1u : 0u);
           const auto motion = at_pixel(seen.pictures[4], 8, at);
@@ -4862,6 +4887,8 @@ static void TestSoldierNumbers() {
     // thing without a motion of its own leaves the sea's bits: they are of another depth, no reader takes them (motion.hlsli MotionDepthMatches).
     for (const auto readers : {Run::Readers::END, Run::Readers::MIDDLE}) {
       if (!control_header.empty() && failures != failures_before) break;
+      const std::string scene = std::format("T-SEA with soldiers before and behind it, {}", (readers == Run::Readers::END ? "one reader at the end" : "a reader in the middle too"));
+      if (!asked(scene)) continue;
       const Seen men = run({.name = "soldiers alone", .soldiers = passes_by_vertex, .readers = readers, .step = STEP});
       const Seen water = run({.name = "the sea alone", .soldiers = passes_by_vertex, .readers = readers, .step = STEP, .battle_sea = true, .sea_alone = true});
       const Seen both = run({.name = "both", .soldiers = passes_by_vertex, .readers = readers, .step = STEP, .battle_sea = true});
@@ -4892,14 +4919,15 @@ static void TestSoldierNumbers() {
         not_known += (of_the_sea && word < 0.f ? 1u : 0u);
       }
       Check(pixels[0] != 0 && pixels[1] != 0 && apart == 0 && marks == 0 && not_known == 0 && both.bindings_apart == 0 && both.wrong_bindings == 0 && both.kept_wrong == 0 && both.left == 0,
-            std::format("T-SEA with soldiers before and behind it, {}", (readers == Run::Readers::END ? "one reader at the end" : "a reader in the middle too")),
+            scene,
             std::format("{} pixels of things, {} of the sea: {} apart from each drawn alone ({} of things without a motion have the sea's behind them, at its depth), {} marks left, {} of the sea's not known; {} compute slots and {} bindings wrong", pixels[0], pixels[1], apart, behind, marks,
                         not_known, both.bindings_apart, both.wrong_bindings));
     }
   }
   // Without NVIDIA's functions the row of its name fails (B-FORM's planted fault): SV_PrimitiveID numbers the last frame, all else as it was.
   fast::Uninstall();
-  if (control_header.empty() || control_header == "numbers_gone_unasked") {
+  if ((control_header.empty() || control_header == "numbers_gone_unasked") && asked("NVIDIA's functions missing")) {
+    const Seen& game = the_game();
     DeleteFileW(fast::internal::MarkPath().c_str());
     fast::nvapi_function = [](uint32_t) -> void* { return nullptr; };
     const Seen seen = run({.name = "NVIDIA's functions missing", .soldiers = with_nvidia, .wait_checked = true});
@@ -4910,6 +4938,7 @@ static void TestSoldierNumbers() {
     fast::nvapi_function = &twattila::nvapi::Function;
   }
   DeleteFileW(fast::internal::MarkPath().c_str());
+  Require(scene_found, "the scene that run.ps1 names");
   // The calls say nothing of the time (reviewed 12-22, a null device: 0.32 ms a stress frame today, 0.61 with numbers).
   std::printf("OPEN B-CPU (R-2397 brief 6): the soldiers' draws' processor time against today's, part cpu, timed alone\n");
   if (!control_header.empty()) {
@@ -5699,7 +5728,8 @@ int main(int argc, char** argv) try {
   dump_folder = argv[2];
   const std::string only = (argc > 3 ? argv[3] : "all");
   rope_folder = (argc > 4 ? argv[4] : dump_folder);
-  control_header = (argc > 5 ? argv[5] : "");
+  control_header = (argc > 5 && std::string_view(argv[5]) != "none" ? argv[5] : "");
+  only_scene = (argc > 6 ? argv[6] : "");
   if (only == "cpu") {
     Require(SUCCEEDED(tw_test::CreateNullDevice(&device, &context)), "no null device");
   } else {

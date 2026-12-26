@@ -678,6 +678,7 @@ static void TestCards() {
   const std::array<Cell, 6> cells = {{{{}, "the real card", true, false}, {LISTED, "1002 731F", false, true}, {UNLISTED, "1002 73DF", false, false},
                                      {{"8086", "56A0"}, "8086 56A0", false, false}, {{"0", "0"}, "0 0", false, false}, {{"1002", nullptr}, "1002 alone", false, false}}};
   const std::vector<Spec> specs = Draws();
+  const int failures_before = failures;
   for (const char* number : {"provoking", "", "first", "nvidia", "primitive", "vertex"}) {
     const std::string key = number;
     for (const Cell& cell : cells) {
@@ -703,6 +704,7 @@ static void TestCards() {
         Check(right_form && (settled || !wants) && raw == (wants || cell.nvidia) && nothing == !wants && (rig.settling.pixels == 0 || rig.settling.Right()) && rig.early == 0,
               std::format("T-PROVOKING cards SoldierNumber={} on {}{}", key, cell.name, (fast_vertices ? "" : ", Fast Soldier Vertices off")),
               std::format("{} ({} asked for), raw views {}, {} of K's", Forms(rig.forms), static_cast<char>(form), raw, (nothing ? "nothing" : "objects")));
+        if (!control_header.empty() && failures != failures_before) return;  // caught: the other cards would wait their 600 frames out
       }
     }
   }
@@ -1030,7 +1032,14 @@ static void TestLong() {
   uint64_t most_kept_order = 0;
   uint64_t pool_end = 0;
   uint64_t table_end = 0;
-  for (size_t run = 0; run < RUNS; ++run) {
+  size_t runs = 0;
+  // A planted fault that no later run can take back is caught: a place kept, or two of the three runs over the bar.
+  const auto certain = [&] {
+    return pool_end > 2 * most_kept || table_end > 2 * most_kept_order
+           || std::ranges::any_of(groups_own, [](const std::vector<double>& group_own) { return std::ranges::count_if(group_own, [](double own) { return own > 1.0; }) == 2; });
+  };
+  while (runs < RUNS && (control_header.empty() || !certain())) {
+    ++runs;
     Rig rig("");
     if (!rig.Settle(Draws())) {
       Check(false, "T-PROVOKING long", "no K before it: " + Forms(rig.forms));
@@ -1076,9 +1085,9 @@ static void TestLong() {
   const double middle = tw_test::Times(groups_longest).median;
   double own = 0.0;
   for (const std::vector<double>& group_own : groups_own) own = std::max(own, tw_test::Times(group_own).median);
-  Check(own <= 1.0 && middle <= 1.0 && runs_grown == RUNS, "T-PROVOKING late: 40 new meshes at once",
+  Check(own <= 1.0 && middle <= 1.0 && runs_grown == runs, "T-PROVOKING late: 40 new meshes at once",
         std::format("{:.3f} ms of its own the longest step ({:.3f} in one run of the {}), {:.3f} where the pool is made anew (in {} runs); by the clock {:.3f} in the middle group, {:.3f} in the worst",
-                    own, longest, RUNS, tw_test::Times(groups_own.back()).median, runs_grown, middle, std::ranges::max(groups_longest)));
+                    own, longest, runs, tw_test::Times(groups_own.back()).median, runs_grown, middle, std::ranges::max(groups_longest)));
 }
 
 static void TestUnknown() {
