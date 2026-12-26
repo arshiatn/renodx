@@ -1496,14 +1496,15 @@ class RtScene12 {
       // without the driver's support for that, none.
       const auto allow_micromaps = [&](bool allowed) {
         // Templates and clusters from triangles for fast traces, instantiation and the BLASes for fast builds [NV:
-        // vk_animated_clusters animatedclusters.hpp:101-104]. RENODX_TW_TEST_CLUSTER_FLAGS_OFF (tests): none, as before.
+        // vk_animated_clusters animatedclusters.hpp:101-104]. RENODX_TW_TEST_CLUSTER_FLAGS_OFF (tests): none, as before;
+        // it wins over RENODX_TW_TEST_CLUSTER_FLAGS.
         static const bool sample_flags = GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_FLAGS_OFF", nullptr, 0) == 0;
         const uint32_t micromaps = allowed ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_ALLOW_OMM
                                            : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_NONE;
         for (const auto [inputs, fast] : {std::pair{&clas_inputs_, NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_TRACE},
                                           std::pair{&template_inputs_, NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_TRACE},
-                                          std::pair{&instantiate_inputs_, NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_BUILD},
-                                          std::pair{&cluster_blas_inputs_, NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_BUILD}}) {
+                                          std::pair{&instantiate_inputs_, TestClusterFlags().placed},
+                                          std::pair{&cluster_blas_inputs_, TestClusterFlags().structures}}) {
           inputs->flags = static_cast<decltype(inputs->flags)>(micromaps | (sample_flags ? static_cast<uint32_t>(fast) : 0u));
         }
         cluster_micromaps_ = allowed;
@@ -2816,6 +2817,19 @@ class RtScene12 {
     if (GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_FLAGS_OFF", nullptr, 0) != 0) {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_CLUSTER_FLAGS_OFF";
     }
+#if defined(RENODX_NVAPI_CLUSTERS)
+    if (TestClusterFlags().ignored) {
+      slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_CLUSTER_FLAGS ignored (not two letters of t, b, n).";
+    } else if (TestClusterFlags().given && clusters_) {
+      // The letters of the flags the driver is told, not of the variable.
+      const auto letter = [](uint32_t flags) {
+        if ((flags & NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_TRACE) != 0) return 't';
+        return ((flags & NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_BUILD) != 0) ? 'b' : 'n';
+      };
+      slow_report_ += std::format("\n[TW ray tracing] Test: RENODX_TW_TEST_CLUSTER_FLAGS={}{}", letter(instantiate_inputs_.flags),
+                                  letter(cluster_blas_inputs_.flags));
+    }
+#endif
     sdk_ = sdk;
 #if defined(RENODX_REFERENCE)
     slow_report_ += reference_.note;
@@ -14379,6 +14393,38 @@ class RtScene12 {
     static const bool on = GetEnvironmentVariableW(L"RENODX_TW_TEST_SIZES_LATER", nullptr, 0) != 0;
     return on;
   }
+
+#if defined(RENODX_NVAPI_CLUSTERS)
+  // RENODX_TW_TEST_CLUSTER_FLAGS=<two letters> (GPU harness and plays): the build flag of the clusters placed from templates, then that of
+  // the structures over the clusters: t fast trace, b fast build, n none. Unset: NVIDIA's skinned sample's (Initialize's allow_micromaps).
+  // Anything else: the same, `ignored` (one line on the ready report).
+  struct TestClusterFlagsValues {
+    NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAGS placed = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_BUILD;
+    NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAGS structures = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_BUILD;
+    bool given = false;
+    bool ignored = false;
+  };
+  static const TestClusterFlagsValues& TestClusterFlags() {
+    static const TestClusterFlagsValues values = [] {
+      std::array<wchar_t, 4> value = {};
+      const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_FLAGS", value.data(), static_cast<DWORD>(value.size()));
+      if (length == 0) return TestClusterFlagsValues{};
+      const auto flag = [](wchar_t letter) -> std::optional<NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAGS> {
+        switch (letter) {
+          case L't': return NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_TRACE;
+          case L'b': return NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_BUILD;
+          case L'n': return NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_NONE;
+          default:   return std::nullopt;
+        }
+      };
+      const auto placed = flag(value[0]);
+      const auto structures = flag(value[1]);
+      if (length != 2 || !placed || !structures) return TestClusterFlagsValues{.ignored = true};
+      return TestClusterFlagsValues{.placed = *placed, .structures = *structures, .given = true};
+    }();
+    return values;
+  }
+#endif
 
   // RENODX_TW_TEST_CLUSTER_LIMIT=<clusters> (GPU harness and plays): Mega Geometry's most clusters a frame, where that is less than
   // the GPU's (CLUSTER_TIERS); a played recording's room is cut to it. Unset, 0 or no number: the GPU's.
