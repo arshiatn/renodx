@@ -1,8 +1,8 @@
 # Do rays read the leaf masks (opacity micromaps) of clusters made from templates, as all grass has them (tests.cpp)? Three steps:
 #   -Step build    the shaders and the program (in a build slot)
 #   -Step tables   each planted fault changes answers: no graphics card
-#   -Step card     nine small runs, about 2 s each: both NVAPI options with D3D12's debug layer (anything wrong there: nothing further is
-#                  run), both without, five planted faults that must be caught. One shared ticket of the maintainer's GPU lock.
+#   -Step card     nine small runs, about 2 s each: both NVAPI options with D3D12's debug layer, both without, five planted faults that must
+#                  be caught; after the first that does not end well nothing further is run. One shared ticket of the maintainer's GPU lock.
 #                  -Alone: the very first run has the card to itself (a new driver, a changed build of the structures).
 # Without -Step: all three. -Bin: the folder of dxc.exe, dxcompiler.dll and dxil.dll; -Downloads: build\downloads (NVAPI R620 and the
 # Agility SDK 1.621.0): a worktree without them: the main checkout's. -Out: the programs' folder.
@@ -46,7 +46,7 @@ if ($Step -in '', 'card') {
   $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
   $hasLock = Test-Path -LiteralPath $lockModule
   if ($hasLock) { Import-Module $lockModule -Force }
-  $failed = @()
+  $failed = ''
   $script:record = $null
   # One program, its lines on screen and in <name>.txt; $true when it ended well, with the debug layer: and that had nothing to say.
   $run = {
@@ -66,21 +66,24 @@ if ($Step -in '', 'card') {
         Enter-GpuLock -Script $PSCommandPath -Note 'tw_cluster_micromaps, 9 small runs, about 20 s' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1 2>$null
       }
     }
-    if (-not (& $run 'layer_1' @('1') $true)) { $failed += 'layer_1' }
-    if ($Alone -and $hasLock) {
-      Exit-GpuLock -Record $script:record 2>$null | Out-Null
-      $script:record = $null
-      if (-not $failed) { $script:record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_cluster_micromaps, 8 small runs, about 20 s' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1 2>$null }
-    }
-    if (-not $failed -and -not (& $run 'layer_2' @('2') $true)) { $failed += 'layer_2' }
-    if (-not $failed) {
-      foreach ($option in '1', '2') { if (-not (& $run "plain_$option" @($option) $false)) { $failed += "plain_$option" } }
-      foreach ($plant in 'mask', 'late', 'turned', 'bare', 'dropped') { if (-not (& $run "plant_$plant" @('1', $plant) $false)) { $failed += "plant_$plant" } }
+    $all = @(@('layer_1', @('1'), $true), @('layer_2', @('2'), $true), @('plain_1', @('1'), $false), @('plain_2', @('2'), $false)) +
+      @(foreach ($plant in 'mask', 'late', 'turned', 'bare', 'dropped') { , @("plant_$plant", @('1', $plant), $false) })
+    foreach ($each in $all) {
+      if ($Alone -and $hasLock -and $each[0] -eq 'layer_2') {
+        Exit-GpuLock -Record $script:record 2>$null | Out-Null
+        $script:record = $null
+        $script:record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_cluster_micromaps, 8 small runs, about 20 s' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1 2>$null
+      }
+      # After the first that does not end well nothing further runs: the card may be lost.
+      if (-not (& $run $each[0] $each[1] $each[2])) {
+        $failed = $each[0]
+        break
+      }
     }
   } finally {
     Remove-Item Env:RENODX_TW_D3D12_DEBUG -ErrorAction SilentlyContinue
     if ($script:record) { Exit-GpuLock -Record $script:record 2>$null | Out-Null }
   }
-  if ($failed) { throw "Cluster micromaps test failed: $($failed -join ' ')" }
+  if ($failed) { throw "Cluster micromaps test failed: $failed; the runs behind it were left out" }
   'Cluster micromaps: PASS (both options, with and without the debug layer; 5 planted faults caught)'
 }
