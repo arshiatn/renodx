@@ -3288,12 +3288,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   // These rows saved at an old default (a preset saves every row, hidden ones too), cleared once in every add-on with
   // them under a revision of their own (as graphics_page.hpp's GraphicsPageRevision; before settings::Use). 1: Balanced
   // ReSTIR Light Basic (R-1817); a preset saved at Basic or Raytraced keeps its row (only Off was the old default). Then
-  // Ray-Traced Shadow Softness at 0.5 or 0.8 (its own revision: ClearSavedSunSoftness).
+  // Ray-Traced Shadow Softness at 0.5 or 0.8 and Reflection Reuse at Own ReSTIR (their own revisions).
   graphics_page::ClearSavedRows(1, {"RayTracedReuseBalanced"}, "RayTracingRowsRevision", [](const std::string& preset) {
     float value = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 0.f;
   });
   graphics_page::ClearSavedSunSoftness();
+  graphics_page::ClearSavedOwnReflections();
   // 2: Ray-Traced AO Range at NVIDIA's 50 m (R-2000, R-2171): a preset saved at the old default 6 m is cleared, another
   // value kept; not where the host has its own default (6 m was never its default there).
   if (ambient_range_default == AMBIENT_RANGE_DEFAULT) {
@@ -3307,11 +3308,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     float value = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 1.f;
   });
-  // 4: Reflection Reuse at Own ReSTIR, the RT/PT preset's and most games' default until R-2651, is cleared; Off and From ReSTIR GI kept.
-  graphics_page::ClearSavedRows(4, {"RayTracedReflectionReuse"}, "RayTracingRowsRevision", [](const std::string& preset) {
-    float value = 0.f;
-    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReflectionReuse", value) && value != 2.f;
-  });
+  // 4: gone, now ReflectionReuseRevision (ClearSavedOwnReflections). Test builds saved it: the next one here is 5.
   // Ray-Traced Smoke Shadow Quality at the smoke's shadow map: a preset saved at an old default (the rows' Medium, the RT/PT
   // preset's Ultra) is cleared once, another value kept.
   if constexpr (graphics_page::SMOKE_MAP_BY_DEFAULT) {

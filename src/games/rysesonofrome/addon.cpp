@@ -2599,6 +2599,8 @@ void ConfigureAddon() {
   // Ray-Traced Shadow Softness saved at its old default 0.5 or the old RT/PT preset's 0.8, cleared once (its own
   // revision).
   twattila::graphics_page::ClearSavedSunSoftness();
+  // Reflection Reuse saved at Own ReSTIR, the old RT/PT preset's, likewise.
+  twattila::graphics_page::ClearSavedOwnReflections();
 
   configured = true;
 }

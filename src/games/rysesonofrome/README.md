@@ -7,6 +7,7 @@ The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain prox
 - Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
   next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
   GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
+- Changed: **Reflection Reuse** saved at **Own ReSTIR**, as the old RT/PT preset did, goes to Off once. (Not run in game.)
 
 ## Rendering modes
 

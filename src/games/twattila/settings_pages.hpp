@@ -130,6 +130,15 @@ inline void ClearSavedSunSoftness() {
   });
 }
 
+// Reflection Reuse at Own ReSTIR (2), which the RT/PT preset saved until R-2651, cleared once in every add-on with the row
+// (rt_scene.hpp's, Shogun 2's, Ryse's) under a revision of its own; Off and From ReSTIR GI stay.
+inline void ClearSavedOwnReflections() {
+  ClearSavedRows(1, {"RayTracedReflectionReuse"}, "ReflectionReuseRevision", [](const std::string& preset) {
+    float saved = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReflectionReuse", saved) && saved != 2.f;
+  });
+}
+
 // Ray Reconstruction's list lost D and E (R-2360): a value saved for Off, NVIDIA's, D, E, F moved to its new place, once in
 // every add-on with feature_settings.hpp's row, under a revision of its own: D and E to NVIDIA's Default, F to F.
 inline void MoveSavedRayReconstruction() {
