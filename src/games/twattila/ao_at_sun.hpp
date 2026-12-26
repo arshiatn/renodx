@@ -41,6 +41,8 @@
 // the game binds a white texture with its SSAO off, or whatever is there), as the listed readers do (ao_readers.hpp).
 // Where the game's pass ran this frame nothing happens here (ours is in its target already, or the game's
 // AO is), so two AOs never meet. With the game's MSAA (a multisampled depth) nothing either.
+// With the Light Bounce drawn too, one march gives both (light_bounce.hpp SharesMask): it runs here whether or not the game's pass did,
+// which is left white then (ao_pass.hpp OnSharedAmbientDraw).
 // Torch and fire light takes none of it, nor of the rays' AO: direct light has no ambient occlusion [NV: RTXPT
 // DeferredLightingCombine.hlsl:135-137, RTXDI CompositingPass.hlsl:100]. Its shaders multiply their light by the AO they read at the
 // sun draws' slot, so the game's white is back there after each sun draw.
@@ -96,6 +98,9 @@ struct Runtime {
 
 static Runtime runtime;
 
+// Whether the game's pass has this frame's AO, so that nothing is drawn or bound here (SharesMask: its picture is white).
+inline bool GamePassHasIt() { return runtime.game_pass_ran && !light_bounce::SharesMask(); }
+
 // The game's own AO pass, whatever the view: its SSAO is one setting for every view. (No test of the viewport: a chain that
 // starts with a downsample, Troy's and Pharaoh's SSAO 2, may draw a target smaller than the view.)
 constexpr auto OnGamePass = []<typename Context>(Context& /*command*/) -> renodx::utils::command_action::CallbackResult<Context> {
@@ -111,7 +116,7 @@ constexpr auto OnSunDrawSlot = []<typename T, typename Context>(Context& command
   if (native == nullptr) return {};
   {
     const std::shared_lock lock(runtime.mutex);
-    if (runtime.game_pass_ran || (!runtime.wanted && !rt_scene::internal::active.load(std::memory_order_relaxed))) return {};
+    if (GamePassHasIt() || (!runtime.wanted && !rt_scene::internal::active.load(std::memory_order_relaxed))) return {};
   }
   ID3D11ShaderResourceView* game_view = nullptr;  // its reference held until then
   native->PSGetShaderResources(command.template GetCallbackData<T>().ao_slot, 1, &game_view);
@@ -130,7 +135,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
   auto* native = ao_pass::internal::NativeContext(command.cmd_list);
   if (native == nullptr) return {};
   const std::unique_lock lock(runtime.mutex);
-  if (!runtime.wanted || runtime.game_pass_ran || !frame_history::MainViewport(native)) return {};
+  if (!runtime.wanted || GamePassHasIt() || !frame_history::MainViewport(native)) return {};
   const auto& draw = command.template GetCallbackData<T>();
   ComPtr<ID3D11ShaderResourceView> depth;
   native->PSGetShaderResources(draw.gbuffer_slot + 3, 1, depth.GetAddressOf());
@@ -223,6 +228,17 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
     ComPtr<ID3D11Buffer> camera;
     native->PSGetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
 
+    const bool shared = light_bounce::SharesMask();
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    if (shared) {
+      // This frame's camera cut and jitter first, as BeginPass has them: the hooks that tell them come after this one at the draw.
+      anti_aliasing::NoteMainCamera(camera.Get());
+      runtime.drawn = light_bounce::TraceBefore(native, draw, objects.target.Get());
+      if (runtime.drawn) {
+        ao_pass::NoteOurs(objects.texture.Get(), objects.view.Get(), view_size);
+      }
+    } else
+#endif
     if (host.pass != nullptr) {
       // The sun draw's bindings this changes, put back after it (BeginPass / EndPass keep the pass's own).
       std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
@@ -309,8 +325,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
       rt_scene::KeepDebugAmbient(native, objects.view.Get(), whole_view ? static_cast<float>(depth_desc.Width) / static_cast<float>(view_size[0]) : 1.f);
       static std::atomic_bool logged = false;
       if (!logged.exchange(true)) {
-        renodx::utils::log::i(std::format("[Total War] First run: GT-VBAO at sun draw {:08X} (t{}, {} x {}): no AO pass of the game's this frame.",
-                                          draw.shader_hash, draw.ao_slot, size[0], size[1]));
+        renodx::utils::log::i(std::format("[Total War] First run: GT-VBAO at sun draw {:08X} (t{}, {} x {}): {}.", draw.shader_hash, draw.ao_slot, size[0],
+                                          size[1], (shared ? "from the Light Bounce's march" : "no AO pass of the game's this frame")));
       }
     }
   }
@@ -327,7 +343,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
 inline void Update(bool wanted) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
-  if (!wanted || runtime.game_pass_ran) {
+  if (!wanted || internal::GamePassHasIt()) {
     runtime.objects = {};
   }
   runtime.wanted = wanted;

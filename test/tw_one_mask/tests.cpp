@@ -7,8 +7,11 @@
 // depth levels bound, all 16 directions of its noise tile x its 6 turns) and light_bounce_trace_screen_reach at Quarter (20 m,
 // its 64 noise frames), their means at the bounce's texels (each one's top-left pixel). It MUST FAIL here: that is what R-745
 // cures. Not as players have them: the ambient occlusion's 3/4 size and its R16G16 (here full size, R32G32), the bounce's
-// Checkerboard and Temporal Smoothing (off; the mean over its 64 frames is the same). Not here yet, their shaders come with
-// the one march: its own form, the sum after the resolve and the denoiser, the sum at the full-size pixel.
+// Checkerboard and Temporal Smoothing (off; the mean over its 64 frames is the same).
+//
+// Form `one` (--one): the one march (light_bounce_trace_open, _resolve_open, _denoise_open, _open), at Half and at Full, 20 m, with
+// Checkerboard and Temporal Smoothing, the camera still, the kept light 1. It must pass, beside `today`'s ambient occlusion for OPEN.
+// Without plants: near grass has no marks here.
 //
 // Scenes, eye 6 m over the ground, 12 degrees down, 45 degrees high: a room's corner (nothing open in the picture), a street
 // 10 m wide between houses 8 m high, the ground before a wall 15 m high (24 m from the eye). With a frames folder (<take>:
@@ -23,12 +26,31 @@
 // exact share's formula against cosine-drawn rays; the 16 directions differ from one alone; and the judge itself: V := 1 - bounce
 // (one mask by construction) passes both bars, the bounce x V fails SUM, an empty mask (V 1, bounce 0) passes SUM and fails OPEN.
 //
-// tests.exe --compile <src\games\twattila> <cso folder>            the shaders (no card)
-// tests.exe <cso folder> [--frames <folder> <take> [<take> ...]]    exit 0 the form passes, 1 it fails, 3 not judged
+// Form `one`'s bars, written before any number:
+//   SUM    as above, Back-Face Rejection off: after the trace in every frame; after the resolve and the denoiser with the history's clamp off
+//          (light and share are held apart, so a texel can leave 1 with it); with the clamp their mean within .01, the worst printed.
+//          Back-Face Rejection on, a refused sample's light counted (LIGHT_BOUNCE_TEST_REFUSED_SENDS): after the trace the same bar.
+//   PIXEL  the open share a sun draw reads + the bounce the apply adds / its albedo = 1 within .01 at every pixel but the sky's
+//   FLAT   open flat ground: no texel's open share under 30 / 32, their mean at least .995
+//   MASK   the open share is the same with Back-Face Rejection on, to the bit
+//   OPEN   as above, by the march's own open share
+//   NRD    beside the Light Bounce of the Denoiser NRD (a march of its own, light_bounce_nrd_trace): on the street's ground the mean of its light +
+//          the march's open share lies nearer to 1 than with today's ambient occlusion by .05 at least. Its light is the trace's, over 64
+//          frames, before NRD: what NVIDIA's resolve then takes for its direction is .01 there (calculated), what NRD itself loses is not
+//          in it, and both sums have the same light. Control: with half of that light it fails (none or half of it is seen, too much is not).
+// Printed, no bar (T12, "TILT"): the open share of one place, the ground 8 m before the 15 m wall, with the camera 0, 10 and 25 degrees down: how
+// much it hangs on what the picture shows (the tilted camera sees 5 m of the wall).
+// Its planted faults (FAULTS; run.ps1 -Faults): each fails in the row named there.
+//
+// tests.exe --compile <src\games\twattila> <cso folder> [<fault>]    the shaders (no card)
+// tests.exe --faults                                                 the faults' names and rows
+// tests.exe <cso folder> [--one] [--frames <folder> <take> [<take> ...]]    exit 0 the form passes, 1 it fails, 3 not judged
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
+
+#include <DirectXPackedVector.h>
 
 #include <algorithm>
 #include <array>
@@ -40,6 +62,8 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
+#include <map>
 #include <numbers>
 #include <string>
 #include <thread>
@@ -79,14 +103,62 @@ constexpr float THICKNESS = 0.1f;
 struct Shader {
   const char* file;
   const char* profile;
+  const char* variant = "";       // behind the name of its .cso
+  const char* define = nullptr;
 };
-constexpr std::array<Shader, 7> SHADERS = {{{"light_bounce_vs.vs_5_0", "vs_5_0"},
-                                            {"light_bounce_prepare_models.ps_5_0", "ps_5_0"},
-                                            {"light_bounce_planes.ps_5_0", "ps_5_0"},
-                                            {"light_bounce_levels_texel.ps_5_0", "ps_5_0"},
-                                            {"light_bounce_trace_screen_reach.ps_5_0", "ps_5_0"},
-                                            {"ao_bitmask.ps_5_0", "ps_5_0"},
-                                            {"depth_levels.cs_5_0", "cs_5_0"}}};
+constexpr const char* UNCLAMPED = ".unclamped";
+constexpr std::array<Shader, 17> SHADERS = {{{"light_bounce_vs.vs_5_0", "vs_5_0"},
+                                             {"light_bounce_prepare_models.ps_5_0", "ps_5_0"},
+                                             {"light_bounce_planes.ps_5_0", "ps_5_0"},
+                                             {"light_bounce_levels_texel.ps_5_0", "ps_5_0"},
+                                             {"light_bounce_trace_screen_reach.ps_5_0", "ps_5_0"},
+                                             {"ao_bitmask.ps_5_0", "ps_5_0"},
+                                             {"depth_levels.cs_5_0", "cs_5_0"},
+                                             {"light_bounce_trace_open.ps_5_0", "ps_5_0"},
+                                             {"light_bounce_trace_open.ps_5_0", "ps_5_0", ".refused_sends", "LIGHT_BOUNCE_TEST_REFUSED_SENDS"},
+                                             {"light_bounce_resolve_open.ps_5_0", "ps_5_0"},
+                                             {"light_bounce_resolve_open.ps_5_0", "ps_5_0", UNCLAMPED},
+                                             {"light_bounce_denoise_open.ps_5_0", "ps_5_0"},
+                                             {"light_bounce_open.ps_5_0", "ps_5_0"},
+                                             {"light_bounce_open_direct.ps_5_0", "ps_5_0"},
+                                             {"light_bounce_apply.ps_5_0", "ps_5_0"},
+                                             {"light_bounce_apply_direct.ps_5_0", "ps_5_0"},
+                                             {"light_bounce_prepare_motion.ps_5_0", "ps_5_0"}}};
+// SHADERS from the one march's trace on.
+enum March : size_t { TRACE_OPEN, TRACE_REFUSED_SENDS, RESOLVE_OPEN, RESOLVE_UNCLAMPED, DENOISE_OPEN, OPEN, OPEN_DIRECT, APPLY, APPLY_DIRECT, PREPARE_MOTION, MARCH_SHADERS };
+constexpr size_t FIRST_MARCH_SHADER = 7;
+static_assert(FIRST_MARCH_SHADER + MARCH_SHADERS == SHADERS.size());
+
+// A shader file with `from` replaced by `to` wherever it stands, `times` times.
+struct Change {
+  const char* file;
+  const char* from;
+  const char* to;
+  size_t times = 1;
+};
+// The history held to nothing: the light's and the share's limits are two, so a texel's sum can leave 1 with them.
+constexpr Change NO_CLAMP = {"light_bounce_resolve.hlsli", "(count >= 5.f)", "(count >= 1e9f)", 3};
+
+struct Fault {
+  const char* name;
+  const char* row;  // the line that must fail: "<row> one, "
+  std::vector<Change> changes;
+};
+const std::vector<Fault> FAULTS = {
+    {"F1", "SUM",  // the share from a mask cut at 12.5 m
+     {{"light_bounce_trace.hlsli", "uint occluded = 0u;", "uint occluded = 0u; uint near_occluded = 0u;"},
+      {"light_bounce_trace.hlsli", "occluded |= covered;", "occluded |= covered; if (delta_length <= 12.5f) near_occluded |= covered;"},
+      {"light_bounce_trace.hlsli", "covered_sectors += countbits(occluded);", "covered_sectors += countbits(near_occluded);"}}},
+    {"F2", "SUM",  // counted before the last step
+     {{"light_bounce_trace.hlsli", "uint occluded = 0u;", "uint occluded = 0u; uint before = 0u;"},
+      {"light_bounce_trace.hlsli", "float t = (step + frac(", "before = occluded; float t = (step + frac("},
+      {"light_bounce_trace.hlsli", "covered_sectors += countbits(occluded);", "covered_sectors += countbits(before);"}}},
+    {"F3", "SUM", {{"light_bounce_trace.hlsli", "o0.rgb = bounce;", "\n#if defined(LIGHT_BOUNCE_OPEN)\no0.rgb = bounce * o3;\n#else\no0.rgb = bounce;\n#endif\n"}}},  // the bounce x the open share
+    {"F5", "OPEN",  // an empty mask: open 1, bounce 0
+     {{"light_bounce_trace.hlsli", "o3 = 1.f - covered_sectors", "o3 = 1.f - 0.f * covered_sectors"}, {"light_bounce_trace.hlsli", "o0.rgb = bounce;", "o0.rgb = 0.f;"}}},
+    {"N1", "NRD", {{"light_bounce_trace.hlsli", "o3 = 1.f - covered_sectors", "o3 = 1.f - 0.f * covered_sectors"}}},  // nothing covers beside NRD's light
+    {"W29", "PIXEL", {{"light_bounce_apply.hlsli", "kept = float4(t_open.Load(int3(nearest, 0)).xxx, 1.f);", "kept = 0.f;"}}},  // open where no texel fits
+};
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
@@ -112,22 +184,41 @@ std::vector<Value> ReadFile(const std::string& path) {
   return values;
 }
 
-int CompileAll(const std::string& source, const std::string& target) {
-  const D3D_SHADER_MACRO macros[] = {
-      {"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {"NDEBUG", "1"}, {"AO_TEST_NOISE_OFFSET", "1"}, {nullptr, nullptr}};
-  for (const auto& [file, profile] : SHADERS) {
+int CompileAll(const std::string& source, const std::string& target, const std::vector<Change>& fault) {
+  for (const auto& [file, profile, variant, define] : SHADERS) {
+    const D3D_SHADER_MACRO macros[] = {{"__SHADER_TARGET_MAJOR", "5"},        {"__SHADER_TARGET_MINOR", "0"}, {"NDEBUG", "1"},
+                                       {"AO_TEST_NOISE_OFFSET", "1"}, {define, (define != nullptr) ? "1" : nullptr}, {nullptr, nullptr}};
+    std::vector<Change> changes = fault;
+    if (std::strcmp(variant, UNCLAMPED) == 0) changes.push_back(NO_CLAMP);
+    std::map<std::string, std::string> changed;
+    for (const auto& [name, from, to, times] : changes) {
+      const auto [text, fresh] = changed.try_emplace(std::string("./") + name);
+      if (fresh) {
+        const auto bytes = ReadFile<char>(source + "\\" + name);
+        text->second.assign(bytes.begin(), bytes.end());
+      }
+      size_t found = 0;
+      for (size_t at = text->second.find(from); at != std::string::npos; at = text->second.find(from, at + std::strlen(to))) {
+        text->second.replace(at, std::strlen(from), to);
+        ++found;
+      }
+      if (found != times) {
+        std::printf("%s says %zu times, not %zu: %s\n", name, found, times, from);
+        return 3;
+      }
+    }
     // As fxc: ao_bitmask includes shaders\ssao00, whose own includes start at that folder.
-    tw_ssr_test::RelativeInclude includes(source);
+    tw_ssr_test::RelativeInclude includes(source, changed);
     const std::string path = source + "\\" + file + ".hlsl";
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
     // As the build's fxc line: /O3, backwards compatible.
     if (FAILED(D3DCompileFromFile(std::wstring(path.begin(), path.end()).c_str(), macros, &includes, "main", profile,
                                   D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &code, &errors))) {
-      std::printf("%s: not compiled: %s\n", file, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+      std::printf("%s%s: not compiled: %s\n", file, variant, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
       return 3;
     }
-    std::ofstream(target + "\\" + file + ".cso", std::ios::binary)
+    std::ofstream(target + "\\" + file + variant + ".cso", std::ios::binary)
         .write(static_cast<const char*>(code->GetBufferPointer()), static_cast<std::streamsize>(code->GetBufferSize()));
   }
   std::printf("%zu shaders compiled\n", SHADERS.size());
@@ -154,6 +245,8 @@ struct Frame {
   std::vector<std::array<float, 4>> normal;   // world normal x 0.5 + 0.5
   std::array<float, 120> camera = {};         // camera_VS_PS c0-c29
   std::vector<double> exact_open;             // the street's ground at the bounce's texels: its exact open share (-1: not judged)
+  double pitch = 0;                           // down
+  double told_place = 0;                      // above 0: the open share of the ground at this z is printed, nothing else (T12)
 };
 
 constexpr double EYE_HEIGHT = 6.0;
@@ -172,16 +265,16 @@ double StreetOpen(double across) {
   return 0.5 * ((left / std::hypot(left, STREET_WALL)) + (right / std::hypot(right, STREET_WALL)));
 }
 
-Frame MakeFrame(const std::string& name, const std::vector<Plane>& planes, bool street) {
-  Frame frame = {.name = name};
+Frame MakeFrame(const std::string& name, const std::vector<Plane>& planes, bool street, double pitch = PITCH) {
+  Frame frame = {.name = name, .pitch = pitch};
   const size_t count = size_t{WIDTH} * HEIGHT;
   frame.depth.assign(count, 1.f);
   frame.normal.resize(count);
   if (street) frame.exact_open.assign(size_t{TRACE_WIDTH} * TRACE_HEIGHT, -1.0);
   const double tan_y = std::tan(22.5 * std::numbers::pi / 180.0);
   const double tan_x = tan_y * WIDTH / HEIGHT;
-  const double c = std::cos(PITCH);
-  const double s = std::sin(PITCH);
+  const double c = std::cos(pitch);
+  const double s = std::sin(pitch);
   const auto set = [&](int index, std::array<double, 4> values) {
     for (int i = 0; i < 4; ++i) frame.camera[(static_cast<size_t>(index) * 4) + i] = static_cast<float>(values[i]);
   };
@@ -191,6 +284,10 @@ Frame MakeFrame(const std::string& name, const std::vector<Plane>& planes, bool 
   set(4, {0, 0, 0, 1});
   const double range = FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
   set(5, {1 / tan_x, 0, 0, 0}), set(6, {0, 1 / tan_y, 0, 0}), set(7, {0, 0, range, -NEAR_PLANE * range}), set(8, {0, 0, 1, 0});
+  // view_projection (and the last frame's: the camera stands still) and inv_view, by which the one march finds its history.
+  set(9, {axes[0].x / tan_x, axes[0].y / tan_x, axes[0].z / tan_x, 0}), set(10, {axes[1].x / tan_y, axes[1].y / tan_y, axes[1].z / tan_y, 0});
+  set(11, {axes[2].x * range, axes[2].y * range, axes[2].z * range, -NEAR_PLANE * range}), set(12, {axes[2].x, axes[2].y, axes[2].z, 0});
+  set(13, {axes[0].x, axes[1].x, axes[2].x, 0}), set(14, {axes[0].y, axes[1].y, axes[2].y, 0}), set(15, {axes[0].z, axes[1].z, axes[2].z, 0}), set(16, {0, 0, 0, 1});
   set(17, {tan_x, 0, 0, 0}), set(18, {0, tan_y, 0, 0}), set(19, {0, 0, 0, 1}), set(20, {0, 0, -1 / (NEAR_PLANE * range), 1 / NEAR_PLANE});
   for (const int index : {27, 29}) set(index, {WIDTH, HEIGHT, 1.0 / WIDTH, 1.0 / HEIGHT});
   constexpr UINT THREADS = 8;
@@ -313,6 +410,8 @@ void SetConstants(UINT slot, const void* data, UINT bytes) {
 struct Passes {
   ComPtr<ID3D11VertexShader> full_screen;
   ComPtr<ID3D11PixelShader> prepare, planes, levels, trace, ao, add;
+  ComPtr<ID3D11PixelShader> trace_for_nrd;  // run.ps1 compiles it, with NRD's own shader headers
+  std::array<ComPtr<ID3D11PixelShader>, MARCH_SHADERS> march;
   ComPtr<ID3D11ComputeShader> depth_levels;
   ComPtr<ID3D11BlendState> adding;
   ComPtr<ID3D11SamplerState> sampler;
@@ -322,7 +421,7 @@ using Views = std::vector<std::pair<UINT, ID3D11ShaderResourceView*>>;
 
 void Draw(const Passes& passes, ID3D11PixelShader* shader, const std::vector<ID3D11RenderTargetView*>& targets, const Views& views, UINT width, UINT height,
           bool adds = false) {
-  const std::array<ID3D11ShaderResourceView*, 64> none = {};
+  const std::array<ID3D11ShaderResourceView*, 72> none = {};
   context->PSSetShaderResources(0, static_cast<UINT>(none.size()), none.data());
   context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
   context->OMSetBlendState(adds ? passes.adding.Get() : nullptr, nullptr, 0xFFFFFFFFu);
@@ -339,7 +438,7 @@ void Draw(const Passes& passes, ID3D11PixelShader* shader, const std::vector<ID3
 
 Passes LoadPasses(const std::string& folder) {
   Passes passes;
-  const auto code = [&](size_t index) { return ReadFile<char>(folder + "\\" + SHADERS[index].file + ".cso"); };
+  const auto code = [&](size_t index) { return ReadFile<char>(folder + "\\" + SHADERS[index].file + SHADERS[index].variant + ".cso"); };
   const auto vertex = code(0);
   Require(SUCCEEDED(device->CreateVertexShader(vertex.data(), vertex.size(), nullptr, &passes.full_screen)), "the vertex shader");
   const auto pixel = [&](size_t index) {
@@ -353,6 +452,9 @@ Passes LoadPasses(const std::string& folder) {
   passes.levels = pixel(3);
   passes.trace = pixel(4);
   passes.ao = pixel(5);
+  for (size_t index = 0; index < passes.march.size(); ++index) passes.march[index] = pixel(FIRST_MARCH_SHADER + index);
+  const auto nrd = ReadFile<char>(folder + "\\light_bounce_nrd_trace.ps_5_0.cso");
+  Require(SUCCEEDED(device->CreatePixelShader(nrd.data(), nrd.size(), nullptr, &passes.trace_for_nrd)), "NRD's trace");
   const auto compute = code(6);
   Require(SUCCEEDED(device->CreateComputeShader(compute.data(), compute.size(), nullptr, &passes.depth_levels)), "the depth levels' shader");
   // A bounce texel's value: its own, or of a full-size texture its top-left pixel's.
@@ -381,6 +483,7 @@ struct Shares {
   std::vector<double> open_one_direction;  // one of its tile's 16 alone
   std::vector<double> covered;         // the bounce of light 1, Back-Face Rejection off
   std::vector<double> covered_facing;  // on, as players have it
+  std::vector<double> covered_by_nrd;  // the light NRD's own trace hands to it, Back-Face Rejection off; the street alone
   std::vector<uint8_t> surface;        // 1 where the trace found a surface
 };
 
@@ -445,6 +548,20 @@ Shares TwoPasses(const Frame& frame, const Passes& passes) {
       (facing ? shares.covered_facing : shares.covered) = mean(1, BOUNCE_FRAMES);
     }
     for (const double distance : mean(3, BOUNCE_FRAMES)) shares.surface.push_back((distance > 0) ? 1 : 0);
+    if (!frame.exact_open.empty()) {
+      const std::array<Texture, 2> packed = {Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT), Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT)};
+      settings.backface = 0.f;
+      context->ClearRenderTargetView(sum.rtvs[0].Get(), ZERO);
+      for (UINT draw = 0; draw < BOUNCE_FRAMES; ++draw) {
+        settings.frame = static_cast<float>(draw);
+        SetConstants(12, &settings, sizeof(settings));
+        Draw(passes, passes.trace_for_nrd.Get(), {packed[0].rtvs[0].Get(), packed[1].rtvs[0].Get()},
+             {{46, prepared_light.srv.Get()}, {47, surfaces.srv.Get()}, {48, geometry.srv.Get()}}, TRACE_WIDTH, TRACE_HEIGHT);
+        Draw(passes, passes.add.Get(), {sum.rtvs[0].Get()}, {{0, packed[0].srv.Get()}}, TRACE_WIDTH, TRACE_HEIGHT, true);
+        context->Flush();
+      }
+      shares.covered_by_nrd = mean(0, BOUNCE_FRAMES);  // SH0's x: the light's Y [NV: NRD.hlsli REBLUR_FrontEnd_PackSh], 1 for a white 1
+    }
     // The traced light: 1 wherever a surface lies.
     const auto light_read = ReadBack<uint32_t>(prepared_light);
     size_t apart = 0;
@@ -545,12 +662,288 @@ double GroundMean(const std::vector<double>& values, const std::vector<double>& 
 
 bool NearerThanToday(double open, double today, double exact) { return std::abs(open - exact) <= std::abs(today - exact) - OPEN_BAR; }
 
+// The one march's texels: the bounce of light 1 (alpha: the distance, below 0 a kept texel's) in halves, and the open share (as
+// light_bounce.hpp keeps them: the trace's and the history's 16-bit UNORM, the denoiser's a half).
+struct Marched {
+  std::vector<std::array<uint16_t, 4>> bounce;
+  std::vector<double> open;
+
+  Marched(const Texture& from, const Texture& share) : bounce(ReadBack<std::array<uint16_t, 4>>(from)) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    share.texture->GetDesc(&desc);
+    for (const uint16_t texel : ReadBack<uint16_t>(share)) open.push_back((desc.Format == DXGI_FORMAT_R16_UNORM) ? (texel / 65535.0) : Value(texel));
+  }
+
+  static double Value(uint16_t half) { return DirectX::PackedVector::XMConvertHalfToFloat(half); }
+  bool Surface(size_t texel) const { return Value(bounce[texel][3]) != 0; }
+};
+
+// SUM of the one march. `mean_alone`: the history's clamp is on.
+bool MarchedSum(const std::string& row, const Marched& found, bool mean_alone) {
+  double total = 0;
+  double worst = 0;
+  size_t count = 0;
+  size_t outside = 0;
+  bool finite = true;
+  for (size_t i = 0; i < found.open.size(); ++i) {
+    if (!found.Surface(i)) continue;
+    const double sum = found.open[i] + Marched::Value(found.bounce[i][1]);
+    finite = finite && std::isfinite(sum);
+    total += sum;
+    worst = std::max(worst, std::abs(sum - 1));
+    outside += (std::abs(sum - 1) <= SUM_BAR) ? 0 : 1;
+    ++count;
+  }
+  const double mean = total / static_cast<double>(std::max<size_t>(count, 1));
+  const bool passes = finite && count > 1000 && (mean_alone ? (std::abs(mean - 1) <= 0.01) : (outside == 0));
+  std::printf("SUM one, %s: %s mean %.4f, worst %.4f off 1, %zu of %zu texels past 1/255\n", row.c_str(), passes ? "PASS" : "FAIL", mean, worst, outside, count);
+  return passes;
+}
+
+// The one march over `frame`, as light_bounce.hpp's March orders its passes. `today`: the mean open share of today's ambient occlusion on the
+// street's ground, `by_nrd` the mean light of NRD's own trace there.
+bool OneMarch(const Frame& frame, const Passes& passes, double today, double by_nrd, bool flat) {
+  constexpr float ZERO[4] = {};
+  constexpr UINT FRAMES = 8;
+  const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, 1, frame.depth.data(), 4);
+  const Texture normal = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, frame.normal.data(), 16);
+  constexpr uint32_t ONE = (15u << 6) | (15u << 17) | (15u << 27);
+  std::vector<uint32_t> values(frame.depth.size(), ONE);
+  const Texture light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, 1, values.data(), 4);
+  std::ranges::fill(values, 0x00808080u);
+  const Texture colour = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, 1, values.data(), 4);
+  SetConstants(10, frame.camera.data(), sizeof(frame.camera));
+  SetConstants(11, frame.camera.data(), sizeof(frame.camera));
+  bool all = true;
+  for (const UINT scale : {2u, 1u}) {
+    const UINT width = WIDTH / scale;
+    const UINT height = HEIGHT / scale;
+    const std::string where = frame.name + ((scale == 1) ? ", Full" : ", Half");
+    const auto halves = [&] { return Make(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT); };
+    const auto share = [&](DXGI_FORMAT format) { return Make(width, height, format); };
+    const Texture prepared_light = Make(width, height, DXGI_FORMAT_R11G11B10_FLOAT, BOUNCE_LEVELS);
+    const Texture geometry = Make(width, height, DXGI_FORMAT_R32G32_UINT);
+    const Texture planes = Make(width, height, DXGI_FORMAT_R32G32_UINT, BOUNCE_LEVELS);
+    const Texture traced = halves();
+    const Texture traced_open = share(DXGI_FORMAT_R16_UNORM);
+    const Texture denoised = halves();
+    const Texture denoised_open = share(DXGI_FORMAT_R16_FLOAT);
+    const std::array<Texture, 2> history = {halves(), halves()};
+    const std::array<Texture, 2> history_open = {share(DXGI_FORMAT_R16_UNORM), share(DXGI_FORMAT_R16_UNORM)};
+    const std::array<Texture, 2> frames = {share(DXGI_FORMAT_R16_FLOAT), share(DXGI_FORMAT_R16_FLOAT)};
+    const std::array<Texture, 2> surfaces = {Make(width, height, DXGI_FORMAT_R10G10B10A2_UNORM), Make(width, height, DXGI_FORMAT_R10G10B10A2_UNORM)};
+    LightBounceConstants settings = {.strength = 1.f,
+                                     .radius = BOUNCE_RADIUS,
+                                     .thickness = THICKNESS,
+                                     .steps = 32.f,
+                                     .slices = 1.f,
+                                     .scale = static_cast<float>(scale),
+                                     .auto_thickness = 1.f,
+                                     .region_width = static_cast<float>(width),
+                                     .region_height = static_cast<float>(height),
+                                     .level0_width = static_cast<float>(width),
+                                     .units_per_metre = 1.f,
+                                     .open_strength = 1.f,
+                                     .light_known = 1.f};
+    const auto tell = [&] { SetConstants(12, &settings, sizeof(settings)); };
+    const auto clear = [&] {
+      for (const auto* pair : {&history, &history_open, &frames, &surfaces}) {
+        for (const Texture& texture : *pair) context->ClearRenderTargetView(texture.rtvs[0].Get(), ZERO);
+      }
+    };
+    tell();
+    clear();
+    const Views gbuffer = {{40, light.srv.Get()}, {42, normal.srv.Get()}, {43, colour.srv.Get()}, {45, depth.srv.Get()}};
+    Draw(passes, passes.march[PREPARE_MOTION].Get(), {prepared_light.rtvs[0].Get(), geometry.rtvs[0].Get()}, gbuffer, width, height);
+    Draw(passes, passes.planes.Get(), {planes.rtvs[0].Get()}, gbuffer, width, height);
+    for (UINT level = 1; level < BOUNCE_LEVELS; ++level) {
+      Draw(passes, passes.levels.Get(), {prepared_light.rtvs[level].Get(), planes.rtvs[level].Get()},
+           {{46, prepared_light.levels[level - 1].Get()}, {47, planes.levels[level - 1].Get()}}, std::max(width >> level, 1u), std::max(height >> level, 1u));
+    }
+    // One trace; `last`: the history it reads.
+    const auto trace = [&](March shader, size_t last) {
+      Draw(passes, passes.march[shader].Get(), {traced.rtvs[0].Get(), nullptr, nullptr, traced_open.rtvs[0].Get()},
+           {{41, history[last].srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}, {46, prepared_light.srv.Get()}, {47, planes.srv.Get()}, {48, geometry.srv.Get()},
+            {60, surfaces[last].srv.Get()}, {65, history_open[last].srv.Get()}},
+           width, height);
+    };
+
+    if (frame.told_place > 0) {
+      double sum = 0;
+      size_t texels = 0;
+      for (UINT turn = 0; turn < 64; ++turn) {
+        settings.frame = static_cast<float>(turn);
+        tell();
+        trace(TRACE_OPEN, 0);
+        const Marched one(traced, traced_open);
+        for (size_t i = 0; i < one.open.size(); ++i) {
+          const double tan_y = std::tan(22.5 * std::numbers::pi / 180.0);
+          const double right = ((((static_cast<double>(i % width) * scale) + 0.5) / WIDTH * 2) - 1) * tan_y * WIDTH / HEIGHT;
+          const double up = (1 - (((static_cast<double>(i / width) * scale) + 0.5) / HEIGHT * 2)) * tan_y;
+          const double down = std::sin(frame.pitch) - (up * std::cos(frame.pitch));  // at view depth 1
+          if (!(down > 0)) continue;
+          const double away = EYE_HEIGHT / down * ((up * std::sin(frame.pitch)) + std::cos(frame.pitch));
+          if (std::abs(away - frame.told_place) > 0.25 || std::abs(EYE_HEIGHT / down * right) > 1) continue;
+          sum += one.open[i];
+          ++texels;
+        }
+      }
+      std::printf("TILT one, %s: the open share %.0f m away %.3f (%zu texels, 64 turns; no bar)\n", where.c_str(), frame.told_place, sum / static_cast<double>(std::max<size_t>(texels, 1)), texels);
+      return true;
+    }
+
+    // The mask of both rows of Back-Face Rejection, and the sum with it on where what it refuses still sends.
+    settings.frame = 5.f;
+    tell();
+    trace(TRACE_OPEN, 0);
+    const Marched off(traced, traced_open);
+    settings.backface = 1.f;
+    tell();
+    trace(TRACE_OPEN, 0);
+    const Marched on(traced, traced_open);
+    trace(TRACE_REFUSED_SENDS, 0);
+    all = MarchedSum(where + ", the trace, Back-Face Rejection on, refused light counted", Marched(traced, traced_open), false) && all;
+    const bool same = off.open == on.open;
+    double refused = 0;
+    double open_total = 0;
+    double open_least = 1;
+    size_t count = 0;
+    for (size_t i = 0; i < off.open.size(); ++i) {
+      if (!off.Surface(i)) continue;
+      const double open = off.open[i];
+      refused += Marched::Value(off.bounce[i][1]) - Marched::Value(on.bounce[i][1]);
+      open_total += open;
+      open_least = std::min(open_least, open);
+      ++count;
+    }
+    const double open_mean = open_total / static_cast<double>(std::max<size_t>(count, 1));
+    std::printf("MASK one, %s: %s the open share with Back-Face Rejection on is the same; it refuses %.2f %% of all directions (no bar)\n", where.c_str(), same ? "PASS" : "FAIL",
+                100 * refused / static_cast<double>(std::max<size_t>(count, 1)));
+    all = same && all;
+    if (flat) {
+      const bool open = open_least >= 30.0 / 32.0 && open_mean >= 0.995;
+      std::printf("FLAT one, %s: %s the least open share %.4f (at least .9375), the mean %.4f (at least .995)\n", where.c_str(), open ? "PASS" : "FAIL", open_least, open_mean);
+      all = open && all;
+    }
+    settings.backface = 0.f;
+
+    settings.history = 0.95f;
+    settings.checkerboard = 1.f;
+    double ground = 0;
+    for (const March resolve : {RESOLVE_UNCLAMPED, RESOLVE_OPEN}) {
+      const bool clamped = (resolve == RESOLVE_OPEN);
+      const std::string how = where + (clamped ? "" : ", no clamp");
+      clear();
+      for (UINT index = 0; index < FRAMES; ++index) {
+        const size_t last = index % 2;
+        const size_t now = last ^ 1;
+        settings.frame = static_cast<float>(index);
+        tell();
+        trace(TRACE_OPEN, last);
+        if (!clamped) {
+          const Marched raw(traced, traced_open);
+          all = MarchedSum(how + ", the trace of frame " + std::to_string(index), raw, false) && all;
+          if (scale == 2 && !frame.exact_open.empty()) {
+            std::vector<double> open(frame.exact_open.size());
+            for (size_t i = 0; i < open.size(); ++i) open[i] = raw.open[((i / TRACE_WIDTH) * 2 * width) + ((i % TRACE_WIDTH) * 2)];
+            ground += GroundMean(open, frame.exact_open) / FRAMES;
+          }
+        }
+        Draw(passes, passes.march[resolve].Get(),
+             {history[now].rtvs[0].Get(), frames[now].rtvs[0].Get(), nullptr, nullptr, surfaces[now].rtvs[0].Get(), history_open[now].rtvs[0].Get()},
+             {{40, traced.srv.Get()}, {41, history[last].srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}, {47, geometry.srv.Get()}, {48, frames[last].srv.Get()},
+              {60, surfaces[last].srv.Get()}, {65, history_open[last].srv.Get()}, {66, traced_open.srv.Get()}},
+             width, height);
+        Draw(passes, passes.march[DENOISE_OPEN].Get(), {denoised.rtvs[0].Get(), nullptr, nullptr, denoised_open.rtvs[0].Get()},
+             {{40, history[now].srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}, {47, geometry.srv.Get()}, {66, history_open[now].srv.Get()}}, width, height);
+        context->Flush();
+      }
+      // The last frame's count: the history was found again on every surface, else its sums say nothing about it.
+      const size_t now = FRAMES % 2;
+      const auto counted = ReadBack<uint16_t>(frames[now]);
+      const Marched resolved(history[now], history_open[now]);
+      size_t young = 0;
+      size_t texels = 0;
+      for (size_t i = 0; i < counted.size(); ++i) {
+        if (!resolved.Surface(i)) continue;
+        young += (Marched::Value(counted[i]) >= FRAMES / 2) ? 0 : 1;
+        ++texels;
+      }
+      Control(young * 100 < texels, how + ", the history lives (" + std::to_string(young) + " of " + std::to_string(texels) + " texels have less than half the frames)");
+      all = MarchedSum(how + ", after the resolve", resolved, clamped) && all;
+      const Marched smoothed(denoised, denoised_open);
+      all = MarchedSum(how + ", after the denoiser", smoothed, clamped) && all;
+      if (clamped) continue;
+
+      // At the pixel: the same window over the bounce and over 1 everywhere, whose quotient is the bounce without the albedo.
+      auto ones = smoothed.bounce;
+      for (auto& texel : ones) texel[0] = texel[1] = texel[2] = 0x3C00;
+      const Texture all_ones = Make(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, ones.data(), 8);
+      const Texture open = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
+      const std::array<Texture, 2> applied = {Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT), Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT)};
+      const auto at_pixel = [&](March shader, const Texture& target, const Texture& bounce) {
+        Draw(passes, passes.march[shader].Get(), {target.rtvs[0].Get()},
+             {{41, bounce.srv.Get()}, {42, normal.srv.Get()}, {43, colour.srv.Get()}, {45, depth.srv.Get()}, {47, geometry.srv.Get()}, {66, denoised_open.srv.Get()}}, WIDTH, HEIGHT);
+      };
+      at_pixel((scale == 1) ? OPEN_DIRECT : OPEN, open, denoised);
+      at_pixel((scale == 1) ? APPLY_DIRECT : APPLY, applied[0], denoised);
+      at_pixel((scale == 1) ? APPLY_DIRECT : APPLY, applied[1], all_ones);
+      const auto open_pixels = ReadBack<uint16_t>(open);
+      const auto light_pixels = ReadBack<std::array<float, 4>>(applied[0]);
+      const auto one_pixels = ReadBack<std::array<float, 4>>(applied[1]);
+      double worst = 0;
+      size_t outside = 0;
+      size_t pixels = 0;
+      size_t without = 0;
+      for (size_t i = 0; i < open_pixels.size(); ++i) {
+        if (frame.depth[i] == 1.f) continue;
+        ++pixels;
+        without += (one_pixels[i][1] > 0) ? 0 : 1;
+        const double sum = Marched::Value(open_pixels[i]) + ((one_pixels[i][1] > 0) ? (double{light_pixels[i][1]} / one_pixels[i][1]) : 0.0);
+        const double off_one = std::abs(sum - 1);
+        worst = (off_one <= worst) ? worst : off_one;  // not a number: kept
+        outside += (off_one <= 0.01) ? 0 : 1;
+      }
+      Control(without < pixels, where + ", the apply gives light at the pixels (none at " + std::to_string(without) + " of " + std::to_string(pixels) + ")");
+      const bool one_there = pixels > 1000 && outside == 0;
+      std::printf("PIXEL one, %s: %s worst %.4f off 1, %zu of %zu pixels past .01\n", where.c_str(), one_there ? "PASS" : "FAIL", worst, outside, pixels);
+      all = one_there && all;
+    }
+    if (scale == 2 && !frame.exact_open.empty()) {
+      const double exact = GroundMean(frame.exact_open, frame.exact_open);
+      const bool nearer = NearerThanToday(ground, today, exact);
+      std::printf("OPEN one, %s: %s open share: exact %.3f, today's ambient occlusion %.3f, the one march %.3f\n", where.c_str(), nearer ? "PASS" : "FAIL", exact, today, ground);
+      all = nearer && all;
+      const bool nearer_to_one = NearerThanToday(ground + by_nrd, today + by_nrd, 1.0);
+      std::printf("NRD one, %s: %s NRD's light %.3f + the open share (right: 1): today's ambient occlusion %.3f, the one march %.3f\n", where.c_str(), nearer_to_one ? "PASS" : "FAIL",
+                  by_nrd, today + by_nrd, ground + by_nrd);
+      all = nearer_to_one && all;
+      Control(!NearerThanToday(ground + (by_nrd / 2), today + (by_nrd / 2), 1.0), where + ", half of NRD's light fails NRD");
+    }
+  }
+  return all;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc == 4 && std::strcmp(argv[1], "--compile") == 0) return CompileAll(argv[2], argv[3]);
+  if (argc == 2 && std::strcmp(argv[1], "--faults") == 0) {
+    for (const Fault& fault : FAULTS) std::printf("%s %s\n", fault.name, fault.row);
+    return 0;
+  }
+  if (argc >= 4 && argc <= 5 && std::strcmp(argv[1], "--compile") == 0) {
+    if (argc == 4) return CompileAll(argv[2], argv[3], {});
+    const auto fault = std::ranges::find_if(FAULTS, [&](const Fault& known) { return std::strcmp(known.name, argv[4]) == 0; });
+    return (fault != FAULTS.end()) ? CompileAll(argv[2], argv[3], fault->changes) : 2;
+  }
+  // The rest of the line as without --one.
+  const bool one_march = argc > 2 && std::strcmp(argv[2], "--one") == 0;
+  if (one_march) {
+    std::copy(argv + 3, argv + argc, argv + 2);
+    --argc;
+  }
   if (argc < 2 || argv[1][0] == '-' || (argc > 2 && (argc < 5 || std::strcmp(argv[2], "--frames") != 0))) {
-    std::printf("usage: tests.exe --compile <src\\games\\twattila> <cso folder> | tests.exe <cso folder> [--frames <folder> <take> ...]\n");
+    std::printf("usage: tests.exe --compile <src\\games\\twattila> <cso folder> [<fault>] | tests.exe --faults | tests.exe <cso folder> [--one] [--frames <folder> <take> ...]\n");
     return 2;
   }
   Require(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)),
@@ -589,6 +982,11 @@ int main(int argc, char** argv) {
       frame = ReadFrame(argv[3], takes[scene - 3]);
     }
     const Shares found = TwoPasses(frame, passes);
+    if (one_march) {
+      const bool street = !frame.exact_open.empty();
+      all_pass = OneMarch(frame, passes, street ? GroundMean(found.open, frame.exact_open) : 0.0, street ? GroundMean(found.covered_by_nrd, frame.exact_open) : 0.0, false) && all_pass;
+      continue;
+    }
     all_pass = SumIsOne("today", frame.name, found.open, found.covered, found.surface) && all_pass;
     double refused = 0;
     double one_apart = 0;
@@ -626,11 +1024,20 @@ int main(int argc, char** argv) {
     Control(NearerThanToday(one, today, exact), frame.name + ", one mask by construction passes OPEN");
     Control(SumIsOne("", "", all_open, nothing, found.surface, true) && !NearerThanToday(1.0, today, exact), frame.name + ", an empty mask passes SUM and fails OPEN");
   }
+  if (one_march) {
+    all_pass = OneMarch(MakeFrame("open flat ground", ground, false), passes, 0.0, 0.0, true) && all_pass;
+    for (const int degrees : {0, 10, 25}) {
+      Frame tilted = MakeFrame("a wall 15 m high, the camera " + std::to_string(degrees) + " degrees down", {ground[0], {.axis = 2, .at = 24, .low = 0, .high = 15}}, false,
+                               degrees * std::numbers::pi / 180.0);
+      tilted.told_place = 16;
+      OneMarch(tilted, passes, 0.0, 0.0, false);
+    }
+  }
   Require(SUCCEEDED(device->GetDeviceRemovedReason()), "the device was removed");
   if (broken_controls != 0) {
     std::printf("ONE MASK NOT JUDGED (%d controls broken)\n", broken_controls);
     return 3;
   }
-  std::printf("ONE MASK today: %s\n", all_pass ? "PASS" : "FAIL");
+  std::printf("ONE MASK %s: %s\n", one_march ? "one" : "today", all_pass ? "PASS" : "FAIL");
   return all_pass ? 0 : 1;
 }

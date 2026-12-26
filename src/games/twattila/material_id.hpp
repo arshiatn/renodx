@@ -58,10 +58,11 @@ constexpr UINT MARK_UNIT = 0x20;              // soldiers and animals
 constexpr UINT MARK_STRAND_ONE_SIDED = 0x30;  // branches, cloth (also skinned as a unit): NRD's strandMaterialID, each side its own light
 constexpr UINT TAKES_DECALS = 0x80;
 // Who asks for the marks (SetMarks), a bit each. NRD reads every one, the helper's for the rays and the add-on's for the Light Bounce;
-// the Light Bounce's Back-Face Rejection asks for MARK_STRAND alone.
+// the Light Bounce's Back-Face Rejection asks for MARK_STRAND alone, its history (light_bounce_history.hlsli) for every one.
 constexpr uint32_t MARKS_RAYS = 1;
 constexpr uint32_t MARKS_LIGHT_BOUNCE = 2;
 constexpr uint32_t MARKS_BACKFACE = 4;
+constexpr uint32_t MARKS_HISTORY = 8;
 static std::atomic_uint32_t marks_wanted = 0;
 
 // A plant's, sheet's or soldier's draw writes its mark (MarkedShader) beside the game's reference, which is put back after it.

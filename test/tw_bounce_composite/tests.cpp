@@ -82,6 +82,7 @@
 //     line often misses the nearer part, or its thin body falls between two sectors), so the 4 of 10 were out of reach. With four: the
 //     same 4 of 10, and the number a second writing of the trace works out for this scene, 138 and 150 of 192, within 28 (five standard
 //     deviations over the random normals).
+//     Where nothing is drawn (12-25) the planes hold the sky's own depth value whatever the mark, by which the trace leaves it out.
 // 20. (12-25, OLD36 S1; the bars of 20 to 22 written before their data) The samples' planes and the Denoiser's target are made by the first
 //     frame that draws them: none while the rays trace the bounce with NRD behind it; both in the next frame with the screen-space trace and
 //     the Denoiser. With no memory for them that trace lights most texels all the same; each is asked for once, again 60 frames later and
@@ -98,8 +99,12 @@
 //     without any. After a sun draw the pixel
 //     stage's t53, s15 and b8, after the composite the compute stage's, are the game's. (The game's own shaders as the truth:
 //     test/tw_painted_overlay.)
-// Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
-// tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
+// 24. (12-25, R-2965; written before any number) The history follows what moves on its own: moving.hpp, its rows W1 to W15 and T13.
+// 25. (12-25, R-745; written before any number) One march for GT-VBAO and this bounce: moving.hpp, its rows T4 to T11 and those with an o.
+// Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there); those of the
+// history's test in each of its callers: run.ps1 -Callers (this test as it is, one shader exchanged).
+// tests.exe <repository root> <the game's shader dump> [moving [<row> | debug | callers=<folder>]]: all, or bars 24 and 25 (one of their rows; the
+// folder's planted builds); exit 0 = every bar holds.
 
 #define RENODX_TW_TRACED_GI_FORM
 #define ImTextureID ImU64
@@ -121,13 +126,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
+#include <optional>
 #include <random>
 #include <regex>
 #include <span>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -570,6 +579,9 @@ void SetFrame(const Scene& scene, const Texture& light) {
   context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), scene.dsv.Get());
 }
 
+// What another hook of the add-on does at the draw first (bar 25).
+std::function<void(const bounce::SunDraw&)> before_sun_draw;
+
 // The game's sun draw as the add-on's callback sees it: the module draws it, or the test does after it (no bypass).
 void DrawSun(const Scene& scene, const Texture& light, const Sun& sun) {
   D3D11_DEPTH_STENCIL_DESC stencil = {.DepthEnable = sun.tests_depth, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_GREATER_EQUAL,
@@ -613,6 +625,7 @@ void DrawSun(const Scene& scene, const Texture& light, const Sun& sun) {
     context->PSSetSamplers(row.overlay_sampler_slot, 1, &sun.overlay->sampler);
     context->PSSetConstantBuffers(row.overlay_constants_slot, 1, &sun.overlay->constants);
   }
+  if (before_sun_draw) before_sun_draw(row);
   action::CommandContext<action::DrawArguments> command = {.cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &row};
   if (!bounce::OnSunDraw.template operator()<bounce::SunDraw>(command).bypass) context->Draw(3, 0);
 }
@@ -1994,6 +2007,22 @@ void Plants() {
       Bar(19, right, Text("%d sample(s): texels of the farther part with light, of %zu near the step under a plant's mark (138 and 150 +- 28), of all under another:%s", count, judged, told.c_str()));
     }
   }
+  // The marks over a picture with holes: 3 of 10 pixels are the sky.
+  const Scene open = MakeScene({.width = 1024, .height = 768, .scale = 2, .sky = true, .stencils = MARKED_STENCILS});
+  TraceFrame(open, Make(open.width, open.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS), ReachingCamera(open).Get(), 0.4f, 4.f, true);
+  const auto planes = LevelOf(objects.prepared_planes, 0);
+  const auto depths = Read<uint32_t>(open.depth.texture.Get());
+  std::array<size_t, 2> marked = {};  // under a plant's mark: surfaces, sky
+  std::array<size_t, 2> wrong = {};
+  for (size_t index = 0; index < planes.size(); ++index) {
+    const size_t pixel = ((index / (open.width / 2)) * 2 * open.width) + ((index % (open.width / 2)) * 2);
+    if (open.stencil[pixel] != 0x11 && open.stencil[pixel] != 0x51) continue;
+    const bool sky = (depths[pixel] & 0xFFFFFFu) == 0xFFFFFFu;
+    ++marked[sky ? 1 : 0];
+    wrong[sky ? 1 : 0] += (sky ? planes[index][0] == std::bit_cast<uint32_t>(1.f) : (planes[index][0] & 0x80000000u) != 0) ? 0 : 1;
+  }
+  Bar(19, marked[0] > 10000 && marked[1] > 10000 && wrong[0] == 0 && wrong[1] == 0,
+      Text("under a plant's mark: %zu of %zu surfaces without the sign, %zu of %zu sky texels without the sky's own value", wrong[0], marked[0], wrong[1], marked[1]));
   module::runtime.settings.backface = 0.f;
 }
 
@@ -3104,14 +3133,20 @@ void PaintedOverlays() {
   display_height.store(game_display[1]);
 }
 
+#include "moving.hpp"
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash loses no line
-  Need(argc > 2, "tests.exe <repository root> <the game's shader dump>");
+  Need(argc > 2, "tests.exe <repository root> <the game's shader dump> [moving [<row> | debug]]");
+  const bool moving_alone = argc > 3;
+  const std::string moving_row = (argc > 4 ? argv[4] : "");
+  // False where the embed folder is older than the history that follows what moves: every bar would judge the build before.
+  Need(twattila::light_bounce::internal::OWN_MOTION_BUILT, "OWN_MOTION_BUILT: light_bounce_resolve_motion among the embedded shaders");
   const std::string root(argv[1]);
   attila_folder = std::wstring(root.begin(), root.end()) + L"\\src\\games\\twattila\\";
   const auto adapter = tw_test::Adapter();
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_1;
-  Need(adapter && SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)),
+  Need(adapter && SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (moving_row == "debug" ? D3D11_CREATE_DEVICE_DEBUG : 0u), &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)),
        "a D3D11.1 device");
   mock_device.native = device;
   commands.owner = &mock_device;
@@ -3126,6 +3161,14 @@ int main(int argc, char** argv) {
   Need(SUCCEEDED(device->CreateComputeShader(read3->GetBufferPointer(), read3->GetBufferSize(), nullptr, &shaders.read3)), "Read3Cs");
   shaders.references = {Pixel(REFERENCE, "main"), Pixel((std::string("#define SKIN\n") + REFERENCE).c_str(), "main")};
 
+  if (moving_alone) {
+    constexpr std::string_view CALLERS = "callers=";
+    if (moving_row.starts_with(CALLERS)) return moving::FaultyCallers(moving_row.substr(CALLERS.size()));
+    moving::Run(moving_row);
+    Need(device->GetDeviceRemovedReason() == S_OK, "the device");
+    std::printf("%s: %d failed\n", failures == 0 ? "PASS" : "FAIL", failures);
+    return failures == 0 ? 0 : 1;
+  }
   OneTexel();
   Forms();
   NextCommand();

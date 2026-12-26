@@ -2620,6 +2620,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // FSR's view-space unit (Shared::metres_per_unit), as Warhammer III's: a campaign unit is 1 / campaign_metre metres.
   twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
   shader_injection.units_per_metre = twattila::rt_scene::RangeScale();
+#if defined(RENODX_TW_TEST_ONE_MARCH)
+  twattila::light_bounce::internal::one_mask = (twattila::light_bounce::internal::one_march_row != 0.f ? 3 : 0);
+#endif
   auto bounce_sliders = twattila::lighting_settings::LightBounceSliders(shader_injection);
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // Traced light has no strength: it is the albedo times what arrives [NV: RTXPT 1.9.0 DeferredLightingCombine.hlsl:44-68]. The
@@ -2728,6 +2731,19 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     twattila::rt_scene::DropTrace();
     shader_injection.rt_ambient_alone = twattila::rt_scene::AmbientReplaced() ? 1.f : 0.f;
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Behind what says whether rays take either (rt_scene's), before the occlusion's own.
+  twattila::light_bounce::Share(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f && shader_injection.ssao_sky == 0.f,
+                                {.resolution = shader_injection.ssao_resolution,
+                                 .strength = shader_injection.ssao_strength,
+                                 .radius = shader_injection.ssao_radius,
+                                 .thickness = shader_injection.ssao_thickness,
+                                 .quality = shader_injection.ssao_quality,
+                                 .directions = shader_injection.ssao_directions,
+                                 .auto_thickness = shader_injection.ssao_auto_thickness,
+                                 .temporal = shader_injection.ssao_temporal,
+                                 .denoise = shader_injection.ssao_denoise});
+#endif
   shader_injection.ssao_scale = twattila::ao_pass::ResolutionScale(shader_injection.ssao_resolution);
   shader_injection.ssao_frame =
       twattila::ao_pass::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f,
@@ -5784,6 +5800,9 @@ bool AttachAddon() {
   host.take_ground = TakeGround;
 #endif
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, host);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::ao_pass::InstallShared(AO_DRAWS);
+#endif
   twattila::ao_readers::Install(AO_READERS);
   twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS, RIGID_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test
   for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {

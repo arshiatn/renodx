@@ -10,9 +10,10 @@
 //   drops the request; with the sun shadows' rays it keeps it, and SetRayTraced's early return must leave the size alone;
 // - `look` (ReShade.ini [Total War] LightBounceResolutionUnderRR=1, ATN's look key): every case the not-requested size.
 // The Checkerboard stays off while the rays trace, and where Ray Reconstruction evaluates (R-2142, ATN 12-18 Q11: none of our
-// history under it, whatever traces). run.ps1 also builds four mutants that must FAIL: rt_scene.hpp's gate
+// history under it, whatever traces). The noise under Ray Reconstruction: white, new in each frame (R-3104).
+// run.ps1 also builds five mutants that must FAIL: rt_scene.hpp's gate
 // without its Ray Reconstruction term (forced on) and on the evaluated state (dlaa_bridge's `reconstructing`),
-// light_bounce.hpp's DenoiserSmooths without NRD and with NRD whatever traced.
+// light_bounce.hpp's DenoiserSmooths without NRD and with NRD whatever traced, and its noise under Ray Reconstruction the shared pattern.
 // tests.exe [look]
 #include <windows.h>
 
@@ -117,6 +118,24 @@ int main(int argc, char** argv) {
             }
           }
         }
+      }
+    }
+  }
+  // The noise: under Ray Reconstruction white noise (below 0), another number each frame, Temporal Smoothing on or off; else 0 to 63, which stands
+  // still with it off.
+  for (const bool evaluated : {false, true}) {
+    for (const float temporal : {0.f, 1.f}) {
+      twattila::dlaa_bridge::bridge.reconstructing = evaluated;
+      const float& noise = bounce::internal::runtime.settings.frame;
+      bounce::Update(nullptr, {.temporal = temporal});
+      const float first = noise;
+      bounce::Update(nullptr, {.temporal = temporal});
+      const bool pass = (evaluated ? (first < 0.f && noise < 0.f) : (first >= 0.f && first < 64.f && noise >= 0.f && noise < 64.f))
+                        && (first != noise) == (evaluated || temporal != 0.f);
+      ++cases;
+      if (!pass) {
+        ++failures;
+        std::printf("FAIL noise: evaluated %d temporal %g: %g then %g\n", evaluated ? 1 : 0, temporal, first, noise);
       }
     }
   }

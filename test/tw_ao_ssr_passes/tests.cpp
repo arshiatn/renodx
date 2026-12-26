@@ -15,6 +15,7 @@
 //    sun mapping. At a sun draw the game's view is held (no other view can get its address) until the next present.
 // 3. The AO pass, settings of 20 bytes against a page that cannot be read: the buffer at b13 holds them and zeros; the
 //    game's shader, b13 and targets are back after the draw.
+//    OWN: what the Light Bounce's history asks of anti_aliasing.hpp at that camera (OwnMotionNow; run.ps1 -Mutants T6, T7).
 // 1-3 also leave early once or more each (a target that is multisampled or not alone, no depth, a depth of another size,
 //    no camera) with every reference count as before: a regression check, the headers before these fixes pass it too.
 // 4. A shader that the device refuses: the game's draw as it was, one line in the log with the HRESULT over 3 draws, no
@@ -409,6 +410,25 @@ void TestReflections(reshade::api::command_list* cmd_list, reshade::api::device*
       if (from_eye) other_rows += settings.inverse_view_projection != inverse || settings.previous_view_projection != previous_uploaded || inverse == std::array<float, 16>{};
     }
     Check(wrong == 0 && other_rows == 0, "1 V16 the resolve's cameras from this frame's eye over 10 frames (wanted 0 0 1 1 0 0 1, b0 an older upload 0, 0 1): %zu wrong, %zu with other rows (bar 0, 0)", wrong, other_rows);
+
+    // The Light Bounce's own motion (OwnMotionNow) at that camera: the last frame's jitter less this one's (clip per w, y up) and
+    // object_motion::Targets' first three views in order; without this frame's camera nothing.
+    auto& moving = twattila::object_motion::internal::state.objects;
+    moving.motion_srv = depth.srv;
+    moving.drawn_motion_srv = at_t10.srv;
+    moving.drawn_depth_srv = targets[0].srv;
+    moving.motion_frame = aa::runtime.frame;
+    const auto told = twattila::anti_aliasing::OwnMotionNow(context.Get(), camera.Get());
+    aa::runtime.uploads[0].frame = aa::runtime.frame - 1;
+    const auto untold = twattila::anti_aliasing::OwnMotionNow(context.Get(), camera.Get());
+    const bool views = told.views[0] == depth.srv && told.views[1] == at_t10.srv && told.views[2] == targets[0].srv;
+    Check(views && told.jitter_change == std::array<float, 2>{-0.0001f - 0.0003f, 0.0004f + 0.0002f} && !untold.views[0] && untold.jitter_change == std::array<float, 2>{},
+          "1 OWN the Light Bounce's own motion: its three views in order %d, the jitter's change %g %g (bar -0.0004 0.0006); without this frame's camera none: %d", views ? 1 : 0, told.jitter_change[0],
+          told.jitter_change[1], untold.views[0] ? 0 : 1);
+    moving.motion_srv.Reset();
+    moving.drawn_motion_srv.Reset();
+    moving.drawn_depth_srv.Reset();
+    moving.motion_frame = UINT64_MAX;
     aa::camera_watched = false;
     aa::runtime.camera = {};
     aa::runtime.previous_camera = {};

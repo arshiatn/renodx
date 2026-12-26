@@ -35,6 +35,11 @@
 #endif
 
 Texture2D<float4> t_bounce : register(t41);
+// LIGHT_BOUNCE_OPEN (light_bounce_open, before the sun draws): the trace's open share brought up to the pixel by this very window, so
+// open + covered stays 1 there; what the sun draws multiply their ambient light by.
+#if defined(LIGHT_BOUNCE_OPEN)
+Texture2D<float> t_open : register(t66);
+#endif
 // Bound by the includer's game for some draws: texel (5, 0)'s w their share of the bounce (Attila's Path-Traced Ambient on
 // its foliage: their ambient's scale, rt_sun.cs_5_0.hlsl); unbound reads 0: all of it.
 Texture2D<float4> t_bounce_share : register(t52);
@@ -82,7 +87,11 @@ float4 BounceWindowSum(int2 first, int2 last, float2 at, float distance, bool on
     for (int x = first.x; x <= last.x; ++x) {
       const int2 neighbour = int2(x, y);
       const float2 offset = float2(neighbour) - at;
+#if defined(LIGHT_BOUNCE_OPEN)
+      const float4 bounce = float4(t_open.Load(int3(neighbour, 0)).xxx, t_bounce.Load(int3(neighbour, 0)).a);
+#else
       const float4 bounce = t_bounce.Load(int3(neighbour, 0));
+#endif
       const float near = exp2(-0.25f * dot(offset, offset));
 #if defined(LIGHT_BOUNCE_RESOLVED)
       const float surface = (scale == 1) ? abs(bounce.a) : bounce.a;  // below 0: a value resolved at the pixel (main)
@@ -155,6 +164,10 @@ void main(float4 v0 : SV_Position0,
   // The bounce texel is this pixel (scale 1) and a denoiser works on it (light_bounce.hpp): its light alone, as RTXPT's
   // combine takes its denoised or DLSS-RR's irradiance [NV: RTXPT DeferredLightingCombine.hlsl:50, no filter]. Directional
   // Light Bounce's sums: this texel's alone (its depth and plane are the pixel's own).
+#if defined(LIGHT_BOUNCE_OPEN)
+  o0 = pow(clamp(t_open.Load(int3(texel, 0)), 1e-4f, 1.f), LB.open_strength);  // as the bounce there: this texel's alone
+  return;
+#endif
   float3 bounce = t_bounce.Load(int3(texel, 0)).rgb;
   BounceShSum sh = (BounceShSum)0;
   [branch]
@@ -227,13 +240,22 @@ void main(float4 v0 : SV_Position0,
     }
     [branch]
     if (nearest_difference < 1.e30f) {
+#if defined(LIGHT_BOUNCE_OPEN)
+      kept = float4(t_open.Load(int3(nearest, 0)).xxx, 1.f);
+#else
       kept = float4(t_bounce.Load(int3(nearest, 0)).rgb, 1.f);
+#endif
       [branch]
       if (BOUNCE_DIRECTIONAL) {
         sh = BounceTexelSh(nearest, kept.rgb, normal);
       }
     }
   }
+#if defined(LIGHT_BOUNCE_OPEN)
+  // The very texels the bounce takes, the nearest in depth too: open + covered stays 1. None: the sky, open.
+  o0 = pow(clamp((kept.a > 0.f) ? (kept.r / kept.a) : 1.f, 1e-4f, 1.f), LB.open_strength);  // 1e-4: as bitmask_ssao.hlsli, 0 to the power 0
+  return;
+#endif
   float3 bounce = (kept.a > 0.f) ? (kept.rgb / kept.a) : 0.f;
 #endif
   // Directional: at the pixel's normal. With taps almost 90 degrees off it the sums are tiny: each divided by

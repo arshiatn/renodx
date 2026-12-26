@@ -203,7 +203,7 @@ $mutants = @(
      Anchor = 'return torches_work() && b.rt->light_count != 3.f'
      Edit = 'return torches_work() && (tw_unified_mutant != 97 || b.rt->sun_shadows != 0.f) && b.rt->light_count != 3.f' },
   @{ N = 96; Gate = 17; File = 'light_bounce.hpp'; What = 'noise that stands still under Ray Reconstruction'
-     Anchor = '(temporal || dlaa_bridge::bridge.reconstructing)'; Edit = '(temporal || (dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 96))' },
+     Anchor = '(dlaa_bridge::bridge.reconstructing ? -static_cast<float>(1u'; Edit = '((dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 96) ? -static_cast<float>(1u' },
   @{ N = 100; Gate = 18; File = 'rt_core.hpp'; What = 'AMD''s denoiser not asked for'; Anchor = '(runtime.settings.ray_regeneration ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u)'
      Edit = '((runtime.settings.ray_regeneration && tw_unified_mutant != 100) || tw_unified_mutant == 101 ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u)' },
   # 101's edit is mutant 100's line.

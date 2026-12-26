@@ -2373,17 +2373,22 @@ constexpr std::array<uint32_t, 20> TORCH_AO_SHADERS = {
 // sky's light alone [NV: RTXPT 1.9.0 IntroSample/DeferredLightingCombine.hlsl:135-137, IntroSample.cpp:165-173: direct
 // light takes none]. [OURS: a view at the game's draw; RTXPT owns its lighting pass and leaves the factor out.] The game's view and
 // sampler back in a finalize callback: a later callback can draw the light itself (bypass). Clamped: a border would mix in.
+// Darkens' "Game's Look" keeps the game's own picture; where that was left white for the Light Bounce's march (ao_pass::LeftWhite), its
+// open share stands there.
 constexpr auto OnTorchAmbientDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   constexpr UINT AO_SLOT = 4;
   constexpr UINT AO_SAMPLER = 0;
   // Before this module's lock: it takes the AO pass's own. GT-VBAO needs no rays and no upscaler.
   const bool drawn_ao = ao_pass::GtvbaoThisFrame();
+  const bool left_white = ao_pass::LeftWhite();
   if (!drawn_ao && !internal::active.load(std::memory_order_relaxed)) return {};
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr || !frame_history::MainViewport(native)) return {};
+  const ComPtr<ID3D11ShaderResourceView> open_share = (left_white ? ao_pass::GtvbaoView(native) : nullptr);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
-  if (!runtime.settings.ambient_indirect_alone || (!drawn_ao && runtime.ambient_frame != runtime.frame)) return {};
+  const bool game_look = !runtime.settings.ambient_indirect_alone;
+  if ((game_look && !open_share) || (!drawn_ao && runtime.ambient_frame != runtime.frame)) return {};
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (runtime.torch_open_device != device) {
@@ -2400,7 +2405,7 @@ constexpr auto OnTorchAmbientDraw = []<typename Context>(Context& command) -> re
   auto& kept = internal::torch_ambient_kept;
   native->PSGetShaderResources(AO_SLOT, 1, kept.view.ReleaseAndGetAddressOf());
   native->PSGetSamplers(AO_SAMPLER, 1, kept.sampler.ReleaseAndGetAddressOf());
-  native->PSSetShaderResources(AO_SLOT, 1, runtime.torch_open.GetAddressOf());
+  native->PSSetShaderResources(AO_SLOT, 1, (game_look ? open_share : runtime.torch_open).GetAddressOf());
   native->PSSetSamplers(AO_SAMPLER, 1, runtime.torch_open_sampler.GetAddressOf());
   return {.finalize_callback = [](Context& drawn, const void*) {
     auto& game = internal::torch_ambient_kept;

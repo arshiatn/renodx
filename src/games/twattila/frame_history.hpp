@@ -261,6 +261,14 @@ struct HistoryNow {
   uint64_t frame = 0;
 };
 
+// Where what moves on its own was last frame, for a history of the main view (light_bounce.hpp SetOwnMotion): object_motion.hpp's
+// three targets (null: nothing does), whose motion is without the jitter, and what that lacks to a place in the last frame's picture:
+// its jitter less this frame's (HistoryCameras' two).
+struct OwnMotion {
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> views;
+  std::array<float, 2> jitter_change = {};
+};
+
 // A run of bytes of a game's camera constants at their place in Attila's camera_VS_PS (c0-c29), for the games whose
 // layout differs (Warhammer III).
 struct CameraRun {

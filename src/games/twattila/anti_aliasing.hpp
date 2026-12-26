@@ -4031,6 +4031,16 @@ inline HistoryNow HistoryCamerasNow(ID3D11Buffer* bound) {
 // and Pharaoh.
 constexpr std::array<uint32_t, 8> INTERFACE_VERTEX_SHADERS = {0x3274EE35, 0xB3861097, 0x7672DBF7, 0x2EE7D007, 0x7352682F, 0x3D911E41, 0x5EEFB3A9, 0x163A87E1};
 
+// What light_bounce.hpp's history asks at the frame's first sun light draw (`camera`: its camera constants). Without this frame's and the
+// last one's camera: nothing moves on its own.
+inline frame_history::OwnMotion OwnMotionNow(ID3D11DeviceContext* native, ID3D11Buffer* camera) {
+  const HistoryNow now = HistoryCamerasNow(camera);
+  if (!now.cameras) return {};
+  const object_motion::Targets motion = object_motion::Target(native, now.frame);
+  return {.views = {motion.redrawn, motion.drawn_motion, motion.drawn_depth},
+          .jitter_change = {now.cameras->previous_jitter[0] - now.cameras->jitter[0], now.cameras->previous_jitter[1] - now.cameras->jitter[1]}};
+}
+
 // The camera uploads watched and the sun light draws' depth noted (`draws`: the addon's, kept while installed); the
 // moving draws drawn again for DLAA's motion (`motion`: the addon's, kept while installed); the game's passes that read
 // render-size textures at the display's size below 100% (`region_reads`, with the half-size passes drawn whole and the
@@ -4083,6 +4093,9 @@ inline void Install(std::span<const light_bounce::SunDraw> draws, const ObjectMo
     object_motion_shaders.drawn_rows = DrawnRowsFromEye;
   }
   object_motion::Install(object_motion_shaders, internal::MotionView);
+  if (light_bounce::internal::OWN_MOTION_BUILT) {
+    light_bounce::SetOwnMotion(OwnMotionNow);
+  }
   dlaa_bridge::before_trace.store(internal::WriteTraceMotion);
 #if defined(RENODX_NRD_D3D11)
   light_bounce::internal::history_cameras.store(&HistoryCamerasNow);
@@ -4190,6 +4203,7 @@ inline void Uninstall() {
   reflex::Uninstall();
   renodx::utils::command_action::Unregister(internal::OnSunDraw);
   reshade::unregister_event<reshade::addon_event::copy_resource>(internal::OnCopyResource);
+  light_bounce::SetOwnMotion(nullptr);
   object_motion::Uninstall();
   dlaa_bridge::before_trace.store(nullptr);
 #if defined(RENODX_NRD_D3D11)
