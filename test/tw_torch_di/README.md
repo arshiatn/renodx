@@ -55,6 +55,8 @@ when every gate passes and every control fails.
 | guards | frame 1 draws another view's slm, the main view's skinlm, slm, a shadowed slm (0x593989DE), over a base of 0.25 | one request, at the skinlm; the base alone after it; the fake light added once at the end | the composite ran |
 | refused | a request answered false, at the skinlm or the slm draw; the next frame's answered | the game's lights back at that draw, no composite; the next frame lit by DI | the next frame |
 | asks | main-view slm draws in frames 0-3, 8, 9, a skinlm one alone in 7 | asked only right after a frame with a slm draw | both answers |
+| sun (torch_di.hpp OnSunDraw) | five frames from a fresh state: two sun draws with their channels at slots 8-10, the sun draws' end with real torches, a slm draw; the sun asked by SunAllowed; no torches, the game's, real ones | asks `01111`; one pack and one request a frame, at the first sun draw, with `RT_DI_LIGHTS` and `RT_DI_SUN`; the share cleared to -1, its colour to 0; the composite once, only where the torches were asked, at the slm draw or at the sun draws' end | the first frame asks nothing |
+| sun asks | a low-definition sun draw in frame 3, a channel gone in 10, no main view in 12, a channel gone in 14 without the unified mode's trace | asks `01110000011010111` | both answers |
 | two devices | frames on one device, then on a second one, first with the first one's set | the first one's objects let go (its reference count), that frame refused, the pack right on the second | the second device packs |
 | C1 | frames 0-7 (A, A, B camera cut, C taller depth-stencil, C + a small t1, the same, C, D) with a fake helper, over a base of 0.25, the game's light drawn after each callback under a mask of 0 (nothing where the lights come back); our own copy, and the live stencil | per frame (ask / request flags / pack / composite / lights / checks / failures) = design 5.3 [D1]'s table; asks `01111001`; frame 4's light = the draw with nothing bound, bit for bit | packed pixels change >= 50 % (1 -> 2, 2 -> 3); all 8 frames run; the game's light lights >= 1 % of each |
 
@@ -82,6 +84,8 @@ when every gate passes and every control fails.
 | M22 | torch_di.hpp: the pack's rect uploaded only once | size |
 | M23-M26 | torch_di.hpp: the main-view test, the once-a-frame composite, the once-a-frame pack, the slm test, each removed | guards |
 | M34, M35, M38 | torch_di.hpp: the request's answer ignored; the refusal not told to the host (skinlm first, slm first) | refused |
+| M25, M63, M65, M67, M68 | torch_di.hpp: a pack at every draw; the composite due with the sun alone asked; the share not cleared; the channels from the light draws' slots; the request without the sun | sun, no torches |
+| M64, M66, M69 | torch_di.hpp: no checks where no sun was asked (a light draw would run them, by day there is none); no rule for low-definition sun draws; the checks' verdict not asked | sun asks |
 | M39 | torch_di.hpp: asks go on after the last light draw | asks |
 | M6, M13 | torch_di.hpp: the DI clear; the sent-request check before the composite, each removed | W3b frames 2, 4 |
 | M8 | torch_di.hpp: the lowdef rule removed | lowdef |

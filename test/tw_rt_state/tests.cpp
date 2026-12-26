@@ -217,6 +217,7 @@ static bool Free(Mutex* mutex) {
 
 static uint32_t rays_asked = 0;
 static bool free_at_rays = false;
+static bool high_definition_asked = false;
 
 // The first channel of `view`'s middle texel (R8_UNORM or RGBA16F); -1: not read.
 static float Middle(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11View* view) {
@@ -2834,15 +2835,21 @@ int main(int argc, char** argv) {
       sss::internal::runtime.display_width = SIDE;
       sss::internal::runtime.display_height = SIDE;
     }
-    sss::internal::extra_occlusion = [](ID3D11DeviceContext*, ID3D11ShaderResourceView*) -> ID3D11ShaderResourceView* {
+    sss::internal::extra_occlusion = [](ID3D11DeviceContext*, ID3D11ShaderResourceView*, bool high_definition) -> ID3D11ShaderResourceView* {
       ++rays_asked;
+      high_definition_asked = high_definition;
       free_at_rays = Free(&sss::internal::runtime.mutex);
       return nullptr;
     };
     immediate->PSSetShaderResources(sun_draw.gbuffer_slot + 3, 1, depth.srv.GetAddressOf());
     draw.callback_data = &sun_draw;
     sss::OnSunDraw.template operator()<bounce::SunDraw>(draw);
-    CHECK(rays_asked == 1);
+    CHECK(rays_asked == 1 && high_definition_asked);
+    const bounce::SunDraw low_draw = {.shader_hash = SUN_SHADER, .low_definition = true};
+    draw.callback_data = &low_draw;
+    sss::OnSunDraw.template operator()<bounce::SunDraw>(draw);
+    CHECK(rays_asked == 2 && !high_definition_asked);
+    draw.callback_data = &sun_draw;
 
     {
       const std::unique_lock lock(runtime.mutex);

@@ -442,6 +442,8 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
     aa->shine_marks = (settings.reflection_material ? anti_aliasing::SHINE_MARKS_NVIDIA : anti_aliasing::SHINE_MARKS_GAME);
   }
   aa->torch_di = settings.torch_di && settings.local_lights && aa->ray_reconstruction;
+  aa->sun_share = aa->torch_di && settings.unified && settings.sun_shadows && internal::SunInMemory();
+  aa->sun_share_tint = aa->sun_share && settings.coloured_shadows;
   // Smoke Shadows by rays, or by the smoke's map alone (its particles streamed): the fog takes its smoke from a map of its own.
   // None at Rays: Maximum, whose fog takes the rays too.
   aa->fog_smoke = settings.fog_shadows && ((settings.smoke_shadows && settings.smoke_quality < SMOKE_QUALITY_MAXIMUM) || settings.stream_particles)

@@ -1589,55 +1589,55 @@ constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x2823783C, 0xF1CA8DC6, 
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x4816852C, .standard = true, .ao_slot = 5, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0x73310E1D, .standard = true, .ao_slot = 5, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0x73310E1D, .standard = true, .ao_slot = 5, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
     {.shader_hash = 0x837C91EB, .standard = true, .lighting_slot = 1, .ao_slot = 4, .shadowless = true, .overlay_slot = 6, .overlay_sampler_slot = 7, .overlay_constants_slot = 3},
     {.shader_hash = 0x95A706E4, .standard = true, .ao_slot = 5, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0x9A79AB20, .standard = true, .ao_slot = 5, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0x9ECED7F8, .standard = true, .lighting_slot = 1},
-    {.shader_hash = 0xB01BD600, .standard = true, .ao_slot = 4, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0xB6DA03C5, .standard = true, .ao_slot = 4, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0x9A79AB20, .standard = true, .ao_slot = 5, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0x9ECED7F8, .standard = true, .lighting_slot = 1, .mirror_view = true},
+    {.shader_hash = 0xB01BD600, .standard = true, .ao_slot = 4, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0xB6DA03C5, .standard = true, .ao_slot = 4, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
     {.shader_hash = 0xC64DB947, .standard = true, .ao_slot = 4, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0xCA3AAE00, .standard = true, .lighting_slot = 1, .ao_slot = 4, .shadowless = true, .overlay_slot = 6, .overlay_sampler_slot = 7, .overlay_constants_slot = 3},
-    {.shader_hash = 0xDCD5E5BA, .standard = true, .lighting_slot = 1},
+    {.shader_hash = 0xCA3AAE00, .standard = true, .lighting_slot = 1, .ao_slot = 4, .shadowless = true, .low_definition = true, .overlay_slot = 6, .overlay_sampler_slot = 7, .overlay_constants_slot = 3},
+    {.shader_hash = 0xDCD5E5BA, .standard = true, .lighting_slot = 1, .low_definition = true, .mirror_view = true},
     {.shader_hash = 0xE7BAB48E, .standard = true, .ao_slot = 4, .overlay_slot = 6, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
-    {.shader_hash = 0xFAD02810, .standard = true, .ao_slot = 5, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
+    {.shader_hash = 0xFAD02810, .standard = true, .ao_slot = 5, .low_definition = true, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
     {.shader_hash = 0xFE8DFAA1, .standard = true, .ao_slot = 5, .overlay_slot = 7, .overlay_sampler_slot = 8, .overlay_constants_slot = 4},
     {.shader_hash = 0x00D1F51E, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f},
-    {.shader_hash = 0x085807B8, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f},
-    {.shader_hash = 0x23E4B7D8, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f},
-    {.shader_hash = 0x39BCCAB9, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f},
+    {.shader_hash = 0x085807B8, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},
+    {.shader_hash = 0x23E4B7D8, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},
+    {.shader_hash = 0x39BCCAB9, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},
     {.shader_hash = 0x592DA747, .lighting_slot = 1, .ao_slot = 4, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .diffuse_rule = 1.f},
     {.shader_hash = 0x6202730B, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f},
-    {.shader_hash = 0x94E77C68, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f},
+    {.shader_hash = 0x94E77C68, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},
     {.shader_hash = 0xBA04D236, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f},
     {.shader_hash = 0xCC911898, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f},
-    {.shader_hash = 0xD40229F1, .lighting_slot = 1, .ao_slot = 4, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .diffuse_rule = 1.f},
-    {.shader_hash = 0xD620D623, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f},
+    {.shader_hash = 0xD40229F1, .lighting_slot = 1, .ao_slot = 4, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .diffuse_rule = 1.f, .low_definition = true},
+    {.shader_hash = 0xD620D623, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},
     {.shader_hash = 0xDF104626, .ao_slot = 5, .whole_light = true, .diffuse_rule = 1.f},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
     {.shader_hash = 0x32539E8C, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
     {.shader_hash = 0x54C48CB4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
-    {.shader_hash = 0x60D325D6, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
+    {.shader_hash = 0x60D325D6, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
     {.shader_hash = 0x66A4E910, .standard = true, .gbuffer_slot = 4, .camera_slot = 0, .lighting_slot = 1, .shadowless = true, .overlay_slot = 2, .overlay_sampler_slot = 3, .overlay_constants_slot = 3},  // slm_highdef
-    {.shader_hash = 0x7B036C94, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
-    {.shader_hash = 0xB3D8781B, .standard = true, .gbuffer_slot = 4, .camera_slot = 0, .lighting_slot = 1, .shadowless = true, .overlay_slot = 2, .overlay_sampler_slot = 3, .overlay_constants_slot = 3},  // slm_lowdef
+    {.shader_hash = 0x7B036C94, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
+    {.shader_hash = 0xB3D8781B, .standard = true, .gbuffer_slot = 4, .camera_slot = 0, .lighting_slot = 1, .shadowless = true, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 3, .overlay_constants_slot = 3},  // slm_lowdef
     {.shader_hash = 0xC7E46DDE, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
-    {.shader_hash = 0xCE8427DD, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
-    {.shader_hash = 0xCF85CE09, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
+    {.shader_hash = 0xCE8427DD, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
+    {.shader_hash = 0xCF85CE09, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
     {.shader_hash = 0xDFCD4A25, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 3, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
-    {.shader_hash = 0xE86B51A4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
+    {.shader_hash = 0xE86B51A4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .low_definition = true, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_lowdef
     {.shader_hash = 0xEBFFED86, .standard = true, .gbuffer_slot = 5, .camera_slot = 0, .overlay_slot = 2, .overlay_sampler_slot = 4, .overlay_constants_slot = 4},  // slm_highdef
     {.shader_hash = 0x0969A752, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .diffuse_rule = 1.f},  // skinlm_highdef
-    {.shader_hash = 0x0C1E6AE3, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f},  // skinlm_lowdef
-    {.shader_hash = 0x1B03A9FA, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0x0C1E6AE3, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},  // skinlm_lowdef
+    {.shader_hash = 0x1B03A9FA, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},  // skinlm_lowdef
     {.shader_hash = 0x2E104183, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f},  // skinlm_highdef
-    {.shader_hash = 0x44519729, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0x44519729, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},  // skinlm_lowdef
     {.shader_hash = 0x52252829, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f},  // skinlm_highdef
     {.shader_hash = 0x8414658A, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f},  // skinlm_highdef
     {.shader_hash = 0x8D6F220D, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f},  // skinlm_highdef
-    {.shader_hash = 0xB0B816EB, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f},  // skinlm_lowdef
-    {.shader_hash = 0xB5D97BD8, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f},  // skinlm_lowdef
-    {.shader_hash = 0xB8693711, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .diffuse_rule = 1.f},  // skinlm_lowdef
+    {.shader_hash = 0xB0B816EB, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},  // skinlm_lowdef
+    {.shader_hash = 0xB5D97BD8, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f, .low_definition = true},  // skinlm_lowdef
+    {.shader_hash = 0xB8693711, .gbuffer_slot = 1, .camera_slot = 0, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .diffuse_rule = 1.f, .low_definition = true},  // skinlm_lowdef
     {.shader_hash = 0xCE41C3F9, .gbuffer_slot = 2, .camera_slot = 0, .whole_light = true, .diffuse_rule = 1.f},  // skinlm_highdef
 }};
 
@@ -5508,6 +5508,10 @@ bool AttachAddon() {
   // Their lighting buffer's ambient cube at c2 (lighting_VS_PS): the paths' sky; its sun_colour at c1 (B6DA03C5, C64DB947,
   // 9ECED7F8: N.L x the G-buffer's albedo^2 x (1 - its reflectivity) x c1 x 0.004 with c11.x, the shadow): their sun.
   twattila::rt_scene::InstallSunDraws(LIGHT_BOUNCE_DRAWS, 8, 4);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::torch_di_host::InstallFirstSunDraw(LIGHT_BOUNCE_DRAWS);
+  twattila::screen_space_shadows::share_above_one = true;
+#endif
   twattila::screen_space_shadows::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::InstallFoliage(FOLIAGE_VERTEX_SHADERS, AFTER_FOLIAGE_VERTEX_SHADERS);
   // The G-buffer's colour squared (gamma 2).
@@ -5562,6 +5566,8 @@ bool AttachAddon() {
 #if defined(RENODX_TW_TRACED_GI_FORM)
     // With the page's `.torch_di = ATTILA64` (the row) and torch_di_host's light draws below: this host packs the light surface.
     host.torch_di_ask = twattila::torch_di_host::Ask;
+    host.torch_sun_ask = twattila::torch_di_host::AskSun;
+    host.sun_share_code = __rt_sun_share;
     if (twattila::dlaa_bridge::RecorderAsked()) {
       host.record_surface = twattila::torch_di_host::RecordSurface;
     }
@@ -5652,6 +5658,7 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     twattila::smoke_map::SetCardShaders(
         {.list = __smoke_cards_list, .vertex = __smoke_cards_splat_vs, .geometry = __smoke_cards_splat_gs, .pixel = __smoke_cards_splat});
+    twattila::smoke_map::SetShareShader(__smoke_map_apply_share);
   }
   // Ray-Traced Shadows Only: the sun's shadow map's casters skipped (the map the sun draws read); the forward passes that
   // read it (near grass, particles) take the rays' shadows instead.

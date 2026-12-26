@@ -25,6 +25,7 @@
 #include <functional>
 #include <future>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -797,12 +798,37 @@ struct Host {
   // draw seen, no lowdef draw lately); called under the runtime's lock, so it calls no public function of this file. Null:
   // no such row (the host does not pack the light surface).
   bool (*torch_di_ask)(uint64_t frame, bool torch_real) = nullptr;
+  // With `torch_di_ask`: whether the sun may join the torches' memory this frame (torch_di.hpp SunAllowed), and the pass that takes its
+  // share of each pixel out of it for the game's sun draws (rt_sun_share.cs); the host's TorchDiLightDraw comes before its first sun draw.
+  bool (*torch_sun_ask)(uint64_t frame) = nullptr;
+  std::span<const uint8_t> sun_share_code;
   // Before each trace request while a recording is made (dlaa_bridge::RecorderAsked): the light surface from the G-buffer
   // `depth` (the trace's) belongs to, at any row and by day. Null: none.
   void (*record_surface)(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) = nullptr;
 };
 
 namespace internal {
+
+// The sun as one more light of the torches' memory in frames of unified path tracing (dlaa_bridge.h RT_DI_SUN; R-2545) [NV: RTXDI
+// FullSample SceneRenderer.cpp:1120-1140, LightingPasses.cpp:680-690]. False until ALL of these are in:
+// 1. last frame's scene for the temporal ray (R-2520): its steps K1, K2, K3 (no last scene, no sun in the memory) and K5 (the
+//    add-on's RT_SCENE_KEEP_LAST);
+// 2. the question for room before the sun's memory is made;
+// 3. the first surface's sky in the same memory: the sun alone costs the memory and four passes by day for one light and gives no
+//    better picture than the exact ray;
+// 4. the shared textures and the torches' memory at the render size;
+// 5. the proof through the real helper (brief A3, C4), with the RT / PT preset's own rows too (the smoke's shadow map, Coloured Shadows):
+//    the sun draws' mean light within 0.5 % of the exact rays', the memory given back within 16 MB, the card's idle time from the trace's
+//    end to the light request's start read; and where the helper refuses the sun, today's sun whole, its colour too (Occlusion).
+// RENODX_TW_TEST_SUN_IN_MEMORY=1 (a test switch): on without them.
+constexpr bool SUN_IN_MEMORY = false;
+inline bool SunInMemory() {
+  static const bool asked = [] {
+    std::array<char, 2> value = {};
+    return GetEnvironmentVariableA("RENODX_TW_TEST_SUN_IN_MEMORY", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
+  }();
+  return SUN_IN_MEMORY || asked;
+}
 
 constexpr UINT MAX_VERTICES = dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_TRANSFER_HEIGHT;
 // What is captured every frame, at most (it was full in a large battle with grass: what did not fit changed every frame,
@@ -1081,6 +1107,11 @@ struct DeviceObjects {
   // The sun's occlusion for the patched sun shaders (the display's size).
   ComPtr<ID3D11Texture2D> occlusion;
   ComPtr<ID3D11ShaderResourceView> occlusion_srv;
+  // The sun's share out of the torches' memory for the patched deferred sun shaders, as an occlusion: 1 - K (that size, R16_FLOAT).
+  ComPtr<ID3D11ComputeShader> sun_share_shader;  // Host::sun_share_code
+  ComPtr<ID3D11Texture2D> sun_occlusion;
+  ComPtr<ID3D11ShaderResourceView> sun_occlusion_srv;
+  ComPtr<ID3D11UnorderedAccessView> sun_occlusion_uav;
   frame_history::Target resolved_bounce;  // NRD's SH mode's Light Bounce: a value each render pixel (ResolvedBounce)
   ComPtr<ID3D11UnorderedAccessView> occlusion_uav;
   // Tracing at the sun draws: their AO with the traced ambient visibility in its place (the display's size, RGBA16F).
@@ -1403,6 +1434,11 @@ struct Runtime {
   // UINT64_MAX: none. The DI requests' rt_di_ok RT_DI_OK_LIGHTS as last logged (each change logged once).
   uint64_t di_frame = UINT64_MAX;
   bool di_ok = false;
+  // The same with RT_DI_SUN, the sun in that memory; and the frame whose DI request went out with it, so objects.sun_occlusion is this
+  // frame's.
+  uint64_t sun_ask_frame = UINT64_MAX;
+  uint64_t sun_share_frame = UINT64_MAX;
+  bool sun_ok = false;
   // The frame whose trace request carried RT_DI_UNIFIED (its Light Bounce request asks ReSTIR PT too); UINT64_MAX: none.
   // Whether ReSTIR PT ran at the last answer read (each change logged once), and the tick until which it counts as getting
   // ready (0: not asked; UNIFIED_READY_MS). Whether the log has that it does not run after all.
@@ -2656,6 +2692,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && compute(__rt_debug, &objects.debug_shader, "rt_debug") && compute(__rt_positions, &objects.positions_shader, "rt_positions")
         && (host.positions_code.empty() || compute(host.positions_code, &objects.positions_eye_shader, "rt_positions_eye"))
          && compute(__rt_sun, &objects.sun_shader, "rt_sun") && compute(__rt_occlusion, &objects.occlusion_shader, "rt_occlusion")
+         && (host.sun_share_code.empty() || compute(host.sun_share_code, &objects.sun_share_shader, "rt_sun_share"))
          && compute(__rt_ambient_combine, &objects.combine_shader, "rt_ambient_combine")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.light_constants.GetAddressOf()), "the lights' constants")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.air_light_constants.GetAddressOf()), "the smoke's lights' constants")
@@ -2805,6 +2842,36 @@ void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, ID3D11Sh
   native->CSSetShaderResources(0, VIEWS, views);
   native->CSSetConstantBuffers(0, 1, runtime.objects.constants.GetAddressOf());
   native->Dispatch(groups_x, groups_y, 1);
+}
+
+// A texture as large as the set's inputs for an occlusion of the sun (1 - its visibility), kept while it fits; false: not made.
+inline bool MakeOcclusion(DXGI_FORMAT format, ComPtr<ID3D11Texture2D>* texture, ComPtr<ID3D11ShaderResourceView>* srv, ComPtr<ID3D11UnorderedAccessView>* uav) {
+  D3D11_TEXTURE2D_DESC current = {};
+  if (*texture != nullptr) (*texture)->GetDesc(&current);
+  if (current.Width == dlaa_bridge::bridge.input_width && current.Height == dlaa_bridge::bridge.input_height) return true;
+  texture->Reset();
+  srv->Reset();
+  uav->Reset();
+  const D3D11_TEXTURE2D_DESC desc = {
+      .Width = dlaa_bridge::bridge.input_width,
+      .Height = dlaa_bridge::bridge.input_height,
+      .MipLevels = 1,
+      .ArraySize = 1,
+      .Format = format,
+      .SampleDesc = {.Count = 1},
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+  };
+  auto* const device = runtime.objects.device.Get();
+  if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture->GetAddressOf()))
+      && SUCCEEDED(device->CreateShaderResourceView(texture->Get(), nullptr, srv->GetAddressOf()))
+      && SUCCEEDED(device->CreateUnorderedAccessView(texture->Get(), nullptr, uav->GetAddressOf()))) {
+    return true;
+  }
+  texture->Reset();
+  srv->Reset();
+  uav->Reset();
+  return false;
 }
 
 // A mask as its meshes' keys know it: its texture's address, the channel in the bits its alignment leaves free, its cut-off in an address'
@@ -6708,6 +6775,34 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     depth->GetResource(runtime.trace_depth.ReleaseAndGetAddressOf());
   }
   const bool unified_ask = UnifiedAsked();
+  // The last Light Bounce request's answer, before this frame's requests.
+  const uint32_t unified_answer = (unified_ask ? std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire) : 0u);
+  const bool unified_runs = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;
+  runtime.unified_no_room = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM) != 0u;
+  runtime.unified_paused = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED) != 0u;
+  if (unified_runs != std::exchange(runtime.unified_runs, unified_runs)) {
+    renodx::utils::log::i("[Total War] Unified Path Tracing (ReSTIR PT): ", (unified_runs ? "running." : "not running."));
+    runtime.unified_late_logged = !unified_runs;
+  }
+  if (!unified_ask) {
+    runtime.unified_ready_tick = 0;
+    runtime.unified_late_logged = false;
+  } else if (unified_runs) {
+    runtime.unified_ready_tick = GetTickCount64();
+  } else if (runtime.unified_ready_tick == 0) {
+    runtime.unified_ready_tick = GetTickCount64() + UNIFIED_READY_MS;
+  } else if (!runtime.unified_late_logged && GetTickCount64() >= runtime.unified_ready_tick) {
+    renodx::utils::log::w(std::format("[Total War] Unified Path Tracing (ReSTIR PT): not running {} s after it was chosen, path tracing goes on without it.",
+                                      UNIFIED_READY_MS / 1000));
+    runtime.unified_late_logged = true;
+  }
+  // The sun in the torches' memory: only where the unified mode ran last (a card without room for it, or one paused after a reset, has a
+  // hybrid frame). Where torches of the list are there and did not ask, neither does the sun: b9 would tell the game's light shaders of a
+  // mask the helper leaves empty.
+  const bool sun_wanted = SunInMemory() && unified_ask && runtime.unified_runs && runtime.settings.sun_shadows
+                          && runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di
+                          && dlaa_bridge::bridge.options.sun_share && host.torch_sun_ask != nullptr && host.torch_sun_ask(runtime.frame);
+  const bool sun_ask = sun_wanted && (di_ask || (runtime.lights.empty() && !(torch_real && listed)));
   // NRD's Light Bounce below the render size in SH mode, resolved at each pixel's own normal ("must-have" there [NV: NRD
   // README.md:657], at Full its NORMAL mode as the sample's default): the paths' alone, with the G-buffer's normals, while the
   // helper says it could (its answer to the last requests: with rows it could not, the texels' grid and its passes).
@@ -6751,7 +6846,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
                // Half with Quarter's bit: older helpers ignore RT_SCENE_AO_HALF and run Quarter [OURS-11].
                | ((runtime.settings.ambient_quarter || runtime.settings.ambient_half) ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)
-               | (lights_asked ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u)
+               | ((lights_asked || sun_ask) ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u)  // the sun's memory stands on the lights' mask
                | ((runtime.settings.coloured_shadows && dlaa_bridge::bridge.options.tint) ? (dlaa_bridge::RT_LEAF_LIGHT | dlaa_bridge::RT_COLOURED_SHADOWS) : 0u)
                | (runtime.settings.fog_shadows ? dlaa_bridge::RT_FOG_SHADOWS : 0u)
                | ((runtime.settings.fog_shadows && lights && runtime.settings.light_glow > 0.f) ? dlaa_bridge::RT_FOG_LIGHTS : 0u)
@@ -6829,7 +6924,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .lobe_guide = runtime.settings.ray_regeneration && host.lobe_roughness_guide,
       // At every camera cut the torch light's history, ReSTIR PT's, the denoisers' and SHaRC's cache start again [NV: DLSS Programming Guide
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
-      .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
+      .di_flags = ((di_ask || sun_ask) ? dlaa_bridge::RT_DI_LIGHTS : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
                   | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
@@ -6842,27 +6937,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
 #endif
   };
   part_done(3);
-  // The last Light Bounce request's answer, before this frame's requests.
-  const uint32_t unified_answer = (unified_ask ? std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire) : 0u);
-  const bool unified_runs = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;
-  runtime.unified_no_room = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM) != 0u;
-  runtime.unified_paused = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED) != 0u;
-  if (unified_runs != std::exchange(runtime.unified_runs, unified_runs)) {
-    renodx::utils::log::i("[Total War] Unified Path Tracing (ReSTIR PT): ", (unified_runs ? "running." : "not running."));
-    runtime.unified_late_logged = !unified_runs;
-  }
-  if (!unified_ask) {
-    runtime.unified_ready_tick = 0;
-    runtime.unified_late_logged = false;
-  } else if (unified_runs) {
-    runtime.unified_ready_tick = GetTickCount64();
-  } else if (runtime.unified_ready_tick == 0) {
-    runtime.unified_ready_tick = GetTickCount64() + UNIFIED_READY_MS;
-  } else if (!runtime.unified_late_logged && GetTickCount64() >= runtime.unified_ready_tick) {
-    renodx::utils::log::w(std::format("[Total War] Unified Path Tracing (ReSTIR PT): not running {} s after it was chosen, path tracing goes on without it.",
-                                      UNIFIED_READY_MS / 1000));
-    runtime.unified_late_logged = true;
-  }
   // The frame's first request that traces: the wait its pages need is the one that request makes anyway.
   hit_textures::pages.Write(native);
   const bool traced = dlaa_bridge::TraceScene(native, request);
@@ -6897,7 +6971,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     dlaa_bridge::bridge.reset_next[dlaa_bridge::EVALUATE] = true;
   }
   const bool di_asked_before = runtime.di_frame + 1 == runtime.frame;
+  const bool sun_asked_before = runtime.sun_ask_frame + 1 == runtime.frame;
   runtime.di_frame = ((counts && di_ask) ? runtime.frame : UINT64_MAX);
+  runtime.sun_ask_frame = ((counts && sun_ask) ? runtime.frame : UINT64_MAX);
   runtime.unified_ask_frame = ((counts && unified_ask) ? runtime.frame : UINT64_MAX);
   // This request's answer came with the last DI request's: whether that one ran the passes (logged at each change). Only where
   // this frame and the last both asked: a trace without torches in view clears the bit.
@@ -6909,6 +6985,14 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     if (di_ok != std::exchange(runtime.di_ok, di_ok)) {
       renodx::utils::log::i(std::format("[Total War] Ray tracing: Path-Traced Torch Light {} in the helper.",
                                         (di_ok ? "runs" : "does not run")));
+    }
+  }
+  if (sun_ask && sun_asked_before) {
+    const bool sun_ok = traced
+                        && (std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire)
+                            & dlaa_bridge::RT_DI_OK_SUN) != 0u;
+    if (sun_ok != std::exchange(runtime.sun_ok, sun_ok)) {
+      renodx::utils::log::i("[Total War] Ray tracing: the sun ", (sun_ok ? "is" : "is not"), " one of Path-Traced Torch Light's lights in the helper.");
     }
   }
   // The address space's chain: a steady request returns before its answer (read at the next request).
@@ -7921,17 +8005,22 @@ inline void DropTrace() {
   runtime.traced_frame = UINT64_MAX;
   runtime.occlusion_frame = UINT64_MAX;
   objects.traced_ambient.Reset();
+  runtime.sun_ask_frame = UINT64_MAX;
+  runtime.sun_share_frame = UINT64_MAX;
   // The game's AO keeps its own blurs in that frame.
   dlaa_bridge::bridge.nrd_ambient = false;
 #if defined(RENODX_TW_TRACED_GI_FORM)
   dlaa_bridge::bridge.ambient_half = false;
 #endif
-  if (objects.occlusion) {
+  if (objects.occlusion || objects.sun_occlusion) {
     ComPtr<ID3D11DeviceContext> native;
     objects.device->GetImmediateContext(native.GetAddressOf());
-    ID3D11ShaderResourceView* const none = nullptr;
-    native->PSSetShaderResources(49, 1, &none);
+    constexpr std::array<ID3D11ShaderResourceView*, 2> NONE = {};
+    native->PSSetShaderResources(49, static_cast<UINT>(NONE.size()), NONE.data());
   }
+  objects.sun_occlusion.Reset();
+  objects.sun_occlusion_srv.Reset();
+  objects.sun_occlusion_uav.Reset();
   objects.occlusion.Reset();
   objects.occlusion_srv.Reset();
   objects.occlusion_uav.Reset();
@@ -7940,52 +8029,37 @@ inline void DropTrace() {
 
 // The sun light's occlusion for the patched sun shaders this frame (the screen-space shadows' `screen_space` mask, or
 // null without it, and the traced sun's, the darker); null: no traced sun this frame (the screen-space mask alone).
-inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11ShaderResourceView* screen_space) {
+// `high_definition`: a main-view deferred sun draw whose light has no limit at 1: where the sun was in the torches' memory this frame
+// it takes its share out of that (1 - K, K above 1 where the pixel's one pick was the sun), with the share's own colour. Every other
+// reader (water, particles, forward passes: SunOcclusion) keeps the exact ray's. No share beside a screen-space mask.
+inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11ShaderResourceView* screen_space, bool high_definition = false) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   auto& objects = runtime.objects;
+  const auto& bridge = dlaa_bridge::bridge;
+  const bool share = high_definition && screen_space == nullptr && runtime.sun_share_frame == runtime.frame;
   // Coloured Shadows' filter at t50 (screen_space_shadows' TINT_SLOT) with this frame's trace, else none.
-  ID3D11ShaderResourceView* tint = (runtime.settings.coloured_shadows && runtime.traced_frame == runtime.frame) ? dlaa_bridge::bridge.rt_tint.srv.Get() : nullptr;
+  ID3D11ShaderResourceView* tint = nullptr;
+  if (runtime.settings.coloured_shadows && runtime.traced_frame == runtime.frame) {
+    // The share's own colour once the helper says that it writes the share; until then, and where it refuses the sun, the exact ray's.
+    tint = ((share && runtime.sun_ok) ? bridge.rt_sun_share_tint.srv.Get() : bridge.rt_tint.srv.Get());
+  }
   native->PSSetShaderResources(50, 1, &tint);
   if (!runtime.settings.sun_shadows || runtime.traced_frame != runtime.frame) return nullptr;
-  if (runtime.occlusion_frame == runtime.frame) return objects.occlusion_srv.Get();
-  D3D11_TEXTURE2D_DESC current = {};
-  if (objects.occlusion) objects.occlusion->GetDesc(&current);
-  if (current.Width != dlaa_bridge::bridge.input_width || current.Height != dlaa_bridge::bridge.input_height) {
-    objects.occlusion.Reset();
-    objects.occlusion_srv.Reset();
-    objects.occlusion_uav.Reset();
-    const D3D11_TEXTURE2D_DESC desc = {
-        .Width = dlaa_bridge::bridge.input_width,
-        .Height = dlaa_bridge::bridge.input_height,
-        .MipLevels = 1,
-        .ArraySize = 1,
-        .Format = DXGI_FORMAT_R8_UNORM,
-        .SampleDesc = {.Count = 1},
-        .Usage = D3D11_USAGE_DEFAULT,
-        .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
-    };
-    if (FAILED(objects.device->CreateTexture2D(&desc, nullptr, objects.occlusion.GetAddressOf()))
-        || FAILED(objects.device->CreateShaderResourceView(objects.occlusion.Get(), nullptr, objects.occlusion_srv.GetAddressOf()))
-        || FAILED(objects.device->CreateUnorderedAccessView(objects.occlusion.Get(), nullptr, objects.occlusion_uav.GetAddressOf()))) {
-      objects.occlusion.Reset();
-      objects.occlusion_srv.Reset();
-      objects.occlusion_uav.Reset();
-      return nullptr;
-    }
-  }
-  // Not bound for the pixel shaders while written.
-  ID3D11ShaderResourceView* none = nullptr;
-  native->PSSetShaderResources(49, 1, &none);
-  {
+  // Beside a share too: water, particles and the forward passes read it, and `occlusion_frame` keeps the shadow map's casters skipped
+  // (rt_scene.hpp SunOcclusion, CastersSkipped).
+  if (runtime.occlusion_frame != runtime.frame) {
+    if (!internal::MakeOcclusion(DXGI_FORMAT_R8_UNORM, std::addressof(objects.occlusion), std::addressof(objects.occlusion_srv), std::addressof(objects.occlusion_uav))) return nullptr;
+    // Not bound for the pixel shaders while written.
+    ID3D11ShaderResourceView* none = nullptr;
+    native->PSSetShaderResources(49, 1, &none);
     const internal::ComputeState kept(native);
     const std::array<uint32_t, 4> size = {runtime.traced_size[0], runtime.traced_size[1], 0, 0};
-    internal::Dispatch(native, objects.occlusion_shader.Get(), {dlaa_bridge::bridge.rt_visibility.srv.Get(), screen_space},
-                       {objects.occlusion_uav.Get(), nullptr}, size.data(), sizeof(size), (dlaa_bridge::bridge.input_width + 7) / 8,
-                       (dlaa_bridge::bridge.input_height + 7) / 8);
+    internal::Dispatch(native, objects.occlusion_shader.Get(), {bridge.rt_visibility.srv.Get(), screen_space},
+                       {objects.occlusion_uav.Get(), nullptr}, size.data(), sizeof(size), (bridge.input_width + 7) / 8, (bridge.input_height + 7) / 8);
+    runtime.occlusion_frame = runtime.frame;
   }
-  runtime.occlusion_frame = runtime.frame;
-  return objects.occlusion_srv.Get();
+  return share ? objects.sun_occlusion_srv.Get() : objects.occlusion_srv.Get();
 }
 
 // The Debug View (Settings.debug_view; 9: all eight tiled) over `target`, the tone mapper's output (the bridge
@@ -8104,6 +8178,11 @@ inline void Update(const Settings& settings) {
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;
+  if (!dlaa_bridge::bridge.rt_sun_share.texture) {
+    runtime.objects.sun_occlusion.Reset();
+    runtime.objects.sun_occlusion_srv.Reset();
+    runtime.objects.sun_occlusion_uav.Reset();
+  }
   if (!dlaa_bridge::bridge.nrd_ask_bounce) {
     runtime.objects.resolved_bounce = {};  // its memory with the bounce or the denoiser off, or Ray Reconstruction on
     if (runtime.bounce_resolved) {
@@ -9269,17 +9348,24 @@ inline void UnbindLocalLights(ID3D11DeviceContext* native) {
   native->PSSetConstantBuffers(9, 1, &no_constants);
 }
 
+// The sun in the torches' memory this frame, for TorchDiLightDraw's host.
+struct SunShare {
+  bool asked = false;   // this frame's trace request carried RT_DI_SUN
+  bool checks = false;  // the trace went out with the unified mode: the sun draws' checks count for the next frame's ask
+};
+
 // Path-Traced Torch Light at one of the host's point-light draws (torch_di.hpp OnLightDraw), after that draw's
 // BindLocalLights: under the runtime's lock, so its DI request never interleaves with the other bridge requests, while the
 // row is on with Ray Reconstruction and the set holds its textures (false: not; no COM call then, but in a frame that
 // asked before that ended).
-// `light_draw(native, frame, asked, trace_depth, trace_di, time_part)`: `asked` when this frame's trace request carried
-// RT_DI_LIGHTS, `trace_depth` the resource this frame's trace read its depth from (null: none), `trace_di(request)` its DI
-// request (dlaa_bridge::TraceDi, the profile's C1 timer), `time_part(part)` a scope object adding its CPU time to the
+// `light_draw(native, frame, asked, sun, trace_depth, trace_di, time_part)`: `asked` when this frame's trace request carried
+// RT_DI_LIGHTS for its torches, `sun` the same of the sun, `trace_depth` the resource this frame's trace read its depth from
+// (null: none), `trace_di(request)` its DI request (dlaa_bridge::TraceDi, the profile's C1 timer), `time_part(part)` a scope object adding its CPU time to the
 // profile's part timer when `part` (design d_s8_1205.md 5.8: the host's own copy, clears and pack). It returns whether the
 // frame's DI light does not come after its ask: the mask, dark where DI was to light, goes from this draw and the frame's
-// later ones; the lights in fog and smoke read the list alone and stay. `at_light_draw` false: at the end of the main view's sun
-// draws (torch_di_host.hpp OnSunEnd), where nothing of a light draw's is bound.
+// later ones; the lights in fog and smoke read the list alone and stay. `at_light_draw` false: before the main view's sun draws or
+// at their end (torch_di_host.hpp OnFirstSunDraw, OnSunEnd), where nothing of a light draw's is bound. A DI request with the sun is
+// followed by the pass that makes objects.sun_occlusion of its share.
 template <typename LightDraw>
 bool TorchDiLightDraw(reshade::api::command_list* cmd_list, bool at_light_draw, const LightDraw& light_draw) {
   auto& runtime = internal::runtime;
@@ -9293,10 +9379,28 @@ bool TorchDiLightDraw(reshade::api::command_list* cmd_list, bool at_light_draw, 
   bool lights_back = asked;
   if (on) {
     lights_back = light_draw(
-        native, runtime.frame, asked, runtime.trace_depth.Get(),
+        native, runtime.frame, asked,
+        SunShare{.asked = runtime.sun_ask_frame == runtime.frame, .checks = runtime.unified_ask_frame == runtime.frame},
+        runtime.trace_depth.Get(),
         [&](const dlaa_bridge::DiRequest& request) {
-          const internal::CpuTime requested(runtime.timed ? &runtime.costs.di_request_ticks : nullptr);
-          return dlaa_bridge::TraceDi(native, request);
+          {
+            const internal::CpuTime requested(runtime.timed ? &runtime.costs.di_request_ticks : nullptr);
+            if (!dlaa_bridge::TraceDi(native, request)) return false;
+          }
+          auto& objects = runtime.objects;
+          if ((request.di_flags & dlaa_bridge::RT_DI_SUN) != 0u && objects.sun_share_shader != nullptr
+              && internal::MakeOcclusion(DXGI_FORMAT_R16_FLOAT, std::addressof(objects.sun_occlusion), std::addressof(objects.sun_occlusion_srv), std::addressof(objects.sun_occlusion_uav))) {
+            const auto& bridge = dlaa_bridge::bridge;
+            // Not bound for the pixel shaders while written.
+            constexpr std::array<ID3D11ShaderResourceView*, 2> NONE = {};
+            native->PSSetShaderResources(49, static_cast<UINT>(NONE.size()), NONE.data());
+            const internal::ComputeState kept(native);
+            const std::array<uint32_t, 4> size = {runtime.traced_size[0], runtime.traced_size[1], 0, 0};
+            internal::Dispatch(native, objects.sun_share_shader.Get(), {bridge.rt_visibility.srv.Get(), bridge.rt_sun_share.srv.Get()},
+                               {objects.sun_occlusion_uav.Get(), nullptr}, size.data(), sizeof(size), (bridge.input_width + 7) / 8, (bridge.input_height + 7) / 8);
+            runtime.sun_share_frame = runtime.frame;
+          }
+          return true;
         },
         [&](bool part) {
           return internal::CpuTime((runtime.timed && part) ? &runtime.costs.torch_di_part_ticks : nullptr);
