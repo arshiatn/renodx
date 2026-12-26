@@ -99,7 +99,7 @@ class SkyTest {
     size_t pixels = 0;
   };
 
-  // rt_path.hlsli AmbientCube, OpenSky (Attila's normal) in doubles.
+  // rt_sky.hlsli AmbientCube, OpenSky (Attila's normal) in doubles.
   static double CubeAt(const Cube& cube, const Vector& direction) {
     double light = 0.;
     for (size_t axis = 0; axis < 3; ++axis) light += direction[axis] * direction[axis] * cube[(axis * 2) + (direction[axis] < 0. ? 1 : 0)];

@@ -764,7 +764,7 @@ int main(int argc, char** argv) {
            {"fog_sky", {fog_sky.Get()}},
            {"gi_reservoirs", {reservoirs.Get()}},
            {"gi_offsets", {offsets.Get()}}};
-  // The ambient cube's light from `direction`, and the game's ambient on an open surface facing `normal` (rt_path.hlsli AmbientCube,
+  // The ambient cube's light from `direction`, and the game's ambient on an open surface facing `normal` (rt_sky.hlsli AmbientCube,
   // OpenSky; the faces are grey).
   const auto cube = [&](std::array<double, 3> direction) {
     double light = 0.0;
@@ -2314,7 +2314,7 @@ int main(int argc, char** argv) {
     std::vector<tw_test::SmokeCard> with_flame = cards;
     with_flame.push_back({.middle = {-6.f, 4.f, MIDDLE_Z}, .side = {0.f, 0.f, -3.f}, .up = {2.4f, 0.f, 0.f}, .kind = 0, .own_light = 40.f});
     // The ceiling over x > 0 in strips of 2 m, white and black; elsewhere the cube, 2 from above and 0.5 from the other five, scaled to the game's
-    // ambient there: 2 / 1.25 (rt_path.hlsli SkyCalibration).
+    // ambient there: 2 / 1.25 (rt_sky.hlsli SkyCalibration).
     const auto light_from = [&](const Vector& origin, const Vector& direction, bool smoked) {
       double range = 1.0e4;
       double light = ((2.0 * direction[1] * direction[1]) + (0.5 * (1.0 - (direction[1] * direction[1])))) * 1.6;

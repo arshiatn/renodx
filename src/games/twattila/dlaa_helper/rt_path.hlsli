@@ -24,12 +24,27 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PATH_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PATH_HLSLI_
 
+// When the MUTANT_BRIDGE_PATHRADIANCE_* controls below and in rt_sky.hlsli fire (tests only). MUTANT_BRIDGE_PROBE_ONLY (R-1953 M1: the K job's
+// ref2_mut builds, R3 (b)): only on the probe's own paths (probe_running: the bridge in rt_pt_bridge_lab.hlsl after
+// its PathTraceTexel, ProbeTexel), never in a kernel without PATH_PROBE, so the radiance cache, the screen and light_kept
+// stay u9_0's and only the bridge's own call can change its stream. probe_running is declared here for it (its home is the
+// probe block below). Else (the bytes job's probe_mut builds, R3 (a)): always.
+#if defined(MUTANT_BRIDGE_PROBE_ONLY) && defined(PATH_PROBE)
+static bool probe_running = false;
+#define MUTANT_LIVE probe_running
+#elif defined(MUTANT_BRIDGE_PROBE_ONLY)
+#define MUTANT_LIVE false
+#else
+#define MUTANT_LIVE true
+#endif
+
 #include "../material_id.hlsli"
 #include "./rt_scene.hlsli"
 #include "./rt_env.hlsli"
 #include "./rt_lobe_normal.hlsli"
 #include "./rt_lobe_material.hlsli"
 #include "./rt_camera.hlsli"
+#include "./rt_sky.hlsli"
 #include "./rt_sun_point.hlsli"
 #include "./rt_checkerboard.hlsli"
 #include "../rt_leg_fog.hlsli"
@@ -47,8 +62,6 @@ RWBuffer<float4> cache_radiance : register(u11);      // rgb, the frame it was l
 RWBuffer<uint> cache_sums : register(u12);            // this frame's r, g, b (CACHE_SCALE fixed point), count
 RWBuffer<uint2> cache_albedo : register(u13);         // rgba8 base colour (a 255; 0: none, or carried over this frame), that frame + 1
 RWBuffer<uint> light_fit : register(u14);             // count, x, x^2, y rgb, x y rgb, base colour rgb
-RWBuffer<float4> light_kept : register(u15);          // [0] rgb in shade, [1] rgb the sun adds, [2] the ambient, [3] base colour, [4] the game's ambient
-                                                      // cube's scale to them (w 1: solved)
 RWTexture2D<float4> specular_accumulated : register(u16);
 RWTexture2D<float4> specular_history : register(u17);
 RWTexture2D<float2> specular_meta : register(u18);         // specular occlusion, frames
@@ -143,9 +156,6 @@ static const uint PATH_REUSE_PARITY = 4096u;  // this frame's set: 1 (else 0)
 #define REUSE_SET (((path_flags & PATH_REUSE_PARITY) != 0u) ? 1u : 0u)  // this frame's ReSTIR GI set
 static const uint PATH_LOCAL_LIGHTS = 8192u;  // the local lights light the surfaces the screen never saw (b4, v11)
 static const uint PATH_PERMUTE = 65536u;      // last frame's reservoir from a neighbour texel (Ray Reconstruction)
-static const uint PATH_AMBIENT = 262144u;     // Path-Traced Ambient: a camera ray that escapes brings the sky's light
-static const uint PATH_KEEP_LIGHT = 524288u;  // the learned lighting kept (the game's ambient away: Path-Traced Ambient)
-static const uint PATH_KEEP_CUBE = 1073741824u;  // with it: its shade from the game's cube (KeptShade)
 static const uint PATH_REFLECT_REUSE = 4194304u;  // the reflections resample ReSTIR GI's reservoirs (PATH_REUSE_PARITY: its set)
 static const float REFLECT_REUSE_ALPHA = 0.09f;  // the lobes broad enough for the bounce's samples to land in
 // The reservoir's weight in those lobes, the rays' 1 - it: RTXDI GI's final MIS at its kMISRoughness 0.3 (alpha 0.09), where
@@ -712,26 +722,6 @@ float3 HitAlbedo(float3 hit, float3 hit_normal) {
   return (mean.w > 0.f) ? mean.rgb : UNSEEN_ALBEDO;
 }
 
-// The game's ambient cube's mean over its six directions (the sun texture's texels 3-8; rt_sun.cs_5_0.hlsl).
-float3 AmbientCubeMean() {
-  float3 mean = 0.f;
-  [unroll]
-  for (uint side = 3u; side < 9u; ++side) mean += sun[uint2(side, 0)].rgb;
-  return mean / 6.f;
-}
-
-// Share of the game's ambient at its scale (texel 4's w) that Steady Bounce Light takes as the shade.
-static const float KEPT_CUBE_SHARE = 1.f;
-
-// The light in shade on a surface, with the game's ambient away: learned from the frames before it, so of whatever the view was
-// then (ATN: too dark until toggled), or Steady Bounce Light's: the game's cube at its scale, of no view.
-// [OURS OP-365: beside the light the screen shows (HitLight, rt_cache_fill) for hosts that hand over a light without their ambient;
-// NVIDIA's hit adds nothing to a light that is whole: LightHoldsSky]
-float3 KeptShade() {
-  if ((path_flags & PATH_KEEP_CUBE) != 0u && sun[uint2(3, 0)].w != 0.f) return AmbientCubeMean() * sun[uint2(4, 0)].w * KEPT_CUBE_SHARE;
-  return light_kept[0].rgb;
-}
-
 // The host's light is a finished picture with the ambient or the paths' sky in it (R.U.S.E.: texel 3's w 2): a surface sends it back as it is
 // [NV: KickstartRT docs/SDK_Integration_Guide.md:240-243, shaders/DirectLightingCache/Reflection_GI_rt.hlsli:133].
 bool LightHoldsSky() { return sun[uint2(3, 0)].w > 1.5f; }
@@ -1059,20 +1049,6 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
 }
 #else
 #define NEE_OCCLUDED(origin, direction, range, instances) OCCLUDED_KIND_A(origin, direction, range, instances)
-#endif
-
-// When the MUTANT_BRIDGE_PATHRADIANCE_* controls below fire (tests only). MUTANT_BRIDGE_PROBE_ONLY (R-1953 M1: the K job's
-// ref2_mut builds, R3 (b)): only on the probe's own paths (probe_running: the bridge in rt_pt_bridge_lab.hlsl after
-// its PathTraceTexel, ProbeTexel), never in a kernel without PATH_PROBE, so the radiance cache, the screen and light_kept
-// stay u9_0's and only the bridge's own call can change its stream. probe_running is declared here for it (its home is the
-// probe block below). Else (the bytes job's probe_mut builds, R3 (a)): always.
-#if defined(MUTANT_BRIDGE_PROBE_ONLY) && defined(PATH_PROBE)
-static bool probe_running = false;
-#define MUTANT_LIVE probe_running
-#elif defined(MUTANT_BRIDGE_PROBE_ONLY)
-#define MUTANT_LIVE false
-#else
-#define MUTANT_LIVE true
 #endif
 
 // A local light picked for a surface (LocalLight's and TorchLight's picks): its index, the light arriving from it (LightArriving: toward `direction`, from
@@ -1580,63 +1556,11 @@ float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, 
   return emitted;
 }
 
-// The game's ambient cube by a direction (the sun texture's texels 3-8: +x, -x, +y, -y, +z, -z; rt_sun.cs_5_0.hlsl): its six
-// colours are the whole sky the game's lighting shader takes (lighting_VS_PS c2-c7) [OURS: the sky stays the game's own
-// (R-2337g:M8), and without the sky's map (rt_env.hlsli) the paths read it as it is].
-float3 AmbientCube(float3 direction) {
-  const float3 squared = direction * direction;
-  return squared.x * sun[uint2((direction.x < 0.f) ? 4u : 3u, 0)].rgb + squared.y * sun[uint2((direction.y < 0.f) ? 6u : 5u, 0)].rgb
-         + squared.z * sun[uint2((direction.z < 0.f) ? 8u : 7u, 0)].rgb;
-}
-
-// The game's ambient on a surface facing `normal` with all its sky open: the cube as the game's sun light shaders take it
-// at the normal (Attila's: its y four times over, normalized; texel 6's w 0, Warhammer III's: as it is) x their scale
-// (texel 4's w: 1.44 with c11.x, ATN's debug32 desert came out darker and warmer without).
-float3 OpenSky(float3 normal) {
-  const float3 cube_normal = (sun[uint2(6, 0)].w != 0.f) ? normalize(normal * float3(1.f, 4.f, 1.f)) : normal;
-  return AmbientCube(cube_normal) * sun[uint2(4, 0)].w;
-}
-
 // The game's ambient on a surface facing `normal`, in its place where Path-Traced Ambient took it away: OpenSky, of no view, as
 // KeptShade, which stands in without the game's cube [NV: RTXGI-DDGI ProbeTraceRGS.hlsl:199, the indirect light at a ray's hit
 // by the hit's own normal].
 float3 AmbientAt(float3 normal) {
   return (sun[uint2(3, 0)].w != 0.f) ? OpenSky(normal) : KeptShade();
-}
-
-// The sky's light along a path that escapes: the game's own ambient cube by the direction, scaled so its mean over
-// directions is the learned shade light (`shade`, which stood for the whole sky before: bluer from above, the ground's
-// colour from below now); the shade where the game gave none. With Path-Traced Ambient (the screen's shade the paths' own
-// sky then) the cube by the scale learned before it (light_kept[2]), for the reflections' paths too: their requests have
-// PATH_KEEP_LIGHT alone.
-// With the sky's map (rt_env.hlsli) that map at `mip`, nothing learned.
-float3 SkyLight(float3 direction, float3 shade, float mip) {
-  if (env_fit[0].form != 0u) return EnvEval(direction, mip);
-  if (sun[uint2(3, 0)].w == 0.f) return shade;
-  if ((path_flags & PATH_KEEP_CUBE) != 0u) return AmbientCube(direction) * sun[uint2(4, 0)].w * KEPT_CUBE_SHARE;
-  const float4 scale = light_kept[2];
-  if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) != 0u && scale.w > 0.f) return scale.rgb * AmbientCube(direction);
-  return shade * AmbientCube(direction) / max(AmbientCubeMean(), 1.00006895e-4f);
-}
-
-// Path-Traced Ambient: the camera rays' sky scaled so an open surface gets the game's own ambient at its normal, in the
-// game's colour and brightness (ATN's debug29-30: the learned scale's sky came out darker and warmer): OpenSky over the
-// sky's light a cosine-weighted ray brings there on average. 1 without. SkyLight is the cube's faces by the direction's
-// squared components (every branch), whose cosine means over the hemisphere around `normal` are (1 + n_a^2) / 8 + n_a / 4
-// for face a+ and (1 + n_a^2) / 8 - n_a / 4 for a- (16 fixed directions left open walls 1.6% dark under the harness's
-// cube, colours shifted up to 1.7%: reference suite I4, test/tw_rt_open_sky).
-// With the sky's map EnvReceiver, for every request: the reflections' has no PATH_AMBIENT, and the wall it meets is the one the
-// Light Bounce meets.
-float3 SkyCalibration(float3 normal) {
-  if (env_fit[0].form != 0u) return EnvReceiver(normal, OpenSky(normal));
-  if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) == 0u || sun[uint2(3, 0)].w == 0.f) return 1.f;
-  const float3 shade = light_kept[0].rgb;
-  const float3 base = (1.f + normal * normal) * 0.125f;
-  const float3 side = normal * 0.25f;
-  const float3 open = SkyLight(float3(1.f, 0.f, 0.f), shade, 0.f) * (base.x + side.x) + SkyLight(float3(-1.f, 0.f, 0.f), shade, 0.f) * (base.x - side.x)
-                      + SkyLight(float3(0.f, 1.f, 0.f), shade, 0.f) * (base.y + side.y) + SkyLight(float3(0.f, -1.f, 0.f), shade, 0.f) * (base.y - side.y)
-                      + SkyLight(float3(0.f, 0.f, 1.f), shade, 0.f) * (base.z + side.z) + SkyLight(float3(0.f, 0.f, -1.f), shade, 0.f) * (base.z - side.z);
-  return OpenSky(normal) / max(open, 1.0001094e-4f);
 }
 
 // A history reservoir's own surface `held` (last frame's position at the pixel it was made for) at `world`'s depth in last
@@ -2063,25 +1987,6 @@ static const float PATH_TAIL_SHARE = 0.f;
 // its own, the bridge has RTXDI's: PtPickLight). Each has a MUTANT_BRIDGE_PATHRADIANCE_* control (tests only, unified builds: the
 // twin's and the bridge's kernels compile it, no hybrid one; one build each, b_u3d_1215 5.1 M6-U9-0): x 1.001 on its light, a
 // predicate inverted.
-
-// Path-Traced Ambient's sky test of a ray from the bounce texel's surface (a path's first ray): open with the row on and no
-// grass within GRASS_AMBIENT_RANGE (Occluded's cap beside OCCLUDED_KIND_A: GRASS_STILL, the grass windows the cap exists
-// for, as the trace pass's AO keeps it, D-3 1.2). A solid cut-out stops the ray in TRACE_SURFACE (X10), so no sky through
-// one; CONTROL_SURFACE_CUT_OUTS_CULLED's TRACE_SURFACE culls them, and its sky test for the pixel itself stays with it
-// (asked of every ray that escapes, the bounce and the reflections cost 7 to 8% more, 4K harness).
-// MUTANT_BRIDGE_PATHRADIANCE_SKY_OPEN: inverted.
-bool FirstSkyOpen(float3 origin, float3 direction, float range) {
-  const bool open = (path_flags & PATH_AMBIENT) != 0u && !Occluded(origin, direction, min(range, GRASS_AMBIENT_RANGE), GRASS_STILL)
-#if defined(OPACITY_MICROMAPS) && defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
-                    && !Occluded(origin, direction, range, CUT_OUTS)
-#endif
-      ;
-#if defined(MUTANT_BRIDGE_PATHRADIANCE_SKY_OPEN) && defined(UNIFIED_PT)
-  return MUTANT_LIVE ? !open : open;
-#else
-  return open;
-#endif
-}
 
 // The sky a path's ray brings in `sky` when it met nothing within its `range` (false: none). Past the first surface
 // (`vertex` > 0) the sky (the game's ambient by `direction`, SkyLight of the learned `shade`) x the path's `throughput`,

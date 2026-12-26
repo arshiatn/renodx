@@ -6,7 +6,7 @@
 //    from 2^22 random u.
 // 3. RefCosineDirection over six normals (the basis's z = -1 corner too): unit, above the surface, E[n.d] = 2/3,
 //    E[d d^T] = (I + n n^T) / 4, the cube faces' cosine means (1 + n_a^2) / 8 +- n_a / 4 (rt_reference.hlsli's
-//    RefCubeCosineMean, rt_path.hlsli SkyCalibration), cos^2 uniform.
+//    RefCubeCosineMean, rt_sky.hlsli SkyCalibration), cos^2 uniform.
 // 4. RefBasis: orthonormal and right-handed over 200000 normals.
 // 5. RefVisibleNormal with RefVisibleNormalWeight (Heitz 2018, G2 / G1) over GGX widths and views: E[G2 / G1] equals the
 //    lobe's albedo integrated over D (in D sampling's variable, tan theta = alpha tan s, an 8192 x 2048 grid: the most

@@ -266,7 +266,7 @@ Vector EvenDirection(uint32_t index, uint32_t count) {
   return {std::cos(turn) * across, std::sin(turn) * across, height};
 }
 
-// rt_path.hlsli's OpenSky, without the scale.
+// rt_sky.hlsli's OpenSky, without the scale.
 double OpenSky(const Cube& cube, const Vector& normal, int channel) {
   const double stretch = cube.stretched ? 4.0 : 1.0;
   const Vector squared = {normal[0] * normal[0], normal[1] * normal[1] * stretch * stretch, normal[2] * normal[2]};
@@ -460,8 +460,8 @@ int main(int argc, char** argv) {
   const std::array<std::string, SOURCES> texts = {ReadText(helper + "rt_env_bake.hlsl"), ReadText(helper + "rt_env.hlsli"), ReadText(helper + "bc6u_compress.hlsl")};
   const std::string probe_text = ReadText(repository + "\\test\\tw_rt_env\\probe.hlsl");
   CHECK(!texts[BAKE].empty() && !texts[ENVIRONMENT].empty() && !texts[ENCODER].empty() && !probe_text.empty());
-  // The game's ambient as the paths have it, out of rt_path.hlsli: AmbientCube and OpenSky, one after the other there.
-  const std::string path_text = ReadText(helper + "rt_path.hlsli");
+  // The game's ambient as the paths have it, out of rt_sky.hlsli: AmbientCube and OpenSky, one after the other there.
+  const std::string path_text = ReadText(helper + "rt_sky.hlsli");
   const size_t open_sky_start = path_text.find("float3 AmbientCube(float3 direction) {");
   const size_t open_sky_last = path_text.find("float3 OpenSky(float3 normal) {");
   CHECK(open_sky_start != std::string::npos && open_sky_last != std::string::npos && open_sky_start < open_sky_last);

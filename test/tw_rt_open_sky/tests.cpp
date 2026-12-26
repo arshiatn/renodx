@@ -333,7 +333,7 @@ double Dot(const Vec3& a, const Vec3& b) {
   return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
-// A cube's six faces (+x, -x, +y, -y, +z, -z) of one channel by a direction (rt_path.hlsli AmbientCube).
+// A cube's six faces (+x, -x, +y, -y, +z, -z) of one channel by a direction (rt_sky.hlsli AmbientCube).
 double CubeAt(const std::array<double, 6>& faces, const Vec3& d) {
   return d.x * d.x * faces[(d.x < 0.0) ? 1 : 0] + d.y * d.y * faces[(d.y < 0.0) ? 3 : 2] + d.z * d.z * faces[(d.z < 0.0) ? 5 : 4];
 }
@@ -5404,7 +5404,7 @@ int main(int argc, char** argv) {
       Pass reflect;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT"}, &reflect));
       const std::string INF_LINE = "  if (!all(isfinite(current.rgb))) current.rgb = 0.f;\n";
-      const std::array<Change, 3> changed = {{{"rt_path.hlsli",
+      const std::array<Change, 3> changed = {{{"rt_sky.hlsli",
                                                {{"if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) != 0u && scale.w > 0.f)", "if ((path_flags & PATH_AMBIENT) != 0u && scale.w > 0.f)"},
                                                 {"if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) == 0u || sun", "if ((path_flags & PATH_AMBIENT) == 0u || sun"}}},
                                               {"rt_path.hlsli", {{"    if (weights <= 0.f) current.rgb = previous.rgb;\n", ""}}},

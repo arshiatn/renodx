@@ -7743,7 +7743,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   native->CopySubresourceRegion(bridge.rt_light.texture.Get(), 0, 0, 0, 0, prepared_light, 0, &region);
   runtime.path_frames = PathFrames(runtime.path_frames, runtime.settings.path_tracing, runtime.bounced_frame, runtime.frame);
   // The unified mode, and in Attila 64 every traced bounce, has no light to learn first: with RT_PATH_KEPT_CUBE its sky is the
-  // game's ambient light of this frame's first sun draw (rt_path.hlsli KeptShade, SkyLight), as NVIDIA's reads its sky map from the
+  // game's ambient light of this frame's first sun draw (rt_sky.hlsli KeptShade, SkyLight), as NVIDIA's reads its sky map from the
   // first frame on. It starts where the frame before can be shown once more (`hold` below: the draws before this bounce have the
   // game's ambient in).
   const bool forgets_rays = bridge.reconstructing || draw.forgets_rays || from_history;
