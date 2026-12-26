@@ -11505,6 +11505,7 @@ class RtScene12 {
             water_words.previous_positions_slice = constants.previous_positions_slice;
             water_words.history_step = constants.history_step;
             water_words.flags |= constants.flags & PATH_REFLECT_FOG;
+            water_words.smoke_store = constants.smoke_store;  // this request's: the paths' own holds none
             water_words.flags &= ~(torches ? 0u : PATH_LOCAL_LIGHTS);
             water_words.lights_in_bounce &= ~((torch_light ? 0u : LIGHTS_IN_PATHS) | (regir ? 0u : LIGHTS_REGIR));
 #if defined(CONTROL_WATER_OWN_WORDS)
