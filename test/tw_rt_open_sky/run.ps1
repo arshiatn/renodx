@@ -25,10 +25,11 @@ if (-not $NoCompile) {
   $word = [regex]::Matches($helper, '(?m)^ *\| (\([^\n]*\? LIGHTS_SHINE_IN_PATHS : 0u\))$')
   if ($number.Count -ne 1 -or $word.Count -ne 1) { throw "rt_d3d12.hpp: LIGHTS_SHINE_IN_PATHS found $($number.Count) times, its word $($word.Count) times (want 1 and 1)" }
   $sent = $word[0].Groups[1].Value
+  $planted = $sent.Replace('(shine_in_paths ?', '((shine_in_paths && !water_kernel) ?')
   [IO.File]::WriteAllText((Join-Path $testBuild 'shine_word.hpp'), (@(
         '#pragma once', '#include <cstdint>', 'namespace shine_word {', $number[0].Groups[1].Value,
         "inline uint32_t Shipped(bool shine_in_paths, [[maybe_unused]] bool water_kernel) { return $sent; }",
-        "inline uint32_t Planted(bool shine_in_paths, [[maybe_unused]] bool water_kernel) { return $($sent.Replace('(shine_in_paths ?', '((shine_in_paths && !water_kernel) ?')); }", '}', '') -join "`n"))
+        "inline uint32_t Planted(bool shine_in_paths, [[maybe_unused]] bool water_kernel) { return $planted; }", '}', '') -join "`n"))
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /I $testBuild "$testRoot\tests.cpp" /Fe:rt_open_sky.exe /link d3d12.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'Open sky test compile failed' }
 }
