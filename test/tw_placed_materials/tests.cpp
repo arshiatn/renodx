@@ -56,7 +56,8 @@
 //            not drawn, after one that had it; with a colour map that is not on the card once, not twice (the colour in its place is the picture's).
 //            Faults: shroud_no_join, shroud_twice.
 //   rock     a triangle of the rocks' own writer over the ground's sums, by its depth draw's place in the frame and its material draw later: as the
-//            same join gives it over the game's own three targets there, also where the two passes share the mesh's instances out otherwise;
+//            same join gives it over the game's own three targets there, also where the two passes share the mesh's instances out otherwise; the
+//            ground's camera stands 20 m off, where the far maps have not taken the ground over;
 //            without the material draw it is the ground, without the join it has no material.
 //            Faults: rock_blends, rock_normal, rock_bare, rock_front; rock_split (the add-on's).
 //   curved   a bent triangle (three corners' normals) of a campaign tree, whose normal the game does not turn with the tree: it lies on its head, and
@@ -65,7 +66,8 @@
 //   fade     what the rays' own alpha test meets of a thing that the game fades out: the share of 64 x 64 pixels that the game's own shader keeps of
 //            it, also through two walls one behind the other, of the second placement of a draw, out of the view and undrawn; a leaf card's and a far
 //            tree's by the pattern; with its mask, without the pattern: each ray as the game's own pixel there. Faults: fade_share, fade_opaque,
-//            fade_face, fade_instance, fade_lost, fade_mask. And where its micromaps say opaque, once they are baked. Fault: fade_omms.
+//            fade_face, fade_instance, fade_lost, fade_mask. And where its micromaps say opaque, once they are baked (DXR 1.2: the Agility SDK's
+//            D3D12\ beside the helper). Fault: fade_omms.
 // What moves (captured as drawn, every frame, many draws in one BLAS):
 //   moving   a cart of 3 instances of 200 triangles, 60 flags of 2, a blend of textures of 2 x 130 whose constants are others in each frame, their order
 //            turning, one of them left out at times, their places too; at first without one placed thing in the scene, then beside a house: each hit has its
@@ -1117,6 +1119,9 @@ struct WriterCase {
       }
     }
     for (size_t word = 0; word < made.instance.size(); ++word) copy.words[word / 4][word % 4] = made.instance[word];
+    // A mesh is kept as its first copy's rows have placed it, its corners' vectors with it (rt_material_inputs.hpp Turn::BY_ROWS): these words
+    // lie in the world already.
+    made.placement = {{{1., 0., 0.}, {0., 1., 0.}, {0., 0., 1.}}};
     constants = decode_bench::Bench::MakeConstants(shader, run, made, &rng);
     // The game's writer hands the blade alone to its blend with the ground (tw_rt_material D9): the whole blade here too.
     if (const auto alpha = shader.variables.find("g_alpha"); alpha != shader.variables.end()) {
@@ -1129,7 +1134,24 @@ struct WriterCase {
     }
     given = {.hash = writer.hash, .layout = shader.layout, .corners = made.vertex, .places = given.places, .is_rock = (form & MATERIAL_KIND) == MATERIAL_KIND_ROCK};
     const auto parameters = decode_bench::Bench::MakeParameters(shader, made, constants);
-    return decode_bench::Bench::MakeValues(shader, made, parameters, &values, error);
+    if (!decode_bench::Bench::MakeValues(shader, made, parameters, &values, error)) return false;
+    // The clip position that a dissolving shader finds its place in the screen's pattern by: the pixel of the truth's target it draws there.
+    if (const auto screen = shader.variables.find("g_screen_size"); screen != shader.variables.end()) {
+      const auto& registers = constants[screen->second.slot];
+      const std::array<float, 2> size = {std::bit_cast<float>(registers[screen->second.offset / 4]), std::bit_cast<float>(registers[(screen->second.offset / 4) + 1])};
+      for (const decode_bench::InputElement& element : shader.inputs) {
+        const auto inputs = material::LAYOUT_INPUTS[static_cast<size_t>(shader.layout)];
+        if (std::ranges::none_of(inputs, [&](const material::Input& input) { return input.source == material::Source::SCREEN && input.semantic == element.semantic && input.index == element.index; })) continue;
+        constexpr float WHOLE = 2.f * truth::SIDE;  // the triangle's legs, in pixels: TexelOf's
+        for (size_t corner = 0; corner < 3; ++corner) {
+          auto& value = values[(corner * 32) + element.place];
+          value[0] = (2.f * (corner == 1 ? WHOLE : 0.f) / size[0]) - 1.f;
+          value[1] = 1.f - (2.f * (corner == 2 ? WHOLE : 0.f) / size[1]);
+          value[2] = 1.f;
+        }
+      }
+    }
+    return true;
   }
 
   // The game's own answer, and its resources left bound for the scene's draw. Without `truth`: the resources alone.
@@ -1327,8 +1349,10 @@ class Ground {
   static constexpr uint32_t TILES_SHOWN = 6;   // the first two over level 0 and 1, the last over level 2
   static constexpr uint32_t STEEP_TILE = 6;    // Cones' alone
   static constexpr uint32_t NO_GROUND = 2;     // Rays' last: the soldier's square, the leaf's
+  static constexpr std::array<float, 3> VIEW = {0.f, -0.5f, 0.866f};  // the camera's, as the TDD mod's join measures its depth
   bridge_api::GroundRequest request;
   bool sea_was_drawn = true;
+  std::array<float, 3> camera = {1006.f, 12.f, -20.f};  // before SetConstants
   // The campaign's fog of war, as shroud_PS has it.
   struct Fog {
     std::array<float, 4> bounds;
@@ -1429,10 +1453,8 @@ class Ground {
   void SetConstants(bool rains, bool snows, const Fog* fog = nullptr) {
     std::array<std::vector<std::array<float, 4>>, GROUND_BUFFER.size()> values;
     for (size_t index = 0; index < values.size(); ++index) values[index].resize(GROUND_BUFFER[index]);
-    values[0][0] = {1006.f, 12.f, -20.f, 0.f};
-    values[0][13] = {0.f, 0.f, 0.f, 0.f};
-    values[0][14] = {0.f, 0.f, -0.5f, 0.f};
-    values[0][15] = {0.f, 0.f, 0.866f, 0.f};
+    values[0][0] = {camera[0], camera[1], camera[2], 0.f};
+    for (size_t axis = 0; axis < VIEW.size(); ++axis) values[0][13 + axis] = {0.f, 0.f, VIEW[axis], 0.f};
     values[1][0] = {0.3f, 0.2f, 0.f, 0.f};
     values[1][1] = {snows ? 0.8f : 0.f, std::bit_cast<float>(rains ? 1u : 0u), 0.f, 0.f};
     values[1][2] = {0.f, 0.f, 0.3f, 0.2f};
@@ -2438,8 +2460,11 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
     const auto rays = one->Rays();
     Mesh mesh = {.key = ++key, .given = &one->given};
     std::vector<helper::HitReadRay> opaque;
+    const std::string status = bridge_api::bridge.shared->rt_status;
+    const bool bakes = status.find("DXR 1.2") != std::string::npos;
+    say(bakes, std::format("micromaps need DXR 1.2, the helper: {}", status.substr(0, 40)));
     scene->micromaps = true;
-    for (uint32_t tried = 0; tried < MOST_FRAMES && opaque.size() < OPAQUE_RAYS; ++tried) {
+    for (uint32_t tried = 0; bakes && tried < MOST_FRAMES && opaque.size() < OPAQUE_RAYS; ++tried) {
       one->DrawGame(scene, &bench, maps, nullptr, nullptr);
       const auto answers = TraceCase(scene, one.get(), nullptr, &bench, maps, rays, tried == 0, {{.mesh = &mesh, .copies = {undissolved}}});
       opaque.clear();
@@ -2499,10 +2524,12 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
 }
 
 // Bars, written before the first run: tw_rt_material's (2/255 a value, a degree of the normal) at every ray, but those where the game's own answer
-// moves by half of that when its inputs move by a millionth, at most LEFT_OUT of all.
+// moves by half of that when its inputs move by a millionth, at most LEFT_OUT of all. The truth lies four bars off the rock's own and off the ground's.
+// The ground's camera looks at the rock from CAMERA_AWAY: from the far maps' end (60 m) on the game shows neither where the weights stay under 9.
 int RockCell(Scene* scene, const std::filesystem::path& shaders) {
   constexpr uint32_t WAIT_FRAMES = 400;
-  constexpr uint32_t FAR_MAP_FRAMES = 100;  // the ground under a rock's weight reads no far map: they may still be on their way
+  constexpr uint32_t FAR_MAP_FRAMES = 100;
+  constexpr double CAMERA_AWAY = 20;  // metres
   // rt_terrain_join.hlsli's TERRAIN_BLEND_*, three bits a part: colour and alpha of the colour's, the normal's and the gloss' target.
   constexpr uint32_t ALL_ADD = 0b001'001'001'001'001'001;
   constexpr uint32_t NORMAL_BY_ALPHA = 0b001'001'001'010'001'001;
@@ -2512,8 +2539,9 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
     uint32_t blends;
     size_t run;
     bool no_alpha = false;  // most of the game's rocks: the ground's colour with the rock's normal added to its own
+    bool own_normal = false;  // the infield's join (1) takes the mask's share alone from the sums, no normal: only its values can differ
   };
-  constexpr auto STATES = std::to_array<State>({{0, ALL_ADD, 0}, {3, NORMAL_BY_ALPHA, 1}, {1, NORMAL_BY_ALPHA, 2}, {8, ALL_ADD, 9}, {0, ALL_ADD, 0, true}});
+  constexpr auto STATES = std::to_array<State>({{0, ALL_ADD, 0}, {3, NORMAL_BY_ALPHA, 1}, {4, NORMAL_BY_ALPHA, 2}, {8, ALL_ADD, 9}, {0, ALL_ADD, 0, true}, {1, ALL_ADD, 0, false, true}});
   // How the game shares a mesh's rocks out: the instances of its depth draws and of its material draws.
   struct Shares {
     std::vector<UINT> depth;
@@ -2557,6 +2585,9 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
       rock.DrawGame(scene, &bench, maps, &unused, &unused_too);
       ground.request.join = state.join + 1;
       ground.request.blends = UINT32_MAX;
+      for (size_t axis = 0; axis < ground.camera.size(); ++axis) {
+        ground.camera[axis] = static_cast<float>(((rock.made.places[0][axis] + rock.made.places[1][axis] + rock.made.places[2][axis]) / 3) - (CAMERA_AWAY * Ground::VIEW[axis]));
+      }
       ground.SetConstants(state.run == 1, state.run == 2);
       for (auto& level : ground.request.levels) {
         level[0] = static_cast<float>(rock.made.places[0][0]);
@@ -2596,25 +2627,7 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
       };
       const auto is_there = [](const auto& answer) { return (answer.state & helper::HIT_READ_THERE) != 0; };
       std::vector<helper::HitReadDecoded> answers;
-      for (uint32_t frame = 0; frame < WAIT_FRAMES; ++frame) {
-        answers = trace();
-        // Once more after all are there: the ground's sums are said to be held after the frame that opened them.
-        if (frame != 0 && std::atomic_ref(bridge_api::bridge.shared->rt_ground_held).load(std::memory_order_acquire) == ground.request.generation
-            && std::ranges::all_of(answers, [&](const auto& answer) { return is_there(answer) && (answer.state & helper::HIT_READ_MISSING) == 0; })) break;
-        Sleep(5);
-      }
-      std::array<float, 2> to_rock = {};
-      std::array<float, 2> to_ground = {};
       const auto widen = [](std::array<float, 2>* most, const std::array<float, 2>& apart) { *most = {std::max((*most)[0], apart[0]), std::max((*most)[1], apart[1])}; };
-      for (size_t ray = 0; ray < rays.size(); ++ray) {
-        widen(&to_rock, Ground::Apart(truth[ray], rock_alone[ray]));
-        widen(&to_ground, Ground::Apart(truth[ray], ground_alone[ray]));
-        if (moves[ray] != 0) {
-          ++left_out;
-        } else {
-          ++compared;
-        }
-      }
       // `answers` against `right`, without the rays left out.
       const auto off_from = [&](const std::vector<Ground::Answer>& right) {
         std::array<float, 2> off = {};
@@ -2625,7 +2638,27 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
         return off;
       };
       const auto within = [](const std::array<float, 2>& off) { return off[0] <= decode_bench::COLOUR_BAR && off[1] <= decode_bench::NORMAL_BAR; };
-      const auto differs = [](const std::array<float, 2>& apart) { return apart[0] > 4.f * decode_bench::COLOUR_BAR && apart[1] > 4.f * decode_bench::NORMAL_BAR; };
+      for (uint32_t frame = 0; frame < WAIT_FRAMES; ++frame) {
+        answers = trace();
+        // Once more after all are there: the ground's sums are said to be held after the frame that opened them. Its maps, whose mips nothing here
+        // names, may still be on their way then: until the answer is right.
+        if (frame != 0 && std::atomic_ref(bridge_api::bridge.shared->rt_ground_held).load(std::memory_order_acquire) == ground.request.generation
+            && std::ranges::all_of(answers, [&](const auto& answer) { return is_there(answer) && (answer.state & helper::HIT_READ_MISSING) == 0; })
+            && within(off_from(truth))) break;
+        Sleep(5);
+      }
+      std::array<float, 2> to_rock = {};
+      std::array<float, 2> to_ground = {};
+      for (size_t ray = 0; ray < rays.size(); ++ray) {
+        widen(&to_rock, Ground::Apart(truth[ray], rock_alone[ray]));
+        widen(&to_ground, Ground::Apart(truth[ray], ground_alone[ray]));
+        if (moves[ray] != 0) {
+          ++left_out;
+        } else {
+          ++compared;
+        }
+      }
+      const auto differs = [&](const std::array<float, 2>& apart) { return apart[0] > 4.f * decode_bench::COLOUR_BAR && (state.own_normal || apart[1] > 4.f * decode_bench::NORMAL_BAR); };
       const auto off = off_from(truth);
       say(within(off) && (state.no_alpha ? to_ground[1] > 4.f * decode_bench::NORMAL_BAR : differs(to_rock) && differs(to_ground)),
           std::format("0x{:08X}, join {}, blends {:05X}, run {}{}: {:.5f} off at most, normals {:.3f} degrees; the truth is {:.3f}, {:.1f} from the rock's own and {:.3f}, {:.1f} from the ground's", writer.hash,
