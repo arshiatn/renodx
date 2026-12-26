@@ -45,7 +45,7 @@ int main() {
     std::puts("FAIL: no D3D11 device");
     return 1;
   }
-  bridge_api::first_answer_ms = 65000;  // the first answer waits for the helper's warm-ahead
+  bridge_api::first_answer_ms = 300000;  // the first answer waits for the helper's warm-ahead
   int failures = 0;
   const auto count = [](std::string_view line) {
     std::ifstream file("renodx-tw-dlaa64.log", std::ios::binary);

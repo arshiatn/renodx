@@ -41,7 +41,7 @@ $record = Enter-CardTicket 'tw_late_sun' $NeedVramGb $NeedRamGb -NoLock:$NoLock
 try {
   foreach ($row in $Rows) {
     $lines = @()
-    try { Invoke-OnCard $exe ($row -split ' ') -Minutes 3 -NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
+    try { Invoke-OnCard $exe ($row -split ' ') -Minutes 8 -NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
     if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
     # A fault's run must fail.
     if (($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }

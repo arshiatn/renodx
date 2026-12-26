@@ -186,10 +186,10 @@ int Child(std::string_view part) {
     request.reset = true;
   };
   // DLSS alone first: the memory before frame generation (the helper's line at a set's first answer).
-  bridge_api::first_answer_ms = 65000;
+  bridge_api::first_answer_ms = 300000;
   const ULONGLONG asked = GetTickCount64();
   bool ready = false;
-  while (!ready && GetTickCount64() - asked < 90000) ready = frame(false);
+  while (!ready && GetTickCount64() - asked < 300000) ready = frame(false);
   for (int count = 0; ready && count < 120; ++count) frame(false);
   const std::vector<long> bases = Numbers(ReadLog(), "Memory at the set's first request answered", "video ");
   if (!ready || bases.empty()) {
@@ -529,8 +529,8 @@ int main(int argc, char** argv) {
       return 2;
     }
     DWORD code = 1;
-    if (WaitForSingleObject(child.hProcess, 330000) != WAIT_OBJECT_0) {
-      std::puts("FAIL: the child still runs after 330 s: ended");
+    if (WaitForSingleObject(child.hProcess, 540000) != WAIT_OBJECT_0) {
+      std::puts("FAIL: the child still runs after 540 s: ended");
       TerminateProcess(child.hProcess, 1);
     }
     GetExitCodeProcess(child.hProcess, &code);

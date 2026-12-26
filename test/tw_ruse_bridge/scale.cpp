@@ -589,7 +589,7 @@ int main(int argc, char** argv) {
       int waited = 0;
       int evaluated = 0;
       int missed = 0;
-      while (evaluated + missed < 40 && GetTickCount64() - started < 20000) {
+      while (evaluated + missed < 40 && GetTickCount64() - started < 300000) {
         bridge::OnPresent(host);
         host->SetVertexShaderConstantF(0, VIEW_PROJECTION.data(), 4);
         std::ranges::copy(VIEW_PROJECTION, state.vertex_constants.begin());

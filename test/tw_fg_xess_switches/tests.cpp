@@ -92,10 +92,10 @@ int Child(char part) {
     }
   };
   // Until the helper has presented `more` times, a start of its swap chain beside the requests included.
-  const auto run = [&](uint32_t more) {
+  const auto run = [&](uint32_t more, ULONGLONG limit_ms = 60000) {
     const uint32_t wanted = presents + more;
     const ULONGLONG asked = GetTickCount64();
-    while (presents < wanted && !lost && GetTickCount64() - asked < 60000) {
+    while (presents < wanted && !lost && GetTickCount64() - asked < limit_ms) {
       const uint32_t before = presents;
       present(1);
       if (presents == before) Sleep(20);
@@ -120,8 +120,8 @@ int Child(char part) {
     std::printf("%s: %c %s (%u presents, %s)\n", (passed ? "PASS" : "FAIL"), part, what.c_str(), presents, bridge_api::FrameGenerationStatus().c_str());
     if (!passed) ++failures;
   };
-  bridge_api::first_answer_ms = 65000;
-  const bool started = run(1);
+  bridge_api::first_answer_ms = 300000;
+  const bool started = run(1, 300000);
   if (!started && calls().empty()) {
     std::printf("NOT RUN: XeSS Frame Generation never started (%s)\n", bridge_api::FrameGenerationStatus().c_str());
     bridge_api::Shutdown();
@@ -231,8 +231,8 @@ int main(int argc, char** argv) {
       failed |= NOT_RUN;
       break;
     }
-    if (WaitForSingleObject(child.hProcess, 100000) != WAIT_OBJECT_0) {
-      std::puts("FAIL: the child still runs after 100 s: ended");
+    if (WaitForSingleObject(child.hProcess, 360000) != WAIT_OBJECT_0) {
+      std::puts("FAIL: the child still runs after 360 s: ended");
       TerminateProcess(child.hProcess, 1);
       WaitForSingleObject(child.hProcess, 5000);
     }

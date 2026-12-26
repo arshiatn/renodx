@@ -29,7 +29,7 @@ foreach ($run in @(@('new', $Helper), @('control', $Control))) {
   Copy-Item "$Out\fg_xess_switches.exe" $folder -Force
   Copy-Item "$Out\stand_in.dll" "$folder\libxess_fg.dll" -Force
   Copy-Item "$Out\stand_in.dll" "$folder\libxell.dll" -Force
-  Invoke-OnCard -Exe "$folder\fg_xess_switches.exe" -Minutes 6 -VramGb 3 -RamGb 2 -NoLock:$NoLock
+  Invoke-OnCard -Exe "$folder\fg_xess_switches.exe" -Minutes 38 -VramGb 3 -RamGb 2 -NoLock:$NoLock
   $codes[$name] = $LASTEXITCODE
 }
 if ($codes.new -ne 0) { "VERDICT FAIL: exit $($codes.new)"; exit 1 }

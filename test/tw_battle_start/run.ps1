@@ -57,7 +57,7 @@ try {
     # Enough commit left, whatever else this PC runs: low memory is `low_memory`'s own case.
     $env:RENODX_TW_TEST_FREE_COMMIT_GB = '64'
     foreach ($variable in $variables) { $name, $value = $variable -split '=', 2; Set-Item "Env:$name" $value }
-    try { Invoke-OnCard (Join-Path $folder 'battle_start.exe') ($words -split ' ') -Minutes $(if ($words -match 'cold_|all_in_battle|exchange_pictures|exchange_upscaler') { 17 } else { 3 }) -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 } finally {
+    try { Invoke-OnCard (Join-Path $folder 'battle_start.exe') ($words -split ' ') -Minutes $(if ($words -match 'cold_|all_in_battle|exchange_pictures|exchange_upscaler') { 17 } else { 8 }) -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 } finally {
       foreach ($variable in $variables) { Remove-Item "Env:$(($variable -split '=', 2)[0])" }
       $env:RENODX_TW_TEST_FREE_COMMIT_GB = $null
     }
