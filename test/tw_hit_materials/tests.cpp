@@ -292,8 +292,10 @@ static void CheckBlended() {
   size_t listed = 0;
   for (const auto& [hash, solid] : twattila::blended_foliage::SHADERS) {
     listed += (std::ranges::binary_search(material::WRITERS, hash, {}, &material::Writer::hash) || std::ranges::binary_search(material::WRITER_FORMS, hash, {}, &material::WriterForm::hash)) ? 1 : 0;
-    const auto reflection = dxbc::ReadReflection(GameShader(hash, "ps"));
-    const auto solid_reflection = dxbc::ReadReflection(GameShader(solid, "ps"));
+    const auto code = GameShader(hash, "ps");  // the reflections' names lie in the bytes
+    const auto solid_code = GameShader(solid, "ps");
+    const auto reflection = dxbc::ReadReflection(code);
+    const auto solid_reflection = dxbc::ReadReflection(solid_code);
     const auto family = material::FamilyOf(solid);
     const uint32_t form = material::FormOf(solid);
     if (!reflection || !solid_reflection || !family || material::FamilyOf(hash) != family || material::FormOf(hash) != form || form == MATERIAL_KIND_FLOOR) {
