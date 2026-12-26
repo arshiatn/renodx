@@ -8,6 +8,8 @@
 #   WORKER   in a table of UnifiedKernel alone: a worker makes it (TakePipelines), the hybrid runs meanwhile;
 #   LAB      used under the lab builds' defines alone;
 #   REQUEST  anything else: red, but for ALLOWED.
+# And no request makes one past MakePso: only MakePso takes what was made ahead and says so where it was not ("A program was made
+# inside a request", what tw_late_sun case=ahead reads).
 # Then the test's own faults: each of FAULTS taken out of make_ahead's text and each of START_FAULTS must be found.
 # usage: python -I programs_ahead.py <repository> [--list]
 import re
@@ -16,9 +18,8 @@ from pathlib import Path
 
 LAB = ('UNIFIED_PT_CONTROL', 'RENODX_RECORDER', 'RENODX_PT_REUSE_TESTS', 'RENODX_REFERENCE', 'NRD_SAMPLER_ARMS', 'NRD_INPUT_HASH', 'RENODX_PATH_PROBE')
 ALLOWED = {
-    # RTX Remix makes NRD's at its first dispatch too (dxvk-remix a437ee8 rtx_nrd_context.cpp:252, :578).
-    r'RT_NRD_(FRONT|FINISH)_\w+': "NRD's front and finish, made with its denoiser",
-    r'RT_RRG_\w+': "AMD's Ray Regeneration: passes of their own root signature, made with AMD's context",
+    r'RT_NRD_FINISH_(SUN|AMBIENT)': 'a test switch (RENODX_TW_TEST_NRD_OLD_FINISH)',
+    r'RT_RRG_\w+': "AMD's Ray Regeneration: made on its library's thread (RrgLibrary::MakePrograms), NRD draws until they are ready",
     r'RT_\w+_ROWS': "a developer's row (Sky Light at Path End, Short Ray Light Fix)",
 }
 START_CALL = r'    const std::future<bool> \w+ = std::async\(std::launch::async, \[this\] \{ return (\w+)\(\); \}\);'
@@ -28,7 +29,8 @@ START_FAULTS = {  # the call's line put in this form
     "the sky's programs made at the start under a condition": '    if (clusters_) {{\n  {}\n    }}',
 }
 FAULTS = ('RT_REFLECT_RESERVOIR_SHARC', 'RT_REFLECT_ONE_SHARC', 'RT_REFLECT_WHOLE', 'RT_REFLECT_ONE_WHOLE', 'RT_REFLECT_ONE_WHOLE_SHARC', 'RT_REFLECT_FILTER_WHOLE',
-          'RT_SMOKE_LIGHT', 'RT_GI_FINAL_NRD', 'RT_FOG_MARCH', 'RT_FOG_CELLS_PICK', 'RT_FOG_CELLS_WALK', 'RT_FOG_CELLS_LAST', 'RT_FOG_CELLS_NEIGHBOURS')
+          'RT_SMOKE_LIGHT', 'RT_GI_FINAL_NRD', 'RT_FOG_MARCH', 'RT_FOG_CELLS_PICK', 'RT_FOG_CELLS_WALK', 'RT_FOG_CELLS_LAST', 'RT_FOG_CELLS_NEIGHBOURS',
+          'RT_NRD_FRONT_REFLECT')
 
 
 def changed():
@@ -111,6 +113,48 @@ def missing(found):
             if kind == 'REQUEST' and not any(re.fullmatch(pattern, name.removesuffix('_OMM')) for pattern in ALLOWED)}
 
 
+def denoisers_missing(text):
+    """NRD's denoisers that EnsureNrd is asked for, each with its finishing pass (nrd_programs_'s key), and make_ahead does not name so."""
+    lines, _ = code_lines(text)
+    ahead = block(lines, r'const auto make_ahead = \[&\] \{', '    };')
+    named = {pair for i in ahead for pair in re.findall(r'\{nrd::Denoiser::(\w+), (RT_NRD_FINISH_\w+)\}', lines[i])}
+    code = '\n'.join(lines)
+    asked = set()
+    for call in re.finditer(r'\bEnsureNrd\((?:(?!\bEnsureNrd\()[^;])*', code):
+        denoiser = re.search(r'nrd::Denoiser::(\w+)', call.group(0))
+        if denoiser is None:
+            continue  # its own head
+        finish = re.search(r'\bRT_NRD_FINISH_\w+', call.group(0))
+        if finish is None:  # by a local: what it holds without a test switch stands first
+            local = re.search(r'\b(?:\w+_)?finish\b', call.group(0))
+            held = re.findall(rf'D3D12_SHADER_BYTECODE {local.group(0)} = .*?(\bRT_NRD_FINISH_\w+)', code[:call.start()], re.S) if local else []
+            if not held:
+                changed()
+            asked.add((denoiser.group(1), held[-1]))
+        else:
+            asked.add((denoiser.group(1), finish.group(0)))
+    if len(asked) < 7:
+        changed()
+    return sorted(asked - named)
+
+
+def past_make_pso(text):
+    """The lines that make a pipeline in the player's helper outside MakePso, Initialize, the functions Initialize alone calls and those it starts
+    on a thread of their own (START_CALL; a request calls one again only where the start could not)."""
+    lines, conditions = code_lines(text)
+    initialize = block(lines, r'^  bool Initialize\(', '  }')
+    started = {call.group(1) for i in initialize if (call := re.match(START_CALL, lines[i]))}
+    bad = []
+    for i, line in enumerate(lines):
+        if not re.search(r'->Create(ComputePipelineState|PipelineState|StateObject)\(', line) or in_lab(conditions[i]) or i in initialize:
+            continue
+        head = next(re.match(r'  \w[^(]*\b(\w+)\(', lines[at]) for at in range(i, -1, -1) if re.match(r'  \w[^(]*\(.*', lines[at]))
+        calls = [at for at, other in enumerate(lines) if re.search(rf'\b{head.group(1)}\(', other) and not re.match(rf'  \w[^(=]*\b{head.group(1)}\(.*\{{$', other)]
+        if head.group(1) not in {'MakePso', *started} and not (calls and all(at in initialize for at in calls)):
+            bad.append((head.group(1), i))
+    return bad
+
+
 def main():
     text = (Path(sys.argv[1]) / 'src/games/twattila/dlaa_helper/rt_d3d12.hpp').read_text(encoding='utf-8')
     found = programs(text)
@@ -122,7 +166,24 @@ def main():
     red = missing(found)
     for name, places in red.items():
         print(f'BAD {name}: a request asks for it first (line {places[0] + 1}), make_ahead does not name it')
+    denoisers = denoisers_missing(text)
+    for name, finish in denoisers:
+        print(f"BAD NRD's {name} with {finish}: EnsureNrd is asked for it, make_ahead does not make its programs")
+    past = past_make_pso(text)
+    for function, line in past:
+        print(f'BAD {function}: makes a program itself (line {line + 1}), not by MakePso: what was made ahead is not taken, and nobody is told')
     unseen = []
+    taken = '!MakePso(front.pShaderBytecode, front.BytecodeLength, &signal->front)'
+    if not past and [name for name, _ in past_make_pso(text.replace(taken, 'FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(signal->front.GetAddressOf())))'))] != ['EnsureNrd']:
+        unseen.append('past MakePso')
+        print("BAD the fault \"NRD's fronts made by EnsureNrd itself\" is not found")
+    light, occlusion = '{nrd::Denoiser::REBLUR_SPECULAR, RT_NRD_FINISH_REFLECT}', '{nrd::Denoiser::REBLUR_SPECULAR_OCCLUSION, RT_NRD_FINISH_REFLECT_OCCLUSION}'
+    without = text.replace(light + ',\n', '\n')
+    swapped = text.replace(light, light.replace('REFLECT}', 'REFLECT_OCCLUSION}')).replace(occlusion, occlusion.replace('REFLECT_OCCLUSION}', 'REFLECT}'))
+    for fault, planted, count in (("NRD's REBLUR_SPECULAR taken out", without, 1), ("NRD's two reflection finishes swapped", swapped, 2)):
+        if not denoisers and len(denoisers_missing(planted)) != count:
+            unseen.append(fault)
+            print(f'BAD the fault "{fault}" is not found')
     for fault in FAULTS:
         without, count = re.subn(rf'^ +add_(query_)?ahead\({fault}\b.*\n', '', text, flags=re.M)
         if fault not in red and (count != 1 or fault not in missing(programs(without))):
@@ -133,8 +194,8 @@ def main():
         if count != 1 or not {'RT_ENV_FIT', 'RT_ENV_PICTURE_FIT'} <= missing(programs(planted)).keys():
             unseen.append(fault)
             print(f'BAD the fault "{fault}" is not found')
-    print(f'FAIL: {len(red)} programs, {len(unseen)} faults not found' if red or unseen else f'PASS, {len(FAULTS) + len(START_FAULTS)} faults found')
-    return 1 if red or unseen else 0
+    print(f'FAIL: {len(red)} programs, {len(denoisers)} denoisers, {len(past)} past MakePso, {len(unseen)} faults not found' if red or denoisers or past or unseen else f'PASS, {len(FAULTS) + len(START_FAULTS) + 3} faults found')
+    return 1 if red or denoisers or past or unseen else 0
 
 
 sys.exit(main())

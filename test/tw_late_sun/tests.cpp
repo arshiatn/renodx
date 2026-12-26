@@ -24,8 +24,8 @@
 //   start=apart (case=soft route=nrd): the late request begins one frame after the trace, as water that comes into view. The truth has
 //              one frame fewer. The bar: as above.
 //   idle=1 (case=soft route=nrd): 735 traces without a late request in between. The bar: the helper's log has the water's denoiser made
-//              twice and given back once, the late rays given back once and no denoiser of the ropes, and its pipelines were never made again
-//              (the sun's one denoiser makes them, both of the water take them); the shadow after it as above. A frame number that jumps
+//              twice and given back once, the late rays given back once and no denoiser of the ropes, and no pipeline was made for them
+//              (the sun's one denoiser and both of the water take those made ahead); the shadow after it as above. A frame number that jumps
 //              ahead by more than 120 counts as so many frames without the sun's denoiser: it goes too, and is made again.
 //   colour=1 (case=soft bed=1 route=nrd; R-2935): the plate a red sheet of cloth at y 4.5, in the picture, for its colour is Ray
 //              Reconstruction's albedo guide there. The light a channel, visibility x (1 - tint), within 4/255 of the truth's on >= 99 % of the
@@ -46,6 +46,10 @@
 //              after a sent water, else the ground's), to the byte; every ambient, bounce, reflection and occlusion is the copies'.
 //              fault=own_ground, fault=own_water: the trace, the reflections name this frame's as last frame's. They must fail, by the
 //              textures and by the picture (a picture that does not tell: exit 0).
+//   case=ahead (route=nrd): the player's first battle picture without Ray Reconstruction (R-3403): sun, ambient occlusion, Light Bounce in both
+//              of its forms, reflections and specular occlusion with the game's cube. The bars, by the helper's log: each of NRD's six denoisers
+//              made once, with pipelines made ahead ("its pipelines kept"), and no "A program was made inside a request". PICTURES: a hash of
+//              each picture after the last frame, for a run beside another helper. A helper whose list lacks one of them must fail.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
@@ -128,6 +132,7 @@ int main(int argc, char** argv) {
   const bool bed_depths = HasWord(argc, argv, "fault=bed");
   const bool far_away = HasWord(argc, argv, "far=1");
   const bool turns = HasWord(argc, argv, "case=turns");
+  const bool ahead = HasWord(argc, argv, "case=ahead");
   const uint32_t places = (HasWord(argc, argv, "places=3") ? 3 : 1);
   const bool moving = turns || HasWord(argc, argv, "move=1");
   const bool ground_motion_only = HasWord(argc, argv, "fault=motion");
@@ -142,7 +147,7 @@ int main(int argc, char** argv) {
   const bool coloured = HasWord(argc, argv, "colour=1");
   const Vector eye = {(far_away ? 1500.0 : 0.0), EYE_Y, (far_away ? -1200.0 : 0.0)};  // the first frame's
   // The helper's lock step: NRD's frame time 16.66 ms, else the clock of this test's frames sets SIGMA's history.
-  if (truth_first || turns || !steps.empty()) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
+  if (truth_first || turns || ahead || !steps.empty()) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
 
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, game.device.GetAddressOf(),
@@ -158,8 +163,8 @@ int main(int argc, char** argv) {
   }
   // With the guides under NRD and Ray Reconstruction, as the game's sets.
   const auto prepare = [&] {
-    return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, turns,
-                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .late_light = true, .places = places});
+    return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, turns || ahead,
+                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .environment = ahead, .late_light = true, .places = places});
   };
   Check(Reached([&] {
           return prepare() && std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire) != 0
@@ -333,7 +338,7 @@ int main(int argc, char** argv) {
   };
   quad(eye[0] - 500.0, eye[2] - 500.0, eye[0] + 500.0, eye[2] + 500.0, 0.0);
   quad(caster[0], caster[1], caster[2], caster[3], caster_y);
-  if (turns) quad(eye[0] - 8.0, eye[2] + 2.0, eye[0] + 8.0, eye[2] + 20.0, 0.5);  // something near the ground for its ambient occlusion
+  if (turns || ahead) quad(eye[0] - 8.0, eye[2] + 2.0, eye[0] + 8.0, eye[2] + 20.0, 0.5);  // something near the ground for its ambient occlusion
   if (blocks) quad(eye[0] - 8.0, eye[2] - 2.0, eye[0] + 8.0, eye[2] + 20.0, PLATE_Y);
   const D3D11_BOX corner_box = {.right = static_cast<UINT>(corners.size()), .bottom = 1, .back = 1};
   game.context->UpdateSubresource(bridge.rt_vertices.texture.Get(), 0, &corner_box, corners.data(), RT_TRANSFER_WIDTH * 16, 0);
@@ -390,20 +395,86 @@ int main(int argc, char** argv) {
     Check(game.TailReached(), "the game's GPU gets past the late request");
     return answered;
   };
-  if (turns) {
-    using Places = std::vector<std::array<float, 4>>;
-    const bool own_ground = HasWord(argc, argv, "fault=own_ground");
-    const bool own_water = HasWord(argc, argv, "fault=own_water");
-    Check(bridge.places_count == places, "the places' textures made");
+  const auto half = [](float value) { return DirectX::PackedVector::XMConvertFloatToHalf(value); };
+  const auto eye_now = [&] { return std::array<float, 4>{static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f}; };
+  if (turns || ahead) {
     // Rough, facing up, under a chequered light.
-    const auto half = [](float value) { return DirectX::PackedVector::XMConvertFloatToHalf(value); };
     fill(bridge.normals.texture.Get(), std::vector<std::array<DirectX::PackedVector::HALF, 4>>(PIXELS, {0, half(1.f), 0, half(0.4f)}).data(), TEXTURE_WIDTH * 8);
     fill(bridge.roughness.texture.Get(), std::vector<uint8_t>(PIXELS, 102).data(), TEXTURE_WIDTH);
     std::vector<uint32_t> light(PIXELS);
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) light[pixel] = ((((pixel % TEXTURE_WIDTH) ^ (pixel / TEXTURE_WIDTH)) & 32) != 0 ? 0x781E03C0u : 0u);  // 1, 1, 1 or 0
     fill(bridge.rt_light.texture.Get(), light.data(), TEXTURE_WIDTH * sizeof(light[0]));
     clear(bridge.color.texture.Get(), 8);
-    const auto eye_now = [&] { return std::array<float, 4>{static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f}; };
+  }
+  if (ahead) {
+    Check(bridge.rt_environment.texture != nullptr, "the cube's texture");
+    const std::vector<std::array<DirectX::PackedVector::HALF, 4>> sky(size_t{RT_ENVIRONMENT_SIZE} * RT_ENVIRONMENT_SIZE, {half(0.2f), half(0.4f), half(0.8f), half(1.f)});
+    for (UINT face = 0; face < 6; ++face) {
+      game.context->UpdateSubresource(bridge.rt_environment.texture.Get(), face, nullptr, sky.data(), RT_ENVIRONMENT_SIZE * 8, 0);
+    }
+    look(0, 0.0);
+    bool resolved = false;  // the Light Bounce in SH mode, resolved at the render pixels
+    const auto trace_all = [&] {
+      return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_AMBIENT_OCCLUSION | RT_DETAILS | RT_NRD, .sun_softness = 1.f, .frame = frame, .width = width, .height = height,
+                                             .captures = captures, .view_projection = view.view_projection, .eye = eye_now(),
+                                             .scene_flags = RT_SCENE_AO_GUIDES | (resolved ? RT_SCENE_BOUNCE_SH : 0u)});
+    };
+    const auto bounce_all = [&] {
+      return TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width / 2, .bounce_height = height / 2, .scale = 2,
+                                              .view_projection = view.view_projection, .eye = eye_now(), .path_flags = RT_PATH_TRACING | RT_PATH_NRD, .guides = true});
+    };
+    const auto reflect_all = [&] {
+      return TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height, .flags = RT_REFLECTIONS | RT_SPECULAR_OCCLUSION | RT_PATH_NRD,
+                                                   .reflection_flags = RT_REFLECTION_WHOLE, .view_projection = view.view_projection, .eye = eye_now(), .guides = true,
+                                                   .environment_size = RT_ENVIRONMENT_SIZE, .environment_count = 1});
+    };
+    frame = 1000;
+    Check(Reached(trace_all) && Reached(bounce_all) && Reached(reflect_all), "every kind of request answered once");
+    frame = 1050;  // no history from the requests before, and no denoiser given back (a jump of over 120 frames would)
+    for (uint32_t step = 0; step < 12; ++step) {
+      resolved = step >= 6;
+      Check(prepare(), "the set");
+      ++frame;
+      Check(trace_all() && bounce_all() && reflect_all(), "the frame's requests answered");
+      game.QueueTail();
+      Check(game.TailReached(), "the game's GPU gets past the frame");
+    }
+    std::printf("  %s\n", TraceStatus().c_str());
+    std::printf("PICTURES");
+    for (const auto& [name, texture, pixel_bytes] : {std::tuple{"sun", bridge.rt_visibility.texture.Get(), 1u}, {"ambient", bridge.rt_ambient.texture.Get(), 1u}, {"bounce", bridge.rt_bounce.texture.Get(), 8u},
+                                                     {"reflection", bridge.rt_reflection.texture.Get(), 8u}, {"specular", bridge.rt_specular.texture.Get(), 2u}}) {
+      const std::vector<uint8_t> bytes = ReadBack(game, texture, pixel_bytes);
+      Check(std::ranges::any_of(bytes, [&](uint8_t byte) { return byte != bytes[0]; }), "a picture, not one value");
+      std::printf(" %s %016zx", name, std::hash<std::string_view>{}({reinterpret_cast<const char*>(bytes.data()), bytes.size()}));
+    }
+    std::printf("\n");
+    Shutdown();
+    CheckClosed();
+    std::ifstream file("renodx-tw-dlaa64.log", std::ios::binary);
+    std::array<std::pair<std::string_view, std::array<size_t, 2>>, 6> denoisers = {{{"NRD SIGMA: ", {}}, {"NRD REBLUR (AO): ", {}}, {"NRD REBLUR (Light Bounce): ", {}},
+                                                                                    {"NRD REBLUR SH (Light Bounce): ", {}}, {"NRD REBLUR (specular occlusion): ", {}}, {"NRD REBLUR (reflections): ", {}}}};
+    size_t late_programs = 0;
+    for (std::string line; std::getline(file, line);) {
+      late_programs += static_cast<size_t>(line.find("A program was made inside a request") != std::string::npos);
+      if (line.find(", made in ") == std::string::npos) continue;
+      for (auto& [name, count] : denoisers) {
+        if (line.find(name) == std::string::npos) continue;
+        ++count[0];
+        count[1] += static_cast<size_t>(line.find("(its pipelines kept)") != std::string::npos);
+      }
+    }
+    for (const auto& [name, count] : denoisers) std::printf("  %.*smade %zu, with kept pipelines %zu\n", static_cast<int>(name.size()), name.data(), count[0], count[1]);
+    std::printf("  programs made inside a request: %zu\n", late_programs);
+    Check(std::ranges::all_of(denoisers, [](const auto& denoiser) { return denoiser.second == std::array<size_t, 2>{1, 1}; }), "each of NRD's denoisers made once, its pipelines ahead");
+    Check(late_programs == 0, "no program made inside a request");
+    std::printf("PASS\n");
+    return 0;
+  }
+  if (turns) {
+    using Places = std::vector<std::array<float, 4>>;
+    const bool own_ground = HasWord(argc, argv, "fault=own_ground");
+    const bool own_water = HasWord(argc, argv, "fault=own_water");
+    Check(bridge.places_count == places, "the places' textures made");
     const auto trace_turn = [&] {
       return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_AMBIENT_OCCLUSION | RT_DETAILS, .frame = frame, .width = width, .height = height,
                                              .captures = captures, .view_projection = view.view_projection, .eye = eye_now()});
@@ -798,7 +869,7 @@ int main(int argc, char** argv) {
                                          times("NRD SIGMA: "), times(" ms (its pipelines kept)")};
     std::printf("  the water's denoiser made %zu, given back %zu; its rays given back %zu; the ropes' denoiser made %zu, the sun's %zu; %zu made with kept pipelines\n", lines[0], lines[1],
                 lines[2], lines[3], lines[4], lines[5]);
-    Check(lines == std::array<size_t, 6>{2, 1, 1, 0, 1, 2}, "the late light's memory goes 600 frames after its last request and comes back with the next");
+    Check(lines == std::array<size_t, 6>{2, 1, 1, 0, 1, 3}, "the late light's memory goes 600 frames after its last request and comes back with the next");
   }
   std::printf("PASS\n");
   return 0;

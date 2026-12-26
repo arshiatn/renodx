@@ -2127,6 +2127,13 @@ class RtScene12 {
 #if defined(RENODX_NRD)
       add_ahead(RT_NRD_FRONT_LATE_SUN);
       add_ahead(RT_NRD_FRONT_LATE_SUN_SOLID);
+      add_ahead(RT_NRD_FRONT_SUN);
+      add_ahead(RT_NRD_FRONT_AMBIENT);
+      add_ahead(RT_NRD_FRONT_SUN_AMBIENT);
+      add_ahead(RT_NRD_FRONT_BOUNCE);
+      add_ahead(RT_NRD_FRONT_BOUNCE_SH);
+      add_ahead(RT_NRD_FRONT_REFLECT);
+      add_ahead(RT_NRD_FRONT_REFLECT_OCCLUSION);
       add_query_ahead(RT_PATH_NRD, RT_PATH_NRD_OMM);
       add_query_ahead(RT_PATH_ONE_NRD, RT_PATH_ONE_NRD_OMM);
       add_query_ahead(RT_PATH_GI_NRD, RT_PATH_GI_NRD_OMM);
@@ -2174,6 +2181,32 @@ class RtScene12 {
         device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(ahead.state.GetAddressOf()));
         programs_.fetch_add(1);
       });
+#if defined(RENODX_NRD)
+      // Every denoiser EnsureNrd is asked for, with its finishing pass: the Denoiser row is in the graphics menu, and a card without
+      // Ray Reconstruction starts with NRD [NV: NRD-Sample makes all its denoisers' at its start, NRDSample.cpp:875-891;
+      // NRDIntegration.hpp Recreate]. One that fails here is made, and said, by EnsureNrd.
+      const auto nrd_ahead = std::to_array<std::pair<nrd::Denoiser, std::span<const unsigned char>>>({
+          {nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, RT_NRD_FINISH_SUN_VIEW_Z},
+          {nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION, RT_NRD_FINISH_AMBIENT_VIEW_Z},
+          {nrd::Denoiser::REBLUR_DIFFUSE, RT_NRD_FINISH_BOUNCE},
+          {nrd::Denoiser::REBLUR_DIFFUSE_SH, RT_NRD_FINISH_BOUNCE_SH},
+          {nrd::Denoiser::REBLUR_SPECULAR, RT_NRD_FINISH_REFLECT},
+          {nrd::Denoiser::REBLUR_SPECULAR_OCCLUSION, RT_NRD_FINISH_REFLECT_OCCLUSION},
+      });
+      for (const auto& [denoiser, finish] : nrd_ahead) {
+        std::string error;
+        Nrd12::MakePrograms(
+            device_.Get(), denoiser, finish.data(), finish.size(),
+            [this](size_t count, const auto& make) {
+              programs_.fetch_add(uint64_t{count} << 32);
+              OnCompilerThreads(count, [&](size_t index) {
+                make(index);
+                programs_.fetch_add(1);
+              });
+            },
+            &nrd_programs_[{denoiser, finish.data()}], &error);
+      }
+#endif
     };
     // Beside them the sky map's bake, whose root signature is its own (one that fails: EnsureSkyMap tries again and says so).
     const std::future<bool> sky_programs = std::async(std::launch::async, [this] { return MakeSkyPrograms(); });
@@ -18154,15 +18187,9 @@ class RtScene12 {
     };
     // Test switch: NRD refused (the harness's nrd_refused modes).
     if (GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_REFUSED", nullptr, 0) != 0) return fail("refused (test)");
-    // Its pipelines and textures' time (a cold shader cache compiles them here, inside a request).
+    // Its textures' time, and its pipelines' where Initialize could not make them ahead.
     const auto started = std::chrono::steady_clock::now();
-    if (!signal->front) {
-      const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = front};
-      if (FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(signal->front.GetAddressOf())))) return fail("NRD's inputs' pipeline failed");
-#if defined(RENODX_RECORDER)
-      KeepCode(signal->front.Get(), front.pShaderBytecode, front.BytecodeLength);
-#endif
-    }
+    if (!signal->front && !MakePso(front.pShaderBytecode, front.BytecodeLength, &signal->front)) return fail("NRD's inputs' pipeline failed");
     auto made = std::make_unique<Nrd12>();
     std::string error;
     Nrd12::Programs& programs = nrd_programs_[{denoiser, finish.pShaderBytecode}];
@@ -24354,17 +24381,10 @@ class RtScene12 {
                     && EnsureNrd(&nrd_ambient_, nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION, "NRD REBLUR (AO)", {std::data(RT_NRD_FRONT_AMBIENT), std::size(RT_NRD_FRONT_AMBIENT)},
                                  ambient_finish, nrd_width, nrd_height, AMBIENT_TEXTURES, frame);
       if (nrd_one_front && nrd_sun && nrd_ambient && !nrd_front_both_ && !nrd_front_both_failed_) {
-        const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(),
-                                                        .CS = {std::data(RT_NRD_FRONT_SUN_AMBIENT), std::size(RT_NRD_FRONT_SUN_AMBIENT)}};
-        nrd_front_both_failed_ = FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(nrd_front_both_.GetAddressOf())));
+        nrd_front_both_failed_ = !MakePso(std::data(RT_NRD_FRONT_SUN_AMBIENT), std::size(RT_NRD_FRONT_SUN_AMBIENT), &nrd_front_both_);
         if (nrd_front_both_failed_) {
           slow_report_ += std::format("{}[TW ray tracing] NRD: the one front's pipeline failed: two fronts", slow_report_.empty() ? "" : "\n");
         }
-#if defined(RENODX_RECORDER)
-        if (!nrd_front_both_failed_) {
-          KeepCode(nrd_front_both_.Get(), std::data(RT_NRD_FRONT_SUN_AMBIENT), std::size(RT_NRD_FRONT_SUN_AMBIENT));
-        }
-#endif
       }
     };
     if (!rrg_shows) {
@@ -30096,7 +30116,7 @@ class RtScene12 {
   std::array<ComPtr<ID3D12PipelineState>, 2> late_sun_pipelines_;  // rt_late_sun as rt_trace, as rt_trace_ao_hit
 #if defined(RENODX_NRD)
   // Kept when a denoiser goes: its textures are the memory, and its pipelines the driver may have to build again. One for all signals
-  // with that denoiser and finishing pass.
+  // with that denoiser and finishing pass, made ahead by Initialize.
   std::map<std::pair<nrd::Denoiser, const void*>, Nrd12::Programs> nrd_programs_;
   NrdSignal nrd_sun_;
   std::array<NrdSignal, dlaa_bridge::RT_LATE_LAYERS> nrd_late_;
@@ -30110,7 +30130,7 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> nrd_gi_final_pipeline_;  // rt_gi_final_nrd (_omm)
   bool nrd_gi_final_tried_ = false;
   NrdFrameClock nrd_clock_;  // NRD's history in frames (EnsureNrd ticks it)
-  // The front for SIGMA and the AO REBLUR at once (rt_nrd_front_SUN_AMBIENT; R-876), made at its first use.
+  // The front for SIGMA and the AO REBLUR at once (rt_nrd_front_SUN_AMBIENT; R-876), taken at its first use.
   ComPtr<ID3D12PipelineState> nrd_front_both_;
   bool nrd_front_both_failed_ = false;
   ComPtr<ID3D12Resource> nrd_bounce_hit_distance_;

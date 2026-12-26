@@ -1,6 +1,6 @@
 # AMD FSR Ray Regeneration in the helper (R-2413): driver.cpp runs dlaa_helper/rrg_d3d12.hpp and the rt_rrg_*.hlsl passes
 # against mock.cpp, a stand-in for AMD's loader. No AMD denoiser runs; AMD's real loader answers one version query.
-# -Step build (inside build_lock, cached_build.ps1 in front), then -Step run. -Cells: driver.cpp's cells (none: all).
+# -Step build (inside build_lock, cached_build.ps1 in front), then -Step run. -Cells: driver.cpp's cells, with -Mutants the faults' names (none: all).
 # -Mutants: also build (build) or run (run) changed copies of the headers; each must fail in the cell it names.
 # Cell recorded reads <Out>\recordings.tiles: python -I recording.py <Out>\recordings.tiles <recorded frame's folder>... -Recordings: one made before, copied
 # there. Without it the cell says SKIPPED and -Mutants says NOT CAUGHT for tiles_half_full.
@@ -36,6 +36,9 @@ $changes = @(
   @('refused_away_stays', 'host', 'rrg_d3d12.hpp', 'if (asked && !refused && made_none) {', 'if (false && made_none) {'),
   @('gap_unseen', 'host', 'rrg_d3d12.hpp', 'if (decision_.dispatch && !recorded_) {', 'if (false) {'),
   @('let_go', 'host', 'rrg_d3d12.hpp', '    if (library_ != nullptr) Release();', ''),
+  @('pass_unmade', 'errors', 'rrg_d3d12.hpp', 'if (asked && !refused && programs == RrgHandle::State::REFUSED) {', 'if (false) {'),
+  @('check_unmade', 'errors', 'rrg_d3d12.hpp', 'made = made && SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(programs->pipelines[index].GetAddressOf())));', 'const bool one = SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(programs->pipelines[index].GetAddressOf()))); if (!one && index == 1) return; made = made && one;'),
+  @('finish_unmade', 'errors', 'rrg_d3d12.hpp', 'made = made && SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(programs->pipelines[index].GetAddressOf())));', 'const bool one = SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(programs->pipelines[index].GetAddressOf()))); if (!one && index == 2) return; made = made && one;'),
   @('size_alone', 'errors', 'rrg_d3d12.hpp', 'std::ranges::find(refused_sizes_, SizeKey{size[0], size[1], signals, checkerboard}) != refused_sizes_.end()', 'std::ranges::find_if(refused_sizes_, [&](const SizeKey& key) { return key[0] == size[0] && key[1] == size[1]; }) != refused_sizes_.end()'),
   @('validation_always', 'library', 'rrg_d3d12.hpp', '(setup_.details ? static_cast<uint32_t>(FFX_DENOISER_ENABLE_VALIDATION) : 0u)', 'static_cast<uint32_t>(FFX_DENOISER_ENABLE_VALIDATION)'),
   @('default_refused_twice', 'errors', 'rrg_d3d12.hpp', '        handle->context = nullptr;
@@ -46,7 +49,7 @@ $changes = @(
   @('eye_left', 'words', 'rrg_place.hpp', '  if (eye[3] != 0.f) {', '  if (false) {'),
   @('last_eye_left', 'words', 'rrg_d3d12.hpp', 'RrgWithoutShift(ask.previous_view_projection, ask.eye)', 'RrgWithoutShift(ask.previous_view_projection, {})'),
   @('view_projection_left', 'words', 'rrg_d3d12.hpp', 'sent_camera_.projection[8 + column] *= -1.f;', 'sent_camera_.projection[8 + column] *= 1.f;'),
-  @('bindings_left', 'words', 'rrg_d3d12.hpp', '      bind(FINISH, finish_.Get());', '      list->SetPipelineState(finish_.Get());'),
+  @('bindings_left', 'words', 'rrg_d3d12.hpp', '      bind(FINISH);', '      list->SetPipelineState(programs_->pipelines[FINISH].Get());'),
   @('shown_unchecked', 'pictures', 'rrg_place.hpp', '      decision.show = state_ == RrgState::SHOWN;', '      decision.show = true;'),
   @('no_probe', 'pictures', 'rrg_place.hpp', 'state_ == RrgState::SHOWN && since_reset_ % PROBE_EVERY == 0', 'false'),
   @('device_kept', 'children', 'rrg_d3d12.hpp', '    handle->device.Reset();', '    handle->device.Get()->AddRef();'),
@@ -98,6 +101,7 @@ if ($Step -eq 'build') {
   foreach ($folder in $Out, (Join-Path $Out 'without_dispatch')) { [IO.File]::WriteAllBytes((Join-Path $folder 'amd_fidelityfx_denoiser_dx12.dll'), [byte[]]@()) }
   if ($Mutants) {
     foreach ($change in $changes) {
+      if ($Cells.Count -ne 0 -and $Cells -notcontains $change[0]) { continue }
       $tree = Join-Path $Out "mutant\$($change[0])"
       foreach ($part in 'src\games\twattila\dlaa_helper', 'test\tw_ray_regeneration') {
         New-Item -ItemType Directory -Force -Path (Join-Path $tree $part) | Out-Null
