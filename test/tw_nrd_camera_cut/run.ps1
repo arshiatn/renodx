@@ -9,13 +9,19 @@
 # empties it). REBLUR is judged on the Light Bounce by its light, SIGMA (the sun) and REBLUR's occlusion by their bytes. read.py has the bars.
 # -Helper / -Control: folders of a recorder build's renodx-tw-dlaa64.exe and its runtime DLLs (build.ps1 with RENODX_TW_RECORDER_BUILD=1; the
 # control's also with RENODX_TW_CONTROL_DEFINES=CONTROL_CUT_KEEPS_HISTORY, the planted fault). -Take: a night recording with torches and a
-# soft sun (complete.txt in it). -Out: the plays' dumps; -Arm: these plays alone, e.g. test_c. Each play holds its own shared ticket of
-# tools/tw's GPU lock when its module is there.
+# soft sun (complete.txt in it). -Agility: the folder of the Agility SDK's D3D12Core.dll, laid beside a helper without one: a take
+# recorded with DXR 1.2 is refused on Windows' own D3D12 ("recorded on another device"). -Out: the plays' dumps; -Arm: these plays
+# alone, e.g. test_c. Each play holds its own shared ticket of tools/tw's GPU lock when its module is there.
 param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Control, [Parameter(Mandatory)][string]$Take,
-      [Parameter(Mandatory)][string]$Out, [string[]]$Arm = @())
+      [Parameter(Mandatory)][string]$Out, [string]$Agility = '', [string[]]$Arm = @())
 $ErrorActionPreference = 'Stop'
+if ($Agility -eq '') { $Agility = Join-Path $PSScriptRoot '..\..\build\downloads\agility\1.621.0\extracted\build\native\bin\x64' }
 foreach ($folder in @($Helper, $Control)) {
   if (-not (Test-Path -LiteralPath (Join-Path $folder 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $folder" }
+  if (-not (Test-Path -LiteralPath (Join-Path $folder 'D3D12\D3D12Core.dll'))) {
+    New-Item -ItemType Directory -Force (Join-Path $folder 'D3D12') | Out-Null
+    Copy-Item -LiteralPath (Join-Path $Agility 'D3D12Core.dll') -Destination (Join-Path $folder 'D3D12')
+  }
 }
 if (-not (Test-Path -LiteralPath (Join-Path $Take 'complete.txt'))) { throw "No complete recording at $Take" }
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -60,7 +66,10 @@ try {
           $process.Kill()
           throw "$name`: the play ran past 300 s"
         }
-        if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $dump 'complete.txt'))) { throw "$name`: the play failed (exit $($process.ExitCode))" }
+        if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $dump 'complete.txt'))) {
+          $said = Get-Content -LiteralPath (Join-Path $dump 'renodx-tw-play.log') -Tail 1 -ErrorAction SilentlyContinue
+          throw "$name`: the play failed (exit $($process.ExitCode)): $said"
+        }
       } finally {
         if ($record) { Exit-GpuLock -Record $record }
       }
