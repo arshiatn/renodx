@@ -10,6 +10,7 @@
 // mirror would go into the wall; polished stone, whose draws are now a mirror's, now the matte lobe's, with matched neighbours; and what the
 // mirrors show, recorded from the wall's own material. Planted faults: the shine without its pi, the base colour whole beside the shine, the
 // matte sky at the second mirror, the normal not bent (black), the record made before the material is read, the first mirror asked alone.
+// And a path drawn again to the sky it ended at, which meets a surface there (EndsAtItsLastHit).
 #pragma once
 
 #include "../tw_hit_value.hpp"
@@ -39,6 +40,7 @@ class HitsTest : private ShineTest {
     Judge(stone, "MUTANT_SLOT_FIRST_MIRROR", true);
     Record(gilded);
     Record(gilded, "MUTANT_SLOT_RECORD_BARE");
+    EndsAtItsLastHit();
   }
 
  private:
@@ -188,6 +190,70 @@ class HitsTest : private ShineTest {
     const std::string text = std::format("{}: {} of {} pixels without a record; wrong normals {}, roughnesses {}, colours {}, without a shine {}", title, missed, mirrors, off[0], off[1], off[2], off[3]);
     if (mutant.empty()) return Check(mirrors >= 200 && missed == 0 && off == std::array<size_t, 4>{}, text);
     Check(mirrors >= 200 && off[2] * 10 >= mirrors, std::format("{} is seen: {}", mutant, text));
+  }
+
+  // A path that is drawn again to the sky it ended at and meets a surface there ends at that hit, unread: all that the frames leave (the
+  // light, the distances, the stored paths, the mirrors' records) are the bytes of the kernels that read it and went on
+  // (CONTROL_LAST_HIT_READ), both in strict order. The wall leans over the ground by 20 degrees: a mirrored view that climbs by more than 40
+  // leaves it into the sky, a flatter one into the ground, and both lie in one tile. Its last frame has no history and four neighbours, so
+  // that a record may come from another neighbour than the path. In the closed room every surface shines: no last hit may be left out there.
+  // Planted faults: the last hit's light counted (without such hits in the test nothing would change), the replays that are joined from
+  // their last hit ended too, the mirror's record made of a material that was not read, the furnace's light left out.
+  void EndsAtItsLastHit() const {
+    const Wall glossy = {.name = "a glossy wall that leans over the ground", .base = 0.8f, .diffuse = 0.3f, .f0 = 0.5f, .roughness = 0.05f, .turned = -20.};
+    const Wall polished = {.name = "a polished wall that leans over the ground", .base = 0.8f, .diffuse = 0.3f, .f0 = 0.5f, .turned = -20.};
+    const auto left_by = [&](const Wall* wall, const std::string& define) {
+      std::vector<uint8_t> bytes;
+      const auto keep = [&](const auto& values) {
+        const auto* first = reinterpret_cast<const uint8_t*>(values.data());
+        bytes.insert(bytes.end(), first, first + (values.size() * sizeof(values[0])));
+      };
+      const Case at = {.name = "the last hit", .room = wall == nullptr, .mutant = define, .psr = true};
+      Picture picture(gpu_, repository_, include_);
+      if (!((wall != nullptr) ? Fill(&picture, *wall, define) : ShineTest::Fill(&picture, at))) return std::vector<uint8_t>{};
+      picture.module_defines.emplace_back(STRICT_DEFINE);
+      const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindPlanes(&picture);
+      for (const PtArm arm : {PtArm::UNBIASED, PtArm::SHIPPED}) {
+        Chain chain(&picture);
+        Set(at, &chain);
+        chain.frame.arm = arm;
+        chain.Restart(first_index_);
+        for (uint32_t number = 0; number < 2 * FRAMES; ++number) {
+          if (number + 1 == 2 * FRAMES) {
+            chain.frame.history = false;
+            chain.change = [](PtConstants* constants) { constants->restirPT.spatialResampling.numSpatialSamples = 4; };
+          }
+          if (!chain.WholeFrame(CameraAt(number % FRAMES))) return std::vector<uint8_t>{};
+          keep(picture.Bounce());
+          keep(picture.Reflection());
+          keep(picture.HitDistance());
+          for (const uint32_t slot : {0u, 1u, 2u}) keep(picture.Reservoirs(slot));
+          for (const auto& [name, plane] : planes) keep(gpu_->ReadTexture<uint8_t>(plane.Get(), (name == "pt_psr_albedo" || name == "pt_psr_specular" || name == "pt_psr_depth") ? 4 : (name == "pt_psr_picture") ? 8 : 16));
+        }
+      }
+      return bytes;
+    };
+    struct Scene {
+      const Wall* wall;
+      std::vector<std::string> mutants;
+    };
+    for (const Scene& scene : {Scene{&glossy, {"MUTANT_LAST_HIT_LIT", "MUTANT_LAST_HIT_JOINED"}}, Scene{&polished, {"MUTANT_LAST_HIT_NO_RECORD"}}, Scene{nullptr, {"MUTANT_LAST_HIT_FURNACE"}}}) {
+      const std::string title = std::format("Hits, a path drawn again ends at its last hit, {}", (scene.wall != nullptr) ? scene.wall->name : "a closed room");
+      const std::vector<uint8_t> before = left_by(scene.wall, "CONTROL_LAST_HIT_READ");
+      const auto differ = [&](const std::string& define) {
+        const std::vector<uint8_t> now = left_by(scene.wall, define);
+        if (before.empty() || now.size() != before.size()) return before.size() + 1;
+        size_t count = 0;
+        for (size_t byte = 0; byte < before.size(); ++byte) count += (before[byte] != now[byte]) ? 1 : 0;
+        return count;
+      };
+      const size_t other = differ("");
+      Check(!before.empty() && other == 0, std::format("{}: {} of {} bytes are not the former form's", title, other, before.size()));
+      for (const std::string& mutant : scene.mutants) {
+        const size_t seen = differ(mutant);
+        Check(seen > 0 && seen <= before.size(), std::format("{} is seen: {}: {} of {} bytes", mutant, title, seen, before.size()));
+      }
+    }
   }
 };
 

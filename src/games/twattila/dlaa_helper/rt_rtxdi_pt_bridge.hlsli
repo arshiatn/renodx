@@ -1472,6 +1472,21 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // The hit is read behind the primary's own draw and the miss, so that only what the path still asks for is held over the read: NVIDIA's
     // order, the trace's result kept, the miss left, then the surface loaded and the record made. A mirror's first draw is sharp: nothing between ends it.
     // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:526-548, :382, :263.
+    // A replay that walks its path's whole length looks for the sky that path ended at: a surface there gives it no light and is no place to
+    // join from (PT\HybridShiftPathTracerContext.hlsli:122-179, :188-201, the length :245), for no surface here shines by itself but the
+    // tests' furnace. A hit that glows of its own takes this rule away.
+#if defined(CONTROL_LAST_HIT_READ)
+    const bool unlit_replay = false;  // tests only: a replay reads its last hit too
+#elif defined(MUTANT_LAST_HIT_JOINED)
+    const bool unlit_replay = !initial;  // tests only: also the one that is joined from its last hit
+#else
+    const bool unlit_replay = !initial && ctx.GetMaxPathBounce() == ctx.GetSelectedPathLength()
+#if defined(PATH_PROBE) && !defined(MUTANT_LAST_HIT_FURNACE)
+                              && !ProbeFurnace()
+#endif
+        ;
+#endif
+    const bool last_hit = (initial || unlit_replay) && ctx.GetBounceDepth() == ctx.GetMaxPathBounce();
     float3 sharp_colour = 0.f;
 #if defined(RT_HIT_MATERIALS)
     HitMaterial material = (HitMaterial)0;  // values before the branch: dxc carries the last ones round the loop (R-1952)
@@ -1480,8 +1495,12 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // What a sharp first ray meets is seen: the screen's colour where the screen shows that face [OURS OP-003: until R-2386 reads the hit's
     // texture as NVIDIA does], else, as everywhere, a cell's.
 #if defined(RT_HIT_MATERIALS)
-    // Not at the initial path's last hit, which lights nothing (below), but for the mirror's record.
-    [branch] if (!(initial && ctx.GetBounceDepth() == ctx.GetMaxPathBounce()) || (user_data.psr.enabled && user_data.psr.active)) {
+    // Not at a last hit, which lights nothing, but for the mirror's record.
+#if defined(MUTANT_LAST_HIT_NO_RECORD)
+    [branch] if (!last_hit) {  // tests only
+#else
+    [branch] if (!last_hit || (user_data.psr.enabled && user_data.psr.active)) {
+#endif
       material = READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
       BendHitNormal(material, -ray.Direction);
       hit_slot = SlotOf(material, SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16, -ray.Direction);
@@ -1537,8 +1556,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       user_data.psr.recorded = true;
     }
     // The initial path's last ray brings only a sky: its context takes no light vertex past the last bounce
-    // (InitialSamplingPathTracerContext.hlsli:203), and no next ray starts at its hit.
-    if (initial && ctx.GetBounceDepth() == ctx.GetMaxPathBounce()) break;
+    // (InitialSamplingPathTracerContext.hlsli:203), and no next ray starts at its hit; nor at such a replay's (unlit_replay).
+#if defined(MUTANT_LAST_HIT_LIT)
+    if (last_hit && !initial) ctx.RecordEmissiveLightSample(1.f, from, random.initialRandomSamplerState);  // tests only: shows that a test has such hits
+#endif
+    if (last_hit) break;
     RAB_Surface surface = RAB_EmptySurface();
     surface.position = surface_point.position;
     surface.origin = LeavingOrigin(surface_point.position, surface_point.face_normal, surface_point.error_scale);
