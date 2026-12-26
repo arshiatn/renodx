@@ -66,7 +66,7 @@ StructuredBuffer<float4> kept_boxes : register(t18);
 // The counters (written, the last dispatch's written and CPU instances, this one's CPU instances), then the dedupe
 // table (a key each, 0 empty).
 RWByteAddressBuffer state : register(u8);
-// The dedupe's scratch (rt_d3d12.hpp PlacedRoom::scratch, written anew each request: its parts below SCRATCH_OWNERS).
+// The dedupe's scratch (rt_d3d12.hpp PlacedRoom::tlas_scratch, written anew each request: its parts below SCRATCH_OWNERS).
 // Coherent: the count pass's last groups read the other groups' counts.
 globallycoherent RWByteAddressBuffer scratch : register(u0, space1);
 
@@ -143,7 +143,7 @@ static const float MAX_SCALE = 1000.f;
 // How far outside the view's sides a grass patch still goes in (metres): the patch's size and its shadow at a low sun.
 static const float GRASS_VIEW_MARGIN = 16.f;
 // The scratch's parts (bytes from 0: a table entry's owner, an item's slot, a table entry's check, then the groups' and
-// blocks' uint4s and the blocks counted; rt_d3d12.hpp MakePlacedRoom's room for them): the table's slots' owners (~item, the
+// blocks' uint4s and the blocks counted; rt_place_scratch.hpp's room for them): the table's slots' owners (~item, the
 // lowest item's: InterlockedMax; 0 none), each item's slot + 1 (0: not placed; ITEM_UNSLOTTED: placed past a full run of the
 // table, as before without a dedupe), the second half of each slot's key (Insert), each group's of 64 items (its owners' bits,
 // their count, its place in its block), each block's of 64 groups (its groups counted, its owners, its place), then the

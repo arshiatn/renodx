@@ -503,6 +503,7 @@
 #include "rt_pt_truth.h"
 #define RENODX_PT_REUSE_TESTS 1
 #endif
+#include "./rt_place_scratch.hpp"
 #include "./rt_pt_host.hpp"
 #include "rt_pt_dupmap.h"
 #include "rt_pt_dupmap_smooth.h"
@@ -1443,7 +1444,7 @@ class RtScene12 {
       UsePlacedRoom(&room);
     }
     if (!vertex_buffer_ || !left_out_start_ || !scene_sets_[0].tlas || !tlas_scratch_ || !records_ || !uvs_ || !position_pool_ || !build_rows_ || !kept_boxes_
-        || !placed_instances_[0] || !placed_instances_[1] || !placed_state_ || !placed_scratch_) {
+        || !placed_instances_[0] || !placed_instances_[1] || !placed_state_) {
       return Fail("Ray tracing: D3D12 buffers failed");
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
@@ -3529,7 +3530,7 @@ class RtScene12 {
         "[TW ray tracing] Need at {} (request {}): asked {}. Missing {}{}. Standing still {}. {} of {} sets without a first "
         "pose ({} of the clusters asked). Ranges: units {}, grass {}, "
         "sway {}. {} of {} compact draws, {} of {} captures. Clusters {} from templates, {} built; room {}, at most {}. The templates' clusters at their asked sizes: {:.1f} MB, {} clusters "
-        "still wait for theirs. Need / held MB: {}. "
+        "still wait for theirs. Need / held MB: {}; {}. "
         "Heaps {} MB, {} MB of it not mapped. Sets {:.1f} %, templates {:.1f} % of their pools. Placed things {} written, {:.1f} % of the limit {}, room {}. "
         "The hits' textures {} MB, {} of {} used. Helper {} of {} MB video memory.",
         event, own_value_ + 1, asked, missing.Text(), why, need_.standing.Text(),
@@ -3537,7 +3538,7 @@ class RtScene12 {
         range(need_.units_range), range(need_.grass_range),
         range(need_.sway_range), need_.compact_draws, dlaa_bridge::RT_COMPACT_DRAWS, need_.captures, dlaa_bridge::RT_CAPTURES, need_.templated_clusters,
         need_.built_clusters, cluster_room_, cluster_limit_, static_cast<double>(need_.asked_blocks * CLUSTER_BLOCK_BYTES) / MB,
-        need_.unsized_clusters, memory, (pool_heaps_.size() * POOL_HEAP_TILES * POOL_TILE_BYTES) >> 20,
+        need_.unsized_clusters, memory, ScratchBuffers(), (pool_heaps_.size() * POOL_HEAP_TILES * POOL_TILE_BYTES) >> 20,
         (FreePoolTiles() * POOL_TILE_BYTES) >> 20, used(free_set_units_, SET_POOL_BYTES / 16),
         used(free_templates_, clusters_ ? TEMPLATE_POOL_BYTES / template_bytes_ : 0), placed_written_,
         100.0 * static_cast<double>(placed_written_) / static_cast<double>(std::max(placed_limit_, 1u)), placed_limit_, placed_capacity_,
@@ -4115,7 +4116,6 @@ class RtScene12 {
         buffer("position_pool", [](RtScene12* scene) { return std::addressof(scene->position_pool_); }),
         buffer("smoke_tlas", [](RtScene12* scene) { return std::addressof(scene->smoke_tlas_); }),
         buffer("smoke_tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->smoke_tlas_scratch_); }),
-        buffer("placed_scratch", [](RtScene12* scene) { return std::addressof(scene->placed_scratch_); }),
         buffer("units_blas", [](RtScene12* scene) { return std::addressof(scene->units_.blas[0]); }),
         buffer("units_blas_second", [](RtScene12* scene) { return std::addressof(scene->units_.blas[1]); }),
         buffer("drawn_grass_blas_0", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[0].blas[0]); }),
@@ -13684,7 +13684,7 @@ class RtScene12 {
     ROOT_PATHS,   // b3: the paths' constants (rt_path.hlsli)
     ROOT_LIGHTS,  // b4: the trace's local lights
     ROOT_SMOKE,   // t15: the smoke's TLAS (rt_scene.hlsli smoke_scene)
-    ROOT_SCRATCH,  // u0 space1: a pass's own scratch (rt_place's dedupe: PlacedRoom::scratch; the cache fill's owners;
+    ROOT_SCRATCH,  // u0 space1: a pass's own scratch (rt_place's dedupe: PlacedRoom::tlas_scratch; the cache fill's owners;
                    // the scene data's and the compact draws' position pool, rt_scene_data.hlsli position_pool_written)
     ROOT_POSITIONS,  // t18: the position pool (rt_scene.hlsli position_pool); rt_compact's: template_offsets_
 #if defined(NRD_SAMPLER_ARMS)
@@ -15671,13 +15671,12 @@ class RtScene12 {
   }
 
   // The placed instances' room: their descs (two in turn, the last one's carried instances copied into the next), the
-  // counters and dedupe table (twice the descs), rt_place's dedupe scratch (written anew each request: not recorded), the
-  // TLAS and its scratch. A bigger one is made on a worker and put in at a request's start.
+  // counters and dedupe table (twice the descs), the TLAS, its scratch and rt_place's in one buffer (rt_place_scratch.hpp; written
+  // anew each request: not recorded). A bigger one is made on a worker and put in at a request's start.
   struct PlacedRoom {
     uint32_t capacity = 0;
     std::array<ComPtr<ID3D12Resource>, 2> instances;
     ComPtr<ID3D12Resource> state;
-    ComPtr<ID3D12Resource> scratch;
     ComPtr<ID3D12Resource> tlas;
     ComPtr<ID3D12Resource> other_tlas;  // the other set's, when there are two or the second one was on its way (MakePlacedRoom `sets`)
     ComPtr<ID3D12Resource> tlas_scratch;
@@ -15891,24 +15890,19 @@ class RtScene12 {
     }
     made->state = Buffer(16 + (uint64_t{capacity} * 2 * 4), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                          D3D12_RESOURCE_STATE_COMMON);
-    // rt_place's dedupe scratch: a table entry's owner, an item's slot and an entry's check (12 bytes) and their share of the
-    // groups' and blocks' 16 bytes (one a 64 and a 4096 items) under 13 bytes an entry; a block's rounding and the blocks'
-    // counter in 32.
-    made->scratch = Buffer(32 + (uint64_t{capacity} * 2 * 13), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                           D3D12_RESOURCE_STATE_COMMON);
     made->tlas = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
     if (sets == 2) {
       made->other_tlas = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                 D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
     }
-    made->tlas_scratch = Buffer(info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    made->tlas_scratch = Buffer(TopScratchBytes(info.ScratchDataSizeInBytes, capacity), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                 D3D12_RESOURCE_STATE_COMMON);
     // Without memory for the materials' the rays' own room stands: the request that puts it in asks once more, then lets the materials go.
     if (with_materials && !MakeMaterialRoom(capacity, &made->materials)) {
       made->materials = {};
     }
-    return made->instances[0] && made->instances[1] && made->state && made->scratch && made->tlas && (sets == 1 || made->other_tlas) && made->tlas_scratch;
+    return made->instances[0] && made->instances[1] && made->state && made->tlas && (sets == 1 || made->other_tlas) && made->tlas_scratch;
   }
 
   bool MakeMaterialRoom(uint32_t capacity, HitMaterialData::Room* made) const {
@@ -15993,11 +15987,10 @@ class RtScene12 {
       other.next_tlas = std::move(made->other_tlas);
       other.next_capacity = made->capacity;
     }
-    const std::array<std::pair<ComPtr<ID3D12Resource>*, ComPtr<ID3D12Resource>*>, 6> room = {{
+    const std::array<std::pair<ComPtr<ID3D12Resource>*, ComPtr<ID3D12Resource>*>, 5> room = {{
         {std::addressof(placed_instances_[0]), std::addressof(made->instances[0])},
         {std::addressof(placed_instances_[1]), std::addressof(made->instances[1])},
         {std::addressof(placed_state_), std::addressof(made->state)},
-        {std::addressof(placed_scratch_), std::addressof(made->scratch)},
         {std::addressof(set.tlas), std::addressof(made->tlas)},
         {std::addressof(tlas_scratch_), std::addressof(made->tlas_scratch)},
     }};
@@ -16015,10 +16008,20 @@ class RtScene12 {
     placed_capacity_ = made->capacity;
   }
 
+  // The scratch buffers in MB, each at its size now: the BLASes' arena (Record's ensure_scratch: it grows with the scene) and Mega
+  // Geometry's beside the top level's, of which the placing takes a part.
+  [[nodiscard]] std::string ScratchBuffers() const {
+    constexpr double MB = 1024.0 * 1024.0;
+    const auto mb = [](const ComPtr<ID3D12Resource>& buffer) { return buffer ? static_cast<double>(buffer->GetDesc().Width) / MB : 0.0; };
+    return std::format("scratch: TLAS {:.1f} MB (the placing in {:.1f} of it), BLASes {:.1f} MB, clusters {:.1f} MB, smoke's TLAS {:.1f} MB",
+                       mb(tlas_scratch_), static_cast<double>(PlaceScratchBytes(placed_capacity_)) / MB, static_cast<double>(scratch_bytes_) / MB,
+                       static_cast<double>(cluster_room_bytes_[1]) / MB, mb(smoke_tlas_scratch_));
+  }
+
   // The placed room's buffers in MB (PKG-F F0's room lines; ours).
   [[nodiscard]] std::string PlacedRoomBuffers() const {
     const auto mb = [](const ComPtr<ID3D12Resource>& buffer) { return buffer ? (buffer->GetDesc().Width >> 20) : uint64_t{0}; };
-    return std::format("TLAS {} MB, its scratch {} MB, descs 2 x {} MB", mb(scene_sets_[scene_turn_].tlas), mb(tlas_scratch_), mb(placed_instances_[0]));
+    return std::format("TLAS {} MB, descs 2 x {} MB; {}", mb(scene_sets_[scene_turn_].tlas), mb(placed_instances_[0]), ScratchBuffers());
   }
 
 #if defined(RENODX_NVAPI_CLUSTERS)
@@ -21471,6 +21474,8 @@ class RtScene12 {
       TellStep(StepKind::MAP, "sway_args", 0, ArgumentsLayout{.room = cluster_room_}.Bytes());
       TellStep(StepKind::MAP, "template_offsets", 0, template_offsets_->GetDesc().Width);
       TellStep(StepKind::MAP, STEP_TEMPLATES, 0, TEMPLATE_POOL_BYTES);
+      TellStep(StepKind::MAP, "tlas_scratch", 0, tlas_scratch_->GetDesc().Width);
+      TellStep(StepKind::WRITE, "tlas_scratch", 0, tlas_scratch_->GetDesc().Width, "top", own_value_);
       for (const auto& [key, set] : sets_) {
         if (set.template_first == UINT32_MAX || (set.template_request == own_value_ + 1 && !asked_ahead)) continue;
         TellStep(StepKind::WRITE, STEP_TEMPLATES, uint64_t{set.template_first} * template_bytes_, uint64_t{set.clusters} * template_bytes_, "templates", set.template_request);
@@ -23423,8 +23428,14 @@ class RtScene12 {
       if (instance_count != 0) {
         list->CopyBufferRegion(written, 0, slot->instances.Get(), 0, uint64_t{instance_count} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
       }
-      const auto to_place = Transition(written, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-      list->ResourceBarrier(1, &to_place);
+      // The placing's scratch is the TLAS build's (rt_place_scratch.hpp): each user behind a barrier on it.
+      const D3D12_RESOURCE_BARRIER scratch_changes_hands = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = tlas_scratch_.Get()}};
+      const std::array<D3D12_RESOURCE_BARRIER, 2> to_place = {
+          Transition(written, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS), scratch_changes_hands};
+      list->ResourceBarrier(static_cast<UINT>(to_place.size()), to_place.data());
+#if defined(RENODX_NVAPI_CLUSTERS) && defined(RENODX_RECORDER)
+      TellStep(StepKind::WAIT, "tlas_scratch");
+#endif
       if (no_blend && !std::exchange(blends_full_said_, true)) {
         slow_report_ += std::format("{}[TW ray tracing] More than {} blends of textures in the rays: the others have no material there.", slow_report_.empty() ? "" : "\n",
                                     HitMaterialData::BLENDS);
@@ -23452,7 +23463,7 @@ class RtScene12 {
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, written->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, build_rows_->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, placed_state_->GetGPUVirtualAddress());
-      list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, placed_scratch_->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, tlas_scratch_->GetGPUVirtualAddress());
       list->SetComputeRootShaderResourceView(ROOT_POSITIONS, kept_boxes_->GetGPUVirtualAddress());
       // The camera (b2: grass outside the view stays out) and the sway's flags and range, then clear, claim, count, write
       // (rt_place's modes; on WARP then fill). Grass keeps its alpha tests (v108 took its micromaps as 2-state: a
@@ -23500,8 +23511,13 @@ class RtScene12 {
       if (hit_materials_.Made()) {
         hit_materials_.EntriesWritten(list, false);
       }
-      const auto to_build = Transition(written, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-      list->ResourceBarrier(1, &to_build);
+      const std::array<D3D12_RESOURCE_BARRIER, 2> to_build = {
+          Transition(written, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE), scratch_changes_hands};
+      list->ResourceBarrier(static_cast<UINT>(to_build.size()), to_build.data());
+#if defined(RENODX_NVAPI_CLUSTERS) && defined(RENODX_RECORDER)
+      TellStep(StepKind::WRITE, "tlas_scratch", 0, PlaceScratchBytes(placed_capacity_), "place", own_value_ + 1);
+      TellStep(StepKind::WAIT, "tlas_scratch");
+#endif
 #if defined(RENODX_PT_REUSE_TESTS)
       if (bodies && body_records_follow && body_records.rigid_last != 0) {
         Mark(list, L"bodies");
@@ -23767,6 +23783,9 @@ class RtScene12 {
       };
       Mark(list, L"TLAS");
       list->BuildRaytracingAccelerationStructure(&top_build, 0, nullptr);
+#if defined(RENODX_NVAPI_CLUSTERS) && defined(RENODX_RECORDER)
+      TellStep(StepKind::WRITE, "tlas_scratch", 0, tlas_scratch_->GetDesc().Width, "top", own_value_ + 1);
+#endif
       LifeWritten("top", write_set.tlas.Get());
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       if (life_) life_->tops[top_build.DestAccelerationStructureData] = scene_;
@@ -29775,7 +29794,7 @@ class RtScene12 {
   uint32_t last_scene_failures_ = 0;
   uint32_t last_scene_again_frame_ = 0;
   uint64_t video_room_last_ = UINT64_MAX;  // the last request's reading (ReadVideoRoom)
-  ComPtr<ID3D12Resource> tlas_scratch_;
+  ComPtr<ID3D12Resource> tlas_scratch_;  // the placing's too (rt_place_scratch.hpp)
   ComPtr<ID3D12Resource> records_;
   ComPtr<ID3D12Resource> records_last_;               // RECORDS_LAST
   std::array<uint32_t, 2> cluster_records_used_ = {};  // the last trace's clusters' records: the first, how many
@@ -29859,7 +29878,6 @@ class RtScene12 {
   ComPtr<ID3D12Resource> smoke_tlas_scratch_;
   uint32_t placed_last_ = 0;
   ComPtr<ID3D12Resource> placed_state_;
-  ComPtr<ID3D12Resource> placed_scratch_;
   ComPtr<ID3D12Resource> eye_instances_;  // the TLAS's descs from eye_ (rt_tlas_instances.hlsl; made with the first eye)
   uint32_t placed_capacity_ = MAX_INSTANCES;  // their room now (PlacedRoom)
   uint32_t placed_limit_ = MAX_INSTANCES;     // the most (by the GPU's memory)

@@ -6,7 +6,7 @@
 // Keep Buildings and Trees Out of View (R-2508), the helper's half on the card: rt_kept_boxes.cs_6_5.hlsl and
 // rt_place.cs_6_5.hlsl themselves over synthetic frames (recordings have one still camera), bound as rt_d3d12.hpp binds them.
 // The test plays the game and the helper: which meshes a frame draws (their exact box against the view), the records' table,
-// the jobs. No ray structure is built and nothing is traced.
+// the jobs. Nothing is traced; ray structures are built for the bar scratch alone (scratch.hpp).
 // Bars (written before any run) and, with each, the planted fault that must fail it:
 //   box  200 meshes with left-out triangles in them: the smallest and largest corner in the mesh's own space equal the processor's,
 //        bit for bit where its first instance stands at the world's origin, within 2 mm where it is turned and stands up to 4 km
@@ -39,6 +39,10 @@
 //        drawn within a cell of them, and one drawn elsewhere whose cell has the same first half, in the frame that lost them. (The whole key came after this
 //        bar was written; BASE has the half.) Faults: the table's bit 64 or 128 heard without the row; the neighbours' "moved" rule
 //        deaf to six of its nine cells.
+//   scratch  the placing's scratch is the top level's build's (rt_place_scratch.hpp). 12 frames, their scratch full of noise before each: the instance
+//        list and the top level's own bytes (D3D12 writes the structure out) are those of a placing and a build with a scratch each, which two runs of
+//        that give alike; the placing alone leaves every byte behind PlaceScratchBytes as it was; the buffer is never smaller than the placing's
+//        part, whatever a driver answers. Faults: the keys' second halves not cleared (the noise is read); half the bytes given to the placing.
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -61,6 +65,7 @@
 
 #include "test/tw_device.hpp"
 #include "test/tw_kept_casters/place_card.hpp"
+#include "test/tw_kept_casters/scratch.hpp"
 
 #include "kept_boxes.h"
 #include "kept_boxes_all.h"
@@ -73,6 +78,7 @@
 #include "place_moved_missed.h"
 #include "place_no_box.h"
 #include "place_no_far.h"
+#include "place_old_checks.h"
 #include "place_once_without.h"
 #include "place_rest_without.h"
 #include "place_turned.h"
@@ -665,6 +671,34 @@ int main() {
   Bar("off", off_half == std::array<size_t, 2>{} && off_now[0] == 0 && instances > 10000, off_once != 0 && off_rest != 0 && off_missed != 0,
       std::format("{} of {} frames differ ({} instances), {} objects BASE lost to half a key; the first half alone {} and {}; of 400: {} with bit 64 heard, {} with bit 128, {} with the moved rule deaf",
                   off_now[0], before_row.size(), instances, off_now[1], off_half[0], off_half[1], off_once, off_rest, off_missed));
+
+  // scratch.
+  {
+    using twattila::dlaa_helper::PlaceScratchBytes;
+    using twattila::dlaa_helper::TopScratchBytes;
+    ScratchCard shared;
+    const auto shared_boxes = shared.Pipeline(KEPT_BOXES);
+    const auto shared_place = shared.Pipeline(PLACE);
+    const ScratchRun apart = RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), false, ScratchTop::APART);
+    const ScratchRun apart_again = RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), true, ScratchTop::APART);
+    const ScratchRun together = RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), true, ScratchTop::SHARED);
+    const ScratchRun old_checks = RunScratch(&shared, shared_boxes.Get(), shared.Pipeline(PLACE_OLD_CHECKS).Get(), true, ScratchTop::NONE);
+    RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), true, ScratchTop::NONE);
+    const bool behind_stands = shared.StandsFrom(PlaceScratchBytes(CAPACITY));
+    const bool half_stands = shared.StandsFrom(PlaceScratchBytes(CAPACITY) / 2);
+    std::string answers;
+    bool large_enough = true;
+    for (const uint32_t capacity : {1024u, 32768u, 524288u, 8388608u}) {
+      const uint64_t answer = shared.DriversAnswer(capacity);
+      large_enough = large_enough && TopScratchBytes(answer, capacity) >= std::max(answer, PlaceScratchBytes(capacity)) && TopScratchBytes(0, capacity) >= PlaceScratchBytes(capacity);
+      answers += std::format("{}{}: build {:.2f}, placing {:.2f}", answers.empty() ? "" : "; ", capacity, static_cast<double>(answer) / (1 << 20), static_cast<double>(PlaceScratchBytes(capacity)) / (1 << 20));
+    }
+    Bar("scratch", apart == apart_again && together == apart && behind_stands && large_enough && apart.Instances() > 50000 && apart.tops[10] != apart.tops[11],
+        !old_checks.SameScenes(apart) && !half_stands,
+        std::format("{} instances and {} bytes of the last top level alike: apart twice {}, together {}; behind the placing's bytes {}; old keys read: {} instances; half the bytes: {}. MB by capacity: {}",
+                    apart.Instances(), apart.tops.back().size(), apart == apart_again, together == apart, behind_stands ? "untouched" : "WRITTEN", old_checks.Instances(),
+                    half_stands ? "enough" : "written past", answers));
+  }
 
   std::printf("%s\n", failures == 0 ? "ALL PASS" : "FAILED");
   return failures == 0 ? 0 : 1;

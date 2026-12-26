@@ -4,7 +4,7 @@
  */
 
 // rt_place.cs_6_5.hlsl and rt_kept_boxes.cs_6_5.hlsl on the card, bound as rt_d3d12.hpp binds them: meshes with their build rows and
-// boxes, frames of draws, the instance list after each (card.cpp, tw_unreal_meshes). No ray structure is built and nothing is traced.
+// boxes, frames of draws, the instance list after each (card.cpp, tw_unreal_meshes). Nothing is traced; scratch.hpp alone builds ray structures.
 #pragma once
 
 #include <windows.h>
@@ -18,11 +18,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include "src/games/twattila/dlaa_helper/rt_place_scratch.hpp"
 #include "test/tw_device.hpp"
 
 namespace place_card {
@@ -206,7 +208,7 @@ class Card {
     MakeRoots();
     descs_ = {Buffer(uint64_t{CAPACITY} * 64), Buffer(uint64_t{CAPACITY} * 64)};
     state_ = Buffer(16 + (uint64_t{ENTRIES} * 4));
-    scratch_ = Buffer((uint64_t{ENTRIES} * 13) + 4096);
+    scratch_ = Buffer(twattila::dlaa_helper::PlaceScratchBytes(CAPACITY));
     build_rows_ = Buffer(uint64_t{RECORDS} * 48);
     boxes_ = Buffer(uint64_t{RECORDS} * 32);
     vertices_ = Upload(uint64_t{VERTICES} * 16, &vertex_data_);
@@ -259,7 +261,7 @@ class Card {
         std::memcpy(vertex_data_ + (size_t{next} * 16), mesh.build.data(), 48);
         next += 4;
         if (next > VERTICES) Need(E_FAIL, "vertices");
-        table_[mesh.record] = uint64_t{mesh.record + 1} << 16;
+        table_[mesh.record] = (blas_ != 0) ? blas_ : (uint64_t{mesh.record + 1} << 16);
       }
       Begin();
       for (size_t index = 0; index < count; ++index) {
@@ -274,9 +276,9 @@ class Card {
     }
   }
 
-  // A frame: its draws, its camera. What the scene holds after it: Scene().
+  // A frame: its draws, its camera. What the scene holds after it: Scene(). `behind`: recorded behind the placing, in its list.
   void Frame(ID3D12PipelineState* kernel, uint32_t frame, std::span<const Draw> draws, const View* view, uint32_t recent_frames, uint32_t flags,
-             const std::map<uint32_t, uint32_t>& bits = {}) {
+             const std::map<uint32_t, uint32_t>& bits = {}, const std::function<void()>& behind = {}) {
     std::vector<uint64_t> table = table_;
     for (const auto& [record, more] : bits) table[record] |= more;
     uint32_t instances = 0;
@@ -314,6 +316,7 @@ class Card {
       const D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
       list_->ResourceBarrier(1, &barrier);
     }
+    if (behind) behind();
     End();
     last_ = 1 - last_;
   }
@@ -322,6 +325,7 @@ class Card {
     std::vector<uint8_t> count_bytes = Read(state_.Get(), 16);
     uint32_t count = 0;
     std::memcpy(&count, count_bytes.data(), 4);
+    count = std::min(count, CAPACITY);  // the counter also has those that found no room
     std::vector<Desc> scene(count);
     if (count != 0) {
       const std::vector<uint8_t> bytes = Read(descs_[last_].Get(), uint64_t{count} * 64);
@@ -332,7 +336,7 @@ class Card {
 
   [[nodiscard]] std::vector<uint8_t> Boxes(uint32_t records) { return Read(boxes_.Get(), uint64_t{records} * 32); }
 
- private:
+ protected:
   [[nodiscard]] ComPtr<ID3D12Resource> Resource(D3D12_HEAP_TYPE type, uint64_t bytes, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state) const {
     const D3D12_HEAP_PROPERTIES heap = {.Type = type};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = bytes, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1,
@@ -426,6 +430,7 @@ class Card {
   uint8_t* capture_data_ = nullptr;
   uint8_t* row_data_ = nullptr;
   std::vector<uint64_t> table_ = std::vector<uint64_t>(RECORDS);
+  uint64_t blas_ = 0;  // every mesh's (0: a number, for a scene nothing is built from)
   size_t last_ = 0;
 };
 

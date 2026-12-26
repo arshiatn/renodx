@@ -33,6 +33,8 @@ BUILDS = [
     ("PLACE_HALF_KEY", "rt_place", "rt_place.cs_6_5.hlsl", "return uint2(key ^ (key >> 15), check ^ (check >> 15)) | 1u;", "return uint2(key ^ (key >> 15), 0u) | 1u;"),
     # off: the "moved" rule deaf to six of its nine cells.
     ("PLACE_MOVED_MISSED", "rt_place", "rt_place.cs_6_5.hlsl", "if (InTable(MovedKey(", "if (x == 1 && InTable(MovedKey("),
+    # scratch: what the scratch held read as this frame's (the second halves of the table's keys not cleared).
+    ("PLACE_OLD_CHECKS", "rt_place", "rt_place.cs_6_5.hlsl", "scratch.Store4(ScratchChecks() + index * 16u, uint4(0u, 0u, 0u, 0u));", ";"),
     # off: rt_place as it was before the row (BASE).
     ("PLACE_BEFORE", "rt_place", "rt_place.cs_6_5.hlsl", None, None),
 ]
