@@ -5253,7 +5253,8 @@ static void TestSurface(const RopeShader& rope) {
     Start(&host, RIGID_SM3);
     surfaces_on = surfaces;
     time_now = 1.f;
-    for (const UINT instance : {0u, 1u}) {
+    // The frame the surface's targets are made in keeps none: what the next one draws must be gone in the last.
+    for (const UINT instance : {0u, 0u, 1u}) {
       begin(static_cast<int>(instance));
       bind();
       draw(instance);
@@ -5284,7 +5285,7 @@ static void TestSurface(const RopeShader& rope) {
   Check(without == with, "T-SURFACE L1 the game's target, the motion and its depth unchanged",
         std::format("{:016x} {:016x} {:016x}, with the surface {:016x} {:016x} {:016x}", without[0], without[1], without[2], with[0], with[1], with[2]));
 
-  // L1's second half: the shader's own material of the second frame's draw.
+  // L1's second half: the shader's own material of the last frame's draw.
   const auto kept = om::Surface(frame_number);
   Check(std::ranges::none_of(kept, [](const auto& view) { return view == nullptr; }), "T-SURFACE the frame's surface is there");
   std::array<ComPtr<ID3D11Texture2D>, 4> truths;

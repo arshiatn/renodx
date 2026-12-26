@@ -75,9 +75,10 @@
 //    F7 a frame without a fog draw keeps its bytes. F8 the helper gets the fogged guides, the next frame's rays (its trace request,
 //    before its sun light draws, too) the others. F9 off.
 //    F11 DLSS 50 %. fog_time: the pass's GPU time, no bar. Each with its planted faults ("arm", named by the bar that must catch it).
-// B31 (12-25, R-2060) a frame whose shared paths brought the shine (a bounce request with RT_REFLECTION_UNIFIED): the lengths they left on
-//    the land stay through RewriteGuides, at every pixel; without that bit they get the guides' own as before; the upscaler is told that
-//    request's frame, and none (UINT32_MAX) after a reflections request that was refused or not whole, or without the bit.
+// B31 (12-25, R-2060) a frame whose shared paths brought the shine (a bounce request with RT_REFLECTION_UNIFIED): the lengths they left
+//    stay through RewriteGuides, at every pixel, on the land and on the water (after the sun light draws' guides it writes the water alone:
+//    WATER_ALONE); without that bit nothing of the last frame's paths is left anywhere, every pixel has the guides' own; the upscaler is told
+//    that request's frame, and none (UINT32_MAX) after a reflections request that was refused or not whole, or without the bit.
 // B32 (12-25) the normals' alpha after the late pass and the surfaces' pass behind it: water -1, what was drawn since -2 with a surface of its
 //    own or without, all else 0, at every pixel.
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
@@ -1234,6 +1235,9 @@ constexpr uint32_t PLANE = 0xC9FBACCB;
 constexpr uint32_t SEA = 0x2BD86A89;
 constexpr uint32_t CAMPAIGN_SEA = 0x05A111E1;
 constexpr double WATER_ROUGHNESS = 0.0300061;
+// K2's ropes, packed as surface_export.hpp says: the normal (1, 0, 0), albedo (128, 64, 64) / 255, white specular colour, roughness 0.5
+// (186 / 255 to the 2.2), reflectance 0.2.
+constexpr std::array<uint32_t, 4> ROPE_MATERIAL = {65534u | (32767u << 16), 0u, 1028u | (514u << 11) | (257u << 22), 0xFFFFFFu | (186u << 24)};
 
 // NVIDIA's EnvBRDFApprox2 (DLSS-RR Integration Guide 310.9.16, Appendix) in double.
 double SpecularAlbedo(double f0, double f0_green, double linear_roughness, double n_dot_v) {
@@ -2188,7 +2192,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       Scene scene;
       FrameScene drawn;
       std::vector<uint32_t> depth;  // the final one, the ropes in it
-      std::array<ComPtr<ID3D11ShaderResourceView>, 4> rope;
+      std::array<ComPtr<ID3D11ShaderResourceView>, twattila::surface_export::TARGETS> rope;
     };
     const auto make_place = [&](Place* place, UINT share, bool stripes) {
       place->scene = make_scene(W / share, H / share, stripes);
@@ -2198,21 +2202,18 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       place->drawn.pass.views[8] = ViewOf(gbuffer[3].Get(), DXGI_FORMAT_X24_TYPELESS_G8_UINT);
       place->depth = place->scene.depth_stencil;
       if (!stripes) return;
-      std::vector<float> rope_depth(size_t{W} * H, twattila::surface_export::NOT_DRAWN);
+      std::vector<std::array<uint32_t, 2>> rope_drawn(size_t{W} * H);  // K2's ropes, packed as there
       for (UINT y = 0; y < H / share; ++y) {
         for (UINT x = 0; x < W / share; ++x) {
           if (stripe_at(x, W / share) != OVER_ROPE) continue;
-          rope_depth[size_t{y} * W + x] = static_cast<float>(ROPE_DEPTH);
+          rope_drawn[size_t{y} * W + x] = {std::bit_cast<uint32_t>(static_cast<float>(ROPE_DEPTH)), 0xFFFFu | (51u << 16) | (255u << 24)};
           place->depth[size_t{y} * W + x] = static_cast<uint32_t>(ROPE_DEPTH * 16777215. + 0.5);
         }
       }
-      const std::vector<std::array<uint16_t, 4>> normal(size_t{W} * H, {0x3C00, 0, 0, 0x3800});  // K2's ropes
-      const std::vector<uint32_t> albedo(size_t{W} * H, 0x33404080u);
-      const std::vector<uint32_t> specular(size_t{W} * H, 0xFFFFFFFFu);
-      place->rope = {ViewOf(Texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, normal.data(), 8).Get()),
-                     ViewOf(Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, albedo.data()).Get()),
-                     ViewOf(Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, specular.data()).Get()),
-                     ViewOf(Texture(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, rope_depth.data()).Get())};
+      namespace se = twattila::surface_export;
+      const std::vector<std::array<uint32_t, 4>> rope_material(size_t{W} * H, ROPE_MATERIAL);
+      place->rope = {ViewOf(Texture(W, H, se::FORMATS[se::MATERIAL], D3D11_BIND_SHADER_RESOURCE, rope_material.data(), 16).Get()),
+                     ViewOf(Texture(W, H, se::FORMATS[se::DRAWN], D3D11_BIND_SHADER_RESOURCE, rope_drawn.data(), 8).Get())};
     };
     static std::array<Place, 2> ways;     // at 100 %, at DLSS 50 %
     static std::array<Place, 2> stripes;
@@ -3189,9 +3190,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
 
     constexpr std::array<UINT, 4> ROPE = {1300, 500, 2900, 1700};
     namespace se = twattila::surface_export;
-    // Packed as surface_export.hpp says: the normal (1, 0, 0), albedo (128, 64, 64) / 255, white specular colour, roughness 0.5, reflectance 0.2.
-    const auto coded_roughness = static_cast<uint32_t>((255. * std::pow(0.5, 1. / 2.2)) + 0.5);
-    const std::vector<std::array<uint32_t, 4>> rope_material(size_t{W} * H, {65534u | (32767u << 16), 0u, 1028u | (514u << 11) | (257u << 22), 0xFFFFFFu | (coded_roughness << 24)});
+    const std::vector<std::array<uint32_t, 4>> rope_material(size_t{W} * H, ROPE_MATERIAL);
     const auto made = [&](size_t at) {  // half of what is drawn since has no surface of its own
       const auto x = static_cast<UINT>(at % W);
       const auto y = static_cast<UINT>(at / W);
@@ -3475,15 +3474,23 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       bool refused = false;
       bool unasked = false;  // M31: the fill does not ask for the paths' frame
     };
-    size_t land = 0;
-    size_t gone = 0;
+    struct Lengths {
+      size_t pixels = 0;
+      size_t gone = 0;  // not the paths' 7
+    };
+    Lengths land;
+    Lengths water;
+    bool traced = false;
     const auto run = [&](const Sent& sent) {
       frame({.settings = settings, .before_pass = [&] {
                bridge.ray_tracing = true;  // for the two requests alone: else Prepare makes the bridge again
                shared.rt_reflection_flags = bridge_ns::RT_REFLECTION_LOBE_GUIDE | bridge_ns::RT_REFLECTION_WHOLE;  // as the last reflections left it
-               const bool traced = bridge_ns::TraceBounce(context.Get(), {.frame = FRAME, .width = W, .height = H, .bounce_width = W, .bounce_height = H, .guides = true, .reflection_flags = sent.bounce});
-               bridge_ns::BeforeSharedWrites(context.Get());
-               context->ClearUnorderedAccessViewFloat(bridge.rr_hit_distance.uav.Get(), SEVEN.data());
+               traced = bridge_ns::TraceBounce(context.Get(), {.frame = FRAME, .width = W, .height = H, .bounce_width = W, .bounce_height = H, .guides = true, .reflection_flags = sent.bounce});
+               // The paths' own write. A bounce without the shine writes none: what lies there is the last frame's 7, or this frame's guides'.
+               if (sent.bounce != 0) {
+                 bridge_ns::BeforeSharedWrites(context.Get());
+                 context->ClearUnorderedAccessViewFloat(bridge.rr_hit_distance.uav.Get(), SEVEN.data());
+               }
                const uint32_t paths_frame = bridge.unified_frame;
                if (sent.unasked) {
                  bridge.unified_frame = UINT32_MAX;
@@ -3491,11 +3498,11 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
                aa::RewriteGuides(context.Get());
                bridge.unified_frame = paths_frame;
                const auto hits = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
-               land = gone = 0;
+               land = water = {};
                for (size_t at = 0; at < hits.size(); ++at) {
-                 if (scene.kind[at] == WATER) continue;
-                 ++land;
-                 gone += (traced && Half(hits[at]) == 7.f) ? 0 : 1;
+                 auto& tally = scene.kind[at] == WATER ? water : land;
+                 ++tally.pixels;
+                 tally.gone += Half(hits[at]) == 7.f ? 0 : 1;
                }
                refuse_reflections = sent.refused;
                bridge_ns::TraceReflections(context.Get(), {.frame = FRAME, .width = W, .height = H, .flags = bridge_ns::RT_REFLECTIONS | bridge_ns::RT_REFLECTIONS_RAW, .reflection_flags = sent.reflections, .guides = true});
@@ -3504,17 +3511,20 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
              }});
       return evaluated_frame.load();
     };
+    const auto kept = [&] { return traced && land.pixels > 100000 && water.pixels > 100000 && land.gone == 0 && water.gone == 0; };
+    const auto lost = [&] { return std::format("{} of {} land and {} of {} water pixels", land.gone, land.pixels, water.gone, water.pixels); };
     uint32_t told = run({});
-    Bar(land > 100000 && gone == 0 && told == FRAME, false, std::format("B31 the shared paths' lengths through RewriteGuides: {} of {} land pixels lost theirs; the upscaler is told frame {}", gone, land, told));
+    Bar(kept() && told == FRAME, false, std::format("B31 the shared paths' lengths through RewriteGuides: {} lost theirs; the upscaler is told frame {}", lost(), told));
     const uint32_t shine_flags = bounce_flags;
     told = run({.unasked = true});
-    Bar(gone * 10 < land * 9, true, std::format("M31 the fill without the paths' condition (B31): {} of {} land pixels lost theirs", gone, land));
+    Bar(water.gone * 10 < water.pixels * 9, true, std::format("M31 the fill without the paths' condition (B31): {} lost theirs", lost()));
     told = run({.refused = true});
-    Bar(gone == 0 && told == UINT32_MAX, false, std::format("B31 the reflections refused: the upscaler is told {:X}", told));
+    Bar(kept() && told == UINT32_MAX, false, std::format("B31 the reflections refused: {} lost theirs; the upscaler is told {:X}", lost(), told));
     told = run({.reflections = 0});
-    Bar(gone == 0 && told == UINT32_MAX, false, std::format("B31 reflections that are not whole: the upscaler is told {:X}", told));
+    Bar(kept() && told == UINT32_MAX, false, std::format("B31 reflections that are not whole: {} lost theirs; the upscaler is told {:X}", lost(), told));
     told = run({.bounce = 0});
-    Bar(gone == land && told == UINT32_MAX, false, std::format("B31 a bounce without the shine: {} of {} land pixels have the guides' own; the upscaler is told {:X}", gone, land, told));
+    Bar(traced && land.gone == land.pixels && water.gone == water.pixels && told == UINT32_MAX, false,
+        std::format("B31 a bounce without the shine: {} have the guides' own; the upscaler is told {:X}", lost(), told));
     Bar(shine_flags == (bridge_ns::RT_REFLECTION_UNIFIED | bridge_ns::RT_REFLECTION_LOBE_GUIDE) && bounce_flags == bridge_ns::RT_REFLECTION_LOBE_GUIDE, false,
         std::format("B31 the bounce request keeps the guide's unit, for AMD's denoiser, and no other flag of the reflections: {:X} with the shine, {:X} without", shine_flags, bounce_flags.load()));
     bridge.rt_bounce = {};
