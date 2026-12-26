@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -322,7 +323,7 @@ class ReuseTest {
     const bool ran = plays.Frames(view, NearForm(Setting::UNBIASED, 1), 0, StartsFrom(0, starts), judged[0], 12, static_cast<uint32_t>(judged.size()), true)
                      && plays.Frames(view, NearForm(Setting::UNBIASED, 1), 1, StartsFrom(starts, starts / 2), judged[0], 12, static_cast<uint32_t>(judged.size()), true)
                      && plays.Frames(view, Unshadowed(), 0, StartsFrom(0, starts), judged[0], 12, static_cast<uint32_t>(judged.size()), true);
-    for (const uint32_t frame : judged) plays.Line(std::format("judge bar=M view={}_{} setting=u arm=unshadowed", view.name, frame));
+    for (const uint32_t frame : judged) plays.Line(std::format("judge bar=M view={}_{} setting=u arm=unshadowed report=1", view.name, frame));
     Ended(ran, view.name + ": the plays");
   }
 
@@ -597,13 +598,15 @@ class ReuseTest {
     }
     for (const Form& form : forms) {
       ran = ran && plays.Frames(view, form, 0, StartsFrom(0, 2), 40, 40, 8) && plays.Frames(view, Alone(form), 0, StartsFrom(4, 1), 0, 1, 64);
-      plays.Line(std::format("judge bar=A view={} setting=u arm={}", view.name, form.name));
-      plays.Line(std::format("judge bar=A view={} setting=u arm={}_alone base=near1_alone", view.name, form.name));
+      const std::string_view expect = (form.name == "pair3_even_density" ? " expect=FAIL" : "");
+      plays.Line(std::format("judge bar=A view={} setting=u arm={}{}", view.name, form.name, expect));
+      plays.Line(std::format("judge bar=A view={} setting=u arm={}_alone base=near1_alone{}", view.name, form.name, expect));
     }
     Ended(ran, "P-4: the plays");
   }
   // P-5: the soft edge, and without the moves' shadow rays. The temporal pass's shadow test changes no bit where nothing moves (a
-  // path of the same pixel is as visible as it was): P-10 leaves it out instead.
+  // path of the same pixel is as visible as it was): P-10 leaves it out instead. The shipped setting is a report: its measure, the
+  // same setting's near1, has no whole edge in the picture.
   void PairsEdge() {
     Plays plays(&crew_, part_);
     bool ran = true;
@@ -612,7 +615,13 @@ class ReuseTest {
     forms.back().move_defines = {"MUTANT_BRIDGE_VIS_1"};
     for (const Form& form : forms) {
       ran = ran && plays.Mean(Edge(false), form, 0, StartsFrom(0, EDGE_STARTS), 40, 103);
-      plays.Line(std::format("judge bar=B view=edge setting={} arm={}{}", static_cast<char>(form.setting), form.name, form.name == "pair1_unshadowed" ? " expect=FAIL" : ""));
+      std::string_view mark;
+      if (form.name == "pair1_unshadowed") {
+        mark = " expect=FAIL";
+      } else if (form.setting == Setting::SHIPPED) {
+        mark = " report=1";
+      }
+      plays.Line(std::format("judge bar=B view=edge setting={} arm={}{}", static_cast<char>(form.setting), form.name, mark));
     }
     Ended(ran, "P-5: the plays");
   }
@@ -649,7 +658,7 @@ class ReuseTest {
   }
   // P-10: bar M. The moves' shadow rays among last frame's things, and the temporal pass without its shadow test, change nothing the
   // bar sees in this room with 128 starts (at most 1.2 % on the face that trails): printed, no controls, not among the horse's 384
-  // steady ones. The controls are reuse_judge.py's own cases and `unshadowed`.
+  // steady ones. The controls are reuse_judge.py's own cases.
   static std::vector<Form> ArmsAndTwoMore() {
     std::vector<Form> forms = {Pair(1), Pair(3)};
     forms.push_back(Named(Pair(1), "pair1_last_scene"));
