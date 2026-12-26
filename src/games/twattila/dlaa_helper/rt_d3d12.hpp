@@ -8327,8 +8327,9 @@ class RtScene12 {
   // A request after this frame's trace, against its TLAS (the same queue, so after it): the ray-traced Light Bounce
   // (bridge v7, request 2: rt_bounce.cs_6_5.hlsl; v8 with RT_PATH_TRACING path traced, rt_path.hlsli) or the reflections
   // and specular occlusion (v8, request 3, `reflections`). The radiance cache is filled and resolved at the frame's first
-  // such request; last frame's positions are kept for the history. The queue waits for the addon's fence value and
-  // signals the next (also when nothing ran). False: not traced.
+  // such request, or at the Light Bounce's behind reflections that bring no light (`paths_fill`); last frame's positions are
+  // kept for the history. The queue waits for the addon's fence value and signals the next (also when nothing ran). False: not
+  // traced.
   bool Paths(const dlaa_bridge::Shared& shared, uint32_t version, bool reflections) {
     if (!visibility_) return false;
     TakeEye(shared, version);
@@ -9258,11 +9259,20 @@ class RtScene12 {
         // paths' prepared light this frame the radiance cache's too, at the render pixels.
         if (light_frame_ == frame || final_light) flags |= PATH_LIGHT;
         if (final_light) flags |= PATH_LIGHT_FINAL;
-        // Its light buffer not copied (RT_REFLECTION_LIGHT_MISSING) and no prepared light: PATH_LIGHT_FINAL alone, with which nothing
-        // reads last frame's picture as light (rt_path.hlsli HitLight); the cache takes none from it below. Only while the paths fill
-        // the cache (last frame's did): without them nobody does, nor learns the sun's light (rt_cache_resolve), and every hit was black.
-        const bool light_missing = reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_LIGHT_MISSING) != 0 && (flags & PATH_LIGHT) == 0
-                                   && light_frame_ != UINT32_MAX && light_frame_ + 1 == frame;
+        // Reflections without a light of this frame, asked before its Light Bounce (Ryse, Divinity 2, Tales: their lighting pass takes the
+        // reflections in) or in a frame that misses it: the cache waits for the Light Bounce's request and its prepared light, and these rays
+        // read last frame's [NV: KickstartRT_demo KickstartRT_Sample_Main.cpp:2667-2673, :3955-3957, "Late Light Injection": the light goes in
+        // behind the traces; its light: KickstartRT docs/SDK_Integration_Guide.md:240-246, this frame's, no particles; SHaRC
+        // docs/Integration.md:74, the paths update it; dxvk-remix rtx_context.cpp:1848-1851, an update joined with the query: the queries
+        // read the previous frame's cache]. Filled here from last frame's picture, that request found it filled: no base colour, no sun and
+        // no shade were ever learned (rt_cache_fill's first branch), SHaRC's update never ran without the game's own sun light
+        // (rt_sharc_update.hlsl), and what the screen had not shown sent no light back.
+        // [OURS OP-544: whether that request still comes this frame is taken from the last one's, a request can not know of a later one;
+        // NVIDIA's demo has a switch. Without a Light Bounce nobody else fills the cache.]
+        const bool paths_fill = reflections && (flags & PATH_LIGHT) == 0 && light_frame_ != UINT32_MAX && light_frame_ + 1 == frame;
+        // And its light buffer not copied (RT_REFLECTION_LIGHT_MISSING): PATH_LIGHT_FINAL alone, with which nothing reads last frame's
+        // picture as light (rt_path.hlsli HitLight).
+        const bool light_missing = paths_fill && (reflection_flags & dlaa_bridge::RT_REFLECTION_LIGHT_MISSING) != 0;
         if (light_missing) {
           flags |= PATH_LIGHT_FINAL;
         }
@@ -10267,7 +10277,8 @@ class RtScene12 {
         }
 #endif
         // The radiance cache once a frame: filled (from the prepared light, else last frame's colour; with the guides each
-        // cell's owner), resolved (the owners' base colours).
+        // cell's owner), resolved (the owners' base colours). CONTROL_REFLECTIONS_FILL (tests: tw_helper_lifetime -ControlFillHelper):
+        // by the frame's first request, whatever comes after it.
 #if defined(RENODX_RECORDER)
         // RENODX_TW_TEST_CELLS_STILL=<n> (tests only): from a play's nth held frame on the cache stays as it is. A cell's base
         // colour is one pixel's, taken from another quarter of the pixels in each of four frames (rt_cache_fill.cs_6_5.hlsl), so
@@ -10282,7 +10293,11 @@ class RtScene12 {
 #else
         constexpr bool cells_still = false;
 #endif
+#if defined(CONTROL_REFLECTIONS_FILL)
         if (cache_frame_ != frame && !cells_still && !light_missing) {
+#else
+        if (cache_frame_ != frame && !cells_still && !paths_fill) {
+#endif
           const bool from_light = (flags & PATH_LIGHT) != 0;
           const uint32_t fill_width = (from_light ? constants.bounce_width : width) / 2 + 1;
           const uint32_t fill_height = (from_light ? constants.bounce_height : height) / 2 + 1;

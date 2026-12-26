@@ -13,6 +13,11 @@ param(
   # R-2322 Y19: a folder with a helper built with CONTROL_WHOLE_ON_R8: `--real old` there must FAIL (RT_REFLECTION_WHOLE
   # kept on an R8_UNORM specular occlusion, no refusal line), after this one's pass.
   [string]$ControlWholeHelper = '',
+  # R-3547: a folder with a helper built with CONTROL_REFLECTIONS_FILL: `--real order` there must FAIL (reflections asked before the
+  # Light Bounce fill the light cache from last frame's picture: nothing learned), after this one's pass. -FillOrder: `--real order`
+  # alone, with its control.
+  [string]$ControlFillHelper = '',
+  [switch]$FillOrder,
   # A folder with a helper built with CONTROL_REMOVED_RAYS and CONTROL_FSR_AGILITY: `--real cards` there must run FSR on the Agility
   # SDK's D3D12 and then FAIL (a removed device's answer taken for the card's), after this one's pass.
   [string]$ControlCardsHelper = '',
@@ -81,13 +86,29 @@ function Invoke-LifetimeTest([string]$Folder, [string[]]$Arguments, [double]$Min
 }
 # The real helper: 4K sets, Ray Reconstruction and an empty scene (5.5 GB of video memory, 4.5 GB private measured); the fake one: 16 to 80 pixel sets, no shader.
 $need = if ($RealHelper -ne '') { @(8, 7) } else { @(2, 1) }
+# A helper with a planted fault. A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a
+# control that fails earlier on something else proved nothing (NOT PROVEN, thrown).
+function Invoke-ControlHelper($Control) {
+  $controlRoot = (Resolve-Path -LiteralPath $Control.Folder).Path
+  Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
+  $output = @(Invoke-LifetimeTest $controlRoot @('--real', $Control.Mode) 15)
+  $output
+  if ($LASTEXITCODE -eq 0) { throw "CONTROL: the $($Control.Define) helper passed '--real $($Control.Mode)'" }
+  if (-not @($output | Where-Object { $_.StartsWith($Control.Line) }).Count) {
+    throw "CONTROL $($Control.Define): NOT PROVEN, the regression failed before its own check ('$($Control.Line)' missing)"
+  }
+  if ($Control.Mode -eq 'cards' -and -not @($output | Where-Object { $_ -match "^  FSR: AMD FSR Upscaling .* active.*, on the Agility SDK's D3D12" }).Count) {
+    throw 'CONTROL CONTROL_FSR_AGILITY: FSR did not run on the Agility SDK''s D3D12'
+  }
+  "CONTROL $($Control.Define): '--real $($Control.Mode)' failed on its own check, as it must"
+}
 $record = Enter-CardTicket 'tw_helper_lifetime' $need[0] $need[1] -NoLock:$NoLock
 try {
   if ($RealHelper -ne '') {
     $realRoot = (Resolve-Path -LiteralPath $RealHelper).Path
     if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
     Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
-    if (-not $DelayedWarm) {
+    if (-not $DelayedWarm -and -not $FillOrder) {
       Invoke-LifetimeTest $realRoot @('--real', 'sky') 8
       if ($LASTEXITCODE -ne 0) { throw 'Real helper sky map regression failed' }
     }
@@ -107,6 +128,16 @@ try {
       }
     }
     if ($SkyMap) { exit 0 }  # the last fault ended its program with an error, as it must
+    if (-not $DelayedWarm -and -not $CardsOnly -and -not $Narrow) {
+      # Reflections before the Light Bounce, Ryse's, Divinity 2's and Tales' order.
+      Invoke-LifetimeTest $realRoot @('--real', 'order') 8
+      if ($LASTEXITCODE -ne 0) { throw 'Real helper fill order regression failed' }
+      if ($ControlFillHelper -ne '') {
+        Invoke-ControlHelper @{ Folder = $ControlFillHelper; Define = 'CONTROL_REFLECTIONS_FILL'; Mode = 'order'
+                                Line = 'FAIL: the Light Bounce fills the light cache, not the reflections before it' }
+      }
+    }
+    if ($FillOrder) { exit 0 }  # its control ended its program with an error, as it must
     $counts = @('--real', $Cold, $Warm) + @($Remakes | Where-Object { $_ -gt 0 })
     if (-not $DelayedWarm -and -not $CardsOnly -and -not $Narrow) {
       Invoke-LifetimeTest $realRoot $counts (10 + 2 * ($Cold + $Warm))
@@ -132,26 +163,12 @@ try {
       Invoke-LifetimeTest $realRoot @('--real', 'narrow') 10
       if ($LASTEXITCODE -ne 0) { throw 'Real helper R11G11B10F regression failed' }
     }
-    # A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a control that fails
-    # earlier on something else proved nothing (NOT PROVEN, thrown).
     $controls = @(@{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Mode = 'old'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' },
                   @{ Folder = $ControlCardsHelper; Define = 'CONTROL_REMOVED_RAYS'; Mode = 'cards'
                      Line = "FAIL: a device a GPU reset took is no refusal of the card's" },
                   @{ Folder = $ControlViewHelper; Define = 'wrong view'; Mode = 'narrow'; Line = 'FAIL: the debug layer silent on an R11G11B10F colour' })
     foreach ($control in $controls) {
-      if ($control.Folder -eq '') { continue }
-      $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path
-      Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
-      $output = @(Invoke-LifetimeTest $controlRoot @('--real', $control.Mode) 15)
-      $output
-      if ($LASTEXITCODE -eq 0) { throw "CONTROL: the $($control.Define) helper passed '--real $($control.Mode)'" }
-      if (-not @($output | Where-Object { $_.StartsWith($control.Line) }).Count) {
-        throw "CONTROL $($control.Define): NOT PROVEN, the regression failed before its own check ('$($control.Line)' missing)"
-      }
-      if ($control.Mode -eq 'cards' -and -not @($output | Where-Object { $_ -match "^  FSR: AMD FSR Upscaling .* active.*, on the Agility SDK's D3D12" }).Count) {
-        throw 'CONTROL CONTROL_FSR_AGILITY: FSR did not run on the Agility SDK''s D3D12'
-      }
-      "CONTROL $($control.Define): '--real $($control.Mode)' failed on its own check, as it must"
+      if ($control.Folder -ne '') { Invoke-ControlHelper $control }
     }
     exit 0  # the last control ended its program with an error, as it must
   }

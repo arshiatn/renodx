@@ -659,10 +659,12 @@ std::string ReadHelperLog() {
 // builds of 12-20 faulted at rt_di_flags), those before MASKS_VERSION get no reflections, the later ones the cube's; then
 // this addon's block with the game's environment: the cube's size, count and refusal (Start::cube); then without it:
 // RT_REFLECTION_WHOLE refused on its R8_UNORM specular occlusion, said once (Start::r8_whole, R-2322 Y19). `sky_map` instead: the
-// sky's map in the paths alone (Start::sky_map, R-2383).
+// sky's map in the paths alone (Start::sky_map, R-2383). `fill_order` instead: reflections asked before the Light Bounce, the bounce
+// fills the light cache (Start::reflections_first, R-3547).
 // `narrow` (R-2783) instead: one start on D3D12's debug layer with the set's colour, and the picture before what is see-through, in
 // R11G11B10F (Start::narrow): not one message of the layer about what the helper does with them (layer_lines: its one notice apart).
-int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts, bool narrow = false, bool sky_map = false) {
+int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts, bool narrow = false, bool sky_map = false,
+               bool fill_order = false) {
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
@@ -722,6 +724,11 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // that sees the sky alone, the sun texture's cube another colour in some: the floor has each frame's own sky, the map is made
     // once, each new form said, the light cache started anew with it, no pass refused.
     bool sky_map = false;
+    // R-3547: Ryse's, Divinity 2's and Tales' order: 16 frames of a trace, reflections without a light and a path-traced Light Bounce
+    // over one surface (base colour 0.5, light 0.25, no sun: its shade 0.5). From the 8th on with Path-Traced Ambient, whose first
+    // frame has the helper read back and log what it learned.
+    bool reflections_first = false;
+    uint32_t cache_flags = 0;  // reflections_first's on both requests: RT_PATH_SHARC, the paths' own light cache by default
   };
   std::vector<long> cold_blocks;
   std::vector<long> warm_blocks;
@@ -891,7 +898,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         Sleep(start.idle_ms);
         Check(traced_until_opened("Opened side by side (after 10 s idle): "), "the rays opened again once made");
       }
-      if (start.bridge_version != 0 || start.cube || start.r8_whole) {
+      if (start.bridge_version != 0 || start.cube || start.r8_whole || start.reflections_first) {
         // Their first request for a form makes its own pipelines before it answers, for longer than a harness's 20 s when NVIDIA's
         // shader cache is cold (RT_REFLECTION_WHOLE's twins, 12-24): asked the game's way from here, a late answer waited for.
         bridge_api::first_answer_ms = 0;
@@ -978,6 +985,34 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
           get_past();
         }
         Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after RT_REFLECTION_WHOLE on an R8_UNORM occlusion");
+      }
+      if (start.reflections_first) {
+        const auto fill = [&](const bridge_api::Texture& texture, const std::array<float, 4>& value) {
+          game.context->ClearUnorderedAccessViewFloat(texture.uav.Get(), value.data());
+        };
+        for (uint32_t frame = 1; frame <= 16; ++frame) {
+          bridge_api::BeforeSharedWrites(game.context.Get());
+          fill(bridge.rt_positions, {0.f, 0.f, 5.f, 5.f});
+          fill(bridge.normals, {0.f, 1.f, 0.f, 0.f});
+          fill(bridge.roughness, {1.f, 1.f, 1.f, 1.f});
+          fill(bridge.diffuse_albedo, {0.5f, 0.5f, 0.5f, 1.f});
+          fill(bridge.specular_albedo, {0.f, 0.f, 0.f, 1.f});
+          fill(bridge.rt_light, {0.25f, 0.25f, 0.25f, 1.f});
+          fill(bridge.rt_sun, {0.f, 0.f, 0.f, 0.f});
+          bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = frame, .width = width, .height = height});
+          get_past();
+          bridge_api::TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height,
+                                                            .flags = bridge_api::RT_REFLECTIONS | bridge_api::RT_SPECULAR_OCCLUSION | start.cache_flags,
+                                                            .guides = true});
+          get_past();
+          bridge_api::TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width / 2,
+                                                       .bounce_height = height / 2, .scale = 2,
+                                                       .path_flags = bridge_api::RT_PATH_TRACING | start.cache_flags
+                                                                     | (frame >= 8 ? bridge_api::RT_PATH_AMBIENT : 0u),
+                                                       .guides = true});
+          get_past();
+        }
+        Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after reflections before the Light Bounce");
       }
       if (start.sky_map) {
         bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = 1, .width = width, .height = height});
@@ -1147,6 +1182,18 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       Check(start.r8_whole ? (refused == 1 && made == 0 && whole_ran == 0 && split_ran == 1) : (refused == 0 && made == 1 && whole_ran == 1 && split_ran == 0),
             "RT_REFLECTION_WHOLE refused on R8_UNORM (said once, no twins, the split ran), honoured on R16_FLOAT (its twins made, its form ran)");
     }
+    if (start.reflections_first) {
+      // CONTROL: a helper built with CONTROL_REFLECTIONS_FILL fills the cache from last frame's picture at the reflections' request:
+      // nothing learned, all zeros (run.ps1 -ControlFillHelper: the last check here must fail).
+      const size_t found = log.find("Path-Traced AO keeps its learned light: ");
+      const std::string said = (found == std::string::npos) ? std::string() : log.substr(found, log.find('\n', found) - found);
+      std::printf("  %s: %s\n", start.name, said.empty() ? "no line about the learned light" : said.c_str());
+      Check(!said.empty(), "the learned light read back");
+      Check(has("[TW ray tracing] sharc: scale ") == (start.cache_flags != 0), "SHaRC's cache made where it is asked for");
+      const auto learned = [&](const char* text) { return std::strtod(said.c_str() + said.find(text) + std::strlen(text), nullptr); };
+      Check(std::abs(learned("shade ") - 0.5) < 0.01 && std::abs(learned("base colour ") - 0.5) < 0.01,
+            "the Light Bounce fills the light cache, not the reflections before it");
+    }
     const long ready_ms = number_after(log, "Ready after ");
     Check(ready_ms >= 0, "the ready line");
     readies.push_back(ready_ms);
@@ -1273,6 +1320,12 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
   if (sky_map) {
     run({.name = "this addon's block with the sky's map", .sky_map = true});
     std::puts("PASS: real helper, the sky's map: an open floor has each frame's own sky, the map made once, the light cache empty at each new form");
+    return 0;
+  }
+  if (fill_order) {
+    run({.name = "reflections without a light before the Light Bounce", .reflections_first = true});
+    run({.name = "reflections without a light before the Light Bounce, SHaRC", .reflections_first = true, .cache_flags = bridge_api::RT_PATH_SHARC});
+    std::puts("PASS: real helper, reflections asked before the Light Bounce: the bounce fills the light cache, with SHaRC and without");
     return 0;
   }
   if (old_hosts) {
@@ -1685,12 +1738,13 @@ int main(int argc, char** argv) {
   // --real [<cold starts> <warm starts> [<remakes>] [delayed]] (2 + 2; GA4: 20 + 20; remakes: each of 1534.2's three arms,
   // by default one per 20 cold or warm starts, at least one; delayed: the three late warm-ahead starts alone), or --real
   // old (the older addons' blocks, then this one's with and without the environment), cards (CardsTest), narrow (an R11G11B10F
-  // colour on the debug layer) or sky (the sky's map): the real helper next to this exe.
+  // colour on the debug layer), sky (the sky's map) or order (reflections before the Light Bounce): the real helper next to this exe.
   if (argc > 1 && std::strcmp(argv[1], "--real") == 0) {
     if (argc == 3 && std::strcmp(argv[2], "old") == 0) return RealHelper(0, 0, 0, false, true);
     if (argc == 3 && std::strcmp(argv[2], "cards") == 0) return CardsTest();
     if (argc == 3 && std::strcmp(argv[2], "narrow") == 0) return RealHelper(0, 0, 0, false, false, true);
     if (argc == 3 && std::strcmp(argv[2], "sky") == 0) return RealHelper(0, 0, 0, false, false, false, true);
+    if (argc == 3 && std::strcmp(argv[2], "order") == 0) return RealHelper(0, 0, 0, false, false, false, false, true);
     const bool delayed = argc > 4 && std::strcmp(argv[argc - 1], "delayed") == 0;
     const int counts = argc - (delayed ? 3 : 2);
     if (counts == 0) return RealHelper(2, 2, 1, false, false);
