@@ -350,7 +350,46 @@ static bool TraceWords(Scene* scene) {
     if (tw_unified_mutant == 0) std::printf("  torches %u, mode %u, cut %u: rt_di_flags 0x%X\n", input & 1, (input >> 1) & 1, input >> 2, trace->di);
     EXPECT(trace->di == (mode | (cut ? bridge_api::RT_DI_RESET : 0u)));
   }
-  return true;
+  // A set's first trace, before Ray Reconstruction has answered: the whole mode is announced, not asked; behind the answer the other way
+  // round; without the denoiser, the paths or the row, or refused: neither (R-2987).
+  torches = false;
+  auto& bridge = bridge_api::bridge;
+  const core::Settings settings = scene->settings;
+  struct First {
+    const char* what;
+    bool unified = true;
+    bool paths = true;
+    bool chosen = true;
+    bool answered = false;
+    bool reconstructing = false;
+    uint32_t want = 0;
+  };
+  bool right = true;
+  for (const First& first : {First{.what = "a set's first trace", .want = bridge_api::RT_DI_UNIFIED_EXPECTED},
+                             First{.what = "Ray Reconstruction runs", .answered = true, .reconstructing = true, .want = MODE},
+                             First{.what = "it was refused", .answered = true},
+                             First{.what = "it is not chosen", .chosen = false},
+                             First{.what = "no path tracing", .paths = false},
+                             First{.what = "the row is off", .unified = false}}) {
+    scene->settings.unified = first.unified;
+    scene->settings.path_tracing = first.paths;
+    scene->settings.ray_reconstruction = first.chosen;
+    // At rest, so that no cut is told.
+    for (int frame = 0; frame < 10; ++frame) {
+      Present(scene, 0.f);
+      bridge.reconstruction_answered = first.answered;
+      bridge.reconstructing = first.reconstructing;
+      TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    }
+    const auto trace = Asked(1);
+    const uint32_t di = (trace.has_value() ? trace->di : UINT32_MAX);
+    right = right && di == first.want;
+    if (tw_unified_mutant == 0) std::printf("  %s: rt_di_flags 0x%X (want 0x%X)\n", first.what, di, first.want);
+  }
+  bridge.reconstruction_answered = true;
+  bridge.reconstructing = true;
+  scene->settings = settings;
+  return right;
 }
 
 static bool Rows(Scene* /*scene*/) {

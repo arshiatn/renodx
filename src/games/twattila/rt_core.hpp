@@ -2427,6 +2427,13 @@ inline bool UnifiedAsked() {
          && (bridge.reconstructing ? !bridge.nrd_ask_bounce : (bridge.nrd_ask_bounce && !PairRefused()));
 }
 
+// This battle's Light Bounces ask ReSTIR PT, or will once Ray Reconstruction has answered: said from its first trace on (R-2987), where
+// UnifiedAsked has no answer yet and no Light Bounce has asked. Under the lock.
+inline bool UnifiedExpected() {
+  return runtime.settings.bounce_pt
+         || (runtime.settings.unified && runtime.settings.path_tracing && !dlaa_bridge::bridge.reconstruction_answered && ReconstructionExpected(runtime.settings));
+}
+
 // This frame's DI request, under the lock: NRD's as its trace's was. `before_bounce`: the Light Bounce's request goes out next.
 inline bool RequestDi(ID3D11DeviceContext* native, dlaa_bridge::DiRequest request, bool before_bounce) {
   const CpuTime requested(runtime.timed ? &runtime.costs.di_request_ticks : nullptr);
@@ -7390,7 +7397,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .di_flags = ((di_ask || sun_ask || last_torch) ? (dlaa_bridge::RT_DI_LIGHTS | (runtime.settings.torch_quality << dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT)) : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
                   | (di_nrd ? dlaa_bridge::RT_DI_NRD : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)) : 0u)
-                  | (runtime.settings.bounce_pt ? dlaa_bridge::RT_DI_UNIFIED_EXPECTED : 0u)
+                  | (UnifiedExpected() ? dlaa_bridge::RT_DI_UNIFIED_EXPECTED : 0u)
                   | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u) | (fog_march_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME : 0u)
                   | (smoke_sun_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SUN : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
@@ -9658,13 +9665,21 @@ inline void Update(const Settings& settings) {
 #ifdef TWATTILA_HIT_MATERIALS
   // From the first frame that carries materials on (the row, the first path-traced frame, a new helper): what the scene holds has none, so it
   // goes once, as at a new battle's start.
-  if (bool fresh = false; runtime.objects.device && rt_material::surfaces.Begin(runtime.objects.device.Get(), runtime.settings.path_tracing || runtime.settings.reflections, &fresh) && fresh) {
-    runtime.known.clear();
-    internal::ForgetWaiting();
-    runtime.short_keys.clear();
-    runtime.scene_gone = true;
-    runtime.things.Clear();
-    runtime.mesh_ranges.clear();
+  const bool carried = rt_material::surfaces.On();
+  if (bool fresh = false; runtime.objects.device
+                          && rt_material::surfaces.Begin(runtime.objects.device.Get(),
+                                                         (runtime.settings.path_tracing || runtime.settings.reflections) && !dlaa_bridge::RefusesHitMaterials(), &fresh)) {
+    if (fresh) {
+      runtime.known.clear();
+      internal::ForgetWaiting();
+      runtime.short_keys.clear();
+      runtime.scene_gone = true;
+      runtime.things.Clear();
+      runtime.mesh_ranges.clear();
+    }
+  } else if (carried) {
+    // No hit reads them any more: their textures are let go (rt_hit_texture_pages.hpp KeepAll).
+    for (auto& known : std::views::values(runtime.known)) known.held = {};
   }
   if (internal::host.use_ground != nullptr) {
     internal::host.use_ground(rt_material::surfaces.GroundSize());

@@ -3048,6 +3048,11 @@ inline uint32_t RayTracingDevice() {
   return (bridge.shared != nullptr) ? bridge.shared->rt_device : 0u;
 }
 
+// The helper takes no materials for the rays' hits (dlaa_bridge.h RT_ROOM_NO_MATERIALS).
+inline bool RefusesHitMaterials() {
+  return bridge.shared != nullptr && (std::atomic_ref(bridge.shared->rt_room).load(std::memory_order_acquire) & RT_ROOM_NO_MATERIALS) != 0u;
+}
+
 // What the helper had no room for among the still meshes (dlaa_bridge.h rt_room and the fields behind it).
 struct RoomAnswer {
   uint32_t frame = 0;  // the entries of every trace up to this one have been read
