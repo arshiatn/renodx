@@ -1449,8 +1449,8 @@ int main(int argc, char** argv) {
          "        if (sharc && !reflections) {\n          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());\n"},
         {"the sun draw's trace looks for the cut too", "    anti_aliasing::NoteMainCamera(camera.Get());\n    if (!internal::Trace(native, depth.Get(), camera.Get()) && (",
          "    if (!internal::Trace(native, depth.Get(), camera.Get()) && ("},
-        {"the paths ask for it, ReSTIR PT's only for the reflections", "| ((runtime.settings.sharc && (runtime.settings.reflections || !runtime.unified_runs))\n",
-         "| ((runtime.settings.sharc && runtime.settings.reflections)\n"},
+        {"the paths ask for it, ReSTIR PT's too", "| (runtime.settings.sharc ? dlaa_bridge::RT_PATH_SHARC : 0u)\n",
+         "| ((runtime.settings.sharc && !runtime.unified_runs) ? dlaa_bridge::RT_PATH_SHARC : 0u)\n"},
         {"the paths get the sun's size", "          std::bit_cast<uint32_t>(std::tan(((version >= 6) ? std::clamp(shared.rt_sun_softness, 0.f, 5.000012f) : 0.f) * 3.14159265f / 180.f)),\n", "          0u,\n"},
         {"the firefly thresholds of the player's DLSS mode, without a word on torches",
          "#if defined(RENODX_NEEAT)\n"

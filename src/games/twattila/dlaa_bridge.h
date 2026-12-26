@@ -85,6 +85,17 @@ constexpr uint32_t RT_FOG_MARCH_VERSION = 90;  // its own landing's number; a la
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
 
+// "RENODX_TW_BRIDGE=083;": VERSION in every program built with this header, for the release tools (they refuse a helper and an addon
+// of two builds). Nothing reads it here: `used` keeps it in the file.
+static_assert(VERSION < 1000);
+[[gnu::used]] inline constexpr auto VERSION_MARK = [] {
+  auto mark = std::to_array("RENODX_TW_BRIDGE=000;");
+  mark[17] = static_cast<char>('0' + VERSION / 100);
+  mark[18] = static_cast<char>('0' + VERSION / 10 % 10);
+  mark[19] = static_cast<char>('0' + VERSION % 10);
+  return mark;
+}();
+
 // Ray tracing (v4, rt_scene.hpp / dlaa_helper/rt_d3d12.hpp): the captured triangles' world positions, RT_TRANSFER_WIDTH
 // per row of the shared vertex texture (RT_TRANSFER_HEIGHT rows; 4096 since the units' and the terrain's shares were
 // full in a battle, 5120 with swaying trees, 8192 since city walls were left out in a 4x battle; a helper of either
