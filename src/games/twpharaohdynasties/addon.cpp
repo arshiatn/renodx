@@ -66,6 +66,7 @@
 #include "../twwarhammer2/line_sweep_ao.hpp"
 #include "../twwarhammer2/modded_auto_exposure.hpp"
 #include "../twattila/psycho35_settings.hpp"
+#include "../twtroy/menu_grey.hpp"
 #include "../twtroy/rt_particle_lights_gs.h"
 #include "./rt_cut_outs.hpp"
 #include "./rt_outside_view_branch_uv_gs.h"
@@ -507,7 +508,12 @@ void BuildRuntimeData() {
       __ALL_CUSTOM_SHADERS,
   };
   // The grey picture behind an open menu (fade fs_grey, the game's code): the finished frame goes through a 10-bit picture and back.
-  custom_shaders[0x8CA9434B] = {.crc32 = 0x8CA9434B, .on_inject = [](auto*) { return false; }, .on_draw = &ActivateRenderTargetClones};
+  custom_shaders[0x8CA9434B] = {
+      .crc32 = 0x8CA9434B,
+      .on_inject = [](auto*) { return false; },
+      .on_draw = &ActivateRenderTargetClones,
+      .on_drawn = &twtroy::menu_grey::OnDrawn,
+  };
   // The god rays' and the glow's mask (display_mask.hlsli): the tone mapper's constants kept at its draw, bound at theirs.
   custom_shaders.at(0x976C1C74).on_draw = [replace = custom_shaders.at(0x976C1C74).on_draw](auto* cmd_list) {
     tone_mapping_constants::Keep(cmd_list);
@@ -2721,8 +2727,8 @@ void ConfigureAddon() {
   };
 
     // Resource Upgrades
-  // R8G8B8A8: the frame behind the tone mapper. R10G10B10A2: the grey picture behind an open menu (8CA9434B); the glow's 10-bit
-  // pictures are of the same kind, but none of their shaders switches them.
+  // R8G8B8A8: the frame behind the tone mapper. R10G10B10A2: the grey picture behind an open menu (8CA9434B), until it is back
+  // in the frame (twtroy/menu_grey.hpp); the glow's and the normals' are of the same kind, but none of their shaders switches them.
   for (const auto format : {reshade::api::format::r8g8b8a8_unorm, reshade::api::format::r10g10b10a2_unorm,
                             reshade::api::format::r10g10b10a2_typeless}) {
     renodx::mods::swapchain::resource_upgrade_infos.push_back({

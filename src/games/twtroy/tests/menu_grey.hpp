@@ -7,6 +7,9 @@
  *  records   the add-on's rules (ConfigureAddon) and its list entry, on resource records as utils leaves them, no device: at the
  *            game's draw the 10-bit picture is switched to its 16-bit clone. CONTROLS: a draw of a shader in no list leaves it 10-bit;
  *            planted: with the 10-bit rules left out it stays 10-bit.
+ *  again     whole frames of an open menu, the grey picture and then the frame (8-bit, and an HDR10 back buffer): behind the second
+ *            draw a later pass writes and reads the 10-bit picture itself, the frame stays 16-bit, the next frame goes the same way.
+ *            Planted: with the add-on's on_drawn left out the later pass still gets the 16-bit clone.
  *  card      the game's own bytes on the graphics card, grey into the format that `records` found and back: a light of 4.0 comes back
  *            as 4.0 x the game's grey. Planted: in the 10-bit picture (the rule left out) it stops at 1.
  * Arguments: <source folder> [--records]: without the card's part. Exit code 0 when every check holds.
@@ -25,6 +28,7 @@
 #include <iterator>
 #include <map>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <d3d11.h>
@@ -58,10 +62,16 @@ constexpr uint32_t WIDTH = 3840u;
 constexpr uint32_t HEIGHT = 2160u;
 constexpr uint64_t CLONE = 0x1000u;  // a clone's handle: the original's + CLONE
 constexpr uint64_t VIEW = 0x100u;    // a target's view: its handle + VIEW
+constexpr uint64_t READER = 0x200u;  // a shader's view of it: its handle + READER
 
 struct Device : mock::Device {
   void get_private_data(const uint8_t guid[16], uint64_t* data) const override { *data = 0u; }
-  resource get_resource_from_view(resource_view view) const override { return {view.handle - VIEW}; }
+  resource get_resource_from_view(resource_view view) const override {
+    bool destroyed = false;
+    res::GetResourceViewInfo(view, [&destroyed](const res::ResourceViewInfo& info) { destroyed = info.destroyed; });
+    if (destroyed) throw std::runtime_error("a view that is gone was used");
+    return {view.handle & ~uint64_t{0xFFFFu}};
+  }
 };
 
 // Keeps utils' data; records the targets utils binds in place of the game's; any other call throws.
@@ -84,9 +94,18 @@ struct CommandList : mock::CommandList {
   }
 };
 
-// The format the shader `hash` writes when the game draws it into a new full-size picture of `format`.
-inline format WrittenFormat(uint32_t hash, format picture) {
+struct Picture {
+  resource_view target;
+  resource_view reader;
+  format own;
+  format wide;  // its clone's
+};
+
+// A new full-size picture of the game's, with its clone and views as at its creation. is_back_buffer: with the swap chain pass's
+// clone, always on.
+inline Picture MakePicture(format picture, bool is_back_buffer = false) {
   static uint64_t next = 0x10000u;
+  static res::ResourceUpgradeInfo swap_chain_clone = {.new_format = format::r16g16b16a16_float, .use_resource_view_cloning = true};
   const uint64_t handle = next;
   next += 0x10000u;
   const auto usage = resource_usage::render_target | resource_usage::shader_resource;
@@ -95,38 +114,71 @@ inline format WrittenFormat(uint32_t hash, format picture) {
   auto& rules = renodx::mods::swapchain::resource_upgrade_infos;
   const auto rule = std::ranges::find_if(rules, [&](const auto& info) { return info.CheckResourceDesc(desc, back_buffer); });
   res::ResourceUpgradeInfo* clone_target = (rule != rules.end()) ? &*rule : nullptr;
+  if (is_back_buffer) {
+    clone_target = &swap_chain_clone;
+  }
   const format wide = (clone_target != nullptr) ? clone_target->new_format : picture;
   res::UpsertResourceInfo({handle}, [&](res::ResourceInfo* info, bool) {
     *info = {.desc = desc,
              .clone_desc = resource_desc(WIDTH, HEIGHT, 1u, 1u, wide, 1u, memory_heap::gpu_only, usage),
              .resource = {handle},
              .clone = {handle + CLONE},
+             .clone_enabled = is_back_buffer,
+             .is_swap_chain = is_back_buffer,
              .clone_target = clone_target};
     info->resource_view_handles.insert(handle + VIEW);
+    info->resource_view_handles.insert(handle + READER);
   });
-  res::UpsertResourceViewInfo({handle + VIEW}, [&](res::ResourceViewInfo* info, bool) {
-    *info = {.view = {handle + VIEW},
-             .clone = {handle + VIEW + CLONE},
-             .original_resource = {handle},
-             .clone_resource = {handle + CLONE},
-             .clone_target = clone_target,
-             .usage = resource_usage::render_target};
-  });
+  for (const uint64_t view : {handle + VIEW, handle + READER}) {
+    res::UpsertResourceViewInfo({view}, [&](res::ResourceViewInfo* info, bool) {
+      *info = {.view = {view},
+               .clone = {view + CLONE},
+               .clone_enabled = is_back_buffer,
+               .original_resource = {handle},
+               .clone_resource = {handle + CLONE},
+               .clone_target = clone_target,
+               .usage = (view == handle + VIEW) ? resource_usage::render_target : resource_usage::shader_resource};
+    });
+  }
+  return {.target = {handle + VIEW}, .reader = {handle + READER}, .own = picture, .wide = wide};
+}
 
+// The format the shader `hash` writes when the game draws it into `picture`; then the add-on's part behind the draw.
+inline format Draw(uint32_t hash, const Picture& picture) {
   Device device;
   CommandList commands;
   commands.owner = &device;
   renodx::utils::data::Create<renodx::utils::swapchain::CommandListData>(&commands);
-  const resource_view target = {handle + VIEW};
-  renodx::utils::swapchain::internal::OnBindRenderTargetsAndDepthStencil(&commands, 1u, &target, {0u});
-  res::upgrade::OnBindRenderTargetsAndDepthStencil(&commands, 1u, &target, {0u});
+  renodx::utils::swapchain::internal::OnBindRenderTargetsAndDepthStencil(&commands, 1u, &picture.target, {0u});
+  res::upgrade::OnBindRenderTargetsAndDepthStencil(&commands, 1u, &picture.target, {0u});
   const auto entry = custom_shaders.find(hash);
   if (entry != custom_shaders.end() && entry->second.on_draw != nullptr && !entry->second.on_draw(&commands)) {
     throw std::runtime_error("the draw is left out");
   }
+  const bool into_clone = !commands.bound.empty() && commands.bound[0] == picture.target.handle + CLONE;
+  if (entry != custom_shaders.end() && entry->second.on_drawn != nullptr) {
+    entry->second.on_drawn(&commands);
+  }
   renodx::utils::data::Delete<renodx::utils::swapchain::CommandListData>(&commands);
-  return (!commands.bound.empty() && commands.bound[0] == target.handle + CLONE) ? wide : picture;
+  return into_clone ? picture.wide : picture.own;
 }
+
+// The format a shader reads when the game binds `picture` to it.
+inline format Read(const Picture& picture) {
+  return (res::upgrade::GetResourceViewClone(picture.reader).handle != 0u) ? picture.wide : picture.own;
+}
+
+// One frame of an open menu, grey into `picture` and back into `frame`: every write and read in 16 bits.
+inline bool MenuFrame(const Picture& picture, const Picture& frame) {
+  constexpr format WIDE = format::r16g16b16a16_float;
+  const bool there = Draw(FS_GREY, picture) == WIDE;
+  const bool read = Read(picture) == WIDE;
+  const bool back = Draw(FS_GREY, frame) == WIDE;
+  return there && read && back && Read(frame) == WIDE;
+}
+
+// A later pass (a shader in no list) writes and reads the 10-bit picture itself.
+inline bool TenBitAgain(const Picture& picture) { return Draw(0u, picture) == picture.own && Read(picture) == picture.own; }
 
 inline void Require(HRESULT result, const char* what) {
   if (FAILED(result)) throw std::runtime_error(what);
@@ -198,13 +250,41 @@ inline int Run(int argc, char** argv) try {
 
   res::upgrade::Use(DLL_PROCESS_ATTACH);  // the resource records
   ConfigureAddon();
-  const format grey = WrittenFormat(FS_GREY, format::r10g10b10a2_unorm);
+  const format grey = Draw(FS_GREY, MakePicture(format::r10g10b10a2_unorm));
   check(grey == format::r16g16b16a16_float, "records: the grey picture is written in 16 bits");
-  check(WrittenFormat(FS_GREY, format::r10g10b10a2_typeless) == format::r16g16b16a16_float, "records: a typeless one too");
-  check(WrittenFormat(FS_GREY, format::r8g8b8a8_unorm) == format::r16g16b16a16_float, "records: back into the frame in 16 bits");
-  check(WrittenFormat(0u, format::r10g10b10a2_unorm) == format::r10g10b10a2_unorm, "CONTROL records: a shader in no list leaves a 10-bit picture");
+  check(Draw(FS_GREY, MakePicture(format::r10g10b10a2_typeless)) == format::r16g16b16a16_float, "records: a typeless one too");
+  check(Draw(FS_GREY, MakePicture(format::r8g8b8a8_unorm)) == format::r16g16b16a16_float, "records: back into the frame in 16 bits");
+  check(Draw(0u, MakePicture(format::r10g10b10a2_unorm)) == format::r10g10b10a2_unorm, "CONTROL records: a shader in no list leaves a 10-bit picture");
+
+  for (const format kind : {format::r10g10b10a2_unorm, format::r10g10b10a2_typeless}) {
+    const Picture picture = MakePicture(kind);
+    const Picture frame = MakePicture(format::r8g8b8a8_unorm);
+    const Picture back_buffer = MakePicture(format::r10g10b10a2_unorm, true);
+    check(MenuFrame(picture, frame) && TenBitAgain(picture), "again: behind the second draw the grey picture is 10-bit");
+    check(Draw(0u, frame) == format::r16g16b16a16_float, "again: the frame stays 16-bit");
+    check(MenuFrame(picture, frame) && TenBitAgain(picture), "again: the next frame of the open menu the same way");
+    check(MenuFrame(picture, back_buffer) && TenBitAgain(picture), "again: with an HDR10 back buffer as the frame");
+    check(Draw(0u, back_buffer) == format::r16g16b16a16_float, "again: the back buffer keeps its clone");
+  }
+  {
+    // The first draw alone, then its picture is gone: the next draw into the frame leaves it alone (Device throws).
+    const Picture gone = MakePicture(format::r10g10b10a2_unorm);
+    Draw(FS_GREY, gone);
+    res::UpdateResourceViewInfo(gone.target, [](res::ResourceViewInfo* info) { info->destroyed = true; });
+    check(Draw(FS_GREY, MakePicture(format::r8g8b8a8_unorm)) == format::r16g16b16a16_float, "again: a picture that is gone by then is left alone");
+  }
+  {
+    auto& on_drawn = custom_shaders.at(FS_GREY).on_drawn;
+    const auto kept = std::exchange(on_drawn, nullptr);
+    const Picture picture = MakePicture(format::r10g10b10a2_unorm);
+    const bool wide = MenuFrame(picture, MakePicture(format::r8g8b8a8_unorm));
+    check(wide && Draw(0u, picture) == format::r16g16b16a16_float && Read(picture) == format::r16g16b16a16_float,
+          "planted, again: without the add-on's part behind the draw a later pass gets the 16-bit clone");
+    on_drawn = kept;
+  }
+
   std::erase_if(renodx::mods::swapchain::resource_upgrade_infos, [](const auto& info) { return info.old_format != format::r8g8b8a8_unorm; });
-  const format without_rule = WrittenFormat(FS_GREY, format::r10g10b10a2_unorm);
+  const format without_rule = Draw(FS_GREY, MakePicture(format::r10g10b10a2_unorm));
   check(without_rule == format::r10g10b10a2_unorm, "planted, records: with the 10-bit rules left out the grey picture stays 10-bit");
 
   if (argc > 2 && std::strcmp(argv[2], "--records") == 0) {
