@@ -33,6 +33,7 @@
 //   PIXEL  the open share a sun draw reads + the bounce the apply adds / its albedo = 1 within .01 at every pixel but the sky's
 //   FLAT   open flat ground: no texel's open share under 30 / 32, their mean at least .995
 //   MASK   the open share is the same with Back-Face Rejection on, to the bit
+//   ALONE  the march for the occlusion alone (light_bounce_trace_mask) gives the same open share, to the bit
 //   OPEN   as above, by the march's own open share
 //   NRD    beside the Light Bounce of the Denoiser NRD (a march of its own, light_bounce_nrd_trace): on the street's ground the mean of its light +
 //          the march's open share lies nearer to 1 than with today's ambient occlusion by .05 at least. Its light is the trace's, over 64
@@ -107,7 +108,7 @@ struct Shader {
   const char* define = nullptr;
 };
 constexpr const char* UNCLAMPED = ".unclamped";
-constexpr std::array<Shader, 17> SHADERS = {{{"light_bounce_vs.vs_5_0", "vs_5_0"},
+constexpr std::array<Shader, 18> SHADERS = {{{"light_bounce_vs.vs_5_0", "vs_5_0"},
                                              {"light_bounce_prepare_models.ps_5_0", "ps_5_0"},
                                              {"light_bounce_planes.ps_5_0", "ps_5_0"},
                                              {"light_bounce_levels_texel.ps_5_0", "ps_5_0"},
@@ -116,6 +117,7 @@ constexpr std::array<Shader, 17> SHADERS = {{{"light_bounce_vs.vs_5_0", "vs_5_0"
                                              {"depth_levels.cs_5_0", "cs_5_0"},
                                              {"light_bounce_trace_open.ps_5_0", "ps_5_0"},
                                              {"light_bounce_trace_open.ps_5_0", "ps_5_0", ".refused_sends", "LIGHT_BOUNCE_TEST_REFUSED_SENDS"},
+                                             {"light_bounce_trace_mask.ps_5_0", "ps_5_0"},
                                              {"light_bounce_resolve_open.ps_5_0", "ps_5_0"},
                                              {"light_bounce_resolve_open.ps_5_0", "ps_5_0", UNCLAMPED},
                                              {"light_bounce_denoise_open.ps_5_0", "ps_5_0"},
@@ -125,7 +127,7 @@ constexpr std::array<Shader, 17> SHADERS = {{{"light_bounce_vs.vs_5_0", "vs_5_0"
                                              {"light_bounce_apply_direct.ps_5_0", "ps_5_0"},
                                              {"light_bounce_prepare_motion.ps_5_0", "ps_5_0"}}};
 // SHADERS from the one march's trace on.
-enum March : size_t { TRACE_OPEN, TRACE_REFUSED_SENDS, RESOLVE_OPEN, RESOLVE_UNCLAMPED, DENOISE_OPEN, OPEN, OPEN_DIRECT, APPLY, APPLY_DIRECT, PREPARE_MOTION, MARCH_SHADERS };
+enum March : size_t { TRACE_OPEN, TRACE_REFUSED_SENDS, TRACE_MASK, RESOLVE_OPEN, RESOLVE_UNCLAMPED, DENOISE_OPEN, OPEN, OPEN_DIRECT, APPLY, APPLY_DIRECT, PREPARE_MOTION, MARCH_SHADERS };
 constexpr size_t FIRST_MARCH_SHADER = 7;
 static_assert(FIRST_MARCH_SHADER + MARCH_SHADERS == SHADERS.size());
 
@@ -156,6 +158,8 @@ const std::vector<Fault> FAULTS = {
     {"F3", "SUM", {{"light_bounce_trace.hlsli", "o0.rgb = bounce;", "\n#if defined(LIGHT_BOUNCE_OPEN)\no0.rgb = bounce * o3;\n#else\no0.rgb = bounce;\n#endif\n"}}},  // the bounce x the open share
     {"F5", "OPEN",  // an empty mask: open 1, bounce 0
      {{"light_bounce_trace.hlsli", "o3 = 1.f - covered_sectors", "o3 = 1.f - 0.f * covered_sectors"}, {"light_bounce_trace.hlsli", "o0.rgb = bounce;", "o0.rgb = 0.f;"}}},
+    {"F6", "FLAT", {{"light_bounce_trace.hlsli", "if (dot(front, center_face) < 0.1f) {", "if (false) {"}}},  // far ground hides itself
+    {"F7", "ALONE", {{"light_bounce_trace.hlsli", "precise const uint covered", "const uint covered"}}},  // each shader rounds its own way
     {"N1", "NRD", {{"light_bounce_trace.hlsli", "o3 = 1.f - covered_sectors", "o3 = 1.f - 0.f * covered_sectors"}}},  // nothing covers beside NRD's light
     {"W29", "PIXEL", {{"light_bounce_apply.hlsli", "kept = float4(t_open.Load(int3(nearest, 0)).xxx, 1.f);", "kept = 0.f;"}}},  // open where no texel fits
 };
@@ -820,6 +824,12 @@ bool OneMarch(const Frame& frame, const Passes& passes, double today, double by_
     std::printf("MASK one, %s: %s the open share with Back-Face Rejection on is the same; it refuses %.2f %% of all directions (no bar)\n", where.c_str(), same ? "PASS" : "FAIL",
                 100 * refused / static_cast<double>(std::max<size_t>(count, 1)));
     all = same && all;
+    trace(TRACE_MASK, 0);
+    const Marched alone(traced, traced_open);
+    size_t apart = 0;
+    for (size_t i = 0; i < off.open.size(); ++i) apart += (alone.open[i] != off.open[i]) ? 1 : 0;
+    std::printf("ALONE one, %s: %s the march for the occlusion alone gives the same open share, %zu texels apart (bar 0)\n", where.c_str(), (apart == 0) ? "PASS" : "FAIL", apart);
+    all = apart == 0 && all;
     if (flat) {
       const bool open = open_least >= 30.0 / 32.0 && open_mean >= 0.995;
       std::printf("FLAT one, %s: %s the least open share %.4f (at least .9375), the mean %.4f (at least .995)\n", where.c_str(), open ? "PASS" : "FAIL", open_least, open_mean);

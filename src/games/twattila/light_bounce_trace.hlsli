@@ -235,6 +235,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
       const float3 slice_axis = cross(view_direction, slice_info.direction);
       const float3 projected_normal = normal - slice_axis * dot(normal, slice_axis);
       const float3 slice_tangent = cross(slice_axis, projected_normal);
+#if defined(LIGHT_BOUNCE_OPEN)
+      const float3 surface_edge = normalize(cross(slice_axis, center_face));  // the texel's own surface where the slice cuts it, to side 1
+#endif
       // Auto thickness: each side's occluder, the slice's random scale.
       BitmaskOccluder occluder_minus = {center.position, center.position};
       BitmaskOccluder occluder_plus = {center.position, center.position};
@@ -356,7 +359,20 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
             arc_back = normalize(delta + normalize(source.position) * thickness);
           }
 #endif
+#if defined(LIGHT_BOUNCE_OPEN)
+          // A sample that stands no higher than 0.1 over the texel's own surface hides nothing over it: the bias of NVIDIA's ambient
+          // occlusion (vk_animated_clusters hbao_calc.comp.glsl:66, hbao_pass.hpp:95). A texel read lies up to half a texel beside the
+          // slice's line, on far ground many metres: there the ground's own texels stood over the horizon and single texels went dark.
+          // [OURS OP-316: its arc ends at that surface, it is not dropped: what lies under the surface a leaning normal still has covered.]
+          if (dot(front, center_face) < 0.1f) {
+            if (dot(arc_front, view_direction) > dot(side * surface_edge, view_direction)) arc_front = side * surface_edge;
+            if (dot(arc_back, view_direction) > dot(side * surface_edge, view_direction)) arc_back = side * surface_edge;
+          }
+          // precise: the same sectors from both shaders of this march (light_bounce_trace_open and _mask, light_bounce.hpp Form).
+          precise const uint covered = BitmaskSectors(arc_front, arc_back, view_direction, side, slice_info, slice_jitter);
+#else
           const uint covered = BitmaskSectors(arc_front, arc_back, view_direction, side, slice_info, slice_jitter);
+#endif
 #if !defined(LIGHT_BOUNCE_MASK)
           uint fresh = covered & ~occluded;
 #if defined(LIGHT_BOUNCE_NRD)
