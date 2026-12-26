@@ -43,8 +43,9 @@
 //    sideways leaves it within 2 % (on paper +0.2 to +0.9 % with NVIDIA's bound, +11 % cut at 0 alone); a quarter of a cell in all three
 //    directions: within 1 % of the processor's own walk with the same bound, cell by cell together within 5 % (on paper the light still
 //    grows by 6 %, cut at 0 alone by 16 %). In all of it no cell is brighter than the box was.
-// 19. every second torch infinite in one frame: 640 frames later the light and the share are within 1 % of the same frames' without them
-//    (planted: no guard; the guard on the light alone, which leaves the share not a number).
+// 19. every second torch infinite in one frame: 600 frames later the light and the share are within 1 % of the same frames' without them
+//    (planted: no guard; the guard on the light alone, which leaves the share not a number). In that frame itself no puff is brighter than
+//    without them: the 600 frames forget a flash of up to 5 times the light (planted: such a cell's light held at the brightness limit).
 // The bound has no walk by shares (it hangs on the neighbours), so parts 3, 6 and 10b judge a turn on a copy of the pass whose sharp read
 // is not cut at all; the pass as shipped is judged by part 14 and against the light at the very place (10, 10b, 11).
 // 15. the sun's share (Sun, a run of its own: the sixth argument "sun").
@@ -2669,6 +2670,23 @@ int main(int argc, char** argv) {
   };
   const std::array<size_t, 2> healed = broken("");
   Report(healed[0] == 0 && healed[1] == 0, std::format("19 infinite torches in frame {} alone: {} puffs' light and {} shaded puffs' share are not the store's without them", BROKEN_STEP, healed[0], healed[1]));
+  // A cell with such a torch in reach has no sample then, every other one its own: a puff can lose light in that frame, never win any.
+  const auto in_that_frame = [&](const std::string& pass_file, uint32_t broken_step) { return whole.Run({.pass_file = pass_file, .frames = BROKEN_STEP + 1, .broken_step = broken_step}).real[0]; };
+  const std::vector<Vector> calm = in_that_frame("", UINT32_MAX);
+  const auto brighter = [&](const std::vector<Vector>& got) {
+    size_t puffs = 0;
+    for (size_t puff = 0; puff < PUFFS; ++puff) {
+      bool held = true;
+      for (size_t axis = 0; axis < 3; ++axis) held = held && got[puff][axis] <= (calm[puff][axis] * 1.001) + 1e-3;
+      if (!held) ++puffs;
+    }
+    return puffs;
+  };
+  const size_t flashed = brighter(in_that_frame("", BROKEN_STEP));
+  Report(flashed == 0, std::format("19 in that frame itself: {} puffs are brighter than without them", flashed));
+  const size_t limited_flash = brighter(in_that_frame(
+      pass_copy("held_at_limit", {{"    light = 0.f;\n    whole = 0.f;\n", "    whole = SMOKE_BRIGHTEST / max(sun[uint2(SUN_LIGHT_TEXEL, 0)].w, 1e-30f);\n    light = float3(whole, 0.f, 0.f);\n"}}), BROKEN_STEP));
+  Report(limited_flash > 0, std::format("fault, such a cell's light held at the brightness limit: {} puffs are brighter in that frame", limited_flash));
   const std::array<size_t, 2> taken = broken(pass_copy("unguarded", {{"if (!all(isfinite(float4(light, whole)))) {", "if (false) {"}}));
   Report(taken[0] > 0 && taken[1] > 0, std::format("fault, the store takes them as they are: {} puffs' light, {} puffs' share", taken[0], taken[1]));
   const std::array<size_t, 2> light_alone = broken(pass_copy("light_guarded", {{"    light = 0.f;\n    whole = 0.f;\n", "    light = 0.f;\n"}}));
