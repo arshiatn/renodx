@@ -178,7 +178,8 @@ struct BounceRequest {
   float sharc_scene_scale = 0.f;  // Shared::rt_sharc_scene_scale (0: the helper's)
   bool guides = false;
   uint32_t restir_flags = 0;  // Shared::rt_restir_flags: RT_RESTIR_*
-  // The shine and mirrors in the shared paths (RT_REFLECTION_UNIFIED) and their cube, NVIDIA's Sky Light's too: ReflectRequest's fields.
+  // The shine and mirrors in the shared paths (RT_REFLECTION_UNIFIED) and their cube, NVIDIA's Sky Light's and the haze's too
+  // (RT_REFLECTIONS_FOG): ReflectRequest's fields.
   uint32_t reflection_flags = 0;
   uint32_t environment_size = 0;
   uint32_t environment_count = 0;

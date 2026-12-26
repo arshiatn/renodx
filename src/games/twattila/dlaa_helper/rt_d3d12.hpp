@@ -8602,9 +8602,8 @@ class RtScene12 {
       // The shine in ReSTIR PT's paths: asked, its textures there, the game's cube too, and in the Game's Look the lobes' mean weight. The
       // cube may wait for the queue, so before anything of this list hangs on it. The guide in the traced lobe's unit too: the paths take
       // its square as the lobe's width.
-      constexpr uint32_t SHINE_IN_PATHS = dlaa_bridge::RT_REFLECTION_UNIFIED | dlaa_bridge::RT_REFLECTION_LOBE_GUIDE;
       // Not for NRD: the pair has the paths' matte light alone, their shine would go out without a denoiser.
-      const bool lobes_sent = pt_asked && !pt_hybrid && (reflection_flags & SHINE_IN_PATHS) == SHINE_IN_PATHS && specular_f0_ && reflection_
+      const bool lobes_sent = pt_asked && !pt_hybrid && (reflection_flags & dlaa_bridge::RT_SHINE_IN_PATHS) == dlaa_bridge::RT_SHINE_IN_PATHS && specular_f0_ && reflection_
                               && (requested & dlaa_bridge::RT_PATH_NRD) == 0
                               && ((reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0 || lobe_weight_) && environment_size_count[1] != 0
                               && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
@@ -9791,7 +9790,7 @@ class RtScene12 {
 #if defined(RENODX_NEEAT)
                                 | (neeat_paths ? ((neeat_picks_.candidates << LIGHTS_NEEAT_CANDIDATES_SHIFT) | (neeat_picks_.rays << LIGHTS_NEEAT_RAYS_SHIFT)) : 0u)
 #endif
-                                | ((shine_in_paths && !water_kernel) ? LIGHTS_SHINE_IN_PATHS : 0u)
+                                | (shine_in_paths ? LIGHTS_SHINE_IN_PATHS : 0u)
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
                                 | (rays_step ? LIGHTS_ONE_RAY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
@@ -10215,10 +10214,13 @@ class RtScene12 {
           // holds none, though the weights count it as if it could, so the sky would come in over 14 frames to its half. The torches'
           // form the same (Real or Game's Look, one a frame; a frame without a torch keeps the last one's).
 #if defined(RENODX_RECORDER)
-          // RENODX_TW_TEST_PT_KEEP_SKY=1 (tests only, a planted fault): the chain goes on over that change.
+          // RENODX_TW_TEST_PT_KEEP_SKY=1, RENODX_TW_TEST_PT_KEEP_SHINE=1 (tests only, planted faults): the chain goes on over that change,
+          // or over the shine's.
           static const bool keep_sky = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_KEEP_SKY", nullptr, 0) != 0;
+          static const bool keep_shine = GetEnvironmentVariableW(L"RENODX_TW_TEST_PT_KEEP_SHINE", nullptr, 0) != 0;
 #else
           constexpr bool keep_sky = false;
+          constexpr bool keep_shine = false;
 #endif
           bool torches_real = pt_torches_real_;
           if (light_count != 0 && version >= 32) {
@@ -10230,7 +10232,7 @@ class RtScene12 {
           pt_frame.sky_unread = !sky_written;
           pt_frame.psr = lobes_sent && pt_psr_[0];
           pt_frame.shine_whole = lobes_sent && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0;
-          pt_frame.history = torches_same && pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_ && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
+          pt_frame.history = torches_same && (keep_shine || (pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_)) && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
 #if defined(RENODX_PT_REUSE_TESTS)
           pt_frame.history = pt_frame.history && pt_bodies == pt_bodies_;  // the kept paths' words are the other form's

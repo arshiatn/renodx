@@ -203,7 +203,8 @@ struct Settings {
   // The screen-space reflections of this frame read the G-buffer's roughness as it is (ssr_nvidia.hpp): with
   // reflection_squared_lobe the guides hold that roughness without the rays' reflections too, as they do for torch_real.
   bool screen_chain = false;
-  bool reflection_fog = false;  // RT_REFLECTIONS_FOG (the host writes the fog: rt_leg_fog.hlsli, or OnFogDraw: rt_battle_fog.hlsli)
+  // RT_REFLECTIONS_FOG (the host writes the fog: rt_leg_fog.hlsli; or OnFogDraw: rt_battle_fog.hlsli, on the Light Bounce's paths too)
+  bool reflection_fog = false;
   bool reflection_graze = false;  // Grazing-Angle Reflections (Experimental): dlaa_bridge.h RT_REFLECTION_GRAZE
   bool reflection_material = true;  // Shine on Rough Surfaces: NVIDIA's (dlaa_bridge.h RT_REFLECTION_MATERIAL), else the game's look
   // The local lights' shadows (bridge v9): of the lights the game's light draws had (AddLocalLight) the last frame's
@@ -325,6 +326,9 @@ struct Settings {
   bool unified = false;
   uint32_t unified_quality = 0;
   uint32_t unified_range = 0;
+  // With `unified`, Ray Reconstruction and the whole reflections: shine, mirrors and water in ReSTIR PT's paths too (dlaa_bridge.h
+  // RT_SHINE_IN_PATHS) [NV: RTXDI FullSample LightingPasses/PT/GenerateInitialSamples.hlsl:26-83: one path for matte and shine].
+  bool reflections_unified = false;
   // The Light Bounce alone by ReSTIR PT, everything else the hybrid's (bridge RT_RESTIR_PT_BOUNCE), with the two values above.
   // `bounce_pt_full`: the helper has not refused it (internal::bounce_pt_full): only then its rows, its resolution and its torches.
   bool bounce_pt = false;
@@ -7792,6 +7796,20 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   const bool sky_picture = runtime.settings.sky_picture && runtime.path_ambient_on && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0
                            && runtime.environment_hdr && bridge.rt_environment.frame + 1 >= runtime.frame;
   sky_picture_missing.store(runtime.settings.sky_picture && runtime.path_ambient_on && !sky_picture, std::memory_order_relaxed);
+  // The shine in the paths, only behind a frame whose reflections were whole: its pass then shows this light and the cube is its copy (this
+  // frame's comes later). Without that pass the shine would be missing from the picture.
+  const bool shine = runtime.settings.reflections_unified && runtime.unified_ask_frame == runtime.frame && bridge.reconstructing
+                     && runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture
+                     && host.lobe_roughness_guide && host.guides_written();
+  // The haze on every path (dlaa_helper/rt_path.hlsli FogBetween), whoever denoises it, with the reflections off too: numbers and cube of the
+  // last frame's fog draw, for the game draws its fog after this. That draw came after the reflections' request, so the count rises and the
+  // helper copies the fog's cube; beside the shine or NVIDIA's Sky Light, whose cube comes in the same texture, only at that one's side.
+  const bool sky_sent = shine || sky_picture;
+  const bool haze = runtime.settings.reflection_fog && runtime.fog_sky_size != 0 && (!sky_sent || runtime.fog_sky_size == runtime.environment_side)
+                    && runtime.fog_sky_frame + 1 >= runtime.frame;
+  if (haze) {
+    ++runtime.environment_count;
+  }
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = runtime.traced_size[0],
@@ -7833,6 +7851,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      | ((runtime.lights_in_bounce == 3 && runtime.settings.light_ratio_follow) ? dlaa_bridge::RT_PATH_RATIO_FOLLOW : 0u)
                                                      | ((runtime.settings.path_torch_light || internal::TorchReal()) ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u)
                                                      | (runtime.settings.path_short_range ? dlaa_bridge::RT_PATH_SHORT_RANGE : 0u)
+                                                     | (haze ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u)
                                                      | (dlaa_bridge::bridge.nrd_ask_bounce ? dlaa_bridge::RT_PATH_NRD : 0u))
                                                   : ((dlaa_bridge::bridge.nrd_ask_bounce ? dlaa_bridge::RT_PATH_NRD : 0u)
                                                      | (runtime.settings.reflections ? dlaa_bridge::RT_PATH_CACHE_FILL : 0u)),
@@ -7858,8 +7877,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
 #endif
                                  )
                           : 0u,
-      .environment_size = (sky_picture ? runtime.environment_side : 0u),
-      .environment_count = (sky_picture ? runtime.environment_count : 0u),
+      .reflection_flags = shine ? (dlaa_bridge::RT_SHINE_IN_PATHS | (runtime.settings.reflection_material ? dlaa_bridge::RT_REFLECTION_MATERIAL : 0u)) : 0u,
+      .environment_size = sky_sent ? runtime.environment_side : (haze ? runtime.fog_sky_size : 0u),
+      .environment_count = (sky_sent || haze) ? runtime.environment_count : 0u,
       .strength = draw.strength,
   };
   // The torches right before it, at a texel a render pixel: this request then adds the paths' light to theirs and cleans the sum
@@ -8819,6 +8839,10 @@ inline void Update(const Settings& settings) {
     // The other form's light would fade out of the light cache over its whole history.
     camera_cut::untold_cut.store(true, std::memory_order_relaxed);
   }
+  if (runtime.settings.reflections_unified != settings.reflections_unified) {
+    // Ray Reconstruction starts again on the other rays' noise [NV: RTXDI FullSample SceneRenderer.cpp:1657].
+    dlaa_bridge::bridge.reset_next[dlaa_bridge::EVALUATE] = true;
+  }
   runtime.settings = settings;
   internal::whole_ready.store(false, std::memory_order_relaxed);
   internal::torch_real_wanted.store(settings.torch_real && settings.local_lights, std::memory_order_relaxed);
@@ -8826,8 +8850,9 @@ inline void Update(const Settings& settings) {
   dlaa_bridge::bridge.nrd_ask_bounce = nrd && settings.light_bounce;
   dlaa_bridge::bridge.nrd_ask_reflections = nrd && settings.reflections;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  // The sun's denoiser asks no material.
-  material_id::SetMarks(material_id::MARKS_RAYS, nrd && (settings.ambient_occlusion || settings.light_bounce || settings.reflections || settings.specular_occlusion));
+  // The sun's denoiser asks no material. The shine in ReSTIR PT's paths asks for the plants and the cloth (dlaa_helper rt_rtxdi_pt_bridge.hlsli PtStrand).
+  material_id::SetMarks(material_id::MARKS_RAYS, (nrd && (settings.ambient_occlusion || settings.light_bounce || settings.reflections || settings.specular_occlusion))
+                                                     || settings.reflections_unified);
 #endif
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;

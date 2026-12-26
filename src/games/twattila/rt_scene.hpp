@@ -176,6 +176,7 @@ struct Sliders {
   float unified_quality = 1.f;  // 0 Fast, 1 Medium (NVIDIA's default), 2 Ultra
   float unified_bounces = 1.f;  // lit surfaces past the first: 1 (RTXDI's default) to 3
   float unified_range = 0.f;    // 0 no limit (NVIDIA's), 1 100 m, 2 50 m, 3 25 m; Attila 64: both forms' Range (LIGHT_RANGE_METRES)
+  float unified_reflections = 0.f;  // Reflections in Path Tracing: 0 Shared Paths, 1 Own Pass
   // The Light Bounce alone by ReSTIR PT (its row in graphics_page.hpp): 0 off, 1 while NRD denoises it, 2 with every denoiser (tests).
   float bounce_pt = 0.f;
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128; with RT_LIGHT_LIST 3, all
@@ -318,6 +319,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                          && (sliders.bounce_pt == 2.f || (sliders.bounce_pt == 1.f && HelperDenoises(sliders, false) && !ray_reconstruction));  // DENOISER_NRD chosen
   const bool bounce_pt_full = bounce_pt && internal::bounce_pt_full.load(std::memory_order_relaxed);
   const bool restir_pt = unified || bounce_pt_full;  // it makes the bounced light: the rows ReSTIR GI has for it stand still
+  // The shine, mirrors and water in ReSTIR PT's paths [NV: RTXDI FullSample: no reflection pass beside them]. Under Ray Reconstruction alone:
+  // NRD gets the paths' matte light (dlaa_helper rt_d3d12 `lobes_sent`).
+  const bool reflections_unified = unified && ray_reconstruction && sliders.reflections != 0.f && sliders.unified_reflections == 0.f && internal::WholeReflections();
   // The Rays step as NVIDIA's one ray: no surface past the first, the hit's own light and its one ray to the sky.
   const bool one_ray = PathsTraced(sliders) && sliders.light_bounce != 2.f;
   // Rays a Pixel: the picture is at the render size until DLSS, nothing traced can be kept finer than that: each render pixel
@@ -389,18 +393,19 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .reflections = sliders.reflections != 0.f && dlaa,
       .specular_occlusion = sliders.specular_occlusion != 0.f && dlaa,
       .water_reflections = sliders.water_reflections != 0.f,
-      .reflection_samples = static_cast<uint32_t>(sliders.reflection_samples) * rays_of(sliders.rays_reflections),
+      .reflection_samples = reflections_unified ? 1u : (static_cast<uint32_t>(sliders.reflection_samples) * rays_of(sliders.rays_reflections)),
       .reflection_reuse = !internal::WholeReflections() && sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !restir_pt,
       // ReSTIR PT leaves no reservoirs of ReSTIR GI to read [OURS]: their own then.
       .reflection_own = !internal::WholeReflections() && (sliders.reflection_reuse == 2.f || (restir_pt && sliders.reflection_reuse == 1.f)),
-      .water_steady = sliders.water_steady != 0.f,
+      .water_steady = sliders.water_steady != 0.f && !reflections_unified,
       .reflection_fog = sliders.reflection_fog != 0.f && !internal::host.fog_numbers.empty(),
-      .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
+      // Not in the shared paths: their water's layer is told by the guide's own roughness (dlaa_helper/rt_pt_water.hlsl WATER_GUIDE_ROUGHNESS).
+      .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa && !reflections_unified,
       .far_water = far_water,
       .flat_water = far_water && sliders.far_water == 2.f,
       // The lobe follows the sky's cube, not the host: a frame without it is the split's on today's lobe.
       .reflection_squared_lobe = internal::whole_ready.load(std::memory_order_relaxed),
-      .reflection_graze = sliders.reflection_graze != 0.f,
+      .reflection_graze = sliders.reflection_graze != 0.f && !reflections_unified,
       .reflection_material = sliders.reflection_material == 0.f,
       // Ray-traced sun shadows are every shadow: the point lights' too (games whose light draws InstallPointLights hooks),
       // the game's sun shadow maps not drawn (games that InstallShadowsOnly). ReSTIR PT takes the torches whatever Shadows says:
@@ -459,6 +464,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .unified = unified,
       .unified_quality = std::array<uint32_t, 3>{1u, 0u, 2u}[std::clamp(static_cast<int>(sliders.unified_quality), 0, 2)],
       .unified_range = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.unified_range), 0, 3)),
+      .reflections_unified = reflections_unified,
       .bounce_pt = bounce_pt,
       .bounce_pt_full = bounce_pt_full,
       // A page's preset can set it where no fog is hooked: nothing would read the trace.
@@ -510,8 +516,8 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->whole_reflections = settings.reflections && internal::WholeReflections();
   aa->sky_picture = settings.sky_picture;
-  // Whatever the row says, so that it makes no new textures.
-  aa->fog_sky = aa->whole_reflections && !internal::host.fog_numbers.empty();
+  // With the reflections whatever the row says, so that it makes no new textures; else for the haze on the Light Bounce's paths.
+  aa->fog_sky = !internal::host.fog_numbers.empty() && (aa->whole_reflections || (settings.light_bounce && settings.reflection_fog));
   aa->shine_marks = anti_aliasing::SHINE_MARKS_NONE;
   if (aa->whole_reflections && settings.reflection_squared_lobe) {
     aa->shine_marks = (settings.reflection_material ? anti_aliasing::SHINE_MARKS_NVIDIA : anti_aliasing::SHINE_MARKS_GAME);
@@ -2564,7 +2570,7 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
     const std::unique_lock lock(runtime.mutex);
     const auto& bridge = dlaa_bridge::bridge;
     // Who reads the numbers (rt_battle_fog.hlsli). Each new reader adds its own term.
-    const bool wanted = (runtime.settings.reflections && runtime.settings.reflection_fog) || internal::TorchReal()
+    const bool wanted = ((runtime.settings.reflections || runtime.settings.light_bounce) && runtime.settings.reflection_fog) || internal::TorchReal()
                         || (runtime.settings.ray_reconstruction && anti_aliasing::LastGuidesAsked().fogged)
                         || (runtime.settings.fog_shadows && runtime.settings.fog_light);
     ComPtr<ID3D11Buffer> lighting;
@@ -2597,11 +2603,20 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
         native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
         runtime.fog_numbers_frame = runtime.frame;
         anti_aliasing::NoteFogNumbers();
-        // The cube the fog reads (t1), into slices 6 to 11 at the side of this frame's reflections request.
+        // The cube the fog reads (t1), into slices 6 to 11: at the side of the cube this frame's reflection pass read, which shares the texture (CopySkyCube).
+        // Without one (neither reflections nor NVIDIA's Sky Light, or the game's Screen Space Reflections off) at that of the battles' sky cube,
+        // for the haze on the Light Bounce's paths.
+        constexpr uint32_t BATTLE_SKY_SIDE = 256;
         ComPtr<ID3D11ShaderResourceView> sky;
         native->PSGetShaderResources(1, 1, sky.GetAddressOf());
-        const uint32_t side = runtime.environment_size;
-        if (runtime.settings.reflection_fog && side != 0 && sky && bridge.options.fog_sky && bridge.rt_environment.uav && objects.environment_copy_shader) {
+        const uint32_t side = ((bridge.rt_environment.frame == runtime.frame) ? runtime.environment_side : BATTLE_SKY_SIDE);
+        if (runtime.settings.reflection_fog && !objects.environment_copy_shader && !internal::host.environment_copy.empty()) {
+          ComPtr<ID3D11Device> device;
+          native->GetDevice(device.GetAddressOf());
+          device->CreateComputeShader(internal::host.environment_copy.data(), internal::host.environment_copy.size(), nullptr,
+                                      objects.environment_copy_shader.GetAddressOf());
+        }
+        if (runtime.settings.reflection_fog && sky && bridge.options.fog_sky && bridge.rt_environment.uav && objects.environment_copy_shader) {
           ComPtr<ID3D11Resource> resource;
           sky->GetResource(resource.GetAddressOf());
           if (objects.fog_sky_resource != resource.Get()) {
@@ -2634,7 +2649,7 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
             runtime.fog_sky_frame = runtime.frame;
             runtime.fog_sky_size = side;
           } else if (!std::exchange(runtime.fog_sky_logged, true)) {
-            renodx::utils::log::w(std::format("[Total War] Fog in Reflections: off, the fog's cube of {} does not divide into {}.", objects.fog_sky_side, side));
+            renodx::utils::log::w(std::format("[Total War] Fog on Reflected and Bounced Light: off, the fog's cube of {} does not divide into {}.", objects.fog_sky_side, side));
           }
         }
       }
@@ -3423,7 +3438,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
 #if defined(RT_LIGHT_LIST)
                      "With Torch Light at Real their highlights on smooth things grow with it.\n"
 #endif
-                     "Needs DLSS Ray Reconstruction (NVIDIA only), or ReSTIR PT with Ray Tracing Denoiser at NRD.",
+                     "Needs DLSS Ray Reconstruction (NVIDIA only), or Global Illumination at ReSTIR PT.",
           .min = 0.f,
           .max = 1.f,
           .format = "%.2f m",
@@ -4302,7 +4317,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .tooltip = "How rivers reflect when you look low over them.\n"
                        "From Waves: no specks far away, soft up close, the sun's path up to the horizon.\n"
                        "Flatter Waves: a calm mirror far away, sharper up close.\n"
-                       "Heavier.",
+                       "Heavier. Not with ReSTIR PT.",
             .labels = {"Off", "From Waves", "Flatter Waves"},
             .is_enabled = [sliders, aa] {
               return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f

@@ -2714,8 +2714,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {
     twattila::object_motion::SetFetchVertices(fetch_soldier_vertices_row != 0.f);
-    aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
-                                       twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY);
+    // Under water in the shared paths NVIDIA's alone: its share of the guide is taken out again for what the water mirrors (dlaa_helper/rr_psr.hlsl).
+    aa_settings.water_guide = rt_settings.reflections_unified
+                                  ? twattila::anti_aliasing::WATER_GUIDE_NVIDIA
+                                  : std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)), twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY);
     aa_settings.color_before_transparency = color_before_row != 0.f;
     // The water is Ray Reconstruction's surface, with what shows through it, with and without its own rays.
     aa_settings.late_guides = true;
@@ -3552,11 +3554,11 @@ void ConfigureAddon() {
         .binding = &rt_sliders.reflection_fog,
         .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
         .default_value = 1.f,
-        .label = "Fog in Reflections",
+        .label = "Fog on Reflected and Bounced Light",
         .section = twattila::feature_settings::AA_SECTION,
-        .tooltip = "The game's haze also lies over what water and armour reflect.",
+        .tooltip = "The game's haze also lies over what water and armour reflect and over light that bounces.",
         .labels = {"Off", "On"},
-        .is_enabled = [] { return rt_sliders.reflections != 0.f && twattila::feature_settings::Upscaling(aa_sliders); },
+        .is_enabled = [] { return (rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders); },
     });
   }
   // Path-Traced Reflection Occlusion (on, ATN 2026-11-16 "if it is more correct, add it as on default but an extra slider"):
@@ -4217,6 +4219,9 @@ void ConfigureAddon() {
                    "NVIDIA: stronger reflections at flat angles, the ground under clear water counted in. Constant: as strong at every angle.\n"
                    "Faded: NVIDIA on still water, Constant on moving water. Water Only: NVIDIA without the ground under the water.",
         .labels = {"NVIDIA", "Constant", "Faded", "Water Only"},
+        .is_visible = [] {
+          return twattila::feature_settings::Reconstructing(aa_sliders) && !twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, 1.f).reflections_unified;
+        },
     });
     rr_inputs.push_back(new renodx::utils::settings::Setting{
         .key = "RayReconstructionBeforeParticles",
