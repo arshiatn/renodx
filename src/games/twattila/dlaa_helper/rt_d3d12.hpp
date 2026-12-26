@@ -23759,7 +23759,7 @@ class RtScene12 {
         PtlasInstance& written = ptlas_written_[at];
         const PtlasInstance& want = ptlas_wanted_[at];
         const bool active = want.stamp == stamp;
-        // The units' BLAS and the cluster BLASes (places from MAX_INSTANCES) are rebuilt each request at the same address,
+        // The units' BLAS and the cluster BLASes (places from MAX_INSTANCES) are rebuilt each request, the first at the same address,
         // and an instance keeps the bounds its last write saw (nvapi.h:21289, :21323, :21334: per-instance bounds that must
         // cover the assigned BLAS): theirs are written once every request (without it the 4K harness's compact draws were
         // missing from the PTLAS). So every request with units or clusters builds the PTLAS (P2 measures that cost).
