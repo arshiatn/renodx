@@ -238,7 +238,7 @@ void Small(const std::filesystem::path& folder) {
   WritePack(folder / "shop/on.pack", 3, {{"battleterrain\\vegetation\\one.rigid_model_v2", MakeModel({trunk}, "vegetation\\tex\\card_diffuse.dds", one)}});
   const auto index_of = [&] {
     size_t off = 0;
-    const auto paths = trees::Packs::Find(folder / "game", &off);
+    const auto paths = trees::Packs::Find(folder / "game/used_mods.txt", &off);
     return trees::Index(paths, [] { return false; }, off);
   };
   const auto picture = trees::Picture::Parse(card);
@@ -273,8 +273,27 @@ void Small(const std::filesystem::path& folder) {
               && index.packs.Search("vegetation\\tex\\leaf_sp_diffuse.dds", index.files[of_off[0].file].entry.pack) != nullptr,
           "the game's tree does not take a leaf of the mod that is off, the mod's own does");
   }
-  std::ofstream(folder / "game/used_mods.txt") << "add_working_directory \"" << (folder / "shop").generic_string() << "\";\nmod \"on.pack\";\n";
+  Check(trees::Packs::List(folder / "game", folder) == folder / "game/used_mods.txt"
+            && trees::Packs::List(folder / "game/attila64", folder / "game") == folder / "game/used_mods_64.txt",
+        "the game's folder and mod list, with the exe in it and with the exe in a folder below it");
+  // A second mod behind the first in the list has another tree one: the first in the list wins. Both paint one picture, and a movie pack in
+  // data paints it over both: the game takes the movie's.
+  WritePack(folder / "shop/second.pack", 3,
+            {{"battleterrain\\vegetation\\one.rigid_model_v2", MakeModel({leaves}, "vegetation\\tex\\card_diffuse.dds", one)},
+             {"vegetation\\tex\\repaint_diffuse.dds", MakePicture(64, 64, 6)},
+             {"vegetation\\tex\\painted_twice_diffuse.dds", MakePicture(64, 64, 7)}});
+  WritePack(folder / "shop/third.pack", 3, {{"vegetation\\tex\\painted_twice_diffuse.dds", MakePicture(64, 64, 8)}});
+  WritePack(folder / "game/data/film.pack", 4, {{"vegetation\\tex\\repaint_diffuse.dds", MakePicture(64, 64, 9)}});
+  std::ofstream(folder / "game/used_mods.txt") << "add_working_directory \"" << (folder / "shop").generic_string()
+                                               << "\";\nmod \"on.pack\";\nmod \"second.pack\";\nmod \"third.pack\";\n";
   const trees::Index index = index_of();
+  const auto winner = [&](const std::string& path, std::string_view asked_by) {
+    const size_t pack = std::ranges::find_if(index.packs.packs, [&](const auto& one_pack) { return one_pack.path.filename() == asked_by; }) - index.packs.packs.begin();
+    const auto* entry = index.packs.Search(path, pack);
+    return entry == nullptr ? std::string() : index.packs.packs[entry->pack].path.filename().string();
+  };
+  Check(winner("vegetation\\tex\\painted_twice_diffuse.dds", "third.pack") == "second.pack", "of two mods with one picture the first in the list wins, also for the other's own tree");
+  Check(winner("vegetation\\tex\\repaint_diffuse.dds", "second.pack") == "film.pack", "a movie pack's picture stands over a mod's");
   const auto read = [&](uint32_t file) {
     const auto bytes = index.packs.ReadFile(index.files[file].entry);
     return trees::ReadTree(bytes, trees::ReadModel(bytes));
