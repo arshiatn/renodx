@@ -115,8 +115,8 @@
 - Fixed: a Windows library that another mod puts beside the game (version.dll, dbghelp.dll) is no longer loaded into our
   helper program. (Not run in game.)
 - Fixed: changing from DLSS Frame Generation to AMD's or Intel's gives its video memory back too (about 440 MB). (Not run in game.)
-- Improved: DLSS Frame Generation needs less video memory (about 75 MB at 4K, calculated): it reads our motion and interface
-  layer directly instead of a copy. (Not run in game.)
+- Improved: DLSS Frame Generation needs less video memory: it reads our motion vectors and interface layer directly instead of a
+  copy. About 75 MB less at 4K, about 8 MB with 16-bit motion vectors (calculated). (Not run in game.)
 - Fixed: PC latency tools (FrameView, the NVIDIA overlay) showed about one frame too much latency while frame generation was
   off. The number is lower now, but nothing got faster: the game feels the same. Compare only numbers from the same version.
 - **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS

@@ -638,16 +638,16 @@ class FrameGeneration12 {
       const sl::Extent render = {.top = 0, .left = 0, .width = shared->width, .height = shared->height};
       // What this helper writes: eValidUntilPresent, no copy (the wait above). What the add-on writes: eOnlyValidNow, Streamline
       // copies the whole texture in this list (resourceTaggingForFrame.cpp:154-206), because the copy queue signals the add-on's
-      // next value before the Present, and the add-on then writes the next frame's; the motion too where Record gave back
-      // the add-on's own [NV: ProgrammingGuideDLSS_G.md 5.2 :274-279].
+      // next value before the Present, and the add-on then writes the next frame's; the motion too where Record gives back
+      // the add-on's own (16-bit motion) [NV: ProgrammingGuideDLSS_G.md 5.2 :274-279].
       // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_COPIES lets Streamline copy all of them, as before.
 #if defined(CONTROL_FG_COPIES)
       constexpr sl::ResourceLifecycle OWN_LIFE = sl::ResourceLifecycle::eOnlyValidNow;
 #else
       constexpr sl::ResourceLifecycle OWN_LIFE = sl::ResourceLifecycle::eValidUntilPresent;
 #endif
-      const sl::ResourceLifecycle motion_life =
-          (motion.native == (own_motion ? own_motion_.Get() : motion_.Get()) ? sl::ResourceLifecycle::eOnlyValidNow : OWN_LIFE);
+      const bool addons_motion = motion.native == (own_motion ? own_motion_.Get() : motion_.Get());
+      const sl::ResourceLifecycle motion_life = (addons_motion ? sl::ResourceLifecycle::eOnlyValidNow : OWN_LIFE);
       std::array<sl::ResourceTag, 5> tags = {
           sl::ResourceTag(&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow, &render),
           sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, motion_life, &render),
@@ -668,8 +668,8 @@ class FrameGeneration12 {
       }
       Report(set_tags_(*token, VIEWPORT, tags.data(), tag_count, slot.list.Get()), "its inputs");
       tagged_ = true;
-      LogOrder(" tags={}:motion{}:ui{}", tag_count, (motion_life == sl::ResourceLifecycle::eOnlyValidNow ? "-copied" : ""),
-               (ui && OWN_LIFE == sl::ResourceLifecycle::eOnlyValidNow ? "-copied" : ""));
+      constexpr const char* OWN_WORD = (OWN_LIFE == sl::ResourceLifecycle::eOnlyValidNow ? "-copied" : "");
+      LogOrder(" tags={}:motion{}:ui{}", tag_count, (addons_motion ? "-shared" : OWN_WORD), OWN_WORD);
     } else if (tagged_ && token != nullptr) {
       TagNothing(*token);
     }
@@ -837,7 +837,7 @@ class FrameGeneration12 {
 
   // Test switch RENODX_TW_TEST_FG_ORDER=1 (tw_fg_order): a log line for each of Present's presents, with what was done since the
   // last line, in order: read=<the fence's value of the state> (none, failed), wait=<value> (the copy queue), cpu-wait=<value>,
-  // tags=<count>:motion:ui (-copied: by Streamline), no-tags, execute, signal, present=<1: it generates>; and, with
+  // tags=<count>:motion:ui (-shared: the add-on's, copied by Streamline; -copied: ours, copied), no-tags, execute, signal, present=<1: it generates>; and, with
   // RENODX_TW_D3D12_DEBUG, its device's errors and warnings.
   inline static const bool TEST_ORDER = internal::SwitchOn(L"RENODX_TW_TEST_FG_ORDER");
   template <typename... Values>

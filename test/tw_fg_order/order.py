@@ -9,7 +9,7 @@ Rules, between two presents:
     turned off, before the off present), and never falls while it generates; there is none after a present that did not generate.
  R3 read, wait, execute, signal, present, in this order.
  R4 the first present without inputs after one with inputs says so once (null tags), the next ones no more.
- R5 the motion and the UI layer are not copied."""
+ R5 what the helper writes is not copied: the UI layer, and the motion unless it is the add-on's own texture (16-bit: "-shared")."""
 import re
 import sys
 
@@ -17,7 +17,7 @@ LINE = re.compile(r'Test: FG order, frame (\d+), inputs ([01]):(.*)')
 
 
 def judge(text):
-    faults, counts = [], {'presents': 0, 'generating': 0, 'waits': 0, 'cpu waits': 0, 'reads': 0, 'no fence': 0, 'failed reads': 0, 'null tags': 0, 'values': set()}
+    faults, counts = [], {'presents': 0, 'generating': 0, 'waits': 0, 'cpu waits': 0, 'reads': 0, 'no fence': 0, 'failed reads': 0, 'null tags': 0, 'shared motions': 0, 'values': set()}
     generated, tagged, last_wait = False, False, -1
     reads, value, waited, done, nulls, tagged_before = 0, None, False, [], 0, False
     for frame, inputs, rest in LINE.findall(text):
@@ -52,6 +52,7 @@ def judge(text):
             elif name == 'tags':
                 if 'copied' in word:
                     fault('R5 Streamline copies an input of ours')
+                counts['shared motions'] += 'motion-shared' in word
                 tagged = True
             elif name == 'no-tags':
                 nulls += 1
@@ -109,7 +110,8 @@ def self_test():
             ('null tags twice', right + line(7, 0, 'no-tags execute signal present=0'), 'R4'),
             ('off without the wait', first + line(3, 1, second) + line(4, 1, third) + resized.replace(' cpu-wait=9', ''), 'R2'),
             ('the signal behind the present', first + line(3, 1, 'read=7 wait=7 tags=4:motion:ui execute present=1'), 'R3'),
-            ('copies', right.replace('motion', 'motion-copied'), 'R5')]
+            ('right, the motion is the add-on\'s', right.replace('motion', 'motion-shared'), None),
+            ('the motion copied', right.replace('motion', 'motion-copied'), 'R5'), ('the UI layer copied', right.replace(':ui', ':ui-copied'), 'R5')]
     wrong = 0
     for name, text, rule in logs:
         faults, _ = judge(text)
