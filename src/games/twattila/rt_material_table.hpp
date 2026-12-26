@@ -146,7 +146,8 @@ class Surfaces {
   // the helper has not told this scene's budget yet (HitTexturePages ForgetBudget).
   // [OURS OP-458: RTX Remix has 4096 always (a setting) and does not count its levels (rtx_terrain_baker.h:131-144); with their depths they take 3,584 MiB,
   // its whole texture budget for a card of 8 GiB is 1,024 MiB (rtx_texture_manager.cpp:1589-1665). Her 4096 needs a budget of 4,090 MiB with
-  // the game's own blocks (a card of 16 GiB at the least), 6,278 MiB where the textures cross decoded (more than 24 GiB).]
+  // the game's own blocks (a card of 16 GiB at the least), 6,144 MiB where the textures cross
+  // decoded: what a card of 24 GiB may have at the most, which leaves them 2,560 of a median frame's 2,694.]
   uint32_t GroundSize() {
     const uint64_t budget = hit_textures::pages.Memory().first;
     const auto* shared = dlaa_bridge::bridge.shared;
@@ -157,7 +158,7 @@ class Surfaces {
       return 0;
     }
     constexpr uint64_t MIB = 1ull << 20;
-    const uint64_t textures = (hit_textures::pages.Route() == hit_textures::ROUTE_DECODED ? 2694 : 506) * MIB;
+    const uint64_t textures = (hit_textures::pages.Route() == hit_textures::ROUTE_DECODED ? 2560 : 506) * MIB;
     const auto fits = [&](uint32_t size) { return dlaa_bridge::GroundLevelBytes(size) + textures <= budget; };
     const uint32_t largest = (fits(4096) ? 4096u : (fits(2048) ? 2048u : dlaa_bridge::RT_GROUND_LEAST_SIZE));
     if (largest < ground_size_) {

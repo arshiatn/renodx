@@ -15933,8 +15933,10 @@ class RtScene12 {
       }
     } else if (wanted && !asked_back && !materials_wait_.Waits() && room.card && !placed_growing_.valid() && !LastSceneLeaving()
                && (last_scene_failures_ == 0 || static_cast<int32_t>(last_scene_again_frame_ - frame) <= 0)
-               && room.bytes >= LastSceneBytes() + VIDEO_ROOM_KEPT) {
+               && room.bytes >= LastSceneBytes() + VIDEO_ROOM_KEPT + (paths_room_ != 0 ? paths_room_ + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {
       // Not while a placed room is on its way: begun with one top level it would land beside two. Nor while the hits' materials wait for room.
+      // While ReSTIR PT's room is to come (the last trace's number) what the materials grow by asks for that and 896 MB (MaterialsGrow): this
+      // begins with 384 MB more, OP-276's two limits, or it comes and goes with each of their heaps.
       last_scene_unwanted_ = false;
       last_scene_making_ = std::async(std::launch::async, [this, capacity = placed_capacity_, bytes = scene_sets_[scene_turn_].tlas->GetDesc().Width]() -> std::unique_ptr<SceneSet> {
         auto made = std::make_unique<SceneSet>();
@@ -20163,7 +20165,7 @@ class RtScene12 {
       }
     }
 #endif
-    hit_textures_.SetRoomKept(paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : 0u);
+    hit_textures_.SetRoomKept(paths_room_, (paths_room_ != 0 ? VIDEO_ROOM_KEPT : 0u));
     // The ground's levels before the textures' budget: the game's memory that this request names has them already (the add-on asks for it
     // behind their draws), so the budget must count them as paid from the same request on. A budget that misses them once is half their size
     // too low, and the add-on then makes them smaller for the whole scene (rt_material_table.hpp GroundSize).
@@ -24396,11 +24398,11 @@ class RtScene12 {
       }
 #endif
       if (asks && !MaterialsGrow(heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES))) {
-        // Last frame's scene is optional itself: it goes with the next trace, and what it holds counts as free until the card's number has it,
+        // Last frame's scene is optional itself, made or on its way: it goes with the next trace, and counts as free until the card's number has it,
         // else the materials would go for good because of it [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:122-141, :246-256: what is on its
         // way out counts first].
         last_scene_asked_back_frame_ = frame;
-        no_material_room = no_material_room || !(scene_sets_[1].tlas || LastSceneLeaving())
+        no_material_room = no_material_room || !(scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLeaving())
                            || !MaterialsGrow(heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES), LastSceneBytes());
       }
     }

@@ -1077,7 +1077,8 @@ struct Taken {
   uint64_t helper = 0;  // without them
   uint64_t programs = 1400;
   uint64_t windows = 0;  // what Windows lets the helper use, 0: the whole card
-  uint64_t kept = 0;     // what has to stay free of the textures (SetRoomKept): ReSTIR PT's memory to come, and 896
+  uint64_t kept = 0;     // what has to stay free of the textures (SetRoomKept): ReSTIR PT's memory to come,
+  uint64_t beside = 0;   // and what stays free until it has come
 };
 constexpr std::array<Taken, 9> TAKEN = {{{.card = 12288, .game = 4200, .shared = 2105, .helper = 2200},
                                          {.card = 12288, .game = 4500, .shared = 1220, .helper = 1800},
@@ -1086,8 +1087,8 @@ constexpr std::array<Taken, 9> TAKEN = {{{.card = 12288, .game = 4200, .shared =
                                          {.card = 16384, .game = 6799, .shared = 2105, .helper = 5461},
                                          {.card = 32768, .game = 13000, .shared = 2105, .helper = 5600},
                                          {.card = 12288, .game = 4200, .shared = 2105, .helper = 2200, .windows = 5000},
-                                         {.card = 12288, .game = 4200, .shared = 2105, .helper = 2200, .kept = 455 + 896},
-                                         {.card = 8192, .game = 3000, .shared = 910, .helper = 1500, .kept = 809 + 896}}};  // more than is free
+                                         {.card = 12288, .game = 4200, .shared = 2105, .helper = 2200, .kept = 455, .beside = 896},
+                                         {.card = 8192, .game = 3000, .shared = 910, .helper = 1500, .kept = 809, .beside = 896}}};  // more than is free
 using Fault = twattila::dlaa_helper::HitTextureFault;
 enum class CardSays : uint32_t { NEVER, EVERY_LIST, ONCE_A_SECOND };
 struct BudgetFault {
@@ -1118,7 +1119,7 @@ std::string BudgetRow(uint32_t number, uint32_t process, bool trace) {
     return (taken.card * MIB) - std::min(taken.card * MIB, all);
   };
   world.manager->SetSharedBytes(taken.shared * MIB);
-  world.manager->SetRoomKept(taken.kept * MIB);
+  world.manager->SetRoomKept(taken.kept * MIB, taken.beside * MIB);
   uint32_t asked = 0;
   const auto card_free = [&] {
     ++asked;
@@ -1150,8 +1151,9 @@ std::string BudgetRow(uint32_t number, uint32_t process, bool trace) {
   const uint64_t free = std::min(on_card, windows - std::min(windows, world.card.others + world.card.heap_bytes - in_chunks));
   // Never below what is there without the policy: the buffers, the pages and the opacity source whole, one raise and one cut of it.
   const uint64_t floor = manager.fixed_bytes_ + ((1408 + 1408 + 384) * KIB);
-  const uint64_t expected = std::max(std::clamp((free - std::min(free, taken.kept * MIB) + manager.Used()) / 2, 32 * MIB, limit), floor);
-  const bool as_expected = manager.BudgetBytes() == expected && manager.ShortWith(0) == (seen > card / 5 * 4)
+  const auto expected_beside = [&](uint64_t kept) { return std::max(std::clamp((free - std::min(free, kept * MIB) + manager.Used()) / 2, 32 * MIB, limit), floor); };
+  const uint64_t expected = expected_beside(taken.kept + taken.beside);
+  const bool as_expected = manager.BudgetBytes() == expected && manager.lasting_budget_ == expected_beside(taken.kept) && manager.ShortWith(0) == (seen > card / 5 * 4)
                            && (row.says != CardSays::ONCE_A_SECOND || (asked != 0 && asked <= 1 + seconds));
   if (trace) {
     std::printf("  card %llu MiB, really free %llu, in our chunks %llu: budget %llu KiB, expected %llu; short: %d; asked %u times in %llu s\n", taken.card, really_free() / MIB, in_chunks / MIB,

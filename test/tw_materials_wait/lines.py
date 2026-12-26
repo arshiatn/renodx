@@ -32,10 +32,11 @@ def in_order(text, *parts):
 
 TRACE_MASK = "~(twattila::dlaa_bridge::RT_DI_UNIFIED | twattila::dlaa_bridge::RT_DI_UNIFIED_EXPECTED)"
 EXPECTED = "(di_flags & dlaa_bridge::RT_DI_UNIFIED_EXPECTED) != 0"
-ROOM_KEPT = "hit_textures_.SetRoomKept(paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : 0u);"
+ROOM_KEPT = "hit_textures_.SetRoomKept(paths_room_, (paths_room_ != 0 ? VIDEO_ROOM_KEPT : 0u));"
 TORCHES_NRD = "\n            || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {"
 TORCHES = "          paths_room_ += TorchBytesToCome(shared, version);\n"
-LEAVING = "|| !(scene_sets_[1].tlas || LastSceneLeaving())"
+LEAVING = "|| !(scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLeaving())"
+COMES_BACK = "+ (paths_room_ != 0 ? paths_room_ + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && room < FirstMaterialBytes() + VIDEO_ROOM_KEPT) {"
 # What, the file, whether it holds, the fault: a line and what stands there instead.
 CHECKS = (
@@ -64,7 +65,7 @@ CHECKS = (
      (" && !dlaa_bridge::RefusesHitMaterials(), &fresh)", ", &fresh)")),
     ("the ground's levels and the textures get the budget that leaves ReSTIR PT its room", SCENE,
      lambda text: in_order(text.partition("    paths_room_ = 0;\n")[2], "paths_room_ = PtBytesToCome(", ROOM_KEPT, "hit_materials_.OpenGround(", "ReadHitTextures(list"),
-     (ROOM_KEPT, "hit_textures_.SetRoomKept(0u);")),
+     (ROOM_KEPT, "hit_textures_.SetRoomKept(0u, 0u);")),
     ("NRD's for the torches and the paths is in that room, the torches' own ask too", SCENE,
      lambda text: in_order(text, "paths_room_ = PtBytesToCome(", TORCHES_NRD, "          paths_room_ += PairBytesToCome();", ROOM_KEPT), (TORCHES_NRD, ") {")),
     ("the torches' memory is in that room, the whole mode's from the first trace on", SCENE,
@@ -82,6 +83,9 @@ CHECKS = (
      ("asks = heaps != 0 || (tiles != 0 && paths_room_ != 0);", "asks = heaps != 0;")),
     ("last frame's scene goes before they do, and counts as free while it leaves", SCENE,
      lambda text: in_order(text.partition("const bool asks = ")[2], "last_scene_asked_back_frame_ = frame;", LEAVING, "LastSceneBytes());"), (LEAVING, "|| !false")),
+    ("a scene on its way counts as well", SCENE, lambda text: LEAVING in text, (LEAVING, LEAVING.replace("last_scene_making_.valid() || ", ""))),
+    ("last frame's scene comes back only beside ReSTIR PT's room", SCENE,
+     lambda text: COMES_BACK in body(text, "  [[nodiscard]] bool DecideLastScene("), (COMES_BACK, ") {")),
     ("the first ones are asked for with the ground's levels", SCENE,
      lambda text: "+ (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST));" in body(text, "  [[nodiscard]] uint64_t FirstMaterialBytes() const {"),
      (" + (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST));", ";")),
