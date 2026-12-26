@@ -508,10 +508,13 @@ inline void RunLevelRule() {
   } else {
     return;  // no level, the newest table's, or a later build's
   }
-  // A row that joined since: the slot's section holds it only if somebody wrote it there (every save writes every row).
+  // A row that joined since: the slot's section holds it only if somebody wrote it there (every save writes every row). One that stood
+  // before it joined is in every section: untouched while it is at its default.
   const bool new_rows_untouched = own == nullptr || std::ranges::all_of(newest.rows, [own](const LevelRow& row) {
     float saved = 0.f;
-    return std::ranges::find(own->rows, row.key, &LevelRow::key) != own->rows.end()
+    const Setting* setting = renodx::utils::settings::FindSetting(std::string(row.key));
+    return setting == nullptr || std::ranges::find(own->rows, row.key, &LevelRow::key) != own->rows.end()
+           || (row.stood && setting->IsUsingDefault())
            || !reshade::get_config_value(nullptr, renodx::utils::settings::GetCurrentPresetName().c_str(), std::string(row.key).c_str(), saved);
   });
   if (own != nullptr && own != &newest && new_rows_untouched) {

@@ -109,6 +109,7 @@ enum QualityLevel : int { LEVEL_NONE, LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL
 struct LevelRow {
   std::string_view key;
   std::array<float, 4> values;  // Low, Medium, High, Ultra
+  bool stood = false;  // the row is older than the table it joined: every saved slot names it
 };
 struct LevelTable {
   int number;

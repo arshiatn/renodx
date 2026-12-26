@@ -606,6 +606,29 @@ static bool SavedLevels() {
     const auto game = new_start();
     EXPECT(level(*game) == (std::pair<int, int>{LEVEL_LOW, 1}) && game->Value(JOINED) == 0.f && game->Value(BOUNCES) == 1.f);
   }
+  // The same row, had it stood before it joined: every saved slot names it. At its default the level follows, moved by hand it stays.
+  std::vector<page::LevelRow> with_stood = NEWER;
+  with_stood.back().stood = true;
+  const std::vector<page::LevelTable> stood_build = {page::LevelTable{.number = 2, .rows = with_stood}, new_build.back()};
+  for (const bool by_hand : {false, true}) {
+    old_start(low);
+    config[{SLOT_1, JOINED}] = (by_hand ? "1" : "0");
+    page::LEVEL_TABLES = stood_build;
+    const Game game(NVIDIA);
+    page::RunLevelRule();
+    EXPECT(level(game) == (std::pair<int, int>{LEVEL_LOW, by_hand ? 1 : 2}) && game.Value(JOINED) == 1.f);
+    EXPECT(game.Value(BOUNCES) == (by_hand ? 1.f : 2.f) && game.Shown() == (by_hand ? "Custom" : "Low"));
+  }
+  // RT/PT saved before there were levels: High, with the row.
+  old_start(rt_pt);
+  no_key();
+  config[{SLOT_1, JOINED}] = "0";
+  {
+    page::LEVEL_TABLES = stood_build;
+    const Game game(NVIDIA);
+    page::RunLevelRule();
+    EXPECT(level(game) == (std::pair<int, int>{LEVEL_HIGH, 2}) && game.Value(JOINED) == 1.f && game.Shown() == "High");
+  }
   // An older number whose rows fit the newest table: only the number.
   old_start(rt_pt);
   config[{SLOT_1, JOINED}] = "1";
