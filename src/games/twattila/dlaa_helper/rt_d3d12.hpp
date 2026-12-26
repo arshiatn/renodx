@@ -162,6 +162,7 @@
 #include "rt_place.h"             // dxc -Fh (build.ps1)
 #include "rt_place_materials.h"   // dxc -Fh (build.ps1)
 #include "rt_material_twins.h"    // build.ps1 DxcMaterials' pairs
+#include "rt_no_smoke_twins.h"    // build.ps1 DxcSmoke's pairs
 #include "rt_material_draws.h"    // dxc -Fh (build.ps1)
 #include "rt_kept_boxes.h"        // dxc -Fh (build.ps1)
 #include "rt_smoke_boxes.h"       // dxc -Fh (build.ps1)
@@ -2202,6 +2203,7 @@ class RtScene12 {
       neeat_twins_.clear();
 #endif
       material_twins_.clear();
+      smokeless_twins_.clear();
       if (dxr12_reported) {
         make_ahead();  // the DXR 1.1 builds of all of them
       }
@@ -9590,8 +9592,40 @@ class RtScene12 {
           return own;
 #endif
         };
-        // And reads what it hits as this frame's scene has it.
-        const auto hits_build = [&](ID3D12PipelineState* own) { return WithMaterials(torches_build(own)); };
+        // And reads what it hits as this frame's scene has it; and where no ray of this request meets smoke, without the smoke's code [NV: RTXPT
+        // 303b408 Rtxpt/AdvancedSample.cpp:45-62: a feature's macros in the variants that read them alone]. That twin gives the same
+        // picture, so no request waits for it: the build with that code runs until a worker has made it, at its first need [NV: RTXPT
+        // SampleCommon/PTPipelineBaker.cpp:725-740 makes its variants on threads, TakePipelines].
+        const auto hits_build = [&](ID3D12PipelineState* own) -> ID3D12PipelineState* {
+          ID3D12PipelineState* const build = WithMaterials(torches_build(own));
+          const auto found = smokeless_twins_.find(build);
+          if (smoke_store != 0 || found == smokeless_twins_.end()) return build;
+          HitTwin& twin = found->second;
+          if (!std::exchange(twin.asked, true)) {
+            twin.making = std::async(std::launch::async, [this, code = twin.code] {
+              ComPtr<ID3D12PipelineState> made;
+              // On one compiler thread: at the lowest priority, for the game draws beside it.
+              OnCompilerThreads(1, [&](size_t) {
+                const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code.data(), .BytecodeLength = code.size()}};
+                device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(made.GetAddressOf()));
+              });
+              return made;
+            });
+          }
+          if (twin.making.valid()) {
+            if (!Lockstep() && twin.making.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return build;
+            twin.state = twin.making.get();
+#if defined(RENODX_RECORDER)
+            if (twin.state) {
+              KeepCode(twin.state.Get(), twin.code.data(), twin.code.size());
+            }
+#endif
+            // No picture shows which of the two ran: the log says it.
+            slow_report_ += std::format("{}[TW ray tracing] No smoke on the rays: a build without its code ({} bytes) {} frame {}.", (slow_report_.empty() ? "" : "\n"),
+                                        twin.code.size(), (twin.state ? "runs from" : "could not be made, the one with it stays, at"), frame);
+          }
+          return twin.state ? twin.state.Get() : build;
+        };
         // Their soft shadows under Ray Reconstruction: the lights' radius (rt_path.hlsli ReuseTexel's rays to their disk).
         // SHaRC's passes take it with every denoiser (rt_path.hlsli HitTorchLight), and real torches (kind bit RT_LIGHT_REAL; a frame's have
         // one form) and NEE-AT's in every pass: they are spheres [NV: RTXPT PolymorphicLight.hlsli:107].
@@ -12475,6 +12509,11 @@ class RtScene12 {
     unified_stop_ = true;
     if (unified_set_.making.valid()) {
       unified_set_.making.wait();
+    }
+    for (const auto& [build, twin] : smokeless_twins_) {
+      if (twin.making.valid()) {
+        twin.making.wait();
+      }
     }
 #if defined(RENODX_UNIFIED_PT_MODULE)
     for (PipelineSet* set : {&pt_set_, &pt_material_set_, &water_set_, &water_material_set_}) {
@@ -27254,8 +27293,8 @@ class RtScene12 {
   }
 
   // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
-  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, neeat_twins_ and material_twins_ for a
-  // build that has a twin and slow_report_ for a caller without `result`: none of the worker's); the RECORDER build keeps its DXIL. `result`
+  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, neeat_twins_, material_twins_ and
+  // smokeless_twins_ for a build that has a twin and slow_report_ for a caller without `result`: none of the worker's); the RECORDER build keeps its DXIL. `result`
   // (optional): CreateComputePipelineState's HRESULT, for a caller that names it.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
@@ -27267,6 +27306,9 @@ class RtScene12 {
 #endif
       if (const auto twin = TwinOf(MATERIAL_TWINS, code); !twin.empty()) {
         material_twins_.insert_or_assign(state->Get(), HitTwin{.code = twin});
+      }
+      if (const auto twin = TwinOf(NO_SMOKE_TWINS, code); !twin.empty()) {
+        smokeless_twins_.insert_or_assign(state->Get(), HitTwin{.code = twin});
       }
     };
 #if defined(RENODX_RECORDER)
@@ -30726,8 +30768,11 @@ class RtScene12 {
   struct HitTwin {
     std::span<const unsigned char> code;
     ComPtr<ID3D12PipelineState> state;  // made at the first need
+    bool asked = false;                 // smokeless_twins_': a worker makes it
+    std::future<ComPtr<ID3D12PipelineState>> making;
   };
   std::unordered_map<ID3D12PipelineState*, HitTwin> material_twins_;  // WithMaterials
+  std::unordered_map<ID3D12PipelineState*, HitTwin> smokeless_twins_;  // Paths' hits_build
   bool material_hits_said_ = false;
   bool material_ser_said_ = false;
   bool hit_materials_refused_ = false;

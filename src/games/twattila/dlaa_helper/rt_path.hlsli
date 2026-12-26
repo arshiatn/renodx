@@ -2874,11 +2874,18 @@ void StoreReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<ReservoirDa
 #if defined(SMOKE_LIT)
 // Whether the smoke's light is read without RTX Remix's random move (rt_smoke_lit.hlsli SmokeShares): Validate's test would take it for a change.
 static bool smoke_still = false;
+// Whether this frame's boxes hold smoke cards. NO_SMOKE_CARDS: never, known when it is compiled, so all of the smoke's code goes and
+// nothing else: SMOKE_LIT stays, which also says what a reservoir's light holds (the fog of its way), and frames with and without smoke share these.
+#if defined(NO_SMOKE_CARDS)
+#define SMOKE_CARDS_THERE false
+#else
+#define SMOKE_CARDS_THERE ((smoke_store & SMOKE_STORE_BOXES) != 0u)
+#endif
 // What the smoke on a ray's way lets through, its own light toward the ray's start added to `smoke_light`; no flames: the reservoirs' rough
 // reflections show none (ReflectPixel), the Light Bounce neither. The ray a thousandth longer than its hit [NV: RTX Remix a437ee8
 // integrator_indirect.slangh:260, resolve.slangh:916], the viewer the camera unfolded behind its start (Remix's virtualCamera).
 float SmokeOnWay(float3 origin, float3 direction, float range, inout float3 smoke_light) {
-  if ((smoke_store & SMOKE_STORE_BOXES) == 0u) return 1.f;
+  if (!SMOKE_CARDS_THERE) return 1.f;
   return SmokeAlong(origin, direction, range * 1.001f, origin - direction * distance(origin, Camera()), smoke_light);
 }
 // `light_there` as it reaches `origin` through that smoke.
@@ -5152,7 +5159,7 @@ void ReflectPixel(uint2 id) {
       float3 smoke_light = 0.f;
 #if defined(SMOKE_LIT)
       float smoke = 1.f;
-      if ((smoke_store & SMOKE_STORE_BOXES) != 0u) {
+      if (SMOKE_CARDS_THERE) {
         // A flame shows as a picture in a smooth surface, in a rough one as its torch's highlight alone [NV: Quake II RTX f2526e9
         // indirect_lighting.rgen:114-117, :243, the threshold 0.18 of global_ubo.h:77; its real mirrors, reflect_refract.rgen:516: whole].
         // Left out: her other half, a lamp's own highlight x (1 - this) (direct_lighting.rgen, path_tracer_rgen.h:823-827): the game's lamps draw

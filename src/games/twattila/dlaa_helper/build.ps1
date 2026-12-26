@@ -89,14 +89,22 @@ function Twin($arguments, $ending) {
   $arguments[[Array]::IndexOf($arguments, '-Vn') + 1] += $ending.ToUpper()
   $arguments
 }
+# A build of the paths or the reflections, whose first ray may meet the smoke, and _no_smoke: the same without the smoke's code (rt_path.hlsli
+# NO_SMOKE_CARDS), for the requests whose rays meet none (rt_d3d12.hpp Paths' hits_build). The tests' own builds have no such twin.
+function DxcSmoke {
+  Dxc @args
+  if ($args[-1] -notlike '*\rt_path.cs_6_5.hlsl' -or $args -contains 'PATH_PROBE' -or $args -contains 'REUSE_TESTS') { return }
+  $twin = Twin @($args) '_no_smoke'
+  Dxc -D NO_SMOKE_CARDS @twin
+}
 # A build whose paths' hits have a surface, and _materials: the hits read the game's own textures and constants (RT_HIT_MATERIALS: rt_material_hits.hlsli;
 # rt_d3d12.hpp WithMaterials runs it while the scene has them).
 $material_twins = [Collections.Generic.List[string]]::new()
 function DxcMaterials {
-  Dxc @args
+  DxcSmoke @args
   # Shader model 6.6 at least: dxc's 6.5 form loses the non-uniform mark of a texture read in a loop (the blends' layers).
   $twin = (Twin @($args) '_materials') -replace '^cs_6_5$', 'cs_6_6'
-  Dxc -D RT_HIT_MATERIALS @twin
+  DxcSmoke -D RT_HIT_MATERIALS @twin
   $material_twins.Add([IO.Path]::GetFileName($twin[[Array]::IndexOf($twin, '-Fh') + 1]))
 }
 function DxcHits {
@@ -839,19 +847,20 @@ public static class ShaderHeaders {
     }
   }
   [IO.File]::WriteAllText("$out\kernels.cpp", -join $source)
-  # The twins' pairs for rt_d3d12.hpp (neeat_twins_, material_twins_, pt_material_set_), by the build without (beside the headers it includes:
-  # the ones that only declare).
+  # The twins' pairs for rt_d3d12.hpp (neeat_twins_, material_twins_, pt_material_set_, smokeless_twins_), by the build without (beside the
+  # headers it includes: the ones that only declare).
   function WriteTwins($file, $what, $ending, $lists) {
     $all = @($lists.Values | ForEach-Object { $_ })
-    [IO.File]::WriteAllText("$out\kernels\$file", "// Made by build.ps1: each build that lights a hit, and its twin whose hits $what.`n#include <span>`n#include <utility>`n" +
+    [IO.File]::WriteAllText("$out\kernels\$file", "// Made by build.ps1: each build that lights a hit, and its twin $what.`n#include <span>`n#include <utility>`n" +
       -join ($all | ForEach-Object { "#include `"$($_ -replace "$ending\.h$", '.h')`"`n#include `"$_`"`n" }) + "namespace twattila::dlaa_helper {`n" +
       -join ($lists.Keys | ForEach-Object {
         "inline const std::pair<std::span<const unsigned char>, std::span<const unsigned char>> $_[] = {`n" +
         -join ($lists[$_] | ForEach-Object { $name = $kernels[$_]; "    {$($name -replace "$ending$", ''), $name},`n" }) + "};`n"
       }) + "}  // namespace twattila::dlaa_helper`n")
   }
-  WriteTwins 'rt_neeat_twins.h' 'pick the torches by NEE-AT' '_neeat' ([ordered]@{ NEEAT_TWINS = @($kernels.Keys | Where-Object { $_ -match '_neeat\.h$' }) })
-  WriteTwins 'rt_material_twins.h' "read the game's own materials" '_materials' ([ordered]@{ MATERIAL_TWINS = @($material_twins -notlike 'rt_pt_*')
+  WriteTwins 'rt_neeat_twins.h' 'whose hits pick the torches by NEE-AT' '_neeat' ([ordered]@{ NEEAT_TWINS = @($kernels.Keys | Where-Object { $_ -match '_neeat\.h$' }) })
+  WriteTwins 'rt_no_smoke_twins.h' "without the smoke's code" '_no_smoke' ([ordered]@{ NO_SMOKE_TWINS = @($kernels.Keys | Where-Object { $_ -match '_no_smoke\.h$' }) })
+  WriteTwins 'rt_material_twins.h' "whose hits read the game's own materials" '_materials' ([ordered]@{ MATERIAL_TWINS = @($material_twins -notlike 'rt_pt_*')
                                                                                               PT_MATERIAL_TWINS = @($material_twins -like 'rt_pt_*') })
   & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /c /O2 /MT /EHsc /Gw /Brepro -D_ITERATOR_DEBUG_LEVEL=0 -Wno-c23-extensions "/clang:-ffile-prefix-map=$out=out" "$out\kernels.cpp" "/Fo$out/"
   if ($LASTEXITCODE -ne 0) { throw "kernels.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
