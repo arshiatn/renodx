@@ -43,7 +43,7 @@ struct HitTextureEntry {
 #ifdef __cplusplus
 namespace twattila::hit_textures {
 
-constexpr uint32_t BLOCK_VERSION = 3;
+constexpr uint32_t BLOCK_VERSION = 4;
 
 // A page's kind: a texture both processes open, one mip, one slice. Route (a): the game's own bytes, a 4 x 4 block as one
 // whole number of its bits [MS "Block Compression", "Format Conversion using Direct3D 10.1"; nf-d3d11-id3d11devicecontext-
@@ -62,7 +62,7 @@ constexpr std::array<PageShape, PAGE_KINDS> PAGES = {{
     {DXGI_FORMAT_R32G32B32A32_UINT, 1024, 1024, 16, 4},
     {DXGI_FORMAT_B8G8R8A8_UNORM, 2048, 2048, 4, 1},
     {DXGI_FORMAT_B8G8R8X8_UNORM, 2048, 2048, 4, 1},
-    {DXGI_FORMAT_R8G8B8A8_TYPELESS, 4096, 2048, 4, 1},
+    {DXGI_FORMAT_R8G8B8A8_TYPELESS, 4096, 1024, 4, 1},
     {DXGI_FORMAT_R8_TYPELESS, 4096, 4096, 1, 1},
 }};
 constexpr uint32_t ROUTE_NONE = 0;     // (c): off, said once
@@ -204,7 +204,9 @@ struct ToHelper {
   uint32_t serial = 0;   // one more with every list
   uint32_t epoch = 0;    // one more with every page writer that starts from nothing (its device made again): so does the helper
   uint32_t route = ROUTE_NONE;
-  uint32_t pages_serial = 0;  // one more with new pages, which the helper opens by PageName
+  uint32_t pages_serial = 0;  // the runs' pages, which the helper opens by PageName; another number with new ones
+  uint32_t next_serial = 0;   // the pages that are to follow them (0: none): opened beside the lists that still use these
+  uint32_t next_kinds = 0;    // bits 1 << PageKind: the kinds there is one of
   // The game process's own video memory in use (DXGI_QUERY_VIDEO_MEMORY_INFO::CurrentUsage, asked there): the helper's own
   // query does not see it [OURS: Remix is in the game's process, so its number holds the game's, rtx_texture_manager.cpp:1640].
   uint64_t game_bytes = 0;
@@ -224,6 +226,7 @@ struct ToAddon {
   uint32_t unaligned_blocks = 0;
   uint32_t probe_done = 0;    // bits 1 << PageKind: compared
   uint32_t probe_passed = 0;  // bits 1 << PageKind: every byte equal
+  uint32_t next_open = 0;     // `next_serial` once all of its pages are open here
   uint32_t want_count = 0;
   uint32_t forgotten_count = 0;
   uint32_t textures = 0;
