@@ -3123,7 +3123,9 @@ int main(int argc, char** arguments) {
   if (steps) {
     // rt_d3d12.hpp MaterialsGrow. The rays' own pools start some of the heaps, unasked: the no can come two of them late.
     const auto given = [](const std::array<uint32_t, 3>& ask) { return ask[2] >= ask[0] + 512; };
-    bar("more was given with less than 896 MB beside it", std::ranges::any_of(asked_for, [&](const auto& ask) { return given(ask) && ask[2] < ask[0] + 896; }));
+    // The last one is the no.
+    bar("more was given with less than 896 MB beside it",
+        std::any_of(asked_for.begin(), asked_for.end() - (asked_for.empty() ? 0 : 1), [](const auto& ask) { return ask[2] < ask[0] + 896; }));
     bar("the last one asked for was the only no, just below 512", !asked_for.empty() && std::ranges::count_if(asked_for, given) + 1 == std::ssize(asked_for)
                                                                       && !given(asked_for.back()) && asked_for.back()[2] >= 256);
   }
