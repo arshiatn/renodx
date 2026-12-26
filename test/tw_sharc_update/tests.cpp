@@ -13,8 +13,8 @@
 //    step is lost, which costs 3 % where every sample is alike (A, with 100 frames kept: 0.968 for good) and nothing where they
 //    scatter (B: 0.9996). So the closed room's cells (A, L, C)
 //    are judged on that copy and the others on the shipped headers too; part 2 judges the closed room on the shipped headers against
-//    Remix's order on the same ones. Every reading is printed. Last, a night's light: 100 samples of 0.0125 in one voxel and frame
-//    (dim.hlsl) are 0.0125 to 0.1 % after the shipped resolve; at the fixed point 1,000 they are 4 % less.
+//    Remix's order on the same ones. Every reading is printed. Last, a night's light: 100 samples of 0.004061 in one voxel and
+//    frame (dim.hlsl) are 0.004061 to 0.1 % after the shipped resolve; at the fixed points 10,000 and 1,000 they are 1.5 % less.
 //    H (R-2673): the closed room through the game's battle fog, which leaves half of every part's light and adds 1.5.
 // 2. The same as RTX Remix's order: remix_order.hlsl, a second loop with its own rays and numbers, voxel by voxel: the ball
 //    with a bright spot and a hole, a closed ball whose light comes from 1/256 of it, a box with a torch and a slab, a box with
@@ -79,7 +79,8 @@ constexpr uint32_t WIDTH = 3840;
 constexpr uint32_t HEIGHT = 2160;
 constexpr uint32_t ENTRIES = 1u << 22u;
 constexpr float SCALE = 10.f;  // voxels of 0.4 m on the ball: thousands of samples each
-constexpr float RADIANCE_SCALE = 10000.f;  // the helper's fixed point (part 4 reads it in rt_d3d12.hpp)
+constexpr float HELPER_RADIANCE_SCALE = 50000.f;  // the helper's fixed point (part 4 reads it in rt_d3d12.hpp)
+constexpr float RADIANCE_SCALE = 10000.f;         // these rooms': lit 100 times as bright as a night, up to 9,000 paths a voxel
 constexpr float LENS_X = 1.f;  // the picture's half width at 1 m
 constexpr float LENS_Y = 0.5625f;
 constexpr float RADIUS = 5.f;
@@ -845,20 +846,21 @@ int main(int argc, char** argv) {
       shipped_line(cell, read_cell(cell, &shipped, numbers), "RTX Remix's numbers, ");
     }
     for (const char cell : std::string("AFBL")) shipped_line(cell, read_cell(cell, &shipped_3, RTXPT), "RTXPT's numbers, ");
-    // A sample is cut to a whole number of counts [NV: SHARC include\SharcCommon.h:494]: 0.0125 is 125 of them at 10,000, 12 of 12.5 at 1,000.
+    // A sample is cut to a whole number of counts [NV: SHARC include\SharcCommon.h:494]: 0.004061 is 203 of 203.05 at the helper's 50,000,
+    // 40 of 40.6 at 10,000, 4 of 4.06 at NVIDIA's start value.
     gpu::Pass dim = gpu.Compile(own + "\\dim.hlsl", "main", {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", sharc, "-D", "SHARC", "-D", "SHARC_UPDATE=1", "-D", "SHARC_PROPAGATION_DEPTH=2"});
     closed_cache.Start(&dim, &resolve, room_a, REMIX);
-    for (const float scale : {RADIANCE_SCALE, 1000.f}) {
+    for (const float scale : {HELPER_RADIANCE_SCALE, 10000.f, 1000.f}) {
       for (gpu::Pass* pass : {&dim, &resolve}) gpu.Set(pass, "Paths", "sharc_radiance_scale", scale);
       closed_cache.Clear();
       gpu.Dispatch(&dim, 25, 1, 1);
       closed_cache.Frame(frame++, true, false);
       const Voxels voxels = closed_cache.Read();
-      const double off = (Mean(voxels) / 0.0125) - 1.0;
+      const double off = (Mean(voxels) / 0.004061) - 1.0;
       const bool whole = voxels.size() == 1 && Samples(voxels) == 100.0;
-      const bool shipped_scale = scale == RADIANCE_SCALE;
+      const bool shipped_scale = scale == HELPER_RADIANCE_SCALE;
       Report(whole && (std::abs(off) <= 0.001) == shipped_scale,
-             std::format("{}{} voxel, {:.0f} samples of 0.0125 at the fixed point {:.0f}: {:+.3f} %", shipped_scale ? "" : "fault \"NVIDIA's start value in a night\" caught: ", voxels.size(), Samples(voxels), scale, 100 * off));
+             std::format("{}{} voxel, {:.0f} samples of 0.004061 at the fixed point {:.0f}: {:+.3f} %", shipped_scale ? "" : "fault \"too few counts for a night\" caught: ", voxels.size(), Samples(voxels), scale, 100 * off));
     }
     std::printf("[%.1f s]\n", seconds());
   }
@@ -1382,7 +1384,7 @@ int main(int argc, char** argv) {
         {"RTX Remix's forms", "uint32_t sharc_flags = 0;", "uint32_t sharc_flags = 1;"},
         {"the limit at 100 means", "float sharc_too_bright = 100.f;", "float sharc_too_bright = 0.f;"},
         {"RTX Remix's read gate", "float sharc_cone_voxels = 0.f;", "float sharc_cone_voxels = 3.5f;"},
-        {"the fixed point 10,000", "float sharc_radiance_scale = 10000.f;", "float sharc_radiance_scale = 1000.f;"},
+        {"the fixed point 50,000", "float sharc_radiance_scale = 50000.f;", "float sharc_radiance_scale = 10000.f;"},
         {"the resolve gets the last update's camera", "constants.sharc_last_camera = sharc_camera_.value_or(camera);", "constants.sharc_last_camera = camera;"},
         {"which is set after the update alone", "            sharc_frame_ = frame;\n            sharc_camera_ = camera;\n          }\n        }\n", "            sharc_frame_ = frame;\n          }\n        }\n        sharc_camera_ = camera;\n"},
         {"every number, depth, torch row and size empties the cache when it changes",
