@@ -292,9 +292,10 @@ this exe (`engine_cvars.hpp`, `GRAPHICS_SETTINGS` in `addon.cpp`, 47 settings).
   of every 256 frames: the image pulses. **Jitter fix** (always while the addon
   is loaded, restored on unload): both loads (the jitter setup, exe+0x1368EC0,
   and `GetCurrentTemporalAASampleIndex`, exe+0x132D120 in the Steam build of
-  November 2026; the patterns fit that of 14 December too) read
-  it unsigned (`0F BE` -> `0F B6`, one byte each, patterns
-  `JITTER_POSITION_LOADS`; identical for up to 128 positions). Then the pattern
+  November 2026) read
+  it unsigned (`0F BE` -> `0F B6`, one byte each; the second, `JITTER_POSITION_GETTER`,
+  tells the position's offset, by which both are found, so a new build's other
+  registers do not matter; identical for up to 128 positions). Then the pattern
   is right down to about 18%; below that it is shorter than NVIDIA wants (800
   at 10%) and repeats too soon (255 frames). The warning shows below 18% (25%
   if the fix was not found). Advanced shows the measured **Game jitter
