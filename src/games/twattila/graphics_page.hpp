@@ -412,6 +412,14 @@ inline void WriteLevel(const Bindings& b, int level) {
   renodx::utils::settings::UpdateSettings(values);
 }
 
+// Whether RTXDI's passes light the torches, what Torch Light Quality is for: under ReSTIR PT, or for Path-Traced Torch Light with the game's
+// torch light and a counted list (real torches and "All" go whole to NEE-AT: rt_scene.hpp SettingsOf torch_real, all_lights).
+inline bool TorchQualityActs(const Bindings& b, bool reconstructs, bool restir_pt) {
+  if (restir_pt) return true;
+  const bool real = b.rt->torch_light == 0.f && !(b.light_ratio != nullptr && *b.light_ratio != 0.f && GiMethodOf(b) >= GI_PATHS);
+  return ShadowMethodOf(b) == SHADOW_RAYS && b.rt->local_lights != 0.f && rt_scene::TorchDiOn(*b.rt, reconstructs) && !real && b.rt->light_count != 3.f;
+}
+
 // Whether a row does something, asked of what `level` would make of the page: at Low, without Ray Reconstruction, today's page would
 // offer a Medium that is High again once chosen.
 inline bool RowActs(const Bindings& b, std::string_view key, int level) {
@@ -435,6 +443,7 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
     // ReSTIR PT's paths read no cache, only the reflections do.
     return gi >= GI_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f && (!restir_pt || (rays_reflect && level != LEVEL_LOW));
   }
+  if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, restir_pt);
   return key == "PathTracedUnifiedQuality" && restir_pt;
 }
 
@@ -1506,6 +1515,21 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .labels = {"Off", "On"},
             .is_enabled = [ray_reconstruction, unified_on] { return ray_reconstruction() && !unified_on(); },
             .is_visible = more_lights,
+        });
+        page.Add(new Setting{
+            .key = "RayTracedTorchQuality",
+            .binding = &b.rt->torch_quality,
+            .value_type = SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Torch Light Quality (Experimental)",
+            .section = section,
+            .tooltip = "How many torches each spot tries, and how many neighbours it shares their light with (NVIDIA RTXDI).\n"
+                       "Unbiased and Ultra: NVIDIA's presets of these names, without the flicker filter. Ultra tries more: slower.\n"
+                       "For Global Illumination at ReSTIR PT, or Path-Traced Torch Light with Torch Light at Game's Look and\n"
+                       "Torch and Fire Shadow Lights below All: else NVIDIA's path tracer picks the torches by your Upscaling Mode.",
+            .labels = {"Standard", "Unbiased", "Ultra"},
+            .is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction(), unified_on()); },
+            .is_visible = more_torches,
         });
         // The helper lights the torches then (rt_scene.hpp SettingsOf: torch_real).
         const auto real_possible = [b, path_gi, torch_di_on, unified_on] {
