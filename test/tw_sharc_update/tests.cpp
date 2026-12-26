@@ -32,7 +32,7 @@
 // 8. SHaRC's own rule against old light (SHARC_ENABLE_FADE_ACCELERATION, off as NVIDIA ships it, R-2843): how fast a light that goes
 //    out leaves the voxels, and that the helper leaves it off while steady light does not keep its mean under it.
 // 9. The sun's size (R-2764) and RTXPT's firefly filter on the sky (R-2780) in the update's three builds: a plate behind a straight
-//    edge, an open floor, an open box.
+//    edge, an open floor, an open box. A floor seen past a thing that the game fades out lies in that thing's shade (R-2386).
 // 0. (alone) Two frames of both loops, the resolve and the reader in the box, under D3D12's debug layer with GPU-based validation: the first
 //    run of a changed shader. No message.
 // Each of `faults` must fail the cell named.
@@ -64,6 +64,8 @@
 
 #include <DirectXPackedVector.h>
 
+using uint = uint32_t;
+#include "../../src/games/twattila/dlaa_helper/rt_fade_word.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_sharc_bits.h"
 #include "../../src/games/twattila/dlaa_helper/rt_sharc_host.hpp"
 #include "../part_names.hpp"
@@ -1818,6 +1820,36 @@ int main(int argc, char** argv) {
       gpu::Pass update = update_of({}, REMIX.depth, false, true, files, filter);
       const Voxel share = disk_share(&update, cone);
       Report(!on_share(share), std::format("fault \"{}\" caught: {:.4f}, worked out before {:.3f}", fault.name, share.light, fault.known));
+    }
+
+    // A floor behind a plate that is half gone, the sun behind the camera. RTX Remix's paths start at what its G-buffer pass sees through the
+    // plate by the pixel's number, and their rays ask the plate by the update's own [NV: dxvk-remix a437ee8 gbuffer.slang:72-83,
+    // integrate_indirect.slangh:172-180, noise.slangh:210-215]: the plate's share of the floor's sun is gone. With one number for the whole
+    // path a floor that is seen always has the whole sun. No bounces: the plate's far side sends no light to the floor.
+    constexpr uint32_t HALF = 128;  // of FADE_WHOLE
+    const auto far_floor = wall(-1.f, 1.f, 1.f, PLATE);
+    const auto half_gone = wall(-2.f, 2.f, 2.f, 0.5f);
+    std::vector<Triangle> behind_plate(far_floor.begin(), far_floor.end());
+    behind_plate.insert(behind_plate.end(), half_gone.begin(), half_gone.end());
+    const Scene far_floor_scene = BuildScene(&gpu, {far_floor.begin(), far_floor.end()});
+    const Scene behind_plate_scene = BuildScene(&gpu, behind_plate, 2, FADE_MARK | FADE_BY_NUMBER | (HALF << FADE_SHARE_SHIFT));
+    Cache far_floor_cache(&gpu, &far_floor_scene, sun_ahead, true);
+    Cache behind_plate_cache(&gpu, &behind_plate_scene, {.to_sun = sun_ahead.to_sun, .sun = sun_ahead.sun, .cloth = 2}, true);
+    for (Cache* cache : {&far_floor_cache, &behind_plate_cache}) cache->Hold(std::array{(WIDTH + 3) / 4, (HEIGHT + 3) / 4}, 0);
+    constexpr double SUNLIT = 1.0 - (static_cast<double>(HALF) / FADE_WHOLE);
+    const auto past_plate = [&](gpu::Pass* update) {
+      const Voxel seen = lit(&behind_plate_cache, update, 0.f);
+      return Voxel{.light = seen.light / std::max(lit(&far_floor_cache, update, 0.f).light, 1e-6), .samples = seen.samples};
+    };
+    const auto in_its_shade = [&](const Voxel& share) { return std::abs((share.light / SUNLIT) - 1.0) <= 0.02 && share.samples >= 1.0e5; };
+    for (size_t index = 0; index < builds.size(); ++index) {
+      const Voxel share = past_plate(&updates[index]);
+      Report(in_its_shade(share), std::format("the update {}: a floor seen past a plate that is half gone has {:.4f} of the sun, known {:.4f} ({:.0f} draws)", builds[index].first, share.light, SUNLIT, share.samples));
+    }
+    {
+      gpu::Pass update = update_of({{"    fade_pixel = cell;\n", ""}}, REMIX.depth, false, true, {}, filter);
+      const Voxel share = past_plate(&update);
+      Report(!in_its_shade(share) && share.samples >= 1.0e5, std::format("fault \"the first ray's number for the whole path\" caught: {:.4f}, worked out before 1", share.light));
     }
 
     // RTXPT's firefly filter on the sky. A floor alone under a sky of 1: at a training threshold of 1 a path's sky is cut to the filter's

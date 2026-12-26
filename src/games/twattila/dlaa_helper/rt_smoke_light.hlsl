@@ -59,7 +59,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 cells = (float3)smoke_cells;
   const float3 camera = sun[uint2(1, 0)].xyz;
   const uint2 cell_seed = uint2(id.x, id.y + id.z * smoke_cells.y);
-  fade_pixel = cell_seed;
+  fade_pixel = id.xy;  // a column of cells has the one number (rt_fog_cells.hlsl)
   const uint3 point_random = Pcg4d(uint4(cell_seed, frame, DIM_SMOKE_LIGHT_POINT)).xyz >> 8u;
   const float3 at = SmokeCellPlace((float3(id) + (float3)point_random * exp2(-24.f)) / cells, camera, view_projection[0], view_projection[1],
                                    view_projection[3], smoke_near, smoke_range);

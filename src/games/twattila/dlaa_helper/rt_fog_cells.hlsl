@@ -130,7 +130,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (any(id >= FogCells())) return;
   const uint index = FogCellIndex(id);
   const uint2 seed = CellSeed(id);
-  fade_pixel = seed;
+  // A column of cells has the one number, as in RTX Remix [NV: dxvk-remix a437ee8 volume_restir.comp.slang:58-70, noise.slangh:210-215].
+  fade_pixel = id.xy;
 
 #if defined(FOG_CELLS_PICK)
   FogPick pick = NoPick();

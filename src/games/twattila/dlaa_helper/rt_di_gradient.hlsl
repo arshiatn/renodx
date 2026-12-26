@@ -83,7 +83,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (light >= 0) {
       light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo((uint)light, !picked_last), surface, RTXDI_GetDIReservoirSampleUV(reservoir));
     }
-    fade_pixel = uint2(picked);  // its pick's own ray had this pixel's number
+    fade_pixel = id.xy;  // the block's [NV: dxvk-remix a437ee8 rtxdi_compute_gradients.comp.slang:43, :59 with noise.slangh:210-215]
     float2 other = 0.f;
     if (light_sample.light != RTXDI_InvalidLightIndex && DiVisible(surface.origin, light_sample.position)) {
       float3 matte, shine;

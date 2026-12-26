@@ -15,7 +15,7 @@
 [numthreads(8, 8, 1)]
 void main(uint3 cell : SV_DispatchThreadID) {
   const uint2 pixel = SharcUpdatePixel(cell.xy);
-  fade_pixel = cell.xy;
+  fade_pixel = pixel;  // the first ray's: RTX Remix's start comes out of its G-buffer pass [NV: dxvk-remix a437ee8 gbuffer.slang:72-83]
   if (any(pixel >= uint2(width, height)) || light_kept[1].w <= 0.f) return;
-  CacheUpdatePath(pixel, uint3(pixel, frame), view_projection, Camera(), true);
+  CacheUpdatePath(pixel, cell.xy, uint3(pixel, frame), view_projection, Camera(), true);
 }

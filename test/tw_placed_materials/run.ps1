@@ -3,6 +3,7 @@
 # built recorder helper (dlaa_helper\build.ps1 with RENODX_TW_RECORDER_BUILD), copied beside the test with the Agility SDK (-Agility: the folder of its
 # D3D12Core.dll): without it the helper has DXR 1.1 and bakes no micromap (cell fade). -Step run -Cells: names,
 # comma-separated ("draws half": with the planted fault, which must fail), under the ticket the caller holds.
+# -Step build asks fade_index.py first: every kernel's place in the masks of what the game fades (cell fade sees one kernel's alone).
 # Faults in the product's code: $Faults in the add-on's headers, each an exe of its own, placed_materials_<name>.exe (-Step build), from a copy of the
 # headers and of this test with it there;
 # $HelperFaults in the helper: -Step plant -Fault <name> -OutDir <folder> writes a source tree with it there, to be built with that tree's
@@ -149,6 +150,8 @@ if ($Step -eq 'plant') {
 New-Item -ItemType Directory -Force -Path "$out\embed" | Out-Null
 if ($Step -eq 'build') {
   $ErrorActionPreference = 'Continue'
+  & python -I -B (Join-Path $PSScriptRoot 'fade_index.py') $root
+  if ($LASTEXITCODE -ne 0) { throw 'fade_index.py failed' }
   Remove-Item "$out\embed\shaders.h" -ErrorAction SilentlyContinue
   foreach ($shader in @(@('hit_texture_decode', 'cs_5_0'), @('hit_texture_decode_array', 'cs_5_0'), @('hit_texture_hash', 'cs_5_0'), @('hit_texture_hash_unorm', 'cs_5_0'), @('rt_surface_constants', 'vs_4_0'))) {
     $name, $model = $shader

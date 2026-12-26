@@ -63,7 +63,9 @@ float3 SharcLimited(SharcState state, float3 light) {
 // answers or none is free, and spreads the light over frames. No roulette [NV:
 // rtx_spatially_hashed_radiance_cache.cpp:181-182], no read of the cache by the reader's rules, no light from the screen.
 // The light that arrives at the start is returned; without `writes` no buffer is touched and the path runs to its last hit.
-float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 camera, bool writes) {
+// `cell`: its block, whose number says what of a fading thing the rays after the first one meet [NV: integrate_indirect.slangh:172-180 with
+// noise.slangh:210-215]. With the first ray's number a surface seen past a fading thing would never lie in that thing's shade.
+float3 CacheUpdatePath(uint2 pixel, uint2 cell, uint3 seed, float4 registers[4], float3 camera, bool writes) {
   const float3 shade = KeptShade();
   const bool whole = (sharc_flags & SHARC_WHOLE_LIGHT) != 0u;
   const SharcParameters sharc = Sharc();
@@ -93,6 +95,7 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     ray.TMin = 0.f;
     ray.TMax = SHARC_RAY_LENGTH;
     TRACE_SURFACE(query, ray)
+    fade_pixel = cell;
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
       if (vertex != 0u) {
 #if defined(SHARC_ROOM)
