@@ -36,7 +36,16 @@ struct Play {
   bool screen_motion = false;  // a texture of motion, and a walker
   uint32_t frames = 0;
   std::array<uint32_t, 2> judged = {};  // frames whose outputs are handed out
+  bool motion_depth = false;            // Run is told that the motion's z holds the change of the view depth
+  bool ahead = false;                   // the walker is before the camera, at one place in the last frame, not on his way across
+  float ahead_step = 0.f;               // his way along z in a frame, then
+  float depth_sign = 1.f;               // of the motion's z
+  uint32_t seed = 0;                    // of the rays
 };
+
+// The walker's place in Play::ahead's last frame: his front 5.2 m before the still camera.
+constexpr float AHEAD_X = -0.45f;
+constexpr float AHEAD_Z = 0.4f;
 
 // scene.hlsl's.
 struct Constants {
@@ -54,6 +63,10 @@ struct Constants {
   float walker_step;
   uint32_t screen_motion;
   float fill;
+  float walker_z;
+  float walker_z_step;
+  float depth_sign;
+  float unused;
 };
 
 // A frame's camera: its rows (clip = dot(place, row)) for places from its own eye, without the jitter.
@@ -113,12 +126,15 @@ inline Constants ConstantsAt(const Play& play, uint32_t frame, const std::array<
       .drawn_jitter = now.drawn_jitter,
       .rect = rect,
       .textures = play.textures,
-      .frame = frame,
+      .frame = frame + (play.seed * 4096u),
       .signal = static_cast<uint32_t>(play.signal),
-      .walker = (play.screen_motion ? (-2.f + (STEP * static_cast<float>(frame))) : -2.f),
-      .walker_step = (play.screen_motion ? STEP : 0.f),
+      .walker = ((play.screen_motion && !play.ahead) ? (-2.f + (STEP * static_cast<float>(frame))) : (play.ahead ? AHEAD_X : -2.f)),
+      .walker_step = ((play.screen_motion && !play.ahead) ? STEP : 0.f),
       .screen_motion = play.screen_motion ? 1u : 0u,
       .fill = fill,
+      .walker_z = (play.ahead ? (AHEAD_Z - (play.ahead_step * static_cast<float>(play.frames - 1 - frame))) : 9.f),
+      .walker_z_step = (play.ahead ? play.ahead_step : 0.f),
+      .depth_sign = play.depth_sign,
   };
   for (size_t row = 0; row < made.last_rows.size(); ++row) {
     const float* const from = &last.rows[(row == 2) ? 12 : (row * 4)];

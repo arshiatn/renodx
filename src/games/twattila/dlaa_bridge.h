@@ -703,7 +703,7 @@ constexpr uint32_t RT_SCENE_LIGHT_GRADIENT_NOISE = 4;
 // PREFER_FAST_TRACE.
 constexpr uint32_t RT_SCENE_TLAS_FAST_BUILD = 8;
 // The shared `motion` holds this frame's motion, written before this request (anti_aliasing.hpp WriteTraceMotion; older
-// helpers ignore it): the helper's NRD denoisers over the render pixels reproject by it, not by the camera alone.
+// helpers ignore it): the helper's NRD denoisers reproject by it, not by the camera alone.
 constexpr uint32_t RT_SCENE_TRACE_MOTION = 16;
 // Grass Shadow Fix off (older helpers ignore it: always this way): without Ray Reconstruction the grass's shadow takes its soft edge from the
 // nearest blade toward the sun (a second traversal of the grass), not from the first blade its ray met (R-876 fix 1b, the
@@ -768,8 +768,9 @@ constexpr uint32_t RT_SCENE_JITTER = 8192;
 // AMD's code can not run. It takes RT_SCENE_AO_GUIDES, RT_SCENE_TRACE_MOTION and RT_SCENE_JITTER too. Older helpers ignore it.
 constexpr uint32_t RT_SCENE_RAY_REGENERATION = 4096;
 // The shared `motion` has four channels and its z is viewZprev - viewZ [NV: NRD README.md:442]: with RT_SCENE_TRACE_MOTION, from
-// the made texture's format and a finished write, never from a setting. No add-on sends it and no helper reads it before R-2381's
-// step M.
+// the made texture's format and a finished write, never from a setting (anti_aliasing.hpp WriteTraceMotion). In world units, times
+// 1 in NRD. The helper's NRD denoisers read it, its other readers of the motion do not yet (R-2381's step M); an older helper's NRD
+// takes the camera's own change, as without it.
 constexpr uint32_t RT_SCENE_MOTION_DEPTH = 16384;
 // This frame has no last one (a camera cut, or the first frame after a gap): the event RT_DI_RESET names for the lights'
 // reservoirs alone. No add-on sends it and no helper reads it before R-2381's step M.
@@ -856,7 +857,7 @@ struct Shared {
   uint32_t generation = 0;  // a new set of textures to open (size changed)
   uint64_t color = 0;       // RGBA16F: this frame, linear (in)
   uint64_t depth = 0;       // R32F (a test switch's R16F): the scene's depth, 0 near (in)
-  uint64_t motion = 0;      // RG16F, RG32F or (v38) RGBA32F with xy (the resource's): pixels to where each pixel was last frame (in)
+  uint64_t motion = 0;      // RG16F, RG32F, (v38) RGBA32F or RGBA16F (the resource's): xy, pixels to where each pixel was last frame (in); z: RT_SCENE_MOTION_DEPTH
   uint64_t output = 0;      // RGBA16F (out)
   uint64_t fence = 0;       // the inputs are written at `value`; the helper signals `value` + 1
   uint64_t value = 0;

@@ -181,7 +181,7 @@ class ProxyFrameGeneration12 {
     }
     motion_xy_.Open(device_.Get(), motion_.Get());
     own_motion_xy_.Open(device_.Get(), own_motion_.Get());
-    haze_xy_.Open(device_.Get(), haze_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, "distortion field's");
+    haze_xy_.Open(device_.Get(), haze_.Get(), "distortion field's");
     const D3D12_RESOURCE_DESC frame_desc = frame_->GetDesc();
     width_ = static_cast<UINT>(frame_desc.Width);
     height_ = frame_desc.Height;

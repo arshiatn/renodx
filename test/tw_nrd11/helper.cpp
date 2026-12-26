@@ -184,7 +184,7 @@ extern "C" __declspec(dllexport) bool HelperPlay(const char* folder, const scene
     const nrd::ReblurSettings settings = scene::Settings(play->signal, denoiser.FramesSinceReset(frame, false));
     list->EndQuery(queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
     if (!denoiser.Run(list.Get(), 0, camera.rows, {camera.eye[0], camera.eye[1], camera.eye[2], 0.f}, camera.drawn_jitter, frame, false, width, height, 1.f, &settings,
-                      play->screen_motion ? motion.Get() : nullptr)) {
+                      play->screen_motion ? motion.Get() : nullptr, play->motion_depth)) {
       return false;
     }
     list->EndQuery(queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);

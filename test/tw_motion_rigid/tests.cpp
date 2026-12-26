@@ -710,6 +710,7 @@ struct Result {
   size_t own = 0;           // known, with a motion of its own (not standing)
   float largest = 0.f;      // the largest error of a known one, px
   size_t over_hundredth = 0;
+  float further = 0.f;      // the largest error of a known one's change of the view depth (MOTION1.z), m
   size_t flagged = 0;       // draws' flags that say "moved" while nothing moved
   size_t lost = 0;          // objects whose record went to another
   std::vector<char> matches;  // with `standing`, by frame, motion_rigid.cs: 'F' all found, 'N' one not, '-' no records or no table of last frame's
@@ -810,6 +811,7 @@ static Result Run(Host* host, const Row& row, const World& world, float toleranc
           if (barred) {
             result.largest = std::max(result.largest, off);
             result.over_hundredth += (off > 1e-2f ? 1u : 0u);
+            if (!stands) result.further = std::max(result.further, static_cast<float>(std::abs(motion[6] - (there[2] - here[2]))));
           }
           result.wrong += (right ? 0u : 1u);
           result.own += (stands ? 0u : 1u);
@@ -1291,8 +1293,10 @@ static void TestFar() {
     camera_jitters = false;
     return result;
   };
+  // How much further from the camera each was, NRD's 2.5D motion [NV: NRD README.md:442]: within a millimetre.
+  constexpr float FURTHER_BAR = 1e-3f;
   const auto good = [](const Result& result) {
-    return result.draws > 5000 && result.wrong == 0 && result.unknown_value == 0 && result.none == 0 && result.flagged == 0
+    return result.draws > 5000 && result.further <= FURTHER_BAR && result.wrong == 0 && result.unknown_value == 0 && result.none == 0 && result.flagged == 0
            && (result.moving != 0 || result.own == 0) && static_cast<double>(result.over_hundredth) <= 0.001 * static_cast<double>(result.draws)
            && static_cast<double>(result.moving_known) >= 0.95 * static_cast<double>(result.moving);
   };
@@ -1301,8 +1305,8 @@ static void TestFar() {
   constexpr float RIG0_BAR = 0.1f;
   const auto report = [](bool passed, const std::string& name, const Result& result, float bar) {
     Report(passed, name, result);
-    std::printf("     %.2f %% of them above 1e-2 px (bar 0.1 %%), the largest %.2e px (bar %.0e)\n",
-                100.0 * static_cast<double>(result.over_hundredth) / static_cast<double>(std::max(result.draws, size_t{1})), result.largest, bar);
+    std::printf("     %.2f %% of them above 1e-2 px (bar 0.1 %%), the largest %.2e px (bar %.0e); the view depth's change within %.2e m (bar %.0e)\n",
+                100.0 * static_cast<double>(result.over_hundredth) / static_cast<double>(std::max(result.draws, size_t{1})), result.largest, bar, result.further, FURTHER_BAR);
   };
   Host host = MakeHost(RIGID_SM3, true, true);
   for (const double metres : {0.0, 300.0, 1000.0}) {
@@ -1315,7 +1319,7 @@ static void TestFar() {
       }
     }
   }
-  const std::string drawn_return = "  return float4(now.xy * (w / now.w) + moved * w, now.z + (previous.z - current.z), w);";
+  const std::string drawn_return = "  return float4(now.xy * (w / now.w) + moved * w, further, w);";
   // The movers' control: the eye's difference added to the game's `now` in clip space (MotionBefore before 12-20 18:x).
   Host in_clip = MakeHost(RIGID_SM3, true, true, {{drawn_return, "  precise const float4 apart = previous - current;\n  return now + float4(apart.xy * scale, apart.zw);"}});
   for (const bool camera_moves : {false, true}) {
@@ -1323,6 +1327,10 @@ static void TestFar() {
     report(!good(was), std::format("CONTROL T-FAR the difference added in clip space (moving objects, a {} camera, 1000 m) must fail", (camera_moves ? "moving" : "still")),
            was, RIG_BAR);
   }
+  // The third number as it was before R-2381, the stored depth's: everything else is right.
+  Host stored_depth = MakeHost(RIGID_SM3, true, true, {{drawn_return, "  return float4(now.xy * (w / now.w) + moved * w, now.z + (previous.z - current.z), w);"}});
+  const Result deep = run(&stored_depth, 1000.0, true, true, RIG_BAR);
+  report(!good(deep) && deep.wrong == 0, "CONTROL T-FAR the stored depth in place of the view depth's change must fail by that alone", deep, RIG_BAR);
   // The controls of the sums, without the standing objects' "none": their sums are judged.
   camera_eye_left_out = true;
   const Change standing = {"motion_stands = motion_known && MotionStands(past.rows, rows);", "motion_stands = false;"};

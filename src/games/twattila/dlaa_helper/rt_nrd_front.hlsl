@@ -105,11 +105,12 @@ bool GuidesHeld() { return (bounce_guides & 1u) != 0u; }
 #if defined(NRD_BOUNCE_MOTION)
 // R-1814 (swd_1211 B3): the Light Bounce REBLUR's IN_MV, surface motion with the objects' ("old = new + MV", 2D
 // screen-space, non-jittered) [NV: NRD README.md:437-442], at its grid: the render pixels' motion (rt_d3d12.hpp
-// motion_, RG16F, pixels) at each texel's centre pixel, in texels (/ bounce_scale); nrd_d3d12.hpp's
-// motionVectorScale (1 / the denoiser's size) makes it uv. RENODX_TW_TEST_NRD_CAMERA_MOTION
+// motion_, pixels) at each texel's centre pixel, in texels (/ bounce_scale); nrd_d3d12.hpp's
+// motionVectorScale (1 / the denoiser's size) makes it uv. z, the change of the view depth, is that pixel's as it is
+// (dlaa_bridge.h RT_SCENE_MOTION_DEPTH; a motion with two channels reads 0). RENODX_TW_TEST_NRD_CAMERA_MOTION
 // keeps camera-only.
-Texture2D<float2> render_motion : register(t16);
-RWTexture2D<float2> bounce_motion : register(u89);
+Texture2D<float4> render_motion : register(t16);
+RWTexture2D<float4> bounce_motion : register(u89);
 #endif
 #elif defined(NRD_FRONT_PAIR)
 Texture2D<float> guide_roughness : register(t14);  // the G-buffer's linear roughness, as NRD wants it (README IN_NORMAL_ROUGHNESS)
@@ -232,7 +233,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const uint2 packed_id = CheckerboardPlace(id.xy, field);
   const int2 pixel = min(int2(id.xy * bounce_scale + bounce_scale / 2u), int2(width, height) - 1);
 #if defined(NRD_BOUNCE_MOTION)
-  bounce_motion[id.xy] = render_motion[pixel] / (float)bounce_scale;
+  const float4 moved = render_motion[pixel];
+  bounce_motion[id.xy] = float4(moved.xy / (float)bounce_scale, moved.z, 0.f);
 #endif
 #else
   if (id.x >= width || id.y >= height) return;

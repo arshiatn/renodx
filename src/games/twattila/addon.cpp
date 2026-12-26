@@ -5251,6 +5251,7 @@ bool AttachAddon() {
                                                     reshade::api::device_api::vulkan};
     // Ropes and nets are Ray Reconstruction's surface where they are drawn.
     twattila::anti_aliasing::surface_guides_shader = __aa_rr_surface_guides;
+    twattila::anti_aliasing::depth_change_shader = __aa_dlaa_prepare_depth;
   }
 
   twattila::device_loss::Install();

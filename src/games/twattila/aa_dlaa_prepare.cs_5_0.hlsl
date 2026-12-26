@@ -12,6 +12,8 @@
 // objects' own where their depth is the final one (t3 / t4: written by the game's draws themselves, object_motion.hpp
 // in-draw; else t2: drawn again, motion.hlsli MotionTexel), the rest the camera's, from the depth and both frames'
 // cameras without the jitter (the game has no motion vectors of its own); 0 after a reset.
+// MOTION_WITH_DEPTH (aa_dlaa_prepare_depth): u2's z too, last frame's view depth less this one's in world units [NV: NRD's 2.5D
+// motion, README.md:890; NRD-Sample RaytracingShared.hlsli GetMotion `motion.z = viewZprev - viewZ`]; x and y as without.
 #include "./aa.hlsli"
 #include "./motion.hlsli"
 
@@ -44,11 +46,15 @@
 Texture2D<float4> t_current : register(t0);
 Texture2D<float> t_depth : register(t1);
 Texture2D<uint2> t_object_motion : register(t2);  // motion.hlsli MotionTexel (unbound: none)
-Texture2D<float2> t_drawn_motion : register(t3);  // the in-draw motion in render pixels
+Texture2D<MOTION_DRAWN> t_drawn_motion : register(t3);  // the in-draw motion in render pixels
 Texture2D<float> t_drawn_depth : register(t4);    // its depth (0: not written; unbound: none)
 RWTexture2D<float4> t_rw_color : register(u0);
 RWTexture2D<float> t_rw_depth : register(u1);
+#ifdef MOTION_WITH_DEPTH
+RWTexture2D<float4> t_rw_motion : register(u2);
+#else
 RWTexture2D<float2> t_rw_motion : register(u2);
+#endif
 // A traced frame's motion census (aa.hlsli g_taa_census; no counting else): the pixels whose motion the old code made non-finite
 // or mirrored, by cause, the ones past FP16 (stored as its largest finite: a count alone, motion.hlsli), and the ones
 // still non-finite at the guard (want 0).
@@ -108,14 +114,28 @@ void main(uint2 pixel : SV_DispatchThreadID)
   if (before.w > 0.f) motion = (before.xy / before.w - now.xy / now.w) * float2(0.5f, -0.5f) * g_aa_metrics.zw;
   [branch] if (census && any(abs(motion) > MOTION_LARGEST)) t_rw_motion_census.InterlockedAdd(8, 1u);
   if (g_dlaa_debug.x == 3.f) motion = 0.f;  // the Debug View's No Camera Motion: the objects' own alone
+#ifdef MOTION_WITH_DEPTH
+  // precise: 0 under a still camera, as x and y.
+  precise float further = (g_dlaa_debug.x == 3.f) ? 0.f : (before.w - now.w);
+#endif
   // An object's own where it is known; not known, the camera's: the one above, precise, not the draw's sums of it.
-  float2 object_motion;
+  MOTION_DRAWN object_motion;
   if (ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, int2(pixel), depth, object_motion) == MOTION_KNOWN) {
     [branch] if (census && !all(isfinite(object_motion))) t_rw_motion_census.InterlockedAdd(12, 1u);
-    motion = object_motion;
+    motion = object_motion.xy;
+#ifdef MOTION_WITH_DEPTH
+    further = object_motion.z;
+#endif
   }
   [branch] if (census && !all(isfinite(motion))) t_rw_motion_census.InterlockedAdd(16, 1u);
+#ifdef MOTION_WITH_DEPTH
+  // The largest half float, as NRD-Sample's clamp: the share is R16G16B16A16_FLOAT with 16-bit motion.
+  t_rw_motion[pixel] = (g_taa_reset == 0.f && all(isfinite(motion)))
+                           ? float4(motion, isfinite(further) ? clamp(further, -MOTION_LARGEST, MOTION_LARGEST) : 0.f, 0.f)
+                           : 0.f;
+#else
   // u2 may be the share's R32G32B32A32_FLOAT (32-bit motion): the typed store fills its z and w with copies of x / y (fxc),
   // so they stay finite as x and y do; the helper's NRD reads z (times 0, nrd_d3d12.hpp).
   t_rw_motion[pixel] = (g_taa_reset == 0.f && all(isfinite(motion))) ? motion : 0.f;
+#endif
 }

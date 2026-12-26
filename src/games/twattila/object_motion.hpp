@@ -854,6 +854,9 @@ static std::atomic_bool active = false;
 // The in-draw motion target's format from the next moving draw on (a change makes the targets again): R32G32_FLOAT (the
 // default) or R16G16_FLOAT (anti_aliasing.hpp's Update: MotionFormatsFor).
 static std::atomic<DXGI_FORMAT> drawn_motion_format = DXGI_FORMAT_R32G32_FLOAT;
+// Who reads the motion's third channel, last frame's view depth less this one's (dxbc.hpp AddMotionTargets): while anyone does, a
+// host with the word has targets of four channels (SetDepthChange; a change makes them again).
+static std::atomic_uint32_t depth_change_readers = 0;
 // The depth target's likewise: R32_FLOAT, or while rays are traced R32G32_FLOAT, the view depth in its second channel (dxbc.hpp FACE_TARGET).
 static std::atomic<DXGI_FORMAT> drawn_depth_format = DXGI_FORMAT_R32_FLOAT;
 // The in-draw draws of surface_export.hpp's shaders write their surface too (SetSurfaceTargets).
@@ -1125,7 +1128,10 @@ inline bool MakeMotionTargets(const D3D11_TEXTURE2D_DESC& size, uint64_t frame) 
     return SUCCEEDED(failure);
   };
   // Whole numbers of records and triangles, and the sea's resting places, need 32 bits.
-  const DXGI_FORMAT drawn_format = ((soldiers.shaders || objects.sea.pixels) ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format.load(std::memory_order_relaxed));
+  DXGI_FORMAT drawn_format = ((soldiers.shaders || objects.sea.pixels) ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format.load(std::memory_order_relaxed));
+  if (has_word && depth_change_readers.load(std::memory_order_relaxed) != 0) {
+    drawn_format = (drawn_format == DXGI_FORMAT_R32G32_FLOAT ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT);
+  }
   const DXGI_FORMAT depth_format = drawn_depth_format.load(std::memory_order_relaxed);
   if (objects.motion_size[0] == size.Width && objects.motion_size[1] == size.Height
       && (!objects.drawn_motion || (objects.drawn_motion_format == drawn_format && objects.drawn_depth_format == depth_format))) {
@@ -4365,19 +4371,48 @@ inline void FlushUnitRecords() {
 }
 
 // The motion targets written in `frame` (none: nothing moved): the redrawn draws' (motion.hlsli MotionTexel; none with
-// the word: nothing is drawn again), the in-draw ones' (the motion in render pixels, the depth: 0 not written).
+// the word: nothing is drawn again), the in-draw ones' (the motion in render pixels, the depth: 0 not written). `depth_change`: the
+// motion's z is how much further from the camera each pixel's own point was.
 struct Targets {
   ComPtr<ID3D11ShaderResourceView> redrawn;
   ComPtr<ID3D11ShaderResourceView> drawn_motion;
   ComPtr<ID3D11ShaderResourceView> drawn_depth;
   ComPtr<ID3D11ShaderResourceView> drawn_face;  // the triangles' normals (dxbc.hpp FACE_TARGET); none: no rays, or no room
+  bool depth_change = false;
 };
+
+namespace internal {
+
+// The caller holds the lock.
+inline Targets TargetsNow() {
+  const auto& objects = state.objects;
+  return {
+      .redrawn = objects.motion_srv,
+      .drawn_motion = objects.drawn_motion_srv,
+      .drawn_depth = objects.drawn_depth_srv,
+      .drawn_face = objects.drawn_face_srv,
+      .depth_change = objects.drawn_motion && (objects.drawn_motion_format == DXGI_FORMAT_R32G32B32A32_FLOAT || objects.drawn_motion_format == DXGI_FORMAT_R16G16B16A16_FLOAT),
+  };
+}
+
+}  // namespace internal
+
+// The readers of the motion's third channel, a bit each.
+constexpr uint32_t DEPTH_CHANGE_RAYS = 1;           // the helper's (dlaa_bridge.h RT_SCENE_MOTION_DEPTH)
+constexpr uint32_t DEPTH_CHANGE_SCREEN_BOUNCE = 2;  // light_bounce_nrd.hpp
+
+// Whether `reader` reads it from the next moving draw on.
+inline void SetDepthChange(uint32_t reader, bool reads) {
+  if (reads) {
+    internal::depth_change_readers.fetch_or(reader, std::memory_order_relaxed);
+  } else {
+    internal::depth_change_readers.fetch_and(~reader, std::memory_order_relaxed);
+  }
+}
 
 inline Targets Target(uint64_t frame) {
   const std::shared_lock lock(internal::state.mutex);
-  const auto& objects = internal::state.objects;
-  if (objects.motion_frame != frame) return {};
-  return {.redrawn = objects.motion_srv, .drawn_motion = objects.drawn_motion_srv, .drawn_depth = objects.drawn_depth_srv, .drawn_face = objects.drawn_face_srv};
+  return internal::state.objects.motion_frame == frame ? internal::TargetsNow() : Targets{};
 }
 
 // The same on the immediate context's thread, the soldiers' (soldier_passes.hpp) and the sea's pixels (motion_sea_pixels.cs) made
@@ -4437,7 +4472,7 @@ inline Targets Target(ID3D11DeviceContext* native, uint64_t frame) {
     soldier_motion::RestoreComputeState(native, game);
     swap_pairs();
   }
-  return {.redrawn = objects.motion_srv, .drawn_motion = objects.drawn_motion_srv, .drawn_depth = objects.drawn_depth_srv, .drawn_face = objects.drawn_face_srv};
+  return TargetsNow();
 }
 
 namespace internal {

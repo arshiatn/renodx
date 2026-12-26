@@ -4,13 +4,13 @@
 // of NRD's own functions (no NRD.lib). Every field of the four structs is compared with a struct filled as the sample's lines
 // fill it (from the library's defaults, the literals worked out by hand from its lines, not the header's): FIELDS lists them,
 // so a field NRD adds stops the build.
-// The helper's own departures are said where they are filled in below: 2D motion, no history confidence, the denoising
+// The helper's own departures are said where they are filled in below: no history confidence, the denoising
 // range (each [OURS] in nrd_settings.hpp), no hit distance reconstruction (every texel holds its own ray's).
 // 1. CommonSettings, a row each, over a moving, turned camera with a jittered projection. The jitter's sign and unit come
 //    from the projection: a point's pixel with the jitter and without ([NV: NRDSettings.h:124 "sampleUv = pixelUv +
 //    cameraJitter"]: the jittered picture shows at pixel p what lies at p + cameraJitter), the same whether the rows hold it or
 //    a host names it beside rows without it (the Total War games: R-2633, 0 before). Also the first frame, without a
-//    motion texture, and a play-back's denoiser after Restore against the one it was saved from. `eyed`: rows for places from
+//    motion texture, with one that holds no depth ("flat"), and a play-back's denoiser after Restore against the one it was saved from. `eyed`: rows for places from
 //    each frame's own eye (the bridge's rt_eye) give a place from this frame's eye the same clip in both cameras.
 //    J2e: with a still camera SIGMA's history texel is the one last frame's jittered camera saw the pixel's surface in, for
 //    99.9 % of the pixels at least (bar of 12-20, before any number).
@@ -253,7 +253,7 @@ nrd::CommonSettings SampleCommon(const nrd::CommonSettings& given) {
   std::memcpy(expected.worldToViewMatrixPrev, given.worldToViewMatrix, sizeof(expected.worldToViewMatrixPrev));      // :3458
   expected.motionVectorScale[0] = 1.f / RECT_WIDTH;   // :3459
   expected.motionVectorScale[1] = 1.f / RECT_HEIGHT;  // :3460
-  expected.motionVectorScale[2] = 0.f;                // the helper's: 2D motion; the sample's is 1, 2.5D (:3461)
+  expected.motionVectorScale[2] = 1.f;                // :3461, 2.5D motion
   std::memcpy(expected.cameraJitter, given.cameraJitter, sizeof(expected.cameraJitter));      // :3462-3463
   std::memcpy(expected.cameraJitterPrev, given.cameraJitter, sizeof(expected.cameraJitterPrev));  // :3464-3465
   expected.resourceSize[0] = expected.resourceSizePrev[0] = TARGET_WIDTH;   // :3466, :3468
@@ -286,14 +286,14 @@ bool TestCommon(const Helper& helper) {
   constexpr uint32_t LAST_WIDTH = 2400;
   constexpr uint32_t LAST_HEIGHT = 1350;
   constexpr float CAMPAIGN_UNITS_PER_METRE = 1.f / 25.f;
-  if (!nrd->Run(helper.list.Get(), 0, last.registers, {}, {}, 70, false, LAST_WIDTH, LAST_HEIGHT, 1.f, &settings, helper.motion.Get())) return false;
+  if (!nrd->Run(helper.list.Get(), 0, last.registers, {}, {}, 70, false, LAST_WIDTH, LAST_HEIGHT, 1.f, &settings, helper.motion.Get(), true)) return false;
   nrd::CommonSettings expected = SampleCommon(common);
   expected.motionVectorScale[0] = 1.f / LAST_WIDTH;
   expected.motionVectorScale[1] = 1.f / LAST_HEIGHT;
   expected.rectSize[0] = expected.rectSizePrev[0] = LAST_WIDTH;
   expected.rectSize[1] = expected.rectSizePrev[1] = LAST_HEIGHT;
   ExpectSame("first", common, expected);
-  if (!nrd->Run(helper.list.Get(), 0, now.registers, {}, {}, 71, false, RECT_WIDTH, RECT_HEIGHT, CAMPAIGN_UNITS_PER_METRE, &settings, helper.motion.Get())) return false;
+  if (!nrd->Run(helper.list.Get(), 0, now.registers, {}, {}, 71, false, RECT_WIDTH, RECT_HEIGHT, CAMPAIGN_UNITS_PER_METRE, &settings, helper.motion.Get(), true)) return false;
   const auto jitter = [&](const std::string& row, const Camera& camera, double width, double height, const float* given) {
     const std::array<double, 2> still = PixelOf(camera.still, POINT, width, height);
     const std::array<double, 2> jittered = PixelOf(camera.registers, POINT, width, height);
@@ -310,8 +310,8 @@ bool TestCommon(const Helper& helper) {
     const std::array<double, 2> jittered = PixelOf(camera.registers, POINT, 1.0, 1.0);
     return std::array<float, 2>{static_cast<float>(jittered[0] - still[0]), static_cast<float>(jittered[1] - still[1])};
   };
-  if (!named->Run(helper.list.Get(), 0, last.still, {}, shift(last), 70, false, LAST_WIDTH, LAST_HEIGHT, 1.f, &settings, helper.motion.Get())
-      || !named->Run(helper.list.Get(), 0, now.still, {}, shift(now), 71, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get())) {
+  if (!named->Run(helper.list.Get(), 0, last.still, {}, shift(last), 70, false, LAST_WIDTH, LAST_HEIGHT, 1.f, &settings, helper.motion.Get(), true)
+      || !named->Run(helper.list.Get(), 0, now.still, {}, shift(now), 71, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get(), true)) {
     return false;
   }
   jitter("named.cameraJitter", now, RECT_WIDTH, RECT_HEIGHT, common.cameraJitter);
@@ -348,8 +348,8 @@ bool TestCommon(const Helper& helper) {
   const std::array<float, 16> now_rows = from_eye(now, now_eye);
   const std::unique_ptr<Nrd12> eyed = MakeNrd(helper);
   if (!eyed) return false;
-  if (!eyed->Run(helper.list.Get(), 0, last_rows, last_eye, {}, 70, false, LAST_WIDTH, LAST_HEIGHT, 1.f, &settings, helper.motion.Get())
-      || !eyed->Run(helper.list.Get(), 0, now_rows, now_eye, {}, 71, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get())) {
+  if (!eyed->Run(helper.list.Get(), 0, last_rows, last_eye, {}, 70, false, LAST_WIDTH, LAST_HEIGHT, 1.f, &settings, helper.motion.Get(), true)
+      || !eyed->Run(helper.list.Get(), 0, now_rows, now_eye, {}, 71, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get(), true)) {
     return false;
   }
   const auto eyed_matrices = [&](const std::string& row, const Camera& camera, const float* to_view, const float* to_clip) {
@@ -365,8 +365,8 @@ bool TestCommon(const Helper& helper) {
   if (!steady) return false;
   const Camera before = CameraAt(0.31f, -0.12f, {1.f, 2.f, -3.f}, {0.6f / RECT_WIDTH, -0.82f / RECT_HEIGHT});
   const Camera after = CameraAt(0.31f, -0.12f, {1.f, 2.f, -3.f}, {-0.7f / RECT_WIDTH, 0.56f / RECT_HEIGHT});
-  if (!steady->Run(helper.list.Get(), 0, before.still, {}, shift(before), 70, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get())
-      || !steady->Run(helper.list.Get(), 0, after.still, {}, shift(after), 71, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get())) {
+  if (!steady->Run(helper.list.Get(), 0, before.still, {}, shift(before), 70, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get(), true)
+      || !steady->Run(helper.list.Get(), 0, after.still, {}, shift(after), 71, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get(), true)) {
     return false;
   }
   std::array<double, 16> drawn = {};
@@ -402,25 +402,34 @@ bool TestCommon(const Helper& helper) {
   // README.md:882].
   const std::unique_ptr<Nrd12> still = MakeNrd(helper);
   if (!still) return false;
-  if (!still->Run(helper.list.Get(), 0, now.registers, {}, {}, 70, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr)) return false;
+  if (!still->Run(helper.list.Get(), 0, now.registers, {}, {}, 70, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, true)) return false;
   // The helper's own, set by no caller: past every surface (the games' far planes end below 20 km), short of what
   // rt_nrd_front.hlsl gives the sky (SKY_VIEW_Z, 1e7).
   if (!(common.denoisingRange > 1e5f && common.denoisingRange < 1e7f)) Expect("still.denoisingRange", common.denoisingRange, 1e6);
   expected = SampleCommon(common);
   expected.denoisingRange = common.denoisingRange;
-  expected.motionVectorScale[0] = expected.motionVectorScale[1] = 0.f;
+  expected.motionVectorScale[0] = expected.motionVectorScale[1] = expected.motionVectorScale[2] = 0.f;
   expected.isMotionVectorInWorldSpace = true;
   ExpectSame("still", common, expected);
 
+  // A motion texture whose host says nothing of its depth (an older add-on, another game): 2D motion.
+  const std::unique_ptr<Nrd12> flat = MakeNrd(helper);
+  if (!flat) return false;
+  if (!flat->Run(helper.list.Get(), 0, now.registers, {}, {}, 70, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get(), false)) return false;
+  expected = SampleCommon(common);
+  expected.denoisingRange = common.denoisingRange;
+  expected.motionVectorScale[2] = 0.f;
+  ExpectSame("flat", common, expected);
+
   // A play-back's denoiser goes on as the one it was saved from.
-  if (!still->Run(helper.list.Get(), 0, last_rows, last_eye, {}, 71, false, LAST_WIDTH, LAST_HEIGHT, 1.f, &settings, helper.motion.Get())) return false;
+  if (!still->Run(helper.list.Get(), 0, last_rows, last_eye, {}, 71, false, LAST_WIDTH, LAST_HEIGHT, 1.f, &settings, helper.motion.Get(), true)) return false;
   const std::unique_ptr<Nrd12> restored = MakeNrd(helper);
   if (!restored) return false;
   restored->Restore(still->Saved());
   Expect("restored_since", restored->FramesSinceReset(72, false), still->FramesSinceReset(72, false));
-  if (!still->Run(helper.list.Get(), 0, now_rows, now_eye, {}, 72, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get())) return false;
+  if (!still->Run(helper.list.Get(), 0, now_rows, now_eye, {}, 72, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get(), true)) return false;
   const nrd::CommonSettings saved_from = common;
-  if (!restored->Run(helper.list.Get(), 0, now_rows, now_eye, {}, 72, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get())) return false;
+  if (!restored->Run(helper.list.Get(), 0, now_rows, now_eye, {}, 72, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, helper.motion.Get(), true)) return false;
   ExpectSame("restored", common, saved_from);
   return true;
 }
@@ -481,7 +490,7 @@ bool TestSettings(const Helper& helper) {
       const uint32_t counted = nrd->FramesSinceReset(frame, false);
       Expect("frames_since_reset", counted, since);
       const nrd::ReblurSettings settings = NrdRadianceSettings(fps, counted, 1.f, false, NRD_LIGHT_SECONDS, 1.f);
-      if (!nrd->Run(helper.list.Get(), 0, camera.registers, {}, {}, frame, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr)) return false;
+      if (!nrd->Run(helper.list.Get(), 0, camera.registers, {}, {}, frame, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, true)) return false;
       if (since != 0 && since != 1 && since != 3 && since != 10 && since != 100) continue;
       for (const float units_per_metre : {1.f, 1.f / 25.f}) {  // the campaign's world unit: 25 m
         for (const bool quarter : {false, true}) {
@@ -571,7 +580,7 @@ bool TestResets(const Helper& helper) {
   }};
   for (const Step& step : steps) {
     Expect(step.row, nrd->FramesSinceReset(step.frame, step.restart), step.since);
-    if (!nrd->Run(helper.list.Get(), 0, camera.registers, {}, {}, step.frame, step.restart, step.width, RECT_HEIGHT, 1.f, &settings, nullptr)) return false;
+    if (!nrd->Run(helper.list.Get(), 0, camera.registers, {}, {}, step.frame, step.restart, step.width, RECT_HEIGHT, 1.f, &settings, nullptr, true)) return false;
     Expect(step.row + "_mode", static_cast<double>(common.accumulationMode),
            static_cast<double>((step.since == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE));  // :3481
   }

@@ -245,6 +245,9 @@ struct PrepareOptions {
   // "RG32_FLOAT or RG16_FLOAT"; DLSS-RR Integration Guide 3.4.6]; `bridge.motion` and `bridge.fg_motion` R32G32B32A32_FLOAT
   // for R32G32_FLOAT where D3D11 does not share that (Prepare), the helper taking each from the resource.
   DXGI_FORMAT motion_format = DXGI_FORMAT_R16G16_FLOAT;
+  // `bridge.motion` with four channels, its z for RT_SCENE_MOTION_DEPTH, with ray tracing: R32G32B32A32_FLOAT for R32G32_FLOAT,
+  // R16G16B16A16_FLOAT for R16G16_FLOAT [NV: NRD-Sample's Mv, Source/NRDSample.cpp:2535, RGBA16F; RTXDI FullSample's].
+  bool motion_depth = false;
   // `bridge.depth`'s: R32_FLOAT, or R16_FLOAT (anti_aliasing.hpp's test switch) [NV: ibid. 3.3, "any format with one
   // channel in it"].
   DXGI_FORMAT depth_format = DXGI_FORMAT_R32_FLOAT;
@@ -574,6 +577,7 @@ struct Bridge {
   // nor made there: R16G16_FLOAT).
   ID3D11Device* motion_share_device = nullptr;
   DXGI_FORMAT motion_share = DXGI_FORMAT_UNKNOWN;
+  ID3D11Device* motion_depth_refused = nullptr;  // the device whose four channels could not be made (PrepareOptions::motion_depth)
 };
 
 static Bridge bridge;
@@ -592,9 +596,9 @@ inline bool AmbientDenoisedElsewhere() {
 
 // Before a trace request's signal (the helper's reads of the last shared textures already waited for), on the request's
 // context: the add-on's writes the traces read that its AA pass would make only later in the frame (anti_aliasing.hpp
-// WriteTraceMotion: this frame's motion). True: the shared `motion` is this frame's against last frame's camera
-// (RT_SCENE_TRACE_MOTION). None: nothing written, no flag.
-using BeforeTrace = bool (*)(ID3D11DeviceContext* context);
+// WriteTraceMotion: this frame's motion). What the shared `motion` holds then: RT_SCENE_TRACE_MOTION, this frame's against last
+// frame's camera, RT_SCENE_MOTION_DEPTH with it, or 0. None: nothing written, no flag.
+using BeforeTrace = uint32_t (*)(ID3D11DeviceContext* context);
 static std::atomic<BeforeTrace> before_trace = nullptr;
 // Inside a trace request's fill (the helper's last answer is in, its next read not yet asked for): the masks' and hit materials'
 // list and the helper's answer to it (hit_texture_pages.hpp Fill).
@@ -1617,6 +1621,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.light_mask = (options.light_mask || RecorderAsked()) && ray_tracing;
   options.tint = (options.tint || RecorderAsked()) && ray_tracing;
   options.water_lobe = options.water_lobe && ray_tracing;
+  options.motion_depth = options.motion_depth && ray_tracing && bridge.motion_depth_refused != native_device;
   if (!ray_tracing) {
     options.volume_cells = {};
   }
@@ -1646,6 +1651,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     options.motion_format = DXGI_FORMAT_R16G16_FLOAT;
   }
   DXGI_FORMAT motion_share = (options.motion_format == DXGI_FORMAT_R32G32_FLOAT ? bridge.motion_share : options.motion_format);
+  if (options.motion_depth) {
+    motion_share = (options.motion_format == DXGI_FORMAT_R32G32_FLOAT ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT);
+  }
   // A format's DXGI name without its prefix, as the logs below and the game batch's regex read it.
   const auto format_name = [](DXGI_FORMAT format) {
     std::ostringstream stream;
@@ -1981,10 +1989,10 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   static constexpr std::array<float, 16 * 4> SUN_ZEROS = {};
   const D3D11_SUBRESOURCE_DATA sun_zeros = {.pSysMem = SUN_ZEROS.data(), .SysMemPitch = sizeof(SUN_ZEROS)};
   assert(motion_share == DXGI_FORMAT_R16G16_FLOAT || motion_share == DXGI_FORMAT_R32G32_FLOAT
-         || motion_share == DXGI_FORMAT_R32G32B32A32_FLOAT || motion_share == DXGI_FORMAT_R16G16B16A16_FLOAT);  // the last: tw_motion_precision's
+         || motion_share == DXGI_FORMAT_R32G32B32A32_FLOAT || motion_share == DXGI_FORMAT_R16G16B16A16_FLOAT);
   assert(options.depth_format == DXGI_FORMAT_R32_FLOAT || options.depth_format == DXGI_FORMAT_R16_FLOAT);
-  // The motion first: a 32-bit share that cannot be made (short of memory, or a GPU that lists the format as shareable but
-  // refuses it) falls back to R16G16_FLOAT on this device, said once, so the set is still made (R-2396).
+  // The motion first: a 32-bit or four-channel share that cannot be made (short of memory, or a GPU that lists the format as
+  // shareable but refuses it) falls back to R16G16_FLOAT on this device, said once, so the set is still made (R-2396).
   bool motion_made = make(motion_share, &bridge.motion, &shared.motion);
   if (!motion_made && motion_share != DXGI_FORMAT_R16G16_FLOAT) {
     if (bridge.set_again.failures == 0) {
@@ -1993,7 +2001,12 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                                         format_name(motion_share)));
     }
     bridge.motion = {};
-    bridge.motion_share = DXGI_FORMAT_UNKNOWN;
+    if (options.motion_format == DXGI_FORMAT_R32G32_FLOAT) {
+      bridge.motion_share = DXGI_FORMAT_UNKNOWN;
+    }
+    if (std::exchange(options.motion_depth, false)) {
+      bridge.motion_depth_refused = native_device;
+    }
     options.motion_format = DXGI_FORMAT_R16G16_FLOAT;
     motion_share = DXGI_FORMAT_R16G16_FLOAT;
     motion_made = make(motion_share, &bridge.motion, &shared.motion);
@@ -2112,9 +2125,12 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     const std::string reason = (transfer_error != 0) ? std::format("{} A handle could not go to the helper (error {}).", status, transfer_error)
                                                      : std::string(status);
     if (!retryable) return internal::Fail(reason);
-    // 32-bit motion given up above while memory was short: asked for again with the set.
+    // What the motion gave up above while memory was short: asked for again with the set.
     if (options.motion_format != wanted.options.motion_format) {
       bridge.motion_share_device = nullptr;
+    }
+    if (options.motion_depth != wanted.options.motion_depth) {
+      bridge.motion_depth_refused = nullptr;
     }
     bridge.refused_set = wanted;
     // [NV: RTX Remix a437ee8 rtx_resources.cpp:758-833 "NOT ENOUGH VIDEO MEMORY ... Lower resolution or DLSS quality"]
@@ -2349,10 +2365,10 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   }
   if (bridge.deferred != 0 && !Queued(context4->Wait(bridge.fence.Get(), std::exchange(bridge.deferred, 0)))) return false;
   const bool traces = kind >= TRACE_SCENE && kind <= TRACE_LATE;
-  bool trace_motion = false;
+  uint32_t motion_flags = 0;
   if (traces) {
     if (const BeforeTrace write = before_trace.load(); write != nullptr) {
-      trace_motion = write(context);
+      motion_flags = write(context);
     }
   }
   // The game's values odd, the helper's even (the recovery signals only a landed odd one's next), also after a fence-less
@@ -2385,7 +2401,7 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
       fill_pages();
     }
     // Of this request, whichever trace it is: the scene flags stay from the last scene request, which may be a frame's ago.
-    shared.rt_scene_flags = (shared.rt_scene_flags & ~RT_SCENE_TRACE_MOTION) | (trace_motion ? RT_SCENE_TRACE_MOTION : 0u);
+    shared.rt_scene_flags = (shared.rt_scene_flags & ~(RT_SCENE_TRACE_MOTION | RT_SCENE_MOTION_DEPTH)) | motion_flags;
   }
   ResetEvent(bridge.done);
   // A kind not asked for in STEADY_GAP_MS may find its device let go in the helper (after 10 s without its requests:

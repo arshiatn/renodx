@@ -25,21 +25,27 @@
 #include "motion_xy_11.h"  // fxc -Fh (build.ps1)
 
 // The add-on's 32-bit motion arrives as R32G32B32A32_FLOAT, xy used: D3D11 shares no R32G32_FLOAT by NT handle
-// (dlaa_bridge.hpp Prepare). Each consumer copies its xy into an R32G32_FLOAT texture of its own device before it reads
+// (dlaa_bridge.hpp Prepare). With the view depth's change in z for NRD (RT_SCENE_MOTION_DEPTH) 16-bit motion has four channels too,
+// R16G16B16A16_FLOAT. Each consumer copies its xy into an R32G32_FLOAT (R16G16_FLOAT) texture of its own device before it reads
 // them, the format NVIDIA lists [NV: DLSS Programming Guide 310.9.16 3.3, 3.6.1 "RG32_FLOAT or RG16_FLOAT"; DLSS-RR
-// Integration Guide 3.4.6; DLSS-G: ProgrammingGuideDLSS_G.md :267, DLSS-SR's requirements]. [OURS: one copy per consumer's
+// Integration Guide 3.4.6; DLSS-G: ProgrammingGuideDLSS_G.md :267, DLSS-SR's requirements; Intel: xess_sr_developer_guide_english.md:372]
+// [OURS: of R16G16B16A16_FLOAT too, which NVIDIA's RTXPT hands on itself (MotionDirect): so what an upscaler reads does not hang on
+// whether rays are traced]. [OURS: one copy per consumer's
 // device (DLSS on D3D11; Ray Reconstruction and frame generation on D3D12 devices of their own): each runs after its own
 // wait for the add-on's fence, so no device waits for another.] DLSS and Ray Reconstruction get the render rect alone, the
 // area they read [NV: DLSS PG 310.9.16 :925-930, InRenderSubrectDimensions "the area of the input buffer to use for the
 // current frame", its base 0 here]; frame generation gets the whole texture (WHOLE: not run by a test here). The copy is
-// made at its consumer's first run (R16G16_FLOAT when R32G32_FLOAT cannot be made) and let go with its feature. Any other
-// format passes as it is. The heat haze's field (Shared::fg_haze) goes to FSR's frame generation the same way, its
-// R16G16B16A16_FLOAT's xy as R16G16_FLOAT.
+// made at its consumer's first run (R16G16_FLOAT when R32G32_FLOAT cannot be made) and let go with its feature. A format with
+// two channels passes as it is. The heat haze's field (Shared::fg_haze, R16G16B16A16_FLOAT) goes to FSR's frame generation the same way.
 namespace twattila::dlaa_helper {
 
 using Microsoft::WRL::ComPtr;
 
 namespace internal {
+
+inline bool HasFourChannels(DXGI_FORMAT format) {
+  return format == DXGI_FORMAT_R32G32B32A32_FLOAT || format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+}
 
 // A test switch: `name` set to 1 (its caller keeps the answer for the process).
 inline bool SwitchOn(const wchar_t* name) {
@@ -92,15 +98,15 @@ class MotionXy {
  public:
   static constexpr UINT WHOLE = UINT_MAX;  // Record's rect: the whole texture
 
-  // `format`: the four channels it copies from (another passes as it is), and the copy's name in the log.
-  void Open(ID3D12Device* device, ID3D12Resource* shared, DXGI_FORMAT format = DXGI_FORMAT_R32G32B32A32_FLOAT, const char* name = "motion") {
+  // `name`: the copy's in the log.
+  void Open(ID3D12Device* device, ID3D12Resource* shared, const char* name = "motion") {
     Close();
     device_ = device;
     shared_ = shared;
     name_ = name;
     if (shared != nullptr) {
       const D3D12_RESOURCE_DESC desc = shared->GetDesc();
-      copies_ = desc.Format == format;
+      copies_ = internal::HasFourChannels(desc.Format);
       size_ = {static_cast<UINT>(desc.Width), desc.Height};
     }
   }
@@ -263,7 +269,7 @@ class MotionXy11 {
     if (shared != nullptr) {
       D3D11_TEXTURE2D_DESC desc = {};
       shared->GetDesc(&desc);
-      copies_ = desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT;
+      copies_ = internal::HasFourChannels(desc.Format);
       size_ = {desc.Width, desc.Height};
     }
   }
@@ -306,7 +312,8 @@ class MotionXy11 {
       const bool made = SUCCEEDED(device_->CreateComputeShader(MOTION_XY_11, sizeof(MOTION_XY_11), nullptr, shader_.GetAddressOf()))
                         && SUCCEEDED(device_->CreateShaderResourceView(shared_, nullptr, source_.GetAddressOf()));
       // As MotionXy's: R32G32_FLOAT, else R16G16_FLOAT (DLSS refuses the R32G32B32A32_FLOAT share: none would leave it off).
-      for (const DXGI_FORMAT format : {DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R16G16_FLOAT}) {
+      const bool wide = desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT;
+      for (const DXGI_FORMAT format : {(wide ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT), DXGI_FORMAT_R16G16_FLOAT}) {
         desc.Format = format;
         if (!made
             || (SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, xy_.ReleaseAndGetAddressOf()))
@@ -319,8 +326,9 @@ class MotionXy11 {
         Release();
         refused_ = true;
         reshade::log::message(reshade::log::level::warning,
-                              "[TW DLAA helper] The D3D11 motion copy could not be made: the shared R32G32B32A32_FLOAT goes as it is, "
-                              "which DLSS refuses (DLSS off until the next set).");
+                              (wide ? "[TW DLAA helper] The D3D11 motion copy could not be made: the shared R32G32B32A32_FLOAT goes as it is, "
+                                      "which DLSS refuses (DLSS off until the next set)."
+                                    : "[TW DLAA helper] The D3D11 motion copy could not be made."));
         return shared_;
       }
       reshade::log::message(reshade::log::level::info,

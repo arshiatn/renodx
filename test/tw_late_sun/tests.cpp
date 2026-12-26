@@ -21,6 +21,9 @@
 //   move=1 (with bed=1 route=nrd): the camera goes 6.7 cm and turns 0.25 degrees a frame, and the shared motion holds each surface's own
 //              as the add-on writes it: the ground's for the trace, the late surface's before the late request (anti_aliasing.hpp
 //              WriteLateGuides, WriteTraceMotion). The bar: as above.
+//   depth=1 (with move=1; R-2381): the shared motion has four channels, its z how much further from the camera each surface was (dlaa_bridge.h
+//              RT_SCENE_MOTION_DEPTH), NRD's 2.5D motion. The bar: as above. depth=untold: that z 3 m off and the bit off, which the helper then
+//              does not read. The bar: as above.
 //   start=apart (case=soft route=nrd): the late request begins one frame after the trace, as water that comes into view. The truth has
 //              one frame fewer. The bar: as above.
 //   idle=1 (case=soft route=nrd): 735 traces without a late request in between. The bar: the helper's log has the water's denoiser made
@@ -46,9 +49,14 @@
 //              after a sent water, else the ground's), to the byte; every ambient, bounce, reflection and occlusion is the copies'.
 //              fault=own_ground, fault=own_water: the trace, the reflections name this frame's as last frame's. They must fail, by the
 //              textures and by the picture (a picture that does not tell: exit 0).
+//              nrd=1 (R-2381): the ambient occlusion, the sun and the Light Bounce by NVIDIA's denoiser, whose motion and its z go through the
+//              helper's own shaders (rt_nrd_front.hlsl). write=1 first, the motion in two channels. depth=untold: four, a z 3 m off, the bit
+//              off: every picture to the byte the same. depth=1: the sixth frame's ambient and bounce at most 3 % (the mean difference beside the
+//              mean) from the camera's own change. fault=depth: that z 3 m off, more than 10 % away in one of them. It must fail.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
+// fault=depth (depth=1): the late surface's z 3 m off. It must fail.
 // fault=turn (bed=1 route=nrd or builtin): the late surface's frames are numbered 256 after the truth's: the same rays, other turns of NRD's blur. It must fail.
 // fault=idle (idle=1): 467 traces in between, too few for the memory to go. It must fail.
 // fault=lost (start=apart): every second late request is missing, so its history begins again each time. It must fail.
@@ -131,6 +139,11 @@ int main(int argc, char** argv) {
   const uint32_t places = (HasWord(argc, argv, "places=3") ? 3 : 1);
   const bool moving = turns || HasWord(argc, argv, "move=1");
   const bool ground_motion_only = HasWord(argc, argv, "fault=motion");
+  const std::string_view depth_word = ValueOf(argc, argv, "depth=");
+  const bool four_channels = !depth_word.empty();
+  static bool depth_told = false;
+  depth_told = depth_word == "1";
+  const bool depth_off = HasWord(argc, argv, "fault=depth");
   const bool apart_start = HasWord(argc, argv, "start=apart");
   const bool idle = HasWord(argc, argv, "idle=1");
   const uint32_t idle_end = (HasWord(argc, argv, "fault=idle") ? 500 : 3 * 256);
@@ -159,7 +172,7 @@ int main(int argc, char** argv) {
   // With the guides under NRD and Ray Reconstruction, as the game's sets.
   const auto prepare = [&] {
     return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, turns,
-                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .late_light = true, .places = places});
+                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .motion_depth = four_channels, .late_light = true, .places = places});
   };
   Check(Reached([&] {
           return prepare() && std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire) != 0
@@ -243,6 +256,8 @@ int main(int argc, char** argv) {
   using HalfMotion = std::array<DirectX::PackedVector::HALF, 2>;
   std::vector<HalfMotion> ground_motion(moving ? PIXELS : 0);
   std::vector<HalfMotion> late_motion(moving ? PIXELS : 0);
+  std::vector<float> ground_further(four_channels ? PIXELS : 0);
+  std::vector<float> late_further(four_channels ? PIXELS : 0);
   std::vector<UINT> rows(height);
   std::iota(rows.begin(), rows.end(), 0u);
   View view;
@@ -262,11 +277,12 @@ int main(int argc, char** argv) {
           const double view_depth = (plane - EYE_Y) / way[1];
           return (way[1] < 0.0 && view_depth < FAR_PLANE) ? static_cast<float>(depth_scale * (1.0 - (NEAR_PLANE / view_depth))) : 0.f;
         };
-        const auto motion_at = [&](double plane) {
+        const auto motion_at = [&](double plane, float* further) {
           const double distance = (plane - EYE_Y) / way[1];
           Vector from_before = {};
           for (size_t axis = 0; axis < 3; ++axis) from_before[axis] = view.eye[axis] + (way[axis] * distance) - before.eye[axis];
           const double depth = Dot(before.forward, from_before);
+          if (further != nullptr) *further = static_cast<float>(depth - distance);
           const double was_x = ((Dot(before.right, from_before) / (depth * tan_x)) + 1.0) * 0.5 * width;
           const double was_y = (1.0 - (Dot(before.up, from_before) / (depth * tan_y))) * 0.5 * height;
           return HalfMotion{DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(was_x - (x + 0.5))),
@@ -311,8 +327,9 @@ int main(int argc, char** argv) {
           }
         }
         if (moving) {
-          ground_motion[pixel] = (ground_depth > 0.f ? motion_at(ground_y) : HalfMotion{});
-          late_motion[pixel] = (covered ? motion_at(PLATE_Y) : ground_motion[pixel]);
+          ground_motion[pixel] = (ground_depth > 0.f ? motion_at(ground_y, (four_channels ? &ground_further[pixel] : nullptr)) : HalfMotion{});
+          if (four_channels) late_further[pixel] = ground_further[pixel];
+          late_motion[pixel] = (covered ? motion_at(PLATE_Y, (four_channels ? &late_further[pixel] : nullptr)) : ground_motion[pixel]);
         }
       }
     });
@@ -359,9 +376,24 @@ int main(int argc, char** argv) {
   if (moving) {
     before_trace = [](ID3D11DeviceContext*) {
       write_motion();
-      return true;
+      return RT_SCENE_TRACE_MOTION | (depth_told ? RT_SCENE_MOTION_DEPTH : 0u);
     };
   }
+  // The shared motion: `motion`, and `further` as its third channel, `off` metres wrong.
+  const auto share_motion = [&](const std::vector<HalfMotion>& motion, const std::vector<float>& further, float off) {
+    if (!four_channels) return fill(bridge.motion.texture.Get(), motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion));
+    D3D11_TEXTURE2D_DESC desc = {};
+    bridge.motion.texture->GetDesc(&desc);
+    Check(desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT, "the shared motion's four channels");
+    std::vector<std::pair<HalfMotion, std::array<DirectX::PackedVector::HALF, 2>>> texels(PIXELS);
+    std::for_each(std::execution::par, rows.begin(), rows.end(), [&](UINT y) {
+      for (size_t pixel = size_t{y} * TEXTURE_WIDTH; pixel < (size_t{y} * TEXTURE_WIDTH) + width; ++pixel) {
+        texels[pixel] = {motion[pixel], {DirectX::PackedVector::XMConvertFloatToHalf(further[pixel] + off), 0}};
+      }
+    });
+    fill(bridge.motion.texture.Get(), texels.data(), TEXTURE_WIDTH * sizeof(texels[0]));
+  };
+  const float untold_off = (depth_word == "untold" ? 3.f : 0.f);
   uint32_t frame = (apart_start ? 1 : 0);  // apart: the late surface's first frame has the number before the truth's first
   // What the trace asks for; case=sigma changes it from step to step.
   uint32_t route = (reconstructed ? RT_RECONSTRUCTED : 0u) | (by_nrd ? RT_NRD : 0u);
@@ -374,7 +406,7 @@ int main(int argc, char** argv) {
       fill(bridge.rt_positions.texture.Get(), positions.data(), TEXTURE_WIDTH * sizeof(positions[0]));
     }
     ++frame;
-    write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
+    write_motion = [&] { share_motion(ground_motion, ground_further, untold_off); };
     return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (coloured ? RT_LEAF_LIGHT | RT_COLOURED_SHADOWS : 0u) | route, .sun_softness = softness, .frame = frame, .width = width, .height = height, .captures = captures,
                                            .view_projection = view.view_projection, .jitter = jitter,
                                            .eye = {static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f},
@@ -383,7 +415,7 @@ int main(int argc, char** argv) {
   const auto late = [&](uint32_t of_frame, UINT of_width) {
     clear(bridge.rt_late_tint.texture.Get(), 4);
     if (!ground_motion_only) {
-      write_motion = [&] { fill(bridge.motion.texture.Get(), late_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
+      write_motion = [&] { share_motion(late_motion, late_further, (depth_off ? 3.f : untold_off)); };
     }
     const bool answered = TraceLate(game.context.Get(), {.frame = of_frame, .size = {of_width, height}, .inverse_view_projection = view.late_rows});
     game.QueueTail();
@@ -394,6 +426,7 @@ int main(int argc, char** argv) {
     using Places = std::vector<std::array<float, 4>>;
     const bool own_ground = HasWord(argc, argv, "fault=own_ground");
     const bool own_water = HasWord(argc, argv, "fault=own_water");
+    const bool denoised = HasWord(argc, argv, "nrd=1");
     Check(bridge.places_count == places, "the places' textures made");
     // Rough, facing up, under a chequered light.
     const auto half = [](float value) { return DirectX::PackedVector::XMConvertFloatToHalf(value); };
@@ -405,12 +438,12 @@ int main(int argc, char** argv) {
     clear(bridge.color.texture.Get(), 8);
     const auto eye_now = [&] { return std::array<float, 4>{static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f}; };
     const auto trace_turn = [&] {
-      return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_AMBIENT_OCCLUSION | RT_DETAILS, .frame = frame, .width = width, .height = height,
+      return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_AMBIENT_OCCLUSION | RT_DETAILS | (denoised ? RT_NRD : 0u), .sun_softness = (denoised ? 1.f : 0.f), .frame = frame, .width = width, .height = height,
                                              .captures = captures, .view_projection = view.view_projection, .eye = eye_now()});
     };
     const auto bounce = [&] {
       return TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width / 2, .bounce_height = height / 2, .scale = 2,
-                                              .view_projection = view.view_projection, .eye = eye_now(), .path_flags = RT_PATH_CACHE_FILL});
+                                              .view_projection = view.view_projection, .eye = eye_now(), .path_flags = RT_PATH_CACHE_FILL | (denoised ? RT_PATH_NRD : 0u)});
     };
     const auto reflect = [&] {
       return TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height,
@@ -436,7 +469,7 @@ int main(int argc, char** argv) {
       ++named_wrong;
       std::printf("  frame %u, %s: this frame's places %s, last frame's %s\n", step, request, (now_right ? "right" : "WRONG"), (last_right ? "right" : "WRONG"));
     };
-    write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
+    write_motion = [&] { share_motion(ground_motion, ground_further, (depth_off ? 3.f : untold_off)); };
     look(0, 0.0);
     frame = 1;
     Check(Reached(trace_turn) && Reached(bounce) && Reached(reflect), "every kind of request answered once");
@@ -451,6 +484,7 @@ int main(int argc, char** argv) {
                                         {"reflection", bridge.rt_reflection.texture.Get(), 8},
                                         {"specular", bridge.rt_specular.texture.Get(), 1}}};
     std::vector<size_t> hashes;
+    std::array<std::vector<float>, 2> shown;  // with nrd=1, of the last frame's ambient and bounce every 7th pixel
     Places last_ground;
     Places last_water;
     frame = 1000;  // no history from the requests before
@@ -483,19 +517,48 @@ int main(int argc, char** argv) {
       for (const Picture& picture : pictures) {
         const std::vector<uint8_t> bytes = ReadBack(game, picture.texture, picture.pixel_bytes);
         hashes.push_back(std::hash<std::string_view>{}({reinterpret_cast<const char*>(bytes.data()), bytes.size()}));
+        const auto kind = static_cast<size_t>(std::addressof(picture) - pictures.data());
+        if (!denoised || step != 5 || kind >= shown.size()) continue;
+        for (size_t pixel = 0; pixel < PIXELS; pixel += 7) {
+          DirectX::PackedVector::HALF red = 0;
+          std::memcpy(&red, &bytes[pixel * picture.pixel_bytes], std::min<size_t>(picture.pixel_bytes, sizeof(red)));
+          shown[kind].push_back(picture.pixel_bytes == 1 ? static_cast<float>(red) : DirectX::PackedVector::XMConvertHalfToFloat(red));
+        }
       }
     }
     Shutdown();
     CheckClosed();
     const std::streamsize hash_bytes = static_cast<std::streamsize>(hashes.size() * sizeof(hashes[0]));
+    const char* const kept = (denoised ? "turns_pictures_nrd.bin" : "turns_pictures.bin");
     if (HasWord(argc, argv, "write=1")) {
-      std::ofstream file("turns_pictures.bin", std::ios::binary);
-      Check(static_cast<bool>(file.write(reinterpret_cast<const char*>(hashes.data()), hash_bytes)), "the copies' pictures kept");
+      std::ofstream file(kept, std::ios::binary);
+      file.write(reinterpret_cast<const char*>(hashes.data()), hash_bytes);
+      for (const auto& picture : shown) file.write(reinterpret_cast<const char*>(picture.data()), static_cast<std::streamsize>(picture.size() * sizeof(float)));
+      Check(static_cast<bool>(file), "the copies' pictures kept");
     } else {
       std::vector<size_t> copies(hashes.size());
-      std::ifstream file("turns_pictures.bin", std::ios::binary);
+      std::ifstream file(kept, std::ios::binary);
       Check(static_cast<bool>(file.read(reinterpret_cast<char*>(copies.data()), hash_bytes)), "the copies' pictures, by the row with write=1 before this one");
       for (size_t index = 0; index < hashes.size(); ++index) pictures[index % pictures.size()].others += (hashes[index] != copies[index] ? 1 : 0);
+      if (denoised && depth_told) {
+        std::array<double, 2> away = {};
+        for (size_t kind = 0; kind < shown.size(); ++kind) {
+          std::vector<float> flat(shown[kind].size());
+          Check(static_cast<bool>(file.read(reinterpret_cast<char*>(flat.data()), static_cast<std::streamsize>(flat.size() * sizeof(float)))), "the flat motion's pictures");
+          double difference = 0.0;
+          double mean = 0.0;
+          for (size_t at = 0; at < flat.size(); ++at) {
+            difference += std::abs(double{shown[kind][at]} - double{flat[at]});
+            mean += flat[at];
+          }
+          Check(mean > 0.0, "a picture that is not black");
+          away[kind] = difference / mean;
+        }
+        std::printf("  the view depth's change told: the ambient occlusion %.3f %%, the bounce %.3f %% from the camera's own\n", 100.0 * away[0], 100.0 * away[1]);
+        Check(std::max(away[0], away[1]) <= (depth_off ? 0.1 : 0.03), "NRD keeps its history by the motion's z");
+        std::printf("PASS\n");
+        return 0;
+      }
     }
     for (const Picture& picture : pictures) std::printf("  %s: %zu of 6 frames other than with the helper's copies\n", picture.name, picture.others);
     std::printf("  %zu requests named a wrong texture\n", named_wrong);
