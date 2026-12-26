@@ -265,7 +265,7 @@ int main(int argc, char** argv) {
                                        {"Warhammer III's", games + "twwarhammer3/aa_rr_guides.cs_5_0.hlsl", {}, true},
                                        {"the ropes' and nets', their mirrors up to 0.05",
                                         File(shared, "aa_rr_surface_guides.cs_5_0.hlsl", "ropes_limit", "ReflectsAsMirror(game_roughness, g_reflection_squared_lobe != 0u)", "(game_roughness < MIRROR_ROUGHNESS)"),
-                                        {}, false, true}}};
+                                        {}, false, true, true}}};
   for (const Pass& pass : passes) {
     for (const bool squared : {true, false}) {
       if (pass.faulty && !squared) continue;  // the same there
