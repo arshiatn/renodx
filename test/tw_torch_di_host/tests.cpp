@@ -275,7 +275,9 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   scene->settings.path_tracing = in.ratio || in.unified;
   scene->settings.unified = in.unified;
   tw_host_masks_wait = in.masks_wait;
-  std::atomic_ref(bridge.shared->rt_di_ok).store((in.unified_runs ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (in.sun_runs ? bridge_api::RT_DI_OK_SUN : 0u));
+  // The helper's last answer on the march stands until its next one.
+  std::atomic_ref(bridge.shared->rt_di_ok).store((std::atomic_ref(bridge.shared->rt_di_ok).load() & bridge_api::RT_DI_OK_VOLUME)
+                                                 | (in.unified_runs ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (in.sun_runs ? bridge_api::RT_DI_OK_SUN : 0u));
   scene->settings.coloured_shadows = in.coloured;
   if (in.smoke_map) {
     const auto preset = [](std::string_view row) {
@@ -435,6 +437,8 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     core::UnbindFogShadows(context);
   }
   {
+    ID3D11Buffer* const no_buffer = nullptr;
+    context->PSSetConstantBuffers(10, 1, &no_buffer);  // the fog's draw had a buffer of the game's there; smoke has none
     Draw smoke = {.cmd_list = &scene->cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}};
     core::OnShadowReaderDraw(smoke);
     ComPtr<ID3D11Buffer> lights;
@@ -1631,10 +1635,12 @@ static bool MarchKeepsTorches(Scene* scene) {
     ok = ok && (Asked(drawn, 1)->di_flags & bridge_api::RT_DI_LIGHT_VOLUME) != 0u && (Asked(drawn, 1)->rt_flags & bridge_api::RT_FOG_LIGHTS) != 0u
          && drawn.fog_bound[1] == bridge_api::bridge.rt_fog_march.srv.Get();
   }
+  // Another strength: the last drawn frame's b9 had no torch in it either.
+  scene->settings.light_glow = 1.9f;
   RunFrame(scene, {.lights = torches, .none_drawn = true, .march = true});
   const FrameOut away = RunFrame(scene, {.lights = torches, .none_drawn = true, .march = true});
   ok = ok && Asked(away, 1) != nullptr && (Asked(away, 1)->rt_flags & bridge_api::RT_LOCAL_LIGHTS) == 0u && away.all.size() == torches.size();
-  ok = ok && away.smoke_lights && away.smoke_count == 0u && away.smoke_glow == 1.7f;
+  ok = ok && away.smoke_lights && away.smoke_count == 0u && away.smoke_glow == 1.9f;
   RunFrame(scene, {.lights = torches, .real = true, .none_drawn = true, .march = true});
   const FrameOut real = RunFrame(scene, {.lights = torches, .real = true, .none_drawn = true, .march = true});
   ok = ok && Asked(real, 1) != nullptr && (Asked(real, 1)->di_flags & bridge_api::RT_DI_LIGHT_VOLUME) != 0u
