@@ -68,7 +68,8 @@
 //   fade     what the rays' own alpha test meets of a thing that the game fades out: the share of 64 x 64 pixels that the game's own shader keeps of
 //            it, also through two walls one behind the other, of the second placement of a draw, out of the view and undrawn; a leaf card's and a far
 //            tree's by the pattern; with its mask, without the pattern: each ray as the game's own pixel there. Faults: fade_share, fade_opaque,
-//            fade_face, fade_instance, fade_lost, fade_mask. And where its micromaps say opaque, once they are baked (DXR 1.2: the Agility SDK's
+//            fade_face, fade_instance, fade_lost, fade_mask. How many of the pixels it is in that very frame: as RTX Remix picks them out of its 64
+//            masks. Faults: fade_turn, fade_cycle. And where its micromaps say opaque, once they are baked (DXR 1.2: the Agility SDK's
 //            D3D12\ beside the helper). Fault: fade_omms.
 // What moves (captured as drawn, every frame, many draws in one BLAS):
 //   moving   a cart of 3 instances of 200 triangles, 60 flags of 2, a blend of textures of 2 x 130 whose constants are others in each frame, their order
@@ -104,8 +105,10 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <random>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -2321,8 +2324,18 @@ int MovingCell(Scene* scene, const std::filesystem::path& shaders) {
   return passed ? 0 : 1;
 }
 
+// RTX Remix's 64 masks (dlaa_helper\blue_noise\LICENSE.md): mask n is slice n % 32, byte n / 32 of each pixel.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+constexpr uint8_t FADE_MASKS[] = {
+#embed "../../src/games/twattila/dlaa_helper/blue_noise/stbn_128x128x64.bin"
+};
+#pragma clang diagnostic pop
+static_assert(sizeof(FADE_MASKS) == size_t{128} * 128 * 64);
+
 // Bars, written before the first run: BAR of the pixels, exact where the game keeps all or none. Its share must be other than the fade itself by more
-// than twice BAR in OTHER rows of each rigid writer.
+// than twice BAR in OTHER rows of each rigid writer. Of the pixels that a share between leaves, exactly as many as under a share of 255 within BAR of
+// the game's have a smaller number in that frame's mask; rows in both halves of the 64 masks and in more than one cycle of them.
 int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
   constexpr double BAR = 0.04;  // five sigma of 4,096 random numbers
   constexpr uint32_t RIGID_CASES = 2;
@@ -2388,8 +2401,30 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
     const auto [least, most] = std::ranges::minmax(answers, {}, &helper::HitReadDecoded::met_numbers);
     return std::pair{least.met_numbers / static_cast<double>(helper::HIT_READ_NUMBERS), most.met_numbers / static_cast<double>(helper::HIT_READ_NUMBERS)};
   };
+  std::array<uint32_t, 2> mask_halves = {};  // the rows in the first and in the second 32 masks
+  std::set<uint32_t> mask_cycles;
   const auto compare = [&](const std::pair<double, double>& share, double want, const std::string& what) {
     say(is_right(share.first, want) && is_right(share.second, want), std::format("{}: {:.4f} to {:.4f} of the pixels meet it, the game keeps {:.4f}", what, share.first, share.second, want));
+    if (want == 0.0 || want == 1.0) return;
+    // The choice of the pixels [NV: dxvk-remix a437ee8 noise.slangh:149-157, :173-180, :227-242; opaque_surface_material_interaction.slangh:571-574, :599].
+    const uint32_t frame = scene->frame - 1;  // the answers'
+    const auto moved = [index = static_cast<float>((frame / 64) + 1033)](float step) { return static_cast<uint32_t>(((index / step) - std::floor(index / step)) * 128.f); };
+    constexpr float R2 = 1.32471795724474602596f;
+    std::array<uint32_t, 256> values = {};
+    for (uint32_t pixel = 0; pixel < helper::HIT_READ_NUMBERS; ++pixel) {
+      const uint32_t x = ((pixel % 64) + moved(R2)) % 128;
+      const uint32_t y = ((pixel / 64) + moved(R2 * R2)) % 128;
+      ++values[FADE_MASKS[((((((frame % 32) * 128) + y) * 128) + x) * 2) + ((frame / 32) % 2)]];
+    }
+    uint32_t kept = 0;  // of 255, as an instance's word has it
+    for (uint32_t tried = 1; tried < 255; ++tried) {
+      if (std::abs((tried / 255.0) - want) > BAR) continue;
+      const uint32_t meets = std::accumulate(values.begin(), values.begin() + ((tried * 256) + 254) / 255, 0u);
+      if (share.first * helper::HIT_READ_NUMBERS == meets && share.second * helper::HIT_READ_NUMBERS == meets) kept = tried;
+    }
+    say(kept != 0, std::format("  frame {}: {}", frame, kept != 0 ? std::format("mask {} has as many numbers under {} of 255", frame % 64, kept) : "not as many as RTX Remix's mask lets through"));
+    ++mask_halves[(frame / 32) % 2];
+    mask_cycles.insert(frame / 64);
   };
 
   // The share by the pattern's own texels.
@@ -2542,6 +2577,7 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
   const auto far_rays = rays_of(*half, {OUT_OF_VIEW, 0.f, 0.f});
   compare(met(half.get(), far_rays, {{.mesh = &kept, .copies = {moved(half->copy, {OUT_OF_VIEW, 0.f, 0.f})}}}), want, "out of the view, drawn");
   compare(met(half.get(), far_rays, {{.mesh = &other, .copies = {moved(whole, {OUT_OF_VIEW, 4 * ABOVE, 0.f})}}}), want, "out of the view, drawn no more");
+  say(mask_halves[0] != 0 && mask_halves[1] != 0 && mask_cycles.size() > 1, std::format("{} and {} rows in the two halves of the masks, {} cycles", mask_halves[0], mask_halves[1], mask_cycles.size()));
   std::printf("fade: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }

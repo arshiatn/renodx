@@ -527,7 +527,7 @@ float Random(uint4 lanes);  // below, with its hash
 
 // The number that says whether a pixel's rays meet a thing that is fading: one a pixel and frame for all things and rays [NV: dxvk-remix
 // a437ee8 opaque_surface_material_interaction.slangh:567-573, :600; noise.slangh:149-157, :173-180, :227-242: blue noise at the dispatch's own
-// index, moved by the 1033rd place of the R2 sequence, a place on with every cycle of its frames (64 there; 8 of our table), as n / 256]. So both sides of a closed wall ask the same
+// index, moved by the 1033rd place of the R2 sequence, a place on every 64 frames, as n / 256]. So both sides of a closed wall ask the same
 // one, and it lets through 1 - its share, not the square of that.
 static const uint DIM_FADE = 58u << 12;  // of the numbers at DIM_PATH_DIRECTION: where the masks are not made, and the reference's
 static uint2 fade_pixel = 0u;   // every kernel whose rays ask sets it first: its dispatch's own index
@@ -539,8 +539,10 @@ float FadeNumber() {
   sun_blue_noise.GetDimensions(mask_width, mask_height, mask_slices);
   if (mask_width == 0u || fade_sample != 0u) return Random(uint4(fade_pixel, (fade_sample != 0u) ? fade_sample : frame, DIM_FADE));
   static const float R2 = 1.32471795724474602596f;
-  const uint2 moved = uint2(frac(float(frame / 8u + 1033u) / float2(R2, R2 * R2)) * 128.f);
-  return sun_blue_noise[uint3((fade_pixel + moved) & 127u, 4u + (frame & 7u))].x * (255.f / 256.f);
+  const uint2 moved = uint2(frac(float(frame / 64u + 1033u) / float2(R2, R2 * R2)) * 128.f);
+  // RTX Remix's 64 masks, two in a slice behind the denoisers' 12 (blue_noise\LICENSE.md).
+  const float2 masks = sun_blue_noise[uint3((fade_pixel + moved) & 127u, 12u + (frame & 31u))];
+  return (((frame & 32u) != 0u) ? masks.y : masks.x) * (255.f / 256.f);
 }
 
 // Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0

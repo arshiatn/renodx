@@ -57,6 +57,8 @@ Upscaling, frame generation and ray tracing (the full download)
   BSD 3-Clause License. [FALCOR_PAIRING_LICENSE.md]
 - The blue-noise tables of the sun shadows and Ray-Traced AO: Heitz et al. 2019, from AMD FidelityFX SDK and SSSR,
   Copyright (c) 2021 and 2024 Advanced Micro Devices, Inc., MIT License. [BLUE_NOISE_LICENSE.md]
+- The blue-noise masks that thin out things while the game fades them, in the ray-traced light: from NVIDIA RTX Remix,
+  Copyright (c) 2021 NVIDIA CORPORATION, MIT License. [BLUE_NOISE_LICENSE.md]
 - Far rivers' waves as rough water: after NVIDIA WaveWorks, Copyright (c) 2026 NVIDIA CORPORATION, MIT License
   [NVIDIA_WAVEWORKS_LICENSE.txt], and the NVIDIA MDL SDK, Copyright (c) 2018-2026 NVIDIA CORPORATION, BSD 3-Clause License
   [NVIDIA_MDL_SDK_LICENSE.txt]. Changed by this mod.
