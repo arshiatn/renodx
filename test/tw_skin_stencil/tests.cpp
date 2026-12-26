@@ -11,8 +11,8 @@
 //    CONTROL: another y (the light through the skin) changes the torch's picture.
 // 3. Stencil 0, 1 and 129: the same bytes as without the skin.
 // 4. Skin whose mask z is 4 / 255 (water's flag in Thrones' other surfaces) is skin.
-// 5. The mark of skin the sun lights (GUIDE_SKIN, 4, in the normals' fourth channel): turned to the sun, and a little past the edge with
-//    a mask y of 0.7; none away from it, nor on stencil 1.
+// 5. The marks in the normals' fourth channel, skin (GUIDE_SKIN, 32) and lit by the sun (GUIDE_LIT_BEHIND, 4): both turned to the sun, and a
+//    little past the edge with a mask y of 0.7; skin alone away from it; lit alone with a mask y of 0; none on stencil 1.
 // 6. The bounce's colour: skin's as it is, every other surface's squared x (1 - its reflectance).
 // 7. The add-on defines RENODX_TW_SKIN_STENCIL before its first include: later, no header would bind the stencil.
 // Planted faults: the wiring, a stencil that is not bound (1, 5 and 6 must turn red); the test `(stencil & 1) == 1` (3 must turn red);
@@ -186,14 +186,17 @@ int main(int argc, char** argv) {
       plain.normal[pixel][3] = 0.9f;  // a narrow highlight, not seen from here
       plain.constants[pixel] = {0.3f, 0.7f, 0.f, 0.f};
     }
+    Surfaces closed = plain;
+    for (Texel& mask : closed.constants) mask[1] = 0.f;
     constexpr Texel UP = {0.f, 1.f, 0.f, 0.f};
     constexpr Texel DOWN = {0.f, -1.f, 0.f, 0.f};
     constexpr Texel PAST_THE_EDGE = {0.994987f, -0.1f, 0.f, 0.f};
-    Row(name + " 5: skin turned to the sun is marked", MarkedAll(Guides(ours.Get(), plain, skin_stencil.Get(), UP), 4.f));
-    Row(name + " 5: skin a little past the edge is marked", MarkedAll(Guides(ours.Get(), plain, skin_stencil.Get(), PAST_THE_EDGE), 4.f));
-    Row(name + " 5: skin away from the sun is not", MarkedAll(Guides(ours.Get(), plain, skin_stencil.Get(), DOWN), 0.f));
+    Row(name + " 5: skin turned to the sun has both marks", MarkedAll(Guides(ours.Get(), plain, skin_stencil.Get(), UP), 36.f));
+    Row(name + " 5: skin a little past the edge has both marks", MarkedAll(Guides(ours.Get(), plain, skin_stencil.Get(), PAST_THE_EDGE), 36.f));
+    Row(name + " 5: skin away from the sun is marked as skin alone", MarkedAll(Guides(ours.Get(), plain, skin_stencil.Get(), DOWN), 32.f));
+    Row(name + " 5: skin whose mask is 0 is marked as lit alone", MarkedAll(Guides(ours.Get(), closed, skin_stencil.Get(), UP), 4.f));
     Row(name + " 5: stencil 1 is not", MarkedAll(Guides(ours.Get(), plain, Stencil(Everywhere(1)).Get(), UP), 0.f));
-    Row(name + " 5: the stencil not bound", MarkedAll(Guides(ours.Get(), plain, nullptr, UP), 4.f), true);
+    Row(name + " 5: the stencil not bound", MarkedAll(Guides(ours.Get(), plain, nullptr, UP), 36.f), true);
 
     const std::string prepare = games + name + "\\light_bounce_prepare.ps_5_0.hlsl";
     const auto mixed_stencil = Stencil({3, 1, 129, 0, 3, 1, 129, 3});

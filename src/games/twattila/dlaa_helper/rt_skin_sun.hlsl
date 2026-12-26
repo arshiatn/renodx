@@ -24,24 +24,26 @@ Texture2D<float4> guide_normals : register(t12);  // a: material_id.hlsli's mark
 // rgb: weight x what the sun sends through / SKIN_SUN_UNIT, a 1: skin; 0 elsewhere (today's grey shadow there).
 RWTexture2D<unorm float4> skin_sun : register(u192);
 
-// The weights go up to 1 over the smallest colour's share: 8 holds every skin but a near pure red one [OURS OP-563: NVIDIA's go into
-// a float texture]. The skin shader's patch multiplies it back (screen_space_shadows.hpp Patch).
+// The weights go up to 1 over the smallest colour's share: 8 holds every skin but a near pure red one (0.3 % of its blue is cut) and one
+// painted blue (2 % of its red) [OURS OP-563: NVIDIA's go into a float texture]. The skin shader's patch multiplies it back
+// (screen_space_shadows.hpp Patch).
 static const float SKIN_SUN_UNIT = 8.f;
-// How far (metres) from the drawn point the skin found for it may lie [NV: rtxcr_material.slangh:182, its ray's length: "mitigating
-// the risk of sampling other meshes"].
+// How far (metres) from the drawn point the skin that its pixel shows may lie, else another man behind it would count [OURS OP-565: the
+// screen has no ray whose length NVIDIA's numbers could be: RTX Remix's is 2 x the material's largest radius, rtxcr_material.slangh:182,
+// NRD-Sample's has no end, RaytracingShared.hlsli:1341]. 9,997 of 10,000 drawn points lie nearer to their pixel, at any skin colour.
 static const float SKIN_ENTRY_REACH = 0.1f;
 
-// Skin that the sun lights. CONTROL_SKIN_SUN_ALL=<times> (test/tw_skin_sun/plays.py: the recorded takes are older than the marks): every
-// surface, its profile that many times as wide.
+// CONTROL_SKIN_SUN_ALL=<times> (test/tw_skin_sun/plays.py: the recorded takes are older than the marks): every surface is skin that the sun
+// lights, its profile that many times as wide.
 #if defined(CONTROL_SKIN_SUN_ALL)
 static const float SKIN_SCALE = CONTROL_SKIN_SUN_ALL;
-bool IsSkin(uint2 pixel) { return any(guide_normals[pixel].xyz != 0.f); }
+bool Marked(uint2 pixel, float mark) { return any(guide_normals[pixel].xyz != 0.f); }
 #else
 static const float SKIN_SCALE = 1.f;
-bool IsSkin(uint2 pixel) { return GuideHas(guide_normals[pixel].a, GUIDE_LIT_BEHIND); }
+bool Marked(uint2 pixel, float mark) { return GuideHas(guide_normals[pixel].a, mark); }
 #endif
 
-// The pixel that shows the skin at `beside`, or `pixel` itself where none is there.
+// The pixel that shows the skin at `beside`, turned from the sun too [NV: RaytracingShared.hlsli:1343], or `pixel` itself where none is there.
 uint2 SkinPixelAt(uint2 pixel, float3 beside, out bool found) {
   found = false;
   const float4 clip = ClipOf(beside, view_projection);
@@ -50,7 +52,7 @@ uint2 SkinPixelAt(uint2 pixel, float3 beside, out bool found) {
   if (any(uv < 0.f) || any(uv >= 1.f)) return pixel;
   const uint2 shown = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
   const float4 place = positions[shown];
-  if (place.w <= 0.f || !IsSkin(shown) || distance(place.xyz, beside) > SKIN_ENTRY_REACH * UnitsPerMetre()) return pixel;
+  if (place.w <= 0.f || !Marked(shown, GUIDE_SKIN) || distance(place.xyz, beside) > SKIN_ENTRY_REACH * UnitsPerMetre()) return pixel;
   found = true;
   return shown;
 }
@@ -62,7 +64,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   skin_sun[id.xy] = 0.f;
   const float4 position = positions[id.xy];
   const float4 toward_sun = sun[uint2(0, 0)];
-  if (position.w <= 0.f || toward_sun.w == 0.f || !IsSkin(id.xy)) return;
+  if (position.w <= 0.f || toward_sun.w == 0.f || !Marked(id.xy, GUIDE_SKIN)) return;
+  // Nothing to colour where the game's formula, at the pixel's own normal, gives no light [NV: TraceOpaque.cs.hlsl:491 `Luminance( Ldirect ) != 0`].
+  if (!Marked(id.xy, GUIDE_LIT_BEHIND)) return;
   const bool coloured = (path_flags & PATH_TINT) != 0u;
   // White noise: rt_sun_pixel.hlsli takes the lanes below 3584 [NV: DLSS-RR Integration Guide 3.5; RaytracingShared.hlsli:1338 Rng::Hash].
   SkinPoint drawn = DrawSkinPoint(saturate(guide_albedo[id.xy].rgb), float2(Random(uint4(id.xy, frame, DIM_SUN_DISK + 3584u)),

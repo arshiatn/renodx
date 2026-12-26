@@ -180,7 +180,11 @@ $mutantList = @(
      Old = '      material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get()),'; New = '      nullptr,' },
   @{ Name = 'M29'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Skin = $true; Old = ', dlaa_bridge::bridge.rt_sun.srv.Get()};'; New = ', nullptr};' },
   @{ Name = 'M30'; File = 'anti_aliasing.hpp'; Kills = 'K4'; Skin = $true
-     Old = "    material_id::state = {};  // else a resize's old depth texture stays held`n"; New = '' }
+     Old = "    material_id::state = {};  // else a resize's old depth texture stays held`n"; New = '' },
+  # Skin without its own mark; marked where its material lets no light through; and only where the sun lights it.
+  @{ Name = 'M31'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1 S1'; Shader = 'aa_rr_guides_models'; Old = ' + ((skin && material.g > 0.f) ? GUIDE_SKIN : 0.f)'; New = '' },
+  @{ Name = 'M32'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = '(skin && material.g > 0.f)'; New = 'skin' },
+  @{ Name = 'M33'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = '(skin && material.g > 0.f)'; New = '(sun_lit_skin && material.g > 0.f)' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 

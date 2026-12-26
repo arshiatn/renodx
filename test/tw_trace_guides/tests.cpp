@@ -41,9 +41,10 @@
 //    plant) by columns, on the skin (& 15 = 3) channel 3's alpha 0xFF (its mask, the water flag's bit in it): at the trace point, that depth-stencil texture the target
 //    then, every skin pixel's diffuse albedo is channel 2's rgb byte for byte and its roughness not water's; the target and
 //    compute t11 are after it what they were; the stencil read from the game's texture, no copy of it made.
-//    Its normals' fourth channel is GUIDE_LIT_BEHIND (material_id.hlsli) where the sun of rt_sun lights it, every other pixel's 0 (12-24, bars before
-//    their data), by rows: turned 96 degrees from the sun with the whole of the wrap light (channel 3's g): the bit; so turned without wrap
-//    light, seen where its highlight is 0: none; the same skin facing the sun: the bit. Compute t12 is after it what it was.
+//    Its normals' fourth channel is GUIDE_LIT_BEHIND (material_id.hlsli) where the sun of rt_sun lights it, + GUIDE_SKIN where channel 3's g (the
+//    wrap light's share) is above 0, every other pixel's 0 (12-24, 12-27, bars before their data), by rows: turned 96 degrees from the sun with
+//    the whole of the wrap light: both; so turned without wrap light, seen where its highlight is 0: none; the same skin facing the sun: lit
+//    alone; so turned with 1 / 255 of the wrap light, too little to be lit: skin alone. Compute t12 is after it what it was.
 // L2 the same at the sun light draw's write; G-1 over the two: PASS.
 // L3 water drawn over the left half since (the stencil 1 there, as all of the game's water draws leave it; the flag): at the
 //    reflection pass (RewriteGuides) all of that half is water (no diffuse albedo), the other half's skin as before, with a stencil one less
@@ -54,7 +55,7 @@
 //    (RewriteGuides) again, with water drawn over the left half since; G-1's scratch textures leave it alone.
 // S1 the materials NRD reads (12-23, R-2809; bars before their data): real draws through material_id.hpp's own callback, a column
 //    each, over the ground's reference 129: every pixel's id in the guide's fourth channel is its last draw's (a leaf, grass and a
-//    ship's skinned sail 2, a soldier 3, a solid 0, also over a leaf; GUIDE_LIT_BEHIND more on the skin, which the sun lights, 12-24), the game's bits 0 to 3, 6 and 7 of the stencil are what its own
+//    ship's skinned sail 2, a soldier 3, a solid 0, also over a leaf; GUIDE_LIT_BEHIND and GUIDE_SKIN more on the skin, which the sun lights, 12-24, 12-27), the game's bits 0 to 3, 6 and 7 of the stencil are what its own
 //    draws leave without the marks, and after each draw the game's reference is bound again.
 // S2 never marked: a reference that takes decals (0x80), a stencil test that asks the reference, every draw while NRD is off
 //    (all ids 0 then, as before, skin's bit alone there). Report: what one marked draw costs the processor.
@@ -117,11 +118,14 @@ int failures = 0;
 constexpr UINT W = 3840;
 constexpr UINT H = 2160;
 constexpr uint16_t HALF_GUIDE_LIT_BEHIND = 0x4400;  // material_id.hlsli GUIDE_LIT_BEHIND, 4, as a half
+constexpr uint16_t HALF_GUIDE_SKIN = 0x5000;        // GUIDE_SKIN, 32
+constexpr uint16_t HALF_GUIDE_LIT_SKIN = 0x5080;    // both
 // Skin under a sun that stands behind the camera, (0, 0, -1): channel 1's normals across it, a little away (N.L -0.1), and toward it.
 constexpr uint32_t NORMAL_TURNED = 0x80FE808Cu;
 constexpr uint32_t NORMAL_TO_SUN = 0x80808000u;
 constexpr uint32_t SKIN_WRAPPED = 0xFF10FF30u;  // channel 3: its g the wrap light's share, its b the light through from behind
 constexpr uint32_t SKIN_BARE = 0xFF100000u;
+constexpr uint32_t SKIN_BARELY_WRAPPED = 0xFF100100u;
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 
@@ -728,13 +732,15 @@ int main(int argc, char** argv) {
     constexpr std::array<uint32_t, 5> MODELS = {1, 3, 2, 0x83, 0xFF};
     const auto is_skin = [&](size_t index) { return (MODELS[(index % W) / 8 % MODELS.size()] & 15) == 3; };
     const auto is_left = [](size_t index) { return index % W < W / 2; };
-    const auto row_of = [](size_t index) { return index / W / 8 % 3; };  // turned, turned without wrap light, that facing the sun
+    const auto row_of = [](size_t index) { return index / W / 8 % 4; };  // turned, turned without wrap light, that facing the sun, turned with next to none
+    constexpr std::array<uint32_t, 4> MASKS = {SKIN_WRAPPED, SKIN_BARE, SKIN_BARE, SKIN_BARELY_WRAPPED};
+    constexpr std::array<uint16_t, 4> MARKS = {HALF_GUIDE_LIT_SKIN, 0, HALF_GUIDE_LIT_BEHIND, HALF_GUIDE_SKIN};
     std::vector<uint32_t> stencil(size_t{W} * H);
     std::vector<uint32_t> channel_1(stencil.size());
     std::vector<uint32_t> channel_3(stencil.size());
     for (size_t index = 0; index < stencil.size(); ++index) {
       stencil[index] = (MODELS[(index % W) / 8 % MODELS.size()] << 24) | 0x800000u;
-      channel_3[index] = is_skin(index) ? ((row_of(index) == 0) ? SKIN_WRAPPED : SKIN_BARE) : 0x00405060u;
+      channel_3[index] = is_skin(index) ? MASKS[row_of(index)] : 0x00405060u;
       channel_1[index] = (row_of(index) == 2) ? NORMAL_TO_SUN : NORMAL_TURNED;
     }
     GBuffer modelled = gbuffer;
@@ -744,7 +750,7 @@ int main(int argc, char** argv) {
     }
     const Depth with_water = MakeDepth(W, H, 1, stencil.data());
     CHECK("setup", modelled.depth.srv != nullptr && with_water.srv != nullptr);
-    // The pixels that miss: skin without channel 2's rgb, water with a diffuse albedo or without its roughness (0.03: 8), the skin bit wrong.
+    // The pixels that miss: skin without channel 2's rgb, water with a diffuse albedo or without its roughness (0.03: 8), the skin's marks wrong.
     const auto missed = [&](bool water) {
       const std::vector<uint8_t> colour = Texels(gbuffer.colour[1].Get(), 4);
       const std::vector<uint8_t> diffuse = tw_test::AlbedoBytes<uint8_t>(Texels(bridge.diffuse_albedo.texture.Get(), 8));
@@ -756,7 +762,7 @@ int main(int argc, char** argv) {
         const uint8_t* const got = &diffuse[index * 4];
         uint16_t bit = 0;
         std::memcpy(&bit, &normals[(index * 8) + 6], 2);
-        misses[2] += (bit == ((is_skin(index) && row_of(index) != 1 && !(water && is_left(index))) ? HALF_GUIDE_LIT_BEHIND : 0)) ? 0 : 1;
+        misses[2] += (bit == ((is_skin(index) && !(water && is_left(index))) ? MARKS[row_of(index)] : 0)) ? 0 : 1;
         if (water && is_left(index)) {
           misses[1] += (got[0] == 0 && got[1] == 0 && got[2] == 0 && roughness[index] == 8) ? 0 : 1;
         } else if (is_skin(index)) {
@@ -1024,7 +1030,7 @@ int main(int argc, char** argv) {
         const uint8_t expected_mark = wanted ? (backface ? columns[index].backface_mark : columns[index].mark) : uint8_t{0};
         const float expected = (expected_mark != 0) ? columns[index].id : 0.f;
         const char* const bar = !wanted ? "S2" : (backface ? "S3" : columns[index].bar);
-        const uint16_t expected_half = columns[index].skin ? ((expected != 0.f) ? 0x4700 : HALF_GUIDE_LIT_BEHIND) : ((expected == 0.f) ? 0 : ((expected == 2.f) ? 0x4000 : 0x4200));
+        const uint16_t expected_half = columns[index].skin ? ((expected != 0.f) ? HALF_GUIDE_LIT_SKIN + 0x60 : HALF_GUIDE_LIT_SKIN) : ((expected == 0.f) ? 0 : ((expected == 2.f) ? 0x4000 : 0x4200));
         size_t misses = 0;
         size_t changed = 0;
         size_t wrong_marks = 0;

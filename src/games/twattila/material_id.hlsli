@@ -28,11 +28,14 @@ static const float GUIDE_LIT_BEHIND = 4.f;
 // The sun's highlight does not end at N.L = 0 (Warhammer III, Shogun 2): no ray only where the sun's whole disk is under the surface's own triangle too
 // [NV: RTX Remix a437ee8 sphere_light.slangh:41-47]. Never together with GUIDE_LIT_BEHIND. 8 is NO_SHINE_MARK.
 static const float GUIDE_GLINT = 16.f;
+// Skin, lit or not (dlaa_helper/rt_skin_sun.hlsl) [NV: NRD-Sample a4f1be9 Shared.hlsli:150 FLAG_SKIN, the material alone]: in Attila the
+// pixels of its skin model whose channel 3 lets light through (y, the wrap light's share, above 0; 0 on up to 11 % of them in the recorded battles).
+static const float GUIDE_SKIN = 32.f;
 
 // And this where the material does not shine, whose reflections send no ray (dlaa_helper/rt_path.hlsli ReflectPixel).
 static const float NO_SHINE_MARK = 8.f;
 
-// Whether the guides' fourth channel carries `mark` (4, 8 or 16); water's -1: none.
+// Whether the guides' fourth channel carries `mark` (4, 8, 16 or 32); water's -1: none.
 bool GuideHas(float guide_material, float mark) {
   return fmod(guide_material, 2.f * mark) >= mark;
 }
