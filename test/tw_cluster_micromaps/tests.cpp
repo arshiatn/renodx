@@ -154,7 +154,9 @@ const std::vector<RayPlace> RAYS = [] {
     for (uint32_t triangle = 0; triangle < SourceOf(cluster).triangles; ++triangle) {
       for (uint32_t ray = 0; ray < TRIANGLE_RAYS; ++ray) {
         constexpr uint32_t INSIDE = 1u << (2 * (FINEST - 3));
-        const uint32_t inside = (((triangle * TRIANGLE_RAYS) + ray) * 389) % INSIDE;  // odd: 1,024 rays in a row, 1,024 places
+        // 389 is odd: 1,024 rays in a row, 1,024 places; 57: the next 1,024 rays go through others. No place twice in a cluster.
+        const uint32_t before = (triangle * TRIANGLE_RAYS) + ray;
+        const uint32_t inside = ((before * 389) + ((before / INSIDE) * 57)) % INSIDE;
         rays.push_back({.cluster = cluster, .triangle = triangle, .weights = Middle((ray * INSIDE) + inside, FINEST)});
       }
     }
