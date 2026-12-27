@@ -59,7 +59,7 @@ if ($Step -eq 'build') {
   $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations', '-Wno-missing-field-initializers') +
     @($root, $twattila, $Include, "$root\external\reshade", "$root\external\frozen\include", "$root\external\Detours\include", "$root\external\gtl\include" | ForEach-Object { '/I', $_ })
   $first = '#define TWATTILA_HIT_MATERIALS', '#include <windows.h>', '#include "src/games/twattila/anti_aliasing.hpp"', '#include "src/games/twattila/light_bounce.hpp"'
-  $parts = @{}  # by the header that changes
+  $part = @()
   foreach ($fault in @(@{ Name = '' }) + $Faults) {
     $exe = 'captured_materials.exe'
     $own = @('/O2')
@@ -74,11 +74,8 @@ if ($Step -eq 'build') {
       $changed = Join-Path $out "$($fault.Name).hpp"
       [IO.File]::WriteAllText($changed, $header)
       $exe = "captured_materials_$($fault.Name).exe"
-      $table = $file -ne 'rt_core.hpp'  # the materials' headers: rt_core.hpp reads both, the table reads the inputs
-      if (-not $parts.ContainsKey($table)) {
-        $parts[$table] = @(New-PrecompiledPart $root "src\games\twattila\$(if ($table) { 'rt_material_table.hpp' } else { $file })" "$out\part_$(if ($table) { 'table' } else { 'core' })" ($flags + '/Od') $first $(if ($table) { 'rt_material_inputs.hpp' }))
-      }
-      $own = @('/Od') + $parts[$table] + (Get-OverlayWords (Join-Path $twattila $file) $changed)
+      if (-not $part) { $part = @(New-PrecompiledPart $first "$out\part" ($flags + '/Od')) }
+      $own = @('/Od') + $part + (Get-OverlayWords (Join-Path $twattila $file) $changed)
     }
     $ErrorActionPreference = 'Continue'
     & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @own "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link /OPT:REF /OPT:ICF "$root\external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
