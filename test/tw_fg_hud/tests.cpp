@@ -8,16 +8,13 @@
 // T3b black 80 % in the signal: at most .5 x.   T3c black 50 % as the game: at most .75 x.
 // T3d solid, both blends: layer at most the mask's + 1 ten-bit step.
 // T3e planted: the opacity turned round, and none, each fail T3d.
-// T3f nothing moves: every panel, and a white one of 10 %, over a scene around .05 and 1 nit: the largest step between the generated frame
-//     and the frame inside the panel is with `layer` at most what it is with `mask`. Ruled 12-27, after the first run: the bar was 2 ten-bit
-//     steps, and DLSS-G is 3 off with no panel at all.
-// T3g planted: T3f's black 80 % in the signal, the opacity turned round, and none, each miss T3f's bar. Black: a brighter panel gives a
-//     standing frame back with any opacity [NV: ProgrammingGuideDLSS_G.md, Final = UI + (1 - alpha) x HUD-less], unless UI is cut at 0.
-// Every frame a bar judges must be a generated one: where DLSS-G does not interpolate it copies the frame it got, which T3f could not tell
+// Every frame a bar judges must be a generated one: where DLSS-G does not interpolate it copies the frame it got
 // [NV: the same guide, NVSDK_NGX_DLSSG_Parameter_OutputDisableInterpolation: the first byte is 0]. The byte is set to 255 before each frame.
 // S1 the test's own wiring: the motion turned round gives at least 3 x E0.
 // Reported: black 80 % as the game, white 10 %, every arm once more (the answers are not the same bits twice); as the game, the opacity that
-// holds in the PQ signal (hud.hlsl OpacityInSignal; no add-on code makes it); T3f's scenes with no panel at all, DLSS-G's own steps.
+// holds in the PQ signal (hud.hlsl OpacityInSignal; no add-on code makes it); nothing moves, over a scene around .05 and 1 nit: how far the
+// generated frame is from the frame, with no panel at all, too. No bar there (T3f until 12-27): a standing frame comes back with any
+// opacity [NV: ProgrammingGuideDLSS_G.md, Final = UI + (1 - alpha) x HUD-less]; black 80 % with it turned round, or none, is as near.
 // T3a or T3b missed: no tuning; colour + alpha (NVIDIA's pUI) is then an open question again.
 // fg_hud.exe <repository> <folder of nvngx_dlssg.dll>: exit 0 PASS, 1 FAIL, 16 NGX did not make the feature (its code is said).
 #include <windows.h>
@@ -495,18 +492,15 @@ int main(int argc, char** argv) {
     const Answer masked_deep = run({.colour = BLACK_DEEP, .level = level, .still = true});
     for (const auto& [name, arm] : {std::pair{"turned round", Arm::TURNED}, std::pair{"none", Arm::NONE}}) {
       const Answer planted = run({.colour = BLACK_DEEP, .arm = arm, .level = level, .still = true});
-      say(std::string("T3g CONTROL nothing moves, black 80 %, in the signal, over ") + nits + ", the opacity " + name + ": at most " + std::to_string(planted.largest)
-              + " steps from the frame, the mask's " + std::to_string(masked_deep.largest) + "; channels more than 2: " + std::to_string(planted.over_two),
-          planted.generated && masked_deep.generated && planted.largest > masked_deep.largest);
+      std::printf("     nothing moves, black 80 %%, in the signal, over %s, planted, the opacity %s: at most %u steps from the frame, the mask's %u; channels more than 2: %zu, the mask's %zu\n",
+                  nits, name, planted.largest, masked_deep.largest, planted.over_two, masked_deep.over_two);
     }
     for (const auto& [name, colour] : {std::pair{"brown 30 %", BROWN}, std::pair{"black 50 %", BLACK_HALF}, std::pair{"black 80 %", BLACK_DEEP}, std::pair{"solid", SOLID}, std::pair{"white 10 %", WHITE_THIN}}) {
       for (const bool as_game : {false, true}) {
         const Answer layer = run({.colour = colour, .as_game = as_game, .arm = Arm::LAYER, .level = level, .still = true});
         const Answer masked = run({.colour = colour, .as_game = as_game, .level = level, .still = true});
-        say(std::string("T3f nothing moves, ") + name + (as_game ? ", as the game" : ", in the signal") + ", over " + nits + ": at most " + std::to_string(layer.largest)
-                + " steps from the frame, the mask's " + std::to_string(masked.largest) + "; channels more than 2: " + std::to_string(layer.over_two) + ", the mask's "
-                + std::to_string(masked.over_two),
-            layer.generated && masked.generated && layer.largest <= masked.largest);
+        std::printf("     nothing moves, %s%s, over %s: at most %u steps from the frame, the mask's %u; channels more than 2: %zu, the mask's %zu\n", name,
+                    (as_game ? ", as the game" : ", in the signal"), nits, layer.largest, masked.largest, layer.over_two, masked.over_two);
       }
     }
   }
