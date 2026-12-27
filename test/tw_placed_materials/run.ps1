@@ -9,7 +9,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,second,counted,ground,rock,curved,fade,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
+      [string]$Cells = 'decoded,second,clean_mask,counted,ground,rock,curved,fade,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -71,6 +71,9 @@ $HelperFaults = @(
   # The second colour map: its level is left out; its read is not counted, so the card keeps what the colour map's coarser level asks for.
   @{ Name = 'second_level'; Cells = 'second'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if ((form & (MATERIAL_TILED_DIRT | MATERIAL_SECOND_COLOUR)) != 0u) hit.second_level', 'if ((form & MATERIAL_TILED_DIRT) != 0u) hit.second_level')) },
   @{ Name = 'second_count'; Cells = 'second'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @(' || map == MATERIAL_MAP_SECOND_COLOUR ||', ' ||')) },
+  # The same two of tiled dirt's clean mask.
+  @{ Name = 'clean_level'; Cells = 'clean_mask'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if ((form & (MATERIAL_TILED_DIRT | MATERIAL_SECOND_COLOUR)) != 0u) hit.second_level', 'if ((form & MATERIAL_SECOND_COLOUR) != 0u) hit.second_level')) },
+  @{ Name = 'clean_count'; Cells = 'clean_mask'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @(' || map == MATERIAL_MAP_ALPHA_MASK ||', ' ||')) },
   # The colour map's read is not counted; a decal's slice counts the array's first one.
   @{ Name = 'not_counted'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (IS_HIT_TEXTURE(colour_id)) CountHitTexture(colour_id, hit.level);', '')) },
   @{ Name = 'slice'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);',
