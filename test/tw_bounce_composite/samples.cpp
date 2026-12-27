@@ -246,9 +246,22 @@ void BindRiver(const Game& scene) {
   game_context->OMSetRenderTargets(4, targets.data(), scene.depth.Get());
 }
 
+// The card's work so far is done.
+void WaitForCard() {
+  const D3D11_QUERY_DESC desc = {D3D11_QUERY_EVENT, 0};
+  ComPtr<ID3D11Query> done;
+  Need(SUCCEEDED(native_device->CreateQuery(&desc, &done)), "a query");
+  native->End(done.Get());
+  native->Flush();
+  while (native->GetData(done.Get(), nullptr, 0, 0) == S_FALSE) Sleep(1);
+}
+
 // A frame's light: cleared, the sun, eight layers, the last half of them beside the G-buffer. `split`: half of each pixel's samples from another
 // surface, OTHER_SURFACE times as bright.
+// The waits: without them the driver (595.79) lets the light's draws as target 0 and as target 3 overtake each other in pictures this small and
+// loses some, in the game's format and in RGBA16F, on a plain device too (1024 x 1024: none lost).
 void DrawLight(const Game& scene, float scale, bool split = false) {
+  WaitForCard();
   BindSlot(LIGHT_SLOT, nullptr);
   constexpr Float4 NOTHING = {0.f, 0.f, 0.f, 0.f};
   game_context->ClearRenderTargetView(scene.light.target.Get(), NOTHING.data());
@@ -258,6 +271,7 @@ void DrawLight(const Game& scene, float scale, bool split = false) {
   if (split) Draw(pipeline.sun.Get(), scale * OTHER_SURFACE, false, ~half);
   bounce::TorchesJoinLight(native.Get());
   for (UINT layer = 0; layer < LAYERS / 2; ++layer) Draw(pipeline.added.Get(), scale, true);
+  WaitForCard();
   BindRiver(scene);
   for (UINT layer = LAYERS / 2; layer < LAYERS; ++layer) Draw(pipeline.river.Get(), scale, true);
 }
@@ -335,17 +349,17 @@ double Step(double value) {
   const uint16_t half = DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(value));
   return std::ldexp(1.0, std::max((half >> 10) & 31, 1) - 25);
 }
-// What a frame of `scale` holds in 64 bits, with `overlays` more layers of it.
-double Truth(size_t pixel, size_t channel, double scale, double overlays = 0.) {
-  return scale * (double{light_values[pixel][channel]} + (LAYERS + overlays) * double{layer_values[pixel][channel]});
+// What a frame of `scale` holds in 64 bits.
+double Truth(size_t pixel, size_t channel, double scale) {
+  return scale * (double{light_values[pixel][channel]} + LAYERS * double{layer_values[pixel][channel]});
 }
 // The largest relative distance of a one-sample picture from that; 1 where it is no such picture.
-double Apart(const std::vector<Float4>& picture, double scale, double overlays = 0.) {
+double Apart(const std::vector<Float4>& picture, double scale) {
   if (picture.size() != light_values.size()) return 1.;
   double most = 0;
   for (size_t pixel = 0; pixel < picture.size(); ++pixel) {
     for (size_t channel = 0; channel < 3; ++channel) {
-      const double truth = Truth(pixel, channel, scale, overlays);
+      const double truth = Truth(pixel, channel, scale);
       most = std::max(most, std::abs(picture[pixel][channel] - truth) / truth);
     }
   }
@@ -357,14 +371,7 @@ bool IsFull(ID3D11Texture2D* texture) { return DescOf(texture).Format == DXGI_FO
 
 // Everything the game let go of ends: the device's own list of what waits, its work done.
 void Settle() {
-  const D3D11_QUERY_DESC desc = {D3D11_QUERY_EVENT, 0};
-  ComPtr<ID3D11Query> done;
-  Need(SUCCEEDED(native_device->CreateQuery(&desc, &done)), "a query");
-  for (int round = 0; round < 3; ++round) {
-    native->End(done.Get());
-    native->Flush();
-    while (native->GetData(done.Get(), nullptr, 0, 0) == S_FALSE) Sleep(1);
-  }
+  for (int round = 0; round < 3; ++round) WaitForCard();
 }
 void Reset() {
   game_context->ClearState();
@@ -522,16 +529,25 @@ void Frames(UINT samples) {
   BindSlot(HELD_SLOT, &second);
   const auto tone_mapped = InSlot(HELD_SLOT);
   const auto with_overlays = Read(tone_mapped.Get());
+  // What it was resolved from: every sample of a pixel is the same here. The overlays are held against it: ten roundings to 16 bits alone are
+  // 0.50 % at the worst, all of NEAR_FULL.
+  auto below = Read(CloneOf(scene.light).Get());
+  for (size_t pixel = 0; pixel < below.size() / samples; ++pixel) below[pixel] = below[pixel * samples];
+  below.resize(below.size() / samples);
   // One layer of 0.1 % that is missing shows in the mean alone.
+  double most_apart = (with_overlays.size() == below.size() && !below.empty()) ? 0. : 1.;
   double gained = 0;
   double wanted = 0;
-  for (size_t pixel = 0; pixel < with_overlays.size(); ++pixel) {
+  for (size_t pixel = 0; most_apart < 1. && pixel < with_overlays.size(); ++pixel) {
     for (size_t channel = 0; channel < 3; ++channel) {
-      gained += with_overlays[pixel][channel] - Truth(pixel, channel, SCALE);
-      wanted += 2. * SCALE * layer_values[pixel][channel];
+      const double overlays = 2. * SCALE * layer_values[pixel][channel];
+      const double truth = below[pixel][channel] + overlays;
+      most_apart = std::max(most_apart, std::abs(with_overlays[pixel][channel] - truth) / truth);
+      gained += with_overlays[pixel][channel] - below[pixel][channel];
+      wanted += overlays;
     }
   }
-  Bar(IsFull(tone_mapped.Get()) && Apart(with_overlays, SCALE, 2.) < NEAR_FULL && gained > 0.9 * wanted && gained < 1.1 * wanted,
+  Bar(IsFull(tone_mapped.Get()) && Apart(below, SCALE) < NEAR_FULL && most_apart < NEAR_FULL && gained > 0.9 * wanted && gained < 1.1 * wanted,
       Text("R4, %u samples: a second picture, held as a target over its first resolve: RGBA16F (format %d), %.1f %% of both overlays in it", samples,
            static_cast<int>(DescOf(tone_mapped.Get()).Format), 100. * gained / std::max(wanted, 1e-9)));
   Present();
