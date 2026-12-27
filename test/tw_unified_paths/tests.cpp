@@ -63,10 +63,11 @@
 //    traced place of the slider; at a sun draw without a cube (the pass has one all the same), on the campaign map (its cube is as good a
 //    picture, of another place), with a cube of 8 bits a colour, or with one larger than the textures (no cube and that one said once each
 //    in the log): Game's Look and the page's word for it in that frame alone. The row at 0, shown at the traced places alone, back at 0 by RT/PT and by Reset, as the page's other rows.
-// T33 (Attila 64) The game's fog in that sky (R-3362), reflections off or on: behind a frame whose fog was drawn at the side of the sky this
-//    frame's sun draw reads the request has the fog's bit beside the sky's words, a count newer by both copies and the room for the fog's
-//    cube, with and without a reflection pass; without the fog in the last two frames, at another side (the fog's or the sky's), or with the
-//    row Fog on Reflected and Bounced Light off: the sky's own words alone. Game's Look, chosen or for want of a cube, keeps its own beside the bit.
+// T33 (Attila 64) The game's fog in that sky (R-3362), reflections off or on: behind a frame that drew its fog the request has the fog's bit
+//    beside the sky's words, a count newer by both copies, which the sun's draw makes, and the room for the fog's cube, with and without a
+//    reflection pass, also for a sky of another side than the last frame's; without the fog in the last two frames, with a cube the sky's side
+//    does not divide, or with the row Fog on Reflected and Bounced Light off: the sky's own words alone. Game's Look, chosen or for want of a
+//    cube, keeps its own beside the bit. (What stands in the slices: tw_battle_fog's draw, step 7.)
 // T25 (Attila 64) The Light Bounce alone by ReSTIR PT (the row ReSTIR PT with NRD, and its value 2, every denoiser): Ray Reconstruction / NRD /
 //    Built-in x a saved ReSTIR PT x Shadows, every row it takes over turned on: the settings, the trace's and the bounce's whole words;
 //    the first trace of a battle says that ReSTIR PT comes.
@@ -1771,6 +1772,41 @@ static bool WholeReflections(Scene* scene) {
   return passes();
 }
 
+// The game's fog drawn in this frame, its cube `side` a side, as rt_scene.hpp OnFogDraw leaves it (tw_battle_fog's draw plays that hook itself).
+static void FogDrawn(Scene* scene, UINT side) {
+  auto& runtime = core::internal::runtime;
+  auto& objects = runtime.objects;
+  const std::unique_lock lock(runtime.mutex);
+  if (!runtime.settings.reflection_fog || !bridge_api::bridge.options.fog_sky || !objects.environment_copy_shader) return;
+  const bool new_cube = objects.fog_sky_side != side;
+  if (new_cube) {
+    const D3D11_TEXTURE2D_DESC desc = {side, side, 1, 6, DXGI_FORMAT_R11G11B10_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    ComPtr<ID3D11Texture2D> made;
+    objects.fog_sky_faces.Reset();
+    objects.fog_sky_side = 0;
+    if (SUCCEEDED(scene->device->CreateTexture2D(&desc, nullptr, &made))
+        && SUCCEEDED(scene->device->CreateShaderResourceView(made.Get(), nullptr, &objects.fog_sky_faces))) {
+      objects.fog_sky_side = side;
+    }
+  }
+  runtime.fog_sky_drawn_frame = runtime.frame;
+  if (new_cube || runtime.fog_sky_frame != runtime.frame) {
+    core::internal::CopyFogCube(scene->context.Get(), (bridge_api::bridge.rt_environment.frame == runtime.frame) ? runtime.environment_side : 256u);
+  }
+}
+
+// No fog drawn yet, as a battle begins.
+static void NoFogDrawn() {
+  const std::unique_lock lock(core::internal::runtime.mutex);
+  auto& runtime = core::internal::runtime;
+  runtime.fog_sky_frame = UINT64_MAX;
+  runtime.fog_sky_drawn_frame = UINT64_MAX;
+  runtime.fog_sky_size = 0;
+  runtime.objects.fog_sky_faces.Reset();
+  runtime.objects.fog_sky_side = 0;
+  bridge_api::bridge.options.fog_sky = false;
+}
+
 static bool ShineInPaths(Scene* scene) {
   constexpr UINT SIDE = WholeStage::SIDE;
   constexpr uint32_t ASKED = bridge_api::RT_REFLECTION_UNIFIED | bridge_api::RT_REFLECTION_LOBE_GUIDE;  // the helper's two (rt_d3d12.hpp lobes_sent)
@@ -1818,6 +1854,7 @@ static bool ShineInPaths(Scene* scene) {
     aa::Settings guides;
     guides.ray_reconstruction = aa_sliders.ray_reconstruction != 0.f;
     core::Configure(scene->settings, &guides);
+    bridge.options.fog_sky = guides.fog_sky;  // as the next set of textures is made
     if (!in.reconstructing) bridge.reconstructing = false;
     bridge.reset_next = {};
     Present(scene);
@@ -1890,8 +1927,9 @@ static bool ShineInPaths(Scene* scene) {
   // Ray Reconstruction does not answer: ReSTIR GI's frame.
   EXPECT(asks_none(frame({.reconstructing = false})) && asks(steady()));
 
-  // The haze: the last frame's fog draw, with a cube of the reflections' side. The cube goes over with this request.
-  const auto fog_drawn = [&](uint32_t side) { last([&] { runtime.fog_sky_frame = runtime.frame; runtime.fog_sky_size = side; }); };
+  // The haze: behind the last frame's fog draw. The first one's cube goes over with this request, later ones came with the reflections' own.
+  const auto fog_drawn = [&](UINT side) { FogDrawn(scene, side); };
+  NoFogDrawn();
   sliders.reflection_fog = 1.f;
   Out before = frame({});
   EXPECT(asks(before) && !hazy(before));
@@ -1900,6 +1938,9 @@ static bool ShineInPaths(Scene* scene) {
   EXPECT(asks(in_haze) && hazy(in_haze) && in_haze.bounce->cube_count == before.reflect->cube_count + 1);
   const Out stale = frame({});
   EXPECT(asks(stale) && !hazy(stale) && stale.bounce->cube_count == in_haze.reflect->cube_count);
+  EXPECT(in_haze.reflect->cube_count == in_haze.bounce->cube_count + 2);  // the sky's cube and the fog's
+  // The game drew its sky behind the reflections' copy, and its fog reads a new cube: that one stands there at the battles' side.
+  last([&] { bridge.rt_environment.frame = UINT64_MAX; });
   fog_drawn(2 * SIDE);
   const Out other_side = frame({});
   EXPECT(asks(other_side) && !hazy(other_side));
@@ -1907,13 +1948,15 @@ static bool ShineInPaths(Scene* scene) {
   sliders.reflection_fog = 0.f;
   EXPECT(!hazy(frame({})));
   sliders.reflection_fog = 1.f;
-  // Without the shine the haze lies on the matte paths alone, with the fog's own side; an old fog, or one whose cube was not copied, on none.
+  // Without the shine the haze lies on the matte paths alone, with the side of the fog's last copy: the sky's, or the battles' in a frame
+  // without that one; an old fog, or one whose cube was not copied, on none.
+  constexpr UINT ALONE = 256;
   const auto matte = [&](const Out& out, uint32_t side) {
-    return out.bounce && out.bounce->reflections == 0u && hazy(out) && out.bounce->cube == side && out.bounce->cube_count == out.copies + 1 && out.fog_room;
+    return out.bounce && out.bounce->reflections == 0u && hazy(out) && out.bounce->cube == side && out.bounce->cube_count == out.copies && out.copies != 0 && out.fog_room;
   };
   frame({.cube = false});
   fog_drawn(SIDE);
-  EXPECT(matte(frame({}), SIDE));
+  EXPECT(matte(frame({}), ALONE));
   EXPECT(asks_none(frame({.before_bounce = [] { core::internal::host.lobe_roughness_guide = false; }})) && asks(steady()));
 
   // Own Pass: the reflections' own rows again, Ray Reconstruction from the beginning, once.
@@ -1932,20 +1975,23 @@ static bool ShineInPaths(Scene* scene) {
   // Reflections off, NRD in Ray Reconstruction's place, ReSTIR GI.
   sliders.reflections = 0.f;
   EXPECT(asks_none(frame({})) && !scene->settings.reflections_unified);
-  // There the fog's draw takes the battles' side (rt_scene.hpp OnFogDraw), here any; the Rays step has the haze too.
-  fog_drawn(4 * SIDE);
-  EXPECT(matte(frame({.pass = false}), 4 * SIDE));
-  fog_drawn(0);
+  // There the fog's draw takes the battles' side; the Rays step has the haze too.
+  fog_drawn(SIDE);
+  EXPECT(matte(frame({.pass = false}), ALONE));
+  fog_drawn(6 * SIDE);  // 256 does not divide it
+  EXPECT(asks_none(frame({.pass = false})));
+  fog_drawn(SIDE);
+  last([&] { runtime.fog_sky_size = 0; });
   EXPECT(asks_none(frame({.pass = false})));
   sliders.reflection_fog = 0.f;
-  fog_drawn(4 * SIDE);
+  fog_drawn(SIDE);
   const Out row_off = frame({.pass = false});
   EXPECT(asks_none(row_off) && !row_off.fog_room);
   sliders.reflection_fog = 1.f;
   sliders.light_bounce = 1.f;
   frame({.pass = false});
-  fog_drawn(4 * SIDE);
-  EXPECT(matte(frame({.pass = false}), 4 * SIDE));
+  fog_drawn(SIDE);
+  EXPECT(matte(frame({.pass = false}), ALONE));
   sliders.light_bounce = 0.f;
   EXPECT(!frame({.pass = false}).fog_room);
   sliders.light_bounce = 2.f;
@@ -1975,6 +2021,7 @@ static bool ShineInPaths(Scene* scene) {
     return aa_settings.water_guide;
   };
   for (const float row : {0.f, 1.f, 2.f, 3.f}) EXPECT(guide(true, row) == aa::WATER_GUIDE_NVIDIA && guide(false, row) == static_cast<uint32_t>(row));
+  NoFogDrawn();
   return true;
 }
 
@@ -2088,14 +2135,15 @@ static bool SkyPicture(Scene* scene, bool in_fog) {
     return bridge.rt_environment.texture && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav));
   };
   // The sun draw's cubes: a battle's; the campaign map's, which the whole reflections take and the map's own draws alone keep out of Sky
-  // Light; one of 8 bits a colour; one larger than the room; a battle's at another side; none.
+  // Light; one of 8 bits a colour; one larger than the room; a battle's at another side; at one that divides no other cube; none.
   constexpr UINT MAP_SIDE = 1024;
-  enum Cube : uint8_t { BATTLE, CAMPAIGN, EIGHT_BITS, LARGE, WIDER, NO_CUBE };
+  constexpr UINT UNEVEN_SIDE = 96;
+  enum Cube : uint8_t { BATTLE, CAMPAIGN, EIGHT_BITS, LARGE, WIDER, UNEVEN, NO_CUBE };
   std::array<ComPtr<ID3D11ShaderResourceView>, NO_CUBE + 1> cubes;
   EXPECT(new_slices());
   for (const auto [cube, side, format] : {std::tuple{BATTLE, SIDE, DXGI_FORMAT_R11G11B10_FLOAT}, std::tuple{CAMPAIGN, MAP_SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT},
                                           std::tuple{EIGHT_BITS, SIDE, DXGI_FORMAT_BC1_UNORM_SRGB}, std::tuple{LARGE, 2048u, DXGI_FORMAT_R11G11B10_FLOAT},
-                                          std::tuple{WIDER, 2 * SIDE, DXGI_FORMAT_R11G11B10_FLOAT}}) {
+                                          std::tuple{WIDER, 2 * SIDE, DXGI_FORMAT_R11G11B10_FLOAT}, std::tuple{UNEVEN, UNEVEN_SIDE, DXGI_FORMAT_R11G11B10_FLOAT}}) {
     const ComPtr<ID3D11Texture2D> texture = faces(side, format, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
     EXPECT(texture && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &cubes[cube])));
   }
@@ -2125,14 +2173,15 @@ static bool SkyPicture(Scene* scene, bool in_fog) {
     bool fog_room = false;    // and for the fog's
     bool missing = false;     // the page's word
     uint32_t copies = 0;      // before this frame
-    uint32_t copied = 0;      // in it: the sky's cube, and the fog's of the frame before
+    uint32_t copied = 0;      // in it, before its fog draw: the sky's cube, and the fog's
   };
-  // `fog_side`: the game's fog drawn behind it, its cube copied at that side.
+  // `fog_side`: the game's fog drawn behind it, from a cube of that side.
   const auto frame = [&](Cube cube, uint32_t fog_side = 0, bool reflection_pass = true) {
     scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
     aa::Settings set;
     set.ray_reconstruction = true;
     core::Configure(scene->settings, &set);
+    bridge.options.fog_sky = set.fog_sky;  // as the next set of textures is made
     FrameOut out = {.textures = set.sky_picture || set.whole_reflections, .fog_room = set.fog_sky, .copies = core::internal::runtime.environment_count};
     history::campaign_frames.store((cube == CAMPAIGN) ? 1u : 0u);  // as the map's draws of the frame before left it: they say 2, the present takes 1
     out.bounce = BounceFrame(scene, {.sky = cubes[cube].Get()}).bounce;
@@ -2142,11 +2191,7 @@ static bool SkyPicture(Scene* scene, bool in_fog) {
     }
     out.reflections = Asked(3);
     out.copied = core::internal::runtime.environment_count - out.copies;
-    if (fog_side != 0) {
-      const std::unique_lock lock(core::internal::runtime.mutex);
-      core::internal::runtime.fog_sky_frame = core::internal::runtime.frame;
-      core::internal::runtime.fog_sky_size = fog_side;
-    }
+    if (fog_side != 0) FogDrawn(scene, fog_side);
     return out;
   };
   const auto form = [](const FrameOut& out) { return out.bounce ? ((out.bounce->restir >> bridge_api::RT_RESTIR_SKY_FORM_SHIFT) & 3u) : 9u; };
@@ -2215,6 +2260,7 @@ static bool SkyPicture(Scene* scene, bool in_fog) {
     };
     const auto bare = [&](const FrameOut& out) { return nvidias(out) && !hazy(out); };
     core::internal::whole_ready.store(false);
+    NoFogDrawn();
     for (const bool reflections : {false, true}) {
       sliders.reflections = reflections ? 1.f : 0.f;
       sliders.sky_light = 1.f;
@@ -2227,24 +2273,33 @@ static bool SkyPicture(Scene* scene, bool in_fog) {
       for (int again = 0; again < 3; ++again) EXPECT(in_the_sky(frame(BATTLE, SIDE, false)));
       // A sun draw without a cube: Game's Look in that frame, its haze still there.
       const FrameOut none = frame(NO_CUBE, SIDE);
-      EXPECT(form(none) == 1u && none.missing && hazy(none) && none.bounce->cube == SIDE && none.bounce->cube_count == none.copies + 1);
+      EXPECT(form(none) == 1u && none.missing && hazy(none) && none.bounce->cube == SIDE && none.bounce->cube_count == none.copies);
       EXPECT(in_the_sky(frame(BATTLE, SIDE)));
-      // The sky of another side than last frame's fog: this frame's copy decides.
+      // The sky of another side than last frame's: the fog's cube comes with it, at its side.
       const FrameOut wider = frame(WIDER, SIDE);
-      EXPECT(form(wider) == 2u && !hazy(wider) && wider.bounce->cube == 2 * SIDE && wider.bounce->cube_count == wider.copies + 1);
+      EXPECT(form(wider) == 2u && hazy(wider) && wider.bounce->cube == 2 * SIDE && wider.bounce->cube_count == wider.copies + 2);
       EXPECT(in_the_sky(frame(BATTLE, SIDE)));
-      // A frame without the fog's draw: its last cube and numbers stand for one more bounce, as the sky's picture.
+      // A frame without the fog's draw: its last numbers stand for one more bounce, as the sky's picture.
       EXPECT(in_the_sky(frame(BATTLE)));
+      EXPECT(bare(frame(BATTLE, UNEVEN_SIDE)));  // no side here divides that cube
       EXPECT(bare(frame(BATTLE, 2 * SIDE)));
-      EXPECT(bare(frame(BATTLE, SIDE)));
+      EXPECT(in_the_sky(frame(BATTLE, 2 * SIDE)));
+      // The fog's cube last copied alone, at the battles' side, and a sky whose side does not divide it: that sky alone.
+      frame(NO_CUBE, 2 * SIDE, false);
+      const FrameOut uneven = frame(UNEVEN, 2 * SIDE);
+      EXPECT(form(uneven) == 2u && !hazy(uneven) && uneven.bounce->cube == UNEVEN_SIDE && uneven.bounce->cube_count == uneven.copies + 1);
+      EXPECT(in_the_sky(frame(BATTLE, SIDE)));
       sliders.reflection_fog = 0.f;
       const FrameOut off = frame(BATTLE, SIDE);
       EXPECT(bare(off) && off.fog_room == reflections);
       sliders.reflection_fog = 1.f;
+      EXPECT(bare(frame(BATTLE, SIDE)));  // no fog draw was kept while the row was off
       EXPECT(in_the_sky(frame(BATTLE, SIDE)));
       sliders.sky_light = 0.f;
-      const FrameOut look = frame(BATTLE, SIDE);
-      EXPECT(form(look) == 1u && hazy(look) && look.bounce->cube == SIDE && look.bounce->cube_count == look.copies + 1);
+      for (const uint32_t side : {SIDE, reflections ? SIDE : 256u}) {
+        const FrameOut look = frame(BATTLE, SIDE);
+        EXPECT(form(look) == 1u && hazy(look) && look.bounce->cube == side && look.bounce->cube_count == look.copies);
+      }
     }
     return true;
   };
@@ -2256,11 +2311,7 @@ static bool SkyPicture(Scene* scene, bool in_fog) {
   bridge.specular_f0 = {};
   bridge.rt_environment = {};
   host = host_before;
-  {
-    const std::unique_lock lock(core::internal::runtime.mutex);
-    core::internal::runtime.fog_sky_frame = UINT64_MAX;
-    core::internal::runtime.fog_sky_size = 0;
-  }
+  NoFogDrawn();
   EXPECT(passed);
   if (in_fog) return true;
 

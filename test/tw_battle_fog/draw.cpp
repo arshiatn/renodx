@@ -14,10 +14,15 @@
 // 6. The cube the fog reads (t1), into slices 6 to 11 of the set's sky at a frame's first fog draw: at the side of that frame's
 //    reflections request, at 256 without one, with the reflections off and the Light Bounce on too, there with the numbers; a smaller
 //    cube over all of it; none with a side that does not divide (said once), with the row off, without the slices, for another host.
+// 7. That cube comes with the sky's own copy (rt_core.hpp CopySkyCube, at the sun's draw): both as they stand then, one count each, in a sky
+//    drawn anew too, before that draw or between it and the reflections; the fog's draw behind it copies nothing. A cube met there for the
+//    first time, and a frame without that copy: the fog's draw copies. No fog drawn in the last frame, or the row off: the sky's alone.
 // Must fail (run_draw.ps1 -Fault): 1 the host's test left out, 2 the lock held over BindFogShadows (the program ends itself
 // after 1 second), 3 the game's two buffers in each other's place, 4 every fog draw of a frame writes, 5 real torches do not ask
 // for the numbers; of step 6: 6 the Light Bounce does not either, 7 the side of an older frame's reflections, 8 a smaller cube
-// refused, 9 the row does not hold the copy back, 10 the reflections' own slices, 11 the copy's code made with the reflections alone.
+// refused, 9 the row does not hold the copy back, 10 the reflections' own slices, 11 the copy's code made with the reflections alone; of step 7:
+// 12 the cube copied at the fog's draw alone (WIRING: last frame's bare sky beside this frame's sky), 13 there in every frame too, 14 a new
+// cube left for the next frame, 15 a fog drawn long ago copied along.
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -321,15 +326,16 @@ int main() {
       initial[face] = {.pSysMem = texels[face].data(), .SysMemPitch = side * static_cast<UINT>(sizeof(Float4))};
     }
     const D3D11_TEXTURE2D_DESC desc = {.Width = side, .Height = side, .MipLevels = 1, .ArraySize = FACES, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
-                                       .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                       .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
                                        .MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE};
     ComPtr<ID3D11Texture2D> made;
     ComPtr<ID3D11ShaderResourceView> view;
     if (SUCCEEDED(device->CreateTexture2D(&desc, initial.data(), &made))) device->CreateShaderResourceView(made.Get(), nullptr, &view);
     return view;
   };
-  // Slices 6 to 11 hold `level`'s cube up to `side`; the texels past it and slices 0 to 5 what stood there before. `side` 0: every slice does.
-  const auto sky_holds = [&](UINT side, float level) {
+  // Slices 6 to 11 hold `level`'s cube up to `side`, slices 0 to 5 `sky_level`'s; every other texel what stood there before. A side 0: all of its
+  // slices do.
+  const auto both_hold = [&](UINT sky_side, float sky_level, UINT side, float level) {
     D3D11_TEXTURE2D_DESC desc = {};
     bridge.rt_environment.texture->GetDesc(&desc);
     desc.Usage = D3D11_USAGE_STAGING;
@@ -345,8 +351,11 @@ int main() {
       for (UINT y = 0; y < WHOLE_SIDE; ++y) {
         const auto* row = reinterpret_cast<const Float4*>(static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
         for (UINT x = 0; x < WHOLE_SIDE; ++x) {
-          const float of_face = level * static_cast<float>(slice + 1 - FACES);
-          const Float4 want = (slice >= FACES && x < side && y < side) ? Float4{of_face, 2.f * of_face, 4.f * of_face, 1.f} : Float4{BEFORE, BEFORE, BEFORE, BEFORE};
+          const bool fogs = slice >= FACES;
+          const float of_face = (fogs ? level : sky_level) * static_cast<float>((slice % FACES) + 1);
+          const UINT held = (fogs ? side : sky_side);
+          // a: 1, all of the fog's cube is bare sky; 0, nobody saw the other one's clouds drawn.
+          const Float4 want = (x < held && y < held) ? Float4{of_face, 2.f * of_face, 4.f * of_face, fogs ? 1.f : 0.f} : Float4{BEFORE, BEFORE, BEFORE, BEFORE};
           off += (row[x] == want) ? 0 : 1;
         }
       }
@@ -358,6 +367,7 @@ int main() {
     }
     return true;
   };
+  const auto sky_holds = [&](UINT side, float level) { return both_hold(0, 0.f, side, level); };
   const auto clear_sky = [&] {
     const Float4 before = {BEFORE, BEFORE, BEFORE, BEFORE};
     immediate->ClearUnorderedAccessViewFloat(bridge.rt_environment.uav.Get(), before.data());
@@ -419,6 +429,80 @@ int main() {
   core::internal::host.fog_numbers = {};
   CHECK(untouched(draw(29, misty)) && sky_holds(0, 0.f) && left(23, WITHOUT_THEM));
   std::puts("6 the fog's cube at a frame's first fog draw, at the reflections' side or at 256 without them; none where nobody reads it");
+
+  core::internal::host.fog_numbers = __rt_fog_numbers;
+  constexpr UINT SKY_SIDE = 128;
+  constexpr UINT FOG_SIDE = 512;
+  const ComPtr<ID3D11ShaderResourceView> sky_cube = cube(SKY_SIDE, 0.0625f);
+  const ComPtr<ID3D11ShaderResourceView> bare_cube = cube(FOG_SIDE, 0.25f);
+  const ComPtr<ID3D11ShaderResourceView> new_bare_cube = cube(FOG_SIDE, 0.375f);
+  CHECK(sky_cube && bare_cube && new_bare_cube);
+  // The game draws a cube anew.
+  const auto redraw = [&](const ComPtr<ID3D11ShaderResourceView>& view, UINT side, float level) {
+    ComPtr<ID3D11Resource> drawn;
+    view->GetResource(&drawn);
+    for (UINT face = 0; face < FACES; ++face) {
+      const float of_face = level * static_cast<float>(face + 1);
+      const std::vector<Float4> texels(size_t{side} * side, Float4{of_face, 2.f * of_face, 4.f * of_face, 0.f});
+      immediate->UpdateSubresource(drawn.Get(), face, nullptr, texels.data(), side * static_cast<UINT>(sizeof(Float4)), 0);
+    }
+  };
+  // The sun's draw of `frame`, or the reflection pass behind it.
+  const auto copy_sky = [&](uint64_t frame) {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.frame = frame;
+    return core::internal::CopySkyCube(immediate.Get(), sky_cube.Get()) == SKY_SIDE;
+  };
+  const auto copies = [&](uint32_t since) { return runtime.environment_count - since; };
+  bridge.rt_environment.frame = UINT64_MAX;
+  runtime.settings.light_bounce = true;
+  game_sky = bare_cube;
+  clear_sky();
+  uint32_t since = runtime.environment_count;
+  CHECK(copy_sky(40) && both_hold(SKY_SIDE, 0.0625f, 0, 0.f) && copies(since) == 1);  // the battle's first frame: no fog draw yet
+  CHECK(draw(40, misty).kept && both_hold(SKY_SIDE, 0.0625f, SKY_SIDE, 0.25f) && left(40, SKY_SIDE) && copies(since) == 2);
+  // Both cubes drawn anew in front of the next sun draw: both are in its copy, and the fog's draw behind it leaves them.
+  redraw(sky_cube, SKY_SIDE, 0.125f);
+  redraw(bare_cube, FOG_SIDE, 0.5f);
+  clear_sky();
+  since = runtime.environment_count;
+  CHECK(copy_sky(41) && both_hold(SKY_SIDE, 0.125f, SKY_SIDE, 0.5f) && left(41, SKY_SIDE) && copies(since) == 2);
+  clear_sky();
+  CHECK(copy_sky(41) && draw(41, misty).kept && sky_holds(0, 0.f) && copies(since) == 2);
+  // Between the sun's draw and the reflection pass (rt_scene.hpp OnSkyDomeDraw takes the copy's mark back): that pass copies both again.
+  since = runtime.environment_count;
+  CHECK(copy_sky(42));
+  redraw(sky_cube, SKY_SIDE, 0.75f);
+  redraw(bare_cube, FOG_SIDE, 0.875f);
+  bridge.rt_environment.frame = UINT64_MAX;
+  clear_sky();
+  CHECK(copy_sky(42) && draw(42, misty).kept && both_hold(SKY_SIDE, 0.75f, SKY_SIDE, 0.875f) && copies(since) == 4);
+  // The fog reads a cube made anew: known from its draw on, copied there, and with the sky's from the next frame on.
+  since = runtime.environment_count;
+  CHECK(copy_sky(43));
+  game_sky = new_bare_cube;
+  clear_sky();
+  CHECK(draw(43, misty).kept && sky_holds(SKY_SIDE, 0.375f) && left(43, SKY_SIDE) && copies(since) == 3);
+  clear_sky();
+  since = runtime.environment_count;
+  CHECK(copy_sky(44) && draw(44, misty).kept && both_hold(SKY_SIDE, 0.75f, SKY_SIDE, 0.375f) && copies(since) == 2);
+  // A frame without a sun draw and without a reflection pass: the fog's own copy, at the battles' side.
+  clear_sky();
+  since = runtime.environment_count;
+  CHECK(draw(45, misty).kept && sky_holds(WITHOUT_THEM, 0.375f) && left(45, WITHOUT_THEM) && copies(since) == 1);
+  // No fog drawn in frame 46: its cube comes with that frame's sky, beside the numbers of the frame before, and no longer with the next one's.
+  clear_sky();
+  CHECK(copy_sky(46) && both_hold(SKY_SIDE, 0.75f, SKY_SIDE, 0.375f));
+  clear_sky();
+  since = runtime.environment_count;
+  CHECK(copy_sky(47) && both_hold(SKY_SIDE, 0.75f, 0, 0.f) && copies(since) == 1);
+  // The row turned off behind a fog draw.
+  CHECK(draw(47, misty).kept);
+  runtime.settings.reflection_fog = false;
+  clear_sky();
+  CHECK(copy_sky(48) && both_hold(SKY_SIDE, 0.75f, 0, 0.f));
+  runtime.settings.reflection_fog = true;
+  std::puts("7 the fog's cube and the sky's are of one moment, two copies a frame; a new cube and a frame without the sky's copy get theirs at the fog's draw");
   std::puts("PASS");
   std::fflush(stdout);
   TerminateProcess(GetCurrentProcess(), 0);  // the module's statics outlive the mocks: no teardown

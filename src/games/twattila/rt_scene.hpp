@@ -2608,9 +2608,9 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
         native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
         runtime.fog_numbers_frame = runtime.frame;
         anti_aliasing::NoteFogNumbers();
-        // The cube the fog reads (t1), into slices 6 to 11: at the side of this frame's sky cube, which shares the texture (CopySkyCube).
-        // Without one (neither reflections nor NVIDIA's Sky Light, or the game's Screen Space Reflections off) at that of the battles' sky cube,
-        // for the haze on the Light Bounce's paths.
+        // The cube the fog reads (t1), kept for the next copy of the sky's (CopySkyCube), which takes it along. Copied here only while it is not
+        // in this frame's: a cube not met before, and a frame without that copy (neither reflections nor NVIDIA's Sky Light, or no draw with a
+        // sky cube), then at the side of the battles' sky cube, for the haze on the Light Bounce's paths.
         constexpr uint32_t BATTLE_SKY_SIDE = 256;
         ComPtr<ID3D11ShaderResourceView> sky;
         native->PSGetShaderResources(1, 1, sky.GetAddressOf());
@@ -2624,7 +2624,8 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
         if (runtime.settings.reflection_fog && sky && bridge.options.fog_sky && bridge.rt_environment.uav && objects.environment_copy_shader) {
           ComPtr<ID3D11Resource> resource;
           sky->GetResource(resource.GetAddressOf());
-          if (objects.fog_sky_resource != resource.Get()) {
+          const bool new_cube = objects.fog_sky_resource != resource.Get();
+          if (new_cube) {
             objects.fog_sky_faces.Reset();
             objects.fog_sky_side = 0;
             D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
@@ -2647,14 +2648,9 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
             // Kept only with its view, which holds it: else a later texture at its address would pass for it.
             objects.fog_sky_resource = (objects.fog_sky_faces ? resource.Get() : nullptr);
           }
-          if (objects.fog_sky_side != 0 && (objects.fog_sky_side < side || objects.fog_sky_side % side == 0)) {
-            const std::array<uint32_t, 4> copied = {side, objects.fog_sky_side, 6, 1};
-            internal::Dispatch(native, objects.environment_copy_shader.Get(), {objects.fog_sky_faces.Get()}, {bridge.rt_environment.uav.Get()}, copied.data(),
-                               sizeof(copied), (side + 7) / 8, (side + 7) / 8);
-            runtime.fog_sky_frame = runtime.frame;
-            runtime.fog_sky_size = side;
-          } else if (!std::exchange(runtime.fog_sky_logged, true)) {
-            renodx::utils::log::w(std::format("[Total War] Fog on Reflected and Bounced Light: off, the fog's cube of {} does not divide into {}.", objects.fog_sky_side, side));
+          runtime.fog_sky_drawn_frame = runtime.frame;
+          if (new_cube || runtime.fog_sky_frame != runtime.frame) {
+            internal::CopyFogCube(native, side);
           }
         }
       }
