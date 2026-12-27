@@ -16,7 +16,8 @@
 //    cut away. CONTROLS: 0 for the dirt map, 0 for the dissolve map.
 // D8 each map is read at the level of its own place: the area it covers as the hit moves. CONTROL: the first UV's level for all.
 // D9 grass over its ground: the game's blend of a blade onto it (source alpha, on the roots the G-buffer keeps), with the weight its own
-//    shader wrote, at Grass Height Distance 1 and 2, within 2/255. CONTROLS: the plain colours blended; the distance's word left 0; g_alpha 0.
+//    shader wrote with the terrain close behind it, at Grass Height Distance 1 and 2, within 2/255. CONTROLS: the plain colours
+//    blended; the distance's word left 0; g_alpha 0.
 // B1, B3 (run.ps1 -Old, -New): two trees' decode.hlsl, both compiled with /Gis, give the same numbers for every case, to the bit, the normal
 //    within 1e-6; and a layer whose factor is 0 is not read in the new one. Faults: each in the new tree's rt_material.hlsli.
 // L3 the address modes: a texture through the sampler that the four bits beside its number name (address.hlsl), and through the

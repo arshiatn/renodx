@@ -493,7 +493,7 @@ class Bench {
     for (auto& texture : target_staging_) device_->CreateTexture2D(&target, nullptr, texture.GetAddressOf());
   }
 
-  [[nodiscard]] bool Made() const { return kernel_ && maps_view_ && results_view_ && target_staging_.back(); }
+  [[nodiscard]] bool Made() const { return kernel_ && maps_view_ && ground_depth_view_ && results_view_ && target_staging_.back(); }
 
   // Its pipeline, bound by the painter, with this test's textures at the slots the role map names.
   bool Bind(uint32_t hash, uint32_t form, const std::vector<uint8_t>& code, Shader* shader, std::string* error) {
@@ -556,6 +556,9 @@ class Bench {
       const auto role = (map < MATERIAL_MAP_MIDDLE_COLOUR ? static_cast<material::Role>(map) : LAST[map - MATERIAL_MAP_MIDDLE_COLOUR]);
       if (shader->map.Slot(role) != material::NO_SLOT) context_->PSSetShaderResources(shader->map.Slot(role), 1, map_views_[map].GetAddressOf());
     }
+    if (const auto* depth = definitions->FindBinding("s_depth_map", twattila::dxbc::Reflection::KIND_TEXTURE); shader->layout == material::Layout::GRASS && depth != nullptr) {
+      context_->PSSetShaderResources(depth->slot, 1, ground_depth_view_.GetAddressOf());
+    }
     for (UINT slot = 0; slot < D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT; ++slot) {
       ComPtr<ID3D11SamplerState> bound;
       context_->PSGetSamplers(slot, 1, bound.GetAddressOf());
@@ -613,6 +616,10 @@ class Bench {
       set(std::format("g_texture{}_offset_scale", i), {random(0.f, 0.3f), random(0.f, 0.3f), random(0.4f, 1.f), random(0.4f, 1.f)});
       set(std::format("global_alpha{}", i), {random(0.02f, 0.12f)});
       set(std::format("height{}_vertical", i), {double((*rng)() % 2)});
+    }
+    // The view looks along the triangle's normal: ground_depth_view_'s metres are measured so.
+    if (shader.layout == material::Layout::GRASS) {
+      set("inv_view", {0, 0, -made.facing[0], 0, 0, 0, -made.facing[1], 0, 0, 0, -made.facing[2], 0});
     }
     set("fake_ui_light_direction", {random(-1.f, 1.f), random(-1.f, 0.f), random(-1.f, 1.f)});
     if (run.highlight != 0) {
@@ -874,6 +881,14 @@ class Bench {
       }
     }
     make(0, MAPS + (2 * SLICES), true, &maps_view_);
+    // The terrain behind a blade, 80 m along the view: under 15 m from every point of MakeCase's triangles that is at most 95 m away (their
+    // distance is 70 to 90 m). From 15 m on grass' writers lay less of the ground over the blade, from 20 m on none.
+    constexpr float GROUND_DEPTH = 80;
+    const D3D11_TEXTURE2D_DESC depth_desc = {1, 1, 1, 1, DXGI_FORMAT_R32_FLOAT, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D11_SUBRESOURCE_DATA depth_init = {&GROUND_DEPTH, sizeof(GROUND_DEPTH), 0};
+    ComPtr<ID3D11Texture2D> depth;
+    device_->CreateTexture2D(&depth_desc, &depth_init, depth.GetAddressOf());
+    device_->CreateShaderResourceView(depth.Get(), nullptr, ground_depth_view_.GetAddressOf());
   }
 
   ID3D11Device* device_;
@@ -883,6 +898,7 @@ class Bench {
   ComPtr<ID3D11SamplerState> sampler_;
   ComPtr<ID3D11ShaderResourceView> maps_view_;
   std::array<ComPtr<ID3D11ShaderResourceView>, MAPS> map_views_;
+  ComPtr<ID3D11ShaderResourceView> ground_depth_view_;
   ComPtr<ID3D11Buffer> parameters_;
   ComPtr<ID3D11Buffer> results_;
   ComPtr<ID3D11UnorderedAccessView> results_view_;
