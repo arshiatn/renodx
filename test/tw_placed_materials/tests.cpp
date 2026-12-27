@@ -371,7 +371,7 @@ class Scene {
     if (!grass_whole) {
       surfaces.grass_fade = grass_fade;
     }
-    if (surfaces.Begin(device.Get(), asks_materials, &fresh) != asks_materials) End("the table does not take the frame");
+    if (surfaces.Begin(device.Get(), asks_materials, !asks_materials, &fresh) != asks_materials) End("the table does not take the frame");
     std::vector<std::array<float, 4>> vertices;
     std::vector<bridge_api::RtCapture> captures;
     std::vector<bridge_api::RtPlacement> placements;
@@ -3183,7 +3183,7 @@ int main(int argc, char** arguments) {
     bar("a frame that placed nothing says that the row is on", scene.surfaces.Request().values_generation != 0);
     scene.surfaces.row = 0.f;
     bool fresh = false;
-    bar("with the row off the request says nothing", !scene.surfaces.Begin(scene.device.Get(), true, &fresh) && scene.surfaces.Request().values_generation == 0);
+    bar("with the row off the request says nothing", !scene.surfaces.Begin(scene.device.Get(), true, false, &fresh) && scene.surfaces.Request().values_generation == 0);
   }
   scene.Report();
   std::printf("%s: %u frames asked, %u placed hits, %u wrong (%u at most in one frame), %u of the tiles' and the soldier's\n", arguments[2], bars.frames, bars.hits, bars.wrong, bars.most_wrong, bars.strange);

@@ -43,7 +43,8 @@
 //        they stand in their place while they wait. Fault: grass_added.
 // share  3 M corners stand: three quarters of the list and 30 M triangles a second at the most go to them, each frame's new mesh comes in, none is
 //        missing in any frame. Faults: no_quarter, no_budget.
-// pause  behind a pause by the player, and with another helper, the scene comes in anew; behind the helper's own word it stays. Faults: not_stale, always_stale.
+// pause  behind a pause by the player, with another helper, and where the player asks for them first in the middle of a scene, it comes in anew; behind the
+//        helper's own word it stays. CONTROL: with the materials on from its start nothing comes in twice. Faults: not_stale, always_stale, first_asked.
 // own    the game's own capture versions with values, by two instances turned, scaled and moved otherwise: the words of the five layouts that get
 //        them beside a draw are the same bits. CONTROL: grass's and the campaign plants' are not.
 // full   more materials than the table has room for: the draws after them have record 0, whose colour map's word is 0xFFFF. Fault: black_record.
@@ -1096,6 +1097,33 @@ int main(int argc, char** arguments) {
   ++bridge.restarts;
   present();
   Bar("with another helper too", material::surfaces.On() && runtime.scene_gone && runtime.known.empty());
+  // A scene that begins, as rt_core.hpp's own ForgetScene leaves it, and two frames of it.
+  const auto begin_scene = [&] {
+    {
+      const std::unique_lock lock(runtime.mutex);
+      material::surfaces.ForgetScene();
+      runtime.known.clear();
+      runtime.scene_gone = true;
+    }
+    size_t captured = 0;
+    for (uint32_t frame = 0; frame < 2; ++frame) {
+      present();
+      captured += draw(houses[0], 0, &wrapped);
+      trace();
+    }
+    REQUIRE(captured == 1 && !runtime.scene_gone);
+  };
+  begin_scene();
+  come_back();
+  Bar("CONTROL: with the materials on from the scene's start nothing comes in twice, behind the helper's wait neither",
+      !runtime.scene_gone && runtime.known.size() == 1 && draw(houses[0], 0, &wrapped) == 0);
+  material::surfaces.row = 0.f;
+  present();
+  begin_scene();
+  REQUIRE(!material::surfaces.On());
+  material::surfaces.row = 1.f;
+  present();
+  Bar("asked for the first time in the middle of a battle it comes in anew", material::surfaces.On() && runtime.scene_gone && runtime.known.empty());
 
   cell = "own";
   // The game's own meshes' capture versions with the values, once by one instance and once by another (turned, scaled, moved otherwise).

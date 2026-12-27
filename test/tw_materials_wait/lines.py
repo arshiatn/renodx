@@ -39,7 +39,7 @@ LEAVING = "|| !(scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLe
 COMES_BACK = "+ (paths_room_ != 0 ? paths_room_ + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {"
 DECIDE = "materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && room < FirstMaterialBytes() + VIDEO_ROOM_KEPT) {"
-STALE = "    stale_ = stale_ || (on_ && !on && !dlaa_bridge::RefusesHitMaterials());\n"
+STALE = "    stale_ = stale_ || (!on && !refused);\n"
 FRESH = "    *fresh = on && (stale_ || helper != helper_);\n"
 ADDED = "      for (const dlaa_bridge::RtAddedCorners& added : std::span(shared.rt_added_corners)"
 COPIES = "    for (const auto& [first_corner, triangle, corner_triangles] : corner_copies) hit_materials_.CopyCorners(list, first_corner, triangle, corner_triangles);\n"
@@ -82,10 +82,10 @@ CHECKS = (
     ("a play's restored scene has no wait of the one before", SCENE, lambda text: text.count("    materials_wait_ = {};\n") == 1,
      ("    materials_wait_ = {};\n", "")),
     ("the add-on sends none while they are refused", CORE,
-     lambda text: "(runtime.settings.path_tracing || runtime.settings.reflections) && !dlaa_bridge::RefusesHitMaterials(), &fresh)" in text,
-     (" && !dlaa_bridge::RefusesHitMaterials(), &fresh)", ", &fresh)")),
+     lambda text: "(runtime.settings.path_tracing || runtime.settings.reflections), dlaa_bridge::RefusesHitMaterials(), &fresh)" in text,
+     (", dlaa_bridge::RefusesHitMaterials(), &fresh)", ", false, &fresh)")),
     ("the helper's own word leaves the scene, a pause by the player does not", TABLE, lambda text: in_order(text, STALE, FRESH, "    stale_ = stale_ && !on;\n    on_ = on;\n"),
-     (" && !dlaa_bridge::RefusesHitMaterials());\n    *fresh", ");\n    *fresh")),
+     ("(!on && !refused);\n    *fresh", "(!on);\n    *fresh")),
     ("a new scene is not stale", TABLE, lambda text: "    stale_ = false;\n" in body(text, "  void ForgetScene() {"), ("    stale_ = false;\n", "")),
     ("one captured behind its added values leaves the list before the request", CORE,
      lambda text: in_order(text, ERASED, "  const dlaa_bridge::TraceRequest request = {\n", "  const bool traced = dlaa_bridge::TraceScene(native, request);\n"), (ERASED, "")),

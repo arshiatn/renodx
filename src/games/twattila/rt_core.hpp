@@ -9753,12 +9753,12 @@ inline void Update(const Settings& settings) {
     runtime.mesh_ranges.clear();
   }
 #ifdef TWATTILA_HIT_MATERIALS
-  // From the first frame that carries materials on (the row, the first path-traced frame, the end of the helper's wait) what the scene holds gets
-  // them as it is drawn. It goes, as at a new battle's start, with a new helper and after the player's own pause (Surfaces::Begin).
+  // From the first frame that carries materials on (the end of the helper's wait) what the scene holds gets them as it is drawn. It goes, as at a new
+  // battle's start, with a new helper, after the player's own pause and at his first asking in its middle (Surfaces::Begin).
   const bool carried = rt_material::surfaces.On();
   if (bool fresh = false; runtime.objects.device
                           && rt_material::surfaces.Begin(runtime.objects.device.Get(),
-                                                         (runtime.settings.path_tracing || runtime.settings.reflections) && !dlaa_bridge::RefusesHitMaterials(), &fresh)) {
+                                                         (runtime.settings.path_tracing || runtime.settings.reflections), dlaa_bridge::RefusesHitMaterials(), &fresh)) {
     if (fresh) {
       runtime.known.clear();
       internal::ForgetWaiting();

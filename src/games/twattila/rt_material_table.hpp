@@ -129,14 +129,17 @@ class Surfaces {
     constants_code_ = constants_shader;
   }
 
-  // Whether this frame's draws carry their materials: `asked`: its request has paths or reflections. What stands in the scene without them stays:
-  // each mesh gets its corners' values as it is drawn (rt_core.hpp Capture). `*fresh`: after a pause by the player and with another helper
-  // the scene must come in again, as at a new battle's start [OURS OP-570: what is out of view names materials whose textures were let go].
-  bool Begin(ID3D11Device* device, bool asked, bool* fresh) {
-    const bool on = asked && row != 0.f && !values_.empty() && dlaa_bridge::bridge.material_data != nullptr && Prepare(device);
+  // Whether this frame's draws carry their materials: `asked`: its request has paths or reflections; `refused`: the helper takes none (dlaa_bridge.hpp
+  // RefusesHitMaterials). What stands in the scene without them stays: each mesh gets its corners' values as it is drawn (rt_core.hpp Capture).
+  // `*fresh`: after a pause by the player, his first asking in the middle of a scene, and with another helper the scene must come in again, as at a
+  // new battle's start [OURS OP-570: what is out of view names materials whose textures were let go].
+  bool Begin(ID3D11Device* device, bool asked, bool refused, bool* fresh) {
+    const bool on = asked && !refused && row != 0.f && !values_.empty() && dlaa_bridge::bridge.material_data != nullptr && Prepare(device);
     const uint32_t helper = dlaa_bridge::bridge.restarts;
-    // Off by the helper's own word (its wait, a refusal) it holds none, and what stands gets its values as it is drawn.
-    stale_ = stale_ || (on_ && !on && !dlaa_bridge::RefusesHitMaterials());
+    // Off by the helper's own word (its wait, a refusal) it holds none, and what stands gets its values as it is drawn. Off by the player, from the
+    // scene's start on too: its cut-outs were built without the flag that lets a fading one leave its micromaps out (rt_d3d12.hpp OmmsOff). With them
+    // on from the start nothing comes in twice: without a helper, the only other reason, nothing was traced.
+    stale_ = stale_ || (!on && !refused);
     *fresh = on && (stale_ || helper != helper_);
     stale_ = stale_ && !on;
     on_ = on;
@@ -820,7 +823,7 @@ class Surfaces {
   std::span<const ValuesShaders> values_;
   std::span<const uint8_t> constants_code_;
   bool on_ = false;
-  bool stale_ = false;  // paused by the player: the helper's kept instances name materials whose textures were let go
+  bool stale_ = false;  // off by the player in this scene: it comes in anew with the materials (Begin)
   uint32_t helper_ = 0;
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext1> context1_;
