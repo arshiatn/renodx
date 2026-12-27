@@ -35,9 +35,10 @@ class MaterialsWait {
   // That memory was let go, or nobody asked it any more: it asks anew.
   void ForgetPaths() { looked_ = false; }
 
-  // Its memory is still to come.
+  // Its memory is still to come and they leave it room, they and their textures. Refused in a scene in which they have waited, it looks for
+  // that beside them; a wait that ended because room for both came leaves it on.
   [[nodiscard]] bool PathsCome(const Paths& paths) const {
-    return PathsAsked() && away_ < PT_AWAY && !paths.made && !paths.never && (!looked_ || (paths.refused && paths.wants_room));
+    return PathsAsked() && away_ < PT_AWAY && !paths.made && !paths.never && (!looked_ || (!over_ && paths.refused && paths.wants_room));
   }
 
   // `short_of_room`: the materials are not made, ReSTIR PT's memory is still to come, and the card has no room for both. True: they wait.

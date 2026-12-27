@@ -32,6 +32,12 @@ def in_order(text, *parts):
 
 TRACE_MASK = "~(twattila::dlaa_bridge::RT_DI_UNIFIED | twattila::dlaa_bridge::RT_DI_UNIFIED_EXPECTED)"
 EXPECTED = "(di_flags & dlaa_bridge::RT_DI_UNIFIED_EXPECTED) != 0"
+ROOM_KEPT = "hit_textures_.SetRoomKept(paths_room_, (paths_room_ != 0 ? VIDEO_ROOM_KEPT : 0u));"
+TORCHES_NRD = "\n            || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {"
+TORCHES = "          paths_room_ += TorchBytesToCome(shared, version);\n"
+LEAVING = "|| !(scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLeaving())"
+COMES_BACK = "+ (paths_room_ != 0 ? paths_room_ + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {"
+WAIT_ENDS = "if (waited && !hit_materials_refused_ && room < FirstMaterialBytes() + VIDEO_ROOM_KEPT) {"
 # What, the file, whether it holds, the fault: a line and what stands there instead.
 CHECKS = (
     ("the word for the materials goes out before each new scene's number", MAIN, told_first,
@@ -57,6 +63,39 @@ CHECKS = (
     ("the add-on sends none while they are refused", CORE,
      lambda text: "(runtime.settings.path_tracing || runtime.settings.reflections) && !dlaa_bridge::RefusesHitMaterials(), &fresh)" in text,
      (" && !dlaa_bridge::RefusesHitMaterials(), &fresh)", ", &fresh)")),
+    ("the ground's levels and the textures get the budget that leaves ReSTIR PT its room", SCENE,
+     lambda text: in_order(text.partition("    paths_room_ = 0;\n")[2], "paths_room_ = PtBytesToCome(", ROOM_KEPT, "hit_materials_.OpenGround(", "ReadHitTextures(list"),
+     (ROOM_KEPT, "hit_textures_.SetRoomKept(0u, 0u);")),
+    ("NRD's for the torches and the paths is in that room, the torches' own ask too", SCENE,
+     lambda text: in_order(text, "paths_room_ = PtBytesToCome(", TORCHES_NRD, "          paths_room_ += PairBytesToCome();", ROOM_KEPT), (TORCHES_NRD, ") {")),
+    ("the torches' memory is in that room, the whole mode's from the first trace on", SCENE,
+     lambda text: in_order(text, "paths_room_ = PtBytesToCome(", "RT_DI_UNIFIED_EXPECTED) != 0 && !pt_asked_hybrid_)", TORCHES, ROOM_KEPT), (TORCHES, "")),
+    ("the first materials are asked for beside it", SCENE,
+     lambda text: ">= bytes + paths_room_ + VIDEO_ROOM_KEPT;" in body(text, "  [[nodiscard]] bool MaterialsFit("), ("bytes + paths_room_ + VIDEO", "bytes + VIDEO")),
+    ("and what grows, else with the lower number", SCENE,
+     lambda text: "paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);" in body(text, "  [[nodiscard]] bool MaterialsGrow("),
+     ("paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR", "VIDEO_ROOM_FLOOR : VIDEO_ROOM_FLOOR")),
+    ("the first ones are asked for at two places, what grows at three", SCENE, lambda text: (text.count(" MaterialsFit("), text.count("MaterialsFit("), text.count("MaterialsGrow(")) == (1, 3, 5),
+     ("return MaterialsGrow(HitMaterialData::RoomBytes(capacity)", "return MaterialsFit(HitMaterialData::RoomBytes(capacity)")),
+    ("a new heap for their corners is asked for with the one that comes ahead", SCENE, lambda text: "(tiles != 0 ? PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u);" in text,
+     ("PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u", "PoolHeapsFor(tiles) : 0u")),
+    ("while ReSTIR PT's room is to come, their part of a heap that stands too", SCENE, lambda text: "const bool asks = heaps != 0 || (tiles != 0 && paths_room_ != 0);" in text,
+     ("asks = heaps != 0 || (tiles != 0 && paths_room_ != 0);", "asks = heaps != 0;")),
+    ("last frame's scene goes before they do, and counts as free while it leaves", SCENE,
+     lambda text: in_order(text.partition("const bool asks = ")[2], "last_scene_asked_back_frame_ = frame;", LEAVING, "LastSceneBytes());"), (LEAVING, "|| !false")),
+    ("a scene on its way counts as well", SCENE, lambda text: LEAVING in text, (LEAVING, LEAVING.replace("last_scene_making_.valid() || ", ""))),
+    ("last frame's scene comes back only beside ReSTIR PT's room", SCENE,
+     lambda text: COMES_BACK in body(text, "  [[nodiscard]] bool DecideLastScene("), (COMES_BACK, ") {")),
+    ("the first ones are asked for with the ground's levels", SCENE,
+     lambda text: "+ (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST));" in body(text, "  [[nodiscard]] uint64_t FirstMaterialBytes() const {"),
+     (" + (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST));", ";")),
+    ("the last frame's number is read for them", SCENE, lambda text: "|| materials_wait_.Waits() || hit_materials_.Made()) {" in body(text, "  void ReadVideoRoom() {"),
+     ("materials_wait_.Waits() || hit_materials_.Made()) {", "materials_wait_.Waits()) {")),
+    ("no room for them where the wait ends is said there", SCENE,
+     lambda text: in_order(text, "materials_wait_.Decide(", WAIT_ENDS, 'RefuseHitMaterials("too little video memory left free");\n      }\n    }\n', "      OpenHitMaterials(list, shared);"),
+     (WAIT_ENDS, "if (false) {")),
+    ("a stall says that they stay out", MAIN, lambda text: """values, (held_materials ? " without the hits' materials" : ""))""" in text,
+     ("""(held_materials ? " without the hits' materials" : "")""", '""')),
 )
 failures = 0
 for what, name, holds, (line, fault) in CHECKS:

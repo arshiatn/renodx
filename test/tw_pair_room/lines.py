@@ -28,6 +28,7 @@ LOOK = "    if (pair_room_.Due(shared.rt_frame)) {"
 PAIR = "  bool EnsurePair(uint32_t frame, bool cleans_bounce) {"
 BELOW = "if (!nrd_bounce_.denoiser || nrd_bounce_.size != std::array{shared.rt_width, shared.rt_height}) {"
 BOTH = "        needed += PtBytesToCome(shared.rt_width, shared.rt_height, false);\n"
+TORCHES = "      needed += TorchBytesToCome(shared, version);"
 TAKEN_BACK = "NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR | dlaa_bridge::RT_NRD_OFF_PAIR_ROOM, true);"
 FORGETS = "if (std::exchange(pair_room_, {}).Refused()) {"
 OWN_BYTES = "whole - (cleans_bounce ? std::min(BounceNrdBytes(), whole) : 0u);"
@@ -39,6 +40,7 @@ CHECKS = (
      lambda text: "PairBytesToCome() + VIDEO_ROOM_KEPT;" in body(text, LOOK) and "PAIR_PIXEL_BYTES) + VIDEO_ROOM_KEPT;" in body(text, PAIR),
      ("needed = PairBytesToCome() + VIDEO_ROOM_KEPT;", "needed = PairBytesToCome();")),
     ("below the render size it asks for ReSTIR PT's memory too", SCENE, lambda text: in_order(body(text, LOOK), BELOW, BOTH, ".Decide("), (BOTH, "")),
+    ("the torches' own memory, which comes in the same frame, everywhere", SCENE, lambda text: in_order(body(text, LOOK), TORCHES, BELOW, ".Decide("), (TORCHES, "")),
     ("at it for the pair's alone", SCENE, lambda text: BELOW in body(text, LOOK), (BELOW, "{")),
     ("only an unread scene counts as free", SCENE, lambda text: "(scene_unread ? LastSceneBytes() : 0u)" in body(text, LOOK),
      ("(scene_unread ? LastSceneBytes() : 0u)", "LastSceneBytes()")),
@@ -61,7 +63,7 @@ CHECKS = (
     ("that look is one", SCENE, lambda text: 'words == " scale NRD"' in text, ('words == " scale NRD" || ', "")),
     ("its bytes are in the look and in the refusal", SCENE, lambda text: text.count("needed() + beside + VIDEO_ROOM_KEPT") + text.count("bytes_needed + beside + VIDEO_ROOM_KEPT") == 2,
      ("bytes_needed + beside + VIDEO_ROOM_KEPT", "bytes_needed + VIDEO_ROOM_KEPT")),
-    ("the hits' materials leave the pair its memory", SCENE, lambda text: "          paths_bytes += PairBytesToCome();\n" in text, ("          paths_bytes += PairBytesToCome();\n", "")),
+    ("the hits' materials leave the pair its memory", SCENE, lambda text: "          paths_room_ += PairBytesToCome();\n" in text, ("          paths_room_ += PairBytesToCome();\n", "")),
     ("the page says that it waits for room", CORE, lambda text: "return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);" in text,
      ("return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);", "return UnifiedState::FALLS_BACK;")),
 )
