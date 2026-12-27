@@ -1307,7 +1307,7 @@ struct Shared {
   uint32_t render_sizes_output_height = 0;
   RenderSizes render_sizes[RENDER_SIZES_FEATURES][RENDER_SIZES_V36_MODES] = {};
   // v37 (R-2322). The addon's, for a reflections request and a Light Bounce's with NVIDIA's Sky Light (RT_RESTIR_SKY_FORM_SHIFT) or
-  // RT_REFLECTIONS_FOG: the cube the game's reflection pass reads (t4), its six faces
+  // RT_REFLECTIONS_FOG: the cube the game's reflection pass (t4) and its sun draw read, its six faces
   // in the `rt_environment_size` square corner of each slice of a shared RT_ENVIRONMENT_SIZE square x 6 RGBA16F array, or x 12 with
   // the cube its fog reads in slices 6 to 11 (R-2417; a helper before it takes the first six) (0:
   // none), and how many times it wrote them (0: none, the rays' light stays split; the helper copies when it moved). Such a

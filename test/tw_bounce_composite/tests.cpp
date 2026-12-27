@@ -61,7 +61,8 @@
 //     trace bit for bit, with a history share of 0.95 asked for (NRD-Sample Composition.cs.hlsl:74: one load of the denoised light).
 //     Without NRD, and at Half, the resolve's average over frames stays: most texels differ from the trace. The rays gone for a frame behind
 //     such a bounce: the screen-space trace bit for bit and none of its blocks left to the history, with that share and Checkerboard asked
-//     for; the rays back, and the paths' sky beginning in their bounce (held): that bounce alone.
+//     for; the rays back, and the paths' sky beginning in their bounce (held): that bounce alone. (12-26, R-3362) The sky's cube the module
+//     hands to the rays is the one at the draw's own slot, not its neighbour's; none where the draw's row names none.
 // 16. (12-23, R-2899) The prepared light of a texel with a surface in its block is the mean of those surfaces, at Half and at
 //     Quarter, whether or not its own place (the block's first pixel) is the sky, within 3.2 % (its 10-bit channel's largest
 //     step), with a sky ten times as bright in 3 of 10 pixels.
@@ -563,6 +564,7 @@ struct Sun {
   float rule = 0.f;  // SunDraw::diffuse_rule
   bool standard = false;
   const Overlay* overlay = nullptr;  // null: its row names none
+  const std::array<ID3D11ShaderResourceView*, 2>* skies = nullptr;  // the sky's cube at t5 and another at t6; null: its row names none
 };
 constexpr Sun SLM = {.reference = 1};
 constexpr Sun SKINLM = {.reference = 3, .rule = 1.f};
@@ -625,6 +627,10 @@ void DrawSun(const Scene& scene, const Texture& light, const Sun& sun) {
     context->PSSetShaderResources(row.overlay_slot, 1, &sun.overlay->view);
     context->PSSetSamplers(row.overlay_sampler_slot, 1, &sun.overlay->sampler);
     context->PSSetConstantBuffers(row.overlay_constants_slot, 1, &sun.overlay->constants);
+  }
+  if (sun.skies != nullptr) {
+    row.sky_slot = 5;
+    context->PSSetShaderResources(row.sky_slot, 2, sun.skies->data());
   }
   if (before_sun_draw) before_sun_draw(row);
   action::CommandContext<action::DrawArguments> command = {.cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &row};
@@ -2035,6 +2041,7 @@ std::vector<Half4> rays_bounce;  // what the made-up rays give (Finished)
 bool rays_miss = false;
 bool rays_held = false;  // the paths' sky begins in their bounce: this frame shows the last one's
 bool host_forgets = false;  // what the module says of its history (SunDraw::forgets_rays)
+ID3D11ShaderResourceView* host_sky = nullptr;  // and the sky's cube it hands on (SunDraw::sky)
 void Finished() {
   auto& runtime = module::runtime;
   auto& objects = runtime.objects;
@@ -2042,6 +2049,7 @@ void Finished() {
   module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced, bool, bool* held,
                                     const twattila::torch_pair::SunDraw& draw) {
     host_forgets = draw.forgets_rays;
+    host_sky = draw.sky;
     if (rays_miss) return false;
     D3D11_TEXTURE2D_DESC desc;
     traced->GetDesc(&desc);
@@ -2054,6 +2062,13 @@ void Finished() {
       for (size_t channel = 0; channel < 3; ++channel) texel[channel] = packed::XMConvertFloatToHalf(Uniform(0.02f, 1.f));
     }
   };
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> cubes;
+  for (auto& cube : cubes) {
+    const D3D11_TEXTURE2D_DESC desc = {4, 4, 1, 6, DXGI_FORMAT_R11G11B10_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_TEXTURECUBE};
+    ComPtr<ID3D11Texture2D> texture;
+    Need(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)) && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &cube)), "a sky's cube");
+  }
+  const std::array<ID3D11ShaderResourceView*, 2> skies = {cubes[0].Get(), cubes[1].Get()};
   struct Route {
     const char* name;
     bool nrd;
@@ -2069,6 +2084,7 @@ void Finished() {
     bridge.nrd_bounce = route.nrd;
     const Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
     SetForm(&light, module::FORM_PER_DRAW);
+    int skies_right = 0;
     for (int frame = 0; frame < 3; ++frame) {
       ++runtime.frame;
       runtime.settings.history = module::HISTORY_SHARE;  // as Update asks for it every frame
@@ -2078,8 +2094,11 @@ void Finished() {
       Sun sun = ALL;
       sun.standard = true;
       sun.camera = current.Get();
+      sun.skies = (frame == 1 ? nullptr : &skies);
       DrawSun(scene, light, sun);
+      skies_right += host_sky == (frame == 1 ? nullptr : skies[0]) ? 1 : 0;
     }
+    Bar(15, skies_right == 3, Text("%s: the sky's cube handed on is the one at the draw's own slot, none where its row names none, in %d of 3 frames", route.name, skies_right));
     const auto shown = Read<Half4>(objects.history[objects.history_index].texture.Get());
     size_t apart = 0;
     for (size_t index = 0; index < shown.size(); ++index) apart += shown[index] != rays_bounce[index] ? 1 : 0;

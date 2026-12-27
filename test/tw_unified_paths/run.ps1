@@ -399,7 +399,7 @@ $mutants = @(
      Edit = '.reflection_samples = (reflections_unified && tw_unified_mutant != 183) ? 1u :' },
   @{ N = 184; Gate = 33; File = 'rt_core.hpp'; What = 'the haze with a cube of another side'
      Anchor = 'const bool haze = runtime.settings.reflection_fog && runtime.fog_sky_size != 0 && (!sky_sent || runtime.fog_sky_size == runtime.environment_side)'
-     Edit = 'const bool haze = (shine || tw_unified_mutant != 191) && (runtime.settings.reflection_fog || tw_unified_mutant == 193) && (runtime.fog_sky_size != 0 || tw_unified_mutant == 224) && (!sky_sent || runtime.fog_sky_size == runtime.environment_side || tw_unified_mutant == 184 || (tw_unified_mutant == 232 && sky_picture)) && (!sky_picture || tw_unified_mutant != 233)' },
+     Edit = 'const bool haze = (shine || tw_unified_mutant != 191) && (runtime.settings.reflection_fog || tw_unified_mutant == 193) && (runtime.fog_sky_size != 0 || tw_unified_mutant == 224) && (!sky_sent || runtime.fog_sky_size == (tw_unified_mutant == 237 ? side_before : runtime.environment_side) || tw_unified_mutant == 184 || (tw_unified_mutant == 232 && sky_picture)) && (!sky_picture || tw_unified_mutant != 233)' },
   @{ N = 185; Gate = 33; File = 'rt_core.hpp'; What = 'the fog''s cube of the frame before last'; Anchor = "if (haze) {`n    ++runtime.environment_count;"
      Edit = "if (haze && tw_unified_mutant != 185) {`n    ++runtime.environment_count;" },
   @{ N = 186; Gate = 33; File = 'rt_core.hpp'; What = 'the haze of a fog drawn long ago'; Anchor = "&& runtime.fog_sky_frame + 1 >= runtime.frame;`n  if (haze"
@@ -445,10 +445,11 @@ $mutants = @(
   @{ N = 229; Gate = 34; File = 'addon.cpp haze'; What = 'it grey without them'; Anchor = '|| rt_sliders.light_bounce != 0.f)'
      Edit = '|| (rt_sliders.light_bounce != 0.f && tw_unified_mutant != 229))' }
   # Gate 35: Attila 64's program alone (Sky Light). 201, 204: who brings the sky's picture (WIRING).
-  @{ N = 200; Gate = 35; File = 'rt_core.hpp'; What = 'NVIDIA''s sky asked without a picture'; Anchor = 'runtime.environment_hdr && bridge.rt_environment.frame + 1 >= runtime.frame;'
-     Edit = '(runtime.environment_hdr || tw_unified_mutant == 214) && (bridge.rt_environment.frame + 1 >= runtime.frame || tw_unified_mutant == 200);' }
-  @{ N = 201; Gate = 35; File = 'rt_core.hpp'; What = 'the sky''s picture copied with the reflections alone'; Anchor = 'if (runtime.settings.sky_picture) internal::CopySkyCube(native, environment);'
-     Edit = 'if (runtime.settings.sky_picture && tw_unified_mutant != 201) internal::CopySkyCube(native, environment);' }
+  @{ N = 200; Gate = 35; File = 'rt_core.hpp'; What = 'NVIDIA''s sky asked without a picture'; Anchor = 'CopySkyCube(native, draw.sky) != 0 && runtime.environment_hdr;'
+     Edit = '((tw_unified_mutant == 201 ? (bridge.rt_environment.frame + 1 >= runtime.frame ? runtime.environment_side : 0u) : CopySkyCube(native, draw.sky)) != 0 || tw_unified_mutant == 200) && (runtime.environment_hdr || tw_unified_mutant == 214);' }
+  # 201's edit is mutant 200's line.
+  @{ N = 201; Gate = 35; File = 'rt_core.hpp'; What = 'the sky''s picture from the reflection pass, not from the sun draw'; Anchor = '((tw_unified_mutant == 201 ? '
+     Edit = '((tw_unified_mutant == 201 ? ' }
   @{ N = 202; Gate = 35; File = 'rt_core.hpp'; What = 'the campaign map''s picture of another place taken for its sky'
      Anchor = 'runtime.path_ambient_on && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0'
      Edit = 'runtime.path_ambient_on && (frame_history::campaign_frames.load(std::memory_order_relaxed) == 0 || tw_unified_mutant == 202)' }
@@ -471,6 +472,9 @@ $mutants = @(
      Edit = '(tw_unified_mutant == 232 && sky_picture)' }
   @{ N = 233; Gate = 36; File = 'rt_core.hpp'; What = 'no fog beside that sky'; Anchor = '(!sky_picture || tw_unified_mutant != 233)'
      Edit = '(!sky_picture || tw_unified_mutant != 233)' }
+  # 237 (WIRING): the haze asked before the sun draw's copy. Its question stands in mutant 184's line.
+  @{ N = 237; Gate = 36; File = 'rt_core.hpp'; What = 'the fog''s cube held against the side of last frame''s sky'; Anchor = 'const bool sky_picture = runtime.settings.sky_picture'
+     Edit = 'const uint32_t side_before = runtime.environment_side; const bool sky_picture = runtime.settings.sky_picture' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

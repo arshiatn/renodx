@@ -2603,7 +2603,7 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
         native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
         runtime.fog_numbers_frame = runtime.frame;
         anti_aliasing::NoteFogNumbers();
-        // The cube the fog reads (t1), into slices 6 to 11: at the side of the cube this frame's reflection pass read, which shares the texture (CopySkyCube).
+        // The cube the fog reads (t1), into slices 6 to 11: at the side of this frame's sky cube, which shares the texture (CopySkyCube).
         // Without one (neither reflections nor NVIDIA's Sky Light, or the game's Screen Space Reflections off) at that of the battles' sky cube,
         // for the haze on the Light Bounce's paths.
         constexpr uint32_t BATTLE_SKY_SIDE = 256;
@@ -2801,6 +2801,10 @@ constexpr auto OnSkyDomeDraw = []<typename Context>(Context& command) -> renodx:
     constexpr std::array<float, 4> BARE = {1.f, 1.f, 1.f, 1.f};
     native->ClearRenderTargetView(cover.faces[slice].Get(), BARE.data());
     cover.begun |= 1u << slice;
+  }
+  // Drawn behind this frame's copy, which the sun's draw takes: the reflection pass copies it again.
+  if (auto& copied = dlaa_bridge::bridge.rt_environment.frame; copied == internal::runtime.frame) {
+    copied = UINT64_MAX;
   }
   return {};
 };
