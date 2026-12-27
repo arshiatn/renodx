@@ -1836,6 +1836,9 @@ int main(int argc, char** argv) {
   if (!twattila::dlaa_bridge::HelperInstalled()) {
     std::printf("H2: no renodx-tw-dlaa64.exe beside the test: skipped\n");
   } else {
+    // The helper's lock step where nothing is timed: NRD's frame time 16.66 ms, 20 frames of history, else a PC under load sets it anew in
+    // each of 12d's pictures (0 to 30 frames) and their light moves with it.
+    if (anti_aliasing_alone) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
     // A fresh bridge as the addon starts it (Ready makes the shaders, textures and the helper's set on the first Evaluate).
     state = bridge::State{};
     state.width = WIDTH;
