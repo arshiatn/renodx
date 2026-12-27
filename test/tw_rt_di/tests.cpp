@@ -2243,6 +2243,13 @@ int main(int argc, char** argv) {
     // The same passes of the repository before the sky, 8 frames without it.
     std::array<char, MAX_PATH> before = {};
     if (GetEnvironmentVariableA("TW_RT_DI_BEFORE", before.data(), static_cast<DWORD>(before.size())) != 0) {
+      // Solids and torches over them: the last fault above leaves its cloth, whose light the repository before gave to the front alone.
+      fill(positions_texture.Get(), placed.data(), 16);
+      fill(last_positions_texture.Get(), placed.data(), 16);
+      fill(sun_texture.Get(), day.data(), 16);
+      fill(surface_texture.Get(), kinds_of_surface.data(), 16);
+      fill(previous_surface_texture.Get(), kinds_of_surface.data(), 16);
+      for (uint32_t light = 0; light < 29; ++light) lights[light][1] = 1.6f;
       std::array<std::vector<std::vector<uint8_t>>, 2> planes;
       for (size_t old = 0; old < planes.size(); ++old) {
         std::array<Shader, 4> shaders = shipped;
@@ -2287,7 +2294,12 @@ int main(int argc, char** argv) {
       const bool lit = std::ranges::any_of(planes[0][0], [](uint8_t byte) { return byte != 0; });
       const bool same = lit && planes[0] == planes[1];
       part41 = part41 && same;
-      std::printf("%s 41 without the sky, 8 frames: the light, the sun's share and the reservoirs bit for bit those of the repository before (%d)\n", same ? "PASS" : "FAIL", same ? 1 : 0);
+      std::array<size_t, 4> other = {};  // bytes
+      for (size_t plane = 0; plane < other.size(); ++plane) {
+        for (size_t byte = 0; byte < planes[0][plane].size(); ++byte) other[plane] += (planes[0][plane][byte] != planes[1][plane][byte]) ? 1 : 0;
+      }
+      std::printf("%s 41 without the sky, 8 frames: the light, the sun's share and the reservoirs bit for bit those of the repository before (%d; other bytes: %zu, %zu, %zu, %zu)\n", same ? "PASS" : "FAIL", same ? 1 : 0, other[0],
+                  other[1], other[2], other[3]);
     }
     failures += part41 ? 0 : 1;
     scene_tlas = open_floor;
