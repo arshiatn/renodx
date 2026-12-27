@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cwchar>
 #ifdef RENODX_TW_TEST_GPU_WAITS
+#include <atomic>
 #include <cstdlib>
 #endif
 
@@ -42,9 +43,10 @@ inline long TestCallAt(const wchar_t* variable) {
 #ifdef RENODX_TW_TEST_GPU_WAITS
 // A test build of the helper only (build.ps1 run with CL=-DRENODX_TW_TEST_GPU_WAITS, never shipped): `variable`=<n> in
 // the environment makes every n-th wait of its kind in this process count as not done in time on a live device, which
-// no harness can bring about on demand. RENODX_TW_TEST_GPU_TIMEOUT: WaitForGpu (a request's wait; one before a release
-// then sees the fence done and goes on). RENODX_TW_TEST_GPU_RELEASE_STALL: WaitForGpuBeforeRelease, to its end.
-inline bool TestWaitFails(const wchar_t* variable, uint32_t* waits) {
+// no harness can bring about on demand. RENODX_TW_TEST_GPU_TIMEOUT: WaitForGpu for work that still runs (a request's wait;
+// one before a release then sees the fence done and goes on). RENODX_TW_TEST_GPU_RELEASE_STALL: WaitForGpuBeforeRelease,
+// to its end.
+inline bool TestWaitFails(const wchar_t* variable, std::atomic<uint32_t>* waits) {
   std::array<wchar_t, 16> value = {};
   if (GetEnvironmentVariableW(variable, value.data(), static_cast<DWORD>(value.size())) == 0) return false;
   const uint32_t every = std::wcstoul(value.data(), nullptr, 10);
@@ -67,10 +69,10 @@ inline DWORD test_fence_wait_ms = 0;
 // deterministic registration-failure and removed-device controls in the test.
 template <typename Fence>
 bool WaitForGpu(Fence* fence, HANDLE event, uint64_t value, DWORD timeout) {
-#ifdef RENODX_TW_TEST_GPU_WAITS
-  if (static uint32_t waits = 0; fence != nullptr && TestWaitFails(L"RENODX_TW_TEST_GPU_TIMEOUT", &waits)) return false;
-#endif
   if (fence == nullptr || fence->GetCompletedValue() >= value) return true;
+#ifdef RENODX_TW_TEST_GPU_WAITS
+  if (static std::atomic<uint32_t> waits = 0; TestWaitFails(L"RENODX_TW_TEST_GPU_TIMEOUT", &waits)) return false;
+#endif
   if (event == nullptr) return false;
   timeout = std::max(timeout, test_fence_wait_ms);
   const ULONGLONG started = GetTickCount64();
@@ -94,8 +96,8 @@ inline void (*unproven_gpu_completion)(const char* owner, uint64_t completed, ui
 template <typename Fence>
 void WaitForGpuBeforeRelease(Fence* fence, HANDLE event, uint64_t value, DWORD timeout, const char* owner) {
 #ifdef RENODX_TW_TEST_GPU_WAITS
-  if (static uint32_t releases = 0; fence != nullptr && unproven_gpu_completion != nullptr
-                                    && TestWaitFails(L"RENODX_TW_TEST_GPU_RELEASE_STALL", &releases)) {
+  if (static std::atomic<uint32_t> releases = 0; fence != nullptr && unproven_gpu_completion != nullptr
+                                                 && TestWaitFails(L"RENODX_TW_TEST_GPU_RELEASE_STALL", &releases)) {
     unproven_gpu_completion(owner, 0, value);
   }
 #endif

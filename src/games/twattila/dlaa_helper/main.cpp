@@ -410,6 +410,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
   };
 #if defined(RENODX_RECORDER)
+  if (play || serve) {
+    // They share the card with other programs, which can hold it for more than the game's helper's 5 s (FENCE_TIMEOUT);
+    // RENODX_TW_FENCE_WAIT_MS says another for the player (read_fence_wait).
+    twattila::dlaa_helper::test_fence_wait_ms = 60'000;
+    // A list that still runs after that wait keeps what it uses: the process ends without freeing it, as the game's helper
+    // does below. Two plays of 12-27 freed it, beside a test that held the card: Windows reset the card.
+    twattila::dlaa_helper::unproven_gpu_completion = [](const char* owner, uint64_t completed, uint64_t wanted) {
+      LogWithTime(std::format("[TW player] FAILED: the GPU did not finish {}'s work in time (its fence at {}, waited for {}; not removed): other "
+                              "programs can hold the card that long.",
+                              owner, completed, wanted)
+                      .c_str());
+      TerminateProcess(GetCurrentProcess(), twattila::dlaa_bridge::HELPER_EXIT_GPU_UNFINISHED);
+    };
+  }
   // The player: a recording's requests on a scene of its own on the first adapter, no game (rt_d3d12.hpp PlayRecording; Nsight
   // Graphics' frame boundary before each trace); its dump <recording>\play by default, its log renodx-tw-play.log there.
   // "<any> play <recording folder> [<dump folder>] [--no-dred]": DRED's details on (a lost device's report, as the
@@ -424,9 +438,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const std::filesystem::path dump = (named_arguments >= 5) ? std::filesystem::path(play_arguments[4]) : recording / L"play";
     std::error_code made;
     std::filesystem::create_directories(dump, made);
-    // Plays share the card with other programs, which can hold it for more than the game's helper's 5 s (FENCE_TIMEOUT);
-    // RENODX_TW_FENCE_WAIT_MS says another (read_fence_wait).
-    twattila::dlaa_helper::test_fence_wait_ms = 60'000;
     _wfopen_s(&log_file, (dump / L"renodx-tw-play.log").c_str(), L"w");
     LogWithTime(std::format("[TW player] DRED details {} (--no-dred: off).", (dred ? "on" : "off")).c_str());
     read_fence_wait();
