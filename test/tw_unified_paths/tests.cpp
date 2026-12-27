@@ -3169,6 +3169,7 @@ struct UnifiedKernel {
   std::string_view stem;
   std::span<const uint8_t> code;
   std::span<const uint8_t> code_omm;
+  bool ray_generation;
 };
 #include "helper_kernels.hpp"
 
