@@ -4547,7 +4547,7 @@ inline bool OnResolveTextureRegion(
     // Vulkan event format is always unknown
     if (new_format == reshade::api::format::unknown) {
       new_format = dest_desc_new.texture.format;
-    } else if (utils::resource::FormatToTypeless(source_desc_new.texture.format) != source_desc_new.texture.format) {
+    } else if (!reshade::api::format_is_typeless(source_desc_new.texture.format)) {
       new_format = source_desc_new.texture.format;
     } else {
       switch (source_desc_new.texture.format) {
