@@ -9,7 +9,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps')
+      [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps,told,told_failed,row_off')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -128,6 +128,9 @@ $HelperFaults = @(
   # of the first ones, not with 512.
   @{ Name = 'steps_unasked'; Cells = 'refused_steps'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('const uint32_t heaps = (tiles != 0 ? PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u);', 'const uint32_t heaps = (tiles != 0 ? PoolHeapsFor(tiles) : 0u);')) },
   @{ Name = 'steps_896'; Cells = 'refused_steps'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);', 'paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_KEPT);')) },
+  # A failed trace's frame is not said to the add-on; the helper keeps the add-on's buffers open for a request without materials.
+  @{ Name = 'failed_untold'; Cells = 'told_failed'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(@('      publish(*work.shared);', '      if (ran) publish(*work.shared);'), @('        publish(*shared);', '        if (evaluated) publish(*shared);')) },
+  @{ Name = 'held_open'; Cells = 'row_off'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('hit_materials_.CloseShared([this] { return WaitFor(own_value_); });', '')) },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )

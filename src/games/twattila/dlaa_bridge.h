@@ -479,6 +479,9 @@ constexpr uint32_t RT_FRAME_CONSTANTS_FIRST = RT_ALL_SURFACES * RT_SURFACE_CONST
 constexpr uint32_t RT_GROUND_CONSTANTS_FIRST = RT_FRAME_CONSTANTS_FIRST + RT_SURFACE_CONSTANT_BYTES;
 constexpr uint32_t RT_GROUND_CONSTANT_BYTES = 2538 * 16;
 constexpr uint32_t RT_MATERIAL_CONSTANT_BYTES = RT_GROUND_CONSTANTS_FIRST + RT_GROUND_CONSTANT_BYTES;
+// The add-on's four buffers for the hits' materials (rt_vertex_values, rt_instance_values, rt_material_constants, rt_moving_values).
+constexpr uint64_t RT_VALUE_BUFFER_BYTES = (uint64_t{RT_VERTEX_VALUES + RT_MOVING_VALUES} * RT_VERTEX_VALUE_BYTES)
+                                           + (uint64_t{RT_INSTANCE_VALUES} * RT_INSTANCE_VALUE_BYTES) + RT_MATERIAL_CONSTANT_BYTES;
 constexpr uint32_t RT_GROUND_SUMS = 3;
 constexpr uint32_t RT_GROUND_LEVELS = 8;
 constexpr uint32_t RT_GROUND_MAPS = 14;

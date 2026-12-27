@@ -200,10 +200,18 @@ class HitMaterialData {
       shared_ = {};
     }
     shared_generation_ = shared.rt_values_generation;
-    Read(14, shared_[1].Get(), 16, dlaa_bridge::RT_INSTANCE_VALUES * (dlaa_bridge::RT_INSTANCE_VALUE_BYTES / 16));
-    Read(15, shared_[2].Get(), 16, dlaa_bridge::RT_MATERIAL_CONSTANT_BYTES / 16);
-    Read(26, shared_[3].Get(), dlaa_bridge::RT_VERTEX_VALUE_BYTES, dlaa_bridge::RT_MOVING_VALUES);
+    ReadShared();
     return opened;
+  }
+
+  // For a request without materials: the add-on lets its buffers go, and the card has their memory back once nobody holds them. `wait` as
+  // OpenShared's: without it they stay until the next such request.
+  template <typename Wait>
+  void CloseShared(const Wait& wait) {
+    if (!shared_[0] || !wait()) return;
+    shared_ = {};
+    shared_generation_.reset();
+    ReadShared();
   }
 
   // The ground's sums for this request's hits: those that came with it (`sums`), or the ones held; without a size or under another number
@@ -496,6 +504,12 @@ class HitMaterialData {
         .Buffer = {.NumElements = count, .StructureByteStride = stride, .Flags = stride != 0 ? D3D12_BUFFER_SRV_FLAG_NONE : D3D12_BUFFER_SRV_FLAG_RAW},
     };
     for (UINT table = 0; table < tables_; ++table) device_->CreateShaderResourceView(resource, &view, Descriptor((table * table_views_) + shader_register));
+  }
+  // Those of the add-on's buffers that a shader reads.
+  void ReadShared() const {
+    Read(14, shared_[1].Get(), 16, dlaa_bridge::RT_INSTANCE_VALUES * (dlaa_bridge::RT_INSTANCE_VALUE_BYTES / 16));
+    Read(15, shared_[2].Get(), 16, dlaa_bridge::RT_MATERIAL_CONSTANT_BYTES / 16);
+    Read(26, shared_[3].Get(), dlaa_bridge::RT_VERTEX_VALUE_BYTES, dlaa_bridge::RT_MOVING_VALUES);
   }
   void Written(UINT shader_register, ID3D12Resource* resource, UINT stride, UINT count) const {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = count, .StructureByteStride = stride}};

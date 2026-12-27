@@ -34,6 +34,12 @@
 //        whole one it is a compact draw without a surface. CONTROL: a unit is a compact draw by then. Faults: joins, flag_compact, flag_corners,
 //        cart_corners, cart_rows, flag_limit, flag_share.
 // full   more materials than the table has room for: the draws after them have record 0, whose colour map's word is 0xFFFF. Fault: black_record.
+// refused  a house's second capture for which the helper had no room: its record says of its corners' values what it said before that capture.
+//        Fault: refused_corners.
+// let_go  the four buffers shared with the helper, the helper 16 requests behind: its word that it takes no materials, that word gone again soon, a
+//        new scene's number (Shared::rt_device) under it, the row off. A request is done when the test opens the handles it named, as the helper
+//        does, and writes its frame. Every one opens; the buffers go in the first present behind the last that named them, and come back under a
+//        new number. CONTROL: once gone they open for nobody. Faults: go_at_once, go_early, go_at_device, go_by_answer, same_number.
 // tests.exe [cell]: that cell's bars alone. Exit 1: a bar failed. 3: the test's own setup.
 
 // As addon.cpp.
@@ -50,6 +56,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <format>
 #include <mutex>
 #include <span>
@@ -232,6 +239,8 @@ int main(int argc, char** arguments) {
   const Object joining_unit = object_of(14.f, 15);
   const Object last_unit = object_of(15.f, 21);
   const Object rope = object_of(16.f, 7);
+  const Object refused_house = object_of(17.f, 36);
+  const Object kept_house = object_of(18.f, 24);
   const Look wrapped = look_of(D3D11_TEXTURE_ADDRESS_WRAP, 0xFF102030u);
   const Look mirrored = look_of(D3D11_TEXTURE_ADDRESS_MIRROR, 0xFF405060u);
   const Look bordered = look_of(D3D11_TEXTURE_ADDRESS_BORDER, 0xFF708090u);
@@ -715,6 +724,154 @@ int main(int argc, char** arguments) {
   Bar("a flag without room for its whole triangles is a compact draw", shared.rt_compact_count == 2 && shared.rt_capture_count == 0 && shared.rt_moving_surface_count == 0);
   shared.rt_compact_ok = 0;
   bridge.cluster_data = nullptr;
+
+  cell = "refused";
+  // A house captured again (its buffer replaced) whose second capture the helper had no room for: what its record says of its corners' values then.
+  const auto after_refusal = [&](const Object& object, const Look* first, const Look* second) {
+    present();
+    REQUIRE(draw(object, 0, first) == 1);
+    trace();
+    const uint64_t key = shared.rt_captures[0].key;
+    REQUIRE(shared.rt_capture_count == 1 && held_of(key).corners == (first != nullptr));
+    present();
+    for (void* listener : event_lists[static_cast<size_t>(api_event::destroy_resource)]) {
+      reinterpret_cast<reshade::addon_event_traits<api_event::destroy_resource>::decl>(listener)(&device_proxy, {reinterpret_cast<uintptr_t>(object.vertices.Get())});
+    }
+    REQUIRE(draw(object, 0, second) == 1);
+    trace();
+    REQUIRE(shared.rt_capture_count == 1 && shared.rt_captures[0].key == key && held_of(key).corners == (second != nullptr));
+    const uint32_t entry = shared.rt_room >> bridge_api::RT_ROOM_REFUSED_SHIFT;
+    shared.rt_refused[entry] = {.key = key, .frame = shared.rt_frame, .stands = 1};
+    shared.rt_room = (entry + 1) << bridge_api::RT_ROOM_REFUSED_SHIFT;
+    present();
+    return held_of(key).corners;
+  };
+  Bar("without values, then with them, refused: it has none", !after_refusal(refused_house, nullptr, &wrapped));
+  Bar("with values, then without, refused: it has them still", after_refusal(kept_house, &wrapped, nullptr));
+
+  cell = "let_go";
+  {
+    // What the helper still has to do, the oldest first: the frame, the number and the handles as each request had them.
+    struct OnWay {
+      uint32_t frame = 0;
+      uint32_t generation = 0;
+      std::array<uint64_t, 4> handles = {};
+    };
+    std::deque<OnWay> on_way;
+    constexpr size_t BEHIND = 16;  // the helper's own limit (main.cpp MAX_PENDING)
+    ComPtr<ID3D11Device> opener;   // the helper's side
+    REQUIRE(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &opener, nullptr, nullptr)));
+    const auto opens = [&](uint64_t handle) {
+      ComPtr<ID3D11Buffer> buffer;
+      return SUCCEEDED(opener->OpenSharedResource(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)), IID_PPV_ARGS(&buffer)));
+    };
+    // D3D11 destroys what was let go behind the card's work.
+    const auto wait_idle = [&] {
+      const D3D11_QUERY_DESC desc = {.Query = D3D11_QUERY_EVENT};
+      ComPtr<ID3D11Query> done;
+      REQUIRE(SUCCEEDED(device->CreateQuery(&desc, &done)));
+      context->End(done.Get());
+      BOOL reached = FALSE;
+      while (context->GetData(done.Get(), &reached, sizeof(reached), 0) != S_OK) Sleep(0);
+    };
+    uint32_t named = 0;
+    uint32_t not_opened = 0;
+    // The helper does its oldest request.
+    const auto pass = [&] {
+      const OnWay oldest = on_way.front();
+      on_way.pop_front();
+      if (oldest.handles[0] != 0) {
+        ++named;
+        not_opened += std::ranges::all_of(oldest.handles, opens) ? 0u : 1u;
+      }
+      std::atomic_ref(shared.rt_trace_frame).store(oldest.frame, std::memory_order_release);
+    };
+    // A frame of the game with a flag, whose surface makes each request with materials name the buffers. Whether they stood behind its present.
+    const auto frame = [&](bool refuses, const Object* house = nullptr) {
+      shared.rt_room = (shared.rt_room & ~bridge_api::RT_ROOM_NO_MATERIALS) | (refuses ? bridge_api::RT_ROOM_NO_MATERIALS : 0u);
+      present();
+      const bool there = material::surfaces.VertexValues() != nullptr;
+      REQUIRE(draw(flag, 3, &wrapped) == 1);
+      if (house != nullptr) {
+        REQUIRE(draw(*house, 0, &wrapped) == 1);
+      }
+      runtime.sets_wait = false;
+      core::Trace(context.Get(), nullptr, core::Camera{});
+      REQUIRE(shared.rt_frame == static_cast<uint32_t>(runtime.frame));
+      on_way.push_back({.frame = shared.rt_frame, .generation = shared.rt_values_generation,
+                        .handles = {shared.rt_vertex_values, shared.rt_instance_values, shared.rt_material_constants, shared.rt_moving_values}});
+      wait_idle();
+      return there;
+    };
+    const auto fill = [&](size_t count) {
+      while (on_way.size() < count) frame(false);
+      REQUIRE(std::ranges::all_of(on_way, [](const OnWay& request) { return request.handles[0] != 0; }));
+      return on_way.back().frame;
+    };
+    // From here on without materials, the helper one request on in each frame, until the buffers are gone; then what is left of the way. The
+    // frame the helper was done with in the first present without them.
+    const auto until_gone = [&](bool refuses) {
+      uint32_t frames = 0;
+      while (frames < BEHIND * 3 && frame(refuses)) {
+        ++frames;
+        if (!on_way.empty()) pass();
+      }
+      const uint32_t done = shared.rt_trace_frame;
+      std::printf("  %u frames without materials had them, gone with the helper done with frame %u\n", frames, done);
+      return frames < BEHIND * 3 ? done : 0u;
+    };
+    const auto drain = [&] {
+      while (!on_way.empty()) pass();
+      const bool all = not_opened == 0 && named != 0;
+      std::printf("  %u requests named the buffers, %u did not find them\n", std::exchange(named, 0), std::exchange(not_opened, 0));
+      return all;
+    };
+
+    // The word comes with the way full.
+    uint32_t last_named = fill(BEHIND);
+    const uint32_t generation = shared.rt_values_generation;
+    const uint64_t handle = shared.rt_vertex_values;
+    std::printf("  the word comes with %zu requests on their way, frames %u to %u\n", on_way.size(), on_way.front().frame, last_named);
+    Bar("they go in the first present behind the last request that named them", until_gone(true) == last_named);
+    Bar("a request sent under the word names none", shared.rt_values_generation == 0 && shared.rt_vertex_values == 0);
+    bool gone = false;
+    for (uint32_t tries = 0; tries < 100 && !gone; ++tries) {
+      wait_idle();
+      gone = !opens(handle);
+      if (!gone) Sleep(20);
+    }
+    Bar("CONTROL: nobody can open them then", gone);
+    Bar("every request found the buffers it named", drain());
+
+    REQUIRE(frame(false, &first_house));
+    Bar("the word gone: new ones under the next number", shared.rt_values_generation == generation + 1 && opens(shared.rt_vertex_values));
+    Bar("the scene comes in with its corners in them", corners_own(first_house));
+
+    // The word goes again before the last request is done.
+    fill(BEHIND / 2);
+    ID3D11Buffer* const before = material::surfaces.VertexValues();
+    bool kept = true;
+    for (uint32_t index = 0; index < 3; ++index) kept = frame(true) && kept;
+    kept = frame(false) && kept;
+    Bar("a short word: the same buffers under the same number", kept && material::surfaces.VertexValues() == before && shared.rt_values_generation == generation + 1);
+    Bar("a short word: every request found them", drain());
+
+    // The helper has a new scene in front of the requests that still wait (a stall's end: main.cpp scene_resumes).
+    last_named = fill(BEHIND / 2);
+    ++shared.rt_device;
+    Bar("a new scene's number lets nothing go", until_gone(true) == last_named);
+    Bar("a new scene: every request found them", drain());
+
+    // The player's row.
+    REQUIRE(frame(false));
+    last_named = fill(BEHIND / 2);
+    material::surfaces.row = 0.f;
+    Bar("the row off: the same", until_gone(false) == last_named);
+    Bar("the row off: every request found them", drain());
+    material::surfaces.row = 1.f;
+    Bar("the row on: new ones", frame(false) && shared.rt_values_generation == generation + 3);
+    Bar("the row on: every request found them", drain());
+  }
 
   cell = "full";
   if (asked_cell.empty() || asked_cell == cell) {
