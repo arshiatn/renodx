@@ -4,13 +4,15 @@
 # D3D12Core.dll): without it the helper has DXR 1.1 and bakes no micromap (cell fade). -Step run -Cells: names,
 # comma-separated ("draws half": with the planted fault, which must fail), under the ticket the caller holds.
 # Faults in the product's code: $Faults in the add-on's headers, each an exe of its own, placed_materials_<name>.exe (-Step build), from a copy of the
-# headers and of this test with it there;
+# header with it there (<name>.hpp), over what they all read, compiled once;
 # $HelperFaults in the helper: -Step plant -Fault <name> -OutDir <folder> writes a source tree with it there, to be built with that tree's
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
+. (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
 if ($Agility -eq '') { $Agility = Join-Path $root 'build\downloads\agility\1.621.0\extracted\build\native\bin\x64' }
@@ -156,20 +158,22 @@ if ($Step -eq 'build') {
   $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $out
+  $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/MT', '/W3', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-missing-field-initializers') +
+    @($root, $out, "$root\external\reshade", "$root\external\reshade\include", "$root\external\Detours\include", "$root\external\frozen\include", "$root\external\gtl\include" | ForEach-Object { '/I', $_ })
+  # The part: what tests.cpp includes, without the two headers that $Faults change and hit_texture_writes.hpp, which reads one of them.
+  $first = @('#define TWATTILA_HIT_MATERIALS') + ('test/no_dialogs.hpp', 'src/games/twattila/dlaa_bridge.hpp', 'src/games/twattila/dlaa_helper/rt_hit_read.hpp', 'src/games/twattila/kept_casters.hpp', 'src/games/twattila/rt_rock_key.hpp', 'test/tw_rt_material/bench.hpp' |
+    ForEach-Object { "#include `"$_`"" })
+  $part = @(New-PrecompiledPart $first "$out\part" ($flags + '/O1'))
   foreach ($planted in @(@{ Name = '' }) + $Faults) {
-    $tree = $root
     $exe = 'placed_materials.exe'
+    $own = @('/O2')
     if ($planted.Name) {
-      $tree = Join-Path $out $planted.Name
-      foreach ($folder in 'src\games\twattila', 'src\games\twattila\dlaa_helper', 'src\utils', 'src\utils\settings', 'src\mods', 'test', 'test\tw_placed_materials', 'test\tw_rt_material', 'test\tw_hit_materials', 'test\tw_terrain_bake') {
-        New-Item -ItemType Directory -Force -Path (Join-Path $tree $folder) | Out-Null
-        Copy-Item -Path (Join-Path $root "$folder\*") -Include '*.h', '*.hpp', '*.hlsl', '*.hlsli', '*.cpp' -Destination (Join-Path $tree $folder) -Force
-      }
-      [IO.File]::WriteAllText((Join-Path $tree "src\games\twattila\$($planted.File)"), (Get-Planted $planted))
+      $changed = Join-Path $out "$($planted.Name).hpp"
+      [IO.File]::WriteAllText($changed, (Get-Planted $planted))
       $exe = "placed_materials_$($planted.Name).exe"
+      $own = @('/O1') + $part + (Get-OverlayWords (Join-Path $twattila $planted.File) $changed)
     }
-    $include = @($tree, $out) + @("$root\external\reshade", "$root\external\reshade\include", "$root\external\Detours\include", "$root\external\frozen\include", "$root\external\gtl\include") | ForEach-Object { '/I', $_ }
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /bigobj /DNOMINMAX /DWIN32=1 -Wno-missing-field-initializers @include "$tree\test\tw_placed_materials\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib advapi32.lib
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @own "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib advapi32.lib
     if ($LASTEXITCODE -ne 0) { throw "compile failed: $exe" }
   }
   exit 0
