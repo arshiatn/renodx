@@ -21,8 +21,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <random>
@@ -174,7 +176,11 @@ void TestPrepare(tw_d3d11::Device* device, const std::string& twattila) {
   };
   const auto run = [&](const std::string& text, const std::vector<Float4>& picture, uint32_t scale) {
     auto shader = device->Compile(path, text, "ps_5_0");
-    device->Set(&shader, "light_bounce", "LB", LightBounceConstants{.scale = static_cast<float>(scale)});
+    // Without BOUNCE_OWN_MOTION the shaders' struct ends before the jitter's four (light_bounce.h).
+    const LightBounceConstants constants = {.scale = static_cast<float>(scale)};
+    std::array<float, offsetof(LightBounceConstants, jitter_change_x) / sizeof(float)> known = {};
+    std::memcpy(known.data(), &constants, sizeof(known));
+    device->Set(&shader, "light_bounce", "LB", known);
     device->Set(&shader, "camera_VS_PS", "view", IDENTITY);
     device->Set(&shader, "camera_VS_PS", "inv_projection", IDENTITY);
     device->Set(&shader, "camera_VS_PS", "g_viewport_dimensions", Float4{SIDE, SIDE, 1.f / SIDE, 1.f / SIDE});
