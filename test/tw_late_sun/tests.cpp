@@ -1151,6 +1151,8 @@ int main(int argc, char** argv) {
       Check(Reached([&] { return traced() && own_light(0u) && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & RT_DI_OK_UNIFIED_PATHS) != 0; }, nullptr, PROGRAMS),
             "a Light Bounce by ReSTIR PT");
     }
+    // Its denoiser is made here: from a frame number past the runs' (as room=1), or their first frame, number 1001, finds it unused for 600.
+    if (cleaned && with_materials) frame = 3000;
     if (pt_bounce || torch_hits || with_materials) Check(Reached([&] { return traced() && own_light(0u) && late_bounce(frame, true); }), "this form's late request answered once");
     if (unified && lit) {
       Check(Reached([&] { return traced() && torches() && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & RT_DI_OK_UNIFIED) != 0; }, nullptr, PROGRAMS),
