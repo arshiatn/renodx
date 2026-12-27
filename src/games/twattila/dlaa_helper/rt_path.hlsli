@@ -1799,12 +1799,14 @@ float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
 // game's white point has it: at Ultra Performance a cut starts at 1.9 x that point or later, so glints of a few pixels; a sunlit white wall only in
 // weathers whose white point ends at 10 or less (34 of 648). Without the game's environment in the rays nothing is cut: the split form, Reflection
 // Reuse and Own ReSTIR, whose samples are read again whole.
-float3 SeenLightKept(float3 light_there) {
 #if defined(REFLECT_SEEN_FIREFLY) && defined(REFLECT_WHOLE_FORM) && defined(PATH_FIREFLY)
+float3 SeenLightKept(float3 light_there) {
   if ((path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && path_place.cone.roughness > 0.f) return light_there * FireflyShare(light_there, path_place.cone.firefly_k);
-#endif
   return light_there;
 }
+#else
+#define SeenLightKept(light_there) (light_there)  // no function that gives its argument back: with it eight builds have other bytes
+#endif
 
 // The light leaving a surface a ray met (false: nobody knows it): the screen's now where it shows that face, else (without
 // this frame's light) last frame's, else the radiance cache's at the face `hit_normal` turns to (SHaRC's instead in
