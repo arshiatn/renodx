@@ -74,6 +74,46 @@ Check 'rt_core.hpp includes one header more' ((Name $now) -ne (Name $was) -and (
 $parts = @(Get-ChildItem -LiteralPath "$tree\build\tw_part" -Filter '*.pch')
 Check 'the old parts are gone' ($parts.Count -eq 1) "$($parts.Count) part(s), $([math]::Round($parts[0].Length / 1MB, 1)) MB"
 
+# A new header of the same name in a folder that clang looks at earlier: clang does not see it either.
+[IO.File]::WriteAllText("$tree\inc\embed\shaders.h", "#pragma once`n#include <embed/one.h>`nconstexpr int SHADERS = ONE;`n")
+[IO.File]::WriteAllText("$tree\inc\embed\one.h", "#pragma once`n#define ONE 5`n")
+$now = @(Get-TreePart "$tree\inc")
+New-Item -ItemType Directory -Path "$tree\embed" | Out-Null
+[IO.File]::WriteAllText("$tree\embed\one.h", "#pragma once`n#define ONE 7`n")
+$blind = Say $now; $now = @(Get-TreePart "$tree\inc"); $said = Say $now
+Check 'a new header that is found first' ($said -eq '347') "$said; over the part from before clang says: $blind"
+Check 'asked again beside it: the same part' ((Name @(Get-TreePart "$tree\inc")) -eq (Name $now)) (Name $now)
+Remove-Item -LiteralPath "$tree\embed\one.h"
+$now = @(Get-TreePart "$tree\inc")
+Check 'and gone again' ((Say $now) -eq '345') (Name $now)
+
+# It comes while the part is made, behind clang's look, with an old write time.
+$list = @(Get-ChildItem -LiteralPath "$tree\build\tw_part" -Filter '*.txt')[0].FullName
+[IO.File]::Delete($list)
+$maker = ${function:New-PrecompiledPart}
+function New-PrecompiledPart {
+  & $maker @args
+  if (-not [IO.File]::Exists("$tree\embed\one.h")) { [IO.File]::WriteAllText("$tree\embed\one.h", "#pragma once`n#define ONE 7`n"); [IO.File]::SetLastWriteTimeUtc("$tree\embed\one.h", [DateTime]'2026-01-01') }
+}
+$now = @(Get-TreePart "$tree\inc"); $said = Say $now
+${function:New-PrecompiledPart} = $maker
+Check 'it comes while the part is made' ($said -eq '347') $said
+Remove-Item -LiteralPath "$tree\embed\one.h"
+$now = @(Get-TreePart "$tree\inc")
+
+# A list that a script from before the places wrote into this tree.
+$old = @([IO.File]::ReadAllLines($list) | Where-Object { $_ -notlike '*|' })
+$old[1] = $old[1].Substring($old[1].IndexOf('|') + 1)
+[IO.File]::WriteAllLines($list, $old)
+$was = $now; $now = @(Get-TreePart "$tree\inc")
+Check 'a list without the places' ((Name $now) -ne (Name $was) -and @([IO.File]::ReadAllLines($list) -like '*\tree\embed\one.h|').Count -eq 1) (Name $now)
+
+# A part of a test's own, made again in the same folder over the same text: the same bytes, so the build tool has its programs from the last run.
+$own = @(New-PrecompiledPart '#include <cstdio>' "$tree\own" $words); $bytes = (Get-FileHash -LiteralPath "$tree\own.pch").Hash
+Start-Sleep -Milliseconds 1100
+$own = @(New-PrecompiledPart '#include <cstdio>' "$tree\own" $words)
+Check 'a part of its own made again' ($bytes -eq (Get-FileHash -LiteralPath "$tree\own.pch").Hash) 'the same bytes'
+
 # Its maker dies: the next one makes it.
 [IO.File]::WriteAllText("$game\more.hpp", "#pragma once`ninline int more = 1;`n")
 $dies = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$tree\ask.ps1`"", '0', '5' -NoNewWindow -PassThru -RedirectStandardOutput "$tree\asker_5.txt"
@@ -84,6 +124,23 @@ $dies.Kill(); $dies.WaitForExit()
 $left = [IO.File]::Exists($list)
 $now = @(Get-TreePart "$tree\inc")
 Check 'its maker dies half way' (-not $left -and (Say $now) -eq '345') "a list left behind: $left; $(Name $now)"
+
+# What it can not do is a stop for a caller that says 'Continue' too, not a step over the compile with the exit code from before.
+[IO.File]::WriteAllText("$game\more.hpp", "#pragma once`ninline int more = 22;`n")
+[IO.File]::WriteAllText("$tree\go_on.ps1", ". '$tree\test\tw_precompiled.ps1'; `$held = [IO.File]::Open('$list', 'Open', 'Read', 'Read'); cmd /c 'exit 0'; `$ErrorActionPreference = 'Continue'; & cmd /c (Get-TreePart '$tree\inc') 'exit 7'; 'went on'; exit 0")
+$goes = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$tree\go_on.ps1`"" -NoNewWindow -PassThru -RedirectStandardOutput "$tree\go_on.txt" -RedirectStandardError "$tree\go_on_err.txt"
+$null = $goes.Handle; $goes.WaitForExit()
+Check 'its list is held by another' ($goes.ExitCode -eq 1 -and [IO.File]::ReadAllText("$tree\go_on.txt") -notmatch 'went on') "exit $($goes.ExitCode)"
+$now = @(Get-TreePart "$tree\inc")
+[IO.File]::Delete((@($now -like '/Fp*')[0]).Substring(3))
+$now = @(Get-TreePart "$tree\inc")
+Check 'the part deleted, its list there' ((Say $now) -eq '345') (Name $now)
+
+$once = $env:INCLUDE
+$env:INCLUDE = "$once;$once"  # as after a second Launch-VsDevShell.ps1: a caller that starts a run.ps1 for each fault
+$twice = @(Get-TreePart "$tree\inc")
+Check 'the toolchain said twice: the same part' ((Name $twice) -eq (Name $now) -and (Say $twice) -eq '345') (Name $twice)
+$env:INCLUDE = $once
 
 # Who goes without it.
 Check '-Changed deep.hpp' (@(Get-TreePart "$tree\inc" -Changed 'deep.hpp').Count -eq 0) 'no part for a program that changes a header of it'

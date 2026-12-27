@@ -6,8 +6,10 @@
 # linker finds every plain function twice. `$Out`.d: the files that the part holds, for the build tool and for Get-TreePart: no program over it names them.
 function New-PrecompiledPart([Parameter(Mandatory)][string[]]$Lines, [Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)][string[]]$Flags) {
   $ErrorActionPreference = 'Continue'  # a warning on clang's second stream is no error
-  [IO.File]::WriteAllLines("$Out.hpp", $Lines)
-  [IO.File]::WriteAllText("$Out.cpp", '')
+  # Written only when it is another text: the part holds their times, and the build tool has the programs of the same part (its bytes) from the last run.
+  foreach ($text in @(".hpp", (($Lines -join "`r`n") + "`r`n")), @(".cpp", '')) {
+    if (-not [IO.File]::Exists("$Out$($text[0])") -or [IO.File]::ReadAllText("$Out$($text[0])") -cne $text[1]) { [IO.File]::WriteAllText("$Out$($text[0])", $text[1]) }
+  }
   $over = @("/FI$Out.hpp", "/Fp$Out.pch")
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @Flags @over "/Yc$Out.hpp" /c "$Out.cpp" "/Fo$Out.obj" '-clang:-MD' "-clang:-MF$Out.d" | Out-Host
   if ($LASTEXITCODE -ne 0) { throw "the part $(Split-Path -Leaf $Out) does not compile" }
@@ -24,10 +26,11 @@ function New-PrecompiledPart([Parameter(Mandatory)][string[]]$Lines, [Parameter(
 # Who may ask: test\tw_tree_part\readers.py.
 function Get-TreePart([Parameter(Mandatory)][string]$Include, [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string[]]$Changed = @()) {
   $ErrorActionPreference = 'Stop'  # whatever the test's own: no program without an answer
+  trap { throw "the tree's part: $_" }  # a failure of .NET's own lets a caller with 'Continue' go on, with the last exit code and the exe from before
   $tree = (Resolve-Path -LiteralPath "$PSScriptRoot\..").ProviderPath
   $Include = (Resolve-Path -LiteralPath $Include).ProviderPath
-  $flags = @("--target=$(if ($Architecture -eq 'x86') { 'i686' } else { 'x86_64' })-pc-windows-msvc", '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations') +
-    @($tree, $Include, "$tree\external\reshade", "$tree\external\frozen\include", "$tree\external\Detours\include", "$tree\external\gtl\include" | ForEach-Object { '/I', $_ })
+  $folders = @($tree, $Include, "$tree\external\reshade", "$tree\external\frozen\include", "$tree\external\Detours\include", "$tree\external\gtl\include")
+  $flags = @("--target=$(if ($Architecture -eq 'x86') { 'i686' } else { 'x86_64' })-pc-windows-msvc", '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations') + @($folders | ForEach-Object { '/I', $_ })
   $depth = 0  # of #if: what stands in one is each program's own
   $lines = @(foreach ($line in [IO.File]::ReadAllLines("$tree\src\games\twattila\rt_core.hpp")) {
     if ($line -match '^namespace') { break }
@@ -35,8 +38,9 @@ function Get-TreePart([Parameter(Mandatory)][string]$Include, [ValidateSet('x86'
     elseif (-not $depth -and $line -match '^#include (<.+>)') { "#include $($Matches[1])" }
     elseif (-not $depth -and $line -match '^#include "(.+)"') { "#include `"src/games/twattila/$($Matches[1])`"" }
   })
-  $made_of = (@((Get-Item -LiteralPath 'C:\Program Files\LLVM\bin\clang-cl.exe').LastWriteTimeUtc.Ticks) + $flags + $lines) -join '|'
-  $sha = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes("$tree|$Include|$env:INCLUDE".ToLowerInvariant()))
+  $made_of = (@('with the places', (Get-Item -LiteralPath 'C:\Program Files\LLVM\bin\clang-cl.exe').LastWriteTimeUtc.Ticks) + $flags + $lines) -join '|'  # 'with the places': a list of this script's form from before has none
+  $toolchain = @("$env:INCLUDE".Split(';') | Select-Object -Unique) -join ';'  # every Launch-VsDevShell.ps1 in one process writes its folders in front once more
+  $sha = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes("$tree|$Include|$toolchain".ToLowerInvariant()))
   $folder = (New-Item -ItemType Directory -Force -Path "$tree\build\tw_part").FullName
   $name = "${Architecture}_$([BitConverter]::ToString($sha, 0, 6).Replace('-', ''))"
   $list = "$folder\$name.txt"  # the words for a program, what it is made of, then every file as it was read
@@ -47,7 +51,7 @@ function Get-TreePart([Parameter(Mandatory)][string]$Include, [ValidateSet('x86'
     $same = [IO.File]::Exists($list)
     if ($same) {
       $kept = [IO.File]::ReadAllLines($list)
-      $same = $kept[1] -ceq $made_of
+      $same = $kept[1] -eq $made_of -and [IO.File]::Exists([regex]::Match($kept[0], '(?<=/Fp)[^\t]+').Value)  # -eq: a tree's path in another case is the same tree
       for ($i = 2; $same -and $i -lt $kept.Count; ++$i) { $same = $kept[$i] -ceq (& $as_it_is $kept[$i].Split('|')[0]) }
       if (-not $same) { [IO.File]::Delete($list) }
     }
@@ -58,9 +62,19 @@ function Get-TreePart([Parameter(Mandatory)][string]$Include, [ValidateSet('x86'
       # make's form: `target: file file \`, a blank in a name as `\ `. Without the toolchain's own files: their folders are in $env:INCLUDE.
       $files = @(([IO.File]::ReadAllText("$part.d") -replace '\\\r?\n', ' ') -split '(?<!\\)\s+' | Select-Object -Skip 1 | ForEach-Object { $_.Replace('\ ', ' ') } | Where-Object { $_ -and $_ -notlike '*\Program Files*' -and $_ -notlike "$part.*" })
       if ($files.Count -lt $lines.Count / 2 -or @($files | Where-Object { -not [IO.File]::Exists($_) }).Count) { throw "the part's list can not be read: $($files.Count) files, the first $($files[0])" }
-      $same = -not @($files | Where-Object { [IO.File]::GetLastWriteTimeUtc($_).Ticks -ge $begun }).Count
+      # A new header that clang would now find before one of these, in a folder that is looked at earlier: clang does not see it, so these places have to stay empty.
+      $before = @(foreach ($file in $files) {
+        $full = [IO.Path]::GetFullPath($file)
+        for ($i = 1; $i -lt $folders.Count; ++$i) {
+          if ($full.StartsWith("$($folders[$i])\", 'OrdinalIgnoreCase')) { foreach ($earlier in $folders[0..($i - 1)]) { $earlier + $full.Substring($folders[$i].Length) } }
+        }
+      })
+      $kept = @(($words -join "`t"), $made_of) + @($files + $before | ForEach-Object { & $as_it_is $_ })  # before the look at the times: a later change is another line at the next call
+      # The folders too: a header put in place of another can bring an old write time with it (a hard link of the build cache). A place that was filled while clang ran
+      # counts as a change.
+      $there = @($files + $before | Where-Object { [IO.File]::Exists($_) })
+      $same = -not @($there + @($there | Split-Path | Select-Object -Unique) | Where-Object { [IO.File]::GetLastWriteTimeUtc($_).Ticks -ge $begun }).Count
       if (-not $same) { if ($try -eq 3) { throw 'the headers change while the part is made' }; continue }
-      $kept = @(($words -join "`t"), $made_of) + @($files | ForEach-Object { & $as_it_is $_ })
       [IO.File]::WriteAllLines("$list.new", $kept)
       [IO.File]::Move("$list.new", $list)
       Get-ChildItem -LiteralPath $folder -Filter "${name}_*" | Where-Object { $_.FullName -notlike "$part.*" } | Remove-Item -Force -ErrorAction SilentlyContinue  # one that a compiler reads now stays until the next time
