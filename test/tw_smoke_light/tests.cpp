@@ -2339,8 +2339,9 @@ void FogBefore(gpu::Device* gpu, const Paths& paths) {
   constexpr uint32_t BEFORE = 16;
   constexpr double BAR = 1. / 510.;       // half a step of an 8-bit picture
   constexpr double THIN_BAR = 1. / 50.;   // where the walk's weights add up to less than 1 / 1000: a float's last bits are a part of them
-  // With a Fog Strength less than 1 / 250: a card's log2 may be off by 2^-21 [Microsoft: D3D11.3 functional spec, log], in the power 2 x ln 2 x 2^-21 at
-  // each of the 12 points, together 8e-6 of the weights: BAR of 1 / 250.
+  // With a Fog Strength less than 1 / 250: a card's log2 may be off by 2^-21, and so may its exp2, as a share [Microsoft: D3D11.3 functional spec 22.10.8
+  // and 22.10.6]. In the power of 2 log2 makes 2 x ln 2 x 2^-21 at each of the 12 points, together 8e-6 of the weights: BAR of 1 / 250. With exp2's it
+  // is 1.4e-5, BAR of 1 / 143, if all pull one way; between the two a light as smooth as this store's stays under BAR (calculated: N\z598\thin.py).
   constexpr std::array<double, 2> THIN = {1. / 1000., 1. / 250.};
   constexpr double FULL_LIGHT = 20. * GLOW;  // the store's brightest, with the glow
   const Camera camera(Vector{37.5, 60., -512.25}, 0.7, -0.1);
@@ -2455,7 +2456,8 @@ void FogBefore(gpu::Device* gpu, const Paths& paths) {
     size_t thin = 0;   // of the judged ones, with the thin fog's bar
     size_t clear = 0;  // not judged: at the least fog itself, one side or the other by a float's last bit
     size_t other_bits = 0;
-    double worst = 0.;  // of its bar
+    double worst = 0.;       // of BAR
+    double worst_thin = 0.;  // of THIN_BAR
     [[nodiscard]] double Share() const { return static_cast<double>(over) / static_cast<double>(std::max<size_t>(judged, 1)); }
   };
   const auto walk = [&](const Filled& filled, uint32_t state, uint32_t frames, std::span<const tw_test::Planted> faults = {}, double from = 0.) {
@@ -2508,16 +2510,20 @@ void FogBefore(gpu::Device* gpu, const Paths& paths) {
         walked.other_bits += (kinds[index] == Kind::OTHER_BITS) ? 1 : 0;
         if (kinds[index] != Kind::JUDGED && kinds[index] != Kind::THIN) continue;
         ++walked.judged;
-        walked.thin += (kinds[index] == Kind::THIN) ? 1 : 0;
         walked.over += (off[index] > 1.) ? 1 : 0;
-        walked.worst = std::max(walked.worst, off[index]);
+        if (kinds[index] == Kind::THIN) {
+          ++walked.thin;
+          walked.worst_thin = std::max(walked.worst_thin, off[index]);
+        } else {
+          walked.worst = std::max(walked.worst, off[index]);
+        }
       }
     }
     return walked;
   };
   const auto say = [](const std::string& what, const Walked& walked) {
     Report(walked.judged != 0 && walked.over == 0 && walked.other_bits == 0,
-           std::format("20 {}: {} walks, {} over, the worst {:.3f} of the bar ({} in thin fog); {} at the least fog itself, {} distances unlike the processor's", what, walked.judged, walked.over, walked.worst, walked.thin, walked.clear, walked.other_bits));
+           std::format("20 {}: {} walks, {} over, the worst {:.3f} of the bar; {} of them in thin fog, the worst {:.3f} of theirs; {} at the least fog itself, {} distances unlike the processor's", what, walked.judged, walked.over, walked.worst, walked.thin, walked.worst_thin, walked.clear, walked.other_bits));
   };
   const Filled low = fill(bridge::RT_VOLUME_LOW, false, 1.f);
   const Filled high = fill(bridge::RT_VOLUME_HIGH, false, 1.f);
