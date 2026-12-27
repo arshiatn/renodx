@@ -56,7 +56,8 @@
 //              move=1, both late layers behind the requests, Faster AO in four of them, the Light Bounce in SH mode in the last six, G-buffer
 //              normals that are not the depth's. form=private: RENODX_TW_TEST_NRD_PRIVATE, every denoiser with textures of its own. write=1: the
 //              pictures' hashes into shared_pictures.bin; without: each picture of each frame must be the one in it. fault=nothing_own (a recorder
-//              build): the ambient's normal is the sun's with Faster AO too. It must fail.
+//              build): one normal for the sun and the ambient with Faster AO too. It must fail, by the sun's pictures: their front writes the
+//              ambient's normal last, so SIGMA reads it and the ambient's REBLUR has the right one.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.

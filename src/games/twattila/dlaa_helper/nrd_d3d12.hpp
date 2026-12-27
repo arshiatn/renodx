@@ -307,7 +307,8 @@ class Nrd12 {
     NrdView view = {};
     if (!NrdCamera(view_projection, eye, drawn_jitter, width, height, first ? nullptr : &last_view_, &view, &common)) return false;
     // The one that brings the history back restarts: the output holds another light's shadow by then, which SIGMA's copy takes as last frame's.
-    const uint32_t frames_since_reset = (keeps_history ? FramesSinceReset(frame, restart || (!kept_history_ && !SigmaFault(L"no_restart"))) : 0u);
+    // The Denoiser row's switch asks for it too (rt_d3d12.hpp AoDenoisingOf), so the planted fault leaves both out.
+    const uint32_t frames_since_reset = (keeps_history ? FramesSinceReset(frame, (restart || !kept_history_) && !SigmaFault(L"no_restart")) : 0u);
     const bool screen_space = screen_motion != nullptr;
     NrdCommon({.textures = {width_, height_},
                .rect = {width, height},

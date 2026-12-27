@@ -8,6 +8,8 @@
 #   T8   NRD, Ray Reconstruction and hard shadows: every texture as the helper before the change.
 #   T9   NRD can not be made: the picture is the hard one.   T10 its Run refuses behind the rays: the same.
 #   T12  NRD, Built-in, NRD: the frames after the way back are a fresh NRD's.   T12b Built-in after NRD shows no frame of before.
+#        Two things restart it, the Denoiser row's switch (all denoisers) and SIGMA's own rule: the planted fault leaves out both, for one
+#        alone changes no picture.
 #   T13  one SIGMA for the ground, the water and the ropes gives what one for each gave, also right after NRD.
 #   T14  one denoiser is made, 334 MiB +- 2 at 3840 x 2160.
 #   T11  the debug layer has no word on any of it that the helper before the change does not get too, and both layers are filtered (partly lit pixels).
