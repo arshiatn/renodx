@@ -6,7 +6,8 @@
 // ReSTIR PT past a thing that the game fades out (rt_scene.hlsli FadeNumber, rt_pt_fade_number.hlsli), on the card. A path has one number, and
 // a thing whose share is s stops the paths whose number is under s: so the exact light is (1 - s) x the light without the thing + s x the
 // light with it, made here of two truths in which nothing fades. The camera looks through a box onto the ground: under it a path
-// arrives only past the box (1 - s of the open ground's light), beside it (the ground within 1 m) the box takes a part. Each form of
+// arrives only past the box (1 - s of the open ground's light), beside it (the ground within 1 m) the box takes a part. The sky alone
+// shines, so the box is dark; part fade_lamps has the sun and the lamps in its place, whose light comes over the wall and the ground. Each form of
 // reuse (NVIDIA's, neighbours in pairs, last frame's scene) is judged by itself, on a share that stands and on one that moves, and has to
 // turn red by itself under each planted fault (Faulted: by its light or by its scatter). planes\fade.txt: the picture in tiles, for
 // reuse_judge.py.
@@ -41,7 +42,8 @@ class FadePlays {
   bool Run(const std::vector<View>& bits) {
     if (part_ == "fade_bits") return Bits(bits);
     if (!Measure()) return false;
-    if (part_ == "fade") return Stands();
+    if (part_ == "fade") return Stands() && Tiles();
+    if (part_ == "fade_lamps") return Stands() && Moves() && LeftAtJoints();
     if (part_ == "fade_moves") return Moves();
     const std::string bridge = "rt_rtxdi_pt_bridge.hlsli";
     const std::string shift = "rt_pt_fade_number.hlsli";
@@ -80,16 +82,20 @@ class FadePlays {
   static double ShareOf(uint32_t share) { return static_cast<double>(share) / WHOLE; }
 
   // The box, `share_at` of it left in each frame.
-  static View Fading(const std::string& name, const std::function<std::optional<uint32_t>(uint32_t)>& share_at, float aside = 0.f) {
-    return {.name = name, .at = [share_at, aside](uint32_t number) {
+  View Fading(const std::string& name, const std::function<std::optional<uint32_t>(uint32_t)>& share_at, float aside = 0.f) const {
+    return {.name = (lamps_ ? "lamps_" : "sky_") + name, .at = [share_at, aside, lamps = lamps_](uint32_t number) {
               constexpr double PI = 3.14159265358979;
               BodyPose box = {.share = share_at(number)};
               box.rows[0][3] = aside;
-              return Moment{.camera = PictureCameraAt({3.5, 5., 3.5}, 0., -PI / 2.), .bodies = {box}, .marked = false};
+              Moment moment = {.camera = PictureCameraAt({3.5, 5., 3.5}, 0., -PI / 2.), .sun = lamps, .bodies = {box}, .marked = false};
+              if (!lamps) {
+                moment.lamps = {};
+              }
+              return moment;
             },
-            .bounces = 1, .shade = false, .sky_first = true, .one_material = true};
+            .bounces = 1, .shade = false, .sky_first = !lamps_, .one_material = true};
   }
-  static View Standing(uint32_t share) {
+  View Standing(uint32_t share) const {
     return Fading(std::format("fade_{}", share), [share](uint32_t) { return share; });
   }
   // The share `step` frames after the move began, 1 to MOVES_OVER of them.
@@ -97,7 +103,7 @@ class FadePlays {
     const uint32_t passed = std::min(step, MOVES_OVER);
     return WHOLE * (comes ? passed : MOVES_OVER - passed) / MOVES_OVER;
   }
-  static View Moving(bool comes) {
+  View Moving(bool comes) const {
     return Fading(comes ? "fade_comes" : "fade_goes", [comes](uint32_t number) { return Moved(comes, (number < MOVES_FROM) ? 0 : number - MOVES_FROM + 1); });
   }
 
@@ -132,7 +138,8 @@ class FadePlays {
     with_ = light_of(solid_);
     const auto under = std::ranges::count(regions_, uint8_t{1});
     const auto beside = std::ranges::count(regions_, uint8_t{2});
-    Check(under > 3000 && beside > 3000 && with_.inside < without_.inside * 0.001 && with_.beside < without_.beside * 0.9,
+    // The sun and the lamps shine on the box: it adds light beside it.
+    Check(under > 3000 && beside > 3000 && with_.inside < without_.inside * 0.001 && (lamps_ ? with_.beside > without_.beside * 1.1 : with_.beside < without_.beside * 0.9),
           std::format("fade: the box takes all light of the ground under it ({:.5f} of {:.5f}, {} pixels) and {:.1f} % beside it ({} pixels)", with_.inside, without_.inside, under, 100. * (1. - (with_.beside / without_.beside)), beside));
     return true;
   }
@@ -222,10 +229,12 @@ class FadePlays {
               std::format("fade, {}, share {:.3f}: under the box {:.4f} of the open light (right {:.4f}, error {:.4f}), beside it the box takes {:.4f} of its part (right {:.4f}, error {:.4f})", form.name, right, told->passed.value, 1. - right, told->passed.error, told->taken.value, right, told->taken.error));
       }
     }
-    return Tiles(forms);
+    return true;
   }
   // The share STANDING in tiles, NVIDIA's new paths without reuse as the base (reuse_judge.py, bar A).
-  bool Tiles(const std::vector<Form>& forms) {
+  bool Tiles() {
+    std::vector<Form> forms = Reusing();
+    forms.insert(forms.begin(), Fresh());
     Plays plays(crew_, part_);
     const View view = Standing(STANDING);
     constexpr double HALF = TRUTH_FRAMES / 2.;
@@ -253,20 +262,48 @@ class FadePlays {
     return ran;
   }
 
-  // A thing that comes takes the kept paths under its new share, whatever the form. One that goes lets paths through that no history has:
-  // only last frame's scene knows that they were stopped there, so that the new ones count whole; the other forms' light trails.
+  // A thing that comes takes the kept paths under its new share, whatever the form, where the light comes to a path's joint past nothing that
+  // moves: the sky's. One that goes lets paths through that no history has: only last frame's scene knows that they were stopped there, so
+  // that the new ones count whole; the other forms' light trails. The sun's light on the ground that the box closes over (fade_lamps) stays
+  // stored at the kept paths' joints for RTXDI's 20 frames, which asks a joint's way and never its light (spec:rtxdi-lib@b67f61c:Include/
+  // Rtxdi/PT/TemporalResampling.hlsli:234-246): there only the form with last frame's scene, which asks it anew, is judged.
   bool Moves() {
     for (const bool comes : {true, false}) {
       for (const Form& form : Reusing()) {
         uint32_t caught_up = 0;
         const std::optional<Mean> shown = OnTheMove(comes, form, &caught_up);
         if (!shown) return false;
-        const bool judged = comes || form.last_scene;
+        const bool judged = (comes && !lamps_) || form.last_scene;
         Check(!judged || (std::abs(shown->value - 1.) <= 0.05 && shown->error <= 0.012),
               std::format("fade, {}, a thing that {} in {} frames: the light under it is {:.4f} of the exact one's on the way (error {:.4f}){}", form.name, comes ? "comes" : "goes", MOVES_OVER, shown->value, shown->error,
-                          comes ? "" : std::format("; 90 % of it {} frames after{}", caught_up, judged ? "" : " (told, not judged)")));
+                          (comes ? "" : std::format("; 90 % of it {} frames after", caught_up)) + (judged ? "" : " (told, not judged)")));
       }
     }
+    return true;
+  }
+
+  // What RTXDI's form keeps under the box when it stands whole again: the light of joints on the ground inside it (Moves). The new paths there
+  // bring none.
+  bool LeftAtJoints() const {
+    constexpr uint32_t CLOSED = MOVES_FROM + MOVES_OVER + 4;
+    std::array<double, 2> left = {};  // of joints on that ground, of all
+    if (!stage_->Play(Moving(true), Reusing().front(), 0, CLOSED + 1, [&](uint32_t number, Chain* chain) {
+          if (number != CLOSED) return true;
+          const std::vector<Stored> kept = stage_->Shown()->Reservoirs(chain->Slot());
+          for (size_t pixel = 0; pixel < kept.size(); ++pixel) {
+            if (regions_[pixel] != 1) continue;
+            std::array<float, 3> joint;
+            std::memcpy(joint.data(), kept[pixel].words.data(), sizeof(joint));
+            const bool inside = joint[1] < 0.01f && joint[0] > BOX_CORNER[0] && joint[0] < BOX_CORNER[0] + BOX_SIZE[0] && joint[2] > BOX_CORNER[2] && joint[2] < BOX_CORNER[2] + BOX_SIZE[2];
+            const double light = kept[pixel].Luminance();
+            left[0] += inside ? light : 0.;
+            left[1] += light;
+          }
+          return true;
+        })) {
+      return false;
+    }
+    Check(left[1] > 0. && left[0] > left[1] * 0.95, std::format("fade, near1, the box whole again for {} frames: {:.4f} of the light kept under it is joined on the ground inside it", CLOSED - MOVES_FROM - MOVES_OVER + 1, left[0] / left[1]));
     return true;
   }
 
@@ -340,6 +377,7 @@ class FadePlays {
   const Crew* crew_;
   Stage* stage_;
   std::string part_;
+  const bool lamps_ = part_ == "fade_lamps";  // the sun and the lamps shine in place of the sky
   std::vector<Row4> open_, solid_;  // Crew::Truth's sums
   std::vector<uint8_t> regions_;
   Light without_, with_;
