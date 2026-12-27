@@ -769,10 +769,15 @@ int main(int argc, char** arguments) {
     std::deque<OnWay> on_way;
     constexpr size_t BEHIND = 16;  // the helper's own limit (main.cpp MAX_PENDING)
     ComPtr<ID3D11Device> opener;   // the helper's side
-    REQUIRE(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &opener, nullptr, nullptr)));
+    ComPtr<ID3D11DeviceContext> opener_context;
+    REQUIRE(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &opener, nullptr, &opener_context)));
     const auto opens = [&](uint64_t handle) {
       ComPtr<ID3D11Buffer> buffer;
-      return SUCCEEDED(opener->OpenSharedResource(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)), IID_PPV_ARGS(&buffer)));
+      const bool opened = SUCCEEDED(opener->OpenSharedResource(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)), IID_PPV_ARGS(&buffer)));
+      // D3D11 destroys what was released at a Flush: without one the handle lives on by this device alone [REF: ID3D11DeviceContext::Flush, Remarks].
+      buffer.Reset();
+      opener_context->Flush();
+      return opened;
     };
     // D3D11 destroys what was let go behind the card's work.
     const auto wait_idle = [&] {
