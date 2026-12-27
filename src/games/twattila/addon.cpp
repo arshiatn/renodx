@@ -3556,7 +3556,8 @@ void ConfigureAddon() {
         .default_value = 1.f,
         .label = "Fog in Reflections",
         .section = twattila::feature_settings::AA_SECTION,
-        .tooltip = "The game's haze also lies over what water and armour reflect.",
+        .tooltip = "The game's haze also lies over what water and armour reflect.\n"
+                   "With ReSTIR PT at Shared Paths over bounced light too.",
         .labels = {"Off", "On"},
         .is_enabled = [] { return rt_sliders.reflections != 0.f && twattila::feature_settings::Upscaling(aa_sliders); },
     });
