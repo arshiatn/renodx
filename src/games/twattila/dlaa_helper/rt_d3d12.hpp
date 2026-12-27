@@ -8794,9 +8794,9 @@ class RtScene12 {
           }};
           // R16_FLOAT: the hit distances go to 2 [NV: NRD 8f54396 NRDDescs.h IN_SPEC_HITDIST "R16f+"].
           static constexpr std::array<NrdTexture, 4> OCCLUSION_TEXTURES = {{
-              // Its front writes them beside the reflections', before either runs, and another pixel can lie past the range in each.
-              {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_OCCLUSION_VIEW_Z, true},
-              {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_OCCLUSION_NORMAL_ROUGHNESS, true},
+              // The reflections' too: never asked beside them (occlusion_asked).
+              {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_OCCLUSION_VIEW_Z},
+              {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_OCCLUSION_NORMAL_ROUGHNESS},
               {nrd::ResourceType::IN_SPEC_HITDIST, DXGI_FORMAT_R16_FLOAT, NRD_OCCLUSION_SIGNAL},
               {nrd::ResourceType::OUT_SPEC_HITDIST, DXGI_FORMAT_R16_FLOAT, 0},
           }};
@@ -8814,6 +8814,7 @@ class RtScene12 {
                            {std::data(RT_NRD_FINISH_REFLECT_OCCLUSION), std::size(RT_NRD_FINISH_REFLECT_OCCLUSION)}, nrd_width, nrd_height, OCCLUSION_TEXTURES, frame)) {
             nrd_occlusion = &nrd_specular_occlusion_;
           }
+          assert(nrd_signal == nullptr || nrd_occlusion == nullptr);  // their fronts write one view depth and one normal
 #if defined(RENODX_RRG)
           if (rrg_reflect_light_ && nrd_reflections_.denoiser) {
             releases_.push_back({.value = own_value_ + 1, .resource = std::move(rrg_reflect_light_)});
@@ -11814,8 +11815,9 @@ class RtScene12 {
         // 9 times the player's on the rough surfaces that get it. C lengthens the distance so that REBLUR follows what a sharp
         // reflection shows (NRD's author, issues 94 and 100). NVIDIA's programs have no such signal in the picture: their rays go at
         // every roughness. B = 0 is outside NRDSettings.h's "(> 0)": nothing divides by it (NRD.hlsli:574-579).]
-        // Runs for no add-on yet (none sends the environment's cube). Before one does: Attila asks 50 m now, meant for its rays round the
-        // normal, and these rays still follow the reflection, so NVIDIA's own three numbers go in here first (3 m, .1, 20).
+        // Runs for no add-on yet (they send the environment's cube only where the reflections take the whole light). Before one does:
+        // Attila asks 50 m now, meant for its rays round the normal, and these rays still follow the reflection, so NVIDIA's own three
+        // numbers go in here first (3 m, .1, 20).
         const bool restart = frame == denoisers_reset_frame_ || form_reset;
         nrd::ReblurSettings reblur =
             NrdOcclusionSettings(nrd_occlusion->denoiser->Fps(nrd_clock_), nrd_occlusion->denoiser->FramesSinceReset(frame, restart), units_per_metre, false);
@@ -13601,7 +13603,7 @@ class RtScene12 {
     nrd::ResourceType type;
     DXGI_FORMAT format;
     UINT descriptor;
-    bool own = false;  // a view depth or a normal that is not the other denoisers' of this size: another one, or needed past their next front
+    bool own = false;  // an input that is not the other denoisers' of this size: the AO's normal with Faster AO
   };
   struct NrdSignal {
     std::unique_ptr<Nrd12> denoiser;
@@ -18183,14 +18185,18 @@ class RtScene12 {
 #if defined(RENODX_NRD)
   // A signal NRD denoises: made at `width` x `height` when first asked for (and again at a new size), kept while asked
   // for (its memory back NRD_RELEASE_FRAMES after: Record); false (once said in the log): the built-in ways instead. `runs`: its Runs a frame.
-  // One view depth and one normal a size for all of them [NV: NRD-Sample NRDSample.cpp:466-467] but the `own` ones, and NRD's working textures
-  // (NrdSharedTextures): each front writes both whole, and its denoiser's Run and finishing pass come before the next front.
+  // One view depth, one normal, one penumbra and one translucency a size for all of them but the `own` ones [NV: NRD-Sample NRDSample.cpp:466-467,
+  // :497-498; RTXPT Sample.cpp:3615], and NRD's working textures (NrdSharedTextures): each front writes its inputs whole, and its denoiser's
+  // Run and finishing pass come before the next front.
   bool EnsureNrd(NrdSignal* signal, nrd::Denoiser denoiser, const char* name, D3D12_SHADER_BYTECODE front, D3D12_SHADER_BYTECODE finish, uint32_t width, uint32_t height,
                  std::span<const NrdTexture> textures, uint32_t frame, UINT runs = 1) {
     signal->used_frame = frame;
     nrd_clock_.Tick(frame, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    // Four formats: the pool tells inputs apart by format and size alone, a fifth of one of these needs its type there (NrdSharedTextures::Find).
     const auto shares = [](const NrdTexture& texture) {
-      return (texture.type == nrd::ResourceType::IN_VIEWZ || texture.type == nrd::ResourceType::IN_NORMAL_ROUGHNESS) && (!texture.own || SigmaFault(L"nothing_own"));
+      return (texture.type == nrd::ResourceType::IN_VIEWZ || texture.type == nrd::ResourceType::IN_NORMAL_ROUGHNESS || texture.type == nrd::ResourceType::IN_PENUMBRA
+              || texture.type == nrd::ResourceType::IN_TRANSLUCENCY)
+             && (!texture.own || SigmaFault(L"nothing_own"));
     };
     if (signal->denoiser && signal->size == std::array<uint32_t, 2>{width, height}) {
       const auto turned = [&](const NrdTexture& texture) { return signal->denoiser->Shares(texture.type) != shares(texture); };

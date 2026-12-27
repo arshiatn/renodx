@@ -53,8 +53,8 @@
 //              kept"), and no "A program was made inside a request". PICTURES: a hash of each picture after the last frame before those, for a
 //              run beside another helper. A helper whose list lacks one of the seven must fail.
 //   shared=1 (with case=ahead route=nrd): the denoisers' shared textures (dlaa_helper/nrd_d3d12.hpp NrdSharedTextures): twelve frames, the camera as with
-//              move=1, both late layers behind the requests, Faster AO in four of them, the Light Bounce in SH mode in the last six, G-buffer
-//              normals that are not the depth's. form=private: RENODX_TW_TEST_NRD_PRIVATE, every denoiser with textures of its own. write=1: the
+//              move=1, both late layers behind the requests, Faster AO in four of them, the Light Bounce in SH mode in the last six, the specular
+//              occlusion without the reflections in four (its denoiser, by the helper's log), G-buffer normals that are not the depth's. form=private: RENODX_TW_TEST_NRD_PRIVATE, every denoiser with textures of its own. write=1: the
 //              pictures' hashes into shared_pictures.bin; without: each picture of each frame must be the one in it. A recorder build:
 //              RENODX_TW_TEST_NRD_WHOLE_HISTORY, for what NVIDIA's copy of SIGMA's history leaves out in tiles of sky is not the same in the two
 //              forms (nrd_d3d12.hpp Nrd12::whole_history), and the ropes and the water have such tiles. fault=nothing_own: one normal for the sun and the ambient with Faster AO too. It must fail, by the sun's pictures: their front writes the
@@ -457,13 +457,14 @@ int main(int argc, char** argv) {
       std::vector<size_t> hashes;
       const auto keep = [&](size_t picture) {
         const std::vector<uint8_t> bytes = ReadBack(game, pictures[picture].second.first, pictures[picture].second.second);
-        Check(std::ranges::any_of(bytes, [&](uint8_t byte) { return byte != bytes[0]; }), "a picture, not one value");
+        Check((picture == 3 && !lit) || std::ranges::any_of(bytes, [&](uint8_t byte) { return byte != bytes[0]; }), "a picture, not one value");
         hashes.push_back(std::hash<std::string_view>{}({reinterpret_cast<const char*>(bytes.data()), bytes.size()}));
       };
       frame = 1050;
       for (uint32_t step = 0; step < 12; ++step) {
         resolved = step >= 6;
         faster_ao = step % 6 >= 2 && step % 6 < 4;
+        lit = step % 6 < 4;
         look(step, 0.0);
         write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
         Check(prepare(), "the set");
@@ -483,6 +484,9 @@ int main(int argc, char** argv) {
       std::printf("  %s\n", TraceStatus().c_str());
       Shutdown();
       CheckClosed();
+      std::ifstream log("renodx-tw-dlaa64.log", std::ios::binary);
+      const std::string said{std::istreambuf_iterator<char>(log), {}};
+      Check(said.find("NRD REBLUR (specular occlusion): ") != std::string::npos, "the specular occlusion's denoiser made");
       const std::streamsize hash_bytes = static_cast<std::streamsize>(hashes.size() * sizeof(hashes[0]));
       if (HasWord(argc, argv, "write=1")) {
         std::ofstream file("shared_pictures.bin", std::ios::binary);

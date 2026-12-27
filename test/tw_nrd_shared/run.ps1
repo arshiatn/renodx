@@ -27,7 +27,7 @@ $mutants = @(
   @('FAIL filled ', 1, 'SIGMA_DATA_2 = 1;', 'SIGMA_DATA_2 = 0;'),  # the wiring: the other penumbra cleared
   @('FAIL bytes ', 1, 'textures[index].downsampleFactor, use);', 'textures[index].downsampleFactor, (textures[index].downsampleFactor == 1) ? use : Nrd12Texture::Use::ALONE);')  # the tiles each one's own
 )
-$faults = @(@('occlusion_shares', 'FAIL shared '), @('ambient_shares', 'FAIL shared '), @('history_left', 'FAIL filled '))
+$faults = @(@('ambient_shares', 'FAIL shared '), @('occlusion_beside', 'FAIL shared '), @('late_beside', 'FAIL shared '), @('history_left', 'FAIL filled '))
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 if (-not $NoCompile) {

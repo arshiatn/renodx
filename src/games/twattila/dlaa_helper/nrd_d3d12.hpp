@@ -58,7 +58,7 @@ struct Nrd12Texture {
   enum class Use : uint8_t {
     ALONE,    // one denoiser's: its history, its light, its outputs
     WORKING,  // from NRD's transient pool
-    INPUT,    // the view depth, the normal
+    INPUT,    // the view depth, the normal, the sun's penumbra and translucency
   };
   Microsoft::WRL::ComPtr<ID3D12Resource> resource;
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
@@ -68,8 +68,8 @@ struct Nrd12Texture {
 };
 
 // The textures that several denoisers hold together: their working textures [NV: NRD README.md:129 "Textures from the transient pool can be
-// reused by the application right after denoising"] and one view depth and one normal [NV: NRD-Sample NRDSample.cpp:466-467, the same two for
-// every denoiser]. For denoisers of one device whose lists run in the order they are recorded in, on one queue, and of which none writes
+// reused by the application right after denoising"] and one view depth, one normal, one penumbra and one translucency [NV: NRD-Sample
+// NRDSample.cpp:466-467, :497-498; RTXPT Sample.cpp:3615 "Direct inputs to denoiser are reused between passes"]. For denoisers of one device whose lists run in the order they are recorded in, on one queue, and of which none writes
 // between another's inputs and its finishing pass. Across instances and of every size [NV: dxvk-remix a437ee8 rtx_nrd_context.h:125-126 "share
 // these between all NRD instances", rtx_nrd_context.cpp:335-393]. A texture goes with the last denoiser that holds it.
 class NrdSharedTextures {

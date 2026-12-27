@@ -1,6 +1,6 @@
 // The textures that several of NRD's denoisers hold together (dlaa_helper/nrd_d3d12.hpp NrdSharedTextures): NVIDIA's own denoisers through Nrd12
 // under D3D12's debug layer, in three worlds that get the same inputs in the same lists: `private` (no NrdSharedTextures, each denoiser's textures
-// its own), `shared`, and `filled`, shared with random bits written into every working texture before each Run.
+// its own), `shared`, and `filled`, shared with random bits written into every working texture before each Run and other inputs past the rect.
 // Two things that NVIDIA's passes read and no pass of the frame writes are made alike in every world, so that nothing else can differ: SIGMA's
 // history in the tiles that are all sky now (Nrd12::whole_history; run.ps1 lays an empty rt_recorder_build.h beside the header), and the tiles past a
 // rect smaller than its textures (the same bits: SIGMA_TemporalStabilization.cs.hlsl:76 reads one past the edge).
@@ -16,8 +16,10 @@
 //   before.exe: the same header without the clear (run.ps1).
 // - bytes <denoisers>: at 3840 x 2160 the memory that sharing saves is the textures that NRD's own descriptions say, to one tile texture, and a
 //   denoiser that stays alone holds its textures alone; none stays when the last one goes.
-// tests.exe <empty.cso> [write=<file> | before=<file>] [fault=occlusion_shares | fault=ambient_shares | fault=history_left]
-// fault=: the caller's wiring (rt_d3d12.hpp NrdTexture::own): an input that differs is asked for as shared. It must fail.
+// tests.exe <empty.cso> [write=<file> | before=<file>] [fault=ambient_shares | fault=occlusion_beside | fault=late_beside | fault=history_left]
+// fault=ambient_shares: the caller's wiring (rt_d3d12.hpp NrdTexture::own): an input that differs is asked for as shared. It must fail.
+// fault=occlusion_beside, late_beside: the caller's order: the specular occlusion's inputs are written before the reflections run, the water's
+// penumbra and translucency before the sun runs. They must fail.
 // fault=history_left: SIGMA's history stays as NVIDIA's copy leaves it. `filled` must fail: else the test would not see what stands there.
 // On the graphics card only, never WARP.
 #include <windows.h>
@@ -97,7 +99,7 @@ const std::array<Sort, KINDS> SORTS = {{
      {{nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM}}},
 }};
 // Whose inputs are written before any of them runs (rt_d3d12.hpp: one front, or two before both), in the order of a frame.
-const std::vector<std::vector<Kind>> GROUPS = {{SUN, AMBIENT}, {BOUNCE}, {BOUNCE_SH}, {PAIR}, {REFLECT, OCCLUSION}, {WATER}, {ROPES}};
+const std::vector<std::vector<Kind>> GROUPS = {{SUN, AMBIENT}, {BOUNCE}, {BOUNCE_SH}, {PAIR}, {REFLECT}, {OCCLUSION}, {WATER}, {ROPES}};
 
 struct Event {
   uint32_t frame;
@@ -357,17 +359,23 @@ int main(int argc, char** argv) {
     }
     made->fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
     made->whole_history = fault != "history_left";
-    const bool own_view_z = kind == OCCLUSION && fault != "occlusion_shares";
-    const bool own_normal = own_view_z || (kind == AMBIENT && faster_ao && fault != "ambient_shares");
-    bool added = made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) != nullptr && made->Add(nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, 1, !own_view_z) != nullptr
+    const bool own_normal = kind == AMBIENT && faster_ao && fault != "ambient_shares";
+    bool added = made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) != nullptr && made->Add(nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, 1, true) != nullptr
                  && made->Add(nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, 1, !own_normal) != nullptr;
     for (const std::vector<Signal>* signals : {&sort.in, &sort.out}) {
-      for (const Signal& signal : *signals) added = added && made->Add(signal.type, signal.format) != nullptr;
+      for (const Signal& signal : *signals) {
+        added = added && made->Add(signal.type, signal.format, 1, signal.type == nrd::ResourceType::IN_PENUMBRA || signal.type == nrd::ResourceType::IN_TRANSLUCENCY) != nullptr;
+      }
     }
     world->denoisers[kind] = std::move(made);
     return added;
   };
 
+  std::vector<std::vector<Kind>> groups = GROUPS;
+  if (fault == "occlusion_beside") {
+    std::ranges::find(groups, std::vector{REFLECT})->push_back(OCCLUSION);
+    std::erase(groups, std::vector{OCCLUSION});
+  }
   size_t compared = 0;  // of `older`
   const auto play = [&](const Scene& scene) {
     std::array<World, 3> worlds = {{{.name = "private", .shares = false, .filled = false}, {.name = "shared", .shares = true, .filled = false}, {.name = "filled", .shares = true, .filled = true}}};
@@ -405,10 +413,14 @@ int main(int argc, char** argv) {
       std::vector<std::pair<std::array<Read, 3>, Kind>> reads;
       std::vector<std::vector<float>> depths;  // of `reads`
       std::vector<std::pair<Read, DXGI_FORMAT>> working;
-      for (const std::vector<Kind>& group : GROUPS) {
+      for (const std::vector<Kind>& group : groups) {
         std::array<std::vector<float>, KINDS> group_depths;
         const auto user = [&](Kind kind) { return (!history && (kind == WATER || kind == ROPES)) ? SUN : kind; };
-        for (const Kind kind : group) {
+        std::vector<Kind> fronts = group;
+        if (fault == "late_beside" && group[0] == SUN) {
+          fronts.push_back(WATER);
+        }
+        for (const Kind kind : fronts) {
           if (!live[0].denoisers[kind]) continue;
           const Sort& sort = SORTS[kind];
           const uint32_t width = WIDTH / sort.divide;
@@ -456,20 +468,28 @@ int main(int argc, char** argv) {
             D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
             uint64_t total = 0;
             device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
-            const ComPtr<ID3D12Resource> stage = buffer_of(D3D12_HEAP_TYPE_UPLOAD, total);
-            uint8_t* mapped = nullptr;
-            if (!stage || FAILED(stage->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) return false;
-            for (uint32_t y = 0; y < height; ++y) {
-              std::memcpy(mapped + (size_t{y} * footprint.Footprint.RowPitch), static_cast<const uint8_t*>(texels) + (size_t{y} * width * texel_bytes), size_t{width} * texel_bytes);
+            for (World& world : live) {
+              const ComPtr<ID3D12Resource> stage = buffer_of(D3D12_HEAP_TYPE_UPLOAD, total);
+              uint8_t* mapped = nullptr;
+              if (!stage || FAILED(stage->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) return false;
+              for (uint32_t y = 0; y < height; ++y) {
+                uint8_t* const row = mapped + (size_t{y} * footprint.Footprint.RowPitch);
+                std::memcpy(row, static_cast<const uint8_t*>(texels) + (size_t{y} * width * texel_bytes), size_t{width} * texel_bytes);
+                const uint32_t inside = (y < rect[1] ? rect[0] : 0u);
+                if (world.filled) {
+                  std::memset(row + (size_t{inside} * texel_bytes), 0x41, size_t{width - inside} * texel_bytes);  // 12.1 as a float, 2.6 as a half
+                }
+              }
+              stage->Unmap(0, nullptr);
+              copy(world.denoisers[user(kind)]->Own(type), stage.Get(), 0, true);
+              staging.push_back(stage);
             }
-            stage->Unmap(0, nullptr);
-            for (World& world : live) copy(world.denoisers[user(kind)]->Own(type), stage.Get(), 0, true);
-            staging.push_back(stage);
             return true;
           };
           for (World& world : live) world.denoisers[user(kind)]->ToWritten(list.Get());
-          CHECK(upload(nrd::ResourceType::IN_VIEWZ, view_z.data(), 4) && upload(nrd::ResourceType::IN_NORMAL_ROUGHNESS, normals.data(), 4));
           for (size_t part = 0; part < sort.in.size(); ++part) CHECK(upload(sort.in[part].type, signals[part].data(), TexelBytes(sort.in[part].format)));
+          if (std::ranges::find(group, kind) == group.end()) continue;  // late_beside's: its signal alone
+          CHECK(upload(nrd::ResourceType::IN_VIEWZ, view_z.data(), 4) && upload(nrd::ResourceType::IN_NORMAL_ROUGHNESS, normals.data(), 4));
           group_depths[kind] = std::move(view_z);
         }
         for (const Kind kind : group) {
@@ -612,9 +632,10 @@ int main(int argc, char** argv) {
       {"sun, ambient", {SUN, AMBIENT}, false, {0, 1, 2, 0}, {0, 0, 0}},
       {"sun, ambient (Faster AO)", {SUN, AMBIENT}, true, {0, 1, 1, 0}, {0, 0, 0}},
       {"sun, ambient, bounce, reflections", {SUN, AMBIENT, BOUNCE, REFLECT}, false, {2, 4, 7, 1}, {2, 0, 0}},
-      {"sun, ambient, bounce, reflections, water, ropes", {SUN, AMBIENT, BOUNCE, REFLECT, WATER, ROPES}, false, {2, 8, 19, 1}, {2, 2, 2}},
+      {"sun, ambient, bounce, reflections, water, ropes", {SUN, AMBIENT, BOUNCE, REFLECT, WATER, ROPES}, false, {2, 10, 21, 1}, {2, 2, 2}},
+      {"the same and the specular occlusion", {SUN, AMBIENT, BOUNCE, REFLECT, OCCLUSION, WATER, ROPES}, false, {4, 11, 23, 1}, {3, 2, 2}},
       {"sun, pair", {SUN, PAIR}, false, {0, 2, 3, 0}, {0, 0, 0}},
-      {"sun, pair, water, ropes", {SUN, PAIR, WATER, ROPES}, false, {0, 6, 15, 0}, {0, 2, 2}},
+      {"sun, pair, water, ropes", {SUN, PAIR, WATER, ROPES}, false, {0, 8, 17, 0}, {0, 2, 2}},
   };
   for (const Weight& weight : WEIGHTS) {
     std::array<uint64_t, 2> total = {};

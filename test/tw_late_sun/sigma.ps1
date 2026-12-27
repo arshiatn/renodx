@@ -11,7 +11,8 @@
 #   T12  NRD, Built-in, NRD: the frames after the way back are a fresh NRD's.   T12b Built-in after NRD shows no frame of before.
 #        Two things restart it, the Denoiser row's switch (all denoisers) and SIGMA's own rule: the planted fault leaves out both, for one
 #        alone changes no picture.
-#   T13  one SIGMA for the ground, the water and the ropes gives what one for each gave, also right after NRD.
+#   T13  one SIGMA for the ground, the water and the ropes gives what one for each gave, also right after NRD; so do inputs that the layers share
+#        and inputs of each one's own (RENODX_TW_TEST_NRD_PRIVATE). Shared, views that stay on NRD's textures are the ground's: the fault needs the others.
 #   T14  one denoiser is made, 334 MiB +- 2 at 3840 x 2160.
 #   T11  the debug layer has no word on any of it that the helper before the change does not get too, and both layers are filtered (partly lit pixels).
 #        It can not see a view written while the card still reads it (Built-in to NRD: EnsureNrd's wait): tests.cpp waits for the card
@@ -38,7 +39,9 @@ if ($BuildOnly) { return }
 $rows = @(
   'plain|now||steps=B8', 'hard|now||steps=H8', 'refused|now|RENODX_TW_TEST_NRD_REFUSED=1|steps=B8', 'run_refused|now|fault=run_refused|steps=B8',
   'no_hard_sun|now|fault=no_hard_sun|steps=B8', 'plain_apart|apart||steps=B8',
-  'after_nrd|now||steps=N4,B8', 'after_nrd_apart|apart||steps=N4,B8', 'views_stale|now|fault=late_views_stale|steps=N4,B8', 'after_hard|now||steps=H4,B8',
+  'after_nrd|now|RENODX_TW_TEST_NRD_WHOLE_HISTORY=1|steps=N4,B8', 'after_nrd_apart|apart||steps=N4,B8',
+  'after_nrd_private|now|RENODX_TW_TEST_NRD_WHOLE_HISTORY=1 RENODX_TW_TEST_NRD_PRIVATE=1|steps=N4,B8',
+  'views_stale|now|fault=late_views_stale RENODX_TW_TEST_NRD_PRIVATE=1|steps=N4,B8', 'after_hard|now||steps=H4,B8',
   'long_nrd|now||steps=N12', 'nrd_after_hard|now||steps=H4,N8',
   'back|now||steps=N10,B10,N10', 'fresh|now||steps=H20,N10', 'no_restart|now|fault=no_restart|steps=N10,B10,N10',
   'bed|now||steps=B8 guides=slope', 'bed_normal|now|fault=late_bed_normal|steps=B8 guides=slope',
@@ -169,7 +172,8 @@ Same 'after_nrd' 'after_hard' 'T12b Built-in keeps nothing of the frames before 
 Differs 'nrd_after_hard' 'long_nrd' 'T12b a history (NRD''s) would be seen' @(0, 1, 2) 'N'
 Same 'plain' 'plain_apart' 'T13 one SIGMA for all is one for each'
 Same 'after_nrd' 'after_nrd_apart' 'T13 the same right after NRD'
-Differs 'views_stale' 'after_nrd' 'T13 the late views stay on NRD''s textures: seen' @(1, 2) 'B'
+Same 'after_nrd_private' 'after_nrd' 'T13 shared inputs or each its own: the same picture'
+Differs 'views_stale' 'after_nrd_private' 'T13 the late views stay on NRD''s textures: seen' @(1, 2) 'B'
 function Made([string]$name) { , @(Get-Content -LiteralPath "$Out\$name.log" -ErrorAction SilentlyContinue | ForEach-Object { if ($_ -match 'NRD SIGMA.*?: (\d+) MB at 3840 x 2160') { [int]$Matches[1] } }) }
 $one = Made 'plain'; $each = Made 'plain_apart'
 Say ($one.Count -eq 1 -and [Math]::Abs($one[0] - 334) -le 2) "T14 one denoiser: $($one -join ' + ') MiB (one for each: $($each -join ' + '))" 'plain', 'plain_apart'
