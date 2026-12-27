@@ -30,7 +30,7 @@ BUILDS = {
     'compute_gi': ('rt_path.cs_6_5.hlsl', ('-T', 'cs_6_5', '-E', 'main', '-D', 'PATH_ONE_SAMPLE', '-D', 'GI_RTXDI')),
 }
 KEPT = re.compile(r'\b(surface_origins\s*\[(?!1u - set\])[^\]]*\]|surface_origin|surface_normal)\s*\[[^\]]*\]\s*(=(?!=))?')
-GUARD = '#if defined(GI_RTXDI) && !defined(PATH_REORDER)\n    const float3 start = '
+GUARD = '#if defined(GI_RTXDI) && !defined(PATH_REORDER)\n    float3 start = '
 
 
 def reads(name, folder):
@@ -72,7 +72,7 @@ for build in ('ser', 'ser_one', 'ser_gi'):
   report(writes >= 2 and not lines, f'{build}: {writes} writes, {len(lines)} reads behind them {lines}')
 writes, lines = reads('compute_gi', helper)
 report(writes >= 2 and len(lines) >= 3, f'compute_gi, no reorder: {writes} writes, {len(lines)} reads (the start twice, the normal)')
-for build, wanted in (('ser', 0), ('ser_one', 0), ('ser_gi', 1)):
+for build, wanted in (('ser', 0), ('ser_one', 0), ('ser_gi', 3)):  # the start, and the normal twice where it leaves a sheet by the back
   writes, lines = reads(build, planted)
   report(len(lines) == wanted, f"planted, the smoke's start read back: {build} {len(lines)} reads, {wanted} wanted")
 print('SER READS ' + ('PASS' if failures == 0 else f'FAIL {failures}'))
