@@ -16026,6 +16026,46 @@ class RtScene12 {
            + (materials_on_ ? 0u : dlaa_bridge::RT_VALUE_BUFFER_BYTES);
   }
 
+  // What the frame's own buffers still take while ReSTIR PT's memory is to come (MaterialsWait::PathsCome): that, the denoiser the whole mode needs
+  // beside it, and the torches'. Whatever is optional leaves it free [NV: dxvk-remix a437ee8 rtx_context.cpp:663-705: every buffer of the
+  // frame stands before the scene and its optional memory are asked for].
+  [[nodiscard]] uint64_t FrameBytesToCome([[maybe_unused]] const dlaa_bridge::Shared& shared, [[maybe_unused]] uint32_t version) const {
+#if defined(RENODX_UNIFIED_PT_MODULE)
+    if (!materials_wait_.PathsCome({.made = pt_reservoirs_ != nullptr,
+                                    .never = pt_set_.NeverMade() || (!pt_asked_hybrid_ && unified_set_.NeverMade()),
+                                    .refused = pt_refused_bytes_ != UINT64_MAX,
+                                    .wants_room = pt_wants_room_})) {
+      return 0;
+    }
+    uint64_t bytes = PtBytesToCome(shared.rt_width, shared.rt_height, true);
+#if defined(RENODX_NRD_PAIR)
+    // NRD's pair is asked for first: by the whole mode, which without it has no ReSTIR PT, and beside the Light Bounce alone by its torches.
+    if ((unified_last_.asked && (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0)
+        || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {
+      bytes += PairBytesToCome();
+    }
+#endif
+#if defined(RENODX_RTXDI_DI)
+    // The torches' memory, which Record makes behind this question: the whole mode's, asked or expected (the first trace of a battle whose
+    // Light Bounce alone asks ReSTIR PT reads the same: one trace too many), and this frame's own, but where NEE-AT picks among all.
+#if defined(RENODX_NEEAT)
+    const bool neeat = (shared.rt_di_flags & (dlaa_bridge::RT_DI_NRD | dlaa_bridge::RT_DI_SUN)) == 0 && shared.rt_light_tile_row != 0
+                       && !SentLights(shared, version).empty();
+#else
+    constexpr bool neeat = false;
+#endif
+    if ((shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0
+        || ((shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED_EXPECTED) != 0 && !pt_asked_hybrid_)
+        || ((shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && !neeat)) {
+      bytes += TorchBytesToCome(shared, version);
+    }
+#endif
+    return bytes;
+#else
+    return 0;
+#endif
+  }
+
   // The second set's bytes: the size of the first's, for both are made alike.
   [[nodiscard]] uint64_t LastSceneBytes() const {
     uint64_t bytes = scene_sets_[scene_turn_].tlas->GetDesc().Width + units_.bytes[units_.written];
@@ -16110,11 +16150,13 @@ class RtScene12 {
       slow_report_ += std::format("{}[TW ray tracing] Last frame's scene: {} at trace {} ({} MB, {} MB free).\n{}", (slow_report_.empty() ? "" : "\n"), what, scene_,
                                   LastSceneBytes() >> 20, room.bytes >> 20, MemoryLine(memory_adapter_.Get(), "last frame's scene"));
     };
-    // What comes before it and is still to come: ReSTIR PT's room (the last trace's number) and, while they wait for that, the hits' first
+    // What comes before it and is still to come: the frame's own room, with Hit Materials off too, and, while they wait for that, the hits' first
     // materials. What they grow by asks for that room and 896 MB (MaterialsGrow): this begins with 384 MB more, OP-276's two limits, or it comes
-    // and goes with each of their heaps. It does not wait with them (R-2987): where there is room for all of it the temporal pass has it from the
-    // second trace on [NV: RTXDI FullSample SampleScene.cpp:185-200, RTX Remix a437ee8 rtx_accel_manager.cpp:2551-2565].
-    const uint64_t to_come = paths_room_ + (materials_wait_.Waits() ? FirstMaterialBytes() : 0u);
+    // and goes with each of their heaps. It does not wait with them (R-2987): where there is room for all of it, it is asked for in the
+    // trace behind the first Light Bounce (in the second trace where no ReSTIR PT is to come), and the temporal pass has it two traces later at
+    // the earliest [NV: RTXDI FullSample SampleScene.cpp:185-200, RTX Remix a437ee8 rtx_accel_manager.cpp:2551-2565].
+    const uint64_t frame_bytes = (wanted ? FrameBytesToCome(shared, version) : 0u);
+    const uint64_t to_come = frame_bytes + (materials_wait_.Waits() ? FirstMaterialBytes() : 0u);
     bool goes = false;
     if (second.tlas) {
       const bool used = last_scene_user_frame_ != UINT32_MAX && last_scene_user_frame_ + HISTORY_FRAMES >= frame;
@@ -16147,8 +16189,10 @@ class RtScene12 {
       }
     } else if (wanted && !asked_back && room.card && !placed_growing_.valid() && !LastSceneLeaving()
                && (last_scene_failures_ == 0 || static_cast<int32_t>(last_scene_again_frame_ - frame) <= 0)
+               && (frame_bytes == 0 || pt_unasked_ == 0)
                && room.bytes >= LastSceneBytes() + VIDEO_ROOM_KEPT + (to_come != 0 ? to_come + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {
-      // Not while a placed room is on its way: begun with one top level it would land beside two.
+      // Not while a placed room is on its way: begun with one top level it would land beside two. Nor before a battle's first Light Bounce, at
+      // most MaterialsWait::PT_AWAY traces: up to there the frame makes 1.4 to 3.3 GB unasked, in traces that the add-on does not show yet.
       last_scene_unwanted_ = false;
       last_scene_making_ = std::async(std::launch::async, [this, capacity = placed_capacity_, bytes = scene_sets_[scene_turn_].tlas->GetDesc().Width]() -> std::unique_ptr<SceneSet> {
         auto made = std::make_unique<SceneSet>();
@@ -20583,40 +20627,8 @@ class RtScene12 {
 #else
     constexpr bool place_with_materials = false;
 #endif
-    paths_room_ = 0;
-#if defined(RENODX_UNIFIED_PT_MODULE)
     // While they wait the add-on sends none (TakesHitMaterials): the wait asks on by itself.
-    if ((materials_on_ || place_with_materials || materials_wait_.Waits()) && !hit_materials_refused_) {
-      if (materials_wait_.PathsCome({.made = pt_reservoirs_ != nullptr,
-                                     .never = pt_set_.NeverMade() || (!pt_asked_hybrid_ && unified_set_.NeverMade()),
-                                     .refused = pt_refused_bytes_ != UINT64_MAX,
-                                     .wants_room = pt_wants_room_})) {
-        paths_room_ = PtBytesToCome(shared.rt_width, shared.rt_height, true);
-#if defined(RENODX_NRD_PAIR)
-        // NRD's pair is asked for first: by the whole mode, which without it has no ReSTIR PT, and beside the Light Bounce alone by its torches.
-        if ((unified_last_.asked && (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0)
-            || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {
-          paths_room_ += PairBytesToCome();
-        }
-#endif
-#if defined(RENODX_RTXDI_DI)
-        // The torches' memory, which Record makes behind this question: the whole mode's, asked or expected (the first trace of a battle whose
-        // Light Bounce alone asks ReSTIR PT reads the same: one trace too many), and this frame's own, but where NEE-AT picks among all.
-#if defined(RENODX_NEEAT)
-        const bool neeat = (shared.rt_di_flags & (dlaa_bridge::RT_DI_NRD | dlaa_bridge::RT_DI_SUN)) == 0 && shared.rt_light_tile_row != 0
-                           && !SentLights(shared, version).empty();
-#else
-        constexpr bool neeat = false;
-#endif
-        if ((shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0
-            || ((shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED_EXPECTED) != 0 && !pt_asked_hybrid_)
-            || ((shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && !neeat)) {
-          paths_room_ += TorchBytesToCome(shared, version);
-        }
-#endif
-      }
-    }
-#endif
+    paths_room_ = (((materials_on_ || place_with_materials || materials_wait_.Waits()) && !hit_materials_refused_) ? FrameBytesToCome(shared, version) : 0u);
     hit_textures_.SetRoomKept(paths_room_, (paths_room_ != 0 ? VIDEO_ROOM_KEPT : 0u));
     // The ground's levels before the textures' budget: the game's memory that this request names has them already (the add-on asks for it
     // behind their draws), so the budget must count them as paid from the same request on. A budget that misses them once is half their size
@@ -31812,8 +31824,8 @@ class RtScene12 {
   bool material_hits_said_ = false;
   bool hit_materials_refused_ = false;
   MaterialsWait materials_wait_;
-  // This trace: what ReSTIR PT, the denoiser the whole mode needs beside it and the torches still take of the card; 0 once ReSTIR PT's
-  // memory stands or stays away (MaterialsWait::PathsCome). The hits' materials and their textures leave it free [NV: dxvk-remix
+  // This trace, with the hits' materials: what the frame's own buffers still take of the card (FrameBytesToCome); 0 once ReSTIR PT's memory
+  // stands or stays away. The hits' materials and their textures leave it free [NV: dxvk-remix
   // rtx_texture_manager.cpp:1653-1661, which takes 2 GiB: here the sizes are known].
   uint64_t paths_room_ = 0;
   bool materials_on_ = false;  // the last trace's request

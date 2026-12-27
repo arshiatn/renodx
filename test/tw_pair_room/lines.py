@@ -71,7 +71,7 @@ CHECKS = (
     ("the hybrid does not wait for the whole mode's pipelines", SCENE, lambda text: MADE in text, (MADE, "!pt_set_.pipelines.empty() && !unified_set_.pipelines.empty()")),
     ("the new answer stands before the old one goes", SCENE, lambda text: in_order(text, "        di_ok_.fetch_or(pt_state);\n", "        di_ok_.fetch_and(pt_state | ~("),
      ("        di_ok_.fetch_or(pt_state);\n", "")),
-    ("the hits' materials leave the pair its memory", SCENE, lambda text: "          paths_room_ += PairBytesToCome();\n" in text, ("          paths_room_ += PairBytesToCome();\n", "")),
+    ("the hits' materials leave the pair its memory", SCENE, lambda text: "      bytes += PairBytesToCome();\n" in text, ("      bytes += PairBytesToCome();\n", "")),
     ("the page says that it waits for room", CORE, lambda text: "return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);" in text,
      ("return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);", "return UnifiedState::FALLS_BACK;")),
 )

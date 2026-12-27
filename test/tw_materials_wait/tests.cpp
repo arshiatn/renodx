@@ -111,7 +111,7 @@ Played Play(const World& world, int late) {
   bool scene_asked_back = false;
   int scene_gone_at = -SCENE_LEAVES;  // the card's number has its bytes only SCENE_LEAVES traces later
   int scene_comes_at = NEVER;  // it is being made, and takes its memory at once
-  int64_t last_paths_room = 0;
+  int64_t last_frame_room = 0;
   int64_t last_asked_first = ASKED;
   int64_t heaps = 0;           // made for the pools beside the first ones, or on their way
   int64_t pool_free = OPENED;  // of the made ones
@@ -156,7 +156,7 @@ Played Play(const World& world, int late) {
     on = !refuses;
     ground = (on ? ground : 0);
     scene_asked_back = scene_asked_back || (pt_refused && pt_wants_room);
-    const int64_t to_come = (tw_wait_mutant != 40 ? last_paths_room : 0) + ((wait.Waits() && tw_wait_mutant != 48) ? last_asked_first : 0);
+    const int64_t to_come = (tw_wait_mutant != 40 ? last_frame_room : 0) + ((wait.Waits() && tw_wait_mutant != 48) ? last_asked_first : 0);
     if ((last_scene || scene_comes_at != NEVER) && (scene_asked_back || left() < FLOOR)) {
       last_scene = false;
       scene_comes_at = NEVER;  // on its way it goes as it comes, not later than what stood
@@ -167,7 +167,7 @@ Played Play(const World& world, int late) {
       scene_comes_at = NEVER;
       played.scene_at = std::min(played.scene_at, trace);
     } else if (world.last_scene != 0 && trace > 1 && !last_scene && scene_comes_at == NEVER && !scene_asked_back && trace >= scene_gone_at + SCENE_LEAVES
-               && (tw_wait_mutant != 47 || !wait.Waits()) && left() >= world.last_scene + (to_come != 0 ? to_come - FLOOR : 0)) {
+               && (tw_wait_mutant != 47 || !wait.Waits()) && (last_frame_room == 0 || pt_asked_at == trace - 1 || tw_wait_mutant == 50) && left() >= world.last_scene + (to_come != 0 ? to_come - FLOOR : 0)) {
       scene_comes_at = trace + 2;
     }
     scene_asked_back = false;
@@ -195,15 +195,15 @@ Played Play(const World& world, int late) {
     stands = stands || (trace > 1 && pt_on_its_way == trace - 1);
     wait.BeginTrace(asked || pt_alone || (world.expected(trace) && tw_wait_mutant != 10), pt_on_its_way == trace - 1);
     const bool never = trace >= world.failed_at;
-    int64_t paths_room = 0;
-    if (world.row && (on || (wait.Waits() && tw_wait_mutant != 11)) && !refused
-        && wait.PathsCome({.made = played.paths, .never = never, .refused = pt_refused, .wants_room = pt_wants_room})) {
-      paths_room = world.paths - std::min((tw_wait_mutant == 12 ? 0 : gi), world.paths);
+    int64_t frame_room = 0;  // FrameBytesToCome
+    if (wait.PathsCome({.made = played.paths, .never = never, .refused = pt_refused, .wants_room = pt_wants_room})) {
+      frame_room = world.paths - std::min((tw_wait_mutant == 12 ? 0 : gi), world.paths);
       if (world.torches && !torches && (asked || (world.expected(trace) && !pt_alone))) {
-        paths_room += TORCHES;
+        frame_room += TORCHES;
       }
     }
-    last_paths_room = paths_room;
+    const int64_t paths_room = ((world.row && (on || (wait.Waits() && tw_wait_mutant != 11)) && !refused) ? frame_room : 0);
+    last_frame_room = (tw_wait_mutant == 49 ? paths_room : frame_room);
     // The textures' budget (Budget), and the ground's size from the one that lasts (GroundSize): it falls with that as late as the add-on hears
     // of it, and never grows again.
     int64_t half = (std::max<int64_t>(left() + KEPT - (paths_room != 0 ? paths_room + KEPT : 0), 0) + ground + textures) / 2;
@@ -485,6 +485,13 @@ void Cells() {
   scene_first = BothFrom(501);
   scene_first.scenes_most = 1;
   Cell("room for it beside ReSTIR PT, not beside the first ones too: thrown out once at most", {.free = SMALL + 594, .paths = SMALL, .made_at = 500, .last_scene = 200}, scene_first);
+  // With Hit Materials off nothing waits, and that scene still leaves the frame its room.
+  Cell("without the materials, room for ReSTIR PT, not for that scene beside it: it comes behind", {.free = SMALL + 100, .paths = SMALL, .made_at = 500, .last_scene = 200, .row = false},
+       {.materials = false, .paths = true, .scenes_most = 0});
+  Cell("without the materials, room for both: it is there from the start", {.free = SMALL + 594, .paths = SMALL, .made_at = 500, .last_scene = 200, .row = false},
+       {.materials = false, .paths = true, .scenes_most = 0, .scene_by = 4});
+  Cell("the same room, and the frame takes most of it with its first Light Bounce: that scene does not come before", {.free = SMALL + 1600, .frame = {{12, 1500}}, .paths = SMALL, .bounced = FROM_TWELFTH, .made_at = 300, .last_scene = 200, .row = false},
+       {.materials = false, .paths = true, .scenes_most = 0});
   Cell("too little for them without that scene too", {.free = ASKED + SMALL - 60, .paths = SMALL, .last_scene = 50}, PATHS_FIRST);
   // The second battle of a session: the first one had room for levels of 2048 or 4096.
   for (const int64_t before : {GROUND[1], GROUND[0]}) {
@@ -586,6 +593,8 @@ int main() {
       {46, "the add-on's buffers are not counted where the wait ends"},
       {47, "WIRING: that scene waits with them"},
       {48, "WIRING: it takes the room of the first ones that wait"},
+      {49, "WIRING: it leaves ReSTIR PT its room only with Hit Materials on"},
+      {50, "WIRING: it begins before the first Light Bounce"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_wait_mutant = number;

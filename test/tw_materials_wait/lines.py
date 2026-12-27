@@ -32,14 +32,18 @@ def in_order(text, *parts):
 
 TRACE_MASK = "~(twattila::dlaa_bridge::RT_DI_UNIFIED | twattila::dlaa_bridge::RT_DI_UNIFIED_EXPECTED)"
 EXPECTED = "(di_flags & dlaa_bridge::RT_DI_UNIFIED_EXPECTED) != 0"
+COUNTS = "  [[nodiscard]] uint64_t FrameBytesToCome("
+PATHS_ROOM = "&& !hit_materials_refused_) ? FrameBytesToCome(shared, version) : 0u);"
 ROOM_KEPT = "hit_textures_.SetRoomKept(paths_room_, (paths_room_ != 0 ? VIDEO_ROOM_KEPT : 0u));"
-TORCHES_NRD = "\n            || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {"
-TORCHES = "          paths_room_ += TorchBytesToCome(shared, version);\n"
+TORCHES_NRD = "\n        || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {"
+TORCHES = "      bytes += TorchBytesToCome(shared, version);\n"
 LEAVING = "return ((scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLeaving()) ? LastSceneBytes() : 0u);"
 FIRST_ASK = "if (LacksFirstMaterials(std::min(FreeVideoRoom().bytes, video_room_before_), shared.rt_frame)) {"
 LANDS = " || MaterialsGrow(grows, AskLastSceneBack(frame))) && MakeMaterialRoom("
 GROWS = "if (asks && !MaterialsGrow(grows) && !MaterialsGrow(grows, AskLastSceneBack(frame))) {"
-TO_COME = "const uint64_t to_come = paths_room_ + (materials_wait_.Waits() ? FirstMaterialBytes() : 0u);"
+FRAME_ROOM = "const uint64_t frame_bytes = (wanted ? FrameBytesToCome(shared, version) : 0u);"
+FIRST_BOUNCE = "\n               && (frame_bytes == 0 || pt_unasked_ == 0)"
+TO_COME = "const uint64_t to_come = frame_bytes + (materials_wait_.Waits() ? FirstMaterialBytes() : 0u);"
 COMES_BACK = "+ (to_come != 0 ? to_come + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {"
 BEGINS = "} else if (wanted && !asked_back && room.card && "
 DECIDE = "materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {"
@@ -73,12 +77,12 @@ CHECKS = (
      lambda text: "(runtime.settings.path_tracing || runtime.settings.reflections) && !dlaa_bridge::RefusesHitMaterials(), &fresh)" in text,
      (" && !dlaa_bridge::RefusesHitMaterials(), &fresh)", ", &fresh)")),
     ("the ground's levels and the textures get the budget that leaves ReSTIR PT its room", SCENE,
-     lambda text: in_order(text.partition("    paths_room_ = 0;\n")[2], "paths_room_ = PtBytesToCome(", ROOM_KEPT, "hit_materials_.OpenGround(", "ReadHitTextures(list"),
+     lambda text: in_order(text.partition(PATHS_ROOM)[2], ROOM_KEPT, "hit_materials_.OpenGround(", "ReadHitTextures(list"),
      (ROOM_KEPT, "hit_textures_.SetRoomKept(0u, 0u);")),
     ("NRD's for the torches and the paths is in that room, the torches' own ask too", SCENE,
-     lambda text: in_order(text, "paths_room_ = PtBytesToCome(", TORCHES_NRD, "          paths_room_ += PairBytesToCome();", ROOM_KEPT), (TORCHES_NRD, ") {")),
+     lambda text: in_order(body(text, COUNTS), "bytes = PtBytesToCome(", TORCHES_NRD, "      bytes += PairBytesToCome();"), (TORCHES_NRD, ") {")),
     ("the torches' memory is in that room, the whole mode's from the first trace on", SCENE,
-     lambda text: in_order(text, "paths_room_ = PtBytesToCome(", "RT_DI_UNIFIED_EXPECTED) != 0 && !pt_asked_hybrid_)", TORCHES, ROOM_KEPT), (TORCHES, "")),
+     lambda text: in_order(body(text, COUNTS), "bytes = PtBytesToCome(", "RT_DI_UNIFIED_EXPECTED) != 0 && !pt_asked_hybrid_)", TORCHES), (TORCHES, "")),
     ("the first materials are asked for by the smaller of two numbers", SCENE, lambda text: FIRST_ASK in body(text, "  bool OpenHitMaterials("),
      (FIRST_ASK, "if (LacksFirstMaterials(FreeVideoRoom().bytes, shared.rt_frame)) {")),
     ("and beside it", SCENE,
@@ -107,7 +111,10 @@ CHECKS = (
     ("last frame's scene comes back only beside ReSTIR PT's room", SCENE,
      lambda text: COMES_BACK in body(text, "  [[nodiscard]] bool DecideLastScene("), (COMES_BACK, ") {")),
     ("and, while they wait, beside the first materials", SCENE, lambda text: TO_COME in body(text, "  [[nodiscard]] bool DecideLastScene("),
-     (TO_COME, "const uint64_t to_come = paths_room_;")),
+     (TO_COME, "const uint64_t to_come = frame_bytes;")),
+    ("ReSTIR PT's room is left free by it with Hit Materials off too", SCENE, lambda text: FRAME_ROOM in body(text, "  [[nodiscard]] bool DecideLastScene("),
+     (FRAME_ROOM, "const uint64_t frame_bytes = paths_room_;")),
+    ("it does not begin before the battle's first Light Bounce", SCENE, lambda text: FIRST_BOUNCE in body(text, "  [[nodiscard]] bool DecideLastScene("), (FIRST_BOUNCE, "")),
     ("it does not wait with them", SCENE, lambda text: BEGINS in body(text, "  [[nodiscard]] bool DecideLastScene("),
      (BEGINS, BEGINS.replace("room.card", "!materials_wait_.Waits() && room.card"))),
     ("the first ones are asked for with the ground's levels", SCENE,
