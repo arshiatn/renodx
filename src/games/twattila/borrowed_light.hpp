@@ -38,7 +38,8 @@ struct Constants {
   std::array<float, 2> view_depth = {};
   std::array<uint32_t, 2> view_size = {};  // 0: nothing to borrow, the draw is the game's
   uint32_t frame = 0;
-  std::array<uint32_t, 3> fill = {};
+  uint32_t ground_flags = 0;  // borrowed_ground.cs_5_0.hlsl's alone
+  std::array<uint32_t, 2> fill = {};
 };
 static_assert(sizeof(Constants) == 80);
 

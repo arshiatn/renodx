@@ -105,6 +105,7 @@
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
 #include "./test_hooks.hpp"
 #if defined(RENODX_TW_TRACED_GI_FORM)
+#include "./borrowed_ground.hpp"
 #include "./torch_di_host.hpp"
 #include "./torch_body.hpp"
 #endif
@@ -2691,6 +2692,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   shader_injection.reflection_occlusion = reflections_occluded ? path_reflection_occlusion : 1.f;
   if constexpr (ATTILA64) {
     twattila::late_light::OnPresent();
+    twattila::borrowed_ground::OnPresent();
   }
   twattila::rt_scene::Update(rt_settings);
   if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
@@ -5995,6 +5997,43 @@ bool AttachAddon() {
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::light_bounce::internal::material_id_of = twattila::material_id::View;
 #endif
+  if constexpr (ATTILA64) {
+    // The ground's light for the half see-through things (R-3372): behind all that binds for the sun draws, and before the Light Bounce, whose
+    // callback draws them itself.
+    if (twattila::surface_export::Asked()) {
+      twattila::borrowed_ground::Install(LIGHT_BOUNCE_DRAWS, [] {
+        const twattila::light_bounce::FrameBounce bounce = twattila::light_bounce::BounceOfFrame();
+        uint64_t torch_frame = 0;
+        {
+          const std::shared_lock lock(twattila::torch_di_host::internal::state.mutex);
+          torch_frame = twattila::torch_di_host::internal::state.composited_frame;
+        }
+        const auto& bridge = twattila::dlaa_bridge::bridge;
+        auto& runtime = twattila::rt_scene::internal::runtime;
+        const std::shared_lock lock(runtime.mutex);
+        const bool traced = runtime.traced_frame == runtime.frame;
+        const bool reflected = runtime.settings.reflections && runtime.reflected && runtime.reflected_frame == runtime.frame;
+        twattila::borrowed_ground::Frame frame = {
+            .sun_from_rays = twattila::rt_scene::internal::active.load(std::memory_order_relaxed) && runtime.settings.shadows_only && traced
+                             && runtime.occlusion_frame == runtime.frame,
+            .view_size = {runtime.positions.size[0], runtime.positions.size[1]},
+            .clip_to_eye = (runtime.eye[3] != 0.f ? runtime.positions.inverse_view_projection : std::array<float, 16>{}),
+            .places = (traced ? bridge.rt_positions.srv.Get() : nullptr),
+            .sun = bridge.rt_sun.srv.Get(),
+            .bounce = bounce,
+            .reflection = (reflected ? bridge.rt_reflection.srv.Get() : nullptr),
+            .reflection_whole = reflected && runtime.reflect_whole,
+            .environment = ((reflected && runtime.reflect_whole) ? runtime.objects.environment.Get() : nullptr),
+        };
+        if (torch_frame == runtime.frame) {
+          frame.torches = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()};
+          frame.torches_shine = runtime.di_nrd_frame == runtime.frame;
+        }
+        return frame;
+      });
+      reshade::register_event<reshade::addon_event::destroy_device>(twattila::borrowed_ground::OnDestroyDevice);
+    }
+  }
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
@@ -6046,6 +6085,8 @@ void DetachAddon() {
     reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);
     reshade::unregister_event<reshade::addon_event::copy_resource>(OnLateLightCopy);
     twattila::late_light::Uninstall();
+    reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::borrowed_ground::OnDestroyDevice);
+    twattila::borrowed_ground::Uninstall();
   }
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
