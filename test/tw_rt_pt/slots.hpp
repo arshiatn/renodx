@@ -21,6 +21,9 @@
 //   budget   two polished plates face to face: a mirror's path goes on for the one bounce more of its budget, no further. Planted: the
 //            budget not counted down (the plates take half of the light at each meeting, so a path ends).
 //   probe    the light probe's first ray has the camera's cone, a pixel's: at its hit's texture 0.01 of a level. Planted: the cone of no path.
+//   density  what the library is told of a draw's chance at polished stone and metal, 0.04 to 0.1 radians beside the mirror: that of a lobe of
+//            roughness 0.04 there [NV: RTXDI FullSample RAB_Surface.hlsli:273-279], each direction 1 %. Planted: 0 for the mirror's part. No
+//            picture shows that: from a mirror the library refuses a joint only where the next hit is near.
 //   picked   the module's one light a surface against every light whole, all surfaces leaves: 0.5 % (LightsTest::RunHits).
 #pragma once
 
@@ -113,6 +116,9 @@ class SlotsTest {
     SameWithoutMaterials();
     for (const std::string mutant : {"", "MUTANT_SLOT_NUMBERS"}) CountsNumbers(mutant);
     KeepsItsBudget();
+    for (const std::string mutant : {"", "MUTANT_SLOT_MIRROR_DENSITY_0"}) {
+      for (const float diffuse : {0.3f, 0.f}) TellsAMirrorsDensity({.base = 0.8f, .diffuse = diffuse, .f0 = 0.5f, .roughness = 0.f, .unified = 1}, mutant);
+    }
     ProbesWithTheCamerasCone({});
     ProbesWithTheCamerasCone({{"rt_path.hlsli", "  path_start = CameraCone();", "  const PathCone no_path = {1.f, 1.f, 0.f, 1.f};\n  path_start = no_path;"}});
   }
@@ -385,6 +391,40 @@ class SlotsTest {
     const float endless = MostSurfaces(polished, "MUTANT_SLOT_MIRROR_ENDLESS");
     Check(rough >= 2.f && kept == rough + 1.f, std::format("Slots, budget: a path between polished plates leaves at most {} surfaces, between rough ones {}", kept, rough));
     Check(rough >= 2.f && endless > rough + 1.f, std::format("MUTANT_SLOT_MIRROR_ENDLESS is seen: Slots, budget: {} surfaces", endless));
+  }
+
+  void TellsAMirrorsDensity(const SlotsRoom& room, const std::string& mutant) const {
+    const std::string test = std::format("Slots, density, polished {}", (room.diffuse > 0.f) ? "stone" : "metal");
+    Picture picture(gpu_, repository_, include_);
+    const ComPtr<ID3D12Resource> frame = GiveMaterial(gpu_, repository_, room, &picture);
+    if (!mutant.empty()) picture.module_defines.push_back(mutant);
+    if (!picture.CreateLoneSheet() || !Run(&picture, "slots.hlsl", {"SLOTS_DENSITY"}, PictureCameraAt({-2., 3.1, -9.}, 3.3, -0.12), 1)) return Check(false, test + ": the pass");
+    const tw_hit::Hit hit = {.f0 = {room.f0, room.f0, room.f0}};
+    const Vector view = tw_hit::Unit({1., 0.6, 0.});  // the surface's normal is x
+    const double matte = room.diffuse / (room.diffuse + tw_hit::Hit::Luminance(hit.Fresnel(view[0])));
+    constexpr double ALPHA_SQUARED = 0.0016 * 0.0016;
+    const std::vector<Row4> rows = picture.Rows(PICTURE_PIXELS * ROWS);
+    size_t points = 0;
+    double least = 1e9;
+    double most = 0.;
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      const Row4& told = rows[pixel * ROWS];
+      const Row4& along = rows[(pixel * ROWS) + 1];
+      if (told[0] == 0.f) continue;
+      ++points;
+      const Vector light = tw_hit::Unit({along[0], along[1], along[2]});
+      const Vector half = tw_hit::Unit(tw_hit::Sum(view, light));
+      const double sine_squared = (half[1] * half[1]) + (half[2] * half[2]);
+      const double base = sine_squared + (ALPHA_SQUARED * (1. - sine_squared));
+      // The facets' own share x the chance of a visible one: at this roughness no facet hides another.
+      const double known = (matte * light[0] / tw_hit::PI) + ((1. - matte) * ALPHA_SQUARED / (tw_hit::PI * base * base) / (4. * view[0]));
+      const double off = std::abs((told[1] / known) - 1.);
+      least = std::min(least, off);
+      most = std::max(most, off);
+    }
+    const std::string text = std::format("{}: {:.4f} to {:.4f} of the known chance off ({} directions, limit 0.01)", test, least, most, points);
+    if (mutant.empty()) return Check(points == PICTURE_PIXELS && most <= 0.01, text);
+    Check(points == PICTURE_PIXELS && least >= 0.05, std::format("{} is seen: {}", mutant, text));
   }
 
   void ProbesWithTheCamerasCone(const std::vector<Planted>& plant) const {

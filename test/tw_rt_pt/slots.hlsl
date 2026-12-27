@@ -5,7 +5,8 @@
 
 // One unit a build, for slots.hpp. SLOTS_LIGHT: a point of a lone sheet a pixel, met from either side in turn, and what its material sends
 // on the view of the sun and the lamps by the module's bridge, by the helper's own paths and by the exact picture, beside what each light
-// would give a white surface turned to it. SLOTS_PATH: the light one ray of the helper's paths brings to a pixel's surface. SLOTS_PROBE (with
+// would give a white surface turned to it. SLOTS_DENSITY: what the library is told of a draw's chance beside a polished surface's mirror, a
+// direction a pixel, without a ray. SLOTS_PATH: the light one ray of the helper's paths brings to a pixel's surface. SLOTS_PROBE (with
 // PATH_PROBE): the cone's width where the light probe's first ray, 5 cm long, reads its hit's material.
 #define CONTROL_REF_SEEN_TORCH_T2  // of the exact picture only a path's own hit is asked here
 #define SLOT_FORM_ASKED
@@ -27,6 +28,26 @@ float BridgeLight(RAB_Surface surface, float2 uv) {
   return Luminance(light);
 }
 #endif
+#if defined(SLOTS_LIGHT) || defined(SLOTS_DENSITY)
+// The room's material met along `view`, as RAB_PathTrace makes a hit's surface; its place is still to come.
+RAB_Surface RoomSurface(float3 place, float3 face, float3 view, out MaterialSlot slot) {
+  slot_unified = room_unified;
+  HitMaterial material;
+  RoomMaterial(place, face, material);
+  slot = SlotOf(material, room_record, view);
+  RAB_Surface surface = RAB_EmptySurface();
+  surface.position = place;
+  surface.normal = slot.normal;
+  surface.face_normal = face;
+  surface.view_direction = view;
+  surface.transmittance = slot.through;
+  surface.albedo = slot.base;
+  surface.specular_f0 = slot.f0;
+  surface.roughness = slot.roughness;
+  surface.slot = PtSlotWord(slot, material.opacity);
+  return surface;
+}
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
@@ -35,7 +56,18 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const uint first = (pixel.y * width + pixel.x) * 4u;
   picture_rows[first] = 0.f;
   RTXDI_RandomSamplerState random = RTXDI_InitRandomSampler(pixel, frame, 7u);
-#if defined(SLOTS_LIGHT)
+#if defined(SLOTS_DENSITY)
+  // Column by column from 0.04 to 0.1 radians off the mirror, the rows all the way round it.
+  const float off = lerp(0.04f, 0.1f, (float)pixel.x / (float)(width - 1u));
+  const float turn = 6.28318531f * (float)pixel.y / (float)height;
+  const float3 view = normalize(float3(1.f, 0.6f, 0.f));
+  const float3x3 round_mirror = Basis(normalize(float3(1.f, -0.6f, 0.f)));
+  const float3 direction = normalize(mul(float3(sin(off) * cos(turn), sin(off) * sin(turn), cos(off)), round_mirror));
+  MaterialSlot slot;
+  const RAB_Surface surface = RoomSurface(0.f, float3(1.f, 0.f, 0.f), view, slot);
+  picture_rows[first] = float4(1.f, RAB_SurfaceEvaluateBrdfPdf(surface, direction), 0.f, 0.f);
+  picture_rows[first + 1u] = float4(direction, 0.f);
+#elif defined(SLOTS_LIGHT)
   const float2 at = (float2(pixel) + 0.5f) / float2(width, height);
   const float side = ((pixel.x & 1u) != 0u) ? 1.f : -1.f;
   RayDesc ray;
@@ -47,23 +79,10 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return;
   const SurfacePoint hit = HitSurfacePoint(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), ray.Direction);
   const float3 view = normalize(float3(side, 0.35f, 0.25f));
-  slot_unified = room_unified;
-  HitMaterial material;
-  RoomMaterial(hit.position, hit.face_normal, material);
-  const MaterialSlot slot = SlotOf(material, room_record, view);
-  // As RAB_PathTrace makes a hit's surface.
-  RAB_Surface surface = RAB_EmptySurface();
-  surface.position = hit.position;
+  MaterialSlot slot;
+  RAB_Surface surface = RoomSurface(hit.position, hit.face_normal, view, slot);
   surface.origin = LeavingOrigin(hit.position, hit.face_normal, hit.error_scale);
   surface.behind = LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale);
-  surface.normal = slot.normal;
-  surface.face_normal = hit.face_normal;
-  surface.view_direction = view;
-  surface.transmittance = slot.through;
-  surface.albedo = slot.base;
-  surface.specular_f0 = slot.f0;
-  surface.roughness = slot.roughness;
-  surface.slot = PtSlotWord(slot, material.opacity);
   float3 sent = 0.f;
   uint overflow = 0u;
   [loop]
