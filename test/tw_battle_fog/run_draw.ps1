@@ -2,11 +2,13 @@
 # pass, a small shared ticket). Needs build\twattila.include (a renodx-twattila.addon64 build; -Embed: another tree's).
 # -Fault <n>: a planted fault in a copy of rt_scene.hpp (never in src), the run must fail: 1 the host's test left out; 2 the
 # lock held over BindFogShadows; 3 the game's two buffers in each other's place; 4 every fog draw of a frame writes;
-# 5 real torches do not ask for them.
+# 5 real torches do not ask for them. The fog's cube: 6 the Light Bounce does not ask for it; 7 the side of an older frame's
+# reflections; 8 a smaller cube refused; 9 the row does not hold it back; 10 the reflections' own slices; 11 its code made with the
+# reflections alone.
 # -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before; all: both.
 # -NoLock: the caller holds the ticket.
 param([string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_battle_fog_draw'),
-      [string]$Embed = '', [ValidateRange(0, 5)][int]$Fault = 0, [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock)
+      [string]$Embed = '', [ValidateRange(0, 11)][int]$Fault = 0, [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $external = Join-Path $repairRoot 'external'
@@ -25,7 +27,13 @@ if ($Step -ne 'run') {
       @("  }`n$bind", "    if (!BindFogShadows(native)) return {};`n  }`n"),
       @('constants = {lighting.Get(), fog.Get(), objects.constants.Get()};', 'constants = {fog.Get(), lighting.Get(), objects.constants.Get()};'),
       @('if (wanted && runtime.fog_numbers_frame != runtime.frame && ', 'if (wanted && '),
-      @('runtime.settings.reflection_fog) || internal::TorchReal()', 'runtime.settings.reflection_fog)'))[$Fault - 1]
+      @('runtime.settings.reflection_fog) || internal::TorchReal()', 'runtime.settings.reflection_fog)'),
+      @('((runtime.settings.reflections || runtime.settings.light_bounce) && runtime.settings.reflection_fog)', '(runtime.settings.reflections && runtime.settings.reflection_fog)'),
+      @('? runtime.environment_size : BATTLE_SKY_SIDE);', '? runtime.environment_size : std::max(runtime.environment_size, 1u));'),
+      @('(objects.fog_sky_side < side || objects.fog_sky_side % side == 0)', 'objects.fog_sky_side % side == 0'),
+      @('if (runtime.settings.reflection_fog && sky && bridge.options.fog_sky', 'if (sky && bridge.options.fog_sky'),
+      @('{side, objects.fog_sky_side, 6, 1}', '{side, objects.fog_sky_side, 0, 1}'),
+      @('if (runtime.settings.reflection_fog && !objects.environment_copy_shader', 'if (runtime.settings.reflections && !objects.environment_copy_shader'))[$Fault - 1]
     $text = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\rt_scene.hpp')).Replace("`r`n", "`n")
     if ($text.Split([string[]]@($from), [StringSplitOptions]::None).Count -ne 2) { throw "-Fault ${Fault}: its line is not in rt_scene.hpp once" }
     $text = $text.Replace($from, $to).Replace('#include "./', '#include "src/games/twattila/').Replace('#include "../../', '#include "src/')

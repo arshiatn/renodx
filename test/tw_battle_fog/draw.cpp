@@ -8,11 +8,16 @@
 // 1. Attila, Fog Shadows on, then off: texels 10 to 13 of the sun texture hold the game's numbers (worked out here from the
 //    game's two buffers), the other twelve stay; the fog shadows are bound with the row on alone.
 // 2. A frame's second fog draw (other buffers) writes nothing; the next frame's first one does.
-// 3. What the game had bound for its compute passes (the shader, b0 to b2, t0, t1, u0, u1) and for the draw (b1, b2) is back.
-// 4. Nobody reads the numbers (Fog in Reflections off, or the reflections): nothing is written.
+// 3. What the game had bound for its compute passes (the shader, b0 to b2, t0 to t2, u0 to u2) and for the draw (b1, b2, t1) is back.
+// 4. Nobody reads the numbers (the haze's row off, or both the reflections and the Light Bounce): nothing is written.
 // 5. A host without the numbers' code (every other game): all sixteen texels stay.
+// 6. The cube the fog reads (t1), into slices 6 to 11 of the set's sky at a frame's first fog draw: at the side of that frame's
+//    reflections request, at 256 without one, with the reflections off and the Light Bounce on too, there with the numbers; a smaller
+//    cube over all of it; none with a side that does not divide (said once), with the row off, without the slices, for another host.
 // Must fail (run_draw.ps1 -Fault): 1 the host's test left out, 2 the lock held over BindFogShadows (the program ends itself
-// after 1 second), 3 the game's two buffers in each other's place, 4 every fog draw of a frame writes.
+// after 1 second), 3 the game's two buffers in each other's place, 4 every fog draw of a frame writes, 5 real torches do not ask
+// for the numbers; of step 6: 6 the Light Bounce does not either, 7 the side of an older frame's reflections, 8 a smaller cube
+// refused, 9 the row does not hold the copy back, 10 the reflections' own slices, 11 the copy's code made with the reflections alone.
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -29,6 +34,7 @@
 #include <thread>
 #include <vector>
 
+#include <embed/rt_environment_copy.h>
 #include <embed/rt_fog_numbers.h>
 
 #include "../tw_device.hpp"
@@ -42,7 +48,10 @@ namespace action = renodx::utils::command_action;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
 
 extern "C" __declspec(dllexport) const char* const NAME = "Battle fog numbers test";
-extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
+static int undivided_logged = 0;
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  if (std::strstr(message, "does not divide into") != nullptr) ++undivided_logged;
+}
 extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
 extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 
@@ -103,8 +112,8 @@ int main() {
   const auto lighting = constants(sizeof(Weather::lighting));
   const auto fog = constants(sizeof(Weather::fog));
   const std::array<ComPtr<ID3D11Buffer>, 3> game_buffers = {constants(16), constants(16), constants(16)};
-  const std::array<twattila::dlaa_bridge::Texture, 4> game_textures = {texture(4, DXGI_FORMAT_R8G8B8A8_UNORM), texture(4, DXGI_FORMAT_R8G8B8A8_UNORM),
-                                                                       texture(4, DXGI_FORMAT_R8G8B8A8_UNORM), texture(4, DXGI_FORMAT_R8G8B8A8_UNORM)};
+  std::array<twattila::dlaa_bridge::Texture, 6> game_textures;
+  for (auto& made : game_textures) made = texture(4, DXGI_FORMAT_R8G8B8A8_UNORM);
   ComPtr<ID3D11ComputeShader> game_shader;
   CHECK(SUCCEEDED(device->CreateComputeShader(__rt_fog_numbers.data(), __rt_fog_numbers.size(), nullptr, &game_shader)));
   CHECK(lighting && fog && std::ranges::all_of(game_buffers, [](const auto& buffer) { return buffer != nullptr; })
@@ -141,6 +150,8 @@ int main() {
     }
   }).detach();
 
+  ComPtr<ID3D11ShaderResourceView> game_sky;  // the draw's t1
+
   struct Drawn {
     Row texels = {};
     bool fog_bound = false;
@@ -162,14 +173,15 @@ int main() {
     }
     const std::array<ID3D11Buffer*, 3> pixel_buffers = {game_buffers[0].Get(), lighting.Get(), fog.Get()};
     const std::array<ID3D11Buffer*, 3> compute_buffers = {game_buffers[0].Get(), game_buffers[1].Get(), game_buffers[2].Get()};
-    const std::array<ID3D11ShaderResourceView*, 2> views = {game_textures[0].srv.Get(), game_textures[1].srv.Get()};
-    const std::array<ID3D11UnorderedAccessView*, 2> uavs = {game_textures[2].uav.Get(), game_textures[3].uav.Get()};
+    const std::array<ID3D11ShaderResourceView*, 3> views = {game_textures[0].srv.Get(), game_textures[1].srv.Get(), game_textures[2].srv.Get()};
+    const std::array<ID3D11UnorderedAccessView*, 3> uavs = {game_textures[3].uav.Get(), game_textures[4].uav.Get(), game_textures[5].uav.Get()};
     const std::array<ID3D11ShaderResourceView*, 3> no_views = {};
     immediate->PSSetShaderResources(43, 3, no_views.data());
+    immediate->PSSetShaderResources(1, 1, game_sky.GetAddressOf());
     immediate->PSSetConstantBuffers(0, 3, pixel_buffers.data());
     immediate->CSSetConstantBuffers(0, 3, compute_buffers.data());
-    immediate->CSSetShaderResources(0, 2, views.data());
-    immediate->CSSetUnorderedAccessViews(0, 2, uavs.data(), nullptr);
+    immediate->CSSetShaderResources(0, 3, views.data());
+    immediate->CSSetUnorderedAccessViews(0, 3, uavs.data(), nullptr);
     immediate->CSSetShader(game_shader.Get(), nullptr, 0);
 
     action::CommandContext<action::DrawArguments> command = {.cmd_list = &cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}};
@@ -191,7 +203,9 @@ int main() {
     drawn.fog_bound = fog_view == bridge.rt_fog.srv;
     ComPtr<ID3D11ComputeShader> shader;
     immediate->CSGetShader(&shader, nullptr, nullptr);
-    drawn.kept = shader == game_shader;
+    ComPtr<ID3D11ShaderResourceView> sky;
+    immediate->PSGetShaderResources(1, 1, &sky);
+    drawn.kept = shader == game_shader && sky == game_sky;
     for (UINT slot = 0; slot < 3; ++slot) {
       ComPtr<ID3D11Buffer> pixel_buffer;
       ComPtr<ID3D11Buffer> compute_buffer;
@@ -199,7 +213,7 @@ int main() {
       immediate->CSGetConstantBuffers(slot, 1, &compute_buffer);
       drawn.kept = drawn.kept && pixel_buffer.Get() == pixel_buffers[slot] && compute_buffer.Get() == compute_buffers[slot];
     }
-    for (UINT slot = 0; slot < 2; ++slot) {
+    for (UINT slot = 0; slot < 3; ++slot) {
       ComPtr<ID3D11ShaderResourceView> view;
       ComPtr<ID3D11UnorderedAccessView> uav;
       immediate->CSGetShaderResources(slot, 1, &view);
@@ -287,6 +301,124 @@ int main() {
   const Drawn other_host = draw(14, misty);
   CHECK(untouched(other_host) && other_host.fog_bound && other_host.kept);
   std::puts("5 a host without the numbers' code: all sixteen texels stay");
+
+  // The set's sky: 12 slices, of them 6 to 11 the fog's.
+  constexpr UINT WHOLE_SIDE = twattila::dlaa_bridge::RT_ENVIRONMENT_SIZE;
+  constexpr UINT FACES = 6;
+  {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WHOLE_SIDE, .Height = WHOLE_SIDE, .MipLevels = 1, .ArraySize = 2 * FACES, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                       .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &bridge.rt_environment.texture)));
+    CHECK(SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav)));
+  }
+  // A cube of one level a face: `level`, twice, ... six times it.
+  const auto cube = [&](UINT side, float level) {
+    std::array<std::vector<Float4>, FACES> texels;
+    std::array<D3D11_SUBRESOURCE_DATA, FACES> initial;
+    for (UINT face = 0; face < FACES; ++face) {
+      const float of_face = level * static_cast<float>(face + 1);
+      texels[face].assign(size_t{side} * side, Float4{of_face, 2.f * of_face, 4.f * of_face, 0.f});
+      initial[face] = {.pSysMem = texels[face].data(), .SysMemPitch = side * static_cast<UINT>(sizeof(Float4))};
+    }
+    const D3D11_TEXTURE2D_DESC desc = {.Width = side, .Height = side, .MipLevels = 1, .ArraySize = FACES, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                       .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                       .MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE};
+    ComPtr<ID3D11Texture2D> made;
+    ComPtr<ID3D11ShaderResourceView> view;
+    if (SUCCEEDED(device->CreateTexture2D(&desc, initial.data(), &made))) device->CreateShaderResourceView(made.Get(), nullptr, &view);
+    return view;
+  };
+  // Slices 6 to 11 hold `level`'s cube up to `side`; the texels past it and slices 0 to 5 what stood there before. `side` 0: every slice does.
+  const auto sky_holds = [&](UINT side, float level) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    bridge.rt_environment.texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return false;
+    immediate->CopyResource(staging.Get(), bridge.rt_environment.texture.Get());
+    for (UINT slice = 0; slice < 2 * FACES; ++slice) {
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      if (FAILED(immediate->Map(staging.Get(), slice, D3D11_MAP_READ, 0, &mapped))) return false;
+      size_t off = 0;
+      for (UINT y = 0; y < WHOLE_SIDE; ++y) {
+        const auto* row = reinterpret_cast<const Float4*>(static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
+        for (UINT x = 0; x < WHOLE_SIDE; ++x) {
+          const float of_face = level * static_cast<float>(slice + 1 - FACES);
+          const Float4 want = (slice >= FACES && x < side && y < side) ? Float4{of_face, 2.f * of_face, 4.f * of_face, 1.f} : Float4{BEFORE, BEFORE, BEFORE, BEFORE};
+          off += (row[x] == want) ? 0 : 1;
+        }
+      }
+      immediate->Unmap(staging.Get(), slice);
+      if (off != 0) {
+        std::printf("the sky's slice %u: %zu texels off\n", slice, off);
+        return false;
+      }
+    }
+    return true;
+  };
+  const auto clear_sky = [&] {
+    const Float4 before = {BEFORE, BEFORE, BEFORE, BEFORE};
+    immediate->ClearUnorderedAccessViewFloat(bridge.rt_environment.uav.Get(), before.data());
+  };
+  // The last fog draw that left a cube, for the requests after it.
+  const auto left = [&](uint64_t frame, uint32_t side) { return runtime.fog_sky_frame == frame && runtime.fog_sky_size == side; };
+  const ComPtr<ID3D11ShaderResourceView> large = cube(512, 0.25f);
+  const ComPtr<ID3D11ShaderResourceView> other = cube(512, 0.5f);
+  const ComPtr<ID3D11ShaderResourceView> smallest = cube(1, 0.75f);
+  const ComPtr<ID3D11ShaderResourceView> undivided = cube(384, 0.125f);
+  CHECK(large && other && smallest && undivided);
+  core::internal::host.fog_numbers = __rt_fog_numbers;
+  core::internal::host.environment_copy = __rt_environment_copy;
+  runtime.settings.fog_shadows = false;
+  bridge.options.environment = true;
+  bridge.options.fog_sky = true;
+  constexpr uint32_t REFLECTIONS_SIDE = 128;
+  constexpr uint32_t WITHOUT_THEM = 256;
+  // This frame's reflections request had the sky at 128 a side; the frame's second fog draw reads another cube.
+  clear_sky();
+  runtime.environment_size = REFLECTIONS_SIDE;
+  runtime.reflected_frame = 20;
+  game_sky = large;
+  const Drawn beside = draw(20, misty);
+  CHECK(holds(beside, misty) && beside.kept && sky_holds(REFLECTIONS_SIDE, 0.25f) && left(20, REFLECTIONS_SIDE));
+  game_sky = other;
+  CHECK(draw(20, misty, false).kept && sky_holds(REFLECTIONS_SIDE, 0.25f));
+  // No reflections request in this frame (the game's own reflection pass off).
+  clear_sky();
+  CHECK(draw(21, misty).kept && sky_holds(WITHOUT_THEM, 0.5f) && left(21, WITHOUT_THEM));
+  // The reflections off: the numbers and the cube for the Light Bounce alone; the copy's code made here.
+  runtime.settings.reflections = false;
+  runtime.settings.light_bounce = true;
+  runtime.objects.environment_copy_shader.Reset();
+  clear_sky();
+  game_sky = large;
+  const Drawn alone = draw(22, clear);
+  CHECK(holds(alone, clear) && alone.kept && sky_holds(WITHOUT_THEM, 0.25f) && left(22, WITHOUT_THEM));
+  clear_sky();
+  game_sky = smallest;
+  CHECK(draw(23, misty).kept && sky_holds(WITHOUT_THEM, 0.75f) && left(23, WITHOUT_THEM));
+  // A side that does not divide: the numbers stand, no cube, the last one's frame stays (it grows old by itself), said once.
+  clear_sky();
+  game_sky = undivided;
+  CHECK(holds(draw(24, misty), misty) && holds(draw(25, clear), clear) && sky_holds(0, 0.f) && left(23, WITHOUT_THEM) && undivided_logged == 1);
+  // Without the slices; with the row off, the numbers there for real torches; for a host without the numbers' code.
+  game_sky = large;
+  bridge.options.fog_sky = false;
+  CHECK(holds(draw(26, misty), misty) && sky_holds(0, 0.f));
+  bridge.options.fog_sky = true;
+  runtime.settings.reflection_fog = false;
+  CHECK(untouched(draw(27, misty)) && sky_holds(0, 0.f));
+  core::internal::torch_real_wanted.store(true);
+  bridge.reconstructing = true;
+  bridge.options.torch_di = true;
+  CHECK(holds(draw(28, misty), misty) && sky_holds(0, 0.f));
+  core::internal::torch_real_wanted.store(false);
+  runtime.settings.reflection_fog = true;
+  core::internal::host.fog_numbers = {};
+  CHECK(untouched(draw(29, misty)) && sky_holds(0, 0.f) && left(23, WITHOUT_THEM));
+  std::puts("6 the fog's cube at a frame's first fog draw, at the reflections' side or at 256 without them; none where nobody reads it");
   std::puts("PASS");
   std::fflush(stdout);
   TerminateProcess(GetCurrentProcess(), 0);  // the module's statics outlive the mocks: no teardown
