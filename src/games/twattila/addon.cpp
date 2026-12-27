@@ -105,6 +105,7 @@
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
 #include "./test_hooks.hpp"
 #if defined(RENODX_TW_TRACED_GI_FORM)
+#include "./borrowed_draws.hpp"
 #include "./borrowed_ground.hpp"
 #include "./torch_di_host.hpp"
 #include "./torch_body.hpp"
@@ -369,6 +370,14 @@ void BuildRuntimeData() {
   for (const uint32_t hash : {0x66006BEAu, 0x47D75349u, 0x485F33D7u, 0x0AC579F6u, 0x8E734BAAu, 0xC8BD2B2Fu}) {
     custom_shaders[hash].on_draw = ATTILA64 ? OnLateLightReader : twattila::rt_scene::OnReflectionDraw;
     custom_shaders[hash].on_drawn = twattila::rt_scene::OnReflectionDrawn;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    if (twattila::surface_export::Asked()) {
+      custom_shaders[hash].on_drawn = [](reshade::api::command_list* cmd_list) {
+        twattila::rt_scene::OnReflectionDrawn(cmd_list);
+        twattila::borrowed_ground::OnGroundLight();
+      };
+    }
+#endif
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // The Shader Model 5 builds alone have NVIDIA's screen-space reflections.
@@ -5676,6 +5685,8 @@ bool AttachAddon() {
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::material_id::InstallMarks(MARKED_SHADERS);  // before the object motion's: it draws the moving draws itself
+  // The half see-through things' borrowed light (R-3372): before the render scale (below) and the grass's fade patch the shaders it is made from.
+  if (twattila::surface_export::Asked()) twattila::borrowed_draws::Install();
 #endif
   // Before the Light Bounce's (its callback draws the sun draw again).
   twattila::anti_aliasing::Install(LIGHT_BOUNCE_DRAWS, {.shaders = MOTION_SHADERS,
@@ -6027,11 +6038,13 @@ bool AttachAddon() {
       };
       if (torch_frame == runtime.frame) {
         frame.torches = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()};
-        frame.torches_shine = runtime.di_nrd_frame == runtime.frame;
+        // As the torches' draws added them (torch_di.hpp OnLightDraw): NRD's pair alone puts their matte light into the bounce, and only where it could.
+        frame.torches_shine = runtime.torch_light_frame == runtime.frame && runtime.torch_light == twattila::torch_pair::TorchLight::SHINE;
       }
       return frame;
     });
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::borrowed_ground::OnDestroyDevice);
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::borrowed_draws::OnDestroyDevice);
   }
 #endif
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
@@ -6087,6 +6100,8 @@ void DetachAddon() {
     twattila::late_light::Uninstall();
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::borrowed_draws::OnDestroyDevice);
+  twattila::borrowed_draws::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::borrowed_ground::OnDestroyDevice);
   twattila::borrowed_ground::Uninstall();
 #endif

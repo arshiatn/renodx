@@ -61,6 +61,7 @@
 #include "./late_surface_plane_gs.h"
 #include "./late_surface_river_gs.h"
 #include "./late_surface_sea_gs.h"
+#include "./output_bindings.hpp"
 #include "./particle_history.hpp"
 #include "./surface_export.hpp"
 
@@ -314,24 +315,8 @@ inline void NoteSolid(ID3D11DeviceContext* native, uint32_t pixel_shader, bool t
   const auto [noted, first] = noted_solids.try_emplace(pixel_shader, taken);
   if (!first && (noted->second || !taken)) return;
   noted->second = taken;
-  ComPtr<ID3D11RenderTargetView> target;
-  ComPtr<ID3D11BlendState> blend;
-  ComPtr<ID3D11DepthStencilState> depth_state;
-  std::array<float, 4> blend_factor = {};
-  UINT mask_or_reference = 0;
-  native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
-  native->OMGetBlendState(blend.GetAddressOf(), blend_factor.data(), &mask_or_reference);
-  native->OMGetDepthStencilState(depth_state.GetAddressOf(), &mask_or_reference);
-  D3D11_RENDER_TARGET_VIEW_DESC target_desc = {};
-  D3D11_BLEND_DESC blend_desc = {};
-  D3D11_DEPTH_STENCIL_DESC depth_desc = {.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
-  if (target) target->GetDesc(&target_desc);
-  if (blend) blend->GetDesc(&blend_desc);
-  if (depth_state) depth_state->GetDesc(&depth_desc);
-  renodx::utils::log::i(std::format("[Total War] Late light: solid shader {:08X} drawn for the first time, {}: target format {}, {}, depth {}.", pixel_shader,
-                                    (taken ? "with the rays' sun" : "as the game has it"), static_cast<int>(target_desc.Format),
-                                    (blend_desc.RenderTarget[0].BlendEnable != FALSE ? std::format("blended {}/{}/{}", static_cast<int>(blend_desc.RenderTarget[0].SrcBlend), static_cast<int>(blend_desc.RenderTarget[0].DestBlend), static_cast<int>(blend_desc.RenderTarget[0].BlendOp)) : "not blended"),
-                                    (depth_desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL ? "written" : "not written")));
+  renodx::utils::log::i(std::format("[Total War] Late light: solid shader {:08X} drawn for the first time, {}: {}.", pixel_shader,
+                                    (taken ? "with the rays' sun" : "as the game has it"), OutputState(native)));
 }
 
 // The taken draw in full shadow, then its surface, all that is bound for it standing before and after (t49 and t50: null).

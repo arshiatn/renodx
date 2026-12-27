@@ -19,7 +19,7 @@ Texture2D<float4> ground_normal : register(t101);   // xyz the normal, of length
 Texture2D<float4> ground_diffuse : register(t102);  // rgb the diffuse light on it, w above 0: it has some
 Texture2D<float4> ground_shine : register(t103);    // rgb what it reflects
 
-cbuffer borrowed_light : register(b12)  // borrowed_light.hpp Constants
+cbuffer borrowed_light : register(b13)  // borrowed_light.hpp Constants
 {
   float4 pixel_ways[3];  // dxbc.hpp FACE_ROWS_SLOT's: a pixel's place from the eye is dot(row.xyz, float3(SV_Position.xy, 1)) x its view depth
   float2 view_depth;     // which is x / (y - SV_Position.z)

@@ -29,10 +29,11 @@
 // game's own one, which lays the thing over the scene as ever: with its alpha, in its order, under its fog.
 namespace twattila::borrowed_light {
 
-// borrowed_light.ps_4_0.hlsl's: the ground's depth, normal, diffuse light and shine from here on, and its constants.
+// borrowed_light.ps_4_0.hlsl's: the ground's depth, normal, diffuse light and shine from here on, and its constants. Not 12: view_share.hpp binds
+// the render scale's share there at the leaves' same draws.
 constexpr UINT VIEWS_SLOT = 100;
 constexpr UINT VIEWS = 4;
-constexpr UINT CONSTANTS_SLOT = 12;
+constexpr UINT CONSTANTS_SLOT = 13;
 struct Constants {
   std::array<std::array<float, 4>, dxbc::FACE_ROWS> pixel_ways = {};
   std::array<float, 2> view_depth = {};

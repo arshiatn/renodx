@@ -32,10 +32,10 @@
 #include "./pass_timing.hpp"
 #include "./screen_space_shadows.hpp"
 
-// The ground's light for the half see-through things that borrow it (borrowed_light.hpp): one pass (borrowed_ground.cs_5_0.hlsl) at the frame's
-// first such draw, behind the last of the ground's own light, as RTX Remix lays its see-through things on the light of the solid [NV: RTX Remix
-// a437ee8 composite_alpha_blend.comp.slang:49-86]. The game keeps no light but the sum, so the pass reads again what the ground's draws
-// read: OnSunDraw keeps the views of the frame's first sun draw, `Host::frame` tells the rest.
+// The ground's light for the half see-through things that borrow it (borrowed_light.hpp, their draws: borrowed_draws.hpp): one pass
+// (borrowed_ground.cs_5_0.hlsl) at the frame's first such draw, behind the last of the ground's own light, as RTX Remix lays its see-through things on
+// the light of the solid [NV: RTX Remix a437ee8 composite_alpha_blend.comp.slang:49-86]. The game keeps no light but the sum, so the pass reads again
+// what the ground's draws read: OnSunDraw keeps the views of the frame's first sun draw, `Host::frame` tells the rest.
 namespace twattila::borrowed_ground {
 
 using Microsoft::WRL::ComPtr;
@@ -186,7 +186,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
   return {};
 };
 
-// What a half see-through draw of the main view borrows, behind the last of the ground's light: the first one of a frame runs the pass.
+// What a half see-through draw of the main view borrows: the first one of a frame runs the pass, and so does the first one behind OnGroundLight.
 inline Loan Lend(ID3D11DeviceContext* native) {
   using internal::ground;
   using internal::objects;
@@ -245,6 +245,13 @@ inline Loan Lend(ID3D11DeviceContext* native) {
   std::ranges::transform(objects.pictures, internal::loan.views.begin(), [](const auto& picture) { return picture.view.Get(); });
   internal::loan.constants = objects.constants.Get();
   return internal::loan;
+}
+
+// Behind the game's reflection pass, the last light the ground gets (in each of 480 recorded frames all sun and point light draws stand before it): what
+// a draw before it borrowed had no reflection yet, the next one gets the whole light.
+inline void OnGroundLight() {
+  internal::loan = {};
+  internal::asked = false;
 }
 
 // Every present: nothing of the game's is held longer.
