@@ -218,9 +218,13 @@ struct Scene {
   std::array<float, 16 * 4> lights = {};  // light_vs / di_probe: 8 centres + reach, then 8 colours
 
   [[nodiscard]] uint32_t Stencil(size_t x, size_t y) const { return depth_words[y * ds_width + x] >> 24; }
-  // The light surface's word k at a pixel: the channel's RGBA8, r in the low byte; w the stencil & 3.
+  // The light surface's word k at a pixel: the channel's RGBA8, r in the low byte; w the stencil & 3, and 0x100 where light goes through:
+  // the cloth's three marks and the slm model (material_id.hpp MARK_SHEET), the top bit whatever it is.
   [[nodiscard]] uint32_t Packed(size_t x, size_t y, int k) const {
-    if (k == 3) return Stencil(x, y) & 3u;
+    if (k == 3) {
+      const uint32_t stencil = Stencil(x, y);
+      return (stencil & 3u) | ((stencil == 0x71u || stencil == 0xF1u) ? 0x100u : 0u);
+    }
     const uint32_t m = channel_words[k][y * W + x];
     return ((m >> 16) & 0xFFu) | (m & 0xFF00u) | ((m & 0xFFu) << 16) | (m & 0xFF000000u);
   }
@@ -1725,6 +1729,8 @@ int main(int argc, char** argv) {
     control("M1 the stencil view on the depth plane (W-S1)", !m1, m1_text);
     const auto [m3, m3_text] = judge(RunPass<Real>(scene, W, H, false, shader_swap(__rt_light_surface_m3, true), no_helper), W, H);
     control("M3 the channels packed BGRA (W-S1)", !m3, m3_text);
+    const auto [m70, m70_text] = judge(RunPass<Real>(scene, W, H, false, shader_swap(__rt_light_surface_m70, true), no_helper), W, H);
+    control("M70 a cloth of the skin model marked too (W-S1)", !m70, m70_text);
     const auto [m36, m36_text] = judge(RunPass<M36>(scene, W, H, false, {}, no_helper, true), W, H);
     control("M36 the game's targets left on for the live stencil's pack (W-S1)", !m36, m36_text);
 

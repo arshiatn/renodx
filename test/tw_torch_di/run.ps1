@@ -58,6 +58,8 @@ $shaderMutants = @(
   @{ Name = 'rt_light_surface_m3'; Of = 'rt_light_surface.cs_5_0.hlsl'; Target = 'cs_5_0'
      Anchor = 'return bytes.r | (bytes.g << 8u) | (bytes.b << 16u) | (bytes.a << 24u);'
      Edit = 'return bytes.b | (bytes.g << 8u) | (bytes.r << 16u) | (bytes.a << 24u);' },
+  @{ Name = 'rt_light_surface_m70'; Of = 'rt_light_surface.cs_5_0.hlsl'; Target = 'cs_5_0'
+     Anchor = 'MaterialIsSheet(stencil)'; Edit = '(stencil & 0x7Cu) == 0x70u' },
   @{ Name = 'rt_di_composite_m4'; Of = 'rt_di_composite.ps_5_0.hlsl'; Target = 'ps_5_0'
      Anchor = 'float4 main(float4 position : SV_Position) : SV_Target0 {'
      Edit = 'Texture2D<float4> s_ssao : register(t4); float4 main(float4 position : SV_Position) : SV_Target0 {'

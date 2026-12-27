@@ -760,7 +760,7 @@ int main(int argc, char** argv) {
   lobe_fault("skin_with_the_specular_colour", "(float3)1.f : surface.channel_3.rgb", "surface.channel_3.rgb : surface.channel_3.rgb");
   lobe_fault("a_mirror_without_the_least_alpha", "max(roughness * roughness, 0.0016f)", "(roughness * roughness)");
   lobe_fault("the_normal_not_pulled_back", "+ EARLIER) / (1.f + EARLIER)", "+ EARLIER) * 0.f");
-  lobe_fault("the_games_shine_still_taken_from_the_matte_part", "if (slm) matte_light = lit_n_dot_l * whole;", "");
+  lobe_fault("the_games_shine_still_taken_from_the_matte_part", "if (slm) matte_light = matte_n_dot_l * whole;", "");
   shine_fault("the_games_lamps_too", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "light.real && (di_flags & DI_NVIDIA_SHINE) != 0u", "(di_flags & DI_NVIDIA_SHINE) != 0u");
   shine_fault("the_shine_not_asked_for", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "light.real && (di_flags & DI_NVIDIA_SHINE) != 0u", "false");
 

@@ -139,6 +139,9 @@ float3 TwPointLightAlong(TwPointLightSurface surface, float3 light_to_pixel, flo
                          , bool nvidia_shine  // a real lamp's: its shine in the game's place, the matte light without the game's (highdef)
                          , float lamp_tangent  // for that shine
 #endif
+#if defined(TW_POINT_LIGHT_THROUGH)
+                         , float through  // the share of slm's matte light that goes through the surface (rt_scene.hlsli SideCosine); 0: a solid
+#endif
 #if defined(TW_POINT_LIGHT_PARTS)
                          , out float3 matte, out float3 shine
 #endif
@@ -150,6 +153,11 @@ float3 TwPointLightAlong(TwPointLightSurface surface, float3 light_to_pixel, flo
   camera_to_pixel = camera_to_pixel * rsqrt(dot(camera_to_pixel, camera_to_pixel));
   const float n_dot_l = dot(normal, -light_to_pixel);
   const float lit_n_dot_l = max(n_dot_l, 0.f);
+#if defined(TW_POINT_LIGHT_THROUGH)
+  const float matte_n_dot_l = (through > 0.f) ? SideCosine(normal, -light_to_pixel, through) : lit_n_dot_l;
+#else
+  const float matte_n_dot_l = lit_n_dot_l;
+#endif
   // The game's diffuse x 0.004 and specular x 1 with HDR, x 1 and x 273 without.
   const float diffuse_hdr = hdr ? 0.004f : 1.f;
   precise float3 lit = 0.f;
@@ -197,14 +205,14 @@ float3 TwPointLightAlong(TwPointLightSurface surface, float3 light_to_pixel, flo
       specular = specular * (shadowing * abs(lobe));
     }
     const float3 specular_light = saturate(specular * (hdr ? 1.f : 273.f)) * surface.channel_3.rgb;
-    const float3 diffuse_light = (1.f - max(specular, reflectance)) * (albedo * lit_n_dot_l * colour) * diffuse_hdr;
+    const float3 diffuse_light = (1.f - max(specular, reflectance)) * (albedo * matte_n_dot_l * colour) * diffuse_hdr;
     lit = mad(specular_light, colour, diffuse_light) * falloff * ssao;
 #if defined(TW_POINT_LIGHT_PARTS)
     // [OURS] Shown through a matte colour that holds 1 - reflectance (BounceDiffuseAlbedo). At a reflectance of 1 that colour is
     // 0 and the light its limit, not 0: a denoiser's blur takes it to the pixels beside it [NV: RTXDI FullSample
     // ShadingHelpers.hlsli:44, Lambert whatever the material].
     matte_light = ((reflectance < 1.f) ? (1.f - max(specular, reflectance)) / (1.f - reflectance) : 1.f)
-            * lit_n_dot_l * colour * diffuse_hdr * falloff;
+            * matte_n_dot_l * colour * diffuse_hdr * falloff;
     shine_light = specular_light * colour * falloff;
 #endif
   } else if (surface.model == TW_POINT_LIGHT_SKIN) {
@@ -234,7 +242,7 @@ float3 TwPointLightAlong(TwPointLightSurface surface, float3 light_to_pixel, flo
     const bool slm = surface.model == TW_POINT_LIGHT_SLM;
     // skinlm's matte light has no part of its shine in it; slm's gave the game's shine away, so it is made anew: Lambert
     // [NV: RTXDI FullSample RAB_Surface.hlsli:233], weighed by the game's reflectance [OURS OP-450: real light, the game's materials].
-    if (slm) matte_light = lit_n_dot_l * whole;
+    if (slm) matte_light = matte_n_dot_l * whole;
     shine_light = (slm || surface.model == TW_POINT_LIGHT_SKIN) ? TwPointLightNvidiaShine(surface, light_to_pixel, camera_position, lamp_tangent) * whole : 0.f;
     lit = (slm ? surface.channel_2.rgb * surface.channel_2.rgb * (1.f - surface.channel_2.w) : surface.channel_2.rgb) * matte_light + shine_light;
   }
@@ -258,6 +266,9 @@ float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bo
   return TwPointLightAlong(surface, light_to_pixel, falloff, colour, camera_position, diffuse_scale, ssao, low_def
 #if defined(TW_POINT_LIGHT_NVIDIA_SHINE)
                            , false, 0.f
+#endif
+#if defined(TW_POINT_LIGHT_THROUGH)
+                           , 0.f
 #endif
 #if defined(TW_POINT_LIGHT_PARTS)
                            , matte, shine

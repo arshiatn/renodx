@@ -2234,6 +2234,11 @@ inline bool ListedWhole(const Settings& settings) {
   return settings.bounce_pt_full || (settings.local_lights ? settings.all_lights : settings.lights_collected);
 }
 
+// Whether the torches' picks can come from the tiles' lists: only there does a pixel's count of torches decide between the memory and the game's
+// own light, and the trace needs the cloth's marks for it (dlaa_helper rt_lights_pixel.hlsli `sheet`). Under Torch and Fire Lights "All" too: the
+// helper falls back to them in a frame whose whole list or its cells have no room (rt_d3d12.hpp `lights_all`), known there alone.
+inline bool TilesPickTorches(const Settings& settings) { return settings.torch_di && settings.local_lights; }
+
 inline float RangeScale() {
   return (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? host.campaign_metre : 1.f);
 }
@@ -2490,8 +2495,9 @@ inline bool SharesSamples(const Settings& settings, bool reconstructed, bool uni
 // were rewritten for Ray Reconstruction (Settings::guides_rewritten).
 // AMD FSR Ray Regeneration reads them for every signal, the rays' Light Bounce too
 // [AMD: ffx_denoiser.h ffxDispatchDescDenoiser: normals, specularAlbedo, diffuseAlbedo].
+// The torches picked from the tiles' lists read the cloth's mark in them (TilesPickTorches).
 inline bool TraceTakesGuides(const Settings& settings, bool nrd, bool reconstructed) {
-  return (settings.ambient_occlusion && settings.ambient_half) || BuiltInSoftSun(settings, reconstructed)
+  return (settings.ambient_occlusion && settings.ambient_half) || BuiltInSoftSun(settings, reconstructed) || TilesPickTorches(settings)
          || (settings.coloured_shadows && settings.guides_rewritten)
          || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && (settings.path_tracing || settings.ray_regeneration))));
 }
@@ -7254,6 +7260,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const bool nrd = NrdAsked(runtime.settings);
   const bool reconstructed = ReconstructionExpected(runtime.settings);
   const bool built_in_soft_sun = BuiltInSoftSun(runtime.settings, reconstructed);
+  const bool torches_from_tiles = TilesPickTorches(runtime.settings);
   if (TraceTakesGuides(runtime.settings, nrd, reconstructed) && host.trace_guides != nullptr && depth != nullptr) {
     host.trace_guides(native, depth);
   }
@@ -7467,7 +7474,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.grass_shadow_fix ? 0u : dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER)
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
-                     | (((runtime.settings.ambient_half || nrd || built_in_soft_sun) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
+                     | (((runtime.settings.ambient_half || nrd || built_in_soft_sun || torches_from_tiles) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
                      | (runtime.settings.ambient_nrd_range ? dlaa_bridge::RT_SCENE_AO_NRD_RANGE : 0u)
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)
@@ -8960,9 +8967,10 @@ inline void Update(const Settings& settings) {
   dlaa_bridge::bridge.nrd_ask_reflections = nrd && settings.reflections;
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // The sun's denoiser asks no material. The paths ask for the cloth that light goes through, whatever cleans them (dlaa_helper rt_path.hlsli
-  // SeenSheet), ReSTIR PT's shine for the plants too (rt_rtxdi_pt_bridge.hlsli PtStrand).
+  // SeenSheet), ReSTIR PT's shine for the plants too (rt_rtxdi_pt_bridge.hlsli PtStrand). So does the torches' memory, with or without paths
+  // (rt_light_surface.cs_5_0.hlsl).
   material_id::SetMarks(material_id::MARKS_RAYS, (nrd && (settings.ambient_occlusion || settings.light_bounce || settings.reflections || settings.specular_occlusion))
-                                                     || (settings.path_tracing && settings.light_bounce));
+                                                     || (settings.path_tracing && settings.light_bounce) || (settings.torch_di && settings.local_lights));
 #endif
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;

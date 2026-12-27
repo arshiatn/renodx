@@ -13439,6 +13439,7 @@ class RtScene12 {
   static constexpr uint32_t PATH_REUSE_HISTORY = 2048;
   static constexpr uint32_t PATH_REFLECT_WHOLE = 2048;  // a reflections request's (the Light Bounce's PATH_REUSE_HISTORY: another request's word)
   static constexpr uint32_t PATH_REUSE_PARITY = 4096;
+  static constexpr uint32_t PATH_TORCH_SHEETS = 4096;  // rt_lights.hlsli, the trace's (PATH_REUSE_PARITY: another request's word)
   static constexpr uint32_t PATH_REFLECT_REUSE = 4194304;
   static constexpr uint32_t PATH_REFLECT_OWN = 8388608;
   static constexpr uint32_t PATH_REFLECT_OWN_HISTORY = 16777216;
@@ -24586,7 +24587,9 @@ class RtScene12 {
     const bool nrd_guides = guides_sent && (shared.rt_flags & (dlaa_bridge::RT_NRD | dlaa_bridge::RT_RECONSTRUCTED)) == dlaa_bridge::RT_NRD;
     // The sun's SIGMA at Built-in reads the normal too (rt_nrd_front.hlsl, rt_sun_pixel.hlsli); the built-in AO keeps the depth's.
     const bool sun_guides = guides_sent && (shared.rt_flags & (dlaa_bridge::RT_NRD | dlaa_bridge::RT_RECONSTRUCTED)) == 0 && !SigmaFault(L"guides_dropped");
-    if (ao_guides || nrd_guides || sun_guides) {
+    // The torches' picks read the cloth's mark in them, under Ray Reconstruction too (rt_lights_pixel.hlsli `sheet`).
+    const bool torch_guides = guides_sent && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
+    if (ao_guides || nrd_guides || sun_guides || torch_guides) {
       textures.emplace_back(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     // Their places in the last trace's list (the addon orders them by importance each frame; the same position and
@@ -25372,7 +25375,7 @@ class RtScene12 {
                                           | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u)
                                           // The sun's part and every denoiser's normal are the G-buffer's wherever this frame's are held, whatever the AO's rate [NV:
                                           // NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:452, :491]; the AO's rays ask for their own route (rt_trace.cs_6_5.hlsl).
-                                          | ((nrd_guides || (sun_guides && nrd_sun)) ? PATH_GUIDES : 0u)
+                                          | ((nrd_guides || (sun_guides && nrd_sun)) ? PATH_GUIDES : 0u) | ((torch_guides && di) ? PATH_TORCH_SHEETS : 0u)
 #if defined(CONTROL_NRD_FLAT_REACH)
                                           | (ao_nrd_range ? PATH_AO_NRD_PARAMETERS : 0u)
 #else

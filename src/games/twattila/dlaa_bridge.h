@@ -168,7 +168,8 @@ constexpr uint8_t RT_LIGHT_SHADOW_ONLY = 16;
 // - After a lowdef light draw no DI is asked for 5 frames (torch_di.hpp LOWDEF_FRAMES): DI shades every listed light as highdef, too
 //   bright in DI pixels where lowdef's saturate(lit x ssao) clips, mostly in SDR.
 // - The light surface (rt_light_surface): RGBA32_UINT, made with UAV access, at least the set's render size (a read past
-//   it is 0: no DI surface, the pixel's word 0 with no DI light, black where torches crowd). The DI textures
+//   it is 0: no DI surface, the pixel's word 0 with no DI light, black where torches crowd). Its w: the light model in the low byte,
+//   and 0x100 on cloth and sails that light goes through (material_id.hlsli LIGHT_SURFACE_SHEET; older helpers do not read it). The DI textures
 //   (rt_di_light): made with UAV access, R11G11B10_FLOAT or R16G16B16A16_FLOAT, at least the render size too.
 // - The three handles are SharedSet's: Publish writes them every set (0: none, so PublishEmptySet's Publish({}) zeroes
 //   them), and they are in Prepare's `transferred` (an unread set's are closed in the helper by CloseInHelper).

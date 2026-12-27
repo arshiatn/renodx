@@ -439,11 +439,15 @@ $mutants = @(
   # 188's edit is mutant 187's line.
   @{ N = 188; Gate = 33; File = 'rt_scene.hpp'; What = 'Own Pass does nothing'; Anchor = '(sliders.unified_reflections == 0.f || tw_unified_mutant == 188)'
      Edit = '(sliders.unified_reflections == 0.f || tw_unified_mutant == 188)' },
-  @{ N = 189; Gate = 33; File = 'rt_core.hpp'; What = 'the plants and the cloth not marked for the paths'; Anchor = '|| (settings.path_tracing && settings.light_bounce));'
-     Edit = '|| (settings.path_tracing && settings.light_bounce && tw_unified_mutant != 189 && (tw_unified_mutant != 269 || settings.unified || settings.bounce_pt)));' },
+  @{ N = 189; Gate = 33; File = 'rt_core.hpp'; What = 'the plants and the cloth not marked for the paths'; Anchor = '|| (settings.path_tracing && settings.light_bounce) || (settings.torch_di && settings.local_lights));'
+     Edit = '|| (settings.path_tracing && settings.light_bounce && tw_unified_mutant != 189 && (tw_unified_mutant != 269 || settings.unified || settings.bounce_pt)) || (settings.torch_di && settings.local_lights && tw_unified_mutant != 270));' },
   # 269's edit is mutant 189's line.
   @{ N = 269; Gate = 33; File = 'rt_core.hpp'; What = 'the cloth not marked for ReSTIR GI''s paths under Ray Reconstruction'; Anchor = 'tw_unified_mutant != 269 || '
      Edit = 'tw_unified_mutant != 269 || ' },
+  @{ N = 270; Gate = 33; File = 'rt_core.hpp'; What = 'the cloth not marked for the torches'' memory alone'; Anchor = 'tw_unified_mutant != 270'
+     Edit = 'tw_unified_mutant != 270' },
+  @{ N = 271; Gate = 33; File = 'rt_core.hpp'; What = 'no guides for the torches'' memory where every pixel picks from the whole list'; Anchor = 'return settings.torch_di && settings.local_lights; }'
+     Edit = 'return settings.torch_di && settings.local_lights && (tw_unified_mutant != 271 || !ListedWhole(settings)); }' },
   @{ N = 190; Gate = 33; File = 'addon.cpp water'; What = 'the row''s own guide under the paths'' water'; Anchor = 'aa_settings.water_guide = rt_settings.reflections_unified'
      Edit = 'aa_settings.water_guide = (rt_settings.reflections_unified && tw_unified_mutant != 190)' },
   # 191, 193 and 224: their edit is mutant 184's line; 192's is 170's, 222's 171's, 223's 172's.

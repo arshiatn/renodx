@@ -5,8 +5,10 @@
 
 // What rt_neeat_first.hlsl's mean must be: every torch the pixel's tile lists, its shadow the mean of 16 x 16 even rays to the
 // points of its sphere that NVIDIA's own SphereLight::CalcSample gives (RTXPT, included, not copied), each with the light from
-// that point; without a size one ray to its centre. Into the same textures.
+// that point; without a size one ray to its centre. Into the same textures. On cloth that light goes through by sheet_truth.hlsli, its rays to
+// what stands behind it from there.
 #include "../../src/games/twattila/dlaa_helper/rt_neeat_first.hlsl"
+#include "../tw_rt_di/sheet_truth.hlsli"
 
 [numthreads(8, 8, 1)]
 void Truth(uint3 id : SV_DispatchThreadID) {
@@ -32,8 +34,9 @@ void Truth(uint3 id : SV_DispatchThreadID) {
     for (uint ray = 0u; ray < side * side; ++ray) {
       const float2 random = (float2(ray % side, ray / side) + turn) / (float)side;
       const float3 aim = (light_size > 0.f) ? sphere.CalcSample(random, first.surface.position).Position : lamp.place.xyz;
-      const float3 arriving = DiLight(first.surface.texel, first.surface.position, lamp, aim);
-      if (any(arriving > 0.f) && DiVisible(origin, aim)) seen += arriving;
+      bool behind;
+      const float3 arriving = SheetLight(first.surface.texel, first.surface.position, lamp, aim, behind);
+      if (any(arriving > 0.f) && DiVisible(behind ? position.xyz - normal * SurfaceOffset(position.w) : origin, aim)) seen += arriving;
     }
     light += seen / (float)(side * side);
   }

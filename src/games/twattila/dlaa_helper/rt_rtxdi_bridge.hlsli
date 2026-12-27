@@ -37,6 +37,7 @@ struct RAB_Surface {
   uint4 members;
   float3 sun_origin;  // its sun rays' start (DI_SUN: di_sun_origin)
   float3 sky_origin;  // its sky rays' (DI_SKY: DiSkyStart)
+  float transmittance;  // the share of its matte light that it lets through (rt_di_surface.hlsli LightSurfaceThrough); 0: a solid
 #endif
 };
 struct RAB_LightInfo {
@@ -141,6 +142,28 @@ RAB_Surface DiMovedSurface(RAB_Surface history) {
   return surface;
 }
 #endif
+// Where a surface's ray toward `direction` leaves from, `sky`: toward the sky: its start for that light, and on a sheet the other side of it for a light
+// that stands there. The side by the shading normal, as the target takes the light (rt_scene.hlsli SideCosine); the start's own is asked too: a drawn
+// cloth's normal can turn away from the camera, and the start is on the camera's side. Behind, a torch's ray stands off by RayOrigin's step, not by the
+// origin turned round, which may stand past a hidden shape; the sky's by its own start's (DiSkyStep), as the paths' first ray there
+// (rt_rtxdi_pt_bridge.hlsli `behind`), last frame's by the step kept then.
+// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerNEE.hlsli:173-189, Surface/ShadingData.hlsli:133-136 (the start on the light's side);
+// the sky's length: NRD-Sample RaytracingShared.hlsli:56-62 (DiSkyStep). The join of the two is OURS: RTXPT has one step for both [OURS OP-043].
+float3 DiStartToward(RAB_Surface surface, float3 direction, bool sky) {
+  const float3 start = sky ? surface.sky_origin : surface.origin;
+  if (!(surface.transmittance > 0.f)) return start;
+  const float side = dot(surface.normal, direction);
+  if (side * dot(surface.normal, start - surface.position) >= 0.f) return start;
+  return surface.position + surface.normal * (sign(side) * (sky ? distance(start, surface.position) : SurfaceOffset(surface.depth)));
+}
+// The same toward a light sample (not the sun's), by the direction its target reads: the game's light comes from its centre, a real torch's from
+// the picked point (DiLight).
+float3 DiStart(RAB_Surface surface, RAB_LightSample light_sample) {
+  const bool sky = light_sample.light == SKY_LIGHT;
+  if (sky || !(surface.transmittance > 0.f)) return DiStartToward(surface, light_sample.direction, sky);
+  const DiLocalLight torch = DiLightOf(light_sample.light, light_sample.last);
+  return DiStartToward(surface, (torch.real ? light_sample.position : torch.place.xyz) - surface.position, false);
+}
 // A point of the light seen from the surface's ray origin, `uv` in 0-1 each: under Ray Reconstruction of a sphere of
 // radius light_size, even over the solid angle it covers there (its near side), else its centre.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight. [NV: RTXPT
@@ -173,7 +196,7 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
     if ((di_flags & DI_SKY) != 0u) {
       light_sample.direction = EnvDirection(uv);
       light_sample.solid_angle_pdf = 0.0795774715f;  // 1 / (4 pi)
-      light_sample.position = surface.sky_origin + light_sample.direction * sky_range;
+      light_sample.position = DiStartToward(surface, light_sample.direction, true) + light_sample.direction * sky_range;
       light_sample.light = light.index;
       light_sample.last = light.last;
     }
@@ -206,17 +229,23 @@ void RAB_GetLightDirDistance(RAB_Surface surface, RAB_LightSample light_sample, 
 }
 // The surface's own lobe: the matte one, as the module's rays have it for the sky (rt_rtxdi_pt_bridge.hlsli) and as the target below.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md RAB_SurfaceEvaluateBrdfPdf, RAB_SurfaceImportanceSampleBrdf.
-float RAB_SurfaceEvaluateBrdfPdf(RAB_Surface surface, float3 direction) { return max(dot(surface.normal, direction), 0.f) * (1.f / 3.14159265f); }
+// On a sheet it stands on both sides, each with its share, draw and density [NV: RTXPT 303b408 RtxdiApplicationBridge.hlsli:496-513, BxDF.hlsli:891-898].
+// [OURS OP-586: a draw from behind is a sample too: theirs returns that it is none, the library then counts it without light
+// (DI\InitialSampling.hlsli:522, :565-569), and a sheet would lose its sky from behind.] The coin after the two numbers, so a solid's numbers stay.
+float RAB_SurfaceEvaluateBrdfPdf(RAB_Surface surface, float3 direction) { return SideCosine(surface.normal, direction, surface.transmittance) * (1.f / 3.14159265f); }
+static float3 di_drawn_start;  // where the last drawn direction's ray, the sky's, leaves from: the library asks RAB_TraceRayForLocalLight from the surface's one place
 bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 direction) {
   const float u = RTXDI_GetNextRandom(rng);
   const float v = RTXDI_GetNextRandom(rng);
-  direction = CosineDirection(surface.normal, u, v);
-  return dot(surface.normal, direction) > 0.f;
+  const bool behind = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) < surface.transmittance;
+  direction = CosineDirection(behind ? -surface.normal : surface.normal, u, v);
+  di_drawn_start = DiStartToward(surface, direction, true);
+  return behind || dot(surface.normal, direction) > 0.f;
 }
 // The sky's light that arrives at `surface` along `direction`, x the cosine / pi: read as the paths read it (rt_sky.hlsli), its scale the
-// receiver's own, so never kept with a sample.
+// receiver's own (on a sheet that side's), so never kept with a sample.
 float3 SkyArriving(RAB_Surface surface, float3 direction) {
-  return SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(surface.normal) * RAB_SurfaceEvaluateBrdfPdf(surface, direction);
+  return SkyLight(direction, KeptShade(), 0.f) * SkyCalibration((dot(surface.normal, direction) < 0.f) ? -surface.normal : surface.normal) * RAB_SurfaceEvaluateBrdfPdf(surface, direction);
 }
 #else
 bool RAB_IsAnalyticLightSample(RAB_LightSample light_sample) { return true; }
@@ -276,11 +305,11 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
 #if defined(PATH_DI)
 // Whether a surface's own ray meets something: never a light, for the torches are no triangles of the traced scene (FullSample's spheres are
 // not met either, RAB_LightSample.hlsli:35). The conservative ray, as FullSample's (RAB_LightSampling.hlsli:170-215), no farther than the
-// sky's own; t_min 0, for the origin is off the surface already.
+// sky's own; t_min 0, for the origin is off the surface already: the drawn direction's side of it (di_drawn_start), not `origin`.
 bool RAB_TraceRayForLocalLight(float3 origin, float3 direction, float t_min, float t_max, out uint light_index, out float2 uv) {
   light_index = RTXDI_InvalidLightIndex;
   uv = 0.f;
-  return !DiVisible(origin, origin + direction * min(t_max, sky_range));
+  return !DiVisible(di_drawn_start, di_drawn_start + direction * min(t_max, sky_range));
 }
 float2 RAB_GetEnvironmentMapRandXYFromDir(float3 direction) { return EnvSquare(direction); }
 // The chance of the map's own try. Its weight is 0 with 0 of those tries, but RTXDI drops a sample whose number here is 0
@@ -302,7 +331,7 @@ float RAB_EvaluateLocalLightSourcePdf(uint light_index) { return 0.f; }
 // The sun's is the solid ray in every pass: its exact ray is rt_di_shade's own.
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(surface.sun_origin, light_sample.direction);
-  return DiVisible((light_sample.light == SKY_LIGHT) ? surface.sky_origin : surface.origin, light_sample.position);
+  return DiVisible(DiStart(surface, light_sample), light_sample.position);
 }
 #else
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) { return true; }
@@ -393,6 +422,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   // against a view Z change).
   surface.view_depth = (previous ? ClipOf(position.xyz, previous_view_projection).w : ClipOf(position.xyz, view_projection).w);
   surface.texel = texel;
+  surface.transmittance = LightSurfaceThrough(texel);
   surface.members = di_members[at >> 3u];
   return surface;
 }
@@ -466,16 +496,16 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface prev
   // Tests only: from the current surface [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712, "transient bias"]: a
   // history pixel's own shadow is not asked for, 1-2 % of the light lost where a light is shadowed (R-2379).
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.sun_origin, light_sample.direction);
-  return DiVisible((light_sample.light == SKY_LIGHT) ? current.sky_origin : current.origin, light_sample.position);
+  return DiVisible(DiStart(current, light_sample), light_sample.position);
 #elif defined(LAST_SCENE_PASS)
   const bool last_scene = (di_flags & DI_LAST_SCENE) != 0u;
   const bool last_place = !light_sample.moved;
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, last_scene);
-  return DiVisible((light_sample.light == SKY_LIGHT) ? (last_place ? previous.sky_origin : current.sky_origin) : (last_place ? previous.origin : current.origin),
-                   light_sample.position, last_scene);
+  // (current's own origin, or on a sheet the side the moved history's target took the light from.)
+  return DiVisible(last_place ? DiStart(previous, light_sample) : DiStart(DiMovedSurface(previous), light_sample), light_sample.position, last_scene);
 #else
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(previous.sun_origin, light_sample.direction);
-  return DiVisible((light_sample.light == SKY_LIGHT) ? previous.sky_origin : previous.origin, light_sample.position);
+  return DiVisible(DiStart(previous, light_sample), light_sample.position);
 #endif
 }
 

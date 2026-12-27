@@ -164,8 +164,21 @@
 //    request always told to have had it; the exact ray, or the memory's, without the reach; its history not counted as moved; the
 //    receiver's cosine left out; a wrong density in the target; the own ray without the receiver's scale.
 //    TW_RT_DI_BEFORE=<repository>: its four passes give the same bits without DI_SKY.
+//    And on cloth that light goes through (LIGHT_SURFACE_SHEET), the floor itself, open above and below, half of the 29 torches under it: the sky is
+//    t x the one below + (1 - t) x the one above, by the game's formula; the torches as sheet_truth.hlsli has them; the sun the front's. Also as it
+//    comes 2 cm a frame. Mutants, one a place: the torches' front whole; last frame's ray from behind started in front; the drawn sky ray from
+//    the front; the draw from behind refused; the sky of a surface without a memory the front's, whole. (Ours, not NVIDIA's test: the mark, the split
+//    beside the game's own sun, and the draw from behind, which NVIDIA's bridges refuse.)
+//    And on cloth whose drawn normal leans 37 degrees past the far side, so that each ray starts on the camera's side of a normal that points away
+//    from it; and on cloth with places from the eye between cards 4 mm over and 4 mm under it, where a ray that starts as far off as a torch's is past
+//    the cards: the sky is 1,024 rays a side, each from its own side, off by the paths' step. Mutants: the start by the light's side alone; the sky
+//    behind as far off as the torches there. Last frame's ray from behind started in front costs no light, only the reuse (RTXDI then weighs as if the
+//    history knew no such light): judged by its noise, on cloth whose light sky is the one below. (Ours, not NVIDIA's test: which of our two starts a ray has; RTXPT, RTXDI and RTX Remix ship none.)
+// 42. rt_lights' DI build on that cloth, by the guides' mark: its pixels are the memory's with one torch in reach too, and of 40 torches its tiles
+//    list the first 32, those behind it among them; a solid beside it as ever; without the request's flag all are solids. Mutants: a cloth
+//    with one torch left to the game; the torches behind it listed last.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
-// TW_RT_DI_ONLY=39: parts 0, 39 and 40 alone; =41: parts 0 and 41 alone.
+// TW_RT_DI_ONLY=39: parts 0, 39 and 40 alone; =41: parts 0, 41 and 42 alone.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -1595,7 +1608,7 @@ int main(int argc, char** argv) {
     shaded.back().board = true;
     CHECK(close_mean(gradient_shader, dims, "a torch half as bright", true));
     CHECK(close_mean(gradient_shader, shaded, "a board before a torch", true));
-    constexpr const char* RAY = "DiVisible(surface.origin, light_sample.position, !picked_last && (di_flags & DI_LAST_SCENE) != 0u)";
+    constexpr const char* RAY = "DiVisible(DiStart(surface, light_sample), light_sample.position, !picked_last && (di_flags & DI_LAST_SCENE) != 0u)";
     CHECK(close_mean(mutant(GRADIENT, RAY, "true"), shaded, "MUTANT no ray, the board", false));
 
     // U-9.
@@ -1605,7 +1618,7 @@ int main(int argc, char** argv) {
     opened.push_back(opened.back());
     opened.back().board = false;
     CHECK(area(gradient_shader, opened, "U-9 a board before a torch leaves", true, 0, 80.0));
-    CHECK(area(mutant(GRADIENT, RAY, "DiVisible(surface.origin, light_sample.position)"), opened, "U-9 MUTANT this trace's scene for both picks", false, 0, 80.0));
+    CHECK(area(mutant(GRADIENT, RAY, "DiVisible(DiStart(surface, light_sample), light_sample.position)"), opened, "U-9 MUTANT this trace's scene for both picks", false, 0, 80.0));
     CHECK(area(mutant(L"rt_di_surface.hlsli", "query.TraceRayInline(scene_previous,", "query.TraceRayInline(scene,"), opened,
                "U-9 MUTANT this trace's scene bound as the last", false, 0, 80.0));
     CHECK(area(mutant(L"rt_scene.hlsli", "RaytracingAccelerationStructure scene_previous : register(t47);", "#define scene_previous smoke_scene"), opened,
@@ -1887,9 +1900,14 @@ int main(int argc, char** argv) {
     Scene shade_scene;
     Scene roof_scene;
     Scene eye_scene;
+    Scene eye_cloth_scene;
     CHECK(make_scene(solid, &shade_scene, cards_at(0.4f)));
     CHECK(make_scene(roofed, &roof_scene));
     CHECK(make_scene(from_eye(solid), &eye_scene, from_eye(cards_at(0.004f))));
+    std::vector<std::array<float, 3>> both_sides = cards_at(0.004f);
+    const std::vector<std::array<float, 3>> under = cards_at(-0.004f);
+    both_sides.insert(both_sides.end(), under.begin(), under.end());
+    CHECK(make_scene(from_eye(solid), &eye_cloth_scene, from_eye(both_sides)));
     std::vector<Float4> placed = positions;
     std::fill_n(placed.begin(), size_t{SKY_ROWS} * WIDTH, Float4{});
     std::vector<Float4> placed_from_eye = placed;
@@ -1920,7 +1938,18 @@ int main(int argc, char** argv) {
     day[8] = {0.28f, 0.31f, 0.37f, 0.f};
     std::vector<Float4> day_from_eye = day;
     day_from_eye[1] = {0.f, 0.f, 0.f, 1.f};
-    const double open_sky = 1.44 * ((0.2126 * day[5][0]) + (0.7152 * day[5][1]) + (0.0722 * day[5][2]));
+    std::vector<Float4> day_from_below = day;
+    for (size_t channel = 0; channel < 3; ++channel) std::swap(day_from_below[5][channel], day_from_below[6][channel]);
+    const auto open_to = [&day](size_t side) { return 1.44 * ((0.2126 * day[side][0]) + (0.7152 * day[side][1]) + (0.0722 * day[side][2])); };
+    const double open_sky = open_to(5);
+    // The same picture as cloth but for the skin: also what has no model, whose sky the last pass draws by itself.
+    std::vector<std::array<uint32_t, 4>> cloth_surface = kinds_of_surface;
+    for (size_t pixel = 0; pixel < cloth_surface.size(); ++pixel) cloth_surface[pixel][3] |= (cloth_surface[pixel][3] == 3) ? 0u : 0x100u;
+    // That cloth with a drawn normal of (0.6, -0.8, 0): away from the camera, and no plane's (rt_scene.hlsli Planar), so its starts stand toward it.
+    std::vector<std::array<uint32_t, 4>> turned_surface = cloth_surface;
+    for (auto& texel : turned_surface) {
+      if (texel[3] != 3) texel[0] = (texel[0] & 0xFF000000u) | 204u | (26u << 8) | (128u << 16);
+    }
     const auto kept_lists = tile_lists;
     for (uint32_t light = 0; light < 29; ++light) {
       lights[light] = {0.3f + (0.09f * static_cast<float>(light)), 1.6f, 0.2f + (0.05f * static_cast<float>((light * 11) % 29)), 20.f};
@@ -1953,6 +1982,9 @@ int main(int argc, char** argv) {
       bool comes = false;       // the body came 2 cm up since the last trace
       bool last_told = false;   // planted: each request says that the last one had the sky
       bool from_eye = false;    // the places from the eye, as the add-on sends them
+      bool cloth = false;       // cloth_surface, the sky open below it too, every second torch under it
+      bool below = false;       // the light part of the sky is the one below; its truth is rays too
+      bool turned = false;      // turned_surface; its truth is rays, so never `open`
     };
     enum Class : size_t { GROUND, WALL, CARDS, SKIN, PLAIN, CLASSES };
     constexpr std::array<const char*, CLASSES> CLASS_NAMES = {"ground", "by the wall", "under the cards", "skin", "without a memory"};
@@ -1979,7 +2011,11 @@ int main(int argc, char** argv) {
       const std::array<Float4, 4>& camera_rows = arm.from_eye ? FROM_EYE : LOOKING_DOWN;
       fill(positions_texture.Get(), (arm.from_eye ? placed_from_eye : placed).data(), 16);
       fill(last_positions_texture.Get(), (arm.comes ? came : (arm.from_eye ? placed_from_eye : placed)).data(), 16);
-      fill(sun_texture.Get(), (arm.from_eye ? day_from_eye : day).data(), 16);
+      fill(sun_texture.Get(), (arm.from_eye ? day_from_eye : (arm.below ? day_from_below : day)).data(), 16);
+      const auto& drawn = arm.turned ? turned_surface : (arm.cloth ? cloth_surface : kinds_of_surface);
+      fill(surface_texture.Get(), drawn.data(), 16);
+      fill(previous_surface_texture.Get(), drawn.data(), 16);
+      for (uint32_t light = 0; light < 29; ++light) lights[light][1] = (arm.cloth && (light & 1) != 0) ? -1.6f : 1.6f;
       for (auto& tile_list : tile_lists) {
         tile_list.resize(arm.torches);
         std::iota(tile_list.begin(), tile_list.end(), 0u);
@@ -2078,7 +2114,8 @@ int main(int argc, char** argv) {
           continue;
         }
         ++found->pixels[kind];
-        exact[kind] += (arm.open && kind < SKIN) ? open_sky : double{truth[0]};
+        const double through = arm.cloth ? double{truth[2]} : 0.0;
+        exact[kind] += (arm.open && kind < SKIN) ? ((1.0 - through) * open_sky) + (through * open_to(6)) : double{truth[0]};
         exact_rest[kind] += truth[1];
         found->noise[kind] += std::sqrt(std::max((squares / arm.frames) - ((sum / arm.frames) * (sum / arm.frames)), 0.0));
       }
@@ -2112,7 +2149,7 @@ int main(int argc, char** argv) {
     };
     ID3D12Resource* const open_floor = floor_scene.tlas.Get();
     ID3D12Resource* const shaded = shade_scene.tlas.Get();
-    enum ArmName : size_t { OPEN_FLOOR, WALLS, WALLS_3, WALLS_29, FAR_AWAY, COMES_AND_GOES, COMES_UP, LOW_CARDS, ARMS };
+    enum ArmName : size_t { OPEN_FLOOR, WALLS, WALLS_3, WALLS_29, FAR_AWAY, COMES_AND_GOES, COMES_UP, LOW_CARDS, CLOTH, CLOTH_COMES, CLOTH_TURNED, CLOTH_LOW_CARDS, CLOTH_LIT_BELOW, ARMS };
     const std::array<Arm, ARMS> arms = {{
         {.name = "an open floor, 29 torches, the learned scale", .torches = 29, .tlas = open_floor, .open = true, .learned = true},
         {.name = "a wall and cards, no torch", .torches = 0, .tlas = shaded},
@@ -2122,6 +2159,11 @@ int main(int argc, char** argv) {
         {.name = "8 frames without the sky, one with it", .torches = 0, .tlas = open_floor, .open = true, .every = 9, .frames = 128},
         {.name = "a body that comes toward the sky, no torch", .torches = 0, .tlas = open_floor, .open = true, .comes = true},
         {.name = "cards just over the floor, places from the eye, no torch", .torches = 0, .tlas = eye_scene.tlas.Get(), .from_eye = true},
+        {.name = "cloth, 29 torches on its two sides", .torches = 29, .tlas = open_floor, .open = true, .cloth = true},
+        {.name = "cloth that comes toward the sky, no torch", .torches = 0, .tlas = open_floor, .open = true, .comes = true, .cloth = true},
+        {.name = "cloth whose normal points away from the camera, no torch", .torches = 0, .tlas = open_floor, .cloth = true, .turned = true},
+        {.name = "cloth between low cards, places from the eye, no torch", .torches = 0, .tlas = eye_cloth_scene.tlas.Get(), .from_eye = true, .cloth = true},
+        {.name = "cloth with the light sky below, no torch", .torches = 0, .tlas = open_floor, .cloth = true, .below = true},
     }};
     std::array<Found, ARMS> right;
     bool part41 = true;
@@ -2157,21 +2199,27 @@ int main(int argc, char** argv) {
       const char* to = nullptr;
     };
     constexpr const char* JOINED = "RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf);";
-    constexpr std::array<Fault, 11> FAULTS = {{
+    constexpr std::array<Fault, 18> FAULTS = {{
         {"the sky joined twice", WALLS, 0, L"rt_di_initial.hlsli", JOINED,
          "RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf); RTXDI_CombineDIReservoirs(joined, sky_pick, 0.5f, sky_pick.targetPdf);"},
         {"its index the sun's", WALLS, 0, L"rt_di_initial.hlsli", "sky_alone.environmentLightParams.lightIndex = SKY_LIGHT;", "sky_alone.environmentLightParams.lightIndex = SUN_LIGHT;"},
         {"the last request always told to have had it", COMES_AND_GOES, NO_PASS},
         {"the exact ray without the reach", FAR_AWAY, 3, L"rt_di_shade.hlsl", "SURFACE_OCCLUDED(start, direction, sky_range)", "SURFACE_OCCLUDED(start, direction, 1.0e4f)"},
-        {"the memory's rays without the reach", FAR_AWAY, EVERY_PASS, BRIDGE, "light_sample.position = surface.sky_origin + light_sample.direction * sky_range;",
-         "light_sample.position = surface.sky_origin + light_sample.direction * 1.0e4f;"},
+        {"the memory's rays without the reach", FAR_AWAY, EVERY_PASS, BRIDGE, "light_sample.position = DiStartToward(surface, light_sample.direction, true) + light_sample.direction * sky_range;",
+         "light_sample.position = DiStartToward(surface, light_sample.direction, true) + light_sample.direction * 1.0e4f;"},
         {"the sky from as far off as the torches", LOW_CARDS, EVERY_PASS, L"rt_di_surface.hlsli", "step_off = PlacesFromEye() ? QuarterPixel(position.xyz) : (Planar(", "step_off = (Planar("},
         {"its history not counted as moved", COMES_UP, 1, BRIDGE, "light_sample.direction = EnvDirection(uv);", "light_sample.direction = EnvDirection(uv); light_sample.moved = false;"},
-        {"the receiver's cosine left out", WALLS, EVERY_PASS, BRIDGE, "SkyCalibration(surface.normal) * RAB_SurfaceEvaluateBrdfPdf(surface, direction);",
-         "SkyCalibration(surface.normal) * (1.f / 3.14159265f);"},
+        {"the receiver's cosine left out", WALLS, EVERY_PASS, BRIDGE, "* RAB_SurfaceEvaluateBrdfPdf(surface, direction);", "* (1.f / 3.14159265f);"},
         {"a wrong density in the target", WALLS, EVERY_PASS, BRIDGE, "/ light_sample.solid_angle_pdf;", "* 3.14159265f;"},
         {"the own ray without the receiver's scale", WALLS, 3, L"rt_di_shade.hlsl", "SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(normal)", "SkyLight(direction, KeptShade(), 0.f)"},
         {"the own ray about the depth's normal", WALLS, 3, L"rt_di_shade.hlsl", "? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position);", "? SurfaceNormal(int2(pixel), position) : SurfaceNormal(int2(pixel), position);"},
+        {"the torches' front whole on cloth", CLOTH, EVERY_PASS, L"rt_di_surface.hlsli", "0.f, LightSurfaceThrough(texel)", "0.f, 0.f"},
+        {"last frame's ray from behind cloth started in front", CLOTH_LIT_BELOW, 1, BRIDGE, "DiVisible(last_place ? DiStart(previous, light_sample)", "DiVisible(last_place ? previous.origin"},
+        {"the drawn sky ray from the front of cloth", CLOTH, 0, BRIDGE, "di_drawn_start = DiStartToward(surface, direction, true);", "di_drawn_start = surface.sky_origin;"},
+        {"the draw from behind cloth refused", CLOTH, 0, BRIDGE, "return behind || dot(", "return dot("},
+        {"the start by the light's side alone", CLOTH_TURNED, EVERY_PASS, BRIDGE, "if (side * dot(surface.normal, start - surface.position) >= 0.f) return start;", "if (side >= 0.f) return start;"},
+        {"the sky behind cloth from as far off as the torches", CLOTH_LOW_CARDS, EVERY_PASS, BRIDGE, "(sky ? distance(start, surface.position) : SurfaceOffset(surface.depth))", "SurfaceOffset(surface.depth)"},
+        {"cloth without a memory: the front's sky, whole", CLOTH, 3, L"rt_di_shade.hlsl", "< surface.transmittance) normal", "< 0.f) normal"},
     }};
     for (const Fault& fault : FAULTS) {
       std::array<Shader, 4> shaders = shipped;
@@ -2189,6 +2237,7 @@ int main(int argc, char** argv) {
       for (size_t kind = 0; kind < CLASSES; ++kind) {
         if (std::abs(now.mean[kind] - 1.0) > BAR + (3.0 * now.error[kind])) by += std::format(" mean, {};", CLASS_NAMES[kind]);
         if (now.noise[kind] > 1.2 * right[fault.arm].noise[kind]) by += std::format(" noise, {};", CLASS_NAMES[kind]);
+        if (kind < SKIN && std::abs(now.rest[kind] - 1.0) > BAR + (3.0 * now.rest_error[kind])) by += std::format(" the rest, {};", CLASS_NAMES[kind]);
       }
       part41 = part41 && !by.empty();
       std::printf("%s 41 mutant (%s; %s), caught by:%s%s\n", by.empty() ? "FAIL" : "PASS", fault.name, arm.name, by.empty() ? " nothing" : by.c_str(), say(now).c_str());
@@ -2244,6 +2293,87 @@ int main(int argc, char** argv) {
     }
     failures += part41 ? 0 : 1;
     scene_tlas = open_floor;
+
+    // 42. rt_lights over a flat picture, every second tile across cloth; first one torch that all reach, then 40, the first four under the picture.
+    {
+      constexpr uint32_t TORCH_SHEETS = 4096;  // rt_lights.hlsli PATH_TORCH_SHEETS
+      constexpr uint32_t MANY = 40;
+      constexpr uint32_t UNDER = 4;
+      std::vector<Float4> marks(size_t{WIDTH} * HEIGHT, {0.f, 1.f, 0.f, 2.f});
+      for (size_t pixel = 0; pixel < marks.size(); ++pixel) marks[pixel][3] += ((((pixel % WIDTH) / TILE) & 1) != 0) ? 64.f : 0.f;  // material_id.hlsli GUIDE_SHEET
+      const ComPtr<ID3D12Resource> guides = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      fill(guides.Get(), marks.data(), 16);
+      fill(positions_texture.Get(), positions.data(), 16);
+      CHECK(execute());
+      staging.clear();
+      struct Wrong {
+        std::array<uint32_t, 2> pixels = {};  // solids, cloth: not whose they must be
+        std::array<uint32_t, 2> lists = {};   // tiles
+      };
+      const auto judge = [&](const Shader& shader, uint32_t path_flags, Wrong* wrong) {
+        Pass pass;
+        if (!make_pass(shader, &pass)) return false;
+        std::map<std::string, Bound> bound = di_bound();
+        bound["guide_normals"] = {guides.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT};
+        bind_pass(&pass, bound);
+        bool ran = true;
+        for (const uint32_t torches : {1u, MANY}) {
+          for (uint32_t light = 0; light < torches; ++light) lights[light] = {1.6f + (0.01f * static_cast<float>(light)), (torches > 1 && light < UNDER) ? -2.f : 2.f, 0.9f, 60.f};
+          fill(mask_texture.Get(), zero_history.data(), 4);
+          fill(history_textures[1].Get(), std::vector<uint32_t>(zero_history.size(), 7u).data(), 4);
+          light_total = torches;
+          set_constants(&pass, 1, 0, RECONSTRUCTED);
+          set_uint(&pass, "Paths", "path_flags", path_flags);  // no PARITY: this trace writes the second history
+          ran = ran && execute() && dispatch(&pass);
+          light_total = LIGHTS;
+          staging.clear();
+          if (!ran) return false;
+          std::array<std::vector<uint32_t>, 2> words;
+          for (size_t which = 0; which < words.size(); ++which) {
+            const std::vector<uint8_t> bytes = read_texture(((which == 0) ? mask_texture : history_textures[1]).Get(), 4);
+            words[which].resize(bytes.size() / 4);
+            std::memcpy(words[which].data(), bytes.data(), bytes.size());
+          }
+          for (uint32_t tile = 0; tile < TILES_X * TILES_Y; ++tile) {
+            const size_t cloth = tile % TILES_X & 1u;
+            const bool as_cloth = cloth != 0 && (path_flags & TORCH_SHEETS) != 0;
+            if (torches == 1) {
+              for (uint32_t pixel = 0; pixel < TILE * TILE; ++pixel) {
+                const size_t at = (((size_t{tile} / TILES_X) * TILE + (pixel / TILE)) * WIDTH) + ((tile % TILES_X) * TILE) + (pixel % TILE);
+                // The memory's: its mask word and its history's 0. The game's: the torch, lit, in both.
+                const bool memory = words[0][at] == 0u && words[1][at] == 0u;
+                const bool game = (words[0][at] & 1u) != 0u && (words[1][at] & 1u) != 0u;
+                wrong->pixels[cloth] += (as_cloth ? memory : game) ? 0 : 1;
+              }
+            } else {
+              bool right = true;
+              for (uint32_t slot = 0; slot < 32; ++slot) {
+                const uint32_t word = words[0][(size_t{HEIGHT + ((tile / TILES_X) * 2) + (slot >> 4)} * WIDTH) + ((tile % TILES_X) * 4) + ((slot >> 2) & 3)];
+                right = right && ((word >> ((slot & 3) * 8)) & 0xFFu) == (as_cloth ? slot : slot + UNDER);
+              }
+              wrong->lists[cloth] += right ? 0 : 1;
+            }
+          }
+        }
+        return true;
+      };
+      const Shader memory_bits = {.file = L"rt_lights.cs_6_5.hlsl", .defines = {L"LIGHTS_DI"}};
+      Wrong now, without_flag, left_to_game, listed_last_there;
+      CHECK(judge(memory_bits, TORCH_SHEETS, &now));
+      CHECK(judge(memory_bits, 0, &without_flag));
+      CHECK(judge(with_mutant(memory_bits, L"rt_lights_pixel.hlsli", "PATH_LIGHT_MEMORY) != 0u || sheet ||", "PATH_LIGHT_MEMORY) != 0u ||"), TORCH_SHEETS, &left_to_game));
+      CHECK(judge(with_mutant(memory_bits, L"rt_lights_pixel.hlsli", "if (!planar || sheet ||", "if (!planar ||"), TORCH_SHEETS, &listed_last_there));
+      const auto none = [](const Wrong& wrong) { return wrong.pixels == std::array<uint32_t, 2>{} && wrong.lists == std::array<uint32_t, 2>{}; };
+      constexpr uint32_t CLOTH_TILES = TILES_X / 2 * TILES_Y;
+      const bool part42 = none(now) && none(without_flag) && left_to_game.pixels[0] == 0 && left_to_game.pixels[1] == CLOTH_TILES * TILE * TILE
+                          && listed_last_there.lists[0] == 0 && listed_last_there.lists[1] == CLOTH_TILES;
+      const auto told = [](const Wrong& wrong) { return std::format("pixels {} solid, {} cloth, lists {} and {}", wrong.pixels[0], wrong.pixels[1], wrong.lists[0], wrong.lists[1]); };
+      std::printf("%s 42 the torches' bits on cloth, wrong: %s; without the flag: %s (0 each)\n   mutant (cloth with one torch left to the game): %s (every cloth pixel)\n"
+                  "   mutant (the torches behind cloth listed last): %s (every cloth tile)\n",
+                  part42 ? "PASS" : "FAIL", told(now).c_str(), told(without_flag).c_str(), told(left_to_game).c_str(), told(listed_last_there).c_str());
+      failures += part42 ? 0 : 1;
+      fill(history_textures[1].Get(), zero_history.data(), 4);
+    }
     lights = {};
     colours = {};
     for (uint32_t light = 0; light < LIGHTS; ++light) {
@@ -2262,7 +2392,7 @@ int main(int argc, char** argv) {
     fill(sun_texture.Get(), sun.data(), 16);
     CHECK(execute());
     if (only == "41") {
-      std::printf(failures == 0 ? "ALL PASSED (parts 0 and 41 alone)\n" : "FAILED (parts 0 and 41 alone)\n");
+      std::printf(failures == 0 ? "ALL PASSED (parts 0, 41 and 42 alone)\n" : "FAILED (parts 0, 41 and 42 alone)\n");
       return failures == 0 ? 0 : 1;
     }
   }
@@ -3253,7 +3383,7 @@ int main(int argc, char** argv) {
     Weights last;
     Weights this_trace;
     CHECK(brighter(shipped[1], &last));
-    CHECK(brighter(with_mutant(shipped[1], BRIDGE, "DiLightOf(light_sample.light, light_sample.last)", "DiLightOf(light_sample.last ? OtherListed(light_sample.light, false) : light_sample.light, false)"), &this_trace));
+    CHECK(brighter(with_mutant(shipped[1], BRIDGE, "surface.position, DiLightOf(light_sample.light, light_sample.last)", "surface.position, DiLightOf(light_sample.last ? OtherListed(light_sample.light, false) : light_sample.light, false)"), &this_trace));
     const double error = 4.0 * std::sqrt(OWN_SHARE * (1.0 - OWN_SHARE) / PIXELS);
     const bool part19 = misread == 0 && misread_mutant > 0 && last.wrong == 0 && std::abs(last.second - OWN_SHARE) <= error && std::abs(last.mean - 1.0) <= 2e-4 + error
                         && this_trace.wrong > 0;
@@ -4403,7 +4533,9 @@ int main(int argc, char** argv) {
       uint32_t ignored = 0;
       CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "surface = DiMovedSurface(surface);  // the target", "{}"), 0.f, &ignored, nullptr, &weighed_last));
       CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "surface = DiMovedSurface(surface);  // the light's point", "{}"), 0.f, &ignored, nullptr, &placed_last));
-      CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "(last_place ? previous.origin : current.origin)", "previous.origin"), 0.f, &moved_blind, &torch_blind));
+      CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "return DiVisible(last_place ? DiStart(previous, light_sample) : DiStart(DiMovedSurface(previous), light_sample), light_sample.position, last_scene);",
+                                     "return DiVisible(previous.origin, light_sample.position, last_scene);"),
+                         0.f, &moved_blind, &torch_blind));
       bool part28 = moved_still == 0 && moved_still_low == 0 && moved_coming == 81 && moved_creeping == 81 && moved_by_length != 81;
       std::printf("%s 28 of 81 pixels %u and %u moved on a still body (must be 0), %u on one that comes toward the sun (81), %u on one that comes 3 mm, its starts 80 "
                   "degrees off the normal (81); mutant (the starts' length) %u (not 81)\n",
@@ -4634,7 +4766,7 @@ int main(int argc, char** argv) {
     CHECK(seen_by(bias_ray, DI_LAST_SCENE, &last));
     CHECK(seen_by(bias_ray, 0, &now));
     CHECK(seen_by(with_mutant(bias_ray, SURFACE, "query.TraceRayInline(scene_previous,", "query.TraceRayInline(scene,"), DI_LAST_SCENE, &wrong_scene));
-    CHECK(seen_by(with_mutant(bias_ray, BRIDGE, "(last_place ? previous.origin : current.origin)", "current.origin"), DI_LAST_SCENE, &wrong_surface));
+    CHECK(seen_by(with_mutant(bias_ray, BRIDGE, "DiVisible(last_place ? DiStart(previous, light_sample) : DiStart(DiMovedSurface(previous), light_sample),", "DiVisible(current.origin,"), DI_LAST_SCENE, &wrong_surface));
     // 29. The board over the last surface: solid (last_scene), or cloth, not opaque as the helper builds it.
     {
       std::array<std::array<float, 3>, 3> elsewhere = {{{100.f, -9.f, 0.f}, {101.f, -9.f, 0.f}, {100.f, -9.f, 1.f}}};

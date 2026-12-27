@@ -43,13 +43,20 @@
   // Without a light near the tile nothing below reads the normal, `planar` or the start: they are not made [NV: Donut-Samples d766a7697
   // examples/work_graphs/work_graph_broadcasting.hlsl:151-157, a tile no light reaches goes no further].
   const bool lights_near = (tile_near[0] | tile_near[1] | tile_near[2] | tile_near[3]) != 0u;
+#if defined(LIGHTS_DI)
+  // Cloth and sails that light goes through: their torches are the memory's however few they are, for the game's own light knows the front alone,
+  // whole [NV: RTXDI FullSample DI\GenerateInitialSamples.hlsl:52, a reservoir at every surface]. (The light surface is written after this pass.)
+  const bool sheet = surface && (path_flags & PATH_TORCH_SHEETS) != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET);
+#else
+  const bool sheet = false;
+#endif
   // A light out of reach keeps its bit: the game's own fall-off leaves the pixel dark. Every other light is asked by a ray,
   // whichever way the surface is turned, as the sun is (rt_sun_pixel.hlsli, 90bebfa1a): the game shades with its own
   // normal, so a bump, a blade of grass or skin takes light from behind the depth's plane, and what is thick blocks that
   // ray by itself [NV: RTXPT Rtxpt\Shaders\PathTracer\PathTracerNEE.hlsli ComputeVisibilityRay: a light before the shading
   // normal gets its ray from the face's front side, also where it stands behind the triangle].
   // `front`: the lights before the pixel's plane (at corners, cracks and edges all: the normal from the depth can be wrong),
-  // first in the tile's list.
+  // first in the tile's list. On a sheet all: it takes light from behind too [NV: dxvk-remix a437ee8 lighting.slangh:105-136, no front test there].
   float3 normal = 0.f;
   bool planar = false;
   float3 light_origin = 0.f;
@@ -72,7 +79,7 @@
         const float light_distance = length(to_light);
         if (!(light_distance < lights[light].w && light_distance > LIGHT_RAY_FLOOR)) continue;
         reached = WithBit(reached, light);
-        if (!planar || dot(to_light, normal) > 0.f) front = WithBit(front, light);
+        if (!planar || sheet || dot(to_light, normal) > 0.f) front = WithBit(front, light);
       }
     }
     TileReach(front, reached);
@@ -133,8 +140,8 @@
   // [OURS: exact: a pixel reaching at most LIGHT_RAYS_ALWAYS listed lights has a ray for each, so nothing is left to pick
   // or reuse; RTXDI samples such a pixel too (ATN 12-20, Q13). With the whole list every pixel is a DI pixel: a tile's list
   // does not hold all the torches that reach it.]
-  // With the sun in the memory too (PATH_LIGHT_MEMORY).
-  if (whole_list || (((path_flags & PATH_LIGHT_MEMORY) != 0u || countbits(reached_slots) > LIGHT_RAYS_ALWAYS) && DiShadedFrame())) {
+  // With the sun in the memory too (PATH_LIGHT_MEMORY), and a sheet.
+  if (whole_list || (((path_flags & PATH_LIGHT_MEMORY) != 0u || sheet || countbits(reached_slots) > LIGHT_RAYS_ALWAYS) && DiShadedFrame())) {
     light_mask[id.xy] = 0u;
     light_history[parity_written][id.xy] = DI_PIXEL_WORD;
 #if defined(TORCH_IRRADIANCE)

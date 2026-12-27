@@ -16,8 +16,8 @@
 // C-2 the light with the reuse is the light without it; also where the card has slid by half its cloth's width since the last frame, with the
 //   game's motion of it and without: there last frame's pixel was the solid half's, whose paths never went through.
 // C-3 the draws: the mean of cosine^2 / density in front and behind, each 2 pi / 3.
-// C-4 the share this frame and read back as the last one's: THIN_TRANSMITTANCE on cloth, 0 elsewhere; none while the direct light's memory or
-//   the game's own ambient brings the sky.
+// C-4 the share this frame and read back as the last one's: THIN_TRANSMITTANCE on cloth, 0 elsewhere; also while the direct light's memory brings
+//   the sky, from both sides (tw_rt_di 41); none while the game's own ambient does, but for last frame's surface, whose own bit alone counts.
 // C-5 without a sheet in the picture every stored number is that of the kernels without the share (and of another tree's, where one is given).
 // C-6 the exact picture (REF_SHEET_SEEN) against the same light, over the ground too; without its switch every sum is as it was. Its sun and
 //   its lamps, each on the side seen and behind the card, at every pixel: that side's share of the light that the picture without the switch has
@@ -62,7 +62,7 @@ class SheetTest : protected ShineTest {
     StencilBytes();
     for (const Fault& fault : {Fault{}, COIN_TURNED, FRONT_WHOLE, NEVER_THROUGH}) DrawsBothSides(fault, true);
     DrawsBothSides({}, false);
-    for (const Fault& fault : {Fault{}, NOT_KEPT, WITH_THE_MEMORY, WITH_THE_GAMES_AMBIENT}) KnowsItsShare(fault);
+    for (const Fault& fault : {Fault{}, NOT_KEPT, WITH_THE_MEMORY, WITH_THE_GAMES_AMBIENT, LAST_SHARE_BY_THIS_SKY}) KnowsItsShare(fault);
     const auto cloth = [](size_t tile, size_t kind) { return tile == CLOTH_TILE && kind == MATTE; };
     for (const View view : {View::BELOW, View::ABOVE}) {
       const Setup game = {.view = view, .ground = 1., .paths_sky = false};
@@ -186,9 +186,10 @@ class SheetTest : protected ShineTest {
   inline static const Fault SHINYS_SKY_OF_THE_FRONT = {"FAULT_SHINY_SHEET_SKY_OF_THE_FRONT", {{BRIDGE, "KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal) : 0.f;", "KeptShade(), 0.f) * SkyCalibration(surface.normal) : 0.f;"}}};
   inline static const Fault KEPT_SKY_OF_THE_FRONT = {"FAULT_SHEET_KEPT_SKY_OF_THE_FRONT", {{BRIDGE, "FirstRange(), SkyCalibration(leaving_normal), leaving_normal", "FirstRange(), SkyCalibration(from.normal), leaving_normal"}}};
   inline static const Fault NOT_KEPT = {"FAULT_SHEET_NOT_KEPT", {{"rt_pt_final.hlsl", "| ((surface.transmittance > 0.f) ? PT_SHEET : 0u)", ""}}};
-  inline static const Fault WITH_THE_MEMORY = {"FAULT_SHEET_WITH_THE_MEMORYS_SKY", {{BRIDGE, "(sheet && PT_FIRST_SKY)", "(sheet && PT_AMBIENT_SKY)"}}};
+  inline static const Fault WITH_THE_MEMORY = {"FAULT_SHEET_WITHOUT_THE_MEMORYS_SKY", {{BRIDGE, "(previous || PT_AMBIENT_SKY)", "(previous || PT_FIRST_SKY)"}}};
+  inline static const Fault LAST_SHARE_BY_THIS_SKY = {"FAULT_SHEET_LAST_SHARE_BY_THIS_SKY", {{BRIDGE, "(previous || PT_AMBIENT_SKY)", "PT_AMBIENT_SKY"}}};
   // Before: the share beside the game's own ambient too.
-  inline static const Fault WITH_THE_GAMES_AMBIENT = {"FAULT_SHEET_WITH_THE_GAMES_AMBIENT", {{BRIDGE, "(sheet && PT_FIRST_SKY)", "(sheet && (g_Const.flags & PT_SKY_DIRECT) == 0u)"}}};
+  inline static const Fault WITH_THE_GAMES_AMBIENT = {"FAULT_SHEET_WITH_THE_GAMES_AMBIENT", {{BRIDGE, "(sheet && (previous || PT_AMBIENT_SKY))", "sheet"}}};
   inline static const Fault EXACT_WITH_THE_GAMES_AMBIENT = {"FAULT_REF_SHEET_WITH_THE_GAMES_AMBIENT", {{"rt_reference.cs_6_5.hlsl", "(!furnace && (path_flags & PATH_AMBIENT) != 0u) ? ref_seen_share", "!furnace ? ref_seen_share"}}};
   inline static const Fault EXACT_WITHOUT_ITS_SHARE = {"FAULT_REF_SHEET_WITHOUT_ITS_SHARE", {{"rt_reference.cs_6_5.hlsl", "(!furnace && (path_flags & PATH_AMBIENT) != 0u) ? ref_seen_share", "(!furnace && (path_flags & PATH_AMBIENT) == 0u) ? ref_seen_share"}}};
   inline static const Fault EXACT_STARTS_IN_FRONT = {"FAULT_REF_SHEET_STARTS_IN_FRONT", {{"rt_reference.cs_6_5.hlsl", "through ? origin_behind : origin", "origin"}}};
@@ -449,26 +450,26 @@ class SheetTest : protected ShineTest {
     SetFrame({}, &chain);
     if (!chain.Frame(CameraOf(View::BELOW, 0)) || !chain.Paths(CameraOf(View::BELOW, 0))) return Check(false, title + ": the passes");
     const std::vector<size_t> tile_of = TilesOf(picture.Positions());
-    std::array<Seen, 4> seen = {Surfaces(&picture, chain, false, true), Surfaces(&picture, chain, true, true)};
-    for (const auto& [which, sky] : {std::pair{size_t{2}, twattila::dlaa_helper::PT_SKY_DIRECT}, std::pair{size_t{3}, 0u}}) {
+    std::array<Seen, 5> seen = {Surfaces(&picture, chain, false, true), Surfaces(&picture, chain, true, true)};
+    for (const auto& [which, sky] : {std::pair{size_t{2}, twattila::dlaa_helper::PT_SKY_DIRECT}, std::pair{size_t{3}, 0u}, std::pair{size_t{4}, twattila::dlaa_helper::PT_HISTORY}}) {
       PtConstants others_sky = chain.Constants();
       others_sky.flags = twattila::dlaa_helper::PT_LOBES | sky;
       if (!picture.Run("", {"PICTURE_SURFACE"}, others_sky, chain.Now(), chain.Before())) return Check(false, title + ": without the paths' sky");
       seen[which].rows = picture.Rows(size_t{PICTURE_PIXELS} * 6);
     }
     std::array<size_t, 2> pixels = {};  // cloth's, the others'
-    std::array<size_t, 4> off = {};
+    std::array<size_t, 5> off = {};
     for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
       if (tile_of[pixel] == NO_TILE) continue;
       const bool cloth = IsCloth(tile_of[pixel]);
       ++pixels[cloth ? 0 : 1];
-      for (size_t which = 0; which < seen.size(); ++which) off[which] += (seen[which].Transmittance(pixel) == ((cloth && which < 2) ? static_cast<float>(through_share_) : 0.f)) ? 0 : 1;
+      for (size_t which = 0; which < seen.size(); ++which) off[which] += (seen[which].Transmittance(pixel) == ((cloth && which != 3) ? static_cast<float>(through_share_) : 0.f)) ? 0 : 1;
     }
-    const std::string text = std::format("{}: wrong on {} pixels of this frame, {} read back as the last one's, {} with the memory's sky, {} with the game's own ambient, of {} of cloth and {} others", title, off[0], off[1], off[2], off[3], pixels[0], pixels[1]);
+    const std::string text = std::format("{}: wrong on {} pixels of this frame, {} read back as the last one's, {} with the memory's sky, {} with the game's own ambient, {} of the last one's then, of {} of cloth and {} others", title, off[0], off[1], off[2], off[3], off[4], pixels[0], pixels[1]);
     if (fault.name.empty()) {
-      Check(pixels[0] >= 6000 && pixels[1] >= 6000 && off == std::array<size_t, 4>{}, text);
+      Check(pixels[0] >= 6000 && pixels[1] >= 6000 && off == std::array<size_t, 5>{}, text);
     } else {
-      const size_t seen_in = (fault.name == NOT_KEPT.name) ? 1 : ((fault.name == WITH_THE_MEMORY.name) ? 2 : 3);
+      const size_t seen_in = (fault.name == NOT_KEPT.name) ? 1 : ((fault.name == WITH_THE_MEMORY.name) ? 2 : ((fault.name == LAST_SHARE_BY_THIS_SKY.name) ? 4 : 3));
       Check(off[seen_in] == pixels[0], text);
     }
   }
@@ -677,7 +678,7 @@ class SheetTest : protected ShineTest {
 
   // C-7: cloth's mark (0x70) with any of the game's lowest two bits and with or without its decal bit. The ships' inside, 255, has every bit.
   void StencilBytes() const {
-    for (const Fault& fault : {Fault{}, Fault{"FAULT_SHEET_OF_THREE_BITS", {{"material_id.hlsli", "(stencil & 0x7Cu) == 0x70u", "(stencil & 0x70u) == 0x70u"}}}}) {
+    for (const Fault& fault : {Fault{}, Fault{"FAULT_SHEET_OF_THREE_BITS", {{"material_id.hlsli", "(stencil & 0x7Fu) == 0x71u", "(stencil & 0x70u) == 0x70u"}}}}) {
       Picture picture(gpu_, repository_, include_);
       picture.changed_units = true;
       if (!Hang(&picture, {.fault = fault}) || !picture.Run("", {"PICTURE_STENCIL"}, MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = 1}), CameraOf(View::BELOW, 0), CameraOf(View::BELOW, 0))) {
@@ -687,11 +688,11 @@ class SheetTest : protected ShineTest {
       size_t off = 0;
       size_t sheets = 0;
       for (uint32_t byte = 0; byte < 256; ++byte) {
-        const bool right = (byte >= 0x70 && byte <= 0x73) || (byte >= 0xF0 && byte <= 0xF3);
+        const bool right = byte == 0x71 || byte == 0xF1;
         sheets += (rows[byte][0] != 0.f) ? 1 : 0;
         off += ((rows[byte][0] != 0.f) == right) ? 0 : 1;
       }
-      Check(fault.name.empty() ? off == 0 : off == 24, std::format("{}C-7 {} of the 256 stencil bytes are a sheet's, {} wrong", fault.name.empty() ? "" : fault.name + ": ", sheets, off));
+      Check(fault.name.empty() ? off == 0 : off == 30, std::format("{}C-7 {} of the 256 stencil bytes are a sheet's, {} wrong", fault.name.empty() ? "" : fault.name + ": ", sheets, off));
     }
   }
 

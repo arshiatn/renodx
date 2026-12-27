@@ -21,7 +21,12 @@ float MaterialId(uint stencil) {
 }
 
 // Whether light goes through the drawn cloth or sail (material_id.hpp MARK_SHEET). Not the 255 of the ships' inside (above), which has every bit.
-bool MaterialIsSheet(uint stencil) { return (stencil & 0x7Cu) == 0x70u; }
+// Only what the game's slm model lights (stencil & 3 = 1): the skin model's light has its own share from behind already. One rule for all who
+// ask, the guides (GUIDE_SHEET) and the light surface (LIGHT_SURFACE_SHEET), or a cloth would share one light and not the other.
+bool MaterialIsSheet(uint stencil) { return (stencil & 0x7Fu) == 0x71u; }
+
+// Beside the light model in the light surface's w (rt_light_surface.cs_5_0.hlsl): MaterialIsSheet.
+static const uint LIGHT_SURFACE_SHEET = 0x100u;
 
 // The guides' normals carry one of these in their fourth channel beside NRD's id. A surface turned from the sun gets a sun ray where the
 // game's own formula lights it all the same [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:491 `Luminance( Ldirect ) != 0`].

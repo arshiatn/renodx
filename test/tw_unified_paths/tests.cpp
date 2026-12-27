@@ -2001,6 +2001,26 @@ static bool ShineInPaths(Scene* scene) {
   sliders.light_bounce = 0.f;
   EXPECT(!frame({.pass = false}).fog_room);
   EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) == 0u);
+  // Path-Traced Torch Light without paths: its memory asks for the cloth too, and the trace for the guides that hold the mark, also where
+  // every pixel picks from the whole list of torches: the helper falls back to the tiles' lists when that has no room.
+  sliders.torch_di = 1.f;
+  sliders.torch_light = 1.f;  // Game's Look: a real torch is picked from the whole list
+  sliders.coloured_shadows = 0.f;  // asks for the guides too
+  sliders.light_count = 0.f;
+  frame({.pass = false});
+  EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) != 0u);
+  EXPECT(core::internal::TraceTakesGuides(scene->settings, false, true));
+  sliders.light_count = 3.f;
+  frame({.pass = false});
+  EXPECT(core::internal::ListedWhole(scene->settings) && core::internal::TraceTakesGuides(scene->settings, false, true));
+  sliders.torch_di = 0.f;
+  frame({.pass = false});
+  EXPECT(!core::internal::TraceTakesGuides(scene->settings, false, true));
+  sliders.torch_di = 1.f;
+  sliders.light_count = core::Sliders{}.light_count;
+  sliders.torch_light = core::Sliders{}.torch_light;
+  sliders.coloured_shadows = core::Sliders{}.coloured_shadows;
+  sliders.torch_di = 0.f;
   sliders.light_bounce = 2.f;
   frame({.pass = false});
   sliders.reflections = 1.f;

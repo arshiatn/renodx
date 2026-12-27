@@ -91,12 +91,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     fade_pixel = id.xy;  // the block's [NV: dxvk-remix a437ee8 rtxdi_compute_gradients.comp.slang:43, :59 with noise.slangh:210-215]
     float2 other = 0.f;
     if (light_sample.light != RTXDI_InvalidLightIndex
-        && DiVisible(surface.origin, light_sample.position, !picked_last && (di_flags & DI_LAST_SCENE) != 0u)) {
+        && DiVisible(DiStart(surface, light_sample), light_sample.position, !picked_last && (di_flags & DI_LAST_SCENE) != 0u)) {
       float3 matte, shine;
       DiPairLight(surface.texel, surface.position, light_sample.light, !picked_last, light_sample.position,
                   // The share that the smoke and the fog leave, as rt_di_shade.hlsl has it, by the picked light's own random number: what stands still
                   // is the same light again [NV: ComputeGradients.hlsl:153-155 through ShadingHelpers.hlsli:91-102, the final ray's half clear share].
-                  RTXDI_GetDIReservoirInvPdf(reservoir) * TorchSmokeLeft(surface.origin, light_sample.position, uint4(uint2(picked), picked_last ? frame - 1u : frame, DIM_SMOKE_TORCH))
+                  RTXDI_GetDIReservoirInvPdf(reservoir) * TorchSmokeLeft(DiStart(surface, light_sample), light_sample.position, uint4(uint2(picked), picked_last ? frame - 1u : frame, DIM_SMOKE_TORCH))
                       * TorchFogLeft(DiLightOf(light_sample.light, !picked_last).real, light_sample.position, surface.position),
                   (picked_last && any(di_last_eye != 0.f)) ? di_last_eye : eye, matte, shine, other);
     }
