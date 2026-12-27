@@ -22,7 +22,8 @@
 //    7  forty torches, 32 marched: those draw byte for byte as at the step 32, the other eight have the short shadow; the step 32's list
 //       and bits the same (the bits do not depend on the writers' order: sss_bend.cs_5_0.hlsl). Fault I: every torch marches.
 //    8  the range 20 m: a torch at 25 m draws as without the march, one at 15 m does not. Fault J: the range left out.
-//    9  skin turned from the torch draws as without the march. Fault K: its side left out.
+//    9  skin turned from the torch, its wrap light whole (at half of it such skin has no light), draws as without the march. Fault K: its
+//       side left out.
 //    10 a torch .15 m high 3 cm before a crate: the ground before it within 1.6 m has no dark pixel. Fault L: the march past the torch.
 //    11 a frame in which nothing was marched (no torch the frame before; the sun's draw missing): every torch has its short shadow.
 //       Control: the list not bound.
@@ -540,10 +541,12 @@ static void MakeBench(const std::string& folder) {
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&staging, nullptr, bench.staging.GetAddressOf())));
 }
 
-// `facing`: the surface's cosine to the torch at every pixel; NOISE: the G-buffer noise instead.
+// `facing`: the surface's cosine to the torch at every pixel; NOISE: the G-buffer noise instead. `channel_3`: skin's y is the share of
+// its wrap light, all the light it has turned from the torch.
 constexpr float NOISE = 2.f;
 
-static std::vector<Row> Draw(const std::string& shader, const Frame& frame, const Torch& torch, const Bound* bound, const Rect& rect, float facing = 1.f) {
+static std::vector<Row> Draw(const std::string& shader, const Frame& frame, const Torch& torch, const Bound* bound, const Rect& rect, float facing = 1.f,
+                             const Texture& channel_3 = bench.grey) {
   REQUIRE(bench.shaders.contains(shader));
   context->ClearState();
   if (facing != NOISE) {
@@ -579,7 +582,7 @@ static std::vector<Row> Draw(const std::string& shader, const Frame& frame, cons
   context->PSSetShader(bench.shaders[shader].Get(), nullptr, 0);
   const bool noise = facing == NOISE;
   const std::array<ID3D11ShaderResourceView*, 5> views = {(noise ? bench.noise[0] : bench.normals).srv.Get(), (noise ? bench.noise[1] : bench.grey).srv.Get(),
-                                                          (noise ? bench.noise[2] : bench.grey).srv.Get(), frame.target_depth.srv.Get(), bench.white.srv.Get()};
+                                                          (noise ? bench.noise[2] : channel_3).srv.Get(), frame.target_depth.srv.Get(), bench.white.srv.Get()};
   const std::array<ID3D11SamplerState*, 5> samplers = {bench.point.Get(), bench.point.Get(), bench.point.Get(), bench.point.Get(), bench.point.Get()};
   const std::array<ID3D11Buffer*, 3> constants = {frame.camera.Get(), bench.lighting.Get(), frame.viewport.Get()};
   context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
@@ -1229,12 +1232,13 @@ static void TestRest() {
     const Frame frame = MakeFrame({.distance = 10., .pitch = 30., .crates = {MAN}});
     const Rect rect = frame.Middle(3.);
     const Torch torch = Around(frame, 0., 1.5, 2.);
+    const auto draw = [&](const std::string& shader, const Bound& bound) { return Draw(shader, frame, torch, &bound, rect, -.2f, bench.white); };
     for (const std::string& shader : {std::string("1"), std::string("3"), std::string("5"), std::string("7")}) {
-      const auto open = Draw("own_" + shader, frame, torch, &none, rect, -.2f);
-      const size_t apart = Apart(open, Draw("own_" + shader, frame, torch, &every, rect, -.2f));
+      const auto open = draw("own_" + shader, none);
+      const size_t apart = Apart(open, draw("own_" + shader, every));
       Judge(apart == 0 && Lit(open) > 10000, Text("skin shader %s: %zu pixels changed (%zu lit)", shader.c_str(), apart, Lit(open)));
     }
-    const size_t fault = Apart(Draw("K_1", frame, torch, &none, rect, -.2f), Draw("K_1", frame, torch, &every, rect, -.2f));
+    const size_t fault = Apart(draw("K_1", none), draw("K_1", every));
     Judge(fault > 0, Text("fault K (its side left out) breaks it: %zu pixels", fault));
   }
   std::printf("10. A torch before a crate\n");
