@@ -28814,13 +28814,13 @@ class RtScene12 {
              && SUCCEEDED(device->CreateCommandList(0, DESC.Type, halves[0].allocator.Get(), nullptr, IID_PPV_ARGS(list.GetAddressOf()))) && SUCCEEDED(list->Close());
     }
 
-    // False: the copies up to `value` did not finish. What they read and write goes next, so copies that still run end the
-    // process here (main.cpp's unproven_gpu_completion): the masks' uploads go before the destructor.
+    // The copies up to `value` waited for. What they read and write goes next, so copies that still run after that end the
+    // process here (main.cpp's unproven_gpu_completion): the masks' uploads go before the destructor. False: they still run and
+    // no end is set.
     bool Finished(uint64_t value) {
       const LoadTimer timer = {.sum = &(*waits)[LOADING_GPU]};
-      if (WaitForGpu(fence.Get(), event.get(), value, FENCE_TIMEOUT)) return true;
       WaitForGpuBeforeRelease(fence.Get(), event.get(), value, FENCE_TIMEOUT, "the player's inputs");
-      return false;
+      return !fence || fence->GetCompletedValue() >= value;
     }
 
     // `part`'s rows on their way into `to`. Its bytes stay where they are until the next Send.
@@ -28962,8 +28962,9 @@ class RtScene12 {
           *why = std::format("{}: its {} has no room in video memory", path.filename().string(), job.name);
           return false;
         }
-        for (const StagedPart& part : parts) sent = sent && uploads.Add(part, job.staged.buffer.Get());
-        request.inputs.emplace_back(job.target, std::move(job.staged));
+        // The scene's own first: a throw below (no memory, no thread) would free it here, before ~RowUploads has waited for its copies.
+        ID3D12Resource* const kept = request.inputs.emplace_back(job.target, std::move(job.staged)).second.buffer.Get();
+        for (const StagedPart& part : parts) sent = sent && uploads.Add(part, kept);
       }
       // Its last rows too, before its file goes.
       if (!sent || !uploads.Send()) {
