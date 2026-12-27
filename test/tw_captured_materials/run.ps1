@@ -62,7 +62,7 @@ if ($Step -eq 'build') {
   $parts = @{}  # by the header that changes
   foreach ($fault in @(@{ Name = '' }) + $Faults) {
     $exe = 'captured_materials.exe'
-    $own, $object = @('/O2'), @()
+    $own = @('/O2')
     if ($fault.Name) {
       $file = if ($fault.File) { $fault.File } else { 'rt_core.hpp' }
       $header = [IO.File]::ReadAllText((Join-Path $twattila $file)).Replace("`r`n", "`n")
@@ -78,11 +78,10 @@ if ($Step -eq 'build') {
       if (-not $parts.ContainsKey($table)) {
         $parts[$table] = @(New-PrecompiledPart $root "src\games\twattila\$(if ($table) { 'rt_material_table.hpp' } else { $file })" "$out\part_$(if ($table) { 'table' } else { 'core' })" ($flags + '/Od') $first $(if ($table) { 'rt_material_inputs.hpp' }))
       }
-      $words, $object = $parts[$table][0..2], @($parts[$table][3])  # the object behind /link: /Fo with a name takes one input alone
-      $own = @('/Od') + $words + (Get-OverlayWords (Join-Path $twattila $file) $changed)
+      $own = @('/Od') + $parts[$table] + (Get-OverlayWords (Join-Path $twattila $file) $changed)
     }
     $ErrorActionPreference = 'Continue'
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @own "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link @object /OPT:REF /OPT:ICF "$root\external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @own "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link /OPT:REF /OPT:ICF "$root\external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
     if ($LASTEXITCODE -ne 0) { throw "compile failed: $exe" }
     $ErrorActionPreference = 'Stop'
   }
