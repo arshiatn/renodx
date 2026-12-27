@@ -1214,9 +1214,10 @@ static void TestLists(const std::string& folder) {
     const size_t differ = Apart(reached ? short_shadow : no_shadow, Draw("own_0", frame, *unlisted, &ranged, rect));
     Judge(ranged.list.back() == asked && differ == 0, Text("%.0f m: the last row %g %g; a torch 45 m away %zu pixels apart from %s", range, ranged.list.back()[2], ranged.list.back()[3], differ,
                                                            reached ? "its own march" : "no march"));
-    const Bound empty = LightFrame(frame, torches, {.sun = false, .range = range});
+    // Another range: the marched frame's row is still bound where this one's is not written.
+    const Bound empty = LightFrame(frame, torches, {.sun = false, .range = range + 10.f});
     REQUIRE(!empty.list.empty());
-    Judge(empty.list.back() == asked, Text("nothing marched: the last row %g %g", empty.list.back()[2], empty.list.back()[3]));
+    Judge(empty.list.back() == Row{0.f, 0.f, range + 10.f, 1.f}, Text("nothing marched: the last row %g %g", empty.list.back()[2], empty.list.back()[3]));
   }
   auto& metres_per_unit = twattila::dlaa_bridge::bridge.metres_per_unit;
   const float before_metres = metres_per_unit;
