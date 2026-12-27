@@ -2464,9 +2464,9 @@ void RequestTests() {
     return ViewOf(cube.Get());
   };
   const auto sky = cube_of(SIDE, MIPS, initial.data());
-  const auto large_sky = cube_of(1024, 1, nullptr);
-  const auto make_slices = [&] {
-    const D3D11_TEXTURE2D_DESC desc = {.Width = bridge_ns::RT_ENVIRONMENT_SIZE, .Height = bridge_ns::RT_ENVIRONMENT_SIZE, .MipLevels = 1, .ArraySize = 6,
+  const auto large_sky = cube_of(2048, 1, nullptr);
+  const auto make_slices = [&](UINT room = bridge_ns::RT_ENVIRONMENT_SIZE) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = room, .Height = room, .MipLevels = 1, .ArraySize = 6,
                                        .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
                                        .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
     bridge.rt_environment = {};
@@ -2546,7 +2546,58 @@ void RequestTests() {
   Bar(refused.whole && !refused.taken && split(after) && made_again.whole && !made_again.own && made_again.taken,
       std::format("B13 refused: {} | the next frame: {} | the helper takes it again: {}", refused.text, after.text, made_again.text));
   const Asked large = ask_whole(true, large_sky.Get());
-  Bar(split(large) && large.lobe, "B13 a cube of 1024: " + large.text);
+  Bar(split(large) && large.lobe, "B13 a cube of 2048: " + large.text);
+  {
+    // The campaign map's: 1024 a side, RGBA16F, its light above 1. Red, green and blue are a texel's column, row and face. (P39 shows that
+    // this judge sees a smaller texture; that the product refuses the cube there: tw_unified_paths fault 235.)
+    constexpr UINT MAP_SIDE = 1024;
+    const auto map_texel = [](size_t at, UINT face) {
+      return Half4{static_cast<uint16_t>(0x3C00 + (at % MAP_SIDE)), static_cast<uint16_t>(0x3C00 + (at / MAP_SIDE)), static_cast<uint16_t>(0x3C00 + face), 0};
+    };
+    std::array<std::vector<Half4>, 6> map_texels;
+    std::array<D3D11_SUBRESOURCE_DATA, 6> map_initial;
+    for (UINT face = 0; face < 6; ++face) {
+      map_texels[face].resize(size_t{MAP_SIDE} * MAP_SIDE);
+      for (size_t at = 0; at < map_texels[face].size(); ++at) map_texels[face][at] = map_texel(at, face);
+      map_initial[face] = {.pSysMem = map_texels[face].data(), .SysMemPitch = MAP_SIDE * sizeof(Half4)};
+    }
+    const D3D11_TEXTURE2D_DESC desc = {.Width = MAP_SIDE, .Height = MAP_SIDE, .MipLevels = 1, .ArraySize = 6, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                       .MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE};
+    ComPtr<ID3D11Texture2D> map_cube;
+    Must(device->CreateTexture2D(&desc, map_initial.data(), map_cube.GetAddressOf()), "the campaign map's cube");
+    const auto map_sky = ViewOf(map_cube.Get());
+    const auto judge_map = [&](UINT room) {
+      make_slices(room);
+      const Asked asked = ask_whole(true, map_sky.Get());
+      size_t wrong = 0;
+      for (UINT face = 0; face < 6; ++face) {
+        const auto slice = Read<Half4>(bridge.rt_environment.uav.Get(), face);
+        for (size_t at = 0; at < map_texels[face].size(); ++at) {
+          wrong += ((at / MAP_SIDE) >= room || (at % MAP_SIDE) >= room || slice[((at / MAP_SIDE) * room) + (at % MAP_SIDE)] != map_texels[face][at]) ? 1 : 0;
+        }
+      }
+      return std::pair{asked.whole && !asked.own && asked.taken && asked.size == MAP_SIDE && asked.count != 0 && wrong == 0,
+                       std::format("{}; {} texels of the six slices are not the cube's", asked.text, wrong)};
+    };
+    const auto [map_right, map_text] = judge_map(bridge_ns::RT_ENVIRONMENT_SIZE);
+    Bar(map_right, "B13 a cube of 1024, the campaign map's: " + map_text);
+    const auto [small_right, small_text] = judge_map(512);
+    Bar(!small_right, "B13 planted fault P39 a room of 512, must be red: " + small_text);
+    std::string half_source(copy_text.begin(), copy_text.end());
+    const std::string whole_side = "any(id.xy >= side)";
+    if (const size_t found = half_source.find(whole_side); found == std::string::npos) {
+      Bar(false, "B13 P40's text is not there");
+    } else {
+      half_source.replace(found, whole_side.size(), "any(id.xy >= side / 2u)");
+      const auto half_side = Compile(half_source, "cs_5_0", copy_path.string().c_str());
+      const auto kept_copy = std::exchange(runtime.objects.environment_copy_shader, ComputeShader(half_side->GetBufferPointer(), half_side->GetBufferSize()));
+      const auto [half_right, half_text] = judge_map(bridge_ns::RT_ENVIRONMENT_SIZE);
+      Bar(!half_right, "B13 planted fault P40 half of its side copied, must be red: " + half_text);
+      runtime.objects.environment_copy_shader = kept_copy;
+    }
+    make_slices();
+  }
   const Asked dry = ask_whole(true, sky.Get(), false);
   Bar(dry.whole && !dry.own && dry.taken && !dry.lobe, std::format("B13 no depth of the water: {}, its lobe {}", dry.text, dry.lobe ? "asked" : "not asked"));
   const Asked off = ask_whole(false, sky.Get());

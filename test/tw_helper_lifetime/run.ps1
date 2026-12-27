@@ -26,7 +26,8 @@ param(
   # R-2383: a folder with a helper built with CONTROL_SKY_MAP: `--real sky` there must FAIL with each of its six planted faults
   # (RENODX_TW_CONTROL_SKY_MAP, rt_d3d12.hpp SkyFault), after this one's pass.
   [string]$ControlSkyHelper = '',
-  # With -RealHelper: only the sky's map (`--real sky`) and its faults.
+  # With -RealHelper: only the sky's map (`--real sky`) and its faults. Also one of the test's own (with -ControlSkyHelper, on this one's
+  # helper): half of the sky cube's side asked for (RENODX_TW_TEST_HALF_SKY, WIRING).
   [switch]$SkyMap,
   # The runs hold a shared ticket of tools/tw's GPU lock. -NoLock: the caller already holds it. -BuildOnly / -RunOnly: one
   # half (a build slot is not held while the run waits for its ticket).
@@ -105,6 +106,13 @@ try {
         if (-not @($output | Where-Object { $_.StartsWith($line) }).Count) { throw "CONTROL_SKY_MAP ${planted}: NOT PROVEN, the regression failed before its own check ('$line' missing)" }
         "CONTROL_SKY_MAP ${planted}: the sky map regression failed on its own check, as it must"
       }
+      $env:RENODX_TW_TEST_HALF_SKY = 1
+      $output = @(Invoke-LifetimeTest $realRoot @('--real', 'sky') 8)
+      $code = $LASTEXITCODE
+      $env:RENODX_TW_TEST_HALF_SKY = $null
+      $output
+      if ($code -eq 0 -or -not @($output | Where-Object { $_.StartsWith("FAIL: the open floor has this frame's sky") }).Count) { throw 'Half of the sky cube''s side asked: not caught by its own line' }
+      "Half of the sky cube's side asked: the sky map regression failed on its own check, as it must"
     }
     if ($SkyMap) { exit 0 }  # the last fault ended its program with an error, as it must
     $counts = @('--real', $Cold, $Warm) + @($Remakes | Where-Object { $_ -gt 0 })

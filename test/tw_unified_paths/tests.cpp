@@ -2079,13 +2079,14 @@ static bool SkyLight(Scene* scene) {
     bridge.rt_environment = {.texture = faces(bridge_api::RT_ENVIRONMENT_SIZE, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)};
     return bridge.rt_environment.texture && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav));
   };
-  // The sun draw's cubes: a battle's; the campaign map's format at a side there is room for, so that the map's own draws alone keep it out;
-  // one of 8 bits a colour; the map's at its own side; none.
+  // The sun draw's cubes: a battle's; the campaign map's, which the whole reflections take and the map's own draws alone keep out of Sky
+  // Light; one of 8 bits a colour; one larger than the room; none.
+  constexpr UINT MAP_SIDE = 1024;
   enum Cube : uint8_t { BATTLE, CAMPAIGN, EIGHT_BITS, LARGE, NO_CUBE };
   std::array<ComPtr<ID3D11ShaderResourceView>, NO_CUBE + 1> cubes;
   EXPECT(new_slices());
-  for (const auto [cube, side, format] : {std::tuple{BATTLE, SIDE, DXGI_FORMAT_R11G11B10_FLOAT}, std::tuple{CAMPAIGN, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT},
-                                          std::tuple{EIGHT_BITS, SIDE, DXGI_FORMAT_BC1_UNORM_SRGB}, std::tuple{LARGE, 1024u, DXGI_FORMAT_R16G16B16A16_FLOAT}}) {
+  for (const auto [cube, side, format] : {std::tuple{BATTLE, SIDE, DXGI_FORMAT_R11G11B10_FLOAT}, std::tuple{CAMPAIGN, MAP_SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT},
+                                          std::tuple{EIGHT_BITS, SIDE, DXGI_FORMAT_BC1_UNORM_SRGB}, std::tuple{LARGE, 2048u, DXGI_FORMAT_R11G11B10_FLOAT}}) {
     const ComPtr<ID3D11Texture2D> texture = faces(side, format, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
     EXPECT(texture && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &cubes[cube])));
   }
@@ -2165,6 +2166,12 @@ static bool SkyLight(Scene* scene) {
         EXPECT(games_look(frame(no_light), true));
         EXPECT(nvidias(frame(BATTLE)));
       }
+      // The map's cube goes to the whole reflections alone, at its own side; without them nobody copies it.
+      frame(CAMPAIGN);
+      const FrameOut on_map = frame(CAMPAIGN);
+      EXPECT(games_look(on_map, true) && on_map.copied == reflections);
+      EXPECT(on_map.reflections.has_value() == reflections && (!reflections || on_map.reflections->cube == MAP_SIDE));
+      EXPECT(nvidias(frame(BATTLE)));
       EXPECT(cube_lines.load() == (reflections ? 4 : 2));  // no cube and the large one, once each
       // Every traced place of the slider.
       for (const auto [bounce, unified] : {std::pair{1.f, 0.f}, std::pair{2.f, 1.f}}) {

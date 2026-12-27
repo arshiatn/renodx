@@ -768,9 +768,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // RENODX_TW_TEST_BRIDGE_VERSION (R-2322 Y1): the helper reads the block as this older addon's, its view that version's
     // size; a trace, a Light Bounce and a reflections request (the cube's fields set) follow the first request.
     uint32_t bridge_version = 0;
-    // R-2322 Y5: the set with the game's environment (PrepareOptions::environment, a 512 cube); after a trace, reflections
-    // requests with a cube of 256 (count 1, then 2: copied again), 128 (a new cube), 1024 (more than the add-on's slices:
-    // refused) and 256 again (still refused, not said again).
+    // R-2322 Y5: the set with the game's environment (PrepareOptions::environment, a 1024 cube); after a trace, reflections
+    // requests with a cube of 256 (count 1, then 2: copied again), 128 (a new cube), 1024 (the campaign map's, taken), 2048 (more than
+    // the add-on's slices: refused) and 256 again (still refused, not said again).
     bool cube = false;
     // R-2322 Y19 / Y24: the set without the environment (its specular occlusion R8_UNORM); after a trace, two reflections
     // requests with RT_REFLECTION_WHOLE and RT_REFLECTIONS_RAW, no cube: kept, the bit would run the whole form (Ray
@@ -1008,7 +1008,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = 1, .width = width, .height = height});
         get_past();
         uint32_t frame = 1;
-        for (const auto& [size, count] : std::array<std::array<uint32_t, 2>, 5>{{{256, 1}, {256, 2}, {128, 3}, {1024, 4}, {256, 5}}}) {
+        for (const auto& [size, count] : std::array<std::array<uint32_t, 2>, 6>{{{256, 1}, {256, 2}, {128, 3}, {1024, 4}, {2048, 5}, {256, 6}}}) {
           bridge_api::TraceReflections(game.context.Get(), {.frame = frame++, .width = width, .height = height,
                                                             .flags = bridge_api::RT_REFLECTIONS | bridge_api::RT_SPECULAR_OCCLUSION,
                                                             .reflection_flags = bridge_api::RT_REFLECTION_WHOLE, .environment_size = size,
@@ -1083,8 +1083,10 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         // The game's scale, texel 4's w: the Game's Look has it, NVIDIA's form does not.
         constexpr float SCALE = 1.44f;
         // An open floor gets the game's own ambient from above in the Game's Look whatever its map holds (EnvReceiver takes the map's own
-        // light out again), so a map a frame late shows under NVIDIA's form alone: the game's sky cube, here of one colour, that colour.
-        constexpr UINT SIDE = 256;
+        // light out again), so a map a frame late shows under NVIDIA's form alone: the game's sky cube, here with one mean on the floor.
+        // Its first picture has a battle's side, 256, the others the campaign map's.
+        constexpr UINT SIDE = 1024;
+        static const bool half_asked = GetEnvironmentVariableW(L"RENODX_TW_TEST_HALF_SKY", nullptr, 0) != 0;  // planted: half of the side asked
         Check(bridge.rt_environment.texture != nullptr, "the sky cube's texture there without the reflections");
         struct Asked {
           uint32_t form;
@@ -1098,13 +1100,18 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                                    // NVIDIA's: no cube yet, one, another colour in that very frame, Game's Look between, none again.
                                    {2, 3.f, 0, 0.f}, {2, 3.f, 1, 2.f}, {2, 3.f, 2, 3.f}, {1, 3.f, 0, 0.f}, {2, 3.f, 2, 3.f}, {2, 3.f, 0, 0.f}}) {
           const bool picture = asked.form == 2 && asked.count != 0;
+          const UINT side = ((asked.count == 1) ? 256 : SIDE);
           if (asked.count != 0 && asked.count != written) {
             std::vector<uint16_t> face(size_t{SIDE} * SIDE * 4);
             for (size_t channel = 0; const float value : {1.f, 1.5f, asked.sky_blue, 1.f}) {
               for (size_t texel = channel; texel < face.size(); texel += 4) face[texel] = DirectX::PackedVector::XMConvertFloatToHalf(value);
               ++channel;
             }
-            const D3D11_BOX used = {.right = SIDE, .bottom = SIDE, .back = 1};
+            // Each face's blue one more in its left half and one less in its right: a level floor sees the mean, a part of the faces does not.
+            for (size_t texel = 0; texel < face.size() / 4; ++texel) {
+              face[(texel * 4) + 2] = DirectX::PackedVector::XMConvertFloatToHalf(asked.sky_blue + (((texel % SIDE) < side / 2) ? 1.f : -1.f));
+            }
+            const D3D11_BOX used = {.right = side, .bottom = side, .back = 1};
             bridge_api::BeforeSharedWrites(game.context.Get());
             for (UINT slice = 0; slice < 6; ++slice) {
               game.context->UpdateSubresource(bridge.rt_environment.texture.Get(), slice, &used, face.data(), SIDE * 8, 0);
@@ -1125,7 +1132,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                                                                            | bridge_api::RT_PATH_SHARC,
                                                              .path_samples = 8,
                                                              .restir_flags = asked.form << bridge_api::RT_RESTIR_SKY_FORM_SHIFT,
-                                                             .environment_size = ((asked.count != 0) ? SIDE : 0u), .environment_count = asked.count}),
+                                                             .environment_size = ((asked.count != 0) ? ((half_asked && side == SIDE) ? side / 2 : side) : 0u), .environment_count = asked.count}),
                 "the Light Bounce answered");
           game.context->CopyResource(staging.Get(), bridge.rt_bounce.texture.Get());
           get_past();
@@ -1201,12 +1208,12 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       if (too_old_for_rays) Check(!has("[TW ray tracing] Reflections: "), "no reflections for an add-on without the masks");
     }
     if (start.cube) {
-      // One refusal, of the 1024 cube: the 256 and 128 ones (and the second count) were taken, the last 256 not said again.
+      // One refusal, of the 2048 cube: the 256, 128 and 1024 ones (and the second count) were taken, the last 256 not said again.
       const char* refusal = "[TW ray tracing] Reflections: the game's environment stays out of their rays (";
       const size_t first = log.find(refusal);
       const std::string said = (first == std::string::npos) ? std::string() : log.substr(first, log.find('\n', first) - first);
       std::printf("  %s: %s\n", start.name, said.empty() ? "no refusal line" : said.c_str());
-      Check(first != std::string::npos && said.find("(a cube of 1024 in 512 x 512 x 6, format 10") != std::string::npos
+      Check(first != std::string::npos && said.find("(a cube of 2048 in 1024 x 1024 x 6, format 10") != std::string::npos
                 && log.find(refusal, first + 1) == std::string::npos,
             "the cube's size and count taken, a cube larger than the add-on's slices refused once");
     }

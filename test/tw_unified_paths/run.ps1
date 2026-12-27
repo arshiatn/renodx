@@ -489,7 +489,15 @@ $mutants = @(
      Edit = '((tw_unified_mutant == 201 ? ' }
   @{ N = 202; Gate = 37; File = 'rt_core.hpp'; What = 'the campaign map''s picture of another place taken for its sky'
      Anchor = 'runtime.path_ambient_on && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0'
-     Edit = 'runtime.path_ambient_on && (frame_history::campaign_frames.load(std::memory_order_relaxed) == 0 || tw_unified_mutant == 202)' }
+     Edit = 'runtime.path_ambient_on && (frame_history::campaign_frames.load(std::memory_order_relaxed) == 0 || tw_unified_mutant == 202 || (tw_unified_mutant == 234 && CopySkyCube(native, draw.sky) == UINT32_MAX))' }
+  # 234's edit is mutant 202's line: it copies the cube and still says no.
+  @{ N = 234; Gate = 37; File = 'rt_core.hpp'; What = 'the campaign map''s cube copied with nobody to read it'; Anchor = '(tw_unified_mutant == 234 && '
+     Edit = '(tw_unified_mutant == 234 && ' }
+  # The campaign map's cube, 1024 a side. 236: the side told to the helper (WIRING).
+  @{ N = 235; Gate = 37; File = 'rt_core.hpp'; What = 'a room too small for the campaign map''s cube'; Anchor = 'side > dlaa_bridge::RT_ENVIRONMENT_SIZE'
+     Edit = 'side > (tw_unified_mutant == 235 ? 512u : dlaa_bridge::RT_ENVIRONMENT_SIZE)' }
+  @{ N = 236; Gate = 37; File = 'rt_core.hpp'; What = 'a corner of the campaign map''s cube asked for'; Anchor = '.environment_size = (whole ? environment_side : 0u),'
+     Edit = '.environment_size = (whole ? (tw_unified_mutant == 236 ? std::min(environment_side, 512u) : environment_side) : 0u),' }
   @{ N = 203; Gate = 37; File = 'graphics_page.hpp'; What = 'the row shown where nothing reads it'; Anchor = "`"NVIDIA's`"},`n        .is_enabled = upscaling,`n        .is_visible = range_shown,"
      Edit = "`"NVIDIA's`"},`n        .is_enabled = upscaling,`n        .is_visible = [range_shown] { return range_shown() || tw_unified_mutant == 203; }," }
   @{ N = 204; Gate = 37; File = 'rt_scene.hpp'; What = 'no textures for the picture without the reflections'; Anchor = 'aa->sky_picture = settings.sky_picture;'

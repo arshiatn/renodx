@@ -1400,7 +1400,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = [] {
       "Game's SSR: the original. NVIDIA SSR: rough things reflect softly, smooth ones sharply.\n"
       "AMD FidelityFX: steadied over frames.\n"
       "DXR: from rays, also what is off screen or hidden. With Smoke Shadows on, smoke shows in them too, fire in smooth ones.\n"
-      "Needs an upscaler.";
+      "DXR's sky takes about 100 MB of video memory in battle, 200 MB on the campaign map. Needs an upscaler.";
   texts.reflections_middle_label = "NVIDIA SSR";
   texts.ao_paths_label = "From Global Illumination";
   texts.no_rays_tooltip = "Bend Screen-Space Shadows (Length 480), NVIDIA SSR, GT-VBAO and GT-VBGI at their Recommended\n"
@@ -3557,7 +3557,8 @@ void ConfigureAddon() {
         .default_value = 1.f,
         .label = "Fog on Reflected and Bounced Light",
         .section = twattila::feature_settings::AA_SECTION,
-        .tooltip = "The game's haze also lies over what water and armour reflect and over light that bounces.",
+        .tooltip = "The game's haze also lies over what water and armour reflect and over light that bounces.\n"
+                   "Takes about 100 MB of video memory; nothing extra with ray-traced reflections on.",
         .labels = {"Off", "On"},
         .is_enabled = [] { return (rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders); },
     });
