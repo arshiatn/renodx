@@ -14,6 +14,9 @@
   land's own light showed in them. (Not run in game.)
 - Fixed: **Smoke Shadows**: rain, snow, sparks and flying debris cast none any more; it should show most in a blizzard. (Not run
   in game.)
+- Fixed: below 100 % render scale (every DLSS mode but DLAA) what lies under rivers, lakes and the sea wobbled too far with the
+  waves, twice as far at Performance, and at the right and bottom edge of the screen it could turn dark or show an old picture.
+  (Not run in game.)
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
   one side. (Not run in game.)
 - Fixed: the game's own **Depth of Field** at High: below 100 % it blurred the wrong places (things in focus too), and in HDR it cut

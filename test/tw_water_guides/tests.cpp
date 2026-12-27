@@ -35,7 +35,7 @@
 //    without a reflection pass by the roughness (rr_specular.hlsli RrHitDistanceWithoutRay): 65504 under 0.25 and on water, 0
 //    over it; with one the march's at every roughness (a length or 65504, never 0). 0 texels off.
 //    Over 1000 lengths where the guide is over 0.25 as the march is read: water over such a bed; the armour here mirrors the sky alone.
-// B11 B6 at DLSS 50 %. B11b (12-22) the same with waves of 0.1 and the refraction as it is drawn there, whole, its alpha 1 in the
+// B11 B6 at DLSS 50 %. B11b (12-22) the same with waves of 0.2 and the refraction as it is drawn there, whole, its alpha 1 in the
 //    view's left half and 0 in the right: B16's bar, the bend at alpha 1 >= 2 pixels (median). B12 Faded with a moving camera: B6 with the fade's formula.
 // B13 rays on armour and the march on water in one pass (through rt_scene's hooks; full and half size): no armour pixel
 //    whose nearest texel is the rays' loses their distance. B14 the game's compute stage is put back.
@@ -91,7 +91,8 @@
 // M23 65504 at every roughness, M24 the sky 0, M26 the march's lengths left out over 0.25 (B24), M25 the guides' distances over the rays' (B13),
 // M16 the alpha read where the picture would stand in a texture of the screen's size (B11b), M17 the half-size
 // rays from the corner of 4 pixels, as the game has them, M18 that with the depth a quarter pixel on (B18), M19 the
-// wave's normal not read, M20 the folded ray's Fresnel whole (B16), M21 ssr_resolve.cs at half size, the depth at the
+// wave's normal not read, M20 the folded ray's Fresnel whole, M31 the bend not x the view's part of the texture (B16),
+// M21 ssr_resolve.cs at half size, the depth at the
 // texel's own number (B22, sliding), M22 the history not put back to the texel's centre (B22, still), M27 the late pass without
 // LATE_BENT (B25), M29 the river's form for a sea (B27),
 // M28 the sea's share from the river's constants (B28), M30 any other depth than the pass's taken for a thing drawn since (B30),
@@ -1546,7 +1547,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
   const Scene half_scene = MakeScene(W / 2, H / 2, 38);
   FrameScene full = MakeFrameScene(scene);
   FrameScene half = MakeFrameScene(half_scene);
-  const Scene wavy_scene = MakeScene(W / 2, H / 2, 38, 0.1);  // B11b's: the bed bent by pixels
+  const Scene wavy_scene = MakeScene(W / 2, H / 2, 38, 0.2);  // B11b's: the bed bent by pixels
   FrameScene wavy = MakeFrameScene(wavy_scene);
   const auto ssr01 = PixelShader(__0x47D75349.data(), __0x47D75349.size());
 
@@ -1918,10 +1919,11 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     const std::vector<std::array<float, 2>>* places = nullptr;  // the pixel the picture shows the bed of (null: the river's by the form)
     const std::vector<uint8_t>* left_out = nullptr;             // 1: a water pixel not judged
   };
-  // The pixel a river or plane shader shows the bed of at (x, y), by its form; `alpha`: the refraction's.
-  const auto river_place = [](double x, double y, const Vec& normal, double height, double alpha) {
+  // The pixel a river or plane shader shows the bed of at (x, y), by its form: bent by the same part of the view (`seen`'s size) at every
+  // render size; `alpha`: the refraction's.
+  const auto river_place = [](const Scene& seen, double x, double y, const Vec& normal, double height, double alpha) {
     const double amount = alpha * std::min(4. * std::max(height, 0.), 1.) / 120.;
-    return std::array<double, 2>{x + normal[0] * amount * W, y + normal[2] * amount * H};
+    return std::array<double, 2>{x + normal[0] * amount * seen.width, y + normal[2] * amount * seen.height};
   };
   struct Judgement {
     std::array<size_t, 7> wrong = {};  // the water's normals, roughness, diffuse, specular; other pixels; drawn since; form against game
@@ -1976,7 +1978,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
         if (expected.places != nullptr) {
           place = {(*expected.places)[at][0], (*expected.places)[at][1]};
         } else if (reflectance > 0.1 && weight > 0.) {
-          place = river_place(x, y, normal, -ray[1] * (z_of(bed_depth) - z_of(depths[at])), 1.);
+          place = river_place(*expected.scene, x, y, normal, -ray[1] * (z_of(bed_depth) - z_of(depths[at])), 1.);
         }
         place[0] = std::clamp(place[0], 0., expected.scene->width - 1.);
         place[1] = std::clamp(place[1], 0., expected.scene->height - 1.);
@@ -3018,6 +3020,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
             row.scaled ? "water_refraction.SampleLevel(linear_clamp, bed_place, 0.f).a" : "1.f");
       }
       if (row.hash == RIVER && !row.scaled) arm("M20 the folded ray's Fresnel whole", "fresnel * fold * shore", "fresnel * shore");
+      if (row.scaled) arm("M31 the bend not x the view's part of the texture", "drawn_share = round(1.f / g_inverse_render_size) / size", "drawn_share = 1.f");
     }
     wave_view = weak_waves;
   }
@@ -3043,6 +3046,18 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       const std::vector<uint8_t> at_scale = share::internal::Patch(code, share::internal::Reflect(code, twattila::dxbc::Read(code), whole, {}), 0, false).code;
       const auto at_scale_caustics = row.caustics ? water::PatchWaterCaustics(at_scale, row) : std::vector<uint8_t>();
       Bar(!at_scale.empty() && (!row.caustics || !at_scale_caustics.empty()), false, std::format("K3 {:08X}: the render scale's patch made, {} bytes, with the caustics {}", row.hash, at_scale.size(), at_scale_caustics.size()));
+      if (row.bend != water::Bend::NONE) {
+        // The bend is x the share, and what is written stays the wave's normal: the same registers as without the render scale's patch
+        // (its own temporaries come after the game's, so the game's keep their numbers).
+        const auto normal_of = [&](const std::vector<uint8_t>& from) {
+          const auto lines = lines_of(water::PatchWaveNormal(from, row.bend));
+          const auto line = std::ranges::find_if(lines, [](const std::string& text) { return text.find("2047.000000") != std::string::npos; });
+          return line == lines.end() ? std::string("none") : line->substr(line->find(", ") + 2, line->find(", l(") - line->find(", ") - 2);
+        };
+        const uint32_t bends = share::internal::Patch(code, share::internal::Reflect(code, twattila::dxbc::Read(code), whole, {}), 0, false).offset;
+        Bar(bends == 1 && normal_of(at_scale) == normal_of(code) && normal_of(code) != "none", false,
+            std::format("K4 {:08X}: the bend x the share {} time(s), the wave's normal {} with the render scale's patch, {} without", row.hash, bends, normal_of(at_scale), normal_of(code)));
+      }
       for (const std::vector<uint8_t>* from : {&code, &caustics, &at_scale, &at_scale_caustics}) {
         if (from->empty()) continue;
         if (row.bend == water::Bend::NONE) {
@@ -3347,7 +3362,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
         const Vec normal = Normal({(packed & 255u) / 255. * 2. - 1., ((packed >> 8) & 255u) / 255. * 2. - 1., ((packed >> 16) & 255u) / 255. * 2. - 1.});
         const double bed_z = 1. / (1. - (wavy_scene.bed_depth_stencil[at] & 0xFFFFFFu) / 16777215.);
         const double water_z = 1. / (1. - (wavy_scene.depth_stencil[at] & 0xFFFFFFu) / 16777215.);
-        const auto place = river_place(x, y, normal, -PixelRay(x + 0.5, y + 0.5, W / 2, H / 2)[1] * (bed_z - water_z), 1.);
+        const auto place = river_place(wavy_scene, x, y, normal, -PixelRay(x + 0.5, y + 0.5, W / 2, H / 2)[1] * (bed_z - water_z), 1.);
         places[at] = {static_cast<float>(place[0]), static_cast<float>(place[1])};
         bends.push_back(static_cast<float>(std::hypot(place[0] - x, place[1] - y)));
       }

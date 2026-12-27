@@ -70,7 +70,7 @@ if ($Step -ne 'run') {
   $shareStart = $share.IndexOf('constexpr uint32_t SLOT = 12;')
   $shareEnd = $share.IndexOf("// A shader's region read slots", $shareStart)
   if ($shareStart -lt 0 -or $shareEnd -lt 0) { throw 'view_share.hpp changed: update run.ps1' }
-  $wholeNames = ($share -split "`r?`n" | Where-Object { $_ -match '^constexpr std::array<const char\*, \d+> WHOLE_TEXTURES' }) -join "`n"
+  $wholeNames = ($share -split "`r?`n" | Where-Object { $_ -match '^constexpr std::array<const char\*, \d+> (WHOLE|REFRACTION)_TEXTURES' }) -join "`n"
   if ($wholeNames -eq '') { throw 'view_share.hpp changed (WHOLE_TEXTURES): update run.ps1' }
   $header += "namespace view_share_patch {`nusing namespace twattila;`n$($share.Substring($shareStart, $shareEnd - $shareStart))`n" +
              "$wholeNames`n}  // namespace view_share_patch`n"
