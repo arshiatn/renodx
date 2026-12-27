@@ -20246,7 +20246,7 @@ class RtScene12 {
     for (uint32_t index = 0; index < capture_count; ++index) {
       const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
       // A listed thing's capture has no instance, but its build rows (rt_kept_boxes).
-      uint32_t rows = (version >= 10 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) ? std::max(capture.instances, 1u) * 4u : 0u;
+      uint64_t rows = (version >= 10 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) ? uint64_t{std::max(capture.instances, 1u)} * 4 : 0;
       if (brings_materials && (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0) {
         auto& [moving, values] = moving_draws[index];
         moving = hit_materials_.MovingSurface(shared.rt_capture_surfaces[index], capture.first_vertex, capture.vertex_count, &no_blend);
@@ -20258,10 +20258,11 @@ class RtScene12 {
           rows = moving.instances * 4u;
         }
       }
-      vertex_end = std::max(vertex_end, capture.first_vertex + capture.vertex_count + rows);
+      vertex_end = static_cast<uint32_t>(std::clamp<uint64_t>(uint64_t{capture.first_vertex} + capture.vertex_count + rows, vertex_end, TRANSFER_VERTICES));
     }
     for (uint32_t index = 0; index < placement_count; ++index) {
-      vertex_end = std::max(vertex_end, shared.rt_placements[index].first_vertex + shared.rt_placements[index].instances * 4u);
+      vertex_end = static_cast<uint32_t>(
+          std::clamp<uint64_t>(uint64_t{shared.rt_placements[index].first_vertex} + (uint64_t{shared.rt_placements[index].instances} * 4), vertex_end, TRANSFER_VERTICES));
     }
     // Compact draws (v16, with Mega Geometry): the new cluster sets into the pool (one sent again replaces its last; the
     // pool full, the sets this request's draws do not use are dropped, and a set sent again with its last, and the addon
