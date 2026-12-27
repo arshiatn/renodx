@@ -63,6 +63,7 @@ RT_RRG_UINT RRG_CHECKERBOARD = 128u;  // TRACE: the ambient is AMD's checkerboar
 RT_RRG_UINT RRG_CHECKERBOARD_ODD = 256u;  // its checkerboardOrigin is 1: the pixels with an odd x ^ y were traced
 
 RT_RRG_UINT RRG_REFLECT_MATERIAL = 512u;  // REFLECT: the light holds its material (rt_camera.hlsli PATH_REFLECT_MATERIAL)
+RT_RRG_UINT RRG_GAME_DEPTH = 1024u;  // and t44's z the change of the view depth, world units (dlaa_bridge.h RT_SCENE_MOTION_DEPTH)
 
 // RrgConstants::signals: AMD's own bits (ffx_denoiser.h FfxApiDenoiserSignalFlags; rrg_d3d12.hpp asserts them).
 RT_RRG_UINT RRG_SIGNAL_AMBIENT_OCCLUSION = 1u;

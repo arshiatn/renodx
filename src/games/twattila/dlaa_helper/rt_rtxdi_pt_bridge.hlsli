@@ -184,8 +184,9 @@ struct RAB_Surface {
 #endif
 };
 #if defined(PT_LAST_NUMBERS)
-// The temporal pass's pixel: its surface today and whether it moved by itself across the view.
+// The temporal pass's pixel: its surface today and whether it moved by itself.
 #define SURFACE_GAME_MOTION ((g_Const.flags & PT_GAME_MOTION) != 0u)
+#define SURFACE_GAME_DEPTH  ((g_Const.flags & PT_GAME_DEPTH) != 0u)
 #include "./rt_surface_moved.hlsli"
 static RAB_Surface pt_today;
 static bool pt_today_moved;

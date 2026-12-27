@@ -103,6 +103,7 @@ struct PtFrame {
   float reach = RTXDI_MAX_FLOAT32;  // PtConstants::reach
   bool history = false;             // PT_HISTORY
   bool game_motion = false;         // PT_GAME_MOTION
+  bool game_depth = false;          // PT_GAME_DEPTH
   bool sky_first = false;           // PT_SKY_FIRST
   bool lobes = false;               // PT_LOBES
   bool shine_whole = false;         // PT_SHINE_WHOLE
@@ -310,6 +311,7 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       .roulette_continue = frame.roulette_continue,
       .reach = frame.reach,
       .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u) | (frame.game_motion ? PT_GAME_MOTION : 0u)
+               | (frame.game_depth ? PT_GAME_DEPTH : 0u)
                | (frame.sky_first ? PT_SKY_FIRST : 0u) | (frame.lobes ? PT_LOBES : 0u) | (frame.shine_whole ? PT_SHINE_WHOLE : 0u)
                | (frame.sky_unread ? PT_SKY_UNREAD : 0u) | (frame.psr ? PT_PSR | PT_PSR_RESAMPLED : 0u),
       .extra_mirror_bounces = frame.mirror_bounces,

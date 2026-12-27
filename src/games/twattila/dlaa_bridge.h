@@ -913,11 +913,11 @@ constexpr uint32_t RT_SCENE_JITTER = 8192;
 constexpr uint32_t RT_SCENE_RAY_REGENERATION = 4096;
 // The shared `motion` has four channels and its z is viewZprev - viewZ [NV: NRD README.md:442]: with RT_SCENE_TRACE_MOTION, from
 // the made texture's format and a finished write, never from a setting (anti_aliasing.hpp WriteTraceMotion). In world units, times
-// 1 in NRD. The helper's NRD denoisers read it, its other readers of the motion do not yet (R-2381's step M); an older helper's NRD
-// takes the camera's own change, as without it.
+// 1 in NRD. Every reader of the motion in the helper that asks for a depth takes it; an older helper takes the camera's own change, as
+// without it.
 constexpr uint32_t RT_SCENE_MOTION_DEPTH = 16384;
-// This frame has no last one (a camera cut, or the first frame after a gap): the event RT_DI_RESET names for the lights'
-// reservoirs alone. No add-on sends it and no helper reads it before R-2381's step M.
+// This frame has no last one: a camera cut, in every ray tracing request of the frame. RT_DI_RESET says the same to the trace request
+// alone, for a DI request writes a word of its own over it. A gap between two frames the helper sees by rt_frame. Older helpers ignore it.
 constexpr uint32_t RT_SCENE_RESET = 32768;
 // rt_scene_flags (an older helper ignores it): last frame's top level and what moves in it are kept for the shadow rays of the torches
 // and of the sun in their memory.

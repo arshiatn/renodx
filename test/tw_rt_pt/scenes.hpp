@@ -5,7 +5,7 @@
 
 // The reuse passes in two scenes the game has everywhere: leaves with holes (RunHoles), seen by the kernels' alpha test and by
 // their _omm form, under the rules the leaves without holes have; and a box that comes 0.3 m nearer the camera a frame
-// (RunNearing), whose own step the depth of the module's motion does not hold (rt_pt_common.hlsli PtMotion, [OURS] 39). It also
+// (RunNearing), its own step in the depth of the motion, as NVIDIA's motion vector holds it. It
 // loses its kept paths, NVIDIA's own: RTXDI's temporal pass asks from last frame's surface, which lies inside the box now,
 // whether it sees the kept path's vertex in this frame's scene (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli
 // BiasCorrection; spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli
@@ -182,18 +182,19 @@ class SceneTest {
     return motion;
   }
   bool SetMotion(const std::vector<std::array<double, 3>>& motion) {
-    std::vector<std::array<float, 2>> texels(motion.size());
-    for (size_t pixel = 0; pixel < motion.size(); ++pixel) texels[pixel] = {static_cast<float>(motion[pixel][0]), static_cast<float>(motion[pixel][1])};
+    std::vector<Row4> texels(motion.size());
+    for (size_t pixel = 0; pixel < motion.size(); ++pixel) texels[pixel] = {static_cast<float>(motion[pixel][0]), static_cast<float>(motion[pixel][1]), static_cast<float>(motion[pixel][2])};
     return picture_->SetMotion(texels);
   }
 
-  // The temporal pass after one step: the ten tries' rule as the pass is written, and what those tries would find with the
-  // box's own step in the depth, as NVIDIA's motion vector holds it (spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/
-  // GBufferHelpers.hlsli:33-58).
+  // The temporal pass after one step: the ten tries' rule as the pass is written, with the box's own step in the depth, as NVIDIA's
+  // motion vector holds it (spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/GBufferHelpers.hlsli:33-58), and what the tries would find
+  // without it.
   void FindsTheNearing(double metres, double step) {
     const std::string test = std::format("Nearing by {:.3f} m a frame, the front {} m away", step, metres);
     Chain chain(picture_);
     chain.frame.game_motion = true;
+    chain.frame.game_depth = true;
     chain.object_normals = true;
     if (!StandAt(metres + step) || !chain.Frame(camera_) || !StandAt(metres) || !chain.Paths(camera_)) return Check(false, "Nearing: the frames");
     const Seen now = Surfaces(picture_, chain, false);
@@ -202,12 +203,20 @@ class SceneTest {
     const std::vector<std::array<double, 3>> whole = MotionOf(picture_->Positions(), metres, step);
     if (!SetMotion(whole) || !chain.Reuse()) return Check(false, "Nearing: the temporal pass");
     std::vector<std::array<double, 3>> known(PICTURE_PIXELS);
-    for (size_t pixel = 0; pixel < known.size(); ++pixel) known[pixel] = {static_cast<float>(whole[pixel][0]), static_cast<float>(whole[pixel][1]), 0.};
+    std::vector<std::array<double, 3>> without(PICTURE_PIXELS);
+    for (size_t pixel = 0; pixel < known.size(); ++pixel) {
+      known[pixel] = {static_cast<float>(whole[pixel][0]), static_cast<float>(whole[pixel][1]), static_cast<float>(whole[pixel][2])};
+      without[pixel] = {known[pixel][0], known[pixel][1], 0.};
+    }
     const auto on_front = [&](size_t pixel) { return now.Valid(pixel) && OnFront(now.Position(pixel), metres); };
     TemporalTest temporal(picture_);
     const TemporalTest::Verdict box = temporal.Judge(chain, known, now, before, kept, on_front);
     const TemporalTest::Verdict all = temporal.Judge(chain, known, now, before, kept, [](size_t) { return true; });
     Check(all.off == 0 && box.judged >= 500, std::format("{}: {} of {} pixels off the rule ({} on the box: {} with history, {} without)", test, all.off, all.judged, box.judged, box.found, box.fresh));
+    if (step > metres / 10.) {
+      const TemporalTest::Verdict still = temporal.Judge(chain, without, now, before, kept, on_front);
+      Check(still.off * 10 >= still.judged, std::format("{} control: without the box's step in the depth {} of its {} pixels would be off the rule", test, still.off, still.judged));
+    }
     const std::vector<Stored> own = picture_->Reservoirs(2);
     const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
     size_t own_empty = 0;
@@ -233,13 +242,13 @@ class SceneTest {
     for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
       if (!on_front(pixel)) continue;
       for (size_t with_step = 0; with_step < 2; ++with_step) {
-        const Tries tries = TriesOf(pixel, (with_step != 0) ? whole[pixel] : known[pixel], chain.Constants().restirPT.temporalResampling.uniformRandomNumber, now, before, kept);
+        const Tries tries = TriesOf(pixel, (with_step != 0) ? known[pixel] : without[pixel], chain.Constants().restirPT.temporalResampling.uniformRandomNumber, now, before, kept);
         named[with_step] += tries.first ? 1 : 0;
         any[with_step] += tries.valid.empty() ? 0 : 1;
       }
     }
     const auto share = [&](size_t part) { return 100. * static_cast<double>(part) / static_cast<double>(std::max<size_t>(box.judged, 1)); };
-    std::printf("     %s: the pixel its motion names is taken as history at %.1f %% of the box's pixels, any try at %.1f %%; with the box's own step in the depth %.1f %% and %.1f %%\n", test.c_str(), share(named[0]), share(any[0]), share(named[1]),
+    std::printf("     %s: without the box's own step in the depth the pixel its motion names would be taken as history at %.1f %% of the box's pixels, any try at %.1f %%; with it %.1f %% and %.1f %%\n", test.c_str(), share(named[0]), share(any[0]), share(named[1]),
                 share(any[1]));
   }
 
@@ -260,6 +269,7 @@ class SceneTest {
         chain.frame.arm = arm;
         chain.frame.lean = lean;
         chain.frame.game_motion = true;
+        chain.frame.game_depth = true;
         if (arm != PtArm::SHIPPED) {
           chain.frame.minimum_throughput = 0.f;
         }

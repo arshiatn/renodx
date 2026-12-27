@@ -244,7 +244,7 @@ inline nvidia::PolymorphicLightInfo PackTorch(const LightPlace& light, const std
   return info;
 }
 
-// What lasts from trace to trace. Not reset by a camera cut: NVIDIA has none for it, the depth test drops the pixels.
+// What lasts from trace to trace. The caller forgets it at a camera cut [NV: RTXPT Sample.cpp:2136-2141].
 class NeeatState {
  public:
   // The next trace's lists. Starts over (no votes, the lists by power alone) after a gap in `trace`, a late part that did
