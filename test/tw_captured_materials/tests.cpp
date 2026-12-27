@@ -83,7 +83,8 @@ __declspec(dllexport) void ReShadeUnregisterEventForAddon(void*, api_event ev, v
 
 namespace {
 
-#define REQUIRE(x) do { if (!(x)) { std::printf("FAIL setup line %d: %s\n", __LINE__, #x); std::fflush(stdout); std::_Exit(3); } } while (false)
+// 3: nothing is judged. 1: the asked cell has failed already, and its planted fault breaks a later one's setup too.
+#define REQUIRE(x) do { if (!(x)) { std::printf("FAIL setup line %d: %s\n", __LINE__, #x); std::fflush(stdout); std::_Exit((!asked_cell.empty() && failures != 0) ? 1 : 3); } } while (false)
 
 constexpr UINT WIDTH = 64;
 constexpr UINT HEIGHT = 32;
@@ -93,6 +94,7 @@ constexpr uint32_t UNKNOWN_WRITER = 0x00000001;  // in no list
 constexpr uint32_t FORM_WRITER = 0x00000002;     // the known one's map with a rigid object's form
 constexpr uint32_t NO_MAP_WRITER = 0x00000003;   // a blend of textures' form without a colour map, drawn with a rigid mesh: the floor
 constexpr uint32_t SECOND_WRITER = 0x00000004;   // the form one's with a second colour map at t5, s6 (8F8DCCC5's)
+constexpr uint32_t CUT_WRITER = 0x00000005;      // the known one's map, and it cuts
 constexpr size_t PIXEL_STAGE = pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::pixel_shader);
 
 std::string_view asked_cell;
@@ -283,6 +285,8 @@ int main(int argc, char** arguments) {
     map.samplers[static_cast<size_t>(material::Role::DIFFUSE)] = 0;
     const std::unique_lock lock(material::internal::maps_mutex);
     material::internal::maps.insert_or_assign(KNOWN_WRITER, map);
+    map.form = MATERIAL_KIND_FLOOR | MATERIAL_CUTS;
+    material::internal::maps.insert_or_assign(CUT_WRITER, map);
     map.form = MATERIAL_KIND_RIGID;
     material::internal::maps.insert_or_assign(FORM_WRITER, map);
     material::Map second = map;
@@ -516,9 +520,9 @@ int main(int argc, char** arguments) {
       REQUIRE(taken.number != 0);
       return (material::surfaces.Request().materials[taken.material].form & MATERIAL_BLACK_HOLES) != 0;
     };
-    for (const DXGI_FORMAT format : {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC1_UNORM_SRGB}) Bar(std::format("a colour map of DXGI format {}, BC1: black where it is cut", static_cast<uint32_t>(format)).c_str(), black_holes(format, KNOWN_WRITER));
+    for (const DXGI_FORMAT format : {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC1_UNORM_SRGB}) Bar(std::format("a colour map of DXGI format {}, BC1: black where it is cut", static_cast<uint32_t>(format)).c_str(), black_holes(format, CUT_WRITER));
     for (const DXGI_FORMAT format : {DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC3_UNORM_SRGB, DXGI_FORMAT_BC7_UNORM}) {
-      Bar(std::format("one of DXGI format {} has a colour of its own there", static_cast<uint32_t>(format)).c_str(), !black_holes(format, KNOWN_WRITER));
+      Bar(std::format("one of DXGI format {} has a colour of its own there", static_cast<uint32_t>(format)).c_str(), !black_holes(format, CUT_WRITER));
     }
     Bar("CONTROL: BC1 with a writer that cuts nothing: no flag", !black_holes(DXGI_FORMAT_BC1_UNORM, FORM_WRITER));
     context->ClearState();
