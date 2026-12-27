@@ -33,8 +33,9 @@
 //    processor's walk's within 3 standard errors + 1 % of all light, all together within 1 %, for a standing camera and in the frame the
 //    fast turn ends; against the light at the very place at most 20 % standing, 45 % in that frame; 10, 30 and 90 frames later reported;
 // 11. the ground: the same torches 2.5 to 4 m over a flat ground (its record RECORD_GROUND, its front down, as the game winds it), no wall,
-//    64 puffs 0.3 to 3 m over it: every share at least .99 in the shipped formats, standing and in the frame the fast turn ends (planted: the
-//    light kept as red, green and blue, whose three roundings are not the whole light's one). A torch 2 m under the ground
+//    64 puffs 0.3 to 3 m over it: every share at least .999 (both averages rounded to a half's 11 bits, 2^-11 each) in the shipped formats,
+//    standing and in the frame the fast turn ends (planted: the light kept as red, green and blue, whose three roundings are not the whole
+//    light's one). A torch 2 m under the ground
 //    alone: at most .01 of it 4 to 6 m above it, standing;
 // 12. the ends: past the side the edge's share, behind the camera all, within .001; a table that is not whole: the listed lights times the
 //    share; without a store the listed lights' own light within a float's rounding; two runs the same bits; a place with 60 torches has all 60.
@@ -2515,13 +2516,13 @@ int main(int argc, char** argv) {
     const std::vector<Four> stands = of->Smoke(ground.puffs);
     double least = LeastShare(stands);
     const double off = most_off(stands, [&](size_t puff) { return Luminance(ground.Light(ground.puffs[puff])) * GLOW * SMOKE_TORCH_LEVEL; });
-    Report(least >= 0.99, std::format("11 over the ground, {}, a standing camera: the least share {:.4f}, at most {:.2f} % off the light at the place", name, least, off * 100.));
+    Report(least >= 0.999, std::format("11 over the ground, {}, a standing camera: the least share {:.4f}, at most {:.2f} % off the light at the place", name, least, off * 100.));
     least = 1.;
     for (uint32_t run = 0; run < 4; ++run) {
       of->Run({.moving = FAST_FRAMES, .turn = FAST_TURN, .frames = FAST_FRAMES + 1, .first_frame = FIRST_FRAME * (run + 1)});
       least = std::min(least, LeastShare(of->Smoke(ground.puffs)));
     }
-    Report(least >= 0.99, std::format("11 over the ground, {}, in the frame a fast turn ends: the least share {:.4f}", name, least));
+    Report(least >= 0.999, std::format("11 over the ground, {}, in the frame a fast turn ends: the least share {:.4f}", name, least));
   };
   {
     Store open(&gpu, ground, paths);
@@ -2530,13 +2531,13 @@ int main(int argc, char** argv) {
     const auto planted = [&](const std::string& name, const std::string& to, const std::string& words) {
       open.Run({.pass_file = pass_copy(name, {{in_air, to}})});
       const double least = LeastShare(open.Smoke(ground.puffs));
-      Report(least < 0.99, std::format("fault, {}: the least share {:.4f}", words, least));
+      Report(least < 0.999, std::format("fault, {}: the least share {:.4f}", words, least));
     };
     planted("ground_shadows", "in_air = true;", "a ray from under the ground counted as shadow");
     open.Run({.pass_file = pass_copy("three_colours", {{"light = float3(total * held, 0.5f * (colour.r - colour.b), 0.5f * colour.g - 0.25f * (colour.r + colour.b));", "light = colour;"}})});
     const double coloured = LeastShare(open.Smoke(ground.puffs, {.reader_fault = paths.Faulty("rt_smoke_light.hlsli", "three_colours_reader",
                                                                                               {{"const float arrives = SmokeStored(at).x;", "const float arrives = dot(SmokeStored(at).rgb, float3(0.2126f, 0.7152f, 0.0722f));"}})}));
-    Report(coloured < 0.99, std::format("fault, the light kept as red, green and blue: the least share {:.4f}", coloured));
+    Report(coloured < 0.999, std::format("fault, the light kept as red, green and blue: the least share {:.4f}", coloured));
     planted("other_side", "in_air = !UnderGround(query.CommittedInstanceID() + query.CommittedGeometryIndex(), !query.CommittedTriangleFrontFace());", "the ground's side turned round");
   }
   {
