@@ -29,14 +29,16 @@
 namespace twattila::dlaa_helper {
 
 #if __has_include("rt_recorder_build.h")
-// Tests: a planted fault of SIGMA's wiring (RENODX_TW_TEST_SIGMA_FAULT=<name>), one build for them all.
+// Tests: planted faults of SIGMA's wiring (RENODX_TW_TEST_SIGMA_FAULT=<name>[,<name>...]), one build for them all. NVIDIA's own form in place
+// of ours: nvidia_clear (its second penumbra cleared at a restart alone), nvidia_copy (its history without the tiles that are all sky),
+// nvidia_tiles (its tiles shared as every other working texture).
 inline bool SigmaFault(std::wstring_view name) {
   static const std::wstring planted = [] {
     std::array<wchar_t, 64> value = {};
     GetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", value.data(), static_cast<DWORD>(value.size()));
-    return std::wstring(value.data());
+    return L"," + std::wstring(value.data()) + L",";
   }();
-  return planted == name;
+  return planted.find(L"," + std::wstring(name) + L",") != std::wstring::npos;
 }
 #else
 constexpr bool SigmaFault(std::wstring_view) { return false; }
@@ -220,7 +222,8 @@ class Nrd12 {
         // [OURS: the tiles, under a MB, stay this denoiser's: SIGMA's cubic filter reads some past the rect's, which no pass of this frame
         // wrote (SIGMA_TemporalStabilization.cs.hlsl:76).]
         const uint16_t downsample = textures[index].downsampleFactor;
-        std::shared_ptr<Nrd12Texture> texture = Make(NRD_FORMATS[static_cast<size_t>(textures[index].format)], downsample, (downsample == 1) ? use : Nrd12Texture::Use::ALONE);
+        std::shared_ptr<Nrd12Texture> texture = Make(NRD_FORMATS[static_cast<size_t>(textures[index].format)], downsample,
+                                                     (downsample == 1 || SigmaFault(L"nvidia_tiles")) ? use : Nrd12Texture::Use::ALONE);
         if (!texture) return false;
         made->push_back(std::move(texture));
       }
@@ -365,7 +368,7 @@ class Nrd12 {
     // reads what its second penumbra held there (SIGMA_TemporalStabilization.cs.hlsl:94-116). 0, as after NRD's own clear, is a surface turned
     // away and has no weight. [OURS: every frame, where NVIDIA clears at a restart alone: else an older frame's or another denoiser's shows.]
     const bool stabilizes = keeps_history && clear_ != UINT32_MAX;
-    if (stabilizes) {
+    if (stabilizes && !SigmaFault(L"nvidia_clear")) {
       const UINT table = TableStart();
       std::vector<D3D12_RESOURCE_BARRIER> barriers;
       Written(transient_[SIGMA_DATA_2].get(), table, 0, &barriers);
@@ -392,7 +395,7 @@ class Nrd12 {
       UINT uav = 0;
       // SIGMA's copy of its history, whole: NVIDIA's leaves the tiles out that are all sky now (SIGMA_Copy.cs.hlsl:28-30, "TODO: introduce
       // CopyResource in NRD API?"), and the last pass's filter reads some of them (SIGMA_TemporalStabilization.cs.hlsl:176-182). [OURS]
-      const bool copies = stabilizes && dispatch.pipelineIndex == sigma_copy_;
+      const bool copies = stabilizes && dispatch.pipelineIndex == sigma_copy_ && !SigmaFault(L"nvidia_copy");
       std::vector<ID3D12Resource*> copied;  // read and written, as its resources stand: the tiles, two histories, their two copies
       for (uint32_t range = 0; range < pipeline.resourceRangesNum; ++range) {
         for (uint32_t count = 0; count < pipeline.resourceRanges[range].descriptorsNum; ++count) {

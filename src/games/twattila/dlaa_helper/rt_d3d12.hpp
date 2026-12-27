@@ -6265,6 +6265,13 @@ class RtScene12 {
                                                    static_cast<DWORD>(hold_last_value.size())) != 0
                            && _wtoi(hold_last_value.data()) != 0;
     const uint32_t pass_frames = last_frame - first_frame + 1;
+    // RENODX_TW_PLAY_SUN_ALONE=1 (tests, with RENODX_TW_PLAY_OUTPUTS=hash): the sun's visibility raw and its tint's hash, the late surfaces' too,
+    // of the last pass's frames and every held one; nothing else and no histories.
+    const bool sun_alone = GetEnvironmentVariableW(L"RENODX_TW_PLAY_SUN_ALONE", nullptr, 0) != 0;
+    if (sun_alone && (hold_outputs || hold_ambient || hold_last || !form.hashed)) {
+      *report = "RENODX_TW_PLAY_SUN_ALONE needs RENODX_TW_PLAY_OUTPUTS=hash and no RENODX_TW_PLAY_HOLD_OUTPUTS, _HOLD_AMBIENT or _HOLD_LAST";
+      return false;
+    }
     // Loops are Nsight's: a later pass would fall inside the held frames' window under held names.
     if (hold_outputs && (loops > 1 || !outputs)) {
       *report = std::format("RENODX_TW_PLAY_HOLD_OUTPUTS=1 needs RENODX_TW_PLAY_OUTPUTS=1 and no RENODX_TW_PLAY_LOOPS above 1 (loops {}, outputs {})", loops,
@@ -6309,7 +6316,10 @@ class RtScene12 {
       restored_stamps_.emplace();
       if (!shift_frames(offset, report)) return false;
     }
-    if (hold_last) {
+    if (sun_alone) {
+      const uint32_t shift = offset + ((loops - 1) * pass_frames);
+      RecordFrames(dump, first_frame + shift, last_frame + shift + hold, false, false, shift);
+    } else if (hold_last) {
       RecordFrames(dump, last_frame + offset + hold, last_frame + offset + hold, false, true, offset);
     } else if (hold_outputs || hold_ambient) {
       RecordFrames(dump, first_frame + offset, last_frame + offset + hold, false, false, offset);
@@ -6319,6 +6329,7 @@ class RtScene12 {
     recording_.outputs = form;
     recording_.bounce_only = hold_outputs;
     recording_.ambient_only = hold_ambient;
+    recording_.sun_alone = sun_alone;
     const size_t last_frame_request = std::ranges::find(playback_.requests, last_frame, [](const PlaybackRequest& request) { return request.header.frame; })
                                       - playback_.requests.begin();
     // With RT_DI_BEFORE_BOUNCE set each frame's torch request goes right before its Light Bounce, as the add-on sends it: a take of Ray
@@ -27737,6 +27748,7 @@ class RtScene12 {
     bool bounce_only = false;  // only the Light Bounce requests' outputs written (RENODX_TW_PLAY_HOLD_OUTPUTS)
     bool skipped = false;      // this frame's outputs left out (RENODX_TW_PLAY_STEPS: not a step's last)
     bool ambient_only = false;  // only the trace requests' `ambient` written (RENODX_TW_PLAY_HOLD_AMBIENT)
+    bool sun_alone = false;     // only the sun's visibility and tint, the late surfaces' too (RENODX_TW_PLAY_SUN_ALONE)
     // CopyToReadback's room (the request thread's): the shared memory its read-backs stay under besides the budget
     // (RENODX_TW_TEST_RECORD_ROOM_MB), the times it waited for the writer and how long, the most shared memory in use and
     // the least RAM free with a new read-back (UINT64_MAX: none made).
@@ -29289,7 +29301,7 @@ class RtScene12 {
       const auto cache = std::ranges::find(CACHE_NAMES, name);
       const bool picture = std::ranges::find(PICTURE_NAMES, name) != PICTURE_NAMES.end();
       const bool raw = !hashed || (form.raw & RAW_EVERY) != 0 || ((form.raw & RAW_CACHE) != 0 && cache != CACHE_NAMES.end())
-                       || ((form.raw & RAW_PICTURES) != 0 && picture);
+                       || ((form.raw & RAW_PICTURES) != 0 && picture) || (recording_.sun_alone && name.ends_with("visibility"));
       if (raw) {
         const uint32_t texture_kind = ((readback.columns != 0) ? recording::CHUNK_TEXTURE_CROP : recording::CHUNK_TEXTURE);
         write_chunk((buffer ? recording::CHUNK_BUFFER : texture_kind), name, payload);
@@ -29558,9 +29570,13 @@ class RtScene12 {
     // RENODX_TW_PLAY_HOLD_OUTPUTS' filter: after the index (the bounce file stays _1_bounce) and the list (still submitted, so
     // the queue's fence values and the played picture stay as with all outputs); the trace's digest is still written.
     // RENODX_TW_PLAY_HOLD_AMBIENT's: the trace's file, its `ambient` alone.
-    const bool outputs_kept = !recording_.skipped && (recording_.ambient_only ? (request == 1) : (!recording_.bounce_only || request == 2));
+    // RENODX_TW_PLAY_SUN_ALONE's: the trace's and the late light's files, the sun's visibility and tint alone.
+    const bool outputs_kept = (recording_.sun_alone
+                                   ? (request == 1 || request == 5)
+                                   : (!recording_.skipped && (recording_.ambient_only ? (request == 1) : (!recording_.bounce_only || request == 2))));
     for (const RecordedResource& resource : RecordedResources()) {
       if (outputs_kept && (!recording_.ambient_only || std::string_view(resource.name) == "ambient")
+          && (!recording_.sun_alone || std::string_view(resource.name) == "visibility" || std::string_view(resource.name) == "tint")
           && (resource.written_by & (1u << request)) != 0 && *resource.member
           && (resource.output || (recording_.histories && frame == recording_.last))) {
         // The shared outputs alone: a history (the last frame's) is the helper's own layout, whole as state.bin's.
