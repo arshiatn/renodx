@@ -18550,7 +18550,7 @@ class RtScene12 {
   // the importance map and the record they share, 90 MB in all, kept once made, as RTXPT keeps its own. False (said once, until the
   // next textures): the paths' sky without it.
   bool EnsureSkyMap() {
-    if (env_map_) return true;
+    if (env_map_ && SkyFault() != 10) return true;  // 10: the planted fault "the map made anew each frame"
     if (env_refused_) return false;
     const auto refuse = [&](std::string_view why) {
       env_refused_ = true;

@@ -641,15 +641,19 @@ bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
   return evaluated;
 }
 
-// The real helper's log next to this exe, as far as it is written.
-std::string ReadHelperLog() {
+// The real helper's log next to this exe.
+HANDLE OpenHelperLog(DWORD access) {
   std::wstring path(MAX_PATH, L'\0');
   path.resize(GetModuleFileNameW(nullptr, path.data(), MAX_PATH));
   path = path.substr(0, path.find_last_of(L"\\/")) + L"\\renodx-tw-dlaa64.log";
+  return CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                     nullptr);
+}
+
+// As far as it is written.
+std::string ReadHelperLog() {
   std::string log;
-  if (const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                                      FILE_ATTRIBUTE_NORMAL, nullptr);
-      file != INVALID_HANDLE_VALUE) {
+  if (const HANDLE file = OpenHelperLog(GENERIC_READ); file != INVALID_HANDLE_VALUE) {
     LARGE_INTEGER size = {};
     DWORD got = 0;
     GetFileSizeEx(file, &size);
@@ -1089,6 +1093,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     }
     const std::string log = ReadHelperLog();
     const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
+    // Not an earlier run's: a helper that can not open the file runs without one, and leaves the last one's lines there.
+    Check(has(("Started (game " + std::to_string(GetCurrentProcessId()) + ";").c_str()), "the log is this run's own helper's");
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
     // Before the failures below: a refused view can take the device along, and the control must fail here.
     if (start.narrow) {
@@ -1698,6 +1704,17 @@ int IdleTest() {
 
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  if (argc > 1 && (std::strcmp(argv[1], "--real") == 0 || std::strcmp(argv[1], "--idle") == 0)) {
+    // A failed check ends its run and leaves the helper ending behind it, for seconds on a full PC. The log is that one's alone until it
+    // is gone, so this run's helper would write none.
+    Check(Reached([] {
+            const HANDLE file = OpenHelperLog(GENERIC_WRITE);
+            if (file == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+            CloseHandle(file);
+            return true;
+          }),
+          "the last run's helper let go of the log");
+  }
   if (argc > 1 && std::strcmp(argv[1], "--idle") == 0) return IdleTest();
   if (argc > 1 && std::strcmp(argv[1], "--shot") == 0) return ShotTest();
   if (argc > 2 && std::strcmp(argv[2], "rescue") == 0) return RescueStub(argc, argv);
