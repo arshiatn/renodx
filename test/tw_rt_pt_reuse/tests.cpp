@@ -783,7 +783,7 @@ class ReuseTest {
 int main(int argc, char** argv) {
   using namespace tw_rt_pt;
   if (argc < 5) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | sky_walk | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady | fade | fade_moves | fade_pixel | fade_place | fade_wrapper | fade_new | fade_ask | fade_bits\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | sky_walk | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady | fade | fade_moves | fade_lamps | fade_pixel | fade_place | fade_wrapper | fade_new | fade_ask | fade_bits\n");
     return 2;
   }
   CreateDirectoryA("planes", nullptr);
