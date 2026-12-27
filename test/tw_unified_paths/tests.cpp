@@ -3158,7 +3158,8 @@ static bool SunThroughSheets(Scene* scene) {
   core::Sliders sliders;
   sliders.sun_shadows = 1.f;
   sliders.coloured_shadows = 1.f;
-  // Nobody else asks for the guides: no other rays, no denoiser that reads them.
+  // Nobody else asks for the guides: no other rays, no ambient occlusion at half resolution, no denoiser that reads them.
+  sliders.ambient_quarter = 0.f;
   sliders.light_bounce = 0.f;
   sliders.reflections = 0.f;
   sliders.torch_di = 0.f;

@@ -178,9 +178,10 @@
 // 42. rt_lights' DI build on that cloth, by the guides' mark: its pixels are the memory's with one torch in reach too, and of 40 torches its tiles
 //    list the first 32, those behind it among them; a solid beside it as ever; without the request's flag all are solids. Mutants: a cloth
 //    with one torch left to the game; the torches behind it listed last.
-// 43. The sun on that cloth (DI_SUN_SHEETS), a thin sheet that the rays meet where the floor was, no torch, one frame, the sun above it and under it:
-//    K 1 both times, no colour of the sheet's own, and its share, 89 of 255, in the filter's alpha, also without a light model; on skin alpha 0.
-//    Without the flag as before: K 1 above, 0 under it, alpha 0. Mutants: the memory asks the front alone; the rays start in front whichever
+// 43. The sun on that cloth (DI_SUN_SHEETS), a thin sheet that the rays meet where the floor was, no torch, one frame, the sun above it, under it and
+//    low under it: K 1 each time, no colour of the sheet's own, and its share, 89 of 255, in the filter's alpha, also without a light model; on skin alpha 0.
+//    Without the flag as before: K 1 above, 0 under it, alpha 0. Mutants, all with the low sun (the start's step
+//    toward a high one alone brings the ray past the sheet): the memory asks the front alone; the rays start in front whichever
 //    side the sun is on (the cloth's filter is taken twice); the share left out of the alpha. (Ours: K and the alpha go into the game's own draw.)
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 // TW_RT_DI_ONLY=39: parts 0, 39 and 40 alone; =41: parts 0, 41, 42 and 43 alone.
@@ -2428,8 +2429,11 @@ int main(int argc, char** argv) {
         std::array<int, 3> alphas = {};
         uint32_t coloured = 0;
       };
-      const auto draw = [&](const std::array<Shader, 4>& shaders, bool below, uint32_t di_flags, Shown* shown) {
-        fill(sun_texture.Get(), (below ? night : day).data(), 16);
+      std::vector<Float4> low = night;  // 9 degrees under the cloth's plane
+      const float low_length = std::hypot(0.9f, 0.15f, 0.4f);
+      low[0] = {0.9f / low_length, -0.15f / low_length, 0.4f / low_length, 1.f};
+      const auto draw = [&](const std::array<Shader, 4>& shaders, const std::vector<Float4>& sun_there, uint32_t di_flags, Shown* shown) {
+        fill(sun_texture.Get(), sun_there.data(), 16);
         if (!execute()) return false;
         std::array<Pass, 4> steps;
         for (size_t step = 0; step < steps.size(); ++step) {
@@ -2476,13 +2480,15 @@ int main(int argc, char** argv) {
       std::array<Shown, 2> with_flag;  // the sun above, below
       std::array<Shown, 2> without;
       for (size_t below = 0; below < 2; ++below) {
-        CHECK(draw(shipped, below == 1, DI_SUN_SHEETS, &with_flag[below]));
-        CHECK(draw(shipped, below == 1, 0, &without[below]));
+        CHECK(draw(shipped, (below == 1) ? night : day, DI_SUN_SHEETS, &with_flag[below]));
+        CHECK(draw(shipped, (below == 1) ? night : day, 0, &without[below]));
       }
+      Shown low_sun;
+      CHECK(draw(shipped, low, DI_SUN_SHEETS, &low_sun));
       const auto front_alone = [](const Shown& shown, double lit) { return std::abs(shown.shares[0] - lit) <= 0.01 && shown.alphas == std::array<int, 3>{} && shown.coloured == 0; };
-      bool part43 = split(with_flag[0]) && split(with_flag[1]) && front_alone(without[0], 1.0) && front_alone(without[1], 0.0);
-      std::printf("%s 43 the sun on cloth: above %s; under it %s (K 1, alpha 89, skin 0, no colour)\n   without the flag: above %s; under it %s (K 1 and 0, alpha 0)\n", part43 ? "PASS" : "FAIL",
-                  told(with_flag[0]).c_str(), told(with_flag[1]).c_str(), told(without[0]).c_str(), told(without[1]).c_str());
+      bool part43 = split(with_flag[0]) && split(with_flag[1]) && split(low_sun) && front_alone(without[0], 1.0) && front_alone(without[1], 0.0);
+      std::printf("%s 43 the sun on cloth: above %s; under it %s; low under it %s (K 1, alpha 89, skin 0, no colour)\n   without the flag: above %s; under it %s (K 1 and 0, alpha 0)\n", part43 ? "PASS" : "FAIL",
+                  told(with_flag[0]).c_str(), told(with_flag[1]).c_str(), told(low_sun).c_str(), told(without[0]).c_str(), told(without[1]).c_str());
       struct Fault {
         const char* name;
         const wchar_t* file;
@@ -2501,9 +2507,9 @@ int main(int argc, char** argv) {
           if (std::wstring_view(fault.file) != L"rt_di_shade.hlsl" || &shader == &shaders[3]) shader = with_mutant(shader, fault.file, fault.from, fault.to);
         }
         Shown shown;
-        CHECK(draw(shaders, true, DI_SUN_SHEETS, &shown));
+        CHECK(draw(shaders, low, DI_SUN_SHEETS, &shown));
         part43 = part43 && !split(shown);
-        std::printf("%s 43 mutant (%s; the sun under it): %s\n", split(shown) ? "FAIL" : "PASS", fault.name, told(shown).c_str());
+        std::printf("%s 43 mutant (%s; the sun low under it): %s\n", split(shown) ? "FAIL" : "PASS", fault.name, told(shown).c_str());
       }
       failures += part43 ? 0 : 1;
       scene_tlas = open_floor;
