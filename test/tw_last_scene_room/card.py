@@ -5,7 +5,9 @@ rules without a card are model.py's; here the C++ itself runs, in the live harne
   python -I card.py judge <folder with <name>.txt.helper.log> [<name> ...]   all starts, or these
   python -I card.py self                                 the judge on made-up logs: right ones green, each fault red
 
-THE BARS, written before the first run (12-27). A trace is a frame here. "Page" is RT_DI_OK_SHORT_HISTORY, what the page's line reads.
+THE BARS, written before the first run (12-27). "Page" is RT_DI_OK_SHORT_HISTORY, what the page's line reads. A trace is a frame here, but for the
+harness's repeats: it sends a frame's request again until it is traced (tw_rt_harness.cpp, "attempts"; 8 times at the first run's opening), and each one
+is a trace of the helper's. So waits, which the C++ counts in frames, are counted in frames, and a start may hold at most 20 such repeats.
  first   D3D12's debug layer on, small: no error of it, and a set stands. Red: nothing else is started.
  grass   Each second buffer of the drawn grass is refused, so each set is given back a trace after it came. The set comes back after 60 frames at the
          earliest, then 120, 240, 480 (RTX Remix a437ee8 rtx_geometry_initializer.cpp:190-224), at most 30 later than that; the page says so
@@ -65,6 +67,7 @@ import sys
 
 LIMIT, CROWD, SOON = 49152, 45000, 5
 WAIT, SLACK = 60, 30
+REPEATS = 20
 TORCHES = 'HARNESS_DI=1 HARNESS_LIGHT_STRESS=26 HARNESS_SCENE_FLAGS=65536'  # 65536: RT_SCENE_KEEP_LAST
 BASE = f'{TORCHES} RENODX_TW_TEST_TORCH_PICKER=rtxdi'  # with that word NEE-AT never runs
 GRASS = f'{BASE} HARNESS_DRAWN_GRASS=4 RENODX_TW_LAB_LAST=grass'
@@ -257,7 +260,11 @@ class Log:
         names = ('turn', 'small', 'valid', 'refused', 'standing', 'missing', 'before', 'sun', 'di', 'maps')
         for found in re.findall('Lab: ' + ' '.join(rf'{name} (\d+)' for name in names) + r' at trace (\d+)\.', text):
             self.traces.get(int(found[-1]), {}).update(zip(names, map(int, found)))
-        self.steady = bool(numbers) and [found[0] - found[8] for found in numbers] == [numbers[0][0] - numbers[0][8]] * len(numbers) and len(self.traces) == len(numbers)
+        # Each trace told once, one behind the other, and its frame the one before's or the next.
+        steps = [(after[8] - before[8], after[0] - before[0]) for before, after in zip(numbers, numbers[1:])]
+        self.repeats = steps.count((1, 0))
+        self.steady = bool(numbers) and set(steps) <= {(1, 0), (1, 1)} and self.repeats <= REPEATS
+        self.frames = len({found[0] for found in numbers})
         self.begun = self.at(r'Lab: a set begun')
         self.refused = self.at(r"Lab: the grass's second buffer refused")
         self.kept = self.at(r"Last frame's scene: kept from now on")
@@ -270,6 +277,10 @@ class Log:
 
     def at(self, what):
         return [int(number) for number in re.findall(what + r' at trace (\d+)', self.text)]
+
+    def apart(self, first, last):
+        """The frames from trace `first` to trace `last`."""
+        return self.traces[last]['frame'] - self.traces[first]['frame']
 
     def pages(self, first, last):
         """The page's word in the traces first .. last in which the row is on and torches ask."""
@@ -296,7 +307,7 @@ def judge_first(log, traces):
 
 
 def judge_grass(log, traces):
-    waits = [begun - given for given, begun in zip(log.given, log.begun[1:])]
+    waits = [log.apart(given, begun) for given, begun in zip(log.given, log.begun[1:])]
     law = [WAIT << min(index, 6) for index in range(len(waits))]
     silent = sum(log.pages(given, begun - 1).count(0) for given, begun in zip(log.given, log.begun[1:]))
     return {'set-up': (len(log.refused) >= 2 and len(log.begun) >= 2 and log.left == log.given,
@@ -358,7 +369,7 @@ def judge_commit(log, traces):
 
 
 def judge_less(log, traces):
-    kept, gaps = (log.kept or [0])[0], [after - before for before, after in zip(log.not_made, log.not_made[1:])]
+    kept, gaps = (log.kept or [0])[0], [log.apart(before, after) for before, after in zip(log.not_made, log.not_made[1:])]
     law = [WAIT << min(index, 6) for index in range(len(gaps))]
     said = log.pages(kept, log.last).count(1)
     return {'set-up': (bool(kept) and len(log.not_made) >= (4 if traces > 500 else 1) and not log.steps, f'kept at {log.kept}, steps refused at {log.not_made}'),
@@ -430,11 +441,12 @@ def judge_fit(log, traces):
 def judge_full(log, traces):
     jump, kept, given = jumped(log), (log.kept or [0])[0], (log.left or [0])[0]
     begun = next((trace for trace in log.begun if trace > given), 0)
+    wait = log.apart(given, begun) if given and begun else 0
     pages, after = log.pages(given, begun - 1), log.pages(begun, log.last)
     page, before = log.told('page'), log.told('before')
     lost = [trace for trace in before if trace - 1 in page and before[trace] != page[trace - 1]]
     return {'set-up': (0 < kept < jump and bool(log.not_made), f'kept at {log.kept}, the captures from {jump}, steps refused at {log.not_made}'),
-            'set': (jump < given <= jump + 6 and given + 2 * WAIT <= begun <= given + 2 * WAIT + SLACK, f'given back at {log.left}, begun at {log.begun}'),
+            'set': (jump < given <= jump + 6 and 2 * WAIT <= wait <= 2 * WAIT + SLACK, f'given back at {log.left}, begun at {log.begun}, {wait} frames behind it'),
             'page': (bool(pages) and not pages.count(0) and bool(after) and not after.count(1), f'the page is silent in {pages.count(0)} traces of the wait and speaks in {after.count(1)} after it'),
             'bit': (bool(before) and not lost, f'the bit is lost before the trace decides it at {lost[:4]}')}
 
@@ -475,7 +487,7 @@ def judge_room(log, traces):
     left = [trace for trace, stands in sun.items() if given < trace <= begun and stands]
     back = next((trace for trace in sun if trace > begun and sun[trace]), 0)
     return {'set-up': (130 <= given <= 132 and bool(begun) and bool(sun.get(given)), f'kept at {log.kept}, given back at {log.given}, the sun in its memory before: {sun.get(given)}'),
-            'sun': (not left and 0 < back <= given + WAIT + SLACK, f'the sun still in its memory at {left[:3]}, back at {back}'),
+            'sun': (not left and 0 < given < back and log.apart(given, back) <= WAIT + SLACK, f'the sun still in its memory at {left[:3]}, back at {back}'),
             'page': (bool(page) and not silent, f'the page is silent at {silent[:4]}')}
 
 
@@ -489,10 +501,10 @@ def judge_none(log, traces):
 def judge_day_late(log, traces):
     looks = [int(found) for found in re.findall(r'looked for memory at frame \d+ \(trace (\d+)\)', log.text)]
     refused = [trace for trace in looks if trace <= 700]
-    due = refused[-1] + (WAIT << (len(refused) - 1)) if refused else 0
+    wait = WAIT << max(len(refused) - 1, 0)
     back = next((trace for trace, stands in log.told('sun').items() if stands), 0)
-    return {'set-up': (len(refused) >= 3 and due + SLACK <= traces, f'memory refused at {refused}'),
-            'back': (700 < back <= due + SLACK, f'the sun is back at {back}, due at {due}')}
+    return {'set-up': (len(refused) >= 3 and refused[-1] + wait + SLACK <= traces, f'memory refused at {refused}'),
+            'back': (bool(refused) and 700 < back and log.apart(refused[-1], back) <= wait + SLACK, f'the sun is back at {back}, the last wait {wait} frames')}
 
 
 JUDGES = {'layer': judge_layer, 'sun': judge_sun, 'step': judge_step, 'commit': judge_commit, 'less': judge_less, 'gone': judge_gone, 'plants': judge_plants, 'back': judge_back,
@@ -508,9 +520,8 @@ def judge(name, text):
     traces = {row[0]: row[1] for row in ROWS}[name]
     log = Log(text)
     rules = JUDGES[name.removesuffix('_fault')](log, traces)
-    told = len(log.traces)
-    rules['told'] = ((log.steady and told >= traces * 9 // 10) or name == 'restart',  # its scene counts anew
-                      f'{told} of {traces} traces told, frames and traces in step: {log.steady}')
+    rules['told'] = ((log.steady and log.frames >= traces * 9 // 10) or name == 'restart',  # its scene counts anew
+                      f'{log.frames} of {traces} frames told, {log.repeats} asked again, frames and traces in step: {log.steady}')
     red = [rule for rule, (right, _) in rules.items() if not right]
     ready = rules['told'][0] and rules['set-up'][0]
     good = ready and (RED[name] in red if name in RED else not red)
@@ -654,12 +665,22 @@ def made_up_more(name, fault):
     return '\n'.join(lines)
 
 
+def renumbered(text, frame_of):
+    return re.sub(r'(Lab: frame )\d+( [^\n]* at trace )(\d+)', lambda found: f'{found[1]}{frame_of(int(found[3]))}{found[2]}{found[3]}', text)
+
+
 def self_test():
     bad = []
     made_up = lambda name, fault, **words: (made_up_more if name in [row[0] for row in MORE_ROWS] else made_up_first)(name, fault, **words)
     for name, _, _ in ROWS:
         good, seen = judge(name, made_up(name, name in RED))
         bad += [] if good else [f'{name}: {seen}']
+        # Requests of a frame repeated at the opening change nothing; two traces a frame, or a frame left out, are seen.
+        if judge(name, renumbered(made_up(name, name in RED), lambda trace: trace + 100 - min(max(trace - 2, 0), 2)))[0] != good:
+            bad.append(f'{name}: another answer with repeated requests')
+        if name != 'restart' and (judge(name, renumbered(made_up(name, name in RED), lambda trace: trace // 2))[0]
+                                  or judge(name, renumbered(made_up(name, name in RED), lambda trace: trace + (trace > 5)))[0]):
+            bad.append(f'{name}: frames and traces apart are not seen')
         # The other way round: a fault's start that behaves, and a right start with the fault in it.
         if name in RED and judge(name, made_up(name, False))[0]:
             bad.append(f'{name}: green though nothing is wrong')
