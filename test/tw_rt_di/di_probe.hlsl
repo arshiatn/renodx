@@ -219,7 +219,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(PROBE_SKY)
 // Every STEP-th pixel's light with the sky in the memory, summed by block of BLOCK_FRAMES measured frames (each EVERY-th from FIRST_FRAME), two
 // values a pixel: (di_sky's sum, its squares', the sum of the torches' light and K times the whole sun's, its squares'), (FIRST_FRAME alone: the
-// exact sky, SKY_POINTS squared cosine rays from the pixel's start; the exact rest, DISK_POINTS squared points of the disk and a ray to every torch).
+// exact sky, SKY_POINTS squared cosine rays from where the paths' first rays start, never from the memory's own start; the exact rest, DISK_POINTS squared points of the disk and a ray to every torch).
 RWTexture2D<float2> sun_share : register(u128);
 static const uint DISK_POINTS = 16u;
 [numthreads(8, 8, 1)]
@@ -236,8 +236,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float rest = Luminance(di_light[0][pixel].rgb + di_light[1][pixel].rgb) + whole_sun * sun_share[pixel].x;
   float2 exact = 0.f;
   if (frame == FIRST_FRAME && position.w > 0.f) {
-    const float3 normal = in_memory ? surface.normal : SurfaceNormal(int2(pixel), position);
-    const float3 start = in_memory ? surface.origin : position.xyz + DiRayStart(pixel, position, StartPlace(position), normal);
+    // Without a memory too the G-buffer's, as the paths' guide has it.
+    const uint drawn = light_surface[pixel].x;
+    const float3 drawn_normal = float3(drawn & 0xFFu, (drawn >> 8u) & 0xFFu, (drawn >> 16u) & 0xFFu) * (2.f / 255.f) - 1.f;
+    const bool is_drawn = (drawn & 0xFFFFFFu) != 0u && dot(drawn_normal, drawn_normal) > 9.99895e-7f;
+    const float3 normal = in_memory ? surface.normal : (is_drawn ? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position));
+    const float3 start = BounceOrigin(StartPlace(position), normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);
     [loop]
     for (uint ray = 0u; ray < SKY_POINTS * SKY_POINTS; ++ray) {
       const float2 jitter = float2(Random(uint4(pixel, ray, 79u)), Random(uint4(pixel, ray, 80u)));
