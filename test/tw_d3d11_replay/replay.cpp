@@ -2319,9 +2319,21 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
                  {"bounce.traced", objects.traced.texture.Get()},
                  {"bounce.history_0", objects.history[0].texture.Get()},
                  {"bounce.history_1", objects.history[1].texture.Get()},
-                 {"bounce.history_frames_0", objects.history_frames[0].texture.Get()},
-                 {"bounce.history_frames_1", objects.history_frames[1].texture.Get()},
                  {"bounce.denoised", objects.denoised.texture.Get()}};
+  if (bounce::internal::SHORT_HISTORY_BUILT) {
+    // As the frame's first standard sun draw makes them where a history is kept: here before their restore.
+    if (settings.history > 0.f && !bounce::internal::HasShortHistory(context.Get(), &objects)) return {.why = "no short history"};
+    out.outputs.insert(out.outputs.end(), {{"bounce.fast_now", objects.fast_now.texture.Get()},
+                                           {"bounce.fast_kept", objects.fast_kept.texture.Get()},
+                                           {"bounce.fast_now_sh_direction", objects.fast_now_sh.direction.texture.Get()},
+                                           {"bounce.fast_now_sh_zonal", objects.fast_now_sh.zonal.texture.Get()},
+                                           {"bounce.fast_kept_sh_direction", objects.fast_kept_sh.direction.texture.Get()},
+                                           {"bounce.fast_kept_sh_zonal", objects.fast_kept_sh.zonal.texture.Get()}});
+    std::erase_if(out.outputs, [](const auto& output) { return output.second == nullptr; });
+  } else {
+    out.outputs.insert(out.outputs.end(), {{"bounce.history_frames_0", objects.history_frames[0].texture.Get()},
+                                           {"bounce.history_frames_1", objects.history_frames[1].texture.Get()}});
+  }
   if (bounce::internal::OWN_MOTION_BUILT) {
     out.outputs.insert(out.outputs.end(), {{"bounce.history_surfaces_0", objects.history_surfaces[0].texture.Get()},
                                            {"bounce.history_surfaces_1", objects.history_surfaces[1].texture.Get()}});
@@ -2363,6 +2375,9 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   if (sun_draw.standard && traced_before != runtime.frame) {
     out.expected_passes = {"light_bounce_light_copy", "light_bounce_prepare" + sh, "light_bounce_levels", "light_bounce_trace" + sh,
                            "light_bounce_resolve" + sh};
+    if (bounce::internal::SHORT_HISTORY_BUILT && settings.history > 0.f) {
+      out.expected_passes.insert(out.expected_passes.end() - 1, "light_bounce_fast" + sh);
+    }
     if (bounce::internal::PLANES_BUILT) {
       out.expected_passes.insert(out.expected_passes.begin() + 2, "light_bounce_planes");
     }

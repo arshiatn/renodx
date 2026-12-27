@@ -3,7 +3,7 @@
 // (TraceLightBounce `traced_kept`), and within PATHS_KEPT_FRAMES (1 = the helper's PATH_KEEP_LIGHT_FRAMES 2, minus 1) of
 // the last trace counts as the paths' (applied_bounce_frame); where the paths' sky starts while this frame's readers kept
 // the game's ambient, a caller whose history was resolved last frame at this layout and holds no paths' sky for
-// HELD_AFTER_SKY_FRAMES shows that history again (`held`), the sky with the readers at the next present. On the GPU at
+// HeldAfterSkyFrames of it (SunDraw::history_frames) shows that history again (`held`), the sky with the readers at the next present. On the GPU at
 // 4K (render 3840 x 2160, a Half bounce 1920 x 1080 RGBA16F).
 // Part 1: the real rt_scene::Update, TraceLightBounce, PathsReplaceAmbientNow, RaysBounceLately, ao_skip::GameSsaoOut
 // and rt_scene::AmbientReplaced (RENODX_TW_STATE_CHECK=1) over a fake helper on this process's own thread: TRACE clears
@@ -38,10 +38,13 @@
 // bounce as fast (SunDraw::forgets_rays): once, but for the frame after exactly two misses (the last one still showed the sky: twice).
 // The same with NRD at Half, whose bounce comes resolved at every pixel (ResolvedBounce) and never enters the caller's history, or at
 // texels, averaged over frames, the average begun anew where the stand-in and the rays take over from each other (light_bounce.hpp).
-// Else the first traced frame is held from 17 misses on (HELD_AFTER_SKY_FRAMES resolves behind two kept ones).
+// Else the first traced frame is held from 17 misses on where the caller's history holds 19 frames, from 22 where it holds 25
+// (HeldAfterSkyFrames resolves behind two kept ones).
 // N2: where it forgets, no frame without any sky (the game's out and no paths' in the bounce shown).
 // N3: a resolved bounce on screen is this frame's, or in a miss the last traced one's, also right after a held frame.
 // Part 1g (C1): a missed bounce on a camera cut keeps nothing of the old view's: the game's ambient light stays.
+// Part 1h (N4): Path-Traced Ambient off for some frames while the rays' bounce goes on, then on again: that frame is held where the caller's
+// history holds no more than 46 % of the sky any more: behind 15 frames without it at 19 frames of history, 20 at 25, 39 at 50.
 // Part 2 (P2): the twattila caller (light_bounce.hpp OnSunDraw, a mock command list, a 4K G-buffer, a stub trace) hands
 // `traced_kept` and `held` (in) as KEPT_ARGS / HELD_INPUTS, and shows the held history: the light bit-exact as the frame
 // before's look at the held calls 13, 16 and 20 (scale 4, Denoiser, Directional; 12's and 19's screen-space histories,
@@ -527,9 +530,11 @@ int main() {
     bool forgets_rays;
     bool resolved;
     bool averaged = false;
+    float history_frames = 19.f;
   };
   for (const Route& route : {Route{"Ray Reconstruction", true, false, false}, Route{"NRD's finished bounce", false, true, false},
-                             Route{"our average", false, false, false}, Route{"NRD's bounce resolved at every pixel", false, false, true},
+                             Route{"our average", false, false, false}, Route{"our average of 25", false, false, false, false, 25.f},
+                             Route{"NRD's bounce resolved at every pixel", false, false, true},
                              Route{"NRD's bounce at texels, averaged", false, true, false, true}}) {
     start_again();
     {
@@ -570,7 +575,7 @@ int main() {
       held = frame != 1;
       const bool last_rays = traced_rays;
       traced_rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held,
-                                           {.forgets_rays = route.forgets_rays});
+                                           {.history_frames = route.history_frames, .forgets_rays = route.forgets_rays});
       CHECK("N2", answer != Answer::TRACE || request_sky.load() == 1);  // `raw` below counts on it
       if (route.resolved) {
         // As light_bounce.hpp takes it: shown as it is, the passes and their history left alone; emptied where the screen-space trace takes over.
@@ -588,14 +593,14 @@ int main() {
       } else if (answer == Answer::TRACE) {
         raw = 1.f;
       }
-      const float last = std::exchange(history, (forgets && (!route.averaged || traced_rays != last_rays)) ? raw : (0.95f * history) + (0.05f * raw));
+      const float last = std::exchange(history, (forgets && (!route.averaged || traced_rays != last_rays)) ? raw : history + ((raw - history) / (route.history_frames + 1.f)));
       return game_sky + (held ? last : history);
     };
     for (int start = 0; start < 5; ++start) sky_shown(Answer::TRACE);
     std::set<uint64_t> twice;
     std::set<uint64_t> dark;
     std::set<uint64_t> held_after;
-    for (const uint64_t misses : {1, 2, 3, 4, 8, 15, 16, 17, 20}) {
+    for (const uint64_t misses : {1, 2, 3, 4, 8, 15, 16, 17, 20, 21, 22}) {
       const auto show = [&](Answer answer) {
         const float sky = sky_shown(answer);
         if (sky > 1.02f) twice.insert(misses);
@@ -613,12 +618,12 @@ int main() {
     Print("N2 misses in a row with too little sky in a frame", dark);
     if (forgets) {
       CHECK("N1", twice == (std::set<uint64_t>{2}));
-      CHECK("N1", held_after == (std::set<uint64_t>{3, 4, 8, 15, 16, 17, 20}));
+      CHECK("N1", held_after == (std::set<uint64_t>{3, 4, 8, 15, 16, 17, 20, 21, 22}));
       CHECK("N2", dark.empty());
       Print("N3 frames with an older resolved bounce", old_bounce);
       CHECK("N3", old_bounce.empty());
     } else {
-      CHECK("N1", held_after == (std::set<uint64_t>{17, 20}));
+      CHECK("N1", held_after == (route.history_frames == 19.f ? std::set<uint64_t>{17, 20, 21, 22} : std::set<uint64_t>{22}));
     }
   }
   bridge.reconstructing = false;
@@ -657,6 +662,41 @@ int main() {
     }
     CHECK("C1", traced_rays == !cut && twattila::rt_scene::PathsReplaceAmbient() == !cut);
     twattila::camera_cut::frame_cut.store(false);
+  }
+  // Part 1h.
+  for (const auto& [history_frames, first_held] : {std::pair{19.f, uint64_t{15}}, std::pair{25.f, uint64_t{20}}, std::pair{50.f, uint64_t{39}}}) {
+    for (const uint64_t off : {first_held - 1, first_held}) {
+      start_again();
+      {
+        const std::unique_lock lock(core::runtime.mutex);
+        core::runtime.lights_in_bounce = 0;
+        core::runtime.bounced_lights.clear();
+        core::runtime.path_frames = core::PATH_AMBIENT_FRAMES;
+        core::runtime.bounced_frame = 0;
+      }
+      clear_traced(0.f);
+      constexpr uint64_t WITH_SKY = 5;
+      bool traced_rays = false;
+      bool held = false;
+      next_answer.store(Answer::TRACE);
+      for (uint64_t frame = 1; frame <= WITH_SKY + off + 1; ++frame) {
+        const bool sky = frame <= WITH_SKY || frame > WITH_SKY + off;
+        twattila::rt_scene::Settings settings = {};
+        settings.light_bounce = true;
+        settings.path_tracing = true;
+        settings.path_ambient = sky;
+        twattila::rt_scene::Update(settings);
+        {
+          const std::unique_lock lock(core::runtime.mutex);
+          core::runtime.traced_frame = frame;
+        }
+        held = frame != 1;
+        traced_rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held, {.history_frames = history_frames});
+        CHECK("N4", traced_rays && request_sky.load() == (sky ? 1 : 0));
+      }
+      std::printf("Part 1h: a history of %.0f frames, %llu without the sky: held %d\n", history_frames, off, held ? 1 : 0);
+      CHECK("N4", held == (off >= first_held));
+    }
   }
   // Part 7 (P7, R-1652): the paths' sky and the game's, both or none, for the games whose own passes call TraceLightBounce.
   {
@@ -819,10 +859,10 @@ int main() {
     if (row.ssao_out != row.pre || row.replaced != row.pre) ++one_window_off;
   }
   // The bars below are these values'; re-derive them with them. Their own bar name: a changed value (M24 / M25:
-  // HELD_AFTER_SKY_FRAMES 14 / 16) must die on the sets below, not on this pin.
+  // HeldAfterSkyFrames(19) 14 / 16) must die on the sets below, not on this pin.
   CHECK("PIN", core::PATHS_KEPT_FRAMES == 1);
-  CHECK("PIN", core::HELD_AFTER_SKY_FRAMES == 15);
-  std::printf("Part 1 (PATHS_KEPT_FRAMES %llu, HELD_AFTER_SKY_FRAMES %llu):\n", core::PATHS_KEPT_FRAMES, core::HELD_AFTER_SKY_FRAMES);
+  CHECK("PIN", core::HeldAfterSkyFrames(twattila::torch_pair::SunDraw{}.history_frames) == 15);
+  std::printf("Part 1 (PATHS_KEPT_FRAMES %llu, HeldAfterSkyFrames(19) %llu):\n", core::PATHS_KEPT_FRAMES, core::HeldAfterSkyFrames(19.f));
   const std::set<uint64_t> expected_held = {151, 470, 521, 600, 800, 1365};
   Print("H1 held", held);
   CHECK("H1", held == expected_held);

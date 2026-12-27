@@ -35,6 +35,9 @@
 - Faster (64-bit): one needless call to the graphics driver less a frame, about 0.1 ms of processor time. (Not run in game.)
 - Fixed: averages over many frames no longer lose a little light to rounding: Light Bounce was up to 0.7 % too dark, ambient
   occlusion up to 0.35 %, TAA and half-size smoke by the same rule. (Not run in game.)
+- Fixed (64-bit): without Ray Reconstruction **Light Bounce** was 4 to 23 % too dark: its smoothing over the last frames cut off rare bright
+  spots. It keeps them now, as NVIDIA's RELAX denoiser does. It needs a little more video memory at 4K: 25 MB at Half Resolution and
+  100 MB at Full, with Directional Light Bounce 66 MB and 265 MB. (Not run in game.)
 - Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
   next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
   GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)

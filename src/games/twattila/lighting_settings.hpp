@@ -451,7 +451,9 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .default_value = default_of("light_bounce_resolution"),
           .label = "Resolution",
           .section = GI_SECTION,
-          .tooltip = follows("Lower: much faster, softer.", "Follows Ambient Occlusion while both are on (not with NRD)."),
+          .tooltip = follows((light_bounce::internal::SHORT_HISTORY_BUILT ? "Lower: much faster, softer, less video memory (at 4K: Full 0.7 GB, Half 0.2 GB)."
+                                                                          : "Lower: much faster, softer."),
+                             "Follows Ambient Occlusion while both are on (not with NRD)."),
           .labels = {"Full", "Half", "Quarter", "Eighth"},
           .is_enabled = [data] { return data->light_bounce_strength > 0.f && !light_bounce::SharesBounce(); },
       },

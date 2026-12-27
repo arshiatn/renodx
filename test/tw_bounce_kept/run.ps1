@@ -40,7 +40,7 @@ function Test-StaticBars([string]$Root) {
   if ((& $count $core 'applied_bounce_frame \+ 1 >=') -ne 1) { $failed += "B7 'applied_bounce_frame + 1 >=' lines: want 1" }
   $lately = & $count $core 'RaysBounceLately\(\)'
   if ($lately -ne 3) { $failed += "B7 'RaysBounceLately()' lines: $lately (want 3: its definition, Update's answer, Trace)" }
-  if ((& $count $core 'HELD_AFTER_SKY_FRAMES = 15;') -ne 1) { $failed += "R-907 'HELD_AFTER_SKY_FRAMES = 15;' lines: want 1" }
+  if ((& $count $core 'HeldAfterSkyFrames\(') -ne 2) { $failed += "R-907 'HeldAfterSkyFrames(' lines: want 2: its definition, TraceLightBounce" }
   foreach ($file in 'twattila\rt_core.hpp', 'twattila\light_bounce.hpp', 'rysesonofrome\light_bounce.hpp') {
     $held = & $count (& $code (Join-Path $games $file)) 'bool\* held'
     if ($held -ne 1) { $failed += "R-907 $file 'bool* held' lines: $held (want 1)" }
@@ -186,8 +186,10 @@ $mutantList = @(
      Old = "  if (runtime.path_ambient_on) {`n    runtime.plain_resolves = 0;`n  }`n"; New = '' },
   @{ Name = 'M23'; File = 'twattila\rt_core.hpp'; Kills = 'R1 R3'
      Old = 'runtime.paths_replace = runtime.path_ambient_on && !hold;'; New = 'runtime.paths_replace = runtime.path_ambient_on;' },
-  @{ Name = 'M24'; File = 'twattila\rt_core.hpp'; Kills = 'H1'; Old = 'HELD_AFTER_SKY_FRAMES = 15;'; New = 'HELD_AFTER_SKY_FRAMES = 14;' },
-  @{ Name = 'M25'; File = 'twattila\rt_core.hpp'; Kills = 'H1'; Old = 'HELD_AFTER_SKY_FRAMES = 15;'; New = 'HELD_AFTER_SKY_FRAMES = 16;' },
+  @{ Name = 'M24'; File = 'twattila\rt_core.hpp'; Kills = 'H1'; Old = '0.7765f * (history_frames'; New = '0.7265f * (history_frames' },
+  @{ Name = 'M25'; File = 'twattila\rt_core.hpp'; Kills = 'H1'; Old = '0.7765f * (history_frames'; New = '0.8265f * (history_frames' },
+  # A history of another length held after 15 frames as before.
+  @{ Name = 'M63'; File = 'twattila\rt_core.hpp'; Kills = 'N1 N4'; Old = 'HeldAfterSkyFrames(draw.history_frames)'; New = 'HeldAfterSkyFrames(19.f)' },
   @{ Name = 'M26'; File = 'twattila\rt_core.hpp'; Kills = 'B4'
      Old = "  runtime.paths_replace = runtime.settings.path_ambient && runtime.path_ambient_on && internal::RaysBounceLately();`n  internal::PublishAmbientReplaced();`n"
      New = "  internal::PublishAmbientReplaced();`n"
@@ -239,8 +241,8 @@ $mutantList = @(
   # caller says so, and one frame too late or too early.
   @{ Name = 'M52'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'bridge.reconstructing || draw.forgets_rays || '; New = 'draw.forgets_rays || ' },
   @{ Name = 'M53'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'bridge.reconstructing || draw.forgets_rays || '; New = 'bridge.reconstructing || ' },
-  @{ Name = 'M54'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES)'; New = '(forgets_rays ? 2u : HELD_AFTER_SKY_FRAMES)' },
-  @{ Name = 'M55'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES)'; New = '(forgets_rays ? 0u : HELD_AFTER_SKY_FRAMES)' },
+  @{ Name = 'M54'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : '; New = '(forgets_rays ? 2u : ' },
+  @{ Name = 'M55'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : '; New = '(forgets_rays ? 0u : ' },
   # A missed bounce not kept in a frame whose draws took the game's sky out already: no sky at all.
   @{ Name = 'M56'; File = 'twattila\rt_core.hpp'; Kills = 'N2'; Old = '(!replacing && !torches_dark)'; New = '(replacing && !torches_dark)' },
   # A camera cut: the old view's bounce could be shown once more.
@@ -259,7 +261,7 @@ $mutantList = @(
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },
-  @{ Name = 'C2'; File = 'twattila\rt_core.hpp'; Kills = 'P3'; Control = $true; Old = 'HELD_AFTER_SKY_FRAMES = 15;'; New = 'HELD_AFTER_SKY_FRAMES = 14;' }
+  @{ Name = 'C2'; File = 'twattila\rt_core.hpp'; Kills = 'P3'; Control = $true; Old = '0.7765f * (history_frames'; New = '0.7265f * (history_frames' }
 )
 if ($Only.Count -ne 0) {
   $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })

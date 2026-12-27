@@ -18,6 +18,25 @@ Texture2D<float4> t_history : register(t41);
 Texture2D<float4> t_history_sh : register(t58);
 Texture2D<float> t_history_zonal : register(t59);
 
+#if defined(BOUNCE_OWN_MOTION) || defined(LIGHT_BOUNCE_SHORT_HISTORY)
+// The last frame's 4 texels around where this one was: bilinear, each only where it held the same surface.
+struct BounceTaps {
+  int2 base;
+  float4 weights;  // of base + (0, 0), (1, 0), (0, 1), (1, 1)
+  float sum;       // 0: none
+#if defined(BOUNCE_OWN_MOTION)
+  float4 placed;   // the same, asked of the distance alone (BounceLightTaps)
+#endif
+#if defined(LIGHT_BOUNCE_SHORT_HISTORY)
+  float2 place;     // where it was, in the last frame's render pixels
+  float2 blend;     // from `base`, in texels
+  int2 last_texel;  // of the last frame's view
+  bool whole;       // these four and the eight around them, the 4 x 4 without its corners, all held the same surface
+#endif
+};
+
+#endif
+
 #if defined(BOUNCE_OWN_MOTION)
 // BOUNCE_OWN_MOTION (the entries that define it first): where the texel was comes from its thing's own motion where that is known
 // (BounceOwnMotion), else from the camera's; and "the same surface" is NVIDIA's test, NRD's, by the distance from the camera, the facing, the
@@ -50,14 +69,6 @@ float4 BouncePackedSurface(float3 normal, float material) {
 #define BOUNCE_MEAN_NORMAL(NORMAL_AT, texel)                                                                   \
   (0.25f * (NORMAL_AT(texel) + NORMAL_AT(max((texel) - int2(1, 0), 0)) + NORMAL_AT(max((texel) - int2(0, 1), 0)) \
             + NORMAL_AT(max((texel) - int2(1, 1), 0))))
-
-// The last frame's 4 texels around where this one was: bilinear, each only where it held the same surface.
-struct BounceTaps {
-  int2 base;
-  float4 weights;  // of base + (0, 0), (1, 0), (0, 1), (1, 1)
-  float sum;       // 0: none
-  float4 placed;   // the same, asked of the distance alone (BounceLightTaps)
-};
 
 // `pixel`, `depth`: the full-size pixel the texel's geometry is of and its depth buffer value; `position`, `normal`, `mean_normal`: in
 // view space. Plants and cloth (BOUNCE_STRAND), whose texels are of another blade or thread each frame, take NRD's test for strands (:228-239;
@@ -104,6 +115,9 @@ BounceTaps BounceTapsAt(int2 pixel, float depth, float3 position, float3 normal,
   taps.base = base;
   taps.weights = 0.f;
   taps.placed = 0.f;
+#if defined(LIGHT_BOUNCE_SHORT_HISTORY)
+  uint held = 0u;
+#endif
   [unroll]
   for (uint index = 0u; index < 4u; ++index) {
     const int2 tap = int2(index & 1u, index >> 1);
@@ -116,8 +130,28 @@ BounceTaps BounceTapsAt(int2 pixel, float depth, float3 position, float3 normal,
                       && uint(last_surface.w * 3.f + 0.5f) == material;
     taps.weights[index] = same ? (weights.x * weights.y) : 0.f;
     taps.placed[index] = there ? (weights.x * weights.y) : 0.f;
+#if defined(LIGHT_BOUNCE_SHORT_HISTORY)
+    held += same ? 1u : 0u;
+#endif
   }
   taps.sum = dot(taps.weights, 1.f);
+#if defined(LIGHT_BOUNCE_SHORT_HISTORY)
+  taps.place = place;
+  taps.blend = blend;
+  taps.last_texel = int2(last_texels) - 1;
+  // The eight by the distance and the material, at the view's edge its last texels again (hers stops at the texture's edge
+  // and reads what lies beyond a smaller view) [NV: NRD RELAX_TemporalAccumulation.cs.hlsl:88-139].
+  bool around = true;
+  [unroll]
+  for (uint ring = 0u; ring < 8u; ++ring) {
+    const int2 across = int2(ring & 1u, ((ring & 2u) != 0u) ? 2 : -1);
+    const int3 texel = int3(clamp(base + ((ring < 4u) ? across : across.yx), 0, taps.last_texel), 0);
+    const float ring_distance = t_history.Load(texel).a;
+    around = around && ring_distance > 0.f && abs(ring_distance - previous.z) < tolerance
+             && uint(t_history_surface.Load(texel).w * 3.f + 0.5f) == material;
+  }
+  taps.whole = held == 4u && around;
+#endif
   return taps;
 }
 
@@ -133,7 +167,37 @@ BounceTaps BounceLightTaps(BounceTaps taps) {
   }
   return taps;
 }
+#elif defined(LIGHT_BOUNCE_SHORT_HISTORY)
+// By the camera's motion and the distance alone (the games without BOUNCE_OWN_MOTION): BounceHistory's own test, below.
+BounceTaps BounceTapsAt(float3 view_position) {
+  const float3 previous = BouncePrevious(view_position);
+  const float2 coordinate = (previous.xy - 0.5f) / LB.scale;
+  const float2 blend = coordinate - floor(coordinate);
+  const float tolerance = (0.02999902f + 0.02f * LB.scale) * previous.z;
+  BounceTaps taps;
+  taps.base = int2(floor(coordinate));
+  taps.weights = 0.f;
+  taps.place = previous.xy;
+  taps.blend = blend;
+  taps.last_texel = int2(ceil(BounceViewportSize() / LB.scale)) - 1;
+  taps.whole = true;
+  [unroll]
+  for (uint index = 0u; index < 16u; ++index) {
+    const int2 tap = int2(index & 3u, index >> 2) - 1;
+    const bool inner = all(tap == clamp(tap, 0, 1));
+    if (!inner && all(tap != clamp(tap, 0, 1))) continue;  // a corner
+    const int2 texel = taps.base + tap;
+    const bool same = abs(t_history.Load(int3(inner ? texel : clamp(texel, 0, taps.last_texel), 0)).a - previous.z) < tolerance;
+    taps.whole = taps.whole && same;
+    const float2 weights = (tap == 1) ? blend : (1.f - blend);
+    if (inner) taps.weights[tap.x + 2 * tap.y] = same ? (weights.x * weights.y) : 0.f;
+  }
+  taps.sum = dot(taps.weights, 1.f);
+  return taps;
+}
+#endif
 
+#if defined(BOUNCE_OWN_MOTION) || defined(LIGHT_BOUNCE_SHORT_HISTORY)
 // The bounce there; alpha: the weight of the texels that held the same surface (0: none).
 float4 BounceHistory(BounceTaps taps, bool directional, out float4 sh, out float zonal) {
   float3 sum = 0.f;
