@@ -619,14 +619,15 @@ void TestExtremes(Suite& suite) {
     std::vector<Float4> Inputs::* plane;
     size_t channel;
   };
-  const std::array<Input, 18> places = {{{"position x", &Inputs::positions, 0}, {"position z", &Inputs::positions, 2}, {"distance", &Inputs::positions, 3},
+  const std::array<Input, 19> places = {{{"position x", &Inputs::positions, 0}, {"position z", &Inputs::positions, 2}, {"distance", &Inputs::positions, 3},
                                          {"normal x", &Inputs::normals, 0}, {"normal z", &Inputs::normals, 2}, {"roughness", &Inputs::roughness, 0},
                                          {"diffuse", &Inputs::diffuse, 1}, {"specular", &Inputs::specular, 2}, {"motion x", &Inputs::motion, 0}, {"motion y", &Inputs::motion, 1},
                                          {"first x", &Inputs::first, 0}, {"first y", &Inputs::first, 1}, {"first z", &Inputs::first, 2}, {"first a", &Inputs::first, 3},
-                                         {"second x", &Inputs::second, 0}, {"second y", &Inputs::second, 1}, {"second z", &Inputs::second, 2}, {"second a", &Inputs::second, 3}}};
+                                         {"second x", &Inputs::second, 0}, {"second y", &Inputs::second, 1}, {"second z", &Inputs::second, 2}, {"second a", &Inputs::second, 3},
+                                         {"motion z", &Inputs::motion, 2}}};
   for (size_t place = 0; place < PLACES.size(); ++place) {
-    // Bit 0: the game's motion; bit 1: no guides; bit 2: last frame's camera broken; bit 3: the campaign's metres.
-    for (const uint32_t kind : {0u, 1u, 2u, 4u, 8u, 9u}) {
+    // Bit 0: the game's motion; bit 1: no guides; bit 2: last frame's camera broken; bit 3: the campaign's metres; bit 4: the game's change of depth.
+    for (const uint32_t kind : {0u, 1u, 2u, 4u, 8u, 9u, 17u}) {
       Inputs inputs = Flat(static_cast<uint32_t>(values.size()) * 5, static_cast<uint32_t>(places.size()) * 5);
       for (Float4& texel : inputs.first) texel = (place == TRACE) ? Float4{0.5f, 3.f} : Float4{0.5f, 0.5f, 0.5f, 3.f};
       for (Float4& texel : inputs.second) texel = {(place == BOUNCE) ? 3.f : 0.5f, 0.5f, 0.5f, 0.5f};
@@ -638,6 +639,7 @@ void TestExtremes(Suite& suite) {
       if ((kind & 2u) != 0) constants.flags &= ~RRG_GUIDES;
       if ((kind & 4u) != 0) constants.previous_view_projection[3] = {0.f, 0.f, 0.f, 0.f};
       if ((kind & 8u) != 0) constants.metres_per_unit = 25.f;
+      if ((kind & 16u) != 0) constants.flags |= RRG_GAME_DEPTH;
       const Packed ours = suite.Pack(suite.pack[place], place, inputs, constants);
       const Suite::Decoded decoded = suite.Decode(ours);
       std::string first_bad;
@@ -651,6 +653,7 @@ void TestExtremes(Suite& suite) {
         if ((kind & 1u) != 0) {
           for (const size_t row : {size_t{8}, size_t{9}}) wrong += (ours.motion[at(row, column)] != Half4{}) ? 1 : 0;
         }
+        if ((kind & 16u) != 0) wrong += (ours.motion[at(18, column)] != Half4{}) ? 1 : 0;
         if ((kind & 2u) == 0) {
           for (const size_t row : {size_t{3}, size_t{4}}) wrong += (AngleOf(decoded.normal_roughness[at(row, column)], {0.0, 0.0, -1.0}) > 0.24) ? 1 : 0;
         }
@@ -719,11 +722,12 @@ struct Measures {
   double sent_position_99 = 0.0;     // AMD's position at every distance out of what it gets: the packed depth
   double kept_share = 0.0;           // last frame's depth where motion says, within 1 %
   double turned_share = 0.0;         // the same with z's sign turned
+  double moving_share = 0.0;         // the same on what moves, with the game's motion
   double jitter_x = 0.0;             // measured less sent, render pixels
   double jitter_y = 0.0;
 };
 
-Measures Measure(const View& view, const Packed& packed, uint32_t scale, const SentCamera& camera, const std::array<double, 2>& sent, bool game_motion) {
+Measures Measure(const View& view, const Packed& packed, uint32_t scale, const SentCamera& camera, const std::array<double, 2>& sent, bool game_motion, bool game_depth = false) {
   Measures out;
   const Matrix clip_to_world = Inverse(Multiply(camera.view, camera.projection));
   const Matrix clip_to_view = Inverse(camera.projection);
@@ -736,6 +740,8 @@ Measures Measure(const View& view, const Packed& packed, uint32_t scale, const S
   size_t smooth = 0;
   size_t kept = 0;
   size_t turned = 0;
+  size_t moving = 0;
+  size_t moving_kept = 0;
   const double grid_width = static_cast<double>(packed.width) * scale;
   const double grid_height = static_cast<double>(packed.height) * scale;
   for (uint32_t y = 0; y < packed.height; ++y) {
@@ -766,6 +772,7 @@ Measures Measure(const View& view, const Packed& packed, uint32_t scale, const S
         motion[0] = view.motion[pixel][0] / grid_width;
         motion[1] = view.motion[pixel][1] / grid_height;
       }
+      if (game_depth) motion[2] = view.motion[pixel][2] * view.metres;
       const std::array<double, 3> got = {FromHalf(packed.motion[texel][0]), FromHalf(packed.motion[texel][1]), FromHalf(packed.motion[texel][2])};
       out.motion_steps = std::max({out.motion_steps, std::abs(got[0] - motion[0]) / std::max(HalfStep(motion[0]), 1e-3 / view.width), std::abs(got[1] - motion[1]) / std::max(HalfStep(motion[1]), 1e-3 / view.height)});
       out.motion_beyond = std::max({out.motion_beyond, (std::abs(got[0] - motion[0]) - HalfStep(motion[0])) * grid_width * 1000.0, (std::abs(got[1] - motion[1]) - HalfStep(motion[1])) * grid_height * 1000.0});
@@ -782,12 +789,13 @@ Measures Measure(const View& view, const Packed& packed, uint32_t scale, const S
       if (z < 300.0) amd_depth_errors.push_back(std::abs(NdcSpaceTo(unshifted, clip_to_view)[2] - depth) / std::abs(z));
       if (!past_edge) jitter_x.push_back((ndc[0] - (now[0] / now[3] * view.width / grid_width) - sent[0]) * 0.5 * grid_width);
       if (!past_edge) jitter_y.push_back((ndc[1] - (now[1] / now[3] * view.height / grid_height) - sent[1]) * -0.5 * grid_height);
-      // Last frame's picture there, on still, smooth ground.
-      if (!view.moving.empty() && view.moving[pixel] != 0) continue;
+      // Last frame's picture there, on still, smooth ground, and on what moves where its own motion says.
+      const bool moves = !view.moving.empty() && view.moving[pixel] != 0;
+      if (moves && !game_motion) continue;
       const auto last_x = static_cast<int64_t>(std::floor(px + 0.5 + got[0] * grid_width));
       const auto last_y = static_cast<int64_t>(std::floor(py + 0.5 + got[1] * grid_height));
       if (last_x < 1 || last_y < 1 || last_x >= view.width - 1 || last_y >= view.height - 1 || !(depth < 3000.0)) continue;
-      if (!view.moving_before.empty() && view.moving_before[static_cast<size_t>(last_y * view.width + last_x)] != 0) continue;
+      if (!view.moving_before.empty() && (view.moving_before[static_cast<size_t>(last_y * view.width + last_x)] != 0) != moves) continue;
       double nearest = 1e30;
       double farthest = 0.0;
       for (int64_t dy = -1; dy <= 1; ++dy) {
@@ -799,6 +807,11 @@ Measures Measure(const View& view, const Packed& packed, uint32_t scale, const S
       }
       if (nearest <= 0.0 || farthest - nearest > 0.02 * nearest) continue;
       const double last = view.depth_before[static_cast<size_t>(last_y * view.width + last_x)];
+      if (moves) {
+        ++moving;
+        moving_kept += (std::abs(last - depth - got[2]) < 0.01 * last) ? 1 : 0;
+        continue;
+      }
       ++smooth;
       kept += (std::abs(last - depth - got[2]) < 0.01 * last) ? 1 : 0;
       turned += (std::abs(last - depth + got[2]) < 0.01 * last) ? 1 : 0;
@@ -811,6 +824,7 @@ Measures Measure(const View& view, const Packed& packed, uint32_t scale, const S
   out.sent_position_99 = Quantile(sent_position_errors, 0.99);
   out.kept_share = static_cast<double>(kept) / static_cast<double>(std::max<size_t>(smooth, 1));
   out.turned_share = static_cast<double>(turned) / static_cast<double>(std::max<size_t>(smooth, 1));
+  out.moving_share = static_cast<double>(moving_kept) / static_cast<double>(std::max<size_t>(moving, 1));
   out.jitter_x = Quantile(jitter_x, 0.5);
   out.jitter_y = Quantile(jitter_y, 0.5);
   return out;
@@ -870,7 +884,14 @@ void MeasureView(Suite& suite, const View& view, bool made_up, bool jitter_known
       const Measures game = Measure(view, suite.Pack(suite.pack[place], place, inputs, constants), scale, camera, sent, true);
       Row(game.motion_steps <= 1.01, "game motion", "%s: xy at most %.2f steps off", name.c_str(), game.motion_steps);
       Row(game.kept_share >= 0.99, "game motion back", "%s: last frame's depth found at %.2f %%", name.c_str(), game.kept_share * 100.0);
-      constants.flags &= ~RRG_GAME_MOTION;
+      if (made_up) {
+        // AMD: motionVectors' B is the last linear depth less this one's, the moving ball's too (ffx_denoiser.h:184-190).
+        constants.flags |= RRG_GAME_DEPTH;
+        const Measures deep = Measure(view, suite.Pack(suite.pack[place], place, inputs, constants), scale, camera, sent, true, true);
+        Row(deep.motion_z_steps <= 1.01 && deep.kept_share >= 0.99 && deep.moving_share >= 0.99, "game depth", "%s: z at most %.2f steps off, last frame's depth found at %.2f %%, on the moving ball at %.2f %% (with the camera's part alone: %.2f %%)", name.c_str(),
+            deep.motion_z_steps, deep.kept_share * 100.0, deep.moving_share * 100.0, game.moving_share * 100.0);
+      }
+      constants.flags &= ~(RRG_GAME_MOTION | RRG_GAME_DEPTH);
     }
     if (!made_up || quiet || (view.width != 1280 && scale != 4)) continue;
     // The host's faults (brief section 5, T13 and T2b).
@@ -1691,9 +1712,11 @@ const std::vector<Mutant> MUTANTS = {
     {"motion", "small", "rt_rrg_pack.hlsl", {BOUNCE}, "float2(rrg.size * rrg.scale)", "float2(rrg.size)"},
     {"game motion", "small", "rt_rrg_pack.hlsl", {TRACE}, "game_motion[pixel].xy / grid_pixels", "game_motion[pixel].xy"},
     {"game motion", "small", "rt_rrg_pack.hlsl", {TRACE}, "game_motion[pixel].xy / grid_pixels", "-game_motion[pixel].xy / grid_pixels"},
-    {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = ahead * (before.z - now.z) * rrg.metres_per_unit;", "motion.z = 0.f;"},
-    {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = ahead * (before.z - now.z) * rrg.metres_per_unit;", "motion.z = (now.z - before.z) * rrg.metres_per_unit;"},
-    {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = ahead * (before.z - now.z) * rrg.metres_per_unit;", "motion.z = before.z - now.z;"},
+    {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = ahead * (((rrg.flags & RRG_GAME_DEPTH) != 0u) ? game_motion[pixel].z : (before.z - now.z)) * rrg.metres_per_unit;", "motion.z = 0.f;"},
+    {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = ahead * (((rrg.flags & RRG_GAME_DEPTH) != 0u) ? game_motion[pixel].z : (before.z - now.z)) * rrg.metres_per_unit;", "motion.z = (now.z - before.z) * rrg.metres_per_unit;"},
+    {"motion back", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = ahead * (((rrg.flags & RRG_GAME_DEPTH) != 0u) ? game_motion[pixel].z : (before.z - now.z)) * rrg.metres_per_unit;", "motion.z = before.z - now.z;"},
+    {"game depth", "small", "rt_rrg_pack.hlsl", {TRACE}, "((rrg.flags & RRG_GAME_DEPTH) != 0u) ? game_motion[pixel].z : (before.z - now.z)", "before.z - now.z"},
+    {"game depth", "small", "rt_rrg_pack.hlsl", {BOUNCE}, "? game_motion[pixel].z :", "? game_motion[pixel].z / rrg.metres_per_unit :"},
     {"down z", "small", "rt_rrg_pack.hlsl", {TRACE}, "= ahead * clamp(", "= clamp("},
     {"down z", "small", "rt_rrg_pack.hlsl", {TRACE}, "packed_depth[id.xy] = ahead * RRG_FAR;", "packed_depth[id.xy] = RRG_FAR;"},
     {"down z", "small", "rt_rrg_pack.hlsl", {TRACE}, "motion.z = ahead * (", "motion.z = ("},

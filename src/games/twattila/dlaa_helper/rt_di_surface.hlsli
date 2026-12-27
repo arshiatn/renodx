@@ -63,6 +63,9 @@ static const uint DI_HISTORY_REMIX = 1024u;
 static const uint DI_NO_TURNING = 2048u;
 // Real torches shine by NVIDIA's GGX (tw_point_light.hlsli TwPointLightNvidiaShine), not by the game's lobe.
 static const uint DI_NVIDIA_SHINE = 8192u;
+// render_motion holds this frame's motion (dlaa_bridge.h RT_SCENE_TRACE_MOTION), and its z the change of the view depth (RT_SCENE_MOTION_DEPTH).
+static const uint DI_OBJECT_MOTION = 65536u;
+static const uint DI_OBJECT_DEPTH = 131072u;
 
 // The sun's index among the lights (rt_light_list.hpp SUN_LIGHT): behind every torch, the same in each trace.
 static const uint SUN_LIGHT = 32768u;

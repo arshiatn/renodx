@@ -43,7 +43,7 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
       const RTXDI_DITemporalResamplingParameters history = DiTemporalParameters(id.xy, surface, rng);
       int2 temporal_pixel;
       RAB_LightSample picked = RAB_EmptyLightSample();
-      reservoir = RTXDI_DITemporalResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DiMotion(surface),
+      reservoir = RTXDI_DITemporalResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DiMotion(id.xy, surface),
                                              DI_HISTORY_ARRAY, history, temporal_pixel, picked);
     }
   }

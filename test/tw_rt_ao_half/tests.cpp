@@ -10,8 +10,6 @@
 // The log counts the texels that needed more than the brief's 1e-4. With 1e-4 and no range in `camera`, the software
 // device (used until 12-22) had 0 texels past the bar in all three plays.
 // Not RTXPT's own, so not shown by a difference here:
-//   [OURS-9a] the depth expected at the last place is the static world's: RTXPT's motion.z holds the object's own motion
-//             (IntroPathTracer.hlsl:412-414), in `motion` the reference gets ours.
 //   [OURS-9b] the camera-only motion of `camera` and `turned`: RTXPT always reads its motion texture.
 //   [OURS-10] every frame without history but a play's first: RTXPT's AO has no such rule (its depth test alone decides).
 //   Left out: RTXPT's min with the material's AO (AOTemporalUpscale.hlsl:166-172), which the game does not have.
@@ -20,8 +18,9 @@
 // Plays, 15 frames each, 3840 x 2160 then 2227 x 1253 (half 1114 x 627):
 //   camera  no motion texture: a camera stepping sideways and up with a new jitter each frame, at 2227 x 1253 turned by 90
 //           degrees. Exact in float32: places on a grid of 1/2048 of the screen, depths and steps that divide without a rest.
-//   motion  the motion texture (1/16 pixel steps, some off the screen or on its very edge), a turned camera that rolls and
-//           moves forward.
+//   motion  the motion texture (1/16 pixel steps, some off the screen or on its very edge; its z, in blocks, the camera's change of
+//           depth and up to 8% or 30% of the pixel's depth more), a turned camera that rolls and moves forward. Every fifth frame's
+//           motion says no depth (an older add-on's): then the static world's is expected, what stands in z never read.
 //   turned  no motion texture, the same camera: its last places are not exact in float32, so the bar takes
 //           the reference's range over a last place moved by up to 1/256 pixel [OURS: the brief's bar names no such play]. A float32 copy of
 //           the formula was off by 1/467 pixel at worst over these frames (a2_tests_check, 12-22).
@@ -35,7 +34,8 @@
 // a step (T-2's list) in the final images; else the scene is void.
 // CONTROLS, each must fail the bar somewhere, or the test is void: MUTANTS below, the history taken on each frame that must
 // have none, the two sets never swapped.
-// And without the card, first: when the helper starts its denoisers' and the upscaler's histories again (ResetRules).
+// And without the card, first: when the helper starts its denoisers' and the upscaler's histories again, who does at a cut, and which
+// readers of the shared motion are told that its z is the change of the view depth (ResetRules).
 // rt_ao_half.exe <repository> <folder of dxcompiler.dll and dxil.dll>, or "rules": those lines alone
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -66,6 +66,8 @@
 #include "../../src/games/twattila/dlaa_bridge.h"
 #include "../../src/games/twattila/dlaa_helper/camera_rows.hpp"
 #include "../../src/games/twattila/dlaa_helper/nrd_d3d12.hpp"
+#include "../../src/games/twattila/dlaa_helper/rt_reuse_bits.h"
+#include "../../src/games/twattila/dlaa_helper/rt_rrg_constants.h"
 #include "../tw_device.hpp"
 #include "./rtxpt_ao.hpp"
 
@@ -87,7 +89,7 @@ struct HostRule {
   uint32_t ao_half_parity_ = 0;
 
   // The pass's b2 words for this frame; the chain then counts as run.
-  std::array<uint32_t, 20> Run(const dlaa_bridge::Shared& shared, uint32_t frame, bool ao_moved) {
+  std::array<uint32_t, 20> Run(const dlaa_bridge::Shared& shared, uint32_t frame, bool ao_moved, bool ao_motion_depth) {
     constexpr struct {
       bool truth = false;
     } ao_test;
@@ -101,6 +103,140 @@ struct HostRule {
 #include "host_kept.inc"       // this run kept as the last one
     // clang-format on
     return ao_constants;
+  }
+};
+
+// Who starts again at a camera cut by the add-on's words (RT_SCENE_RESET, RT_DI_RESET): BeginRrg's line, ReSTIR GI's, Path-Traced
+// Ambient's kept sky and NEE-AT's lists.
+struct CutRule {
+#include "host_scene_reset.inc"  // SceneReset
+
+  static bool Rrg(const dlaa_bridge::Shared& shared, uint32_t version = dlaa_bridge::VERSION) {
+    struct {
+      bool cut = false;
+    } ask;
+#include "host_rrg_cut.inc"
+    return ask.cut;
+  }
+
+  static bool GiGoesOn(const dlaa_bridge::Shared& shared) {
+    constexpr bool history_valid_ = true;
+    constexpr bool no_temporal = false;
+    constexpr uint32_t frame = 7;
+    constexpr uint32_t reuse_frame_ = 6;
+    constexpr std::array<uint32_t, 2> reuse_size = {1920, 1080};
+    constexpr std::array<uint32_t, 2> reuse_size_ = reuse_size;
+    constexpr uint32_t PATH_REUSE_HISTORY = 1;
+    uint32_t flags = 0;
+#include "host_gi_history.inc"
+    return flags != 0;
+  }
+
+  static bool SkyGoesOn(const dlaa_bridge::Shared& shared) {
+    constexpr bool history_valid_ = true;
+    constexpr uint32_t frame = 7;
+    constexpr uint32_t sky_frame_ = 6;
+    constexpr std::array<uint32_t, 3> sky_size = {1920, 1080, 2};
+    constexpr std::array<uint32_t, 3> sky_size_ = sky_size;
+#include "host_sky_history.inc"
+    return sky_history;
+  }
+
+  // Its state's own rule is tw_rt_neeat's (part 1); here a trace after a whole one, unless the host makes it forget.
+  struct Neeat12 {
+    static constexpr size_t TO_PREVIOUS_OFFSET = 0;
+  };
+  struct Neeat {
+    struct State {
+      bool forgotten = false;
+      void Forget() { forgotten = true; }
+      bool StartsOver(uint32_t, uint32_t, uint32_t) const { return forgotten; }
+    } state;
+  };
+  static bool NeeatGoesOn(const dlaa_bridge::Shared& shared) {
+    constexpr uint32_t frame = 7;
+    constexpr uint32_t NO_MATCHING_LIGHT = 0xFFFFFFFFu;
+    std::array<uint32_t, 3> last_torches = {0, 1, 2};
+    const uint32_t listed_lights_ = static_cast<uint32_t>(last_torches.size());
+    struct {
+      uint8_t* neeat_data;
+    } upload = {.neeat_data = reinterpret_cast<uint8_t*>(last_torches.data())};
+    const auto* slot = &upload;
+    Neeat neeat_;
+#include "host_neeat_cut.inc"
+    return std::ranges::find(last_torches, NO_MATCHING_LIGHT) == last_torches.end();
+  }
+};
+
+#include "di_bits.inc"  // DI_OBJECT_MOTION, DI_OBJECT_DEPTH
+
+// Which readers of the shared motion hear, each by its own request's line, that its z holds the change of the view depth.
+struct DepthRule {
+  struct Heard {
+    bool motion = false;
+    bool depth = false;
+    bool operator==(const Heard&) const = default;
+  };
+
+  // The shared motion texture: its format, and that it is there.
+  struct Motion {
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    ID3D12Resource* Get() const { return reinterpret_cast<ID3D12Resource*>(uintptr_t{64}); }
+    const Motion* operator->() const { return this; }
+    D3D12_RESOURCE_DESC GetDesc() const { return {.Format = format}; }
+  };
+  Motion motion_;
+  std::array<ID3D12Resource*, 1> bounce_motion_views_ = {motion_.Get()};  // named already
+
+#include "host_nrd_motion.inc"    // NrdMotion
+#include "host_motion_depth.inc"  // MotionHasDepth
+  ID3D12Resource* NamedMotion(const dlaa_bridge::Shared& shared) const { return NrdMotion(shared); }
+
+  Heard ReservoirPt(const dlaa_bridge::Shared& shared) const {
+    ID3D12Resource* const gi_motion = NrdMotion(shared);
+    struct {
+      bool game_motion;
+      bool game_depth;
+    } pt_frame;
+#include "host_pt_motion.inc"
+    return {.motion = pt_frame.game_motion, .depth = pt_frame.game_depth};
+  }
+
+  Heard ReservoirGi(const dlaa_bridge::Shared& shared) const {
+    ID3D12Resource* const gi_motion = NrdMotion(shared);
+    const uint32_t roles = 0u
+#include "host_gi_motion.inc"
+        ;
+    return {.motion = (roles & GI_OBJECT_MOTION) != 0, .depth = (roles & GI_OBJECT_DEPTH) != 0};
+  }
+
+  Heard ReservoirDi(const dlaa_bridge::Shared& shared) const {
+    constexpr bool passes = true;
+    struct {
+      ID3D12PipelineState* neeat = nullptr;
+      std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures;
+      std::array<uint32_t, 3> di_pass = {};
+    } decided;
+#include "host_di_motion.inc"
+    return {.motion = (decided.di_pass[2] & DI_OBJECT_MOTION) != 0, .depth = (decided.di_pass[2] & DI_OBJECT_DEPTH) != 0};
+  }
+
+  Heard AmbientFilter(const dlaa_bridge::Shared& shared) const {
+#include "host_ao_motion.inc"  // ao_moved, ao_motion_depth
+    const uint32_t form = HostRule().Run(shared, 7, ao_moved, ao_motion_depth)[18];
+    return {.motion = (form & HostRule::AO_FORM_MOTION) != 0, .depth = (form & HostRule::AO_FORM_MOTION_DEPTH) != 0};
+  }
+
+  Heard Rrg(const dlaa_bridge::Shared& shared) const {
+    constexpr bool lobe_guide = false;
+    constexpr bool rrg_squared_lobe_ = false;
+    ID3D12Resource* const moved = NrdMotion(shared);
+    struct {
+      uint32_t flags;
+    } request = {
+#include "host_rrg_flags.inc"
+    };
+    return {.motion = (request.flags & RRG_GAME_MOTION) != 0, .depth = (request.flags & RRG_GAME_DEPTH) != 0};
   }
 };
 
@@ -153,6 +289,8 @@ constexpr std::array<Frame, 15> FRAMES = {{
     {.number = 115, .size = ODD, .history = true, .what = "the next"},
 }};
 
+constexpr bool MotionHasDepth(Play play, const Frame& frame) { return play == Play::MOTION && frame.number % 5 != 0; }
+
 constexpr size_t FIRST_ODD = 7;  // where the controls start (the smaller size; its last half texels stand past the edge)
 
 struct Edit {
@@ -183,6 +321,8 @@ const std::vector<Mutant> MUTANTS = {
      {{"rt_ao_half.hlsli", "min(texel * 2u + uint2(texel.y & 1u, texel.x & 1u), uint2(width, height) - 1u)", "(texel * 2u + uint2(texel.y & 1u, texel.x & 1u))"}}},
     {"the history written by the wrong pixel", {{"rt_ao_filter.hlsl", "all(id.xy == HalfToFull(id.xy / 2u))", "all((id.xy & 1u) == 0u)"}}},
     {"the 10% test left out", {{"rt_ao_filter.hlsl", "abs(expected - last_z) / max(abs(expected), 1e-4f) < 0.1f", "true"}}},
+    {"the body's own change of depth left out", {{"rt_ao_filter.hlsl", "((ao_form & AO_MOTION_DEPTH) != 0u) ? (z + render_motion[id.xy].z) : ", ""}}, Play::MOTION},
+    {"the motion's depth taken where it says none", {{"rt_ao_filter.hlsl", "((ao_form & AO_MOTION_DEPTH) != 0u)", "((ao_form & AO_MOTION) != 0u)"}}, Play::MOTION},
     // Beyond the brief's eight: the 5% as a share of the wrong depth, a little too wide; the helper's constants in another
     // order; the branches the scenes must reach.
     {"the 4 x 4 filter's 5% of the centre's z", {{"rt_ao_filter.hlsl", "abs(z - centre) < 0.05f * z", "abs(z - centre) < 0.05f * centre"}}, Play::MOTION},
@@ -284,7 +424,7 @@ Camera CameraOf(Play play, const Frame& frame) {
 struct Scene {
   rtxpt_ao::Input input;
   std::vector<std::array<float, 4>> positions;
-  std::vector<std::array<float, 2>> motion;
+  std::vector<std::array<float, 4>> motion;
   std::array<float, 16> registers = {};
 };
 
@@ -298,7 +438,7 @@ Scene SceneOf(Play play, const Frame& frame, const std::array<float, 16>& last_r
                            .history = frame.history,
                            .place_error = ((play != Play::MOTION) ? PLACE_ERROR : 0.0)},
                  .positions = std::vector<std::array<float, 4>>(pixels),
-                 .motion = std::vector<std::array<float, 2>>(pixels),
+                 .motion = std::vector<std::array<float, 4>>(pixels),
                  .registers = camera.Registers()};
   // The depths of the exact scenes, near to far, none of them 5% or 10% from another.
   std::vector<double> depths;
@@ -427,7 +567,11 @@ Scene SceneOf(Play play, const Frame& frame, const std::array<float, 16>& last_r
         motion.y = std::round(motion.y * 16.0) / 16.0;
         if (block % 8 == 3) motion.x = -(x + 0.5);
         if (block % 8 == 4) motion.y = height - (y + 0.5);
-        scene.motion[index] = {static_cast<float>(motion.x), static_cast<float>(motion.y)};
+        // The body's own way toward the camera or from it.
+        constexpr std::array<double, 5> OWN_SHARES = {0.0, 0.043, -0.0793, 0.2971, -0.3037};
+        const bool has_depth = MotionHasDepth(play, frame);
+        if (has_depth) motion.z += here.z * OWN_SHARES[Hash(x / 24, y / 24, frame.number + 3) % OWN_SHARES.size()];
+        scene.motion[index] = {static_cast<float>(motion.x), static_cast<float>(motion.y), has_depth ? static_cast<float>(motion.z) : 1000.f, 0.f};
       }
     }
   });
@@ -557,6 +701,44 @@ bool ResetRules() {
     kept = kept && !changed(before, after);
   }
   judge(kept, "under Ray Reconstruction RT_NRD alone: none");
+
+  // A cut's two words: the trace's, a DI request's own word written over rt_di_flags behind it, an add-on from before RT_SCENE_RESET.
+  using twattila::dlaa_helper::CutRule;
+  const auto words = [](uint32_t scene, uint32_t di) {
+    auto shared = std::make_unique<bridge::Shared>();
+    shared->rt_scene_flags = scene;
+    shared->rt_di_flags = di;
+    return shared;
+  };
+  const auto cut_trace = words(bridge::RT_SCENE_RESET, bridge::RT_DI_LIGHTS | bridge::RT_DI_RESET);
+  const auto cut_after_di = words(bridge::RT_SCENE_RESET, bridge::RT_DI_LIGHTS);
+  const auto cut_before_its_word = words(0u, bridge::RT_DI_LIGHTS | bridge::RT_DI_RESET);
+  const auto no_cut = words(0u, bridge::RT_DI_LIGHTS);
+  judge(CutRule::Rrg(*cut_trace) && CutRule::Rrg(*cut_after_di) && CutRule::Rrg(*cut_before_its_word) && !CutRule::Rrg(*no_cut) && !CutRule::Rrg(*cut_before_its_word, 31),
+        "AMD's denoisers at a cut, in every request of its frame");
+  judge(!CutRule::GiGoesOn(*cut_after_di) && CutRule::GiGoesOn(*no_cut), "ReSTIR GI's history ends at a cut");
+  judge(!CutRule::SkyGoesOn(*cut_after_di) && CutRule::SkyGoesOn(*no_cut), "Path-Traced Ambient's kept sky ends at a cut");
+  judge(!CutRule::NeeatGoesOn(*cut_after_di) && CutRule::NeeatGoesOn(*no_cut), "NEE-AT's lists and votes end at a cut");
+
+  // The motion's z: told in a texture of four channels, told in one of two, not told, no motion.
+  using twattila::dlaa_helper::DepthRule;
+  const auto hears = [&words](DepthRule::Heard (DepthRule::*reader)(const bridge::Shared&) const) {
+    const auto told = words(bridge::RT_SCENE_TRACE_MOTION | bridge::RT_SCENE_MOTION_DEPTH, 0u);
+    const auto untold = words(bridge::RT_SCENE_TRACE_MOTION, 0u);
+    const auto no_motion = words(bridge::RT_SCENE_MOTION_DEPTH, 0u);
+    const DepthRule four = {.motion_ = {.format = DXGI_FORMAT_R16G16B16A16_FLOAT}};
+    const DepthRule four_whole = {.motion_ = {.format = DXGI_FORMAT_R32G32B32A32_FLOAT}};
+    const DepthRule two = {.motion_ = {.format = DXGI_FORMAT_R16G16_FLOAT}};
+    constexpr DepthRule::Heard WHOLE = {.motion = true, .depth = true};
+    constexpr DepthRule::Heard FLAT = {.motion = true, .depth = false};
+    return (four.*reader)(*told) == WHOLE && (four_whole.*reader)(*told) == WHOLE && (two.*reader)(*told) == FLAT && (four.*reader)(*untold) == FLAT
+           && (four.*reader)(*no_motion) == DepthRule::Heard{};
+  };
+  judge(hears(&DepthRule::ReservoirPt), "ReSTIR PT hears of the motion's depth");
+  judge(hears(&DepthRule::ReservoirGi), "ReSTIR GI hears of the motion's depth");
+  judge(hears(&DepthRule::ReservoirDi), "ReSTIR DI hears of the motion's depth");
+  judge(hears(&DepthRule::AmbientFilter), "the ambient filter hears of the motion's depth");
+  judge(hears(&DepthRule::Rrg), "AMD's pack hears of the motion's depth");
 
   // main.cpp's own lines: a request of the rays, and an upscale that takes the reset.
   std::optional<twattila::dlaa_helper::AoDenoising> ao_denoising;
@@ -860,7 +1042,7 @@ int main(int argc, char** argv) {
         filtered = texture(half, DXGI_FORMAT_R8_UNORM, 1);
         ambient = texture(size, DXGI_FORMAT_R8_UNORM, 1);
         positions = texture(size, DXGI_FORMAT_R32G32B32A32_FLOAT, 16);
-        motion = texture(size, DXGI_FORMAT_R32G32_FLOAT, 8);
+        motion = texture(size, DXGI_FORMAT_R32G32B32A32_FLOAT, 16);
         // What stands in new textures must never show: a history of noise over a last depth that fits this frame's.
         for (uint32_t set = 0; set < 2; ++set) {
           history[set] = texture(half, DXGI_FORMAT_R8_UNORM, 1);
@@ -878,7 +1060,7 @@ int main(int argc, char** argv) {
       shared.rt_flags = bridge::RT_AMBIENT_OCCLUSION | (frame.reconstructed ? bridge::RT_RECONSTRUCTED : 0u);
       shared.rt_scene_flags = bridge::RT_SCENE_AO_HALF;
       std::ranges::copy(scene.registers, shared.rt_view_projection);
-      std::array<uint32_t, 20> words = host.Run(shared, frame.number, play == Play::MOTION);
+      std::array<uint32_t, 20> words = host.Run(shared, frame.number, play == Play::MOTION, MotionHasDepth(play, frame));
       if (control.history_on == index) {
         words[18] |= twattila::dlaa_helper::HostRule::AO_FORM_HISTORY;
         // A play's first frame has no last camera: this frame's.

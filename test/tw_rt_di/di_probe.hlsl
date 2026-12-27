@@ -315,10 +315,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   const RTXDI_DITemporalResamplingParameters parameters = DiTemporalParameters(pixel, surface, rng);
   probe_out[id.x] = float4(parameters.depthThreshold, parameters.normalThreshold, parameters.maxHistoryLength, 0.f);
 #elif defined(PROBE_MOTION)
-  // (a surface's place).
+  // (a surface's place), (its pixel).
   RAB_Surface surface = RAB_EmptySurface();
   surface.position = first.xyz;
-  probe_out[id.x] = float4(DiMotion(surface), 0.f);
+  surface.view_depth = ClipOf(surface.position, view_projection).w;
+  probe_out[id.x] = float4(DiMotion(uint2(second.xy), surface), 0.f);
 #endif
 }
 #endif

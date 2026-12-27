@@ -327,7 +327,12 @@ void PartHost(const Paths& paths) {
   const NeeatFrame none = begin(9, 300, 0);
   const NeeatFrame zero = {};
   const bool empty = none.early.empty() && none.late.empty() && std::memcmp(&none.control, &zero.control, sizeof(zero.control)) == 0 && starts_over(begin(10, 300, 300));
-  Report(goes_on && gap && no_late && kept && size && empty, std::format("1 goes on {}, starts over after: a gap {}, no late part {} (else not {}), another size {}, no torches {}", goes_on, gap, no_late, kept, size, empty));
+  fresh.LateRan();
+  const bool unforgotten = !fresh.StartsOver(11, 300, 100);
+  fresh.Forget();
+  const bool told = unforgotten && fresh.StartsOver(11, 300, 100) && starts_over(begin(11, 300, 300));  // tw_rt_ao_half: who tells it at a cut
+  Report(goes_on && gap && no_late && kept && size && empty && told,
+         std::format("1 goes on {}, starts over after: a gap {}, no late part {} (else not {}), another size {}, no torches {}, the caller's word {}", goes_on, gap, no_late, kept, size, empty, told));
   const nvidia::PolymorphicLightInfo black = PackTorch({.place = {NAN, 0.f, 0.f}, .reach = 5.f}, {1.f, 1.f, 1.f}, RT_LIGHT_SMOOTH);
   const nvidia::PolymorphicLightInfo endless = PackTorch({.place = {0.f, 0.f, 0.f}, .reach = INFINITY}, {1.f, 1.f, 1.f}, RT_LIGHT_SMOOTH);
   const nvidia::PolymorphicLightInfo smooth = PackTorch({.place = {0.f, 0.f, 0.f}, .reach = 5.f}, {1.f, 0.25f, 0.f}, RT_LIGHT_SMOOTH);
