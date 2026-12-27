@@ -26102,10 +26102,12 @@ class RtScene12 {
   static constexpr std::array<const char*, SHARC_BUFFERS> SHARC_NAMES = {"sharc_0", "sharc_1", "sharc_2"};  // their recorded rows
   static constexpr const char* SHARC_CAMERA = "sharc_camera";  // sharc_camera_'s recorded field
   static constexpr const char* KEPT_EYES = "kept_eyes";        // kept_eyes_'
+#if defined(RENODX_RECORDER)
   // The hits' materials': HitMaterialData::Kept's numbers, blends and free places.
   static constexpr const char* KEPT_MATERIALS = "hit_materials";
   static constexpr const char* KEPT_BLENDS = "hit_material_blends";
   static constexpr const char* FREE_BLENDS = "hit_material_free_blends";
+#endif
   static constexpr UINT SHARC_CLEAR_VIEWS = DESCRIPTOR_COUNT * TABLES;
   // The table of NVIDIA's NEE-AT passes (Neeat12), behind the cache's.
   static constexpr UINT NEEAT_PASS_VIEWS = SHARC_CLEAR_VIEWS + static_cast<UINT>(SLOTS * SHARC_BUFFERS);
