@@ -44,7 +44,6 @@ static bool probe_running = false;
 #include "./rt_lobe_normal.hlsli"
 #include "./rt_lobe_material.hlsli"
 #include "./rt_camera.hlsli"
-#include "./rt_sky.hlsli"
 #include "./rt_sun_point.hlsli"
 #include "./rt_checkerboard.hlsli"
 #include "../rt_leg_fog.hlsli"
@@ -62,6 +61,7 @@ RWBuffer<float4> cache_radiance : register(u11);      // rgb, the frame it was l
 RWBuffer<uint> cache_sums : register(u12);            // this frame's r, g, b (CACHE_SCALE fixed point), count
 RWBuffer<uint2> cache_albedo : register(u13);         // rgba8 base colour (a 255; 0: none, or carried over this frame), that frame + 1
 RWBuffer<uint> light_fit : register(u14);             // count, x, x^2, y rgb, x y rgb, base colour rgb
+#include "./rt_sky.hlsli"  // light_kept, u15, in its place among these: a kernel's list of resources keeps their order
 RWTexture2D<float4> specular_accumulated : register(u16);
 RWTexture2D<float4> specular_history : register(u17);
 RWTexture2D<float2> specular_meta : register(u18);         // specular occlusion, frames
