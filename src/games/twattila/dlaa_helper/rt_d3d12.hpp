@@ -9970,7 +9970,8 @@ class RtScene12 {
         // and the [K6] entry line read this one value).
         const bool unified_gi_entry = unified_gi && (unified_gi_frame_ == UINT32_MAX || unified_gi_frame_ + 1 != frame);
         // Its histories (A10.1): M = 0 (no temporal merge) on its own entry, a cut, a size, a stream or a scene row, a frame
-        // gap or a new scene; kept on a route change. The hybrid's GI keeps its own rule.
+        // gap or a new scene; kept on a route change. The hybrid's GI keeps its own rule,
+        // but takes none from the mode.
         if (unified_gi_entry || (unified_gi && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_STREAM | UNIFIED_EVENT_SCENE
                                                                    | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) != 0)) {
           constants.flags &= ~PATH_REUSE_HISTORY;
@@ -9980,6 +9981,10 @@ class RtScene12 {
         // says why once, R-1796 NIT 10); its entry and kernels after the reuse. No counter: on change only.
         if (!reflections && !unified_gi) {
           const bool left = unified_gi_frame_ != UINT32_MAX && unified_gi_frame_ + 1 == frame;
+          // The mode's reservoirs hold the light clear, this GI's with the haze and the smoke of its way (rt_path.hlsli PathTraceTexel).
+          if (left) {
+            constants.flags &= ~PATH_REUSE_HISTORY;
+          }
           if (details_ && GiTwinTest() && (left || (unified_asked && gi_reasons != unified_gi_reasons_))) {
             std::string words;
             for (const auto& [on, word] : gi_terms) {

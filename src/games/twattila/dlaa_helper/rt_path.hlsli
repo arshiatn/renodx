@@ -3250,8 +3250,8 @@ void PathTraceTexel(uint2 id) {
     const float3 shown_light = (open_way ? sample_light : ThroughFog(sample_light, start, start + direction * first_distance)) * smoke + smoke_light;
 #if defined(GI_RTXDI)
     // A sky sample waits for its receiver's calibration (rt_gi_bridge.hlsli GiLightAt), which is the sky's behind the smoke but not the
-    // smoke's own light's: that one is divided by this texel's, at most three times the light [the limit RTXPT holds a borrowed
-    // sample's change to: RtxdiApplicationBridge.hlsli:785-795].
+    // smoke's own light's: that one is divided by this texel's, at most three times the light [OURS OP-566: no NVIDIA program scales
+    // its sky by the receiver (OP-004); only the 3 is RTXPT's, her limit on a borrowed sample's Jacobian: RtxdiApplicationBridge.hlsli:794].
     ray_light = open_way ? ray_light * smoke + smoke_light / max(sky_calibration, 1.f / 3.f) : shown_light;
 #endif
     if (open_way) sky_shown += shown_light * first_weight;

@@ -6242,6 +6242,12 @@ int main(int argc, char** argv) {
     // Reservoirs of a Light Bounce without haze before a wall without smoke: black there, in this request's haze not.
     const SmokeRun haze_alone = {.scene = &whole_wall, .flags = STORED | PATH_REUSE_SMOKE, .fog = true, .smoke = false};
     expect("28 haze alone in Reflection Reuse, light without it", &whole_form, nullptr, haze_alone, 0.45);
+    // The same with reservoirs that hold the haze: a black hit is in them too, so its ray gives its share away.
+    const SmokeRun haze_held = {.scene = &whole_wall, .flags = STORED | PATH_REUSE_SMOKE | PATH_REUSE_HAZE, .fog = true, .smoke = false};
+    expect("28 haze alone in Reflection Reuse, light with it", &whole_form, nullptr, haze_held, 0.45);
+    Pass support_by_smoke;
+    CHECK(build(&support_by_smoke, L"REFLECT_WHOLE_FORM", {{"rt_path.hlsli", "Luminance(((path_flags & PATH_REUSE_HAZE) != 0u) ? shown_light : (((path_flags & PATH_REUSE_SMOKE) != 0u) ? sample_light * smoke + smoke_light : sample_light)) > 0.f", "Luminance(((path_flags & PATH_REUSE_SMOKE) != 0u) ? sample_light * smoke + smoke_light : sample_light) > 0.f"}}));
+    expect("28 haze alone in Reflection Reuse, light with it", &support_by_smoke, nullptr, haze_held, 0.45, "a black hit's haze counted twice");
     Pass way_again;
     Pass haze_left_out;
     Pass support_by_shown;
@@ -6249,6 +6255,9 @@ int main(int argc, char** argv) {
     CHECK(build(&haze_left_out, L"REFLECT_WHOLE_FORM", {{"rt_path.hlsli", "if ((held & PATH_REUSE_HAZE) == 0u) reused_light = ThroughFog(reused_light, origin, hit);", ""}}));
     CHECK(build(&support_by_shown, L"REFLECT_WHOLE_FORM", {{"rt_path.hlsli", "Luminance(((path_flags & PATH_REUSE_HAZE) != 0u) ? shown_light : (((path_flags & PATH_REUSE_SMOKE) != 0u) ? sample_light * smoke + smoke_light : sample_light)) > 0.f", "Luminance(shown_light) > 0.f"}}));
     expect(reuse_name, &way_again, nullptr, {.scene = &whole_wall, .flags = STORED | PATH_REUSE_SMOKE | PATH_REUSE_HAZE}, 0.8, "the way laid on again");
+    Pass read_again_kept;
+    CHECK(build(&read_again_kept, L"REFLECT_WHOLE_FORM", {{"rt_path.hlsli", "          held = 0u;\n", ""}}));
+    expect(reuse_name, &read_again_kept, nullptr, {.scene = &whole_wall, .flags = REUSE | PATH_REUSE_SMOKE | PATH_REUSE_HAZE}, 0.8, "a light read again taken for one that has its way");
     expect(reuse_name, &haze_left_out, nullptr, {.scene = &whole_wall, .flags = STORED | PATH_REUSE_SMOKE, .fog = true}, 0.6, "the haze a light has not left out");
     expect(reuse_name, &support_by_shown, nullptr, {.scene = &whole_wall, .flags = STORED}, 0.8, "a black hit's share given away behind smoke");
     expect("28 haze alone in Reflection Reuse, light without it", &support_by_shown, nullptr, haze_alone, 0.45, "a black hit's share given away behind haze");

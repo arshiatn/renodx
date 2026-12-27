@@ -2678,7 +2678,8 @@ int main(int argc, char** argv) {
        "PathRadiance(origin, direction, first_range, sky_calibration, id, path, true,", 1},
       {"the smoke's own light scaled with the sky", "rt_path.hlsli", "ray_light = open_way ? ray_light * smoke + smoke_light / max(sky_calibration, 1.f / 3.f) : shown_light;",
        "ray_light = open_way ? ray_light * smoke + smoke_light : shown_light;", 28},
-      // RTXDI FullSample's own rule (ShadeSecondarySurfaces.hlsl:71, :147): such a ray is not counted, and what is left is too bright.
+      // RTXDI FullSample's own rule (ShadeSecondarySurfaces.hlsl:71, :147): such a ray is not counted, and what is left is too
+      // bright. Planted here: its light is 0 and it still counts, so too dark.
       {"no sample where the own way is wholly covered", "rt_path.hlsli", "ray_light = open_way ? ray_light * smoke + smoke_light / max(sky_calibration, 1.f / 3.f) : shown_light;",
        "ray_light = (smoke > 0.f) ? (open_way ? ray_light * smoke + smoke_light / max(sky_calibration, 1.f / 3.f) : shown_light) : 0.f;", 28},
       {"flames in the Light Bounce", "rt_smoke_rays.hlsli", "inout float3 smoke_light, float flames = 0.f) {", "inout float3 smoke_light, float flames = 1.f) {", 28},
