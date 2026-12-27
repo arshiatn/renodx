@@ -13,7 +13,8 @@
 //   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11), leaves with holes and a box that comes nearer in scenes.hpp;
 //   a leaf as one material, a path's random numbers and its first segment in leaf.hpp (L-1 to L-3).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
-// uncovered | still | holes | nearing | sky | nrd | shine | hits | slots | dark | leaf | water | haze | sky_pick | sky_kept | sky_same (sky_pick.hpp)]: all, or that part (settings: G-2, the only one without the card). A program built with
+// uncovered | still | holes | nearing | sky | nrd | shine | hits | slots | dark | leaf | water | haze | sky_pick | sky_kept | sky_same |
+// sky_slots | sky_slots_kept | sky_slots_same (sky_pick.hpp)]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141; one built with PICTURE_LARGE has settings
 // and `shine_large`: the shine's light (shine.hpp) at 1280 x 720, and takes the number of a set of seeds behind the part.
 // Whether the bridge's paths carry a whole scene's light is not tested here: the harness compares them with the helper's own
@@ -1059,7 +1060,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | dark | hits | slots | lights | level [another tree] | leaf | water | haze | sky_pick | sky_kept | sky_same [another tree] | odd | shine_large [set of seeds: 0, 1, ...]]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | dark | hits | slots | lights | level [another tree] | leaf | water | haze | sky_pick | sky_kept | sky_same [another tree] | sky_slots [another tree] | sky_slots_kept | sky_slots_same | odd | shine_large [set of seeds: 0, 1, ...]]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -1069,7 +1070,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "hits", "slots", "lights", "level", "leaf", "water", "haze", "sky_pick", "sky_kept", "sky_same"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "hits", "slots", "lights", "level", "leaf", "water", "haze", "sky_pick", "sky_kept", "sky_same", "sky_slots", "sky_slots_kept", "sky_slots_same"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1118,6 +1119,9 @@ int main(int argc, char** argv) {
       if (wanted("sky_pick")) SkyPickTest(&gpu, argv[1], argv[3]).RunMean();
       if (wanted("sky_kept")) SkyPickTest(&gpu, argv[1], argv[3]).RunKept();
       if (wanted("sky_same")) SkyPickTest(&gpu, argv[1], argv[3]).RunSame((argc > 5) ? argv[5] : "");
+      if (wanted("sky_slots")) SkyPickTest(&gpu, argv[1], argv[3]).RunMaterials((argc > 5) ? argv[5] : "");
+      if (wanted("sky_slots_kept")) SkyPickTest(&gpu, argv[1], argv[3]).RunMaterialsKept();
+      if (wanted("sky_slots_same")) SkyPickTest(&gpu, argv[1], argv[3]).RunMaterialsSame();
       for (const std::string scene : {"holes", "nearing"}) {
         if (wanted(scene)) {
           Picture picture(&gpu, argv[1], argv[3]);
