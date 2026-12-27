@@ -23,6 +23,7 @@
 // K3 (part sky_same), identity: a path that ends at a picked sky, and one whose own ray left to it past its second surface, moved onto the
 //     surface it came from. Planted faults: the pick's point forgotten; K2's. And the second with the first surface's sky from elsewhere and
 //     the light stored with the path doubled, which no shift may take: planted fault, the kept sky worked out anew only with sky_first.
+//     A wrong build has to miss its own kind of path and no path of the other kind; the first two at once miss both.
 // K4 (part sky_same), path by path beside sun and lamps: without a map the picture is the one without the pick, and another tree's where one is
 //     told (one from before the pick). Under both maps CONTROL_SKY_BY_RAYS, the known value of K1 and K2, is that tree's too, whose leaving rays
 //     bring the whole sky. Planted faults there: the sky looked up along x the wrong way round; the receiver's scale of its other side.
@@ -357,12 +358,13 @@ class SkyPickTest {
     struct Build {
       Fault fault;
       std::vector<std::string> defines;
-      size_t wrong = 0;  // the class it has to miss: 1 the pick's, 2 the leaving ray's
+      std::array<bool, 2> wrong = {};  // the kinds it has to miss: the pick's, the leaving ray's
     };
     const TextChange doubled = {BRIDGE, "  const float3 vertex = position;", "  const float3 vertex = position; radiance *= 2.f;"};
-    const std::vector<Build> builds = {Build{}, {.fault = {.name = "the pick's point forgotten"}, .defines = {"MUTANT_RECORD_POINT_LOST"}, .wrong = 1}, {.fault = SkyWhole(), .wrong = 2},
+    const std::vector<Build> builds = {Build{}, {.fault = {.name = "the pick's point forgotten"}, .defines = {"MUTANT_RECORD_POINT_LOST"}, .wrong = {true, false}}, {.fault = SkyWhole(), .wrong = {false, true}},
+                                       {.fault = {.name = "both of these at once", .changes = SkyWhole().changes}, .defines = {"MUTANT_RECORD_POINT_LOST"}, .wrong = {true, true}},
                                        {.fault = {.name = "the first surface's sky from elsewhere, the stored light doubled", .changes = {doubled}}, .defines = {"PT_LAB_SKY_ELSEWHERE"}},
-                                       {.fault = {.name = "the same, the kept sky worked out anew only with sky_first", .changes = {doubled, {BRIDGE, "    radiance = RAB_IsSurfaceValid(surface) ?", "    if (PT_FIRST_SKY) radiance = RAB_IsSurfaceValid(surface) ?"}}}, .defines = {"PT_LAB_SKY_ELSEWHERE"}, .wrong = 2}};
+                                       {.fault = {.name = "the same, the kept sky worked out anew only with sky_first", .changes = {doubled, {BRIDGE, "    radiance = RAB_IsSurfaceValid(surface) ?", "    if (PT_FIRST_SKY) radiance = RAB_IsSurfaceValid(surface) ?"}}}, .defines = {"PT_LAB_SKY_ELSEWHERE"}, .wrong = {false, true}}};
     for (const Build& build : builds) {
       std::array<size_t, 2> paths = {};  // the picked sky's, the leaving ray's
       std::array<size_t, 2> over = {};
@@ -393,14 +395,13 @@ class SkyPickTest {
       }
       picture.changes.clear();
       const std::string text = std::format("K3{}{}: moved onto its own surface, a path that picked the sky: {} of {} over the limit, by at most {:.3g} times; one that left to it further on: {} of {}, {:.3g} times; {} more in the texel beside",
-                                           build.wrong != 0 ? " seen: " : build.fault.name.empty() ? "" : ", ", build.fault.name, over[0], paths[0], largest[0], over[1], paths[1], largest[1], beside);
-      const bool enough = paths[0] >= 1000 && paths[1] >= 1000;
-      if (build.wrong == 0) {
-        Check(enough && over[0] == 0 && over[1] == 0 && beside * 10'000 <= paths[1] + beside, text);
-      } else {
+                                           (build.wrong[0] || build.wrong[1]) ? " seen: " : build.fault.name.empty() ? "" : ", ", build.fault.name, over[0], paths[0], largest[0], over[1], paths[1], largest[1], beside);
+      bool holds = beside * 10'000 <= paths[1] + beside;
+      for (size_t kind = 0; kind < paths.size(); ++kind) {
         // The leaving ray's share is under 0.99 nearly everywhere.
-        Check(enough && over[build.wrong - 1] * 10 >= paths[build.wrong - 1] * 9, text);
+        holds = holds && paths[kind] >= 1000 && (build.wrong[kind] ? over[kind] * 10 >= paths[kind] * 9 : over[kind] == 0);
       }
+      Check(holds, text);
     }
   }
 
