@@ -224,17 +224,23 @@ void RAB_GetLightDirDistance(RAB_Surface surface, RAB_LightSample light_sample, 
 }
 // The surface's own lobe: the matte one, as the module's rays have it for the sky (rt_rtxdi_pt_bridge.hlsli) and as the target below.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md RAB_SurfaceEvaluateBrdfPdf, RAB_SurfaceImportanceSampleBrdf.
-float RAB_SurfaceEvaluateBrdfPdf(RAB_Surface surface, float3 direction) { return max(dot(surface.normal, direction), 0.f) * (1.f / 3.14159265f); }
+// On a sheet it stands on both sides, each with its share, draw and density [NV: RTXPT 303b408 RtxdiApplicationBridge.hlsli:496-513, BxDF.hlsli:891-898].
+// [OURS OP-586: a draw from behind is a sample too: theirs returns that it is none, the library then counts it without light
+// (DI\InitialSampling.hlsli:522, :565-569), and a sheet would lose its sky from behind.] The coin after the two numbers, so a solid's numbers stay.
+float RAB_SurfaceEvaluateBrdfPdf(RAB_Surface surface, float3 direction) { return SideCosine(surface.normal, direction, surface.transmittance) * (1.f / 3.14159265f); }
+static float3 di_drawn_start;  // where the last drawn direction's ray leaves from: the library asks RAB_TraceRayForLocalLight from the surface's one place
 bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 direction) {
   const float u = RTXDI_GetNextRandom(rng);
   const float v = RTXDI_GetNextRandom(rng);
-  direction = CosineDirection(surface.normal, u, v);
-  return dot(surface.normal, direction) > 0.f;
+  const bool behind = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) < surface.transmittance;
+  direction = CosineDirection(behind ? -surface.normal : surface.normal, u, v);
+  di_drawn_start = DiStartToward(surface, direction);
+  return behind || dot(surface.normal, direction) > 0.f;
 }
 // The sky's light that arrives at `surface` along `direction`, x the cosine / pi: read as the paths read it (rt_sky.hlsli), its scale the
-// receiver's own, so never kept with a sample.
+// receiver's own (on a sheet that side's), so never kept with a sample.
 float3 SkyArriving(RAB_Surface surface, float3 direction) {
-  return SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(surface.normal) * RAB_SurfaceEvaluateBrdfPdf(surface, direction);
+  return SkyLight(direction, KeptShade(), 0.f) * SkyCalibration((dot(surface.normal, direction) < 0.f) ? -surface.normal : surface.normal) * RAB_SurfaceEvaluateBrdfPdf(surface, direction);
 }
 #else
 bool RAB_IsAnalyticLightSample(RAB_LightSample light_sample) { return true; }
@@ -294,11 +300,11 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
 #if defined(PATH_DI)
 // Whether a surface's own ray meets something: never a light, for the torches are no triangles of the traced scene (FullSample's spheres are
 // not met either, RAB_LightSample.hlsli:35). The conservative ray, as FullSample's (RAB_LightSampling.hlsli:170-215), no farther than the
-// sky's own; t_min 0, for the origin is off the surface already.
+// sky's own; t_min 0, for the origin is off the surface already: the drawn direction's side of it (di_drawn_start), not `origin`.
 bool RAB_TraceRayForLocalLight(float3 origin, float3 direction, float t_min, float t_max, out uint light_index, out float2 uv) {
   light_index = RTXDI_InvalidLightIndex;
   uv = 0.f;
-  return !DiVisible(origin, origin + direction * min(t_max, sky_range));
+  return !DiVisible(di_drawn_start, di_drawn_start + direction * min(t_max, sky_range));
 }
 float2 RAB_GetEnvironmentMapRandXYFromDir(float3 direction) { return EnvSquare(direction); }
 // The chance of the map's own try. Its weight is 0 with 0 of those tries, but RTXDI drops a sample whose number here is 0

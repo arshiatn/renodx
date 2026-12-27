@@ -70,7 +70,7 @@ void StoreSun(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
 // The sky's light arriving at a pixel (di_sky). `kept`, `weight`: as StoreSun's; a torch or the sun kept: 0. The exact ray is the module's own
 // first one, asked in its order (rt_rtxdi_pt_bridge.hlsli: grass near the start, then the surfaces).
 void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weight) {
-  float3 start = surface.origin;
+  float3 start = DiStartToward(surface, kept.direction);
   float3 direction = kept.direction;
   float3 arriving = 0.f;
   if (RAB_IsSurfaceValid(surface)) {
@@ -78,8 +78,13 @@ void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
   } else if (positions[pixel].w > 0.f) {
     // A surface without a memory takes one ray of its own, as it does for the sun (StoreSun).
     const float4 position = positions[pixel];
-    const float3 normal = SurfaceNormal(int2(pixel), position);
+    float3 normal = SurfaceNormal(int2(pixel), position);
     start = position.xyz + DiRayStart(pixel, position, StartPlace(position), normal);
+    // From behind a sheet as often as its share, as the paths' bounce there in the same frame (rt_rtxdi_pt_bridge.hlsli RAB_GetGBufferSurface).
+    if (Random(uint4(pixel, frame, DIM_DI_INITIAL + 6u)) < LightSurfaceThrough(light_surface[pixel])) {
+      normal = -normal;
+      start = position.xyz + normal * SurfaceOffset(position.w);
+    }
     direction = CosineDirection(normal, Random(uint4(pixel, frame, DIM_DI_INITIAL + 4u)), Random(uint4(pixel, frame, DIM_DI_INITIAL + 5u)));
     arriving = SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(normal);
   }

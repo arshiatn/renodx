@@ -836,13 +836,11 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   const float4 start_place = StartPlaceFrom(position, eye);
   surface.position = start_place.xyz;  // on drawn ground the traced ground's, as NVIDIA's G-buffer holds the traced hit
   surface.view_direction = normalize(eye - position.xyz);
-  // A sheet's sky and bounced light alone, both or neither: the sun and the torches on it are the game's own and the direct light's memory's
-  // (rt_rtxdi_bridge.hlsli), whole and from in front. When those know both sides, the front keeps 1 - the share there too, or a sheet gives 1.35
-  // of its light, and PT_AMBIENT_SKY is asked here.
-  // Only while the paths bring the first surface's sky. The direct light's memory (rt_rtxdi_bridge.hlsli) and the game's own ambient (a battle's
-  // first frames, beside another mod's sun shader) give the front's, whole, and know no back; the bounced light is what stands in that sky's
-  // way, so it is the front's then too: shared alone, a sheet that lies flat between sky and ground gives 1.35 from above and 0.65 from below.
-  surface.transmittance = (sheet && PT_FIRST_SKY) ? THIN_TRANSMITTANCE : 0.f;
+  // A sheet's sky and bounced light, both or neither. Only while the paths or the direct light's memory (rt_rtxdi_bridge.hlsli, both its sides)
+  // bring the first surface's sky. The game's own ambient (a battle's first frames, beside another mod's sun shader) gives the front's, whole, and
+  // knows no back; the bounced light is what stands in that sky's way, so it is the front's then too: shared alone, a sheet that lies flat between
+  // sky and ground gives 1.35 from above and 0.65 from below. Last frame's surface by its own bit (rt_pt_final.hlsl PT_SHEET), not by this frame's sky.
+  surface.transmittance = (sheet && (previous || PT_AMBIENT_SKY)) ? THIN_TRANSMITTANCE : 0.f;
   // [OURS OP-256]: a primary has the face rule only where it shines. NVIDIA's own (RAB_Surface.hlsli:316) asks every surface, with the
   // triangle's normal in its G-buffer. The game gives grass an upright normal on standing cards: that light is meant for the normal,
   // not for the card, and the rule took 23 to 30 % of it on a day field (design_recheck_5, M6). A path's surfaces keep the rule. Grass that
