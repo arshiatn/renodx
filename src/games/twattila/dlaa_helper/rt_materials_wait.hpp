@@ -1,0 +1,61 @@
+#pragma once
+
+#include <cstdint>
+
+namespace twattila::dlaa_helper {
+
+// On a card without room for both, the hits' materials leave ReSTIR PT its video memory until that is made (R-2987) [NV: dxvk-remix a437ee8
+// rtx_texture_manager.cpp:1654-1661: the textures leave the frame's own buffers their room until those are ready].
+// [OURS OP-357: the wait has an end. NVIDIA's buffers are made in every run; here the trace asks ReSTIR PT and another request makes its
+// memory, which may stay away: PT_AWAY traces. And it comes once a scene: the materials' return is a new scene to ReSTIR PT, it asks anew,
+// and both would take turns for ever.]
+// No D3D12 in here: test\tw_materials_wait plays it without a card.
+class MaterialsWait {
+ public:
+  // Traces in a row, as many as the cut-outs' masks may keep the Light Bounce waiting (OP-345) and RTX Remix's first step back after a
+  // refused allocation [NV: rtx_geometry_initializer.cpp:218].
+  static constexpr uint32_t PT_AWAY = 60;
+
+  // ReSTIR PT at a trace's start.
+  struct Paths {
+    bool made = false;        // its memory stands
+    bool never = false;       // its pipelines could not be made
+    bool refused = false;     // the card had no room for it
+    bool wants_room = false;  // while refused: it waits for what is on its way out, that was no final no
+  };
+
+  // A trace's start. `comes`: the trace asks ReSTIR PT, or says that its battle's Light Bounces do. `on_its_way`: the last trace's Light Bounce
+  // asked for its memory, or its pipelines are still being made. Whatever else holds it up counts as a Light Bounce that stays away.
+  void BeginTrace(bool comes, bool on_its_way) {
+    unasked_ = (comes ? 0u : unasked_ + 1);
+    away_ = ((!PathsAsked() || on_its_way) ? 0u : away_ + 1);
+  }
+  // ReSTIR PT asked for its memory.
+  void PathsLooked() { looked_ = true; }
+  // That memory was let go, or nobody asked it any more: it asks anew.
+  void ForgetPaths() { looked_ = false; }
+
+  // Its memory is still to come.
+  [[nodiscard]] bool PathsCome(const Paths& paths) const {
+    return PathsAsked() && away_ < PT_AWAY && !paths.made && !paths.never && (!looked_ || (paths.refused && paths.wants_room));
+  }
+
+  // `short_of_room`: the materials are not made, ReSTIR PT's memory is still to come, and the card has no room for both. True: they wait.
+  bool Decide(bool short_of_room) {
+    over_ = over_ || (waits_ && !short_of_room);
+    waits_ = short_of_room && !over_;
+    return waits_;
+  }
+  [[nodiscard]] bool Waits() const { return waits_; }
+
+ private:
+  [[nodiscard]] bool PathsAsked() const { return unasked_ < 2; }  // one trace that does not ask ends nothing
+
+  uint32_t unasked_ = 2;  // the traces in a row that did not ask it
+  uint32_t away_ = 0;     // the traces in a row that asked it and got no Light Bounce on its way to it
+  bool looked_ = false;
+  bool waits_ = false;
+  bool over_ = false;  // for good, as long as the scene lives
+};
+
+}  // namespace twattila::dlaa_helper

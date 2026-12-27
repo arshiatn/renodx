@@ -50,6 +50,7 @@ struct Result {
   uint64_t late = 0;     // of a trace whose answer was all told
   uint64_t over = 0;     // more than RT_REFUSED at once
   uint64_t numbers = 0;  // the room's numbers of an older trace than the frame says
+  uint64_t materials = 0;  // traces whose word for the hits' materials the add-on does not read
 };
 
 // The key says which entry it is, the frame and `stands` follow from it.
@@ -105,6 +106,7 @@ Result Run(const auto& publish, uint64_t entries, uint32_t first_count, bool sto
   const auto from = std::make_unique<bridge::Shared>();
   from->rt_request = 1;
   uint32_t frame = 0;
+  constexpr auto NO_MATERIALS = [](uint32_t trace) { return (trace / 3) % 2 != 0; };
   const auto one = [&](uint32_t count) {
     ++frame;
     from->rt_frame = frame;
@@ -114,7 +116,8 @@ Result Run(const auto& publish, uint64_t entries, uint32_t first_count, bool sto
       told.refused.push_back(Entry(frames.size() - 1, frame));
     }
     made.store(frames.size(), std::memory_order_release);
-    publish([&] { return std::move(told); }, between, shared.get(), *from, bridge::VERSION, waiting, written);
+    publish([&] { return std::move(told); }, between, shared.get(), *from, bridge::VERSION, waiting, written, NO_MATERIALS(frame));
+    result.materials += (bridge::RefusesHitMaterials() == NO_MATERIALS(frame)) ? 0 : 1;
     if (std::atomic_ref(shared->rt_trace_frame).load() != frame) ++result.numbers;
   };
   while (frames.size() < entries) one(random() % 4 == 0 ? static_cast<uint32_t>(random() % 1025) : static_cast<uint32_t>(random() % 8));
@@ -132,7 +135,7 @@ Result Run(const auto& publish, uint64_t entries, uint32_t first_count, bool sto
   return result;
 }
 
-bool Good(const Result& result) { return result.wrong == 0 && result.late == 0 && result.over == 0 && result.numbers == 0; }
+bool Good(const Result& result) { return result.wrong == 0 && result.late == 0 && result.over == 0 && result.numbers == 0 && result.materials == 0; }
 
 }  // namespace
 
@@ -140,8 +143,8 @@ int main(int argc, char** argv) {
   const uint64_t entries = (argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 2'000'000ull);
   int failures = 0;
   const auto tell = [&](const char* what, const Result& result, bool pass) {
-    std::printf("ROOM %s %s: %llu entries read, %llu wrong, %llu late, %llu times over %u, %llu old numbers\n", pass ? "PASS" : "FAIL", what, result.read, result.wrong, result.late, result.over,
-                bridge::RT_REFUSED, result.numbers);
+    std::printf("ROOM %s %s: %llu entries read, %llu wrong, %llu late, %llu times over %u, %llu old numbers, %llu wrong words for the materials\n", pass ? "PASS" : "FAIL", what, result.read, result.wrong, result.late, result.over,
+                bridge::RT_REFUSED, result.numbers, result.materials);
     failures += pass ? 0 : 1;
   };
   const auto whole = [](auto&&... all) { Publish(all...); };
@@ -160,6 +163,7 @@ int main(int argc, char** argv) {
   fault("fault 3, counted before it is written: caught", [](auto&&... all) { PublishCounted(all...); });
   fault("fault 9, the trace's own frame while entries wait: caught", [](auto&&... all) { PublishOwnFrame(all...); });
   fault("fault 16, more than there is room for: caught", [](auto&&... all) { PublishOver(all...); });
+  fault("fault, no word for the hits' materials: caught", [](auto&&... all) { PublishSilent(all...); });
   std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
   return failures == 0 ? 0 : 1;
 }

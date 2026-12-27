@@ -91,11 +91,20 @@ class HitMaterialData {
     ComPtr<ID3D12Resource> entries;
     ComPtr<ID3D12Resource> surfaces;
   };
+  static constexpr uint64_t EntriesBytes(uint32_t capacity) { return ((uint64_t{capacity} * 2) + MOVING_ENTRIES) * ENTRY_BYTES; }
+  static constexpr uint64_t SurfacesBytes(uint32_t capacity) { return uint64_t{capacity} * 2 * SURFACE_BYTES; }
+  // A room's video memory.
+  static constexpr uint64_t RoomBytes(uint32_t capacity) { return EntriesBytes(capacity) + SurfacesBytes(capacity); }
   template <typename MakeBuffer>
   static bool MakeRoom(uint32_t capacity, const MakeBuffer& buffer, Room* made) {
-    made->entries = buffer(((uint64_t{capacity} * 2) + MOVING_ENTRIES) * ENTRY_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    made->surfaces = buffer(uint64_t{capacity} * 2 * SURFACE_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    made->entries = buffer(EntriesBytes(capacity), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    made->surfaces = buffer(SurfacesBytes(capacity), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     return made->entries && made->surfaces;
+  }
+  // What Make takes of the video memory, without the pools' heaps (its frame and its ground's words are not counted, a few KB).
+  static constexpr uint64_t OwnBytes(uint32_t records) {
+    return (uint64_t{RING_SURFACES} * SURFACE_BYTES) + (uint64_t{dlaa_bridge::RT_MATERIALS} * sizeof(dlaa_bridge::RtMaterial)) + PLACES_BYTES
+           + (uint64_t{records} * WORD_BYTES);
   }
 
   // Empty views at rt_hit_materials.hlsli's registers, t0 to t26 and u0 to u5, from `first` in the caller's heap on, and `tables` - 1
