@@ -20,7 +20,8 @@
 //   counted  three numbers a surface, whatever it is. Planted: two at a surface without a material.
 //   budget   two polished plates face to face: a mirror's path goes on for the one bounce more of its budget, no further. Planted: the
 //            budget not counted down (the plates take half of the light at each meeting, so a path ends).
-//   probe    the light probe's first ray has the camera's cone, a pixel's: at its hit's texture 0.01 of a level. Planted: the cone of no path.
+//   probe    the light probe's first ray has the camera's cone, a pixel's, as wide as its way is long (5 cm, less beside an edge): at its
+//            hit's texture 0.01 of a level. Planted: the cone of no path.
 //   density  what the library is told of a draw's chance at polished stone and metal, 0.04 to 0.1 radians beside the mirror: that of a lobe of
 //            roughness 0.04 there [NV: RTXDI FullSample RAB_Surface.hlsli:273-279], each direction 1 %. Planted: 0 for the mirror's part. No
 //            picture shows that: from a mirror the library refuses a joint only where the next hit is near.
@@ -439,21 +440,35 @@ class SlotsTest {
     gpu_->planted.clear();
     if (!ran || !planted) return Check(false, "Slots, probe: the pass");
     const Row4& up = camera.registers[1];
-    const double known = 0.05 * std::atan(2. / (std::sqrt((up[0] * up[0]) + (up[1] * up[1]) + (up[2] * up[2])) * PICTURE_HEIGHT));
+    const double angle = std::atan(2. / (std::sqrt((up[0] * up[0]) + (up[1] * up[1]) + (up[2] * up[2])) * PICTURE_HEIGHT));
     const std::vector<Row4> rows = picture.Rows(PICTURE_PIXELS * ROWS);
     size_t judged = 0;
+    size_t sooner = 0;
+    size_t lost = 0;
+    size_t far_off = 0;
     size_t off = 0;
     double worst = 0.;
     for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
       const Row4& row = rows[pixel * ROWS];
-      if (!(row[0] >= 0.f) || !(row[1] > 0.f) || row[1] > 30.f) continue;
-      const double levels = std::abs(std::log2(std::max(double{row[0]}, 1e-12) / known));
+      if (!(row[1] > 0.f)) continue;  // the sky
+      if (row[1] > 30.f) {
+        ++far_off;
+        continue;
+      }
+      if (!(row[0] >= 0.f)) {
+        ++lost;
+        continue;
+      }
+      // The ray leaves 5 cm over the pixel's surface, straight at it. Beside an edge it meets the next wall sooner, that much nearer its start.
+      const double way = std::max(0.05 - row[2], 1e-6);
+      const double levels = std::abs(std::log2(std::max(double{row[0]}, 1e-12) / (angle * way)));
       ++judged;
+      sooner += (way < 0.0495) ? 1 : 0;
       off += (levels <= 0.01) ? 0 : 1;
       worst = std::max(worst, levels);
     }
-    const std::string text = std::format("Slots, probe: {} of {} first hits read their texture at another level than the camera's cone, at most {:.4f} off", off, judged, worst);
-    Check(judged >= 5'000 && (plant.empty() ? off == 0 : off == judged), plant.empty() ? text : "the cone of no path is seen: " + text);
+    const std::string text = std::format("Slots, probe: {} of {} first hits read their texture at another level than the camera's cone, at most {:.4f} off ({} met another wall sooner; left out: {} met nothing, {} past 30 m)", off, judged, worst, sooner, lost, far_off);
+    Check(judged >= 5'000 && lost == 0 && (plant.empty() ? off == 0 : off == judged), plant.empty() ? text : "the cone of no path is seen: " + text);
   }
 
   Gpu* gpu_;

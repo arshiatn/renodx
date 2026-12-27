@@ -22,8 +22,9 @@ cbuffer HitsRoom : register(b0, space7) {
 };
 
 #if defined(SLOTS_PROBE)
-// How wide the cone was at the first hit whose material was read (ReadHitMaterial's own number).
+// How wide the cone was at the first hit whose material was read (ReadHitMaterial's own number), and where that was.
 static float room_first_width = -1.f;
+static float3 room_first_place = 0.f;
 #define RoomMaterial(place, face, material) RoomMaterialMet(place, face, cone_width, material)
 #endif
 
@@ -44,7 +45,10 @@ bool RoomMaterialOf(float3 place, float3 face, out HitMaterial material) {
 }
 #if defined(SLOTS_PROBE)
 bool RoomMaterialMet(float3 place, float3 face, float width_there, out HitMaterial material) {
-  if (room_first_width < 0.f) room_first_width = width_there;
+  if (room_first_width < 0.f) {
+    room_first_width = width_there;
+    room_first_place = place;
+  }
   return RoomMaterialOf(place, face, material);
 }
 #else

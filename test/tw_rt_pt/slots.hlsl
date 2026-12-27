@@ -105,7 +105,8 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   picture_rows[first + 2u] = arriving;
 #elif defined(SLOTS_PROBE)
   ProbeTexel(pixel);
-  picture_rows[first] = float4(room_first_width, RAB_GetGBufferSurface(int2(pixel), false).view_depth, 0.f, 0.f);
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
+  picture_rows[first] = float4(room_first_width, surface.view_depth, distance(room_first_place, surface.position), 0.f);
 #else
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   if (!RAB_IsSurfaceValid(surface)) return;
