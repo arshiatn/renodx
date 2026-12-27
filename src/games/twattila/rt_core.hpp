@@ -8345,7 +8345,10 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   auto& bridge = dlaa_bridge::bridge;
-  if (runtime.settings.sky_picture) internal::CopySkyCube(native, environment);
+  // Without the whole reflections the campaign map's cube has no reader (`sky_picture` in TraceLightBounce).
+  if (runtime.settings.sky_picture && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0) {
+    internal::CopySkyCube(native, environment);
+  }
   if (!(runtime.settings.reflections || runtime.settings.specular_occlusion) || runtime.traced_frame != runtime.frame
       || !bridge.rt_reflection.texture) {
     return {};

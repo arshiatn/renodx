@@ -194,6 +194,9 @@
 - Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
 - Fixed: on the campaign map screen-space reflections stretch less behind trees and coasts. (Not run in game.)
+- Changed (64-bit): with ray-traced **Reflections** rough things on the campaign map reflect by rays too, as in battles; until now smooth
+  ones alone did, because the map's sky picture was too large for the rays. The sky they mirror takes about 100 MB of video memory in
+  battle (30 MB before) and 200 MB on the campaign map. (Not run in game.)
 - Fixed (64-bit): on the campaign map **Units Ray Tracing Range** counts by the soldiers' own size: with a range set, armies keep
   their ray-traced shadows. (Not run in game.)
 - Changed (64-bit): with **Ray-Traced Shadows Only** the shadows of hills and trees go on over the campaign map's lakes. (Not run in
@@ -3220,8 +3223,8 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
   cutscene00 (the Bink YUV video shader), on the 2.2 decode before the 2.0 frame encode.
 - Water Reflections (0-1, default 0; ATN's idea: 0 the game's, 1 reaching Peak): the deferred water reflection pass
   (environment_specular_light, stencil 1 = water; 10 permutations as waterreflection00-09: sm_4_0 / 4_1 / 5_0 x
-  shadow methods x full res / MSAA) reflects s_environment where SSR misses (the sky). That cube is 8-bit
-  (environment_map.dds, BC1), so the sky on the sea stopped at Paper White; the stretch applies to that sample only.
+  shadow methods x full res / MSAA) reflects s_environment where SSR misses (the sky). That cube holds linear light
+  above 1 (v7 below names it), not 8 bits a colour as this said until 2026-12-27; the stretch applies to that sample only.
   Campaign sea and battle water. With SSR off the waterplane shaders sample the cube themselves (not covered).
 
 ## v7 (2026-10-20, Attila done for now)
@@ -3233,10 +3236,10 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
   method; not the LOD pick: Model Detail never reached them). Live: rigid_campaign_tree_lod (100 m) and
   campaign_props_max_distance (60 m). Model Detail Distance's tooltip now says battle.
 - Campaign sea reflections (ATN: capped at 203 nits): not clipped. The campaign water (waterplane ps30_campaign_*) and
-  the deferred reflection pass (environment_specular_light) reflect the sky from s_environment when SSR misses, which
-  is terrain\campaigns\<map>\lighting\environment_map.dds: a 512 x 512 BC1 cube (8-bit, white = 1.0 = Paper White).
-  The sky itself is the FP16 skybox cubemap.dds, so the reflection is dimmer than the sky by the texture's format.
-  Left as is (ATN: no artificial boost).
+  the deferred reflection pass (environment_specular_light) reflect the sky from s_environment when SSR misses. The campaign
+  sea, the lakes and the reflection pass mirror campaign_maps\<map>\display\skybox\cubemap.dds: 1024 a side, RGBA16F, linear
+  light up to 23.7 (before the tone mapping). (Until 2026-12-27 this named environment_map.dds, a 512 BC1 cube: two recordings
+  of the map have no such cube bound anywhere.) Left as is (ATN: no artificial boost).
 - Recommended presets (no VFX boost / All Conditions / Day / Night): Rendering Mode PsychoV31 (V31's own sliders, hue
   shift 0); Reset to default stays PsychoV30 (the default mode).
 

@@ -367,8 +367,16 @@ $mutants = @(
   # Gate 33: Attila 64's program alone (Sky Light). 201, 204: who brings the sky's picture (WIRING).
   @{ N = 200; Gate = 33; File = 'rt_core.hpp'; What = 'NVIDIA''s sky asked without a picture'; Anchor = 'runtime.environment_hdr && bridge.rt_environment.frame + 1 >= runtime.frame;'
      Edit = '(runtime.environment_hdr || tw_unified_mutant == 214) && (bridge.rt_environment.frame + 1 >= runtime.frame || tw_unified_mutant == 200);' }
-  @{ N = 201; Gate = 33; File = 'rt_core.hpp'; What = 'the sky''s picture copied with the reflections alone'; Anchor = 'if (runtime.settings.sky_picture) internal::CopySkyCube(native, environment);'
-     Edit = 'if (runtime.settings.sky_picture && tw_unified_mutant != 201) internal::CopySkyCube(native, environment);' }
+  @{ N = 201; Gate = 33; File = 'rt_core.hpp'; What = 'the sky''s picture copied with the reflections alone'; Anchor = 'if (runtime.settings.sky_picture && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0) {'
+     Edit = 'if (runtime.settings.sky_picture && tw_unified_mutant != 201 && (frame_history::campaign_frames.load(std::memory_order_relaxed) == 0 || tw_unified_mutant == 234)) {' }
+  # 234's edit is mutant 201's line.
+  @{ N = 234; Gate = 33; File = 'rt_core.hpp'; What = 'the campaign map''s cube copied with nobody to read it'; Anchor = '|| tw_unified_mutant == 234)'
+     Edit = '|| tw_unified_mutant == 234)' }
+  # The campaign map's cube, 1024 a side. 236: the side told to the helper (WIRING).
+  @{ N = 235; Gate = 33; File = 'rt_core.hpp'; What = 'a room too small for the campaign map''s cube'; Anchor = 'side > dlaa_bridge::RT_ENVIRONMENT_SIZE'
+     Edit = 'side > (tw_unified_mutant == 235 ? 512u : dlaa_bridge::RT_ENVIRONMENT_SIZE)' }
+  @{ N = 236; Gate = 33; File = 'rt_core.hpp'; What = 'a corner of the campaign map''s cube asked for'; Anchor = '.environment_size = (whole ? environment_side : 0u),'
+     Edit = '.environment_size = (whole ? (tw_unified_mutant == 236 ? std::min(environment_side, 512u) : environment_side) : 0u),' }
   @{ N = 202; Gate = 33; File = 'rt_core.hpp'; What = 'the campaign map''s picture of another place taken for its sky'
      Anchor = 'runtime.path_ambient_on && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0'
      Edit = 'runtime.path_ambient_on && (frame_history::campaign_frames.load(std::memory_order_relaxed) == 0 || tw_unified_mutant == 202)' }

@@ -114,8 +114,9 @@ constexpr uint32_t RT_ATLAS_SLICES = 256;
 constexpr uint32_t RT_SMOKE_MAP_SIZE = 256;
 constexpr uint32_t RT_SMOKE_MAP_LAYERS = 257;
 constexpr uint32_t RT_SMOKE_VIEW_TEXELS = 16;
-// The game's environment for the reflections (v37, Shared::rt_environment): its faces' largest size.
-constexpr uint32_t RT_ENVIRONMENT_SIZE = 512;
+// The game's environment for the reflections (v37, Shared::rt_environment): its faces' largest size, the campaign map's cube whole [NV: RTX
+// Remix rtx_options.h:1273 skyProbeSide 1024; RTXPT 1.9.0 EnvMapBaker.cpp:398-399: 1024 or 2048, baked from the picture's first level].
+constexpr uint32_t RT_ENVIRONMENT_SIZE = 1024;
 // Local lights' shadows (v9): at most this many lights a request (a bit each in the lit mask); v31: RT_ALL_LIGHTS, each
 // 8 x 8 tile of the mask its own RT_MAX_LIGHTS (their list in the mask's rows from rt_light_tile_row on).
 constexpr uint32_t RT_MAX_LIGHTS = 32;
