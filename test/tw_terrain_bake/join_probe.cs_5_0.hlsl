@@ -28,6 +28,8 @@ cbuffer Probe : register(b8) {
 #define FLAG_ROCK_NORMAL_WEIGHTED 1u  // planted
 #define FLAG_EMPTY_THROUGH_SUMS   2u  // planted
 #define FLAG_ROCK                 4u  // HITS: a rock's three targets lie over the sums, a texel a place
+#define FLAG_GAME_SUMS            8u  // the game's own sums at the pixel in the levels' place
+#define FLAG_SUMS_ALONE           16u  // no join: the levels' colour against the game's
 
 Texture2DArray<float4> level_sums[3] : register(t0);
 Texture2D<float4> maps[9] : register(t3);  // TERRAIN_MAP_FAR_DIFFUSE .. SNOW_NORMALS
@@ -42,6 +44,7 @@ Texture2D<float4> surfaces : register(t28);  // the geometric normal, the class
 Texture2D<float4> rock_targets[3] : register(t29);
 StructuredBuffer<float4> places : register(t32);
 Texture2D<float4> shroud_map : register(t33);  // the game's own: the sight in its alpha
+Texture2D<float4> game_sums[3] : register(t34);  // what the game's join read, a texel a pixel
 SamplerState wrapped : register(s0);
 SamplerState clamped : register(s1);
 
@@ -202,6 +205,18 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   if ((probe_flags & FLAG_EMPTY_THROUGH_SUMS) != 0u) {
     sums.colour.w = max(sums.colour.w, 1e-9f);
+  }
+  if ((probe_flags & FLAG_SUMS_ALONE) != 0u) {
+    float4 game_colour = game_sums[0][id.xy];
+    float3 difference = abs((sums.colour.rgb / (sums.colour.w + 0.001f)) - (game_colour.rgb / (game_colour.w + 0.001f)));
+    differences[id.xy] = float4(dot(difference, 1.f / 3.f), 0.f, 0.f, 0.f);
+    notes[id.xy] = float4(kind, 0.f, abs(surface_here.y), 0.f);
+    return;
+  }
+  if ((probe_flags & FLAG_GAME_SUMS) != 0u) {
+    sums.colour = game_sums[0][id.xy];
+    sums.normal = game_sums[1][id.xy];
+    sums.gloss = game_sums[2][id.xy];
   }
   TerrainMaterial material = JoinTerrain(inputs, probe_join, sums, hit);
 
