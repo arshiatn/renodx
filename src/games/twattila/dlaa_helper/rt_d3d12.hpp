@@ -1530,8 +1530,8 @@ class RtScene12 {
       SetRunCount(&instantiate_inputs_, cluster_limit_);
       // The test's limit after the operations' own (their maxGeometryIndexValue, the template bytes) are set by the GPU's.
       cluster_limit_ = std::min(cluster_limit_, TestClusterLimit());
-      // Grass micromaps: every cluster operation allows them (templates, instantiations and the BLAS from them read them);
-      // without the driver's support for that, none.
+      // Grass micromaps: every cluster operation allows them (templates, instantiations and the BLAS from them read them), but
+      // the build of the clusters from triangles that have none (WithoutMicromaps); without the driver's support for that, none.
       const auto allow_micromaps = [&](bool allowed) {
         // Templates and clusters from triangles for fast traces, instantiation and the BLASes for fast builds [NV:
         // vk_animated_clusters animatedclusters.hpp:101-104]. RENODX_TW_TEST_CLUSTER_FLAGS_OFF (tests): none, as before.
@@ -16150,9 +16150,10 @@ class RtScene12 {
       const std::string over = ((*largest > most) ? std::format(", number {} past {} FAIL", largest - sizes.begin(), most) : std::string());
       return std::format("{} of {} bytes ({} to {}{})", count, std::accumulate(sizes.begin(), sizes.end(), uint64_t{0}), *smallest, *largest, over);
     };
-    constexpr uint32_t CLUSTER_MOST = 8960;  // what NvAPI asks room for by instantiation of 128 triangles and vertices (a triangle build: 9,088)
+    constexpr uint32_t CLUSTER_MOST = 8960;  // what NvAPI asks room for by instantiation of 128 triangles and vertices, with micromaps
+    constexpr uint32_t BUILT_MOST = 6272;    // for one of 128 triangles built from them, without
     const std::string templated = text(0, counts.swayed ? std::min(kept[1], counts.templated) : counts.templated, CLUSTER_MOST);
-    const std::string built = text(counts.templated, counts.swayed ? std::min(kept[0], counts.built) : counts.built, CLUSTER_MOST);
+    const std::string built = text(counts.templated, counts.swayed ? std::min(kept[0], counts.built) : counts.built, BUILT_MOST);
     const std::string templates = text(cluster_sizes_room_, counts.templates, template_bytes_);
     slow_report_ += std::format("[TW ray tracing] Test: cluster sizes {}: from templates {}; from triangles {}; templates {}; {} MB mapped.", past ? "FAIL" : "ok",
                                 templated, built, templates, (pool_tiles_ * POOL_TILE_BYTES) >> 20);
@@ -16429,6 +16430,14 @@ class RtScene12 {
     return NvAPI_D3D12_GetRaytracingMultiIndirectClusterOperationRequirementsInfo(device_.Get(), &params) == NVAPI_OK;
   }
 
+  // An operation's inputs for clusters without micromaps, as rt_compact and the captures build theirs from triangles: the flag is for
+  // objects that have some (nvapi.h:20991) and costs room, 9,088 bytes a cluster in place of 6,272. The structure over them and masked
+  // ones keeps it [NV: dx12_forest_ray_tracing forest_dx12_clusters.cpp:470-495, the flag by whether the mesh has micromaps].
+  static NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS WithoutMicromaps(NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS inputs) {
+    inputs.flags = static_cast<decltype(inputs.flags)>(inputs.flags & ~NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_ALLOW_OMM);
+    return inputs;
+  }
+
   // For all of an instantiation's clusters: the query's EXPLICIT answer is for one (RoomBytes). At least what the driver wants to place
   // them itself, as the check switch lets it.
   bool InstancesRequirements(const NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS& inputs,
@@ -16510,7 +16519,7 @@ class RtScene12 {
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO templates_info = {};
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO instantiate_info = {};
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO question_info = {};
-    if (!ClusterRequirements(made->clas_inputs, &clas_info) || !ClusterRequirements(made->blas_inputs, &blas_info)
+    if (!ClusterRequirements(WithoutMicromaps(made->clas_inputs), &clas_info) || !ClusterRequirements(made->blas_inputs, &blas_info)
         || !ClusterRequirements(template_inputs_, &templates_info) || !InstancesRequirements(made->instantiate_inputs, &instantiate_info)) {
       return false;
     }
@@ -16577,7 +16586,7 @@ class RtScene12 {
         continue;
       }
       uint64_t fixed_scratch = std::max({scratch_of(most.blas_inputs), scratch_of(template_inputs_), (most.repairs != 0) ? scratch_of(most.repair_inputs) : 0});
-      for (auto inputs : {most.clas_inputs, most.instantiate_inputs}) {
+      for (auto inputs : {WithoutMicromaps(most.clas_inputs), most.instantiate_inputs}) {
         inputs.trianglesDesc.maxTotalTriangleCount = dlaa_bridge::RT_DYNAMIC_TRIANGLES;
         inputs.trianglesDesc.maxTotalVertexCount = TRANSFER_VERTICES;
         fixed_scratch = std::max(fixed_scratch, scratch_of(inputs));
@@ -16593,7 +16602,7 @@ class RtScene12 {
         bool fits = made.bytes[1] <= reserved;
         for (size_t index = 0; index < made.bytes.size(); ++index) fits = fits && (index == 1 || made.bytes[index] <= most.bytes[index]);
         for (uint32_t part = 1; part <= 16; ++part) {
-          auto built = made.clas_inputs;
+          auto built = WithoutMicromaps(made.clas_inputs);
           SetRunCount(&built, room / 16 * part);
           fits = fits && scratch_of(built) <= made.bytes[1];
         }
@@ -21010,7 +21019,7 @@ class RtScene12 {
 #if defined(RENODX_NVAPI_CLUSTERS)
     // The run's inputs, for the question and the build alike. Only a set without templates has clusters of more triangles than the
     // captures'.
-    auto built_inputs = clas_inputs_;
+    auto built_inputs = WithoutMicromaps(clas_inputs_);
     if (request_count.built == 0) {
       built_inputs.trianglesDesc.maxTriangleCountPerArg = CLUSTER_TRIANGLES;
     }
