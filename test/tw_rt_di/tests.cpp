@@ -4939,7 +4939,8 @@ int main(int argc, char** argv) {
 
   // 23. Its own surfaces, lights and lists; nothing runs after it.
   {
-    CHECK(build_script.find("@('rt_di_shade', 'PATH_DI DI_PAIR', 'rt_di_shade_pair', 'RT_DI_SHADE_PAIR')") != std::string::npos);
+    CHECK(build_script.find("@('rt_di_shade', 'PATH_DI DI_PAIR', 'rt_di_shade_pair', 'RT_DI_SHADE_PAIR')") != std::string::npos
+          && build_script.find("@('rt_di_shade', 'PATH_DI DI_PARTS', 'rt_di_shade_parts', 'RT_DI_SHADE_PARTS')") != std::string::npos);
     std::mt19937 draw(2412);
     std::vector<std::array<uint32_t, 4>> mixed(surface.size());
     for (auto& texel : mixed) {
@@ -5038,6 +5039,34 @@ int main(int argc, char** argv) {
       }
       return true;
     };
+    // The same light's two parts as the addon gets them (DI_PARTS, dlaa_bridge.h RT_DI_PARTS): matte x the matte colour + shine is `slm` or `skin`
+    // within a step; black surfaces, whose sum shows no matte light, have it all the same.
+    const auto judge_parts = [&](const Shader& shader, bool right_wanted, const char* what) {
+      std::array<Pass, 1> pass;
+      if (!make_pass(shader, &pass[0]) || !prepare(pass, false, PAIR_FRAME, DI_NO_TEMPORAL) || !dispatch(&pass[0])) return false;
+      const std::array<std::vector<uint8_t>, 2> handed = {read_texture(light_textures[0].Get(), 8), read_texture(light_textures[1].Get(), 8)};
+      size_t lit = 0, apart = 0, black = 0;
+      for (size_t pixel = 0; pixel < mixed.size(); ++pixel) {
+        const auto channel = [&](uint32_t word, uint32_t byte) { return static_cast<double>((mixed[pixel][word] >> (byte * 8)) & 0xFFu) / 255.0; };
+        const uint32_t model = mixed[pixel][3];
+        for (uint32_t rgb = 0; rgb < 3; ++rgb) {
+          const double whole = half((model == 3) ? skin : slm, (pixel * 4) + rgb);
+          const double matte = half(handed[0], (pixel * 4) + rgb);
+          const double matte_colour = (model == 3) ? channel(1, rgb) : (channel(1, rgb) * channel(1, rgb) * (1.0 - channel(1, 3)));
+          lit += (whole > 0.0) ? 1 : 0;
+          black += (matte > 0.0 && channel(1, rgb) == 0.0) ? 1 : 0;
+          const double step = std::exp2(std::floor(std::log2(std::max(whole, std::exp2(-14.0)))) - ((rgb == 2) ? 5.0 : 6.0));
+          apart += (std::abs((matte * matte_colour) + half(handed[1], (pixel * 4) + rgb) - whole) <= step) ? 0 : 1;
+        }
+      }
+      const bool right = lit > 1000000 && apart == 0 && black > 1000;
+      std::printf("%s 23 %s: %zu of %zu lit values off by over a step, %zu black ones with matte light\n", right == right_wanted ? "PASS" : "FAIL", what, apart, lit, black);
+      failures += right == right_wanted ? 0 : 1;
+      return true;
+    };
+    const Shader parts_shader = {.file = L"rt_di_shade.hlsl", .defines = {L"PATH_DI", L"DI_PARTS"}};
+    CHECK(judge_parts(parts_shader, true, "the light in two parts for the addon"));
+    CHECK(judge_parts(with_mutant(parts_shader, L"rt_di_shade.hlsl", "DiStoreParts(id.xy, matte, shine);", "DiStoreParts(id.xy, shine, matte);"), false, "mutant (the addon's two parts exchanged; must fail)"));
     const Shader pair_shader = {.file = L"rt_di_shade.hlsl", .defines = {L"PATH_DI", L"DI_PAIR"}};
     {
       std::array<Pass, 1> pass;
@@ -5097,6 +5126,8 @@ int main(int argc, char** argv) {
       std::printf("%s 23 %s: %s\n", right ? "PASS" : "FAIL", without ? "mutant (real torches, the parts without the fog; must fail)" : "real torches in the battle fog", text(found).c_str());
       failures += right ? 0 : 1;
     }
+    CHECK(judge_parts(parts_shader, true, "real torches' light in two parts for the addon"));
+    CHECK(judge_parts(with_mutant(parts_shader, L"rt_di_shade.hlsl", "        shine *= reaching;", ""), false, "mutant (the addon's shine without the weight and the fog; must fail)"));
     fill(sun_texture.Get(), sun.data(), 16);
     kinds = {};
   }

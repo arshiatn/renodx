@@ -10,7 +10,7 @@
 //   its diffuse colour x diffuse + shine = the light the game's buffer holds of it.
 // - Sun: the game's own form (tw_sun_light.hlsli) x the visibility and the tint its sun draw read, the light through smoke among them.
 // - Sky and bounce: the rays' bounce as the ground gets it (light_bounce_apply.hlsli), and the game's ambient light where they do not bring it.
-// - Torches: the path traced ones, one sum for both parts (below).
+// - Torches: the path traced ones in their two parts, as the helper hands them over (dlaa_bridge.h RT_DI_PARTS).
 // - Reflection: the rays', else the game's environment as its reflection pass reads it (shaders/ssr00_0x66006BEA.ps_5_0.hlsl:155-198, :395-403;
 //   ssr_environment.hlsli). Unified path tracing hands its diffuse and its specular light over in the pictures of the bounce and the reflection,
 //   the sun and torches it takes along by their own: the same program.
@@ -41,7 +41,7 @@ Texture2D<float2> ambient_rule : register(t64);  // x: the game's ambient light 
 Texture2D<float> ambient_occlusion : register(t65);
 Texture2D<float> reflection_occlusion : register(t66);  // t46 of the reflection pass's draw (rt_reflection.hlsli)
 Texture2D<float4> reflection : register(t67);   // dlaa_bridge.h rt_reflection
-Texture2D<float3> torches[2] : register(t68);   // rt_di_composite.ps_5_0.hlsl's
+Texture2D<float3> torches[2] : register(t68);   // rt_di_composite_parts.ps_5_0.hlsl's; with GROUND_TORCHES_SHINE rt_di_composite.ps_5_0.hlsl's
 Texture2D<uint> material : register(t70);       // the stencil's byte
 
 RWTexture2D<float> ground_depth : register(u0);
@@ -140,19 +140,12 @@ void main(uint3 id : SV_DispatchThreadID)
       GroundBounce(float4(on_pixel.xy, 0.f, 1.f), bounce);
       diffuse += bounce.rgb;
     }
-    const float3 torch_light = torches[0].Load(pixel) + torches[1].Load(pixel);
+    // The matte light without the ground's colour, the shine with its own reflectivity [NV: composite_alpha_blend.comp.slang:52-70].
+    shine += torches[1].Load(pixel);
     if ((ground_flags & GROUND_TORCHES_SHINE) != 0u) {
-      shine += torch_light;
+      shine += torches[0].Load(pixel);
     } else {
-      // [OURS OP-585: exactly Remix's two parts are not there, the helper hands the torches over as one sum (rt_di_shade.hlsl DiStore)] Both parts
-      // are taken as of one light that falls on a colour and on a reflectivity, Ray Reconstruction's two guides of the pixel. Where both are
-      // as good as 0 [NV: RTXPT 303b408 DenoisingGuidesBaker.hlsl:492-495] nothing says what falls there: the sum stays shine.
-      const float3 f0 = skin ? surface.channel_2.www : surface.channel_2.w * surface.channel_3.rgb;
-      const float3 reflectivity = RrSpecularAlbedo(f0, GlossRoughness(surface.channel_1.w), dot(way, normal));
-      const float3 reflected = colour + reflectivity;
-      const float3 arriving = (reflected >= 1e-4f) ? torch_light / max(reflected, 1e-4f) : 0.f;
-      diffuse += arriving;
-      shine += (reflected >= 1e-4f) ? arriving * reflectivity : torch_light;
+      diffuse += torches[0].Load(pixel);
     }
     // As the game's reflection pass lays them on (shaders/reflections_blur_y_0xEAF8F13B.ps_4_0.hlsl): the standard model alone.
     [branch]

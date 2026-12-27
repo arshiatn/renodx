@@ -6020,9 +6020,12 @@ bool AttachAddon() {
     twattila::borrowed_ground::Install(LIGHT_BOUNCE_DRAWS, [] {
       const twattila::light_bounce::FrameBounce bounce = twattila::light_bounce::BounceOfFrame();
       uint64_t torch_frame = 0;
+      uint64_t torch_parts_frame = 0;
       {
-        const std::shared_lock lock(twattila::torch_di_host::internal::state.mutex);
-        torch_frame = twattila::torch_di_host::internal::state.composited_frame;
+        const auto& torch_state = twattila::torch_di_host::internal::state;
+        const std::shared_lock lock(torch_state.mutex);
+        torch_frame = torch_state.composited_frame;
+        torch_parts_frame = torch_state.parts_frame;
       }
       const auto& bridge = twattila::dlaa_bridge::bridge;
       auto& runtime = twattila::rt_scene::internal::runtime;
@@ -6045,9 +6048,12 @@ bool AttachAddon() {
           .ray_reconstruction = bridge.reconstructing,
       };
       if (torch_frame == runtime.frame) {
-        frame.torches = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()};
         // As the torches' draws added them (torch_di.hpp OnLightDraw): NRD's pair alone puts their matte light into the bounce, and only where it could.
+        // Else in their two parts; a sum (its draw in parts could not be made) says nothing of either and lends nothing.
         frame.torches_shine = runtime.torch_light_frame == runtime.frame && runtime.torch_light == twattila::torch_pair::TorchLight::SHINE;
+        if (frame.torches_shine || torch_parts_frame == runtime.frame) {
+          frame.torches = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()};
+        }
       }
       return frame;
     });

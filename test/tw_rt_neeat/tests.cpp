@@ -1232,9 +1232,9 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   gpu::Pass point_pass = set_up(gpu->Compile(truth_file, "Points", flags_of({5, 1})));
   // The light in di_light, a plane for each colour.
   using Picture = std::array<std::vector<double>, 3>;
-  const auto picture = [&]() {
+  const auto picture = [&](const std::string& name = "di_light[0]") {
     Picture planes;
-    for (const uint64_t texel : gpu->ReadTexture<uint64_t>(views["di_light[0]"].resource)) {
+    for (const uint64_t texel : gpu->ReadTexture<uint64_t>(views[name].resource)) {
       for (uint32_t channel = 0; channel < 3; ++channel) planes[channel].push_back(DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(texel >> (channel * 16))));
     }
     return planes;
@@ -1324,6 +1324,41 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   run(first_pass(own_file, {5, 1}), 1.f, 3072, 256, "5 looked at, 1 ray");
   // 64 truths: a real torch has no reach, so more pixels see a sliver of one, which 256 points can miss.
   run(first_pass(own_file, {3, 2}), 0.25f, 384, 64, "real torches, 3 looked at, 2 rays", "", RT_LIGHT_REAL);
+  // The light in two parts (DI_PARTS, rt_neeat_first_*_parts): of the same picks, matte x the floor's colour + shine is the sum's light.
+  const auto parts = [&](const std::string& file, const std::string& fault = "") {
+    std::vector<std::string> flags = flags_of({3, 2});
+    flags.insert(flags.end(), {"-D", "DI_PARTS"});
+    std::array<gpu::Pass, 2> passes = {first_pass(own_file, {3, 2}), set_up(gpu->Compile(file, "main", flags))};
+    constexpr double COLOUR = (180. / 255.) * (180. / 255.) * (1. - (10. / 255.));
+    uint32_t lit = 0;
+    uint32_t apart = 0;
+    lists.state.Forget();
+    for (uint32_t frame = 0; frame < 4; ++frame) {
+      lists.Trace(frame + 1, torches, NO_FILTER);
+      std::array<Picture, 3> light;  // the sum, the matte light, the shine
+      for (gpu::Pass& pass : passes) {
+        gpu::Device::Set(&pass, "Settings", "light_size", 0.25f);
+        gpu::Device::Set(&pass, "Settings", "frame", frame);
+        gpu::Device::Set(&pass, "Paths", "neeat_firefly_threshold", lists.frame.firefly_threshold);
+        gpu->Dispatch(&pass, W / 8, H / 8, 1);
+        gpu->Execute();
+        if (&pass == passes.data()) light[0] = picture();
+      }
+      light[1] = picture();
+      light[2] = picture("di_light[1]");
+      for (uint32_t channel = 0; channel < 3; ++channel) {
+        for (uint32_t pixel = 0; pixel < W * H; ++pixel) {
+          const double whole = light[0][channel][pixel];
+          lit += (whole > 0.) ? 1 : 0;
+          const double sum = (light[1][channel][pixel] * COLOUR) + light[2][channel][pixel];
+          apart += (std::abs(sum - whole) <= 3. * std::exp2(std::floor(std::log2(std::max(whole, std::exp2(-14.)))) - 10.)) ? 0 : 1;
+        }
+      }
+    }
+    Report((lit > W * H && apart == 0) == fault.empty(), std::format("5 {}: {} of {} lit values off by over 3 half steps", fault.empty() ? "the light in two parts" : "fault " + fault, apart, lit));
+  };
+  parts(own_file);
+  parts(Faulty(paths, "rt_neeat_first.hlsl", "shine_unweighted", {{"shine_light += shine * weight;", "shine_light += shine * reaching;"}}), "shine_unweighted");
   // b3's end (rt_camera.hlsli) as this build sees it: where the host writes (rt_d3d12.hpp PathConstants), behind the SHaRC
   // block, whether or not the build reads that.
   const auto last_two = [&](const std::string& file) {

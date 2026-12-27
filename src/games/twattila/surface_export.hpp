@@ -58,7 +58,7 @@ inline bool SwitchedOn(const char* name) {
 // RENODX_TW_FORWARD_LIGHT=1: every solid row's surface and light, off until its bars have passed under each denoiser.
 inline bool Asked() { return SwitchedOn("RENODX_TW_FORWARD_LIGHT"); }
 // RENODX_TW_BORROWED_LIGHT=1: the light that half see-through things borrow (borrowed_draws.hpp), with the solid things' switch off or on. Off until
-// a pixel that finds no ground has the smoke store's light, and the torches come in their two parts (R-3372, 4c and 4a).
+// a pixel that finds no ground has the smoke store's light (R-3372, 4c). The torches' light then comes in two parts (dlaa_bridge.h RT_DI_PARTS).
 inline bool BorrowAsked() { return SwitchedOn("RENODX_TW_BORROWED_LIGHT"); }
 
 // The record of a game's pixel shader, by its own checksum; null: none.

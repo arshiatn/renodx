@@ -398,6 +398,8 @@
 #include "rt_di_initial_omm.h"
 #include "rt_di_shade.h"
 #include "rt_di_shade_omm.h"
+#include "rt_di_shade_parts.h"
+#include "rt_di_shade_parts_omm.h"
 #include "rt_di_spatial.h"
 #include "rt_di_spatial_omm.h"
 #include "rt_di_temporal.h"
@@ -419,6 +421,7 @@
 #include "rt_di_shade_pair.h"
 #include "rt_di_shade_pair_omm.h"
 #include "rt_nrd_finish_PAIR.h"
+#include "rt_nrd_finish_PARTS.h"
 #include "rt_nrd_front_PAIR.h"
 // Its history confidence (R-2760, Di).
 #include "rt_di_confidence_BLUR.h"
@@ -437,10 +440,16 @@
 #include "./rt_neeat_d3d12.hpp"
 #include "rt_neeat_first_3_1.h"
 #include "rt_neeat_first_3_1_omm.h"
+#include "rt_neeat_first_3_1_parts.h"
+#include "rt_neeat_first_3_1_parts_omm.h"
 #include "rt_neeat_first_3_2.h"
 #include "rt_neeat_first_3_2_omm.h"
+#include "rt_neeat_first_3_2_parts.h"
+#include "rt_neeat_first_3_2_parts_omm.h"
 #include "rt_neeat_first_5_1.h"
 #include "rt_neeat_first_5_1_omm.h"
+#include "rt_neeat_first_5_1_parts.h"
+#include "rt_neeat_first_5_1_parts_omm.h"
 #include "rt_neeat_inputs.h"
 #include "rt_neeat_late.h"
 #include "rt_neeat_late_omm.h"
@@ -2104,6 +2113,7 @@ class RtScene12 {
       add_query_ahead(RT_DI_TEMPORAL, RT_DI_TEMPORAL_OMM);
       add_query_ahead(RT_DI_SPATIAL, RT_DI_SPATIAL_OMM);
       add_query_ahead(RT_DI_SHADE, RT_DI_SHADE_OMM);
+      add_query_ahead(RT_DI_SHADE_PARTS, RT_DI_SHADE_PARTS_OMM);
       add_query_ahead(RT_LATE_TORCHES, RT_LATE_TORCHES_OMM);
 #endif
 #if defined(RENODX_NRD_PAIR)
@@ -2119,6 +2129,9 @@ class RtScene12 {
       add_query_ahead(RT_NEEAT_FIRST_3_2, RT_NEEAT_FIRST_3_2_OMM);
       add_query_ahead(RT_NEEAT_FIRST_5_1, RT_NEEAT_FIRST_5_1_OMM);
       add_query_ahead(RT_NEEAT_FIRST_3_1, RT_NEEAT_FIRST_3_1_OMM);
+      add_query_ahead(RT_NEEAT_FIRST_3_2_PARTS, RT_NEEAT_FIRST_3_2_PARTS_OMM);
+      add_query_ahead(RT_NEEAT_FIRST_5_1_PARTS, RT_NEEAT_FIRST_5_1_PARTS_OMM);
+      add_query_ahead(RT_NEEAT_FIRST_3_1_PARTS, RT_NEEAT_FIRST_3_1_PARTS_OMM);
       add_query_ahead(RT_NEEAT_LATE, RT_NEEAT_LATE_OMM);
 #endif
 #if defined(RENODX_RTXDI_GI)
@@ -2472,7 +2485,7 @@ class RtScene12 {
       std::span<const unsigned char> code_omm;
       ComPtr<ID3D12PipelineState>* state;
     };
-    const std::array<DiBuild, 8> di_builds = {{
+    const std::array<DiBuild, 9> di_builds = {{
         {.code = RT_LIGHTS_DI, .code_omm = RT_LIGHTS_DI_OMM, .state = &lights_di_pipelines_[0]},
         {.code = RT_LIGHTS_DI_TORCH, .code_omm = RT_LIGHTS_DI_TORCH_OMM, .state = &lights_di_pipelines_[1]},
         {.code = RT_LIGHTS_DI_BOUNCE, .code_omm = RT_LIGHTS_DI_BOUNCE_OMM, .state = &lights_di_pipelines_[2]},
@@ -2481,6 +2494,7 @@ class RtScene12 {
         {.code = RT_DI_TEMPORAL, .code_omm = RT_DI_TEMPORAL_OMM, .state = &di_temporal_pipeline_},
         {.code = RT_DI_SPATIAL, .code_omm = RT_DI_SPATIAL_OMM, .state = &di_spatial_pipeline_},
         {.code = RT_DI_SHADE, .code_omm = RT_DI_SHADE_OMM, .state = &di_shade_pipeline_},
+        {.code = RT_DI_SHADE_PARTS, .code_omm = RT_DI_SHADE_PARTS_OMM, .state = &di_shade_parts_pipeline_},
     }};
     bool di_made = true;
     for (const DiBuild& build : di_builds) {
@@ -2514,10 +2528,13 @@ class RtScene12 {
 #endif
 #if defined(RENODX_NEEAT)
     // NEE-AT's builds, all or none (none: RTXDI's passes pick the first surfaces' torches).
-    const std::array<DiBuild, 3> neeat_builds = {{
+    const std::array<DiBuild, 6> neeat_builds = {{
         {.code = RT_NEEAT_FIRST_3_2, .code_omm = RT_NEEAT_FIRST_3_2_OMM, .state = &neeat_first_pipelines_[0]},
         {.code = RT_NEEAT_FIRST_5_1, .code_omm = RT_NEEAT_FIRST_5_1_OMM, .state = &neeat_first_pipelines_[1]},
         {.code = RT_NEEAT_FIRST_3_1, .code_omm = RT_NEEAT_FIRST_3_1_OMM, .state = &neeat_first_pipelines_[2]},
+        {.code = RT_NEEAT_FIRST_3_2_PARTS, .code_omm = RT_NEEAT_FIRST_3_2_PARTS_OMM, .state = &neeat_first_parts_pipelines_[0]},
+        {.code = RT_NEEAT_FIRST_5_1_PARTS, .code_omm = RT_NEEAT_FIRST_5_1_PARTS_OMM, .state = &neeat_first_parts_pipelines_[1]},
+        {.code = RT_NEEAT_FIRST_3_1_PARTS, .code_omm = RT_NEEAT_FIRST_3_1_PARTS_OMM, .state = &neeat_first_parts_pipelines_[2]},
     }};
     bool neeat_made = di_made && MakePso(std::data(RT_NEEAT_INPUTS), std::size(RT_NEEAT_INPUTS), &neeat_inputs_pipeline_);
     for (const DiBuild& build : neeat_builds) {
@@ -12074,6 +12091,9 @@ class RtScene12 {
     if (!with_sun) {
       decided.di_pass[2] &= ~DI_SUN;
     }
+    // The light in two parts; not in a request whose light waits for the Light Bounce, which takes the matte one.
+    const bool in_parts = passes && shared.version >= dlaa_bridge::RT_TORCH_PARTS_VERSION
+                          && (shared.rt_di_flags & (dlaa_bridge::RT_DI_PARTS | dlaa_bridge::RT_DI_BEFORE_BOUNCE)) == dlaa_bridge::RT_DI_PARTS;
 #if defined(RENODX_NRD_PAIR)
     // NRD takes the light: into this frame's Light Bounce request, or here.
     const bool nrd_asked = shared.version >= dlaa_bridge::RT_BOUNCE_STRENGTH_VERSION && (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0;
@@ -12126,7 +12146,8 @@ class RtScene12 {
       BindHeaps(list);
       std::array<uint32_t, 12> torch_settings = decided.settings;
 #if defined(RENODX_NRD_PAIR)
-      by_nrd = passes && decided.nrd && nrd_asked && pair_.run_frame != decided.frame && EnsurePair(decided.frame);
+      by_nrd = passes && decided.nrd && nrd_asked && pair_.run_frame != decided.frame && EnsurePair(decided.frame)
+               && (!in_parts || nrd_pair_.denoiser->MakePartsFinish(std::data(RT_NRD_FINISH_PARTS), std::size(RT_NRD_FINISH_PARTS)));
       if (by_nrd) {
         // A point of the lamp's surface, not its centre, as for Ray Reconstruction: the one reader of the bit in these passes
         // (rt_rtxdi_bridge.hlsli) [NV: FullSample samples it with every denoiser].
@@ -12146,6 +12167,15 @@ class RtScene12 {
       if (passes) {
         DiPreamble(list, decided.di_pass);
         ID3D12PipelineState* shade = di_shade_pipeline_.Get();
+        if (in_parts) {
+          shade = di_shade_parts_pipeline_.Get();
+#if defined(RENODX_NEEAT)
+          if (decided.neeat != nullptr) {
+            const auto picks = std::ranges::find(neeat_first_pipelines_, decided.neeat, &ComPtr<ID3D12PipelineState>::Get);
+            decided.neeat = neeat_first_parts_pipelines_[picks - neeat_first_pipelines_.begin()].Get();
+          }
+#endif
+        }
 #if defined(RENODX_NRD_PAIR)
         if (by_nrd) {
           shade = di_shade_pair_pipeline_.Get();
@@ -12258,9 +12288,10 @@ class RtScene12 {
           std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> held = decided.textures;
           held.emplace_back(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           held.emplace_back(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          held.emplace_back(di_light_[1].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           // Copies alone may follow: the list has NRD's heap and root signature after it.
           RunPair(list, {.frame = decided.frame, .size = decided.size, .slot = slot_index, .scene = decided.scene, .settings = decided.settings,
-                         .view = decided.view, .flags = PAIR_TORCHES}, held);
+                         .view = decided.view, .flags = PAIR_TORCHES, .parts = in_parts}, held);
         }
 #endif
         // The light surface for the next DI request's temporal pass (NEE-AT has none, and no copy of it is made for it); the DI
@@ -18635,6 +18666,7 @@ class RtScene12 {
     uint32_t flags = 0;                      // rt_nrd_pair.h PAIR_TORCHES, PAIR_PATHS, PAIR_COMPRESSED
     bool resampled = false;                  // the paths are ReSTIR PT's
     float strength = 1.f;                    // the paths' (dlaa_bridge.h rt_bounce_strength)
+    bool parts = false;                      // the torches alone, in two parts (dlaa_bridge.h RT_DI_PARTS)
   };
   // `held`: the shared textures `list` has out of COMMON, and their states; the others go there and back here. After it `list` has NRD's
   // descriptor heap and root signature. False: NRD refused the camera, the light went out as it came.
@@ -18665,6 +18697,9 @@ class RtScene12 {
     if (torches) {
       use(light_surface_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       use(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+    if (call.parts) {
+      use(di_light_[1].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
     nrd_pair_.denoiser->ToWritten(list);  // the raw torches are in two of them, written already then
@@ -18736,9 +18771,11 @@ class RtScene12 {
     constexpr bool denoised = true;
 #endif
     const DXGI_FORMAT light_format = (torches ? di_light_[0]->GetDesc().Format : DXGI_FORMAT_R11G11B10_FLOAT);
+    ID3D12Resource* const matte = (paths ? bounce_.Get() : (call.parts ? di_light_[0].Get() : nullptr));
     nrd_pair_.denoiser->FinishPair(list, static_cast<UINT>(call.slot), ran, denoised, (torches ? light_surface_.Get() : nullptr), positions_.Get(), POSITIONS_VIEW,
-                                   (paths ? bounce_.Get() : nullptr), (torches ? di_light_[0].Get() : nullptr), light_format, call.size[0], call.size[1], call.strength,
-                                   (call.flags & (PAIR_TORCHES | PAIR_PATHS)) | ((light_format == DXGI_FORMAT_R11G11B10_FLOAT) ? PAIR_R11G11B10 : 0u));
+                                   matte, (torches ? di_light_[call.parts ? 1 : 0].Get() : nullptr), light_format, call.size[0],
+                                   call.size[1], call.strength, (call.flags & (PAIR_TORCHES | PAIR_PATHS)) | ((light_format == DXGI_FORMAT_R11G11B10_FLOAT) ? PAIR_R11G11B10 : 0u),
+                                   call.parts);
     if (!back.empty()) {
       list->ResourceBarrier(static_cast<UINT>(back.size()), back.data());
     }
@@ -31128,6 +31165,7 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> di_temporal_pipeline_;
   ComPtr<ID3D12PipelineState> di_spatial_pipeline_;
   ComPtr<ID3D12PipelineState> di_shade_pipeline_;
+  ComPtr<ID3D12PipelineState> di_shade_parts_pipeline_;  // the light in two parts (dlaa_bridge.h RT_DI_PARTS)
 #if defined(RENODX_NRD_PAIR)
   ComPtr<ID3D12PipelineState> di_shade_pair_pipeline_;
   // The pair's history confidence (rt_di_gradient, rt_di_confidence's four; without the first: none).
@@ -31143,6 +31181,7 @@ class RtScene12 {
   // ran them with its counts and firefly thresholds (the picks', the training's; the frame's paths take them), the last that had
   // their buffers for it (ExpireHistory), the fewest pixels there was none for (until Close), what the log last said.
   std::array<ComPtr<ID3D12PipelineState>, 3> neeat_first_pipelines_;
+  std::array<ComPtr<ID3D12PipelineState>, 3> neeat_first_parts_pipelines_;  // the same ones' light in two parts (dlaa_bridge.h RT_DI_PARTS)
   ComPtr<ID3D12PipelineState> neeat_inputs_pipeline_;
   Neeat12 neeat_;
   uint64_t neeat_bytes_ = 0;

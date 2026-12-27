@@ -41,6 +41,7 @@
 #include "./output_bindings.hpp"
 #include "./pass_timing.hpp"
 #include "./rt_scene.hpp"
+#include "./surface_export.hpp"
 #include "./torch_di.hpp"
 
 namespace twattila::torch_di_host {
@@ -84,7 +85,8 @@ inline torch_di::SetViews SharedViews() {
   return {.light_surface = bridge.rt_light_surface.uav.Get(),
           .di_light_uavs = {bridge.rt_di_light[0].uav.Get(), bridge.rt_di_light[1].uav.Get()},
           .di_light_views = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()},
-          .sun_share_uavs = {bridge.rt_sun_share.uav.Get(), bridge.rt_sun_share_tint.uav.Get()}};
+          .sun_share_uavs = {bridge.rt_sun_share.uav.Get(), bridge.rt_sun_share_tint.uav.Get()},
+          .light_surface_view = bridge.rt_light_surface.srv.Get()};
 }
 
 // What both places of the frame's pass hand on.
@@ -111,7 +113,10 @@ inline void RunPass(reshade::api::command_list* cmd_list, uint32_t shader_hash, 
           std::array<char, 2> value = {};
           return GetEnvironmentVariableA("RENODX_TW_DI_LIVE_STENCIL", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
         }();
+        // What is half see-through borrows the two parts apart (borrowed_ground.hpp).
+        static const bool parts = surface_export::BorrowAsked();
         torch_di::LightDraw draw = DrawOf(frame, asked, trace_depth);
+        draw.parts = parts;
         draw.shader_hash = shader_hash;
         draw.main_view = frame_history::MainViewport(native);
         draw.sun_asked = sun.asked;

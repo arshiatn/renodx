@@ -319,6 +319,7 @@ struct Pipeline {
   ComPtr<ID3D11Buffer> render_scale;
   ComPtr<ID3D11Buffer> lights;
   ComPtr<ID3D11Buffer> probe_constants;
+  ComPtr<ID3D11Buffer> probe_request;  // di_probe's in_parts
   ComPtr<ID3D11Texture2D> target;
   ComPtr<ID3D11RenderTargetView> target_view;
   // C1's frames 3-6: a depth-stencil re-created taller (W x TALL_H), and a target of its size (D3D11 binds a
@@ -470,7 +471,8 @@ typename Core::SetViews Views() {
   return {.light_surface = pipeline.surface_uav.Get(),
           .di_light_uavs = {pipeline.di_uavs[0].Get(), pipeline.di_uavs[1].Get()},
           .di_light_views = {pipeline.di_views[0].Get(), pipeline.di_views[1].Get()},
-          .sun_share_uavs = {pipeline.sun_share_uavs[0].Get(), pipeline.sun_share_uavs[1].Get()}};
+          .sun_share_uavs = {pipeline.sun_share_uavs[0].Get(), pipeline.sun_share_uavs[1].Get()},
+          .light_surface_view = pipeline.surface_view.Get()};
 }
 
 void ClearTarget(ID3D11RenderTargetView* target_view = pipeline.target_view.Get(), const std::array<FLOAT, 4>& colour = {}) {
@@ -486,8 +488,10 @@ void ClearSurface() {
 bool ProbeRequest(const Scene& scene, UINT render_width, UINT render_height, uint32_t di_flags) {
   if ((di_flags & twattila::dlaa_bridge::RT_DI_LIGHTS) == 0) return true;
   context->CSSetShader(pipeline.probe.Get(), nullptr, 0);
-  const std::array<ID3D11Buffer*, 5> constants = {pipeline.camera.Get(), nullptr, pipeline.point_light.Get(), nullptr,
-                                                  pipeline.probe_constants.Get()};
+  const std::array<uint32_t, 4> in_parts = {di_flags & twattila::dlaa_bridge::RT_DI_PARTS};
+  context->UpdateSubresource(pipeline.probe_request.Get(), 0, nullptr, in_parts.data(), 0, 0);
+  const std::array<ID3D11Buffer*, 6> constants = {pipeline.camera.Get(), nullptr, pipeline.point_light.Get(), nullptr,
+                                                  pipeline.probe_constants.Get(), pipeline.probe_request.Get()};
   context->CSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
   const std::array<ID3D11ShaderResourceView*, 2> views = {pipeline.surface_view.Get(), scene.depth_view.Get()};
   context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
@@ -512,7 +516,7 @@ bool FakeRequest(uint32_t di_flags) {
 
 // The core's light-draw callback at the slm draw: frame 0 makes its objects and passes the checks (no ask), frame 1
 // asks. `replace` (after frame 0): a mutant's shaders in the core's objects. `live_stencil`: the core's test switch.
-// Returns the light surface and the target.
+// `parts`: the light asked in its two parts. Returns the light surface and the target.
 struct Pass {
   std::vector<uint32_t> surface;
   std::vector<uint32_t> target;
@@ -522,7 +526,7 @@ struct Pass {
 template <typename Core>
 Pass RunPass(const Scene& scene, UINT render_width, UINT render_height, bool replacement,
              const std::function<void(typename Core::State*)>& replace, const std::function<bool(uint32_t)>& helper,
-             bool live_stencil = false) {
+             bool live_stencil = false, bool parts = false) {
   typename Core::State state;
   BindLightDraw(scene, false, replacement, render_width, render_height);
   const auto views = Views<Core>();
@@ -538,7 +542,7 @@ Pass RunPass(const Scene& scene, UINT render_width, UINT render_height, bool rep
   ClearSurface();
   ClearTarget();
   pass.lights_back = Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true,
-                                         .render_width = render_width, .render_height = render_height, .live_stencil = live_stencil},
+                                         .render_width = render_width, .render_height = render_height, .parts = parts, .live_stencil = live_stencil},
                                 views, request);
   pass.surface = ReadBack(pipeline.surface.Get());
   pass.target = ReadBack(pipeline.target.Get());
@@ -1638,6 +1642,7 @@ int main(int argc, char** argv) {
   pipeline.render_scale = MakeConstants(16);
   pipeline.lights = MakeConstants(16 * 16);
   pipeline.probe_constants = MakeConstants(32 + 16 * 16);
+  pipeline.probe_request = MakeConstants(16);
   pipeline.target = MakeTexture(W, H, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET);
   if (pipeline.target != nullptr) device->CreateRenderTargetView(pipeline.target.Get(), nullptr, pipeline.target_view.GetAddressOf());
   pipeline.tall_target = MakeTexture(W, TALL_H, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET);
@@ -1658,7 +1663,7 @@ int main(int argc, char** argv) {
   if (pipeline.light_vs == nullptr || pipeline.replacement[0] == nullptr || pipeline.replacement[1] == nullptr
       || pipeline.probe == nullptr || pipeline.add == nullptr || pipeline.stencil_equal == nullptr || pipeline.target_view == nullptr
       || pipeline.tall_target_view == nullptr || pipeline.white == nullptr || pipeline.layout == nullptr || pipeline.scissored == nullptr
-      || pipeline.mask_constants == nullptr || pipeline.probe_constants == nullptr || pipeline.counts_uav == nullptr) {
+      || pipeline.mask_constants == nullptr || pipeline.probe_constants == nullptr || pipeline.probe_request == nullptr || pipeline.counts_uav == nullptr) {
     return setup_failed("the test's shaders, states or textures");
   }
   const auto shader_swap = [](const std::span<const uint8_t> bytes, bool compute) {
@@ -1851,6 +1856,21 @@ int main(int argc, char** argv) {
         mutant("M7 the slm light left out", swapped(__rt_di_composite_m7));
         mutant("M9 one texel off", swapped(__rt_di_composite_m9));
       }
+
+      // The same light in its two parts: asked for, and put together with the colour of the pack.
+      const auto parts_shader = [](const std::span<const uint8_t> bytes) {
+        return [bytes](auto* state) { device->CreatePixelShader(bytes.data(), bytes.size(), nullptr, state->objects.composite_parts.ReleaseAndGetAddressOf()); };
+      };
+      const Pass parts = RunPass<Real>(scene, width, height, replacement, {}, helper, false, true);
+      const LightCheck parts_check = CheckLight(scene, game, parts.target, counts, width, height);
+      gate(Format("W3 in two parts, %s", arm.name),
+           parts_check.over_bar == 0 && !vacuous && parts.requested_flags == (twattila::dlaa_bridge::RT_DI_LIGHTS | twattila::dlaa_bridge::RT_DI_PARTS),
+           Format("max %.2f ulp (bar n + 2), %zu values past it; request 0x%X", parts_check.max_ulp, parts_check.over_bar, parts.requested_flags));
+      if (arm.lights == 1) {
+        mutant("M70 the parts not asked for", RunPass<M70>(scene, width, height, replacement, {}, helper, false, true).target);
+        mutant("M71 the matte light without the colour", RunPass<Real>(scene, width, height, replacement, parts_shader(__rt_di_composite_parts_m71), helper, false, true).target);
+        mutant("M72 the shine left out", RunPass<Real>(scene, width, height, replacement, parts_shader(__rt_di_composite_parts_m72), helper, false, true).target);
+      }
     }
   }
 
@@ -2023,7 +2043,7 @@ int main(int argc, char** argv) {
       ID3D11PixelShader* pixel = nullptr;
       context->PSGetShader(&pixel, nullptr, nullptr);
       add(pixel);
-      std::array<ID3D11ShaderResourceView*, 2> di_slots = {};
+      std::array<ID3D11ShaderResourceView*, 3> di_slots = {};
       context->PSGetShaderResources(twattila::torch_di::DI_LIGHT_SLOT, static_cast<UINT>(di_slots.size()), di_slots.data());
       std::ranges::for_each(di_slots, add);
       ID3D11Buffer* render_scale = nullptr;
@@ -2056,14 +2076,15 @@ int main(int argc, char** argv) {
     ComPtr<ID3D11BlendState> sentinel_blend;
     device->CreateBlendState(&sentinel_desc, sentinel_blend.GetAddressOf());
     if (sentinel_uav == nullptr || sentinel_blend == nullptr) return setup_failed("the state gate's sentinels");
-    // `live_stencil`: the pack's stencil read where it lies; `game_copy`: from the game's own copy; else from the own one.
+    // `live_stencil`: the pack's stencil read where it lies; `game_copy`: from the game's own copy; else from the own one. `parts`: the light asked in
+    // its two parts (the fake light's sum then takes the pixels' colours: W3's).
     const auto state_copy = MakeTexture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE);
     const auto second_target = MakeTexture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
     ComPtr<ID3D11RenderTargetView> second_view;
     if (second_target != nullptr) device->CreateRenderTargetView(second_target.Get(), nullptr, second_view.GetAddressOf());
     if (state_copy == nullptr || second_view == nullptr) return setup_failed("the state gate's textures");
     context->CopyResource(state_copy.Get(), scene.depth_stencil.Get());
-    const auto state_case = [&]<typename Core>(Core, bool live_stencil, bool game_copy) {
+    const auto state_case = [&]<typename Core>(Core, bool live_stencil, bool game_copy, bool parts) {
       typename Core::State state;
       BindLightDraw(scene, false, false, W, H);
       const std::array<ID3D11RenderTargetView*, 2> targets = {pipeline.target_view.Get(), second_view.Get()};
@@ -2082,7 +2103,7 @@ int main(int argc, char** argv) {
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
       constexpr std::array<FLOAT, 4> FACTOR = {0.125f, 0.25f, 0.5f, 1.f};
       context->OMSetBlendState(sentinel_blend.Get(), FACTOR.data(), 0x0F);
-      const std::array<ID3D11ShaderResourceView*, 2> di_slots = {scene.ssao_view.Get(), scene.channel_views[0].Get()};
+      const std::array<ID3D11ShaderResourceView*, 3> di_slots = {scene.ssao_view.Get(), scene.channel_views[0].Get(), scene.channel_views[1].Get()};
       context->PSSetShaderResources(twattila::torch_di::DI_LIGHT_SLOT, static_cast<UINT>(di_slots.size()), di_slots.data());
       const auto views = Views<Core>();
       uint32_t flags = UINT32_MAX;
@@ -2096,7 +2117,7 @@ int main(int argc, char** argv) {
       ClearTarget(pipeline.target_view.Get(), BASE);
       ClearSurface();
       Core::Draw(&state, {.shader_hash = SLM_HASH, .frame = 1, .main_view = true, .asked = true, .render_width = W, .render_height = H,
-                          .stencil_copy = game_copy ? state_copy.Get() : nullptr, .stencil_copy_of = scene.depth_stencil.Get(),
+                          .parts = parts, .stencil_copy = game_copy ? state_copy.Get() : nullptr, .stencil_copy_of = scene.depth_stencil.Get(),
                           .live_stencil = live_stencil},
                  views, request);
       const std::vector<uintptr_t> after = bound();
@@ -2104,24 +2125,27 @@ int main(int argc, char** argv) {
       for (size_t i = 0; i < before.size(); ++i) {
         differ += (before[i] != after[i]) ? 1 : 0;
       }
-      const bool composited = CheckTarget(ReadBack(pipeline.target.Get())).added;
+      const TargetCheck target = CheckTarget(ReadBack(pipeline.target.Get()));
+      const bool composited = (parts ? !target.untouched : target.added);
       const size_t wrong = CheckPack(scene, ReadBack(pipeline.surface.Get()), W, H).wrong;
-      return std::pair{differ == 0 && composited && wrong == 0 && flags == twattila::dlaa_bridge::RT_DI_LIGHTS,
+      return std::pair{differ == 0 && composited && wrong == 0 && flags == (twattila::dlaa_bridge::RT_DI_LIGHTS | (parts ? twattila::dlaa_bridge::RT_DI_PARTS : 0u)),
                        Format("%zu of %zu slot values differ after the frame; request 0x%X; composited whole %d; pack %zu wrong words", differ,
                               before.size(), flags, composited ? 1 : 0, wrong)};
     };
-    for (const auto& [name, live_stencil, game_copy] : {std::tuple{"the own copy", false, false}, std::tuple{"the game's copy", false, true},
-                                                        std::tuple{"the live stencil", true, false}}) {
-      const auto [state_right, state_text] = state_case(Real{}, live_stencil, game_copy);
+    for (const auto& [name, live_stencil, game_copy, parts] : {std::tuple{"the own copy", false, false, false}, std::tuple{"the game's copy", false, true, false},
+                                                               std::tuple{"the live stencil", true, false, false}, std::tuple{"the light in two parts", false, false, true}}) {
+      const auto [state_right, state_text] = state_case(Real{}, live_stencil, game_copy, parts);
       gate(Format("state: the game's slots put back after pack + composite (%s)", name), state_right, state_text);
     }
     const auto state_mutant = [&]<typename Core>(Core core, const char* name) {
-      const auto [right, text] = state_case(core, true, false);
+      const auto [right, text] = state_case(core, true, false, false);
       control(Format("%s (state, the live stencil)", name), !right, text);
     };
 #define RUN_STATE_MUTANT(Name, what) state_mutant(Name{}, #Name " " what);
     STATE_MUTANTS(RUN_STATE_MUTANT)
 #undef RUN_STATE_MUTANT
+    const auto [m73, m73_text] = state_case(M73{}, false, false, true);
+    control("M73 the third pixel view not put back (state, the light in two parts)", !m73, m73_text);
 
     // size: one State packs 2560 x 1440, 3840 x 2160, 2560 x 1440 (the pack dispatches the draw's rect: only a rect that
     // grows shows stale constants).

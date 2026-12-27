@@ -56,8 +56,8 @@ struct Frame {
   float reflection_occlusion = 1.f;                // shared.h's: how much of the reflection pass's own occlusion counts
   std::array<float, 3> eye = {};                   // the world's place `places` are from
   bool ray_reconstruction = false;                 // cleans the picture: the search takes white noise
-  std::array<ID3D11ShaderResourceView*, 2> torches = {};  // the path-traced torches on the ground (null: none)
-  bool torches_shine = false;                             // their shine alone: the bounce brings the rest (NRD's pair)
+  std::array<ID3D11ShaderResourceView*, 2> torches = {};  // the path-traced torches on the ground, matte light and shine (dlaa_bridge.h RT_DI_PARTS; null: none)
+  bool torches_shine = false;                             // their shine alone, in the first: the bounce brings the rest (NRD's pair)
 };
 using Host = Frame (*)();
 

@@ -19,8 +19,10 @@
 //      specular colour) a white coat, diffuse + shine, then has the ground's own light within B1's bar.
 //  B3. Light to lend (diffuse's w 1) has every pixel of the standard and the skin model that is neither the sky nor water, nor covered since the
 //      trace (its depth more than 16 steps of 24 bits off the traced one; 6 steps off still has it), and no other; those lend 0.
-//  B4. The matte light and the shine stand in the right picture: where a surface has a colour and no specular one, the shine is the torches' where they came
-//      as shine alone, plus the reflection where it came with its material in it, and nothing else, within 1 step.
+//  B4. The matte light and the shine stand in the right picture: where a surface has a colour and no specular one, the shine is the torches' own, plus
+//      the reflection where it came with its material in it, and nothing else, within 1 step. On every surface, the coloured shiny floor beside a torch
+//      among them, the torches change the diffuse light by their matte part and the shine by their shine alone, within 2 steps: what stands on the
+//      floor takes the colour of no highlight.
 //  B5. The lent depth is the game's to the bit, the lent normal the G-buffer's within 1 of 127.
 //  B6. The pass leaves the game's compute stage, targets, depth view and predicate as they were, and a predicate that skips does not skip it.
 //  B7. Nothing is lent: before the ground's sun draw, for a mirror's view, under the game's MSAA, without the rays' shadow, places, sun, visibility
@@ -523,7 +525,8 @@ Frame MakeFrame(const Case& options) {
     const float mark = (options.reflection_material ? 2.f : (pixel % 3 == 0 ? 0.f : (options.reflection_whole ? 1.f : uniform(0.1f, 1.f))));
     frame.reflection_texels.push_back({uniform(0.f, 3.f), uniform(0.f, 2.f), uniform(0.f, 1.f), mark});
     for (size_t part = 0; part < frame.torches.size(); ++part) {
-      const bool own = IsSkin(pixel) == (part == 1);  // rt_di_shade: the standard model's, the skin's
+      // In their two parts (dlaa_bridge.h RT_DI_PARTS) each picture has every pixel; the shine alone is the standard model's, then the skin's.
+      const bool own = !options.torches_shine || IsSkin(pixel) == (part == 1);
       frame.torch_texels[part].push_back(own ? Float4{uniform(0.f, 5.f), uniform(0.f, 2.f), uniform(0.f, 0.5f), 0.f} : Float4{});
     }
   }
@@ -747,6 +750,12 @@ std::vector<Float4> CompositeBounce(const Case& options, const Frame& frame) {
   return Read<Float4>(light.texture.Get());
 }
 
+// The torches' matte light, without the ground's colour, and their shine.
+std::array<double, 2> TorchParts(const Case& options, const Frame& frame, size_t pixel, size_t part) {
+  const std::array<double, 2> texels = {frame.torch_texels[0][pixel][part], frame.torch_texels[1][pixel][part]};
+  return (options.torches_shine ? std::array{0., texels[0] + texels[1]} : texels);
+}
+
 // The light the picture holds of the ground, and of it what stands in the shine where the surface has no specular colour (B4).
 struct Truth {
   std::vector<std::array<double, 3>> light;
@@ -781,9 +790,9 @@ Truth MakeTruth(const Case& options, const Frame& frame) {
       for (size_t part = 0; part < 3; ++part) {
         light[part] = double{sums[skin ? 1 : 0][pixel][part]} + added[pixel][part];
         if (options.torches) {
-          const double torch = double{frame.torch_texels[0][pixel][part]} + frame.torch_texels[1][pixel][part];
-          light[part] += torch;
-          if (options.torches_shine) plain_shine[part] += torch;
+          const auto [matte, shine] = TorchParts(options, frame, pixel, part);
+          light[part] += (Colour(pixel, part) * matte) + shine;
+          plain_shine[part] += shine;
         }
         if (!skin && mark > 1.75f) {
           light[part] += frame.reflection_texels[pixel][part];
@@ -977,6 +986,13 @@ bool IsLent(const ground::Loan& loan) { return loan.constants != nullptr && std:
 
 Bars Judge(const Case& options, const Frame& frame, const Truth& truth, const Fault& fault) {
   Bars bars;
+  // B4: what is lent of the same ground without its torches.
+  std::array<std::vector<Half4>, 2> unlit;
+  if (options.torches) {
+    Case dark = options;
+    dark.torches = false;
+    if (const ground::Loan loan = Borrow(dark, frame, fault, &bars); IsLent(loan)) unlit = {Read<Half4>(loan.views[2]), Read<Half4>(loan.views[3])};
+  }
   const ground::Loan loan = Borrow(options, frame, fault, &bars);
   if (!IsLent(loan)) {
     for (const int bar : {1, 2, 3, 4, 5}) bars.Break(bar, "nothing was lent");
@@ -1032,6 +1048,13 @@ Bars Judge(const Case& options, const Frame& frame, const Truth& truth, const Fa
         const bool plain = (IsSkin(pixel) ? (scene.channels[1][pixel][3] == 0 && scene.channels[2][pixel][0] == 0) : (scene.channels[2][pixel][0] | scene.channels[2][pixel][1] | scene.channels[2][pixel][2]) == 0);
         const double expected = truth.plain_shine[pixel][part];
         if (plain && !(std::abs(shining - expected) <= HalfStep(expected))) bars.Break(4, std::format("{} channel {}: no specular colour, its shine is {:.6f}, not {:.6f}", where, part, shining, expected));
+        if (unlit[0].empty()) continue;
+        const auto torch = TorchParts(options, frame, pixel, part);
+        const std::array<double, 2> lit = {matte, shining};
+        for (size_t picture = 0; picture < unlit.size(); ++picture) {
+          const double added = lit[picture] - Unpacked(unlit[picture][at][part]);
+          if (!(std::abs(added - torch[picture]) <= 2. * HalfStep(lit[picture]))) bars.Break(4, std::format("{} channel {}: the torches add {:.6f} to its {}, not {:.6f}", where, part, added, (picture == 0 ? "diffuse light" : "shine"), torch[picture]));
+        }
       }
     }
   }
@@ -1140,8 +1163,8 @@ std::vector<Fault> Faults() {
       {.name = "the skin's own share of the ambient light left out", .frame = 5, .bar = 1, .from = "(skin ? sun.Load(int3(5, 0, 0)).w : 1.f)", .to = "1.f"},
       {.name = "the skin's sheen left out", .frame = 5, .bar = 1, .from = "occlusion * 1.5f", .to = "occlusion * 0.f"},
       {.name = "the bounce without its strength", .frame = 0, .bar = 1, .from = "diffuse += bounce.rgb;", .to = "diffuse += bounce.rgb / LB.strength;"},
-      {.name = "the torches not divided by the surface", .frame = 0, .bar = 1, .from = "torch_light / max(reflected, 1e-4f)", .to = "torch_light"},
-      {.name = "the torches divided by a surface that reflects nothing", .frame = 0, .bar = 1, .from = "(reflected >= 1e-4f) ? torch_light / max(reflected, 1e-4f) : 0.f", .to = "torch_light / max(reflected, 1e-6f)"},
+      {.name = "the torches' matte light with the ground's colour in it", .frame = 0, .bar = 1, .from = "diffuse += torches[0].Load(pixel);", .to = "diffuse += torches[0].Load(pixel) * colour;"},
+      {.name = "the torches' highlight as light on the ground's colour", .frame = 0, .bar = 4, .from = "shine += torches[1].Load(pixel);", .to = "diffuse += torches[1].Load(pixel) / max(colour, 1e-2f);"},
       {.name = "the skin's colour squared", .frame = 0, .bar = 1, .from = "ground_diffuse_rule = skin ? 1.f : 0.f;", .to = ""},
       {.name = "the torches' shine taken for all of their light", .frame = 2, .bar = 4, .from = "(ground_flags & GROUND_TORCHES_SHINE) != 0u", .to = "ground_flags == 0xFFFFu"},
       {.name = "the reflection without the surface's reflectivity", .frame = 0, .bar = 1, .from = " * ForwardGameShine(mirror, way)", .to = ""},
@@ -1169,7 +1192,8 @@ std::vector<Fault> Faults() {
       {.name = "WIRE: not told that the reflection is whole", .frame = 0, .bar = 1, .wire = [] { handed.reflection_whole = false; }},
       {.name = "WIRE: told that the reflection is whole", .frame = 2, .bar = 1, .wire = [] { handed.reflection_whole = true; }},
       {.name = "WIRE: not told that the torches are shine alone", .frame = 2, .bar = 4, .wire = [] { handed.torches_shine = false; }},
-      {.name = "WIRE: the skin's torches not handed over", .frame = 0, .bar = 1, .wire = [] { handed.torches[1] = nullptr; }},
+      {.name = "WIRE: the torches' shine not handed over", .frame = 0, .bar = 1, .wire = [] { handed.torches[1] = nullptr; }},
+      {.name = "WIRE: the torches' two parts exchanged", .frame = 0, .bar = 4, .wire = [] { std::swap(handed.torches[0], handed.torches[1]); }},
       {.name = "WIRE: the bounce's window where its texel is the pixel", .frame = 0, .bar = 1, .wire = [] { handed.bounce.shown.direct = false; }},
       {.name = "WIRE: the bounce without its camera", .frame = 3, .bar = 1, .wire = [] { handed.bounce.camera = nullptr; }},
       {.name = "WIRE: Directional's views not taken along", .frame = 3, .bar = 1, .wire = [] { handed.bounce.shown.sh = {}; }},
