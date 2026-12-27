@@ -58,7 +58,7 @@
 //     of the two at both places. Off (12-23): the same, for the samples' patches lie on the planes. With it on, the scene's farther part is
 //     dark: its own plane lights nothing of itself, the nearer part faces away from it.
 // 15. (12-23, R-2898) The rays' bounce at Full with NRD on: after three frames of independent noise the frame shows this frame's
-//     trace bit for bit, with a history share of 0.95 asked for (NRD-Sample Composition.cs.hlsl:74: one load of the denoised light).
+//     trace bit for bit, with a history of 25 frames asked for (NRD-Sample Composition.cs.hlsl:74: one load of the denoised light).
 //     Without NRD, and at Half, the resolve's average over frames stays: most texels differ from the trace. The rays gone for a frame behind
 //     such a bounce: the screen-space trace bit for bit and none of its blocks left to the history, with that share and Checkerboard asked
 //     for; the rays back, and the paths' sky beginning in their bounce (held): that bounce alone. (12-26, R-3362) The sky's cube the module
@@ -73,8 +73,9 @@
 //     scale) at the trace's scale, the frame's number, a restart at the first frame, after a gap and at the cut alone, and the view's metres
 //     (a unit 2 m); the motion of the game's own draws reaches it; the draws find their stages as the game left them; a later sun draw of
 //     another view leaves NRD's object, its history and the frame's trace; after a camera cut Multi-Bounce has the cut frame's light in the
-//     next frame's prepared light; refused, the built-in passes light the picture. Only with NRD's library (run.ps1 -Nrd), as Attila 64's
-//     release build has it: every other bar runs so then too.
+//     next frame's prepared light; behind two frames without a trace it has none of the light before them, and that frame's in the next;
+//     refused, the built-in passes light the picture. Only with NRD's library (run.ps1 -Nrd), as Attila 64's release build has it: every
+//     other bar runs so then too.
 // 19. (12-25, R-2900; written before its data) Plants light from both sides, through OnSunDraw on bar 14's surfaces with eight columns of
 //     stencil values (1, 0x11, 0x51, 0x21, 0x31, 0x41, 3, 0x81), the game's image with one sample and with four: every level of the
 //     planes has the geometry's depths, with the sign under 0x11 and 0x51 alone; with Back-Face Rejection on, at least 4 of 10 texels
@@ -2044,7 +2045,8 @@ void Plants() {
 std::vector<Half4> rays_bounce;  // what the made-up rays give (Finished)
 bool rays_miss = false;
 bool rays_held = false;  // the paths' sky begins in their bounce: this frame shows the last one's
-bool host_forgets = false;  // what the module says of its history (SunDraw::forgets_rays)
+bool host_forgets = false;  // what the module says of its history (SunDraw::forgets_rays, history_frames)
+float host_frames = 0.f;
 ID3D11ShaderResourceView* host_sky = nullptr;  // and the sky's cube it hands on (SunDraw::sky)
 void Finished() {
   auto& runtime = module::runtime;
@@ -2054,6 +2056,7 @@ void Finished() {
                                     const twattila::torch_pair::SunDraw& draw) {
     host_forgets = draw.forgets_rays;
     host_sky = draw.sky;
+    host_frames = draw.history_frames;
     if (rays_miss) return false;
     D3D11_TEXTURE2D_DESC desc;
     traced->GetDesc(&desc);
@@ -2079,6 +2082,7 @@ void Finished() {
     UINT scale;
     bool finished;
   };
+  runtime.history_share = 25.f / 26.f;
   for (const Route& route : {Route{"NRD, Full", true, 1, true}, Route{"no denoiser, Full", false, 1, false}, Route{"NRD, Half", true, 2, false}}) {
     const Scene scene = MakeScene({.width = 1024, .height = 768, .scale = route.scale});
     const std::vector<float> camera = ProjectingCamera(scene);
@@ -2109,6 +2113,7 @@ void Finished() {
     Bar(15, objects.traced_rays && (route.finished ? apart == 0 : apart * 2 > shown.size()),
         Text("%s: %zu of %zu texels off the rays' bounce after three frames (%s)", route.name, apart, shown.size(), route.finished ? "none wanted" : "averaged: most wanted"));
     Bar(15, host_forgets == route.nrd, Text("%s: the module says its history %s the rays' bounce", route.name, host_forgets ? "forgets" : "keeps"));
+    Bar(15, std::abs(host_frames - 25.f) < 0.01f, Text("%s: and that it holds %.2f frames (25)", route.name, host_frames));
     if (!route.nrd) continue;
     // The rays miss the next frame and come back in the one after: the screen-space trace in their place has nothing of their bounce in it,
     // and theirs then nothing of the stand-in's. Then the paths' sky begins in their bounce: nothing of the one without it.
@@ -2145,6 +2150,7 @@ void Finished() {
   }
   module::ray_traced_trace.store(nullptr);
   bridge.nrd_bounce = false;
+  runtime.history_share = module::HISTORY_SHARE;
   runtime.settings.history = 0.f;
 }
 
@@ -2528,6 +2534,7 @@ void Nrd() {
   };
   const std::array<UINT, 2> grid = {(scene.view_width + 1) / 2, (scene.view_height + 1) / 2};
   bool told_right = true;
+  bool gap = false;  // frames without a trace before this one
   const auto frame = [&](int form, bool cut, const std::function<void(size_t)>& between = {}) {
     next_frame();
     const size_t told_before = told_nrd.count;
@@ -2537,7 +2544,7 @@ void Nrd() {
     const nrd::CommonSettings& told = told_nrd.common;
     const bool restart = told.accumulationMode == nrd::AccumulationMode::CLEAR_AND_RESTART;
     const float metres = told_nrd.denoiser.hitDistanceParameters.A / 3.f;
-    const bool right = told_nrd.count == told_before + 1 && told.frameIndex == static_cast<uint32_t>(told_cameras.now.frame) && restart == (cut || frames == 1)
+    const bool right = told_nrd.count == told_before + 1 && told.frameIndex == static_cast<uint32_t>(told_cameras.now.frame) && restart == (cut || gap || frames == 1)
                        && told.rectSize[0] == grid[0] && told.rectSize[1] == grid[1] && told.resourceSize[0] == grid[0] && told.resourceSize[1] == grid[1]
                        && !told.isMotionVectorInWorldSpace && std::abs((metres / runtime.settings.units_per_metre) - 1.f) < 1e-5f;
     if (!right && told_right) {
@@ -2635,6 +2642,18 @@ void Nrd() {
   size_t brighter = 0;
   for (size_t index = 0; index < without.size(); ++index) brighter += without[index] != after_cut[index] ? 1 : 0;
   Bar(18, brighter * 100 > size_t{grid[0]} * grid[1], Text("after a camera cut Multi-Bounce changes %zu of the view's %u prepared texels (over 1 %%)", brighter, grid[0] * grid[1]));
+  // Two frames that traced nothing (a loading screen), the frame behind them and the next one.
+  runtime.frame += 2;
+  told_cameras.now.frame += 2;
+  std::array<size_t, 2> changed = {};
+  for (size_t index = 0; index < changed.size(); ++index) {
+    gap = (index == 0);
+    frame(module::FORM_PER_DRAW, false);
+    const auto prepared = Read<uint32_t>(objects.prepared_light.texture.Get());
+    for (size_t texel = 0; texel < without.size(); ++texel) changed[index] += without[texel] != prepared[texel] ? 1 : 0;
+  }
+  Bar(18, changed[0] == 0 && changed[1] * 100 > size_t{grid[0]} * grid[1],
+      Text("behind two frames without a trace Multi-Bounce changes %zu of the view's prepared texels (0), in the next one %zu (over 1 %%)", changed[0], changed[1]));
   Bar(18, told_right, "NRD ran in every frame and was told its view's grid, number, restarts, motion and metres");
   objects.nrd_refused = objects.nrd_view;
   const auto built_in = frame(module::FORM_PER_DRAW, false);

@@ -155,28 +155,28 @@ $faults = @(
   # view's edge, its size; Multi-Bounce after a resolved bounce; a unit's mark as the ground's; marks under paths; a history through a cut.
   @('M91', 24, 'light_bounce_history.hlsli', '+ 0.5f + motion + float2(', '+ 0.5f + motion * float2(-1.f, 1.f) + float2(', 'light_bounce_resolve_motion', 'W2'),
   @('M92', 24, 'light_bounce_history.hlsli', '+ 0.5f + motion + float2(', '+ 0.5f + motion * float2(1.f, -1.f) + float2(', 'light_bounce_resolve_motion', 'W2'),
-  @('M93', 24, 'light_bounce_history.hlsli', 'saturate(share / max(0.05f, facing))', 'saturate(share)', 'light_bounce_resolve_motion', 'W5'),
-  @('M94', 24, 'light_bounce_history.hlsli', 'abs(last_distance - previous.z) <= tolerance', 'abs(last_distance - previous.z) <= 0.11f * previous.z', 'light_bounce_resolve_motion', 'W7'),
-  @('M95', 24, 'light_bounce_history.hlsli', 'max(length(turned - previous.xy), length(turned - place))', 'length(turned - previous.xy)', 'light_bounce_resolve_motion', 'W7b'),
-  @('M96', 24, 'light_bounce_history.hlsli', '&& uint(last_surface.w * 3.f + 0.5f) == material', '', 'light_bounce_resolve_motion', 'W3'),
-  @('M97', 24, 'light_bounce_history.hlsli', 'float4(sum / taps.sum, taps.sum)', 'float4(sum, taps.sum)', 'light_bounce_resolve_motion', 'W3m'),
-  @('M98', 24, 'light_bounce_resolve.hlsli', 'BounceTapsAt(texel * (int)LB.scale,', 'BounceTapsAt(texel,', 'light_bounce_resolve_motion', 'W2'),
+  @('M93', 24, 'light_bounce_history.hlsli', 'saturate(share / max(0.05f, facing))', 'saturate(share)', 'light_bounce_fast_motion', 'W5'),
+  @('M94', 24, 'light_bounce_history.hlsli', 'abs(last_distance - previous.z) <= tolerance', 'abs(last_distance - previous.z) <= 0.11f * previous.z', 'light_bounce_fast_motion', 'W7'),
+  @('M95', 24, 'light_bounce_history.hlsli', 'max(length(turned - previous.xy), length(turned - place))', 'length(turned - previous.xy)', 'light_bounce_fast_motion', 'W7b'),
+  @('M96', 24, 'light_bounce_history.hlsli', '&& uint(last_surface.w * 3.f + 0.5f) == material', '', 'light_bounce_fast_motion', 'W7'),
+  @('M97', 24, 'light_bounce_history.hlsli', 'float4(sum / taps.sum, taps.sum)', 'float4(sum, taps.sum)', 'light_bounce_trace_screen_reach', 'W15'),
+  @('M98', 24, 'light_bounce_short_history.hlsli', 'BounceTapsAt(texel * (int)LB.scale,', 'BounceTapsAt(texel,', 'light_bounce_resolve_motion', 'W2'),
   @('M99', 24, 'light_bounce_history.hlsli', ' + float2(LB.jitter_change_x, LB.jitter_change_y)', '', 'light_bounce_resolve_motion', 'W2'),
   @('M100', 24, $bounce, 'last_surfaces = objects.history_surfaces[objects.history_index].srv.Get();', 'last_surfaces = objects.history_surfaces[objects.history_index ^ 1].srv.Get();', '', 'W4'),
-  @('M101', 24, 'light_bounce_resolve.hlsli', 'o4 = BouncePackedSurface(', 'if (LB.history > 0.f) o4 = BouncePackedSurface(', 'light_bounce_resolve_motion', 'W6'),
-  @('M102', 24, 'light_bounce_resolve.hlsli', 't_history_frames.Load(int3(taps.base + int2(index & 1u, index >> 1), 0))', 't_history_frames.Load(int3(int2(floor(BouncePrevious(geometry.position).xy / LB.scale)), 0))', 'light_bounce_resolve_motion', 'W4'),
+  @('M101', 24, 'light_bounce_resolve.hlsli', 'o4 = BouncePackedSurface(', 'o4 = (LB.history > 0.f) * BouncePackedSurface(', 'light_bounce_resolve_motion', 'W6'),
+  @('M102', 24, 'light_bounce_fast.hlsli', 'last_frames += t_fast.Load(tap).a * weight;', 'last_frames += t_fast.Load(int3(int2(floor(BouncePrevious(geometry.position).xy / LB.scale)), 0)).a * weight;', 'light_bounce_fast_motion', 'W4'),
   @('M103', 24, $bounce, '      own_motion = own_motion_now(native, camera.Get());', "      static frame_history::OwnMotion kept;`n      own_motion = own_motion_now(native, camera.Get());`n      std::swap(kept.views, own_motion.views);", '', 'W2'),
   @('M104', 24, $bounce, 'own_motion.views[2].Get(), inputs[internal::FRAMES_VIEW]};', 'own_motion.views[2].Get(), nullptr};', '', 'W3'),
   @('M105', 24, 'light_bounce_resolve.hlsli', 'BounceMaterial(texel * (int)LB.scale)', 'BounceMaterial(texel)', 'light_bounce_resolve_motion', 'W6'),
   @('M106', 24, $bounce, 'internal::OWN_MOTION_BUILT && sliders.strength > 0.f && (keeps_history || sliders.multi_bounce > 0.f)', 'false', '', 'W11'),
-  @('M107', 24, 'light_bounce_history.hlsli', ' && all(float2(texel.xy) < last_texels)', '', 'light_bounce_resolve_motion', 'W12'),
+  @('M107', 24, 'light_bounce_history.hlsli', ' && all(float2(texel.xy) < last_texels)', '', 'light_bounce_fast_motion', 'W12'),
   @('M108', 24, 'light_bounce_history.hlsli', 'if (any(last_viewport != viewport)) place *=', 'if (false) place *=', 'light_bounce_resolve_motion', 'W12'),
   @('M109', 24, $bounce, 'if (objects.resolved_bounce && !nrd) {', 'if (false) {', '', 'W13'),
   @('M110', 24, 'light_bounce.hlsli', 'return (uint)MaterialId(bounce_stencil.Load(int3(pixel, 0)).g);', 'return (uint)MaterialId(bounce_stencil.Load(int3(pixel, 0)).g) % 3u;', 'light_bounce_resolve_motion', 'W6'),
   @('M111', 24, $bounce, '      material_id::SetMarks(material_id::MARKS_HISTORY, false);', '', '', 'W11'),
   @('M112', 24, $bounce, "      runtime.settings.history = 0.f;`n      runtime.settings.checkerboard = 0.f;`n      runtime.settings.bounces = 0.f;`n    }`n    // The ray tracing", "      runtime.settings.checkerboard = 0.f;`n      runtime.settings.bounces = 0.f;`n    }`n    // The ray tracing", '', 'W14'),
   # The texel's own normal in the place of NVIDIA's mean of four.
-  @('M171', 24, 'light_bounce_resolve.hlsli', 'geometry.normal, BOUNCE_MEAN_NORMAL(RESOLVE_NORMAL, texel));', 'geometry.normal, geometry.normal);', 'light_bounce_resolve_motion', 'W3n'),
+  @('M171', 24, 'light_bounce_short_history.hlsli', 'BOUNCE_MEAN_NORMAL(SHORT_HISTORY_NORMAL, texel));', 'geometry.normal);', 'light_bounce_resolve_motion', 'W3n'),
   # The one march's host (bar 25, moving.hpp): the kept light not moved, without the jitter's change, without his motion where no history is
   # asked for; no march behind the sun draw after a cut, Checkerboard left on there; shared with NRD, not shared for the rays' hook alone;
   # a missing march never refused; under Ray Reconstruction the open share raw at Half, smoothed at Full.
@@ -191,12 +191,38 @@ $faults = @(
   @('M121', 25, $bounce, 'const bool raw = (objects->bounce_scale == 1u && dlaa_bridge::bridge.reconstructing);', 'const bool raw = dlaa_bridge::bridge.reconstructing;', '', 'T11'),
   @('M122', 25, $bounce, '((objects->bounce_scale == 1u && (raw || options.denoise)) ? objects->open_share_direct : objects->open_share).Get()', 'objects->open_share.Get()', '', 'T11'),
   # The march's own bindings: no stencil for the history's material; the jitter's change the wrong way round; the surfaces and the counts of the
-  # wrong frame; the open share not from the denoised texels; its Strength not told; no resolve where no history is asked for; a plant's
+  # last frame; the open share not from the denoised texels; its Strength not told; no resolve where no history is asked for; a plant's
   # body solid while Back-Face Rejection is off.
   @('M123', 25, $bounce, 'inputs[OWN_MOTION_SLOT + 4 - VIEWS_SLOT] = stencil;', 'inputs[OWN_MOTION_SLOT + 4 - VIEWS_SLOT] = nullptr;', '', 'W3o'),
   @('M124', 25, $bounce, 'settings->jitter_change_x = own_motion.jitter_change[0] * 0.5f * view.Width;', 'settings->jitter_change_x = own_motion.jitter_change[0] * -0.5f * view.Width;', '', 'T4'),
   @('M125', 25, $bounce, 'inputs[OWN_MOTION_SLOT - VIEWS_SLOT] = objects->history_surfaces[last_index].srv.Get();', 'inputs[OWN_MOTION_SLOT - VIEWS_SLOT] = objects->history_surfaces[last_index ^ 1].srv.Get();', '', 'W4o'),
-  @('M126', 25, $bounce, 'inputs[FRAMES_VIEW] = objects->history_frames[last_index].srv.Get();', 'inputs[FRAMES_VIEW] = objects->history_frames[last_index ^ 1].srv.Get();', '', 'W4o'),
+  @('M126', 25, $bounce, 'inputs[FRAMES_VIEW] = objects->fast_now.srv.Get();', 'inputs[FRAMES_VIEW] = objects->fast_kept.srv.Get();', '', 'W4o'),
+  # The short history: the resolve given the last frame's; its first of two marches leaves it for the second; the history's length by a number of
+  # frames and not by the time; the rays told another length.
+  @('M155', 24, $bounce, 'inputs[internal::FRAMES_VIEW] = objects.fast_now.srv.Get();', 'inputs[internal::FRAMES_VIEW] = objects.fast_kept.srv.Get();', '', 'W4'),
+  @('M156', 25, $bounce, 'const bool leaves_fast = options.last || !(settings->history > 0.f);', 'const bool leaves_fast = true;', '', 'T5c'),
+  @('M157', 24, $bounce, '.history = (keeps_history ? internal::runtime.history_share : 0.f),', '.history = (keeps_history ? internal::HISTORY_SHARE : 0.f),', '', 'W17'),
+  @('M158', 15, $bounce, '.history_frames = runtime.history_share / (1.f - runtime.history_share),', '.history_frames = 19.f,'),
+  @('M159', 24, 'light_bounce_fast.hlsli', 'const bool found = last_frames > 0.f;', 'const bool found = placed;', 'light_bounce_fast_motion', 'W14', 'W14 c'),
+  # The two histories' light where not all twelve texels were his: its weights not made whole. Where they were: read by four, up to the edge of this
+  # frame's view. The count of the ground that was seen flatter: not shorter; by this frame's turn, by this frame's lens.
+  @('M161', 24, 'light_bounce_short_history.hlsli', 'whole = taps.sum;', 'whole = 1.f;', 'light_bounce_resolve_motion', 'W3m'),
+  @('M162', 24, 'light_bounce_short_history.hlsli', 'if (taps.whole) {', 'if (taps.whole && taps.sum < 0.f) {', 'light_bounce_resolve_motion', 'W2'),
+  @('M163', 24, 'light_bounce_short_history.hlsli', 'clamp(taps.base + int2(at) - 1, 0, taps.last_texel)', 'clamp(taps.base + int2(at) - 1, 0, int2(ceil(BounceViewportSize() / LB.scale)) - 1)', 'light_bounce_resolve_motion', 'W12'),
+  @('M164', 24, 'light_bounce_fast.hlsli', "  quality *= lerp(0.1f, 1.f, saturate(stretched * stretched * stretched * stretched));`n", '', 'light_bounce_fast_motion', 'W5', 'W5s'),
+  @('M165', 24, 'light_bounce.hlsli', 'mul(float4(position.xyz / position.w, 0.f), previous_inv_view)', 'mul(float4(position.xyz / position.w, 0.f), inv_view)', 'light_bounce_fast_motion', 'W5', 'W5s'),
+  @('M166', 24, 'light_bounce.hlsli', '0.5f, 1.f), previous_inv_projection)', '0.5f, 1.f), inv_projection)', 'light_bounce_fast_motion', 'W5', 'W5s'),
+  # The short history's memory: never given back; given back while frames keep one.
+  @('M188', 24, $bounce, '> internal::SHORT_HISTORY_FRAMES)', '> UINT64_MAX - 1u)', '', 'W19'),
+  @('M189', 24, $bounce, "  objects->fast_frame = runtime.frame;`n", '', '', 'W19'),
+  # Seen from the last camera at this frame's size; frames without a trace between, whose history goes on.
+  @('M167', 24, 'light_bounce.hlsli', '(place + g_vpos_texel_offset) / BounceLastViewportSize()', '(place + g_vpos_texel_offset) / g_viewport_dimensions.xy', 'light_bounce_fast_motion', 'W12'),
+  @('M168', 24, $bounce, 'const bool gap = objects.traced_frame', 'const bool gap = false && objects.traced_frame', '', 'W14', 'W14 d'),
+  # NRD's Multi-Bounce through the same frames: the light before them; none left for the next frame.
+  @('M169', 18, $bounce, 'const bool gap = objects.traced_frame', 'const bool gap = !nrd && objects.traced_frame'),
+  @('M170', 18, $bounce, ' || gap || camera_cut::frame_cut.load(', ' || camera_cut::frame_cut.load('),
+  # The game's t67 and t68 not given back behind the Denoiser's pass.
+  @('M160', 24, $bounce, 'native->PSSetShaderResources(internal::FAST_SH_VIEWS_SLOT, internal::FAST_SH_VIEW_COUNT, game_fast_sh_views.data());', 'if (!internal::DenoiserSmooths()) native->PSSetShaderResources(internal::FAST_SH_VIEWS_SLOT, internal::FAST_SH_VIEW_COUNT, game_fast_sh_views.data());', '', 'W9'),
   @('M127', 25, $bounce, '(options.denoise ? objects->denoised_open : objects->history_open[index])', 'objects->history_open[index]', '', 'T11'),
   @('M128', 25, $bounce, '  settings.open_strength = rows.strength;', '  settings.open_strength = 0.f;', '', 'T11'),
   @('M129', 25, $bounce, 'passes.Draw("light_bounce_resolve_open",', 'if (objects->bounce_scale != 1u || !dlaa_bridge::bridge.reconstructing) passes.Draw("light_bounce_resolve_open",', '', 'T11'),
@@ -221,7 +247,7 @@ $faults = @(
   @('M141', 25, $bounce, '.radius = (beside_bounce ? settings.radius : (rows.radius * runtime.sliders.units_per_metre)),', '.radius = rows.radius * runtime.sliders.units_per_metre,', '', 'T8m'),
   @('M142', 18, $bounce, 'auto& objects = (mask ? runtime.mask : runtime.objects);', 'auto& objects = runtime.objects;', '', 'T8n'),
   @('M143', 25, $bounce, ': frame_history::RenderSize(light_desc.Width, light_desc.Height));', ': std::array<UINT, 2>{light_desc.Width, light_desc.Height});', '', 'T17'),
-  @('M144', 25, 'light_bounce_resolve.hlsli', '(count >= 5.f) ? max(1.1f * sqrt(', '(count >= 99.f) ? max(1.1f * sqrt(', 'light_bounce_resolve_open', 'T18'),
+  @('M144', 25, 'light_bounce_resolve.hlsli', '(open_sums.z >= 5.f) ? max(1.1f * sqrt(', '(open_sums.z >= 99.f) ? max(1.1f * sqrt(', 'light_bounce_resolve_open', 'T18'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
