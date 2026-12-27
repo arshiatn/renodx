@@ -2045,8 +2045,9 @@ struct Runtime {
   uint32_t environment_side = 0;          // the last copy's side, and whether it is an HDR picture
   bool environment_hdr = false;
   std::array<uint32_t, 2> sky_cube_refused = {UINT32_MAX, 0};  // the last cube not taken for Sky Light, its side and format, as logged
-  uint64_t fog_sky_frame = UINT64_MAX;    // the frame the fog's cube was copied in (OnFogDraw), `fog_sky_size` a side
+  uint64_t fog_sky_frame = UINT64_MAX;    // the frame the fog's cube was copied in (CopyFogCube), `fog_sky_size` a side
   uint32_t fog_sky_size = 0;
+  uint64_t fog_sky_drawn_frame = UINT64_MAX;  // the last frame whose fog draw read a cube, kept as objects.fog_sky_faces (OnFogDraw)
   bool fog_sky_logged = false;
   SkyCover sky_cover;
   bool sky_cover_logged = false;
@@ -7741,9 +7742,29 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   return Trace(native, depth, camera);
 }
 
+// The cube the game's fog reads, the bare sky, from the view its last draw left (OnFogDraw) into slices 6 to 11 of the helper's, `side` a side,
+// as it stands now. Under the lock, once the sky's copy has its shader, with the game's compute state kept and the helper's reads waited for
+// (BeforeSharedWrites).
+inline void CopyFogCube(ID3D11DeviceContext* native, uint32_t side) {
+  const auto& objects = runtime.objects;
+  if (objects.fog_sky_side != 0 && (objects.fog_sky_side < side || objects.fog_sky_side % side == 0)) {
+    const std::array<uint32_t, 4> constants = {side, objects.fog_sky_side, 6, 1};
+    Dispatch(native, objects.environment_copy_shader.Get(), {objects.fog_sky_faces.Get()}, {dlaa_bridge::bridge.rt_environment.uav.Get()}, constants.data(),
+             sizeof(constants), (side + 7) / 8, (side + 7) / 8);
+    runtime.fog_sky_frame = runtime.frame;
+    runtime.fog_sky_size = side;
+    ++runtime.environment_count;
+  } else if (!std::exchange(runtime.fog_sky_logged, true)) {
+    renodx::utils::log::w(std::format("[Total War] Fog on Reflected and Bounced Light: off, the fog's cube of {} does not divide into {}.", objects.fog_sky_side, side));
+  }
+}
+
 // The sky cube the game's sun draw and its reflection pass read (`environment`): its six faces into the helper's, once a frame in every
 // frame, as the game does not tell when it writes it. For NVIDIA's Sky Light at the sun's draw, before the paths that need it, else for the
-// whole reflections at their pass. Its side; 0: it could not be copied.
+// whole reflections at their pass. The cube the fog reads with it, while the fog is drawn: what stands past the clouds in the one is the
+// other (rt_battle_fog.hlsli BATTLE_SKY_OF), so both are of one moment, as NVIDIA's one source is [NV: RTXPT 1.9.0 Sample.cpp:2120,
+// EnvMapBaker.cpp:478-508]. The fog's own colour and density stay the last fog draw's (OnFogDraw): the one frame of a new weather still has
+// the old one's fog in it. The sky's side; 0: it could not be copied.
 inline uint32_t CopySkyCube(ID3D11DeviceContext* native, ID3D11ShaderResourceView* environment) {
   auto& bridge = dlaa_bridge::bridge;
   if (bridge.rt_environment.frame == runtime.frame) return runtime.environment_side;
@@ -7795,7 +7816,11 @@ inline uint32_t CopySkyCube(ID3D11DeviceContext* native, ID3D11ShaderResourceVie
   dlaa_bridge::BeforeSharedWrites(native);
   Dispatch(native, objects.environment_copy_shader.Get(), {objects.environment_faces.Get(), covered ? cover.seen.Get() : nullptr},
            {bridge.rt_environment.uav.Get()}, constants.data(), sizeof(constants), (side + 7) / 8, (side + 7) / 8);
-  if (seen_kind == 0 && runtime.settings.reflection_fog && objects.fog_sky_side > 1 && runtime.fog_sky_frame + 1 >= runtime.frame) {
+  const bool fog_drawn = runtime.settings.reflection_fog && runtime.fog_sky_drawn_frame + 1 >= runtime.frame;
+  if (fog_drawn && bridge.options.fog_sky && objects.fog_sky_faces) {
+    CopyFogCube(native, side);
+  }
+  if (seen_kind == 0 && fog_drawn && objects.fog_sky_side > 1) {
     const auto now = std::chrono::steady_clock::now();
     if (runtime.sky_cover_missing == std::chrono::steady_clock::time_point{}) {
       runtime.sky_cover_missing = now;
@@ -7958,16 +7983,12 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   const bool shine = runtime.settings.reflections_unified && runtime.unified_ask_frame == runtime.frame && bridge.reconstructing
                      && runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture
                      && host.lobe_roughness_guide && host.guides_written();
-  // The haze on every path (dlaa_helper/rt_path.hlsli FogBetween), whoever denoises it, with the reflections off too: numbers and cube of the
-  // last frame's fog draw, for the game draws its fog after this. That draw came after the reflections' request, so the count rises and the
-  // helper copies the fog's cube; beside the shine or NVIDIA's Sky Light, whose cube comes in the same texture, only at that one's side: asked
-  // behind this frame's copy above.
+  // The haze on every path (dlaa_helper/rt_path.hlsli FogBetween), whoever denoises it, with the reflections off too: the numbers of the last
+  // frame's fog draw, for the game draws its fog after this, and the fog's cube as it was copied last: with NVIDIA's Sky Light just above. Beside
+  // the shine or that sky, whose cube comes in the same texture, only at that one's side.
   const bool sky_sent = shine || sky_picture;
   const bool haze = runtime.settings.reflection_fog && runtime.fog_sky_size != 0 && (!sky_sent || runtime.fog_sky_size == runtime.environment_side)
-                    && runtime.fog_sky_frame + 1 >= runtime.frame;
-  if (haze) {
-    ++runtime.environment_count;
-  }
+                    && runtime.fog_sky_frame + 1 >= runtime.frame && runtime.fog_sky_drawn_frame + 1 >= runtime.frame;
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = runtime.traced_size[0],
@@ -8581,9 +8602,10 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  // Only over the scene's light before its fog (this pass's buffer, or the Light Bounce's prepared light): last
                  // frame's picture has its fog in it.
                  | ((runtime.settings.reflection_fog && (light_copied || runtime.bounced_frame == runtime.frame)
-                     // Attila's numbers and cube are the last frame's fog draw's. Without one, or from a scene with a cube of another side: none.
+                     // Attila's numbers are the last frame's fog draw's, its cube came with the sky's. Without that draw, or at another side: none.
                      && (internal::host.fog_numbers.empty()
-                         || (whole && runtime.fog_sky_frame + 1 >= runtime.frame && runtime.fog_sky_size == environment_side)))
+                         || (whole && runtime.fog_sky_drawn_frame + 1 >= runtime.frame && runtime.fog_sky_frame + 1 >= runtime.frame
+                             && runtime.fog_sky_size == environment_side)))
                         ? dlaa_bridge::RT_REFLECTIONS_FOG
                         : 0u),
         .reflection_flags = (runtime.settings.reflection_graze ? dlaa_bridge::RT_REFLECTION_GRAZE : 0u)
