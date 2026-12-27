@@ -76,9 +76,7 @@ RTXDI_DIReservoir DiInitialSample(uint2 pixel, RAB_Surface surface, inout RTXDI_
       RTXDI_LightBufferParameters sky_alone = (RTXDI_LightBufferParameters)0;
       sky_alone.environmentLightParams.lightPresent = 1u;
       sky_alone.environmentLightParams.lightIndex = SKY_LIGHT;
-      RAB_Surface toward_sky = surface;
-      toward_sky.origin = surface.sky_origin;  // RTXDI's ray leaves from RAB_GetSurfaceWorldPos
-      const RTXDI_DIReservoir sky_pick = RTXDI_SampleBrdf(rng, toward_sky, parameters.numBrdfSamples, parameters.brdfCutoff, parameters.brdfRayMinT, mis_data,
+      const RTXDI_DIReservoir sky_pick = RTXDI_SampleBrdf(rng, surface, parameters.numBrdfSamples, parameters.brdfCutoff, parameters.brdfRayMinT, mis_data,
                                                           tile_rng, sky_alone, candidate);
       RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf);
     }

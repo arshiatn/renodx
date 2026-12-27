@@ -14,6 +14,8 @@
 #if defined(PROBE_GRADIENT)
 #define TW_POINT_LIGHT_PARTS
 #define DI_GRADIENT
+#elif defined(PROBE_SKY)
+#define TW_POINT_LIGHT_PARTS
 #endif
 #if defined(PROBE_TORCH)
 #include "../../src/games/twattila/dlaa_helper/rt_path.hlsli"
@@ -219,7 +221,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(PROBE_SKY)
 // Every STEP-th pixel's light with the sky in the memory, summed by block of BLOCK_FRAMES measured frames (each EVERY-th from FIRST_FRAME), two
 // values a pixel: (di_sky's sum, its squares', the sum of the torches' light and K times the whole sun's, its squares'), (FIRST_FRAME alone: the
-// exact sky, SKY_POINTS squared cosine rays from where the paths' first rays start, never from the memory's own start; the exact rest, DISK_POINTS squared points of the disk and a ray to every torch).
+// exact sky, SKY_POINTS squared cosine rays from where the paths' first rays start, never from the memory's own start, on a sheet as many from
+// behind; the exact rest, DISK_POINTS squared points of the disk and a ray to every torch, on a sheet by sheet_truth.hlsli; the share that cloth lets
+// through).
+#include "./sheet_truth.hlsli"
 RWTexture2D<float2> sun_share : register(u128);
 static const uint DISK_POINTS = 16u;
 [numthreads(8, 8, 1)]
@@ -234,20 +239,31 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float whole_sun = in_memory ? RAB_GetLightSampleTargetPdfForSurface(RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SUN_LIGHT, false), surface, 0.5f), surface) : 0.f;
   const float sky = Luminance(di_sky[pixel].rgb);
   const float rest = Luminance(di_light[0][pixel].rgb + di_light[1][pixel].rgb) + whole_sun * sun_share[pixel].x;
-  float2 exact = 0.f;
+  float3 exact = 0.f;
   if (frame == FIRST_FRAME && position.w > 0.f) {
+    exact.z = THIN_TRANSMITTANCE;
     // Without a memory too the G-buffer's, as the paths' guide has it.
     const uint drawn = light_surface[pixel].x;
     const float3 drawn_normal = float3(drawn & 0xFFu, (drawn >> 8u) & 0xFFu, (drawn >> 16u) & 0xFFu) * (2.f / 255.f) - 1.f;
     const bool is_drawn = (drawn & 0xFFFFFFu) != 0u && dot(drawn_normal, drawn_normal) > 9.99895e-7f;
     const float3 normal = in_memory ? surface.normal : (is_drawn ? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position));
     const float3 start = BounceOrigin(StartPlace(position), normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);
+    // On a sheet both sides of the normal, each with its share and from its own side, a paths' step off.
+    const float through = LightSurfaceThrough(light_surface[pixel]);
+    const float step_off = PlacesFromEye() ? QuarterPixel(position.xyz) : SurfaceOffset(position.w);
     [loop]
-    for (uint ray = 0u; ray < SKY_POINTS * SKY_POINTS; ++ray) {
-      const float2 jitter = float2(Random(uint4(pixel, ray, 79u)), Random(uint4(pixel, ray, 80u)));
-      const float2 place = (float2(ray % SKY_POINTS, ray / SKY_POINTS) + jitter) / SKY_POINTS;
-      const float3 direction = CosineDirection(normal, place.x, place.y);
-      if (FirstSkyOpen(start, direction, sky_range) && !SURFACE_OCCLUDED(start, direction, sky_range)) exact.x += Luminance(SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(normal));
+    for (uint ray = 0u; ray < 2u * SKY_POINTS * SKY_POINTS; ++ray) {
+      const uint point_index = ray / 2u;
+      const bool back = (ray & 1u) != 0u;
+      if (back && through == 0.f) continue;
+      const float2 jitter = float2(Random(uint4(pixel, point_index, 79u)), Random(uint4(pixel, point_index, 80u)));
+      const float2 place = (float2(point_index % SKY_POINTS, point_index / SKY_POINTS) + jitter) / SKY_POINTS;
+      const float3 facing = back ? -normal : normal;
+      const float3 from = (through > 0.f) ? position.xyz + facing * step_off : start;
+      const float3 direction = CosineDirection(facing, place.x, place.y);
+      if (FirstSkyOpen(from, direction, sky_range) && !SURFACE_OCCLUDED(from, direction, sky_range)) {
+        exact.x += (back ? through : 1.f - through) * Luminance(SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(facing));
+      }
     }
     exact.x /= SKY_POINTS * SKY_POINTS;
     const SunPixel seen_from = SunPixelAt(int2(pixel), position, false);
@@ -263,13 +279,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop]
     for (uint torch = 0u; in_memory && torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
-      const float arriving = Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz));
-      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact.y += arriving;
+      bool behind;
+      const float arriving = Luminance(SheetLight(surface.texel, surface.position, lit, lit.place.xyz, behind));
+      const float3 torch_start = behind ? surface.position - surface.normal * SurfaceOffset(surface.depth) : surface.origin;
+      if (arriving > 0.f && DiVisible(torch_start, lit.place.xyz)) exact.y += arriving;
     }
   }
   const uint at = 2u * (((frame - FIRST_FRAME) / EVERY / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x);
   probe_out[at] += float4(sky, sky * sky, rest, rest * rest);
-  probe_out[at + 1u] += float4(exact, 0.f, 0.f);
+  probe_out[at + 1u] += float4(exact, 0.f);
 }
 #else
 [numthreads(64, 1, 1)]

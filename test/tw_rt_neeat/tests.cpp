@@ -15,7 +15,8 @@
 //    firefly filter is off here, it takes light away; a row a preset says how much, at three middle greys. The noise at one
 //    frame of picks a trace.
 // 5. rt_neeat_first.hlsl over a ray traced scene with a wall, torches without a size, of 0.25 m (the game's default) and 1 m:
-//    each colour's mean, and each tile's light, against every listed torch's own rays. LightPoint.
+//    each colour's mean, and each tile's light, against every listed torch's own rays. LightPoint. The floor as cloth that light goes through too,
+//    every second torch under it (ours: the mark and the split of the game's light are our wiring).
 // Faults (each must fail the part named) in the bridge, the shaders, the host's steps, constants and maps.
 // A mean whose error is over its limit is UNJUDGED: the run then ends with 3, never in PASS.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <RTXPT root> <Donut include> <scratch folder> [parts, all: 12345]
@@ -1357,6 +1358,23 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   };
   for (const auto& [name, changes, size] : faults) {
     run(first_pass(Faulty(paths, "rt_neeat_first.hlsl", name, changes), {3, 2}), size, 128, 1, name, name);
+  }
+
+  // The floor as cloth that light goes through (material_id.hlsli LIGHT_SURFACE_SHEET), every second torch as far under it.
+  {
+    const std::vector<Torch> above = torches;
+    const std::array<std::array<float, 4>, 80> listed_above = listed_torches;
+    std::vector<std::array<uint32_t, 4>> cloth = surface;
+    for (std::array<uint32_t, 4>& texel : cloth) texel[3] |= 0x100u;
+    gpu->WriteTexture(views["light_surface"].resource, cloth.data(), 16);
+    for (uint32_t light = 1; light < 40; light += 2) torches[light].light.place[1] = listed_torches[light * 2][1] = -torches[light].light.place[1];
+    surface_name = "cloth the camera sees, ";
+    run(first_pass(own_file, {3, 2}), 0.25f, 384, 1, "3 looked at, 2 rays");
+    run(first_pass(Faulty(paths, "rt_neeat_first.hlsl", "cloths_rays_start_in_front", {{"const float3 start = DiStart(first.surface, picked);", "const float3 start = first.surface.origin;"}}), {3, 2}), 0.25f, 128, 1,
+        "cloths_rays_start_in_front", "cloths_rays_start_in_front");
+    gpu->WriteTexture(views["light_surface"].resource, surface.data(), 16);
+    torches = above;
+    listed_torches = listed_above;
   }
 
   // NEE-AT at a path's hit on a cloth. The way there is not the first surface's: UnseenLight, NeeatTorchLight, HitTorches::LightAt.

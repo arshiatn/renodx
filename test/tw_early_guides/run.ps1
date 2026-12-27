@@ -17,7 +17,7 @@ if ($Step -ne 'run') {
   $line = @([regex]::Matches([IO.File]::ReadAllText("$root\src\games\twattila\rt_core.hpp"), '(?m)^\s*\| (\(.*RT_SCENE_AO_GUIDES : 0u\))\s*$'))
   if ($line.Count -ne 1) { throw "rt_core.hpp sets RT_SCENE_AO_GUIDES on $($line.Count) lines, not one" }
   $before = '(((runtime.settings.ambient_half || (nrd && host.trace_guides != nullptr)) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)'
-  [IO.File]::WriteAllText("$OutDir\flag.inl", "uint32_t Now(bool nrd) { constexpr bool built_in_soft_sun = false; return $($line[0].Groups[1].Value); }`nuint32_t Before(bool nrd) { return $before; }`n")
+  [IO.File]::WriteAllText("$OutDir\flag.inl", "uint32_t Now(bool nrd) { constexpr bool built_in_soft_sun = false; constexpr bool torches_from_tiles = false; return $($line[0].Groups[1].Value); }`nuint32_t Before(bool nrd) { return $before; }`n")
   # The guides, and each with a fault: changed copies, their other files the add-on's own.
   $guides = @(
     @{ Name = 'rr_guides'; Folder = 'twwarhammer3'; Bits = 'lit_behind ? GUIDE_LIT_BEHIND : GUIDE_GLINT'; Behind = 'lit_behind ? GUIDE_LIT_BEHIND : 0.f'; Flags = 'uint(round(material.a * 255.f))'; Colour = 'uint(round(colour.a * 255.f))' },

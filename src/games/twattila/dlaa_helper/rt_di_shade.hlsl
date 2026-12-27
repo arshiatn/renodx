@@ -70,7 +70,7 @@ void StoreSun(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
 // The sky's light arriving at a pixel (di_sky). `kept`, `weight`: as StoreSun's; a torch or the sun kept: 0. The exact ray is the module's own
 // first one, from its start (DiSkyStart), asked in its order (rt_rtxdi_pt_bridge.hlsli: grass near the start, then the surfaces).
 void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weight) {
-  float3 start = surface.sky_origin;
+  float3 start = DiStartToward(surface, kept.direction, true);
   float3 direction = kept.direction;
   float3 arriving = 0.f;
   if (RAB_IsSurfaceValid(surface)) {
@@ -81,10 +81,16 @@ void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
     // The G-buffer's normal as the paths' guide has it, whatever the light model; the depth's only where none is drawn.
     const uint drawn = light_surface[pixel].x;
     const float3 drawn_normal = float3(drawn & 0xFFu, (drawn >> 8u) & 0xFFu, (drawn >> 16u) & 0xFFu) * (2.f / 255.f) - 1.f;
-    const float3 normal = ((drawn & 0xFFFFFFu) != 0u && dot(drawn_normal, drawn_normal) > 9.99895e-7f) ? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position);
+    float3 normal = ((drawn & 0xFFFFFFu) != 0u && dot(drawn_normal, drawn_normal) > 9.99895e-7f) ? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position);
     const float4 start_place = StartPlace(position);
-    start = DiSkyStart(position.xyz, normal, DiSkyStep(pixel, position, start_place, normal), sun[uint2(1, 0)].xyz, start_place.xyz);
+    surface.sky_origin = DiSkyStart(position.xyz, normal, DiSkyStep(pixel, position, start_place, normal), sun[uint2(1, 0)].xyz, start_place.xyz);
+    surface.position = position.xyz;
+    surface.normal = normal;
+    surface.transmittance = LightSurfaceThrough(light_surface[pixel]);
+    // From behind a sheet as often as its share, as the paths' bounce there in the same frame (rt_rtxdi_pt_bridge.hlsli RAB_GetGBufferSurface).
+    if (Random(uint4(pixel, frame, DIM_DI_INITIAL + 6u)) < surface.transmittance) normal = -normal;
     direction = CosineDirection(normal, Random(uint4(pixel, frame, DIM_DI_INITIAL + 4u)), Random(uint4(pixel, frame, DIM_DI_INITIAL + 5u)));
+    start = DiStartToward(surface, direction, true);
     arriving = SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(normal);
   }
   if (any(arriving > 0.f) && (!FirstSkyOpen(start, direction, sky_range) || SURFACE_OCCLUDED(start, direction, sky_range))) arriving = 0.f;
@@ -146,7 +152,7 @@ void main(uint3 id : SV_DispatchThreadID) {
           && RAB_GetConservativeVisibility(surface, light_sample)) {
         // Before the lobes' cut [NV: dxvk-remix integrator_direct.slangh:234, :556-559]; the sun's share (kept_weight, StoreSun) has
         // its own smoke ray.
-        weight *= TorchSmokeLeft(surface.origin, light_sample.position, uint4(id.xy, frame, DIM_SMOKE_TORCH));
+        weight *= TorchSmokeLeft(DiStart(surface, light_sample), light_sample.position, uint4(id.xy, frame, DIM_SMOKE_TORCH));
         const DiLocalLight torch = DiLightOf(light_sample.light, false);
         // With the fog between the lamp's point and here, before each lobe is cut [NV: dxvk-remix integrator_direct.slangh:234, :557-559].
         const float reaching = weight * TorchFogLeft(torch.real, light_sample.position, surface.position);
