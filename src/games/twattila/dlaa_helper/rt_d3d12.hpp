@@ -10611,6 +10611,34 @@ class RtScene12 {
         }
 #if defined(RENODX_RECORDER)
         sharc_recorded_.reset();
+        // RENODX_TW_TEST_SHARC_ORDER=<0 to 3> (tests, R-3266): RTX Remix's Low and Medium fill the cache in the paths' own pass, so that the
+        // paths read last frame's, and none in the frame that emptied it [NV: dxvk-remix a437ee8 rtx_spatially_hashed_radiance_cache.h:73-76,
+        // .cpp:124-130]. 0: the update and the resolve ahead of the paths. 1: behind them, what her one pass shows. 2: as 1, but ahead of them in
+        // the frame that emptied the cache [OURS]. 3: as 1, that frame's paths over her two surfaces past the pixel at least [NV: rtx_options.cpp
+        // :431-433, :512-513].
+        static const uint32_t sharc_order = [this] {
+          std::optional<uint32_t> order;
+          if (std::string why; !ReadWholeNumber("RENODX_TW_TEST_SHARC_ORDER", &order, &why) || order.value_or(0u) > 3u) {
+            slow_report_ += std::format("{}[TW ray tracing] sharc: RENODX_TW_TEST_SHARC_ORDER is not 0 to 3 (ignored) {}", slow_report_.empty() ? "" : "\n", why);
+            return 0u;
+          }
+          return order.value_or(0u);
+        }();
+        const bool sharc_emptied = sharc_uncleared_ != 0;
+        const bool sharc_behind = sharc_order == 1 || sharc_order == 3 || (sharc_order == 2 && !sharc_emptied);
+        if (sharc && !reflections && sharc_frame_ != frame) {
+          uint32_t bounces = constants.bounces;
+          if (sharc_order == 3 && sharc_emptied && bounces == 0) {
+            bounces = 1;
+            std::memcpy(slot.paths_data + offsetof(PathConstants, bounces), &bounces, sizeof(bounces));
+          }
+          if (const std::array<uint32_t, 3> form = {sharc_behind ? 1u : 0u, bounces, sharc_emptied ? 1u : 0u}; std::exchange(sharc_test_.form_said, form) != form) {
+            slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: order {}: the update runs {} the paths, bounces {}{}", slow_report_.empty() ? "" : "\n", frame,
+                                        sharc_order, sharc_behind ? "behind" : "ahead of", bounces, sharc_emptied ? ", its cache emptied" : "");
+          }
+        }
+#else
+        constexpr bool sharc_behind = false;
 #endif
         if (sharc && sharc_uncleared_ != 0) {
           // R-1813: a buffer just made, or filled with other numbers, is cleared to 0 before its next update: "All buffers should be initially cleared
@@ -10655,7 +10683,9 @@ class RtScene12 {
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, sharc_buffers_[1]->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, sharc_buffers_[2]->GetGPUVirtualAddress());
-          if (!reflections && sharc_frame_ != frame && !sharc_held) {
+        }
+        const auto learn_sharc = [&] {
+          if (sharc && !reflections && sharc_frame_ != frame && !sharc_held) {
 #if defined(RENODX_RECORDER)
             // The census's copy of all three buffers into a free read-back (at most SHARC_CENSUS_COPIES in flight; nullptr:
             // none free). `before` (ahead of this frame's update): in COMMON (decayed after their last list, or just made and
@@ -10779,6 +10809,9 @@ class RtScene12 {
             sharc_frame_ = frame;
             sharc_camera_ = camera;
           }
+        };
+        if (!sharc_behind) {
+          learn_sharc();
         }
 #if defined(RENODX_RECORDER)
         if (sharc_test_.tell) {
@@ -11018,6 +11051,10 @@ class RtScene12 {
           set_light_size(shared.rt_light_size);
           list->Dispatch((paths_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
           set_light_size(carried_light_size);
+          if (sharc_behind) {
+            list->ResourceBarrier(1, &uav_barrier);
+            learn_sharc();
+          }
         } else if (path_traced && ser) {
           // One ray a texel: its own build, as the compute paths'.
           ID3D12StateObject* state = ser_paths->general.Get();
@@ -30669,6 +30706,7 @@ class RtScene12 {
     std::array<SharcCensusCopy, SHARC_CENSUS_COPIES> copies;
     std::vector<uint64_t> previous_keys;
     std::optional<uint32_t> previous_frame;
+    std::array<uint32_t, 3> form_said = {UINT32_MAX, 0, 0};  // RENODX_TW_TEST_SHARC_ORDER: behind the paths, bounces, emptied
     bool tell = false;  // RENODX_TW_PLAY_SEQUENCE
   };
   SharcTest sharc_test_;
