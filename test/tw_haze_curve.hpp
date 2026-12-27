@@ -29,7 +29,7 @@ inline constexpr Fog MISTY_HIGH = {{{3.f, 3.f, 3.f, 1e30f}, {0.3f, 1.f / 12.f, 0
 
 // Nothing within 4 km; at the far plane, where the game's fog finds the sky, half of the light is left and 1.5 comes on top.
 inline constexpr Fog FAR_SKY = {{{3.f, 3.f, 3.f, 1e30f}, {0.f, 0.001f, -4.f, 0.5f}, {1.f, 0.f, 1.f, FOG_MARK}}};
-inline constexpr double SKY_WAY = 13000.;  // metres to it (rt_path.hlsli SKY_FOG_DISTANCE)
+inline constexpr double SKY_WAY = 13000.;  // metres to it (rt_battle_fog.hlsli SKY_FOG_DISTANCE)
 
 // battlefog00's opacity at Fog Strength 1.
 inline double Opacity(const Fog& fog, double way, double across, double end_height) {

@@ -123,6 +123,16 @@ float4 BattleFogOnWay(float4 a, float4 b, float4 c, float3 camera, float3 origin
   return float4(lerp(a.rgb, sky_light, saturate(2.f * whole.y * c.y)) * (1.f - left), left);
 }
 
+// How far that way goes where a ray meets nothing, in metres: the battles' far plane, where the game's fog draw finds the sky.
+static const float SKY_FOG_DISTANCE = 13000.f;
+
+// The game's sky cube through that fog: `sky` its colour with the clouds in it, a how much of the bare sky is seen past them, `bare` the bare
+// sky, `light` and `left` the fog's over SKY_FOG_DISTANCE. For the shine by the ray (rt_path.hlsli SkyThroughFog, which says why the fog lies
+// on the bare sky alone), for the matte light in the map (rt_env_bake.hlsl).
+float3 BattleSkyOf(float4 sky, float3 light, float3 left, float3 bare) {
+  return max(sky.rgb + sky.a * (light - bare * (1.f - left)), 0.f);
+}
+
 #endif  // !defined(BATTLE_FOG_CURVE_ONLY)
 
 #endif  // SRC_GAMES_TWATTILA_RT_BATTLE_FOG_HLSLI_

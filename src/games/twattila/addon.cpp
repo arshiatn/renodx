@@ -3556,7 +3556,8 @@ void ConfigureAddon() {
         .default_value = 1.f,
         .label = "Fog on Reflected and Bounced Light",
         .section = twattila::feature_settings::AA_SECTION,
-        .tooltip = "The game's haze also lies over what water and armour reflect and over light that bounces.",
+        .tooltip = "The game's haze also lies over what water and armour reflect and over light that bounces.\n"
+                   "With Sky Light at NVIDIA's also over the sky that lights the ground.",
         .labels = {"Off", "On"},
         .is_enabled = [] { return (rt_sliders.reflections != 0.f || rt_sliders.light_bounce != 0.f) && twattila::feature_settings::Upscaling(aa_sliders); },
     });

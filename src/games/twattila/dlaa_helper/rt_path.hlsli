@@ -4697,14 +4697,14 @@ float LobeMeanWeight(float n_dot_v, float alpha) {
 // fog_raymarch.comp.hlsl:165-171, a miss is marched to the far plane]. The game's cube is sky x (1 - cover) + cloud already, its a the
 // 1 - cover, fog_sky the bare sky: so only what the fog changes on the bare sky is added.
 // a 0 (rt_environment_copy.cs_5_0.hlsl: the cover is not known; the campaign map, whose cube is a picture) and no fog: the cube, bit
-// for bit. Warhammer III's form: the cube too. Never on the matte sky light: the game's own ambient, or NVIDIA's map of the cube without it.
-static const float SKY_FOG_DISTANCE = 13000.f;  // metres: the battles' far plane, where the game's fog draw finds the sky
+// for bit. Warhammer III's form: the cube too. The matte sky light: NVIDIA's map holds the same fog, from one fixed place and for the way
+// alone (rt_env_bake.hlsl FirstMips); the game's own ambient has none.
 float3 SkyThroughFog(float3 start, float3 direction, bool seen) {
   const float3 upward = float3(direction.x, max(direction.y, 0.f), direction.z);
   const float4 sky = environment.SampleLevel(alpha_sampler, upward, 0.f);
   if (sky.a == 0.f || (path_flags & PATH_REFLECT_FOG) == 0u || sun[uint2(LEG_FOG_TEXEL, 0)].w != 0.f) return sky.rgb;
   const FogOnWay fog = FogBetween(start, start + direction * SKY_FOG_DISTANCE, seen);
-  return max(sky.rgb + sky.a * (fog.light - fog_sky.SampleLevel(alpha_sampler, float4(upward, 0.f), 0.f) * (1.f - fog.left)), 0.f);
+  return BattleSkyOf(sky, fog.light, fog.left, fog_sky.SampleLevel(alpha_sampler, float4(upward, 0.f), 0.f));
 }
 
 // The specular occlusion into the output of the texture's own format: R8_UNORM at u21, and in the whole form's builds

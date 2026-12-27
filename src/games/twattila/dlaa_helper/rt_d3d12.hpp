@@ -3412,6 +3412,7 @@ class RtScene12 {
     env_fit_.Reset();
     env_refused_ = false;
     sky_form_ = 0;
+    sky_fog_ = false;
     sky_form_frame_ = UINT32_MAX;
     unified_gi_frame_ = UINT32_MAX;
     unified_gi_reasons_ = 0;
@@ -5730,6 +5731,7 @@ class RtScene12 {
     if (request.header.request == 2 && !env_fit_) {
       recorded_sky_form_ = (block->rt_restir_flags >> dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) & 3u;
       sky_form_ = recorded_sky_form_;
+      sky_fog_ = false;
     }
     edit(block.get());
     // The add-on's turns (dlaa_bridge.hpp TakePlaces, TraceScene, TraceBounce, TraceReflections).
@@ -6747,6 +6749,7 @@ class RtScene12 {
     pt_frame_ = UINT32_MAX;
     pt_unasked_ = 0;  // the frame numbers go back: the next trace finds no request of its last frame
     sky_form_ = recorded_sky_form_;
+    sky_fog_ = false;
     sky_form_frame_ = UINT32_MAX;
     ComPtr<ID3D12Resource> zero;
     if (reuse_surface_[2]
@@ -8550,7 +8553,7 @@ class RtScene12 {
       Stamp(list, slot_index * STAMPS + 4);
       const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
       // The Light Bounce's request says the sky's form (with Path-Traced Ambient, the paths' sky alone). The reflections name none: they
-      // keep it, also in a frame whose Light Bounce was missed.
+      // keep it and its fog, also in a frame whose Light Bounce was missed.
 #if defined(CONTROL_SKY_MAP)
       if (SkyFault() == 1) {
         EnsureSkyMap();
@@ -8564,11 +8567,11 @@ class RtScene12 {
           return environment_size_count[0] != 0 && environment_size_count[1] != 0 && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
         };
         if (form == 2u && SkyFault() != 6 && !take_picture()) form = 1u;
-        BakeSky(list, form);
+        BakeSky(list, form, (requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0);
         if (form == 2u && SkyFault() == 6) take_picture();
         sky_form_frame_ = frame;
       } else if (sky_form_frame_ != frame) {
-        BakeSky(list, (sky_form_frame_ != UINT32_MAX && frame - sky_form_frame_ <= 1u) ? sky_form_ : 0u);
+        BakeSky(list, (sky_form_frame_ != UINT32_MAX && frame - sky_form_frame_ <= 1u) ? sky_form_ : 0u, sky_fog_ && SkyFault() != 7);
       }
       BindHeaps(list);
       list->SetComputeRootSignature(root_signature_.Get());
@@ -11837,7 +11840,7 @@ class RtScene12 {
       if (SkyFault() == 1 && env_fit_ && !reflections) {
         const D3D12_RESOURCE_BARRIER read = Transition(env_fit_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
         list->ResourceBarrier(1, &read);
-        BakeSky(list, (restir_flags >> dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) & 3u);
+        BakeSky(list, (restir_flags >> dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) & 3u, (requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0);
       }
 #endif
       Stamp(list, slot_index * STAMPS + 5);
@@ -16788,7 +16791,8 @@ class RtScene12 {
   // The planted faults tw_helper_lifetime -ControlSkyHelper must catch, only in a helper built with CONTROL_SKY_MAP
   // (RENODX_TW_CONTROL_DEFINES): RENODX_TW_CONTROL_SKY_MAP=1 the bake behind the paths, 2 its predicate turned round, 3 the map's view
   // not in its place (t21 null: a view of another kind there is undefined on the card), 4 the blocks not copied into the map, 5 the
-  // light cache kept at a new form, 6 the game's sky cube taken behind the bake.
+  // light cache kept at a new form, 6 the game's sky cube taken behind the bake, 7 the reflections' request without the bounce's fog, 8 the fog
+  // without its cube (the view's faces then the sky's own).
 #if defined(CONTROL_SKY_MAP)
   static uint32_t SkyFault() {
     static const uint32_t fault = [] {
@@ -17117,6 +17121,7 @@ class RtScene12 {
   static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_4_environment";
   // Behind either, with the sky's map in the paths (RefSky): the form's number (rt_env.hlsli ENV_FORM_*).
   static constexpr const char* REF_LIGHT_SET_SKY_MAP = "_sky_map_";
+  static constexpr const char* REF_LIGHT_SET_SKY_FOG = "_fog";  // behind the number: the game's fog in it (`sky_fog_`)
   // The lab census built into rt_reference.cs_6_5.hlsl's ref_aux lanes (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli;
   // one at a time, the shader refuses two): meta.json's "census_built" and the run's note, so a reader never decodes one
   // census as another (gap and grass_set: the paths' runs only).
@@ -17464,7 +17469,7 @@ class RtScene12 {
       if (run.effect == ReferenceEffect::REFLECT) {
         light_set = (!run.light ? "none" : (((paths.flags & PATH_REFLECT_ENVIRONMENT) != 0) ? REF_LIGHT_SET_ENVIRONMENT : REF_LIGHT_SET));
       }
-      if (sky_form_ != 0 && light_set != "none") light_set += std::format("{}{}", REF_LIGHT_SET_SKY_MAP, sky_form_);
+      if (sky_form_ != 0 && light_set != "none") light_set += std::format("{}{}{}", REF_LIGHT_SET_SKY_MAP, sky_form_, (sky_fog_ ? REF_LIGHT_SET_SKY_FOG : ""));
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
           "  \"sharc_scene_scale\": {},\n"
@@ -18509,11 +18514,12 @@ class RtScene12 {
   // menu's row asks for is made ahead] and no Light Bounce request waits for them.
   bool MakeSkyPrograms() {
     if (sky_bake_.heap) return true;
-    // The bake's table (rt_env_bake.hlsl): t2, t19, t20, t21, t24, u0 to u4; the encoder's, RTXPT's layout: t0, u0, a point sampler [NV: RTXPT
+    // The bake's table (rt_env_bake.hlsl): t2, t19, t20, t34, t21, t24, u0 to u4; the encoder's, RTXPT's layout: t0, u0, a point sampler [NV: RTXPT
     // EnvMapBaker.cpp:173-179].
-    const std::array<D3D12_DESCRIPTOR_RANGE, 5> ranges = {{
+    const std::array<D3D12_DESCRIPTOR_RANGE, 6> ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 2, .OffsetInDescriptorsFromTableStart = SkyBake::SUN_READ},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 19, .OffsetInDescriptorsFromTableStart = SkyBake::PICTURE_READ},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 34, .OffsetInDescriptorsFromTableStart = SkyBake::FOG_SKY_READ},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 21, .OffsetInDescriptorsFromTableStart = SkyBake::CUBE_READ},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 24, .OffsetInDescriptorsFromTableStart = SkyBake::FIT_READ},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = SkyBake::TABLE - SkyBake::FIT_WRITTEN, .BaseShaderRegister = 0,
@@ -18522,7 +18528,7 @@ class RtScene12 {
     const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
          .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 2}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 3}},
     }};
     const D3D12_STATIC_SAMPLER_DESC linear = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
                                               .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .MaxLOD = D3D12_FLOAT32_MAX};
@@ -18558,18 +18564,26 @@ class RtScene12 {
            && SUCCEEDED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(sky_bake_.heap.GetAddressOf())));
   }
 
-  // The game's sky cube, or null ones without it, where the bake reads it (its first table: PictureHashMain, PictureMain). Both that make
-  // one of the two write it.
+  // The game's sky cube and the one its fog reads, or null ones without them, where the bake reads them (its first table: PictureHashMain,
+  // PictureMain). Both that make one of the two write it.
   void WritePictureViews() const {
     if (!sky_bake_.heap) return;
-    constexpr D3D12_SHADER_RESOURCE_VIEW_DESC FACES = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
-                                                       .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                                       .Texture2DArray = {.MipLevels = 1, .ArraySize = 6}};
+    const D3D12_SHADER_RESOURCE_VIEW_DESC faces = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                   .Texture2DArray = {.MipLevels = 1, .ArraySize = (FogSky() != nullptr) ? 12u : 6u}};
     D3D12_CPU_DESCRIPTOR_HANDLE place = sky_bake_.heap->GetCPUDescriptorHandleForHeapStart();
     place.ptr += SIZE_T{SkyBake::PICTURE_READ} * descriptor_size_;
     device_->CreateShaderResourceView(environment_cube_.Get(), &ENVIRONMENT_VIEW, place);
     place.ptr += descriptor_size_;
-    device_->CreateShaderResourceView(environment_cube_.Get(), &FACES, place);
+    device_->CreateShaderResourceView(environment_cube_.Get(), &faces, place);
+    place.ptr += descriptor_size_;
+    ID3D12Resource* fog_sky = FogSky();
+    D3D12_SHADER_RESOURCE_VIEW_DESC fog_view = FOG_SKY_VIEW;
+    if (SkyFault() == 8 && fog_sky == nullptr) {
+      fog_sky = environment_cube_.Get();
+      fog_view.TextureCubeArray.First2DArrayFace = 0;
+    }
+    device_->CreateShaderResourceView(fog_sky, &fog_view, place);
   }
 
   // The paths' sky map (rt_env.hlsli) and what bakes it (rt_env_bake.hlsl): the RGBA16F cube, its BC6U blocks, the map the rays read,
@@ -18659,18 +18673,24 @@ class RtScene12 {
   // The sky map's form for the paths of `list` (`asked`: rt_restir_flags' RT_RESTIR_SKY_FORM_SHIFT; 0 without the map) and, where the game's
   // colours, or for NVIDIA's Sky Light its sky cube (Game's Look until EnsureEnvironment took one), changed, the map [NV: RTXPT
   // EnvMapBaker.cpp:478-508: the bake before the frame's paths, only when its source changed].
+  // `fog`: NVIDIA's through the game's fog (the request's RT_REFLECTIONS_FOG), where its cube is there; another fog is another source, no new form.
   // Before the list's heaps, root signature and tables are set: it sets its own. A new form starts the light cache (SharcFill) and the
   // reservoirs (the reflections' too) and the own sky's history empty: what they hold was lit by the other sky.
-  void BakeSky(ID3D12GraphicsCommandList* list, uint32_t asked) {
+  void BakeSky(ID3D12GraphicsCommandList* list, uint32_t asked, bool fog) {
     const uint32_t offered = ((asked == 2u && !environment_cube_) ? 1u : asked);
     const uint32_t form = ((offered != 0 && EnsureSkyMap()) ? offered : 0u);
-    if (form != std::exchange(sky_form_, form)) {
+    const bool fog_there = form == 2u && fog && (FogSky() != nullptr || SkyFault() == 8);
+    const bool new_fog = std::exchange(sky_fog_, fog_there) != fog_there;
+    const bool new_form = std::exchange(sky_form_, form) != form;
+    if (new_form) {
       gi_frame_ = UINT32_MAX;
       reuse_frame_ = UINT32_MAX;
       pt_frame_ = UINT32_MAX;
       reflect_frame_ = UINT32_MAX;
       sky_frame_ = UINT32_MAX;
-      slow_report_ += std::format("{}[TW ray tracing] The paths' sky: form {}.", slow_report_.empty() ? "" : "\n", form);
+    }
+    if (new_form || new_fog) {
+      slow_report_ += std::format("{}[TW ray tracing] The paths' sky: form {}{}.", slow_report_.empty() ? "" : "\n", form, (sky_fog_ ? ", through the game's fog" : ""));
     }
     if (!env_fit_) return;
 
@@ -18688,7 +18708,7 @@ class RtScene12 {
     };
     const auto use_bake_root = [&] {
       list->SetComputeRootSignature(sky_bake_.root.Get());
-      const std::array<uint32_t, 2> constants = {form, (env_fresh_ ? 1u : 0u)};
+      const std::array<uint32_t, 3> constants = {form, (env_fresh_ ? 1u : 0u), (sky_fog_ ? 1u : 0u)};
       list->SetComputeRoot32BitConstants(1, static_cast<UINT>(constants.size()), constants.data(), 0);
     };
     ID3D12DescriptorHeap* heaps[] = {sky_bake_.heap.Get()};
@@ -18700,16 +18720,21 @@ class RtScene12 {
     const auto groups = [](uint32_t side) { return static_cast<UINT>((side + 7) / 8); };
     if (form == 2u) {
       const UINT side = groups(static_cast<uint32_t>(environment_cube_->GetDesc().Width));
-      dispatch(SkyBake::PICTURE_HASH, 0, side, side, 6);
+      dispatch(SkyBake::PICTURE_HASH, 0, side, side, (sky_fog_ && SkyFault() != 8) ? 12 : 6);
     }
     dispatch(SkyBake::FIT, 0, 1, 1, 1);
-    barriers = {Transition(sun_.Get(), SHADER_READ, D3D12_RESOURCE_STATE_COMMON), Transition(env_fit_.Get(), WRITTEN, SHADER_READ | D3D12_RESOURCE_STATE_PREDICATION)};
-    list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-    if (form == 0u) return;
+    const D3D12_RESOURCE_BARRIER sun_back = Transition(sun_.Get(), SHADER_READ, D3D12_RESOURCE_STATE_COMMON);
+    const D3D12_RESOURCE_BARRIER fit_read = Transition(env_fit_.Get(), WRITTEN, SHADER_READ | D3D12_RESOURCE_STATE_PREDICATION);
+    list->ResourceBarrier(1, &fit_read);
+    if (form == 0u) {
+      list->ResourceBarrier(1, &sun_back);
+      return;
+    }
 
     // Skipped by the GPU where the map stands. No barrier is: each state below is right either way.
     list->SetPredication(env_fit_.Get(), 0, (SkyFault() == 2) ? D3D12_PREDICATION_OP_NOT_EQUAL_ZERO : D3D12_PREDICATION_OP_EQUAL_ZERO);
     dispatch((form == 2u) ? SkyBake::PICTURE : SkyBake::BASE, 0, groups(ENV_CUBE_SIZE / 2), groups(ENV_CUBE_SIZE / 2), 6);
+    list->ResourceBarrier(1, &sun_back);  // PICTURE read the fog's numbers from it
     for (uint32_t mip = 1; mip + 1 < ENV_CUBE_MIPS; ++mip) {
       const UINT side = groups(ENV_CUBE_SIZE >> (mip + 1));
       dispatch(SkyBake::MIP, mip * SkyBake::TABLE, side, side, 6);
@@ -30943,6 +30968,7 @@ class RtScene12 {
   bool env_fresh_ = false;
   bool env_refused_ = false;
   uint32_t sky_form_ = 0;
+  bool sky_fog_ = false;  // NVIDIA's with the game's fog in it
   uint32_t sky_form_frame_ = UINT32_MAX;
 #if defined(RENODX_RECORDER)
   uint32_t recorded_sky_form_ = 0;  // the form the loaded recording's own requests asked
@@ -30961,7 +30987,8 @@ class RtScene12 {
                          PASSES };
     enum Place : UINT { SUN_READ,
                         PICTURE_READ,
-                        CUBE_READ = PICTURE_READ + 2,
+                        FOG_SKY_READ = PICTURE_READ + 2,
+                        CUBE_READ,
                         FIT_READ,
                         FIT_WRITTEN,
                         CUBE_WRITTEN,
