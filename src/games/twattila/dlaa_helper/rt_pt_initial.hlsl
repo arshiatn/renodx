@@ -18,6 +18,8 @@
 // the hit distance at the path's own first segment: the reflections' pass leaves these pixels alone then.
 // The smoke on the new path's first way adds its own light beside the reservoir, as the haze does; what it takes from the light the pixel
 // shows, rt_pt_final.hlsl asks on that light's own way.
+// PT_RAYGEN (build.ps1: the helper's builds) is NVIDIA's other form of the pass, a ray generation shader (:27-36; Shaders.cfg:62 -T lib, USE_RAY_QUERY=0),
+// with our rays, ray queries, in it. It has no group: driver 595.79 gets paths wrong that are walked by pixels of one group (rt_pt_spatial.hlsl).
 #define PT_INITIAL_PASS  // the bridge's code for the new paths alone
 #if defined(RT_HIT_MATERIALS) && !defined(PT_MATTE)
 #define PT_PICTURE_KEPT  // its first paths leave what the pixel's mirrors show (pt_psr_picture)
@@ -36,6 +38,10 @@
 // read or write behind them (hlsl-specs 0027, "Memory coherence and visibility").
 [shader("raygeneration")]
 void SortedRayGen() {
+  const uint2 pixel = DispatchRaysIndex().xy;
+#elif defined(PT_RAYGEN)
+[shader("raygeneration")]
+void RayGen() {
   const uint2 pixel = DispatchRaysIndex().xy;
 #else
 #if defined(CONTROL_LONE_PIXELS)

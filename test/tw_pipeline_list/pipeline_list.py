@@ -66,14 +66,14 @@ def faults(text):
     take, make = pso.find('*state = std::move(ahead->state)'), pso.find('CreateComputePipelineState')
     if take < 0 or make < take:
         bad.append('MakePso does not take what was made ahead')
-    ser = whole[whole.index('const auto dispatch_hits = '):]
+    ser = whole[whole.index('const auto sorted_twin = '):]
     ser = ser[:ser.index('\n        };\n')]
     if not 0 < ser.find('std::async(') < ser.find('OnCompilerThreads(1,') < ser.find('MakeRayGeneration('):
         bad.append('a request waits for the state object of a sorted build')
     passes = whole[whole.index('  void TakePipelines('):]
     passes = passes[:passes.index('\n  }\n')]
     if not 0 < passes.find('std::async(') < passes.find('OnCompilerThreads(1,') < passes.find('MakeRayGeneration('):
-        bad.append('a request waits for the state object of a path reuse pass')
+        bad.append('a request waits for the state object of a pass that walks paths')
     # Emptied where the list is made and at a failed start alone: anywhere else everything would be compiled twice.
     if whole.count('made_ahead_.clear()') != 2 or 'made_ahead_.clear()' not in listing or 'made_ahead_.clear()' in rest:
         bad.append('made_ahead_ emptied elsewhere')
@@ -110,7 +110,7 @@ def main():
         'made and not taken': ('*state = std::move(ahead->state);', ''),
         'emptied before its use': ('\n    make_ahead();', '\n    make_ahead();\n    made_ahead_.clear();'),
         'a request waits for a sorted build': ('twin->making = std::async(', 'twin->making = Made('),
-        'a request waits for a path reuse pass': ('set->making = std::async(', 'set->making = Made('),
+        'a request waits for a pass that walks paths': ('set->making = std::async(', 'set->making = Made('),
         'the refused card': ('      if (dxr12_reported) {\n        make_ahead();', '      if (dxr12_reported) {\n'),
         'normal priority': ('native_handle(), THREAD_PRIORITY_LOWEST', 'native_handle(), THREAD_PRIORITY_NORMAL'),
         'half of the processors': ('(processors - 1) * 5 / 7, 1, 32', 'processors / 2, 1, 32'),

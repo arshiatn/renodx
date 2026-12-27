@@ -103,8 +103,8 @@ function Twin($arguments, $ending) {
 # A compute build's sorted twin: the same defines and PATH_REORDER, as a library with a ray generation shader (rt_d3d12.hpp Sorted).
 function DxcSorted {
   $twin = (Twin @($args) '_ser') -replace '^cs_6_9$', 'lib_6_9' -replace '\\rt_path\.cs_6_5\.hlsl$', '\rt_path_ser.lib_6_9.hlsl'
-  $entry = [Array]::IndexOf($twin, '-E')
-  $twin = @($twin[0..($entry - 1)]) + @($twin[($entry + 2)..($twin.Count - 1)])
+  $entry = [Array]::IndexOf($twin, '-E')  # ReSTIR PT's start is a library already
+  if ($entry -ge 0) { $twin = @($twin[0..($entry - 1)]) + @($twin[($entry + 2)..($twin.Count - 1)]) }
   Dxc -D PATH_REORDER @twin
   $sorted_twins.Add([IO.Path]::GetFileName($twin[[Array]::IndexOf($twin, '-Fh') + 1]))
 }
@@ -292,8 +292,8 @@ if ($rtxdi_found) {
   foreach ($module in $module_passes) {
     $defines = $module[1].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
     $compile = if ($module_materials -contains $module[2]) { 'DxcMaterials' } else { 'Dxc' }
-    # The reuse passes are ray generation shaders (rt_d3d12.hpp UnifiedKernel::ray_generation), the others compute.
-    $stage = if ($module[0] -in 'rt_pt_temporal', 'rt_pt_spatial') { @('lib', '-D', 'PT_RAYGEN') } else { @('cs', '-E', 'main') }
+    # The passes that walk paths are ray generation shaders (rt_d3d12.hpp UnifiedKernel::ray_generation), the others compute.
+    $stage = if ($module[0] -in 'rt_pt_initial', 'rt_pt_temporal', 'rt_pt_spatial', 'rt_pt_water') { @('lib', '-D', 'PT_RAYGEN') } else { @('cs', '-E', 'main') }
     $words = $stage[1..($stage.Count - 1)]
     & $compile -nologo -T "$($stage[0])_6_5" @words -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -Fh "$out\$($module[2]).h" -Vn $module[2].ToUpper() "$PSScriptRoot\$($module[0]).hlsl"
     if ($module[3]) {
