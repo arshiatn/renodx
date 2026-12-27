@@ -51,6 +51,17 @@
 //   of the same read within 1 % of the channel's mean. E-8d: EnvReceiver and the scale are 1.
 // E-9: the same cube 60 times: no bake. E-9b: one texel's green a half's step up, two texels changed places, Game's Look and back: one
 //   bake each. E-9c: a cube of 32 a side: one bake.
+// The game's fog in that map (R-3362), its cube in the picture's faces 6 to 11 and its numbers in the sun's texels 9 to 12:
+// F-1: a fog that leaves half at the far plane, its own light 1.5 over the way: sky 2 with the bare sky 2 behind it all seen gives 2.5, a cloud
+//   of 5 with a quarter of it seen 5.125, a dark one of 0.1 with none 0.1, within 1.5 % (the format's step).
+// F-2: E-8's bars against the test's own fog in doubles, the way alone from height 0, with a recorded night's and a recorded sea's numbers over a
+//   smooth sky, cover and bare sky. Directions within 0.3 degrees of the horizon are left out, their number printed: the night's fog of 30 m
+//   ends there within one texel, 41 of the 65,536 are over the bar on right code.
+// F-3: E-8b's and E-8c's bars under F-2's skies, no direction left out.
+// F-4: without the mark, with Warhammer III's, with no bare sky seen: to the bit the map without the fog. (Without the fog's cube the helper
+//   does not ask for it: tw_helper_lifetime.)
+// F-5: the same weather 60 times: no bake. F-6: one step of each of the fog's numbers (the add-on's Fog Strength and the mark among them),
+//   Warhammer III's mark, one texel's cover, one of the fog's cube, the fog off and on again: one bake each way.
 // Mutants, one text of the shaders changed each, must fail their bar.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll>
 #include <windows.h>
@@ -96,7 +107,7 @@ constexpr uint32_t BIN_SIDE = 8;
 constexpr uint32_t BINS = 6 * BIN_SIDE * BIN_SIDE;
 constexpr float SCALE = 1.44f;
 constexpr double ONE = 0x3C00;  // the bits of the half 1
-constexpr uint32_t DESCRIPTORS = 14;  // t1, t2, t21, t22, t24, u0-u6, t19, t20; of the encoder's: t0, u0
+constexpr uint32_t DESCRIPTORS = 15;  // t1, t2, t21, t22, t24, u0-u6, t19, t20, t34; of the encoder's: t0, u0
 
 using Vector = std::array<double, 3>;
 using Colour = std::array<float, 3>;
@@ -165,7 +176,9 @@ struct Constants {
 };
 
 enum Pass : size_t { FIT, BASE, MIP, IMPORTANCE_BASE, IMPORTANCE_MIP, PICTURE_HASH, PICTURE, PICTURE_FIT, PASSES };
-enum Source : size_t { BAKE, ENVIRONMENT, ENCODER, SOURCES };  // rt_env_bake.hlsl, rt_env.hlsli, bc6u_compress.hlsl
+enum Source : size_t { BAKE, ENVIRONMENT, ENCODER, FOG, SOURCES };  // rt_env_bake.hlsl, rt_env.hlsli, bc6u_compress.hlsl, rt_battle_fog.hlsli
+constexpr size_t FLATS = 3;  // F-1's one-colour pictures
+constexpr uint32_t PICTURE_SIDE = 64;
 
 struct Shaders {
   std::array<ComPtr<ID3D12PipelineState>, PASSES> bake;
@@ -224,6 +237,11 @@ struct Result {
   double picture_factor = 0.0;    // E-8d, off 1
   uint32_t picture_idle = 0;      // E-9: bakes of 60
   uint32_t picture_missed = 0;    // E-9b, E-9c: of 4
+  uint32_t picture_left_out = 0;  // F-2's directions at the horizon
+  std::array<double, FLATS> fog_flat = {};  // F-1
+  uint32_t fog_changed = 0;       // F-4, a bit a case
+  uint32_t fog_idle = 0;          // F-5: bakes of 60
+  uint32_t fog_missed = 0;        // F-6: of 16
 };
 
 bool Window(const Result& result) {
@@ -243,7 +261,8 @@ Vector FaceDirection(uint32_t face, double u, double v) {
 // A sky cube made by the test, its texels as the halves the card has.
 struct Picture {
   uint32_t side = 0;
-  std::vector<Colour> texels;  // the six faces' rows
+  std::vector<Colour> texels;  // the six faces' rows; behind them the fog's cube's, where the picture has it
+  std::vector<Colour> seen;    // how much of the bare sky is seen (all three alike)
   ComPtr<ID3D12Resource> texture;
 };
 
@@ -270,6 +289,42 @@ Colour ReadPicture(const Picture& picture, const Vector& direction) {
     const auto texel = [&](double at) { return static_cast<size_t>(std::clamp(std::lround(at), 0l, static_cast<long>(picture.side) - 1)); };
     const Colour& of = picture.texels[(on * size_t{picture.side} + texel(down)) * picture.side + texel(across)];
     for (int channel = 0; channel < 3; ++channel) light[channel] += static_cast<float>(weight * of[channel]);
+  }
+  return light;
+}
+
+// How much of the bare sky F-2's clouds let through: smooth, 0.1 to 0.9.
+float WeatherSeen(uint32_t face, uint32_t x, uint32_t y) {
+  const Vector along = FaceDirection(face % 6, (x + 0.5) * 2.0 / PICTURE_SIDE - 1.0, (y + 0.5) * 2.0 / PICTURE_SIDE - 1.0);
+  return static_cast<float>(0.5 + 0.4 * along[0] / std::sqrt(Dot(along, along)));
+}
+
+// The game's fog as the sun's texels hold it (rt_battle_fog.hlsli): 9's w, then 10 to 12.
+struct Fog {
+  float leg = 0.f;  // Warhammer III's mark
+  std::array<float, 4> a = {};
+  std::array<float, 4> b = {};
+  std::array<float, 4> c = {};
+};
+constexpr Fog HALF_FOG = {.a = {3.f, 3.f, 3.f, 30.f}, .b = {0.f, 0.005f, 0.f, 0.5f}, .c = {1.f, 0.f, 1.f, 2.f}};
+// Two recordings' weathers (12-23): scale 1 / (1000 (1 - strength)) and start 8 (1 - start) - 4, as rt_fog_numbers.cs_5_0.hlsl writes them.
+constexpr Fog NIGHT = {.a = {0.012f, 0.023f, 0.047f, 30.f}, .b = {0.24f, 1.f / 240.f, 1.52f, 0.93f}, .c = {1.f / 700.f, 0.37f, 1.f, 2.f}};
+constexpr Fog SEA = {.a = {2.257f, 3.285f, 3.512f, 60.f}, .b = {0.06f, 0.001f, -0.4f, 1.f}, .c = {1.f / 200.f, 0.41f, 1.f, 2.f}};
+
+// battlefog00 over the 13,000 m to the far plane along the unit direction `along`, from height 0, on the share `seen` of the bare sky `bare`
+// in `sky` (which has its clouds): the test's own writing of the game's curve, at Fog Strength 1.
+Colour ThroughFog(const Fog& fog, const Vector& along, const Colour& sky, double seen, const Colour& bare) {
+  constexpr double FAR_PLANE = 13000.0;
+  const auto within = [](double value) { return std::clamp(value, 0.0, 1.0); };
+  const auto step = [](double value) { return value * value * (3.0 - 2.0 * value); };
+  const double low = within((fog.a[3] - FAR_PLANE * along[1]) / fog.a[3]);
+  const double amount = fog.b[0] * step(low) + within(fog.b[3] * (1.0 - std::exp(-(FAR_PLANE * fog.b[1] + fog.b[2]))));
+  const double hidden = within(step(within(FAR_PLANE * std::hypot(along[0], along[2]) * fog.c[0])) * amount);
+  const double toward_sky = within(2.0 * amount * fog.c[1]);
+  Colour light;
+  for (int channel = 0; channel < 3; ++channel) {
+    const double own = fog.a[channel] + (bare[channel] - fog.a[channel]) * toward_sky;
+    light[channel] = static_cast<float>(std::max(sky[channel] + seen * hidden * (own - bare[channel]), 0.0));
   }
   return light;
 }
@@ -361,14 +416,15 @@ std::string ReadText(const std::string& path) {
   return text;
 }
 
-// The helper's rt_env.hlsli for an #include of it, as the test has it (a mutant's text), and the game's ambient.
+// The helper's own files for an #include of them, as the test has them (a mutant's text), and the game's ambient.
 class Includes : public IDxcIncludeHandler {
  public:
-  Includes(IDxcUtils* utils, const std::string* environment, const std::string* open_sky) : utils_(utils), environment_(environment), open_sky_(open_sky) {}
+  using Files = std::array<std::pair<const wchar_t*, const std::string*>, 4>;  // the end of its name, its text
+  Includes(IDxcUtils* utils, const Files& files) : utils_(utils), files_(files) {}
   HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
-    const bool open_sky = std::wstring_view(name).ends_with(L"open_sky.hlsli");
-    if (!open_sky && !std::wstring_view(name).ends_with(L"rt_env.hlsli")) return E_FAIL;
-    const std::string& text = open_sky ? *open_sky_ : *environment_;
+    const auto file = std::ranges::find_if(files_, [name](const auto& known) { return std::wstring_view(name).ends_with(known.first); });
+    if (file == files_.end()) return E_FAIL;
+    const std::string& text = *file->second;
     ComPtr<IDxcBlobEncoding> blob;
     const HRESULT made = utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &blob);
     *source = blob.Detach();
@@ -383,8 +439,7 @@ class Includes : public IDxcIncludeHandler {
 
  private:
   IDxcUtils* utils_;
-  const std::string* environment_;
-  const std::string* open_sky_;
+  Files files_;
 };
 
 }  // namespace
@@ -483,12 +538,13 @@ int main(int argc, char** argv) {
   };
 
   // The helper's shapes: its table's registers, b0, its static sampler (rt_d3d12.hpp).
-  const std::array<D3D12_DESCRIPTOR_RANGE, 5> ranges = {{
+  const std::array<D3D12_DESCRIPTOR_RANGE, 6> ranges = {{
       {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
       {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 21, .OffsetInDescriptorsFromTableStart = 2},
       {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 24, .OffsetInDescriptorsFromTableStart = 4},
       {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 7, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 5},
       {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 19, .OffsetInDescriptorsFromTableStart = 12},
+      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 34, .OffsetInDescriptorsFromTableStart = 14},
   }};
   const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
       {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
@@ -520,9 +576,11 @@ int main(int argc, char** argv) {
   CHECK(root != nullptr && encoder_root != nullptr);
 
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper\\";
-  const std::array<std::string, SOURCES> texts = {ReadText(helper + "rt_env_bake.hlsl"), ReadText(helper + "rt_env.hlsli"), ReadText(helper + "bc6u_compress.hlsl")};
+  const std::array<std::string, SOURCES> texts = {ReadText(helper + "rt_env_bake.hlsl"), ReadText(helper + "rt_env.hlsli"), ReadText(helper + "bc6u_compress.hlsl"),
+                                                   ReadText(helper + "..\\rt_battle_fog.hlsli")};
+  const std::string leg_fog_text = ReadText(helper + "..\\rt_leg_fog.hlsli");
   const std::string probe_text = ReadText(repository + "\\test\\tw_rt_env\\probe.hlsl");
-  CHECK(!texts[BAKE].empty() && !texts[ENVIRONMENT].empty() && !texts[ENCODER].empty() && !probe_text.empty());
+  CHECK(std::ranges::none_of(texts, &std::string::empty) && !probe_text.empty() && !leg_fog_text.empty());
   // The game's ambient as the paths have it, out of rt_sky.hlsli: AmbientCube and OpenSky, one after the other there.
   const std::string path_text = ReadText(helper + "rt_sky.hlsli");
   const size_t open_sky_start = path_text.find("float3 AmbientCube(float3 direction) {");
@@ -530,8 +588,9 @@ int main(int argc, char** argv) {
   CHECK(open_sky_start != std::string::npos && open_sky_last != std::string::npos && open_sky_start < open_sky_last);
   const std::string open_sky_text = path_text.substr(open_sky_start, path_text.find("\n}\n", open_sky_last) + 3 - open_sky_start);
 
-  const auto pipeline = [&](const std::string& text, const std::string& environment, const wchar_t* entry, ID3D12RootSignature* with) {
-    Includes includes(utils.Get(), &environment, &open_sky_text);
+  const auto pipeline = [&](const std::string& text, const std::array<std::string, SOURCES>& from, const wchar_t* entry, ID3D12RootSignature* with) {
+    Includes includes(utils.Get(), {{{L"open_sky.hlsli", &open_sky_text}, {L"rt_env.hlsli", &from[ENVIRONMENT]}, {L"rt_battle_fog.hlsli", &from[FOG]},
+                                     {L"rt_leg_fog.hlsli", &leg_fog_text}}});
     const DxcBuffer source = {.Ptr = text.data(), .Size = text.size(), .Encoding = DXC_CP_UTF8};
     std::array<LPCWSTR, 7> arguments = {L"-T", L"cs_6_5", L"-E", entry, L"-O3", L"-D", L"QUALITY=0"};  // the encoder's "Fast"
     ComPtr<IDxcResult> compiled;
@@ -552,17 +611,17 @@ int main(int argc, char** argv) {
     return state;
   };
   Shaders probes;  // the test's own two, which no mutant changes
-  probes.pattern = pipeline(probe_text, texts[ENVIRONMENT], L"PatternMain", root.Get());
-  probes.unpack = pipeline(probe_text, texts[ENVIRONMENT], L"UnpackMain", root.Get());
+  probes.pattern = pipeline(probe_text, texts, L"PatternMain", root.Get());
+  probes.unpack = pipeline(probe_text, texts, L"UnpackMain", root.Get());
   CHECK(probes.pattern != nullptr && probes.unpack != nullptr);
   const auto shaders = [&](const std::array<std::string, SOURCES>& from, Shaders* made) {
     const std::array<const wchar_t*, PASSES> passes = {L"FitMain", L"BaseMain", L"MipMain", L"ImportanceMain", L"ImportanceMipMain", L"PictureHashMain", L"PictureMain", L"PictureFitMain"};
-    for (size_t pass = 0; pass < passes.size(); ++pass) made->bake[pass] = pipeline(from[BAKE], from[ENVIRONMENT], passes[pass], root.Get());
-    made->encoder = pipeline(from[ENCODER], from[ENVIRONMENT], L"CSMain", encoder_root.Get());
-    made->read = pipeline(probe_text, from[ENVIRONMENT], L"ReadMain", root.Get());
-    made->receiver = pipeline(probe_text, from[ENVIRONMENT], L"ReceiverMain", root.Get());
-    made->plane = pipeline(probe_text, from[ENVIRONMENT], L"PlaneMain", root.Get());
-    made->draw = pipeline(probe_text, from[ENVIRONMENT], L"DrawMain", root.Get());
+    for (size_t pass = 0; pass < passes.size(); ++pass) made->bake[pass] = pipeline(from[BAKE], from, passes[pass], root.Get());
+    made->encoder = pipeline(from[ENCODER], from, L"CSMain", encoder_root.Get());
+    made->read = pipeline(probe_text, from, L"ReadMain", root.Get());
+    made->receiver = pipeline(probe_text, from, L"ReceiverMain", root.Get());
+    made->plane = pipeline(probe_text, from, L"PlaneMain", root.Get());
+    made->draw = pipeline(probe_text, from, L"DrawMain", root.Get());
     made->pattern = probes.pattern;
     made->unpack = probes.unpack;
     return std::ranges::all_of(made->bake, [](const auto& state) { return state != nullptr; }) && made->encoder != nullptr && made->read != nullptr && made->receiver != nullptr
@@ -583,7 +642,7 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> draws = buffer(uint64_t{DRAWS} * sizeof(Drawn), D3D12_HEAP_TYPE_DEFAULT, WRITE, WRITABLE);
   CHECK(sun && cube_map && blocks && packed_map && importance && fit && lights && draws);
 
-  ID3D12Resource* sky_cube = nullptr;  // what NVIDIA's bake reads (t19, t20); none for Game's Look
+  ID3D12Resource* sky_cube = nullptr;  // what NVIDIA's bake reads (t19, t20, with twelve faces t34); none for Game's Look
 
   // Descriptor `index` of the next dispatch's table.
   const auto place = [&](UINT index) {
@@ -641,10 +700,15 @@ int main(int argc, char** argv) {
     structured(draws.Get(), DRAWS, sizeof(Drawn), 11);
     const D3D12_SHADER_RESOURCE_VIEW_DESC whole = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE,
                                                    .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .TextureCube = {.MipLevels = 1}};
+    const UINT faces = (sky_cube != nullptr) ? sky_cube->GetDesc().DepthOrArraySize : 6u;
     const D3D12_SHADER_RESOURCE_VIEW_DESC sides = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
-                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2DArray = {.MipLevels = 1, .ArraySize = 6}};
+                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2DArray = {.MipLevels = 1, .ArraySize = faces}};
+    const D3D12_SHADER_RESOURCE_VIEW_DESC fog_sky = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY,
+                                                     .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                     .TextureCubeArray = {.MipLevels = 1, .First2DArrayFace = 6, .NumCubes = 1}};
     device->CreateShaderResourceView(sky_cube, &whole, place(12));
     device->CreateShaderResourceView(sky_cube, &sides, place(13));
+    device->CreateShaderResourceView((faces == 12) ? sky_cube : nullptr, &fog_sky, place(14));
     start(root.Get(), state, &constants, groups);
   };
   // Threads of 8 x 8 for a square of `side` on the six faces.
@@ -671,14 +735,18 @@ int main(int argc, char** argv) {
     transition(packed_map.Get(), D3D12_RESOURCE_STATE_COPY_DEST, READ);
   };
 
-  // The cube into the sun's texels, and the fit of it. The upload must live until the list has run.
-  const auto fit_cube = [&](const Shaders& with, const Cube& cube) {
+  // The cube and the fog into the sun's texels. The upload must live until the list has run.
+  const auto set_sun = [&](const Cube& cube, const Fog& fog) {
     std::array<std::array<float, 4>, 14> texels = {};
     for (size_t side = 0; side < 6; ++side) {
       texels[3 + side] = {cube.sides[side][0], cube.sides[side][1], cube.sides[side][2], 1.f};
     }
     texels[4][3] = SCALE;
     texels[6][3] = cube.stretched ? 1.f : 0.f;
+    texels[9][3] = fog.leg;
+    texels[10] = fog.a;
+    texels[11] = fog.b;
+    texels[12] = fog.c;
     const ComPtr<ID3D12Resource> upload = buffer(sizeof(texels), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
     void* mapped = nullptr;
     upload->Map(0, nullptr, &mapped);
@@ -690,15 +758,18 @@ int main(int argc, char** argv) {
                                               .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .Width = 14, .Height = 1, .Depth = 1, .RowPitch = 256}}};
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     transition(sun.Get(), D3D12_RESOURCE_STATE_COPY_DEST, READ);
-
+    return upload;
+  };
+  const auto fit_cube = [&](const Shaders& with, const Cube& cube) {
+    const ComPtr<ID3D12Resource> upload = set_sun(cube, {});
     dispatch(with.bake[FIT].Get(), 0, 0, {.count = 1}, {1, 1, 1});  // bake_form: Game's Look
     return upload;
   };
   // The host's order: the fit, then the rest under its predicate, `first` MIP 0's pass. Leaves the maps readable.
-  const auto finish = [&](const Shaders& with, Pass first) {
+  const auto finish = [&](const Shaders& with, Pass first, bool fog = false) {
     transition(fit.Get(), WRITE, FIT_READ);
     list->SetPredication(fit.Get(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-    dispatch(with.bake[first].Get(), 0, 0, {}, squares(CUBE / 2));
+    dispatch(with.bake[first].Get(), 0, 0, {.across = (fog ? 1u : 0u)}, squares(CUBE / 2));  // bake_fog
     for (uint32_t mip = 1; mip + 1 < CUBE_MIPS; ++mip) dispatch(with.bake[MIP].Get(), mip, 0, {}, squares(CUBE >> (mip + 1)));
     transition(cube_map.Get(), WRITE, READ);
     pack(with);
@@ -721,10 +792,15 @@ int main(int argc, char** argv) {
     return finish(with, BASE);
   };
   // NVIDIA's: the picture's sum, then the fit with its form.
-  const auto fit_picture = [&](const Shaders& with, const Picture& picture) {
+  const auto fit_picture = [&](const Shaders& with, const Picture& picture, bool fog = false) {
     sky_cube = picture.texture.Get();
-    dispatch(with.bake[PICTURE_HASH].Get(), 0, 0, {}, squares(picture.side));
-    dispatch(with.bake[FIT].Get(), 0, 0, {.count = 2}, {1, 1, 1});  // bake_form
+    const uint32_t bake_fog = (fog ? 1u : 0u);
+    std::array<UINT, 3> hashed = squares(picture.side);
+    if (fog) {
+      hashed[2] = sky_cube->GetDesc().DepthOrArraySize;
+    }
+    dispatch(with.bake[PICTURE_HASH].Get(), 0, 0, {.across = bake_fog}, hashed);
+    dispatch(with.bake[FIT].Get(), 0, 0, {.count = 2, .across = bake_fog}, {1, 1, 1});  // bake_form
   };
   // Back to the bake's states.
   const auto reopen = [&]() {
@@ -815,17 +891,21 @@ int main(int argc, char** argv) {
     return read;
   };
 
-  // A sky cube of `side` x `side` texels by `light_at` a face and a place on it, readable.
-  const auto make_picture = [&](uint32_t side, const auto& light_at) {
-    Picture picture = {.side = side, .texture = texture(side, side, 6, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE)};
+  // A sky cube of `side` x `side` texels by `light_at` a face and a place on it, readable; `seen_at` its alpha (null: 0). Of twelve faces the last six are
+  // the fog's cube.
+  const auto make_picture = [&](uint32_t side, const auto& light_at, uint16_t faces = 6, float (*seen_at)(uint32_t face, uint32_t x, uint32_t y) = nullptr) {
+    Picture picture = {.side = side, .texture = texture(side, side, faces, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE)};
     const UINT pitch = side * 8;  // of 256 bytes already
-    const ComPtr<ID3D12Resource> upload = buffer(uint64_t{pitch} * side * 6, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+    const ComPtr<ID3D12Resource> upload = buffer(uint64_t{pitch} * side * faces, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
     uint16_t* mapped = nullptr;
     upload->Map(0, nullptr, reinterpret_cast<void**>(&mapped));
-    for (uint32_t face = 0; face < 6; ++face) {
+    for (uint32_t face = 0; face < faces; ++face) {
       for (uint32_t texel = 0; texel < side * side; ++texel) {
         const Bits bits = HalfBits(light_at(face, texel % side, texel / side));
-        const std::array<uint16_t, 4> stored = {bits[0], bits[1], bits[2], 0};
+        const uint16_t seen = DirectX::PackedVector::XMConvertFloatToHalf((seen_at != nullptr) ? seen_at(face, texel % side, texel / side) : 0.f);
+        const float seen_there = DirectX::PackedVector::XMConvertHalfToFloat(seen);
+        picture.seen.push_back({seen_there, seen_there, seen_there});
+        const std::array<uint16_t, 4> stored = {bits[0], bits[1], bits[2], seen};
         std::memcpy(mapped + (size_t{face} * side * side + texel) * 4, stored.data(), sizeof(stored));
         picture.texels.push_back({DirectX::PackedVector::XMConvertHalfToFloat(bits[0]), DirectX::PackedVector::XMConvertHalfToFloat(bits[1]), DirectX::PackedVector::XMConvertHalfToFloat(bits[2])});
       }
@@ -840,7 +920,6 @@ int main(int argc, char** argv) {
     execute();
     return picture;
   };
-  constexpr uint32_t PICTURE_SIDE = 64;
   const auto smooth = [](uint32_t side) {
     return [side](uint32_t face, uint32_t x, uint32_t y) -> Colour {
       Vector along = FaceDirection(face, (x + 0.5) * 2.0 / side - 1.0, (y + 0.5) * 2.0 / side - 1.0);
@@ -867,7 +946,39 @@ int main(int argc, char** argv) {
       make_picture(PICTURE_SIDE, [&](uint32_t face, uint32_t x, uint32_t y) { return (face == 0 && y == 9 && (x == 3 || x == 40)) ? diagonal(face, 43 - x, y) : diagonal(face, x, y); }),
       make_picture(PICTURE_SIDE / 2, smooth(PICTURE_SIDE / 2)),
   };
-  CHECK(std::ranges::all_of(pictures, [](const Picture& picture) { return picture.texture != nullptr; }));
+  // The fog's: F-1's three of one colour (its bare sky 2), a weather's smooth sky, cover and bare sky, the same with no bare sky seen, with one
+  // texel's cover a half's step up, with one texel of the fog's cube so.
+  enum FogPicture : size_t { WEATHER = FLATS, NO_COVER, SEEN_STEP, BARE_STEP };
+  const auto flat = [](float light) {
+    return [light](uint32_t face, uint32_t /*x*/, uint32_t /*y*/) { return (face < 6) ? Colour{light, light, light} : Colour{2.f, 2.f, 2.f}; };
+  };
+  const auto weather_light = [&](uint32_t face, uint32_t x, uint32_t y) {
+    const Colour light = diagonal(face % 6, x, y);
+    return (face < 6) ? light : Colour{0.3f * light[2], 1.2f * light[0], 1.1f * light[1]};
+  };
+  const std::array<Picture, 7> fog_pictures = {
+      make_picture(PICTURE_SIDE, flat(2.f), 12, [](uint32_t, uint32_t, uint32_t) { return 1.f; }),
+      make_picture(PICTURE_SIDE, flat(5.f), 12, [](uint32_t, uint32_t, uint32_t) { return 0.25f; }),
+      make_picture(PICTURE_SIDE, flat(0.1f), 12),
+      make_picture(PICTURE_SIDE, weather_light, 12, WeatherSeen),
+      make_picture(PICTURE_SIDE, weather_light, 12),
+      make_picture(PICTURE_SIDE, weather_light, 12, [](uint32_t face, uint32_t x, uint32_t y) {
+        const float seen = WeatherSeen(face, x, y);
+        return (face == 2 && x == 11 && y == 50)
+                   ? DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(DirectX::PackedVector::XMConvertFloatToHalf(seen) + 1))
+                   : seen;
+      }),
+      make_picture(PICTURE_SIDE, [&](uint32_t face, uint32_t x, uint32_t y) {
+        Colour light = weather_light(face, x, y);
+        if (face == 10 && x == 17 && y == 5) {
+          light[1] = DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(HalfBits(light)[1] + 1));
+        }
+        return light;
+      }, 12, WeatherSeen),
+  };
+  for (const std::span<const Picture> made : {std::span<const Picture>(pictures), std::span<const Picture>(fog_pictures)}) {
+    CHECK(std::ranges::all_of(made, [](const Picture& picture) { return picture.texture != nullptr; }));
+  }
 
   // The exact solid angles of a face's texels, a MIP each.
   std::vector<std::vector<double>> angles(CUBE_MIPS);
@@ -1234,6 +1345,96 @@ int main(int argc, char** argv) {
     return device->GetDeviceRemovedReason() == S_OK;
   };
 
+  // The baked map of NVIDIA's Sky Light against `truth`, the light along `plane_directions`; those within `horizon` degrees of the horizon are
+  // not judged one by one.
+  const auto judge_sky = [&](const Shaders& with, const std::vector<Colour>& truth, double horizon, Result* result) {
+    dispatch(with.receiver.Get(), 0, 0, {.count = NORMALS}, {(NORMALS + 6 + 63) / 64, 1, 1});
+    const std::vector<std::array<float, 4>> receivers = read_lights(NORMALS + 6);
+    dispatch(with.plane.Get(), 0, 0, {.count = NORMALS}, {(NORMALS + 6 + 63) / 64, 1, 1});
+    const std::vector<std::array<float, 4>> planes = read_lights(NORMALS + 6);
+    dispatch(with.read.Get(), 0, 0, {.count = PLANE_DIRECTIONS}, {PLANE_DIRECTIONS / 64, 1, 1});
+    const std::vector<std::array<float, 4>> sky = read_lights(PLANE_DIRECTIONS);
+    // MIP 0 before the packing, and the range of the block a texel lies in.
+    Picture unpacked = {.side = CUBE};
+    Picture ranges = {.side = CUBE};
+    for (uint32_t face = 0; face < 6; ++face) {
+      std::vector<Bits> before;
+      std::vector<Bits> after;
+      read_faces(0, face, &before, &after);
+      const size_t first = unpacked.texels.size();
+      for (const Bits& bits : before) {
+        unpacked.texels.push_back({DirectX::PackedVector::XMConvertHalfToFloat(bits[0]), DirectX::PackedVector::XMConvertHalfToFloat(bits[1]), DirectX::PackedVector::XMConvertHalfToFloat(bits[2])});
+      }
+      ranges.texels.resize(unpacked.texels.size());
+      for (size_t block = 0; block < before.size() / 16; ++block) {
+        const size_t corner = first + block / (CUBE / 4) * 4 * CUBE + block % (CUBE / 4) * 4;
+        for (int channel = 0; channel < 3; ++channel) {
+          float least = 1e9f;
+          float largest = 0.f;
+          for (size_t texel = 0; texel < 16; ++texel) {
+            const float light = unpacked.texels[corner + texel / 4 * CUBE + texel % 4][channel];
+            least = std::min(least, light);
+            largest = std::max(largest, light);
+          }
+          for (size_t texel = 0; texel < 16; ++texel) ranges.texels[corner + texel / 4 * CUBE + texel % 4][channel] = largest - least;
+        }
+      }
+    }
+    // The nine numbers a channel: 1, x, y, z, x^2 - 1/3, y^2 - 1/3, z^2 - 1/3, x y, y z, z x (their light on a plane: 1, 2/3, 1/4).
+    std::array<std::array<double, 10>, 3> numbers = {};
+    const auto terms = [](const Vector& along) {
+      return std::array<double, 10>{1.0, along[0], along[1], along[2], along[0] * along[0] - 1.0 / 3.0, along[1] * along[1] - 1.0 / 3.0, along[2] * along[2] - 1.0 / 3.0,
+                                    along[0] * along[1], along[1] * along[2], along[2] * along[0]};
+    };
+    constexpr std::array<double, 10> ON_A_PLANE = {1.0, 2.0, 2.0, 2.0, 1.875, 1.875, 1.875, 3.75, 3.75, 3.75};  // 3, 7.5 and 15 of a mean x 2/3, 1/4, 1/4
+    for (uint32_t direction = 0; direction < PLANE_DIRECTIONS; ++direction) {
+      const Vector& along = plane_directions[direction];
+      const auto of = terms(along);
+      for (int channel = 0; channel < 3; ++channel) {
+        for (size_t term = 0; term < of.size(); ++term) numbers[channel][term] += truth[direction][channel] * of[term] / PLANE_DIRECTIONS;
+      }
+    }
+    for (uint32_t direction = 0; direction < PLANE_DIRECTIONS; ++direction) {
+      const Colour before = ReadPicture(unpacked, plane_directions[direction]);
+      const Colour range = ReadPicture(ranges, plane_directions[direction]);
+      const double from_below = std::acos(std::clamp(-plane_directions[direction][1], -1.0, 1.0)) * 180.0 / std::numbers::pi;
+      if (std::abs(from_below - 90.0) < horizon) {
+        ++result->picture_left_out;
+        continue;
+      }
+      for (int channel = 0; channel < 3; ++channel) {
+        const double allowed = 0.0147 * truth[direction][channel] + 0.01 * numbers[channel][0];
+        const double off = std::abs(sky[direction][channel] - truth[direction][channel]);
+        if (off / allowed > result->picture_off) {
+          result->picture_off = off / allowed;
+          result->picture_worst = from_below;
+        }
+        if (off > allowed) result->picture_farthest = std::max(result->picture_farthest, from_below);
+        result->picture_unpacked = std::max(result->picture_unpacked, std::abs(before[channel] - truth[direction][channel]) / allowed);
+        result->picture_off_second = std::max(result->picture_off_second, off / (allowed + range[channel]));
+      }
+    }
+    for (size_t normal = 0; normal < normals.size(); ++normal) {
+      std::array<double, 3> arriving = {};
+      std::array<double, 3> want = {};
+      for (uint32_t direction = 0; direction < PLANE_DIRECTIONS; ++direction) {
+        const double weight = std::max(Dot(normals[normal], plane_directions[direction]), 0.0) * 4.0 / PLANE_DIRECTIONS;
+        for (int channel = 0; channel < 3; ++channel) {
+          arriving[channel] += weight * sky[direction][channel];
+          want[channel] += weight * truth[direction][channel];
+        }
+      }
+      const auto of = terms(normals[normal]);
+      for (int channel = 0; channel < 3; ++channel) {
+        result->picture_plane = std::max(result->picture_plane, std::abs(arriving[channel] * receivers[normal][channel] / want[channel] - 1.0));
+        double light = 0.0;
+        for (size_t term = 0; term < of.size(); ++term) light += numbers[channel][term] * of[term] * ON_A_PLANE[term];
+        result->picture_numbers = std::max(result->picture_numbers, std::abs(planes[normal][channel] - light) / numbers[channel][0]);
+        result->picture_factor = std::max({result->picture_factor, std::abs(receivers[normal][channel] - 1.0), std::abs(planes[normal][3] - 1.0)});
+      }
+    }
+  };
+
   // NVIDIA's Sky Light: the two judged cubes, each from a map of Game's Look (whose scale the sun's texel holds), then the trigger.
   const auto judge_pictures = [&](const Shaders& with, Result* result) {
     const auto fitted = [&]() {
@@ -1247,89 +1448,12 @@ int main(int argc, char** argv) {
       reopen();
       fit_picture(with, picture);
       if (!finish(with, PICTURE)) return false;
-      dispatch(with.receiver.Get(), 0, 0, {.count = NORMALS}, {(NORMALS + 6 + 63) / 64, 1, 1});
-      const std::vector<std::array<float, 4>> receivers = read_lights(NORMALS + 6);
-      dispatch(with.plane.Get(), 0, 0, {.count = NORMALS}, {(NORMALS + 6 + 63) / 64, 1, 1});
-      const std::vector<std::array<float, 4>> planes = read_lights(NORMALS + 6);
-      dispatch(with.read.Get(), 0, 0, {.count = PLANE_DIRECTIONS}, {PLANE_DIRECTIONS / 64, 1, 1});
-      const std::vector<std::array<float, 4>> sky = read_lights(PLANE_DIRECTIONS);
-      // MIP 0 before the packing, and the range of the block a texel lies in.
-      Picture unpacked = {.side = CUBE};
-      Picture ranges = {.side = CUBE};
-      for (uint32_t face = 0; face < 6; ++face) {
-        std::vector<Bits> before;
-        std::vector<Bits> after;
-        read_faces(0, face, &before, &after);
-        const size_t first = unpacked.texels.size();
-        for (const Bits& bits : before) {
-          unpacked.texels.push_back({DirectX::PackedVector::XMConvertHalfToFloat(bits[0]), DirectX::PackedVector::XMConvertHalfToFloat(bits[1]), DirectX::PackedVector::XMConvertHalfToFloat(bits[2])});
-        }
-        ranges.texels.resize(unpacked.texels.size());
-        for (size_t block = 0; block < before.size() / 16; ++block) {
-          const size_t corner = first + block / (CUBE / 4) * 4 * CUBE + block % (CUBE / 4) * 4;
-          for (int channel = 0; channel < 3; ++channel) {
-            float least = 1e9f;
-            float largest = 0.f;
-            for (size_t texel = 0; texel < 16; ++texel) {
-              const float light = unpacked.texels[corner + texel / 4 * CUBE + texel % 4][channel];
-              least = std::min(least, light);
-              largest = std::max(largest, light);
-            }
-            for (size_t texel = 0; texel < 16; ++texel) ranges.texels[corner + texel / 4 * CUBE + texel % 4][channel] = largest - least;
-          }
-        }
-      }
       std::vector<Colour> truth(PLANE_DIRECTIONS);
-      // The nine numbers a channel: 1, x, y, z, x^2 - 1/3, y^2 - 1/3, z^2 - 1/3, x y, y z, z x (their light on a plane: 1, 2/3, 1/4).
-      std::array<std::array<double, 10>, 3> numbers = {};
-      const auto terms = [](const Vector& along) {
-        return std::array<double, 10>{1.0, along[0], along[1], along[2], along[0] * along[0] - 1.0 / 3.0, along[1] * along[1] - 1.0 / 3.0, along[2] * along[2] - 1.0 / 3.0,
-                                      along[0] * along[1], along[1] * along[2], along[2] * along[0]};
-      };
-      constexpr std::array<double, 10> ON_A_PLANE = {1.0, 2.0, 2.0, 2.0, 1.875, 1.875, 1.875, 3.75, 3.75, 3.75};  // 3, 7.5 and 15 of a mean x 2/3, 1/4, 1/4
       for (uint32_t direction = 0; direction < PLANE_DIRECTIONS; ++direction) {
         const Vector& along = plane_directions[direction];
         truth[direction] = ReadPicture(picture, {along[0], std::max(along[1], 0.0), along[2]});
-        const auto of = terms(along);
-        for (int channel = 0; channel < 3; ++channel) {
-          for (size_t term = 0; term < of.size(); ++term) numbers[channel][term] += truth[direction][channel] * of[term] / PLANE_DIRECTIONS;
-        }
       }
-      for (uint32_t direction = 0; direction < PLANE_DIRECTIONS; ++direction) {
-        const Colour before = ReadPicture(unpacked, plane_directions[direction]);
-        const Colour range = ReadPicture(ranges, plane_directions[direction]);
-        const double from_below = std::acos(std::clamp(-plane_directions[direction][1], -1.0, 1.0)) * 180.0 / std::numbers::pi;
-        for (int channel = 0; channel < 3; ++channel) {
-          const double allowed = 0.0147 * truth[direction][channel] + 0.01 * numbers[channel][0];
-          const double off = std::abs(sky[direction][channel] - truth[direction][channel]);
-          if (off / allowed > result->picture_off) {
-            result->picture_off = off / allowed;
-            result->picture_worst = from_below;
-          }
-          if (off > allowed) result->picture_farthest = std::max(result->picture_farthest, from_below);
-          result->picture_unpacked = std::max(result->picture_unpacked, std::abs(before[channel] - truth[direction][channel]) / allowed);
-          result->picture_off_second = std::max(result->picture_off_second, off / (allowed + range[channel]));
-        }
-      }
-      for (size_t normal = 0; normal < normals.size(); ++normal) {
-        std::array<double, 3> arriving = {};
-        std::array<double, 3> want = {};
-        for (uint32_t direction = 0; direction < PLANE_DIRECTIONS; ++direction) {
-          const double weight = std::max(Dot(normals[normal], plane_directions[direction]), 0.0) * 4.0 / PLANE_DIRECTIONS;
-          for (int channel = 0; channel < 3; ++channel) {
-            arriving[channel] += weight * sky[direction][channel];
-            want[channel] += weight * truth[direction][channel];
-          }
-        }
-        const auto of = terms(normals[normal]);
-        for (int channel = 0; channel < 3; ++channel) {
-          result->picture_plane = std::max(result->picture_plane, std::abs(arriving[channel] * receivers[normal][channel] / want[channel] - 1.0));
-          double light = 0.0;
-          for (size_t term = 0; term < of.size(); ++term) light += numbers[channel][term] * of[term] * ON_A_PLANE[term];
-          result->picture_numbers = std::max(result->picture_numbers, std::abs(planes[normal][channel] - light) / numbers[channel][0]);
-          result->picture_factor = std::max({result->picture_factor, std::abs(receivers[normal][channel] - 1.0), std::abs(planes[normal][3] - 1.0)});
-        }
-      }
+      judge_sky(with, truth, 0.0, result);
       reopen();
     }
 
@@ -1347,6 +1471,95 @@ int main(int argc, char** argv) {
     const ComPtr<ID3D12Resource> upload = fit_cube(with, CUBES[7]);
     const bool left = fitted().changed[0] != 0;
     if (!left || !bakes(pictures[0]) || bakes(pictures[0])) ++result->picture_missed;
+    return device->GetDeviceRemovedReason() == S_OK;
+  };
+
+  // The game's fog in that map: F-1 to F-6, on pictures of twelve faces (the sky, then the cube the fog reads).
+  const auto judge_fogs = [&](const Shaders& with, Result* result) {
+    // Each from a map of Game's Look, so that the bake runs whatever stood there.
+    const auto bake_fogged = [&](const Picture& picture, const Fog& fog, bool asked) {
+      if (!bake(with, CUBES[7])) return false;
+      reopen();
+      const ComPtr<ID3D12Resource> upload = set_sun(CUBES[7], fog);
+      fit_picture(with, picture, asked);
+      return finish(with, PICTURE, asked);
+    };
+    constexpr std::array<float, FLATS> WANT = {2.5f, 5.125f, 0.1f};
+    for (size_t flat = 0; flat < FLATS; ++flat) {
+      if (!bake_fogged(fog_pictures[flat], HALF_FOG, true)) return false;
+      dispatch(with.read.Get(), 0, 0, {.count = 4096}, {64, 1, 1});
+      for (const std::array<float, 4>& light : read_lights(4096)) {
+        for (int channel = 0; channel < 3; ++channel) result->fog_flat[flat] = std::max(result->fog_flat[flat], std::abs(light[channel] / double{WANT[flat]} - 1.0));
+      }
+      reopen();
+    }
+
+    const Picture& weather = fog_pictures[WEATHER];
+    const size_t faces = size_t{6} * weather.side * weather.side;
+    const Picture bare = {.side = weather.side, .texels = {weather.texels.begin() + faces, weather.texels.end()}};
+    const Picture seen = {.side = weather.side, .texels = weather.seen};
+    for (const Fog& fog : {NIGHT, SEA}) {
+      if (!bake_fogged(weather, fog, true)) return false;
+      std::vector<Colour> truth(PLANE_DIRECTIONS);
+      for (uint32_t direction = 0; direction < PLANE_DIRECTIONS; ++direction) {
+        const Vector& along = plane_directions[direction];
+        const Vector upward = {along[0], std::max(along[1], 0.0), along[2]};
+        truth[direction] = ThroughFog(fog, along, ReadPicture(weather, upward), ReadPicture(seen, upward)[0], ReadPicture(bare, upward));
+      }
+      judge_sky(with, truth, 0.3, result);
+      reopen();
+    }
+
+    // F-4: the map's bits, before the packing and after it, against those of a bake that was not asked for the fog.
+    const auto map_bits = [&] {
+      std::vector<Bits> all;
+      for (uint32_t face = 0; face < 6; ++face) {
+        std::vector<Bits> before;
+        std::vector<Bits> after;
+        read_faces(0, face, &before, &after);
+        all.insert(all.end(), before.begin(), before.end());
+        all.insert(all.end(), after.begin(), after.end());
+      }
+      return all;
+    };
+    if (!bake_fogged(weather, NIGHT, false)) return false;
+    const std::vector<Bits> without = map_bits();
+    reopen();
+    Fog unmarked = NIGHT;
+    unmarked.c[3] = 0.f;
+    Fog another_form = NIGHT;
+    another_form.leg = 1.f;
+    for (size_t index = 0; const auto& [picture, fog] : {std::pair{&weather, unmarked}, std::pair{&weather, another_form}, std::pair{&fog_pictures[NO_COVER], NIGHT}}) {
+      if (!bake_fogged(*picture, fog, true)) return false;
+      if (map_bits() != without) result->fog_changed |= 1u << index;
+      reopen();
+      ++index;
+    }
+
+    // F-5, F-6: the trigger.
+    const auto bakes = [&](const Picture& picture, const Fog& fog, bool asked = true) {
+      const ComPtr<ID3D12Resource> upload = set_sun(CUBES[7], fog);
+      fit_picture(with, picture, asked);
+      Fit made = {};
+      std::memcpy(&made, read_buffer(fit.Get(), WRITE, sizeof(Fit)).data(), sizeof(Fit));
+      return made.changed[0] != 0;
+    };
+    bakes(weather, NIGHT);
+    for (int frame = 0; frame < 60; ++frame) result->fog_idle += (bakes(weather, NIGHT) ? 1 : 0);
+    const auto once = [&](const Picture& picture, const Fog& fog, bool asked = true) {
+      const bool held = bakes(picture, fog, asked) && !bakes(picture, fog, asked) && bakes(weather, NIGHT) && !bakes(weather, NIGHT);
+      if (!held) ++result->fog_missed;
+    };
+    for (size_t number = 0; number < 12; ++number) {
+      Fog stepped = NIGHT;
+      float& changed = std::array{&stepped.a, &stepped.b, &stepped.c}[number / 4]->at(number % 4);  // c's z the add-on's Fog Strength, its w the mark
+      changed = std::nextafter(changed, 1e9f);
+      once(weather, stepped);
+    }
+    once(weather, another_form);
+    once(fog_pictures[SEEN_STEP], NIGHT);
+    once(fog_pictures[BARE_STEP], NIGHT);
+    once(weather, NIGHT, false);
     return device->GetDeviceRemovedReason() == S_OK;
   };
 
@@ -1443,10 +1656,30 @@ int main(int argc, char** argv) {
     bar(result.picture_idle == 0, "E-9");
     bar(result.picture_missed == 0, "E-9b, E-9c");
   }
+  const auto print_fogs = [](const Result& result) {
+    std::printf("F-1 off by %.3f %.3f %.3f %%; F-2 %.3f of its bar (before the packing %.3f; second %.3f; %u directions at the horizon left out), F-3 an open plane %.4f %%, without a ray %.4f %%, factor and scale off 1 by %.4f; F-4 cases with other bits: %X; F-5 %u bakes of 60 under one weather, F-6 %u of 16 changes missed\n",
+                100.0 * result.fog_flat[0], 100.0 * result.fog_flat[1], 100.0 * result.fog_flat[2], result.picture_off, result.picture_unpacked, result.picture_off_second, result.picture_left_out, 100.0 * result.picture_plane,
+                100.0 * result.picture_numbers, result.picture_factor, result.fog_changed, result.fog_idle, result.fog_missed);
+  };
+  {
+    Result result;
+    CHECK(judge_fogs(shipped, &result));
+    print_fogs(result);
+    bar(std::ranges::all_of(result.fog_flat, [](double off) { return off <= 0.015; }), "F-1");
+    first_bar(result.picture_off <= 1.0, "F-2", "straight down the horizon's colours meet in one block, which the format draws on one line");
+    bar(result.picture_unpacked <= 1.0, "F-2 before the packing");
+    bar(result.picture_off_second <= 1.0, "F-2, second");
+    bar(result.picture_plane <= 0.01 && result.picture_numbers <= 0.01 && result.picture_factor == 0.0, "F-3");
+    bar(result.fog_changed == 0, "F-4");
+    bar(result.fog_idle == 0, "F-5");
+    bar(result.fog_missed == 0, "F-6");
+  }
 
-  // The mutants: a text that must stand once in its file, the cube they run on (MADE: the made maps, PICTURES: the sky cubes), what must break.
+  // The mutants: a text that must stand once in its file, the cube they run on (MADE: the made maps, PICTURES: the sky cubes, FOGS: those with the
+  // fog), what must break.
   constexpr size_t MADE = CUBES.size();
   constexpr size_t PICTURES = MADE + 1;
+  constexpr size_t FOGS = PICTURES + 1;
   struct Mutant {
     const char* name;
     Source file;
@@ -1455,7 +1688,7 @@ int main(int argc, char** argv) {
     size_t cube;
     bool (*caught)(const Result& result);
   };
-  const std::array<Mutant, 38> mutants = {{
+  const std::array<Mutant, 50> mutants = {{
       {.name = "M1 degree 2 not divided by 1/4", .file = BAKE, .text = "4.f * up_bend * 0.5f", .instead = "up_bend * 0.5f", .cube = 7,
        .caught = [](const Result& result) { return result.closed > 0.01; }},
       {.name = "M2 the column drawn evenly", .file = ENVIRONMENT, .text = "(sum > 0.f) ? left_sum / sum : 0.5f", .instead = "0.5f", .cube = 3,
@@ -1537,6 +1770,31 @@ int main(int argc, char** argv) {
        .caught = [](const Result& result) { return result.picture_missed != 0; }},
       {.name = "M38 the sky's blocks on another face", .file = ENCODER, .text = "OutputTexture[uint3(blockCoord, faceIndex)] = block;", .instead = "OutputTexture[uint3(blockCoord, faceIndex ^ 1)] = block;", .cube = PICTURES,
        .caught = [](const Result& result) { return result.picture_unpacked <= 1.0 && result.picture_off_second > 1.0; }},
+      {.name = "M39 the fog's own light left out", .file = BAKE, .text = "BATTLE_SKY_OF(sky, way.rgb, way.www,", .instead = "BATTLE_SKY_OF(sky, 0.f, way.www,", .cube = FOGS,
+       .caught = [](const Result& result) { return result.fog_flat[0] > 0.015 && result.fog_flat[1] > 0.015; }},
+      {.name = "M40 the clouds' cover not asked", .file = FOG, .text = "sky.rgb + sky.a * (light", .instead = "sky.rgb + 1.f * (light", .cube = FOGS,
+       .caught = [](const Result& result) { return result.fog_flat[0] <= 0.015 && result.fog_flat[1] > 0.015; }},
+      {.name = "M41 the fog left out of the bake", .file = BAKE, .text = "if (fogged && sky.a > 0.f) {", .instead = "if (false) {", .cube = FOGS,
+       .caught = [](const Result& result) { return result.fog_flat[0] > 0.015 && result.picture_off_second > 1.0 && result.fog_missed == 0; }},
+      {.name = "M42 a tenth of the way", .file = FOG, .text = "SKY_FOG_DISTANCE = 13000.f;", .instead = "SKY_FOG_DISTANCE = 1300.f;", .cube = FOGS,
+       .caught = [](const Result& result) { return result.picture_unpacked > 1.0 && result.picture_off_second > 1.0; }},
+      {.name = "M43 from the eye, 600 m up", .file = BAKE, .text = "0.f, 0.f,\n                                          direction * SKY_FOG_DISTANCE,",
+       .instead = "float3(0.f, 600.f, 0.f), float3(0.f, 600.f, 0.f), float3(0.f, 600.f, 0.f) + direction * SKY_FOG_DISTANCE,", .cube = FOGS,
+       .caught = [](const Result& result) { return result.picture_unpacked > 1.0; }},
+      {.name = "M44 the cover not in the sum", .file = BAKE, .text = "if (bake_fog != 0u) value.w += asuint(light.a) * 2654435769u;", .instead = "", .cube = FOGS,
+       .caught = [](const Result& result) { return result.fog_missed == 1; }},
+      {.name = "M45 the numbers not in the sum", .file = BAKE, .text = "seen = PictureMix(asuint(sun[uint2(BATTLE_FOG_TEXEL + texel, 0u)]) ^ uint4(seen, 0u, 0u));", .instead = "", .cube = FOGS,
+       .caught = [](const Result& result) { return result.fog_missed == 12; }},
+      {.name = "M46 the fog's cube not in the sum", .file = BAKE, .text = "if (all(id.xy < side)) {", .instead = "if (all(id.xy < side) && id.z < 6u) {", .cube = FOGS,
+       .caught = [](const Result& result) { return result.fog_missed == 1; }},
+      {.name = "M47 a moving number in the sum", .file = BAKE, .text = "asuint(sun[uint2(LEG_FOG_TEXEL, 0u)].w), 1u))", .instead = "asuint(sun[uint2(LEG_FOG_TEXEL, 0u)].w), fit_out[0].picture.z))", .cube = FOGS,
+       .caught = [](const Result& result) { return result.fog_idle != 0; }},
+      {.name = "M48 the other form's mark not asked", .file = BAKE, .text = "bake_fog != 0u && sun[uint2(LEG_FOG_TEXEL, 0u)].w == 0.f && ", .instead = "bake_fog != 0u && ", .cube = FOGS,
+       .caught = [](const Result& result) { return result.fog_changed == 2; }},
+      {.name = "M49 the mark not asked", .file = BAKE, .text = " && sun[uint2(BATTLE_FOG_TEXEL + 2u, 0u)].w == BATTLE_FOG_MARK;", .instead = ";", .cube = FOGS,
+       .caught = [](const Result& result) { return result.fog_changed == 1; }},
+      {.name = "M50 the fog unasked", .file = BAKE, .text = "const bool fogged = bake_fog != 0u && ", .instead = "const bool fogged = ", .cube = FOGS,
+       .caught = [](const Result& result) { return result.fog_changed != 0; }},
   }};
   for (const Mutant& mutant : mutants) {
     std::array<std::string, SOURCES> mutated = texts;
@@ -1551,6 +1809,8 @@ int main(int argc, char** argv) {
       CHECK(judge_made(changed, &result));
     } else if (mutant.cube == PICTURES) {
       CHECK(judge_pictures(changed, &result));
+    } else if (mutant.cube == FOGS) {
+      CHECK(judge_fogs(changed, &result));
     } else {
       // Another cube first: the mutant before may have left this one's maps, which the trigger would keep.
       CHECK(bake(shipped, CUBES[(mutant.cube + 1) % CUBES.size()]));
@@ -1564,6 +1824,8 @@ int main(int argc, char** argv) {
                   result.ramp_off_second, result.ramp_off_drawn, result.skipped_stepped ? "skipped" : "baked", result.missed_changes, static_cast<unsigned long long>(result.wrong_black));
     } else if (mutant.cube == PICTURES) {
       print_pictures(result);
+    } else if (mutant.cube == FOGS) {
+      print_fogs(result);
     } else {
       std::printf("on %s (E-1 %.3f %%, E-1b %.3f %%, E-1d %.2f, means %.3f %%, variance x%.3f, E-2b %.1f, integral %.4f, E-4 off the own chain %.3f %%, E-4b %.3f %%, E-5b second %.2f, share %.4f)\n",
                   CUBES[mutant.cube].name, 100.0 * std::min(result.look, 1e4), 100.0 * result.closed, result.direction_off, 100.0 * result.mean_apart, result.variance_ratio, result.importance_off, result.density,

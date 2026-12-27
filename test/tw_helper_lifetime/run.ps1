@@ -28,7 +28,7 @@ param(
   # FAIL (the debug layer's message), after this one's pass. -Narrow: `--real narrow` alone, with its control.
   [string]$ControlViewHelper = '',
   [switch]$Narrow,
-  # R-2383: a folder with a helper built with CONTROL_SKY_MAP: `--real sky` there must FAIL with each of its six planted faults
+  # R-2383: a folder with a helper built with CONTROL_SKY_MAP: `--real sky` there must FAIL with each of its ten planted faults
   # (RENODX_TW_CONTROL_SKY_MAP, rt_d3d12.hpp SkyFault), after this one's pass.
   [string]$ControlSkyHelper = '',
   # With -RealHelper: only the sky's map (`--real sky`) and its faults. Also one of the test's own (with -ControlSkyHelper, on this one's
@@ -83,6 +83,15 @@ if ($BuildOnly) { return }
 # One run of the test at a time, ended after $Minutes (more than twice a quiet PC's: a step that never comes ends the test by
 # itself, after END_LIMIT). The real helper's ask for the card themselves, a group of starts at a time (tests.cpp TakeCard).
 function Invoke-LifetimeTest([string]$Folder, [string[]]$Arguments, [double]$Minutes) {
+  # A failed run's helper is ended with it, but holds its log until Windows has let its memory go. The next helper would then write no
+  # log, and a step that waits for a line of it would never end.
+  $log = Join-Path $Folder 'renodx-tw-dlaa64.log'
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  while (Test-Path -LiteralPath $log) {
+    try { [IO.File]::Open($log, 'Open', 'ReadWrite', 'None').Dispose(); break } catch [IO.IOException] { }
+    if ($clock.Elapsed.TotalMinutes -gt 2) { throw "$log is still held by the last run's helper" }
+    Start-Sleep -Milliseconds 100
+  }
   Invoke-AskingForCard (Join-Path $Folder 'helper_lifetime.exe') $Arguments -Note 'tw_helper_lifetime' -Minutes $Minutes -NoLock:$NoLock
 }
 # A helper with a planted fault. A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a
@@ -115,14 +124,17 @@ try {
     if ($ControlSkyHelper -ne '') {
       $controlRoot = (Resolve-Path -LiteralPath $ControlSkyHelper).Path
       Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
-      foreach ($planted in (1..6) + 10) {  # not $fault: the parameter's, whose ValidateSet refuses a number
+      foreach ($planted in (1..9) + 10) {  # not $fault: the parameter's, whose ValidateSet refuses a number
         $env:RENODX_TW_CONTROL_SKY_MAP = $planted
         $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'sky') 8)
         $code = $LASTEXITCODE
         $env:RENODX_TW_CONTROL_SKY_MAP = $null
         $output
-        $line = if ($planted -eq 5) { 'FAIL: the light cache starts empty at each new form' } else { "FAIL: the open floor has this frame's sky" }
-        if ($planted -eq 10) { $line = "FAIL: the sky's map made once, its form said at each change" }
+        $line = "FAIL: the open floor has this frame's sky"
+        if ($planted -eq 5) { $line = 'FAIL: the light cache starts empty at each new form' }
+        if ($planted -eq 7) { $line = "FAIL: the sky's map made once a set, its form and its fog said at each change" }
+        if ($planted -eq 9) { $line = "FAIL: the debug layer silent on the sky's map and its fog" }
+        if ($planted -eq 10) { $line = "FAIL: the sky's map made once a set, its form and its fog said at each change" }
         if ($code -eq 0) { throw "CONTROL_SKY_MAP ${planted}: the helper passed the sky map regression" }
         if (-not @($output | Where-Object { $_.StartsWith($line) }).Count) { throw "CONTROL_SKY_MAP ${planted}: NOT PROVEN, the regression failed before its own check ('$line' missing)" }
         "CONTROL_SKY_MAP ${planted}: the sky map regression failed on its own check, as it must"

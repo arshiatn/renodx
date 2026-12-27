@@ -26,7 +26,8 @@
 // past the kept point dimmed with the path's weight, a reuse that forgets the way's haze, the first part taken for a later one.
 // And open ground whose sky the paths bring through the haze (R-2417): under FAR_SKY the shine's 2 comes as 2.5, under MISTY by the test's
 // own sums, which know what the game's fog draw takes from the eye to the ground; the matte sky, the game's ambient, stays 1. Planted
-// faults: the bare cube, the haze's own light left out, the way's start not seen by the camera, that light brought a second time.
+// faults: the bare cube, the haze's own light left out, the way's start not seen by the camera, that light brought a second time. With NVIDIA's
+// Sky Light, whose map holds that hazy sky, the matte light is it too (R-3362); fault: the haze laid on it a second time.
 //
 // The part `smoke`: cards of smoke and a flame on the first way of the paths, every reuse on, by the same judge: light X comes as
 // X x (1 - the card's opacity) + its own light. A card close over the whole floor (in the room with HALF, whose own light it dims too, and
@@ -153,7 +154,7 @@ class ShineTest {
     Judge(misty_sky);
     const std::string through = "PT_SHINE_SKY(PT_LEAVING_PLACE(surface), direction, RAB_IsSurfaceValid(surface))";
     faulty(sky, "FAULT_SKY_BARE", {{bridge, through, "environment.SampleLevel(alpha_sampler, direction, 0.f).rgb"}});
-    faulty(sky, "FAULT_SKY_HAZE_NOT_ITS_LIGHT", {{"rt_path.hlsli", "sky.a * (fog.light - ", "sky.a * (0.f - "}});
+    faulty(sky, "FAULT_SKY_HAZE_NOT_ITS_LIGHT", {{"rt_path.hlsli", "BATTLE_SKY_OF(sky, fog.light, ", "BATTLE_SKY_OF(sky, 0.f, "}});
     faulty(misty_sky, "FAULT_SKY_HAZE_NOT_SEEN", {{bridge, through, "SkyThroughFog(PT_LEAVING_PLACE(surface), direction, false)"}});
     faulty(sky, "FAULT_SKY_HAZE_TWICE", {{bridge, "        PtSkies(from, ray.Direction, matte_sky, sky);", R"(        PtSkies(from, ray.Direction, matte_sky, sky);
 #if !defined(PT_MATTE)
@@ -162,6 +163,14 @@ class ShineTest {
           user_data.haze_shine += ctx.GetPathThroughput() * haze_shine_share * FogBetween(PT_LEAVING_PLACE(from), PT_LEAVING_PLACE(from) + ray.Direction * SKY_FOG_DISTANCE, primary).light;
         }
 #endif)"}});
+    // NVIDIA's Sky Light (R-3362): its map holds the hazy sky, so the matte light and the shine have the same.
+    Case one_sky = sky;
+    one_sky.name = "one hazy sky for the matte light and the shine";
+    one_sky.one_sky = true;
+    Judge(one_sky);
+    faulty(one_sky, "FAULT_SKY_MAP_HAZED_AGAIN", {{"rt_path.hlsli", "sky = SkyLight(direction, shade, mip) * first_calibration;", R"(
+    const FogOnWay again = FogBetween(origin, origin + direction * SKY_FOG_DISTANCE, true);
+    sky = SkyLight(direction, shade, mip) * first_calibration * again.left + again.light;)"}});
     MatteKernels(tw_haze::MISTY);
   }
 
@@ -293,8 +302,15 @@ class ShineTest {
     namespace table = twattila::dlaa_helper::lobe_weight;
     lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
     gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
+    // The paths' own map (rt_env.hlsli) in NVIDIA's form, as rt_env_bake.hlsl makes it of that cube under FAR_SKY (test/tw_rt_env F-1).
+    const auto light = static_cast<float>(Case{.haze = tw_haze::FAR_SKY}.Sky());
+    env_map_ = gpu_->Texture(4, 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 6);
+    const std::vector<Row4> lights(16, {light, light, light, 1.f});
+    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(env_map_.Get(), side, lights.data(), 16);
+    env_fit_ = gpu_->Upload(ENV_FIT.data(), sizeof(ENV_FIT));
     return gpu_->Execute();
   }
+  static constexpr std::array<uint32_t, 72> ENV_FIT = {0, 0, 2, std::bit_cast<uint32_t>(1.f)};  // EnvFit: ENV_FORM_NVIDIA, its scale
   static constexpr uint32_t FRAMES = 4;
   static constexpr double LIMIT = 0.01;
   static constexpr Vector ROOM_LOW = {-8., 0., -4.};  // Picture::CreateRoom
@@ -404,6 +420,7 @@ class ShineTest {
     bool everywhere = false;                          // each way meets one of them, whole
     uint32_t smoke_frames = 0b1111;                   // the frames, from bit 0, that have it
     bool uneven = false;                              // the sky that a shine mirrors: SkyAlong
+    bool one_sky = false;                             // the matte light's too: NVIDIA's map
 
     bool Smoky() const { return !cards.empty() && (smoke_frames >> (FRAMES - 1)) != 0; }
     // The haze's light changes with the direction: summed, but for a mirror, whose path goes on.
@@ -421,6 +438,7 @@ class ShineTest {
     double Smoked(double light, double flames) const { return (Smoky() && everywhere) ? Behind(cards[0], light, flames, 1., double{cards[0].own_light} * cards[0].colour[1]) : light; }
     // What a ray that meets nothing brings, the same from every direction.
     double Sky() const { return haze ? tw_haze::Arriving(*haze, {}, {}, {tw_haze::SKY_WAY, 0., 0.}, SKY) : SKY; }
+    double MatteSky() const { return one_sky ? Sky() : 1.; }
     double Colour() const { return (surfaces > 1) ? 0.5 : 1.; }
     // What arrives from every wall of the room, by a path of `count` surfaces.
     double Light(uint32_t count) const {
@@ -565,6 +583,10 @@ class ShineTest {
     }
     picture->added = {{"environment", {.resource = (at.uneven ? uneven_environment_ : environment_).Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}},
                       {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
+    if (at.one_sky) {
+      picture->added["env_map"] = {.resource = env_map_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
+      picture->added["env_fit"] = {.resource = env_fit_.Get(), .elements = 1, .stride = sizeof(ENV_FIT)};
+    }
     if (!(at.room ? picture->CreateRoom() : picture->CreateUnderSky(SkyScene::OPEN))) return false;
     if (!at.cards.empty()) {
       picture->PutSmoke(at.cards);
@@ -695,7 +717,7 @@ class ShineTest {
             sent = SentBy({0., 1., 0.}, view, 1., 0., HAZE_STEPS, arriving(pixel, true, 0.));
             sent.shine = 0.;
           } else if (region == GROUND) {
-            sent.matte = at.Smoked(at.room ? at.Light(at.surfaces) : 1., 0.);
+            sent.matte = at.Smoked(at.room ? at.Light(at.surfaces) : at.MatteSky(), 0.);
           }
           if (region != GROUND) {
             // At 1280 x 720 a block of 5 x 5 pixels of one tile takes its middle one's sums: over it they are as good as straight.
@@ -720,7 +742,7 @@ class ShineTest {
                 known->second = sum(100, [](const Vector&) { return 1.; });
               }
               sent = known->second;
-              sent.matte *= at.Smoked(at.room ? at.Light(at.surfaces) : 1., 0.);
+              sent.matte *= at.Smoked(at.room ? at.Light(at.surfaces) : at.MatteSky(), 0.);
             }
             // A mirror's path goes on for one bounce more: the wall's light, and what the wall sends of the next one's.
             const double light = at.Directed() ? 1. : at.Smoked(!at.room ? at.Sky() : at.Light(at.surfaces + (roughness[pixel] == 0 ? 1 : 0)), flames);
@@ -828,7 +850,7 @@ class ShineTest {
           if (std::ranges::find(at.shown_in, Part{.region = region, .shine = shine}) == at.shown_in.end()) continue;
           ++looked_at;
           caught += (std::abs(share - 1.) > LIMIT + (3. * error)) ? 1 : 0;
-        } else if (!at.changes.empty() && (at.room ? (region == GROUND) : (shine && region == MIRROR + 1))) {
+        } else if (!at.changes.empty() && ((at.room || at.one_sky) ? (region == GROUND) : (shine && region == MIRROR + 1))) {
           ++looked_at;
           caught += (std::abs(share - 1.) > LIMIT + (3. * error)) ? 1 : 0;
         }
@@ -1429,7 +1451,7 @@ class ShineTest {
   std::string include_;
   uint32_t first_index_;
   mutable std::map<std::pair<size_t, size_t>, Sent> sums_;  // SentBy's by pixel and region, the same in every case
-  ComPtr<ID3D12Resource> environment_, uneven_environment_, lobe_weight_;
+  ComPtr<ID3D12Resource> environment_, uneven_environment_, lobe_weight_, env_map_, env_fit_;
 };
 
 }  // namespace tw_rt_pt

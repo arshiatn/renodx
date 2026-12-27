@@ -3,7 +3,7 @@
 # -Fault <n>: a planted fault in a copy of rt_scene.hpp (never in src), the run must fail: 1 the host's test left out; 2 the
 # lock held over BindFogShadows; 3 the game's two buffers in each other's place; 4 every fog draw of a frame writes;
 # 5 real torches do not ask for them. The fog's cube: 6 the Light Bounce does not ask for it; 7 the side of an older frame's
-# reflections; 8 a smaller cube refused; 9 the row does not hold it back; 10 the reflections' own slices; 11 its code made with the
+# reflection pass; 8 a smaller cube refused; 9 the row does not hold it back; 10 the reflections' own slices; 11 its code made with the
 # reflections alone.
 # -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before; all: both.
 # -NoLock: the caller holds the ticket.

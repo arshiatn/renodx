@@ -555,8 +555,9 @@ void PtWeigh(RAB_Surface surface, inout RTXDI_BrdfRaySample ray_sample) {
 
 // The sky a shiny primary's first ray brings along `direction`: `matte` the paths' sky (rt_env.hlsli), as every matte surface's (only where
 // the paths bring it, PT_FIRST_SKY), `shine` the cube the game's own reflections read, through the game's fog (SkyThroughFog).
-// With NVIDIA's Sky Light the matte sky is that cube's too, one sky for both as RTXDI FullSample's (RAB_PathTracer.hlsli:542-547), but
-// without the fog: the map has no place. With Game's Look it is the game's ambient. [REF: OpenUSD UsdLux LightAPI inputs:diffuse,
+// With NVIDIA's Sky Light the matte sky is that cube's too, through the same fog, one sky for both as RTXDI FullSample's
+// (RAB_PathTracer.hlsli:542-547); the map has no place, so its fog is one fixed place's and the way's alone (rt_env_bake.hlsl). With
+// Game's Look it is the game's ambient. [REF: OpenUSD UsdLux LightAPI inputs:diffuse,
 // inputs:specular (schema.usda): a light has its own strength for each lobe; NVIDIA Omniverse RTX, Lighting, "Common Light Properties": the
 // same two]: the game's ambient is then a dome with 1 and 0, its cube one with 0 and 1.
 void PtSkies(RAB_Surface surface, float3 direction, out float3 matte, out float3 shine) {

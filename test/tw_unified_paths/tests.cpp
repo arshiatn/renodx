@@ -63,6 +63,10 @@
 //    traced place of the slider; at a sun draw without a cube (the pass has one all the same), on the campaign map (its cube is as good a
 //    picture, of another place), with a cube of 8 bits a colour, or with one larger than the textures (no cube and that one said once each
 //    in the log): Game's Look and the page's word for it in that frame alone. The row at 0, shown at the traced places alone, back at 0 by RT/PT and by Reset, as the page's other rows.
+// T33 (Attila 64) The game's fog in that sky (R-3362), reflections off or on: behind a frame whose fog was drawn at the side of the sky this
+//    frame's sun draw reads the request has the fog's bit beside the sky's words, a count newer by both copies and the room for the fog's
+//    cube, with and without a reflection pass; without the fog in the last two frames, at another side (the fog's or the sky's), or with the
+//    row Fog on Reflected and Bounced Light off: the sky's own words alone. Game's Look, chosen or for want of a cube, keeps its own beside the bit.
 // T25 (Attila 64) The Light Bounce alone by ReSTIR PT (the row ReSTIR PT with NRD, and its value 2, every denoiser): Ray Reconstruction / NRD /
 //    Built-in x a saved ReSTIR PT x Shadows, every row it takes over turned on: the settings, the trace's and the bounce's whole words;
 //    the first trace of a battle says that ReSTIR PT comes.
@@ -2073,7 +2077,7 @@ static bool RangeAsked(Scene* scene) {
 }
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
-static bool SkyLight(Scene* scene) {
+static bool SkyPicture(Scene* scene, bool in_fog) {
   auto* device = scene->device.Get();
   auto& bridge = bridge_api::bridge;
   auto& host = core::internal::host;
@@ -2089,13 +2093,14 @@ static bool SkyLight(Scene* scene) {
     return bridge.rt_environment.texture && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav));
   };
   // The sun draw's cubes: a battle's; the campaign map's, which the whole reflections take and the map's own draws alone keep out of Sky
-  // Light; one of 8 bits a colour; one larger than the room; none.
+  // Light; one of 8 bits a colour; one larger than the room; a battle's at another side; none.
   constexpr UINT MAP_SIDE = 1024;
-  enum Cube : uint8_t { BATTLE, CAMPAIGN, EIGHT_BITS, LARGE, NO_CUBE };
+  enum Cube : uint8_t { BATTLE, CAMPAIGN, EIGHT_BITS, LARGE, WIDER, NO_CUBE };
   std::array<ComPtr<ID3D11ShaderResourceView>, NO_CUBE + 1> cubes;
   EXPECT(new_slices());
   for (const auto [cube, side, format] : {std::tuple{BATTLE, SIDE, DXGI_FORMAT_R11G11B10_FLOAT}, std::tuple{CAMPAIGN, MAP_SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT},
-                                          std::tuple{EIGHT_BITS, SIDE, DXGI_FORMAT_BC1_UNORM_SRGB}, std::tuple{LARGE, 2048u, DXGI_FORMAT_R11G11B10_FLOAT}}) {
+                                          std::tuple{EIGHT_BITS, SIDE, DXGI_FORMAT_BC1_UNORM_SRGB}, std::tuple{LARGE, 2048u, DXGI_FORMAT_R11G11B10_FLOAT},
+                                          std::tuple{WIDER, 2 * SIDE, DXGI_FORMAT_R11G11B10_FLOAT}}) {
     const ComPtr<ID3D11Texture2D> texture = faces(side, format, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
     EXPECT(texture && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &cubes[cube])));
   }
@@ -2106,6 +2111,10 @@ static bool SkyLight(Scene* scene) {
   host.whole_blurs = [](ID3D11DeviceContext*) { return true; };
   host.guides_written = [] { return true; };
   host.rewrite_guides = [](ID3D11DeviceContext*) {};
+  static constexpr std::array<uint8_t, 1> ANY_NUMBERS = {};
+  if (in_fog) {
+    host.fog_numbers = ANY_NUMBERS;
+  }
 
   twattila::feature_settings::AaSliders aa_sliders;
   aa_sliders.method = 5.f;
@@ -2113,20 +2122,23 @@ static bool SkyLight(Scene* scene) {
   core::Sliders sliders;
   sliders.sun_shadows = 1.f;
   sliders.light_bounce = 2.f;
+  sliders.reflection_fog = in_fog ? 1.f : 0.f;
   struct FrameOut {
     std::optional<Words> bounce;
     std::optional<Words> reflections;
     bool textures = false;    // the set is asked for the cube's slices
+    bool fog_room = false;    // and for the fog's
     bool missing = false;     // the page's word
     uint32_t copies = 0;      // before this frame
-    bool copied = false;      // once in it
+    uint32_t copied = 0;      // in it: the sky's cube, and the fog's of the frame before
   };
-  const auto frame = [&](Cube cube, bool reflection_pass = true) {
+  // `fog_side`: the game's fog drawn behind it, its cube copied at that side.
+  const auto frame = [&](Cube cube, uint32_t fog_side = 0, bool reflection_pass = true) {
     scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
     aa::Settings set;
     set.ray_reconstruction = true;
     core::Configure(scene->settings, &set);
-    FrameOut out = {.textures = set.sky_picture || set.whole_reflections, .copies = core::internal::runtime.environment_count};
+    FrameOut out = {.textures = set.sky_picture || set.whole_reflections, .fog_room = set.fog_sky, .copies = core::internal::runtime.environment_count};
     history::campaign_frames.store((cube == CAMPAIGN) ? 1u : 0u);  // as the map's draws of the frame before left it: they say 2, the present takes 1
     out.bounce = BounceFrame(scene, {.sky = cubes[cube].Get()}).bounce;
     out.missing = core::internal::sky_picture_missing.load();
@@ -2134,13 +2146,18 @@ static bool SkyLight(Scene* scene) {
       core::Reflections(scene->context.Get(), nullptr, nullptr, cubes[(cube == NO_CUBE) ? BATTLE : cube].Get());
     }
     out.reflections = Asked(3);
-    out.copied = core::internal::runtime.environment_count == out.copies + 1;
+    out.copied = core::internal::runtime.environment_count - out.copies;
+    if (fog_side != 0) {
+      const std::unique_lock lock(core::internal::runtime.mutex);
+      core::internal::runtime.fog_sky_frame = core::internal::runtime.frame;
+      core::internal::runtime.fog_sky_size = fog_side;
+    }
     return out;
   };
   const auto form = [](const FrameOut& out) { return out.bounce ? ((out.bounce->restir >> bridge_api::RT_RESTIR_SKY_FORM_SHIFT) & 3u) : 9u; };
   const auto games_look = [&](const FrameOut& out, bool missing) { return form(out) == 1u && out.bounce->cube == 0u && out.bounce->cube_count == 0u && out.missing == missing; };
   const auto nvidias = [&](const FrameOut& out) {
-    return form(out) == 2u && out.bounce->cube == SIDE && out.bounce->cube_count == out.copies + 1 && out.copied && !out.missing && out.textures;
+    return form(out) == 2u && out.bounce->cube == SIDE && out.bounce->cube_count == out.copies + 1 && out.copied == 1u && !out.missing && out.textures;
   };
   const auto passes = [&]() -> bool {
     core::internal::whole_ready.store(false);
@@ -2154,7 +2171,7 @@ static bool SkyLight(Scene* scene) {
       frame(BATTLE);  // the sky comes in the second
       for (int again = 0; again < 3; ++again) {
         const FrameOut out = frame(BATTLE);
-        EXPECT(games_look(out, false) && out.textures == reflections && out.copied == reflections);
+        EXPECT(games_look(out, false) && out.textures == reflections && out.copied == (reflections ? 1u : 0u));
       }
       // The row turned on in a running battle: that very frame has the sky its sun draw reads.
       sliders.sky_light = 1.f;
@@ -2166,7 +2183,7 @@ static bool SkyLight(Scene* scene) {
       }
       // The game's Screen Space Reflections off: no reflection pass.
       for (int again = 0; again < 3; ++again) {
-        EXPECT(nvidias(frame(BATTLE, false)));
+        EXPECT(nvidias(frame(BATTLE, 0, false)));
       }
       EXPECT(new_slices());
       EXPECT(nvidias(frame(BATTLE)));
@@ -2196,7 +2213,47 @@ static bool SkyLight(Scene* scene) {
     }
     return true;
   };
-  const bool passed = passes();
+  const auto passes_in_fog = [&]() -> bool {
+    const auto hazy = [](const FrameOut& out) { return out.bounce && (out.bounce->paths & bridge_api::RT_REFLECTIONS_FOG) != 0u; };
+    const auto in_the_sky = [&](const FrameOut& out) {
+      return form(out) == 2u && hazy(out) && out.fog_room && out.bounce->cube == SIDE && out.bounce->cube_count == out.copies + 2 && out.copied == 2u && !out.missing;
+    };
+    const auto bare = [&](const FrameOut& out) { return nvidias(out) && !hazy(out); };
+    core::internal::whole_ready.store(false);
+    for (const bool reflections : {false, true}) {
+      sliders.reflections = reflections ? 1.f : 0.f;
+      sliders.sky_light = 1.f;
+      sliders.reflection_fog = 1.f;
+      Restart(scene);
+      EXPECT(new_slices());
+      frame(BATTLE, SIDE);  // the paths' sky comes in the second
+      for (int again = 0; again < 3; ++again) EXPECT(in_the_sky(frame(BATTLE, SIDE)));
+      // The game's Screen Space Reflections off: no reflection pass.
+      for (int again = 0; again < 3; ++again) EXPECT(in_the_sky(frame(BATTLE, SIDE, false)));
+      // A sun draw without a cube: Game's Look in that frame, its haze still there.
+      const FrameOut none = frame(NO_CUBE, SIDE);
+      EXPECT(form(none) == 1u && none.missing && hazy(none) && none.bounce->cube == SIDE && none.bounce->cube_count == none.copies + 1);
+      EXPECT(in_the_sky(frame(BATTLE, SIDE)));
+      // The sky of another side than last frame's fog: this frame's copy decides.
+      const FrameOut wider = frame(WIDER, SIDE);
+      EXPECT(form(wider) == 2u && !hazy(wider) && wider.bounce->cube == 2 * SIDE && wider.bounce->cube_count == wider.copies + 1);
+      EXPECT(in_the_sky(frame(BATTLE, SIDE)));
+      // A frame without the fog's draw: its last cube and numbers stand for one more bounce, as the sky's picture.
+      EXPECT(in_the_sky(frame(BATTLE)));
+      EXPECT(bare(frame(BATTLE, 2 * SIDE)));
+      EXPECT(bare(frame(BATTLE, SIDE)));
+      sliders.reflection_fog = 0.f;
+      const FrameOut off = frame(BATTLE, SIDE);
+      EXPECT(bare(off) && off.fog_room == reflections);
+      sliders.reflection_fog = 1.f;
+      EXPECT(in_the_sky(frame(BATTLE, SIDE)));
+      sliders.sky_light = 0.f;
+      const FrameOut look = frame(BATTLE, SIDE);
+      EXPECT(form(look) == 1u && hazy(look) && look.bounce->cube == SIDE && look.bounce->cube_count == look.copies + 1);
+    }
+    return true;
+  };
+  const bool passed = in_fog ? passes_in_fog() : passes();
   core::internal::whole_ready.store(false);
   core::internal::sky_picture_missing.store(false);
   history::campaign_frames.store(0);
@@ -2204,7 +2261,13 @@ static bool SkyLight(Scene* scene) {
   bridge.specular_f0 = {};
   bridge.rt_environment = {};
   host = host_before;
+  {
+    const std::unique_lock lock(core::internal::runtime.mutex);
+    core::internal::runtime.fog_sky_frame = UINT64_MAX;
+    core::internal::runtime.fog_sky_size = 0;
+  }
   EXPECT(passed);
+  if (in_fog) return true;
 
   PageRows& rows = Page(true, true);
   const auto row = std::ranges::find(rows.settings, std::string("PathTracedSkyLight"), &renodx::utils::settings::Setting::key);
@@ -2227,8 +2290,11 @@ static bool SkyLight(Scene* scene) {
   EXPECT(by_preset && by_reset);
   return true;
 }
+static bool SkyLight(Scene* scene) { return SkyPicture(scene, false); }
+static bool SkyInFog(Scene* scene) { return SkyPicture(scene, true); }
 #else
 static bool SkyLight(Scene* /*scene*/) { return true; }
+static bool SkyInFog(Scene* /*scene*/) { return true; }
 #endif
 
 static bool RangeRow(Scene* /*scene*/) {
@@ -3050,7 +3116,7 @@ static bool MicromapBuilds(Scene* /*scene*/) {
   return true;
 }
 
-static constexpr std::array<Gate, 38> GATES = {{
+static constexpr std::array<Gate, 39> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -3089,6 +3155,7 @@ static constexpr std::array<Gate, 38> GATES = {{
     {"T31 who meets the smoke", SmokeMet},
     {"T32 ReSTIR PT's builds for micromaps", MicromapBuilds},
     {"T30 the two forms of Sky Light", SkyLight, ATTILA64},
+    {"T33 the game's fog in NVIDIA's", SkyInFog, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {
