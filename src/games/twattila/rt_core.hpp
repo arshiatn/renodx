@@ -2192,9 +2192,12 @@ inline bool TorchShines() {
 // Whether the rays of the Light Bounce (ReSTIR PT's too) or of the reflections meet the smoke (dlaa_helper/rt_smoke_rays.hlsli SmokeAlong).
 inline bool SmokeInPaths(const Settings& settings) { return (settings.light_bounce && settings.path_tracing) || settings.reflections; }
 
-// Whether the sun's share is stored for the smoke: with the rays' sun, and without it for the smoke that such a ray meets, or it would
-// stand in full sun behind a wall [NV: RTX Remix's store always runs, dxvk-remix a437ee8 rtx_global_volumetrics.cpp:869-871].
-inline bool StoresSmokeSun(const Settings& settings) { return settings.sun_shadows || (settings.smoke_cards && SmokeInPaths(settings)); }
+// Whether the sun's share is stored for the smoke: with the rays' sun, and without it for the fog before a puff (rt_smoke_fog.hlsli: the fog
+// behind it has the rays' shadow then) and for the smoke that such a ray meets, or they would stand in full sun behind a wall [NV: RTX
+// Remix's store always runs, dxvk-remix a437ee8 rtx_global_volumetrics.cpp:869-871]. The puffs themselves read it whenever it is there.
+inline bool StoresSmokeSun(const Settings& settings) {
+  return settings.sun_shadows || settings.fog_shadows || (settings.smoke_cards && SmokeInPaths(settings));
+}
 
 // Whether smoke gets the store of torch light in space: the set makes its arrays (Configure) and each trace asks for it. Not
 // without the torches, nor with Torch Light at Real, whose light has no end and waits for the fog's light cells: the smoke keeps

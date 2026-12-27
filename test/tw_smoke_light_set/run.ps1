@@ -1,20 +1,25 @@
 # Smoke Light's six arrays and two tables: when the add-on makes them and gives them back (tests.cpp). amd64, Attila 64's page. rt_scene.hpp includes
 # the add-on's embedded shaders: build renodx-twattila first (build\twattila.include).
-# -Step build (inside build_lock): the test, four mutants of the rule (rt_core.hpp StoresSmokeLight), one of the new arrays' clear
+# -Step build (inside build_lock): the test, five mutants of the rules (rt_core.hpp StoresSmokeLight, StoresSmokeSun), one of the new arrays' clear
 # (dlaa_bridge.hpp Prepare) and one of the row's greying (rt_scene.hpp) in a copy of the headers.
 # -Step run: the test on the graphics card (under 1 minute), the mutants' rules on the processor, each of which must fail, then the
 # mutant without the clear on the card: its arrays must be missing from Windows' count, and nothing else may fail.
-param([string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
+# -Mutant <name>: the rules alone and this one mutant of them, on the processor.
+param([string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Mutant = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Out -eq '') { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_smoke_light_set' }
 $external = Join-Path $repairRoot 'external'
+$torches = 'return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && !settings.torch_real;'
+$sun = 'return settings.sun_shadows || settings.fog_shadows || (settings.smoke_cards && SmokeInPaths(settings));'
 $mutants = [ordered]@{
-  made_at_real = @(' && !settings.torch_real;', ';')
-  none_at_games_look = @('!settings.torch_real;', '!settings.torch_di;')
-  made_without_torches = @(' && settings.local_lights && !settings.torch_real;', ' && !settings.torch_real;')
-  made_without_their_light = @('settings.light_glow > 0.f && settings.local_lights && !settings', 'settings.local_lights && !settings')
+  made_at_real = @($torches, ' && !settings.torch_real;', ';')
+  none_at_games_look = @($torches, '!settings.torch_real;', '!settings.torch_di;')
+  made_without_torches = @($torches, ' && settings.local_lights && !settings.torch_real;', ' && !settings.torch_real;')
+  made_without_their_light = @($torches, 'settings.light_glow > 0.f && settings.local_lights && !settings', 'settings.local_lights && !settings')
+  no_sun_for_the_fog = @($sun, ' || settings.fog_shadows', '')
 }
+if ($Mutant -ne '' -and -not $mutants.Contains($Mutant)) { throw "No mutant $Mutant" }
 if ($Step -ne 'run') {
   $embed = Join-Path $repairRoot 'build\twattila.include'
   if (-not (Test-Path -LiteralPath (Join-Path $embed 'embed\shaders.h'))) { throw "No $embed\embed\shaders.h: build renodx-twattila first" }
@@ -35,14 +40,21 @@ if ($Step -ne 'run') {
   }
   $core = Join-Path $mutantRoot 'src\games\twattila\rt_core.hpp'
   $text = [IO.File]::ReadAllText($core)
-  foreach ($mutant in $mutants.GetEnumerator()) {
-    $rule = 'return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && !settings.torch_real;'
-    if (([regex]::Matches($text, [regex]::Escape($rule))).Count -ne 1) { throw 'The rule is not in rt_core.hpp exactly once' }
-    $changed = $rule.Replace($mutant.Value[0], $mutant.Value[1])
-    if ($changed -eq $rule) { throw "The mutant $($mutant.Key) changes nothing" }
+  foreach ($fault in $mutants.GetEnumerator()) {
+    if ($Mutant -ne '' -and $fault.Key -ne $Mutant) { continue }
+    $rule, $from, $to = $fault.Value
+    if (([regex]::Matches($text, [regex]::Escape($rule))).Count -ne 1) { throw "The rule of $($fault.Key) is not in rt_core.hpp exactly once" }
+    $changed = $rule.Replace($from, $to)
+    if ($changed -eq $rule) { throw "The mutant $($fault.Key) changes nothing" }
     [IO.File]::WriteAllText($core, $text.Replace($rule, $changed))
-    Build-Test $mutantRoot "mutant_$($mutant.Key).exe"
+    Build-Test $mutantRoot "mutant_$($fault.Key).exe"
   }
+  if ($Mutant -ne '') {
+    Remove-Item -LiteralPath $mutantRoot -Recurse -Force
+    if ($Step -eq 'build') { return }
+  }
+}
+if ($Step -ne 'run' -and $Mutant -eq '') {
   [IO.File]::WriteAllText($core, $text)
   $bridge = Join-Path $mutantRoot 'src\games\twattila\dlaa_bridge.hpp'
   $text = [IO.File]::ReadAllText($bridge)
@@ -61,13 +73,15 @@ if ($Step -ne 'run') {
 }
 if ($Step -eq 'build') { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
-Invoke-OnCard -Exe (Join-Path $Out 'smoke_light_set.exe') -Minutes 2 -VramGb 2 -RamGb 1
+if ($Mutant -eq '') { Invoke-OnCard -Exe (Join-Path $Out 'smoke_light_set.exe') -Minutes 2 -VramGb 2 -RamGb 1 } else { & (Join-Path $Out 'smoke_light_set.exe') rules }
 if ($LASTEXITCODE -ne 0) { throw 'smoke light set test failed' }
-foreach ($mutant in $mutants.Keys) {
-  $lines = @(& (Join-Path $Out "mutant_$mutant.exe") rules)
-  if ($LASTEXITCODE -ne 1) { throw "The mutant $mutant did not fail (exit $LASTEXITCODE)" }
-  "PASS fault, $($mutant): " + (@($lines | Where-Object { $_.StartsWith('FAIL') }) -join ' / ')
+foreach ($fault in $mutants.Keys) {
+  if ($Mutant -ne '' -and $fault -ne $Mutant) { continue }
+  $lines = @(& (Join-Path $Out "mutant_$fault.exe") rules)
+  if ($LASTEXITCODE -ne 1) { throw "The mutant $fault did not fail (exit $LASTEXITCODE)" }
+  "PASS fault, $($fault): " + (@($lines | Where-Object { $_.StartsWith('FAIL') }) -join ' / ')
 }
+if ($Mutant -ne '') { exit 0 }
 $lines = @(& (Join-Path $Out 'mutant_greyed_late.exe') rules)
 $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
 if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 1 the row, Torch Light at Real')) { $lines; throw "The mutant greyed_late: not the row at Real alone (exit $LASTEXITCODE)" }
