@@ -27,7 +27,7 @@
 // passes read it that have its targets off (Ray Reconstruction's guides, the Light Bounce's prepare; Rome II's and Thrones' too:
 // RENODX_TW_SKIN_STENCIL) [NV: RTXPT's 8-bit shader id in its G-buffer, GBufferBindings.hlsli:30, :41-46, :61-63: read per
 // pixel, no copy]. Write: a copy of it, for the Light Bounce's composite alone (light_bounce.hpp material_id_of).
-// The add-on marks what each draw is in two bits the game leaves free (InstallMarks), for NRD's material id and for the screen-space
+// The add-on marks what each draw is in three bits the game leaves free (InstallMarks), for NRD's material id and for the screen-space
 // Light Bounce, which asks whether a surface is lit alike from both sides (light_bounce_planes): the draw knows its material, as
 // NRD-Sample's does [NV: TraceOpaque.cs.hlsl:56-59], and one stencil bit written by the vegetation's own draws is how Crysis 3 kept it
 // for later passes (GDC 2013). The guides pass hands it on in the normals' fourth channel
@@ -56,6 +56,10 @@ static State state;
 constexpr UINT MARK_STRAND = 0x10;            // grass, leaves, far trees: NRD's strandMaterialID, lit alike from both sides
 constexpr UINT MARK_UNIT = 0x20;              // soldiers and animals
 constexpr UINT MARK_STRAND_ONE_SIDED = 0x30;  // branches, cloth (also skinned as a unit): NRD's strandMaterialID, each side its own light
+// Cloth and sails that a share of the light goes through: MARK_STRAND_ONE_SIDED, and the unified paths' first surface passes that share
+// (material_id.hlsli GUIDE_SHEET). Exactly the draws whose capture is thin (dlaa_bridge.h RT_THIN), and what is drawn on them: a sheet the
+// eye sees and the same sheet a ray meets are one material. The game's own grass writes 0x40 too (65): that alone is no mark.
+constexpr UINT MARK_SHEET = 0x70;
 constexpr UINT TAKES_DECALS = 0x80;
 // Who asks for the marks (SetMarks), a bit each. NRD reads every one, the helper's for the rays and the add-on's for the Light Bounce;
 // the Light Bounce's Back-Face Rejection asks for MARK_STRAND alone, its history (light_bounce_history.hlsli) for every one.
@@ -74,7 +78,8 @@ constexpr auto OnMarkedDraw = []<typename T, typename Context>(Context& command)
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
     return native;
   };
-  const UINT mark = command.template GetCallbackData<T>().mark;
+  const T& shader = command.template GetCallbackData<T>();
+  const UINT mark = ((shader.sheet_row != nullptr && *shader.sheet_row != 0.f) ? MARK_SHEET : shader.mark);
   if (wanted == MARKS_BACKFACE && mark != MARK_STRAND) return {};
   auto* native = NATIVE(command);
   Microsoft::WRL::ComPtr<ID3D11DepthStencilState> game_state;
@@ -93,12 +98,13 @@ constexpr auto OnMarkedDraw = []<typename T, typename Context>(Context& command)
     return {};
   }
   native->OMSetDepthStencilState(game_state.Get(), reference | mark);
-  return {.finalize_callback = [](Context& drawn, const void*) {
+  // `game_reference`: as it was, for a game's own bit among the marks' (the grass' 65 has 0x40). MARK_SHEET is every mark's bits.
+  return {.post_data = reinterpret_cast<const void*>(static_cast<uintptr_t>(reference)), .finalize_callback = [](Context& drawn, const void* game_reference) {
     auto* drawn_native = NATIVE(drawn);
     Microsoft::WRL::ComPtr<ID3D11DepthStencilState> marked_state;
     UINT marked_reference = 0;
     drawn_native->OMGetDepthStencilState(marked_state.GetAddressOf(), &marked_reference);
-    drawn_native->OMSetDepthStencilState(marked_state.Get(), marked_reference & ~drawn.template GetCallbackData<T>().mark);
+    drawn_native->OMSetDepthStencilState(marked_state.Get(), (marked_reference & ~MARK_SHEET) | (static_cast<UINT>(reinterpret_cast<uintptr_t>(game_reference)) & MARK_SHEET));
   }};
 };
 
@@ -107,6 +113,7 @@ constexpr auto OnMarkedDraw = []<typename T, typename Context>(Context& command)
 struct MarkedShader {
   uint32_t hash = 0;
   UINT mark = 0;
+  const float* sheet_row = nullptr;  // the row that lets light through it (its capture's thin_row): not 0, MARK_SHEET
 };
 
 // Before every callback that may draw such a draw itself: none after it would run. `shaders`: static.

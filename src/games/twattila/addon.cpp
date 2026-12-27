@@ -2168,15 +2168,17 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
     {.hash = 0x924D7813, .mark = twattila::material_id::MARK_STRAND},
     {.hash = 0x819A414C, .mark = twattila::material_id::MARK_STRAND},
     {.hash = 0x4657DA8A, .mark = twattila::material_id::MARK_STRAND},
-    // Cloth, sails, the symbols drawn on them, the unit banners.
-    {.hash = 0x772B26FF, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
-    {.hash = 0x902253FD, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
-    {.hash = 0xD11B5EC7, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
-    {.hash = 0x202FA188, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
-    {.hash = 0xB2CCA764, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
-    {.hash = 0xE9C34FAB, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
-    {.hash = 0xB06CB969, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
-    {.hash = 0x10FE7EBC, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    // Cloth and sails that light goes through, as their captures' `thin` says, and the symbols drawn on them; the unit banners with
+    // Light Through All Banners. None of the first six was drawn in ten recorded battles, four of them at sea: the ships' sails there are
+    // 1EC6B741 below.
+    {.hash = 0x772B26FF, .mark = twattila::material_id::MARK_SHEET},
+    {.hash = 0x902253FD, .mark = twattila::material_id::MARK_SHEET},
+    {.hash = 0xD11B5EC7, .mark = twattila::material_id::MARK_SHEET},
+    {.hash = 0x202FA188, .mark = twattila::material_id::MARK_SHEET},
+    {.hash = 0xB2CCA764, .mark = twattila::material_id::MARK_SHEET},
+    {.hash = 0xE9C34FAB, .mark = twattila::material_id::MARK_SHEET},
+    {.hash = 0xB06CB969, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED, .sheet_row = &rays_banner_light_row},
+    {.hash = 0x10FE7EBC, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED, .sheet_row = &rays_banner_light_row},
     // The ships' skinned sails and flags: weightedcloth.hlsl's six G-buffer pixel shaders (rt_material_writers.hpp).
     {.hash = 0x11EF5BB2, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0x1EC6B741, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},

@@ -451,7 +451,10 @@ void main(uint3 id : SV_DispatchThreadID) {
         ++inside;
       } else {
         inside += inside_start ? 1u : 0u;
-        sum += float4(direct + RefIncoming(origin, RefCosineDirection(normal, u), normal, first_range, furnace, variant == REF_CONTACT_SKY, id.xy, sample_index, overflow, cut, inside),
+        // The number 0: RefIncoming's own begin at 8.
+        const bool through = ref_seen_share > 0.f && !furnace && RefRandom(id.xy, sample_index, 0u) < ref_seen_share;
+        const float3 leaving_normal = through ? -normal : normal;
+        sum += float4(direct + RefIncoming(through ? origin_behind : origin, RefCosineDirection(leaving_normal, u), leaving_normal, first_range, furnace, variant == REF_CONTACT_SKY, id.xy, sample_index, overflow, cut, inside),
                       1.f);
       }
 #else

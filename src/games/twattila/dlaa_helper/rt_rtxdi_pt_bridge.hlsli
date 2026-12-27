@@ -179,7 +179,7 @@ struct RAB_Surface {
   float3 albedo;          // the G-buffer's base colour at the primary surface, HitAlbedo's at a path's
   float3 specular_f0;     // the primary surface's (linear); 0: matte, as every path surface
   float roughness;        // the primary surface's (the G-buffer's guide)
-  float transmittance;    // leaves, cloth and sails pass this share through (0 at the primary surface)
+  float transmittance;    // leaves, cloth and sails pass this share through (at the primary surface cloth and sails alone: PtSheet)
   float view_depth;       // the primary surface's view Z (RTXDI's linear depth); 0 at a path's surface
 #if defined(PT_BODY_POINTS)
   uint4 body;  // a new path's surface: {body, triangle, barycentrics (rt_body_place.hlsli), PT_BODY_*}; w 0: a place in the world
@@ -252,7 +252,7 @@ bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.view_depth > 0.f; 
 // takes the path keeps the sender's error: at most 0.1 % of the light with a quarter of a pixel and the joint's least distance. With every point
 // joined, a box that walks away from the ground it sees lost 2.6 % of its light, a third of it at its foot, and the ground behind it
 // gained 24 %; from the start 0.5 +- 0.5 % and 1.6 +- 1.8 % (test\tw_rt_pt_reuse body_last_why).
-// Through a shiny leaf the ray leaves from `behind` and is counted from `origin` all the same: the density of what it meets is off by about
+// Through a sheet or a shiny leaf the ray leaves from `behind` and is counted from `origin` all the same: the density of what it meets is off by about
 // 4 x the start's step / that thing's height behind the leaf, about 1 % at the joint's least distance, and only for a neighbour that stands at another angle.
 #if !defined(CONTROL_SURFACE_PLACE)
 #define PT_LEAVING_PLACE(surface) (RAB_IsSurfaceValid(surface) ? (surface).origin : (surface).position)
@@ -327,6 +327,21 @@ bool PtShines(RAB_Surface surface) {
 // Whether grass, leaves or cloth is on the pixel, by the add-on's mark (material_id.hlsli: NRD's id 2).
 bool PtStrand(uint2 pixel) { return NrdMaterialId(guide_normals[pixel].a) == 2.f; }
 
+// Whether the pixel shows cloth or a sail that light goes through, by the add-on's mark (material_id.hlsli GUIDE_SHEET): its paths leave
+// from behind it as often as those that meet it on their way.
+// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:80-90 (one material for the seen surface and the later ones);
+// dxvk-remix a437ee8 opaque_surface_material_interaction.slangh:1304-1318, :1408-1411.
+// [OURS OP-061, OP-256]: not leaves and grass, which there pass their share too. The game holds a leaf's normal near up on both its sides, so
+// from below it takes the whole open sky already (1.5 to 1.9 x what RTXPT's split about the card's own plane gives); a share from under
+// that normal would take about a fifth of it away, on both sides.
+bool PtSheet(uint2 pixel) {
+#if defined(CONTROL_STRANDS_ARE_SHEETS)
+  return PtStrand(pixel);  // tests only: a recording from before the mark. Tackle and far trees count as sheets too, in the exact picture alike
+#else
+  return GuideHas(guide_normals[pixel].a, GUIDE_SHEET);
+#endif
+}
+
 // The base colour of the surface's matte lobe: a primary's PtBaseColour, which the final pass divides out again; a shiny one's as it
 // is, for the shine is light of its own and needs no floor.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Material.hlsli:79 and
@@ -396,13 +411,18 @@ struct PtShares {
   float3 shine;
   float density;
 };
+// The matte lobe's cosine each way, over pi: in front the share that does not go through, behind the one that does.
+// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:845-846.
+float PtMatteShare(RAB_Surface surface, float cosine) {
+  return ((cosine >= 0.f) ? (1.f - surface.transmittance) * cosine : -surface.transmittance * cosine) * (1.f / 3.14159265f);
+}
 // The matte part alone in one place: the unified mode's Frostbite lobe comes here.
-float3 PtMatteValue(RAB_Surface surface, float cosine) { return surface.albedo * (max(cosine, 0.f) * (1.f / 3.14159265f)); }
+float3 PtMatteValue(RAB_Surface surface, float cosine) { return surface.albedo * PtMatteShare(surface, cosine); }
 PtShares PtSharesOf(RAB_Surface surface, PtLobes lobes, float3 direction) {
   const float3 light = mul(lobes.basis, direction);
   const float cosine = dot(surface.normal, direction);
   PtShares shares;
-  shares.density = lobes.matte * (max(cosine, 0.f) * (1.f / 3.14159265f))
+  shares.density = lobes.matte * PtMatteShare(surface, cosine)
                    + (lobes.mirror ? 0.f : (1.f - lobes.matte) * MaterialShineDensity(lobes.view, light, lobes.alpha));
   shares.matte = PtClearOfFace(surface, direction) ? PtMatteValue(surface, cosine) : 0.f;
   shares.shine = (!lobes.mirror && PtShineClearOfFace(surface, direction)) ? MaterialShine(lobes.view, light, lobes.alpha, surface.specular_f0) : 0.f;
@@ -457,8 +477,7 @@ float RAB_SurfaceEvaluateBrdfPdf(RAB_Surface surface, float3 direction) {
     lobes.mirror = false;
     return PtSharesOf(surface, lobes, direction).density;
   }
-  const float cosine = dot(surface.normal, direction);
-  return ((cosine >= 0.f) ? (1.f - surface.transmittance) * cosine : -surface.transmittance * cosine) * (1.f / 3.14159265f);
+  return PtMatteShare(surface, dot(surface.normal, direction));
 }
 
 // A primary's draw with PT_LOBES. Three numbers at every primary, shiny or not: a path that moves from the one to the other finds its
@@ -469,6 +488,7 @@ bool PtDraw(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 
   const float pick = RTXDI_GetNextRandom(rng);
   const float u = RTXDI_GetNextRandom(rng);
   const float w = RTXDI_GetNextRandom(rng);
+  float matte_odds = 1.f;
   if (PtShines(surface)) {
     const PtLobes lobes = PtLobesOf(surface);
     if (pick >= lobes.matte) {
@@ -481,8 +501,11 @@ bool PtDraw(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 
       }
       return dot(direction, surface.shine_normal) > 0.f;
     }
+    matte_odds = lobes.matte;
   }
-  direction = CosineDirection(surface.normal, u, w);
+  // The first number picks the matte light's side too. src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:884-897.
+  const bool through = pick < matte_odds * surface.transmittance;  // 0 never passes
+  direction = CosineDirection(through ? -surface.normal : surface.normal, u, w);
   return true;
 }
 
@@ -509,7 +532,7 @@ void PtWeigh(RAB_Surface surface, inout RTXDI_BrdfRaySample ray_sample) {
 // inputs:specular (schema.usda): a light has its own strength for each lobe; NVIDIA Omniverse RTX, Lighting, "Common Light Properties": the
 // same two]: the game's ambient is then a dome with 1 and 0, its cube one with 0 and 1.
 void PtSkies(RAB_Surface surface, float3 direction, out float3 matte, out float3 shine) {
-  matte = PT_FIRST_SKY ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration(surface.normal) : 0.f;
+  matte = PT_FIRST_SKY ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal) : 0.f;
   shine = PT_DIRECT_SKY ? 0.f : SkyThroughFog(PT_LEAVING_PLACE(surface), direction, RAB_IsSurfaceValid(surface));
 #if defined(MUTANT_SHINE_SKY_MATTE)
   shine = matte;  // tests only
@@ -778,6 +801,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   float3 eye;
   bool planar;
   bool strand;
+  bool sheet;
   Neighbours neighbours;
   surface.specular_f0 = 0.f;
   if (previous) {
@@ -792,6 +816,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
 #else
     strand = (words.x & PT_STRAND) != 0u;
 #endif
+    sheet = (words.x & PT_SHEET) != 0u;
 #if defined(MUTANT_PREV_MATERIAL_NOW)
     surface.albedo = guide_albedo[at].rgb;
     surface.roughness = guide_roughness[at];
@@ -811,6 +836,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     surface.normal = PT_KEPT_NORMAL(PixelNormalOf(at, position, GuideNormal(at), neighbours));
     planar = PlanarOf(position, surface.normal, neighbours);
     strand = PtStrand(at);
+    sheet = PtSheet(at);
 #if defined(MUTANT_GUIDE_COLOUR)
     surface.albedo = guide_albedo[at].rgb;
 #else
@@ -825,6 +851,8 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   const float4 start_place = StartPlaceFrom(position, eye);
   surface.position = start_place.xyz;  // on drawn ground the traced ground's, as NVIDIA's G-buffer holds the traced hit
   surface.view_direction = normalize(eye - position.xyz);
+  // Not while the direct light's memory brings the first surface's sky: it gives the front's, whole, and knows no back (rt_rtxdi_bridge.hlsli).
+  surface.transmittance = (sheet && (g_Const.flags & PT_SKY_DIRECT) == 0u) ? THIN_TRANSMITTANCE : 0.f;
   // [OURS OP-256]: a primary has the face rule only where it shines. NVIDIA's own (RAB_Surface.hlsli:316) asks every surface, with the
   // triangle's normal in its G-buffer. The game gives grass an upright normal on standing cards: that light is meant for the normal,
   // not for the card, and the rule took 23 to 30 % of it on a day field (design_recheck_5, M6). A path's surfaces keep the rule. Grass that
@@ -1284,9 +1312,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // within FirstRange as PathTraceTexel's rays, whatever this path's rays go on to meet. A replay adds none.
     if (PT_SKY_READ && primary && initial && (!hit || query.CommittedRayT() > FirstRange())) {
       float3 first_sky;
-      EscapedSky(1.f, 0u, ray.Origin, ray.Direction, FirstRange(), SkyCalibration(from.normal), from.normal, KeptShade(), first_sky);
+      EscapedSky(1.f, 0u, ray.Origin, ray.Direction, FirstRange(), SkyCalibration(leaving_normal), leaving_normal, KeptShade(), first_sky);
       // It is a plain cosine mean: a shiny primary's draw is weighed back to that, a mirror's is none of its directions.
-      if (shiny) first_sky *= mirrored ? 0.f : (max(dot(ray.Direction, from.normal), 0.f) * (1.f / 3.14159265f) / ray_sample.outPdf);
+      if (shiny) first_sky *= mirrored ? 0.f : (PtMatteShare(from, dot(ray.Direction, from.normal)) / ray_sample.outPdf);
       user_data.sky_sum += first_sky;
     }
     if (primary && user_data.path_type != RTXDI_PTPathTraceInvocationType_TemporalInverse
@@ -1399,7 +1427,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
           sky = select(both > 0.f, (shares.matte * matte_sky + shares.shine * sky) / both, 0.f);
         }
       } else {
-        open = EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky);
+        open = EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(leaving_normal), leaving_normal, KeptShade(), sky);
       }
       sky *= suffix_left;
 #if (defined(PT_NRD) || (defined(PT_INITIAL_PASS) && !defined(PT_MATTE))) && !defined(MUTANT_GRASS_FAR)

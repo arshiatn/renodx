@@ -177,6 +177,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     drawn_normal = PT_KEPT_NORMAL(PixelNormalOf(pixel, positions[pixel], GuideNormal(pixel), neighbours));
     strand = PtStrand(pixel) ? PT_STRAND : 0u;
   }
-  pt_previous_base_colour[pixel] = material.x | (PlanarOf(positions[pixel], drawn_normal, neighbours) ? PT_PLANAR : 0u) | strand;
+  pt_previous_base_colour[pixel] = material.x | (PlanarOf(positions[pixel], drawn_normal, neighbours) ? PT_PLANAR : 0u) | strand
+                                   | ((surface.transmittance > 0.f) ? PT_SHEET : 0u);
   pt_previous_specular_rough[pixel] = material.y;
 }

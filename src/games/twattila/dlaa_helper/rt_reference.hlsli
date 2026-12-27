@@ -225,6 +225,9 @@ static const float REF_RAY_TRAVEL = 1.0e15f;
 // The word's bit 20 (RENODX_TW_REF_DRAWN_NORMAL, R-2609): the light the drawn pixel asks for, around its own (G-buffer) normal
 // from the exact start, not around the traced triangle's.
 static const uint REF_DRAWN_NORMAL = 1u << 20;
+// The word's bit 22 (RENODX_TW_REF_SHEET_SEEN; 21 is the materials'): the cloth or sail the camera sees passes its share of the light too, as
+// every one a ray meets (RefTransmittance), the unified paths' first surface. Without it all of the first surface's light comes from in front.
+static const uint REF_SHEET_SEEN = 1u << 22;
 
 // A slice's break (REF_BREAK_*; 0: none).
 uint RefBreak() {
@@ -652,6 +655,8 @@ void RefAddState(uint word, uint value) {
 }
 #endif
 
+static float ref_seen_share = 0.f;  // of the light that goes through the surface RefPrimary met: cloth's and sails', else 0
+
 // A texel's primary surface as the reference sees it: the camera's ray toward its frozen position, to half a metre (or 8 depth steps) past it,
 // against the solids (the G-buffer's surface; with a mask of the run's own the grass too): its exact point and geometric normal facing the camera (false: nothing
 // there within the half metre, or 8 depth steps, either side, a coverage gap: the position and its depth normal then); `inside`: RefNearest's.
@@ -697,6 +702,13 @@ uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   }
   surface = camera + direction * (distance_to - before + hit_distance);
   normal = hit_normal;
+#if defined(CONTROL_STRANDS_ARE_SHEETS)
+  // tests only: by the pixel's mark, as the bridge's PtSheet. A recording from before the ships' sails were thin has no RECORD_THIN on them.
+  const bool sheet = (path_flags & PATH_GUIDES) != 0u && NrdMaterialId(guide_normals[pixel].a) == 2.f;
+#else
+  const bool sheet = ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
+#endif
+  if ((ref_word & REF_SHEET_SEEN) != 0u && sheet) ref_seen_share = THIN_TRANSMITTANCE;
 #if defined(REF_GRASS_HITS)
   // How far off the recorded place itself can be along the ray (rt_start_place.hlsli TracedGroundPlace's depth_error: the depth's steps and
   // what float32 loses): over 2 cm from about 75 m (the low cameras) or 110 m on. Drawn ground's start is on the traced ground already.
