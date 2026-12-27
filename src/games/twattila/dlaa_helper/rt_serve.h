@@ -801,7 +801,8 @@ class Resident {
 
   // The scene and its snapshot let go once nothing of theirs can still run (a timed-out request's work on a live
   // device: waited for, at most a minute). False: it still runs; both are kept on purpose (freeing them under that work
-  // is not safe; main.cpp's unproven_gpu_completion is not set for the resident) and stuck_ set.
+  // is not safe, and their own waits would end the process, main.cpp's unproven_gpu_completion, before the command's
+  // answer) and stuck_ set.
   bool LetGo() {
     for (int wait = 0; scene_ && !scene_->Removed() && !scene_->Idle() && wait < 6000; ++wait) Sleep(10);
     if (scene_ && !scene_->Removed() && !scene_->Idle()) {

@@ -6686,7 +6686,9 @@ class RtScene12 {
       if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
                                                   IID_PPV_ARGS(resource.copy.GetAddressOf())))) {
         *why = std::format("no video memory for {}'s copy", resource.name);
-        SubmitRecorderList(list);
+        if (!RunRecorderList(list)) {  // waited for: the caller frees the copies before this one
+          *why += "; the copies before it failed";
+        }
         return false;
       }
       const auto to_copy = Transition(resource.resource, resource.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -29085,14 +29087,15 @@ class RtScene12 {
     }
   }
 
-  // `job` (`name`: its files' stem, for the failure's words) on the recording's writer once `list` (its copies into
-  // the job's read-backs) has run, in order after the jobs before (a removed or hung device's recording is incomplete);
-  // then `list` submitted. Queued first, so nothing past the submit can throw: a throw here (no memory for the job, or
-  // no thread for it) leaves `list` unsubmitted, closed unrun by the caller's UnsubmittedList while the caller still
-  // holds the read-backs (R-2222b). Its captures (its read-backs) go before its future is ready, and it lets go of the
-  // job before once that one is done: a waited-for job holds no memory (CopyToReadback's room). No exception leaves the
-  // writer, since no future here is ever read: a job that throws (a bad_alloc on a big read-back) fails the recording
-  // (its file may stop part-written), and words that find no memory set `failed_unsaid` instead.
+  // `job` (`name`: its files' stem, for the failure's words) on the recording's writer once `list` (its copies into the
+  // job's read-backs) has run, in order after the jobs before (a removed device's recording is incomplete; a list that
+  // does not end in a minute ends the process); then `list` submitted. Queued first, so nothing past the submit can
+  // throw: a throw here (no memory for the job, or no thread for it) leaves `list` unsubmitted, closed unrun by the
+  // caller's UnsubmittedList while the caller still holds the read-backs (R-2222b). Its captures (its read-backs) go
+  // before its future is ready, and it lets go of the job before once that one is done: a waited-for job holds no
+  // memory (CopyToReadback's room). No exception leaves the writer, since no future here is ever read: a job that
+  // throws (a bad_alloc on a big read-back) fails the recording (its file may stop part-written), and words that find
+  // no memory set `failed_unsaid` instead.
   void QueueRecordingJob(ID3D12GraphicsCommandList4* list, std::string name, std::function<void()> job) {
     const uint64_t value = own_value_ + 1;  // the submit's below (SubmitRecorderList)
     std::shared_future<void> previous = (recording_jobs_.empty() ? std::shared_future<void>() : recording_jobs_.back());
@@ -29122,12 +29125,12 @@ class RtScene12 {
           }
         };
         const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        const bool done =
-            WaitForGpu(own_fence_.Get(), event, value, 60000) && own_fence_->GetCompletedValue() != UINT64_MAX;
+        // The job's read-backs go with it below: a list that still copies into them ends the process here.
+        WaitForGpuBeforeRelease(own_fence_.Get(), event, value, 60000, "a recording");
         if (event != nullptr) {
           CloseHandle(event);
         }
-        if (done) {
+        if (const uint64_t completed = own_fence_->GetCompletedValue(); completed >= value && completed != UINT64_MAX) {
 #if defined(CONTROL_R2222_WRITER_UNCAUGHT)
           // R-2222's control (tests only, RENODX_TW_CONTROL_DEFINES): e54810299's writer, its exception left in the
           // future: the bug back.
