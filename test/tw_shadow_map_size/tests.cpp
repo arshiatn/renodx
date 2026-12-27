@@ -1,7 +1,7 @@
 // Warhammer III's Shadow Map Size (twwarhammer3/shadow_map_size.hpp and its three pixel shaders) on the GPU: the maps made at
 // twice their size, the viewport and scissor a draw into them gets, the shared shadow constants' size, and what a reader
 // then finds, at the game's size (1x) and at twice (2x). tests.exe <the built shaders' folder> <the game's shaders' folder>
-// 1. create_resource: only the game's 4096 x 4096 [4] R32 depth arrays grow, only with the row on.
+// 1. create_resource: only the game's 4096 x 4096 [4] R32 depth arrays grow, only with the row on, never in the DirectX 12 mode.
 // 2. Targets and areas: a 4096 viewport and scissor rect become 8192 while a larger map is the depth target, in either order
 //    of the game's calls, on a deferred context too; they go back when another target is bound; a viewport the game set
 //    itself at 8192 on another target is not touched; other sizes are not touched.
@@ -34,6 +34,7 @@
 #include <string>
 #include <vector>
 #include "../tw_device.hpp"
+#include "../tw_device_loss/mock_reshade.hpp"
 #include "src/games/twwarhammer3/shadow_map_size.hpp"
 #include "src/games/twwarhammer3/shared.h"
 
@@ -54,6 +55,13 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* 
   log_lines.emplace_back(message);
 }
 
+// ReShade's device as the add-on's create event gets it: asked for its API alone.
+struct Direct3D12 : mock::Device {
+  reshade::api::device_api get_api() const override { return reshade::api::device_api::d3d12; }
+};
+static mock::Device reshade_device;
+static Direct3D12 reshade_device_12;
+
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> immediate;
 static std::mt19937 rng(7);
@@ -73,7 +81,7 @@ struct Map {
 static Map MakeMap(uint32_t asked, uint32_t slices, bool announce) {
   reshade::api::resource_desc desc(asked, asked, static_cast<uint16_t>(slices), 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::gpu_only,
                                    reshade::api::resource_usage::depth_stencil | reshade::api::resource_usage::shader_resource);
-  if (announce) size::OnCreateResource(nullptr, desc, nullptr, reshade::api::resource_usage::undefined);
+  if (announce) size::OnCreateResource(&reshade_device, desc, nullptr, reshade::api::resource_usage::undefined);
   const D3D11_TEXTURE2D_DESC native = {.Width = desc.texture.width, .Height = desc.texture.height, .MipLevels = 1, .ArraySize = slices,
                                        .Format = DXGI_FORMAT_R32_TYPELESS, .SampleDesc = {1, 0},
                                        .BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE};
@@ -173,8 +181,12 @@ constexpr const char* TRIANGLE_UV_VS =
 
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
-  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
-                                    immediate.GetAddressOf())));
+  if (const HRESULT made = D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+                                             immediate.GetAddressOf());
+      FAILED(made)) {
+    std::printf("FAIL no device: %08lX\n", static_cast<unsigned long>(made));
+    return 1;
+  }
   constexpr uint32_t GAME = size::GAME_SIZE;
   constexpr uint32_t LARGER = size::GAME_SIZE * 2;
 
@@ -183,7 +195,7 @@ int main(int argc, char** argv) {
     reshade::api::resource_desc map(GAME, GAME, 4, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::gpu_only,
                                     reshade::api::resource_usage::depth_stencil | reshade::api::resource_usage::shader_resource);
     size::made_size = size::GAME_SIZE;
-    CHECK(!size::OnCreateResource(nullptr, map, nullptr, reshade::api::resource_usage::undefined) && map.texture.width == GAME);
+    CHECK(!size::OnCreateResource(&reshade_device, map, nullptr, reshade::api::resource_usage::undefined) && map.texture.width == GAME);
     size::made_size = LARGER;
     for (auto other : {reshade::api::resource_desc(2048, 2048, 4, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::gpu_only,
                                                    reshade::api::resource_usage::depth_stencil | reshade::api::resource_usage::shader_resource),
@@ -194,9 +206,10 @@ int main(int argc, char** argv) {
                        reshade::api::resource_desc(GAME, GAME, 4, 1, reshade::api::format::r24_g8_typeless, 1, reshade::api::memory_heap::gpu_only,
                                                    reshade::api::resource_usage::depth_stencil | reshade::api::resource_usage::shader_resource)}) {
       const uint32_t before = other.texture.width;
-      CHECK(!size::OnCreateResource(nullptr, other, nullptr, reshade::api::resource_usage::undefined) && other.texture.width == before);
+      CHECK(!size::OnCreateResource(&reshade_device, other, nullptr, reshade::api::resource_usage::undefined) && other.texture.width == before);
     }
-    CHECK(size::OnCreateResource(nullptr, map, nullptr, reshade::api::resource_usage::undefined) && map.texture.width == LARGER
+    CHECK(!size::OnCreateResource(&reshade_device_12, map, nullptr, reshade::api::resource_usage::undefined) && map.texture.width == GAME);
+    CHECK(size::OnCreateResource(&reshade_device, map, nullptr, reshade::api::resource_usage::undefined) && map.texture.width == LARGER
           && map.texture.height == LARGER && map.texture.depth_or_layers == 4);
   }
 
