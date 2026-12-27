@@ -8,14 +8,18 @@
 // torch, with a ray, and the two brightnesses are compared; a torch the other trace did not have changed by all of its light. NVIDIA's
 // RTXDI, FullSample DenoisingPasses\ComputeGradients.hlsl, written anew over this helper's passes (NVIDIA RTX SDKs License;
 // rt_rtxdi_bridge.hlsli). This software contains source code provided by NVIDIA Corporation.
-// [OURS OP-523: the blocks lie on the LAST trace's pixels, and this trace's pick of a block is found where its last surface stands now.
-// NRD reads the confidence at a pixel's last place (NRD 8f54396 REBLUR_TemporalAccumulation.cs.hlsl:350, :582, :903; NRDDescs.h:54);
-// FullSample stores it at this frame's. NRD-Sample has the last picture's blocks, but traces their whole paths again
-// (SharcUpdate.cs.hlsl:277-289): a reservoir holds one torch, so the last pick alone can not see a new one.]
+// The blocks lie on the LAST trace's pixels, and its pick is asked again from its last surface [NV: talk "Beyond the High End", slide 53:
+// "Trace against last frame's selected light", "Store in last frame's pixel pos"]: NRD reads the confidence at a pixel's last place (NRD
+// 8f54396 REBLUR_TemporalAccumulation.cs.hlsl:350, :582, :903; NRDDescs.h:54).
+// [OURS OP-523: this trace's pick stands on those blocks too, found where the block's last surface stands now. FullSample has this rule on
+// this frame's pixels; the talk has the last pick alone, which is never a torch that comes on.]
 // - A surface that moved away from its last place is left out (SurfaceGone): its own body would block its ray [NV: Quake II RTX
-//   asvgf_gradient_reproject.comp, NRD-Sample SharcUpdate.cs.hlsl:287-289].
-// - Both rays ask this trace's scene [NV: ShadingHelpers.hlsli:91-94 without the last frame's scene; RTX Remix
-//   rtxdi_compute_gradients.comp.slang:143-159, :173]: a shade that leaves is not seen.
+//   asvgf_gradient_reproject.comp, NRD-Sample SharcUpdate.cs.hlsl:287-289]. Its block keeps its surface with a change of 0, so the blur
+//   brings it what its neighbours saw [NV: SharcUpdate.cs.hlsl:289-292, ConfidenceBlur.cs.hlsl:44-103].
+// - Each pick's ray asks the other trace's scene: the last pick's this trace's, this pick's the last one's while the host keeps it
+//   (DI_LAST_SCENE) [NV: ComputeGradients.hlsl:150-151 with ShadingHelpers.hlsli:91-94, on by default in LightingPasses.h:81; RTX Remix
+//   rtxdi_compute_gradients.comp.slang:143-159, :173-174]; while it does not, both this trace's [NV: the same without enablePrevTLAS]:
+//   a shade that leaves is not seen then.
 // Build (build.ps1, RTXDI builds): as rt_di_shade's DI_PAIR.
 #define TW_POINT_LIGHT_PARTS
 #define SMOKE_READ  // as rt_di_shade.hlsl's: the same ray
@@ -42,8 +46,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   for (uint index = 0u; index < GRADIENT_BLOCK * GRADIENT_BLOCK; ++index) {
     const int2 last_pixel = int2(id.xy * GRADIENT_BLOCK + uint2(index % GRADIENT_BLOCK, index / GRADIENT_BLOCK));
     const RAB_Surface was = RAB_GetGBufferSurface(last_pixel, true);
-    if (!RAB_IsSurfaceValid(was) || SurfaceGone(float4(was.position, was.depth), was.origin)) continue;
+    if (!RAB_IsSurfaceValid(was)) continue;
     if (shown == NO_BLOCK_SURFACE || index == GRADIENT_BLOCK * GRADIENT_BLOCK / 2u) shown = index;
+    if (SurfaceGone(float4(was.position, was.depth), was.origin)) continue;
     // The surface in this trace's picture, by today's depth of its place and the reuse's two tests (DiTemporalParameters).
     float2 now = 0.f;
     int2 pixel = -1;
@@ -85,7 +90,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     fade_pixel = uint2(picked);  // its pick's own ray had this pixel's number
     float2 other = 0.f;
-    if (light_sample.light != RTXDI_InvalidLightIndex && DiVisible(surface.origin, light_sample.position)) {
+    if (light_sample.light != RTXDI_InvalidLightIndex
+        && DiVisible(surface.origin, light_sample.position, !picked_last && (di_flags & DI_LAST_SCENE) != 0u)) {
       float3 matte, shine;
       DiPairLight(surface.texel, surface.position, light_sample.light, !picked_last, light_sample.position,
                   // The share that the smoke and the fog leave, as rt_di_shade.hlsl has it, by the picked light's own random number: what stands still

@@ -7140,8 +7140,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const bool air_lights = lights_asked || runtime.air_apart || AirKeepsTorches(runtime.settings);
   // The last torch is gone, right behind a frame whose torches NRD cleaned: asked once more without one, before the Light Bounce, so that
   // the helper's light for them is dark in this frame and NRD hears that they changed. The game's torch draws know nothing of it.
-  const bool last_torch = !di_ask && !lights && runtime.light_history.Lights().empty() && runtime.di_torch_frame + 1 == runtime.frame && TorchPairAsked()
-                          && runtime.settings.local_lights && runtime.settings.torch_di && runtime.settings.light_bounce && runtime.bounce_scale == 1;
+  // "All" may still list torches out of the view: they light no pixel of it. Not with real ones, which do, nor with one past the range row
+  // in the view: the helper would light the picture a second time beside the game's own draw.
+  const bool last_torch = !di_ask && !lights && !(listed && (torch_real || runtime.air_apart)) && runtime.di_torch_frame + 1 == runtime.frame
+                          && TorchPairAsked() && runtime.settings.local_lights && runtime.settings.torch_di && runtime.settings.light_bounce && runtime.bounce_scale == 1;
   // v16: the cluster sets this frame's compact draws need that the helper lacks.
   std::vector<dlaa_bridge::RtClusterSet> new_sets;
   std::vector<std::span<const uint8_t>> new_set_data;
