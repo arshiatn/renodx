@@ -3206,7 +3206,8 @@ class RtScene12 {
         specular_f0_.Reset();
       }
       specular_albedo_writable_ = specular_f0_ && guide_specular_albedo_ && (guide_specular_albedo_->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
-      Written((specular_albedo_writable_ ? guide_specular_albedo_.Get() : nullptr), DXGI_FORMAT_R8G8B8A8_UNORM, SPECULAR_ALBEDO_WRITTEN);
+      // In the texture's own format: a view of another one removes the device.
+      Written((specular_albedo_writable_ ? guide_specular_albedo_.Get() : nullptr), AlbedoFormat(guide_specular_albedo_.Get()), SPECULAR_ALBEDO_WRITTEN);
       if (shared.rt_reflection != 0 && shared.rt_specular != 0 && open(shared.rt_reflection, &reflection_) && open(shared.rt_specular, &specular_)) {
         Written(reflection_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, REFLECTION);
         // R16_FLOAT from a host with the environment: one frame's weighted share can read above 1.
@@ -6082,7 +6083,7 @@ class RtScene12 {
     if (planted_f0.has_value() && !PlantGuide(*planted_f0, std::addressof(specular_f0_), SPECULAR_F0, "RENODX_TW_PLAY_SPECULAR_F0", report)) return false;
     if (specular_albedo.has_value() && planted_f0.has_value()) {
       specular_albedo_writable_ = true;  // as Prepare with both shared
-      Written(guide_specular_albedo_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, SPECULAR_ALBEDO_WRITTEN);
+      Written(guide_specular_albedo_.Get(), AlbedoFormat(guide_specular_albedo_.Get()), SPECULAR_ALBEDO_WRITTEN);
     }
     // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS / RENODX_TW_PLAY_DI_FLAGS / RENODX_TW_PLAY_RESTIR_FLAGS /
     // RENODX_TW_PLAY_REFLECTION_FLAGS / RENODX_TW_PLAY_SCENE_FLAGS=<set>[,<clear>] (tests; 0x for hex): every request's
@@ -17157,7 +17158,7 @@ class RtScene12 {
       device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
     }
     Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, GUIDE_NORMALS_WRITTEN);
-    Written(nullptr, DXGI_FORMAT_R8G8B8A8_UNORM, SPECULAR_ALBEDO_WRITTEN);
+    Written(nullptr, AlbedoFormat(nullptr), SPECULAR_ALBEDO_WRITTEN);
     constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC RECORDS_COUNT_VIEW = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                                      .Buffer = {.NumElements = 1, .StructureByteStride = sizeof(uint32_t)}};
     device_->CreateUnorderedAccessView(sharc_records_.Get(), nullptr, &RECORDS_COUNT_VIEW, Descriptor(SHARC_RECORDS));
