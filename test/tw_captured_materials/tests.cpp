@@ -267,6 +267,13 @@ int main(int argc, char** arguments) {
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&depth_desc, nullptr, &depth_texture)));
   REQUIRE(SUCCEEDED(device->CreateDepthStencilView(depth_texture.Get(), nullptr, &depth)));
 
+  ComPtr<ID3D11Texture2D> colour_texture;
+  ComPtr<ID3D11RenderTargetView> colour;
+  const D3D11_TEXTURE2D_DESC colour_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                            .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&colour_desc, nullptr, &colour_texture)));
+  REQUIRE(SUCCEEDED(device->CreateRenderTargetView(colour_texture.Get(), nullptr, &colour)));
+
   const auto game_code = Compile("float4 main(float4 p : POSITION) : SV_Position { return p; }", "vs_5_0");
   const auto capture_code = Compile("void main(float4 p : POSITION, out float4 o : SV_Position, out float4 w : TEXCOORD0) { o = 0.f; w = float4(p.xyz, 1.f); }", "vs_5_0");
   const auto rows_code = Compile(
@@ -395,7 +402,8 @@ int main(int argc, char** arguments) {
                         D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3D11Buffer* bound_indices = nullptr) {
     constexpr UINT STRIDE = 16;
     constexpr UINT OFFSET = 0;
-    context->OMSetRenderTargets(0, nullptr, depth.Get());
+    // Leaves count only where the game draws their colour.
+    context->OMSetRenderTargets(shaders[shader].foliage ? 1 : 0, shaders[shader].foliage ? colour.GetAddressOf() : nullptr, depth.Get());
     context->VSSetShader(vertex_shader.Get(), nullptr, 0);
     context->VSSetConstantBuffers(0, 1, camera_buffer.GetAddressOf());
     context->IASetInputLayout(bound_layout != nullptr ? bound_layout : layout.Get());
@@ -905,14 +913,24 @@ int main(int argc, char** arguments) {
   cell = "whole";
   const Object grass = object_of(43.f, 27);
   const Object bush = object_of(44.f, 30);
+  // Whether it is in the scene without its values; at rest between its turns it is in no request.
+  const auto stands_bare = [&](uint64_t key) {
+    const auto* const placement = placement_of(key);
+    const std::unique_lock lock(runtime.mutex);
+    const auto known = runtime.known.find(key);
+    return known != runtime.known.end() && !known->second.gone && !known->second.held.corners && (placement == nullptr || placement->surface == 0u);
+  };
   refuse(true);
-  for (uint32_t frame = 0; frame < 3; ++frame) {
+  uint64_t grass_key = 0;
+  size_t came = 0;
+  for (uint32_t frame = 0; frame < 8; ++frame) {
     present();
-    draw(grass, 6, &wrapped);
-    draw(bush, 7, &wrapped);
+    came += draw(grass, 6, &wrapped);
+    grass_key = last_key();
+    came += draw(bush, 7, &wrapped);
     trace();
   }
-  REQUIRE(shared.rt_capture_count == 0);
+  REQUIRE(came >= 2 && shared.rt_capture_count == 0 && stands_bare(grass_key) && stands_bare(last_key()));
   refuse(false);
   present();
   {
@@ -926,11 +944,9 @@ int main(int argc, char** arguments) {
   trace();
   Bar("a grass is captured whole once more, over the one that stands", grass_captured == 1 && shared.rt_capture_count == 1 && corners_own(grass)
                                                                            && (shared.rt_captures[0].flags & bridge_api::RT_NEW_MESH) == 0u);
-  Bar("without room for both the campaign's plant stands in its place, without a material", bush_captured == 0 && shared.rt_added_count == 0 && placement_of(bush_key) != nullptr
-                                                                                               && placement_of(bush_key)->surface == 0u);
+  Bar("without room for both the campaign's plant stands in its place, without a material", bush_captured == 0 && shared.rt_added_count == 0 && stands_bare(bush_key));
   present();
   const size_t grass_again = draw(grass, 6, &wrapped);
-  const uint64_t grass_key = last_key();
   const size_t bush_next = draw(bush, 7, &wrapped);
   trace();
   Bar("the plant's turn is the next frame, the grass is not captured again", grass_again == 0 && bush_next == 1 && corners_own(bush) && held_of(grass_key).corners && held_of(bush_key).corners);
@@ -941,7 +957,7 @@ int main(int argc, char** arguments) {
   }
   const size_t grass_waits = draw(grass, 6, &wrapped);
   trace();
-  Bar("while others wait for the helper's room it stands in its place", grass_waits == 0 && placement_of(grass_key) != nullptr);
+  Bar("while others wait for the helper's room it stands in its place", grass_waits == 0 && stands_bare(grass_key));
   present();
   {
     const std::unique_lock lock(runtime.mutex);
