@@ -1,6 +1,6 @@
 # The order of the shader patches (tests.cpp): every pixel shader of the seven Total War games with a render scale, created through
 # the add-on's create callbacks. games.h holds each add-on's own tables and its own install lines in their order, cut out of its
-# addon.cpp. Two builds: this tree's (every game must pass) and `old`, a copy of src\games\twattila's headers whose view_share.hpp
+# addon.cpp. Two builds: this tree's (every game must pass) and `old`, whose view_share.hpp (clang's file overlay)
 # takes the patched bytes' hash as before (the planted fault: every game but Attila must fail). Then the two builds' last bytes: in
 # Attila none differs, in the others the shaders with a region row behind the shadows' patch and the waters that Water Caustics now
 # finds, no other. No card, no ticket. Needs a twattila.include with the add-on's embedded shaders (-Embed: another tree's).
@@ -12,6 +12,8 @@ param([string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D-
       [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
       [string]$Packs = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs'))
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
+. (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_patch_order'
 $external = Join-Path $repairRoot 'external'
@@ -61,19 +63,9 @@ if ($Step -ne 'run') {
              "  bool caustics_at_creation = false;`n};`nconstexpr std::array<Game, $($changed.Count)> GAMES = {{`n$list}};`n"
   [IO.File]::WriteAllText((Join-Path $Out 'games.h'), $header)
   # `old`: the render scale's create callback takes the hash of the bytes it is handed.
-  $oldRoot = Join-Path $Out 'old_src'
-  $oldAttila = Join-Path $oldRoot 'src\games\twattila'
-  New-Item -ItemType Directory -Force -Path $oldAttila | Out-Null
+  $viewShare = Join-Path $repairRoot 'src\games\twattila\view_share.hpp'
   $cure = '(known != runtime.repatched.end() ? known->second : renodx::utils::hash::ComputeCRC32(code.data(), code.size()))'
-  foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repairRoot 'src\games\twattila') -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
-    $text = [IO.File]::ReadAllText($file.FullName)
-    if ($file.Name -eq 'view_share.hpp') {
-      if ($text.Split([string[]]@($cure), [StringSplitOptions]::None).Count -ne 2) { throw 'the cured line is not in view_share.hpp once: update run.ps1' }
-      $text = $text.Replace($cure, 'renodx::utils::hash::ComputeCRC32(code.data(), code.size())')
-    }
-    $text = $text.Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/').Replace('#include "./', '#include "src/games/twattila/')
-    [IO.File]::WriteAllText((Join-Path $oldAttila $file.Name), $text)
-  }
+  Write-ChangedText $viewShare (Join-Path $Out 'old_view_share.hpp') $cure 'renodx::utils::hash::ComputeCRC32(code.data(), code.size())'
   if ($Step -eq 'header') { return }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -81,7 +73,8 @@ if ($Step -ne 'run') {
   $builds = $(if ($Step -eq 'syntax') { @('new') } else { @('new', 'old') })
   foreach ($build in $builds) {
     $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations')
-    if ($build -eq 'old') { $flags += "/I$oldRoot" }
+    if ($build -eq 'old') { $flags += Get-OverlayWords $viewShare (Join-Path $Out 'old_view_share.hpp') }
+    $flags += Get-TreePart $Embed
     $flags += "/I$repairRoot", "/I$Out", "/I$Embed", "/I$external\reshade", "/I$external\frozen\include", "/I$external\Detours\include", "/I$external\gtl\include", "$testRoot\tests.cpp"
     if ($Step -eq 'syntax') {
       $flags += '-fsyntax-only'

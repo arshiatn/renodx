@@ -6,6 +6,7 @@
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('all', 'build', 'run')][string]$Step = 'all',
       [string]$OutDir = '', [string]$Root = '', [string]$Include = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $older = @()
 if ($Root -eq '') { $Root = $repoRoot } else { $older = @('/DTEST_OLDER_TREE=1') }
@@ -18,7 +19,7 @@ if ($Step -ne 'run') {
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
   $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
   $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 $older -Wno-deprecated-declarations /I $Root /I $Include /I "$repoRoot\external\reshade" /I "$repoRoot\external\frozen\include" /I "$repoRoot\external\Detours\include" /I "$repoRoot\external\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:graphics_hooks_caps.exe /link /OPT:REF /OPT:ICF "$repoRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' $(if ($Root -eq $repoRoot) { Get-TreePart $Include $Architecture }) "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 $older -Wno-deprecated-declarations /I $Root /I $Include /I "$repoRoot\external\reshade" /I "$repoRoot\external\frozen\include" /I "$repoRoot\external\Detours\include" /I "$repoRoot\external\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:graphics_hooks_caps.exe /link /OPT:REF /OPT:ICF "$repoRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'Graphics hooks caps test compile failed' }
 }
 if ($Step -ne 'build') {

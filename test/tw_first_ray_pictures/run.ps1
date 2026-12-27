@@ -1,10 +1,13 @@
 # A new scene's first pictures with rays (tests.cpp; R-3130), on a D3D11 device. Needs a twattila build's include folder
 # (rt_scene.hpp's embedded shaders): -Include, by default build\twattila.include.
 # -Step build, then run (the card is never waited for in a build slot), or both. -OutDir: where the exes go.
-# CONTROLS: this tree's headers with one text of rt_core.hpp changed ($Controls: From, To); Rows: the rows that must fail.
+# CONTROLS: one text of rt_core.hpp changed (clang's file overlay; $Controls: From, To); Rows: the rows that must fail.
 # -Only: those controls (by name) alone; -NoControls: the tree's own exe alone.
 param([ValidateSet('build', 'run', 'all')][string]$Step = 'all', [string]$OutDir = '', [string]$Include = '', [string[]]$Only = @(), [switch]$NoControls, [switch]$NoLock)
+# build_cache: side by side
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
+. (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_first_ray_pictures') (Split-Path -Leaf $repairRoot) }
@@ -54,36 +57,18 @@ if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $OutDir
-  $header = [IO.File]::ReadAllText((Join-Path $twattila 'rt_core.hpp')).Replace("`r`n", "`n")
-  $compiles = @()
+  $part = @(Get-TreePart $Include)
   foreach ($control in @(@{ Name = '' }) + $Controls) {
-    $includes = @('/I', $repairRoot, '/I', $twattila, '/I', $Include, '/I', "$external\reshade", '/I', "$external\frozen\include", '/I', "$external\Detours\include", '/I', "$external\gtl\include")
     $exe = 'first_pictures.exe'
+    $overlay = @()
     if ($control.Name) {
-      if (([regex]::Matches($header, [regex]::Escape($control.From))).Count -ne 1) { throw "rt_core.hpp has no single '$($control.From)'" }
-      $arm = Join-Path $OutDir $control.Name
-      $changed = Join-Path $arm 'src\games\twattila'
-      New-Item -ItemType Directory -Force -Path $changed | Out-Null
-      # The folder's headers too: rt_scene.hpp takes rt_core.hpp from beside itself.
-      Copy-Item -Path (Join-Path $twattila '*.hpp') -Destination $changed -Force
-      [IO.File]::WriteAllText((Join-Path $changed 'rt_core.hpp'), $header.Replace($control.From, $control.To))
-      $includes = @('/I', $arm) + $includes
+      $changed = Join-Path (New-Item -ItemType Directory -Force -Path (Join-Path $OutDir $control.Name)).FullName 'rt_core.hpp'
+      Write-ChangedText (Join-Path $twattila 'rt_core.hpp') $changed $control.From $control.To
+      $overlay = @(Get-OverlayWords (Join-Path $twattila 'rt_core.hpp') $changed)
       $exe = "first_pictures_$($control.Name).exe"
     }
-    while (@($compiles | Where-Object { -not $_.Process.HasExited }).Count -ge 3) { Start-Sleep -Milliseconds 200 }
-    $arguments = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations') + $includes +
-        @("$PSScriptRoot\tests.cpp", "/Fo:$exe.obj", "/Fe:$exe", '/link', '/OPT:REF', '/OPT:ICF', "$external\Detours\lib.X64\detours.lib", 'user32.lib', 'advapi32.lib', 'd3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'dxguid.lib', 'psapi.lib')
-    $process = Start-Process -FilePath 'C:\Program Files\LLVM\bin\clang-cl.exe' -ArgumentList @($arguments | ForEach-Object { "`"$_`"" }) -WorkingDirectory $OutDir -NoNewWindow -PassThru `
-        -RedirectStandardOutput "$exe.out.txt" -RedirectStandardError "$exe.err.txt"
-    $null = $process.Handle  # kept, so ExitCode can be read after its end
-    $compiles += @{ Exe = $exe; Process = $process }
-  }
-  foreach ($compile in $compiles) {
-    $compile.Process.WaitForExit()
-    if ($compile.Process.ExitCode -ne 0) {
-      Get-Content -LiteralPath "$($compile.Exe).out.txt", "$($compile.Exe).err.txt" | Select-String -Pattern 'error' | Select-Object -First 20
-      throw "First ray pictures: compile failed ($($compile.Exe))"
-    }
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @part @overlay --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I $twattila /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib psapi.lib
+    if ($LASTEXITCODE -ne 0) { throw "First ray pictures: compile failed ($exe)" }
   }
 }
 if ($Step -eq 'build') { return }

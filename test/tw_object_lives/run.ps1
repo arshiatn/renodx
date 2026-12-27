@@ -1,9 +1,11 @@
 # When the add-on's Direct3D 11 objects are asked for and let go of (tests.cpp), on the graphics card, amd64. -Include: a
-# renodx-twattila.addon64 build's folder (the embedded shaders). -Faults: also against copies of the headers with the faults below
-# planted, those of one set together (OutDir\<set>): every row named there must FAIL, and no other. -BuildOnly / -RunOnly: one half
+# renodx-twattila.addon64 build's folder (the embedded shaders). -Faults: also with the faults below planted (clang's file overlay),
+# those of one set together (OutDir\<set>): every row named there must FAIL, and no other. -BuildOnly / -RunOnly: one half
 # (a build slot is not held while the run waits for its card ticket).
 param([string]$Include = '', [string]$OutDir = '', [switch]$Faults, [switch]$BuildOnly, [switch]$RunOnly)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
+. (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if (-not $Include) { $Include = Join-Path $root 'build\twattila.include' }
 if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_object_lives\$(Split-Path -Leaf $root)" }
@@ -38,32 +40,26 @@ $planted = @(
   @{ Set = 'faults_never'; File = 'ask_again.hpp'; Old = 'return failures != 0 && frame < at;'; New = 'return failures != 0;'; Rows = @($features | ForEach-Object { "$_`: $again" }) }
 )
 $sets = @($planted | ForEach-Object { if ($_.Set) { $_.Set } else { 'faults' } } | Select-Object -Unique)
-function Build([string]$Folder, [string[]]$First) {
+function Build([string]$Folder, [string[]]$Changed, [string[]]$First) {
   New-Item -ItemType Directory -Force -Path $Folder | Out-Null
   Set-Location -LiteralPath $Folder
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @First /I $root /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:object_lives.exe /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations (Get-TreePart $Include -Changed $Changed) @First /I $root /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:object_lives.exe /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'Object lives test compile failed' }
 }
 if (-not $RunOnly) {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-  Build $OutDir @()
+  Build $OutDir @() @()
   if ($Faults) {
     foreach ($set in $sets) {
-      $tree = Join-Path $OutDir "$set\tree"
-      if (Test-Path -LiteralPath $tree) { Remove-Item -Recurse -Force -LiteralPath $tree }
-      New-Item -ItemType Directory -Force -Path "$tree\src\games" | Out-Null
-      Copy-Item -Recurse -LiteralPath "$root\src\utils", "$root\src\mods", "$root\src\templates" -Destination "$tree\src"
-      # The folders its headers read beside them.
-      Copy-Item -Recurse -LiteralPath "$root\src\games\twattila", "$root\src\games\twrome2", "$root\src\games\talesofarise_dlss" -Destination "$tree\src\games"
-      foreach ($fault in @($planted | Where-Object { ($set -eq 'faults' -and -not $_.Set) -or $_.Set -eq $set })) {
-        $path = Join-Path $tree "src\games\twattila\$($fault.File)"
-        $text = [IO.File]::ReadAllText($path).Replace("`r`n", "`n")
-        $parts = $text.Split([string[]]@($fault.Old), [StringSplitOptions]::None)
-        if ($parts.Count -ne 2) { throw "The fault's text is there $($parts.Count - 1) times: $($fault.File): $($fault.Old)" }
-        [IO.File]::WriteAllText($path, $parts[0] + $fault.New + $parts[1])
-      }
-      Build (Join-Path $OutDir $set) @('/I', $tree)
+      $folder = (New-Item -ItemType Directory -Force -Path (Join-Path $OutDir $set)).FullName
+      $files = @($planted | Where-Object { ($set -eq 'faults' -and -not $_.Set) -or $_.Set -eq $set } | Group-Object -Property { $_.File })
+      $first = @(foreach ($file in $files) {
+        $from = "$root\src\games\twattila\$($file.Name)"
+        foreach ($fault in $file.Group) { Write-ChangedText $from "$folder\$($file.Name)" $fault.Old $fault.New; $from = "$folder\$($file.Name)" }
+        Get-OverlayWords "$root\src\games\twattila\$($file.Name)" "$folder\$($file.Name)"
+      })
+      Build $folder @($files | ForEach-Object { $_.Name }) $first
     }
   }
 }
