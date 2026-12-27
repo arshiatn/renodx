@@ -5,7 +5,7 @@
 
 // Smoke Light's six arrays and two tables (dlaa_bridge.h rt_volume_light, _age, _all, _torches) and when the add-on makes them, by its own code: the page's
 // values -> rt_scene::SettingsOf -> Configure -> dlaa_bridge::Prepare.
-// Without them two arrays with their age for the sun's share alone (PrepareOptions::volume_sun), wherever the rays shadow the sun.
+// Without them two arrays with their age for the sun's share alone (PrepareOptions::volume_sun), wherever the rays shadow the sun or the fog.
 // 1. the rule, on the processor: made at Game's Look, also with Path-Traced Torch Light; none at Real, without the torches, without
 //    their light in smoke, at Simple, and at Auto until the helper has said what Auto is; the row is open exactly where Ultra makes them;
 // 2. on the graphics card, frame by frame at 4K Ultra (and Low, Medium, Low), the player switching: made, kept, given back at Real (Windows' count of this
@@ -161,6 +161,11 @@ void Rules() {
   sun_row("Simple", page, true);
   page.rays.sun_shadows = 0.f;
   sun_row("Simple without Ray-Traced Shadows", page, false);
+  scene::internal::fog_shadows_installed = true;
+  page.rays.fog_shadows = 1.f;
+  sun_row("Ray-Traced Fog Shadows without Ray-Traced Shadows", page, true);
+  page.rays.fog_shadows = 0.f;
+  scene::internal::fog_shadows_installed = false;
   page.rays.reflections = 1.f;
   for (const bool cards : {false, true}) {
     auto rays = scene::SettingsOf(page.rays, page.upscaler, 0.f);

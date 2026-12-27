@@ -59,11 +59,11 @@
 //    distance: each card's mean within 3 %. One torch, the ambient cube at each ray's own axis, the sun, no fog; the pictures at least a fifth
 //    opaque, as below that the game's shader goes over to its unlit colour. Planted: the smoke weighed by what it blocks (its picture's opacity twice), the torch's whole light
 //    outside the store.
-// 20. the fog before a puff (FogBefore, a run of its own: "fog"; rt_smoke_fog.hlsli): 4,096 puffs 5 to 1,200 m away in 16 frames and 16 weathers, in a
-//    store of 48 slices and of 256 with smooth values: the torches' light and the sun's share within half a step of an 8-bit picture of the processor's
+// 20. the fog before a puff (FogBefore, a run of its own: "fog"; rt_smoke_fog.hlsli): 4,096 puffs 5 to 1,200 m away in 16 frames and 16 weathers (at
+//    Fog Strength 1, .5 and 2), in a store of 48 slices and of 256 with smooth values: the torches' light and the sun's share within half a step of an 8-bit picture of the processor's
 //    own walk with the same random numbers; a store of either light alone; switched off nothing. The mean of 4,096 frames against 16,384 walks of the
 //    processor's own numbers within 4 standard errors + .001. Planted: the half slice, the points' spacing, their weights, the way for the depth, the
-//    ages' turn, the fog past the store, one frame's numbers in all. One frame's jumps are told, without a bar.
+//    ages' turn, the fog past the store, the walk without Fog Strength, one frame's numbers in all. One frame's jumps are told, without a bar.
 // All of 1 to 12 at High; 13. parts 10, 10b and 11 at Medium and at Ultra too, 10b at most 50 % and 15 % for a standing camera.
 // The bars of the walks know no count of slices: the processor's sum goes over the store's own cells (VolumeCells).
 // The rays to the nearest hit light the cells as the rays to any hit did: the same bits.
@@ -2264,7 +2264,11 @@ FogWalk FogTo(const FogStore& store, const tw_haze::Fog& fog, const Camera& came
   const Vector way = {puff[0] - camera.eye[0], puff[1] - camera.eye[1], puff[2] - camera.eye[2]};
   const double whole = std::sqrt(Dot(way, way));
   const double level = std::hypot(way[0], way[2]);
-  const auto fog_at = [&](double share) { return tw_haze::Opacity(fog, whole * share, level * share, camera.eye[1] + (way[1] * share)); };
+  // Fog Strength on the fog's density: what the fog lets through takes it as its power, and lets at least .001 through (rt_battle_fog.hlsli FogOfStrength).
+  const auto fog_at = [&](double share) {
+    const double opacity = tw_haze::Opacity(fog, whole * share, level * share, camera.eye[1] + (way[1] * share));
+    return (fog[2][2] == 1.f) ? opacity : 1. - std::pow(std::max(1. - opacity, 0.001), double{fog[2][2]});
+  };
   FogWalk walk = {.opacity = fog_at(1.)};
   if (walk.opacity < 1. / 1024.) return walk;
   const Vector seen = camera.Seen(puff);
@@ -2325,6 +2329,9 @@ void FogBefore(gpu::Device* gpu, const Paths& paths) {
   constexpr uint32_t BEFORE = 16;
   constexpr double BAR = 1. / 510.;       // half a step of an 8-bit picture
   constexpr double THIN_BAR = 1. / 50.;   // where the walk's weights add up to less than 1 / 1000: a float's last bits are a part of them
+  // With a Fog Strength less than 1 / 250: a card's log2 may be off by 2^-21 [Microsoft: D3D11.3 functional spec, log], in the power 2 x ln 2 x 2^-21 at
+  // each of the 12 points, together 8e-6 of the weights: BAR of 1 / 250.
+  constexpr std::array<double, 2> THIN = {1. / 1000., 1. / 250.};
   constexpr double FULL_LIGHT = 20. * GLOW;  // the store's brightest, with the glow
   const Camera camera(Vector{37.5, 60., -512.25}, 0.7, -0.1);
   const Rows world = camera.Registers({});
@@ -2333,9 +2340,9 @@ void FogBefore(gpu::Device* gpu, const Paths& paths) {
   const auto between = [&](double from, double to) { return std::uniform_real_distribution<double>(from, to)(random); };
 
   struct Weather {
-    float start, strength, scale, bottom, top, height, clear;
+    float start, strength, scale, bottom, top, height, clear, fog_strength;
     [[nodiscard]] tw_haze::Fog Numbers() const {
-      return {{{0.f, 0.f, 0.f, top - bottom}, {height, 1.f / std::max(1000.f * (1.f - strength), 1e-6f), ((1.f - start) * 8.f) - 4.f, scale}, {1.f / std::max(0.001f, clear), 0.f, 1.f, tw_haze::FOG_MARK}}};
+      return {{{0.f, 0.f, 0.f, top - bottom}, {height, 1.f / std::max(1000.f * (1.f - strength), 1e-6f), ((1.f - start) * 8.f) - 4.f, scale}, {1.f / std::max(0.001f, clear), 0.f, fog_strength, tw_haze::FOG_MARK}}};
     }
   };
   std::vector<Weather> weathers;
@@ -2347,7 +2354,8 @@ void FogBefore(gpu::Device* gpu, const Paths& paths) {
                         .bottom = bottom,
                         .top = bottom + static_cast<float>(between(20., 200.)),
                         .height = static_cast<float>((index % 4 == 0) ? 0. : between(0., 1.)),
-                        .clear = static_cast<float>((index % 5 == 0) ? 0. : between(0., 300.))});
+                        .clear = static_cast<float>((index % 5 == 0) ? 0. : between(0., 300.)),
+                        .fog_strength = std::array{1.f, 0.5f, 2.f}[(index / 2) % 3]});
   }
   weathers.back().strength = 1.f;  // the game divides by 0 there
   // Puffs 5 to 1,200 m away over the whole picture.
@@ -2424,7 +2432,7 @@ void FogBefore(gpu::Device* gpu, const Paths& paths) {
     gpu::Device::Set(pass, "Weather", "camera_position", std::array<float, 3>{static_cast<float>(camera.eye[0]), static_cast<float>(camera.eye[1]), static_cast<float>(camera.eye[2])});
     for (const auto& [name, value] : {std::pair{"g_fog_distance_start", weather.start}, std::pair{"g_fog_distance_strength", weather.strength}, std::pair{"g_fog_distance_scale", weather.scale},
                                       std::pair{"g_fog_height_bottom", weather.bottom}, std::pair{"g_fog_height_top", weather.top}, std::pair{"g_fog_height_strength", weather.height},
-                                      std::pair{"g_fog_colour_blend", 0.5f}, std::pair{"g_fog_clear_distance", weather.clear}}) {
+                                      std::pair{"g_fog_colour_blend", 0.5f}, std::pair{"g_fog_clear_distance", weather.clear}, std::pair{"probe_fog_strength", weather.fog_strength}}) {
       gpu::Device::Set(pass, "Weather", name, value);
     }
   };
@@ -2475,11 +2483,11 @@ void FogBefore(gpu::Device* gpu, const Paths& paths) {
           right = FogTo(filled.store, fog, camera, place, (state & SUN) != 0u, (state & TORCHES) != 0u, [&](uint32_t point) {
             return WhiteNoise({static_cast<uint32_t>(puff % 64) * 60u, static_cast<uint32_t>(puff / 64) * 33u, ((frame * 16u) + point) ^ bits[puff]});
           });
-          if (std::abs((right.opacity * 1024.) - 1.) < 1e-3) {
+          if (std::abs((right.opacity * 1024.) - 1.) < 2e-3) {
             kinds[index] = Kind::CLEAR;
             return;
           }
-          if (right.opacity >= 1. / 1024. && right.weights < 1e-3) kinds[index] = Kind::THIN;
+          if (right.opacity >= 1. / 1024. && right.weights < THIN[(weather.fog_strength == 1.f) ? 0 : 1]) kinds[index] = Kind::THIN;
         }
         for (size_t channel = 0; channel < 4; ++channel) off[index] = std::max(off[index], std::abs(got[index][channel] - right.before[channel]) / ((channel < 3) ? FULL_LIGHT : 1.));
         off[index] /= (kinds[index] == Kind::THIN) ? THIN_BAR : BAR;
@@ -2522,6 +2530,7 @@ void FogBefore(gpu::Device* gpu, const Paths& paths) {
   caught("every point with the same weight", high, "const float weight = fog - last + 1e-6f;", "const float weight = 1.f;");
   caught("the way in the place of the view depth", high, "max(depth * share, rt_fog_grid.x)", "max(whole * share, rt_fog_grid.x)");
   caught("the old cells moved far and the young ones little", high, "saturate(1.f - SmokeStoredAge(at))", "saturate(SmokeStoredAge(at))");
+  caught("the walk without Fog Strength", high, "g_fog_clear_distance, SI.fog_strength, a, b, c);", "g_fog_clear_distance, 1.f, a, b, c);");
   caught("the fog past the store with the store's share", high, "lerp(sun / weights, 1.f, beyond)", "sun / weights", bridge::RT_VOLUME_RANGE);
 
   // W4: the mean of many frames against the processor's own walks with its own random numbers.

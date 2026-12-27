@@ -27,9 +27,9 @@ float4 SmokeFogBefore(float3 world, float2 pixel) {
   [branch]
   if ((rt_fog_state.x & 16u) != 0u) {
     float4 a, b, c;
-    // The draw's own fog: the weights add up to the opacity it is laid on with.
+    // The draw's own fog at the add-on's Fog Strength: the weights add up to the opacity it is laid on with.
     BattleFogNumbers(g_fog_distance_start, g_fog_distance_strength, g_fog_distance_scale, g_fog_height_bottom, g_fog_height_top, g_fog_height_strength,
-                     g_fog_colour_blend, g_fog_clear_distance, 1.f, a, b, c);
+                     g_fog_colour_blend, g_fog_clear_distance, SI.fog_strength, a, b, c);
     const float3 way = world - camera_position;
     const float whole = length(way);
     const float level = length(way.xz);

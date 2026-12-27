@@ -166,6 +166,9 @@ $mutants = @(
   @{ N = 103; Gate = 22; File = 'rt_scene.hpp'; What = 'the ages left bound after the smoke''s draw'; Anchor = 'post_native->PSSetShaderResources(43, static_cast<UINT>(no_views.size()), no_views.data());'
      Edit = 'post_native->PSSetShaderResources(43, static_cast<UINT>(no_views.size()) - (tw_host_mutant == 103 ? 1u : 0u), no_views.data());' },
   @{ N = 104; Gate = 22; What = 'the fog before a puff with the torches'' store alone' },
+  # 105 to 108: smoke_real_torches_1226's.
+  @{ N = 109; Gate = 22; File = 'rt_core.hpp'; What = 'no sun in the store for the fog before a puff alone'; Anchor = 'return settings.sun_shadows || settings.fog_shadows ||'
+     Edit = 'return settings.sun_shadows || (settings.fog_shadows && tw_host_mutant != 109) ||' },
   @{ N = 70; Gate = 28; File = 'rt_core.hpp'; What = 'no b9 for the march in a frame that draws no torch'; Anchor = '(torch_real && listed) || AirKeepsTorches(runtime.settings))) {'
      Edit = '(torch_real && listed) || (AirKeepsTorches(runtime.settings) && tw_host_mutant != 70))) {' },
   @{ N = 71; Gate = 28; File = 'rt_core.hpp'; What = 'the air without torches where the surfaces have none'; Anchor = 'runtime.air_apart || AirKeepsTorches(runtime.settings);'

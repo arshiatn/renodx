@@ -593,10 +593,10 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   shade that light, as in NVIDIA's RTX Remix. Until now only the 32 brightest did, through walls too (still so at Simple). Each
   puff now takes the light of the torches around it, and a torch that goes out is out in the smoke at once. Low to Ultra: how
   finely; Auto picks by graphics card. Ultra needs up to 1.2 GB of video memory at 4K. With real torches on, smoke stays at Simple.
-- Fixed (64-bit): with **Ray-Traced Shadows**, or where smoke shows in reflections or dims bounced light, all smoke and dust now has
-  the sun's shadow of the place where it is, as in NVIDIA's RTX Remix, at every Effects Quality. Before, water splashes and the
-  smoke of some fires took that of the wall or ground behind them, all other smoke and dust none: smoke in a wall's shadow is darker
-  now. Very thin smoke keeps the game's even light.
+- Fixed (64-bit): with **Ray-Traced Shadows** or **Ray-Traced Fog Shadows**, or where smoke shows in reflections or dims bounced light,
+  all smoke and dust now has the sun's shadow of the place where it is, as in NVIDIA's RTX Remix, at every Effects Quality. Before, water
+  splashes and the smoke of some fires took that of the wall or ground behind them, all other smoke and dust none: smoke in a wall's
+  shadow is darker now. Very thin smoke keeps the game's even light. It takes about 20 MB of video memory at 4K.
 - New (64-bit): with **Smoke Shadows** on, smoke and fire show in ray-traced reflections (fire in smooth surfaces alone), and smoke dims
   path-traced bounced light behind it, with ReSTIR PT too. It is lit as in view, but smoke beside or behind the picture gets
   no sun (with Smoke Light on, no torches either), as in NVIDIA's RTX Remix.
@@ -605,6 +605,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   Every torch near you lights the fog, the game's own or real ones, and walls shade that light. (Not run in game.)
 - New (64-bit): with **Ray-Traced Fog Shadows**, the fog in front of smoke and dust now loses the sun in shade and takes the torches'
   glow, like the fog behind it (the glow needs Smoke Light above Simple). (Not run in game.)
+- Fixed: **Fog Strength** also changes the fog in front of smoke and dust. Before, only the fog behind them: at 0 far smoke still turned
+  grey. (Not run in game.)
 - Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.
 
 ## Dev, object motion (2026-12-20; built only, not installed, not run in game)

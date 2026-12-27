@@ -46,7 +46,9 @@ $planted = @(
   @('vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_light.hlsli', '(((rt_fog_state.x & 8u) != 0u) ? light.xy : float2(light.w, SmokeStoredSamples(at).y))', 'float2(light.w, SmokeStoredSamples(at).y)'),
   @('vfx01 ps_main', 'vfx01_0xF5379F78.ps_5_0.hlsl', 'shaders\vfx01_0xF5379F78.ps_5_0.hlsl', '(1.5f * r2.x)', '1.5f'),
   @('high quality, gather 4.1', 'vfx00gather41_0xF5F73B79.ps_4_1.hlsl', 'shaders\vfx00gather41_0xF5F73B79.ps_4_1.hlsl', 'r0.yzw *= lerp(FOG_KEEPS_SKY, 1.f, fog_light.w);', 'r0.yzw *= 1.f;'),
-  @('pcf, sm_5_0', 'vfx00pcf_0x905429B6.ps_5_0.hlsl', 'shaders\vfx00pcf_0x905429B6.ps_5_0.hlsl', 'const float4 fog_light = SmokeFogBefore(v4.xyz, v0.xy);', 'const float4 fog_light = float4(SmokeFogBefore(v4.xyz, v0.xy).rgb, 1.f);')
+  @('pcf, sm_5_0', 'vfx00pcf_0x905429B6.ps_5_0.hlsl', 'shaders\vfx00pcf_0x905429B6.ps_5_0.hlsl', 'const float4 fog_light = SmokeFogBefore(v4.xyz, v0.xy);', 'const float4 fog_light = float4(SmokeFogBefore(v4.xyz, v0.xy).rgb, 1.f);'),
+  # The walk's own strength shows only where the light differs from place to place: tw_smoke_light's part 20.
+  @('fetch4, sm_5_0', 'vfx00fetch4_0xDF0F041A.ps_5_0.hlsl', 'shaders\vfx00fetch4_0xDF0F041A.ps_5_0.hlsl', 'FogOfStrength(r0.x, SI.fog_strength)', 'FogOfStrength(r0.x, 1.f)')
 )
 if ($Faults -and $Step -ne 'run') {
   if ($Fxc -eq '') { $Fxc = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe' | Sort-Object FullName | Select-Object -Last 1).FullName }
