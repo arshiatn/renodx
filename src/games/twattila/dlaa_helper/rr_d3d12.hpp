@@ -31,6 +31,9 @@
 #include "./motion_xy.hpp"
 #include "./ngx_mode.hpp"
 #include "./rr_guides.hpp"
+#if __has_include("rt_recorder_build.h")
+#include "./rr_pictures.hpp"  // tests only
+#endif
 
 // The DLAA helper's Ray Reconstruction (NVIDIA's denoising DLAA / DLSS) through D3D12: D3D11's crashes in NVIDIA's D3D11
 // driver when the GPU is waited for right after it (as the bridge's fence makes the game wait), so this runs on a D3D12
@@ -245,6 +248,11 @@ class RayReconstruction12 {
     queue_->Signal(fence_.Get(), request.value + 1);
     queue_->Signal(own_fence_.Get(), ++own_value_);
     slot.value = own_value_;
+#if __has_include("rt_recorder_build.h")
+    if (recorded) {
+      pictures_.Submitted(own_fence_.Get(), own_value_);
+    }
+#endif
     return evaluated_;
   }
 
@@ -281,6 +289,9 @@ class RayReconstruction12 {
   // which may then run on another thread: NGX's API is not thread safe, its calls stay on the requests' thread (main.cpp).
   void Shutdown() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
+#if __has_include("rt_recorder_build.h")
+    pictures_.Finish();
+#endif
     ReleaseFeature();
     if (parameters_ != nullptr) {
       NVSDK_NGX_D3D12_DestroyParameters(parameters_);
@@ -552,6 +563,14 @@ class RayReconstruction12 {
         .pInMotionVectorsReflections = test_specular_mv ? extra[COLOR_BEFORE] : nullptr,
         .pInTransparencyLayer = extra[PARTICLE_LAYER],
     };
+#if __has_include("rt_recorder_build.h")
+#if defined(CONTROL_RR_PICTURES_BEFORE)
+    const NVSDK_NGX_D3D12_DLSSD_Eval_Params pictured = parameters;  // the pictures of what it was meant to get: test/tw_rr_psr must fail
+#else
+    const NVSDK_NGX_D3D12_DLSSD_Eval_Params& pictured = parameters;
+#endif
+    RrPictures::Plant(&parameters);
+#endif
     const NVSDK_NGX_Result evaluation = NGX_D3D12_EVALUATE_DLSSD_EXT(list, feature_, parameters_, &parameters);
 #if defined(RENODX_TW_TEST_DLSS_TIMING)
     if (test_times_) {
@@ -561,6 +580,18 @@ class RayReconstruction12 {
 #endif
     for (UINT index = 0; index < barrier_count; ++index) std::swap(barriers[index].Transition.StateBefore, barriers[index].Transition.StateAfter);
     list->ResourceBarrier(barrier_count, barriers.data());
+#if __has_include("rt_recorder_build.h")
+    if (!NVSDK_NGX_FAILED(evaluation)) {
+      const auto& mirrors = guides_.mirrors.TestPlanes();
+      pictures_.Record(device_.Get(), list, pictured,
+                       {.preset = request.preset,
+                        .output_width = request.output_width,
+                        .output_height = request.output_height,
+                        .paths_frame = request.paths_frame,
+                        .mirror_motion = mirrors[0].Get(),
+                        .mirror_normal = mirrors[1].Get()});
+    }
+#endif
     if (const HRESULT closed = list->Close(); FAILED(closed)) {
       return Fail(std::format("Ray Reconstruction: D3D12 stopped (its list's close 0x{:08X})", static_cast<uint32_t>(closed)));
     }
@@ -611,6 +642,9 @@ class RayReconstruction12 {
   bool first_frame_ = true;
   std::chrono::steady_clock::time_point last_time_;  // of the last evaluation
   std::string status_ = "Ray Reconstruction off";
+#if __has_include("rt_recorder_build.h")
+  RrPictures pictures_;
+#endif
 };
 
 }  // namespace twattila::dlaa_helper

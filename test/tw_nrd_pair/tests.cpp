@@ -21,6 +21,21 @@
 //   Strength 0, without a bounce, into R11G11B10; the paths alone without a light texture.
 // - outside each rect and in the sky: as rt_nrd_finish.hlsl says, in the same rows.
 // tests.exe <finish_pair.cso>
+//
+// Built with an empty rt_recorder_build.h on its path (R-3741) it is another program, for the header's test part alone: NVIDIA's own
+// validation picture of the pair (NRD README.md:541-578, REBLUR_Validation.cs.hlsl: sixteen fields, each the whole picture small).
+// 24 frames of the same wall and sky; the camera goes 3.25 pixels sideways a frame, with DLSS's jitter and the true motion.
+// Rows, over the wall 8 pixels of the picture off its end, the fields' names left out (bars set before the first run)
+// [OURS OP-574: NVIDIA leaves the judgement to the eye]:
+// - validation_there: the picture is there and not empty; the six fields the shader leaves empty are.
+// - validation_jitter: the small box holds the jitter's gray dot and nothing red.
+// - validation_roughness, validation_normals: the values handed over, within 2 / 255.
+// - validation_depth: green, z / (10 + z) within 2 / 255; the sky red.
+// - validation_motion: at most 5 % brighter than a tenth of a pixel; validation_magenta: at most 0.2 %.
+// - validation_history: under half of the full history on at most 1 % of the wall, both lobes.
+// tests.exe <finish_pair.cso> half: the left half of both outputs is the input to the bit; in the right one, 64 pixels in from every side, the
+// root mean square off the light without its noise is at most 0.35 of the left one's.
+// tests.exe <finish_pair.cso> <pair_*>: one wrong input (nrd_d3d12.hpp AddTestSettings), which must fail the row run.ps1 names.
 // On the graphics card only, never WARP.
 #include <windows.h>
 
@@ -39,6 +54,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <random>
@@ -356,6 +372,138 @@ int main(int argc, char** argv) {
   };
 
   const nrd::ReblurSettings settings = twattila::NrdResampledSettings(60.f, 1.f);
+
+#if __has_include("rt_recorder_build.h")
+  {
+    const std::string arm = (argc > 2) ? argv[2] : "";
+    const bool half = arm == "half";
+    SetEnvironmentVariableW(L"RENODX_TW_PLAY_NRD_INPUTS", L"1");
+    if (half) {
+      SetEnvironmentVariableW(L"RENODX_TW_PLAY_NRD_PASSTHROUGH", L"0.5");
+      denoiser.passthrough = true;
+    } else {
+      SetEnvironmentVariableA("RENODX_TW_TEST_SIGMA_FAULT", arm.c_str());
+    }
+    constexpr uint32_t MOVING_FRAMES = 24;
+    constexpr float MOVED = 3.25f;  // pixels a frame
+    std::vector<std::array<uint16_t, 2>> motion(PIXELS);
+    for (size_t index = 0; index < PIXELS; ++index) {
+      motion[index] = {XMConvertFloatToHalf((view_z[index] < 1.0e7f) ? MOVED : 0.f), 0};
+    }
+    const ComPtr<ID3D12Resource> motion_texture = texture(DXGI_FORMAT_R16G16_FLOAT, motion.data(), 4, SHOWN);
+    CHECK(motion_texture && execute());
+    const auto radical_inverse = [](uint32_t base, uint32_t index) {
+      float value = 0.f;
+      for (float share = 1.f / static_cast<float>(base); index != 0; index /= base, share /= static_cast<float>(base)) value += share * static_cast<float>(index % base);
+      return value;
+    };
+    for (uint32_t frame = 1; frame <= MOVING_FRAMES; ++frame) {
+      const std::array<float, 4> eye = {static_cast<float>(frame) * MOVED * 2.f / RECT_WIDTH / x_scale * WALL, 0.f, 0.f, 0.f};
+      const std::array<float, 2> jitter = {radical_inverse(2, frame) - 0.5f, radical_inverse(3, frame) - 0.5f};
+      CHECK(new_light());
+      CHECK(denoiser.Run(list.Get(), 0, camera, eye, jitter, frame, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, motion_texture.Get(), false));
+      if (!execute()) return 1;
+    }
+    const auto row = [&](const char* name, bool right, const std::string& found) {
+      std::printf("%s %s: %s\n", right ? "ok  " : "FAIL", name, found.c_str());
+      failures += right ? 0 : 1;
+    };
+    if (half) {
+      for (size_t part = 0; part < 2; ++part) {
+        const nrd::ResourceType type = (part == 0) ? nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST : nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST;
+        const nrd::ResourceType in = (part == 0) ? nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST : nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST;
+        std::vector<Half4> out(PIXELS);
+        std::vector<Half4> given(PIXELS);
+        CHECK(copy(denoiser.Added(type), out.data(), 8, false, denoiser.StateOf(type)) && copy(denoiser.Added(in), given.data(), 8, false, denoiser.StateOf(in)));
+        const std::array<float, 3>& colour = (part == 0) ? MATTE : SHINE;
+        const double light = (colour[0] * 0.25) + (colour[1] * 0.5) + (colour[2] * 0.25);
+        size_t other = 0;
+        std::array<double, 2> squares = {};
+        std::array<double, 2> counts = {};
+        for (uint32_t y = 0; y < RECT_HEIGHT; ++y) {
+          for (uint32_t x = 0; x < SKY_FROM; ++x) {
+            const size_t index = (size_t{y} * WIDTH) + x;
+            const size_t side = (x < RECT_WIDTH / 2) ? 0 : 1;
+            if (side == 0) other += (out[index] == given[index]) ? 0 : 1;
+            if (y < 64 || y >= RECT_HEIGHT - 64 || x < 64 || x >= SKY_FROM - 64 || (side == 1 && x < (RECT_WIDTH / 2) + 64)) continue;
+            const double off = XMConvertHalfToFloat(out[index][0]) - light;
+            squares[side] += off * off;
+            counts[side] += 1.0;
+          }
+        }
+        const double share = std::sqrt((squares[1] / counts[1]) / (squares[0] / counts[0]));
+        row((part == 0) ? "half_matte" : "half_shine", other == 0 && share <= 0.35,
+            std::format("{} texels of the raw half are not the input, the other half's noise {:.3f} of the raw one's", other, share));
+      }
+      std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
+      return (failures == 0) ? 0 : 1;
+    }
+
+    ID3D12Resource* const picture = denoiser.Added(nrd::ResourceType::OUT_VALIDATION);
+    if (picture == nullptr) {
+      row("validation_there", false, "NRD has no texture to write it into");
+      return 1;
+    }
+    std::vector<std::array<uint8_t, 4>> shown(PIXELS);
+    CHECK(copy(picture, shown.data(), 4, false, denoiser.StateOf(nrd::ResourceType::OUT_VALIDATION)));
+    constexpr uint32_t FIELD_WIDTH = RECT_WIDTH / 4;
+    constexpr uint32_t FIELD_HEIGHT = RECT_HEIGHT / 4;
+    constexpr uint32_t NAMES = 24;                      // the fields' rows with their names
+    constexpr uint32_t BAR = FIELD_HEIGHT * 95 / 100;   // from here on fields 8 and 11 show their colours' scale
+    constexpr uint32_t BOX = HEIGHT / 15;               // the jitter's small box, 16 rows down
+    // The share of a field's texels over the wall, or over the sky, for which `wrong` holds.
+    const auto share_of = [&](uint32_t field, bool sky, const auto& wrong) {
+      size_t count = 0;
+      size_t found = 0;
+      for (uint32_t y = NAMES; y < BAR; ++y) {
+        for (uint32_t x = 0; x < FIELD_WIDTH; ++x) {
+          const uint32_t source = (4 * x) + 2;  // the picture's column it shows
+          if (sky ? (source < SKY_FROM + 8) : (source >= SKY_FROM - 8)) continue;
+          ++count;
+          found += wrong(shown[(size_t{(field / 4 * FIELD_HEIGHT) + y} * WIDTH) + (field % 4 * FIELD_WIDTH) + x]) ? 1 : 0;
+        }
+      }
+      return static_cast<double>(found) / static_cast<double>(count);
+    };
+    const auto off = [](const std::array<uint8_t, 4>& texel, const std::array<int, 3>& right) {
+      return std::abs(texel[0] - right[0]) > 2 || std::abs(texel[1] - right[1]) > 2 || std::abs(texel[2] - right[2]) > 2;
+    };
+    const auto lit = [](const std::array<uint8_t, 4>& texel) { return texel[0] != 0 || texel[1] != 0 || texel[2] != 0; };
+    double beside = 0.0;
+    for (const uint32_t field : {5u, 6u, 9u, 10u, 13u, 14u}) beside += share_of(field, false, lit) + share_of(field, true, lit);
+    const double something = share_of(4, false, lit);
+    row("validation_there", something == 1.0 && beside == 0.0, std::format("{:.4f} of the normals' field holds something, {:.4f} of the empty ones", something, beside));
+    size_t gray = 0;
+    size_t red = 0;
+    for (uint32_t y = 16; y < 16 + BOX; ++y) {
+      for (uint32_t x = 0; x < BOX; ++x) {
+        const std::array<uint8_t, 4>& texel = shown[(size_t{y} * WIDTH) + x];
+        gray += off(texel, {168, 168, 168}) ? 0 : 1;
+        red += (texel[0] > 200 && texel[1] < 50 && texel[2] < 50) ? 1 : 0;
+      }
+    }
+    row("validation_jitter", gray > 0 && red == 0, std::format("{} gray and {} red texels in the jitter's box", gray, red));
+    const double roughness = share_of(1, false, [&](const auto& texel) { return off(texel, {127, 127, 127}); });
+    row("validation_roughness", roughness == 0.0, std::format("{:.4f} of the wall is not 0.5", roughness));
+    const double depth = share_of(2, false, [&](const auto& texel) { return off(texel, {0, 128, 0}); });
+    const double sky = share_of(2, true, [&](const auto& texel) { return off(texel, {255, 0, 0}); });
+    row("validation_depth", depth == 0.0 && sky == 0.0, std::format("{:.4f} of the wall is not 10 m, {:.4f} of the sky not beyond the range", depth, sky));
+    const auto magenta = [](const auto& texel) { return texel[0] > 200 && texel[1] < 50 && texel[2] > 200; };
+    const double moved = share_of(3, false, [&](const auto& texel) { return !magenta(texel) && std::max({texel[0], texel[1], texel[2]}) > 26; });
+    const double jittered = share_of(3, false, magenta);
+    row("validation_motion", moved <= 0.05, std::format("{:.4f} of the wall is over a tenth of a pixel off", moved));
+    row("validation_magenta", jittered <= 0.002, std::format("{:.4f} of the wall is moved by the jitter", jittered));
+    const double normal = share_of(4, false, [&](const auto& texel) { return off(texel, {128, 128, 0}); });
+    row("validation_normals", normal == 0.0, std::format("{:.4f} of the wall does not look at the camera", normal));
+    const auto red_side = [](const auto& texel) { return texel[0] > texel[2]; };  // NRD's colours: violet the full history, red none
+    const double matte_young = share_of(8, false, red_side);
+    const double shine_young = share_of(11, false, red_side);
+    row("validation_history", std::max(matte_young, shine_young) <= 0.01, std::format("{:.4f} of the wall's matte light and {:.4f} of its shine under half", matte_young, shine_young));
+    std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
+    return (failures == 0) ? 0 : 1;
+  }
+#endif
+
   // The caller's own heap and root signature.
   const D3D12_DESCRIPTOR_HEAP_DESC other_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 16, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   ComPtr<ID3D12DescriptorHeap> other_heap;

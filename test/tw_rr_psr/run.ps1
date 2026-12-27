@@ -2,8 +2,12 @@
 # GPU lock where there is one: the test, then its nine planted faults, each of which must fail at the check it names.
 # -Bin: the folder of dxc.exe (the repository's bin; a worktree without one: the main checkout's). -Out: the programs' folder.
 # -BuildOnly: the programs only; -RunOnly: the tests with the programs as they are (a build slot is not held while the run waits).
-# -Helper <folder>: instead of those the fog through that folder's renodx-tw-dlaa64.exe (helper.cpp), which needs nvngx_dlssd.dll beside it.
-param([string]$Bin = '', [string]$Out = '', [string]$Helper = '', [switch]$BuildOnly, [switch]$RunOnly)
+# -Helper <folder>: instead of those the fog through that folder's renodx-tw-dlaa64.exe (helper.cpp), which needs nvngx_dlssd.dll beside it;
+# with a test build of it (rt_recorder_build.h there) Ray Reconstruction's inputs as files too (rr_pictures.hpp), then with each of $wrong, which
+# must fail at the line it names. A helper built with RENODX_TW_CONTROL_DEFINES=CONTROL_RR_PICTURES_BEFORE writes what the evaluation was
+# meant to get: this script must fail with it.
+# -NoLock: the caller holds the card's ticket.
+param([string]$Bin = '', [string]$Out = '', [string]$Helper = '', [switch]$BuildOnly, [switch]$RunOnly, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
@@ -49,14 +53,28 @@ if ($BuildOnly) { return }
 if ($Helper -ne '') {
   $there = Join-Path (Resolve-Path -LiteralPath $Helper).Path 'fog_guides_helper.exe'
   Copy-Item -LiteralPath (Join-Path $Out 'fog_guides_helper.exe') -Destination $there -Force
-  Invoke-OnCard $there -Minutes 6 -VramGb 3 -RamGb 3
+  Invoke-OnCard $there -Minutes 6 -VramGb 3 -RamGb 3 -NoLock:$NoLock
   if ($LASTEXITCODE -ne 0) { throw 'The fog through the helper: failed' }
   'MIRROR GUIDES: the fog through the helper PASS'
+  if (Test-Path -LiteralPath (Join-Path (Split-Path $there) 'rt_recorder_build.h')) {
+    Invoke-OnCard $there -Arguments pictures -Minutes 6 -VramGb 3 -RamGb 3 -NoLock:$NoLock
+    if ($LASTEXITCODE -ne 0) { throw "Ray Reconstruction's pictures: failed" }
+    $wrong = @(@('albedos_swapped', 'FAIL picture a, diffuse_albedo: '), @('motion_sign', 'FAIL picture a, its numbers: '))
+    foreach ($fault in $wrong) {
+      $lines = @(Invoke-OnCard $there -Arguments pictures, $fault[0] -Minutes 6 -VramGb 3 -RamGb 3 -NoLock:$NoLock)
+      if ($LASTEXITCODE -eq 0 -or -not @($lines | Where-Object { "$_".StartsWith($fault[1]) }).Count) {
+        $lines
+        throw "planted fault not seen: $($fault[0])"
+      }
+      @($lines | Where-Object { "$_".StartsWith('FAIL') })
+    }
+    "RAY RECONSTRUCTION'S PICTURES: PASS, both wrong inputs seen"
+  }
   return
 }
 foreach ($program in $programs) {
   "=== $($program.Name)"
-  $lines = @(Invoke-OnCard (Join-Path $Out "$($program.Name).exe") -Minutes 2 -VramGb 1 -RamGb 1)
+  $lines = @(Invoke-OnCard (Join-Path $Out "$($program.Name).exe") -Minutes 2 -VramGb 1 -RamGb 1 -NoLock:$NoLock)
   $code = $LASTEXITCODE
   $lines
   if ($program.Line -eq '') {

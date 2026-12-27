@@ -18596,7 +18596,7 @@ class RtScene12 {
     BindHeaps(list);
     BindTraced(list, slot, call.scene, call.scene, settings, slot.paths->GetGPUVirtualAddress());
     const std::array<uint32_t, 4> pair = {call.size[0], call.size[1], std::bit_cast<uint32_t>(call.strength),
-                                          call.flags | PAIR_ADD | PAIR_PACK | (call.view.guides ? PAIR_GUIDES : 0u)
+                                          call.flags | PAIR_ADD | PAIR_PACK | ((call.view.guides && !SigmaFault(L"pair_no_guides")) ? PAIR_GUIDES : 0u) | (SigmaFault(L"pair_hit_metres") ? PAIR_COMPRESSED : 0u)
                                               | ((torches && pair_.squared_shine) ? PAIR_SQUARED_LOBE : 0u)};
     list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(pair.size()), pair.data(), 16);
     list->SetPipelineState(nrd_pair_.front.Get());
@@ -30282,7 +30282,7 @@ class RtScene12 {
     }
 #if defined(RENODX_NRD)
     // RENODX_TW_PLAY_NRD_INPUTS=1 (tests): with each kept Light Bounce that NRD took, the distance its passes left, its view depth and
-    // what REBLUR was given.
+    // what REBLUR was given; of the pair NVIDIA's validation picture too (nrd_d3d12.hpp AddTestSettings).
     static const bool nrd_inputs = GetEnvironmentVariableW(L"RENODX_TW_PLAY_NRD_INPUTS", nullptr, 0) != 0;
     if (nrd_inputs && outputs_kept && request == 2 && nrd_bounce_.denoiser && nrd_bounce_.used_frame == frame && nrd_bounce_hit_distance_) {
       CopyToReadback(list, "nrd_bounce_hit_distance", nrd_bounce_hit_distance_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputs.get());
@@ -30293,8 +30293,8 @@ class RtScene12 {
     if (nrd_inputs && outputs_kept && (request == 2 || request == 4) && nrd_pair_.denoiser && pair_.run_frame == frame) {
       for (const auto& [name, type] : {std::pair{"nrd_pair_view_z", nrd::ResourceType::IN_VIEWZ}, std::pair{"nrd_pair_normal_roughness", nrd::ResourceType::IN_NORMAL_ROUGHNESS},
                                        std::pair{"nrd_pair_diffuse", nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST},
-                                       std::pair{"nrd_pair_specular", nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST}}) {
-        CopyToReadback(list, name, nrd_pair_.denoiser->Added(type), nrd_pair_.denoiser->StateOf(type), outputs.get());
+                                       std::pair{"nrd_pair_specular", nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST}, std::pair{"nrd_pair_validation", nrd::ResourceType::OUT_VALIDATION}}) {
+        if (nrd_pair_.denoiser->Added(type) != nullptr) { CopyToReadback(list, name, nrd_pair_.denoiser->Added(type), nrd_pair_.denoiser->StateOf(type), outputs.get()); }
       }
     }
 #endif
