@@ -26,7 +26,8 @@
 //     A wrong build has to miss its own kind of path and no path of the other kind; the first two at once miss both.
 // K4 (part sky_same), path by path beside sun and lamps: without a map the picture is the one without the pick, and another tree's where one is
 //     told (one from before the pick). Under both maps CONTROL_SKY_BY_RAYS, the known value of K1 and K2, is that tree's too, whose leaving rays
-//     bring the whole sky. Planted faults there: the sky looked up along x the wrong way round; the receiver's scale of its other side.
+//     bring the whole sky, with the first ray's sky in the paths and without it. Planted faults without it, for the first ray's does not come
+//     through PtSkyToward: the sky looked up along x the wrong way round; the receiver's scale of its other side.
 // K5 (part sky_same): at Fast a dark surface keeps its first ray's sky, and where that sky is not the path's, own_sky all the same. Planted
 //     faults: Fast's own cut there; a cut path that ends before its ray.
 // K6 (part sky_same): a map asked for that the card does not have (its record's form 0): Medium's paths past dark second surfaces are those of
@@ -415,6 +416,7 @@ class SkyPickTest {
       std::vector<std::string> defines;  // this tree's build
       bool other_tree = true;            // else this tree's without the pick
       std::vector<TextChange> changes = {};
+      bool sky_first = true;
     };
     const Fault turned = {"the sky looked up the wrong way round", {{BRIDGE, TOWARD, "return SkyLight(PT_SKY_DIRECTION(direction * float3(-1.f, 1.f, 1.f)), KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);"}}};
     const Fault other_side = {"the receiver's scale of its other side", {{BRIDGE, TOWARD, "return SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? surface.normal : -surface.normal);"}}};
@@ -424,9 +426,11 @@ class SkyPickTest {
       if (map == nullptr) {
         pairs = {{"the pick's build off the build without it", {}, false}, {"the pick's build off the other tree's paths", {}}};
       } else {
-        pairs = {{"the known value, rays alone, off the other tree's paths", {BY_RAYS}}, {turned.name, {BY_RAYS}, true, turned.changes}};
+        pairs = {{"the known value, rays alone, off the other tree's paths", {BY_RAYS}},
+                 {"the same without the first ray's sky", {BY_RAYS}, true, {}, false},
+                 {turned.name, {BY_RAYS}, true, turned.changes, false}};
         if (map == &look_) {
-          pairs.push_back({other_side.name, {BY_RAYS}, true, other_side.changes});  // the bright map is the same for every receiver
+          pairs.push_back({other_side.name, {BY_RAYS}, true, other_side.changes, false});  // the bright map is the same for every receiver
         }
       }
       Picture picture = Under(map);
@@ -450,7 +454,7 @@ class SkyPickTest {
         size_t bits = 0;
         for (uint32_t index = 1; index <= FRAMES; ++index) {
           PtFrame frame = FrameAt(camera, index);
-          frame.sky_first = true;
+          frame.sky_first = pair.sky_first;
           const auto stored = [&](Picture* of, const std::vector<std::string>& defines) {
             return of->Run("", {"PICTURE_GBUFFER"}, MakePtConstants(frame), camera, camera) ? Stored(of, camera, frame, defines) : std::vector<double>{};
           };
