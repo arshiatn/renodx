@@ -1185,6 +1185,7 @@ enum class Fault : uint8_t {
   SHADER_LEFT,
   MOTION_UNTOLD,
   VIEWS_EXCHANGED,
+  FACES_UNTOLD,
   LAST_FRAMES_GROUND,
   NOISE_UNTOLD,
   LISTS_FROM_ZERO,
@@ -1198,7 +1199,7 @@ struct PlantedFault {
   size_t bar = 0;
   const char* name = nullptr;
 };
-constexpr std::array<PlantedFault, 14> FAULTS = {{
+constexpr std::array<PlantedFault, 15> FAULTS = {{
     {Fault::SCALE_FIRST, 1, "the hook behind the render scale's"},
     {Fault::NO_FADE, 1, "our build without the grass's fade"},
     {Fault::VIEW_LEFT, 2, "one of the lent views' places not put back"},
@@ -1206,6 +1207,7 @@ constexpr std::array<PlantedFault, 14> FAULTS = {{
     {Fault::SHADER_LEFT, 2, "the shader not put back"},
     {Fault::MOTION_UNTOLD, 2, "not told that the bound shader is the motion's"},
     {Fault::VIEWS_EXCHANGED, 3, "the diffuse light's view and the shine's exchanged"},
+    {Fault::FACES_UNTOLD, 3, "the drawn triangles' normals not handed over, where the picture has holes"},
     {Fault::LAST_FRAMES_GROUND, 3, "the last frame's light lent once more"},
     {Fault::NOISE_UNTOLD, 3, "not told that Ray Reconstruction cleans the picture"},
     {Fault::LISTS_FROM_ZERO, 4, "the lists bound again behind the pass with their number at 0"},
@@ -1413,13 +1415,18 @@ bool Through(ID3D11DeviceContext* on, const fr::Row& row, ID3D11PixelShader* gam
 struct FlatGround {
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;  // normal, colour, constants, depth
   ComPtr<ID3D11ShaderResourceView> places;
+  ComPtr<ID3D11ShaderResourceView> faces;  // the drawn triangles' own normals; null: none, the places tell the side
   ComPtr<ID3D11ShaderResourceView> sun;
   ComPtr<ID3D11ShaderResourceView> reflection;
   std::vector<bool> lends;
   std::vector<bool> sunny;  // looks to the sun, which stands where most of the ground does
 };
-FlatGround MakeFlatGround(const std::vector<Float4>& normal, const std::vector<Float4>& own_depth) {
+// `sides`: each pixel's drawn triangle's normal towards the eye; empty: the ground has none.
+FlatGround MakeFlatGround(const std::vector<Float4>& normal, const std::vector<Float4>& own_depth, const std::vector<std::array<double, 3>>& sides) {
   FlatGround ground;
+  // So much towards that side that the G-buffer's 8 bits (0.007 at most) can not lay a normal that Turned let pass (0.005) on the other one.
+  constexpr double LEAN = 0.01;
+  std::vector<uint32_t> faces;
   std::vector<std::array<uint8_t, 4>> normals;
   std::vector<uint32_t> depth_stencil;
   std::vector<Float4> places;
@@ -1427,7 +1434,7 @@ FlatGround MakeFlatGround(const std::vector<Float4>& normal, const std::vector<F
   std::array<double, 3> to_sun = {};
   for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
     const bool drawn = own_depth[pixel][0] > 0.f && std::ranges::all_of(std::span(normal[pixel]).first(3), [](float part) { return std::isfinite(part) && std::abs(part) <= 1.01f; });
-    const auto byte = [&](size_t part) { return static_cast<uint8_t>(std::lround(std::clamp(((drawn ? normal[pixel][part] : 0.6f) * 0.5f) + 0.5f, 0.f, 1.f) * 255.f)); };
+    const auto byte = [&](size_t part) { return static_cast<uint8_t>(std::lround(std::clamp(((drawn ? normal[pixel][part] + (sides.empty() ? 0.f : static_cast<float>(LEAN * sides[pixel][part])) : 0.6f) * 0.5f) + 0.5f, 0.f, 1.f) * 255.f)); };
     normals.push_back({byte(0), byte(1), byte(2), 128});
     const uint32_t depth = (drawn ? static_cast<uint32_t>(std::lround(double{own_depth[pixel][0]} * 16777215.)) : 0xFFFFFFu);
     depth_stencil.push_back((1u << 24) | depth);  // the standard model
@@ -1435,6 +1442,7 @@ FlatGround MakeFlatGround(const std::vector<Float4>& normal, const std::vector<F
     const std::array<double, 2> way = {((((pixel % SIDE) + 0.5) / SIDE * 2.) - 1.) / FOCAL, (1. - (((pixel / SIDE) + 0.5) / SIDE * 2.)) / FOCAL};
     places.push_back(drawn ? Float4{static_cast<float>(way[0] * view_depth), static_cast<float>(way[1] * view_depth), static_cast<float>(view_depth), static_cast<float>(std::hypot(way[0], way[1], 1.) * view_depth)} : Float4{});
     mirrored.push_back({Random(static_cast<uint32_t>(pixel * 4) + 3u), Random(static_cast<uint32_t>(pixel * 4) + 4u), Random(static_cast<uint32_t>(pixel * 4) + 5u), 2.f});  // the material is in it
+    faces.push_back(drawn && !sides.empty() ? tw_test::PackForwardOctahedron(sides[pixel]) : 0u);
     ground.lends.push_back(drawn);
     for (size_t axis = 0; drawn && axis < to_sun.size(); ++axis) to_sun[axis] += normal[pixel][axis];
   }
@@ -1455,6 +1463,7 @@ FlatGround MakeFlatGround(const std::vector<Float4>& normal, const std::vector<F
   Require(device->CreateTexture2D(&desc, &data, depth_texture.GetAddressOf()), "the ground's depth");
   Require(device->CreateShaderResourceView(depth_texture.Get(), &VIEW, ground.gbuffer[3].GetAddressOf()), "its view");
   ground.places = Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, places);
+  if (!sides.empty()) ground.faces = Texture<uint32_t>(DXGI_FORMAT_R32_UINT, SIDE, SIDE, faces);
   ground.reflection = Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, mirrored);
   // rt_sun.cs_5_0.hlsl's texels: the way to the sun, its colour, the ambient cube's six.
   std::array<Float4, 16> sun = {};
@@ -1491,7 +1500,7 @@ void SunDrawOf(const FlatGround& ground, Shadow shadow) {
   static const auto lighting = MakeBuffer(std::array<float, 48>{}, D3D11_BIND_CONSTANT_BUFFER);
   context->PSSetConstantBuffers(SUN.lighting_slot, 1, lighting.GetAddressOf());
   bg::internal::KeepGround(context.Get(), SUN);
-  handed = {.sun_from_rays = true, .view_size = {SIDE, SIDE}, .places = ground.places.Get(), .sun = ground.sun.Get(), .reflection = ground.reflection.Get(), .reflection_whole = true};
+  handed = {.sun_from_rays = true, .view_size = {SIDE, SIDE}, .places = ground.places.Get(), .faces = ground.faces.Get(), .sun = ground.sun.Get(), .reflection = ground.reflection.Get(), .reflection_whole = true};
   // (ndc.xy, depth - 1, 1) to (the place from the eye, 1) / view depth, rows.
   handed.clip_to_eye = {1.f / FOCAL, 0.f, 0.f, 0.f, 0.f, 1.f / FOCAL, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, -1.f / NEAR_PLANE, 0.f};
 }
@@ -1530,7 +1539,13 @@ Thing MakeThing(const fr::Row& row, const std::vector<uint8_t>& code, const Targ
   context->VSSetShader(thing.vertex_shader.Get(), nullptr, 0);
   Bind(thing.reflection.Get());
   thing.normal = DrawTiles(target, CutShader(code, row, row.normal).Get());
-  thing.ground = MakeFlatGround(Turned(thing.normal), DrawTiles(target, OwnDepth()));
+  std::vector<std::array<double, 3>> sides;
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    const Plane plane = TilePlane(static_cast<UINT>((((pixel / SIDE) / TILE) * TILES) + ((pixel % SIDE) / TILE)));
+    const double turn = (plane.along > 0. ? -1. : 1.);
+    sides.push_back({plane.normal[0] * turn, plane.normal[1] * turn, plane.normal[2] * turn});
+  }
+  thing.ground = MakeFlatGround(Turned(thing.normal), DrawTiles(target, OwnDepth()), sides);
   return thing;
 }
 // The state at the thing's draw: the game's bindings, without the light that no ground lends, and others' at the places we take.
@@ -1556,7 +1571,7 @@ void JudgeCoat(const Target& target, Fault fault, DrawBars* bars) {
   std::vector<Float4> floor_depth;
   std::ranges::transform(depths(floor), std::back_inserter(floor_depth), [](float depth) { return Float4{depth}; });
   const Float4 normal = {static_cast<float>(floor.normal[0]), static_cast<float>(floor.normal[1]), static_cast<float>(floor.normal[2]), 0.f};
-  const FlatGround ground = MakeFlatGround(std::vector(PIXELS, normal), floor_depth);
+  const FlatGround ground = MakeFlatGround(std::vector(PIXELS, normal), floor_depth, {});
   const auto coat_depth = depths(coat);
   for (const bool cleaned : {true, false}) {
     const std::string name = std::format("a coat 1 cm above the ground {} Ray Reconstruction", (cleaned ? "under" : "without"));
@@ -1629,6 +1644,7 @@ void JudgeDraw(const Thing& thing, const Target& target, Fault fault, DrawBars* 
   const auto picture = [&](Shadow shadow) {
     if (fault != Fault::LAST_FRAMES_GROUND) bg::OnPresent();
     SunDrawOf(thing.ground, shadow);
+    if (fault == Fault::FACES_UNTOLD) handed.faces = nullptr;
     BindThing(thing, target);
     const auto before = Bound(context.Get());
     std::vector<uint64_t> during;
@@ -1667,6 +1683,7 @@ void JudgeDraw(const Thing& thing, const Target& target, Fault fault, DrawBars* 
   size_t sunny = 0;
   size_t seen = 0;
   size_t off_edge = 0;
+  size_t off_light = 0;
   double worst = 0.;
   for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
     if (none[pixel][3] == -7.f || !thing.ground.lends[pixel]) continue;
@@ -1675,15 +1692,18 @@ void JudgeDraw(const Thing& thing, const Target& target, Fault fault, DrawBars* 
     const auto& side = (InShadow(pixel) ? shaded : lit)[pixel];
     seen += (std::memcmp(&lit[pixel], &shaded[pixel], sizeof(Float4)) != 0 ? 1 : 0);
     off_edge += (std::memcmp(&edge[pixel], &side, sizeof(Float4)) != 0 ? 1 : 0);
+    double off = 0.;
     for (size_t channel = 0; channel < 3; ++channel) {
       const double light = DirectX::PackedVector::XMConvertHalfToFloat(diffuse[pixel][channel]);
       const double wanted = none[pixel][channel] + (double{albedo[pixel][channel]} * (1. - double{reflectance[pixel][0]}) * light) + DirectX::PackedVector::XMConvertHalfToFloat(shine[pixel][channel]);
-      worst = std::max(worst, std::abs(edge[pixel][channel] - wanted) / (1e-5 * std::max(1., std::abs(wanted))));
+      off = std::max(off, std::abs(edge[pixel][channel] - wanted) / (1e-5 * std::max(1., std::abs(wanted))));
     }
+    off_light += (off <= 1. ? 0 : 1);
+    worst = std::max(worst, off);
   }
   bars->Expect(drawn >= 200 && sunny * 2 > drawn && seen * 10 > sunny * 9, 3, std::format("{}: {} pixels drawn, {} on ground that looks to the sun, the shadow shows on {}", name, drawn, sunny, seen));
   bars->Expect(off_edge == 0, 3, std::format("{}: {} of {} pixels beside the ground's edge", name, off_edge, drawn));
-  bars->Expect(worst <= 1., 3, std::format("{}: the light is {:.1f} x the bar off the lent one", name, worst));
+  bars->Expect(worst <= 1., 3, std::format("{}: the light is {:.1f} x the bar off the lent one, {} of {} pixels are off", name, worst, off_light, drawn));
   if (leaf) return;
 
   // The motion's own shader bound for the draw (object_motion.hpp): put back as it was, and left alone where the draw writes its motion.
