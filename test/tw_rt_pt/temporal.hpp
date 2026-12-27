@@ -587,14 +587,17 @@ class TemporalTest {
 
   // A matte primary surface has no face rule (rt_rtxdi_pt_bridge.hlsli [OURS OP-256]), so some of its paths end on it: their share, none
   // where it shines, which brings NVIDIA's rule there too (a roughness of 0.5 and F0 0.04), and none without the rule where the normal
-  // map leaves the face's normal alone (PICTURE_FLAT): the tilt is the whole cause. Plants and cloth that shine have no face rule either.
+  // map leaves the face's normal alone (PICTURE_FLAT): the tilt is the whole cause. The matte light of plants and cloth that shine has no
+  // face rule either, but their rays start on the plane's own side, as NVIDIA's: none ends on it. The control: started by the drawn normal.
   void LeavesItsFace() {
     struct Surface {
       bool shines = false;
       bool strand = false;
+      bool by_normal = false;
       std::vector<std::string> defines;
     };
-    for (const auto& [shines, strand, defines] : {Surface{.shines = true, .defines = {"PICTURE_F0=0.2314f"}}, Surface{.shines = true, .strand = true, .defines = {"PICTURE_F0=0.2314f", "PICTURE_STRAND=1"}},
+    for (const auto& [shines, strand, by_normal, defines] : {Surface{.shines = true, .defines = {"PICTURE_F0=0.2314f"}}, Surface{.shines = true, .strand = true, .defines = {"PICTURE_F0=0.2314f", "PICTURE_STRAND=1"}},
+                                                             Surface{.shines = true, .strand = true, .by_normal = true, .defines = {"PICTURE_F0=0.2314f", "PICTURE_STRAND=1", "MUTANT_START_BY_NORMAL"}},
                                                   Surface{.defines = {"PICTURE_FLAT"}}, Surface{}}) {
       const bool flat = !shines && !defines.empty();
       picture_->more_defines = defines;
@@ -623,10 +626,10 @@ class TemporalTest {
         own_inside += inside ? 1 : 0;
       }
       const std::string text = std::format("{} of {} paths joined at their first hit end on their own pixel's face ({:.3f} %, {:.3f} % of the light), {} of them inside it", own, lit, Share(own, lit), 100. * own_light / light, own_inside);
-      if (strand) {
-        Check(own * 100 >= lit && lit >= 1000, "T-0 a shiny plant's or cloth's, without the face rule: " + text);
+      if (by_normal) {
+        Check(own * 100 >= lit && lit >= 1000, "T-0 control: MUTANT_START_BY_NORMAL, a shiny plant's or cloth's: " + text);
       } else if (shines) {
-        Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, "T-0 a shiny surface, which has the face rule: " + text);
+        Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, (strand ? "T-0 a shiny plant's or cloth's, whose rays start by the plane: " : "T-0 a shiny surface, which has the face rule: ") + text);
       } else if (flat) {
         Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, "T-0 no face rule, the face's own normal: " + text);
       } else {
