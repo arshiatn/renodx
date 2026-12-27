@@ -41,7 +41,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
     if (weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
       const DiLocalLight torch = DiLightOf(light_sample.light, false);
-      weight *= TorchSmokeLeft(surface.origin, light_sample.position, uint4(id.xy, frame, DIM_LATE_TORCHES + 8u));
+      weight *= TorchSmokeLeft(surface.origin, light_sample.position, uint4(id.xy, frame, DIM_SMOKE_TORCH));
       weight *= TorchFogLeft(torch.real, light_sample.position, surface.position);
       // As the ground's (rt_di_shade.hlsl): each lobe of a real torch is cut alone [NV: dxvk-remix integrator_direct.slangh:556-559].
       float3 matte, shine;

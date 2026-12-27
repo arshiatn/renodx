@@ -12,8 +12,8 @@
 
 RWTexture2D<float4> late_torches : register(u192);  // dlaa_bridge.h Shared::rt_late_torches (the add-on clears it to 0)
 
-// rt_scene.hlsli's DIM_*: their picks (+ 2: the cell's tile), the smoke's chance (+ 8 + the ray). Numbers of their own, not those of the ground
-// behind them [NV: RTXDI FullSample ShadeSecondarySurfaces.hlsl:60-61, a seed of the second surface's own].
+// rt_scene.hlsli's DIM_*: their picks (+ 2: the cell's tile). Numbers of their own, not those of the ground behind them [NV: RTXDI FullSample
+// ShadeSecondarySurfaces.hlsl:60-61, a seed of the second surface's own].
 static const uint DIM_LATE_TORCHES = 59u << 12;
 
 uint PackRgba8(float4 value) {
