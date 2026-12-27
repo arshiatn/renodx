@@ -21482,7 +21482,7 @@ class RtScene12 {
         if (set.offsets_writer.empty()) continue;
         TellStep(StepKind::WRITE, "template_offsets", uint64_t{set.template_first} * 4, uint64_t{set.clusters} * 4, set.offsets_writer, set.offsets_request);
       }
-      TellStep(StepKind::WAIT, STEP_ALL);
+      for (const std::string_view waited : {STEP_ALL, std::string_view("template_offsets")}) TellStep(StepKind::WAIT, waited);  // CopyTemplateOffsets left them readable
     }
 #endif
     if (template_builds != 0 && !asked_ahead) {
