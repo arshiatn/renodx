@@ -22,7 +22,7 @@ namespace place_card {
 
 // What one ray found (top_rays.cs_6_5.hlsl): its nearest hit, then all its hits.
 struct RayFinds {
-  std::array<uint32_t, 4> nearest = {};  // the instance's index (all ones: none), then the bits of its distance and barycentrics
+  std::array<uint32_t, 4> nearest = {};  // the instance's index (all ones: none; its top bit turned: another group was met), then the bits of its distance and barycentrics
   uint32_t hits = 0;
   uint32_t together = 0;  // a hash of the hits, whatever their order
   uint32_t in_turn = 0;   // the same in the order in which they came
@@ -186,7 +186,7 @@ class ScratchCard : public Card {
   }
 
 #if defined(KEPT_DEBUG_LAYER)
-  // The debug layer's errors, each printed.
+  // The debug layer's errors, each printed, and the messages it threw away for want of room (it keeps 1,024): any of those could be one.
   [[nodiscard]] size_t LayerErrors() const {
     ComPtr<ID3D12InfoQueue> messages;
     Need(device_.As(&messages), "the debug layer's messages");
@@ -201,7 +201,9 @@ class ScratchCard : public Card {
       std::printf("D3D12: %s\n", message->pDescription);
       ++errors;
     }
-    return errors;
+    const UINT64 thrown_away = messages->GetNumMessagesDiscardedByMessageCountLimit();
+    if (thrown_away != 0) std::printf("D3D12: %llu messages thrown away\n", thrown_away);
+    return errors + static_cast<size_t>(thrown_away);
   }
 #endif
 

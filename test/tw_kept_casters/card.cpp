@@ -45,10 +45,12 @@
 //        part, whatever a driver answers. Faults: the keys' second halves not cleared (the noise is read); half the bytes given to the placing.
 //        It asks for equal bytes of two structures, which D3D12 does not promise (Raytracing.md:2064-2066) and this card does not give.
 //   rays  all that `scratch` asks, but for the bytes: in their place what rays find in both top levels, frame by frame, three rays an
-//        instance and 8,192 over the whole ground: the nearest hit and every hit, instance, ID, frame, side, distance and barycentrics, bit for bit; and
-//        each instance is hit where the list has it, in every run, so that two structures with the same mistake do not pass. Faults, with those of
-//        `scratch`: one instance moved by 1 mm; one left out; two exchanged; one that is in no list. The unchanged list built the faults' way: no ray differs.
-//   ordr  each ray's hits come in the same order in both (Raytracing.md:2066-2069). Fault: every ray's first two hits exchanged.
+//        instance and 8,192 over the whole ground: the nearest hit by the instance's group and flags, and every hit, instance, ID, frame, side, distance
+//        and barycentrics, bit for bit; and each instance is hit where the list has it, in every run, so that two structures with the same mistake in a
+//        listed instance do not pass. Faults, with those of `scratch`: one instance moved by 1 mm; one left out (its own three rays, and no others, miss
+//        it); two exchanged; one that is in no list; one in another group; one without CULL_DISABLE; one without FORCE_OPAQUE. The unchanged list built
+//        the faults' way: no ray differs.
+//   ordr  each ray's hits come in the same order in both (Raytracing.md:2070-2073). Fault: every ray's first two hits exchanged.
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -118,13 +120,18 @@ static void ScratchBars() {
   const size_t unchanged_in_turn = apart_from_last(as_it_is, true);
   const std::vector<RayFinds> exchanged_hits = shared.Finds(true);
   const size_t moved = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) { descs[middle].rows[3] += 0.001f; }), false);
-  const size_t left_out = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) { descs[middle].blas = 0; }), false);
+  const std::vector<RayFinds> without_middle = shared.FindsAfter([&](std::span<Desc> descs) { descs[middle].blas = 0; });
+  const size_t left_out = apart_from_last(without_middle, false);
+  const auto own_missed = std::ranges::count_if(std::span(without_middle).first(listed * 3), [](const RayFinds& ray) { return ray.own == 0; });
   const size_t exchanged = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) { std::swap(descs[middle], descs[middle + 1]); }), false);
   const size_t unlisted = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) {
                                             descs[listed] = descs[middle];
                                             descs[listed].rows[3] += (descs[middle].rows[3] < 0.f ? 7.f : -7.f);
                                           }),
                                           false);
+  const size_t other_group = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) { descs[middle].id_and_mask ^= 0x05000000u; }), false);
+  const size_t culled = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) { descs[middle].frame_and_flags &= ~0x01000000u; }), false);
+  const size_t not_opaque = apart_from_last(shared.FindsAfter([&](std::span<Desc> descs) { descs[middle].frame_and_flags &= ~0x04000000u; }), false);
   const ScratchRun apart_again = RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), true, ScratchTop::APART);
   const ScratchRun together = RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), true, ScratchTop::SHARED);
   const ScratchRun old_checks = RunScratch(&shared, shared_boxes.Get(), shared.Pipeline(PLACE_OLD_CHECKS).Get(), true, ScratchTop::NONE);
@@ -156,10 +163,10 @@ static void ScratchBars() {
   for (const auto& finds : apart.finds) rays += finds.size();
   Bar("rays", lists_alike && rays_twice == 0 && rays_together == 0 && as_listed && unchanged == 0 && behind_stands && large_enough && apart.Instances() > 50000 && listed + 1 < CAPACITY
                   && RaysApart(apart.finds[10], apart.finds[11], false) != 0,
-      moved != 0 && left_out != 0 && exchanged != 0 && unlisted != 0 && !old_checks.SameScenes(apart) && !half_stands,
+      moved != 0 && left_out != 0 && own_missed == 3 && exchanged != 0 && unlisted != 0 && other_group != 0 && culled != 0 && not_opaque != 0 && !old_checks.SameScenes(apart) && !half_stands,
       std::format("lists alike: {}; of {} rays differ: apart twice {}, together {}; each instance hit where its list has it: {}; the last list built once more: {}. Of {} rays differ with one "
-                  "instance moved by 1 mm {}, left out {}, two exchanged {}, one in no list {}",
-                  lists_alike, rays, rays_twice, rays_together, as_listed, unchanged, apart.finds.back().size(), moved, left_out, exchanged, unlisted));
+                  "instance moved by 1 mm {}, left out {} (aimed rays that miss their own: {}), two exchanged {}, one in no list {}, one in another group {}, without CULL_DISABLE {}, without FORCE_OPAQUE {}",
+                  lists_alike, rays, rays_twice, rays_together, as_listed, unchanged, apart.finds.back().size(), moved, left_out, own_missed, exchanged, unlisted, other_group, culled, not_opaque));
   const size_t turn_twice = apart.RaysAgainst(apart_again, true);
   const size_t turn_together = apart.RaysAgainst(together, true);
   Bar("ordr", turn_twice == 0 && turn_together == 0 && unchanged_in_turn == 0, apart_from_last(exchanged_hits, false) == 0 && apart_from_last(exchanged_hits, true) != 0,

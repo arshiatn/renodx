@@ -6,7 +6,8 @@
 // What rays find through a top level (scratch.hpp, card.cpp's bars `rays` and `ordr`). Three rays an instance of the list, aimed near its
 // triangle's three corners: where they hit says its place and its turn; then a comb of level rays along x and along z over the
 // whole ground, closer together than the narrowest triangle looks from one of the two sides: it meets an instance nobody listed.
-// Each ray is asked twice: its nearest hit, and every hit on its way.
+// Each ray is asked three times: its nearest hit as the helper's rays ask, by the instance's group (mask) and its own flags; whether anything stands
+// in another group; and every hit on its way.
 
 RaytracingAccelerationStructure scene : register(t0);
 ByteAddressBuffer listed : register(t1);  // place_card.hpp Desc: three rows, record and mask, frame and flags, BLAS
@@ -22,6 +23,7 @@ static const float COMB_HEIGHT = 0.3f;
 static const float AIM_DISTANCE = 4.f;
 static const float NEAR_ENOUGH = 0.002f;  // m: float32's step 900 m off is 6e-5
 static const uint NOTHING = 0xFFFFFFFFu;
+static const uint SOLID = 0x01u;  // rt_place.cs_6_5.hlsl SOLID_INSTANCE: every draw here has it, with CULL_DISABLE and FORCE_OPAQUE
 static const uint MOST_HITS = 65536u;  // no loop without an end on the card
 
 uint Mix(uint hash, uint value) {
@@ -55,8 +57,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     ray.Direction = (along_x ? float3(1.f, 0.f, 0.f) : float3(0.f, 0.f, 1.f));
   }
 
-  RayQuery<RAY_FLAG_FORCE_OPAQUE> nearest;
-  nearest.TraceRayInline(scene, RAY_FLAG_NONE, 0xFFu, ray);
+  // The side that the ray meets is culled and the opacity is left to the instance: without its CULL_DISABLE or its FORCE_OPAQUE nothing is hit.
+  RayQuery<RAY_FLAG_NONE> nearest;
+  nearest.TraceRayInline(scene, (own & 1u) != 0u ? RAY_FLAG_CULL_BACK_FACING_TRIANGLES : RAY_FLAG_CULL_FRONT_FACING_TRIANGLES, SOLID, ray);
   nearest.Proceed();
   uint4 hit = uint4(NOTHING, 0u, 0u, 0u);
   if (nearest.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
@@ -95,6 +98,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   }
   if (exchanged != 0u && hits == 1u) in_turn = Mix(in_turn, held);
+
+  // Must meet nothing: an instance in another group too, or in that alone.
+  RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> other_group;
+  other_group.TraceRayInline(scene, RAY_FLAG_NONE, 0xFFu & ~SOLID, ray);
+  other_group.Proceed();
+  if (other_group.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    hit.x ^= 0x80000000u;
+    found_own = false;
+  }
   found.Store4(id.x * 32u, hit);
   found.Store4(id.x * 32u + 16u, uint4(hits, together, in_turn, found_own ? 1u : 0u));
 }
