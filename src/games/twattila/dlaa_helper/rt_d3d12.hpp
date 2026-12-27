@@ -21491,6 +21491,8 @@ class RtScene12 {
         if (set.offsets_writer.empty()) continue;
         TellStep(StepKind::WRITE, "template_offsets", uint64_t{set.template_first} * 4, uint64_t{set.clusters} * 4, set.offsets_writer, set.offsets_request);
       }
+      // The earlier requests' copies left it to the shaders (CopyTemplateOffsets); this one may copy nothing.
+      TellStep(StepKind::WAIT, "template_offsets");
       TellStep(StepKind::WAIT, STEP_ALL);
     }
 #endif
