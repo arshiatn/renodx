@@ -58,8 +58,10 @@ if ($Step -eq 'build') {
   Set-Location -LiteralPath $out
   $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations', '-Wno-missing-field-initializers') +
     @($root, $twattila, $Include, "$root\external\reshade", "$root\external\frozen\include", "$root\external\Detours\include", "$root\external\gtl\include" | ForEach-Object { '/I', $_ })
-  $first = '#define TWATTILA_HIT_MATERIALS', '#include <windows.h>', '#include "src/games/twattila/anti_aliasing.hpp"', '#include "src/games/twattila/light_bounce.hpp"'
-  $part = @()
+  # The part: what rt_scene.hpp includes, without rt_core.hpp and the two headers beside it that $Faults change.
+  $first = @('#define TWATTILA_HIT_MATERIALS', '#include <windows.h>') + ('anti_aliasing.hpp', 'ao_pass.hpp', 'feature_settings.hpp', 'grass_picture.hpp', 'hit_texture_writes.hpp', 'kept_casters.hpp', 'kept_lights.hpp', 'light_bounce.hpp', 'light_stacks.hpp',
+    'object_places.hpp', 'pixel_coverage.hpp', 'ray_regeneration.hpp', 'rays_preset.hpp', 'rt_light_table.hpp', 'rt_material_form_table.hpp', 'rt_rock_key.hpp', 'soldier_reach.hpp', 'ssr_nvidia.hpp', 'unreal_meshes.hpp' | ForEach-Object { "#include `"src/games/twattila/$_`"" })
+  $part = @(New-PrecompiledPart $first "$out\part" ($flags + '/Od'))
   foreach ($fault in @(@{ Name = '' }) + $Faults) {
     $exe = 'captured_materials.exe'
     $own = @('/O2')
@@ -74,7 +76,6 @@ if ($Step -eq 'build') {
       $changed = Join-Path $out "$($fault.Name).hpp"
       [IO.File]::WriteAllText($changed, $header)
       $exe = "captured_materials_$($fault.Name).exe"
-      if (-not $part) { $part = @(New-PrecompiledPart $first "$out\part" ($flags + '/Od')) }
       $own = @('/Od') + $part + (Get-OverlayWords (Join-Path $twattila $file) $changed)
     }
     $ErrorActionPreference = 'Continue'
