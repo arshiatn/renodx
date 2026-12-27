@@ -70,6 +70,16 @@
 //              its denoiser made twice and given back once (fault=idle: 467 frames, which must fail). room=1: no memory free on the card at first:
 //              no answer (w 0), said once, and the denoiser is made when there is room. Every such row: its memory at most 63 bytes a pixel, and
 //              none of it under Ray Reconstruction. fault=raw: the denoiser does not run (RENODX_TW_TEST_SIGMA_FAULT=bounce_run_refused). It must fail.
+//              pt=1 (route=rr): frames whose Light Bounce is ReSTIR PT's, one bounce asked; the truth is the G-buffer surface's in plain frames with the
+//              same numbers, run first. A helper that gives the late paths the ground's own count (in those frames the first of the ground's surfaces
+//              is ReSTIR PT's) must fail: too dark, by 7 % on the mean. torches=1 (route=rr): case=torches' eight torches light what the paths hit, by
+//              NEE-AT's picks, and on >= 97 % of the late pixels the last frame has the same light within 4/255. A helper whose late paths stay with the
+//              light grid's build must fail. materials=1: the plate and the wall in the sun are black by a material of the game's, so a helper whose
+//              late paths run the build without materials must fail: too bright, by 16 %. Both rows first show that the scene tells the difference.
+//              units=25 roof=1 (route=nrd): the campaign's unit of 25 m, under a roof 7 units up so that nearly every ray hits something. A helper that
+//              gives the late paths' hit distances the scale of a unit of 1 m must fail pixel by pixel: the filter takes them for four times as near.
+//              cut=1 (route=nrd): the light is four times as bright until the tenth frame, whose trace says that the camera was cut (RT_DI_RESET). A
+//              helper whose late denoiser keeps its history there must fail: too bright, by 25 % or more.
 //   case=reflect (route=rr; R-3372, bridge v99, `rt_late_reflection`): what a solid late surface mirrors, one GGX ray a pixel in twelve frames
 //              with its Fresnel in it, beside the whole reflections' own on a G-buffer surface of the same place, triangle, normal, gloss and F0,
 //              in case=bounce's scene under a cube of the game's whose faces have a colour each. The bar above, and in the last frame the hit
@@ -124,9 +134,11 @@
 // fault=idle (idle=1): 467 traces in between, too few for the memory to go. It must fail.
 // fault=lost (start=apart): every second late request is missing, so its history begins again each time. It must fail.
 // fault=rows: the wiring's planted fault, the add-on's older rows (the world's, for the depth and not depth - 1). It must fail.
+#define TWATTILA_HIT_MATERIALS  // Attila 64's bridge: the hit materials' mapping (case=bounce materials=1)
 #define main LifetimeMain
 #include "test/tw_helper_lifetime/tests.cpp"
 #undef main
+#include "src/games/twattila/rt_material_forms.h"
 
 #include <DirectXPackedVector.h>
 #include <execution>
@@ -239,6 +251,13 @@ int main(int argc, char** argv) {
   const bool watered = lit && HasWord(argc, argv, "water=1");
   const bool walled = reflects && HasWord(argc, argv, "wall=1");
   const bool unbounced = reflects && HasWord(argc, argv, "bounce=0");
+  const bool paths_alone = bounces && !reflects && !lit;  // case=bounce itself
+  const bool torch_hits = paths_alone && HasWord(argc, argv, "torches=1");
+  const bool with_torches = lit || torch_hits;
+  const bool with_materials = paths_alone && HasWord(argc, argv, "materials=1");
+  const bool roofed = paths_alone && HasWord(argc, argv, "roof=1");
+  const bool cut = paths_alone && HasWord(argc, argv, "cut=1");
+  if (const std::string_view units = ValueOf(argc, argv, "units="); !units.empty()) bridge.metres_per_unit = static_cast<float>(std::atof(std::string(units).c_str()));
   const bool cleaned = bounces && !reconstructed;  // the light on the late surface has a denoiser of its own
   const bool roomless = HasWord(argc, argv, "room=1");
   const bool moving = turns || HasWord(argc, argv, "move=1");
@@ -259,7 +278,8 @@ int main(int argc, char** argv) {
   const bool tiles = HasWord(argc, argv, "picks=tiles");
   const bool in_memory = HasWord(argc, argv, "sun=1");
   const bool unified = HasWord(argc, argv, "pt=1");
-  const bool by_rtxdi = tiles || in_memory || unified || HasWord(argc, argv, "picks=rtxdi");
+  const bool by_rtxdi = lit && (tiles || in_memory || unified || HasWord(argc, argv, "picks=rtxdi"));
+  const bool pt_bounce = paths_alone && unified;  // case=bounce: the Light Bounce alone by ReSTIR PT
   if (by_rtxdi) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_TORCH_PICKER", L"rtxdi");
     if (!HasWord(argc, argv, "reuse=1")) {
@@ -295,7 +315,7 @@ int main(int argc, char** argv) {
   // With the guides under NRD and Ray Reconstruction, as the game's sets.
   const auto prepare = [&] {
     return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns || bounces || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, turns || bounces,
-                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .environment = reflects, .specular_f0 = reflects, .torch_di = lit, .sun_share = in_memory,
+                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .environment = reflects, .specular_f0 = reflects, .torch_di = with_torches, .sun_share = in_memory,
                                                                .late_light = true, .late_bounce = bounces && !reflects && !lit, .late_reflection = reflects,
                                                                .late_torches = lit, .water_lobe = bounces, .places = places});
   };
@@ -493,6 +513,7 @@ int main(int argc, char** argv) {
       corners.push_back({x, (high ? 8.f : 0.f), z[far_end ? 1 : 0], 1.f});
     }
   }
+  if (roofed) quad(eye[0] - 30.0, eye[2] - 30.0, eye[0] + 30.0, eye[2] + 60.0, 9.0);
   if (walled) {
     for (const auto& [right, high] : {std::pair{false, false}, {true, false}, {true, true}, {false, false}, {true, true}, {false, true}}) {
       corners.push_back({static_cast<float>(eye[0] + (right ? 30.0 : -30.0)), static_cast<float>(high ? WALL_HEIGHT : 0.0), static_cast<float>(eye[2] + WALL_AHEAD), 1.f});
@@ -679,6 +700,7 @@ int main(int argc, char** argv) {
   if (bounces) {
     constexpr uint32_t WARM_FRAMES = 4;
     constexpr uint32_t COUNTED_FRAMES = 12;
+    constexpr uint32_t CUT_STEP = 10;  // cut=1
     constexpr UINT PART = 240;
     constexpr double GREY = 0.35;  // rt_path.hlsli UNSEEN_ALBEDO: what is in the picture has the colour of what is not
     const bool reused = HasWord(argc, argv, "reuse=1");
@@ -689,7 +711,7 @@ int main(int argc, char** argv) {
     ID3D11Texture2D* const late_answer = (lit ? bridge.rt_late_torches : (reflects ? bridge.rt_late_reflection : bridge.rt_late_bounce)).texture.Get();
     Check(late_answer != nullptr && bridge.rt_late_material.texture != nullptr && bridge.rt_late_drawn.texture != nullptr, "the late answer's textures, shared by D3D11");
     Check((!reflects && !lit) || (reconstructed && bridge.rt_late_bounce.texture == nullptr), "case=reflect and case=torches under Ray Reconstruction, their light alone asked for");
-    Check(!lit || (bridge.rt_light_surface.texture != nullptr && bridge.rt_di_light[0].texture != nullptr && bridge.rt_late_reflection.texture == nullptr), "the torches' textures");
+    Check(!with_torches || (bridge.rt_light_surface.texture != nullptr && bridge.rt_di_light[0].texture != nullptr && bridge.rt_late_reflection.texture == nullptr), "the torches' textures");
     // The game's sun light, its sky's six colours (+x, -x, +y, -y, +z, -z), their scales (rt_sun.cs_5_0.hlsl).
     sun_texels[2] = (sunny_reuse ? std::array{300.f, 270.f, 210.f, 1.f} : std::array{3.f, 2.7f, 2.1f, 1.f});
     sun_texels[3] = {0.4f, 0.5f, 0.6f, 1.f};
@@ -779,7 +801,7 @@ int main(int argc, char** argv) {
     std::vector<std::array<float, 4>> torch_colours;
     std::vector<uint8_t> torch_kinds;
     std::vector<RtLight> torch_list;
-    if (lit) {
+    if (with_torches) {
       const double ahead = (leaning ? 9.0 : 0.0);  // where its pixels are
       const auto torch = [&](const Vector& place, const std::array<float, 3>& colour, uint8_t kind) {
         const std::array<float, 4> at = {static_cast<float>(eye[0] + place[0]), static_cast<float>(place[1]), static_cast<float>(eye[2] + place[2] + ahead), 40.f};
@@ -812,6 +834,42 @@ int main(int argc, char** argv) {
       return std::array<uint32_t, 4>{bytes({(drawn[0] * 0.5) + 0.5, (drawn[1] * 0.5) + 0.5, (drawn[2] * 0.5) + 0.5, 1.0 - shine.value[3]}),
                                      bytes({root, root, root, shine.reflectance / 255.0}), bytes({shine.value[0], shine.value[1], shine.value[2], 0.0}), 1u};
     };
+    if (torch_hits) {
+      fill(bridge.rt_light_surface.texture.Get(), std::vector(PIXELS, light_surface_of(other_shine, GREY)).data(), TEXTURE_WIDTH * sizeof(std::array<uint32_t, 4>));
+    }
+    bool burning = with_torches;  // the torches are sent, and light what the paths hit
+    // materials=1: what rt_material_table.hpp sends for two things that move, both of one material without textures: black.
+    std::array<ComPtr<ID3D11Buffer>, 4> value_buffers;
+    MaterialRequest black;
+    constexpr RtMaterial BLACK = {.form = MATERIAL_KIND_FLOOR};
+    constexpr std::array<uint8_t, RT_CONSTANT_ROW_BYTES> NO_PLACES = {};
+    constexpr uint32_t CLOTH = 7;  // rt_material_inputs.hpp Layout
+    constexpr std::array<RtSurface, 2> BLACK_SURFACES = {{{.layout = CLOTH, .instance_corners = 6}, {.layout = CLOTH, .first_value = 6, .instance_corners = 6}}};
+    constexpr std::array<uint32_t, 3> BLACK_CAPTURES = {0, RT_SURFACES + 1, RT_SURFACES + 2};  // the ground, the plate, the wall in the sun
+    if (with_materials) {
+      Check(bridge.material_data != nullptr && captures.size() == BLACK_CAPTURES.size(), "the hit materials' mapping, the scene's three things");
+      constexpr std::array<UINT, 4> BYTES = {RT_VERTEX_VALUES * RT_VERTEX_VALUE_BYTES, RT_INSTANCE_VALUES * RT_INSTANCE_VALUE_BYTES, RT_MATERIAL_CONSTANT_BYTES,
+                                             RT_MOVING_VALUES * RT_VERTEX_VALUE_BYTES};
+      std::array<uint64_t, 4> handles = {};
+      for (size_t index = 0; index < BYTES.size(); ++index) {
+        const D3D11_BUFFER_DESC desc = {.ByteWidth = BYTES[index], .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE,
+                                        .MiscFlags = D3D11_RESOURCE_MISC_SHARED};
+        ComPtr<IDXGIResource> resource;
+        HANDLE handle = nullptr;
+        Check(SUCCEEDED(game.device->CreateBuffer(&desc, nullptr, value_buffers[index].GetAddressOf())) && SUCCEEDED(value_buffers[index].As(&resource))
+                  && SUCCEEDED(resource->GetSharedHandle(&handle)),
+              "the materials' buffers, shared by D3D11");
+        handles[index] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle));
+        const std::vector<uint8_t> zeros(std::min(BYTES[index], 65536u));  // more than anything here reads
+        const D3D11_BOX start = {.right = static_cast<UINT>(zeros.size()), .bottom = 1, .back = 1};
+        game.context->UpdateSubresource(value_buffers[index].Get(), 0, &start, zeros.data(), 0, 0);
+      }
+      black = {.vertex_values = handles[0], .instance_values = handles[1], .constants = handles[2], .values_generation = 1, .material_generation = 1,
+               .materials = {&BLACK, 1}, .places = {&NO_PLACES, 1}, .moving_values = handles[3], .moving_surfaces = BLACK_SURFACES, .capture_surfaces = BLACK_CAPTURES};
+    }
+    bool dressed = with_materials;  // they are sent
+    bool by_pt = false;             // the frames' Light Bounce is ReSTIR PT's
+    bool camera_cut = false;        // the next trace says so
     float middle_grey = 0.f;
     std::vector<uint8_t> counted(PIXELS);
     std::vector<std::array<DirectX::PackedVector::HALF, 4>> guide(PIXELS);
@@ -859,8 +917,9 @@ int main(int argc, char** argv) {
     const auto bounce = [&](uint32_t reuse) {
       return TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width, .bounce_height = height, .rays = 1, .range = 60.f,
                                               .view_projection = view.view_projection, .eye = eye_now(),
-                                              .path_flags = RT_PATH_TRACING | path_route | RT_PATH_AMBIENT | RT_PATH_KEPT_CUBE | RT_PATH_SUN_LIGHT | cached | reuse,
-                                              .path_samples = 1, .guides = true, .restir_flags = 1u << RT_RESTIR_SKY_FORM_SHIFT});
+                                              .path_flags = RT_PATH_TRACING | path_route | RT_PATH_AMBIENT | RT_PATH_KEPT_CUBE | RT_PATH_SUN_LIGHT | cached | reuse | (burning ? RT_PATH_TORCH_LIGHT : 0u),
+                                              .path_bounces = (pt_bounce ? 1u : 2u), .path_samples = 1, .guides = true,
+                                              .restir_flags = (1u << RT_RESTIR_SKY_FORM_SHIFT) | (by_pt ? RT_RESTIR_PT_BOUNCE : 0u)});
     };
     // case=bounce reflect=1's, or the whole ones as the add-on asks for them under Ray Reconstruction (rt_core.hpp Reflections).
     const auto reflect = [&] {
@@ -878,17 +937,20 @@ int main(int argc, char** argv) {
       if (moving) {
         write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
       }
-      return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (lit ? RT_LOCAL_LIGHTS : 0u) | route, .ambient_range = 60.f, .frame = frame, .width = width, .height = height,
-                                             .captures = captures, .lights = torch_places, .light_colours = torch_colours, .light_kinds = torch_kinds,
-                                             .view_projection = view.view_projection, .eye = eye_now(), .light_size = (lit ? 0.1f : 0.f), .scene_flags = amd_word,
-                                             .di_flags = (lit ? (RT_DI_LIGHTS | (in_memory ? RT_DI_SUN : 0u) | (unified ? (RT_DI_UNIFIED | RT_DI_UNIFIED_RR) : 0u)) : 0u),
-                                             .all_lights = (tiles ? std::span<const RtLight>() : std::span<const RtLight>(torch_list)), .middle_grey = middle_grey});
+      return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (burning ? RT_LOCAL_LIGHTS : 0u) | route, .ambient_range = 60.f, .frame = frame, .width = width, .height = height,
+                                             .captures = captures, .lights = (burning ? std::span(torch_places) : std::span<std::array<float, 4>>()), .light_colours = torch_colours, .light_kinds = torch_kinds,
+                                             .view_projection = view.view_projection, .eye = eye_now(), .light_size = (burning ? 0.1f : 0.f), .scene_flags = amd_word,
+                                             .di_flags = (burning ? (RT_DI_LIGHTS | (in_memory ? RT_DI_SUN : 0u) | (unified ? (RT_DI_UNIFIED | RT_DI_UNIFIED_RR) : 0u)) : 0u) | (camera_cut ? RT_DI_RESET : 0u),
+                                             .all_lights = ((tiles || !burning) ? std::span<const RtLight>() : std::span<const RtLight>(torch_list)), .middle_grey = middle_grey,
+                                             .materials = (dressed ? black : MaterialRequest{})});
     };
     // The frame's DI request, as the add-on's at its first light draw (torch_di.hpp).
     const auto torches = [&] {
       clear(bridge.rt_di_light[0].texture.Get(), 4);
       return TraceDi(game.context.Get(), {.frame = frame, .width = width, .height = height, .di_flags = RT_DI_LIGHTS | (in_memory ? RT_DI_SUN : 0u)});
     };
+    // What the G-buffer surface asks for in a frame, the torches first, as the game.
+    const auto own_light = [&](uint32_t reuse) { return (!burning || torches()) && (lit || unbounced || bounce(reuse)); };
     const auto late_bounce = [&](uint32_t of_frame, bool asked) {
       clear(bridge.rt_late_tint.texture.Get(), 4);
       clear(late_answer, 8);
@@ -978,6 +1040,7 @@ int main(int argc, char** argv) {
         path_route = (late_light == nullptr ? static_cast<uint32_t>(RT_PATH_NRD) : own_route);
         amd_word = ((by_amd && late_light != nullptr) ? RT_SCENE_RAY_REGENERATION : 0u);
       }
+      by_pt = pt_bounce && late_light != nullptr;
       const bool over_bed = watered && late_light != nullptr;
       size_t wrong = 0;
       for (uint32_t step = first_step; step < WARM_FRAMES + COUNTED_FRAMES; ++step) {
@@ -989,14 +1052,23 @@ int main(int argc, char** argv) {
         if (walled && (step == first_step || step == WARM_FRAMES)) {
           light_picture((step < WARM_FRAMES) ? PICTURE_LIGHT_BEFORE : PICTURE_LIGHT);
         }
+        camera_cut = cut && step == CUT_STEP;
+        if (camera_cut || (cut && step == first_step)) {
+          auto texels = sun_texels;
+          for (size_t texel = 2; texel <= 8 && !camera_cut; ++texel) {
+            for (size_t channel = 0; channel < 3; ++channel) texels[texel][channel] *= 4.f;
+          }
+          fill(bridge.rt_sun.texture.Get(), texels.data(), sizeof(texels));
+        }
         Check(traced(), "a frame traced");
-        Check(unbounced || (lit ? torches() : bounce(reuse)), "the Light Bounce or the DI request answered");
+        Check(own_light(reuse), "the Light Bounce or the DI request answered");
         if (over_bed) look(step, PLATE_Y);
         if (mirrored || reflects) Check(reflect(), "the reflections answered");
         const bool left_out = (apart_start && step == 0) || (losing && step % 2 == 0);
         if (late_light != nullptr && !left_out) Check(late_bounce(frame, true), "the late request answered");
         finished();
         if (step < WARM_FRAMES || left_out) continue;
+        if (by_pt) Check(Reached([&] { return (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & RT_DI_OK_UNIFIED_PATHS) != 0; }), "ReSTIR PT ran in a counted frame");
         add((lit ? bridge.rt_di_light[0] : (reflects ? bridge.rt_reflection : bridge.rt_bounce)).texture.Get(), ground);
         if (late_light != nullptr) wrong += add(late_answer, late_light);
       }
@@ -1069,9 +1141,15 @@ int main(int argc, char** argv) {
       }
     };
 
-    Check(Reached(traced) && Reached([&] { return traced() && (unbounced || (lit ? torches() : bounce(0u))); }), "every kind of request answered once");
-    if (unified) {
-      constexpr ULONGLONG PROGRAMS = 420000;  // its programs, on a busy processor
+    Check(Reached(traced) && Reached([&] { return traced() && own_light(0u); }), "every kind of request answered once");
+    constexpr ULONGLONG PROGRAMS = 420000;  // ReSTIR PT's, on a busy processor
+    if (pt_bounce) {
+      by_pt = true;
+      Check(Reached([&] { return traced() && own_light(0u) && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & RT_DI_OK_UNIFIED_PATHS) != 0; }, nullptr, PROGRAMS),
+            "a Light Bounce by ReSTIR PT");
+    }
+    if (pt_bounce || torch_hits || with_materials) Check(Reached([&] { return traced() && own_light(0u) && late_bounce(frame, true); }), "this form's late request answered once");
+    if (unified && lit) {
       Check(Reached([&] { return traced() && torches() && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & RT_DI_OK_UNIFIED) != 0; }, nullptr, PROGRAMS),
             "a frame of ReSTIR PT");
     }
@@ -1136,7 +1214,15 @@ int main(int argc, char** argv) {
     Lights shown;
     size_t wrong = 0;
     const bool filtered = HasWord(argc, argv, "grey=1");
-    if (bed || moving || apart_start || idle || filtered || watered || sunny_reuse || (lit && leaning) || (cleaned && !by_nrd)) {
+    Lights plain;  // without the torches or the materials
+    if (torch_hits || with_materials) {
+      burning = false;
+      dressed = false;
+      run(1000, PLATE_Y, 0u, &plain, nullptr);
+      burning = with_torches;
+      dressed = with_materials;
+    }
+    if (bed || moving || apart_start || idle || filtered || watered || sunny_reuse || pt_bounce || (lit && leaning) || (cleaned && !by_nrd)) {
       Lights unfiltered;
       if (filtered) {
         run(1000, PLATE_Y, 0u, &unfiltered, nullptr);
@@ -1179,6 +1265,11 @@ int main(int argc, char** argv) {
       wrong = run(1000, PLATE_Y, 0u, &right, &shown);
     }
     std::printf("  %s\n", TraceStatus().c_str());
+    if (torch_hits || with_materials) {
+      const double brighter = compare(plain.sum, right.sum).mean;
+      std::printf("  the G-buffer surface's light against one without the %s: %.2f %% brighter on the mean\n", (torch_hits ? "torches" : "materials"), 100.0 * brighter);
+      Check(torch_hits ? brighter >= 0.05 : brighter <= -0.05, "what the paths hit is lit by the torches (torches=1), black by its material (materials=1)");
+    }
     const Compared result = compare(right.sum, shown.sum);
     // The last frame, pixel by pixel.
     size_t pixels = 0;
@@ -1252,7 +1343,9 @@ int main(int argc, char** argv) {
       for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + line.size())) ++count;
       return count;
     };
-    Check(!lit || (times("NEE-AT ran: ") != 0) == !by_rtxdi, "the row's own picker");
+    Check(!with_torches || (times("NEE-AT ran: ") != 0) == !by_rtxdi, "the row's own picker");
+    Check((times("NEE-AT picks the torches at the paths' hits") != 0) == torch_hits && times("a build of the paths' hits failed") == 0, "NEE-AT's builds of the paths' hits with torches=1 alone");
+    Check((times("Hit materials: the paths' hits read them") != 0) == with_materials, "the builds that read materials with materials=1 alone");
     constexpr std::string_view MADE = "NRD REBLUR (late light: solid things): ";
     const std::array<size_t, 3> life = {times(MADE), times("An NRD denoiser released (unused for 600 frames)"), times("No room for a denoiser of the bounced light")};
     uint64_t megabytes = 0;
@@ -1307,6 +1400,7 @@ int main(int argc, char** argv) {
     }
     Check(result.apart == 0, "the light on the late surface is a G-buffer surface's of the same place, triangle, normal and colour");
     Check(!cleaned || close * 100 >= pixels * 99, "the late surface's cleaned light is the G-buffer surface's own at its place");
+    Check(!torch_hits || close * 100 >= pixels * 97, "the late paths pick the torches that the G-buffer surface's paths pick");
     if (noise != 0.0 && !reused) {
       Check(static_cast<bool>(std::ofstream(noise_file) << noise), "the noise kept");
       if (!in_memory && !filtered) keep_truth(TRUTH_FILE, right.sum);

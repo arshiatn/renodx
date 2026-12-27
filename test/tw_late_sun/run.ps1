@@ -34,10 +34,11 @@ if ($Rows.Count -eq 0) {
     'case=turns places=1 write=1', 'case=turns places=1', 'case=turns places=3', 'case=turns places=3 fault=own_ground', 'case=turns places=3 fault=own_water',
     # The light that bounces onto a solid late surface.
     'case=bounce route=rr', 'case=bounce route=rr sharc=1', 'case=bounce route=rr reflect=1', 'case=bounce route=rr bed=1', 'case=bounce route=rr bed=1 reuse=1',
-    'case=bounce route=rr slope=1', 'case=bounce route=rr bed=1 fault=bed',
+    'case=bounce route=rr slope=1', 'case=bounce route=rr pt=1', 'case=bounce route=rr torches=1', 'case=bounce route=rr materials=1', 'case=bounce route=rr bed=1 fault=bed',
     # The same light behind that surface's own denoiser, and its planted faults.
     'case=bounce route=nrd', 'case=bounce route=nrd sharc=1', 'case=bounce route=nrd bed=1', 'case=bounce route=nrd bed=1 move=1', 'case=bounce route=nrd slope=1',
     'case=bounce route=nrd stripes=1', 'case=bounce route=nrd start=apart', 'case=bounce route=nrd idle=1', 'case=bounce route=nrd room=1',
+    'case=bounce route=nrd materials=1', 'case=bounce route=nrd units=25 roof=1', 'case=bounce route=nrd cut=1',
     'case=bounce route=builtin', 'case=bounce route=builtin bed=1', 'case=bounce route=amd bed=1',
     'case=bounce route=nrd fault=raw', 'case=bounce route=nrd bed=1 fault=bed', 'case=bounce route=nrd bed=1 move=1 fault=motion',
     'case=bounce route=nrd start=apart fault=lost', 'case=bounce route=nrd idle=1 fault=idle',
@@ -59,7 +60,7 @@ try {
   foreach ($row in $Rows) {
     $lines = @()
     $stopped = $false
-    try { Invoke-OnCard $exe ($row -split ' ') -Minutes $(if ($row -match '^case=torches') { 15 } elseif ($row -match '^case=(bounce|reflect)') { 5 } else { 3 }) -NoLock | Tee-Object -Variable lines } catch { "$_"; $stopped = $true }
+    try { Invoke-OnCard $exe ($row -split ' ') -Minutes $(if ($row -match '^case=(torches|bounce .*pt=1)') { 15 } elseif ($row -match '^case=(bounce|reflect)') { 5 } else { 3 }) -NoLock | Tee-Object -Variable lines } catch { "$_"; $stopped = $true }
     if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
     # A fault's run must fail by itself: one that was stopped or never started has judged nothing. The torches' by their bar's own sentence.
     if ($stopped -or ($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
