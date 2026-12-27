@@ -121,12 +121,12 @@ struct Helper {
     uint64_t bytes = 0;
   };
   [[nodiscard]] Run BuiltRun(uint32_t built, uint32_t count) const {
-    const struct {
-      uint32_t built = 0;
-    } request_count = {built};
+    const RequestCount request_count = {.built = built};
 #include "built.inc"
+#include "run.inc"
 #include "batch.inc"
     const uint64_t bytes = built_batch(count);
+    built_inputs = run_of(count);
     return {.inputs = built_inputs, .asked = questions.back(), .bytes = bytes};
   }
 };
