@@ -14,6 +14,9 @@
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/GenerateInitialSamples.hlsl:26-83.
 // Nothing of it is stored for another frame or pixel, and own_sky stays the surface's below.
 // The smoke and the fires on the mirrored ray dim what it shows and add their light, as in the reflections' own rays.
+// PT_RAYGEN (build.ps1: the helper's builds) is a ray generation shader, NVIDIA's other form of both passes (GenerateInitialSamples.hlsl:27-36,
+// GlassPass.hlsl:178-188; Shaders.cfg:62, :7 -T lib, USE_RAY_QUERY=0), with our rays, ray queries, in it. It has no group: driver 595.79 gets paths wrong
+// that are walked by pixels of one group (rt_pt_spatial.hlsl).
 
 // The smoke on the mirrored ray (rt_smoke_rays.hlsli SmokeAlong). Never SMOKE_LIT_BOUNCE: nothing is kept here, each card gets its own fog.
 #define SMOKE_READ
@@ -40,8 +43,14 @@ float3 WaterShare(float3 f0, float n_dot_v) {
   return f0 + (1.f - f0) * grazing;
 }
 
+#if defined(PT_RAYGEN)
+[shader("raygeneration")]
+void RayGen() {
+  const uint2 pixel = DispatchRaysIndex().xy;
+#else
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
+#endif
   fade_pixel = pixel;
   if (any(pixel >= uint2(bounce_width, bounce_height))) return;
 #if !defined(MUTANT_WATER_EVERYWHERE)  // tests only: over the land's shine too

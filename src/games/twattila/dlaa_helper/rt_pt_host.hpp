@@ -338,7 +338,9 @@ inline PtConstants PtWaterConstants(PtConstants constants) {
 struct PtPasses {
   bool select = false;
   bool temporal = false;
+  bool boiling_filter = false;  // behind the temporal pass (rt_pt_group_tests.hlsl)
   bool spatial = false;
+  bool firefly_test = false;  // behind the spatial pass (the same)
   bool duplication_map = false;
   bool smoothed_map = false;
   bool preserved = false;  // the initial sampling keeps its samples for the final shading
@@ -353,7 +355,11 @@ inline PtPasses PtPassesOf(const RTXDI_PTParameters& parameters) {
   return {
       .select = spatial && parameters.spatialResampling.enableSpatialHeuristicMode != 0,
       .temporal = temporal,
+      .boiling_filter = temporal && parameters.boilingFilter.enableBoilingFilter != 0,
       .spatial = spatial,
+      // spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Decorrelation.hlsli:60-66.
+      .firefly_test = spatial && temporal && decorrelation.fireflyReplacementFilterEnable != 0 && decorrelation.decorrelationMode != RTXDI_PTDecorrelationMode::None
+                      && decorrelation.decorrelationFactor > 0.f,
       .duplication_map = temporal && rtxdi::NeedsDuplicationMap(parameters.temporalResampling, decorrelation),
       .smoothed_map = temporal && decorrelation.decorrelationMode == RTXDI_PTDecorrelationMode::Stagnancy
                       && decorrelation.decorrelationFactor > 0.f,

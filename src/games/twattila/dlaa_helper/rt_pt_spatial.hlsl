@@ -11,6 +11,11 @@
 // Not there: the checkerboard. As in the temporal pass every thread of a group
 // goes through to the store: the firefly test's barriers wait for all. With PT_MATCHED (Matched ReSTIR Neighbours) the
 // neighbours are rt_pt_select.hlsl's.
+// PT_RAYGEN (build.ps1: the helper's builds) is NVIDIA's other form of the pass, a ray generation shader (:36-46; Shaders.cfg:66 -T lib, USE_RAY_QUERY=0;
+// RTXPT's RTXDI/SpatialResampling.hlsl:18-28 has the same two), with our rays, ray queries, in it. Driver 595.79 translates the compute form wrongly where
+// pixels share a group: with the shine and the hits' materials the path walked again behind the neighbours (SpatialResampling.hlsli BiasCorrection)
+// read a fixed place of a fixed buffer at address 0x8000000000000080, a lost card in the first frame; with one pixel to a group the same text runs whole.
+// The firefly test is rt_pt_group_tests.hlsl's then.
 // PT_NEIGHBOURS_BY_HISTORY: how many neighbours a pixel takes whose history was lost. 1 ships [OURS, the maintainer's word of
 // 12-22]: 4 for every such pixel, whatever its own path is, as RTXDI's own direct light asks its history alone
 // (DI/SpatialResampling.hlsli:93, :211). 0, the test arm, is NVIDIA's rule: 4 where the pixel's own path joins at its first
@@ -19,7 +24,9 @@
 // S-2: 0.88 of the light where all four count, 1.00 here). The cost of 1: up to 3 more shifts at those pixels, also of paths
 // drawn again.
 #include "./rt_rtxdi_pt_bridge.hlsli"
+#if !defined(PT_RAYGEN)
 #include "./rt_pt_boiling.hlsli"
+#endif
 #include "Rtxdi/PT/Decorrelation.hlsli"
 #include "Rtxdi/PT/DuplicationMap.hlsli"
 #include "Rtxdi/Utils/Checkerboard.hlsli"  // before the resampling, which calls it without an include of its own
@@ -30,12 +37,19 @@
 #define PT_NEIGHBOURS_BY_HISTORY 1
 #endif
 
+#if defined(PT_RAYGEN)
+[shader("raygeneration")]
+void RayGen() {
+  const uint2 pixel = DispatchRaysIndex().xy;
+  const uint2 local_index = 0u;  // asked by no one: without the filter the library's function only clears the flag
+#else
 #if defined(CONTROL_LONE_PIXELS)
 [numthreads(1, 1, 1)]  // tests only: no pixel shares its bundle with another; without the firefly test, which sums over the group
 #else
 [numthreads(RTXDI_BOILING_FILTER_GROUP_SIZE, RTXDI_BOILING_FILTER_GROUP_SIZE, 1)]
 #endif
 void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadID) {
+#endif
   fade_pixel = pixel;
   RTXDI_PTSpatialResamplingRuntimeParameters parameters = RTXDI_EmptyPTSpatialResamplingRuntimeParameters();
   parameters.pixelPosition = pixel;
