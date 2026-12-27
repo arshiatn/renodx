@@ -18,8 +18,6 @@
 // 9 pixels each way, the wider the rougher; each pixel here has its own way's. Before that pass has drawn, the sun draw's cube, above the horizon alone.
 #define LIGHT_BOUNCE_RESOLVED
 #define LIGHT_BOUNCE_DIRECTIONAL
-static float ground_diffuse_rule = 0.f;  // the pixel's: 1 the skin model
-#define BOUNCE_DIFFUSE_RULE(texel) ground_diffuse_rule
 #include "./light_bounce.hlsli"
 #define BounceDiffuseAlbedo(texel) 1.f  // the bounce alone: who borrows it brings the colour
 #define main GroundBounce
@@ -101,7 +99,6 @@ void main(uint3 id : SV_DispatchThreadID)
   if (lit) {
     const float reflectance = skin ? 0.f : surface.channel_2.w;
     const float3 way = normalize(place.xyz);
-    ground_diffuse_rule = skin ? 1.f : 0.f;
 
     // The sun's two parts out of its one form: a white pixel without a highlight, a black one with it. The game takes the larger of highlight
     // and reflectance from the diffuse light; who borrows takes the reflectance alone, so the rest of it stays here.

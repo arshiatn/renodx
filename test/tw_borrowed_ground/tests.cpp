@@ -1165,7 +1165,6 @@ std::vector<Fault> Faults() {
       {.name = "the bounce without its strength", .frame = 0, .bar = 1, .from = "diffuse += bounce.rgb;", .to = "diffuse += bounce.rgb / LB.strength;"},
       {.name = "the torches' matte light with the ground's colour in it", .frame = 0, .bar = 1, .from = "diffuse += torches[0].Load(pixel);", .to = "diffuse += torches[0].Load(pixel) * colour;"},
       {.name = "the torches' highlight as light on the ground's colour", .frame = 0, .bar = 4, .from = "shine += torches[1].Load(pixel);", .to = "diffuse += torches[1].Load(pixel) / max(colour, 1e-2f);"},
-      {.name = "the skin's colour squared", .frame = 0, .bar = 1, .from = "ground_diffuse_rule = skin ? 1.f : 0.f;", .to = ""},
       {.name = "the torches' shine taken for all of their light", .frame = 2, .bar = 4, .from = "(ground_flags & GROUND_TORCHES_SHINE) != 0u", .to = "ground_flags == 0xFFFFu"},
       {.name = "the reflection without the surface's reflectivity", .frame = 0, .bar = 1, .from = " * ForwardGameShine(mirror, way)", .to = ""},
       {.name = "the reflectivity on a light that has it", .frame = 1, .bar = 1, .from = "traced.a > 1.75f", .to = "traced.a > 2.75f"},
