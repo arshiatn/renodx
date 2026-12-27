@@ -16,7 +16,18 @@
 // generated frame is from the frame, with no panel at all, too. No bar there (T3f until 12-27): a standing frame comes back with any
 // opacity [NV: ProgrammingGuideDLSS_G.md, Final = UI + (1 - alpha) x HUD-less]; black 80 % with it turned round, or none, is as near.
 // T3a or T3b missed: no tuning; colour + alpha (NVIDIA's pUI) is then an open question again.
-// fg_hud.exe <repository> <folder of nvngx_dlssg.dll>: exit 0 PASS, 1 FAIL, 16 NGX did not make the feature (its code is said).
+// With `text` (its own run, T3a to T3g left out): still text and icons ON the panel (hud.hlsl Coverage), blended as the game does it and
+// shown by the add-on's HDR10 output with BT.2020, over the wall at 12 and at 40 pixels a frame. Arms: the mask; the game's opacity; the one
+// that holds in the signal (hud.hlsl OpacityInOutput), the last two through fg_ui.cs_6_0.hlsl as the helper does it. A cell is one panel,
+// speed, text colour and stroke. Four generated frames together, every channel a value of its own, in ten-bit steps; letters: pixels a
+// stroke covers whole, edges: in part, beside: within 8 pixels of either, rest: the field's other pixels.
+// Bars, written before any run (review of 12-27):
+// T4a letters, and edges, each: the right opacity's mean at most the mask's + 1 step, its 99.9 % value not above the mask's.
+// T4b beside: right - bare at most .5 x (mask - bare); bare: the same pixels with no HUD at all.
+// T4c the right opacity's mean is under the mask's by more than 1 step in at least one part of one cell; if not there is nothing to gain.
+// T4d planted: the letters of the right opacity's frame moved by 1 pixel fail T4a in every cell.   S1 at both speeds.
+// Reported: the rest, the game's opacity, blue 60 % and red 60 % without text. The crop (fg_hud_crop.bin): black 50 %, both speeds.
+// fg_hud.exe <repository> <folder of nvngx_dlssg.dll> [text]: exit 0 PASS, 1 FAIL, 16 NGX did not make the feature (its code is said).
 #include <windows.h>
 #include <d3d12.h>
 #include <d3dcompiler.h>
@@ -33,7 +44,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -56,6 +69,9 @@ constexpr float FOCAL = 2.f;
 constexpr UINT READ = 3;     // t0 - t2
 constexpr UINT WRITTEN = 6;  // u0 - u5
 constexpr std::array<UINT, 4> PANEL = {1200, 700, 2400, 1300};  // left, top, right, bottom
+constexpr int TEXT_FRAMES = 4;  // the last ones, judged together
+constexpr UINT FIELD = 300;     // hud.hlsl Coverage's
+constexpr std::array<UINT, 4> CROP = {1390, 725, 160, 120};  // left, top, width, height: white letters of 2 and of 3 pixels
 
 #define REQUIRE(x)                                     \
   do {                                                 \
@@ -90,7 +106,7 @@ struct PanelConstants {
   float level = 0.5f;
   uint32_t as_game = 0;
   uint32_t planted = 0;
-  uint32_t fill = 0;
+  uint32_t text = 0;
 };
 
 struct MaskConstants {
@@ -111,6 +127,9 @@ struct Cell {
   float level = 0.5f;
   bool still = false;
   float motion_scale = 1.f;
+  float speed = 12.f;   // the wall's, pixels a frame
+  bool shown = false;   // as the game, through the add-on's output
+  bool text = false;
 };
 
 using Picture = std::vector<uint32_t>;  // R10G10B10A2
@@ -121,6 +140,41 @@ struct Answer {
   size_t over_two = 0;   // channels of the panel more than two steps from it
   bool generated = false;  // DLSS-G says so
 };
+
+// The last TEXT_FRAMES generated frames and the exact middles they stand for.
+struct Take {
+  std::vector<Picture> middles;
+  std::vector<Picture> generated;
+  bool all_generated = false;
+};
+
+enum Part : size_t { LETTERS, EDGES, BESIDE, REST, PARTS };
+constexpr size_t FIELDS = 8;  // four strokes in white, four in black
+
+// The differences of one part of one field, ten-bit steps.
+struct Differences {
+  std::array<uint64_t, 1024> counts = {};
+
+  [[nodiscard]] uint64_t Count() const { return std::accumulate(counts.begin(), counts.end(), uint64_t{0}); }
+  [[nodiscard]] double Mean() const {
+    double sum = 0.;
+    for (size_t steps = 0; steps < counts.size(); ++steps) {
+      sum += static_cast<double>(counts[steps]) * static_cast<double>(steps);
+    }
+    return sum / static_cast<double>(Count());
+  }
+  // The smallest difference that at least 99.9 % do not go over.
+  [[nodiscard]] uint32_t High() const {
+    const uint64_t count = Count();
+    uint64_t under = 0;
+    uint32_t steps = 0;
+    while (((under += counts[steps]) * 1000) < count * 999) {
+      ++steps;
+    }
+    return steps;
+  }
+};
+using Areas = std::vector<std::array<Differences, PARTS>>;  // a field each
 
 ComPtr<ID3D12Resource> Committed(ID3D12Device* device, D3D12_HEAP_TYPE heap, const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state) {
   const D3D12_HEAP_PROPERTIES properties = {.Type = heap};
@@ -137,7 +191,8 @@ D3D12_RESOURCE_DESC BufferDesc(UINT64 bytes) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  REQUIRE(argc == 3);
+  const bool text_cells = argc == 4 && std::strcmp(argv[3], "text") == 0;
+  REQUIRE(argc == 3 || text_cells);
   const std::filesystem::path root = argv[1];
   const std::wstring runtime = std::filesystem::path(argv[2]).wstring();
   ComPtr<ID3D12Device> device;
@@ -350,27 +405,33 @@ int main(int argc, char** argv) {
   view.motionVectorsInvalidValue = FLT_MAX;
 
   bool flags_said = false;
-  const auto run = [&](const Cell& cell) {
+  const auto run = [&](const Cell& cell, Take* take = nullptr) {
     SceneConstants scene = {.motion_scale = (cell.still ? 0.f : cell.motion_scale)};
-    if (cell.still) scene.wall_step[0] = 0.f;
-    const PanelConstants panel = {.colour = cell.colour, .level = cell.level, .as_game = (cell.as_game ? 1u : 0u),
-                                  .planted = (cell.arm == Arm::TURNED ? 1u : (cell.arm == Arm::NONE ? 2u : (cell.arm == Arm::SIGNAL ? 3u : 0u)))};
+    scene.wall_step[0] = (cell.still ? 0.f : -cell.speed);
+    const PanelConstants panel = {.colour = cell.colour, .level = cell.level, .as_game = (cell.shown ? 2u : (cell.as_game ? 1u : 0u)),
+                                  .planted = (cell.arm == Arm::TURNED ? 1u : (cell.arm == Arm::NONE ? 2u : (cell.arm == Arm::SIGNAL ? 3u : 0u))),
+                                  .text = (cell.text ? 1u : 0u)};
     // The frame and what goes with it at `time`; its picture is left in UNORDERED_ACCESS.
     const auto draw = [&](float time) {
       scene.time = time;
       dispatch(0, hud_pass.Get(), &scene, sizeof(scene), panel, {}, {FRAME, TEXTURES, TEXTURES, TEXTURES, HUDLESS, OPACITY});
     };
-    // The exact middle between the last two frames.
-    draw(static_cast<float>(FRAMES) - 1.5f);
-    const Picture middle = read_picture(FRAME);
+    // The exact middle before each judged frame.
+    const int first_judged = FRAMES - (take != nullptr ? TEXT_FRAMES : 1);
+    std::vector<Picture> middles;
+    std::vector<Picture> generated_frames;
+    for (int frame = first_judged; frame < FRAMES; ++frame) {
+      draw(static_cast<float>(frame) - 0.5f);
+      middles.push_back(read_picture(FRAME));
+    }
     std::array<uint8_t, FRAMES> not_interpolated = {};
     for (int frame = 0; frame < FRAMES; ++frame) {
       draw(static_cast<float>(frame));
       dispatch(1, guides_pass.Get(), &scene, sizeof(scene), panel, {}, {TEXTURES, DEPTH, MOTION});
-      const bool planted = panel.planted != 0u;
+      const bool planted = panel.planted != 0u && !cell.shown;
       move({FRAME, HUDLESS, OPACITY, DEPTH, MOTION}, WRITE, NGX_READ);
       if (!planted) {
-        const MaskConstants mask = {.layer = (cell.arm == Arm::LAYER ? 1u : 0u)};
+        const MaskConstants mask = {.layer = (cell.arm != Arm::MASK ? 1u : 0u)};
         dispatch(2, mask_pass.Get(), &mask, sizeof(mask), panel, {FRAME, HUDLESS, OPACITY}, {UI});
       }
       move({UI}, WRITE, NGX_READ);
@@ -393,8 +454,10 @@ int main(int argc, char** argv) {
       REQUIRE(SUCCEEDED(read_flag->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&flag_bytes)))));
       not_interpolated[frame] = flag_bytes[0];
       read_flag->Unmap(0, nullptr);
+      if (frame >= first_judged) generated_frames.push_back(read_picture(GENERATED));
     }
-    const Picture generated = read_picture(GENERATED);
+    const Picture& generated = generated_frames.back();
+    const Picture& middle = middles.back();
     const Picture shown = read_picture(FRAME);
     Answer answer = {.generated = not_interpolated.back() == 0};
     if (!answer.generated) {
@@ -420,6 +483,11 @@ int main(int argc, char** argv) {
       }
     }
     answer.middle /= 3. * 1023. * (PANEL[2] - PANEL[0]) * (PANEL[3] - PANEL[1]);
+    if (take != nullptr) {
+      take->all_generated = std::all_of(not_interpolated.begin() + first_judged, not_interpolated.end(), [](uint8_t byte) { return byte == 0; });
+      take->middles = std::move(middles);
+      take->generated = std::move(generated_frames);
+    }
     return answer;
   };
 
@@ -438,6 +506,158 @@ int main(int argc, char** argv) {
   constexpr std::array<float, 4> BLACK_DEEP = {0.f, 0.f, 0.f, 0.8f};
   constexpr std::array<float, 4> SOLID = {0.35f, 0.2f, 0.1f, 1.f};
   constexpr std::array<float, 4> WHITE_THIN = {1.f, 1.f, 1.f, 0.1f};
+  const auto end = [&](const char* name) {
+    NVSDK_NGX_D3D12_ReleaseFeature(feature);
+    NVSDK_NGX_D3D12_DestroyParameters(ngx);
+    NVSDK_NGX_D3D12_Shutdown1(device.Get());
+    if (failures == 0) {
+      std::printf("PASS: %s\n", name);
+    } else {
+      std::printf("FAILED: %d bars\n", failures);
+    }
+    return failures == 0 ? 0 : 1;
+  };
+  if (text_cells) {
+    constexpr UINT PANEL_WIDTH = PANEL[2] - PANEL[0];
+    constexpr UINT PANEL_HEIGHT = PANEL[3] - PANEL[1];
+    // Which part each pixel of the panel belongs to.
+    const SceneConstants scene = {};
+    const auto cover_pass = pipeline(text_of(hud_path), hud_path, "Cover");
+    dispatch(0, cover_pass.Get(), &scene, sizeof(scene), {.text = 1}, {}, {FRAME});
+    const Picture covered = read_picture(FRAME);
+    std::vector<Part> parts(size_t{PANEL_WIDTH} * PANEL_HEIGHT, REST);
+    const auto cover = [&](int x, int y) { return covered[(size_t{PANEL[1] + static_cast<UINT>(y)} * WIDTH) + PANEL[0] + static_cast<UINT>(x)] & 1023u; };
+    constexpr int REACH = 8;
+    for (int y = 0; y < static_cast<int>(PANEL_HEIGHT); ++y) {
+      for (int x = 0; x < static_cast<int>(PANEL_WIDTH); ++x) {
+        if (cover(x, y) == 0u) continue;
+        REQUIRE(x >= REACH && y >= REACH && x + REACH < static_cast<int>(PANEL_WIDTH) && y + REACH < static_cast<int>(PANEL_HEIGHT));
+        for (int down = -REACH; down <= REACH; ++down) {
+          for (int right = -REACH; right <= REACH; ++right) {
+            if ((down * down) + (right * right) > REACH * REACH) continue;
+            Part& part = parts[(static_cast<size_t>(y + down) * PANEL_WIDTH) + static_cast<size_t>(x + right)];
+            if (cover(x + right, y + down) == 0u) part = BESIDE;
+          }
+        }
+        parts[(static_cast<size_t>(y) * PANEL_WIDTH) + static_cast<size_t>(x)] = (cover(x, y) == 1023u ? LETTERS : EDGES);
+      }
+    }
+    // `moved`: the generated frame's pixels taken that many to the left.
+    const auto areas_of = [&](const Take& take, UINT moved = 0) {
+      Areas areas(FIELDS);
+      for (size_t frame = 0; frame < take.middles.size(); ++frame) {
+        for (UINT y = 0; y < PANEL_HEIGHT; ++y) {
+          for (UINT x = 0; x < PANEL_WIDTH; ++x) {
+            const size_t pixel = (size_t{PANEL[1] + y} * WIDTH) + PANEL[0] + x;
+            Differences& differences = areas[(size_t{y / FIELD} * 4) + (x / FIELD)][parts[(size_t{y} * PANEL_WIDTH) + x]];
+            for (int shift = 0; shift < 30; shift += 10) {
+              ++differences.counts[static_cast<size_t>(std::abs(static_cast<int>((take.generated[frame][pixel - moved] >> shift) & 1023u)
+                                                                - static_cast<int>((take.middles[frame][pixel] >> shift) & 1023u)))];
+            }
+          }
+        }
+      }
+      return areas;
+    };
+    const auto take_of = [&](const Cell& cell) {
+      Take take;
+      run(cell, &take);
+      return take;
+    };
+    const auto steps_of = [](const Differences& differences) {
+      char words[48] = {};
+      std::snprintf(words, sizeof(words), "%.2f / %u", differences.Mean(), differences.High());
+      return std::string(words);
+    };
+    constexpr std::array<const char*, FIELDS> FIELD_NAMES = {"white 2", "white 3", "white 6", "white icon", "black 2", "black 3", "black 6", "black icon"};
+    constexpr std::array<const char*, PARTS> PART_NAMES = {"letters", "edges", "beside", "rest"};
+    std::ofstream crop("fg_hud_crop.bin", std::ios::binary);
+    const auto write_crop = [&](const Picture& picture) {
+      for (UINT y = 0; y < CROP[3]; ++y) {
+        crop.write(reinterpret_cast<const char*>(picture.data() + (size_t{CROP[1] + y} * WIDTH) + CROP[0]), std::streamsize{CROP[2]} * sizeof(uint32_t));
+      }
+    };
+    double most_gained = 0.;
+    std::string most_gained_at = "nowhere";
+    std::array<int, PARTS> gained = {};  // cells
+    int text_red = 0;
+    int beside_red = 0;
+    std::printf("mean / 99.9 %% value, ten-bit steps, %d generated frames together\n", TEXT_FRAMES);
+    for (const float speed : {12.f, 40.f}) {
+      const std::string over = ", " + std::to_string(static_cast<int>(speed)) + " pixels a frame";
+      Take bare_take;
+      const Answer bare_answer = run({.speed = speed, .shown = true}, &bare_take);
+      const Areas bare = areas_of(bare_take);
+      const Answer turned = run({.motion_scale = -1.f, .speed = speed, .shown = true});
+      say("S1 the motion turned round" + over + ": " + number(turned.middle / bare_answer.middle) + " x (3), no HUD " + number(bare_answer.middle),
+          bare_take.all_generated && turned.generated && turned.middle >= 3. * bare_answer.middle);
+      for (const auto& [name, colour] : {std::pair{"black 50 %", BLACK_HALF}, std::pair{"black 80 %", BLACK_DEEP}, std::pair{"brown 30 %", BROWN}}) {
+        bool all_generated = true;
+        Areas planted;
+        const auto played = [&](Arm arm) {
+          const Take take = take_of({.colour = colour, .arm = arm, .speed = speed, .shown = true, .text = true});
+          all_generated = all_generated && take.all_generated;
+          if (colour == BLACK_HALF && arm == Arm::MASK) write_crop(take.middles.back());
+          if (colour == BLACK_HALF && arm != Arm::LAYER) write_crop(take.generated.back());
+          if (arm == Arm::SIGNAL) planted = areas_of(take, 1);
+          return areas_of(take);
+        };
+        const Areas mask = played(Arm::MASK);
+        const Areas game = played(Arm::LAYER);
+        const Areas right = played(Arm::SIGNAL);
+        say(std::string("every judged frame is generated: ") + name + over, all_generated);
+        for (size_t field = 0; field < FIELDS; ++field) {
+          const std::string where = std::string(name) + over + ", " + FIELD_NAMES[field];
+          for (size_t part = 0; part < PARTS; ++part) {
+            const Differences& of_mask = mask[field][part];
+            const Differences& of_right = right[field][part];
+            REQUIRE(of_mask.Count() >= 3000);
+            const std::string numbers = where + ", " + PART_NAMES[part] + ": mask " + steps_of(of_mask) + ", game's " + steps_of(game[field][part]) + ", right "
+                                        + steps_of(of_right) + ", bare " + steps_of(bare[field][part]);
+            const double gain = of_mask.Mean() - of_right.Mean();
+            gained[part] += (gain > 1. ? 1 : 0);
+            if (gain > most_gained) {
+              most_gained = gain;
+              most_gained_at = where + ", " + PART_NAMES[part];
+            }
+            const auto text_holds = [&](const Differences& judged) { return judged.Mean() <= of_mask.Mean() + 1. && judged.High() <= of_mask.High(); };
+            if (part == LETTERS || part == EDGES) {
+              const bool holds = text_holds(of_right);
+              text_red += (holds ? 0 : 1);
+              say("T4a " + numbers, holds);
+              if (part == LETTERS) say("T4d CONTROL " + where + ", the letters moved by 1 pixel: " + steps_of(planted[field][part]), !text_holds(planted[field][part]));
+            } else if (part == BESIDE) {
+              const double none = bare[field][part].Mean();
+              const bool holds = of_right.Mean() - none <= 0.5 * (of_mask.Mean() - none);
+              beside_red += (holds ? 0 : 1);
+              say("T4b " + numbers, holds);
+            } else {
+              std::printf("     %s\n", numbers.c_str());
+            }
+          }
+        }
+      }
+      for (const auto& [name, colour] : {std::pair{"blue 60 %", std::array{0.05f, 0.1f, 0.4f, 0.6f}}, std::pair{"red 60 %", std::array{0.5f, 0.05f, 0.05f, 0.6f}}}) {
+        std::string line = std::string(name) + over + ", no text:";
+        for (const auto& [arm_name, arm] : {std::pair{"mask", Arm::MASK}, std::pair{"game's", Arm::LAYER}, std::pair{"right", Arm::SIGNAL}}) {
+          const Take take = take_of({.colour = colour, .arm = arm, .speed = speed, .shown = true});
+          Differences all;
+          for (const auto& field : areas_of(take)) {
+            for (const Differences& part : field) {
+              std::transform(all.counts.begin(), all.counts.end(), part.counts.begin(), all.counts.begin(), std::plus<>{});
+            }
+          }
+          line += std::string(" ") + arm_name + " " + steps_of(all) + (take.all_generated ? "" : " (not generated)");
+        }
+        std::printf("     %s\n", line.c_str());
+      }
+    }
+    say("T4c the largest gain over the mask: " + number(most_gained) + " steps, " + most_gained_at + "; cells with more than 1: letters " + std::to_string(gained[LETTERS])
+            + ", edges " + std::to_string(gained[EDGES]) + ", beside " + std::to_string(gained[BESIDE]) + ", rest " + std::to_string(gained[REST]),
+        most_gained > 1.);
+    std::printf("ANSWER: T4a red %d of %zu, T4b red %d of %zu\n", text_red, FIELDS * 12, beside_red, FIELDS * 6);
+    return end("text on a see-through panel, DLSS-G with the opacity that holds in the signal");
+  }
   const Answer no_panel = run({});
   const double bare = no_panel.middle;
   const Answer turned_motion = run({.motion_scale = -1.f});
@@ -504,9 +724,5 @@ int main(int argc, char** argv) {
       }
     }
   }
-  NVSDK_NGX_D3D12_ReleaseFeature(feature);
-  NVSDK_NGX_D3D12_DestroyParameters(ngx);
-  NVSDK_NGX_D3D12_Shutdown1(device.Get());
-  std::printf(failures == 0 ? "PASS: DLSS-G with the HUD's own opacity\n" : "FAILED: %d bars\n", failures);
-  return failures == 0 ? 0 : 1;
+  return end("DLSS-G with the HUD's own opacity");
 }

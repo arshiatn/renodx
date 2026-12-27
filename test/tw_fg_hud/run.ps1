@@ -1,7 +1,7 @@
 # The HUD's own opacity as DLSS Frame Generation's UI alpha, through NGX itself (tests.cpp has the bars). amd64, no window. Expected about 1 minute on the
 # card, stopped after 5. -Runtime: the folder of nvngx_dlssg.dll. -OutDir: where the program is built and run. -BuildOnly / -RunOnly: one half (a build
-# slot is not held while the run waits for its ticket). Exit 16: NGX made no frame generation here (its code is said).
-param([string]$OutDir = '', [string]$Runtime = '', [switch]$BuildOnly, [switch]$RunOnly)
+# slot is not held while the run waits for its ticket). -Text: the cells with text on the panel alone. Exit 16: NGX made no frame generation here (its code is said).
+param([string]$OutDir = '', [string]$Runtime = '', [switch]$BuildOnly, [switch]$RunOnly, [switch]$Text)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $sdk = Join-Path $repairRoot 'external\DLSS'
@@ -19,5 +19,5 @@ if (-not $RunOnly) {
 }
 if ($BuildOnly) { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
-Invoke-OnCard (Join-Path $testBuild 'fg_hud.exe') @($repairRoot, (Resolve-Path -LiteralPath $Runtime).Path) -Minutes 5 -VramGb 4 -RamGb 2
+Invoke-OnCard (Join-Path $testBuild 'fg_hud.exe') (@($repairRoot, (Resolve-Path -LiteralPath $Runtime).Path) + @('text' | Where-Object { $Text })) -Minutes 5 -VramGb 4 -RamGb 3
 exit $LASTEXITCODE
