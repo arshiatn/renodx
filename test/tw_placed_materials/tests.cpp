@@ -3042,7 +3042,8 @@ int main(int argc, char** arguments) {
   bar("no placed mesh, no entry: every tile without a surface", left == 0);
   // The helper's own lines.
   const std::string helper_log = tw_test::ReadHelperLog();
-  bar("the log is this run's own helper's", tw_test::IsHelperLogOf(helper_log));
+  // The set-up's end (3), no bar: a planted fault must end in 1 by a bar of its own.
+  if (!tw_test::IsHelperLogOf(helper_log)) End("the log is not this run's own helper's");
   std::istringstream log(helper_log);
   uint32_t layer_errors = 0;
   uint32_t made = 0;

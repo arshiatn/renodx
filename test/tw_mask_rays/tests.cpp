@@ -827,7 +827,8 @@ int main(int argc, char** arguments) {
   uint32_t not_baked = 0;
   {
     const std::string log = tw_test::ReadHelperLog();
-    bar("the log is this run's own helper's", tw_test::IsHelperLogOf(log));
+    // The set-up's end, no bar: a planted fault must not be caught by it.
+    if (!tw_test::IsHelperLogOf(log)) End("the log is not this run's own helper's");
     std::istringstream lines(log);
     for (std::string line; std::getline(lines, line);) {
       const size_t at = line.find("Leaf micromaps: ");
