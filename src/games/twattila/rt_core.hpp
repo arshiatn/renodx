@@ -4544,7 +4544,8 @@ void Capture(Context& command, const SceneShader& shader) {
       sway = sway_answer == SCENE_IN;
       // One whose cluster set waits for its triangles' order (first captured before the helper took compact draws: its set
       // made unsorted, each cluster over a whole grass patch) is captured once more in full (its corners: PrepareClusterSet).
-      const bool corners_wanted = mesh != runtime.cluster_meshes.end() && mesh->second.staging && !mesh->second.corners;
+      const bool corners_wanted = mesh != runtime.cluster_meshes.end() && mesh->second.staging && !mesh->second.corners
+                                  && !runtime.captured_keys.contains(key);
       // A grass mesh captured before its doubled triangles were told: once more with each triangle once, standing still for this frame, at
       // the frame's first draw of it. Without room for it its placed copies go on as they are, until a later frame has room.
       const bool once_wanted = mesh != runtime.cluster_meshes.end() && mesh->second.kept && mesh->second.rewritten_frame == 0
