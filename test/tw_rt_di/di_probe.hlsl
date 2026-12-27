@@ -218,7 +218,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(PROBE_SKY)
 // Every STEP-th pixel's light with the sky in the memory, summed by block of BLOCK_FRAMES measured frames (each EVERY-th from FIRST_FRAME), two
 // values a pixel: (di_sky's sum, its squares', the sum of the torches' light and K times the whole sun's, its squares'), (FIRST_FRAME alone: the
-// exact sky, SKY_POINTS squared cosine rays from the pixel's start; the exact rest, DISK_POINTS squared points of the disk and a ray to every torch).
+// exact sky, SKY_POINTS squared cosine rays from where the paths' first rays start, never from the memory's own start; the exact rest, DISK_POINTS squared points of the disk and a ray to every torch).
 RWTexture2D<float2> sun_share : register(u128);
 static const uint DISK_POINTS = 16u;
 [numthreads(8, 8, 1)]
@@ -236,7 +236,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   float2 exact = 0.f;
   if (frame == FIRST_FRAME && position.w > 0.f) {
     const float3 normal = in_memory ? surface.normal : SurfaceNormal(int2(pixel), position);
-    const float3 start = in_memory ? surface.origin : position.xyz + DiRayStart(pixel, position, StartPlace(position), normal);
+    const float3 start = BounceOrigin(StartPlace(position), normal, Planar(int2(pixel), position, normal), view_projection[1], view_projection[3]);
     [loop]
     for (uint ray = 0u; ray < SKY_POINTS * SKY_POINTS; ++ray) {
       const float2 jitter = float2(Random(uint4(pixel, ray, 79u)), Random(uint4(pixel, ray, 80u)));

@@ -115,6 +115,25 @@ float3 DiRayStart(uint2 pixel, float4 position, float4 start_place, float3 norma
   if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));
   return f16tof32(f32tof16(start - position.xyz));
 }
+// How far off a pixel's place its rays toward the sky start: along its shading normal, below 0 toward the camera, 0 on the traced ground
+// (DiSkyStart). The start of the paths' first rays (rt_rtxdi_pt_bridge.hlsli RAB_GetGBufferSurface), for either brings the first surface's sky
+// and must meet the same things [NV: one start a surface, for its direct light's rays and its paths': RTXPT RtxdiApplicationBridge.hlsli:298-311 with
+// PathTracerHandleHit.hlsli:75 (ComputeNewRayOrigin); RTXDI-Library DI\InitialSampling.hlsli:527 and FullSample RAB_VisibilityTest.hlsli:19-29].
+// [OURS OP-043: the torches keep DiRayStart, 3 mm and a thousandth of the distance. From there, 5 cm off a leaf at 47 m, the ray was past what the
+// paths' meets: 2.2 % too much sky in a night city, a quarter too much on its trees.]
+// A shiny surface's paths leave along its plane, these along its shading normal as a matte one's: a cosine of a quarter of a pixel apart.
+float DiSkyStep(uint2 pixel, float4 position, float4 start_place, float3 normal) {
+  float step_off = 0.f;
+  if (!OnTracedGround(start_place)) {
+    step_off = PlacesFromEye() ? QuarterPixel(position.xyz) : (Planar(int2(pixel), position, normal) ? 1.f : -1.f) * SurfaceOffset(position.w);
+  }
+  return f16tof32(f32tof16(step_off));  // kept as a half float (di_origin's w), the same for every pass
+}
+// Where that is, from `place`; `traced`: the start on the traced ground.
+float3 DiSkyStart(float3 place, float3 normal, float step_off, float3 camera, float3 traced) {
+  if (step_off == 0.f) return traced;
+  return place + ((step_off > 0.f) ? normal : normalize(camera - place)) * abs(step_off);
+}
 
 // The sun of this trace, or `last`: of the last DI request.
 struct DiSun {

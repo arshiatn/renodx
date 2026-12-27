@@ -36,6 +36,7 @@ struct RAB_Surface {
   uint4 texel;
   uint4 members;
   float3 sun_origin;  // its sun rays' start (DI_SUN: di_sun_origin)
+  float3 sky_origin;  // its sky rays' (DI_SKY: DiSkyStart)
 #endif
 };
 struct RAB_LightInfo {
@@ -126,7 +127,7 @@ static RAB_Surface di_today;  // the pass's own pixel's, set by its main
 // trace's scene never: it is still there.
 bool DiHistoryMoved(RAB_Surface history, uint light) {
   return (di_flags & DI_LAST_SCENE) == 0u
-         && SurfaceGone(float4(history.position, history.depth), (light == SUN_LIGHT) ? history.sun_origin : history.origin);
+         && SurfaceGone(float4(history.position, history.depth), (light == SUN_LIGHT) ? history.sun_origin : ((light == SKY_LIGHT) ? history.sky_origin : history.origin));
 }
 // The surface such a history is weighed at, its light sample, its target and its ray: this pixel's place and material of today, the
 // history's shading normal [NV: RTX Remix RtxdiApplicationBridge.slangh:1026-1068, which NVIDIA's reuse asks for all three: its RTXDI's
@@ -151,7 +152,7 @@ RAB_Surface DiMovedSurface(RAB_Surface history) {
 // place sees [NV: RTXPT the same file, :107]; the shadow ray goes to it from the ray origin.
 // The sun: a point of its disk, evenly over it, as the hybrid's own sun ray takes them [NV: RTXDI FullSample
 // PolymorphicLight.hlsli DirectionalLight::calcSample].
-// The sky: a direction evenly over the sphere, its position far along it from the surface's ray origin [NV: RTXDI FullSample
+// The sky: a direction evenly over the sphere, its position far along it from the surface's sky origin [NV: RTXDI FullSample
 // PolymorphicLight.hlsli:767-793 EnvironmentLight::CalcSample without a map's chances]: as far as the paths go (sky_range), so that they and
 // the memory ask the same ray.
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
@@ -172,7 +173,7 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
     if ((di_flags & DI_SKY) != 0u) {
       light_sample.direction = EnvDirection(uv);
       light_sample.solid_angle_pdf = 0.0795774715f;  // 1 / (4 pi)
-      light_sample.position = surface.origin + light_sample.direction * sky_range;
+      light_sample.position = surface.sky_origin + light_sample.direction * sky_range;
       light_sample.light = light.index;
       light_sample.last = light.last;
     }
@@ -301,7 +302,7 @@ float RAB_EvaluateLocalLightSourcePdf(uint light_index) { return 0.f; }
 // The sun's is the solid ray in every pass: its exact ray is rt_di_shade's own.
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(surface.sun_origin, light_sample.direction);
-  return DiVisible(surface.origin, light_sample.position);
+  return DiVisible((light_sample.light == SKY_LIGHT) ? surface.sky_origin : surface.origin, light_sample.position);
 }
 #else
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) { return true; }
@@ -352,7 +353,7 @@ RWStructuredBuffer<RTXDI_PackedDIReservoir> di_reservoirs : register(u80);
 RWBuffer<float2> di_offsets : register(u81);
 #define RTXDI_DI_NEIGHBOR_OFFSETS_BUFFER di_offsets
 RWTexture2D<float4> di_light[2] : register(u82);  // slm, skinlm: the game's two light models; no ambient occlusion on either
-// Each DI pixel's ray origin from its position (rt_di_initial), this trace's at DiParity(), the last's at the other.
+// Each DI pixel's ray origin from its position (rt_di_initial), this trace's at DiParity(), the last's at the other; w DiSkyStep (DI_SKY, else 0).
 RWTexture2D<float4> di_origin[2] : register(u84);
 
 // The DI pixel's surface at `pixel` (this trace's, or the last's: its position and light surface; this trace's camera
@@ -378,8 +379,13 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   // ours: a zero normal (no light surface written there) is no surface, as a model the light shaders do not light.
   if ((model != TW_POINT_LIGHT_SLM && model != TW_POINT_LIGHT_SKIN) || !(dot(normal, normal) > 9.99895e-7f)) return surface;
   surface.normal = normalize(normal);
-  surface.origin = position.xyz + di_origin[previous ? 1u - DiParity() : DiParity()][at].xyz;
+  const float4 kept_start = di_origin[previous ? 1u - DiParity() : DiParity()][at];
+  surface.origin = position.xyz + kept_start.xyz;
   if ((di_flags & DI_SUN) != 0u) surface.sun_origin = position.xyz + di_sun_origin[previous ? 1u - DiParity() : DiParity()][at].xyz;
+  if ((di_flags & DI_SKY) != 0u) {
+    surface.sky_origin = DiSkyStart(position.xyz, surface.normal, kept_start.w, (previous && any(di_last_eye != 0.f)) ? di_last_eye : sun[uint2(1, 0)].xyz,
+                                    surface.origin);
+  }
   surface.position = position.xyz;
   surface.depth = position.w;
   // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:103 RAB_GetSurfaceLinearDepth (motion .z must be this depth's
@@ -460,15 +466,16 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface prev
   // Tests only: from the current surface [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712, "transient bias"]: a
   // history pixel's own shadow is not asked for, 1-2 % of the light lost where a light is shadowed (R-2379).
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(current.sun_origin, light_sample.direction);
-  return DiVisible(current.origin, light_sample.position);
+  return DiVisible((light_sample.light == SKY_LIGHT) ? current.sky_origin : current.origin, light_sample.position);
 #elif defined(LAST_SCENE_PASS)
   const bool last_scene = (di_flags & DI_LAST_SCENE) != 0u;
   const bool last_place = !light_sample.moved;
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, last_scene);
+  if (light_sample.light == SKY_LIGHT) return DiVisible(last_place ? previous.sky_origin : current.sky_origin, light_sample.position, last_scene);
   return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, last_scene);
 #else
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(previous.sun_origin, light_sample.direction);
-  return DiVisible(previous.origin, light_sample.position);
+  return DiVisible((light_sample.light == SKY_LIGHT) ? previous.sky_origin : previous.origin, light_sample.position);
 #endif
 }
 
