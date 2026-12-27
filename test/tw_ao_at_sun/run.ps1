@@ -3,8 +3,9 @@
 # Needs an embedded shaders' folder of a renodx-twattila.addon64 build (-Include; build\twattila.include), two recorded frames
 # (frames.py, from -Recordings) and the dumped shaders (-Dumps: the game's packs', blood.pack's, The Dawnless Days'; names.tsv beside
 # the folder). -Tree: another tree's src (the one before the change: it has to fail).
-# -Fault: one place changed in a copy of the tree ($faults below, one build each): the test has to fail in the line named there. The two of
-# addon.cpp are read from its text at the run, so -Step run with the tree's own build does for them.
+# -Fault: one place of one file changed ($faults below, a program each; '' is the tree's own): the test has to fail in the line named there.
+# The two of addon.cpp are read from its text at the run, so -Step run with the tree's own build does for them. Several of them in one call:
+# their build step compiles what they all read once, and the programs side by side.
 # -Game twrome2 or twthronesofbritannia: that add-on's builds and rows (-Include: its build's folder) on the same recorded frames;
 # -Revision: that commit's addon.cpp text (the one before the change: it has to fail).
 # -Part one_mask: one_mask.hpp's rows instead (one march for GT-VBAO and the Light Bounce), Attila alone; its -Include must have that march's
@@ -12,17 +13,20 @@
 # -Step build | run | all. The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 param([ValidateSet('twattila', 'twrome2', 'twthronesofbritannia')][string]$Game = 'twattila', [string]$Revision = '', [string]$Tree = '', [string]$Include = '', [string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock,
   [string]$Recordings = 'D:\Dev\d11_dumps', [ValidateSet('', 'one_mask')][string]$Part = '',
-  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'half_reader', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise', 'msaa', 'cut', 'switched', 'own_look', 'bound_twice')][string]$Fault = '',
+  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'half_reader', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise', 'msaa', 'cut', 'switched', 'own_look', 'bound_twice')][string[]]$Fault = @(''),
   [string[]]$Dumps = @('D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\thrones\attila_blood_cso'),
     (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso')))
+# build_cache: side by side
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
+. (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $external = Join-Path $repo 'external'
-if (-not $Tree) { $Tree = $repo }
+$Tree = if ($Tree) { (Resolve-Path -LiteralPath $Tree).ProviderPath } else { $repo }
 if (-not $Include) { $Include = Join-Path $repo "build\$Game.include" }
 # Test programs only in the maintainer's excluded folder, one a worktree.
 if (-not $Out) { $Out = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\tw_ao_at_sun') (Split-Path -Leaf $repo); if ($Game -ne 'twattila') { $Out = "${Out}_$Game" } }
-New-Item -ItemType Directory -Force -Path $Out | Out-Null
+$Out = (New-Item -ItemType Directory -Force -Path $Out).FullName
 $faults = @{
   # Another view's sun draw takes ours.
   viewport = @{ File = 'ao_at_sun.hpp'; Old = '(?s)  if \(game_viewport_count == 0 .*?\n  \}\r?\n'; New = ''; Fails = "T6 (another view's viewport|a view beside the corner)" }
@@ -75,33 +79,47 @@ $faults = @{
   # Switched off in a battle, the march's textures stay.
   switched = @{ Part = 'one_mask'; Rows = 'switch'; File = 'light_bounce.hpp'; Old = '&& objects\.form == form\r?\n'; New = "&& (objects.form == form || objects.form == Form::SHARED)`n"; Fails = 'O15 shared: switched off' }
 }
-if (($Fault -or $Part) -and $Game -ne 'twattila') { throw 'tw_ao_at_sun: the faults and -Part are for Attila alone' }
-if ($Fault -and "$($faults[$Fault].Part)" -ne $Part) { throw "tw_ao_at_sun: the fault '$Fault' is of -Part '$($faults[$Fault].Part)'" }
-if ($Fault) {
-  $copy = Join-Path $Out "tree_$Fault"
-  foreach ($folder in 'src\games\twattila', 'src\shaders', 'src\utils', 'src\mods', 'test\tw_particle_history') {
-    New-Item -ItemType Directory -Force -Path (Join-Path $copy $folder) | Out-Null
-    Copy-Item -Path (Join-Path $Tree "$folder\*") -Destination (Join-Path $copy $folder) -Recurse -Force
-  }
-  $file = Join-Path $copy "src\games\twattila\$($faults[$Fault].File)"
-  $text = [IO.File]::ReadAllText($file)
-  if ([regex]::Matches($text, $faults[$Fault].Old).Count -ne 1) { throw "tw_ao_at_sun: the fault's place in $file" }
-  [IO.File]::WriteAllText($file, [regex]::Replace($text, $faults[$Fault].Old, $faults[$Fault].New))
-  $Tree = $copy
-}
-$exe = Join-Path $Out $(if ($Part) { "$Part$Fault.exe" } else { 'ao_at_sun.exe' })
+if ((($Fault -ne '') -or $Part) -and $Game -ne 'twattila') { throw 'tw_ao_at_sun: the faults and -Part are for Attila alone' }
 $defines = @(switch ($Game) { 'twattila' { '/DRENODX_TW_TRACED_GI_FORM' } 'twrome2' { '/DAO_GAME_ROME2' } 'twthronesofbritannia' { '/DAO_GAME_THRONES' } })
 if ($Part) {
   $defines += '/DAO_ONE_MASK'
-  $Dumps = @(if ($Fault) { $faults[$Fault].Rows })
+  $Dumps = @()
 }
+# A program for each name of -Fault: its changed file lies in $Out and takes the place of the tree's.
+$programs = @(foreach ($one in $Fault) {
+  $program = @{ Fault = $one; Exe = $(if ($Part) { "$Part$one.exe" } else { 'ao_at_sun.exe' }); Addon = Join-Path $Tree "src\games\$Game\addon.cpp"; Words = $Dumps; Overlay = @() }
+  if ($one) {
+    $change = $faults[$one]
+    if ("$($change.Part)" -ne $Part) { throw "tw_ao_at_sun: the fault '$one' is of -Part '$($change.Part)'" }
+    $file = Join-Path $Tree "src\games\twattila\$($change.File)"
+    $text = [IO.File]::ReadAllText($file)
+    if ([regex]::Matches($text, $change.Old).Count -ne 1) { throw "tw_ao_at_sun: the fault's place in $file" }
+    $changed = Join-Path $Out "$($one)_$($change.File)"
+    [IO.File]::WriteAllText($changed, [regex]::Replace($text, $change.Old, $change.New))
+    if ($Part) { $program.Words = @($change.Rows) }
+    if ($change.File -eq 'addon.cpp') {
+      $program.Addon = $changed
+    } else {
+      if (-not $Part) { $program.Exe = "ao_at_sun_$one.exe" }
+      $program.Overlay = @(Get-OverlayWords $file $changed)
+    }
+  }
+  $program
+})
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Push-Location -LiteralPath $Out
   try {
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 @defines -Wno-deprecated-declarations /I $Tree /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
-    if ($LASTEXITCODE -ne 0) { throw 'tw_ao_at_sun: compile failed' }
+    $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1') + $defines + '-Wno-deprecated-declarations' +
+      @($Tree, $Include, "$external\reshade", "$external\frozen\include", "$external\Detours\include", "$external\gtl\include" | ForEach-Object { '/I', $_ })
+    $exes = @($programs.Exe | Select-Object -Unique)  # the faults of addon.cpp have the tree's own program
+    $once = @(if ($exes.Count -gt 1) { New-PrecompiledPart '#include <windows.h>', '#include <d3d11_1.h>', '#include "src/games/twattila/rt_core.hpp"' "$Out\part" $flags })
+    foreach ($exe in $exes) {
+      $overlay = @($programs | Where-Object { $_.Exe -eq $exe } | Select-Object -First 1 | ForEach-Object { $_.Overlay })
+      & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @once @overlay "$PSScriptRoot\tests.cpp" "/Fe:$exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+      if ($LASTEXITCODE -ne 0) { throw "tw_ao_at_sun: compile failed: $exe" }
+    }
   } finally {
     Pop-Location
   }
@@ -109,7 +127,6 @@ if ($Step -ne 'run') {
 if ($Step -eq 'build') { return }
 & python -I -B (Join-Path $PSScriptRoot 'frames.py') $Recordings (Join-Path $Out 'frames') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'tw_ao_at_sun: no recorded frames' }
-$addon = Join-Path $Tree "src\games\$Game\addon.cpp"
 if ($Revision) {
   $sources = Join-Path $Out "src_$Revision"
   New-Item -ItemType Directory -Force -Path $sources | Out-Null
@@ -117,26 +134,33 @@ if ($Revision) {
   if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
   & "$env:SystemRoot\System32\tar.exe" -xf "$sources.tar" -C $sources
   if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
-  $addon = Join-Path $sources "src\games\$Game\addon.cpp"
+  foreach ($program in $programs) { $program.Addon = Join-Path $sources "src\games\$Game\addon.cpp" }
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$record = $null
-if (-not $NoLock) {
-  Import-Module $lockModule -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_ao_at_sun (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 4 -NeedRamGb 5
-}
-try {
-  $lines = @(& $exe (Join-Path $Out 'frames\frames.txt') $addon @Dumps)
-  $code = $LASTEXITCODE
+if (-not $NoLock) { Import-Module $lockModule -Force }
+$unseen = @()
+foreach ($program in $programs) {
+  $record = $null
+  if (-not $NoLock) { $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_ao_at_sun (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 4 -NeedRamGb 5 }
+  try {
+    $words = $program.Words
+    $lines = @(& (Join-Path $Out $program.Exe) (Join-Path $Out 'frames\frames.txt') $program.Addon @words)
+    $code = $LASTEXITCODE
+  } finally {
+    if ($record) { Exit-GpuLock -Record $record }
+  }
   $lines
-  if ($Fault) {
-    $seen = @($lines -match "^FAIL $($faults[$Fault].Fails)").Count
-    if ($code -eq 0 -or $seen -eq 0) { throw "tw_ao_at_sun: the fault '$Fault' was not seen" }
-    "the fault '$Fault' was seen: $seen lines"
+  if ($program.Fault) {
+    $seen = @($lines -match "^FAIL $($faults[$program.Fault].Fails)").Count
+    if ($code -eq 0 -or $seen -eq 0) {
+      "the fault '$($program.Fault)' was not seen (exit $code)"
+      $unseen += $program.Fault
+    } else {
+      "the fault '$($program.Fault)' was seen: $seen lines"
+    }
   } elseif ($code -ne 0) {
     throw 'tw_ao_at_sun: failed'
   }
-} finally {
-  if ($record) { Exit-GpuLock -Record $record }
 }
+if ($unseen) { throw "tw_ao_at_sun: not seen: $($unseen -join ', ')" }
 exit 0  # the last planted fault ended its program with an error, as it must
