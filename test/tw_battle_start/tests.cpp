@@ -154,6 +154,10 @@ struct Menus {
     return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false, upscaler, bridge_api::FG_BACKEND_DLSS, 0u, false,
                                {.input_size = input, .volume_cells = volume_cells});
   }
+  // An opening of more than 5 s (a full PC) answers late, and the frames until then are none of the helper's: a case that counts frames waits for it.
+  static void AwaitOpening() {
+    while (bridge_api::Opening() && !bridge_api::PollOpening()) Sleep(16);
+  }
   // One frame of a battle: the answers within an opening's time, the game's GPU past the helper's work.
   template <typename Ask>
   bool Frame(const Ask& ask) {
@@ -174,8 +178,7 @@ struct Menus {
                                             (reconstruct && !bare ? &reconstruction : nullptr), (upscaler != bridge_api::UPSCALER_DLSS ? &PROJECTION : nullptr),
                                             {.exposure = exposure});
       if (bare) {
-        // An opening of more than 5 s (a full PC) answers late: the next frame then finds the word that is not its own.
-        while (bridge_api::Opening() && !bridge_api::PollOpening()) Sleep(16);
+        AwaitOpening();  // the next frame then finds the word that is not its own
         if (bridge_api::bridge.shared != nullptr && bridge_api::bridge.shared->dlss_refused != 0) ++bare_refusals;
       }
       return ran;
@@ -871,7 +874,10 @@ int RunCase(std::string_view name) {
       Check(ran, "a picture at 100 %");
       menus.longest_request = 0.0;
       unsigned asked = 0;
-      for (; asked < 60 && !DlssRefused(choice); ++asked) ran = (ran ? at(1920, 1080) : at(3840, 2160));
+      for (; asked < 60 && !DlssRefused(choice); ++asked) {
+        ran = (ran ? at(1920, 1080) : at(3840, 2160));
+        Menus::AwaitOpening();
+      }
       std::printf("  %u frames until DLSS counts as refused, %u creations refused, the longest request %.1f ms; %s\n", asked, Lines("Create DLAA/DLSS") - before,
                   menus.longest_request, bridge.dlss_refusal.text.c_str());
       Check(DlssRefused(choice) && Lines("Create DLAA/DLSS") == before + 2, "refused twice, not asked again");
@@ -904,7 +910,10 @@ int RunCase(std::string_view name) {
     choice.quality = 1.f;
     Check(!DlssRefused(choice), "another mode: asked for again");
     all = false;
-    for (unsigned frame = 0; frame < 60 && !all; ++frame) all = at(3840, 2160);
+    for (unsigned frame = 0; frame < 60 && !all; ++frame) {
+      all = at(3840, 2160);
+      Menus::AwaitOpening();
+    }
     for (unsigned frame = 0; frame < 40; ++frame) all = at(3840, 2160) && !DlssRefused(choice) && all;
     Check(all && bridge.shared->dlss_refused == 0 && Lines("Create DLAA/DLSS") == 4, "DLSS is back");
     Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
@@ -1047,7 +1056,10 @@ int RunCase(std::string_view name) {
     menus.input = {};
     choice.quality = 0.5f;
     unsigned frames = 0;
-    for (; frames < 60 && !DlssRefused(choice); ++frames) menus.Evaluate(false);
+    for (; frames < 60 && !DlssRefused(choice); ++frames) {
+      menus.Evaluate(false);
+      Menus::AwaitOpening();
+    }
     std::printf("  %u frames until DLSS counts as refused; %s\n", frames, bridge.dlss_refusal.text.c_str());
     Check(DlssRefused(choice) && bridge.dlss_refusal.refused == DLSS_REFUSED_FEATURE && bridge.dlss_refusal.text.find("gives no size") != std::string::npos,
           "a mode without a size ends DLSS here");
@@ -1085,7 +1097,10 @@ int RunCase(std::string_view name) {
     menus.EvaluateSoon(false, "the battle's first picture");
     const DWORD helper_id = GetProcessId(bridge.process);
     unsigned frames = 1;
-    for (; frames < 60 && !DlssRefused(choice); ++frames) menus.Evaluate(false);
+    for (; frames < 60 && !DlssRefused(choice); ++frames) {
+      menus.Evaluate(false);
+      Menus::AwaitOpening();
+    }
     std::printf("  refused after %u frames: %s\n", frames, bridge.dlss_refusal.text.c_str());
     Check(DlssRefused(choice) && frames >= 30 && Lines("Evaluate DLAA/DLSS") == 1, "an evaluation that fails: DLSS counts as refused");
     menus.upscaler = UPSCALER_FSR;
