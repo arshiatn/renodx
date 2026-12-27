@@ -27,6 +27,10 @@
 // D3D11Core* exports the debug layer imports: no device). samples.exe time: the cost instead (for a quiet PC alone).
 #define RENODX_TW_TRACED_GI_FORM
 #define ImTextureID ImU64
+// Every assert below comes to CheckFell: the C library's own ends the program at once, past the crash filter in main, and the rows after it are
+// never judged. The add-on's build has none (NDEBUG) and goes on.
+#define _wassert CheckFell
+extern "C" void __cdecl CheckFell(const wchar_t* check, const wchar_t* file, unsigned line);
 
 #include <windows.h>
 #include <d3d11_4.h>
@@ -90,6 +94,7 @@ void OnInitDevice(reshade::api::device* device) {
 }
 
 int failures = 0;
+std::atomic<int> checks_fallen = 0;
 void Bar(bool passed, const std::string& what) {
   failures += passed ? 0 : 1;
   std::printf("%s bar 27: %s\n", passed ? "PASS" : "FAIL", what.c_str());
@@ -1006,9 +1011,13 @@ int main(int argc, char** argv) {
   }
   Reset();
   Need(native_device->GetDeviceRemovedReason() == S_OK, "the device");
-  std::printf("%s: %d failed\n", failures == 0 ? "PASS" : "FAIL", failures);
+  std::printf("%s: %d failed, %d asserts\n", failures == 0 && checks_fallen == 0 ? "PASS" : "FAIL", failures, checks_fallen.load());
   std::fflush(stdout);
-  // The device's own end is bar 12's.
-  TerminateProcess(GetCurrentProcess(), failures == 0 ? 0 : 1);
+  // The device's own end is bar 12's. An assert alone is no row's word, and no pass either: abort's code.
+  TerminateProcess(GetCurrentProcess(), failures != 0 ? 1 : (checks_fallen != 0 ? 3 : 0));
   return 1;
+}
+
+extern "C" void __cdecl CheckFell(const wchar_t* check, const wchar_t* file, unsigned line) {
+  if (++checks_fallen <= 20) std::printf("  an assert fell: %ls, %ls:%u\n", check, file, line);
 }
