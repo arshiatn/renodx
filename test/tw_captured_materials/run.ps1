@@ -78,7 +78,7 @@ if ($Step -eq 'build') {
       if (-not $parts.ContainsKey($table)) {
         $parts[$table] = @(New-PrecompiledPart $root "src\games\twattila\$(if ($table) { 'rt_material_table.hpp' } else { $file })" "$out\part_$(if ($table) { 'table' } else { 'core' })" ($flags + '/Od') $first $(if ($table) { 'rt_material_inputs.hpp' }))
       }
-      $words, $object = $parts[$table][0..2], $parts[$table][3]  # the object behind /link: /Fo with a name takes one input alone
+      $words, $object = $parts[$table][0..2], @($parts[$table][3])  # the object behind /link: /Fo with a name takes one input alone
       $own = @('/Od') + $words + (Get-OverlayWords (Join-Path $twattila $file) $changed)
     }
     $ErrorActionPreference = 'Continue'
