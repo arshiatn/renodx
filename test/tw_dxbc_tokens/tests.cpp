@@ -322,6 +322,12 @@ float4 main(float4 position : SV_Position, float s : SINE, float4 b : B) : SV_Ta
   row(7, "AddMotionTargets, the surface too: the word, the position's w, the normal, before the clip",
       has(surface_motion, "dcl_output o7.xy") && has(surface_motion, "or r") && has(surface_motion, "movc o7.x") && has(surface_motion, "mov o7.y, v0.wwww")
           && writes_normal(surface_motion) && surface_motion.find("movc o7.x") < surface_motion.find("discard"));
+  // The view depth's change (NRD's 2.5D motion): the second position's z as it is, in the motion's third channel.
+  const std::string plain_motion = Disassemble(dxbc::AddMotionTargets(pixel, MOTION_REGISTER));
+  row(7, "AddMotionTargets, the surface too: o6.z = the second position's z, o6.w = 0, before the clip",
+      has(surface_motion, "dcl_output o6.xyzw") && has(surface_motion, "mov o6.z, v15.zzzz") && has(surface_motion, "mov o6.w, l(0")
+          && surface_motion.find("mov o6.z") < surface_motion.find("discard"));
+  row(7, "AddMotionTargets alone: two channels, that z not read", has(plain_motion, "dcl_output o6.xy") && !has(plain_motion, "o6.xyzw") && !has(plain_motion, "o6.z") && !has(plain_motion, "v15.z"));
   const std::vector<uint8_t> no_position = Compile("float4 main(float4 a : A) : SV_Target { return a; }", "ps_4_0");
   const std::string no_position_text = Disassemble(dxbc::AddMotionTargets(no_position, MOTION_REGISTER, true));
   row(7, "AddMotionTargets, the surface without a position: the motion's depth as before, the rest 0",

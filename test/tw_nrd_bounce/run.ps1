@@ -28,6 +28,11 @@ $mutants = @(
   @('G', 'nrd\light_bounce_nrd_guides.hlsl', '(moved / LB.scale)', 'moved'),
   @('G', 'nrd\light_bounce_nrd_guides.hlsl', 'normalize(mul(texel.normal, (float3x3)inv_view))', 'texel.normal'),
   @('G', 'light_bounce_nrd.hpp', 'frame.motion[1], frame.motion[2],', 'frame.motion[2], frame.motion[1],'),
+  @('G', 'light_bounce_nrd.hpp', '.motion_depth = (frame.motion_depth ? 1u : 0u)', '.motion_depth = 0u'),  # the shader is not told of the third channel
+  @('G', 'nrd\light_bounce_nrd_guides.hlsl', 'before.w - now.w;', 'now.w - before.w;'),  # which way the camera's own change goes
+  @('G', 'nrd\light_bounce_nrd_guides.hlsl', 'further = own.z;', ''),
+  @('G2', 'nrd\light_bounce_nrd_guides.hlsl', 'g_motion_depth == 0u || ', ''),
+  @('H3', 'light_bounce_nrd.hpp', 'screen_motion, frame.motion_depth, settings', 'screen_motion, false, settings'),  # NRD takes the motion for flat
   @('G', 'light_bounce_nrd.hpp', '= frame.cameras->previous_view_projection;', '= frame.cameras->view_projection;'),
   @('H5', 'light_bounce_nrd.hpp', 'nullptr, frame.geometry};', 'frame.geometry, nullptr};'),  # the geometry one slot off
   @('H2', 'light_bounce_nrd.hpp', '(denoised ? denoised_ : traced_)', 'denoised_'),  # no cameras: last frame's light again
@@ -38,7 +43,7 @@ $mutants = @(
   @('H5', 'nrd\light_bounce_nrd_texels.hlsl', 'BouncePackedSurface(geometry.normal, MaterialId(stencil))', 'float4(BouncePackedNormal(geometry.normal), 0.f, MaterialId(stencil) / 3.f)'),  # the view's axes
   @('H5', 'nrd\light_bounce_nrd_texels.hlsl', 'id.xy * (uint)LB.scale', 'id.xy'),
   @('H5', 'nrd\light_bounce_nrd_texels.hlsl', 'MaterialId(stencil)', '0.f'),
-  @('H1', 'light_bounce_nrd.hpp', 'frame.units_per_metre, screen_motion, settings, error);', 'frame.units_per_metre, screen_motion, [&] { nrd::ReblurSettings off = settings; off.diffusePrepassBlurRadius = off.minBlurRadius = off.maxBlurRadius = 0.f; return off; }(), error);'),  # no passes over neighbours
+  @('H1', 'light_bounce_nrd.hpp', 'frame.units_per_metre, screen_motion, frame.motion_depth, settings, error);', 'frame.units_per_metre, screen_motion, frame.motion_depth, [&] { nrd::ReblurSettings off = settings; off.diffusePrepassBlurRadius = off.minBlurRadius = off.maxBlurRadius = 0.f; return off; }(), error);'),  # no passes over neighbours
   @('D3', 'light_bounce_nrd.hpp', '(frame.msaa ? resolve_msaa_ : resolve_)', 'resolve_')
 )
 

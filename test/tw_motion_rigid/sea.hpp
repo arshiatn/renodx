@@ -288,6 +288,7 @@ struct True {
   bool hit = false;
   Double2 motion = {};
   Double2 camera_motion = {};
+  double further = 0.0;  // how much further from the camera it was, m
 };
 
 // The true motions of the pixels `sampled` (their number in the target): `jittered` the rows drawn with.
@@ -373,6 +374,7 @@ static std::vector<True> Truth(const Drawn& now, const Drawn& then, const Matrix
       truth.hit = best >= -1e-6;
       truth.motion = {to[0] - from[0], to[1] - from[1]};
       truth.camera_motion = {stood[0] - from[0], stood[1] - from[1]};
+      truth.further = Clip(camera_before, before)[3] - Clip(camera_now, here)[3];
     }
     truths.push_back(truth);
   }
@@ -383,6 +385,7 @@ struct Written {
   std::vector<uint8_t> motion;
   std::vector<uint8_t> depth;
   std::vector<float> view_depth;  // where the target has it
+  std::vector<float> further;     // the motion's third channel, likewise
   [[nodiscard]] std::array<float, 2> Motion(size_t at) const {
     std::array<float, 2> value = {};
     std::memcpy(value.data(), &motion[at * 8], 8);
@@ -400,8 +403,22 @@ static Written ReadTarget() {
   const auto targets = om::Target(context.Get(), frame_number);
   const auto& objects = om::internal::state.objects;
   Require(targets.drawn_motion && targets.drawn_motion == objects.drawn_motion_srv && targets.drawn_depth == objects.drawn_depth_srv, "the frame's motion");
-  if (objects.drawn_depth_format != DXGI_FORMAT_R32G32_FLOAT) return {.motion = ReadTexture(objects.drawn_motion.Get(), 8), .depth = ReadTexture(objects.drawn_depth.Get(), 4)};
-  Written written = {.motion = ReadTexture(objects.drawn_motion.Get(), 8)};
+  Written written;
+  if (targets.depth_change) {
+    const auto texels = ReadTexture(objects.drawn_motion.Get(), 16);
+    written.motion.resize(texels.size() / 2);
+    written.further.resize(texels.size() / 16);
+    for (size_t at = 0; at < written.further.size(); ++at) {
+      std::memcpy(&written.motion[at * 8], &texels[at * 16], 8);
+      std::memcpy(&written.further[at], &texels[(at * 16) + 8], 4);
+    }
+  } else {
+    written.motion = ReadTexture(objects.drawn_motion.Get(), 8);
+  }
+  if (objects.drawn_depth_format != DXGI_FORMAT_R32G32_FLOAT) {
+    written.depth = ReadTexture(objects.drawn_depth.Get(), 4);
+    return written;
+  }
   const auto both = ReadTexture(objects.drawn_depth.Get(), 8);
   written.depth.resize(both.size() / 2);
   written.view_depth.resize(both.size() / 8);
@@ -422,7 +439,7 @@ struct Case {
   bool other_grid = false;  // the second frame's of 72 spokes, and a third's
   bool still = false;
   bool drawn_twice = false;
-  bool view_depth = false;  // as while rays are traced, and something that stands in the picture's corner
+  bool view_depth = false;  // and its change, as while rays are traced, and something that stands in the picture's corner
 };
 
 struct Verdict {
@@ -433,19 +450,22 @@ struct Verdict {
   size_t samples = 0;
   size_t right = 0;
   size_t as_the_camera = 0;
+  size_t further_off = 0;  // the change of the view depth, where the target has it
+  double further_worst = 0.0;
   double worst = 0.0;
   double camera_worst = 0.0;
   double own = 0.0;  // the median of the water's own motion beside the camera's
   [[nodiscard]] bool Known() const {
-    return pixels != 0 && marks == 0 && not_known == 0 && static_cast<double>(right) >= LEAST_RIGHT * static_cast<double>(samples);
+    return pixels != 0 && marks == 0 && not_known == 0 && static_cast<double>(right) >= LEAST_RIGHT * static_cast<double>(samples)
+           && static_cast<double>(further_off) <= (1.0 - LEAST_RIGHT) * static_cast<double>(samples);
   }
   [[nodiscard]] bool NotKnown() const {
     return pixels != 0 && marks == 0 && not_known == pixels && static_cast<double>(as_the_camera) >= LEAST_RIGHT * static_cast<double>(samples);
   }
   [[nodiscard]] std::string Text() const {
-    return std::format("{} sea pixels, {} marks left, {} not known; of {} looked at {:.3f} % within {} px of the truth (worst {:.4f}), {:.3f} % the camera's motion (worst {:.4f}); the water's own part {:.2f} px",
+    return std::format("{} sea pixels, {} marks left, {} not known; of {} looked at {:.3f} % within {} px of the truth (worst {:.4f}), {:.3f} % the camera's motion (worst {:.4f}); the water's own part {:.2f} px; the view depth's change off on {} (worst {:.4f} m)",
                        pixels, marks, not_known, samples, 100.0 * static_cast<double>(right) / static_cast<double>(samples), PIXEL_BAR, worst,
-                       100.0 * static_cast<double>(as_the_camera) / static_cast<double>(samples), camera_worst, own);
+                       100.0 * static_cast<double>(as_the_camera) / static_cast<double>(samples), camera_worst, own, further_off, further_worst);
   }
 };
 
@@ -473,6 +493,12 @@ static Verdict Judge(const Written& written, const Drawn& now, const Drawn& then
     verdict.as_the_camera += (off_camera <= PIXEL_BAR ? 1u : 0u);
     verdict.worst = std::max(verdict.worst, off);
     verdict.camera_worst = std::max(verdict.camera_worst, off_camera);
+    if (!written.further.empty()) {
+      constexpr double FURTHER_BAR = 0.01;  // m
+      const double further = std::fabs(written.further[truth.at] - truth.further);
+      verdict.further_off += (further <= FURTHER_BAR ? 0u : 1u);
+      verdict.further_worst = std::max(verdict.further_worst, further);
+    }
     own.push_back(std::hypot(truth.motion[0] - truth.camera_motion[0], truth.motion[1] - truth.camera_motion[1]));
   }
   if (!own.empty()) {
@@ -487,6 +513,7 @@ static std::vector<Verdict> RunCase(Host* host, const Row& row, const Case& of, 
   Start(host, row);
   om::internal::make_view.store(&SeaView);
   om::internal::drawn_depth_format.store(of.view_depth ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT);
+  om::SetDepthChange(om::DEPTH_CHANGE_RAYS, of.view_depth);
   Rig rig(*host);
   rig.Follow();
   camera_jitters = true;
@@ -573,6 +600,7 @@ static std::vector<Verdict> RunCase(Host* host, const Row& row, const Case& of, 
   cut_told = false;
   view_render = {WIDTH, HEIGHT};
   om::internal::drawn_depth_format.store(DXGI_FORMAT_R32_FLOAT);
+  om::SetDepthChange(om::DEPTH_CHANGE_RAYS, false);
   return verdicts;
 }
 
@@ -666,6 +694,11 @@ static void Test() {
   Host before = MakeHost(BEFORE, true, true);
   const Verdict today = RunCase(&before, BEFORE, slowest, &faults)[1];
   Check(!today.Known(), "CONTROL T-SEA last frame's clock alone (the form before) must fail at 0.05 m", today.Text());
+  // The water's own part of the change left out, the camera's kept.
+  Host flat = MakeHost(ROW, true, true, {{"    precise const float further = previous.w - current.w;", "    precise const float further = MotionClip(motion_previous, now).w - current.w;"}});
+  const Verdict without = RunCase(&flat, ROW, cases.back(), &faults)[1];
+  Check(!without.Known() && without.as_the_camera < without.samples && without.right >= LEAST_RIGHT * static_cast<double>(without.samples),
+        "CONTROL T-SEA the camera's own change of the view depth for the water's must fail by that alone", without.Text());
   Cost(&host);
 }
 

@@ -90,20 +90,20 @@ inline bool OnClearRenderTargetView(reshade::api::command_list*, reshade::api::r
   return false;
 }
 
-// dlaa_bridge::before_trace. True: the bridge's motion is this frame's, the objects' too. Written once a frame, at the first
-// request after its Note. False: the helper keeps its own camera's motion.
-inline bool Write(ID3D11DeviceContext* context) {
+// dlaa_bridge::before_trace. RT_SCENE_TRACE_MOTION: the bridge's motion is this frame's, the objects' too. Written once a frame, at
+// the first request after its Note. 0: the helper keeps its own camera's motion.
+inline uint32_t Write(ID3D11DeviceContext* context) {
   const std::unique_lock lock(state.mutex);
-  if (state.written_frame == state.frame) return true;
+  if (state.written_frame == state.frame) return twattila::dlaa_bridge::RT_SCENE_TRACE_MOTION;
   auto& bridge = twattila::dlaa_bridge::bridge;
   if (state.noted_frame != state.frame || !state.camera_joined || !bridge.motion.uav || state.render_size[0] > bridge.width
       || state.render_size[1] > bridge.height) {
-    return false;
+    return 0u;
   }
   ComPtr<ID3D11Resource> depth_resource;
   state.depth->GetResource(depth_resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> depth_texture;
-  if (FAILED(depth_resource.As(&depth_texture))) return false;
+  if (FAILED(depth_resource.As(&depth_texture))) return 0u;
   D3D11_TEXTURE2D_DESC depth_desc = {};
   depth_texture->GetDesc(&depth_desc);
   const auto of_the_scene = [&depth_desc](const ComPtr<ID3D11Texture2D>& texture) {
@@ -111,7 +111,7 @@ inline bool Write(ID3D11DeviceContext* context) {
     texture->GetDesc(&desc);
     return desc.Width == depth_desc.Width && desc.Height == depth_desc.Height && (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0;
   };
-  if (std::ranges::count_if(state.cleared, of_the_scene) != 1) return false;
+  if (std::ranges::count_if(state.cleared, of_the_scene) != 1) return 0u;
   ID3D11Texture2D* velocity = std::ranges::find_if(state.cleared, of_the_scene)->Get();
 
   ComPtr<ID3D11Device> device;
@@ -135,7 +135,7 @@ inline bool Write(ID3D11DeviceContext* context) {
         || FAILED(device->CreateComputeShader(state.prepare_code.data(), state.prepare_code.size(), nullptr,
                                               state.prepare.ReleaseAndGetAddressOf()))
         || FAILED(device->CreateBuffer(&constants_desc, nullptr, state.constants.ReleaseAndGetAddressOf()))) {
-      return false;
+      return 0u;
     }
     state.device = device;
   }
@@ -143,7 +143,7 @@ inline bool Write(ID3D11DeviceContext* context) {
   ComPtr<ID3D11DeviceContext1> context1;
   if (FAILED(device->CreateShaderResourceView(velocity, nullptr, velocity_view.GetAddressOf()))
       || FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) {
-    return false;
+    return 0u;
   }
   // The helper may still read the bridge's motion for its last frame-generation present.
   twattila::dlaa_bridge::BeforeSharedWrites(context);
@@ -167,7 +167,7 @@ inline bool Write(ID3D11DeviceContext* context) {
   if (talesofarise::frame_trace::Tracing()) {
     talesofarise::frame_trace::Note("bridge motion written before the trace");
   }
-  return true;
+  return twattila::dlaa_bridge::RT_SCENE_TRACE_MOTION;
 }
 
 }  // namespace internal

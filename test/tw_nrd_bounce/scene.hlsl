@@ -13,6 +13,7 @@ cbuffer Scene : register(b0) {
   float4 now_rows[3];   // clip x, y, w of a world place, without the jitter
   float4 last_rows[3];  // last frame's
   uint flat_wall;       // 1: a wall 10 m before the camera alone, facing it
+  uint own_further;     // 1: the second band also went DRAWN_FURTHER toward the camera; 0: it stood
 }
 
 // Three bands so wide from the left have a motion of their own over the depth they were drawn at (object_motion.hpp Targets): the first drawn
@@ -20,6 +21,10 @@ cbuffer Scene : register(b0) {
 static const int OWN_COLUMNS = 64;
 static const float2 OWN_MOTION = float2(3.f, -2.f);
 static const float2 DRAWN_MOTION = float2(-5.f, 4.f);
+static const float DRAWN_FURTHER = 0.75f;  // metres further from the camera it was (own_further)
+
+// How much further from the camera a place of the world was last frame.
+float FurtherBefore(float3 place) { return dot(float4(place, 1.f), last_rows[2]) - dot(float4(place, 1.f), now_rows[2]); }
 
 struct Surface {
   float3 place;
@@ -77,7 +82,7 @@ struct Drawn {
   float depth : SV_Target2;     // channel 4
   uint2 stencil : SV_Target3;   // R8G8_UINT, material_id.hpp Stencil's
   uint2 motion : SV_Target4;    // object_motion.hpp Targets redrawn
-  float2 drawn_motion : SV_Target5;  // its drawn_motion, R32G32_FLOAT
+  float4 drawn_motion : SV_Target5;  // its drawn_motion, R32G32B32A32_FLOAT
   float drawn_depth : SV_Target6;    // its drawn_depth, R32_FLOAT
 };
 
@@ -91,7 +96,7 @@ Drawn draw(float4 position : SV_Position) {
   drawn.stencil = uint2(0u, 0x10u * ((uint(pixel.x) / 16u) % 3u));
   const int band = surface.sky ? 3 : int(uint(pixel.x) / uint(OWN_COLUMNS));
   drawn.motion = (band == 0) ? MotionTexel(OWN_MOTION, drawn.depth) : 0u;
-  drawn.drawn_motion = (band == 1 || band == 2) ? DRAWN_MOTION : 0.f;
+  drawn.drawn_motion = (band == 1 || band == 2) ? float4(DRAWN_MOTION, own_further ? DRAWN_FURTHER : FurtherBefore(surface.place), 0.f) : 0.f;
   drawn.drawn_depth = (band == 1) ? drawn.depth : ((band == 2) ? -drawn.depth : 0.f);
   return drawn;
 }
@@ -100,12 +105,15 @@ Texture2D<float> t_view_z : register(t0);
 Texture2D<float4> t_normal_roughness : register(t1);
 Texture2D<float4> t_motion : register(t2);
 RWTexture2D<float4> judged : register(u0);
+RWTexture2D<float4> judged_further : register(u1);
 
 // What light_bounce_nrd_guides wrote against this picture's own surface at the texel's top-left pixel: x the view depth's error (its
-// share), y the normal's (1 - cosine), z the material id's, w the motion's in texels. Negative x: the sky, rightly told.
+// share), y the normal's (1 - cosine), z the material id's, w the motion's in texels. Negative x: the sky, rightly told. And of the
+// motion's z, the view depth's change: x its error in metres, y its size.
 [numthreads(8, 8, 1)]
 void judge(uint3 id : SV_DispatchThreadID) {
   const int2 pixel = int2(id.xy) * (int)LB.scale;
+  judged_further[id.xy] = 0.f;
   if (any(pixel >= int2(BounceViewportSize()))) return;
   const Surface surface = SurfaceAt(pixel);
   if (surface.sky) {
@@ -116,7 +124,13 @@ void judge(uint3 id : SV_DispatchThreadID) {
   const float3 now = float3(dot(place, now_rows[0]), dot(place, now_rows[1]), dot(place, now_rows[2]));
   const float3 last = float3(dot(place, last_rows[0]), dot(place, last_rows[1]), dot(place, last_rows[2]));
   float2 moved = (last.xy / last.z - now.xy / now.z) * float2(0.5f, -0.5f) * BounceViewportSize();
-  if (pixel.x < 2 * OWN_COLUMNS) moved = (pixel.x < OWN_COLUMNS) ? OWN_MOTION : DRAWN_MOTION;
+  // The first band's is drawn again, a form without the third channel: 0 (no host has both).
+  float further = FurtherBefore(surface.place);
+  if (pixel.x < 2 * OWN_COLUMNS) {
+    moved = (pixel.x < OWN_COLUMNS) ? OWN_MOTION : DRAWN_MOTION;
+    further = (pixel.x < OWN_COLUMNS) ? 0.f : (own_further ? DRAWN_FURTHER : further);
+  }
+  judged_further[id.xy] = float4(abs(t_motion[id.xy].z - further), abs(t_motion[id.xy].z), 0.f, 0.f);
   float material;
   const float3 normal = NRD_FrontEnd_UnpackNormalAndRoughness(t_normal_roughness[id.xy], material).xyz;
   const uint mark = (uint(pixel.x) / 16u) % 3u;

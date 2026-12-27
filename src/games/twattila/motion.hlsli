@@ -103,8 +103,15 @@ bool MotionDepthMatches(float motion_depth, float depth)
 // What moves on its own at `pixel` (object_motion.hpp's targets; unbound: none) where its depth is the final `depth`: its
 // motion in render pixels to where it was (x right, y down), from the game's own draw (`drawn_motion`; `drawn_depth` 0: not
 // written) or from drawing it again (`redrawn`: MotionTexel). MOTION_NONE: the camera's is the pixel's.
-uint ObjectMotionAt(Texture2D<uint2> redrawn, Texture2D<float2> drawn_motion, Texture2D<float> drawn_depth, int2 pixel,
-                    float depth, out float2 motion)
+// MOTION_WITH_DEPTH: z too, how much further from the camera it was (the drawn motion's third channel: motion_past.hlsli's hosts,
+// where nothing is drawn again).
+#ifdef MOTION_WITH_DEPTH
+#define MOTION_DRAWN float3
+#else
+#define MOTION_DRAWN float2
+#endif
+uint ObjectMotionAt(Texture2D<uint2> redrawn, Texture2D<MOTION_DRAWN> drawn_motion, Texture2D<float> drawn_depth, int2 pixel,
+                    float depth, out MOTION_DRAWN motion)
 {
   motion = 0.f;
   uint word = MOTION_NONE;
@@ -114,7 +121,7 @@ uint ObjectMotionAt(Texture2D<uint2> redrawn, Texture2D<float2> drawn_motion, Te
     motion = drawn_motion.Load(int3(pixel, 0));
     word = MotionWord(written_depth);
   } else if (MotionTexelWritten(texel) && MotionDepthMatches(MotionTexelDepth(texel), depth)) {
-    motion = MotionTexelMotion(texel);
+    motion.xy = MotionTexelMotion(texel);
     word = MotionWord(MotionTexelDepth(texel));
   }
   return word;

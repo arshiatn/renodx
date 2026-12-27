@@ -165,6 +165,10 @@ inline const LastGuides& LastGuidesAsked() {
   return asked;
 }
 
+// aa_dlaa_prepare_depth.cs_5_0.hlsl, a host's whose moving draws write how much further from the camera they were
+// (object_motion.hpp KnowsPast), set as that one; empty: the shared motion has x and y alone.
+static std::span<const uint8_t> depth_change_shader = {};
+
 // Settings::shine_marks, aa_rr_guides' g_shine_marks: which surfaces get NO_SHINE_MARK (material_id.hlsli).
 constexpr uint32_t SHINE_MARKS_NONE = 0;
 constexpr uint32_t SHINE_MARKS_NVIDIA = 1;  // no F0
@@ -449,6 +453,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> taa_resolve;
   ComPtr<ID3D11ComputeShader> taa_sharpen;
   ComPtr<ID3D11ComputeShader> dlaa_prepare;
+  ComPtr<ID3D11ComputeShader> dlaa_prepare_depth;  // depth_change_shader
   ComPtr<ID3D11ComputeShader> dlaa_finish;
   ComPtr<ID3D11ComputeShader> rr_guides;  // Ray Reconstruction's guides, written in `guides_frame`
   ComPtr<ID3D11ComputeShader> rr_late_guides;  // late_guides_shader
@@ -511,6 +516,7 @@ struct DeviceObjects {
       std::array<const ID3D11ShaderResourceView*, 3> object_motion = {};  // compared only
     } inputs;
     bool written = false;  // by the last request; false: the write before it still stood
+    bool depth_change = false;  // it has the view depth's change in its z (dlaa_bridge.h RT_SCENE_MOTION_DEPTH)
   } trace_motion;
   bool motion_joined = false;  // WriteMotion's last: made against last frame's camera (else every motion is 0)
   ComPtr<ID3D11Buffer> taa_constants;
@@ -1648,6 +1654,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
                     && (late_guides_shader.empty() || compute(late_guides_shader, &objects.rr_late_guides))
                     && (fsr_masks_shader.empty() || compute(fsr_masks_shader, &objects.fsr_masks))
                     && (surface_guides_shader.empty() || compute(surface_guides_shader, &objects.rr_surface_guides))
+                    && (depth_change_shader.empty() || compute(depth_change_shader, &objects.dlaa_prepare_depth))
                     && sampler(D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, &objects.linear_clamp)
                     && sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, &objects.point_clamp)
                     && lookup(AREATEX_WIDTH, AREATEX_HEIGHT, DXGI_FORMAT_R8G8_UNORM, areaTexBytes, AREATEX_PITCH,
@@ -2142,6 +2149,7 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
       {.input_size = ((settings.render_size_inputs && BeforeToneMap(settings)) ? runtime.input_size : std::array<UINT, 2>{}),
        .ask_only = ask_only,
        .motion_format = formats.upscaler,
+       .motion_depth = object_motion::KnowsPast() && !depth_change_shader.empty(),
        .depth_format = formats.depth,
        .color_format = (runtime.narrow_scene_frames == UPLOAD_FRAMES ? DXGI_FORMAT_R11G11B10_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT),
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
@@ -2473,7 +2481,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       UploadSettings(native, input_settings);
     }
     dlaa_bridge::BeforeSharedWrites(native);
-    bind(objects.dlaa_prepare.Get(),
+    bind((dlaa_bridge::bridge.options.motion_depth ? objects.dlaa_prepare_depth : objects.dlaa_prepare).Get(),
          {frame_view, depth_view, object_motion_views.redrawn.Get(), object_motion_views.drawn_motion.Get(),
           object_motion_views.drawn_depth.Get()},
          {dlaa_bridge::bridge.color.uav.Get(), dlaa_bridge::bridge.depth.uav.Get(), dlaa_bridge::bridge.motion.uav.Get(),
@@ -2702,6 +2710,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
 inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3D11UnorderedAccessView* motion,
                         DeviceObjects::TraceMotion* trace = nullptr) {
   auto& objects = runtime.objects;
+  const bool with_depth = trace != nullptr && dlaa_bridge::bridge.options.motion_depth;
   const bool sun_drawn = runtime.camera_frame == runtime.frame;
   const auto upload = std::ranges::find(runtime.uploads, runtime.main_camera, &Upload::buffer);
   if (!Upscales(runtime.settings.method) || !objects.dlaa_prepare || !objects.settings || motion == nullptr || depth == nullptr
@@ -2757,7 +2766,7 @@ inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3
   const std::array<ID3D11UnorderedAccessView*, 4> uavs = {nullptr, nullptr, motion, nullptr};
   const std::array<ID3D11Buffer*, 2> constants = {objects.settings.Get(), objects.taa_constants.Get()};
   // The views off first (D3D11 drops a binding whose resource is still bound the other way), as Apply's.
-  native->CSSetShader(objects.dlaa_prepare.Get(), nullptr, 0);
+  native->CSSetShader((with_depth ? objects.dlaa_prepare_depth : objects.dlaa_prepare).Get(), nullptr, 0);
   native->CSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
   native->CSSetUnorderedAccessViews(0, static_cast<UINT>(uavs.size()), uavs.data(), KEEP_COUNTS.data());
   native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
@@ -2781,6 +2790,8 @@ inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3
   objects.motion_joined = joined;
   if (trace != nullptr) {
     trace->inputs = inputs;
+    // Not while what moves has targets of two channels yet, and where nothing moved the camera's is every pixel's.
+    trace->depth_change = with_depth && (object_motion_views.depth_change || !object_motion_views.drawn_motion);
   }
   return true;
 }
@@ -2798,8 +2809,9 @@ inline bool WriteMotionOf(ID3D11DeviceContext* native, ID3D11ShaderResourceView*
   return depth && depth_desc.Format == scene_desc.Format && WriteMotion(native, depth.Get(), motion);
 }
 
-// True (dlaa_bridge::RT_SCENE_TRACE_MOTION, R-1022): the bridge's motion is this frame's against last frame's camera. Not
-// where it could not be written, on a frame without a last one (its motion is 0: the frame after one without DLSS and TAA),
+// dlaa_bridge::RT_SCENE_TRACE_MOTION (R-1022): the bridge's motion is this frame's against last frame's camera, and
+// RT_SCENE_MOTION_DEPTH where its z holds the view depth's change (of the water by the reflections' request, whose rays leave from it:
+// it was drawn into the depth, so that request writes again); else 0. Not where it could not be written, on a frame without a last one (its motion is 0: the frame after one without DLSS and TAA),
 // on a camera cut or before this frame's camera was seen (a cut not told yet), nor for a host whose objects' motion is not
 // found every frame (object_motion::Shaders::past_compute_shader): the helper's denoisers then keep their own camera's
 // motion, and nothing is written, for nobody would read it. Written at the frame's first request (a trace at the game's AO pass, before the sun light draws), and again at each
@@ -2807,12 +2819,12 @@ inline bool WriteMotionOf(ID3D11DeviceContext* native, ID3D11ShaderResourceView*
 // last one by then: it reads the motion in the one command list between its wait for a request's value and its signal of the next (rt_d3d12.hpp Trace, Paths, Di),
 // which the game's GPU was told to wait for right after that request (dlaa_bridge.hpp Request), or is told here
 // (BeforeSharedWrites, where that request had no result).
-inline bool WriteTraceMotion(ID3D11DeviceContext* native) {
+inline uint32_t WriteTraceMotion(ID3D11DeviceContext* native) {
   const std::unique_lock lock(runtime.mutex);
   auto& bridge = dlaa_bridge::bridge;
   auto& objects = runtime.objects;
   const bool late = std::exchange(runtime.late_motion, false);
-  if (!bridge.motion.uav || !object_motion::KnowsPast()) return false;
+  if (!bridge.motion.uav || !object_motion::KnowsPast()) return 0;
   const bool early = !runtime.scene_depth;
   // Before the frame's first sun light draw its depth is the kept channel 4, the same depth-stencil buffer, once the game
   // copied it this frame for its AO pass (TraceGuides' from_copy).
@@ -2829,7 +2841,7 @@ inline bool WriteTraceMotion(ID3D11DeviceContext* native) {
   // The helper's last frame-generation present may still copy the bridge's motion (a no-op before a trace request, which
   // waited for it already).
   dlaa_bridge::BeforeSharedWrites(native);
-  if (!WriteMotion(native, depth.Get(), bridge.motion.uav.Get(), &objects.trace_motion)) return false;
+  if (!WriteMotion(native, depth.Get(), bridge.motion.uav.Get(), &objects.trace_motion)) return 0;
   if (objects.trace_motion.written) {
     objects.trace_motion_frame = runtime.frame;
     undrawn_depth.store((object_motion::internal::draws_watched.load(std::memory_order_relaxed) ? depth.Get() : nullptr), std::memory_order_relaxed);
@@ -2841,7 +2853,8 @@ inline bool WriteTraceMotion(ID3D11DeviceContext* native) {
       frame_trace::Mark(late ? "bridge motion written with the late surfaces" : (early ? "bridge motion written before the sun light draws" : "bridge motion written after the first sun light draw"));
     }
   }
-  return objects.motion_joined && runtime.camera_frame == runtime.frame && !camera_cut::frame_cut.load(std::memory_order_relaxed);
+  if (!objects.motion_joined || runtime.camera_frame != runtime.frame || camera_cut::frame_cut.load(std::memory_order_relaxed)) return 0;
+  return dlaa_bridge::RT_SCENE_TRACE_MOTION | (objects.trace_motion.depth_change ? dlaa_bridge::RT_SCENE_MOTION_DEPTH : 0u);
 }
 
 // Object motion's view of a draw with `camera`: DLAA or TAA ran last frame, `camera` holds the main view's camera uploaded
@@ -3697,6 +3710,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   object_motion::SetActive(object_motion_on);
   // The in-draw targets' format from the next moving draw on (a change makes them again).
   object_motion::internal::drawn_motion_format.store(internal::MotionFormatsFor(settings).drawn, std::memory_order_relaxed);
+  object_motion::SetDepthChange(object_motion::DEPTH_CHANGE_RAYS, settings.ray_tracing && !depth_change_shader.empty());
   object_motion::internal::drawn_depth_format.store((settings.ray_tracing && object_motion::KnowsPast() ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT),
                                                     std::memory_order_relaxed);
   object_motion::SetSurfaceTargets(object_motion_on && Upscales(settings.method) && settings.ray_reconstruction

@@ -22,6 +22,8 @@ $mutants = @(
   @('2', 'D2', 'if (!dispatch.constantBufferDataMatchesPreviousDispatch && dispatch.constantBufferDataSize != 0) {', 'if (run_.frames == 0) {'),  # constants never updated
   @('2', 'W', 'NrdCamera(cameras.previous_view_projection, {}, ', 'NrdCamera(cameras.view_projection, {}, '),  # last frame's camera is this frame's
   @('2', 'W', '-0.5f * jitter[1]', '0.5f * jitter[1]'),
+  @('2', 'W', '               .motion_depth = motion_depth,', ''),  # NRD is not told that the motion holds the depth's change
+  @('m', 'M', '               .motion_depth = motion_depth,', ''),
   @('3', 'D3', 'const PredicateOff predicate_off(context);', ''),
   @('3', 'D3', 'const ComputeBindings<VIEWS, 1, WRITES, SAMPLERS> game_bindings(context);', 'const ComputeBindings<VIEWS, 1, WRITES> game_bindings(context);'),  # one sampler put back
   @('6', 'D6', 'settings.maxStabilizedFrameNum = 0;', ''),
@@ -104,7 +106,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'tw_nrd11: the report failed' }
     return
   }
-  & .\tests.exe $testBuild 1234678 $(if ($Small) { 'small' } else { 'whole' })
+  & .\tests.exe $testBuild 1234678m $(if ($Small) { 'small' } else { 'whole' })
   $code = $LASTEXITCODE
   $missed = 0
   if (-not $NoMutants) {

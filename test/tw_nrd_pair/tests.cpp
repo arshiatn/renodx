@@ -8,6 +8,12 @@
 //   within a step of the texture plus 4 half steps of the brightest channel (tw_nrd_front's bar). On: over the wall 64 pixels in
 //   from every side, the mean within 5 % of the light without its noise, the root mean square off it at most 0.35 of the packed
 //   one's (8 frames put together alone leave 0.35: one frame's light can not pass).
+// - motion_kept, history_cleared: the caller's motion, no texel of it 0, through NRD's first use, a frame that goes on and a restart:
+//   every texel as it came. The restart still clears the rest: the matte output, filled with 7 before it, is 0 over the rect's sky,
+//   which REBLUR never writes.
+// - restart_whole: a restart has no history for the motion to find, so with the caller's motion and with none it is one picture: over the wall
+//   64 pixels in, the root mean square between the two matte outputs at most 0.2 % of the mean. That output lent to a pass before the last
+//   (Reblur_DiffuseSpecular.hpp DIFF_TEMP1) holds light without the last pass too, only not that light.
 // - refused_first: Run refuses before it ever went through: nothing of a last Run (its rect) may be asked.
 // - refused_both, refused_torches, refused_paths: Run refuses (a view that is not rigid) and FinishPair is called as if nothing
 //   had happened (`ran` false, `denoised` on), with another heap and root signature on the list, as the helper's: the packed
@@ -375,12 +381,66 @@ int main(int argc, char** argv) {
     Finish first;
     CHECK(prepared("refused_first", PAIR_TORCHES | PAIR_PATHS, 4.f, &first) && new_light() && execute());
     other_on_list();
-    const bool ran = denoiser.Run(list.Get(), 1, not_rigid, {}, {}, 0, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr);
+    const bool ran = denoiser.Run(list.Get(), 1, not_rigid, {}, {}, 0, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, false);
     CHECK(!ran);
     finished(first, 1, ran, true);
     if (!execute()) return 1;
     CHECK(read(&first));
     judge_packed(first);
+  }
+
+  {
+    std::vector<std::array<uint16_t, 2>> motion(PIXELS);
+    for (size_t index = 0; index < PIXELS; ++index) {
+      motion[index] = {XMConvertFloatToHalf(0.25f * static_cast<float>(1 + (index % 61))), XMConvertFloatToHalf(-0.25f * static_cast<float>(1 + (index % 37)))};
+    }
+    std::vector<std::array<uint16_t, 2>> now = motion;
+    const ComPtr<ID3D12Resource> motion_texture = texture(DXGI_FORMAT_R16G16_FLOAT, now.data(), 4, SHOWN);
+    CHECK(motion_texture && execute());
+    constexpr nrd::ResourceType MATTE_OUT = nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST;
+    std::vector<Half4> matte(PIXELS);
+    constexpr std::array<const char*, 3> TIMES = {"NRD's first use", "a frame that goes on", "a restart"};
+    for (uint32_t time = 0; time < TIMES.size(); ++time) {
+      const bool restart = time == 2;
+      if (restart) {
+        const uint16_t seven = XMConvertFloatToHalf(7.f);
+        std::ranges::fill(matte, Half4{seven, seven, seven, seven});
+        CHECK(copy(denoiser.Added(MATTE_OUT), matte.data(), 8, true, denoiser.StateOf(MATTE_OUT)));
+      }
+      CHECK(denoiser.Run(list.Get(), 0, camera, {}, {}, 100 + time, restart, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, motion_texture.Get(), false));
+      CHECK(copy(motion_texture.Get(), now.data(), 4, false, SHOWN));
+      size_t wrong = 0;
+      for (size_t index = 0; index < PIXELS; ++index) wrong += (now[index] == motion[index]) ? 0 : 1;
+      std::printf("%s motion_kept: %s: %zu texels of the caller's motion not as they came\n", (wrong == 0) ? "ok  " : "FAIL", TIMES[time], wrong);
+      failures += (wrong == 0) ? 0 : 1;
+      if (wrong != 0) CHECK(copy(motion_texture.Get(), motion.data(), 4, true, SHOWN) && execute());
+    }
+    CHECK(copy(denoiser.Added(MATTE_OUT), matte.data(), 8, false, denoiser.StateOf(MATTE_OUT)));
+    size_t left = 0;
+    for (size_t index = 0; index < PIXELS; ++index) {
+      const bool sky = index % WIDTH >= SKY_FROM && index % WIDTH < RECT_WIDTH && index / WIDTH < RECT_HEIGHT;
+      left += (sky && matte[index] != Half4{}) ? 1 : 0;
+    }
+    std::vector<Half4> without(PIXELS);
+    CHECK(denoiser.Run(list.Get(), 0, camera, {}, {}, 102, true, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, false));
+    CHECK(copy(denoiser.Added(MATTE_OUT), without.data(), 8, false, denoiser.StateOf(MATTE_OUT)));
+    double mean = 0.0;
+    double square = 0.0;
+    for (uint32_t y = 64; y < RECT_HEIGHT - 64; ++y) {
+      for (uint32_t x = 64; x < SKY_FROM - 64; ++x) {
+        const size_t index = (size_t{y} * WIDTH) + x;
+        const double light = XMConvertHalfToFloat(without[index][0]);
+        const double off = XMConvertHalfToFloat(matte[index][0]) - light;
+        const double count = double{RECT_HEIGHT - 128} * (SKY_FROM - 128);
+        mean += light / count;
+        square += off * off / count;
+      }
+    }
+    const bool whole = mean > 0.0 && std::sqrt(square) <= 0.002 * mean;
+    std::printf("%s restart_whole: with the caller's motion %.6f off, the light's mean %.6f\n", whole ? "ok  " : "FAIL", std::sqrt(square), mean);
+    failures += whole ? 0 : 1;
+    std::printf("%s history_cleared: %zu texels of the sky still hold what stood in the output before the restart\n", (left == 0) ? "ok  " : "FAIL", left);
+    failures += (left == 0) ? 0 : 1;
   }
 
   // Run goes through.
@@ -389,7 +449,7 @@ int main(int argc, char** argv) {
   CHECK(prepared("run_packed", PAIR_TORCHES | PAIR_PATHS, 2.f, &run_packed) && prepared("run_denoised", PAIR_TORCHES | PAIR_PATHS, 2.f, &run_denoised) && execute());
   for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
     CHECK(new_light());
-    CHECK(denoiser.Run(list.Get(), 0, camera, {}, {}, frame, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr));
+    CHECK(denoiser.Run(list.Get(), 0, camera, {}, {}, frame, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, false));
     if (frame == FRAMES) {
       finished(run_packed, 0, true, false);
       finished(run_denoised, 0, true, true);
@@ -437,7 +497,7 @@ int main(int argc, char** argv) {
   for (const UINT slot : {1u, 2u, 0u}) {
     for (uint32_t time = 0; time < ((slot == 0) ? 100u : 1u); ++time) {
       other_on_list();
-      const bool ran = denoiser.Run(list.Get(), slot, not_rigid, {}, {}, FRAMES + 1, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr);
+      const bool ran = denoiser.Run(list.Get(), slot, not_rigid, {}, {}, FRAMES + 1, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, false);
       CHECK(!ran);
       finished(refused[slot], slot, ran, true);
     }

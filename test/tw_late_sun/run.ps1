@@ -26,14 +26,18 @@ if (-not $RunOnly) {
 if ($BuildOnly) { return }
 . (Join-Path $PSScriptRoot '..\tw_ask_for_card.ps1')
 if ($Rows.Count -eq 0) {
-  # The last eight are planted faults: the wiring's, a water that blocks the bed's sun, a late surface with the bed's depths, one with the
-  # bed's motion, two whose frames have other numbers than the truth's, a pause too short for its memory to go, and one that loses its history.
+  # The last nine and those with fault= before them are planted faults: the wiring's, a water that blocks the bed's sun, a late surface with the bed's depths, one with the
+  # bed's motion, one whose change of the view depth is wrong, two whose frames have other numbers than the truth's, a pause too short for its memory to go, and one that loses its history.
   $Rows = @('case=hard route=rr', 'case=hard route=rr view=2560', 'case=hard route=rr view=2560 inputs=start', 'case=hard route=rr view=2560 inputs=exchange', 'case=hard route=rr far=1', 'case=hard route=builtin', 'case=hard route=nrd',
     'case=soft route=rr', 'case=soft route=builtin', 'case=soft route=nrd', 'case=soft route=builtin bed=1', 'case=soft route=nrd bed=1',
-    'case=soft route=nrd bed=1 move=1', 'case=soft route=nrd bed=1 colour=1', 'case=soft route=nrd start=apart', 'case=soft route=nrd idle=1',
+    'case=soft route=nrd bed=1 move=1', 'case=soft route=nrd bed=1 move=1 depth=1', 'case=soft route=nrd bed=1 move=1 depth=untold', 'case=soft route=nrd bed=1 colour=1', 'case=soft route=nrd start=apart', 'case=soft route=nrd idle=1',
     # The places' textures in turn: the copies' pictures written, once more, in turn, and the two planted faults of the turn.
     'case=turns places=1 write=1', 'case=turns places=1', 'case=turns places=3', 'case=turns places=3 fault=own_ground', 'case=turns places=3 fault=own_water',
-    'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion',
+    # The same under NVIDIA's denoiser, the motion with and without the change of the view depth.
+    'case=turns places=1 nrd=1 write=1', 'case=turns places=1 nrd=1', 'case=turns places=1 nrd=1 depth=untold', 'case=turns places=1 nrd=1 depth=1', 'case=turns places=1 nrd=1 depth=1 fault=depth',
+    # The same for the unified path tracing's denoiser.
+    'case=turns places=1 nrd=1 pair=1 write=1', 'case=turns places=1 nrd=1 pair=1', 'case=turns places=1 nrd=1 pair=1 depth=untold', 'case=turns places=1 nrd=1 pair=1 depth=1', 'case=turns places=1 nrd=1 pair=1 depth=1 fault=depth',
+    'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion', 'case=soft route=nrd bed=1 move=1 depth=1 fault=depth',
     'case=soft route=nrd bed=1 fault=turn', 'case=soft route=builtin bed=1 fault=turn', 'case=soft route=nrd idle=1 fault=idle', 'case=soft route=nrd start=apart fault=lost')
 }
 # Each planted fault's own check (tests.cpp).
@@ -45,6 +49,8 @@ $caught = @{
   blocks = "FAIL: the bed's sun comes through the late surface"
   bed = $soft
   motion = $soft
+  depth = $soft
+  depth_turns = 'FAIL: a z 3 m off, told by every picture'
   turn = $soft
   lost = $soft
   idle = "FAIL: the late light's memory goes 600 frames after its last request and comes back with the next"
@@ -53,12 +59,12 @@ $failed = @()
 $bytes = @{}  # inputs=start's and inputs=exchange's
 foreach ($row in $Rows) {
   $lines = @()
-  # A ticket a row, from its scene, reckoned before, to its last picture.
-  try { Invoke-AskingForCard $exe ($row -split ' ') -Note 'tw_late_sun' -Minutes 8 -VramGb $NeedVramGb -RamGb $NeedRamGb -NoLock:$NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
+  # A ticket a row, from its scene, reckoned before, to its last picture. pair=1 waits for ReSTIR PT's pipelines, minutes on a cold driver.
+  try { Invoke-AskingForCard $exe ($row -split ' ') -Note 'tw_late_sun' -Minutes $(if ($row -like '*pair=1*') { 10 } else { 8 }) -VramGb $NeedVramGb -RamGb $NeedRamGb -NoLock:$NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
   if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
   if ($row -match 'fault=(\w*)') {
     # A fault's run must fail by its own check: no ticket, no helper, a set-up's check or the time limit shows nothing.
-    $line = $caught[$Matches[1]]
+    $line = $caught[$(if ($row -like 'case=turns*fault=depth*') { 'depth_turns' } else { $Matches[1] })]
     if ($LASTEXITCODE -eq 0 -or -not $line -or -not @($lines | Where-Object { "$_".StartsWith($line) }).Count) { $failed += "$row (NOT PROVEN: '$line' missing)" }
   } elseif ($LASTEXITCODE -ne 0) {
     $failed += $row

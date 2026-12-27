@@ -8517,6 +8517,7 @@ class RtScene12 {
                       .view = {.view_projection = EyeRows(shared.rt_view_projection),
                                .drawn_jitter = DrawnJitterOf(shared),
                                .motion = NrdMotion(shared),
+                               .motion_depth = MotionHasDepth(shared),
                                .guides = guide_normals_ && version >= 8 && shared.rt_guides != 0,
                                .units_per_metre = UnitsPerMetre(shared, version)},
                       .flags = ((pair_.waiting_frame == frame) ? PAIR_TORCHES : 0u)};
@@ -8962,11 +8963,9 @@ class RtScene12 {
             releases_.push_back({.value = own_value_ + 1, .resource = std::move(nrd_bounce_motion_)});
           }
         }
-        // Made at positions_ / the scale rounded up: never smaller than the grid. In the motion's precision: R16G16_FLOAT,
-        // else R32G32_FLOAT (a shared R32G32B32A32_FLOAT holds xy alone: motion_xy.hpp).
+        // Made at positions_ / the scale rounded up: never smaller than the grid. In the motion's own format.
         if (render_motion != nullptr && !nrd_bounce_motion_ && !nrd_bounce_motion_failed_
-            && !Texture((render_motion->GetDesc().Format == DXGI_FORMAT_R16G16_FLOAT ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R32G32_FLOAT),
-                        std::addressof(nrd_bounce_motion_), D3D12_RESOURCE_STATE_COMMON, std::max(shared.rt_bounce_scale, 1u))) {
+            && !Texture(render_motion->GetDesc().Format, std::addressof(nrd_bounce_motion_), D3D12_RESOURCE_STATE_COMMON, std::max(shared.rt_bounce_scale, 1u))) {
           nrd_bounce_motion_failed_ = true;
           slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (Light Bounce): no memory for its motion texture: camera motion only",
                                       slow_report_.empty() ? "" : "\n");
@@ -11727,7 +11726,7 @@ class RtScene12 {
         CopyNrdInput(list, (reflections ? "reflect" : "bounce"), nrd_signal->hashed_input, nrd_width, nrd_height, frame);
 #endif
         nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, restart,
-                                                  nrd_width, nrd_height, units_per_metre, &reblur, nrd_motion);
+                                                  nrd_width, nrd_height, units_per_metre, &reblur, nrd_motion, MotionHasDepth(shared));
         if (grid_motion) {
           const auto read = Transition(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           list->ResourceBarrier(1, &read);
@@ -11784,7 +11783,7 @@ class RtScene12 {
             NrdOcclusionSettings(nrd_occlusion->denoiser->Fps(nrd_clock_), nrd_occlusion->denoiser->FramesSinceReset(frame, restart), units_per_metre, false);
         reblur.hitDistanceParameters = {.A = reflection_range, .B = 0.f, .C = 1.f};
         const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, restart,
-                                                      nrd_width, nrd_height, units_per_metre, &reblur, nrd_motion);
+                                                      nrd_width, nrd_height, units_per_metre, &reblur, nrd_motion, MotionHasDepth(shared));
         if (ran) {
           nrd_occlusion->denoiser->Finish(list, nrd::ResourceType::OUT_SPEC_HITDIST, nullptr, POSITIONS_VIEW, specular_.Get(), DXGI_FORMAT_R16_FLOAT);
         }
@@ -12142,6 +12141,9 @@ class RtScene12 {
           std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> held = decided.textures;
           held.emplace_back(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           held.emplace_back(di_light_[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          // The motion as the add-on wrote it for this request, which may be anew since the trace's (RT_SCENE_TRACE_MOTION is each request's).
+          decided.view.motion = NrdMotion(shared);
+          decided.view.motion_depth = MotionHasDepth(shared);
           // Copies alone may follow: the list has NRD's heap and root signature after it.
           RunPair(list, {.frame = decided.frame, .size = decided.size, .slot = slot_index, .scene = decided.scene, .settings = decided.settings,
                          .view = decided.view, .flags = PAIR_TORCHES}, held);
@@ -12378,7 +12380,7 @@ class RtScene12 {
         signal.denoiser->keeps_history = traced.history;
         const nrd::SigmaSettings sigma = NrdShadowSettings(signal.denoiser->Fps(nrd_clock_), {traced.sun_toward[0], traced.sun_toward[1], traced.sun_toward[2]}, traced.history);
         denoised = !SigmaFault(L"run_refused") && !SigmaFault(L"no_hard_sun") && signal.denoiser->Run(list, static_cast<UINT>(traced.slot + (traced.one_sigma ? SLOTS * (1 + layer) : 0)), traced.constants.view_projection, eye_, traced.drawn_jitter, traced.frame,
-                                        traced.frame == denoisers_reset_frame_, traced.size[0], traced.size[1], traced.units_per_metre, &sigma, motion);
+                                        traced.frame == denoisers_reset_frame_, traced.size[0], traced.size[1], traced.units_per_metre, &sigma, motion, MotionHasDepth(shared));
         if (denoised) {
           signal.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, POSITIONS_VIEW, late_visibility_.Get(), DXGI_FORMAT_R8_UNORM, late_tint_.Get());
         }
@@ -13263,9 +13265,9 @@ class RtScene12 {
     return (mip < LIGHT_PDF_LARGE_MIPS) ? (LIGHT_PDF_WRITTEN + mip) : (LIGHT_PDF_WRITTEN_SMALL + mip - LIGHT_PDF_LARGE_MIPS);
   }
   static_assert(PT_PSR_DEPTH - PT_PSR_PLANES + 148 == 152);
-  // Their null views (rt_nrd_front.hlsl's float2); a texture's view takes its own format (motion_ RG16F, or RGBA32F with xy
-  // used: the add-on's Motion Vector Precision, read here and by NRD as it is [NV: NRDDescs.h IN_MV "2D screen-space motion
-  // (RG16f+)"]; nrd_bounce_motion_ RG16F or RG32F).
+  // Their null views; a texture's view takes its own format (motion_'s: the add-on's Motion Vector Precision, with four channels
+  // where it holds the view depth's change, read here and by NRD as it is [NV: NRDDescs.h IN_MV "2D screen-space motion
+  // (RG16f+)"]; nrd_bounce_motion_ the same).
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC RENDER_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                          .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                          .Texture2D = {.MipLevels = 1}};
@@ -18075,8 +18077,8 @@ class RtScene12 {
       host.context = std::move(context);
     }
     ask.frame = shared.rt_frame;
-    // R-2381 step M: once an add-on sends RT_SCENE_RESET it is a cut here too, and with RT_SCENE_MOTION_DEPTH a moving thing's
-    // depth change is the game motion's z in rt_rrg_pack.hlsl (`motion.z`, today the camera's part alone).
+    // R-2381 step M, not made here yet: once an add-on sends RT_SCENE_RESET it is a cut here too, and with RT_SCENE_MOTION_DEPTH
+    // (MotionHasDepth) a moving thing's depth change is the game motion's z in rt_rrg_pack.hlsl (`motion.z`, today the camera's part alone).
     ask.cut = ask.cut || (version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_RESET) != 0);
     ask.view_projection = shared.rt_view_projection;
     const std::array<float, 16> last_view_projection = host.last_view_projection;
@@ -18145,6 +18147,15 @@ class RtScene12 {
     static const bool camera_only = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_CAMERA_MOTION", nullptr, 0) != 0;
     if (camera_only || (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_TRACE_MOTION) == 0) return nullptr;
     return motion_.Get();
+  }
+  // Whether NrdMotion's z holds the change of the view depth: the add-on says so of this request (RT_SCENE_MOTION_DEPTH) and the
+  // texture has the channel. Test switch RENODX_TW_TEST_NRD_2D_MOTION: never (an A/B's arm on one build).
+  bool MotionHasDepth(const dlaa_bridge::Shared& shared) const {
+    static const bool flat = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_2D_MOTION", nullptr, 0) != 0;
+    constexpr uint32_t WITH_DEPTH = dlaa_bridge::RT_SCENE_TRACE_MOTION | dlaa_bridge::RT_SCENE_MOTION_DEPTH;
+    if (flat || !motion_ || (shared.rt_scene_flags & WITH_DEPTH) != WITH_DEPTH) return false;
+    const DXGI_FORMAT format = motion_->GetDesc().Format;
+    return format == DXGI_FORMAT_R32G32B32A32_FLOAT || format == DXGI_FORMAT_R16G16B16A16_FLOAT;
   }
   // It at t16, named once the GPU is past every list that may read the slot (one table for every slot), as the bounce front
   // names it; null: none.
@@ -18267,6 +18278,7 @@ class RtScene12 {
     std::array<float, 16> view_projection = {};  // as Nrd12::Run takes it
     std::array<float, 2> drawn_jitter = {};
     ID3D12Resource* motion = nullptr;  // NrdMotion's
+    bool motion_depth = false;         // MotionHasDepth's
     bool guides = false;               // the guides hold this frame's normals and roughness
     float units_per_metre = 1.f;
   };
@@ -18418,7 +18430,7 @@ class RtScene12 {
       list->ResourceBarrier(static_cast<UINT>(confidence_turns.size()), confidence_turns.data());
     }
     const bool ran = nrd_pair_.denoiser->Run(list, static_cast<UINT>(call.slot), call.view.view_projection, eye_, call.view.drawn_jitter, call.frame, restart,
-                                             call.size[0], call.size[1], call.view.units_per_metre, &reblur, call.view.motion, confidence);
+                                             call.size[0], call.size[1], call.view.units_per_metre, &reblur, call.view.motion, call.view.motion_depth, confidence);
     if (confidence[0] != nullptr) {
       for (D3D12_RESOURCE_BARRIER& turn : confidence_turns) std::swap(turn.Transition.StateBefore, turn.Transition.StateAfter);
       list->ResourceBarrier(static_cast<UINT>(confidence_turns.size()), confidence_turns.data());
@@ -25048,7 +25060,6 @@ class RtScene12 {
                    .nrd = di_nrd_asked,
                    .view = {.view_projection = EyeRows(shared.rt_view_projection),
                             .drawn_jitter = DrawnJitterOf(shared),
-                            .motion = NrdMotion(shared),
                             .guides = guides_sent,
                             .units_per_metre = units_per_metre}};
       if (di_sun) {
@@ -25631,7 +25642,7 @@ class RtScene12 {
       // Without a history it serves the late lists too, but not where a test's finish reads the ground's positions.
       late_trace_.one_sigma = !ambient_by_nrd && nrd_finish_view_z;
       nrd_denoised = !SigmaFault(L"run_refused") && !SigmaFault(L"no_hard_sun") && nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
-                                            shared.rt_width, shared.rt_height, units_per_metre, &sigma, nrd_motion);
+                                            shared.rt_width, shared.rt_height, units_per_metre, &sigma, nrd_motion, MotionHasDepth(shared));
       if (nrd_denoised) {
         nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM,
                                   tint ? tint_.Get() : nullptr);
@@ -25687,7 +25698,7 @@ class RtScene12 {
       CopyNrdInput(list, "ao", nrd_ambient_.hashed_input, shared.rt_width, shared.rt_height, frame);
 #endif
       nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
-                                                   shared.rt_width, shared.rt_height, units_per_metre, &reblur, nrd_motion);
+                                                   shared.rt_width, shared.rt_height, units_per_metre, &reblur, nrd_motion, MotionHasDepth(shared));
       if (nrd_ambient_ran) {
         nrd_ambient_.denoiser->Finish(list, nrd::ResourceType::OUT_DIFF_HITDIST, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, ambient_.Get(), DXGI_FORMAT_R8_UNORM);
       }
@@ -30385,7 +30396,7 @@ class RtScene12 {
   // Paths (v8): last frame's colour (the DLAA input), the G-buffer guides, the reflections' outputs; the history and the
   // cache of the helper's own; the pipelines.
   ComPtr<ID3D12Resource> previous_color_;
-  ComPtr<ID3D12Resource> motion_;  // the DLAA input's motion (RG16F, RG32F or RGBA32F's xy; render pixels to where each pixel was): NrdMotion
+  ComPtr<ID3D12Resource> motion_;  // the DLAA input's motion (dlaa_bridge.h Shared::motion; render pixels to where each pixel was): NrdMotion
   ComPtr<ID3D12Resource> guide_normals_;
   bool guide_normals_writable_ = false;  // shared for writing too (rt_reflect_normal.cs_6_5.hlsl)
   bool specular_albedo_writable_ = false;  // so is Ray Reconstruction's specular albedo, and its F0 is there
@@ -30938,7 +30949,7 @@ class RtScene12 {
     D3D12_GPU_VIRTUAL_ADDRESS last_scene = 0;  // the last trace's top level for the temporal pass (0: this frame's scene)
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
     bool nrd = false;  // RT_DI_NRD: every surface pixel has a memory, and the pair takes the light
-    PairView view;     // the trace's own, for the pair: a DI request writes neither camera nor jitter
+    PairView view;     // the trace's own, for the pair: a DI request writes neither camera nor jitter; its motion is the DI request's
   };
   DiTrace di_trace_;
   TorchQuality torch_quality_said_ = TorchQuality::OWN;  // the log's last
