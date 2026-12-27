@@ -42,7 +42,7 @@ if (-not $NoCompile) {
   $text = [IO.File]::ReadAllText((Join-Path $helper 'nrd_d3d12.hpp')).Replace("`r`n", "`n")
   $builds = @(, @('nrd_shared', $text))
   $changed = @(, @('before', $before))
-  for ($i = 0; $i -lt $mutants.Count; ++$i) { $changed += , @("mutant_$i", $mutants[$i][1..3]) }
+  for ($i = 0; $i -lt $mutants.Count -and -not $NoMutants; ++$i) { $changed += , @("mutant_$i", $mutants[$i][1..3]) }
   foreach ($one in $changed) {
     $count, $old, $new = $one[1]
     if ($text.Split([string[]]@($old), [StringSplitOptions]::None).Count -ne $count + 1) { throw "nrd_d3d12.hpp must say $count times: $old" }

@@ -607,6 +607,7 @@ int main(int argc, char** argv) {
       {"sun, ambient", {SUN, AMBIENT}, false, {0, 1, 2, 0}},
       {"sun, ambient (Faster AO)", {SUN, AMBIENT}, true, {0, 1, 1, 0}},
       {"sun, ambient, bounce, reflections", {SUN, AMBIENT, BOUNCE, REFLECT}, false, {2, 4, 7, 1}},
+      {"sun, ambient, bounce, reflections, water, ropes", {SUN, AMBIENT, BOUNCE, REFLECT, WATER, ROPES}, false, {2, 8, 19, 1}},
       {"sun, pair", {SUN, PAIR}, false, {0, 2, 3, 0}},
       {"sun, pair, water, ropes", {SUN, PAIR, WATER, ROPES}, false, {0, 6, 15, 0}},
   };

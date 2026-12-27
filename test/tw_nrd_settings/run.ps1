@@ -3,11 +3,11 @@
 # runs, but the device is the graphics card's: a shared ticket of tools/tw's GPU lock around the runs (-NoLock: the caller
 # holds it). amd64.
 # -Out: the test programs' folder (default: testbin\tw_nrd_settings\<worktree>).
-# -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs.
+# -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs. -Only: of $mutants those of this row alone.
 # -Nrd: NRD's Include folder. -Sample: a clone of NVIDIA-RTX/NRD-Sample holding $sampleCommit and $sandboxCommit: the lines the test's
 # numbers come from are looked up in it ('' or no such folder: said, not checked).
 param([string]$Nrd = '', [string]$Sample = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nvsdk\newest_1221\NRD-Sample_1222'),
-      [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '')
+      [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '', [string]$Only = '')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $sampleCommit = 'a4f1be9'
@@ -196,6 +196,9 @@ $mutants = @(
   @('resampled.fastHistoryClampingSigmaScale', '.enableAntiFirefly = true,', '.fastHistoryClampingSigmaScale = 1.5f, .enableAntiFirefly = true,')
 )
 
+$chosen = @(for ($i = 0; $i -lt $mutants.Count; ++$i) { if ($Only -eq '' -or $mutants[$i][0] -eq $Only) { $i } })
+if ($chosen.Count -eq 0) { throw "No mutant has the row $Only" }
+
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder, one a worktree.
@@ -221,7 +224,7 @@ function Build-Header([string]$source, [string]$name) {
 
 if (-not $NoCompile) {
   Build-Header $text 'nrd_settings'
-  for ($i = 0; $i -lt $mutants.Count; ++$i) {
+  foreach ($i in $chosen) {
     $row, $before, $after = $mutants[$i]
     if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "$row`: the header must say once: $before" }
     Build-Header $text.Replace($before, $after) "mutant_$i"
@@ -244,7 +247,7 @@ try {
   & (Join-Path $testBuild 'nrd_settings.exe')
   if ($LASTEXITCODE -ne 0) { throw 'NRD settings test failed' }
   $missed = 0
-  for ($i = 0; $i -lt $mutants.Count; ++$i) {
+  foreach ($i in $chosen) {
     $row, $before, $after = $mutants[$i]
     $said = @(& (Join-Path $testBuild "mutant_$i.exe"))
     $caught = $LASTEXITCODE -eq 1 -and @($said | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -eq 1
@@ -254,7 +257,7 @@ try {
       $said
     }
   }
-  "$($mutants.Count) mutants, $missed not caught by their row"
+  "$($chosen.Count) mutants, $missed not caught by their row"
   if ($missed -ne 0) { throw 'NRD settings: a mutant passed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
