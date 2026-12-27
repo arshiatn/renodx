@@ -1267,7 +1267,10 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/
       // RAB_PathTracer.hlsli:101-109, :469-486.
       const float3 throughput = ctx.GetPathThroughput();
-      if (initial && dot(throughput, throughput) < PT_MINIMUM_THROUGHPUT * PT_MINIMUM_THROUGHPUT) {
+      // The host's number is for the map that was asked for (SetPtQuality). Where the card made none (rt_env_bake.hlsl: the game's colours are
+      // not known) the leaving rays bring the whole sky, so 0.01 at most, as in every frame without a map. [OURS OP-324]
+      const float least = PT_SKY_PICKED ? PT_MINIMUM_THROUGHPUT : min(PT_MINIMUM_THROUGHPUT, 0.01f);
+      if (initial && dot(throughput, throughput) < least * least) {
         if (!primary) break;
         sky_only = true;  // as a cut shiny one's
       } else if (ctx.ShouldRunRussianRoulette()) {

@@ -74,7 +74,7 @@ class LightsTest {
   }
   // What the initial pass of frame `index` stores, a pixel's three channels summed; nothing if a pass fails. The G-buffer is there.
   static std::vector<double> Stored(Picture* picture, const PictureCamera& camera, uint32_t index, uint32_t bounces, const std::vector<std::string>& defines, uint32_t tries = 4) {
-    const PtConstants constants = MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = index, .bounces = bounces, .reconstructed = true, .eye = camera.eye, .previous_eye = camera.eye, .second_previous_eye = camera.eye, .arm = PtArm::INITIAL_ONLY, .torch_tries = tries});
+    const PtConstants constants = MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = index, .bounces = bounces, .reconstructed = true, .eye = camera.eye, .previous_eye = camera.eye, .second_previous_eye = camera.eye, .arm = PtArm::INITIAL_ONLY, .minimum_throughput = 0.01f, .torch_tries = tries});  // SetPtQuality's without a map
     if (!picture->Run("rt_pt_initial.hlsl", defines, constants, camera, camera) || !picture->Run("", {"PICTURE_STORED"}, constants, camera, camera)) return {};
     std::vector<double> light;
     light.reserve(PICTURE_PIXELS);

@@ -23,6 +23,11 @@
 // K4 (part sky_same): without a map the picture is the one without the pick, and another tree's where one is told.
 // K5 (part sky_same): at Fast a dark surface keeps its first ray's sky, and where that sky is not the path's, own_sky all the same. Planted
 //     faults: Fast's own cut there; a cut path that ends before its ray.
+// K6 (part sky_same): a map asked for that the card does not have (its record's form 0): Medium's paths past dark second surfaces are those of
+//     a frame that asked for none, bit by bit. Planted fault: the host's cut as it is.
+// NVIDIA room: none. K1 to K6 ask how this module's own shares, flags and cuts are joined. Looked at: RTXPT's convergence-test, RTXDI
+// FullSample's Cornell box and Khronos' MetalRoughSpheresNoTextures: they are drawn by their own programs, never by these passes, so none of the
+// planted faults here could show in them.
 
 #pragma once
 
@@ -65,6 +70,7 @@ class SkyPickTest {
     OntoItself();
     WithoutAMap(other_tree);
     DarkGround();
+    AskedWithoutColours();
   }
 
  private:
@@ -468,6 +474,59 @@ class SkyPickTest {
     const std::array<double, 2> dark = light_of(false, std::nullopt);
     Check(open[1] > 0. && std::abs(cut[1] - open[1]) <= BAR * open[1], "K5, dark ground at Fast, its sky not the paths': own_sky is " + told(cut[1], open[1]));
     Check(open[1] > 0. && dark[1] == 0., "K5 seen: a cut path that ends before its ray: own_sky is " + told(dark[1], open[1]));
+  }
+
+  // The foot of the wall, first surfaces of 0.5, the hits' colour 3 / 64: a second surface's throughput is 0.0406, over 0.01 and under Medium's
+  // 0.05. No sun, no lamps, and the game's colours unknown, so the sky is the learned shade.
+  void AskedWithoutColours() const {
+    constexpr uint32_t FRAMES = 8;
+    const PictureCamera camera = PictureCameraAt({4., 2.5, 0.}, -1.5707963, -0.6);
+    const SkyMap none(gpu_, SkyMap::Form::NONE);
+    Picture picture = Under(&none);
+    picture.sky_cube.reset();
+    picture.hit_colour = {3.f / 64.f, 3.f / 64.f, 3.f / 64.f, 1.f};
+    picture.more_defines = {"PICTURE_FLAT", "PICTURE_EVEN_HITS", "PICTURE_ONE_COLOUR"};
+    if (!picture.CreateUnderSky(SkyScene::WALL)) return Check(false, "K6: the scene");
+    for (const bool sky_first : {true, false}) {
+      std::array<float, 2> cuts = {};
+      const auto light_of = [&](bool asked) {
+        std::vector<Row4> light;
+        Chain chain(&picture);
+        chain.frame.sky_first = sky_first;
+        chain.frame.sky_picked = asked;
+        twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &chain.frame);
+        cuts[asked ? 0 : 1] = chain.frame.minimum_throughput;
+        chain.frame.arm = PtArm::INITIAL_ONLY;
+        chain.Restart(6'000'000);
+        for (uint32_t number = 0; number < FRAMES; ++number) {
+          if (!chain.WholeFrame(camera)) return std::vector<Row4>{};
+          const std::vector<Row4> frame = picture.Bounce();
+          light.insert(light.end(), frame.begin(), frame.end());
+        }
+        return light;
+      };
+      const std::vector<Row4> known = light_of(false);
+      for (const bool good : {true, false}) {
+        if (!good) {
+          picture.changes = {{BRIDGE, "const float least = PT_SKY_PICKED ? PT_MINIMUM_THROUGHPUT : min(PT_MINIMUM_THROUGHPUT, 0.01f);", "const float least = PT_MINIMUM_THROUGHPUT;"}};
+        }
+        const std::vector<Row4> asked = light_of(true);
+        picture.changes.clear();
+        if (known.empty() || asked.empty()) return Check(false, "K6: the passes");
+        size_t lit = 0;
+        size_t apart = 0;
+        std::array<double, 2> light = {};
+        for (size_t pixel = 0; pixel < known.size(); ++pixel) {
+          lit += (Brightness(known[pixel]) > 0.) ? 1 : 0;
+          apart += (known[pixel] != asked[pixel]) ? 1 : 0;
+          light[0] += Brightness(asked[pixel]);
+          light[1] += Brightness(known[pixel]);
+        }
+        const std::string text = std::format("K6{}, a map asked for, no colours, {}: cut {} against {} of a frame without: {} of {} lit pixels have other light, all of it {:.4f} of the known", good ? "" : " seen: the host's cut as it is",
+                                             sky_first ? "the first ray's sky in the paths" : "that sky from elsewhere", cuts[0], cuts[1], apart, lit, light[0] / std::max(light[1], 1e-9));
+        Check(cuts[0] == 0.05f && cuts[1] == 0.01f && lit >= 1'000 && (good ? apart == 0 : apart >= 1'000), text);
+      }
+    }
   }
 
   Gpu* gpu_;
