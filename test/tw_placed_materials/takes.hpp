@@ -16,9 +16,11 @@
 //              without a placed draw; the ground's levels drawn anew in each frame, and once new ones under a new number.
 //     still    four frames that capture nothing (a resident's reset must find the same meshes), nothing fades; the first one draws nothing.
 //     restart  still's, but the add-on's number of its buffers changes in the third: the recorder must say that the take is incomplete.
+//     no_memory  still's, but the last one gets no memory for the materials' pools: the same.
 //   placed_materials.exe <cso> take_play <take> <helper> [frame]  the helper's player once for each asked frame (or the one named, from 0 on). Bar,
 //     written before the first run: every byte of every answer as it was recorded, but the two words of UNNAMED.
 //     RENODX_TW_PLAY_FRAME_OFFSET: the rays are asked for that many frames later.
+//     RENODX_TW_TEST_MATERIAL_POOLS=<the take's last frame>: the play must fail, "ran without the recorded hits' materials".
 //   placed_materials.exe <cso> take_resident <take> <helper> <control folder>  the resident: two dumps, each after a reset, the first one two frames
 //     long. Bar: the rays of the first frame read the same in both, and neither needed a full reload. The helper: run.ps1's planted one, a
 //     resident refuses the rays' test switch.
@@ -31,6 +33,7 @@ struct TakeAsk {
   std::vector<uint8_t> answers;  // HitReadAnswer or HitReadDecoded, one a ray
 };
 constexpr const char* TAKE_ASKS = "asks.bin";
+constexpr uint32_t NO_MEMORY_FROM = 1500;  // no_memory's last recorded frame; the scene starts at 1000
 
 [[nodiscard]] size_t AnswerBytes(const TakeAsk& ask) { return ask.rays.size() * (ask.decoded != 0 ? sizeof(helper::HitReadDecoded) : sizeof(helper::HitReadAnswer)); }
 
@@ -183,10 +186,13 @@ int RecordTake(Scene* scene, const std::filesystem::path& shaders, std::string_v
     trace({house_at(400.f, 20)}, {}, false);  // where the take draws it again
   }
   const std::vector<Draw> before = whole ? std::vector<Draw>{{.mesh = &leaf_mesh, .copies = {leaf->copy}}} : std::vector<Draw>{house_at(400.f, 20)};
-  for (uint32_t frame = 0; frame < CALM_FRAMES; ++frame) {
+  constexpr uint32_t STILL_FRAMES = 4;
+  const bool no_memory = kind == "no_memory";
+  for (uint32_t frame = 0; frame < CALM_FRAMES || (no_memory && scene->frame + STILL_FRAMES <= NO_MEMORY_FROM); ++frame) {
     trace(before, {}, false);
     Sleep(5);
   }
+  if (no_memory && scene->frame + STILL_FRAMES != NO_MEMORY_FROM + 1) End("the textures came too late for no_memory's frame");
 
   struct Step {
     std::vector<Draw> draws;
@@ -270,6 +276,8 @@ int RecordTake(Scene* scene, const std::filesystem::path& shaders, std::string_v
   const bool complete = std::filesystem::exists(take / "complete.txt");
   if (kind == "restart") {
     say(!complete && log.find("INCOMPLETE") != std::string::npos && log.find("its hits' materials are number") != std::string::npos, "another number inside the take: incomplete, and said");
+  } else if (no_memory) {
+    say(!complete && log.find("INCOMPLETE") != std::string::npos && log.find("no memory for their pools") != std::string::npos, "no memory in the take's last trace: incomplete, and said");
   } else {
     say(complete && log.find("INCOMPLETE") == std::string::npos, "the take is complete");
   }
@@ -426,9 +434,12 @@ int TakeMain(std::span<char*> arguments) {
   const std::filesystem::path given = std::filesystem::absolute(arguments.size() > (stage == "take_record" ? 4u : 3u) ? arguments[stage == "take_record" ? 4 : 3] : "");
   if (stage == "take_play" && arguments.size() > 4) return PlayTake(given, arguments[4], arguments.size() > 5 ? std::optional<size_t>(std::strtoul(arguments[5], nullptr, 10)) : std::nullopt);
   if (stage == "take_resident" && arguments.size() > 5) return ResidentTake(given, arguments[4], std::filesystem::absolute(arguments[5]));
-  constexpr std::array<std::string_view, 3> KINDS = {"whole", "still", "restart"};
-  if (stage != "take_record" || arguments.size() < 5 || std::ranges::find(KINDS, arguments[3]) == KINDS.end()) End("placed_materials.exe <cso folder> take_record <whole | still | restart> <folder> | take_play <take> <helper> [frame] | take_resident <take> <helper> <control folder>");
+  constexpr std::array<std::string_view, 4> KINDS = {"whole", "still", "restart", "no_memory"};
+  if (stage != "take_record" || arguments.size() < 5 || std::ranges::find(KINDS, arguments[3]) == KINDS.end()) End("placed_materials.exe <cso folder> take_record <whole | still | restart | no_memory> <folder> | take_play <take> <helper> [frame] | take_resident <take> <helper> <control folder>");
   SetEnvironmentVariableW(L"RENODX_TW_RECORD", given.c_str());
+  if (std::string_view(arguments[3]) == "no_memory") {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", std::to_wstring(NO_MEMORY_FROM).c_str());
+  }
   static Scene scene;
   scene.sea_tile = Ground::SEA_TILE;
   scene.steep_tile = Ground::STEEP_TILE;

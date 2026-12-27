@@ -5442,7 +5442,12 @@ class RtScene12 {
         UseMaterials(std::move(tables));
         before_trace();
         Trace(*block, version, std::span<const uint8_t>(request.data).subspan(request.block_bytes));
-        if (block->rt_values_generation != 0 && !HitsReadMaterials()) {
+        // Its own request's refusals too (no memory for the materials' pools, ground levels that would not open): the scene lets the
+        // materials go only at the next trace, and a take's last one has none.
+        if (block->rt_values_generation != 0
+            && (!HitsReadMaterials() || material_pools_refused_
+                || (block->rt_ground_size != 0
+                    && (hit_materials_.GroundGeneration() != block->rt_ground_generation || !hit_materials_.GroundSums()[0])))) {
           *report = std::format("{}: its rays ran without the recorded hits' materials: {}", request.path.filename().string(), std::exchange(slow_report_, {}));
           return false;
         }
@@ -25160,10 +25165,11 @@ class RtScene12 {
         Note("{} (the snapshot holds the hits' materials, its first trace has none); ", stem);
       }
       if (values_generation != 0
-          && (values_generation != recording_.values_generation || !hit_materials_.Made() || hit_materials_.ValuesGeneration() != values_generation
-              || (shared.rt_surface_count != 0 && !brought))) {
-        Note("{} (its hits' materials are number {}, the snapshot's {}, the scene's {}{}); ", stem, values_generation, recording_.values_generation,
-             hit_materials_.Made() ? hit_materials_.ValuesGeneration().value_or(0) : 0u, (shared.rt_surface_count != 0 && !brought) ? ", its surfaces not used" : "");
+          && (values_generation != recording_.values_generation || !hit_materials_.Made() || material_pools_refused_
+              || hit_materials_.ValuesGeneration() != values_generation || (shared.rt_surface_count != 0 && !brought))) {
+        Note("{} (its hits' materials are number {}, the snapshot's {}, the scene's {}{}{}); ", stem, values_generation, recording_.values_generation,
+             hit_materials_.Made() ? hit_materials_.ValuesGeneration().value_or(0) : 0u, material_pools_refused_ ? ", no memory for their pools" : "",
+             (shared.rt_surface_count != 0 && !brought) ? ", its surfaces not used" : "");
       } else if (values_generation != 0) {
         input_format = recording::MATERIALS_FORMAT;
         // What this trace read of the add-on's three buffers; at the take's first one something of each, for its width.
