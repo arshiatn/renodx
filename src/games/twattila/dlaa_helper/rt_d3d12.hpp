@@ -7918,6 +7918,7 @@ class RtScene12 {
     // Last frame's scene goes for them where nobody reads it any more.
     if (pair_room_.Due(shared.rt_frame)) {
       uint64_t needed = PairBytesToCome() + VIDEO_ROOM_KEPT;
+      needed += TorchBytesToCome(shared, version);  // refused, nobody asked it: gone by now, and back in the frame of the yes
 #if defined(RENODX_UNIFIED_PT_MODULE)
       if (!nrd_bounce_.denoiser || nrd_bounce_.size != std::array{shared.rt_width, shared.rt_height}) {
         needed += PtBytesToCome(shared.rt_width, shared.rt_height, false);
@@ -15812,7 +15813,8 @@ class RtScene12 {
     }
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB>[,<first>,<last>] (tests only): no more than that free on the card, in these traces (scene_) or
-    // in all. RENODX_TW_TEST_VIDEO_CARD_MB=<MB>: a card with that much for this process, all it holds taken from it.
+    // in all. RENODX_TW_TEST_VIDEO_CARD_MB=<MB>: a card with that much for this process, all it holds taken from it; +<MB>,<first>: one
+    // that has so much left when it is first asked from that trace on.
     if (std::array<wchar_t, 32> value = {};
         GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
       std::array<uint64_t, 3> numbers = {0, 0, UINT64_MAX};
@@ -15826,27 +15828,53 @@ class RtScene12 {
         room.bytes = std::min(room.bytes, numbers[0] << 20);
       }
     }
-    if (std::array<wchar_t, 16> value = {};
+    if (std::array<wchar_t, 32> value = {};
         GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
-      const uint64_t card = uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20;
-      room.bytes = std::min(room.bytes, card - std::min(card, video.CurrentUsage));
+      wchar_t* at = value.data();
+      uint64_t card = uint64_t{std::wcstoul(at, &at, 10)} << 20;
+      if (*at != L',' || scene_ >= std::wcstoul(at + 1, nullptr, 10)) {
+        if (value[0] == L'+') {
+          static const uint64_t held = video.CurrentUsage;
+          card += held;
+        }
+        room.bytes = std::min(room.bytes, card - std::min(card, video.CurrentUsage));
+      }
     }
 #endif
     return room;
   }
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+  // Tests: the log says each look for video memory.
+  static bool TestsVideoRoom() {
+    return GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", nullptr, 0) != 0 || GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", nullptr, 0) != 0;
+  }
+#endif
   // The frame's last request's reading, for the next trace beside its own [NV: rtx_opacity_micromap_manager.cpp:170-178].
   void ReadVideoRoom() {
-    if (scenes_kept_ == 2 || last_scene_making_.valid() || materials_wait_.Waits()) {
+    if (scenes_kept_ == 2 || last_scene_making_.valid() || materials_wait_.Waits() || hit_materials_.Made()) {
       video_room_last_ = FreeVideoRoom().bytes;
     }
   }
-  // Whether the card has `bytes` more for the hits' materials, beside what stays free: the smaller of now and the last frame's end [NV:
-  // dxvk-remix rtx_opacity_micromap_manager.cpp:157-210]. Asked only where something would be made.
-  [[nodiscard]] bool MaterialsFit(uint64_t bytes) const { return std::min(FreeVideoRoom().bytes, video_room_before_) >= bytes + VIDEO_ROOM_KEPT; }
-  // What the first materials take: their room, their own buffers, and the heaps for the corners of what stands.
+  // Whether the card has `bytes` for the first of the hits' materials, beside ReSTIR PT's room and what stays free: the smaller of now and
+  // the last frame's end [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-210]. Asked only where something would be made.
+  [[nodiscard]] bool MaterialsFit(uint64_t bytes) const {
+    return std::min(FreeVideoRoom().bytes, video_room_before_) >= bytes + paths_room_ + VIDEO_ROOM_KEPT;
+  }
+  // The same of more for materials that stand, a grown room or a new heap of their pools: a no lets all of them go (RefuseHitMaterials), so
+  // only the lower of RTX Remix's two numbers has to stay free [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:199-201, .h:57-64: between
+  // the two the budget stays, below the lower one it falls to what is held] [OURS OP-546: ours have no budget to grow within]. While ReSTIR
+  // PT's room is to come: that, and what stays free beside it. `leaving`: what is on its way out.
+  [[nodiscard]] bool MaterialsGrow(uint64_t bytes, uint64_t leaving = 0) const {
+    return std::min(FreeVideoRoom().bytes, video_room_before_) + leaving >= bytes + (paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);
+  }
+  // What the first materials take: their room, their own buffers, the heaps for the corners of what stands with one more for the next ones
+  // (a battle's first trace counts none yet), and the ground's levels at their smallest, which come right behind (rt_material_table.hpp
+  // GroundSize).
   [[nodiscard]] uint64_t FirstMaterialBytes() const {
+    constexpr uint64_t GROUND_LEAST = dlaa_bridge::GroundLevelBytes(dlaa_bridge::RT_GROUND_LEAST_SIZE);
     return HitMaterialData::RoomBytes(placed_capacity_) + HitMaterialData::OwnBytes(RECORD_COUNT)
-           + Align(uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * HitMaterialData::CORNER_BYTES, POOL_HEAP_TILES * POOL_TILE_BYTES);
+           + Align(uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * HitMaterialData::CORNER_BYTES, POOL_HEAP_TILES * POOL_TILE_BYTES)
+           + (POOL_HEAP_TILES * POOL_TILE_BYTES) + (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST));
   }
 
   // The second set's bytes: the size of the first's, for both are made alike.
@@ -15951,8 +15979,10 @@ class RtScene12 {
       }
     } else if (wanted && !asked_back && !materials_wait_.Waits() && room.card && !placed_growing_.valid() && !LastSceneLeaving()
                && (last_scene_failures_ == 0 || static_cast<int32_t>(last_scene_again_frame_ - frame) <= 0)
-               && room.bytes >= LastSceneBytes() + VIDEO_ROOM_KEPT) {
+               && room.bytes >= LastSceneBytes() + VIDEO_ROOM_KEPT + (paths_room_ != 0 ? paths_room_ + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {
       // Not while a placed room is on its way: begun with one top level it would land beside two. Nor while the hits' materials wait for room.
+      // While ReSTIR PT's room is to come (the last trace's number) what the materials grow by asks for that and 896 MB (MaterialsGrow): this
+      // begins with 384 MB more, OP-276's two limits, or it comes and goes with each of their heaps.
       last_scene_unwanted_ = false;
       last_scene_making_ = std::async(std::launch::async, [this, capacity = placed_capacity_, bytes = scene_sets_[scene_turn_].tlas->GetDesc().Width]() -> std::unique_ptr<SceneSet> {
         auto made = std::make_unique<SceneSet>();
@@ -16028,7 +16058,9 @@ class RtScene12 {
     return HitMaterialData::MakeRoom(capacity, [this](auto... of) { return Buffer(of...); }, made);
   }
 
-  // The rays go on without the hits' materials for as long as this scene lives.
+  // The rays go on without the hits' materials for as long as this scene lives. The last step of a full card. Before it go, in this order:
+  // last frame's scene (DecideLastScene), the hits' textures by half of every byte that something else takes (HitTextures::Budget), the ground's
+  // side with that budget (rt_material_table.hpp GroundSize). Never the masks, nor what ReSTIR PT has.
   void RefuseHitMaterials(std::string_view why) {
     slow_report_ += std::format("{}[TW ray tracing] Hit materials: {}: the rays go on without them.", slow_report_.empty() ? "" : "\n", why);
     hit_materials_refused_ = true;
@@ -18417,7 +18449,7 @@ class RtScene12 {
   }
   void SayPairLook([[maybe_unused]] uint32_t frame, [[maybe_unused]] uint64_t room, [[maybe_unused]] uint64_t needed) {
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", nullptr, 0) != 0 || GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", nullptr, 0) != 0) {
+    if (TestsVideoRoom()) {
       slow_report_ += std::format("{}[TW ray tracing] Test: the NRD pair looked for room at frame {}: {} MB, it needs {} MB (trace {}).", (slow_report_.empty() ? "" : "\n"),
                                   frame, room >> 20, needed >> 20, scene_);
     }
@@ -19293,6 +19325,29 @@ class RtScene12 {
     }
     return bytes;
   }
+  // What the torches' memory still takes of a frame that sends any, or the sun in it. Record makes it before a denoiser or ReSTIR PT is asked
+  // for, without a question for room (EnsureDi), and it goes HISTORY_FRAMES after the last trace that asked it: who looks for room for those
+  // counts it.
+  [[nodiscard]] uint64_t TorchBytesToCome(const dlaa_bridge::Shared& shared, uint32_t version) const {
+    const bool sun = (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0;
+    bool sent = sun || SharedLightCount(shared, version) != 0;
+#if defined(RENODX_REGIR)
+    sent = sent || !SentLights(shared, version).empty();
+#endif
+    if (!sent) return 0;
+    const D3D12_RESOURCE_DESC size = positions_->GetDesc();
+    // A page more where NVIDIA's NRD cleans them (Di's gradient): asked for, or to come with the pair, which only a frame without Ray
+    // Reconstruction gets.
+#if defined(RENODX_NRD_PAIR)
+    const bool gradient = di_gradient_pipeline_
+                          && ((shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0
+                              || (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0);
+#else
+    constexpr bool gradient = false;
+#endif
+    return DiMissingBytes(true, sun, rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(size.Width), size.Height, rtxdi::CheckerboardMode::Off),
+                          DiPages::Asked(gradient));
+  }
 
   // Path-Traced Torch Light's own memory for `layout`'s pixels, kept until no trace needs it for HISTORY_FRAMES (ExpireHistory); `rtxdi`:
   // with what RTXDI's passes keep (NEE-AT needs the tiles' members alone), `pages` of reservoirs. False: none, rt_lights draws
@@ -19512,7 +19567,7 @@ class RtScene12 {
     const auto fits = [&] {
       room = FreeVideoRoom().bytes;
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-      if (GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", nullptr, 0) != 0 || GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", nullptr, 0) != 0) {
+      if (TestsVideoRoom()) {
         slow_report_ += std::format("{}[TW ray tracing] Test: ReSTIR PT looked for room at frame {}: {} MB (trace {}).", (slow_report_.empty() ? "" : "\n"), frame, room >> 20, scene_);
       }
 #endif
@@ -20202,6 +20257,50 @@ class RtScene12 {
     BindHeaps(list);
     list->SetComputeRootSignature(root_signature_.Get());
     BindTables(list, LiveTable());
+    // The add-on's number is 0 with the row off and in a recording without materials: the rays then run the builds without them.
+    materials_on_ = version >= dlaa_bridge::MATERIALS_VERSION && shared.rt_values_generation != 0;
+#if defined(RENODX_RECORDER)
+    // Tests: rt_place in its form with materials for a recording, which has none: the picture must stay as it is.
+    static const bool place_with_materials = GetEnvironmentVariableW(L"RENODX_TW_TEST_PLACE_MATERIALS", nullptr, 0) != 0;
+#else
+    constexpr bool place_with_materials = false;
+#endif
+    paths_room_ = 0;
+#if defined(RENODX_UNIFIED_PT_MODULE)
+    // While they wait the add-on sends none (TakesHitMaterials): the wait asks on by itself.
+    if ((materials_on_ || place_with_materials || materials_wait_.Waits()) && !hit_materials_refused_) {
+      const auto never_made = [](const PipelineSet& set) { return set.started && set.pipelines.empty() && !set.making.valid(); };
+      if (materials_wait_.PathsCome({.made = pt_reservoirs_ != nullptr,
+                                     .never = never_made(pt_set_) || (!pt_asked_hybrid_ && never_made(unified_set_)),
+                                     .refused = pt_refused_bytes_ != UINT64_MAX,
+                                     .wants_room = pt_wants_room_})) {
+        paths_room_ = PtBytesToCome(shared.rt_width, shared.rt_height, true);
+#if defined(RENODX_NRD_PAIR)
+        // NRD's pair is asked for first: by the whole mode, which without it has no ReSTIR PT, and beside the Light Bounce alone by its torches.
+        if ((unified_last_.asked && (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0)
+            || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {
+          paths_room_ += PairBytesToCome();
+        }
+#endif
+#if defined(RENODX_RTXDI_DI)
+        // The torches' memory, which Record makes behind this question: the whole mode's, asked or expected (the first trace of a battle whose
+        // Light Bounce alone asks ReSTIR PT reads the same: one trace too many), and this frame's own, but where NEE-AT picks among all.
+#if defined(RENODX_NEEAT)
+        const bool neeat = (shared.rt_di_flags & (dlaa_bridge::RT_DI_NRD | dlaa_bridge::RT_DI_SUN)) == 0 && shared.rt_light_tile_row != 0
+                           && !SentLights(shared, version).empty();
+#else
+        constexpr bool neeat = false;
+#endif
+        if ((shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0
+            || ((shared.rt_di_flags & dlaa_bridge::RT_DI_UNIFIED_EXPECTED) != 0 && !pt_asked_hybrid_)
+            || ((shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && !neeat)) {
+          paths_room_ += TorchBytesToCome(shared, version);
+        }
+#endif
+      }
+    }
+#endif
+    hit_textures_.SetRoomKept(paths_room_, (paths_room_ != 0 ? VIDEO_ROOM_KEPT : 0u));
     // The ground's levels before the textures' budget: the game's memory that this request names has them already (the add-on asks for it
     // behind their draws), so the budget must count them as paid from the same request on. A budget that misses them once is half their size
     // too low, and the add-on then makes them smaller for the whole scene (rt_material_table.hpp GroundSize).
@@ -20257,7 +20356,7 @@ class RtScene12 {
       if (const std::unique_ptr<PlacedRoom> made = placed_growing_.get(); made) {
         if (hit_materials_.Made()) {
           // A room asked for before the first materials came has none for them. Without memory for it the materials go.
-          if ((made->materials.entries || (MaterialsFit(HitMaterialData::RoomBytes(made->capacity)) && MakeMaterialRoom(made->capacity, &made->materials)))
+          if ((made->materials.entries || (MaterialsGrow(HitMaterialData::RoomBytes(made->capacity)) && MakeMaterialRoom(made->capacity, &made->materials)))
               && WaitFor(own_value_)) {
             HitMaterialData::Room before = hit_materials_.UseRoom(list, std::move(made->materials), made->capacity, placed_last_);
             releases_.push_back({.value = own_value_ + 1, .resource = std::move(before.entries)});
@@ -20312,7 +20411,7 @@ class RtScene12 {
       // The materials' part only beside the rays' own, which the same worker makes.
       const auto materials_fit = [&](uint32_t sets) {
         const PlacedRoomSizes sizes = PlacedRoomSizesOf(capacity);
-        return MaterialsFit(HitMaterialData::RoomBytes(capacity) + (sizes.instances * 2) + sizes.state + sizes.scratch + (sizes.tlas * sets) + sizes.tlas_scratch);
+        return MaterialsGrow(HitMaterialData::RoomBytes(capacity) + (sizes.instances * 2) + sizes.state + sizes.scratch + (sizes.tlas * sets) + sizes.tlas_scratch);
       };
       const bool with_materials = hit_materials_.Made() && materials_fit(placed_growing_sets_);
       if (hit_materials_.Made() && !with_materials && two_sets && materials_fit(1)) {
@@ -20326,41 +20425,20 @@ class RtScene12 {
         });
       }
     }
-    // The add-on's number is 0 with the row off and in a recording without materials: the rays then run the builds without them.
-    materials_on_ = version >= dlaa_bridge::MATERIALS_VERSION && shared.rt_values_generation != 0;
-#if defined(RENODX_RECORDER)
-    // Tests: rt_place in its form with materials for a recording, which has none: the picture must stay as it is.
-    static const bool place_with_materials = GetEnvironmentVariableW(L"RENODX_TW_TEST_PLACE_MATERIALS", nullptr, 0) != 0;
-#else
-    constexpr bool place_with_materials = false;
-#endif
-    uint64_t materials_bytes = 0;  // what they and ReSTIR PT would take, where that is asked
-    uint64_t paths_bytes = 0;
-#if defined(RENODX_UNIFIED_PT_MODULE)
-    // While they wait the add-on sends none (TakesHitMaterials): the wait asks on by itself.
-    if ((materials_on_ || place_with_materials || materials_wait_.Waits()) && !hit_materials_refused_ && !hit_materials_.Made()) {
-      const auto never_made = [](const PipelineSet& set) { return set.started && set.pipelines.empty() && !set.making.valid(); };
-      if (materials_wait_.PathsCome({.made = pt_reservoirs_ != nullptr,
-                                     .never = never_made(pt_set_) || (!pt_asked_hybrid_ && never_made(unified_set_)),
-                                     .refused = pt_refused_bytes_ != UINT64_MAX,
-                                     .wants_room = pt_wants_room_})) {
-        paths_bytes = PtBytesToCome(shared.rt_width, shared.rt_height, true);
-#if defined(RENODX_NRD_PAIR)
-        // The whole mode with NRD: its denoiser comes first, and without that ReSTIR PT does not run.
-        if (unified_last_.asked && (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0) {
-          paths_bytes += PairBytesToCome();
-        }
-#endif
-        materials_bytes = FirstMaterialBytes();
-      }
-    }
-#endif
+    // What the first ones would take while ReSTIR PT's memory is still to come.
+    const uint64_t materials_bytes = ((paths_room_ != 0 && !hit_materials_.Made()) ? FirstMaterialBytes() : 0u);
     const bool waited = materials_wait_.Waits();
-    if (materials_wait_.Decide(materials_bytes != 0 && !MaterialsFit(materials_bytes + paths_bytes)) != waited) {
+    if (materials_wait_.Decide(materials_bytes != 0 && !MaterialsFit(materials_bytes)) != waited) {
+      const uint64_t room = FreeVideoRoom().bytes;
       slow_report_ += std::format("{}[TW ray tracing] Hit materials: {} at frame {}, {} MB of video memory are free{}.", (slow_report_.empty() ? "" : "\n"),
                                   (waited ? "the wait for ReSTIR PT's memory is over" : "ReSTIR PT's memory comes first, they wait for it"), frame,
-                                  FreeVideoRoom().bytes >> 20,
-                                  (waited ? "" : std::format(" ({} for them, {} for it, {} stay free)", materials_bytes >> 20, paths_bytes >> 20, VIDEO_ROOM_KEPT >> 20)));
+                                  room >> 20,
+                                  (waited ? "" : std::format(" ({} for them, {} for it, {} stay free)", materials_bytes >> 20, paths_room_ >> 20, VIDEO_ROOM_KEPT >> 20)));
+      // No room for them beside it: said in the trace that ends the wait, or the add-on sends the whole scene again for nothing. By the card's
+      // number of now alone: the last request may have been the one that took ReSTIR PT's memory and let ReSTIR GI's go.
+      if (waited && !hit_materials_refused_ && room < FirstMaterialBytes() + VIDEO_ROOM_KEPT) {
+        RefuseHitMaterials("too little video memory left free");
+      }
     }
 #if defined(RENODX_RECORDER)
     if (place_with_materials && shared.rt_values_generation == 0 && !hit_materials_.Made()) {
@@ -24488,8 +24566,24 @@ class RtScene12 {
     if (tiled_pools_ && hit_materials_.Made()) {
       uint64_t tiles = 0;
       for (const auto& [index, end] : pools.last(MATERIAL_POOLS)) tiles += PoolTilesFor(index, end).taken;
-      const uint32_t heaps = PoolHeapsFor(tiles);
-      no_material_room = no_material_room || (heaps != 0 && !MaterialsFit(heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES)));
+      // With the heap that MapPools starts ahead: growth in small steps never needs another one at once. While ReSTIR PT's room is to come,
+      // without a new heap too: the rays' own pools start most of them, unasked, and what the materials take of those is gone for it.
+      const uint32_t heaps = (tiles != 0 ? PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u);
+      const bool asks = heaps != 0 || (tiles != 0 && paths_room_ != 0);
+#if defined(RENODX_RECORDER)
+      if (asks && TestsVideoRoom()) {
+        slow_report_ += std::format("{}[TW ray tracing] Test: the hits' materials asked for {} MB more at trace {}: {} MB are free.", (slow_report_.empty() ? "" : "\n"),
+                                    (heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES)) >> 20, scene_, std::min(FreeVideoRoom().bytes, video_room_before_) >> 20);
+      }
+#endif
+      if (asks && !MaterialsGrow(heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES))) {
+        // Last frame's scene is optional itself, made or on its way: it goes with the next trace, and counts as free until the card's number has it,
+        // else the materials would go for good because of it [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:122-141, :246-256: what is on its
+        // way out counts first].
+        last_scene_asked_back_frame_ = frame;
+        no_material_room = no_material_room || !(scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLeaving())
+                           || !MaterialsGrow(heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES), LastSceneBytes());
+      }
     }
     if (hit_materials_.Made() && (no_material_room || !MapPools(pools.last(MATERIAL_POOLS), "the hits' materials"))) {
       hit_materials_.NoEntries(slot_index);
@@ -31088,6 +31182,10 @@ class RtScene12 {
   bool material_ser_said_ = false;
   bool hit_materials_refused_ = false;
   MaterialsWait materials_wait_;
+  // This trace: what ReSTIR PT, the denoiser the whole mode needs beside it and the torches still take of the card; 0 once ReSTIR PT's
+  // memory stands or stays away (MaterialsWait::PathsCome). The hits' materials and their textures leave it free [NV: dxvk-remix
+  // rtx_texture_manager.cpp:1653-1661, which takes 2 GiB: here the sizes are known].
+  uint64_t paths_room_ = 0;
   bool materials_on_ = false;  // the last trace's request
   bool material_pools_refused_ = false;  // by the last trace: RefuseHitMaterials waits for its list
   bool blends_full_said_ = false;

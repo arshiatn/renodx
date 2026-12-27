@@ -10,7 +10,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth')
+      [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth,refused_steps')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 . (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
@@ -143,6 +143,10 @@ $HelperFaults = @(
   # A cluster's corners stand as if every one before it were full: right for a capture that tells no things, wrong for one that does.
   @{ Name = 'moving_things'; Cells = 'moving'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('corner_places[cluster_count - compact_clusters] = {first_vertex + (first * 3), CORNERS_IN_ORDER};',
       'corner_places[cluster_count - compact_clusters] = {first_vertex + (std::min((cluster_count - source_clusters) * CLUSTER_TRIANGLES, unit_triangles - 1) * 3), CORNERS_IN_ORDER};')) },
+  # More of the materials is asked for only where a heap is lacking at once, not with the one that comes ahead: never, in small steps; or with the 896 MB
+  # of the first ones, not with 512.
+  @{ Name = 'steps_unasked'; Cells = 'refused_steps'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('const uint32_t heaps = (tiles != 0 ? PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u);', 'const uint32_t heaps = (tiles != 0 ? PoolHeapsFor(tiles) : 0u);')) },
+  @{ Name = 'steps_896'; Cells = 'refused_steps'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);', 'paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_KEPT);')) },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )

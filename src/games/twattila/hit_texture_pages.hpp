@@ -360,6 +360,7 @@ class PageWriter {
   void ReleaseAll() {
     const std::unique_lock lock(mutex_);
     ReleaseAllUnlocked();
+    ForgetBudget();
   }
 
   // The device or the helper is gone.
@@ -390,7 +391,7 @@ class PageWriter {
     const std::shared_lock lock(mutex_);
     return route_known_ ? route_ : ROUTE_NONE;
   }
-  // For the settings row: the budget and what is used of it.
+  // The budget (0: the helper has not told this scene's yet) and what is used of it.
   [[nodiscard]] std::pair<uint64_t, uint64_t> Memory() const {
     const std::shared_lock lock(mutex_);
     return {budget_bytes_, used_bytes_};
@@ -400,6 +401,8 @@ class PageWriter {
   bool test_no_wait_ = false;  // the pages written without BeforeSharedWrites
   bool test_any_order_ = false;  // a list written while the last one may not be read yet
   bool test_unwaited_set_ = false;  // the same, only with a new set's first request
+  bool test_budget_kept_ = false;   // the last scene's budget stays
+  bool test_old_answer_ = false;    // it comes back with the answer to that scene's last list
   uint32_t test_refused_route_ = ROUTE_NONE;
   uint32_t test_wrong_probe_ = PAGE_KINDS;  // route (b)'s probe of this kind goes with one wrong byte
   std::function<bool()> test_late_;  // whether a hash is not there yet: the test's word in place of the card's
@@ -1093,6 +1096,16 @@ class PageWriter {
     free_ids_.emplace_back(id, frame_);
   }
 
+  // A new scene, or the device is gone: the last scene's budget says nothing about the next one's. Whoever chooses by it (rt_material_table.hpp
+  // GroundSize, already in the loading screen) waits for an answer to a list of the new scene's; the last list's may still come (Fill).
+  void ForgetBudget() {
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    if (test_budget_kept_) return;
+#endif
+    budget_bytes_ = 0;
+    budget_after_ = serial_;
+  }
+
   void ReleaseAllUnlocked() {
     for (uint32_t id = FIRST_ID; id < textures_.size(); ++id) {
       if (textures_[id].state == State::NEW || textures_[id].state == State::LIVE) Release(id);
@@ -1189,7 +1202,14 @@ class PageWriter {
       return;
     }
     next_open_ = output.next_open;
-    budget_bytes_ = output.budget_bytes;
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    const bool of_this_scene = serial_ != budget_after_ || test_old_answer_;
+#else
+    const bool of_this_scene = serial_ != budget_after_;
+#endif
+    if (of_this_scene) {
+      budget_bytes_ = output.budget_bytes;
+    }
     used_bytes_ = output.used_bytes;
     if (probing_) {
       if (sent.pages_serial != pages_.serial) return;  // an answer about the route before: RGBA8 and R8 are probed on both
@@ -1284,6 +1304,7 @@ class PageWriter {
   }
 
   void ResetUnlocked() {
+    ForgetBudget();
     if (block_ != nullptr) {
       UnmapViewOfFile(std::exchange(block_, nullptr));
     }
@@ -1383,6 +1404,7 @@ class PageWriter {
   uint32_t lists_without_masks_ = 0;  // since they were wanted: those without a block or memory, not taken, or that left one behind
   bool held_back_ = false;  // list_ is whole and did not go: the last one may not be read yet
   uint64_t budget_bytes_ = 0;
+  uint32_t budget_after_ = 0;  // the last list of the scene before: no answer to it gives a budget
   uint64_t used_bytes_ = 0;
   uint64_t merged_ = 0;
 
