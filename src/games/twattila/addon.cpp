@@ -6038,6 +6038,7 @@ bool AttachAddon() {
           .view_size = {runtime.positions.size[0], runtime.positions.size[1]},
           .clip_to_eye = (runtime.eye[3] != 0.f ? runtime.positions.inverse_view_projection : std::array<float, 16>{}),
           .places = (traced ? bridge.rt_positions.srv.Get() : nullptr),
+          .faces = (traced ? bridge.rt_geo_normal.srv.Get() : nullptr),
           .sun = bridge.rt_sun.srv.Get(),
           .bounce = bounce,
           .reflection = (reflected ? bridge.rt_reflection.srv.Get() : nullptr),

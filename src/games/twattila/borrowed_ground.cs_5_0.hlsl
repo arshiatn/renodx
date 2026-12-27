@@ -11,11 +11,16 @@
 // - Sun: the game's own form (tw_sun_light.hlsli) x the visibility and the tint its sun draw read, the light through smoke among them.
 // - Sky and bounce: the rays' bounce as the ground gets it (light_bounce_apply.hlsli), and the game's ambient light where they do not bring it.
 // - Torches: the path traced ones in their two parts, as the helper hands them over (dlaa_bridge.h RT_DI_PARTS).
-// - Reflection: the rays', else the game's environment as its reflection pass reads it (shaders/ssr00_0x66006BEA.ps_5_0.hlsl:155-198, :395-403;
+// - Reflection: the rays', else the game's environment as its reflection pass reads it (shaders/ssr00_0x66006BEA.ps_5_0.hlsl:158-202, :366-379;
 //   ssr_environment.hlsli). Unified path tracing hands its diffuse and its specular light over in the pictures of the bounce and the reflection,
 //   the sun and torches it takes along by their own: the same program.
-// Left out, no light on the ground: the campaign's painted overlay and shroud. Not in it either: that pass's two blurs of the environment over up to
-// 9 pixels each way, the wider the rougher; each pixel here has its own way's. Before that pass has drawn, the sun draw's cube, above the horizon alone.
+//   With the game's Screen Space Reflections off that pass is not drawn, and the sun draw lays the environment itself: then in its form.
+// Left out, no light on the ground: the campaign's painted overlay and shroud. Not in it either: what that pass's own march over the screen met
+// (:218-363; the environment stands there too), and its two blurs over up to 9 pixels each way, the wider the rougher; each pixel here has its own
+// way's. Before that pass has drawn, the sun draw's cube, above the horizon alone.
+// The lent normal is turned to the side of the drawn triangle that is seen, as the thing's own is (borrowed_light.ps_4_0.hlsl) [NV: RTX Remix a437ee8
+// surface_interaction.slangh:282, :422-424: every surface's, "Do not flip based on view vector!"]: the game draws both sides of a leaf or a cloth
+// with one normal. The light stays the one the game puts there, which it works out with the normal as it is.
 #define LIGHT_BOUNCE_RESOLVED
 #define LIGHT_BOUNCE_DIRECTIONAL
 #include "./light_bounce.hlsli"
@@ -29,6 +34,7 @@
 #include "./rr_specular.hlsli"
 #include "./ssr_environment.hlsli"
 #include "./tw_sun_light.hlsli"
+#include "./dlaa_helper/rt_surface_normal.hlsli"
 
 // What the ground does not have is unbound and reads 0.
 Texture2D<float4> places : register(t60);       // rt_positions': xyz from the eye, w the distance (0: the sky), at the frame's trace
@@ -41,6 +47,7 @@ Texture2D<float> reflection_occlusion : register(t66);  // t46 of the reflection
 Texture2D<float4> reflection : register(t67);   // dlaa_bridge.h rt_reflection
 Texture2D<float3> torches[2] : register(t68);   // rt_di_composite_parts.ps_5_0.hlsl's; with GROUND_TORCHES_SHINE rt_di_composite.ps_5_0.hlsl's
 Texture2D<uint> material : register(t70);       // the stencil's byte
+Texture2D<uint> faces : register(t71);          // dlaa_bridge.h rt_geo_normal: the drawn triangles' own normals, on the side that is seen
 
 RWTexture2D<float> ground_depth : register(u0);
 RWTexture2D<snorm float4> ground_normal : register(u1);
@@ -57,6 +64,11 @@ cbuffer borrowed_light : register(b13)  // borrowed_light.hpp Constants
   uint asks_blue_noise;            // the search's alone
   float occlusion_strength;        // ssr00's SI.reflection_occlusion
   float3 eye;                      // the world's
+}
+
+cbuffer sun_draw_lighting : register(b4)  // of the ground's sun draw's lighting_VS_PS
+{
+  uint apply_environment_specular;  // not 0: that draw lays the environment on, as the game does without its reflection pass
 }
 
 // borrowed_ground.hpp's.
@@ -95,8 +107,34 @@ void main(uint3 id : SV_DispatchThreadID)
                    && depth < 1.f && place.w > 0.f && abs(traced_depth - depth) <= 16.f / 16777216.f;
   float3 diffuse = 0.f;
   float3 shine = 0.f;
+  float3 lent_normal = normal;
   [branch]
   if (lit) {
+    const uint face = faces.Load(pixel);
+    float3 side;
+    [branch]
+    if (face != 0u && face < FORWARD_FACE_MARKS) {
+      side = ForwardOctahedron(face);
+    } else {
+      // None: from the neighbours' places, as every pass of the helper takes it (dlaa_helper/rt_camera.hlsli SurfaceNormal).
+      const float3 right = float3(pixel_ways[0].x, pixel_ways[1].x, pixel_ways[2].x);
+      const float3 down = float3(pixel_ways[0].y, pixel_ways[1].y, pixel_ways[2].y);
+      const float3 forward = cross(right, down);
+      const float4 rows[4] = {float4(right, 0.f), float4(-down, 0.f), (float4)0.f,
+                              float4(forward / dot(forward, float3(pixel_ways[0].z, pixel_ways[1].z, pixel_ways[2].z)), 0.f)};
+      Neighbours neighbours;
+      neighbours.left = places.Load(pixel - int3(1, 0, 0));
+      neighbours.right = places.Load(pixel + int3(1, 0, 0));
+      neighbours.above = places.Load(pixel - int3(0, 1, 0));
+      neighbours.below = places.Load(pixel + int3(0, 1, 0));
+      neighbours.left_2 = places.Load(pixel - int3(2, 0, 0));
+      neighbours.right_2 = places.Load(pixel + int3(2, 0, 0));
+      neighbours.above_2 = places.Load(pixel - int3(0, 2, 0));
+      neighbours.below_2 = places.Load(pixel + int3(0, 2, 0));
+      side = SurfaceNormalBy(pixel.xy, int2(view_size), place, neighbours, rows, 0.f);
+    }
+    lent_normal = (dot(side, place.xyz) * dot(side, normal) > 0.f) ? -normal : normal;
+
     const float reflectance = skin ? 0.f : surface.channel_2.w;
     const float3 way = normalize(place.xyz);
 
@@ -144,19 +182,22 @@ void main(uint3 id : SV_DispatchThreadID)
     } else {
       diffuse += torches[0].Load(pixel);
     }
-    // As the game's reflection pass lays them on (shaders/reflections_blur_y_0xEAF8F13B.ps_4_0.hlsl): the standard model alone.
+    ForwardSurface mirror = (ForwardSurface)0;
+    mirror.normal = normal;
+    mirror.roughness = 1.f - surface.channel_1.w;
+    mirror.reflectance = surface.channel_2.w;
+    mirror.specular = surface.channel_3.rgb;
     [branch]
-    if ((stencil & 15u) == TW_POINT_LIGHT_SLM) {
+    if (surface.model == TW_POINT_LIGHT_SLM && (ground_flags & GROUND_ENVIRONMENT) == 0u && apply_environment_specular != 0u) {
+      // The sun draw's form (0xC64DB947, late_combine.ps_5_0.hlsl): the cube at a level of the roughness, all of the mirrored way, under its occlusion.
+      shine += t_environment.SampleLevel(s_linear_clamp, reflect(way, normal), mirror.roughness * 8.f).rgb * occlusion * ForwardGameShine(mirror, way);
+    } else if ((stencil & 15u) == TW_POINT_LIGHT_SLM) {
+      // As the game's reflection pass lays them on (shaders/reflections_blur_y_0xEAF8F13B.ps_4_0.hlsl): the standard model alone.
       const float4 traced = reflection.Load(pixel);
       [branch]
       if (traced.a > 1.75f) {  // dlaa_bridge.h RT_REFLECTION_MATERIAL: the material is in it
         shine += traced.rgb;
       } else {
-        ForwardSurface mirror = (ForwardSurface)0;
-        mirror.normal = normal;
-        mirror.roughness = 1.f - surface.channel_1.w;
-        mirror.reflectance = surface.channel_2.w;
-        mirror.specular = surface.channel_3.rgb;
         const bool traced_here = ((ground_flags & GROUND_REFLECTED_WHOLE) != 0u) ? (traced.a > 0.5f)
                                  : ((ground_flags & GROUND_REFLECTED) != 0u && (((ground_flags & GROUND_REFLECTED_LOBE) != 0u) ? GlossRoughness(surface.channel_1.w) : mirror.roughness) <= 0.75f);
         const float share = traced_here ? saturate(traced.a) : 0.f;
@@ -169,7 +210,7 @@ void main(uint3 id : SV_DispatchThreadID)
     }
   }
   ground_depth[id.xy] = depth;
-  ground_normal[id.xy] = float4(normal, 0.f);
+  ground_normal[id.xy] = float4(lent_normal, 0.f);
   ground_diffuse[id.xy] = float4(diffuse, lit ? 1.f : 0.f);
   ground_shine[id.xy] = float4(shine, 0.f);
 }
