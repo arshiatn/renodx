@@ -42,6 +42,7 @@ $PathBase = '86de0f28d'
 $TaaBase = 'd40a14e07'
 $GateBase = '6483bf7c1'
 # Every draw's motion with last frame's record (MotionBefore's third number), the battle sea's and the soldiers' passes.
+# The rigid things drawn again: the campaign map's sky dome (motion_past.hlsli MotionPastRigidPlacement, 2a2f3aa54).
 $IntendedShaders = @(
   'motion_draw_branch_sm3_past.vs_4_0.hlsl', 'motion_draw_branch_sm41_past.vs_4_1.hlsl', 'motion_draw_branch_sm5_past.vs_5_0.hlsl',
   'motion_draw_cloth_sm3_past.vs_4_0.hlsl', 'motion_draw_cloth_sm41_past.vs_4_1.hlsl', 'motion_draw_grass00_past.vs_5_0.hlsl', 'motion_draw_grass01_past.vs_4_0.hlsl',
@@ -54,11 +55,14 @@ $IntendedShaders = @(
   'motion_draw_sail_symbol_sm3_past.vs_4_0.hlsl', 'motion_draw_sail_symbol_sm41_past.vs_4_1.hlsl', 'motion_draw_unit_4_bones_dismember_sm3_past.vs_4_0.hlsl',
   'motion_draw_unit_4_bones_dismember_sm41_past.vs_4_1.hlsl', 'motion_draw_unit_4_bones_sm3_past.vs_4_0.hlsl', 'motion_draw_unit_4_bones_sm41_past.vs_4_1.hlsl',
   'motion_draw_unit_dismember_sm3_past.vs_4_0.hlsl', 'motion_draw_unit_dismember_sm41_past.vs_4_1.hlsl', 'motion_draw_unit_sm3_past.vs_4_0.hlsl',
-  'motion_draw_unit_sm41_past.vs_4_1.hlsl', 'motion_sea_pixels.cs_5_0.hlsl', 'soldier_pixels.cs_5_0.hlsl', 'soldier_pixels_depth.cs_5_0.hlsl'
+  'motion_draw_unit_sm41_past.vs_4_1.hlsl', 'motion_sea_pixels.cs_5_0.hlsl', 'soldier_pixels.cs_5_0.hlsl', 'soldier_pixels_depth.cs_5_0.hlsl',
+  'motion_rigid_sm3_past.vs_4_0.hlsl', 'motion_rigid_sm41_past.vs_4_1.hlsl', 'motion_rigid_blend_sm3_past.vs_4_0.hlsl', 'motion_rigid_blend_wind_sm3_past.vs_4_0.hlsl'
 )
+# Attila's alone: a pixel of the sky's depth is a direction (TW_AA_SKY_AT_INFINITY, f0dda7ef3; the other games define it 0, so theirs stay equal).
+$IntendedAttila = @('aa_dlaa_prepare.cs_5_0.hlsl')
 # No comparable base: none.
 $NoBaseShaders = @()
-# The motion lane's files: its shaders, the debug view, the soldiers' passes, and DLSS's prepare pass (the same bytes: its twin alone reads the third channel).
+# The motion lane's files: its shaders, the debug view, the soldiers' passes, and DLSS's prepare pass (its twin alone reads the third channel).
 $GateFiles = '^src/games/twattila/(motion[^/]*|aa_dlaa_finish\.cs_5_0|aa_dlaa_prepare[^/]*|soldier_pixels[^/]*)\.hlsli?$'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard') (Split-Path -Leaf $repairRoot) }
@@ -296,8 +300,8 @@ foreach ($unit in $units) {
     $differ += $unit
   }
 }
-$intended = @($units | Where-Object { $IntendedShaders -contains (Split-Path -Leaf $_.File) })
-$unintended = @($differ | Where-Object { $IntendedShaders -notcontains (Split-Path -Leaf $_.File) })
+$intended = @($units | Where-Object { $IntendedShaders -contains (Split-Path -Leaf $_.File) -or ($_.File -like '*\src\games\twattila\*' -and $IntendedAttila -contains (Split-Path -Leaf $_.File)) })
+$unintended = @($differ | Where-Object { $intended -notcontains $_ })
 $unchanged = @($intended | Where-Object { $differ -notcontains $_ })
 $staleNoBase = @($NoBaseShaders | Where-Object { $noBase -notcontains $_ })
 $failedCompiles | ForEach-Object { "  compile FAIL $_" }
