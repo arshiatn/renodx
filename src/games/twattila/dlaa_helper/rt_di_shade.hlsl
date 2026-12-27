@@ -78,7 +78,10 @@ void StoreSky(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
   } else if (positions[pixel].w > 0.f) {
     // A surface without a memory takes one ray of its own, as it does for the sun (StoreSun).
     const float4 position = positions[pixel];
-    const float3 normal = SurfaceNormal(int2(pixel), position);
+    // The G-buffer's normal as the paths' guide has it, whatever the light model; the depth's only where none is drawn.
+    const uint drawn = light_surface[pixel].x;
+    const float3 drawn_normal = float3(drawn & 0xFFu, (drawn >> 8u) & 0xFFu, (drawn >> 16u) & 0xFFu) * (2.f / 255.f) - 1.f;
+    const float3 normal = ((drawn & 0xFFFFFFu) != 0u && dot(drawn_normal, drawn_normal) > 9.99895e-7f) ? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position);
     const float4 start_place = StartPlace(position);
     start = DiSkyStart(position.xyz, normal, DiSkyStep(pixel, position, start_place, normal), sun[uint2(1, 0)].xyz, start_place.xyz);
     direction = CosineDirection(normal, Random(uint4(pixel, frame, DIM_DI_INITIAL + 4u)), Random(uint4(pixel, frame, DIM_DI_INITIAL + 5u)));

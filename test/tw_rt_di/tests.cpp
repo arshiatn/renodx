@@ -1740,11 +1740,11 @@ int main(int argc, char** argv) {
       came[pixel][3] = std::hypot(came[pixel][0] - camera[0], camera[1] + 0.02f, came[pixel][2] - camera[2]);
     }
     std::vector<std::array<uint32_t, 4>> kinds_of_surface = surface;
-    for (size_t pixel = size_t{SKIN_ROWS} * WIDTH; pixel < size_t{PLAIN_ROWS} * WIDTH; ++pixel) {
+    // The ones without a light model lean as the skin does: their own ray goes about the drawn normal.
+    for (size_t pixel = size_t{SKIN_ROWS} * WIDTH; pixel < kinds_of_surface.size(); ++pixel) {
       kinds_of_surface[pixel][0] = (kinds_of_surface[pixel][0] & 0xFF000000u) | 17u | (186u << 8) | (102u << 16);
-      kinds_of_surface[pixel][3] = 3;
+      kinds_of_surface[pixel][3] = (pixel < size_t{PLAIN_ROWS} * WIDTH) ? 3 : 0;
     }
-    for (size_t pixel = size_t{PLAIN_ROWS} * WIDTH; pixel < kinds_of_surface.size(); ++pixel) kinds_of_surface[pixel][3] = 0;
     std::vector<Float4> day = sun;
     const float length = std::sqrt(0.36f + 1.f + 0.04f);
     day[0] = {0.6f / length, 1.f / length, 0.2f / length, 1.f};
@@ -1916,7 +1916,7 @@ int main(int argc, char** argv) {
           continue;
         }
         ++found->pixels[kind];
-        exact[kind] += (arm.open && kind != SKIN) ? open_sky : double{truth[0]};
+        exact[kind] += (arm.open && kind < SKIN) ? open_sky : double{truth[0]};
         exact_rest[kind] += truth[1];
         found->noise[kind] += std::sqrt(std::max((squares / arm.frames) - ((sum / arm.frames) * (sum / arm.frames)), 0.0));
       }
@@ -1995,7 +1995,7 @@ int main(int argc, char** argv) {
       const char* to = nullptr;
     };
     constexpr const char* JOINED = "RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf);";
-    constexpr std::array<Fault, 10> FAULTS = {{
+    constexpr std::array<Fault, 11> FAULTS = {{
         {"the sky joined twice", WALLS, 0, L"rt_di_initial.hlsli", JOINED,
          "RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf); RTXDI_CombineDIReservoirs(joined, sky_pick, 0.5f, sky_pick.targetPdf);"},
         {"its index the sun's", WALLS, 0, L"rt_di_initial.hlsli", "sky_alone.environmentLightParams.lightIndex = SKY_LIGHT;", "sky_alone.environmentLightParams.lightIndex = SUN_LIGHT;"},
@@ -2009,6 +2009,7 @@ int main(int argc, char** argv) {
          "SkyCalibration(surface.normal) * (1.f / 3.14159265f);"},
         {"a wrong density in the target", WALLS, EVERY_PASS, BRIDGE, "/ light_sample.solid_angle_pdf;", "* 3.14159265f;"},
         {"the own ray without the receiver's scale", WALLS, 3, L"rt_di_shade.hlsl", "SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(normal)", "SkyLight(direction, KeptShade(), 0.f)"},
+        {"the own ray about the depth's normal", WALLS, 3, L"rt_di_shade.hlsl", "? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position);", "? SurfaceNormal(int2(pixel), position) : SurfaceNormal(int2(pixel), position);"},
     }};
     for (const Fault& fault : FAULTS) {
       std::array<Shader, 4> shaders = shipped;
