@@ -3,8 +3,9 @@ param(
   [Parameter(Mandatory)][string]$RealHelper,
   # One line a run: the program's words (tests.cpp). None: every case.
   [string[]]$Rows = @(),
-  [double]$NeedVramGb = 5,
-  [double]$NeedRamGb = 4,
+  # The ticket's memory where a row takes more than the program says itself (tests.cpp TakeCard).
+  [double]$NeedVramGb = 0,
+  [double]$NeedRamGb = 0,
   [switch]$BuildOnly,
   [switch]$RunOnly,
   [switch]$NoLock
@@ -23,7 +24,7 @@ if (-not $RunOnly) {
   } finally { Pop-Location }
 }
 if ($BuildOnly) { return }
-. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+. (Join-Path $PSScriptRoot '..\tw_ask_for_card.ps1')
 if ($Rows.Count -eq 0) {
   # The last eight are planted faults: the wiring's, a water that blocks the bed's sun, a late surface with the bed's depths, one with the
   # bed's motion, two whose frames have other numbers than the truth's, a pause too short for its memory to go, and one that loses its history.
@@ -37,23 +38,21 @@ if ($Rows.Count -eq 0) {
 }
 $failed = @()
 $bytes = @{}  # inputs=start's and inputs=exchange's
-$record = Enter-CardTicket 'tw_late_sun' $NeedVramGb $NeedRamGb -NoLock:$NoLock
-try {
-  foreach ($row in $Rows) {
-    $lines = @()
-    try { Invoke-OnCard $exe ($row -split ' ') -Minutes 8 -NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
-    if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
-    # A fault's run must fail.
-    if (($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
-    $log = Join-Path $folder 'renodx-tw-dlaa64.log'
-    if (Test-Path -LiteralPath $log) {
-      for ($wait = 0; $wait -lt 100; $wait++) {
-        try { [IO.File]::Open($log, 'Open', 'ReadWrite', 'None').Close(); break } catch { Start-Sleep -Milliseconds 200 }
-      }
-      Move-Item -LiteralPath $log -Destination (Join-Path $folder ("late_sun_{0}.txt" -f ($row -replace '[^\w]+', '_'))) -Force
+foreach ($row in $Rows) {
+  $lines = @()
+  # A ticket a row, from its scene, reckoned before, to its last picture.
+  try { Invoke-AskingForCard $exe ($row -split ' ') -Note 'tw_late_sun' -Minutes 8 -VramGb $NeedVramGb -RamGb $NeedRamGb -NoLock:$NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
+  if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
+  # A fault's run must fail.
+  if (($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
+  $log = Join-Path $folder 'renodx-tw-dlaa64.log'
+  if (Test-Path -LiteralPath $log) {
+    for ($wait = 0; $wait -lt 100; $wait++) {
+      try { [IO.File]::Open($log, 'Open', 'ReadWrite', 'None').Close(); break } catch { Start-Sleep -Milliseconds 200 }
     }
+    Move-Item -LiteralPath $log -Destination (Join-Path $folder ("late_sun_{0}.txt" -f ($row -replace '[^\w]+', '_'))) -Force
   }
-} finally { if ($record) { Exit-GpuLock -Record $record } }
+}
 if ($bytes.Count -eq 2 -and ($bytes['start'] -eq '' -or $bytes['start'] -ne $bytes['exchange'])) { $failed += 'the bytes behind the exchanges are not those of a run at this size from the start' }
 if ($failed.Count) { throw "FAILED: $($failed -join '; ')" }
 "tw_late_sun: $($Rows.Count) row(s) as they must be"

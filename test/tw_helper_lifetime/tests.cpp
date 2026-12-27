@@ -91,8 +91,9 @@ template <typename Step>
 bool Reached(const Step& step, HANDLE answering = nullptr, ULONGLONG limit = END_LIMIT) {
   for (const ULONGLONG until = GetTickCount64() + limit; GetTickCount64() < until; Sleep(1)) {
     if (step()) return true;
-    // Nothing more comes from a process that ended: one last look.
-    if (answering != nullptr && WaitForSingleObject(answering, 0) == WAIT_OBJECT_0) break;
+    // Nothing more comes from a process that ended, nor from a helper whose rays are off for good (its main.cpp RT_OFF): one last look.
+    if (answering != nullptr
+        && (WaitForSingleObject(answering, 0) == WAIT_OBJECT_0 || twattila::dlaa_bridge::TraceStatus().starts_with("Ray tracing off after"))) break;
   }
   return step();
 }
@@ -197,6 +198,23 @@ void Check(bool passed, const char* message) {
   }
   TerminateProcess(GetCurrentProcess(), 1);
   std::abort();
+}
+
+// The card's ticket, for a program that test/tw_ask_for_card.ps1 started: taken for a group of rows under their name and with
+// their own need (GB of video memory, of RAM), given back where nothing of this program is on the card. Any other caller holds one for the whole run.
+bool holds_card = false;
+void FreeCard() {
+  if (std::exchange(holds_card, false)) {
+    std::puts("-- the card is free");
+  }
+}
+void TakeCard(const char* rows, double video_gb, double ram_gb) {
+  if (GetEnvironmentVariableW(L"RENODX_TW_TEST_ASK_CARD", nullptr, 0) == 0) return;
+  FreeCard();
+  std::printf("-- the card: %s | %.1f | %.1f\n", rows, video_gb, ram_gb);
+  std::array<char, 32> answer = {};
+  Check(std::fgets(answer.data(), static_cast<int>(answer.size()), stdin) != nullptr, "the caller's ticket");
+  holds_card = true;
 }
 
 // The game's queue past a wait whose value is not there yet. The cases end the helper before its value, so the graphics
@@ -687,6 +705,20 @@ std::string ReadHelperLog() {
 // R11G11B10F (Start::narrow): not one message of the layer about what the helper does with them (layer_lines: its one notice apart).
 int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts, bool narrow = false, bool sky_map = false) {
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
+  // The starts' groups for the card's ticket (TakeCard): a start leaves nothing on the card, so another ticket can come between two.
+  constexpr double STARTS_VIDEO_GB = 6.0;
+  constexpr double STARTS_RAM_GB = 5.0;
+  if (delayed) {
+    TakeCard("late warm-ahead", STARTS_VIDEO_GB, STARTS_RAM_GB);
+  } else if (narrow) {
+    TakeCard("narrow colour", STARTS_VIDEO_GB, STARTS_RAM_GB);
+  } else if (sky_map) {
+    TakeCard("sky map", STARTS_VIDEO_GB, STARTS_RAM_GB);
+  } else if (old_hosts) {
+    TakeCard("older blocks without rays", 3.0, 2.5);
+  } else {
+    TakeCard("starts", STARTS_VIDEO_GB, STARTS_RAM_GB);
+  }
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                     game.device.GetAddressOf(), nullptr, game.context.GetAddressOf()))
@@ -762,8 +794,18 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
   std::vector<long> quiet_reconstruction;
   std::vector<long> quiet_scene;
   const ULONGLONG LATE_ANSWER_LIMIT = bridge_api::OPEN_BUDGET_MS + 10000;
+  // The last start's textures leave the card with the context's next Flush (1.2 GB), so that it comes before the ticket goes.
+  const auto leave_card = [&] {
+    game.context->ClearState();
+    game.context->Flush();
+    FreeCard();
+  };
   const auto run = [&](const Start& start) {
-    Sleep(start.quiet_ms);
+    if (start.quiet_ms != 0) {
+      leave_card();
+      Sleep(start.quiet_ms);
+      TakeCard("starts after quiet", STARTS_VIDEO_GB, STARTS_RAM_GB);
+    }
     SetEnvironmentVariableW(L"RENODX_TW_REPLAYABLE", start.replayable ? L"1" : nullptr);
     SetEnvironmentVariableW(L"RENODX_TW_TEST_WARM_DELAY_MS",
                             (start.warm_delay_ms != 0) ? std::to_wstring(start.warm_delay_ms).c_str() : nullptr);
@@ -1313,6 +1355,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     run({.name = "an older addon's block (v43)", .bridge_version = 43});
     run({.name = "an older addon's block (v46)", .bridge_version = 46});
     // Those with the masks, the ones that still get rays.
+    leave_card();
+    TakeCard("older blocks with rays", STARTS_VIDEO_GB, STARTS_RAM_GB);
     for (uint32_t version = bridge_api::MASKS_VERSION; version < bridge_api::VERSION; ++version) {
       const std::string name = std::format("an older addon's block (v{})", version);
       run({.name = name.c_str(), .bridge_version = version});
@@ -1563,6 +1607,7 @@ int ShotTest() {
 // removed device's answer for the card's (run.ps1 -ControlCardsHelper: that check must fail).
 int CardsTest() {
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
+  TakeCard("other cards", 4.0, 3.0);
   // As in a game, whose working folder the helper inherits: not the helper's own (gpu_completion.hpp AGILITY_SDK_PATH is relative to the exe).
   std::array<wchar_t, MAX_PATH> windows = {};
   Check(GetWindowsDirectoryW(windows.data(), MAX_PATH) != 0 && SetCurrentDirectoryW(windows.data()), "a working folder that is not the helper's");
@@ -1633,6 +1678,7 @@ int CardsTest() {
 // DLSS alone goes within 20 s of traces too, but not in 5 s without any request, nor at the first trace after them (each frame asks for its
 // rays before DLSS), nor where the add-on says that it is still chosen.
 int IdleTest() {
+  TakeCard("upscaler off", 6.0, 5.5);
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                     game.device.GetAddressOf(), nullptr, game.context.GetAddressOf()))
