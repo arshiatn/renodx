@@ -471,8 +471,8 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface prev
   const bool last_scene = (di_flags & DI_LAST_SCENE) != 0u;
   const bool last_place = !light_sample.moved;
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, last_scene);
-  if (light_sample.light == SKY_LIGHT) return DiVisible(last_place ? previous.sky_origin : current.sky_origin, light_sample.position, last_scene);
-  return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, last_scene);
+  return DiVisible((light_sample.light == SKY_LIGHT) ? (last_place ? previous.sky_origin : current.sky_origin) : (last_place ? previous.origin : current.origin),
+                   light_sample.position, last_scene);
 #else
   if (light_sample.light == SUN_LIGHT) return SunSeenConservative(previous.sun_origin, light_sample.direction);
   return DiVisible((light_sample.light == SKY_LIGHT) ? previous.sky_origin : previous.origin, light_sample.position);

@@ -4157,9 +4157,7 @@ int main(int argc, char** argv) {
       uint32_t ignored = 0;
       CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "surface = DiMovedSurface(surface);  // the target", "{}"), 0.f, &ignored, nullptr, &weighed_last));
       CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "surface = DiMovedSurface(surface);  // the light's point", "{}"), 0.f, &ignored, nullptr, &placed_last));
-      CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "return DiVisible(last_place ? previous.origin : current.origin, light_sample.position, last_scene);",
-                                     "return DiVisible(previous.origin, light_sample.position, last_scene);"),
-                         0.f, &moved_blind, &torch_blind));
+      CHECK(moved_pixels(with_mutant(moved_shader, BRIDGE, "(last_place ? previous.origin : current.origin)", "previous.origin"), 0.f, &moved_blind, &torch_blind));
       bool part28 = moved_still == 0 && moved_still_low == 0 && moved_coming == 81 && moved_creeping == 81 && moved_by_length != 81;
       std::printf("%s 28 of 81 pixels %u and %u moved on a still body (must be 0), %u on one that comes toward the sun (81), %u on one that comes 3 mm, its starts 80 "
                   "degrees off the normal (81); mutant (the starts' length) %u (not 81)\n",
@@ -4390,7 +4388,7 @@ int main(int argc, char** argv) {
     CHECK(seen_by(bias_ray, DI_LAST_SCENE, &last));
     CHECK(seen_by(bias_ray, 0, &now));
     CHECK(seen_by(with_mutant(bias_ray, SURFACE, "query.TraceRayInline(scene_previous,", "query.TraceRayInline(scene,"), DI_LAST_SCENE, &wrong_scene));
-    CHECK(seen_by(with_mutant(bias_ray, BRIDGE, "DiVisible(last_place ? previous.origin : current.origin,", "DiVisible(current.origin,"), DI_LAST_SCENE, &wrong_surface));
+    CHECK(seen_by(with_mutant(bias_ray, BRIDGE, "(last_place ? previous.origin : current.origin)", "current.origin"), DI_LAST_SCENE, &wrong_surface));
     // 29. The board over the last surface: solid (last_scene), or cloth, not opaque as the helper builds it.
     {
       std::array<std::array<float, 3>, 3> elsewhere = {{{100.f, -9.f, 0.f}, {101.f, -9.f, 0.f}, {100.f, -9.f, 1.f}}};
