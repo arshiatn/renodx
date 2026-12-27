@@ -169,6 +169,10 @@
 //    comes 2 cm a frame. Mutants, one a place: the torches' front whole; last frame's ray from behind started in front; the drawn sky ray from
 //    the front; the draw from behind refused; the sky of a surface without a memory the front's, whole. (Ours, not NVIDIA's test: the mark, the split
 //    beside the game's own sun, and the draw from behind, which NVIDIA's bridges refuse.)
+//    And on cloth whose drawn normal leans 37 degrees past the far side, so that each ray starts on the camera's side of a normal that points away
+//    from it; and on cloth with places from the eye between cards 4 mm over and 4 mm under it, where a ray that starts as far off as a torch's is past
+//    the cards: the sky is 1,024 rays a side, each from its own side, off by the paths' step. Mutants: the start by the light's side alone; the sky
+//    behind as far off as the torches there. (Ours, not NVIDIA's test: which of our two starts a ray has; RTXPT, RTXDI and RTX Remix ship none.)
 // 42. rt_lights' DI build on that cloth, by the guides' mark: its pixels are the memory's with one torch in reach too, and of 40 torches its tiles
 //    list the first 32, those behind it among them; a solid beside it as ever; without the request's flag all are solids. Mutants: a cloth
 //    with one torch left to the game; the torches behind it listed last.
@@ -1895,9 +1899,14 @@ int main(int argc, char** argv) {
     Scene shade_scene;
     Scene roof_scene;
     Scene eye_scene;
+    Scene eye_cloth_scene;
     CHECK(make_scene(solid, &shade_scene, cards_at(0.4f)));
     CHECK(make_scene(roofed, &roof_scene));
     CHECK(make_scene(from_eye(solid), &eye_scene, from_eye(cards_at(0.004f))));
+    std::vector<std::array<float, 3>> both_sides = cards_at(0.004f);
+    const std::vector<std::array<float, 3>> under = cards_at(-0.004f);
+    both_sides.insert(both_sides.end(), under.begin(), under.end());
+    CHECK(make_scene(from_eye(solid), &eye_cloth_scene, from_eye(both_sides)));
     std::vector<Float4> placed = positions;
     std::fill_n(placed.begin(), size_t{SKY_ROWS} * WIDTH, Float4{});
     std::vector<Float4> placed_from_eye = placed;
@@ -1933,6 +1942,11 @@ int main(int argc, char** argv) {
     // The same picture as cloth but for the skin: also what has no model, whose sky the last pass draws by itself.
     std::vector<std::array<uint32_t, 4>> cloth_surface = kinds_of_surface;
     for (size_t pixel = 0; pixel < cloth_surface.size(); ++pixel) cloth_surface[pixel][3] |= (cloth_surface[pixel][3] == 3) ? 0u : 0x100u;
+    // That cloth with a drawn normal of (0.6, -0.8, 0): away from the camera, and no plane's (rt_scene.hlsli Planar), so its starts stand toward it.
+    std::vector<std::array<uint32_t, 4>> turned_surface = cloth_surface;
+    for (auto& texel : turned_surface) {
+      if (texel[3] != 3) texel[0] = (texel[0] & 0xFF000000u) | 204u | (26u << 8) | (128u << 16);
+    }
     const auto kept_lists = tile_lists;
     for (uint32_t light = 0; light < 29; ++light) {
       lights[light] = {0.3f + (0.09f * static_cast<float>(light)), 1.6f, 0.2f + (0.05f * static_cast<float>((light * 11) % 29)), 20.f};
@@ -1966,6 +1980,7 @@ int main(int argc, char** argv) {
       bool last_told = false;   // planted: each request says that the last one had the sky
       bool from_eye = false;    // the places from the eye, as the add-on sends them
       bool cloth = false;       // cloth_surface, the sky open below it too, every second torch under it
+      bool turned = false;      // turned_surface; its truth is rays, so never `open`
     };
     enum Class : size_t { GROUND, WALL, CARDS, SKIN, PLAIN, CLASSES };
     constexpr std::array<const char*, CLASSES> CLASS_NAMES = {"ground", "by the wall", "under the cards", "skin", "without a memory"};
@@ -1993,8 +2008,9 @@ int main(int argc, char** argv) {
       fill(positions_texture.Get(), (arm.from_eye ? placed_from_eye : placed).data(), 16);
       fill(last_positions_texture.Get(), (arm.comes ? came : (arm.from_eye ? placed_from_eye : placed)).data(), 16);
       fill(sun_texture.Get(), (arm.from_eye ? day_from_eye : day).data(), 16);
-      fill(surface_texture.Get(), (arm.cloth ? cloth_surface : kinds_of_surface).data(), 16);
-      fill(previous_surface_texture.Get(), (arm.cloth ? cloth_surface : kinds_of_surface).data(), 16);
+      const auto& drawn = arm.turned ? turned_surface : (arm.cloth ? cloth_surface : kinds_of_surface);
+      fill(surface_texture.Get(), drawn.data(), 16);
+      fill(previous_surface_texture.Get(), drawn.data(), 16);
       for (uint32_t light = 0; light < 29; ++light) lights[light][1] = (arm.cloth && (light & 1) != 0) ? -1.6f : 1.6f;
       for (auto& tile_list : tile_lists) {
         tile_list.resize(arm.torches);
@@ -2129,7 +2145,7 @@ int main(int argc, char** argv) {
     };
     ID3D12Resource* const open_floor = floor_scene.tlas.Get();
     ID3D12Resource* const shaded = shade_scene.tlas.Get();
-    enum ArmName : size_t { OPEN_FLOOR, WALLS, WALLS_3, WALLS_29, FAR_AWAY, COMES_AND_GOES, COMES_UP, LOW_CARDS, CLOTH, CLOTH_COMES, ARMS };
+    enum ArmName : size_t { OPEN_FLOOR, WALLS, WALLS_3, WALLS_29, FAR_AWAY, COMES_AND_GOES, COMES_UP, LOW_CARDS, CLOTH, CLOTH_COMES, CLOTH_TURNED, CLOTH_LOW_CARDS, ARMS };
     const std::array<Arm, ARMS> arms = {{
         {.name = "an open floor, 29 torches, the learned scale", .torches = 29, .tlas = open_floor, .open = true, .learned = true},
         {.name = "a wall and cards, no torch", .torches = 0, .tlas = shaded},
@@ -2141,6 +2157,8 @@ int main(int argc, char** argv) {
         {.name = "cards just over the floor, places from the eye, no torch", .torches = 0, .tlas = eye_scene.tlas.Get(), .from_eye = true},
         {.name = "cloth, 29 torches on its two sides", .torches = 29, .tlas = open_floor, .open = true, .cloth = true},
         {.name = "cloth that comes toward the sky, no torch", .torches = 0, .tlas = open_floor, .open = true, .comes = true, .cloth = true},
+        {.name = "cloth whose normal points away from the camera, no torch", .torches = 0, .tlas = open_floor, .cloth = true, .turned = true},
+        {.name = "cloth between low cards, places from the eye, no torch", .torches = 0, .tlas = eye_cloth_scene.tlas.Get(), .from_eye = true, .cloth = true},
     }};
     std::array<Found, ARMS> right;
     bool part41 = true;
@@ -2176,7 +2194,7 @@ int main(int argc, char** argv) {
       const char* to = nullptr;
     };
     constexpr const char* JOINED = "RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf);";
-    constexpr std::array<Fault, 16> FAULTS = {{
+    constexpr std::array<Fault, 18> FAULTS = {{
         {"the sky joined twice", WALLS, 0, L"rt_di_initial.hlsli", JOINED,
          "RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf); RTXDI_CombineDIReservoirs(joined, sky_pick, 0.5f, sky_pick.targetPdf);"},
         {"its index the sun's", WALLS, 0, L"rt_di_initial.hlsli", "sky_alone.environmentLightParams.lightIndex = SKY_LIGHT;", "sky_alone.environmentLightParams.lightIndex = SUN_LIGHT;"},
@@ -2194,6 +2212,8 @@ int main(int argc, char** argv) {
         {"last frame's ray from behind cloth started in front", CLOTH, 1, BRIDGE, "DiVisible(last_place ? DiStart(previous, light_sample)", "DiVisible(last_place ? previous.origin"},
         {"the drawn sky ray from the front of cloth", CLOTH, 0, BRIDGE, "di_drawn_start = DiStartToward(surface, direction, true);", "di_drawn_start = surface.sky_origin;"},
         {"the draw from behind cloth refused", CLOTH, 0, BRIDGE, "return behind || dot(", "return dot("},
+        {"the start by the light's side alone", CLOTH_TURNED, EVERY_PASS, BRIDGE, "if (side * dot(surface.normal, start - surface.position) >= 0.f) return start;", "if (side >= 0.f) return start;"},
+        {"the sky behind cloth from as far off as the torches", CLOTH_LOW_CARDS, EVERY_PASS, BRIDGE, "(sky ? distance(start, surface.position) : SurfaceOffset(surface.depth))", "SurfaceOffset(surface.depth)"},
         {"cloth without a memory: the front's sky, whole", CLOTH, 3, L"rt_di_shade.hlsl", "< surface.transmittance) normal", "< 0.f) normal"},
     }};
     for (const Fault& fault : FAULTS) {
