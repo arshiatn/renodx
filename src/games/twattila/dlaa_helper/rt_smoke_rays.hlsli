@@ -21,9 +21,9 @@ SmokeWords SmokeWordsAt(uint record_index, uint quad) {
 }
 
 // The picture at `at` of its card (0 to 1, along its side and its height), as it is; a kind the game draws without one: 1. What it
-// blocks: SmokeOpacity [the game's pixel shader vfx00 0xACE33D5D: opacity x mix(this cell, the next).a, cut to 1 by the blend]. Its
-// finest mip [NV: RTXDI fdbd9b3 RAB_RTShaders.hlsli:26 sampleGeometryMaterial(gs, 0, 0, 0, ...)]. Not at hand: SmokeDisc, for an
-// opacity of at most 1.
+// blocks: SmokeOpacity [the game's pixel shader vfx00 0xACE33D5D: opacity x mix(this cell, the next).a, cut to 1 by the blend]. For a
+// ray toward the sun or a torch, its finest mip [NV: RTXDI fdbd9b3 RAB_RTShaders.hlsli:26 sampleGeometryMaterial(gs, 0, 0, 0, ...)].
+// Not at hand: SmokeDisc, for an opacity of at most 1.
 float4 SmokeTexel(SmokeWords smoke, float2 at) {
   if (smoke.picture == SMOKE_WHOLE) return 1.f;
   const HitTextureEntry picture = hit_texture_table[smoke.picture];
@@ -33,6 +33,22 @@ float4 SmokeTexel(SmokeWords smoke, float2 at) {
   return lerp(view.SampleLevel(mask_clamp, smoke.cell.xy + step, 0.f), view.SampleLevel(mask_clamp, smoke.next_cell + step, 0.f), smoke.mix);
 }
 float SmokeOpacity(SmokeWords smoke, float2 at) { return saturate(smoke.opacity * SmokeTexel(smoke, at).a); }
+#if defined(SMOKE_LIT) || defined(SMOKE_FLAMES)
+// The same for a ray that belongs to a pixel, `foot` wide in shares of the card's side and its height: the mip the graphics card picks
+// for it [NV: RTX Remix a437ee8 resolve.slangh:1108-1121, utility/texture.slangh:35 SampleGrad]. A function of its own: the other rays'
+// kernels keep their bytes.
+float4 SmokeTexel(SmokeWords smoke, float2 at, float2 foot) {
+  if (smoke.picture == SMOKE_WHOLE) return 1.f;
+  const HitTextureEntry picture = hit_texture_table[smoke.picture];
+  if (picture.mips == 0u) return SmokeDisc(at) / max(smoke.opacity, 1.f);
+  const float2 step = smoke.cell.zw * float2(at.x, 1.f - at.y);
+  const float2 foot_x = float2(foot.x * smoke.cell.z, 0.f);
+  const float2 foot_y = float2(0.f, foot.y * smoke.cell.w);
+  const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(picture.descriptor)];
+  return lerp(view.SampleGrad(mask_clamp, smoke.cell.xy + step, foot_x, foot_y), view.SampleGrad(mask_clamp, smoke.next_cell + step, foot_x, foot_y), smoke.mix);
+}
+float SmokeWidth();  // rt_camera.hlsli, whose constants are declared after this file
+#endif
 
 // The share of a soft sphere's chord ahead of the ray's start, `along` metres to its middle, `across` 0 to 1 from it (no
 // straight edge where a card meets the ground).
@@ -174,9 +190,15 @@ float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, fl
     const float2 at = (shares * squares.yx - shares.yx * leaning) / (squares.x * squares.y - leaning * leaning);
     // Not a number (a card right on its viewer) is a miss too.
     if (!(along < range && all(abs(at) < 1.f)) || along <= -smoke.radius) continue;
+#if defined(SMOKE_LIT) || defined(SMOKE_FLAMES)
+    // The pixel's cone, from the camera over the mirror or the surface to the card, over the card's width and height; the card's slope left out
+    // [NV: Remix resolve.slangh:1108-1110; geometry_resolver.slangh:3207-3211; integrator_indirect.slangh:255-260].
+    const float4 texel = SmokeTexel(smoke, at * 0.5f + 0.5f, SmokeWidth() * (distance(viewer, origin) + along) * 0.5f * rsqrt(squares));
+#else
+    const float4 texel = SmokeTexel(smoke, at * 0.5f + 0.5f);
+#endif
     // Its last twentieth of the way a card fades out, so that none cuts the ray's end [NV: Remix resolve.slangh:1183,
     // rtx_options.h:946 particleSoftnessFactor 0.05].
-    const float4 texel = SmokeTexel(smoke, at * 0.5f + 0.5f);
     float shown = SmokeAhead(along, smoke.radius, length(at)) * saturate((range - along) / (range * 0.05f));
 #if defined(SMOKE_LIT) || defined(SMOKE_FLAMES)
     if (flame) {

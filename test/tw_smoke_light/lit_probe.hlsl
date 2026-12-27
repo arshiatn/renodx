@@ -10,7 +10,7 @@
 #define SMOKE_LIT
 #include "../../src/games/twattila/dlaa_helper/rt_path.hlsli"
 
-StructuredBuffer<float4> places : register(t0, space9);  // from the camera; Cards: ways
+StructuredBuffer<float4> places : register(t0, space9);  // from the camera; Cards: ways, w the metres before them
 RWStructuredBuffer<float4> results : register(u0, space9);
 RWTexture2DArray<float4> filled_light : register(u1, space9);
 RWTexture2DArray<float2> filled_all : register(u2, space9);
@@ -32,7 +32,7 @@ void Light(uint3 id : SV_DispatchThreadID) {
 [numthreads(64, 1, 1)]
 void Cards(uint3 id : SV_DispatchThreadID) {
   float3 light = 0.f;
-  const float left = SmokeAlong(0.f, places[id.x].xyz, 5000.f, 0.f, light, 1.f);  // as a mirror's ray
+  const float left = SmokeAlong(0.f, places[id.x].xyz, 5000.f, -places[id.x].xyz * places[id.x].w, light, 1.f);  // as a mirror's ray
   results[id.x] = float4(light, left);
 }
 

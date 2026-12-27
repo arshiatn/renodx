@@ -113,9 +113,9 @@ class Device {
     return resource;
   }
 
-  ComPtr<ID3D12Resource> Texture(uint32_t width, uint32_t height, DXGI_FORMAT format, uint16_t slices = 1) {
+  ComPtr<ID3D12Resource> Texture(uint32_t width, uint32_t height, DXGI_FORMAT format, uint16_t slices = 1, uint16_t mips = 1) {
     const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = slices, .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = slices, .MipLevels = mips, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
     ComPtr<ID3D12Resource> resource;
     Check(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource)), "texture");
     return resource;
@@ -138,17 +138,18 @@ class Device {
     return resource;
   }
 
-  // Records a copy of a whole texture.
-  void WriteTexture(ID3D12Resource* target, const void* data, uint32_t texel_size) {
+  // Records a copy of a whole mip of a texture.
+  void WriteTexture(ID3D12Resource* target, const void* data, uint32_t texel_size, uint32_t mip = 0) {
     const D3D12_RESOURCE_DESC desc = target->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
     uint64_t total = 0;
-    device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    device->GetCopyableFootprints(&desc, mip, 1, 0, &footprint, nullptr, nullptr, &total);
     std::vector<uint8_t> rows(total);
-    for (uint32_t y = 0; y < desc.Height; ++y) {
-      std::memcpy(rows.data() + y * footprint.Footprint.RowPitch, static_cast<const uint8_t*>(data) + y * desc.Width * texel_size, desc.Width * texel_size);
+    const size_t row_size = size_t{footprint.Footprint.Width} * texel_size;
+    for (uint32_t y = 0; y < footprint.Footprint.Height; ++y) {
+      std::memcpy(rows.data() + (size_t{y} * footprint.Footprint.RowPitch), static_cast<const uint8_t*>(data) + (y * row_size), row_size);
     }
-    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = target, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
+    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = target, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = mip};
     footprint.Offset = Stage(rows.data(), rows.size());
     const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = slots_[slot_].staging.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
@@ -300,7 +301,8 @@ class Device {
           }
           device->CreateUnorderedAccessView(view.resource, nullptr, &desc, handle);
         } else {
-          D3D12_SHADER_RESOURCE_VIEW_DESC desc = {.Format = view.format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+          D3D12_SHADER_RESOURCE_VIEW_DESC desc = {.Format = view.format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                  .Texture2D = {.MipLevels = (view.resource != nullptr) ? view.resource->GetDesc().MipLevels : 1u}};
           if (is_buffer) {
             desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             desc.Buffer = {.NumElements = view.elements, .StructureByteStride = stride, .Flags = raw ? D3D12_BUFFER_SRV_FLAG_RAW : D3D12_BUFFER_SRV_FLAG_NONE};

@@ -53,6 +53,12 @@
 //    ramp of the torches' light by the depth at 1,000 places within half a cell, the sun's quarter; nothing counted: all of it; outside the store
 //    none; a store of the sun alone; the sum over the grid's torches within .001 of the processor's, from two eyes; the near plane as
 //    dlaa_bridge.h VolumeNear's within .0001. Planted: the other set, the store's word one place too early.
+// 18. the mip that a card's picture is read at (CardLevel, with part 17): each mip of the picture lets another share of the light through, so what
+//    is left behind a card tells its mip: 36 cards of three shapes, 16 to 8,800 m of way from the camera, half of them behind a mirror. Within .1
+//    mip of log2 of the texels four half angles of a pixel of the screen cover there (RTX Remix's cone), in doubles, with the host's own
+//    line (run.ps1 cuts it out of rt_d3d12.hpp). Without the number the finest mip, as before. Planted: the way before the mirror, the half of
+//    the card for the whole, the cell's share, side and height swapped, the next cell at the finest mip; the render's pixel for the
+//    screen's, the factor of 4 left out, the word one place too late.
 // 17. a card's light on such a ray (CardLight, a run of its own: "cards"): two cards of smoke, one of a flame, one 30 m past the store's side and
 //    one behind the camera, against the game's own pixel shader 0xACE33D5D (game_card.hpp), whose cards the processor lays over each other by
 //    distance: each card's mean within 3 %. One torch, the ambient cube, no sun, no fog; the pictures at least a fifth opaque, as below that the game's
@@ -1149,9 +1155,10 @@ class Store {
     return lit;
   }
 
-  // What rays from the camera along `ways` meet of `smoke`'s `cards` cards (lit_probe.hlsl Cards), `picture` their hit texture 1; `faults` planted.
+  // What rays along `ways` (w: the metres from the camera to their start) meet of `smoke`'s `cards` cards (lit_probe.hlsl Cards), `picture` their hit
+  // texture 1; `faults` planted; `width`: rt_camera.hlsli smoke_width, written where rt_d3d12.hpp's PathConstants have it.
   std::vector<Four> Cards(const std::vector<Four>& ways, const tw_test::SmokeScene& smoke, uint32_t cards, ID3D12Resource* picture, ID3D12Resource* sun, uint32_t word,
-                          std::span<const tw_test::Planted> faults = {}) {
+                          std::span<const tw_test::Planted> faults = {}, float width = 0.f, size_t width_at = 88) {
     // The helper's table of pictures has no end, which gpu.hpp's one table of views cannot hold.
     std::vector<tw_test::Planted> changes = {{"rt_hit_textures.hlsli", "hit_texture_views[] :", "hit_texture_views[2] :"}};
     changes.insert(changes.end(), faults.begin(), faults.end());
@@ -1175,6 +1182,7 @@ class Store {
     views["hit_texture_views[0]"] = {picture, DXGI_FORMAT_R32G32B32A32_FLOAT};
     gpu_->Bind(&pass, views, smoke.tlas->GetGPUVirtualAddress());
     SetPaths(&pass, word);
+    std::memcpy(pass.constants.at("Paths").data() + (width_at * 4), &width, 4);
     gpu_->Dispatch(&pass, static_cast<uint32_t>((ways.size() + 63) / 64), 1, 1);
     return gpu_->Read<Four>(results.Get(), ways.size());
   }
@@ -1938,6 +1946,113 @@ void PathSmoke(gpu::Device* gpu, const Paths& paths) {
   }
 }
 
+// `cards` in a smoke_scene of their own, the sun straight above.
+tw_test::SmokeScene CardScene(gpu::Device* gpu, std::span<const tw_test::SmokeCard> cards) {
+  const auto buffer = [&](uint64_t bytes, bool structure) {
+    if (!structure) return gpu->Buffer(bytes);
+    const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = bytes, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+    gpu::ComPtr<ID3D12Resource> made;
+    if (FAILED(gpu->device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nullptr, IID_PPV_ARGS(&made)))) gpu::Fail("the cards' boxes");
+    return made;
+  };
+  return tw_test::MakeSmokeScene(gpu->device.Get(), gpu->list.Get(), {}, cards, {0.f, 1.f, 0.f}, [&](const void* data, size_t bytes) { return gpu->Upload(data, bytes); }, buffer,
+                                 [&] { gpu->Finish(); });
+}
+
+// rt_camera.hlsli smoke_width by the host's own line, for a camera's registers and the two heights.
+float HostWidth(const Rows& view_projection, uint32_t output_height, uint32_t rt_height) {
+  struct {
+    Rows view_projection;
+    float smoke_width;
+  } words = {.view_projection = view_projection};
+  const struct {
+    uint32_t output_height;
+    uint32_t rt_height;
+  } shared = {.output_height = output_height, .rt_height = rt_height};
+  auto* const constants = &words;
+#include "host_width.inc"
+  return words.smoke_width;
+}
+
+// Part 18: the mip a card's picture is read at.
+void CardLevel(gpu::Device* gpu, const Paths& paths) {
+  constexpr uint32_t PICTURE = 256;
+  constexpr uint16_t MIPS = 9;
+  constexpr double LEAST_OPACITY = 0.05;
+  constexpr double MIP_OPACITY = 0.1;  // each mip that much more
+  const auto picture = gpu->Texture(PICTURE, PICTURE, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, MIPS);
+  for (uint32_t mip = 0; mip < MIPS; ++mip) {
+    const auto opacity = static_cast<float>(LEAST_OPACITY + (MIP_OPACITY * mip));
+    gpu->WriteTexture(picture.Get(), std::vector<Four>(size_t{PICTURE >> mip} * (PICTURE >> mip), Four{opacity, opacity, opacity, opacity}).data(), sizeof(Four), mip);
+  }
+  gpu->Finish();
+  struct Shape {
+    double half_side;
+    double half_height;
+    float cell_width;  // of the picture
+    float cell_height;
+  };
+  constexpr std::array<Shape, 3> SHAPES = {{{2., 2., 0.5f, 0.5f}, {1., 3., 0.5f, 0.25f}, {3., 1., 0.25f, 0.5f}}};
+  constexpr std::array<double, 6> METRES = {16., 50., 130., 350., 900., 2200.};  // from the ray's start
+  constexpr size_t CARDS = SHAPES.size() * METRES.size() * 2;
+  std::vector<tw_test::SmokeCard> cards;
+  std::vector<Four> ways;
+  std::vector<double> wanted;
+  // Each card on a way of its own, evenly over the sphere: none meets two.
+  for (size_t index = 0; index < CARDS; ++index) {
+    const Shape& shape = SHAPES[index % SHAPES.size()];
+    const double metres = METRES[(index / SHAPES.size()) % METRES.size()];
+    const double before = (index < CARDS / 2) ? 0. : metres * 3.;
+    const double pitch = std::asin(1. - ((2. * static_cast<double>(index) + 1.) / CARDS));
+    const double yaw = 2.39996323 * static_cast<double>(index);
+    const Vector way = Camera({}, yaw, pitch).forward;
+    const Camera facing({}, yaw + 0.4, pitch);  // it leans, which RTX Remix's cone does not ask
+    tw_test::SmokeCard card = {.kind = 2, .opacity = 1.f, .own_light = 0.f, .picture = 1u, .cell = {0.5f, 0.5f, shape.cell_width, shape.cell_height}, .mix = 15.f / 31.f};
+    for (size_t axis = 0; axis < 3; ++axis) {
+      card.middle[axis] = static_cast<float>(way[axis] * metres);
+      card.side[axis] = static_cast<float>(facing.right[axis] * shape.half_side);
+      card.up[axis] = static_cast<float>(facing.up[axis] * shape.half_height);
+    }
+    cards.push_back(card);
+    ways.push_back({static_cast<float>(way[0]), static_cast<float>(way[1]), static_cast<float>(way[2]), static_cast<float>(before)});
+    const double foot = 4. * std::atan(TAN_HALF_HEIGHT) / HEIGHT * (before + metres);
+    const double texels = std::max(foot * shape.cell_width / (2. * shape.half_side), foot * shape.cell_height / (2. * shape.half_height)) * PICTURE;
+    wanted.push_back(std::clamp(std::log2(texels), 0., MIPS - 1.));
+  }
+  const tw_test::SmokeScene smoke = CardScene(gpu, cards);
+  const std::array<Four, 64> sun = {Four{0.f, 1.f, 0.f, 1.f}};
+  const auto sun_texture = gpu->Texture(static_cast<uint32_t>(sun.size()), 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  gpu->WriteTexture(sun_texture.Get(), sun.data(), sizeof(Four));
+  Town town;
+  town.torches.push_back({{0., 5., 20.}, 10., {1., 1., 1.}});
+  Store store(gpu, town, paths);
+  const Rows rows = town.CameraAt(0.).Registers(town.eye);
+  // The most that a card's mip is off `right`.
+  const auto off = [&](float width, const std::vector<double>& right, std::span<const tw_test::Planted> faults = {}, size_t width_at = 88) {
+    const std::vector<Four> got = store.Cards(ways, smoke, static_cast<uint32_t>(cards.size()), picture.Get(), sun_texture.Get(), 0, faults, width, width_at);
+    double most = 0.;
+    for (size_t index = 0; index < CARDS; ++index) most = std::max(most, std::abs((((1. - got[index][3]) - LEAST_OPACITY) / MIP_OPACITY) - right[index]));
+    return most;
+  };
+  constexpr double BAR = 0.1;
+  const float shipped = HostWidth(rows, HEIGHT, HEIGHT / 2);
+  const double right = off(shipped, wanted);
+  Report(right <= BAR, std::format("18 {} cards, mips {:.2f} to {:.2f}: at most {:.3f} off", CARDS, std::ranges::min(wanted), std::ranges::max(wanted), right));
+  const double finest = off(0.f, std::vector<double>(CARDS));
+  Report(finest <= BAR, std::format("18 without the number the finest mip: at most {:.3f} off", finest));
+  const auto fault = [&](const char* what, double most) { Report(most > BAR, std::format("fault, {}: {:.2f} mips off", what, most)); };
+  const auto planted = [&](const char* what, const char* from, const char* to) { fault(what, off(shipped, wanted, std::array<tw_test::Planted, 1>{{{"rt_smoke_rays.hlsli", from, to}}})); };
+  planted("the way before the mirror left out", "(distance(viewer, origin) + along)", "along");
+  planted("half the card for all of it", "* 0.5f * rsqrt(squares));", "* rsqrt(squares));");
+  planted("the card's side and height swapped", "rsqrt(squares));", "rsqrt(squares.yx));");
+  planted("the cell for the whole picture", "float2(foot.x * smoke.cell.z, 0.f)", "float2(foot.x, 0.f)");
+  planted("the next cell at the finest mip", "view.SampleGrad(mask_clamp, smoke.next_cell + step, foot_x, foot_y)", "view.SampleLevel(mask_clamp, smoke.next_cell + step, 0.f)");
+  fault("the render's pixel", off(HostWidth(rows, 0, HEIGHT / 2), wanted));
+  fault("the factor of 4 left out", off(shipped * 0.25f, wanted));
+  fault("the word one place too late", off(shipped, wanted, {}, 89));
+}
+
 // Part 17: five cards on rays from the camera against the game's own pixel shader (`shaders`: its files' folder), under the sky, the sun and
 // one torch, the store giving a quarter of the sun.
 void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders) {
@@ -2012,16 +2127,7 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
   const auto picture_texture = gpu->Texture(PICTURE, PICTURE, DXGI_FORMAT_R32G32B32A32_FLOAT);
   gpu->WriteTexture(sun_texture.Get(), sun.data(), sizeof(Four));
   gpu->WriteTexture(picture_texture.Get(), picture.data(), sizeof(Four));
-  const auto buffer = [&](uint64_t bytes, bool structure) {
-    if (!structure) return gpu->Buffer(bytes);
-    const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = bytes, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
-    gpu::ComPtr<ID3D12Resource> made;
-    if (FAILED(gpu->device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nullptr, IID_PPV_ARGS(&made)))) gpu::Fail("the cards' boxes");
-    return made;
-  };
-  const tw_test::SmokeScene smoke = tw_test::MakeSmokeScene(gpu->device.Get(), gpu->list.Get(), {}, cards, {0.f, 1.f, 0.f}, [&](const void* data, size_t bytes) { return gpu->Upload(data, bytes); },
-                                                            buffer, [&] { gpu->Finish(); });
+  const tw_test::SmokeScene smoke = CardScene(gpu, cards);
   Store store(gpu, town, paths);
   store.Ramp(0, RAMP, 1.f);
   constexpr double SUN_SHARE = 0.25;  // Ramp's
@@ -2175,6 +2281,7 @@ int main(int argc, char** argv) {
   if (argc == 7) {
     gpu::Device gpu(argv[2], D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
     CardLight(&gpu, paths, argv[6]);
+    CardLevel(&gpu, paths);
     std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
     return (failures == 0) ? 0 : 1;
   }

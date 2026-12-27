@@ -60,6 +60,9 @@ cbuffer Paths : register(b3) {
   float4 jitter;        // how far this frame's picture is moved: xy render pixels (x right, y down), zw pixels x view depth
   float4 last_jitter;   // the frame before's
   float4 jitter_words;  // xy: the part of jitter.xy `view_projection` does not hold, zw: of last_jitter.xy `previous_view_projection`
+  // How wide a pixel's ray counts for the smoke's pictures, metres a metre of its way (rt_d3d12.hpp SetEye); 0: their finest mip. The row's
+  // three other words are free.
+  float smoke_width;
 #if defined(LATE_SURFACE)
   // Behind PathConstants, in the late request's own buffer (rt_d3d12.hpp Late): rt_positions' rows, then which surfaces.
   float4 late_unproject[4];
@@ -68,6 +71,9 @@ cbuffer Paths : register(b3) {
 };
 
 static const uint SMOKE_STORE_BOXES = 32u;  // smoke_store: this frame's smoke_scene holds the smoke's cards as boxes (rt_smoke_rays.hlsli)
+#if defined(SMOKE_LIT) || defined(SMOKE_FLAMES)
+float SmokeWidth() { return smoke_width; }  // rt_smoke_rays.hlsli's
+#endif
 
 // A place from the map's origin, the frame of what outlives this one (kept samples, the caches' and the lights' keys) and of
 // heights [NV: NRD-Sample GetGlobalPos]; and one of those from this frame's eye.

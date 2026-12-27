@@ -13427,10 +13427,13 @@ class RtScene12 {
     std::array<float, 4> jitter = {};
     std::array<float, 4> last_jitter = {};
     std::array<float, 4> jitter_words = {};
+    float smoke_width = 0.f;  // rt_camera.hlsli (SetEye)
+    std::array<uint32_t, 3> free_89 = {};  // its row whole: the late request's rows follow
   };
   static_assert(offsetof(PathConstants, sharc_frames) == 184 && offsetof(PathConstants, sharc_last_camera) == 212
                 && offsetof(PathConstants, neeat_firefly_threshold) == 232 && offsetof(PathConstants, neeat_firefly_training) == 236
-                && offsetof(PathConstants, probe_mode) == 244 && offsetof(PathConstants, eye) == 256 && offsetof(PathConstants, bounce_field) == 248 && sizeof(PathConstants) == 352);
+                && offsetof(PathConstants, probe_mode) == 244 && offsetof(PathConstants, eye) == 256 && offsetof(PathConstants, bounce_field) == 248
+                && offsetof(PathConstants, smoke_width) == 352 && sizeof(PathConstants) == 368);
   static constexpr uint64_t PATHS_BYTES = 512;  // its room: a constant buffer's 256-byte multiple
   // What a reference's frozen constants keep of them (their hash is in its key): no reference pass reads the numbers after it.
   static constexpr size_t REFERENCE_PATH_BYTES = offsetof(PathConstants, sharc_frames);
@@ -13506,6 +13509,10 @@ class RtScene12 {
   void SetEye(const dlaa_bridge::Shared& shared, uint32_t version, const std::array<float, 16>& previous, PathConstants* constants) const {
     constants->view_projection = EyeRows(shared.rt_view_projection);
     constants->previous_view_projection = EyeRows(previous);
+    // Four half angles of a pixel as the screen shows it: the render's pixel and DLSS's mip bias in one [NV: RTX Remix a437ee8
+    // rtx_context.cpp:1502-1503; resolve.slangh:1109, "This factor is based on experiment" :1492; rtx_scene_manager.cpp:336-361].
+    constants->smoke_width = 4.f * std::atan(1.f / std::hypot(constants->view_projection[4], constants->view_projection[5], constants->view_projection[6]))
+                             / static_cast<float>(std::max({shared.output_height, shared.rt_height, 1u}));
     constants->eye = eye_;
     if (eye_[3] != 0.f) constants->eye[3] = UnitsPerMetre(shared, version);
     constants->jitter = kept_eyes_.jitter.whole;
