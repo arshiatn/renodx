@@ -9829,155 +9829,154 @@ int wmain(int argc, wchar_t** argv) {
     return failures;
   }
 
-  // The long runs: all 2^32 inputs on twelve threads (fewer where the machine has fewer; never more: the gate shares
-  // the PC with other builds), an equal share each (the sprite rows' runs hold every form). With -bench only the first
-  // 4096th of each share (about 2^20 inputs in all), so that the timing below does not wait; such a run says so and is
-  // no gate. A job ends at the first input that differs, and the other threads' jobs soon after.
-  const bool bench = (argc > 3 && std::wcscmp(argv[3], L"-bench") == 0);
-  std::atomic<bool> input_differs = false;
-  const auto inputs_equal = [&](const char* what, const auto& job) {
-    // hardware_concurrency may say 0 (not known): one thread then.
-    const size_t thread_count = std::clamp<size_t>(std::thread::hardware_concurrency(), 1, 12);
-    // Thread `index` has the inputs from share_first(index) up to share_first(index + 1): 2^32 need not be a multiple
-    // of the thread count, so the shares may differ by one input, and the last one ends at 2^32.
-    const auto share_first = [thread_count](size_t index) { return ((uint64_t{1} << 32) * index) / thread_count; };
-    std::vector<uint64_t> ends(thread_count);
-    std::vector<uint64_t> bad(thread_count);
-    std::vector<std::thread> threads(thread_count);
-    input_differs = false;
-    const auto start = std::chrono::steady_clock::now();
-    for (size_t index = 0; index < thread_count; ++index) {
-      const uint64_t first = share_first(index);
-      ends[index] = (bench ? (first + (share_first(1) >> 12)) : share_first(index + 1));
-      threads[index] = std::thread([&, index, first] { job(first, ends[index], index, &bad[index]); });
-    }
-    bool all_equal = true;
-    for (size_t index = 0; index < thread_count; ++index) {
-      threads[index].join();
-      if (bad[index] != ends[index]) {
-        all_equal = false;
-        std::printf("  %s differs at input %#llx\n", what, bad[index]);
-      }
-    }
-    const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
-    std::printf("  %s: %zu threads, %s inputs in %.0f s\n", what, thread_count,
-                (bench ? "about 2^20 (-bench: not the full run)" : "all 2^32"), took.count());
-    return all_equal && !input_differs;
-  };
-  // Where the long runs enter each form of run_forms, in its order (filled before those runs): the game's entry for
-  // the form whose jump the site holds, the stub's own start (where its site's jump leads) for the others.
-  std::vector<uintptr_t> row_entries;
-  // Inputs [first, last) as the float of `lane` alone (ROW_WORDS: of every lane at once), the other lanes 1.0f:
-  // rows of their own memory, 64 a call of the bench's runner, once through each entry of row_entries: each time
-  // their 20 words against the reference half's, and the way of the call's rows: the game's code for one of them
-  // exactly when the call holds a denormal half. One pass for every form: the rows are filled and the reference half
-  // is asked once an input, not once a form. *bad: the input that differs (the call's first for the way), or `last`;
-  // the form is said in a line.
+  // The long runs, in one pass over the 2^32 inputs on twelve threads (fewer where the machine has fewer; never more:
+  // the gate shares the PC with other builds), an equal share each. A run asks one lane's float alone (ROW_WORDS: every
+  // lane's at once) for every input, the other lanes 1.0f, of every form of run_forms. With -bench only the first 4096th of
+  // each share (about 2^20 inputs in all), so that the timing below does not wait; such a run says so and is no gate.
   // Ours: the other lanes hold 1.0f, one value for all of them; the lanes do not read each other.
-  const auto lanes_differ = [&](size_t lane, uint64_t first, uint64_t last, uint64_t* bad) {
-    constexpr size_t BATCH = 64;
-    const size_t lanes_first = ((lane == ROW_WORDS) ? 0 : lane);
-    const size_t lanes_end = ((lane == ROW_WORDS) ? ROW_WORDS : (lane + 1));
-    std::vector<LightRow> rows(BATCH);
-    std::array<RowPointers, BATCH> pointers;
-    std::array<std::array<uint8_t*, ROW_WORDS>, BATCH> sources = {};
-    for (size_t row = 0; row < BATCH; ++row) {
-      for (size_t offset = 0; offset < rows[row].bytes.size(); offset += sizeof(FLOAT_ONE)) {
-        std::memcpy(rows[row].bytes.data() + offset, &FLOAT_ONE, sizeof(FLOAT_ONE));
-      }
-      const auto memory = reinterpret_cast<uintptr_t>(rows[row].bytes.data());
-      pointers[row] = {.rsp = memory + LIGHT_RSP, .rbx = memory + LIGHT_ROW, .r13 = memory + LIGHT_R13,
-                       .r15 = memory + LIGHT_R15};
-      for (size_t index = 0; index < ROW_WORDS; ++index) {
-        sources[row][index] = lane_source(LANES[index], pointers[row].rsp, pointers[row].r13, pointers[row].r15);
-      }
-    }
-    std::array<uint16_t, ROW_WORDS> expected;
-    expected.fill(HALF_ONE);
-    expected[ZERO_LANE] = 0;
-    std::array<uint16_t, BATCH> halves = {};
-    TlsSetValue(exit_slot, reinterpret_cast<void*>(rows_runner_next));
-    *bad = last;
-    for (uint64_t input = first; input < last && !input_differs.load(std::memory_order_relaxed); input += BATCH) {
-      const size_t count = static_cast<size_t>(std::min<uint64_t>(BATCH, last - input));
-      bool denormal = false;
-      for (size_t row = 0; row < count; ++row) {
-        const auto x = static_cast<uint32_t>(input + row);
-        denormal = denormal || ((x & 0x7fffffff) >= DENORMAL_HALF_FIRST && (x & 0x7fffffff) < NORMAL_HALF_FIRST);
-        for (size_t index = lanes_first; index < lanes_end; ++index) {
-          if (LANES[index].base == BASE_ZERO) continue;
-          std::memcpy(sources[row][index], &x, sizeof(x));
-        }
-        halves[row] = static_cast<uint16_t>(reinterpret_cast<HalfCall>(reference_half)(&x));
-      }
-      TlsSetValue(runner_end_slot, pointers.data() + count);
-      for (size_t entry = 0; entry < row_entries.size(); ++entry) {
-        for (size_t row = 0; row < count; ++row) {
-          std::memset(at(pointers[row].rbx + ROW_WORDS_OFFSET), 0xa5, 2 * ROW_WORDS);
-        }
-        TlsSetValue(target_slot, reinterpret_cast<void*>(row_entries[entry]));
-        TlsSetValue(fallback_slot, nullptr);
-        reinterpret_cast<RowsRunner>(rows_runner)(pointers.data());
-        uint64_t differs_at = ((fallback_taken() == denormal) ? last : input);
-        for (size_t row = 0; row < count && differs_at == last; ++row) {
-          for (size_t index = lanes_first; index < lanes_end; ++index) {
-            expected[index] = ((index == ZERO_LANE) ? uint16_t{0} : halves[row]);
-          }
-          if (std::memcmp(at(pointers[row].rbx + ROW_WORDS_OFFSET), expected.data(), sizeof(expected)) != 0) {
-            differs_at = input + row;
-          }
-        }
-        if (differs_at == last) continue;
-        std::printf("  the sprite rows' %s stub differs at input %#llx\n", STUB_FORM_WORDS[run_forms[entry]], differs_at);
-        *bad = differs_at;
-        input_differs = true;
-        return;
-      }
-    }
-  };
+  const bool bench = (argc > 3 && std::wcscmp(argv[3], L"-bench") == 0);
   uint32_t long_runs = 0;
-  uint32_t long_runs_here = 0;
-  // Whether the next long run is this part's.
-  const auto is_ours = [&] {
-    const bool ours = long_runs++ % part_count == part - 1;
-    long_runs_here += (ours ? 1 : 0);
-    return ours;
-  };
-  // The sprite rows' long runs, every form in one pass: the first form's stub behind its site's jump, each other
-  // form's entered where its own site's jump leads (that jump was each case's way in above).
+  // This part's: each part_count-th from the part-th on.
+  std::vector<size_t> run_lanes;
+  for (size_t index = 0; index <= ROW_WORDS; ++index) {
+    // Every lane at once first, then each lane.
+    const size_t lane = ((index == 0) ? ROW_WORDS : (index - 1));
+    if (lane == ZERO_LANE) continue;
+    if (long_runs++ % part_count == part - 1) {
+      run_lanes.push_back(lane);
+    }
+  }
   if (failures != 0) {
     std::printf("  the sprite rows' long runs are skipped: a check above failed\n");
   } else {
+    // Where the runs enter each form of run_forms, in its order: the first form's stub behind its site's jump, each other
+    // form's where its own site's jump leads (that jump was each case's way in above).
     put_site(site_jumps[run_forms.front()].data());
+    std::vector<uintptr_t> row_entries;
     std::string forms_words;
     for (const game_code::StubForm form : run_forms) {
       row_entries.push_back((form == run_forms.front()) ? uintptr_t{ROWS_REGION} : stub_addresses[form]);
       forms_words += (forms_words.empty() ? "" : ", ");
       forms_words += STUB_FORM_WORDS[form];
     }
-    const char* values = (bench ? "2^20 (-bench)" : "all 2^32");
-    char what[96];
-    std::snprintf(what, sizeof(what), "the sprite rows (%s), every lane at once", forms_words.c_str());
-    char check[192];
-    std::snprintf(check, sizeof(check), "the sprite rows' stubs (%s) give the game's words for %s values in every lane at once",
-                  forms_words.c_str(), values);
-    if (is_ours()) {
-      Expect(inputs_equal(what, [&](uint64_t first, uint64_t last, size_t /*thread*/, uint64_t* bad) {
-               lanes_differ(ROW_WORDS, first, last, bad);
-             }),
-             check);
+    const auto run_words = [](size_t lane) {
+      return ((lane == ROW_WORDS) ? std::string("every lane at once") : ("lane " + std::to_string(lane) + " alone"));
+    };
+    // One byte a run of run_lanes: an input of it differed. The first one ends the pass on every thread.
+    std::vector<std::atomic<bool>> run_differs(run_lanes.size());
+    std::atomic<bool> input_differs = false;
+    // The inputs [first, last): rows of their own memory, 32 a call of the bench's runner (their memory fits a core's first
+    // cache), once a run through each entry of row_entries: each time their 20 words against the reference half's, and
+    // the way of the call's rows: the game's code for one of them exactly when the call holds a denormal half. The
+    // reference half is asked once an input, not once a run and form: its answer is the input's alone.
+    const auto inputs_differ = [&](uint64_t first, uint64_t last) {
+      constexpr size_t BATCH = 32;
+      std::vector<LightRow> rows(BATCH);
+      std::array<RowPointers, BATCH> pointers;
+      std::array<std::array<uint8_t*, ROW_WORDS>, BATCH> sources = {};
+      for (size_t row = 0; row < BATCH; ++row) {
+        for (size_t offset = 0; offset < rows[row].bytes.size(); offset += sizeof(FLOAT_ONE)) {
+          std::memcpy(rows[row].bytes.data() + offset, &FLOAT_ONE, sizeof(FLOAT_ONE));
+        }
+        const auto memory = reinterpret_cast<uintptr_t>(rows[row].bytes.data());
+        pointers[row] = {.rsp = memory + LIGHT_RSP, .rbx = memory + LIGHT_ROW, .r13 = memory + LIGHT_R13,
+                         .r15 = memory + LIGHT_R15};
+        for (size_t index = 0; index < ROW_WORDS; ++index) {
+          sources[row][index] = lane_source(LANES[index], pointers[row].rsp, pointers[row].r13, pointers[row].r15);
+        }
+      }
+      // Each row's words as they must be. Written once a run, well ahead of the compares: a word stored just before the
+      // compare's wider load of it holds the CPU up at every row.
+      std::array<std::array<uint16_t, ROW_WORDS>, BATCH> expected;
+      for (std::array<uint16_t, ROW_WORDS>& words : expected) {
+        words.fill(HALF_ONE);
+        words[ZERO_LANE] = 0;
+      }
+      std::array<uint16_t, BATCH> halves = {};
+      TlsSetValue(exit_slot, reinterpret_cast<void*>(rows_runner_next));
+      for (uint64_t input = first; input < last && !input_differs.load(std::memory_order_relaxed); input += BATCH) {
+        const size_t count = static_cast<size_t>(std::min<uint64_t>(BATCH, last - input));
+        bool denormal = false;
+        for (size_t row = 0; row < count; ++row) {
+          const auto x = static_cast<uint32_t>(input + row);
+          denormal = denormal || ((x & 0x7fffffff) >= DENORMAL_HALF_FIRST && (x & 0x7fffffff) < NORMAL_HALF_FIRST);
+          halves[row] = static_cast<uint16_t>(reinterpret_cast<HalfCall>(reference_half)(&x));
+        }
+        TlsSetValue(runner_end_slot, pointers.data() + count);
+        for (size_t run_index = 0; run_index < run_lanes.size(); ++run_index) {
+          const size_t lanes_first = ((run_lanes[run_index] == ROW_WORDS) ? 0 : run_lanes[run_index]);
+          const size_t lanes_end = ((run_lanes[run_index] == ROW_WORDS) ? ROW_WORDS : (run_lanes[run_index] + 1));
+          for (size_t row = 0; row < count; ++row) {
+            const auto x = static_cast<uint32_t>(input + row);
+            for (size_t index = lanes_first; index < lanes_end; ++index) {
+              if (index == ZERO_LANE) continue;
+              std::memcpy(sources[row][index], &x, sizeof(x));
+              expected[row][index] = halves[row];
+            }
+          }
+          for (size_t entry = 0; entry < row_entries.size(); ++entry) {
+            for (size_t row = 0; row < count; ++row) {
+              std::memset(at(pointers[row].rbx + ROW_WORDS_OFFSET), 0xa5, 2 * ROW_WORDS);
+            }
+            TlsSetValue(target_slot, reinterpret_cast<void*>(row_entries[entry]));
+            TlsSetValue(fallback_slot, nullptr);
+            reinterpret_cast<RowsRunner>(rows_runner)(pointers.data());
+            // The input that differs: the call's first for the way.
+            uint64_t differs_at = ((fallback_taken() == denormal) ? last : input);
+            for (size_t row = 0; row < count && differs_at == last; ++row) {
+              if (std::memcmp(at(pointers[row].rbx + ROW_WORDS_OFFSET), expected[row].data(), sizeof(expected[row])) != 0) {
+                differs_at = input + row;
+              }
+            }
+            if (differs_at == last) continue;
+            std::printf("  the sprite rows' %s stub, %s, differs at input %#llx\n", STUB_FORM_WORDS[run_forms[entry]],
+                        run_words(run_lanes[run_index]).c_str(), differs_at);
+            run_differs[run_index] = true;
+            input_differs = true;
+            return;
+          }
+          for (size_t row = 0; row < count; ++row) {
+            for (size_t index = lanes_first; index < lanes_end; ++index) {
+              if (index == ZERO_LANE) continue;
+              std::memcpy(sources[row][index], &FLOAT_ONE, sizeof(FLOAT_ONE));
+              expected[row][index] = HALF_ONE;
+            }
+          }
+        }
+      }
+    };
+    if (!run_lanes.empty()) {
+      // hardware_concurrency may say 0 (not known): one thread then.
+      const size_t thread_count = std::clamp<size_t>(std::thread::hardware_concurrency(), 1, 12);
+      // Thread `index` has the inputs from share_first(index) up to share_first(index + 1): 2^32 need not be a multiple
+      // of the thread count, so the shares may differ by one input, and the last one ends at 2^32.
+      const auto share_first = [thread_count](size_t index) { return ((uint64_t{1} << 32) * index) / thread_count; };
+      std::vector<std::thread> threads;
+      const auto start = std::chrono::steady_clock::now();
+      for (size_t index = 0; index < thread_count; ++index) {
+        const uint64_t first = share_first(index);
+        threads.emplace_back(inputs_differ, first, (bench ? (first + (share_first(1) >> 12)) : share_first(index + 1)));
+      }
+      for (std::thread& thread : threads) {
+        thread.join();
+      }
+      const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
+      std::printf("  the sprite rows (%s), %zu long runs in one pass: %zu threads, %s inputs in %.0f s\n", forms_words.c_str(),
+                  run_lanes.size(), thread_count, (bench ? "about 2^20 (-bench: not the full run)" : "all 2^32"), took.count());
     }
-    for (size_t lane = 0; lane < ROW_WORDS && failures == 0; ++lane) {
-      if (LANES[lane].base == BASE_ZERO || !is_ours()) continue;
-      std::snprintf(what, sizeof(what), "the sprite rows (%s), lane %zu alone", forms_words.c_str(), lane);
-      std::snprintf(check, sizeof(check), "the sprite rows' stubs (%s) give the game's words for %s values in lane %zu alone",
-                    forms_words.c_str(), values, lane);
-      Expect(inputs_equal(what, [&](uint64_t first, uint64_t last, size_t /*thread*/, uint64_t* bad) {
-               lanes_differ(lane, first, last, bad);
-             }),
-             check);
+    for (size_t run_index = 0; run_index < run_lanes.size(); ++run_index) {
+      // A run the pass left at another run's difference has no answer.
+      if (input_differs && !run_differs[run_index]) {
+        std::printf("  the sprite rows, %s: not asked to the end, another long run differs\n",
+                    run_words(run_lanes[run_index]).c_str());
+        continue;
+      }
+      char check[192];
+      std::snprintf(check, sizeof(check), "the sprite rows' stubs (%s) give the game's words for %s values in %s",
+                    forms_words.c_str(), (bench ? "2^20 (-bench)" : "all 2^32"), run_words(run_lanes[run_index]).c_str());
+      Expect(!run_differs[run_index], check);
     }
-    std::printf("  part %u of %u: %u of %u long runs\n", part, part_count, long_runs_here, long_runs);
+    std::printf("  part %u of %u: %zu of %u long runs\n", part, part_count, run_lanes.size(), long_runs);
   }
 
   if (bench) {
