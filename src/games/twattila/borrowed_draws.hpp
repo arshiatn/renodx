@@ -39,8 +39,8 @@
 
 // The draws of the half see-through things (forward_rows.h BLENDED, and LEAF: leaves and grass with Alpha Blend) with the light they borrow from
 // the ground: each such draw of the main view runs our build of its pixel shader (borrowed_light.hpp) with the ground's light
-// (borrowed_ground.hpp) [NV: RTX Remix a437ee8 composite_alpha_blend.comp.slang:49-86, :278-330: its see-through things take their light in the frame's
-// composite, where the solid picture's is ready]. The draw stays the game's: its order, blending, fog and lists. Where there is nothing to borrow
+// (borrowed_ground.hpp) [NV: RTX Remix a437ee8 rtx_composite.cpp:528-541, composite.comp.slang:519-581: its see-through things take their light in the
+// frame's composite, where the solid picture's is ready]. The draw stays the game's: its order, blending, fog and lists. Where there is nothing to borrow
 // (no rays' shadows, the game's MSAA, the campaign, another view) it runs the game's own bytes with the game's own bindings.
 namespace twattila::borrowed_draws {
 
