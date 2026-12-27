@@ -62,7 +62,7 @@
 // 21. real torches in the store (RealTorches, a run of its own: "real"). A1 the store alone on light cells that the processor filled, eight torches,
 //    a wall and the ground, the thickest tenth of the weathers: the mean light and the samples of 64 cells are the processor's within 3 standard errors
 //    + 1 %, each colour together within 1 %. A2 the light cells' four passes before it, 300 torches, no wall: the same bars against every torch. A3 at
-//    a lamp in half floats: every cell's one sample within 1 % of its brightest colour, nothing without an end. A4 the smoke in view and on rays
+//    a lamp in half floats: every cell's one sample within 1 % of its brightest colour, none past the last light cell, nothing without an end. A4 the smoke in view and on rays
 //    reads known values back within .001, a ray's card its 2.5 cells of move aside; before the near plane the listed torches to the bit, past the
 //    sides the edge's in view and none on rays, past the end none. RealTown ("town"), a report without bars: a town with houses, the light cells in
 //    NVIDIA's three forms, the store's memory and hers, torches put out.
@@ -3131,9 +3131,10 @@ void RealTorches(gpu::Device* gpu, const Paths& paths) {
       size_t infinite = 0;
       size_t limited = 0;  // by NVIDIA's 1000
       size_t past = 0;     // a half float's end in the game's unit
+      size_t beyond = 0;   // cells over the ground whose light cell is past the last one: none, as in RTX Remix
       double worst = 0.;
       [[nodiscard]] bool Right() const { return wrong == 0 && infinite == 0; }
-      [[nodiscard]] std::string Words() const { return std::format("{} cells off, {} not a number or without an end, the worst {:.3f} % of its brightest colour; {} past 65,504 in the game's unit, {} under NVIDIA's limit", wrong, infinite, worst * 100., past, limited); }
+      [[nodiscard]] std::string Words() const { return std::format("{} cells off, {} not a number or without an end, the worst {:.3f} % of its brightest colour; {} past 65,504 in the game's unit, {} under NVIDIA's limit, {} past the last light cell", wrong, infinite, worst * 100., past, limited, beyond); }
     };
     const auto near_lamp = [&](const Vector& colour, const std::string& pass_file) {
       Town town = MakeSunny({10., 12., -5.}, -0.06, {0., 1., 0.}, {}, {});
@@ -3141,6 +3142,7 @@ void RealTorches(gpu::Device* gpu, const Paths& paths) {
       town.torches.push_back({camera.Place(0.5, 0.5, 0.95), 60., colour});
       RealStore store(gpu, town, paths, CLEAR, 0.f, bridge::RT_VOLUME_LOW, 800., true);
       const Cells& cells = store.StoreCells();
+      const Cells& light_cells = store.LightCells();
       store.SetPicks(std::vector<std::array<uint32_t, 4>>(store.FogCells(), {0x80010000u, 0u, std::bit_cast<uint32_t>(1.f), std::bit_cast<uint32_t>(1.f)}));
       RealStore::Kernels kernels = store.Make({.pass_file = pass_file, .cells = false});
       store.Frame(&kernels, {.first = true});
@@ -3154,10 +3156,18 @@ void RealTorches(gpu::Device* gpu, const Paths& paths) {
           continue;
         }
         const auto draw = cells_reference::Pcg4d({cell[0], cell[1] + (cell[2] * cells[1]), FIRST_FRAME, 51u << 12u});
-        const Vector at = CellPlace(camera, cells, {cell[0] + ((draw[0] >> 8u) * 0x1p-24), cell[1] + ((draw[1] >> 8u) * 0x1p-24), cell[2] + ((draw[2] >> 8u) * 0x1p-24)});
+        const Vector inside = {cell[0] + ((draw[0] >> 8u) * 0x1p-24), cell[1] + ((draw[1] >> 8u) * 0x1p-24), cell[2] + ((draw[2] >> 8u) * 0x1p-24)};
+        const Vector at = CellPlace(camera, cells, inside);
+        // Its light cell: a random step of up to one from the place in the light cells' camera, as in A1.
+        const auto step = cells_reference::Pcg4d({cell[0], cell[1] + (cell[2] * cells[1]), FIRST_FRAME, 52u << 12u});
+        const Vector place = {((((inside[0] / cells[0]) - 0.5) / cells_reference::GUARD_BAND) + 0.5) * light_cells[0], ((((inside[1] / cells[1]) - 0.5) / cells_reference::GUARD_BAND) + 0.5) * light_cells[1],
+                              std::sqrt(bridge::RT_VOLUME_RANGE / cells_reference::REACH) * inside[2] / cells[2] * light_cells[2]};
+        bool beyond = false;
+        for (size_t axis = 0; axis < 3; ++axis) beyond = beyond || place[axis] + ((step[axis] >> 8u) * 0x1p-23) - 1. >= light_cells[axis];
+        held.beyond += (beyond && at[1] >= 0.) ? 1 : 0;
         const Vector way = {town.torches[0].place[0] - at[0], town.torches[0].place[1] - at[1], town.torches[0].place[2] - at[2]};
         if (Dot(way, way) < 1e-4) continue;  // a centimetre: the places' own rounding shows
-        const Vector whole = (at[1] < 0.) ? Vector{} : RealLight(town.torches[0], at);
+        const Vector whole = (at[1] < 0. || beyond) ? Vector{} : RealLight(town.torches[0], at);
         const Vector light = RealHeld(whole);
         const double most = std::ranges::max(light);
         held.limited += (Luminance(whole) * DIFFUSE_SCALE > 1000.) ? 1 : 0;
@@ -3170,7 +3180,7 @@ void RealTorches(gpu::Device* gpu, const Paths& paths) {
       return held;
     };
     const Held orange = near_lamp(ORANGE, "");
-    Report(orange.Right() && orange.past > 100 && orange.limited > 100, "21 A3 at a lamp of 5,000: " + orange.Words());
+    Report(orange.Right() && orange.past > 100 && orange.limited > 100 && orange.beyond > 10, "21 A3 at a lamp of 5,000: " + orange.Words());
     const Held blue = near_lamp(BLUE, "");
     Report(blue.Right() && blue.past > 100 && blue.limited > 100, "21 A3 at a blue one: " + blue.Words());
     const std::string limit = "TorchSampleShare(colour * ((wall_scale > 0.f) ? wall_scale : 1.f)) * SMOKE_REAL_UNIT;";
@@ -3181,6 +3191,8 @@ void RealTorches(gpu::Device* gpu, const Paths& paths) {
     Report(!game_unit.Right(), "fault, A3 cut at a half float's end in the game's unit: " + game_unit.Words());
     const Held no_unit = near_lamp(ORANGE, paths.Faulty(pass, "limit_without_the_unit", {{"TorchSampleShare(colour * ((wall_scale > 0.f) ? wall_scale : 1.f))", "TorchSampleShare(colour)"}}));
     Report(!no_unit.Right(), "fault, A3 NVIDIA's limit on the light without the walls' unit: " + no_unit.Words());
+    const Held last_cell = near_lamp(ORANGE, paths.Faulty(pass, "last_light_cell_held", {{"all(found < size) && ", ""}}));
+    Report(!last_cell.Right(), "fault, A3 past the last light cell the last one's torch: " + last_cell.Words());
   }
 
   // A4: the two readers on a store of known values.

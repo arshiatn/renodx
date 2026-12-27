@@ -294,7 +294,10 @@ void Switches() {
   Check(frame(game, looks) && made(game), "2 the torches on again: made again");
   Page picked = looks;
   picked.rays.smoke_light = AUTO;
+  Check(frame(game, picked) && sun_made(game), "2 Auto before the helper's word, with Ray-Traced Shadows: the sun's own arrays alone, as at Simple");
+  picked.rays.sun_shadows = 0.f;
   Check(frame(game, picked) && none(), "2 Auto before the helper's word: none");
+  picked.rays.sun_shadows = looks.rays.sun_shadows;
   bridge.shared->rt_volume_auto = bridge_api::RT_VOLUME_ULTRA;
   Check(frame(game, picked) && made(game), "2 Auto once the helper said Ultra: made");
 
