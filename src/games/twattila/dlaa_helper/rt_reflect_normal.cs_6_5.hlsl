@@ -11,7 +11,7 @@
 #include "./rt_path.hlsli"
 
 RWTexture2D<float4> guide_normals_written : register(u174);
-RWTexture2D<unorm float4> specular_albedo_written : register(u180);  // null without the surfaces' F0
+RWTexture2D<float4> specular_albedo_written : register(u180);  // R11G11B10_FLOAT; null without the surfaces' F0
 
 [numthreads(8, 8, 1)]
 void main(uint2 id : SV_DispatchThreadID) {
