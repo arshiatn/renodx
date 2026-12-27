@@ -30,7 +30,7 @@
 #include "./gpu_completion.hpp"
 #include "./motion_xy.hpp"
 #include "./ngx_mode.hpp"
-#include "./rr_psr.hpp"
+#include "./rr_guides.hpp"
 
 // The DLAA helper's Ray Reconstruction (NVIDIA's denoising DLAA / DLSS) through D3D12: D3D11's crashes in NVIDIA's D3D11
 // driver when the GPU is waited for right after it (as the bridge's fence makes the game wait), so this runs on a D3D12
@@ -105,6 +105,9 @@ struct Request {
   // Ray Reconstruction's: what the mirrors show (null: no ray tracing), and the frame whose paths the picture shows (RrPsr::NO_FRAME: none).
   const PsrShare* mirrors = nullptr;
   uint32_t paths_frame = RrPsr::NO_FRAME;
+  // Ray Reconstruction's: what lies over its two colour guides behind them (dlaa_bridge.h RR_LAST_*), and that pass's camera.
+  uint32_t last_guides = 0;
+  std::array<float, dlaa_bridge::RR_LAST_CAMERA> last_camera = {};
 };
 
 class RayReconstruction12 {
@@ -179,10 +182,10 @@ class RayReconstruction12 {
     return true;
   }
 
-  // The addon's textures (bridge order; handles still open), fence and specular hit distance (0: none); false: not all
-  // could be opened (the hit distance may stay closed).
+  // The addon's textures (bridge order; handles still open), fence, specular hit distance (0: none) and rt_sun, the fog's numbers in it
+  // (0: none); false: not all could be opened (the last two may stay closed).
   bool Open(const std::array<uint64_t, INPUT_COUNT>& textures, uint64_t fence, uint64_t hit_distance = 0,
-            const std::array<uint64_t, EXTRA_INPUTS>& extra = {}) {
+            const std::array<uint64_t, EXTRA_INPUTS>& extra = {}, uint64_t sun = 0) {
     Close();
     if (!device_) return false;
     const auto not_opened = [&] {
@@ -201,6 +204,9 @@ class RayReconstruction12 {
     for (size_t index = 0; index < EXTRA_INPUTS; ++index) {
       if (extra[index] != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(extra[index]), IID_PPV_ARGS(extra_[index].GetAddressOf()));
     }
+    if (sun != 0 && FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(sun), IID_PPV_ARGS(sun_.GetAddressOf())))) {
+      reshade::log::message(reshade::log::level::warning, "[TW DLAA helper] Ray Reconstruction could not open the fog's numbers: no fog behind what the mirrors show.");
+    }
     refused_.reset();
     return true;
   }
@@ -210,9 +216,10 @@ class RayReconstruction12 {
   void Close() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
     motion_xy_.Close();
-    psr_.Close();
+    guides_.mirrors.Close();
     inputs_ = {};
     hit_distance_.Reset();
+    sun_.Reset();
     extra_ = {};
     fence_.Reset();
   }
@@ -461,18 +468,19 @@ class RayReconstruction12 {
 #endif
     // The motion NVIDIA reads: its copy's render rect recorded first (motion_xy.hpp).
     ID3D12Resource* motion = (internal::MotionDirect() ? inputs_[MOTION].Get() : motion_xy_.Record(list, request.width, request.height));
-    // Then the mirrors' pixels of the guides and of that motion.
-    if (psr_.Stale(request.mirrors)) {
+    // Then the mirrors' pixels of the guides and of that motion, and the fog over the guides.
+    if (guides_.mirrors.Stale(request.mirrors)) {
       WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
-      psr_.Open(device_.Get(), request.mirrors);
+      guides_.mirrors.Open(device_.Get(), request.mirrors);
     }
-    motion = psr_.Record(device_.Get(), list, static_cast<size_t>(slot - slots_.data()), request.paths_frame, request.width, request.height,
-                         {.motion = motion,
-                          .shared_motion = inputs_[MOTION].Get(),
-                          .normals = inputs_[NORMALS].Get(),
-                          .roughness = inputs_[ROUGHNESS].Get(),
-                          .diffuse_albedo = inputs_[DIFFUSE_ALBEDO].Get(),
-                          .specular_albedo = inputs_[SPECULAR_ALBEDO].Get()});
+    motion = guides_.Record(device_.Get(), list, static_cast<size_t>(slot - slots_.data()), request.paths_frame, request.width, request.height,
+                            {.motion = motion,
+                             .shared_motion = inputs_[MOTION].Get(),
+                             .normals = inputs_[NORMALS].Get(),
+                             .roughness = inputs_[ROUGHNESS].Get(),
+                             .diffuse_albedo = inputs_[DIFFUSE_ALBEDO].Get(),
+                             .specular_albedo = inputs_[SPECULAR_ALBEDO].Get()},
+                            {.parts = request.last_guides, .camera = request.last_camera, .depth = inputs_[DEPTH].Get(), .sun = sun_.Get()});
     if (!created.empty()) {
       // R-2396: the Motion Vector Precision test reads the formats.
       std::ostringstream inputs;
@@ -589,8 +597,9 @@ class RayReconstruction12 {
   HANDLE event_ = nullptr;
   std::array<ComPtr<ID3D12Resource>, INPUT_COUNT> inputs_;
   MotionXy motion_xy_;  // inputs_[MOTION] as NVIDIA takes it
-  RrPsr psr_;           // what the mirrors show, over the inputs
+  RrGuides guides_;     // what the mirrors show, and the fog, over the inputs
   ComPtr<ID3D12Resource> hit_distance_;  // the specular hit distance (none: not shared)
+  ComPtr<ID3D12Resource> sun_;           // rt_sun (none: not shared)
   std::array<ComPtr<ID3D12Resource>, EXTRA_INPUTS> extra_;  // the optional inputs (none: not shared)
   ComPtr<ID3D12Fence> fence_;  // the addon's
   NVSDK_NGX_Parameter* parameters_ = nullptr;

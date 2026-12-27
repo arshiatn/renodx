@@ -8,6 +8,8 @@
 // fog's light over a bare surface's colour "wears the surface texture and blows up on dark albedo" [NV:
 // dx12_forest_ray_tracing fog_apply.comp.hlsl:39, :226-254]. Written in place as there (typed unordered access loads: every
 // card that runs Ray Reconstruction has them; without them the shader is not made and the guides stay).
+// cs_5_0 for the add-on (fxc); in a frame whose mirrors the helper paints into the guides, cs_6_0 there, behind them (dlaa_helper/rr_guides.hpp;
+// dxc, -D RR_LAST_GUIDES_ROOT).
 #include "./rt_battle_fog.hlsli"
 
 Texture2D<float> t_depth : register(t0);  // the final depth
@@ -21,6 +23,9 @@ cbuffer guides_camera : register(b0) {  // anti_aliasing.hpp GuidesCamera
   float2 g_inverse_render_size;
 };
 
+#if defined(RR_LAST_GUIDES_ROOT)
+[RootSignature("RootConstants(num32BitConstants=22, b0), DescriptorTable(SRV(t0, numDescriptors=2), UAV(u0, numDescriptors=2))")]
+#endif
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
