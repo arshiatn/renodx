@@ -78,6 +78,10 @@
 //              material=0: without NVIDIA's material the light over the lobe's mean weight, x the game's own Fresnel form, which the game's own
 //              pass multiplies on the G-buffer surface's. bed=1: the G-buffer under it has another gloss and F0 too, so a kernel that reads the
 //              ground's guides (a helper of plant_helper.py's kind) must fail. sharc=1, slope=1, fault=bed: as with case=bounce.
+//              wall=1 bounce=0: no Light Bounce in any frame, as without path-traced Global Illumination, and a wall across the view behind the
+//              late surface, in the picture and in the structure: what mirrors it takes the light that the picture shows there, on both
+//              surfaces. A helper whose late start takes that light out of the reflections' own constants (rt_d3d12.hpp trace_again) must
+//              fail by the light: black. Without the wall nothing that the late surface mirrors is in the picture.
 //   case=torches (route=rr; R-3372, bridge v101, `rt_late_torches`): the path-traced torches' light on a solid late surface, in twelve frames, beside
 //              the DI request's own (rt_di_light) on a G-buffer surface of the same place, triangle, normal and material (the game's light
 //              surface). Five torches as sphere lights and three of the game's, all over the surface, two behind the caster. The bar as with
@@ -141,6 +145,8 @@ constexpr double BED_Y = 1.5;  // water=1
 constexpr double ROPES_Y = 4.0;
 constexpr double CASTER_Y = 7.0;
 constexpr double EYE_Y = 6.0;
+constexpr double WALL_AHEAD = 17.0;  // wall=1: from the first frame's eye along +z, a metre behind the late surface
+constexpr double WALL_HEIGHT = 3.0;
 
 using Vector = std::array<double, 3>;
 double Dot(const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
@@ -229,6 +235,8 @@ int main(int argc, char** argv) {
   const bool striped = bounces && HasWord(argc, argv, "stripes=1");
   const bool behind = lit && HasWord(argc, argv, "behind=1");
   const bool watered = lit && HasWord(argc, argv, "water=1");
+  const bool walled = reflects && HasWord(argc, argv, "wall=1");
+  const bool unbounced = reflects && HasWord(argc, argv, "bounce=0");
   const bool cleaned = bounces && !reconstructed;  // the light on the late surface has a denoiser of its own
   const bool roomless = HasWord(argc, argv, "room=1");
   const bool moving = turns || HasWord(argc, argv, "move=1");
@@ -370,6 +378,7 @@ int main(int argc, char** argv) {
   std::vector<std::array<int16_t, 4>> rope_surface(steps.empty() ? 0 : PIXELS);
   std::vector<uint8_t> expected(PIXELS, 2);  // on the late surface: 0 shadowed, 1 lit
   std::vector<uint8_t> bed_expected(PIXELS, 2);  // on the ground under it
+  std::vector<uint8_t> on_wall(PIXELS);
   // Pixels to where each surface was in the frame before: the ground's, the late surface's.
   using HalfMotion = std::array<DirectX::PackedVector::HALF, 2>;
   std::vector<HalfMotion> ground_motion(moving ? PIXELS : 0);
@@ -407,8 +416,11 @@ int main(int argc, char** argv) {
         const double cloth_x = view.eye[0] + (way[0] * cloth_distance);
         const double cloth_z = view.eye[2] + (way[2] * cloth_distance);
         const bool cloth = coloured && way[1] < 0.0 && cloth_x > caster[0] && cloth_x < caster[2] && cloth_z > caster[1] && cloth_z < caster[3];
-        const float plate_depth = cloth ? 0.f : depth_at(PLATE_Y);
-        const float ground_depth = depth_at(cloth ? caster_y : ground_y);
+        // The wall is as wide as the picture there.
+        const double wall_y = view.eye[1] + (way[1] * (eye[2] + WALL_AHEAD - view.eye[2]) / way[2]);
+        on_wall[pixel] = static_cast<uint8_t>(walled && wall_y > ground_y && wall_y < WALL_HEIGHT);
+        const float plate_depth = (cloth || (on_wall[pixel] != 0 && wall_y > PLATE_Y)) ? 0.f : depth_at(PLATE_Y);
+        const float ground_depth = depth_at(cloth ? caster_y : (on_wall[pixel] != 0 ? wall_y : ground_y));
         positions[pixel] = {};
         if (ground_depth > 0.f) {
           // rt_positions_eye.cs_5_0.hlsl's sums.
@@ -477,6 +489,11 @@ int main(int argc, char** argv) {
     const std::array<float, 2> z = {static_cast<float>(eye[2] - 10.0), static_cast<float>(eye[2] + 6.0)};
     for (const auto& [high, far_end] : {std::pair{false, false}, {false, true}, {true, true}, {false, false}, {true, true}, {true, false}}) {
       corners.push_back({x, (high ? 8.f : 0.f), z[far_end ? 1 : 0], 1.f});
+    }
+  }
+  if (walled) {
+    for (const auto& [right, high] : {std::pair{false, false}, {true, false}, {true, true}, {false, false}, {true, true}, {false, true}}) {
+      corners.push_back({static_cast<float>(eye[0] + (right ? 30.0 : -30.0)), static_cast<float>(high ? WALL_HEIGHT : 0.0), static_cast<float>(eye[2] + WALL_AHEAD), 1.f});
     }
   }
   if (blocks) quad(eye[0] - 8.0, eye[2] - 2.0, eye[0] + 8.0, eye[2] + 20.0, PLATE_Y);
@@ -813,6 +830,7 @@ int main(int argc, char** argv) {
             normal = {0.0, std::cos(tilt), std::sin(tilt)};
             counted[pixel] = static_cast<uint8_t>(counted[pixel] != 0 && to_camera[1] < std::sin(15.0 * 3.14159265358979 / 180.0));
           }
+          if (on_wall[pixel] != 0) normal = {0.0, 0.0, -1.0};
           // Its fourth: NRD's material id, the ground's.
           guide[pixel] = {0, DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(normal[1])), DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(normal[2])),
                           DirectX::PackedVector::XMConvertFloatToHalf(cleaned ? 0.f : 0.4f)};
@@ -964,7 +982,7 @@ int main(int argc, char** argv) {
           look(step, ground_y);
         }
         Check(traced(), "a frame traced");
-        Check(lit ? torches() : bounce(reuse), "the Light Bounce or the DI request answered");
+        Check(unbounced || (lit ? torches() : bounce(reuse)), "the Light Bounce or the DI request answered");
         if (over_bed) look(step, PLATE_Y);
         if (mirrored || reflects) Check(reflect(), "the reflections answered");
         const bool left_out = (apart_start && step == 0) || (losing && step % 2 == 0);
@@ -1043,13 +1061,13 @@ int main(int argc, char** argv) {
       }
     };
 
-    Check(Reached(traced) && Reached([&] { return traced() && (lit ? torches() : bounce(0u)); }), "every kind of request answered once");
+    Check(Reached(traced) && Reached([&] { return traced() && (unbounced || (lit ? torches() : bounce(0u))); }), "every kind of request answered once");
     if (unified) {
       constexpr ULONGLONG PROGRAMS = 420000;  // its programs, on a busy processor
       Check(Reached([&] { return traced() && torches() && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & RT_DI_OK_UNIFIED) != 0; }, nullptr, PROGRAMS),
             "a frame of ReSTIR PT");
     }
-    if (mirrored || reflects) Check(Reached([&] { return traced() && bounce(0u) && reflect(); }), "the reflections answered once");
+    if (mirrored || reflects) Check(Reached([&] { return traced() && (unbounced || bounce(0u)) && reflect(); }), "the reflections answered once");
     if (reused && !lit) Check(Reached([&] { return traced() && bounce(RT_PATH_REUSE | RT_PATH_REUSE_BALANCED | RT_PATH_REUSE_BALANCED_RAYTRACED); }), "ReSTIR GI answered once");
     if (cleaned && !by_nrd) {
       path_route = RT_PATH_NRD;
@@ -1189,6 +1207,18 @@ int main(int argc, char** argv) {
       std::printf("  hit distance: %zu of %zu pixels within 1 %%; %zu at a surface, %zu at the sky\n", count[0], pixels, count[1], count[2]);
       Check(leaning || (count[1] * 50 >= pixels && count[2] * 50 >= pixels), "the surface mirrors both the plate and the sky");
       Check(count[0] * 100 >= pixels * 99, "what the late surface mirrors is as far away as what a G-buffer surface there does");
+      if (walled) {
+        // Over 11 m ahead the plate and the wall in the sun are 5 m away or more: what is nearer is the wall across the view.
+        size_t mirrors = 0;
+        size_t shines = 0;
+        for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+          if (counted[pixel] == 0 || positions[pixel][2] < 11.f || right.distance[pixel] <= 0.f || right.distance[pixel] >= 4.9f) continue;
+          ++mirrors;
+          shines += static_cast<size_t>(std::ranges::all_of(right.last[pixel], [](float part) { return part > 0.f; }));
+        }
+        std::printf("  the wall in the picture: %zu pixels of the G-buffer surface mirror it, %zu with its light\n", mirrors, shines);
+        Check(mirrors * 100 >= pixels && shines * 100 >= mirrors * 99, "the G-buffer surface mirrors the light that the picture shows on the wall");
+      }
     }
     for (const auto& [of_frame, asked] : {std::pair{frame, false}, {frame + 1, true}}) {
       late_bounce(of_frame, asked);

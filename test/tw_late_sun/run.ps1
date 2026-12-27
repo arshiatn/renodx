@@ -43,7 +43,7 @@ if ($Rows.Count -eq 0) {
     'case=bounce route=nrd start=apart fault=lost', 'case=bounce route=nrd idle=1 fault=idle',
     # What a solid late surface mirrors.
     'case=reflect route=rr', 'case=reflect route=rr gloss=mirror', 'case=reflect route=rr gloss=matte', 'case=reflect route=rr sharc=1', 'case=reflect route=rr material=0',
-    'case=reflect route=rr bed=1', 'case=reflect route=rr slope=1', 'case=reflect route=rr bed=1 fault=bed',
+    'case=reflect route=rr bed=1', 'case=reflect route=rr slope=1', 'case=reflect route=rr wall=1 bounce=0', 'case=reflect route=rr bed=1 fault=bed',
     # The torches on a solid late surface, by NEE-AT and by RTXDI, and six planted faults.
     'case=torches route=rr', 'case=torches route=rr bed=1', 'case=torches route=rr slope=1', 'case=torches route=rr behind=1', 'case=torches route=rr grey=1', 'case=torches route=rr picks=rtxdi',
     'case=torches route=rr picks=rtxdi reuse=1', 'case=torches route=rr picks=rtxdi batches=16', 'case=torches route=rr picks=rtxdi reuse=1 batches=16', 'case=torches route=rr picks=rtxdi reuse=1 bed=1', 'case=torches route=rr picks=rtxdi reuse=1 water=1', 'case=torches route=rr picks=rtxdi bed=1', 'case=torches route=rr picks=rtxdi slope=1', 'case=torches route=rr picks=tiles',
