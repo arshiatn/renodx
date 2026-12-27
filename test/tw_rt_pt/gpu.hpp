@@ -458,7 +458,7 @@ class Gpu {
     D3D12_SHADER_RESOURCE_VIEW_DESC desc = {.Format = (view.format != DXGI_FORMAT_UNKNOWN ? view.format : DXGI_FORMAT_R32_UINT),
                                             .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                             .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                            .Texture2D = {.MipLevels = 1}};
+                                            .Texture2D = {.MipLevels = (view.resource != nullptr ? view.resource->GetDesc().MipLevels : 1u)}};
     ID3D12Resource* resource = view.resource;
     if (bind.Type == D3D_SIT_RTACCELERATIONSTRUCTURE) {
       desc = {.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,

@@ -17,7 +17,7 @@ static const uint SAMPLE_PLANT = 5u;    // SAMPLE_OWN; every second 8 x 8 group'
 static const uint SAMPLE_BROKEN = 6u;   // SAMPLE_SKY; every 16th texel's light infinite
 static const uint SAMPLE_STRIPS = 7u;   // SAMPLE_CEILING in strips 2 m wide (in x) of two colours, no light past the reach
 static const uint SAMPLE_FACES = 8u;    // the ambient cube's sky (SkyLight); the left half faces given_direction, the right half given_light
-static const uint SAMPLE_PLATE = 9u;    // SAMPLE_SKY under a black plate at ceiling_height over x < 0
+static const uint SAMPLE_PLATE = 9u;    // SAMPLE_SKY under a black plate at ceiling_height over x < plate_end, for plate_share of the rays
 static const uint SAMPLE_NEAR = 10u;    // given_direction (metres) from the texel, facing down, light 1, W a cosine ray's
 
 // Two colours RTXDI's reservoirs keep as they are (Utils\Color.hlsli RTXDI_EncodeRGBToLogLuv's 14 and 9 bits: another one moves by up
@@ -35,6 +35,8 @@ cbuffer Samples : register(b0, space9) {
   float ground_top;      // the world's z at the bounce's top edge
   float ground_height;   // the world's y
   float view_distance;   // from the camera down to it (POSITIONS)
+  float plate_end;
+  uint plate_share;  // of 255, as an instance's word (rt_fade_word.hlsli)
 };
 
 #if defined(POSITIONS)
@@ -49,6 +51,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
+  fade_pixel = id.xy;
   const bool faces = sample_kind == SAMPLE_FACES;
   const float3 up = faces ? ((id.x < bounce_width / 2u) ? given_direction : given_light) : float3(0.f, 1.f, 0.f);
   float3 origin = float3(ground_left + ((float)id.x + 0.5f) * texel_size, ground_height, ground_top + ((float)id.y + 0.5f) * texel_size);
@@ -70,7 +73,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     direction = given_direction / sample_distance;
   }
   const float over_start = ceiling_height - (origin.y - ground_height);
-  const bool plate = sample_kind == SAMPLE_PLATE && direction.y * FirstRange() > over_start && origin.x + direction.x * (over_start / direction.y) < 0.f;
+  const bool plate = sample_kind == SAMPLE_PLATE && direction.y * FirstRange() > over_start && origin.x + direction.x * (over_start / direction.y) < plate_end
+                     && FadeNumber() < (float)plate_share / 255.f;
   if (plate || (ceiling && direction.y * FirstRange() > over_start)) sample_distance = over_start / direction.y;
   const bool sky = sample_distance == GI_SKY_DISTANCE;
   Reservoir made;

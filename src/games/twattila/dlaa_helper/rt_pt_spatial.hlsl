@@ -19,6 +19,7 @@
 // S-2: 0.88 of the light where all four count, 1.00 here). The cost of 1: up to 3 more shifts at those pixels, also of paths
 // drawn again.
 #include "./rt_rtxdi_pt_bridge.hlsli"
+#include "./rt_pt_fade_number.hlsli"
 #include "./rt_pt_boiling.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
 #include "Rtxdi/PT/DuplicationMap.hlsli"

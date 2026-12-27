@@ -13,7 +13,7 @@
 //   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11), leaves with holes and a box that comes nearer in scenes.hpp;
 //   a leaf as one material, a path's random numbers and its first segment in leaf.hpp (L-1 to L-3).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
-// uncovered | still | holes | nearing | sky | nrd | shine | hits | dark | leaf | water | haze]: all, or that part (settings: G-2, the only one without the card). A program built with
+// uncovered | still | holes | nearing | sky | nrd | shine | hits | slots | dark | leaf | water | haze | sky_pick | sky_kept | sky_same (sky_pick.hpp)]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141; one built with PICTURE_LARGE has settings
 // and `shine_large`: the shine's light (shine.hpp) at 1280 x 720, and takes the number of a set of seeds behind the part.
 // Whether the bridge's paths carry a whole scene's light is not tested here: the harness compares them with the helper's own
@@ -46,6 +46,7 @@
 #include "./shine.hpp"
 #include "./hits.hpp"
 #include "./sky.hpp"
+#include "./sky_pick.hpp"
 #include "./spatial.hpp"
 #include "./temporal.hpp"
 #include "./water.hpp"
@@ -265,15 +266,25 @@ void CheckPresets() {
     uint32_t tries;              // UI:376, :394, :412
     std::array<bool, 3> passes;  // select, temporal, spatial
   };
-  constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.01f, 0.8f, 3, 2, 2, {false, true, false}},
-                                              {PtQuality::MEDIUM, "Medium", 0.01f, 0.8f, 3, 4, 4, {false, true, true}},
-                                              {PtQuality::ULTRA, "Ultra", 0.01f, 1.f, 4, 8, 6, {true, true, true}}}};
-  // Every preset ends paths at RTXDI's own 0.01, with the first ray's sky and without (the second surface's comes with a ray in both).
-  // With it (PT_SKY_FIRST) the temporal pass asks the kept sample's shade, but in arm k.
+  constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.1f, 0.8f, 3, 2, 2, {false, true, false}},
+                                              {PtQuality::MEDIUM, "Medium", 0.05f, 0.8f, 3, 4, 4, {false, true, true}},
+                                              {PtQuality::ULTRA, "Ultra", 0.02f, 1.f, 4, 8, 6, {true, true, true}}}};
+  // While no surface picks the sky every preset ends paths at RTXDI's own 0.01, with the first ray's sky and without (the second surface's
+  // comes with a ray in both). With the sky's map each has its own number, Fast 0.05 while the first ray brings the first surface's sky:
+  // never where that surface alone (0.04 a channel at least) would end the path.
+  // With the first ray's sky (PT_SKY_FIRST) the temporal pass asks the kept sample's shade, but in arm k.
   for (const Preset& preset : PRESETS) {
     PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true, .sky_first = true};
     SetPtQuality(preset.quality, 1, &frame);
     const PtConstants with_sky = MakePtConstants(frame);
+    PtFrame picked = {.width = WIDTH, .height = HEIGHT, .reconstructed = true, .sky_first = true, .sky_picked = true};
+    SetPtQuality(preset.quality, 1, &picked);
+    const float with_map = MakePtConstants(picked).minimum_throughput;
+    PtFrame neither = {.width = WIDTH, .height = HEIGHT, .reconstructed = true};
+    SetPtQuality(preset.quality, 1, &neither);
+    const float without = MakePtConstants(neither).minimum_throughput;
+    Check(with_map == std::min(preset.minimum_throughput, 0.05f) && with_map < 0.04f * std::sqrt(3.f) && without == 0.01f,
+          std::format("R-2580: {}: paths end below {} with the first ray's sky and the sky's map, below {} with neither", preset.name, with_map, without));
     frame.arm = PtArm::SKY_UNCHECKED;
     const PtConstants unchecked = MakePtConstants(frame);
     Check(with_sky.flags == PT_SKY_FIRST && with_sky.minimum_throughput == 0.01f
@@ -293,7 +304,7 @@ void CheckPresets() {
   }
   for (const Preset& preset : PRESETS) {
     for (const uint32_t row : {1u, 2u, 3u}) {
-      PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true};
+      PtFrame frame = {.width = WIDTH, .height = HEIGHT, .reconstructed = true, .sky_picked = true};
       SetPtQuality(preset.quality, row, &frame);
       const PtConstants constants = MakePtConstants(frame);
       const PtPasses passes = PtPassesOf(constants.restirPT);
@@ -1048,7 +1059,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | dark | hits | slots | lights | level [another tree] | leaf | water | haze | odd | shine_large [set of seeds: 0, 1, ...]]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | dark | hits | slots | lights | level [another tree] | leaf | water | haze | sky_pick | sky_kept | sky_same [another tree] | odd | shine_large [set of seeds: 0, 1, ...]]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -1058,7 +1069,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "hits", "slots", "lights", "level", "leaf", "water", "haze"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "hits", "slots", "lights", "level", "leaf", "water", "haze", "sky_pick", "sky_kept", "sky_same"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1104,6 +1115,9 @@ int main(int argc, char** argv) {
       if (wanted("leaf")) LeafTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("water")) WaterTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("haze")) ShineTest(&gpu, argv[1], argv[3], 0).RunHaze();
+      if (wanted("sky_pick")) SkyPickTest(&gpu, argv[1], argv[3]).RunMean();
+      if (wanted("sky_kept")) SkyPickTest(&gpu, argv[1], argv[3]).RunKept();
+      if (wanted("sky_same")) SkyPickTest(&gpu, argv[1], argv[3]).RunSame((argc > 5) ? argv[5] : "");
       for (const std::string scene : {"holes", "nearing"}) {
         if (wanted(scene)) {
           Picture picture(&gpu, argv[1], argv[3]);

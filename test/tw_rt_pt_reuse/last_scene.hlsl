@@ -7,7 +7,8 @@
 // was stored and traced anew, and with -D LAB_KEPT_WAY_TRACED that path's way back in last frame's scene beside its stored target, and this
 // frame's new path taken there and back again (T-2n). Rows, six a pixel:
 //   [0] age, surfaces the light meets past the point (-1: the light is the point, or no triangle), light (0 a lamp, 1 the sun, 2 the
-//       sky), 1 there is such a path | 2 its light is traced anew | 4 through a leaf | 8 chosen, its way back known | 16 on a cluster
+//       sky, 3 the sky picked by its map), 1 there is such a path | 2 its light is traced anew | 4 through a leaf | 8 chosen, its way back
+//       known | 16 on a cluster
 //   [1] the light: the farthest channel's |anew / stored - 1|, what is allowed for the stored point's place; the target: |traced /
 //       stored - 1|, and what is allowed for that place there
 //   [2] |the two ways' factors' product - 1|, the stored light, the pixel's rays into today's scene, into last frame's
@@ -76,6 +77,11 @@ void PtNotePath(RTXDI_PTReservoir path) {
 
 RWStructuredBuffer<float4> picture_rows : register(u204);
 
+float PtNoteLight(RTXDI_PTReservoir path) {
+  if (path.body.w == 0u) return 2.f;
+  return (path.light < PT_SUN_LIGHT) ? 0.f : (path.light == PT_SUN_LIGHT) ? 1.f : (path.light == PT_PICKED_SKY) ? 3.f : 2.f;
+}
+
 // The kept place of `path`'s point is off by as much as half a step of its barycentrics along both edges: the longest edge's whole step.
 float PtNoteStep(RTXDI_PTReservoir path) {
   float3x4 to_world = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f};
@@ -116,8 +122,7 @@ void PtNoteThereAndBack(uint2 pixel, RTXDI_PTReservoir fresh, out float4 rows[2]
   rows[0] = rows[1] = 0.f;
   if (!pt_put_back || !(fresh.weightSum > 0.f)) return;
   const bool on_triangle = fresh.body.w != 0u;
-  rows[0] = float4(1.f, on_triangle ? float(fresh.pathLength - fresh.rcVertexLength) - 1.f : -1.f,
-                   (on_triangle && fresh.light < PT_SUN_LIGHT) ? 0.f : (on_triangle && fresh.light == PT_SUN_LIGHT) ? 1.f : 2.f, fresh.rcVertexLength);
+  rows[0] = float4(1.f, on_triangle ? float(fresh.pathLength - fresh.rcVertexLength) - 1.f : -1.f, PtNoteLight(fresh), fresh.rcVertexLength);
   if (on_triangle && fresh.rcVertexLength == 2u) {
     // The density of the point, a solid angle's over the way: from where the ray started, drawn again, and from the library's vertex.
     RTXDI_RandomSamplerState rng = RTXDI_GetRngForShading(fresh);
@@ -175,14 +180,16 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
     const bool behind = on_triangle && dot(OctahedralDecode(kept.arriving), kept.worldNormal) < 0.f;
     const float coarse = on_triangle ? PtNoteStep(kept) : 0.f;
     const int past = on_triangle ? int(kept.pathLength - kept.rcVertexLength) - 1 : -1;
-    const bool lamp = on_triangle && kept.light < PT_SUN_LIGHT;
+    const float light = PtNoteLight(kept);
+    const bool lamp = light == 0.f;
     // What the formats allow. The kept point stands up to `coarse` off the hit (half a step along two edges), the kept direction up to 6.5e-5
     // (two octahedral words of 16 bits, half a step each: sqrt(18) / 65535 at the most), so the ray from there passes the first hit by up
     // to coarse + 6.5e-5 x its length. A hit on the same plane lies off by that over the hit's cosine; from there the direction is drawn
     // again from the same numbers about the same normal, the same bits, so the next ray is only moved by that much, and its hit is off by
     // it over its own cosine: every hit divides by its cosine. A lamp's light goes as cosine / distance^2, whose slope is
     // sqrt(1 + 3 cosine^2) / (distance x cosine), at most 2 / (distance x cosine): 3, for the lamp's own falloff. The sun's and the sky's
-    // light do not ask the place.
+    // light do not ask the place. Under a map the sky a kept point's own ray left to is asked in the kept direction, which may lie in the
+    // importance map's texel beside: 0.0035 radians on, so 1.2 % on a sky that changes by at most three times itself a radian.
     float head_on = 1.0e-4f;
     float allowed = 1.0e-4f;
     if (lamp) {
@@ -190,7 +197,8 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       head_on += at_last;
       allowed += at_last * pt_note_slopes;
     }
-    rows[0] = float4(kept.age, past, lamp ? 0.f : (on_triangle && kept.light == PT_SUN_LIGHT) ? 1.f : 2.f,
+    if (light == 2.f && past == 0 && PT_SKY_PICKED) allowed = 0.012f;
+    rows[0] = float4(kept.age, past, light,
                      1.f + (pt_note_anew ? 2.f : 0.f) + (behind ? 4.f : 0.f) + (((kept.body.x & BODY_CLUSTER) != 0u && on_triangle) ? 16.f : 0.f));
     if (pt_note_anew) {
       const float3 off = abs(pt_note_light - kept.radiance) / max(kept.radiance, 1.0e-20f);

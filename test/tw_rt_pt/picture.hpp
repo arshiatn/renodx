@@ -214,6 +214,7 @@ inline PictureCamera PictureCameraAt(const std::array<double, 3>& eye, double ya
 struct BodyPose {
   uint32_t name = 0;
   std::array<Row4, 3> rows = {{{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}}};
+  std::optional<uint32_t> share = std::nullopt;  // what is left of it while it fades, of 255 (rt_fade_word.hlsli); else it does not
 
   bool operator==(const BodyPose&) const = default;
 };
@@ -907,6 +908,9 @@ class Picture {
         instance.InstanceMask = body_mask_;
         for (const BodyPose& body : bodies_) {
           std::memcpy(instance.Transform, body.rows.data(), sizeof(instance.Transform));
+          // rt_fade_word.hlsli's FADE_MARK, FADE_BY_NUMBER and FADE_SHARE_SHIFT; every ray has to ask.
+          instance.InstanceContributionToHitGroupIndex = body.share ? (0x800000u | 0x200000u | (*body.share << 13)) : 0u;
+          instance.Flags = body.share ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE : D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
           instances_.push_back(instance);
         }
       } else {

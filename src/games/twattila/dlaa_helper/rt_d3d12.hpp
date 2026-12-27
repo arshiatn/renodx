@@ -9317,7 +9317,8 @@ class RtScene12 {
                             .height = height,
                             .index = frame,
                             .reconstructed = (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0,
-                            .sky_first = !pt_no_sky && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0};
+                            .sky_first = !pt_no_sky && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0,
+                            .sky_picked = sky_form_ != 0};  // BakeSky, at the top of this trace
         const auto pt_quality = PtQuality{(restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT) & 3u};
         const uint32_t pt_reach_row = (restir_flags >> dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT) & 3u;
         SetPtQuality(pt_quality, shared.rt_path_bounces, &pt_frame);
@@ -9412,6 +9413,7 @@ class RtScene12 {
               }
             }
 #endif
+            words += std::format(" cut={}{}", pt_frame.minimum_throughput, pt_frame.sky_picked ? " sky picked" : "");
           } else {
             words.insert(0, "off:");
           }

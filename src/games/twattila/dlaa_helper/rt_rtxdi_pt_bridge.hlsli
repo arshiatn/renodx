@@ -14,13 +14,17 @@
 // not copied.
 // It feeds no radiance cache (FullSample's paths feed none): until R-2380's own update pass only the screen and the reflections' paths
 // (rt_path.hlsli AddUnseenLight) fill it, for the reflections that read it.
-// The path is FullSample's: at every surface the sun and the local lights (NEE), then the next ray, to the last bounce or a
+// The path is FullSample's: at every surface the sun, the sky and the local lights (NEE), then the next ray, to the last bounce or a
 // miss; no light of the screen or of a cache ends it; its rays have no end; FullSample's minimum throughput and Russian
 // roulette; the primary surface's real base colour in the throughput and the target; the primary's own sky is a path's only
 // where no direct light brings it (PT_SKY_FIRST). Its pieces are the helper's shared functions (rt_path.hlsli: TRACE_SURFACE,
-// HitAlbedo, SurfaceTransmittance, SunReaches, LightReaches, EscapedSky; rt_sun_point.hlsli, rt_light_point.hlsli); its one light a
-// surface is RTXDI's pick over the torches and the sun (PtPickLight). MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH and _REACH reach the module,
-// _LOCAL_PICK and _TORCH_PICK, on the hybrid's own picks, do not.
+// HitAlbedo, SurfaceTransmittance, SunReaches, LightReaches, EscapedSky; rt_sun_point.hlsli, rt_light_point.hlsli, rt_env.hlsli); its one
+// light a surface is RTXDI's pick over the torches, the sun and the sky (PtPickLight). The sky past the first surface comes two ways, by the
+// pick and by a ray that leaves, each with its share of the two chances (RAB_GetMISWeightForNEE, PtLeavingSky); the first surface takes no
+// pick, so its first ray's sky is whole, and so is a mirror's, and every one in a frame without the sky's map.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_MISCallbacks.hlsli:21-51, :103-121.
+// MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH and _REACH reach the module, _LOCAL_PICK and _TORCH_PICK, on the hybrid's own picks, do not; _SKY
+// reaches the first ray's sky alone.
 // Still ours, each with its end:
 //  - [OURS OP-007] 35 the base colour of a primary without shine is at least 0.04 a channel (rt_pt_common.hlsli PtBaseColour);
 //  - [OURS OP-005] a path's surfaces are matte in the builds without the hits' materials (RT_HIT_MATERIALS has the game's own,
@@ -31,15 +35,15 @@
 //  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), without them;
 //  - [OURS OP-024] 41 a torch of the Game's Look gives its centre's light while its shadow ray goes to a point of its sphere: with every
 //    denoiser, as FullSample's; at the first surfaces under Ray Reconstruction alone (rt_rtxdi_bridge.hlsli). Real torches are the way
-//    out. NEE's weight is 1: no ray meets a light;
+//    out;
 //  - 22b the torch tries come from RTXDI's ReGIR cells, as FullSample's BRDF path pass takes them (LightingPasses.cpp:56-60), not even or
 //    from power tiles as its ReSTIR PT presets do; how many is its presets' (rt_pt_host.hpp SetPtQuality). They are taken at every surface
 //    wherever the trace has the torches' list, whatever Torch Light in Path-Traced GI says;
 //  - [OURS OP-256] the primary has the face rule only where it shines, by the plane through its neighbours' positions where they lie
 //    on one (PlaneTrusted), until R-2381's own normal from the G-buffer pass;
-//  - [OURS] 40 the sky's light is scaled by the normal of the surface that takes it (SkyCalibration), until R-2383's
-//    environment map. With PT_SKY_FIRST a shift that moves that surface works it out anew; without it the neighbour's scale
-//    stays with the sample: a small known bias.
+//  - [OURS OP-004] 40 the sky's light is scaled by the normal of the surface that takes it (SkyCalibration; with the map's Game's Look
+//    EnvReceiver), until NVIDIA's form of the map. A shift that moves that surface works it out anew, a leaving ray's share with it
+//    (RAB_GetPTSampleTargetPdfForSurface).
 // Path length (the unit rule, [OURS] 25): RTXDI counts the primary surface as vertex 1, a path's surfaces from 2
 // (PathTracerState.hlsli:158) and a light sample as a vertex of its own (InitialSamplingPathTracerContext.hlsli:200-203);
 // the depth convention and its counts at PT_MAX_BOUNCE_DEPTH below.
@@ -68,10 +72,10 @@
 #define RAB_EmptyLightSample RabRegirEmptyLightSample
 #define RAB_LoadLightInfo RabRegirLoadLightInfo
 // The sky's map at MIP 0 at every vertex, as RTXDI's paths read theirs [NV: RTXDI FullSample RAB_LightSampling.hlsli:133]: a kept
-// sky is read again for each surface that takes it over (RAB_GetPTSampleTargetPdfForSurface, PtShift), where no bounce is counted.
-#if !defined(MUTANT_SKY_MIPS)
+// sky is read again for each surface that takes it over (RAB_GetPTSampleTargetPdfForSurface, PtShift), where no bounce is counted, and a
+// surface's pick and its leaving ray have to weigh one sky (PtSkyToward).
 #define SKY_MIP_0
-#endif
+#define FADE_NUMBER_KEPT  // rt_scene.hlsli
 #include "./rt_path.hlsli"
 #undef RAB_Surface
 #undef RAB_LightSample
@@ -86,6 +90,12 @@
 #endif
 #include "Rtxdi/Utils/BrdfRaySample.hlsli"
 #include "Rtxdi/Utils/Color.hlsli"
+// A path's one number for the things that fade (rt_scene.hlsli FadeNumber), out of the path's own seed: every move of the path finds it again, a
+// replayed one [NV: RTXDI Doc/RestirPT.md:40-52] and one that is joined at its first hit [NV: Lin et al. 2022, "Generalized Resampled Importance
+// Sampling", 7.6: a reconnection takes the path's random picks over; 8.1: a number taken over changes no density]. [OURS OP-543: the paper's
+// picks are lobes, not things that fade.] Of a stream of its own, so the path's directions stay as they are.
+// `path_numbers`: RTXDI_GetRngForShading's place.
+float PtFadeNumber(RTXDI_RandomSamplerState path_numbers) { return Random(uint4(path_numbers.seed, path_numbers.index, 0u, DIM_FADE)); }
 // -D PT_BODY_POINTS=1 (R-2735): a hit on a thing that can move is kept as a triangle of its body and moves with it, as Falcor's
 // ReSTIR PT, the paper's code, keeps every hit (rt_pt_reservoir.hlsli). [OURS] a, storage only: the ground and the meshes the
 // processor places, which can not move, and clusters without a number keep their place in the world: the same point. =2: every
@@ -115,7 +125,7 @@ static bool pt_way_back;
 // The number of the light the new path's kept sample ends at, and what its sampling divided it by.
 static uint pt_named_light;
 static float pt_named_odds;
-static const uint PT_SKY_LIGHT = 0xFFFFu;
+static const uint PT_SKY_LIGHT = 0xFFFFu;  // the path went to the sky by its own ray; the picked one is PT_PICKED_SKY
 static const uint PT_LIGHT_GONE = 0xFFFEu;  // a kept path's lamp is not in today's list: no light
 // A kept path's light is looked up at the path's own point of its disk or sphere, or its half shadow would come out hard and its darker
 // half black. The point's 32 bits have no room in a triangle's words, so it is drawn again from the path's stored seed, as Falcor draws the
@@ -131,6 +141,10 @@ static uint pt_point_draw = 0u;
 static uint pt_named_draw = 0u;
 // A point's number has 4 bits in a kept path: a torch's is its try's (six at most: rt_pt_host.hpp SetPtQuality), 15 is the sky's.
 static const uint PT_SUN_DRAW = 14u;
+static const uint PT_SKY_DRAW = 15u;
+// The chance the map drew that point with, 1 for a light without a map: it stays out of the kept odds, for the light is drawn again from the
+// map of the frame that asks (PtLightPoint) [NV: Falcor@759aad0:Source/RenderPasses/PathTracer/PathTracer.slang:366-398].
+static float pt_point_chance = 1.f;
 static const uint PT_BODY_GEOMETRIES = 256u;  // body.w's bits 8 to 15: the triangle's geometry in its instance
 // The chance of the ray that left the point, where the path went on from there (PtSampleLight, the sky).
 float PtOddsPast(float factor) { return (pt_main_share > 0.f) ? factor / pt_main_share : 0.f; }
@@ -140,9 +154,11 @@ static bool pt_way_back_known = false;  // the way back of the kept path is its 
 #endif
 #endif
 
-// The torches' indices are the whole list's, 0 to LISTED_ROOM - 1; the sun's just past them.
+// The torches' indices are the whole list's, 0 to LISTED_ROOM - 1; the sun's just past them, then the sky's, whose point is its direction in
+// EnvSquare's square.
 static const uint PT_POINT_LIGHTS = LISTED_ROOM;  // the whole list's torches (rt_scene.hlsli lights_all); rt_light_list.hpp SUN_LIGHT
 static const uint PT_SUN_LIGHT = PT_POINT_LIGHTS;
+static const uint PT_PICKED_SKY = PT_SUN_LIGHT + 1u;  // rt_light_list.hpp SKY_LIGHT
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/PolymorphicLight.hlsli:21 (DISTANT_LIGHT_DISTANCE 1e7): where a
 // sky or sun sample's vertex stands.
 #define RAB_DISTANT_LIGHT_DISTANCE 1.0e7f
@@ -217,7 +233,8 @@ struct RAB_LightSample {
   float3 shown;  // where its light comes from: the point, but for a torch of the Game's Look its centre. `radiance` is without its angle then
 #endif
   float3 radiance;
-  uint light;  // PT_SUN_LIGHT, a point light, or RTXDI_InvalidLightIndex
+  uint light;   // PT_SUN_LIGHT, PT_PICKED_SKY, a point light, or RTXDI_InvalidLightIndex
+  float share;  // the pick's part of the light, for the surface it was sampled for: 1 where no ray meets the light (RAB_GetMISWeightForNEE)
 };
 
 struct RAB_RayPayload {
@@ -287,8 +304,10 @@ void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) {
 #if defined(PT_BODY_POINTS) && !defined(MUTANT_BODY_OF_THE_SKY)
   surface.body = 0u;  // the library makes the sky's point of the last surface
 #endif
-  surface.position = EyePlace(position);
-  surface.origin = surface.position;
+  // precise, back to the library's own sum for the sky's point: its two roundings are PtSkyVertexDirection's.
+  precise const float3 place = EyePlace(position);
+  surface.position = place;
+  surface.origin = place;
 }
 #if defined(RT_HIT_MATERIALS)
 // The library asks a path's vertex for its normal only where the shape counts: both halves of the shift's Jacobian and the footprints. So it gets the
@@ -349,6 +368,11 @@ bool PtClearOfFace(RAB_Surface surface, float3 direction) {
 #endif
   return !any(surface.face_normal != 0.f) || dot(direction, surface.normal) * dot(direction, surface.face_normal) > 0.f;
 }
+// The game's matte sky along `direction` for the side of a surface that it lies on: the map at MIP 0, or the learned shade without it.
+float3 PtDome(float3 normal, float3 direction) {
+  return SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, normal) < 0.f) ? -normal : normal);
+}
+
 #if defined(RT_HIT_MATERIALS)
 // A path's surface answers by its material's slot (rt_material_slot.hlsli), which is made of the surface where a function needs it: a value
 // more kept over the paths' loop once took 18 % of its pass (R-1952).
@@ -366,8 +390,7 @@ MaterialSlot PtSlotOf(RAB_Surface surface) {
 // until R-2383's environment map, or a mirror seen in a mirror would show another sky than the mirror. FullSample has one for both
 // (RAB_PathTracer.hlsli:542-547): with that row on, hits have it too, by the same lines.
 float3 PtSlotSky(MaterialSlot slot, float3 view, float3 start, float3 direction) {
-  return SlotSky(slot, view, start, direction,
-                 SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, slot.normal) < 0.f) ? -slot.normal : slot.normal));
+  return SlotSky(slot, view, start, direction, PtDome(slot.normal, direction));
 }
 #else
 #define PT_SIDE_NORMAL(surface) (surface).normal
@@ -547,9 +570,49 @@ bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamp
   return true;
 }
 
+// The sky that a ray which leaves `surface` along `direction` brings, or a pick of it: whoever takes it multiplies by the surface's answer.
+// The join of the two is ours: FullSample weighs one sky's pick against its surface's lobes (RAB_MISCallbacks.hlsli:21-51, :103-121), a hit
+// here has two skies until R-2383's map, and a share each of the two ways adds up to one light only where both ways see the same pair.
+float3 PtSkyToward(RAB_Surface surface, float3 direction) {
+#if defined(RT_HIT_MATERIALS)
+  // A hit with a shine has two skies, one for each lobe: they come as the one that its whole answer makes of both (PtSlotSky).
+  if (!RAB_IsSurfaceValid(surface)) {
+    const MaterialSlot slot = PtSlotOf(surface);
+    if (slot.matte < 1.f) {
+      const float3 value = SlotValue(slot, surface.view_direction, direction);
+      return select(value > 0.f, PtSlotSky(slot, surface.view_direction, PT_LEAVING_PLACE(surface), direction) / value, 0.f);
+    }
+  }
+#endif
+  return PtDome(surface.normal, direction);
+}
+// The chance over solid angle that a surface's one try picks the sky at `direction`; 0 where nothing picks it: without the map, or under a
+// black one.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:103 (one try), :107 (by the map's importance).
+#if defined(CONTROL_SKY_BY_RAYS)
+#define PT_SKY_PICKED false  // tests only: no pick, the leaving rays bring the whole sky. The same light in the mean.
+#else
+#define PT_SKY_PICKED (env_fit[0].form != 0u)
+#endif
+float PtSkyChance(float3 direction) { return PT_SKY_PICKED ? EnvPdf(direction) : 0.f; }
+// The part of PtSkyToward that a ray drawn along `direction` with `density` brings from a path's surface; the surface's pick has the rest.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_MISCallbacks.hlsli:103-121
+// GetMISWeightForEnvironmentMap.
+float3 PtLeavingSky(RAB_Surface surface, float3 direction, float density) {
+  return (density > 0.f) ? PtSkyToward(surface, direction) * (density / (PtSkyChance(direction) + density)) : 0.f;
+}
+// The direction of the sky's vertex `vertex` from where the path left `surface`. The new path and every asker of the kept one take it from here,
+// so that they read one texel of the map, whose chance jumps from texel to texel.
+float3 PtSkyVertexDirection(float3 vertex, RAB_Surface surface) {
+  precise const float3 to_vertex = EyePlace(vertex) - PT_LEAVING_PLACE(surface);
+  precise const float3 direction = to_vertex / length(to_vertex);
+  return direction;
+}
+
 RAB_LightSample RAB_EmptyLightSample() {
   RAB_LightSample light_sample = (RAB_LightSample)0;
   light_sample.light = RTXDI_InvalidLightIndex;
+  light_sample.share = 1.f;
   return light_sample;
 }
 #if defined(RT_HIT_MATERIALS)
@@ -561,7 +624,8 @@ float3 RAB_LightSamplePosition(RAB_LightSample light_sample) { return GlobalPlac
 float3 RAB_LightSampleRadiance(RAB_LightSample light_sample) { return light_sample.radiance; }
 // [NV: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/PolymorphicLight.hlsli:251-256] RAB_LightSampleSolidAnglePdf:
 // 1 for the point lights, their radiance the limit radiance / pdf (flux / d^2 there, LightArriving here). A sphere's and the
-// sun's disk's radiance here is the light over its point's even chance (FullSample's sun: 1 / solidAngle, :614), so 1 too. A shift
+// sun's disk's radiance here is the light over its point's even chance (FullSample's sun: 1 / solidAngle, :614), so 1 too. The sky's is light
+// per solid angle and its try is weighed by the whole chance (PtPickLight), so 1 as well. A shift
 // onto the same light keeps Jacobian 1 (HybridShift.hlsli:312) and the target is the light's response (:286).
 float RAB_LightSampleSolidAnglePdf(RAB_LightSample light_sample) { return 1.f; }
 
@@ -577,11 +641,12 @@ RAB_LightInfo RAB_LoadLightInfo(uint index, bool previous) {
   return (RAB_LightInfo)index;
 }
 
-// The sun (PT_SUN_LIGHT) or torch `light` as seen from `surface`, from its point `uv`: what that point gives it at base colour 1,
-// without a shadow ray; 0 without it (no sun light known, out of reach). A light's light here is the whole of it over its point's
-// even chance, so that chance counts as 1 (RAB_LightSampleSolidAnglePdf).
+// The sun (PT_SUN_LIGHT), the sky (PT_PICKED_SKY) or torch `light` as seen from `surface`, from its point `uv`: what that point gives it at
+// base colour 1, without a shadow ray; 0 without it (no sun light known, out of reach). A light's light here is the whole of it over its
+// point's even chance, so that chance counts as 1 (RAB_LightSampleSolidAnglePdf). The sky's is the light per solid angle, as a leaving ray's:
+// what it brings x the lobe's density; its share asks the map for the point as it is kept, in the pick and in every shift alike.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight; Samples/FullSample/Shaders/
-// PolymorphicLight.hlsli:589-614 (the sun: a point of its disk, its share by the surface's angle to that point).
+// PolymorphicLight.hlsli:589-614 (the sun: a point of its disk, its share by the surface's angle to that point), :757-792 (the sky).
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
 #if defined(MUTANT_POINT_LOST)
   uv = 0.f;  // tests only: a shift that does not land on the path's own point
@@ -606,6 +671,30 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
     light_sample.light = PT_SUN_LIGHT;
     if (centre.w != 0.f && share > 0.f && light_kept[1].w > 0.f) light_sample.radiance = light_kept[1].rgb * share;
 #endif
+    return light_sample;
+  }
+  if (light.index == PT_PICKED_SKY) {
+    const float3 direction = EnvDirection(uv);
+#if defined(RT_HIT_MATERIALS)
+    // The chance of the surface's own draw, by which its leaving ray's share goes too. RAB_SurfaceEvaluateBrdfPdf tells the library of a
+    // lobe that a mirror does not draw from: beside a mirror's direction the pick would leave light to a ray that never comes.
+    const float density = SlotDensity(PtSlotOf(surface), surface.view_direction, direction);
+#else
+    const float density = RAB_SurfaceEvaluateBrdfPdf(surface, direction);
+#endif
+    const float chance = PtSkyChance(direction);
+    light_sample.position = surface.position + direction * RAB_DISTANT_LIGHT_DISTANCE;
+    // A replay whose ray met nothing hands over an empty surface: without a normal the game's scale of the sky is no number, and the pixel that
+    // asked would lose the path it had (RTXDI_FinalizePTResampling).
+#if defined(RT_HIT_MATERIALS)
+    light_sample.shown = light_sample.position;
+    // Without its angle, as the sun's; over pi, for the answer's unit is pi x f x cosine (rt_material_slot.hlsli) and this is a light per solid angle.
+    light_sample.radiance = (density > 0.f) ? PtSkyToward(surface, direction) * (1.f / 3.14159265f) : 0.f;
+#else
+    light_sample.radiance = (density > 0.f) ? PtSkyToward(surface, direction) * density : 0.f;
+#endif
+    light_sample.light = PT_PICKED_SKY;
+    light_sample.share = (chance > 0.f) ? chance / (chance + density) : 0.f;
     return light_sample;
   }
   if (light.index >= SCENE_TORCHES) return light_sample;
@@ -654,12 +743,15 @@ float3 RAB_GetReflectedBsdfRadianceForSurface(float3 light_position, float3 ligh
 }
 
 // A light sample's shadow ray toward its point: the sun's (SunReaches: from the surface's front, or from behind it through
-// a leaf, cloth or sail), a torch's (LightReaches, from either side alike: LitFrom).
+// a leaf, cloth or sail), a torch's (LightReaches, from either side alike: LitFrom), the sky's as a leaving ray's (the form below), or the
+// pick and that ray would see two skies.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility.
+bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position);
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
 #if defined(MUTANT_BRIDGE_VIS_1)
   return true;
 #endif
+  if (light_sample.light == PT_PICKED_SKY) return RAB_GetConservativeVisibility(surface, RAB_LightSamplePosition(light_sample));
   if (light_sample.light == PT_SUN_LIGHT) {
 #if defined(RT_HIT_MATERIALS) && defined(MUTANT_SLOT_START_FRONT)
     return SunReaches(surface.origin, surface.origin, surface.normal, normalize(light_sample.position - surface.position));  // tests only
@@ -693,6 +785,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
 static float3 pt_drawn_direction = 0.f;  // 0: the vertex's own
 static float3 pt_asked_direction = 0.f;  // the last vertex ray's
 static float3 pt_drawn_rays[16];         // the initial path's own directions, by the length of the vertex each went to
+static float pt_drawn_chance = 0.f;      // and the chance its surface's pick had for the sky it left to (PtSkyChance)
 #if defined(MUTANT_VERTEX_RAY_BACK)
 #define PT_VERTEX_DIRECTION(direction) (pt_asked_direction = any(pt_drawn_direction != 0.f) ? pt_drawn_direction : -(direction))  // tests only: away from the vertex
 #else
@@ -743,13 +836,16 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 // rays end there, so such a vertex is outside its paths.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_LightSampling.hlsli:96
 // RAB_GetPTSampleTargetPdfForSurface (the reflected radiance, BSDF x cosine).
-// With PT_SKY_FIRST the sky's light is worked out for `surface`, not taken as stored [OURS, with 40: the game gives its sky by
+// The sky's light is worked out for `surface`, whoever brings the first surface's, not taken as stored [OURS, with 40: the game gives its sky by
 // the receiver's normal, so the two planes of a roof get different light from one direction; NVIDIA's sample keeps the stored
 // light, right for a sky by direction alone]. Only a sky's vertex lies that far here: the passes leave the lights' samples
 // out (PT\TemporalResampling.hlsli:228-231, PT\SpatialResampling.hlsli:145-148). The rule itself is NVIDIA's newest: a kept
 // endpoint, its light worked out for each receiver.
 // src: NVlabs falcor2@897e642:docs/design/lighting-and-sampling.md:140 "Retained endpoints"; Falcor@759aad0:Source/Modules/
 // ReSTIRPathTracing/HybridShiftTraceRays.slang:302-307 (its option temporalUpdateForDynamicScene, off as shipped).
+// Past the first surface that light is a leaving ray's part, for `surface` and its own density: with the part of the surface it was drawn at,
+// as FullSample keeps it, that part and the pick's do not add up to one sky where the two surfaces' normals differ.
+// [NV: Falcor@759aad0 Source/Modules/ReSTIRPathTracing/Shift.slang:322, :325, :350-352; ReSTIRPT.slang:484-497 (the sky is kept bare)]
 static bool pt_sky_refused = false;  // the shift under way may not join its receiver to the sky (RAB_ReconnectionDenoiserCallback)
 float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_Surface surface) {
 #if defined(PT_LAST_SCENE_BUILD)
@@ -760,6 +856,7 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
   // set [Lin et al. 2022, GRIS].
   if (pt_way_back && (pt_chosen_body & PT_BODY_NEW) != 0u) return 0.f;
 #endif
+  const float3 vertex = position;
   position = EyePlace(position);
   const float3 to_vertex = position - PT_LEAVING_PLACE(surface);
   const float vertex_distance = length(to_vertex);
@@ -776,9 +873,11 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
     const bool sky = vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE;
     if (sky && pt_sky_refused) return 0.f;
     const MaterialSlot slot = PtSlotOf(surface);
-    const float3 direction = to_vertex / max(vertex_distance, 1e-6f);
-    const float3 sent = sky ? PtSlotSky(slot, surface.view_direction, PT_LEAVING_PLACE(surface), direction) : (SlotValue(slot, surface.view_direction, direction) * radiance);
-    precise const float3 slot_target = max(sent * (1.f / 3.14159265f) * left, 0.f);
+    const float3 direction = sky ? PtSkyVertexDirection(vertex, surface) : (to_vertex / max(vertex_distance, 1e-6f));
+    if (sky) {
+      radiance = PtLeavingSky(surface, direction, SlotDensity(slot, surface.view_direction, direction));
+    }
+    precise const float3 slot_target = max(SlotValue(slot, surface.view_direction, direction) * radiance * (1.f / 3.14159265f) * left, 0.f);
     return slot_target;
   }
 #endif
@@ -804,9 +903,9 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
 #endif
   float lobe = PtClearOfFace(surface, to_vertex) ? RAB_SurfaceEvaluateBrdfPdf(surface, to_vertex / max(vertex_distance, 1e-6f)) : 0.f;
 #if !defined(MUTANT_SENDERS_SKY)
-  if (PT_FIRST_SKY && vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
-    const float3 direction = to_vertex / vertex_distance;
-    radiance = SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal);
+  if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
+    const float3 direction = PtSkyVertexDirection(vertex, surface);
+    radiance = RAB_IsSurfaceValid(surface) ? PtSkyToward(surface, direction) : PtLeavingSky(surface, direction, lobe);
   }
 #endif
   // precise: the initial path's and the shift's targets must contract alike (K-U9-0's identity, relative 1e-5).
@@ -814,19 +913,21 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
   return target;
 }
 
-// Analytic lights only: NEE's weight is 1 (no BRDF ray meets a light).
-// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_MISCallbacks.hlsli:33-35.
+// The pick's part of a light that a ray can bring too: the sky's n p_l / (n p_l + p_ray), 1 for the sun and the torches, which no ray meets.
+// Worked out with the sample, for the surface at hand: the library hands over a density of 0 but in its footprint mode (HybridShift.hlsli:318-322).
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_MISCallbacks.hlsli:21-51.
 float RAB_GetMISWeightForNEE(uint light, RAB_LightSample light_sample, float3 light_direction, float light_pdf, float scatter_pdf) {
-  return 1.f;
+  return light_sample.share;
 }
 
 // No denoiser guides from the shift: only NRD takes the seen surface's light direction.
 void RAB_LastBounceDenoiserCallback(float3 light_position, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {}
 
-// This trace's light index as the last trace's or back (light_maps); -1: none. The sun is the sun.
+// This trace's light index as the last trace's or back (light_maps); -1: none. The sun is the sun, the sky the sky: without its map a kept
+// pick of it has no light.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex.
 int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
-  if (index == PT_SUN_LIGHT) return (int)PT_SUN_LIGHT;
+  if (index == PT_SUN_LIGHT || index == PT_PICKED_SKY) return (int)index;
   return (int)OtherListed(index, current_to_previous);  // NO_LISTED_LIGHT is -1
 }
 
@@ -1069,7 +1170,7 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
 #if PT_BODY_POINTS == 3
     pt_named_light = index;
     pt_named_draw = pt_point_draw;
-    pt_named_odds = (ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) ? factor : PtOddsPast(factor);
+    pt_named_odds = pt_point_chance * ((ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) ? factor : PtOddsPast(factor));
 #endif
   }
 #else
@@ -1086,8 +1187,9 @@ float PtTryTarget(uint index, RAB_Surface surface, float2 uv) {
   return Luminance(RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(tried), tried.radiance, surface));
 }
 
-// One light and one shadow ray at a path's surface: PT_TORCH_TRIES torches and the sun once, each at a point of its own, one of them
-// kept by what it would give. The torches come wherever the trace has their list, as FullSample's from every light of its scene
+// One light and one shadow ray at a path's surface: PT_TORCH_TRIES torches, the sun once and the sky once, each at a point of its own, one of
+// them kept by what it would give; the kept sky then has its share of that (RAB_PathTracer.hlsli:403-416). The torches come wherever the
+// trace has their list, as FullSample's from every light of its scene
 // (RAB_PathTracer.hlsli:305-321): UnseenLocalLights leaves them out where the light of the screen answers for a surface once it is
 // seen, and no path here takes the screen's light. Their tries are the surface's ReGIR cell's, else even over the whole list.
 // `rng` is the path's initial stream, `coherent_rng` the tile's (:355): a replay takes no pick.
@@ -1158,8 +1260,27 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
 #else
   RTXDI_FinalizeResampling(sun_pick, 1.f, 1.f);
 #endif
+  // The sky, by its map's importance: drawn straight from the map [NV: spec:rtxpt@303b408:Rtxpt/Shaders/IntroSample/
+  // IntroReSTIRDICommon.hlsli:211], where FullSample takes from tiles that a pass drew by the same chances (LightingPasses.cpp:107;
+  // Include/Rtxdi/DI/InitialSampling.hlsli:458-489): no tile that many pixels share, no pass, no memory. The try is weighed by the chance the
+  // draw had, never by its kept point's: that one is rounded to 16 bits a side.
+  RTXDI_DIReservoir sky_pick = RTXDI_EmptyDIReservoir();
+  EnvLightSample drawn = (EnvLightSample)0;
+  if (PT_SKY_PICKED) {
+#if PT_BODY_POINTS == 3
+    points.index = 2u * PT_SKY_DRAW;
+    drawn = EnvSample(RTXDI_RandomlySelectLocalLightUV(points));
+#else
+    drawn = EnvSample(RTXDI_RandomlySelectLocalLightUV(rng));
+#endif
+    if (drawn.pdf > 0.f) {
+      const float2 uv = EnvSquare(drawn.direction);
+      RTXDI_StreamSample(sky_pick, PT_PICKED_SKY, uv, RTXDI_GetNextRandom(rng), PtTryTarget(PT_PICKED_SKY, surface, uv), 1.f / drawn.pdf);
+      RTXDI_FinalizeResampling(sky_pick, 1.f, 1.f);
+    }
+  }
 #if defined(CONTROL_TWO_RAYS)
-  // Tests only: both kinds' lights, a ray each. The same light in the mean.
+  // Tests only: every kind's light, a ray each. The same light in the mean.
 #if PT_BODY_POINTS == 3
   pt_point_draw = draw;
 #endif
@@ -1168,8 +1289,16 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
   pt_point_draw = PT_SUN_DRAW;
 #endif
   PtSampleLight(ctx, surface, sun_pick, suffix_left, rng);
+#if PT_BODY_POINTS == 3
+  pt_point_draw = PT_SKY_DRAW;
+  pt_point_chance = drawn.pdf;
+#endif
+  PtSampleLight(ctx, surface, sky_pick, suffix_left, rng);
+#if PT_BODY_POINTS == 3
+  pt_point_chance = 1.f;
+#endif
 #elif defined(CONTROL_EVERY_LIGHT)
-  // Tests only: no pick: every torch of the list, then the sun, each whole and with a ray of its own; nothing of the tries above.
+  // Tests only: no pick: every torch of the list, then the sun, each whole and with a ray of its own, and the sky's try; nothing of the others above.
   [loop]
   for (uint each = 0u; each <= listed_lights; ++each) {
     const float2 uv = RTXDI_RandomlySelectLocalLightUV(rng);
@@ -1178,24 +1307,29 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
     RTXDI_FinalizeResampling(one, 1.f, 1.f);
     PtSampleLight(ctx, surface, one, suffix_left, rng);
   }
+  if (PT_SKY_PICKED) PtSampleLight(ctx, surface, sky_pick, suffix_left, rng);
 #else
   RTXDI_DIReservoir joined = RTXDI_EmptyDIReservoir();
   RTXDI_CombineDIReservoirs(joined, torches, 0.5f, torches.targetPdf);
   const bool sun_kept = RTXDI_CombineDIReservoirs(joined, sun_pick, RTXDI_GetNextRandom(rng), sun_pick.targetPdf);
+  bool sky_kept = false;
+  if (PT_SKY_PICKED) sky_kept = RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf);
   RTXDI_FinalizeResampling(joined, 1.f, 1.f);
   joined.M = 1.f;
 #if defined(MUTANT_JOIN_WEIGHT)
-  joined.weightSum = sun_kept ? sun_pick.weightSum : torches.weightSum;  // tests only: as if the other kind had not been asked
+  joined.weightSum = sky_kept ? sky_pick.weightSum : sun_kept ? sun_pick.weightSum : torches.weightSum;  // tests only: as if the other kinds had not been asked
 #endif
 #if PT_BODY_POINTS == 3
   if (sun_kept) draw = PT_SUN_DRAW;
+  if (sky_kept) draw = PT_SKY_DRAW;
   pt_point_draw = draw;
+  pt_point_chance = sky_kept ? drawn.pdf : 1.f;
 #if defined(PT_POINT_PROOF)
   // Tests only (0; its own planted fault 2): the kept light's point is the one its number gives again, or the light is b0's last word
   // times as strong (the test's 1 or 1000, so that one shader draws both pictures; no build with NOISE_SEED_TERM).
   RTXDI_RandomSamplerState again = point_numbers;
   again.index = 2u * draw + PT_POINT_PROOF;
-  if (joined.weightSum > 0.f && TorchPointWord(again) != joined.uvData) joined.weightSum *= (float)settings_padding;
+  if (joined.weightSum > 0.f && !sky_kept && TorchPointWord(again) != joined.uvData) joined.weightSum *= (float)settings_padding;
 #endif
 #endif
   PtSampleLight(ctx, surface, joined, suffix_left, rng);
@@ -1203,7 +1337,7 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
 }
 
 // The path from the context's surface (the primary one, or the replay's start) through RTXDI's path tracer context, as
-// FullSample's: at each surface one light of the sun and the torches, then the next ray; a miss brings the sky.
+// FullSample's: at each surface one light of the sun, the sky and the torches, then the next ray; a miss brings its share of the sky.
 // The directions and pass-throughs come from the replay sampler (a random replay walks the same path), the light's pick and
 // the roulette from the initial one (RTXDI's split, RestirPT.md:43-60). During a replay the context takes no light but the
 // replayed path's (ShouldSampleNee false) and the shift does the last bounce to an NEE light itself
@@ -1216,6 +1350,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if PT_BODY_POINTS == 3
   const RTXDI_RandomSamplerState path_numbers = random.replayRandomSamplerState;  // behind the library's four: RTXDI_GetRngForShading's place
 #endif
+  fade_number = PtFadeNumber(random.replayRandomSamplerState);  // behind the library's four: RTXDI_GetRngForShading's place
 #if defined(MUTANT_REPLAY_SEED)
   // K-U9-0's control (b_u3d_1215 5.4): a replay one draw off its seed walks another path (must break the "> 2" class).
   if (!initial) RTXDI_GetNextRandom(random.replayRandomSamplerState);
@@ -1356,12 +1491,14 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/
       // RAB_PathTracer.hlsli:101-109, :469-486.
       const float3 throughput = ctx.GetPathThroughput();
-      if (initial && dot(throughput, throughput) < PT_MINIMUM_THROUGHPUT * PT_MINIMUM_THROUGHPUT) break;
+      if (initial && dot(throughput, throughput) < PT_MINIMUM_THROUGHPUT * PT_MINIMUM_THROUGHPUT) {
+        if (!primary) break;
+        sky_only = true;  // as a cut shiny one's
 #if defined(RT_HIT_MATERIALS)
       // None while the mirrors' record runs: it is the pixel's picture (RAB_PathTracer.hlsli:64-67, :474).
-      if (!(user_data.psr.enabled && user_data.psr.active) && ctx.ShouldRunRussianRoulette()) {
+      } else if (!(user_data.psr.enabled && user_data.psr.active) && ctx.ShouldRunRussianRoulette()) {
 #else
-      if (ctx.ShouldRunRussianRoulette()) {
+      } else if (ctx.ShouldRunRussianRoulette()) {
 #endif
         if (RTXDI_GetNextRandom(random.initialRandomSamplerState) > PT_ROULETTE_CONTINUE) break;
 #if !defined(MUTANT_ROULETTE_NO_WEIGHT)
@@ -1370,7 +1507,6 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         ctx.RecordRussianRouletteProbability(PT_ROULETTE_CONTINUE);
       }
     }
-    const float3 leaving_normal = (dot(ray_sample.outDirection, from.normal) < 0.f) ? -from.normal : from.normal;
     RayDesc ray;
     ray.Origin = (dot(ray_sample.outDirection, PT_SIDE_NORMAL(from)) < 0.f) ? from.behind : from.origin;
     ray.Direction = ray_sample.outDirection;
@@ -1497,7 +1633,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       if (primary && !(PT_FIRST_SKY || mirrored || (shiny && !PT_DIRECT_SKY))) break;
       if (primary && !initial && (ctx.IsLastVertexRough() || ctx.GetMaxPathBounce() != ctx.GetBounceDepth())) break;
       float3 sky;
-      bool open;
+      bool open = true;
       if (shiny) {
         // Grass near the start blocks both skies, as it blocks the matte one's ray.
         open = !PT_FIRST_SKY || FirstSkyOpen(ray.Origin, ray.Direction, ray.TMax);
@@ -1510,21 +1646,25 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
           const float3 both = shares.matte + shares.shine;
           sky = select(both > 0.f, (shares.matte * matte_sky + shares.shine * sky) / both, 0.f);
         }
+      } else if (primary) {
+        open = EscapedSky(1.f, 0u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), from.normal, KeptShade(), sky);
       } else {
-        open = EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky);
-#if defined(RT_HIT_MATERIALS)
-        // Its shine's part of the sky is the cube's (PtSlotSky), a mirror's whole.
-        if (!primary && open) {
-          const MaterialSlot slot = PtSlotOf(from);
-          if (mirrored) {
-#if !defined(MUTANT_SLOT_SKY_DOME)
-            sky = PT_SHINE_SKY(PT_LEAVING_PLACE(from), ray.Direction, false);
+        // The surface's pick may bring this sky too, so the ray has its share of it, but for a mirror's draw, which no pick makes. By the
+        // direction that the library's vertex gives back (RecordEnvironmentMapLightSample's sum, then its record), as a kept sky is asked.
+        // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:542-547,
+        // RAB_MISCallbacks.hlsli:107-108; spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/InitialSamplingPathTracerContext.hlsli:270-271.
+        precise const float3 vertex = GlobalPlace(EyePlace(RAB_GetSurfaceWorldPos(from) + RAB_DISTANT_LIGHT_DISTANCE * ray.Direction));
+        const float3 direction = PtSkyVertexDirection(vertex, from);
+#if defined(RT_HIT_MATERIALS) && !defined(MUTANT_SLOT_SKY_DOME)
+        sky = mirrored ? PT_SHINE_SKY(PT_LEAVING_PLACE(from), ray.Direction, false) : PtLeavingSky(from, direction, ray_sample.outPdf);
+#else
+        sky = mirrored ? PtDome(from.normal, direction) : PtLeavingSky(from, direction, ray_sample.outPdf);
 #endif
-          } else if (slot.matte < 1.f) {
-            const float3 value = SlotValue(slot, from.view_direction, ray.Direction);
-            sky = select(value > 0.f, PtSlotSky(slot, from.view_direction, PT_LEAVING_PLACE(from), ray.Direction) / value, 0.f);
-          }
-        }
+#if defined(PT_LAB_IDENTITY)
+        if (initial) pt_drawn_chance = PtSkyChance(direction);
+#endif
+#if defined(MUTANT_SKY_MIPS)
+        sky *= SkyLight(direction, KeptShade(), EnvMip(ctx.GetBounceDepth() - 1u)) / SkyLight(direction, KeptShade(), 0.f);  // tests only: the hybrid's MIPs
 #endif
       }
       sky *= suffix_left;
