@@ -1828,6 +1828,14 @@ void NrdBorders(bool debug) {
   if (debug) Need(SUCCEEDED(device.As(&says)), "the debug layer");
   const std::vector<std::pair<int, uint8_t>> columns = {{5, uint8_t{0x01}}, {6, uint8_t{0x21}}, {7, uint8_t{0x01}}, {8, uint8_t{0x21}}};
   Open(3840, 2160, 4);
+  // Told by their numbers: the layer's text says "is still bound on input", its word for them is only in its own output's brackets.
+  constexpr std::array HAZARDS = {
+      D3D11_MESSAGE_ID_DEVICE_PSSETSHADERRESOURCES_HAZARD,
+      D3D11_MESSAGE_ID_DEVICE_CSSETSHADERRESOURCES_HAZARD,
+      D3D11_MESSAGE_ID_DEVICE_OMSETRENDERTARGETS_HAZARD,
+      D3D11_MESSAGE_ID_DEVICE_OMSETRENDERTARGETSANDUNORDEREDACCESSVIEWS_HAZARD,
+      D3D11_MESSAGE_ID_DEVICE_CSSETUNORDEREDACCESSVIEWS_HAZARD,
+  };
   size_t hazards = 0;
   for (size_t frame = 0; frame < 4; ++frame) {
     Shot shot = Stepped(20., columns);
@@ -1835,7 +1843,12 @@ void NrdBorders(bool debug) {
     shot.traced = true;
     shot.bounces = 1.f;
     if (frame == 3) {
-      Need(runtime.objects.nrd != nullptr && runtime.objects.nrd->Texels() != nullptr, "NRD's texels");
+      Need(runtime.objects.nrd != nullptr, "NRD");
+      if (runtime.objects.nrd->Texels() == nullptr) {
+        Bar(18, false, Text("%s: NRD's last frame left no light for this one's Multi-Bounce", debug ? "W9n" : "W16"));
+        runtime.nrd = false;
+        return;
+      }
       ComPtr<ID3D11Resource> resource;
       runtime.objects.nrd->Texels()->GetResource(&resource);
       ComPtr<ID3D11Texture2D> texture;
@@ -1856,7 +1869,7 @@ void NrdBorders(bool debug) {
       std::vector<char> room(bytes);
       auto* message = reinterpret_cast<D3D11_MESSAGE*>(room.data());
       says->GetMessage(index, message, &bytes);
-      if (std::strstr(message->pDescription, "HAZARD") == nullptr) continue;
+      if (std::ranges::find(HAZARDS, message->ID) == HAZARDS.end()) continue;
       if (++hazards <= 5) std::printf("  the debug layer: %s\n", message->pDescription);
     }
   }

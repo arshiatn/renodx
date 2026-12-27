@@ -359,7 +359,10 @@ try {
     $failed = @($lines | Where-Object { $_ -match '^FAIL bar (\d+)' } | ForEach-Object { [int]([regex]::Match($_, '^FAIL bar (\d+)').Groups[1].Value) } | Sort-Object -Unique)
     $caught = $code -eq 1 -and $failed -contains $program[1]
     if ($program.Count -gt 6) { $caught = $code -eq 1 -and @($lines | Where-Object { $_ -match "^FAIL bar $($program[1]): $($program[-1])[: ]" }).Count -gt 0 }
-    if (-not $caught) { $missed++ }
+    if (-not $caught) {
+      $missed++
+      $lines | Select-Object -Last 3  # where it ended
+    }
     '{0} {1}: bar {2} must fail; failing bars: {3} (exit {4})' -f $(if ($caught) { 'CAUGHT' } else { 'MISSED' }), $program[0], $program[1], ($failed -join ', '), $code
   }
   if ($missed -ne 0) { throw "$missed planted fault(s) not caught, or bar 24 or 25 failed" }
