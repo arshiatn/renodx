@@ -156,7 +156,7 @@ struct Object {
   double turn = 0.0;
   bool drawn = true;
   size_t span = 1;    // S27: so many meshes one behind the other as one
-  bool leaf = false;  // S27: cut out by a mask that the helper never takes
+  bool leaf = false;  // S27: cut out by a mask that no page takes
   bool watched = false;  // S27: looked for in the rays though nobody draws it
 };
 
@@ -200,7 +200,8 @@ class Game {
     corners.clear();
     for (size_t corner = 0; corner < size_t{ROOM_MESHES} * CORNERS; ++corner) corners.push_back(Corner(corner / CORNERS, corner % CORNERS));
     room_vertices_ = Buffer(corners.size() * 12, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, corners.data());
-    NEED(SUCCEEDED(device_.native->CreateShaderResourceView(Texture(4, 4, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE).Get(), nullptr, &mask_)));
+    // A format without a page (hit_textures.h FamilyOf): a leaf with such a mask stays out of the rays.
+    NEED(SUCCEEDED(device_.native->CreateShaderResourceView(Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE).Get(), nullptr, &mask_)));
     view_ = Buffer(64, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, nullptr);
   }
 
@@ -653,7 +654,7 @@ int WaitForRoom(Game* game) {
     const auto in = test_scene.still.size();
     rooms.Tell("9d", std::format("a large one refused, 30 small ones a frame: {} refused later than the answer, {} meshes in", late_ones, in), late_ones == 0 && in > 300 && rooms.lost == 0);
   }
-  // 9 e: no memory for structures; the first in the list turns away, the next one has a mask that never gets its page, one behind it could come in.
+  // 9 e: no memory for structures; the first in the list turns away, the next one has a mask without a page, one behind it could come in.
   {
     constexpr uint32_t LATE = 3;
     rooms.Begin(ones(6), 1000, 100'000, LATE, uint64_t{3} * (CORNERS / 3));

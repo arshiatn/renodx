@@ -21611,6 +21611,9 @@ class RtScene12 {
 #if defined(RENODX_PT_REUSE_TESTS)
     std::vector<uint32_t> built_bodies;  // their first instances' records of the add-on's
 #endif
+    // The same rows of a mesh that is captured again and finds no room, with its first instance's record of the add-on's (0: none): it stands in
+    // its shape before, but the add-on sends no placement of what it captures, and without one a thing in view is taken for gone (rt_place).
+    std::vector<std::pair<dlaa_bridge::RtPlacement, uint32_t>> stood_placed;
     if (((capture_count != 0 || compact_drawn != 0) && vertex_end != 0) || micromap_work) {
       list->CopyBufferRegion(slot->left_out.Get(), 0, left_out_start_.Get(), 0, LEFT_OUT_BYTES);
       std::vector<D3D12_RESOURCE_BARRIER> to_scene_data = {
@@ -21630,6 +21633,20 @@ class RtScene12 {
         bool masked = false;
       };
       std::vector<Placement> placements(capture_count);
+      const auto refuse_still = [&](uint32_t index) {
+        const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
+        RefuseStill(capture, frame);
+        if (room_answer_.refused.back().stands == 0 || (capture.flags & dlaa_bridge::RT_INSTANCED) == 0) return;
+        uint32_t first_body = 0;
+#if defined(RENODX_PT_REUSE_TESTS)
+        if (bodies) {
+          first_body = body_records.captures[index];
+        }
+#endif
+        stood_placed.push_back({{.key = capture.key, .first_vertex = capture.first_vertex + capture.vertex_count, .instances = capture.instances,
+                                 .surface = (brings_materials ? shared.rt_capture_surfaces[index] : 0u)},
+                                first_body});
+      };
       uint32_t dynamic_records = 0;
       for (uint32_t index = 0; index < capture_count; ++index) {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
@@ -21668,14 +21685,14 @@ class RtScene12 {
         if (free_records_.empty() || TestStillNoRoom(2, index) || !free_triangles_.Take(triangles, &placement.normal_offset)) {
           placement = {};
           need_missing(capture.flags, NEED_STILL_POOLS, need);
-          RefuseStill(capture, frame);
+          refuse_still(index);
           continue;
         }
         if (placement.masked && (TestStillNoRoom(3, index) || !free_uvs_.Take(triangles * 3, &placement.uv_offset))) {
           free_triangles_.Give(placement.normal_offset, triangles);
           placement = {};
           need_missing(capture.flags, NEED_STILL_POOLS, need);
-          RefuseStill(capture, frame);
+          refuse_still(index);
           continue;
         }
         placement.record = free_records_.back();
@@ -22183,7 +22200,7 @@ class RtScene12 {
           if (placement.uv_offset != UINT32_MAX) free_uvs_.Give(placement.uv_offset, triangles * 3);
           need_missing(capture.flags, NEED_STILL_POOLS, {.draws = 1, .triangles = triangles, .corners = uint64_t{triangles} * 3});
           structure_refused = true;
-          RefuseStill(capture, frame);
+          refuse_still(index);
           continue;
         }
         structure_made = true;
@@ -23414,6 +23431,7 @@ class RtScene12 {
 #else
       for (const auto& built_rows : built_placed) place(built_rows, 0);
 #endif
+      for (const auto& [stood_rows, first_body] : stood_placed) place(stood_rows, first_body);
       // R-680: the jobs' parts (the built rows' above, the bridge's placements, the copy and barriers before "place").
       CpuMark(L"place placements");
       for (const bool cascade : {false, true}) {

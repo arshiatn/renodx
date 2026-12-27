@@ -291,6 +291,8 @@ inline bool TraceSceneForTest(ID3D11DeviceContext* context, const TraceRequest& 
         if ((capture.flags & RT_NEW_MESH) != 0) test_scene.still.erase(capture.key);
         answer.refused.push_back({.key = capture.key, .frame = request.frame, .stands = (test_scene.still.contains(capture.key) ? 1u : 0u)});
         room.refused.push_back({.frame = request.frame, .trace = test_scene.frame, .key = capture.key});
+        // What stays is drawn with the capture's rows [rt_d3d12.hpp stood_placed].
+        if ((capture.flags & RT_INSTANCED) != 0) place(capture.key, capture.first_vertex + capture.vertex_count, capture.instances, 0);
         continue;
       }
       room.taken[capture.key] = place;
