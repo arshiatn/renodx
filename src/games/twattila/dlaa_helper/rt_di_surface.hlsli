@@ -17,6 +17,7 @@
 #define TW_POINT_LIGHT_NVIDIA_SHINE  // a real torch's (DI_NVIDIA_SHINE)
 #include "../tw_sun_light.hlsli"
 #include "./rt_di_store.hlsli"
+#include "./rt_sky.hlsli"
 #include "./rt_sun.hlsli"
 #include "./rt_sun_light.hlsli"
 
@@ -65,9 +66,17 @@ static const uint DI_NVIDIA_SHINE = 8192u;
 // render_motion holds this frame's motion (dlaa_bridge.h RT_SCENE_TRACE_MOTION), and its z the change of the view depth (RT_SCENE_MOTION_DEPTH).
 static const uint DI_OBJECT_MOTION = 65536u;
 static const uint DI_OBJECT_DEPTH = 131072u;
+// The sky is one more light of the memory, SKY_LIGHT (never without DI_SUN) [NV: RTXDI FullSample UserInterface.cpp:359-360, the
+// direct light's memory brings the sky on what the camera sees, the paths bring it from the second surface on].
+static const uint DI_SKY = 4096u;
+// The last DI request had the sky in it too. Else this trace's sky has no place among the last trace's lights, and RTXDI's count leaves the
+// old samples, which never tried it, out for it [NV: RTXDI FullSample PrepareLightsPass.cpp:425-435, DI\TemporalResampling.hlsli:199-226].
+static const uint DI_SKY_LAST = 16384u;
 
 // The sun's index among the lights (rt_light_list.hpp SUN_LIGHT): behind every torch, the same in each trace.
 static const uint SUN_LIGHT = 32768u;
+// The sky's, behind it (rt_light_list.hpp SKY_LIGHT).
+static const uint SKY_LIGHT = 32769u;
 // The start of each DI pixel's sun rays from its position (PixelSunStart toward the disk's middle), this trace's at DiParity(),
 // the last's at the other, as di_origin has the torches' [NV: RTXDI FullSample RAB_VisibilityTest.hlsli:19-29, one start a
 // surface for every shadow ray; RTX Remix RtxdiApplicationBridge.slangh:1052-1059 keeps one of both frames, along the normal]
@@ -77,6 +86,9 @@ RWTexture2D<float4> di_sun_origin[2] : register(u129);
 // The sun as the last DI request had it: two texels (the way toward it, its colour) a half, in turns by DiParity(). Written by
 // rt_di_shade, colour 0 without the sun [NV: RTXDI FullSample RAB_LightInfo.hlsli:30, the last frame's lights kept].
 RWStructuredBuffer<float4> di_last_sun : register(u181);
+// The sky's light arriving at each render pixel by the memory's pick, without its base colour, 0 where another light was kept: rt_di_shade's,
+// for rt_pt_final.hlsl (PT_SKY_DIRECT).
+RWTexture2D<float4> di_sky : register(u182);
 
 // The reservoirs' arrays, by the host's block (rt_di_settings.hpp DiPages): the last trace's shading's (the temporal reuse's
 // history), the initial pass's and the temporal pass's (which loads the initial reservoir at its own pixel only and stores over
@@ -91,6 +103,39 @@ RWStructuredBuffer<float4> di_last_sun : register(u181);
 // ours: the light history's two sets alternate each trace, as rt_lights writes them.
 uint DiParity() {
   return ((path_flags & PATH_AMBIENT_PARITY) != 0u) ? 0u : 1u;
+}
+
+// The start of a pixel's rays from its position, as the DI passes keep it (di_origin): where rt_lights' start (off a planar surface along the
+// normal from the depth, else toward the camera; past a hidden shape with Rays Start Past Hidden Shapes) [OURS OP-043: the depth
+// and the traced shapes are two geometries, a ray from the depth's point would meet its own surface; RTXDI's starts there with TMin
+// 0.001 (ATN 12-20, Q12)]. Ours: a half-float offset (8 bytes a pixel; at most ~0.7 mm off for StartPast's 1.5 m, under
+// SurfaceOffset's 3 mm), rounded for its first pass too, so every pass's origin is the same float.
+float3 DiRayStart(uint2 pixel, float4 position, float4 start_place, float3 normal) {
+  float3 start = StartPast(RayOrigin(start_place, normal, Planar(int2(pixel), position, normal)), start_place);
+  // On drawn ground the offset is metres (StartPlace) and its rounding past LeavingOrigin's step: that far off along the normal first.
+  if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));
+  return f16tof32(f32tof16(start - position.xyz));
+}
+// How far off a pixel's place its rays toward the sky start: along its shading normal, below 0 toward the camera, 0 on the traced ground
+// (DiSkyStart). The start of the paths' first rays (rt_rtxdi_pt_bridge.hlsli RAB_GetGBufferSurface), for either brings the first surface's sky
+// and must meet the same things [NV: one start a surface, for its direct light's rays and its paths': RTXPT RtxdiApplicationBridge.hlsli:298-311 with
+// PathTracerHandleHit.hlsli:75 (ComputeNewRayOrigin); one place for all rays of the direct light: RTXDI-Library DI\InitialSampling.hlsli:527. RTXDI's
+// FullSample has two: RAB_VisibilityTest.hlsli:19-29, RAB_PathTracer.hlsli:161-173. The length: NRD-Sample RaytracingShared.hlsli:56-62].
+// [OURS OP-043: the torches keep DiRayStart, 3 mm and a thousandth of the distance. From there, 5 cm off a leaf at 47 m, the ray was past what the
+// paths' meets: against the paths' own first rays 2.2 % more sky in a night city, a quarter more on its trees. Nearer to the true light than that, not
+// it: RTXPT's 4 ulps on the drawn triangle are (R-2381).] On the traced ground: the torches' start, up to a thousandth of the way off the paths'.
+// A shiny surface's paths leave along its plane, these along its shading normal as a matte one's: a cosine of a quarter of a pixel apart.
+float DiSkyStep(uint2 pixel, float4 position, float4 start_place, float3 normal) {
+  float step_off = 0.f;
+  if (!OnTracedGround(start_place)) {
+    step_off = PlacesFromEye() ? QuarterPixel(position.xyz) : (Planar(int2(pixel), position, normal) ? 1.f : -1.f) * SurfaceOffset(position.w);
+  }
+  return f16tof32(f32tof16(step_off));  // kept as a half float (di_origin's w), the same for every pass
+}
+// Where that is, from `place`; `traced`: the start on the traced ground.
+float3 DiSkyStart(float3 place, float3 normal, float step_off, float3 camera, float3 traced) {
+  if (step_off == 0.f) return traced;
+  return place + ((step_off > 0.f) ? normal : normalize(camera - place)) * abs(step_off);
 }
 
 // The sun of this trace, or `last`: of the last DI request.

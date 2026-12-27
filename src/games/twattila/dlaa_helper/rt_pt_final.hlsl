@@ -19,6 +19,8 @@
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
 
+RWTexture2D<float4> di_sky : register(u182);  // the sky's light arriving, from the direct light's memory (rt_di_shade.hlsl; PT_SKY_DIRECT)
+
 // The first way of the path a pixel shows. One that joins later is drawn again from its own numbers.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:54-61.
 float3 PtShownWay(RAB_Surface surface, RTXDI_PTReservoir reservoir, out bool mirrored) {
@@ -155,6 +157,8 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if (PtWayLight()) matte += bounce[pixel].rgb;
 #endif
   bounce[pixel] = any(colour > 0.f) ? float4(PtDemodulate(matte, colour), positions[pixel].w) : 0.f;
+  // The memory's sky, past the dice above: it is no path's [NV: RTXDI FullSample UserInterface.cpp:359-360, its composite adds the two].
+  if ((g_Const.flags & PT_SKY_DIRECT) != 0u && any(colour > 0.f)) bounce[pixel] += float4(di_sky[pixel].rgb, 0.f);
 #if defined(MUTANT_SKY_TWICE)
   bounce[pixel] += float4(own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u][pixel].rgb, 0.f);  // tests only
 #endif

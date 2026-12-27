@@ -42,7 +42,7 @@ cbuffer ao_sky_lighting : register(b12)
 
 // The cube's luminance toward view-space direction `direction` (unit): to world by the transpose of the camera's view
 // rotation (BounceViewNormal's inverse, light_bounce.hlsli; here, as `view` is the view vector inside
-// BitmaskAmbientOcclusion), the faces by its squares as the paths' sky (dlaa_helper/rt_path.hlsli AmbientCube, OURS D4:
+// BitmaskAmbientOcclusion), the faces by its squares as the paths' sky (dlaa_helper/rt_sky.hlsli AmbientCube, OURS D4:
 // the game keeps no sky radiance), without the game's (1, 4, 1) normal stretch. [OURS (D2): its luminance only: the AO
 // texture holds one value.]
 float AoSkyLuminance(float3 direction)

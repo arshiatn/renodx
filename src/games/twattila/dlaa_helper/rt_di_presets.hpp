@@ -181,6 +181,14 @@ constexpr DiPreset WithoutSky(DiPreset preset) {
   return preset;
 }
 
+// `preset` with the sky a light of the memory that RTXDI's surface ray alone brings.
+// [NUMBER OP-291: 0 tries of the sky's map until R-2383 phase 2; the form is RTXDI's own, RAB_MISCallbacks.hlsli:107-108]
+constexpr DiPreset SurfaceRayAlone(DiPreset preset) {
+  preset.sky_tries = 0;
+  preset.sky_by_importance = false;
+  return preset;
+}
+
 // FullSample's start preset (UserInterface.h:214): no ray at the neighbours, the final ray kept for a few frames.
 inline constexpr DiPreset FULLSAMPLE_MEDIUM = {
     .torch_tries = 8,                // UI:224-225
