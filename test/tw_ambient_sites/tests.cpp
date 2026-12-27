@@ -1310,20 +1310,6 @@ int main(int argc, char** argv) {
   for (UINT first_row = 0; first_row < H; first_row += BAND) FillDraw(ao_shader.Get(), ao_output, false, first_row);
   share_one = Texel(1.f);
   share_half = Texel(0.5f);
-  // The PC's RAM floor for these runs (7 GB free) before each row: polled every 30 s for at most 20 minutes.
-  const auto ram_floor = [](uint32_t hash) {
-    for (int polls = 0;; ++polls) {
-      MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
-      GlobalMemoryStatusEx(&memory);
-      if (memory.ullAvailPhys >= (7ull << 30)) return true;
-      if (polls == 40) {
-        std::printf("free RAM below 7 GB for 20 minutes: stopped before %08X (SETUP FAIL)\n", hash);
-        return false;
-      }
-      std::printf("  free RAM %.1f GB, below 7: waiting\n", double(memory.ullAvailPhys) / double(1ull << 30));
-      Sleep(30000);
-    }
-  };
   const char* part_name = std::getenv("AMBIENT_SITES_PART");
   const std::string part = (part_name != nullptr) ? part_name : "";
   if (part.empty() || part == "bounce") {
@@ -1681,7 +1667,6 @@ int main(int argc, char** argv) {
           continue;
         }
         if (frame.samples != samples) continue;
-        if (!ram_floor(hash)) return 1;
         const auto started = std::chrono::steady_clock::now();
         if (targets.samples != samples) {
           targets = {};
@@ -2004,7 +1989,6 @@ int main(int argc, char** argv) {
   int setup = 0, cases = 0;
   for (const Drawn& row : drawn) {
     if (only != nullptr && std::string(only).find(std::format("{:08X}", row.hash)) == std::string::npos) continue;
-    if (!ram_floor(row.hash)) return 1;
     const auto started = std::chrono::steady_clock::now();
     const auto code = ReadBytes(row.path);
     Frame frame;
