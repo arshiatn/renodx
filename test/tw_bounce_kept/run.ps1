@@ -28,10 +28,11 @@ $testRoot = Join-Path $repairRoot 'test\tw_bounce_kept'
 $external = Join-Path $repairRoot 'external'
 $ryse = ($Architecture -eq 'amd64')
 
-# B7 and R-907's pins: the static bars over the worktree, with `$Changed` in the place of a mutant's `$File`. Returns the failed bars' lines.
-function Test-StaticBars([string]$File = '', [string]$Changed = '') {
+# B7 and R-907's pins: the static bars over the worktree, with `$Changed` in the place of a mutant's `$Planted`. Returns the failed bars' lines.
+# (not `$File`: PowerShell takes the loops' `$file` for the same name)
+function Test-StaticBars([string]$Planted = '', [string]$Changed = '') {
   $games = Join-Path $repairRoot 'src\games'
-  $at = { param($name) if ($File -and $name -eq $File) { $Changed } else { Join-Path $games $name } }
+  $at = { param($name) if ($Planted -and $name -eq $Planted) { $Changed } else { Join-Path $games $name } }
   $code = { param($file) @(Get-Content -LiteralPath $file | Where-Object { $_ -notmatch '^\s*//' }) }
   $count = { param($lines, $pattern) @($lines | Where-Object { $_ -match $pattern }).Count }
   $failed = @()
