@@ -2187,7 +2187,7 @@ int main(int argc, char** argv) {
         {"its history not counted as moved", COMES_UP, 1, BRIDGE, "light_sample.direction = EnvDirection(uv);", "light_sample.direction = EnvDirection(uv); light_sample.moved = false;"},
         {"the receiver's cosine left out", WALLS, EVERY_PASS, BRIDGE, "SkyCalibration(surface.normal) * RAB_SurfaceEvaluateBrdfPdf(surface, direction);",
          "SkyCalibration(surface.normal) * (1.f / 3.14159265f);"},
-        {"a wrong density in the target", WALLS, EVERY_PASS, BRIDGE, "/ light_sample.solid_angle_pdf;", "* 3.14159265f;"},
+        {"a wrong density in the target", WALLS, EVERY_PASS, BRIDGE, "/ light_sample.solid_angle_pdf;", "/ (4.f * light_sample.solid_angle_pdf);"},
         {"the own ray without the receiver's scale", WALLS, 3, L"rt_di_shade.hlsl", "SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(normal)", "SkyLight(direction, KeptShade(), 0.f)"},
         {"the own ray about the depth's normal", WALLS, 3, L"rt_di_shade.hlsl", "? normalize(drawn_normal) : SurfaceNormal(int2(pixel), position);", "? SurfaceNormal(int2(pixel), position) : SurfaceNormal(int2(pixel), position);"},
         {"a whole sphere's density in the sample", BRIGHT_MAP, EVERY_PASS, BRIDGE, "light_sample.solid_angle_pdf = SKY_TEXEL_DENSITY;", "light_sample.solid_angle_pdf = 0.0795774715f;"},
