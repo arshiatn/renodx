@@ -1,9 +1,10 @@
 // The textures that several of NRD's denoisers hold together (dlaa_helper/nrd_d3d12.hpp NrdSharedTextures): NVIDIA's own denoisers through Nrd12
 // under D3D12's debug layer, in three worlds that get the same inputs in the same lists: `private` (no NrdSharedTextures, each denoiser's textures
 // its own), `shared`, and `filled`, shared with random bits written into every working texture before each Run and other inputs past the rect.
-// Two things that NVIDIA's passes read and no pass of the frame writes are made alike in every world, so that nothing else can differ: SIGMA's
+// Three things that NVIDIA's passes read and no pass of the frame writes are made alike in every world, so that nothing else can differ: SIGMA's
 // history in the tiles that are all sky now (Nrd12::whole_history; run.ps1 lays an empty rt_recorder_build.h beside the header), and the tiles past a
-// rect smaller than its textures (the same bits: SIGMA_TemporalStabilization.cs.hlsl:76 reads one past the edge).
+// rect smaller than its textures (the same bits: SIGMA_TemporalStabilization.cs.hlsl:76 reads one past the edge) and the normal there
+// (REBLUR_TemporalAccumulation.cs.hlsl:440 snaps the clamped place to texels as large as the rect's, not the texture's).
 // A wall of plates 10 m away with holes to the sky, others 6 m away, water and ropes in front; the camera goes sideways, so that whole tiles of
 // 16 x 16 pixels become sky and come back; one scene has a cut. The light is noise by pixel and frame. Every list is asked of the debug layer before it goes to the card:
 // with an error said, the test ends there ("FAIL debug").
@@ -476,7 +477,7 @@ int main(int argc, char** argv) {
                 uint8_t* const row = mapped + (size_t{y} * footprint.Footprint.RowPitch);
                 std::memcpy(row, static_cast<const uint8_t*>(texels) + (size_t{y} * width * texel_bytes), size_t{width} * texel_bytes);
                 const uint32_t inside = (y < rect[1] ? rect[0] : 0u);
-                if (world.filled) {
+                if (world.filled && type != nrd::ResourceType::IN_NORMAL_ROUGHNESS) {
                   std::memset(row + (size_t{inside} * texel_bytes), 0x41, size_t{width - inside} * texel_bytes);  // 12.1 as a float, 2.6 as a half
                 }
               }
