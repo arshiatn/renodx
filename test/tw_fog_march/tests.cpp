@@ -762,7 +762,8 @@ SunRay MarchSun(const SunScene& scene, const Vector& direction, double way, cons
   // In 32 bits as the shader's: at frame 1023 the product has only four decimals.
   const float spread = (static_cast<float>(pixel[0]) * 0.06711056f) + (static_cast<float>(pixel[1]) * 0.00583715f);
   const float fold = ((spread - std::floor(spread)) * 52.9829189f) + (static_cast<float>(frame & 1023u) * 0.61803398875f);
-  const double noise = fold - std::floor(fold);
+  const double turned = fold + (nudge * 1e-4);  // their step there is 6.1e-5: 0.99997 of one is the other's 0, a whole step of the march away
+  const double noise = turned - std::floor(turned);
   const uint32_t each = (steps + 11) / 12;
   const uint32_t hash = cells_reference::Pcg4d({pixel[0], pixel[1], frame, DIM_FOG_JITTER})[0];
   const auto place_of = [&](double share) { return from + ((to - from) * (std::exp(3. * share) - 1.) / (std::exp(3.) - 1.)); };
