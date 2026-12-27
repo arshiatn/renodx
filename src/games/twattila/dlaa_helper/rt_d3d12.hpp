@@ -15744,7 +15744,7 @@ class RtScene12 {
     uint32_t tiles = 0;
   };
   // What a worker made for the second set: a new one, or, without a top level, a step of the standing one's clusters. With tiled pools a
-  // step is heaps alone, `parts` theirs in turn.
+  // step is heaps alone, `parts` theirs in turn, each in its place already.
   struct LastSceneMade {
     SceneSet set;
     std::vector<HeapPart> parts;
@@ -15802,7 +15802,7 @@ class RtScene12 {
     }
   }
 
-  // The second set, or a step of it, is with its worker or waits for its heaps' places.
+  // The second set, or a step of it, is with its worker or came from it in this trace.
   [[nodiscard]] bool LastSceneOnItsWay() const { return last_scene_making_.valid() || last_scene_coming_ != nullptr; }
 
 #if defined(RENODX_NVAPI_CLUSTERS)
@@ -15859,7 +15859,8 @@ class RtScene12 {
     return last_scene_ended_ == scene_ || std::ranges::any_of(held_by_scene_, [](const SceneHold& hold) { return hold.release.last_scene; })
            || std::ranges::any_of(releases_, &Release::last_scene);
   }
-  // What came from the worker and no trace used: in no scene, but the queue may still map its heaps.
+  // What came from the worker and no trace used: in no scene. It goes with this request, so that it counts as on its way out
+  // (LastSceneLeaving). A step whose set went before it: that set's buffers, where its heaps have their places, are asked no more either.
   void ThrowLastSceneAway() {
     SceneSet& set = last_scene_coming_->set;
     releases_.push_back({.value = own_value_ + 1, .resource = std::move(set.tlas), .last_scene = true});
@@ -15879,7 +15880,7 @@ class RtScene12 {
     if (last_scene_coming_ && last_scene_coming_->set.tlas) {
       ThrowLastSceneAway();
     } else if (last_scene_coming_) {
-      // A step's heaps, some of them mapped into the set's buffers already: they go with those.
+      // A step's heaps have their places in the set's buffers already: they go with those.
       std::ranges::move(last_scene_coming_->set.heaps, std::back_inserter(second.heaps));
       last_scene_coming_.reset();
     }
@@ -15975,12 +15976,13 @@ class RtScene12 {
                                   LastSceneBytes() >> 20, room.bytes >> 20, MemoryLine(memory_adapter_.Get(), "last frame's scene"));
     };
     // On a worker, `parts` a heap each: a new second set with a top level of `top_bytes` and the clusters `sized`, or with 0 a step of the
-    // standing one's to them.
+    // standing one's to them, whose buffers it holds, for the set may go meanwhile.
     const auto make = [&](SceneSet sized, std::vector<HeapPart> parts, uint64_t top_bytes) {
       last_scene_unwanted_ = false;
       last_scene_asked_meanwhile_ = false;
       sized.capacity = ((top_bytes != 0) ? placed_capacity_ : 0);
-      last_scene_making_ = std::async(std::launch::async, [this, sized = std::move(sized), parts = std::move(parts), top_bytes]() mutable -> std::unique_ptr<LastSceneMade> {
+      last_scene_making_ = std::async(std::launch::async, [this, sized = std::move(sized), parts = std::move(parts), top_bytes, clas = second.clas,
+                                                           cluster_blases = second.cluster_blases]() mutable -> std::unique_ptr<LastSceneMade> {
         auto made = std::make_unique<LastSceneMade>(LastSceneMade{.set = std::move(sized), .parts = std::move(parts)});
         SceneSet& set = made->set;
         if (top_bytes != 0) {
@@ -15994,11 +15996,34 @@ class RtScene12 {
           set.clas = PoolBuffer((tiled_pools_ ? set.budget.limit : set.budget.mapped), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, CLUSTER_ROOM_STATES[0]);
           set.cluster_blases = PoolBuffer((tiled_pools_ ? pool_regions_[POOL_ROOM + 4].room : set.blases_bytes), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, CLUSTER_ROOM_STATES[4]);
           if (!set.clas || !set.cluster_blases) return nullptr;
+          clas = set.clas;
+          cluster_blases = set.cluster_blases;
         }
-        if (tiled_pools_) {
+        if (!made->parts.empty()) {
           PoolHeapsMade heaps = PoolHeaps(static_cast<uint32_t>(made->parts.size()));
           if (FAILED(heaps.refused)) return nullptr;
           set.heaps = std::move(heaps.heaps);
+          // Their places as well, on a copy queue of its own [NV: Advanced API Performance, Memory and Resources, reserved resources: the tile
+          // mappings belong on an asynchronous copy queue]: no request is held by them (G13: up to 0.3 ms a heap), and they stand before any
+          // request knows the set. No list reads or writes those tiles until then. Only once every heap is made: none may go while it is mapped.
+          constexpr D3D12_COMMAND_QUEUE_DESC COPY_QUEUE = {.Type = D3D12_COMMAND_LIST_TYPE_COPY};
+          ComPtr<ID3D12CommandQueue> tile_queue;
+          ComPtr<ID3D12Fence> tiles_mapped;
+          if (FAILED(device_->CreateCommandQueue(&COPY_QUEUE, IID_PPV_ARGS(tile_queue.GetAddressOf())))
+              || FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(tiles_mapped.GetAddressOf())))) {
+            return nullptr;
+          }
+          for (size_t index = 0; index < made->parts.size(); ++index) {
+            const HeapPart& part = made->parts[index];
+            const ComPtr<ID3D12Resource>& buffer = (part.structures ? cluster_blases : clas);
+            const D3D12_TILED_RESOURCE_COORDINATE start = {.X = part.first};
+            const D3D12_TILE_REGION_SIZE size = {.NumTiles = part.tiles};
+            constexpr UINT HEAP_START = 0;
+            tile_queue->UpdateTileMappings(buffer.Get(), 1, &start, &size, set.heaps[index].Get(), 1, nullptr, &HEAP_START, &part.tiles,
+                                           D3D12_TILE_MAPPING_FLAG_NONE);
+          }
+          // Without an event the call itself waits; a removed device ends it.
+          if (FAILED(tile_queue->Signal(tiles_mapped.Get(), 1)) || FAILED(tiles_mapped->SetEventOnCompletion(1, nullptr))) return nullptr;
         }
 #endif
         return made;
@@ -16060,7 +16085,6 @@ class RtScene12 {
       }
       if (last_scene_making_.valid() && last_scene_making_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         last_scene_coming_ = last_scene_making_.get();
-        last_scene_mapped_ = 0;
         if (!last_scene_coming_) {
           // A refused step takes nothing from a set that still holds the frames.
           last_scene_step_refused_ = second.tlas != nullptr;
@@ -16082,48 +16106,34 @@ class RtScene12 {
         say("thrown away as it came");
       } else if (last_scene_coming_ && !goes_with_the_set) {
         SceneSet& set = last_scene_coming_->set;
-        // One heap a trace gets its place, before this trace's list: all at once would hold a request for up to 16 ms (G13). Nothing reads
-        // or writes that part of the buffers yet.
-        if (last_scene_mapped_ < last_scene_coming_->parts.size()) {
-          const HeapPart& part = last_scene_coming_->parts[last_scene_mapped_];
-          const SceneSet& buffers = (step ? second : set);
-          const D3D12_TILED_RESOURCE_COORDINATE start = {.X = part.first};
-          const D3D12_TILE_REGION_SIZE size = {.NumTiles = part.tiles};
-          constexpr UINT HEAP_START = 0;
-          queue_->UpdateTileMappings((part.structures ? buffers.cluster_blases : buffers.clas).Get(), 1, &start, &size, set.heaps[last_scene_mapped_].Get(), 1,
-                                     nullptr, &HEAP_START, &part.tiles, D3D12_TILE_MAPPING_FLAG_NONE);
-          ++pool_map_calls_;
-          ++last_scene_mapped_;
-        }
-        if (last_scene_mapped_ == last_scene_coming_->parts.size()) {
-          LifeMade("top", set.tlas.Get());
-          LifeMade("clusters", set.clas.Get());
-          LifeMade("clusters", set.cluster_blases.Get());
+        pool_map_calls_ += static_cast<uint32_t>(set.heaps.size());
+        LifeMade("top", set.tlas.Get());
+        LifeMade("clusters", set.clas.Get());
+        LifeMade("clusters", set.cluster_blases.Get());
 #if defined(RENODX_NVAPI_CLUSTERS)
-          if (step) {
-            if (set.clas) {
-              HoldByScene("clusters", {.resource = std::move(second.clas)});
-              second.clas = std::move(set.clas);
-              HoldByScene("clusters", {.resource = std::move(second.cluster_blases)});
-              second.cluster_blases = std::move(set.cluster_blases);
-            }
-            std::ranges::move(set.heaps, std::back_inserter(second.heaps));
-            second.budget = set.budget;
-            second.blases_bytes = set.blases_bytes;
-            second.cluster_room = set.cluster_room;
-            second.cluster_blas_inputs = set.cluster_blas_inputs;
-          } else
-#endif
-          {
-            second = std::move(set);
-            last_scene_from_frame_ = frame;
+        if (step) {
+          if (set.clas) {
+            HoldByScene("clusters", {.resource = std::move(second.clas)});
+            second.clas = std::move(set.clas);
+            HoldByScene("clusters", {.resource = std::move(second.cluster_blases)});
+            second.cluster_blases = std::move(set.cluster_blases);
           }
-          last_scene_coming_.reset();
-          last_scene_refused_ = false;
-          last_scene_step_refused_ = false;
-          last_scene_small_ = 0;
-          say(step ? "its clusters have more room" : "kept from now on");
+          std::ranges::move(set.heaps, std::back_inserter(second.heaps));
+          second.budget = set.budget;
+          second.blases_bytes = set.blases_bytes;
+          second.cluster_room = set.cluster_room;
+          second.cluster_blas_inputs = set.cluster_blas_inputs;
+        } else
+#endif
+        {
+          second = std::move(set);
+          last_scene_from_frame_ = frame;
         }
+        last_scene_coming_.reset();
+        last_scene_refused_ = false;
+        last_scene_step_refused_ = false;
+        last_scene_small_ = 0;
+        say(step ? "its clusters have more room" : "kept from now on");
       }
     } else if (!second.tlas && wanted && first_short) {
       last_scene_refused_ = true;
@@ -30235,8 +30245,7 @@ class RtScene12 {
   uint64_t scenes_kept_ = 1;   // traces a scene is asked for: its own and its followers', with the second set the next one's too
   bool last_scene_valid_ = false;
   std::future<std::unique_ptr<LastSceneMade>> last_scene_making_;  // the second set or its step on its worker (null: no memory)
-  std::unique_ptr<LastSceneMade> last_scene_coming_;               // back from it, its heaps getting their places one a trace
-  size_t last_scene_mapped_ = 0;                                   // those that have theirs
+  std::unique_ptr<LastSceneMade> last_scene_coming_;               // back from it, for the rest of that trace's choice
   bool last_scene_refused_ = false;                                // wanted, and the card has too little room for it (RT_DI_OK_SHORT_HISTORY)
   bool last_scene_row_ = false;                                    // the player's row is on in this trace
   uint32_t last_scene_small_ = 0;                                  // traces in a row whose clusters the second set could not hold

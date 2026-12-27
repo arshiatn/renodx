@@ -12,7 +12,7 @@ import random
 import sys
 
 STEP, HEAP, FLOOR, KEPT, HISTORY = 128, 64, 512, 896, 600  # MB, frames
-FAULTS = ('no choice by bytes', 'no choice by room', 'last scene kept behind the late turn', 'a new one while the first is short', 'a step counts at its first heap',
+FAULTS = ('no choice by bytes', 'no choice by room', 'last scene kept behind the late turn', 'a new one while the first is short', 'a heap comes without its place',
           'the last trace of a set left out of its hold', 'kept though no frame fits', 'first set grows in the second one\'s turn', 'no backoff',
           'given back while a larger room is coming', 'a frame that fits ends a refused step\'s wait', 'a refused step says short memory', 'the line stays though the frames fit',
           'a new one while the first grows', 'heap parts without tiled memory', 'sized before its clusters are counted', 'sized while sizes are missing',
@@ -121,7 +121,7 @@ class Battle:
         self.rule(self.counted, 'a set is sized before its clusters are counted')
         self.rule(not self.unsized, 'a set is sized while its clusters wait for theirs')
         self.rule(step or self.placed is None, 'a set is begun that the placed room on its way makes useless')
-        self.coming = {'step': step, 'mapped': mapped, 'room': room, 'parts': new, 'done': 0, 'wait': self.r.randint(0, 5), 'heaps': heaps, 'back': False,
+        self.coming = {'step': step, 'mapped': mapped, 'room': room, 'parts': new, 'wait': self.r.randint(0, 5), 'heaps': heaps, 'back': False,
                        'capacity': self.capacity, 'off': False, 'asked': False}
         if not step:
             self.begun += 1
@@ -211,22 +211,20 @@ class Battle:
                         later(short)
                     self.coming = None
                 else:
-                    if c['done'] < len(c['parts']):
-                        self.rule(self.tiled, 'a heap gets its place that nobody made')
-                        c['done'] += 1
-                    if c['done'] == len(c['parts']) or (self.fault == 'a step counts at its first heap' and c['step']):
-                        self.rule(c['done'] == len(c['parts']), 'a set counts memory that no heap has')
-                        have = self.second or {'mapped': 0, 'heaps': 0, 'scene': 0, 'whole': False}
-                        self.rule(not self.tiled or sum(size for _, size in c['parts']) == c['mapped'] - have['mapped'], 'the parts are not the bytes')
-                        if not self.tiled and c['step']:
-                            self.held.append((self.scene, have['heaps'], False))
-                            have = {**have, 'heaps': 0}
-                        self.made += not c['step']
-                        self.second = {**have, 'mapped': c['mapped'], 'room': c['room'], 'heaps': have['heaps'] + c['heaps']}
-                        self.coming, self.small, self.unused_since = None, 0, 0
-                        self.landed = self.landed if c['step'] else frame
-                        self.answer = self.step_refused = False
-                        self.refusals = 0
+                    # The worker has given each heap its place.
+                    placed = c['parts'][:-1] if self.fault == 'a heap comes without its place' else c['parts']
+                    self.rule(self.tiled or not placed, 'a heap gets its place that nobody made')
+                    have = self.second or {'mapped': 0, 'heaps': 0, 'scene': 0, 'whole': False}
+                    self.rule(not self.tiled or sum(size for _, size in placed) == c['mapped'] - have['mapped'], 'a set counts memory that no heap has')
+                    if not self.tiled and c['step']:
+                        self.held.append((self.scene, have['heaps'], False))
+                        have = {**have, 'heaps': 0}
+                    self.made += not c['step']
+                    self.second = {**have, 'mapped': c['mapped'], 'room': c['room'], 'heaps': have['heaps'] + c['heaps']}
+                    self.coming, self.small, self.unused_since = None, 0, 0
+                    self.landed = self.landed if c['step'] else frame
+                    self.answer = self.step_refused = False
+                    self.refusals = 0
         elif not self.second and wanted and (self.short or self.room_refused()) and self.fault != 'a new one while the first is short':
             self.answer = True
         elif (not self.second and wanted and not asked and free_worker and not first_growing and not any(last for _, _, last in self.held)
@@ -354,7 +352,7 @@ class Battle:
         self.over = self.over + 1 if self.free() < 0 and (self.second or any(last for _, _, last in self.held)) else 0
         self.over_most = max(self.over_most, self.over)
         self.rule(self.over <= 2, 'the card stays over its end while the optional set holds memory')
-        # While a step or a larger room is on its way it may: a crowd that grows by more than a heap a trace is caught up with when it stops growing.
+        # While a step or a larger room is on its way it may: a crowd that outgrows each step is caught up with when it stops growing.
         self.unused_since = self.unused_since + 1 if self.second and late and not self.coming and not self.room_coming and not self.unsized else 0
         self.rule(self.unused_since <= 2, 'a set stands that no frame can use and nothing is coming')
         self.user = self.scene if asks else self.user

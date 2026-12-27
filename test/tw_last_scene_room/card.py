@@ -12,7 +12,8 @@ THE BARS, written before the first run (12-27). A trace is a frame here. "Page" 
          in every trace of the wait. With that law 7 sets are begun in 4,000 traces (bar: under 10), 4 to 6 in the 1,060 played.
          Fault: a set given back for its memory waits for nothing.
  limit   Room for 49,152 clusters at most, 45,000 wanted, the first larger room refused once. The room reaches its most a step a frame. Then the set
-         comes within 100 traces, stands to the end, and the page says nothing from there on.
+         comes within 100 traces, stands to the end, and the page says nothing from there on. It comes whole, so it is kept at most 5 traces behind
+         its begin; with a heap a trace it was the number of its heaps and more, 7 to 11.
          Fault: that refusal is never forgotten, though no larger room can be asked for.
  row     Keep Last Frame's Scene Off for 5 traces and On again while the first set is with its worker. The set is thrown away as it comes, the next
          one is begun at most 10 traces later, and the page says nothing in the whole run.
@@ -23,7 +24,7 @@ import pathlib
 import re
 import sys
 
-LIMIT, CROWD = 49152, 45000
+LIMIT, CROWD, SOON = 49152, 45000, 5
 WAIT, SLACK = 60, 30
 BASE = 'HARNESS_DI=1 HARNESS_LIGHT_STRESS=26 RENODX_TW_TEST_TORCH_PICKER=rtxdi HARNESS_SCENE_FLAGS=65536'  # 65536: RT_SCENE_KEEP_LAST
 GRASS = f'{BASE} HARNESS_DRAWN_GRASS=4 RENODX_TW_LAB_LAST=grass'
@@ -140,9 +141,11 @@ def judge_limit(log, traces):
     last = max(log.traces, default=0)
     kept = [trace for trace in log.kept if full and trace >= full[0]]
     said = log.pages(kept[0], last).count(1) if kept else 0
+    behind = kept[0] - max((trace for trace in log.begun if trace <= kept[0]), default=0) if kept else 0
     return {'set-up': (refusals == [str(LIMIT)] and bool(full) and bool(crowded) and last in crowded, f'rooms refused {refusals}, at the most from {full[:1]}, crowd at the limit from {crowded[:1]}'),
             'set': (bool(kept) and kept[0] <= full[0] + 100 and log.traces[last]['kept'] == 2 and not [trace for trace in log.left if trace > kept[0]],
                     f'kept at {log.kept}, given back at {log.left}'),
+            'soon': (bool(kept) and behind <= SOON, f'kept {behind} traces behind its begin'),
             'page': (bool(kept) and said == 0, f'the page speaks in {said} traces with the set')}
 
 
@@ -186,7 +189,7 @@ def judge_all(folder, wanted):
     return 1 if bad else 0
 
 
-def made_up(name, fault):
+def made_up(name, fault, worker=4):
     """A log as the helper writes it when it does what the bars say, or what the planted fault does."""
     kind, lines, page, standing, waiting = name.removesuffix('_fault'), [], 0, 0, 0
     begun, failures, room = 0, 0, 32768
@@ -205,7 +208,7 @@ def made_up(name, fault):
             standing, page = 1, 1
             waiting = trace + (0 if fault else WAIT << failures)
             failures += 1
-        elif begun and trace >= begun + (12 if kind == 'row' and begun == first else 4):
+        elif begun and trace >= begun + (12 if kind == 'row' and begun == first else worker):
             if kind == 'row' and begun == first:
                 say('thrown away as it came', trace)
                 waiting = trace + (WAIT if fault else 0)
@@ -237,6 +240,8 @@ def self_test():
             bad.append(f'{name}: green though nothing is wrong')
         if f'{name}_fault' in RED and judge(name, made_up(name, True))[0]:
             bad.append(f'{name}: the fault is not seen')
+        if name == 'limit' and judge(name, made_up(name, False, worker=7))[0]:
+            bad.append(f'{name}: a heap a trace is not seen')
         if judge(name, '')[0]:
             bad.append(f'{name}: an empty log is green')
     print('\n'.join(bad) if bad else 'PASS the judge: right logs green, each fault red, empty logs red')
