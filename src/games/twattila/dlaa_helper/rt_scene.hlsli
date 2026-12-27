@@ -690,7 +690,9 @@ static const uint LEAVES = 0x04u;
 // profile, a 4K harness field of 3721 patches: reflections 11 ms). [OURS OP-267, until one ray meets everything as in RTXPT.]
 static const uint NO_GRASS = 0xC7u;
 static const uint NO_GRASS_SMOKE = 0xC5u;
-static const float AIR_SUN_RANGE = 1000.f;  // metres toward the sun from a point in the air (the fog's, the smoke's)
+// Metres toward the sun from a point in the air (the fog's, the smoke's), as from the ground (rt_sun.hlsli SunRay): a hill 1,500 m away shades both
+// [NV: dx12_forest_ray_tracing 86e32b7 fog_common.h:335; RTX Remix a437ee8 distant_light.slangh:78 has 100,000].
+static const float AIR_SUN_RANGE = 10000.f;
 static const uint GRASS = 0x18u;
 static const uint GRASS_STILL = 0x28u;
 // A static solid cut-out's instances (rt_d3d12.hpp CUT_OUT_INSTANCE: a rigid mesh the game alpha-tests): every ray that

@@ -1637,7 +1637,9 @@ Town MakeSunny(const Vector& eye, double pitch, const Vector& sun, const Ridge& 
 // most .01 where none of them does. S4 the torches' light, its age and its whole are the same bits with the sun asked or not. S5 the sun without the torches' grid: the
 // same bits of it; no sun sent: 1. S6 a store of the sun alone holds the same bits, after two frames and after 200. S7 a sun of .02: the walk again;
 // two runs the same bits; a reset. S8 past a side and past 800 m the edge's share to .001, before the near plane 1; no share this frame: the
-// surface's shadow as handed in. All bars from before the first run (N\smsh\brief.md, the ground's by its ruling of 12-25).
+// surface's shadow as handed in. S9 a sun 10 degrees high behind a hill more than 1,000 m from the puffs: at most .01; the same ground without the
+// hill: at least .99 (NVIDIA's rooms have no such distance: 1,000 m was a number of ours). All bars from before the first run (N\smsh\brief.md, the
+// ground's by its ruling of 12-25; S9's are S3's).
 void Sun(gpu::Device* gpu, const Paths& paths) {
   const Cells cells = bridge::VolumeCells(bridge::RT_VOLUME_HIGH, WIDTH, HEIGHT);
   const double degree = 0.017453292519943295;
@@ -1869,6 +1871,19 @@ void Sun(gpu::Device* gpu, const Paths& paths) {
   const Shaded goes_on = over_ridge(bridge::RT_VOLUME_MEDIUM,
                                     pass_copy("sun_goes_on", {{no_sample, "? (OCCLUDED_KIND_A(at + ray.Direction * (sun_query.CommittedRayT() + SHADE_RAY_OFFSET), ray.Direction, AIR_SUN_RANGE, NO_GRASS_SMOKE) ? float2(0.f, 1.f) : 1.f) : float2(0.f, 1.f);"}}));
   Report(goes_on.most > 0.01 && goes_on.judged.outside != 0, "fault, the ray goes on from where it leaves the ground, over a ridge's shaded side: " + goes_on.Words());
+
+  // S9: a far hill.
+  const Vector low_sun = {0., std::sin(10. * degree), std::cos(10. * degree)};
+  const Town far_hill = MakeSunny({0., 60., 0.}, -0.36651914291880922, low_sun, {1700., 200., 500.}, {});
+  const Town no_hill = MakeSunny({0., 60., 0.}, -0.36651914291880922, low_sun, {}, {});
+  const double nearest = far_hill.Meets({0., 3., 350.}, low_sun);
+  const double farthest = far_hill.Meets({0., 0.3, 70.}, low_sun);
+  const auto behind_hill = over(far_hill, {-60., 0.3, 70.}, {60., 3., 350.}, bridge::RT_VOLUME_HIGH, "");
+  Report(nearest > 1000. && farthest < 10000. && behind_hill[1] <= 0.01, std::format("15 S9 in the shadow of a hill {:.0f} to {:.0f} m away: at most {:.4f}", nearest, farthest, behind_hill[1]));
+  const auto before_hill = over(no_hill, {-60., 0.3, 70.}, {60., 3., 350.}, bridge::RT_VOLUME_HIGH, "");
+  Report(before_hill[0] >= 0.99, std::format("15 S9 the same ground without the hill: at least {:.4f}", before_hill[0]));
+  const auto short_ray = over(far_hill, {-60., 0.3, 70.}, {60., 3., 350.}, bridge::RT_VOLUME_HIGH, pass_copy("sun_short", {{"ray.TMax = AIR_SUN_RANGE;", "ray.TMax = 1000.f;"}}));
+  Report(!(short_ray[1] <= 0.01), std::format("fault, a ray of 1,000 m toward the sun, in the far hill's shadow: {:.4f} to {:.4f}", short_ray[0], short_ray[1]));
 
   // S4: with torches in the town, their light with the sun and without.
   const Town town = MakeTown("");
@@ -2329,8 +2344,9 @@ void FogBefore(gpu::Device* gpu, const Paths& paths) {
   constexpr uint32_t BEFORE = 16;
   constexpr double BAR = 1. / 510.;       // half a step of an 8-bit picture
   constexpr double THIN_BAR = 1. / 50.;   // where the walk's weights add up to less than 1 / 1000: a float's last bits are a part of them
-  // With a Fog Strength less than 1 / 250: a card's log2 may be off by 2^-21 [Microsoft: D3D11.3 functional spec, log], in the power 2 x ln 2 x 2^-21 at
-  // each of the 12 points, together 8e-6 of the weights: BAR of 1 / 250.
+  // With a Fog Strength less than 1 / 250: a card's log2 may be off by 2^-21, and so may its exp2, as a share [Microsoft: D3D11.3 functional spec 22.10.8
+  // and 22.10.6]. In the power of 2 log2 makes 2 x ln 2 x 2^-21 at each of the 12 points, together 8e-6 of the weights: BAR of 1 / 250. With exp2's it
+  // is 1.4e-5, BAR of 1 / 143, if all pull one way; between the two a light as smooth as this store's stays under BAR (calculated: N\z598\thin.py).
   constexpr std::array<double, 2> THIN = {1. / 1000., 1. / 250.};
   constexpr double FULL_LIGHT = 20. * GLOW;  // the store's brightest, with the glow
   const Camera camera(Vector{37.5, 60., -512.25}, 0.7, -0.1);
@@ -2445,7 +2461,8 @@ void FogBefore(gpu::Device* gpu, const Paths& paths) {
     size_t thin = 0;   // of the judged ones, with the thin fog's bar
     size_t clear = 0;  // not judged: at the least fog itself, one side or the other by a float's last bit
     size_t other_bits = 0;
-    double worst = 0.;  // of its bar
+    double worst = 0.;       // of BAR
+    double worst_thin = 0.;  // of THIN_BAR
     [[nodiscard]] double Share() const { return static_cast<double>(over) / static_cast<double>(std::max<size_t>(judged, 1)); }
   };
   const auto walk = [&](const Filled& filled, uint32_t state, uint32_t frames, std::span<const tw_test::Planted> faults = {}, double from = 0.) {
@@ -2498,16 +2515,20 @@ void FogBefore(gpu::Device* gpu, const Paths& paths) {
         walked.other_bits += (kinds[index] == Kind::OTHER_BITS) ? 1 : 0;
         if (kinds[index] != Kind::JUDGED && kinds[index] != Kind::THIN) continue;
         ++walked.judged;
-        walked.thin += (kinds[index] == Kind::THIN) ? 1 : 0;
         walked.over += (off[index] > 1.) ? 1 : 0;
-        walked.worst = std::max(walked.worst, off[index]);
+        if (kinds[index] == Kind::THIN) {
+          ++walked.thin;
+          walked.worst_thin = std::max(walked.worst_thin, off[index]);
+        } else {
+          walked.worst = std::max(walked.worst, off[index]);
+        }
       }
     }
     return walked;
   };
   const auto say = [](const std::string& what, const Walked& walked) {
     Report(walked.judged != 0 && walked.over == 0 && walked.other_bits == 0,
-           std::format("20 {}: {} walks, {} over, the worst {:.3f} of the bar ({} in thin fog); {} at the least fog itself, {} distances unlike the processor's", what, walked.judged, walked.over, walked.worst, walked.thin, walked.clear, walked.other_bits));
+           std::format("20 {}: {} walks, {} over, the worst {:.3f} of the bar; {} of them in thin fog, the worst {:.3f} of theirs; {} at the least fog itself, {} distances unlike the processor's", what, walked.judged, walked.over, walked.worst, walked.thin, walked.worst_thin, walked.clear, walked.other_bits));
   };
   const Filled low = fill(bridge::RT_VOLUME_LOW, false, 1.f);
   const Filled high = fill(bridge::RT_VOLUME_HIGH, false, 1.f);
