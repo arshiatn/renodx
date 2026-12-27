@@ -5,9 +5,9 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Agility: the folder of the Agility SDK's D3D12Core.dll,
 # which the _omm form of the leaves with holes needs (without it Windows' own D3D12, and that form is not run). -Out: the
-# programs' folder. -Hard: the most seconds the card may take for a part (sky took 250 to 358 beside other work). -Parts: some of the card's parts (a,b; default $every). -BuildOnly: the programs only (in a build slot); -NoBuild: the tests with the programs as they are (so no build
+# programs' folder. -Hard: the most seconds the card may take for a part (sky took 250 to 358, shine over 600 beside other work). -Parts: some of the card's parts (a,b; default $every). -BuildOnly: the programs only (in a build slot); -NoBuild: the tests with the programs as they are (so no build
 # slot waits for the card). -Other: another tree whose initial pass gives the same light (parts level and sky_same).
-param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 600, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6, [string]$Other = '')
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 1800, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6, [string]$Other = '')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'dark', 'lights', 'level', 'leaf', 'water', 'haze', 'sky_pick', 'sky_kept', 'sky_same', 'odd'
