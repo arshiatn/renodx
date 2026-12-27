@@ -17,10 +17,6 @@
 #if !defined(POINT_FILE)
 #define POINT_FILE "../../src/games/twattila/dlaa_helper/rt_light_point.hlsli"
 #endif
-#if defined(LIGHT_FILE)  // tw_point_light.hlsli as rt_di_surface.hlsli takes it
-#define TW_POINT_LIGHT_NVIDIA_SHINE
-#include LIGHT_FILE
-#endif
 #include FALLOFF_FILE
 #include SCENE_FILE
 #if !defined(CAMERA_FILE)
@@ -28,6 +24,11 @@
 #endif
 #include CAMERA_FILE
 #include "../../src/games/twattila/dlaa_helper/rt_light_tiles.hlsli"
+#if defined(LIGHT_FILE)  // tw_point_light.hlsli as rt_di_surface.hlsli takes it, behind rt_scene.hlsli's SideCosine
+#define TW_POINT_LIGHT_NVIDIA_SHINE
+#define TW_POINT_LIGHT_THROUGH
+#include LIGHT_FILE
+#endif
 #include SURFACE_FILE
 #include POINT_FILE
 
