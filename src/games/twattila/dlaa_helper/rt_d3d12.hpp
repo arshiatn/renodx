@@ -4509,7 +4509,9 @@ class RtScene12 {
     // As a new set starts (RENODX_TW_PLAY_INPUTS_AT_RENDER): no per-pixel history, no reservoir and no output of the take's.
     if (playback_.inputs_at_render.has_value()) {
       for (const RecordedResource& resource : RecordedResources()) {
-        if (resource.made_by == MADE_BY_HISTORY || resource.made_by == MADE_BY_SUN_RAYS || resource.output) resources.erase(resource.name);
+        if (resource.made_by == MADE_BY_HISTORY || resource.made_by == MADE_BY_AMBIENT_HISTORY || resource.made_by == MADE_BY_SUN_RAYS || resource.output) {
+          resources.erase(resource.name);
+        }
       }
       std::erase_if(resources, [](const auto& entry) { return entry.first.starts_with("nrd"); });
     }
@@ -6140,6 +6142,8 @@ class RtScene12 {
     // version's where its own is older, the fields past its block at their defaults. Unset: as recorded.
     std::optional<uint32_t> lift;
     if (!ReadWholeNumber("RENODX_TW_PLAY_LIFT", &lift, report)) return false;
+    // RENODX_TW_PLAY_FOG_MARCH: Trace reads the march's bit from its own version on, whatever the take's.
+    if (playback_.fog_march_handle != 0) lift = std::max(lift.value_or(0u), dlaa_bridge::RT_FOG_MARCH_VERSION);
     // RENODX_TW_PLAY_LOOPS=<n> (Nsight Graphics' GPU trace): the requests n times over, each pass's frames after the last
     // pass's (the state loaded once: later passes are the same work, not the same pixels; only the first is dumped).
     std::array<wchar_t, 16> loops_value = {};
