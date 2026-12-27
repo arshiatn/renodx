@@ -28,7 +28,8 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
 #if defined(PT_FIREFLIES)
   RTXDI_PTDetectDecorrelationFireflies(local_index, reservoir, g_Const.restirPT.decorrelation, g_Const.restirPT.bufferIndices);
   if (RTXDI_GetFireflyDetected(reservoir)) {
-    stored.Data2.w = RTXDI_PackPTReservoir(reservoir).Data2.w;  // the flag's word alone: a normal packed twice may lose a bit
+    // The flag's bit alone comes in: a normal packed twice may lose a bit, and bits 5 and 6 are a body's point's (rt_pt_reservoir.hlsli).
+    stored.Data2.w |= RTXDI_PackPTReservoir(reservoir).Data2.w;
     RTXDI_StorePackedPTReservoir(stored, g_Const.restirPT.reservoirBuffer, pixel, slot);
   }
 #else

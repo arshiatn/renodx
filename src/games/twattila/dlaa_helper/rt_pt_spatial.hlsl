@@ -12,7 +12,9 @@
 // goes through to the store: the firefly test's barriers wait for all. With PT_MATCHED (Matched ReSTIR Neighbours) the
 // neighbours are rt_pt_select.hlsl's.
 // PT_RAYGEN (build.ps1: the helper's builds) is NVIDIA's other form of the pass, a ray generation shader (:36-46; Shaders.cfg:66 -T lib, USE_RAY_QUERY=0;
-// RTXPT's RTXDI/SpatialResampling.hlsl:18-28 has the same two), with our rays, ray queries, in it. Driver 595.79 translates the compute form wrongly where
+// RTXPT's RTXDI/SpatialResampling.hlsl:18-28 has the same two), with our rays, ray queries, in it, as NVIDIA's RTX Remix has them (RayQueryRayGen,
+// dxvk-remix a437ee8 rtx_pathtracer_integrate_indirect.h:36 and .cpp:717-719) and RTXPT's path tracer (PathTracerSample.hlsl:127).
+// Driver 595.79 translates the compute form wrongly where
 // pixels share a group: with the shine and the hits' materials the path walked again behind the neighbours (SpatialResampling.hlsli BiasCorrection)
 // read a fixed place of a fixed buffer at address 0x8000000000000080, a lost card in the first frame; with one pixel to a group the same text runs whole.
 // The firefly test is rt_pt_group_tests.hlsl's then.
