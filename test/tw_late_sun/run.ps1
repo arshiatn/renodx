@@ -44,10 +44,11 @@ if ($Rows.Count -eq 0) {
     # What a solid late surface mirrors.
     'case=reflect route=rr', 'case=reflect route=rr gloss=mirror', 'case=reflect route=rr gloss=matte', 'case=reflect route=rr sharc=1', 'case=reflect route=rr material=0',
     'case=reflect route=rr bed=1', 'case=reflect route=rr slope=1', 'case=reflect route=rr bed=1 fault=bed',
-    # The torches on a solid late surface, by NEE-AT and by RTXDI, and two planted faults.
+    # The torches on a solid late surface, by NEE-AT and by RTXDI, and three planted faults.
     'case=torches route=rr', 'case=torches route=rr bed=1', 'case=torches route=rr slope=1', 'case=torches route=rr behind=1', 'case=torches route=rr grey=1', 'case=torches route=rr picks=rtxdi',
-    'case=torches route=rr picks=rtxdi reuse=1', 'case=torches route=rr picks=rtxdi bed=1', 'case=torches route=rr picks=rtxdi slope=1', 'case=torches route=rr picks=tiles',
+    'case=torches route=rr picks=rtxdi reuse=1', 'case=torches route=rr picks=rtxdi reuse=1 bed=1', 'case=torches route=rr picks=rtxdi bed=1', 'case=torches route=rr picks=rtxdi slope=1', 'case=torches route=rr picks=tiles',
     'case=torches route=rr sun=1', 'case=torches route=rr pt=1', 'case=torches route=rr bed=1 fault=bed', 'case=torches route=rr picks=rtxdi fault=words',
+    'case=torches route=rr picks=rtxdi reuse=1 fault=alone',
     'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion',
     'case=soft route=nrd bed=1 fault=turn', 'case=soft route=builtin bed=1 fault=turn', 'case=soft route=nrd idle=1 fault=idle', 'case=soft route=nrd start=apart fault=lost')
 }
@@ -62,7 +63,10 @@ try {
     if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
     # A fault's run must fail by itself: one that was stopped or never started has judged nothing. The torches' by their bar's own sentence.
     if ($stopped -or ($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
-    elseif ($row -match '^case=torches.* fault=' -and -not (@($lines) -match '^FAIL: the light on the late surface is a G-buffer surface''s')) { $failed += "$row (by another check)" }
+    elseif ($row -match '^case=torches.* fault=(\w+)') {
+      $sentence = if ($Matches[1] -eq 'alone') { 'the ground''s picks beside the late surface take noise from its light' } else { 'the light on the late surface is a G-buffer surface''s' }
+      if (-not (@($lines) -match "^FAIL: $sentence")) { $failed += "$row (by another check)" }
+    }
     $log = Join-Path $folder 'renodx-tw-dlaa64.log'
     if (Test-Path -LiteralPath $log) {
       for ($wait = 0; $wait -lt 100; $wait++) {

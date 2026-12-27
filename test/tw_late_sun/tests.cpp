@@ -84,7 +84,11 @@
 //              case=bounce. Without a word NEE-AT picks both surfaces' torches (the whole list). picks=rtxdi: RTXDI, from its cells;
 //              picks=tiles: from b4's list, as without Torch and Fire Lights "All"; sun=1: RTXDI with the sun in the torches' memory; pt=1: a frame of ReSTIR
 //              PT, whose torches RTXDI picks too. In these four the G-buffer surface's light is that of RTXDI's first and last pass alone, as the late
-//              one's (RENODX_TW_DI_TEST); reuse=1: of all four. grey=1: with NEE-AT's firefly filter at a grey where it takes light from the G-buffer
+//              one's (RENODX_TW_DI_TEST); reuse=1: of all four, and the late one's with two finished picks of the G-buffer beside it. That is the
+//              same light with less noise: in a frame at most 9/10 of what the row picks=rtxdi alone, run before it in the same folder, left in
+//              torches_noise.txt. With bed=1 the ground beside it is another place, so nothing is taken from it: the same light. fault=alone:
+//              reuse=1 without any neighbours: as noisy as alone, so it must fail by the noise. A helper that asks a neighbour on the ground
+//              what only a late surface can answer (is the light behind your triangle) must fail reuse=1 by the light: far too dark. grey=1: with NEE-AT's firefly filter at a grey where it takes light from the G-buffer
 //              surface. A DI request that did not come in this frame: nothing written.
 //              bed=1: the G-buffer under it has another material too. slope=1: as with case=bounce, and two more torches a metre under the
 //              surface, which its normal still sees; the G-buffer surface's frames have its triangles among the traced ones, which block them, the late
@@ -230,7 +234,11 @@ int main(int argc, char** argv) {
   const bool by_rtxdi = tiles || in_memory || unified || HasWord(argc, argv, "picks=rtxdi");
   if (by_rtxdi) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_TORCH_PICKER", L"rtxdi");
-    if (!HasWord(argc, argv, "reuse=1")) SetEnvironmentVariableW(L"RENODX_TW_DI_TEST", L"152");  // no last frame's, no neighbour's, no flicker filter
+    if (!HasWord(argc, argv, "reuse=1")) {
+      SetEnvironmentVariableW(L"RENODX_TW_DI_TEST", L"152");  // no last frame's, no neighbour's, no flicker filter
+    } else if (HasWord(argc, argv, "fault=alone")) {
+      SetEnvironmentVariableW(L"RENODX_TW_DI_TEST", L"16");  // no neighbour's
+    }
   }
   constexpr uint32_t ROOMLESS_TRACES = 400;  // more than the first answers take
   if (roomless) SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", (L"600,0," + std::to_wstring(ROOMLESS_TRACES)).c_str());
@@ -1123,6 +1131,45 @@ int main(int argc, char** argv) {
     Check(!cleaned || (megabytes << 20) <= uint64_t{63} * inputs[0] * inputs[1], "the denoiser's memory at most what the helper asks to be free for it");
     Check(result.apart == 0, "the light on the late surface is a G-buffer surface's of the same place, triangle, normal and colour");
     Check(!cleaned || close * 100 >= pixels * 99, "the late surface's cleaned light is the G-buffer surface's own at its place");
+    if (by_rtxdi && !tiles && !in_memory && !unified && !bed && !leaning && !behind) {
+      // How far a pixel of the last frame lies from the light around it (16 x 16 pixels of the G-buffer surface in all frames), of that light.
+      // By its luminance, which the picks are weighed by: the colour of the one torch a pixel shows is as noisy with every kind of pick.
+      constexpr UINT AROUND = 16;
+      const auto luminance = [](const Light& light) { return (0.2126 * light[0]) + (0.7152 * light[1]) + (0.0722 * light[2]); };
+      double squares = 0.0;
+      double whole = 0.0;
+      size_t compared = 0;
+      for (UINT top = 0; top + AROUND <= height; top += AROUND) {
+        for (UINT left = 0; left + AROUND <= width; left += AROUND) {
+          double around = 0.0;
+          size_t count = 0;
+          for (UINT at = 0; at < AROUND * AROUND; ++at) {
+            const size_t pixel = (size_t{top + (at / AROUND)} * TEXTURE_WIDTH) + left + (at % AROUND);
+            count += counted[pixel];
+            around += luminance(right.sum[pixel]) / COUNTED_FRAMES;
+          }
+          if (count != AROUND * AROUND) continue;
+          around /= AROUND * AROUND;
+          for (UINT at = 0; at < AROUND * AROUND; ++at) {
+            const double off = luminance(shown.last[(size_t{top + (at / AROUND)} * TEXTURE_WIDTH) + left + (at % AROUND)]) - around;
+            squares += off * off;
+          }
+          whole += around * AROUND * AROUND;
+          compared += count;
+        }
+      }
+      Check(compared * 2 >= pixels, "pixels enough for the noise");
+      const double noise = std::sqrt(squares / static_cast<double>(compared)) / (whole / static_cast<double>(compared));
+      if (reused) {
+        double alone = 0.0;
+        Check(static_cast<bool>(std::ifstream("torches_noise.txt") >> alone) && alone > 0.0, "the noise without the ground's picks, by the row picks=rtxdi alone before this one");
+        std::printf("  noise in a frame: %.4f of the light, %.4f without the ground's picks\n", noise, alone);
+        Check(noise <= 0.9 * alone, "the ground's picks beside the late surface take noise from its light");
+      } else {
+        std::printf("  noise in a frame: %.4f of the light\n", noise);
+        Check(static_cast<bool>(std::ofstream("torches_noise.txt") << noise), "the noise kept");
+      }
+    }
     std::printf("PASS\n");
     return 0;
   }
