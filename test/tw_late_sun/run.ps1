@@ -41,6 +41,8 @@ if ($Rows.Count -eq 0) {
 }
 $failed = @()
 $bytes = @{}  # inputs=start's and inputs=exchange's
+# The checks of tests.cpp that judge a planted fault, each told by at least one of them; a set-up's check that fails has shown nothing.
+$judges = "^FAIL: (traced \(alpha 1\) on every late pixel|the late surface's (soft shadow is|rays are) the ground's own|the shadow of the late surface's own place|the bed's sun comes through the late surface|the late light's memory goes 600 frames|the planted fault, told by the textures|a z 3 m off)"
 $record = Enter-CardTicket 'tw_late_sun' $NeedVramGb $NeedRamGb -NoLock:$NoLock
 try {
   foreach ($row in $Rows) {
@@ -48,8 +50,8 @@ try {
     # pair=1 waits for ReSTIR PT's pipelines, minutes on a cold driver.
     try { Invoke-OnCard $exe ($row -split ' ') -Minutes $(if ($row -like '*pair=1*') { 10 } else { 8 }) -NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
     if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
-    # A fault's run must fail by a bar of the program's own: not by the time limit, nor for a picture that shows nothing; a wrong z in turn by its own.
-    $told = @(@($lines) -match '^FAIL: ' -notmatch 'not black' -match $(if ($row -like 'case=turns*fault=depth*') { 'a z 3 m off' } else { '' }))
+    # A fault's run must fail by a bar of the program's own: not by the time limit, a set-up, nor for a picture that shows nothing; a wrong z in turn by its own.
+    $told = @(@($lines) -match $judges -match $(if ($row -like 'case=turns*fault=depth*') { 'a z 3 m off' } else { '' }))
     if ($(if ($row -like '*fault=*') { $LASTEXITCODE -eq 0 -or $told.Count -eq 0 } else { $LASTEXITCODE -ne 0 })) { $failed += $row }
     $log = Join-Path $folder 'renodx-tw-dlaa64.log'
     if (Test-Path -LiteralPath $log) {
