@@ -41,17 +41,17 @@ inline constexpr std::string_view PROTOCOL = "renodx-resident v1";
 
 // The snapshot's classes (gto_design §2 X1). Every RecordedFields() field is temporal (given back at a reset) but these
 // structural ones, which a reset must find unchanged (else a full reload). FRAME_FIELDS hold played frames (uint32_t;
-// UINT32_MAX: none): a seed's offset moves them.
-inline constexpr std::array<std::string_view, 12> STRUCTURAL_FIELDS = {
-    "builds", "set_generation", "units_record", "units_masked", "clusters", "dxr12", "cluster_room", "built_limit", "cluster_limit", "template_bytes",
-    "dynamic_uvs", "set_drops"};
+// UINT32_MAX: none): a seed's offset moves them. units_record and units_masked are temporal: each trace with units writes
+// its slot's own before it reads them, so they differ after any frames that are no whole round of the slots.
+inline constexpr std::array<std::string_view, 10> STRUCTURAL_FIELDS = {
+    "builds", "set_generation", "clusters", "dxr12", "cluster_room", "built_limit", "cluster_limit", "template_bytes", "dynamic_uvs", "set_drops"};
 inline constexpr std::array<std::string_view, 18> FRAME_FIELDS = {
     "ambient_frame", "lights_frame",  "water_frame", "path_ambient_frame", "kept_copy_frame", "reuse_frame",    "sky_frame",
     "ratio_frame",   "reflect_frame", "sharc_frame", "paths_frame",        "copied_frame",    "paths_copied_frame", "light_frame",
     "cache_frame",   "specular_frame", "sun_traced_frame", "history_used"};
 // A ResourceRows() row is temporal by its own tags or by a temporal index field (the index rule), else structural: then
 // it must be listed here.
-inline constexpr std::array<std::string_view, 5> STRUCTURAL_RESOURCES = {"records", "uvs", "normals", "build_rows", "set_pool"};
+inline constexpr std::array<std::string_view, 4> STRUCTURAL_RESOURCES = {"uvs", "normals", "build_rows", "set_pool"};
 
 constexpr bool Listed(const auto& list, std::string_view name) { return std::ranges::find(list, name) != list.end(); }
 
