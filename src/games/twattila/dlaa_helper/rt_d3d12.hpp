@@ -11069,7 +11069,7 @@ class RtScene12 {
             if (const SortedTwin* twin = (pass.kernel == initial ? sorted_twin(pipeline.rays.Get()) : nullptr); twin != nullptr) {
               dispatch_rays(twin->state.Get(), sorted_table_.Get(), twin->index, width, height);
             } else if (pipeline.rays) {
-              // [OURS] A group's pixels past the picture's edge too (NVIDIA's own size is the picture's, RayTracingPass.cpp:152-155): they leave
+              // [OURS OP-592: whole groups] The pixels past the picture's edge too (NVIDIA's size is the picture's, RayTracingPass.cpp:152-155): they leave
               // empty reservoirs there as the compute form did (rt_pt_temporal.hlsl), so the group tests behind them see the same groups.
               dispatch_rays(pipeline.rays.Get(), pt_kernels.records.Get(), kernel, groups[0] * pass.group, groups[1] * pass.group);
             } else {

@@ -7,7 +7,7 @@
 // and rt_pt_spatial.hlsl). RTXDI-Library 3.2's boiling filter on what the temporal pass left; with PT_FIREFLIES its firefly test on what the
 // spatial pass left (NVIDIA RTX SDKs License; build\downloads). This software contains source code provided by NVIDIA Corporation.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/TemporalResampling.hlsl:95-102, SpatialResampling.hlsl:74.
-// [OURS: a pass of their own. NVIDIA's ray generation form goes without both tests, "because it requires shared memory" (TemporalResampling.hlsl:20-24);
+// [OURS OP-591: a pass of their own. NVIDIA's ray generation form goes without both tests, "because it requires shared memory" (TemporalResampling.hlsl:20-24);
 // here neither is lost. What they weigh is stored as whole floats (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:267, :279), so the
 // outcome is the compute form's to the bit.]
 #include "./rt_rtxdi_pt_bridge.hlsli"
