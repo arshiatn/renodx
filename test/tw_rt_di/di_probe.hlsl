@@ -33,7 +33,7 @@ RWStructuredBuffer<float4> probe_out : register(u1, space9);
 
 #if defined(PROBE_GRADIENT)
 // What rt_di_gradient.hlsl estimates from its picks: every torch of the last list and of this one at the block's own surface, this trace's
-// with a ray, the last's without (nothing stood before a torch then).
+// with a ray; the last's with one in the last trace's scene, or without where that is not kept (nothing stood before a torch then).
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (any(id.xy >= confidence_grid)) return;
@@ -48,8 +48,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   float2 brightness;
   [loop]
   for (uint last_torch = 0u; last_torch < listed_lights_last; ++last_torch) {
-    DiPairLight(surface.texel, surface.position, last_torch, true, DiLightOf(last_torch, true).place.xyz, 1.f, last_eye, matte, shine, brightness);
-    before += brightness;
+    const float3 last_place = DiLightOf(last_torch, true).place.xyz;
+    DiPairLight(surface.texel, surface.position, last_torch, true, last_place, 1.f, last_eye, matte, shine, brightness);
+    if ((di_flags & DI_LAST_SCENE) == 0u || DiVisible(surface.origin, last_place, true)) before += brightness;
   }
   [loop]
   for (uint torch = 0u; torch < listed_lights; ++torch) {
