@@ -3383,7 +3383,7 @@ int main(int argc, char** argv) {
     Weights last;
     Weights this_trace;
     CHECK(brighter(shipped[1], &last));
-    CHECK(brighter(with_mutant(shipped[1], BRIDGE, "DiLightOf(light_sample.light, light_sample.last)", "DiLightOf(light_sample.last ? OtherListed(light_sample.light, false) : light_sample.light, false)"), &this_trace));
+    CHECK(brighter(with_mutant(shipped[1], BRIDGE, "surface.position, DiLightOf(light_sample.light, light_sample.last)", "surface.position, DiLightOf(light_sample.last ? OtherListed(light_sample.light, false) : light_sample.light, false)"), &this_trace));
     const double error = 4.0 * std::sqrt(OWN_SHARE * (1.0 - OWN_SHARE) / PIXELS);
     const bool part19 = misread == 0 && misread_mutant > 0 && last.wrong == 0 && std::abs(last.second - OWN_SHARE) <= error && std::abs(last.mean - 1.0) <= 2e-4 + error
                         && this_trace.wrong > 0;
