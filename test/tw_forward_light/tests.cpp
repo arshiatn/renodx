@@ -339,7 +339,8 @@ std::vector<uint8_t> DarkBuild(const std::vector<uint8_t>& code, uint32_t hash) 
 void Bind(ID3D11ShaderReflection* reflection, float sun = 1.f, bool fog = true, bool cube = true, bool environment = true) {
   D3D11_SHADER_DESC desc = {};
   reflection->GetDesc(&desc);
-  static std::map<std::tuple<UINT, UINT, float, bool, bool, bool, bool>, ComPtr<ID3D11Buffer>> buffers;
+  const bool leaf = desc.OutputParameters == 0;
+  static std::map<std::tuple<UINT, UINT, float, bool, bool, bool, bool, bool>, ComPtr<ID3D11Buffer>> buffers;
   static ComPtr<ID3D11SamplerState> smooth;
   static ComPtr<ID3D11SamplerState> compared;
   if (!smooth) {
@@ -358,7 +359,7 @@ void Bind(ID3D11ShaderReflection* reflection, float sun = 1.f, bool fog = true, 
       const UINT rows = (size.Size + 15) / 16;
       const bool light = std::string_view(bound.Name) == "lighting_VS_PS";
       const bool no_fog = std::string_view(bound.Name) == "fog_VS_PS" && !fog;
-      auto& buffer = buffers[{bound.BindPoint, rows, (light ? sun : -1.f), light, no_fog, light && !cube, light && !environment}];
+      auto& buffer = buffers[{bound.BindPoint, rows, (light ? sun : -1.f), light, no_fog, light && !cube, light && !environment, leaf}];
       if (!buffer) {
         std::vector<float> values(size_t{rows} * 4);
         for (size_t value = 0; value < values.size(); ++value) values[value] = 0.05f + (0.9f * Random(static_cast<uint32_t>(value) + (bound.BindPoint * 4096u) + 31u));
@@ -371,6 +372,8 @@ void Bind(ID3D11ShaderReflection* reflection, float sun = 1.f, bool fog = true, 
           if (rows > 3) {
             for (size_t axis = 12; axis < 15; ++axis) values[axis] = -values[axis];
           }
+          // The picture's size (cb0[27]): 8 of a leaf's list entries a pixel; under one in all, half of the leaves leave out their light.
+          if (leaf && rows > 27) values[108] = values[109] = static_cast<float>(SIDE);
         }
         if (light) {
           // The way of the sun's light, against the made-up normals, whose parts are above 0.
@@ -779,16 +782,18 @@ Ground PlaneGround(const Plane& plane, const auto& shaded) {
 
 int Borrowed(const char* programs, const Target& target) {
   UINT failed = 0;
-  // (a) A coat on a shadow's edge: its light is the ground's, pixel by pixel.
-  const double steep = 78. * std::numbers::pi / 180.;
-  const Plane floor = {.normal = {0., std::sin(steep), -std::cos(steep)}, .along = -20. * std::cos(steep)};
+  // (a) A coat on a shadow's edge: its light is the ground's, pixel by pixel. The plane fills the picture: its horizon lies above the first row
+  // (78 degrees had it at row 40, and behind it there is no ground to borrow from).
+  const double steep = 57. * std::numbers::pi / 180.;
+  const Plane floor = {.normal = {0., std::sin(steep), -std::cos(steep)}, .along = -2. * std::cos(steep)};
   const auto edge = [](size_t x, size_t y) { return x > 40 + (y / 3); };
   BindGround(PlaneGround(floor, edge), 5, true);
   const auto coat = Alone(target, floor);
   UINT coat_off = 0;
   for (size_t pixel = 0; pixel < PIXELS; ++pixel) coat_off += (coat[pixel][3] != 1.f || coat[pixel][0] != (edge(pixel % SIDE, pixel / SIDE) ? 0.f : 1.f)) ? 1 : 0;
-  // (b) A plate of one normal with the wall 10 m behind it, both nearly edge-on: nothing fits.
-  const Plane wall = {.normal = floor.normal, .along = -30. * std::cos(steep)};
+  // (b) A plate of one normal with the wall 10 m behind it, nearly edge-on in the upper rows: nothing fits. The wall is six times as far away, so no
+  // place of it at a fifth of the plate's distance is so far aside that it lies in the plate's plane by RTX Remix's rule (30 m and 20 m had some).
+  const Plane wall = {.normal = floor.normal, .along = -12. * std::cos(steep)};
   BindGround(PlaneGround(wall, edge), 5, true);
   const auto plate = Alone(target, floor);
   const auto plate_lit = std::ranges::count_if(plate, [](const Float4& pixel) { return pixel[3] != 0.f; });
@@ -895,7 +900,7 @@ int Borrowed(const char* programs, const Target& target) {
     BindGround(same, 0, false);
     const auto not_asked = draw(borrowing.Get());
     Ground turned = same;
-    for (auto& way : turned.normal) way = {-way[0], -way[1], -way[2], 0.f};
+    for (auto& way : turned.normal) way = (way[3] == -7.f ? Float4{} : Float4{-way[0], -way[1], -way[2], 0.f});  // -7: a pixel the program throws away
     BindGround(turned, 0, true);
     const auto none_fits = draw(borrowing.Get());
     Bind(reflection.Get(), 0.f, false, false, false);
@@ -958,7 +963,13 @@ int Borrowed(const char* programs, const Target& target) {
     Bind(reflection.Get(), 0.f, false, false, false);
     const auto chosen = draw(borrowing.Get());
 
-    const bool kept = std::memcmp(whole.data(), not_asked.data(), PIXELS * sizeof(Float4)) == 0 && std::memcmp(whole.data(), none_fits.data(), PIXELS * sizeof(Float4)) == 0;
+    const auto changed = [&whole](const std::vector<Float4>& picture) {
+      size_t pixels = 0;
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) pixels += (std::memcmp(&whole[pixel], &picture[pixel], sizeof(Float4)) != 0 ? 1 : 0);
+      return pixels;
+    };
+    const size_t changed_not_asked = changed(not_asked);
+    const size_t changed_none_fits = changed(none_fits);
     std::map<std::string, double> apart;
     const auto note = [&apart](const char* name, double off, double most) { apart[name] = std::max(apart[name], std::isfinite(off) ? off / most : 1e9); };
     UINT pixels = 0;
@@ -1001,7 +1012,8 @@ int Borrowed(const char* programs, const Target& target) {
       if (off > 1.) line += std::format(" {} {:.2f} x its bar;", name, off);
     }
     least_judged = std::min(least_judged, judged * PIXELS / std::max(pixels, 1u));
-    if (!kept) line += " the game's own picture is not kept where nothing is borrowed;";
+    if (changed_not_asked != 0) line += std::format(" {} pixels are not the game's own though no light may be borrowed;", changed_not_asked);
+    if (changed_none_fits != 0) line += std::format(" {} pixels are not the game's own though nothing fits;", changed_none_fits);
     if (other_choice != 0) line += std::format(" {} pixels borrow from another pixel than RTX Remix's search;", other_choice);
     if (pixels < 200) line += std::format(" {} pixels drawn;", pixels);
     if (brightest < 0.05) line += std::format(" the cube brings {:.3f} at most;", brightest);
