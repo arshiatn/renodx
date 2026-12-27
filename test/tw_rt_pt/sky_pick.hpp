@@ -10,7 +10,10 @@
 //     the same rays, so their difference has the pick's noise alone. Planted faults: the pick's share 1; its shadow ray 1 m long.
 // K2 (part sky_kept), all reuse on at Medium, the first surface's sky in the paths, at the foot of a wall: there the second surface lies too
 //     near to be joined, so the sky itself is the kept point, asked again for every pixel that takes it. Against the initial pass alone by
-//     rays. Planted fault: that sky without its share, which the initial pass alone must not see.
+//     rays. NVIDIA's footprint rule keeps a second surface from being joined within a few pixels of the edge alone (there the fault was
+//     +4 %, over the whole foot +0.06 % +- 0.13), so the fault is asked with a rule that reaches ten times as far, and the right code with it;
+//     under the bright map as in K1, for under the game's even sky the ray's share is near 1 there and the whole fault +1.25 % +- 0.13 (told).
+//     Planted fault: that sky without its share, which the initial pass alone must not see.
 // K3 (part sky_same), identity: a path that ends at a picked sky, and one whose own ray left to it past its second surface, moved onto the
 //     surface it came from. Planted faults: the pick's point forgotten; K2's.
 // K4 (part sky_same): without a map the picture is the one without the pick, and another tree's where one is told.
@@ -70,6 +73,14 @@ class SkyPickTest {
     std::vector<TextChange> changes;
   };
   static Fault SkyWhole() { return {"a kept leaving sky without its share", {{BRIDGE, "radiance = RAB_IsSurfaceValid(surface) ? PtSkyToward(surface, direction) : PtLeavingSky(surface, direction, lobe);", "radiance = PtSkyToward(surface, direction);"}}}; }
+
+  // The least footprint of a joined surface a hundred times NVIDIA's (minConnectionFootprint 0.02): about ten times the distance. Any rule is
+  // unbiased, a path it refuses is moved by its random numbers.
+  // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/PathReconnectibility.hlsli:44-56 RTXDI_CalculateFootprintParameters.
+  static TextChange JoinedFromFarther() {
+    return {"PathReconnectibility.hlsli", "footprintThreshold = primaryRayFootprint * localMinConnectionFootprint * localMinConnectionFootprint;",
+            "footprintThreshold = 100.f * primaryRayFootprint * localMinConnectionFootprint * localMinConnectionFootprint;"};
+  }
 
   static double Brightness(const Row4& light) { return (0.2126 * light[0]) + (0.7152 * light[1]) + (0.0722 * light[2]); }
 
@@ -206,9 +217,12 @@ class SkyPickTest {
       bool reused = true;
       bool wrong = false;  // has to miss the bar at the foot of the wall
     };
+    Fault farther = SkyWhole();
+    farther.changes.push_back(JoinedFromFarther());
     const std::vector<Build> builds = {{.name = "the pick, reused"},
                                        {.name = "rays alone, reused", .defines = {BY_RAYS}},
-                                       {.name = "a kept leaving sky without its share, reused", .fault = SkyWhole(), .wrong = true},
+                                       {.name = "the pick, reused, joined from ten times as far", .fault = {.changes = {JoinedFromFarther()}}},
+                                       {.name = "a kept leaving sky without its share, reused, joined from ten times as far", .fault = farther, .wrong = true},
                                        {.name = "the same without reuse", .fault = SkyWhole(), .reused = false}};
     for (const Build& build : builds) {
       std::array<std::vector<double>, 2> apart;
@@ -240,7 +254,7 @@ class SkyPickTest {
         const std::string text = std::format("{}{}, {}, {}: against new paths by rays alone {:+.3f} % +- {:.3f} ({} pixels, {} starts)", build.wrong ? "seen: " : "", test, build.name, REGIONS[region], 100. * off[region].value, 100. * off[region].error, pixels[region].size(), apart[region].size());
         if (!build.wrong) {
           Check(known[region] > 0. && std::abs(off[region].value) <= BAR && 3. * off[region].error <= BAR, text);
-        } else if (region == 0) {
+        } else if (region == 0 && bright) {
           Check(off[region].value - (3. * off[region].error) > 3. * BAR, text);
         } else {
           std::printf("     %s\n", text.c_str());
@@ -346,11 +360,12 @@ class SkyPickTest {
     }
   }
 
-  // Open ground of base colour 1 / 255, which counts as 0.04 (PtBaseColour): Fast's 0.1 is above its path's throughput.
+  // Open ground of base colour 1 / 255, which counts as 0.04 (PtBaseColour): Fast's 0.1 is above its path's throughput. Without
+  // PICTURE_EVEN_HITS, which gives the picture's 796 edge pixels a bright colour: no ray meets anything here that would ask them.
   void DarkGround() const {
     const PictureCamera camera = PictureCameraAt({0., 3., 0.}, 0.3, -0.7);
     Picture picture = Under(&bright_);
-    picture.more_defines = {"PICTURE_FLAT", "PICTURE_EVEN_HITS", "PICTURE_ONE_COLOUR", "PICTURE_DARK_GROUND"};
+    picture.more_defines = {"PICTURE_FLAT", "PICTURE_ONE_COLOUR", "PICTURE_DARK_GROUND"};
     if (!picture.CreateUnderSky(SkyScene::OPEN)) return Check(false, "K5: the scene");
     // The shown light and own_sky of a frame, the picture's sums; below 0: a pass failed.
     const auto light_of = [&](bool sky_first, std::optional<float> cut) {
