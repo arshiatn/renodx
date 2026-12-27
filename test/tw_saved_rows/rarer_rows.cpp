@@ -5,7 +5,7 @@
 // FAULT_LATE_DEFAULT (the row's default raised after the page took its defaults, as Troy, Pharaoh and Warhammer did: the buttons write 0).
 // Smooth Battle Behind HUD (64-bit, R-2402): off for a new player, a saved On is kept, HUD Recomposition off takes it along; the page's Reset leaves it as
 // the player set it, as every row of Anti-Aliasing and Upscaling (graphics_page.hpp ATTILA_TEXTS reset_tooltip, page_defaults). Its second row,
-// See-Through Panels: NVIDIA for a new player, a saved HDR-Matched stays, it can be set only while the first is on, Reset leaves it too.
+// See-Through Panels: HDR-Matched for a new player, a saved Game's Value stays, it can be set only while the first is on, Reset leaves it too.
 // The exit code is the failures' count.
 #define ImTextureID ImU64
 
@@ -194,19 +194,19 @@ int main() {
   };
   write_ini(nullptr, nullptr);
   Start(true);
-  check(anti_aliasing->hud_layer_opacity == 0.f && !feature::AaSettings(*anti_aliasing).hud_layer_shown && !can_be_set(PANELS),
-        "64-bit, See-Through Panels: NVIDIA for a new player, not to be set while Smooth Battle Behind HUD is off");
+  check(anti_aliasing->hud_layer_opacity == 1.f && feature::AaSettings(*anti_aliasing).hud_layer_shown && !can_be_set(PANELS),
+        "64-bit, See-Through Panels: HDR-Matched for a new player, not to be set while Smooth Battle Behind HUD is off");
   settings::UpdateSetting(HUD_LAYER, 1.f);
-  settings::UpdateSetting(PANELS, 1.f);
-  settings::SaveSettings(presets[0]);
-  Start(true);
-  check(anti_aliasing->hud_layer_opacity == 1.f && feature::AaSettings(*anti_aliasing).hud_layer_shown && can_be_set(PANELS), "64-bit, See-Through Panels: a saved HDR-Matched stays");
-  press("Reset");
-  check(anti_aliasing->hud_layer_opacity == 1.f, "64-bit, See-Through Panels: Reset leaves it as the player set it");
   settings::UpdateSetting(PANELS, 0.f);
   settings::SaveSettings(presets[0]);
   Start(true);
-  check(anti_aliasing->hud_layer_opacity == 0.f && anti_aliasing->hud_layer == 1.f, "64-bit, See-Through Panels: back at NVIDIA stays too");
+  check(anti_aliasing->hud_layer_opacity == 0.f && !feature::AaSettings(*anti_aliasing).hud_layer_shown && can_be_set(PANELS), "64-bit, See-Through Panels: a saved Game's Value stays");
+  press("Reset");
+  check(anti_aliasing->hud_layer_opacity == 0.f, "64-bit, See-Through Panels: Reset leaves it as the player set it");
+  settings::UpdateSetting(PANELS, 1.f);
+  settings::SaveSettings(presets[0]);
+  Start(true);
+  check(anti_aliasing->hud_layer_opacity == 1.f && anti_aliasing->hud_layer == 1.f, "64-bit, See-Through Panels: back at HDR-Matched stays too");
 
   write_ini(nullptr, nullptr);
   Start(false);

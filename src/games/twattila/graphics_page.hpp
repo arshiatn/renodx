@@ -1188,14 +1188,14 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "FrameGenerationHudLayerOpacity",
           .binding = &b.aa->hud_layer_opacity,
           .value_type = SettingValueType::INTEGER,
-          .default_value = 0.f,
+          .default_value = 1.f,
           .label = "See-Through Panels",
           .section = section,
           .tooltip = "For Smooth Battle Behind HUD: how see-through a panel counts.\n"
-                     "NVIDIA: the game's own value, the one NVIDIA's Unreal plugin passes on. In HDR, most panels without text get worse.\n"
+                     "Game's Value: as the game blends the panel. In HDR, most panels without text get worse.\n"
                      "HDR-Matched: worked out for the HDR picture, as NVIDIA's guide asks. Cleaner; plain strong blue or red panels can get a "
                      "little worse in some scenes.",
-          .labels = {"NVIDIA", "HDR-Matched"},
+          .labels = {"Game's Value", "HDR-Matched"},
           .is_enabled = [b] { return b.aa->hud_recomposition != 0.f && b.aa->hud_layer != 0.f; },
           .is_visible = more(&more_aa, dlss_generation),
       });
