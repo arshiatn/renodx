@@ -363,7 +363,9 @@ $mutants = @(
   @{ N = 140; Gate = 7; File = 'graphics_page.hpp'; What = 'its rows kept after a refusal'; Anchor = '(tw_unified_mutant == 140 ? '
      Edit = '(tw_unified_mutant == 140 ? ' },
   @{ N = 141; Gate = 7; File = 'graphics_page.hpp'; What = 'Path Tracing Quality gone after a refusal'; Anchor = 'return unified_on() || bounce_asks(); }'
-     Edit = 'return unified_on() || (bounce_asks() && (tw_unified_mutant != 141 || rt_scene::internal::bounce_pt_full.load())); }' }
+     Edit = 'return unified_on() || (bounce_asks() && (tw_unified_mutant != 141 || rt_scene::internal::bounce_pt_full.load())); }' },
+  @{ N = 215; Gate = 14; File = 'addon.cpp'; What = 'the leaves'' hidden switch left, 1 percent'; Anchor = '{"RayTracedLeafLight"}, "LeafLightRevision");'
+     Edit = '{(tw_unified_mutant == 215 ? "None" : "RayTracedLeafLight")}, "LeafLightRevision");' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

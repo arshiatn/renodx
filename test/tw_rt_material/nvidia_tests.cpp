@@ -216,6 +216,14 @@ void CheckCutOut(Runner* runner) {
   Check(columns[1].largest > 1e-5, std::format("L5 control, the hit's level alone: {:.2f} off", columns[1].largest));
 }
 
+void CheckPartHole(Runner* runner) {
+  const auto numbers = runner->Run("PartHole", 7, 1, 1);
+  Check(*std::max_element(numbers.begin(), numbers.begin() + 4) <= 1e-5f,
+        std::format("L7 a BC1 map hit where its level is part hole, 4 kinds: {:.1e} off the texel's colour over its alpha", *std::max_element(numbers.begin(), numbers.begin() + 4)));
+  Check(*std::max_element(numbers.begin() + 4, numbers.end()) <= 1e-5f,
+        std::format("L8 the same of a map that is not BC1, a burning cloth, a burnt map: {:.1e} off the finest level", *std::max_element(numbers.begin() + 4, numbers.end())));
+}
+
 void CheckGuards(Runner* runner) {
   const auto numbers = runner->Run("Guards", 13, 1, 1);
   constexpr float BAR = 0.25f + 1e-5f;
@@ -283,6 +291,7 @@ int main(int argc, char** argv) {
   CheckLevels(&runner);
   CheckScaledLevels(&runner);
   CheckCutOut(&runner);
+  CheckPartHole(&runner);
   CheckGuards(&runner);
   CheckShine(&runner);
   CheckNormals(&runner);

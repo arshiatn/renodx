@@ -267,6 +267,7 @@ class Picture {
   std::vector<TextChange> changes;    // and with these planted faults
   std::optional<tw_haze::Fog> haze;  // the game's battle fog on every part of the paths (its sky's share 0: a black cube is enough)
   float bare_sky = 0.f;               // of the fog's cube, which is the sky without its clouds; before Create*
+  std::vector<uint8_t> hits_room;  // hits_room.hlsli's constants, for passes built with it
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
   uint32_t path_bounces = 1;  // PathConstants'
 
@@ -386,6 +387,13 @@ class Picture {
       sheet_triangle_ = holed_triangle_ = ClusterTriangle();
       body_mask_ = 0x20;  // the still blades' (rt_scene.hlsli GRASS_STILL's own bit)
     }
+    return Fill();
+  }
+
+  // Open ground and a wall across it 10 m ahead, so high and wide that every mirror's ray from the ground before it meets it.
+  bool CreateWallAhead() {
+    Quad({-3000.f, 0.f, -3000.f}, {0.f, 0.f, 6000.f}, {6000.f, 0.f, 0.f});
+    Quad({-60.f, 0.f, 10.f}, {0.f, 40.f, 0.f}, {120.f, 0.f, 0.f});
     return Fill();
   }
 
@@ -560,7 +568,7 @@ class Picture {
     UINT group_y = 1;
     UINT group_z = 1;
     kernel->second.reflection->GetThreadGroupSize(&group_x, &group_y, &group_z);
-    return gpu_->Run(kernel->second, bound, {{"Settings", BytesOf(settings)}, {"Paths", path_bytes}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}},
+    return gpu_->Run(kernel->second, bound, {{"Settings", BytesOf(settings)}, {"Paths", path_bytes}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}, {"HitsRoom", hits_room}},
                      {(PICTURE_WIDTH + group_x - 1) / group_x, (PICTURE_HEIGHT + group_y - 1) / group_y, 1});
   }
 

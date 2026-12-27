@@ -13,7 +13,7 @@
 //   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11), leaves with holes and a box that comes nearer in scenes.hpp;
 //   a leaf as one material, a path's random numbers and its first segment in leaf.hpp (L-1 to L-3).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
-// uncovered | still | holes | nearing | sky | nrd | shine | dark | leaf | water | haze]: all, or that part (settings: G-2, the only one without the card). A program built with
+// uncovered | still | holes | nearing | sky | nrd | shine | hits | dark | leaf | water | haze]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141; one built with PICTURE_LARGE has settings
 // and `shine_large`: the shine's light (shine.hpp) at 1280 x 720, and takes the number of a set of seeds behind the part.
 // Whether the bridge's paths carry a whole scene's light is not tested here: the harness compares them with the helper's own
@@ -44,6 +44,7 @@
 #include "./picture.hpp"
 #include "./scenes.hpp"
 #include "./shine.hpp"
+#include "./hits.hpp"
 #include "./sky.hpp"
 #include "./spatial.hpp"
 #include "./temporal.hpp"
@@ -1057,7 +1058,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "lights", "level", "leaf", "water", "haze"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "dark", "hits", "lights", "level", "leaf", "water", "haze"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1093,6 +1094,7 @@ int main(int argc, char** argv) {
       }
       if (wanted("shine")) ShineTest(&gpu, argv[1], argv[3], 0).Run();
       if (wanted("dark")) SkyTest(&gpu, argv[1], argv[3]).RunDark();
+      if (wanted("hits")) HitsTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("lights")) LightsTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("level")) LightsTest(&gpu, argv[1], argv[3]).RunLevel((argc > 5) ? argv[5] : "");
       if (wanted("leaf")) LeafTest(&gpu, argv[1], argv[3]).Run();

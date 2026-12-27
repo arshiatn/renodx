@@ -1383,7 +1383,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "UI 4K Mod Compatibility", .section = section, .shown = game_maps, .only_some_games = true});
     page.Take({.match = "ScreenSpaceShadowsLength", .section = section, .shown = screen});
     page.Take({.match = "RayTracedShadowSoftness", .section = section, .shown = rays, .label = "Softness"});
-    page.Take({.match = "RayTracedLeafLight", .section = section, .shown = rays});
+    if (b.rays_hit_materials == nullptr) {
+      page.Take({.match = "RayTracedLeafLight", .section = section, .shown = rays});
+    }
     page.Take({.match = "RayTracedColouredShadows", .section = section, .shown = rays, .tooltip = b.texts->coloured_shadows_tooltip});
     page.Take({.match = "RayTracedSmokeShadows", .section = section, .shown = rays,
                .label = b.smoke_shadows_tested ? "Smoke Shadows" : "Smoke Shadows (Experimental)"});
@@ -1794,6 +1796,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .tooltip = "Rays see the game's own textures on buildings, trees and grass. Costs some fps. Path Tracing SER is off with it.",
           .is_visible = [] { return false; },  // until a picture uses them (its key works, for tests)
       });
+      page.Take({.match = "RayTracedLeafLight", .section = section, .shown = more_rays});
     }
     if (b.rays_start_past != nullptr) {
       page.Add(new Setting{

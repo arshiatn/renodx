@@ -18,6 +18,11 @@
 #include SHARC_ROOM  // tests only (test/tw_sharc_update): a room of known own light, colour and sky, by formula
 #endif
 
+// A hit answers by its material's slot (rt_material_slot.hlsli); the tests' room by its own colour, but where it brings materials too.
+#if defined(RT_HIT_MATERIALS) && (!defined(SHARC_ROOM) || defined(HIT_MATERIAL_ROOM))
+#define SLOT_UPDATE
+#endif
+
 // Hits after the start, the last one stored too [NV: RXi:954, :967]: 4 with a path a 4 x 4 block, 2 at a number of records a frame, as her
 // levels' light bounces are [NV: path_state.slangh:251-263, rtx_options.cpp:433, :491, :513]; at depth 3 4 there too (rt_d3d12.hpp).
 static const uint SHARC_BOUNCES = (sharc_grid >> 26u) & 7u;
@@ -124,11 +129,14 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
 #if defined(PATH_FIREFLY)
     path_place.cone = cone;
 #endif
+#if !defined(SLOT_UPDATE)
     const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
-#if defined(SHARC_ROOM)
+#endif
+#if defined(SHARC_ROOM) && !defined(SLOT_UPDATE)
     const float3 colour = RoomColour(position);
 #elif defined(RT_HIT_MATERIALS)
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
+    const MaterialSlot slot = SlotOf(material, records[record_index].z >> 16, -direction);
     const float3 colour = material.surface.base_colour;
 #else
     const float3 colour = HitColour(position, normal);
@@ -185,6 +193,9 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     if (vertex != 0u || whole) {
 #if defined(SHARC_ROOM)
       own = SharcInput(RoomLight(position));
+#elif defined(SLOT_UPDATE)
+      own = SharcInput(UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), slot, -direction,
+                                   uint4(seed, DIM_SHARC_LIGHTS + vertex * 2u)));
 #else
       own = SharcInput(UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), SHADING_NORMAL(normal),
                                    colour, transmittance, uint4(seed, DIM_SHARC_LIGHTS + vertex * 2u)));
@@ -200,9 +211,34 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
         if (WaveIsFirstLane()) InterlockedAdd(sharc_records[0], adding);
       }
       if (!SharcUpdateHit(sharc, state, hit, whole ? handed : 0.f, Random(uint4(seed, DIM_SHARC_HIT + vertex * 2u)))) break;
+#if !defined(SLOT_UPDATE) || defined(MUTANT_SLOT_UPDATE_EARLY)
       SharcSetThroughput(state, colour);
+#endif
     }
     if (vertex == SHARC_BOUNCES && (sharc_flags & SHARC_LAST_RAY) == 0u) break;
+#if defined(SLOT_UPDATE)
+    // The cells before the next hit get its light as this one's draw sends it on: the draw first, then its weight for the cache [NV: RTXPT
+    // IntroSample\SHaRCUpdate.hlsl:119-124, :170-172]. By the base colour every cell in front of a leaf would be wrong.
+    float3 next_direction;
+    float next_density;
+    float side_share;
+    bool mirrored;
+    const float3 kept = SlotDraw(slot, -direction, float3(Random(uint4(seed, DIM_SHARC_THROUGH + vertex * 2u)), Random(uint4(seed, DIM_SHARC_DIRECTION + vertex * 2u)),
+                                                          Random(uint4(seed, DIM_SHARC_DIRECTION + vertex * 2u + 1u))),
+                                 next_direction, next_density, side_share, mirrored);
+    if (!any(kept > 0.f)) break;
+#if !defined(MUTANT_SLOT_UPDATE_EARLY)
+    if (writes) {
+      SharcSetThroughput(state, kept);
+    }
+#endif
+    throughput *= kept;
+    const bool to_back = dot(next_direction, slot.normal) < 0.f;
+    leaving_normal = to_back ? -slot.normal : slot.normal;
+    origin = LeavingOrigin(position, SlotBehind(slot.kind, slot.normal, slot.face, next_direction) ? -normal : normal, surface_point.error_scale);
+    direction = next_direction;
+    cone = ScatteredCone(cone, next_density, 1.f, side_share);
+#else
     throughput *= colour;
     // [OURS until R-2386: a leaf or cloth passes a fixed share of the paths to its far side (SurfaceTransmittance), as the paths
     // that read the cache do. Remix asks the hit's material, which the ray scene's records do not hold.]
@@ -214,6 +250,7 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
 #if defined(PATH_FIREFLY) || defined(RT_HIT_MATERIALS)
     const float scatter_share = through ? transmittance : (1.f - transmittance);
     cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
+#endif
 #endif
   }
   return arriving;

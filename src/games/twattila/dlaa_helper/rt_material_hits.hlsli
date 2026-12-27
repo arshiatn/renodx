@@ -64,10 +64,10 @@ float4 GroundInputs::Constant(uint buffer, uint index) {
 // [NV: dxvk-remix a437ee8 rtx_terrain_baker.cpp:144-147, rtx_texture_manager.cpp:909-929].
 float4 GroundInputs::Sample(uint map, float3 place, float level) {
   const uint id = MaterialTexture(GroundMap(map), place.z);
-  uint descriptor;
-  float2 size;
-  uint mips;
-  float own_level;
+  uint descriptor = 0u;  // whole before the read, as in ReadHitPoint: dxc carried unset ones around the paths' loop, 550 numbers in ReSTIR PT's time pass
+  float2 size = 0.f;
+  uint mips = 0u;
+  float own_level = 0.f;
   bool held = false;
   if (IS_HIT_TEXTURE(id)) held = HeldHitTexture(id, descriptor, size, mips, own_level);
   if (!held) {
@@ -125,10 +125,10 @@ float4 HitInputs::BlendConstant(uint index) { return (blend != 0u) ? hit_blends[
 
 float4 HitInputs::Sample(uint map, float3 place, float unit_level) {
   const uint id = Texture(map, place.z);
-  uint descriptor;
-  float2 size;
-  uint mips;
-  float own_level;
+  uint descriptor = 0u;  // whole before the read, as in GroundInputs::Sample
+  float2 size = 0.f;
+  uint mips = 0u;
+  float own_level = 0.f;
   bool held = false;
   if (IS_HIT_TEXTURE(id)) held = HeldHitTexture(id, descriptor, size, mips, own_level);
   if (!held) return MaterialMissing(map, id != 0u, stand_in);
@@ -159,6 +159,7 @@ struct HitMaterial {
   bool there;  // false: a surface that has none (water, soldiers and animals, swaying plants, what the add-on could not send, ground without its join): HitColour's colour, the triangle's normal
   uint kind;   // MATERIAL_KIND_*
   float alpha;
+  float opacity;  // MaterialDecoded's where the kind is a leaf's (SlotOf)
   float fade;
   MaterialSurface surface;
   MaterialNormals normals;
@@ -249,6 +250,10 @@ void TakeHitColour(SurfacePoint surface_point, inout HitMaterial result) {
                   (query).CommittedPrimitiveIndex(), (query).CommittedTriangleBarycentrics(), (float3x3)(query).CommittedObjectToWorld3x4(), \
                   (surface_point), (ray), (cone).width)
 
+#if defined(HIT_MATERIAL_ROOM)
+#include HIT_MATERIAL_ROOM  // tests only: `bool RoomMaterial(float3 place, float3 face, out HitMaterial)`, a room's materials without the game's files
+#endif
+
 HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primitive, float2 barycentrics, float3x3 object_to_world, SurfacePoint surface_point,
                             float3 ray, float cone_width) {
   HitMaterial result = (HitMaterial)0;
@@ -256,6 +261,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   result.normals.shading = surface_point.face_normal;
   result.fade = 1.f;
   result.alpha = 1.f;
+  result.opacity = 1.f;
   const HitFrame frame = hit_frame[0];
 #if defined(SHARC_UPDATE)
   // The cache's training reads a level coarser [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:59].
@@ -264,6 +270,10 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   const float bias = frame.level_bias;
 #endif
   const float3 place = GlobalPlace(surface_point.position);
+#if defined(HIT_MATERIAL_ROOM)
+  HitMaterial room;
+  if (RoomMaterial(place, surface_point.face_normal, room)) return room;
+#endif
 
   // The ground, by its record's mark: it has no surface, its material is the game's own join of the sums drawn from above [NV: dxvk-remix
   // a437ee8 rtx_terrain_baker.cpp:276-560], the bed of the sea its own texture. Without the game's join in this frame, or with a map that
@@ -357,6 +367,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
 #endif
     [branch] if (kind != MATERIAL_KIND_ROCK) {
       result.alpha = decoded.alpha;
+      result.opacity = decoded.opacity;
       result.fade = decoded.fade;
       result.surface = MaterialSurfaceOf(form, decoded);
       result.normals = MaterialTurnNormals(surface_point.face_normal, PlacedNormal(words_kind, entry, hit.normal), decoded.normal, ray);
@@ -405,6 +416,49 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   hit_decoded.fade = 1.f;
 #endif
   return result;
+}
+
+#include "./rt_material_slot.hlsli"
+
+// The unified path tracer's hits: the shading normal bent until a mirror's ray stays above the triangle, once, before anything takes it, or
+// metal with a normal map would be black where it is seen flat [NV: RTXDI FullSample PathTracer\RAB_PathTracer.hlsli:238, :255, at every hit].
+void BendHitNormal(inout HitMaterial material, float3 view) {
+#if !defined(MUTANT_SLOT_NOT_BENT)
+  if (slot_unified && material.there) material.normals.shading = LobeNormal(material.normals.shading, material.normals.face, view);
+#endif
+}
+
+// What the hit answers light with; `view`: toward where the ray came from. A thin record is a sheet, whatever its kind: flags are among the
+// rigid ones, and the shadow rays let light through by that bit (SurfaceTransmittance). Attila's branches and trunks are solid: nothing
+// cuts them out (rt_core.hpp), and as leaves they would glow. A hit without a material keeps the light it had: its colour plain, its record's
+// share through it.
+MaterialSlot SlotOf(HitMaterial material, uint record_flags, float3 view) {
+  uint kind = SLOT_SOLID;
+  float through = 0.f;
+  if (!material.there) {
+    through = SurfaceTransmittance(record_flags);
+#if defined(MUTANT_SLOT_SHEET_BY_KIND)
+  } else if (material.kind == MATERIAL_KIND_CLOTH || material.kind == MATERIAL_KIND_SAIL) {  // tests only
+#else
+  } else if ((record_flags & RECORD_THIN) != 0u) {
+#endif
+    through = THIN_TRANSMITTANCE;
+  } else if (material.kind == MATERIAL_KIND_LEAF || material.kind == MATERIAL_KIND_GRASS || material.kind == MATERIAL_KIND_BILLBOARD
+             || material.kind == MATERIAL_KIND_CAMPAIGN_PLANT || material.kind == MATERIAL_KIND_CAMPAIGN_TREE
+#if defined(MUTANT_SLOT_BRANCH_LEAF)
+             || material.kind == MATERIAL_KIND_BRANCH  // tests only
+#endif
+  ) {
+    kind = SLOT_LEAF;
+  }
+  if (through > 0.f) kind = SLOT_SHEET;
+#if defined(MUTANT_SLOT_BASE_WHOLE)
+  const bool matte_alone = false;  // tests only: the base colour whole beside the shine
+#else
+  const bool matte_alone = slot_unified && material.there;  // the metal's part is the shine's
+#endif
+  return MakeSlot(kind, !material.there, matte_alone ? material.surface.diffuse : material.surface.base_colour, material.surface.f0, material.surface.roughness,
+                  material.opacity, through, hit_frame[0].leaf_light, material.normals, view);
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HITS_HLSLI_

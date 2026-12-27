@@ -28,6 +28,9 @@ float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed);
 #define SEEN_TORCH_LIGHT(surface, normal, light_seed) RefSeenTorchLight(surface, normal, light_seed)
 #endif
 
+#if defined(RT_HIT_MATERIALS)
+#define SLOT_FORM_ASKED  // the hits' materials in either form (rt_material_slot.hlsli slot_unified): REF_UNIFIED_HITS says which
+#endif
 #include "./rt_path.hlsli"
 
 // A dispatch's constants (b1): the entry's word (REF_ACCUMULATE: the output; REF_CENSUS: the output; REF_DIGEST: its lane;
@@ -225,6 +228,9 @@ static const float REF_RAY_TRAVEL = 1.0e15f;
 // The word's bit 20 (RENODX_TW_REF_DRAWN_NORMAL, R-2609): the light the drawn pixel asks for, around its own (G-buffer) normal
 // from the exact start, not around the traced triangle's.
 static const uint REF_DRAWN_NORMAL = 1u << 20;
+// The word's bit 21 (RENODX_TW_REF_UNIFIED_HITS, else the frame's own paths): a hit's material as the unified path tracer takes it, with
+// its shine, in place of the plain form of the hybrid's paths and the light cache.
+static const uint REF_UNIFIED_HITS = 1u << 21;
 
 // A slice's break (REF_BREAK_*; 0: none).
 uint RefBreak() {
@@ -255,6 +261,8 @@ float RefFarRange() {
 }
 
 static const float REF_PI = 3.14159265f;
+// The unified path tracer's bounces past its last for mirrors (rt_pt_host.hpp PtFrame::mirror_bounces, what the helper sends).
+static const uint REF_MIRROR_BOUNCES = 4u;
 static const uint REF_MAX_VERTICES = 32u;  // a path's vertex cap (its paths cut there are counted)
 static const uint REF_ROULETTE_FROM = 3u;  // Russian roulette after this many vertices
 static const uint REF_MAX_CANDIDATES = 4096u;  // a visibility loop's candidates at most (past it counted, and blocked)
@@ -783,7 +791,8 @@ float RefSunVisibility(float3 surface, float3 normal, float3 direction, bool pat
 // toward one point of the light's disk instead (RefConcentricDisk: uniform by area; `u` turned by the light's index along
 // the R2 sequence so two lights' points are not the same draw; ours: each light's marginal stays uniform). Off the disk
 // the ray is cf893e33a's centre ray, the same expressions (u0a1b_, ku0a_ SHOULD: no-disk runs bit-exact as before).
-bool RefLightReaches(uint index, float3 origin, float3 direction, float light_distance, bool on_disk, float2 u, inout uint overflow) {
+// That point: `direction` and `light_distance`, the centre's, become its own.
+void RefDiskPoint(bool on_disk, uint index, float2 u, inout float3 direction, inout float light_distance) {
   if (on_disk && (ref_word & REF_LIGHT_DISK) != 0u && light_size > 0.f) {
     float3 tangent;
     float3 bitangent;
@@ -794,6 +803,9 @@ bool RefLightReaches(uint index, float3 origin, float3 direction, float light_di
     light_distance = length(toward);
     direction = toward / light_distance;
   }
+}
+bool RefLightReaches(uint index, float3 origin, float3 direction, float light_distance, bool on_disk, float2 u, inout uint overflow) {
+  RefDiskPoint(on_disk, index, u, direction, light_distance);
   const float range = VisibilityReach(light_distance, REUSE_RAY_OFFSET);
   const uint instances = RefInstances(NO_GRASS_SMOKE);
   const bool blocked = RefBlocked(origin, direction, range, instances, overflow);
@@ -915,6 +927,57 @@ float3 RefSurfaceLight(float3 front, float3 behind, float3 face, float3 normal, 
   return arriving;
 }
 
+#if defined(RT_HIT_MATERIALS)
+// RefLights' at a hit with its material: once for both sides, each light with the slot's answer to its own direction inside the sum
+// (rt_slot_light.hlsli SlotTorch: a torch of the Game's Look by its centre's), its ray from the side it leaves by.
+float3 RefLights(float3 front, float3 behind, MaterialSlot slot, float3 view, bool whole, float2 u, inout uint overflow) {
+  float3 total = 0.f;
+  const uint count = whole ? REF_WHOLE_COUNT : min(light_count, 32u);
+  [loop]
+  for (uint index = 0u; index < ((RefBreak() == REF_BREAK_ONELIGHT) ? min(count, 1u) : count); ++index) {
+    float3 direction;
+    float light_distance;
+    float3 light_point = 0.f;
+    const bool real = RefRealPoint(whole, index, front, u, light_point);
+    const float3 toward = normalize(light_point - front);
+    float3 arriving;
+    if (real) {
+      arriving = RefArriving(whole, index, front, toward, light_point, direction, light_distance);
+    } else {
+      arriving = RefArriving(whole, index, front, toward, direction, light_distance);
+    }
+    arriving *= SlotValue(slot, view, toward) * TorchFogLeft(real, front + direction * light_distance, front);
+    if (all(arriving <= 0.f)) continue;
+    RefDiskPoint(!real, index, u, direction, light_distance);
+    if (RefLightReaches(index, SlotStart(slot, direction, front, behind), direction, light_distance, false, u, overflow)) total += arriving;
+  }
+  return total;
+}
+
+// What of a sky's answer a drawn next ray brings where it meets nothing (the bridge's own miss): the sky by the lobes of the surface it left,
+// a mirror's draw the shine's sky whole. `dome`: the sky a matte surface takes.
+float3 RefSlotSky(MaterialSlot slot, float3 view, float3 start, float3 direction, bool mirrored, float3 dome) {
+  if (!slot_unified || slot.matte >= 1.f) return dome;
+  if (mirrored) return PT_SHINE_SKY(start, direction, false);
+  const float3 value = SlotValue(slot, view, direction);
+  return select(value > 0.f, SlotSky(slot, view, start, direction, dome) / value, 0.f);
+}
+
+// A hit's next ray: SlotDraw by this vertex's own numbers, its start, the normal of the side it leaves by and the cone. 0: the path ends.
+float3 RefSlotDraw(MaterialSlot slot, float3 view, SurfacePoint hit, uint2 texel, uint sample_index, uint dimension, inout PathCone cone, out float3 origin,
+                   out float3 direction, out float3 leaving_normal, out bool mirrored) {
+  float density;
+  float side_share;
+  const float pick = RefRandom(texel, sample_index, dimension + 5u);
+  const float3 kept = SlotDraw(slot, view, float3(pick, RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)), direction,
+                               density, side_share, mirrored);
+  leaving_normal = (dot(direction, slot.normal) < 0.f) ? -slot.normal : slot.normal;
+  origin = LeavingOrigin(hit.position, SlotBehind(slot.kind, slot.normal, slot.face, direction) ? -hit.face_normal : hit.face_normal, hit.error_scale);
+  cone = ScatteredCone(cone, mirrored ? 1e30f : density, (slot_unified && pick >= slot.matte) ? slot.roughness : 1.f, side_share);
+  return kept;
+}
+#endif
+
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)
 // RefSeenTorchLight's capped rays (RefBlocked's `overflow`), handed to RefRouteIncoming's after its HitLight: the call has
 // SeenDiffuseLight's arguments, which hold no overflow.
@@ -1000,6 +1063,20 @@ float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 alb
   return albedo * emitted;
 }
 
+#if defined(RT_HIT_MATERIALS)
+// The same at a hit with its material: the slot stands inside each light's product, for either side at once.
+float3 RefEmitted(SurfacePoint hit, MaterialSlot slot, float3 view, bool furnace, float2 u, inout uint overflow) {
+  if (furnace) return slot.base * ref_parameters[0].y;
+  const float3 front = LeavingOrigin(hit.position, hit.face_normal, hit.error_scale);
+  const float3 behind = LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale);
+  const float3 toward_sun = RefSunPoint(u);
+  float3 emitted = RefSunLight() * SlotValue(slot, view, toward_sun);
+  if (any(emitted > 0.f)) emitted *= RefSunVisibility(SlotStart(slot, toward_sun, front, behind), toward_sun, toward_sun, true, overflow);
+  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(front, behind, slot, view, true, u, overflow);
+  return emitted;
+}
+#endif
+
 // The light arriving at `origin` along `direction` (the integral's Li): Russian roulette after REF_ROULETTE_FROM vertices,
 // REF_MAX_VERTICES at most (a path cut there counted in `cut`); one sun disk point and every local light at each vertex;
 // an escape brings the game's sky at the surface it left (RefSky; none from the first ray without Path-Traced Ambient,
@@ -1018,6 +1095,11 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
   float3 leaving_normal = origin_normal;
 #if defined(PATH_CONE)
   PathCone cone = path_start;
+#endif
+#if defined(RT_HIT_MATERIALS)
+  MaterialSlot left = (MaterialSlot)0;  // the surface the ray left, past the first vertex
+  float3 left_view = 0.f;
+  bool mirrored = false;
 #endif
   [loop]
   for (uint vertex = 0u; vertex < REF_MAX_VERTICES; ++vertex) {
@@ -1054,7 +1136,11 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
         sky_seen = !blocked;
       }
       if (sky_seen) {
-        radiance += throughput * ((helper_sky && vertex > 0u) ? SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(leaving_normal) : RefSky(direction, leaving_normal));
+        float3 sky = (helper_sky && vertex > 0u) ? SkyLight(direction, KeptShade(), 0.f) * SkyCalibration(leaving_normal) : RefSky(direction, leaving_normal);
+#if defined(RT_HIT_MATERIALS)
+        if (vertex > 0u) sky = RefSlotSky(left, left_view, origin, direction, mirrored, sky);
+#endif
+        radiance += throughput * sky;
       }
       break;
     }
@@ -1070,14 +1156,29 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     throughput *= fog.left;
 #if defined(RT_HIT_MATERIALS)
     ConeReaches(hit_distance, cone);
-    const HitMaterial material = READ_HIT_MATERIAL(ref_met, surface_point, direction, cone);
-    const float3 albedo = furnace ? ref_parameters[0].xxx : material.surface.base_colour;
+    HitMaterial material = READ_HIT_MATERIAL(ref_met, surface_point, direction, cone);
+    left_view = -direction;
+    BendHitNormal(material, left_view);
+    if (furnace) {
+      const MaterialNormals flat = {normal, normal};
+      left = MakeSlot(SLOT_SOLID, true, ref_parameters[0].xxx, 0.f, 1.f, 1.f, 0.f, 0.f, flat, left_view);
+    } else {
+      left = SlotOf(material, records[record_index].z >> 16, left_view);
+    }
 #else
     const float3 albedo = furnace ? ref_parameters[0].xxx : HitColour(hit, normal);
 #endif
     const float2 sun_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
-    radiance += throughput * RefEmitted(surface_point, SHADING_NORMAL(normal), record_index, albedo, furnace, sun_point, overflow);
+#if defined(RT_HIT_MATERIALS)
+    radiance += throughput * RefEmitted(surface_point, left, left_view, furnace, sun_point, overflow);
+    float3 next_origin;
+    float3 next_direction;
+    throughput *= RefSlotDraw(left, left_view, surface_point, texel, sample_index, dimension, cone, next_origin, next_direction, leaving_normal, mirrored);
+    if (!any(throughput > 0.f)) break;
+#else
+    radiance += throughput * RefEmitted(surface_point, normal, record_index, albedo, furnace, sun_point, overflow);
     throughput *= albedo;
+#endif
     if (vertex + 1u >= REF_ROULETTE_FROM) {
       // Variance only, mean kept: a kept path divided by its survival (src: pbrt-v4 PathIntegrator's max-component rule;
       // ours: the 0.95 cap, so even a full-throughput path ends at each vertex with 5%).
@@ -1089,19 +1190,20 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
       ++cut;
       break;
     }
+#if defined(RT_HIT_MATERIALS)
+    origin = next_origin;
+    direction = next_direction;
+#else
     // Through a leaf or a sheet at its transmittance (the helper's model, 1.3): the path goes on from behind it.
     const float transmittance = furnace ? 0.f : RefTransmittance(record_index);
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
-    leaving_normal = through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal);
+    leaving_normal = through ? -normal : normal;
 #if defined(CONTROL_REF_VERTEX_OFFSET)
     origin = RefOffset(hit, leaving_normal);
 #else
     origin = LeavingOrigin(hit, through ? -surface_point.face_normal : surface_point.face_normal, surface_point.error_scale);
 #endif
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
-#if defined(PATH_CONE)
-    const float scatter_share = through ? transmittance : (1.f - transmittance);
-    cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
 #endif
   }
   return radiance;
@@ -1126,16 +1228,23 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
   float3 throughput = 1.f;
   float3 leaving_normal = 0.f;  // past the first vertex: the surface the ray left
   const float3 shade = KeptShade();
-#if defined(PATH_CONE)
+#if defined(RT_HIT_MATERIALS)
   PathCone cone = path_start;
+  MaterialSlot left = (MaterialSlot)0;  // the surface the ray left, past the first vertex
+  float3 left_view = 0.f;
+  bool mirrored = false;
+  uint bounces = path_bounces;  // a mirror's draw gives one more, as the unified path tracer's (RAB_PathTrace), from the same budget
+  uint mirror_budget = REF_MIRROR_BOUNCES;
+#else
+  const uint bounces = path_bounces;
 #endif
   const bool unseen_lights = (path_flags & PATH_LOCAL_LIGHTS) != 0u
                              && !(SunLightGiven() && (path_flags & (PATH_LIGHT | PATH_LIGHT_FINAL)) == PATH_LIGHT && !TORCH_LIGHT_IN_PATHS);
   [loop]
 #if defined(PATH_SEGMENT)
-  for (uint vertex = 0u; vertex <= path_bounces + 1u; ++vertex) {  // rt_path.hlsli PATH_VERTICES: the extra segment too
+  for (uint vertex = 0u; vertex <= bounces + 1u; ++vertex) {  // rt_path.hlsli PATH_VERTICES: the extra segment too
 #else
-  for (uint vertex = 0u; vertex <= path_bounces; ++vertex) {
+  for (uint vertex = 0u; vertex <= bounces; ++vertex) {
 #endif
     const uint dimension = 8u + vertex * 8u;
     float hit_distance;
@@ -1146,7 +1255,11 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : bounce_range, NO_GRASS_SMOKE, hit_distance, record_index, normal, surface_point,
                     solid_inside, overflow)) {
       if (vertex > 0u) {
+#if defined(RT_HIT_MATERIALS)
+        radiance += throughput * RefSlotSky(left, left_view, origin, direction, mirrored, SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal));
+#else
         radiance += throughput * SkyLight(direction, shade, 0.f) * SkyCalibration(leaving_normal);
+#endif
       } else if ((path_flags & PATH_AMBIENT) != 0u && !RefBlocked(origin, direction, min(first_range, GRASS_AMBIENT_RANGE), GRASS_STILL, overflow)) {
         radiance += SkyLight(direction, shade, 0.f) * SkyCalibration(origin_normal);
       }
@@ -1157,7 +1270,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     radiance += throughput * fog.light;
     throughput *= fog.left;
 #if defined(PATH_SEGMENT)
-    const bool relearn = vertex <= path_bounces && RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
+    const bool relearn = vertex <= bounces && RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #else
     const bool relearn = RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #endif
@@ -1177,44 +1290,62 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
       break;
     }
 #if defined(PATH_SEGMENT)
-    if (vertex > path_bounces) break;  // the extra segment's hit: the screen's or the cache's answer above, else nothing
+    if (vertex > bounces) break;  // the extra segment's hit: the screen's or the cache's answer above, else nothing
 #endif
 #if defined(RT_HIT_MATERIALS)
     ConeReaches(hit_distance, cone);
-    const HitMaterial material = READ_HIT_MATERIAL(ref_met, surface_point, direction, cone);
-    const float3 albedo = material.surface.base_colour;
-#else
-    const float3 albedo = lit_there ? HitColour(hit, normal) : HitAlbedo(hit, normal);
-#endif
+    HitMaterial material = READ_HIT_MATERIAL(ref_met, surface_point, direction, cone);
+    left_view = -direction;
+    BendHitNormal(material, left_view);
+    left = SlotOf(material, records[record_index].z >> 16, left_view);
     const float3 front = LeavingOrigin(hit, surface_point.face_normal, surface_point.error_scale);
     const float3 behind = LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale);
-    float3 emitted = SunLit(front, behind, SHADING_NORMAL(normal), albedo, transmittance, -1.f,
+    float3 emitted = SlotSunLight(front, behind, left, left_view, float2(RefRandom(texel, sample_index, dimension + 4u), RefRandom(texel, sample_index, dimension + 7u)));
+    if (unseen_lights) {
+      emitted += RefLights(front, behind, left, left_view, REF_ROUTE_WHOLE,
+                           float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u)), overflow);
+    }
+    float3 next_origin;
+    float3 next_direction;
+    const float3 albedo = RefSlotDraw(left, left_view, surface_point, texel, sample_index, dimension, cone, next_origin, next_direction, leaving_normal, mirrored);
+#else
+    const float3 albedo = lit_there ? HitColour(hit, normal) : HitAlbedo(hit, normal);
+    const float3 front = LeavingOrigin(hit, surface_point.face_normal, surface_point.error_scale);
+    const float3 behind = LeavingOrigin(hit, -surface_point.face_normal, surface_point.error_scale);
+    float3 emitted = SunLit(front, behind, normal, albedo, transmittance, -1.f,
                             float2(RefRandom(texel, sample_index, dimension + 4u), RefRandom(texel, sample_index, dimension + 7u)));
     if (unseen_lights) {
       const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
-      emitted += (1.f - transmittance) * albedo * RefLights(front, SHADING_NORMAL(normal), REF_ROUTE_WHOLE, true, light_point, overflow);
-      if (transmittance > 0.f) emitted += transmittance * albedo * RefLights(behind, -SHADING_NORMAL(normal), REF_ROUTE_WHOLE, true, light_point, overflow);
+      emitted += (1.f - transmittance) * albedo * RefLights(front, normal, REF_ROUTE_WHOLE, true, light_point, overflow);
+      if (transmittance > 0.f) emitted += transmittance * albedo * RefLights(behind, -normal, REF_ROUTE_WHOLE, true, light_point, overflow);
     }
+#endif
 #if defined(CONTROL_PATH_TAIL_KEPT) || defined(MUTANT_TAIL_X3)
-    if (vertex == path_bounces) {
+    if (vertex == bounces) {
       radiance += throughput * (emitted + albedo * shade);
       break;
     }
 #elif defined(LAB_PATH_END_NO_SEGMENT)
-    if (vertex == path_bounces) {
+    if (vertex == bounces) {
       radiance += throughput * emitted;
       break;
     }
 #endif
     radiance += throughput * emitted;
     throughput *= albedo;
+#if defined(RT_HIT_MATERIALS)
+    if (!any(throughput > 0.f)) break;
+    if (mirrored && mirror_budget > 0u) {
+      ++bounces;
+      --mirror_budget;
+    }
+    origin = next_origin;
+    direction = next_direction;
+#else
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
-    leaving_normal = through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal);
+    leaving_normal = through ? -normal : normal;
     origin = LeavingOrigin(hit, through ? -surface_point.face_normal : surface_point.face_normal, surface_point.error_scale);
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
-#if defined(PATH_CONE)
-    const float scatter_share = through ? transmittance : (1.f - transmittance);
-    cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
 #endif
   }
   return radiance;

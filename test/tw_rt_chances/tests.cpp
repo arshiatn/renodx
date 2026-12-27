@@ -13,6 +13,9 @@
 // The bounce's first ray goes the whole way: the surface's normal from its neighbours' places, the shipped random numbers, and the
 // chance by ReSTIR GI's lobe through the packed surface (the sample's own W is written again in the probe). Every planted fault must
 // fail its legs. The shader writes the draws, everything is judged here in doubles.
+// SLOT: what a hit draws and is worth by its own material (rt_material_slot.hlsli), both forms; the mean is the white furnace too: all that
+// the surface sends back of a sky of 1. `value`: a light sample's answer from the drawn direction is the lobe too. A mirror's
+// draw has no density: its share, its direction and its weight are asked instead.
 // Not here: the leaf's coin written inline in the paths, the sun ray's own text (rt_sun_pixel.hlsli), the bounce with the G-buffer's normal.
 // [OURS: 1. a narrow lobe's own square of cells: a lobe of alpha 0.03 is smaller than one cell of the sphere (Falcor 2 tests
 //  broad ones alone, test_bsdfs.py:322-323). 2. The sphere's cells summed to 10 x 3 as well: a claim 2 % too large passes among
@@ -35,23 +38,19 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
+#include "../tw_hit_value.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
 
 namespace {
 
-constexpr double PI = 3.14159265358979323846;
+using namespace tw_hit;
+
 constexpr uint32_t DRAWS = 500000u;  // test_phase_functions.py:95-97, as the sphere's cells and points
 constexpr uint32_t SEED = 20261223u;
-constexpr int CHI_SQUARES = 71;  // all rows'; Sidak's level for a family of them (chi2.py:634-692)
+constexpr int CHI_SQUARES = 103;  // all rows'; Sidak's level for a family of them (chi2.py:634-692)
 constexpr double RETRY_ABOVE = 1e-6;  // a p between this and the level: three more seeds, each must pass
 
-using Vector = std::array<double, 3>;
 using Vector32 = std::array<float, 3>;
-double Dot(const Vector& a, const Vector& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-Vector Cross(const Vector& a, const Vector& b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; }
-Vector Scaled(const Vector& a, double scale) { return {a[0] * scale, a[1] * scale, a[2] * scale}; }
-Vector Sum(const Vector& a, const Vector& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
-Vector Unit(const Vector& a) { return Scaled(a, 1. / std::sqrt(Dot(a, a))); }
 Vector Wide(const Vector32& a) { return {a[0], a[1], a[2]}; }
 Vector32 Narrow(const Vector& a) { return {static_cast<float>(a[0]), static_cast<float>(a[1]), static_cast<float>(a[2])}; }
 
@@ -68,9 +67,10 @@ struct Drawn {
   float chance;
   float weight;
   float again;
-  std::array<float, 2> unused;
+  std::array<float, 2> side;  // SLOT: the chance of the lobe drawn, 1 for a mirror's
+  float value;                // SLOT: a light sample's from that direction
 };
-static_assert(sizeof(Drawn) == 32);
+static_assert(sizeof(Drawn) == 36);
 
 // The regularized lower incomplete gamma function [chi2.py:308-392, Cephes].
 double Rlgamma(double a, double x) {
@@ -182,22 +182,6 @@ class Square {
   int outside_ = 0;
 };
 
-// The turn (0 to 1) of `direction` round `axis`, and its sine squared to it.
-struct Around {
-  explicit Around(const Vector& axis) : axis(Unit(axis)), tangent(Unit(Cross({0., 1., 0.}, this->axis))), bitangent(Cross(this->axis, tangent)) {}
-  double Turn(const Vector& direction) const {
-    const double turn = std::atan2(Dot(direction, bitangent), Dot(direction, tangent)) / (2. * PI);
-    return turn - std::floor(turn);
-  }
-  double SineSquared(const Vector& direction) const {
-    const Vector across = Cross(axis, direction);
-    return Dot(across, across) / Dot(direction, direction);
-  }
-  Vector axis;
-  Vector tangent;
-  Vector bitangent;
-};
-
 // `points` a side a cell of a grid of WIDTH x HEIGHT cells that share their edges; the trapezoid rule over each cell.
 std::vector<double> CellSums(const std::vector<double>& values, int width, int height, int points) {
   const int step = points - 1;
@@ -217,16 +201,7 @@ std::vector<double> CellSums(const std::vector<double>& values, int width, int h
   return sums;
 }
 
-// D G2 / (4 n.v), the shine's BRDF x cosine at F = 1 [Heitz 2014, the height-correlated G2].
-double Shine(const Vector& view, const Vector& light, double alpha) {
-  if (light[2] <= 0.) return 0.;
-  const Vector half = Unit(Sum(view, light));
-  const double sine_squared = half[0] * half[0] + half[1] * half[1];
-  const double alpha_squared = alpha * alpha;
-  const double base = sine_squared + alpha_squared * (1. - sine_squared);
-  const auto lambda = [alpha_squared](double cosine) { return 0.5 * (std::sqrt(1. + alpha_squared * (1. - cosine * cosine) / (cosine * cosine)) - 1.); };
-  return alpha_squared / (PI * base * base) / (1. + lambda(view[2]) + lambda(light[2])) / (4. * view[2]);
-}
+constexpr double EDGE = 1e-6;  // so close to a plane the shader's 32 bits may stand on its other side
 
 // A row's constants (probe.hlsl's Case) and its lobe.
 struct Row {
@@ -241,6 +216,7 @@ struct Row {
   double tolerance = 1e-3;
   double absolute = 1e-8;  // scattering_tests.slang's
   std::function<void(gpu::Pass*)> constants = nullptr;
+  Hit hit = {};
 };
 
 struct Fault {
@@ -324,7 +300,7 @@ class Test {
   Verdicts Judge(const Row& row, uint32_t seed, const Fault& fault = {}) {
     const std::vector<Drawn> draws = Draw(row, seed, fault);
     for (const Drawn& drawn : draws) {
-      if (!std::isfinite(drawn.place[0] + drawn.place[1] + drawn.place[2] + drawn.chance + drawn.weight + drawn.again)) return {{"contract", false, "a draw that is not finite"}};
+      if (!std::isfinite(drawn.place[0] + drawn.place[1] + drawn.place[2] + drawn.chance + drawn.weight + drawn.again + drawn.side[0] + drawn.value)) return {{"contract", false, "a draw that is not finite"}};
     }
     if (row.sampler == "SUN") return {Disk(row, draws)};
     if (row.sampler == "LAMP") return Lamp(row, draws);
@@ -338,6 +314,8 @@ class Test {
     }
     if (lobe) verdicts.push_back(LobeSquare(row, seed, fault, draws));
     verdicts.push_back(Contract(row, draws));
+    if (row.sampler == "SLOT") verdicts.push_back(LightSample(row, draws));
+    if (row.hit.Mirror()) verdicts.push_back(OneDirection(row, draws));
     return verdicts;
   }
 
@@ -417,6 +395,18 @@ class Test {
     gpu::Device::Set(pass, "Settings", "width", 5u);
     gpu::Device::Set(pass, "Settings", "height", 5u);
     gpu::Device::Set(pass, "Paths", "view_projection", camera_);
+    if (row.sampler == "SLOT") {
+      gpu::Device::Set(pass, "Case", "slot_base", Narrow(row.hit.base));
+      gpu::Device::Set(pass, "Case", "slot_kind", static_cast<uint32_t>(row.hit.kind));
+      gpu::Device::Set(pass, "Case", "slot_f0", Narrow(row.hit.f0));
+      gpu::Device::Set(pass, "Case", "slot_roughness", static_cast<float>(row.hit.roughness));
+      gpu::Device::Set(pass, "Case", "slot_face", Narrow(row.hit.face));
+      gpu::Device::Set(pass, "Case", "slot_opacity", static_cast<float>(row.hit.opacity));
+      gpu::Device::Set(pass, "Case", "slot_through", static_cast<float>(row.hit.Through()));
+      gpu::Device::Set(pass, "Case", "slot_leaf_light", static_cast<float>(row.hit.leaf_light));
+      gpu::Device::Set(pass, "Case", "slot_with_shine", row.hit.with_shine ? 1u : 0u);
+      gpu::Device::Set(pass, "Case", "slot_plain", row.hit.plain ? 1u : 0u);
+    }
     if (row.constants) row.constants(pass);
     const uint32_t groups = (count + 63u) / 64u;
     gpu_->Dispatch(pass, std::min(groups, 1024u), (groups + 1023u) / 1024u, 1);
@@ -454,7 +444,7 @@ class Test {
   void Sphere(const Row& row, uint32_t seed, const Fault& fault, const std::vector<Drawn>& draws, Verdicts* verdicts) {
     std::vector<double> observed(static_cast<size_t>(SPHERE_WIDTH) * SPHERE_HEIGHT);
     for (const Drawn& drawn : draws) {
-      if (drawn.chance < 0.f) continue;
+      if (drawn.chance < 0.f || drawn.side[1] != 0.f) continue;
       const double phi = std::atan2(static_cast<double>(drawn.place[1]), static_cast<double>(drawn.place[0]));
       const int x = std::min(static_cast<int>((phi + PI) / (2. * PI) * SPHERE_WIDTH), SPHERE_WIDTH - 1);
       const int y = std::min(static_cast<int>(std::clamp((1. - drawn.place[2]) / 2., 0., 1.) * SPHERE_HEIGHT), SPHERE_HEIGHT - 1);
@@ -528,27 +518,62 @@ class Test {
       value_squares += value * value;
     }
     const double weight = weight_sum / DRAWS;
-    const double value = value_sum / DRAWS;
-    const double allowed = 6. * std::sqrt((weight_squares / DRAWS - weight * weight + value_squares / DRAWS - value * value) / (DRAWS - 1.)) + 2e-5;
+    const double value = value_sum / DRAWS + (row.hit.Mirror() ? Hit::Luminance(row.hit.Fresnel(Dot(row.hit.normal, row.hit.view))) : 0.);
+    const double value_mean = value_sum / DRAWS;
+    const double allowed = 6. * std::sqrt((weight_squares / DRAWS - weight * weight + value_squares / DRAWS - value_mean * value_mean) / (DRAWS - 1.)) + 2e-5;
     return {"mean", std::abs(weight - value) <= allowed, std::format("{:.5f}, the lobe's integral {:.5f}, 6 standard errors {:.5f}", weight, value, allowed)};
   }
 
-  static Verdict Contract(const Row& row, const std::vector<Drawn>& draws) {
+  // So close to one of a hit's two planes that the shader may stand on its other side.
+  static bool OnEdge(const Row& row, const Vector& direction) {
+    return row.sampler == "SLOT" && (std::abs(Dot(row.hit.normal, direction)) < 2. * EDGE || std::abs(Dot(row.hit.face, direction)) < EDGE);
+  }
+
+  // What a light sample gets from the drawn directions, a mirror's matte part alone.
+  static Verdict LightSample(const Row& row, const std::vector<Drawn>& draws) {
     double value_off = 0.;
+    for (const Drawn& drawn : draws) {
+      const Vector direction = Wide(drawn.place);
+      if (drawn.chance < 0.f || drawn.side[1] != 0.f || OnEdge(row, direction)) continue;
+      const double value = row.lobe(direction);
+      value_off = std::max(value_off, std::abs(drawn.value - value) / (row.absolute + row.tolerance * std::max(static_cast<double>(drawn.value), value)));
+    }
+    return {"value", value_off <= 1., std::format("a light sample's value off by {:.3g} of the tolerance {:.2g}", value_off, row.tolerance)};
+  }
+
+  static Verdict Contract(const Row& row, const std::vector<Drawn>& draws) {
+    double weight_off = 0.;
     double again_off = 0.;
     double unit_off = 0.;
     for (const Drawn& drawn : draws) {
-      if (drawn.chance < 0.f) continue;
+      if (drawn.chance < 0.f || drawn.side[1] != 0.f) continue;
       if (drawn.chance == 0.f) return {"contract", false, "a draw of chance 0"};  // scattering_tests.slang:44-46
       const Vector direction = Wide(drawn.place);
       unit_off = std::max(unit_off, std::abs(Dot(direction, direction) - 1.));
       const auto off = [&row](double one, double other) { return std::abs(one - other) / (row.absolute + row.tolerance * std::max(one, other)); };
-      value_off = std::max(value_off, off(static_cast<double>(drawn.weight) * drawn.chance, row.lobe(direction)));
-      if (row.sampler == "BOUNCE") again_off = std::max(again_off, off(drawn.chance, drawn.again));
+      if (!OnEdge(row, direction)) weight_off = std::max(weight_off, off(static_cast<double>(drawn.weight) * drawn.chance, row.lobe(direction)));
+      if (row.sampler == "BOUNCE" || row.sampler == "SLOT") again_off = std::max(again_off, off(drawn.chance, drawn.again));
     }
-    return {"contract", value_off <= 1. && again_off <= 1. && unit_off <= 1e-5,
-            std::format("weight x chance off by {:.3g} of the tolerance {:.2g}{}", value_off, row.tolerance,
-                        (row.sampler == "BOUNCE") ? std::format(", the reuse's own chance by {:.3g}", again_off) : "")};
+    return {"contract", weight_off <= 1. && again_off <= 1. && unit_off <= 1e-5,
+            std::format("weight x chance off by {:.3g} of the tolerance {:.2g}{}", weight_off, row.tolerance,
+                        (row.sampler == "BOUNCE") ? std::format(", the reuse's own chance by {:.3g}", again_off) : (row.sampler == "SLOT") ? std::format(", the chance asked again by {:.3g}", again_off) : "")};
+  }
+
+  // A mirror's draws: as many as their claimed share, each along the one direction, worth its Fresnel over the share.
+  static Verdict OneDirection(const Row& row, const std::vector<Drawn>& draws) {
+    const Vector toward = Sum(Scaled(row.hit.normal, 2. * Dot(row.hit.normal, row.hit.view)), Scaled(row.hit.view, -1.));
+    const double worth = Hit::Luminance(row.hit.Fresnel(Dot(row.hit.normal, row.hit.view)));
+    double count = 0.;
+    double share = 0.;
+    double off = 0.;
+    for (const Drawn& drawn : draws) {
+      if (drawn.side[1] == 0.f) continue;
+      count += 1.;
+      share = drawn.side[0];
+      off = std::max({off, std::abs(static_cast<double>(drawn.weight) * share / worth - 1.), 1. - Dot(Wide(drawn.place), toward), std::abs(drawn.chance - 1.)});
+    }
+    return {"mirror", count > 0. && off <= 1e-4 && std::abs(count / DRAWS - share) <= 6. * std::sqrt(share * (1. - share) / DRAWS) + 1e-6,
+            std::format("{:.4f} of the draws, claimed {:.4f}; direction and weight off by {:.2g}", count / DRAWS, share, off)};
   }
 
   static Verdict Disk(const Row& row, const std::vector<Drawn>& draws) {
@@ -649,6 +674,40 @@ int main(int argc, char** argv) {
   const auto lamp_row = [](double distance, bool real) {
     return Row{.sampler = "LAMP", .name = std::format("{} lamp of 0.25 m, {} m away", real ? "real" : "the game's", distance), .axis = Narrow(Scaled(Unit({0.36, -0.48, 0.8}), distance)), .a = 0.25f, .real = real};
   };
+  // What a ray met, seen from 40 degrees off its normal; the triangle's own normal lies `bent` off that, away from the eye.
+  const auto slot_row = [&tilted](Hit hit) {
+    const Around frame(tilted);
+    hit.normal = Wide(Narrow(frame.axis));
+    const double turned = hit.bent * PI / 180.;
+    hit.face = Wide(Narrow(Unit(Sum(Scaled(frame.axis, std::cos(turned)), Scaled(frame.tangent, std::sin(turned))))));
+    hit.view = Wide(Narrow(Unit(Sum(Sum(Scaled(frame.axis, 0.766), Scaled(frame.tangent, -0.3)), Scaled(frame.bitangent, 0.568)))));
+    Row row = {.sampler = "SLOT", .name = "a hit: " + hit.name, .axis = Narrow(hit.normal), .view = Narrow(hit.view)};
+    row.lobe = [hit](const Vector& direction) { return hit.Value(direction); };
+    row.hit = hit;
+    return row;
+  };
+  const Vector gold = {0.9, 0.7, 0.4};
+  const Hit leaf = {.name = "half-open leaf", .kind = Hit::LEAF, .base = {0.3, 0.4, 0.2}, .opacity = 0.5, .leaf_light = 0.38};
+  const Hit metal = {.name = "metal, with its shine", .base = {0.02, 0.02, 0.02}, .with_shine = true, .f0 = gold};
+  const Hit bright_leaf = {.name = "bright leaf at full light, held to what arrives", .kind = Hit::LEAF, .base = {0.8, 0.8, 0.8}, .opacity = 0.5};
+  const std::vector<Hit> hits = {
+      {.name = "stone, flat", .bent = 0.},
+      {.name = "stone"},
+      {.name = "closed leaf", .kind = Hit::LEAF, .base = {0.3, 0.4, 0.2}, .leaf_light = 0.38},
+      leaf,
+      bright_leaf,
+      {.name = "sheet of base 1", .kind = Hit::SHEET, .base = {1., 1., 1.}},
+      {.name = "black closed leaf", .kind = Hit::LEAF, .base = {}},
+      {.name = "stone, with its shine", .with_shine = true},
+      metal,
+      {.name = "half-open leaf, with its shine", .kind = Hit::LEAF, .base = {0.3, 0.4, 0.2}, .opacity = 0.5, .leaf_light = 0.38, .with_shine = true},
+      {.name = "sheet, with its shine", .kind = Hit::SHEET, .with_shine = true},
+      {.name = "black half-open leaf, with its shine", .kind = Hit::LEAF, .base = {}, .opacity = 0.5, .with_shine = true},
+      {.name = "black half-open leaf without a shine, in the shine's form", .kind = Hit::LEAF, .base = {}, .opacity = 0.5, .with_shine = true, .f0 = {}},
+      {.name = "polished stone", .with_shine = true, .roughness = 0.02, .bent = 10.},
+      {.name = "polished metal", .base = {0.02, 0.02, 0.02}, .with_shine = true, .roughness = 0., .f0 = gold, .bent = 10.},
+      {.name = "stone without a material, in the shine's form", .with_shine = true, .plain = true},
+  };
   Row sun_row = {.sampler = "SUN", .name = "the sun's disk", .axis = Narrow(Unit({0.3, 0.8, 0.52})), .a = 0.00465f};
   sun_row.constants = [](gpu::Pass* pass) { gpu::Device::Set(pass, "Settings", "sun_cone", 0.00465f); };
   Row pick_row = {.sampler = "PICK", .name = "one of 32 lamps", .axis = {0.f, 1.f, 0.f}};
@@ -706,6 +765,7 @@ int main(int argc, char** argv) {
     run(plane_row(plane));
   }
   for (const double share : {0.3, 0.5, 1.}) run(leaf_row(share));
+  for (const Hit& hit : hits) run(slot_row(hit));
   run(lobe_row(0.0064, 0.5));
   for (const double alpha : {0.03, 0.12, 0.3, 1.}) {
     for (const double cosine : {0.05, 0.5, 0.98}) run(lobe_row(alpha, cosine));
@@ -738,6 +798,14 @@ int main(int argc, char** argv) {
   fault("claim_2_percent_too_large", cosine_row(tilted), {"coarse"}, {}, 1.02);
   fault("leaf_coin_the_wrong_way", leaf_row(0.3), {"sphere", "coarse"},
         changed("BRIDGE_FILE", "rt_rtxdi_pt_bridge.hlsli", "leaf_coin_the_wrong_way", "const bool through = RTXDI_GetNextRandom(rng) < surface.transmittance;", "const bool through = RTXDI_GetNextRandom(rng) >= surface.transmittance;"));
+  // rt_material_slot.hlsli's own planted lines.
+  fault("the leaf's constant and power half each", slot_row(leaf), {"sphere", "coarse"}, {"-D", "MUTANT_SLOT_LEAF_HALF"});
+  fault("the chance without the odds of the sides", slot_row(leaf), {"sphere", "coarse", "contract"}, {"-D", "MUTANT_SLOT_DENSITY_WHOLE"});
+  fault("the leaf without its pi", slot_row(leaf), {"mean", "contract", "value"}, {"-D", "MUTANT_SLOT_LEAF_PI"});
+  fault("a leaf that sends more than arrives", slot_row(bright_leaf), {"mean", "contract"}, {"-D", "MUTANT_SLOT_LEAF_UNBOUND"});
+  fault("a black leaf's odds 0 / 0", slot_row(hits[6]), {"contract"}, {"-D", "MUTANT_SLOT_BLACK"});
+  fault("Frostbite in the plain form", slot_row(hits[0]), {"value"}, {"-D", "MUTANT_SLOT_PLAIN_FROSTBITE"});
+  fault("the shine without its pi", slot_row(metal), {"mean", "contract", "value"}, {"-D", "MUTANT_SLOT_SHINE_PI"});
   test.WriteCap(test.Out() + "\\cap_share_forgotten", "cap_share = 1.f;");
   fault("cap_share_forgotten", lobe_row(1., 0.5), {"sphere", "coarse", "mean", "lobe"}, {"-I", test.Out() + "\\cap_share_forgotten"});
   fault("disk_without_its_root", sun_row, {"disk"}, changed("SCENE_FILE", "rt_scene.hlsli", "disk_without_its_root", "(sqrt(u.x) * radius)", "(u.x * radius)"));

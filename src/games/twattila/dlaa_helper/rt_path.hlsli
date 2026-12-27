@@ -1735,8 +1735,29 @@ float3 HitColour(float3 hit, float3 hit_normal) {
   if ((path_flags & PATH_GUIDES) != 0u && SeenNow(hit, hit_normal, pixel)) return guide_albedo[pixel].rgb;
   return HitAlbedo(hit, hit_normal);
 }
+
+// The share of light a surface a ray met passes through, by its record's flags (rt_scene.hlsli records[].z >> 16): leaves
+// LEAF_TRANSMITTANCE, cloth and sails THIN_TRANSMITTANCE (green light under the trees), else 0.
+// MUTANT_BRIDGE_PATHRADIANCE_TRANSMITTANCE: 1 - it (opaque surfaces pass all light).
+float SurfaceTransmittance(uint record_flags) {
+  const float transmittance = ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : (((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f);
+#if defined(MUTANT_BRIDGE_PATHRADIANCE_TRANSMITTANCE) && defined(UNIFIED_PT)
+  return MUTANT_LIVE ? 1.f - transmittance : transmittance;
+#else
+  return transmittance;
+#endif
+}
+
+// Tangent, bitangent and `normal`.
+float3x3 Basis(float3 normal) {
+  const float3 helper = (abs(normal.y) < 0.999f) ? float3(0.f, 1.f, 0.f) : float3(1.f, 0.f, 0.f);
+  const float3 tangent = normalize(cross(helper, normal));
+  return float3x3(tangent, cross(normal, tangent), normal);
+}
+
 #if defined(RT_HIT_MATERIALS)
 #include "./rt_material_hits.hlsli"
+#include "./rt_slot_light.hlsli"
 // Every hit is lit by its own light, the screen's is no answer for it [NV: RTXPT 303b408 Shaders\IntroSample\IndirectPathTracer.hlsl:108-124].
 // SCREEN_ROUTE (tests): it is, as without the materials.
 #if !defined(SCREEN_ROUTE)
@@ -2135,18 +2156,6 @@ uint KnownLight(float3 position, float3 normal, float ray_t, bool screen_allowed
   return known;
 }
 
-// The share of light a surface a ray met passes through, by its record's flags (rt_scene.hlsli records[].z >> 16): leaves
-// LEAF_TRANSMITTANCE, cloth and sails THIN_TRANSMITTANCE (green light under the trees), else 0.
-// MUTANT_BRIDGE_PATHRADIANCE_TRANSMITTANCE: 1 - it (opaque surfaces pass all light).
-float SurfaceTransmittance(uint record_flags) {
-  const float transmittance = ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : (((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f);
-#if defined(MUTANT_BRIDGE_PATHRADIANCE_TRANSMITTANCE) && defined(UNIFIED_PT)
-  return MUTANT_LIVE ? 1.f - transmittance : transmittance;
-#else
-  return transmittance;
-#endif
-}
-
 // Whether a path of the Light Bounce lights a leaf, cloth or sail it met by that surface's own lights and goes on from it, also where the
 // screen shows it or the own cache holds it. Both know the light of the side they saw, whole (SeenDiffuseLight), not what comes through
 // from the other side nor what the front loses by it [NV: RTXPT 303b408 PathTracer\BSDFs\BxDF.hlsli:845-846, :884, :895, both sides' shares
@@ -2416,7 +2425,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
 #if defined(RT_HIT_MATERIALS)
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
-    const float3 albedo = material.surface.base_colour;
+    const MaterialSlot slot = SlotOf(material, records[record_index].z >> 16, -direction);
 #else
     const float3 albedo = lit_there ? HitColour(position, normal) : HitAlbedo(position, normal);
 #endif
@@ -2435,9 +2444,11 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       continue;
     }
 #endif
+#if !defined(RT_HIT_MATERIALS)
     // Leaves, cloth and sails pass their share of light through (the sun's from behind; the path goes on through them
     // as often).
     const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
+#endif
     // The vertex's NEE rays (UnseenLight's sun and torch shadow rays, TMin 0) start at NVIDIA's start on the light's face
     // side: along the face normal, and along its negative toward a light behind a leaf or a sheet (SunLit and LitFrom pick by
     // N.L with the shading normal). src: RTXPT 1.9.0 PathTracer/PathTracerNEE.hlsli:173-188
@@ -2454,7 +2465,12 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     nee_census_on = probe_running;
 #endif
     const float3 emitted = UnseenLight(LeavingOrigin(position, surface_point.face_normal, surface_point.error_scale),
-                                       LeavingOrigin(position, -surface_point.face_normal, surface_point.error_scale), SHADING_NORMAL(normal), albedo, transmittance,
+                                       LeavingOrigin(position, -surface_point.face_normal, surface_point.error_scale),
+#if defined(RT_HIT_MATERIALS)
+                                       slot, -direction,
+#else
+                                       SHADING_NORMAL(normal), albedo, transmittance,
+#endif
                                        uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u))
 #if defined(MUTANT_SHORT_NO_DIRECT)
                            * (screen_route ? 1.f : 0.f)
@@ -2462,6 +2478,25 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
         ;
 #if defined(START_CENSUS_ON)
     if (!CensusScatters(CensusMode())) nee_census_on = false;
+#endif
+#if defined(RT_HIT_MATERIALS)
+    // The next ray by the hit's slot, its last bounce's too: `kept` is what the path keeps of the light from there.
+#if defined(NRD_SAMPLER_ARMS)
+    const float2 next_pair = PathDirectionPair(seed, path, vertex);
+#else
+    const float2 next_pair = float2(Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
+                                    Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
+#endif
+    float3 next_direction;
+    float next_density;
+    float side_share;
+    bool mirrored;
+    const float3 kept = SlotDraw(slot, -direction, float3(Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)), next_pair), next_direction,
+                                 next_density, side_share, mirrored);
+    const bool to_back = dot(next_direction, slot.normal) < 0.f;
+    const float3 next_origin =
+        LeavingOrigin(position, SlotBehind(slot.kind, slot.normal, slot.face, next_direction) ? -surface_point.face_normal : surface_point.face_normal,
+                      surface_point.error_scale);
 #endif
     // R-117 (b) (gi_route_1208.md 3.1, ATN Q50), Sky Light at Path End: the tail's open share. At the last vertex the path
     // adds its surface's base colour x KeptShade, the light of an open surface in shade (ATN's debug29 unseen-surface
@@ -2472,9 +2507,14 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // paths' own visibility, SURFACE_OCCLUDED. Asked, it takes the extra segment's place (R-1815, below).
 #if defined(TAIL_SKY_ASKED)
     float tail_open = 1.f;
+#if defined(RT_HIT_MATERIALS)
+    const float3 albedo = kept;  // the tail's light is the next ray's
+#endif
     if (vertex == PATH_BOUNCES && TAIL_SKY_ASKED) {
 #if defined(MUTANT_TAIL_X3)
       tail_open = PATH_TAIL_SHARE;
+#elif defined(RT_HIT_MATERIALS)
+      if (SURFACE_OCCLUDED(next_origin, next_direction, FirstRange())) tail_open = 0.f;
 #else
       const bool tail_through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
 #if defined(NRD_SAMPLER_ARMS)
@@ -2540,6 +2580,17 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
     // The last vertex (PATH_SEGMENT) goes on as every other: its draws below aim the extra segment.
     radiance += throughput * emitted;
+#if defined(RT_HIT_MATERIALS)
+    if (!any(kept > 0.f)) break;
+#if defined(MUTANT_SLOT_ALBEDO_LEFT)
+    throughput *= slot.base;  // tests only
+#endif
+    throughput *= kept;
+    leaving_normal = to_back ? -slot.normal : slot.normal;
+    origin = next_origin;
+    direction = next_direction;
+    cone = ScatteredCone(cone, next_density, 1.f, side_share);
+#else
     throughput *= albedo;
     const bool through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
     leaving_normal = through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal);
@@ -2554,6 +2605,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #if defined(PATH_CONE)
     const float scatter_share = through ? transmittance : (1.f - transmittance);
     cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
+#endif
 #endif
 #if defined(PATH_ROULETTE)
     if (roulette_runs && vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(roulette_colour * throughput, vertex + 2u, seed, path, roulette_boost);
@@ -4632,13 +4684,6 @@ float3 ThroughFogOver(float3 light_there, float density, float3 origin, float3 p
 #include "./rt_smoke_lit.hlsli"
 #endif
 
-// Tangent, bitangent and `normal`.
-float3x3 Basis(float3 normal) {
-  const float3 helper = (abs(normal.y) < 0.999f) ? float3(0.f, 1.f, 0.f) : float3(1.f, 0.f, 0.f);
-  const float3 tangent = normalize(cross(helper, normal));
-  return float3x3(tangent, cross(normal, tangent), normal);
-}
-
 // A GGX microfacet normal seen from `view` (in the basis of the surface normal: z up) for roughness `alpha` (visible
 // normals, Dupuy and Benyoub 2023's spherical caps), the cap's bottom at -cap_k x its top's height: 1 the whole cap, Eto and
 // Tokuyoshi 2023's k (their Eq. 5) the bounded one, NVIDIA's default [NV: RTXPT Rtxpt\Shaders\PathTracer\BSDFs\BxDF.hlsli:37-43,
@@ -4697,6 +4742,22 @@ float3 SkyThroughFog(float3 start, float3 direction, bool seen) {
   const FogOnWay fog = FogBetween(start, start + direction * SKY_FOG_DISTANCE, seen);
   return max(sky.rgb + sky.a * (fog.light - fog_sky.SampleLevel(alpha_sampler, float4(upward, 0.f), 0.f) * (1.f - fog.left)), 0.f);
 }
+
+// The sky that the shine sends on in ReSTIR PT, a first surface's and a hit's alike: the one line a row for NVIDIA's one sky changes (R-2383).
+#define PT_SHINE_SKY(start, direction, seen) SkyThroughFog(start, direction, seen)
+#if defined(RT_HIT_MATERIALS)
+// The sky along `direction` from `start` as a hit's material sends it on (SlotValue's units): `dome` by its matte lobe, the shine's sky by its shine.
+float3 SlotSky(MaterialSlot slot, float3 view, float3 start, float3 direction, float3 dome) {
+  float3 matte;
+  float3 shine;
+  SlotParts(slot, view, direction, matte, shine);
+#if defined(MUTANT_SLOT_SKY_DOME)
+  return (matte + shine) * dome;  // tests only
+#else
+  return (slot.matte < 1.f) ? ((matte * dome) + (shine * PT_SHINE_SKY(start, direction, false))) : (matte * dome);
+#endif
+}
+#endif
 
 // The specular occlusion into the output of the texture's own format: R8_UNORM at u21, and in the whole form's builds
 // R16_FLOAT at u96 (only a host with the environment makes it so: rt_d3d12.hpp runs rt_reflect_filter_whole there). The

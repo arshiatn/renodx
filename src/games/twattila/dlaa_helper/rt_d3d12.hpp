@@ -2605,6 +2605,7 @@ class RtScene12 {
       reference_.light = number("RENODX_TW_REF_LIGHT", 0) != 0;
       reference_.no_end = number("RENODX_TW_REF_NO_END", 0) != 0;
       reference_.drawn_normal = number("RENODX_TW_REF_DRAWN_NORMAL", 0) != 0;
+      reference_.unified_hits_asked = static_cast<int>(number("RENODX_TW_REF_UNIFIED_HITS", -1));
       // A value longer than its buffer (GetEnvironmentVariableA returns the size it needs, the buffer's bytes
       // undefined: its last one zeroed for the refusal's line) or not in its table reads as unknown (the table's
       // size): no run (ReferenceRequest).
@@ -4587,8 +4588,8 @@ class RtScene12 {
     // Its cache's content is compared at its first frame (Paths). Without its last update's camera (an older recording): last
     // frame's, whose update ran.
     sharc_recorded_.emplace();
-    if (const auto content = fields.find(std::string(recording::SHARC_CONTENT)); content != fields.end() && content->second.size() == sizeof(recording::SharcContent)) {
-      std::memcpy(&sharc_recorded_->emplace(), content->second.data(), sizeof(recording::SharcContent));
+    if (const auto content = fields.find(std::string(recording::SHARC_CONTENT)); content != fields.end() && content->second.size() >= offsetof(recording::SharcContent, hit_materials) && content->second.size() <= sizeof(recording::SharcContent)) {
+      std::memcpy(&sharc_recorded_->emplace(), content->second.data(), content->second.size());
     }
     kept_eyes_ = {};
     if (const auto eyes = fields.find(KEPT_EYES); eyes != fields.end() && eyes->second.size() == sizeof(kept_eyes_)) {
@@ -9222,8 +9223,10 @@ class RtScene12 {
         }
         // The test rows (Sky Light at Path End, Short Ray Light Fix): the paths' and reflections' PATH_TEST_ROWS twins, made
         // on the first request that asks (the developer's rows: not made ahead, a cold shader cache compiles them here), then
-        // swapped in while a request asks and out while one does not; a failed build: the rows off, said once.
-        bool test_rows = !rows_failed_ && (requested & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
+        // swapped in while a request asks and out while one does not; a failed build: the rows off, said once. Not while the hits read the
+        // game's materials: those builds light every hit by its own light at any distance, so the fix is in them (rt_path.hlsli
+        // HITS_LIT_THERE), and the rows' twins have none that reads the materials.
+        bool test_rows = !rows_failed_ && !HitsReadMaterials() && (requested & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
         if (test_rows) {
           const std::chrono::steady_clock::time_point rows_started = std::chrono::steady_clock::now();
           size_t rows_made = 0;
@@ -10580,6 +10583,7 @@ class RtScene12 {
                                     .depth_3 = sharc_depth_3,
                                     .torch_light = (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0,
                                     .sky_form = ((SkyFault() == 5) ? 0u : sky_form_),
+                                    .hit_materials = HitsReadMaterials(),
                                     .size = {width, height}};
             sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {
           bool keeps = false;
@@ -10918,7 +10922,7 @@ class RtScene12 {
           const PtKernel final_shading = (lobes ? PT_FINAL : PT_FINAL_MATTE);
           const PtKernel select = (lobes ? PT_SELECT : PT_SELECT_MATTE);
           // No picture shows a frame without the shine that runs its code all the same: the log names what runs.
-          const PipelineSet& pt_kernels = ((HitsReadMaterials() && !pt_material_set_.pipelines.empty()) ? pt_material_set_ : pt_set_);
+          const PipelineSet& pt_kernels = (PtReadsMaterials() ? pt_material_set_ : pt_set_);
           if (std::string ran = std::format("{} {} {}{}", PT_KERNELS[initial].stem, PT_KERNELS[temporal].stem, PT_KERNELS[spatial].stem,
                                             (&pt_kernels == &pt_material_set_) ? " with materials" : "");
               ran != pt_ran_) {
@@ -16821,7 +16825,7 @@ class RtScene12 {
   static constexpr DXGI_FORMAT PT_DUP_MAP_FORMAT = DXGI_FORMAT_R8G8_UNORM;
   static constexpr DXGI_FORMAT PT_SMOOTHED_FORMAT = DXGI_FORMAT_R16_FLOAT;
   static constexpr UINT PT_RESERVOIR_BYTES = 64;
-  // What the mirrors show (rt_pt_psr.hlsli): 32 bytes a pixel, and 2 more with Matched ReSTIR Neighbours.
+  // What the mirrors show (rt_pt_psr.hlsli): 32 bytes a pixel, and 2 more with Matched ReSTIR Neighbours, or 8 with the hits' materials.
   static constexpr std::array<DXGI_FORMAT, PsrShare::COUNT> PT_PSR_FORMATS = {DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_UINT,
                                                                                DXGI_FORMAT_R32_UINT};
   // Its views, null where a resource is not there.
@@ -16849,7 +16853,7 @@ class RtScene12 {
     for (UINT plane = 0; plane < pt_psr_.size(); ++plane) {
       Written(pt_psr_[plane].Get(), PT_PSR_FORMATS[plane], PT_PSR_PLANES + plane);
     }
-    Written(pt_psr_depth_.Get(), DXGI_FORMAT_R16_FLOAT, PT_PSR_DEPTH);
+    Written(pt_psr_depth_.Get(), pt_psr_depth_ ? pt_psr_depth_->GetDesc().Format : DXGI_FORMAT_R16_FLOAT, PT_PSR_DEPTH);
 #if defined(RENODX_PT_REUSE_TESTS)
     const auto structured = [&](const ComPtr<ID3D12Resource>& buffer, UINT bytes, UINT descriptor) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
@@ -17084,7 +17088,8 @@ class RtScene12 {
   // RENODX_TW_REF_SETTLE (S, 150), _FRAMES (K, 384, a multiple of 16), _GROUPS (G, 8), _SEED, _VARIANT (full, same_start,
   // furnace, lout, contact, same_route, contact_sky, particle, particle_shadowed, first_sky, bounce, sun, torches:
   // rt_reference.hlsli REF_*), _NO_END (1: no ray ends, REF_NO_END; with same_route or the break range_half no run),
-  // _DRAWN_NORMAL (1: around the drawn normal, REF_DRAWN_NORMAL), _SCALE
+  // _DRAWN_NORMAL (1: around the drawn normal, REF_DRAWN_NORMAL), _UNIFIED_HITS (1 / 0: the hits' materials with or without their shine,
+  // REF_UNIFIED_HITS; not set: as the frozen frame's paths), _SCALE
   // (the synthetic control: the reference x it), _BREAK (the code-break control: the reference wrong in one known way,
   // REF_BREAKS; a name not there: no run), _INSIDE (count, the default: hits inside a solid counted; dark: they end
   // their paths too, REF_INSIDE_DARK; else no run), _MASK (no_grass; all: every ray meets the grass; all_still: the
@@ -17114,10 +17119,11 @@ class RtScene12 {
   // REF-RL's; every change of the light, a start or a mask of the exact picture is a new id, one a merge (d_u9n_psr_1217.md 9.1: T3 judges
   // equal-set pairs only). 1: to 12-23, three light models under one id (leaves and cloth in the sun's ray, real torches); 2: whole
   // reflections about the lobe's own normal; 3: the sun's angle by its drawn point, the pixel's sun and torch rays from their light's side; 4: the weather's fog
-  // on torches, haze on every part of a path, the game's own material and fading things at the hits, leaves and cloth lit from both sides.
-  static constexpr const char* REF_LIGHT_SET = "ref_paths_4";
+  // on torches, haze on every part of a path, the game's own material and fading things at the hits, leaves and cloth lit from both sides; 5: the hits' own shine and
+  // light by the game's materials.
+  static constexpr const char* REF_LIGHT_SET = "ref_paths_5";
   // REF-RL's where the request had the game's environment: a draw that meets nothing brings it (SkyThroughFog).
-  static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_4_environment";
+  static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_5_environment";
   // Behind either, with the sky's map in the paths (RefSky): the form's number (rt_env.hlsli ENV_FORM_*).
   static constexpr const char* REF_LIGHT_SET_SKY_MAP = "_sky_map_";
   // The lab census built into rt_reference.cs_6_5.hlsl's ref_aux lanes (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli;
@@ -17147,6 +17153,7 @@ class RtScene12 {
   static constexpr uint32_t REF_INSIDE_DARK = 1u << 14;  // rt_reference.hlsli's: REF_INSIDE_MODES's "dark"
   static constexpr uint32_t REF_NO_END = 1u << 19;       // rt_reference.hlsli's
   static constexpr uint32_t REF_DRAWN_NORMAL = 1u << 20;  // rt_reference.hlsli's
+  static constexpr uint32_t REF_UNIFIED_HITS = 1u << 21;  // rt_reference.hlsli's
   static constexpr std::array<std::string_view, 3> REF_INSIDE_MODES = {"", "count", "dark"};
   static constexpr uint32_t REF_SOURCE_BOUNCE = 0;
   static constexpr uint32_t REF_SOURCE_REFLECTION = 1;
@@ -17215,6 +17222,8 @@ class RtScene12 {
     bool light = false;       // RENODX_TW_REF_LIGHT: the reflections' met light (REF_REFLECT_LIGHT)
     bool no_end = false;      // RENODX_TW_REF_NO_END (REF_NO_END)
     bool drawn_normal = false;  // RENODX_TW_REF_DRAWN_NORMAL (REF_DRAWN_NORMAL)
+    int unified_hits_asked = -1;  // RENODX_TW_REF_UNIFIED_HITS; under 0: the frame's own
+    bool unified_hits = false;    // the frame's paths are the unified's with the shine; from the freeze on what the run takes (REF_UNIFIED_HITS)
     std::array<char, 32> candidate_asked = {};   // RENODX_TW_REF_CANDIDATE
     uint32_t candidate = 0;                      // its index in REF_CANDIDATES (REF_CANDIDATES.size(): unknown)
     std::array<char, 32> code_break_asked = {};  // RENODX_TW_REF_BREAK
@@ -17472,7 +17481,7 @@ class RtScene12 {
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
           "  \"sharc_scene_scale\": {},\n"
           "  \"direct\": {},\n  \"light_disk\": {},\n  \"sun_share_unit\": 512,\n  \"light_set\": \"{}\",\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"census_built\": \"{}\",\n"
-          "  \"mask\": \"{}\",\n  \"grass_albedo\": \"guessed\",\n  \"off_pixel\": \"{}\",\n  \"no_end\": {},\n  \"drawn_normal\": {},\n{}{}"
+          "  \"mask\": \"{}\",\n  \"grass_albedo\": \"guessed\",\n  \"off_pixel\": \"{}\",\n  \"no_end\": {},\n  \"drawn_normal\": {},\n  \"unified_hits\": {},\n{}{}"
           "  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
           "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n  \"bands\": {},\n"
           "  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
@@ -17487,7 +17496,7 @@ class RtScene12 {
           REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SPECULAR_OCCLUSION)],
           REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, (run.mask_mode != 0) ? REF_MASKS[run.mask_mode] : std::string_view("unset"),
           (run.mask_mode != 0 || REF_AUX_CENSUS == "grass_hits") ? "0.001 of the distance" : "not told apart",  // RefPrimary's 2 in ref_aux.x
-          run.no_end, run.drawn_normal, grass_hits, dropped, REF_BREAKS[run.code_break],
+          run.no_end, run.drawn_normal, run.unified_hits, grass_hits, dropped, REF_BREAKS[run.code_break],
           (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
           run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.bands, run.settle, run.frames,
           REF_BATCH, run.seed, run.grid[0], run.grid[1], run.freeze_frame, settings, paths.flags,
@@ -17806,6 +17815,13 @@ class RtScene12 {
       list->ResourceBarrier(static_cast<UINT>(after.size()), after.data());
       // b0 (the last trace's: its flags, the sun's cone), b3 and b4 as the request had them.
       run.frozen_settings = run.trace_settings;
+      if (run.unified_hits_asked >= 0) {
+        run.unified_hits = run.unified_hits_asked != 0;
+      } else {
+#if defined(RENODX_UNIFIED_PT_MODULE)
+        run.unified_hits = pt_frame_ == call.frame && pt_lobes_;
+#endif
+      }
       run.frozen_mesh_hash = run.mesh_hash;
       run.constants = Buffer(PATHS_BYTES + LIGHT_CONSTANT_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       uint8_t* constants = nullptr;
@@ -17859,7 +17875,7 @@ class RtScene12 {
                    | (run.light_disk ? REF_LIGHT_DISK : 0u) | (run.light ? REF_REFLECT_LIGHT : 0u) | (run.code_break << REF_BREAK_SHIFT)
                    | (run.mask_mode << REF_MASK_SHIFT)
                    | ((REF_INSIDE_MODES[run.inside_mode] == "dark") ? REF_INSIDE_DARK : 0u) | (run.no_end ? REF_NO_END : 0u)
-                   | (run.drawn_normal ? REF_DRAWN_NORMAL : 0u),
+                   | (run.drawn_normal ? REF_DRAWN_NORMAL : 0u) | (run.unified_hits ? REF_UNIFIED_HITS : 0u),
                samples, first, group,
                per_group, run.seed, grid[0], band_rows});
     const bool group_done = band + 1 == run.bands && first + samples >= per_group;
@@ -19243,8 +19259,17 @@ class RtScene12 {
     const bool maps = passes.duplication_map || passes.smoothed_map;
     const bool sized = pt_size_ == std::array{width, height};
     const uint64_t pixels = uint64_t{width} * height;
-    const uint64_t psr_bytes = pixels * (passes.select ? 34 : 32);  // rt_pt_psr.hlsli
-    const auto psr_lacks = [&] { return !pt_psr_[0] || (passes.select && !pt_psr_depth_); };
+    // rt_pt_psr.hlsli: pt_psr_picture where the hits' materials are read, pt_psr_depth where Matched ReSTIR Neighbours alone asks.
+    const bool picture = PtReadsMaterials();
+    const DXGI_FORMAT depth_format = picture ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R16_FLOAT;
+    const bool depth_kept = picture || passes.select;
+    if (pt_psr_depth_ && (!depth_kept || pt_psr_depth_->GetDesc().Format != depth_format)) {
+      if (!WaitFor(own_value_)) return false;  // lists that ran may read it still
+      pt_psr_depth_.Reset();
+      WritePtViews();
+    }
+    const uint64_t psr_bytes = pixels * (32 + (picture ? 8 : (passes.select ? 2 : 0)));
+    const auto psr_lacks = [&] { return !pt_psr_[0] || (depth_kept && !pt_psr_depth_); };
     bool psr = mirrors && bytes + psr_bytes < pt_psr_refused_bytes_;
     bool psr_refused = false;
     if (sized && static_cast<bool>(pt_selection_) == passes.select && static_cast<bool>(pt_dup_map_) == maps && !(psr && psr_lacks())) return true;
@@ -19257,7 +19282,7 @@ class RtScene12 {
       return (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
              + (pt_previous_surface_[0] ? 0u : pixels * 12)  // three R32
              + ((maps && !pt_dup_map_) ? pixels * 10 : 0u)   // R32, R8G8, two R16
-             + ((psr && !pt_psr_[0]) ? pixels * 32 : 0u) + ((psr && passes.select && !pt_psr_depth_) ? pixels * 2 : 0u);  // rt_pt_psr.hlsli
+             + ((psr && !pt_psr_[0]) ? pixels * 32 : 0u) + ((psr && depth_kept && !pt_psr_depth_) ? pixels * (picture ? 8 : 2) : 0u);  // rt_pt_psr.hlsli
     };
     uint64_t room = UINT64_MAX;  // as last read
     // What ReSTIR GI holds in ReSTIR PT's place meanwhile is free for it [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:199-201: the
@@ -19344,7 +19369,6 @@ class RtScene12 {
     }
     if (!passes.select) {
       pt_selection_.Reset();
-      pt_psr_depth_.Reset();
     }
     if (!maps) {
       pt_sample_ids_.Reset();
@@ -19392,7 +19416,7 @@ class RtScene12 {
              && std::ranges::all_of(pt_previous_surface_, [&](auto& plane) { return texture(std::addressof(plane), DXGI_FORMAT_R32_UINT); })
              && (!maps || (texture(std::addressof(pt_sample_ids_), DXGI_FORMAT_R32_UINT) && texture(std::addressof(pt_dup_map_), PT_DUP_MAP_FORMAT)
                            && std::ranges::all_of(pt_smoothed_, [&](auto& map) { return texture(std::addressof(map), PT_SMOOTHED_FORMAT); })))
-             && (!psr || (psr_planes() && (!passes.select || texture(std::addressof(pt_psr_depth_), DXGI_FORMAT_R16_FLOAT))))
+             && (!psr || (psr_planes() && (!depth_kept || texture(std::addressof(pt_psr_depth_), depth_format))))
 #if defined(RENODX_PT_REUSE_TESTS)
              // A new buffer holds zeros (no D3D12_HEAP_FLAG_CREATE_NOT_ZEROED): the truth's sum starts there.
              && (test.reuse.partners == 0
@@ -27380,6 +27404,10 @@ class RtScene12 {
   }
   // Whether the rays' hits read the materials: the scene keeps what it has of them while the row is off, for its next frame on.
   [[nodiscard]] bool HitsReadMaterials() const { return materials_on_ && hit_materials_.Made(); }
+#if defined(RENODX_UNIFIED_PT_MODULE)
+  // Whether ReSTIR PT runs its kernels that read them: once they are made.
+  [[nodiscard]] bool PtReadsMaterials() const { return HitsReadMaterials() && !pt_material_set_.pipelines.empty(); }
+#endif
   // `own`, or while the hits read the placed draws' materials its twin whose hits read them (build.ps1 DxcMaterials), made at its first
   // need. Builds apart, as NVIDIA's sample compiles its passes anew for a material feature [NV: RTXPT 303b408 PTPipelineBaker.cpp:571].
   ID3D12PipelineState* WithMaterials(ID3D12PipelineState* own) {
@@ -30603,6 +30631,7 @@ class RtScene12 {
     bool depth_3 = false;
     bool torch_light = false;
     uint32_t sky_form = 0;
+    bool hit_materials = false;  // what a path meets is lit by its own material (HitsReadMaterials)
     std::array<uint32_t, 2> size = {};  // the render size
     bool operator==(const SharcFill&) const = default;
   };
@@ -30625,7 +30654,8 @@ class RtScene12 {
   static recording::SharcContent SharcContentOf(const SharcFill& fill) {
     return {.light = ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? recording::SHARC_LIGHT_WHOLE : recording::SHARC_LIGHT_LATER,
             .demodulated = ((fill.flags & SHARC_DEMODULATED) != 0) ? 1u : 0u,
-            .scene_scale = fill.scene_scale};
+            .scene_scale = fill.scene_scale,
+            .hit_materials = fill.hit_materials ? 1u : 0u};
   }
 #endif
   // Empties the cache at its next request, which then runs its update in a frame that already had one too.
