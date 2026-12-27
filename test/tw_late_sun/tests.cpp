@@ -870,6 +870,7 @@ int main(int argc, char** argv) {
     bool dressed = with_materials;  // they are sent
     bool by_pt = false;             // the frames' Light Bounce is ReSTIR PT's
     bool camera_cut = false;        // the next trace says so
+    bool new_scene = false;         // the next trace says so: the helper lets its radiance cache go
     float middle_grey = 0.f;
     std::vector<uint8_t> counted(PIXELS);
     std::vector<std::array<DirectX::PackedVector::HALF, 4>> guide(PIXELS);
@@ -937,7 +938,7 @@ int main(int argc, char** argv) {
       if (moving) {
         write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
       }
-      return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (burning ? RT_LOCAL_LIGHTS : 0u) | route, .ambient_range = 60.f, .frame = frame, .width = width, .height = height,
+      return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (burning ? RT_LOCAL_LIGHTS : 0u) | route, .kept_frames = (new_scene ? 1u : 0u), .ambient_range = 60.f, .frame = frame, .width = width, .height = height,
                                              .captures = captures, .lights = (burning ? std::span(torch_places) : std::span<std::array<float, 4>>()), .light_colours = torch_colours, .light_kinds = torch_kinds,
                                              .view_projection = view.view_projection, .eye = eye_now(), .light_size = (burning ? 0.1f : 0.f), .scene_flags = amd_word,
                                              .di_flags = (burning ? (RT_DI_LIGHTS | (in_memory ? RT_DI_SUN : 0u) | (unified ? (RT_DI_UNIFIED | RT_DI_UNIFIED_RR) : 0u)) : 0u) | (camera_cut ? RT_DI_RESET : 0u),
@@ -1052,6 +1053,8 @@ int main(int argc, char** argv) {
         if (walled && (step == first_step || step == WARM_FRAMES)) {
           light_picture((step < WARM_FRAMES) ? PICTURE_LIGHT_BEFORE : PICTURE_LIGHT);
         }
+        // The light without and with the torches or the materials, each from an empty cache: its cells keep what an unseen surface sent before.
+        new_scene = (torch_hits || with_materials) && step == first_step;
         camera_cut = cut && step == CUT_STEP;
         if (camera_cut || (cut && step == first_step)) {
           auto texels = sun_texels;
@@ -1214,13 +1217,16 @@ int main(int argc, char** argv) {
     Lights shown;
     size_t wrong = 0;
     const bool filtered = HasWord(argc, argv, "grey=1");
-    Lights plain;  // without the torches or the materials
+    // The G-buffer surface's light without and with the torches or the materials, no late paths beside it: they add to the ground's cache.
+    Lights plain;
+    Lights changed;
     if (torch_hits || with_materials) {
       burning = false;
       dressed = false;
       run(1000, PLATE_Y, 0u, &plain, nullptr);
       burning = with_torches;
       dressed = with_materials;
+      run(1000, PLATE_Y, 0u, &changed, nullptr);
     }
     if (bed || moving || apart_start || idle || filtered || watered || sunny_reuse || pt_bounce || (lit && leaning) || (cleaned && !by_nrd)) {
       Lights unfiltered;
@@ -1266,7 +1272,7 @@ int main(int argc, char** argv) {
     }
     std::printf("  %s\n", TraceStatus().c_str());
     if (torch_hits || with_materials) {
-      const double brighter = compare(plain.sum, right.sum).mean;
+      const double brighter = compare(plain.sum, changed.sum).mean;
       std::printf("  the G-buffer surface's light against one without the %s: %.2f %% brighter on the mean\n", (torch_hits ? "torches" : "materials"), 100.0 * brighter);
       Check(torch_hits ? brighter >= 0.05 : brighter <= -0.05, "what the paths hit is lit by the torches (torches=1), black by its material (materials=1)");
     }
