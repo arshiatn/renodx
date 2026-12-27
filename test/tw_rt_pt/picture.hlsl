@@ -128,7 +128,8 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   picture_albedo[pixel] = float4((128.f / 255.f).xxx, 1.f);
   picture_roughness[pixel] = 0.5f;
   const int column = int(floor((place.x + 2.7f) / 0.9f));
-  if ((abs(position.y - 3.f) < 0.001f || abs(position.z - 4.f) < 0.001f) && column >= 0 && column < 6) {
+  const float3 on_map = GlobalPlace(position);
+  if ((abs(on_map.y - 3.f) < 0.001f || abs(on_map.z - 4.f) < 0.001f) && column >= 0 && column < 6) {
     if (column < 2) {
       const uint cloth_codes[2][3] = {{77u, 59u, 128u}, {224u, 186u, 26u}};  // roughness, F0, base colour
       picture_roughness[pixel] = float(cloth_codes[column][0]) / 255.f;
