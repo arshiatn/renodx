@@ -4,10 +4,13 @@
  */
 
 // The sky as the third kind of light a path picks at a surface, and its share of a ray that leaves (R-2580; rt_rtxdi_pt_bridge.hlsli
-// PtPickLight, RAB_GetMISWeightForNEE, PtLeavingSky), under a map of the sky (sky_map.hpp), without a sun and without lamps. Known: the same
-// paths whose leaving rays alone bring the whole sky (CONTROL_SKY_BY_RAYS). No path is cut short (minimum throughput 0) but in K5.
+// PtPickLight, RAB_GetMISWeightForNEE, PtLeavingSky), under a map of the sky (sky_map.hpp), without a sun and without lamps but where they are
+// named. Known: the same paths whose leaving rays alone bring the whole sky (CONTROL_SKY_BY_RAYS). No path is cut short (minimum throughput 0)
+// but in K5 and K6.
 // K1 (part sky_pick), the mean: the initial pass's light past the first surface, with 0 and 1 bounce more, under both maps. Both builds walk
-//     the same rays, so their difference has the pick's noise alone. Planted faults: the pick's share 1; its shadow ray 1 m long.
+//     the same rays, so their difference has the pick's noise alone. Planted faults: the pick's share 1; its shadow ray 1 m long. And with 1
+//     bounce more beside the sun and the lamps, where one ray serves all three kinds. Planted fault: a kept sky weighed as if the other two
+//     had not been asked.
 // K2 (part sky_kept), all reuse on at Medium, the first surface's sky in the paths, at the foot of a wall: there the second surface lies too
 //     near to be joined, so the sky itself is the kept point, asked again for every pixel that takes it. Against the initial pass alone by
 //     rays. NVIDIA's footprint rule keeps a second surface from being joined within a few pixels of the edge alone (there the fault was
@@ -58,7 +61,8 @@ class SkyPickTest {
 
   void RunMean() {
     for (const bool bright : {false, true}) {
-      for (const uint32_t bounces : {0u, 1u}) MeanOfThePick(bright, bounces);
+      for (const uint32_t bounces : {0u, 1u}) MeanOfThePick(bright, bounces, false);
+      MeanOfThePick(bright, 1, true);
     }
   }
   void RunKept() {
@@ -120,15 +124,19 @@ class SkyPickTest {
   }
 
   // More frames until three standard errors are under the bar; never another bar.
-  void MeanOfThePick(bool bright, uint32_t bounces) const {
+  void MeanOfThePick(bool bright, uint32_t bounces, bool three_kinds) const {
     constexpr size_t LEAST = 256;
     constexpr size_t MOST = 8192;
-    const std::string test = std::format("K1, {}, Bounces {}", bright ? "a bright side" : "Game's Look", bounces + 1);
+    const std::string test = std::format("K1, {}, Bounces {}{}", bright ? "a bright side" : "Game's Look", bounces + 1, three_kinds ? ", sun and lamps too" : "");
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
     Picture picture = Under(bright ? &bright_ : &look_);
+    picture.lamps_lit = three_kinds;
+    picture.sun_up = three_kinds;
     if (!picture.Create() || !picture.Run("", {"PICTURE_GBUFFER"}, MakePtConstants(FrameAt(camera, 1)), camera, camera)) return Check(false, test + ": the scene");
     std::vector<Fault> builds = {Fault{}};
-    if (bright && bounces == 1) {
+    if (three_kinds) {
+      builds.push_back({"a kept sky weighed as if the other kinds had not been asked", {{BRIDGE, "  joined.M = 1.f;", "  joined.M = 1.f; if (sky_kept) joined.weightSum = sky_pick.weightSum;"}}});
+    } else if (bright && bounces == 1) {
       builds.push_back({"the pick's share 1", {{BRIDGE, "  return light_sample.share;", "  return 1.f;"}}});
       builds.push_back({"the pick's ray 1 m long", {{BRIDGE, "if (light_sample.light == PT_PICKED_SKY) return RAB_GetConservativeVisibility(surface, RAB_LightSamplePosition(light_sample));", "if (light_sample.light == PT_PICKED_SKY) return !SURFACE_OCCLUDED((dot(light_sample.position - surface.position, surface.normal) >= 0.f) ? surface.origin : surface.behind, normalize(light_sample.position - surface.position), 1.f);"}}});
     }
@@ -169,7 +177,7 @@ class SkyPickTest {
         const auto spread = [&](size_t build) { return squares[build] * static_cast<double>(apart.size() * PICTURE_PIXELS) / (light[build] * light[build]); };
         std::printf("     %s: a path's mean square over its squared mean: %.2f by the pick, %.2f by rays alone\n", test.c_str(), spread(0), spread(1));
       } else {
-        Check(off.value - (3. * off.error) > 3. * BAR, text);
+        Check(std::abs(off.value) - (3. * off.error) > 3. * BAR, text);
       }
     }
   }
