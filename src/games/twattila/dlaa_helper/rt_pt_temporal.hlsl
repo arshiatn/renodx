@@ -11,6 +11,9 @@
 // Not there: the checkerboard. As in NVIDIA's pass every thread of a group
 // goes through to the store: the boiling filter's barriers wait for all, and a pixel without a surface (or past the picture's
 // edge, in the reservoirs' last block) gets an empty reservoir.
+// PT_RAYGEN (build.ps1: the helper's builds) is NVIDIA's other form of the pass, a ray generation shader (:51-61; Shaders.cfg:64 -T lib, USE_RAY_QUERY=0),
+// with our rays, ray queries, in it. It has no group: driver 595.79 gets paths wrong that are walked by pixels of one group (rt_pt_spatial.hlsl). The
+// boiling filter is rt_pt_group_tests.hlsl's then.
 #if defined(PT_BODY_POINTS)
 #define PT_LAST_NUMBERS  // last frame's reservoirs hold last frame's numbers of the bodies (rt_pt_reservoir.hlsli)
 #if PT_BODY_POINTS == 3
@@ -18,7 +21,9 @@
 #endif
 #endif
 #include "./rt_rtxdi_pt_bridge.hlsli"
+#if !defined(PT_RAYGEN)
 #include "./rt_pt_boiling.hlsli"
+#endif
 #include "Rtxdi/PT/BoilingFilter.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
 #include "Rtxdi/PT/DuplicationMap.hlsli"
@@ -34,12 +39,18 @@
 #endif
 #include "Rtxdi/Utils/RandomSamplerPerPassSeeds.hlsli"
 
+#if defined(PT_RAYGEN)
+[shader("raygeneration")]
+void RayGen() {
+  const uint2 pixel = DispatchRaysIndex().xy;
+#else
 #if defined(CONTROL_LONE_PIXELS)
 [numthreads(1, 1, 1)]  // tests only: no pixel shares its bundle with another; without the boiling filter, which sums over the group
 #else
 [numthreads(RTXDI_BOILING_FILTER_GROUP_SIZE, RTXDI_BOILING_FILTER_GROUP_SIZE, 1)]
 #endif
 void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadID) {
+#endif
   fade_pixel = pixel;
   RTXDI_PTTemporalResamplingRuntimeParameters parameters = RTXDI_EmptyPTTemporalResamplingRuntimeParameters();
   parameters.pixelPosition = pixel;
@@ -72,9 +83,11 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
     specular_hit_distance[pixel] = PtMovedDistance(surface, reservoir, user_data);
 #endif
   }
+#if !defined(PT_RAYGEN)
   if (g_Const.restirPT.boilingFilter.enableBoilingFilter) {
     RTXDI_PTBoilingFilter(local_index, g_Const.restirPT.boilingFilter.boilingFilterStrength, reservoir);
   }
+#endif
 #if !defined(MUTANT_DUP_INPUTS_ALWAYS)
   if (RTXDI_PTNeedsDuplicationInputs(g_Const.restirPT.bufferIndices.temporalResamplingOutputBufferIndex, g_Const.restirPT))
 #endif

@@ -114,7 +114,7 @@ $material_twins = [Collections.Generic.List[string]]::new()
 function DxcMaterials {
   Dxc @args
   # Shader model 6.6 at least: dxc's 6.5 form loses the non-uniform mark of a texture read in a loop (the blends' layers).
-  $twin = (Twin @($args) '_materials') -replace '^cs_6_5$', 'cs_6_6'
+  $twin = (Twin @($args) '_materials') -replace '^(cs|lib)_6_5$', '${1}_6_6'
   Dxc -D RT_HIT_MATERIALS @twin
   $material_twins.Add([IO.Path]::GetFileName($twin[[Array]::IndexOf($twin, '-Fh') + 1]))
 }
@@ -272,7 +272,8 @@ $module_passes = @(@('rt_pt_initial', '', 'rt_pt_initial', $true), @('rt_pt_temp
                    @('rt_pt_initial', 'PT_MATTE', 'rt_pt_initial_matte', $true), @('rt_pt_temporal', 'PT_MATTE', 'rt_pt_temporal_matte', $true),
                    @('rt_pt_spatial', 'PT_MATTE', 'rt_pt_spatial_matte', $true), @('rt_pt_spatial', 'PT_MATCHED PT_MATTE', 'rt_pt_spatial_matched_matte', $true),
                    @('rt_pt_final', 'PT_MATTE', 'rt_pt_final_matte', $true), @('rt_pt_select', 'PT_MATCHED PT_MATTE', 'rt_pt_select_matte', $false),
-                   @('rt_pt_water', '', 'rt_pt_water', $true))
+                   @('rt_pt_water', '', 'rt_pt_water', $true),
+                   @('rt_pt_group_tests', '', 'rt_pt_boiling_filter', $false), @('rt_pt_group_tests', 'PT_FIREFLIES', 'rt_pt_firefly_test', $false))
 # With a twin whose paths' hits read the game's materials, but for the last pass, whose ray asks only how far; the other two read what the mirrors show in that form (rt_pt_psr.hlsli pt_psr_picture).
 $module_materials = @($module_passes | Where-Object { $_[3] -and $_[0] -ne 'rt_pt_final' } | ForEach-Object { $_[2] }) + 'rt_pt_select' + 'rt_pt_dupmap_smooth'
 # RENODX_TW_RECORDER_BUILD set: the path reuse forms that tests play against NVIDIA's shipped one too (rt_pt_host.hpp PtReuse; a
@@ -291,9 +292,12 @@ if ($rtxdi_found) {
   foreach ($module in $module_passes) {
     $defines = $module[1].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
     $compile = if ($module_materials -contains $module[2]) { 'DxcMaterials' } else { 'Dxc' }
-    & $compile -nologo -T cs_6_5 -E main -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -Fh "$out\$($module[2]).h" -Vn $module[2].ToUpper() "$PSScriptRoot\$($module[0]).hlsl"
+    # The reuse passes are ray generation shaders (rt_d3d12.hpp UnifiedKernel::ray_generation), the others compute.
+    $stage = if ($module[0] -in 'rt_pt_temporal', 'rt_pt_spatial') { @('lib', '-D', 'PT_RAYGEN') } else { @('cs', '-E', 'main') }
+    $words = $stage[1..($stage.Count - 1)]
+    & $compile -nologo -T "$($stage[0])_6_5" @words -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -Fh "$out\$($module[2]).h" -Vn $module[2].ToUpper() "$PSScriptRoot\$($module[0]).hlsl"
     if ($module[3]) {
-      & $compile -nologo -T cs_6_9 -E main -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -D OPACITY_MICROMAPS -Fh "$out\$($module[2])_omm.h" -Vn "$($module[2].ToUpper())_OMM" "$PSScriptRoot\$($module[0]).hlsl"
+      & $compile -nologo -T "$($stage[0])_6_9" @words -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -D OPACITY_MICROMAPS -Fh "$out\$($module[2])_omm.h" -Vn "$($module[2].ToUpper())_OMM" "$PSScriptRoot\$($module[0]).hlsl"
     }
   }
 }

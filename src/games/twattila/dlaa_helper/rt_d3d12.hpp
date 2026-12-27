@@ -498,12 +498,14 @@
 #define RENODX_PT_REUSE_TESTS 1
 #endif
 #include "./rt_pt_host.hpp"
+#include "rt_pt_boiling_filter.h"
 #include "rt_pt_dupmap.h"
 #include "rt_pt_dupmap_smooth.h"
 #include "rt_pt_final.h"
 #include "rt_pt_final_matte.h"
 #include "rt_pt_final_matte_omm.h"
 #include "rt_pt_final_omm.h"
+#include "rt_pt_firefly_test.h"
 #include "rt_pt_initial.h"
 #include "rt_pt_initial_matte.h"
 #include "rt_pt_initial_matte_omm.h"
@@ -7410,16 +7412,23 @@ class RtScene12 {
     std::string_view stem;
     std::span<const uint8_t> code;
     std::span<const uint8_t> code_omm;
+    bool ray_generation;  // a library with RayGen (build.ps1 $module_passes); left out: compute
+  };
+  // One of a mode's passes, made: either is null.
+  struct PassPipeline {
+    ComPtr<ID3D12PipelineState> compute;
+    ComPtr<ID3D12StateObject> rays;  // its record: PipelineSet::records, at the kernel's index
   };
   // A mode's pipelines (TakePipelines), made on a worker from its first request on; once: a failure leaves the hybrid. Its worker is
   // waited for in the destructor, before the device goes.
   struct PipelineSet {
     std::vector<UnifiedKernel> kernels;                            // what the worker makes, in `pipelines`' order
-    std::vector<ComPtr<ID3D12PipelineState>> pipelines;            // the request thread's (empty: none yet, or one failed)
-    std::future<std::vector<ComPtr<ID3D12PipelineState>>> making;
+    std::vector<PassPipeline> pipelines;                           // the request thread's (empty: none yet, or one failed)
+    std::future<std::vector<PassPipeline>> making;
+    ComPtr<ID3D12Resource> records;                                // the ray generation shaders' table, a RAY_RECORD a kernel (null: the set has none)
     uint64_t started_tick = 0;                                     // GetTickCount64 at the worker's start
     bool started = false;
-    HRESULT failure = S_OK;  // the worker's last CreateComputePipelineState result (read after `making`: ordered)
+    HRESULT failure = S_OK;  // the worker's last pipeline's result (read after `making`: ordered)
     std::string_view without = "the hybrid runs";  // what a failure leaves, for the log
   };
   // The primary in the lights' permutations at (light_ratio ? 2 : 0) + (torch_written ? 1 : 0), as rt_lights_di's; the torches'
@@ -7449,29 +7458,32 @@ class RtScene12 {
 #if defined(RENODX_PT_REUSE_TESTS)
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_INITIAL_NRD,
                            PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE, PT_SELECT_MATTE, PT_INITIAL_NRD_MATTE,
-                           PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_FINAL_COLOUR, PT_TRUTH_SUM,
+                           PT_BOILING_FILTER, PT_FIREFLY_TEST, PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_FINAL_COLOUR, PT_TRUTH_SUM,
                            PT_INITIAL_BODIES, PT_TEMPORAL_BODIES, PT_SPATIAL_BODIES, PT_SPATIAL_MATCHED_BODIES, PT_FINAL_BODIES, PT_KERNEL_COUNT };
 #else
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_INITIAL_NRD,
-                           PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE, PT_SELECT_MATTE, PT_INITIAL_NRD_MATTE, PT_KERNEL_COUNT };
+                           PT_INITIAL_MATTE, PT_TEMPORAL_MATTE, PT_SPATIAL_MATTE, PT_SPATIAL_MATCHED_MATTE, PT_FINAL_MATTE, PT_SELECT_MATTE, PT_INITIAL_NRD_MATTE,
+                           PT_BOILING_FILTER, PT_FIREFLY_TEST, PT_KERNEL_COUNT };
 #endif
   static inline const std::array<UnifiedKernel, PT_KERNEL_COUNT> PT_KERNELS = {{
       {.stem = "rt_pt_initial", .code = RT_PT_INITIAL, .code_omm = RT_PT_INITIAL_OMM},
-      {.stem = "rt_pt_temporal", .code = RT_PT_TEMPORAL, .code_omm = RT_PT_TEMPORAL_OMM},
-      {.stem = "rt_pt_spatial", .code = RT_PT_SPATIAL, .code_omm = RT_PT_SPATIAL_OMM},
-      {.stem = "rt_pt_spatial_matched", .code = RT_PT_SPATIAL_MATCHED, .code_omm = RT_PT_SPATIAL_MATCHED_OMM},
+      {.stem = "rt_pt_temporal", .code = RT_PT_TEMPORAL, .code_omm = RT_PT_TEMPORAL_OMM, .ray_generation = true},
+      {.stem = "rt_pt_spatial", .code = RT_PT_SPATIAL, .code_omm = RT_PT_SPATIAL_OMM, .ray_generation = true},
+      {.stem = "rt_pt_spatial_matched", .code = RT_PT_SPATIAL_MATCHED, .code_omm = RT_PT_SPATIAL_MATCHED_OMM, .ray_generation = true},
       {.stem = "rt_pt_select", .code = RT_PT_SELECT},
       {.stem = "rt_pt_dupmap", .code = RT_PT_DUPMAP},
       {.stem = "rt_pt_dupmap_smooth", .code = RT_PT_DUPMAP_SMOOTH},
       {.stem = "rt_pt_final", .code = RT_PT_FINAL, .code_omm = RT_PT_FINAL_OMM},
       {.stem = "rt_pt_initial_nrd", .code = RT_PT_INITIAL_NRD, .code_omm = RT_PT_INITIAL_NRD_OMM},
       {.stem = "rt_pt_initial_matte", .code = RT_PT_INITIAL_MATTE, .code_omm = RT_PT_INITIAL_MATTE_OMM},
-      {.stem = "rt_pt_temporal_matte", .code = RT_PT_TEMPORAL_MATTE, .code_omm = RT_PT_TEMPORAL_MATTE_OMM},
-      {.stem = "rt_pt_spatial_matte", .code = RT_PT_SPATIAL_MATTE, .code_omm = RT_PT_SPATIAL_MATTE_OMM},
-      {.stem = "rt_pt_spatial_matched_matte", .code = RT_PT_SPATIAL_MATCHED_MATTE, .code_omm = RT_PT_SPATIAL_MATCHED_MATTE_OMM},
+      {.stem = "rt_pt_temporal_matte", .code = RT_PT_TEMPORAL_MATTE, .code_omm = RT_PT_TEMPORAL_MATTE_OMM, .ray_generation = true},
+      {.stem = "rt_pt_spatial_matte", .code = RT_PT_SPATIAL_MATTE, .code_omm = RT_PT_SPATIAL_MATTE_OMM, .ray_generation = true},
+      {.stem = "rt_pt_spatial_matched_matte", .code = RT_PT_SPATIAL_MATCHED_MATTE, .code_omm = RT_PT_SPATIAL_MATCHED_MATTE_OMM, .ray_generation = true},
       {.stem = "rt_pt_final_matte", .code = RT_PT_FINAL_MATTE, .code_omm = RT_PT_FINAL_MATTE_OMM},
       {.stem = "rt_pt_select_matte", .code = RT_PT_SELECT_MATTE},
       {.stem = "rt_pt_initial_nrd_matte", .code = RT_PT_INITIAL_NRD_MATTE, .code_omm = RT_PT_INITIAL_NRD_MATTE_OMM},
+      {.stem = "rt_pt_boiling_filter", .code = RT_PT_BOILING_FILTER},
+      {.stem = "rt_pt_firefly_test", .code = RT_PT_FIREFLY_TEST},
 #if defined(RENODX_PT_REUSE_TESTS)
       {.stem = "rt_pt_pair_shift", .code = RT_PT_PAIR_SHIFT, .code_omm = RT_PT_PAIR_SHIFT_OMM},
       {.stem = "rt_pt_pair_spatial", .code = RT_PT_PAIR_SPATIAL},
@@ -7479,9 +7491,9 @@ class RtScene12 {
       {.stem = "rt_pt_final_colour", .code = RT_PT_FINAL_COLOUR},
       {.stem = "rt_pt_truth", .code = RT_PT_TRUTH},
       {.stem = "rt_pt_initial_bodies", .code = RT_PT_INITIAL_BODIES, .code_omm = RT_PT_INITIAL_BODIES_OMM},
-      {.stem = "rt_pt_temporal_bodies", .code = RT_PT_TEMPORAL_BODIES, .code_omm = RT_PT_TEMPORAL_BODIES_OMM},
-      {.stem = "rt_pt_spatial_bodies", .code = RT_PT_SPATIAL_BODIES, .code_omm = RT_PT_SPATIAL_BODIES_OMM},
-      {.stem = "rt_pt_spatial_matched_bodies", .code = RT_PT_SPATIAL_MATCHED_BODIES, .code_omm = RT_PT_SPATIAL_MATCHED_BODIES_OMM},
+      {.stem = "rt_pt_temporal_bodies", .code = RT_PT_TEMPORAL_BODIES, .code_omm = RT_PT_TEMPORAL_BODIES_OMM, .ray_generation = true},
+      {.stem = "rt_pt_spatial_bodies", .code = RT_PT_SPATIAL_BODIES, .code_omm = RT_PT_SPATIAL_BODIES_OMM, .ray_generation = true},
+      {.stem = "rt_pt_spatial_matched_bodies", .code = RT_PT_SPATIAL_MATCHED_BODIES, .code_omm = RT_PT_SPATIAL_MATCHED_BODIES_OMM, .ray_generation = true},
       {.stem = "rt_pt_final_bodies", .code = RT_PT_FINAL_BODIES, .code_omm = RT_PT_FINAL_BODIES_OMM},
 #endif
   }};
@@ -7581,13 +7593,13 @@ class RtScene12 {
     if (set->making.valid() && set->making.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
       set->pipelines = set->making.get();
       // All or none: a route runs only with every pipeline of it (the worker stops at the first it could not make).
-      const auto failed = std::ranges::find_if(set->pipelines, [](const ComPtr<ID3D12PipelineState>& pipeline) { return pipeline == nullptr; });
+      const auto failed = std::ranges::find_if(set->pipelines, [](const PassPipeline& pipeline) { return pipeline.compute == nullptr && pipeline.rays == nullptr; });
       if (failed == set->pipelines.end()) {
         slow_report_ += std::format("{}[TW ray tracing] {}'s {} pipelines are ready ({} ms after it was asked).", (slow_report_.empty() ? "" : "\n"), name,
                                     set->pipelines.size(), GetTickCount64() - set->started_tick);
         if (dxr12_ && QUERY_TWINS) {
           for (size_t index = 0; index < set->pipelines.size(); ++index) {
-            NoteSortedTwin(set->pipelines[index], set->kernels[index].code_omm.data());
+            NoteSortedTwin(set->pipelines[index].compute, set->kernels[index].code_omm.data());
           }
         }
       } else {
@@ -7599,8 +7611,15 @@ class RtScene12 {
     if (!asked || set->started) return;
     set->started = true;
     set->started_tick = GetTickCount64();
-    set->making = std::async(std::launch::async, [this, set, kernels = set->kernels]() -> std::vector<ComPtr<ID3D12PipelineState>> {
-      std::vector<ComPtr<ID3D12PipelineState>> made(kernels.size());
+    uint8_t* records = nullptr;
+    if (std::ranges::any_of(set->kernels, &UnifiedKernel::ray_generation)) {
+      set->records = Buffer(RAY_RECORD * set->kernels.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      if (set->records && FAILED(set->records->Map(0, nullptr, reinterpret_cast<void**>(&records)))) {
+        records = nullptr;
+      }
+    }
+    set->making = std::async(std::launch::async, [this, set, kernels = set->kernels, records]() -> std::vector<PassPipeline> {
+      std::vector<PassPipeline> made(kernels.size());
       const bool traced_twins = dxr12_ && QUERY_TWINS;
 #if defined(RENODX_RECORDER)
       // RENODX_TW_TEST_UNIFIED_MAKING_DELAY_MS=<ms> (tests only): a cold driver's making, held that long before its first.
@@ -7629,7 +7648,15 @@ class RtScene12 {
           if (set == std::addressof(pt_set_) && PtPieceRefused(L"pipeline")) break;
           if ((set == std::addressof(water_set_) || set == std::addressof(water_material_set_)) && PtPieceRefused(L"water")) break;
 #endif
-          if (!MakePso(code.data(), code.size(), &made[index], &set->failure)) break;
+          if (!kernels[index].ray_generation) {
+            if (!MakePso(code.data(), code.size(), &made[index].compute, &set->failure)) break;
+          } else if (records == nullptr) {
+            set->failure = E_OUTOFMEMORY;
+            break;
+          } else {
+            made[index].rays = MakeRayGeneration(code, L"RayGen", records + (RAY_RECORD * index), &set->failure);
+            if (!made[index].rays) break;
+          }
         }
       });
       return made;
@@ -9625,6 +9652,17 @@ class RtScene12 {
         // Shader Execution Reordering (bridge v18): the paths, SHaRC's update and ReSTIR PT's start by the sorted twin
         // of whichever build of theirs runs.
         const bool sorts = reorders_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
+        // A ray generation shader a pixel (MakeRayGeneration), its record `index` in `records`.
+        const auto dispatch_rays = [&](ID3D12StateObject* state, ID3D12Resource* records, size_t index, uint32_t rays_width, uint32_t rays_height) {
+          list->SetPipelineState1(state);
+          const D3D12_DISPATCH_RAYS_DESC rays = {
+              .RayGenerationShaderRecord = {.StartAddress = records->GetGPUVirtualAddress() + (RAY_RECORD * index), .SizeInBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES},
+              .Width = rays_width,
+              .Height = rays_height,
+              .Depth = 1,
+          };
+          list->DispatchRays(&rays);
+        };
         // A pass that lights hits, a texel or block a ray: `own`'s 8 x 8 groups, or its sorted twin [NV: RTXPT
         // Rtxpt/Sharc/SharcIntegration.cpp:447-455]. The twin is made on a compiler thread from the first request that asks; until it is
         // ready, where it could not be made and where `own` has none (a test build, a swapped stem) `own` runs, the same picture
@@ -9641,7 +9679,7 @@ class RtScene12 {
           }
           if (twin != nullptr && !std::exchange(twin->asked, true)) {
             if (!sorted_table_) {
-              sorted_table_ = Buffer(SORTED_RECORD * std::size(SORTED_TWINS), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+              sorted_table_ = Buffer(RAY_RECORD * std::size(SORTED_TWINS), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
               if (sorted_table_ && FAILED(sorted_table_->Map(0, nullptr, reinterpret_cast<void**>(&sorted_records_)))) {
                 sorted_table_.Reset();
               }
@@ -9649,37 +9687,7 @@ class RtScene12 {
             if (sorted_table_) {
               twin->making = std::async(std::launch::async, [this, index = twin->index] {
                 ComPtr<ID3D12StateObject> made;
-                OnCompilerThreads(1, [&](size_t) {
-                  const std::span<const unsigned char> code = SORTED_TWINS[index].second;
-                  D3D12_EXPORT_DESC ray_generation = {.Name = L"SortedRayGen"};
-                  const D3D12_DXIL_LIBRARY_DESC library = {.DXILLibrary = {.pShaderBytecode = code.data(), .BytecodeLength = code.size()},
-                                                           .NumExports = 1,
-                                                           .pExports = &ray_generation};
-                  // No TraceRay: nothing is carried [dev: RTXPT's path payload].
-                  const D3D12_RAYTRACING_SHADER_CONFIG shader_config = {.MaxPayloadSizeInBytes = 4, .MaxAttributeSizeInBytes = 8};
-                  const D3D12_RAYTRACING_PIPELINE_CONFIG1 pipeline_config = {.MaxTraceRecursionDepth = 1,
-                                                                             .Flags = D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS};
-                  const D3D12_GLOBAL_ROOT_SIGNATURE global = {.pGlobalRootSignature = root_signature_.Get()};
-                  const std::array<D3D12_STATE_SUBOBJECT, 4> subobjects = {{
-                      {.Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, .pDesc = &library},
-                      {.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, .pDesc = &shader_config},
-                      {.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1, .pDesc = &pipeline_config},
-                      {.Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, .pDesc = &global},
-                  }};
-                  const D3D12_STATE_OBJECT_DESC state_desc = {.Type = D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,
-                                                              .NumSubobjects = static_cast<UINT>(subobjects.size()),
-                                                              .pSubobjects = subobjects.data()};
-                  ComPtr<ID3D12StateObjectProperties> properties;
-                  if (FAILED(device_->CreateStateObject(&state_desc, IID_PPV_ARGS(made.GetAddressOf()))) || FAILED(made.As(&properties))) {
-                    made.Reset();
-                    return;
-                  }
-                  if (const void* identifier = properties->GetShaderIdentifier(ray_generation.Name); identifier != nullptr) {
-                    std::memcpy(sorted_records_ + (SORTED_RECORD * index), identifier, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
-                  } else {
-                    made.Reset();
-                  }
-                });
+                OnCompilerThreads(1, [&](size_t) { made = MakeRayGeneration(SORTED_TWINS[index].second, L"SortedRayGen", sorted_records_ + (RAY_RECORD * index)); });
                 return made;
               });
             } else if (!std::exchange(unsorted_said_, true)) {
@@ -9694,15 +9702,7 @@ class RtScene12 {
                                         (twin->state ? "runs." : "could not be made: its compute build runs."));
           }
           if (twin != nullptr && twin->state) {
-            list->SetPipelineState1(twin->state.Get());
-            const D3D12_DISPATCH_RAYS_DESC rays = {
-                .RayGenerationShaderRecord = {.StartAddress = sorted_table_->GetGPUVirtualAddress() + (SORTED_RECORD * twin->index),
-                                              .SizeInBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES},
-                .Width = hits_width,
-                .Height = hits_height,
-                .Depth = 1,
-            };
-            list->DispatchRays(&rays);
+            dispatch_rays(twin->state.Get(), sorted_table_.Get(), twin->index, hits_width, hits_height);
           } else {
             list->SetPipelineState(own);
             list->Dispatch((hits_width + 7) / 8, (hits_height + 7) / 8, 1);
@@ -10147,7 +10147,7 @@ class RtScene12 {
           if (details_) {
             gi_kernels += std::format(" {}", stem);
           }
-          return unified_set_.pipelines[kernel - unified_set_.kernels.begin()].Get();
+          return unified_set_.pipelines[kernel - unified_set_.kernels.begin()].compute.Get();
         };
 #else
         constexpr bool unified_gi = false;
@@ -11021,7 +11021,9 @@ class RtScene12 {
           for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", initial, 8},
                                                               {pt_passes.select, L"ReSTIR PT select", select, 8},
                                                               {pt_passes.temporal, L"ReSTIR PT temporal", temporal, 8},
+                                                              {pt_passes.boiling_filter, L"ReSTIR PT boiling filter", PT_BOILING_FILTER, 8},
                                                               {pt_passes.spatial && !paired, L"ReSTIR PT spatial", spatial, 8},
+                                                              {pt_passes.firefly_test && !paired, L"ReSTIR PT firefly test", PT_FIREFLY_TEST, 8},
                                                               {paired, L"ReSTIR PT pairs moved", PT_PAIR_SHIFT, 8},
                                                               {paired, L"ReSTIR PT pairs weighed", (pt_frame.reuse.colour ? PT_PAIR_SPATIAL_COLOUR : PT_PAIR_SPATIAL), 8},
                                                               {pt_passes.duplication_map, L"ReSTIR PT duplicates", PT_DUP_COUNT, 16},
@@ -11033,7 +11035,9 @@ class RtScene12 {
           for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", initial, 8},
                                                               {pt_passes.select, L"ReSTIR PT select", select, 8},
                                                               {pt_passes.temporal, L"ReSTIR PT temporal", temporal, 8},
+                                                              {pt_passes.boiling_filter, L"ReSTIR PT boiling filter", PT_BOILING_FILTER, 8},
                                                               {pt_passes.spatial, L"ReSTIR PT spatial", spatial, 8},
+                                                              {pt_passes.firefly_test, L"ReSTIR PT firefly test", PT_FIREFLY_TEST, 8},
                                                               {pt_passes.duplication_map, L"ReSTIR PT duplicates", PT_DUP_COUNT, 16},
                                                               {pt_passes.smoothed_map, L"ReSTIR PT duplicates smoothed", PT_DUP_SMOOTH, 16},
                                                               {true, L"ReSTIR PT final", final_shading, 8}}) {
@@ -11056,11 +11060,16 @@ class RtScene12 {
             const PtKernel kernel = pass.kernel;
 #endif
             Mark(list, pass.name);
+            const PassPipeline& pipeline = pt_kernels.pipelines[kernel];
+            const std::array<uint32_t, 2> groups = {(width + pass.group - 1) / pass.group, (height + pass.group - 1) / pass.group};
             if (pass.kernel == initial) {
-              dispatch_hits(pt_kernels.pipelines[kernel].Get(), width, height);
+              dispatch_hits(pipeline.compute.Get(), width, height);
+            } else if (pipeline.rays) {
+              // A group's pixels past the picture's edge too: they leave empty reservoirs there (rt_pt_temporal.hlsl).
+              dispatch_rays(pipeline.rays.Get(), pt_kernels.records.Get(), kernel, groups[0] * pass.group, groups[1] * pass.group);
             } else {
-              list->SetPipelineState(pt_kernels.pipelines[kernel].Get());
-              list->Dispatch((width + pass.group - 1) / pass.group, (height + pass.group - 1) / pass.group, 1);
+              list->SetPipelineState(pipeline.compute.Get());
+              list->Dispatch(groups[0], groups[1], 1);
             }
             list->ResourceBarrier(1, &uav_barrier);
           }
@@ -11603,7 +11612,7 @@ class RtScene12 {
             set_light_size(shared.rt_light_size);  // as the module's passes
             Mark(list, L"ReSTIR PT water");
             const PipelineSet& water_kernels = ((HitsReadMaterials() && !water_material_set_.pipelines.empty()) ? water_material_set_ : water_set_);
-            list->SetPipelineState(water_kernels.pipelines[0].Get());
+            list->SetPipelineState(water_kernels.pipelines[0].compute.Get());
             list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
             set_light_size(carried_light_size);
             list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
@@ -25614,7 +25623,7 @@ class RtScene12 {
       // The unified mode's primary (U2, rt_pt_primary): the sun's part, the lights' tiles, bits and DI marks.
       // The profile's sun slot times it all, the ambient slot 0 (no AO in the mode).
       Mark(list, L"unified primary");
-      list->SetPipelineState(unified_set_.pipelines[(light_ratio ? 2 : 0) + (torch_written ? 1 : 0)].Get());
+      list->SetPipelineState(unified_set_.pipelines[(light_ratio ? 2 : 0) + (torch_written ? 1 : 0)].compute.Get());
       if (gradient_noise) {
         list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | LIGHTS_GRADIENT_NOISE, 1);
       }
@@ -27871,6 +27880,41 @@ class RtScene12 {
     if (made) {
       note_neeat_twin();
     }
+    return made;
+  }
+  // A ray generation shader of the scene's root signature, its identifier at `record` of a shader table. Its rays are ray queries, no TraceRay: nothing is
+  // carried [dev: RTXPT's path payload]. Null: it could not be made. `result` (optional): CreateStateObject's HRESULT.
+  ComPtr<ID3D12StateObject> MakeRayGeneration(std::span<const unsigned char> code, const wchar_t* name, uint8_t* record, HRESULT* result = nullptr) const {
+    D3D12_EXPORT_DESC ray_generation = {.Name = name};
+    const D3D12_DXIL_LIBRARY_DESC library = {.DXILLibrary = {.pShaderBytecode = code.data(), .BytecodeLength = code.size()},
+                                             .NumExports = 1,
+                                             .pExports = &ray_generation};
+    const D3D12_RAYTRACING_SHADER_CONFIG shader_config = {.MaxPayloadSizeInBytes = 4, .MaxAttributeSizeInBytes = 8};
+    const D3D12_RAYTRACING_PIPELINE_CONFIG1 pipeline_config = {
+        .MaxTraceRecursionDepth = 1,
+        .Flags = (dxr12_ ? D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS : D3D12_RAYTRACING_PIPELINE_FLAG_NONE)};
+    const D3D12_GLOBAL_ROOT_SIGNATURE global = {.pGlobalRootSignature = root_signature_.Get()};
+    const std::array<D3D12_STATE_SUBOBJECT, 4> subobjects = {{
+        {.Type = D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, .pDesc = &library},
+        {.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, .pDesc = &shader_config},
+        {.Type = D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1, .pDesc = &pipeline_config},
+        {.Type = D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, .pDesc = &global},
+    }};
+    const D3D12_STATE_OBJECT_DESC state_desc = {.Type = D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,
+                                                .NumSubobjects = static_cast<UINT>(subobjects.size()),
+                                                .pSubobjects = subobjects.data()};
+    ComPtr<ID3D12StateObject> made;
+    ComPtr<ID3D12StateObjectProperties> properties;
+    HRESULT made_result = device_->CreateStateObject(&state_desc, IID_PPV_ARGS(made.GetAddressOf()));
+    if (SUCCEEDED(made_result)) {
+      made_result = made.As(&properties);
+    }
+    const void* identifier = (SUCCEEDED(made_result) ? properties->GetShaderIdentifier(name) : nullptr);
+    if (result != nullptr) {
+      *result = made_result;
+    }
+    if (identifier == nullptr) return nullptr;
+    std::memcpy(record, identifier, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES);
     return made;
   }
   // `own`, made of `code`, and its sorted twin where build.ps1's pairs have one. The request thread alone, which reads the map without a lock: what a
@@ -31351,7 +31395,7 @@ class RtScene12 {
     std::future<ComPtr<ID3D12StateObject>> making;
     bool asked = false;
   };
-  static constexpr uint64_t SORTED_RECORD = D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT;
+  static constexpr uint64_t RAY_RECORD = D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT;  // a ray generation shader's in its table
   bool reorders_ = false;
   bool unsorted_said_ = false;
   std::unordered_map<ID3D12PipelineState*, SortedTwin> sorted_twins_;
