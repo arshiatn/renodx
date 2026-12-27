@@ -861,7 +861,8 @@ int main(int argc, char** argv) {
     if (mutant.part == 25) return (changed == "rt_path.hlsli" && source.pass == &one_ray) || (changed == "rt_sharc_path.hlsli" && source.pass == &one_ray_sharc);
     if (source.pass == &one_ray || source.pass == &one_ray_sharc) return false;
     const bool paths_text = changed == "rt_path.hlsli" || changed == "rt_smoke_rays.hlsli" || changed == "rt_smoke_lit.hlsli";
-    if (source.pass == &paths_general || source.pass == &older_reuse) return mutant.part == 29 && paths_text;
+    if (source.pass == &older_reuse) return mutant.part == 29 && changed == "rt_path.hlsli";  // no smoke of its own: the light it keeps has it
+    if (source.pass == &paths_general) return mutant.part == 29 && paths_text;
     const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
     if (changed == "rt_gi_bridge.hlsli") return is_pass;
     if (changed == "rt_surface_moved.hlsli" || changed == "rt_camera.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
