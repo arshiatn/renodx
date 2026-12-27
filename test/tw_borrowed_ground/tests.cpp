@@ -6,14 +6,16 @@
 // The ground's light that half see-through things borrow (src/games/twattila/borrowed_ground.hpp, R-3372), on the graphics card, by the module's own
 // calls: a sun draw kept, then the first half see-through draw that asks. The truth beside it is the light the picture holds of that ground, from
 // the programs that lay it there: the game's own two sun shaders on the same G-buffer, patched as the add-on patches them (its sun, its ambient
-// light, its environment), the Light Bounce's composite, and the sums of the torches' and the reflection's pictures.
+// light), the game's own reflection pass (its environment, before that pass's blurs), the Light Bounce's composite, and the sums of the torches' and
+// the reflection's pictures.
 //
 // Bars, written before the first run:
 //  B1. At every pixel that has light to lend: its diffuse colour x diffuse + shine = that light, channel by channel, within 3 steps of a 16-bit
 //      float at the light's value (two pictures of 16 bits, and the sun's form within one: test/tw_rt_sun_light). Where the mirror's way comes
 //      within 1.5 degrees of the sun, 1 % of the light more: there an angle's last bits turn the highlight.
 //  B2. A coat on the ground: the search (borrowed_light.ps_4_0.hlsl), drawn at each lit pixel's own place with the ground's normal and with the
-//      lent views and constants, finds that pixel and hands out the two pictures' values. On the white ground (colour 1, no reflectance, no
+//      lent views and constants, finds that pixel and hands out the two pictures' values (all but the one in 16 that looks away from the eye,
+//      as the coat is seen from its front). On the white ground (colour 1, no reflectance, no
 //      specular colour) a white coat, diffuse + shine, then has the ground's own light within B1's bar.
 //  B3. Light to lend (diffuse's w 1) has every pixel of the standard and the skin model that is neither the sky nor water, nor covered since the
 //      trace (its depth more than 16 steps of 24 bits off the traced one; 6 steps off still has it), and no other; those lend 0.
@@ -22,7 +24,9 @@
 //  B5. The lent depth is the game's to the bit, the lent normal the G-buffer's within 1 of 127.
 //  B6. The pass leaves the game's compute stage, targets, depth view and predicate as they were, and a predicate that skips does not skip it.
 //  B7. Nothing is lent: before the ground's sun draw, for a mirror's view, under the game's MSAA, without the rays' shadow, places, sun, visibility
-//      or camera. A second ask in a frame gets the first one's answer without another pass; a present lets go of all that is the game's.
+//      or camera. A second ask in a frame gets the first one's answer without another pass; a present lets go of all that is the game's. Before the
+//      game's reflection pass has drawn, the ground mirrors the sun draw's cube, above the horizon alone. Without Ray Reconstruction the search
+//      gets RTX Remix's noise (which one it takes: tw_forward_light D3).
 // Six frames (CASES) take the bars. Then each planted fault (FAULTS: one place of the shader's text, or one wrong wire in what the module is handed) on
 // its own frame: its bar must fail there.
 // tests.exe <the game's shader dump> [compile]: 0 = every bar holds and every fault is caught; `compile` only fills the shader cache (no card).
@@ -201,16 +205,20 @@ struct Case {
   bool reflection = true;
   bool reflection_whole = true;
   bool reflection_material = false;  // the light has its material in it
-  bool own_environment = true;       // the reflection pass's cube, not the sun draw's
+  bool own_environment = true;       // the reflection pass has another cube than the sun draw
+  bool reflection_lobe = false;      // Squared Lobe
+  bool pass_occlusion = false;       // the reflection pass's draw has an occlusion of its own (t46)
+  bool ray_reconstruction = false;
 };
+constexpr float OCCLUSION_STRENGTH = 0.7f;
 constexpr std::array<UINT, 2> SMALLER = {192, 108};
 constexpr std::array<Case, 6> CASES = {{
-    {.name = "Ray Reconstruction", .view = SMALLER},
-    {.name = "unified path tracing", .torches = false, .reflection_material = true, .own_environment = false},
-    {.name = "NRD's pair", .view = SMALLER, .bounce_scale = 2, .bounce_resolved = true, .torches_shine = true, .reflection_whole = false, .own_environment = false},
+    {.name = "Ray Reconstruction", .view = SMALLER, .ray_reconstruction = true},
+    {.name = "unified path tracing", .torches = false, .reflection_material = true, .own_environment = false, .ray_reconstruction = true},
+    {.name = "NRD's pair", .view = SMALLER, .bounce_scale = 2, .bounce_resolved = true, .torches_shine = true, .reflection_whole = false, .own_environment = false, .reflection_lobe = true},
     {.name = "bounce at half size, directional", .hdr = false, .bounce_scale = 2, .directional = true, .ambient_rule = {0.4f, 0.f, 0.f, 0.f}},
     {.name = "no bounce, our ambient occlusion", .bounce = false, .ambient_rule = {0.f, 1.f, 0.f, 0.f}, .tint = false, .torches = false, .reflection = false, .own_environment = false},
-    {.name = "the game's ambient light", .hdr = false, .bounce = false, .ambient_rule = {}, .reflection = false, .own_environment = false},
+    {.name = "the game's ambient light", .hdr = false, .bounce = false, .ambient_rule = {}, .reflection = false, .own_environment = false, .pass_occlusion = true},
 }};
 
 // The G-buffer and the camera, the same in every frame, and the frame's own pictures.
@@ -223,10 +231,12 @@ struct Scene {
   std::vector<uint32_t> depth;  // 24 bits
   std::array<std::vector<std::array<uint8_t, 4>>, 3> channels;
   std::vector<Traced> traced;
+  std::vector<bool> looks_away;  // a normal picture's bend past the edge: no coat, whose normal looks to the eye, finds it
   std::array<Texture, 3> gbuffer;
   Texture depth_stencil;
   ComPtr<ID3D11DepthStencilView> depth_target;
   ComPtr<ID3D11ShaderResourceView> depth_view;
+  ComPtr<ID3D11ShaderResourceView> stencil_view;
   Texture traced_depth;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> cubes;  // the sun draw's and the reflection pass's
   ComPtr<ID3D11ShaderResourceView> white_cube;
@@ -279,6 +289,8 @@ ComPtr<ID3D11ShaderResourceView> Cube(const Float3& tone, bool even) {
   return view;
 }
 
+constexpr Float3 FORWARD = {0.5f, -0.35f, 0.8f};  // the camera's, not of length 1
+
 void MakeScene() {
   std::mt19937 random(3372);
   const auto uniform = [&](float low, float high) { return std::uniform_real_distribution<float>(low, high)(random); };
@@ -293,8 +305,18 @@ void MakeScene() {
     scene.depth.push_back(kind == 0 ? 0xFFFFFFu : static_cast<uint32_t>(std::lround((1.f - (NEAR_PLANE / view_depth)) * 16777215.f)));
     scene.traced.push_back(kind == 1 ? Traced::COVERED : (kind == 2 ? Traced::NEAR_ENOUGH : Traced::SAME));
     std::normal_distribution<float> gauss;
-    const Float3 normal = {gauss(random), gauss(random), gauss(random)};
-    const float length = std::sqrt((normal[0] * normal[0]) + (normal[1] * normal[1]) + (normal[2] * normal[2]));
+    Float3 normal = {};
+    float length = 0.f;
+    float away = 0.f;
+    while (std::abs(away) <= 0.02f * length) {
+      normal = {gauss(random), gauss(random), gauss(random)};
+      length = std::sqrt((normal[0] * normal[0]) + (normal[1] * normal[1]) + (normal[2] * normal[2]));
+      away = (normal[0] * FORWARD[0]) + (normal[1] * FORWARD[1]) + (normal[2] * FORWARD[2]);
+    }
+    scene.looks_away.push_back(random() % 16 == 0);
+    if ((away > 0.f) != scene.looks_away.back()) {
+      normal = {-normal[0], -normal[1], -normal[2]};
+    }
     const auto byte = [](float value) { return static_cast<uint8_t>(std::lround(std::clamp(value, 0.f, 1.f) * 255.f)); };
     std::array<std::array<uint8_t, 4>, 3> channels = {};
     for (size_t part = 0; part < 3; ++part) {
@@ -325,7 +347,9 @@ void MakeScene() {
   scene.depth_stencil = Make(WIDTH, HEIGHT, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, depth_stencil.data(), sizeof(uint32_t));
   constexpr D3D11_DEPTH_STENCIL_VIEW_DESC TARGET = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
   constexpr D3D11_SHADER_RESOURCE_VIEW_DESC VIEW = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+  constexpr D3D11_SHADER_RESOURCE_VIEW_DESC STENCIL = {.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
   Need(SUCCEEDED(device->CreateDepthStencilView(scene.depth_stencil.texture.Get(), &TARGET, scene.depth_target.GetAddressOf()))
+           && SUCCEEDED(device->CreateShaderResourceView(scene.depth_stencil.texture.Get(), &STENCIL, scene.stencil_view.GetAddressOf()))
            && SUCCEEDED(device->CreateShaderResourceView(scene.depth_stencil.texture.Get(), &VIEW, scene.depth_view.GetAddressOf())),
        "the depth's views");
   scene.cubes = {Cube({0.5f, 0.7f, 1.1f}, false), Cube({1.3f, 0.4f, 0.2f}, false)};
@@ -340,7 +364,7 @@ struct Camera {
       return Float3{way[0] / length, way[1] / length, way[2] / length};
     };
     const auto cross = [](const Float3& a, const Float3& b) { return Float3{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])}; };
-    const Float3 forward = unit({0.5f, -0.35f, 0.8f});
+    const Float3 forward = unit(FORWARD);
     const Float3 right = unit(cross({0.f, 1.f, 0.f}, forward));
     return std::array{right, cross(forward, right), forward};
   }();
@@ -412,6 +436,7 @@ struct SunShader {
   ComPtr<ID3D11ShaderReflection> reflection;
   ComPtr<ID3D11PixelShader> pixel;
 };
+SunShader reflection_shader = {.row = {.shader_hash = 0x66006BEA}};  // the game's own reflection pass
 std::array<SunShader, 2> sun_shaders = {{{.row = {.shader_hash = 0xC64DB947, .standard = true, .ao_slot = 4}}, {.row = {.shader_hash = 0x00D1F51E, .ao_slot = 4, .whole_light = true, .diffuse_rule = 1.f}}}};
 
 ComPtr<ID3D11VertexShader> full_screen;
@@ -431,6 +456,13 @@ void LoadShaders(const std::filesystem::path& dump) {
     bytes = shadows::PatchAmbient(bytes, &foliage);
     Need(!bytes.empty(), "a sun shader takes the ambient light's patch");
     Need(SUCCEEDED(device->CreatePixelShader(bytes.data(), bytes.size(), nullptr, shader.pixel.GetAddressOf())), "a sun shader");
+  }
+  {
+    std::ifstream file(dump / std::format("0x{:08X}.ps_5_0.cso", reflection_shader.row.shader_hash), std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    Need(!bytes.empty() && SUCCEEDED(D3DReflect(bytes.data(), bytes.size(), IID_PPV_ARGS(reflection_shader.reflection.GetAddressOf())))
+             && SUCCEEDED(device->CreatePixelShader(bytes.data(), bytes.size(), nullptr, reflection_shader.pixel.GetAddressOf())),
+         "the reflection pass's shader is in the dump");
   }
   constexpr std::string_view VERTICES = R"(
 void FullScreen(uint id : SV_VertexID, out float4 position : SV_Position) { position = float4((id == 1u) ? 3.f : -1.f, (id == 2u) ? -3.f : 1.f, 0.f, 1.f); }
@@ -462,6 +494,9 @@ struct Frame {
   Texture ambient_rule;
   Texture occlusion;
   Texture reflection;
+  Texture map;  // the ground's colours from above
+  Texture pass_occlusion;
+  std::vector<float> pass_occlusion_texels;
   std::array<Texture, 2> torches;
   Texture bounce;
   Texture geometry;
@@ -503,6 +538,17 @@ Frame MakeFrame(const Case& options) {
     occlusion.push_back(0.55f + (0.4f * std::sin(static_cast<float>(texel % options.view[0]) * 0.05f) * std::cos(static_cast<float>(texel / options.view[0]) * 0.07f)));
   }
   frame.occlusion = Picture(options.view[0], options.view[1], DXGI_FORMAT_R32_FLOAT, occlusion);
+
+  constexpr UINT MAP_SIDE = 64;
+  std::vector<Float4> map;
+  for (UINT texel = 0; texel < MAP_SIDE * MAP_SIDE; ++texel) {
+    const float across = static_cast<float>(texel % MAP_SIDE) / MAP_SIDE;
+    const float down = static_cast<float>(texel / MAP_SIDE) / MAP_SIDE;
+    map.push_back({0.2f + (0.6f * across), 0.7f - (0.5f * down), 0.1f + (0.4f * across * down), 1.f});
+  }
+  frame.map = Picture(MAP_SIDE, MAP_SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT, map);
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) frame.pass_occlusion_texels.push_back(static_cast<float>((pixel * 2654435761u) % 1000u) / 1000.f);
+  frame.pass_occlusion = Picture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, frame.pass_occlusion_texels);
 
   const UINT width = (WIDTH + options.bounce_scale - 1) / options.bounce_scale;
   const UINT height = (HEIGHT + options.bounce_scale - 1) / options.bounce_scale;
@@ -578,7 +624,7 @@ void SetView(const std::array<UINT, 2>& view) {
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 
-// The game's sun draw with what the add-on binds for it; its bindings stay.
+// The game's sun draw, or its reflection pass's, with what the add-on binds for it; its bindings stay.
 void BindSunDraw(const Case& options, const Frame& frame, const SunShader& shader, const Sunlight& sunlight, ID3D11ShaderResourceView* cube, ID3D11ShaderResourceView* occlusion) {
   context->ClearState();
   SetView(options.view);
@@ -592,19 +638,29 @@ void BindSunDraw(const Case& options, const Frame& frame, const SunShader& shade
     if (bind.Type == D3D_SIT_CBUFFER) {
       D3D11_SHADER_BUFFER_DESC buffer = {};
       shader.reflection->GetConstantBufferByName(bind.Name)->GetDesc(&buffer);
-      const std::vector<uint8_t> none((buffer.Size + 15u) & ~15u);  // no cascade of the game's shadow, no shroud, no overlay
+      std::vector<uint8_t> none((buffer.Size + 15u) & ~15u);  // no cascade of the game's shadow, no shroud, no overlay
+      if (name == "parameters" && shader.row.shader_hash == reflection_shader.row.shader_hash) {
+        // The whole view is nearer than the depths its march fades out at, so there is none; where a place lies on the map; the whole size.
+        constexpr std::array<Float4, 6> PASS = {{{}, {}, {0.f, 9.f, 10.f, 0.f}, {}, {0.45f, 0.55f, 120.f, 140.f}, {1.f, 0.f, 0.f, 0.f}}};
+        Need(none.size() >= sizeof(PASS), "the reflection pass's parameters");
+        std::memcpy(none.data(), PASS.data(), sizeof(PASS));
+      }
       const auto constants = (name == "camera_VS_PS" ? frame.camera : (name == "lighting_VS_PS" ? Constants(lighting.data(), sizeof(lighting)) : Constants(none.data(), none.size())));
       context->PSSetConstantBuffers(bind.BindPoint, 1, constants.GetAddressOf());
     } else if (bind.Type == D3D_SIT_SAMPLER) {
       const bool compares = (bind.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0;
-      const bool smooth = (name == "s_ssao" || name == "s_environment");
+      const bool smooth = (name == "s_ssao" || name == "s_environment" || name == "s_terrain");
       context->PSSetSamplers(bind.BindPoint, 1, Sampler(compares ? D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT : (smooth ? D3D11_FILTER_MIN_MAG_MIP_LINEAR : D3D11_FILTER_MIN_MAG_MIP_POINT)).GetAddressOf());
     } else {
       const std::map<std::string_view, ID3D11ShaderResourceView*> views = {
           {"gbuffer_channel_1_sampler", scene.gbuffer[0].srv.Get()}, {"gbuffer_channel_2_sampler", scene.gbuffer[1].srv.Get()}, {"gbuffer_channel_3_sampler", scene.gbuffer[2].srv.Get()},
-          {"gbuffer_channel_4_sampler", scene.depth_view.Get()}, {"s_ssao", occlusion}, {"s_environment", cube}};
+          {"gbuffer_channel_4_sampler", scene.depth_view.Get()}, {"s_ssao", occlusion}, {"s_environment", cube}, {"s_terrain", frame.map.srv.Get()},
+          {"t_depth_stencil_int", scene.stencil_view.Get()}};
       if (const auto view = views.find(name); view != views.end()) context->PSSetShaderResources(bind.BindPoint, 1, &view->second);
     }
+  }
+  if (shader.row.shader_hash == reflection_shader.row.shader_hash && options.pass_occlusion) {
+    context->PSSetShaderResources(46, 1, frame.pass_occlusion.srv.GetAddressOf());
   }
   const std::array<ID3D11ShaderResourceView*, 3> ours = {frame.visibility.srv.Get(), (options.tint ? frame.tint.srv.Get() : nullptr), frame.ambient_rule.srv.Get()};
   context->PSSetShaderResources(twattila::screen_space_shadows::internal::MASK_SLOT, static_cast<UINT>(ours.size()), ours.data());
@@ -696,6 +752,7 @@ struct Truth {
   std::vector<std::array<double, 3>> light;
   std::vector<std::array<double, 3>> plain_shine;
   std::vector<bool> near_mirror;  // B1's highlight
+  std::vector<double> mirrored_up;  // the mirrored way's part toward the sky
 };
 Truth MakeTruth(const Case& options, const Frame& frame) {
   Truth truth;
@@ -704,9 +761,10 @@ Truth MakeTruth(const Case& options, const Frame& frame) {
   const Sunlight whole;
   const Sunlight dark = {.colour = {}, .ambient = 0.f, .environment = true};
   const std::array sums = {DrawSun(options, frame, sun_shaders[0], whole, nullptr, frame.occlusion.srv.Get()), DrawSun(options, frame, sun_shaders[1], whole, nullptr, frame.occlusion.srv.Get())};
-  // The game's reflection of its environment, then its factor alone.
-  const auto environment = DrawSun(options, frame, sun_shaders[0], dark, cube, frame.occlusion.srv.Get());
+  // The game's environment as its reflection pass reads it, then how much of one the surface reflects, without the ambient occlusion and with it.
+  const auto environment = DrawSun(options, frame, reflection_shader, whole, cube, open.srv.Get());
   const auto factor = DrawSun(options, frame, sun_shaders[0], dark, scene.white_cube.Get(), open.srv.Get());
+  const auto shaded_factor = DrawSun(options, frame, sun_shaders[0], dark, scene.white_cube.Get(), frame.occlusion.srv.Get());
   const auto added = CompositeBounce(options, frame);
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
@@ -715,8 +773,11 @@ Truth MakeTruth(const Case& options, const Frame& frame) {
       std::array<double, 3> light = {};
       std::array<double, 3> plain_shine = {};
       const float mark = (options.reflection ? frame.reflection_texels[pixel][3] : 0.f);
-      const double roughness = 1. - Channel(0, pixel, 3);
-      const double share = (options.reflection_whole ? (mark > 0.5f ? 1. : 0.) : (roughness <= 0.75 ? std::min(double{mark}, 1.) : 0.));
+      const double gloss = Channel(0, pixel, 3);
+      const double lobe_roughness = 1. - (gloss <= 0.0031308 ? 12.92 * gloss : (1.055 * std::pow(gloss, 1. / 2.4)) - 0.055);
+      const bool traced_here = options.reflection && (options.reflection_whole ? mark > 0.5f : (options.reflection_lobe ? lobe_roughness : 1. - gloss) <= 0.75);
+      const double share = (traced_here ? std::min(double{mark}, 1.) : 0.);
+      const double pass_open = 1. - (OCCLUSION_STRENGTH * (1. - frame.pass_occlusion_texels[pixel]));
       for (size_t part = 0; part < 3; ++part) {
         light[part] = double{sums[skin ? 1 : 0][pixel][part]} + added[pixel][part];
         if (options.torches) {
@@ -728,7 +789,8 @@ Truth MakeTruth(const Case& options, const Frame& frame) {
           light[part] += frame.reflection_texels[pixel][part];
           plain_shine[part] += frame.reflection_texels[pixel][part];
         } else if (!skin) {
-          light[part] += ((1. - share) * environment[pixel][part]) + (options.reflection ? share * frame.reflection_texels[pixel][part] * factor[pixel][part] : 0.);
+          const double of_sky = (options.pass_occlusion ? pass_open * factor[pixel][part] : double{(traced_here ? factor : shaded_factor)[pixel][part]});
+          light[part] += ((1. - share) * environment[pixel][part] * of_sky) + (share * frame.reflection_texels[pixel][part] * factor[pixel][part]);
         }
       }
       truth.light.push_back(light);
@@ -745,6 +807,7 @@ Truth MakeTruth(const Case& options, const Frame& frame) {
       const double facing = dot(way, normal) / dot(normal, normal);
       double toward_sun = 0.;
       for (size_t axis = 0; axis < 3; ++axis) toward_sun -= (way[axis] - (2. * facing * normal[axis])) * whole.direction[axis];
+      truth.mirrored_up.push_back((way[1] - (2. * facing * normal[1])) / std::sqrt(dot(way, way)));
       truth.near_mirror.push_back(toward_sun / std::sqrt(dot(way, way)) > std::cos(1.5 * std::numbers::pi / 180.));
     }
   }
@@ -769,7 +832,10 @@ ground::Frame HandedOf(const Case& options, const Frame& frame) {
       .bounce = bounce::BounceOfFrame(),
       .reflection = (options.reflection ? frame.reflection.srv.Get() : nullptr),
       .reflection_whole = options.reflection && options.reflection_whole,
-      .environment = (options.own_environment ? scene.cubes[1].Get() : nullptr),
+      .reflection_lobe = options.reflection_lobe,
+      .reflection_occlusion = (options.pass_occlusion ? OCCLUSION_STRENGTH : 1.f),
+      .eye = EYE,
+      .ray_reconstruction = options.ray_reconstruction,
       .torches = (options.torches ? std::array{frame.torches[0].srv.Get(), frame.torches[1].srv.Get()} : std::array<ID3D11ShaderResourceView*, 2>{}),
       .torches_shine = options.torches_shine,
   };
@@ -861,6 +927,8 @@ ground::Loan Borrow(const Case& options, const Frame& frame, const Fault& fault,
   twattila::material_id::Update();
   BindSunDraw(options, frame, sun_shaders[0], {}, scene.cubes[0].Get(), frame.occlusion.srv.Get());
   ground::internal::KeepGround(context.Get(), sun_shaders[0].row);
+  BindSunDraw(options, frame, reflection_shader, {}, scene.cubes[options.own_environment ? 1 : 0].Get(), frame.occlusion.srv.Get());
+  ground::OnGroundLight(context.Get());
   handed = HandedOf(options, frame);
   if (fault.wire) fault.wire();
   if (!fault.from.empty()) {
@@ -905,10 +973,12 @@ std::array<std::vector<Float4>, 2> DrawCoat(const Case& options, const ground::L
   return {Read<Float4>(targets[0].texture.Get()), Read<Float4>(targets[1].texture.Get())};
 }
 
+bool IsLent(const ground::Loan& loan) { return loan.constants != nullptr && std::ranges::count(std::span(loan.views).first(borrowed::GROUND_VIEWS), nullptr) == 0; }
+
 Bars Judge(const Case& options, const Frame& frame, const Truth& truth, const Fault& fault) {
   Bars bars;
   const ground::Loan loan = Borrow(options, frame, fault, &bars);
-  if (std::ranges::find(loan.views, nullptr) != loan.views.end() || loan.constants == nullptr) {
+  if (!IsLent(loan)) {
     for (const int bar : {1, 2, 3, 4, 5}) bars.Break(bar, "nothing was lent");
     return bars;
   }
@@ -946,7 +1016,8 @@ Bars Judge(const Case& options, const Frame& frame, const Truth& truth, const Fa
       ++bars.lent;
       const bool white = std::ranges::all_of(std::array{0, 1, 2}, [&](size_t part) { return Colour(pixel, part) == 1.; }) && Channel(1, pixel, 3) == 0. && (IsSkin(pixel) ? scene.channels[2][pixel][0] == 0 : true);
       bars.white += white ? 1 : 0;
-      if (coats[0][pixel][3] != 1.f) bars.Break(2, where + ": the coat finds nothing");
+      const bool coated = !scene.looks_away[pixel];
+      if (coated && coats[0][pixel][3] != 1.f) bars.Break(2, where + ": the coat finds nothing");
       for (size_t part = 0; part < 3; ++part) {
         const double matte = Unpacked(diffuse[at][part]);
         const double shining = Unpacked(shine[at][part]);
@@ -955,9 +1026,9 @@ Bars Judge(const Case& options, const Frame& frame, const Truth& truth, const Fa
         const double off = std::abs((Colour(pixel, part) * matte) + shining - light);
         if (!(off <= allowed)) bars.Break(1, std::format("{} channel {}: {:.6f} x {:.6f} + {:.6f}, the ground has {:.6f}", where, part, Colour(pixel, part), matte, shining, light));
         if (!truth.near_mirror[pixel]) bars.worst = std::max(bars.worst, off / HalfStep(light));
-        if (coats[0][pixel][part] != static_cast<float>(matte) || coats[1][pixel][part] != static_cast<float>(shining)) bars.Break(2, where + ": the coat has another pixel's light");
-        const double coated = double{coats[0][pixel][part]} + coats[1][pixel][part];
-        if (white && !(std::abs(coated - light) <= allowed)) bars.Break(2, std::format("{} channel {}: a white coat has {:.6f}, the white ground {:.6f}", where, part, coated, light));
+        if (coated && (coats[0][pixel][part] != static_cast<float>(matte) || coats[1][pixel][part] != static_cast<float>(shining))) bars.Break(2, where + ": the coat has another pixel's light");
+        const double coat_light = double{coats[0][pixel][part]} + coats[1][pixel][part];
+        if (coated && white && !(std::abs(coat_light - light) <= allowed)) bars.Break(2, std::format("{} channel {}: a white coat has {:.6f}, the white ground {:.6f}", where, part, coat_light, light));
         const bool plain = (IsSkin(pixel) ? (scene.channels[1][pixel][3] == 0 && scene.channels[2][pixel][0] == 0) : (scene.channels[2][pixel][0] | scene.channels[2][pixel][1] | scene.channels[2][pixel][2]) == 0);
         const double expected = truth.plain_shine[pixel][part];
         if (plain && !(std::abs(shining - expected) <= HalfStep(expected))) bars.Break(4, std::format("{} channel {}: no specular colour, its shine is {:.6f}, not {:.6f}", where, part, shining, expected));
@@ -969,14 +1040,13 @@ Bars Judge(const Case& options, const Frame& frame, const Truth& truth, const Fa
 }
 
 // B7: when nothing is lent, and how often the pass runs.
-size_t JudgeAsks(const Case& options, const Frame& frame) {
+size_t JudgeAsks(const Case& options, const Frame& frame, const Truth& truth) {
   size_t broken = 0;
   const auto expect = [&](bool holds, const char* what) {
     if (holds) return;
     ++broken;
     std::printf("FAIL B7: %s\n", what);
   };
-  const auto lends = [](const ground::Loan& loan) { return loan.constants != nullptr && std::ranges::find(loan.views, nullptr) == loan.views.end(); };
   const auto kept = [&](const bounce::SunDraw& row) {
     ground::OnPresent();
     twattila::material_id::Update();
@@ -987,11 +1057,11 @@ size_t JudgeAsks(const Case& options, const Frame& frame) {
   const bounce::SunDraw row = sun_shaders[0].row;
   handed = HandedOf(options, frame);
   ground::OnPresent();
-  expect(!lends(ground::Lend(context.Get())), "light was lent before the ground's sun draw");
+  expect(!IsLent(ground::Lend(context.Get())), "light was lent before the ground's sun draw");
   auto mirror = row;
   mirror.mirror_view = true;
   kept(mirror);
-  expect(!lends(ground::Lend(context.Get())), "light was lent from a mirror's view");
+  expect(!IsLent(ground::Lend(context.Get())), "light was lent from a mirror's view");
   {
     ground::OnPresent();
     const D3D11_TEXTURE2D_DESC four = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {.Count = 4}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET};
@@ -1001,7 +1071,7 @@ size_t JudgeAsks(const Case& options, const Frame& frame) {
     BindSunDraw(options, frame, sun_shaders[0], {}, scene.cubes[0].Get(), frame.occlusion.srv.Get());
     context->PSSetShaderResources(0, 1, view.GetAddressOf());
     ground::internal::KeepGround(context.Get(), row);
-    expect(!lends(ground::Lend(context.Get())), "light was lent under the game's MSAA");
+    expect(!IsLent(ground::Lend(context.Get())), "light was lent under the game's MSAA");
   }
   const std::array<std::pair<const char*, std::function<void()>>, 5> missing = {{
       {"light was lent under the game's own shadow", [] { handed.sun_from_rays = false; }},
@@ -1014,7 +1084,35 @@ size_t JudgeAsks(const Case& options, const Frame& frame) {
     kept(row);
     handed = HandedOf(options, frame);
     take();
-    expect(!lends(ground::Lend(context.Get())), what);
+    expect(!IsLent(ground::Lend(context.Get())), what);
+  }
+  {
+    kept(row);
+    handed = HandedOf(options, frame);
+    const auto early = Read<Half4>(ground::Lend(context.Get()).views[3]);
+    BindSunDraw(options, frame, reflection_shader, {}, scene.cubes[0].Get(), frame.occlusion.srv.Get());
+    ground::OnGroundLight(context.Get());
+    context->ClearState();
+    const auto whole = Read<Half4>(ground::Lend(context.Get()).views[3]);
+    size_t other_above = 0;
+    size_t other_below = 0;
+    for (UINT y = 0; y < options.view[1]; ++y) {
+      for (UINT x = 0; x < options.view[0]; ++x) {
+        const size_t at = (size_t{y} * options.view[0]) + x;
+        const double up = truth.mirrored_up[At(x, y)];
+        const size_t other = (early[at] != whole[at] ? 1 : 0);
+        other_above += (up > 1e-3 ? other : 0);
+        other_below += (up < -1e-3 ? other : 0);
+      }
+    }
+    expect(other_above == 0 && other_below > 100, "before the reflection pass the ground does not mirror the sun draw's cube above the horizon alone");
+  }
+  {
+    kept(row);
+    handed = HandedOf(options, frame);
+    handed.ray_reconstruction = false;
+    const auto loan = ground::Lend(context.Get());
+    expect(IsLent(loan) && loan.views[borrowed::GROUND_VIEWS] != nullptr && loan.size == options.view, "the search's noise or the view's size is not lent");
   }
   kept(row);
   handed = HandedOf(options, frame);
@@ -1022,10 +1120,10 @@ size_t JudgeAsks(const Case& options, const Frame& frame) {
   const auto first = ground::Lend(context.Get());
   handed.places = nullptr;
   const auto second = ground::Lend(context.Get());
-  expect(lends(first) && first.views == second.views && first.constants == second.constants && host_calls == 1, "a second ask ran another pass, or got another answer");
+  expect(IsLent(first) && first.views == second.views && first.constants == second.constants && host_calls == 1, "a second ask ran another pass, or got another answer");
   ground::OnPresent();
-  expect(!ground::internal::ground.gbuffer[0] && !ground::internal::ground.sun[0] && !ground::internal::ground.ambient[0], "a present keeps something of the game's");
-  expect(!lends(ground::Lend(context.Get())), "the frame after lent the last one's light");
+  expect(!ground::internal::ground.gbuffer[0] && !ground::internal::ground.sun[0] && !ground::internal::ground.ambient[0] && !ground::internal::reflection_pass.environment[0], "a present keeps something of the game's");
+  expect(!IsLent(ground::Lend(context.Get())), "the frame after lent the last one's light");
   return broken;
 }
 
@@ -1049,7 +1147,10 @@ std::vector<Fault> Faults() {
       {.name = "the reflection without the surface's reflectivity", .frame = 0, .bar = 1, .from = " * ForwardGameShine(mirror, way)", .to = ""},
       {.name = "the reflectivity on a light that has it", .frame = 1, .bar = 1, .from = "traced.a > 1.75f", .to = "traced.a > 2.75f"},
       {.name = "the reflection on the skin too", .frame = 0, .bar = 1, .from = "(stencil & 15u) == TW_POINT_LIGHT_SLM", .to = "stencil != 0u"},
-      {.name = "the reflection's share not asked", .frame = 2, .bar = 1, .from = "? saturate(traced.a) : 0.f)", .to = "? 1.f : 0.f)"},
+      {.name = "the reflection's share not asked", .frame = 2, .bar = 1, .from = "traced_here ? saturate(traced.a) : 0.f;", .to = "traced_here ? 1.f : 0.f;"},
+      {.name = "the environment at a level of the roughness", .frame = 3, .bar = 1, .from = "Environment(mirrored, eye + place.xyz)", .to = "t_environment.SampleLevel(s_linear_clamp, mirrored, mirror.roughness * 8.f).rgb"},
+      {.name = "the map asked at the place from the eye", .frame = 3, .bar = 1, .from = "eye + place.xyz", .to = "place.xyz"},
+      {.name = "the ambient occlusion on what the rays left open", .frame = 2, .bar = 1, .from = "(traced_here ? 1.f : occlusion)", .to = "occlusion"},
       {.name = "light on the sky", .frame = 0, .bar = 3, .from = "lit ? 1.f : 0.f);", .to = "1.f);"},
       {.name = "light on water", .frame = 0, .bar = 3, .from = " && (uint(surface.channel_3.a * 255.f + 0.5f) & WATER_FLAG) == 0u", .to = ""},
       {.name = "light on what was covered since the trace", .frame = 0, .bar = 3, .from = " && abs(traced_depth - depth) <= 16.f / 16777216.f", .to = ""},
@@ -1059,7 +1160,12 @@ std::vector<Fault> Faults() {
       {.name = "WIRE: the visibility and the tint exchanged", .frame = 0, .bar = 1, .wire = [] { std::swap(ground.sun[0], ground.sun[1]); }},
       {.name = "WIRE: the ambient light's rule not taken along", .frame = 0, .bar = 1, .wire = [] { ground.sun[2].Reset(); }},
       {.name = "WIRE: the depth's slot for the ambient occlusion's", .frame = 5, .bar = 1, .wire = [] { ground.ambient[0] = scene.depth_view; }},
-      {.name = "WIRE: the sun draw's cube where the reflection pass has another", .frame = 0, .bar = 1, .wire = [] { handed.environment = nullptr; }},
+      {.name = "WIRE: the sun draw's cube where the reflection pass has another", .frame = 0, .bar = 1, .wire = [] { twattila::borrowed_ground::internal::reflection_pass.environment[0] = scene.cubes[0]; }},
+      {.name = "WIRE: not told that the reflection pass has drawn", .frame = 3, .bar = 1, .wire = [] { twattila::borrowed_ground::internal::reflection_pass.drawn = false; }},
+      {.name = "WIRE: the reflection pass's two buffers exchanged", .frame = 3, .bar = 1, .wire = [] { std::swap(twattila::borrowed_ground::internal::reflection_constants[0], twattila::borrowed_ground::internal::reflection_constants[1]); }},
+      {.name = "WIRE: the reflection pass's own occlusion not taken along", .frame = 5, .bar = 1, .wire = [] { twattila::borrowed_ground::internal::reflection_pass.occlusion.Reset(); }},
+      {.name = "WIRE: how much of that occlusion counts not handed over", .frame = 5, .bar = 1, .wire = [] { handed.reflection_occlusion = 1.f; }},
+      {.name = "WIRE: not told that the rays' limit is the lobe's", .frame = 2, .bar = 1, .wire = [] { handed.reflection_lobe = false; }},
       {.name = "WIRE: not told that the reflection is whole", .frame = 0, .bar = 1, .wire = [] { handed.reflection_whole = false; }},
       {.name = "WIRE: told that the reflection is whole", .frame = 2, .bar = 1, .wire = [] { handed.reflection_whole = true; }},
       {.name = "WIRE: not told that the torches are shine alone", .frame = 2, .bar = 4, .wire = [] { handed.torches_shine = false; }},
@@ -1109,7 +1215,7 @@ int main(int count, char** words) {
   }
   const auto& [first_frame, first_truth] = frames.front();
   SetBounce(CASES.front(), first_frame);
-  const size_t asks = JudgeAsks(CASES.front(), first_frame);
+  const size_t asks = JudgeAsks(CASES.front(), first_frame, first_truth);
   std::printf("%s B7\n", (asks == 0 ? "PASS" : "FAIL"));
   passed = passed && asks == 0;
 

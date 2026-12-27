@@ -52,7 +52,10 @@ struct Frame {
   light_bounce::FrameBounce bounce;
   ID3D11ShaderResourceView* reflection = nullptr;  // the rays' on the ground (null: none)
   bool reflection_whole = false;                   // at every roughness
-  ID3D11ShaderResourceView* environment = nullptr;  // the reflection pass's cube (null: the sun draw's)
+  bool reflection_lobe = false;                    // Squared Lobe
+  float reflection_occlusion = 1.f;                // shared.h's: how much of the reflection pass's own occlusion counts
+  std::array<float, 3> eye = {};                   // the world's place `places` are from
+  bool ray_reconstruction = false;                 // cleans the picture: the search takes white noise
   std::array<ID3D11ShaderResourceView*, 2> torches = {};  // the path-traced torches on the ground (null: none)
   bool torches_shine = false;                             // their shine alone: the bounce brings the rest (NRD's pair)
 };
@@ -62,21 +65,39 @@ using Host = Frame (*)();
 struct Loan {
   std::array<ID3D11ShaderResourceView*, borrowed_light::VIEWS> views = {};
   ID3D11Buffer* constants = nullptr;
+  std::array<UINT, 2> size = {};  // the view's whose ground it is
 };
 
 namespace internal {
+
+// RTX Remix's 64 masks of blue noise [NV: RTX Remix a437ee8 rtx_resources.cpp:854-897], two in a texel of 32 slices (dlaa_helper/blue_noise/LICENSE.md).
+constexpr UINT NOISE_SIDE = 128;
+constexpr UINT NOISE_SLICES = 32;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+constexpr uint8_t NOISE[] = {
+#embed "./dlaa_helper/blue_noise/stbn_128x128x64.bin"
+};
+#pragma clang diagnostic pop
+static_assert(sizeof(NOISE) == size_t{2} * NOISE_SIDE * NOISE_SIDE * NOISE_SLICES);
 
 // borrowed_ground.cs_5_0.hlsl's.
 constexpr uint32_t BOUNCE = 1;
 constexpr uint32_t REFLECTED_WHOLE = 2;
 constexpr uint32_t TORCHES_SHINE = 4;
+constexpr uint32_t REFLECTED = 8;
+constexpr uint32_t REFLECTED_LOBE = 16;
+constexpr uint32_t ENVIRONMENT = 32;
+constexpr uint32_t REFLECTION_OCCLUSION = 64;
+constexpr UINT ENVIRONMENT_VIEW = 5;       // ssr_environment.hlsli's cube and map, its two buffers
+constexpr UINT ENVIRONMENT_CONSTANTS = 2;
 constexpr UINT FIRST_VIEW = 60;
 constexpr UINT VIEW_SLOTS = 71;
 constexpr UINT CONSTANTS_SLOT = 13;
 constexpr uint64_t UNUSED_FRAMES = 600;  // the pictures go this long after the last draw that asked, as late_light.hpp's
 
 // The ground's depth, normal, diffuse light and shine.
-constexpr std::array<DXGI_FORMAT, borrowed_light::VIEWS> FORMATS = {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R8G8B8A8_SNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
+constexpr std::array<DXGI_FORMAT, borrowed_light::GROUND_VIEWS> FORMATS = {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R8G8B8A8_SNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
 
 struct Picture {
   ComPtr<ID3D11ShaderResourceView> view;
@@ -88,7 +109,8 @@ struct Objects {
   std::array<UINT, 2> size = {};
   bool made = false;  // all of it for this device and size
   AskAgain again;
-  std::array<Picture, borrowed_light::VIEWS> pictures;
+  std::array<Picture, borrowed_light::GROUND_VIEWS> pictures;
+  ComPtr<ID3D11ShaderResourceView> noise;  // made when the search first asks for it
   ComPtr<ID3D11ComputeShader> shader;
   ComPtr<ID3D11ComputeShader> shader_direct;
   ComPtr<ID3D11Buffer> constants;
@@ -103,9 +125,19 @@ struct Ground {
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> ambient;
 };
 
+// What the game's reflection pass read (shaders/ssr00_0x66006BEA.ps_5_0.hlsl), until the next present.
+struct ReflectionPass {
+  bool drawn = false;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> environment;  // its cube, the map's colours from above
+  ComPtr<ID3D11ShaderResourceView> occlusion;                   // the environment's own one (rt_reflection.hlsli t46)
+};
+
 static Host host = nullptr;
 static Objects objects;
 static Ground ground;
+static ReflectionPass reflection_pass;
+// Copies of that pass's lighting and parameters: the game may write its own again before the first draw that asks.
+static std::array<ComPtr<ID3D11Buffer>, 2> reflection_constants;
 static Loan loan;
 static bool asked = false;  // in this frame
 static uint64_t frame_number = 0;
@@ -124,7 +156,9 @@ inline void KeepGround(ID3D11DeviceContext* native, const light_bounce::SunDraw&
   // The game's MSAA has no light of the rays.
   if (std::ranges::any_of(kept.gbuffer, [](const auto& view) {
         D3D11_SHADER_RESOURCE_VIEW_DESC desc = {};
-        if (view) view->GetDesc(&desc);
+        if (view) {
+          view->GetDesc(&desc);
+        }
         return desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D;
       })) {
     return;
@@ -145,7 +179,19 @@ inline bool Prepare(ID3D11DeviceContext* native, const Frame& frame) {
   if (objects.device != device || objects.size != frame.view_size) {
     objects = {.device = device, .size = frame.view_size};
   }
-  if (objects.made) return true;
+  const auto make_noise = [&] {
+    if (frame.ray_reconstruction || objects.noise) return true;
+    constexpr D3D11_TEXTURE2D_DESC DESC = {.Width = NOISE_SIDE, .Height = NOISE_SIDE, .MipLevels = 1, .ArraySize = NOISE_SLICES, .Format = DXGI_FORMAT_R8G8_UNORM, .SampleDesc = {.Count = 1},
+                                           .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    std::array<D3D11_SUBRESOURCE_DATA, NOISE_SLICES> slices = {};
+    for (size_t slice = 0; slice < slices.size(); ++slice) {
+      slices[slice] = {.pSysMem = NOISE + (slice * 2 * NOISE_SIDE * NOISE_SIDE), .SysMemPitch = 2 * NOISE_SIDE};
+    }
+    ComPtr<ID3D11Texture2D> texture;
+    return SUCCEEDED(device->CreateTexture2D(&DESC, slices.data(), texture.GetAddressOf()))
+           && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, objects.noise.ReleaseAndGetAddressOf()));
+  };
+  if (objects.made && make_noise()) return true;
   if (objects.again.Waits(frame_number)) return false;
   const D3D11_BUFFER_DESC constants = {.ByteWidth = sizeof(borrowed_light::Constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_SAMPLER_DESC trilinear = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -153,7 +199,7 @@ inline bool Prepare(ID3D11DeviceContext* native, const Frame& frame) {
   objects.made = SUCCEEDED(device->CreateComputeShader(__borrowed_ground.data(), __borrowed_ground.size(), nullptr, objects.shader.ReleaseAndGetAddressOf()))
                  && SUCCEEDED(device->CreateComputeShader(__borrowed_ground_direct.data(), __borrowed_ground_direct.size(), nullptr, objects.shader_direct.ReleaseAndGetAddressOf()))
                  && SUCCEEDED(device->CreateBuffer(&constants, nullptr, objects.constants.ReleaseAndGetAddressOf()))
-                 && SUCCEEDED(device->CreateSamplerState(&trilinear, objects.trilinear.ReleaseAndGetAddressOf()));
+                 && SUCCEEDED(device->CreateSamplerState(&trilinear, objects.trilinear.ReleaseAndGetAddressOf())) && make_noise();
   for (size_t picture = 0; objects.made && picture < FORMATS.size(); ++picture) {
     const D3D11_TEXTURE2D_DESC desc = {.Width = frame.view_size[0], .Height = frame.view_size[1], .MipLevels = 1, .ArraySize = 1, .Format = FORMATS[picture], .SampleDesc = {.Count = 1},
                                        .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
@@ -207,7 +253,12 @@ inline Loan Lend(ID3D11DeviceContext* native) {
       .view_size = {frame.view_size[0], frame.view_size[1]},
       .frame = static_cast<uint32_t>(internal::frame_number),
       .ground_flags = (frame.bounce.constants != nullptr ? internal::BOUNCE : 0u) | (frame.reflection_whole ? internal::REFLECTED_WHOLE : 0u)
-                      | (frame.torches_shine ? internal::TORCHES_SHINE : 0u),
+                      | (frame.torches_shine ? internal::TORCHES_SHINE : 0u) | (frame.reflection != nullptr ? internal::REFLECTED : 0u)
+                      | (frame.reflection_lobe ? internal::REFLECTED_LOBE : 0u) | (internal::reflection_pass.drawn ? internal::ENVIRONMENT : 0u)
+                      | (internal::reflection_pass.occlusion ? internal::REFLECTION_OCCLUSION : 0u),
+      .asks_blue_noise = (frame.ray_reconstruction ? 0u : 1u),
+      .reflection_occlusion = frame.reflection_occlusion,
+      .eye = {frame.eye[0], frame.eye[1], frame.eye[2], 1.f},
   };
   for (size_t axis = 0; axis < constants.pixel_ways.size(); ++axis) {
     const std::span<const float, 4> way(frame.clip_to_eye.data() + (4 * axis), 4);
@@ -219,22 +270,26 @@ inline Loan Lend(ID3D11DeviceContext* native) {
   std::ranges::transform(ground.gbuffer, views.begin() + apply::VIEWS_SLOT + apply::GBUFFER_VIEW, &ComPtr<ID3D11ShaderResourceView>::Get);
   views[apply::VIEWS_SLOT + apply::PREPARED_VIEW + 1] = frame.bounce.shown.geometry;
   std::ranges::copy(frame.bounce.shown.sh, views.begin() + apply::SH_VIEWS_SLOT);
-  std::ranges::copy(std::array{frame.places, frame.sun, ground.sun[0].Get(), ground.sun[1].Get(), ground.sun[2].Get(), ground.ambient[0].Get(),
-                               (frame.environment != nullptr ? frame.environment : ground.ambient[1].Get()), frame.reflection, frame.torches[0], frame.torches[1], material},
+  const auto& pass = internal::reflection_pass;
+  views[internal::ENVIRONMENT_VIEW] = (pass.drawn ? pass.environment[0] : ground.ambient[1]).Get();
+  views[internal::ENVIRONMENT_VIEW + 1] = pass.environment[1].Get();
+  std::ranges::copy(std::array{frame.places, frame.sun, ground.sun[0].Get(), ground.sun[1].Get(), ground.sun[2].Get(), ground.ambient[0].Get(), pass.occlusion.Get(), frame.reflection,
+                               frame.torches[0], frame.torches[1], material},
                     views.begin() + internal::FIRST_VIEW);
-  std::array<ID3D11UnorderedAccessView*, borrowed_light::VIEWS> writes = {};
+  std::array<ID3D11UnorderedAccessView*, borrowed_light::GROUND_VIEWS> writes = {};
   std::ranges::transform(objects.pictures, writes.begin(), [](const auto& picture) { return picture.write.Get(); });
 
   {
     const PredicateOff predicate_off(native);
     const OutputsOff outputs_off(native);  // the depth is among the views
-    const ComputeBindings<internal::VIEW_SLOTS, internal::CONSTANTS_SLOT + 1, borrowed_light::VIEWS> game(native);
+    const ComputeBindings<internal::VIEW_SLOTS, internal::CONSTANTS_SLOT + 1, borrowed_light::GROUND_VIEWS> game(native);
     native->UpdateSubresource(objects.constants.Get(), 0, nullptr, &constants, 0, 0);
-    constexpr std::array<ID3D11UnorderedAccessView*, borrowed_light::VIEWS> NO_WRITES = {};
+    constexpr std::array<ID3D11UnorderedAccessView*, borrowed_light::GROUND_VIEWS> NO_WRITES = {};
     native->CSSetUnorderedAccessViews(0, static_cast<UINT>(NO_WRITES.size()), NO_WRITES.data(), nullptr);
     native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
     native->CSSetConstantBuffers(apply::CONSTANTS_SLOT + apply::CAMERA_CONSTANTS, 1, &frame.bounce.camera);
     native->CSSetConstantBuffers(apply::CONSTANTS_SLOT + apply::CAMERA_CONSTANTS + 1, 1, &frame.bounce.constants);
+    native->CSSetConstantBuffers(internal::ENVIRONMENT_CONSTANTS, static_cast<UINT>(internal::reflection_constants.size()), internal::reflection_constants[0].GetAddressOf());
     native->CSSetConstantBuffers(internal::CONSTANTS_SLOT, 1, objects.constants.GetAddressOf());
     native->CSSetSamplers(0, 1, objects.trilinear.GetAddressOf());
     native->CSSetUnorderedAccessViews(0, static_cast<UINT>(writes.size()), writes.data(), nullptr);
@@ -243,20 +298,50 @@ inline Loan Lend(ID3D11DeviceContext* native) {
     native->Dispatch((frame.view_size[0] + 7) / 8, (frame.view_size[1] + 7) / 8, 1);
   }
   std::ranges::transform(objects.pictures, internal::loan.views.begin(), [](const auto& picture) { return picture.view.Get(); });
+  internal::loan.views[borrowed_light::GROUND_VIEWS] = objects.noise.Get();
   internal::loan.constants = objects.constants.Get();
+  internal::loan.size = frame.view_size;
   return internal::loan;
 }
 
-// Behind the game's reflection pass, the last light the ground gets (in each of 480 recorded frames all sun and point light draws stand before it): what
-// a draw before it borrowed had no reflection yet, the next one gets the whole light.
-inline void OnGroundLight() {
+// Behind the draw of the game's reflection pass, its bindings standing on `native`: the last light the ground gets (in each of 480 recorded frames all
+// sun and point light draws stand before it). What a draw before it borrowed had no reflection yet, the next one gets the whole light.
+inline void OnGroundLight(ID3D11DeviceContext* native) {
   internal::loan = {};
   internal::asked = false;
+  auto& pass = internal::reflection_pass;
+  if (native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || !frame_history::MainOrHalfViewport(native)) return;
+  internal::ReflectionPass read = {.drawn = true};
+  native->PSGetShaderResources(4, static_cast<UINT>(read.environment.size()), read.environment[0].GetAddressOf());
+  native->PSGetShaderResources(46, 1, read.occlusion.GetAddressOf());
+  std::array<ComPtr<ID3D11Buffer>, 2> games;  // lighting_VS_PS, parameters
+  native->PSGetConstantBuffers(1, static_cast<UINT>(games.size()), games[0].GetAddressOf());
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  for (size_t index = 0; index < games.size(); ++index) {
+    if (!games[index]) return;
+    D3D11_BUFFER_DESC desc = {};
+    games[index]->GetDesc(&desc);
+    auto& copy = internal::reflection_constants[index];
+    D3D11_BUFFER_DESC made = {};
+    ComPtr<ID3D11Device> made_on;
+    if (copy) {
+      copy->GetDesc(&made);
+      copy->GetDevice(made_on.GetAddressOf());
+    }
+    if (made.ByteWidth != desc.ByteWidth || made_on != device) {
+      desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      if (FAILED(device->CreateBuffer(&desc, nullptr, copy.ReleaseAndGetAddressOf()))) return;
+    }
+    native->CopyResource(copy.Get(), games[index].Get());
+  }
+  pass = std::move(read);
 }
 
 // Every present: nothing of the game's is held longer.
 inline void OnPresent() {
   internal::ground = {};
+  internal::reflection_pass = {};
   internal::loan = {};
   internal::asked = false;
   ++internal::frame_number;
@@ -267,6 +352,8 @@ inline void OnPresent() {
 
 inline void Release() {
   internal::ground = {};
+  internal::reflection_pass = {};
+  internal::reflection_constants = {};
   internal::loan = {};
   internal::objects = {};
 }
@@ -276,7 +363,13 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (device->get_api() != reshade::api::device_api::d3d11) return;
   auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-  if (internal::objects.device.Get() == native) Release();
+  ComPtr<ID3D11Device> copied_on;
+  if (internal::reflection_constants[0]) {
+    internal::reflection_constants[0]->GetDevice(copied_on.GetAddressOf());
+  }
+  if (internal::objects.device.Get() == native || copied_on.Get() == native) {
+    Release();
+  }
 }
 
 inline void Install(std::span<const light_bounce::SunDraw> sun_draws, Host host) {

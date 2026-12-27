@@ -371,10 +371,13 @@ void BuildRuntimeData() {
     custom_shaders[hash].on_draw = ATTILA64 ? OnLateLightReader : twattila::rt_scene::OnReflectionDraw;
     custom_shaders[hash].on_drawn = twattila::rt_scene::OnReflectionDrawn;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-    if (twattila::surface_export::Asked()) {
+    if (twattila::surface_export::BorrowAsked()) {
       custom_shaders[hash].on_drawn = [](reshade::api::command_list* cmd_list) {
+        // First: OnReflectionDrawn takes the pass's own occlusion out again.
+        if (auto* native = twattila::light_bounce::internal::NativeContext(cmd_list); native != nullptr) {
+          twattila::borrowed_ground::OnGroundLight(native);
+        }
         twattila::rt_scene::OnReflectionDrawn(cmd_list);
-        twattila::borrowed_ground::OnGroundLight();
       };
     }
 #endif
@@ -5686,7 +5689,9 @@ bool AttachAddon() {
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::material_id::InstallMarks(MARKED_SHADERS);  // before the object motion's: it draws the moving draws itself
   // The half see-through things' borrowed light (R-3372): before the render scale (below) and the grass's fade patch the shaders it is made from.
-  if (twattila::surface_export::Asked()) twattila::borrowed_draws::Install();
+  if (twattila::surface_export::BorrowAsked()) {
+    twattila::borrowed_draws::Install();
+  }
 #endif
   // Before the Light Bounce's (its callback draws the sun draw again).
   twattila::anti_aliasing::Install(LIGHT_BOUNCE_DRAWS, {.shaders = MOTION_SHADERS,
@@ -6011,7 +6016,7 @@ bool AttachAddon() {
   twattila::light_bounce::internal::material_id_of = twattila::material_id::View;
   // The ground's light for the half see-through things (R-3372): behind all that binds for the sun draws, and before the Light Bounce, whose
   // callback draws them itself.
-  if (twattila::surface_export::Asked()) {
+  if (twattila::surface_export::BorrowAsked()) {
     twattila::borrowed_ground::Install(LIGHT_BOUNCE_DRAWS, [] {
       const twattila::light_bounce::FrameBounce bounce = twattila::light_bounce::BounceOfFrame();
       uint64_t torch_frame = 0;
@@ -6034,7 +6039,10 @@ bool AttachAddon() {
           .bounce = bounce,
           .reflection = (reflected ? bridge.rt_reflection.srv.Get() : nullptr),
           .reflection_whole = reflected && runtime.reflect_whole,
-          .environment = ((reflected && runtime.reflect_whole) ? runtime.objects.environment.Get() : nullptr),
+          .reflection_lobe = runtime.settings.reflection_squared_lobe,
+          .reflection_occlusion = shader_injection.reflection_occlusion,
+          .eye = {runtime.eye[0], runtime.eye[1], runtime.eye[2]},
+          .ray_reconstruction = bridge.reconstructing,
       };
       if (torch_frame == runtime.frame) {
         frame.torches = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()};

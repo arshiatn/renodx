@@ -41,7 +41,8 @@
 // the ground: each such draw of the main view runs our build of its pixel shader (borrowed_light.hpp) with the ground's light
 // (borrowed_ground.hpp) [NV: RTX Remix a437ee8 rtx_composite.cpp:528-541, composite.comp.slang:519-581: its see-through things take their light in the
 // frame's composite, where the solid picture's is ready]. The draw stays the game's: its order, blending, fog and lists. Where there is nothing to borrow
-// (no rays' shadows, the game's MSAA, the campaign, another view) it runs the game's own bytes with the game's own bindings.
+// (no rays' shadows, the game's MSAA, another view) it runs the game's own bytes with the game's own bindings. The campaign map's things borrow as a
+// battle's do.
 namespace twattila::borrowed_draws {
 
 using Microsoft::WRL::ComPtr;
@@ -71,6 +72,20 @@ struct Noted {
 };
 static std::array<Noted, forward_rows::ROWS.size()> noted;
 
+// The program a draw of `row` borrows light with: from the game's own `code`, then the render scale's patch and the grass's fade, each where the
+// game's shader has it. Empty: `code` is not as the record has it. test/tw_forward_light D1 reads this one.
+inline std::vector<uint8_t> BorrowingProgram(std::span<const uint8_t> code, const forward_rows::Row& row) {
+  std::vector<uint8_t> program = borrowed_light::AddBorrowedLight(code, row);
+  if (program.empty()) return program;
+  if (auto scaled = view_share::PatchBuild(program, row.hash); !scaled.empty()) {
+    program = std::move(scaled);
+  }
+  if (auto faded = grass_fade::PatchBuild(program, row.hash); !faded.empty()) {
+    program = std::move(faded);
+  }
+  return program;
+}
+
 // The game creates a pipeline: our build beside its shader, whose bytes stay as they are. Registered before the render scale's patch and the grass's
 // fade, which our build then takes behind the borrowed light: that one is made from the game's own program alone.
 inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipeline_layout /*layout*/, uint32_t subobject_count,
@@ -95,11 +110,7 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       }
       if (build) continue;  // the game may create a shader again
     }
-    std::vector<uint8_t> borrowing = borrowed_light::AddBorrowedLight(code, *row);
-    if (!borrowing.empty()) {
-      if (auto scaled = view_share::PatchBuild(borrowing, row->hash); !scaled.empty()) borrowing = std::move(scaled);
-      if (auto faded = grass_fade::PatchBuild(borrowing, row->hash); !faded.empty()) borrowing = std::move(faded);
-    }
+    const std::vector<uint8_t> borrowing = BorrowingProgram(code, *row);
     ComPtr<ID3D11PixelShader> made;
     if (borrowing.empty() || FAILED(native->CreatePixelShader(borrowing.data(), borrowing.size(), nullptr, made.GetAddressOf()))) {
       renodx::utils::log::w(std::format("[Total War] Borrowed light: shader {:08X} {}: its draws keep the game's light.", row->hash,
@@ -107,7 +118,9 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       continue;
     }
     const std::unique_lock lock(runtime.mutex);
-    if (runtime.device.Get() == native) build = std::move(made);
+    if (runtime.device.Get() == native) {
+      build = std::move(made);
+    }
   }
   return false;
 }
@@ -124,17 +137,24 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, const forward_rows::Row& row
     const std::shared_lock lock(runtime.mutex);
     build = runtime.builds[place];
   }
-  bool lent = build != nullptr;
+  // Without a render scale MainViewport takes every view before the tone mapper; the ground is the main view's alone.
+  D3D11_VIEWPORT viewport = {};
+  UINT viewports = 1;
+  native->RSGetViewports(&viewports, &viewport);
+  bool lent = build != nullptr && viewport.Width == static_cast<float>(loan.size[0]) && viewport.Height == static_cast<float>(loan.size[1]);
   if (lent) {
     native->PSGetShader(found.shader.GetAddressOf(), nullptr, nullptr);
     if (reinterpret_cast<uint64_t>(found.shader.Get()) != game_shader) {
-      // A moving draw that writes its motion itself (object_motion.hpp), which our build does not: one that is what its pixels end with keeps that
-      // shader. Any other's motion is masked out, the surface behind it keeps its own.
+      // [OURS OP-583: exactly the borrowed light in every such draw can not be here, as a draw runs one program and ours writes no motion]
+      // A moving draw that writes its motion itself (object_motion.hpp): one that is what its pixels end with keeps that shader. Any other's motion
+      // is masked out, the surface behind it keeps its own.
       ComPtr<ID3D11DepthStencilState> state;
       UINT reference = 0;
       D3D11_DEPTH_STENCIL_DESC desc = {.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL};
       native->OMGetDepthStencilState(state.GetAddressOf(), &reference);
-      if (state) state->GetDesc(&desc);
+      if (state) {
+        state->GetDesc(&desc);
+      }
       lent = desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ZERO && desc.DepthFunc != D3D11_COMPARISON_EQUAL;
     }
   }
@@ -193,7 +213,9 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     const std::shared_lock lock(internal::runtime.mutex);
     return internal::runtime.device.Get() == native;
   }();
-  if (ours) Release();
+  if (ours) {
+    Release();
+  }
 }
 
 // Before view_share::Install and grass_fade::Install (OnCreatePipeline), and before the game creates its shaders.

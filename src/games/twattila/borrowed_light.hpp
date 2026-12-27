@@ -29,23 +29,27 @@
 // game's own one, which lays the thing over the scene as ever: with its alpha, in its order, under its fog.
 namespace twattila::borrowed_light {
 
-// borrowed_light.ps_4_0.hlsl's: the ground's depth, normal, diffuse light and shine from here on, and its constants. Not 12: view_share.hpp binds
-// the render scale's share there at the leaves' same draws.
+// borrowed_light.ps_4_0.hlsl's: the ground's depth, normal, diffuse light and shine from here on, RTX Remix's noise behind them, and its constants.
+// Not 12: view_share.hpp binds the render scale's share there at the leaves' same draws.
 constexpr UINT VIEWS_SLOT = 100;
-constexpr UINT VIEWS = 4;
+constexpr UINT GROUND_VIEWS = 4;
+constexpr UINT VIEWS = GROUND_VIEWS + 1;
 constexpr UINT CONSTANTS_SLOT = 13;
 struct Constants {
   std::array<std::array<float, 4>, dxbc::FACE_ROWS> pixel_ways = {};
   std::array<float, 2> view_depth = {};
   std::array<uint32_t, 2> view_size = {};  // 0: nothing to borrow, the draw is the game's
   uint32_t frame = 0;
-  uint32_t ground_flags = 0;  // borrowed_ground.cs_5_0.hlsl's alone
-  std::array<uint32_t, 2> fill = {};
+  uint32_t ground_flags = 0;  // borrowed_ground.cs_5_0.hlsl's alone, as the two last
+  uint32_t asks_blue_noise = 0;
+  float reflection_occlusion = 1.f;
+  std::array<float, 4> eye = {};
 };
-static_assert(sizeof(Constants) == 80);
+static_assert(sizeof(Constants) == 96);
 
 // `code` with the borrowed light in place of its sun light, ambient light and reflection wherever a pixel to borrow from is found, and with
-// those as they are where none is; empty: not `row`'s program.
+// those as they are where none is [OURS OP-582: exactly RTX Remix's light volume at the thing's own place (composite_alpha_blend.comp.slang:260-269)
+// is not there before the smoke's store has one]; empty: not `row`'s program.
 inline std::vector<uint8_t> AddBorrowedLight(std::span<const uint8_t> code, const forward_rows::Row& row) {
   namespace dx = dxbc::internal;
   constexpr uint32_t OPERAND_CONSTANT_BUFFER = 8;
@@ -54,7 +58,7 @@ inline std::vector<uint8_t> AddBorrowedLight(std::span<const uint8_t> code, cons
   const auto position = std::ranges::find(shader.inputs, dx::VALUE_POSITION, &dx::Element::system_value);
   dx::OpenShader search;
   if (position == shader.inputs.end() || shader.temps_at == 0 || !dx::Open(__borrowed_light, dx::PIXEL_PROGRAM, &search) || search.temps_at == 0) return {};
-  position->rw_mask |= 0x7;
+  position->rw_mask |= 0xF;
   std::vector<uint32_t>& tokens = shader.program.tokens;
 
   // Registers of our own: the thing's normal; its diffuse colour and reflectance; what the search hands out (SV_Target0 and 1, the first's w
@@ -167,7 +171,7 @@ inline std::vector<uint8_t> AddBorrowedLight(std::span<const uint8_t> code, cons
     declarations.insert(declarations.end(), found.begin() + static_cast<std::ptrdiff_t>(at), found.begin() + static_cast<std::ptrdiff_t>(at + dxbc::Length(found, at)));
   }
   tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(shader.first_instruction), declarations.begin(), declarations.end());
-  if (!dx::ReadPosition(&tokens, position->reg, 0x7)) return {};
+  if (!dx::ReadPosition(&tokens, position->reg, 0xF)) return {};
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return dx::ReplaceChunks(code, shader.program, shader.input_chunk, shader.output_chunk, shader.inputs, shader.outputs);
 }
