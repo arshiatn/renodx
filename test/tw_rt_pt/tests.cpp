@@ -1220,5 +1220,5 @@ int main(int argc, char** argv) {
   }
 #endif
   std::printf("%d FAIL\n", failures);
-  return (failures == 0) ? 0 : 1;
+  return tw_test::AtTheEnd((failures == 0) ? 0 : 1);
 }

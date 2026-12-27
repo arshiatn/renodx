@@ -133,6 +133,7 @@
 #include "../tw_resource_pool.hpp"
 #include "../tw_haze_curve.hpp"
 #include "../tw_shader_cache.hpp"
+#include "../tw_translate_ahead.hpp"
 #include "../tw_smoke_scene.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -249,10 +250,8 @@ int main(int argc, char** argv) {
   ComPtr<IDxcUtils> utils;
   CHECK(SUCCEEDED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))));
 
-  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
-  CHECK(adapter != nullptr);
   ComPtr<ID3D12Device5> device;
-  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
+  CHECK(SUCCEEDED(tw_test::CreateDevice(&device)));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
   CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))));
   CHECK(options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);
@@ -3036,13 +3035,19 @@ int main(int argc, char** argv) {
   {
     std::atomic<size_t> next = 0;
     std::vector<std::jthread> workers;
-    for (unsigned worker = 0; worker < 8; ++worker) {
+    for (unsigned worker = 0; worker < (tw_test::TranslatesAhead() ? 4u : 8u); ++worker) {  // ahead: the build slot has 4 GB
       workers.emplace_back([&] {
         for (size_t index = next++; index < shaders.size(); index = next++) compile(&shaders[index]);
       });
     }
   }
   std::printf("%zu shaders made\n", shaders.size());
+  if (tw_test::TranslatesAhead()) {  // the parts ask for no other
+    if (std::ranges::any_of(shaders, [](const Shader& shader) { return shader.object == nullptr; })) {
+      tw_test::PartStopped("a shader was not made");
+    }
+    return tw_test::AtTheEnd(0);
+  }
   int failures = 0;
   CHECK(make_passes(nullptr));
   if (bits_alone) {

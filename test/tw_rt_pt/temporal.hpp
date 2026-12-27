@@ -344,7 +344,7 @@ inline constexpr uint32_t GROUP_ROWS = (PICTURE_HEIGHT + 7) / 8;
 // group of 64), and one a group is 1 to 5,000 times as bright, so some lie over the threshold and some under it.
 inline bool PlantBoiling(const std::vector<Row4>& positions, std::vector<Stored>* own) {
   const auto lit = std::ranges::find_if(*own, [](const Stored& path) { return path.Weight() > 0.f; });
-  if (lit == own->end()) return false;
+  if (lit == own->end()) return tw_test::TranslatesAhead();  // no pass has run there: no light
   const Stored some = *lit;
   for (uint32_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
     Stored& path = (*own)[pixel];

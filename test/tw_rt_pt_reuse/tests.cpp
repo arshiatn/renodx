@@ -228,6 +228,9 @@ class ReuseTest {
 
   // A part's end, but not where its next run goes on.
   void Ended(bool ran, const std::string& text) const {
+    if (!ran) {
+      tw_test::PartStopped(text);
+    }
     if (ran || !crew_.Paused()) {
       Check(ran, text);
     }
@@ -824,9 +827,9 @@ int main(int argc, char** argv) {
       Check(false, "the graphics card and DXC");
     }
     std::printf("%d FAIL\n", failures);
-    return (failures == 0) ? 0 : 1;
+    return tw_test::AtTheEnd((failures == 0) ? 0 : 1);
   }
-  std::vector<Worker> workers((part == "truth" || part == "pairs") ? 1 : WORKERS);
+  std::vector<Worker> workers((part == "truth" || part == "pairs" || tw_test::TranslatesAhead()) ? 1 : WORKERS);
   std::atomic<bool> made = true;
   {
     std::vector<std::jthread> threads;
@@ -851,5 +854,5 @@ int main(int argc, char** argv) {
     Check(false, "the graphics card, DXC and the scene");
   }
   std::printf("%d FAIL\n", failures);
-  return (failures == 0) ? 0 : 1;
+  return tw_test::AtTheEnd((failures == 0) ? 0 : 1);
 }

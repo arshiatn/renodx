@@ -57,7 +57,7 @@ class Stack {
     }
   }
 
-  bool Add(const void* values, size_t bytes) { return file_ != nullptr && std::fwrite(values, 1, bytes, file_) == bytes; }
+  bool Add(const void* values, size_t bytes) { return tw_test::TranslatesAhead() || (file_ != nullptr && std::fwrite(values, 1, bytes, file_) == bytes); }
   bool AddLight(const std::vector<Row4>& picture) {
     std::vector<float> light;
     light.reserve(picture.size() * 3);
@@ -490,13 +490,14 @@ class Crew {
   // The card is shared: a run hands out no new work after a while and what it has stays in planes, so the next one goes on from there.
   bool Paused() const { return paused_; }
   bool Late(double seconds) const {
-    if (std::chrono::duration<double>(std::chrono::steady_clock::now() - begun_).count() < seconds) return false;
+    if (tw_test::TranslatesAhead() || std::chrono::duration<double>(std::chrono::steady_clock::now() - begun_).count() < seconds) return false;
     paused_ = true;
     return true;
   }
   // `values` as planes\<name>.bin has them from a run before, else as `make` fills them; at most a minute's work.
   template <class Value>
   bool Kept(const std::string& name, std::vector<Value>* values, const std::function<bool()>& make) const {
+    if (tw_test::TranslatesAhead()) return make();
     const std::string path = std::format("planes\\{}.bin", name);
     const size_t bytes = values->size() * sizeof(Value);
     if (FILE* file = std::fopen(path.c_str(), "rb"); file != nullptr) {
@@ -513,7 +514,11 @@ class Crew {
   }
 
   // `job` for each number under `count`, in no order, none begun after `latest` seconds. The first stage's first frames compile the kernels, kept in files; the others wait for them.
+  // Ahead of the card the first job alone: the others have its kernels.
   bool Each(uint32_t count, const std::function<bool(Stage*, uint32_t)>& job, double latest = 1e9) const {
+    if (tw_test::TranslatesAhead()) {
+      return count != 0 && job(stages_[0], 0);
+    }
     std::atomic<uint32_t> next = 1;
     std::atomic<bool> ran = count != 0;
     std::atomic<bool> compiled = false;

@@ -177,7 +177,7 @@ class SkyTest {
             pixels[region].push_back(pixel);
             expected += regions[region].expected(positions[pixel]);
           }
-          if (pixels[region].empty()) return false;
+          if (pixels[region].empty() && !tw_test::TranslatesAhead()) return false;
           (*shown)[region].pixels = pixels[region].size();
           (*shown)[region].expected = expected / static_cast<double>(pixels[region].size());
         }
