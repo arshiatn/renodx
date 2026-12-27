@@ -6,7 +6,7 @@
 // NVIDIA's fog march (dlaa_helper/rt_fog_march.hlsl) and its light cells (rt_fog_cells.hlsl) on the graphics card, a formula in place of
 // every ray (formula.hlsli), against sums and copies of the processor's own. The bars, written before any run; each has planted faults:
 // F1  the sun's share = a processor copy within 1 / 1024, 64 weathers x 256 rays; a ray on whose way a decision hangs on the rounding of 32
-//     bits (three copies, a little moved, differ) is left out: at most a fifth. And at most 1e-5 of the picture outside the stretch, all weathers.
+//     bits (five copies, a little moved, differ) is left out: at most a fifth. And at most 1e-5 of the picture outside the stretch, all weathers.
 // F2  fully lit 1, fully dark 0, to the bit, sky rays and a fog without numbers too; no sun sent: 1; no light at all, and a fog that starts
 //     behind the surface: (0, 0, 0, 1) on the screen and no ray; a torch with a wall 1 m behind it: as without the wall;
 //     a torch 0.3 m behind a wall: no light before it.
@@ -724,8 +724,10 @@ struct Step {
   double weight = 0.;
 };
 
-// `nudge` -1, 0, 1: every decision that hangs on a rounding a little earlier or later. `taken`: the steps that count.
-SunRay MarchSun(const SunScene& scene, const Vector& direction, double way, const Pixel& pixel, uint32_t frame, double nudge, std::vector<Step>* taken = nullptr) {
+// `nudge` -1, 0, 1: every decision that hangs on a rounding a little earlier or later. `taken`: the steps that count. `turned`: added to
+// the pattern that sets the steps' places.
+SunRay MarchSun(const SunScene& scene, const Vector& direction, double way, const Pixel& pixel, uint32_t frame, double nudge, std::vector<Step>* taken = nullptr,
+                double turned = 0.) {
   const Fog& fog = scene.fog;
   const double level = std::hypot(direction[0], direction[2]);
   const double climb = direction[1];
@@ -758,7 +760,7 @@ SunRay MarchSun(const SunScene& scene, const Vector& direction, double way, cons
   // In 32 bits as the shader's: at frame 1023 the product has only four decimals.
   const float spread = (static_cast<float>(pixel[0]) * 0.06711056f) + (static_cast<float>(pixel[1]) * 0.00583715f);
   const float fold = ((spread - std::floor(spread)) * 52.9829189f) + (static_cast<float>(frame & 1023u) * 0.61803398875f);
-  const double noise = fold - std::floor(fold);
+  const double noise = (fold + turned) - std::floor(fold + turned);
   const uint32_t each = (steps + 11) / 12;
   const uint32_t hash = cells_reference::Pcg4d({pixel[0], pixel[1], frame, DIM_FOG_JITTER})[0];
   const auto place_of = [&](double share) { return from + ((to - from) * (std::exp(3. * share) - 1.) / (std::exp(3.) - 1.)); };
@@ -799,11 +801,13 @@ SunRay MarchSun(const SunScene& scene, const Vector& direction, double way, cons
   return ray;
 }
 
-// The three copies' agreement: false where a rounding decides.
+// The five copies' agreement: false where a rounding decides. The pattern's sum reaches 685: the card may round its product and its sum in
+// one or in two, up to one step of 32 bits there (2^-14) apart, and all places of the ray's steps move with it.
 bool SureSun(const SunScene& scene, const Vector& direction, double way, const Pixel& pixel, uint32_t frame, SunRay* ray) {
   *ray = MarchSun(scene, direction, way, pixel, frame, 0.);
   for (const double nudge : {-1., 1.}) {
     if (std::abs(MarchSun(scene, direction, way, pixel, frame, nudge).share - ray->share) > 0.25 * BAR) return false;
+    if (std::abs(MarchSun(scene, direction, way, pixel, frame, 0., nullptr, nudge / 16384.).share - ray->share) > 0.25 * BAR) return false;
   }
   return true;
 }
