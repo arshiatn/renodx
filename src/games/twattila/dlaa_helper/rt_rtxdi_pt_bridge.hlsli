@@ -180,6 +180,8 @@ struct RAB_Surface {
   float3 behind;          // where they leave on the other side (through a leaf, cloth or sail; toward a sun behind it)
   float3 normal;          // facing that side
   float3 face_normal;     // a path surface's triangle's own, a shiny primary's plane, facing that side; 0: no face rule
+  float3 shine_normal;    // a primary's shine stands about it: `normal` itself but on grass, leaves and cloth
+  float3 shine_plane;     // a shiny primary's plane, toward the eye: its shine can not leave through it, its rays start by it; 0: not known
   float3 view_direction;  // toward the camera or the vertex before
   float3 albedo;          // the G-buffer's base colour at the primary surface, HitAlbedo's at a path's
   float3 specular_f0;     // the primary surface's (linear); 0: matte, as every path surface
@@ -264,6 +266,8 @@ bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.view_depth > 0.f; 
 // takes the path keeps the sender's error: at most 0.1 % of the light with a quarter of a pixel and the joint's least distance. With every point
 // joined, a box that walks away from the ground it sees lost 2.6 % of its light, a third of it at its foot, and the ground behind it
 // gained 24 %; from the start 0.5 +- 0.5 % and 1.6 +- 1.8 % (test\tw_rt_pt_reuse body_last_why).
+// Through a shiny leaf the ray leaves from `behind` and is counted from `origin` all the same: the density of what it meets is off by about
+// 4 x the start's step / that thing's height behind the leaf, about 1 % at the joint's least distance, and only for a neighbour that stands at another angle.
 #if !defined(CONTROL_SURFACE_PLACE)
 #define PT_LEAVING_PLACE(surface) (RAB_IsSurfaceValid(surface) ? (surface).origin : (surface).position)
 #else
@@ -291,6 +295,10 @@ void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) {
   surface.position = EyePlace(position);
   surface.origin = surface.position;
 }
+// [OURS OP-256, until last frame's drawn triangles are kept (N2b)]: a leaf's is the normal the game drew, in the first surface's footprint too
+// (PathReconnectibility.hlsli:37), where NVIDIA's is the bent one, never edge-on to the eye (RasterizedGBuffer.hlsl:159). Edge-on the bar has
+// no end: the path joins later or not at all. No light is lost: a new path and its moves read the same normal, last frame's is stored. The
+// shine's own normal is not the same in both frames yet.
 #if defined(RT_HIT_MATERIALS)
 // The library asks a path's vertex for its normal only where the shape counts: both halves of the shift's Jacobian and the footprints. So it gets the
 // triangle's, not the material's [NV: Falcor 759aad0 ReSTIRPathTracing\ReSTIRPT.slang:259, Shift.slang:307: faceN in both halves; PathTracer.slang:509]; RTXDI
@@ -353,13 +361,31 @@ bool PtClearOfFace(RAB_Surface surface, float3 direction) {
 #endif
   return !any(surface.face_normal != 0.f) || dot(direction, surface.normal) * dot(direction, surface.face_normal) > 0.f;
 }
+// The same for a shiny primary's shine, whose normal and plane may be others (RAB_GetGBufferSurface).
+bool PtShineClearOfFace(RAB_Surface surface, float3 direction) {
+#if defined(MUTANT_NO_FACE_RULE)
+  return true;
+#endif
+  return !any(surface.shine_plane != 0.f) || dot(direction, surface.shine_normal) * dot(direction, surface.shine_plane) > 0.f;
+}
+
+// The normal by which a ray's direction says on which side of the surface it starts: a shiny primary's plane where it is known.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:161-168, :487
+// (the geometry's normal).
+float3 PtSideNormal(RAB_Surface surface) {
+#if !defined(PT_MATTE) && !defined(MUTANT_START_BY_NORMAL)  // the second: tests only
+  if (any(surface.shine_plane != 0.f)) return surface.shine_plane;
+#endif
+  return surface.normal;
+}
+
 #if defined(RT_HIT_MATERIALS)
 // A path's surface answers by its material's slot (rt_material_slot.hlsli), which is made of the surface where a function needs it: a value
 // more kept over the paths' loop once took 18 % of its pass (R-1952).
 static const uint PT_SLOT_KIND = 3u;
 static const uint PT_SLOT_PLAIN = 4u;
-// The normal that says on which side of a surface its rays leave (SlotSide); a primary's, whose word is 0, its own.
-#define PT_SIDE_NORMAL(surface) SlotSide((surface).slot & PT_SLOT_KIND, (surface).normal, (surface).face_normal)
+// The normal that says on which side of a surface its rays leave: a path's by its slot (SlotSide), a first surface's by its plane (PtSideNormal).
+#define PT_SIDE_NORMAL(surface) (RAB_IsSurfaceValid(surface) ? PtSideNormal(surface) : SlotSide((surface).slot & PT_SLOT_KIND, (surface).normal, (surface).face_normal))
 uint PtSlotWord(MaterialSlot slot, float opacity) { return slot.kind | (slot.plain ? PT_SLOT_PLAIN : 0u) | ((uint)(saturate(opacity) * 65535.f + 0.5f) << 16); }
 MaterialSlot PtSlotOf(RAB_Surface surface) {
   const MaterialNormals normals = {surface.face_normal, surface.normal};
@@ -374,11 +400,11 @@ float3 PtSlotSky(MaterialSlot slot, float3 view, float3 start, float3 direction)
                  SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration((dot(direction, slot.normal) < 0.f) ? -slot.normal : slot.normal));
 }
 #else
-#define PT_SIDE_NORMAL(surface) (surface).normal
+#define PT_SIDE_NORMAL(surface) PtSideNormal(surface)
 #endif
 
-// A shiny primary's two lobes in the frame of its normal: `matte` the chance of the cosine lobe's draw, by the luminances of the base
-// colour and of the shine at the view's own angle; `mirror` a surface so smooth that its lobe is one direction.
+// A shiny primary's two lobes, the shine's in the frame of its own normal: `matte` the chance of the cosine lobe's draw, by the luminances
+// of the base colour and of the shine at the view's own angle; `mirror` a surface so smooth that its lobe is one direction.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:102-108 (the odds), :311-402
 // (value, draw, density); the lobe is RTXPT's (material_shine.hlsli), and so is where it becomes a mirror, alpha 0.0016
 // (spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:742).
@@ -392,7 +418,7 @@ struct PtLobes {
 };
 PtLobes PtLobesOf(RAB_Surface surface) {
   PtLobes lobes;
-  lobes.basis = Basis(surface.normal);
+  lobes.basis = Basis(surface.shine_normal);
   lobes.view = mul(lobes.basis, surface.view_direction);
   lobes.mirrored = MaterialShineFresnel(surface.specular_f0, saturate(lobes.view.z));  // under 0 on a surface that turned since last frame
   lobes.alpha = surface.roughness * surface.roughness;
@@ -414,12 +440,12 @@ struct PtShares {
 float3 PtMatteValue(RAB_Surface surface, float cosine) { return surface.albedo * (max(cosine, 0.f) * (1.f / 3.14159265f)); }
 PtShares PtSharesOf(RAB_Surface surface, PtLobes lobes, float3 direction) {
   const float3 light = mul(lobes.basis, direction);
+  const float cosine = dot(surface.normal, direction);
   PtShares shares;
-  shares.density = lobes.matte * (max(light.z, 0.f) * (1.f / 3.14159265f))
+  shares.density = lobes.matte * (max(cosine, 0.f) * (1.f / 3.14159265f))
                    + (lobes.mirror ? 0.f : (1.f - lobes.matte) * MaterialShineDensity(lobes.view, light, lobes.alpha));
-  const bool clear = PtClearOfFace(surface, direction);
-  shares.matte = clear ? PtMatteValue(surface, light.z) : 0.f;
-  shares.shine = (clear && !lobes.mirror) ? MaterialShine(lobes.view, light, lobes.alpha, surface.specular_f0) : 0.f;
+  shares.matte = PtClearOfFace(surface, direction) ? PtMatteValue(surface, cosine) : 0.f;
+  shares.shine = (!lobes.mirror && PtShineClearOfFace(surface, direction)) ? MaterialShine(lobes.view, light, lobes.alpha, surface.specular_f0) : 0.f;
   return shares;
 }
 
@@ -501,11 +527,11 @@ bool PtDraw(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 
       properties.SetSpecular();
       if (lobes.mirror) {
         properties.SetDelta();
-        direction = reflect(-surface.view_direction, surface.normal);
+        direction = reflect(-surface.view_direction, surface.shine_normal);
       } else {
         direction = mul(MaterialShineDirection(lobes.view, lobes.alpha, float2(u, w)), lobes.basis);
       }
-      return dot(direction, surface.normal) > 0.f;
+      return dot(direction, surface.shine_normal) > 0.f;
     }
   }
   direction = CosineDirection(surface.normal, u, w);
@@ -517,7 +543,7 @@ bool PtDraw(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 
 void PtWeigh(RAB_Surface surface, inout RTXDI_BrdfRaySample ray_sample) {
   const PtLobes lobes = PtLobesOf(surface);
   if (ray_sample.properties.IsDelta()) {
-    const bool sent = dot(ray_sample.outDirection, surface.normal) > 0.f && PtClearOfFace(surface, ray_sample.outDirection);
+    const bool sent = dot(ray_sample.outDirection, surface.shine_normal) > 0.f && PtShineClearOfFace(surface, ray_sample.outDirection);
     ray_sample.outPdf = 1.f;
     ray_sample.brdfTimesNoL = sent ? lobes.mirrored / (1.f - lobes.matte) : 0.f;
     return;
@@ -907,22 +933,42 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   // [OURS OP-256]: a primary has the face rule only where it shines. NVIDIA's own (RAB_Surface.hlsli:316) asks every surface, with the
   // triangle's normal in its G-buffer. The game gives grass an upright normal on standing cards: that light is meant for the normal,
   // not for the card, and the rule took 23 to 30 % of it on a day field (design_recheck_5, M6). A path's surfaces keep the rule. Grass that
-  // shines (the ground's F0 under its blades), leaves and cloth stay without it too.
+  // shines (the ground's F0 under its blades), leaves and cloth stay without it too, but for their matte light alone. Their shine stands
+  // about the reflections' own normal, turned, bent and ruled by the plane as every other surface's. NVIDIA has one normal for both lobes
+  // (RasterizedGBuffer.hlsl:159), and one of its own for a coat (nvpro bsdf_functions.h:1003 mat.Nc). A leaf holds a normal within 33 degrees
+  // of up on both sides (0x75F9138C, 0.65 of it): turned or bent, its matte light would come from another side than the game's.
 #if defined(MUTANT_STRAND_FACE)
   strand = false;  // tests only
 #endif
   // Where it shines its lobes stand about the reflections' own normal (LobeNormal, rt_path.hlsli ReflectPixel), but its rays start
-  // along the plane, or along the normal as it was drawn, never along the bent one. Last frame's normal was kept bent: not again.
+  // along the plane, or along the normal as it was drawn, never along the bent one. Last frame's normal was kept bent: not again, but
+  // for grass, leaves and cloth, whose drawn one is kept: their shine's is made again, by that frame's eye and the DEPTH's plane: last
+  // frame's drawn triangles are not kept until N2b, so it can be another one than was drawn about (SurfaceNormalOf asks the triangle
+  // first). The library asks this one surface for both ways back: less reuse, no lost light.
   float3 leaving = surface.normal;
+  surface.shine_normal = surface.normal;
   if (PtShines(surface)) {
     const float3 plane = previous ? SurfaceNormalBy(pixel, int2(width, height), position, neighbours, previous_view_projection, eye)
                                   : SurfaceNormalOf(pixel, position, neighbours);
-    if (!strand && PlaneTrusted(position, plane, neighbours, true)) {
-      surface.face_normal = plane;
+    if (PlaneTrusted(position, plane, neighbours, true)) {
+      surface.shine_plane = plane;
       leaving = plane;
       planar = PlanarOf(position, plane, neighbours);
     }
-    if (!previous) surface.normal = PT_KEPT_NORMAL(LobeNormal(surface.normal, surface.face_normal, surface.view_direction));
+    if (strand) {
+#if defined(MUTANT_STRAND_SHINE_PULLED)
+      surface.shine_plane = 0.f;  // tests only: no plane, RTXPT's pull alone
+      leaving = surface.normal;
+#endif
+      surface.shine_normal = LobeNormal(surface.normal, surface.shine_plane, surface.view_direction);
+#if defined(MUTANT_STRAND_ONE_NORMAL)
+      surface.normal = surface.shine_normal;  // tests only: the matte light about the shine's normal
+#endif
+    } else {
+      surface.face_normal = surface.shine_plane;
+      if (!previous) surface.normal = PT_KEPT_NORMAL(LobeNormal(surface.normal, surface.face_normal, surface.view_direction));
+      surface.shine_normal = surface.normal;
+    }
   }
   // BounceOrigin's, each frame by its own camera.
   const bool from_eye = PlacesFromEye();
@@ -1297,6 +1343,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     const bool primary = RAB_IsSurfaceValid(from);
     RTXDI_BrdfRaySample ray_sample = RTXDI_EmptyBrdfRaySample();
     const bool shiny = primary && PtShines(from);
+    bool sends = true;
 #if defined(RT_HIT_MATERIALS)
     float lobe_roughness = 1.f;
     float lobe_share = 1.f;
@@ -1321,12 +1368,16 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     } else
 #endif
     if (primary && PT_SHINE_ON) {
-      PtDraw(from, random.replayRandomSamplerState, ray_sample.outDirection, ray_sample.properties);
+      sends = PtDraw(from, random.replayRandomSamplerState, ray_sample.outDirection, ray_sample.properties);
     } else {
       RAB_SurfaceImportanceSampleBrdf(from, random.replayRandomSamplerState, ray_sample.outDirection);
     }
     if (shiny) {
-      PtWeigh(from, ray_sample);  // 0 for a draw under the horizon
+      PtWeigh(from, ray_sample);
+      // A draw under its own lobe's horizon brings nothing. src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/
+      // RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:74-82 (validOutDir). By PtWeigh alone it would: a shine's is not in the
+      // density there, but a matte lobe about another normal may reach it.
+      if (!sends) ray_sample.brdfTimesNoL = 0.f;
 #if defined(RT_HIT_MATERIALS)
     } else if (primary) {
 #else
@@ -1455,7 +1506,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       payload.hit_distance = query.CommittedRayT();
     }
     if (primary && !sharp) {
-      // The primary's segment runs from where its ray left (RAB_GetSurfaceWorldPos, the place the shift's Jacobian and joint start at too:
+      // The primary's segment runs from the surface's one leaving place (RAB_GetSurfaceWorldPos: where its ray left, but through a shiny
+      // leaf; the place the shift's Jacobian and joint start at too:
       // HybridShift.hlsli:80-111) to the hit's own point, made again from the triangle: the traced ray to its last bits, with that
       // direction's lobe density (a shiny primary's throughput is multiplied below).
       RayDesc segment = ray;
@@ -1665,9 +1717,15 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:208-246, called while the hit is loaded
       // (RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:263).
       user_data.psr.length += payload.hit_distance;
-      user_data.psr.mirror = mul(user_data.psr.mirror, float3x3(float3(1.f, 0.f, 0.f) - 2.f * from.normal.x * from.normal,
-                                                                float3(0.f, 1.f, 0.f) - 2.f * from.normal.y * from.normal,
-                                                                float3(0.f, 0.f, 1.f) - 2.f * from.normal.z * from.normal));
+#if defined(RT_HIT_MATERIALS)
+      // A first surface's mirror stands about its shine's normal, a path's about its own (SlotDraw): that one has no `shine_normal`.
+      const float3 turned_by = primary ? from.shine_normal : from.normal;
+#else
+      const float3 turned_by = from.shine_normal;
+#endif
+      user_data.psr.mirror = mul(user_data.psr.mirror, float3x3(float3(1.f, 0.f, 0.f) - 2.f * turned_by.x * turned_by,
+                                                                float3(0.f, 1.f, 0.f) - 2.f * turned_by.y * turned_by,
+                                                                float3(0.f, 0.f, 1.f) - 2.f * turned_by.z * turned_by));
       // What a mirror shows is matte without the hits' materials: with them the hit's own shading normal, colour, roughness and F0, and no
       // Russian roulette while `active` (RAB_PathTracer.hlsli:64-67, :474).
       user_data.psr.roughness = 1.f;
