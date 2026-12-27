@@ -249,7 +249,9 @@ class SheetTest : protected ShineTest {
     if (at.ground > 0.) {
       // The first surface a path meets, the ground, sends its light and ends the path, in the module and in the exact picture alike.
       picture->changes.push_back({BRIDGE, "    if (ctx.ShouldSampleNee()) {", std::format("    if (ctx.ShouldSampleEmissiveSurfaces()) ctx.RecordEmissiveLightSample({:.2f}f * suffix_left, from, random.initialRandomSamplerState);\n    break;\n    if (ctx.ShouldSampleNee()) {{", at.ground)});
-      picture->changes.push_back({"rt_reference.hlsli", "throughput * RefEmitted(surface_point, SHADING_NORMAL(normal), record_index, albedo, furnace, sun_point, overflow);", std::format("throughput * {:.2f}f;\n    break;", at.ground)});
+      for (const char* const sent : {"throughput * RefEmitted(surface_point, left, left_view, furnace, sun_point, overflow);", "throughput * RefEmitted(surface_point, normal, record_index, albedo, furnace, sun_point, overflow);"}) {
+        picture->changes.push_back({"rt_reference.hlsli", sent, std::format("throughput * {:.2f}f;\n    break;", at.ground)});
+      }
     } else if (!at.room) {
       picture->sky_cube = OPEN_SKY;
     }
