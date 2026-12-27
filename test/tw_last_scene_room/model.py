@@ -2,9 +2,10 @@
 300 made-up battles of 400 traces, crowds that grow and leave or a view that jumps, a card that is short or refuses heaps, growths of the first
 set that are refused at once or a few traces later on a worker, clusters without a size, a placed room on its way, committed buffers, a row that
 goes off, a user that leaves; a card that refuses the first set's larger room alone, more repaired clusters, the second buffer of what moves, the
-room at its most. Behind each battle quiet traces in which the card gives all: the set must come back (calm). And the sun by day after a refused
-torches' memory or refused starts of its rays (Day). Each trace asks the rules below; each planted fault must break one. A copy of the C++ by hand:
-change both. Not in it: the sun's own bytes in the set's need, the GPU's fence, ReSTIR PT, the pools and the placed room asking the set back.
+room at its most; a card that gives the first set's growth past its end, as Windows does. Behind each battle quiet traces in which the card gives
+all: the set must come back (calm). And the sun by day after a refused torches' memory or refused starts of its rays (Day). Each trace asks the
+rules below; each planted fault must break one. A copy of the C++ by hand: change both. Not in it: the sun's own bytes in the set's need, the GPU's
+fence, ReSTIR PT, the pools and the placed room asking the set back.
   python -I model.py    0: no rule broken and every fault found
 """
 import random
@@ -18,7 +19,8 @@ FAULTS = ('no choice by bytes', 'no choice by room', 'last scene kept behind the
           'a new one while a placed room is coming', 'kept though nobody asks', 'a new one while the larger room is on its worker',
           'given back for its memory without a wait', 'a frame that fits ends the wait of a set given back', 'the page is silent while a refusal waits',
           'the row chosen again waits on', 'a refusal at the most room is never forgotten', 'a growth of the first set never ends', 'the page is silent for a card with too little room',
-          'the row switched off and on counts as a refusal', 'an old refusal of a step is never forgotten')
+          'the row switched off and on counts as a refusal', 'an old refusal of a step is never forgotten', 'the set stays though the card is nearly full',
+          'the set leaves only at the last heaps')
 DAY_FAULTS = ('the sun asks no more after a refusal', 'the scene is asked for while the rays\' starts wait')
 
 
@@ -87,6 +89,9 @@ class Battle:
         self.room_owed = False         # the same for the room and the repairs
         self.begun_room = 0
         self.refusals = self.refused_until = 0  # the rule's own count: RTX Remix's wait (rtx_geometry_initializer.cpp:190-224)
+        self.gives_past = more.random() < .5  # Windows pages rather than refuses: the first set's growth is given past the card's end
+        self.floor = {'the set stays though the card is nearly full': -10**9, 'the set leaves only at the last heaps': HEAP}.get(fault, FLOOR)
+        self.grew = self.over = self.over_most = 0  # the rule's own: the first set's growth in this trace, the traces past the card's end
 
     def rule(self, holds, what):
         if not holds:
@@ -154,9 +159,9 @@ class Battle:
 
         if self.second:
             used = self.user + HISTORY >= frame or self.fault == 'kept though nobody asks'
-            goes = not row or not used or asked or room < FLOOR
+            goes = not row or not used or asked or room < self.floor
             self.answer = wanted if goes else self.answer
-            if goes and (asked or room < FLOOR):
+            if goes and (asked or room < self.floor):
                 self.returned = 0 if frame >= self.landed + HISTORY else self.returned
                 self.moving_wait = frame + (60 << min(self.returned, 6))
                 self.returned += 1
@@ -197,10 +202,10 @@ class Battle:
                 c['back'] = True
                 if c['step'] and goes:
                     pass  # with the set
-                elif c['off'] or c['asked'] or room < FLOOR or (not self.second if c['step'] else c['capacity'] != self.capacity):
+                elif c['off'] or c['asked'] or room < self.floor or (not self.second if c['step'] else c['capacity'] != self.capacity):
                     self.held.append((self.scene - 1, c['heaps'], True))
                     self.thrown += not c['step']
-                    short = c['asked'] or room < FLOOR
+                    short = c['asked'] or room < self.floor
                     if (row and not c['step'] and (short or (c['off'] and self.fault == 'the row switched off and on counts as a refusal'))
                             and self.fault != 'given back for its memory without a wait'):
                         later(short)
@@ -239,10 +244,11 @@ class Battle:
         self.kept = 2 if self.second and not goes else 1
         return goes
 
-    # The first set got its growth, or the card refused it.
+    # The first set got its growth, or the card refused it. It asks for no free room, like RTX Remix's needed buffers (rtx_accel_manager.cpp:476-505).
     def grown(self, need):
-        if (not self.stuck or self.gives_bytes) and self.free() >= need:
+        if (not self.stuck or self.gives_bytes) and (self.free() >= need or self.gives_past):
             self.first['mapped'] += need
+            self.grew += need
             self.short, self.owed, self.first_failures, self.given_in_short, self.begun_owed = False, False, 0, 0, 0
         else:
             self.first_again = self.scene + (60 << min(self.first_failures, 6))
@@ -251,6 +257,7 @@ class Battle:
 
     def trace(self, row, wanted_bytes, wanted_room, asks=True):
         self.scene += 1
+        self.grew = 0
         before = self.kept == 2
         last = (self.first, self.second)[self.turn]
         goes = self.decide(row)
@@ -341,7 +348,12 @@ class Battle:
         if self.turn == 1:
             self.rule(written['mapped'] >= min(wanted_bytes, self.limit) and written['room'] >= min(wanted_room, self.most_room), 'something is left out because of the second set')
         written.update(scene=self.scene, whole=True)
-        self.rule(self.free() >= 0 or self.second is None or self.scene - self.asked_back < 3, 'the card is over its end')
+        # RTX Remix's optional memory reacts one frame later and keeps 512 MiB for swings (rtx_opacity_micromap_manager.h:57-64): only a jump past those
+        # may put the card over its end, and only until the set's memory is back (the GPU's fence, two traces more, is not in the model).
+        self.rule(self.free() >= 0 or self.second is None or self.grew > FLOOR, 'the card is over its end though the first set grew by no more than is kept free')
+        self.over = self.over + 1 if self.free() < 0 and (self.second or any(last for _, _, last in self.held)) else 0
+        self.over_most = max(self.over_most, self.over)
+        self.rule(self.over <= 2, 'the card stays over its end while the optional set holds memory')
         # While a step or a larger room is on its way it may: a crowd that grows by more than a heap a trace is caught up with when it stops growing.
         self.unused_since = self.unused_since + 1 if self.second and late and not self.coming and not self.room_coming and not self.unsized else 0
         self.rule(self.unused_since <= 2, 'a set stands that no frame can use and nothing is coming')
@@ -440,7 +452,7 @@ def run(fault, battles, counts=None):
         # Made and given back again and again: every start needs a reason, and most battles have a handful.
         battle.rule(battle.made <= traces // 50, f'made {battle.made} times')
         if counts is not None:
-            counts.append((battle.stuck, battle.begun, battle.thrown))
+            counts.append((battle.stuck, battle.begun, battle.thrown, battle.over_most))
         if not leaves:
             battle.calm(crowd)
         broken += [f'battle {seed}, {line}' for line in battle.broken[:3]]
@@ -459,6 +471,8 @@ def main():
         begun, thrown = ([row[at] for row in counts if row[0] == stuck] for at in (1, 2))
         print(f"{'the card refuses the first set' if stuck else 'the card gives'}: {len(begun)} battles, new sets begun {sum(begun) / len(begun):.2f} each (most {max(begun)}), "
               f'thrown away as they came {sum(thrown) / len(thrown):.2f} (most {max(thrown)})')
+    over = [row[3] for row in counts if row[3]]
+    print(f'the card past its end while the set leaves: in {len(over)} of {len(counts)} battles, at most {max(over, default=0)} traces')
     missed = []
     for fault in FAULTS:
         found = run(fault, 6000)  # up to: some need a crowd that leaves in the very trace a step is refused
