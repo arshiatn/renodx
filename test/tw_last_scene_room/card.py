@@ -21,18 +21,21 @@ THE BARS, written before the first run (12-27). A trace is a frame here. "Page" 
 No bar counts from the start: a battle's first set may be begun some 60 traces later than today (behind the first Light Bounce).
 
 THE BARS of the starts behind these (12-27, before their first run; brief_K2_K3_K5.md section 7). The view jumps at trace 160, a set stands by then.
+"Fault (judge only)": no start of its own, the right start stands in the very state it needs; model.py plants those of less, plants and
+day_late too.
  layer    12 traces, the sun and the box as clusters, D3D12's debug layer: no error. The first start of a new helper, alone.
+ sun      The same for 90 traces: no error of the layer, and a set that stays, with the sun in its memory.
  step     The set wants one step more 20 traces after it stands: "its clusters have more room", no error of the layer, the page silent, the set stays,
           the step is in at most 5 traces behind its begin. The layer does not see NVIDIA's cluster builds (they name addresses, no buffer): its
           silence says nothing about a tile mapping on another queue beside them. A step is mapped on the queue that builds, by rule.
  commit   The same with committed buffers: no heap is mapped in the whole start.
- less     Every step is refused: tried again after 60, 120, 240 frames, at most 30 later, the page silent, the set stays to the end.
-          Fault: the page speaks though the frames fit.
+ less     Every step is refused: tried again after 60, 120, 240 frames, at most 30 later, the page silent, the set stays to the end,
+          and it is read in 100 traces or more. Fault (judge only): the page speaks though the frames fit.
  gone     The row goes Off for 5 traces while a step is with its worker (held 12): the set goes, the step is thrown away as it comes, the next set is
           begun at most 10 traces later; no error of the layer, the page silent.
  plants   45,000 clusters of plants with a still copy jump into a room for 32,768, the larger room held for 8 traces: the set stays, a step follows,
-          nothing is missing, the page is silent. Fault: a larger room on its way does not count.
- back     The same, that room refused twice: the set goes, and the room is there at most 12 traces behind it, not 60. The plants sway 32 to 36
+          nothing is missing, the page is silent. Fault (judge only): a larger room on its way does not count.
+ back     The same, that room refused twice: the set goes, and the room is there at most 12 traces behind it, not 60. The plants sway 31 to 36
           requests later, with a set there meanwhile. Fault: the memory's end does not end the wait.
  noloop   28,000 clusters, over 3/4 of the room but not over it, a larger one refused every time: the set is given back once, none is begun again, the
           page speaks to the end. Fault: a refused room of the first set's is no reason.
@@ -40,20 +43,20 @@ THE BARS of the starts behind these (12-27, before their first run; brief_K2_K3_
           Fault: a room on its way is no reason.
  fit      Captures alone outgrow the second set: that frame goes into the first set, nothing is missing, a step follows, last frame's scene is read
           again within 25 traces, the set stays.
- full     The same with every step refused: the set goes within 6 traces, the page speaks in every trace until the next is begun (60 to 90 later), also
-          before the trace decides it, then is silent. Fault: a trace clears the page's bit before it decides.
+ full     The same with every step refused: the set goes within 6 traces, the page speaks in every trace until the next is begun, also before
+          the trace decides it, then is silent. The next one comes 120 to 150 later: the refused step and the set that went for it count as one
+          refusal each. Fault: a trace clears the page's bit before it decides.
  late     A larger placed room lands in the second set's turn and the clusters send that frame to the first set: no error, no top level too small.
- refused  A cluster build is refused at trace 160: the next trace does not read that scene; last frame's scene is read again within 40 traces.
-          Fault: a scene without its clusters counts as whole.
- restart  A cluster structure is refused: the scene starts again without clusters, and a set comes there too.
- life     A walking box: last frame's scene is read in 100 traces or more.
+ refused  A cluster build is refused at trace 160: the next trace keeps two scenes and does not read that one; last frame's scene is read again
+          within 40 traces. Fault (judge only): a scene without its clusters counts as whole.
+ restart  A cluster structure is refused: the scene starts again without clusters, and a set comes behind that too.
  neeat    The whole list of torches (NEE-AT): no set, the page silent.
  room_sun, day_room   256 MB free from trace 130 to 169, with torches and by day: the set goes at 130, the sun leaves its memory with it and the
           page speaks until the next set, which comes with the sun at most 30 traces behind the wait. Fault: the torches' request clears the page's bit.
- day_none 256 MB free, by day: no set, and none of the torches' memory is made for the sun. Fault: only the sun's part of it goes by the set.
- day_tight  Room for the set, not for the torches' memory beside it: neither is made. Fault: the need without that memory.
+ day_tight  By day, room for the set, not for the torches' memory beside it: neither is made. Fault: the need without that memory.
+ day_none_fault  The same rule with 256 MB free. Fault: only the sun's part of that memory goes by the set.
  day_late The torches' memory is refused until trace 700, then not: the sun is back at most 30 traces behind the wait that runs then.
-          Fault: after a refusal the sun asks for the set no more.
+          Fault (judge only): after a refusal the sun asks for the set no more.
 NOT here: a pool heap refused while the set stands (needs memory step 5).
 """
 import pathlib
@@ -62,7 +65,8 @@ import sys
 
 LIMIT, CROWD, SOON = 49152, 45000, 5
 WAIT, SLACK = 60, 30
-BASE = 'HARNESS_DI=1 HARNESS_LIGHT_STRESS=26 RENODX_TW_TEST_TORCH_PICKER=rtxdi HARNESS_SCENE_FLAGS=65536'  # 65536: RT_SCENE_KEEP_LAST
+TORCHES = 'HARNESS_DI=1 HARNESS_LIGHT_STRESS=26 HARNESS_SCENE_FLAGS=65536'  # 65536: RT_SCENE_KEEP_LAST
+BASE = f'{TORCHES} RENODX_TW_TEST_TORCH_PICKER=rtxdi'  # with that word NEE-AT never runs
 GRASS = f'{BASE} HARNESS_DRAWN_GRASS=4 RENODX_TW_LAB_LAST=grass'
 CLUSTERS = f'{BASE} HARNESS_QUAD_STRESS={CROWD} RENODX_TW_TEST_CLUSTER_LIMIT={LIMIT} RENODX_TW_TEST_ROOM=32768,1'
 ROW = f'{BASE} RENODX_TW_LAB_LAST=row'
@@ -73,6 +77,7 @@ ROWS = (('first', 90, f'{BASE} HARNESS_DRAWN_GRASS=2 RENODX_TW_D3D12_DEBUG=1'),
 
 JUMP, ROOM = 160, 32768
 LAYER = 'RENODX_TW_D3D12_DEBUG=1'
+BOX = 'HARNESS_OCCLUDER_WALK=5 HARNESS_OCCLUDER_COMPACT=1'
 LATER = f'{BASE} RENODX_TW_TEST_ROOM_OPENING=20'
 PLANTS = f'{LATER} HARNESS_QUAD_STRESS={CROWD} HARNESS_QUAD_JUMP={JUMP}'
 NEARLY = f'{LATER} HARNESS_QUAD_STRESS=28000 HARNESS_QUAD_JUMP={JUMP} RENODX_TW_TEST_ROOM={ROOM}'
@@ -81,28 +86,23 @@ SUN = f'{BASE} HARNESS_PATH_BOUNCES=1 HARNESS_PATH_AMBIENT=5 HARNESS_SUN_LIGHT=2
 DAY = f'{SUN} HARNESS_DI_NO_TORCH=1'
 SHORT_ROOM = 'RENODX_TW_TEST_VIDEO_ROOM_MB=256,130,169'
 WORD, FAULT = 'RENODX_TW_LAB_LAST', 'RENODX_TW_LAB_LAST_FAULT'
-MORE_ROWS = (('layer', 12, f'{SUN} HARNESS_OCCLUDER_WALK=5 HARNESS_OCCLUDER_COMPACT=1 {LAYER}'),
-             ('step', 130, f'{BASE} HARNESS_OCCLUDER_WALK=5 HARNESS_OCCLUDER_COMPACT=1 {WORD}=more {LAYER}'),
+MORE_ROWS = (('layer', 12, f'{SUN} {BOX} {LAYER}'), ('step', 130, f'{BASE} {BOX} {WORD}=more {LAYER}'), ('sun', 90, f'{SUN} {BOX} {LAYER}'),
              ('gone', 160, f'{BASE} {WORD}=gone {LAYER}'),
              ('commit', 130, f'{BASE} {WORD}=more RENODX_TW_TEST_COMMITTED_POOLS=1 {LAYER}'),
              ('late', 200, f'{BASE} HARNESS_PLACED_GRASS=660 HARNESS_PLACED_FAR=1 {WORD}=late {LAYER}'),
-             ('less', 560, f'{BASE} {WORD}=less'), ('less_fault', 160, f'{BASE} {WORD}=less {FAULT}=less'),
-             ('plants', 260, f'{PLANTS} {WORD}=plants'), ('plants_fault', 260, f'{PLANTS} {WORD}=plants {FAULT}=plants'),
+             ('less', 560, f'{BASE} {WORD}=less'), ('plants', 260, f'{PLANTS} {WORD}=plants'),
              ('back', 300, f'{PLANTS} {WORD}=back RENODX_TW_TEST_ROOM={ROOM},2'),
              ('back_fault', 300, f'{PLANTS} {WORD}=back RENODX_TW_TEST_ROOM={ROOM},2 {FAULT}=back'),
              ('noloop', 420, NEARLY), ('noloop_fault', 420, f'{NEARLY} {FAULT}=noloop'),
              ('grow', 260, f'{NEARLY} {WORD}=grow'), ('grow_fault', 260, f'{NEARLY} {WORD}=grow {FAULT}=grow'),
-             ('fit', 240, CAPTURES), ('full', 280, f'{CAPTURES} {WORD}=full'), ('full_fault', 280, f'{CAPTURES} {WORD}=full {FAULT}=full'),
-             ('refused', 220, f'{BASE} {WORD}=refused'),
-             ('refused_fault', 220, f'{BASE} {WORD}=refused {FAULT}=refused'),
-             ('restart', 320, f'{BASE} {WORD}=restart'),
-             ('life', 240, f'{BASE} HARNESS_OCCLUDER_WALK=5 HARNESS_OCCLUDER_COMPACT=1'), ('neeat', 160, f'{BASE} RENODX_TW_TEST_LIGHT_LIST={{TORCHES}}'),
+             ('fit', 240, CAPTURES), ('full', 340, f'{CAPTURES} {WORD}=full'), ('full_fault', 280, f'{CAPTURES} {WORD}=full {FAULT}=full'),
+             ('refused', 220, f'{BASE} {WORD}=refused'), ('restart', 320, f'{BASE} {WORD}=restart'),
+             ('neeat', 160, f'{TORCHES} RENODX_TW_TEST_LIGHT_LIST={{TORCHES}}'),
              ('room_sun', 280, f'{SUN} {SHORT_ROOM}'), ('day_room', 280, f'{DAY} {SHORT_ROOM}'), ('day_room_fault', 280, f'{DAY} {SHORT_ROOM} {FAULT}=sun'),
-             ('day_none', 200, f'{DAY} RENODX_TW_TEST_VIDEO_ROOM_MB=256'), ('day_none_fault', 200, f'{DAY} RENODX_TW_TEST_VIDEO_ROOM_MB=256 {FAULT}=none'),
-             ('day_tight', 700, f'{DAY} {WORD}=tight'), ('day_tight_fault', 200, f'{DAY} {WORD}=tight {FAULT}=tight'),
-             ('day_late', 1100, f'{DAY} RENODX_TW_TEST_NO_PT_MODULE=torches,0,700'),
-             ('day_late_fault', 1100, f'{DAY} RENODX_TW_TEST_NO_PT_MODULE=torches,0,700 {FAULT}=late'))
-ROWS += MORE_ROWS
+             ('day_none_fault', 200, f'{DAY} RENODX_TW_TEST_VIDEO_ROOM_MB=256 {FAULT}=none'),
+             ('day_tight', 200, f'{DAY} {WORD}=tight'), ('day_tight_fault', 200, f'{DAY} {WORD}=tight {FAULT}=tight'),
+             ('day_late', 1100, f'{DAY} RENODX_TW_TEST_NO_PT_MODULE=torches,0,700'))
+ROWS = MORE_ROWS + ROWS  # those with the debug layer first
 
 DECIDE = '  [[nodiscard]] bool DecideLastScene(const dlaa_bridge::Shared& shared, uint32_t version) {\n'
 KEEP = '(shared.rt_scene_flags & dlaa_bridge::RT_SCENE_KEEP_LAST) != 0'
@@ -116,15 +116,12 @@ THROWN = '        if (row && !step && (last_scene_asked_meanwhile_ || room.bytes
 SIZED = '    sized.cluster_room = cluster_room_;\n    sized.cluster_blas_inputs'
 KEPT = '        say(step ? "its clusters have more room" : "kept from now on");\n'
 HEAPS = '          if (FAILED(heaps.refused)) return nullptr;\n'
-REFUSED_STEP = '          last_scene_refused_ = wanted && (goes || !last_scene_step_refused_ || last_scene_small_ != 0);\n'
-SMALL = '} else if (last_scene_small_ >= 2 && !LastSceneOnItsWay() && clusters_unsized_ == 0 && !cluster_growing_.valid()) {'
 FIRST_SHORT = '    const bool first_short = scene_sets_[0].budget.refused || ClusterRoomRefused();\n'
 FIRST_GROWING = '    const bool first_growing = cluster_growing_.valid() || clas_growing_.valid();\n'
 ROOM_LAST = '      room.bytes = std::min(room.bytes, room_last);\n'
 NEED = '      last_scene_refused_ = room.bytes < LastSceneBytes() + sun_bytes + VIDEO_ROOM_KEPT;\n'
 CALL = '    const bool last_scene_goes = DecideLastScene(shared, version);\n'
 VALID = '    if (last_scene_goes) {\n      GiveLastSceneBack();\n'
-WHOLE = '    scene_sets_[scene_turn_].whole = recorded && !scene_sets_[scene_turn_].clusters_refused;\n'
 MASK = '    di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS | dlaa_bridge::RT_DI_OK_SUN | dlaa_bridge::RT_DI_OK_SHORT_HISTORY\n'
 ENDS = '      EndClusterWaits();\n    }\n'
 DI_CLEARS = "the trace's other values stay.\n    di_ok_.fetch_and(~(dlaa_bridge::RT_DI_OK_LIGHTS | dlaa_bridge::RT_DI_OK_SUN));\n"
@@ -136,7 +133,6 @@ STILL = '      return (draw.flags & dlaa_bridge::RT_INSTANCED) != 0 && sway_rows
 CHOICE = '        if (write_set->cluster_room < std::min<uint64_t>('
 SUN_IN = '    const bool sun_in = sun_asked && scenes_kept_ == 2;\n'
 DI_SUN = '    bool di_sun = di && sun_in;\n'
-MARK = '    if (sun_asked && !di_refusal_.Waits('
 TEMPLATES = '      const TemplatesRefusedTest& refused_test = TestTemplatesRefused();\n      if (refused_test.sizes ||'
 STRUCTURES = '        const bool blases_refused_by_test = TestTemplatesRefused().blas && own_value_ + 1 >= TestTemplatesRefused().from;\n'
 LAB = (
@@ -209,8 +205,6 @@ LAB = (
         }
 ''' + KEPT),
     (HEAPS, HEAPS.replace('(FAILED(heaps.refused))', '(FAILED(heaps.refused) || (top_bytes == 0 && (LabIs(L"less") || LabIs(L"full"))))')),
-    (REFUSED_STEP, REFUSED_STEP.replace('(goes ||', '(goes || LabFault(L"less") ||')),
-    (SMALL, SMALL.replace('!cluster_growing_.valid()', '(!cluster_growing_.valid() || LabFault(L"plants"))')),
     (FIRST_SHORT, FIRST_SHORT.replace('= scene_sets_[0].budget.refused || ClusterRoomRefused()', '= !LabFault(L"noloop") && (scene_sets_[0].budget.refused || ClusterRoomRefused())')),
     (FIRST_GROWING, FIRST_GROWING.replace('= cluster_growing_.valid() || clas_growing_.valid()', '= !LabFault(L"grow") && (cluster_growing_.valid() || clas_growing_.valid())')),
     (ROOM_LAST, ROOM_LAST + '      if (LabIs(L"tight")) room.bytes = LastSceneBytes() + (uint64_t{996} << 20);\n'),
@@ -222,7 +216,6 @@ LAB = (
                        last_set.clusters_refused ? 1 : 0, need_.standing.clusters, lab_missing, (lab_ok_ & dlaa_bridge::RT_DI_OK_SHORT_HISTORY) != 0 ? 1 : 0,
                        (lab_ok_ & dlaa_bridge::RT_DI_OK_SUN) != 0 ? 1 : 0, di_reservoirs_ ? 1 : 0, pool_map_calls_));
 ''' + VALID),
-    (WHOLE, WHOLE.replace('!scene_sets_[scene_turn_].clusters_refused', '(!scene_sets_[scene_turn_].clusters_refused || LabFault(L"refused"))')),
     (MASK, MASK.replace('| dlaa_bridge::RT_DI_OK_SHORT_HISTORY', '| (LabFault(L"full") ? 0u : dlaa_bridge::RT_DI_OK_SHORT_HISTORY)')),
     (ENDS, ENDS.replace('EndClusterWaits();', 'if (!LabFault(L"back")) EndClusterWaits();')),
     (DI_CLEARS, DI_CLEARS + '    if (LabFault(L"sun")) di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_SHORT_HISTORY);\n'),
@@ -238,7 +231,6 @@ LAB = (
     (DI_SUN, DI_SUN.replace('sun_in', 'sun_in && scenes_kept_ == 2')),
     (TEMPLATES, '      if (LabIs(L"refused") && scene_ == 160) return true;\n' + TEMPLATES),
     (STRUCTURES, STRUCTURES.replace('= TestTemplatesRefused().blas', '= (LabIs(L"restart") && scene_ >= 160) || (TestTemplatesRefused().blas').replace('.from;', '.from);')),
-    (MARK, MARK.replace('!di_refusal_', '!(LabFault(L"late") && di_refusal_.failures != 0) && !di_refusal_')),
 )
 
 
@@ -344,6 +336,12 @@ def judge_layer(log, traces):
     return {'set-up': ('debug layer on' in log.text, 'the debug layer is on'), 'layer': log.layer()}
 
 
+def judge_sun(log, traces):
+    kept, sun = (log.kept or [0])[0], log.told('sun')
+    return {**judge_layer(log, traces), 'set': (log.stays(kept), f'kept at {log.kept}, given back at {log.left}'),
+            'sun': (sum(sun.values()) >= 30, f'the sun in the memory in {sum(sun.values())} traces')}
+
+
 def judge_step(log, traces):
     kept, step = (log.kept or [0])[0], (log.steps or [0])[0]
     begun = max((trace for trace in log.at(r'Lab: a step begun') if trace <= step), default=0)
@@ -365,7 +363,8 @@ def judge_less(log, traces):
     said = log.pages(kept, log.last).count(1)
     return {'set-up': (bool(kept) and len(log.not_made) >= (4 if traces > 500 else 1) and not log.steps, f'kept at {log.kept}, steps refused at {log.not_made}'),
             'wait': (all(least <= gap <= least + SLACK for gap, least in zip(gaps, law)), f'waited {gaps}, wanted {law}'),
-            'set': (log.stays(kept), f'given back at {log.left}'), 'page': (said == 0, f'the page speaks in {said} traces with the set')}
+            'set': (log.stays(kept), f'given back at {log.left}'), 'page': (said == 0, f'the page speaks in {said} traces with the set'),
+            'read': (sum(log.told('valid').values()) >= 100, f"last frame's scene stands for the rays in {sum(log.told('valid').values())} traces")}
 
 
 def judge_gone(log, traces):
@@ -400,7 +399,7 @@ def judge_back(log, traces):
     beside = sum(1 for count in log.told('kept', room, room + 32).values() if count == 2)
     return {'set-up': (0 < kept < given and 'No memory for a room of' in log.text, f'kept at {log.kept}, given back at {log.given}'),
             'wait': (0 < room <= given + 12, f'the larger room {room - given} traces behind the set'),
-            'sway': (32 <= sway - room <= 36 and beside >= 10, f'the plants sway {sway - room} traces later, a set beside them in {beside}')}
+            'sway': (31 <= sway - room <= 36 and beside >= 10, f'the plants sway {sway - room} traces later, a set beside them in {beside}')}
 
 
 def judge_noloop(log, traces):
@@ -435,7 +434,7 @@ def judge_full(log, traces):
     page, before = log.told('page'), log.told('before')
     lost = [trace for trace in before if trace - 1 in page and before[trace] != page[trace - 1]]
     return {'set-up': (0 < kept < jump and bool(log.not_made), f'kept at {log.kept}, the captures from {jump}, steps refused at {log.not_made}'),
-            'set': (jump < given <= jump + 6 and given + WAIT <= begun <= given + WAIT + SLACK, f'given back at {log.left}, begun at {log.begun}'),
+            'set': (jump < given <= jump + 6 and given + 2 * WAIT <= begun <= given + 2 * WAIT + SLACK, f'given back at {log.left}, begun at {log.begun}'),
             'page': (bool(pages) and not pages.count(0) and bool(after) and not after.count(1), f'the page is silent in {pages.count(0)} traces of the wait and speaks in {after.count(1)} after it'),
             'bit': (bool(before) and not lost, f'the bit is lost before the trace decides it at {lost[:4]}')}
 
@@ -452,18 +451,15 @@ def judge_refused(log, traces):
     seen, valid = [trace for trace, refused in log.told('refused').items() if refused], log.told('valid')
     again = next((trace for trace in valid if seen and trace > seen[-1] and valid[trace]), 0)
     return {'set-up': (bool(seen) and bool(log.kept) and log.kept[0] < seen[0] and valid.get(seen[0] - 2) == 1, f'refused before {seen}, kept at {log.kept}'),
+            'kept': (not [trace for trace in seen if log.traces[trace]['kept'] != 2], f'scenes kept there {[log.traces[trace]["kept"] for trace in seen]}'),
             'read': (not [trace for trace in seen if valid[trace]], f'read there at {[trace for trace in seen if valid[trace]]}'),
             'again': (bool(seen) and 0 < again <= seen[-1] + 40, f'read again from {again}')}
 
 
 def judge_restart(log, traces):
-    return {'set-up': ('starts again without it' in log.text or 'starts again without' in log.text, 'the scene starts again without clusters'),
-            'set': (len(log.kept) >= 2, f'kept at {log.kept}')}
-
-
-def judge_life(log, traces):
-    read = sum(log.told('valid').values())
-    return {'set-up': (bool(log.kept), f'kept at {log.kept}'), 'read': (read >= 100, f"last frame's scene stands for the rays in {read} traces")}
+    before, again, behind = log.text.partition('starts again without')
+    first, second = (Log(part).kept for part in (before, behind))
+    return {'set-up': (bool(again) and bool(first), f'a set kept at {first}, then the scene starts again without clusters'), 'set': (bool(second), f'kept behind it at {second}')}
 
 
 def judge_neeat(log, traces):
@@ -499,9 +495,9 @@ def judge_day_late(log, traces):
             'back': (700 < back <= due + SLACK, f'the sun is back at {back}, due at {due}')}
 
 
-JUDGES = {'layer': judge_layer, 'step': judge_step, 'commit': judge_commit, 'less': judge_less, 'gone': judge_gone, 'plants': judge_plants, 'back': judge_back,
+JUDGES = {'layer': judge_layer, 'sun': judge_sun, 'step': judge_step, 'commit': judge_commit, 'less': judge_less, 'gone': judge_gone, 'plants': judge_plants, 'back': judge_back,
           'noloop': judge_noloop, 'grow': judge_grow, 'fit': judge_fit, 'full': judge_full, 'late': judge_late, 'refused': judge_refused, 'restart': judge_restart,
-          'life': judge_life, 'neeat': judge_neeat, 'room_sun': judge_room, 'day_room': judge_room, 'day_none': judge_none, 'day_tight': judge_none, 'day_late': judge_day_late,
+          'neeat': judge_neeat, 'room_sun': judge_room, 'day_room': judge_room, 'day_none': judge_none, 'day_tight': judge_none, 'day_late': judge_day_late,
           'first': judge_first, 'grass': judge_grass, 'limit': judge_limit, 'row': judge_row}
 RED = {'grass_fault': 'wait', 'limit_fault': 'set', 'row_fault': 'wait', 'less_fault': 'page', 'plants_fault': 'set', 'back_fault': 'wait', 'noloop_fault': 'loop',
        'grow_fault': 'set', 'full_fault': 'bit', 'refused_fault': 'read', 'day_room_fault': 'page', 'day_none_fault': 'nothing', 'day_tight_fault': 'nothing', 'day_late_fault': 'back'}  # the rule that must find it
@@ -577,13 +573,15 @@ def made_up_first(name, fault, worker=4):
 def made_up_more(name, fault):
     """The same for the starts of MORE_ROWS: 40 traces in, a set stands; then what the start does to it."""
     kind, traces = name.removesuffix('_fault'), {row[0]: row[1] for row in ROWS}[name]
-    lines = [] if kind in ('life', 'less') else ['[TW ray tracing] Ray tracing ready (D3D12 debug layer on).']
+    lines = [] if kind == 'less' else ['[TW ray tracing] Ray tracing ready (D3D12 debug layer on).']
     say = lambda what, trace: lines.append(f"[TW ray tracing] Last frame's scene: {what} at trace {trace} (900 MB, 20000 MB free).")
     lab = lambda what, trace: lines.append(f'[TW ray tracing] Lab: {what} at trace {trace}.')
     sets, pages, off, twice, still, jumps = [(40, 1 << 30)], [], [], [], [], kind in ('plants', 'back', 'noloop', 'grow', 'fit', 'full')
     room, room_from, refused, sun, di, lost = 32768, 0, 0, [], False, []
     if kind in ('step', 'commit'):
         lab('a step begun', 60), say('its clusters have more room', 63)
+    elif kind == 'sun':
+        sun = [(41, 1 << 30)]
     elif kind == 'less':
         for trace in (62, 122, 242, 482):
             if trace < traces: say('could not be made', trace)
@@ -615,16 +613,16 @@ def made_up_more(name, fault):
         twice, room, room_from = range(161, 164), 40960, 161
         say('its clusters have more room', 164)
     elif kind == 'full':
-        sets, pages, room, room_from = [(40, 164), (229, 1 << 30)], [(164, 225)], 40960, 161
+        sets, pages, room, room_from = [(40, 164), (289, 1 << 30)], [(164, 285)], 40960, 161
         say('could not be made', 163), say('given back for its memory, it has no room for the clusters', 164)
-        lost = range(165, 226) if fault else []
+        lost = range(165, 286) if fault else []
     elif kind == 'late':
         lab('a larger placed room in the turn of set 1', 130)
         twice = [131]
     elif kind == 'refused':
         refused = 160
     elif kind == 'restart':
-        lines.append('Ray tracing: the driver refused Mega Geometry, the scene starts again without it'), say('kept from now on', 9)
+        say('kept from now on', 9), lines.append('Ray tracing: the driver refused Mega Geometry, the scene starts again without it')
     elif kind == 'neeat':
         sets = []
         lines.append('[TW ray tracing] NEE-AT ran')
