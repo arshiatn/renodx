@@ -2546,7 +2546,8 @@ void RequestTests() {
   const Asked large = ask_whole(true, large_sky.Get());
   Bar(split(large) && large.lobe, "B13 a cube of 2048: " + large.text);
   {
-    // The campaign map's: 1024 a side, RGBA16F, its light above 1. Red, green and blue are a texel's column, row and face.
+    // The campaign map's: 1024 a side, RGBA16F, its light above 1. Red, green and blue are a texel's column, row and face. (P39 shows that
+    // this judge sees a smaller texture; that the product refuses the cube there: tw_unified_paths fault 235.)
     constexpr UINT MAP_SIDE = 1024;
     const auto map_texel = [](size_t at, UINT face) {
       return Half4{static_cast<uint16_t>(0x3C00 + (at % MAP_SIDE)), static_cast<uint16_t>(0x3C00 + (at / MAP_SIDE)), static_cast<uint16_t>(0x3C00 + face), 0};

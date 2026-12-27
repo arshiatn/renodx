@@ -3238,7 +3238,7 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
 - Campaign sea reflections (ATN: capped at 203 nits): not clipped. The campaign water (waterplane ps30_campaign_*) and
   the deferred reflection pass (environment_specular_light) reflect the sky from s_environment when SSR misses. The campaign
   sea, the lakes and the reflection pass mirror campaign_maps\<map>\display\skybox\cubemap.dds: 1024 a side, RGBA16F, linear
-  light up to 23.7 (before the tone mapping). (Until 2026-12-27 this named environment_map.dds, a 512 BC1 cube: two recordings
+  light up to a luminance of 23.7 (before the tone mapping). (Until 2026-12-27 this named environment_map.dds, a 512 BC1 cube: two recordings
   of the map have no such cube bound anywhere.) Left as is (ATN: no artificial boost).
 - Recommended presets (no VFX boost / All Conditions / Day / Night): Rendering Mode PsychoV31 (V31's own sliders, hue
   shift 0); Reset to default stays PsychoV30 (the default mode).

@@ -1400,7 +1400,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = [] {
       "Game's SSR: the original. NVIDIA SSR: rough things reflect softly, smooth ones sharply.\n"
       "AMD FidelityFX: steadied over frames.\n"
       "DXR: from rays, also what is off screen or hidden. With Smoke Shadows on, smoke shows in them too, fire in smooth ones.\n"
-      "The sky in them takes about 100 MB of video memory in battle, 200 MB on the campaign map. Needs an upscaler.";
+      "DXR's sky takes about 100 MB of video memory in battle, 200 MB on the campaign map. Needs an upscaler.";
   texts.reflections_middle_label = "NVIDIA SSR";
   texts.ao_paths_label = "From Global Illumination";
   texts.no_rays_tooltip = "Bend Screen-Space Shadows (Length 480), NVIDIA SSR, GT-VBAO and GT-VBGI at their Recommended\n"
