@@ -552,11 +552,13 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
   ComPtr<ID3D11Query> idle;
   constexpr D3D11_QUERY_DESC IDLE = {.Query = D3D11_QUERY_EVENT};
   device->CreateQuery(&IDLE, &idle);
-  const auto draw = [&](size_t shader, const Mesh& mesh, UINT instances, D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) {
+  const auto draw = [&](size_t shader, const Mesh& mesh, UINT instances, D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+                        INT first_vertex = 0) {
     immediate->IASetIndexBuffer(mesh.buffer.Get(), DXGI_FORMAT_R32_UINT, 0);
     immediate->IASetPrimitiveTopology(topology);
     action::CommandContext<action::DrawIndexedArguments> command = {
-        .cmd_list = cmd_list, .arguments = {.index_count = static_cast<uint32_t>(mesh.indices.size()), .instance_count = instances}};
+        .cmd_list = cmd_list,
+        .arguments = {.index_count = static_cast<uint32_t>(mesh.indices.size()), .instance_count = instances, .vertex_offset = first_vertex}};
     Capture(command, scene_shaders[shader]);
   };
   // The frame's end: the GPU and the workers done (so what a frame finds is the same on every PC), then the add-on's present.
@@ -1145,9 +1147,12 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
       }
       return made_ropes;
     }();
+    // Each rope has vertices of its own, as the game's: the same ones drawn again are another pass's draw, captured once (Runtime::captured_keys).
+    std::map<uint32_t, INT> drawn_ropes;
+    const auto draw_rope = [&](uint32_t corners) { draw(SOLDIERS_AT, ropes.at(corners), 1, STRIP, drawn_ropes[corners]++); };
 
     fresh();
-    for (const uint32_t corners : {24u, 24u, 34u, 24u}) draw(SOLDIERS_AT, ropes.at(corners), 1, STRIP);
+    for (const uint32_t corners : {24u, 24u, 34u, 24u}) draw_rope(corners);
     draw(SOLDIERS_AT, row_of(300), 1);
     is('B', "ropes of 22, 22, 32, 22 triangles, a list of 100", {{44, 22}, {32, 32}, {22, 22}, {100, 100}});
     fresh();
@@ -1158,7 +1163,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     fresh();
     Told fleet;
     for (const auto& [corners, count] : tw_test::FLEET) {
-      for (uint32_t rope = 0; rope < count; ++rope) draw(SOLDIERS_AT, ropes.at(corners), 1, STRIP);
+      for (uint32_t rope = 0; rope < count; ++rope) draw_rope(corners);
       fleet.push_back({(corners - 2) * count, corners - 2});
     }
     is('B', "the largest recorded sea battle's ropes", fleet);
@@ -1190,7 +1195,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     Told turns;
     for (uint32_t rope = 0; rope < MANY; ++rope) {
       const uint32_t corners = std::array{10u, 14u, 18u}[rope % 3];
-      draw(SOLDIERS_AT, ropes.at(corners), 1, STRIP);
+      draw_rope(corners);
       if (rope <= LENGTHS) turns.push_back({0u, rope < LENGTHS ? corners - 2 : 0u});
       turns.back()[0] += corners - 2;
     }
@@ -1207,7 +1212,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     fresh();
     constexpr size_t OTHERS = 400;
     runtime.other_captures = OTHERS;
-    for (uint32_t rope = 0; rope < MANY; ++rope) draw(SOLDIERS_AT, ropes.at(std::array{10u, 14u, 18u}[rope % 3]), 1, STRIP);
+    for (uint32_t rope = 0; rope < MANY; ++rope) draw_rope(std::array{10u, 14u, 18u}[rope % 3]);
     // The first rope opens one of its own, not for its size; the last one that a size opens holds the rest.
     expect('E', runtime.captures.size() == bridge_api::RT_CAPTURES - OTHERS - (OTHERS / 8) + 2 && runtime.captures.back().instances == 0,
            std::format("1,000 ropes in turn behind a frame of 400 others: {} captures", runtime.captures.size()));
