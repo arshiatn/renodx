@@ -1436,6 +1436,8 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 32> MOTION_SHADERS =
 // draw is dynamic and culls back faces, and AAE52888 (the twin of Attila's flag pixel shader) draws 561-820 times a battle
 // frame, so the rule would make every alpha-tested rigid object thin (th_drawn_names.py over the data run's traces).
 float rays_banner_light_row = 0.f;
+// The ships' sails and pennants, as Attila's (twattila/addon.cpp SAIL_PIXEL_SHADERS: the same shader, models built the same way).
+constexpr std::array<uint32_t, 1> SAIL_PIXEL_SHADERS = {0x1EC6B741};
 // Rarer Objects in the Rays (Experimental): the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row).
 float rays_untraced_casters_row = 1.f;
 
@@ -1465,7 +1467,8 @@ constexpr std::array<twattila::rt_scene::SceneShader, 44> SCENE_SHADERS = {{
     {.hash = 0x5B880546, .capture_shader = __rt_capture_leaf_sm41, .rows_shader = __motion_record_tree, .foliage = true},
     {.hash = 0xCABCB9D1, .capture_shader = __rt_capture_leaf_sm5, .rows_shader = __motion_record_tree, .foliage = true},
     {.hash = 0xDC9FBA4A, .capture_shader = __rt_capture_unit_sm3, .cut_out_shader = __rt_capture_unit_cut_out_sm3, .dynamic = true},
-    {.hash = 0x76682C60, .capture_shader = __rt_capture_unit_4_bones_sm3, .cut_out_shader = __rt_capture_unit_4_bones_cut_out_sm3, .dynamic = true},
+    {.hash = 0x76682C60, .capture_shader = __rt_capture_unit_4_bones_sm3, .cut_out_shader = __rt_capture_unit_4_bones_cut_out_sm3, .dynamic = true,
+     .thin_pixel_shaders = SAIL_PIXEL_SHADERS},
     {.hash = 0x0D8C2A96, .capture_shader = __rt_capture_unit_dismember_sm3, .cut_out_shader = __rt_capture_unit_dismember_cut_out_sm3, .dynamic = true},
     {.hash = 0x61DED001, .capture_shader = __rt_capture_unit_4_bones_dismember_sm3, .cut_out_shader = __rt_capture_unit_4_bones_dismember_cut_out_sm3, .dynamic = true},
     {.hash = 0x25839CC5, .capture_shader = __rt_capture_unit_sm41, .cut_out_shader = __rt_capture_unit_cut_out_sm41, .dynamic = true},
@@ -2294,7 +2297,7 @@ void ConfigureAddon() {
 
   // Appended Settings (Ambient Occlusion, Global Illumination, Screen-Space Shadows, Anti-Aliasing)
   twattila::lighting_settings::Append(&settings, &shader_injection, [] { return rt_sliders.light_bounce != 0.f && twattila::feature_settings::Upscaling(aa_sliders); });
-  twattila::feature_settings::AppendSss(&settings, &sss_sliders);
+  twattila::feature_settings::AppendSss(&settings, &sss_sliders, true);
   twattila::feature_settings::AppendAa(&settings, &aa_sliders, true, true);
   // The rays' AO in place of the game's and GT-VBAO (ssao00's rt_ambient_alone, as Attila's), the reflections' pass hooked.
   twattila::rt_scene::AppendSettings(&settings, &rt_sliders, &aa_sliders, true, true, twattila::feature_settings::AA_SECTION,
