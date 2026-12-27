@@ -24,11 +24,21 @@
 //   T4 CONTROL: the camera among the patches (under 5 m: Tessellation 4, the displacement in full): the chain's triangles leave
 //      the capture's plane, by at most the displacement.
 // G. Rome II's tessellated terrain (rigidterrain vs50_geom B1C7E29F, HS BE9FC167, DS 93979D65: Phong tessellation, the factor
-//   the CPU's POSITION4.x, 1 where the ground is flat) through 83AB3AFC's capture, 64 patches of 3 on a random height map:
-//   G1 the capture's TEXCOORD0 is the game vertex shader's world position (its TEXCOORD1) bit for bit, w 1;
-//   G2 the game's chain at factor 1 streams out the capture's triangles, patch for patch, each corner within 1e-6 (the domain
-//      shader's 0.2 / 0.8 Phong blend at a corner);
-//   G3 CONTROL: at factor 4 with the corners' normals apart the chain's triangles leave the capture's plane.
+//   the CPU's POSITION4.x, 1 where the ground is flat) through 83AB3AFC's capture, 64 patches of 3 on a random height map on both
+//   sides of height 0. The game's vertex shader draws the ground 9 cm away from height 0 from 20 to 30 m off the camera; the
+//   capture is the lower of the two heights the game draws a place at, whatever the camera (tw_warhammer_shaders part 37's rule):
+//   G1 the capture's TEXCOORD0, from over the patches and from 42 m, is the lower of the game vertex shader's world positions (its
+//      TEXCOORD1) from there, bit for bit, w 1; at least 8 corners above height 0 and 8 below;
+//   G2 the lower of the game's two chains at factor 1 streams out the capture's triangles, patch for patch, each corner within 1e-6
+//      (the domain shader's 0.2 / 0.8 Phong blend at a corner; it moves no height by the camera);
+//   G3 CONTROL: at factor 4 with the corners' normals apart the chain's triangles leave the plane of the game's own corners.
+//   Then every ground row of Rome II's and Thrones' add-ons (addon.cpp SCENE_SHADERS' rt_capture_terrain_*: 7 and 8), 256 random
+//   vertices each against its game's bytes (CheckGrounds):
+//   the capture from over the vertices and from 42 m within 1e-5 of the lower of the game's two heights, x and z the game's, w 1;
+//   the game's push is 9 cm x saturate((distance - 20) / 10) away from height 0 (from 25 m, within 1e-5); CONTROL its ground from
+//   42 m lies 9 cm over ours above height 0;
+//   PLANTED, the capture's source compiled here: as written nothing is off; the push below height 0 left out, doubled and of the wrong
+//   sign: each vertex below height 0 is off, from both places; the push by the camera (as before R-2455): each vertex from one of them.
 // B. Batched Unit Capture (twattila/rt_core.hpp: Capture's batched draws, FlushBatch), Attila's units: main 5F9CD405 (shader model 3)
 //   and A691CFF4 (4.1), dismember DAC80ECC / EA1AEB0E, 4 bones 0ECFE74C / 372628AB, 4 bones dismember C2AA8FDA / 31B66A15 with their
 //   capture versions rt_capture_unit_* (build32's twattila.include\embed): 3 draws as the game draws them (VB0 stride 28:
@@ -422,6 +432,31 @@ static bool CheckTessellated(const TessellatedGame& game, const std::string& dum
   return passed;
 }
 
+// The ground's height map: 16 x 16 (texel 1 / 16), the world's xz to its uv as is; heights x 10 less 5 (both sides of height 0), the
+// detail x 1. Rome II's lf_block_cb and vs_height_map_cb; Thrones' vs_height_map_cb holds both.
+constexpr std::array<float, 4 * 4> GROUND_BLOCK = {16.f, 16.f, 1.f / 16.f, 1.f / 16.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f};
+constexpr std::array<float, 2 * 4> GROUND_HEIGHTS = {10.f, 1.f, 5.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+
+static void MakeHeightMap(ID3D11ShaderResourceView** height_map, ID3D11SamplerState** sampler) {
+  std::array<float, 16 * 16 * 4> texels = {};
+  for (float& texel : texels) texel = Range(0.f, 1.f);
+  const D3D11_TEXTURE2D_DESC texture_desc = {16, 16, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  const D3D11_SUBRESOURCE_DATA texture_data = {texels.data(), 16 * 16, 0};
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+  device->CreateTexture2D(&texture_desc, &texture_data, texture.GetAddressOf());
+  device->CreateShaderResourceView(texture.Get(), nullptr, height_map);
+  const D3D11_SAMPLER_DESC sampler_desc = {D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP,
+                                           0.f, 1, D3D11_COMPARISON_NEVER, {0.f, 0.f, 0.f, 0.f}, 0.f, D3D11_FLOAT32_MAX};
+  device->CreateSamplerState(&sampler_desc, sampler);
+}
+
+// The lower of two draws' places (`components` floats each, y the second): x and z the first's. Empty when their sizes differ.
+static std::vector<float> Lower(std::vector<float> places, const std::vector<float>& others, size_t components) {
+  if (places.size() != others.size()) return {};
+  for (size_t y = 1; y < places.size(); y += components) places[y] = std::min(places[y], others[y]);
+  return places;
+}
+
 // G (see the top).
 static bool CheckTerrain(const std::string& dump_root, const std::string& build32_root) {
   const std::string dump = dump_root + "\\dump_shader_twrome2_pack\\cso\\";
@@ -459,48 +494,51 @@ static bool CheckTerrain(const std::string& dump_root, const std::string& build3
   };
   const auto flat = make_vertices(1.f, false);
   const auto tilted = make_vertices(4.f, true);
-  // lf_block_cb: the height map 16 x 16 (texel 1 / 16), the world's xz to its uv as is; vs_height_map_cb: heights x 10, the
-  // detail x 1, offset 0.5.
-  const std::array<float, 4 * 4> block = {16.f, 16.f, 1.f / 16.f, 1.f / 16.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f};
-  const std::array<float, 2 * 4> heights = {10.f, 1.f, 0.5f, 0.f, 0.f, 1.f, 0.f, 0.f};
-  ID3D11Buffer* block_constants = MakeConstants(block);
-  ID3D11Buffer* height_constants = MakeConstants(heights);
-  // 30 m away (past the vertex shader's 20 m: its 0.09 m lift by the height's sign in full).
+  ID3D11Buffer* block_constants = MakeConstants(GROUND_BLOCK);
+  ID3D11Buffer* height_constants = MakeConstants(GROUND_HEIGHTS);
+  // Over the patches (no push) and 42 m away (past the vertex shader's 30 m: its 0.09 m by the height's sign in full).
+  ID3D11Buffer* near_camera = MakeCamera({0.f, 0.f, 0.f});
   ID3D11Buffer* camera = MakeCamera({30.f, 0.f, 30.f});
-  std::array<float, 16 * 16 * 4> texels = {};
-  for (float& texel : texels) texel = Range(0.f, 1.f);
-  const D3D11_TEXTURE2D_DESC texture_desc = {16, 16, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-  const D3D11_SUBRESOURCE_DATA texture_data = {texels.data(), 16 * 16, 0};
-  ID3D11Texture2D* texture = nullptr;
   ID3D11ShaderResourceView* height_map = nullptr;
-  device->CreateTexture2D(&texture_desc, &texture_data, &texture);
-  device->CreateShaderResourceView(texture, nullptr, &height_map);
-  const D3D11_SAMPLER_DESC sampler_desc = {D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP,
-                                           0.f, 1, D3D11_COMPARISON_NEVER, {0.f, 0.f, 0.f, 0.f}, 0.f, D3D11_FLOAT32_MAX};
   ID3D11SamplerState* sampler = nullptr;
-  device->CreateSamplerState(&sampler_desc, &sampler);
+  MakeHeightMap(&height_map, &sampler);
   const std::array<ID3D11Buffer*, 3> vs_constants = {camera, block_constants, height_constants};
+  const std::array<ID3D11Buffer*, 3> near_constants = {near_camera, block_constants, height_constants};
   Draw draw = {.vs = &capture, .topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, .vs_constants = vs_constants, .vs_view = height_map,
                .vs_sampler = sampler};
+  Draw near_draw = draw;
+  near_draw.vs_constants = near_constants;
   const auto captured = StreamOut(draw, flat, "TEXCOORD", 0, 4).values;
+  const auto near_captured = StreamOut(near_draw, flat, "TEXCOORD", 0, 4).values;
   draw.vs = &vs;
-  const auto world = StreamOut(draw, flat, "TEXCOORD", 1, 3).values;
+  near_draw.vs = &vs;
+  const auto far_world = StreamOut(draw, flat, "TEXCOORD", 1, 3).values;
+  const auto near_world = StreamOut(near_draw, flat, "TEXCOORD", 1, 3).values;
+  const auto world = Lower(near_world, far_world, 3);
   uint64_t g1_differ = 0;
   uint64_t g1_w = 0;
-  const bool g1_sizes = captured.size() == PATCHES * 12 && world.size() == PATCHES * 9;
+  uint64_t above = 0;
+  double farthest_over = 0.0;  // the game's ground from 42 m over the capture's
+  const bool g1_sizes = captured.size() == PATCHES * 12 && near_captured.size() == PATCHES * 12 && world.size() == PATCHES * 9;
   for (size_t v = 0; g1_sizes && v < PATCHES * 3; ++v) {
-    g1_differ += SameBits(&captured[v * 4], &world[v * 3], 3) ? 0 : 1;
-    g1_w += captured[(v * 4) + 3] == 1.f ? 0 : 1;
+    g1_differ += (SameBits(&captured[v * 4], &world[v * 3], 3) && SameBits(&near_captured[v * 4], &world[v * 3], 3)) ? 0 : 1;
+    g1_w += (captured[(v * 4) + 3] == 1.f && near_captured[(v * 4) + 3] == 1.f) ? 0 : 1;
+    above += (near_world[(v * 3) + 1] > 0.f) ? 1 : 0;
+    farthest_over = std::max(farthest_over, double(far_world[(v * 3) + 1]) - captured[(v * 4) + 1]);
   }
-  const bool g1 = g1_sizes && g1_differ == 0 && g1_w == 0;
-  std::printf("  G1 capture vs the game's world position: %zu / %zu vertices, %llu differ, %llu w not 1 (0, 0)\n", captured.size() / 4, world.size() / 3,
-              (unsigned long long)g1_differ, (unsigned long long)g1_w);
-  draw.hs = &hs;
-  draw.ds = &ds;
-  draw.topology = D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST;
-  draw.tessellation_constants = {camera, nullptr};
+  const bool g1 = g1_sizes && g1_differ == 0 && g1_w == 0 && above >= 8 && (PATCHES * 3) - above >= 8;
+  std::printf("  G1 capture vs the lower of the game's world positions: %zu / %zu vertices, %llu differ, %llu w not 1 (0, 0); %llu above height 0, %llu below (>= 8); "
+              "the game's ground from 42 m at most %.4f m over it\n",
+              captured.size() / 4, world.size() / 3, (unsigned long long)g1_differ, (unsigned long long)g1_w, (unsigned long long)above,
+              (unsigned long long)((PATCHES * 3) - above), farthest_over);
+  for (Draw* chained : {&draw, &near_draw}) {
+    chained->hs = &hs;
+    chained->ds = &ds;
+    chained->topology = D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST;
+    chained->tessellation_constants = {chained->vs_constants[0], nullptr};
+  }
   // The domain shader's TEXCOORD1: the world position.
-  const auto chain = StreamOut(draw, flat, "TEXCOORD", 1, 3).values;
+  const auto chain = Lower(StreamOut(near_draw, flat, "TEXCOORD", 1, 3).values, StreamOut(draw, flat, "TEXCOORD", 1, 3).values, 3);
   // Corner order within a triangle is the tessellator's: each capture corner's nearest chain corner.
   uint64_t g2_differ = 0;
   double g2_largest = 0.0;
@@ -521,17 +559,18 @@ static bool CheckTerrain(const std::string& dump_root, const std::string& build3
   const bool g2 = g1 && chain.size() == PATCHES * 9 && g2_differ == 0;
   std::printf("  G2 the game's chain at factor 1: %zu triangles (%u), %llu corners off the capture's, largest %.2e (<= 1e-6)\n", chain.size() / 9, PATCHES,
               (unsigned long long)g2_differ, g2_largest);
-  const auto tilted_captured = StreamOut({.vs = &capture, .topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, .vs_constants = vs_constants, .vs_view = height_map,
-                                          .vs_sampler = sampler},
-                                         tilted, "TEXCOORD", 0, 4)
-                                   .values;
-  const auto tilted_chain = StreamOut(draw, tilted, "TEXCOORD", 1, 3).values;
+  // From over the patches, where the push moves neither.
+  const auto tilted_corners = StreamOut({.vs = &vs, .topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, .vs_constants = near_constants, .vs_view = height_map,
+                                         .vs_sampler = sampler},
+                                        tilted, "TEXCOORD", 1, 3)
+                                  .values;
+  const auto tilted_chain = StreamOut(near_draw, tilted, "TEXCOORD", 1, 3).values;
   const size_t per_patch = tilted_chain.size() / 9 / PATCHES;
   uint64_t off_plane = 0;
-  for (UINT patch = 0; patch < PATCHES && per_patch > 1 && tilted_captured.size() == PATCHES * 12 && tilted_chain.size() == per_patch * PATCHES * 9; ++patch) {
-    const float* a = &tilted_captured[patch * 12];
-    const std::array<double, 3> e1 = {double(a[4]) - a[0], double(a[5]) - a[1], double(a[6]) - a[2]};
-    const std::array<double, 3> e2 = {double(a[8]) - a[0], double(a[9]) - a[1], double(a[10]) - a[2]};
+  for (UINT patch = 0; patch < PATCHES && per_patch > 1 && tilted_corners.size() == PATCHES * 9 && tilted_chain.size() == per_patch * PATCHES * 9; ++patch) {
+    const float* a = &tilted_corners[patch * 9];
+    const std::array<double, 3> e1 = {double(a[3]) - a[0], double(a[4]) - a[1], double(a[5]) - a[2]};
+    const std::array<double, 3> e2 = {double(a[6]) - a[0], double(a[7]) - a[1], double(a[8]) - a[2]};
     std::array<double, 3> n = {(e1[1] * e2[2]) - (e1[2] * e2[1]), (e1[2] * e2[0]) - (e1[0] * e2[2]), (e1[0] * e2[1]) - (e1[1] * e2[0])};
     const double length = std::sqrt((n[0] * n[0]) + (n[1] * n[1]) + (n[2] * n[2]));
     for (double& c : n) c /= length;
@@ -541,11 +580,11 @@ static bool CheckTerrain(const std::string& dump_root, const std::string& build3
     }
   }
   const bool g3 = per_patch > 1 && off_plane > 0;
-  std::printf("  G3 CONTROL factor 4, normals apart: %zu triangles a patch (> 1), %llu corners off the capture's plane (> 0)\n", per_patch,
+  std::printf("  G3 CONTROL factor 4, normals apart: %zu triangles a patch (> 1), %llu corners off the plane of the patch's own (> 0)\n", per_patch,
               (unsigned long long)off_plane);
   const bool passed = g1 && g2 && g3;
   std::printf("  %s\n", passed ? "PASSED" : "FAILED");
-  for (IUnknown* object : std::initializer_list<IUnknown*>{block_constants, height_constants, camera, texture, height_map, sampler}) {
+  for (IUnknown* object : std::initializer_list<IUnknown*>{block_constants, height_constants, near_camera, camera, height_map, sampler}) {
     if (object != nullptr) object->Release();
   }
   return passed;
@@ -1180,6 +1219,155 @@ static bool CheckBatchedUnits(const BatchedFamily& family, const std::string& du
   return passed;
 }
 
+// G's second half (see the top): the ground rows of one add-on.
+struct GroundGame {
+  const char* name;
+  const char* pack;
+  size_t rows;                 // the add-on's ground rows, at least
+  std::vector<float> first;    // b1
+  std::vector<float> second;   // b2
+};
+
+static bool CheckGrounds(const GroundGame& game, const std::string& dump_root, const std::string& build32_root, const std::string& tree_root) {
+  using Microsoft::WRL::ComPtr;
+  constexpr size_t VERTICES = 256;
+  constexpr float PUSH = 0.09f;
+  const auto addon = Load(std::format("{}\\src\\games\\{}\\addon.cpp", tree_root, game.pack));
+  const std::string source(addon.begin(), addon.end());
+  ComPtr<ID3D11ShaderResourceView> height_map;
+  ComPtr<ID3D11SamplerState> sampler;
+  MakeHeightMap(height_map.GetAddressOf(), sampler.GetAddressOf());
+  ComPtr<ID3D11Buffer> first;
+  ComPtr<ID3D11Buffer> second;
+  first.Attach(MakeConstants(game.first));
+  second.Attach(MakeConstants(game.second));
+  // Over the vertices (no push), 25 m off (about half of it) and 42 m off (all of it).
+  std::array<ComPtr<ID3D11Buffer>, 3> cameras;
+  constexpr std::array<std::array<float, 3>, 3> PLACES = {{{0.f, 0.f, 0.f}, {0.f, 0.f, 25.f}, {30.f, 0.f, 30.f}}};
+  for (size_t place = 0; place < PLACES.size(); ++place) cameras[place].Attach(MakeCamera(PLACES[place]));
+  size_t rows = 0;
+  bool all = true;
+  const std::regex row(R"(\{\.hash = 0x([0-9A-F]{8}), \.capture_shader = __(rt_capture_terrain_\w+))");
+  for (auto found = std::sregex_iterator(source.begin(), source.end(), row); found != std::sregex_iterator(); ++found) {
+    ++rows;
+    const std::string hash = (*found)[1].str();
+    const std::string name = (*found)[2].str();
+    const bool tessellated = hash == "B1C7E29F";  // its place in TEXCOORD1, the others' in SV_Position (view_projection identity)
+    const char* model = (name.find("_sm41") != std::string::npos) ? "vs_4_1" : "vs_4_0";
+    const auto vs = Load(std::format("{}\\dump_shader_{}_pack\\cso\\0x{}.{}.cso", dump_root, game.pack, hash, tessellated ? "vs_5_0" : model));
+    const auto capture = Load(std::format("{}\\{}.include\\embed\\{}.cso", build32_root, game.pack, name));
+    std::printf("G %s %s: %s (%zu vertices)\n", game.name, hash.c_str(), name.c_str(), VERTICES);
+    ComPtr<ID3D11ShaderReflection> reflection;
+    if (vs.empty() || capture.empty() || FAILED(D3DReflect(vs.data(), vs.size(), IID_PPV_ARGS(reflection.GetAddressOf())))) {
+      std::printf("  MISSING a shader's bytes\n");
+      all = false;
+      continue;
+    }
+    // POSITION0 the block's grid, POSITION1-3 its rows (x, height, z), the rest unread by the place.
+    D3D11_SHADER_DESC desc = {};
+    reflection->GetDesc(&desc);
+    std::vector<float> vertices;
+    for (size_t vertex = 0; vertex < VERTICES; ++vertex) {
+      for (UINT input = 0; input < desc.InputParameters; ++input) {
+        D3D11_SIGNATURE_PARAMETER_DESC parameter = {};
+        reflection->GetInputParameterDesc(input, &parameter);
+        std::array<float, 4> value = {Range(0.f, 1.f), Range(0.f, 1.f), Range(0.f, 1.f), Range(0.f, 1.f)};
+        if (std::strcmp(parameter.SemanticName, "POSITION") == 0 && parameter.SemanticIndex <= 3) {
+          switch (parameter.SemanticIndex) {
+            case 0:  value = {Range(0.f, 0.6f), Range(-0.5f, 0.5f), Range(0.f, 0.6f), 1.f}; break;
+            case 1:  value = {Range(0.5f, 1.f), 0.f, 0.f, Range(0.f, 0.2f)}; break;
+            case 2:  value = {0.f, Range(0.5f, 1.f), 0.f, Range(-1.f, 1.f)}; break;
+            default: value = {0.f, 0.f, Range(0.5f, 1.f), Range(0.f, 0.2f)}; break;
+          }
+        }
+        vertices.insert(vertices.end(), value.begin(), value.end());
+      }
+    }
+    const auto places = [&](const std::vector<uint8_t>& shader, size_t place, const char* semantic, UINT index, BYTE components) {
+      return StreamOut({.vs = &shader, .vs_constants = {cameras[place].Get(), first.Get(), second.Get()}, .vs_view = height_map.Get(), .vs_sampler = sampler.Get()},
+                       vertices, semantic, index, components)
+          .values;
+    };
+    std::array<std::vector<float>, 3> drawn;
+    bool made = true;
+    for (size_t place = 0; place < drawn.size(); ++place) {
+      drawn[place] = places(vs, place, tessellated ? "TEXCOORD" : "SV_Position", tessellated ? 1 : 0, 3);
+      made = made && drawn[place].size() == VERTICES * 3;
+    }
+    const std::vector<float> want = Lower(drawn[0], drawn[2], 3);
+    // How many of a capture's values, from over the vertices and from 42 m, are off the lower of the game's two heights (or w not 1); -1: no draw.
+    float largest = 0.f;
+    const auto off = [&](const std::vector<uint8_t>& shader) {
+      int misses = 0;
+      largest = 0.f;
+      for (const size_t place : {size_t{0}, size_t{2}}) {
+        const auto captured = shader.empty() ? std::vector<float>() : places(shader, place, "TEXCOORD", 0, 4);
+        if (!made || captured.size() != VERTICES * 4) return -1;
+        for (size_t vertex = 0; vertex < VERTICES; ++vertex) {
+          for (size_t axis = 0; axis < 3; ++axis) {
+            const float miss = std::fabs(captured[(vertex * 4) + axis] - want[(vertex * 3) + axis]);
+            largest = std::max(largest, miss);
+            misses += (miss <= 1e-5f) ? 0 : 1;
+          }
+          misses += (captured[(vertex * 4) + 3] == 1.f) ? 0 : 1;
+        }
+      }
+      return misses;
+    };
+    const int misses = off(capture);
+    const float capture_largest = largest;
+    const auto ours = places(capture, 2, "TEXCOORD", 0, 4);
+    int above = 0;
+    int over = 0;
+    float push_off = 0.f;
+    float push_least = PUSH;
+    float push_most = 0.f;
+    for (size_t vertex = 0; misses >= 0 && vertex < VERTICES; ++vertex) {
+      const float* place = &drawn[0][vertex * 3];
+      const float side = (place[1] > 0.f) ? 1.f : -1.f;
+      above += (side > 0.f) ? 1 : 0;
+      over += (side > 0.f && std::fabs(drawn[2][(vertex * 3) + 1] - ours[(vertex * 4) + 1] - PUSH) < 1e-4f) ? 1 : 0;
+      const float push = (drawn[1][(vertex * 3) + 1] - place[1]) * side;
+      push_least = std::min(push_least, push);
+      push_most = std::max(push_most, push);
+      push_off = std::max(push_off, std::fabs(push - (PUSH * std::clamp((std::hypot(place[0], place[2] - PLACES[1][2]) - 20.f) / 10.f, 0.f, 1.f))));
+    }
+    const int below = static_cast<int>(VERTICES) - above;
+    const bool right = misses == 0 && above >= 8 && below >= 8 && over == above && push_off <= 1e-5f;
+    std::printf("  the lower of the game's two heights: %d off (0), largest %.2e (<= 1e-5); %d above height 0, %d below (>= 8); the game's push from 25 m %.2f to %.2f cm, "
+                "%.2e off 9 cm x its fade (<= 1e-5); CONTROL its ground from 42 m 9 cm over ours in %d (%d)\n",
+                misses, capture_largest, above, below, push_least * 100.f, push_most * 100.f, push_off, over, above);
+    // The capture's own line, once in its source, and what stands in its place.
+    const std::string file = std::format("..\\{}\\{}.{}", game.pack, name, model);
+    const auto written = Load(std::format("{}\\src\\games\\{}\\{}.{}.hlsl", tree_root, game.pack, name, model));
+    const bool third = std::string(written.begin(), written.end()).find("r3.y = r0.y * 0.09") != std::string::npos;
+    const std::string LINE = "r0.y = min(r0.y, 0);";
+    struct Fault {
+      const char* name;
+      std::string line;
+      int off;
+    };
+    const std::array<Fault, 5> faults = {{
+        {"as written", LINE, 0},
+        {"left out", "r0.y = 0;", below * 2},
+        {"doubled", "r0.y = 2 * min(r0.y, 0);", below * 2},
+        {"wrong sign", "r0.y = -min(r0.y, 0);", below * 2},
+        {"by the camera", std::format("r0.y = saturate(0.1 * (length(camera_position.xz - {}.xz) - 20)) * r0.y;", third ? "r3" : "r2"), static_cast<int>(VERTICES)},
+    }};
+    bool planted = misses >= 0;
+    std::printf("  PLANTED, the push:");
+    for (const Fault& fault : faults) {
+      const int fault_off = off(CompileTree(tree_root, file, LINE, fault.line));
+      planted = planted && fault_off == fault.off;
+      std::printf(" %s %d off (%d), by %.3f m;", fault.name, fault_off, fault.off, largest);
+    }
+    std::printf("\n  %s\n", (right && planted) ? "PASSED" : "FAILED");
+    all = all && right && planted;
+  }
+  if (rows < game.rows) std::printf("G %s: only %zu ground rows read out of its add-on (>= %zu)\n  FAILED\n", game.name, rows, game.rows);
+  return all && rows >= game.rows;
+}
+
 // K. Rome II's cut-out captures (twrome2/addon.cpp SCENE_SHADERS' cut_out_shader, RT_CAPTURE_UV): each of the 8 unit and 4 rigid
 //    vertex shaders' capture with the UV against the game's own (build32's twrome2.include\embed, the dump's bytes), 16 random
 //    vertices streamed out, zero constants: the capture's TEXCOORD0.w as two halves is the game's TEXCOORD1.xy (what the alpha
@@ -1607,6 +1795,16 @@ int main(int argc, char** argv) {
                          "rt_capture_unit_4_bones_dismember_cut_out_sm41", "rt_capture_unit_4_bones_dismember_cut_out_sm41"}}) {
     if (!runs('B')) break;
     all = CheckBatchedUnits(family, root, build32_root, tree_root) && all;
+  }
+  // Last: the parts above keep their random numbers.
+  if (runs('G')) {
+    std::vector<float> thrones(GROUND_HEIGHTS.begin(), GROUND_HEIGHTS.end());
+    thrones.insert(thrones.end(), GROUND_BLOCK.begin(), GROUND_BLOCK.begin() + 4);
+    thrones.insert(thrones.end(), {1.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f});  // the world 1 m wide, its uv as is
+    for (const GroundGame& game : {GroundGame{"Rome II", "twrome2", 7, {GROUND_BLOCK.begin(), GROUND_BLOCK.end()}, {GROUND_HEIGHTS.begin(), GROUND_HEIGHTS.end()}},
+                                   GroundGame{"Thrones", "twthronesofbritannia", 8, thrones, {0.f, 0.f, 0.f, 0.f}}}) {
+      all = CheckGrounds(game, root, build32_root, tree_root) && all;
+    }
   }
   std::printf("%s\n", all ? "ALL PASSED" : "SOME FAILED");
   return all ? 0 : 1;
