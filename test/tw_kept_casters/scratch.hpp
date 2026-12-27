@@ -7,9 +7,12 @@
 // placing, the barrier of rt_d3d12.hpp and the build of the instances it placed. No bar proves that barrier: a list without it
 // is not for the card, and here as in the helper one on everything stands behind each of the placing's dispatches already. The helper's step log
 // (tw_cluster_places <log> --spoil) shows only that the wait is told between the two users.
+// What a structure is worth is what rays find in it (top_rays.cs_6_5.hlsl): D3D12 promises the same intersections in the same order from two builds
+// of the same instances, and says that their bytes may differ (DirectX-Specs Raytracing.md:2060-2072).
 #pragma once
 
 #include <format>
+#include <functional>
 #include <random>
 #include <string>
 
@@ -17,11 +20,23 @@
 
 namespace place_card {
 
+// What one ray found (top_rays.cs_6_5.hlsl): its nearest hit, then all its hits.
+struct RayFinds {
+  std::array<uint32_t, 4> nearest = {};  // the instance's index (all ones: none), then the bits of its distance and barycentrics
+  uint32_t hits = 0;
+  uint32_t together = 0;  // a hash of the hits, whatever their order
+  uint32_t in_turn = 0;   // the same in the order in which they came
+  uint32_t own = 0;       // a ray aimed at an instance found it where the list has it
+  [[nodiscard]] bool SameHits(const RayFinds& other) const { return nearest == other.nearest && hits == other.hits && together == other.together; }
+};
+static_assert(sizeof(RayFinds) == 32);
+
 class ScratchCard : public Card {
  public:
   static constexpr uint64_t BEHIND = 65536;  // bytes of the buffer behind the scratch, which nothing may touch
+  static constexpr uint32_t COMB_RAYS = 4096;  // top_rays.cs_6_5.hlsl
 
-  ScratchCard() {
+  explicit ScratchCard(std::span<const BYTE> top_rays) {
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options = {};
     Need(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options)), "ray tracing's level");
     Need(options.RaytracingTier >= D3D12_RAYTRACING_TIER_1_0 ? S_OK : E_NOTIMPL, "ray tracing");
@@ -34,6 +49,7 @@ class ScratchCard : public Card {
     std::memcpy(corners, TRIANGLE.data(), sizeof(TRIANGLE));
     const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
         .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,  // each hit told once (Raytracing.md:4303)
         .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = 3, .VertexBuffer = {.StartAddress = triangle_->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
     const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
                                                                          .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry};
@@ -62,6 +78,21 @@ class ScratchCard : public Card {
     // The structure's copy: its own size at most twice over, with an address an instance.
     copy_ = Buffer((top.ResultDataMaxSizeInBytes * 2) + (uint64_t{CAPACITY} * 8) + 4096);
     readback_ = Resource(D3D12_HEAP_TYPE_READBACK, std::max(copy_->GetDesc().Width, scratch_->GetDesc().Width), D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+
+    changed_ = Upload(uint64_t{CAPACITY} * sizeof(Desc), &changed_data_);
+    found_ = Buffer(((uint64_t{CAPACITY} * 3) + (uint64_t{COMB_RAYS} * 2)) * sizeof(RayFinds));
+    std::array<D3D12_ROOT_PARAMETER, 4> parameters = {};
+    parameters[0] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0}};
+    parameters[1] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 1}};
+    parameters[2] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 0}};
+    parameters[3] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 2}};
+    const D3D12_ROOT_SIGNATURE_DESC roots = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3DBlob> error;
+    Need(D3D12SerializeRootSignature(&roots, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error), "the rays' root signature");
+    Need(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&ray_roots_)), "the rays' root signature");
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC rays = {.pRootSignature = ray_roots_.Get(), .CS = {.pShaderBytecode = top_rays.data(), .BytecodeLength = top_rays.size()}};
+    Need(device_->CreateComputePipelineState(&rays, IID_PPV_ARGS(&ray_kernel_)), "the rays' pipeline");
   }
 
   // The driver's scratch for the top level of `instances`, the larger of the helper's two flags.
@@ -118,6 +149,62 @@ class ScratchCard : public Card {
     return count;
   }
 
+  // What rays find in the top level as it stands, aimed at the last frame's list; `exchanged`: top_rays.cs_6_5.hlsl's planted fault.
+  [[nodiscard]] std::vector<RayFinds> Finds(bool exchanged = false) {
+    const auto instances = static_cast<uint32_t>(Scene().size());
+    const uint32_t rays = (instances * 3) + (COMB_RAYS * 2);
+    Begin();
+    const D3D12_RESOURCE_BARRIER built = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = top_.Get()}};
+    list_->ResourceBarrier(1, &built);
+    list_->SetComputeRootSignature(ray_roots_.Get());
+    list_->SetPipelineState(ray_kernel_.Get());
+    list_->SetComputeRootShaderResourceView(0, top_->GetGPUVirtualAddress());
+    list_->SetComputeRootShaderResourceView(1, descs_[last_]->GetGPUVirtualAddress());
+    list_->SetComputeRootUnorderedAccessView(2, found_->GetGPUVirtualAddress());
+    const std::array<uint32_t, 2> constants = {instances, exchanged ? 1u : 0u};
+    list_->SetComputeRoot32BitConstants(3, static_cast<UINT>(constants.size()), constants.data(), 0);
+    list_->Dispatch((rays + 63) / 64, 1, 1);
+    End();
+    const std::vector<uint8_t> bytes = Read(found_.Get(), uint64_t{rays} * sizeof(RayFinds));
+    std::vector<RayFinds> finds(rays);
+    std::memcpy(finds.data(), bytes.data(), bytes.size());
+    return finds;
+  }
+
+  // The last frame's whole list, `change` made to its copy on the processor, built in the scratch of its own: what the rays aimed at the unchanged
+  // list find then. The wrong structure is a whole, legal one: nothing here asks the card for something undefined.
+  [[nodiscard]] std::vector<RayFinds> FindsAfter(const std::function<void(std::span<Desc>)>& change) {
+    const std::vector<uint8_t> bytes = Read(descs_[last_].Get(), uint64_t{CAPACITY} * sizeof(Desc));
+    std::vector<Desc> descs(CAPACITY);
+    std::memcpy(descs.data(), bytes.data(), bytes.size());
+    change(descs);
+    std::memcpy(changed_data_, descs.data(), bytes.size());
+    Begin();
+    BuildFrom(changed_.Get(), apart_.Get());
+    End();
+    return Finds();
+  }
+
+#if defined(KEPT_DEBUG_LAYER)
+  // The debug layer's errors, each printed.
+  [[nodiscard]] size_t LayerErrors() const {
+    ComPtr<ID3D12InfoQueue> messages;
+    Need(device_.As(&messages), "the debug layer's messages");
+    size_t errors = 0;
+    for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {
+      SIZE_T bytes = 0;
+      Need(messages->GetMessage(index, nullptr, &bytes), "a message's size");
+      std::vector<uint8_t> room(bytes);
+      auto* message = reinterpret_cast<D3D12_MESSAGE*>(room.data());
+      Need(messages->GetMessage(index, message, &bytes), "a message");
+      if (message->Severity > D3D12_MESSAGE_SEVERITY_ERROR) continue;
+      std::printf("D3D12: %s\n", message->pDescription);
+      ++errors;
+    }
+    return errors;
+  }
+#endif
+
   // The top level's bytes, as D3D12 writes a structure out.
   [[nodiscard]] std::vector<uint8_t> Top() {
     Begin();
@@ -172,13 +259,47 @@ class ScratchCard : public Card {
   ComPtr<ID3D12Resource> noise_upload_;
   ComPtr<ID3D12Resource> size_;
   ComPtr<ID3D12Resource> copy_;
+  ComPtr<ID3D12Resource> changed_;
+  ComPtr<ID3D12Resource> found_;
+  ComPtr<ID3D12RootSignature> ray_roots_;
+  ComPtr<ID3D12PipelineState> ray_kernel_;
+  uint8_t* changed_data_ = nullptr;
   std::vector<uint32_t> noise_;
   uint64_t scratch_bytes_ = 0;
 };
 
+// Rays that found something else, by their hits or, `in_turn`, by the hits' order alone; one list longer than the other: all of them.
+inline size_t RaysApart(const std::vector<RayFinds>& a, const std::vector<RayFinds>& b, bool in_turn) {
+  if (a.size() != b.size()) return std::max(a.size(), b.size());
+  size_t count = 0;
+  for (size_t ray = 0; ray < a.size(); ++ray) count += (in_turn ? a[ray].in_turn == b[ray].in_turn : a[ray].SameHits(b[ray])) ? 0 : 1;
+  return count;
+}
+
 struct ScratchRun {
   std::vector<std::vector<Desc>> scenes;
   std::vector<std::vector<uint8_t>> tops;
+  std::vector<std::vector<RayFinds>> finds;
+  [[nodiscard]] size_t RaysAgainst(const ScratchRun& other, bool in_turn) const {
+    if (finds.size() != other.finds.size()) return SIZE_MAX;
+    size_t count = 0;
+    for (size_t frame = 0; frame < finds.size(); ++frame) count += RaysApart(finds[frame], other.finds[frame], in_turn);
+    return count;
+  }
+  // What the list itself says of every frame, whatever another structure holds: each ray aimed at an instance found it, and the comb met at least
+  // as many triangles as stand there.
+  [[nodiscard]] bool FindsItsList() const {
+    for (size_t frame = 0; frame < scenes.size(); ++frame) {
+      const size_t aimed = scenes[frame].size() * 3;
+      if (frame >= finds.size() || finds[frame].size() != aimed + (size_t{ScratchCard::COMB_RAYS} * 2)) return false;
+      const std::span<const RayFinds> rays(finds[frame]);
+      if (!std::ranges::all_of(rays.first(aimed), [](const RayFinds& ray) { return ray.own == 1; })) return false;
+      size_t met = 0;
+      for (const RayFinds& ray : rays.subspan(aimed)) met += ray.hits;
+      if (met < scenes[frame].size()) return false;
+    }
+    return !scenes.empty();
+  }
   [[nodiscard]] bool SameScenes(const ScratchRun& other) const {
     return std::ranges::equal(scenes, other.scenes, [](const std::vector<Desc>& a, const std::vector<Desc>& b) {
       return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(Desc)) == 0;
@@ -232,7 +353,10 @@ inline ScratchRun RunScratch(ScratchCard* card, ID3D12PipelineState* boxes_kerne
     if (soiled) card->Soil();
     card->Frame(kernel, frame, draws, &view, 5000, 0, {}, (top == ScratchTop::NONE) ? std::function<void()>() : [&] { card->BuildTop(top == ScratchTop::APART); });
     run.scenes.push_back(card->Scene());
-    if (top != ScratchTop::NONE) run.tops.push_back(card->Top());
+    if (top != ScratchTop::NONE) {
+      run.tops.push_back(card->Top());
+      run.finds.push_back(card->Finds());
+    }
   }
   return run;
 }

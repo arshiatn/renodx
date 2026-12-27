@@ -4,7 +4,7 @@
  */
 
 // rt_place.cs_6_5.hlsl and rt_kept_boxes.cs_6_5.hlsl on the card, bound as rt_d3d12.hpp binds them: meshes with their build rows and
-// boxes, frames of draws, the instance list after each (card.cpp, tw_unreal_meshes). Nothing is traced; scratch.hpp alone builds ray structures.
+// boxes, frames of draws, the instance list after each (card.cpp, tw_unreal_meshes). Nothing is traced here; scratch.hpp alone builds ray structures and traces them.
 #pragma once
 
 #include <windows.h>
@@ -196,7 +196,9 @@ class Card {
     const auto adapter = tw_test::Adapter();
     if (!adapter) std::exit(2);
 #if defined(KEPT_DEBUG_LAYER)
-    if (ComPtr<ID3D12Debug> debug; SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) debug->EnableDebugLayer();
+    ComPtr<ID3D12Debug> debug;
+    Need(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)), "the debug layer");
+    debug->EnableDebugLayer();
 #endif
     Need(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device_)), "device");
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE};

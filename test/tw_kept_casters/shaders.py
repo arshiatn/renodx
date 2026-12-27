@@ -62,4 +62,7 @@ for name, kernel, changed, old, new in BUILDS:
         (folder / changed).write_text(text.replace(old, new), encoding="utf-8")
     subprocess.run([dxc, "-nologo", "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", str(out / f"{name.lower()}.h"), "-Vn", name,
                     str(folder / f"{kernel}.cs_6_5.hlsl")], check=True, stdin=subprocess.DEVNULL)
-print(len(BUILDS), "shaders")
+# rays, ordr: the test's own shader.
+subprocess.run([dxc, "-nologo", "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", str(out / "top_rays.h"), "-Vn", "TOP_RAYS",
+                str(pathlib.Path(__file__).with_name("top_rays.cs_6_5.hlsl"))], check=True, stdin=subprocess.DEVNULL)
+print(len(BUILDS) + 1, "shaders")
