@@ -600,6 +600,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   Every torch near you lights the fog, the game's own or real ones, and walls shade that light. (Not run in game.)
 - New (64-bit): with **Ray-Traced Fog Shadows**, the fog in front of smoke and dust now loses the sun in shade and takes the torches'
   glow, like the fog behind it (the glow needs Smoke Light above Simple). (Not run in game.)
+- Fixed: **Fog Strength** also changes the fog in front of smoke and dust. Before, only the fog behind them: at 0 far smoke still turned
+  grey. (Not run in game.)
 - Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.
 
 ## Dev, object motion (2026-12-20; built only, not installed, not run in game)

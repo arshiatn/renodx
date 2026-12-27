@@ -4,9 +4,6 @@
  */
 
 // The light of the fog before a puff (src/games/twattila/rt_smoke_fog.hlsli) at tests.cpp's puffs, and a store of light with smooth values for it.
-static const struct {
-  float smoke_torch_level;
-} SI = {1.f};
 #define TWATTILA_SMOKE_LIGHT
 
 // The lit particles' names for the game's fog and its camera.
@@ -20,7 +17,12 @@ cbuffer Weather : register(b0, space9) {
   float g_fog_height_strength;
   float g_fog_colour_blend;
   float g_fog_clear_distance;
+  float probe_fog_strength;
 };
+static const struct {
+  float smoke_torch_level;
+  float fog_strength;
+} SI = {1.f, probe_fog_strength};
 cbuffer Run : register(b1, space9) {
   uint run_first;   // Walk: the first result
   uint run_alone;   // Fill: the store of the sun alone

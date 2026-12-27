@@ -75,7 +75,8 @@ static ID3D11Buffer* brighter_2 = nullptr;  // VFX Brightness 2
 static ID3D11Buffer* brighter_3 = nullptr;  // VFX Brightness 3
 static ID3D11Buffer* fog_half = nullptr;    // Fog Strength 0.5
 static ID3D11Buffer* sky_smooth = nullptr;  // Fog & Sky Smoothing Medium, Strength 1
-static ID3D11Buffer* black_puff = nullptr;   // VFX Brightness 0
+static constexpr std::array<float, 3> FOG_STRENGTHS = {1.f, 0.5f, 2.f};
+static std::array<ID3D11Buffer*, 3> black_puffs = {};  // VFX Brightness 0 at each of them
 static ID3D11Buffer* torch_level = nullptr;  // Stronger Torch Light on Smoke (null: a game without it)
 static float Range(float lo, float hi) { return lo + (hi - lo) * std::uniform_real_distribution<float>(0.f, 1.f)(rng); }
 
@@ -782,8 +783,9 @@ struct Weather {
 //    x 0.004 to it, within 1 %.
 // W2. the fog before a puff is the fog behind it: battlefog00 with a march of the same share and light at every pixel, the puff's own picture at
 //    0 (VFX Brightness), both at the same places: the puff's light is battlefog00's x its alpha x the puff's cover, within 1 / 1024. CONTROL: with bit
-//    16 off it misses by over 5 % (a share of 0.3). Its sky goes evenly with the direction: the two find a pixel's place by other sums, and over W1's
-//    random texels the last bit of that turns the card's 1 / 256 filter step, up to 0.004 of the sky.
+//    16 off it misses by over 5 % (a share of 0.3). Both at Fog Strength 1, 0.5 and 2, a weather each in turn. Its sky goes evenly with the
+//    direction: the two find a pixel's place by other sums, and over W1's random texels the last bit of that turns the card's 1 / 256 filter
+//    step, up to 0.004 of the sky.
 static bool CheckFogBefore(const Build& build, const std::string& dump, const std::string& built, int weathers) {
   const auto game_code = Load(dump + "/" + build.game);
   const auto own_code = Load(built + "/" + build.built);
@@ -824,6 +826,7 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
   ID3D11ShaderResourceView* age = MakeStore({1.f, 0.f, 0.f, 0.f});
   Tally same, whole, control;
   uint64_t torch_values = 0, torch_misses = 0, behind_values = 0, behind_misses = 0;
+  std::array<uint64_t, FOG_STRENGTHS.size()> strength_misses = {};
   double torch_worst = 0.0, behind_worst = 0.0, off_apart = 0.0, off_sum = 0.0;
   std::array<ID3D11Buffer*, 8> buffers = {}, battle_buffers = {};
   std::array<ID3D11ShaderResourceView*, 24> views = {}, battle_views = {};
@@ -946,6 +949,7 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
       }
     }
     // W2.
+    ID3D11Buffer* const black_puff = black_puffs[run % FOG_STRENGTHS.size()];
     take(&views[sky_slot], MakeTexture(D3D_SRV_DIMENSION_TEXTURECUBE, sky_seed, NAN, -1, false, 1.f, true));
     battle_buffers[0] = buffers[0];
     battle_buffers[battle_lighting] = buffers[lighting_slot];
@@ -966,7 +970,7 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
     ID3D11Buffer* march_constants = MakeConstants(march_words);
     context->PSSetShaderResources(44, 1, &march_view);
     context->PSSetConstantBuffers(10, 1, &march_constants);
-    const auto behind = battle_fixture.Draw(battle, battle_buffers, battle_views, nullptr, nullptr, W, H, nullptr, glow);
+    const auto behind = battle_fixture.Draw(battle, battle_buffers, battle_views, nullptr, nullptr, W, H, black_puff, glow);
     ID3D11ShaderResourceView* const no_view = nullptr;
     ID3D11Buffer* const no_buffer = nullptr;
     context->PSSetShaderResources(44, 1, &no_view);
@@ -983,7 +987,10 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
         const double wanted = double(behind[i + channel]) * behind[i + 3];
         const double off = std::fabs((before[i + channel] / cover) - wanted);
         ++behind_values;
-        if (!(off <= 1.0 / 1024.0)) ++behind_misses;
+        if (!(off <= 1.0 / 1024.0)) {
+          ++behind_misses;
+          ++strength_misses[run % FOG_STRENGTHS.size()];
+        }
         behind_worst = std::max(behind_worst, off);
         off_apart += std::fabs((before_off[i + channel] / cover) - wanted);
         off_sum += wanted;
@@ -998,8 +1005,8 @@ static bool CheckFogBefore(const Build& build, const std::string& dump, const st
   whole.Print("W1 a share of 1 vs the word without 16");
   control.Print("W1 CONTROL a share of 0.3 vs 1 (misses > 0)");
   std::printf("  W1 the torches' light: values %llu, misses %llu, the worst %.3f %%\n", (unsigned long long)torch_values, (unsigned long long)torch_misses, torch_worst * 100.0);
-  std::printf("  W2 the fog before a puff vs behind it, %d weathers: values %llu, misses %llu, at most %.6f off (bar 0.000977); CONTROL without 16: %.1f %% off (over 5)\n", weathers,
-              (unsigned long long)behind_values, (unsigned long long)behind_misses, behind_worst, 100.0 * off_apart / std::max(off_sum, 1e-30));
+  std::printf("  W2 the fog before a puff vs behind it, %d weathers: values %llu, misses %llu (%llu, %llu and %llu at Fog Strength 1, 0.5 and 2), at most %.6f off (bar 0.000977); CONTROL without 16: %.1f %% off (over 5)\n", weathers,
+              (unsigned long long)behind_values, (unsigned long long)behind_misses, (unsigned long long)strength_misses[0], (unsigned long long)strength_misses[1], (unsigned long long)strength_misses[2], behind_worst, 100.0 * off_apart / std::max(off_sum, 1e-30));
   const bool ok = same.Same() && same.values > 0 && whole.Same() && control.misses > 0 && torch_values > 0 && torch_misses == 0 && behind_values > 0 && behind_misses == 0 && off_apart > 0.05 * off_sum;
   std::printf("  %s\n", ok ? "PASSED" : "FAILED");
   return ok;
@@ -1645,7 +1652,13 @@ int main(int argc, char** argv) {
     settings[torch_row] = 0.f;
   }
   settings[brightness] = 0.f;
-  black_puff = MakeConstants(settings);
+  if (fog_strength >= 2) {
+    for (size_t index = 0; index < FOG_STRENGTHS.size(); ++index) {
+      settings[fog_strength] = FOG_STRENGTHS[index];
+      black_puffs[index] = MakeConstants(settings);
+    }
+    settings[fog_strength] = 1.f;
+  }
   settings[brightness] = 2.f;
   brighter_2 = MakeConstants(settings);
   settings[brightness] = 3.f;

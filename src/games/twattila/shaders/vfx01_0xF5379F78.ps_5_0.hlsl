@@ -555,6 +555,9 @@ void main(
     r0.yzw += g_volume_fog_colour.xyz * fog_light.rgb * (1.5f * r2.x);
     r0.x = saturate(r1.x * r0.x);
     r0.x = saturate(r0.x * VfxFogAmount);
+#if defined(TWATTILA_SMOKE_LIGHT)
+    r0.x = FogOfStrength(r0.x, SI.fog_strength);  // as the fog behind it (battlefog00)
+#endif
     r0.yzw *= VfxFogBrightness;
     r0.yzw = r0.yzw * r4.www + -r4.xyz;
     r4.xyz = r0.xxx * r0.yzw + r4.xyz;
