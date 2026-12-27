@@ -602,6 +602,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   glow, like the fog behind it (the glow needs Smoke Light above Simple). (Not run in game.)
 - Fixed: **Fog Strength** also changes the fog in front of smoke and dust. Before, only the fog behind them: at 0 far smoke still turned
   grey. (Not run in game.)
+- Fixed: a hill more than 1 km away before a low sun also shades smoke, dust and the light shafts of **Ray-Traced Fog Shadows**, as it does
+  the ground. (Not run in game.)
 - Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it light the fog too.
 
 ## Dev, object motion (2026-12-20; built only, not installed, not run in game)

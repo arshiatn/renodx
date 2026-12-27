@@ -1637,7 +1637,9 @@ Town MakeSunny(const Vector& eye, double pitch, const Vector& sun, const Ridge& 
 // most .01 where none of them does. S4 the torches' light, its age and its whole are the same bits with the sun asked or not. S5 the sun without the torches' grid: the
 // same bits of it; no sun sent: 1. S6 a store of the sun alone holds the same bits, after two frames and after 200. S7 a sun of .02: the walk again;
 // two runs the same bits; a reset. S8 past a side and past 800 m the edge's share to .001, before the near plane 1; no share this frame: the
-// surface's shadow as handed in. All bars from before the first run (N\smsh\brief.md, the ground's by its ruling of 12-25).
+// surface's shadow as handed in. S9 a sun 10 degrees high behind a hill more than 1,000 m from the puffs: at most .01; the same ground without the
+// hill: at least .99 (NVIDIA's rooms have no such distance: 1,000 m was a number of ours). All bars from before the first run (N\smsh\brief.md, the
+// ground's by its ruling of 12-25; S9's are S3's).
 void Sun(gpu::Device* gpu, const Paths& paths) {
   const Cells cells = bridge::VolumeCells(bridge::RT_VOLUME_HIGH, WIDTH, HEIGHT);
   const double degree = 0.017453292519943295;
@@ -1864,6 +1866,19 @@ void Sun(gpu::Device* gpu, const Paths& paths) {
   const Shaded goes_on = over_ridge(bridge::RT_VOLUME_MEDIUM,
                                     pass_copy("sun_goes_on", {{no_sample, "? (OCCLUDED_KIND_A(at + ray.Direction * (sun_query.CommittedRayT() + SHADE_RAY_OFFSET), ray.Direction, AIR_SUN_RANGE, NO_GRASS_SMOKE) ? float2(0.f, 1.f) : 1.f) : float2(0.f, 1.f);"}}));
   Report(goes_on.most > 0.01 && goes_on.judged.outside != 0, "fault, the ray goes on from where it leaves the ground, over a ridge's shaded side: " + goes_on.Words());
+
+  // S9: a far hill.
+  const Vector low_sun = {0., std::sin(10. * degree), std::cos(10. * degree)};
+  const Town far_hill = MakeSunny({0., 60., 0.}, -0.36651914291880922, low_sun, {1700., 200., 500.}, {});
+  const Town no_hill = MakeSunny({0., 60., 0.}, -0.36651914291880922, low_sun, {}, {});
+  const double nearest = far_hill.Meets({0., 3., 350.}, low_sun);
+  const double farthest = far_hill.Meets({0., 0.3, 70.}, low_sun);
+  const auto behind_hill = over(far_hill, {-60., 0.3, 70.}, {60., 3., 350.}, bridge::RT_VOLUME_HIGH, "");
+  Report(nearest > 1000. && farthest < 10000. && behind_hill[1] <= 0.01, std::format("15 S9 in the shadow of a hill {:.0f} to {:.0f} m away: at most {:.4f}", nearest, farthest, behind_hill[1]));
+  const auto before_hill = over(no_hill, {-60., 0.3, 70.}, {60., 3., 350.}, bridge::RT_VOLUME_HIGH, "");
+  Report(before_hill[0] >= 0.99, std::format("15 S9 the same ground without the hill: at least {:.4f}", before_hill[0]));
+  const auto short_ray = over(far_hill, {-60., 0.3, 70.}, {60., 3., 350.}, bridge::RT_VOLUME_HIGH, pass_copy("sun_short", {{"ray.TMax = AIR_SUN_RANGE;", "ray.TMax = 1000.f;"}}));
+  Report(!(short_ray[1] <= 0.01), std::format("fault, a ray of 1,000 m toward the sun, in the far hill's shadow: {:.4f} to {:.4f}", short_ray[0], short_ray[1]));
 
   // S4: with torches in the town, their light with the sun and without.
   const Town town = MakeTown("");
