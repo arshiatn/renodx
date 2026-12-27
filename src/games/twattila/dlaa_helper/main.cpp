@@ -427,6 +427,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // Plays share the card with other programs, which can hold it for more than the game's helper's 5 s (FENCE_TIMEOUT);
     // RENODX_TW_FENCE_WAIT_MS says another (read_fence_wait).
     twattila::dlaa_helper::test_fence_wait_ms = 60'000;
+    // A list that still runs after that wait keeps what it uses: the play ends without freeing it, as the game's helper does below.
+    // Two plays of 12-27 freed it, beside a test that held the card: Windows reset the card.
+    twattila::dlaa_helper::unproven_gpu_completion = [](const char* owner, uint64_t completed, uint64_t wanted) {
+      LogWithTime(std::format("[TW player] FAILED: the GPU did not finish {}'s work in time (its fence at {}, waited for {}; not removed): other "
+                              "programs can hold the card that long (RENODX_TW_FENCE_WAIT_MS waits longer).",
+                              owner, completed, wanted)
+                      .c_str());
+      TerminateProcess(GetCurrentProcess(), twattila::dlaa_bridge::HELPER_EXIT_GPU_UNFINISHED);
+    };
     _wfopen_s(&log_file, (dump / L"renodx-tw-play.log").c_str(), L"w");
     LogWithTime(std::format("[TW player] DRED details {} (--no-dred: off).", (dred ? "on" : "off")).c_str());
     read_fence_wait();

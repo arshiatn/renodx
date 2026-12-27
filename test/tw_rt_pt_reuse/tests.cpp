@@ -811,7 +811,9 @@ int main(int argc, char** argv) {
     return 2;
   }
   CreateDirectoryA("planes", nullptr);
-  constexpr size_t WORKERS = 16;
+  // Each worker is a device of its own, and the card gives every device its turn: with 16 a program beside this test got 1 to 3 % of
+  // the card (12-27: nine plays of recorded frames ran out of time), with 4 about a fifth.
+  constexpr size_t WORKERS = 4;
   const std::string part = argv[4];
   if (part == "bodies") {
     Gpu gpu;

@@ -28970,7 +28970,7 @@ class RtScene12 {
   // `list` run (SubmitRecorderList) and waited for, for a reader of its work (a play's uploads and state, a snapshot, a
   // reset and its frame stamps, the moments, an NRD history taken). False: it could not be closed, so nothing of it ran
   // and its read-backs hold zeros (the reader fails, never reads them; R-2222d), or the GPU did not finish it (WaitFor:
-  // the scene lost).
+  // the scene lost; its reader frees the uploads and read-backs next, so a list that still runs ends the process here).
   [[nodiscard]] bool RunRecorderList(ID3D12GraphicsCommandList4* list) {
 #if defined(CONTROL_R2303_CLOSE_UNCHECKED)
     // R-2303's control (tests only, RENODX_TW_CONTROL_DEFINES): eb8df1fe2's readers, a list that could not be closed
@@ -28978,7 +28978,10 @@ class RtScene12 {
     SubmitRecorderList(list);
     return WaitFor(recorder_value_);
 #else
-    return SUCCEEDED(SubmitRecorderList(list)) && WaitFor(recorder_value_);
+    if (FAILED(SubmitRecorderList(list))) return false;
+    if (WaitFor(recorder_value_)) return true;
+    WaitForGpuBeforeRelease(own_fence_.Get(), event_, recorder_value_, FENCE_TIMEOUT, "a recorder list");
+    return false;
 #endif
   }
 
