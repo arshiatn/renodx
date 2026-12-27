@@ -81,7 +81,7 @@ void RtFogCorners(float2 render_pixel, uint width, uint height, out int2 corners
 #include "./rt_battle_fog.hlsli"
 
 cbuffer rt_fog_view : register(b10) {  // the smoke's own (rt_smoke_light.hlsli), one row more; nothing bound: no march
-  uint4 rt_fog_state;     // x bits: 1 the march, 2 the store of torch light in space; y, z the marched pixel in its block of 2 x 2; w the frame
+  uint4 rt_fog_state;     // x bits: 1 the march, 2 to 16 the smoke's (rt_smoke_light.hlsli); y, z the marched pixel in its block of 2 x 2; w the frame
   float4 rt_fog_grid;
   float4 rt_fog_rows[3];
   uint4 rt_fog_cells;

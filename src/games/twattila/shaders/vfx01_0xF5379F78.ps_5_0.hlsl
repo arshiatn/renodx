@@ -109,6 +109,8 @@ Texture2DArray<float4> g_tex_diffuse : register(t3);
 Texture2DArray<float4> g_tex_normal : register(t4);
 
 
+#include "../rt_smoke_fog.hlsli"  // behind the constant buffers, whose names it reads
+
 // Preserve 3Dmigoto's comparison convention: true becomes numeric -1 so
 // subsequent casts and bitwise masks reproduce the untyped DXBC registers.
 #define cmp -
@@ -538,7 +540,10 @@ void main(
     r1.x = r1.x * r1.x;
     r1.x = r1.z * r1.x;
     r0.x = g_fog_height_strength * r1.y + r0.x;
-    r1.yzw = g_volume_fog_colour.xyz * sun_colour.xyz;
+    // The fog before the puff in the light of its own places, as the fog behind it (battlefog00).
+    const float4 fog_light = SmokeFogBefore(v4.xyz, v0.xy);
+    r0.yzw *= lerp(FOG_KEEPS_SKY, 1.f, fog_light.w);
+    r1.yzw = g_volume_fog_colour.xyz * sun_colour.xyz * lerp(FOG_KEEPS_SUN, 1.f, fog_light.w);
     r1.yzw = float3(1.5,1.5,1.5) * r1.yzw;
     r1.yzw = abs(sun_direction.y) * r1.yzw;
     r2.x = cmp(0 < g_hdr_on);
@@ -547,6 +552,7 @@ void main(
     r3.x = saturate(dot(r0.xx, g_fog_colour_blend));
     r0.yzw = -r1.yzw * r2.xxx + r0.yzw;
     r0.yzw = r3.xxx * r0.yzw + r2.yzw;
+    r0.yzw += g_volume_fog_colour.xyz * fog_light.rgb * (1.5f * r2.x);
     r0.x = saturate(r1.x * r0.x);
     r0.x = saturate(r0.x * VfxFogAmount);
     r0.yzw *= VfxFogBrightness;

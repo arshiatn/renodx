@@ -159,6 +159,13 @@ $mutants = @(
      Edit = '((smoke_sun_alone && tw_host_mutant != 67) ? 8u : 0u)' },
   @{ N = 68; Gate = 22; File = 'rt_core.hpp'; What = 'the sun asked without Ray-Traced Shadows'; Anchor = 'const bool smoke_sun_ask = StoresSmokeSun(runtime.settings) && '
      Edit = 'const bool smoke_sun_ask = (StoresSmokeSun(runtime.settings) || tw_host_mutant == 68) && ' },
+  @{ N = 101; Gate = 22; File = 'rt_scene.hpp'; What = 'the ages of the store''s other set'; Anchor = 'bridge.rt_volume_age[set].srv.Get()};'
+     Edit = 'bridge.rt_volume_age[tw_host_mutant == 101 ? 1u - set : set].srv.Get()};' },
+  @{ N = 102; Gate = 22; File = 'rt_core.hpp'; What = 'the fog before a puff lit without Fog Shadows'; Anchor = 'const bool smoke_fog = runtime.settings.fog_shadows && (smoke_torches_there || smoke_sun_there);'
+     Edit = 'const bool smoke_fog = (runtime.settings.fog_shadows || tw_host_mutant == 102) && (smoke_torches_there || (smoke_sun_there && tw_host_mutant != 104));' },
+  @{ N = 103; Gate = 22; File = 'rt_scene.hpp'; What = 'the ages left bound after the smoke''s draw'; Anchor = 'post_native->PSSetShaderResources(43, static_cast<UINT>(no_views.size()), no_views.data());'
+     Edit = 'post_native->PSSetShaderResources(43, static_cast<UINT>(no_views.size()) - (tw_host_mutant == 103 ? 1u : 0u), no_views.data());' },
+  @{ N = 104; Gate = 22; What = 'the fog before a puff with the torches'' store alone' },
   @{ N = 70; Gate = 28; File = 'rt_core.hpp'; What = 'no b9 for the march in a frame that draws no torch'; Anchor = '(torch_real && listed) || AirKeepsTorches(runtime.settings))) {'
      Edit = '(torch_real && listed) || (AirKeepsTorches(runtime.settings) && tw_host_mutant != 70))) {' },
   @{ N = 71; Gate = 28; File = 'rt_core.hpp'; What = 'the air without torches where the surfaces have none'; Anchor = 'runtime.air_apart || AirKeepsTorches(runtime.settings);'
