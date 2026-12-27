@@ -42,7 +42,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // On drawn ground the offset is metres (StartPlace) and its rounding past LeavingOrigin's step: that far off along the normal first.
   if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));
   const float3 offset = f16tof32(f32tof16(start - position.xyz));
-  di_origin[DiParity()][id.xy] = float4(offset, 0.f);
+  di_origin[DiParity()][id.xy] = float4(offset, position.w);
   surface.origin = position.xyz + offset;
   if ((di_flags & DI_SUN) != 0u) {
     float3 sun_start = PixelSunStart(start_place, normal, sun[uint2(0, 0)].xyz);
