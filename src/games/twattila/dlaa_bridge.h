@@ -190,7 +190,7 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 //   NRD; both: never sent (NRD). RT_DI_UNIFIED_RR only with RT_RECONSTRUCTED; RT_RECONSTRUCTED without it: Ray
 //   Reconstruction upscales the NRD route's frame (the RR -> NRD fallback). A route that cannot run falls back to NRD, NRD
 //   to the hybrid (Rollback): the addon clears its bit. A route change between two frames that both ran the mode is a route
-//   event (the denoiser's history reset, the reservoirs kept).
+//   event (the denoiser's history reset, the reservoirs kept while their pages' count stays; NRD's gradient needs a third for the torches).
 // - RT_DI_UNIFIED_HYBRID_*: that feature alone back to the hybrid (the trace request's: the primary rays and the sun, the
 //   torch DI, the fog), the others stay in the mode; a change is that feature's mode event (on or off), not a route's.
 // - RT_DI_UNIFIED_EXPECTED (the trace request; no version, a helper that does not know it ignores it): this battle's Light Bounces ask
