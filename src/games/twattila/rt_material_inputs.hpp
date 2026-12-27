@@ -289,7 +289,8 @@ constexpr std::array<std::span<const Input>, LAYOUT_COUNT> LAYOUT_INPUTS = {{
     CAMPAIGN_TREE_INPUTS,
 }};
 
-// Whether a layout's corner words are the mesh's own, whichever of its instances streams them: its rows turned none of them.
+// Whether a layout's corner words are the mesh's own, whichever of its instances streams them: its rows turned none of them. Not asked of IMPOSTER and
+// BILLBOARD, whose words are the captured card's: nothing of theirs is placed.
 constexpr bool OwnCorners(Layout layout) {
   return std::ranges::none_of(LAYOUT_INPUTS[static_cast<size_t>(layout)], [](const Input& input) {
     return input.source == Source::VERTEX

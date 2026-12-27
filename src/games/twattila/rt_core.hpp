@@ -5682,8 +5682,9 @@ void Capture(Context& command, const SceneShader& shader) {
       }
     }
 #ifdef TWATTILA_HIT_MATERIALS
-    // The corners' values of a mesh that stands already, by its capture version once more [OURS OP-567: RTX Remix copies an attribute that comes
-    // later out of the game's own buffer, rtx_scene_manager.cpp:743-748; the game's packed vertices are read by its vertex shader alone]. The
+    // The corners' values of a mesh that stands already, into their own place and without a build [NV: vk_gltf_renderer gltf_scene_vk.cpp:1323-1353,
+    // RTX Remix rtx_scene_manager.cpp:737-748], streamed by its capture version once more [OURS OP-567: RTX Remix copies every attribute with the
+    // mesh's first build; here that room is what the materials wait for, and the game's packed vertices are read by its vertex shader alone]. The
     // positions land past this draw's own texels, where the next draw writes over them.
     if (added_values != nullptr) {
       const std::array<ID3D11Buffer*, 2> value_targets = {objects.captured.Get(), rt_material::surfaces.VertexValues()};
