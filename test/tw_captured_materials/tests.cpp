@@ -957,7 +957,7 @@ int main(int argc, char** arguments) {
   }
   const size_t grass_waits = draw(grass, 6, &wrapped);
   trace();
-  Bar("while others wait for the helper's room it stands in its place", grass_waits == 0 && stands_bare(grass_key));
+  Bar("while others wait for the helper's room it stands in its place", grass_waits == 0 && placement_of(grass_key) != nullptr && placement_of(grass_key)->surface == 0u);
   present();
   {
     const std::unique_lock lock(runtime.mutex);
