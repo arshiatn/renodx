@@ -67,6 +67,8 @@ $Faults = @(
   @{ Name = 'address_axes'; Cell = 'full'; File = 'rt_material_table.hpp'; Edits = @(@('static_cast<uint32_t>(sampler.AddressU),', 'static_cast<uint32_t>(sampler.AddressV),'),
       @('static_cast<uint32_t>(sampler.AddressV), layers);', 'static_cast<uint32_t>(sampler.AddressU), layers);')) },
   @{ Name = 'black_floor'; Cell = 'grey'; File = 'rt_material_table.hpp'; From = 'if (floor && slot == NO_SLOT) {'; To = 'if (false) {' },
+  # Every cut-out colour map taken for BC1.
+  @{ Name = 'any_format'; Cell = 'holes'; File = 'rt_material_table.hpp'; From = 'if (view_desc.Format == DXGI_FORMAT_BC1_UNORM || view_desc.Format == DXGI_FORMAT_BC1_UNORM_SRGB) record.form'; To = 'record.form' },
   # The packed vectors: a wrong number of one of the game's inputs, a format of the game's missing, the draw's layout not asked.
   @{ Name = 'packed_name'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = '{Layout::LEAF, "POSITION", 7, HALF_FORMATS}'; To = '{Layout::LEAF, "POSITION", 8, HALF_FORMATS}' },
   @{ Name = 'packed_format'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = 'CODE_FORMATS = {28, 87, 88}'; To = 'CODE_FORMATS = {28, 28, 88}' },

@@ -61,6 +61,8 @@ $HelperFaults = @(
   @{ Name = 'row_off'; Cells = 'play'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('return materials_on_ && hit_materials_.Made();', 'return hit_materials_.Made();')) },
   @{ Name = 'roles'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('return MaterialTexture(hit_materials[material].textures[map], slice);',
       'return MaterialTexture(hit_materials[material].textures[(map + 1u) % MATERIAL_MAPS], slice);')) },
+  # A leaf as thick as the alpha that cuts it, with the fire, the pattern and the fade in it.
+  @{ Name = 'opacity'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('result.opacity = decoded.opacity;', 'result.opacity = decoded.alpha;')) },
   # Every texture read with wrap; with U's mode for V and V's for U: in the builds with a sampler heap and in those without.
   @{ Name = 'address'; Cells = 'decoded,decoded_dxr11'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(@('NonUniformResourceIndex(MaterialSampler(word))', '0u'),
       @('const uint2 address = uint2(word >> MATERIAL_ADDRESS_SHIFT, word >> (MATERIAL_ADDRESS_SHIFT + 2u)) & 3u;', 'const uint2 address = 0u;')) },
@@ -70,6 +72,10 @@ $HelperFaults = @(
   # Wiring: the second and third corners' words the other way round.
   @{ Name = 'corners'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);',
       'float3(1.f - barycentrics.x - barycentrics.y, barycentrics.yx), place);')) },
+  # Wiring: a placed copy's corners' vectors stay as the mesh keeps them. Its line says how many of the turned second copies are wrong, the first ones stay right.
+  # The matrix comes from a value dxc cannot know: of a constant one it makes an i96, which its own validator refuses (1.9.2609, seven kernels with micromaps: the first pass, the paths, the reflections).
+  @{ Name = 'placement'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  words.placement = object_to_world;',
+      "  const float one = (object_to_world[0].x > 1e30f ? 2.f : 1.f);`n  words.placement = float3x3(one, one - 1.f, one - 1.f, one - 1.f, one, one - 1.f, one - 1.f, one - 1.f, one);")) },
   # A hit of last frame's scene reads this trace's entries.
   @{ Name = 'last_scene'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @("  if (pt_asks_last) return false;`n", '')) },
   # The colour map's read is not counted; a decal's slice counts the array's first one.

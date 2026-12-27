@@ -30,7 +30,11 @@
 #define PT_NEIGHBOURS_BY_HISTORY 1
 #endif
 
+#if defined(CONTROL_LONE_PIXELS)
+[numthreads(1, 1, 1)]  // tests only: no pixel shares its bundle with another; without the firefly test, which sums over the group
+#else
 [numthreads(RTXDI_BOILING_FILTER_GROUP_SIZE, RTXDI_BOILING_FILTER_GROUP_SIZE, 1)]
+#endif
 void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadID) {
   fade_pixel = pixel;
   RTXDI_PTSpatialResamplingRuntimeParameters parameters = RTXDI_EmptyPTSpatialResamplingRuntimeParameters();

@@ -261,7 +261,7 @@ float RefFarRange() {
 }
 
 static const float REF_PI = 3.14159265f;
-// The unified path tracer's bounces past its last for mirrors (rt_pt_host.hpp PtFrame::mirror_bounces, what the helper sends).
+// The unified path tracer's bounces past its last for mirrors: Medium's number (rt_pt_host.hpp PtFrame::mirror_bounces; Fast sends 1, Ultra 16).
 static const uint REF_MIRROR_BOUNCES = 4u;
 static const uint REF_MAX_VERTICES = 32u;  // a path's vertex cap (its paths cut there are counted)
 static const uint REF_ROULETTE_FROM = 3u;  // Russian roulette after this many vertices
@@ -1069,9 +1069,12 @@ float3 RefEmitted(SurfacePoint hit, MaterialSlot slot, float3 view, bool furnace
   if (furnace) return slot.base * ref_parameters[0].y;
   const float3 front = LeavingOrigin(hit.position, hit.face_normal, hit.error_scale);
   const float3 behind = LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale);
-  const float3 toward_sun = RefSunPoint(u);
-  float3 emitted = RefSunLight() * SlotValue(slot, view, toward_sun);
-  if (any(emitted > 0.f)) emitted *= RefSunVisibility(SlotStart(slot, toward_sun, front, behind), toward_sun, toward_sun, true, overflow);
+  float3 emitted = 0.f;
+  if (sun[uint2(0, 0)].w != 0.f) {  // without a sun its point has no direction
+    const float3 toward_sun = RefSunPoint(u);
+    emitted = RefSunLight() * SlotValue(slot, view, toward_sun);
+    if (any(emitted > 0.f)) emitted *= RefSunVisibility(SlotStart(slot, toward_sun, front, behind), toward_sun, toward_sun, true, overflow);
+  }
   if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(front, behind, slot, view, true, u, overflow);
   return emitted;
 }

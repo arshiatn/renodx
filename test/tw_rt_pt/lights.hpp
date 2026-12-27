@@ -11,6 +11,7 @@
 //      0, against the same paths lit by every light whole (CONTROL_EVERY_LIGHT: no pick), the sun and the lamps apart. Both ask the same
 //      functions for a light, its lobe and its ray: a fault in those is seen only against the initial pass of another tree, where one is
 //      told. Planted faults: the tries' sum in place of their mean; the sun weighed as one of two tries.
+//      RunHits: the sun and the lamps at once on hits with a material, leaves everywhere (part slots).
 // P2, a light's size: a wall in the shade sees a plate of 0.1 m whose middle lies in the hard shadow of a straight edge 5 m on, and
 //     nothing else that is lit. The sun of 5 degrees: its disk's radius at the edge is 0.4374 m, the edge stands 0.22 m past the plate's
 //     middle, so the plate sees (acos(d) - d sqrt(1 - d^2)) / pi = 0.194 of it, d = 0.22 / 0.4374. A torch of 1.5 m 10 m on: 0.7586 m at
@@ -37,6 +38,7 @@
 #include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
+#include "./slots.hpp"
 
 namespace tw_rt_pt {
 
@@ -61,6 +63,7 @@ class LightsTest {
     Level({.tries = 4, .real = true}, other_tree);
     Level({.tries = 4, .sun = true}, other_tree);
   }
+  void RunHits() const { Level({.tries = 4, .leaves = true}, ""); }
 
  private:
   static constexpr float SUN_DEGREES = 5.f;
@@ -173,13 +176,14 @@ class LightsTest {
     uint32_t tries = 0;
     bool real = false;
     bool sun = false;  // else the lamps
+    bool leaves = false;  // the hits' material, the sun and the lamps at once
   };
   // More frames until three standard errors are under the bar, as P1a.
   void Level(const Case& lit, const std::string& other_tree) const {
     constexpr double BAR = 0.005;
     constexpr uint32_t LEAST = 256;
     constexpr uint32_t MOST = 8192;
-    const std::string test = std::format("P1c, {} tries, {}", lit.tries, lit.sun ? "the sun" : lit.real ? "Real torches" : "Game's Look");
+    const std::string test = std::format("P1c, {} tries, {}", lit.tries, lit.leaves ? "every light on leaves" : lit.sun ? "the sun" : lit.real ? "Real torches" : "Game's Look");
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
     Picture picture = Dark(repository_);
     Picture other = Dark(other_tree);
@@ -189,8 +193,9 @@ class LightsTest {
       one->LightWithRealTorches(lit.real);
       one->SizeLamps(0.f);
       one->lamps_lit = !lit.sun;
-      one->sun_up = lit.sun;
+      one->sun_up = lit.sun || lit.leaves;
     }
+    const ComPtr<ID3D12Resource> frame = lit.leaves ? GiveMaterial(gpu_, repository_, {.base = 0.3f, .opacity = 0.5f, .kind = MATERIAL_KIND_LEAF, .bent = 0.6f, .diffuse = 0.3f}, &picture) : nullptr;
     struct Row {
       std::string name;
       std::string fault;

@@ -17,8 +17,10 @@
 #include <wrl/implements.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -54,12 +56,54 @@ struct Kernel {
 
 // The kernels' _omm form (build.ps1): shader model 6.9, rays that read opacity micromaps.
 inline constexpr const char* MICROMAPS_DEFINE = "OPACITY_MICROMAPS";
+// The dispatch on its way, for what is said when the card is lost.
+inline std::string sent_dispatch;
 // A test's build whose sums and products are done one by one as written (dxc -Gis): the driver fuses none, so two sources that do
 // the same sums give the same bits.
 inline constexpr const char* STRICT_DEFINE = "TEST_STRICT_SUMS";
 
+// A fault put into a build: `from` in the shader file `file` read as `to`. `found`: how often it stands there (0: not read yet).
+struct Planted {
+  std::string file;
+  std::string from;
+  std::string to;
+  size_t found = 0;
+};
+// DXC's own include handler, the planted texts changed on the way.
+class PlantingIncludes final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IDxcIncludeHandler> {
+ public:
+  PlantingIncludes(IDxcUtils* utils, IDxcIncludeHandler* files, std::vector<Planted>* planted) : utils_(utils), files_(files), planted_(planted) {}
+  HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
+    ComPtr<IDxcBlob> read;
+    if (const HRESULT loaded = files_->LoadSource(name, &read); FAILED(loaded)) return loaded;
+    std::string text;
+    for (Planted& plant : *planted_) {
+      if (std::filesystem::path(name).filename() != plant.file) continue;
+      if (text.empty()) {
+        text.assign(static_cast<const char*>(read->GetBufferPointer()), read->GetBufferSize());
+      }
+      plant.found = 0;
+      for (size_t at = text.find(plant.from); at != std::string::npos; at = text.find(plant.from, at + plant.to.size())) {
+        text.replace(at, plant.from.size(), plant.to);
+        ++plant.found;
+      }
+    }
+    if (text.empty()) return read.CopyTo(source);
+    ComPtr<IDxcBlobEncoding> changed;
+    if (const HRESULT made = utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &changed); FAILED(made)) return made;
+    return changed.CopyTo(source);
+  }
+
+ private:
+  ComPtr<IDxcUtils> utils_;
+  ComPtr<IDxcIncludeHandler> files_;
+  std::vector<Planted>* planted_;
+};
+
 class Gpu {
  public:
+  std::vector<Planted> planted;  // in what is compiled from here on: a picture keeps the kernels it has
+
   // D3D12\D3D12Core.dll in the current folder (run.ps1 lays it there): the Agility SDK's runtime, as in the helper; without
   // it Windows' own. RENODX_TW_D3D12_DEBUG set (d3d12SDKLayers.dll beside it): the debug layer, its messages printed at the end.
   bool Create(const std::string& dxc_folder) {
@@ -74,6 +118,7 @@ class Gpu {
     const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
     DXGI_ADAPTER_DESC1 description = {};
     if (adapter == nullptr || FAILED(adapter->GetDesc1(&description)) || (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) return false;
+    adapter.As(&adapter_);
     wchar_t folder[MAX_PATH] = {};
     GetCurrentDirectoryW(MAX_PATH, folder);
     const std::filesystem::path agility = std::filesystem::path(folder) / L"D3D12";
@@ -84,6 +129,10 @@ class Gpu {
         && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, (agility.string() + "\\").c_str(), IID_PPV_ARGS(&factory)))) {
       if (ComPtr<ID3D12Debug> debug; GetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", nullptr, 0) != 0 && SUCCEEDED(factory->GetConfigurationInterface(CLSID_D3D12Debug, IID_PPV_ARGS(&debug)))) {
         debug->EnableDebugLayer();
+      }
+      // D3D12's own record of a wrong address (DRED).
+      if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings> record; SUCCEEDED(factory->GetConfigurationInterface(CLSID_D3D12DeviceRemovedExtendedData, IID_PPV_ARGS(&record)))) {
+        record->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
       }
       factory->CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device_));
     }
@@ -128,9 +177,17 @@ class Gpu {
   ID3D12Device5* Device() const { return device_.Get(); }
   ID3D12GraphicsCommandList4* List() const { return list_.Get(); }
 
+  // What this program holds of the card's own memory, and what Windows lets it hold.
+  std::string Memory() const {
+    DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+    if (adapter_ == nullptr || FAILED(adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return "video memory not known";
+    return std::format("video memory {} of {} MB", info.CurrentUsage >> 20, info.Budget >> 20);
+  }
+
   // Runs what is recorded and waits for it.
   bool Execute() {
     if (FAILED(list_->Close())) return false;
+    const uint64_t sent = GetTickCount64();
     ID3D12CommandList* lists[] = {list_.Get()};
     queue_->ExecuteCommandLists(1, lists);
     queue_->Signal(fence_.Get(), ++fence_value_);
@@ -138,7 +195,15 @@ class Gpu {
     allocator_->Reset();
     list_->Reset(allocator_.Get(), nullptr);
     kept_.clear();
-    return device_->GetDeviceRemovedReason() == S_OK;
+    const HRESULT lost = device_->GetDeviceRemovedReason();
+    if (lost == S_OK) return true;
+    // Nothing can be asked of the card any more, and the resources made from now on are null: the program would fall elsewhere, without a word.
+    std::printf("FAIL the card has taken the device away: 0x%08X at %s, %llu ms after it was sent (2000 and more: it hung); %s\n", static_cast<unsigned>(lost), sent_dispatch.c_str(), GetTickCount64() - sent, Memory().c_str());
+    ComPtr<ID3D12DeviceRemovedExtendedData> record;
+    D3D12_DRED_PAGE_FAULT_OUTPUT fault = {};
+    if (SUCCEEDED(device_.As(&record)) && SUCCEEDED(record->GetPageFaultAllocationOutput(&fault))) std::printf("wrong address 0x%llX\n", fault.PageFaultVA);
+    std::fflush(stdout);
+    std::_Exit(3);
   }
 
   ComPtr<ID3D12Resource> Buffer(uint64_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,
@@ -146,7 +211,7 @@ class Gpu {
     const D3D12_HEAP_PROPERTIES properties = {.Type = heap};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = std::max<uint64_t>(size, 256), .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, .Flags = flags};
     ComPtr<ID3D12Resource> resource;
-    device_->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
+    Refused(device_->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource)));
     return resource;
   }
 
@@ -169,7 +234,7 @@ class Gpu {
     const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = slices, .MipLevels = mips, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
     ComPtr<ID3D12Resource> resource;
-    device_->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
+    Refused(device_->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource)));
     return resource;
   }
 
@@ -257,7 +322,8 @@ class Gpu {
     }
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
-    const ComPtr<ChangedIncludes> includes = Microsoft::WRL::Make<ChangedIncludes>(utils_.Get(), includes_.Get(), changes);
+    ComPtr<IDxcIncludeHandler> includes = Microsoft::WRL::Make<ChangedIncludes>(utils_.Get(), includes_.Get(), changes);
+    if (!planted.empty()) includes = Microsoft::WRL::Make<PlantingIncludes>(utils_.Get(), includes.Get(), &planted);
     compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
@@ -354,6 +420,14 @@ class Gpu {
   }
 
  private:
+  // A resource the card refuses would be bound as nothing, without a word.
+  void Refused(HRESULT made) const {
+    if (SUCCEEDED(made)) return;
+    std::printf("FAIL a resource was refused: 0x%08X after %s; %s\n", static_cast<unsigned>(made), sent_dispatch.c_str(), Memory().c_str());
+    std::fflush(stdout);
+    std::_Exit(5);
+  }
+
   static bool Writes(D3D_SHADER_INPUT_TYPE type) {
     return type == D3D_SIT_UAV_RWTYPED || type == D3D_SIT_UAV_RWSTRUCTURED || type == D3D_SIT_UAV_RWBYTEADDRESS;
   }
@@ -414,6 +488,7 @@ class Gpu {
   ComPtr<IDxcUtils> utils_;
   ComPtr<IDxcCompiler3> compiler_;
   ComPtr<IDxcIncludeHandler> includes_;
+  ComPtr<IDXGIAdapter3> adapter_;
   ComPtr<ID3D12Device5> device_;
   ComPtr<ID3D12InfoQueue> messages_;
   bool has_micromaps_ = false;

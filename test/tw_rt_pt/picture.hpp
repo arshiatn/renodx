@@ -240,6 +240,9 @@ class Picture {
   // What each lamp's light is multiplied by, and a test's own buffers by their shader names (they go before the picture's).
   std::array<float, 3> lamp_power = {1.f, 1.f, 1.f};
   std::array<float, 3> lamp_shift = {};  // all three lamps this far from their places
+  std::array<Row4, 3> lamp_colours = {{{9.f, 5.f, 2.f, 0.f}, {2.f, 5.f, 9.f, 0.f}, {6.f, 6.f, 6.f, 0.f}}};
+  Row4 sun_light = {3.f, 2.8f, 2.4f, 1.f};  // before Create*
+  bool thin = false;                        // the still surfaces are cloth (RECORD_THIN); before Create*
   std::map<std::string, Bound> added;
   // Last frame's list of the lamps where it is told (else this frame's lamps in their own order): their light, places and order.
   struct LampList {
@@ -270,6 +273,18 @@ class Picture {
   std::vector<uint8_t> hits_room;  // hits_room.hlsli's constants, for passes built with it
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
   uint32_t path_bounces = 1;  // PathConstants'
+  // Metres. The spatial pass gets the address of the still corners, moved up by this much, in the two numbers of last frame's camera that only
+  // the mirrors' motion reads there: a driver that takes them for a hit's corners' place (AsLonePixels) then draws another picture and loses no card.
+  std::optional<float> corners_beside;
+
+  // Where the lamps are, and their reach.
+  std::array<Row4, 3> LampPlaces() const {
+    std::array<Row4, 3> places = {{{-6.f, 2.5f, 6.f, 14.f}, {3.f, 4.f, -2.f, 12.f}, {-20.f, 3.f, 20.f, 18.f}}};
+    for (Row4& place : places) {
+      for (size_t axis = 0; axis < 3; ++axis) place[axis] += lamp_shift[axis];
+    }
+    return places;
+  }
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
   void LightWithRealTorches(bool real) {
@@ -358,6 +373,12 @@ class Picture {
     if (edge) {
       Quad({-20.f, 5.f, -20.f}, {0.f, 0.f, 40.f}, {20.f + *edge, 0.f, 0.f});
     }
+    return Fill();
+  }
+
+  // HangSheet's sheet alone, one solid quad that both sides are met of.
+  bool CreateLoneSheet() {
+    Quad({0.f, 0.f, -4.f}, {0.f, SHEET_HEIGHT, 0.f}, {0.f, 0.f, 12.f});
     return Fill();
   }
 
@@ -472,12 +493,20 @@ class Picture {
     const std::array<Row4, 3> jitters = {{{jitter_beside[0], jitter_beside[1], 0.f, 0.f}, {jitter_beside[2], jitter_beside[3], 0.f, 0.f}, jitter_beside}};
     std::memcpy(path_bytes.data() + 304, jitters.data(), sizeof(jitters));  // rt_camera.hlsli jitter, last_jitter, jitter_words
     std::memcpy(path_bytes.data(), &paths, sizeof(paths));
+    if (corners_beside && file == "rt_pt_spatial.hlsl") {
+      if (beside_ == nullptr) {
+        std::vector<float> corners = corners_;
+        for (size_t height = 1; height < corners.size(); height += 3) corners[height] += *corners_beside;
+        beside_ = gpu_->Upload(corners.data(), corners.size() * sizeof(float));
+      }
+      const D3D12_GPU_VIRTUAL_ADDRESS place = beside_->GetGPUVirtualAddress();
+      std::memcpy(path_bytes.data() + offsetof(PathConstants, previous_view_projection), &place, sizeof(place));
+    }
     LightConstants lights;
     lights.light_count = lamps_lit ? 3 : 0;
-    lights.lights = {{{-6.f, 2.5f, 6.f, 14.f}, {3.f, 4.f, -2.f, 12.f}, {-20.f, 3.f, 20.f, 18.f}}};
-    lights.light_colours = {{{9.f, 5.f, 2.f, 0.f}, {2.f, 5.f, 9.f, 0.f}, {6.f, 6.f, 6.f, 0.f}}};
+    std::ranges::copy(LampPlaces(), lights.lights.begin());
+    std::ranges::copy(lamp_colours, lights.light_colours.begin());
     for (size_t lamp = 0; lamp < lamp_power.size(); ++lamp) {
-      for (size_t axis = 0; axis < 3; ++axis) lights.lights[lamp][axis] += lamp_shift[axis];
       for (float& channel : lights.light_colours[lamp]) channel *= lamp_power[lamp];
     }
     lights.light_kinds.fill(lamp_kind_);
@@ -568,6 +597,7 @@ class Picture {
     UINT group_y = 1;
     UINT group_z = 1;
     kernel->second.reflection->GetThreadGroupSize(&group_x, &group_y, &group_z);
+    sent_dispatch = std::format("{} of frame {}", file.empty() ? "picture.hlsl" : file, constants.runtime.frameIndex);
     return gpu_->Run(kernel->second, bound, {{"Settings", BytesOf(settings)}, {"Paths", path_bytes}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}, {"HitsRoom", hits_room}},
                      {(PICTURE_WIDTH + group_x - 1) / group_x, (PICTURE_HEIGHT + group_y - 1) / group_y, 1});
   }
@@ -751,7 +781,7 @@ class Picture {
     table[HOLED_MASK] = {.mips = 1, .size = ALPHA_SIZE | (ALPHA_SIZE << 16)};
     mask_table_ = gpu_->Upload(table.data(), sizeof(table));
     // light_kept: the light in shade, the sun's (known), and the mean base colour.
-    const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, hit_colour}};
+    const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, sun_light, {}, hit_colour}};
     kept_light_ = gpu_->Writable(sizeof(kept));
     const ComPtr<ID3D12Resource> kept_upload = gpu_->Upload(kept.data(), sizeof(kept));
     gpu_->List()->CopyBufferRegion(kept_light_.Get(), 0, kept_upload.Get(), 0, sizeof(kept));
@@ -804,7 +834,7 @@ class Picture {
   void SetRecords() {
     constexpr uint32_t HOLED = HOLED_MASK | (LEAVES << 16);
     const auto cutoff = std::bit_cast<uint32_t>(0.5f);
-    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED, cutoff}, {0, box_triangle_ + 1, 0, 0}, {slanted_uv_, holed_triangle_, HOLED, cutoff}}};
+    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{0, 0, thin ? CLOTH << 16 : 0u, 0}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED, cutoff}, {0, box_triangle_ + 1, 0, 0}, {slanted_uv_, holed_triangle_, HOLED, cutoff}}};
     for (uint32_t row = 0; row < LEAF_ROWS; ++row) {
       records[MOVING_RECORD + row] = {0xFFFFFFFFu, twattila::dlaa_helper::CORNER_STATIC_TRIANGLES + (row * LEAF_COLUMNS * 2), HOLED, cutoff};
     }
@@ -906,6 +936,7 @@ class Picture {
   std::vector<std::string> shared_defines_ = {"UNIFIED_PT", "PATH_REGIR"};  // every pass's
   Scene last_;
   std::vector<float> corners_;
+  ComPtr<ID3D12Resource> beside_;       // corners_beside's
   std::vector<float> cluster_corners_;  // WriteCluster's
   uint32_t cluster_turn_ = 0;
   std::vector<uint32_t> uvs_;             // the leaves with holes', then SLANTED_LEAVES'
