@@ -39,13 +39,14 @@ if ($Step -ne 'run') {
   if ($LASTEXITCODE -ne 0) { throw 'Attila builds test compile failed' }
 }
 # Part W's: a part of the build's name in tests.cpp that no other build has, its shader, the file and its text (once in it), what stands there instead.
+# Each still reads the store's ages (t46): without them the test turns the shader away before it measures anything.
 $planted = @(
   @('vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_light.hlsli', 'float3 torches = SmokeStoredColour(light);', 'float3 torches = light;'),
   @('vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_fog.hlsli', '((1.f - beyond) * asfloat(rt_light_count.y))', '(1.f - beyond)'),
   @('vfx00 high quality', 'vfx00_0xACE33D5D.ps_5_0.hlsl', 'rt_smoke_light.hlsli', '(((rt_fog_state.x & 8u) != 0u) ? light.xy : float2(light.w, SmokeStoredSamples(at).y))', 'float2(light.w, SmokeStoredSamples(at).y)'),
   @('vfx01 ps_main', 'vfx01_0xF5379F78.ps_5_0.hlsl', 'shaders\vfx01_0xF5379F78.ps_5_0.hlsl', '(1.5f * r2.x)', '1.5f'),
   @('high quality, gather 4.1', 'vfx00gather41_0xF5F73B79.ps_4_1.hlsl', 'shaders\vfx00gather41_0xF5F73B79.ps_4_1.hlsl', 'r0.yzw *= lerp(FOG_KEEPS_SKY, 1.f, fog_light.w);', 'r0.yzw *= 1.f;'),
-  @('pcf, sm_5_0', 'vfx00pcf_0x905429B6.ps_5_0.hlsl', 'shaders\vfx00pcf_0x905429B6.ps_5_0.hlsl', 'const float4 fog_light = SmokeFogBefore(v4.xyz, v0.xy);', 'const float4 fog_light = float4(0.f, 0.f, 0.f, 1.f);')
+  @('pcf, sm_5_0', 'vfx00pcf_0x905429B6.ps_5_0.hlsl', 'shaders\vfx00pcf_0x905429B6.ps_5_0.hlsl', 'const float4 fog_light = SmokeFogBefore(v4.xyz, v0.xy);', 'const float4 fog_light = float4(SmokeFogBefore(v4.xyz, v0.xy).rgb, 1.f);')
 )
 if ($Faults -and $Step -ne 'run') {
   if ($Fxc -eq '') { $Fxc = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe' | Sort-Object FullName | Select-Object -Last 1).FullName }
