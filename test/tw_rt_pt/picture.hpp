@@ -241,6 +241,9 @@ class Picture {
   std::vector<uint8_t> hits_room;  // hits_room.hlsli's constants, for passes built with it
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
   uint32_t path_bounces = 1;  // PathConstants'
+  // Metres. The spatial pass gets the address of the still corners, moved up by this much, in the two numbers of last frame's camera that only
+  // the mirrors' motion reads there: a driver that takes them for a hit's corners' place (AsLonePixels) then draws another picture and loses no card.
+  std::optional<float> corners_beside;
 
   // Where the lamps are, and their reach.
   std::array<Row4, 3> LampPlaces() const {
@@ -422,6 +425,15 @@ class Picture {
     const std::array<Row4, 3> jitters = {{{jitter_beside[0], jitter_beside[1], 0.f, 0.f}, {jitter_beside[2], jitter_beside[3], 0.f, 0.f}, jitter_beside}};
     std::memcpy(path_bytes.data() + 304, jitters.data(), sizeof(jitters));  // rt_camera.hlsli jitter, last_jitter, jitter_words
     std::memcpy(path_bytes.data(), &paths, sizeof(paths));
+    if (corners_beside && file == "rt_pt_spatial.hlsl") {
+      if (beside_ == nullptr) {
+        std::vector<float> corners = corners_;
+        for (size_t height = 1; height < corners.size(); height += 3) corners[height] += *corners_beside;
+        beside_ = gpu_->Upload(corners.data(), corners.size() * sizeof(float));
+      }
+      const D3D12_GPU_VIRTUAL_ADDRESS place = beside_->GetGPUVirtualAddress();
+      std::memcpy(path_bytes.data() + offsetof(PathConstants, previous_view_projection), &place, sizeof(place));
+    }
     LightConstants lights;
     lights.light_count = lamps_lit ? 3 : 0;
     std::ranges::copy(LampPlaces(), lights.lights.begin());
@@ -816,6 +828,7 @@ class Picture {
   std::vector<std::string> shared_defines_ = {"UNIFIED_PT", "PATH_REGIR"};  // every pass's
   Scene last_;
   std::vector<float> corners_;
+  ComPtr<ID3D12Resource> beside_;       // corners_beside's
   std::vector<float> cluster_corners_;  // WriteCluster's
   uint32_t cluster_turn_ = 0;
   std::vector<uint32_t> packed_normals_;

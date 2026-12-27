@@ -15,6 +15,8 @@
 // where the library asks for one; a glossy wall, planted: a neighbour's sky joined where the wall's own draw is too sharp for it; and a rough
 // stone with a shine, planted: a hit that shines weighed as a shiny first surface.
 // And a path drawn again to the sky it ended at, which meets a surface there (EndsAtItsLastHit).
+// Before all of it, for a driver that fails there may lose the card: the passes that walk paths against themselves with one pixel to a group
+// (AsLonePixels).
 // Without a sky, by the sun or one torch alone (Lit), against a white wall that the same light meets from the front, frame by frame, each
 // pixel's light turned by the two walls' own values: a half-open leaf and a banner, from the front and from behind, in the mirror tile and by
 // the kernels without the shine's code on the ground; planted: every shadow ray from the front. And walls whose normal looks 25 degrees down
@@ -33,6 +35,7 @@ class HitsTest : private ShineTest {
 
   void Run() {
     if (!BuildCube()) return;
+    if (!AsLonePixels()) return;
     const Wall gilded = {.name = "a gilded wall", .base = 0.7f, .diffuse = 0.1f, .f0 = 0.6f, .roughness = 0.5f};
     const Wall metal = {.name = "polished metal", .base = 0.9f, .f0 = 0.9f};
     const Wall bent = {.name = "polished metal, its mirror under the wall's plane", .base = 0.9f, .f0 = 0.9f, .turned = 32.};
@@ -430,11 +433,84 @@ class HitsTest : private ShineTest {
     Check(both && off * 20 >= mirrors, std::format("{} is seen: {}", mutant, text));
   }
 
+  // `frames` of eight frames from `index` on, and behind `bytes` all that each one leaves: the light, the distances, the stored paths, `planes`. The
+  // eighth has no history and four neighbours, so that a record may come from another neighbour than the path.
+  bool KeepFrames(uint32_t index, uint32_t frames, const std::map<std::string, ComPtr<ID3D12Resource>>& planes, Picture* picture, Chain* chain, std::vector<uint8_t>* bytes) const {
+    const auto keep = [&](const auto& values) {
+      const auto* first = reinterpret_cast<const uint8_t*>(values.data());
+      bytes->insert(bytes->end(), first, first + (values.size() * sizeof(values[0])));
+    };
+    chain->Restart(index);
+    for (uint32_t number = 0; number < frames; ++number) {
+      if (number + 1 == 2 * FRAMES) {
+        chain->frame.history = false;
+        chain->change = [](PtConstants* constants) { constants->restirPT.spatialResampling.numSpatialSamples = 4; };
+      }
+      if (!chain->WholeFrame(CameraAt(number % FRAMES))) return false;
+      keep(picture->Bounce());
+      keep(picture->Reflection());
+      keep(picture->HitDistance());
+      for (const uint32_t slot : {0u, 1u, 2u}) keep(picture->Reservoirs(slot));
+      for (const auto& [name, plane] : planes) keep(gpu_->ReadTexture<uint8_t>(plane.Get(), (name == "pt_psr_albedo" || name == "pt_psr_specular" || name == "pt_psr_depth") ? 4 : (name == "pt_psr_picture") ? 8 : 16));
+    }
+    return true;
+  }
+
+  // The pixels of a group walk their paths in one bundle, and each leaves the loops at its own place. On 12-26 NVIDIA's driver 595.79 got the
+  // spatial pass at a polished wall wrong, whose walk had FullSample's head (CONTROL_WALK_UNCOUNTED): six pixels came out 1.3 to 1.9 times too
+  // bright, without any error, and one of them read a hit's corners at a made-up address (the card was lost). One pixel to a group is the same
+  // text, and no pixel waits for another: so the first paths, the temporal and the spatial pass must leave the same bytes both ways. The plain
+  // arm alone, for the shipped one's filters sum over the group. Three sets of random numbers, those that the walk with the counter was first
+  // played with on 12-27. First with `corners_beside`, where the wrong read of FullSample's head loses no card; bare only when that is right,
+  // and the form with micromaps last: there FullSample's head reads at a calculated address, which nothing can catch (lost on 12-27). False:
+  // the rest of the part would run on wrong pictures, or lose the card.
+  bool AsLonePixels() const {
+    const Wall polished = {.name = "a polished wall that leans over the ground", .base = 0.8f, .diffuse = 0.3f, .f0 = 0.5f, .turned = -20.};
+    for (const bool micromaps : {false, true}) {
+      if (micromaps && !gpu_->HasMicromaps()) continue;
+      const auto left_by = [&](const std::string& define, std::optional<float> beside, uint32_t sets = 3, uint32_t frames = 2 * FRAMES) {
+        std::vector<uint8_t> bytes;
+        Picture picture(gpu_, repository_, include_);
+        if (!Fill(&picture, polished, define) || (micromaps && !picture.TakeForm(LeafForm::MICROMAPS))) return bytes;
+        picture.module_defines.emplace_back(STRICT_DEFINE);
+        picture.corners_beside = beside;
+        const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindPlanes(&picture);
+        std::map<std::string, ComPtr<ID3D12Resource>> compared = planes;
+        compared.erase("pt_psr_motion");  // `corners_beside` changes it by itself
+        for (uint32_t set = 0; set < sets; ++set) {
+          Chain chain(&picture);
+          Set({.name = "one pixel to a group", .mutant = define, .psr = true}, &chain);
+          if (!KeepFrames(first_index_ + (set * 4 * FRAMES), frames, compared, &picture, &chain, &bytes)) return std::vector<uint8_t>{};
+        }
+        return bytes;
+      };
+      const std::vector<uint8_t> lone = left_by("CONTROL_LONE_PIXELS", 0.f);
+      const auto others = [&](const std::vector<uint8_t>& now) {
+        if (now.empty() || now.size() > lone.size()) return lone.size() + 1;
+        size_t count = 0;
+        for (size_t byte = 0; byte < now.size(); ++byte) count += (lone[byte] != now[byte]) ? 1 : 0;
+        return count;
+      };
+      const std::string title = std::format("Hits, the paths' passes against themselves with one pixel to a group{}", micromaps ? ", _omm" : "");
+      const size_t beside = others(left_by("", 1000.f));
+      Check(beside == 0, std::format("{}: {} of {} bytes differ", title, beside, lone.size()));
+      if (beside != 0) return false;
+      const size_t bare = others(left_by("", std::nullopt));
+      Check(bare == 0, std::format("{}, bare: {} of {} bytes differ", title, bare, lone.size()));
+      if (bare != 0) return false;
+      if (micromaps) continue;  // FullSample's head loses the card there with driver 595.79
+      // No check: 0 only says that this driver translates FullSample's head rightly too. No more than the first five frames, which were played
+      // with it and with `corners_beside` on 12-27 and lost no card: with other random numbers it may read anywhere.
+      std::printf("  %s: with FullSample's head (CONTROL_WALK_UNCOUNTED) %zu bytes differ (driver 595.79: more than 0)\n", title.c_str(), others(left_by("CONTROL_WALK_UNCOUNTED", 1000.f, 1, 5)));
+    }
+    return true;
+  }
+
   // A path that is drawn again to the sky it ended at and meets a surface there ends at that hit, unread: all that the frames leave (the
   // light, the distances, the stored paths, the mirrors' records) are the bytes of the kernels that read it and went on
   // (CONTROL_LAST_HIT_READ), both in strict order. The wall leans over the ground by 20 degrees: a mirrored view that climbs by more than 40
-  // leaves it into the sky, a flatter one into the ground, and both lie in one tile. Its last frame has no history and four neighbours, so
-  // that a record may come from another neighbour than the path. In the closed room every surface shines: no last hit may be left out there.
+  // leaves it into the sky, a flatter one into the ground, and both lie in one tile. In the closed room every surface shines: no last hit may
+  // be left out there.
   // Planted faults: the last hit's light counted (without such hits in the test nothing would change), the replays that are joined from
   // their last hit ended too, the mirror's record made of a material that was not read, the furnace's light left out.
   void EndsAtItsLastHit() const {
@@ -442,10 +518,6 @@ class HitsTest : private ShineTest {
     const Wall polished = {.name = "a polished wall that leans over the ground", .base = 0.8f, .diffuse = 0.3f, .f0 = 0.5f, .turned = -20.};
     const auto left_by = [&](const Wall* wall, const std::string& define) {
       std::vector<uint8_t> bytes;
-      const auto keep = [&](const auto& values) {
-        const auto* first = reinterpret_cast<const uint8_t*>(values.data());
-        bytes.insert(bytes.end(), first, first + (values.size() * sizeof(values[0])));
-      };
       const Case at = {.name = "the last hit", .room = wall == nullptr, .mutant = define, .psr = true};
       std::printf("  %s, \"%s\"; %s\n", (wall != nullptr) ? wall->name.c_str() : "a closed room", define.c_str(), gpu_->Memory().c_str());
       Picture picture(gpu_, repository_, include_);
@@ -456,19 +528,7 @@ class HitsTest : private ShineTest {
         Chain chain(&picture);
         Set(at, &chain);
         chain.frame.arm = arm;
-        chain.Restart(first_index_);
-        for (uint32_t number = 0; number < 2 * FRAMES; ++number) {
-          if (number + 1 == 2 * FRAMES) {
-            chain.frame.history = false;
-            chain.change = [](PtConstants* constants) { constants->restirPT.spatialResampling.numSpatialSamples = 4; };
-          }
-          if (!chain.WholeFrame(CameraAt(number % FRAMES))) return std::vector<uint8_t>{};
-          keep(picture.Bounce());
-          keep(picture.Reflection());
-          keep(picture.HitDistance());
-          for (const uint32_t slot : {0u, 1u, 2u}) keep(picture.Reservoirs(slot));
-          for (const auto& [name, plane] : planes) keep(gpu_->ReadTexture<uint8_t>(plane.Get(), (name == "pt_psr_albedo" || name == "pt_psr_specular" || name == "pt_psr_depth") ? 4 : (name == "pt_psr_picture") ? 8 : 16));
-        }
+        if (!KeepFrames(first_index_, 2 * FRAMES, planes, &picture, &chain, &bytes)) return std::vector<uint8_t>{};
       }
       return bytes;
     };
