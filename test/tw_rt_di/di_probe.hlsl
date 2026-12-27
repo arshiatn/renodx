@@ -14,6 +14,8 @@
 #if defined(PROBE_GRADIENT)
 #define TW_POINT_LIGHT_PARTS
 #define DI_GRADIENT
+#elif defined(PROBE_SKY)
+#define TW_POINT_LIGHT_PARTS
 #endif
 #if defined(PROBE_TORCH)
 #include "../../src/games/twattila/dlaa_helper/rt_path.hlsli"
@@ -219,7 +221,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(PROBE_SKY)
 // Every STEP-th pixel's light with the sky in the memory, summed by block of BLOCK_FRAMES measured frames (each EVERY-th from FIRST_FRAME), two
 // values a pixel: (di_sky's sum, its squares', the sum of the torches' light and K times the whole sun's, its squares'), (FIRST_FRAME alone: the
-// exact sky, SKY_POINTS squared cosine rays from the pixel's start; the exact rest, DISK_POINTS squared points of the disk and a ray to every torch).
+// exact sky, SKY_POINTS squared cosine rays from the pixel's start; the exact rest, DISK_POINTS squared points of the disk and a ray to every torch;
+// the share that cloth lets through). On a sheet the torches by sheet_truth.hlsli; its sky's truth is tests.cpp's.
+#include "./sheet_truth.hlsli"
 RWTexture2D<float2> sun_share : register(u128);
 static const uint DISK_POINTS = 16u;
 [numthreads(8, 8, 1)]
@@ -234,8 +238,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float whole_sun = in_memory ? RAB_GetLightSampleTargetPdfForSurface(RAB_SamplePolymorphicLight(RAB_LoadLightInfo(SUN_LIGHT, false), surface, 0.5f), surface) : 0.f;
   const float sky = Luminance(di_sky[pixel].rgb);
   const float rest = Luminance(di_light[0][pixel].rgb + di_light[1][pixel].rgb) + whole_sun * sun_share[pixel].x;
-  float2 exact = 0.f;
+  float3 exact = 0.f;
   if (frame == FIRST_FRAME && position.w > 0.f) {
+    exact.z = THIN_TRANSMITTANCE;
     const float3 normal = in_memory ? surface.normal : SurfaceNormal(int2(pixel), position);
     const float3 start = in_memory ? surface.origin : position.xyz + DiRayStart(pixel, position, StartPlace(position), normal);
     [loop]
@@ -259,13 +264,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop]
     for (uint torch = 0u; in_memory && torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
-      const float arriving = Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz));
-      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact.y += arriving;
+      bool behind;
+      const float arriving = Luminance(SheetLight(surface.texel, surface.position, lit, lit.place.xyz, behind));
+      const float3 torch_start = behind ? surface.position - surface.normal * SurfaceOffset(surface.depth) : surface.origin;
+      if (arriving > 0.f && DiVisible(torch_start, lit.place.xyz)) exact.y += arriving;
     }
   }
   const uint at = 2u * (((frame - FIRST_FRAME) / EVERY / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x);
   probe_out[at] += float4(sky, sky * sky, rest, rest * rest);
-  probe_out[at + 1u] += float4(exact, 0.f, 0.f);
+  probe_out[at + 1u] += float4(exact, 0.f);
 }
 #else
 [numthreads(64, 1, 1)]

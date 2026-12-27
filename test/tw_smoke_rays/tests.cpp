@@ -791,9 +791,9 @@ int main(int argc, char** argv) {
             && once("dlaa_helper\\rt_d3d12.hpp", "smoke_boxes_blas_->GetGPUVirtualAddress(), smoke_record + sun_cards_count, true, nullptr, SMOKE_PLACE, SMOKE_BOXES_INSTANCE);")
             && once("dlaa_helper\\rt_d3d12.hpp", "((smoke_boxes_built && smoke_scene) ? DI_SMOKE : 0u)"),
         "wires: the boxes' record, their mask, the torches' switch");
-  Check(once("dlaa_helper\\rt_di_shade.hlsl", "weight *= TorchSmokeLeft(surface.origin, light_sample.position, uint4(id.xy, frame, DIM_SMOKE_TORCH));")
-            && once("dlaa_helper\\rt_neeat_first.hlsl", "pick.arriving *= TorchSmokeLeft(origin, pick.light_point, uint4(id.xy, frame, DIM_SMOKE_TORCH + ray));")
-            && once("dlaa_helper\\rt_di_gradient.hlsl", "TorchSmokeLeft(surface.origin, light_sample.position, uint4(uint2(picked), picked_last ? frame - 1u : frame, DIM_SMOKE_TORCH))"),
+  Check(once("dlaa_helper\\rt_di_shade.hlsl", "weight *= TorchSmokeLeft(DiStart(surface, light_sample), light_sample.position, uint4(id.xy, frame, DIM_SMOKE_TORCH));")
+            && once("dlaa_helper\\rt_neeat_first.hlsl", "pick.arriving *= TorchSmokeLeft(start, pick.light_point, uint4(id.xy, frame, DIM_SMOKE_TORCH + ray));")
+            && once("dlaa_helper\\rt_di_gradient.hlsl", "TorchSmokeLeft(DiStart(surface, light_sample), light_sample.position, uint4(uint2(picked), picked_last ? frame - 1u : frame, DIM_SMOKE_TORCH))"),
         "wires: each of the torches' passes asks it once, the light that is held against another trace's by that trace's number");
   Check(once("rt_core.hpp", "      if (runtime.settings.smoke_shadows) {\n        runtime.particles = 0;")
             && once("dlaa_helper\\rt_d3d12.hpp", "BindTraced(list, slot, decided.scene, decided.smoke, torch_settings,"),
