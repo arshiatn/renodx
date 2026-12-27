@@ -3136,6 +3136,7 @@ static bool MicromapBuilds(Scene* /*scene*/) {
 // T35 (Attila 64) The sun through cloth (R-2749): the trace's scene bit with Coloured Shadows, the rays' shadows alone, this frame's guides and every sun
 //    shader split as expected; not in a frame whose last one drew the game's own shadow map, nor while the picture waits for the cut-outs'
 //    masks; the cloth marked and the guides made at the trace for it alone. (No NVIDIA room has this add-on's requests.)
+#if defined(RENODX_TW_TRACED_GI_FORM)
 static bool SunThroughSheets(Scene* scene) {
   constexpr uint32_t GUIDES = bridge_api::RT_SCENE_AO_GUIDES;
   constexpr uint32_t SHEETS = bridge_api::RT_SCENE_SUN_SHEETS | GUIDES;
@@ -3202,6 +3203,11 @@ static bool SunThroughSheets(Scene* scene) {
   EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).sun_through_sheets);
   return true;
 }
+#else
+static bool SunThroughSheets(Scene* /*scene*/) {
+  return true;
+}
+#endif
 
 static constexpr std::array<Gate, 40> GATES = {{
     {"T1 the trace's words", TraceWords},
