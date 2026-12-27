@@ -47,6 +47,7 @@ struct Card {
   uint32_t wrong_copies = 0;
   uint32_t wrong_places = 0;     // not at their alignment
   std::vector<uint64_t> views;  // the descriptors written since the test cleared this
+  std::vector<D3D12_WRITEBUFFERIMMEDIATE_PARAMETER> words;  // written by WriteBufferImmediate since then, in their order
 };
 constexpr DXGI_FORMAT NO_PLACE[] = {DXGI_FORMAT_BC1_TYPELESS, DXGI_FORMAT_BC3_TYPELESS, DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8X8_TYPELESS};
 
@@ -213,7 +214,9 @@ struct List final : Child<ID3D12GraphicsCommandList2> {
   void STDMETHODCALLTYPE SetSamplePositions(UINT, UINT, D3D12_SAMPLE_POSITION*) override {}
   void STDMETHODCALLTYPE ResolveSubresourceRegion(ID3D12Resource*, UINT, UINT, UINT, ID3D12Resource*, UINT, D3D12_RECT*, DXGI_FORMAT, D3D12_RESOLVE_MODE) override {}
   void STDMETHODCALLTYPE SetViewInstanceMask(UINT) override {}
-  void STDMETHODCALLTYPE WriteBufferImmediate(UINT, const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER*, const D3D12_WRITEBUFFERIMMEDIATE_MODE*) override {}
+  void STDMETHODCALLTYPE WriteBufferImmediate(UINT count, const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER* words, const D3D12_WRITEBUFFERIMMEDIATE_MODE*) override {
+    card->words.insert(card->words.end(), words, words + count);
+  }
 };
 
 struct Device final : Object<ID3D12Device> {

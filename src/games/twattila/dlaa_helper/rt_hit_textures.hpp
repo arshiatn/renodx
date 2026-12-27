@@ -1236,9 +1236,9 @@ class HitTextures {
 
   void SetRow(uint32_t id) {
     const Texture& texture = textures_[id];
-    rows_.emplace_back(id, (texture.now.resource ? HitTextureEntry{.descriptor = texture.now.descriptor, .first_mip = texture.now.first, .mips = texture.mips,
-                                                                   .size = texture.width | (texture.height << 16u)}
-                                                 : HitTextureEntry{}));
+    rows_.insert_or_assign(id, (texture.now.resource ? HitTextureEntry{.descriptor = texture.now.descriptor, .first_mip = texture.now.first, .mips = texture.mips,
+                                                                       .size = texture.width | (texture.height << 16u)}
+                                                     : HitTextureEntry{}));
   }
 
   // The add-on's bytes: which texture each run goes into. A whole update at the size held is written over the texture itself
@@ -1586,8 +1586,8 @@ class HitTextures {
       Ask(id, true);
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
       if (fault_ == HitTextureFault::INDEX_BEFORE_COPY) {
-        rows_.emplace_back(id, HitTextureEntry{.descriptor = texture.load.descriptor, .first_mip = reached, .mips = texture.mips,
-                                               .size = texture.width | (texture.height << 16u)});
+        rows_.insert_or_assign(id, HitTextureEntry{.descriptor = texture.load.descriptor, .first_mip = reached, .mips = texture.mips,
+                                                   .size = texture.width | (texture.height << 16u)});
       }
 #endif
     }
@@ -1759,7 +1759,8 @@ class HitTextures {
     WriteRows(list);
   }
 
-  // rows_ into the table, readable by the traces after them.
+  // rows_ into the table, readable by the traces after them. Never without a turn behind a copy into the table (its clearing):
+  // WriteBufferImmediate overtakes one in the same state, measured on an RTX 5090.
   void WriteRows(ID3D12GraphicsCommandList2* list) {
     if (rows_.empty()) return;
     auto barrier = Barrier(table_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -1903,7 +1904,7 @@ class HitTextures {
   std::vector<std::pair<uint32_t, uint32_t>> raises_;  // id, first mip
   std::vector<Copy> copies_;
   std::vector<Move> moves_;
-  std::vector<std::pair<uint32_t, HitTextureEntry>> rows_;
+  std::map<uint32_t, HitTextureEntry> rows_;  // one a texture, its last: no place of the table is written twice in one state
   std::vector<D3D12_RESOURCE_BARRIER> barriers_;
   std::vector<uint32_t> touched_;
   bool placed_ = false;
