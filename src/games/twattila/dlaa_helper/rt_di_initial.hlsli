@@ -11,11 +11,12 @@
 // whole list, a power tile's outside the onion [NV: RTXDI FullSample DI\GenerateInitialSamples.hlsl:38-55, ReGIR_RIS].
 // [OURS, by the game, the steps up to 128: the picks come from the tile's list, uniformly, not from every light or a ReGIR
 // cell: the game's light shaders read one bit for each listed light, an unlisted one keeps the game's light. In every step local
-// lights alone, no BRDF ray (the game's lights are points, no ray can hit one), the sky in its own passes (ATN 12-20, Q10).]
+// lights alone, no BRDF ray (the game's lights are points, no ray can hit one), the sky in its own passes (ATN 12-20, Q10) but with DI_SKY.]
 // With DI_SUN the sun is the second kind of light: RTXDI's one try of its infinite lights, joined with the torches' pick as
 // RTXDI joins its kinds [NV: DI\InitialSampling.hlsli:605-668 RTXDI_SampleLightsForSurface, UserInterface.cpp:252, :278].
-// With DI_SKY the sky is the third: RTXDI's one ray by the surface's own lobe [NV: DI\InitialSampling.hlsli:499-602 RTXDI_SampleBrdf],
-// [NUMBER OP-291: 0 tries of the sky's map until R-2383 phase 2; the form is RTXDI's own, RAB_MISCallbacks.hlsli:107-108].
+// With DI_SKY the sky is the third: RTXDI's one try of its map's tiles [NV: DI\InitialSampling.hlsli:458-493 RTXDI_SampleEnvironmentMap] and one
+// ray by the surface's own lobe [NV: :501-589 RTXDI_SampleBrdf], each weighed by both's chances. Without a map no try of
+// it [NV: RTXDI FullSample LightingPasses.cpp:492-494] and the ray alone (rt_di_presets.hpp SurfaceRayAlone).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_INITIAL_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_INITIAL_HLSLI_
 
@@ -76,10 +77,13 @@ RTXDI_DIReservoir DiInitialSample(uint2 pixel, RAB_Surface surface, inout RTXDI_
       RTXDI_LightBufferParameters sky_alone = (RTXDI_LightBufferParameters)0;
       sky_alone.environmentLightParams.lightPresent = 1u;
       sky_alone.environmentLightParams.lightIndex = SKY_LIGHT;
+      const RTXDI_DIReservoir map_pick = RTXDI_SampleEnvironmentMap(rng, tile_rng, surface, parameters, mis_data, sky_alone.environmentLightParams,
+                                                                    SkyTiles(), candidate);
       RAB_Surface toward_sky = surface;
       toward_sky.origin = surface.sky_origin;  // RTXDI's ray leaves from RAB_GetSurfaceWorldPos
       const RTXDI_DIReservoir sky_pick = RTXDI_SampleBrdf(rng, toward_sky, parameters.numBrdfSamples, parameters.brdfCutoff, parameters.brdfRayMinT, mis_data,
                                                           tile_rng, sky_alone, candidate);
+      RTXDI_CombineDIReservoirs(joined, map_pick, RTXDI_GetNextRandom(rng), map_pick.targetPdf);
       RTXDI_CombineDIReservoirs(joined, sky_pick, RTXDI_GetNextRandom(rng), sky_pick.targetPdf);
     }
     RTXDI_FinalizeResampling(joined, 1.f, 1.f);
