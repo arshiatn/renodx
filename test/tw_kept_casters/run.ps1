@@ -8,6 +8,7 @@
 # -Dxc: the compiler (default bin\dxc.exe).
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Dxc = '', [ValidateSet('all', 'build', 'cpu', 'card')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
 $testRoot = $PSScriptRoot
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Dxc -eq '') { $Dxc = Join-Path $repairRoot 'bin\dxc.exe' }
@@ -21,7 +22,7 @@ if ($Step -in 'all', 'build') {
   $common = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations', '/I', $repairRoot)
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @common /I $OutDir "$testRoot\card.cpp" /Fe:kept_card.exe /link d3d12.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'Kept casters card test compile failed' }
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @common /I "$repairRoot\build\twattila.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\cpu.cpp" /Fe:kept_cpu.exe /link /OPT:REF /OPT:ICF "$repairRoot\external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @common (Get-TreePart "$repairRoot\build\twattila.include") /I "$repairRoot\build\twattila.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\cpu.cpp" /Fe:kept_cpu.exe /link /OPT:REF /OPT:ICF "$repairRoot\external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'Kept casters processor test compile failed' }
 }
 if ($Step -in 'all', 'cpu') {

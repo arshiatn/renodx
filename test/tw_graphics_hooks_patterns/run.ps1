@@ -6,6 +6,7 @@ param([string]$Attila = 'C:\Program Files (x86)\Steam\steamapps\common\Total War
       [string]$Thrones = 'C:\Games\Total War Saga Thrones of Britannia\empire.retail.dll',
       [string]$Rome2 = 'C:\Program Files (x86)\Steam\steamapps\common\Total War Rome II\empire.retail.dll')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_graphics_hooks_patterns'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -13,7 +14,7 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 $testBuild = Join-Path $repairRoot 'build\tw_graphics_hooks_patterns_test_x86'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=i686-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$repairRoot\build32\twattila.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:graphics_hooks_patterns.exe /link /OPT:REF /OPT:ICF "$repairRoot\external\Detours\lib.X86\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' (Get-TreePart "$repairRoot\build32\twattila.include" x86) --target=i686-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$repairRoot\build32\twattila.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:graphics_hooks_patterns.exe /link /OPT:REF /OPT:ICF "$repairRoot\external\Detours\lib.X86\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Graphics hooks patterns test compile failed' }
 $games = @()
 foreach ($game in @(@('attila', $Attila), @('thrones', $Thrones), @('rome2', $Rome2))) {
