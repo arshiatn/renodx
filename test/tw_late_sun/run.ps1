@@ -44,11 +44,11 @@ if ($Rows.Count -eq 0) {
     # What a solid late surface mirrors.
     'case=reflect route=rr', 'case=reflect route=rr gloss=mirror', 'case=reflect route=rr gloss=matte', 'case=reflect route=rr sharc=1', 'case=reflect route=rr material=0',
     'case=reflect route=rr bed=1', 'case=reflect route=rr slope=1', 'case=reflect route=rr bed=1 fault=bed',
-    # The torches on a solid late surface, by NEE-AT and by RTXDI, and four planted faults.
+    # The torches on a solid late surface, by NEE-AT and by RTXDI, and five planted faults.
     'case=torches route=rr', 'case=torches route=rr bed=1', 'case=torches route=rr slope=1', 'case=torches route=rr behind=1', 'case=torches route=rr grey=1', 'case=torches route=rr picks=rtxdi',
-    'case=torches route=rr picks=rtxdi reuse=1', 'case=torches route=rr picks=rtxdi reuse=1 bed=1', 'case=torches route=rr picks=rtxdi reuse=1 water=1', 'case=torches route=rr picks=rtxdi bed=1', 'case=torches route=rr picks=rtxdi slope=1', 'case=torches route=rr picks=tiles',
+    'case=torches route=rr picks=rtxdi reuse=1', 'case=torches route=rr picks=rtxdi reuse=1 batches=16', 'case=torches route=rr picks=rtxdi reuse=1 bed=1', 'case=torches route=rr picks=rtxdi reuse=1 water=1', 'case=torches route=rr picks=rtxdi bed=1', 'case=torches route=rr picks=rtxdi slope=1', 'case=torches route=rr picks=tiles',
     'case=torches route=rr sun=1', 'case=torches route=rr sun=1 reuse=1', 'case=torches route=rr pt=1', 'case=torches route=rr bed=1 fault=bed', 'case=torches route=rr picks=rtxdi fault=words',
-    'case=torches route=rr picks=rtxdi reuse=1 fault=alone', 'case=torches route=rr sun=1 reuse=1 fault=sun_picks',
+    'case=torches route=rr picks=rtxdi reuse=1 fault=alone', 'case=torches route=rr sun=1 reuse=1 fault=sun_picks', 'case=torches route=rr picks=rtxdi reuse=1 batches=2 fault=same_batch',
     'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion',
     'case=soft route=nrd bed=1 fault=turn', 'case=soft route=builtin bed=1 fault=turn', 'case=soft route=nrd idle=1 fault=idle', 'case=soft route=nrd start=apart fault=lost')
 }
@@ -67,6 +67,7 @@ try {
       $sentence = switch ($Matches[1]) {
         'alone' { 'the ground''s picks beside the late surface take noise from its light' }
         'sun_picks' { 'with the sun in the ground''s memory the late surface''s light is no noisier than by its first picks alone' }
+        'same_batch' { 'with more batches the light with the ground''s memory comes to the light without' }
         default { 'the light on the late surface is a G-buffer surface''s' }
       }
       if (-not (@($lines) -match "^FAIL: $sentence")) { $failed += "$row (by another check)" }

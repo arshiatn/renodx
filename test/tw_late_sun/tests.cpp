@@ -86,12 +86,17 @@
 //              PT, whose torches RTXDI picks too. In these four the G-buffer surface's light is that of RTXDI's first and last pass alone, as the late
 //              one's (RENODX_TW_DI_TEST); reuse=1: of all four, and the late one's with two finished picks of the G-buffer beside it. That is the
 //              same light with less noise: in a frame at most 9/10 of what the row picks=rtxdi alone, run before it in the same folder, left in
-//              torches_noise.txt. With bed=1 the ground beside it is another place, so nothing is taken from it: the same light. fault=alone:
+//              torches_noise.txt. With bed=1 the ground beside it is another place, so nothing is taken from it: the same light. There, with
+//              water=1 and with sun=1 the truth is the G-buffer surface's light of that row before (torches_truth.bin), in frames of the same
+//              numbers: with the memory one pick stays for many frames and goes to the pixels around, and the bar counts every pixel as a
+//              draw of its own. batches=16 proves that: the G-buffer surface's light with the memory, in batches that each begin with a jump of
+//              the frame's number (no last frame), beside the light without. One batch is over the bar; the mean of 16 is at most half as far
+//              off as one (picks alone: a quarter; a light that is another one: as far). fault=same_batch: the same numbers in each. It must fail. fault=alone:
 //              reuse=1 without any neighbours: as noisy as alone, so it must fail by the noise. A helper that asks a neighbour on the ground
 //              what only a late surface can answer (is the light behind your triangle) must fail reuse=1 by the noise too: noisier than with no
 //              neighbour at all, the mean the same. sun=1 reuse=1: a sun about a hundred times a torch's light in the ground's memory, whose picks
 //              the late surface leaves alone: at most 1.1 times the noise that the row sun=1, run before it, left in torches_noise_sun.txt, and
-//              the light of a G-buffer surface whose memory has no sun (that one's frames come first). fault=sun_picks: it takes them; it must
+//              the light of a G-buffer surface without the sun. fault=sun_picks: it takes them; it must
 //              fail by the noise. reuse=1 water=1: the ground is a bed half a metre under the late surface, a sheet between the two hides every
 //              torch from half of it, and behind the DI request the places are written again with the water's, at the late surface's height, as the
 //              reflections of water do: the same light. A helper that takes the bed's picks for the water's must fail by the light: too dark.
@@ -255,8 +260,10 @@ int main(int argc, char** argv) {
   const std::string_view guides = ValueOf(argc, argv, "guides=");
   const bool coloured = HasWord(argc, argv, "colour=1");
   const Vector eye = {(far_away ? 1500.0 : 0.0), EYE_Y, (far_away ? -1200.0 : 0.0)};  // the first frame's
-  // The helper's lock step: NRD's frame time 16.66 ms, else the clock of this test's frames sets SIGMA's history.
-  if (truth_first || turns || bounces || !steps.empty()) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
+  // The helper's lock step: NRD's frame time 16.66 ms, else the clock of this test's frames sets SIGMA's history. Not with pt=1: in it the request
+  // behind the first one that asks for ReSTIR PT waits for all its programs (rt_d3d12.hpp TakePipelines), longer than the bridge waits for an
+  // answer (20 s) on a busy processor. Without it the frames go on by RTXDI until they are made, as in the game.
+  if ((truth_first || turns || bounces || !steps.empty()) && !unified) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
 
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, game.device.GetAddressOf(),
@@ -837,7 +844,6 @@ int main(int argc, char** argv) {
                                .environment_size = (reflects ? RT_ENVIRONMENT_SIZE : 0u), .environment_count = (reflects ? 1u : 0u)});
     };
     uint32_t amd_word = (by_amd ? RT_SCENE_RAY_REGENERATION : 0u);
-    bool sun_now = in_memory;  // of these frames
     const auto traced = [&] {
       Check(prepare(), "the set");
       ++frame;
@@ -847,13 +853,13 @@ int main(int argc, char** argv) {
       return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (lit ? RT_LOCAL_LIGHTS : 0u) | route, .ambient_range = 60.f, .frame = frame, .width = width, .height = height,
                                              .captures = captures, .lights = torch_places, .light_colours = torch_colours, .light_kinds = torch_kinds,
                                              .view_projection = view.view_projection, .eye = eye_now(), .light_size = (lit ? 0.1f : 0.f), .scene_flags = amd_word,
-                                             .di_flags = (lit ? (RT_DI_LIGHTS | (sun_now ? RT_DI_SUN : 0u) | (unified ? (RT_DI_UNIFIED | RT_DI_UNIFIED_RR) : 0u)) : 0u),
+                                             .di_flags = (lit ? (RT_DI_LIGHTS | (in_memory ? RT_DI_SUN : 0u) | (unified ? (RT_DI_UNIFIED | RT_DI_UNIFIED_RR) : 0u)) : 0u),
                                              .all_lights = (tiles ? std::span<const RtLight>() : std::span<const RtLight>(torch_list)), .middle_grey = middle_grey});
     };
     // The frame's DI request, as the add-on's at its first light draw (torch_di.hpp).
     const auto torches = [&] {
       clear(bridge.rt_di_light[0].texture.Get(), 4);
-      return TraceDi(game.context.Get(), {.frame = frame, .width = width, .height = height, .di_flags = RT_DI_LIGHTS | (sun_now ? RT_DI_SUN : 0u)});
+      return TraceDi(game.context.Get(), {.frame = frame, .width = width, .height = height, .di_flags = RT_DI_LIGHTS | (in_memory ? RT_DI_SUN : 0u)});
     };
     const auto late_bounce = [&](uint32_t of_frame, bool asked) {
       clear(bridge.rt_late_tint.texture.Get(), 4);
@@ -971,6 +977,7 @@ int main(int argc, char** argv) {
       size_t apart = 0;
       double furthest = 0.0;  // of the light
       double mean = 0.0;
+      double squares = 0.0;  // of the parts' differences in each colour, of the light: their mean
     };
     const auto compare = [&](const std::vector<Light>& truth_light, const std::vector<Light>& shown) {
       Compared result;
@@ -1002,6 +1009,7 @@ int main(int argc, char** argv) {
             const double error = std::sqrt(std::max(0.0, (square / pixels) - (off * off)) / pixels);
             within = within && std::abs(off) <= (3.0 * error) + (0.01 * right / pixels);
             result.furthest = std::max(result.furthest, std::abs(difference / right));
+            result.squares += (difference / right) * (difference / right);
             whole[0] += right;
             whole[1] += difference;
           }
@@ -1009,7 +1017,18 @@ int main(int argc, char** argv) {
         }
       }
       result.mean = whole[1] / whole[0];
+      result.squares /= 3.0 * static_cast<double>(std::max<size_t>(result.parts, 1));
       return result;
+    };
+    // The G-buffer surface's light without a memory and neighbours, the counted frames' sum: the row picks=rtxdi leaves it.
+    constexpr const char* TRUTH_FILE = "torches_truth.bin";
+    const auto read_truth = [&](Lights* truth) {
+      std::ifstream file(TRUTH_FILE, std::ios::binary);
+      Check(static_cast<bool>(file.read(reinterpret_cast<char*>(truth->sum.data()), static_cast<std::streamsize>(truth->sum.size() * sizeof(Light)))),
+            "the light without the ground's memory, by the row picks=rtxdi before this one");
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        for (size_t channel = 0; channel < 3; ++channel) truth->last[pixel][channel] = truth->sum[pixel][channel] / COUNTED_FRAMES;
+      }
     };
 
     Check(Reached(traced) && Reached([&] { return traced() && (lit ? torches() : bounce(0u)); }), "every kind of request answered once");
@@ -1042,6 +1061,34 @@ int main(int argc, char** argv) {
       Check(!untouched(), "an answer once there is room");
     }
     Lights right;
+    if (const uint32_t batches = (lit ? static_cast<uint32_t>(std::atoi(std::string(ValueOf(argc, argv, "batches=")).c_str())) : 0u); batches != 0) {
+      read_truth(&right);
+      std::vector<Light> all(PIXELS);
+      size_t over = 0;
+      double squares = 0.0;
+      for (uint32_t batch = 0; batch < batches; ++batch) {
+        Lights ground;
+        run(HasWord(argc, argv, "fault=same_batch") ? 1000 : 1000 * (batch + 1), PLATE_Y, 0u, &ground, nullptr);
+        const Compared one = compare(right.sum, ground.sum);
+        std::printf("  batch %u: %zu of %zu parts over the bar, at most %.3f %% apart, %.3f %% as a root mean square\n", batch, one.apart, one.parts, 100.0 * one.furthest,
+                    100.0 * std::sqrt(one.squares));
+        over += one.apart;
+        squares += one.squares / batches;
+        for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+          for (size_t channel = 0; channel < 3; ++channel) all[pixel][channel] += ground.sum[pixel][channel] / static_cast<float>(batches);
+        }
+      }
+      const Compared whole = compare(right.sum, all);
+      const double left = std::sqrt(whole.squares / squares);
+      std::printf("  all %u: %zu parts over the bar, at most %.3f %% apart, %.4f %% brighter on the mean, %.3f %% as a root mean square: %.3f of one batch's\n", batches, whole.apart,
+                  100.0 * whole.furthest, 100.0 * whole.mean, 100.0 * std::sqrt(whole.squares), left);
+      Check(over != 0, "one batch with the ground's memory is over the bar for picks that do not repeat");
+      Check(left <= 0.5, "with more batches the light with the ground's memory comes to the light without");
+      Shutdown();
+      CheckClosed();
+      std::printf("PASS\n");
+      return 0;
+    }
     Lights shown;
     size_t wrong = 0;
     const bool filtered = HasWord(argc, argv, "grey=1");
@@ -1054,9 +1101,12 @@ int main(int argc, char** argv) {
         // About 0.7 of a pixel's light, for one looked-at torch's (rt_neeat_host.hpp FireflyThresholdsOf at full size).
         middle_grey = static_cast<float>(0.0003 * light / static_cast<double>(std::ranges::count(counted, uint8_t{1})));
       }
-      sun_now = in_memory && !reused;
-      run(1000, PLATE_Y, 0u, &right, nullptr);
-      sun_now = in_memory;
+      if (lit && reused) {
+        Check(!leaning && !behind, "the kept light is this scene's");
+        read_truth(&right);
+      } else {
+        run(1000, PLATE_Y, 0u, &right, nullptr);
+      }
       if (filtered) {
         const Compared cut = compare(unfiltered.sum, right.sum);
         std::printf("  the firefly filter: %.2f %% of the light on the mean\n", 100.0 * cut.mean);
@@ -1203,6 +1253,12 @@ int main(int argc, char** argv) {
     Check(!cleaned || close * 100 >= pixels * 99, "the late surface's cleaned light is the G-buffer surface's own at its place");
     if (noise != 0.0 && !reused) {
       Check(static_cast<bool>(std::ofstream(noise_file) << noise), "the noise kept");
+      if (!in_memory && !filtered) {
+        std::ofstream file(TRUTH_FILE, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(right.sum.data()), static_cast<std::streamsize>(right.sum.size() * sizeof(Light)));
+        file.close();
+        Check(!file.fail(), "the light without the ground's memory kept");
+      }
     }
     std::printf("PASS\n");
     return 0;
