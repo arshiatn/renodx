@@ -234,7 +234,7 @@ class Gpu {
   }
 
   // A compute shader as build.ps1 compiles the module's (-O3, 16-bit types, RTXDI's headers), its root signature one table of
-  // what its reflection names.
+  // what its reflection names. `changes`: planted faults, in the shader's own file or in one it includes.
   bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel, const std::vector<TextChange>& changes = {}) {
     const bool micromaps = std::ranges::find(defines, MICROMAPS_DEFINE) != defines.end();
     const std::wstring wide_path(path.begin(), path.end());
@@ -250,14 +250,14 @@ class Gpu {
       arguments.push_back(L"-D");
       arguments.push_back(define.c_str());
     }
-    ComPtr<IDxcBlobEncoding> source;
-    if (FAILED(utils_->LoadFile(wide_path.c_str(), nullptr, &source))) {
-      std::printf("no file %s\n", path.c_str());
+    const ComPtr<ChangedIncludes> includes = Microsoft::WRL::Make<ChangedIncludes>(utils_.Get(), includes_.Get(), changes);
+    ComPtr<IDxcBlob> source;
+    if (FAILED(includes->LoadSource(wide_path.c_str(), &source))) {
+      std::printf("no file, or a fault without its line: %s\n", path.c_str());
       return false;
     }
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
-    const ComPtr<ChangedIncludes> includes = Microsoft::WRL::Make<ChangedIncludes>(utils_.Get(), includes_.Get(), changes);
     compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
     HRESULT status = E_FAIL;
     result->GetStatus(&status);
