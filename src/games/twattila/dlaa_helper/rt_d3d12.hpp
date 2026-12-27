@@ -16794,7 +16794,7 @@ class RtScene12 {
   // (RENODX_TW_CONTROL_DEFINES): RENODX_TW_CONTROL_SKY_MAP=1 the bake behind the paths, 2 its predicate turned round, 3 the map's view
   // not in its place (t21 null: a view of another kind there is undefined on the card), 4 the blocks not copied into the map, 5 the
   // light cache kept at a new form, 6 the game's sky cube taken behind the bake, 7 the reflections' request without the bounce's fog, 8 the fog
-  // without its cube (the view's faces then the sky's own).
+  // without its cube (the view's faces then the sky's own), 9 the sun texture not put back behind the bake.
 #if defined(CONTROL_SKY_MAP)
   static uint32_t SkyFault() {
     static const uint32_t fault = [] {
@@ -18736,7 +18736,9 @@ class RtScene12 {
     // Skipped by the GPU where the map stands. No barrier is: each state below is right either way.
     list->SetPredication(env_fit_.Get(), 0, (SkyFault() == 2) ? D3D12_PREDICATION_OP_NOT_EQUAL_ZERO : D3D12_PREDICATION_OP_EQUAL_ZERO);
     dispatch((form == 2u) ? SkyBake::PICTURE : SkyBake::BASE, 0, groups(ENV_CUBE_SIZE / 2), groups(ENV_CUBE_SIZE / 2), 6);
-    list->ResourceBarrier(1, &sun_back);  // PICTURE read the fog's numbers from it
+    if (SkyFault() != 9) {
+      list->ResourceBarrier(1, &sun_back);  // PICTURE read the fog's numbers from it
+    }
     for (uint32_t mip = 1; mip + 1 < ENV_CUBE_MIPS; ++mip) {
       const UINT side = groups(ENV_CUBE_SIZE >> (mip + 1));
       dispatch(SkyBake::MIP, mip * SkyBake::TABLE, side, side, 6);

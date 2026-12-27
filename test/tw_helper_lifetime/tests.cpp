@@ -659,7 +659,7 @@ std::string ReadHelperLog() {
 // builds of 12-20 faulted at rt_di_flags), those before MASKS_VERSION get no reflections, the later ones the cube's; then
 // this addon's block with the game's environment: the cube's size, count and refusal (Start::cube); then without it:
 // RT_REFLECTION_WHOLE refused on its R8_UNORM specular occlusion, said once (Start::r8_whole, R-2322 Y19). `sky_map` instead: the
-// sky's map in the paths alone (Start::sky_map, R-2383).
+// sky's map in the paths alone, on D3D12's debug layer, which must stay silent: the bake's barriers (Start::sky_map, R-2383).
 // `narrow` (R-2783) instead: one start on D3D12's debug layer with the set's colour, and the picture before what is see-through, in
 // R11G11B10F (Start::narrow): not one message of the layer about what the helper does with them (layer_lines: its one notice apart).
 int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts, bool narrow = false, bool sky_map = false) {
@@ -749,7 +749,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                             (start.warm_delay_ms != 0) ? std::to_wstring(start.warm_delay_ms).c_str() : nullptr);
     SetEnvironmentVariableW(L"RENODX_TW_TEST_BRIDGE_VERSION",
                             (start.bridge_version != 0) ? std::to_wstring(start.bridge_version).c_str() : nullptr);
-    SetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", start.narrow ? L"1" : nullptr);
+    SetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", (start.narrow || start.sky_map) ? L"1" : nullptr);
     bridge_api::first_answer_ms = start.first_answer_ms;
     // A harness's wait shorter than the late warm-ahead: the first request unanswered, the helper off.
     const bool off = start.first_answer_ms != 0 && start.warm_delay_ms > start.first_answer_ms;
@@ -1141,12 +1141,12 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
     // Before the failures below: a refused view can take the device along, and the control must fail here.
-    if (start.narrow) {
+    if (start.narrow || start.sky_map) {
       const std::vector<std::string> messages = layer_lines(log);
       for (size_t index = 0; index < std::min<size_t>(messages.size(), 5); ++index) std::printf("  %s: %s\n", start.name, messages[index].c_str());
       std::printf("  %s: %zu messages of the debug layer\n", start.name, messages.size());
       Check(!has("no D3D12 debug layer"), "the debug layer there (D3D12\\d3d12SDKLayers.dll beside the helper)");
-      Check(messages.empty(), "the debug layer silent on an R11G11B10F colour");
+      Check(messages.empty(), start.narrow ? "the debug layer silent on an R11G11B10F colour" : "the debug layer silent on the sky's map and its fog");
     }
     for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "Ray Reconstruction needs", "could not be", "removed", "Fault ",
                                 "Stopped", "failed"}) {
