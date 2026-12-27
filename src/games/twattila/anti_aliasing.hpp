@@ -276,6 +276,7 @@ struct Settings {
   uint32_t frame_preset = 0;  // frame generation's NVIDIA preset A-C as 1-3 (0: the driver's)
   bool hud_recomposition = true;
   bool hud_layer = false;         // frame generation gets the HUD's own opacity (frame_generation.hpp HudLayer)
+  bool hud_layer_shown = false;   // as it holds in the shown picture (frame_generation.hpp Settings)
   uint32_t frame_debug_view = 0;  // frame generation's: 1 the HUD-less image, 2 the UI layer tinted (0: off)
   bool sdr_output = false;        // the swap chain shows SDR: frame generation's window too
   // DLSS: the textures' levels below 100% (texture_lod_bias.hpp): 0 the game's, 1 as sharp as at the display size, 2
@@ -3723,6 +3724,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
       .preset = settings.frame_preset,
       .hud_recomposition = settings.hud_recomposition,
       .hud_layer = settings.hud_layer,
+      .hud_layer_shown = settings.hud_layer_shown,
       .debug_view = settings.frame_debug_view,
       .sdr_output = settings.sdr_output,
   });

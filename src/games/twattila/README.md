@@ -25,7 +25,10 @@
 - Fixed: in Rendering Mode **SDR**, **SMAA T2x** finds edges in the dark, and **DLSS** at **DLSS Input** After, Square Root keeps the
   very darkest tones, as in HDR. (Not run in game.)
 - New (64-bit): **Smooth Battle Behind HUD (Experimental)** (Anti-Aliasing, More Options, with DLSS Frame Generation and HUD
-  Recomposition): behind see-through panels the battle moves in the generated frames too. Off by default. (Not run in game.)
+  Recomposition): text and icons on see-through panels stay sharper in the generated frames, and the battle around them is cleaner. Off by
+  default. Its second row, **See-Through Panels**, picks how see-through a panel counts. **NVIDIA** (default) takes the game's own value,
+  as NVIDIA's Unreal plugin does; in HDR it makes dark panels without text worse. **HDR-Matched** works the value out for the HDR picture
+  (Smith and Blinn, 1996): cleaner, but plain strong blue or red panels can get a little worse in slow scenes. (Not run in game.)
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
 - Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never

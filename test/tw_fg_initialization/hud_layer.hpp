@@ -14,9 +14,20 @@
 //     state while the layer is open: a draw behind it counts as one that does not blend, and D3D11's default is what comes back.
 // T1g the row off: no event registered, the game's state never exchanged.
 // T1h the picture's view gone between the HUD and the present: no opacity sent.
+// T1j See-Through Panels at HDR-Matched (fg_hud_alpha_shown.cs_5_0.hlsl), with the add-on's own swap chain shaders and constants, on every
+//     kind of chain: against the same rule worked out here in double from the finished picture and the ten-bit HUD-less image [Smith and
+//     Blinn, Blue Screen Matting, SIGGRAPH 1996, Theorem 4], all but 1 in 10,000 of the pixels within 1 / 255 and none over 3 / 255 (32-bit
+//     numbers alone are up to .0013 off, calculated); 0 and 1 stay what they are; scRGB's differs from HDR10's by more than 1 / 255 in at
+//     most 1 % of the pixels (one ten-bit step of the HUD-less image, calculated .25 %). Controls: the draws' own number fails it on HDR10
+//     and with gamma 2.0; back at NVIDIA the next frame has T1b's again. Its faults are changed shaders: -Root alone, the same program.
 // The faults of a changed tree (run.ps1 -Root) must each turn the bar they belong to: the chain's faults.py names them.
 // Included by tests.cpp behind its CHECK, log and event lists.
 #pragma once
+
+#include <DirectXPackedVector.h>
+
+#include "src/games/twattila/shared.h"
+#include "../tw_file_includes.hpp"
 
 namespace hud_layer {
 
@@ -62,6 +73,7 @@ constexpr HudDraw AFTER_CLEAR = {Cell(3.f, 2.f), {0.2f, 0.3f, 0.4f, 0.3f}, NONE}
 
 struct FrameOptions {
   bool layer = true;
+  bool shown = false;           // See-Through Panels at HDR-Matched
   bool cloned = false;          // the events name the 8-bit picture
   uint16_t first_alpha = 0;     // the output pass's, a half
   bool detour = false;          // draws into another target in between
@@ -76,11 +88,83 @@ struct FrameResult {
   std::vector<uint8_t> picture;  // RGBA16F
   std::vector<uint8_t> other;
   std::vector<uint8_t> opacity;  // R8
+  std::vector<uint8_t> hudless;  // R10G10B10A2, with FrameOptions::shown
   bool sent = false;
   bool open_before_end = false;
   bool whole = false;
   bool own_state = false;        // the game's state bound behind the closing call, and the present
   uint32_t exchanged = 0;
+};
+
+// A swap chain and what the add-on's constants say of it.
+struct Chain {
+  const char* name;
+  float encoding;  // shared.h swap_chain_encoding
+  float gamma_correction;
+  bool scrgb;
+};
+constexpr std::array CHAINS = {
+    Chain{"HDR10, gamma 2.2", 0.f, 1.f, false}, Chain{"scRGB, gamma 2.2", 1.f, 1.f, true}, Chain{"HDR10, gamma 2.0", 0.f, 0.f, false},
+    Chain{"SDR, gamma 2.2", 2.f, 1.f, false},   Chain{"SDR, gamma 2.0", 2.f, 0.f, false},  Chain{"SDR on an scRGB chain, gamma 2.0", 2.f, 0.f, true},
+};
+constexpr double UI_NITS = 203.;
+constexpr double PEAK_NITS = 600.;  // under the brightest of the picture, so that some of it is cut there
+
+// T1j's rule in double, written from the formulas and not from the shaders.
+struct Matched {
+  using Colour = std::array<double, 3>;
+  bool sdr;
+  double gamma;
+
+  static Colour Each(const Colour& colour, double (*change)(double, double), double by) {
+    return {change(colour[0], by), change(colour[1], by), change(colour[2], by)};
+  }
+  static Colour Mixed(const std::array<Colour, 3>& rows, const Colour& colour) {
+    Colour mixed = {};
+    for (size_t row = 0; row < 3; ++row) mixed[row] = (rows[row][0] * colour[0]) + (rows[row][1] * colour[1]) + (rows[row][2] * colour[2]);
+    return mixed;
+  }
+  static double Power(double value, double power) { return std::copysign(std::pow(std::abs(value), power), value); }
+  // SMPTE ST 2084, light in units of UI_NITS.
+  static double Signal(double light, double) {
+    const double root = std::pow(std::max(light, 0.) * UI_NITS / 10000., 2610. / 16384.);
+    return std::pow(((3424. / 4096.) + (2413. / 128. * root)) / (1. + (2392. / 128. * root)), 2523. / 32.);
+  }
+  static double Light(double signal, double) {
+    const double root = std::pow(signal, 32. / 2523.);
+    return std::pow(std::max(root - (3424. / 4096.), 0.) / ((2413. / 128.) - (2392. / 128. * root)), 16384. / 2610.) * 10000. / UI_NITS;
+  }
+  [[nodiscard]] Colour Shown(const Colour& frame) const {
+    const auto clamped = [](double value, double) { return std::clamp(value, 0., 1.); };
+    if (sdr && gamma == 2.2) return Each(frame, clamped, 0.);
+    const Colour light = Each(frame, Power, gamma);
+    if (sdr) return Each(Each(light, clamped, 0.), Power, 1. / 2.2);
+    Colour wide = Mixed({{{.627403895934699, .329283038377884, .043313065687417}, {.069097289358232, .919540395075459, .011362315566309}, {.016391438875150, .088013307877226, .895595253247624}}}, light);
+    for (double& channel : wide) channel = std::max(channel, 0.);
+    if (const double most = std::ranges::max(wide); most > PEAK_NITS / UI_NITS) {
+      for (double& channel : wide) channel *= PEAK_NITS / UI_NITS / most;
+    }
+    return Each(wide, Signal, 0.);
+  }
+  [[nodiscard]] double Opacity(const Colour& frame, double alpha, const Colour& hudless) const {
+    if (alpha <= 0. || alpha >= 1. || std::ranges::max(hudless) <= 1. / 1023.) return std::clamp(alpha, 0., 1.);
+    const Colour light = (sdr ? Each(hudless, Power, 2.2)
+                              : Mixed({{{1.660491002108435, -.587641138788550, -.072849863319885}, {-.124550474521591, 1.132899897125960, -.008349422604369}, {-.018150763354905, -.100578898008007, 1.118729661362913}}},
+                                      Each(hudless, Light, 0.)));
+    const Colour scene = Each(light, Power, 1. / gamma);
+    const Colour darker = Each({light[0] * .9, light[1] * .9, light[2] * .9}, Power, 1. / gamma);
+    Colour under_darker = {};
+    for (size_t channel = 0; channel < 3; ++channel) under_darker[channel] = frame[channel] + ((1. - alpha) * (darker[channel] - scene[channel]));
+    const std::array<Colour, 4> shown = {Shown(scene), Shown(darker), Shown(frame), Shown(under_darker)};
+    double over = 0.;
+    double under = 0.;
+    for (size_t channel = 0; channel < 3; ++channel) {
+      const double step = shown[0][channel] - shown[1][channel];
+      over += (shown[2][channel] - shown[3][channel]) * step;
+      under += step * step;
+    }
+    return under == 0. ? alpha : std::clamp(1. - (over / under), 1. / 255., 1.);
+  }
 };
 
 // How many bars failed. `stuck`: the last fence's numbers left with the new one (the control of EndWhenStuck).
@@ -100,9 +184,17 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
     return code;
   };
   const auto code_of = [](ID3DBlob* code) { return std::span(static_cast<const uint8_t*>(code->GetBufferPointer()), code->GetBufferSize()); };
-  std::ifstream file(root + "/src/games/twattila/fg_hud_alpha.cs_5_0.hlsl", std::ios::binary);
-  CHECK(file.good());
-  const auto opacity_code = compiled(std::string{std::istreambuf_iterator<char>(file), {}}, "cs_5_0");
+  const auto product = [&root](const char* name, const char* profile) {
+    const auto code = tw_test::CompileFile(std::filesystem::path(root) / "src/games/twattila" / name, "main", profile);
+    CHECK(code);
+    return code;
+  };
+  const auto opacity_code = product("fg_hud_alpha.cs_5_0.hlsl", "cs_5_0");
+  const auto shown_opacity_code = product("fg_hud_alpha_shown.cs_5_0.hlsl", "cs_5_0");
+  const auto chain_vertex_code = product("swap_chain_proxy_vertex_shader.vs_5_x.hlsl", "vs_5_0");
+  const auto chain_pixel_code = product("swap_chain_proxy_pixel_shader.ps_5_x.hlsl", "ps_5_0");
+  const auto to_hdr10_code = product("fg_hdr10.ps_5_0.hlsl", "ps_5_0");
+  const auto to_sdr_code = product("fg_sdr.ps_5_0.hlsl", "ps_5_0");
   const auto quad_code = compiled("cbuffer b : register(b0) { float4 colour; } float4 main() : SV_Target { return colour; }", "ps_5_0");
   ComPtr<ID3D11VertexShader> quad_vertex;
   ComPtr<ID3D11PixelShader> quad_pixel;
@@ -240,7 +332,7 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
   });
   const auto install = [&] {
     api::Install(vertex_code, pixel_code, injection.data(), sizeof(injection), pixel_code);
-    api::InstallHudLayer(code_of(opacity_code.Get()));
+    api::InstallHudLayer(code_of(opacity_code.Get()), code_of(shown_opacity_code.Get()));
     fg::state.scrgb = false;
   };
 
@@ -280,6 +372,7 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
     const auto other = texture(DXGI_FORMAT_R16G16B16A16_FLOAT, DRAWN);
     const auto game_picture = texture(DXGI_FORMAT_R8G8B8A8_UNORM, DRAWN);
     const auto back_buffer = texture(DXGI_FORMAT_R10G10B10A2_UNORM, DRAWN);
+    const auto float_back_buffer = texture(DXGI_FORMAT_R16G16B16A16_FLOAT, DRAWN);
     ComPtr<ID3D11RenderTargetView> picture_view;
     ComPtr<ID3D11RenderTargetView> other_view;
     ComPtr<ID3D11RenderTargetView> game_view;
@@ -295,6 +388,7 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
     bridge.width = bridge.input_width = width;
     bridge.height = bridge.input_height = height;
     bridge.fg_frame = texture(DXGI_FORMAT_R10G10B10A2_UNORM, DRAWN);
+    CHECK(SUCCEEDED(device->CreateRenderTargetView(bridge.fg_frame.Get(), nullptr, bridge.fg_frame_rtv.ReleaseAndGetAddressOf())));
     bridge.fg_hudless = texture(DXGI_FORMAT_R10G10B10A2_UNORM, DRAWN);
     CHECK(SUCCEEDED(device->CreateRenderTargetView(bridge.fg_hudless.Get(), nullptr, bridge.fg_hudless_rtv.ReleaseAndGetAddressOf())));
     bridge.fg_hud_alpha.texture = texture(DXGI_FORMAT_R8_UNORM, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE);
@@ -327,7 +421,7 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
         context->UpdateSubresource(quad_constants.Get(), 0, nullptr, draw.colour.data(), 0, 0);
         context->Draw(3, 0);
       };
-      api::Update({.multiplier = 2, .hud_layer = options.layer});
+      api::Update({.multiplier = 2, .hud_layer = options.layer, .hud_layer_shown = options.shown});
       bind_target(picture_view.Get(), named);
       bind_blend(NONE);
       api::KeepFrame(context, nullptr, {.width = width, .height = height});
@@ -395,6 +489,9 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
       result.picture = read(picture.Get(), 8);
       result.other = read(other.Get(), 8);
       result.opacity = read(bridge.fg_hud_alpha.texture.Get(), 1);
+      if (options.shown) {
+        result.hudless = read(bridge.fg_hudless.Get(), 4);
+      }
       return result;
     };
     const auto colours_unlike = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
@@ -473,6 +570,61 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
     fg::state.hud.refused = false;
     const FrameResult again = frame({});
     bar("T1b once more: " + std::to_string(opacity_unlike(again)) + " pixels wrong" + size, again.sent && opacity_unlike(again) == 0);
+
+    // T1j.
+    std::vector<uint8_t> hdr10_opacity;
+    for (const Chain& chain_kind : CHAINS) {
+      ShaderInjectData chain_constants = {.peak_white_nits = PEAK_NITS, .diffuse_white_nits = UI_NITS, .graphics_white_nits = UI_NITS,
+                                          .gamma_correction = chain_kind.gamma_correction, .swap_chain_encoding = chain_kind.encoding, .hdr = 1.f};
+      const bool sdr = chain_kind.encoding == 2.f;
+      chain_constants.sdr_linear_output = ((sdr && chain_kind.scrgb) ? 1.f : 0.f);
+      api::Uninstall();
+      api::Install(code_of(chain_vertex_code.Get()), code_of(chain_pixel_code.Get()), &chain_constants, sizeof(chain_constants), code_of(to_hdr10_code.Get()),
+                   fg::INJECTION_SLOT, code_of(to_sdr_code.Get()), &chain_constants.sdr_linear_output);
+      api::InstallHudLayer(code_of(opacity_code.Get()), code_of(shown_opacity_code.Get()));
+      fg::state.scrgb = chain_kind.scrgb;
+      runtime.back_buffer = (chain_kind.scrgb ? float_back_buffer : back_buffer).Get();
+      const FrameResult matched = frame({.shown = true});
+      const Matched rule = {.sdr = sdr, .gamma = (chain_kind.gamma_correction != 0.f ? 2.2 : 2.)};
+      size_t judged = 0;
+      size_t own_wrong = 0;
+      size_t wrong = 0;
+      double worst = 0.;
+      for (size_t pixel = 0; pixel < matched.opacity.size(); ++pixel) {
+        std::array<uint16_t, 4> halves = {};
+        uint32_t ten_bits = 0;
+        std::memcpy(halves.data(), matched.picture.data() + (pixel * 8), 8);
+        std::memcpy(&ten_bits, matched.hudless.data() + (pixel * 4), 4);
+        const auto value = [&halves](size_t channel) { return static_cast<double>(DirectX::PackedVector::XMConvertHalfToFloat(halves[channel])); };
+        const auto shown = [ten_bits](int shift) { return static_cast<double>((ten_bits >> shift) & 1023u) / 1023.; };
+        const double own = std::clamp(value(3), 0., 1.);
+        const double wanted = rule.Opacity({value(0), value(1), value(2)}, value(3), {shown(0), shown(10), shown(20)});
+        const double off = std::abs((matched.opacity[pixel] / 255.) - wanted);
+        judged += ((own > 0. && own < 1.) ? 1 : 0);
+        own_wrong += (std::abs(own - wanted) > 2. / 255. ? 1 : 0);
+        wrong += (off > 1. / 255. ? 1 : 0);
+        worst = std::max(worst, off);
+      }
+      const std::string where = std::string(chain_kind.name) + size;
+      bar("T1j matched, " + where + ": " + std::to_string(wrong) + " of " + std::to_string(judged) + " pixels over 1 / 255 off, at most " + std::to_string(worst * 255.) + " / 255",
+          matched.sent && judged > matched.opacity.size() / 20 && wrong * 10000 <= judged && worst <= 3. / 255.);
+      if (!sdr || chain_kind.gamma_correction == 0.f) {
+        bar("CONTROL T1j the draws' own number, " + where + ": " + std::to_string(own_wrong) + " pixels wrong", own_wrong > judged / 2);
+      }
+      if (hdr10_opacity.empty()) {
+        hdr10_opacity = matched.opacity;
+      } else if (!sdr && chain_kind.scrgb) {
+        size_t unlike = 0;
+        for (size_t pixel = 0; pixel < hdr10_opacity.size(); ++pixel) unlike += (std::abs(hdr10_opacity[pixel] - matched.opacity[pixel]) > 1 ? 1 : 0);
+        bar("T1j scRGB against HDR10" + size + ": " + std::to_string(unlike) + " pixels more than 1 / 255 apart", unlike * 100 <= judged);
+      }
+      const FrameResult nvidia = frame({});
+      bar("T1j back at NVIDIA, " + where + ": " + std::to_string(opacity_unlike(nvidia)) + " pixels wrong", nvidia.sent && opacity_unlike(nvidia) == 0);
+    }
+    api::Uninstall();
+    install();
+    runtime.back_buffer = back_buffer.Get();
+    bar("T1j its log lines, one a choice", lines_with("matched to the shown picture") == 1 && lines_with("as its draws left it") == 1);
     store::shared.data->resource_infos.erase(reinterpret_cast<uint64_t>(game_picture.Get()));
 
     if (height == 2160u) {
@@ -514,6 +666,7 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
   bridge.fence.Reset();
   bridge.device.Reset();
   bridge.fg_frame.Reset();
+  bridge.fg_frame_rtv.Reset();
   bridge.fg_hudless.Reset();
   bridge.fg_hudless_rtv.Reset();
   bridge.fg_hud_alpha = {};

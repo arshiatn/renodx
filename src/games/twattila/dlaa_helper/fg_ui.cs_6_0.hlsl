@@ -5,8 +5,8 @@
 // UI's own draws goes first [NV: ProgrammingGuideDLSS_G.md 5.1 :269, the alpha of the UI, 0.0 to 1.0], and the difference stands
 // where they had none: light that is added, ReShade's text. The difference's alpha is never under 1 - frame / HUD-less, so the
 // UI's colour in Streamline's blend formula (Final = UI + (1 - alpha) x HUD-less) is never negative; the draws' own goes under it
-// by 2.2 ten-bit steps at most (calculated, a ten-bit picture and an eight-bit opacity). With `debug`, the frame with that layer
-// tinted magenta too (the debug view the helper presents).
+// behind dark panels, far below 0 with fg_hud_alpha_shown's: DLSS-G keeps such a colour (measured, tw_fg_hud). With `debug`, the
+// frame with that layer tinted magenta too (the debug view the helper presents).
 Texture2D<float4> frame : register(t0);
 Texture2D<float4> hudless : register(t1);
 Texture2D<float> hud_alpha : register(t2);  // dlaa_bridge.h fg_hud_alpha

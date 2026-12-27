@@ -56,6 +56,7 @@ struct Settings {
   uint32_t preset = 0;       // NVIDIA's A-C as 1-3 (0: the driver's)
   bool hud_recomposition = true;
   bool hud_layer = false;   // the HUD's own opacity goes to frame generation (InstallHudLayer's games)
+  bool hud_layer_shown = false;  // as it holds in the shown picture; false: as its draws left it, NVIDIA's plugin's way (HudLayer)
   uint32_t debug_view = 0;  // what the helper presents: 1 the HUD-less image, 2 the UI layer tinted (0: the frame)
   bool sdr_output = false;  // the frames are SDR (gamma 2.2), whatever the swap chain's format
 };
@@ -149,6 +150,7 @@ struct DeviceObjects {
   };
   std::vector<BlendTwin> blend_twins;
   ComPtr<ID3D11ComputeShader> hud_alpha_shader;
+  ComPtr<ID3D11ComputeShader> hud_alpha_shown_shader;
 
   [[nodiscard]] bool Ready() const {
     return device && context_state && vertex_shader && pixel_shader
@@ -192,6 +194,7 @@ struct State {
   // another target or the present closes it, with the game's own state bound again.
   struct HudLayer {
     std::span<const uint8_t> code;  // fg_hud_alpha.cs_5_0.hlsl's (empty: not this game)
+    std::span<const uint8_t> shown_code;  // fg_hud_alpha_shown.cs_5_0.hlsl's
     bool registered = false;        // its two events
     bool refused = false;           // a draw blends by the picture's alpha: off until the game restarts
     bool counted = false;           // the kept frame's was opened
@@ -540,35 +543,42 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
       renodx::utils::log::i(menu ? "[Total War] Frame generation pauses: menu open." : "[Total War] Frame generation goes on: menu closed.");
     }
     const bool hudless = multiplier != 0 && kept && std::exchange(state.hudless, false) && !menu;
-    // The HUD's collected opacity into the bridge's texture, on the pass's context state (no target is bound there, so the picture can
-    // be read). Every other frame keeps the helper's mask.
+    // The HUD's collected opacity into the bridge's texture, on the pass's context state (no target is bound there, so the picture and the
+    // HUD-less image can be read). Every other frame keeps the helper's mask.
     bool hud_alpha = false;
     if (auto& output = bridge.fg_hud_alpha; hudless && settings.hud_layer && state.hud.counted && state.hud.whole && !state.hud.code.empty()
                                             && objects.Ready() && objects.target_srv && output.uav
                                             && SUCCEEDED(native->QueryInterface(IID_PPV_ARGS(context1.ReleaseAndGetAddressOf())))) {
-      if (!objects.hud_alpha_shader
-          && FAILED(objects.device->CreateComputeShader(state.hud.code.data(), state.hud.code.size(), nullptr, objects.hud_alpha_shader.GetAddressOf()))) {
+      const bool shown = settings.hud_layer_shown;
+      const auto& code = (shown ? state.hud.shown_code : state.hud.code);
+      auto& shader = (shown ? objects.hud_alpha_shown_shader : objects.hud_alpha_shader);
+      ComPtr<ID3D11ShaderResourceView> hudless_view;
+      if ((!shader && FAILED(objects.device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf())))
+          || (shown && FAILED(objects.device->CreateShaderResourceView(bridge.fg_hudless.Get(), nullptr, hudless_view.GetAddressOf())))) {
         renodx::utils::log::w("[Total War] Frame generation: the HUD's opacity pass could not be made: Smooth Battle Behind HUD does nothing.");
         state.hud.code = {};
-      }
-      if (objects.hud_alpha_shader) {
+      } else {
         D3D11_TEXTURE2D_DESC output_desc = {};
         output.texture->GetDesc(&output_desc);
         ComPtr<ID3DDeviceContextState> game_state;
         context1->SwapDeviceContextState(objects.context_state.Get(), game_state.GetAddressOf());
-        native->CSSetShader(objects.hud_alpha_shader.Get(), nullptr, 0);
-        native->CSSetShaderResources(0, 1, objects.target_srv.GetAddressOf());
+        const std::array<ID3D11ShaderResourceView*, 2> inputs = {objects.target_srv.Get(), hudless_view.Get()};
+        native->CSSetShader(shader.Get(), nullptr, 0);
+        // This frame's HUD-less image's (DrawHudless).
+        native->CSSetConstantBuffers(state.injection_slot, 1, objects.injection.GetAddressOf());
+        native->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
         native->CSSetUnorderedAccessViews(0, 1, output.uav.GetAddressOf(), nullptr);
         native->Dispatch((output_desc.Width + 7) / 8, (output_desc.Height + 7) / 8, 1);
         ID3D11UnorderedAccessView* no_output = nullptr;
-        ID3D11ShaderResourceView* no_input = nullptr;
+        constexpr std::array<ID3D11ShaderResourceView*, 2> NO_INPUTS = {};
         native->CSSetUnorderedAccessViews(0, 1, &no_output, nullptr);
-        native->CSSetShaderResources(0, 1, &no_input);
+        native->CSSetShaderResources(0, static_cast<UINT>(NO_INPUTS.size()), NO_INPUTS.data());
         context1->SwapDeviceContextState(game_state.Get(), nullptr);
         hud_alpha = true;
-        static bool said = false;
-        if (!std::exchange(said, true)) {
-          renodx::utils::log::i("[Total War] Frame generation: the HUD's own opacity is taken (", state.hud.exchanged,
+        static std::array<bool, 2> said = {};
+        if (!std::exchange(said[shown ? 1 : 0], true)) {
+          renodx::utils::log::i("[Total War] Frame generation: the HUD's own opacity is taken, ",
+                                (shown ? "matched to the shown picture (" : "as its draws left it ("), state.hud.exchanged,
                                 " blend states exchanged in this frame).");
         }
       }
@@ -1033,10 +1043,11 @@ inline void InstallHaze(const HazePass& pass) {
   internal::state.haze_pass = pass;
 }
 
-// The HUD's opacity goes to frame generation in this game (HudLayer): `code` is fg_hud_alpha.cs_5_0.hlsl's.
-inline void InstallHudLayer(std::span<const uint8_t> code) {
+// The HUD's opacity goes to frame generation in this game (HudLayer): fg_hud_alpha.cs_5_0.hlsl's code and fg_hud_alpha_shown.cs_5_0.hlsl's.
+inline void InstallHudLayer(std::span<const uint8_t> code, std::span<const uint8_t> shown_code) {
   const std::unique_lock lock(internal::state.mutex);
   internal::state.hud.code = code;
+  internal::state.hud.shown_code = shown_code;
 }
 
 // The game's own answer whether its pause menu is open (Attila 64's plug-in gives it; null: none), asked once a present on the

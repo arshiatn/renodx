@@ -1,5 +1,5 @@
 // tw_fg_hud's frame: tw_fg_pictures' scene, a panel that stands still over it, the panel's opacity as the HUD's draws leave it, and the
-// planted opacities; still text and icons on the panel, and the add-on's own HDR10 output.
+// planted opacities; still text and icons on the panel, the add-on's own HDR10 output, and the float picture its opacity passes read.
 #include "../tw_fg_pictures/scene.hlsl"
 #include "../../src/shaders/color/gamma.hlsl"
 #include "../../src/shaders/color/pq.hlsl"
@@ -11,12 +11,14 @@ cbuffer panel : register(b1) {
   float2 bottom_right;
   float level;      // the scene's middle, a share of the PQ signal
   uint as_game;     // blended as the game does, in the frame's gamma 2.2; 0: in the signal; 2: and shown by the add-on (Output)
-  uint planted;     // the opacity handed over: 1 turned round, 2 none, 3 the one that holds in the signal (OpacityInSignal, OpacityInOutput)
+  uint planted;     // the opacity handed over: 1 turned round, 2 none, 3 the one that holds in the signal (OpacityInSignal), 4 the panel's
+                    // under its text too (as_game 2)
   uint text;        // still strokes and icons on the panel (Coverage)
 }
 
 RWTexture2D<unorm float4> hudless : register(u4);
 RWTexture2D<unorm float> opacity : register(u5);
+RWTexture2D<float4> game_picture : register(u6);  // as_game 2: the frame, its alpha what the HUD's draws left (frame_generation.hpp HudLayer)
 
 // SMPTE ST 2084; light in units of 203 nits, the panel's own colour then the same number both ways.
 static const float WHITE = 203.f / 10000.f;
@@ -43,27 +45,12 @@ float OpacityInSignal(float3 scene_signal, float alpha) {
 }
 
 // src/games/twattila/swap_chain_proxy.hlsli's HDR10 output with Gamma Correction on, UI 203 nits, Peak 1000 nits: the frame (gamma 2.2,
-// BT.709, its 1 the UI's nits) as the chain's PQ in BT.2020; and back.
+// BT.709, its 1 the UI's nits) as the chain's PQ in BT.2020.
 float3 Output(float3 frame) {
   float3 light = max(renodx::color::bt2020::from::BT709(renodx::color::gamma::DecodeSafe(frame, 2.2f)), 0.f);
   const float most = max(light.r, max(light.g, light.b));
   if (most > 1000.f / 203.f) light *= 1000.f / 203.f / most;
   return renodx::color::pq::EncodeSafe(light * WHITE);
-}
-float3 FrameOfOutput(float3 signal) {
-  return renodx::color::gamma::EncodeSafe(renodx::color::bt709::from::BT2020(renodx::color::pq::DecodeSafe(signal) / WHITE), 2.2f);
-}
-
-// The opacity that holds in the signal, from the same HUD over two scenes, the second with .9 of the light [Smith and Blinn, Blue Screen
-// Matting, SIGGRAPH 1996, Theorem 4: 1 - sum(dF x dB) / sum(dB x dB)]. `scene_signal`: the ten-bit HUD-less picture.
-float OpacityInOutput(float3 scene_signal, float3 frame, float alpha) {
-  if (alpha == 0.f || alpha == 1.f || all(scene_signal <= 1.f / 1023.f)) return alpha;
-  const float3 scene_frame = FrameOfOutput(scene_signal);
-  const float3 darker = scene_frame * pow(0.9f, 1.f / 2.2f);
-  const float3 scene_step = Output(scene_frame) - Output(darker);
-  const float3 frame_step = Output(frame) - Output(frame + ((1.f - alpha) * (darker - scene_frame)));
-  const float under = dot(scene_step, scene_step);
-  return (under == 0.f ? alpha : clamp(1.f - (dot(frame_step, scene_step) / under), 1.f / 255.f, 1.f));
 }
 
 float ToLine(float2 at, float2 from, float2 to) {
@@ -129,11 +116,9 @@ void Hud(uint3 id : SV_DispatchThreadID) {
     const float3 scene_frame = pow(LightOfSignal(saturate(Scene(at) * (level / 0.5f))), 1.f / 2.2f);
     const float covered = (text != 0u ? Coverage(at) : 0.f);
     const float3 frame = lerp(lerp(scene_frame, colour.rgb, alpha), (at.y < top_left.y + 300.f ? 1.f : 0.f), covered);
-    alpha = 1.f - ((1.f - alpha) * (1.f - covered));
-    const float3 scene_shown = round(Output(scene_frame) * 1023.f) / 1023.f;
     picture[id.xy] = float4(Output(frame), 1.f);
-    hudless[id.xy] = float4(scene_shown, 1.f);
-    opacity[id.xy] = (planted == 3u ? OpacityInOutput(scene_shown, frame, alpha) : alpha);
+    hudless[id.xy] = float4(Output(scene_frame), 1.f);
+    game_picture[id.xy] = (planted == 4u ? float4(lerp(scene_frame, colour.rgb, alpha), alpha) : float4(frame, 1.f - ((1.f - alpha) * (1.f - covered))));
     return;
   }
   picture[id.xy] = float4(shown, 1.f);

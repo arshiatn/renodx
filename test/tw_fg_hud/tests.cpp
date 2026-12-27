@@ -17,20 +17,25 @@
 // opacity [NV: ProgrammingGuideDLSS_G.md, Final = UI + (1 - alpha) x HUD-less]; black 80 % with it turned round, or none, is as near.
 // T3a or T3b missed: no tuning; colour + alpha (NVIDIA's pUI) is then an open question again.
 // With `text` (its own run, T3a to T3g left out): still text and icons ON the panel (hud.hlsl Coverage), blended as the game does it and
-// shown by the add-on's HDR10 output with BT.2020, over the wall at 12 and at 40 pixels a frame. Arms: the mask; the game's opacity; the one
-// that holds in the signal (hud.hlsl OpacityInOutput), the last two through fg_ui.cs_6_0.hlsl as the helper does it. A cell is one panel,
-// speed, text colour and stroke. Four generated frames together, every channel a value of its own, in ten-bit steps; letters: pixels a
-// stroke covers whole, edges: in part, beside: within 8 pixels of either, rest: the field's other pixels.
-// Bars, written before any run (review of 12-27):
-// T4a letters, and edges, each: the right opacity's mean at most the mask's + 1 step, its 99.9 % value not above the mask's.
-// T4b beside: right - bare at most .5 x (mask - bare); bare: the same pixels with no HUD at all.
-// T4c the right opacity's mean is under the mask's by more than 1 step in at least one part of one cell; if not there is nothing to gain.
-// T4d planted: the letters of the right opacity's frame moved by 1 pixel fail T4a in every cell.   S1 at both speeds.
-// Reported: the rest, the game's opacity, blue 60 % and red 60 % without text. The crop (fg_hud_crop.bin): black 50 %, both speeds.
+// shown by the add-on's HDR10 output with BT.2020, over a wall with another start, at 12, 24 and 40 pixels a frame. Arms: the mask; the two
+// choices of See-Through Panels, each by the add-on's own pass from the float picture and through fg_ui.cs_6_0.hlsl as in the helper:
+// NVIDIA (fg_hud_alpha.cs_5_0.hlsl) and matched (fg_hud_alpha_shown.cs_5_0.hlsl). A cell is one panel, speed, text colour and stroke. Four
+// generated frames together, every channel a value of its own, in ten-bit steps; letters: pixels a stroke covers whole, edges: in part,
+// beside: within 8 pixels of either, rest: the field's other pixels.
+// Bars, written before any run (T4a to T4c: review of 12-27; T4d in the words of that day's ruling, T4e and T4f before the passes' first run):
+// T4a letters, and edges, each: matched's mean at most the mask's + 1 step, its 99.9 % value not above the mask's.
+// T4b beside: matched - bare at most .5 x (mask - bare); bare: the same pixels with no HUD at all.
+// T4c matched's mean is under the mask's by more than 1 step in at least one part of one cell; if not there is nothing to gain.
+// T4d planted: matched's letters moved by 1 pixel, held against T4a's two limits with matched's own unmoved letters in the mask's place, fail
+//     in every cell.
+// T4e planted, through DLSS-G: the panel's number under its text too: the letters' mean is more than 1 step above matched's in every cell.
+// T4f black 50 % without text: matched - bare at most .5 x (mask - bare).   S1 at every speed.
+// Reported: the rest, NVIDIA's choice everywhere, blue 60 % and red 60 % without text (one number can't serve three channels there: matched
+// was .4 and 1.3 steps worse than the mask at 12 pixels a frame on 12-27). The crop (fg_hud_crop.bin): black 50 %, every speed; truth, mask,
+// NVIDIA, matched.
 // fg_hud.exe <repository> <folder of nvngx_dlssg.dll> [text]: exit 0 PASS, 1 FAIL, 16 NGX did not make the feature (its code is said).
 #include <windows.h>
 #include <d3d12.h>
-#include <d3dcompiler.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
@@ -45,8 +50,6 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#include <iterator>
-#include <memory>
 #include <numeric>
 #include <string>
 #include <utility>
@@ -56,7 +59,9 @@
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_helpers_dlssg.h>
 
+#include "../../src/games/twattila/shared.h"
 #include "../tw_device.hpp"
+#include "../tw_file_includes.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -68,10 +73,11 @@ constexpr int FRAMES = 10;
 constexpr int NOT_RUN = 16;
 constexpr float FOCAL = 2.f;
 constexpr UINT READ = 3;     // t0 - t2
-constexpr UINT WRITTEN = 6;  // u0 - u5
+constexpr UINT WRITTEN = 7;  // u0 - u6
 constexpr std::array<UINT, 4> PANEL = {1200, 700, 2400, 1300};  // left, top, right, bottom
 constexpr int TEXT_FRAMES = 4;  // the last ones, judged together
 constexpr UINT FIELD = 300;     // hud.hlsl Coverage's
+constexpr float TEXT_START = 1.1f;  // the wall's with text (SceneConstants::seed)
 constexpr std::array<UINT, 4> CROP = {1390, 725, 160, 120};  // left, top, width, height: white letters of 2 and of 3 pixels
 
 #define REQUIRE(x)                                     \
@@ -119,7 +125,7 @@ struct MaskConstants {
   uint32_t fill[2] = {};
 };
 
-enum class Arm : uint32_t { MASK, LAYER, TURNED, NONE, SIGNAL };
+enum class Arm : uint32_t { MASK, LAYER, TURNED, NONE, SIGNAL, PANEL_ALONE };
 
 struct Cell {
   std::array<float, 4> colour = {};
@@ -129,7 +135,7 @@ struct Cell {
   bool still = false;
   float motion_scale = 1.f;
   float speed = 12.f;   // the wall's, pixels a frame
-  bool shown = false;   // as the game, through the add-on's output
+  bool shown = false;   // as the game, through the add-on's output; LAYER and SIGNAL are then See-Through Panels' two choices
   bool text = false;
 };
 
@@ -189,36 +195,6 @@ D3D12_RESOURCE_DESC BufferDesc(UINT64 bytes) {
           .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
 }
 
-std::string TextOf(const std::filesystem::path& path) {
-  std::ifstream file(path, std::ios::binary);
-  REQUIRE(file.good());
-  return {std::istreambuf_iterator<char>(file), {}};
-}
-
-// Includes from the folder of the file that names them: D3DCompile's own handler looks for an included file's includes in the first
-// file's folder.
-class Includes final : public ID3DInclude {
- public:
-  explicit Includes(std::filesystem::path folder) : folder_(std::move(folder)) {}
-  HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE /*type*/, const char* name, const void* parent, const void** data, UINT* size) noexcept override {
-    const auto from = std::ranges::find_if(opened_, [&](const Opened& opened) { return opened.text->data() == parent; });
-    const std::filesystem::path path = (from == opened_.end() ? folder_ : from->folder) / name;
-    opened_.push_back({.text = std::make_unique<std::string>(TextOf(path)), .folder = path.parent_path()});
-    *data = opened_.back().text->data();
-    *size = static_cast<UINT>(opened_.back().text->size());
-    return S_OK;
-  }
-  HRESULT STDMETHODCALLTYPE Close(const void* /*data*/) noexcept override { return S_OK; }
-
- private:
-  struct Opened {
-    std::unique_ptr<std::string> text;
-    std::filesystem::path folder;
-  };
-  std::filesystem::path folder_;
-  std::vector<Opened> opened_;
-};
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -251,41 +227,38 @@ int main(int argc, char** argv) {
     REQUIRE(SUCCEEDED(allocator->Reset()) && SUCCEEDED(list->Reset(allocator.Get(), nullptr)));
   };
 
-  // The passes: b0, b1, a table of t0 - t2 and u0 - u5.
+  // The passes: b0, b1, a table of t0 - t2 and u0 - u6, the add-on's constants.
   const std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges = {{{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = READ},
                                                         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = WRITTEN, .OffsetInDescriptorsFromTableStart = READ}}};
-  std::array<D3D12_ROOT_PARAMETER, 3> parameters = {};
+  std::array<D3D12_ROOT_PARAMETER, 4> parameters = {};
   parameters[0] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 0}};
   parameters[1] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 1}};
   parameters[2] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}};
+  parameters[3] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 13}};
   const D3D12_ROOT_SIGNATURE_DESC signature_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
   ComPtr<ID3DBlob> signature_code, errors;
   ComPtr<ID3D12RootSignature> signature;
   REQUIRE(SUCCEEDED(D3D12SerializeRootSignature(&signature_desc, D3D_ROOT_SIGNATURE_VERSION_1, &signature_code, &errors)));
   REQUIRE(SUCCEEDED(device->CreateRootSignature(0, signature_code->GetBufferPointer(), signature_code->GetBufferSize(), IID_PPV_ARGS(&signature))));
-  const auto pipeline = [&](const std::string& source, const std::filesystem::path& path, const char* entry) {
-    ComPtr<ID3DBlob> code;
-    Includes includes(path.parent_path());
-    if (FAILED(D3DCompile(source.data(), source.size(), path.string().c_str(), nullptr, &includes, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
-      std::printf("not compiled: %s\n", (errors ? static_cast<const char*>(errors->GetBufferPointer()) : ""));
-      std::exit(2);
-    }
+  const auto pipeline = [&](const char* path, const char* entry, const char* before = "") {
+    const auto code = tw_test::CompileFile(root / path, entry, "cs_5_0", before);
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = signature.Get(), .CS = {code->GetBufferPointer(), code->GetBufferSize()}};
     ComPtr<ID3D12PipelineState> made;
     REQUIRE(SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&made))));
     return made;
   };
-  const auto hud_path = root / "test/tw_fg_hud/hud.hlsl";
-  const auto mask_path = root / "src/games/twattila/dlaa_helper/fg_ui.cs_6_0.hlsl";
-  const auto hud_pass = pipeline(TextOf(hud_path), hud_path, "Hud");
-  const auto guides_pass = pipeline(TextOf(hud_path), hud_path, "Guides");
+  constexpr const char* HUD = "test/tw_fg_hud/hud.hlsl";
+  const auto hud_pass = pipeline(HUD, "Hud");
+  const auto guides_pass = pipeline(HUD, "Guides");
   // Shader Model 6's select.
-  const auto mask_pass = pipeline("#define select(condition, a, b) ((condition) ? (a) : (b))\n" + TextOf(mask_path), mask_path, "main");
+  const auto mask_pass = pipeline("src/games/twattila/dlaa_helper/fg_ui.cs_6_0.hlsl", "main", "#define select(condition, a, b) ((condition) ? (a) : (b))\n");
+  const auto nvidia_pass = pipeline("src/games/twattila/fg_hud_alpha.cs_5_0.hlsl", "main");
+  const auto matched_pass = pipeline("src/games/twattila/fg_hud_alpha_shown.cs_5_0.hlsl", "main");
 
   // The textures, all written by the passes or by NGX. State: UNORDERED_ACCESS between the frames.
-  enum : size_t { FRAME, HUDLESS, OPACITY, UI, DEPTH, MOTION, GENERATED, TEXTURES };
+  enum : size_t { FRAME, HUDLESS, OPACITY, UI, DEPTH, MOTION, GENERATED, GAME_PICTURE, TEXTURES };
   constexpr std::array<DXGI_FORMAT, TEXTURES> FORMATS = {DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM,
-                                                         DXGI_FORMAT_R32_FLOAT,         DXGI_FORMAT_R16G16_FLOAT,      DXGI_FORMAT_R10G10B10A2_UNORM};
+                                                         DXGI_FORMAT_R32_FLOAT,         DXGI_FORMAT_R16G16_FLOAT,      DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT};
   std::array<ComPtr<ID3D12Resource>, TEXTURES> textures;
   for (size_t index = 0; index < TEXTURES; ++index) {
     textures[index] = Committed(device.Get(), D3D12_HEAP_TYPE_DEFAULT,
@@ -304,15 +277,21 @@ int main(int argc, char** argv) {
   constexpr D3D12_RESOURCE_STATES WRITE = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
   constexpr D3D12_RESOURCE_STATES NGX_READ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
-  constexpr UINT PASSES = 3;  // a frame
+  constexpr UINT PASSES = 4;  // a frame
   const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = PASSES * (READ + WRITTEN), .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   ComPtr<ID3D12DescriptorHeap> heap;
   REQUIRE(SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap))));
   const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   constexpr UINT CONSTANT_BYTES = 256;
-  const auto constants = Committed(device.Get(), D3D12_HEAP_TYPE_UPLOAD, BufferDesc(UINT64{PASSES} * 2 * CONSTANT_BYTES), D3D12_RESOURCE_STATE_GENERIC_READ);
+  constexpr UINT64 ADDON_CONSTANTS = UINT64{PASSES} * 2 * CONSTANT_BYTES;
+  constexpr UINT64 ADDON_CONSTANT_BYTES = (sizeof(ShaderInjectData) + CONSTANT_BYTES - 1) / CONSTANT_BYTES * CONSTANT_BYTES;
+  const auto constants = Committed(device.Get(), D3D12_HEAP_TYPE_UPLOAD, BufferDesc(ADDON_CONSTANTS + ADDON_CONSTANT_BYTES), D3D12_RESOURCE_STATE_GENERIC_READ);
   uint8_t* constant_bytes = nullptr;
   REQUIRE(SUCCEEDED(constants->Map(0, nullptr, reinterpret_cast<void**>(&constant_bytes))));
+  // hud.hlsl Output's HDR10 chain.
+  const ShaderInjectData addon_constants = {.peak_white_nits = 1000.f, .diffuse_white_nits = 203.f, .graphics_white_nits = 203.f, .gamma_correction = 1.f,
+                                            .swap_chain_encoding = 0.f, .hdr = 1.f};
+  std::memcpy(constant_bytes + ADDON_CONSTANTS, &addon_constants, sizeof(addon_constants));
   // Pass `slot` of the frame: `read` at t0 on, `written` at u0 on (TEXTURES: none there).
   const auto dispatch = [&](UINT slot, ID3D12PipelineState* pass, const void* first, size_t first_bytes, const PanelConstants& second, const std::vector<size_t>& read,
                             const std::vector<size_t>& written) {
@@ -344,6 +323,7 @@ int main(int argc, char** argv) {
     list->SetPipelineState(pass);
     list->SetComputeRootConstantBufferView(0, constants->GetGPUVirtualAddress() + place);
     list->SetComputeRootConstantBufferView(1, constants->GetGPUVirtualAddress() + place + CONSTANT_BYTES);
+    list->SetComputeRootConstantBufferView(3, constants->GetGPUVirtualAddress() + ADDON_CONSTANTS);
     list->SetComputeRootDescriptorTable(2, {heap->GetGPUDescriptorHandleForHeapStart().ptr + (UINT64{table} * step)});
     list->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
   };
@@ -433,15 +413,23 @@ int main(int argc, char** argv) {
 
   bool flags_said = false;
   const auto run = [&](const Cell& cell, Take* take = nullptr) {
-    SceneConstants scene = {.motion_scale = (cell.still ? 0.f : cell.motion_scale)};
+    SceneConstants scene = {.seed = (cell.shown ? TEXT_START : 0.f), .motion_scale = (cell.still ? 0.f : cell.motion_scale)};
     scene.wall_step[0] = (cell.still ? 0.f : -cell.speed);
-    const PanelConstants panel = {.colour = cell.colour, .level = cell.level, .as_game = (cell.shown ? 2u : (cell.as_game ? 1u : 0u)),
-                                  .planted = (cell.arm == Arm::TURNED ? 1u : (cell.arm == Arm::NONE ? 2u : (cell.arm == Arm::SIGNAL ? 3u : 0u))),
+    const uint32_t planted_opacity = [&] {
+      switch (cell.arm) {
+        case Arm::TURNED:      return 1u;
+        case Arm::NONE:        return 2u;
+        case Arm::SIGNAL:      return 3u;
+        case Arm::PANEL_ALONE: return 4u;
+        default:               return 0u;
+      }
+    }();
+    const PanelConstants panel = {.colour = cell.colour, .level = cell.level, .as_game = (cell.shown ? 2u : (cell.as_game ? 1u : 0u)), .planted = planted_opacity,
                                   .text = (cell.text ? 1u : 0u)};
     // The frame and what goes with it at `time`; its picture is left in UNORDERED_ACCESS.
     const auto draw = [&](float time) {
       scene.time = time;
-      dispatch(0, hud_pass.Get(), &scene, sizeof(scene), panel, {}, {FRAME, TEXTURES, TEXTURES, TEXTURES, HUDLESS, OPACITY});
+      dispatch(0, hud_pass.Get(), &scene, sizeof(scene), panel, {}, {FRAME, TEXTURES, TEXTURES, TEXTURES, HUDLESS, OPACITY, GAME_PICTURE});
     };
     // The exact middle before each judged frame.
     const int first_judged = FRAMES - (take != nullptr ? TEXT_FRAMES : 1);
@@ -456,6 +444,12 @@ int main(int argc, char** argv) {
       draw(static_cast<float>(frame));
       dispatch(1, guides_pass.Get(), &scene, sizeof(scene), panel, {}, {TEXTURES, DEPTH, MOTION});
       const bool planted = panel.planted != 0u && !cell.shown;
+      if (cell.shown && cell.arm != Arm::MASK) {
+        const auto& pass = (cell.arm == Arm::LAYER ? nvidia_pass : matched_pass);
+        move({GAME_PICTURE, HUDLESS}, WRITE, NGX_READ);
+        dispatch(3, pass.Get(), &scene, sizeof(scene), panel, {GAME_PICTURE, HUDLESS}, {OPACITY});
+        move({GAME_PICTURE, HUDLESS}, NGX_READ, WRITE);
+      }
       move({FRAME, HUDLESS, OPACITY, DEPTH, MOTION}, WRITE, NGX_READ);
       if (!planted) {
         const MaskConstants mask = {.layer = (cell.arm != Arm::MASK ? 1u : 0u)};
@@ -549,7 +543,7 @@ int main(int argc, char** argv) {
     constexpr UINT PANEL_HEIGHT = PANEL[3] - PANEL[1];
     // Which part each pixel of the panel belongs to.
     const SceneConstants scene = {};
-    const auto cover_pass = pipeline(TextOf(hud_path), hud_path, "Cover");
+    const auto cover_pass = pipeline(HUD, "Cover");
     dispatch(0, cover_pass.Get(), &scene, sizeof(scene), {.text = 1}, {}, {FRAME});
     const Picture covered = read_picture(FRAME);
     std::vector<Part> parts(size_t{PANEL_WIDTH} * PANEL_HEIGHT, REST);
@@ -610,7 +604,7 @@ int main(int argc, char** argv) {
     int text_red = 0;
     int beside_red = 0;
     std::printf("mean / 99.9 %% value, ten-bit steps, %d generated frames together\n", TEXT_FRAMES);
-    for (const float speed : {12.f, 40.f}) {
+    for (const float speed : {12.f, 24.f, 40.f}) {
       const std::string over = ", " + std::to_string(static_cast<int>(speed)) + " pixels a frame";
       Take bare_take;
       const Answer bare_answer = run({.speed = speed, .shown = true}, &bare_take);
@@ -625,37 +619,43 @@ int main(int argc, char** argv) {
           const Take take = take_of({.colour = colour, .arm = arm, .speed = speed, .shown = true, .text = true});
           all_generated = all_generated && take.all_generated;
           if (colour == BLACK_HALF && arm == Arm::MASK) write_crop(take.middles.back());
-          if (colour == BLACK_HALF && arm != Arm::LAYER) write_crop(take.generated.back());
+          if (colour == BLACK_HALF && arm != Arm::PANEL_ALONE) write_crop(take.generated.back());
           if (arm == Arm::SIGNAL) planted = areas_of(take, 1);
           return areas_of(take);
         };
         const Areas mask = played(Arm::MASK);
-        const Areas game = played(Arm::LAYER);
-        const Areas right = played(Arm::SIGNAL);
+        const Areas nvidia = played(Arm::LAYER);
+        const Areas matched = played(Arm::SIGNAL);
+        const Areas panel_alone = played(Arm::PANEL_ALONE);
         say(std::string("every judged frame is generated: ") + name + over, all_generated);
         for (size_t field = 0; field < FIELDS; ++field) {
           const std::string where = std::string(name) + over + ", " + FIELD_NAMES[field];
           for (size_t part = 0; part < PARTS; ++part) {
             const Differences& of_mask = mask[field][part];
-            const Differences& of_right = right[field][part];
+            const Differences& of_matched = matched[field][part];
             REQUIRE(of_mask.Count() >= 3000);
-            const std::string numbers = where + ", " + PART_NAMES[part] + ": mask " + steps_of(of_mask) + ", game's " + steps_of(game[field][part]) + ", right "
-                                        + steps_of(of_right) + ", bare " + steps_of(bare[field][part]);
-            const double gain = of_mask.Mean() - of_right.Mean();
+            const std::string numbers = where + ", " + PART_NAMES[part] + ": mask " + steps_of(of_mask) + ", NVIDIA " + steps_of(nvidia[field][part]) + ", matched "
+                                        + steps_of(of_matched) + ", bare " + steps_of(bare[field][part]);
+            const double gain = of_mask.Mean() - of_matched.Mean();
             gained[part] += (gain > 1. ? 1 : 0);
             if (gain > most_gained) {
               most_gained = gain;
               most_gained_at = where + ", " + PART_NAMES[part];
             }
-            const auto text_holds = [&](const Differences& judged) { return judged.Mean() <= of_mask.Mean() + 1. && judged.High() <= of_mask.High(); };
+            const auto text_holds = [](const Differences& judged, const Differences& limit) { return judged.Mean() <= limit.Mean() + 1. && judged.High() <= limit.High(); };
             if (part == LETTERS || part == EDGES) {
-              const bool holds = text_holds(of_right);
+              const bool holds = text_holds(of_matched, of_mask);
               text_red += (holds ? 0 : 1);
               say("T4a " + numbers, holds);
-              if (part == LETTERS) say("T4d CONTROL " + where + ", the letters moved by 1 pixel: " + steps_of(planted[field][part]), !text_holds(planted[field][part]));
+              if (part == LETTERS) {
+                const Differences& moved = planted[field][part];
+                const Differences& under_text = panel_alone[field][part];
+                say("T4d CONTROL " + where + ", matched's letters moved by 1 pixel: " + steps_of(moved), !text_holds(moved, of_matched));
+                say("T4e CONTROL " + where + ", letters with the panel's number: " + steps_of(under_text), under_text.Mean() > of_matched.Mean() + 1.);
+              }
             } else if (part == BESIDE) {
               const double none = bare[field][part].Mean();
-              const bool holds = of_right.Mean() - none <= 0.5 * (of_mask.Mean() - none);
+              const bool holds = of_matched.Mean() - none <= 0.5 * (of_mask.Mean() - none);
               beside_red += (holds ? 0 : 1);
               say("T4b " + numbers, holds);
             } else {
@@ -664,26 +664,40 @@ int main(int argc, char** argv) {
           }
         }
       }
-      for (const auto& [name, colour] : {std::pair{"blue 60 %", std::array{0.05f, 0.1f, 0.4f, 0.6f}}, std::pair{"red 60 %", std::array{0.5f, 0.05f, 0.05f, 0.6f}}}) {
-        std::string line = std::string(name) + over + ", no text:";
-        for (const auto& [arm_name, arm] : {std::pair{"mask", Arm::MASK}, std::pair{"game's", Arm::LAYER}, std::pair{"right", Arm::SIGNAL}}) {
-          const Take take = take_of({.colour = colour, .arm = arm, .speed = speed, .shown = true});
-          Differences all;
-          for (const auto& field : areas_of(take)) {
-            for (const Differences& part : field) {
-              std::transform(all.counts.begin(), all.counts.end(), part.counts.begin(), all.counts.begin(), std::plus<>{});
-            }
+      const auto whole_panel = [](const Areas& areas) {
+        Differences all;
+        for (const auto& field : areas) {
+          for (const Differences& part : field) {
+            std::transform(all.counts.begin(), all.counts.end(), part.counts.begin(), all.counts.begin(), std::plus<>{});
           }
-          line += std::string(" ") + arm_name + " " + steps_of(all) + (take.all_generated ? "" : " (not generated)");
         }
-        std::printf("     %s\n", line.c_str());
+        return all;
+      };
+      for (const auto& [name, colour] : {std::pair{"black 50 %", BLACK_HALF}, std::pair{"blue 60 %", std::array{0.05f, 0.1f, 0.4f, 0.6f}}, std::pair{"red 60 %", std::array{0.5f, 0.05f, 0.05f, 0.6f}}}) {
+        bool all_generated = true;
+        const auto played = [&](Arm arm) {
+          const Take take = take_of({.colour = colour, .arm = arm, .speed = speed, .shown = true});
+          all_generated = all_generated && take.all_generated;
+          return whole_panel(areas_of(take));
+        };
+        const Differences mask = played(Arm::MASK);
+        const Differences nvidia = played(Arm::LAYER);
+        const Differences matched = played(Arm::SIGNAL);
+        const Differences none = whole_panel(bare);
+        const std::string line = std::string(name) + over + ", no text: mask " + steps_of(mask) + ", NVIDIA " + steps_of(nvidia) + ", matched " + steps_of(matched) + ", bare "
+                                 + steps_of(none) + (all_generated ? "" : " (not generated)");
+        if (colour == BLACK_HALF) {
+          say("T4f " + line, all_generated && matched.Mean() - none.Mean() <= 0.5 * (mask.Mean() - none.Mean()));
+        } else {
+          std::printf("     %s\n", line.c_str());
+        }
       }
     }
     say("T4c the largest gain over the mask: " + number(most_gained) + " steps, " + most_gained_at + "; cells with more than 1: letters " + std::to_string(gained[LETTERS])
             + ", edges " + std::to_string(gained[EDGES]) + ", beside " + std::to_string(gained[BESIDE]) + ", rest " + std::to_string(gained[REST]),
         most_gained > 1.);
-    std::printf("ANSWER: T4a red %d of %zu, T4b red %d of %zu\n", text_red, FIELDS * 12, beside_red, FIELDS * 6);
-    return end("text on a see-through panel, DLSS-G with the opacity that holds in the signal");
+    std::printf("ANSWER: T4a red %d of %zu, T4b red %d of %zu\n", text_red, FIELDS * 18, beside_red, FIELDS * 9);
+    return end("text on a see-through panel, DLSS-G with See-Through Panels at HDR-Matched");
   }
   const Answer no_panel = run({});
   const double bare = no_panel.middle;

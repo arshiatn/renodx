@@ -5698,7 +5698,7 @@ bool AttachAddon() {
                                       &shader_injection.sdr_linear_output);
   twattila::frame_generation::InstallHaze({.code = __fg_haze, .strength = &shader_injection.uvdistort});
   if constexpr (ATTILA64) {
-    twattila::frame_generation::InstallHudLayer(__fg_hud_alpha);
+    twattila::frame_generation::InstallHudLayer(__fg_hud_alpha, __fg_hud_alpha_shown);
   }
   if constexpr (ATTILA64) {
     reshade::register_event<reshade::addon_event::reshade_present>(twattila::anti_aliasing::OnReshadePresent);

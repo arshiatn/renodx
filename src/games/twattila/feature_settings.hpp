@@ -79,6 +79,7 @@ struct AaSliders {
   float hud_recomposition = 1.f;   // frame generation's: the UI laid over the generated frames
   float hud_recomposition_xess = 0.f;  // XeSS's own: off as Intel ships it (XeSS-FG guide "Recommendations for UI Handling")
   float hud_layer = 0.f;           // frame generation's, Attila 64's: the HUD's own opacity (graphics_page.hpp)
+  float hud_layer_opacity = 0.f;   // and which: as NVIDIA's plugin hands it on, or as it holds in the shown picture
   float frame_debug_view = 0.f;    // frame generation's: off, the HUD-less image, the UI layer
   float texture_lod_bias = 2.f;    // DLSS's: off, matched, sharper, sharpest
   float object_motion = 1.f;       // DLAA's: units', props' and cloth's own motion
@@ -205,6 +206,7 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .frame_preset = static_cast<uint32_t>(std::clamp(sliders.frame_preset, 0.f, 3.f)),
       .hud_recomposition = ((dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS ? sliders.hud_recomposition_xess : sliders.hud_recomposition) != 0.f),
       .hud_layer = sliders.hud_layer != 0.f && sliders.hud_recomposition != 0.f,
+      .hud_layer_shown = sliders.hud_layer_opacity != 0.f,
       .frame_debug_view = static_cast<uint32_t>(std::clamp(sliders.frame_debug_view, 0.f, 2.f)),
       .texture_lod_bias = std::clamp(static_cast<int>(sliders.texture_lod_bias), 0, 3),
       .object_motion = ((sliders.method == 4.f ? sliders.taa_motion : sliders.object_motion) != 0.f),
