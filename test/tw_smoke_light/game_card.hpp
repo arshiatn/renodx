@@ -80,6 +80,11 @@ Out main(uint id : SV_VertexID) {
     const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
                                              .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
     Check(device_->CreateSamplerState(&sampler_desc, &sampler_), "the sampler");
+    // Its shadow map's: the shader compares there even where it takes no shadow, and a sampler that is not bound cannot compare.
+    D3D11_SAMPLER_DESC comparison_desc = sampler_desc;
+    comparison_desc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;
+    comparison_desc.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+    Check(device_->CreateSamplerState(&comparison_desc, &comparison_), "the shadow map's sampler");
     D3D11_TEXTURE2D_DESC target_desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
                                         .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
     Check(device_->CreateTexture2D(&target_desc, nullptr, &target_), "the target");
@@ -125,9 +130,7 @@ Out main(uint id : SV_VertexID) {
     context_->PSSetShader(pixel_.Get(), nullptr, 0);
     for (UINT slot = 0; slot < constants.size(); ++slot) context_->PSSetConstantBuffers(slot, 1, Constants(constants[slot]).GetAddressOf());
     context_->PSSetShaderResources(4, 1, picture_.GetAddressOf());
-    for (UINT slot = 0; slot < 6; ++slot) {
-      if (slot != 2) context_->PSSetSamplers(slot, 1, sampler_.GetAddressOf());  // 2: a comparison's, not used
-    }
+    for (UINT slot = 0; slot < 6; ++slot) context_->PSSetSamplers(slot, 1, ((slot == 2) ? comparison_ : sampler_).GetAddressOf());
     context_->Draw(6, 0);
     context_->CopyResource(read_.Get(), target_.Get());
     D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -181,6 +184,7 @@ Out main(uint id : SV_VertexID) {
   Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel_;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> picture_;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
+  Microsoft::WRL::ComPtr<ID3D11SamplerState> comparison_;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> target_;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target_view_;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> read_;
