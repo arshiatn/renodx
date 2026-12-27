@@ -13,9 +13,9 @@
 //           with room for everything; in every list a texture that waits though its chunk came has its bytes awaited or was
 //           written in that list, no raise takes the budget's room of one that waits, at most 16 changes that Change begins, one
 //           empty chunk of a kind; every mip a row names has the bytes of the texture's version, no descriptor is written while a
-//           list may read it; nothing destroyed early, no place given twice or not at its alignment, no wrong barrier or copy; at
-//           the end every texture that is drawn has its newest bytes; memory short: at most one chunk of each kind an event goes
-//           unused.
+//           list may read it, no word of the table is written twice in a list; nothing destroyed early, no place given twice or
+//           not at its alignment, no wrong barrier or copy; at the end every texture that is drawn has its newest bytes; memory
+//           short: at most one chunk of each kind an event goes unused.
 //   probes  no memory for a probe of kind 0 or 1 in any of the 6 lists that send them: none that is answered is awaited, the
 //           probing ends.
 //   ahead   every use of the card in steps of 256 KiB: at most 4 chunks made in 160 lists, none of them let go of without a
@@ -30,6 +30,8 @@
 //           our own chunks left out, Windows' budget left out, the card asked in every list.
 //   other   a block of every older version, of the next one and of another size: not opened, nothing begun for it.
 //   next    pages that are to follow are opened beside those in use, and let go of where they do not come any more or others do.
+//   roles   the decoded route: a texture of one channel is read in all of them from now on, and its new bytes come in the list that
+//           takes its old ones: its row is written once in that list, and it is the new texture's, not the empty one.
 //   random  up to 8 events over 45 lists and what a row may have beside them (Arm), all from the seed: the bars of the rows.
 //   found   the random rows that showed a fault once.
 // table.exe [threads] [every so many of the rows] [from this row on; after 0 the rows alone] [only rows with this event]
@@ -37,8 +39,10 @@
 // table.exe row <number> | one <seed> [arms] | <group> <number>: one row, list by list.
 #include "../no_dialogs.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -93,6 +97,7 @@ struct GameTexture {
   uint32_t target = 0;  // the first mip the test wants
   bool keep_top = false;
   bool fixed = false;  // it keeps its size when the use is above the budget
+  bool one_channel = false;  // read so in all of its roles, on the decoded route
   uint32_t slow = 0;   // lists its next bytes take beside the first one
   uint32_t later = 0;  // lists before they come at all
   // The add-on's.
@@ -125,6 +130,7 @@ struct World {
   uint32_t behind = 1;      // the fence
   uint32_t send_later = 0;  // the add-on's pages are full: what the helper asks for comes so many lists later
   uint32_t arms = 0;
+  uint32_t route = hit::ROUTE_BYTES;
   uint64_t game_bytes = 0;
   uint64_t budget = 1ull << 34;
   uint32_t next_id = hit::FIRST_ID;
@@ -238,7 +244,7 @@ struct World {
     for (GameTexture& texture : textures) {
       if (texture.state == State::NEW && (texture.held || texture.keep_top || first_textures < hit::MAX_FIRST_TEXTURES)) {
         written.defines.push_back({.id = texture.id, .size = texture.width | (texture.height << 16u), .mips = texture.mips, .view_format = static_cast<uint32_t>(texture.view),
-                                   .flags = texture.keep_top ? hit::DEFINE_KEEP_TOP : 0u});
+                                   .flags = (texture.keep_top ? hit::DEFINE_KEEP_TOP : 0u) | (texture.one_channel ? hit::DEFINE_ONE_CHANNEL : 0u)});
         texture.state = State::LIVE;
         if (!std::exchange(texture.held, true)) {
           first_textures += texture.keep_top ? 0u : 1u;
@@ -270,7 +276,7 @@ struct World {
     input.session = session;
     input.serial = ++serial;
     input.epoch = 0;
-    input.route = hit::ROUTE_BYTES;
+    input.route = route;
     input.pages_serial = pages;
     input.game_bytes = game_bytes;
     input.relation_count = 0;
@@ -462,7 +468,12 @@ struct World {
     std::vector<bool> loaded;
     for (const auto& texture : manager->textures_) loaded.push_back(texture.load.resource != nullptr);
     card.views.clear();
+    card.words.clear();
     manager->Record(list.Get(), value, card.completed, block->to_helper.value);
+    std::vector<uint64_t> places;
+    for (const auto& word : card.words) places.push_back(word.Dest);
+    std::ranges::sort(places);
+    if (std::ranges::adjacent_find(places) != places.end()) Broke("a word of the table written twice in one list");
     const bool took = manager->taken_ != taken;
     if ((reset || manager->session_ != session_before) && !manager->rows_reset_) {
       rows.clear();
@@ -975,6 +986,42 @@ std::string Next(uint32_t number, uint32_t process, bool trace) {
   return world.broken;
 }
 
+// One texture's two rows of one list: the empty one as its old bytes go, then the new ones'.
+constexpr uint32_t ROLE_ROWS = 3 * 3 * 2;
+std::string Roles(uint32_t number, uint32_t process, bool trace) {
+  World world(process, 8192 * MIB);
+  world.trace = trace;
+  world.route = hit::ROUTE_DECODED;
+  world.heap_lists = 1 + (number % 3);
+  world.behind = 1 + (number / 3 % 3);
+  world.Add({.view = DXGI_FORMAT_R8G8B8A8_UNORM, .width = 256, .height = 256, .mips = 9, .keep_top = number / 9 != 0, .one_channel = true});
+  world.Add({.view = DXGI_FORMAT_R8G8B8A8_UNORM, .width = 256, .height = 256, .mips = 9});  // its chunks have room for the other one
+  for (uint32_t list = 0; list < 20; ++list) world.Step();
+  GameTexture& texture = world.textures[0];
+  if (world.End(0) != 0 || world.manager->textures_[texture.id].kind != hit::PAGE_DECODED_R8) world.Broke("the texture of one channel is not there");
+  texture.one_channel = false;
+  texture.state = State::NEW;  // PageWriter::AddRole: told again, with its smallest size's bytes
+  texture.held = false;
+  world.Step();
+  const auto& held = world.manager->textures_[texture.id];
+  if (!held.now.resource || held.kind != hit::PAGE_DECODED_RGBA8) world.Broke("the new bytes did not come in the list that took the old ones");
+  const auto expected = std::bit_cast<std::array<UINT, sizeof(HitTextureEntry) / sizeof(UINT)>>(
+      HitTextureEntry{.descriptor = held.now.descriptor, .first_mip = held.now.first, .mips = texture.mips, .size = texture.width | (texture.height << 16u)});
+  const uint64_t place = world.manager->table_->GetGPUVirtualAddress() + (uint64_t{texture.id} * sizeof(HitTextureEntry));
+  std::vector<UINT> written;
+  for (const auto& word : world.card.words) {
+    if (word.Dest >= place && word.Dest < place + sizeof(HitTextureEntry)) {
+      written.push_back(word.Value);
+    }
+  }
+  if (trace) std::printf("  words written for its row: %zu, of them for mips: %u\n", written.size(), written.size() > 2 ? written[2] : 0);
+  if (!std::ranges::equal(written, expected)) world.Broke("the row is not written once, as the new texture's");
+  for (uint32_t list = 0; list < QUIET; ++list) world.Step();
+  if (world.End(0) != 0) world.Broke("the texture of all channels is not whole");
+  world.Close();
+  return world.broken;
+}
+
 // Nothing happens but that the card is so full.
 constexpr uint32_t AHEAD_ROWS = 40 * 4 * 3;
 std::string Ahead(uint32_t number, uint32_t process, bool trace) {
@@ -1250,7 +1297,7 @@ int main(int count, char** arguments) {
     std::function<std::string(uint32_t number, uint32_t process, bool trace)> play;
   };
   const std::array groups = {Group{"probes", PROBE_ROWS, Probes}, Group{"ahead", AHEAD_ROWS, Ahead}, Group{"jitter", AHEAD_ROWS, Jitter}, Group{"refused", REFUSED_ROWS, Refused}, Group{"first", FIRST_ROWS, First},
-                             Group{"other", OTHER_ROWS, Other}, Group{"next", NEXT_ROWS, Next}, Group{"budget", BUDGET_ROWS + BUDGET_FAULTS.size(), BudgetRow},
+                             Group{"other", OTHER_ROWS, Other}, Group{"next", NEXT_ROWS, Next}, Group{"roles", ROLE_ROWS, Roles}, Group{"budget", BUDGET_ROWS + BUDGET_FAULTS.size(), BudgetRow},
                              Group{"random", 6000, [](uint32_t number, uint32_t process, bool trace) { return Random(number, process, std::nullopt, trace); }},
                              Group{"found", FOUND.size(), [](uint32_t number, uint32_t process, bool trace) { return Random(FOUND[number].first, process, FOUND[number].second, trace); }}};
   if (const auto group = std::ranges::find(groups, mode, &Group::name); group != groups.end()) {

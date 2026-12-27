@@ -2,7 +2,7 @@
 # between two processes, over the real bridge's shared fence (tests.cpp has the bars). amd64, on the card; and the state table of
 # its helper's part (table.cpp), which needs no card.
 # -Step build: shaders and exes (the build queue's part: build_lock.py run -- ... -Step build); -Step table: the state table, no
-# ticket, -Threads of them; -Step run: the cells, under a
+# ticket, -Threads of them, and its planted faults ($TableFaults, each in its own group's first row); -Step run: the cells, under a
 # shared ticket of tools/tw's GPU lock; -Validate: the helper under D3D12's debug layer (slower). -Cells: names, comma-separated
 # (default: every cell and planted fault that may share the card, about 4 minutes: split them by -Cells). It stops at the first
 # cell that fails: a fault that resets the card would do it again in the next one, and Windows shows a blue screen after more
@@ -37,6 +37,12 @@ $Faults = @(
   @{ Name = 'alpha_copied'; Cell = 'alpha'; File = 'hit_texture_pages.hpp'; From = 'if (route_ == ROUTE_BYTES && format != DXGI_FORMAT_A8_UNORM) {'; To = 'if (route_ == ROUTE_BYTES) {' }
   @{ Name = 'alpha_colour'; Cell = 'alpha_b'; File = 'hit_texture_pages.hpp'; From = '(format == DXGI_FORMAT_A8_UNORM ? 2u : 0u)'; To = '0u' }
 )
+$TableFaults = @(
+  # A list's rows in the order they were set: a texture may have two, both written into one place without a barrier between them.
+  @{ Name = 'row_twice'; Cell = 'roles'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = '  std::map<uint32_t, HitTextureEntry> rows_;'; To = '  struct : std::vector<std::pair<uint32_t, HitTextureEntry>> { void insert_or_assign(uint32_t id, const HitTextureEntry& row) { emplace_back(id, row); } } rows_;' }
+  # The first of the two stays, the empty one.
+  @{ Name = 'row_first'; Cell = 'roles'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'rows_.insert_or_assign(id, (texture.now.resource'; To = 'rows_.try_emplace(id, (texture.now.resource' }
+)
 if ($Step -eq 'build') {
   $ErrorActionPreference = 'Continue'
   Remove-Item "$out\embed\shaders.h" -ErrorAction SilentlyContinue
@@ -55,11 +61,16 @@ if ($Step -eq 'build') {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /clang:-fno-access-control /DNOMINMAX /DWIN32=1 /DRENODX_TW_TEST_HIT_TEXTURES -Wno-missing-field-initializers /I $root "$PSScriptRoot\table.cpp" "$root\src\games\twattila\dlaa_helper\remix\rtx_texture_streaming.cpp" /Fe:table.exe /link /OPT:REF /OPT:ICF user32.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'compile failed: table.cpp' }
   $twattila = "$root\src\games\twattila"
-  foreach ($fault in $Faults) {
+  foreach ($fault in $Faults + $TableFaults) {
     $changed = "$out\$($fault.Name)\$(Split-Path -Leaf $fault.File)"
     New-Item -ItemType Directory -Force -Path "$out\$($fault.Name)" | Out-Null
     Write-ChangedText "$twattila\$($fault.File)" $changed $fault.From $fault.To
     $overlay = Get-OverlayWords "$twattila\$($fault.File)" $changed
+    if ($fault -in $TableFaults) {
+      & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /clang:-fno-access-control /DNOMINMAX /DWIN32=1 /DRENODX_TW_TEST_HIT_TEXTURES -Wno-missing-field-initializers @overlay /I $root "$PSScriptRoot\table.cpp" "$twattila\dlaa_helper\remix\rtx_texture_streaming.cpp" "/Fe:$($fault.Name)\table.exe" /link /OPT:REF /OPT:ICF user32.lib dxguid.lib
+      if ($LASTEXITCODE -ne 0) { throw "compile failed: $($fault.Name)" }
+      continue
+    }
     & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /clang:-fno-access-control /DNOMINMAX /DWIN32=1 /DRENODX_TW_TEST_HIT_TEXTURES -Wno-missing-field-initializers @overlay /I $root /I $out /I "$root\external\reshade" /I "$root\external\reshade\include" /I "$root\external\frozen\include" /I "$root\external\Detours\include" /I "$root\external\gtl\include" "$PSScriptRoot\tests.cpp" "$twattila\dlaa_helper\remix\rtx_texture_streaming.cpp" "/Fe:$($fault.Name)\hit_textures.exe" /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib dxguid.lib
     if ($LASTEXITCODE -ne 0) { throw "compile failed: $($fault.Name)" }
   }
@@ -67,7 +78,14 @@ if ($Step -eq 'build') {
 }
 if ($Step -eq 'table') {
   & "$out\table.exe" $Threads
-  exit $LASTEXITCODE
+  $failed = [int]($LASTEXITCODE -ne 0)
+  foreach ($fault in $TableFaults) {
+    & "$out\$($fault.Name)\table.exe" $fault.Cell 0 | Select-Object -Last 1
+    $code = $LASTEXITCODE
+    "$($fault.Cell)@$($fault.Name) : exit $code, $(if ($code -eq 1) { 'caught' } else { 'NOT caught' })"
+    if ($code -ne 1) { ++$failed }
+  }
+  exit $failed
 }
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1')
 $needs = $(if ($Kind -eq 'shared') { @{NeedVramGb = $NeedVramGb; NeedRamGb = $NeedRamGb} } else { @{} })  # a shared ticket's only
