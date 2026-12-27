@@ -36,6 +36,11 @@ class BodyPlays {
 
   static bool Has(const std::string& part) { return part.starts_with("body_"); }
 
+  // Falcor's option for moving scenes; without `last_scene` a frame that has none.
+  static Form Anew(bool last_scene = true, Setting setting = Setting::UNBIASED) {
+    return {.name = last_scene ? "anew" : "anew_off", .setting = setting, .no_word = true, .module_defines = {"PT_BODY_POINTS=3"}, .last_scene = last_scene};
+  }
+
   bool Run() {
     if (part_ == "body_last_light") return LastSceneLight(stage_).StoredLight();
     if (part_ == "body_last_light_torch") return LastSceneLight(stage_).StoredLight(LastSceneLight::Sized::LAMPS);
@@ -129,11 +134,6 @@ class BodyPlays {
       form.module_defines.push_back(define);
     }
     return form;
-  }
-
-  // Falcor's option for moving scenes; without `last_scene` a frame that has none.
-  static Form Anew(bool last_scene = true, Setting setting = Setting::UNBIASED) {
-    return {.name = last_scene ? "anew" : "anew_off", .setting = setting, .no_word = true, .module_defines = {"PT_BODY_POINTS=3"}, .last_scene = last_scene};
   }
 
   // A view's frame as the judge knows it: its exact picture and its regions.

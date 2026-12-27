@@ -82,10 +82,11 @@ inline View Board(const std::string& name, double aside, bool open) {
 }
 
 // A body of 0.5 x 0.5 x 1.8 m (Picture's box, scaled) walks 2.3 cm a frame to the right over open ground, 39 m from the nearest wall. The
-// sky alone shines (Worker::Create gives its cube). From here every ring's half has over 100 pixels at frame 48.
+// sky alone shines (Worker::Create gives its cube). From here every ring's half has over 100 pixels at frame 48; one material, for a tile in
+// 16 has no base colour and shows no light: half of those pixels lay on one.
 inline std::array<double, 2> SkyWalkPlace(uint32_t number) { return {-0.6 + (0.023 * number), -30.}; }
 inline View SkyWalk() {
-  return {.name = "sky_walk_lit", .at = [](uint32_t number) {
+  return {.name = "sky_walk_even", .at = [](uint32_t number) {
             constexpr double SIDE = 0.5;
             const std::array<double, 2> at = SkyWalkPlace(number);
             BodyPose body;
@@ -98,7 +99,7 @@ inline View SkyWalk() {
             }
             return Moment{.camera = PictureCameraAt({0., 3., -33.}, 0., -0.74), .lamps = {}, .sun = false, .bodies = {body}};
           },
-          .bounces = 0, .shade = false, .sky_first = true};
+          .bounces = 0, .shade = false, .sky_first = true, .one_material = true};
 }
 
 inline const Form SHIPPED = {.name = "near1", .setting = Setting::SHIPPED};
@@ -502,12 +503,14 @@ class ReuseTest {
     }
   }
 
-  // R-2801's H-8: the sky's shade of a walking body, NVIDIA's unbiased form against the exact light of the same frame, in rings of half a
-  // metre on the ground around it, before it and behind it: at most 3 % off and five errors, and every
-  // share a number (a sky without light: 0 / 0). Its fault: the neighbours' paths join without their shadow ray. The shipped form is told,
-  // not judged.
+  // R-2801's H-8: the sky's shade of a walking body against the exact light of the same frame, in rings of half a metre on the ground around
+  // it, the half behind it and the half before it. Judged is the form with last frame's scene (Falcor's option for moving scenes, R-2735):
+  // every share a number, at most 1 % and four errors off, its error at most 1 % (4 % in the nearest ring). Its faults: the same kernels
+  // without last frame's scene, and the neighbours' paths joined without their shadow ray.
+  // RTXDI's own form is told, not judged: its temporal pass asks today's scene how likely last frame was to make a path (spec:rtxdi-lib@
+  // b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:244, :353), so a sky the body has just uncovered counts as known, and comes in over
+  // its 20 frames of history (spec:rtxdi@fdbd9b3:Doc/NoiseAndBias.md:55 "darkening bias when things are moving").
   void SkyShade() {
-    constexpr uint32_t STARTS = 64;
     constexpr uint32_t FRAME = 48;
     constexpr size_t PARTS = 8;  // four rings, the half behind the body first
     const View view = SkyWalk();
@@ -524,15 +527,30 @@ class ReuseTest {
       const double x = at[0] - body[0];
       const size_t ring = static_cast<size_t>(std::hypot(x, at[2] - body[1]) / 0.5);
       if (!(at[3] > 0.f) || at[1] > 0.01f || ring >= PARTS / 2) continue;
+      const double light = (Luminance(sum[pixel * 2]) + Luminance(sum[(pixel * 2) + 1])) / TRUTH_FRAMES;
       part_of[pixel] = (ring * 2) + (x > 0. ? 1 : 0);
-      truth[part_of[pixel]] += (Luminance(sum[pixel * 2]) + Luminance(sum[(pixel * 2) + 1])) / TRUTH_FRAMES;
-      ++pixels[part_of[pixel]];
+      truth[part_of[pixel]] += light;
+      pixels[part_of[pixel]] += (light > 0.) ? 1 : 0;
     }
-    Form unshadowed = Unshadowed();
-    for (const Form& form : {NearForm(Setting::UNBIASED, 1), unshadowed, SHIPPED}) {
-      std::vector<double> light(size_t{STARTS} * PARTS);  // by start
+    Form unshadowed = BodyPlays::Anew();
+    unshadowed.name = "anew_unshadowed";
+    unshadowed.defines = Unshadowed().defines;
+    enum class Bar : uint8_t { GOOD,
+                               FAULT,
+                               TOLD };
+    struct Judged {
+      Form form;
+      Bar bar;
+      const char* what;
+    };
+    for (const Judged& judged : {Judged{BodyPlays::Anew(), Bar::GOOD, ""}, Judged{BodyPlays::Anew(false), Bar::FAULT, " control, without last frame's scene"}, Judged{unshadowed, Bar::FAULT, " control, no shadow ray"},
+                                 Judged{NearForm(Setting::UNBIASED, 1), Bar::TOLD, " RTXDI's unbiased (told)"}, Judged{SHIPPED, Bar::TOLD, " as shipped (told)"},
+                                 Judged{BodyPlays::Anew(true, Setting::SHIPPED), Bar::TOLD, " with last frame's scene as shipped (told)"}}) {
+      const Form& form = judged.form;
+      const uint32_t starts = (judged.bar == Bar::GOOD) ? 128 : 64;
+      std::vector<double> light(size_t{starts} * PARTS);  // by start
       const auto play = [&] {
-        return crew_.Each(STARTS, [&](Stage* stage, uint32_t start) {
+        return crew_.Each(starts, [&](Stage* stage, uint32_t start) {
           return stage->Play(view, form, start, FRAME + 1, [&](uint32_t number, Chain*) {
             if (number != FRAME) return true;
             const std::vector<Row4> picture = stage->Shown()->Bounce();
@@ -549,24 +567,25 @@ class ReuseTest {
       std::string text;
       size_t off = 0;
       bool numbers = true;
+      bool enough = true;
       for (size_t part = 0; part < PARTS; ++part) {
         double mean = 0.;
         double square = 0.;
-        for (uint32_t start = 0; start < STARTS; ++start) {
+        for (uint32_t start = 0; start < starts; ++start) {
           const double value = light[(size_t{start} * PARTS) + part] / truth[part];
-          mean += value / STARTS;
-          square += value * value / STARTS;
+          mean += value / starts;
+          square += value * value / starts;
         }
-        const double error = std::sqrt(std::max(square - (mean * mean), 0.) / (STARTS - 1));
-        off += (std::abs(mean - 1.) > 0.03 + (5. * error)) ? 1 : 0;
+        const double error = std::sqrt(std::max(square - (mean * mean), 0.) / (starts - 1));
+        off += (std::abs(mean - 1.) > 0.01 + (4. * error)) ? 1 : 0;
+        enough = enough && (judged.bar != Bar::GOOD || error <= (part < 2 ? 0.04 : 0.01));
         numbers = numbers && AllNumbers(std::array{mean, error});
         text += std::format("; {:.1f} m {}: {:+.2f} % (error {:.2f} %, {} pixels)", 0.5 * static_cast<double>((part / 2) + 1), (part % 2 == 0) ? "behind" : "before", 100. * (mean - 1.), 100. * error, pixels[part]);
       }
-      const bool fault = form.name == unshadowed.name;
-      Check(numbers && (form.setting == Setting::SHIPPED || (off != 0) == fault),
-            std::format("H-8{}: the sky's shade of a walking body, {}{} of {} parts over 3 %{}", form.setting == Setting::SHIPPED ? " as shipped (told)" : (fault ? " control, no shadow ray" : ""), numbers ? "" : "NOT NUMBERS, ", off, PARTS, text));
+      Check(numbers && (judged.bar == Bar::TOLD || (judged.bar == Bar::FAULT ? off != 0 : (enough && off == 0))),
+            std::format("H-8{}: the sky's shade of a walking body, {}{}{} of {} parts over 1 % and four errors{}", judged.what, numbers ? "" : "NOT NUMBERS, ", enough ? "" : "TOO FEW STARTS, ", off, PARTS, text));
     }
-    Check(std::ranges::all_of(pixels, [](size_t count) { return count >= 100; }), "H-8: every part has its pixels");
+    Check(std::ranges::all_of(pixels, [](size_t count) { return count >= 100; }), "H-8: every part has its pixels with light");
   }
 
   // R-2565 step 0: how far a walking board's shadow in the bounce light trails behind the truth of the same frame.
