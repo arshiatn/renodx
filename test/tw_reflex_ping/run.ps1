@@ -1,7 +1,10 @@
 # PC Latency Stats' ping and markers (tests.cpp: no draws, its windows on a desktop of their own; the marker cases make a D3D11 device).
 # -Before: the reflex.hpp before R-2759 (a ping read first carried the next frame's number): each check of such a ping has to refuse it, no other.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir, [string]$Before, [switch]$NoBuild)
+# -Step build: the programs alone (each fault's header in a folder of its own); -Step run (or -NoBuild): what was built.
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir, [string]$Before, [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoBuild)
+# build_cache: side by side
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
@@ -17,7 +20,7 @@ $clang = if ($env:REFLEX_CLANG) { $env:REFLEX_CLANG } else { 'C:\Program Files\L
 $flags = @("--target=$triple", '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations', '/I', $repairRoot, '/I', "$repairRoot\external\reshade",
            '/I', "$repairRoot\external\frozen\include", '/I', "$repairRoot\external\Detours\include", '/I', "$repairRoot\external\gtl\include")
 $libraries = @('/link', '/OPT:REF', '/OPT:ICF', $detours, 'user32.lib', 'advapi32.lib', 'd3d11.lib', 'dxgi.lib', 'dxguid.lib')
-# One fault each, planted in a copy of reflex.hpp: old text, new text, ...
+# One fault each, planted in a copy of reflex.hpp of its own: old text, new text, ...
 $source = [IO.File]::ReadAllText("$repairRoot\src\games\twattila\reflex.hpp").Replace("`r`n", "`n")
 $faults = [ordered]@{
   marking_needs_nvapi   = @("    state.running = false;`n    if (wanted != 0 ||", "    state.running = false;`n    state.marking = false;`n    if (wanted != 0 ||")
@@ -45,11 +48,15 @@ $faults = [ordered]@{
   pings_not_running     = @('pinger.wanted && pinger.active && window', 'pinger.wanted && window')
   no_line_in_the_log    = @('if (marking && !dlaa_bridge::OnNvidia())', 'if (false)')
 }
+# `$text` as reflex_copy.hpp in the folder `$name`, for /DREFLEX_COPY.
 function Copy-Header([string]$text, [string]$name) {
-  [IO.File]::WriteAllText("$testBuild\$name.hpp", $text.Replace('#include "./', '#include "src/games/twattila/').Replace('#include "../../', '#include "src/'))
+  New-Item -ItemType Directory -Force -Path "$testBuild\$name" | Out-Null
+  [IO.File]::WriteAllText("$testBuild\$name\reflex_copy.hpp", $text.Replace('#include "./', '#include "src/games/twattila/').Replace('#include "../../', '#include "src/'))
 }
-if (-not $NoBuild) {
-  & $clang @flags "$PSScriptRoot\tests.cpp" /Fe:reflex_ping.exe @libraries
+if (-not $NoBuild -and $Step -ne 'run') {
+  # What reflex.hpp includes, without TraceLoggingProvider.h: tests.cpp sets its hooks before that one.
+  $once = @(New-PrecompiledPart @('windows.h', 'd3d11.h', 'include/reshade.hpp', 'src/utils/directx.hpp', 'src/utils/log.hpp', 'src/games/twattila/frame_generation.hpp', 'src/games/twattila/nvapi.hpp' | ForEach-Object { "#include <$_>" }) "$testBuild\part" $flags)
+  & $clang @flags @once "$PSScriptRoot\tests.cpp" /Fe:reflex_ping.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'Reflex ping test compile failed' }
   foreach ($module in @(@{ Name = 'reflex_unload'; Define = '/DREFLEX_PINNED' }, @{ Name = 'reflex_unload_unpinned'; Define = '/DCONTROL_REFLEX_UNPINNED' })) {
     & $clang @flags /LD $module.Define "$PSScriptRoot\unload.cpp" "/Fe:$($module.Name).dll" @libraries
@@ -62,17 +69,19 @@ if (-not $NoBuild) {
       if (($text.Length - $text.Replace($old, '').Length) -ne $old.Length) { throw "fault ${name}: its text is not in reflex.hpp exactly once" }
       $text = $text.Replace($old, $faults[$name][$index + 1])
     }
-    Copy-Header $text 'reflex_copy'
+    Copy-Header $text $name
     # The sender's faults (pings_*) are P3's, which the marker cases do not have.
-    & $clang @flags /I $testBuild /DREFLEX_COPY $(if ($name -like 'pings_*') { '/DREFLEX_COPY_WINDOWS' }) "$PSScriptRoot\tests.cpp" "/Fe:fault_$name.exe" @libraries
+    $defines = @('/DREFLEX_COPY') + @(if ($name -like 'pings_*') { '/DREFLEX_COPY_WINDOWS' })
+    & $clang @flags @once /I "$testBuild\$name" @defines "$PSScriptRoot\tests.cpp" "/Fe:fault_$name.exe" @libraries
     if ($LASTEXITCODE -ne 0) { throw "fault ${name}: compile failed" }
   }
   if ($Before) {
-    Copy-Header ([IO.File]::ReadAllText($Before)) 'reflex_copy'
-    & $clang @flags /I $testBuild /DREFLEX_COPY "$PSScriptRoot\tests.cpp" /Fe:reflex_before.exe @libraries
+    Copy-Header ([IO.File]::ReadAllText($Before)) 'before'
+    & $clang @flags @once /I "$testBuild\before" /DREFLEX_COPY "$PSScriptRoot\tests.cpp" /Fe:reflex_before.exe @libraries
     if ($LASTEXITCODE -ne 0) { throw 'the older reflex.hpp: compile failed' }
   }
 }
+if ($Step -eq 'build') { return }
 $failed = @()
 & "$testBuild\reflex_ping.exe"
 if ($LASTEXITCODE -ne 0) { $failed += 'the test' }

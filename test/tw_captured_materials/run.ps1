@@ -1,10 +1,12 @@
 # The corners and materials that go to the helper with a frame's captures (tests.cpp has the cells and the bars). amd64, on the card, a
-# stand-in helper. -Step build: this tree's exe, then a planted fault's each: its own copy of the folder's headers with texts of one of them
-# changed ($Faults: File, by default rt_core.hpp; From, To, or several of them as Edits), unoptimised. -Step run: the tree's (every bar), then each fault with its cell, which must fail (exit 1).
+# stand-in helper. -Step build: this tree's exe, then a planted fault's each: texts of one header
+# changed ($Faults: File, by default rt_core.hpp; From, To, or several of them as Edits), unoptimised, over what they all read, compiled once. -Step run: the tree's (every bar), then each fault with its cell, which must fail (exit 1).
 # Needs a twattila build's include folder (rt_scene.hpp's embedded shaders): -Include, by default build\twattila.include.
 # The run holds a shared ticket of tools\tw's GPU lock; -NoLock: the caller already holds it.
 param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Include = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
+. (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
 if ($Include -eq '') { $Include = Join-Path $root 'build\twattila.include' }
@@ -54,10 +56,15 @@ if ($Step -eq 'build') {
   $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $out
+  $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations', '-Wno-missing-field-initializers') +
+    @($root, $twattila, $Include, "$root\external\reshade", "$root\external\frozen\include", "$root\external\Detours\include", "$root\external\gtl\include" | ForEach-Object { '/I', $_ })
+  # The part: what rt_scene.hpp includes, without rt_core.hpp and the two headers beside it that $Faults change.
+  $first = @('#define TWATTILA_HIT_MATERIALS', '#include <windows.h>') + ('anti_aliasing.hpp', 'ao_pass.hpp', 'feature_settings.hpp', 'grass_picture.hpp', 'hit_texture_writes.hpp', 'kept_casters.hpp', 'kept_lights.hpp', 'light_bounce.hpp', 'light_stacks.hpp',
+    'object_places.hpp', 'pixel_coverage.hpp', 'ray_regeneration.hpp', 'rays_preset.hpp', 'rt_light_table.hpp', 'rt_material_form_table.hpp', 'rt_rock_key.hpp', 'soldier_reach.hpp', 'ssr_nvidia.hpp', 'unreal_meshes.hpp' | ForEach-Object { "#include `"src/games/twattila/$_`"" })
+  $part = @(New-PrecompiledPart $first "$out\part" ($flags + '/Od'))
   foreach ($fault in @(@{ Name = '' }) + $Faults) {
-    $folders = @($root, $twattila, $Include, "$root\external\reshade", "$root\external\frozen\include", "$root\external\Detours\include", "$root\external\gtl\include")
     $exe = 'captured_materials.exe'
-    $optimise = '/O2'
+    $own = @('/O2')
     if ($fault.Name) {
       $file = if ($fault.File) { $fault.File } else { 'rt_core.hpp' }
       $header = [IO.File]::ReadAllText((Join-Path $twattila $file)).Replace("`r`n", "`n")
@@ -66,17 +73,13 @@ if ($Step -eq 'build') {
         if (([regex]::Matches($header, [regex]::Escape($edit[0]))).Count -ne 1) { throw "$file has no single '$($edit[0])'" }
         $header = $header.Replace($edit[0], $edit[1])
       }
-      $changed = Join-Path $out "$($fault.Name)\src\games\twattila"
-      New-Item -ItemType Directory -Force -Path $changed | Out-Null
-      Copy-Item -Path (Join-Path $twattila '*.hpp') -Destination $changed -Force
-      [IO.File]::WriteAllText((Join-Path $changed $file), $header)
-      $folders = @((Join-Path $out $fault.Name)) + $folders
+      $changed = Join-Path $out "$($fault.Name).hpp"
+      [IO.File]::WriteAllText($changed, $header)
       $exe = "captured_materials_$($fault.Name).exe"
-      $optimise = '/Od'
+      $own = @('/Od') + $part + (Get-OverlayWords (Join-Path $twattila $file) $changed)
     }
-    $searched = $folders | ForEach-Object { '/I', $_ }
     $ErrorActionPreference = 'Continue'
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc $optimise /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations -Wno-missing-field-initializers @searched "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link /OPT:REF /OPT:ICF "$root\external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @own "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link /OPT:REF /OPT:ICF "$root\external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
     if ($LASTEXITCODE -ne 0) { throw "compile failed: $exe" }
     $ErrorActionPreference = 'Stop'
   }

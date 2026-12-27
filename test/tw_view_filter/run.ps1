@@ -14,8 +14,10 @@
 # -Asan (amd64 Release, alone: not with -Part / -Mutants): the two pointer-form race parts under AddressSanitizer,
 # process-heap allocations hooked (the shared maps' ProcessAllocator): a pointer form reading an erased node fails even
 # when the heap hands its address back to the same handle. It replaces the normal run.
+# -Step build: the tree's and every arm's modules, nothing run; -Step run: what was built, the same words.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$OutDir = '', [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
-  [string]$Root = '', [string]$Part = '', [switch]$Mutants, [string]$Base = '', [switch]$Asan)
+  [string]$Root = '', [string]$Part = '', [switch]$Mutants, [string]$Base = '', [switch]$Asan, [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
+# build_cache: side by side
 $ErrorActionPreference = 'Stop'
 if ($Asan -and ($Architecture -ne 'amd64' -or $Configuration -ne 'Release' -or $Part -or $Mutants)) { throw '-Asan: amd64 Release only, without -Part / -Mutants' }
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -48,31 +50,10 @@ function Build-Test([string]$folder, [string]$first) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @compile "$testRoot\tests.cpp" "/Fe:$folder\view_filter_$Architecture.exe" "/Fo:$folder\tests.obj" /link /OPT:REF /OPT:ICF @libraries
   if ($LASTEXITCODE -ne 0) { throw "View filter test compile failed ($folder)" }
 }
-Build-Test $testBuild $Root
-$exe = Join-Path $testBuild "view_filter_$Architecture.exe"
-if ($Asan) {
-  # Each part run directly: with RtlAllocateHeap hooked, the parent's CreateProcessW fails.
-  $env:ASAN_OPTIONS = 'windows_hook_rtl_allocators=1:halt_on_error=1'
-  foreach ($part in @('erase_pointer_form', 'erase_view_pointer_form')) {
-    & $exe --part $part
-    if ($LASTEXITCODE -ne 0) { throw "View filter ASan part $part failed" }
-  }
-  return
-}
-# The tree's push logs from an earlier run never reach the cross-build compare below.
-Remove-Item -LiteralPath (Join-Path $testBuild 'push_oracle.log'), (Join-Path $testBuild 'push_candidate.log') -ErrorAction SilentlyContinue
-if ($Part) {
-  & $exe --part $Part
-} else {
-  & $exe
-}
-if ($LASTEXITCODE -ne 0) { throw 'View filter test failed' }
-if (-not $Mutants) { exit 0 }
-
 # The arms: src\utils copied (the base tree's from git, the tree's for the mutants), one edit each for a mutant.
 $utils = 'src/utils'
 $arms = [ordered]@{}
-if ($Base) { $arms['base'] = @() }
+if ($Mutants -and $Base) { $arms['base'] = @() }
 $scanTest = "if (view.handle == 0u`n        || utils::resource::ReadViewFilter(view.handle) == utils::resource::ViewFilterAnswer::SETTLED) {"
 $scanAt = '// The view filter''s pre-scan'
 # A settle test with one defect, inserted before the scan: phase / check / bit / OFF ignored. An edit's text must be in
@@ -102,45 +83,71 @@ $mutantEdits = [ordered]@{
 # MU-F2a / b / c / g change the settle rule, which is NDEBUG only: Release arms (in Debug the tree never settles, so any
 # rule would be killed there and prove nothing).
 $releaseOnly = @('MU-F2a', 'MU-F2b', 'MU-F2c', 'MU-F2g')
-foreach ($name in $mutantEdits.Keys) {
+foreach ($name in $(if ($Mutants) { $mutantEdits.Keys })) {
   if ($Configuration -eq 'Debug' -and $releaseOnly -contains $name) { "$Architecture $Configuration $name`: skipped (Release only: the settle rule is NDEBUG only)"; continue }
   $arms[$name] = $mutantEdits[$name]
 }
+if ($Step -ne 'run') {
+  Build-Test $testBuild $Root
+  foreach ($name in $arms.Keys) {
+    $armRoot = Join-Path $testBuild "arm_$name"
+    if (Test-Path -LiteralPath (Join-Path $armRoot $utils)) { Remove-Item -LiteralPath (Join-Path $armRoot $utils) -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $armRoot | Out-Null
+    if ($name -eq 'base') {
+      & git -C $repoRoot archive --format=tar -o (Join-Path $armRoot 'utils.tar') $Base $utils
+      if ($LASTEXITCODE -ne 0) { throw "git archive $Base $utils failed" }
+      # Windows' own tar: an MSYS tar on PATH reads 'C:' as a remote host.
+      & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf (Join-Path $armRoot 'utils.tar') -C $armRoot
+      if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+    } else {
+      # src first: into a missing destination Copy-Item would copy utils as 'src' itself.
+      New-Item -ItemType Directory -Force -Path (Join-Path $armRoot 'src') | Out-Null
+      Copy-Item -LiteralPath (Join-Path $repoRoot $utils) -Destination (Join-Path $armRoot 'src') -Recurse -Force
+      $file = Join-Path $armRoot 'src\utils\resource_upgrade.hpp'
+      $text = [System.IO.File]::ReadAllText($file) -replace "`r`n", "`n"
+      foreach ($edit in $arms[$name]) {
+        $from, $to = $edit
+        # A leading '*': every occurrence (at least one).
+        if ($from.StartsWith('*')) {
+          $from = $from.Substring(1)
+          if ($text.IndexOf($from) -lt 0) { throw "$name`: '$from' is not in resource_upgrade.hpp" }
+          $text = $text.Replace($from, $to)
+          continue
+        }
+        $at = $text.IndexOf($from)
+        if ($at -lt 0 -or $text.IndexOf($from, $at + 1) -ge 0) { throw "$name`: '$from' is not in resource_upgrade.hpp exactly once" }
+        $text = $text.Remove($at, $from.Length).Insert($at, $to)
+      }
+      [System.IO.File]::WriteAllText($file, $text)
+    }
+    Build-Test (Join-Path $testBuild "build_$name") $armRoot
+  }
+}
+if ($Step -eq 'build') { return }
+$exe = Join-Path $testBuild "view_filter_$Architecture.exe"
+if ($Asan) {
+  # Each part run directly: with RtlAllocateHeap hooked, the parent's CreateProcessW fails.
+  $env:ASAN_OPTIONS = 'windows_hook_rtl_allocators=1:halt_on_error=1'
+  foreach ($part in @('erase_pointer_form', 'erase_view_pointer_form')) {
+    & $exe --part $part
+    if ($LASTEXITCODE -ne 0) { throw "View filter ASan part $part failed" }
+  }
+  return
+}
+# The tree's push logs from an earlier run never reach the cross-build compare below.
+Remove-Item -LiteralPath (Join-Path $testBuild 'push_oracle.log'), (Join-Path $testBuild 'push_candidate.log') -ErrorAction SilentlyContinue
+if ($Part) {
+  & $exe --part $Part
+} else {
+  & $exe
+}
+if ($LASTEXITCODE -ne 0) { throw 'View filter test failed' }
+if (-not $Mutants) { exit 0 }
+
 $results = @()
 $failed = @()
 foreach ($name in $arms.Keys) {
-  $armRoot = Join-Path $testBuild "arm_$name"
-  if (Test-Path -LiteralPath (Join-Path $armRoot $utils)) { Remove-Item -LiteralPath (Join-Path $armRoot $utils) -Recurse -Force }
-  New-Item -ItemType Directory -Force -Path $armRoot | Out-Null
-  if ($name -eq 'base') {
-    & git -C $repoRoot archive --format=tar -o (Join-Path $armRoot 'utils.tar') $Base $utils
-    if ($LASTEXITCODE -ne 0) { throw "git archive $Base $utils failed" }
-    # Windows' own tar: an MSYS tar on PATH reads 'C:' as a remote host.
-    & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf (Join-Path $armRoot 'utils.tar') -C $armRoot
-    if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
-  } else {
-    # src first: into a missing destination Copy-Item would copy utils as 'src' itself.
-    New-Item -ItemType Directory -Force -Path (Join-Path $armRoot 'src') | Out-Null
-    Copy-Item -LiteralPath (Join-Path $repoRoot $utils) -Destination (Join-Path $armRoot 'src') -Recurse -Force
-    $file = Join-Path $armRoot 'src\utils\resource_upgrade.hpp'
-    $text = [System.IO.File]::ReadAllText($file) -replace "`r`n", "`n"
-    foreach ($edit in $arms[$name]) {
-      $from, $to = $edit
-      # A leading '*': every occurrence (at least one).
-      if ($from.StartsWith('*')) {
-        $from = $from.Substring(1)
-        if ($text.IndexOf($from) -lt 0) { throw "$name`: '$from' is not in resource_upgrade.hpp" }
-        $text = $text.Replace($from, $to)
-        continue
-      }
-      $at = $text.IndexOf($from)
-      if ($at -lt 0 -or $text.IndexOf($from, $at + 1) -ge 0) { throw "$name`: '$from' is not in resource_upgrade.hpp exactly once" }
-      $text = $text.Remove($at, $from.Length).Insert($at, $to)
-    }
-    [System.IO.File]::WriteAllText($file, $text)
-  }
   $armBuild = Join-Path $testBuild "build_$name"
-  Build-Test $armBuild $armRoot
   $lines = @(& (Join-Path $armBuild "view_filter_$Architecture.exe") --part push)
   $code = $LASTEXITCODE
   $lines | Where-Object { $_ -match '^\s*(T-F2|differs|get_device|push:)' } | Select-Object -First 12 | ForEach-Object { "  [$name] $_" }

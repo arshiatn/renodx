@@ -11,7 +11,7 @@ $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if (-not $Out) { $Out = Join-Path $root 'build\tw_wh3_before_tm_test' }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $program = Join-Path $Out 'wh3_before_tm.exe'
-Set-Location -LiteralPath $Out
+Set-Location -LiteralPath $root  # not $Out: the compiler cache's key names the folder, and each -Out would be another program
 if ($Mutants) {
   $Source = Join-Path $Out 'planted'
   if ($env:RENODX_TW_TEST_STEP -ne 'run') {
@@ -23,8 +23,13 @@ if ($Mutants) {
 if ($env:RENODX_TW_TEST_STEP -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+  # The add-on's __TIME__ and __DATE__ from a fixed clock, or no build of it could be kept in the shared compiler cache.
+  $clock = $env:SOURCE_DATE_EPOCH
+  $env:SOURCE_DATE_EPOCH = '1767225600'
   $first = if ($Source) { @('/I', $Source) } else { @() }
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /bigobj /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @first /I $root /I "$root\build\twwarhammer3.include" /I "$root\external\reshade" /I "$root\external\frozen\include" /I "$root\external\Detours\include" /I "$root\external\gtl\include" /I "$root\external\DLSS\include" "$PSScriptRoot\tests.cpp" "/Fo$Out\wh3_before_tm.obj" "/Fe:$program" /link /OPT:REF /OPT:ICF advapi32.lib user32.lib shell32.lib ole32.lib gdi32.lib version.lib d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib "$root\external\Detours\lib.X64\detours.lib"
+  # /STACK: past the optimiser (tests.cpp) dlaa_bridge.hpp's Start keeps a whole Shared (1.1 MB) on the stack, more than Windows' 1 MB.
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /bigobj /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @first /I $root /I "$root\build\twwarhammer3.include" /I "$root\external\reshade" /I "$root\external\frozen\include" /I "$root\external\Detours\include" /I "$root\external\gtl\include" /I "$root\external\DLSS\include" "$PSScriptRoot\tests.cpp" "/Fo$Out\wh3_before_tm.obj" "/Fe:$program" /link /STACK:8388608 /OPT:REF /OPT:ICF advapi32.lib user32.lib shell32.lib ole32.lib gdi32.lib version.lib d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib "$root\external\Detours\lib.X64\detours.lib"
+  $env:SOURCE_DATE_EPOCH = $clock
   if ($LASTEXITCODE -ne 0) { throw 'the test does not compile' }
 }
 if ($env:RENODX_TW_TEST_STEP -eq 'build') { return }

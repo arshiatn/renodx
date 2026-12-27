@@ -1,18 +1,21 @@
 # AMD FSR Ray Regeneration in the helper (R-2413): driver.cpp runs dlaa_helper/rrg_d3d12.hpp and the rt_rrg_*.hlsl passes
 # against mock.cpp, a stand-in for AMD's loader. No AMD denoiser runs; AMD's real loader answers one version query.
 # -Step build (inside build_lock, cached_build.ps1 in front), then -Step run. -Cells: driver.cpp's cells (none: all).
-# -Mutants: also build (build) or run (run) changed copies of the headers; each must fail in the cell it names.
+# -Mutants: also build (build) or run (run) the driver over a changed copy of one header each; each must fail in the cell it names.
 # Cell recorded reads <Out>\recordings.tiles: python -I recording.py <Out>\recordings.tiles <recorded frame's folder>... -Recordings: one made before, copied
 # there. Without it the cell says SKIPPED and -Mutants says NOT CAUGHT for tiles_half_full.
 # -Bin: the folder of dxc.exe. -Fsr: AMD's kit (Kits\FidelityFX). -Out: the test's folder.
 param([ValidateSet('build', 'run')][string]$Step = 'build', [string[]]$Cells = @(), [switch]$Mutants, [string]$Bin = '', [string]$Fsr = '', [string]$Out = '', [string]$Recordings = '')
+# build_cache: side by side
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 $Cells = @($Cells | ForEach-Object { $_ -split ',' })  # one word through powershell -File
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
 if ($Fsr -eq '') { $Fsr = Join-Path $root 'build\downloads\fsr\extracted\FidelityFX-SDK-2.4.0\Kits\FidelityFX' }
 if ($Out -eq '') { $Out = Join-Path (Join-Path $tools 'testbin\tw_ray_regeneration') (Split-Path -Leaf $root) }
+$Out = [IO.Path]::GetFullPath($Out)
 New-Item -ItemType Directory -Force -Path $Out, (Join-Path $Out 'without_dispatch') | Out-Null
 if ($Recordings) { Copy-Item -LiteralPath $Recordings -Destination (Join-Path $Out 'recordings.tiles') -Force }
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
@@ -98,19 +101,10 @@ if ($Step -eq 'build') {
   foreach ($folder in $Out, (Join-Path $Out 'without_dispatch')) { [IO.File]::WriteAllBytes((Join-Path $folder 'amd_fidelityfx_denoiser_dx12.dll'), [byte[]]@()) }
   if ($Mutants) {
     foreach ($change in $changes) {
-      $tree = Join-Path $Out "mutant\$($change[0])"
-      foreach ($part in 'src\games\twattila\dlaa_helper', 'test\tw_ray_regeneration') {
-        New-Item -ItemType Directory -Force -Path (Join-Path $tree $part) | Out-Null
-        Copy-Item -Path (Join-Path $root "$part\*") -Include '*.hpp', '*.h', '*.cpp' -Destination (Join-Path $tree $part) -Force
-      }
-      Copy-Item -LiteralPath (Join-Path $root 'test\tw_device.hpp') -Destination (Join-Path $tree 'test') -Force
-      foreach ($shared in 'dlaa_bridge.h', 'nrd_settings.hpp') { Copy-Item -LiteralPath (Join-Path $root "src\games\twattila\$shared") -Destination (Join-Path $tree 'src\games\twattila') -Force }
-      $file = Join-Path $tree "src\games\twattila\dlaa_helper\$($change[2])"
-      $text = [IO.File]::ReadAllText($file).Replace("`r`n", "`n")
-      $before = $change[3].Replace("`r`n", "`n")
-      if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "$($change[0]): $($change[2]) must say once: $before" }
-      [IO.File]::WriteAllText($file, $text.Replace($before, $change[4].Replace("`r`n", "`n")))
-      & $clang @flags /DRENODX_TW_RRG_TEST "$tree\test\tw_ray_regeneration\driver.cpp" "/Fo$tree\driver.obj" "/Fe:$Out\driver_$($change[0]).exe" /link d3d12.lib dxgi.lib dxguid.lib
+      $file, $changed = (Join-Path $helper $change[2]), (Join-Path $Out "$($change[0])_$($change[2])")
+      Write-ChangedText $file $changed $change[3] $change[4]
+      $overlay = Get-OverlayWords $file $changed
+      & $clang @flags /DRENODX_TW_RRG_TEST @overlay "$PSScriptRoot\driver.cpp" "/Fo$Out\driver_$($change[0]).obj" "/Fe:$Out\driver_$($change[0]).exe" /link d3d12.lib dxgi.lib dxguid.lib
       if ($LASTEXITCODE -ne 0) { throw "mutant $($change[0]) did not compile" }
     }
   }

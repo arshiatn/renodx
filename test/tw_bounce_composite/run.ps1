@@ -15,6 +15,7 @@ param([string]$Include = '', [switch]$NoLock, [ValidateSet('both', 'build', 'run
       [string]$ReShade = '', [string]$Nrd = '', [switch]$Moving, [switch]$Callers)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
+. (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 $external = Join-Path $repairRoot 'external'
@@ -269,6 +270,16 @@ if ($Step -ne 'run') {
       }
     }
   }
+  $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations') + $nrdFlags +
+    @($repairRoot, $Include, "$external\reshade", "$external\frozen\include", "$external\Detours\include", "$external\gtl\include" | ForEach-Object { '/I', $_ })
+  # What the faults' programs read alike, compiled once: tests.cpp's lines before its first own header, and the one of light_bounce.hpp's headers that brings
+  # most others. Not in it: the embedded shaders, light_bounce_nrd.hpp (behind tests.cpp's KeepCommonSettings). A fault in another header goes without it.
+  $overPart = @($programs | Where-Object { ($_[2] -eq $bounce -or $_[5]) -and (& $programOf $_[0] $_[1]) -like 'bounce*' } | ForEach-Object { $_[0] })
+  $faultLevel = '/O1'  # compiles in less time than /O2 and runs as fast; /Od runs two to four times as long
+  if ($overPart.Count -gt 1) {
+    $first = @(foreach ($line in [IO.File]::ReadAllLines("$PSScriptRoot\tests.cpp")) { if ($line -like '#include "*') { break }; if ($line -like '#*') { $line } })
+    $part = @(New-PrecompiledPart ($first + '#include "src/games/twattila/object_motion.hpp"') "$OutDir\part" ($flags + $faultLevel))
+  } else { $overPart = @() }
   foreach ($program in $programs) {
     $name, $bar, $file, $from, $to, $shader = $program[0..5]
     $overlay = @()
@@ -309,7 +320,8 @@ if ($Step -ne 'run') {
       [IO.File]::WriteAllText($map, (ConvertTo-Json $entry -Depth 5))
       $overlay = @('-Xclang', '-ivfsoverlay', '-Xclang', $map)
     }
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @overlay @nrdFlags /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\$(if ($bar -eq 12) { 'proxy.cpp' } else { 'tests.cpp' })" "/Fo$(& $programOf $name $bar).obj" "/Fe:$(& $programOf $name $bar).exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib @nrdLibraries
+    $own = @(if ($name -eq '') { '/O2' } else { $faultLevel }; if ($overPart -contains $name) { $part })
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @own @overlay "$PSScriptRoot\$(if ($bar -eq 12) { 'proxy.cpp' } else { 'tests.cpp' })" "/Fo$(& $programOf $name $bar).obj" "/Fe:$(& $programOf $name $bar).exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib @nrdLibraries
     if ($LASTEXITCODE -ne 0) { throw "Bounce composite test compile failed $name" }
   }
   if ($Step -eq 'build') { exit 0 }
