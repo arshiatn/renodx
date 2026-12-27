@@ -32,7 +32,7 @@ RWTexture2D<uint4> light_surface : register(u78);
 RWTexture2D<uint4> light_surface_previous : register(u79);
 
 // The share of its matte light that the surface of light surface texel `texel` lets through (0: it is no sheet), as the paths' first surface has
-// it (rt_path.hlsli SeenSheetShare). The memory's own lights alone ask it: a light the game draws is the front's, whole.
+// it (rt_path.hlsli SeenSheetShare). The memory's own lights ask it; the sun, which the game draws, with DI_SUN_SHEETS alone.
 // src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:80-90 (one material for the seen surface and the later ones).
 float LightSurfaceThrough(uint4 texel) { return ((texel.w & LIGHT_SURFACE_SHEET) != 0u) ? THIN_TRANSMITTANCE : 0.f; }
 
@@ -73,6 +73,9 @@ static const uint DI_NVIDIA_SHINE = 8192u;
 // render_motion holds this frame's motion (dlaa_bridge.h RT_SCENE_TRACE_MOTION), and its z the change of the view depth (RT_SCENE_MOTION_DEPTH).
 static const uint DI_OBJECT_MOTION = 65536u;
 static const uint DI_OBJECT_DEPTH = 131072u;
+// The game's own sun draw lights both sides of cloth and sails, by the share in sun_share_tint's alpha (dlaa_bridge.h RT_SCENE_SUN_SHEETS); without
+// it that draw gives the front the whole, and so must the target.
+static const uint DI_SUN_SHEETS = 262144u;
 // The sky is one more light of the memory, SKY_LIGHT (never without DI_SUN) [NV: RTXDI FullSample UserInterface.cpp:359-360, the
 // direct light's memory brings the sky on what the camera sees, the paths bring it from the second surface on].
 static const uint DI_SKY = 4096u;

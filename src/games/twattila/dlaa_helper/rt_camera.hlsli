@@ -154,6 +154,7 @@ static const uint PATH_AMBIENT_PARITY = 32768u;   // its history read from set 1
 static const uint PATH_LIGHT_HISTORY = 131072u;   // the last trace's positions and local lights' bits are valid
 static const uint PATH_TINT = 1048576u;           // Coloured Shadows: the trace writes its filter (rt_trace's tint)
 static const uint PATH_TINT_GUIDES = 2097152u;    // with the diffuse albedo guide's colours
+static const uint PATH_SUN_SHEETS = 8388608u;     // and the share cloth and sails let through (RT_SCENE_SUN_SHEETS; the paths' PATH_REFLECT_OWN)
 
 RWTexture2D<float4> ambient_positions : register(u30);  // the last trace's positions (its histories'), but with PATH_AMBIENT_KEPT
 // Last frame's world positions at slice previous_positions_slice (the paths'); the other slice takes this frame's for the

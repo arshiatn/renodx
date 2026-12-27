@@ -358,7 +358,12 @@
 #if defined(LATE_SURFACE)
     tint[id.xy] = float4(tint_out, 1.f);  // also without Coloured Shadows: alpha is the answer
 #else
-    if ((path_flags & PATH_TINT) != 0u) tint[id.xy] = float4(tint_out, 0.f);
+    if ((path_flags & PATH_TINT) != 0u) {
+      // a: the share of the sun's matte light that goes through the cloth or sail the screen shows here, for the game's own sun draw
+      // (screen_space_shadows.hpp Patch, `through_sheets`): the rest lights the side the sun stands on, this one the other. 0: a solid.
+      // src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:845-846, :216-221.
+      tint[id.xy] = float4(tint_out, ((path_flags & PATH_SUN_SHEETS) != 0u && GuideHas(guide_normals[id.xy].a, GUIDE_SHEET)) ? THIN_TRANSMITTANCE : 0.f);
+    }
 #endif
     if (filtered) {
       sun_rays[id.xy] = float2(sun_visibility, blocker_distance);

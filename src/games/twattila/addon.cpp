@@ -5713,6 +5713,7 @@ bool AttachAddon() {
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::torch_di_host::InstallFirstSunDraw(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::share_above_one = true;
+  twattila::screen_space_shadows::split_sheets = true;
 #endif
   twattila::screen_space_shadows::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::InstallFoliage(FOLIAGE_VERTEX_SHADERS, AFTER_FOLIAGE_VERTEX_SHADERS);

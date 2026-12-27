@@ -133,6 +133,9 @@ static uint32_t sun_colour_register = 1;
 // The visibility at t49 may be above 1 at the deferred sun draws (Attila 64: rt_scene::Occlusion's share of the sun out of the torches'
 // memory): their patched shadow is not cut at 1 (Patch's `above_one`). Set before the game makes its sun shaders.
 static bool share_above_one = false;
+// t50's alpha may name a pixel's share of cloth at the standard sun draws (light_bounce::SunDraw::standard; Attila 64: dlaa_bridge.h
+// RT_SCENE_SUN_SHEETS): they light both sides of it (Patch's `through_sheets`). Set before the game makes its sun shaders.
+static bool split_sheets = false;
 
 // One read of the sun's colour under a rule of its own (Patch's `reads`): its power k (0 to 2) and floor f, the read x
 // (f + (1 - f) v)^k at the visibility v = 1 - t49. {1, 0}: the whole light once; {0, 0}: light without the shadow, still
@@ -274,22 +277,32 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 //   alone. No such step: empty.
 // - `above_one` (not `forward`, without `end_site`): the scale after the shadow's last step without its saturate. The step before it
 //   has one, so with rT in 0..1 the number is the same; rT above 1 goes through whole, as the other sites have it.
+// - `through_sheets` (Attila's standard sun shaders): t50's alpha is the share s of the matte light that cloth lets through, so the
+//   sun's cosine c in that light becomes (1 - s) max(c, 0) + s max(-c, 0), the share of the side the sun stands on x that side's
+//   cosine; the shine keeps the front's. [NV: RTXPT 303b408 BxDF.hlsli:845-846, :216-221; nvpro vk_gltf_renderer ec55fd4
+//   gltf_raster.slang:463-490, where the rasterizer lights a thin surface so too.] [OURS OP-587: the share comes in that alpha, into the
+//   game's own shader; theirs light the surface themselves.] After
+//     dp3 rB.b, normal, -cbL[0].yzwy / max rA.a, rB.b, l(0) / lt .., l(0), rB.b
+//   (after its max) max rT.y, -rB.b, l(0) / mad rT.z, -rC.w, rA.a, rA.a / mad rT.y, rT.y, rC.w, rT.z, and the one mul rX.xyz, rA.aaaa,
+//   rX.xyzx before the sun's colour reads rT.yyyy. Once a shader; else empty. After rT's mad lt rT.y, rC.w, l(0.5) / and rC.w, rC.w, rT.y:
+//   an alpha of 1 is an older helper's behind NRD, no share. s = 0: the game's bits.
 // Empty: not such a shader.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = false, uint32_t colour_register = 1,
                                   bool declare_position = false, bool end_site = false, bool shadowless = false,
                                   uint32_t lobe_reads = 0, std::span<const std::pair<uint8_t, float>> reads = {},
-                                  bool on_clouds = false, bool above_one = false) {
+                                  bool on_clouds = false, bool above_one = false, bool through_sheets = false) {
   using dxbc::OP_CUSTOMDATA;
   using dxbc::OP_DCL_GLOBAL_FLAGS;
   using dxbc::OP_DCL_TEMPS;
   using dxbc::OP_DIV;
-  constexpr uint32_t OP_ADD = 0, OP_FTOU = 28, OP_LD = 45, OP_MAD = 50, OP_MIN = 51, OP_MOV = 54, OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_C = 70,
+  constexpr uint32_t OP_ADD = 0, OP_AND = 1, OP_DP3 = 16, OP_FTOU = 28, OP_LD = 45, OP_LT = 49, OP_MAD = 50, OP_MIN = 51, OP_MAX = 52, OP_MOV = 54,
+                     OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_C = 70,
                      OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72, OP_GATHER4 = 109, OP_GATHER4_C = 126, OP_GATHER4_PO_C = 128;
   constexpr uint32_t OP_DCL_RESOURCE = 88, OP_DCL_INPUT = 95, OP_DCL_INPUT_PS_SIV = 100;
   constexpr uint32_t CUSTOMDATA_IMMEDIATE_CONSTANT_BUFFER = 3;
   constexpr uint32_t ENVIRONMENT_SHADOW_REGISTER = 29;  // Warhammer III's lighting_VS_PS: g_environment_specular_shadow_ratio
   constexpr uint32_t SATURATE = 1u << 13;
-  constexpr uint32_t MINUS_ONE = 0xBF800000, ONE = 0x3F800000;
+  constexpr uint32_t MINUS_ONE = 0xBF800000, HALF = 0x3F000000, ONE = 0x3F800000;
   constexpr uint32_t EXTENDED = 1u << 31;
   constexpr uint32_t NAME_POSITION = 1;
   constexpr uint32_t TYPE_TEMP = 0, TYPE_INPUT = 1, TYPE_IMMEDIATE = 4, TYPE_RESOURCE = 7, TYPE_CONSTANT_BUFFER = 8;
@@ -446,6 +459,104 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     tokens[1] = static_cast<uint32_t>(tokens.size());
   } else {
     coloured = false;
+  }
+
+  if (through_sheets) {
+    if (!coloured) return {};
+    constexpr uint32_t MASK_XYZ = 0b0111, YZWY = 0x79, SWIZZLE_XYZX = 0x24;
+    constexpr uint32_t NEGATED = 1u | (1u << 6);  // an operand's extended token
+    struct Step {
+      size_t at = 0;
+      size_t length = 0;
+      uint32_t opcode = 0;
+      std::array<dxbc::Operand, 4> operands = {};
+    };
+    std::vector<Step> steps;
+    for (size_t at = 2; at < tokens.size();) {
+      Step step = {.at = at, .length = dxbc::Length(tokens, at), .opcode = tokens[at] & 0x7FF};
+      if (step.length == 0) return {};
+      if (!declaration(step.opcode)) {
+        size_t next = dxbc::internal::FirstOperand(tokens, at);
+        for (size_t index = 0; index < step.operands.size() && next < at + step.length; ++index) {
+          const size_t operand_length = dxbc::ParseOperand(tokens, next, at + step.length, std::addressof(step.operands[index]));
+          if (operand_length == 0) break;
+          next += operand_length;
+        }
+        steps.push_back(step);
+      }
+      at += step.length;
+    }
+    const auto component_of = [](const dxbc::Operand& mask) { return static_cast<uint32_t>(std::countr_zero(mask.select & 0xFu)); };
+    const auto one_component = [](const dxbc::Operand& operand) { return operand.type == TYPE_TEMP && operand.mode == 0 && std::has_single_bit(operand.select & 0xFu); };
+    // `operand` reads component `component` of temp `index`, that alone.
+    const auto reads_one = [](const dxbc::Operand& operand, uint32_t index, uint32_t component) {
+      return operand.type == TYPE_TEMP && !operand.modified && operand.index[0] == index
+             && ((operand.mode == 2) ? (operand.select & 3u) == component : (operand.mode == 1 && operand.select == component * 0x55u));
+    };
+    const auto zero = [](const dxbc::Operand& operand) { return operand.type == TYPE_IMMEDIATE && operand.values[0] == 0; };
+    const auto toward_sun = [&](const dxbc::Operand& operand) {
+      return operand.type == TYPE_CONSTANT_BUFFER && operand.negated && !operand.relative && operand.index[0] == lighting_slot && operand.index[1] == 0
+             && operand.mode == 1 && operand.select == YZWY;
+    };
+    size_t cosine_at = 0;  // the max's step, and the matte light's
+    size_t matte_at = 0;
+    for (size_t index = 0; index + 2 < steps.size(); ++index) {
+      const auto& cosine = steps[index].operands;
+      const auto& lit = steps[index + 1].operands;
+      if (steps[index].opcode != OP_DP3 || !one_component(cosine[0]) || (!toward_sun(cosine[1]) && !toward_sun(cosine[2]))
+          || steps[index + 1].opcode != OP_MAX || !one_component(lit[0]) || !reads_one(lit[1], cosine[0].index[0], component_of(cosine[0])) || !zero(lit[2])
+          || steps[index + 2].opcode != OP_LT || !zero(steps[index + 2].operands[1])
+          || !reads_one(steps[index + 2].operands[2], cosine[0].index[0], component_of(cosine[0]))) {
+        continue;
+      }
+      if (cosine_at != 0) return {};
+      cosine_at = index + 1;
+    }
+    if (cosine_at == 0) return {};
+    const uint32_t lit_temp = steps[cosine_at].operands[0].index[0];
+    const uint32_t lit_component = component_of(steps[cosine_at].operands[0]);
+    size_t lit_operand = 0;
+    for (size_t index = cosine_at + 1; index < steps.size() && matte_at == 0; ++index) {
+      const auto& operands = steps[index].operands;
+      if (steps[index].opcode == OP_MUL && operands[0].type == TYPE_TEMP && operands[0].mode == 0 && operands[0].select == MASK_XYZ) {
+        for (const size_t source : {size_t{1}, size_t{2}}) {
+          if (reads_one(operands[source], lit_temp, lit_component)) {
+            matte_at = index;
+            lit_operand = operands[source].at;
+          }
+        }
+      }
+      // Something else in its place before that.
+      if (matte_at == 0 && operands[0].type == TYPE_TEMP && operands[0].mode == 0 && operands[0].index[0] == lit_temp && ((operands[0].select >> lit_component) & 1u) != 0) {
+        return {};
+      }
+    }
+    if (matte_at == 0) return {};
+    const uint32_t matte = steps[matte_at].operands[0].index[0];
+    bool sun_coloured = false;
+    for (size_t index = matte_at + 1; index < std::min(matte_at + 4, steps.size()) && !sun_coloured; ++index) {
+      const auto& operands = steps[index].operands;
+      sun_coloured = steps[index].opcode == OP_MUL && operands[0].type == TYPE_TEMP && operands[0].index[0] == matte && operands[0].select == MASK_XYZ
+                     && std::ranges::any_of(std::array{operands[1], operands[2]}, [&](const dxbc::Operand& operand) {
+                          return operand.type == TYPE_TEMP && operand.index[0] == colour_temp && operand.mode == 1 && operand.select == SWIZZLE_XYZX;
+                        });
+    }
+    if (!sun_coloured) return {};
+    const uint32_t shadow_temp = colour_temp - 1;
+    const auto destination = [&](uint32_t component) { return 2u | (1u << (4 + component)) | (1u << 20); };
+    const auto component = [](uint32_t selected, bool negated = false) {
+      return 2u | (2u << 2) | (selected << 4) | (TYPE_TEMP << 12) | (1u << 20) | (negated ? EXTENDED : 0u);
+    };
+    const uint32_t cosine_temp = steps[cosine_at].operands[1].index[0];
+    const uint32_t cosine_component = component_of(steps[cosine_at - 1].operands[0]);
+    const std::array<uint32_t, 27> split = {
+        OP_MAX | (8u << 24), destination(1), shadow_temp, component(cosine_component, true), NEGATED, cosine_temp, 1u | (TYPE_IMMEDIATE << 12), 0u,
+        OP_MAD | (10u << 24), destination(2), shadow_temp, component(3, true), NEGATED, colour_temp, component(lit_component), lit_temp, component(lit_component), lit_temp,
+        OP_MAD | (9u << 24), destination(1), shadow_temp, component(1), shadow_temp, component(3), colour_temp, component(2), shadow_temp};
+    tokens[lit_operand] = 2u | (1u << 2) | (0x55u << 4) | (TYPE_TEMP << 12) | (1u << 20);
+    tokens[lit_operand + 1] = shadow_temp;
+    tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(steps[cosine_at].at + steps[cosine_at].length), split.begin(), split.end());
+    tokens[1] = static_cast<uint32_t>(tokens.size());
   }
 
   if (declare_position) {
@@ -618,6 +729,11 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   instruction(&load, OP_LD, {masked(temp, 0b0001), swizzled(TYPE_TEMP, temp, XYZW), swizzled(TYPE_RESOURCE, MASK_SLOT, XYZW)});
   instruction(&load, OP_MAD, {masked(temp, 0b0001), swizzled(TYPE_TEMP, temp, XXXX), {1u | (TYPE_IMMEDIATE << 12), MINUS_ONE},
                               {1u | (TYPE_IMMEDIATE << 12), ONE}});
+  if (through_sheets) {
+    const std::array<uint32_t, 2> alpha = {2u | (2u << 2) | (3u << 4) | (TYPE_TEMP << 12) | (1u << 20), temp + 1};
+    instruction(&load, OP_LT, {masked(temp, 0b0010), alpha, {1u | (TYPE_IMMEDIATE << 12), HALF}});
+    instruction(&load, OP_AND, {masked(temp + 1, 0b1000), alpha, swizzled(TYPE_TEMP, temp, YYYY)});
+  }
   if (on_colour) {
     const uint32_t colour = temp + 1;
     if (reads.empty()) {
@@ -1280,6 +1396,8 @@ struct Runtime {
   std::unordered_map<uint32_t, bool> ambient_patched;
   std::unordered_map<uint32_t, uint32_t> ambient_final_sites;  // light_bounce::SunDraw::ambient_final_sites by hash, where set
   bool ambient_not_as_expected = false;
+  std::vector<uint32_t> sheet_hashes;  // light_bounce::SunDraw::standard rows, with split_sheets
+  bool sheets_not_as_expected = false;
   std::vector<uint32_t> sun_hashes;
   // light_bounce::SunDraw::shadowless rows by hash: their shadowless_lobe_reads.
   std::unordered_map<uint32_t, uint32_t> shadowless_lobe_reads;
@@ -2050,10 +2168,22 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       const bool ruled = (whole_light || shadowless) && sun_reads != runtime.sun_reads.end();
       const bool end_site = (forward ? std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end() : (ruled || whole_light));
       const bool on_clouds = shadowless && std::ranges::find(runtime.cloud_hashes, hash) != runtime.cloud_hashes.end();
-      entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless || whole_light,
-                            (shadowless ? lobe_reads->second : 0u), (ruled ? sun_reads->second : std::span<const SunRead>()), on_clouds, share_above_one);
+      const auto patch = [&](bool through_sheets) {
+        return Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless || whole_light, (shadowless ? lobe_reads->second : 0u),
+                     (ruled ? sun_reads->second : std::span<const SunRead>()), on_clouds, share_above_one, through_sheets);
+      };
+      const bool sheets = !forward && std::ranges::find(runtime.sheet_hashes, hash) != runtime.sheet_hashes.end();
+      entry->second = patch(sheets);
       std::stringstream s;
       s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash);
+      if (sheets && entry->second.empty()) {
+        // (The water's mirror view has no shadow, so no patch either way.)
+        entry->second = patch(false);
+        if (!entry->second.empty()) {
+          runtime.sheets_not_as_expected = true;
+          s << " has its matte light not where expected (the sun through cloth stays off),";
+        }
+      }
       if (entry->second.empty()) {
         s << (ruled ? " does not read the sun's colour as its rule has it: not patched." : " has no shadow to patch.");
       } else {
@@ -2115,6 +2245,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     // (extra_occlusion), the darker.
     ComPtr<ID3D11ShaderResourceView> mask;  // ours, held while the lock is not
     ID3D11ShaderResourceView* occlusion = nullptr;
+    bool asked = false;  // extra_occlusion, which binds the filter at t50 or none
     const auto patched = runtime.patched.find(sun_draw.shader_hash);
     if ((runtime.settings.enabled || internal::extra_occlusion != nullptr) && patched != runtime.patched.end() && !patched->second.empty()
         && frame_history::MainViewport(native)) {
@@ -2191,6 +2322,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         // The rays' and the smoke's masks take their modules' own locks: not under this one.
         lock.unlock();
         if (internal::extra_occlusion != nullptr) {
+          asked = true;
           if (auto* combined = internal::extra_occlusion(native, occlusion, !sun_draw.low_definition); combined != nullptr) occlusion = combined;
         }
         if (internal::smoke_occlusion != nullptr) {
@@ -2200,6 +2332,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       }
     }
     native->PSSetShaderResources(internal::MASK_SLOT, 1, &occlusion);
+    if (split_sheets && !asked) {
+      // Another view's draw: the last one's cloth is not this one's.
+      ID3D11ShaderResourceView* none = nullptr;
+      native->PSSetShaderResources(internal::TINT_SLOT, 1, &none);
+    }
     // Coloured Shadows' filter where the rays bound none at t50 (they bind theirs or none); our last one taken off after.
     if (runtime.objects.tint.srv || runtime.bound_tint) {
       ComPtr<ID3D11ShaderResourceView> tint;
@@ -2538,6 +2675,12 @@ inline bool AmbientNotAsExpected() {
   return internal::runtime.ambient_not_as_expected;
 }
 
+// The game's sun draws light both sides of cloth by t50's alpha (split_sheets), each standard one made so far as expected.
+inline bool SheetsSplit() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return split_sheets && !internal::runtime.sheets_not_as_expected;
+}
+
 // Another occlusion of the sun's light from now on (null: none).
 inline void SetExtraOcclusion(internal::ExtraOcclusion function) {
   const std::unique_lock lock(internal::runtime.mutex);
@@ -2647,6 +2790,9 @@ inline void Install(std::span<const light_bounce::SunDraw> draws) {
     }
     for (const auto& draw : draws) {
       internal::runtime.sun_hashes.push_back(draw.shader_hash);
+      if (split_sheets && draw.standard) {
+        internal::runtime.sheet_hashes.push_back(draw.shader_hash);
+      }
       if (draw.shadowless) {
         internal::runtime.shadowless_lobe_reads[draw.shader_hash] = draw.shadowless_lobe_reads;
         if (draw.shadowless_clouds) {

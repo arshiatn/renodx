@@ -273,7 +273,8 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
 #else
     const float3 colour = given.light.rgb / given.light.w;
 #endif
-    return SunLightWeight(DiLightSurface(surface.texel, surface.position), -given.toward.xyz, colour, sun[uint2(1, 0)].xyz, given.light.w);
+    return SunLightWeight(DiLightSurface(surface.texel, surface.position), -given.toward.xyz, colour, sun[uint2(1, 0)].xyz, given.light.w,
+                          ((di_flags & DI_SUN_SHEETS) != 0u) ? surface.transmittance : 0.f);
   }
   if (light_sample.light == SKY_LIGHT) {
     // What the pixel shows of it: the matte colour is the one its bounce is multiplied with, and di_sky goes into that.

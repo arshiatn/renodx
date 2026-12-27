@@ -13444,6 +13444,7 @@ class RtScene12 {
   static constexpr uint32_t PATH_AMBIENT_PARITY = 32768;
   static constexpr uint32_t PATH_TINT = 1048576;  // rt_camera.hlsli
   static constexpr uint32_t PATH_TINT_GUIDES = 2097152;
+  static constexpr uint32_t PATH_SUN_SHEETS = 8388608;  // rt_camera.hlsli, the trace's (PATH_REFLECT_OWN: another request's word)
   static constexpr uint32_t PATH_AMBIENT_KEPT = 65536;  // rt_camera.hlsli (the paths' PATH_PERMUTE: another request's word)
   static constexpr uint32_t PATH_LIGHT_MEMORY = 262144;  // rt_light_tiles.hlsli, the trace's
   static constexpr uint32_t PATH_LIGHT_HISTORY = 131072;
@@ -24539,7 +24540,9 @@ class RtScene12 {
     const bool sun_guides = guides_sent && (shared.rt_flags & (dlaa_bridge::RT_NRD | dlaa_bridge::RT_RECONSTRUCTED)) == 0 && !SigmaFault(L"guides_dropped");
     // The torches' picks read the cloth's mark in them, under Ray Reconstruction too (rt_lights_pixel.hlsli `sheet`).
     const bool torch_guides = guides_sent && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
-    if (ao_guides || nrd_guides || sun_guides || torch_guides) {
+    // So does the sun's light through cloth and sails, under every denoiser (rt_sun_pixel.hlsli, rt_di_shade.hlsl).
+    const bool sun_sheets = guides_sent && tint && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SUN_SHEETS) != 0;
+    if (ao_guides || nrd_guides || sun_guides || torch_guides || sun_sheets) {
       textures.emplace_back(guide_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     // Their places in the last trace's list (the addon orders them by importance each frame; the same position and
@@ -25322,7 +25325,7 @@ class RtScene12 {
       PathConstants constants = {.flags = ((last_frame && !denoisers_restart && ambient_ready) ? PATH_AMBIENT_HISTORY : 0u) | (((shared.rt_flags & dlaa_bridge::RT_START_PAST) != 0) ? PATH_START_PAST : 0u)
                                           | (lights_kept && last_frame && !cut && lights_frame_ + 1 == frame && traced_mode == lights_mode_traced_ ? PATH_LIGHT_HISTORY : 0u)
                                           | (ambient_parity_ != 0 ? PATH_AMBIENT_PARITY : 0u) | (tint ? PATH_TINT : 0u)
-                                          | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u)
+                                          | (tint_guides ? PATH_TINT_GUIDES : 0u) | (sun_sheets ? PATH_SUN_SHEETS : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u)
                                           // The sun's part and every denoiser's normal are the G-buffer's wherever this frame's are held, whatever the AO's rate [NV:
                                           // NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:452, :491]; the AO's rays ask for their own route (rt_trace.cs_6_5.hlsl).
                                           | ((nrd_guides || (sun_guides && nrd_sun)) ? PATH_GUIDES : 0u) | ((torch_guides && di) ? PATH_TORCH_SHEETS : 0u)
@@ -25499,7 +25502,7 @@ class RtScene12 {
                    .slot = slot_index,
                    .settings = settings,
                    .di_pass = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats | DiHistoryFlags(di_form) | (di_sun ? DI_SUN : 0u) | (di_sky ? DI_SKY : 0u) | ((di_sky && di_history && di_sky_frame_ == di_frame_) ? DI_SKY_LAST : 0u) | di_shine
-                                   | ((smoke_boxes_built && smoke_scene) ? DI_SMOKE : 0u),
+                                   | ((smoke_boxes_built && smoke_scene) ? DI_SMOKE : 0u) | ((di_sun && sun_sheets) ? DI_SUN_SHEETS : 0u),
                                NEIGHBOR_OFFSETS - 1, std::bit_cast<uint32_t>(di_last_eye[0]), std::bit_cast<uint32_t>(di_last_eye[1]),
                                std::bit_cast<uint32_t>(di_last_eye[2])},
                    .output_page = di_arrays.shadingInputBufferIndex,

@@ -64,7 +64,8 @@ void StoreSun(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
     }
   }
   sun_share[pixel] = DiRounded(float3(share, 0.f), false).xy;
-  if ((path_flags & PATH_TINT) != 0u) sun_share_tint[pixel] = float4(1.f - colour, 0.f);
+  // a: as rt_sun_pixel.hlsli's `tint`.
+  if ((path_flags & PATH_TINT) != 0u) sun_share_tint[pixel] = float4(1.f - colour, ((di_flags & DI_SUN_SHEETS) != 0u) ? LightSurfaceThrough(light_surface[pixel]) : 0.f);
 }
 
 // The sky's light arriving at a pixel (di_sky). `kept`, `weight`: as StoreSun's; a torch or the sun kept: 0. The exact ray is the module's own
