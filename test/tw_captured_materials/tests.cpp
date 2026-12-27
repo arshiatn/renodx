@@ -744,11 +744,16 @@ int main(int argc, char** arguments) {
     REQUIRE(draw(object, 0, second) == 1);
     trace();
     REQUIRE(shared.rt_capture_count == 1 && shared.rt_captures[0].key == key && held_of(key).corners == (second != nullptr));
-    const uint32_t entry = shared.rt_room >> bridge_api::RT_ROOM_REFUSED_SHIFT;
-    shared.rt_refused[entry] = {.key = key, .frame = shared.rt_frame, .stands = 1};
-    shared.rt_room = (entry + 1) << bridge_api::RT_ROOM_REFUSED_SHIFT;
+    shared.rt_refused[0] = {.key = key, .frame = shared.rt_frame, .stands = 1};
+    shared.rt_room = 1u << bridge_api::RT_ROOM_REFUSED_SHIFT;
     present();
-    return held_of(key).corners;
+    const bool corners = held_of(key).corners;
+    // As long as one waits for room each new house waits behind it (rt_core.hpp WaitsForRoom). Not drawn any more it leaves the list, and the
+    // helper's count of refusals starts anew.
+    for (uint64_t frame = 0; frame < twattila::kept_casters::UNSEEN_FRAMES; ++frame) present();
+    REQUIRE(runtime.waiting.empty());
+    shared.rt_room = shared.rt_refused_read = 0;
+    return corners;
   };
   Bar("without values, then with them, refused: it has none", !after_refusal(refused_house, nullptr, &wrapped));
   Bar("with values, then without, refused: it has them still", after_refusal(kept_house, &wrapped, nullptr));
