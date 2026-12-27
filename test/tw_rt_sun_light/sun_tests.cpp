@@ -259,8 +259,8 @@ class Game {
     Check(D3DReflect(bytes.data(), bytes.size(), IID_PPV_ARGS(&loaded.reflection)), "reflection");
     if (patch != SunPatch::NONE) {
       const bool whole_light = shader.model == SKIN && shader.shadow;  // light_bounce::SunDraw::whole_light; without a shadow: shadowless
-      bytes = twattila::screen_space_shadows::internal::Patch(bytes, false, 1, false, whole_light, whole_light || !shader.shadow, 0, reads, false,
-                                                              patch == SunPatch::ABOVE_ONE);
+      bytes = twattila::screen_space_shadows::internal::Patch(bytes, false, 1, false, whole_light || !reads.empty(), whole_light || !shader.shadow, 0, reads,
+                                                              false, patch == SunPatch::ABOVE_ONE);
       if (bytes.empty()) gpu::Fail(std::format("{:08X} takes no patch", shader.hash));
     }
     if (!as_shipped) {

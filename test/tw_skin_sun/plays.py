@@ -76,7 +76,10 @@ def eights(words, channel):
 
 def judge(recording, plays):
   import numpy
-  requests = sorted(recording.glob("request_*_0_trace.bin"))
+  # The colours the last trace read: the newest sent up to it, which a take gives with the bounce and the reflections of the frame before.
+  requests = sorted(recording.glob("request_*.bin"))
+  while not requests[-1].name.endswith("_0_trace.bin"):
+    requests.pop()
   albedo = next(found for found in (texture(path, "albedo") for path in reversed(requests)) if found is not None)
   if albedo[0] != 28:
     print(f"INVALID: the albedo's format is {albedo[0]}")
