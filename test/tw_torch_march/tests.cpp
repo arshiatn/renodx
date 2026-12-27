@@ -36,6 +36,7 @@
 //       man at that view's left edge, its first four columns: the same bars. Fault N.
 //    15 ground nearer than 1.6 m, the torch behind the camera, 100 and 67 %: of the pixels whose way ends behind the camera 98 % within
 //       .02, at least .3 % dark. Fault O: the way not turned round.
+//       Of the pixels asked, tests 3, 4, 13 and 14 judge at least 99 %, test 15 at least 20 % (a light shader that lights less: red).
 //    16 the range the add-on hands over: the list's last row its units, with a march and without one, a torch past it as without the march.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header
 
@@ -738,6 +739,7 @@ static void TestGround() {
 struct Match {
   double within = 0.;  // of the pixels dark in either, percent within .02
   double dark = 0.;    // the reference's, percent of the judged
+  double judged = 0.;  // percent of the rectangle
 };
 
 // `turned`: only the pixels whose way ends behind the camera.
@@ -769,8 +771,11 @@ static Match Compare(const std::string& shader, const Frame& frame, const Torch&
   }
   REQUIRE(judged > 0);
   return {.within = (either == 0) ? 100. : (100. * static_cast<double>(within) / static_cast<double>(either)),
-          .dark = 100. * static_cast<double>(dark) / static_cast<double>(judged)};
+          .dark = 100. * static_cast<double>(dark) / static_cast<double>(judged),
+          .judged = 100. * static_cast<double>(judged) / static_cast<double>(rect.Pixels())};
 }
+
+constexpr double WHOLE = 99.;  // the least share judged where no pixel is left out, percent
 
 static void TestMan() {
   std::printf("3. The man's shadow against the published march in 64 bits (5: 67 %% in the target's corner)\n");
@@ -792,8 +797,8 @@ static void TestMan() {
           std::printf("  told  %3.0f m, %3.0f %%, the torch before him: %.2f %% dark, %.1f %% within .02\n", cell.distance, share * 100., match.dark, match.within);
           continue;
         }
-        Judge(match.within >= cell.least && match.dark >= (before ? .1 : 1.),
-              Text("%3.0f m, %3.0f %%, the torch at %3d degrees: %.2f %% dark, %.2f %% within .02", cell.distance, share * 100., side, match.dark, match.within));
+        Judge(match.within >= cell.least && match.dark >= (before ? .1 : 1.) && match.judged >= WHOLE,
+              Text("%3.0f m, %3.0f %%, the torch at %3d degrees: %.2f %% dark, %.2f %% within .02, %.1f %% judged", cell.distance, share * 100., side, match.dark, match.within, match.judged));
         if (side == 90 && share == 1.) {
           const Match fault = Compare("D_0", frame, torch, rect);
           Judge(fault.within < cell.least, Text("fault D (the lighter end left out) breaks it: %.1f %% within", fault.within));
@@ -839,8 +844,8 @@ static void TestMan() {
         std::printf("  told  %3.0f m, the torch before him: %.2f %% dark, %.1f %% within .02\n", cell.distance, match.dark, match.within);
         continue;
       }
-      Judge(match.within >= cell.least && match.dark >= (before ? .1 : 1.),
-            Text("%3.0f m, the torch at %3d degrees: %.2f %% dark, %.2f %% within .02", cell.distance, side, match.dark, match.within));
+      Judge(match.within >= cell.least && match.dark >= (before ? .1 : 1.) && match.judged >= WHOLE,
+            Text("%3.0f m, the torch at %3d degrees: %.2f %% dark, %.2f %% within .02, %.1f %% judged", cell.distance, side, match.dark, match.within, match.judged));
       if (side == 0) {
         const Match fault = Compare("E_0", frame, torch, rect);
         Judge(fault.within < cell.least, Text("fault E (the units left out) breaks it: %.1f %% within", fault.within));
@@ -865,12 +870,14 @@ static void TestEdges() {
       const char* const where = (side > 0) ? "right" : "left";
       const Rect strip = beside(static_cast<int>(2.5 * frame.focal / frame.scene.distance));
       const Match match = Compare("own_0", frame, torch, strip);
-      Judge(match.within >= LEAST && match.dark >= 1., Text("%3.0f %%, the %s edge: %.2f %% dark, %.2f %% within .02", share * 100., where, match.dark, match.within));
+      Judge(match.within >= LEAST && match.dark >= 1. && match.judged >= WHOLE,
+            Text("%3.0f %%, the %s edge: %.2f %% dark, %.2f %% within .02, %.1f %% judged", share * 100., where, match.dark, match.within, match.judged));
       const Match uncut = Compare("M_0", frame, torch, strip);
       Judge(uncut.within < LEAST, Text("fault M (the way not cut at the edge) breaks it: %.1f %% within", uncut.within));
       const Rect last = beside(4);
       const Match columns = Compare("own_0", frame, torch, last);
-      Judge(columns.within >= LEAST && columns.dark >= 1., Text("its last four columns: %.2f %% dark, %.2f %% within .02", columns.dark, columns.within));
+      Judge(columns.within >= LEAST && columns.dark >= 1. && columns.judged >= WHOLE,
+            Text("its last four columns: %.2f %% dark, %.2f %% within .02, %.1f %% judged", columns.dark, columns.within, columns.judged));
       if (side > 0 && share != 1.) {
         const Match unheld = Compare("N_0", frame, torch, last);
         Judge(unheld.within < LEAST, Text("fault N (the depth read past the view) breaks it: %.1f %% within", unheld.within));
@@ -883,7 +890,8 @@ static void TestEdges() {
     const Rect rect = frame.Middle(3.);
     const Torch torch = Around(frame, 0., 1.5, 2.);
     const Match match = Compare("own_0", frame, torch, rect);
-    Judge(match.within >= LEAST && match.dark >= 1., Text("%d x %d at (%d, %d): %.2f %% dark, %.2f %% within .02", frame.width, frame.height, frame.scene.left, frame.scene.top, match.dark, match.within));
+    Judge(match.within >= LEAST && match.dark >= 1. && match.judged >= WHOLE,
+          Text("%d x %d at (%d, %d): %.2f %% dark, %.2f %% within .02, %.1f %% judged", frame.width, frame.height, frame.scene.left, frame.scene.top, match.dark, match.within, match.judged));
     const Match fault = Compare("P_0", frame, torch, rect);
     Judge(fault.within < LEAST, Text("fault P (the view's place left out) breaks it: %.1f %% within", fault.within));
   }
@@ -894,7 +902,8 @@ static void TestEdges() {
     const Rect middle = frame.Middle(3.);
     const Rect first = {0, middle.top, 4, middle.bottom};
     const Match match = Compare("own_0", frame, torch, first);
-    Judge(match.within >= LEAST && match.dark >= 1., Text("a man at its left edge, its first four columns: %.2f %% dark, %.2f %% within .02", match.dark, match.within));
+    Judge(match.within >= LEAST && match.dark >= 1. && match.judged >= WHOLE,
+          Text("a man at its left edge, its first four columns: %.2f %% dark, %.2f %% within .02, %.1f %% judged", match.dark, match.within, match.judged));
     const Match unheld = Compare("N_0", frame, torch, first);
     Judge(unheld.within < LEAST, Text("fault N (the depth read past the view) breaks it: %.1f %% within", unheld.within));
   }
@@ -904,7 +913,7 @@ static void TestEdges() {
     const Rect whole = {0, 0, frame.width, frame.height};
     const Torch torch = MakeTorch(frame, frame.Place(.6, -.94, 1.6));
     const Match match = Compare("own_0", frame, torch, whole, true);
-    Judge(match.within >= LEAST && match.dark >= .3, Text("%3.0f %%: %.2f %% dark, %.2f %% within .02", share * 100., match.dark, match.within));
+    Judge(match.within >= LEAST && match.dark >= .3 && match.judged >= 20., Text("%3.0f %%: %.2f %% dark, %.2f %% within .02, %.1f %% judged", share * 100., match.dark, match.within, match.judged));
     const Match fault = Compare("O_0", frame, torch, whole, true);
     Judge(fault.within < LEAST, Text("fault O (the way not turned round) breaks it: %.1f %% within", fault.within));
   }
