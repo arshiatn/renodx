@@ -25,8 +25,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   const SmokeQuad card = SmokeQuadAt(smoke_record, id.x, smoke, normalize(sun[uint2(0, 0)].xyz));
   const float3 to_middle = SmokeToMiddle(card, smoke.pivot);
   const float2 far_corner = 1.f + abs(1.f - 2.f * smoke.pivot);  // from the place, in halves of the card
+  // And never less than the way to an edge and past it by the card's soft sphere: a ray that starts there and goes on along the card still has
+  // a part of it ahead (SmokeAhead).
+  const float2 squares = float2(dot(card.side, card.side), dot(card.up, card.up));
+  const float2 past_edge = abs(1.f - 2.f * smoke.pivot) * sqrt(squares) + sqrt(squares + smoke.radius * smoke.radius);
   // An empty quad's corners are NaN: so is its box's MinX, which DXR takes for none. The last term: a card that leans.
-  const float half_side = sqrt(dot(card.side, card.side) * far_corner.x * far_corner.x + dot(card.up, card.up) * far_corner.y * far_corner.y
+  const float half_side = sqrt(max(dot(squares, far_corner * far_corner), max(past_edge.x * past_edge.x, past_edge.y * past_edge.y))
                                + 2.f * abs(dot(card.side, card.up)) * far_corner.x * far_corner.y);
   boxes_written.Store3(id.x * 24u, asuint(card.middle - to_middle - half_side));
   boxes_written.Store3(id.x * 24u + 12u, asuint(card.middle - to_middle + half_side));

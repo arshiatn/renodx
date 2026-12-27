@@ -17,6 +17,9 @@
 // wires: the host's lines that no ray here runs through.
 // fires: the game's big fire at 256 moments (sizes, numbers and curves of its effect file): its own light is all there behind its flames
 //   alone, at least 0.8 of it 2, 5 and 10 m away with its smoke, there within 1 / 255 + 0.002 of the loop without the flames.
+// tips: upright cards, square and 1 to 4, held in their middle and at their foot; rays that start just past the upper edge and go on up, nearly
+//   along the card: within 1 / 255 + 0.002 of the loop. Planted: boxes to the farthest corner alone; boxes to the farthest edge and the soft
+//   sphere's radius square to each other, too small for a card held at its foot.
 // Planted, each caught by the part it is meant for: a mirrored card; the two triangles' places swapped; the squares drawn in as a
 //   disc's; the next picture's id; a particle met twice; boxes of half the size; a leaning card taken as square; another record's
 //   words; cards that do not turn; no switch; flames in the torches' rays; the wrong one of a card's two lights; the smoke left out too.
@@ -640,6 +643,42 @@ Scene BigFires(double metres, bool smoke) {
   return scene;
 }
 
+// Whole upright cards 100 m from each other, 16 rays to each that start past its upper edge, inside its soft sphere, toward a light 12 m up and
+// 1.5 m aside: nearly along the card, which stands across the ray.
+Scene Tips() {
+  std::mt19937 rng(28255);
+  const auto range = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(rng); };
+  Scene scene = {.torch = {1.5, 12., 0.}, .fires = FIRES};
+  for (uint32_t card = 0; card < FIRES; ++card) {
+    const double half_side = ((card / 2) % 2 == 0) ? 0.5 : 1.;
+    const double half_height = ((card / 2) % 2 == 0) ? 2. : 1.;
+    const uint32_t pivot = card % 2;  // PIVOTS: its middle, its foot
+    const double middle = (pivot == 1) ? half_height : 0.;
+    scene.particles.push_back({
+        .place = FirePlace(card),
+        .velocity = {0., 1., 0.},
+        .way = UPRIGHT,
+        .picture = NONE,
+        .pivot = pivot,
+        .size = {static_cast<float>(half_side * 2.), static_cast<float>(half_height * 2.)},
+        .turn = {1.f, 0.f},
+        .opacity = 1.f,
+        .stretch = 0.3f,
+        .scale = 1.f,
+        .own_light = 0.5f,
+    });
+    const double radius = std::sqrt(half_side * half_height);
+    for (uint32_t ray = 0; ray < GRID * GRID / FIRES; ++ray) {
+      const double x = range(-0.3, 0.3);
+      const double y = range(0.5, 0.95);
+      const double across = x * half_side / scene.torch[0];  // the side has no part along the ray
+      const Vector met = Vector{across, 0., std::sqrt(1. - (across * across))} * (x * half_side) + Vector{0., middle + (y * half_height), 0.};
+      scene.origins.push_back(FirePlace(card) + met + (Unit(scene.torch - met) * (radius * std::sqrt(1. - (x * x) - (y * y)) * range(0.3, 1.))));
+    }
+  }
+  return scene;
+}
+
 // The game's flame and smoke as eight rings from a cell's middle to its rim: the mean over the 64 cells of fire_single_6_pm and
 // smoke_dense_a_anim, every cell the same.
 std::array<std::vector<std::array<float, 4>>, 2> FirePictures() {
@@ -779,6 +818,22 @@ int main(int argc, char** argv) {
   fire_caught("flames in the torches' rays", "");
   fire_caught("a card's other light asked (the same for smoke and flames)", "if (smoke.glow > SMOKE_FLAME) continue;");
   fire_caught("the smoke left out with the flames", "if (smoke.own_light > 0.f) continue;");
+
+  // Rays that start past a card's upper edge.
+  const Scene tips = Tips();
+  const std::vector<double> tips_light = FireLoop(tips);
+  bench.Show(tips);
+  const auto tips_off = [&](const Run& run) { return Worst(bench.Trace(run).torch, tips_light); };
+  const double tips_shipped = tips_off({});
+  Check(tips_shipped <= DARK + 0.002 && std::ranges::count_if(tips_light, [](double left) { return left < 0.9; }) > 1000,
+        std::format("rays that start past a card's edge meet it: the worst {:.5f} from the loop's, whose mean light is {:.3f}", tips_shipped, Mean(tips_light)));
+  const auto tips_caught = [&](const char* what, const std::string& to) {
+    const double worst = tips_off({.boxes = {{"rt_smoke_boxes.cs_6_5.hlsl", "max(past_edge.x * past_edge.x, past_edge.y * past_edge.y)", to}}});
+    Check(worst > DARK + 0.002, std::format("CAUGHT {}: {:.3f} from the loop's", what, worst));
+  };
+  tips_caught("boxes to the farthest corner alone", "0.f");
+  tips_caught("boxes to the farthest edge, the sphere's radius square to it",
+              "max(squares.x * far_corner.x * far_corner.x, squares.y * far_corner.y * far_corner.y) + smoke.radius * smoke.radius");
 
   // The host's lines.
   const auto once = [&](const std::string& file, const std::string& line) {
