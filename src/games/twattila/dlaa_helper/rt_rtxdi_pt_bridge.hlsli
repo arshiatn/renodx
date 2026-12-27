@@ -334,9 +334,9 @@ bool PtStrand(uint2 pixel) { return NrdMaterialId(guide_normals[pixel].a) == 2.f
 // [OURS OP-061, OP-256]: not leaves and grass, which there pass their share too. The game holds a leaf's normal near up on both its sides, so
 // from below it takes the whole open sky already (1.5 to 1.9 x what RTXPT's split about the card's own plane gives); a share from under
 // that normal would take about a fifth of it away, on both sides.
-// Its sky and bounced light alone: the sun and the torches on it are the game's own and the direct light's memory's (rt_rtxdi_bridge.hlsli),
-// whole and from in front. When those know both sides, the front keeps 1 - the share there too, or a sheet gives 1.35 of its light, and
-// the test on PT_SKY_DIRECT in RAB_GetGBufferSurface goes.
+// Its sky and bounced light alone, both or neither (RAB_GetGBufferSurface): the sun and the torches on it are the game's own and the direct
+// light's memory's (rt_rtxdi_bridge.hlsli), whole and from in front. When those know both sides, the front keeps 1 - the share there too,
+// or a sheet gives 1.35 of its light, and RAB_GetGBufferSurface asks PT_AMBIENT_SKY.
 bool PtSheet(uint2 pixel) {
 #if defined(CONTROL_STRANDS_ARE_SHEETS)
   return PtStrand(pixel);  // tests only: a recording from before the mark. Tackle and far trees count as sheets too, in the exact picture alike
@@ -854,8 +854,10 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   const float4 start_place = StartPlaceFrom(position, eye);
   surface.position = start_place.xyz;  // on drawn ground the traced ground's, as NVIDIA's G-buffer holds the traced hit
   surface.view_direction = normalize(eye - position.xyz);
-  // Not while the direct light's memory brings the first surface's sky: it gives the front's, whole, and knows no back (rt_rtxdi_bridge.hlsli).
-  surface.transmittance = (sheet && (g_Const.flags & PT_SKY_DIRECT) == 0u) ? THIN_TRANSMITTANCE : 0.f;
+  // Only while the paths bring the first surface's sky. The direct light's memory (rt_rtxdi_bridge.hlsli) and the game's own ambient (a battle's
+  // first frames, beside another mod's sun shader) give the front's, whole, and know no back; the bounced light is what stands in that sky's
+  // way, so it is the front's then too: shared alone, a sheet that lies flat between sky and ground gives 1.35 from above and 0.65 from below.
+  surface.transmittance = (sheet && PT_FIRST_SKY) ? THIN_TRANSMITTANCE : 0.f;
   // [OURS OP-256]: a primary has the face rule only where it shines. NVIDIA's own (RAB_Surface.hlsli:316) asks every surface, with the
   // triangle's normal in its G-buffer. The game gives grass an upright normal on standing cards: that light is meant for the normal,
   // not for the card, and the rule took 23 to 30 % of it on a day field (design_recheck_5, M6). A path's surfaces keep the rule. Grass that

@@ -134,7 +134,7 @@ struct Seen {
 };
 inline Seen Surfaces(Picture* picture, const Chain& chain, bool previous, bool shines = false) {
   PtConstants constants = chain.Constants();
-  constants.flags = (previous ? twattila::dlaa_helper::PT_HISTORY : 0u) | (shines ? twattila::dlaa_helper::PT_LOBES : 0u);
+  constants.flags = (constants.flags & twattila::dlaa_helper::PT_SKY_FIRST) | (previous ? twattila::dlaa_helper::PT_HISTORY : 0u) | (shines ? twattila::dlaa_helper::PT_LOBES : 0u);
   if (!picture->Run("", {"PICTURE_SURFACE"}, constants, chain.Now(), chain.Before())) return {.rows = std::vector<Row4>(size_t{PICTURE_PIXELS} * 6)};
   return {.rows = picture->Rows(size_t{PICTURE_PIXELS} * 6)};
 }

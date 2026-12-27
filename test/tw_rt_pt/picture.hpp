@@ -264,10 +264,12 @@ class Picture {
   bool sun_up = true;
   bool leaf_card = false;  // a card of 10 x 5.8 m at z 4 (picture.hlsl PICTURE_LEAVES): in CreateRoom's room, alone under CreateUnderSky's
   HalfThin half_thin = HalfThin::NONE;  // for CreateRoom and CreateUnderSky
+  bool ground_below = false;            // with half_thin under CreateUnderSky's: the open ground at y 0
   std::array<float, 3> sun_direction = {0.36f, 0.8f, 0.48f};
   // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
   // it the sky is the learned shade.
   std::optional<std::array<float, 6>> sky_cube;
+  bool paths_sky = true;  // PATH_AMBIENT: the paths bring the first surface's sky; without it that is the game's own ambient, which no pass here shows
   std::array<Row4, 5> leg_fog = {};                    // the sun texture's from texel 9 on (rt_leg_fog.hlsli); texel 0's w 0: none known
   std::vector<std::string> more_defines;               // every kernel's, on top of its own
   Row4 hit_colour = {0.40f, 0.36f, 0.30f, 1.f};        // the base colour of the paths' hits off the screen; before Create*
@@ -380,8 +382,13 @@ class Picture {
       HangLeafCard();
       return Fill();
     }
-    if (half_thin != HalfThin::NONE) return HangHalves();
     constexpr float FAR_AWAY = 3000.f;
+    if (half_thin != HalfThin::NONE) {
+      if (ground_below) {
+        Quad({-FAR_AWAY, 0.f, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
+      }
+      return HangHalves();
+    }
     if (scene == SkyScene::RIDGE) {
       constexpr Vector DOWN = {0.92387953f * 60.f, -0.38268343f * 60.f, 0.f};
       for (const float side : {1.f, -1.f}) Quad({0.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {DOWN[0] * side, DOWN[1], 0.f});
@@ -464,7 +471,7 @@ class Picture {
     constexpr uint32_t LIGHTS_REGIR = 512;
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
-                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u),
+                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | (paths_sky ? PATH_AMBIENT : 0u) | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | ((haze || leg_fog[0][3] != 0.f) ? PATH_REFLECT_FOG : 0u),
                                  .path_bounces = path_bounces,
                                  .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u),
                                  .probe_mode = probe_mode,

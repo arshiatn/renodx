@@ -226,8 +226,8 @@ static const float REF_RAY_TRAVEL = 1.0e15f;
 // from the exact start, not around the traced triangle's.
 static const uint REF_DRAWN_NORMAL = 1u << 20;
 // The word's bit 22 (RENODX_TW_REF_SHEET_SEEN; 21 is the materials'): the cloth or sail the camera sees passes its share of the light too, as
-// every one a ray meets (RefTransmittance), the unified paths' first surface. Its direct light (REF_DIRECT) stays the front's, whole, as there. Without the bit
-// all of the first surface's light comes from in front.
+// every one a ray meets (RefTransmittance), the unified paths' first surface. Its direct light (REF_DIRECT) stays the front's, whole, as there. Without the bit,
+// or while the game's own ambient is its sky (no PATH_AMBIENT), all of the first surface's light comes from in front.
 static const uint REF_SHEET_SEEN = 1u << 22;
 
 // A slice's break (REF_BREAK_*; 0: none).
@@ -709,7 +709,7 @@ uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
 #else
   const bool sheet = ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
 #endif
-  if ((ref_word & REF_SHEET_SEEN) != 0u && sheet) ref_seen_share = THIN_TRANSMITTANCE;
+  if ((ref_word & REF_SHEET_SEEN) != 0u && (path_flags & PATH_AMBIENT) != 0u && sheet) ref_seen_share = THIN_TRANSMITTANCE;
 #if defined(REF_GRASS_HITS)
   // How far off the recorded place itself can be along the ray (rt_start_place.hlsli TracedGroundPlace's depth_error: the depth's steps and
   // what float32 loses): over 2 cm from about 75 m (the low cameras) or 110 m on. Drawn ground's start is on the traced ground already.
