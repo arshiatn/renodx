@@ -33,8 +33,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 normal = SurfaceNormal(int2(id.xy), position);
   const float4 start_place = StartPlace(position);
   const float3 offset = DiRayStart(id.xy, position, start_place, normal);
-  di_origin[DiParity()][id.xy] = float4(offset, 0.f);
+  const float sky_step = ((di_flags & DI_SKY) != 0u) ? DiSkyStep(id.xy, position, start_place, surface.normal) : 0.f;
+  di_origin[DiParity()][id.xy] = float4(offset, sky_step);
   surface.origin = position.xyz + offset;
+  surface.sky_origin = DiSkyStart(position.xyz, surface.normal, sky_step, sun[uint2(1, 0)].xyz, surface.origin);
   if ((di_flags & DI_SUN) != 0u) {
     float3 sun_start = PixelSunStart(start_place, normal, sun[uint2(0, 0)].xyz);
     if (OnTracedGround(start_place)) sun_start += normal * (length(sun_start - position.xyz) * (1.f / 1024.f));
