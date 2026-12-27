@@ -135,12 +135,14 @@ void main(uint3 id : SV_DispatchThreadID)
       shine += torch_light;
     } else {
       // [OURS] Exactly Remix's two parts are not there: the helper hands the torches over as one sum (rt_di_shade.hlsl DiStore). Both parts
-      // are taken as of one light that falls on a colour and on a reflectivity, Ray Reconstruction's two guides of the pixel.
+      // are taken as of one light that falls on a colour and on a reflectivity, Ray Reconstruction's two guides of the pixel. Where both are
+      // as good as 0 [NV: RTXPT 303b408 DenoisingGuidesBaker.hlsl:492-495] nothing says what falls there: the sum stays shine.
       const float3 f0 = skin ? surface.channel_2.www : surface.channel_2.w * surface.channel_3.rgb;
       const float3 reflectivity = RrSpecularAlbedo(f0, GlossRoughness(surface.channel_1.w), dot(way, normal));
-      const float3 arriving = torch_light / max(colour + reflectivity, 1e-6f);
+      const float3 reflected = colour + reflectivity;
+      const float3 arriving = (reflected >= 1e-4f) ? torch_light / max(reflected, 1e-4f) : 0.f;
       diffuse += arriving;
-      shine += arriving * reflectivity;
+      shine += (reflected >= 1e-4f) ? arriving * reflectivity : torch_light;
     }
     // As the game's reflection pass lays them on (shaders/reflections_blur_y_0xEAF8F13B.ps_4_0.hlsl): the standard model alone.
     [branch]

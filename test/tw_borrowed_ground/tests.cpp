@@ -17,7 +17,7 @@
 //      specular colour) a white coat, diffuse + shine, then has the ground's own light within B1's bar.
 //  B3. Light to lend (diffuse's w 1) has every pixel of the standard and the skin model that is neither the sky nor water, nor covered since the
 //      trace (its depth more than 16 steps of 24 bits off the traced one; 6 steps off still has it), and no other; those lend 0.
-//  B4. The matte light and the shine stand in the right picture: where a surface has no specular colour, the shine is the torches' where they came
+//  B4. The matte light and the shine stand in the right picture: where a surface has a colour and no specular one, the shine is the torches' where they came
 //      as shine alone, plus the reflection where it came with its material in it, and nothing else, within 1 step.
 //  B5. The lent depth is the game's to the bit, the lent normal the G-buffer's within 1 of 127.
 //  B6. The pass leaves the game's compute stage, targets, depth view and predicate as they were, and a predicate that skips does not skip it.
@@ -1042,7 +1042,8 @@ std::vector<Fault> Faults() {
       {.name = "the skin's own share of the ambient light left out", .frame = 5, .bar = 1, .from = "(skin ? sun.Load(int3(5, 0, 0)).w : 1.f)", .to = "1.f"},
       {.name = "the skin's sheen left out", .frame = 5, .bar = 1, .from = "occlusion * 1.5f", .to = "occlusion * 0.f"},
       {.name = "the bounce without its strength", .frame = 0, .bar = 1, .from = "diffuse += bounce.rgb;", .to = "diffuse += bounce.rgb / LB.strength;"},
-      {.name = "the torches not divided by the surface", .frame = 0, .bar = 1, .from = "torch_light / max(colour + reflectivity, 1e-6f)", .to = "torch_light"},
+      {.name = "the torches not divided by the surface", .frame = 0, .bar = 1, .from = "torch_light / max(reflected, 1e-4f)", .to = "torch_light"},
+      {.name = "the torches divided by a surface that reflects nothing", .frame = 0, .bar = 1, .from = "(reflected >= 1e-4f) ? torch_light / max(reflected, 1e-4f) : 0.f", .to = "torch_light / max(reflected, 1e-6f)"},
       {.name = "the skin's colour squared", .frame = 0, .bar = 1, .from = "ground_diffuse_rule = skin ? 1.f : 0.f;", .to = ""},
       {.name = "the torches' shine taken for all of their light", .frame = 2, .bar = 4, .from = "(ground_flags & GROUND_TORCHES_SHINE) != 0u", .to = "ground_flags == 0xFFFFu"},
       {.name = "the reflection without the surface's reflectivity", .frame = 0, .bar = 1, .from = " * ForwardGameShine(mirror, way)", .to = ""},
