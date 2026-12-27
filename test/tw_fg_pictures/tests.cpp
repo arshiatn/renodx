@@ -43,6 +43,7 @@
 #include <vector>
 #include "../no_dialogs.hpp"
 #include "src/games/twattila/frame_generation.hpp"
+#include "test/tw_helper_log.hpp"
 
 #include "scene_picture.h"
 #include "scene_guides.h"
@@ -616,6 +617,11 @@ int main(int argc, char** argv) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_PRESENTS", presents.c_str());
     SetEnvironmentVariableW(L"RENODX_TW_TEST_PRESENTS_EVENT", L"Local\\renodx_tw_fg_pictures");
     ResetEvent(copying);
+    if (!tw_test::PutHelperLogAway()) {
+      std::printf("FAIL: %c the helper of the run before still holds its log\n", part);
+      failed |= 1 << index;
+      continue;
+    }
     std::wstring command = L"\"" + path + L"\" child " + static_cast<wchar_t>(part) + (screen ? L" screen" : L"");
     STARTUPINFOW startup = {.cb = sizeof(startup), .lpDesktop = (screen ? nullptr : desktop_name), .dwFlags = STARTF_USESTDHANDLES,
                             .hStdInput = GetStdHandle(STD_INPUT_HANDLE), .hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE), .hStdError = GetStdHandle(STD_ERROR_HANDLE)};
@@ -641,6 +647,10 @@ int main(int argc, char** argv) {
     std::ifstream file(log);
     std::stringstream text;
     text << file.rdbuf();
+    if (code != NOT_RUN && !tw_test::IsHelperLogOf(text.str(), child.dwProcessId)) {
+      std::printf("FAIL: %c the log is not this part's own helper's\n", part);
+      code = 1;
+    }
     if (text.str().find("] Fault ") != std::string::npos) {
       std::printf("FAIL: %c the helper crashed (helper_%c.log's last line)\n", part, part);
       code = 1;

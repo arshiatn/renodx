@@ -107,11 +107,13 @@
 #include <optional>
 #include <random>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_helper_log.hpp"
 #include "../tw_ssr_shared.hpp"
 
 #include "src/games/twattila/dlaa_bridge.hpp"
@@ -2780,16 +2782,7 @@ int main(int argc, char** arguments) {
   } else if (cell == "refused_growth") {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", L"0,2");
   }
-  std::array<wchar_t, MAX_PATH> own = {};
-  GetModuleFileNameW(nullptr, own.data(), static_cast<DWORD>(own.size()));
-  const std::filesystem::path log_path = std::filesystem::path(own.data()).parent_path() / "renodx-tw-dlaa64.log";
-  // The play before may still have its helper ending: it holds the log, and this play would read its lines. Moved away as the helper
-  // itself does it, so that the last play can still be read.
-  const std::filesystem::path old_log_path = log_path.parent_path() / "renodx-tw-dlaa64.old.log";
-  for (const ULONGLONG until = GetTickCount64() + 60000;
-       MoveFileExW(log_path.c_str(), old_log_path.c_str(), MOVEFILE_REPLACE_EXISTING) == 0 && GetLastError() != ERROR_FILE_NOT_FOUND; Sleep(20)) {
-    if (GetTickCount64() > until) End("the helper of the play before still holds its log");
-  }
+  if (!tw_test::PutHelperLogAway()) End("the helper of the play before still holds its log");
   if (cell == "moving_whole") {
     SetEnvironmentVariableW(L"RENODX_TW_NO_CLUSTERS", L"1");
   }
@@ -3048,7 +3041,9 @@ int main(int argc, char** arguments) {
   bar("a tile and a soldier have no surface", bars.strange == 0);
   bar("no placed mesh, no entry: every tile without a surface", left == 0);
   // The helper's own lines.
-  std::ifstream log(log_path);
+  const std::string helper_log = tw_test::ReadHelperLog();
+  bar("the log is this run's own helper's", tw_test::IsHelperLogOf(helper_log));
+  std::istringstream log(helper_log);
   uint32_t layer_errors = 0;
   uint32_t made = 0;
   uint32_t refused = 0;

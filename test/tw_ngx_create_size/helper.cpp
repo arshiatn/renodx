@@ -10,12 +10,10 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
-#include <format>
-#include <fstream>
-#include <iterator>
 #include <string>
 #include <string_view>
 #include "src/games/twattila/dlaa_bridge.hpp"
+#include "test/tw_helper_log.hpp"
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX NGX resize test";
 extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
@@ -45,11 +43,14 @@ int main() {
     std::puts("FAIL: no D3D11 device");
     return 1;
   }
+  if (!tw_test::PutHelperLogAway()) {
+    std::puts("FAIL: the helper of the run before still holds its log");
+    return 1;
+  }
   bridge_api::first_answer_ms = 300000;  // the first answer waits for the helper's warm-ahead
   int failures = 0;
   const auto count = [](std::string_view line) {
-    std::ifstream file("renodx-tw-dlaa64.log", std::ios::binary);
-    const std::string log = {std::istreambuf_iterator<char>(file), {}};
+    const std::string log = tw_test::ReadHelperLog();
     uint32_t lines = 0;
     for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + 1)) ++lines;
     return lines;
@@ -88,6 +89,10 @@ int main() {
   answered = 0;
   for (uint32_t index = 0; index < 3; ++index) answered += frame(SIZES[1], PRESET_L, false) ? 1 : 0;
   expect("control: another preset", answered, 3, 2, 1);
+  if (!tw_test::IsHelperLogOf(tw_test::ReadHelperLog())) {
+    std::puts("FAIL the log is this run's own helper's");
+    ++failures;
+  }
   bridge_api::Shutdown();
   std::puts(failures == 0 ? "PASS: resize through the helper" : "FAILED: resize through the helper");
   return failures == 0 ? 0 : 1;

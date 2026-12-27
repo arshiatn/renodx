@@ -56,6 +56,7 @@
 #define main LifetimeMain
 #include "test/tw_helper_lifetime/tests.cpp"
 #undef main
+#include "test/tw_helper_log.hpp"
 
 #include <DirectXPackedVector.h>
 #include <execution>
@@ -116,6 +117,7 @@ std::vector<uint8_t> ReadBack(const Game& game, ID3D11Texture2D* texture, UINT p
 int main(int argc, char** argv) {
   using namespace bridge_api;
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a failed check ends the process
+  Check(tw_test::PutHelperLogAway(END_LIMIT), "the last run's helper let go of the log");
   auto& bridge = bridge_api::bridge;
   const bool soft = HasWord(argc, argv, "case=soft");
   const bool bed = HasWord(argc, argv, "bed=1");
@@ -786,8 +788,8 @@ int main(int argc, char** argv) {
   Shutdown();
   CheckClosed();
   if (idle) {
-    std::ifstream file("renodx-tw-dlaa64.log", std::ios::binary);
-    const std::string log((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const std::string log = ReadHelperLog();
+    Check(tw_test::IsHelperLogOf(log), "the log is this run's own helper's");
     const auto times = [&](std::string_view line) {
       size_t count = 0;
       for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + line.size())) ++count;
