@@ -21724,6 +21724,7 @@ class RtScene12 {
       // came from the wrong vertices, its alpha test changing every frame).
       uint32_t scene_triangles = 0;
       bool has_moving = false;
+      bool has_things = false;  // built from clusters
       slot->capture_keys.resize(details_ ? capture_count : 0u);
       slot->capture_flags.resize(details_ ? capture_count : 0u);
       for (uint32_t index = 0; index < capture_count; ++index) {
@@ -21735,11 +21736,13 @@ class RtScene12 {
         const bool clustered = clusters_ && (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0 && capture_part[index] == CapturePart::REST;
         const auto [moving, values] = brings_materials ? moving_draws[index] : std::pair<HitMaterialData::Moving, uint32_t>{};
         has_moving = has_moving || (moving.surface != 0 && placement.record != UINT32_MAX);
+        const uint32_t thing_triangles = (clustered ? ThingTriangles(capture.flags, capture.instances) : 0u);
+        has_things = has_things || (thing_triangles != 0 && placement.record != UINT32_MAX);
         const CaptureEntry entry = {capture.first_vertex, capture.vertex_count / 3 * 3, placement.normal_offset, placement.uv_offset,
                                     placement.record, RecordWord(shared.rt_capture_slices[index], RecordFlags(capture, placement.masked, version) | (moving.surface != 0 ? RECORD_ENTRY : 0u)),
                                     scene_triangles, capture.flags | (updated ? 0x80000000u : 0u),  // CAPTURE_UPDATED
                                     placement.masked ? std::bit_cast<uint32_t>(cutoff_of(shared.rt_capture_cutoffs[index])) : 0u,
-                                    moving.surface | ((clustered ? ThingTriangles(capture.flags, capture.instances) : 0u) << 16), moving.first_entry, values};
+                                    moving.surface | (thing_triangles << 16), moving.first_entry, values};
         std::memcpy(slot->table_data + (index * entry.size()), entry.data(), sizeof(entry));
         sheets_met_ = sheets_met_ || (version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0);
         if (placement.record != UINT32_MAX) scene_triangles += capture.vertex_count / 3;
@@ -21772,6 +21775,13 @@ class RtScene12 {
       // The position pool for this dispatch and the compact one below (no pass between them binds the scratch).
       list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, position_pool_->GetGPUVirtualAddress());
       list->Dispatch(std::min(scene_groups, 65535u), (scene_groups + 65534) / 65535, 1);
+      if (has_things) {
+        // What came out empty in a cluster goes to a corner of it: read only once every group's stores are there (rt_scene_data.cs_6_5.hlsl POINTS_PASS).
+        const D3D12_RESOURCE_BARRIER emptied = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = vertex_buffer_.Get()}};
+        list->ResourceBarrier(1, &emptied);
+        list->SetComputeRoot32BitConstant(ROOT_DISPATCH, 1u, 2);
+        list->Dispatch(std::min(scene_groups, 65535u), (scene_groups + 65534) / 65535, 1);
+      }
       if (has_moving) {
         hit_materials_.WordsWritten(list, false);
       }

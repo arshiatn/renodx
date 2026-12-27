@@ -18,8 +18,8 @@
 //    CONTROLS: the marks taken off the table (today's NaN), the marks on every capture (points everywhere), garbage at its own
 //    first vertex (past MAX_COORDINATE).
 //    Captures built from clusters, of things of 2 to 193 triangles (R-2939, R-3644): a left-out triangle is a point on a corner of its cluster that stands, so no NaN beside one that
-//    stands and no box grows; a cluster with none that stands stays empty. CONTROLS: the things' triangles taken off the table (NaN
-//    beside those that stand), the mark for an update in their place (points at the camera: the boxes grow); PLANTED_CLUSTERS.
+//    stands and no box grows; a cluster with none that stands stays empty; the same places in 16 runs. CONTROLS: the things' triangles taken
+//    off the table and the second dispatch left out (NaN beside those that stand), the mark for an update in their place (points at the camera: the boxes grow); PLANTED_CLUSTERS.
 // 6. The host's camera (rt_camera.hpp) from 1000 view-projections with jitter within 1 cm, 5 km from the origin. CONTROL: row 2 for
 //    row 3.
 // 7. A structure of 64 triangles updated 30 times while some become points and points become triangles: every ray's hit as a fresh
@@ -1114,8 +1114,8 @@ int main(int argc, char** argv) {
   ComPtr<ID3D12DescriptorHeap> descriptors;
   CHECK(SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&descriptors))));
 
-  // One dispatch of the scene's pass, as the host sends it (rows of 65535 groups).
-  const auto run = [&](const Kernels& kernels, const Scene& scene, Output* output) {
+  // The scene's pass, as the host sends it (rows of 65535 groups): one dispatch, two with captures built from clusters (`points`).
+  const auto run = [&](const Kernels& kernels, const Scene& scene, Output* output, bool points = true) {
     enum : size_t { POSITIONS, UVS, RECORDS, ARGUMENTS, VERTICES, LEFT_OUT, PLACES, OUTPUTS };  // PLACES: in POSITIONS' buffer
     const std::array<uint64_t, OUTPUTS> sizes = {scene.positions.size() * 4, scene.uvs.size() * 4, scene.records.size() * 16,
                                                  scene.arguments.size() * 4, scene.vertices.size() * 16, LEFT_OUT_WORDS * 4, scene.places.size() * 8};
@@ -1185,6 +1185,12 @@ int main(int argc, char** argv) {
     list->SetComputeRootUnorderedAccessView(7, written[POSITIONS]->GetGPUVirtualAddress());
     list->SetComputeRootDescriptorTable(8, descriptors->GetGPUDescriptorHandleForHeapStart());
     list->Dispatch(std::min(scene.groups, ROW_GROUPS), (scene.groups + ROW_GROUPS - 1) / ROW_GROUPS, 1);
+    if (points && !scene.capture_clusters.empty()) {
+      const D3D12_RESOURCE_BARRIER emptied = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = written[VERTICES].Get()}};
+      list->ResourceBarrier(1, &emptied);
+      list->SetComputeRoot32BitConstant(0, 1u, 2);
+      list->Dispatch(std::min(scene.groups, ROW_GROUPS), (scene.groups + ROW_GROUPS - 1) / ROW_GROUPS, 1);
+    }
     barriers(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     for (size_t index = 0; index < OUTPUTS; ++index) {
       list->CopyBufferRegion(readback[index].Get(), 0, written[index].Get(), (index == PLACES) ? CORNER_PLACES_OFFSET : 0, sizes[index]);
@@ -1465,6 +1471,9 @@ int main(int argc, char** argv) {
       if (!run(shipped, unnamed, &today) || !run(shipped, marked, &camera)) return false;
       expect(harm(today.vertices).first > 0, "CONTROL today's NaN in clusters", text(harm(today.vertices)));
       expect(harm(camera.vertices).second > 100.f, "CONTROL points at the camera", text(harm(camera.vertices)));
+      Output emptied;
+      if (!run(shipped, scene, &emptied, false)) return false;
+      expect(harm(emptied.vertices).first > 0, "CONTROL without the second dispatch", text(harm(emptied.vertices)));
       expect(counts_equal(today.left_out, output.left_out), "the counts as without clusters", counted);
       for (const Planted& planted : PLANTED_CLUSTERS) {
         Kernels faulty;
