@@ -46,3 +46,4 @@ foreach ($fault in $Faults) {
   if ($LASTEXITCODE -ne 1) { throw "Cluster places fault not caught ($($fault.Name), exit $LASTEXITCODE)" }
   "FAULT $($fault.Name) caught: $($said | Where-Object { $_ -match 'FAIL' } | Select-Object -First 1)"
 }
+$global:LASTEXITCODE = 0  # the last fault's own exit code 1 is not this script's

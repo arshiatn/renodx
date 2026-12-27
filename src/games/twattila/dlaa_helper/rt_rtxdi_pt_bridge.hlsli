@@ -28,7 +28,8 @@
 //  - with Game's Look a shiny primary has two skies: the game's ambient for the matte part, its reflection cube for the shine
 //    (PtSkies, OpenUSD's light multipliers per lobe); with NVIDIA's Sky Light both come from that cube;
 //  - [OURS OP-003] what a sharp first ray meets has the screen's own colour where the screen shows that face (HitColour), without the hits' materials;
-//  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), without them;
+//  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), until R-2386's textures;
+//    the builds with the hits' materials have them;
 //  - [OURS OP-024] 41 a torch of the Game's Look gives its centre's light while its shadow ray goes to a point of its sphere: with every
 //    denoiser, as FullSample's; at the first surfaces under Ray Reconstruction alone (rt_rtxdi_bridge.hlsli). Real torches are the way
 //    out. NEE's weight is 1: no ray meets a light;

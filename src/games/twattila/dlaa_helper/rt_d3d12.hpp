@@ -25028,9 +25028,9 @@ class RtScene12 {
     // every NRD instance CLEAR_AND_RESTART [NV: NRDSample.cpp:3893] at its run this frame (SIGMA and the AO's REBLUR here,
     // the Light Bounce's and the reflections' in their requests, which come after the frame's trace). The local lights' and
     // the DI passes' history stay: RTXDI's FullSample keeps its reservoirs on a denoiser change [NV: UserInterface.cpp:1679-1681
-    // sets only resetAccumulation]; the DI passes' goes where NRD's gradient comes or goes, with its pages (EnsureDi) [NV: RTX Remix a437ee8
-    // rtx_resources.cpp:758-807]. None known (Close, a play's RestoreObjects; not recorded, [OURS-H1R]): no reset, each
-    // history's own frame test decides.
+    // sets only resetAccumulation]. None known (Close, a play's RestoreObjects; not recorded, [OURS-H1R]): no reset, each
+    // history's own frame test decides. Only the DI passes' goes where NRD's gradient comes or goes, with its pages (EnsureDi)
+    // [NV: RTX Remix a437ee8 rtx_resources.cpp:758-807].
     const AoDenoising ao_denoising = AoDenoisingOf(shared, rrg_shows);
     const bool ao_denoiser_changed = ao_denoising_.has_value() && *ao_denoising_ != ao_denoising;
     ao_denoising_ = ao_denoising;
