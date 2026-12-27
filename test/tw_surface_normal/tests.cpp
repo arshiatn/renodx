@@ -41,8 +41,8 @@ constexpr uint32_t WIDTH = 3840;
 constexpr uint32_t HEIGHT = 2160;
 constexpr double NEAR_PLANE = 1.0;
 constexpr double FAR_PLANE = 12987.0;
-constexpr uint32_t SRVS = 32;  // a dispatch's t0 to t31, then its u0 and u1
-constexpr uint32_t VIEWS = SRVS + 2;
+constexpr uint32_t SRVS = 32;  // a dispatch's t0 to t31, then its u0 to u2
+constexpr uint32_t VIEWS = SRVS + 3;
 
 #define CHECK(condition)                                         \
   do {                                                           \
@@ -306,6 +306,13 @@ int main(int argc, char** argv) {
                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
     for (uint32_t view = 0; view < SRVS; ++view) device->CreateShaderResourceView(nullptr, &none, view_at(dispatch, view));
   }
+  // No draw left its view depth or its triangle's normal (0): the places come from the depth, the normals from the places.
+  const D3D12_SHADER_RESOURCE_VIEW_DESC no_word = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+  device->CreateShaderResourceView(nullptr, &no_word, view_at(0, 2));   // rt_positions.cs_5_0.hlsl's drawn_face
+  device->CreateShaderResourceView(nullptr, &no_word, view_at(1, 30));  // rt_scene.hlsli's geo_normals
+  const D3D12_UNORDERED_ACCESS_VIEW_DESC not_kept = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+  device->CreateUnorderedAccessView(nullptr, nullptr, &not_kept, view_at(0, SRVS + 2));  // its `faces`
   device->CreateShaderResourceView(depth_picture.Get(), nullptr, view_at(0, 0));
   device->CreateUnorderedAccessView(places.Get(), nullptr, nullptr, view_at(0, SRVS));
   device->CreateUnorderedAccessView(sun.Get(), nullptr, nullptr, view_at(0, SRVS + 1));
