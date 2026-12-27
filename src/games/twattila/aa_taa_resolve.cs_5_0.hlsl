@@ -167,7 +167,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
   // A surface that was not there last frame (more than 5% nearer or farther than expected): less history.
   const float previous_distance = t_previous_distance.Load(int3(clamp(int2(history_uv * float2(size)), 0, size - 1), 0));
 #if TW_AA_SKY_AT_INFINITY
-  // A direction has no distance: the sky stood where t_rw_distance keeps it (that formula at depth 1).
+  // [OURS OP-578: NVIDIA's programs named in aa_dlaa_prepare have no TAA of this form] A direction has no distance: the sky stood where t_rw_distance keeps it (that formula at depth 1).
   const float expected = (nearest_depth == 1.f) ? g_taa_projection_z.y / (1.f - g_taa_projection_z.x) : before.w;
 #else
   const float expected = before.w;

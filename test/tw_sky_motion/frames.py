@@ -85,6 +85,17 @@ def clouds(frame):
     return np.concatenate(places) if places else np.zeros((0, 3))
 
 
+def depth_read(copied, drawn, out):
+    """the depth that the motion pass read. In a recording without its draws (torch_pan) the copied one is older: the sea is not in it yet.
+    Where the draws' own depth is nearer by more than motion.hlsli MotionDepthMatches' gate, it is theirs"""
+    bits = np.fromfile(copied, np.uint32)
+    drawn = np.abs(np.fromfile(drawn, np.float32).reshape(len(bits), -1)[:, 0]).astype(np.float64)
+    nearer = (drawn != 0) & (drawn < (bits & 0xFFFFFF) / 0xFFFFFF - 3.999358e-6)
+    if not nearer.any(): return copied, 0
+    np.where(nearer, np.rint(np.where(nearer, drawn, 0) * 0xFFFFFF).astype(np.uint32), bits).tofile(out)
+    return out, int(nearer.sum())
+
+
 def main(recordings, out):
     os.makedirs(out, exist_ok=True); lines = []
     for name, tail, camera in FRAMES:
@@ -100,15 +111,16 @@ def main(recordings, out):
         for key in "aa.drawn_motion", "aa.drawn_depth":
             view = event["values"][key + ".view_format"]
             drawn += [str(view), frame.picture(after[key], DRAWN[view])]
+        read, later = depth_read(frame.picture(depth, 4), drawn[3], f"{out}/{name}.depth.bin")
         cameras = frame.floats(event, "cs", 1, 60)
         assert len(cameras) == 60 and (camera in ("travel", "turn")) != np.array_equal(cameras[:16], cameras[32:48]), (name, camera)
         place = eye(frame, cameras)
         assert camera == "campaign" or place.any(), (name, "no camera of the game fits")
         np.append(cameras, place).astype(np.float32).tofile(f"{out}/{name}.cameras.bin")
         places = clouds(frame) if name == "p2_sky" else np.zeros((0, 3)); places.tofile(f"{out}/{name}.clouds.bin")
-        lines.append("|".join([name, camera, str(width), str(height), frame.picture(depth, 4), *drawn,
+        lines.append("|".join([name, camera, str(width), str(height), read, *drawn,
                                frame.picture(after["aa.motion"], 16), f"{out}/{name}.cameras.bin", f"{out}/{name}.clouds.bin"]))
-        print(name, camera, width, height, "eye", place, "clouds' places", len(places), "from", tail)
+        print(name, camera, width, height, "eye", place, "clouds' places", len(places), "pixels drawn after the copied depth", later, "from", tail)
     open(f"{out}/frames.txt", "w", newline="\n").write("\n".join(lines) + "\n")
 
 
