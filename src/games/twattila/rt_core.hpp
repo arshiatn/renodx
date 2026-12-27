@@ -7697,7 +7697,8 @@ inline void CopyFogCube(ID3D11DeviceContext* native, uint32_t side) {
 // frame, as the game does not tell when it writes it. For NVIDIA's Sky Light at the sun's draw, before the paths that need it, else for the
 // whole reflections at their pass. The cube the fog reads with it, while the fog is drawn: what stands past the clouds in the one is the
 // other (rt_battle_fog.hlsli BATTLE_SKY_OF), so both are of one moment, as NVIDIA's one source is [NV: RTXPT 1.9.0 Sample.cpp:2120,
-// EnvMapBaker.cpp:478-508]. The sky's side; 0: it could not be copied.
+// EnvMapBaker.cpp:478-508]. The fog's own colour and density stay the last fog draw's (OnFogDraw): the one frame of a new weather still has
+// the old one's fog in it. The sky's side; 0: it could not be copied.
 inline uint32_t CopySkyCube(ID3D11DeviceContext* native, ID3D11ShaderResourceView* environment) {
   auto& bridge = dlaa_bridge::bridge;
   if (bridge.rt_environment.frame == runtime.frame) return runtime.environment_side;
