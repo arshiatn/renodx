@@ -5044,8 +5044,9 @@ void ReflectPixel(uint2 id) {
   const float alpha = waves ? (raw_roughness * raw_roughness) : ReflectAlpha(roughness);
   const bool mirror = !waves && ReflectsMirror(roughness);
   // NVIDIA's material on the light: each ray's Fresnel at its half vector, the lobe's own loss kept, then her many bounces [NV: RTXPT
-  // Rtxpt\Shaders\IntroSample\RTReflections.hlsl:67, :101-109; DeferredLightingCombine.hlsl:93-104]. Without it the light is over
-  // the lobe's mean weight and the game's blur multiplies the game's strength on.
+  // Rtxpt\Shaders\IntroSample\RTReflections.hlsl:67, :101-109; the many bounces her path tracer's, BxDF.hlsli:251-271, :305-307, as in every other
+  // part of ours, not her teaching sample's, DeferredLightingCombine.hlsl:93-104]. Without it the light is over the lobe's mean weight and
+  // the game's blur multiplies the game's strength on.
 #if defined(REFLECT_WHOLE_FORM)
   const float4 f0_texel = specular_f0_guide[id];
   const bool material = whole && (path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;
@@ -5297,8 +5298,8 @@ void ReflectPixel(uint2 id) {
   // the split's (light x the share that met, the open share) as the whole light [NV: RTXPT BxDF.hlsli:340-356; NRD-Sample
   // TraceOpaque.cs.hlsl:792-794]. Over the kept draws' weights alone a split pixel whose one draw fell below kept no ray
   // and showed the game's environment undimmed: 1.5 to 6.2 % of the pixels, a bias toward it (R-2322 Y12, d7hb M1). A
-  // mirror's, NRD's occlusion and `round_normal`: the plain mean; NVIDIA's material: the plain mean too, x her many bounces, whose table is
-  // the same mean weight. MUTANT_REFLECT_NO_MEAN_WEIGHT (tests): not x the mean weight.
+  // mirror's, NRD's occlusion and `round_normal`: the plain mean; NVIDIA's material: the plain mean too, x her many bounces
+  // (MaterialShineBounces). MUTANT_REFLECT_NO_MEAN_WEIGHT (tests): not x the mean weight.
   if (bounded) {
 #if defined(MUTANT_REFLECT_NO_MEAN_WEIGHT)
     lobe = draws;
@@ -5547,7 +5548,7 @@ void ReflectPixel(uint2 id) {
   }
 #endif
   // NVIDIA's many bounces over the smoke's light too, which came by the same lobe.
-  if (material && !mirror) current.rgb *= ManyBounces(f0, LobeMeanWeight(n_dot_v, alpha));
+  if (material && !mirror) current.rgb *= MaterialShineBounces(alpha, n_dot_v, f0);
   // The share open to the game's environment: where the rays were traced what they met stands in for it (the reflection pass
   // dims the rest by this too: 1) [NV: RTXPT v1.9.0 IntroSample.cpp:167-172: no occlusion beside traced reflections], without
   // Specular Occlusion 1. `bounded`: the lobe's in one frame may read above 1 (at most 1.63 a draw: GgxSampleWeight x cap_share

@@ -203,7 +203,8 @@ static const uint REF_LIGHT_DISK = 1u << 15;
 // (REF_GROUP: its sum over its w) is the product, the integral of (w / E) L 1{met}, normalised by the group's own weights
 // (the design's numerator / denominator). Its light set is REF_PATHS' (S-c (iv), pinned: RefEmitted's sun and 128 local
 // lights, RefSky past the first vertex), not the module's later one; meta.json's light_set names it (rt_d3d12.hpp
-// REF_LIGHT_SET: a change of RefEmitted or RefSky is a new id). ref_aux's lanes are REF_PATHS': w the inside hits.
+// REF_LIGHT_SET: a change of RefEmitted or RefSky is a new id; with NVIDIA's material in the light its form's number behind
+// it, REF_LIGHT_SET_MATERIAL). ref_aux's lanes are REF_PATHS': w the inside hits.
 static const uint REF_REFLECT_LIGHT = 1u << 16;
 // The word's bits 17-18 (RENODX_TW_REF_MASK, rt_d3d12.hpp REF_MASKS; R-2509): which grass the rays meet. 0 not set and 1
 // no_grass: the helper's own (none but the sun's rays, 0xFD, and the sky's contact, GRASS_STILL). With a name the first hits off

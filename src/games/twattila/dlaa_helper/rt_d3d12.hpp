@@ -17124,6 +17124,9 @@ class RtScene12 {
   static constexpr const char* REF_LIGHT_SET = "ref_paths_5";
   // REF-RL's where the request had the game's environment: a draw that meets nothing brings it (SkyThroughFog).
   static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_5_environment";
+  // Behind it, with NVIDIA's material in the light (PATH_REFLECT_MATERIAL): the form of its many bounces. 1, to 12-27, wrote no name: RTXPT's
+  // teaching sample's; 2: her path tracer's (material_shine.hlsli MaterialShineBounces).
+  static constexpr const char* REF_LIGHT_SET_MATERIAL = "_material_2";
   // Behind either, with the sky's map in the paths (RefSky): the form's number (rt_env.hlsli ENV_FORM_*).
   static constexpr const char* REF_LIGHT_SET_SKY_MAP = "_sky_map_";
   // The lab census built into rt_reference.cs_6_5.hlsl's ref_aux lanes (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli;
@@ -17475,6 +17478,8 @@ class RtScene12 {
       std::string light_set = REF_LIGHT_SET;
       if (run.effect == ReferenceEffect::REFLECT) {
         light_set = (!run.light ? "none" : (((paths.flags & PATH_REFLECT_ENVIRONMENT) != 0) ? REF_LIGHT_SET_ENVIRONMENT : REF_LIGHT_SET));
+        constexpr uint32_t WITH_MATERIAL = PATH_REFLECT_ENVIRONMENT | PATH_REFLECT_MATERIAL;
+        if (run.light && (paths.flags & WITH_MATERIAL) == WITH_MATERIAL) light_set += REF_LIGHT_SET_MATERIAL;
       }
       if (sky_form_ != 0 && light_set != "none") light_set += std::format("{}{}", REF_LIGHT_SET_SKY_MAP, sky_form_);
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(

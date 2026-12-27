@@ -153,7 +153,11 @@
 //    SeenLastFrame before the search (the open sky), the history's flag not asked.
 // 26. NVIDIA's material on the light (PATH_REFLECT_MATERIAL; the ground's normals and part 17's tilted ones, a cube of 1, Squared
 //    Lobe, every roughness and view): on seven surfaces' F0 the light is the lobe's sum with each ray's Fresnel at its half vector x the
-//    many bounces, in doubles, within 1 % (exactly 0 at F0 0), marked 2; the water's strip and a request without the bit keep every byte.
+//    many bounces of RTXPT's path tracer, in doubles, within 1 % (exactly 0 at F0 0), marked 2; the water's strip and a request without the bit
+//    keep every byte. The same sums, the same bar for the exact picture's own pass (rt_reference.cs_6_5.hlsl REF_REFLECT, the light the lobe
+//    meets). Planted in both: the form of RTXPT's teaching sample, and no many bounces. NVIDIA rooms looked
+//    at: the balls of vk_gltf_renderer 2026.12 have Turquin's form with the lobe's own energy (up to 7.5 % apart at F0 0.6), RTXPT's regression
+//    rooms bring no finished picture and hold this factor among everything else.
 //    Then the built-in filter's pair (divided out before the filter, multiplied in after it) within 2 %, and the specular albedo
 //    Ray Reconstruction gets by the bent normal within 1/255 and a step of the add-on's R11G11B10_FLOAT, only where the normal was bent and
 //    never on water. Each has planted faults. Last of all, behind every other part: each view the helper makes of that guide leaves the
@@ -2118,7 +2122,7 @@ int main(int argc, char** argv) {
       fill(tilted_away_texture.Get(), tilted_away.data(), 16);
       CHECK(execute());
       // The light in doubles: the sum of G2 / G1 x Schlick's Fresnel at each draw's half vector over the draws, x the many bounces
-      // of what the lobe loses [NV: RTXPT DeferredLightingCombine.hlsl:93-104]; a draw under the plane counts with nothing.
+      // [NV: RTXPT BxDF.hlsli:251-271, :305-307, her path tracer's; its alpha is the roughness squared]; a draw under the plane counts with nothing.
       std::array<std::array<std::array<std::array<std::array<double, 3>, SURFACES>, 7>, 6>, 2> material_light = {};  // [tilted][column][row][surface][channel]
       for (size_t tilt = 0; tilt < 2; ++tilt) {
         for (size_t column = 0; column < roughnesses.size(); ++column) {
@@ -2129,24 +2133,21 @@ int main(int argc, char** argv) {
             const bool mirror = roughnesses[column] < 0.05;
             double kept = 1.0;                          // the lobe over the plane
             double grazing = std::pow(1.0 - n_dot_v, 5.0);  // the same x (1 - v.h)^5
-            double whole_lobe = 1.0;
+            double lost = 0.0;  // the many bounces' share before F0
             if (!mirror) {
               const Vec3 x_axis = Normalize(mix(view, 1.0, bent, -n_dot_v));
               const Vec3 y_axis = Cross(bent, x_axis);
               const Vec3 local = {std::sqrt(1.0 - n_dot_v * n_dot_v), 0.0, n_dot_v};
               const auto over = [&](const Vec3& l) { return (l.x * x_axis.y + l.y * y_axis.y + l.z * bent.y >= 0.0) ? 1.0 : 0.0; };
               const double alpha = ReflectAlpha(roughnesses[column], true);
-              const auto draws = cap_draws(alpha, n_dot_v, false, over);
-              whole_lobe = draws[3];
-              kept = draws[4];
+              lost = std::lerp(0.2 * alpha, (0.32 * alpha) + (1.94 * alpha * alpha), n_dot_v);
+              kept = cap_draws(alpha, n_dot_v, false, over)[4];
               grazing = cap_draws(alpha, n_dot_v, false, [&](const Vec3& l) { return over(l) * std::pow(1.0 - std::sqrt(0.5 * (1.0 + Dot(local, l))), 5.0); })[4];
             }
             for (size_t surface = 0; surface < SURFACES; ++surface) {
               for (size_t channel = 0; channel < 3; ++channel) {
                 const double f0 = f0_of(surface, channel);
-                const double mean = f0 + (far_end(surface) - f0) / 21.0;
-                const double bounces = mirror ? 1.0 : (1.0 + mean * (1.0 - whole_lobe) / (1.0 - mean * (1.0 - whole_lobe)));
-                material_light[tilt][column][row][surface][channel] = (f0 * kept + (far_end(surface) - f0) * grazing) * bounces;
+                material_light[tilt][column][row][surface][channel] = (f0 * kept + (far_end(surface) - f0) * grazing) * (1.0 + f0 * lost);
               }
             }
           }
@@ -2191,6 +2192,38 @@ int main(int argc, char** argv) {
       };
       Pass filter_whole;
       CHECK(make_pass(L"rt_reflect_filter.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &filter_whole));
+      // The strips' means against `material_light`, the water's left out: within the bar, or within 4 standard errors where the samples
+      // cannot tell the bar.
+      using Strips = std::vector<std::array<Stats, 3>>;  // [(column x views + row) x SURFACES + surface][channel]
+      struct Judged {
+        bool holds = true;
+        size_t by_noise = 0;
+        double worst = -1.0;
+        std::array<size_t, 4> at = {};  // the worst sum's column, row, surface, channel
+      };
+      const auto judge_light = [&](const Strips& strips, size_t tilt, double bar) {
+        Judged judged;
+        for (size_t column = 0; column < roughnesses.size(); ++column) {
+          for (size_t row = 0; row < view_cosines.size(); ++row) {
+            for (size_t surface = 1; surface < WATER; ++surface) {
+              for (size_t channel = 0; channel < 3; ++channel) {
+                const Stats& strip = strips[(column * view_cosines.size() + row) * SURFACES + surface][channel];
+                const double expected = material_light[tilt][column][row][surface][channel];
+                const double off = std::abs(strip.Mean() - expected);
+                judged.by_noise += (4.0 * strip.Error() > bar * expected) ? 1 : 0;
+                judged.holds = judged.holds && off <= std::max(bar * expected, 4.0 * strip.Error());
+                if (off > judged.worst * std::max(expected, 1e-6)) {
+                  judged.worst = off / std::max(expected, 1e-6);
+                  judged.at = {column, row, surface, channel};
+                }
+              }
+            }
+          }
+        }
+        return judged;
+      };
+      // At most 2 % of the sums may be the noise's to judge.
+      const size_t most_by_noise = roughnesses.size() * view_cosines.size() * (WATER - 1) * 3 / 50;
       struct MaterialArm {
         const char* fault;  // nullptr: must hold; else must fail somewhere
         bool filtered;      // the built-in filter's pair; else the samples as they come
@@ -2198,11 +2231,17 @@ int main(int argc, char** argv) {
         Mutation mutation = {};
         bool tilted = false;  // a fault that only tilted normals show
       };
-      const std::array<MaterialArm, 13> material_arms = {{
+      const std::array<MaterialArm, 15> material_arms = {{
           {nullptr, false, false},
           {nullptr, true, false},
           {"over the mean weight too", false, false, {L"rt_path.hlsli", "round_normal || waves || material) ? 1.f", "round_normal || waves) ? 1.f"}},
-          {"no many bounces", false, false, {L"rt_path.hlsli", "if (material && !mirror) current.rgb *= ManyBounces", "if (false) current.rgb *= ManyBounces"}},
+          {"no many bounces", false, false, {L"rt_path.hlsli", "if (material && !mirror) current.rgb *= MaterialShineBounces", "if (false) current.rgb *= MaterialShineBounces"}},
+          {"the teaching sample's many bounces", false, false,
+           {L"rt_path.hlsli", "if (material && !mirror) current.rgb *= MaterialShineBounces(alpha, n_dot_v, f0);",
+            "const float lost = 1.f - LobeMeanWeight(n_dot_v, alpha);\n"
+            "  const float3 average = f0 + (saturate(50.f * f0.g) - f0) / 21.f;\n"
+            "  if (material && !mirror) current.rgb *= 1.f + average / (1.f - lost * average) * lost;"}},
+          {"the many bounces of the roughness, not of its square", false, false, {L"rt_path.hlsli", "current.rgb *= MaterialShineBounces(alpha,", "current.rgb *= MaterialShineBounces(sqrt(alpha),"}},
           {"a far end of 1 at every F0", false, false, {L"material_shine.hlsli", "return f0 + (saturate(50.f * f0.g) - f0) * pow(", "return f0 + (1.f - f0) * pow("}},
           {"the half vector from the view turned round", false, false,
            {L"rt_path.hlsli", "const float3 material_weight = weight * (material ? MaterialShineFresnel(f0, dot(view, normalize(view + direction)))",
@@ -2226,7 +2265,7 @@ int main(int argc, char** argv) {
         const double bar = arm.filtered ? 0.02 : 0.01;
         for (size_t tilt = arm.tilted ? 1u : 0u; tilt < ((arm.fault == nullptr || arm.tilted) ? 2u : 1u); ++tilt) {
           ID3D12Resource* const guide_normals = (tilt == 0) ? normals_texture.Get() : tilted_away_texture.Get();
-          std::vector<std::array<Stats, 3>> strips(roughnesses.size() * view_cosines.size() * SURFACES);
+          Strips strips(roughnesses.size() * view_cosines.size() * SURFACES);
           // The first frame's bytes without the bit, the F0 there or not: today's form at every pixel, and the water's with the bit.
           const std::vector<uint8_t> today = trace_material(rays, filter, guide_normals, nullptr, false, 1);
           const bool today_kept = arm.fault != nullptr || trace_material(rays, filter, guide_normals, f0_texture.Get(), false, 1) == today;
@@ -2254,29 +2293,8 @@ int main(int argc, char** argv) {
               }
             }
           }
-          // Within the bar, or within 4 standard errors where the samples cannot tell the bar: at most 2 % of the sums.
-          bool holds = true;
-          double worst = -1.0;
-          std::array<size_t, 4> at = {};
-          size_t judged_by_noise = 0;
-          for (size_t column = 0; column < roughnesses.size(); ++column) {
-            for (size_t row = 0; row < view_cosines.size(); ++row) {
-              for (size_t surface = 1; surface < WATER; ++surface) {
-                for (size_t channel = 0; channel < 3; ++channel) {
-                  const Stats& strip = strips[(column * view_cosines.size() + row) * SURFACES + surface][channel];
-                  const double expected = material_light[tilt][column][row][surface][channel];
-                  const double off = std::abs(strip.Mean() - expected);
-                  judged_by_noise += (4.0 * strip.Error() > bar * expected) ? 1 : 0;
-                  holds = holds && off <= std::max(bar * expected, 4.0 * strip.Error());
-                  if (off > worst * std::max(expected, 1e-6)) {
-                    worst = off / std::max(expected, 1e-6);
-                    at = {column, row, surface, channel};
-                  }
-                }
-              }
-            }
-          }
-          const bool known = arm.fault != nullptr || judged_by_noise * 50 <= roughnesses.size() * view_cosines.size() * (WATER - 1) * 3;
+          const auto [holds, judged_by_noise, worst, at] = judge_light(strips, tilt, bar);
+          const bool known = arm.fault != nullptr || judged_by_noise <= most_by_noise;
           const bool all_hold = holds && known && marks_wrong == 0 && water_wrong == 0 && black_wrong == 0 && today_kept;
           const bool passed = all_hold == (arm.fault == nullptr);
           std::printf("%s 26 NVIDIA's material, %s%s%s%s: %s %.0f %% (worst %.2f %% off at r %.2f n.v %.3f, surface %zu channel %zu: %.5f against %.5f; %zu sums known "
@@ -2286,6 +2304,87 @@ int main(int argc, char** argv) {
                       roughnesses[at[0]], view_cosines[at[1]], at[2], at[3], strips[(at[0] * view_cosines.size() + at[1]) * SURFACES + at[2]][at[3]].Mean(),
                       material_light[tilt][at[0]][at[1]][at[2]][at[3]], judged_by_noise, marks_wrong, water_wrong, black_wrong,
                       (arm.fault != nullptr) ? "not asked" : (today_kept ? "the F0 changes no byte" : "THE F0 CHANGES BYTES"));
+          if (!passed) ++failures;
+        }
+      }
+      // The exact picture's own pass over the same surfaces from the player's start: the light the lobe meets, with the material.
+      struct ExactArm {
+        const char* fault;  // nullptr: must hold; else must fail somewhere
+        Mutation mutation = {};
+        bool table = false;  // the fault reads the lobe's table, which the pass itself does not
+      };
+      const std::array<ExactArm, 3> exact_arms = {{
+          {nullptr},
+          {"the teaching sample's many bounces",
+           {L"rt_reference.cs_6_5.hlsl", "const float3 many_bounces = ((material && !mirror) ? MaterialShineBounces(alpha, max(view_local.z, 0.f), f0) : 1.f);",
+            "const float lost = 1.f - LobeMeanWeight(max(view_local.z, 0.f), alpha);\n"
+            "    const float3 average = f0 + (saturate(50.f * f0.g) - f0) / 21.f;\n"
+            "    const float3 many_bounces = ((material && !mirror) ? (1.f + average / (1.f - lost * average) * lost) : 1.f);"},
+           true},
+          {"no many bounces", {L"rt_reference.cs_6_5.hlsl", " * many_bounces * met_light", " * met_light"}},
+      }};
+      for (const ExactArm& arm : exact_arms) {
+        constexpr uint32_t REF_SAME_START = 1;
+        constexpr uint32_t REF_REFLECT_LIGHT = 1u << 16;
+        constexpr uint32_t SLICES = 8;
+        constexpr uint32_t SLICE_SAMPLES = 8;
+        constexpr double BAR = 0.01;
+        Pass exact_picture;
+        CHECK(make_pass(L"rt_reference.cs_6_5.hlsl", {L"REF_REFLECT"}, &exact_picture, (arm.fault != nullptr) ? &arm.mutation : nullptr));
+        for (size_t tilt = 0; tilt < ((arm.fault == nullptr) ? 2u : 1u); ++tilt) {
+          const ComPtr<ID3D12Resource> sums_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+          fill(sums_texture.Get(), std::vector<std::array<float, 4>>(positions.size()).data(), 16);
+          CHECK(execute());
+          std::map<std::string, ID3D12Resource*> bound = {{"scene", open_scene.tlas.Get()},
+                                                          {"position_pool", open_scene.vertices.Get()},
+                                                          {"positions", positions_texture.Get()},
+                                                          {"sun", sun_texture.Get()},
+                                                          {"guide_normals", ((tilt == 0) ? normals_texture : tilted_away_texture).Get()},
+                                                          {"guide_roughness", roughness_texture.Get()},
+                                                          {"specular_f0_guide", f0_texture.Get()},
+                                                          {"environment", cubes[0].Get()},
+                                                          {"ref_group_sum", sums_texture.Get()}};
+          if (arm.table) bound["reflect_lobe_weight"] = table_texture.Get();
+          bind_pass(&exact_picture, bound);
+          set_uint(&exact_picture, "Settings", "width", WIDTH);
+          set_uint(&exact_picture, "Settings", "height", HEIGHT);
+          set_uint(&exact_picture, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_REFLECT_ENVIRONMENT | PATH_SQUARED_LOBE | PATH_REFLECT_MATERIAL);
+          set_constant(&exact_picture, "Paths", "view_projection", from_above.data(), sizeof(from_above));
+          set_uint(&exact_picture, "Reference", "ref_word", REF_SAME_START | REF_REFLECT_LIGHT);
+          set_uint(&exact_picture, "Reference", "ref_a", SLICE_SAMPLES);
+          set_uint(&exact_picture, "Reference", "ref_d", SLICES * SLICE_SAMPLES);
+          set_uint(&exact_picture, "Reference", "ref_f", WIDTH);
+          set_uint(&exact_picture, "Reference", "ref_g", HEIGHT);
+          for (uint32_t slice = 0; slice < SLICES; ++slice) {
+            set_uint(&exact_picture, "Reference", "ref_b", slice * SLICE_SAMPLES);
+            CHECK(dispatch(&exact_picture, WIDTH, HEIGHT));
+          }
+          const std::vector<uint8_t> sums = read(sums_texture.Get(), 16);
+          Strips strips(roughnesses.size() * view_cosines.size() * SURFACES);
+          size_t samples_wrong = 0;
+          size_t black_wrong = 0;
+          for (uint32_t y = 0; y < HEIGHT; ++y) {
+            for (uint32_t x = 0; x < WIDTH; ++x) {
+              const size_t surface = surface_at(x);
+              if (!inside(x, y) || surface == WATER) continue;
+              std::array<float, 4> sum;
+              std::memcpy(sum.data(), sums.data() + ((size_t{y} * WIDTH + x) * 16), 16);
+              samples_wrong += (sum[3] == static_cast<float>(SLICES * SLICE_SAMPLES)) ? 0 : 1;
+              for (size_t channel = 0; channel < 3; ++channel) {
+                strips[((x / cell_width) * view_cosines.size() + (y / cell_height)) * SURFACES + surface][channel].Add(sum[channel] / double{SLICES * SLICE_SAMPLES});
+                black_wrong += (surface == 0 && sum[channel] != 0.f) ? 1 : 0;
+              }
+            }
+          }
+          const auto [holds, judged_by_noise, worst, at] = judge_light(strips, tilt, BAR);
+          const bool known = arm.fault != nullptr || judged_by_noise <= most_by_noise;
+          const bool passed = (holds && known && samples_wrong == 0 && black_wrong == 0) == (arm.fault == nullptr);
+          std::printf("%s 26 the exact picture's pass%s%s%s: %s %.0f %% (worst %.2f %% off at r %.2f n.v %.3f, surface %zu channel %zu: %.5f against %.5f; %zu sums known less well "
+                      "than the bar); off: %zu pixels' samples, %zu values at F0 0\n",
+                      passed ? "PASS" : "FAIL", (tilt == 0) ? "" : ", normals tilted 30 degrees", (arm.fault != nullptr) ? ", CONTROL " : "", (arm.fault != nullptr) ? arm.fault : "",
+                      holds ? "every sum within" : "NOT every sum within", BAR * 100.0, worst * 100.0, roughnesses[at[0]], view_cosines[at[1]], at[2], at[3],
+                      strips[(at[0] * view_cosines.size() + at[1]) * SURFACES + at[2]][at[3]].Mean(), material_light[tilt][at[0]][at[1]][at[2]][at[3]], judged_by_noise, samples_wrong,
+                      black_wrong);
           if (!passed) ++failures;
         }
       }
