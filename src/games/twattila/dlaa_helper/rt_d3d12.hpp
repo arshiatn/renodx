@@ -5397,16 +5397,6 @@ class RtScene12 {
     playback_ = {};
     std::error_code error;
     const std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests = RecordingRequests(recording);
-    // A file ReadAhead read, else read here.
-    const auto read = [&](const std::filesystem::path& path, PlaybackFile* file) {
-      const LoadTimer timer = {.sum = &load_waits_[LOADING_READ]};
-      const auto ahead = std::ranges::find(read_ahead_, path, [](const std::unique_ptr<ReadAheadFile>& entry) { return entry->path; });
-      if (ahead == read_ahead_.end()) return ReadPlaybackFile(path, file, report);
-      const bool read_ahead = (*ahead)->read.get();
-      *file = std::move((*ahead)->file);
-      if (!read_ahead) *report = (*ahead)->report;
-      return read_ahead;
-    };
     if (requests.empty()) {
       *report = std::format("no requests in {}", renodx::utils::path::ToUtf8(recording));
       return false;
@@ -5418,7 +5408,10 @@ class RtScene12 {
     // The shared textures: the inputs as the first request has them (every input then), the outputs as the state has them.
     PlaybackFile first;
     PlaybackFile state;
-    if (!read(std::get<2>(requests.front()), &first) || !read(recording / L"state.bin", &state)) return false;
+    {
+      const LoadTimer timer = {.sum = &load_waits_[LOADING_READ]};
+      if (!TakePlaybackFile(std::get<2>(requests.front()), &first, report) || !TakePlaybackFile(recording / L"state.bin", &state, report)) return false;
+    }
     PlayStamp("files read");
     if (first.block.size() < offsetof(dlaa_bridge::Shared, generation)) {
       *report = "the first request has no block";
@@ -5581,6 +5574,11 @@ class RtScene12 {
         return false;
       }
     }
+    // The inputs beside the state's load: both mostly wait, for files, for memory and for the card. A bake made again reads the first
+    // request's file in it: the inputs after it then, as before.
+    std::string inputs_why;
+    std::future<bool> inputs = std::async((opened_scene && rebake.block == nullptr) ? std::launch::async : std::launch::deferred, &RtScene12::StageRequests, this,
+                                          std::cref(requests), std::move(first), std::cref(progress), &inputs_why);
     // state.bin read once (LoadRecordingState read its 2.35 GB again at 4K before).
     const bool loaded = opened_scene && LoadRecordingState(state.data, rebake, &playback_.first_frame, report);
     state = {};
@@ -5591,107 +5589,15 @@ class RtScene12 {
     }
     PlayStamp("state loaded");
     playback_.last_frame = std::get<0>(requests.back());
-    std::vector<uint8_t> recorded_sun;  // a lifted play's (LiftRequestInput): the last one, for the requests recorded without it
-    std::vector<uint8_t> traced_places;  // the last trace's, as recorded
-    std::array<wchar_t, 32> lift_step = {};
-    GetEnvironmentVariableW(L"RENODX_TW_PLAY_EYE_STEP", lift_step.data(), static_cast<DWORD>(lift_step.size()));
-    // Each request's inputs staged once in video memory (an upload's copy there), copied on the GPU into the shared textures
-    // before it: a played frame holds the helper's work and a copy (the inputs' uploads took ~200 ms a request at 4K, the
-    // GPU idle: Nsight's frames were long and its trace's events ran out).
-    for (size_t index = 0; index < requests.size(); ++index) {
-      // The first request's file read once (held through the state's load).
-      PlaybackFile file;
-      const std::filesystem::path& path = std::get<2>(requests[index]);
-      if (index == 0) {
-        file = std::move(first);
-      } else if (!read(path, &file)) {
-        return false;
-      }
-      if (uint32_t block_version = 0; !recording::BlockFitsItsVersion(file.block, &block_version)) {
-        *report = std::format("{}: its block ({} bytes) is shorter than v{}'s ({} bytes)", path.filename().string(),
-                              file.block.size(), block_version, dlaa_bridge::SharedBytes(block_version));
-        return false;
-      }
-      ID3D12GraphicsCommandList4* list = RecorderList();
-      std::vector<ComPtr<ID3D12Resource>> uploads;
-      PlaybackRequest& request = playback_.requests[index];
-      request = {.path = path, .header = file.header};
-      std::vector<StageJob> input_jobs;
-      input_jobs.reserve(file.resources.size() + 1);  // a job's bytes may point into its own remapped copy
-      if (GetEnvironmentVariableW(L"RENODX_TW_PLAY_EYE", nullptr, 0) != 0) {
-        const auto sun = std::ranges::find(file.resources, "sun", &PlaybackResource::name);
-        if (sun != file.resources.end() && sun->bytes.size() >= sizeof(recording::TextureHeader) + 32) {
-          recorded_sun.assign(sun->bytes.begin(), sun->bytes.end());
-        }
-        if (!recorded_sun.empty()) {
-          std::memcpy(request.eye.data(), recorded_sun.data() + sizeof(recording::TextureHeader) + 16, 12);  // its texel 1
-          request.eye[0] += static_cast<float>(_wtof(lift_step.data())) * static_cast<float>(file.header.frame - playback_.requests.front().header.frame);
-          request.eye[3] = 1.f;
-          if (sun == file.resources.end() && file.header.request == 1) {
-            input_jobs.push_back({.name = "sun", .target = playback_.textures.at("sun").Get(), .bytes = recorded_sun});
-            LiftRequestInput(request.eye, &input_jobs.back());
-          }
-        }
-      }
-      if (const auto places = std::ranges::find(file.resources, "positions", &PlaybackResource::name);
-          playback_.places_count > 1 && places != file.resources.end()) {
-        request.has_places = true;
-        if (file.header.request == 1) {
-          traced_places.assign(places->bytes.begin(), places->bytes.end());
-        } else if (file.header.request == 3) {
-          request.water_places = !std::ranges::equal(places->bytes, traced_places);
-        }
-      }
-      for (const auto& [name, bytes, columns, buffer] : file.resources) {
-        const auto texture = playback_.textures.find(name);
-        if (texture == playback_.textures.end() || list == nullptr) continue;
-        StageJob& job = input_jobs.emplace_back(StageJob{.name = name, .target = texture->second.Get(), .bytes = bytes, .columns = columns});
-        if (!ScaleRequestInput(&job, report)) return false;
-        LiftRequestInput(request.eye, &job);
-      }
-      if (!StageAll(input_jobs, report)) return false;
-      for (StageJob& job : input_jobs) {
-        const LoadTimer timer = {.sum = &load_waits_[LOADING_KEEP]};
-        ComPtr<ID3D12Resource> kept = LoadBuffer(job.staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, LOAD_KEPT);
-        if (!kept) {
-          *report = std::format("{}: its {} has no room in video memory", path.filename().string(), job.name);
-          return false;
-        }
-        list->CopyResource(kept.Get(), job.staged.buffer.Get());
-        uploads.push_back(std::exchange(job.staged.buffer, kept));
-        request.inputs.emplace_back(job.target, std::move(job.staged));
-      }
-      if (list != nullptr && !LoadMasks(list, file, &uploads, &request.masks, report)) return false;
-      if (list == nullptr || !RunRecorderList(list)) {
-        *report = std::format("{}: its inputs could not be uploaded", path.filename().string());
-        return false;
-      }
-      // The copies are done (RunRecorderList waited for their fence): the uploads go, then the heaps they lay in.
-      {
-        const LoadTimer timer = {.sum = &load_waits_[LOADING_FREE]};
-        uploads.clear();
-        load_rooms_[LOAD_LIST] = {};
-      }
-      // Its inputs in video memory: the request keeps its block's and cluster sets' bytes alone.
-      request.data.assign(file.block.begin(), file.block.end());
-      request.data.insert(request.data.end(), file.sets.begin(), file.sets.end());
-      request.block_bytes = file.block.size();
-      if (!file.lights.empty()) {
-        std::vector<dlaa_bridge::RtLight> lights(std::min<size_t>(file.lights.size() / sizeof(dlaa_bridge::RtLight), dlaa_bridge::RT_LISTED_LIGHTS));
-        std::memcpy(lights.data(), file.lights.data(), lights.size() * sizeof(dlaa_bridge::RtLight));
-        request.lights = std::make_shared<const std::vector<dlaa_bridge::RtLight>>(std::move(lights));
-      }
-      // A field past an older block's end: 0.
-      const auto block_word = [&](size_t offset) {
-        uint32_t word = 0;
-        if (file.block.size() >= offset + sizeof(word)) std::memcpy(&word, file.block.data() + offset, sizeof(word));
-        return word;
-      };
-      playback_.torch_light = playback_.torch_light || (block_word(offsetof(dlaa_bridge::Shared, rt_path_flags)) & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0;
-      playback_.test_rows = playback_.test_rows || (block_word(offsetof(dlaa_bridge::Shared, rt_path_flags))
-                                                    & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
-      playback_.di = playback_.di || (block_word(offsetof(dlaa_bridge::Shared, rt_di_flags)) & dlaa_bridge::RT_DI_LIGHTS) != 0;
-      progress(static_cast<uint32_t>((index + 1) * 100 / requests.size()));
+    if (!inputs.get()) {
+      *report = inputs_why;
+      return false;
+    }
+    if (!playback_.scale_line.empty()) {
+      *report += std::format("\n[TW player] {}{}.", playback_.scale_line,
+                             (playback_.render_size[0] != 0)
+                                 ? std::format(", {} inputs in {} requests remapped", playback_.remapped_inputs, playback_.remapped_requests)
+                                 : std::string());
     }
     read_ahead_.clear();
     PlayStamp("inputs staged");
@@ -5700,8 +5606,8 @@ class RtScene12 {
 
   // The player's recording read ahead (main.cpp, before Initialize: beside the device's and pipelines' start): its first
   // request's file, state.bin, then its other requests' (LoadPlayback's order), each on a
-  // thread of its own while their sum stays within READ_AHEAD_BYTES and half the free RAM; LoadPlayback takes them and reads
-  // the rest itself. None for a recording LoadPlayback refuses (no complete.txt).
+  // thread of its own while their sum stays within READ_AHEAD_BYTES and half the free RAM; LoadPlayback takes them, and
+  // StageRequests reads the rest, each while the one before is staged. None for a recording LoadPlayback refuses (no complete.txt).
   void ReadAhead(const std::filesystem::path& recording) {
     std::error_code error;
     if (!std::filesystem::exists(recording / L"complete.txt", error)) return;
@@ -5715,9 +5621,7 @@ class RtScene12 {
     for (const std::filesystem::path& path : paths) {
       bytes += std::filesystem::file_size(path, error);
       if (error || bytes > budget) break;
-      ReadAheadFile& ahead = *read_ahead_.emplace_back(std::make_unique<ReadAheadFile>());
-      ahead.path = path;
-      ahead.read = std::async(std::launch::async, [file = &ahead] { return ReadPlaybackFile(file->path, &file->file, &file->report); });
+      ReadFileAhead(path);
     }
   }
 
@@ -5956,12 +5860,14 @@ class RtScene12 {
   void PlayStamp(const char* step) {
     if (!play_stamps_on_) return;
     constexpr std::array<const char*, LOADING_WAITS> WAITS = {"read", "stage", "memory", "copy", "keep", "masks", "gpu", "free"};
-    std::string waited;
-    for (size_t wait = 0; wait < WAITS.size(); ++wait) {
-      const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::duration(load_waits_[wait].exchange(0));
-      if (time.count() >= 1.) waited += std::format(" {} {:.0f}", WAITS[wait], time.count());
+    for (const auto& [name, waits] : {std::pair{step, &load_waits_}, std::pair{"the inputs beside it", &input_waits_}}) {
+      std::string waited;
+      for (size_t wait = 0; wait < WAITS.size(); ++wait) {
+        const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::duration((*waits)[wait].exchange(0));
+        if (time.count() >= 1.) waited += std::format(" {} {:.0f}", WAITS[wait], time.count());
+      }
+      if (!waited.empty()) play_waits_ += std::format("{}{}:{}", (play_waits_.empty() ? "" : ", "), name, waited);
     }
-    if (!waited.empty()) play_waits_ += std::format("{}{}:{}", (play_waits_.empty() ? "" : ", "), step, waited);
     FILETIME created = {};
     FILETIME exited = {};
     FILETIME kernel = {};
@@ -27877,9 +27783,19 @@ class RtScene12 {
     return joined;
   }
 
-  // How long a LoadBuffer's memory is its own: until its list is done (LoadRecordingState's flush, a request's
-  // copy in LoadPlayback), or as long as the scene.
+  // How long a LoadBuffer's memory is its own: until its list is done (LoadRecordingState's flush), or as long as the
+  // scene (a request's inputs, StageRequests).
   enum LoadLifetime : uint32_t { LOAD_LIST = 0, LOAD_KEPT = 1 };
+  // What the player's load waits for (PlayStamp): a file, the uploads' staging and in it their memory and the copying (both
+  // their threads' sums), the inputs' memory in video memory, the masks, the GPU, the uploads' memory given back.
+  enum LoadWait : uint32_t { LOADING_READ, LOADING_STAGE, LOADING_MEMORY, LOADING_COPY, LOADING_KEEP, LOADING_MASKS, LOADING_GPU, LOADING_FREE, LOADING_WAITS };
+  using LoadWaits = std::array<std::atomic<int64_t>, LOADING_WAITS>;
+  // Adds the time until its scope ends to `sum`.
+  struct LoadTimer {
+    std::atomic<int64_t>* sum = nullptr;
+    std::chrono::steady_clock::time_point begun = std::chrono::steady_clock::now();
+    ~LoadTimer() { sum->fetch_add((std::chrono::steady_clock::now() - begun).count(), std::memory_order_relaxed); }
+  };
 
   // A bake's micromaps built again on `list` (LoadRecordingState): its inputs uploaded as Record uploads a CPU bake's (the
   // data, descs, indices at 256-byte places), its array (none when every triangle has a special index); the scratch kept in
@@ -27970,6 +27886,21 @@ class RtScene12 {
     uint64_t offset = 0;
     uint64_t length = 0;
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints;
+  };
+
+  // One part of a recorded resource's bytes (a buffer's, a texture's subresource) in a buffer laid out for its target: `rows` of
+  // `row_bytes`, packed from `from` on, `pitch` apart from `offset` on.
+  struct StagedPart {
+    const uint8_t* from = nullptr;
+    uint64_t row_bytes = 0;
+    uint64_t rows = 0;
+    uint64_t pitch = 0;
+    uint64_t offset = 0;
+
+    [[nodiscard]] uint64_t Bytes() const { return ((rows - 1) * pitch) + row_bytes; }
+    void CopyTo(uint8_t* to) const {
+      for (uint64_t row = 0; row < rows; ++row) std::memcpy(to + (row * pitch), from + (row * row_bytes), row_bytes);
+    }
   };
 
   // A recording's file (ReadPlaybackFile; `data` its bytes, as `view` maps them): its header, its block, its sets' data and its
@@ -28088,6 +28019,22 @@ class RtScene12 {
     std::string report;
     std::future<bool> read;
   };
+  // `path` read on a thread of its own, for TakePlaybackFile (one that is there already stays).
+  void ReadFileAhead(const std::filesystem::path& path) {
+    if (std::ranges::any_of(read_ahead_, [&](const std::unique_ptr<ReadAheadFile>& entry) { return entry->path == path; })) return;
+    ReadAheadFile& ahead = *read_ahead_.emplace_back(std::make_unique<ReadAheadFile>());
+    ahead.path = path;
+    ahead.read = std::async(std::launch::async, [file = &ahead] { return ReadPlaybackFile(file->path, &file->file, &file->report); });
+  }
+  // A file ReadFileAhead read, else read here.
+  bool TakePlaybackFile(const std::filesystem::path& path, PlaybackFile* file, std::string* why) {
+    const auto ahead = std::ranges::find(read_ahead_, path, [](const std::unique_ptr<ReadAheadFile>& entry) { return entry->path; });
+    if (ahead == read_ahead_.end()) return ReadPlaybackFile(path, file, why);
+    const bool read_ahead = (*ahead)->read.get();
+    *file = std::move((*ahead)->file);
+    if (!read_ahead) *why = (*ahead)->report;
+    return read_ahead;
+  }
   // ReadAhead's cap (with half the free RAM): an Attila 4K recording's state.bin (2.35 GB) and its first requests.
   static constexpr uint64_t READ_AHEAD_BYTES = uint64_t{4} << 30;
   // A recording's request files by frame and kind (LoadPlayback's order).
@@ -28179,14 +28126,13 @@ class RtScene12 {
     bool di = false;
     bool test_rows = false;  // a loaded request asks RT_PATH_TAIL_SKY or RT_PATH_SHORT_RANGE (SwapStem's line)
     // RENODX_TW_PLAY_RENDER_SCALE's (PlayAtScale): the render size (0 x 0: as recorded), RT_AMBIENT_QUARTER cleared in the
-    // traces' blocks, its log line (empty: the variable unset), the load report's length before that line, the inputs
+    // traces' blocks, its log line (empty: the variable unset), the inputs
     // remapped (ScaleRequestInput), the requests they came in and the requests staged at the last one.
     std::array<uint32_t, 2> render_size = {};
     bool clear_ambient_quarter = false;
     std::string scale_line;
     std::array<uint32_t, 2> recorded_size = {};  // the per-pixel inputs' (PlayAtScale)
     std::optional<int> inputs_at_render;         // RENODX_TW_PLAY_INPUTS_AT_RENDER's (PlayAtScale)
-    size_t report_bytes = 0;
     uint32_t remapped_inputs = 0;
     uint32_t remapped_requests = 0;
     size_t remapped_through = 0;
@@ -28262,7 +28208,6 @@ class RtScene12 {
   // A recorded request's masks (v74, CHUNK_MASKS): each its own texture, for Put.
   bool LoadMasks(ID3D12GraphicsCommandList4* list, const PlaybackFile& file, std::vector<ComPtr<ID3D12Resource>>* uploads,
                  std::vector<HitTextures::Played>* masks, std::string* report) {
-    const LoadTimer timer = {.sum = &load_waits_[LOADING_MASKS]};
     for (size_t at = 0; at + sizeof(recording::RecordedMask) <= file.masks.size(); at += sizeof(recording::RecordedMask)) {
       recording::RecordedMask mask;
       std::memcpy(&mask, file.masks.data() + at, sizeof(mask));
@@ -28637,12 +28582,12 @@ class RtScene12 {
       for (size_t axis = 0; axis < 3; ++axis) values[texel + axis] -= eye[axis];
     }
   }
-  // A request's recorded input (LoadPlayback, before StageAll stages the request's) at the playback's render
+  // A request's recorded input (StageRequests, before the request's are uploaded) at the playback's render
   // scale (PlayAtScale): a per-pixel input at the shared positions' size point-sampled into the top-left render size, zero
   // past it (positions.w 0: the sky, no ray). One map for all of them, so a render pixel's position, normal, albedo,
   // roughness and colour are one recorded texel (a coherent G-buffer; never min / max or a filter): the harness's
   // HARNESS_RR_INPUT rule with jitter 0 (tw_rt_harness.cpp, "point, not bilinear"). Refused: such an input at another size
-  // or not whole (rows left out, more than one subresource), another input at that size. The load's report gets the log
+  // or not whole (rows left out, more than one subresource), another input at that size. LoadPlayback's report gets the log
   // line. Late light's stay at the recorded size, the others' textures may have the render size (`inputs_at_render`). The motion's
   // values stay the recorded size's: a play at a scale is held against another one, never against the game.
   // Snapshot and reset restores (UploadRecorded) stay StageRecorded's: their state is at the recorded size by design.
@@ -28651,7 +28596,6 @@ class RtScene12 {
   // A member here, not inline in LoadPlayback: no release line-constant site may move (lab_render_scale.md section 3).
   bool ScaleRequestInput(StageJob* job, std::string* why) {
     if (playback_.scale_line.empty()) return true;
-    if (playback_.report_bytes == 0) playback_.report_bytes = why->size();
     const std::string_view name = job->name;
     const std::span<const uint8_t> bytes = job->bytes;
     if (playback_.render_size[0] != 0 && job->columns != 0) {
@@ -28704,7 +28648,7 @@ class RtScene12 {
           }
         }
         job->bytes = remapped;
-        // The requests staged so far (LoadPlayback names each before its inputs): a new one counts once.
+        // The requests staged so far (StageRequests names each before its inputs): a new one counts once.
         const auto staged_requests = static_cast<size_t>(
             std::ranges::find_if(playback_.requests, [](const PlaybackRequest& request) { return request.path.empty(); }) - playback_.requests.begin());
         if (staged_requests != playback_.remapped_through) {
@@ -28714,32 +28658,16 @@ class RtScene12 {
         ++playback_.remapped_inputs;
       }
     }
-    why->resize(playback_.report_bytes);
-    *why += std::format("\n[TW player] {}{}.", playback_.scale_line,
-                        (playback_.render_size[0] != 0)
-                            ? std::format(", {} inputs in {} requests remapped", playback_.remapped_inputs, playback_.remapped_requests)
-                            : std::string());
     return true;
   }
 
-  // A recorded resource's bytes in a new upload buffer laid out for `target`: a buffer's part at its offset (the recorded
-  // buffer's size this one's), a texture's subresources (or the top rows of its one: the vertex texture's; with `columns`,
+  // How a recorded resource's bytes lie in a buffer of `total` bytes laid out for `target`: a buffer's part at its offset (the
+  // recorded buffer's size this one's), a texture's subresources (or the top rows of its one: the vertex texture's; with `columns`,
   // a crop's, the left `columns` texels of them) by their footprints here, its format, size and subresources the recorded
   // ones. CopyStaged puts a crop in the target's top-left; the rest keeps what it held. False: `why` says what did not fit.
-  // `loading`: for the player's load (StageAll), else a buffer the caller keeps as long as it wants.
-  bool StageRecorded(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, uint32_t columns, bool loading, Staged* staged, std::string* why) {
+  bool LayOutRecorded(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, uint32_t columns, Staged* staged, std::vector<StagedPart>* parts,
+                      uint64_t* total, std::string* why) const {
     D3D12_RESOURCE_DESC desc = target->GetDesc();
-    uint8_t* mapped = nullptr;
-    const auto staging = [&](uint64_t upload_bytes) {
-      const LoadTimer timer = {.sum = &load_waits_[LOADING_MEMORY]};
-      const uint64_t buffer_bytes = std::max<uint64_t>(upload_bytes, 256);
-      if (loading) {
-        staged->buffer = LoadBuffer(buffer_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, LOAD_LIST);
-      } else {
-        staged->buffer = Buffer(buffer_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-      }
-      return staged->buffer && SUCCEEDED(staged->buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)));
-    };
     if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
       recording::BufferHeader part = {};
       if (bytes.size() >= sizeof(part)) std::memcpy(&part, bytes.data(), sizeof(part));
@@ -28750,11 +28678,12 @@ class RtScene12 {
       // And from a larger UV pool: what moved had its UVs behind the still ones, now a hit reads them from the corner. The still
       // ones, all it holds, stand at the same places here; each request writes the micromaps' region anew.
       const bool still_uvs = name == "uvs" && part.bytes > desc.Width && part.offset == 0 && length == uint64_t{STATIC_UVS} * 4;
-      if (bytes.size() < sizeof(part) || (part.bytes != desc.Width && !listed && !still_uvs) || part.offset + length > desc.Width || !staging(length)) {
+      if (bytes.size() < sizeof(part) || (part.bytes != desc.Width && !listed && !still_uvs) || part.offset + length > desc.Width) {
         *why = std::format("{}: {} bytes at {} of a {}-byte buffer recorded, {} bytes here", name, length, part.offset, part.bytes, desc.Width);
         return false;
       }
-      std::memcpy(mapped, bytes.data() + sizeof(part), length);
+      *total = length;
+      parts->push_back({.from = bytes.data() + sizeof(part), .row_bytes = length, .rows = 1, .pitch = length});
       staged->offset = part.offset;
       staged->length = length;
     } else {
@@ -28773,28 +28702,49 @@ class RtScene12 {
       std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(subresources);
       std::vector<UINT> rows(subresources);
       std::vector<UINT64> row_bytes(subresources);
-      uint64_t total = 0;
-      device_->GetCopyableFootprints(&desc, 0, subresources, 0, footprints.data(), rows.data(), row_bytes.data(), &total);
+      device_->GetCopyableFootprints(&desc, 0, subresources, 0, footprints.data(), rows.data(), row_bytes.data(), total);
       uint64_t packed = 0;
       for (UINT subresource = 0; subresource < subresources; ++subresource) packed += uint64_t{rows[subresource]} * row_bytes[subresource];
       if (texture.format != desc.Format || texture.width != width || texture.height != height || texture.slices != subresources
-          || (columns != 0 && desc.Width != columns) || texture.rows != rows[0] || texture.row_bytes != row_bytes[0] || bytes.size() < sizeof(texture) + packed
-          || !staging(total)) {
+          || (columns != 0 && desc.Width != columns) || texture.rows != rows[0] || texture.row_bytes != row_bytes[0] || bytes.size() < sizeof(texture) + packed) {
         *why = std::format("{}: recorded {} x {} ({} subresources, format {}{}), here {} x {} ({}, format {})", name, texture.width, texture.height,
                            texture.slices, texture.format, (columns != 0) ? std::format(", its top-left {} x {}", columns, texture.rows) : std::string(),
                            width, height, subresources, static_cast<uint32_t>(desc.Format));
         return false;
       }
-      const LoadTimer timer = {.sum = &load_waits_[LOADING_COPY]};
       const uint8_t* from = bytes.data() + sizeof(texture);
       for (UINT subresource = 0; subresource < subresources; ++subresource) {
-        for (UINT row = 0; row < rows[subresource]; ++row) {
-          std::memcpy(mapped + footprints[subresource].Offset + (uint64_t{row} * footprints[subresource].Footprint.RowPitch), from, row_bytes[subresource]);
-          from += row_bytes[subresource];
-        }
+        parts->push_back({.from = from, .row_bytes = row_bytes[subresource], .rows = rows[subresource], .pitch = footprints[subresource].Footprint.RowPitch,
+                          .offset = footprints[subresource].Offset});
+        from += uint64_t{rows[subresource]} * row_bytes[subresource];
       }
       staged->footprints = std::move(footprints);
     }
+    return true;
+  }
+
+  // A recorded resource's bytes in a new upload buffer laid out for `target` (LayOutRecorded). `loading`: for the player's load
+  // (StageAll), else a buffer the caller keeps as long as it wants.
+  bool StageRecorded(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, uint32_t columns, bool loading, Staged* staged, std::string* why) {
+    std::vector<StagedPart> parts;
+    uint64_t total = 0;
+    if (!LayOutRecorded(name, target, bytes, columns, staged, &parts, &total, why)) return false;
+    uint8_t* mapped = nullptr;
+    {
+      const LoadTimer timer = {.sum = &load_waits_[LOADING_MEMORY]};
+      total = std::max<uint64_t>(total, 256);
+      if (loading) {
+        staged->buffer = LoadBuffer(total, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, LOAD_LIST);
+      } else {
+        staged->buffer = Buffer(total, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      }
+      if (!staged->buffer || FAILED(staged->buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
+        *why = std::format("{}: no memory for its {} bytes", name, total);
+        return false;
+      }
+    }
+    const LoadTimer timer = {.sum = &load_waits_[LOADING_COPY]};
+    for (const StagedPart& part : parts) part.CopyTo(mapped + part.offset);
     staged->buffer->Unmap(0, nullptr);
     return true;
   }
@@ -28818,6 +28768,240 @@ class RtScene12 {
       }
     }
     return staged;
+  }
+
+  // The player's uploads into buffers at rest in COMMON, by way of two halves of one upload buffer: threads fill one while the card's
+  // copy engine, which waits for no other work of the card, takes the other's rows. An upload buffer for each request took longer to
+  // make and to give back than to fill.
+  struct RowUploads {
+    static constexpr uint64_t HALF_BYTES = uint64_t{128} << 20;
+    static constexpr uint64_t PIECE_BYTES = uint64_t{4} << 20;  // a filling thread's at a time
+    static constexpr size_t FILLERS = 8;
+    struct Half {
+      ComPtr<ID3D12CommandAllocator> allocator;
+      uint64_t value = 0;  // the fence's once its rows are taken
+    };
+    struct Piece {
+      StagedPart part;  // whole rows, `offset` their place in `to`
+      ID3D12Resource* to = nullptr;
+      uint64_t at = 0;  // in the half
+    };
+    LoadWaits* waits = nullptr;
+    ComPtr<ID3D12Resource> room;
+    uint8_t* mapped = nullptr;
+    std::array<Half, 2> halves;
+    size_t turn = 0;  // the half being filled
+    std::vector<Piece> pieces;
+    uint64_t used = 0;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    TakenHandle event;
+    uint64_t submitted = 0;
+
+    // No copy is under way over memory that goes.
+    ~RowUploads() { Finished(submitted); }
+
+    bool Make(ID3D12Device* device, ComPtr<ID3D12Resource> upload) {
+      constexpr D3D12_COMMAND_QUEUE_DESC DESC = {.Type = D3D12_COMMAND_LIST_TYPE_COPY};
+      room = std::move(upload);
+      event.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+      return room && event && SUCCEEDED(room->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))
+             && SUCCEEDED(device->CreateCommandQueue(&DESC, IID_PPV_ARGS(queue.GetAddressOf())))
+             && SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.GetAddressOf())))
+             && SUCCEEDED(device->CreateCommandAllocator(DESC.Type, IID_PPV_ARGS(halves[0].allocator.GetAddressOf())))
+             && SUCCEEDED(device->CreateCommandAllocator(DESC.Type, IID_PPV_ARGS(halves[1].allocator.GetAddressOf())))
+             && SUCCEEDED(device->CreateCommandList(0, DESC.Type, halves[0].allocator.Get(), nullptr, IID_PPV_ARGS(list.GetAddressOf()))) && SUCCEEDED(list->Close());
+    }
+
+    bool Finished(uint64_t value) {
+      const LoadTimer timer = {.sum = &(*waits)[LOADING_GPU]};
+      return WaitForGpu(fence.Get(), event.get(), value, FENCE_TIMEOUT);
+    }
+
+    // `part`'s rows on their way into `to`. Its bytes stay where they are until the next Send.
+    bool Add(const StagedPart& part, ID3D12Resource* to) {
+      for (uint64_t row = 0; row < part.rows;) {
+        Piece piece = {.part = part, .to = to};
+        piece.part.from += row * part.row_bytes;
+        piece.part.offset += row * part.pitch;
+        piece.part.rows = std::min(part.rows - row, std::max<uint64_t>(PIECE_BYTES / part.pitch, 1));
+        if (used + piece.part.Bytes() > HALF_BYTES && !Send()) return false;
+        piece.at = used;
+        used += Align(piece.part.Bytes(), 64);
+        row += piece.part.rows;
+        pieces.push_back(piece);
+      }
+      return true;
+    }
+
+    // The half filled and on its way; the other one is free then.
+    bool Send() {
+      if (pieces.empty()) return true;
+      const uint64_t start = turn * HALF_BYTES;
+      {
+        const LoadTimer timer = {.sum = &(*waits)[LOADING_COPY]};
+        std::atomic<size_t> next = 0;
+        std::vector<std::future<void>> fillers;
+        while (fillers.size() < std::min(FILLERS, pieces.size())) {
+          fillers.push_back(std::async(std::launch::async, [&] {
+            for (size_t index = next.fetch_add(1); index < pieces.size(); index = next.fetch_add(1)) {
+              pieces[index].part.CopyTo(mapped + start + pieces[index].at);
+            }
+          }));
+        }
+        for (std::future<void>& filler : fillers) filler.get();
+      }
+      if (FAILED(halves[turn].allocator->Reset()) || FAILED(list->Reset(halves[turn].allocator.Get(), nullptr))) return false;
+      for (const auto& [part, to, at] : pieces) list->CopyBufferRegion(to, part.offset, room.Get(), start + at, part.Bytes());
+      if (FAILED(list->Close())) return false;
+      ID3D12CommandList* const lists[] = {list.Get()};
+      queue->ExecuteCommandLists(1, lists);
+      queue->Signal(fence.Get(), ++submitted);
+      halves[turn].value = submitted;
+      pieces.clear();
+      used = 0;
+      turn = 1 - turn;
+      return Finished(halves[turn].value);
+    }
+
+    // `other_list`, a list of `other_queue`'s, run and waited for once the copies are done.
+    bool Run(ID3D12CommandQueue* other_queue, ID3D12GraphicsCommandList* other_list) {
+      if (FAILED(other_list->Close())) return false;
+      ID3D12CommandList* const lists[] = {other_list};
+      other_queue->ExecuteCommandLists(1, lists);
+      other_queue->Signal(fence.Get(), ++submitted);
+      return Finished(submitted);
+    }
+  };
+
+  // The loaded recording's inputs, each request's staged once in video memory (an upload's copy there) and copied on the GPU into
+  // the shared textures before it: a played frame holds the helper's work and a copy (the inputs' uploads took ~200 ms a request at
+  // 4K, the GPU idle: Nsight's frames were long and its trace's events ran out). `first`: the first request's file. It runs beside
+  // the state's load (LoadPlayback): the recorder's list, `why` and the load's own upload heaps are that one's.
+  bool StageRequests(const std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>>& requests, PlaybackFile first,
+                     const std::function<void(uint32_t)>& progress, std::string* why) {
+    RowUploads uploads = {.waits = &input_waits_};
+    if (!uploads.Make(device_.Get(), Buffer(RowUploads::HALF_BYTES * 2, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ))) {
+      *why = "no memory for the player's uploads";
+      return false;
+    }
+    // The masks go straight into their textures, whose resting state a copy queue does not know: one list of the scene's queue for all requests.
+    ComPtr<ID3D12CommandAllocator> mask_allocator;
+    ComPtr<ID3D12GraphicsCommandList4> mask_list;
+    std::vector<ComPtr<ID3D12Resource>> mask_uploads;
+    std::vector<uint8_t> recorded_sun;  // a lifted play's (LiftRequestInput): the last one, for the requests recorded without it
+    std::vector<uint8_t> traced_places;  // the last trace's, as recorded
+    std::array<wchar_t, 32> lift_step = {};
+    GetEnvironmentVariableW(L"RENODX_TW_PLAY_EYE_STEP", lift_step.data(), static_cast<DWORD>(lift_step.size()));
+    for (size_t index = 0; index < requests.size(); ++index) {
+      const std::filesystem::path& path = std::get<2>(requests[index]);
+      if (index + 1 < requests.size()) {
+        ReadFileAhead(std::get<2>(requests[index + 1]));  // while this one is staged
+      }
+      PlaybackFile file;
+      if (index == 0) {
+        file = std::move(first);
+      } else if (const LoadTimer timer = {.sum = &input_waits_[LOADING_READ]}; !TakePlaybackFile(path, &file, why)) {
+        return false;
+      }
+      if (uint32_t block_version = 0; !recording::BlockFitsItsVersion(file.block, &block_version)) {
+        *why = std::format("{}: its block ({} bytes) is shorter than v{}'s ({} bytes)", path.filename().string(),
+                           file.block.size(), block_version, dlaa_bridge::SharedBytes(block_version));
+        return false;
+      }
+      PlaybackRequest& request = playback_.requests[index];
+      request = {.path = path, .header = file.header};
+      std::vector<StageJob> input_jobs;
+      input_jobs.reserve(file.resources.size() + 1);  // a job's bytes may point into its own remapped copy
+      if (GetEnvironmentVariableW(L"RENODX_TW_PLAY_EYE", nullptr, 0) != 0) {
+        const auto sun = std::ranges::find(file.resources, "sun", &PlaybackResource::name);
+        if (sun != file.resources.end() && sun->bytes.size() >= sizeof(recording::TextureHeader) + 32) {
+          recorded_sun.assign(sun->bytes.begin(), sun->bytes.end());
+        }
+        if (!recorded_sun.empty()) {
+          std::memcpy(request.eye.data(), recorded_sun.data() + sizeof(recording::TextureHeader) + 16, 12);  // its texel 1
+          request.eye[0] += static_cast<float>(_wtof(lift_step.data())) * static_cast<float>(file.header.frame - playback_.requests.front().header.frame);
+          request.eye[3] = 1.f;
+          if (sun == file.resources.end() && file.header.request == 1) {
+            input_jobs.push_back({.name = "sun", .target = playback_.textures.at("sun").Get(), .bytes = recorded_sun});
+            LiftRequestInput(request.eye, &input_jobs.back());
+          }
+        }
+      }
+      if (const auto places = std::ranges::find(file.resources, "positions", &PlaybackResource::name);
+          playback_.places_count > 1 && places != file.resources.end()) {
+        request.has_places = true;
+        if (file.header.request == 1) {
+          traced_places.assign(places->bytes.begin(), places->bytes.end());
+        } else if (file.header.request == 3) {
+          request.water_places = !std::ranges::equal(places->bytes, traced_places);
+        }
+      }
+      for (const auto& [name, bytes, columns, buffer] : file.resources) {
+        const auto texture = playback_.textures.find(name);
+        if (texture == playback_.textures.end()) continue;
+        StageJob& job = input_jobs.emplace_back(StageJob{.name = name, .target = texture->second.Get(), .bytes = bytes, .columns = columns});
+        if (!ScaleRequestInput(&job, why)) return false;
+        LiftRequestInput(request.eye, &job);
+      }
+      bool sent = true;
+      for (StageJob& job : input_jobs) {
+        std::vector<StagedPart> parts;
+        uint64_t total = 0;
+        if (!LayOutRecorded(job.name, job.target, job.bytes, job.columns, &job.staged, &parts, &total, why)) return false;
+        {
+          const LoadTimer timer = {.sum = &input_waits_[LOADING_KEEP]};
+          job.staged.buffer = LoadBuffer(std::max<uint64_t>(total, 256), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, LOAD_KEPT);
+        }
+        if (!job.staged.buffer) {
+          *why = std::format("{}: its {} has no room in video memory", path.filename().string(), job.name);
+          return false;
+        }
+        for (const StagedPart& part : parts) sent = sent && uploads.Add(part, job.staged.buffer.Get());
+        request.inputs.emplace_back(job.target, std::move(job.staged));
+      }
+      // Its last rows too, before its file goes.
+      if (!sent || !uploads.Send()) {
+        *why = std::format("{}: its inputs could not be uploaded", path.filename().string());
+        return false;
+      }
+      if (!file.masks.empty()) {
+        const LoadTimer timer = {.sum = &input_waits_[LOADING_MASKS]};
+        if (!mask_list
+            && (FAILED(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(mask_allocator.GetAddressOf())))
+                || FAILED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, mask_allocator.Get(), nullptr, IID_PPV_ARGS(mask_list.GetAddressOf()))))) {
+          *why = "no command list for the player's masks";
+          return false;
+        }
+        if (!LoadMasks(mask_list.Get(), file, &mask_uploads, &request.masks, why)) return false;
+      }
+      // Its inputs in video memory: the request keeps its block's and cluster sets' bytes alone.
+      request.data.assign(file.block.begin(), file.block.end());
+      request.data.insert(request.data.end(), file.sets.begin(), file.sets.end());
+      request.block_bytes = file.block.size();
+      if (!file.lights.empty()) {
+        std::vector<dlaa_bridge::RtLight> lights(std::min<size_t>(file.lights.size() / sizeof(dlaa_bridge::RtLight), dlaa_bridge::RT_LISTED_LIGHTS));
+        std::memcpy(lights.data(), file.lights.data(), lights.size() * sizeof(dlaa_bridge::RtLight));
+        request.lights = std::make_shared<const std::vector<dlaa_bridge::RtLight>>(std::move(lights));
+      }
+      // A field past an older block's end: 0.
+      const auto block_word = [&](size_t offset) {
+        uint32_t word = 0;
+        if (file.block.size() >= offset + sizeof(word)) std::memcpy(&word, file.block.data() + offset, sizeof(word));
+        return word;
+      };
+      playback_.torch_light = playback_.torch_light || (block_word(offsetof(dlaa_bridge::Shared, rt_path_flags)) & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0;
+      playback_.test_rows = playback_.test_rows || (block_word(offsetof(dlaa_bridge::Shared, rt_path_flags))
+                                                    & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
+      playback_.di = playback_.di || (block_word(offsetof(dlaa_bridge::Shared, rt_di_flags)) & dlaa_bridge::RT_DI_LIGHTS) != 0;
+      progress(static_cast<uint32_t>((index + 1) * 100 / requests.size()));
+    }
+    if (!uploads.Finished(uploads.submitted) || (mask_list && !uploads.Run(queue_.Get(), mask_list.Get()))) {
+      *why = "the inputs' or the masks' copies did not finish";
+      return false;
+    }
+    return true;
   }
 
   // `staged` (StageRecorded's for `target`) copied on `list` into `target`, resting in `state`.
@@ -29736,16 +29920,8 @@ class RtScene12 {
   std::shared_mutex load_rooms_mutex_;
   std::array<std::array<LoadRoom, 2>, 2> load_rooms_;
   const bool load_rooms_on_ = GetEnvironmentVariableW(L"RENODX_TW_PLAY_COMMITTED_LOAD", nullptr, 0) == 0;
-  // What the player's load waits for (PlayStamp): a file, the uploads' staging and in it their memory and the copying (both
-  // their threads' sums), the inputs' memory in video memory, the masks, the GPU, the uploads' memory given back.
-  enum LoadWait : uint32_t { LOADING_READ, LOADING_STAGE, LOADING_MEMORY, LOADING_COPY, LOADING_KEEP, LOADING_MASKS, LOADING_GPU, LOADING_FREE, LOADING_WAITS };
-  std::array<std::atomic<int64_t>, LOADING_WAITS> load_waits_ = {};
-  // Adds the time until its scope ends to `sum`.
-  struct LoadTimer {
-    std::atomic<int64_t>* sum = nullptr;
-    std::chrono::steady_clock::time_point begun = std::chrono::steady_clock::now();
-    ~LoadTimer() { sum->fetch_add((std::chrono::steady_clock::now() - begun).count(), std::memory_order_relaxed); }
-  };
+  LoadWaits load_waits_ = {};
+  LoadWaits input_waits_ = {};  // StageRequests', beside it
 #endif
   bool dxr12_ = false;
   bool shader_model_6_6_ = false;
