@@ -97,7 +97,8 @@ constexpr auto OnMarkedDraw = []<typename T, typename Context>(Context& command)
       || !asks_nothing(desc.FrontFace.StencilFunc) || !asks_nothing(desc.BackFace.StencilFunc)) {
     return {};
   }
-  native->OMSetDepthStencilState(game_state.Get(), reference | mark);
+  // Under a branch's mark the grass' own 0x40 goes out: with it the byte would be a sheet's.
+  native->OMSetDepthStencilState(game_state.Get(), ((mark == MARK_STRAND_ONE_SIDED) ? (reference & ~(MARK_SHEET ^ mark)) : reference) | mark);
   // `game_reference`: as it was, for a game's own bit among the marks' (the grass' 65 has 0x40). MARK_SHEET is every mark's bits.
   return {.post_data = reinterpret_cast<const void*>(static_cast<uintptr_t>(reference)), .finalize_callback = [](Context& drawn, const void* game_reference) {
     auto* drawn_native = NATIVE(drawn);

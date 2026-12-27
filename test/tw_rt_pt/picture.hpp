@@ -603,6 +603,11 @@ class Picture {
     box.rows[2][3] = along_z;
     return PlaceBodies({box});
   }
+  // HangHalves' card, alone under the sky, this far along x from where it was built.
+  bool SlideCard(float along_x) {
+    card_x_ = along_x;
+    return BuildTopLevel();
+  }
   // These in the box's place, in this order.
   bool PlaceBodies(const std::vector<BodyPose>& bodies) {
     bodies_ = bodies;
@@ -621,19 +626,20 @@ class Picture {
     added["corners_last"] = {.resource = last_.moving_corners.Get(), .elements = static_cast<UINT>(std::max<size_t>(cluster_corners_.size(), 9))};
   }
   // The smoke's cards for the passes from here on: their boxes in a structure of their own, their corners and words behind the scene's in its
-  // pools. The scene is one mesh (CreateRoom, CreateUnderSky's OPEN): its record is the first there.
+  // pools. The scene is one mesh (CreateRoom, CreateUnderSky's OPEN), its record the first there, and a sheet, the third: no box.
   void PutSmoke(const std::vector<tw_test::SmokeCard>& cards) {
     std::vector<tw_test::Place> solids(corners_.size() / 3);
     std::memcpy(solids.data(), corners_.data(), corners_.size() * sizeof(float));
+    const std::array<std::array<uint32_t, 4>, 1> sheet = {{SheetRecord()}};
     smoke_ = tw_test::MakeSmokeScene(
         gpu_->Device(), gpu_->List(), solids, cards, sun_direction, [&](const void* data, size_t bytes) { return gpu_->Upload(data, bytes); },
         [&](uint64_t bytes, bool structure) {
           return structure ? gpu_->Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) : gpu_->Writable(bytes);
         },
-        [&] { gpu_->Execute(); });
+        [&] { gpu_->Execute(); }, sheet);
     const auto corners = static_cast<UINT>(solids.size() + (cards.size() * 6));
     added["smoke_scene"] = {.resource = smoke_.tlas.Get()};
-    added["records"] = {.resource = smoke_.records.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 2};
+    added["records"] = {.resource = smoke_.records.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 3};
     added["uv_pool"] = {.resource = smoke_.uv_pool.Get(), .elements = corners};
     added["position_pool"] = {.resource = smoke_.position_pool.Get(), .elements = corners * 3};
   }
@@ -853,10 +859,11 @@ class Picture {
   }
 
   static constexpr uint32_t HOLED_MASK = 1;  // the leaves with holes' mask: its id in the table of hit textures
+  std::array<uint32_t, 4> SheetRecord() const { return {0, sheet_triangle_, sheet_ << 16, 0}; }
   void SetRecords() {
     constexpr uint32_t HOLED = HOLED_MASK | (LEAVES << 16);
     const auto cutoff = std::bit_cast<uint32_t>(0.5f);
-    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED, cutoff}, {0, box_triangle_ + 1, 0, 0}, {slanted_uv_, holed_triangle_, HOLED, cutoff}}};
+    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{}, {0, box_triangle_, 0, 0}, SheetRecord(), {0, holed_triangle_, HOLED, cutoff}, {0, box_triangle_ + 1, 0, 0}, {slanted_uv_, holed_triangle_, HOLED, cutoff}}};
     for (uint32_t row = 0; row < LEAF_ROWS; ++row) {
       records[MOVING_RECORD + row] = {0xFFFFFFFFu, twattila::dlaa_helper::CORNER_STATIC_TRIANGLES + (row * LEAF_COLUMNS * 2), HOLED, cutoff};
     }
@@ -932,6 +939,7 @@ class Picture {
           instances_.push_back(instance);
         }
       } else {
+        instance.Transform[0][3] = card_x_;
         instances_.push_back(instance);
       }
     }
@@ -981,6 +989,7 @@ class Picture {
   uint32_t sheet_triangle_ = 0;  // the sheet's
   uint32_t holed_triangle_ = 0;  // the leaves with holes'
   uint32_t sheet_ = 0;           // HangSheet's; 0: not there
+  float card_x_ = 0.f;           // SlideCard's
   LeafForm form_ = LeafForm::ALPHA_TESTED;
   std::vector<BodyPose> bodies_ = {BodyPose{}};
   uint32_t body_mask_ = 1;  // which rays meet them: the solids'

@@ -123,11 +123,11 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   }
 #endif
 #if defined(PICTURE_SHEETS)
-  // The card of two halves (sheets.hpp), six tiles of 0.9 m along x: cloth that shines twice and matte cloth on its thin half, a wall of that
+  // The card of two halves (sheets.hpp), six tiles of 0.9 m along its x: cloth that shines twice and matte cloth on its thin half, a wall of that
   // one's colour, a leaf as the game draws it (65 % upright) and a branch on the solid one. PICTURE_SHEETS 0: no cloth is marked as a sheet.
   picture_albedo[pixel] = float4((128.f / 255.f).xxx, 1.f);
   picture_roughness[pixel] = 0.5f;
-  const int column = int(floor((position.x + 2.7f) / 0.9f));
+  const int column = int(floor((place.x + 2.7f) / 0.9f));
   if ((abs(position.y - 3.f) < 0.001f || abs(position.z - 4.f) < 0.001f) && column >= 0 && column < 6) {
     if (column < 2) {
       const uint cloth_codes[2][3] = {{77u, 59u, 128u}, {224u, 186u, 26u}};  // roughness, F0, base colour

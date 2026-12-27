@@ -334,6 +334,9 @@ bool PtStrand(uint2 pixel) { return NrdMaterialId(guide_normals[pixel].a) == 2.f
 // [OURS OP-061, OP-256]: not leaves and grass, which there pass their share too. The game holds a leaf's normal near up on both its sides, so
 // from below it takes the whole open sky already (1.5 to 1.9 x what RTXPT's split about the card's own plane gives); a share from under
 // that normal would take about a fifth of it away, on both sides.
+// Its sky and bounced light alone: the sun and the torches on it are the game's own and the direct light's memory's (rt_rtxdi_bridge.hlsli),
+// whole and from in front. When those know both sides, the front keeps 1 - the share there too, or a sheet gives 1.35 of its light, and
+// the test on PT_SKY_DIRECT in RAB_GetGBufferSurface goes.
 bool PtSheet(uint2 pixel) {
 #if defined(CONTROL_STRANDS_ARE_SHEETS)
   return PtStrand(pixel);  // tests only: a recording from before the mark. Tackle and far trees count as sheets too, in the exact picture alike
