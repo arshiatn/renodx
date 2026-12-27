@@ -10,7 +10,7 @@
 // own, so that it can move between two frames; or there are more of it, each with a whole pose (PlaceBodies). HangSheet: a sheet of cloth (or sail) or of leaves, 1.2 m high along the
 // view between the two halves of the ground, through which a share of the paths passes; or leaves with holes, squares of
 // 0.3 m, solid or clear, which the kernels find by their alpha test or, in their _omm form, as known micromap states; or the same
-// squares with slanted holes, still or as clusters that move.
+// squares with slanted holes, still or as clusters that move. HalfThin: a card, cloth on its left half and solid on its right.
 // CreateUnderSky: the scenes whose light from the sky alone has a known answer (sky.hpp).
 
 #pragma once
@@ -122,6 +122,11 @@ inline constexpr uint32_t HOLED_LEAVES = 4;
 // pools, and four clusters that move, both read from the scene's vertices.
 inline constexpr uint32_t SLANTED_LEAVES = 8;
 inline constexpr uint32_t MOVING_LEAVES = 16;
+// A card of 10 x 6 m in place of a scene under the sky, or in the middle of the room: standing at z 4 or level at y 3. Its half at x under 0 is
+// cloth (CLOTH), the other one solid.
+enum class HalfThin : uint8_t { NONE,
+                                STANDING,
+                                LEVEL };
 // How the kernels see the holes. MICROMAPS_SOLID: every state solid, a control.
 enum class LeafForm : uint8_t { ALPHA_TESTED,
                                 MICROMAPS,
@@ -258,6 +263,7 @@ class Picture {
   bool lamps_lit = true;
   bool sun_up = true;
   bool leaf_card = false;  // a card of 10 x 5.8 m at z 4 (picture.hlsl PICTURE_LEAVES): in CreateRoom's room, alone under CreateUnderSky's
+  HalfThin half_thin = HalfThin::NONE;  // for CreateRoom and CreateUnderSky
   std::array<float, 3> sun_direction = {0.36f, 0.8f, 0.48f};
   // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
   // it the sky is the learned shade.
@@ -268,6 +274,8 @@ class Picture {
   // The module's passes are built with these too (not the picture's own).
   std::vector<std::string> module_defines;
   std::vector<TextChange> changes;    // and with these planted faults
+  bool changed_units = false;         // the picture's own units too
+  std::map<std::string, std::vector<uint8_t>> more_constants;  // a pass's own cbuffers by their names
   std::optional<tw_haze::Fog> haze;  // the game's battle fog on every part of the paths (its sky's share 0: a black cube is enough)
   float bare_sky = 0.f;               // of the fog's cube, which is the sky without its clouds; before Create*
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
@@ -285,6 +293,9 @@ class Picture {
 
   Picture(Gpu* gpu, std::string repository, std::string include)
       : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
+
+  // The passes from here on are another tree's.
+  void TakePassesOf(const std::string& repository) { helper_ = repository + "\\src\\games\\twattila\\dlaa_helper\\"; }
 
   bool Create() {
     Quad({-60.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {120.f, 0.f, 0.f});
@@ -369,6 +380,7 @@ class Picture {
       HangLeafCard();
       return Fill();
     }
+    if (half_thin != HalfThin::NONE) return HangHalves();
     constexpr float FAR_AWAY = 3000.f;
     if (scene == SkyScene::RIDGE) {
       constexpr Vector DOWN = {0.92387953f * 60.f, -0.38268343f * 60.f, 0.f};
@@ -405,7 +417,7 @@ class Picture {
     for (const float height : {0.f, 6.f}) Quad({-8.f, height, -4.f}, {0.f, 0.f, 14.f}, {16.f, 0.f, 0.f});
     for (const float side : {-8.f, 8.f}) Quad({side, 0.f, -4.f}, {0.f, 6.f, 0.f}, {0.f, 0.f, 14.f});
     for (const float end : {-4.f, 10.f}) Quad({-8.f, 0.f, end}, {0.f, 6.f, 0.f}, {16.f, 0.f, 0.f});
-    return Fill();
+    return (half_thin != HalfThin::NONE) ? HangHalves() : Fill();
   }
 
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
@@ -425,7 +437,7 @@ class Picture {
     auto kernel = kernels_.find(name);
     if (kernel == kernels_.end()) {
       Kernel compiled;
-      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled, file.empty() ? std::vector<TextChange>{} : changes)) return false;
+      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled, (file.empty() && !changed_units) ? std::vector<TextChange>{} : changes)) return false;
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
@@ -572,7 +584,9 @@ class Picture {
     UINT group_y = 1;
     UINT group_z = 1;
     kernel->second.reflection->GetThreadGroupSize(&group_x, &group_y, &group_z);
-    return gpu_->Run(kernel->second, bound, {{"Settings", BytesOf(settings)}, {"Paths", path_bytes}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}},
+    std::map<std::string, std::vector<uint8_t>> cbuffers = {{"Settings", BytesOf(settings)}, {"Paths", path_bytes}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}};
+    cbuffers.insert(more_constants.begin(), more_constants.end());
+    return gpu_->Run(kernel->second, bound, cbuffers,
                      {(PICTURE_WIDTH + group_x - 1) / group_x, (PICTURE_HEIGHT + group_y - 1) / group_y, 1});
   }
 
@@ -757,6 +771,20 @@ class Picture {
   }
 
   void HangLeafCard() { Quad({-5.f, 0.1f, 4.f}, {0.f, 5.8f, 0.f}, {10.f, 0.f, 0.f}); }
+  bool HangHalves() {
+    const auto half = [this](float x) {
+      if (half_thin == HalfThin::LEVEL) {
+        Quad({x, 3.f, 1.f}, {0.f, 0.f, 6.f}, {5.f, 0.f, 0.f});
+      } else {
+        Quad({x, 0.f, 4.f}, {0.f, 6.f, 0.f}, {5.f, 0.f, 0.f});
+      }
+    };
+    half(0.f);
+    box_triangle_ = sheet_triangle_ = ClusterTriangle();
+    half(-5.f);
+    holed_triangle_ = ClusterTriangle();
+    return Fill() && HangSheet(CLOTH);
+  }
 
   // The scene's buffers and the picture's.
   bool Fill() {
