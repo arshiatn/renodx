@@ -37,6 +37,7 @@ TORCHES_NRD = "\n            || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) !=
 TORCHES = "          paths_room_ += TorchBytesToCome(shared, version);\n"
 LEAVING = "|| !(scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLeaving())"
 COMES_BACK = "+ (paths_room_ != 0 ? paths_room_ + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {"
+DECIDE = "materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && room < FirstMaterialBytes() + VIDEO_ROOM_KEPT) {"
 # What, the file, whether it holds, the fault: a line and what stands there instead.
 CHECKS = (
@@ -53,6 +54,9 @@ CHECKS = (
     ("the wait is decided before the materials are opened", SCENE,
      lambda text: in_order(text, "materials_wait_.Decide(", "      OpenHitMaterials(list, shared);", "&& OpenHitMaterials(list, shared);"),
      ("materials_wait_.Decide(", "static_cast<bool>(")),
+    ("the first materials wait for ReSTIR PT on every card, whatever room it says", SCENE, lambda text: DECIDE in text,
+     (DECIDE, DECIDE.replace("()) !=", "() && FreeVideoRoom().bytes < FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT) !="))),
+    ("materials that stand wait for nothing", SCENE, lambda text: DECIDE in text, (DECIDE, DECIDE.replace(" && !hit_materials_.Made()", ""))),
     ("nothing is opened while they wait", SCENE,
      lambda text: "if (hit_materials_refused_ || materials_wait_.Waits()) return false;" in body(text, "  bool OpenHitMaterials("),
      ("if (hit_materials_refused_ || materials_wait_.Waits())", "if (hit_materials_refused_)")),
@@ -71,11 +75,12 @@ CHECKS = (
     ("the torches' memory is in that room, the whole mode's from the first trace on", SCENE,
      lambda text: in_order(text, "paths_room_ = PtBytesToCome(", "RT_DI_UNIFIED_EXPECTED) != 0 && !pt_asked_hybrid_)", TORCHES, ROOM_KEPT), (TORCHES, "")),
     ("the first materials are asked for beside it", SCENE,
-     lambda text: ">= bytes + paths_room_ + VIDEO_ROOM_KEPT;" in body(text, "  [[nodiscard]] bool MaterialsFit("), ("bytes + paths_room_ + VIDEO", "bytes + VIDEO")),
+     lambda text: "video_room_before_) < FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT) {" in body(text, "  bool OpenHitMaterials("),
+     ("FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT) {", "FirstMaterialBytes() + VIDEO_ROOM_KEPT) {")),
     ("and what grows, else with the lower number", SCENE,
      lambda text: "paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);" in body(text, "  [[nodiscard]] bool MaterialsGrow("),
      ("paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR", "VIDEO_ROOM_FLOOR : VIDEO_ROOM_FLOOR")),
-    ("the first ones are asked for at two places, what grows at three", SCENE, lambda text: (text.count(" MaterialsFit("), text.count("MaterialsFit("), text.count("MaterialsGrow(")) == (1, 3, 5),
+    ("what grows is asked for at four places", SCENE, lambda text: text.count("MaterialsGrow(") == 5,
      ("return MaterialsGrow(HitMaterialData::RoomBytes(capacity)", "return MaterialsFit(HitMaterialData::RoomBytes(capacity)")),
     ("a new heap for their corners is asked for with the one that comes ahead", SCENE, lambda text: "(tiles != 0 ? PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u);" in text,
      ("PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u", "PoolHeapsFor(tiles) : 0u")),
