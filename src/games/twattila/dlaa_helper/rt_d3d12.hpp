@@ -15978,6 +15978,7 @@ class RtScene12 {
     // standing one's to them.
     const auto make = [&](SceneSet sized, std::vector<HeapPart> parts, uint64_t top_bytes) {
       last_scene_unwanted_ = false;
+      last_scene_asked_meanwhile_ = false;
       sized.capacity = ((top_bytes != 0) ? placed_capacity_ : 0);
       last_scene_making_ = std::async(std::launch::async, [this, sized = std::move(sized), parts = std::move(parts), top_bytes]() mutable -> std::unique_ptr<LastSceneMade> {
         auto made = std::make_unique<LastSceneMade>(LastSceneMade{.set = std::move(sized), .parts = std::move(parts)});
@@ -16044,13 +16045,16 @@ class RtScene12 {
       }
 #endif
       // The count of refusals ends with a set that has stood and holds the frames, a refused step's with a step that comes [NV: dxvk-remix
-      // rtx_geometry_initializer.cpp:216-224]. A frame that fits says nothing about who asks the set back next.
-      if (!goes && last_scene_small_ == 0 && !last_scene_step_refused_ && frame - last_scene_from_frame_ >= HISTORY_FRAMES) {
+      // rtx_geometry_initializer.cpp:216-224], or with as long a time behind its wait in which none was refused again: nobody wants it any
+      // more [OURS OP-276], and the next one who asks the set back would wait for it. A frame that fits says nothing about who that is.
+      if (!goes && last_scene_small_ == 0 && frame - last_scene_from_frame_ >= HISTORY_FRAMES
+          && (!last_scene_step_refused_ || static_cast<int32_t>(frame - last_scene_again_frame_) >= static_cast<int32_t>(HISTORY_FRAMES))) {
         last_scene_failures_ = 0;
       }
     }
     if (LastSceneOnItsWay()) {
-      last_scene_unwanted_ = last_scene_unwanted_ || !row || asked_back;
+      last_scene_unwanted_ = last_scene_unwanted_ || !row;
+      last_scene_asked_meanwhile_ = last_scene_asked_meanwhile_ || asked_back;
       if (Lockstep() && last_scene_making_.valid()) {
         last_scene_making_.wait();
       }
@@ -16068,11 +16072,11 @@ class RtScene12 {
       const bool step = last_scene_coming_ && !last_scene_coming_->set.tlas;
       const bool goes_with_the_set = step && goes;  // GiveLastSceneBack
       if (last_scene_coming_ && !goes_with_the_set
-          && (last_scene_unwanted_ || room.bytes < VIDEO_ROOM_FLOOR || last_scene_coming_->set.cluster_room > cluster_room_
+          && (last_scene_unwanted_ || last_scene_asked_meanwhile_ || room.bytes < VIDEO_ROOM_FLOOR || last_scene_coming_->set.cluster_room > cluster_room_
               || (step ? !second.tlas : last_scene_coming_->set.capacity != placed_capacity_))) {
         ThrowLastSceneAway();
-        // Not for a step: its set went before it, and that was the refusal.
-        if (row && !step && (last_scene_unwanted_ || room.bytes < VIDEO_ROOM_FLOOR)) {
+        // Not for a step: its set went before it, and that was the refusal. Nor for the row alone, off and on again meanwhile.
+        if (row && !step && (last_scene_asked_meanwhile_ || room.bytes < VIDEO_ROOM_FLOOR)) {
           try_later();
         }
         say("thrown away as it came");
@@ -30238,7 +30242,8 @@ class RtScene12 {
   uint32_t last_scene_small_ = 0;                                  // traces in a row whose clusters the second set could not hold
   std::optional<uint64_t> clusters_bytes_wanted_;  // the last request's, all of them, those without a size at their most (none: not counted since the row is on)
   uint64_t clusters_unsized_ = 0;       // and how many of those there were
-  bool last_scene_unwanted_ = false;         // its row went off or its memory was asked back meanwhile
+  bool last_scene_unwanted_ = false;         // its row went off meanwhile
+  bool last_scene_asked_meanwhile_ = false;  // its memory was asked back meanwhile
   uint32_t last_scene_user_frame_ = UINT32_MAX;        // the last frame a trace decided RTXDI's temporal pass or the sun's (UINT32_MAX: never)
   uint32_t last_scene_asked_back_frame_ = UINT32_MAX;  // the last frame something lacked memory beside it
   uint64_t last_scene_ended_ = 0;                      // the trace that ended the last of its memory

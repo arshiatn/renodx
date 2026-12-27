@@ -3,8 +3,8 @@
 set that are refused at once or a few traces later on a worker, clusters without a size, a placed room on its way, committed buffers, a row that
 goes off, a user that leaves; a card that refuses the first set's larger room alone, more repaired clusters, the second buffer of what moves, the
 room at its most. Behind each battle quiet traces in which the card gives all: the set must come back (calm). And the sun by day after a refused
-torches' memory (Day). Each trace asks the rules below; each planted fault must break one. A copy of the C++ by hand: change both. Not in it: the
-sun's own bytes in the set's need, the GPU's fence, ReSTIR PT and the pools asking the set back.
+torches' memory or refused starts of its rays (Day). Each trace asks the rules below; each planted fault must break one. A copy of the C++ by hand:
+change both. Not in it: the sun's own bytes in the set's need, the GPU's fence, ReSTIR PT, the pools and the placed room asking the set back.
   python -I model.py    0: no rule broken and every fault found
 """
 import random
@@ -17,8 +17,9 @@ FAULTS = ('no choice by bytes', 'no choice by room', 'last scene kept behind the
           'a new one while the first grows', 'heap parts without tiled memory', 'sized before its clusters are counted', 'sized while sizes are missing',
           'a new one while a placed room is coming', 'kept though nobody asks', 'a new one while the larger room is on its worker',
           'given back for its memory without a wait', 'a frame that fits ends the wait of a set given back', 'the page is silent while a refusal waits',
-          'the row chosen again waits on', 'a refusal at the most room is never forgotten', 'a growth of the first set never ends', 'the page is silent for a card with too little room')
-DAY_FAULT = 'the sun asks no more after a refusal'
+          'the row chosen again waits on', 'a refusal at the most room is never forgotten', 'a growth of the first set never ends', 'the page is silent for a card with too little room',
+          'the row switched off and on counts as a refusal', 'an old refusal of a step is never forgotten')
+DAY_FAULTS = ('the sun asks no more after a refusal', 'the scene is asked for while the rays\' starts wait')
 
 
 def parts(first, last):
@@ -79,7 +80,8 @@ class Battle:
         self.returned = self.moving_wait = 0  # the rule's own count: the times a set was given back for its memory, and the first trace for a new one
         self.landed = 0                # last_scene_from_frame_
         self.row = False               # last_scene_row_
-        self.never = False
+        self.lacked = False            # the rule's own: something was short of memory since the row was chosen
+        self.quiet_from = 0            # the rule's own: from here a new refusal is the first one again
         self.owed = False              # the rule's own: a growth of the first set was refused and is needed still
         self.begun = self.thrown = self.begun_owed = 0
         self.room_owed = False         # the same for the room and the repairs
@@ -115,7 +117,7 @@ class Battle:
         self.rule(not self.unsized, 'a set is sized while its clusters wait for theirs')
         self.rule(step or self.placed is None, 'a set is begun that the placed room on its way makes useless')
         self.coming = {'step': step, 'mapped': mapped, 'room': room, 'parts': new, 'done': 0, 'wait': self.r.randint(0, 5), 'heaps': heaps, 'back': False,
-                       'capacity': self.capacity}
+                       'capacity': self.capacity, 'off': False, 'asked': False}
         if not step:
             self.begun += 1
             self.begun_owed += self.owed
@@ -132,6 +134,7 @@ class Battle:
         if chosen:
             self.failures = self.failures if self.fault == 'the row chosen again waits on' else 0
             self.refusals = self.refused_until = self.returned = self.moving_wait = 0
+            self.lacked = False
         if not row:
             self.counted = False
         wanted = row and self.user == frame - 1
@@ -143,9 +146,11 @@ class Battle:
         self.rule(not (chosen and waits), 'the row is chosen again and waits for an old refusal')
         self.answer = wanted and (self.answer or (not self.second and waits and self.fault != 'the page is silent while a refusal waits'))
 
-        def later():
+        def later(short=True):
+            self.rule(not self.second or frame < max(self.quiet_from, self.landed + HISTORY) + 3 or self.failures == 0, 'an old refusal makes a new wait longer')
             self.again = frame + (60 << min(self.failures, 6))
             self.failures += 1
+            self.quiet_from, self.lacked = self.again + HISTORY, self.lacked or short
 
         if self.second:
             used = self.user + HISTORY >= frame or self.fault == 'kept though nobody asks'
@@ -172,17 +177,19 @@ class Battle:
                         later()
         # The count of refusals ends with a set that has stood, not with one that fits a frame.
         stood = frame >= self.landed + HISTORY or self.fault == 'a frame that fits ends the wait of a set given back'
-        if self.second and not goes and self.small == 0 and stood and (not self.step_refused or self.fault == 'a frame that fits ends a refused step\'s wait'):
+        old = frame >= self.again + HISTORY and self.fault != 'an old refusal of a step is never forgotten'
+        if self.second and not goes and self.small == 0 and stood and (not self.step_refused or old or self.fault == 'a frame that fits ends a refused step\'s wait'):
             self.failures = 0
         if self.coming:
             c = self.coming
-            c['bad'] = c.get('bad', False) or not row or asked
+            c['off'], c['asked'] = c['off'] or not row, c['asked'] or asked
             c['wait'] -= 1
             if c['wait'] < 0 and not c['back'] and self.refuses <= self.scene < self.refuses + 150 and (c['parts'] or not self.tiled):
                 # The worker comes back with nothing: CreateHeap refused, whatever the card's own number says.
                 self.coming = None
                 self.answer = wanted and (goes or not self.second or self.small != 0 or self.fault == 'a refused step says short memory')
                 self.step_refused = self.second is not None
+                self.refusals = 0 if frame >= self.refused_until + HISTORY else self.refusals
                 self.refused_until = frame + (60 << min(self.refusals, 6))
                 self.refusals += 1
                 later()
@@ -190,11 +197,13 @@ class Battle:
                 c['back'] = True
                 if c['step'] and goes:
                     pass  # with the set
-                elif c['bad'] or room < FLOOR or (not self.second if c['step'] else c['capacity'] != self.capacity):
+                elif c['off'] or c['asked'] or room < FLOOR or (not self.second if c['step'] else c['capacity'] != self.capacity):
                     self.held.append((self.scene - 1, c['heaps'], True))
                     self.thrown += not c['step']
-                    if row and not c['step'] and (c['bad'] or room < FLOOR) and self.fault != 'given back for its memory without a wait':
-                        later()
+                    short = c['asked'] or room < FLOOR
+                    if (row and not c['step'] and (short or (c['off'] and self.fault == 'the row switched off and on counts as a refusal'))
+                            and self.fault != 'given back for its memory without a wait'):
+                        later(short)
                     self.coming = None
                 else:
                     if c['done'] < len(c['parts']):
@@ -226,6 +235,7 @@ class Battle:
         self.rule(self.answer or not wanted or self.second or self.coming or not (waits or (free_worker and not asked and not first_growing and self.placed is None
                                                                                          and not any(last for _, _, last in self.held))),
                   'no set for want of memory and the page says nothing')
+        self.rule(self.failures == 0 or self.again <= frame or self.lacked, 'the set waits though nothing was short of memory')
         self.kept = 2 if self.second and not goes else 1
         return goes
 
@@ -354,17 +364,19 @@ class Battle:
 
 
 class Day:
-    """The sun alone, no torch: RTXDI's memory is refused until trace `free`, then there. It asks for the kept scene (the mark), the scene stands a few
-    traces later, only then EnsureDi is asked, and each refusal waits twice as long (MemoryRefusal)."""
+    """The sun alone, no torch: RTXDI's memory is refused until trace `free`, then there, and behind it the rays' starts until `starts_free`. It asks
+    for the kept scene (the mark), the scene stands a few traces later, only then EnsureDi is asked, then the starts, and each refusal of either waits
+    twice as long (MemoryRefusal). Nobody reads the scene meanwhile: it goes after 600 traces of such a wait."""
 
     def __init__(self, seed, fault):
         r = random.Random(seed)
         self.free, first, making = r.choice((40, 200, 700, 2000)), r.randint(5, 30), r.randint(1, 6)
-        failures = until = made = 0
+        starts_free = random.Random(seed + 10**6).choice((0, 0, 200, 2500))  # its own numbers: the days above stay what they were
+        failures = until = made = starts_failures = starts_until = idle = self.idle = 0
         user, stands, self.back, self.due, self.begun = -9, False, None, None, 0
-        for at in range(first, 8000):
-            if at == self.free:
-                self.due = max(until, at) + making + 2
+        for at in range(first, 12000):
+            if at == max(self.free, starts_free):
+                self.due = max(until, starts_until, at) + making + 2
             stands = stands and user + HISTORY >= at
             if stands or user != at - 1:
                 made = 0
@@ -373,20 +385,28 @@ class Day:
                 self.begun += made == 1
                 stands = made > making
             waits = failures != 0 and at < until
-            if not waits if fault != DAY_FAULT else failures == 0:
+            starts_wait = starts_failures != 0 and at < starts_until
+            if (not waits if fault != DAY_FAULTS[0] else failures == 0) and (not starts_wait or fault == DAY_FAULTS[1]):
                 user = at
+            idle = idle + 1 if stands and (waits or starts_wait) else 0
+            self.idle = max(self.idle, idle)
             if stands and not waits:
-                if at >= self.free:
-                    self.back = at
-                    break
-                until, failures = at + (60 << min(failures, 6)), failures + 1
-        self.failures = failures
+                if at < self.free:
+                    until, failures = at + (60 << min(failures, 6)), failures + 1
+                elif not starts_wait:
+                    if at >= starts_free:
+                        self.back = at
+                        break
+                    starts_until, starts_failures = at + (60 << min(starts_failures, 6)), starts_failures + 1
+        self.free, self.failures = max(self.free, starts_free), failures + starts_failures
 
     def broken(self):
         if self.back is None:
             return f'the memory is free from trace {self.free} on and the sun never comes back'
         if self.back > self.due:
             return f'the sun is back at trace {self.back}, due at {self.due}'
+        if self.idle > HISTORY + 1:
+            return f'the scene stands {self.idle} traces and nobody reads it'
         return f'{self.begun} sets begun for {self.failures} refusals' if self.begun > self.failures + 1 else None
 
 
@@ -397,14 +417,18 @@ def run(fault, battles, counts=None):
         # A third each: a crowd that comes into view, one that grows slowly (a step is due while the frames still fit), a view that jumps.
         crowd, target, row, most = 100, 100, True, (90, 3, 5000)[seed % 3]
         # Every tenth: whoever asks for the scene leaves for longer than it is kept. Another tenth: a calm battle, in which the card
-        # refuses a step of a set that has stood.
+        # refuses a step of a set that has stood; in half of them the crowd leaves then, and long after somebody asks for the set's memory.
         leaves, late = seed % 10 == 9, seed % 10 == 4
-        traces = 1200 if leaves or late else 400
+        old = late and seed % 20 == 4
+        traces = 2400 if old else (1200 if leaves or late else 400)
         if late:
             battle.card, battle.stuck, battle.refuses, battle.moving_from, battle.no_answer = 40000, False, 800, 10**9, 10**9
+        if old:
+            battle.moving_from, battle.moving_until = 2200, 2201
         for at in range(traces):
             if battle.r.random() < .02:
                 target = battle.r.choice((100, 300, 900, 1800, 3500, 5000))
+            target = 100 if old and at >= 950 else target
             if battle.r.random() < .004 and not late:
                 row = not row
             if battle.r.random() < .01 and not late:
@@ -440,10 +464,11 @@ def main():
         found = run(fault, 6000)  # up to: some need a crowd that leaves in the very trace a step is refused
         print(f'planted: {fault}: {found[0] if found else "NOT FOUND"}')
         missed += [] if found else [fault]
-    found = next((line for line in (Day(seed, DAY_FAULT).broken() for seed in range(300)) if line), None)
-    print(f'planted: {DAY_FAULT}: {found or "NOT FOUND"}')
-    missed += [] if found else [DAY_FAULT]
-    faults = len(FAULTS) + 1
+    for fault in DAY_FAULTS:
+        found = next((line for line in (Day(seed, fault).broken() for seed in range(300)) if line), None)
+        print(f'planted: {fault}: {found or "NOT FOUND"}')
+        missed += [] if found else [fault]
+    faults = len(FAULTS) + len(DAY_FAULTS)
     print(f"{'FAIL' if broken or missed else 'PASS'} last scene's room: {len(broken)} rules broken in 300 battles and 300 days, {faults - len(missed)} of {faults} planted faults found")
     return 1 if broken or missed else 0
 
