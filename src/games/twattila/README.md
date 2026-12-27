@@ -22,6 +22,8 @@
   back to NRD by itself. Nothing changes on other cards.
 - Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
   land's own light showed in them. (Not run in game.)
+- Fixed: below 100% render scale (every DLSS mode but DLAA) what lies under rivers, lakes and the sea wobbled too far with the
+  waves, twice as far at Performance. It moves as at 100% now. (Not run in game.)
 - Fixed: in Rendering Mode **SDR**, **SMAA T2x** finds edges in the dark, and **DLSS** at **DLSS Input** After, Square Root keeps the
   very darkest tones, as in HDR. (Not run in game.)
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.

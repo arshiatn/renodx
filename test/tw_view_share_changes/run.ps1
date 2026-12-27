@@ -1,6 +1,7 @@
 # view_share.hpp's Patch against a base commit's (tests.cpp): every pixel shader of the seven view_share games' dumps (only
 # read) whose patched bytes differ, on the GPU. This tree's view_share.hpp Reflect / Patch (as view_share_patch), -Base's (as
-# view_share_base, from git), screen_space_shadows.hpp's Patch / PatchAmbient (as ambient_patch) and water_effects.hpp's
+# view_share_base, from git) and this tree's once more with a water's bend left as long as it is (as view_share_uncut: the control),
+# screen_space_shadows.hpp's Patch / PatchAmbient (as ambient_patch) and water_effects.hpp's
 # water patches (as water_patch) are copied into the build folder's ambient_patch.h (the add-on's headers need ReShade's).
 # CHANGES_GAME / CHANGES_HASH (tests.cpp) narrow it.
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
@@ -38,11 +39,15 @@ if ($Step -ne 'run') {
   $waterConstants = ($water.Remove($patchStart, $patchEnd - $patchStart) -split "`r?`n" | Where-Object { $_ -match '^constexpr (UINT|float) WATER_' }) -join "`n"
   $header += "namespace water_patch {`nusing namespace twattila;`n$waterConstants`n$($water.Substring($typesStart, $typesEnd - $typesStart))`n" +
              "$($water.Substring($patchStart, $patchEnd + 2 - $patchStart))`n}  // namespace water_patch`n"
-  # This tree's view_share.hpp and the base's: the same span of each, its WHOLE_TEXTURES and REFRACTION_TEXTURES after it.
+  # This tree's view_share.hpp, the base's and the uncut one: the same span of each, its WHOLE_TEXTURES and REFRACTION_TEXTURES after it.
   Set-Location -LiteralPath $repairRoot
   $baseShare = (& git show "${Base}:src/games/twattila/view_share.hpp") -join "`n"
   if ($LASTEXITCODE -ne 0) { throw "git show $Base failed" }
-  foreach ($pair in @(@('view_share_patch', [IO.File]::ReadAllText((Join-Path $twattila 'view_share.hpp'))), @('view_share_base', $baseShare))) {
+  $treeShare = [IO.File]::ReadAllText((Join-Path $twattila 'view_share.hpp'))
+  $bend = '(instruction\(&added, \(ndc \? OP_DIV : OP_MUL\), \{masked\(uv, 0b0011\), uv_operand, )[^}]*\}\);'
+  if ([regex]::Matches($treeShare, $bend).Count -ne 1) { throw 'view_share.hpp (a bend x the share) changed: update run.ps1' }
+  $uncutShare = [regex]::Replace($treeShare, $bend, '$1ndc ? swizzled(share, 0x04) : immediate(ONE)});')
+  foreach ($pair in @(@('view_share_patch', $treeShare), @('view_share_base', $baseShare), @('view_share_uncut', $uncutShare))) {
     $share = $pair[1]
     $shareStart = $share.IndexOf('constexpr uint32_t SLOT = 12;')
     $shareEnd = $share.IndexOf("// A shader's region read slots", $shareStart)
