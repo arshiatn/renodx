@@ -2607,7 +2607,12 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("%zu shaders made\n", shaders.size());
-  if (tw_test::TranslatesAhead()) return tw_test::AtTheEnd(0);  // the parts ask for no other
+  if (tw_test::TranslatesAhead()) {  // the parts ask for no other
+    if (std::ranges::any_of(shaders, [](const Shader& shader) { return shader.object == nullptr; })) {
+      tw_test::PartStopped("a shader was not made");
+    }
+    return tw_test::AtTheEnd(0);
+  }
   int failures = 0;
   CHECK(make_passes(nullptr));
   for (const auto& [name, part] : parts) {

@@ -136,7 +136,7 @@ try {
     Invoke-Mutants {
       $caught = $code -eq 1 -and @($said | Where-Object { $_.StartsWith("FAIL ${patch}:") }).Count -eq 1
       if (-not $caught) {
-        ++$missed
+        ++$script:missed  # the block runs in Invoke-Mutants' scope: without "script:" the count stays there and a mutant that passed is green
         "MUTANT NOT CAUGHT by $patch`: $($mutant[2]) -> $($mutant[3])"
         $said
       }
