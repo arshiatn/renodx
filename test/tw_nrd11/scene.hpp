@@ -40,6 +40,7 @@ struct Play {
   bool ahead = false;                   // the walker is before the camera, at one place in the last frame, not on his way across
   float ahead_step = 0.f;               // his way along z in a frame, then
   float depth_sign = 1.f;               // of the motion's z
+  bool world_motion = false;            // the motion is metres in the world, NRD's 3D form
   uint32_t seed = 0;                    // of the rays
 };
 
@@ -66,7 +67,7 @@ struct Constants {
   float walker_z;
   float walker_z_step;
   float depth_sign;
-  float unused;
+  float world_motion;
 };
 
 // A frame's camera: its rows (clip = dot(place, row)) for places from its own eye, without the jitter.
@@ -135,6 +136,7 @@ inline Constants ConstantsAt(const Play& play, uint32_t frame, const std::array<
       .walker_z = (play.ahead ? (AHEAD_Z - (play.ahead_step * static_cast<float>(play.frames - 1 - frame))) : 9.f),
       .walker_z_step = (play.ahead ? play.ahead_step : 0.f),
       .depth_sign = play.depth_sign,
+      .world_motion = play.world_motion ? 1.f : 0.f,
   };
   for (size_t row = 0; row < made.last_rows.size(); ++row) {
     const float* const from = &last.rows[(row == 2) ? 12 : (row * 4)];

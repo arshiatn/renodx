@@ -25,6 +25,7 @@ cbuffer Scene : register(b0) {
   float walker_z;
   float walker_z_step;
   float depth_sign;
+  float world_motion;
 };
 
 RWTexture2D<float> view_z : register(u0);
@@ -167,7 +168,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float4 before = float4(position - ((met == 2u + BOXES) ? float3(walker_step, 0.f, walker_z_step) : 0.f), 1.f);
   const float3 last = float3(dot(before, last_rows[0]), dot(before, last_rows[1]), dot(before, last_rows[2]));
   // z: viewZprev - viewZ [NV: NRD README.md:442], read where Run is told of it.
-  motion[id.xy] = (screen_motion != 0u) ? float4((last.xy / last.z - clip) * float2(0.5f, -0.5f) * float2(rect), (last.z - depth) * depth_sign, 0.f) : 0.f;
+  const float4 on_screen = float4((last.xy / last.z - clip) * float2(0.5f, -0.5f) * float2(rect), (last.z - depth) * depth_sign, 0.f);
+  motion[id.xy] = (screen_motion == 0u) ? (float4)0.f : ((world_motion != 0.f) ? float4(before.xyz - position, 0.f) : on_screen);
   float4 second = 0.f;
   signal_0[id.xy] = (signal == 1u) ? REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(radiance, hit, true)
                                    : REBLUR_FrontEnd_PackSh(radiance, hit, direction, second, true);
