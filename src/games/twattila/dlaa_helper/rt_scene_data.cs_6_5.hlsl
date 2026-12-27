@@ -9,7 +9,7 @@
 // corners. Captures without a place (first triangle ~0) are left out. As Tales of Arise's 0x7A1E0D19. Grass Ray Tracing Range: grass
 // captured as drawn (every frame: Rome II's, WH1's, WH2's) goes empty past it, a triangle at its first vertex (placed
 // and compact grass: rt_compact.cs_6_5.hlsl). What is left out of a structure updated in place becomes a point (CAPTURE_UPDATED),
-// and what is left out of a cluster too, inside it (LeftOutInCluster).
+// and what is left out of a cluster too, inside it (POINTS_PASS, a second dispatch).
 // With RT_HIT_MATERIALS each capture that brings a surface its records' word and its instances' entries (rt_hit_materials.hlsli).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_scene_data.h -Vn RT_SCENE_DATA, and with -D RT_HIT_MATERIALS -Fh rt_scene_data_materials.h
 // -Vn RT_SCENE_DATA_MATERIALS.
@@ -46,7 +46,7 @@ StructuredBuffer<uint4> capture_table : register(t8);
 cbuffer Dispatch : register(b1) {
   uint capture_count;
   uint triangle_count;
-  uint unused;
+  uint stage;         // 0, then POINTS_PASS where a capture is built from clusters
   float grass_range;  // Grass Ray Tracing Range (InViewRange; 0: any)
   float4 view_row3;   // the view-projection's row 3 (InViewRange)
 };
@@ -67,22 +67,17 @@ bool TriangleStands(uint first, float longest_edge, out uint3 corner) {
   return !GarbageTriangle(asfloat(corner), asfloat(vertices_written.Load3((first + 1u) * 16u)), asfloat(vertices_written.Load3((first + 2u) * 16u)), longest_edge);
 }
 
-// Where triangle `own` of a cluster becomes a point when it is left out (the cluster's first vertex and triangles). A cluster built from
-// triangles with a NaN in it can lose others that stand (R-2939: 17 of 29,166 rays), so a point [NV: vk_tessellated_clusters 6cebbf7
+// The second dispatch (`stage`), behind a barrier for the vertices. A cluster built from triangles with a NaN in it can lose others that stand
+// (R-2939: 17 of 29,166 rays), so what is left out of one is a point [NV: vk_tessellated_clusters 6cebbf7
 // README.md:335-339, tessellation_combined.glsl:33-37: collapsed onto a corner of the same cluster, never hit, the others stay;
 // DirectX-Specs Raytracing2.md:261, two equal positions]. On a corner of a triangle that stands the cluster's box stays as it was: its own
-// first corner (cut, or past the range), for garbage and what came empty that of the cluster's first that stands. The camera's place would
-// draw the cluster out to the camera, for every ray between. Another group may have stored its points already: they give the same answer.
-// A cluster without one that stands stays empty (NaN): it has nothing to lose.
-uint3 LeftOutInCluster(uint own, uint first, uint triangles, float longest_edge) {
-  uint3 corner;
-  if (TriangleStands(own, longest_edge, corner)) return corner;
-  [loop]
-  for (uint other = 0u; other < triangles; ++other) {
-    if (TriangleStands(first + (other * 3u), longest_edge, corner)) return corner;
-  }
-  return INACTIVE;
-}
+// first corner (cut, or past the range: the first dispatch), for garbage and what came empty that of the cluster's first that stands (this
+// one). The camera's place would draw the cluster out to the camera, for every ray between. A cluster without one that stands stays empty
+// (NaN): it has nothing to lose.
+// Two dispatches: a cluster's triangles lie in several groups, and no order holds between groups. Garbage read while another group moved it
+// to its point was a mix of both that could pass for a triangle that stands, so the place changed from run to run. Empty (three NaNs) first,
+// every mix of NaN and the point has a NaN or is the point.
+static const uint POINTS_PASS = 1u;
 
 [numthreads(SCENE_GROUP, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
@@ -109,7 +104,20 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
     const uint4 capture = capture_table[low * 3u];
     const uint4 placement = capture_table[low * 3u + 1u];
     const uint local = triangle_index - placement.z;
-    if (capture.z != 0xFFFFFFFFu && local * 3u < capture.y) {
+    const bool placed = capture.z != 0xFFFFFFFFu && local * 3u < capture.y;
+    const uint cluster_triangles = capture_table[low * 3u + 2u].y >> 16;
+    const float longest_edge = ((placement.w & CAPTURE_TERRAIN) == 0u) ? MAX_PART : MAX_EDGE;
+    [branch] if (stage == POINTS_PASS) {
+      vertex = capture.x + local * 3u + uint3(0u, 1u, 2u);
+      if (placed && cluster_triangles != 0u && AnyNaN(vertices_written.Load3(vertex.x * 16u))) {
+        const uint first = local - (local % cluster_triangles);
+        const uint triangles = min(cluster_triangles, (capture.y / 3u) - first);
+        [loop]
+        for (uint other = 0u; other < triangles && !left_out_triangle; ++other) {
+          left_out_triangle = TriangleStands(capture.x + ((first + other) * 3u), longest_edge, left_out_at);
+        }
+      }
+    } else if (placed) {
       const bool masked = ((placement.y >> 16) & RECORD_MASKED) != 0u;
       const bool updated = (placement.w & CAPTURE_UPDATED) != 0u;
       vertex = capture.x + local * 3u + uint3(0u, 1u, 2u);
@@ -135,7 +143,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
                                           ((placement.w & CAPTURE_DYNAMIC) == 0u) ? capture.z + local : NO_SLOT,
                                           (masked && capture.w != NO_UVS) ? capture.w + local * 3u : NO_UVS, fourth);
         // What the game cuts off a soldier: left out as DXR has it (in a BLAS: Raytracing.md "Inactive primitives and instances"; in a cluster:
-        // LeftOutInCluster).
+        // POINTS_PASS).
         left_out_triangle = left_out_triangle || (Severs(placement.w, masked) && NothingLeft(CutCorners(fourth, masked), masked));
         // A puff's square (rt_smoke's CORNERS: its middle halves the side its two triangles share) as large as its disc gives
         // shade (SmokeReach); its corners keep their UVs. A card with the game's picture stays whole.
@@ -150,11 +158,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
           }
         }
       }
-      const uint cluster_triangles = capture_table[low * 3u + 2u].y >> 16;
-      if (left_out_triangle && cluster_triangles != 0u) {
-        const uint before = local - (local % cluster_triangles);
-        left_out_at = LeftOutInCluster(vertex.x, capture.x + (before * 3u), min(cluster_triangles, (capture.y / 3u) - before),
-                                       ((placement.w & CAPTURE_TERRAIN) == 0u) ? MAX_PART : MAX_EDGE);
+      // In a cluster: on its own first corner, or empty until POINTS_PASS.
+      if (left_out_triangle && cluster_triangles != 0u && !TriangleStands(vertex.x, longest_edge, left_out_at)) {
+        left_out_at = INACTIVE;
       }
       if (local == 0u) {
         records_written[placement.x] = uint4(capture.w, capture.z, placement.y,

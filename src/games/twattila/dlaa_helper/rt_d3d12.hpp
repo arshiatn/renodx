@@ -21739,6 +21739,7 @@ class RtScene12 {
       // came from the wrong vertices, its alpha test changing every frame).
       uint32_t scene_triangles = 0;
       bool has_moving = false;
+      bool has_clusters = false;  // captures built from them
       slot->capture_keys.resize(details_ ? capture_count : 0u);
       slot->capture_flags.resize(details_ ? capture_count : 0u);
       for (uint32_t index = 0; index < capture_count; ++index) {
@@ -21750,6 +21751,7 @@ class RtScene12 {
         const bool clustered = clusters_ && (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0 && capture_part[index] == CapturePart::REST;
         const auto [moving, values] = brings_materials ? moving_draws[index] : std::pair<HitMaterialData::Moving, uint32_t>{};
         has_moving = has_moving || (moving.surface != 0 && placement.record != UINT32_MAX);
+        has_clusters = has_clusters || (clustered && placement.record != UINT32_MAX);
         const CaptureEntry entry = {capture.first_vertex, capture.vertex_count / 3 * 3, placement.normal_offset, placement.uv_offset,
                                     placement.record, RecordWord(shared.rt_capture_slices[index], RecordFlags(capture, placement.masked, version) | (moving.surface != 0 ? RECORD_ENTRY : 0u)),
                                     scene_triangles, capture.flags | (updated ? 0x80000000u : 0u),  // CAPTURE_UPDATED
@@ -21787,6 +21789,13 @@ class RtScene12 {
       // The position pool for this dispatch and the compact one below (no pass between them binds the scratch).
       list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, position_pool_->GetGPUVirtualAddress());
       list->Dispatch(std::min(scene_groups, 65535u), (scene_groups + 65534) / 65535, 1);
+      if (has_clusters) {
+        // What came out empty in a cluster goes to a corner of it: read only once every group's stores are there (rt_scene_data.cs_6_5.hlsl POINTS_PASS).
+        const D3D12_RESOURCE_BARRIER emptied = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = vertex_buffer_.Get()}};
+        list->ResourceBarrier(1, &emptied);
+        list->SetComputeRoot32BitConstant(ROOT_DISPATCH, 1u, 2);
+        list->Dispatch(std::min(scene_groups, 65535u), (scene_groups + 65534) / 65535, 1);
+      }
       if (has_moving) {
         hit_materials_.WordsWritten(list, false);
       }
