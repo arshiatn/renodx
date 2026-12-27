@@ -102,7 +102,7 @@ class SlotsTest {
     Judge("lit", shiny, {.unified = true, .mutant = "the exact picture in the other form", .other_form = true, .seen_by = EXACT});
 
     for (const Surface& surface : {shiny, leaf}) Judge("lit", surface, {.unified = true, .night = true});
-    Judge("lit", leaf, {.unified = true, .mutant = "the sun's point without a sun", .plant = {{"rt_reference.hlsli", "  if (sun[uint2(0, 0)].w != 0.f) {  // without a sun its point has no direction", "  {"}}, .seen_by = EXACT, .night = true});
+    Judge("lit", leaf, {.unified = true, .mutant = "the sun's point without a sun", .plant = {{"rt_reference.hlsli", "  if (sun[uint2(0, 0)].w != 0.f) {  // without a sun its point has no direction", "  {"}, {"rt_reference.hlsli", "  if (toward_sun.w == 0.f) return 0.f;", ""}}, .seen_by = EXACT, .night = true});
 
     // The sun's middle this many of its radii above the plane of the side it lights.
     for (const float degrees : {0.53f, 2.f}) {
@@ -329,7 +329,7 @@ class SlotsTest {
                                          "        const float2 own_uv = RTXDI_RandomlySelectLocalLightUV(random.initialRandomSamplerState);\n"
                                          "        RTXDI_StreamSample(own_sun, PT_SUN_LIGHT, own_uv, 0.f, PtTryTarget(PT_SUN_LIGHT, surface, own_uv), 1.f);\n"
                                          "        RTXDI_FinalizeResampling(own_sun, 1.f, 1.f);\n"
-                                         "        PtSampleLight(ctx, surface, own_sun, random.initialRandomSamplerState);\n"
+                                         "        PtSampleLight(ctx, surface, own_sun, suffix_left, random.initialRandomSamplerState);\n"
                                          "      }\n"
                                          "      PtPickLight(ctx, surface,"}};
     for (const bool module : {true, false}) {

@@ -2590,6 +2590,8 @@ static bool SetExchanged(ID3D11Device* device, ID3D11DeviceContext* context, moc
   std::atomic<uint64_t> presented = 0;
   bridge.failed = true;  // no trace: its request would wait for the helper
   std::thread sun([&] {
+    // Beside the presents: on a busy PC all draws were over before the other thread had begun.
+    while (presented.load() == 0) std::this_thread::yield();
     for (int index = 0; index < 20000; ++index) {
       sun_draws();
       ++drawn;

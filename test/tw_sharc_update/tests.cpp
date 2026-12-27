@@ -1232,7 +1232,7 @@ int main(int argc, char** argv) {
       return std::min(length / std::numbers::sqrt3, reach) / voxel;  // over 1: it may read
     };
     const Changes answers = {{own_call, "0.f"}, {lookup, "  light_there = 1.f;\n  return true;\n"}};
-    const Changes unscattered = {{"  return ScatteredCone(cone, density, roughness, 1.f);\n", "  return cone;\n"}};
+    const Changes unscattered = {{"  return ScatteredCone(cone, density, roughness, lobe_share);\n", "  return cone;\n"}};
     for (const bool late : {false, true}) {
       gpu::Pass reader = reader_of(answers, false, false, late ? unscattered : Changes{});
       for (const bool by_cone : {true, false}) {

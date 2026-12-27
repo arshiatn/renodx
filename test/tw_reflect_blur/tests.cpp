@@ -589,7 +589,8 @@ GuidesVerdict JudgeGuides(const Scene& scene, ID3D11ComputeShader* shader, const
       const float today = XMConvertHalfToFloat(without[pixel][3]);
       float expected = 0.f;
       if (marks == 0) {
-        const float id = ((stencil & 0x10u) != 0u) ? 2.f : (((stencil & 0x20u) != 0u) ? 3.f : 0.f);
+        // A sheet's 64 beside its 2 (GUIDE_SHEET): all three of the add-on's marks on what the game's slm model lights.
+        const float id = ((stencil & 0x7Fu) == 0x71u) ? 66.f : (((stencil & 0x10u) != 0u) ? 2.f : (((stencil & 0x20u) != 0u) ? 3.f : 0.f));
         expected = (skin && today == id + 4.f) ? today : id;
       } else if (water) {
         expected = -1.f;
@@ -843,7 +844,7 @@ int main(int argc, char** argv) {
     {
       const ComPtr<ID3D11PixelShader> game = LoadPixelShader(game_folder + cells[3].game + ".ps_4_0.cso");
       const Picture factor = scene.Draw(game.Get(), cells[3], {.flat = true, .open = true}, WIDTH, HEIGHT);
-      for (const std::string name : {"guides", "guides.red", "guides.f0", "guides.gamma", "guides.water"}) {
+      for (const std::string name : {"guides", "guides.red", "guides.f0", "guides.gamma", "guides.water", "guides.sheet"}) {
         const std::vector<char> code = ReadFile(our_folder + name + ".cso");
         ComPtr<ID3D11ComputeShader> shader;
         Must(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()), name);

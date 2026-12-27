@@ -29,7 +29,7 @@
 #  (each shader); B6 (each shader): the mark of 2 asked after b10.z 2, its form's number the centre's, b10.y read without its bits,
 #  the game's factor (X: the light itself, not 0) on the light that holds its material, and the mark taken on water that keeps the game's own; the copy with one face for all, without its side test, with an alpha of always 1, and with the first face's cover in all, the fog's cube without its block, with the block's first texel alone,
 #  over the reflections' own slices, and refused when it is smaller; B7: red alone, F0 in place of the
-#  specular colour under the game's look, F0 without its power, water's alpha left 0.
+#  specular colour under the game's look, F0 without its power, water's alpha left 0, a sheet without its mark.
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin...); else build\. -Fxc / -ClangCl: the compilers (the
 # build cache's). -GameShaders: the game's dumped csos, only read. -CompileOnly: build, run nothing; -RunOnly: run what stands in
 # -OutDir (so no build slot is held while the run waits for the GPU), refused if a source changed since. The run holds a shared
@@ -45,7 +45,7 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 . (Join-Path $PSScriptRoot '..\source_stamp.ps1')
 $stamp = Join-Path $testBuild 'sources.txt'
 $sources = @($PSCommandPath, (Join-Path $PSScriptRoot 'tests.cpp'), (Join-Path $twattila 'rt_environment_copy.cs_5_0.hlsl'), (Join-Path $twattila 'reflection_pixel.hlsli')) +
-    ('aa_rr_guides.cs_5_0.hlsl', 'aa_rr_guides_models.cs_5_0.hlsl', 'rt_reflection.hlsli', 'rt_reflection_blur.hlsli' | ForEach-Object { Join-Path $twattila $_ }) +
+    ('aa_rr_guides.cs_5_0.hlsl', 'aa_rr_guides_models.cs_5_0.hlsl', 'material_id.hlsli', 'rt_reflection.hlsli', 'rt_reflection_blur.hlsli' | ForEach-Object { Join-Path $twattila $_ }) +
     (Get-ChildItem -LiteralPath (Join-Path $twattila 'shaders') -Filter 'reflections_blur_*.hlsl').FullName
 
 if ($RunOnly) {
@@ -124,6 +124,7 @@ $guideFaults = [ordered]@{
   f0 = @('(skin && g_shine_marks == SHINE_MARKS_NVIDIA)', 'skin')
   gamma = @('pow(max(colour.a, 0.f), 1.f / 2.2f) * pow(max(skin ? (float3)1.f : material.rgb, 0.f), 1.f / 2.2f)', 'f0')
   water = @('water ? 1.f : 0.f);', '0.f);')
+  sheet = @('(MaterialIsSheet(game_stencil[id.xy].g) ? GUIDE_SHEET : 0.f) + ', '')
 }
 foreach ($fault in $guideFaults.Keys) {
   Build-Shader "guides.$fault" 'cs_5_0' (Edit-Once $models '#include "./aa_rr_guides.cs_5_0.hlsl"' (Edit-Once $guides $guideFaults[$fault][0] $guideFaults[$fault][1]))
