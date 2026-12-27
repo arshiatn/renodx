@@ -4,14 +4,16 @@
 //          own draw and the upscalers' motion pass behind it (aa_dlaa_prepare.cs), with a recording's projection and eye at the campaign's 0.04 units a
 //          metre, a new jitter each frame; that pass's motion in every pixel the dome covers (at least 5 % of the picture) against the motion of
 //          the pixel's direction in doubles.
-//          Bars, written down before the first run. D1: the camera travelling 0.05, 0.16, 0.27 and 0.6 units a frame aside, 0.27 along the view, and
+//          Bars, written down before the first run. (D3 said "the drawn motion" until that run, 12-27 11:46; Z447's bar, written before it,
+//          says the final one.) D1: the camera travelling 0.05, 0.16, 0.27 and 0.6 units a frame aside, 0.27 along the view, and
 //          0.16 with a turn of 3 degrees: from the second frame on every pixel known and within 0.01 px (the first: not known). D3: a camera
 //          that stands: every pixel "stands" (no motion of its own: the camera's), the motion exactly 0; one that only turns: "stands", within
-//          0.01 px. D4: things beside it with axes of 1, 1.5, 37 and 38: motion and word the bytes of the look-up by place alone. D6: a cut:
-//          not known, the frame after it known.
-//          CONTROLS: D1 without the sky's branch (at each speed); D2 the eye's travel with the other sign; D3 without the word's line; D4 the mark
-//          at an axis of 1; D6 the past not asked for. A report without a bar: how often the look-up by place knows the dome while a camera
-//          speeds up to 15.9 units a second in 0.3 s and travels on, 60 frames a second.
+//          0.01 px. D4: things beside it with axes of 1, 1.5, 37 and 38, of 37.5 along x alone and along all but x, in a battle one of 37.5
+//          along all three too: motion and word the bytes of the look-up by place alone. D6: a cut: not known, the frame after it known.
+//          CONTROLS: D1 without the sky's branch (at each speed); D2 the eye's travel with the other sign; D3 without the word's line
+//          (and its motion is then not 0); D4 the mark at an axis of 1, the first axis asked alone, a battle not asked for; D6 the past not
+//          asked for. A report without a bar: how often the look-up by place knows the dome while a camera speeds up to 15.9 units a second in
+//          0.3 s and travels on, 60 frames a second.
 #pragma once
 
 namespace sky {
@@ -118,6 +120,7 @@ struct Seen {
   bool good = true;
   double largest = 0.0;  // px, over the frames after the first but a cut's
   double middle = 0.0;   // the largest of those frames' mean errors
+  float standing_motion = 0.f;  // px, the largest motion of the frames whose camera stands
   size_t pixels = SIZE_MAX;
   std::string words;  // by frame: '?' not known, 'K' known, 'S' stands, 'x' mixed
 };
@@ -201,9 +204,13 @@ static Seen Draw(Host* host, const Row& row, const Scene& scene, const std::vect
     seen.pixels = std::min(seen.pixels, pixels);
     const bool unasked = frame == 0 || cut_told;
     const bool stands = eye.at == eye_before.at;
+    const bool still = stands && eye.yaw == eye_before.yaw;
     seen.good = seen.good && pixels >= LEAST_PIXELS && word == (unasked ? '?' : (stands ? 'S' : 'K'));
     if (unasked) continue;
-    seen.good = seen.good && largest <= PIXEL_BAR && (!stands || eye.yaw != eye_before.yaw || motion_most == 0.f);
+    seen.good = seen.good && largest <= PIXEL_BAR && (!still || motion_most == 0.f);
+    if (still) {
+      seen.standing_motion = std::max(seen.standing_motion, motion_most);
+    }
     seen.largest = std::max(seen.largest, largest);
     seen.middle = std::max(seen.middle, sum / static_cast<double>(std::max<size_t>(pixels, 1)));
   }
@@ -212,18 +219,24 @@ static Seen Draw(Host* host, const Row& row, const Scene& scene, const std::vect
   return seen;
 }
 
-// D4: a house, a thing that moves and two of nearly the dome's size, as the draw streams their motions out over a scroll.
-static std::vector<uint8_t> DrawBeside(Host* host) {
+// D4: the motions of things beside the dome, as the draw streams them out over a scroll.
+struct Thing {
+  float x_axis = 1.f;
+  float other_axes = 1.f;
+  double place = 0.0;
+  double travel = 0.0;  // a frame
+};
+static std::vector<uint8_t> DrawBeside(Host* host, const std::vector<Thing>& things) {
   StartScene(host, RIGID_SM3);
   std::vector<float> vertex(size_t{host->vertex_stride} / 4 * 3, 0.1f);
   const auto vertices = MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data());
-  const auto motions = MakeBuffer(4 * 32, D3D11_BIND_STREAM_OUTPUT);
+  const auto motions = MakeBuffer(static_cast<UINT>(things.size() * 32), D3D11_BIND_STREAM_OUTPUT);
   std::vector<uint8_t> all;
   for (int frame = 0; frame < 10; ++frame) {
     BeginSceneFrame(Moved(START, 0.27 * frame, 0.0));
     std::vector<Rows> rows;
-    for (const auto& [axis, x] : std::to_array<std::pair<float, double>>({{1.f, 0.0}, {1.5f, 2.0 + (0.02 * frame)}, {37.f, 4.0}, {38.f, 6.0}})) {
-      rows.push_back({axis, 0.f, 0.f, static_cast<float>(START.at[0] + x), 0.f, axis, 0.f, 1.f, 0.f, 0.f, axis, static_cast<float>(START.at[2] + 20.0)});
+    for (const auto& [x_axis, other, place, travel] : things) {
+      rows.push_back({x_axis, 0.f, 0.f, static_cast<float>(START.at[0] + place + (travel * frame)), 0.f, other, 0.f, 1.f, 0.f, 0.f, other, static_cast<float>(START.at[2] + 20.0)});
     }
     const auto instances = MakeBuffer(static_cast<UINT>(rows.size() * sizeof(Rows)), D3D11_BIND_VERTEX_BUFFER, rows.data());
     BindGame(*host, vertices.Get(), instances.Get(), depth_less.Get());
@@ -232,7 +245,7 @@ static std::vector<uint8_t> DrawBeside(Host* host) {
     Require(om::internal::DrawObjectMotion(command, &draw_again), "the draw beside the dome");
     StreamPoints(host->motions_out.Get(), motions.Get(), static_cast<UINT>(rows.size()), 0);
     EndFrame();
-    const auto bytes = ReadBuffer(motions.Get(), 4 * 32);
+    const auto bytes = ReadBuffer(motions.Get(), static_cast<UINT>(things.size() * 32));
     all.insert(all.end(), bytes.begin(), bytes.end());
   }
   return all;
@@ -268,7 +281,9 @@ static void Test() {
   const auto show = [&](Host* host, const Row& row, const Scene& scene, const std::string& name, const std::string& control = "") {
     const Seen seen = Draw(host, row, scene, mesh);
     Check(seen.good == control.empty(), (control.empty() ? "T-SKY " : "CONTROL T-SKY ") + name + " " + scene.name + (control.empty() ? "" : ", " + control + ", must fail"),
-          std::format("words {}, off by at most {:.2e} px, {:.2e} in the mean (bar {}), at least {} pixels", seen.words, seen.largest, seen.middle, PIXEL_BAR, seen.pixels));
+          std::format("words {}, off by at most {:.2e} px, {:.2e} in the mean (bar {}), at least {} pixels; the largest motion while the camera stands {:.2e} px",
+                      seen.words, seen.largest, seen.middle, PIXEL_BAR, seen.pixels, seen.standing_motion));
+    return seen;
   };
   Host host = MakeHost(RIGID_SM3, true, true);
   for (const Scene& scene : travels) show(&host, RIGID_SM3, scene, "D1");
@@ -280,20 +295,38 @@ static void Test() {
   }
 
   const auto changed = [](const std::string& from, const std::string& to) { return MakeHost(RIGID_SM3, true, true, {{from, to}}); };
-  const std::string asks = "[branch] if (motion_unit.y != 0u && abs(";
-  Host by_place = changed(asks, "[branch] if (false && abs(");
+  const std::string asks = "[branch] if (motion_unit.y != 0u && motion_unit.z != 0u && all(abs(";
+  Host by_place = changed(asks, "[branch] if (false && all(abs(");
   for (const Scene& scene : travels) show(&by_place, RIGID_SM3, scene, "D1", "found by its place alone");
   Host other_sign = changed("motion_previous_eye.xyz - motion_eye.xyz;", "motion_eye.xyz - motion_previous_eye.xyz;");
   for (const Scene& scene : travels) show(&other_sign, RIGID_SM3, scene, "D2", "the travel with the other sign");
   Host no_word = changed("motion_stands = all(carried == 0.f);", "");
-  show(&no_word, RIGID_SM3, stands, "D3", "without the word's line");
-  Host unasked = changed(asks, "[branch] if (abs(");
+  const Seen wordless = show(&no_word, RIGID_SM3, stands, "D3", "without the word's line");
+  Check(wordless.standing_motion > 0.f, "CONTROL T-SKY D3 without the word's line its motion is not 0 either", std::format("{:.2e} px", wordless.standing_motion));
+  Host unasked = changed(asks, "[branch] if (motion_unit.z != 0u && all(abs(");
   show(&unasked, RIGID_SM3, cut, "D6", "the past not asked for");
 
-  const auto beside = DrawBeside(&by_place);
-  Check(DrawBeside(&host) == beside, "T-SKY D4 things beside the dome with axes of 1, 1.5, 37 and 38: the bytes of the look-up by place", std::format("{} bytes", beside.size()));
+  std::vector<Thing> things = {{.x_axis = 1.f, .other_axes = 1.f},
+                               {.x_axis = 1.5f, .other_axes = 1.5f, .place = 2.0, .travel = 0.02},
+                               {.x_axis = 37.f, .other_axes = 37.f, .place = 4.0},
+                               {.x_axis = 38.f, .other_axes = 38.f, .place = 6.0},
+                               {.x_axis = 37.5f, .other_axes = 1.f, .place = 8.0},
+                               {.x_axis = 1.f, .other_axes = 37.5f, .place = 10.0}};
+  const auto beside = DrawBeside(&by_place, things);
+  Check(DrawBeside(&host, things) == beside, "T-SKY D4 things beside the dome with axes of 1, 1.5, 37 and 38, of 37.5 along x alone and along all but x: the bytes of the look-up by place",
+        std::format("{} bytes", beside.size()));
   Host house_mark = changed("MOTION_SKY_AXIS = 37.5f;", "MOTION_SKY_AXIS = 1.f;");
-  Check(DrawBeside(&house_mark) != beside, "CONTROL T-SKY D4 the mark at an axis of 1 must fail");
+  Check(DrawBeside(&house_mark, things) != beside, "CONTROL T-SKY D4 the mark at an axis of 1 must fail");
+  Host first_axis = changed("all(abs(lengths", "(abs(lengths.x");
+  Check(DrawBeside(&first_axis, things) != beside, "CONTROL T-SKY D4 the first axis asked alone must fail");
+
+  Host any_world = changed(asks, "[branch] if (motion_unit.y != 0u && all(abs(");
+  things.push_back({.x_axis = 37.5f, .other_axes = 37.5f, .place = 12.0});
+  twattila::frame_history::campaign_frames.store(0);
+  const auto beside_battle = DrawBeside(&by_place, things);
+  Check(DrawBeside(&host, things) == beside_battle, "T-SKY D4 as in a battle, one of 37.5 along all three axes too: the bytes of the look-up by place", std::format("{} bytes", beside_battle.size()));
+  Check(DrawBeside(&any_world, things) != beside_battle, "CONTROL T-SKY D4 a battle not asked for must fail");
+  twattila::frame_history::campaign_frames.store(1000000);
 
   const Seen speeds_up = Draw(&by_place, RIGID_SM3, Travel("", 40, [](const Eye& eye, int frame) { return Moved(eye, 15.9 / 60.0 * std::min(1.0, frame / 18.0), 0.0); }), mesh);
   std::printf("     by its place alone, a camera that speeds up to 15.9 units a second in 0.3 s, 60 frames a second: known in %td of 39 frames (%s)\n",

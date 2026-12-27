@@ -384,12 +384,14 @@ bool MotionPastRigidPlacement(float4 rows[3], out float4 previous[3])
   previous = rows;
   // The campaign map's sky: a rigid mesh that hangs at a fixed step from the eye, so that only a turn of the camera moves it: its place
   // last frame is as far from last frame's eye [NV: RTX Remix a437ee8 geometry_resolver.slangh:161 calcMotionVectorForRayMiss, a
-  // direction's motion; RtxOptions.md rtx.skyBoxGeometries, a sky's meshes named by a mark, "no parallax"]. [OURS OP-577: the mark is its axes'
-  // length: the D3D11 stream names no sky, and no other rigid object of 27 recorded frames has it (tw_motion_rigid T-SKY)]. By its place
-  // it was lost where the camera travels more than MOTION_WIDE a frame or changes its speed by more than MOTION_OWN, and had the
-  // motion of a dome that stands in the world.
-  const float3 axis = float3(rows[0].x, rows[1].x, rows[2].x);
-  [branch] if (motion_unit.y != 0u && abs(dot(axis, axis) - MOTION_SKY_AXIS * MOTION_SKY_AXIS) < MOTION_SKY_AXIS_REACH) {
+  // direction's motion; RtxOptions.md rtx.skyBoxGeometries, a sky's meshes named by a mark, "no parallax"]. [OURS OP-577: the mark is the
+  // length of all three axes, on the campaign map only (motion_unit.z): the D3D11 stream names no sky, NVIDIA's list of meshes would be
+  // filled by hand for each map, and its automatic signs are off by default because they take things of the world for a sky; no other
+  // of the 915,158 rigid rows of 27 recorded frames, 2 of them the campaign's, has it (tw_motion_rigid T-SKY)]. By its place it was
+  // lost where the camera travels more than MOTION_WIDE a frame or changes its speed by more than MOTION_OWN, and had the motion of a
+  // dome that stands in the world.
+  const float3 lengths = rows[0].xyz * rows[0].xyz + rows[1].xyz * rows[1].xyz + rows[2].xyz * rows[2].xyz;  // each axis' length, squared
+  [branch] if (motion_unit.y != 0u && motion_unit.z != 0u && all(abs(lengths - MOTION_SKY_AXIS * MOTION_SKY_AXIS) < MOTION_SKY_AXIS_REACH)) {
     const float3 carried = motion_previous_eye.xyz - motion_eye.xyz;
     previous[0].w += carried.x;
     previous[1].w += carried.y;
