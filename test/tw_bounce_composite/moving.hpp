@@ -32,6 +32,8 @@
 //  W16 (bar 18) NVIDIA's NRD as the denoiser, a plane that moves half a texel, solid and unit columns, NRD's kept light 1 on the units and 0 on
 //      the solids: Multi-Bounce gives the units 1 and the solids 0 within .01, also where the four texels lie on both, on 99 % of those.
 //  W9n (bar 18) with "debug": NRD's frames leave no texture bound as an input that becomes an output (the debug layer's hazards).
+//  W18 the memory: at each Open the textures before it have gone (FreeReleased), under 1.5 GB stay. At most 1.2 GB do: the program and the driver .5,
+//      its scene .35, the numbers of one arm of W1 at Full .3. Without it seven to nine Opens' textures stood side by side in W1, up to 1.3 GB each: 8.6 to 10 GB.
 //  T13 blades of grass thinner than a texel, the camera still under its jitter, the last bounce 1 everywhere, the sun draw black: Multi-Bounce
 //      gives 1 within 1 / 64 on 99.9 % of the blades' texels in each of the jitter's 8 frames (12-24, 21:1x: it was 0 to .8 on a fifth of them).
 
@@ -288,8 +290,38 @@ bool StandIn(ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID
 }
 twattila::frame_history::OwnMotion Handed(ID3D11DeviceContext*, ID3D11Buffer*) { return rig.handed; }
 
-// New histories at this size; the textures stay where they fit.
+// D3D11 keeps what was let go of until a Flush, the driver until the card has passed its last use; then it gives the memory back on a thread
+// of its own: until little more is left than stays (W18), at most 2 s.
+void FreeReleased() {
+  context->ClearState();  // the last draw's views and targets hold their textures; Show binds all it needs
+  const D3D11_QUERY_DESC desc = {D3D11_QUERY_EVENT, 0};
+  ComPtr<ID3D11Query> passed;
+  Need(SUCCEEDED(device->CreateQuery(&desc, &passed)), "an event query");
+  const ULONGLONG end = GetTickCount64() + 2000;
+  do {
+    context->End(passed.Get());
+    context->Flush();
+    while (context->GetData(passed.Get(), nullptr, 0, 0) == S_FALSE) SwitchToThread();
+  } while (tw_test::PrivateGb(false) > 1.2 && GetTickCount64() < end && (Sleep(1), true));
+}
+double stays = 0.;  // GB, the most of all Opens
+constexpr double MOST_STAYS = 1.5;
+void MemoryBar() {
+  Bar(24, stays < MOST_STAYS, Text("W18: %.2f GB of memory stay at most when a row's textures go, %.2f GB are the most the rows took", stays, tw_test::PrivateGb(true)));
+}
+
+// New histories at this size; the scene's textures stay where they fit.
 void Open(UINT width, UINT height, UINT scale, bool directional = false, bool stencilled = true, bool old = false) {
+  rig.stand_in = {};
+  rig.told = {};
+  module::DropRun();
+  module::runtime.objects = {};
+  FreeReleased();
+  stays = std::max(stays, tw_test::PrivateGb(false));
+  if (stays >= MOST_STAYS) {
+    MemoryBar();
+    std::exit(1);  // before it fills the card
+  }
   if (!rig.thing) {
     rig.thing = Pixel(MOVING_SHADERS, "ThingPs");
     const auto code = Compile(MOVING_SHADERS, "LightCs", "cs_5_0");
@@ -337,8 +369,6 @@ void Open(UINT width, UINT height, UINT scale, bool directional = false, bool st
   stand_in = rig.stand_in.texture.Get();
   twattila::material_id::state = {};
   auto& runtime = module::runtime;
-  module::DropRun();
-  runtime.objects = {};
   runtime.shares = false;  // the last row's march: Show asks again
   runtime.display_width = width;
   runtime.display_height = height;
@@ -2326,6 +2356,7 @@ void Run(const std::string& row) {
   if (asked({"W16"})) NrdBorders(false);
   if (row == "debug") NrdBorders(true);
 #endif
+  MemoryBar();
   bounce::SetOwnMotion(nullptr);
   module::ray_traced_trace.store(nullptr);
   runtime.settings = {};

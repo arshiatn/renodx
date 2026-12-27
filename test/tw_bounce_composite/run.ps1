@@ -208,6 +208,8 @@ $faults = @(
   @('M135', 18, 'nrd\light_bounce_nrd_texels.hlsl', 'const uint stencil = t_stencil.Load(int3(id.xy * (uint)LB.scale, 0)).g;', 'const uint stencil = 0u;', 'light_bounce_nrd_texels', 'W16'),
   @('M136', 18, $bounce, 'if (objects.resolved_bounce && !nrd) {', 'if (objects.resolved_bounce) {', '', 'W16'),
   @('M137', 18, $bounce, "        native->PSSetShaderResources(internal::OWN_MOTION_SLOT, 1, &no_view);`n", '', '', 'debug', 'W9n'),
+  # What an Open of moving.hpp lets go of not given back.
+  @('M187', 24, '..\..\..\test\tw_bounce_composite\moving.hpp', "  FreeReleased();`n", '', '', 'W1', 'W18'),
   # The light kept for the next frame's march after this frame's bounce was added to it; a blade's own body covers and sends nothing; the mask
   # alone left out for a saved NRD; beside NRD's bounce by the ambient occlusion's reach; that march in the bounce's own objects.
   @('M138', 25, $bounce, "      const pass_timing::OwnPass mark(native, name, pass_timing::Stage::PIXEL);`n      frame_history::DrawAgain(native, command.arguments);`n", "      const pass_timing::OwnPass mark(native, name, pass_timing::Stage::PIXEL);`n      frame_history::DrawAgain(native, command.arguments);`n      if (shares) {`n        internal::SunDrawPasses late(native, sun_draw, objects);`n        const D3D11_VIEWPORT late_view = internal::TraceViewport(late.viewports[0], scale);`n        copy_light(late_view);`n        native->RSSetViewports(1, &late_view);`n        late.inputs[internal::LIGHT_VIEW] = objects.light_copy_srv.Get();`n        late.inputs[internal::FRAMES_VIEW] = material_id::Stencil(device.Get(), late.gbuffer.back());`n        late.Draw(`"light_bounce_keep`", std::array{objects.kept_light.rtv.Get()}, objects.keep.Get());`n      }`n", '', 'T5'),
@@ -284,7 +286,7 @@ if ($Step -ne 'run') {
     $name, $bar, $file, $from, $to, $shader = $program[0..5]
     $overlay = @()
     if ($name -ne '') {
-      $source = Join-Path $repairRoot "src\games\twattila\$file"
+      $source = [IO.Path]::GetFullPath((Join-Path $repairRoot "src\games\twattila\$file"))
       $text = [IO.File]::ReadAllText($source) -replace "`r`n", "`n"
       if (($text.Length - $text.Replace($from, '').Length) -ne $from.Length) { throw "$name`: its place in $file changed" }
       $changed = Join-Path $OutDir "$name.hpp"
@@ -330,7 +332,7 @@ if ($Step -ne 'run') {
 $record = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_bounce_composite (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 2 -NeedRamGb 2
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_bounce_composite, one scene at a time (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 2 -NeedRamGb 3
 }
 try {
   $missed = 0
