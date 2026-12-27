@@ -19,6 +19,9 @@
 //   ReflectAlpha: the game's highlight and our rays have that width; src: RRG 3.4.4 linear roughness; NRD's guide the same
 //   since a8c251a14), 0 where ReflectsAsMirror. Squared Lobe (g_reflection_squared_lobe): GlossRoughness,
 //   1 - the gloss as its texture stores it; TW_RR_PLAIN_GLOSS (games whose gloss is not known to be an sRGB view's): 1 - gloss.
+//   GAME_SHINE (TW_RR_GAME_SHINE: aa_rr_guides_models): GameShineRoughness, the width of the light it cleans, where no ray's lobe stands
+//   in the guide [NV: RRG 3.4.4, the surface's linear roughness; RTXDI FullSample shades and tells by one number, ShadingHelpers.hlsli:33 and
+//   PT/FinalShading.hlsl:206].
 // - The sky (no normal: the G-buffer cleared): src: RRG 3.4.3 / 3.4.4: normal (0, 0, 0) and roughness 0; NVIDIA's
 //   defaults: diffuse albedo 0.5, specular albedo 0.
 // - Water (the material flag 4, written again at the reflection pass, after it is drawn: rt_core.hpp Reflections): no
@@ -83,6 +86,9 @@ static const uint LATE_RIVER = 64u;
 static const float RIVER_REFLECTANCE = 0.125f;  // over it a river's or plane's (0.15), else a sea's or lake's (0.02)
 #endif
 static const uint WATER_ALONE = 32u;  // anti_aliasing.hpp WATER_ALONE
+#if defined(TW_RR_GAME_SHINE)
+static const uint GAME_SHINE = 128u;  // anti_aliasing.hpp GAME_SHINE
+#endif
 static const float CENSUS_EDGES[6] = {0.1f, 0.25f, 0.5f, 1.f, 2.f, 4.f};
 
 Texture2D<float4> gbuffer_normal : register(t0);    // world normal x 0.5 + 0.5, gloss
@@ -218,7 +224,10 @@ void main(uint3 id : SV_DispatchThreadID)
 #else
   const float gbuffer_roughness = (g_reflection_squared_lobe != 0u) ? GlossRoughness(normal.a) : saturate(1.f - normal.a);
 #endif
-  const float linear_roughness = ReflectsAsMirror(gbuffer_roughness, g_reflection_squared_lobe != 0u) ? 0.f : sqrt(ReflectAlphaOf(gbuffer_roughness, g_reflection_squared_lobe != 0u));
+  float linear_roughness = ReflectsAsMirror(gbuffer_roughness, g_reflection_squared_lobe != 0u) ? 0.f : sqrt(ReflectAlphaOf(gbuffer_roughness, g_reflection_squared_lobe != 0u));
+#if defined(TW_RR_GAME_SHINE)
+  if ((g_late_layers & GAME_SHINE) != 0u) linear_roughness = GameShineRoughness(normal.a, skin);
+#endif
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
 #ifdef TW_RR_LATE
