@@ -12,7 +12,8 @@
 // game's own bytes; with a light of 0 the game's picture without sun, cube and environment, with the cube's own light the one with the cube
 // alone, with any light the thing's own colour x it + the shine, each within 1e-5, and in the fog behind the game's own fog; the pixel it borrows
 // from is the one of RTX Remix's search worked out here with the same random numbers. Then the search alone: a coat on a shadow's edge has
-// the ground's light pixel by pixel; a plate 10 m before a wall of its own normal, both nearly edge-on, none of the wall's.
+// the ground's light pixel by pixel; a plate 10 m before a wall of its own normal, both nearly edge-on, none of the wall's. No value of a record
+// stands inside a branch: a draw that does not take it would have none, and the program cut there is no whole one (the driver's compiler falls over it).
 // L4, every SOLID row, with its fog and without: lit x v + dark x (1 - v) (late_combine.ps_5_0.hlsl) = the game's own program with v of
 // its sun, the fog in front keeping its own, v 0, 1/4, 1/2 and 1, within 1e-5 (of the light, where that is above 1). `dark` is the build
 // late_light.hpp draws with t49 = 1, made by the add-on's own hook while the game creates the shader; the surface it writes is (a)'s.
@@ -37,7 +38,7 @@
 // torches' answer handed over without their flag (wiring), 19 without its w looked at (as from a texture nobody cleared). For L6: 21 the
 // normal's register one too high, 22 another value for the reflectance, 24 the plane's test without the fifth of the distance, 25 both the plane
 // and the nearness asked, 26 the view's rows of a view half as wide (wiring), 27 the frame's number not handed over (wiring), 28 the ground's
-// shine not bound (wiring).
+// shine not bound (wiring), 29 the colour taken inside the last branch before it.
 
 #include <windows.h>
 
@@ -94,8 +95,9 @@ constexpr std::array<float, 3> EYE = {1060.66f, 40.f, 1060.66f};
 constexpr float FOCAL = 1.7f;  // clip x and y = FOCAL x the view's
 constexpr float NEAR_PLANE = 0.5f;
 // forward_rows.h as it was held against the shaders' own pictures on the CPU: DF98CBDF's lighting, fed with nothing but a solid row's
-// recorded values, gave that row's picture (240 rows; 96FA7D8D by hand). Another table: hold it again, then its sum here.
-constexpr uint32_t TABLE_SUM = 0xD34EF46Bu;
+// recorded values, gave that row's picture (240 rows; 96FA7D8D by hand). Another table: hold it again, then its sum here. Since then only leaves'
+// records have moved, out of a branch to its end.
+constexpr uint32_t TABLE_SUM = 0xB212DB23u;
 using Float4 = std::array<float, 4>;
 // How far two reads of the noise at one place can be apart: 8 bits between two texels along each side and between two levels, whose
 // colours are at most 0.8 apart, and a way 2e-4 off (places kept 1.2e-4 m fine, 2.5 m away) over texels 1/16 wide.
@@ -813,6 +815,25 @@ int Borrowed(const char* programs, const Target& target) {
     fr::Row used = row;
     if (plant == 21) ++used.normal.reg;
     if (plant == 22) used.reflectance = row.roughness;
+    const auto tokens = twattila::dxbc::Read(code).tokens;
+    if (plant == 29) {
+      for (size_t token = 2; token < row.albedo.token; token += twattila::dxbc::Length(tokens, token)) {
+        if ((tokens[token] & 0x7FF) == twattila::dxbc::OP_ENDIF) used.albedo.token = static_cast<uint16_t>(token);
+      }
+    }
+    if (std::ranges::any_of(std::array{used.normal, used.albedo, used.reflectance}, [&tokens](const fr::Value& value) {
+          int branches = 0;
+          for (size_t token = 2; token < value.token; token += twattila::dxbc::Length(tokens, token)) {
+            const uint32_t opcode = tokens[token] & 0x7FF;
+            branches += (opcode == twattila::dxbc::OP_IF ? 1 : 0);
+            branches -= (opcode == twattila::dxbc::OP_ENDIF ? 1 : 0);
+          }
+          return branches != 0;
+        })) {
+      ++wrong;
+      std::printf("  %08X (%s) wrong: its record takes a value inside a branch\n", row.hash, (leaf ? "leaf" : "blended"));
+      continue;
+    }
     std::vector<uint8_t> ours = bl::AddBorrowedLight(code, used);
     std::vector<uint8_t> game_code = code;
     if (leaf) {
@@ -1003,6 +1024,7 @@ int Borrowed(const char* programs, const Target& target) {
 
 int main(int count, char** words) {
   if (count < 2) Stop("the folder of the programs is missing");
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps what was said before it
   plant = (count > 2 ? std::atoi(words[2]) : 0);
   if (!std::ranges::is_permutation(se::Shaders(), se::FADING_RIGID)) Stop("L7: without the switch other shaders than the fading rigid ones take part");
   SetEnvironmentVariableA("RENODX_TW_FORWARD_LIGHT", "1");
