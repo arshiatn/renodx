@@ -63,6 +63,11 @@
 //    where it may run now: a new scene, another quality, room again, running after all.
 // T27 (Attila 64) The denoiser and the row changed in a running battle: 12 frames later each state's words are those of a battle that began
 //    in it, and no frame asks the helper for ReSTIR PT where the settings do not.
+// T33 The place of the trace where the game's ambient occlusion pass runs (own test: our wiring into the game's frame, RTXPT makes its own).
+//    Attila 64: rays that read the G-buffer's normal (ray-traced AO at Half Resolution under every denoiser, all of NRD's, Built-in's soft
+//    sun) ask nothing at that pass and leave its picture alone (no post callback), and ask once at the first of two sun draws, behind
+//    the game's decals; rays that read none (Ray Reconstruction with paths or with AO at every pixel, a hard sun) ask once at that pass.
+//    The other games: always at that pass. Bar, written before the first run: every count of every cell exact, 3 frames each.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -234,16 +239,18 @@ static std::optional<Words> Asked(uint32_t kind) {
 }
 
 enum class Place : uint8_t { AMBIENT_OCCLUSION, SUN };
-static void TraceAt(Scene* scene, Place place) {
+// One draw of the game's there. Whether something of ours waits behind it (its post callback).
+static bool DrawAt(Scene* scene, Place place) {
   core::internal::runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
   auto* context = scene->context.Get();
   const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 0.f, 1.f};
   context->RSSetViewports(1, &viewport);
   Draw draw = {.cmd_list = &scene->cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}};
+  bool waits = false;
   if (place == Place::AMBIENT_OCCLUSION) {
     context->PSSetShaderResources(twattila::ao_pass::internal::DEPTH_SLOT, 1, scene->depth.GetAddressOf());
     context->PSSetConstantBuffers(twattila::ao_pass::internal::CAMERA_SLOT, 1, scene->camera.GetAddressOf());
-    core::OnAmbientOcclusionDraw.template operator()<int>(draw);
+    waits = core::OnAmbientOcclusionDraw.template operator()<int>(draw).post_callback != nullptr;
   } else {
     static const twattila::light_bounce::SunDraw SUN_DRAW = {.camera_slot = 5};
     context->PSSetShaderResources(SUN_DRAW.gbuffer_slot + 3, 1, scene->depth.GetAddressOf());
@@ -252,6 +259,15 @@ static void TraceAt(Scene* scene, Place place) {
     core::OnSunDraw.template operator()<twattila::light_bounce::SunDraw>(draw);
   }
   context->ClearState();
+  return waits;
+}
+
+// The frame's trace, started at `place`: the ambient occlusion pass can leave it to the first sun draw (T33).
+static void TraceAt(Scene* scene, Place place) {
+  DrawAt(scene, place);
+  if (place == Place::AMBIENT_OCCLUSION && core::internal::runtime.trace_left_frame == core::internal::runtime.frame) {
+    DrawAt(scene, Place::SUN);
+  }
 }
 
 // A battle's frames: the trace, the first sun draw's light, the Light Bounce. `stands`: the caller's history is of its last call.
@@ -662,6 +678,51 @@ static bool CameraCuts(Scene* scene, Place place) {
 }
 static bool CutAtAmbientOcclusion(Scene* scene) { return CameraCuts(scene, Place::AMBIENT_OCCLUSION); }
 static bool CutAtSun(Scene* scene) { return CameraCuts(scene, Place::SUN); }
+
+static bool TracePlace(Scene* scene) {
+  struct Cell {
+    const char* name;
+    core::Settings settings;
+    bool reconstructing;
+    bool reads_normal;
+  };
+  const std::array<Cell, 9> cells = {{
+      {"AO at half resolution, Ray Reconstruction", {.ambient_occlusion = true, .ambient_half = true}, true, true},
+      {"AO at half resolution, NRD", {.ambient_occlusion = true, .ambient_half = true, .nrd = true}, false, true},
+      {"AO at half resolution, Built-in", {.ambient_occlusion = true, .ambient_half = true}, false, true},
+      {"AO at every pixel, NRD", {.ambient_occlusion = true, .nrd = true}, false, true},
+      {"AO at every pixel, Ray Reconstruction", {.ambient_occlusion = true}, true, false},
+      {"the soft sun, Built-in", {.sun_shadows = true, .sun_softness = 0.5f}, false, true},
+      {"a hard sun, Built-in", {.sun_shadows = true, .sun_softness = 0.f}, false, false},
+      {"the sun and the paths, NRD", {.sun_shadows = true, .light_bounce = true, .path_tracing = true, .path_ambient = true, .nrd = true}, false, true},
+      {"the sun and the paths, Ray Reconstruction", {.sun_shadows = true, .light_bounce = true, .path_tracing = true, .path_ambient = true}, true, false},
+  }};
+  const auto traces = [] {
+    const std::unique_lock lock(words_mutex);
+    return std::ranges::count(asked, 1u, &Words::kind);
+  };
+  for (const Cell& cell : cells) {
+    scene->settings = cell.settings;
+    bridge_api::bridge.reconstructing = cell.reconstructing;
+    const bool left = ATTILA64 && cell.reads_normal;
+    for (int frame = 0; frame < 3; ++frame) {
+      Present(scene);
+      const bool waits = DrawAt(scene, Place::AMBIENT_OCCLUSION);
+      const auto at_pass = traces();
+      DrawAt(scene, Place::SUN);
+      const auto at_sun = traces();
+      DrawAt(scene, Place::SUN);
+      const auto after = traces();
+      if (tw_unified_mutant == 0 && frame == 0) {
+        std::printf("  %s: %lld at the pass, %lld at the first sun draw, %lld at the second, a picture of ours over the pass's %u\n", cell.name, static_cast<long long>(at_pass),
+                    static_cast<long long>(at_sun - at_pass), static_cast<long long>(after - at_sun), waits ? 1u : 0u);
+      }
+      EXPECT(at_pass == (left ? 0 : 1) && at_sun == 1 && after == 1);
+      EXPECT(waits == (cell.settings.ambient_occlusion && !left));
+    }
+  }
+  return true;
+}
 
 static bool State(Scene* scene) {
   using enum core::UnifiedState;
@@ -2353,7 +2414,7 @@ static bool NrdTorches(Scene* scene) {
   return true;
 }
 
-static constexpr std::array<Gate, 33> GATES = {{
+static constexpr std::array<Gate, 34> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -2387,6 +2448,7 @@ static constexpr std::array<Gate, 33> GATES = {{
     {"T25 the Light Bounce alone by ReSTIR PT: its words", WithTorches<BouncePtWords>, ATTILA64},
     {"T26 refused: the player's rows come back", WithTorches<BouncePtRefused>, ATTILA64},
     {"T27 the denoiser changed in a running battle", WithTorches<BouncePtSwitched>, ATTILA64},
+    {"T33 the trace behind the game's decals", TracePlace},
 }};
 
 int main(int count, char** /*arguments*/) {
