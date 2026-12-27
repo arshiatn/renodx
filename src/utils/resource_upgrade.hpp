@@ -345,6 +345,20 @@ static bool FlushResourceViewInDescriptorTable(
   return true;
 }
 
+// What an upgrade to `target` adds to a texture's usage. Not unordered access where it has samples: D3D11 makes no such texture (D3D11.3
+// functional spec 5.3.9; NVIDIA's KickstartRT_Sample_Main.cpp:142, `isUAV = sampleCount == 1`), D3D12 only where the device reports
+// WriteableMSAATexturesSupported.
+inline uint32_t AddedUsage(
+    const utils::resource::ResourceUpgradeInfo& target,
+    const reshade::api::resource_desc& desc,
+    const reshade::api::device* device) {
+  uint32_t added = target.usage_set & ~target.usage_unset;
+  if (desc.texture.samples > 1u && device->get_api() != reshade::api::device_api::vulkan) {
+    added &= ~static_cast<uint32_t>(reshade::api::resource_usage::unordered_access);
+  }
+  return added;
+}
+
 inline uint32_t BufferBitDepthUpsizeRatio(const utils::resource::ResourceUpgradeInfo* clone_target) {
   if (clone_target == nullptr) return 0u;
   const auto old_format_bit_depth = reshade::api::format_bit_depth(clone_target->old_format);
@@ -486,7 +500,7 @@ inline reshade::api::resource CloneResource(
     new_desc.texture.format = resource_info->clone_target->new_format;
     new_desc.usage = static_cast<reshade::api::resource_usage>(
         static_cast<uint32_t>(resource_info->desc.usage)
-        | (resource_info->clone_target->usage_set & ~resource_info->clone_target->usage_unset));
+        | AddedUsage(*resource_info->clone_target, resource_info->desc, resource_info->device));
   }
   if (new_desc.heap == reshade::api::memory_heap::custom
       || new_desc.heap == utils::resource::MEMORY_HEAP_GPU_UPLOAD
@@ -1515,7 +1529,7 @@ static bool OnCreateResource(
 
   desc.usage = static_cast<reshade::api::resource_usage>(
       static_cast<uint32_t>(desc.usage)
-      | (found_target->usage_set & ~found_target->usage_unset));
+      | AddedUsage(*found_target, desc, device));
 
   local_original_resource = original_resource;
   local_original_resource_desc = original_desc;
@@ -4533,7 +4547,7 @@ inline bool OnResolveTextureRegion(
     // Vulkan event format is always unknown
     if (new_format == reshade::api::format::unknown) {
       new_format = dest_desc_new.texture.format;
-    } else if (utils::resource::FormatToTypeless(source_desc_new.texture.format) != source_desc_new.texture.format) {
+    } else if (!reshade::api::format_is_typeless(source_desc_new.texture.format)) {
       new_format = source_desc_new.texture.format;
     } else {
       switch (source_desc_new.texture.format) {
