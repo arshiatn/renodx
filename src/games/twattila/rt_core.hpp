@@ -1789,6 +1789,7 @@ struct Runtime {
 #ifdef TWATTILA_HIT_MATERIALS
     rt_material::Surfaces::Held held;  // its materials
     uint64_t values_frame = 0;         // its corners' values were streamed beside a draw in this frame
+    bool corners_before = false;       // held.corners before its last capture that went out
 #endif
   };
   std::unordered_map<uint64_t, Known> known;
@@ -7628,6 +7629,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         Runtime::Known& seen = runtime.known[capture.key];
         const bool over_old = seen.gone && seen.captured_again && seen.reshaped && seen.triangles != 0;
         const uint32_t triangles_before = seen.triangles;
+#ifdef TWATTILA_HIT_MATERIALS
+        const bool corners_before = seen.held.corners;
+#endif
         // Captured again over a gone one: known anew. Gone after its capture: its next draw is captured again.
         if (seen.gone && seen.captured_again) {
           seen = {};
@@ -7648,6 +7652,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         // A request without one surface brings no materials (Surfaces::Request): the helper took no corners from it.
         seen.held = {.corners = !(request.materials.surfaces.empty() && request.materials.moving_surfaces.empty()) && index < rt_material::surfaces.capture_values.size()
                                 && rt_material::surfaces.capture_values[index] != dlaa_bridge::RT_NO_CORNERS};
+        seen.corners_before = corners_before;
         if (const uint32_t word = (seen.held.corners ? rt_material::surfaces.capture_surfaces[index] : 0u);
             word != 0u && !rt_material::surfaces.Hold(&seen.held, rt_material::surfaces.MaterialOfWord(word))) {
           seen.reshaped = !seen.gone || seen.reshaped;  // the same mesh, unless its buffers went, too
@@ -9069,6 +9074,9 @@ inline void Update(const Settings& settings) {
         // Captured once more: the helper has it as it was.
         seen.triangles = seen.triangles_before;
         seen.corners = (seen.corners != 0 ? seen.triangles_before * 3 : 0u);
+#ifdef TWATTILA_HIT_MATERIALS
+        seen.held.corners = seen.corners_before;
+#endif
       }
     }
     if (refused != 0 && !std::exchange(runtime.waiting_logged, true)) {
