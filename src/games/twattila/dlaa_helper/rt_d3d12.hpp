@@ -9333,7 +9333,7 @@ class RtScene12 {
         }();
         std::tie(pt_frame.arm, pt_frame.decorrelation_factor) = pt_arm;
         // RENODX_TW_TEST_PT_CUT=<value> and RENODX_TW_TEST_PT_BOOST=<count> (tests only): the paths' minimum throughput and the
-        // uncovered places' neighbours in place of the preset's.
+        // uncovered places' neighbours in place of the preset's. Without the sky's map no cut is above 0.01 (rt_rtxdi_pt_bridge.hlsli).
         static const auto pt_number = [](const wchar_t* name) {
           std::array<wchar_t, 16> value = {};
           return (GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size())) != 0) ? std::optional(std::wcstof(value.data(), nullptr)) : std::nullopt;

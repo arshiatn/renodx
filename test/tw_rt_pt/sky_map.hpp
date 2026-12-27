@@ -24,7 +24,9 @@ class SkyMap {
  public:
   // rt_env.hlsli ENV_FORM_*. GAME_LOOK: a smooth sky, 0.3 to 1.5, that each surface scales to the game's own ambient (Picture::sky_cube).
   // NVIDIA: the map as it is, one side of it over 40 times as bright as the rest.
-  enum class Form : uint32_t { GAME_LOOK = 1,
+  // NONE: a map was asked for and the card has none, for the game's colours are not known (rt_env_bake.hlsl FitMain); nothing reads its texels.
+  enum class Form : uint32_t { NONE = 0,
+                               GAME_LOOK = 1,
                                NVIDIA = 2 };
 
   SkyMap(Gpu* gpu, Form form) {

@@ -107,20 +107,23 @@ class LastSceneLight {
   }
 
   // T-1 under a map of the sky, without a sun and with the lamps at a tenth: the sky a path picked, and the one its own ray left to, each with
-  // its share. Planted faults: either share left out where the light is traced anew.
+  // its share. Planted faults: either share left out where the light is traced anew, which the other kind of path must not see; and both.
   bool StoredSky() {
     const SkyMap map(stage_->Card(), SkyMap::Form::GAME_LOOK);
     stage_->Shown()->sky_cube = {4.f, 1.f, 1.f, 0.25f, 2.f, 0.5f};
     const View view = {.name = "last_still_sky", .at = [](uint32_t) { return Moment{.camera = Camera(0.), .lamps = {0.1f, 0.1f, 0.1f}, .sun = false}; }, .bounces = 3, .sky_map = &map};
-    struct Wrong {
+    struct Build {
       std::string name;
-      std::string judged;
       std::vector<TextChange> changes;
+      std::vector<std::string> wrong;  // the classes it has to miss
     };
-    const std::vector<Wrong> builds = {{"as built", "", {}},
-                                       {"the pick's share left out", "the picked sky", {{"rt_pt_reservoir.hlsli", " * light_sample.share;", ";"}}},
-                                       {"the leaving ray's share left out", "the sky", {{"rt_pt_reservoir.hlsli", "PtLeavingSky(from, direction, RAB_SurfaceEvaluateBrdfPdf(from, direction))", "PtSkyToward(from, direction)"}}}};
-    for (const Wrong& build : builds) {
+    const TextChange picked = {"rt_pt_reservoir.hlsli", " * light_sample.share;", ";"};
+    const TextChange left = {"rt_pt_reservoir.hlsli", "PtLeavingSky(from, direction, RAB_SurfaceEvaluateBrdfPdf(from, direction))", "PtSkyToward(from, direction)"};
+    const std::vector<Build> builds = {{"as built", {}, {}},
+                                       {"the pick's share left out", {picked}, {"the picked sky"}},
+                                       {"the leaving ray's share left out", {left}, {"the sky"}},
+                                       {"both shares left out", {picked, left}, {"the picked sky", "the sky"}}};
+    for (const Build& build : builds) {
       constexpr std::array<const char*, 4> NAMES = {"a lamp", "the sun", "the sky", "the picked sky"};
       Tally first;  // paths of last frame, by class
       changes_ = build.changes;
@@ -137,8 +140,12 @@ class LastSceneLight {
       if (build.changes.empty()) {
         Check(Whole(first, 3), text);
       } else {
-        const Count judged = first[build.judged];
-        Check(judged.count >= 1'000 && judged.off * 10 >= judged.count * 9, text);
+        // "further on" holds both kinds and misses with either.
+        Check(std::ranges::all_of(std::array<std::string, 2>{NAMES[2], NAMES[3]}, [&](const std::string& name) {
+                const Count judged = first[name];
+                return judged.count >= 1'000 && (std::ranges::find(build.wrong, name) != build.wrong.end() ? judged.off * 10 >= judged.count * 9 : judged.off * 1'000 <= judged.count);
+              }),
+              text);
       }
     }
     return true;
