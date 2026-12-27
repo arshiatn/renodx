@@ -3129,7 +3129,77 @@ static bool MicromapBuilds(Scene* /*scene*/) {
   return true;
 }
 
-static constexpr std::array<Gate, 39> GATES = {{
+// T35 (Attila 64) The sun through cloth (R-2749): the trace's scene bit with Coloured Shadows, the rays' shadows alone, this frame's guides and every sun
+//    shader split as expected; not in a frame whose last one drew the game's own shadow map, nor while the picture waits for the cut-outs'
+//    masks; the cloth marked and the guides made at the trace for it alone. (No NVIDIA room has this add-on's requests.)
+static bool SunThroughSheets(Scene* scene) {
+  constexpr uint32_t GUIDES = bridge_api::RT_SCENE_AO_GUIDES;
+  constexpr uint32_t SHEETS = bridge_api::RT_SCENE_SUN_SHEETS | GUIDES;
+  auto& runtime = core::internal::runtime;
+  const WholeStage stage(scene);
+  EXPECT(stage.ready);
+  struct Split {
+    Split() { twattila::screen_space_shadows::split_sheets = true; }
+    Split(const Split&) = delete;
+    Split& operator=(const Split&) = delete;
+    ~Split() {
+      twattila::screen_space_shadows::split_sheets = false;
+      twattila::screen_space_shadows::internal::runtime.sheets_not_as_expected = false;
+    }
+  } const split;
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  aa_sliders.ray_reconstruction = 1.f;
+  core::Sliders sliders;
+  sliders.sun_shadows = 1.f;
+  sliders.coloured_shadows = 1.f;
+  sliders.light_bounce = 0.f;
+  sliders.reflections = 0.f;
+  sliders.torch_di = 0.f;
+  static bool guides_stand = true;
+  core::internal::host.guides_written = [] { return guides_stand; };
+  struct In {
+    bool map_empty = true;  // the last frame's sun draw took the rays' occlusion, so this frame's shadow map has no caster
+    bool masks_wait = false;
+    bool guides = true;
+  };
+  const auto word = [&](const In& in) {
+    scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    Present(scene);
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.occlusion_frame = runtime.frame - (in.map_empty ? 1 : 2);
+      runtime.masks_wait = in.masks_wait;
+    }
+    guides_stand = in.guides;
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    guides_stand = true;
+    const auto trace = Asked(1);
+    return trace ? trace->scene & SHEETS : UINT32_MAX;
+  };
+  const auto marked = [] { return (twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) != 0u; };
+  EXPECT(word({}) == SHEETS && marked());
+  EXPECT(word({.map_empty = false}) == GUIDES);
+  EXPECT(word({.masks_wait = true}) == GUIDES);
+  EXPECT(word({.guides = false}) == 0u);
+  EXPECT(word({}) == SHEETS);
+  core::Settings alone;
+  const bool nobody = core::internal::TraceTakesGuides(alone, false, true);
+  alone.sun_through_sheets = true;
+  EXPECT(!nobody && core::internal::TraceTakesGuides(alone, false, true));
+  sliders.coloured_shadows = 0.f;
+  EXPECT(word({}) == 0u && !marked());
+  sliders.coloured_shadows = 1.f;
+  twattila::screen_space_shadows::internal::runtime.sheets_not_as_expected = true;
+  EXPECT(word({}) == 0u && !marked());
+  twattila::screen_space_shadows::internal::runtime.sheets_not_as_expected = false;
+  EXPECT(word({}) == SHEETS);
+  sliders.sun_shadows = 0.f;
+  EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).sun_through_sheets);
+  return true;
+}
+
+static constexpr std::array<Gate, 40> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -3169,6 +3239,7 @@ static constexpr std::array<Gate, 39> GATES = {{
     {"T32 ReSTIR PT's builds for micromaps", MicromapBuilds},
     {"T30 the two forms of Sky Light", SkyLight, ATTILA64},
     {"T33 the game's fog in NVIDIA's", SkyInFog, ATTILA64},
+    {"T35 the sun through cloth", SunThroughSheets, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {

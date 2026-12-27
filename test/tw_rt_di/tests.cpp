@@ -168,12 +168,17 @@
 //    t x the one below + (1 - t) x the one above, by the game's formula; the torches as sheet_truth.hlsli has them; the sun the front's. Also as it
 //    comes 2 cm a frame. Mutants, one a place: the torches' front whole; last frame's ray from behind started in front; the drawn sky ray from
 //    the front; the draw from behind refused; the sky of a surface without a memory the front's, whole. (Ours, not NVIDIA's test: the mark, the split
-//    beside the game's own sun, and the draw from behind, which NVIDIA's bridges refuse.)
+//    beside the game's own sun, and the draw from behind, which NVIDIA's bridges refuse.) And with DI_SUN_SHEETS, the sun under that floor and
+//    3 torches on its two sides: K times both sides' light of the sun beside the torches, the same bar.
 // 42. rt_lights' DI build on that cloth, by the guides' mark: its pixels are the memory's with one torch in reach too, and of 40 torches its tiles
 //    list the first 32, those behind it among them; a solid beside it as ever; without the request's flag all are solids. Mutants: a cloth
 //    with one torch left to the game; the torches behind it listed last.
+// 43. The sun on that cloth (DI_SUN_SHEETS), a thin sheet that the rays meet where the floor was, no torch, one frame, the sun above it and under it:
+//    K 1 both times, no colour of the sheet's own, and its share, 89 of 255, in the filter's alpha, also without a light model; on skin alpha 0.
+//    Without the flag as before: K 1 above, 0 under it, alpha 0. Mutants: the memory asks the front alone; the rays start in front whichever
+//    side the sun is on (the cloth's filter is taken twice); the share left out of the alpha. (Ours: K and the alpha go into the game's own draw.)
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
-// TW_RT_DI_ONLY=39: parts 0, 39 and 40 alone; =41: parts 0, 41 and 42 alone.
+// TW_RT_DI_ONLY=39: parts 0, 39 and 40 alone; =41: parts 0, 41, 42 and 43 alone.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -1909,6 +1914,8 @@ int main(int argc, char** argv) {
     day[6] = {0.12f, 0.11f, 0.09f, 1.f};
     day[7] = {0.30f, 0.32f, 0.38f, 0.f};
     day[8] = {0.28f, 0.31f, 0.37f, 0.f};
+    std::vector<Float4> night = day;  // the same sun from under the floor
+    night[0][1] = -day[0][1];
     const auto open_to = [&day](size_t side) { return 1.44 * ((0.2126 * day[side][0]) + (0.7152 * day[side][1]) + (0.0722 * day[side][2])); };
     const double open_sky = open_to(5);
     // The same picture as cloth but for the skin: also what has no model, whose sky the last pass draws by itself.
@@ -1946,6 +1953,7 @@ int main(int argc, char** argv) {
       bool comes = false;       // the body came 2 cm up since the last trace
       bool last_told = false;   // planted: each request says that the last one had the sky
       bool cloth = false;       // cloth_surface, the sky open below it too, every second torch under it
+      bool sun_below = false;   // the sun under the cloth, DI_SUN_SHEETS
     };
     enum Class : size_t { GROUND, WALL, CARDS, SKIN, PLAIN, CLASSES };
     constexpr std::array<const char*, CLASSES> CLASS_NAMES = {"ground", "by the wall", "under the cards", "skin", "without a memory"};
@@ -1969,6 +1977,7 @@ int main(int argc, char** argv) {
                                  .defines = {L"PATH_DI", L"PROBE_SKY", L"SKY_POINTS=32", L"BLOCK_FRAMES=" + std::to_wstring(block_frames), L"EVERY=" + std::to_wstring(arm.every),
                                              L"FIRST_FRAME=" + std::to_wstring(first_frame), L"STEP=" + std::to_wstring(STEP)}};
       scene_tlas = arm.tlas;
+      fill(sun_texture.Get(), (arm.sun_below ? night : day).data(), 16);
       fill(last_positions_texture.Get(), (arm.comes ? came : placed).data(), 16);
       fill(surface_texture.Get(), (arm.cloth ? cloth_surface : kinds_of_surface).data(), 16);
       fill(previous_surface_texture.Get(), (arm.cloth ? cloth_surface : kinds_of_surface).data(), 16);
@@ -2017,7 +2026,8 @@ int main(int argc, char** argv) {
         const DiPreset set = (arm.torches == 0) ? FULLSAMPLE_ULTRA : FULLSAMPLE_UNBIASED;
         const RTXDI_Parameters settings = MakeDiParameters(sky_here ? SurfaceRayAlone(set) : WithoutSky(set), HISTORY_R, 0,
                                                            {.reservoirs = layout, .arrays = arrays(), .permutation_random = frame * 2654435761u});
-        const uint32_t di_flags = DI_SUN | ((frame == 1) ? 0u : DI_HISTORY) | (sky_here ? DI_SKY : 0u) | ((has_sky(frame - 1) || arm.last_told) ? DI_SKY_LAST : 0u);
+        const uint32_t di_flags = DI_SUN | ((frame == 1) ? 0u : DI_HISTORY) | (sky_here ? DI_SKY : 0u) | ((has_sky(frame - 1) || arm.last_told) ? DI_SKY_LAST : 0u)
+                                  | (arm.sun_below ? DI_SUN_SHEETS : 0u);
         for (Pass& step : steps) {
           set_constants(&step, frame, di_flags, RECONSTRUCTED);
           set_bytes(&step, "Lights", "di_settings", &settings, sizeof(settings));
@@ -2106,7 +2116,7 @@ int main(int argc, char** argv) {
     };
     ID3D12Resource* const open_floor = floor_scene.tlas.Get();
     ID3D12Resource* const shaded = shade_scene.tlas.Get();
-    enum ArmName : size_t { OPEN_FLOOR, WALLS, WALLS_3, WALLS_29, FAR_AWAY, COMES_AND_GOES, COMES_UP, CLOTH, CLOTH_COMES, ARMS };
+    enum ArmName : size_t { OPEN_FLOOR, WALLS, WALLS_3, WALLS_29, FAR_AWAY, COMES_AND_GOES, COMES_UP, CLOTH, CLOTH_COMES, CLOTH_SUN_BELOW, ARMS };
     const std::array<Arm, ARMS> arms = {{
         {.name = "an open floor, 29 torches, the learned scale", .torches = 29, .tlas = open_floor, .open = true, .learned = true},
         {.name = "a wall and cards, no torch", .torches = 0, .tlas = shaded},
@@ -2117,6 +2127,7 @@ int main(int argc, char** argv) {
         {.name = "a body that comes toward the sky, no torch", .torches = 0, .tlas = open_floor, .open = true, .comes = true},
         {.name = "cloth, 29 torches on its two sides", .torches = 29, .tlas = open_floor, .open = true, .cloth = true},
         {.name = "cloth that comes toward the sky, no torch", .torches = 0, .tlas = open_floor, .open = true, .comes = true, .cloth = true},
+        {.name = "cloth, 3 torches on its two sides, the sun under it", .torches = 3, .tlas = open_floor, .open = true, .cloth = true, .sun_below = true},
     }};
     std::array<Found, ARMS> right;
     bool part41 = true;
@@ -2322,6 +2333,130 @@ int main(int argc, char** argv) {
       failures += part42 ? 0 : 1;
       fill(history_textures[1].Get(), zero_history.data(), 4);
     }
+
+    // 43. The sun on cloth.
+    {
+      constexpr uint32_t CLOTH_RAYS = 16u | 33554432u;  // rt_scene.hlsli CLOTH_LIGHT, rt_sun.hlsli SHEETS_MET
+      constexpr uint32_t TINT = 1048576u;               // rt_camera.hlsli PATH_TINT
+      constexpr uint8_t SHARE = 89;                     // THIN_TRANSMITTANCE in 8 bits
+      const std::array<std::array<float, 3>, 3> elsewhere = {{{200.f, 0.f, 200.f}, {201.f, 0.f, 200.f}, {200.f, 0.f, 201.f}}};
+      std::vector<std::array<float, 3>> sheet;
+      add_flat(&sheet, -50.f, -50.f, 50.f, 50.f, 0.f);
+      Scene sheet_scene;
+      CHECK(make_scene(elsewhere, &sheet_scene, sheet));
+      const std::array<std::array<uint32_t, 4>, 2> kept_records = {{{}, {0, 0, 2u << 16, 0}}};  // the solid, RECORD_THIN
+      const ComPtr<ID3D12Resource> kinds_of_things = default_buffer(kept_records.data(), sizeof(kept_records));
+      const ComPtr<ID3D12Resource> filter = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+      const std::array<Float4, 4> no_sun = {};
+      const ComPtr<ID3D12Resource> last_sun = default_buffer(no_sun.data(), sizeof(no_sun));
+      std::map<std::string, Bound> bound = di_bound();
+      bound["sun_share"] = {share.Get(), DXGI_FORMAT_R16G16_FLOAT};
+      bound["sun_share_tint"] = {filter.Get(), DXGI_FORMAT_R8G8B8A8_UNORM};
+      bound["records"] = {kinds_of_things.Get(), DXGI_FORMAT_R32G32B32A32_UINT, 2};
+      bound["visibility"] = {seen_texture.Get(), DXGI_FORMAT_R8_UNORM};
+      bound["di_sun_origin[0]"] = {starts[0].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
+      bound["di_sun_origin[1]"] = {starts[1].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT};
+      bound["di_last_sun"] = {last_sun.Get(), DXGI_FORMAT_UNKNOWN, 4, sizeof(Float4)};
+      for (auto& tile_list : tile_lists) tile_list.clear();
+      std::vector<uint32_t> mask;
+      std::vector<std::array<uint32_t, 4>> members;
+      mask_and_members(false, &mask, &members);
+      fill(mask_texture.Get(), mask.data(), 4);
+      fill(members_texture.Get(), members.data(), 16);
+      fill(positions_texture.Get(), placed.data(), 16);
+      fill(last_positions_texture.Get(), placed.data(), 16);
+      fill(surface_texture.Get(), cloth_surface.data(), 16);
+      fill(previous_surface_texture.Get(), cloth_surface.data(), 16);
+      CHECK(execute());
+      scene_tlas = sheet_scene.tlas.Get();
+      // 64 x 64 pixels of the cloth, of skin and of the cloth without a light model: K's mean, the filter's alpha (-1: not one everywhere), the pixels with
+      // a colour in it.
+      constexpr std::array<uint32_t, 3> FIRST_ROWS = {1300, SKIN_ROWS + 8, PLAIN_ROWS + 8};
+      struct Shown {
+        std::array<double, 3> shares = {};
+        std::array<int, 3> alphas = {};
+        uint32_t coloured = 0;
+      };
+      const auto draw = [&](const std::array<Shader, 4>& shaders, bool below, uint32_t di_flags, Shown* shown) {
+        fill(sun_texture.Get(), (below ? night : day).data(), 16);
+        if (!execute()) return false;
+        std::array<Pass, 4> steps;
+        for (size_t step = 0; step < steps.size(); ++step) {
+          if (!make_pass(shaders[step], &steps[step])) return false;
+          bind_pass(&steps[step], bound);
+        }
+        light_total = 0;
+        const RTXDI_Parameters settings = MakeDiParameters(WithoutSky(FULLSAMPLE_ULTRA), HISTORY_R, 0, {.reservoirs = layout, .arrays = arrays(), .permutation_random = 1u});
+        bool ran = true;
+        for (Pass& step : steps) {
+          set_constants(&step, 1, DI_SUN | di_flags, RECONSTRUCTED | CLOTH_RAYS);
+          set_bytes(&step, "Lights", "di_settings", &settings, sizeof(settings));
+          set_bytes(&step, "Settings", "sun_cone", &SUN_CONE, sizeof(SUN_CONE));
+          set_uint(&step, "Paths", "path_flags", TINT);
+          set_bytes(&step, "Paths", "view_projection", LOOKING_DOWN.data(), sizeof(LOOKING_DOWN));
+          set_bytes(&step, "Paths", "previous_view_projection", LOOKING_DOWN.data(), sizeof(LOOKING_DOWN));
+          ran = ran && dispatch(&step);
+        }
+        light_total = LIGHTS;
+        if (!ran) return false;
+        const std::vector<uint8_t> shares = read_texture(share.Get(), 4);
+        const std::vector<uint8_t> filters = read_texture(filter.Get(), 4);
+        for (size_t place_of = 0; place_of < FIRST_ROWS.size(); ++place_of) {
+          for (uint32_t y = FIRST_ROWS[place_of]; y < FIRST_ROWS[place_of] + 64; ++y) {
+            for (uint32_t x = 1350; x < 1350 + 64; ++x) {
+              const size_t pixel = (size_t{y} * WIDTH) + x;
+              const int alpha = filters[(pixel * 4) + 3];
+              if (x == 1350 && y == FIRST_ROWS[place_of]) shown->alphas[place_of] = alpha;
+              if (alpha != shown->alphas[place_of]) shown->alphas[place_of] = -1;
+              shown->shares[place_of] += half(shares, pixel * 2) / 4096.0;
+              if (place_of != 1 && (filters[pixel * 4] | filters[(pixel * 4) + 1] | filters[(pixel * 4) + 2]) != 0) ++shown->coloured;
+            }
+          }
+        }
+        return true;
+      };
+      const auto split = [](const Shown& shown) {
+        return std::abs(shown.shares[0] - 1.0) <= 0.01 && std::abs(shown.shares[2] - 1.0) <= 0.01 && shown.alphas == std::array<int, 3>{SHARE, 0, SHARE} && shown.coloured == 0;
+      };
+      const auto told = [](const Shown& shown) {
+        return std::format("K {:.4f}, without a model {:.4f}, alpha {}, skin {}, without a model {}, {} pixels coloured", shown.shares[0], shown.shares[2], shown.alphas[0], shown.alphas[1],
+                           shown.alphas[2], shown.coloured);
+      };
+      std::array<Shown, 2> with_flag;  // the sun above, below
+      std::array<Shown, 2> without;
+      for (size_t below = 0; below < 2; ++below) {
+        CHECK(draw(shipped, below == 1, DI_SUN_SHEETS, &with_flag[below]));
+        CHECK(draw(shipped, below == 1, 0, &without[below]));
+      }
+      const auto front_alone = [](const Shown& shown, double lit) { return std::abs(shown.shares[0] - lit) <= 0.01 && shown.alphas == std::array<int, 3>{} && shown.coloured == 0; };
+      bool part43 = split(with_flag[0]) && split(with_flag[1]) && front_alone(without[0], 1.0) && front_alone(without[1], 0.0);
+      std::printf("%s 43 the sun on cloth: above %s; under it %s (K 1, alpha 89, skin 0, no colour)\n   without the flag: above %s; under it %s (K 1 and 0, alpha 0)\n", part43 ? "PASS" : "FAIL",
+                  told(with_flag[0]).c_str(), told(with_flag[1]).c_str(), told(without[0]).c_str(), told(without[1]).c_str());
+      struct Fault {
+        const char* name;
+        const wchar_t* file;
+        const char* from;
+        const char* to;
+      };
+      constexpr std::array<Fault, 3> FAULTS = {{
+          {"the memory asks the front alone", BRIDGE, "((di_flags & DI_SUN_SHEETS) != 0u) ? surface.transmittance : 0.f", "0.f"},
+          {"the sun's rays start in front of cloth", L"rt_camera.hlsli", "const float3 side = (dot(normal, toward) >= 0.f) ? normal : -normal;", "const float3 side = normal;"},
+          {"the share left out of the filter's alpha", L"rt_di_shade.hlsl", "? LightSurfaceThrough(light_surface[pixel]) : 0.f", "? 0.f : 0.f"},
+      }};
+      for (const Fault& fault : FAULTS) {
+        std::array<Shader, 4> shaders = shipped;
+        for (Shader& shader : shaders) {
+          // (Each planted text must be in the pass's files: the last pass alone has its own.)
+          if (std::wstring_view(fault.file) != L"rt_di_shade.hlsl" || &shader == &shaders[3]) shader = with_mutant(shader, fault.file, fault.from, fault.to);
+        }
+        Shown shown;
+        CHECK(draw(shaders, true, DI_SUN_SHEETS, &shown));
+        part43 = part43 && !split(shown);
+        std::printf("%s 43 mutant (%s; the sun under it): %s\n", split(shown) ? "FAIL" : "PASS", fault.name, told(shown).c_str());
+      }
+      failures += part43 ? 0 : 1;
+      scene_tlas = open_floor;
+    }
     lights = {};
     colours = {};
     for (uint32_t light = 0; light < LIGHTS; ++light) {
@@ -2340,7 +2475,7 @@ int main(int argc, char** argv) {
     fill(sun_texture.Get(), sun.data(), 16);
     CHECK(execute());
     if (only == "41") {
-      std::printf(failures == 0 ? "ALL PASSED (parts 0, 41 and 42 alone)\n" : "FAILED (parts 0, 41 and 42 alone)\n");
+      std::printf(failures == 0 ? "ALL PASSED (parts 0, 41, 42 and 43 alone)\n" : "FAILED (parts 0, 41, 42 and 43 alone)\n");
       return failures == 0 ? 0 : 1;
     }
   }
@@ -4588,7 +4723,7 @@ int main(int argc, char** argv) {
       std::array<std::array<double, 4>, 2> found = {};
       std::array<std::array<double, 4>, 2> planted = {};
       CHECK(shades(shipped[3], &found));
-      CHECK(shades(with_mutant(shipped[3], L"rt_di_shade.hlsl", "float4(1.f - colour, 0.f)", "float4(colour, 0.f)"), &planted));
+      CHECK(shades(with_mutant(shipped[3], L"rt_di_shade.hlsl", "float4(1.f - colour, ((di_flags", "float4(colour, ((di_flags"), &planted));
       const bool part30 = as_promised(found) && !as_promised(planted);
       std::printf("%s 30 under red cloth K %.4f, its colour %.4f, %.4f, %.4f (0.35; 0, 0.75, 0.8824), beside it K %.4f, %.4f, %.4f, %.4f (1; 0, 0, 0); mutant (the filter itself) caught %d\n",
                   part30 ? "PASS" : "FAIL", found[0][0], found[0][1], found[0][2], found[0][3], found[1][0], found[1][1], found[1][2], found[1][3], as_promised(planted) ? 0 : 1);

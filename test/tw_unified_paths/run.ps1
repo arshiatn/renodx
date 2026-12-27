@@ -437,8 +437,8 @@ $mutants = @(
   # 188's edit is mutant 187's line.
   @{ N = 188; Gate = 33; File = 'rt_scene.hpp'; What = 'Own Pass does nothing'; Anchor = '(sliders.unified_reflections == 0.f || tw_unified_mutant == 188)'
      Edit = '(sliders.unified_reflections == 0.f || tw_unified_mutant == 188)' },
-  @{ N = 189; Gate = 33; File = 'rt_core.hpp'; What = 'the plants and the cloth not marked for the paths'; Anchor = '|| (settings.path_tracing && settings.light_bounce) || (settings.torch_di && settings.local_lights));'
-     Edit = '|| (settings.path_tracing && settings.light_bounce && tw_unified_mutant != 189 && (tw_unified_mutant != 269 || settings.unified || settings.bounce_pt)) || (settings.torch_di && settings.local_lights && tw_unified_mutant != 270));' },
+  @{ N = 189; Gate = 33; File = 'rt_core.hpp'; What = 'the plants and the cloth not marked for the paths'; Anchor = '|| (settings.path_tracing && settings.light_bounce) || (settings.torch_di && settings.local_lights)'
+     Edit = '|| (settings.path_tracing && settings.light_bounce && tw_unified_mutant != 189 && (tw_unified_mutant != 269 || settings.unified || settings.bounce_pt)) || (settings.torch_di && settings.local_lights && tw_unified_mutant != 270)' },
   # 269's edit is mutant 189's line.
   @{ N = 269; Gate = 33; File = 'rt_core.hpp'; What = 'the cloth not marked for ReSTIR GI''s paths under Ray Reconstruction'; Anchor = 'tw_unified_mutant != 269 || '
      Edit = 'tw_unified_mutant != 269 || ' },
@@ -522,6 +522,19 @@ $mutants = @(
   # 237 (WIRING): the haze asked before the sun draw's copy. Its question stands in mutant 184's line.
   @{ N = 237; Gate = 38; File = 'rt_core.hpp'; What = 'the fog''s cube held against the side of last frame''s sky'; Anchor = 'const bool sky_picture = runtime.settings.sky_picture'
      Edit = 'const uint32_t side_before = runtime.environment_side; const bool sky_picture = runtime.settings.sky_picture' }
+  # Gate 39: Attila 64's program alone (the sun through cloth). 275 is the wiring's: in the game's own shadow map cloth shadows its other side.
+  @{ N = 272; Gate = 39; File = 'rt_core.hpp'; What = 'the cloth not marked for the sun alone'; Anchor = '|| settings.sun_through_sheets);'
+     Edit = '|| (settings.sun_through_sheets && tw_unified_mutant != 272));' }
+  @{ N = 273; Gate = 39; File = 'rt_core.hpp'; What = 'the guides made for it only after the trace'; Anchor = "|| settings.sun_through_sheets`n"
+     Edit = "|| (settings.sun_through_sheets && tw_unified_mutant != 273)`n" }
+  @{ N = 274; Gate = 39; File = 'rt_core.hpp'; What = 'the trace not told that they stand'; Anchor = 'torches_from_tiles || runtime.settings.sun_through_sheets)'
+     Edit = 'torches_from_tiles || (runtime.settings.sun_through_sheets && tw_unified_mutant != 274))' }
+  @{ N = 275; Gate = 39; File = 'rt_core.hpp'; What = 'asked while the game''s own shadow map is drawn'; Anchor = '&& runtime.occlusion_frame + 1 >= runtime.frame && host.guides_written()) ?'
+     Edit = '&& (runtime.occlusion_frame + 1 >= runtime.frame || tw_unified_mutant == 275) && host.guides_written()) ?' }
+  @{ N = 276; Gate = 39; File = 'rt_core.hpp'; What = 'asked while the picture waits for the cut-outs'' masks'; Anchor = 'runtime.settings.sun_through_sheets && !runtime.masks_wait'
+     Edit = 'runtime.settings.sun_through_sheets && (!runtime.masks_wait || tw_unified_mutant == 276)' }
+  @{ N = 277; Gate = 39; File = 'rt_scene.hpp'; What = 'asked though a sun shader has no split'; Anchor = '&& screen_space_shadows::SheetsSplit();'
+     Edit = '&& (screen_space_shadows::SheetsSplit() || tw_unified_mutant == 277);' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

@@ -47,6 +47,9 @@
 // S10 the solid and the soldier of S7 with the sun's middle 0.23 degrees under the ground's plane, its disk half a degree to each side (bars before the
 //    first run, 12-25): part of the disk still lights the triangle, so a ray goes at every pixel [NV: RTX Remix a437ee8 sphere_light.slangh:41-47]; the
 //    trace whose limit is the disk's middle must send none at any. What the ray meets is not asked: the ground here is one open sheet.
+// S11 cloth that light goes through, by the guides' mark, with PATH_SUN_SHEETS (R-2749, the bars before the first run): the filter's alpha is
+//    THIN_TRANSMITTANCE, 89 of 255, at every pixel of it and 0 at every other, after the finish too, and the rays are those without the flag; without
+//    the flag alpha 0 everywhere. The trace that takes another mark for cloth's, and the finish that writes its own 1, must fail it.
 // `built_in`, a part of its own: the sun at Ray Tracing Denoiser's Built-in, SIGMA without history (OP-066), by the edge of the board's shadow
 // in the picture's middle and of a second board's in its corner. The bars are the brief's, from before the first run (12-24).
 // Arms: `history` (as at NRD), `turn` and `still` without one, the blue noise's 4 frames in turn or its first in every frame (SUN_NOISE_STILL).
@@ -120,9 +123,11 @@ constexpr std::array<float, 3> FLAG_LIGHT = {THIN_TRANSMITTANCE, THIN_TRANSMITTA
 constexpr uint32_t FLAGS = 1u | 16u | (1u << 25) | (1u << 30) | 2097152u;  // SUN_SHADOWS, CLOTH_LIGHT, SHEETS_MET, PART_SUN, NRD_SUN
 constexpr uint32_t PATH_FLAGS = 1048576u | 2097152u;                       // PATH_TINT, PATH_TINT_GUIDES
 constexpr uint32_t PATH_GUIDES = 64u;
+constexpr uint32_t PATH_SUN_SHEETS = 8388608u;
 constexpr float GUIDE_LIT_BEHIND = 4.f;  // material_id.hlsli
 constexpr float NO_SHINE_MARK = 8.f;     // reflections_round_1225's: beside the others here, none of them may be read out of it
 constexpr float GUIDE_GLINT = 16.f;      // material_id.hlsli
+constexpr float GUIDE_SHEET = 64.f;      // material_id.hlsli
 constexpr uint32_t SUN_NOISE_STILL = 2048u;
 constexpr uint32_t RECORD_THIN = 2u;
 constexpr float FP16_MAX = 65504.f;  // NRD_FP16_MAX
@@ -489,6 +494,7 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> records = upload(record_words.data(), sizeof(record_words));
 
   const std::vector<uint8_t> finish = FileOf(folder + "\\finish.cso");
+  const std::vector<uint8_t> finish_fault = FileOf(folder + "\\finish_sheet_fault.cso");  // S11's
   const ComPtr<ID3D12Resource> sun_rays = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
   const ComPtr<ID3D12Resource> tint = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
   const ComPtr<ID3D12Resource> visibility = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
@@ -508,10 +514,11 @@ int main(int argc, char** argv) {
     ID3D12Resource* translucency = nullptr;
   };
   // `guide_normals` null: a frame without guides.
-  const auto make_chain = [&](Chain* chain, const char* trace_name, const char* front_name, ID3D12Resource* guide_normals) {
+  const auto make_chain = [&](Chain* chain, const char* trace_name, const char* front_name, ID3D12Resource* guide_normals, bool sheets = false, bool planted_finish = false) {
+    const std::vector<uint8_t>& last_pass = planted_finish ? finish_fault : finish;
     CHECK(make_pass(trace_name, &chain->trace) && make_pass(front_name, &chain->front));
     std::string error;
-    if (!chain->sigma.Create(device.Get(), nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, 1, WIDTH, HEIGHT, finish.data(), finish.size(), &error)) {
+    if (!chain->sigma.Create(device.Get(), nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, 1, WIDTH, HEIGHT, last_pass.data(), last_pass.size(), &error)) {
       std::printf("FAIL setup: %s\n", error.c_str());
       return 2;
     }
@@ -532,7 +539,7 @@ int main(int argc, char** argv) {
     CHECK(bind_pass(&chain->trace, traced));
     CHECK(bind_pass(&chain->front, {{"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"guide_normals", guide_normals},
                                     {"view_z", chain->view_z}, {"normal_roughness", chain->normals}, {"penumbra", chain->penumbra}, {"translucency", chain->translucency}}));
-    const uint32_t path_flags = PATH_FLAGS | ((guide_normals != nullptr) ? PATH_GUIDES : 0u);
+    const uint32_t path_flags = PATH_FLAGS | ((guide_normals != nullptr) ? PATH_GUIDES : 0u) | (sheets ? PATH_SUN_SHEETS : 0u);
     for (Pass* pass : {&chain->trace, &chain->front}) {
       set(pass, "Settings", "flags", &FLAGS, 4);
       set(pass, "Settings", "width", &WIDTH, 4);
@@ -570,7 +577,7 @@ int main(int argc, char** argv) {
     constexpr float PIXEL = 2.f * HALF_VIEW[1] / HEIGHT;
     constexpr Rect IN_SHADOW = {BODY.left - SHIFT - PIXEL, BODY.right - SHIFT + PIXEL, BODY.low - PIXEL, BODY.high + PIXEL};
     constexpr Rect IN_SHADOW_RIGHT = {BODY_RIGHT.left - SHIFT - PIXEL, BODY_RIGHT.right - SHIFT + PIXEL, BODY_RIGHT.low - PIXEL, BODY_RIGHT.high + PIXEL};
-    constexpr std::array<Place, 12> PLACES = {{{"a soldier's skin", {-6.5f, -2.5f, 2.6f, 3.6f}, GUIDE_LIT_BEHIND + 3.f},
+    constexpr std::array<Place, 13> PLACES = {{{"a soldier's skin", {-6.5f, -2.5f, 2.6f, 3.6f}, GUIDE_LIT_BEHIND + 3.f},
                                               {"skin", {-6.5f, -2.5f, 1.2f, 2.2f}, GUIDE_LIT_BEHIND},
                                               {"a soldier's armour", {-6.5f, -2.5f, -0.2f, 0.8f}, NO_SHINE_MARK + 3.f},
                                               {"a solid", {-6.5f, -2.5f, -1.6f, -0.6f}, 0.f},
@@ -581,7 +588,8 @@ int main(int argc, char** argv) {
                                               {"without light in that", IN_SHADOW_RIGHT, 3.f},
                                               {"a solid with a highlight", {2.f, 6.f, 1.6f, 2.6f}, GUIDE_GLINT},
                                               {"a soldier's armour with a highlight", {2.f, 6.f, 2.8f, 3.8f}, GUIDE_GLINT + NO_SHINE_MARK + 3.f},
-                                              {"a solid with a highlight, in steps", STEPPED, GUIDE_GLINT}}};
+                                              {"a solid with a highlight, in steps", STEPPED, GUIDE_GLINT},
+                                              {"cloth", {3.5f, 6.5f, -3.8f, -2.8f}, GUIDE_SHEET, true}}};
     constexpr size_t EDGE = 4;
     constexpr size_t AROUND = 5;
     constexpr size_t UNLIT = 6;
@@ -590,6 +598,7 @@ int main(int argc, char** argv) {
     constexpr size_t GLINT = 9;
     constexpr size_t GLINT_ARMOUR = 10;
     constexpr size_t GLINT_STEPPED = 11;
+    constexpr size_t CLOTH = 12;
     std::vector<uint8_t> place_of(position_texels.size(), static_cast<uint8_t>(PLACES.size()));
     for (size_t index = 0; index < PLACES.size(); ++index) {
       const Region region = RegionOf(PLACES[index].name, PLACES[index].ground, true);
@@ -619,11 +628,14 @@ int main(int argc, char** argv) {
       bool skin_bit;
       bool all_skin = false;
       std::array<float, 3> toward_sun = TOWARD_SUN;
+      bool sheets = false;  // PATH_SUN_SHEETS
+      bool planted_finish = false;
       std::vector<uint8_t> rays = {};
       std::vector<uint8_t> normals = {};
       std::vector<uint8_t> shown = {};
+      std::vector<uint8_t> filter = {};  // after the finish
     };
-    std::array<Arm, 15> arms = {{{"now", "trace", "front", true, true},
+    std::array<Arm, 18> arms = {{{"now", "trace", "front", true, true},
                                  {"no_bit", "trace", "front", true, false},
                                  {"to_the_sun", "trace", "front", false, true},
                                  {"trace_fault", "trace_skin_fault", "front", true, true},
@@ -637,20 +649,24 @@ int main(int argc, char** argv) {
                                  {"glint_8", "trace_glint_8", "front", true, true},
                                  {"touching", "trace", "front", true, true, false, TOUCHING_GROUND},
                                  {"no_disk", "trace_no_disk", "front", true, true, false, TOUCHING_GROUND},
-                                 {"mark_fault", "trace_mark_fault", "front", true, true}}};
+                                 {"mark_fault", "trace_mark_fault", "front", true, true},
+                                 {"cloth", "trace", "front", true, true, false, TOWARD_SUN, true},
+                                 {"cloth_mark", "trace_sheet_fault", "front", true, true, false, TOWARD_SUN, true},
+                                 {"cloth_finish", "trace", "front", true, true, false, TOWARD_SUN, true, true}}};
     for (Arm& arm : arms) {
       const auto [guide_normals, filled] = guides(arm.turned, arm.skin_bit, arm.all_skin, arm.toward_sun);
       sun_texels[0] = {arm.toward_sun[0], arm.toward_sun[1], arm.toward_sun[2], 1.f};
       CHECK(filled && fill(sun.Get(), sun_texels.data(), 16));
       Chain chain;
-      if (make_chain(&chain, arm.trace, arm.front, guide_normals.Get()) != 0) return 2;
+      if (make_chain(&chain, arm.trace, arm.front, guide_normals.Get(), arm.sheets, arm.planted_finish) != 0) return 2;
       for (uint32_t frame = 0; frame <= WARM_FRAMES; ++frame) CHECK(trace_frame(&chain, frame) && denoise_frame(&chain, frame));
       arm.rays = read(sun_rays.Get(), 4);
       arm.shown = read(visibility.Get(), 1);
+      arm.filter = read(tint.Get(), 4);
       // SIGMA's input after its frame: the state Run left it in.
       CHECK(trace_frame(&chain, WARM_FRAMES + 1));
       arm.normals = read(chain.normals, 4, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-      CHECK(!arm.rays.empty() && !arm.shown.empty() && !arm.normals.empty());
+      CHECK(!arm.rays.empty() && !arm.shown.empty() && !arm.normals.empty() && !arm.filter.empty());
     }
     // The pixels of a place, and those of them that `is` holds for.
     const auto count = [&](size_t place, const auto& is) {
@@ -674,7 +690,7 @@ int main(int argc, char** argv) {
     const auto same = [&](const std::vector<uint8_t>& left, const std::vector<uint8_t>& right) {
       return [&](size_t texel) { return std::memcmp(left.data() + (texel * 4), right.data() + (texel * 4), 4) == 0; };
     };
-    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, every_skin, no_face, under, always_lit, low, depth_face, glint_8, touching, no_disk, mark_fault] = arms;
+    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, every_skin, no_face, under, always_lit, low, depth_face, glint_8, touching, no_disk, mark_fault, cloth, cloth_mark, cloth_finish] = arms;
     for (const Arm& arm : arms) {
       for (size_t place = 0; place < PLACES.size(); ++place) {
         std::printf("%-11s %-38s %zu pixels, lit %zu, without light %zu, SIGMA's normal as without the bit %zu\n", arm.name, PLACES[place].name, count(place, is_lit(arm))[0],
@@ -732,6 +748,18 @@ int main(int argc, char** argv) {
     say(all(GLINT_STEPPED, no_ray(depth_face)), "S9 PLANTED FAULT the trace that asks the depth's normal: seen");
     say(none(GLINT, no_ray(touching)) && none(GLINT_ARMOUR, no_ray(touching)), "S10 it keeps its ray while a part of the sun's disk is over its triangle");
     say(all(GLINT, no_ray(no_disk)) && all(GLINT_ARMOUR, no_ray(no_disk)), "S10 PLANTED FAULT the limit at the disk's middle: seen");
+    // The pixels whose alpha is not THIN_TRANSMITTANCE's on cloth, 0 beside it.
+    const auto alphas_wrong = [&](const Arm& arm, uint8_t on_cloth) {
+      size_t wrong = 0;
+      for (size_t texel = 0; texel < place_of.size(); ++texel) wrong += (arm.filter[(texel * 4) + 3] == ((place_of[texel] == CLOTH) ? on_cloth : 0)) ? 0 : 1;
+      return wrong;
+    };
+    std::printf("the filter's alpha wrong: %zu pixels, without the flag %zu; the planted mark %zu, the planted finish %zu\n", alphas_wrong(cloth, 89), alphas_wrong(now, 0), alphas_wrong(cloth_mark, 89),
+                alphas_wrong(cloth_finish, 89));
+    say(count(CLOTH, is_lit(cloth))[0] > 100000 && alphas_wrong(cloth, 89) == 0 && alphas_wrong(now, 0) == 0 && cloth.rays == now.rays && cloth.shown == now.shown,
+        "S11 the filter's alpha has cloth's share after the finish too, 0 beside cloth, and nothing else changes");
+    say(alphas_wrong(cloth_mark, 89) > 100000, "S11 PLANTED FAULT the trace that takes another mark for cloth's: seen");
+    say(alphas_wrong(cloth_finish, 89) > 100000, "S11 PLANTED FAULT the finish that writes its own 1: seen");
     std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
     return (failures == 0) ? 0 : 1;
   }
