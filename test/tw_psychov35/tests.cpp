@@ -1039,7 +1039,7 @@ static void TestBits(const std::map<std::string, Pair>& shaders) {
 // 1d. T1i: Attila's hdr_to_screen (t01 - t08) writes alpha 0 on every pixel, in every Rendering Mode and output: its HUD's draws then add
 // their own opacity (frame_generation.hpp HudLayer). Control: -Before's writes the scene's.
 static void TestAlpha(const std::map<std::string, Pair>& shaders) {
-  const auto scene = Scene(Columns(), -8.f, 20.f / 47.f, 1.f);
+  const auto scene = Scene(PatternColumns(), -8.f, 20.f / 47.f, 1.f);
   int draws = 0;
   size_t covered = 0;
   size_t covered_before = 0;

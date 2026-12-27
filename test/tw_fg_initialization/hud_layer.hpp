@@ -83,9 +83,9 @@ struct FrameResult {
   uint32_t exchanged = 0;
 };
 
-// How many bars failed.
+// How many bars failed. `stuck`: the last fence's numbers left with the new one (the control of EndWhenStuck).
 static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapChain* chain, const std::string& root, std::span<const uint8_t> vertex_code,
-                std::span<const uint8_t> pixel_code, const std::array<float, 4>& injection) {
+                std::span<const uint8_t> pixel_code, const std::array<float, 4>& injection, bool stuck) {
   namespace api = twattila::frame_generation;
   namespace store = renodx::utils::resource;
   using reshade::addon_event;
@@ -212,6 +212,12 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
   shared.fg_running = twattila::dlaa_bridge::FG_BACKEND_DLSS;
   CHECK(SUCCEEDED(ComPtr<ID3D11Device>(device).As(&bridge.device)));
   CHECK(SUCCEEDED(bridge.device->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&bridge.fence))));
+  // A new fence starts at 0, the bridge's numbers with it, as in dlaa_bridge::Prepare: else the first shared write waits for the last
+  // fence's value on this one, in front of every signal of the same context.
+  if (!stuck) {
+    bridge.value = 0;
+    bridge.deferred = 0;
+  }
   ComPtr<ID3D11DeviceContext4> context4;
   CHECK(SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&context4))));
   bridge.started = true;

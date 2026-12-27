@@ -436,9 +436,10 @@ int main(int argc, char** argv) {
   constexpr std::array<float, 4> WHITE_THIN = {1.f, 1.f, 1.f, 0.1f};
   const Answer no_panel = run({});
   const double bare = no_panel.middle;
-  const double turned_motion = run({.motion_scale = -1.f}).middle;
-  std::printf("E0, no panel: %.6f; the motion turned round: %.6f\n", bare, turned_motion);
-  say("S1 the motion turned round: " + number(turned_motion / bare) + " x (3)", no_panel.generated && turned_motion >= 3. * bare);
+  const Answer turned_motion = run({.motion_scale = -1.f});
+  std::printf("E0, no panel: %.6f; the motion turned round: %.6f\n", bare, turned_motion.middle);
+  say("S1 the motion turned round: " + number(turned_motion.middle / bare) + " x (3)",
+      no_panel.generated && turned_motion.generated && turned_motion.middle >= 3. * bare);
   // The layer's own error against the mask's, each over E0; the second time only reported.
   const auto compare = [&](const char* name, const std::array<float, 4>& colour, bool as_game, double bar) {
     const std::string text = std::string(name) + (as_game ? ", as the game" : ", in the signal");

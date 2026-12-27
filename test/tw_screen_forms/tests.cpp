@@ -471,7 +471,8 @@ void KeptLight() {
   struct Resolved {
     std::vector<Float4> light, surfaces;
   };
-  const std::string source = "#include \"./rt_bounce_resolve.hlsli\"\n";
+  // Without its rounding to 16 bits (tw_bounce_history_round's), which moves the column numbers read here from 64 on by more than the bar.
+  const std::string source = "#include \"./stored_float.hlsli\"\n#define NearestHalf(value) (value)\n#include \"./rt_bounce_resolve.hlsli\"\n";
   // One frame's resolve; `last`: the frame before it (its light replaced by each texel's own column, so what was read shows).
   const auto resolve = [&](const View& view, const std::vector<Float4>& seen, UINT scale, const View* last_view, const Resolved* last, const std::vector<Change>& changes,
                            const std::vector<Float4>* arriving = nullptr) {

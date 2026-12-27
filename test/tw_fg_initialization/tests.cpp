@@ -43,13 +43,29 @@ namespace fg = twattila::frame_generation::internal;
 // The hook R.U.S.E.'s add-on puts into the same slot before frame generation's.
 static fg::PresentFunction below_original = nullptr;
 static HRESULT STDMETHODCALLTYPE BelowPresent(IDXGISwapChain* chain, UINT interval, UINT flags) { return below_original(chain, interval, flags); }
+// The last CHECK that held, the test's sign of life (EndWhenStuck).
+static std::atomic<uint64_t> alive_ms = 0;
+static std::atomic<int> alive_line = 0;
 #define CHECK(x)                                  \
   do {                                            \
     if (!(x)) {                                   \
       std::printf("FAIL %d: %s\n", __LINE__, #x); \
       std::abort();                               \
     }                                             \
+    alive_line = __LINE__;                        \
+    alive_ms = GetTickCount64();                  \
   } while (false)
+// A wait without an end (the card waiting for a fence that nobody signals; 12-27: 11 minutes in a Map) ends the program with a red line
+// instead of holding the card.
+static void EndWhenStuck() {
+  constexpr uint64_t LIMIT_MS = 20000;
+  alive_ms = GetTickCount64();
+  std::thread([] {
+    while (GetTickCount64() < alive_ms + LIMIT_MS) Sleep(250);
+    std::printf("FAIL: stuck, no CHECK since line %d for %llu s\n", alive_line.load(), LIMIT_MS / 1000);
+    TerminateProcess(GetCurrentProcess(), 3);
+  }).detach();
+}
 #include "./hud_layer.hpp"
 // An scRGB chain that shows SDR for a while (output_encoding.hpp's Follow, R-475), through OnReshadePresent and a helper that
 // only answers: both passes' shader by the add-on's flag, one reset a change of sdr_output, the screenshot key's rule.
@@ -289,9 +305,10 @@ static void ScrgbChainInSdr(ID3D11Device* device, ID3D11DeviceContext* context, 
             "no request while minimised, no inputs under the game's menu, asked without the lock");
 }
 
-// fg_recovery.exe <the tree with src>
+// fg_recovery.exe <the tree with src> [stuck: a fence nobody signals planted, EndWhenStuck must end the program]
 int main(int argc, char** argv) {
-  CHECK(argc == 2);
+  EndWhenStuck();
+  CHECK(argc == 2 || (argc == 3 && std::string(argv[2]) == "stuck"));
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
@@ -434,7 +451,7 @@ int main(int argc, char** argv) {
     CHECK(*present_address == dxgi_present && below.installed_address == nullptr && below_original == nullptr);
   }
   ScrgbChainInSdr(device.Get(), context.Get(), chain.Get(), WIDTH, HEIGHT);
-  const int hud_failures = hud_layer::Test(device.Get(), context.Get(), chain.Get(), argv[1], valid_vertex, valid_pixel, constants);
+  const int hud_failures = hud_layer::Test(device.Get(), context.Get(), chain.Get(), argv[1], valid_vertex, valid_pixel, constants, argc == 3);
   chain.Reset();
   DestroyWindow(window);
   fg::state.objects = {};

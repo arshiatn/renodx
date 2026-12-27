@@ -37,7 +37,8 @@ inline std::vector<std::pair<size_t, size_t>> Instructions(const std::vector<uin
 // before it outside any branch, loop or subroutine, for a constant buffer any (mul o0.xyz, r0.xxxx, r0.yyyy ->
 // r0.yyyy, r0.yyyy; mov o0.w, cb3[3].x -> cb3[3].y). Never a
 // component that may be unwritten: undefined (R-622: WARP reads 0, the RTX 5090 the same picture as the game's in
-// Ryse's video00 / 01). Empty: no such write.
+// Ryse's video00 / 01). A dot product's second source keeps the slots its first had swapped: both swapped give the same
+// sum (Attila's t01 - t08, dp4 o0.x, r1.xyzw, cb3[2].xyzw: their colours stood, only alpha changed). Empty: no such write.
 inline std::vector<uint8_t> SwapOutputSwizzle(const std::vector<uint8_t>& code) {
   constexpr uint32_t TEMP = 0;
   constexpr uint32_t OUTPUT = 2;
@@ -69,12 +70,16 @@ inline std::vector<uint8_t> SwapOutputSwizzle(const std::vector<uint8_t>& code) 
       if (source.type == twattila::dxbc::OPERAND_IMMEDIATE || source.relative) continue;
       if (source.mode == 1 || source.mode == 2) sources.push_back(source);
     }
+    const bool dot = opcode >= 15 && opcode <= 17;  // D3D10_SB_OPCODE_DP2, DP3, DP4
+    uint32_t swapped = 0;                           // the slots exchanged with x in this instruction's sources
     for (const twattila::dxbc::Operand& source : sources) {
       const uint32_t first = source.select & 3;
       uint32_t slot = 1;
       while (source.mode == 1 && slot < 4 && ((source.select >> (2 * slot)) & 3) == first) ++slot;
       uint32_t select = 0;
       if (source.mode == 1 && slot < 4) {
+        if (dot && ((swapped >> slot) & 1) != 0) continue;
+        swapped |= 1u << slot;
         const uint32_t other = (source.select >> (2 * slot)) & 3;
         select = (source.select & ~(3u | (3u << (2 * slot)))) | other | (first << (2 * slot));
       } else {
