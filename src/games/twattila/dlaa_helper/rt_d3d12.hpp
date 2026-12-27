@@ -4671,6 +4671,7 @@ class RtScene12 {
     uint64_t batch_bytes = 0;
     const auto flush = [&](bool more = true) {
       const bool done = RunRecorderList(list);
+      const LoadTimer timer = {.sum = &load_waits_[LOADING_FREE]};
       uploads.clear();
       batch_bytes = 0;
       list = (done && more) ? RecorderList() : nullptr;
@@ -5398,6 +5399,7 @@ class RtScene12 {
     const std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests = RecordingRequests(recording);
     // A file ReadAhead read, else read here.
     const auto read = [&](const std::filesystem::path& path, PlaybackFile* file) {
+      const LoadTimer timer = {.sum = &load_waits_[LOADING_READ]};
       const auto ahead = std::ranges::find(read_ahead_, path, [](const std::unique_ptr<ReadAheadFile>& entry) { return entry->path; });
       if (ahead == read_ahead_.end()) return ReadPlaybackFile(path, file, report);
       const bool read_ahead = (*ahead)->read.get();
@@ -5649,6 +5651,7 @@ class RtScene12 {
       }
       if (!StageAll(input_jobs, report)) return false;
       for (StageJob& job : input_jobs) {
+        const LoadTimer timer = {.sum = &load_waits_[LOADING_KEEP]};
         ComPtr<ID3D12Resource> kept = LoadBuffer(job.staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, LOAD_KEPT);
         if (!kept) {
           *report = std::format("{}: its {} has no room in video memory", path.filename().string(), job.name);
@@ -5664,8 +5667,11 @@ class RtScene12 {
         return false;
       }
       // The copies are done (RunRecorderList waited for their fence): the uploads go, then the heaps they lay in.
-      uploads.clear();
-      load_rooms_[LOAD_LIST] = {};
+      {
+        const LoadTimer timer = {.sum = &load_waits_[LOADING_FREE]};
+        uploads.clear();
+        load_rooms_[LOAD_LIST] = {};
+      }
       // Its inputs in video memory: the request keeps its block's and cluster sets' bytes alone.
       request.data.assign(file.block.begin(), file.block.end());
       request.data.insert(request.data.end(), file.sets.begin(), file.sets.end());
@@ -5946,9 +5952,16 @@ class RtScene12 {
   [[nodiscard]] std::array<uint32_t, 2> PlaybackFrames() const { return {playback_.first_frame, playback_.last_frame}; }
   [[nodiscard]] size_t PlaybackRequests() const { return playback_.requests.size(); }
   // RENODX_TW_PLAY_STAMPS (tests: d_trim_t_1205 4.2, the player's start-up split): `step`'s ms since the process started,
-  // kept for the player's log (TakePlayStamps).
+  // kept for the player's log (TakePlayStamps), and what the load waited for up to it (LoadWait).
   void PlayStamp(const char* step) {
     if (!play_stamps_on_) return;
+    constexpr std::array<const char*, LOADING_WAITS> WAITS = {"read", "stage", "memory", "copy", "keep", "masks", "gpu", "free"};
+    std::string waited;
+    for (size_t wait = 0; wait < WAITS.size(); ++wait) {
+      const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::duration(load_waits_[wait].exchange(0));
+      if (time.count() >= 1.) waited += std::format(" {} {:.0f}", WAITS[wait], time.count());
+    }
+    if (!waited.empty()) play_waits_ += std::format("{}{}:{}", (play_waits_.empty() ? "" : ", "), step, waited);
     FILETIME created = {};
     FILETIME exited = {};
     FILETIME kernel = {};
@@ -5959,7 +5972,13 @@ class RtScene12 {
     const auto ticks = [](FILETIME time) { return (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime; };
     play_stamps_ += std::format("{}{} {:.1f}", (play_stamps_.empty() ? "" : ", "), step, static_cast<double>(ticks(now) - ticks(created)) / 1e4);
   }
-  [[nodiscard]] std::string TakePlayStamps() { return std::exchange(play_stamps_, {}); }
+  [[nodiscard]] std::string TakePlayStamps() {
+    std::string stamps = std::exchange(play_stamps_, {});
+    if (!play_waits_.empty()) {
+      stamps += "\n[TW player] Waited up to each stamp, ms (memory and copy: their threads' sums): " + std::exchange(play_waits_, {});
+    }
+    return stamps;
+  }
   // The player's pipelines made ahead on threads of their own (ours: ~70 made one by one took 1.3-1.9 s of each play's
   // start-up with the driver's cache warm). `path` lists the code Initialize's MakePso built in this exe's last play
   // (each one's offset in the exe's image and its size, after the exe's time stamp and image size): Initialize makes those
@@ -28243,6 +28262,7 @@ class RtScene12 {
   // A recorded request's masks (v74, CHUNK_MASKS): each its own texture, for Put.
   bool LoadMasks(ID3D12GraphicsCommandList4* list, const PlaybackFile& file, std::vector<ComPtr<ID3D12Resource>>* uploads,
                  std::vector<HitTextures::Played>* masks, std::string* report) {
+    const LoadTimer timer = {.sum = &load_waits_[LOADING_MASKS]};
     for (size_t at = 0; at + sizeof(recording::RecordedMask) <= file.masks.size(); at += sizeof(recording::RecordedMask)) {
       recording::RecordedMask mask;
       std::memcpy(&mask, file.masks.data() + at, sizeof(mask));
@@ -28711,6 +28731,7 @@ class RtScene12 {
     D3D12_RESOURCE_DESC desc = target->GetDesc();
     uint8_t* mapped = nullptr;
     const auto staging = [&](uint64_t upload_bytes) {
+      const LoadTimer timer = {.sum = &load_waits_[LOADING_MEMORY]};
       const uint64_t buffer_bytes = std::max<uint64_t>(upload_bytes, 256);
       if (loading) {
         staged->buffer = LoadBuffer(buffer_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, LOAD_LIST);
@@ -28764,6 +28785,7 @@ class RtScene12 {
                            width, height, subresources, static_cast<uint32_t>(desc.Format));
         return false;
       }
+      const LoadTimer timer = {.sum = &load_waits_[LOADING_COPY]};
       const uint8_t* from = bytes.data() + sizeof(texture);
       for (UINT subresource = 0; subresource < subresources; ++subresource) {
         for (UINT row = 0; row < rows[subresource]; ++row) {
@@ -28780,6 +28802,7 @@ class RtScene12 {
   // `jobs` staged at once, each on a thread of its own (StageRecorded only: it shares LoadBuffer's rooms alone, under their
   // lock; the same bytes in the uploads). False: `why` says the first that did not fit.
   bool StageAll(std::span<StageJob> jobs, std::string* why) {
+    const LoadTimer timer = {.sum = &load_waits_[LOADING_STAGE]};
     std::vector<std::string> reasons(jobs.size());
     std::vector<std::future<bool>> staging;
     for (size_t index = 0; index < jobs.size(); ++index) {
@@ -28914,6 +28937,7 @@ class RtScene12 {
   // and its read-backs hold zeros (the reader fails, never reads them; R-2222d), or the GPU did not finish it (WaitFor:
   // the scene lost).
   [[nodiscard]] bool RunRecorderList(ID3D12GraphicsCommandList4* list) {
+    const LoadTimer timer = {.sum = &load_waits_[LOADING_GPU]};
 #if defined(CONTROL_R2303_CLOSE_UNCHECKED)
     // R-2303's control (tests only, RENODX_TW_CONTROL_DEFINES): eb8df1fe2's readers, a list that could not be closed
     // read as done (its note left for the next FinishRecording): the bug back.
@@ -29712,6 +29736,16 @@ class RtScene12 {
   std::shared_mutex load_rooms_mutex_;
   std::array<std::array<LoadRoom, 2>, 2> load_rooms_;
   const bool load_rooms_on_ = GetEnvironmentVariableW(L"RENODX_TW_PLAY_COMMITTED_LOAD", nullptr, 0) == 0;
+  // What the player's load waits for (PlayStamp): a file, the uploads' staging and in it their memory and the copying (both
+  // their threads' sums), the inputs' memory in video memory, the masks, the GPU, the uploads' memory given back.
+  enum LoadWait : uint32_t { LOADING_READ, LOADING_STAGE, LOADING_MEMORY, LOADING_COPY, LOADING_KEEP, LOADING_MASKS, LOADING_GPU, LOADING_FREE, LOADING_WAITS };
+  std::array<std::atomic<int64_t>, LOADING_WAITS> load_waits_ = {};
+  // Adds the time until its scope ends to `sum`.
+  struct LoadTimer {
+    std::atomic<int64_t>* sum = nullptr;
+    std::chrono::steady_clock::time_point begun = std::chrono::steady_clock::now();
+    ~LoadTimer() { sum->fetch_add((std::chrono::steady_clock::now() - begun).count(), std::memory_order_relaxed); }
+  };
 #endif
   bool dxr12_ = false;
   bool shader_model_6_6_ = false;
@@ -31474,6 +31508,7 @@ class RtScene12 {
   bool player_ = false;            // a play-back's scene (PlayRecording)
   bool play_stamps_on_ = GetEnvironmentVariableW(L"RENODX_TW_PLAY_STAMPS", nullptr, 0) != 0;
   std::string play_stamps_;        // PlayStamp's since the last TakePlayStamps
+  std::string play_waits_;         // and what the load waited for up to each
   // UsePipelineList's: its file, this exe's line, the code read from it and built this time (offset in the image, size),
   // the pipelines made ahead by code (its size, the pipeline), whether Initialize's MakePso still uses them.
   std::filesystem::path pipeline_list_path_;
