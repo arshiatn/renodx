@@ -208,6 +208,9 @@ $faults = @(
   @('M164', 24, 'light_bounce_fast.hlsli', "  quality *= lerp(0.1f, 1.f, saturate(stretched * stretched * stretched * stretched));`n", '', 'light_bounce_fast_motion', 'W5', 'W5s'),
   @('M165', 24, 'light_bounce.hlsli', 'mul(float4(position.xyz / position.w, 0.f), previous_inv_view)', 'mul(float4(position.xyz / position.w, 0.f), inv_view)', 'light_bounce_fast_motion', 'W5', 'W5s'),
   @('M166', 24, 'light_bounce.hlsli', '0.5f, 1.f), previous_inv_projection)', '0.5f, 1.f), inv_projection)', 'light_bounce_fast_motion', 'W5', 'W5s'),
+  # The short history's memory: never given back; given back while frames keep one.
+  @('M188', 24, $bounce, '> internal::SHORT_HISTORY_FRAMES)', '> UINT64_MAX - 1u)', '', 'W19'),
+  @('M189', 24, $bounce, "  objects->fast_frame = runtime.frame;`n", '', '', 'W19'),
   # Seen from the last camera at this frame's size; frames without a trace between, whose history goes on.
   @('M167', 24, 'light_bounce.hlsli', '(place + g_vpos_texel_offset) / BounceLastViewportSize()', '(place + g_vpos_texel_offset) / g_viewport_dimensions.xy', 'light_bounce_fast_motion', 'W12'),
   @('M168', 24, $bounce, 'const bool gap = objects.traced_frame', 'const bool gap = false && objects.traced_frame', '', 'W14', 'W14 d'),

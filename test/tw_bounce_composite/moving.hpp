@@ -35,6 +35,8 @@
 //      size nothing of it was flatter; nothing past its edge from the second on.
 //  W13 after a resolved bounce one frame without Multi-Bounce. W14 a camera cut keeps nothing; the count goes on after it and after RR; c Checkerboard in the
 //      first frame that keeps a history, behind frames without one: what it kept is there; d two frames that traced nothing: as a cut.
+//  W19 the short history's textures stay while each frame keeps a history, and 120 frames longer; then they are gone, the one march's mask's too, and the
+//      next frame that keeps a history makes them again: a count of 1 on 99 % of the surfaces.
 //  W15 the prepare's Multi-Bounce and Checkerboard, both of one frame, in every scene of W2, W5, W7, W7b and W12, and at the border of two
 //      materials: a painted history comes back as the four texels that count make it, or not at all, on 99 % of each scene's texels (of the
 //      border's by themselves). The shader's faults, one in each of its callers: Callers().
@@ -1774,6 +1776,54 @@ void AfterOthers() {
       Text("W14 c: the first frame that keeps a history: %zu of the %zu texels the Checkerboard kept (%zu lit) have not the light it kept", gone, taken, bright));
 }
 
+// ---- W19: the short history's memory ----
+void ShortHistoryGoes() {
+  auto& runtime = module::runtime;
+  module::seen_light.light = nullptr;  // Update makes no twin of this bar's light
+  module::seen_light.device.Reset();
+  mock::Swapchain swapchain;
+  swapchain.owner = &mock_device;
+  const auto there = [](const module::DeviceObjects& objects) { return (objects.fast_now.texture ? 1 : 0) + (objects.fast_kept.texture ? 1 : 0) + (objects.fast_now_sh.direction.texture ? 1 : 0) + (objects.fast_kept_sh.zonal.texture ? 1 : 0); };
+  const auto present = [&] {
+    bounce::Update(&swapchain, {.strength = 1.f, .directional = 1.f});
+    runtime.display_width = 3840;  // not the mock's
+    runtime.display_height = 2160;
+  };
+  Open(3840, 2160, 4, true);
+  const int before = there(runtime.objects);
+  Show(Walk(0, 30., 0., false, false));
+  const auto first = runtime.objects.fast_kept.texture;
+  for (size_t frame = 1; frame < 130; ++frame) {
+    present();
+    --runtime.frame;  // Show counts it
+    Show(Walk(frame, 30., 0., false, false));
+  }
+  const bool stays = first && first == runtime.objects.fast_kept.texture;
+  const D3D11_TEXTURE2D_DESC desc = {3840, 2160, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, ALL_BINDS, 0, 0};
+  Need(module::Prepare(context.Get(), device.Get(), desc, DXGI_FORMAT_R16G16B16A16_FLOAT, 4, false, {}, module::Form::MASK, &runtime.mask) && module::HasShortHistory(context.Get(), &runtime.mask),
+       "the mask's march with a history");
+  // Update counts the frames; no draw asks for a history.
+  std::array<int, 2> behind = {};
+  for (size_t frame = 0; frame < 121; ++frame) {
+    present();
+    if (frame >= 119) behind[frame - 119] = there(runtime.objects) + there(runtime.mask);
+  }
+  runtime.mask = {};
+  for (const size_t frame : {130, 131}) Show(Walk(frame, 30., 0., false, false));  // the first starts anew behind the gap
+  const auto counts = CountWords();
+  const auto told = Told();
+  size_t surfaces = 0;
+  size_t starts = 0;
+  for (size_t index = 0; index < told.size(); ++index) {
+    if (told[index][0] == 0.f) continue;
+    ++surfaces;
+    starts += Un(counts[index]) == 1.f ? 1 : 0;
+  }
+  Bar(24, before == 0 && stays && behind == std::array<int, 2>{6, 0} && there(runtime.objects) == 4 && surfaces > 100000 && starts * 100 >= surfaces * 99,
+      Text("W19: the short history's textures: %d before a history is kept; the first ones %s after 130 frames with one; %d there after 120 frames without, %d after 121; %d again with one, a count of 1 on %zu of %zu texels", before,
+           stays ? "stay" : "do NOT stay", behind[0], behind[1], there(runtime.objects), starts, surfaces));
+}
+
 // ---- W15: every caller of the history's test ----
 // The history painted by a pattern that tells the right way from the left: 0, 1/3, 2/3, 1 over four texels across and down, 1.
 std::array<double, 3> Pattern(int64_t x, int64_t y) { return {static_cast<double>(x & 3) / 3., static_cast<double>(y & 3) / 3., 1.}; }
@@ -2525,6 +2575,7 @@ void Run(const std::string& row) {
   if (asked({"W17"})) HistoryFrames();
   if (asked({"W12"})) SmallerView();
   if (asked({"W13", "W14"})) AfterOthers();
+  if (asked({"W19"})) ShortHistoryGoes();
   if (asked({"W15"})) Callers(false);
   if (asked({"T13"})) Blades(false);
   if (asked({"W3o"})) ForeignLightOfTheMarch();

@@ -601,9 +601,10 @@ struct DeviceObjects {
   std::array<frame_history::Target, 2> history;
   std::array<frame_history::Target, 2> history_frames;  // each history's frame count per texel (SHORT_HISTORY_BUILT: none)
   // SHORT_HISTORY_BUILT's: the short history as light_bounce_fast made it and as the resolve left it for the next frame, alpha the frames both
-  // histories hold; none until a frame keeps a history (HasShortHistory).
+  // histories hold; none until a frame keeps a history (HasShortHistory), and given back when none has for SHORT_HISTORY_FRAMES.
   frame_history::Target fast_now;
   frame_history::Target fast_kept;
+  uint64_t fast_frame = 0;  // the last frame that kept one
   AskAgain fast_again;
   std::array<frame_history::Target, 2> history_surfaces;  // OWN_MOTION_BUILT's: each history's normals and materials (nothing where its alpha is 0)
   size_t history_index = 0;  // the one the last resolve wrote
@@ -827,6 +828,16 @@ inline bool MakePrepared(ID3D11Device* device, UINT width, UINT height, UINT lev
   return made;
 }
 
+// The frames without a history after which the short one's memory goes back, as the helper's denoisers' does: Ray Reconstruction starts some
+// frames after the Light Bounce, which keeps a history until then.
+constexpr uint64_t SHORT_HISTORY_FRAMES = 120;
+inline void DropShortHistory(DeviceObjects* objects) {
+  objects->fast_now = {};
+  objects->fast_kept = {};
+  objects->fast_now_sh = {};
+  objects->fast_kept_sh = {};
+}
+
 // The shaders and states on `device`, then the textures for this light buffer and scale (with `directional`
 // Directional Light Bounce's too; `nrd_view` above 0: NRD's for a view of so many render pixels in place of its and of the
 // histories, or, refused, those; `form` other than BOUNCE: SharesMask's too, or its march's alone). Under the lock.
@@ -924,16 +935,13 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     objects.traced = {};
     objects.history = {};
     objects.history_frames = {};
-    objects.fast_now = {};
-    objects.fast_kept = {};
+    DropShortHistory(&objects);
     objects.fast_again = {};
     objects.history_surfaces = {};
     objects.denoised = {};
     objects.denoised_again = {};
     objects.traced_sh = {};
     objects.history_sh = {};
-    objects.fast_now_sh = {};
-    objects.fast_kept_sh = {};
     objects.denoised_sh = {};
 #if defined(RENODX_TW_TRACED_GI_FORM)
     objects.kept_light = {};
@@ -1104,9 +1112,10 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
 }
 
 // Whether `objects` have SHORT_HISTORY_BUILT's textures, made with nothing in them for the first frame that keeps a history (33 MB at Half at
-// 3840 x 2160, 41 more with Directional Light Bounce): Ray Reconstruction at Full and NRD never do. Without them the frame keeps none. Under
-// the lock.
+// 3840 x 2160, 41 more with Directional Light Bounce): Ray Reconstruction at Full and NRD keep none (Update gives them back). Without them
+// the frame keeps none. Under the lock.
 inline bool HasShortHistory(ID3D11DeviceContext* context, DeviceObjects* objects) {
+  objects->fast_frame = runtime.frame;
   if (objects->fast_kept.srv) return true;
   if (objects->fast_again.Waits(runtime.frame)) return false;
   D3D11_TEXTURE2D_DESC desc = {};
@@ -1127,10 +1136,7 @@ inline bool HasShortHistory(ID3D11DeviceContext* context, DeviceObjects* objects
     objects->fast_again = {};
     return true;
   }
-  objects->fast_now = {};
-  objects->fast_kept = {};
-  objects->fast_now_sh = {};
-  objects->fast_kept_sh = {};
+  DropShortHistory(objects);
   if (objects->fast_again.Failed(runtime.frame)) {
     renodx::utils::log::w("[Total War] Light Bounce: could not create its short history: no Temporal Smoothing until it can.");
   }
@@ -3262,6 +3268,15 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     internal::runtime.objects = {};
   }
   ++internal::runtime.frame;
+  for (auto* objects : {&internal::runtime.objects,
+#if defined(RENODX_TW_TRACED_GI_FORM)
+                        &internal::runtime.mask,
+#endif
+       }) {
+    if (objects->fast_kept.srv && internal::runtime.frame - objects->fast_frame > internal::SHORT_HISTORY_FRAMES) {
+      internal::DropShortHistory(objects);
+    }
+  }
 }
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
