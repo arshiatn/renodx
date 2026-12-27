@@ -52,6 +52,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
   [loop]
   for (uint vertex = 0u; vertex <= PATH_BOUNCES + 1u; ++vertex) {
+    SER_BEGIN
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = direction;
@@ -68,6 +69,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 #endif
     if (!hit) {
+      SER_CHECK(0u)
 #if defined(PATH_FIREFLY)
       path_place.cone = cone;
 #endif
@@ -75,6 +77,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky;
       break;
     }
+    PATH_SORT(PATH_ENDS_HERE)
     const float ray_length = query.CommittedRayT();
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     const SurfacePoint surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
@@ -124,10 +127,16 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
     const bool known = CacheRead(position, normal, ray_length, cone, SharcDemodulation(colour), light_there);
     if (known) radiance += throughput * light_there;
-    if (vertex > PATH_BOUNCES && !known) break;
+    if (vertex > PATH_BOUNCES && !known) {
+      SER_CHECK(2u)
+      break;
+    }
     if (known && (sharc_flags & SHARC_WHOLE_LIGHT) != 0u) break;
 #if defined(PATH_ROULETTE)
-    if (roulette_ended) break;
+    if (roulette_ended) {
+      SER_CHECK(2u)
+      break;
+    }
     throughput *= roulette_boost;
     roulette_boost = 1.f;
 #if defined(PATH_NEEAT)
@@ -151,20 +160,14 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
                                Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
 #endif
     direction = CosineDirection(leaving_normal, next.x, next.y);
-#if defined(PATH_TEST_ROWS)
-    // Sky Light at Path End: after the last lit hit the learned shade where the next ray would leave the range, in that ray's
-    // place (rt_path.hlsli).
-    if (vertex == PATH_BOUNCES && (lights_in_bounce & LIGHTS_TAIL_SKY) != 0u) {
-      if (!SURFACE_OCCLUDED(origin, direction, FirstRange())) radiance += throughput * KeptShade();
-      break;
-    }
-#endif
     cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * (through ? transmittance : (1.f - transmittance)), 1.f,
                          through ? transmittance : (1.f - transmittance));
 #if defined(PATH_ROULETTE)
     if (roulette_runs && vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(roulette_colour * throughput, vertex + 2u, seed, path, roulette_boost);
 #endif
+    SER_CHECK(1u)
   }
+  SER_MARK(radiance)
   return radiance;
 }
 

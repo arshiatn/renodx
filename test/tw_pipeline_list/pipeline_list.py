@@ -66,9 +66,10 @@ def faults(text):
     take, make = pso.find('*state = std::move(ahead->state)'), pso.find('CreateComputePipelineState')
     if take < 0 or make < take:
         bad.append('MakePso does not take what was made ahead')
-    ser = whole[whole.index('  void MakeSerPaths('):]
-    if 'OnCompilerThreads(states.size()' not in ser[:ser.index('\n  }\n')]:
-        bad.append("Path Tracing SER's state objects are made one after another")
+    ser = whole[whole.index('const auto dispatch_hits = '):]
+    ser = ser[:ser.index('\n        };\n')]
+    if not 0 < ser.find('std::async(') < ser.find('OnCompilerThreads(1,') < ser.find('CreateStateObject('):
+        bad.append('a request waits for the state object of a sorted build')
     # Emptied where the list is made and at a failed start alone: anywhere else everything would be compiled twice.
     if whole.count('made_ahead_.clear()') != 2 or 'made_ahead_.clear()' not in listing or 'made_ahead_.clear()' in rest:
         bad.append('made_ahead_ emptied elsewhere')
@@ -104,7 +105,7 @@ def main():
         'one thread': ('OnCompilerThreads(made_ahead_.size(), ', 'OneAfterAnother(made_ahead_.size(), '),
         'made and not taken': ('*state = std::move(ahead->state);', ''),
         'emptied before its use': ('\n    make_ahead();', '\n    make_ahead();\n    made_ahead_.clear();'),
-        'the state objects one after another': ('OnCompilerThreads(states.size(), ', 'OneAfterAnother(states.size(), '),
+        'a request waits for a sorted build': ('twin->making = std::async(', 'twin->making = Made('),
         'the refused card': ('      if (dxr12_reported) {\n        make_ahead();', '      if (dxr12_reported) {\n'),
         'normal priority': ('native_handle(), THREAD_PRIORITY_LOWEST', 'native_handle(), THREAD_PRIORITY_NORMAL'),
         'half of the processors': ('(processors - 1) * 5 / 7, 1, 32', 'processors / 2, 1, 32'),
