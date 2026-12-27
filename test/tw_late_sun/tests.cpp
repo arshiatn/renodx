@@ -80,8 +80,10 @@
 //              ground's guides (a helper of plant_helper.py's kind) must fail. sharc=1, slope=1, fault=bed: as with case=bounce.
 //              wall=1 bounce=0: no Light Bounce in any frame, as without path-traced Global Illumination, and a wall across the view behind the
 //              late surface, in the picture and in the structure: what mirrors it takes the light that the picture shows there, on both
-//              surfaces. A helper whose late start takes that light out of the reflections' own constants (rt_d3d12.hpp trace_again) must
-//              fail by the light: black. Without the wall nothing that the late surface mirrors is in the picture.
+//              surfaces. In the frames that are not counted the picture is four times as bright. A helper whose late start takes that light out of
+//              the reflections' own constants (rt_d3d12.hpp trace_again) must fail by the light, too bright: its hits then ask the radiance cache,
+//              which is filled from the same picture and goes a fifth of the way to a new light in a frame (rt_path.hlsli CACHE_BLEND). Under a
+//              light that never changes the two are one. Without the wall nothing that the late surface mirrors is in the picture.
 //   case=torches (route=rr; R-3372, bridge v101, `rt_late_torches`): the path-traced torches' light on a solid late surface, in twelve frames, beside
 //              the DI request's own (rt_di_light) on a G-buffer surface of the same place, triangle, normal and material (the game's light
 //              surface). Five torches as sphere lights and three of the game's, all over the surface, two behind the caster. The bar as with
@@ -699,7 +701,10 @@ int main(int argc, char** argv) {
     fill(bridge.rt_sun.texture.Get(), sun_texels.data(), sizeof(sun_texels));
     constexpr std::array<float, 4> COLOUR = {static_cast<float>(GREY), static_cast<float>(GREY), static_cast<float>(GREY), 1.f};
     game.context->ClearUnorderedAccessViewFloat(bridge.diffuse_albedo.uav.Get(), COLOUR.data());
-    fill(bridge.rt_light.texture.Get(), std::vector<uint32_t>(PIXELS, 0x701C0380u).data(), TEXTURE_WIDTH * sizeof(uint32_t));  // 0.5, 0.5, 0.5
+    const auto light_picture = [&](uint32_t light) { fill(bridge.rt_light.texture.Get(), std::vector<uint32_t>(PIXELS, light).data(), TEXTURE_WIDTH * sizeof(light)); };
+    constexpr uint32_t PICTURE_LIGHT = 0x701C0380u;         // 0.5, 0.5, 0.5
+    constexpr uint32_t PICTURE_LIGHT_BEFORE = 0x80200400u;  // 2, 2, 2
+    light_picture(PICTURE_LIGHT);
     clear(bridge.color.texture.Get(), 8);
     // case=reflect: how a surface shines, in the late draw's words and in the guides (aa_rr_surface_guides.cs_5_0.hlsl): of the codes near the
     // wanted ones those whose value both can hold, so that no rounding stands between the two surfaces.
@@ -980,6 +985,9 @@ int main(int argc, char** argv) {
           place(step, ground_y);
         } else if (over_bed) {
           look(step, ground_y);
+        }
+        if (walled && (step == first_step || step == WARM_FRAMES)) {
+          light_picture((step < WARM_FRAMES) ? PICTURE_LIGHT_BEFORE : PICTURE_LIGHT);
         }
         Check(traced(), "a frame traced");
         Check(unbounced || (lit ? torches() : bounce(reuse)), "the Light Bounce or the DI request answered");
