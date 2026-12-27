@@ -215,6 +215,9 @@ struct Sliders {
   float path_ambient = 0.f;  // Path-Traced Ambient (games InstallSunDraws gives the ambient cube's place)
 #endif
   float path_sky_apart = 0.f;  // Own Sky Rays (the helper's own reuse alone): off, the sky's samples go through ReSTIR GI
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  float sky_light = 0.f;  // Sky Light (graphics_page.hpp's row): 0 Game's Look, 1 NVIDIA's
+#endif
 #if !defined(RENODX_TW_TRACED_GI_FORM)
   float path_kept_cube = 0.f;  // Path-Traced AO: the bounces' stand-in light from the game's cube
 #endif
@@ -383,6 +386,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       // The sky is the game's own ambient light, known from the first sun draw on: nothing to learn from the view first
       // (rt_core.hpp TraceLightBounce), as NVIDIA's rays read their sky map from the first frame [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-157].
       .path_kept_cube = true,
+      .sky_picture = sliders.sky_light != 0.f && path_ambient,
 #else
       .path_kept_cube = sliders.path_kept_cube != 0.f,
 #endif
@@ -512,6 +516,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->whole_reflections = settings.reflections && internal::WholeReflections();
+  aa->sky_picture = settings.sky_picture;
   // With the reflections whatever the row says, so that it makes no new textures; else for the haze on the Light Bounce's paths.
   aa->fog_sky = !internal::host.fog_numbers.empty() && (aa->whole_reflections || (settings.light_bounce && settings.reflection_fog));
   aa->shine_marks = anti_aliasing::SHINE_MARKS_NONE;
@@ -2603,13 +2608,13 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
         native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
         runtime.fog_numbers_frame = runtime.frame;
         anti_aliasing::NoteFogNumbers();
-        // The cube the fog reads (t1), into slices 6 to 11: at the side of this frame's reflections request, whose cube shares the texture.
-        // Without one (no reflections, or the game's Screen Space Reflections off) at that of the battles' sky cube, for the haze on the
+        // The cube the fog reads (t1), into slices 6 to 11: at the side of this frame's sky cube (CopySkyCube), which shares the texture.
+        // Without one (nobody asked for it, or the game's Screen Space Reflections off) at that of the battles' sky cube, for the haze on the
         // Light Bounce's paths.
         constexpr uint32_t BATTLE_SKY_SIDE = 256;
         ComPtr<ID3D11ShaderResourceView> sky;
         native->PSGetShaderResources(1, 1, sky.GetAddressOf());
-        const uint32_t side = ((runtime.reflected_frame == runtime.frame && runtime.environment_size != 0) ? runtime.environment_size : BATTLE_SKY_SIDE);
+        const uint32_t side = ((bridge.rt_environment.frame == runtime.frame) ? runtime.environment_side : BATTLE_SKY_SIDE);
         if (runtime.settings.reflection_fog && !objects.environment_copy_shader && !internal::host.environment_copy.empty()) {
           ComPtr<ID3D11Device> device;
           native->GetDevice(device.GetAddressOf());
@@ -2801,6 +2806,10 @@ constexpr auto OnSkyDomeDraw = []<typename Context>(Context& command) -> renodx:
     constexpr std::array<float, 4> BARE = {1.f, 1.f, 1.f, 1.f};
     native->ClearRenderTargetView(cover.faces[slice].Get(), BARE.data());
     cover.begun |= 1u << slice;
+  }
+  // Drawn behind this frame's copy, which the sun's draw takes: the reflection pass copies it again.
+  if (auto& copied = dlaa_bridge::bridge.rt_environment.frame; copied == internal::runtime.frame) {
+    copied = UINT64_MAX;
   }
   return {};
 };

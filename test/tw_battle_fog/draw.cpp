@@ -378,8 +378,8 @@ int main() {
   constexpr uint32_t WITHOUT_THEM = 256;
   // This frame's reflections request had the sky at 128 a side; the frame's second fog draw reads another cube.
   clear_sky();
-  runtime.environment_size = REFLECTIONS_SIDE;
-  runtime.reflected_frame = 20;
+  runtime.environment_side = REFLECTIONS_SIDE;
+  bridge.rt_environment.frame = 20;
   game_sky = large;
   const Drawn beside = draw(20, misty);
   CHECK(holds(beside, misty) && beside.kept && sky_holds(REFLECTIONS_SIDE, 0.25f) && left(20, REFLECTIONS_SIDE));

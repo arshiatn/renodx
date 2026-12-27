@@ -3,7 +3,7 @@
 # Needs an embedded shaders' folder of a renodx-twattila.addon64 build (-Include; build\twattila.include), two recorded frames
 # (frames.py, from -Recordings) and the dumped shaders (-Dumps: the game's packs', blood.pack's, The Dawnless Days'; names.tsv beside
 # the folder). -Tree: another tree's src (the one before the change: it has to fail).
-# -Fault: one place changed in a copy of the tree ($faults below, one build each): the test has to fail in the line named there. The two of
+# -Fault: one place changed in a copy of the tree ($faults below, one build each): the test has to fail in the line named there. The three of
 # addon.cpp are read from its text at the run, so -Step run with the tree's own build does for them.
 # -Game twrome2 or twthronesofbritannia: that add-on's builds and rows (-Include: its build's folder) on the same recorded frames;
 # -Revision: that commit's addon.cpp text (the one before the change: it has to fail).
@@ -12,7 +12,7 @@
 # -Step build | run | all. The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 param([ValidateSet('twattila', 'twrome2', 'twthronesofbritannia')][string]$Game = 'twattila', [string]$Revision = '', [string]$Tree = '', [string]$Include = '', [string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock,
   [string]$Recordings = 'D:\Dev\d11_dumps', [ValidateSet('', 'one_mask')][string]$Part = '',
-  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'half_reader', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise', 'msaa', 'cut', 'switched', 'own_look', 'bound_twice')][string]$Fault = '',
+  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'sky', 'half_reader', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise', 'msaa', 'cut', 'switched', 'own_look', 'bound_twice')][string]$Fault = '',
   [string[]]$Dumps = @('D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\thrones\attila_blood_cso'),
     (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso')))
 $ErrorActionPreference = 'Stop'
@@ -34,6 +34,8 @@ $faults = @{
   torch = @{ File = 'addon.cpp'; Old = '\{\.shader_hash = 0x485F33D7, \.ao_slot = 7\},'; New = '{.shader_hash = 0x6426B042, .ao_slot = 4},'; Fails = 'T14' }
   # One of The Dawnless Days' cut-outs not listed.
   cut_out = @{ File = 'addon.cpp'; Old = '0x0056B78C, '; New = ''; Fails = "T13 the dump's \d+ rigid" }
+  # WIRING: the painted overlay taken for the sky's cube.
+  sky = @{ File = 'addon.cpp'; Old = '(0xC64DB947, \.standard = true, \.ao_slot = 4, \.sky_slot = )5'; New = '${1}6'; Fails = "T13 the sky's cube" }
   # The half-size reflection pass below 100 % left out of the readers.
   half_reader = @{ File = 'ao_readers.hpp'; Old = 'MainOrHalfViewport\(native\)'; New = 'MainViewport(native)'; Fails = 'T10 the environment pass at half size' }
 

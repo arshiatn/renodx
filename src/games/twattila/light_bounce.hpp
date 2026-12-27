@@ -114,6 +114,7 @@ struct SunDraw {
   UINT sun_direction = 1;  // c0.y
   std::span<const frame_history::CameraRun> camera_layout = {};
   UINT ao_slot = UINT_MAX;
+  UINT sky_slot = UINT_MAX;  // the sky's cube (s_environment), for NVIDIA's Sky Light; UINT_MAX: this draw reads none
   // Warhammer III: its cb_ssao, whose two overscans say where the AO texture holds a pixel (UINT_MAX: where it is on screen).
   UINT ssao_constants_slot = UINT_MAX;
   // How many places its final ambient is made in (screen_space_shadows::PatchAmbient; 0: the first cube read, Attila's;
@@ -2535,6 +2536,10 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // The trace through rays when ray tracing has it, or their last bounce kept (TraceLightBounce; the prepared
       // textures no longer targets: it reads their first level).
       native->OMSetRenderTargets(0, nullptr, nullptr);
+      ComPtr<ID3D11ShaderResourceView> sky;
+      if (sun_draw.sky_slot != UINT_MAX) {
+        native->PSGetShaderResources(sun_draw.sky_slot, 1, sky.GetAddressOf());
+      }
       // In: the history holds this caller's traces since its targets were made, and of this camera (after a cut the last frame's
       // bounce is the old view's); out: this frame shows its last frame's bounce (TraceLightBounce `held`).
       // Under this module's lock (the passes after it use the objects a device's end would clear): rt_core's is taken
@@ -2546,7 +2551,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                                       static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
                                       objects.traced_rays, &held,
                                       {.depth_stencil = game_depth.Get(), .channels = {gbuffer[0], gbuffer[1], gbuffer[2]},
-                                       .strength = runtime.settings.strength,
+                                       .sky = sky.Get(), .strength = runtime.settings.strength,
                                        .forgets_rays = dlaa_bridge::bridge.nrd_bounce});  // its history is 0 at each change below, then
       objects.traced_rays = rays;
       const internal::ResolvedBounce resolved_bounce = internal::resolved_bounce.load(std::memory_order_relaxed);
