@@ -1,6 +1,6 @@
 # Attila's forward shaders whose light is ours to give, each on the card with made-up inputs (tests.cpp's head: bars L0, L3 and L4).
 # -Programs: the folder of the shipped programs, HASH.cso; -Plant 1 to 8, 10 to 19: a planted fault, the run must be red. -Borrowed: bar L6, the half
-# see-through things' borrowed light, alone (its plants: 21, 22, 24 to 28). Needs a twattila
+# see-through things' borrowed light, alone (its plants: 21, 22, 24 to 29). Needs a twattila
 # build's include folder (the embedded shaders): -Include, by default build\twattila.include.
 param([Parameter(Mandatory)][string]$Programs, [int]$Plant = 0, [switch]$Borrowed, [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [int]$LimitS = 240, [string]$Include = '',
       [string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_light') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))))
