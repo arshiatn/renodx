@@ -691,9 +691,12 @@ int main(int count, char** arguments) {
     Require(IsBaked(output), "a baked frame");
     const Result biased = CompareHits(view_a, *output, {}, 0x4EF8E3EA);
     say("with the upscaler's clones bound", biased);
+    // Not to the last bit: over 40 such pairs of frames the card gave four values, up to .006 % apart, with and without the clones. The clones move
+    // the colour by more than 2 %.
+    const auto same = [](double value, double before) { return std::abs(value - before) <= 0.001 * before; };
     cell("a layer drawn again reads through the game's samplers",
-         biased.all_ground.colour_mean == unbiased.all_ground.colour_mean && biased.all_ground.colour_95 == unbiased.all_ground.colour_95
-             && biased.all_ground.gloss_mean == unbiased.all_ground.gloss_mean);
+         same(biased.all_ground.colour_mean, unbiased.all_ground.colour_mean) && same(biased.all_ground.colour_95, unbiased.all_ground.colour_95)
+             && same(biased.all_ground.gloss_mean, unbiased.all_ground.gloss_mean));
     Present();
   }
 
