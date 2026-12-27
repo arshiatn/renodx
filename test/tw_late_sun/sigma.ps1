@@ -5,7 +5,8 @@
 #        both, with D3D9's half pixel (R.U.S.E.).
 #   T6   a surface whose guides' normal is turned from the sun: no light at any pixel.
 #   T6b  the bed's guides do not change the water's or the ropes' shadow.
-#   T8   NRD, Ray Reconstruction and hard shadows: every texture as the helper before the change.
+#   T8   NRD, Ray Reconstruction and hard shadows: every texture as the helper before the change. NRD's rows copy SIGMA's history whole
+#        (nrd_d3d12.hpp Nrd12::whole_history): what other denoisers left in the ropes' tiles of sky is not in the helper before.
 #   T9   NRD can not be made: the picture is the hard one.   T10 its Run refuses behind the rays: the same.
 #   T12  NRD, Built-in, NRD: the frames after the way back are a fresh NRD's.   T12b Built-in after NRD shows no frame of before.
 #        Two things restart it, the Denoiser row's switch (all denoisers) and SIGMA's own rule: the planted fault leaves out both, for one
@@ -42,7 +43,7 @@ $rows = @(
   'back|now||steps=N10,B10,N10', 'fresh|now||steps=H20,N10', 'no_restart|now|fault=no_restart|steps=N10,B10,N10',
   'bed|now||steps=B8 guides=slope', 'bed_normal|now|fault=late_bed_normal|steps=B8 guides=slope',
   'away|now||steps=B2 guides=away', 'guides_dropped|now|fault=guides_dropped|steps=B2 guides=away',
-  'nrd|now||steps=N8 guides=slope', 'nrd_before|before||steps=N8 guides=slope', 'rr|now||steps=R8 guides=slope', 'rr_before|before||steps=R8 guides=slope',
+  'nrd|now|RENODX_TW_TEST_NRD_WHOLE_HISTORY=1|steps=N8 guides=slope', 'nrd_before|before||steps=N8 guides=slope', 'rr|now||steps=R8 guides=slope', 'rr_before|before||steps=R8 guides=slope',
   'hard_before|before||steps=H8',
   'still|hash|RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8', 'jittered|hash|RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8 jitter=1',
   'noise_turns|hash|fault=noise_turns RENODX_TW_NRD_INPUT_HASH_AT=all|steps=B8',

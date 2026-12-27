@@ -55,8 +55,9 @@
 //   shared=1 (with case=ahead route=nrd): the denoisers' shared textures (dlaa_helper/nrd_d3d12.hpp NrdSharedTextures): twelve frames, the camera as with
 //              move=1, both late layers behind the requests, Faster AO in four of them, the Light Bounce in SH mode in the last six, G-buffer
 //              normals that are not the depth's. form=private: RENODX_TW_TEST_NRD_PRIVATE, every denoiser with textures of its own. write=1: the
-//              pictures' hashes into shared_pictures.bin; without: each picture of each frame must be the one in it. fault=nothing_own (a recorder
-//              build): one normal for the sun and the ambient with Faster AO too. It must fail, by the sun's pictures: their front writes the
+//              pictures' hashes into shared_pictures.bin; without: each picture of each frame must be the one in it. A recorder build:
+//              RENODX_TW_TEST_NRD_WHOLE_HISTORY, for what NVIDIA's copy of SIGMA's history leaves out in tiles of sky is not the same in the two
+//              forms (nrd_d3d12.hpp Nrd12::whole_history), and the ropes and the water have such tiles. fault=nothing_own: one normal for the sun and the ambient with Faster AO too. It must fail, by the sun's pictures: their front writes the
 //              ambient's normal last, so SIGMA reads it and the ambient's REBLUR has the right one.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
@@ -158,6 +159,7 @@ int main(int argc, char** argv) {
   // The helper's lock step: NRD's frame time 16.66 ms, else the clock of this test's frames sets SIGMA's history.
   if (truth_first || turns || ahead || !steps.empty()) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
   if (HasWord(argc, argv, "form=private")) SetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_PRIVATE", L"1");
+  if (shared) SetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_WHOLE_HISTORY", L"1");
   if (HasWord(argc, argv, "fault=nothing_own")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"nothing_own");
 
   Game game;

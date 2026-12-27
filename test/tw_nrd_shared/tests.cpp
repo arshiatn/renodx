@@ -1,6 +1,9 @@
 // The textures that several of NRD's denoisers hold together (dlaa_helper/nrd_d3d12.hpp NrdSharedTextures): NVIDIA's own denoisers through Nrd12
 // under D3D12's debug layer, in three worlds that get the same inputs in the same lists: `private` (no NrdSharedTextures, each denoiser's textures
 // its own), `shared`, and `filled`, shared with random bits written into every working texture before each Run.
+// Two things that NVIDIA's passes read and no pass of the frame writes are made alike in every world, so that nothing else can differ: SIGMA's
+// history in the tiles that are all sky now (Nrd12::whole_history; run.ps1 lays an empty rt_recorder_build.h beside the header), and the tiles past a
+// rect smaller than its textures (the same bits: SIGMA_TemporalStabilization.cs.hlsl:76 reads one past the edge).
 // A wall of plates 10 m away with holes to the sky, others 6 m away, water and ropes in front; the camera goes sideways, so that whole tiles of
 // 16 x 16 pixels become sky and come back; one scene has a cut. The light is noise by pixel and frame. Every list is asked of the debug layer before it goes to the card:
 // with an error said, the test ends there ("FAIL debug").
@@ -9,12 +12,13 @@
 // - finite <scene>: what each REBLUR leaves in the working textures of the shared world in the last frame is finite, and not below 0 in one
 //   channel: a weight of 0 takes it out.
 // - before still: the private world's outputs are those of the header before the cures (before.exe write=<file>), each byte: a still picture's.
-//   before pan: REBLUR's are, SIGMA's are told: its last pass read left-over penumbrae and tiles of an older history (no bar).
-//   before.exe: the same header with NVIDIA's copy of SIGMA's history and no clear (run.ps1).
-// - bytes <denoisers>: at 3840 x 2160 the memory that sharing saves is the textures that NRD's own descriptions say, and a
+//   before pan: REBLUR's are, SIGMA's are told: its last pass read left-over penumbrae (no bar).
+//   before.exe: the same header without the clear (run.ps1).
+// - bytes <denoisers>: at 3840 x 2160 the memory that sharing saves is the textures that NRD's own descriptions say, to one tile texture, and a
 //   denoiser that stays alone holds its textures alone; none stays when the last one goes.
-// tests.exe <empty.cso> [write=<file> | before=<file>] [fault=occlusion_shares | fault=ambient_shares]
+// tests.exe <empty.cso> [write=<file> | before=<file>] [fault=occlusion_shares | fault=ambient_shares | fault=history_left]
 // fault=: the caller's wiring (rt_d3d12.hpp NrdTexture::own): an input that differs is asked for as shared. It must fail.
+// fault=history_left: SIGMA's history stays as NVIDIA's copy leaves it. `filled` must fail: else the test would not see what stands there.
 // On the graphics card only, never WARP.
 #include <windows.h>
 
@@ -352,6 +356,7 @@ int main(int argc, char** argv) {
       return false;
     }
     made->fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
+    made->whole_history = fault != "history_left";
     const bool own_view_z = kind == OCCLUSION && fault != "occlusion_shares";
     const bool own_normal = own_view_z || (kind == AMBIENT && faster_ao && fault != "ambient_shares");
     bool added = made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) != nullptr && made->Add(nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, 1, !own_view_z) != nullptr
@@ -474,12 +479,11 @@ int main(int argc, char** argv) {
           for (size_t place = 0; place < world_count; ++place) {
             World& world = live[place];
             Nrd12* const denoiser = world.denoisers[user(kind)].get();
-            if (world.filled) {
-              for (const std::shared_ptr<Nrd12Texture>& texture : denoiser->transient_) {
-                if (texture->use != Nrd12Texture::Use::WORKING) continue;
-                const size_t sort_of_noise = (texture->format == DXGI_FORMAT_R16_FLOAT) ? 1 : ((texture->format == DXGI_FORMAT_R16G16B16A16_FLOAT) ? 2 : 0);
-                copy(texture.get(), noise[sort_of_noise].Get(), uint64_t{fills++ % STEPS} * D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, true);
-              }
+            for (const std::shared_ptr<Nrd12Texture>& texture : denoiser->transient_) {
+              const bool alike = scene.rect[0] < WIDTH && texture->size[0] < WIDTH / sort.divide;  // tiles, some past the rect
+              if (texture->use != Nrd12Texture::Use::WORKING || (!world.filled && !alike)) continue;
+              const size_t sort_of_noise = (texture->format == DXGI_FORMAT_R16_FLOAT) ? 1 : ((texture->format == DXGI_FORMAT_R16G16B16A16_FLOAT) ? 2 : 0);
+              copy(texture.get(), noise[sort_of_noise].Get(), uint64_t{(alike ? frame : fills++) % STEPS} * D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, true);
             }
             const float fps = twattila::NrdFps(Nrd12::STEADY_FRAME_MS);
             const bool sigma = sort.denoiser == nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY;
@@ -602,14 +606,15 @@ int main(int argc, char** argv) {
     std::vector<Kind> kinds;
     bool faster_ao;
     std::array<uint32_t, 4> saved;  // textures of 1, 2, 4 and 8 bytes a texel (TEXELS)
+    std::array<uint32_t, 3> tiles;  // of 1, 2 and 4, a texel for 16 x 16 pixels
   };
   const std::vector<Weight> WEIGHTS = {
-      {"sun, ambient", {SUN, AMBIENT}, false, {0, 1, 2, 0}},
-      {"sun, ambient (Faster AO)", {SUN, AMBIENT}, true, {0, 1, 1, 0}},
-      {"sun, ambient, bounce, reflections", {SUN, AMBIENT, BOUNCE, REFLECT}, false, {2, 4, 7, 1}},
-      {"sun, ambient, bounce, reflections, water, ropes", {SUN, AMBIENT, BOUNCE, REFLECT, WATER, ROPES}, false, {2, 8, 19, 1}},
-      {"sun, pair", {SUN, PAIR}, false, {0, 2, 3, 0}},
-      {"sun, pair, water, ropes", {SUN, PAIR, WATER, ROPES}, false, {0, 6, 15, 0}},
+      {"sun, ambient", {SUN, AMBIENT}, false, {0, 1, 2, 0}, {0, 0, 0}},
+      {"sun, ambient (Faster AO)", {SUN, AMBIENT}, true, {0, 1, 1, 0}, {0, 0, 0}},
+      {"sun, ambient, bounce, reflections", {SUN, AMBIENT, BOUNCE, REFLECT}, false, {2, 4, 7, 1}, {2, 0, 0}},
+      {"sun, ambient, bounce, reflections, water, ropes", {SUN, AMBIENT, BOUNCE, REFLECT, WATER, ROPES}, false, {2, 8, 19, 1}, {2, 2, 2}},
+      {"sun, pair", {SUN, PAIR}, false, {0, 2, 3, 0}, {0, 0, 0}},
+      {"sun, pair, water, ropes", {SUN, PAIR, WATER, ROPES}, false, {0, 6, 15, 0}, {0, 2, 2}},
   };
   for (const Weight& weight : WEIGHTS) {
     std::array<uint64_t, 2> total = {};
@@ -630,14 +635,16 @@ int main(int argc, char** argv) {
     }
     const double saved = static_cast<double>(total[0] - total[1]) / 1048576.0;
     uint64_t asked = 0;
-    for (size_t texel = 0; texel < TEXELS.size(); ++texel) {
-      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = 3840, .Height = 2160, .DepthOrArraySize = 1, .MipLevels = 1,
+    for (size_t place = 0; place < weight.saved.size() + weight.tiles.size(); ++place) {
+      const bool tiles = place >= weight.saved.size();
+      const size_t texel = (tiles ? place - weight.saved.size() : place);
+      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = (tiles ? 240u : 3840u), .Height = (tiles ? 135u : 2160u), .DepthOrArraySize = 1, .MipLevels = 1,
                                         .Format = TEXELS[texel], .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
-      asked += weight.saved[texel] * device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+      asked += (tiles ? weight.tiles[texel] : weight.saved[texel]) * device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
     }
     const double expected = static_cast<double>(asked) / 1048576.0;
-    const bool right = std::abs(saved - expected) <= 1.0 && alone_again;
-    std::printf("%s bytes %s: %.1f MB, shared %.1f MB, saved %.1f of %.1f MB; the sun's alone again %s\n", right ? "ok  " : "FAIL", weight.name, static_cast<double>(total[0]) / 1048576.0,
+    const bool right = std::abs(saved - expected) <= 0.05 && alone_again;
+    std::printf("%s bytes %s: %.1f MB, shared %.1f MB, saved %.2f of %.2f MB; the sun's alone again %s\n", right ? "ok  " : "FAIL", weight.name, static_cast<double>(total[0]) / 1048576.0,
                 static_cast<double>(total[1]) / 1048576.0, saved, expected, alone_again ? "its own" : "NOT its own");
     failures += right ? 0 : 1;
   }
