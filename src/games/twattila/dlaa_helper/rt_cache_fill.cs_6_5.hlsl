@@ -66,7 +66,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     cache_owners.Store(CACHE_ROOM, life * CACHE_AGE_STEP);
   }
   const uint2 cell = id.xy * 2u + uint2(frame & 1u, (frame >> 1u) & 1u);
-  fade_pixel = cell;
+  fade_pixel = id.xy;
   uint entry;
 #if !defined(CACHE_BASES_ONLY)  // that build runs with PATH_LIGHT alone
   if ((path_flags & PATH_LIGHT) == 0u) {

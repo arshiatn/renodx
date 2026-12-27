@@ -3,6 +3,7 @@
 # built recorder helper (dlaa_helper\build.ps1 with RENODX_TW_RECORDER_BUILD), copied beside the test with the Agility SDK (-Agility: the folder of its
 # D3D12Core.dll): without it the helper has DXR 1.1 and bakes no micromap (cell fade). -Step run -Cells: names,
 # comma-separated ("draws half": with the planted fault, which must fail), under the ticket the caller holds.
+# -Step build asks fade_index.py first: every kernel's place in the masks of what the game fades (cell fade sees one kernel's alone).
 # Faults in the product's code: $Faults in the add-on's headers, each an exe of its own, placed_materials_<name>.exe (-Step build), from a copy of the
 # headers and of this test with it there;
 # $HelperFaults in the helper: -Step plant -Fault <name> -OutDir <folder> writes a source tree with it there, to be built with that tree's
@@ -106,6 +107,9 @@ $HelperFaults = @(
   @{ Name = 'fade_opaque'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('flags = (flags & ~INSTANCE_FORCE_OPAQUE) | INSTANCE_FORCE_NON_OPAQUE;', '')) },
   @{ Name = 'fade_face'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_scene.hlsli'; Edits = @(, @('if (FadeNumber() >= share) return false;',
       'if (Random(uint4(fade_pixel, record_index, DIM_FADE)) >= share) return false;')) },
+  # Which pixels: the second half of the 64 frames has the first half's masks; the masks stand still from one cycle of 64 frames to the next (wiring).
+  @{ Name = 'fade_turn'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_scene.hlsli'; Edits = @(, @('(((frame & 32u) != 0u) ? masks.y : masks.x)', 'masks.x')) },
+  @{ Name = 'fade_cycle'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_scene.hlsli'; Edits = @(, @('float(frame / 64u + 1033u)', 'float(1033u)')) },
   @{ Name = 'fade_instance'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('asfloat(hit_instance_values[(drawn_values + drawn_place) * 4u]);', 'asfloat(hit_instance_values[drawn_values * 4u]);')) },
   @{ Name = 'fade_lost'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('  uint drawn = before.y;', '  uint drawn = before.y & ~FADE_MARK;')) },
   @{ Name = 'fade_mask'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_scene.hlsli'; Edits = @(, @('value * share >= cutoff)', 'value >= cutoff)')) },
@@ -146,6 +150,8 @@ if ($Step -eq 'plant') {
 New-Item -ItemType Directory -Force -Path "$out\embed" | Out-Null
 if ($Step -eq 'build') {
   $ErrorActionPreference = 'Continue'
+  & python -I -B (Join-Path $PSScriptRoot 'fade_index.py') $root
+  if ($LASTEXITCODE -ne 0) { throw 'fade_index.py failed' }
   Remove-Item "$out\embed\shaders.h" -ErrorAction SilentlyContinue
   foreach ($shader in @(@('hit_texture_decode', 'cs_5_0'), @('hit_texture_decode_array', 'cs_5_0'), @('hit_texture_hash', 'cs_5_0'), @('hit_texture_hash_unorm', 'cs_5_0'), @('rt_surface_constants', 'vs_4_0'))) {
     $name, $model = $shader
@@ -161,9 +167,9 @@ if ($Step -eq 'build') {
     $exe = 'placed_materials.exe'
     if ($planted.Name) {
       $tree = Join-Path $out $planted.Name
-      foreach ($folder in 'src\games\twattila', 'src\games\twattila\dlaa_helper', 'src\utils', 'src\utils\settings', 'src\mods', 'test', 'test\tw_placed_materials', 'test\tw_rt_material', 'test\tw_hit_materials', 'test\tw_terrain_bake') {
+      foreach ($folder in 'src\games\twattila', 'src\games\twattila\dlaa_helper', 'src\games\twattila\dlaa_helper\blue_noise', 'src\utils', 'src\utils\settings', 'src\mods', 'test', 'test\tw_placed_materials', 'test\tw_rt_material', 'test\tw_hit_materials', 'test\tw_terrain_bake') {
         New-Item -ItemType Directory -Force -Path (Join-Path $tree $folder) | Out-Null
-        Copy-Item -Path (Join-Path $root "$folder\*") -Include '*.h', '*.hpp', '*.hlsl', '*.hlsli', '*.cpp' -Destination (Join-Path $tree $folder) -Force
+        Copy-Item -Path (Join-Path $root "$folder\*") -Include '*.h', '*.hpp', '*.hlsl', '*.hlsli', '*.cpp', '*.bin' -Destination (Join-Path $tree $folder) -Force
       }
       [IO.File]::WriteAllText((Join-Path $tree "src\games\twattila\$($planted.File)"), (Get-Planted $planted))
       $exe = "placed_materials_$($planted.Name).exe"
