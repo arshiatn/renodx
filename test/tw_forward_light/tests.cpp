@@ -857,7 +857,7 @@ void main(uint id : SV_VertexID, out float4 position : SV_Position, out float3 t
         std::string_view to;
       };
       const Change change = (plant == 24 ? Change{" && abs(length(found) - distance) < distance * 0.2f", ""}
-                                         : (plant == 25 ? Change{"in_plane || length(apart)", "in_plane && length(apart)"} : Change{"(dot(side, seen) * dot(side, normal) <= 0.f) ? normal : -normal", "normal"}));
+                                         : (plant == 25 ? Change{"in_plane || length(apart)", "in_plane && length(apart)"} : Change{"(dot(side, seen) * dot(side, normal) > 0.f) ? -normal : normal", "normal"}));
       const std::string path = (std::filesystem::path(__FILE__).parent_path() / "../../src/games/twattila/borrowed_light.ps_4_0.hlsl").lexically_normal().string();
       std::ifstream file(path, std::ios::binary);
       std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -1487,6 +1487,9 @@ void SunDrawOf(const FlatGround& ground, Shadow shadow) {
   const std::array<ID3D11ShaderResourceView*, 3> ours = {visibility.Get(), nullptr, nullptr};
   context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
   context->PSSetShaderResources(twattila::screen_space_shadows::internal::MASK_SLOT, static_cast<UINT>(ours.size()), ours.data());
+  // Its lighting with the environment's number at 0: the game's reflection pass brings that (what comes without it: tw_borrowed_ground B1).
+  static const auto lighting = MakeBuffer(std::array<float, 48>{}, D3D11_BIND_CONSTANT_BUFFER);
+  context->PSSetConstantBuffers(SUN.lighting_slot, 1, lighting.GetAddressOf());
   bg::internal::KeepGround(context.Get(), SUN);
   handed = {.sun_from_rays = true, .view_size = {SIDE, SIDE}, .places = ground.places.Get(), .sun = ground.sun.Get(), .reflection = ground.reflection.Get(), .reflection_whole = true};
   // (ndc.xy, depth - 1, 1) to (the place from the eye, 1) / view depth, rows.
