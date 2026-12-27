@@ -934,12 +934,14 @@ int main(int argc, char** argv) {
       uint8_t mark = 0;           // every asker's
       uint8_t backface_mark = 0;  // the Back-Face Rejection's alone
       bool skin = false;          // the game's own bits, marked or not
+      uint8_t lost = 0;           // those its mark takes out of the byte
     };
     const std::vector<Column> columns = {
         {"a solid", "S1", {{129, {}, writes.Get()}}, 0.f},
         {"a leaf", "S1", {{1, {&STRAND}, writes.Get()}}, 2.f, 0x10, 0x10},
         {"grass", "S1", {{65, {&STRAND}, writes.Get()}}, 2.f, 0x10, 0x10},
         {"a branch", "S1", {{1, {&ONE_SIDED}, writes.Get()}}, 2.f, 0x30, 0},
+        {"a branch on the grass' reference", "S1", {{65, {&ONE_SIDED}, writes.Get()}}, 2.f, 0x30, 0, false, 0x40},
         {"a soldier's skin", "S1", {{3, {&UNIT}, writes.Get()}}, 3.f, 0x20, 0, true},
         {"a soldier's cloth", "S1", {{1, {&UNIT}, writes.Get()}}, 3.f, 0x20, 0},
         {"a ship's skinned sail", "S1", {{1, {&UNIT, &ONE_SIDED}, writes.Get()}}, 2.f, 0x30, 0},
@@ -1033,6 +1035,7 @@ int main(int argc, char** argv) {
       const std::vector<uint8_t> normals = Texels(bridge.normals.texture.Get(), 8);
       for (size_t index = 0; index < columns.size(); ++index) {
         const uint8_t expected_mark = wanted ? (backface ? columns[index].backface_mark : columns[index].mark) : uint8_t{0};
+        const uint8_t lost = (expected_mark != 0) ? columns[index].lost : uint8_t{0};
         const float expected = (expected_mark != 0) ? columns[index].id : 0.f;
         const char* const bar = !wanted ? "S2" : (backface ? "S3" : columns[index].bar);
         // 66 a sheet's: NRD's 2 and GUIDE_SHEET.
@@ -1047,8 +1050,8 @@ int main(int argc, char** argv) {
             misses += (id != expected_half) ? 1 : 0;
             const uint8_t byte = stencil[(((y * W) + x) * 4) + 3];
             const uint8_t plain = plain_stencil[(((y * W) + x) * 4) + 3];
-            changed += (((byte ^ plain) & ~expected_mark) != 0) ? 1 : 0;
-            wrong_marks += (byte != (plain | expected_mark)) ? 1 : 0;
+            changed += (((byte ^ plain) & ~(expected_mark | lost)) != 0) ? 1 : 0;
+            wrong_marks += (byte != ((plain & ~lost) | expected_mark)) ? 1 : 0;
           }
         }
         std::printf("  %s %s, %s: id %.0f%s, %zu pixels miss, %zu with the game's bits changed; mark 0x%02X, %zu without it\n", bar, columns[index].name,

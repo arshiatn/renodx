@@ -9,8 +9,10 @@
 // is t x the far side's + (1 - t) x the near side's, without a sum.
 // C-1 the light, every reuse on: level from below and from above, standing, in the closed room (1 all round), with the shine and without its
 //   code's draw; the shine beside it as a solid's own (ShineTest's sums); the sky kept for the next frame's paths (own_sky); and the wall,
-//   whose paths the reuse mixes with the cloth's, as it is.
-// C-2 the light with the reuse is the light without it.
+//   whose paths the reuse mixes with the cloth's, as it is. In the room with smoke on every way behind the card, by paths that all join after
+//   their first hit: the last pass has to walk the way behind it for its length (rt_pt_final.hlsl SmokeOnShownWay).
+// C-2 the light with the reuse is the light without it; also where the card has slid by half its cloth's width since the last frame, with the
+//   game's motion of it and without: there last frame's pixel was the solid half's, whose paths never went through.
 // C-3 the draws: the mean of cosine^2 / density in front and behind, each 2 pi / 3.
 // C-4 the share this frame and read back as the last one's: 0.35 on cloth, 0 elsewhere; none while the direct light's memory brings the sky.
 // C-5 without a sheet in the picture every stored number is that of the kernels without the share (and of another tree's, where one is given).
@@ -57,21 +59,24 @@ class SheetTest : private ShineTest {
     for (const View view : {View::BELOW, View::ABOVE, View::STANDING}) IsTheExactPictures(view);
 
     for (const View view : {View::BELOW, View::ABOVE}) {
-      const std::vector<Tile> reused = SendsTheRightLight({.view = view});
       const std::vector<Tile> alone = SendsTheRightLight({.view = view, .reuse = false});
-      if (!reused.empty() && !alone.empty()) {
+      for (const Slide slide : {Slide::NONE, Slide::TOLD, Slide::UNTOLD}) {
+        if (slide != Slide::NONE && view != View::BELOW) continue;  // the light behind is four fifths of the cloth's there, an eighteenth from above
+        const std::vector<Tile> reused = SendsTheRightLight({.view = view, .slide = slide});
+        if (reused.empty() || alone.empty()) continue;
         for (const size_t tile : {CLOTH_TILE, WALL_TILE}) {
           const Mean with = MeanOf(reused[tile].light[MATTE]);
           const Mean without = MeanOf(alone[tile].light[MATTE]);
           const double error = std::hypot(with.error, without.error) / without.value;
           const double off = (with.value / without.value) - 1.;
-          Check(std::abs(off) <= LIMIT / 2. && error * 3. <= LIMIT / 2., std::format("C-2 {}, {}: with the reuse {:+.3f} % +- {:.3f} of the light without it (limit {})", NameOf(view), TILES_AS[tile], 100. * off, 100. * error, 100. * LIMIT / 2.));
+          Check(std::abs(off) <= LIMIT / 2. && error * 3. <= LIMIT / 2., std::format("C-2 {}{}, {}: with the reuse {:+.3f} % +- {:.3f} of the light without it (limit {})", NameOf(view), NameOf(slide), TILES_AS[tile], 100. * off, 100. * error, 100. * LIMIT / 2.));
         }
       }
       SendsTheRightLight({.view = view, .shine = false});
     }
     SendsTheRightLight({.view = View::STANDING});
     SendsTheRightLight({.view = View::BELOW, .room = true});
+    SendsTheRightLight({.view = View::BELOW, .room = true, .smoke = true});
     const auto cloth = [](size_t tile, size_t kind) { return tile == CLOTH_TILE && kind == MATTE; };
     const auto shiny = [](size_t tile, size_t kind) { return tile < CLOTH_TILE && kind == MATTE; };
     for (const View view : {View::BELOW, View::ABOVE}) {
@@ -82,6 +87,9 @@ class SheetTest : private ShineTest {
       SendsTheRightLight({.view = view, .fault = KEPT_SKY_OF_THE_FRONT}, [](size_t tile, size_t kind) { return tile <= CLOTH_TILE && kind == KEPT_SKY; });
     }
     SendsTheRightLight({.view = View::ABOVE, .fault = FRONT_WHOLE}, shiny);
+    SendsTheRightLight({.view = View::BELOW, .room = true, .smoke = true, .fault = SMOKE_FROM_THE_FRONT}, cloth);
+    // Untold: with the motion last frame's pixel is the same cloth's, and a wrong share there makes its light noisier, not another.
+    SendsTheRightLight({.view = View::BELOW, .slide = Slide::UNTOLD, .fault = LAST_SHARE_OF_TODAY}, cloth);
     SendsTheRightLight({.view = View::BELOW, .fault = NOT_KEPT});  // reported: C-4 judges it
   }
 
@@ -90,6 +98,12 @@ class SheetTest : private ShineTest {
                               ABOVE,
                               STANDING };
   static const char* NameOf(View view) { return (view == View::BELOW) ? "seen from below" : ((view == View::ABOVE) ? "seen from above" : "standing"); }
+  // The card in the frames before the last: where it is, or SLIDE metres to the left. TOLD: the game's motion says so.
+  enum class Slide : uint8_t { NONE,
+                               TOLD,
+                               UNTOLD };
+  static const char* NameOf(Slide slide) { return (slide == Slide::NONE) ? "" : ((slide == Slide::TOLD) ? ", the card slides" : ", the card slides untold"); }
+  static constexpr double SLIDE = 1.35;    // half of what the picture shows of the cloth
   static constexpr double THROUGH = 0.35;  // rt_scene.hlsli THIN_TRANSMITTANCE
   // The game's ambient cube, +x, -x, +y, -y, +z, -z.
   static constexpr std::array<float, 6> OPEN_SKY = {0.575f, 0.575f, 1.f, 0.15f, 0.575f, 0.575f};
@@ -137,9 +151,14 @@ class SheetTest : private ShineTest {
   inline static const Fault NOT_KEPT = {"FAULT_SHEET_NOT_KEPT", {{"rt_pt_final.hlsl", "| ((surface.transmittance > 0.f) ? PT_SHEET : 0u)", ""}}};
   inline static const Fault WITH_THE_MEMORY = {"FAULT_SHEET_WITH_THE_MEMORYS_SKY", {{BRIDGE, "(sheet && (g_Const.flags & PT_SKY_DIRECT) == 0u)", "sheet"}}};
 
+  inline static const Fault SMOKE_FROM_THE_FRONT = {"FAULT_SHEET_SMOKE_FROM_THE_FRONT", {{"rt_pt_final.hlsl", "ray.Origin = (dot(direction, PtSideNormal(surface)) < 0.f) ? surface.behind : surface.origin;", "ray.Origin = start;"}}};
+  inline static const Fault LAST_SHARE_OF_TODAY = {"FAULT_SHEET_LAST_SHARE_OF_TODAY", {{BRIDGE, "sheet = (words.x & PT_SHEET) != 0u;", "sheet = PtSheet(at);"}}};
+
   struct Setup {
     View view = View::BELOW;
     bool room = false;   // closed, 1 all round
+    bool smoke = false;  // in the room, seen from below: a wall or a lid of it on every way from behind the card, and no path that joins at its first hit
+    Slide slide = Slide::NONE;  // not in the room
     bool shine = true;   // PT_LOBES: the draw and the shares of the shine's code
     bool reuse = true;
     uint32_t sheets = 1;  // PICTURE_SHEETS
@@ -158,9 +177,13 @@ class SheetTest : private ShineTest {
     return cloth ? (THROUGH * far_side) + ((1. - THROUGH) * near_side) : near_side;
   }
 
+  // The smoke stands 1.2 m inside the room: the last twentieth of a way, where it fades, is at most 1.1 m there.
+  static Case CaseOf(const Setup& at) {
+    return {.room = at.room, .mutant = at.fault.name, .changes = at.fault.changes, .cards = at.smoke ? BoxOf({-6.8f, 3.f, -2.8f}, {6.8f, 4.8f, 8.8f}) : std::vector<tw_test::SmokeCard>{}, .everywhere = at.smoke};
+  }
   bool Hang(Picture* picture, const Setup& at) const {
     picture->half_thin = (at.view == View::STANDING) ? HalfThin::STANDING : HalfThin::LEVEL;
-    if (!Fill(picture, {.room = at.room, .mutant = at.fault.name, .changes = at.fault.changes})) return false;
+    if (!Fill(picture, CaseOf(at))) return false;
     picture->more_defines = {"PICTURE_FLAT", std::format("PICTURE_SHEETS={}", at.sheets)};
     if (!at.room) {
       picture->sky_cube = OPEN_SKY;
@@ -173,12 +196,28 @@ class SheetTest : private ShineTest {
     if (!at.reuse) {
       chain->frame.arm = PtArm::INITIAL_ONLY;
     }
+    if (at.smoke) {
+      chain->change = [](PtConstants* constants) { constants->restirPT.reconnection.minConnectionFootprint = 1000.f; };
+    }
+  }
+
+  // Where the last frame showed what each pixel shows of the card (Slide::TOLD).
+  static std::vector<Row4> SlidMotion(const std::vector<Row4>& positions, const Chain& chain) {
+    std::vector<Row4> motion(positions.size());
+    for (size_t pixel = 0; pixel < motion.size(); ++pixel) {
+      const Row4& at = positions[pixel];
+      if (!(at[3] > 0.f)) continue;
+      const std::array<double, 3> here = PixelOf(chain.Now(), {at[0], at[1], at[2]});
+      const std::array<double, 3> before = PixelOf(chain.Before(), {at[0] - SLIDE, at[1], at[2]});
+      motion[pixel] = {static_cast<float>(before[0] - here[0]), static_cast<float>(before[1] - here[1]), static_cast<float>(before[2] - here[2])};
+    }
+    return motion;
   }
 
   // C-1. `shown_in`: the tiles and kinds of light where a fault must be seen, in half of them at least. The seeds' light.
   std::vector<Tile> SendsTheRightLight(const Setup& at, const std::function<bool(size_t, size_t)>& shown_in = nullptr) const {
     const bool faulty = !at.fault.name.empty();
-    const std::string title = std::format("{}{} {}{}{}{}", faulty ? at.fault.name + ": " : "", "C-1", NameOf(at.view), at.room ? ", in the closed room" : "", at.shine ? "" : ", without the shine", at.reuse ? "" : ", without the reuse");
+    const std::string title = std::format("{}{} {}{}{}{}{}{}", faulty ? at.fault.name + ": " : "", "C-1", NameOf(at.view), NameOf(at.slide), at.room ? ", in the closed room" : "", at.smoke ? " with smoke behind it" : "", at.shine ? "" : ", without the shine", at.reuse ? "" : ", without the reuse");
     Picture picture(gpu_, repository_, include_);
     if (!Hang(&picture, at)) {
       Check(false, title + ": the scene");
@@ -186,6 +225,7 @@ class SheetTest : private ShineTest {
     }
     std::vector<Tile> tiles(NO_TILE);
     std::vector<size_t> tile_of;
+    std::vector<Row4> motion;
     // To a sixth of LIMIT: of a hundred sums measured to a third of it, one beyond it by chance is likely. C-2 asks half of LIMIT of the
     // matte tiles' light, two of them against each other.
     const auto measured = [&](size_t tile, size_t kind) {
@@ -201,7 +241,17 @@ class SheetTest : private ShineTest {
       SetFrame(at, &chain);
       chain.Restart(first_index_ + (seeds * 8) + (at.reuse ? 0 : 1'000'000));
       for (uint32_t number = 0; number < FRAMES; ++number) {
-        if (!chain.WholeFrame(CameraOf(at.view, number))) {
+        const bool last = number + 1 == FRAMES;
+        chain.frame.game_motion = chain.frame.game_depth = last && at.slide == Slide::TOLD;
+        bool ran = at.slide == Slide::NONE || (number != 0 && !last) || picture.SlideCard(last ? 0.f : static_cast<float>(-SLIDE));
+        ran = ran && chain.Paths(CameraOf(at.view, number));
+        if (ran && chain.frame.game_motion) {
+          if (motion.empty()) {
+            motion = SlidMotion(picture.Positions(), chain);
+          }
+          ran = picture.SetMotion(motion);
+        }
+        if (!ran || !chain.AllPasses() || !chain.Show()) {
           Check(false, title + ": the passes");
           return {};
         }
@@ -230,6 +280,9 @@ class SheetTest : private ShineTest {
         }
         for (size_t tile = 0; tile < NO_TILE; ++tile) {
           tiles[tile].expected[MATTE] = tiles[tile].expected[KEPT_SKY] = at.room ? 1. : LightOn(at.view, IsCloth(tile));
+          if (at.smoke && IsCloth(tile)) {
+            tiles[tile].expected[MATTE] = (1. - THROUGH) + (THROUGH * CaseOf(at).Smoked(1., 0.));
+          }
           tiles[tile].expected[SHINE_LIGHT] /= static_cast<double>(std::max<size_t>(tiles[tile].pixels, 1));
         }
       }

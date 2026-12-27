@@ -226,7 +226,8 @@ static const float REF_RAY_TRAVEL = 1.0e15f;
 // from the exact start, not around the traced triangle's.
 static const uint REF_DRAWN_NORMAL = 1u << 20;
 // The word's bit 22 (RENODX_TW_REF_SHEET_SEEN; 21 is the materials'): the cloth or sail the camera sees passes its share of the light too, as
-// every one a ray meets (RefTransmittance), the unified paths' first surface. Without it all of the first surface's light comes from in front.
+// every one a ray meets (RefTransmittance), the unified paths' first surface. Its direct light (REF_DIRECT) stays the front's, whole, as there. Without the bit
+// all of the first surface's light comes from in front.
 static const uint REF_SHEET_SEEN = 1u << 22;
 
 // A slice's break (REF_BREAK_*; 0: none).

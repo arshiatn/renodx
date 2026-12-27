@@ -59,7 +59,8 @@ float2 SmokeOnShownWay(RAB_Surface surface, RTXDI_PTReservoir reservoir, float3 
     left.y = (flames > 0.f) ? SmokeLeft(start, direction, range, flames) : left.x;
     if (joined || into_sky || walk != 0u || all(left == 1.f)) break;
     RayDesc ray;
-    ray.Origin = start;
+    // Where RAB_PathTrace starts it: a way through a sheet from behind it, or it would end on the sheet.
+    ray.Origin = (dot(direction, PtSideNormal(surface)) < 0.f) ? surface.behind : surface.origin;
     ray.Direction = direction;
     ray.TMin = 0.f;
     ray.TMax = max(PT_REACH, SMOKE_SKY_WAY);  // rt_rtxdi_pt_bridge.hlsli RAB_PathTrace: a mirror's end; the hit is the nearest one either way

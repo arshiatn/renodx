@@ -45,7 +45,7 @@ struct SmokeScene {
   Microsoft::WRL::ComPtr<ID3D12Resource> blas;
   Microsoft::WRL::ComPtr<ID3D12Resource> instances;
   Microsoft::WRL::ComPtr<ID3D12Resource> tlas;  // smoke_scene
-  // The pools with a scene's solids first (record 0), the smoke behind them (record 1).
+  // The pools with a scene's solids first (record 0), the smoke behind them (record 1); then MakeSmokeScene's `more_records`.
   Microsoft::WRL::ComPtr<ID3D12Resource> records;
   Microsoft::WRL::ComPtr<ID3D12Resource> uv_pool;
   Microsoft::WRL::ComPtr<ID3D12Resource> position_pool;
@@ -64,10 +64,11 @@ inline std::array<uint32_t, 6> PackSmokeWords(const SmokeCard& card) {
 }
 
 // `solids`: the scene's own corners, three a triangle. `toward_sun`: the sun texture's first texel. `upload(data, bytes)`: a buffer with
-// them; `buffer(bytes, structure)`: one the graphics card writes; `run()`: `list` run to its end.
+// them; `buffer(bytes, structure)`: one the graphics card writes; `run()`: `list` run to its end. `more_records`: of solids that are more than
+// one mesh, from the third on.
 template <typename Upload, typename Buffer, typename Run>
 SmokeScene MakeSmokeScene(ID3D12Device5* device, ID3D12GraphicsCommandList4* list, std::span<const Place> solids, std::span<const SmokeCard> cards, const Place& toward_sun,
-                          const Upload& upload, const Buffer& buffer, const Run& run) {
+                          const Upload& upload, const Buffer& buffer, const Run& run, std::span<const std::array<uint32_t, 4>> more_records = {}) {
   SmokeScene scene;
   std::vector<Place> corners(solids.begin(), solids.end());
   std::vector<uint32_t> words(solids.size());
@@ -88,8 +89,9 @@ SmokeScene MakeSmokeScene(ID3D12Device5* device, ID3D12GraphicsCommandList4* lis
   const uint32_t first = static_cast<uint32_t>(solids.size());
   constexpr uint32_t RECORD_SMOKE = 4;  // rt_scene.hlsli
   constexpr uint32_t RECORD_SMOKE_CARDS = 128;
-  const std::array<std::array<uint32_t, 4>, 2> records = {{{}, {first, first / 3, (RECORD_SMOKE | RECORD_SMOKE_CARDS) << 16, 0}}};
-  scene.records = upload(records.data(), sizeof(records));
+  std::vector<std::array<uint32_t, 4>> records = {{}, {first, first / 3, (RECORD_SMOKE | RECORD_SMOKE_CARDS) << 16, 0}};
+  records.insert(records.end(), more_records.begin(), more_records.end());
+  scene.records = upload(records.data(), records.size() * sizeof(records[0]));
   scene.uv_pool = upload(words.data(), words.size() * sizeof(words[0]));
   scene.position_pool = upload(corners.data(), corners.size() * sizeof(corners[0]));
   scene.boxes = upload(boxes.data(), boxes.size() * sizeof(boxes[0]));
