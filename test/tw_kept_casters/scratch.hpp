@@ -93,11 +93,29 @@ class ScratchCard : public Card {
         {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = scratch_.Get()}},
     }};
     list_->ResourceBarrier(static_cast<UINT>(to_build.size()), to_build.data());
-    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {
-        .DestAccelerationStructureData = top_->GetGPUVirtualAddress(),
-        .Inputs = TopInputs(CAPACITY, written->GetGPUVirtualAddress()),
-        .ScratchAccelerationStructureData = (apart ? apart_ : scratch_)->GetGPUVirtualAddress()};
-    ray_list_->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+    BuildFrom(written, (apart ? apart_ : scratch_).Get());
+  }
+
+  // The last frame's instances built twice more: one list, one place, one scratch, the same noise in it before each. How many bytes of the two
+  // differ is the driver's own doing: D3D12 promises the same behaviour of two such structures, not the same bytes (DirectX-Specs Raytracing.md:2064-2066).
+  [[nodiscard]] size_t BytesOfTheDriver() {
+    std::array<std::vector<uint8_t>, 2> tops;
+    for (std::vector<uint8_t>& top : tops) {
+      Begin();
+      list_->CopyBufferRegion(apart_.Get(), 0, noise_upload_.Get(), 0, apart_->GetDesc().Width);
+      const D3D12_RESOURCE_BARRIER to_build = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                                               .Transition = {.pResource = apart_.Get(), .StateBefore = D3D12_RESOURCE_STATE_COPY_DEST, .StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS}};
+      list_->ResourceBarrier(1, &to_build);
+      BuildFrom(descs_[last_].Get(), apart_.Get());
+      End();
+      top = Top();
+    }
+    return Differing(tops[0], tops[1]);
+  }
+  [[nodiscard]] static size_t Differing(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    size_t count = std::max(a.size(), b.size()) - std::min(a.size(), b.size());
+    for (size_t at = 0; at < std::min(a.size(), b.size()); ++at) count += (a[at] != b[at]) ? 1 : 0;
+    return count;
   }
 
   // The top level's bytes, as D3D12 writes a structure out.
@@ -124,6 +142,13 @@ class ScratchCard : public Card {
   }
 
  private:
+  void BuildFrom(ID3D12Resource* instances, ID3D12Resource* scratch) {
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {
+        .DestAccelerationStructureData = top_->GetGPUVirtualAddress(),
+        .Inputs = TopInputs(CAPACITY, instances->GetGPUVirtualAddress()),
+        .ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress()};
+    ray_list_->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+  }
   [[nodiscard]] D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO Answer(const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs) const {
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
     ray_device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
@@ -164,6 +189,12 @@ struct ScratchRun {
     size_t sum = 0;
     for (const auto& scene : scenes) sum += scene.size();
     return sum;
+  }
+  // How many bytes of each frame's top level differ from the other run's.
+  [[nodiscard]] std::string TopsAgainst(const ScratchRun& other) const {
+    std::string counts;
+    for (size_t frame = 0; frame < tops.size(); ++frame) counts += std::format("{}{}", counts.empty() ? "" : " ", ScratchCard::Differing(tops[frame], other.tops[frame]));
+    return counts;
   }
 };
 

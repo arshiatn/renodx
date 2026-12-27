@@ -680,6 +680,7 @@ int main() {
     const auto shared_boxes = shared.Pipeline(KEPT_BOXES);
     const auto shared_place = shared.Pipeline(PLACE);
     const ScratchRun apart = RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), false, ScratchTop::APART);
+    const size_t of_the_driver = shared.BytesOfTheDriver();
     const ScratchRun apart_again = RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), true, ScratchTop::APART);
     const ScratchRun together = RunScratch(&shared, shared_boxes.Get(), shared_place.Get(), true, ScratchTop::SHARED);
     const ScratchRun old_checks = RunScratch(&shared, shared_boxes.Get(), shared.Pipeline(PLACE_OLD_CHECKS).Get(), true, ScratchTop::NONE);
@@ -693,6 +694,10 @@ int main() {
       large_enough = large_enough && TopScratchBytes(answer, capacity) >= std::max(answer, PlaceScratchBytes(capacity)) && TopScratchBytes(0, capacity) >= PlaceScratchBytes(capacity);
       answers += std::format("{}{}: build {:.2f}, placing {:.2f}", answers.empty() ? "" : "; ", capacity, static_cast<double>(answer) / (1 << 20), static_cast<double>(PlaceScratchBytes(capacity)) / (1 << 20));
     }
+    std::printf("scratch, told beside the bar: the instance lists alike: apart twice %s, together %s; bytes of the top levels that differ, a frame each: apart twice %s; together %s; "
+                "one list built twice over the same scratch: %zu of %zu\n",
+                apart.SameScenes(apart_again) ? "true" : "false", apart.SameScenes(together) ? "true" : "false", apart.TopsAgainst(apart_again).c_str(),
+                apart.TopsAgainst(together).c_str(), of_the_driver, apart.tops.back().size());
     Bar("scratch", apart == apart_again && together == apart && behind_stands && large_enough && apart.Instances() > 50000 && apart.tops[10] != apart.tops[11],
         !old_checks.SameScenes(apart) && !half_stands,
         std::format("{} instances and {} bytes of the last top level alike: apart twice {}, together {}; behind the placing's bytes {}; old keys read: {} instances; half the bytes: {}. MB by capacity: {}",
