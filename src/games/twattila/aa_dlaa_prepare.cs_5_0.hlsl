@@ -23,6 +23,13 @@
 #define TW_AA_FRAME_LINEAR 0
 #endif
 
+// 1: a pixel of the sky's depth (1: the clear, and the dome's own, xyww around the camera) is a direction from the eye (w 0): only a
+// turn moves it [NV: RTX Remix a437ee8 geometry_resolver.slangh:161-173, :448-450; vk_denoise_dlssrr primary.rgen:402-405;
+// vk_gltf_renderer dlss_util.h:83-86; RTXDI FullSample GBufferHelpers.hlsli:61-79]. A game copy whose sky was not looked at defines 0 first.
+#ifndef TW_AA_SKY_AT_INFINITY
+#define TW_AA_SKY_AT_INFINITY 1
+#endif
+
 // R-942: 1 gives NVIDIA the colours beyond BT.2020 (a negative channel) signed: linear as they are, or the odd root
 // sign(x) sqrt(|x|) that aa_dlaa_finish's sign-kept square (dlaa *= abs(dlaa)) undoes; 0 (default) clips them to 0.
 // [OURS: the clip. NVIDIA names no form for negative channels: DLSS Programming Guide 310.9.16 3.1.2 (p9-10) bounds LDR
@@ -96,6 +103,13 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const bool census = g_taa_census.x != 0.f;
   [branch] if (census && world.w == 0.f) t_rw_motion_census.InterlockedAdd(0, 1u);
   if (world.w != 0.f) world /= world.w;
+#if TW_AA_SKY_AT_INFINITY
+  // Less the near plane's point: right also where the matrices are not from the eye. Not normalised: the lengths stay the world's.
+  [branch] if (depth == 1.f && world.w != 0.f) {
+    const float4 close = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.f, 1.f), g_taa_inverse_view_projection);
+    world = float4(world.xyz - close.xyz / close.w, 0.f);
+  }
+#endif
   const float4 now = mul(world, g_taa_view_projection);
   const float4 before = mul(world, g_taa_previous_view_projection);
   // Behind or on last frame's camera plane (w <= 0 there): not seen last frame, so motion 0 as NVIDIA's (DLSS

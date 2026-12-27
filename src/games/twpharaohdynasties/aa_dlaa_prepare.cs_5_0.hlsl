@@ -6,4 +6,5 @@
 // Attila's anti-aliasing shader aa_dlaa_prepare (twattila/anti_aliasing.hpp). Pharaoh's frame is linear between its
 // ACES tone mapper (976C1C74) and hdr_to_screen: not squared.
 #define TW_AA_FRAME_LINEAR 1
+#define TW_AA_SKY_AT_INFINITY 0  // this game's sky was not looked at yet
 #include "../twattila/aa_dlaa_prepare.cs_5_0.hlsl"

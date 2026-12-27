@@ -68,7 +68,7 @@
 // B18 (ruling_s06 V14, 12-20) the readers' own camera motion where Attila's battles are fought: aa_dlaa_prepare's and
 //     aa_taa_resolve's (its real text, the motion kept instead of the picture), at 32 bits, 1920 x 1080, from the constants the
 //     host uploads, against the game's float32 rows in doubles. This frame's eye at the map's origin, 300 m and 1 km from it;
-//     surfaces 3 to 30 m away and 30 m to 2 km away (with the far plane), each its own bars; a new jitter a frame. A still
+//     surfaces 3 to 30 m away and 30 m to 2 km away (with the sky, at infinity), each its own bars; a new jitter a frame. A still
 //     camera: exactly 0. Moving, turning, both fast: 99.9 % within 1e-2 pixels, none above 0.1 (design d_motion T-RIG0's).
 //     Never farther from the truth than the game's matrices give it, the origin's rows too: the mean by 1e-5 pixels, the
 //     worst by 1e-3.
@@ -4333,7 +4333,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       double Share() const { return double(above) / double(std::max<size_t>(pixels, 1)); }
       double Mean() const { return sum / double(std::max<size_t>(pixels, 1)); }
     };
-    // The rows in doubles: a texel's place from the camera as drawn, then in both frames'.
+    // The rows in doubles: a texel's place from the camera as drawn (the sky: its direction, TW_AA_SKY_AT_INFINITY), then in both frames'.
     const auto truth_of = [&](const std::array<double, 16>& inverse, const std::array<float, 16>& now, const std::array<float, 16>& before) {
       std::vector<std::array<double, 2>> truth(depths.size());
       const auto transform = [](const auto& rows, const std::array<double, 4>& place) {
@@ -4349,6 +4349,11 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
         std::array<double, 4> world = transform(inverse, {x, y, double(depths[texel]), 1.});
         const double w = world[3];
         for (double& axis : world) axis /= w;
+        if (depths[texel] == 1.f) {
+          const auto close = transform(inverse, {x, y, 0., 1.});
+          for (size_t axis = 0; axis < 3; ++axis) world[axis] -= close[axis] / close[3];
+          world[3] = 0.;
+        }
         const auto here = transform(now, world);
         const auto there = transform(before, world);
         if (there[3] > 0.) {
