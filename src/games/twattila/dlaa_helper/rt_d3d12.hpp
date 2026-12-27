@@ -6686,9 +6686,7 @@ class RtScene12 {
       if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
                                                   IID_PPV_ARGS(resource.copy.GetAddressOf())))) {
         *why = std::format("no video memory for {}'s copy", resource.name);
-        if (!RunRecorderList(list)) {  // waited for: the caller frees the copies before this one
-          *why += "; the copies before it failed";
-        }
+        *why += RunRecorderList(list) ? "" : "; the copies before it failed";  // waited for: the caller frees those copies next
         return false;
       }
       const auto to_copy = Transition(resource.resource, resource.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
