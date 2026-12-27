@@ -15,7 +15,7 @@
 //     there, :44-49; ours is not written anew each frame) with no history.
 // Ours: the last place by the bridge's motion where the request has it [NV], else by the camera alone, the registers
 // without the jitter's shear (C', 4.3); the expected z by that motion's z [NV: :99-102 expectedPrevViewZ], or, where a request has
-// none, the static world's through the last registers; history only when AO_HISTORY_VALID [OURS-10].
+// none, the static world's through the last registers; history only when AO_HISTORY_VALID [OURS OP-077: the stricter reset].
 // Controls (RENODX_TW_CONTROL_DEFINES, tests only): CONTROL_AO_HALF_NO_HISTORY (alpha 0), CONTROL_AO_HALF_NO_REPROJECT
 // (the last place the pixel's own).
 // Build (build.ps1): dxc -T cs_6_5 -D AO_SPATIAL -Vn RT_AO_SPATIAL, -D AO_TEMPORAL -Vn RT_AO_TEMPORAL. A plain .hlsl (the
