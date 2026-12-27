@@ -73,15 +73,14 @@ if (-not $RunOnly) {
   if ($LASTEXITCODE -ne 0) { throw 'Helper lifetime regression compile failed' }
 }
 if ($BuildOnly) { return }
-. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+. (Join-Path $PSScriptRoot '..\tw_ask_for_card.ps1')
 # One run of the test at a time, ended after $Minutes (more than twice a quiet PC's: a step that never comes ends the test by
-# itself, after END_LIMIT).
+# itself, after END_LIMIT). The real helper's ask for the card themselves, a group of starts at a time (tests.cpp TakeCard).
 function Invoke-LifetimeTest([string]$Folder, [string[]]$Arguments, [double]$Minutes) {
-  Invoke-OnCard (Join-Path $Folder 'helper_lifetime.exe') $Arguments -Minutes $Minutes -NoLock
+  Invoke-AskingForCard (Join-Path $Folder 'helper_lifetime.exe') $Arguments -Note 'tw_helper_lifetime' -Minutes $Minutes -NoLock:$NoLock
 }
-# The real helper: 4K sets, Ray Reconstruction and an empty scene (5.5 GB of video memory, 4.5 GB private measured); the fake one: 16 to 80 pixel sets, no shader.
-$need = if ($RealHelper -ne '') { @(8, 7) } else { @(2, 1) }
-$record = Enter-CardTicket 'tw_helper_lifetime' $need[0] $need[1] -NoLock:$NoLock
+# The fake helper's, 16 to 80 pixel sets and no shader, stand on the card from beginning to end: one small ticket for them.
+$record = if ($RealHelper -eq '') { Enter-CardTicket 'tw_helper_lifetime fake helper' 1 1 -NoLock:$NoLock }
 try {
   if ($RealHelper -ne '') {
     $realRoot = (Resolve-Path -LiteralPath $RealHelper).Path
