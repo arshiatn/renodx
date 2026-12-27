@@ -1963,6 +1963,10 @@ void Plants() {
     for (const bool backface : {false, true}) {
       // 0.4 m: at most 17 texels here.
       const auto traced = TraceFrame(*scene, light, camera.Get(), 0.4f, 4.f, backface);
+      if (objects.prepared_planes.texture == nullptr) {
+        Bar(19, false, Text("%d sample(s): no planes made", count));
+        return;
+      }
       const UINT width = scene->width / 2;
       auto first = LevelOf(objects.prepared_geometry, 0);
       size_t made_apart = 0;
