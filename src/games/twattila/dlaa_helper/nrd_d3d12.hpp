@@ -200,11 +200,12 @@ class Nrd12 {
   // map's origin); `drawn_jitter`: how far the picture
   // was drawn beside it, over the rect, x right, y down (0: not at all, or its rows hold it); `settings`: the denoiser's.
   // `Add`ed inputs hold this frame's data, in UAV or SRV state as this object last left them (all textures start as
-  // UAVs). `screen_motion`: the caller's IN_MV in place of the `Add`ed one (RG16F, RG32F or RGBA32F with xy [NV: NRDDescs.h
+  // UAVs). `screen_motion`: the caller's IN_MV in place of the `Add`ed one (RG16F, RG32F, RGBA16F or RGBA32F [NV: NRDDescs.h
   // IN_MV "RG16f+"], viewed in its own format; the rect's pixels to where each pixel
-  // was last frame, without the jitter; in NON_PIXEL_SHADER_RESOURCE through Run); null: none but the camera's. NRD reads
-  // its z too (float3, times motionVectorScale.z = 0 here): an RGBA32F one's z must stay finite (the add-on's typed store
-  // fills it with a copy of x / y, which aa_dlaa_prepare keeps finite).
+  // was last frame, without the jitter; in NON_PIXEL_SHADER_RESOURCE through Run); null: none but the camera's. `motion_depth`: its
+  // z holds each pixel's view depth last frame less this one's, in the units of IN_VIEWZ. NRD reads z without it too (float3, times
+  // motionVectorScale.z = 0 then): it must stay finite (an older add-on's typed store fills it with a copy of x / y, which
+  // aa_dlaa_prepare keeps finite).
   // `confidence`: how much of the history holds, the matte light's and the shine's (IN_DIFF_CONFIDENCE, IN_SPEC_CONFIDENCE; the caller's,
   // R8_UNORM, of any size, over the last frame's picture [NV: NRDDescs.h:54-55]; in NON_PIXEL_SHADER_RESOURCE through Run); null: none.
   // `restart`: this frame resets every denoiser's history (NRD-Sample's global reset, CLEAR_AND_RESTART [NV:
@@ -212,6 +213,7 @@ class Nrd12 {
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const std::array<float, 16>& view_projection, const std::array<float, 4>& eye,
            const std::array<float, 2>& drawn_jitter, uint32_t frame,
            bool restart, uint32_t width, uint32_t height, float units_per_metre, const void* settings, ID3D12Resource* screen_motion,
+           bool motion_depth,
            const std::array<ID3D12Resource*, 2>& confidence = {}) {
     const bool first = runs_ == 0;
     nrd::CommonSettings common = {};
@@ -225,6 +227,7 @@ class Nrd12 {
                .last_rect = {first ? width : last_width_, first ? height : last_height_},
                .units_per_metre = units_per_metre,
                .screen_motion = screen_space,
+               .motion_depth = motion_depth,
                .index = frame,  // one number for every denoiser of a frame [NV: main :3480; RTXPT Sample.cpp:3625] (R-2917)
                .since_reset = frames_since_reset,
                .denoising_range = denoising_range,
@@ -302,6 +305,11 @@ class Nrd12 {
         std::memcpy(constants_data_ + offset, dispatch.constantBufferData, dispatch.constantBufferDataSize);
         constants_address = constants_->GetGPUVirtualAddress() + offset;
       }
+      // A restart clears every texture REBLUR binds for writing, its motion too, which it only reads [NV: InstanceImpl.cpp:173-204,
+      // :526-546; REBLUR_TemporalStabilization.cs.hlsl:65]. The frame's other denoisers read the caller's, so it stays, as with NRD 3.9.2,
+      // which binds it as an input [NV: KickstartRT RenderPass_Denoising.cpp:714, one motion, a restart for each denoiser]. [OURS OP-535:
+      // only the place: NRD 4 kept the binding of a feature it took out (UPDATE.md:127, :345), so the clear is left out here.]
+      if (screen_space && dispatch.resourcesNum == 1 && dispatch.resources[0].type == nrd::ResourceType::IN_MV) continue;
       list->SetComputeRootConstantBufferView(0, constants_address);
       list->SetComputeRootDescriptorTable(1, Gpu(table));
       list->SetPipelineState(pipelines_[dispatch.pipelineIndex].Get());
@@ -317,7 +325,7 @@ class Nrd12 {
     // would (its tables and constants after these, on the same list).
     if (!second_call_) {
       second_call_ = true;
-      const bool again = Run(list, slot, view_projection, eye, drawn_jitter, frame, restart, width, height, units_per_metre, settings, screen_motion, confidence);
+      const bool again = Run(list, slot, view_projection, eye, drawn_jitter, frame, restart, width, height, units_per_metre, settings, screen_motion, motion_depth, confidence);
       second_call_ = false;
       return again;
     }

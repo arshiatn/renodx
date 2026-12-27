@@ -296,15 +296,17 @@ void MotionRowsFromEye(inout float4 rows[3])
 // NRD-Sample's GetMotion takes both screen positions of one point (Shared.hlsli:329-345); so the game's rounding, divided by its
 // own w, leaves the motion (tw_motion_rigid T-FAR). Where nothing moved the two sums are equal and it is exactly `now` [OURS: w
 // is the game's plus the sums' difference, so the pixel's divide of the interpolated x and y and its test of last frame's camera
-// plane (w <= 0: no motion, dxbc.hpp's `lt`) take last frame's w; z follows the same form and is not read (MOTION1's rw_mask 0xB:
-// the stored depth is MOTION0's, dxbc.hpp:573)].
+// plane (w <= 0: no motion, dxbc.hpp's `lt`) take last frame's w]. z: how much further from the camera the point was, its view depth
+// (clip w) last frame less this one's [NV: NRD-Sample RaytracingShared.hlsli GetMotion; RTXDI FullSample GBufferHelpers.hlsli:58], the
+// difference made here and not in the pixel, so that it keeps its digits far away and is 0 where nothing moves.
 float4 MotionBefore(float4 now, float2 scale, float4 from_eye, float4 previous_from_eye)
 {
   precise const float4 previous = MotionClip(motion_previous, previous_from_eye);
   precise const float4 current = MotionClip(motion_current, from_eye);
-  precise const float w = now.w + (previous.w - current.w);
+  precise const float further = previous.w - current.w;
+  precise const float w = now.w + further;
   precise const float2 moved = (previous.xy / previous.w - current.xy / current.w) * scale;
-  return float4(now.xy * (w / now.w) + moved * w, now.z + (previous.z - current.z), w);
+  return float4(now.xy * (w / now.w) + moved * w, further, w);
 }
 
 void MotionSetKnown(bool known)

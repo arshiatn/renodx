@@ -79,7 +79,11 @@ $mutants = @(
   @('matricesPrev', 'before.view_to_clip.data()', 'view.view_to_clip.data()'),
   @('matricesPrev', '= before.world_to_view;', '= view.world_to_view;'),
   @('common.motionVectorScale', '1.f / static_cast<float>(std::max(frame.rect[0], 1u))', '1.f'),
-  @('common.motionVectorScale', 'common->motionVectorScale[2] = 0.f;', 'common->motionVectorScale[2] = 1.f;'),
+  @('common.motionVectorScale', '(frame.screen_motion && frame.motion_depth) ? 1.f : 0.f', '0.f'),  # before R-2381: 2D motion
+  @('common.motionVectorScale', '(frame.screen_motion && frame.motion_depth) ? 1.f : 0.f', '(frame.screen_motion && frame.motion_depth) ? -1.f : 0.f'),
+  @('common.motionVectorScale', '               .motion_depth = motion_depth,', ''),  # the helper forgets to hand it on
+  @('flat.motionVectorScale', '(frame.screen_motion && frame.motion_depth) ? 1.f : 0.f', 'frame.screen_motion ? 1.f : 0.f'),
+  @('still.motionVectorScale', '(frame.screen_motion && frame.motion_depth) ? 1.f : 0.f', 'frame.motion_depth ? 1.f : 0.f'),
   @('common.isMotionVectorInWorldSpace', 'common->isMotionVectorInWorldSpace = !frame.screen_motion;', 'common->isMotionVectorInWorldSpace = true;'),
   @('common.resourceSize', 'common->resourceSize[axis] = static_cast<uint16_t>(frame.textures[axis]);', 'common->resourceSize[axis] = static_cast<uint16_t>(frame.rect[axis]);'),
   @('common.resourceSizePrev', 'common->resourceSizePrev[axis] = static_cast<uint16_t>(frame.textures[axis]);', 'common->resourceSizePrev[axis] = static_cast<uint16_t>(frame.rect[axis]);'),

@@ -28,6 +28,7 @@
 #include "../dlaa_bridge.h"
 #include "./fsr_create_lock.hpp"
 #include "./gpu_completion.hpp"
+#include "./motion_xy.hpp"
 #include "./rr_d3d12.hpp"
 // AMD's FSR SDK (build.ps1 adds it when build\downloads\fsr holds it): loaded at run time, its amd_fidelityfx_loader_dx12.dll
 // and amd_fidelityfx_upscaler_dx12.dll next to the helper. Its Kits\FidelityFX\docs\license.md names these headers and its
@@ -190,6 +191,7 @@ class Upscaler12 {
     for (size_t index = 0; index < masks.size(); ++index) {
       if (masks[index] != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(masks[index]), IID_PPV_ARGS(masks_[index].GetAddressOf()));
     }
+    motion_xy_.Open(device_.Get(), inputs_[MOTION].Get());
     if (!keeps_history) {
       first_frame_ = true;
     }
@@ -199,6 +201,7 @@ class Upscaler12 {
   // Its commands done, the textures let go; the context stays for a next set of the same output size.
   void Close() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "FSR / XeSS upscaling");
+    motion_xy_.Close();
     inputs_ = {};
     exposure_.Reset();
     masks_ = {};
@@ -353,6 +356,7 @@ class Upscaler12 {
       HRESULT list_reset = slot.allocator->Reset();
       if (SUCCEEDED(list_reset)) list_reset = list->Reset(slot.allocator.Get(), nullptr);
       if (FAILED(list_reset)) return Fail(std::format("Upscaling: D3D12 stopped (its list's reset 0x{:08X})", static_cast<uint32_t>(list_reset)));
+      ID3D12Resource* motion = motion_xy_.Record(list, request.width, request.height);
       ID3D12Resource* exposure = nullptr;
 #if defined(RENODX_XESS_SDK)
       if (backend_ == dlaa_bridge::UPSCALER_XESS && xess_flags_ == XESS_INIT_FLAG_EXPOSURE_SCALE_TEXTURE) exposure = exposure_.Get();
@@ -377,7 +381,7 @@ class Upscaler12 {
         };
       };
       for (size_t index = 0; index < UPSCALE_INPUTS; ++index) {
-        use(inputs_[index].Get(), (index == OUTPUT ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
+        use((index == MOTION ? motion : inputs_[index].Get()), (index == OUTPUT ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
       }
       for (ID3D12Resource* optional : {exposure, reactive, composition}) use(optional, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(barrier_count, barriers.data());
@@ -389,7 +393,7 @@ class Upscaler12 {
       if (backend_ == dlaa_bridge::UPSCALER_XESS) {
         const xess_d3d12_execute_params_t execute = {
             .pColorTexture = inputs_[COLOR].Get(),
-            .pVelocityTexture = inputs_[MOTION].Get(),
+            .pVelocityTexture = motion,
             .pDepthTexture = inputs_[DEPTH].Get(),
             .pExposureScaleTexture = exposure,
             .pOutputTexture = inputs_[OUTPUT].Get(),
@@ -417,7 +421,7 @@ class Upscaler12 {
           .commandList = list,
           .color = ffxApiGetResourceDX12(inputs_[COLOR].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .depth = ffxApiGetResourceDX12(inputs_[DEPTH].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
-          .motionVectors = ffxApiGetResourceDX12(inputs_[MOTION].Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ),
+          .motionVectors = ffxApiGetResourceDX12(motion, FFX_API_RESOURCE_STATE_COMPUTE_READ),
           // None (null): not written for this frame, or this version takes none [AMD: super-resolution-upscaler.md:156-166].
           .reactive = ffxApiGetResourceDX12(reactive, FFX_API_RESOURCE_STATE_COMPUTE_READ),
           .transparencyAndComposition = ffxApiGetResourceDX12(composition, FFX_API_RESOURCE_STATE_COMPUTE_READ),
@@ -507,6 +511,7 @@ class Upscaler12 {
   }
 
   void DestroyContext() {
+    motion_xy_.Release();
     fsr_inputs_ = 0;
 #if defined(RENODX_FSR_SDK)
     if (fsr_context_ != nullptr) FfxCaught([&] { return fsr_.DestroyContext(&fsr_context_, nullptr); });
@@ -526,6 +531,7 @@ class Upscaler12 {
   uint64_t own_value_ = 0;
   HANDLE event_ = nullptr;
   std::array<ComPtr<ID3D12Resource>, UPSCALE_INPUTS> inputs_;
+  MotionXy motion_xy_;               // inputs_[MOTION] as both take it
   ComPtr<ID3D12Resource> exposure_;  // the addon's 1x1 exposure (null: none)
   std::array<ComPtr<ID3D12Resource>, dlaa_bridge::FSR_MASKS> masks_;  // the addon's masks for FSR (null: none)
   uint32_t fsr_inputs_ = 0;

@@ -36,8 +36,17 @@
 //    CHANGED after the first runs: judged where a surface is. NRD writes nothing where the sky is (its passes return there), so the light
 //    the test itself put into the output stayed in those pixels. And it is put beside the rect alone, no longer into the whole output.
 //    It found NRD reading its own memory past the rect, never cleared: the textures begin as zeros since then.
+// M  2.5D motion (OP-257): a walker comes straight at a still camera, 0.2 m a frame, his front 5.2 m away in frame 31 (NRD drops the history
+//    of a depth 1 % off), through Nrd11 and through Nrd12. The noise that is left on him in frame 31: the spread of his pixels' luminance
+//    over eight plays with other rays, over their mean. The truth is NRD's own 3D form of the same motion in the same frames, metres in the
+//    world, through Nrd11 [NV: NRDSettings.h isMotionVectorInWorldSpace; REBLUR_TemporalAccumulation.cs.hlsl "Xprev += mv"]: with the motion's z
+//    the noise is within 10 % of it (D2's 5 % between the two sides and as much for the two forms' rounding) and the mean within 1 % (D2's).
+//    Without z (2D motion, before), and with z's sign turned, at least 1.5 x the noise with it. A matte walker's light: at most 1.25 x the noise
+//    of the walker who stood there all the time.
+//    CHANGED after the first run: the 1.25 x was asked of the shine too. NRD keeps less of a shine whose view turns (surfaceHistoryConfidence,
+//    the same file), so the walker who stands is no truth for it; the 3D form is.
 // T  a report for a quiet card (part t alone): ms of a Run on each side at 1920 x 1080 and 3840 x 2160.
-// tests.exe <folder of scene.cso, finish.cso, helper.dll> <parts, such as 1234678 or t> [small: D2 at 640 x 360 alone]
+// tests.exe <folder of scene.cso, finish.cso, helper.dll> <parts, such as 1234678m or t> [small: D2 at 640 x 360 alone]
 #include <windows.h>
 
 #include <d3d11_3.h>
@@ -66,6 +75,7 @@
 
 namespace {
 nrd::CommonSettings told;
+bool world_motion = false;  // Play::world_motion of the frame that runs
 int instances_made = 0;
 int instances_gone = 0;
 }  // namespace
@@ -73,7 +83,11 @@ int instances_gone = 0;
 namespace nrd {
 inline Result KeepCommonSettings(Instance& instance, const CommonSettings& common) {
   told = common;
-  return SetCommonSettings(instance, common);
+  if (world_motion) {
+    told.isMotionVectorInWorldSpace = true;
+    std::ranges::fill(told.motionVectorScale, 1.f);
+  }
+  return SetCommonSettings(instance, told);
 }
 inline Result CountedCreateInstance(const InstanceCreationDesc& desc, Instance*& instance) {
   ++instances_made;
@@ -222,7 +236,8 @@ twattila::frame_history::HistoryCameras CamerasAt(const Play& play, uint32_t fra
 
 bool RunFrame(const Card& card, Denoiser* denoiser, const Play& play, uint32_t frame, bool restart, const std::array<uint32_t, 2>& rect, const std::array<uint32_t, 2>& last_rect,
               std::string* error) {
-  return denoiser->nrd.Run(card.context.Get(), CamerasAt(play, frame, rect, last_rect), frame, restart, rect, 1.f, play.screen_motion,
+  world_motion = play.world_motion;
+  return denoiser->nrd.Run(card.context.Get(), CamerasAt(play, frame, rect, last_rect), frame, restart, rect, 1.f, play.screen_motion, play.motion_depth,
                            scene::Settings(play.signal, denoiser->nrd.FramesSinceReset(frame, restart)), error);
 }
 
@@ -410,7 +425,7 @@ void D2(scene::HelperPlay* helper, const std::array<uint32_t, 2>& size) {
   if (!card) return Judge("D2 setup", false, "no D3D11 device");
   for (size_t index = 0; index < scene::DENOISERS.size(); ++index) {
     for (const View& view : VIEWS) {
-      const Play play = {.signal = static_cast<Signal>(index), .textures = size, .moves = view.moves, .screen_motion = view.screen_motion, .frames = 32, .judged = {3, 31}};
+      const Play play = {.signal = static_cast<Signal>(index), .textures = size, .moves = view.moves, .screen_motion = view.screen_motion, .frames = 32, .judged = {3, 31}, .motion_depth = view.screen_motion};
       const std::string name = Text("%s, %s, %ux%u", scene::SIGNAL_NAMES[index], view.name, size[0], size[1]);
       const uint32_t outputs = scene::Outputs(play.signal);
       const size_t values = size_t{size[0]} * size[1] * 4;
@@ -455,6 +470,99 @@ void D2(scene::HelperPlay* helper, const std::array<uint32_t, 2>& size) {
         }
       }
       Judge("W " + name, untold.empty(), untold.empty() ? "NRD is told the same" : untold);
+    }
+  }
+}
+
+// The pixels of SMALL that show the front of Play::ahead's walker in its last frame, two inside his edges.
+std::vector<size_t> WalkerPixels() {
+  const scene::Camera camera = scene::CameraAt({.textures = SMALL}, 0, SMALL);
+  const auto on_front = [&](double x, double y) {
+    const std::array<double, 2> clip = {(2.0 * x / SMALL[0]) - 1.0, 1.0 - (2.0 * y / SMALL[1])};
+    std::array<double, 3> ray = {};
+    for (size_t axis = 0; axis < 3; ++axis) {
+      ray[axis] = camera.forward[axis] + (camera.right[axis] * clip[0] / camera.scale[0]) + (camera.up[axis] * clip[1] / camera.scale[1]);
+    }
+    const double far_to = (double{scene::AHEAD_Z} - 0.2 - camera.eye[2]) / ray[2];
+    const double height = camera.eye[1] + (ray[1] * far_to);
+    return std::abs(camera.eye[0] + (ray[0] * far_to) - scene::AHEAD_X) < 0.3 && height > 0.0 && height < 1.8;
+  };
+  std::vector<size_t> pixels;
+  for (uint32_t y = 2; y + 2 < SMALL[1]; ++y) {
+    for (uint32_t x = 2; x + 2 < SMALL[0]; ++x) {
+      if (on_front(x - 1.5, y - 1.5) && on_front(x + 2.5, y - 1.5) && on_front(x - 1.5, y + 2.5) && on_front(x + 2.5, y + 2.5)) {
+        pixels.push_back((size_t{y} * SMALL[0]) + x);
+      }
+    }
+  }
+  return pixels;
+}
+
+void M(scene::HelperPlay* helper) {
+  constexpr uint32_t SEEDS = 8;
+  constexpr uint32_t FRAMES = 32;
+  auto card = MakeCard(false);
+  if (!card) return Judge("M setup", false, "no D3D11 device");
+  const std::vector<size_t> walker = WalkerPixels();
+  struct Arm {
+    const char* name;
+    float step;
+    bool motion_depth;
+    float sign;
+    bool world_motion;
+  };
+  constexpr std::array<Arm, 5> ARMS = {{{"stands", 0.f, true, 1.f, false}, {"2.5D", -0.2f, true, 1.f, false}, {"2D", -0.2f, false, 1.f, false}, {"z turned", -0.2f, true, -1.f, false},
+                                        {"3D", -0.2f, true, 1.f, true}}};
+  for (const Signal signal : {Signal::DIFFUSE_SH, Signal::SPECULAR}) {
+    for (const bool twelve : {false, true}) {
+      std::array<double, ARMS.size()> noise = {};
+      std::array<double, ARMS.size()> mean = {};
+      for (size_t arm = 0; arm < ARMS.size(); ++arm) {
+        std::vector<double> sums(walker.size());
+        std::vector<double> squares(walker.size());
+        for (uint32_t seed = 0; seed < SEEDS; ++seed) {
+          const Play play = {.signal = signal, .textures = SMALL, .screen_motion = true, .frames = FRAMES, .judged = {FRAMES - 2, FRAMES - 1},
+                             .motion_depth = ARMS[arm].motion_depth, .ahead = true, .ahead_step = ARMS[arm].step, .depth_sign = ARMS[arm].sign, .world_motion = ARMS[arm].world_motion,
+                             .seed = seed};
+          std::vector<uint16_t> picture;
+          const size_t values = size_t{SMALL[0]} * SMALL[1] * 4;
+          std::string error;
+          if (twelve && !play.world_motion) {
+            std::vector<uint16_t> both(values * scene::Outputs(signal) * play.judged.size());
+            std::vector<nrd::CommonSettings> commons(FRAMES);
+            double ms = 0.0;
+            if (!helper(folder.c_str(), &play, both.data(), commons.data(), &ms)) return Judge("M", false, "the helper's play failed");
+            const auto first = both.begin() + static_cast<ptrdiff_t>(values * scene::Outputs(signal));
+            picture.assign(first, first + static_cast<ptrdiff_t>(values));
+          } else {
+            Denoiser denoiser;
+            if (!denoiser.Create(card->device.Get(), signal, SMALL, &error)) return Judge("M", false, error);
+            for (uint32_t frame = 0; frame < FRAMES; ++frame) {
+              DrawScene(*card, denoiser, play, frame, SMALL, 0.f);
+              if (!RunFrame(*card, &denoiser, play, frame, false, SMALL, SMALL, &error)) return Judge("M", false, "a frame did not run " + error);
+            }
+            picture = ReadBack(*card, denoiser.outputs[0]->read.Get());
+          }
+          if (picture.size() != values) return Judge("M", false, "nothing read back");
+          for (size_t pixel = 0; pixel < walker.size(); ++pixel) {
+            const double luminance = DirectX::PackedVector::XMConvertHalfToFloat(picture[walker[pixel] * 4]);
+            sums[pixel] += luminance / SEEDS;
+            squares[pixel] += luminance * luminance / SEEDS;
+          }
+        }
+        double spread = 0.0;
+        for (size_t pixel = 0; pixel < walker.size(); ++pixel) {
+          spread += std::max(squares[pixel] - (sums[pixel] * sums[pixel]), 0.0) * SEEDS / (SEEDS - 1) / static_cast<double>(walker.size());
+          mean[arm] += sums[pixel] / static_cast<double>(walker.size());
+        }
+        noise[arm] = std::sqrt(spread) / mean[arm];
+      }
+      const std::string name = Text("M %s, %s", scene::SIGNAL_NAMES[static_cast<size_t>(signal)], twelve ? "Nrd12" : "Nrd11");
+      Judge(name,
+            walker.size() > 2000 && std::isfinite(noise[1]) && mean[1] > 0.01 && std::abs(noise[1] - noise[4]) <= 0.1 * noise[4] && std::abs(mean[1] - mean[4]) <= 0.01 * mean[4] &&
+                (signal == Signal::SPECULAR || noise[1] <= 1.25 * noise[0]) && noise[2] >= 1.5 * noise[1] && noise[3] >= 1.5 * noise[1],
+            Text("noise on %zu pixels: he stands %.4f, comes with z %.4f, without z %.4f, z turned %.4f, in the world %.4f; means %.4f %.4f %.4f %.4f %.4f", walker.size(), noise[0],
+                 noise[1], noise[2], noise[3], noise[4], mean[0], mean[1], mean[2], mean[3], mean[4]));
     }
   }
 }
@@ -774,14 +882,14 @@ void D6() {
     error.clear();
     auto cameras = CamerasAt(play, 1, SMALL, SMALL);
     for (size_t axis = 12; axis < 16; ++axis) cameras.view_projection[axis] *= 2.f;
-    const bool taken = denoiser.nrd.Run(card->context.Get(), cameras, 1, false, SMALL, 1.f, true, scene::Settings(play.signal, 1), &error);
+    const bool taken = denoiser.nrd.Run(card->context.Get(), cameras, 1, false, SMALL, 1.f, true, false, scene::Settings(play.signal, 1), &error);
     Judge("D6 a refused camera", !taken && error.empty() && denoiser.nrd.FramesSinceReset(2, false) == 0 && run(&denoiser, 2, &error), "no reason, the next Run starts anew");
   }
   {
     Nrd11 bare;  // no input, no output
     error.clear();
     const bool ran = bare.Create(card->device.Get(), scene::DENOISERS[0], SMALL[0], SMALL[1], &error)
-                     && bare.Run(card->context.Get(), CamerasAt(play, 0, SMALL, SMALL), 0, false, SMALL, 1.f, true, scene::Settings(play.signal, 0), &error);
+                     && bare.Run(card->context.Get(), CamerasAt(play, 0, SMALL, SMALL), 0, false, SMALL, 1.f, true, false, scene::Settings(play.signal, 0), &error);
     Judge("D6 a missing texture", !ran && error.starts_with("NRD: no texture for "), error);
   }
   bool every_texture = true;
@@ -957,6 +1065,7 @@ int main(int argc, char** argv) {
   if (has('6')) D6();
   if (has('7')) D7();
   if (has('8')) D8();
+  if (has('m')) M(helper);
   if (has('t')) Times(helper);
   std::printf("%s\n", all_passed ? "ALL PASSED" : "FAILED");
   return all_passed ? 0 : 1;

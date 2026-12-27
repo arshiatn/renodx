@@ -949,7 +949,9 @@ inline bool WriteFace(std::vector<uint32_t>* tokens, uint32_t position_register,
 // frame's camera plane) into SV_Target6.xy and the surface's depth into SV_Target7.x (a discarded pixel writes neither),
 // in one temporary register more. Empty: not patched (not a shader model 4 / 5 pixel shader with ISGN / OSGN, outputs
 // other than targets 0-5, inputs of its own at those registers).
-// `surface`: SV_Target7.x is STANDING_WORD's where the motion's depth is 0, SV_Target7.y the view depth (SV_Position.w) and SV_Target5
+// `surface`: SV_Target6.z is MOTION1.z, last frame's view depth less this one's [NV: NRD-Sample RaytracingShared.hlsli GetMotion,
+// `motion.z = viewZprev - viewZ`], and w 0 (a target with two channels drops both).
+// SV_Target7.x is STANDING_WORD's where the motion's depth is 0, SV_Target7.y the view depth (SV_Position.w) and SV_Target5
 // the triangle's normal or `face_mark` (internal::WriteFace), both 0 in a shader without SV_Position (its own outputs: targets 0-4). `plant`: the view depth
 // below 0.
 inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint32_t motion_register, bool surface = false, bool plant = false, uint32_t face_mark = 0) {
@@ -982,7 +984,7 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
   // motion's targets after the game's.
   const auto inputs_above = std::ranges::find_if(inputs, [&](const internal::Element& input) { return input.reg > motion_register; });
   inputs.insert(inputs_above, {{.name = "MOTION", .index = 0, .component_type = 3, .reg = motion_register, .mask = 0xF, .rw_mask = 0xF},
-                               {.name = "MOTION", .index = 1, .component_type = 3, .reg = motion_register + 1, .mask = 0xF, .rw_mask = 0xB}});
+                               {.name = "MOTION", .index = 1, .component_type = 3, .reg = motion_register + 1, .mask = 0xF, .rw_mask = static_cast<uint8_t>(surface ? 0xF : 0xB)}});
   const std::string target_name = game_target->name;
   const uint32_t target_value = game_target->system_value;
   const auto targets_end = std::ranges::find_if(outputs, [&](const internal::Element& output) { return !internal::Named(output, "sv_target"); });
@@ -992,6 +994,8 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
                                 .component_type = 3, .reg = MOTION_DEPTH_TARGET, .mask = 0x1, .rw_mask = 0xE}});
   if (surface) {
     const auto motion_target = std::ranges::find_if(outputs, [](const internal::Element& output) { return output.reg == MOTION_TARGET && internal::Named(output, "sv_target"); });
+    motion_target[0].mask = 0xF;
+    motion_target[0].rw_mask = 0x0;
     motion_target[1].mask = 0x3;
     motion_target[1].rw_mask = 0xC;
     outputs.insert(motion_target, {.name = target_name, .index = FACE_TARGET, .system_value = target_value, .component_type = internal::TYPE_UINT,
@@ -1019,7 +1023,7 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
   std::vector<uint32_t> motion = {
       OP_DCL_INPUT_PS | (2u << 11) | (3u << 24), masked(INPUT, 0xF), current,  // linear
       OP_DCL_INPUT_PS | (2u << 11) | (3u << 24), masked(INPUT, 0xF), previous,
-      OP_DCL_OUTPUT | (3u << 24), masked(OUTPUT, 0x3), MOTION_TARGET,
+      OP_DCL_OUTPUT | (3u << 24), masked(OUTPUT, (surface ? 0xF : 0x3)), MOTION_TARGET,
       OP_DCL_OUTPUT | (3u << 24), masked(OUTPUT, (surface ? 0x3 : 0x1)), MOTION_DEPTH_TARGET,
   };
   if (surface) {
@@ -1043,6 +1047,13 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
       OP_LT | (7u << 24), masked(TEMP, 0x4), temp, IMMEDIATE_SCALAR, 0u, swizzled(INPUT, 3, 3, 3, 3), previous,
       OP_AND | (7u << 24), masked(OUTPUT, 0x3), MOTION_TARGET, swizzled(TEMP, 0, 1, 0, 0), temp, swizzled(TEMP, 2, 2, 2, 2), temp,
   });
+  if (surface) {
+    motion.insert(motion.end(), {
+        // mov o6.z, previous.z; mov o6.w, l(0.0)
+        OP_MOV | (5u << 24), masked(OUTPUT, 0x4), MOTION_TARGET, swizzled(INPUT, 2, 2, 2, 2), previous,
+        OP_MOV | (5u << 24), masked(OUTPUT, 0x8), MOTION_TARGET, IMMEDIATE_SCALAR, 0u,
+    });
+  }
   if (!position_register) {
     motion.insert(motion.end(), {
         // div o7.x, current.zzzz, current.wwww
