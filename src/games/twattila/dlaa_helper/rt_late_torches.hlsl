@@ -28,9 +28,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const RAB_Surface surface = LateTorchSurface(id.xy);
   if (!RAB_IsSurfaceValid(surface)) return;
   const RTXDI_DIInitialSamplingParameters parameters = di_settings.initialSamplingParams;
-  RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL));
+  RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_LATE_TORCHES));
   // The cell's jitter shared by a block of pixels, as rt_di_initial.hlsli's. Without cells the preset's pick is even over the list.
-  RTXDI_RandomSamplerState tile_rng = RabSampler(uint4(id.xy / RTXDI_TILE_SIZE_IN_PIXELS, frame, DIM_DI_INITIAL + 2u));
+  RTXDI_RandomSamplerState tile_rng = RabSampler(uint4(id.xy / RTXDI_TILE_SIZE_IN_PIXELS, frame, DIM_LATE_TORCHES + 2u));
   RAB_LightSample last_candidate;  // not the pick's (rt_di_initial.hlsli)
   const RTXDI_DIReservoir reservoir = RTXDI_SampleLocalLights(rng, tile_rng, surface, parameters, RTXDI_ComputeInitialSamplingMisData(parameters),
                                                               parameters.localLightSamplingMode, RegirLights(), RegirLightTiles(), regir, last_candidate);
@@ -41,7 +41,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
     if (weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
       const DiLocalLight torch = DiLightOf(light_sample.light, false);
-      weight *= TorchSmokeLeft(surface.origin, light_sample.position, uint4(id.xy, frame, DIM_SMOKE_TORCH));
+      weight *= TorchSmokeLeft(surface.origin, light_sample.position, uint4(id.xy, frame, DIM_LATE_TORCHES + 8u));
       weight *= TorchFogLeft(torch.real, light_sample.position, surface.position);
       // As the ground's (rt_di_shade.hlsl): each lobe of a real torch is cut alone [NV: dxvk-remix integrator_direct.slangh:556-559].
       float3 matte, shine;

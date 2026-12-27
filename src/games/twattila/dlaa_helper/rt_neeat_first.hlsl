@@ -56,14 +56,18 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (RAB_IsSurfaceValid(first.surface)) {
 #if defined(LATE_SURFACE)
     const float3 origin = first.surface.origin;
+    const uint picks = DIM_LATE_TORCHES;
+    const uint smoke = DIM_LATE_TORCHES + 8u;
 #else
     // Its rays start where rt_lights' do (rt_di_initial; no other pixel needs the place, so it is not stored).
     const float4 position = float4(first.surface.position, first.surface.depth);
     const float3 normal = SurfaceNormal(int2(id.xy), position);
     const float4 start_place = StartPlace(position);
     const float3 origin = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
+    const uint picks = DIM_DI_INITIAL;
+    const uint smoke = DIM_SMOKE_TORCH;
 #endif
-    RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL));
+    RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, picks));
     const LightSampler light_sampler = NeeatSampler(id.xy, true);
     const NeeatPath path = {float3(1.f, 1.f, 1.f), 1.f, 1.f};
 #if defined(LATE_SURFACE)
@@ -76,7 +80,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
       if (!DiVisible(origin, pick.light_point)) continue;
       pick.arriving *= TorchFogLeft(DiLightOf(pick.light, false).real, pick.light_point, first.surface.position);
-      pick.arriving *= TorchSmokeLeft(origin, pick.light_point, uint4(id.xy, frame, DIM_SMOKE_TORCH + ray));
+      pick.arriving *= TorchSmokeLeft(origin, pick.light_point, uint4(id.xy, frame, smoke + ray));
       light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
     }
   }

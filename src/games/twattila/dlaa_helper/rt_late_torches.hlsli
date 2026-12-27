@@ -12,15 +12,19 @@
 
 RWTexture2D<float4> late_torches : register(u192);  // dlaa_bridge.h Shared::rt_late_torches (the add-on clears it to 0)
 
+// rt_scene.hlsli's DIM_*: their picks (+ 2: the cell's tile), the smoke's chance (+ 8 + the ray). Numbers of their own, not those of the ground
+// behind them [NV: RTXDI FullSample ShadeSecondarySurfaces.hlsl:60-61, a seed of the second surface's own].
+static const uint DIM_LATE_TORCHES = 59u << 12;
+
 uint PackRgba8(float4 value) {
   const uint4 steps = (uint4)(saturate(value) * 255.f + 0.5f);
   return steps.x | (steps.y << 8u) | (steps.z << 16u) | (steps.w << 24u);
 }
 
-// The surface at `pixel`, or an empty one. Its material as the ground's light surface holds it [OURS: one form for the picks, the target and
-// the light on both; a G-buffer surface beside it has the same 8 bits]. All 240 rows with a sun are lit by the slm model's lobe
-// (forward_rows.h). The game's light reads the drawn normal, not the one bent for a mirror's ray. No tile lists its lights: every
-// torch of the frame's list is its own to pick.
+// The surface at `pixel`, or an empty one. Its material packed as the ground's light surface holds it: the picks, the target and the light
+// read one form [NV: RTXDI FullSample BrdfRayTracing.hlsl:272-275 packs the second surface for the same readers]. All 240 rows with a sun are
+// lit by the slm model's lobe (forward_rows.h). The game's light reads the drawn normal, not the one bent for a mirror's ray. No tile lists
+// its lights: every torch of the frame's list is its own to pick.
 RAB_Surface LateTorchSurface(uint2 pixel) {
   RAB_Surface surface = RAB_EmptySurface();
   const LateSurface late = LateSurfaceAt(int2(pixel));
