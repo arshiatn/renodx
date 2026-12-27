@@ -6,7 +6,7 @@
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Out: the test program's folder (testbin\tw_rt_gi\<worktree>).
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -NoLock: the caller already holds the
-# GPU lock (gpu_lock.py has no re-entry: it would wait on itself). -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
+# GPU lock (gpu_lock.py has no re-entry: it would wait on itself). -CompileOnly / -NoCompile: the program and its shaders (inside build_lock: tw_translate_ahead.ps1), then the run.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [string]$Lock = '', [switch]$NoLock, [switch]$All, [string]$Part = '', [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -23,7 +23,11 @@ if (-not $NoCompile) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "/I$Rtxdi\Include" "$testRoot\tests.cpp" "$Rtxdi\Source\RtxdiUtils.cpp" "$Rtxdi\Source\ReSTIRGI.cpp" /Fe:rt_gi.exe /link d3d12.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'GI test compile failed' }
 }
-if ($CompileOnly) { return }
+if ($CompileOnly) {
+  . (Join-Path $PSScriptRoot '..\tw_translate_ahead.ps1')
+  Invoke-TranslateAhead -Folder $Out -Runs @{ Exe = (Join-Path $Out 'rt_gi.exe'); Arguments = $repairRoot, $Bin, "$Rtxdi\Include"; Note = 'every part' }
+  return
+}
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {

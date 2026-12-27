@@ -192,6 +192,7 @@
 #include "../tw_device.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
+#include "../tw_translate_ahead.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -350,9 +351,6 @@ int main(int argc, char** argv) {
   ComPtr<IDxcIncludeHandler> includes;
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
 
-  // Checked: D3D12CreateDevice(nullptr) would take the default adapter.
-  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
-  CHECK(adapter != nullptr);
   // TW_TEST_DEBUG_LAYER=1: Direct3D's checks, for the first run of a new pass; their errors are said at the end and fail it.
   const bool checked = GetEnvironmentVariableA("TW_TEST_DEBUG_LAYER", nullptr, 0) != 0;
   if (ComPtr<ID3D12Debug> debug; checked) {
@@ -360,7 +358,7 @@ int main(int argc, char** argv) {
     debug->EnableDebugLayer();
   }
   ComPtr<ID3D12Device5> device;
-  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
+  CHECK(SUCCEEDED(tw_test::CreateDevice(&device)));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
   CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))));
   CHECK(options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);
@@ -1542,7 +1540,7 @@ int main(int argc, char** argv) {
         }
         std::ranges::sort(ground);
         std::ranges::sort(near_box);
-        if (ground.size() < 1000) return false;
+        if (ground.size() < 1000) return tw_test::TranslatesAhead();  // no pass has run there: no surface
         const double hundredth = ground[ground.size() / 100] / 255.0;
         const std::string text = std::format("U-5 {}: the ground 3 m off a box that moves: 99 in 100 blocks at {:.3f} or more (at least .95), the worst {:.3f}; the box's own middle {:.3f} ({} blocks x lobes)",
                                              what, hundredth, ground.front() / 255.0, near_box.empty() ? 1.0 : near_box[near_box.size() / 2] / 255.0, near_box.size());
@@ -1770,6 +1768,7 @@ int main(int argc, char** argv) {
     CHECK(mean_slm(DI_NO_TEMPORAL, &naive_discounted));
     std::swap(passes[2], discounting);
   }
+  empty_history = std::vector<RTXDI_PackedDIReservoir>();  // its last use: 800 MB at 4K
   const auto ratio = [&](double value) { return (reference > 0.0) ? value / reference : 0.0; };
   constexpr double EMPTY_SHARE = 1.0 / (HISTORY_FRAMES + 1.0);  // this frame's sample among the empty history's
   const bool part4 = reference > 0.0 && std::abs(ratio(ray_traced) - 1.0) <= 0.01 && std::abs(ratio(basic) - 1.0) <= 0.01 && std::abs(ratio(off) - EMPTY_SHARE) <= 0.01;
@@ -1867,6 +1866,7 @@ int main(int argc, char** argv) {
   uint32_t gone_identity = 0;
   CHECK(history_picks(true, &carried, &wrong, &gone));
   CHECK(history_picks(false, &carried_identity, &wrong_identity, &gone_identity));
+  translated = std::vector<RTXDI_PackedDIReservoir>();  // its last use: 800 MB at 4K
   constexpr uint32_t GROUP = WIDTH / 2 * HEIGHT;
   const bool part6 = carried >= GROUP * 9 / 10 && wrong == 0 && gone == 0 && carried_identity == 0 && gone_identity > 0;
   std::printf("%s 6 light translation: the last trace's light 5 carried as light 0 at %u pixels (>= 90 %% of its %u), %u history picks as "
@@ -2991,6 +2991,7 @@ int main(int argc, char** argv) {
       found->error = std::sqrt(deviation / BLOCKS);
       std::ranges::sort(noise);
       found->lit = noise.size();
+      if (noise.empty()) return tw_test::TranslatesAhead();  // no pass has run there: no light
       found->noise_50 = noise[noise.size() / 2];
       found->noise_75 = noise[noise.size() * 3 / 4];
       return true;
@@ -5048,6 +5049,10 @@ int main(int argc, char** argv) {
           asked_pixels.push_back(pixel);
         }
       }
+      if (tw_test::TranslatesAhead()) {  // no light was picked there: any place, for the probe's kernel
+        asked.resize(2);
+        asked_pixels = {0};
+      }
       if (asked.empty()) {
         std::printf("23: no asked pixel has a light\n");
         return false;
@@ -5143,5 +5148,5 @@ int main(int argc, char** argv) {
     failures += errors.empty() ? 0 : 1;
   }
   std::printf(failures == 0 ? "ALL PASSED\n" : "FAILED\n");
-  return failures == 0 ? 0 : 1;
+  return tw_test::AtTheEnd((failures == 0) ? 0 : 1);
 }

@@ -5,7 +5,7 @@
 # -Expect exact (default: the helper since its fixes) | now (the old helper's values hold, the exact ones fail: the bias seen).
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
 # -NoLock: the caller already holds the GPU lock.
-# -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run. -Out: the test program's folder.
+# -CompileOnly / -NoCompile: the program and its shaders (inside build_lock: tw_translate_ahead.ps1), then the run. -Out: the test program's folder.
 param([string]$Bin = '', [ValidateSet('exact', 'now')][string]$Expect = 'exact', [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -22,7 +22,11 @@ if (-not $NoCompile) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:rt_open_sky.exe /link d3d12.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'Open sky test compile failed' }
 }
-if ($CompileOnly) { return }
+if ($CompileOnly) {
+  . (Join-Path $PSScriptRoot '..\tw_translate_ahead.ps1')
+  Invoke-TranslateAhead -Folder $testBuild -Runs @{ Exe = (Join-Path $testBuild 'rt_open_sky.exe'); Arguments = $repairRoot, $Bin, $Expect; Note = 'every part' }
+  return
+}
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {

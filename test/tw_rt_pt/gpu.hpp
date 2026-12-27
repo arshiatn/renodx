@@ -25,16 +25,29 @@
 #include <map>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "../tw_changed_includes.hpp"
 #include "../tw_device.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
+#include "../tw_translate_ahead.hpp"
+#include "./check.hpp"
 
 namespace tw_rt_pt {
 
 using Microsoft::WRL::ComPtr;
+
+// `source`: the call's own words. A part that cannot go on says Check(false, its text); a verdict that is always false has its text from
+// std::format. Ahead of the card no pass fails, so such an end came of a 0 that was read back, and the walk has not seen the whole part.
+inline void Judged(std::string_view source, bool passed, const std::string& what) {
+  if (source.starts_with("false, ") && !source.starts_with("false, std::format")) {
+    tw_test::PartStopped(what);
+  }
+  Check(passed, what);
+}
+#define Check(...) tw_rt_pt::Judged(#__VA_ARGS__, __VA_ARGS__)
 using tw_test::ChangedIncludes;
 using tw_test::TextChange;
 
@@ -71,23 +84,22 @@ class Gpu {
         || FAILED(utils_->CreateDefaultIncludeHandler(&includes_))) {
       return false;
     }
-    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
-    DXGI_ADAPTER_DESC1 description = {};
-    if (adapter == nullptr || FAILED(adapter->GetDesc1(&description)) || (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) return false;
     wchar_t folder[MAX_PATH] = {};
     GetCurrentDirectoryW(MAX_PATH, folder);
     const std::filesystem::path agility = std::filesystem::path(folder) / L"D3D12";
     ComPtr<ID3D12SDKConfiguration1> configuration;
     ComPtr<ID3D12DeviceFactory> factory;
     constexpr UINT AGILITY_SDK_VERSION = 621;
-    if (std::filesystem::exists(agility / L"D3D12Core.dll") && SUCCEEDED(D3D12GetInterface(CLSID_D3D12SDKConfiguration, IID_PPV_ARGS(&configuration)))
+    if (!tw_test::TranslatesAhead() && std::filesystem::exists(agility / L"D3D12Core.dll") && SUCCEEDED(D3D12GetInterface(CLSID_D3D12SDKConfiguration, IID_PPV_ARGS(&configuration)))
         && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, (agility.string() + "\\").c_str(), IID_PPV_ARGS(&factory)))) {
       if (ComPtr<ID3D12Debug> debug; GetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", nullptr, 0) != 0 && SUCCEEDED(factory->GetConfigurationInterface(CLSID_D3D12Debug, IID_PPV_ARGS(&debug)))) {
         debug->EnableDebugLayer();
       }
-      factory->CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device_));
+      if (const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(); adapter != nullptr) {
+        factory->CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device_));
+      }
     }
-    if (device_ == nullptr && FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device_)))) return false;
+    if (device_ == nullptr && FAILED(tw_test::CreateDevice(&device_))) return false;
     if (SUCCEEDED(device_.As(&messages_))) {
       // Not faults: a buffer's first state (it always starts in COMMON) and the older CheckFeatureSupport.
       std::array<D3D12_MESSAGE_ID, 2> notices = {static_cast<D3D12_MESSAGE_ID>(1328), static_cast<D3D12_MESSAGE_ID>(989)};

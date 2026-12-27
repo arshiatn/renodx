@@ -206,6 +206,7 @@
 #include "../tw_planted.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
+#include "../tw_translate_ahead.hpp"
 #include "../tw_smoke_scene.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -444,11 +445,9 @@ int main(int argc, char** argv) {
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&include_files)));
   const ComPtr<Includes> changes = Microsoft::WRL::Make<Includes>(utils.Get(), include_files.Get());
 
-  // The GPU with inline ray tracing. A null adapter fails here: D3D12CreateDevice(nullptr) would take the default one.
-  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
-  CHECK(adapter != nullptr);
+  // The GPU with inline ray tracing.
   ComPtr<ID3D12Device5> device;
-  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
+  CHECK(SUCCEEDED(tw_test::CreateDevice(&device)));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
   CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))));
   CHECK(options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);
@@ -462,6 +461,7 @@ int main(int argc, char** argv) {
   ComPtr<ID3D12Fence> fence;
   CHECK(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))));
   uint64_t fence_value = 0;
+  std::vector<ComPtr<ID3D12Resource>> staging;  // upload buffers kept until their copies ran
   // The list recorded so far run to its end, then a new one open.
   const auto execute = [&]() {
     list->Close();
@@ -469,6 +469,7 @@ int main(int argc, char** argv) {
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);
+    staging.clear();
     allocator->Reset();
     list->Reset(allocator.Get(), nullptr);
     return device->GetDeviceRemovedReason() == S_OK;
@@ -513,7 +514,6 @@ int main(int argc, char** argv) {
     device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
     return resource;
   };
-  std::vector<ComPtr<ID3D12Resource>> staging;  // upload buffers kept until their copies ran
   const auto fill = [&](ID3D12Resource* target, const void* data, uint32_t texel_size) {
     const D3D12_RESOURCE_DESC desc = target->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
@@ -1172,20 +1172,21 @@ int main(int argc, char** argv) {
       // ReSTIR GI's reservoir at each pixel: a lit surface 0.5 m straight up, facing down (the roof is 1 m up). The squared
       // lobe, whose reuse starts below roughness 0.5 (REFLECT_REUSE_ALPHA 0.09).
       constexpr uint32_t PATH_REFLECT_REUSE = 4194304u;
-      std::vector<std::array<float, 4>> origins(positions.size());
-      std::vector<std::array<float, 4>> samples(positions.size());
-      for (size_t index = 0; index < positions.size(); ++index) {
-        origins[index] = {positions[index][0], 0.001f, positions[index][2], positions[index][3]};
-        samples[index] = {positions[index][0], 0.5f, positions[index][2], 1.f};  // W 1
-      }
-      // Light 1 (halves), M 1, the normals down and up (octahedral).
-      const std::vector<std::array<uint32_t, 4>> data(positions.size(), {0x3C003C00u, 0x3C00u | (1u << 16), 0x80010000u, 0x7FFF0000u});
       ComPtr<ID3D12Resource> origins_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       ComPtr<ID3D12Resource> samples_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       ComPtr<ID3D12Resource> data_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
-      fill(origins_texture.Get(), origins.data(), 16);
-      fill(samples_texture.Get(), samples.data(), 16);
-      fill(data_texture.Get(), data.data(), 16);
+      {
+        std::vector<std::array<float, 4>> origins(positions.size());
+        std::vector<std::array<float, 4>> samples(positions.size());
+        for (size_t index = 0; index < positions.size(); ++index) {
+          origins[index] = {positions[index][0], 0.001f, positions[index][2], positions[index][3]};
+          samples[index] = {positions[index][0], 0.5f, positions[index][2], 1.f};  // W 1
+        }
+        fill(origins_texture.Get(), origins.data(), 16);
+        fill(samples_texture.Get(), samples.data(), 16);
+      }
+      // Light 1 (halves), M 1, the normals down and up (octahedral).
+      fill(data_texture.Get(), std::vector<std::array<uint32_t, 4>>(positions.size(), {0x3C003C00u, 0x3C00u | (1u << 16), 0x80010000u, 0x7FFF0000u}).data(), 16);
       CHECK(execute());
       Pass reflect_control;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"CONTROL_REFLECT_REUSE_DISTANCE"}, &reflect_control));
@@ -1503,11 +1504,10 @@ int main(int argc, char** argv) {
       // A roof of light 1 (the met surfaces' branch): every hit seen last frame (one texel whose reach takes in all of
       // them, HitLight's SeenLastFrame) with a colour of 1.
       const std::vector<std::array<uint16_t, 4>> white(positions.size(), {0x3C00, 0x3C00, 0x3C00, 0x3C00});
-      const std::vector<std::array<float, 4>> seen_roof(positions.size(), {0.f, 1.f, 0.f, 2.0e6f});
       ComPtr<ID3D12Resource> white_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
       ComPtr<ID3D12Resource> seen_roof_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       fill(white_texture.Get(), white.data(), 8);
-      fill(seen_roof_texture.Get(), seen_roof.data(), 16);
+      fill(seen_roof_texture.Get(), std::vector<std::array<float, 4>>(positions.size(), {0.f, 1.f, 0.f, 2.0e6f}).data(), 16);
       CHECK(execute());
       const std::array<std::array<float, 4>, 4> to_centre = {{{}, {}, {}, {0.f, 0.f, 0.f, 1.f}}};  // every point at the centre texel
       // The camera straight down, for the ground's normal from the places (rt_surface_normal.hlsli).
@@ -2692,11 +2692,9 @@ int main(int argc, char** argv) {
         ComPtr<ID3D12Resource> dim_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);  // light .5: a reservoir's sample shows
         ComPtr<ID3D12Resource> own_samples_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
         ComPtr<ID3D12Resource> own_data_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
-        const std::vector<std::array<uint32_t, 2>> no_words(positions.size(), {0u, 0u});
-        const std::vector<std::array<uint16_t, 4>> dim(positions.size(), {0x3800, 0x3800, 0x3800, 0x3C00});
         fill(half_words_texture.Get(), half_words.data(), 8);
-        fill(no_words_texture.Get(), no_words.data(), 8);
-        fill(dim_texture.Get(), dim.data(), 8);
+        fill(no_words_texture.Get(), std::vector<std::array<uint32_t, 2>>(positions.size(), {0u, 0u}).data(), 8);
+        fill(dim_texture.Get(), std::vector<std::array<uint16_t, 4>>(positions.size(), {0x3800, 0x3800, 0x3800, 0x3C00}).data(), 8);
         CHECK(execute());
         constexpr uint32_t PATH_REFLECT_OWN = 8388608u;
         const auto river_request = [&](Pass* pass, uint32_t extra, ID3D12Resource* words, ID3D12Resource* seen_light, bool reservoirs) {
@@ -3412,7 +3410,7 @@ int main(int argc, char** argv) {
       }
     }
     // The scene shades and lights the marches (else the parts' values would agree by nothing there).
-    CHECK(darkest_wall < 0.9 && brightest_wall > 0.01);
+    CHECK(tw_test::TranslatesAhead() || (darkest_wall < 0.9 && brightest_wall > 0.01));
     fog_verdict.now_holds = not_today == 0;
     fog_verdict.exact_holds = not_exact == 0;
     std::printf("fog: %u x %u texels x %u frames; the wall's sun share down to %.4f, its glow (red) up to %.4f; sky texels against the wall's: "
@@ -4132,8 +4130,9 @@ int main(int argc, char** argv) {
       const bool built_in = wrong_rows({}, 1, false, true) == none;
       const bool nearest = wrong_rows({L"NRD_AO_HIT_DISTANCE"}, 1, true, true) == none;
       const bool many = wrong_rows({}, MANY_RAYS, false, true) == none;
-      const bool blade_seen = wrong_rows({L"CONTROL_BLADE_OVER_CLOTH"}, 1, false, false) == grass_alone
-                              && wrong_rows({L"NRD_AO_HIT_DISTANCE", L"CONTROL_BLADE_OVER_CLOTH"}, 1, true, false) == grass_alone;
+      const std::vector<std::string> blade_rows = wrong_rows({L"CONTROL_BLADE_OVER_CLOTH"}, 1, false, false);
+      const std::vector<std::string> nearest_blade_rows = wrong_rows({L"NRD_AO_HIT_DISTANCE", L"CONTROL_BLADE_OVER_CLOTH"}, 1, true, false);
+      const bool blade_seen = blade_rows == grass_alone && nearest_blade_rows == grass_alone;
       const bool share_seen = wrong_rows({L"CONTROL_BLOCKERS_OF_ALL_RAYS"}, MANY_RAYS, false, false) == edges_alone;
       const bool smoke_seen = wrong_rows({L"CONTROL_SMOKE_IS_A_BLOCKER"}, MANY_RAYS, false, false) == smoke_edge_alone;
       const bool holds = built_in && nearest && many;
@@ -4731,7 +4730,6 @@ int main(int argc, char** argv) {
 
   // 15 and 16. The learned lighting, and a hit's own pixel.
   {
-    staging.clear();
     using Texels = std::vector<std::array<float, 4>>;
     // The camera 10 m over the ground, looking straight down, a pixel 5 mm: clip = (x, z, -, height) (rt_camera.hlsli ClipOf).
     constexpr float PIXEL = 0.005f;
@@ -5295,7 +5293,6 @@ int main(int argc, char** argv) {
 
   // 20 to 23 and 25. The reflections' light and history, a texel's surface, the torches' kept share, the cache's ambient, the kept sky.
   {
-    staging.clear();
     using Texels = std::vector<std::array<float, 4>>;
     // Part 15's camera, straight over the ground.
     constexpr float PIXEL = 0.005f;
@@ -5545,7 +5542,6 @@ int main(int argc, char** argv) {
 
     // 20.
     {
-      staging.clear();
       const std::wstring file = L"..\\..\\..\\..\\test\\tw_rt_open_sky\\texel_surface.cs_6_5.hlsl";
       const std::string from = "  normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(int2(pixel), position);\n"
                                "  const float4 start_place = StartPlace(position);\n"
@@ -5616,7 +5612,6 @@ int main(int argc, char** argv) {
     // 21's torches: bounce texels of 2 x 2 pixels, the picture a pixel to the right since last frame. A texel's own pixel was then the
     // first of the texel beside it, whose middle pixel showed the same ground, or a surface 10 m under it.
     {
-      staging.clear();
       const Change across_edge = {"rt_path.hlsli",
                                   {{"      if (HistoryDepthMatches(KeptPosition(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), position.xyz)) {\n", "      {\n"}}};
       std::array<Pass, 2> passes;
@@ -5686,7 +5681,6 @@ int main(int argc, char** argv) {
 
     // 22.
     {
-      staging.clear();
       constexpr uint32_t ENTRIES = 1u << 20;  // rt_path.hlsli CACHE_ENTRIES
       constexpr std::array<float, 3> BASES = {0.2f, 0.4f, 0.6f};
       Texels normals(places.size(), {0.f, 1.f, 0.f, 0.f});
@@ -5771,7 +5765,6 @@ int main(int argc, char** argv) {
     // middle pixels (odd both ways) showed it too, or, in every second column of texels or in all, a surface 10 m under it; or that surface
     // stood at every other pixel, or at every one.
     {
-      staging.clear();
       const std::string ASKED = "  if ((path_flags & (PATH_SKY_HISTORY | PATH_HISTORY_VALID)) == (PATH_SKY_HISTORY | PATH_HISTORY_VALID)) {\n";
       const std::array<Change, 5> changed = {{{"rt_path.hlsli", {{"tap < 6u && kept.w <= 0.f", "tap < 1u && kept.w <= 0.f"}}},
                                               {"rt_path.hlsli", {{"if (fallback || HistoryDepthMatches(", "if (true || HistoryDepthMatches("}}},
@@ -6070,9 +6063,7 @@ int main(int argc, char** argv) {
       fill(origins_texture.Get(), origins.data(), 16);
       fill(samples_texture.Get(), samples.data(), 16);
       fill(data_texture.Get(), data.data(), 16);
-      const bool done = execute();
-      staging.clear();
-      return done;
+      return execute();
     };
     struct SmokeRun {
       const Smoked* scene;
@@ -6272,5 +6263,5 @@ int main(int argc, char** argv) {
   }
 
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
-  return (failures == 0) ? 0 : 1;
+  return tw_test::AtTheEnd((failures == 0) ? 0 : 1);
 }

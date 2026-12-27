@@ -4,7 +4,7 @@
 # The runs hold a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock ticket, not
 # no lock). -NoLock: the caller already holds the GPU lock. Never on WARP.
 # -Out: the test program's folder (default: testbin\tw_nrd_ao\<worktree>).
-# -NoMutants: the shaders as they are only. -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
+# -NoMutants: the shaders as they are only. -CompileOnly / -NoCompile: the program and its shaders, the mutants' too (inside build_lock: tw_translate_ahead.hpp), then the run.
 # -Only: the mutants of the runs whose name begins so.
 param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '', [string]$Only = '')
 $ErrorActionPreference = 'Stop'
@@ -20,7 +20,6 @@ if (-not $NoCompile) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$PSScriptRoot\tests.cpp" /Fe:nrd_ao.exe /link d3d12.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'NRD AO test compile failed' }
 }
-if ($CompileOnly) { return }
 
 # The patch that must fail (<run>/<patch>), the file, what it says, what the mutant says.
 $mutants = @(
@@ -73,6 +72,51 @@ $mutants = @(
 
 $mutants = @($mutants | Where-Object { $_[0].StartsWith($Only) })
 
+# Each mutant's run of the test; $Each sees $mutant, $patch, $said and $code. In the shaders' tree its files are changed and put back.
+function Invoke-Mutants([scriptblock]$Each) {
+  $source = Join-Path $repairRoot 'src\games\twattila'
+  $tree = Join-Path $testBuild 'mutant'
+  $copy = Join-Path $tree 'src\games\twattila'
+  foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Include '*.hlsl', '*.hlsli', '*.h') {
+    $target = Join-Path $copy $file.FullName.Substring($source.Length + 1)
+    New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+    Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+  }
+  foreach ($mutant in $mutants) {
+    $patch = $mutant[0]
+    for ($at = 1; $at -lt $mutant.Count; $at += 3) {
+      $text = [IO.File]::ReadAllText((Join-Path $source "dlaa_helper\$($mutant[$at])"))
+      if ($text.Split([string[]]@($mutant[$at + 1]), [StringSplitOptions]::None).Count -ne 2) { throw "$patch`: $($mutant[$at]) must say once: $($mutant[$at + 1])" }
+      [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$($mutant[$at])"), $text.Replace($mutant[$at + 1], $mutant[$at + 2]))
+    }
+    $said = @(& (Join-Path $testBuild 'nrd_ao.exe') $tree $Bin $patch.Split('/')[0])
+    $code = $LASTEXITCODE
+    . $Each
+    for ($at = 1; $at -lt $mutant.Count; $at += 3) {
+      Copy-Item -LiteralPath (Join-Path $source "dlaa_helper\$($mutant[$at])") -Destination (Join-Path $copy "dlaa_helper\$($mutant[$at])") -Force
+    }
+  }
+}
+if ($CompileOnly) {
+  $env:RENODX_TW_TRANSLATE_AHEAD = '1'
+  $all = Join-Path $testBuild 'ahead_every_run.txt'
+  Set-Content -LiteralPath $all -Value $null
+  # What a walk said of itself, with the line it stopped at; the whole of it in $all.
+  $tell = {
+    param($lines)
+    Add-Content -LiteralPath $all -Value $lines
+    @($lines | Where-Object { $_ -like 'setup: *' -or $_ -like 'ahead: *' }) -join '; '
+  }
+  try {
+    & $tell @(& (Join-Path $testBuild 'nrd_ao.exe') $repairRoot $Bin)
+    if (-not $NoMutants) { Invoke-Mutants { "$patch`: $(& $tell $said)" } }
+  } finally {
+    $env:RENODX_TW_TRANSLATE_AHEAD = $null
+    $global:LASTEXITCODE = 0
+  }
+  return
+}
+
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {
@@ -88,32 +132,13 @@ try {
   & (Join-Path $testBuild 'nrd_ao.exe') $repairRoot $Bin
   if ($LASTEXITCODE -ne 0) { throw 'NRD AO test failed' }
   if (-not $NoMutants) {
-    # The shaders' tree, each mutant's files changed in it and put back.
-    $source = Join-Path $repairRoot 'src\games\twattila'
-    $tree = Join-Path $testBuild 'mutant'
-    $copy = Join-Path $tree 'src\games\twattila'
-    foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Include '*.hlsl', '*.hlsli', '*.h') {
-      $target = Join-Path $copy $file.FullName.Substring($source.Length + 1)
-      New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
-      Copy-Item -LiteralPath $file.FullName -Destination $target -Force
-    }
     $missed = 0
-    foreach ($mutant in $mutants) {
-      $patch = $mutant[0]
-      for ($at = 1; $at -lt $mutant.Count; $at += 3) {
-        $text = [IO.File]::ReadAllText((Join-Path $source "dlaa_helper\$($mutant[$at])"))
-        if ($text.Split([string[]]@($mutant[$at + 1]), [StringSplitOptions]::None).Count -ne 2) { throw "$patch`: $($mutant[$at]) must say once: $($mutant[$at + 1])" }
-        [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$($mutant[$at])"), $text.Replace($mutant[$at + 1], $mutant[$at + 2]))
-      }
-      $said = @(& (Join-Path $testBuild 'nrd_ao.exe') $tree $Bin $patch.Split('/')[0])
-      $caught = $LASTEXITCODE -eq 1 -and @($said | Where-Object { $_.StartsWith("FAIL ${patch}:") }).Count -eq 1
+    Invoke-Mutants {
+      $caught = $code -eq 1 -and @($said | Where-Object { $_.StartsWith("FAIL ${patch}:") }).Count -eq 1
       if (-not $caught) {
         ++$missed
         "MUTANT NOT CAUGHT by $patch`: $($mutant[2]) -> $($mutant[3])"
         $said
-      }
-      for ($at = 1; $at -lt $mutant.Count; $at += 3) {
-        Copy-Item -LiteralPath (Join-Path $source "dlaa_helper\$($mutant[$at])") -Destination (Join-Path $copy "dlaa_helper\$($mutant[$at])") -Force
       }
     }
     "$($mutants.Count) mutants, $missed not caught by their patch"

@@ -52,6 +52,7 @@
 #include "../tw_device.hpp"
 #include "../tw_resource_pool.hpp"
 #include "../tw_shader_cache.hpp"
+#include "../tw_translate_ahead.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -360,11 +361,9 @@ int main(int argc, char** argv) {
   ComPtr<IDxcIncludeHandler> includes;
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
 
-  // The GPU with inline ray tracing. A null adapter fails here: D3D12CreateDevice(nullptr) would take the default one.
-  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
-  CHECK(adapter != nullptr);
+  // The GPU with inline ray tracing.
   ComPtr<ID3D12Device5> device;
-  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
+  CHECK(SUCCEEDED(tw_test::CreateDevice(&device)));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
   CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))));
   CHECK(options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);
@@ -378,6 +377,7 @@ int main(int argc, char** argv) {
   ComPtr<ID3D12Fence> fence;
   CHECK(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))));
   uint64_t fence_value = 0;
+  std::vector<ComPtr<ID3D12Resource>> staging;  // upload buffers kept until their copies ran
   // The list recorded so far run to its end, then a new one open.
   const auto execute = [&]() {
     list->Close();
@@ -385,6 +385,7 @@ int main(int argc, char** argv) {
     queue->ExecuteCommandLists(1, lists);
     queue->Signal(fence.Get(), ++fence_value);
     fence->SetEventOnCompletion(fence_value, nullptr);
+    staging.clear();
     allocator->Reset();
     list->Reset(allocator.Get(), nullptr);
     return device->GetDeviceRemovedReason() == S_OK;
@@ -429,7 +430,6 @@ int main(int argc, char** argv) {
     device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
     return resource;
   };
-  std::vector<ComPtr<ID3D12Resource>> staging;  // upload buffers kept until their copies ran
   const auto fill = [&](ID3D12Resource* target, const void* data, uint32_t texel_size) {
     const D3D12_RESOURCE_DESC desc = target->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
@@ -1029,5 +1029,5 @@ int main(int argc, char** argv) {
     }
   }
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%u)\n", failures);
-  return (failures == 0) ? 0 : 1;
+  return tw_test::AtTheEnd((failures == 0) ? 0 : 1);
 }

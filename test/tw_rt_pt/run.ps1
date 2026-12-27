@@ -5,7 +5,7 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Agility: the folder of the Agility SDK's D3D12Core.dll,
 # which the _omm form of the leaves with holes needs (without it Windows' own D3D12, and that form is not run). -Out: the
-# programs' folder. -Hard: the most seconds the card may take for a part. -Parts: some of the card's parts (a,b; default $every). -BuildOnly: the programs only (in a build slot); -NoBuild: the tests with the programs as they are (so no build
+# programs' folder. -Hard: the most seconds the card may take for a part. -Parts: some of the card's parts (a,b; default $every). -BuildOnly: the programs and their shaders (in a build slot: tw_translate_ahead.ps1); -NoBuild: the tests with the programs as they are (so no build
 # slot waits for the card). -Other: another tree whose initial pass gives the same light (part level).
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 300, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6, [string]$Other = '')
 $ErrorActionPreference = 'Stop'
@@ -36,7 +36,13 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw "ReSTIR PT module test compile failed ($($program[0]))" }
   }
 }
-if ($BuildOnly) { return }
+$exeOf = { param($part) Join-Path $Out $(switch ($part) { 'odd' { 'rt_pt_odd.exe' } 'shine_large' { 'rt_pt_large.exe' } default { 'rt_pt.exe' } }) }
+$argumentsOf = { param($part) @($repairRoot, $Bin, "$Rtxdi\Include", $part) + @($Other | Where-Object { $_ -and $part -eq 'level' }) }
+if ($BuildOnly) {
+  . (Join-Path $PSScriptRoot '..\tw_translate_ahead.ps1')
+  Invoke-TranslateAhead -Folder $Out -Runs @($Parts | ForEach-Object { @{ Exe = & $exeOf $_; Arguments = & $argumentsOf $_; Note = $_ } })
+  return
+}
 foreach ($program in 'rt_pt', 'rt_pt_control') {
   "=== $program, settings"
   & (Join-Path $Out "$program.exe") $repairRoot $Bin "$Rtxdi\Include" settings | Tee-Object -FilePath (Join-Path $Out "$program.txt")
@@ -44,7 +50,7 @@ foreach ($program in 'rt_pt', 'rt_pt_control') {
 }
 '=== rt_pt on the graphics card'
 . (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
-$runs = @($Parts | ForEach-Object { $part = $_; @{ Exe = Join-Path $Out $(switch ($_) { 'odd' { 'rt_pt_odd.exe' } 'shine_large' { 'rt_pt_large.exe' } default { 'rt_pt.exe' } }); Arguments = @($repairRoot, $Bin, "$Rtxdi\Include", $_) + @($Other | Where-Object { $_ -and $part -eq 'level' }); Note = "tw_rt_pt $_ (GPU), limit $Hard s" } })
+$runs = @($Parts | ForEach-Object { @{ Exe = & $exeOf $_; Arguments = & $argumentsOf $_; Note = "tw_rt_pt $_ (GPU), limit $Hard s" } })
 $index = 0
 Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 2 -RamGb 2 -Minutes ($Hard / 60) -Script $PSCommandPath | ForEach-Object {
   $part = $Parts[$index++]
