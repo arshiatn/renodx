@@ -397,9 +397,9 @@ $mutants = @(
   @{ N = 170; Gate = 33; File = 'rt_core.hpp'; What = 'the shine asked with one of its two bits'; Anchor = '(dlaa_bridge::RT_SHINE_IN_PATHS | (runtime.settings.reflection_material ?'
      Edit = '((tw_unified_mutant == 170 ? dlaa_bridge::RT_REFLECTION_UNIFIED : dlaa_bridge::RT_SHINE_IN_PATHS) | ((runtime.settings.reflection_material || tw_unified_mutant == 192) ?' },
   @{ N = 171; Gate = 33; File = 'rt_core.hpp'; What = 'without the cube''s side'; Anchor = '.environment_size = sky_sent ? runtime.environment_side : (haze ? runtime.fog_sky_size : 0u),'
-     Edit = '.environment_size = ((shine && tw_unified_mutant != 171) || (sky_picture && tw_unified_mutant != 205)) ? runtime.environment_side : ((haze && tw_unified_mutant != 222) ? runtime.fog_sky_size : 0u),' },
+     Edit = '.environment_size = (sky_sent && tw_unified_mutant != (shine ? 171 : 205)) ? runtime.environment_side : ((haze && tw_unified_mutant != 222) ? runtime.fog_sky_size : 0u),' },
   @{ N = 172; Gate = 33; File = 'rt_core.hpp'; What = 'without the count of its copies'; Anchor = '.environment_count = (sky_sent || haze) ? runtime.environment_count : 0u,'
-     Edit = '.environment_count = ((shine && tw_unified_mutant != 172) || sky_picture || (haze && !sky_sent && tw_unified_mutant != 223)) ? runtime.environment_count : 0u,' },
+     Edit = '.environment_count = ((sky_sent && tw_unified_mutant != 172) || (haze && !sky_sent && tw_unified_mutant != 223)) ? runtime.environment_count : 0u,' },
   @{ N = 173; Gate = 33; File = 'rt_core.hpp'; What = 'asked behind reflections that were not whole'; Anchor = '&& runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture'
      Edit = '&& (runtime.reflect_whole || tw_unified_mutant == 173) && (runtime.reflected_frame + 1 >= runtime.frame || tw_unified_mutant == 174) && (bridge.specular_f0.texture || tw_unified_mutant == 175)' },
   # 174 and 175: their edit is mutant 173's line.
@@ -427,11 +427,11 @@ $mutants = @(
      Edit = '.reflection_samples = (reflections_unified && tw_unified_mutant != 183) ? 1u :' },
   @{ N = 184; Gate = 33; File = 'rt_core.hpp'; What = 'the haze with a cube of another side'
      Anchor = 'const bool haze = runtime.settings.reflection_fog && runtime.fog_sky_size != 0 && (!sky_sent || runtime.fog_sky_size == runtime.environment_side)'
-     Edit = 'const bool haze = (shine || tw_unified_mutant != 191) && (runtime.settings.reflection_fog || tw_unified_mutant == 193) && (runtime.fog_sky_size != 0 || tw_unified_mutant == 224) && (!sky_sent || runtime.fog_sky_size == runtime.environment_side || tw_unified_mutant == 184)' },
+     Edit = 'const bool haze = (shine || tw_unified_mutant != 191) && (runtime.settings.reflection_fog || tw_unified_mutant == 193) && (runtime.fog_sky_size != 0 || tw_unified_mutant == 224) && (!sky_sent || runtime.fog_sky_size == (tw_unified_mutant == 237 ? side_before : runtime.environment_side) || tw_unified_mutant == 184 || (tw_unified_mutant == 232 && sky_picture)) && (!sky_picture || tw_unified_mutant != 233)' },
   @{ N = 185; Gate = 33; File = 'rt_core.hpp'; What = 'the fog''s cube of the frame before last'; Anchor = "if (haze) {`n    ++runtime.environment_count;"
      Edit = "if (haze && tw_unified_mutant != 185) {`n    ++runtime.environment_count;" },
   @{ N = 186; Gate = 33; File = 'rt_core.hpp'; What = 'the haze of a fog drawn long ago'; Anchor = "&& runtime.fog_sky_frame + 1 >= runtime.frame;`n  if (haze"
-     Edit = "&& (runtime.fog_sky_frame + 1 >= runtime.frame || tw_unified_mutant == 186);`n  if (haze" },
+     Edit = "&& (runtime.fog_sky_frame + 1 >= runtime.frame || tw_unified_mutant == 186 || (tw_unified_mutant == 231 && sky_picture));`n  if (haze" },
   @{ N = 187; Gate = 33; File = 'rt_scene.hpp'; What = 'on with NRD, which gets no shine'; Anchor = 'const bool reflections_unified = unified && ray_reconstruction && sliders.reflections != 0.f && sliders.unified_reflections == 0.f'
      Edit = 'const bool reflections_unified = unified && (ray_reconstruction || tw_unified_mutant == 187) && sliders.reflections != 0.f && (sliders.unified_reflections == 0.f || tw_unified_mutant == 188)' },
   # 188's edit is mutant 187's line.
@@ -472,7 +472,7 @@ $mutants = @(
   @{ N = 225; Gate = 33; File = 'rt_core.hpp'; What = 'its bit with the reflections alone'; Anchor = '| (haze ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u)'
      Edit = '| ((haze && (runtime.settings.reflections || tw_unified_mutant != 225)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u)' },
   @{ N = 226; Gate = 33; File = 'rt_scene.hpp'; What = 'no room for the fog''s cube without the reflections'; Anchor = '(aa->whole_reflections || (settings.light_bounce && settings.reflection_fog));'
-     Edit = '(aa->whole_reflections || (settings.light_bounce && (settings.reflection_fog || tw_unified_mutant == 227) && tw_unified_mutant != 226));' },
+     Edit = '(aa->whole_reflections || (settings.light_bounce && (settings.reflection_fog || tw_unified_mutant == 227) && tw_unified_mutant != 226 && tw_unified_mutant != 230));' },
   @{ N = 227; Gate = 33; File = 'rt_scene.hpp'; What = 'room for it with the row off'; Anchor = '(settings.reflection_fog || tw_unified_mutant == 227)'
      Edit = '(settings.reflection_fog || tw_unified_mutant == 227)' },
   @{ N = 228; Gate = 34; File = 'graphics_page.hpp'; What = 'the haze''s row gone with the reflections'; Anchor = 'return rays() || (b.unified && gi_traced());'
@@ -500,11 +500,23 @@ $mutants = @(
      Edit = "`"NVIDIA's`"},`n        .is_enabled = upscaling,`n        .is_visible = [range_shown] { return range_shown() || tw_unified_mutant == 203; }," }
   @{ N = 204; Gate = 37; File = 'rt_scene.hpp'; What = 'no textures for the picture without the reflections'; Anchor = 'aa->sky_picture = settings.sky_picture;'
      Edit = 'aa->sky_picture = settings.sky_picture && tw_unified_mutant != 204;' }
-  @{ N = 205; Gate = 37; File = 'rt_core.hpp'; What = 'the cube''s side not sent'; Anchor = '(sky_picture && tw_unified_mutant != 205)'  # its edit is mutant 171's line
-     Edit = '(sky_picture && tw_unified_mutant != 205)' }
+  @{ N = 205; Gate = 37; File = 'rt_core.hpp'; What = 'the cube''s side not sent'; Anchor = '(sky_sent && tw_unified_mutant != (shine ? 171 : 205))'  # its edit is mutant 171's line
+     Edit = '(sky_sent && tw_unified_mutant != (shine ? 171 : 205))' }
   # 214's edit is mutant 200's line.
   @{ N = 214; Gate = 37; File = 'rt_core.hpp'; What = 'a cube of 8 bits a colour taken for light'; Anchor = '(runtime.environment_hdr || tw_unified_mutant == 214)'
      Edit = '(runtime.environment_hdr || tw_unified_mutant == 214)' }
+  # Gate 38: Attila 64's program alone (the fog in that sky). 230's edit is mutant 226's line, 231's 186's, 232's and 233's 184's.
+  @{ N = 230; Gate = 38; File = 'rt_scene.hpp'; What = 'room for the fog''s cube with the reflections alone'; Anchor = '&& tw_unified_mutant != 230)'
+     Edit = '&& tw_unified_mutant != 230)' }
+  @{ N = 231; Gate = 38; File = 'rt_core.hpp'; What = 'the fog of a fog drawn long ago'; Anchor = '(tw_unified_mutant == 231 && sky_picture)'
+     Edit = '(tw_unified_mutant == 231 && sky_picture)' }
+  @{ N = 232; Gate = 38; File = 'rt_core.hpp'; What = 'the fog''s cube at another side than the sky''s'; Anchor = '(tw_unified_mutant == 232 && sky_picture)'
+     Edit = '(tw_unified_mutant == 232 && sky_picture)' }
+  @{ N = 233; Gate = 38; File = 'rt_core.hpp'; What = 'no fog beside that sky'; Anchor = '(!sky_picture || tw_unified_mutant != 233)'
+     Edit = '(!sky_picture || tw_unified_mutant != 233)' }
+  # 237 (WIRING): the haze asked before the sun draw's copy. Its question stands in mutant 184's line.
+  @{ N = 237; Gate = 38; File = 'rt_core.hpp'; What = 'the fog''s cube held against the side of last frame''s sky'; Anchor = 'const bool sky_picture = runtime.settings.sky_picture'
+     Edit = 'const uint32_t side_before = runtime.environment_side; const bool sky_picture = runtime.settings.sky_picture' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

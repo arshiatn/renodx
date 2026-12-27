@@ -2608,9 +2608,9 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
         native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
         runtime.fog_numbers_frame = runtime.frame;
         anti_aliasing::NoteFogNumbers();
-        // The cube the fog reads (t1), into slices 6 to 11: at the side of this frame's sky cube (CopySkyCube), which shares the texture.
-        // Without one (nobody asked for it, or the game's Screen Space Reflections off) at that of the battles' sky cube, for the haze on the
-        // Light Bounce's paths.
+        // The cube the fog reads (t1), into slices 6 to 11: at the side of this frame's sky cube, which shares the texture (CopySkyCube).
+        // Without one (neither reflections nor NVIDIA's Sky Light, or the game's Screen Space Reflections off) at that of the battles' sky cube,
+        // for the haze on the Light Bounce's paths.
         constexpr uint32_t BATTLE_SKY_SIDE = 256;
         ComPtr<ID3D11ShaderResourceView> sky;
         native->PSGetShaderResources(1, 1, sky.GetAddressOf());
@@ -2797,7 +2797,7 @@ constexpr auto OnSkyDomeDraw = []<typename Context>(Context& command) -> renodx:
     };
     made = made && SUCCEEDED(cover.device->CreateBlendState(&blend, cover.blend.GetAddressOf()));
     if (!made) {
-      renodx::utils::log::w(std::format("[Total War] Fog in Reflections: no room for the clouds' cover of the sky's cube of {}.", face.side));
+      renodx::utils::log::w(std::format("[Total War] Fog on Reflected and Bounced Light: no room for the clouds' cover of the sky's cube of {}.", face.side));
       cover.faces = {};
     }
   }

@@ -5,9 +5,9 @@
 
 // Bakes the paths' environment map (rt_env.hlsli, R-2383): for Game's Look from the game's ambient cube, the sun texture's
 // texels 3-8 (rt_sun.cs_5_0.hlsl: +x, -x, +y, -y, +z, -z), for NVIDIA's from the game's own HDR sky cube, as its reflection
-// pass reads it (R-3362). The method is RTXPT 1.9.0's, written new here (the licence of RTXPT's own
+// pass reads it, through the game's fog (R-3362). The method is RTXPT 1.9.0's, written new here (the licence of RTXPT's own
 // files does not allow a copy; bc6u_compress.hlsl is MIT). The passes, in order, a UAV barrier after each dispatch:
-//   PictureHashMain    the sky cube's side / 8, up, squared, x 6    NVIDIA's sky alone: the picture's sum
+//   PictureHashMain    the sky cube's side / 8, up, squared, x 6    NVIDIA's sky alone: the picture's sum; x 12 with the fog (its cube too)
 //   FitMain            1 group                                      the map as a formula, and whether anything changed
 //   BaseMain           MIP 1's side / 8, squared, x 6               MIP 0 at each texel's centre, and MIP 1; NVIDIA's: PictureMain
 //   MipMain            each further MIP: its side / 8, up, squared, x 6
@@ -30,10 +30,13 @@
 // writes outside the texture, which D3D12 drops.
 // Build (build.ps1): dxc -T cs_6_5 -E <pass> -Fh rt_env_<pass>.h -Vn RT_ENV_<PASS>; the blocks: -E CSMain -D QUALITY=0.
 Texture2D<float4> sun : register(t2);  // rt_scene.hlsli's
-TextureCube<float4> environment : register(t19);          // rt_scene.hlsli's: the game's sky cube, linear light in world axes
-Texture2DArray<float4> environment_faces : register(t20);  // the same, texel by texel
+TextureCube<float4> environment : register(t19);          // rt_path.hlsli's: the game's sky cube, linear light in world axes; a: the bare sky's share
+Texture2DArray<float4> environment_faces : register(t20);  // the same, texel by texel, and behind it `fog_sky`'s faces where it is there
+TextureCubeArray<float3> fog_sky : register(t34);          // rt_path.hlsli's: the cube the game's fog reads, the bare sky; null: none sent
 SamplerState alpha_sampler : register(s0);
 #include "./rt_env.hlsli"
+#include "../rt_battle_fog.hlsli"
+#include "../rt_leg_fog.hlsli"  // LEG_FOG_TEXEL
 
 RWStructuredBuffer<EnvFit> fit_out : register(u0);  // env_fit, for FitMain, PictureHashMain and PictureFitMain
 RWTexture2DArray<float4> cube_finer : register(u1);
@@ -44,11 +47,24 @@ RWTexture2D<float> importance_coarser : register(u4);
 cbuffer Bake : register(b0) {
   uint bake_form;   // the asked ENV_FORM_*
   uint bake_fresh;  // 1: the maps were just made and hold nothing
+  uint bake_fog;    // 1: NVIDIA's sky through the game's fog; only with `fog_sky` there
 };
 
-// The sky cube's sum for FitMain: pcg4d (Jarzynski and Olano 2020, "Hash Functions for GPU Rendering", as rt_scene.hlsli's) of
-// each texel's colour and place, two 32-bit words added over the whole cube. The place: else two texels that changed places would
-// give the same sum. The fourth channel is left out: no light, and nothing here reads it.
+// pcg4d (Jarzynski and Olano 2020, "Hash Functions for GPU Rendering", as rt_scene.hlsli's), its first two words.
+uint2 PictureMix(uint4 value) {
+  value = value * 1664525u + 1013904223u;
+  value.x += value.y * value.w;
+  value.y += value.z * value.x;
+  value.z += value.x * value.y;
+  value.w += value.y * value.z;
+  value ^= value >> 16u;
+  value.x += value.y * value.w;
+  value.y += value.z * value.x;
+  return value.xy;
+}
+
+// The sky cube's sum for FitMain: PictureMix of each texel's colour and place, two 32-bit words added over the whole cube. The place: else
+// two texels that changed places would give the same sum. The fourth channel, how much of the bare sky is seen, is read with the fog alone.
 [numthreads(8, 8, 1)]
 void PictureHashMain(uint3 id : SV_DispatchThreadID) {
   uint side;
@@ -57,16 +73,10 @@ void PictureHashMain(uint3 id : SV_DispatchThreadID) {
   environment_faces.GetDimensions(side, height, faces);
   uint2 sum = 0u;
   if (all(id.xy < side)) {
-    uint4 value = uint4(asuint(environment_faces[id].rgb), id.x + side * (id.y + side * id.z));
-    value = value * 1664525u + 1013904223u;
-    value.x += value.y * value.w;
-    value.y += value.z * value.x;
-    value.z += value.x * value.y;
-    value.w += value.y * value.z;
-    value ^= value >> 16u;
-    value.x += value.y * value.w;
-    value.y += value.z * value.x;
-    sum = value.xy;
+    const float4 light = environment_faces[id];
+    uint4 value = uint4(asuint(light.rgb), id.x + side * (id.y + side * id.z));
+    if (bake_fog != 0u) value.w += asuint(light.a) * 2654435769u;
+    sum = PictureMix(value);
   }
   sum = WaveActiveSum(sum);
   if (WaveIsFirstLane()) {
@@ -138,7 +148,15 @@ void FitMain() {
   if (form == ENV_FORM_NVIDIA) {
     // The picture's sum against the baked one's; the numbers come from the baked map (PictureFitMain). The host asks this form with a
     // picture alone.
-    const uint2 seen = fit_out[0].picture.xy;
+    uint2 seen = fit_out[0].picture.xy;
+    if (bake_fog != 0u) {
+      // What FirstMips reads of the fog beside its cube: the mark of Warhammer III's form and the game's numbers, bits, in their order.
+      seen = PictureMix(uint4(seen, asuint(sun[uint2(LEG_FOG_TEXEL, 0u)].w), 1u));
+      [unroll]
+      for (uint texel = 0u; texel < 3u; ++texel) {
+        seen = PictureMix(asuint(sun[uint2(BATTLE_FOG_TEXEL + texel, 0u)]) ^ uint4(seen, 0u, 0u));
+      }
+    }
     if (any(seen != fit_out[0].picture.zw)) changed = true;
     fit_out[0].picture = uint4(0u, 0u, seen);
     fit_out[0].changed = uint2(changed ? 1u : 0u, 0u);
@@ -268,12 +286,17 @@ float4 TexelAngles(uint2 texel, uint side) {
 // EnvMapBaker.hlsl:72-81], in world axes. [OURS OP-461: a direction under the horizon takes the horizon's colour there, as the
 // game's own reflection pass reads the cube (rt_path.hlsli SkyThroughFog): its straight-down face is one flat colour, its
 // brightest, which the game never shows. RTXPT's files hold a whole sphere.]
+// With the game's fog over the bare sky, its own light in it, as RTXPT's map holds its air's scattering and what it lets through [NV:
+// EnvMapBaker.hlsl:150-158], from one fixed eye as hers [NV: SampleProceduralSky.hlsli:244, :282]: the way alone, from height 0 out to the far
+// plane. A start 200 m higher changes the light on open ground by at most 0.05 % in 90 % of the game's 481 weathers, 1.3 % in the worst.
 void FirstMips(uint3 id, bool from_picture) {
   uint side;
   uint height;
   uint faces;
   cube_finer.GetDimensions(side, height, faces);
   const float4 angles = TexelAngles(id.xy * 2u, side);
+  // Warhammer III's mark first, as rt_path.hlsli FogBetween asks it.
+  const bool fogged = bake_fog != 0u && sun[uint2(LEG_FOG_TEXEL, 0u)].w == 0.f && sun[uint2(BATTLE_FOG_TEXEL + 2u, 0u)].w == BATTLE_FOG_MARK;
   float3 sum = 0.f;
   [unroll]
   for (uint child = 0u; child < 4u; ++child) {
@@ -291,7 +314,14 @@ void FirstMips(uint3 id, bool from_picture) {
     direction = normalize(direction);
     float3 light = env_fit[0].base.rgb;
     if (from_picture) {
-      light = environment.SampleLevel(alpha_sampler, float3(direction.x, max(direction.y, 0.f), direction.z), 0.f).rgb;
+      const float3 upward = float3(direction.x, max(direction.y, 0.f), direction.z);
+      const float4 sky = environment.SampleLevel(alpha_sampler, upward, 0.f);
+      light = sky.rgb;
+      if (fogged && sky.a > 0.f) {
+        const float4 way = BattleFogOnWay(sun[uint2(BATTLE_FOG_TEXEL, 0u)], sun[uint2(BATTLE_FOG_TEXEL + 1u, 0u)], sun[uint2(BATTLE_FOG_TEXEL + 2u, 0u)], 0.f, 0.f,
+                                          direction * SKY_FOG_DISTANCE, fog_sky, alpha_sampler);
+        light = BATTLE_SKY_OF(sky, way.rgb, way.www, fog_sky.SampleLevel(alpha_sampler, float4(upward, 0.f), 0.f));
+      }
     } else {
       [unroll]
       for (uint axis = 0u; axis < 3u; ++axis) {

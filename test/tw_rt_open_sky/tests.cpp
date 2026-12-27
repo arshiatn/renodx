@@ -1838,23 +1838,26 @@ int main(int argc, char** argv) {
         struct Fault {
           const char* name;
           Sky sky;
+          std::string file;
           std::string from;
           std::string to;
         };
         const std::string call = "float3 environment_light = SkyThroughFog(origin, direction, true);";
-        const std::string sum = "max(sky.rgb + sky.a * (fog.light - ";
+        const std::string path = "rt_path.hlsli";
+        const std::string fog = "rt_battle_fog.hlsli";
+        const std::string sum = "max(sky.rgb + sky.a * (light - ";
         const std::array<Fault, 7> faults = {{
-            {"the bare cube", FURNACE, call, "float3 environment_light = environment.SampleLevel(alpha_sampler, direction, 0.f).rgb;"},
-            {"the haze's own light left out", CLEAR, sum, "max(sky.rgb + sky.a * (0.f - "},
-            {"the way a tenth as long", CLEAR, "SKY_FOG_DISTANCE = 13000.f;", "SKY_FOG_DISTANCE = 1300.f;"},
-            {"the clouds' cover left out", CLOUD, sum, "max(sky.rgb + (fog.light - "},
-            {"the cover turned round", CLOUD, sum, "max(sky.rgb + (1.f - sky.a) * (fog.light - "},
-            {"an unknown cover taken for none", UNKNOWN, "const float4 sky = environment.SampleLevel(alpha_sampler, upward, 0.f);", "const float4 sky = float4(environment.SampleLevel(alpha_sampler, upward, 0.f).rgb, 1.f);"},
-            {"Warhammer III's mark not asked", OTHER, " || sun[uint2(LEG_FOG_TEXEL, 0)].w != 0.f) return sky.rgb;", ") return sky.rgb;"},
+            {"the bare cube", FURNACE, path, call, "float3 environment_light = environment.SampleLevel(alpha_sampler, direction, 0.f).rgb;"},
+            {"the haze's own light left out", CLEAR, fog, sum, "max(sky.rgb + sky.a * (0.f - "},
+            {"the way a tenth as long", CLEAR, fog, "SKY_FOG_DISTANCE = 13000.f;", "SKY_FOG_DISTANCE = 1300.f;"},
+            {"the clouds' cover left out", CLOUD, fog, sum, "max(sky.rgb + (light - "},
+            {"the cover turned round", CLOUD, fog, sum, "max(sky.rgb + (1.f - sky.a) * (light - "},
+            {"an unknown cover taken for none", UNKNOWN, path, "const float4 sky = environment.SampleLevel(alpha_sampler, upward, 0.f);", "const float4 sky = float4(environment.SampleLevel(alpha_sampler, upward, 0.f).rgb, 1.f);"},
+            {"Warhammer III's mark not asked", OTHER, path, " || sun[uint2(LEG_FOG_TEXEL, 0)].w != 0.f) return sky.rgb;", ") return sky.rgb;"},
         }};
         for (const Fault& fault : faults) {
           Pass faulty;
-          CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM"}, &faulty, std::vector<tw_test::TextChange>{{"rt_path.hlsli", fault.from, fault.to}}));
+          CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM"}, &faulty, std::vector<tw_test::TextChange>{{fault.file, fault.from, fault.to}}));
           CHECK(judge(&faulty, fault.sky, fault.name));
         }
       }

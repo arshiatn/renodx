@@ -2031,7 +2031,6 @@ struct Runtime {
   uint32_t environment_side = 0;          // the last copy's side, and whether it is an HDR picture
   bool environment_hdr = false;
   std::array<uint32_t, 2> sky_cube_refused = {UINT32_MAX, 0};  // the last cube not taken for Sky Light, its side and format, as logged
-  uint32_t environment_size = 0;          // its side in the last reflections request (0: none with it)
   uint64_t fog_sky_frame = UINT64_MAX;    // the frame the fog's cube was copied in (OnFogDraw), `fog_sky_size` a side
   uint32_t fog_sky_size = 0;
   bool fog_sky_logged = false;
@@ -7736,12 +7735,12 @@ inline uint32_t CopySkyCube(ID3D11DeviceContext* native, ID3D11ShaderResourceVie
       runtime.sky_cover_missing = now;
     }
     if (now - runtime.sky_cover_missing >= std::chrono::seconds(60) && !std::exchange(runtime.sky_cover_logged, true)) {
-      renodx::utils::log::w("[Total War] Fog in Reflections: the mirrored sky stays without fog, its clouds' cover is not known.");
+      renodx::utils::log::w("[Total War] Fog on Reflected and Bounced Light: the mirrored sky stays without fog, its clouds' cover is not known.");
     }
   } else {
     runtime.sky_cover_missing = {};
     if (seen_kind == 2 && !std::exchange(runtime.sky_cover_logged, true)) {
-      renodx::utils::log::i(std::format("[Total War] Fog in Reflections: the sky's cube of {} with its clouds' cover: six faces, {} cloud draws.", side, cover.clouds));
+      renodx::utils::log::i(std::format("[Total War] Fog on Reflected and Bounced Light: the sky's cube of {} with its clouds' cover: six faces, {} cloud draws.", side, cover.clouds));
     }
   }
   bridge.rt_environment.frame = runtime.frame;
@@ -7883,20 +7882,21 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // The Light Bounce alone asks ReSTIR PT; refused, its bit goes on beside today's words, so that the helper keeps its answer.
   const bool bounce_pt_ask = runtime.bounce_pt_ask_frame == runtime.frame;
   const bool bounce_pt = bounce_pt_ask && runtime.settings.bounce_pt_full;
-  // The shine in the paths, only behind a frame whose reflections were whole: its pass then shows this light and the cube is its copy (this
-  // frame's comes later). Without that pass the shine would be missing from the picture.
-  const bool shine = runtime.settings.reflections_unified && runtime.unified_ask_frame == runtime.frame && bridge.reconstructing
-                     && runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture
-                     && host.lobe_roughness_guide && host.guides_written();
   // NVIDIA's Sky Light: the sky cube this very sun draw reads, before the paths that need it [NV: RTXPT 1.9.0 Sample.cpp:2120]. Not on the
   // campaign map: its cube is a picture of another place (1024 a side, RGBA16F, its sun elsewhere than the map's).
   const bool sky_picture = runtime.settings.sky_picture && runtime.path_ambient_on && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0
                            && CopySkyCube(native, draw.sky) != 0 && runtime.environment_hdr;
   sky_picture_missing.store(runtime.settings.sky_picture && runtime.path_ambient_on && !sky_picture, std::memory_order_relaxed);
-  const bool sky_sent = shine || sky_picture;
+  // The shine in the paths, only behind a frame whose reflections were whole: its pass then shows this light and the cube is its copy (without
+  // NVIDIA's Sky Light above this frame's comes later). Without that pass the shine would be missing from the picture.
+  const bool shine = runtime.settings.reflections_unified && runtime.unified_ask_frame == runtime.frame && bridge.reconstructing
+                     && runtime.reflect_whole && runtime.reflected_frame + 1 >= runtime.frame && bridge.specular_f0.texture
+                     && host.lobe_roughness_guide && host.guides_written();
   // The haze on every path (dlaa_helper/rt_path.hlsli FogBetween), whoever denoises it, with the reflections off too: numbers and cube of the
   // last frame's fog draw, for the game draws its fog after this. That draw came after the reflections' request, so the count rises and the
-  // helper copies the fog's cube; beside the shine or that sky, whose cube comes in the same texture, only at that one's side.
+  // helper copies the fog's cube; beside the shine or NVIDIA's Sky Light, whose cube comes in the same texture, only at that one's side: asked
+  // behind this frame's copy above.
+  const bool sky_sent = shine || sky_picture;
   const bool haze = runtime.settings.reflection_fog && runtime.fog_sky_size != 0 && (!sky_sent || runtime.fog_sky_size == runtime.environment_side)
                     && runtime.fog_sky_frame + 1 >= runtime.frame;
   if (haze) {
@@ -8491,7 +8491,6 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
     }
     // Only behind guides with their lobe and marks: the frame after the first cube on.
     const bool whole = environment_side != 0 && runtime.settings.reflection_squared_lobe && internal::host.guides_written();
-    runtime.environment_size = (whole ? environment_side : 0u);
     const bool shares_cache = runtime.settings.reflections && runtime.settings.sharc && runtime.settings.path_tracing;
     const dlaa_bridge::ReflectRequest request = {
         .frame = static_cast<uint32_t>(runtime.frame),

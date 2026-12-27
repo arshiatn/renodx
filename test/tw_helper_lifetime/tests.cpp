@@ -682,7 +682,8 @@ std::string ReadHelperLog() {
 // builds of 12-20 faulted at rt_di_flags), those before MASKS_VERSION get no reflections, the later ones the cube's; then
 // this addon's block with the game's environment: the cube's size, count and refusal (Start::cube); then without it:
 // RT_REFLECTION_WHOLE refused on its R8_UNORM specular occlusion, said once (Start::r8_whole, R-2322 Y19). `sky_map` instead: the
-// sky's map in the paths alone (Start::sky_map, R-2383). `fill_order` instead: reflections asked before the Light Bounce, the bounce
+// sky's map in the paths alone, on D3D12's debug layer, which must stay silent: the bake's barriers (Start::sky_map, R-2383).
+// `fill_order` instead: reflections asked before the Light Bounce, the bounce
 // fills the light cache (Start::reflections_first, R-3547).
 // `narrow` (R-2783) instead: one start on D3D12's debug layer with the set's colour, and the picture before what is see-through, in
 // R11G11B10F (Start::narrow): not one message of the layer about what the helper does with them (layer_lines: its one notice apart).
@@ -746,7 +747,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // R-2383 3A, R-3362: after a trace, Light Bounces with Path-Traced Ambient and the sky's forms (RT_RESTIR_SKY_FORM_SHIFT) over a
     // floor that sees the sky alone, the sun texture's cube another colour in some, the game's sky cube sent with some (a set without
     // the reflections): the floor has each frame's own sky, NVIDIA's form without a cube is Game's Look, the map is made once, each new
-    // form said, the light cache started anew with it, no pass refused.
+    // form said, the light cache started anew with it, no pass refused. Then a set with the reflections and the fog's cube, and one without
+    // again: the asked fog lies in the sky of that very frame (L-5), a reflections request between two Light Bounces leaves it there (L-6),
+    // and without its cube it is left out (L-7).
     bool sky_map = false;
     // R-3547: Ryse's, Divinity 2's and Tales' order: 16 frames of a trace, reflections without a light and a path-traced Light Bounce
     // over one surface (base colour 0.5, light 0.25, no sun: its shade 0.5). From the 8th on with Path-Traced Ambient, whose first
@@ -777,7 +780,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                             (start.warm_delay_ms != 0) ? std::to_wstring(start.warm_delay_ms).c_str() : nullptr);
     SetEnvironmentVariableW(L"RENODX_TW_TEST_BRIDGE_VERSION",
                             (start.bridge_version != 0) ? std::to_wstring(start.bridge_version).c_str() : nullptr);
-    SetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", start.narrow ? L"1" : nullptr);
+    SetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", (start.narrow || start.sky_map) ? L"1" : nullptr);
     bridge_api::first_answer_ms = start.first_answer_ms;
     // A harness's wait shorter than the late warm-ahead: the first request unanswered, the helper off.
     const bool off = start.first_answer_ms != 0 && start.warm_delay_ms > start.first_answer_ms;
@@ -1053,8 +1056,11 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
           }
         }
         const D3D11_BOX corner = {.right = FLOOR, .bottom = FLOOR, .back = 1};
-        bridge_api::BeforeSharedWrites(game.context.Get());
-        game.context->UpdateSubresource(bridge.rt_positions.texture.Get(), 0, &corner, floor.data(), FLOOR * 16, 0);
+        const auto write_floor = [&] {
+          bridge_api::BeforeSharedWrites(game.context.Get());
+          game.context->UpdateSubresource(bridge.rt_positions.texture.Get(), 0, &corner, floor.data(), FLOOR * 16, 0);
+        };
+        write_floor();
         D3D11_TEXTURE2D_DESC kept = {};
         bridge.rt_bounce.texture->GetDesc(&kept);
         Check(kept.Format == DXGI_FORMAT_R16G16B16A16_FLOAT, "the Light Bounce's texture has the format this test reads");
@@ -1077,12 +1083,12 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
           float blue;       // of the game's own light from above
           uint32_t count;   // the sky cube's, 0: none sent
           float sky_blue;   // of that cube
+          float fog;        // the light of a fog that hides half the sky at the far plane; 0: not asked
+          bool lies;        // whether the set has the cube it needs
         };
         uint32_t frame = 1;
         uint32_t written = 0;
-        for (const Asked& asked : {Asked{1, 2.f, 0, 0.f}, {1, 2.f, 0, 0.f}, {1, 3.f, 0, 0.f}, {0, 3.f, 0, 0.f}, {1, 3.f, 0, 0.f},
-                                   // NVIDIA's: no cube yet, one, another colour in that very frame, Game's Look between, none again.
-                                   {2, 3.f, 0, 0.f}, {2, 3.f, 1, 2.f}, {2, 3.f, 2, 3.f}, {1, 3.f, 0, 0.f}, {2, 3.f, 2, 3.f}, {2, 3.f, 0, 0.f}}) {
+        const auto bounce = [&](const Asked& asked) {
           const bool picture = asked.form == 2 && asked.count != 0;
           const UINT side = ((asked.count == 1) ? 256 : SIDE);
           if (asked.count != 0 && asked.count != written) {
@@ -1097,23 +1103,32 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
             }
             const D3D11_BOX used = {.right = side, .bottom = side, .back = 1};
             bridge_api::BeforeSharedWrites(game.context.Get());
-            for (UINT slice = 0; slice < 6; ++slice) {
+            D3D11_TEXTURE2D_DESC cubes = {};
+            bridge.rt_environment.texture->GetDesc(&cubes);
+            for (UINT slice = 0; slice < cubes.ArraySize; ++slice) {
               game.context->UpdateSubresource(bridge.rt_environment.texture.Get(), slice, &used, face.data(), SIDE * 8, 0);
             }
             written = asked.count;
           }
-          const std::array<float, 4> above = {1.f, 1.5f, (picture ? asked.sky_blue : asked.blue), 1.f};
-          std::array<std::array<float, 4>, 6> colours;
+          std::array<float, 4> above = {1.f, 1.5f, (picture ? asked.sky_blue : asked.blue), 1.f};
+          if (asked.lies) {
+            for (float& light : above) light = 0.5f * (light + asked.fog);  // the whole sky is the bare one here
+          }
+          std::array<std::array<float, 4>, 10> colours;
           colours.fill({0.5f, 0.75f, 1.f, 1.f});
           colours[1][3] = SCALE;
           colours[2] = {1.f, 1.5f, asked.blue, 1.f};
-          const D3D11_BOX box = {.left = 3, .right = 9, .bottom = 1, .back = 1};
+          colours[6] = {};  // rt_battle_fog.hlsli's numbers, a fog not asked too
+          colours[7] = {asked.fog, asked.fog, asked.fog, 30.f};
+          colours[8] = {0.f, 0.005f, 0.f, 0.5f};
+          colours[9] = {1.f, 0.f, 1.f, 2.f};
+          const D3D11_BOX box = {.left = 3, .right = 13, .bottom = 1, .back = 1};
           bridge_api::BeforeSharedWrites(game.context.Get());
           game.context->UpdateSubresource(bridge.rt_sun.texture.Get(), 0, &box, colours.data(), sizeof(colours), 0);
           Check(bridge_api::TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width / 2,
                                                              .bounce_height = height / 2, .scale = 2,
                                                              .path_flags = bridge_api::RT_PATH_TRACING | bridge_api::RT_PATH_AMBIENT | bridge_api::RT_PATH_KEPT_CUBE
-                                                                           | bridge_api::RT_PATH_SHARC,
+                                                                           | bridge_api::RT_PATH_SHARC | ((asked.fog != 0.f) ? bridge_api::RT_REFLECTIONS_FOG : 0u),
                                                              .path_samples = 8,
                                                              .restir_flags = asked.form << bridge_api::RT_RESTIR_SKY_FORM_SHIFT,
                                                              .environment_size = ((asked.count != 0) ? ((half_asked && side == SIDE) ? side / 2 : side) : 0u), .environment_count = asked.count}),
@@ -1132,12 +1147,44 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
             }
           }
           game.context->Unmap(staging.Get(), 0);
-          std::printf("  %s: frame %u, form %u, cube %u: %.4f %.4f %.4f of its sky\n", start.name, frame, asked.form, asked.count, share[0], share[1], share[2]);
+          std::printf("  %s: frame %u, form %u, cube %u, fog %.0f: %.4f %.4f %.4f of its sky\n", start.name, frame, asked.form, asked.count, asked.fog, share[0], share[1], share[2]);
           std::fflush(stdout);
           // 2 %: BC6U's ten-bit ends lie up to 3 % apart, so a sky of one colour is stored up to 1.5 % off; 131,072 paths' noise is .1 %.
           Check(std::ranges::all_of(share, [](double part) { return std::abs(part - 1.) <= 0.02; }), "the open floor has this frame's sky (2 %)");
           ++frame;
+        };
+        for (const Asked& asked : {Asked{1, 2.f, 0, 0.f}, {1, 2.f, 0, 0.f}, {1, 3.f, 0, 0.f}, {0, 3.f, 0, 0.f}, {1, 3.f, 0, 0.f},
+                                   // NVIDIA's: no cube yet, one, another colour in that very frame, Game's Look between, none again.
+                                   {2, 3.f, 0, 0.f}, {2, 3.f, 1, 2.f}, {2, 3.f, 2, 3.f}, {1, 3.f, 0, 0.f}, {2, 3.f, 2, 3.f}, {2, 3.f, 0, 0.f}}) {
+          bounce(asked);
         }
+        const auto next_set = [&](bool with_fog) {
+          const size_t before = read_log().size();
+          Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, start.guides, true, DXGI_FORMAT_UNKNOWN, with_fog, start.upscaler, bridge_api::FG_BACKEND_DLSS, 0, false,
+                                    {.environment = true, .fog_sky = with_fog}),
+                "another set published");
+          Check(Reached([&] {
+            bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = frame, .width = width, .height = height});
+            get_past();
+            return read_log().find("Ray tracing opened in", before) != std::string::npos;
+          }, bridge.process), "the rays opened for another set");
+          write_floor();
+          written = 0;
+        };
+        next_set(true);
+        bounce({2, 3.f, 3, 3.f, 4.f, true});
+        bounce({2, 3.f, 3, 3.f, 6.f, true});  // the numbers alone, the cube's count as before
+        // A frame with reflections and no Light Bounce, whose request names neither the sky's form nor its fog.
+        Check(bridge_api::TraceReflections(game.context.Get(), {.frame = frame++, .width = width, .height = height, .flags = bridge_api::RT_REFLECTIONS,
+                                                                .environment_size = SIDE, .environment_count = 3}),
+              "the reflections answered");
+        get_past();
+        bounce({2, 3.f, 3, 3.f, 6.f, true});
+        bounce({2, 3.f, 3, 3.f});
+        bounce({2, 3.f, 3, 3.f, 6.f, true});
+        bounce({1, 3.f, 0, 0.f});
+        next_set(false);
+        bounce({2, 3.f, 4, 3.f, 6.f, false});
         Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after the sky map's requests");
       }
     } else if (!start.idle_release) {
@@ -1162,12 +1209,12 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     Check(has(("Started (game " + std::to_string(GetCurrentProcessId()) + ";").c_str()), "the log is this run's own helper's");
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
     // Before the failures below: a refused view can take the device along, and the control must fail here.
-    if (start.narrow) {
+    if (start.narrow || start.sky_map) {
       const std::vector<std::string> messages = layer_lines(log);
       for (size_t index = 0; index < std::min<size_t>(messages.size(), 5); ++index) std::printf("  %s: %s\n", start.name, messages[index].c_str());
       std::printf("  %s: %zu messages of the debug layer\n", start.name, messages.size());
       Check(!has("no D3D12 debug layer"), "the debug layer there (D3D12\\d3d12SDKLayers.dll beside the helper)");
-      Check(messages.empty(), "the debug layer silent on an R11G11B10F colour");
+      Check(messages.empty(), start.narrow ? "the debug layer silent on an R11G11B10F colour" : "the debug layer silent on the sky's map and its fog");
     }
     for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "Ray Reconstruction needs", "could not be", "removed", "Fault ",
                                 "Stopped", "failed"}) {
@@ -1212,12 +1259,14 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       const size_t without = count("[TW ray tracing] The paths' sky: form 0.");
       const size_t refused = count("[TW ray tracing] The sky's map stays out of the rays (");
       const size_t nvidia = count("[TW ray tracing] The paths' sky: form 2.");
+      const size_t fogged = count("[TW ray tracing] The paths' sky: form 2, through the game's fog.");
       const size_t caches = count("[TW ray tracing] sharc: scale ");
-      std::printf("  %s: made %zu, form 1 said %zu, form 0 said %zu, form 2 said %zu, refused %zu, the light cache started %zu times (lines)\n", start.name, made, on, without, nvidia,
-                  refused, caches);
+      std::printf("  %s: made %zu, form 1 said %zu, form 0 said %zu, form 2 said %zu and with the fog %zu, refused %zu, the light cache started %zu times (lines)\n", start.name, made, on, without, nvidia,
+                  fogged, refused, caches);
       // 1, 0, 1, NVIDIA's, 1, NVIDIA's, 1: the frame that asked NVIDIA's before the first cube changed nothing, the one after the last did.
-      Check(made == 1 && on == 4 && without == 1 && nvidia == 2 && refused == 0, "the sky's map made once, its form said at each change");
-      Check(caches == 7, "the light cache starts empty at each new form");
+      // The set with the fog's cube: NVIDIA's with it, without, with it, 1; the last set: NVIDIA's without.
+      Check(made == 3 && on == 5 && without == 1 && nvidia == 4 && fogged == 2 && refused == 0, "the sky's map made once a set, its form and its fog said at each change");
+      Check(caches == 10, "the light cache starts empty at each new form");
     }
     if (start.cube || start.r8_whole || (start.bridge_version != 0 && traced)) {
       // R-2322 Y19 / Y24 / Y28 (the coordinator's ruling (a)): on an R8_UNORM specular occlusion RT_REFLECTION_WHOLE refused
@@ -1281,7 +1330,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         Check(has(traced ? "on its own thread" : "ray tracing not asked"), "ray tracing warmed as asked, on its own thread");
       }
       Check(made_side_by_side("Opened side by side (a new set): ") == start.upgrade, "a new set made side by side only when the last one had neither");
-      Check(has("DLSS stays, its textures let go: another set follows") == start.upgrade, "the old set's textures go before the next set's are made (R-3020)");
+      Check(has("DLSS stays, its textures let go: another set follows") == (start.upgrade || start.sky_map), "the old set's textures go before the next set's are made (R-3020)");
       Check(made_side_by_side("Opened side by side (after 10 s idle): ") == start.idle_trace,
             "made side by side after 10 s idle only when both were let go");
     }
@@ -1305,7 +1354,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       ++memory_lines;
     }
     std::printf("  %s: %zu memory lines\n", start.name, memory_lines);
-    Check(memory_lines <= 16, "memory lines at events only (F0)");
+    Check(memory_lines <= (start.sky_map ? 32 : 16), "memory lines at events only (F0)");  // the sky's: three sets
     if (start.idle_release || start.idle_trace) {
       Check(has("Ray Reconstruction off for 10 s") && has("Off for 10 s: its memory released"), "both let go after 10 s");
     }

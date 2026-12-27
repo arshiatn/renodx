@@ -376,7 +376,7 @@ int main() {
   bridge.options.fog_sky = true;
   constexpr uint32_t REFLECTIONS_SIDE = 128;
   constexpr uint32_t WITHOUT_THEM = 256;
-  // This frame's reflections request had the sky at 128 a side; the frame's second fog draw reads another cube.
+  // This frame's reflection pass read the sky's cube at 128 a side; the frame's second fog draw reads another cube.
   clear_sky();
   runtime.environment_side = REFLECTIONS_SIDE;
   bridge.rt_environment.frame = 20;
@@ -385,7 +385,7 @@ int main() {
   CHECK(holds(beside, misty) && beside.kept && sky_holds(REFLECTIONS_SIDE, 0.25f) && left(20, REFLECTIONS_SIDE));
   game_sky = other;
   CHECK(draw(20, misty, false).kept && sky_holds(REFLECTIONS_SIDE, 0.25f));
-  // No reflections request in this frame (the game's own reflection pass off).
+  // No reflection pass in this frame (the game's own off).
   clear_sky();
   CHECK(draw(21, misty).kept && sky_holds(WITHOUT_THEM, 0.5f) && left(21, WITHOUT_THEM));
   // The reflections off: the numbers and the cube for the Light Bounce alone; the copy's code made here.
