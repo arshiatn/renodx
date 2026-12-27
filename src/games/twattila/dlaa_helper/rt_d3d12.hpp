@@ -16110,6 +16110,11 @@ class RtScene12 {
       slow_report_ += std::format("{}[TW ray tracing] Last frame's scene: {} at trace {} ({} MB, {} MB free).\n{}", (slow_report_.empty() ? "" : "\n"), what, scene_,
                                   LastSceneBytes() >> 20, room.bytes >> 20, MemoryLine(memory_adapter_.Get(), "last frame's scene"));
     };
+    // What comes before it and is still to come: ReSTIR PT's room (the last trace's number) and, while they wait for that, the hits' first
+    // materials. What they grow by asks for that room and 896 MB (MaterialsGrow): this begins with 384 MB more, OP-276's two limits, or it comes
+    // and goes with each of their heaps. It does not wait with them (R-2987): where there is room for all of it the temporal pass has it from the
+    // second trace on [NV: RTXDI FullSample SampleScene.cpp:185-200, RTX Remix a437ee8 rtx_accel_manager.cpp:2551-2565].
+    const uint64_t to_come = paths_room_ + (materials_wait_.Waits() ? FirstMaterialBytes() : 0u);
     bool goes = false;
     if (second.tlas) {
       const bool used = last_scene_user_frame_ != UINT32_MAX && last_scene_user_frame_ + HISTORY_FRAMES >= frame;
@@ -16140,12 +16145,10 @@ class RtScene12 {
           say("kept from now on");
         }
       }
-    } else if (wanted && !asked_back && !materials_wait_.Waits() && room.card && !placed_growing_.valid() && !LastSceneLeaving()
+    } else if (wanted && !asked_back && room.card && !placed_growing_.valid() && !LastSceneLeaving()
                && (last_scene_failures_ == 0 || static_cast<int32_t>(last_scene_again_frame_ - frame) <= 0)
-               && room.bytes >= LastSceneBytes() + VIDEO_ROOM_KEPT + (paths_room_ != 0 ? paths_room_ + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {
-      // Not while a placed room is on its way: begun with one top level it would land beside two. Nor while the hits' materials wait for room.
-      // While ReSTIR PT's room is to come (the last trace's number) what the materials grow by asks for that and 896 MB (MaterialsGrow): this
-      // begins with 384 MB more, OP-276's two limits, or it comes and goes with each of their heaps.
+               && room.bytes >= LastSceneBytes() + VIDEO_ROOM_KEPT + (to_come != 0 ? to_come + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {
+      // Not while a placed room is on its way: begun with one top level it would land beside two.
       last_scene_unwanted_ = false;
       last_scene_making_ = std::async(std::launch::async, [this, capacity = placed_capacity_, bytes = scene_sets_[scene_turn_].tlas->GetDesc().Width]() -> std::unique_ptr<SceneSet> {
         auto made = std::make_unique<SceneSet>();

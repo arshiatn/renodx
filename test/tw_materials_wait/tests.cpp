@@ -77,6 +77,7 @@ struct Played {
   int64_t held = 0;            // the ground's levels and the textures in the trace that made ReSTIR PT's memory
   int64_t ground = 0;          // the levels at the end
   int scenes = 0;              // last frame's scene given back or thrown away as it came
+  int scene_at = NEVER;        // the first trace with it
 };
 
 Played Play(const World& world, int late) {
@@ -111,6 +112,7 @@ Played Play(const World& world, int late) {
   int scene_gone_at = -SCENE_LEAVES;  // the card's number has its bytes only SCENE_LEAVES traces later
   int scene_comes_at = NEVER;  // it is being made, and takes its memory at once
   int64_t last_paths_room = 0;
+  int64_t last_asked_first = ASKED;
   int64_t heaps = 0;           // made for the pools beside the first ones, or on their way
   int64_t pool_free = OPENED;  // of the made ones
   bool heap_coming = false;
@@ -154,6 +156,7 @@ Played Play(const World& world, int late) {
     on = !refuses;
     ground = (on ? ground : 0);
     scene_asked_back = scene_asked_back || (pt_refused && pt_wants_room);
+    const int64_t to_come = (tw_wait_mutant != 40 ? last_paths_room : 0) + ((wait.Waits() && tw_wait_mutant != 48) ? last_asked_first : 0);
     if ((last_scene || scene_comes_at != NEVER) && (scene_asked_back || left() < FLOOR)) {
       last_scene = false;
       scene_comes_at = NEVER;  // on its way it goes as it comes, not later than what stood
@@ -162,8 +165,9 @@ Played Play(const World& world, int late) {
     } else if (trace == scene_comes_at) {
       last_scene = true;
       scene_comes_at = NEVER;
-    } else if (world.last_scene != 0 && trace > 1 && !last_scene && scene_comes_at == NEVER && !scene_asked_back && trace >= scene_gone_at + SCENE_LEAVES && !wait.Waits()
-               && left() >= world.last_scene + ((last_paths_room != 0 && tw_wait_mutant != 40) ? last_paths_room - FLOOR : 0)) {
+      played.scene_at = std::min(played.scene_at, trace);
+    } else if (world.last_scene != 0 && trace > 1 && !last_scene && scene_comes_at == NEVER && !scene_asked_back && trace >= scene_gone_at + SCENE_LEAVES
+               && (tw_wait_mutant != 47 || !wait.Waits()) && left() >= world.last_scene + (to_come != 0 ? to_come - FLOOR : 0)) {
       scene_comes_at = trace + 2;
     }
     scene_asked_back = false;
@@ -223,6 +227,7 @@ Played Play(const World& world, int late) {
     const int64_t steps = (world.corners / 2) * std::min(trace, world.growing) / world.growing;
     const int64_t asked_first = ASKED - (tw_wait_mutant == 22 ? GROUND.back() : std::min(ground, GROUND.back())) + (((steps * 2) + HEAP - 1) / HEAP * HEAP)
                                 + ((on || tw_wait_mutant == 46) ? 0 : VALUES);
+    last_asked_first = asked_first;
     const auto lacks_first = [&] {
       return left() < asked_first + paths_room && (tw_wait_mutant == 43 || left() + scene_goes() < asked_first + paths_room);
     };
@@ -320,6 +325,7 @@ struct Want {
   int64_t held_least = 0;  // and the levels and textures that ReSTIR PT found
   int64_t held_most = INT64_MAX;
   int scenes_most = INT_MAX;  // last frame's scene thrown out
+  int scene_by = NEVER;       // the first trace with it, at the latest
   int64_t ground_least = 0;   // the levels at the end
 };
 
@@ -332,13 +338,13 @@ void Cell(const char* what, const World& world, const Want& want) {
     const bool right = played.materials == want.materials && played.paths == want.paths && played.captured <= want.captured_most
                        && (!want.materials || played.materials_at <= want.materials_by + late) && played.waited <= want.waited_most
                        && played.lowest >= want.lowest_least && played.lowest <= want.lowest_most
-                       && played.held >= want.held_least && played.held <= want.held_most && played.scenes <= want.scenes_most
+                       && played.held >= want.held_least && played.held <= want.held_most && played.scenes <= want.scenes_most && played.scene_at <= want.scene_by
                        && played.ground >= want.ground_least;
     if (right) continue;
     if (wrong++ == 0) {
-      std::printf("  %s, answers %d late: WRONG: materials %d (trace %d), ReSTIR PT %d, captured again %d, waited %d traces, least left %lld, held %lld, last frame's scene gone %d times, the ground's levels %lld\n", what, late, played.materials,
+      std::printf("  %s, answers %d late: WRONG: materials %d (trace %d), ReSTIR PT %d, captured again %d, waited %d traces, least left %lld, held %lld, last frame's scene there from trace %d, gone %d times, the ground's levels %lld\n", what, late, played.materials,
                   played.materials_at, played.paths, played.captured, played.waited, static_cast<long long>(played.lowest),
-                  static_cast<long long>(played.held), played.scenes, static_cast<long long>(played.ground));
+                  static_cast<long long>(played.held), played.scene_at, played.scenes, static_cast<long long>(played.ground));
     }
   }
   failures += (wrong != 0 ? 1 : 0);
@@ -470,6 +476,15 @@ void Cells() {
   scene_first.scenes_most = 2;  // where the wait ends, and where the add-on brings them 30 traces behind its answer
   Cell("the same scene stands where the wait ends", {.free = ASKED + SMALL + 100, .paths = SMALL, .asked = [](int trace) { return trace >= 20; }, .brings_after = 30, .last_scene = 200},
        scene_first);
+  // It does not wait with them: with cold pipelines the wait lasts 29 to 95 s.
+  scene_first = BothFrom(501);
+  scene_first.scenes_most = 0;
+  scene_first.scene_by = 4;
+  Cell("room for all of it, the pipelines take 500 frames: that scene is there from the start",
+       {.free = ASKED + SMALL + 800, .paths = SMALL, .made_at = 500, .last_scene = 200}, scene_first);
+  scene_first = BothFrom(501);
+  scene_first.scenes_most = 1;
+  Cell("room for it beside ReSTIR PT, not beside the first ones too: thrown out once at most", {.free = SMALL + 594, .paths = SMALL, .made_at = 500, .last_scene = 200}, scene_first);
   Cell("too little for them without that scene too", {.free = ASKED + SMALL - 60, .paths = SMALL, .last_scene = 50}, PATHS_FIRST);
   // The second battle of a session: the first one had room for levels of 2048 or 4096.
   for (const int64_t before : {GROUND[1], GROUND[0]}) {
@@ -569,6 +584,8 @@ int main() {
       {41, "WIRING: the ground's side from the budget that leaves 896 MB more for a while"},
       {43, "WIRING: the first ones are refused for last frame's scene"},
       {46, "the add-on's buffers are not counted where the wait ends"},
+      {47, "WIRING: that scene waits with them"},
+      {48, "WIRING: it takes the room of the first ones that wait"},
   };
   for (const auto& [number, what] : FAULTS) {
     tw_wait_mutant = number;

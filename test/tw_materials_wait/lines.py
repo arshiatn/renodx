@@ -39,7 +39,9 @@ LEAVING = "return ((scene_sets_[1].tlas || last_scene_making_.valid() || LastSce
 FIRST_ASK = "if (LacksFirstMaterials(std::min(FreeVideoRoom().bytes, video_room_before_), shared.rt_frame)) {"
 LANDS = " || MaterialsGrow(grows, AskLastSceneBack(frame))) && MakeMaterialRoom("
 GROWS = "if (asks && !MaterialsGrow(grows) && !MaterialsGrow(grows, AskLastSceneBack(frame))) {"
-COMES_BACK = "+ (paths_room_ != 0 ? paths_room_ + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {"
+TO_COME = "const uint64_t to_come = paths_room_ + (materials_wait_.Waits() ? FirstMaterialBytes() : 0u);"
+COMES_BACK = "+ (to_come != 0 ? to_come + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {"
+BEGINS = "} else if (wanted && !asked_back && room.card && "
 DECIDE = "materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {"
 WAIT_ENDS = "if (waited && !hit_materials_refused_ && LacksFirstMaterials(room, frame)) {"
 # What, the file, whether it holds, the fault: a line and what stands there instead.
@@ -104,6 +106,10 @@ CHECKS = (
     ("a scene on its way counts as well", SCENE, lambda text: LEAVING in text, (LEAVING, LEAVING.replace("last_scene_making_.valid() || ", ""))),
     ("last frame's scene comes back only beside ReSTIR PT's room", SCENE,
      lambda text: COMES_BACK in body(text, "  [[nodiscard]] bool DecideLastScene("), (COMES_BACK, ") {")),
+    ("and, while they wait, beside the first materials", SCENE, lambda text: TO_COME in body(text, "  [[nodiscard]] bool DecideLastScene("),
+     (TO_COME, "const uint64_t to_come = paths_room_;")),
+    ("it does not wait with them", SCENE, lambda text: BEGINS in body(text, "  [[nodiscard]] bool DecideLastScene("),
+     (BEGINS, BEGINS.replace("room.card", "!materials_wait_.Waits() && room.card"))),
     ("the first ones are asked for with the ground's levels", SCENE,
      lambda text: "+ (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST))" in body(text, "  [[nodiscard]] uint64_t FirstMaterialBytes() const {"),
      (" + (GROUND_LEAST - std::min(hit_materials_.GroundBytes(), GROUND_LEAST))", "")),
