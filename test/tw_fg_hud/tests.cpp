@@ -46,6 +46,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <numeric>
 #include <string>
 #include <utility>
@@ -188,6 +189,36 @@ D3D12_RESOURCE_DESC BufferDesc(UINT64 bytes) {
           .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
 }
 
+std::string TextOf(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  REQUIRE(file.good());
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+
+// Includes from the folder of the file that names them: D3DCompile's own handler looks for an included file's includes in the first
+// file's folder.
+class Includes final : public ID3DInclude {
+ public:
+  explicit Includes(std::filesystem::path folder) : folder_(std::move(folder)) {}
+  HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE /*type*/, const char* name, const void* parent, const void** data, UINT* size) noexcept override {
+    const auto from = std::ranges::find_if(opened_, [&](const Opened& opened) { return opened.text->data() == parent; });
+    const std::filesystem::path path = (from == opened_.end() ? folder_ : from->folder) / name;
+    opened_.push_back({.text = std::make_unique<std::string>(TextOf(path)), .folder = path.parent_path()});
+    *data = opened_.back().text->data();
+    *size = static_cast<UINT>(opened_.back().text->size());
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE Close(const void* /*data*/) noexcept override { return S_OK; }
+
+ private:
+  struct Opened {
+    std::unique_ptr<std::string> text;
+    std::filesystem::path folder;
+  };
+  std::filesystem::path folder_;
+  std::vector<Opened> opened_;
+};
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -234,7 +265,8 @@ int main(int argc, char** argv) {
   REQUIRE(SUCCEEDED(device->CreateRootSignature(0, signature_code->GetBufferPointer(), signature_code->GetBufferSize(), IID_PPV_ARGS(&signature))));
   const auto pipeline = [&](const std::string& source, const std::filesystem::path& path, const char* entry) {
     ComPtr<ID3DBlob> code;
-    if (FAILED(D3DCompile(source.data(), source.size(), path.string().c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
+    Includes includes(path.parent_path());
+    if (FAILED(D3DCompile(source.data(), source.size(), path.string().c_str(), nullptr, &includes, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
       std::printf("not compiled: %s\n", (errors ? static_cast<const char*>(errors->GetBufferPointer()) : ""));
       std::exit(2);
     }
@@ -243,17 +275,12 @@ int main(int argc, char** argv) {
     REQUIRE(SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&made))));
     return made;
   };
-  const auto text_of = [](const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    REQUIRE(file.good());
-    return std::string{std::istreambuf_iterator<char>(file), {}};
-  };
   const auto hud_path = root / "test/tw_fg_hud/hud.hlsl";
   const auto mask_path = root / "src/games/twattila/dlaa_helper/fg_ui.cs_6_0.hlsl";
-  const auto hud_pass = pipeline(text_of(hud_path), hud_path, "Hud");
-  const auto guides_pass = pipeline(text_of(hud_path), hud_path, "Guides");
+  const auto hud_pass = pipeline(TextOf(hud_path), hud_path, "Hud");
+  const auto guides_pass = pipeline(TextOf(hud_path), hud_path, "Guides");
   // Shader Model 6's select.
-  const auto mask_pass = pipeline("#define select(condition, a, b) ((condition) ? (a) : (b))\n" + text_of(mask_path), mask_path, "main");
+  const auto mask_pass = pipeline("#define select(condition, a, b) ((condition) ? (a) : (b))\n" + TextOf(mask_path), mask_path, "main");
 
   // The textures, all written by the passes or by NGX. State: UNORDERED_ACCESS between the frames.
   enum : size_t { FRAME, HUDLESS, OPACITY, UI, DEPTH, MOTION, GENERATED, TEXTURES };
@@ -522,7 +549,7 @@ int main(int argc, char** argv) {
     constexpr UINT PANEL_HEIGHT = PANEL[3] - PANEL[1];
     // Which part each pixel of the panel belongs to.
     const SceneConstants scene = {};
-    const auto cover_pass = pipeline(text_of(hud_path), hud_path, "Cover");
+    const auto cover_pass = pipeline(TextOf(hud_path), hud_path, "Cover");
     dispatch(0, cover_pass.Get(), &scene, sizeof(scene), {.text = 1}, {}, {FRAME});
     const Picture covered = read_picture(FRAME);
     std::vector<Part> parts(size_t{PANEL_WIDTH} * PANEL_HEIGHT, REST);
