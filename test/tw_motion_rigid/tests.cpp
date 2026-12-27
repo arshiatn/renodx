@@ -108,6 +108,7 @@
 //   CPU     (R-2372; part "cpu", only when named: this exe and one with the header before) DrawObjectMotion's CPU time a frame over the
 //           12-20 stress replay's moving draws, and its push_descriptors listener's an event. Numbers, no bar here.
 //   T-PROVOKING (part "provoking") the triangle numbers from meshoptimizer's provoking index buffer: provoking.hpp has its bars.
+//   T-SKY   (part "sky") the campaign map's sky dome, which hangs at a fixed step from the eye: sky.hpp has its bars.
 //   T-SEA   (parts "sea", "sea_p7") the battle sea's own motion: sea.hpp has its bars; with soldiers in one frame: T-PASSES' last rows.
 // tests.exe <twattila folder> <the game's shader dump (0x347F3DD9.vs_4_0.cso)> [a part's name, as main lists them; all] [the name
 // of the line this exe's header has changed]
@@ -346,7 +347,7 @@ static Matrix Camera(float x, float y, float z) {
   return {1.f, 0.f, 0.f, -x, 0.f, 16.f / 9.f, 0.f, -y * 16.f / 9.f, 0.f, 0.f, SCALE, -SCALE - (SCALE * z), 0.f, 0.f, 1.f, -z};
 }
 
-// An eye turned by `yaw` and `pitch` (right, up, forward), and its camera as Camera's, rounded once.
+// An eye turned by `yaw` and `pitch` (right, up, forward), and its camera as Camera's, rounded once (`projection`: x, y and depth scales, near 1).
 struct Eye {
   std::array<double, 3> at = {};
   double yaw = 0.0;
@@ -357,17 +358,16 @@ struct Eye {
              {std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch)}}};
   }
 };
-static Matrix Camera(const Eye& eye) {
-  constexpr double SCALE = 1000.0 / 999.0;
+static Matrix Camera(const Eye& eye, const std::array<double, 3>& projection = {1.0, 16.0 / 9.0, 1000.0 / 999.0}) {
   const auto axes = eye.Axes();
   const auto row = [&](const std::array<double, 3>& axis, double scale, double add) {
     return std::array<float, 4>{static_cast<float>(axis[0] * scale), static_cast<float>(axis[1] * scale), static_cast<float>(axis[2] * scale),
                                 static_cast<float>(add - (scale * ((axis[0] * eye.at[0]) + (axis[1] * eye.at[1]) + (axis[2] * eye.at[2]))))};
   };
   Matrix camera = {};
-  std::ranges::copy(row(axes[0], 1.0, 0.0), camera.begin());
-  std::ranges::copy(row(axes[1], 16.0 / 9.0, 0.0), camera.begin() + 4);
-  std::ranges::copy(row(axes[2], SCALE, -SCALE), camera.begin() + 8);
+  std::ranges::copy(row(axes[0], projection[0], 0.0), camera.begin());
+  std::ranges::copy(row(axes[1], projection[1], 0.0), camera.begin() + 4);
+  std::ranges::copy(row(axes[2], projection[2], -projection[2]), camera.begin() + 8);
   std::ranges::copy(row(axes[2], 1.0, 0.0), camera.begin() + 12);
   return camera;
 }
@@ -5720,6 +5720,7 @@ static void TestSurfaces() {
 }
 
 #include "./cards.hpp"
+#include "./sky.hpp"
 #include "./provoking.hpp"
 
 int main(int argc, char** argv) try {
@@ -5779,7 +5780,7 @@ int main(int argc, char** argv) try {
       {"banner", TestBanner}, {"grass", TestGrass}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"scale", TestScale}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
-      {"surface", TestSurfaces}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test}, {"provoking_same", provoking::TestSame},
+      {"surface", TestSurfaces}, {"dump", TestDump}, {"sky", sky::Test}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test}, {"provoking_same", provoking::TestSame},
   };
   if (only != "all") {
     std::vector<std::string> names;

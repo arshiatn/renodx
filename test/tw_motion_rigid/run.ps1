@@ -156,6 +156,7 @@ if ($Faults -notin 'all', 'none') {
 $Controls = @($Controls | Where-Object { ($Parts -eq 'all' -or $Parts.Split(',') -contains $_.Part) -and ($Faults -eq 'all' -or $Faults.Split(',') -contains $_.Name) })
 if ($Base) { $Controls = @($Controls | Where-Object { $_.Name -eq 'provoking_cards_every_card' }) }
 $env:RENODX_TW_SOLDIER_MESHES = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\r2397\scene.bin'
+$env:RENODX_TW_SKY_MESH = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\z463\dome.bin'  # part "sky": the recorded dome (sky.hpp)
 . (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
