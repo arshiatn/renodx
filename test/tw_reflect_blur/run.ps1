@@ -10,7 +10,8 @@
 #  B3 g_flags 4, 8 or 16: the game's bytes under the same flags; 2: as B2.
 #  B4 the cube's copy: R11G11B10F's every texel exactly (NaN 0), BC1 within the format's own decode tolerance (D3D11.3
 #     19.5.2), the texels past a smaller cube's side untouched; its alpha 0, 1 or, for seen_kind 2, the cover's own texel of the
-#     same face, within a step of a half float.
+#     same face, within a step of a half float. The cube the game's fog reads (R-2417), 1024, 1 and 100 a side, at 256 into slices
+#     6 to 11: the mean of the texel's block, or the smaller cube's texel there, within a half float's step; slices 0 to 5 untouched.
 #  B5 b10.y 1, water while its own reflections are off, a reflection of 1 with holes of 0, 0, 0 in the other surfaces (the cut
 #     pixels and the sky): 1 (Y: x the game's factor) at every pixel of that water within 1/1024, however many holes its taps
 #     meet; every other pixel without the mark the game's bytes. Too few pixels where the game's own taps meet one = a fail.
@@ -26,7 +27,8 @@
 #  CONTROLS, each must fail: one tap weight x 1.01 (each shader); the half-size X's mark and light read at pixel 2t + 1; the half-size Y without its Fresnel, and with the occlusion
 #  on the rays' light; each Y's traced light without the factor; b10.y, g_flags, the mark, the water flag and the holes ignored
 #  (each shader); B6 (each shader): the mark of 2 asked after b10.z 2, its form's number the centre's, b10.y read without its bits,
-#  the game's factor (X: the light itself, not 0) on the light that holds its material, and the mark taken on water that keeps the game's own; the copy with one face for all, without its side test, with an alpha of always 1, and with the first face's cover in all; B7: red alone, F0 in place of the
+#  the game's factor (X: the light itself, not 0) on the light that holds its material, and the mark taken on water that keeps the game's own; the copy with one face for all, without its side test, with an alpha of always 1, and with the first face's cover in all, the fog's cube without its block, with the block's first texel alone,
+#  over the reflections' own slices, and refused when it is smaller; B7: red alone, F0 in place of the
 #  specular colour under the game's look, F0 without its power, water's alpha left 0.
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin...); else build\. -Fxc / -ClangCl: the compilers (the
 # build cache's). -GameShaders: the game's dumped csos, only read. -CompileOnly: build, run nothing; -RunOnly: run what stands in
@@ -110,6 +112,10 @@ Build-Shader 'copy.face' 'cs_5_0' (Edit-Once $copy 'id.z, 0)).rgb' '0, 0)).rgb')
 Build-Shader 'copy.seen_one' 'cs_5_0' (Edit-Once $copy '(seen_kind == 2u) ? seen.Load(int4(id, 0)) : float(seen_kind)' '1.f')
 Build-Shader 'copy.seen_face' 'cs_5_0' (Edit-Once $copy 'seen.Load(int4(id, 0))' 'seen.Load(int4(id.xy, 0, 0))')
 Build-Shader 'copy.side' 'cs_5_0' (Edit-Once $copy 'if (any(id.xy >= side)) return;' '')
+Build-Shader 'copy.block' 'cs_5_0' (Edit-Once $copy 'block = max(from / side, 1u);' 'block = 1u;')
+Build-Shader 'copy.first' 'cs_5_0' (Edit-Once $copy 'uint2(texel % block, texel / block)' '0u')
+Build-Shader 'copy.slice' 'cs_5_0' (Edit-Once $copy 'first_slice + id.z' 'id.z')
+Build-Shader 'copy.small' 'cs_5_0' (Edit-Once $copy 'if (any(id.xy >= side)) return;' 'if (any(id.xy >= side) || (cube_side != 0u && cube_side < side)) return;')
 $models = & $read (Join-Path $twattila 'aa_rr_guides_models.cs_5_0.hlsl')
 $guides = & $read (Join-Path $twattila 'aa_rr_guides.cs_5_0.hlsl')
 Build-Shader 'guides' 'cs_5_0' $models
