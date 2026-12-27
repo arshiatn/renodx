@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Attila's Fog in Reflections and its real torches: before the game's battle fog draw (A6A0F887) its own numbers (its pixel
+// Attila's Fog on Reflected and Bounced Light and its real torches: before the game's battle fog draw (A6A0F887) its own numbers (its pixel
 // stage's lighting and fog buffers, bound here at b0 and b1) into the sun texture's texels 10 to 12 for the helper's rays of
 // the next frame (rt_battle_fog.hlsli). battlefog00's own terms, worked out once instead of at every ray. Texel 13: the fog's own
 // colour without the sun (Ray Reconstruction's guides through the fog). A reader without the game's

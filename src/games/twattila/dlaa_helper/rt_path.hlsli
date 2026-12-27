@@ -3268,9 +3268,9 @@ void PathTraceTexel(uint2 id) {
     // `arriving` is what this texel shows without ReSTIR GI, never what a reservoir keeps.
 #if defined(SMOKE_LIT)
     // The hit through the whole way's haze, then through the smoke; each card's light has the haze up to itself already (SmokeLit) [NV: RTX Remix
-    // a437ee8: her bounce rays the same, integrate_indirect.slang:533, resolve.slangh:375, :1220, :1277; a haze with light of its own before a
-    // particle: composite.comp.slang:597-598, :946; on a path's later parts: dx12_forest 86e32b7 raytrace_beauty_gi.rgen.hlsl:1191-1206].
-    // A sky's light has the game's fog in it.
+    // a437ee8 integrate_indirect.slang:533, resolve.slangh:375, :1220, :1277]. Her haze only dims on such a ray; its own light there is the forest's
+    // [NV: dx12_forest 86e32b7 raytrace_beauty_gi.rgen.hlsl:1191-1206; before a particle in view hers has it too: composite.comp.slang:597-598, :946].
+    // The join of the two is OURS. A sky's light has the game's fog in it.
     arriving += ((open_way ? sample_light : ThroughFog(sample_light, start, start + direction * first_distance)) * smoke + smoke_light) * first_weight;
 #elif defined(TEXEL_READ_AGAIN)
     arriving += sample_light * first_weight;  // its haze below, from the surface read again

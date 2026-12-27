@@ -6,7 +6,7 @@
 // What a surface that a ray met sends back of the light from one direction, by its material: the one place where a hit's f x cosine is
 // written (R-2386, R-2749). Every light sample of a hit, every next ray and every joint of a path takes it from here, so that all see one
 // material [NV: RTXDI FullSample RtxdiApplicationBridge\RAB_LightSampling.hlsli:79-85]. rt_path.hlsli includes it in the builds with
-// RT_HIT_MATERIALS alone. After NVIDIA's methods, written new (RTXPT's licence allows no copy).
+// RT_HIT_MATERIALS alone. After NVIDIA's methods, written new (RTXPT's licence allows no copy): RTXPT's solid, the forest's leaf; the join is OURS.
 //
 // Light in the helper is E / pi, what a white matte surface sends back. So a hit's factor is pi x f x cosine: SlotValue. Nobody multiplies by
 // a colour, a cosine or a share of light that goes through after it.

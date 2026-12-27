@@ -407,7 +407,7 @@ float3 PtSlotSky(MaterialSlot slot, float3 view, float3 start, float3 direction)
 // of the base colour and of the shine at the view's own angle; `mirror` a surface so smooth that its lobe is one direction.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:102-108 (the odds), :311-402
 // (value, draw, density); the lobe is RTXPT's (material_shine.hlsli), and so is where it becomes a mirror, alpha 0.0016
-// (spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:742).
+// (spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:742). The join of the two is OURS.
 struct PtLobes {
   float3x3 basis;
   float3 view;

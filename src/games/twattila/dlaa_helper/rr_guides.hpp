@@ -94,10 +94,10 @@ class RrLastGuides {
   ComPtr<ID3D12DescriptorHeap> heap_;
 };
 
-// Ray Reconstruction's guides at their end, in NVIDIA's order: finished first, with what the mirrors show in them, then the fog over all of them,
-// also in a frame that painted nothing [NV: dx12_forest_ray_tracing renderer.cpp:2466-2475, :2491-2495; fog_apply.comp.hlsl:22, :226-254].
-// The other way round rr_psr.hlsl takes the water's own shine out of a guide that the fog has dimmed already, and what a mirror shows has none.
-// Each pass gives the guides back in COMMON: that orders the two.
+// Ray Reconstruction's guides at their end: what the mirrors show in them (rr_psr.hlsl: RTXDI FullSample's and RTXPT's), then the fog over all, also
+// in a frame that painted nothing [NV: dx12_forest_ray_tracing renderer.cpp:2466-2475, :2491-2495; fog_apply.comp.hlsl:22, :226-254]. The join of the
+// two is OURS: the forest's guides hold the water alone (raytrace_beauty_gi.rgen.hlsl:1316-1319). The other way round rr_psr.hlsl takes the water's own
+// shine out of a guide that the fog has dimmed already, and what a mirror shows has none. Each pass gives them back in COMMON: that orders the two.
 struct RrGuides {
   RrPsr mirrors;
   RrLastGuides last;
