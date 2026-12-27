@@ -49,7 +49,7 @@ static Injection WithSliders(Injection si, const Values& values) {
   return si;
 }
 
-struct Range {
+struct BandRange {  // tw_psychov35 has a Range of its own, without the rows
   float low = 1e9f, high = 0.f;
   int rows = 0;
 };
@@ -57,7 +57,7 @@ struct Range {
 // PsychoV35 over SDR above SDR's black floor: grey where SDR is 0.05 - 1, 1 - 15 and 15 - 100 nits; colour (OkLab chroma
 // at equal lightness, the geometric mean over the 63 colours) where SDR is 1 - 30 and 30 - 150 nits.
 struct Comparison {
-  std::array<Range, 3> grey;
+  std::array<BandRange, 3> grey;
   std::array<float, 2> chroma = {};
   std::array<int, 2> chroma_counts = {};
   float floor_nits = 0.f;  // SDR's darkest grey
