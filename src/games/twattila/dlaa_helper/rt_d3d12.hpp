@@ -2710,11 +2710,10 @@ class RtScene12 {
     if (!sharc_supported_) {
       sharc_failed_ = "shader model 6.6 with 64-bit atomics and 16-bit types";
     } else {
-      const std::array<std::tuple<std::span<const uint8_t>, std::span<const uint8_t>, ComPtr<ID3D12PipelineState>*, const char*>, 6> sharc_pipelines = {{
+      const std::array<std::tuple<std::span<const uint8_t>, std::span<const uint8_t>, ComPtr<ID3D12PipelineState>*, const char*>, 5> sharc_pipelines = {{
           {RT_PATH_SHARC, RT_PATH_SHARC_OMM, &sharc_path_pipeline_, "paths"},
           {RT_PATH_SHARC_ONE, RT_PATH_SHARC_ONE_OMM, &sharc_path_one_pipeline_, "paths of one ray"},
           {RT_PATH_SHARC_GI, RT_PATH_SHARC_GI_OMM, &sharc_path_gi_pipeline_, "paths of ReSTIR GI"},
-          {RT_LATE_PATH_SHARC, RT_LATE_PATH_SHARC_OMM, &late_path_pipelines_[LATE_PATHS_SHARC], "paths of late surfaces"},
           {RT_SHARC_UPDATE, RT_SHARC_UPDATE_OMM, &sharc_update_pipeline_, "update"},
           {RT_SHARC_RESOLVE, RT_SHARC_RESOLVE_OMM, &sharc_resolve_pipeline_, "resolve"},
       }};
@@ -2724,6 +2723,7 @@ class RtScene12 {
           sharc_failed_ = std::format("its {} failed", name);
         }
       }
+      make_late_paths(RT_LATE_PATH_SHARC, RT_LATE_PATH_SHARC_OMM, LATE_PATHS_SHARC);
 #if defined(RENODX_NRD)
       make_late_paths(RT_LATE_PATH_SHARC_NRD, RT_LATE_PATH_SHARC_NRD_OMM, LATE_PATHS_SHARC + LATE_PATHS_DENOISED);
 #endif
@@ -12415,7 +12415,8 @@ class RtScene12 {
         settings[6] = 0;  // sun_cone: hard shadows
       }
       bounced = layer == dlaa_bridge::RT_LATE_SOLID && late_bounce_ && shared.rt_late_bounced != 0 && late_paths_.frame == traced.frame
-                && late_paths_.size == traced.size && slots_[late_paths_.slot].value == late_paths_.slot_value;
+                && late_paths_.size == traced.size && slots_[late_paths_.slot].value == late_paths_.slot_value
+                && (!late_paths_.denoised || RigidView(late_paths_.constants.view_projection.data()));  // Nrd12::Run takes no other camera
 #if defined(RENODX_NRD)
       if (bounced && late_paths_.denoised) {
         // Its denoiser, made at the first request that asks it. Without one there is no answer (the texture's w stays 0), and these things
@@ -12427,7 +12428,7 @@ class RtScene12 {
           const bool said = late_bounce_room_.Refused();
           bounced = (!said || late_bounce_room_.Due(traced.frame)) && late_bounce_room_.Decide(traced.frame, room, needed, 0) == PairRoom::Look::YES;
           if (!bounced && !said) {
-            slow_report_ += std::format("{}[TW ray tracing] No room for a denoiser of the bounced light on ropes, nets and sails: {} MB free, {} MB needed. "
+            slow_report_ += std::format("{}[TW ray tracing] No room for a denoiser of the bounced light on solid things that fade: {} MB free, {} MB needed. "
                                         "They keep the game's ambient light until there is.",
                                         slow_report_.empty() ? "" : "\n", room >> 20, needed >> 20);
           }
@@ -24495,9 +24496,10 @@ class RtScene12 {
     static const bool nrd_one_front = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FRONT", nullptr, 0) == 0;
     static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FINISH", nullptr, 0) == 0;
     for (NrdSignal* signal : EveryNrd()) {
-      // Late light's come and go with the view, not with a setting: kept longer, each making stalls the frame.
+      // Late light's come and go with the view, not with a setting: kept longer, each making stalls the frame. Ray Reconstruction asks none of
+      // them: then they go as the ground's do [NV: RTXPT Sample.cpp:2797, "clean up the memory if not used"].
       const bool late = signal == &nrd_late_bounce_ || std::ranges::any_of(nrd_late_, [signal](const NrdSignal& layer) { return &layer == signal; });
-      const uint32_t kept_frames = (late ? HISTORY_FRAMES : NRD_RELEASE_FRAMES);
+      const uint32_t kept_frames = ((late && !reconstructed) ? HISTORY_FRAMES : NRD_RELEASE_FRAMES);
       const uint32_t unused_frames = (PtWantsRoom(frame) ? 1u : kept_frames);
       if (signal->denoiser && signal->used_frame + unused_frames < frame) {
         if (!WaitFor(own_value_)) break;

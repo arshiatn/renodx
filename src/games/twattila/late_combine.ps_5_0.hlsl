@@ -16,6 +16,7 @@
 // integrator_direct.slangh:234-237).
 // A solid thing's bounce (R-3372) as the ground's (light_bounce_apply.hlsli) [NV: RTXPT DeferredLightingCombine.hlsl:47-68, :146]: its
 // diffuse colour without the metal's share x the light the rays bring x the setting's strength, with the thing's own fog in front.
+// Without RTXPT's energy term (:93-102), as the ground and for its reason (light_bounce_composite.cs_5_0.hlsl).
 #include "./late_light.hlsli"
 #include "./forward_surface.hlsli"
 

@@ -70,6 +70,11 @@
 //              its denoiser made twice and given back once (fault=idle: 467 frames, which must fail). room=1: no memory free on the card at first:
 //              no answer (w 0), said once, and the denoiser is made when there is room. Every such row: its memory at most 63 bytes a pixel, and
 //              none of it under Ray Reconstruction. fault=raw: the denoiser does not run (RENODX_TW_TEST_SIGMA_FAULT=bounce_run_refused). It must fail.
+//              move=1: the first late request comes in motion, and the shared motion behind it is the bytes that were written before it: the
+//              denoiser's restart clears what REBLUR binds for writing, and the frame's reflections read the motion next. skew=1: at the end the
+//              camera's rows 1.1 times as long, the same picture, but clip w is no view depth: NRD takes no such camera, so no answer (w 0), never
+//              the raw light. away=1: at the end 122 frames of Ray Reconstruction, which ask no denoiser: it goes as the ground's do, and the
+//              next request at NRD makes it again. A helper without the cure of one of them must fail in its row.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
@@ -185,6 +190,8 @@ int main(int argc, char** argv) {
   const bool striped = bounces && HasWord(argc, argv, "stripes=1");
   const bool cleaned = bounces && !reconstructed;  // the light on the late surface has a denoiser of its own
   const bool roomless = HasWord(argc, argv, "room=1");
+  const bool skewed = HasWord(argc, argv, "skew=1");
+  const bool away = HasWord(argc, argv, "away=1");
   const bool moving = turns || HasWord(argc, argv, "move=1");
   const bool ground_motion_only = HasWord(argc, argv, "fault=motion");
   const bool apart_start = HasWord(argc, argv, "start=apart");
@@ -813,6 +820,16 @@ int main(int argc, char** argv) {
       finished();
       Check(!untouched(), "an answer once there is room");
     }
+    if (cleaned && moving) {
+      frame = 3000;
+      place(1, PLATE_Y);
+      Check(std::ranges::count_if(late_motion, [](const HalfMotion& motion) { return motion != HalfMotion{}; }) > 1000000, "the picture moves");
+      Check(traced() && bounce(0u) && late_bounce(frame, true), "the first late request, in motion");
+      finished();
+      Check(!untouched(), "an answer in motion");
+      Check(std::memcmp(ReadBack(game, bridge.motion.texture.Get(), sizeof(HalfMotion)).data(), late_motion.data(), PIXELS * sizeof(HalfMotion)) == 0,
+            "the shared motion as it was written, behind the late denoiser's restart");
+    }
     Lights right;
     Lights shown;
     size_t wrong = 0;
@@ -858,11 +875,25 @@ int main(int argc, char** argv) {
     std::printf("  bounce: %zu parts, %zu over the bar, at most %.3f %% apart, %.4f %% brighter on the mean; %zu pixels with a wrong w\n", result.parts, result.apart, 100.0 * result.furthest,
                 100.0 * result.mean, wrong);
     Check(result.parts >= 12, "parts enough");
+    Check(brightness > 0.05, "light on the surfaces at all");  // two black pictures are the same too
     Check(wrong == 0, "traced (w 1) on every late pixel and on no other");
     for (const auto& [of_frame, asked] : {std::pair{frame, false}, {frame + 1, true}}) {
       late_bounce(of_frame, asked);
       finished();
       Check(untouched(), "nothing written for a request that does not ask, or of another frame");
+    }
+    if (skewed) {
+      for (float& part : view.view_projection) part *= 1.1f;
+      Check(traced() && bounce(0u) && late_bounce(frame, true), "a frame of a camera NRD refuses");
+      finished();
+      Check(untouched(), "no light behind a camera NRD refuses");
+    }
+    if (away) {
+      route = RT_RECONSTRUCTED;
+      for (uint32_t step = 0; step < 122; ++step) Check(traced(), "a frame under Ray Reconstruction");
+      route = RT_NRD;
+      Check(traced() && bounce(0u) && late_bounce(frame, true), "a frame at NRD again");
+      finished();
     }
     Shutdown();
     CheckClosed();
@@ -879,8 +910,8 @@ int main(int argc, char** argv) {
     uint64_t megabytes = 0;
     if (const size_t at = log.find(MADE); at != std::string::npos) megabytes = std::strtoull(log.c_str() + at + MADE.size(), nullptr, 10);
     std::printf("  its denoiser made %zu, given back %zu, without room %zu; %llu MB\n", life[0], life[1], life[2], static_cast<unsigned long long>(megabytes));
-    Check(life == std::array<size_t, 3>{(cleaned ? (idle ? 2u : 1u) : 0u), (idle ? 1u : 0u), (roomless ? 1u : 0u)},
-          "the denoiser made at its first request, given back 600 frames after its last one, refused once on a full card, none under Ray Reconstruction");
+    Check(life == std::array<size_t, 3>{(cleaned ? ((idle || away) ? 2u : 1u) : 0u), (idle ? 1u : 0u), (roomless ? 1u : 0u)},
+          "the denoiser made at its first request, given back 600 frames after its last one or 120 into Ray Reconstruction, refused once on a full card, none under Ray Reconstruction");
     Check(!cleaned || (megabytes << 20) <= uint64_t{63} * inputs[0] * inputs[1], "the denoiser's memory at most what the helper asks to be free for it");
     Check(result.apart == 0, "the light on the late surface is a G-buffer surface's of the same place, triangle, normal and colour");
     Check(!cleaned || close * 100 >= pixels * 99, "the late surface's cleaned light is the G-buffer surface's own at its place");
