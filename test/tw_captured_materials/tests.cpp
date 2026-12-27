@@ -105,7 +105,8 @@ __declspec(dllexport) void ReShadeUnregisterEventForAddon(void*, api_event ev, v
 
 namespace {
 
-#define REQUIRE(x) do { if (!(x)) { std::printf("FAIL setup line %d: %s\n", __LINE__, #x); std::fflush(stdout); std::_Exit(3); } } while (false)
+// A cell asked for alone whose bar has failed: what its fault broke further on is no fault of the setup.
+#define REQUIRE(x) do { if (!(x)) { std::printf("FAIL setup line %d: %s\n", __LINE__, #x); std::fflush(stdout); std::_Exit((!asked_cell.empty() && failures != 0) ? 1 : 3); } } while (false)
 
 constexpr UINT WIDTH = 64;
 constexpr UINT HEIGHT = 32;
@@ -122,6 +123,11 @@ constexpr uint32_t OWN_LEAF = 0x57EA4F04;
 constexpr uint32_t OWN_CAMPAIGN_TREE = 0x57EA4F05;
 constexpr uint32_t OWN_GRASS = 0x57EA4F06;
 constexpr uint32_t OWN_CAMPAIGN_VEGETATION = 0x57EA4F07;
+constexpr uint32_t OWN_RIGID_MS = 0x57EA4F08;
+constexpr uint32_t OWN_CUT_OUT = 0x57EA4F09;
+constexpr uint32_t OWN_CUT_OUT_MS = 0x57EA4F0A;
+constexpr uint32_t OWN_TERRAIN_BLEND = 0x57EA4F0B;
+constexpr uint32_t OWN_WIND_BLEND = 0x57EA4F0C;
 constexpr size_t PIXEL_STAGE = pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::pixel_shader);
 
 std::string_view asked_cell;
@@ -367,7 +373,7 @@ int main(int argc, char** arguments) {
       {.hash = GRASS_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code), .foliage = true, .grass = true},
       {.hash = BUSH_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
   }};
-  const std::array<material::ValuesShaders, 13> values = {{
+  const std::array<material::ValuesShaders, 18> values = {{
       {.hash = HOUSE_SHADER, .layout = material::Layout::RIGID, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
       {.hash = FLAG_SHADER, .layout = material::Layout::CLOTH, .capture = code_of(corner_values_code)},
       {.hash = TREE_SHADER, .layout = material::Layout::BRANCH, .rest = {code_of(ground_values_code), code_of(upright_values_code)}, .rows = code_of(row_values_code), .upright_rows = code_of(row_values_code)},
@@ -381,6 +387,11 @@ int main(int argc, char** arguments) {
       {.hash = OWN_CAMPAIGN_TREE, .layout = material::Layout::CAMPAIGN_TREE, .capture = __rt_capture_campaign_tree_values},
       {.hash = OWN_GRASS, .layout = material::Layout::GRASS, .capture = __rt_capture_grass_sm4_values},
       {.hash = OWN_CAMPAIGN_VEGETATION, .layout = material::Layout::CAMPAIGN_VEGETATION, .capture = __rt_capture_campaign_vegetation_values},
+      {.hash = OWN_RIGID_MS, .layout = material::Layout::RIGID, .capture = __rt_capture_rigid_sm41_values},
+      {.hash = OWN_CUT_OUT, .layout = material::Layout::RIGID, .capture = __rt_capture_rigid_cut_out_sm3_values},
+      {.hash = OWN_CUT_OUT_MS, .layout = material::Layout::RIGID, .capture = __rt_capture_rigid_cut_out_sm41_values},
+      {.hash = OWN_TERRAIN_BLEND, .layout = material::Layout::RIGID, .capture = __rt_capture_rigid_terrain_blend_sm3_values},
+      {.hash = OWN_WIND_BLEND, .layout = material::Layout::BLEND, .capture = __rt_capture_rigid_blend_wind_sm3_values},
   }};
   material::surfaces.row = 1.f;
   material::surfaces.Install(values, __rt_surface_constants);
@@ -699,8 +710,11 @@ int main(int argc, char** arguments) {
   if (const auto capture = std::ranges::find(shared.rt_captures, captures_end, cart.corners * 3, &bridge_api::RtCapture::vertex_count); capture != captures_end) {
     if (const uint32_t first = shared.rt_capture_values[capture - shared.rt_captures]; first != bridge_api::RT_NO_CORNERS) {
       const auto words = read_back(material::surfaces.InstanceValues(), first * 4, 12);
-      const auto rows = read_back(runtime.objects.captured.Get(), capture->first_vertex + capture->vertex_count, 12);
-      rows_own = true;
+      const uint32_t first_row = capture->first_vertex + capture->vertex_count;
+      const auto rows = read_back(runtime.objects.captured.Get(), first_row, 12);
+      // The next capture starts behind them: over one another, it is the card's order whose write stays.
+      const auto next_capture = std::next(capture);
+      rows_own = next_capture != captures_end && next_capture->first_vertex >= first_row + 12;
       for (uint32_t instance = 0; instance < 3; ++instance) {
         rows_own = rows_own && words[instance * 4] == std::array{std::bit_cast<uint32_t>(cart.number), 0u, instance, 0u}
                    && rows[(instance * 4) + 3] == std::array{std::bit_cast<uint32_t>(cart.number), std::bit_cast<uint32_t>(static_cast<float>(instance)), 0u, 0u};
@@ -832,12 +846,17 @@ int main(int argc, char** arguments) {
   refuse(true);
   present();
   REQUIRE(!material::surfaces.On());
-  // The trees' facts are read a few frames on: the leaning one is another mesh from then on.
+  // The trees' facts are read once the card has them: the leaning one is another mesh from then on.
+  const auto facts_read = [&] {
+    const std::unique_lock lock(runtime.mutex);
+    return std::ranges::count_if(runtime.plants, [](const auto& plant) { return plant.second.read; }) >= 2;
+  };
   size_t still_captured = 0;
-  for (uint32_t frame = 0; frame < 16; ++frame) {
+  for (uint32_t frame = 0; frame < 16 || (frame < 400 && (still_captured != 0 || !facts_read())); ++frame) {
     present();
     still_captured = draw_standing();
     trace();
+    Sleep(5);
   }
   REQUIRE(still_captured == 0 && shared.rt_added_count == 0 && shared.rt_surface_count == 0);
   cell = "rests";
@@ -913,12 +932,14 @@ int main(int argc, char** arguments) {
   cell = "whole";
   const Object grass = object_of(43.f, 27);
   const Object bush = object_of(44.f, 30);
-  // Whether it is in the scene without its values; at rest between its turns it is in no request.
+  // Whether it is in the scene without its values; at rest between its turns the request says that it was drawn.
   const auto stands_bare = [&](uint64_t key) {
     const auto* const placement = placement_of(key);
+    const auto drawn = std::span(shared.rt_drawn).first(shared.rt_drawn_count);
     const std::unique_lock lock(runtime.mutex);
     const auto known = runtime.known.find(key);
-    return known != runtime.known.end() && !known->second.gone && !known->second.held.corners && (placement == nullptr || placement->surface == 0u);
+    return known != runtime.known.end() && !known->second.gone && !known->second.held.corners
+           && (placement != nullptr ? placement->surface == 0u : std::ranges::find(drawn, key) != drawn.end());
   };
   refuse(true);
   uint64_t grass_key = 0;
@@ -1084,7 +1105,7 @@ int main(int argc, char** arguments) {
     int rest = -1;
     std::span<const uint8_t> code;
   };
-  const std::array<Version, 9> versions = {{
+  const std::array<Version, 14> versions = {{
       {"a rigid object's", OWN_RIGID, -1, __rt_capture_rigid_sm3_values},
       {"a blend's", OWN_BLEND, -1, __rt_capture_rigid_blend_sm3_values},
       {"a branch's along the ground", OWN_BRANCH, 0, __rt_capture_branch_rest_ground_values},
@@ -1094,6 +1115,11 @@ int main(int argc, char** arguments) {
       {"a campaign tree's", OWN_CAMPAIGN_TREE, -1, __rt_capture_campaign_tree_values},
       {"grass's", OWN_GRASS, -1, __rt_capture_grass_sm4_values},
       {"a campaign plant's", OWN_CAMPAIGN_VEGETATION, -1, __rt_capture_campaign_vegetation_values},
+      {"a rigid object's under MSAA", OWN_RIGID_MS, -1, __rt_capture_rigid_sm41_values},
+      {"a cut-out's", OWN_CUT_OUT, -1, __rt_capture_rigid_cut_out_sm3_values},
+      {"a cut-out's under MSAA", OWN_CUT_OUT_MS, -1, __rt_capture_rigid_cut_out_sm41_values},
+      {"a rock's that blends with the ground", OWN_TERRAIN_BLEND, -1, __rt_capture_rigid_terrain_blend_sm3_values},
+      {"a blend's in the wind", OWN_WIND_BLEND, -1, __rt_capture_rigid_blend_wind_sm3_values},
   }};
   constexpr UINT OWN_CORNERS = 48;
   std::vector<float> random_values(size_t{16} * 4 * (OWN_CORNERS + 2));
