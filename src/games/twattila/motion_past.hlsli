@@ -384,7 +384,7 @@ bool MotionPastRigidPlacement(float4 rows[3], out float4 previous[3])
   previous = rows;
   // The campaign map's sky: a rigid mesh that hangs at a fixed step from the eye, so that only a turn of the camera moves it: its place
   // last frame is as far from last frame's eye [NV: RTX Remix a437ee8 geometry_resolver.slangh:161 calcMotionVectorForRayMiss, a
-  // direction's motion; RtxOptions.md rtx.skyBoxGeometries, a sky's meshes named by a mark, "no parallax"]. [OURS: the mark is its axes'
+  // direction's motion; RtxOptions.md rtx.skyBoxGeometries, a sky's meshes named by a mark, "no parallax"]. [OURS OP-577: the mark is its axes'
   // length: the D3D11 stream names no sky, and no other rigid object of 27 recorded frames has it (tw_motion_rigid T-SKY)]. By its place
   // it was lost where the camera travels more than MOTION_WIDE a frame or changes its speed by more than MOTION_OWN, and had the
   // motion of a dome that stands in the world.
