@@ -30,7 +30,7 @@ function Build-Test([string]$Exe, [string[]]$Overlay = @()) {
   if ($LASTEXITCODE -ne 0) { throw "Light Bounce RR test compile failed ($Exe)" }
 }
 # The mutants: one line of a header rewritten. Exactly one place must match, else the mutant tests nothing.
-$gate = 'RayTracedLightBouncePerPixel(aa->ray_reconstruction || (unified_nrd && !pair_refused))'
+$gate = 'RayTracedLightBouncePerPixel(aa->ray_reconstruction || mode_at_every_pixel)'
 $smooths = '!(rays && dlaa_bridge::bridge.nrd_bounce);'
 $mutants = [ordered]@{
   forced_on = 'rt_scene.hpp', $gate, 'RayTracedLightBouncePerPixel(true)'
