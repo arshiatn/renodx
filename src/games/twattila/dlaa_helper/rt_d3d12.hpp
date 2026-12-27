@@ -21553,6 +21553,12 @@ class RtScene12 {
         if (spoilt && SUCCEEDED(spoilt->Map(0, nullptr, &mapped))) {
           std::ranges::fill(std::span(static_cast<uint32_t*>(mapped), 4), test.value);
           spoilt->Unmap(0, nullptr);
+          // The game's corners are there first: without a turn of the buffer between the two copies the spoilt ones did not stay.
+          for (const auto& [from, to] : {std::pair{D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE},
+                                         std::pair{D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST}}) {
+            const auto turn = Transition(vertex_buffer_.Get(), from, to);
+            list->ResourceBarrier(1, &turn);
+          }
           uint32_t corners = 0;
           std::string draws;  // what there is to name: draw, kind, clusters of a set x instances
           for (uint32_t index = 0; index < compact_drawn; ++index) {
