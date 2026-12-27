@@ -91,9 +91,12 @@ template <typename Step>
 bool Reached(const Step& step, HANDLE answering = nullptr, ULONGLONG limit = END_LIMIT) {
   for (const ULONGLONG until = GetTickCount64() + limit; GetTickCount64() < until; Sleep(1)) {
     if (step()) return true;
-    // Nothing more comes from a process that ended, nor from a helper whose rays are off for good (its main.cpp RT_OFF): one last look.
+    // Nothing more comes from a process that ended, nor from a helper whose rays are off for good (its main.cpp RT_OFF), nor from one that was
+    // refused the rays' device while its FSR was never asked for: it asks again only behind that (main.cpp upscaler_first). One last look.
     if (answering != nullptr
-        && (WaitForSingleObject(answering, 0) == WAIT_OBJECT_0 || twattila::dlaa_bridge::TraceStatus().starts_with("Ray tracing off after"))) break;
+        && (WaitForSingleObject(answering, 0) == WAIT_OBJECT_0 || twattila::dlaa_bridge::TraceStatus().starts_with("Ray tracing off after")
+            || (twattila::dlaa_bridge::bridge.upscaler == twattila::dlaa_bridge::UPSCALER_FSR
+                && twattila::dlaa_bridge::TraceStatus().starts_with("Ray tracing: no D3D12 device")))) break;
   }
   return step();
 }
@@ -720,11 +723,14 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     TakeCard("starts", STARTS_VIDEO_GB, STARTS_RAM_GB);
   }
   Game game;
-  Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
-                                    game.device.GetAddressOf(), nullptr, game.context.GetAddressOf()))
-            && SUCCEEDED(game.device.As(&game.device5)) && SUCCEEDED(game.context.As(&game.context4))
-            && SUCCEEDED(game.device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&game.tail))),
-        "the game's D3D11 device on the GPU");
+  const auto make_device = [&game] {
+    Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                      game.device.GetAddressOf(), nullptr, game.context.GetAddressOf()))
+              && SUCCEEDED(game.device.As(&game.device5)) && SUCCEEDED(game.context.As(&game.context4))
+              && SUCCEEDED(game.device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&game.tail))),
+          "the game's D3D11 device on the GPU");
+  };
+  make_device();
   auto& bridge = bridge_api::bridge;
   using Clock = std::chrono::steady_clock;
   const auto ms_since = [](Clock::time_point start) {
@@ -794,10 +800,12 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
   std::vector<long> quiet_reconstruction;
   std::vector<long> quiet_scene;
   const ULONGLONG LATE_ANSWER_LIMIT = bridge_api::OPEN_BUDGET_MS + 10000;
-  // The last start's textures leave the card with the context's next Flush (1.2 GB), so that it comes before the ticket goes.
+  // The last start's textures leave the card with the context's next Flush (1.2 GB), so that it comes before the ticket goes. The device goes too:
+  // a job that runs alone meanwhile can reset the card, which would take it along.
   const auto leave_card = [&] {
     game.context->ClearState();
     game.context->Flush();
+    game = {};
     FreeCard();
   };
   const auto run = [&](const Start& start) {
@@ -805,6 +813,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       leave_card();
       Sleep(start.quiet_ms);
       TakeCard("starts after quiet", STARTS_VIDEO_GB, STARTS_RAM_GB);
+      make_device();
     }
     SetEnvironmentVariableW(L"RENODX_TW_REPLAYABLE", start.replayable ? L"1" : nullptr);
     SetEnvironmentVariableW(L"RENODX_TW_TEST_WARM_DELAY_MS",
@@ -1357,6 +1366,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // Those with the masks, the ones that still get rays.
     leave_card();
     TakeCard("older blocks with rays", STARTS_VIDEO_GB, STARTS_RAM_GB);
+    make_device();
     for (uint32_t version = bridge_api::MASKS_VERSION; version < bridge_api::VERSION; ++version) {
       const std::string name = std::format("an older addon's block (v{})", version);
       run({.name = name.c_str(), .bridge_version = version});

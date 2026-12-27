@@ -36,6 +36,19 @@ if ($Rows.Count -eq 0) {
     'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion',
     'case=soft route=nrd bed=1 fault=turn', 'case=soft route=builtin bed=1 fault=turn', 'case=soft route=nrd idle=1 fault=idle', 'case=soft route=nrd start=apart fault=lost')
 }
+# Each planted fault's own check (tests.cpp).
+$soft = "FAIL: the late surface's soft shadow is the ground's own at its place"
+$caught = @{
+  own_ground = 'FAIL: the planted fault, told by the textures and by the picture'
+  own_water = 'FAIL: the planted fault, told by the textures and by the picture'
+  rows = "FAIL: the shadow of the late surface's own place"
+  blocks = "FAIL: the bed's sun comes through the late surface"
+  bed = $soft
+  motion = $soft
+  turn = $soft
+  lost = $soft
+  idle = "FAIL: the late light's memory goes 600 frames after its last request and comes back with the next"
+}
 $failed = @()
 $bytes = @{}  # inputs=start's and inputs=exchange's
 foreach ($row in $Rows) {
@@ -43,8 +56,13 @@ foreach ($row in $Rows) {
   # A ticket a row, from its scene, reckoned before, to its last picture.
   try { Invoke-AskingForCard $exe ($row -split ' ') -Note 'tw_late_sun' -Minutes 8 -VramGb $NeedVramGb -RamGb $NeedRamGb -NoLock:$NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
   if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
-  # A fault's run must fail.
-  if (($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
+  if ($row -match 'fault=(\w*)') {
+    # A fault's run must fail by its own check: no ticket, no helper, a set-up's check or the time limit shows nothing.
+    $line = $caught[$Matches[1]]
+    if ($LASTEXITCODE -eq 0 -or -not $line -or -not @($lines | Where-Object { "$_".StartsWith($line) }).Count) { $failed += "$row (NOT PROVEN: '$line' missing)" }
+  } elseif ($LASTEXITCODE -ne 0) {
+    $failed += $row
+  }
   $log = Join-Path $folder 'renodx-tw-dlaa64.log'
   if (Test-Path -LiteralPath $log) {
     for ($wait = 0; $wait -lt 100; $wait++) {
