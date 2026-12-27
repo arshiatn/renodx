@@ -30,7 +30,12 @@
 #define PT_EYE GlobalPlace(Camera())
 #define PT_MINIMUM_THROUGHPUT ((float)((probe_mode >> 27) & 15u) * 0.01f)
 #define PT_ROULETTE_CONTINUE (((probe_mode >> 31) != 0u) ? 0.8f : 1.f)
+// -D PT_LAB_SKY_ELSEWHERE: something else brings the first surface's sky; what a path's surfaces keep of the sky goes back all the same.
+#if defined(PT_LAB_SKY_ELSEWHERE)
+#define PT_FIRST_SKY false
+#else
 #define PT_FIRST_SKY true  // the first ray's sky too goes back onto its own surface
+#endif
 #define PT_SKY_READ true
 // -D PT_LAB_SHINE: every surface with F0 0.04; its shine's paths go back onto their own surface too.
 #if defined(PT_LAB_SHINE)

@@ -164,8 +164,10 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
     frame->torch_tries = PT_MOST_TORCH_TRIES;
     frame->mirror_bounces = 16;
   }
-  // The presets' numbers are for paths whose surfaces take the sky as a light sample (sky_picked): there the cut only ends what comes after
-  // it. Without the sky's map the second surface's sky comes with the second ray alone, whoever brings the first surface's (its first ray,
+  // The presets' numbers are for paths whose surfaces take the sky as a light sample (sky_picked): there a cut surface keeps its pick's part
+  // of the sky and loses its own leaving ray's, as in NVIDIA's sample. With her numbers the cut takes more here than there while a path's
+  // surfaces are matte (OP-005): all walls at 0.05 2.5 to 4.5 % against 1.1 to 2.7 %, calculated; gone with the hits' shine (R-2386 S6).
+  // Without the sky's map the second surface's sky comes with the second ray alone, whoever brings the first surface's (its first ray,
   // or the game's own ambient in the hybrid), and the first surface's colour is in the throughput, as in NVIDIA's: at 0.05 the sky on the
   // ground beside a wall is lost wherever the two colours' product is under 0.029, most of Attila's walls. So RTXDI's own default then,
   // 0.01, in every preset, which NVIDIA's path tracer whose rays bring the sky has too.

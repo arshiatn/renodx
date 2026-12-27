@@ -41,8 +41,8 @@
 //  - [OURS OP-256] the primary has the face rule only where it shines, by the plane through its neighbours' positions where they lie
 //    on one (PlaneTrusted), until R-2381's own normal from the G-buffer pass;
 //  - [OURS OP-004] 40 the sky's light is scaled by the normal of the surface that takes it (SkyCalibration; with the map's Game's Look
-//    EnvReceiver), until NVIDIA's form of the map. With PT_SKY_FIRST a shift that moves that surface works it out anew, a leaving ray's
-//    share with it; without it the neighbour's scale and share stay with the sample, as FullSample's do: a small known bias.
+//    EnvReceiver), until NVIDIA's form of the map. A shift that moves that surface works it out anew, a leaving ray's share with it
+//    (RAB_GetPTSampleTargetPdfForSurface).
 // Path length (the unit rule, [OURS] 25): RTXDI counts the primary surface as vertex 1, a path's surfaces from 2
 // (PathTracerState.hlsli:158) and a light sample as a vertex of its own (InitialSamplingPathTracerContext.hlsli:200-203);
 // the depth convention and its counts at PT_MAX_BOUNCE_DEPTH below.
@@ -595,7 +595,9 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
     const float density = RAB_SurfaceEvaluateBrdfPdf(surface, direction);
     const float chance = PtSkyChance(direction);
     light_sample.position = surface.position + direction * RAB_DISTANT_LIGHT_DISTANCE;
-    light_sample.radiance = PtSkyToward(surface, direction) * density;
+    // A replay whose ray met nothing hands over an empty surface: without a normal the game's scale of the sky is no number, and the pixel that
+    // asked would lose the path it had (RTXDI_FinalizePTResampling).
+    light_sample.radiance = (density > 0.f) ? PtSkyToward(surface, direction) * density : 0.f;
     light_sample.light = PT_PICKED_SKY;
     light_sample.share = (chance > 0.f) ? chance / (chance + density) : 0.f;
     return light_sample;
@@ -712,15 +714,16 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 // rays end there, so such a vertex is outside its paths.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_LightSampling.hlsli:96
 // RAB_GetPTSampleTargetPdfForSurface (the reflected radiance, BSDF x cosine).
-// With PT_SKY_FIRST the sky's light is worked out for `surface`, not taken as stored [OURS, with 40: the game gives its sky by
+// The sky's light is worked out for `surface`, whoever brings the first surface's, not taken as stored [OURS, with 40: the game gives its sky by
 // the receiver's normal, so the two planes of a roof get different light from one direction; NVIDIA's sample keeps the stored
 // light, right for a sky by direction alone]. Only a sky's vertex lies that far here: the passes leave the lights' samples
 // out (PT\TemporalResampling.hlsli:228-231, PT\SpatialResampling.hlsli:145-148). The rule itself is NVIDIA's newest: a kept
 // endpoint, its light worked out for each receiver.
 // src: NVlabs falcor2@897e642:docs/design/lighting-and-sampling.md:140 "Retained endpoints"; Falcor@759aad0:Source/Modules/
 // ReSTIRPathTracing/HybridShiftTraceRays.slang:302-307 (its option temporalUpdateForDynamicScene, off as shipped).
-// Past the first surface that light is a leaving ray's part, for `surface` and its own density: the stored part would be thrown away with the
-// stored light, and the sky counted too much [OURS OP-560: 40 carried on; FullSample keeps the stored light with its part].
+// Past the first surface that light is a leaving ray's part, for `surface` and its own density: with the part of the surface it was drawn at,
+// as FullSample keeps it, that part and the pick's do not add up to one sky where the two surfaces' normals differ.
+// [NV: Falcor@759aad0 Source/Modules/ReSTIRPathTracing/Shift.slang:322, :325, :350-352; ReSTIRPT.slang:484-497 (the sky is kept bare)]
 static bool pt_sky_refused = false;  // the shift under way may not join its receiver to the sky (RAB_ReconnectionDenoiserCallback)
 float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_Surface surface) {
 #if defined(PT_LAST_SCENE_BUILD)
@@ -764,7 +767,7 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
 #endif
   float lobe = PtClearOfFace(surface, to_vertex) ? RAB_SurfaceEvaluateBrdfPdf(surface, to_vertex / max(vertex_distance, 1e-6f)) : 0.f;
 #if !defined(MUTANT_SENDERS_SKY)
-  if (PT_FIRST_SKY && vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
+  if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
     const float3 direction = PtSkyVertexDirection(vertex, surface);
     radiance = RAB_IsSurfaceValid(surface) ? PtSkyToward(surface, direction) : PtLeavingSky(surface, direction, lobe);
   }

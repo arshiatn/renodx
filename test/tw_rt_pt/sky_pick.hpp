@@ -14,8 +14,12 @@
 //     +4 %, over the whole foot +0.06 % +- 0.13), so the fault is asked with a rule that reaches ten times as far, and the right code with it;
 //     under the bright map as in K1, for under the game's even sky the ray's share is near 1 there and the whole fault +1.25 % +- 0.13 (told).
 //     Planted fault: that sky without its share, which the initial pass alone must not see.
+//     Then the ground at the corner of two walls, the first surface's sky from elsewhere (sky_first off) and no second surface joined, so
+//     that every picked sky goes to its neighbours by their own rays, under Game's Look. Planted fault: a neighbour whose ray meets nothing
+//     asks the empty surface for the game's scale, which is no number there, and the pixel loses the path it had.
 // K3 (part sky_same), identity: a path that ends at a picked sky, and one whose own ray left to it past its second surface, moved onto the
-//     surface it came from. Planted faults: the pick's point forgotten; K2's.
+//     surface it came from. Planted faults: the pick's point forgotten; K2's. And the second with the first surface's sky from elsewhere and
+//     the light stored with the path doubled, which no shift may take: planted fault, the kept sky worked out anew only with sky_first.
 // K4 (part sky_same): without a map the picture is the one without the pick, and another tree's where one is told.
 // K5 (part sky_same): at Fast a dark surface keeps its first ray's sky, and where that sky is not the path's, own_sky all the same. Planted
 //     faults: Fast's own cut there; a cut path that ends before its ray.
@@ -54,6 +58,7 @@ class SkyPickTest {
   }
   void RunKept() {
     for (const bool bright : {false, true}) AtTheFootOfAWall(bright);
+    AtTheCorner();
   }
   // `other_tree`: a repository whose paths are the same where there is no map, or empty.
   void RunSame(const std::string& other_tree) {
@@ -77,9 +82,9 @@ class SkyPickTest {
   // The least footprint of a joined surface a hundred times NVIDIA's (minConnectionFootprint 0.02): about ten times the distance. Any rule is
   // unbiased, a path it refuses is moved by its random numbers.
   // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/PathReconnectibility.hlsli:44-56 RTXDI_CalculateFootprintParameters.
-  static TextChange JoinedFromFarther() {
-    return {"PathReconnectibility.hlsli", "footprintThreshold = primaryRayFootprint * localMinConnectionFootprint * localMinConnectionFootprint;",
-            "footprintThreshold = 100.f * primaryRayFootprint * localMinConnectionFootprint * localMinConnectionFootprint;"};
+  static TextChange JoinedFromFarther(const std::string& footprints = "100.f") {
+    constexpr const char* RULE = "primaryRayFootprint * localMinConnectionFootprint * localMinConnectionFootprint;";
+    return {"PathReconnectibility.hlsli", std::string("footprintThreshold = ") + RULE, "footprintThreshold = " + footprints + " * " + RULE};
   }
 
   static double Brightness(const Row4& light) { return (0.2126 * light[0]) + (0.7152 * light[1]) + (0.0722 * light[2]); }
@@ -263,6 +268,70 @@ class SkyPickTest {
     }
   }
 
+  void AtTheCorner() const {
+    constexpr size_t STEP = 128;
+    constexpr size_t MOST = 4096;
+    constexpr uint32_t FRAMES = 4;
+    const std::string test = "K2, Game's Look, at a corner, no second surface joined";
+    const PictureCamera camera = PictureCameraAt({1.1, 1.2, -1.1}, -0.78539816, -0.657);
+    Picture picture = Under(&look_);
+    picture.more_defines = {"PICTURE_FLAT", "PICTURE_EVEN_HITS", "PICTURE_ONE_COLOUR"};
+    if (!picture.CreateUnderSky(SkyScene::HOUSE)) return Check(false, test + ": the scene");
+    std::vector<size_t> ground;  // within 2 m of the corner
+    const auto light_of = [&](size_t start, bool reused) {
+      Chain chain(&picture);
+      twattila::dlaa_helper::SetPtQuality(twattila::dlaa_helper::PtQuality::MEDIUM, 1, &chain.frame);
+      chain.frame.arm = reused ? PtArm::UNBIASED : PtArm::INITIAL_ONLY;
+      chain.frame.minimum_throughput = 0.f;
+      const uint32_t frames = (reused ? FRAMES : 1);
+      chain.Restart(5'000'000 + (static_cast<uint32_t>(start) * 8) + FRAMES - frames);
+      picture.module_defines = reused ? std::vector<std::string>{} : std::vector<std::string>{BY_RAYS};
+      bool ran = true;
+      for (uint32_t number = 0; ran && number < frames; ++number) ran = chain.WholeFrame(camera);
+      picture.module_defines.clear();
+      if (!ran) return -1.;
+      if (ground.empty()) {
+        const std::vector<Row4> positions = picture.Positions();
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          const Row4& at = positions[pixel];
+          if (at[3] > 0.f && at[1] < 0.001f && std::hypot(at[0], at[2]) < 2.f) {
+            ground.push_back(pixel);
+          }
+        }
+        if (ground.size() < 1000) return -1.;
+      }
+      const std::vector<Row4> bounce = picture.Bounce();
+      double light = 0.;
+      for (const size_t pixel : ground) light += Brightness(bounce[pixel]);
+      return light;
+    };
+    const std::vector<Fault> builds = {{"", {JoinedFromFarther("1e6f")}},
+                                       {"an empty surface asked for the sky", {{BRIDGE, "(density > 0.f) ? PtSkyToward(surface, direction) * density : 0.f;", "PtSkyToward(surface, direction) * density;"}, JoinedFromFarther("1e6f")}}};
+    for (const Fault& build : builds) {
+      const bool good = build.name.empty();
+      std::vector<double> apart;
+      double known = 0.;
+      Mean off;
+      while (apart.size() < MOST) {
+        picture.changes = build.changes;
+        const double asked = light_of(apart.size(), true);
+        picture.changes.clear();
+        const double by_rays = light_of(apart.size(), false);
+        if (asked < 0. || by_rays < 0.) return Check(false, std::format("{}: the passes ({} pixels)", test, ground.size()));
+        apart.push_back(asked - by_rays);
+        known += by_rays;
+        if (apart.size() % STEP != 0) continue;
+        off = MeanOf(apart);
+        const double whole = std::max(known / static_cast<double>(apart.size()), 1e-9);
+        off.value /= whole;
+        off.error /= whole;
+        if (3. * off.error <= BAR) break;
+      }
+      const std::string text = std::format("{}{}, the pick, reused: against new paths by rays alone {:+.3f} % +- {:.3f} ({} pixels, {} starts)", good ? "" : build.name + " is seen: ", test, 100. * off.value, 100. * off.error, ground.size(), apart.size());
+      Check(good ? (known > 0. && std::abs(off.value) <= BAR && 3. * off.error <= BAR) : (-off.value - (3. * off.error) > 3. * BAR), text);
+    }
+  }
+
   // The identity kernel (rt_pt_bridge_lab.hlsl) at the foot of the box, where a second surface is too near to be joined.
   void OntoItself() const {
     const PictureCamera camera = PictureCameraAt({0.6, 0.7, 3.5}, 1.5707963, -0.4);
@@ -273,7 +342,10 @@ class SkyPickTest {
       std::vector<std::string> defines;
       size_t wrong = 0;  // the class it has to miss: 1 the pick's, 2 the leaving ray's
     };
-    const std::vector<Build> builds = {Build{}, {.fault = {.name = "the pick's point forgotten"}, .defines = {"MUTANT_RECORD_POINT_LOST"}, .wrong = 1}, {.fault = SkyWhole(), .wrong = 2}};
+    const TextChange doubled = {BRIDGE, "  const float3 vertex = position;", "  const float3 vertex = position; radiance *= 2.f;"};
+    const std::vector<Build> builds = {Build{}, {.fault = {.name = "the pick's point forgotten"}, .defines = {"MUTANT_RECORD_POINT_LOST"}, .wrong = 1}, {.fault = SkyWhole(), .wrong = 2},
+                                       {.fault = {.name = "the first surface's sky from elsewhere, the stored light doubled", .changes = {doubled}}, .defines = {"PT_LAB_SKY_ELSEWHERE"}},
+                                       {.fault = {.name = "the same, the kept sky worked out anew only with sky_first", .changes = {doubled, {BRIDGE, "    radiance = RAB_IsSurfaceValid(surface) ?", "    if (PT_FIRST_SKY) radiance = RAB_IsSurfaceValid(surface) ?"}}}, .defines = {"PT_LAB_SKY_ELSEWHERE"}, .wrong = 2}};
     for (const Build& build : builds) {
       std::array<size_t, 2> paths = {};  // the picked sky's, the leaving ray's
       std::array<size_t, 2> over = {};
@@ -304,7 +376,7 @@ class SkyPickTest {
       }
       picture.changes.clear();
       const std::string text = std::format("K3{}{}: moved onto its own surface, a path that picked the sky: {} of {} over the limit, by at most {:.3g} times; one that left to it further on: {} of {}, {:.3g} times; {} more in the texel beside",
-                                           build.wrong != 0 ? " seen: " : "", build.fault.name, over[0], paths[0], largest[0], over[1], paths[1], largest[1], beside);
+                                           build.wrong != 0 ? " seen: " : build.fault.name.empty() ? "" : ", ", build.fault.name, over[0], paths[0], largest[0], over[1], paths[1], largest[1], beside);
       const bool enough = paths[0] >= 1000 && paths[1] >= 1000;
       if (build.wrong == 0) {
         Check(enough && over[0] == 0 && over[1] == 0 && beside * 10'000 <= paths[1] + beside, text);
