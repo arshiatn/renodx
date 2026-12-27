@@ -8,8 +8,8 @@ namespace twattila::dlaa_helper {
 // in a battle's first traces misses most of the others [NV: dxvk-remix a437ee8 rtx_context.cpp:663-687, :783, rtx_resources.cpp:758-818: every
 // buffer of the frame stands before the textures get their budget].
 // [OURS OP-357: the wait has an end. NVIDIA's buffers are made in every run; here the trace asks ReSTIR PT and another request makes its
-// memory, which may stay away: PT_AWAY traces. And it comes once a scene: the materials' return is a new scene to ReSTIR PT, it asks anew,
-// and both would take turns for ever.]
+// memory, which may stay away: PT_AWAY traces. And it comes once a scene: a new set or another mode lets ReSTIR PT ask anew, and both would
+// take turns for ever.]
 // No D3D12 in here: test\tw_materials_wait plays it without a card.
 class MaterialsWait {
  public:

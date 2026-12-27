@@ -408,6 +408,9 @@ void Cells() {
   for (const int none : {1, 2, 5}) {
     Cell("the same, no surface in the first traces of the return", {.free = ROOM_FOR_ONE, .paths = LARGE, .brings_after = none}, MATERIALS_ONCE);
   }
+  // The wait is over in trace 9. The new set's ReSTIR PT looks and is refused, and waits four traces for what may be on its way out; the first
+  // surfaces of the return come in them.
+  Cell("the same, a new set between the wait's end and the first surface", {.free = ROOM_FOR_ONE, .paths = LARGE, .new_set_at = 10, .brings_after = 1}, MATERIALS_ONCE);
   Want soon = MATERIALS_ONCE;
   soon.materials_by = AWAY + 3 + LEAVING;
   Cell("the Light Bounce never comes", {.free = ROOM_FOR_ONE, .paths = SMALL, .bounced = NOT_EVER}, soon);
