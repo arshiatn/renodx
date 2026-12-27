@@ -66,6 +66,17 @@ float2 BattleFogOf(float4 a, float4 b, float4 c, float way, float across, float 
   return float2(FogOfStrength(saturate(clear * clear * (3.f - 2.f * clear) * amount), c.z), amount);
 }
 
+// The curve's numbers (a's w, b and c) out of the game's own fog constants: the one place they are worked out, for the texels
+// (rt_fog_numbers.cs_5_0.hlsl) and for a draw that has the constants bound (rt_smoke_fog.hlsli).
+// (The game divides by 0 at strength 1; every strength below it is over the 1e-6. From a way of 0.1 mm on the same fog, and no
+// infinite number, which a reader's compiler may take for impossible.)
+void BattleFogNumbers(float distance_start, float distance_strength, float distance_scale, float height_bottom, float height_top, float height_strength,
+                      float colour_blend, float clear_distance, float strength, out float4 a, out float4 b, out float4 c) {
+  a = float4(0.f, 0.f, 0.f, height_top - height_bottom);
+  b = float4(height_strength, 1.f / max(1000.f * (1.f - saturate(distance_strength)), 1e-6f), (1.f - saturate(distance_start)) * 8.f - 4.f, distance_scale);
+  c = float4(1.f / max(0.00100000005f, clear_distance), colour_blend, strength, BATTLE_FOG_MARK);
+}
+
 // The stretch of a camera ray that can hold any of the game's fog (x from, y to, in the game's units, as BattleFogOf's; `level`
 // and `climb`: how far level and up a unit of the ray goes); x >= y: none. Outside it the curve moves by at most e^-12 [NV: dx12_forest_ray_tracing
 // fog_march_segment.h:62-117, Apache-2.0; hers from her fog's ceiling, here the distance fog's start and the height fog's top].

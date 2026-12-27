@@ -17,9 +17,10 @@
 Texture2DArray<float4> t_rt_volume_light : register(t43);  // a cell: x the brightness of the torches' light (not their glow setting), y and z its colour, w the sun's share x its samples; or the sun alone in x, y
 Texture2D<uint4> t_rt_smoke_torches : register(t44);       // the torches the set was lit by, and their places on the ground (dlaa_bridge.h)
 Texture2DArray<float2> t_rt_volume_all : register(t45);    // the torches' brightness without their shadows; the sun's samples
+Texture2DArray<float> t_rt_volume_age : register(t46);     // a cell's age as a share of 128 frames (rt_smoke_fog.hlsli)
 SamplerState s_rt_volume_linear : register(s11);           // linear, clamp
 cbuffer rt_fog_view : register(b10) {
-  uint4 rt_fog_state;     // x bits: 2 this frame's store has the torches, 4 the sun's share, 8 it holds the sun alone; w the frame
+  uint4 rt_fog_state;     // x bits: 1 the fog march (rt_fog.hlsli), 2 this frame's store has the torches, 4 the sun's share, 8 it holds the sun alone, 16 the fog before a puff takes its light (rt_smoke_fog.hlsli); w the frame
   float4 rt_fog_grid;     // near, range (metres), slices, 1 / slices
   float4 rt_fog_rows[3];  // rows 0, 1 and 3 of the view-projection the store was made with
   uint4 rt_fog_cells;     // cells across, down, slices, 0
@@ -85,6 +86,25 @@ float2 SmokeStoredSamples(float4 at) {
               t_rt_volume_all.SampleLevel(s_rt_volume_linear, float3(at.xy, min(at.z + 1.f, rt_fog_grid.z - 1.f)), 0.f), at.w);
 }
 
+float SmokeStoredAge(float4 at) {
+  return lerp(t_rt_volume_age.SampleLevel(s_rt_volume_linear, at.xyz, 0.f),
+              t_rt_volume_age.SampleLevel(s_rt_volume_linear, float3(at.xy, min(at.z + 1.f, rt_fog_grid.z - 1.f)), 0.f), at.w);
+}
+
+// Red, green and blue out of the store's brightness (Rec. 709's weights), Co and Cg.
+float3 SmokeStoredColour(float3 stored) {
+  const float middle = stored.x - 0.1404f * stored.y - 1.4304f * stored.z;  // of red and blue
+  return max(middle + float3(stored.y, 2.f * stored.z, -stored.y), 0.f);
+}
+
+// The sun's share at `at`, `light` what SmokeStored gives there: two averages divided last; no sample, or a store without the sun: 1.
+float SmokeSunOf(float4 light, float4 at) {
+  [branch]
+  if ((rt_fog_state.x & 4u) == 0u) return 1.f;
+  const float2 sun = (((rt_fog_state.x & 8u) != 0u) ? light.xy : float2(light.w, SmokeStoredSamples(at).y));
+  return (sun.y > 1e-3f) ? saturate(sun.x / sun.y) : 1.f;
+}
+
 // The share of the torches' light that arrives at the store's `place` (across, down) and `depth`: two averages, divided last [Heitz, Hill, McGuire
 // 2018, eq. 25; both near 0: 1, section 4.2]. Not moved: RTX Remix's own drawn particles read so [NV: a437ee8 dust_particles_vertex.vert.slang:33,
 // VOLUME_LIGHTING_NO_JITTER, :104-110]; its move of 5 cells is for particles a ray meets. Past the sides and the end: the edge's share, behind the
@@ -129,9 +149,7 @@ float SmokeSunShare(float3 world, float behind) {
   [branch]
   if (depth <= rt_fog_grid.x) return 1.f;
   const float4 at = SmokeStorePlace(float2(dot(clip, rt_fog_rows[0]), dot(clip, rt_fog_rows[1])) / max(depth, 1.0002184e-3f) * float2(0.5f, -0.5f) + 0.5f, depth);
-  const float4 light = SmokeStored(at);
-  const float2 sun = (((rt_fog_state.x & 8u) != 0u) ? light.xy : float2(light.w, SmokeStoredSamples(at).y));
-  return (sun.y > 1e-3f) ? saturate(sun.x / sun.y) : 1.f;
+  return SmokeSunOf(SmokeStored(at), at);
 }
 
 #else
