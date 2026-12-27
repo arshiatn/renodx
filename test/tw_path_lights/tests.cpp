@@ -458,15 +458,24 @@ int main(int argc, char** argv) {
     return Ratio(four_frames(0.4f, visibility), low, visibility, 0.001, &on_screen);
   };
 
-  // The light a rough hall's rays take from the screen. `ways`: the same rays, each with its direction in its light's place.
+  // The light a rough hall's rays take from the screen. `ways`: the same rays, each with its direction in its light's place, once from 0 to 1
+  // for the signs, once its sizes alone: the picture's light is good to 0.05 % of itself, which from 0 to 1 is 0.001 of a direction, 1 % of the
+  // density along a surface.
+  struct Ways {
+    gpu::Pass turned;
+    gpu::Pass sizes;
+  };
   constexpr float HALL_ROUGHNESS = 0.88f;
   constexpr float SHARE_ROUGHNESS = 0.7f;  // without the environment no ray leaves past ROUGH_LIMIT
   const std::string ray = "PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal)";
-  const Files ray_ways = {{"rt_path.hlsli", {{"const float3 sample_light = " + ray + ";", "const float3 sample_light = any(" + ray + " > 0.f) ? direction * 0.5f + 0.5f : 0.f;"}}}};
-  const auto rough_reflection = [&](gpu::Pass* pass, gpu::Pass* ways, uint32_t flags = REFLECTION) {
+  const auto ray_ways = [&](const std::string& said) {
+    return Files{{"rt_path.hlsli", {{"const float3 sample_light = " + ray + ";", "const float3 sample_light = any(" + ray + " > 0.f) ? " + said + " : 0.f;"}}}};
+  };
+  const auto rough_reflection = [&](gpu::Pass* pass, Ways* ways, uint32_t flags = REFLECTION) {
     Settings settings = {.flags = flags, .roughness = HALL_ROUGHNESS, .seen_light = {0.2f, 0.4f, 2.4f}, .next_range = 0.01f};
     const Picture whole = run(&hall, pass, settings);
-    const Picture turned = run(&hall, ways, settings);
+    const Picture turned = run(&hall, &ways->turned, settings);
+    const Picture sizes = run(&hall, &ways->sizes, settings);
     Judged judged = {.passed = true, .text = "the light kept, known"};
     double worst = 0.0;
     double worst_colour = 0.0;
@@ -482,7 +491,7 @@ int main(int argc, char** argv) {
         if (!(weight > 0.01)) continue;
         const Texel& place = hall.places[index];
         Vector way = {};
-        for (size_t axis = 0; axis < 3; ++axis) way[axis] = static_cast<float>((turned.light[index][axis] / weight * 2.0) - 1.0);
+        for (size_t axis = 0; axis < 3; ++axis) way[axis] = static_cast<float>(std::copysign(sizes.light[index][axis] / weight, (turned.light[index][axis] / weight * 2.0) - 1.0));
         ++rays;
         const Vector normal = {hall.normals[index][0], hall.normals[index][1], hall.normals[index][2]};
         const Vector view = Sized(Minus(hall.eye_place, {place[0], place[1], place[2]}), 1.f);
@@ -502,7 +511,7 @@ int main(int argc, char** argv) {
   };
   // Where the ray's first surface is off the screen the light is a second one's: both rays' parts count, the second's by a matt surface at an
   // angle nobody stores, so between its least and its most. These texels are dark once the rays after the first go nowhere. About 210 a frame.
-  const auto second_surface = [&](gpu::Pass* pass, gpu::Pass* ways) {
+  const auto second_surface = [&](gpu::Pass* pass, Ways* ways) {
     constexpr float THRESHOLD = 0.4f;
     double least = 1e30;
     double most = 0.0;
@@ -510,7 +519,7 @@ int main(int argc, char** argv) {
     for (uint32_t frame = 1; frame <= 8; ++frame) {
       Settings settings = {.flags = REFLECTION, .frame = frame, .roughness = HALL_ROUGHNESS, .seen_light = {0.2f, 0.4f, 2.4f}};
       const Picture whole = run(&hall, pass, settings);
-      const Picture turned = run(&hall, ways, settings);
+      const Picture turned = run(&hall, &ways->turned, settings);
       settings.next_range = 0.01f;
       const Picture first = run(&hall, pass, settings);
       settings.next_range = 100.f;
@@ -582,10 +591,10 @@ int main(int argc, char** argv) {
   }
   gpu::Pass player = reflection_of(Build::GRID, false);
   std::map<Build, gpu::Pass> seen;
-  std::map<Build, gpu::Pass> ways;
+  std::map<Build, Ways> ways;
   for (const Build build : {Build::GRID, Build::READER}) {
     seen.emplace(build, reflection_of(build, true));
-    ways.emplace(build, reflection_of(build, true, ray_ways));
+    ways.emplace(build, Ways{.turned = reflection_of(build, true, ray_ways("direction * 0.5f + 0.5f")), .sizes = reflection_of(build, true, ray_ways("abs(direction)"))});
     gpu::Pass* pass = &seen.at(build);
     const auto report = [&](const char* cell, const Judged& judged) { Report(judged.passed, std::format("{} {}: {}", cell, names.at(build), judged.text)); };
     report("g", rough_reflection(pass, &ways.at(build)));
