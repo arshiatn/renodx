@@ -220,8 +220,8 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
   }
 #if defined(LATE_SURFACE) && !defined(CONTROL_LATE_BEHIND_ITSELF)
   // A light behind the triangle [NV: RTXDI FullSample RAB_Surface.hlsli:230]. The ground needs no such line, its own body blocks the
-  // ray: a late surface stands in none.
-  if (dot(surface.plane, light_sample.position - surface.position) <= 0.f) return 0.f;
+  // ray: a late surface stands in none. (A neighbour on the ground has no plane here: without the first question its picks' chances were 0.)
+  if (any(surface.plane != 0.f) && dot(surface.plane, light_sample.position - surface.position) <= 0.f) return 0.f;
 #endif
   // dev: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148: target 0 for a light the tile does not list; such a
   // light keeps the game's unshadowed light. The tiles list this trace's lights: one of the last trace's by its place here.

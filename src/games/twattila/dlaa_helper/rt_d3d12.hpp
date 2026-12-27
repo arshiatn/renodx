@@ -12348,6 +12348,16 @@ class RtScene12 {
                               .build = late_build,
                               .di_pass = (SigmaFault(L"late_torch_words") ? std::array<uint32_t, 8>{} : decided.di_pass)};
         late_torch_passes_.di_pass[2] &= ~DI_SUN;
+        if (with_sun) {
+          // Then none of the ground's picks beside them: those are of the sun and the torches together, these things' of the torches alone.
+          // Reuse between the two would be right on average, but with sparks as bright as the sun [OURS: NVIDIA's second surface picks among
+          // every kind of light that the first has, RTXDI FullSample ShadeSecondarySurfaces.hlsl:95-103, LightingPasses.cpp:58-62].
+          late_torch_passes_.di_pass[2] |= DI_NO_SPATIAL;
+        }
+        if (decided.neeat == nullptr) {
+          // The ground's picks beside them (rt_late_torches.hlsl): its light surface, which this list left in COMMON.
+          late_torch_passes_.textures.emplace_back(light_surface_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
 #if defined(RENODX_NEEAT)
         if (decided.neeat != nullptr) {
           late_torch_passes_.constants.lights_in_bounce |= (neeat_picks_.candidates << LIGHTS_NEEAT_CANDIDATES_SHIFT) | (neeat_picks_.rays << LIGHTS_NEEAT_RAYS_SHIFT);

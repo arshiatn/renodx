@@ -41,6 +41,7 @@ RAB_Surface LateTorchSurface(uint2 pixel) {
 #endif
   surface.position = late.position.xyz;
   surface.depth = late.position.w;
+  surface.view_depth = ClipOf(late.position.xyz, view_projection).w;  // the ground's unit: RTXDI holds the two against each other
   // The ground's start (rt_di_initial.hlsl), whose plane is known here.
   surface.origin = StartPast(RayOrigin(late.position, surface.plane, true), late.position);
   surface.texel = uint4(PackRgba8(float4(surface.normal * 0.5f + 0.5f, 1.f - own.roughness)), PackRgba8(float4(sqrt(own.albedo), own.reflectance)),
