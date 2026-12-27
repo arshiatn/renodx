@@ -291,7 +291,7 @@ void Switches() {
   Check(frame(game, looks) && made(game), "2 the torches on again: made again");
   Page picked = looks;
   picked.rays.smoke_light = AUTO;
-  Check(frame(game, picked) && none(), "2 Auto before the helper's word: none");
+  Check(frame(game, picked) && sun_made(game), "2 Auto before the helper's word: the sun's own arrays alone");
   bridge.shared->rt_volume_auto = bridge_api::RT_VOLUME_ULTRA;
   Check(frame(game, picked) && made(game), "2 Auto once the helper said Ultra: made");
 
