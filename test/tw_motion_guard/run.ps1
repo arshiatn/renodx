@@ -10,8 +10,8 @@
 # branch, R-2348, against its atn-mods parent with rt_debug; lane S04-upscale's against 52651d034; the motion lane's first
 # step, R-2322a M8, against 535bd2a47; now the draws' own view depth, R-2381, and the far soldiers' cards, R-2654, against the join before both,
 # a6d1fa785; now the grass's place seen from last frame's eye and the thing turned half round, against f6a6bdb4a, the last commit in front of both,
-# which has the campaign map's own scale in every shader that looks places up, and beside them the view depth's change in the
-# motion's third channel, R-2381): every add-on shader the build
+# which has the campaign map's own scale in every shader that looks places up; now the view depth's change in the motion's third
+# channel, R-2381, against the joined road in front of it, 6483bf7c1, which has both and R-2992's prepare pass): every add-on shader the build
 # compiles (src\games\<add-on>\**\<name>.<p|c|v>s_<major>_<minor>.hlsl, CMakeLists.txt build_shader_target) whose
 # includes reach an HLSL file changed since $GateBase, compiled by bin\fxc.exe with the build's Release flags from this
 # tree and from $GateBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of
@@ -40,9 +40,8 @@ $ErrorActionPreference = 'Stop'
 $DrawBase = 'fac8913cf'
 $PathBase = '86de0f28d'
 $TaaBase = 'd40a14e07'
-$GateBase = 'f6a6bdb4a'
-# Every draw's motion with last frame's record (MotionBefore's third number), the battle sea's and the soldiers' passes; the look-up of rigid things and the
-# grass's shaders that know last frame's camera, in every add-on.
+$GateBase = '6483bf7c1'
+# Every draw's motion with last frame's record (MotionBefore's third number), the battle sea's and the soldiers' passes.
 $IntendedShaders = @(
   'motion_draw_branch_sm3_past.vs_4_0.hlsl', 'motion_draw_branch_sm41_past.vs_4_1.hlsl', 'motion_draw_branch_sm5_past.vs_5_0.hlsl',
   'motion_draw_cloth_sm3_past.vs_4_0.hlsl', 'motion_draw_cloth_sm41_past.vs_4_1.hlsl', 'motion_draw_grass00_past.vs_5_0.hlsl', 'motion_draw_grass01_past.vs_4_0.hlsl',
@@ -55,8 +54,7 @@ $IntendedShaders = @(
   'motion_draw_sail_symbol_sm3_past.vs_4_0.hlsl', 'motion_draw_sail_symbol_sm41_past.vs_4_1.hlsl', 'motion_draw_unit_4_bones_dismember_sm3_past.vs_4_0.hlsl',
   'motion_draw_unit_4_bones_dismember_sm41_past.vs_4_1.hlsl', 'motion_draw_unit_4_bones_sm3_past.vs_4_0.hlsl', 'motion_draw_unit_4_bones_sm41_past.vs_4_1.hlsl',
   'motion_draw_unit_dismember_sm3_past.vs_4_0.hlsl', 'motion_draw_unit_dismember_sm41_past.vs_4_1.hlsl', 'motion_draw_unit_sm3_past.vs_4_0.hlsl',
-  'motion_draw_unit_sm41_past.vs_4_1.hlsl', 'motion_sea_pixels.cs_5_0.hlsl', 'soldier_pixels.cs_5_0.hlsl', 'soldier_pixels_depth.cs_5_0.hlsl',
-  'motion_rigid.cs_5_0.hlsl', 'motion_grass00_past.vs_5_0.hlsl', 'motion_grass01_past.vs_4_0.hlsl'
+  'motion_draw_unit_sm41_past.vs_4_1.hlsl', 'motion_sea_pixels.cs_5_0.hlsl', 'soldier_pixels.cs_5_0.hlsl', 'soldier_pixels_depth.cs_5_0.hlsl'
 )
 # No comparable base: none.
 $NoBaseShaders = @()
