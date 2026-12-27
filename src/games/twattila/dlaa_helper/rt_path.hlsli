@@ -5190,10 +5190,11 @@ void ReflectPixel(uint2 id) {
     }
 #endif
 #if defined(PATH_NEEAT)
-    // The path's whole throughput, the Fresnel in it where this request knows the material [NV: RTXPT PathTracerNEE.hlsli:263
-    // preScatterPath.GetThp(); PathTracer.hlsli:125, :304]; without F0 the material's share is the composite's.
+    // The path's whole throughput, the Fresnel and the many bounces in it where this request knows the material [NV: RTXPT
+    // PathTracerNEE.hlsli:263-267 preScatterPath.GetThp(); PathTracer.hlsli:125; BxDF.hlsli:307, :354, a mirror's :329 without them];
+    // without F0 the material's share is the composite's. It weighs the votes alone: the light takes the many bounces once, below.
     path_place.pixel = id;
-    path_place.colour = weight * (material ? MaterialShineFresnel(f0, dot(view, normalize(view + direction))) : 1.f);
+    path_place.colour = weight * (material ? (MaterialShineFresnel(f0, dot(view, normalize(view + direction))) * (mirror ? 1.f : MaterialShineBounces(alpha, n_dot_v, f0))) : 1.f);
 #endif
     // A normal map can turn a ray into its own surface: on waves, the more the view grazes them (the sides of the screen),
     // the riverbed under the water showed in them (ATN's debug36). Such a ray bounces off the surface, as off the next wave.

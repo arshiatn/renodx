@@ -3,10 +3,10 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxdi: RTXDI-Library's root. -Rtxpt: RTXPT 303b408's root, -Donut: the
 # Donut e50042f4 it pins (both the maintainer's local copies, never in this repository). -Out: the test program's folder.
 # On the graphics card, under a shared ticket of tools/tw's GPU lock. -Step build (inside build_lock), then -Step run, so no
-# build slot waits for the card; without it both. -Parts: some of the five parts alone, e.g. 24. Part 5 has a process and a
+# build slot waits for the card; without it both. -Parts: some of the six parts alone, e.g. 24. Part 5 has a process and a
 # log of its own, each with the whole test's limit: beside other jobs the five in one passed it.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Rtxpt = '', [string]$Donut = '', [string]$Out = '',
-      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '12345')
+      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '123456')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'

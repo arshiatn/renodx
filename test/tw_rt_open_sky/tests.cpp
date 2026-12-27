@@ -155,7 +155,8 @@
 //    Lobe, every roughness and view): on seven surfaces' F0 the light is the lobe's sum with each ray's Fresnel at its half vector x the
 //    many bounces of RTXPT's path tracer, in doubles, within 1 % (exactly 0 at F0 0), marked 2; the water's strip and a request without the bit
 //    keep every byte. The same sums, the same bar for the exact picture's own pass (rt_reference.cs_6_5.hlsl REF_REFLECT, the light the lobe
-//    meets). Planted in both: the form of RTXPT's teaching sample, and no many bounces. NVIDIA rooms looked
+//    meets), whose water keeps the bytes of a picture without the bit. Planted in both: the form of RTXPT's teaching sample, no many
+//    bounces, and the material on the water. NVIDIA rooms looked
 //    at: the balls of vk_gltf_renderer 2026.12 have Turquin's form with the lobe's own energy (up to 7.5 % apart at F0 0.6), RTXPT's regression
 //    rooms bring no finished picture and hold this factor among everything else.
 //    Then the built-in filter's pair (divided out before the filter, multiplied in after it) within 2 %, and the specular albedo
@@ -421,7 +422,7 @@ struct Fault {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: tests.exe <repository> <dxc folder> [exact | now]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> [exact | now] [26: ends behind part 26]\n");
     return 2;
   }
   const std::string repository = argv[1];
@@ -2307,13 +2308,15 @@ int main(int argc, char** argv) {
           if (!passed) ++failures;
         }
       }
-      // The exact picture's own pass over the same surfaces from the player's start: the light the lobe meets, with the material.
+      // The exact picture's own pass over the same surfaces from the player's start: the light the lobe meets, with the material; the water
+      // as without it.
       struct ExactArm {
-        const char* fault;  // nullptr: must hold; else must fail somewhere
+        const char* fault;  // nullptr: must hold; else the light must fail somewhere, or (`water`) the water alone
         Mutation mutation = {};
         bool table = false;  // the fault reads the lobe's table, which the pass itself does not
+        bool water = false;
       };
-      const std::array<ExactArm, 3> exact_arms = {{
+      const std::array<ExactArm, 4> exact_arms = {{
           {nullptr},
           {"the teaching sample's many bounces",
            {L"rt_reference.cs_6_5.hlsl", "const float3 many_bounces = ((material && !mirror) ? MaterialShineBounces(alpha, max(view_local.z, 0.f), f0) : 1.f);",
@@ -2322,6 +2325,7 @@ int main(int argc, char** argv) {
             "    const float3 many_bounces = ((material && !mirror) ? (1.f + average / (1.f - lost * average) * lost) : 1.f);"},
            true},
           {"no many bounces", {L"rt_reference.cs_6_5.hlsl", " * many_bounces * met_light", " * met_light"}},
+          {.fault = "the material on water", .mutation = {L"rt_reference.cs_6_5.hlsl", "(path_flags & PATH_REFLECT_MATERIAL) != 0u && f0_texel.a < 0.5f;", "(path_flags & PATH_REFLECT_MATERIAL) != 0u;"}, .water = true},
       }};
       for (const ExactArm& arm : exact_arms) {
         constexpr uint32_t REF_SAME_START = 1;
@@ -2333,8 +2337,6 @@ int main(int argc, char** argv) {
         CHECK(make_pass(L"rt_reference.cs_6_5.hlsl", {L"REF_REFLECT"}, &exact_picture, (arm.fault != nullptr) ? &arm.mutation : nullptr));
         for (size_t tilt = 0; tilt < ((arm.fault == nullptr) ? 2u : 1u); ++tilt) {
           const ComPtr<ID3D12Resource> sums_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-          fill(sums_texture.Get(), std::vector<std::array<float, 4>>(positions.size()).data(), 16);
-          CHECK(execute());
           std::map<std::string, ID3D12Resource*> bound = {{"scene", open_scene.tlas.Get()},
                                                           {"position_pool", open_scene.vertices.Get()},
                                                           {"positions", positions_texture.Get()},
@@ -2348,27 +2350,41 @@ int main(int argc, char** argv) {
           bind_pass(&exact_picture, bound);
           set_uint(&exact_picture, "Settings", "width", WIDTH);
           set_uint(&exact_picture, "Settings", "height", HEIGHT);
-          set_uint(&exact_picture, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_REFLECT_ENVIRONMENT | PATH_SQUARED_LOBE | PATH_REFLECT_MATERIAL);
           set_constant(&exact_picture, "Paths", "view_projection", from_above.data(), sizeof(from_above));
           set_uint(&exact_picture, "Reference", "ref_word", REF_SAME_START | REF_REFLECT_LIGHT);
           set_uint(&exact_picture, "Reference", "ref_a", SLICE_SAMPLES);
           set_uint(&exact_picture, "Reference", "ref_d", SLICES * SLICE_SAMPLES);
           set_uint(&exact_picture, "Reference", "ref_f", WIDTH);
           set_uint(&exact_picture, "Reference", "ref_g", HEIGHT);
-          for (uint32_t slice = 0; slice < SLICES; ++slice) {
-            set_uint(&exact_picture, "Reference", "ref_b", slice * SLICE_SAMPLES);
-            CHECK(dispatch(&exact_picture, WIDTH, HEIGHT));
+          std::array<std::vector<uint8_t>, 2> pictures;  // without the material, with it
+          for (const bool material : {false, true}) {
+            fill(sums_texture.Get(), std::vector<std::array<float, 4>>(positions.size()).data(), 16);
+            CHECK(execute());
+            set_uint(&exact_picture, "Paths", "path_flags", PATH_GUIDES | PATH_REFLECTIONS | PATH_REFLECT_ENVIRONMENT | PATH_SQUARED_LOBE | (material ? PATH_REFLECT_MATERIAL : 0u));
+            for (uint32_t slice = 0; slice < SLICES; ++slice) {
+              set_uint(&exact_picture, "Reference", "ref_b", slice * SLICE_SAMPLES);
+              CHECK(dispatch(&exact_picture, WIDTH, HEIGHT));
+            }
+            pictures[material ? 1 : 0] = read(sums_texture.Get(), 16);
           }
-          const std::vector<uint8_t> sums = read(sums_texture.Get(), 16);
+          const std::vector<uint8_t>& sums = pictures[1];
           Strips strips(roughnesses.size() * view_cosines.size() * SURFACES);
           size_t samples_wrong = 0;
           size_t black_wrong = 0;
+          size_t water_pixels = 0;  // with light
+          size_t water_wrong = 0;
           for (uint32_t y = 0; y < HEIGHT; ++y) {
             for (uint32_t x = 0; x < WIDTH; ++x) {
               const size_t surface = surface_at(x);
-              if (!inside(x, y) || surface == WATER) continue;
+              if (!inside(x, y)) continue;
+              const size_t at_byte = (size_t{y} * WIDTH + x) * 16;
               std::array<float, 4> sum;
-              std::memcpy(sum.data(), sums.data() + ((size_t{y} * WIDTH + x) * 16), 16);
+              std::memcpy(sum.data(), sums.data() + at_byte, 16);
+              if (surface == WATER) {
+                water_pixels += (sum[0] > 0.f) ? 1 : 0;
+                water_wrong += (std::memcmp(sums.data() + at_byte, pictures[0].data() + at_byte, 16) != 0) ? 1 : 0;
+                continue;
+              }
               samples_wrong += (sum[3] == static_cast<float>(SLICES * SLICE_SAMPLES)) ? 0 : 1;
               for (size_t channel = 0; channel < 3; ++channel) {
                 strips[((x / cell_width) * view_cosines.size() + (y / cell_height)) * SURFACES + surface][channel].Add(sum[channel] / double{SLICES * SLICE_SAMPLES});
@@ -2378,13 +2394,15 @@ int main(int argc, char** argv) {
           }
           const auto [holds, judged_by_noise, worst, at] = judge_light(strips, tilt, BAR);
           const bool known = arm.fault != nullptr || judged_by_noise <= most_by_noise;
-          const bool passed = (holds && known && samples_wrong == 0 && black_wrong == 0) == (arm.fault == nullptr);
+          // Every arm, a planted fault's too, must have drawn its samples: a pass that writes nothing is no fault seen.
+          const bool drawn = known && samples_wrong == 0 && black_wrong == 0 && water_pixels > 1000;
+          const bool passed = drawn && holds == (arm.fault == nullptr || arm.water) && (water_wrong != 0) == arm.water;
           std::printf("%s 26 the exact picture's pass%s%s%s: %s %.0f %% (worst %.2f %% off at r %.2f n.v %.3f, surface %zu channel %zu: %.5f against %.5f; %zu sums known less well "
-                      "than the bar); off: %zu pixels' samples, %zu values at F0 0\n",
+                      "than the bar); off: %zu pixels' samples, %zu values at F0 0, %zu of %zu water pixels\n",
                       passed ? "PASS" : "FAIL", (tilt == 0) ? "" : ", normals tilted 30 degrees", (arm.fault != nullptr) ? ", CONTROL " : "", (arm.fault != nullptr) ? arm.fault : "",
                       holds ? "every sum within" : "NOT every sum within", BAR * 100.0, worst * 100.0, roughnesses[at[0]], view_cosines[at[1]], at[2], at[3],
                       strips[(at[0] * view_cosines.size() + at[1]) * SURFACES + at[2]][at[3]].Mean(), material_light[tilt][at[0]][at[1]][at[2]][at[3]], judged_by_noise, samples_wrong,
-                      black_wrong);
+                      black_wrong, water_wrong, water_pixels);
           if (!passed) ++failures;
         }
       }
@@ -2476,6 +2494,10 @@ int main(int argc, char** argv) {
                     passed ? "PASS" : "FAIL", (arm.fault != nullptr) ? ", CONTROL " : "", (arm.fault != nullptr) ? arm.fault : "", off[1], pixels[1], worst, off[0], pixels[0],
                     floats ? "float" : "NOT float");
         if (!passed) ++failures;
+      }
+      if (argc > 4 && std::string(argv[4]) == "26") {
+        std::printf("%s behind part 26, the rest not run\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
+        return (failures == 0) ? 0 : 1;
       }
       // 24. Far Water From Waves: a cell each eye height, azimuth, mean and spread of the waves; the river's two words in water_lobe.
       {
