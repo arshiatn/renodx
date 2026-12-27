@@ -77,6 +77,15 @@ if ($BuildOnly) { return }
 # One run of the test at a time, ended after $Minutes (more than twice a quiet PC's: a step that never comes ends the test by
 # itself, after END_LIMIT).
 function Invoke-LifetimeTest([string]$Folder, [string[]]$Arguments, [double]$Minutes) {
+  # A failed run's helper is ended with it, but holds its log until Windows has let its memory go. The next helper would then write no
+  # log, and a step that waits for a line of it would never end.
+  $log = Join-Path $Folder 'renodx-tw-dlaa64.log'
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  while (Test-Path -LiteralPath $log) {
+    try { [IO.File]::Open($log, 'Open', 'ReadWrite', 'None').Dispose(); break } catch [IO.IOException] { }
+    if ($clock.Elapsed.TotalMinutes -gt 2) { throw "$log is still held by the last run's helper" }
+    Start-Sleep -Milliseconds 100
+  }
   Invoke-OnCard (Join-Path $Folder 'helper_lifetime.exe') $Arguments -Minutes $Minutes -NoLock
 }
 # The real helper: 4K sets, Ray Reconstruction and an empty scene (5.5 GB of video memory, 4.5 GB private measured); the fake one: 16 to 80 pixel sets, no shader.
