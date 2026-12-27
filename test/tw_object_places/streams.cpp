@@ -14,7 +14,7 @@
 // mesh, once with several. The logs must be equal but for `still, several`: there the short key asks for all streams now (one line of
 // the brief, wanted), and before it took a second building for the first one. The program before must show that fault, the one of now no
 // missing triangle anywhere: so the fault in the old code is this test's planted one.
-// RT_NEW_MESH is not in the logs: the program before knows no such flag.
+// RT_NEW_MESH and a dynamic capture's things (RtCapture::instances) are not in the logs: the program before knows neither.
 // object_streams_base.exe <its log>      object_streams.exe <its log> <the other's log>
 // S27, still meshes that wait for room in the helper: object_streams.exe rooms [fault <n>] (WaitForRoom).
 #include <windows.h>
@@ -122,7 +122,8 @@ inline bool twattila::dlaa_bridge::LogScene(ID3D11DeviceContext* context, const 
   const auto name = [](uint64_t key) { return key_names.try_emplace(key, key_names.size()).first->second; };
   std::string line = std::format("flags {:X} {:X} kept {} captures", request.flags, request.scene_flags, request.kept_frames);
   for (const RtCapture& capture : request.captures) {
-    line += std::format(" {}:{}+{},{:X},{}", name(capture.key), capture.first_vertex, capture.vertex_count, capture.flags & ~RT_NEW_MESH, capture.instances);
+    line += std::format(" {}:{}+{},{:X},{}", name(capture.key), capture.first_vertex, capture.vertex_count, capture.flags & ~RT_NEW_MESH,
+                        (capture.flags & RT_INSTANCED) != 0 ? capture.instances : 0u);
   }
   line += " placements";
   for (const RtPlacement& placement : request.placements) line += std::format(" {}:{}+{},{:X}", name(placement.key), placement.first_vertex, placement.instances, placement.flags);

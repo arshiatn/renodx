@@ -302,6 +302,7 @@ class HitMaterialData {
     uint32_t surface = 0;      // in the ring; 0: none
     uint32_t first_entry = 0;  // its first instance's
     uint32_t instances = 0;
+    uint32_t rows = 0;  // texels of its instances' rows behind its corners, where they brought values
   };
   Moving MovingSurface(uint32_t number, uint32_t first_vertex, uint32_t corners, bool* no_blend) {
     const uint32_t moving = number - dlaa_bridge::RT_SURFACES - 1;  // 0, a capture without one, is past every count too
@@ -320,7 +321,8 @@ class HitMaterialData {
     const uint32_t instances = corners / job.instance_corners;
     return {.surface = ring_first_ + placed_count_ + moving,
             .first_entry = (capacity_ * 2) + std::exchange(moving_entries_, moving_entries_ + instances),
-            .instances = instances};
+            .instances = instances,
+            .rows = (job.layout == MATERIAL_LAYOUT_RIGID ? instances * 4 : 0u)};
   }
 
   // The mesh of `record` is gone and no list on the card reads it any more.
