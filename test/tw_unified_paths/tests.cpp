@@ -30,6 +30,8 @@
 // T22 (Attila 64) The Range row's four steps in metres x the map's scale in the Light Bounce's request, ReSTIR GI and ReSTIR PT, battle and campaign.
 // T23 (Attila 64) That one row shown and clickable at every traced place of the Global Illumination slider, at no other; no row in metres.
 // T24 The torches NRD cleans with ReSTIR PT's light: every kind of frame, and the last torch's leaving, asked once without one.
+//    Attila 64's trace waits for the first sun draw there, which gives the game's ambient light back itself when it misses; so the Light
+//    Bounce's own two lines for it are held by the frames whose trace went out and whose bounce did not: a camera cut, a torch refused.
 // Built twice (run.ps1): without RENODX_TW_TRACED_GI_FORM as the other games, with it as Attila 64.
 // T12 (Attila 64) NVIDIA's forms as defaults: a first start, the RT/PT button and Reset; the button's word to the helper, printed.
 // T13 (Attila 64) A ReShade.ini of an older version through addon.cpp's own chain of revisions (run.ps1 cuts it out of the file): what still
@@ -2211,9 +2213,16 @@ static bool NrdTorches(Scene* scene) {
     UINT scale = 1;
     bool no_bounce = false;                     // the Light Bounce can not go, known before
     bool stands = true;
+    bool cut = false;                           // the game's word for a camera cut, at a move below the limit: none on the way back
+    bool torch_refused = false;                 // the trace takes no torch: the game lights them
   };
   const auto passes = [&](const Row& row) {
-    Present(scene);
+    Present(scene, row.cut ? 1.f : 0.f);
+    if (row.cut) {
+      twattila::camera_cut::frame_number.store(static_cast<uint32_t>(aa::internal::runtime.frame));
+      twattila::camera_cut::NoteEngineCut(GetCurrentThreadId());
+    }
+    torches_refused = row.torch_refused;
     refused_kind.store(row.refuse);
     TraceAt(scene, Place::AMBIENT_OCCLUSION);
     {
@@ -2222,7 +2231,7 @@ static bool NrdTorches(Scene* scene) {
     }
     const ComPtr<ID3D11Texture2D> light = bridge.rt_light.texture;
     if (row.no_bounce) bridge.rt_light.texture.Reset();
-    bool held = row.stands;
+    bool held = row.stands && !row.cut;  // light_bounce.hpp's
     core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, row.scale, scene->traced.Get(), row.stands, &held,
                                      {.depth_stencil = reinterpret_cast<ID3D11DepthStencilView*>(scene), .strength = 2.f});  // not read by the stand-in
     bridge.rt_light.texture = light;
@@ -2235,6 +2244,7 @@ static bool NrdTorches(Scene* scene) {
       return own_request && !trace_di({.frame = static_cast<uint32_t>(frame), .width = WIDTH, .height = HEIGHT, .di_flags = bridge_api::RT_DI_LIGHTS});
     });
     refused_kind.store(0);
+    torches_refused = false;
     std::array<uint32_t, 3> kinds = {};
     size_t count = 0;
     bool strengths = true;
@@ -2250,7 +2260,8 @@ static bool NrdTorches(Scene* scene) {
     const auto torch = Asked(4);
     const std::shared_lock lock(runtime.mutex);
     const bool game = runtime.lights_back_frame == runtime.frame || runtime.di_frame != runtime.frame;
-    const bool ok = trace.has_value() && (trace->di & ~bridge_api::RT_DI_RESET) == TRACE && kinds == row.kinds && strengths && told == row.light && game == row.game
+    const bool ok = trace.has_value() && trace->di == ((row.torch_refused ? uint32_t{bridge_api::RT_DI_UNIFIED} : TRACE) | (row.cut ? uint32_t{bridge_api::RT_DI_RESET} : 0u))
+                    && kinds == row.kinds && strengths && told == row.light && game == row.game
                     && (torch.has_value() ? torch->di : 0u) == row.di && own == (row.light == TorchLight::OWN && runtime.di_frame == runtime.frame);
     if (tw_unified_mutant == 0) {
       std::printf("  %s: requests %u %u %u, torches 0x%X, draw %u, game %u%s\n", row.name, kinds[0], kinds[1], kinds[2], torch.has_value() ? torch->di : 0u,
@@ -2314,6 +2325,22 @@ static bool NrdTorches(Scene* scene) {
   core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), true, &stands);
   EXPECT(passes({.name = "K2 after a sun draw's M3", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE}));
   EXPECT(!paths_sky());
+  EXPECT(passes(NORMAL));
+  // The trace went out and its Light Bounce did not, where the last one may not be shown: it is the old view's (a camera cut), or its
+  // torches are lit by the game now. The stand-in is shown, with the game's ambient light from here on.
+  const auto last_not_shown = [&] {
+    const std::shared_lock lock(runtime.mutex);
+    return runtime.applied_bounce_frame != runtime.frame && !runtime.paths_replace;
+  };
+  EXPECT(paths_sky());
+  EXPECT(passes({.name = "M4 at a camera cut", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE, .refuse = 2, .cut = true}));
+  EXPECT(last_not_shown());
+  EXPECT(passes({.name = "K2 after the cut's M4", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE}));
+  EXPECT(passes(NORMAL));
+  EXPECT(paths_sky());
+  EXPECT(passes({.name = "M4, its torch refused", .light = TorchLight::OWN, .game = true, .kinds = {2}, .di = 0, .refuse = 2, .torch_refused = true}));
+  EXPECT(last_not_shown());
+  EXPECT(passes({.name = "K2 after that M4", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE}));
   EXPECT(passes(NORMAL));
   // The mode's first frame after the hybrid's bounces (as many as its history needs to hold no sky): the last is held, no torches in it (K2).
   scene->settings.unified = false;
