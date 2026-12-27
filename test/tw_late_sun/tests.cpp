@@ -78,6 +78,18 @@
 //              material=0: without NVIDIA's material the light over the lobe's mean weight, x the game's own Fresnel form, which the game's own
 //              pass multiplies on the G-buffer surface's. bed=1: the G-buffer under it has another gloss and F0 too, so a kernel that reads the
 //              ground's guides (a helper of plant_helper.py's kind) must fail. sharc=1, slope=1, fault=bed: as with case=bounce.
+//   case=torches (route=rr; R-3372, bridge v101, `rt_late_torches`): the path-traced torches' light on a solid late surface, in twelve frames, beside
+//              the DI request's own (rt_di_light) on a G-buffer surface of the same place, triangle, normal and material (the game's light
+//              surface). Five torches as sphere lights and three of the game's, all over the surface, two behind the caster. The bar as with
+//              case=bounce. Without a word NEE-AT picks both surfaces' torches (the whole list). picks=rtxdi: RTXDI, from its cells;
+//              picks=tiles: from b4's list, as without Torch and Fire Lights "All"; sun=1: RTXDI with the sun in the torches' memory; pt=1: a frame of ReSTIR
+//              PT, whose torches RTXDI picks too. In these four the G-buffer surface's light is that of RTXDI's first and last pass alone, as the late
+//              one's (RENODX_TW_DI_TEST); reuse=1: of all four. grey=1: with NEE-AT's firefly filter at a grey where it takes light from the G-buffer
+//              surface. A DI request that did not come in this frame: nothing written.
+//              bed=1: the G-buffer under it has another material too. slope=1: as with case=bounce, and two more torches a metre under the
+//              surface, which its normal still sees; the G-buffer surface's frames have its triangles among the traced ones, which block them, the late
+//              one's not (what fades is in no ray). So a helper of CONTROL_LATE_BEHIND_ITSELF must fail there, and one whose kernel leaves the
+//              shine out everywhere. fault=bed: as above. fault=words: the late torches without their pass's words (b2). Both must fail.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
@@ -189,7 +201,8 @@ int main(int argc, char** argv) {
   const bool turns = HasWord(argc, argv, "case=turns");
   const uint32_t places = (HasWord(argc, argv, "places=3") ? 3 : 1);
   const bool reflects = HasWord(argc, argv, "case=reflect");  // in case=bounce's scene, by its bars
-  const bool bounces = reflects || HasWord(argc, argv, "case=bounce");
+  const bool lit = HasWord(argc, argv, "case=torches");       // the same
+  const bool bounces = reflects || lit || HasWord(argc, argv, "case=bounce");
   const bool leaning = bounces && HasWord(argc, argv, "slope=1");
   const bool striped = bounces && HasWord(argc, argv, "stripes=1");
   const bool cleaned = bounces && !reconstructed;  // the light on the late surface has a denoiser of its own
@@ -206,6 +219,16 @@ int main(int argc, char** argv) {
   const bool waits = HasWord(argc, argv, "waits=1");
   if (HasWord(argc, argv, "fault=one_list")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"one_late_list");
   if (HasWord(argc, argv, "fault=raw")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"bounce_run_refused");
+  if (HasWord(argc, argv, "fault=words")) SetEnvironmentVariableW(L"RENODX_TW_TEST_SIGMA_FAULT", L"late_torch_words");
+  // case=torches: who picks them.
+  const bool tiles = HasWord(argc, argv, "picks=tiles");
+  const bool in_memory = HasWord(argc, argv, "sun=1");
+  const bool unified = HasWord(argc, argv, "pt=1");
+  const bool by_rtxdi = tiles || in_memory || unified || HasWord(argc, argv, "picks=rtxdi");
+  if (by_rtxdi) {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_TORCH_PICKER", L"rtxdi");
+    if (!HasWord(argc, argv, "reuse=1")) SetEnvironmentVariableW(L"RENODX_TW_DI_TEST", L"152");  // no last frame's, no neighbour's, no flicker filter
+  }
   constexpr uint32_t ROOMLESS_TRACES = 400;  // more than the first answers take
   if (roomless) SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", (L"600,0," + std::to_wstring(ROOMLESS_TRACES)).c_str());
   const std::string_view guides = ValueOf(argc, argv, "guides=");
@@ -229,8 +252,9 @@ int main(int argc, char** argv) {
   // With the guides under NRD and Ray Reconstruction, as the game's sets.
   const auto prepare = [&] {
     return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns || bounces || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, turns || bounces,
-                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .environment = reflects, .specular_f0 = reflects, .late_light = true,
-                                                               .late_bounce = bounces && !reflects, .late_reflection = reflects, .water_lobe = bounces, .places = places});
+                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .environment = reflects, .specular_f0 = reflects, .torch_di = lit, .sun_share = in_memory,
+                                                               .late_light = true, .late_bounce = bounces && !reflects && !lit, .late_reflection = reflects,
+                                                               .late_torches = lit, .water_lobe = bounces, .places = places});
   };
   Check(Reached([&] {
           return prepare() && std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire) != 0
@@ -423,6 +447,7 @@ int main(int argc, char** argv) {
     }
   }
   if (blocks) quad(eye[0] - 8.0, eye[2] - 2.0, eye[0] + 8.0, eye[2] + 20.0, PLATE_Y);
+  if (lit && leaning) quad(eye[0] - 40.0, eye[2] - 5.0, eye[0] + 40.0, eye[2] + 60.0, PLATE_Y);  // the G-buffer surface's own triangles, in its frames alone
   const D3D11_BOX corner_box = {.right = static_cast<UINT>(corners.size()), .bottom = 1, .back = 1};
   game.context->UpdateSubresource(bridge.rt_vertices.texture.Get(), 0, &corner_box, corners.data(), RT_TRANSFER_WIDTH * 16, 0);
   std::vector<RtCapture> captures;
@@ -607,9 +632,10 @@ int main(int argc, char** argv) {
     const bool mirrored = HasWord(argc, argv, "reflect=1");
     const uint32_t cached = (HasWord(argc, argv, "sharc=1") ? RT_PATH_SHARC : 0u);
     Check(bridge.rt_water_lobe.texture != nullptr, "the rivers' waves, shared by D3D11");
-    ID3D11Texture2D* const late_answer = (reflects ? bridge.rt_late_reflection : bridge.rt_late_bounce).texture.Get();
-    Check(late_answer != nullptr && bridge.rt_late_material.texture != nullptr && bridge.rt_late_drawn.texture != nullptr, "the late bounce's or reflection's textures, shared by D3D11");
-    Check(!reflects || (reconstructed && bridge.rt_late_bounce.texture == nullptr), "case=reflect under Ray Reconstruction, its light alone asked for");
+    ID3D11Texture2D* const late_answer = (lit ? bridge.rt_late_torches : (reflects ? bridge.rt_late_reflection : bridge.rt_late_bounce)).texture.Get();
+    Check(late_answer != nullptr && bridge.rt_late_material.texture != nullptr && bridge.rt_late_drawn.texture != nullptr, "the late answer's textures, shared by D3D11");
+    Check((!reflects && !lit) || (reconstructed && bridge.rt_late_bounce.texture == nullptr), "case=reflect and case=torches under Ray Reconstruction, their light alone asked for");
+    Check(!lit || (bridge.rt_light_surface.texture != nullptr && bridge.rt_di_light[0].texture != nullptr && bridge.rt_late_reflection.texture == nullptr), "the torches' textures");
     // The game's sun light, its sky's six colours (+x, -x, +y, -y, +z, -z), their scales (rt_sun.cs_5_0.hlsl).
     sun_texels[2] = {3.f, 2.7f, 2.1f, 1.f};
     sun_texels[3] = {0.4f, 0.5f, 0.6f, 1.f};
@@ -658,7 +684,7 @@ int main(int argc, char** argv) {
     };
     const std::string_view gloss = ValueOf(argc, argv, "gloss=");
     const bool whole_material = !HasWord(argc, argv, "material=0");
-    const Shine own_shine = (reflects ? shine_of({230, 160, 90, (gloss == "mirror" ? 0u : (gloss == "matte" ? 255u : 195u))}, 128) : Shine{});
+    const Shine own_shine = ((reflects || lit) ? shine_of({230, 160, 90, (gloss == "mirror" ? 0u : (gloss == "matte" ? 255u : 195u))}, 128) : Shine{});
     const Shine other_shine = shine_of({60, 90, 40, 120}, 128);
     const auto ground_shines = [&](const Shine& shine) {
       fill(bridge.roughness.texture.Get(), std::vector<uint8_t>(PIXELS, shine.linear_roughness).data(), TEXTURE_WIDTH);
@@ -678,7 +704,57 @@ int main(int argc, char** argv) {
     }
     // The late surface's and the G-buffer's normals.
     constexpr double LEANING = 40.0 * 3.14159265358979 / 180.0;
-    const Vector drawn = (leaning ? Vector{0.0, std::cos(LEANING), std::sin(LEANING)} : Vector{0.0, 1.0, 0.0});
+    const Vector drawn = [&] {
+      Vector normal = (leaning ? Vector{0.0, std::cos(LEANING), std::sin(LEANING)} : Vector{0.0, 1.0, 0.0});
+      if (lit) {
+        // No part of it 0: that lies between two of the light surface's codes, and the two surfaces' roundings would part there.
+        normal[0] += 0.1;
+        normal[2] += 0.07;
+        const double length = std::sqrt(Dot(normal, normal));
+        for (double& part : normal) part /= length;
+      }
+      return normal;
+    }();
+    // case=torches: sphere lights (torch_falloff.hlsli) and the game's. All reach every pixel, or the game would light it itself with
+    // picks=tiles (four torches at most).
+    std::vector<std::array<float, 4>> torch_places;
+    std::vector<std::array<float, 4>> torch_colours;
+    std::vector<uint8_t> torch_kinds;
+    std::vector<RtLight> torch_list;
+    if (lit) {
+      const double ahead = (leaning ? 9.0 : 0.0);  // where its pixels are
+      const auto torch = [&](const Vector& place, const std::array<float, 3>& colour, uint8_t kind) {
+        const std::array<float, 4> at = {static_cast<float>(eye[0] + place[0]), static_cast<float>(place[1]), static_cast<float>(eye[2] + place[2] + ahead), 40.f};
+        torch_places.push_back(at);
+        torch_colours.push_back({colour[0], colour[1], colour[2], 1.f});
+        torch_kinds.push_back(kind);
+        torch_list.push_back({.place = {at[0], at[1], at[2]}, .reach = at[3], .colour = {colour[0], colour[1], colour[2]}, .kind = kind});
+      };
+      torch({-3.0, 4.5, 6.0}, {2.f, 1.2f, 0.5f}, RT_LIGHT_REAL);
+      torch({3.5, 3.8, 9.0}, {1.6f, 1.1f, 0.6f}, RT_LIGHT_REAL | RT_LIGHT_LINEAR);
+      torch({-4.5, 5.0, 13.0}, {0.5f, 0.9f, 1.4f}, RT_LIGHT_REAL);
+      torch({0.5, 9.0, 8.0}, {2.4f, 2.f, 1.5f}, RT_LIGHT_REAL);  // over the caster
+      torch({5.0, 4.0, 15.0}, {1.8f, 0.8f, 0.4f}, RT_LIGHT_REAL);
+      torch({-5.0, 3.5, 9.5}, {0.6f, 0.5f, 0.9f}, RT_LIGHT_SMOOTH);
+      torch({1.0, 4.2, 14.0}, {0.7f, 0.9f, 0.4f}, RT_LIGHT_LINEAR);
+      torch({-1.0, 10.0, 6.0}, {0.9f, 0.7f, 0.5f}, RT_LIGHT_SMOOTH);  // over the caster
+      if (leaning) {
+        torch({-3.0, 1.0, 13.0}, {2.6f, 1.8f, 1.f}, RT_LIGHT_REAL);
+        torch({4.0, 1.0, 15.0}, {1.4f, 1.f, 0.8f}, RT_LIGHT_SMOOTH);
+      }
+    }
+    // The game's light surface (rt_light_surface.cs_5_0.hlsl) of a material.
+    const auto light_surface_of = [&](const Shine& shine, double grey) {
+      const auto bytes = [](const std::array<double, 4>& value) {
+        uint32_t word = 0;
+        for (size_t part = 0; part < 4; ++part) word |= static_cast<uint32_t>(std::lround(std::clamp(value[part], 0.0, 1.0) * 255.0)) << (8 * part);
+        return word;
+      };
+      const double root = std::sqrt(grey);
+      return std::array<uint32_t, 4>{bytes({(drawn[0] * 0.5) + 0.5, (drawn[1] * 0.5) + 0.5, (drawn[2] * 0.5) + 0.5, 1.0 - shine.value[3]}),
+                                     bytes({root, root, root, shine.reflectance / 255.0}), bytes({shine.value[0], shine.value[1], shine.value[2], 0.0}), 1u};
+    };
+    float middle_grey = 0.f;
     std::vector<uint8_t> counted(PIXELS);
     std::vector<std::array<DirectX::PackedVector::HALF, 4>> guide(PIXELS);
     std::vector<std::array<uint32_t, 4>> material(PIXELS);
@@ -707,7 +783,7 @@ int main(int argc, char** argv) {
           material[pixel] = {};
           own[pixel] = {};
           if (expected[pixel] == 2) continue;
-          material[pixel] = {PackedNormal(leaning ? drawn : normal), PackedNormal(plane), PackedColour(GREY), own_shine.specular};
+          material[pixel] = {PackedNormal((leaning || lit) ? drawn : normal), PackedNormal(plane), PackedColour(GREY), own_shine.specular};
           own[pixel] = {std::bit_cast<uint32_t>(late_depth[pixel]), 0xFF00FFFFu | (own_shine.reflectance << 16)};
         }
       });
@@ -743,8 +819,16 @@ int main(int argc, char** argv) {
       if (moving) {
         write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
       }
-      return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | route, .ambient_range = 60.f, .frame = frame, .width = width, .height = height,
-                                             .captures = captures, .view_projection = view.view_projection, .eye = eye_now(), .scene_flags = amd_word});
+      return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (lit ? RT_LOCAL_LIGHTS : 0u) | route, .ambient_range = 60.f, .frame = frame, .width = width, .height = height,
+                                             .captures = captures, .lights = torch_places, .light_colours = torch_colours, .light_kinds = torch_kinds,
+                                             .view_projection = view.view_projection, .eye = eye_now(), .light_size = (lit ? 0.1f : 0.f), .scene_flags = amd_word,
+                                             .di_flags = (lit ? (RT_DI_LIGHTS | (in_memory ? RT_DI_SUN : 0u) | (unified ? (RT_DI_UNIFIED | RT_DI_UNIFIED_RR) : 0u)) : 0u),
+                                             .all_lights = (tiles ? std::span<const RtLight>() : std::span<const RtLight>(torch_list)), .middle_grey = middle_grey});
+    };
+    // The frame's DI request, as the add-on's at its first light draw (torch_di.hpp).
+    const auto torches = [&] {
+      clear(bridge.rt_di_light[0].texture.Get(), 4);
+      return TraceDi(game.context.Get(), {.frame = frame, .width = width, .height = height, .di_flags = RT_DI_LIGHTS | (in_memory ? RT_DI_SUN : 0u)});
     };
     const auto late_bounce = [&](uint32_t of_frame, bool asked) {
       clear(bridge.rt_late_tint.texture.Get(), 4);
@@ -752,8 +836,8 @@ int main(int argc, char** argv) {
       if (moving && !ground_motion_only) {
         write_motion = [&] { fill(bridge.motion.texture.Get(), late_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
       }
-      return TraceLate(game.context.Get(), {.frame = of_frame, .size = {width, height}, .inverse_view_projection = view.late_rows, .layer = RT_LATE_SOLID, .bounced = asked && !reflects,
-                                             .reflected = asked && reflects});
+      return TraceLate(game.context.Get(), {.frame = of_frame, .size = {width, height}, .inverse_view_projection = view.late_rows, .layer = RT_LATE_SOLID,
+                                             .bounced = asked && !reflects && !lit, .reflected = asked && reflects, .torched = asked && lit});
     };
     const auto finished = [&] {
       game.QueueTail();
@@ -777,7 +861,19 @@ int main(int argc, char** argv) {
       return reflectance + ((std::min(60.0 * reflectance, 1.0) - reflectance) * grazing);
     };
     // A texture's light into `lights`; how many pixels' w is another one than 0 where no late surface is, or not the answer's on it.
-    const auto add = [&](ID3D11Texture2D* texture, Lights* lights) {
+    const auto add = [&](ID3D11Texture2D* texture, Lights* lights) -> size_t {
+      if (texture == bridge.rt_di_light[0].texture.Get()) {
+        const std::vector<uint8_t> bytes = ReadBack(game, texture, 4);
+        const auto* texels = reinterpret_cast<const DirectX::PackedVector::XMFLOAT3PK*>(bytes.data());
+        for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+          if (counted[pixel] == 0) continue;
+          DirectX::XMFLOAT3 light;
+          DirectX::XMStoreFloat3(&light, DirectX::PackedVector::XMLoadFloat3PK(texels + pixel));
+          lights->last[pixel] = {light.x, light.y, light.z};
+          for (size_t channel = 0; channel < 3; ++channel) lights->sum[pixel][channel] += lights->last[pixel][channel];
+        }
+        return 0;
+      }
       const std::vector<uint8_t> bytes = ReadBack(game, texture, 8);
       const auto* texels = reinterpret_cast<const std::array<DirectX::PackedVector::HALF, 4>*>(bytes.data());
       size_t wrong = 0;
@@ -811,6 +907,14 @@ int main(int argc, char** argv) {
       if (reflects) {
         ground_shines((bed && late_light != nullptr) ? other_shine : own_shine);
       }
+      if (lit) {
+        const std::array<uint32_t, 4> texel = ((bed && late_light != nullptr) ? light_surface_of(other_shine, 0.12) : light_surface_of(own_shine, GREY));
+        fill(bridge.rt_light_surface.texture.Get(), std::vector(PIXELS, texel).data(), TEXTURE_WIDTH * sizeof(texel));
+        if (leaning) {
+          captures.resize((corners.size() / 6) - (late_light == nullptr ? 0 : 1), captures.back());
+          if (late_light == nullptr) captures.back() = {.key = static_cast<uint64_t>(11 + corners.size() - 6), .first_vertex = static_cast<uint32_t>(corners.size() - 6), .vertex_count = 6, .flags = RT_DYNAMIC};
+        }
+      }
       if (!reconstructed) {
         path_route = (late_light == nullptr ? static_cast<uint32_t>(RT_PATH_NRD) : own_route);
         amd_word = ((by_amd && late_light != nullptr) ? RT_SCENE_RAY_REGENERATION : 0u);
@@ -819,13 +923,13 @@ int main(int argc, char** argv) {
       for (uint32_t step = first_step; step < WARM_FRAMES + COUNTED_FRAMES; ++step) {
         if (moving || step == first_step) place(step, ground_y);
         Check(traced(), "a frame traced");
-        Check(bounce(reuse), "the Light Bounce answered");
+        Check(lit ? torches() : bounce(reuse), "the Light Bounce or the DI request answered");
         if (mirrored || reflects) Check(reflect(), "the reflections answered");
         const bool left_out = (apart_start && step == 0) || (losing && step % 2 == 0);
         if (late_light != nullptr && !left_out) Check(late_bounce(frame, true), "the late request answered");
         finished();
         if (step < WARM_FRAMES || left_out) continue;
-        add((reflects ? bridge.rt_reflection : bridge.rt_bounce).texture.Get(), ground);
+        add((lit ? bridge.rt_di_light[0] : (reflects ? bridge.rt_reflection : bridge.rt_bounce)).texture.Get(), ground);
         if (late_light != nullptr) wrong += add(late_answer, late_light);
       }
       return wrong;
@@ -877,7 +981,12 @@ int main(int argc, char** argv) {
       return result;
     };
 
-    Check(Reached(traced) && Reached([&] { return traced() && bounce(0u); }), "every kind of request answered once");
+    Check(Reached(traced) && Reached([&] { return traced() && (lit ? torches() : bounce(0u)); }), "every kind of request answered once");
+    if (unified) {
+      constexpr ULONGLONG PROGRAMS = 420000;  // its programs, on a busy processor
+      Check(Reached([&] { return traced() && torches() && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & RT_DI_OK_UNIFIED) != 0; }, nullptr, PROGRAMS),
+            "a frame of ReSTIR PT");
+    }
     if (mirrored || reflects) Check(Reached([&] { return traced() && bounce(0u) && reflect(); }), "the reflections answered once");
     if (reused) Check(Reached([&] { return traced() && bounce(RT_PATH_REUSE | RT_PATH_REUSE_BALANCED | RT_PATH_REUSE_BALANCED_RAYTRACED); }), "ReSTIR GI answered once");
     if (cleaned && !by_nrd) {
@@ -904,8 +1013,22 @@ int main(int argc, char** argv) {
     Lights right;
     Lights shown;
     size_t wrong = 0;
-    if (bed || moving || apart_start || idle || (cleaned && !by_nrd)) {
+    const bool filtered = HasWord(argc, argv, "grey=1");
+    if (bed || moving || apart_start || idle || filtered || (lit && leaning) || (cleaned && !by_nrd)) {
+      Lights unfiltered;
+      if (filtered) {
+        run(1000, PLATE_Y, 0u, &unfiltered, nullptr);
+        double light = 0.0;
+        for (const Light& pixel : unfiltered.sum) light += (pixel[0] + pixel[1] + pixel[2]) / (3.0 * COUNTED_FRAMES);
+        // About 0.7 of a pixel's light, for one looked-at torch's (rt_neeat_host.hpp FireflyThresholdsOf at full size).
+        middle_grey = static_cast<float>(0.0003 * light / static_cast<double>(std::ranges::count(counted, uint8_t{1})));
+      }
       run(1000, PLATE_Y, 0u, &right, nullptr);
+      if (filtered) {
+        const Compared cut = compare(unfiltered.sum, right.sum);
+        std::printf("  the firefly filter: %.2f %% of the light on the mean\n", 100.0 * cut.mean);
+        Check(cut.mean < -0.03, "the firefly filter takes light from the G-buffer surface");
+      }
       if (idle) {
         Lights unread;
         Lights unread_late;
@@ -966,6 +1089,15 @@ int main(int argc, char** argv) {
       finished();
       Check(untouched(), "nothing written for a request that does not ask, or of another frame");
     }
+    if (lit) {
+      Check((bridge.shared->rt_di_ok & RT_DI_OK_LIGHTS) != 0 && ((bridge.shared->rt_di_ok & RT_DI_OK_SUN) != 0) == in_memory
+                && ((bridge.shared->rt_di_ok & RT_DI_OK_UNIFIED) != 0) == unified,
+            "the DI requests ran as the row asks them");
+      Check(traced(), "a frame without its DI request");
+      late_bounce(frame, true);
+      finished();
+      Check(untouched(), "nothing written in a frame whose DI request did not come");
+    }
     Shutdown();
     CheckClosed();
     // The denoiser's life, by the helper's log.
@@ -976,6 +1108,7 @@ int main(int argc, char** argv) {
       for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + line.size())) ++count;
       return count;
     };
+    Check(!lit || (times("NEE-AT ran: ") != 0) == !by_rtxdi, "the row's own picker");
     constexpr std::string_view MADE = "NRD REBLUR (late light: solid things): ";
     const std::array<size_t, 3> life = {times(MADE), times("An NRD denoiser released (unused for 600 frames)"), times("No room for a denoiser of the bounced light")};
     uint64_t megabytes = 0;

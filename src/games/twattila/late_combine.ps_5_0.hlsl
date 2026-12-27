@@ -16,7 +16,8 @@
 // integrator_direct.slangh:234-237).
 // A solid thing's bounce (R-3372) as the ground's (light_bounce_apply.hlsli) [NV: RTXPT DeferredLightingCombine.hlsl:47-68, :146]: its
 // diffuse colour without the metal's share x the light the rays bring x the setting's strength, with the thing's own fog in front.
-// Its reflection, the Fresnel in it, is added as it comes [NV: DeferredLightingCombine.hlsl:146], under the same fog.
+// Its reflection, the Fresnel in it, is added as it comes [NV: DeferredLightingCombine.hlsl:146], under the same fog; so are its torches, which
+// the game does not put on it and no occlusion darkens, as on the ground (rt_di_composite.ps_5_0.hlsl).
 #include "./late_light.hlsli"
 #include "./forward_surface.hlsli"
 
@@ -36,6 +37,7 @@ Texture2D<float4> late_bounce : register(t59);      // rgb the light the rays br
 Texture2D<float4> sun : register(t60);              // rt_sun.cs_5_0.hlsl's
 Texture2D<float4> late_reflection : register(t61);  // rgb the light the rays bring, w not 0: traced in this frame
 TextureCube<float3> environment : register(t62);    // the game's
+Texture2D<float4> late_torches : register(t63);     // rgb the torches' light, w above 0: worked out in this frame
 SamplerState trilinear : register(s12);
 
 cbuffer game_lighting : register(b10)  // its first number
@@ -78,7 +80,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
     visibility = ((late_flags & LATE_SOLID) != 0u) ? 1.f : (1.f - bed_occlusion.Load(pixel)) * (1.f - bed_tint.Load(pixel).rgb);
   }
   float3 added = 0.f;
-  if ((late_flags & (LATE_BOUNCE | LATE_REFLECTION)) != 0u) {
+  if ((late_flags & (LATE_BOUNCE | LATE_REFLECTION | LATE_TORCHES)) != 0u) {
     // No answer: the game's own light back where the pair goes without it.
     const ForwardSurface own = UnpackForwardSurface(drawn_material.Load(pixel), drawn_depth.Load(pixel));
     if ((late_flags & LATE_BOUNCE) != 0u) {
@@ -98,6 +100,12 @@ float4 main(float4 position : SV_Position) : SV_Target0
         const float3 on_pixel = float3(position.xy, 1.f);
         const float3 way = normalize(float3(dot(pixel_ways[0].xyz, on_pixel), dot(pixel_ways[1].xyz, on_pixel), dot(pixel_ways[2].xyz, on_pixel)));
         added += environment.SampleLevel(trilinear, reflect(way, own.normal), own.roughness * 8.f) * ForwardGameShine(own, way);
+      }
+    }
+    if ((late_flags & LATE_TORCHES) != 0u) {
+      const float4 torches = late_torches.Load(pixel);
+      if (torches.w > 0.f) {
+        added += torches.rgb;
       }
     }
     added *= own.fog_share;

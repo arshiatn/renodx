@@ -8,7 +8,8 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v99's block read as v97's", "  if (version >= 99) return sizeof(Shared);\n", ""),
+  ("v101's block read as v99's", "  if (version >= 101) return sizeof(Shared);\n", ""),
+  ("v99's block read as v97's", "  if (version >= RT_LATE_REFLECTION_VERSION) return offsetof(Shared, rt_late_torches);\n", ""),
   ("v97's block read as v94's", "  if (version >= RT_LATE_BOUNCE_VERSION) return offsetof(Shared, rt_late_reflection);  // v97: no bytes\n", ""),
   ("v94's block read as v91's", "  if (version >= MOVING_VERSION) return offsetof(Shared, rt_late_material);\n", ""),
   ("v91's block read as v90's", "  if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);\n", ""),
@@ -56,6 +57,7 @@ FAULTS = [
   ("a field after v94's without a version", "  uint64_t rt_moving_values = 0;\n", "  uint64_t rt_moving_values = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v95's without a version", "  uint32_t rt_late_bounce_fill = 0;\n", "  uint32_t rt_late_bounce_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v99's without a version", "  uint32_t rt_late_reflection_fill = 0;\n", "  uint32_t rt_late_reflection_fill = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v101's without a version", "  uint32_t rt_late_torches_fill = 0;\n", "  uint32_t rt_late_torches_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v87's without a version", "  uint64_t rt_volume_torches[2] = {};\n", "  uint64_t rt_volume_torches[2] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v89's without a version", "  float rt_smoke_brightness = 0.f;", "  uint64_t rt_new = 0;\n  float rt_smoke_brightness = 0.f;"),
   ("a field after the fog march's without a version", "  uint32_t rt_air_fill = 0;\n", "  uint32_t rt_air_fill = 0;\n  uint64_t rt_new = 0;\n"),

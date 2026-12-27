@@ -47,6 +47,8 @@ static_assert(SharedBytes(94) == 1183848 && offsetof(Shared, rt_moving_values) =
 static_assert(SharedBytes(95) == 1183880 && offsetof(Shared, rt_late_material) == 1183848 && offsetof(Shared, rt_late_bounced) == 1183872);
 static_assert(SharedBytes(97) == 1183880);
 static_assert(SharedBytes(99) == 1183896 && offsetof(Shared, rt_late_reflection) == 1183880 && offsetof(Shared, rt_late_reflected) == 1183888);
+static_assert(SharedBytes(100) == 1183896);
+static_assert(SharedBytes(101) == 1183912 && offsetof(Shared, rt_late_torches) == 1183896 && offsetof(Shared, rt_late_torched) == 1183904);
 static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, rt_volume_quality) == 1170048 && offsetof(Shared, rt_volume_frame) == 1170056);
 static_assert(SharedBytes(79) == 1178320 && offsetof(Shared, rt_water_lobe) == 1178312);
 static_assert(SharedBytes(81) == 1178328 && offsetof(Shared, rr_diffuse_albedo) == 1178320);

@@ -2436,6 +2436,14 @@ inline bool LateReflectionNow() {
          && !bridge.nrd_ask_reflections && runtime.eye[3] != 0.f;
 }
 
+// Whether this frame's path-traced torches can light the solid things the game draws after them (late_light.hpp): once its DI request went
+// out, raw under Ray Reconstruction. Under NRD the ground's torches share the paths' denoiser and this layer has none for them yet: there
+// the things keep the game's look, which has no torch light on them. Under the lock.
+inline bool LateTorchesNow() {
+  return runtime.di_frame == runtime.frame && runtime.di_requested_frame == runtime.frame && runtime.di_nrd_frame != runtime.frame
+         && dlaa_bridge::bridge.reconstructing;
+}
+
 // The sun's soft shadows at Built-in: SIGMA too, without history (the helper decides, rt_d3d12.hpp), so the trace reads the guides for it.
 // `reconstructed`: Ray Reconstruction denoises the frame.
 inline bool BuiltInSoftSun(const Settings& settings, bool reconstructed) {

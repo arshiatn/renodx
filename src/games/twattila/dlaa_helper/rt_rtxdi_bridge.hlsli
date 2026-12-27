@@ -36,6 +36,9 @@ struct RAB_Surface {
   uint4 texel;
   uint4 members;
   float3 sun_origin;  // its sun rays' start (DI_SUN: di_sun_origin)
+#if defined(LATE_SURFACE)
+  float3 plane;  // its triangle's normal (rt_late_torches.hlsli)
+#endif
 #endif
 };
 struct RAB_LightInfo {
@@ -215,6 +218,11 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
 #endif
     return SunLightWeight(DiLightSurface(surface.texel, surface.position), -given.toward.xyz, colour, sun[uint2(1, 0)].xyz, given.light.w);
   }
+#if defined(LATE_SURFACE) && !defined(CONTROL_LATE_BEHIND_ITSELF)
+  // A light behind the triangle [NV: RTXDI FullSample RAB_Surface.hlsli:230]. The ground needs no such line, its own body blocks the
+  // ray: a late surface stands in none.
+  if (dot(surface.plane, light_sample.position - surface.position) <= 0.f) return 0.f;
+#endif
   // dev: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148: target 0 for a light the tile does not list; such a
   // light keeps the game's unshadowed light. The tiles list this trace's lights: one of the last trace's by its place here.
   if ((lights_in_bounce & LIGHTS_ALL) == 0u) {

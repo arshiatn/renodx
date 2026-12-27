@@ -20,13 +20,16 @@
 // names, x the game's own Fresnel form x the fog's share, worked out here in doubles from the cut registers, within FILTER_STEPS of the
 // picture and 1e-5; 96FA7D8D reads none and loses 0. Then the mix on the pair without both, an answer of each kind in turn: none = the
 // game's own light again, light and a distance = that light under the thing's own fog as it is, no ray left = nothing.
+// The torches (rt_late_torches) beside that reflection: their light more under the thing's own fog, whole, where the answer has w 1, and
+// nothing where it has w 0.
 // L7: without the switch the fading rigid material's shaders alone take part.
 // Plants, each must turn the run red: 1 the normal's register one too high, 2 the normal's token one instruction early, 3 the two
 // normals exchanged by the reader, 4 a record with another row's checksum, 5 the fog's share left out (wiring), 6 the rows of the
 // triangle's normal of a view half as wide (wiring), 7 the fog's sun shadowed too, 8 the dark draw without its t49 (wiring), 10 the
 // thing's fog left out of what the mix adds (wiring), 11 the cube's two sides exchanged, 12 the lighting taken from another slot (wiring),
 // 13 the environment left in the pair (wiring), 14 the mix without the game's lighting (wiring), 15 its view's rows of a view half as wide
-// (wiring), 16 an answer without a ray handed on as none (wiring), 17 the game's reflection put back without its grazing part.
+// (wiring), 16 an answer without a ray handed on as none (wiring), 17 the game's reflection put back without its grazing part, 18 the
+// torches' answer handed over without their flag (wiring), 19 without its w looked at (as from a texture nobody cleared).
 
 #include <windows.h>
 
@@ -432,10 +435,11 @@ ComPtr<ID3D11PixelShader> MixWithoutGrazing() {
   return shader;
 }
 
-// late_combine.ps_5_0.hlsl over a pair, as late_light.hpp's Resolve binds it for a solid group, all of the sun let through. `reflection`:
-// the rays' answer; empty: they were not asked for it.
+// late_combine.ps_5_0.hlsl over a pair, as late_light.hpp's Resolve binds it for a solid group, all of the sun let through. `reflection`,
+// `torches`: the rays' answers; empty: they were not asked for it.
 std::vector<Float4> Mix(const Target& into, std::span<const Float4> lit, std::span<const Float4> dark, std::span<const std::array<uint32_t, 4>> packed,
-                        std::span<const std::array<uint32_t, 2>> depth, std::span<const float> lighting, const Float4& bounce, std::span<const Float4> reflection = {}) {
+                        std::span<const std::array<uint32_t, 2>> depth, std::span<const float> lighting, const Float4& bounce, std::span<const Float4> reflection = {},
+                        std::span<const Float4> torches = {}) {
   static ComPtr<ID3D11VertexShader> full_screen;
   static ComPtr<ID3D11PixelShader> combine;
   static ComPtr<ID3D11SamplerState> trilinear;
@@ -469,16 +473,18 @@ std::vector<Float4> Mix(const Target& into, std::span<const Float4> lit, std::sp
   const std::vector<float> all_sun(PIXELS, 1.f);
   const std::vector<Float4> answered(PIXELS, Float4{0.f, 0.f, 0.f, 1.f});
   const std::vector<Float4> bounced(PIXELS, bounce);
-  const std::array<ComPtr<ID3D11ShaderResourceView>, 16> views = {
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 17> views = {
       Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, lit), nullptr, nullptr, Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, surfaces), place, place,
       Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, dark), Texture<float>(DXGI_FORMAT_R32_FLOAT, SIDE, SIDE, all_sun),
       Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, answered), nullptr, Texture<std::array<uint32_t, 4>>(DXGI_FORMAT_R32G32B32A32_UINT, SIDE, SIDE, packed),
       Texture<std::array<uint32_t, 2>>(DXGI_FORMAT_R32G32_UINT, SIDE, SIDE, own), Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, bounced),
       Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<UINT>(sun.size()), 1, sun),
-      (reflection.empty() ? nullptr : Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, reflection)), Noise(D3D_SRV_DIMENSION_TEXTURECUBE)};
+      (reflection.empty() ? nullptr : Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, reflection)), Noise(D3D_SRV_DIMENSION_TEXTURECUBE),
+      (torches.empty() ? nullptr : Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, torches))};
   const twattila::late_light::internal::Constants constants = {
       .flags = twattila::late_light::internal::SOLID | twattila::late_light::internal::BOUNCE | twattila::late_light::internal::NO_AMBIENT
-               | (reflection.empty() ? 0u : twattila::late_light::internal::REFLECTION),
+               | (reflection.empty() ? 0u : twattila::late_light::internal::REFLECTION)
+               | ((torches.empty() || plant == 18) ? 0u : twattila::late_light::internal::TORCHES),
       .bounce_strength = 0.75f};
   std::array<float, sizeof(constants) / sizeof(float)> numbers = {};
   std::memcpy(numbers.data(), &constants, sizeof(constants));
@@ -799,6 +805,14 @@ int main(int count, char** words) {
         ways[pixel] = {static_cast<float>(way_x / length), static_cast<float>(way_y / length), static_cast<float>(1. / length), roughness[pixel][0]};
       }
       const auto reflected = Mix(game_target, lit_bare, dark_bare_light, packed, depth, lighting, NO_BOUNCE, answers);
+      constexpr std::array<Float4, 2> TORCHES = {Float4{5.f, 5.f, 5.f, 0.f}, Float4{0.3f, 0.8f, 0.1f, 1.f}};
+      std::vector<Float4> torches(PIXELS);
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        torches[pixel] = TORCHES[(pixel + (pixel / SIDE / 2)) % TORCHES.size()];
+        if (plant == 19) torches[pixel][3] = 1.f;
+      }
+      const auto torched = Mix(game_target, lit_bare, dark_bare_light, packed, depth, lighting, NO_BOUNCE, answers, torches);
+      double torches_apart = 0.;
       const auto environment = Mirrored(game_target, ways, normal);
       double ambient_apart = 0.;
       double mix_apart = 0.;
@@ -847,6 +861,9 @@ int main(int count, char** words) {
           const double mixed = std::max(std::abs(put_back[pixel][channel] - whole),
                                         std::abs(bounced[pixel][channel] - lit_without[pixel][channel] - (std::clamp(double{albedo[pixel][channel]}, 0., 1.) * own_share * BOUNCE[channel] * 0.75))) / of;
           if (albedo[pixel][channel] <= 1.f) mix_apart = std::max(mix_apart, std::isfinite(mixed) ? mixed / step : 1e9);
+          const Float4& torch = TORCHES[(pixel + (pixel / SIDE / 2)) % TORCHES.size()];
+          const double more = std::abs(double{torched[pixel][channel]} - reflected[pixel][channel] - (torch[3] * torch[channel] * behind_fog)) / of;
+          torches_apart = std::max(torches_apart, std::isfinite(more) ? more : 1e9);
 
           const double own_specular = specular[pixel][channel];
           const double from_environment = environment[pixel][channel] * shine * own_specular * behind_fog;
@@ -871,6 +888,9 @@ int main(int count, char** words) {
       worst["environment, of what its steps allow"] = std::max(worst["environment, of what its steps allow"], environment_apart);
       worst["mix with a reflection, of what its steps allow"] = std::max(worst["mix with a reflection, of what its steps allow"], reflection_apart);
       least_environment = std::min(least_environment, (row.environment != 0 ? most_environment : least_environment));
+      worst["mix with torches, of 1"] = std::max(worst["mix with torches, of 1"], torches_apart);
+      if (torches_apart > 2e-5) line += std::format(" the mix with torches {:.2e} apart", torches_apart);
+      right = right && torches_apart <= 2e-5;
       if (environment_apart > 1.) line += std::format(" environment {:.2f} x its steps apart", environment_apart);
       if (reflection_apart > 1.) line += std::format(" the mix with a reflection {:.2f} x its steps apart", reflection_apart);
       if (row.environment != 0 && most_environment < 0.05) line += std::format(" hardly any of the environment's light ({:.3f})", most_environment);

@@ -84,7 +84,9 @@ struct Textures {
   ID3D11UnorderedAccessView* bounce_target = nullptr;
   ID3D11ShaderResourceView* reflection = nullptr;  // R16G16B16A16_FLOAT, dlaa_bridge.h rt_late_reflection (null: none)
   ID3D11UnorderedAccessView* reflection_target = nullptr;
-  // Where a solid thing's dark draws write its surface for those two (surface_export.hpp Target; null: into textures of the group's own).
+  ID3D11ShaderResourceView* torches = nullptr;  // R16G16B16A16_FLOAT, dlaa_bridge.h rt_late_torches (null: none)
+  ID3D11UnorderedAccessView* torches_target = nullptr;
+  // Where a solid thing's dark draws write its surface for those three (surface_export.hpp Target; null: into textures of the group's own).
   std::array<SurfaceTexture, surface_export::TARGETS> solid_surface;
   UINT width = 0;
   UINT height = 0;
@@ -205,6 +207,7 @@ constexpr uint32_t SOLID = 4;       // Group::solid
 constexpr uint32_t BOUNCE = 8;      // the rays' bounce comes on it
 constexpr uint32_t NO_AMBIENT = 16;  // the game's ambient light is not in the pair
 constexpr uint32_t REFLECTION = 32;  // the rays' reflection comes on it, and the game's environment is not in the pair
+constexpr uint32_t TORCHES = 64;  // the path-traced torches come on it (the game has none there)
 constexpr UINT LIGHTING_SLOT = 10;  // the mix's: the game's own lighting constants
 constexpr UINT SAMPLER_SLOT = particle_history::SAMPLER_SLOT;
 struct Constants {
@@ -606,7 +609,8 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   const bool bounced = group.solid && textures.bounce != nullptr && frame.sun != nullptr;
   const bool reflected = group.solid && textures.reflection != nullptr && frame.environment != nullptr;
   const uint32_t flags = (first ? ((blended ? BLENDED : 0u) | (light_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT ? HALF_STEPS : 0u) | (group.solid ? SOLID : 0u)
-                                   | (bounced ? BOUNCE : 0u) | (bounced && frame.ambient_replaced ? NO_AMBIENT : 0u) | (reflected ? REFLECTION : 0u))
+                                   | (bounced ? BOUNCE : 0u) | (bounced && frame.ambient_replaced ? NO_AMBIENT : 0u) | (reflected ? REFLECTION : 0u)
+                                   | ((group.solid && textures.torches != nullptr) ? TORCHES : 0u))
                                 : pending.flags);
   ComPtr<ID3D11Buffer> lighting;  // Drawn's
   ID3D11Buffer* pair_lighting = nullptr;
@@ -738,15 +742,18 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   if ((late.flags & REFLECTION) != 0 && textures.reflection_target != nullptr) {
     native->ClearUnorderedAccessViewFloat(textures.reflection_target, NOT_TRACED.data());
   }
+  if ((late.flags & TORCHES) != 0 && textures.torches_target != nullptr) {
+    native->ClearUnorderedAccessViewFloat(textures.torches_target, NOT_TRACED.data());
+  }
   report.answered = host.trace(native, late.layer);
   ID3D11ShaderResourceView* const smoke = report.answered ? host.smoke(native, textures.depth) : nullptr;
   native->CopyResource(own.light_copy.texture.Get(), late.light.Get());
 
-  const std::array<ID3D11ShaderResourceView*, 16> views = {
+  const std::array<ID3D11ShaderResourceView*, 17> views = {
       own.light_copy.srv.Get(), frame.occlusion, frame.tint, textures.surface, textures.depth,
       objects.depth_view.Get(), own.dark.srv.Get(), textures.visibility, textures.tint, smoke,
       solid_surface[surface_export::MATERIAL].view, solid_surface[surface_export::DRAWN].view, textures.bounce, frame.sun,
-      textures.reflection, frame.environment};
+      textures.reflection, frame.environment, textures.torches};
   static_assert(COMBINE_VIEWS_SLOT + std::tuple_size_v<decltype(views)> == particle_history::KEPT_VIEWS, "the views DrawState puts back");
   BindFullScreen(native, frame.render_size);
   native->PSSetShader(objects.combine.Get(), nullptr, 0);

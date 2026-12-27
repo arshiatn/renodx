@@ -44,6 +44,10 @@ if ($Rows.Count -eq 0) {
     # What a solid late surface mirrors.
     'case=reflect route=rr', 'case=reflect route=rr gloss=mirror', 'case=reflect route=rr gloss=matte', 'case=reflect route=rr sharc=1', 'case=reflect route=rr material=0',
     'case=reflect route=rr bed=1', 'case=reflect route=rr slope=1', 'case=reflect route=rr bed=1 fault=bed',
+    # The torches on a solid late surface, by NEE-AT and by RTXDI, and two planted faults.
+    'case=torches route=rr', 'case=torches route=rr bed=1', 'case=torches route=rr slope=1', 'case=torches route=rr grey=1', 'case=torches route=rr picks=rtxdi',
+    'case=torches route=rr picks=rtxdi reuse=1', 'case=torches route=rr picks=rtxdi bed=1', 'case=torches route=rr picks=rtxdi slope=1', 'case=torches route=rr picks=tiles',
+    'case=torches route=rr sun=1', 'case=torches route=rr pt=1', 'case=torches route=rr bed=1 fault=bed', 'case=torches route=rr picks=rtxdi fault=words',
     'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion',
     'case=soft route=nrd bed=1 fault=turn', 'case=soft route=builtin bed=1 fault=turn', 'case=soft route=nrd idle=1 fault=idle', 'case=soft route=nrd start=apart fault=lost')
 }
@@ -54,7 +58,7 @@ try {
   foreach ($row in $Rows) {
     $lines = @()
     $stopped = $false
-    try { Invoke-OnCard $exe ($row -split ' ') -Minutes $(if ($row -match '^case=(bounce|reflect)') { 5 } else { 3 }) -NoLock | Tee-Object -Variable lines } catch { "$_"; $stopped = $true }
+    try { Invoke-OnCard $exe ($row -split ' ') -Minutes $(if ($row -match '^case=torches') { 15 } elseif ($row -match '^case=(bounce|reflect)') { 5 } else { 3 }) -NoLock | Tee-Object -Variable lines } catch { "$_"; $stopped = $true }
     if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
     # A fault's run must fail by itself: one that was stopped or never started has judged nothing.
     if ($stopped -or ($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }

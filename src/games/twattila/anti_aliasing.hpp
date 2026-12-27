@@ -214,6 +214,7 @@ struct Settings {
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
   bool late_bounce = false;  // with it: the bounce on its solid things (dlaa_bridge PrepareOptions::late_bounce)
   bool late_reflection = false;  // and what they reflect (dlaa_bridge PrepareOptions::late_reflection)
+  bool late_torches = false;  // and the torches on them (dlaa_bridge PrepareOptions::late_torches)
   // Torch light for smoke in the set, its cells (dlaa_bridge PrepareOptions::volume_cells; rt_scene.hpp Configure).
   std::array<uint32_t, 3> volume_cells = {};
   bool volume_sun = false;  // the sun's share for smoke alone (PrepareOptions::volume_sun)
@@ -2175,6 +2176,7 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
        .late_bounce = settings.late_bounce,
        // Behind Ray Reconstruction alone (rt_core.hpp LateReflectionNow).
        .late_reflection = settings.late_reflection && settings.whole_reflections && settings.ray_reconstruction,
+       .late_torches = settings.late_torches && settings.ray_reconstruction,  // the same (LateTorchesNow)
        .water_lobe = settings.water_lobe,
        // Of the frame that will be traced, where its size is known before the set is made.
        .volume_cells = (settings.render_size_inputs && settings.volume_quality != 0 && BeforeToneMap(settings))

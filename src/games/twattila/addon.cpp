@@ -2723,6 +2723,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     aa_settings.late_light = rt_settings.shadows_only;
     aa_settings.late_bounce = rt_settings.light_bounce && rt_settings.path_tracing && twattila::surface_export::Asked();
     aa_settings.late_reflection = rt_settings.reflections && twattila::surface_export::Asked();
+    aa_settings.late_torches = rt_settings.local_lights && rt_settings.torch_di && twattila::surface_export::Asked();
     aa_settings.bounce_textures = rt_settings.light_bounce || rt_settings.reflections;
     aa_settings.light_mask = rt_settings.local_lights;
     aa_settings.tint = rt_settings.coloured_shadows;
@@ -5943,6 +5944,8 @@ bool AttachAddon() {
                            .bounce_target = bridge.rt_late_bounce.uav.Get(),
                            .reflection = (reflected ? bridge.rt_late_reflection.srv.Get() : nullptr),
                            .reflection_target = bridge.rt_late_reflection.uav.Get(),
+                           .torches = (twattila::rt_scene::internal::LateTorchesNow() ? bridge.rt_late_torches.srv.Get() : nullptr),
+                           .torches_target = bridge.rt_late_torches.uav.Get(),
                            .solid_surface = {{{.target = bridge.rt_late_material.rtv.Get(), .view = bridge.rt_late_material.srv.Get()},
                                               {.target = bridge.rt_late_drawn.rtv.Get(), .view = bridge.rt_late_drawn.srv.Get()}}},
                            .width = bridge.width, .height = bridge.height}};
@@ -5961,7 +5964,8 @@ bool AttachAddon() {
                        .inverse_view_projection = runtime.positions.inverse_view_projection,
                        .layer = layer,
                        .bounced = solid && twattila::rt_scene::internal::LateBounceNow(),
-                       .reflected = solid && twattila::rt_scene::internal::LateReflectionNow()};
+                       .reflected = solid && twattila::rt_scene::internal::LateReflectionNow(),
+                       .torched = solid && twattila::rt_scene::internal::LateTorchesNow()};
             // Their movement for the denoisers behind this request: the sun's at NRD, the bounced light's wherever Ray Reconstruction does not run.
             denoised = twattila::rt_scene::internal::NrdAsked(runtime.settings) || (request.bounced && !twattila::dlaa_bridge::bridge.reconstructing);
           }
