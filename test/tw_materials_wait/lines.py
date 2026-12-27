@@ -47,6 +47,7 @@ CLEARED = "      for (Mesh& mesh : std::views::values(meshes_)) mesh.has_corner_
 ERASED = "  std::erase_if(rt_material::surfaces.added_corners, [](const dlaa_bridge::RtAddedCorners& added) { return runtime.captured_keys.contains(added.key); });\n"
 MARKED = "    for (const auto& added : request.materials.added_corners) {\n"
 MARK_BACK = "        seen.held.corners = seen.corners_before;\n"
+MAIN_VIEW = "\n          && (host.main_view == nullptr || host.main_view(native))) {\n        known->second.gone = true;\n"
 SAID_OFF = "(hit_materials_.Made() || (materials_wait_.Began() && !hit_materials_refused_))"
 
 
@@ -90,6 +91,7 @@ CHECKS = (
     ("one captured behind its added values leaves the list before the request", CORE,
      lambda text: in_order(text, ERASED, "  const dlaa_bridge::TraceRequest request = {\n", "  const bool traced = dlaa_bridge::TraceScene(native, request);\n"), (ERASED, "")),
     ("a mesh holds its added values only once the request went", CORE, lambda text: in_order(text, "  if (traced) {\n    runtime.scene_gone = false;\n", MARKED), (MARKED, "    for (;;) {\n")),
+    ("grass is given up for its values by a draw of the main view alone", CORE, lambda text: MAIN_VIEW in text, (MAIN_VIEW, ") {\n        known->second.gone = true;\n")),
     ("a refused capture leaves the mark of the mesh that stands", CORE,
      lambda text: in_order(text, "        const bool corners_before = seen.held.corners;\n", "          seen = {};\n", "        seen.corners_before = corners_before;\n", MARK_BACK),
      (MARK_BACK, "")),

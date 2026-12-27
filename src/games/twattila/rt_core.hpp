@@ -4521,7 +4521,8 @@ void Capture(Context& command, const SceneShader& shader) {
           && (clip_captures ? runtime.world_vertices : runtime.captured_vertices + runtime.tessellated_reserved) + corners + row_texels <= MAX_VERTICES
           && (kept_mask == nullptr ? !shader.foliage
                                    : (runtime.objects.device != nullptr
-                                      && MaskOf(native, kept_mask, read_mask_resource(), shader, mask_limit, mask_modes).value_or(Mask{}).word != 0))) {
+                                      && MaskOf(native, kept_mask, read_mask_resource(), shader, mask_limit, mask_modes).value_or(Mask{}).word != 0))
+          && (host.main_view == nullptr || host.main_view(native))) {
         known->second.gone = true;
         known->second.reshaped = true;
         known->second.captured_again = false;
