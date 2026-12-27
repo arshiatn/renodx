@@ -3,7 +3,7 @@
 # R-2379's forms with mutants (di_probe.hlsl), and the paths' torch light against the sum over all lights. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Out: the test program's folder (testbin\tw_rt_di\<worktree>).
-# -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
+# -CompileOnly / -NoCompile: the program and its shaders (inside build_lock: tw_translate_ahead.ps1), then the run.
 # -Beside: another repository (with this test's di_probe.hlsl), whose torch light's noise part 17 tells too.
 # -Before: a repository before the tiles' box, whose rt_lights part 36 tells beside this one's.
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
@@ -25,7 +25,11 @@ if (-not $NoCompile) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "/I$Rtxdi\Include" "$testRoot\tests.cpp" "$Rtxdi\Source\RtxdiUtils.cpp" "$Rtxdi\Source\ReGIR.cpp" "$Rtxdi\Source\RISBufferSegmentAllocator.cpp" "$Rtxdi\Source\ReSTIRDI.cpp" /Fe:rt_di.exe /link d3d12.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'DI test compile failed' }
 }
-if ($CompileOnly) { return }
+if ($CompileOnly) {
+  . (Join-Path $PSScriptRoot '..\tw_translate_ahead.ps1')
+  Invoke-TranslateAhead -Folder $Out -Runs @{ Exe = (Join-Path $Out 'rt_di.exe'); Arguments = $repairRoot, $Bin, "$Rtxdi\Include"; Note = 'every part' }
+  return
+}
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {

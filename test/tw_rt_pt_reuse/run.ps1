@@ -2,7 +2,7 @@
 # shared GPU lock where there is one, a ticket a part; reuse_judge.py then reads what the parts wrote (-Out\planes).
 # -Bin, -Rtxdi, -Agility, -Out: as test\tw_rt_pt\run.ps1's. -Hard: the most seconds the card may take for a part. -Parts: which.
 # A part that needs longer ends by itself and is called again with a new ticket. After a change of a shader or a view: empty planes first.
-# -BuildOnly: the program only (in a build slot); -NoBuild: the tests with the program as it is.
+# -BuildOnly: the program and its shaders (in a build slot: tw_translate_ahead.ps1); -NoBuild: the tests with the program as it is.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 180, [string[]]$Parts = @('bodies', 'truth', 'price', 'still', 'edge', 'walk', 'horse', 'walk_steady', 'horse_steady', 'one_motion', 'boost', 'lag', 'board', 'sky_walk', 'pairs', 'pair_still', 'pair_alone', 'pair_even', 'pair_above', 'pair_edge', 'pair_fresh', 'pair_walk', 'pair_horse', 'pair_walk_steady', 'pair_horse_steady'), [switch]$BuildOnly, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -25,10 +25,14 @@ if (-not $NoBuild) {
     '/Fe:rt_pt_reuse.exe' /link d3d12.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'path reuse test compile failed' }
 }
-if ($BuildOnly) { return }
 # The pair passes' pictures as their buffer.
 & python -I "$PSScriptRoot\make_patterns.py" "$repairRoot\src\games\twattila\dlaa_helper\pairing" (Join-Path $Out 'patterns')
 if ($LASTEXITCODE -ne 0) { throw 'pair patterns failed' }
+if ($BuildOnly) {
+  . (Join-Path $PSScriptRoot '..\tw_translate_ahead.ps1')
+  Invoke-TranslateAhead -Folder $Out -Beside 'patterns' -Runs @($Parts | ForEach-Object { @{ Exe = Join-Path $Out 'rt_pt_reuse.exe'; Arguments = $repairRoot, $Bin, "$Rtxdi\Include", $_; Note = $_ } })
+  return
+}
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $locked = Test-Path -LiteralPath $lockModule
 if ($locked) { Import-Module $lockModule -Force }
