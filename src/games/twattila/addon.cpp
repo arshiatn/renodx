@@ -2175,7 +2175,7 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
     {.hash = 0x4657DA8A, .mark = twattila::material_id::MARK_STRAND},
     // Cloth and sails that light goes through, as their captures' `thin` says, and the symbols drawn on them; the unit banners with
     // Light Through All Banners. None of the first six was drawn in ten recorded battles, four of them at sea: the ships' sails there are
-    // 1EC6B741 below.
+    // 1EC6B741 below, thin as well.
     {.hash = 0x772B26FF, .mark = twattila::material_id::MARK_SHEET},
     {.hash = 0x902253FD, .mark = twattila::material_id::MARK_SHEET},
     {.hash = 0xD11B5EC7, .mark = twattila::material_id::MARK_SHEET},
@@ -2186,7 +2186,7 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
     {.hash = 0x10FE7EBC, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED, .sheet_row = &rays_banner_light_row},
     // The ships' skinned sails, pennants, blocks and tackle: weightedcloth.hlsl's six G-buffer pixel shaders (rt_material_writers.hpp).
     {.hash = 0x11EF5BB2, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
-    {.hash = 0x1EC6B741, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
+    {.hash = 0x1EC6B741, .mark = twattila::material_id::MARK_SHEET},  // the sails, thin in the rays too
     {.hash = 0x56DC88E4, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0x74AAF9AD, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
     {.hash = 0xA1170369, .mark = twattila::material_id::MARK_STRAND_ONE_SIDED},
