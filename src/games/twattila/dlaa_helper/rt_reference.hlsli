@@ -226,8 +226,8 @@ static const float REF_RAY_TRAVEL = 1.0e15f;
 // from the exact start, not around the traced triangle's.
 static const uint REF_DRAWN_NORMAL = 1u << 20;
 // The word's bit 22 (RENODX_TW_REF_SHEET_SEEN; 21 is the materials'): the cloth or sail the camera sees passes its share of the light too, as
-// every one a ray meets (RefTransmittance), the unified paths' first surface. Its direct light (REF_DIRECT) stays the front's, whole, as there. Without the bit,
-// or while the game's own ambient is its sky (no PATH_AMBIENT), all of the first surface's light comes from in front.
+// every one a ray meets (RefTransmittance), from the sun, the local lights, and the sky with the bounced light: of each both sides' shares or, as
+// without the bit, the front's whole. While the game's own ambient is its sky (no PATH_AMBIENT) that is the front's, whole, and so is the bounced light.
 static const uint REF_SHEET_SEEN = 1u << 22;
 
 // A slice's break (REF_BREAK_*; 0: none).
@@ -656,7 +656,7 @@ void RefAddState(uint word, uint value) {
 }
 #endif
 
-static float ref_seen_share = 0.f;  // of the light that goes through the surface RefPrimary met: cloth's and sails', else 0
+static float ref_seen_share = 0.f;  // of the light that goes through the surface RefPrimary met (REF_SHEET_SEEN): cloth's and sails', else 0
 
 // A texel's primary surface as the reference sees it: the camera's ray toward its frozen position, to half a metre (or 8 depth steps) past it,
 // against the solids (the G-buffer's surface; with a mask of the run's own the grass too): its exact point and geometric normal facing the camera (false: nothing
@@ -709,7 +709,7 @@ uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
 #else
   const bool sheet = ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
 #endif
-  if ((ref_word & REF_SHEET_SEEN) != 0u && (path_flags & PATH_AMBIENT) != 0u && sheet) ref_seen_share = THIN_TRANSMITTANCE;
+  if ((ref_word & REF_SHEET_SEEN) != 0u && sheet) ref_seen_share = THIN_TRANSMITTANCE;
 #if defined(REF_GRASS_HITS)
   // How far off the recorded place itself can be along the ray (rt_start_place.hlsli TracedGroundPlace's depth_error: the depth's steps and
   // what float32 loses): over 2 cm from about 75 m (the low cameras) or 110 m on. Drawn ground's start is on the traced ground already.
@@ -905,26 +905,34 @@ float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2
   return RefLights(surface, surface, 0.f, normal, whole, on_disk, u, overflow);
 }
 
+// Every local light's at the surface RefPrimary met: a sheet's (ref_seen_share) on both its sides, as a hit's (RefEmitted).
+float3 RefFirstLights(float3 front, float3 behind, float3 face, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
+  const float3 before = RefLights(front, behind, face, normal, whole, on_disk, u, overflow);
+  if (ref_seen_share <= 0.f) return before;
+  return (1.f - ref_seen_share) * before + ref_seen_share * RefLights(front, behind, face, -normal, whole, on_disk, u, overflow);
+}
+
 // The direct light arriving at a texel's own surface (the variants `lout`, `sun`, `torches`): a point of the sun's disk (`with_sun`), every
-// local light (`with_lights`). `front` and `behind`: the starts on the two sides of its triangle, `face` the triangle's normal on
-// `front`'s side. `sun_share`: how much of the sun's disk this draw sees (0 or 1, or what thin cloth lets through).
+// local light (`with_lights`), on a sheet from both its sides. `front` and `behind`: the starts on the two sides of its triangle, `face` the
+// triangle's normal on `front`'s side. `sun_share`: how much of the sun's disk this draw sees (0 or 1, or what thin cloth lets through).
 float3 RefSurfaceLight(float3 front, float3 behind, float3 face, float3 normal, bool with_sun, bool with_lights, float2 u, out float sun_share,
                        inout uint overflow) {
   float3 arriving = 0.f;
   sun_share = 0.f;
   if (with_sun) {
     const float3 toward_sun = RefSunPoint(u);
-    sun_share = RefSunVisibility(RefFromBehind(face, toward_sun) ? behind : front, normal, toward_sun, false, overflow);
+    const float3 lit_normal = (ref_seen_share > 0.f && dot(normal, toward_sun) < 0.f) ? -normal : normal;
+    sun_share = RefSunVisibility(RefFromBehind(face, toward_sun) ? behind : front, lit_normal, toward_sun, false, overflow);
 #if MUTANT_REF_SURFACE_LIGHT == 3  // tests only: the angle to the disk's middle
     arriving = RefSunLight() * max(dot(normal, sun[uint2(0, 0)].xyz), 0.f) * sun_share;
 #else
-    arriving = RefSunLight() * max(dot(normal, toward_sun), 0.f) * sun_share;
+    arriving = RefSunLight() * SideCosine(normal, toward_sun, ref_seen_share) * sun_share;
 #endif
 #if MUTANT_REF_SURFACE_LIGHT == 4  // tests only: the share with the angle in it
     sun_share *= max(dot(normal, toward_sun), 0.f);
 #endif
   }
-  if (with_lights && (path_flags & PATH_LOCAL_LIGHTS) != 0u) arriving += RefLights(front, behind, face, normal, true, true, u, overflow);
+  if (with_lights && (path_flags & PATH_LOCAL_LIGHTS) != 0u) arriving += RefFirstLights(front, behind, face, normal, true, true, u, overflow);
   return arriving;
 }
 

@@ -16,10 +16,12 @@
 // C-2 the light with the reuse is the light without it; also where the card has slid by half its cloth's width since the last frame, with the
 //   game's motion of it and without: there last frame's pixel was the solid half's, whose paths never went through.
 // C-3 the draws: the mean of cosine^2 / density in front and behind, each 2 pi / 3.
-// C-4 the share this frame and read back as the last one's: 0.35 on cloth, 0 elsewhere; none while the direct light's memory or
+// C-4 the share this frame and read back as the last one's: THIN_TRANSMITTANCE on cloth, 0 elsewhere; none while the direct light's memory or
 //   the game's own ambient brings the sky.
 // C-5 without a sheet in the picture every stored number is that of the kernels without the share (and of another tree's, where one is given).
-// C-6 the exact picture (REF_SHEET_SEEN) against the same light, over the ground too; without its switch every sum is as it was.
+// C-6 the exact picture (REF_SHEET_SEEN) against the same light, over the ground too; without its switch every sum is as it was. Its sun and
+//   its lamps, each on the side seen and behind the card, at every pixel: that side's share of the light that the picture without the switch has
+//   with the light on the side seen; with the game's own ambient too, whose sky is no part of that light.
 // C-7 which of the 256 stencil bytes are a sheet's.
 // The planted faults stand beside what they must miss, by three times its limit.
 
@@ -32,9 +34,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <format>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -53,7 +58,7 @@ class SheetTest : private ShineTest {
   SheetTest(Gpu* gpu, std::string repository, std::string include, std::string other_tree) : ShineTest(gpu, std::move(repository), std::move(include), 0), other_tree_(std::move(other_tree)) {}
 
   void Run() {
-    if (!Tables()) return Check(false, "Sheets: the cube");
+    if (!ReadsTheShare() || !Tables()) return Check(false, "Sheets: the share, the cube");
     StencilBytes();
     for (const Fault& fault : {Fault{}, COIN_TURNED, FRONT_WHOLE, NEVER_THROUGH}) DrawsBothSides(fault, true);
     DrawsBothSides({}, false);
@@ -74,6 +79,11 @@ class SheetTest : private ShineTest {
     for (const View view : {View::BELOW, View::ABOVE, View::STANDING}) {
       IsTheExactPictures({.view = view}, EXACT_STARTS_IN_FRONT);
       KeepsTheExactSums(view);
+    }
+    for (const View view : {View::BELOW, View::ABOVE}) {
+      for (const uint32_t variant : {REF_SUN, REF_TORCHES}) {
+        for (const bool behind : {false, true}) SplitsTheDirectLight(view, variant, behind);
+      }
     }
 
     for (const View view : {View::BELOW, View::ABOVE}) {
@@ -110,7 +120,7 @@ class SheetTest : private ShineTest {
     SendsTheRightLight({.view = View::BELOW, .fault = NOT_KEPT});  // reported: C-4 judges it
   }
 
- private:
+ protected:
   enum class View : uint8_t { BELOW,
                               ABOVE,
                               STANDING };
@@ -120,8 +130,18 @@ class SheetTest : private ShineTest {
                                TOLD,
                                UNTOLD };
   static const char* NameOf(Slide slide) { return (slide == Slide::NONE) ? "" : ((slide == Slide::TOLD) ? ", the card slides" : ", the card slides untold"); }
-  static constexpr double SLIDE = 1.35;    // half of what the picture shows of the cloth
-  static constexpr double THROUGH = 0.35;  // rt_scene.hlsli THIN_TRANSMITTANCE
+  static constexpr double SLIDE = 1.35;      // half of what the picture shows of the cloth
+  inline static double through_share_ = 0.;  // rt_scene.hlsli THIN_TRANSMITTANCE: the bars hold for any
+  bool ReadsTheShare() const {
+    std::ifstream file(repository_ + "\\src\\games\\twattila\\dlaa_helper\\rt_scene.hlsli", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const std::string line = "static const float THIN_TRANSMITTANCE = ";
+    const size_t at = text.find(line);
+    if (at == std::string::npos) return false;
+    through_share_ = double{std::strtof(text.c_str() + at + line.size(), nullptr)};
+    std::printf("     cloth lets %.3f through\n", through_share_);
+    return through_share_ > 0. && through_share_ < 1.;
+  }
   // The game's ambient cube, +x, -x, +y, -y, +z, -z.
   static constexpr std::array<float, 6> OPEN_SKY = {0.575f, 0.575f, 1.f, 0.15f, 0.575f, 0.575f};
 
@@ -169,9 +189,19 @@ class SheetTest : private ShineTest {
   inline static const Fault WITH_THE_MEMORY = {"FAULT_SHEET_WITH_THE_MEMORYS_SKY", {{BRIDGE, "(sheet && PT_FIRST_SKY)", "(sheet && PT_AMBIENT_SKY)"}}};
   // Before: the share beside the game's own ambient too.
   inline static const Fault WITH_THE_GAMES_AMBIENT = {"FAULT_SHEET_WITH_THE_GAMES_AMBIENT", {{BRIDGE, "(sheet && PT_FIRST_SKY)", "(sheet && (g_Const.flags & PT_SKY_DIRECT) == 0u)"}}};
-  inline static const Fault EXACT_WITH_THE_GAMES_AMBIENT = {"FAULT_REF_SHEET_WITH_THE_GAMES_AMBIENT", {{"rt_reference.hlsli", "(ref_word & REF_SHEET_SEEN) != 0u && (path_flags & PATH_AMBIENT) != 0u && sheet", "(ref_word & REF_SHEET_SEEN) != 0u && sheet"}}};
-  inline static const Fault EXACT_WITHOUT_ITS_SHARE = {"FAULT_REF_SHEET_WITHOUT_ITS_SHARE", {{"rt_reference.hlsli", "(path_flags & PATH_AMBIENT) != 0u && sheet", "(path_flags & PATH_AMBIENT) == 0u && sheet"}}};
+  inline static const Fault EXACT_WITH_THE_GAMES_AMBIENT = {"FAULT_REF_SHEET_WITH_THE_GAMES_AMBIENT", {{"rt_reference.cs_6_5.hlsl", "(!furnace && (path_flags & PATH_AMBIENT) != 0u) ? ref_seen_share", "!furnace ? ref_seen_share"}}};
+  inline static const Fault EXACT_WITHOUT_ITS_SHARE = {"FAULT_REF_SHEET_WITHOUT_ITS_SHARE", {{"rt_reference.cs_6_5.hlsl", "(!furnace && (path_flags & PATH_AMBIENT) != 0u) ? ref_seen_share", "(!furnace && (path_flags & PATH_AMBIENT) == 0u) ? ref_seen_share"}}};
   inline static const Fault EXACT_STARTS_IN_FRONT = {"FAULT_REF_SHEET_STARTS_IN_FRONT", {{"rt_reference.cs_6_5.hlsl", "through ? origin_behind : origin", "origin"}}};
+  // The exact picture's sun and lamps.
+  inline static const Fault EXACT_FRONT_WHOLE = {"FAULT_REF_SHEET_SUN_FRONT_WHOLE", {{"rt_scene.hlsli", "(1.f - through) * max(cosine, 0.f)", "max(cosine, 0.f)"}}};
+  inline static const Fault EXACT_SHARES_TURNED = {"FAULT_REF_SHEET_SUN_SHARES_TURNED", {{"rt_scene.hlsli", "return (through > 0.f && cosine < 0.f) ? -through * cosine : (1.f - through) * max(cosine, 0.f);", "return (through > 0.f) ? abs(cosine) * ((cosine < 0.f) ? 1.f - through : through) : max(cosine, 0.f);"}}};
+  inline static const Fault EXACT_SUN_NOT_BEHIND = {"FAULT_REF_SHEET_SUN_NOT_BEHIND", {{"rt_reference.hlsli", "(ref_seen_share > 0.f && dot(normal, toward_sun) < 0.f) ? -normal : normal;", "normal;"}}};
+  inline static const Fault EXACT_LAMPS_FRONT_WHOLE = {"FAULT_REF_SHEET_LAMPS_FRONT_WHOLE", {{"rt_reference.hlsli", "(1.f - ref_seen_share) * before", "before"}}};
+  inline static const Fault EXACT_LAMPS_SHARES_TURNED = {"FAULT_REF_SHEET_LAMPS_SHARES_TURNED", {{"rt_reference.hlsli", "(1.f - ref_seen_share) * before + ref_seen_share * RefLights", "ref_seen_share * before + (1.f - ref_seen_share) * RefLights"}}};
+  inline static const Fault EXACT_LAMPS_NOT_BEHIND = {"FAULT_REF_SHEET_LAMPS_NOT_BEHIND", {{"rt_reference.hlsli", "if (ref_seen_share <= 0.f) return before;", "return before;"}}};
+  inline static const Fault EXACT_RAYS_FROM_THE_FRONT = {"FAULT_REF_SHEET_RAYS_FROM_THE_FRONT", {{"rt_reference.hlsli", "  return dot(face, direction) < 0.f;", "  return false;"}}};
+  // Before: no share of the sun and the lamps beside the game's own ambient either.
+  inline static const Fault EXACT_DIRECT_WITH_THE_SKY = {"FAULT_REF_SHEET_DIRECT_WITH_THE_SKY", {{"rt_reference.hlsli", "(ref_word & REF_SHEET_SEEN) != 0u && sheet", "(ref_word & REF_SHEET_SEEN) != 0u && (path_flags & PATH_AMBIENT) != 0u && sheet"}}};
   inline static const Fault SMOKE_FROM_THE_FRONT = {"FAULT_SHEET_SMOKE_FROM_THE_FRONT", {{"rt_pt_final.hlsl", "ray.Origin = (dot(direction, PtSideNormal(surface)) < 0.f) ? surface.behind : surface.origin;", "ray.Origin = start;"}}};
   inline static const Fault LAST_SHARE_OF_TODAY = {"FAULT_SHEET_LAST_SHARE_OF_TODAY", {{BRIDGE, "sheet = (words.x & PT_SHEET) != 0u;", "sheet = PtSheet(at);"}}};
 
@@ -201,7 +231,7 @@ class SheetTest : private ShineTest {
     const double under = (at.ground > 0.) ? at.ground : OPEN_SKY[3];
     const double near_side = (at.view == View::BELOW) ? under : ((at.view == View::ABOVE) ? OPEN_SKY[2] : OPEN_SKY[4]);
     const double far_side = (at.view == View::BELOW) ? OPEN_SKY[2] : ((at.view == View::ABOVE) ? under : OPEN_SKY[5]);
-    return (cloth && at.paths_sky) ? (THROUGH * far_side) + ((1. - THROUGH) * near_side) : near_side;
+    return (cloth && at.paths_sky) ? (through_share_ * far_side) + ((1. - through_share_) * near_side) : near_side;
   }
   // What of it the game's own ambient draws, beside the passes: the sky's light on a side that faces it.
   static double GamesAmbient(const Setup& at) { return (!at.paths_sky && at.view == View::ABOVE) ? 1. : 0.; }
@@ -322,7 +352,7 @@ class SheetTest : private ShineTest {
         for (size_t tile = 0; tile < NO_TILE; ++tile) {
           tiles[tile].expected[MATTE] = tiles[tile].expected[KEPT_SKY] = at.room ? 1. : LightOn(at, IsCloth(tile));
           if (at.smoke && IsCloth(tile)) {
-            tiles[tile].expected[MATTE] = (1. - THROUGH) + (THROUGH * CaseOf(at).Smoked(1., 0.));
+            tiles[tile].expected[MATTE] = (1. - through_share_) + (through_share_ * CaseOf(at).Smoked(1., 0.));
           }
           tiles[tile].expected[SHINE_LIGHT] /= static_cast<double>(std::max<size_t>(tiles[tile].pixels, 1));
         }
@@ -430,7 +460,7 @@ class SheetTest : private ShineTest {
       if (tile_of[pixel] == NO_TILE) continue;
       const bool cloth = IsCloth(tile_of[pixel]);
       ++pixels[cloth ? 0 : 1];
-      for (size_t which = 0; which < seen.size(); ++which) off[which] += (seen[which].Transmittance(pixel) == ((cloth && which < 2) ? 0.35f : 0.f)) ? 0 : 1;
+      for (size_t which = 0; which < seen.size(); ++which) off[which] += (seen[which].Transmittance(pixel) == ((cloth && which < 2) ? static_cast<float>(through_share_) : 0.f)) ? 0 : 1;
     }
     const std::string text = std::format("{}: wrong on {} pixels of this frame, {} read back as the last one's, {} with the memory's sky, {} with the game's own ambient, of {} of cloth and {} others", title, off[0], off[1], off[2], off[3], pixels[0], pixels[1]);
     if (fault.name.empty()) {
@@ -523,6 +553,8 @@ class SheetTest : private ShineTest {
   }
 
   // rt_reference.hlsli's words.
+  static constexpr uint32_t REF_SUN = 11;
+  static constexpr uint32_t REF_TORCHES = 12;
   static constexpr uint32_t REF_NO_END = 1u << 19;
   static constexpr uint32_t REF_SHEET_SEEN = 1u << 22;
   // The exact picture's sums over 256 paths a pixel, `word` its settings.
@@ -577,13 +609,67 @@ class SheetTest : private ShineTest {
         if (which == 1 && other) {
           picture.TakePassesOf(other_tree_);
         } else if (which == 1) {
-          picture.changes = {{"rt_reference.hlsli", "if ((ref_word & REF_SHEET_SEEN) != 0u && (path_flags & PATH_AMBIENT) != 0u && sheet) ref_seen_share = THIN_TRANSMITTANCE;", ""}};
+          picture.changes = {{"rt_reference.hlsli", "if ((ref_word & REF_SHEET_SEEN) != 0u && sheet) ref_seen_share = THIN_TRANSMITTANCE;", ""}};
         }
         if (!Exact(&picture, view, 0, &sums[which])) return Check(false, "C-6: the pass");
       }
       Apart apart;
       apart.Add(sums[0], sums[1]);
       Check(apart.numbers > 0 && apart.bits == 0, std::format("C-6 without its switch, {}, against {}: {}", NameOf(view), other ? "the other tree's" : "the kernel without the share", apart.Text()));
+    }
+  }
+
+  // C-6, the sun or a lamp (`variant`) on the side seen or, `behind`, on the other one: both lie as far from the card.
+  void SplitsTheDirectLight(View view, uint32_t variant, bool behind) const {
+    const bool sun = variant == REF_SUN;
+    std::vector<Fault> faults = {{}, EXACT_DIRECT_WITH_THE_SKY, sun ? EXACT_SHARES_TURNED : EXACT_LAMPS_SHARES_TURNED};
+    if (behind) {
+      faults.push_back(sun ? EXACT_SUN_NOT_BEHIND : EXACT_LAMPS_NOT_BEHIND);
+      faults.push_back(EXACT_RAYS_FROM_THE_FRONT);
+    } else {
+      faults.push_back(sun ? EXACT_FRONT_WHOLE : EXACT_LAMPS_FRONT_WHOLE);
+    }
+    // `above`: the light over the card, else under it.
+    const auto light = [&](const Fault& fault, bool above, uint32_t word, std::vector<size_t>* tile_of, std::vector<Row4>* sums) {
+      Picture picture(gpu_, repository_, include_);
+      if (!Hang(&picture, {.view = view, .paths_sky = false, .fault = fault})) return false;
+      picture.sun_up = sun;
+      picture.sun_direction = {0.36f, above ? 0.8f : -0.8f, 0.48f};
+      picture.lamps_lit = !sun;
+      picture.lamp_power = {0.f, 1.f, 0.f};
+      picture.lamp_shift = {-3.f, above ? 2.f : -4.f, 6.f};  // the second lamp over or under the card's middle, 3 m from it
+      if (!Exact(&picture, view, variant | word, sums)) return false;
+      *tile_of = TilesOf(picture.Positions());
+      return true;
+    };
+    std::vector<size_t> tile_of;
+    std::vector<Row4> whole;
+    const bool seen_above = view == View::ABOVE;
+    const std::string where = std::format("C-6 the exact picture's {} {}, {}", sun ? "sun" : "lamp", behind ? "behind the card" : "on the side seen", NameOf(view));
+    if (!light({}, seen_above, 0, &tile_of, &whole)) return Check(false, where + ": the light");
+    for (const Fault& fault : faults) {
+      const bool faulty = !fault.name.empty();
+      const std::string title = (faulty ? fault.name + ": " : "") + where;
+      std::vector<Row4> sums;
+      if (!light(fault, seen_above != behind, REF_SHEET_SEEN, &tile_of, &sums)) return Check(false, title + ": the pass");
+      std::array<size_t, 2> pixels = {};  // cloth's, the solid half's
+      std::array<size_t, 2> off = {};
+      std::array<double, 2> sum = {};
+      std::array<double, 2> all = {};
+      for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+        if (tile_of[pixel] == NO_TILE) continue;
+        const size_t half = IsCloth(tile_of[pixel]) ? 0 : 1;
+        const double most = double{whole[pixel][1]} / std::max(whole[pixel][3], 1.f);
+        const double share = (half == 0) ? (behind ? through_share_ : 1. - through_share_) : (behind ? 0. : 1.);
+        const double is = double{sums[pixel][1]} / std::max(sums[pixel][3], 1.f);
+        ++pixels[half];
+        sum[half] += is;
+        all[half] += most;
+        off[half] += (most > 0. && std::abs(is - (share * most)) <= LIMIT * most) ? 0 : 1;
+      }
+      const std::string text = std::format("{}: cloth has {:.4f} and the solid half {:.4f} of the light of the side seen; off by more than {} % on {} of {} and {} of {} pixels", title, sum[0] / all[0], sum[1] / all[1], 100. * LIMIT, off[0], pixels[0], off[1], pixels[1]);
+      const bool enough = pixels[0] >= 6000 && pixels[1] >= 6000;
+      Check(enough && (faulty ? off[0] == pixels[0] : off == std::array<size_t, 2>{}), text);
     }
   }
 

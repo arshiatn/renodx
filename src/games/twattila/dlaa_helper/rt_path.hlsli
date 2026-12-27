@@ -1276,11 +1276,11 @@ PathCone CameraCone() {
   return cone;
 }
 
-// The cone of a ray leaving a surface the camera sees `depth` metres away: a pixel's, after that scatter.
-PathCone ScreenCone(float depth, float density, float roughness) {
+// The cone of a ray leaving a surface the camera sees `depth` metres away: a pixel's, after that scatter (`lobe_share`: ScatteredCone's).
+PathCone ScreenCone(float depth, float density, float roughness, float lobe_share = 1.f) {
   PathCone cone = CameraCone();
   ConeReaches(depth, cone);
-  return ScatteredCone(cone, density, roughness, 1.f);
+  return ScatteredCone(cone, density, roughness, lobe_share);
 }
 #endif
 

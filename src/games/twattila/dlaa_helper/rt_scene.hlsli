@@ -229,6 +229,15 @@ float3 ThinFilter(uint record_flags, float3 colour) {
   return ((record_flags & RECORD_THIN_TWICE) != 0u) ? sqrt(share) : share;
 }
 
+// The cosine of a light in `direction` on a matte surface that lets the share `through` of what falls on it pass to its other side: the share
+// of the side the light stands on x that side's cosine. A surface that lets nothing through (0): its front's.
+// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/Rendering/Materials/BxDF.hlsli:845-848, :884-897 (diffuse reflection x (1 - diffuse
+// transmission), diffuse transmission x it, each by its side's cosine).
+float SideCosine(float3 normal, float3 direction, float through) {
+  const float cosine = dot(normal, direction);
+  return (through > 0.f && cosine < 0.f) ? -through * cosine : (1.f - through) * max(cosine, 0.f);
+}
+
 // Torch Light in Path-Traced GI's builds (PATH_REGIR: build.ps1 with its RTXDI copy): NVIDIA's RTXDI-Library ReGIR
 // parameters (rt_rtxdi_bridge.hlsli) after the lights, and the torch light rt_lights found at each render pixel.
 #if defined(PATH_REGIR)
