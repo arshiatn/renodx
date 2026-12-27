@@ -15909,9 +15909,10 @@ class RtScene12 {
     last_scene_small_ = 0;
     clusters_bytes_wanted_.reset();
   }
-  // Mega Geometry's room was refused and the scene is short of it now.
+  // Mega Geometry's room was refused and the scene is short of it now. Not with the room at its most: no more is asked, so nothing ends an
+  // old refusal.
   [[nodiscard]] bool ClusterRoomRefused() const {
-    return clusters_crowded_ && (cluster_needed_retry_.failures != 0 || cluster_ahead_retry_.failures != 0);
+    return clusters_crowded_ && cluster_room_ < cluster_limit_ && (cluster_needed_retry_.failures != 0 || cluster_ahead_retry_.failures != 0);
   }
   // Refused rooms and steps of clusters are asked for again at once: the memory may be free by now.
   void EndClusterWaits() {
@@ -15935,6 +15936,10 @@ class RtScene12 {
     const uint32_t frame = shared.rt_frame;
     const uint64_t room_last = std::exchange(video_room_last_, UINT64_MAX);
     const bool row = version >= 24 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_KEEP_LAST) != 0 && !ChecksPlaces() && ptlas_ == nullptr;
+    // The row chosen again asks at once, as ReSTIR PT's mode does (EnsurePt).
+    if (row && !last_scene_row_) {
+      last_scene_failures_ = 0;
+    }
     last_scene_row_ = row;
     if (!row) {
       clusters_bytes_wanted_.reset();
@@ -16005,11 +16010,11 @@ class RtScene12 {
     };
     // The next worker's turn: its clusters are counted, their sizes all back (else at their most, an opening's many times what they need), and
     // a failure's wait is over.
-    const bool worker_free = !LastSceneOnItsWay() && (!clusters_ || clusters_bytes_wanted_) && clusters_unsized_ == 0 && room.card
-                             && (last_scene_failures_ == 0 || static_cast<int32_t>(last_scene_again_frame_ - frame) <= 0);
-    // The page's answer: wanted, and no memory for it. As it is while the set only waits (sizes, a growth of the first set's, a placed room,
-    // memory on its way out).
-    last_scene_refused_ = last_scene_refused_ && wanted;
+    const bool waits = last_scene_failures_ != 0 && static_cast<int32_t>(last_scene_again_frame_ - frame) > 0;
+    const bool worker_free = !LastSceneOnItsWay() && (!clusters_ || clusters_bytes_wanted_) && clusters_unsized_ == 0 && room.card && !waits;
+    // The page's answer: wanted, and no memory for it, so through a refusal's whole wait, also after a trace in which nobody asked. As it is
+    // while the set only waits for something else (sizes, a growth of the first set's, a placed room, memory on its way out).
+    last_scene_refused_ = wanted && (last_scene_refused_ || (!second.tlas && waits));
     bool goes = false;
     if (second.tlas) {
       const bool used = last_scene_user_frame_ != UINT32_MAX && last_scene_user_frame_ + HISTORY_FRAMES >= frame;
@@ -16017,6 +16022,11 @@ class RtScene12 {
       if (goes) {
         last_scene_refused_ = wanted;
         say(!row ? "given back, its row is off" : (!used ? "given back, nobody asks it" : "given back for its memory"));
+        // Whoever took its memory may ask for more as soon as a new one stands (more repaired clusters, the second buffer of what moves, the
+        // game): that one waits as after a refusal [OURS OP-276, with RTX Remix's wait: no NVIDIA program gives this scene back].
+        if (asked_back || room.bytes < VIDEO_ROOM_FLOOR) {
+          try_later();
+        }
       }
 #if defined(RENODX_NVAPI_CLUSTERS)
       if (clusters_ && !goes) {
@@ -16033,6 +16043,11 @@ class RtScene12 {
         }
       }
 #endif
+      // The count of refusals ends with a set that has stood and holds the frames, a refused step's with a step that comes [NV: dxvk-remix
+      // rtx_geometry_initializer.cpp:216-224]. A frame that fits says nothing about who asks the set back next.
+      if (!goes && last_scene_small_ == 0 && !last_scene_step_refused_ && frame - last_scene_from_frame_ >= HISTORY_FRAMES) {
+        last_scene_failures_ = 0;
+      }
     }
     if (LastSceneOnItsWay()) {
       last_scene_unwanted_ = last_scene_unwanted_ || !row || asked_back;
@@ -16056,6 +16071,10 @@ class RtScene12 {
           && (last_scene_unwanted_ || room.bytes < VIDEO_ROOM_FLOOR || last_scene_coming_->set.cluster_room > cluster_room_
               || (step ? !second.tlas : last_scene_coming_->set.capacity != placed_capacity_))) {
         ThrowLastSceneAway();
+        // Not for a step: its set went before it, and that was the refusal.
+        if (row && !step && (last_scene_unwanted_ || room.bytes < VIDEO_ROOM_FLOOR)) {
+          try_later();
+        }
         say("thrown away as it came");
       } else if (last_scene_coming_ && !goes_with_the_set) {
         SceneSet& set = last_scene_coming_->set;
@@ -16093,14 +16112,12 @@ class RtScene12 {
 #endif
           {
             second = std::move(set);
+            last_scene_from_frame_ = frame;
           }
           last_scene_coming_.reset();
           last_scene_refused_ = false;
           last_scene_step_refused_ = false;
           last_scene_small_ = 0;
-          if (!clusters_) {
-            last_scene_failures_ = 0;
-          }
           say(step ? "its clusters have more room" : "kept from now on");
         }
       }
@@ -21255,10 +21272,6 @@ class RtScene12 {
         } else {
           last_scene_small_ = 0;
           last_scene_refused_ = false;
-          // A refused step's wait ends with a step that comes, not with a frame that fits [NV: dxvk-remix rtx_geometry_initializer.cpp:216-224].
-          if (!last_scene_step_refused_) {
-            last_scene_failures_ = 0;
-          }
         }
       }
     }
@@ -24279,10 +24292,10 @@ class RtScene12 {
                     : !sun_share_                                             ? "the texture for its share"
                                                                               : "the DI pipelines");
     }
-    // Not while the torches' memory waits after a refusal (EnsureDi, the same question): nothing reads last frame's scene then, and it takes
-    // room (a trace that runs the passes marks itself). The wait over, the scene is asked for again and with it that memory: by day nothing
-    // else asks for it.
-    if (sun_asked && !di_refusal_.Waits(DiMissingBytes(true, false, di_layout), frame)) {
+    // Not while the torches' memory or the sun's rays' starts wait after a refusal (EnsureDi and behind it, the same questions): the sun does
+    // not read last frame's scene then, and it takes room (a trace that runs the passes marks itself). The wait over, the scene is asked for
+    // again and with it that memory: by day nothing else asks for it.
+    if (sun_asked && !di_refusal_.Waits(DiMissingBytes(true, false, di_layout), frame) && !di_sun_refusal_.Waits(DiMissingBytes(true, true, di_layout), frame)) {
       last_scene_user_frame_ = frame;
     }
 #else
@@ -30229,7 +30242,8 @@ class RtScene12 {
   uint32_t last_scene_user_frame_ = UINT32_MAX;        // the last frame a trace decided RTXDI's temporal pass or the sun's (UINT32_MAX: never)
   uint32_t last_scene_asked_back_frame_ = UINT32_MAX;  // the last frame something lacked memory beside it
   uint64_t last_scene_ended_ = 0;                      // the trace that ended the last of its memory
-  uint32_t last_scene_failures_ = 0;
+  uint32_t last_scene_failures_ = 0;      // tries refused and sets given back for their memory, each doubles the wait
+  uint32_t last_scene_from_frame_ = 0;    // the frame the standing set came
   bool last_scene_step_refused_ = false;  // the last try was for a step of the standing set, and the card gave no memory
   uint32_t last_scene_again_frame_ = 0;
   uint64_t video_room_last_ = UINT64_MAX;  // the last request's reading (ReadVideoRoom)
