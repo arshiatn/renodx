@@ -381,9 +381,11 @@ void main(uint3 id : SV_DispatchThreadID) {
                                                                           : (((path_flags & PATH_AMBIENT) != 0u) ? min(bounce_range, sky_range) : bounce_range))
                               * ((RefBreak() == REF_BREAK_RANGE_HALF) ? 0.5f : 1.f);
     const float3 screen_albedo = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO;
+    // The sky and the bounced light behind a sheet: only where the paths bring its sky (REF_SHEET_SEEN).
+    const float bounce_share = (!furnace && (path_flags & PATH_AMBIENT) != 0u) ? ref_seen_share : 0.f;
     // The direct term's rays to every light's centre, also with REF_LIGHT_DISK (ku0a_ MUST 1: u (0.5, 0.5) gave lights >= 1
     // a fixed off-centre point, frac(0.5 + R2 x index)).
-    const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefLights(origin, origin_behind, face_normal, normal, false, false, 0.f, overflow) : 0.f;
+    const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefFirstLights(origin, origin_behind, face_normal, normal, false, false, 0.f, overflow) : 0.f;
 #else
     const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
     const float alpha = ReflectAlpha(roughness);
@@ -428,8 +430,13 @@ void main(uint3 id : SV_DispatchThreadID) {
       fade_sample = sample_index + 1u;
       const float2 u = RefSobol(in_group, sobol_seeds);
 #if defined(REF_PATHS)
+      // The side this path leaves on, drawn before its cone, which has that side's share [NV: RTXPT PathTracerHandleHit.hlsli:116, :153]. The number
+      // 0: RefIncoming's own begin at 8.
+      const bool through = bounce_share > 0.f && RefRandom(id.xy, sample_index, 0u) < bounce_share;
+      const float3 leaving_normal = through ? -normal : normal;
 #if defined(PATH_CONE)
-      path_start = ScreenCone(position.w, max(dot(RefCosineDirection(normal, u), normal), 0.f) / 3.14159265f, 1.f);
+      const float side_share = through ? bounce_share : 1.f - bounce_share;
+      path_start = ScreenCone(position.w, side_share * max(dot(RefCosineDirection(leaving_normal, u), leaving_normal), 0.f) / 3.14159265f, 1.f, side_share);
 #endif
       if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
         sum += float4(RefParticleLight(origin, normal, variant == REF_PARTICLE_SHADOWED, u, overflow), 1.f);
@@ -454,9 +461,6 @@ void main(uint3 id : SV_DispatchThreadID) {
         ++inside;
       } else {
         inside += inside_start ? 1u : 0u;
-        // The number 0: RefIncoming's own begin at 8.
-        const bool through = ref_seen_share > 0.f && !furnace && RefRandom(id.xy, sample_index, 0u) < ref_seen_share;
-        const float3 leaving_normal = through ? -normal : normal;
         sum += float4(direct + RefIncoming(through ? origin_behind : origin, RefCosineDirection(leaving_normal, u), leaving_normal, first_range, furnace, variant == REF_CONTACT_SKY, id.xy, sample_index, overflow, cut, inside),
                       1.f);
       }

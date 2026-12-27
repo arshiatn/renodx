@@ -1951,9 +1951,10 @@ static bool ShineInPaths(Scene* scene) {
   frame({.pass = false});
   fog_drawn(4 * SIDE);
   EXPECT(matte(frame({.pass = false}), 4 * SIDE));
-  EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) == 0u);
+  EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) != 0u);  // ReSTIR GI's paths too, whatever cleans them
   sliders.light_bounce = 0.f;
   EXPECT(!frame({.pass = false}).fog_room);
+  EXPECT((twattila::material_id::marks_wanted.load() & twattila::material_id::MARKS_RAYS) == 0u);
   sliders.light_bounce = 2.f;
   frame({.pass = false});
   sliders.reflections = 1.f;

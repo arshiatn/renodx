@@ -12,9 +12,9 @@
 // The passes over a small picture on the card: initial and final here (CheckPicture), temporal in temporal.hpp (T-0 to T-13), spatial,
 //   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11), leaves with holes and a box that comes nearer in scenes.hpp;
 //   a leaf as one material, a path's random numbers and its first segment in leaf.hpp (L-1 to L-3); the reservoirs' third slot in two_slots.hpp;
-//   cloth and sails the camera sees, through which a share of the light passes, in sheets.hpp.
+//   cloth and sails the camera sees, through which a share of the light passes, in sheets.hpp, in the Light Bounce's own paths and ReSTIR GI in sheet_hybrid.hpp.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
-// uncovered | still | holes | nearing | sky | nrd | shine | plants | hits | sheets | dark | leaf | water | haze | two_slots]: all, or that part (settings: G-2, the only one without the card). A program built with
+// uncovered | still | holes | nearing | sky | nrd | shine | plants | hits | sheets | sheets_hybrid | dark | leaf | water | haze | two_slots]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141; one built with PICTURE_LARGE has settings
 // and `shine_large`: the shine's light (shine.hpp) at 1280 x 720, and takes the number of a set of seeds behind the part.
 // Whether the bridge's paths carry a whole scene's light is not tested here: the harness compares them with the helper's own
@@ -45,6 +45,7 @@
 #include "./picture.hpp"
 #include "./plants.hpp"
 #include "./scenes.hpp"
+#include "./sheet_hybrid.hpp"
 #include "./sheets.hpp"
 #include "./shine.hpp"
 #include "./hits.hpp"
@@ -1133,7 +1134,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | plants | sheets [another tree] | dark | hits | slots | lights | level [another tree] | leaf | water | haze | two_slots | odd | shine_large [set of seeds: 0, 1, ...]]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | plants | sheets [another tree] | sheets_hybrid [another tree] | dark | hits | slots | lights | level [another tree] | leaf | water | haze | two_slots | odd | shine_large [set of seeds: 0, 1, ...]]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -1143,7 +1144,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "plants", "sheets", "dark", "hits", "slots", "lights", "level", "leaf", "water", "water_smoke", "haze", "smoke", "two_slots"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "plants", "sheets", "sheets_hybrid", "dark", "hits", "slots", "lights", "level", "leaf", "water", "water_smoke", "haze", "smoke", "two_slots"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1181,6 +1182,7 @@ int main(int argc, char** argv) {
       if (wanted("shine")) ShineTest(&gpu, argv[1], argv[3], 0).Run();
       if (wanted("plants")) PlantTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("sheets")) SheetTest(&gpu, argv[1], argv[3], (argc > 5) ? argv[5] : "").Run();
+      if (wanted("sheets_hybrid")) SheetHybridTest(&gpu, argv[1], argv[3], (argc > 5) ? argv[5] : "").Run();
       if (wanted("dark")) SkyTest(&gpu, argv[1], argv[3]).RunDark();
       if (wanted("hits")) HitsTest(&gpu, argv[1], argv[3]).Run();
       if (wanted("slots")) {

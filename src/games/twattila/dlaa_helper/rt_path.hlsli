@@ -678,6 +678,47 @@ float3 PixelNormal(uint2 pixel, float4 position) {
   return SurfaceNormal(int2(pixel), position);
 }
 
+// Whether the pixel shows cloth or a sail that light goes through, by the add-on's mark (material_id.hlsli GUIDE_SHEET): its paths leave
+// from behind it as often as those that meet it on their way.
+// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:80-90 (one material for the seen surface and the later ones);
+// dxvk-remix a437ee8 opaque_surface_material_interaction.slangh:1304-1318, :1408-1411.
+// [OURS OP-256]: not leaves and grass, which there pass their share too. The game holds a leaf's normal near up on both its sides, so
+// from below it takes the whole open sky already (1.5 to 1.9 x what RTXPT's split about the card's own plane gives); a share from under
+// that normal would take about a fifth of it away, on both sides.
+bool SeenSheet(uint2 pixel) {
+#if defined(CONTROL_STRANDS_ARE_SHEETS)
+  return NrdMaterialId(guide_normals[pixel].a) == 2.f;  // tests only: a recording from before the mark. Tackle and far trees count as sheets too, in the exact picture alike
+#else
+  return GuideHas(guide_normals[pixel].a, GUIDE_SHEET);
+#endif
+}
+
+// The share of the sky and of the bounced light that the surface a pixel shows lets through (0: it is no sheet). Both or neither: only where the
+// paths bring its sky, for the game's own ambient is the front's, whole (rt_rtxdi_pt_bridge.hlsli RAB_GetGBufferSurface has that rule too). None
+// with the older reuse: its target, its rays' start and its sky know the front alone (ReuseTarget).
+float SeenSheetShare(uint2 pixel) {
+#if !defined(GI_RTXDI)
+  if ((path_flags & PATH_REUSE) != 0u) return 0.f;
+#endif
+  const uint asked = PATH_GUIDES | PATH_AMBIENT;
+  return ((path_flags & asked) == asked && SeenSheet(pixel)) ? THIN_TRANSMITTANCE : 0.f;
+}
+
+// Where rays leave from behind a sheet the camera sees at `position` (`row_y`, `row_w`: that frame's camera): BounceOrigin's step on the
+// other side. Not the start in front turned round: that one may stand past a shape hidden before the sheet (StartPast).
+// src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerHandleHit.hlsli:75, Surface/ShadingData.hlsli:133-136 (the start on the side the path
+// goes to).
+float3 StartBehind(float4 position, float3 normal, float4 row_y, float4 row_w) {
+  return position.xyz - normal * (PlacesFromEye() ? QuarterPixel(position.xyz, row_y, row_w) : SurfaceOffset(position.w));
+}
+
+// The direction of a sheet's light for NRD: light from behind it as if it came from in front, each direction before any mean is made of them.
+// [OURS OP-579: NRD resolves a surface's light about its one normal (NRD.hlsli:1049-1056) and has no word for light from behind; published
+// alike: Epic's MegaLights turns the normal of transmitted light for its denoiser (Unreal Engine 5.8, change 38780529).]
+float3 NrdSide(float3 normal, float3 direction, float through) {
+  return (through > 0.f) ? direction - 2.f * min(dot(normal, direction), 0.f) * normal : direction;
+}
+
 // This frame's pixel of a world position where the camera sees that same surface (false: off screen or hidden), facing the
 // same way as `normal` (0: any). Within 5 cm and 2% of the depth (0.95 m at 45 m) the face beside it is "the same surface"
 // too: a wall's back or a step's face in shade took the light of the sunlit top the camera saw there.
@@ -1276,11 +1317,11 @@ PathCone CameraCone() {
   return cone;
 }
 
-// The cone of a ray leaving a surface the camera sees `depth` metres away: a pixel's, after that scatter.
-PathCone ScreenCone(float depth, float density, float roughness) {
+// The cone of a ray leaving a surface the camera sees `depth` metres away: a pixel's, after that scatter (`lobe_share`: ScatteredCone's).
+PathCone ScreenCone(float depth, float density, float roughness, float lobe_share = 1.f) {
   PathCone cone = CameraCone();
   ConeReaches(depth, cone);
-  return ScatteredCone(cone, density, roughness, 1.f);
+  return ScatteredCone(cone, density, roughness, lobe_share);
 }
 #endif
 
@@ -2995,8 +3036,14 @@ void PathTraceTexel(uint2 id) {
   float3 origin;
   float4 position = TexelSurface(id, normal, origin);
   const bool reuse = (path_flags & PATH_REUSE) != 0u;
+  const uint2 shown_pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+  const float sheet_share = SeenSheetShare(shown_pixel);
   if (reuse) {
+#if defined(GI_RTXDI)
+    THIS_SURFACE_ORIGIN[id] = float4(origin, (position.w > 0.f) ? 1.f + sheet_share : 0.f);  // rt_gi_bridge.hlsli GiWithBack
+#else
     THIS_SURFACE_ORIGIN[id] = float4(origin, position.w);
+#endif
     surface_normal[id] = float4(normal, 0.f);
   }
   const uint set = REUSE_SET;
@@ -3060,7 +3107,6 @@ void PathTraceTexel(uint2 id) {
 #else
   const uint samples = max(path_samples, 1u);
 #endif
-  const float3 sky_calibration = SkyCalibration(normal);
   const float first_range = FirstRange();
 #if defined(PATH_ROULETTE) && !defined(GI_RTXDI)
   // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl has none]; Path Tracing at 0 Bounces has it after the
@@ -3143,6 +3189,13 @@ void PathTraceTexel(uint2 id) {
 #endif
   [loop]
   for (uint path = 0u; path < samples; ++path) {
+    // The side of a sheet this ray leaves on, by a number of its own; its sky and its start are that side's.
+    // src: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:884-898 (the lobe by the third number, the direction by the first two),
+    // PathTracerHandleHit.hlsli:75.
+    const bool through = sheet_share > 0.f && Random(uint4(id, frame, DIM_SEEN_SHEET + path)) < sheet_share;
+    const float3 leaving_normal = through ? -normal : normal;
+    const float3 ray_origin = through ? StartBehind(position, normal, view_projection[1], view_projection[3]) : origin;
+    const float3 sky_calibration = SkyCalibration(leaving_normal);
 #if defined(NRD_SAMPLER_ARMS)
     // R-1931's Light Bounce site (rt_nrd_sampler.hlsli): under REBLUR its arm's pair, else today's.
     const float2 first_pair = NrdLanePoint(NRD_SITE_BOUNCE, 0u, (path_flags & PATH_NRD) != 0u, id, uint2(bounce_width, bounce_height), path, samples,
@@ -3151,9 +3204,9 @@ void PathTraceTexel(uint2 id) {
                                                                  : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
                                                   SKY_STRATIFIED ? frac(turn + (float)path * 0.618034f)
                                                                  : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u))));
-    const float3 direction = CosineDirection(normal, first_pair.x, first_pair.y);
+    const float3 direction = CosineDirection(leaving_normal, first_pair.x, first_pair.y);
 #else
-    const float3 direction = CosineDirection(normal,
+    const float3 direction = CosineDirection(leaving_normal,
                                              SKY_STRATIFIED ? ((float)path + band_jitter) / (float)samples
                                                             : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
                                              SKY_STRATIFIED ? frac(turn + (float)path * 0.618034f)
@@ -3164,15 +3217,16 @@ void PathTraceTexel(uint2 id) {
 #if defined(PATH_CONE)
     // Roughness 1, a diffuse lobe's width [NV: SHARC AGENTS.md:541 "roughness or lobe width"]: RTX Remix's later diffuse bounces
     // have it too, its first ray takes the surface's own (sharc_integrator_utilities.slangh:373, integrator_indirect.slangh:1509).
-    path_start = ScreenCone(position.w, dot(normal, direction) / 3.14159265f, 1.f);
+    const float side_share = through ? sheet_share : 1.f - sheet_share;  // in the density, and the lobe's own [NV: RTXPT PathTracerHandleHit.hlsli:116, :153]
+    path_start = ScreenCone(position.w, side_share * dot(leaving_normal, direction) / 3.14159265f, 1.f, side_share);
 #endif
 #if defined(GI_RTXDI)
     // RTXDI's form stores the sky's light by its direction alone, each receiver's calibration comes in there (rt_gi_bridge.hlsli
     // GiLightAt); own_sky's share below is this texel's.
-    ray_light = PathRadiance(origin, direction, first_range, 1.f, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
+    ray_light = PathRadiance(ray_origin, direction, first_range, 1.f, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
     const float3 sample_light = (first_distance >= 1e29f) ? ray_light * sky_calibration : ray_light;
 #else
-    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
+    const float3 sample_light = PathRadiance(ray_origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
 #endif
 #if defined(SMOKE_LIT)
     // The smoke on the path's first way: its shade and its own light go into the path's light and so into the sample ReSTIR GI passes
@@ -3185,9 +3239,12 @@ void PathTraceTexel(uint2 id) {
     float3 smoke_light = 0.f;
     float smoke = 1.f;
 #if defined(GI_RTXDI) && !defined(PATH_REORDER)
-    const float3 start = THIS_SURFACE_ORIGIN[id].xyz;  // read back, not held across the path (D-2)
+    float3 start = THIS_SURFACE_ORIGIN[id].xyz;  // read back, not held across the path (D-2)
+    if (dot(surface_normal[id].xyz, direction) < 0.f && SeenSheetShare(shown_pixel) > 0.f) {
+      start = StartBehind(positions[shown_pixel], surface_normal[id].xyz, view_projection[1], view_projection[3]);
+    }
 #else
-    const float3 start = origin;  // held past a reorder: no read back of an own write there [hlsl-specs 0027, "Memory coherence and visibility"]
+    const float3 start = ray_origin;  // held past a reorder: no read back of an own write there [hlsl-specs 0027, "Memory coherence and visibility"]
 #endif
     if (!open_way || (path_flags & PATH_AMBIENT) != 0u) {
       // On an open way the smoke past the paths' reach too: Remix's ray has no end there (integrator_indirect.slangh:260).
@@ -3218,12 +3275,12 @@ void PathTraceTexel(uint2 id) {
 #elif defined(TEXEL_READ_AGAIN)
     arriving += sample_light * first_weight;  // its haze below, from the surface read again
 #else
-    arriving += ((first_distance < 1e29f) ? ThroughFog(sample_light, origin, origin + direction * first_distance) : sample_light) * first_weight;
+    arriving += ((first_distance < 1e29f) ? ThroughFog(sample_light, ray_origin, ray_origin + direction * first_distance) : sample_light) * first_weight;
 #endif
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
 #if defined(NRD_HIT_CLAMP)
-    direction_sum += direction * first_weight;
+    direction_sum += NrdSide(normal, direction, sheet_share) * first_weight;
 #endif
 #endif
     if (first_distance >= 1e29f) sky += sample_light * first_weight;
@@ -3237,7 +3294,7 @@ void PathTraceTexel(uint2 id) {
 #else
     // Cosine-weighted rays: the target over their density is pi times the light's luminance.
     Reservoir candidate;
-    candidate.hit = GlobalPlace(origin + direction * min(first_distance, first_range));
+    candidate.hit = GlobalPlace(ray_origin + direction * min(first_distance, first_range));
     candidate.hit_normal = first_normal;
     candidate.light = SHOWN_LIGHT;
     candidate.count = 1.f;
@@ -3266,6 +3323,7 @@ void PathTraceTexel(uint2 id) {
   hit_sum = REBLUR_PATH_HIT(ray_distance) * first_weight;
 #if defined(NRD_HIT_CLAMP)
   direction_sum = ray_direction * first_weight;
+  if (SeenSheetShare(shown_pixel) > 0.f) direction_sum = NrdSide(PixelNormal(shown_pixel, position), direction_sum, SeenSheetShare(shown_pixel));
 #endif
 #endif
 #undef REBLUR_PATH_HIT
@@ -3300,7 +3358,7 @@ void PathTraceTexel(uint2 id) {
   normal = surface_normal[id].xyz;
 #endif
   const bool escaped = ray_distance >= 1e29f;
-  const float cosine = dot(normal, ray_direction);
+  const float cosine = SideCosine(normal, ray_direction, SeenSheetShare(shown_pixel));  // the density x pi: a sheet's has its side's share
   reservoir.hit = GlobalPlace(escaped ? origin + ray_direction * GI_SKY_DISTANCE : first_position);
   reservoir.hit_normal = escaped ? -ray_direction : ray_normal;
   reservoir.light = ray_light;

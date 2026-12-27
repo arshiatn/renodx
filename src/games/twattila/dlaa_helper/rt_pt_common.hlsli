@@ -182,7 +182,7 @@ RAB_Material PtUnpackMaterial(uint2 packed) {
 static const uint PT_PLANAR = 1u << 24;
 // And that it shone on a plant or cloth (PtStrand).
 static const uint PT_STRAND = 1u << 25;
-// And that light goes through the cloth or sail it lay on (PtSheet), shiny or not.
+// And that light goes through the cloth or sail it lay on (rt_path.hlsli SeenSheet), shiny or not.
 static const uint PT_SHEET = 1u << 26;
 
 // The primary surface's base colour in the path's throughput, the target and the final demodulation. NVIDIA's sample takes
