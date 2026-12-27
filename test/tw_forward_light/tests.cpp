@@ -29,6 +29,23 @@
 // The torches (rt_late_torches) beside that reflection: their light more under the thing's own fog, whole, where the answer has w 1, and
 // nothing where it has w 0.
 // L7: without the switch the fading rigid material's shaders alone take part.
+// The draws (`draws` behind the plant), every BLENDED and LEAF row through borrowed_draws.hpp and borrowed_ground.hpp as the add-on runs them, the ground's
+// light from its own pass. Bars, written before the first run:
+// D1 The creation hook leaves the game's bytes and its shader as they are and makes a build of ours for every row, none for a SOLID one. The render
+//    scale's constants (b12) and the grass's (b8) are read at as many places in it as in the game's patched shader, b13 by the search alone.
+// D2 During the draw exactly our build, the four lent views and the constants stand in place of the game's; behind it every binding (all stages'
+//    views, constants, samplers and shaders, targets, depth view, lists, states, predicate) is what it was. A motion's build of the shader comes back
+//    too, and keeps a draw that writes its motion.
+// D3 A thing on a shadow's edge (L6 (a) with the add-on's own pictures): byte for byte the picture under the open sun before the edge and the one in
+//    full shadow behind it; its light = its own colour x the lent diffuse light + the lent shine within 1e-5.
+// D4 The 20 leaf programs with lists of nodes, as the frame's first draw that asks, so the pass runs between their binding and their draw: as many
+//    nodes behind the same first one as the game's own draw lays, the same alphas and depths, other light.
+// D5 No sun draw in the frame, the game's own shadow, its MSAA, a view of another size or behind the tone mapper, a deferred context: nothing is
+//    bound, the picture is the game's byte for byte.
+// D6 A draw before the game's reflection pass gets the ground's light without it, the first one behind it the whole; a frame has one pass for each.
+// D7 A draw behind the first asks the host nothing and allocates nothing.
+// D8 Two threads make all builds at once while a thing is drawn.
+// Then each planted fault (FAULTS) must break its bar.
 // Plants, each must turn the run red: 1 the normal's register one too high, 2 the normal's token one instruction early, 3 the two
 // normals exchanged by the reader, 4 a record with another row's checksum, 5 the fog's share left out (wiring), 6 the rows of the
 // triangle's normal of a view half as wide (wiring), 7 the fog's sun shadowed too, 8 the dark draw without its t49 (wiring), 10 the
@@ -40,16 +57,24 @@
 // and the nearness asked, 26 the view's rows of a view half as wide (wiring), 27 the frame's number not handed over (wiring), 28 the ground's
 // shine not bound (wiring), 29 the colour taken inside the last branch before it.
 
+#define RENODX_TW_TRACED_GI_FORM  // as 64-bit Attila
+#define ImTextureID ImU64
+
 #include <windows.h>
 
+#include <DirectXPackedVector.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
+#include <deps/imgui/imgui.h>
+#include <include/reshade.hpp>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -58,14 +83,20 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <map>
+#include <new>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
+#include "../../src/games/twattila/borrowed_draws.hpp"
 #include "../../src/games/twattila/borrowed_light.hpp"
 #include "../../src/games/twattila/late_light.hpp"
 #include "../../src/games/twattila/screen_space_shadows.hpp"
@@ -80,11 +111,23 @@ extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { re
 extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
 
+// Every allocation of the program's own code (D7).
+static std::atomic<size_t> allocations = 0;
+void* operator new(size_t size) {
+  ++allocations;
+  if (void* memory = std::malloc(size); memory != nullptr) return memory;
+  throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, size_t) noexcept { std::free(memory); }
+
 namespace {
 
 using Microsoft::WRL::ComPtr;
 namespace se = twattila::surface_export;
 namespace fr = twattila::forward_rows;
+namespace bd = twattila::borrowed_draws;
+namespace bg = twattila::borrowed_ground;
 namespace bl = twattila::borrowed_light;
 
 constexpr UINT SIDE = 128;
@@ -99,6 +142,7 @@ constexpr float NEAR_PLANE = 0.5f;
 // records have moved, out of a branch to its end.
 constexpr uint32_t TABLE_SUM = 0xB212DB23u;
 using Float4 = std::array<float, 4>;
+using Half4 = std::array<uint16_t, 4>;
 // How far two reads of the noise at one place can be apart: 8 bits between two texels along each side and between two levels, whose
 // colours are at most 0.8 apart, and a way 2e-4 off (places kept 1.2e-4 m fine, 2.5 m away) over texels 1/16 wide.
 constexpr double FILTER_STEPS = 0.8 * ((3. / 256.) + (2e-4 * 16.));
@@ -780,6 +824,50 @@ Ground PlaneGround(const Plane& plane, const auto& shaded) {
   return ground;
 }
 
+// The tiles drawn by `shader` with what is bound; -7 where it draws nothing.
+std::vector<Float4> DrawTiles(const Target& into, ID3D11PixelShader* shader) {
+  constexpr Float4 MARK = {-7.f, -7.f, -7.f, -7.f};
+  context->ClearRenderTargetView(into.view.Get(), MARK.data());
+  context->OMSetRenderTargets(1, into.view.GetAddressOf(), nullptr);
+  context->PSSetShader(shader, nullptr, 0);
+  context->Draw(TILES * TILES * 6, 0);
+  return Read<Float4>(into);
+}
+
+// A draw's own depth as its colour.
+ID3D11PixelShader* OwnDepth() {
+  static const auto shader = [] {
+    constexpr std::string_view SOURCE = "float4 main(float4 position : SV_Position) : SV_Target0 { return position.z; }";
+    ComPtr<ID3DBlob> compiled;
+    Require(D3DCompile(SOURCE.data(), SOURCE.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, compiled.GetAddressOf(), nullptr), "the depth's shader");
+    return PixelShader({static_cast<const uint8_t*>(compiled->GetBufferPointer()), compiled->GetBufferSize()});
+  }();
+  return shader.Get();
+}
+
+// The game's program cut at `value` (CutAt), a leaf's without its lists and with LeafLight's output: its program has none.
+ComPtr<ID3D11PixelShader> CutShader(const std::vector<uint8_t>& code, const fr::Row& row, const fr::Value& value) {
+  std::vector<uint8_t> cut_code = CutAt(code, value);
+  if (row.row_class == fr::RowClass::LEAF) {
+    namespace dx = twattila::dxbc::internal;
+    dx::OpenShader shader;
+    if (!dx::Open(cut_code, dx::PIXEL_PROGRAM, &shader)) Stop("a leaf's cut");
+    auto& tokens = shader.program.tokens;
+    std::vector<uint32_t> kept(tokens.begin(), tokens.begin() + 2);
+    for (size_t token = 2; token < tokens.size(); token += twattila::dxbc::Length(tokens, token)) {
+      if ((tokens[token] & 0x7FF) >= 156 && (tokens[token] & 0x7FF) <= 158) continue;
+      if (token == shader.first_instruction) kept.insert(kept.end(), {twattila::dxbc::OP_DCL_OUTPUT | (3u << 24), dx::MaskedOperand(dx::OPERAND_OUTPUT, 0xF), 0u});
+      kept.insert(kept.end(), tokens.begin() + static_cast<std::ptrdiff_t>(token), tokens.begin() + static_cast<std::ptrdiff_t>(token + twattila::dxbc::Length(tokens, token)));
+    }
+    kept[1] = static_cast<uint32_t>(kept.size());
+    tokens = std::move(kept);
+    cut_code = dx::ReplaceChunks(cut_code, shader.program, shader.input_chunk, shader.output_chunk, shader.inputs, {{.name = "SV_Target", .component_type = dx::TYPE_FLOAT, .mask = 0xF}});
+  }
+  auto shader = PixelShader(cut_code);
+  if (!shader) Stop(std::format("{:08X}: the program cut at {} was refused", row.hash, value.token));
+  return shader;
+}
+
 int Borrowed(const char* programs, const Target& target) {
   UINT failed = 0;
   // (a) A coat on a shadow's edge: its light is the ground's, pixel by pixel. The plane fills the picture: its horizon lies above the first row
@@ -801,12 +889,6 @@ int Borrowed(const char* programs, const Target& target) {
               (coat_off == 0 ? "ok  " : "RED "), coat_off, (plate_lit == 0 ? "ok  " : "RED "), static_cast<long long>(plate_lit));
   failed += (coat_off != 0 ? 1 : 0) + (plate_lit != 0 ? 1 : 0);
 
-  static const auto own_depth_shader = [] {
-    constexpr std::string_view SOURCE = "float4 main(float4 position : SV_Position) : SV_Target0 { return position.z; }";
-    ComPtr<ID3DBlob> compiled;
-    Require(D3DCompile(SOURCE.data(), SOURCE.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, compiled.GetAddressOf(), nullptr), "the depth's shader");
-    return PixelShader({static_cast<const uint8_t*>(compiled->GetBufferPointer()), compiled->GetBufferSize()});
-  }();
   std::array<UINT, 3> run = {};
   UINT wrong = 0;
   std::map<std::string, double> worst;
@@ -855,43 +937,15 @@ int Borrowed(const char* programs, const Target& target) {
       continue;
     }
     context->VSSetShader(vertex_shader.Get(), nullptr, 0);
-    const auto draw = [&](ID3D11PixelShader* shader) {
-      constexpr Float4 MARK = {-7.f, -7.f, -7.f, -7.f};
-      context->ClearRenderTargetView(target.view.Get(), MARK.data());
-      context->OMSetRenderTargets(1, target.view.GetAddressOf(), nullptr);
-      context->PSSetShader(shader, nullptr, 0);
-      context->Draw(TILES * TILES * 6, 0);
-      return Read<Float4>(target);
-    };
-    const auto cut = [&](const fr::Value& value) {
-      // A leaf's cut goes through LeafLight's outputs: its program has none.
-      std::vector<uint8_t> cut_code = CutAt(code, value);
-      if (leaf) {
-        namespace dx = twattila::dxbc::internal;
-        dx::OpenShader shader;
-        if (!dx::Open(cut_code, dx::PIXEL_PROGRAM, &shader)) Stop("a leaf's cut");
-        auto& tokens = shader.program.tokens;
-        std::vector<uint32_t> kept(tokens.begin(), tokens.begin() + 2);
-        for (size_t token = 2; token < tokens.size(); token += twattila::dxbc::Length(tokens, token)) {
-          if ((tokens[token] & 0x7FF) >= 156 && (tokens[token] & 0x7FF) <= 158) continue;
-          if (token == shader.first_instruction) kept.insert(kept.end(), {twattila::dxbc::OP_DCL_OUTPUT | (3u << 24), dx::MaskedOperand(dx::OPERAND_OUTPUT, 0xF), 0u});
-          kept.insert(kept.end(), tokens.begin() + static_cast<std::ptrdiff_t>(token), tokens.begin() + static_cast<std::ptrdiff_t>(token + twattila::dxbc::Length(tokens, token)));
-        }
-        kept[1] = static_cast<uint32_t>(kept.size());
-        tokens = std::move(kept);
-        cut_code = dx::ReplaceChunks(cut_code, shader.program, shader.input_chunk, shader.output_chunk, shader.inputs, {{.name = "SV_Target", .component_type = dx::TYPE_FLOAT, .mask = 0xF}});
-      }
-      const auto shader = PixelShader(cut_code);
-      if (!shader) Stop(std::format("{:08X}: the program cut at {} was refused", row.hash, value.token));
-      return draw(shader.Get());
-    };
+    const auto draw = [&target](ID3D11PixelShader* shader) { return DrawTiles(target, shader); };
+    const auto cut = [&](const fr::Value& value) { return DrawTiles(target, CutShader(code, row, value).Get()); };
     // The game's own pictures: with all its light, and less the sun, the cube, the environment, the fog.
     Bind(reflection.Get());
     const auto whole = draw(game.Get());
     D3D11_SHADER_INPUT_BIND_DESC lighting_at = {};
     Require(reflection->GetResourceBindingDescByName("lighting_VS_PS", &lighting_at), "its lighting");
     const auto lighting = BoundLighting(lighting_at.BindPoint);
-    const auto own_depth = draw(own_depth_shader.Get());
+    const auto own_depth = draw(OwnDepth());
     const auto normal = cut(row.normal);
     const auto albedo = cut(row.albedo);
     const auto reflectance = cut(row.reflectance);
@@ -1032,6 +1086,750 @@ int Borrowed(const char* programs, const Target& target) {
   return (passed ? 0 : 1);
 }
 
+// The draws of the half see-through things (borrowed_draws.hpp) by the module's own calls: its creation hook, its callback around the game's draw, and the
+// ground's pass (borrowed_ground.hpp) that the frame's first of them runs. The ground lies at the thing's own place with its normal, white, in the
+// sunlight up to a shadow's edge, and mirrors another colour at each pixel.
+enum class Fault : uint8_t {
+  NONE,
+  SCALE_FIRST,
+  NO_FADE,
+  VIEW_LEFT,
+  CONSTANTS_LEFT,
+  SHADER_LEFT,
+  MOTION_UNTOLD,
+  VIEWS_EXCHANGED,
+  LAST_FRAMES_GROUND,
+  LISTS_FROM_ZERO,
+  CAMPAIGN_UNTOLD,
+  CONTEXT_NOT_ASKED,
+  REFLECTION_UNTOLD,
+  ALLOCATES
+};
+struct PlantedFault {
+  Fault fault = Fault::NONE;
+  size_t bar = 0;
+  const char* name = nullptr;
+};
+constexpr std::array<PlantedFault, 13> FAULTS = {{
+    {Fault::SCALE_FIRST, 1, "the hook behind the render scale's"},
+    {Fault::NO_FADE, 1, "our build without the grass's fade"},
+    {Fault::VIEW_LEFT, 2, "one of the four views not put back"},
+    {Fault::CONSTANTS_LEFT, 2, "the constants not put back"},
+    {Fault::SHADER_LEFT, 2, "the shader not put back"},
+    {Fault::MOTION_UNTOLD, 2, "not told that the bound shader is the motion's"},
+    {Fault::VIEWS_EXCHANGED, 3, "the diffuse light's view and the shine's exchanged"},
+    {Fault::LAST_FRAMES_GROUND, 3, "the last frame's light lent once more"},
+    {Fault::LISTS_FROM_ZERO, 4, "the lists bound again behind the pass with their number at 0"},
+    {Fault::CAMPAIGN_UNTOLD, 5, "not told that the game's own shadow stands"},
+    {Fault::CONTEXT_NOT_ASKED, 5, "the context's kind not asked"},
+    {Fault::REFLECTION_UNTOLD, 6, "not told that the reflection pass has drawn"},
+    {Fault::ALLOCATES, 7, "a vector made at each draw"},
+}};
+
+struct DrawBars {
+  std::array<size_t, 9> broken = {};
+  std::array<std::string, 9> first = {};
+  void Expect(bool holds, size_t bar, const std::string& what) {
+    if (!holds && broken[bar]++ == 0) first[bar] = what;
+  }
+};
+
+bg::Frame handed;
+size_t host_calls = 0;
+std::vector<uint64_t> kept_away;  // Fault::ALLOCATES
+bg::Frame Hand() {
+  ++host_calls;
+  return handed;
+}
+
+size_t PlaceOf(const fr::Row& row) { return static_cast<size_t>(&row - fr::ROWS.data()); }
+ComPtr<ID3D11PixelShader>& BuildOf(const fr::Row& row) { return bd::internal::runtime.builds[PlaceOf(row)]; }
+
+std::vector<uint8_t> Program(const char* programs, const fr::Row& row) {
+  std::ifstream file(std::format("{}/{:08X}.cso", programs, row.hash), std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+// The game creates `code`: the add-on's hooks in their order, each given what the one before left. Returns what the game's pipeline gets.
+using Hook = bool (*)(reshade::api::device*, reshade::api::pipeline_layout, uint32_t, const reshade::api::pipeline_subobject*);
+std::vector<uint8_t> Create(std::span<const uint8_t> code, std::initializer_list<Hook> hooks) {
+  mock::Device game_device;
+  game_device.native = device;
+  reshade::api::shader_desc shader = {};
+  shader.code = code.data();
+  shader.code_size = code.size();
+  const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::pixel_shader, 1, &shader};
+  for (const Hook hook : hooks) hook(&game_device, {0}, 1, &subobject);
+  const std::span<const uint8_t> made(static_cast<const uint8_t*>(shader.code), shader.code_size);
+  return {made.begin(), made.end()};
+}
+
+// How many instructions' operands read the constants at `slot`.
+size_t ReadsOf(std::span<const uint8_t> code, uint32_t slot) {
+  constexpr uint32_t OPERAND_CONSTANT_BUFFER = 8;
+  const auto tokens = twattila::dxbc::Read(code).tokens;
+  size_t reads = 0;
+  for (size_t at = 2; at < tokens.size() && twattila::dxbc::Length(tokens, at) != 0; at += twattila::dxbc::Length(tokens, at)) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    if (opcode == twattila::dxbc::OP_CUSTOMDATA || twattila::view_share::internal::IsDeclaration(opcode, tokens[at])) continue;
+    const size_t end = at + twattila::dxbc::Length(tokens, at);
+    twattila::dxbc::Operand operand;
+    for (size_t next = twattila::dxbc::internal::FirstOperand(tokens, at); next < end && twattila::dxbc::ParseOperand(tokens, next, end, &operand) != 0; next += operand.length) {
+      reads += (operand.type == OPERAND_CONSTANT_BUFFER && operand.index[0] == slot) ? 1 : 0;
+    }
+  }
+  return reads;
+}
+
+// D1.
+void JudgeBuild(const fr::Row& row, const std::vector<uint8_t>& code, Fault fault, DrawBars* bars, std::array<size_t, 2>* patched) {
+  const Hook scale = twattila::view_share::internal::OnCreatePipeline;
+  const Hook fade = twattila::grass_fade::internal::OnCreatePipeline;
+  BuildOf(row).Reset();
+  const auto after_ours = Create(code, {bd::internal::OnCreatePipeline});
+  bars->Expect(after_ours == code, 1, std::format("{:08X}: the hook changed the game's bytes", row.hash));
+  BuildOf(row).Reset();
+  const auto game = (fault == Fault::SCALE_FIRST ? Create(code, {scale, fade, bd::internal::OnCreatePipeline}) : Create(code, {bd::internal::OnCreatePipeline, scale, fade}));
+  bars->Expect(BuildOf(row) != nullptr, 1, std::format("{:08X}: no build of ours", row.hash));
+  bars->Expect(game == Create(code, {scale, fade}), 1, std::format("{:08X}: the game's own shader is another with our hook", row.hash));
+  std::vector<uint8_t> ours = bl::AddBorrowedLight(code, row);
+  const size_t search_reads = ReadsOf(ours, bl::CONSTANTS_SLOT);
+  if (auto scaled = twattila::view_share::PatchBuild(ours, row.hash); !scaled.empty()) ours = std::move(scaled);
+  if (auto faded = twattila::grass_fade::PatchBuild(ours, row.hash); !faded.empty() && fault != Fault::NO_FADE) ours = std::move(faded);
+  const std::array<uint32_t, 2> slots = {twattila::view_share::internal::SLOT, twattila::grass_fade::SLOT};
+  for (size_t part = 0; part < slots.size(); ++part) {
+    const size_t wanted = ReadsOf(game, slots[part]);
+    (*patched)[part] += (wanted != 0 ? 1 : 0);
+    bars->Expect(ReadsOf(ours, slots[part]) == wanted, 1, std::format("{:08X}: our build reads b{} at {} places, the game's shader at {}", row.hash, slots[part], ReadsOf(ours, slots[part]), wanted));
+  }
+  bars->Expect(search_reads == ReadsOf(__borrowed_light, bl::CONSTANTS_SLOT) && ReadsOf(ours, bl::CONSTANTS_SLOT) == search_reads && ReadsOf(code, bl::CONSTANTS_SLOT) == 0, 1,
+               std::format("{:08X}: b{} is not the search's alone", row.hash, bl::CONSTANTS_SLOT));
+}
+
+// All that a draw or a dispatch on `on` finds bound, by its address: first the pixel stage's views, constants and shader.
+constexpr size_t FIRST_CONSTANTS = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
+constexpr size_t BOUND_SHADER = FIRST_CONSTANTS + D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
+std::vector<uint64_t> Bound(ID3D11DeviceContext* on) {
+  std::vector<uint64_t> bound;
+  const auto take = [&bound](const auto& slots) {
+    for (const auto* object : slots) bound.push_back(reinterpret_cast<uint64_t>(object));
+  };
+  const auto take_one = [&bound](const auto& object) { bound.push_back(reinterpret_cast<uint64_t>(object.Get())); };
+  using Views = twattila::BoundSlots<ID3D11ShaderResourceView, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT>;
+  using Buffers = twattila::BoundSlots<ID3D11Buffer, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT>;
+  using Samplers = twattila::BoundSlots<ID3D11SamplerState, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT>;
+  {
+    Views views;
+    Buffers buffers;
+    Samplers samplers;
+    ComPtr<ID3D11PixelShader> shader;
+    on->PSGetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+    on->PSGetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+    on->PSGetShader(shader.GetAddressOf(), nullptr, nullptr);
+    on->PSGetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+    take(views);
+    take(buffers);
+    take_one(shader);
+    take(samplers);
+  }
+  {
+    Views views;
+    Buffers buffers;
+    Samplers samplers;
+    twattila::BoundSlots<ID3D11UnorderedAccessView, D3D11_PS_CS_UAV_REGISTER_COUNT> writes;
+    ComPtr<ID3D11ComputeShader> shader;
+    on->CSGetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+    on->CSGetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+    on->CSGetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+    on->CSGetUnorderedAccessViews(0, static_cast<UINT>(writes.size()), writes.data());
+    on->CSGetShader(shader.GetAddressOf(), nullptr, nullptr);
+    take(views);
+    take(buffers);
+    take(samplers);
+    take(writes);
+    take_one(shader);
+  }
+  Views views;
+  Buffers buffers;
+  twattila::BoundSlots<ID3D11RenderTargetView, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
+  twattila::BoundSlots<ID3D11UnorderedAccessView, D3D11_PS_CS_UAV_REGISTER_COUNT> writes;
+  ComPtr<ID3D11VertexShader> vertex_shader;
+  ComPtr<ID3D11GeometryShader> geometry_shader;
+  ComPtr<ID3D11DepthStencilView> depth;
+  ComPtr<ID3D11BlendState> blend;
+  ComPtr<ID3D11DepthStencilState> depth_state;
+  ComPtr<ID3D11RasterizerState> rasterizer;
+  ComPtr<ID3D11InputLayout> layout;
+  ComPtr<ID3D11Predicate> predicate;
+  std::array<float, 4> factor = {};
+  std::array<UINT, 3> numbers = {};
+  BOOL value = FALSE;
+  D3D11_PRIMITIVE_TOPOLOGY topology = {};
+  D3D11_VIEWPORT viewport = {};
+  UINT viewports = 1;
+  on->VSGetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  on->VSGetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+  on->VSGetShader(vertex_shader.GetAddressOf(), nullptr, nullptr);
+  on->GSGetShader(geometry_shader.GetAddressOf(), nullptr, nullptr);
+  on->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth.GetAddressOf());
+  on->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, static_cast<UINT>(writes.size()), writes.data());
+  on->OMGetBlendState(blend.GetAddressOf(), factor.data(), &numbers[0]);
+  on->OMGetDepthStencilState(depth_state.GetAddressOf(), &numbers[1]);
+  on->RSGetState(rasterizer.GetAddressOf());
+  on->RSGetViewports(&viewports, &viewport);
+  on->IAGetInputLayout(layout.GetAddressOf());
+  on->IAGetPrimitiveTopology(&topology);
+  on->GetPredication(predicate.GetAddressOf(), &value);
+  take(views);
+  take(buffers);
+  take(targets);
+  take(writes);
+  take_one(vertex_shader);
+  take_one(geometry_shader);
+  take_one(depth);
+  take_one(blend);
+  take_one(depth_state);
+  take_one(rasterizer);
+  take_one(layout);
+  take_one(predicate);
+  numbers[2] = topology;
+  bound.insert(bound.end(), numbers.begin(), numbers.end());
+  for (const float part : {factor[0], factor[1], factor[2], factor[3], viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height, viewport.MinDepth, viewport.MaxDepth}) bound.push_back(std::bit_cast<uint32_t>(part));
+  bound.push_back(static_cast<uint64_t>(value));
+  return bound;
+}
+
+// The add-on's callback around a draw on `on`, whose bound pixel shader stands for the game's `game_shader`. False: it leaves the draw to the game.
+using Command = renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments>;
+template <typename Between>
+bool Through(ID3D11DeviceContext* on, const fr::Row& row, ID3D11PixelShader* game_shader, const Between& between) {
+  mock::Device game_device;
+  game_device.native = device;
+  mock::CommandList list;
+  list.owner = &game_device;
+  list.native = on;
+  Command command = {.cmd_list = &list, .arguments = {.vertex_count = TILES * TILES * 6, .instance_count = 1}, .callback_data = &row,
+                     .matched_stage_state = renodx::utils::shader::StageState{.stage = reshade::api::pipeline_stage::pixel_shader, .applied_stage = reshade::api::pipeline_stage::pixel_shader,
+                                                                              .pipeline = {reinterpret_cast<uint64_t>(game_shader)}}};
+  const auto result = bd::OnBorrowingDraw.template operator()<fr::Row>(command);
+  between();
+  if (result.finalize_callback != nullptr) result.finalize_callback(command, result.post_data);
+  return result.finalize_callback != nullptr;
+}
+
+// The ground under a thing: the game's G-buffer and what the rays bring.
+struct FlatGround {
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;  // normal, colour, constants, depth
+  ComPtr<ID3D11ShaderResourceView> places;
+  ComPtr<ID3D11ShaderResourceView> sun;
+  ComPtr<ID3D11ShaderResourceView> reflection;
+  std::vector<bool> lends;
+};
+FlatGround MakeFlatGround(const std::vector<Float4>& normal, const std::vector<Float4>& own_depth) {
+  FlatGround ground;
+  std::vector<std::array<uint8_t, 4>> normals;
+  std::vector<uint32_t> depth_stencil;
+  std::vector<Float4> places;
+  std::vector<Float4> mirrored;
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    const bool drawn = own_depth[pixel][0] > 0.f && std::ranges::all_of(std::span(normal[pixel]).first(3), [](float part) { return std::isfinite(part) && std::abs(part) <= 1.01f; });
+    const auto byte = [&](size_t part) { return static_cast<uint8_t>(std::lround(std::clamp(((drawn ? normal[pixel][part] : 0.6f) * 0.5f) + 0.5f, 0.f, 1.f) * 255.f)); };
+    normals.push_back({byte(0), byte(1), byte(2), 128});
+    const uint32_t depth = (drawn ? static_cast<uint32_t>(std::lround(double{own_depth[pixel][0]} * 16777215.)) : 0xFFFFFFu);
+    depth_stencil.push_back((1u << 24) | depth);  // the standard model
+    const double view_depth = NEAR_PLANE / (1. - (depth / 16777215.));
+    const std::array<double, 2> way = {((((pixel % SIDE) + 0.5) / SIDE * 2.) - 1.) / FOCAL, (1. - (((pixel / SIDE) + 0.5) / SIDE * 2.)) / FOCAL};
+    places.push_back(drawn ? Float4{static_cast<float>(way[0] * view_depth), static_cast<float>(way[1] * view_depth), static_cast<float>(view_depth), static_cast<float>(std::hypot(way[0], way[1], 1.) * view_depth)} : Float4{});
+    mirrored.push_back({Random(static_cast<uint32_t>(pixel * 4) + 3u), Random(static_cast<uint32_t>(pixel * 4) + 4u), Random(static_cast<uint32_t>(pixel * 4) + 5u), 2.f});  // the material is in it
+    ground.lends.push_back(drawn);
+  }
+  constexpr std::array<uint8_t, 4> WHITE = {255, 255, 255, 0};
+  ground.gbuffer[0] = Texture<std::array<uint8_t, 4>>(DXGI_FORMAT_R8G8B8A8_UNORM, SIDE, SIDE, normals);
+  ground.gbuffer[1] = Texture<std::array<uint8_t, 4>>(DXGI_FORMAT_R8G8B8A8_UNORM, SIDE, SIDE, std::vector(PIXELS, WHITE));
+  ground.gbuffer[2] = Texture<std::array<uint8_t, 4>>(DXGI_FORMAT_R8G8B8A8_UNORM, SIDE, SIDE, std::vector(PIXELS, std::array<uint8_t, 4>{}));
+  const D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R24G8_TYPELESS, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                     .BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = depth_stencil.data(), .SysMemPitch = SIDE * sizeof(uint32_t)};
+  constexpr D3D11_SHADER_RESOURCE_VIEW_DESC VIEW = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+  ComPtr<ID3D11Texture2D> depth_texture;
+  Require(device->CreateTexture2D(&desc, &data, depth_texture.GetAddressOf()), "the ground's depth");
+  Require(device->CreateShaderResourceView(depth_texture.Get(), &VIEW, ground.gbuffer[3].GetAddressOf()), "its view");
+  ground.places = Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, places);
+  ground.reflection = Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, SIDE, SIDE, mirrored);
+  // rt_sun.cs_5_0.hlsl's texels: the way to the sun, its colour, the ambient cube's six.
+  std::array<Float4, 16> sun = {};
+  sun[0] = {0.5031f, 0.6037f, 0.6184f, 1.f};
+  sun[2] = {3.6f, 3.f, 2.4f, 0.004f};
+  constexpr std::array<float, 6> SHARES = {1.f, 1.44f, 0.6f, 1.f, 1.f, 1.f};
+  for (size_t side = 0; side < SHARES.size(); ++side) sun[3 + side] = {0.2f, 0.25f, 0.3f, SHARES[side]};
+  ground.sun = Texture<Float4>(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, 1, sun);
+  return ground;
+}
+
+// A shadow's edge across the picture, drawn as t49 has it: 1 in the shadow.
+bool InShadow(size_t pixel) { return pixel % SIDE > 40 + ((pixel / SIDE) / 3); }
+enum class Shadow : uint8_t { EDGE, NOWHERE, EVERYWHERE };
+
+// A frame's start up to behind the ground's sun draw, and what the add-on's other modules know of it.
+void SunDrawOf(const FlatGround& ground, Shadow shadow) {
+  static std::map<Shadow, ComPtr<ID3D11ShaderResourceView>> visibilities;
+  auto& visibility = visibilities[shadow];
+  if (!visibility) {
+    std::vector<float> texels;
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) texels.push_back((shadow == Shadow::EVERYWHERE || (shadow == Shadow::EDGE && InShadow(pixel))) ? 1.f : 0.f);
+    visibility = Texture<float>(DXGI_FORMAT_R32_FLOAT, SIDE, SIDE, texels);
+  }
+  static const auto open = Texture<float>(DXGI_FORMAT_R32_FLOAT, 1, 1, std::array{1.f});
+  twattila::material_id::Update();
+  context->OMSetRenderTargets(0, nullptr, nullptr);
+  constexpr twattila::light_bounce::SunDraw SUN = {.shader_hash = 0xC64DB947, .standard = true, .ao_slot = 4};
+  const std::array<ID3D11ShaderResourceView*, 6> views = {ground.gbuffer[0].Get(), ground.gbuffer[1].Get(), ground.gbuffer[2].Get(), ground.gbuffer[3].Get(), open.Get(), nullptr};
+  const std::array<ID3D11ShaderResourceView*, 3> ours = {visibility.Get(), nullptr, nullptr};
+  context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  context->PSSetShaderResources(twattila::screen_space_shadows::internal::MASK_SLOT, static_cast<UINT>(ours.size()), ours.data());
+  bg::internal::KeepGround(context.Get(), SUN);
+  handed = {.sun_from_rays = true, .view_size = {SIDE, SIDE}, .places = ground.places.Get(), .sun = ground.sun.Get(), .reflection = ground.reflection.Get(), .reflection_whole = true};
+  // (ndc.xy, depth - 1, 1) to (the place from the eye, 1) / view depth, rows.
+  handed.clip_to_eye = {1.f / FOCAL, 0.f, 0.f, 0.f, 0.f, 1.f / FOCAL, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, -1.f / NEAR_PLANE, 0.f};
+}
+
+template <typename T>
+std::vector<T> ReadView(ID3D11ShaderResourceView* view) {
+  ComPtr<ID3D11Resource> resource;
+  view->GetResource(resource.GetAddressOf());
+  Target target;
+  Require(resource.As(&target.texture), "a view's texture");
+  D3D11_TEXTURE2D_DESC desc = {};
+  target.texture->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  Require(device->CreateTexture2D(&desc, nullptr, target.staging.GetAddressOf()), "a texture to read");
+  return Read<T>(target);
+}
+
+// One thing before the ground, ready to be drawn: its shaders, its own pictures, what else the game has bound.
+struct Thing {
+  const fr::Row* row = nullptr;
+  std::vector<uint8_t> code;  // the game's, whole
+  ComPtr<ID3D11ShaderReflection> reflection;
+  ComPtr<ID3D11VertexShader> vertex_shader;
+  ComPtr<ID3D11PixelShader> game;  // a leaf's: LeafLight's
+  std::vector<Float4> normal;
+  FlatGround ground;
+};
+Thing MakeThing(const fr::Row& row, const std::vector<uint8_t>& code, const Target& target) {
+  Thing thing = {.row = &row, .code = code};
+  Require(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(thing.reflection.GetAddressOf())), "a reflection");
+  thing.vertex_shader = VertexShader(thing.reflection.Get(), row);
+  thing.game = PixelShader(row.row_class == fr::RowClass::LEAF ? LeafLight(code, code, row) : code);
+  if (!thing.vertex_shader || !thing.game) Stop(std::format("{:08X}: its shaders", row.hash));
+  context->VSSetShader(thing.vertex_shader.Get(), nullptr, 0);
+  Bind(thing.reflection.Get());
+  thing.normal = DrawTiles(target, CutShader(code, row, row.normal).Get());
+  thing.ground = MakeFlatGround(thing.normal, DrawTiles(target, OwnDepth()));
+  return thing;
+}
+// The state at the thing's draw: the game's bindings, without the light that no ground lends, and others' at the places we take.
+void BindThing(const Thing& thing, const Target& target) {
+  static const auto other = MakeBuffer(std::array<float, 32>{}, D3D11_BIND_CONSTANT_BUFFER);
+  constexpr Float4 MARK = {-7.f, -7.f, -7.f, -7.f};
+  context->VSSetShader(thing.vertex_shader.Get(), nullptr, 0);
+  Bind(thing.reflection.Get(), 0.f, false, false, false);
+  for (UINT view = 0; view < bl::VIEWS; ++view) context->PSSetShaderResources(bl::VIEWS_SLOT + view, 1, Noise(D3D_SRV_DIMENSION_TEXTURE2D).GetAddressOf());
+  context->PSSetConstantBuffers(bl::CONSTANTS_SLOT, 1, other.GetAddressOf());
+  context->ClearRenderTargetView(target.view.Get(), MARK.data());
+  context->OMSetRenderTargets(1, target.view.GetAddressOf(), nullptr);
+  context->PSSetShader(thing.game.Get(), nullptr, 0);
+}
+
+// D2 and D3.
+void JudgeDraw(const Thing& thing, const Target& target, Fault fault, DrawBars* bars) {
+  const fr::Row& row = *thing.row;
+  const bool leaf = row.row_class == fr::RowClass::LEAF;
+  const std::string name = std::format("{:08X} ({})", row.hash, (leaf ? "leaf" : "blended"));
+  if (leaf) {
+    BuildOf(row) = PixelShader(LeafLight(bl::AddBorrowedLight(thing.code, row), thing.code, row));  // its light as a colour
+  } else {
+    BuildOf(row).Reset();
+    Create(thing.code, {bd::internal::OnCreatePipeline});
+  }
+  const auto picture = [&](Shadow shadow) {
+    if (fault != Fault::LAST_FRAMES_GROUND) bg::OnPresent();
+    SunDrawOf(thing.ground, shadow);
+    BindThing(thing, target);
+    const auto before = Bound(context.Get());
+    std::vector<uint64_t> during;
+    const bool lent = Through(context.Get(), row, thing.game.Get(), [&] {
+      during = Bound(context.Get());
+      if (fault == Fault::VIEWS_EXCHANGED) {
+        const std::array<ID3D11ShaderResourceView*, 2> exchanged = {bg::internal::loan.views[3], bg::internal::loan.views[2]};
+        context->PSSetShaderResources(bl::VIEWS_SLOT + 2, 2, exchanged.data());
+      }
+      context->Draw(TILES * TILES * 6, 0);
+      if (fault == Fault::VIEW_LEFT) bd::internal::kept.views[2].Reset();
+      if (fault == Fault::CONSTANTS_LEFT) bd::internal::kept.constants.Reset();
+      if (fault == Fault::SHADER_LEFT) bd::internal::kept.shader = BuildOf(row);
+    });
+    const auto after = Bound(context.Get());
+    bars->Expect(lent, 2, name + ": nothing was lent");
+    bars->Expect(before == after, 2, name + ": a binding of the game's is not back");
+    std::vector<uint64_t> wanted = before;
+    std::ranges::transform(bg::internal::loan.views, wanted.begin() + bl::VIEWS_SLOT, [](const auto* view) { return reinterpret_cast<uint64_t>(view); });
+    wanted[FIRST_CONSTANTS + bl::CONSTANTS_SLOT] = reinterpret_cast<uint64_t>(bg::internal::loan.constants);
+    wanted[BOUND_SHADER] = reinterpret_cast<uint64_t>(BuildOf(row).Get());
+    bars->Expect(during == wanted, 2, name + ": the draw has another binding than our build and the lent ones");
+    return Read<Float4>(target);
+  };
+  const auto lit = picture(Shadow::NOWHERE);
+  const auto shaded = picture(Shadow::EVERYWHERE);
+  const auto edge = picture(Shadow::EDGE);
+  if (bg::internal::loan.constants == nullptr) return;
+  const auto diffuse = ReadView<Half4>(bg::internal::loan.views[2]);
+  const auto shine = ReadView<Half4>(bg::internal::loan.views[3]);
+  BindThing(thing, target);
+  const auto none = DrawTiles(target, thing.game.Get());
+  const auto albedo = DrawTiles(target, CutShader(thing.code, row, row.albedo).Get());
+  const auto reflectance = DrawTiles(target, CutShader(thing.code, row, row.reflectance).Get());
+  size_t drawn = 0;
+  size_t seen = 0;
+  size_t off_edge = 0;
+  double worst = 0.;
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    if (none[pixel][3] == -7.f || !thing.ground.lends[pixel]) continue;
+    ++drawn;
+    const auto& side = (InShadow(pixel) ? shaded : lit)[pixel];
+    seen += (std::memcmp(&lit[pixel], &shaded[pixel], sizeof(Float4)) != 0 ? 1 : 0);
+    off_edge += (std::memcmp(&edge[pixel], &side, sizeof(Float4)) != 0 ? 1 : 0);
+    for (size_t channel = 0; channel < 3; ++channel) {
+      const double light = DirectX::PackedVector::XMConvertHalfToFloat(diffuse[pixel][channel]);
+      const double wanted = none[pixel][channel] + (double{albedo[pixel][channel]} * (1. - double{reflectance[pixel][0]}) * light) + DirectX::PackedVector::XMConvertHalfToFloat(shine[pixel][channel]);
+      worst = std::max(worst, std::abs(edge[pixel][channel] - wanted) / (1e-5 * std::max(1., std::abs(wanted))));
+    }
+  }
+  bars->Expect(drawn >= 200 && seen * 10 > drawn * 9, 3, std::format("{}: {} pixels drawn, the shadow shows on {}", name, drawn, seen));
+  bars->Expect(off_edge == 0, 3, std::format("{}: {} of {} pixels beside the ground's edge", name, off_edge, drawn));
+  bars->Expect(worst <= 1., 3, std::format("{}: the light is {:.1f} x the bar off the lent one", name, worst));
+  if (leaf) return;
+
+  // The motion's own shader bound for the draw (object_motion.hpp): put back as it was, and left alone where the draw writes its motion.
+  const auto motion = PixelShader(thing.code);
+  for (const D3D11_DEPTH_STENCIL_DESC desc : {D3D11_DEPTH_STENCIL_DESC{.DepthEnable = TRUE, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL},
+                                              D3D11_DEPTH_STENCIL_DESC{.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL},
+                                              D3D11_DEPTH_STENCIL_DESC{.DepthEnable = TRUE, .DepthFunc = D3D11_COMPARISON_EQUAL}}) {
+    const bool behind = desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ZERO && desc.DepthFunc != D3D11_COMPARISON_EQUAL;
+    ComPtr<ID3D11DepthStencilState> state;
+    Require(device->CreateDepthStencilState(&desc, state.GetAddressOf()), "a depth state");
+    BindThing(thing, target);
+    context->OMSetDepthStencilState(state.Get(), 0);
+    context->PSSetShader(motion.Get(), nullptr, 0);
+    const auto before = Bound(context.Get());
+    const bool lent = Through(context.Get(), row, (fault == Fault::MOTION_UNTOLD ? motion : thing.game).Get(), [] {});
+    bars->Expect(lent == behind && before == Bound(context.Get()), 2, name + ": the motion's shader is not treated as it should be");
+    context->OMSetDepthStencilState(nullptr, 0);
+  }
+}
+
+// D4: a leaf's own program and its lists of nodes, drawn as the frame's first that asks.
+struct Lists {
+  uint32_t number = 0;
+  std::array<std::vector<uint32_t>, 2> parts;  // the nodes' packed light, their alpha and depth, in order of size
+};
+void JudgeLists(const Thing& thing, const Target& target, Fault fault, DrawBars* bars) {
+  constexpr UINT FIRST = 1000;
+  constexpr UINT NODES = (8 * SIDE * SIDE) + FIRST;
+  constexpr UINT NODE = 3 * sizeof(uint32_t);
+  const fr::Row& row = *thing.row;
+  const auto game = PixelShader(thing.code);
+  if (!game) Stop(std::format("{:08X}: a leaf's whole program was refused", row.hash));
+  BuildOf(row).Reset();
+  Create(thing.code, {bd::internal::OnCreatePipeline});
+  const auto run = [&](bool ours) {
+    const D3D11_BUFFER_DESC heads = {.ByteWidth = SIDE * SIDE * sizeof(uint32_t), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+    const D3D11_BUFFER_DESC nodes = {.ByteWidth = NODES * NODE, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = NODE};
+    const D3D11_UNORDERED_ACCESS_VIEW_DESC heads_view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = SIDE * SIDE, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+    const D3D11_UNORDERED_ACCESS_VIEW_DESC nodes_view = {.ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = NODES, .Flags = D3D11_BUFFER_UAV_FLAG_COUNTER}};
+    std::array<ComPtr<ID3D11Buffer>, 2> buffers;
+    std::array<ComPtr<ID3D11UnorderedAccessView>, 2> views;
+    Require(device->CreateBuffer(&heads, nullptr, buffers[0].GetAddressOf()), "the lists' heads");
+    Require(device->CreateBuffer(&nodes, nullptr, buffers[1].GetAddressOf()), "the lists' nodes");
+    Require(device->CreateUnorderedAccessView(buffers[0].Get(), &heads_view, views[0].GetAddressOf()), "the heads' view");
+    Require(device->CreateUnorderedAccessView(buffers[1].Get(), &nodes_view, views[1].GetAddressOf()), "the nodes' view");
+    bg::OnPresent();
+    SunDrawOf(thing.ground, Shadow::EDGE);
+    BindThing(thing, target);
+    context->PSSetShader(game.Get(), nullptr, 0);
+    const auto bind_lists = [&](UINT number) {
+      const std::array<UINT, 2> numbers = {0, number};
+      context->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, 2, views[0].GetAddressOf(), numbers.data());
+    };
+    bind_lists(FIRST);
+    if (ours) {
+      const auto before = Bound(context.Get());
+      const bool lent = Through(context.Get(), row, game.Get(), [&] {
+        if (fault == Fault::LISTS_FROM_ZERO) bind_lists(0);
+        context->Draw(TILES * TILES * 6, 0);
+      });
+      bars->Expect(lent && before == Bound(context.Get()), 4, std::format("{:08X}: nothing lent, or the lists are not back", row.hash));
+    } else {
+      context->Draw(TILES * TILES * 6, 0);
+    }
+    const auto read = [&](ID3D11Buffer* buffer) {
+      D3D11_BUFFER_DESC desc = {};
+      buffer->GetDesc(&desc);
+      desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+      ComPtr<ID3D11Buffer> copy;
+      Require(device->CreateBuffer(&desc, nullptr, copy.GetAddressOf()), "a buffer to read");
+      context->CopyResource(copy.Get(), buffer);
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      Require(context->Map(copy.Get(), 0, D3D11_MAP_READ, 0, &mapped), "a buffer's bytes");
+      std::vector<uint32_t> values(desc.ByteWidth / sizeof(uint32_t));
+      std::memcpy(values.data(), mapped.pData, desc.ByteWidth);
+      context->Unmap(copy.Get(), 0);
+      return values;
+    };
+    const D3D11_BUFFER_DESC count_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    ComPtr<ID3D11Buffer> count;
+    Require(device->CreateBuffer(&count_desc, nullptr, count.GetAddressOf()), "a count");
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    context->CopyStructureCount(count.Get(), 0, views[1].Get());
+    Lists lists = {.number = read(count.Get())[0]};
+    const auto values = read(buffers[1].Get());
+    for (size_t node = FIRST; node < std::min(lists.number, NODES); ++node) {
+      for (size_t part = 0; part < lists.parts.size(); ++part) lists.parts[part].push_back(values[(node * 3) + part]);
+    }
+    std::ranges::for_each(lists.parts, [](auto& part) { std::ranges::sort(part); });
+    return lists;
+  };
+  const Lists games = run(false);
+  const Lists ours = run(true);
+  bars->Expect(games.number > FIRST + 200 && ours.number == games.number, 4, std::format("{:08X}: the lists end at {}, the game's at {}", row.hash, ours.number, games.number));
+  bars->Expect(ours.parts[1] == games.parts[1], 4, std::format("{:08X}: other alphas or depths in the lists than the game's", row.hash));
+  bars->Expect(ours.parts[0] != games.parts[0], 4, std::format("{:08X}: no borrowed light in the lists", row.hash));
+}
+
+// D5: the game's own draw, whatever stands in the way of a loan.
+void JudgeNothing(const Thing& thing, const Target& target, Fault fault, DrawBars* bars) {
+  const fr::Row& row = *thing.row;
+  if (row.row_class == fr::RowClass::LEAF) {
+    BuildOf(row) = PixelShader(LeafLight(bl::AddBorrowedLight(thing.code, row), thing.code, row));
+  } else {
+    BuildOf(row).Reset();
+    Create(thing.code, {bd::internal::OnCreatePipeline});
+  }
+  BindThing(thing, target);
+  const auto game = DrawTiles(target, thing.game.Get());
+  const auto stays = [&](const char* when, const auto& prepare) {
+    bg::OnPresent();
+    prepare();
+    BindThing(thing, target);
+    const auto before = Bound(context.Get());
+    bool untouched = false;
+    const bool lent = Through(context.Get(), row, thing.game.Get(), [&] {
+      untouched = before == Bound(context.Get());
+      context->Draw(TILES * TILES * 6, 0);
+    });
+    const auto picture = Read<Float4>(target);
+    bars->Expect(!lent && untouched && std::memcmp(picture.data(), game.data(), PIXELS * sizeof(Float4)) == 0, 5, std::format("{:08X}: {}, and the draw is not the game's own", row.hash, when));
+  };
+  stays("no sun draw in the frame", [] {});
+  stays("the game's own shadow (the campaign)", [&] {
+    SunDrawOf(thing.ground, Shadow::EDGE);
+    handed.sun_from_rays = fault == Fault::CAMPAIGN_UNTOLD;
+  });
+  stays("the game's MSAA", [&] {
+    const D3D11_TEXTURE2D_DESC four = {.Width = SIDE, .Height = SIDE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {.Count = 4}, .Usage = D3D11_USAGE_DEFAULT,
+                                       .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET};
+    ComPtr<ID3D11Texture2D> texture;
+    FlatGround sampled = thing.ground;
+    Require(device->CreateTexture2D(&four, nullptr, texture.GetAddressOf()), "a texture with samples");
+    Require(device->CreateShaderResourceView(texture.Get(), nullptr, sampled.gbuffer[0].ReleaseAndGetAddressOf()), "its view");
+    SunDrawOf(sampled, Shadow::EDGE);
+  });
+  namespace history = twattila::frame_history;
+  history::render_width = SIDE / 2;
+  history::render_height = SIDE / 2;
+  stays("another view's size", [&] { SunDrawOf(thing.ground, Shadow::EDGE); });
+  history::render_width = 0;
+  history::render_height = 0;
+  history::tonemapped = true;
+  stays("a view behind the tone mapper", [&] { SunDrawOf(thing.ground, Shadow::EDGE); });
+  history::tonemapped = false;
+
+  // A list recorded on another thread's context.
+  bg::OnPresent();
+  SunDrawOf(thing.ground, Shadow::EDGE);
+  ComPtr<ID3D11DeviceContext> deferred;
+  Require(device->CreateDeferredContext(0, deferred.GetAddressOf()), "a deferred context");
+  deferred->PSSetShader(thing.game.Get(), nullptr, 0);
+  const auto before = Bound(deferred.Get());
+  const size_t asked = host_calls;
+  const bool lent = (fault == Fault::CONTEXT_NOT_ASKED ? bd::internal::BeforeDraw(deferred.Get(), row, reinterpret_cast<uint64_t>(thing.game.Get()))
+                                                       : Through(deferred.Get(), row, thing.game.Get(), [] {}));
+  bars->Expect(!lent && before == Bound(deferred.Get()) && host_calls == asked, 5, std::format("{:08X}: a draw on a deferred context is not left alone", row.hash));
+  bd::internal::kept = {};
+}
+
+// D6: a draw before the game's reflection pass, then one behind it.
+void JudgeReflection(const Thing& thing, const Target& target, Fault fault, DrawBars* bars) {
+  const auto ask = [&] {
+    BindThing(thing, target);
+    Through(context.Get(), *thing.row, thing.game.Get(), [] {});
+    return std::pair{ReadView<Half4>(bg::internal::loan.views[2]), ReadView<Half4>(bg::internal::loan.views[3])};
+  };
+  bg::OnPresent();
+  SunDrawOf(thing.ground, Shadow::EDGE);
+  const auto whole = ask();
+  bg::OnPresent();
+  SunDrawOf(thing.ground, Shadow::EDGE);
+  handed.reflection = nullptr;
+  host_calls = 0;
+  const auto early = ask();
+  const auto still_early = ask();
+  bars->Expect(host_calls == 1 && early == still_early && early.first == whole.first && early.second != whole.second, 6, "a draw before the reflection pass has other light than the ground's then");
+  handed.reflection = thing.ground.reflection.Get();
+  if (fault != Fault::REFLECTION_UNTOLD) bg::OnGroundLight();
+  const auto late = ask();
+  const auto later = ask();
+  bars->Expect(host_calls == 2 && late == whole && later == whole, 6, std::format("behind the reflection pass the whole light is not lent ({} passes)", host_calls));
+}
+
+// D7: what a draw costs the processor.
+void JudgeWork(const Thing& thing, const Target& target, Fault fault, DrawBars* bars) {
+  constexpr size_t DRAWS = 20000;
+  bg::OnPresent();
+  SunDrawOf(thing.ground, Shadow::EDGE);
+  BindThing(thing, target);
+  Through(context.Get(), *thing.row, thing.game.Get(), [] {});
+  host_calls = 0;
+  size_t lent = 0;
+  const size_t before = allocations;
+  const auto start = std::chrono::steady_clock::now();
+  for (size_t draw = 0; draw < DRAWS; ++draw) {
+    lent += Through(context.Get(), *thing.row, thing.game.Get(), [&] {
+      if (fault == Fault::ALLOCATES) std::vector<uint64_t>(1 + (draw % 2)).swap(kept_away);
+    }) ? 1 : 0;
+  }
+  const std::chrono::duration<double, std::nano> took = std::chrono::steady_clock::now() - start;
+  const size_t made = allocations - before;
+  if (fault == Fault::NONE) std::printf("work a draw: %.0f ns with other work on the machine, %zu allocations in %zu draws\n", took.count() / DRAWS, made, DRAWS);
+  bars->Expect(lent == DRAWS && made == 0 && host_calls == 0, 7, std::format("{} of {} draws lent, {} allocations, {} questions to the host", lent, DRAWS, made, host_calls));
+}
+
+// D8: the game creates its shaders on two threads while it draws.
+void JudgeThreads(const Thing& thing, const Target& target, const std::vector<std::vector<uint8_t>>& codes, DrawBars* bars) {
+  bd::Release();
+  std::atomic<int> running = 2;
+  std::array<std::thread, 2> makers;
+  for (auto& maker : makers) {
+    maker = std::thread([&codes, &running] {
+      for (const auto& code : codes) Create(code, {bd::internal::OnCreatePipeline});
+      --running;
+    });
+  }
+  size_t lent = 0;
+  size_t draws = 0;
+  for (bool last = false; !last; ++draws) {
+    last = running == 0;
+    if (draws % 64 == 0) {
+      bg::OnPresent();
+      SunDrawOf(thing.ground, Shadow::EDGE);
+      BindThing(thing, target);
+    }
+    lent += Through(context.Get(), *thing.row, thing.game.Get(), [] {}) ? 1 : 0;
+  }
+  std::ranges::for_each(makers, &std::thread::join);
+  const auto made = std::ranges::count_if(bd::internal::runtime.builds, [](const auto& build) { return build != nullptr; });
+  bars->Expect(made == 163 && lent != 0, 8, std::format("{} builds of 163, {} of {} draws lent", made, lent, draws));
+}
+
+int Draws(const char* programs, const Target& target) {
+  bg::internal::host = &Hand;
+  {
+    auto& scale = twattila::view_share::internal::runtime;
+    scale.whole_textures.assign(twattila::view_share::WHOLE_TEXTURES.begin(), twattila::view_share::WHOLE_TEXTURES.end());
+    twattila::view_share::SetTargetSizes(std::array<const char*, 1>{"g_page_touch_constants"});  // addon.cpp AttachAddon
+  }
+  std::vector<const fr::Row*> rows;
+  std::vector<std::vector<uint8_t>> codes;
+  static std::vector<uint32_t> grass;  // addon.cpp GRASS_FADE_SHADERS: the game's, and their twins by the same names
+  for (const fr::Row& row : fr::ROWS) {
+    if (row.row_class == fr::RowClass::SOLID) continue;
+    rows.push_back(&row);
+    codes.push_back(Program(programs, row));
+    if (!twattila::grass_fade::internal::Patch(codes.back(), false).empty()) grass.push_back(row.hash);
+  }
+  twattila::grass_fade::internal::runtime.hashes = grass;
+
+  DrawBars bars;
+  bars.Expect(grass.size() == 20 && std::ranges::count_if(twattila::grass_fade::HASHES, [](uint32_t hash) { return std::ranges::find(grass, hash) != grass.end(); }) == 10, 1,
+              std::format("{} grass shaders among the leaves, not 20", grass.size()));
+  for (const fr::Row& row : fr::ROWS) {
+    if (row.row_class != fr::RowClass::SOLID) continue;
+    Create(Program(programs, row), {bd::internal::OnCreatePipeline});
+    bars.Expect(!BuildOf(row), 1, std::format("{:08X}: a build for a solid thing", row.hash));
+  }
+  // Without the switch the add-on installs none of it (addon.cpp).
+  for (const auto& [value, asked] : {std::pair<const char*, bool>{nullptr, false}, {"0", false}, {"1", true}}) {
+    SetEnvironmentVariableA("RENODX_TW_FORWARD_LIGHT", value);
+    bars.Expect(se::Asked() == asked, 1, "the switch is not read as it stands");
+  }
+  std::array<size_t, 2> patched = {};
+  std::array<size_t, 2> run = {};
+  // One of each kind stays for the other bars and the planted faults: a blended thing, and a grass leaf with lists.
+  std::optional<Thing> blended;
+  std::optional<Thing> leaf;
+  for (size_t at = 0; at < rows.size(); ++at) {
+    const fr::Row& row = *rows[at];
+    JudgeBuild(row, codes[at], Fault::NONE, &bars, &patched);
+    Thing thing = MakeThing(row, codes[at], target);
+    JudgeDraw(thing, target, Fault::NONE, &bars);
+    D3D11_SHADER_INPUT_BIND_DESC lists = {};
+    const bool has_lists = SUCCEEDED(thing.reflection->GetResourceBindingDescByName("g_fragment_linked_list_UAV", &lists));
+    if (has_lists) {
+      JudgeLists(thing, target, Fault::NONE, &bars);
+      ++run[1];
+    }
+    ++run[0];
+    if (row.row_class == fr::RowClass::BLENDED && !blended) blended = std::move(thing);
+    if (has_lists && !leaf && std::ranges::find(grass, row.hash) != grass.end()) leaf = std::move(thing);
+  }
+  if (!blended || !leaf) Stop("a blended thing and a grass leaf with lists are not among the rows");
+  JudgeNothing(*leaf, target, Fault::NONE, &bars);
+  JudgeNothing(*blended, target, Fault::NONE, &bars);
+  JudgeReflection(*blended, target, Fault::NONE, &bars);
+  JudgeWork(*blended, target, Fault::NONE, &bars);
+  JudgeThreads(*blended, target, codes, &bars);
+  std::printf("rows: %zu of 163 drawn, %zu of 20 with lists; the render scale patches %zu, the grass's fade %zu\n", run[0], run[1], patched[0], patched[1]);
+  bars.Expect(run[0] == 163 && run[1] == 20 && patched[0] != 0 && patched[1] == 20, 1, "rows not run, or no patch met");
+  size_t broken = 0;
+  for (size_t bar = 1; bar < bars.broken.size(); ++bar) {
+    std::printf("%s D%zu%s%s\n", (bars.broken[bar] == 0 ? "PASS" : "FAIL"), bar, (bars.broken[bar] == 0 ? "" : std::format(" ({}): ", bars.broken[bar]).c_str()), bars.first[bar].c_str());
+    broken += bars.broken[bar];
+  }
+
+  size_t missed = 0;
+  for (const PlantedFault& planted : FAULTS) {
+    DrawBars red;
+    const bool at_leaf = planted.fault == Fault::NO_FADE || planted.fault == Fault::SCALE_FIRST || planted.bar == 4;
+    const Thing& thing = (at_leaf ? *leaf : *blended);
+    if (planted.bar == 1) JudgeBuild(*thing.row, thing.code, planted.fault, &red, &patched);
+    if (planted.bar == 2 || planted.bar == 3) JudgeDraw(thing, target, planted.fault, &red);
+    if (planted.bar == 4) JudgeLists(thing, target, planted.fault, &red);
+    if (planted.bar == 5) JudgeNothing(thing, target, planted.fault, &red);
+    if (planted.bar == 6) JudgeReflection(thing, target, planted.fault, &red);
+    if (planted.bar == 7) JudgeWork(thing, target, planted.fault, &red);
+    const bool caught = red.broken[planted.bar] != 0;
+    missed += caught ? 0 : 1;
+    std::printf("%s %s: D%zu%s%s\n", (caught ? "CAUGHT" : "MISSED"), planted.name, planted.bar, (caught ? ", first " : ""), red.first[planted.bar].c_str());
+    BuildOf(*blended->row).Reset();
+    Create(blended->code, {bd::internal::OnCreatePipeline});
+  }
+  const bool passed = broken == 0 && missed == 0;
+  std::printf("%s DRAWS\n", (passed ? "PASS" : "FAIL"));
+  return passed ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int count, char** words) {
@@ -1062,6 +1860,7 @@ int main(int count, char** words) {
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShaderResources(0, 1, corners.GetAddressOf());
   if (count > 3 && std::string_view(words[3]) == "borrowed") return Borrowed(words[1], game_target);
+  if (count > 3 && std::string_view(words[3]) == "draws") return Draws(words[1], game_target);
 
   uint32_t table_sum = 0x811C9DC5u;  // FNV-1a over each row's numbers
   for (const fr::Row& row : fr::ROWS) {
