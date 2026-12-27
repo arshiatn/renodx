@@ -2,7 +2,8 @@
 #   python -I -B plant.py <repo root> <new folder>
 # Writes <new folder>\src and planted.txt: <number>:<parts to run>:<the bar that must say FAIL>. A text that is not there exactly once stops it.
 # 1 decode missing, 2 encode missing, 3 the bright pass' step not scaled, 4 bloom into the game's scene, 6 the adapted exposure by the render's pixels, 7 tiles in a row
-# of the render, 8 SMAA's blend left out at 100 %, 9 the depth linear, 10 the place at the tone mapper with bloom, 11 the size of the bound target, 12 alias missing,
+# of the render, 8 SMAA's blend left out at 100 % (its two guards gone: the frame ends at the tone mapper there, and below 100 % only),
+# 9 the depth linear, 10 the place at the tone mapper with bloom, 11 the size of the bound target, 12 alias missing,
 # 13 the frame's end never told, 14 the inputs not put back, 15 exposure gone for one frame, 16 the unknown overlay into the game's target, 17 WIRING: frame generation's
 # picture at the place, 18 the place changes without a reset, 19 a display of over three bloom widths taken for a small one. 0: this tree with no fault picked must pass.
 import pathlib, shutil, sys
@@ -52,6 +53,7 @@ edit("games/twromeremastered/dlaa.hpp", [
 ("  if (!counts && !((sums || adapts) && display::tiles_frame == frame)) return false;\n", f"  if (!counts && !((sums || adapts) && display::tiles_frame == frame)) return false;\n  if ({P}(6) && adapts) return false;\n"),
 ("  const std::array<uint32_t, 4> size = {width, height, across * down, across};\n", f"  const std::array<uint32_t, 4> size = {{width, height, across * down, ({P}(7) ? (state.display[0] + 15) / 16 : across)}};\n"),
 # 8
+("  if (scaled ? is(UPSCALER_PIXEL_SHADERS) : is(TONE_MAPPER_SHADERS)) {\n", f"  if (scaled ? is(UPSCALER_PIXEL_SHADERS) : (is(TONE_MAPPER_SHADERS) && !{P}(8))) {{\n"),
 ("  if (!display::twins.IsOpen() || display::twins.Learning() || !display::twins.Scaled()) return false;\n  ComPtr<ID3D11ShaderResourceView> input;\n", f"  if (!display::twins.IsOpen() || display::twins.Learning() || (!display::twins.Scaled() && !{P}(8))) return false;\n  ComPtr<ID3D11ShaderResourceView> input;\n"),
 # 10
 ("  const std::lock_guard lock(display::mutex);\n  return BeginScene(cmd_list, context, scene.Get());\n", f"  if ({P}(10) && reader != SCENE_READERS.end()) return false;\n  const std::lock_guard lock(display::mutex);\n  return BeginScene(cmd_list, context, scene.Get());\n"),
