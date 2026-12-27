@@ -2182,7 +2182,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .label = "Sky Light",
         .section = section,
         .tooltip = "Game's Look: the sky lights the ground as in the original game.\n"
-                   "NVIDIA's: the sky you see is what lights it.",
+                   "NVIDIA's: the sky you see is what lights it.\n"
+                   "Takes about 50 MB of video memory; nothing extra with ray-traced\n"
+                   "reflections or Fog on Reflected and Bounced Light on.",
         .labels = {"Game's Look", "NVIDIA's"},
         .is_enabled = upscaling,
         .is_visible = range_shown,
