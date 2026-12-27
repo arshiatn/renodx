@@ -15,7 +15,7 @@
  * Then R1 to R9, the fading rigid things (here "ropes"), for the solid group (tw_forward_light has its other 235 shaders): the game's three
  * builds and The Dawnless Days', their own bytes, into an RGBA16F texture; their own surface by their dark draw (R5), a blended draw (R6),
  * the first frame, after a pause too (R7), water and ropes in one frame (R8), the campaign map (R9), their surface in the bridge's textures
- * and the light that bounces onto them (R10).
+ * and the light that bounces onto them or the path-traced torches' (R10).
  * PLANTED: built with run.ps1's changed copy of late_light.hpp, whose places ask Planted().
  */
 
@@ -384,6 +384,7 @@ constexpr std::array<float, 4> BLEND_FACTOR = {0.7f, 0.7f, 0.7f, 0.7f};
 
 // The host late_light asks, as the wiring gives it.
 constexpr std::array<float, 4> BOUNCED = {0.5f, 0.25f, 0.125f, 1.f};  // the helper's answer: the light the rays bring, everywhere
+constexpr std::array<float, 4> TORCHED = {0.3f, 0.8f, 0.1f, 1.f};     // and the torches'
 struct HostState {
   late_light::Frame frame;
   uint32_t requests = 0;
@@ -393,6 +394,7 @@ struct HostState {
   enum : uint8_t { GIVEN,
                    ALPHA_0,
                    NONE } answer = GIVEN;
+  bool torches_answered = true;  // else the torches' texture is left as the add-on hands it over
   bool today_in_dark = false;     // a fault: the dark draw with today's build
   bool caustics_in_dark = false;  // a fault: with the caustics
   bool unruled_in_dark = false;   // a fault: the sea's without its rule
@@ -430,6 +432,9 @@ bool HostTrace(ID3D11DeviceContext* native, uint32_t layer) {
   native->CopyResource(scene.visibility.texture.Get(), scene.answer_visibility.texture.Get());
   if (host_state.answer == HostState::GIVEN) native->CopyResource(scene.tint.texture.Get(), scene.answer_tint.texture.Get());
   if (auto* const bounce = host_state.frame.textures.bounce_target; bounce != nullptr) native->ClearUnorderedAccessViewFloat(bounce, BOUNCED.data());
+  if (auto* const torches = host_state.frame.textures.torches_target; torches != nullptr && host_state.torches_answered) {
+    native->ClearUnorderedAccessViewFloat(torches, TORCHED.data());
+  }
   return true;
 }
 
@@ -2411,7 +2416,9 @@ Result LakeHeight(double drawn_at) {
 // it there, and the bounced light comes on: at most 3 codes from the picture without it + the rays' light x the strength x the diffuse colour
 // without the metal's share x what the fog in front lets through. Whatever the new textures held, the first frame shows a surface where a rope
 // is alone; each present leaves them without one.
-Result RopeBounced(const Rope& rope) {
+// `torches`: the path-traced torches' light in its place, which knows no strength and has the surface's colours in it, so the fog alone is on
+// it. Then a third frame, which the helper answers without them: the picture has none, whatever the frame before left in their texture.
+Result RopeBounced(const Rope& rope, bool torches = false) {
   constexpr float STRENGTH = 0.75f;
   constexpr std::array<uint32_t, 4> HELD = {0x3F123456u, 0xFFFFFFFFu};
   constexpr UINT DRAWN_BIND = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -2426,12 +2433,14 @@ Result RopeBounced(const Rope& rope) {
   auto& textures = host_state.frame.textures;
   textures.solid_surface[twattila::surface_export::MATERIAL] = {.target = material.rtv.Get(), .view = material.srv.Get()};
   textures.solid_surface[twattila::surface_export::DRAWN] = {.target = drawn.rtv.Get(), .view = drawn.srv.Get()};
-  textures.bounce = bounce.srv.Get();
-  textures.bounce_target = bounce.uav.Get();
+  (torches ? textures.torches : textures.bounce) = bounce.srv.Get();
+  (torches ? textures.torches_target : textures.bounce_target) = bounce.uav.Get();
   host_state.frame.sun = sun.srv.Get();
   host_state.frame.bounce_strength = STRENGTH;
   Result result = {true, ""};
-  for (const char* const frame : {"the first frame", "the next"}) {
+  for (const std::string_view frame : {"the first frame", "the next", "one without the torches"}) {
+    host_state.torches_answered = frame != "one without the torches";
+    if (!torches && !host_state.torches_answered) continue;
     std::vector<std::array<uint32_t, 4>> materials;
     std::vector<std::array<uint32_t, 4>> depths;
     const auto got = LateRope(rope, 1, Between, {}, [&] {
@@ -2449,7 +2458,9 @@ Result RopeBounced(const Rope& rope) {
       surfaces += surface.depth != 0.f ? 1 : 0;
       int codes = 0;
       for (size_t channel = 0; channel < 3; ++channel) {
-        const double added = (surface.depth != 0.f ? BOUNCED[channel] * double{STRENGTH} * surface.albedo[channel] * (1. - surface.reflectance) * surface.fog_share : 0.);
+        const double light = (torches ? (host_state.torches_answered ? double{TORCHED[channel]} : 0.)
+                                      : BOUNCED[channel] * double{STRENGTH} * surface.albedo[channel] * (1. - surface.reflectance));
+        const double added = (surface.depth != 0.f ? light * surface.fog_share : 0.);
         const float want = static_cast<float>(DirectX::PackedVector::XMConvertHalfToFloat(without[at][channel]) + added);
         codes = std::max(codes, std::abs(HalfCode(got[at][channel]) - HalfCode(DirectX::PackedVector::XMConvertFloatToHalf(want))));
         brighter += HalfCode(DirectX::PackedVector::XMConvertFloatToHalf(want)) > HalfCode(without[at][channel]) + 12 ? 1 : 0;
@@ -2460,10 +2471,11 @@ Result RopeBounced(const Rope& rope) {
     const auto left = Read<std::array<uint32_t, 4>>(drawn.texture.Get());
     const size_t uncleared = std::ranges::count_if(left, [](const auto& texel) { return texel[0] != 0; });
     const bool no_own = late_light::internal::objects.layers[twattila::dlaa_bridge::RT_LATE_SOLID].surface.front().texture == nullptr;
-    result.pass = result.pass && rope_scene.taken && over == 0 && held == 0 && surfaces > 100000 && brighter > 100000 && uncleared == 0 && no_own;
+    result.pass = result.pass && rope_scene.taken && over == 0 && held == 0 && surfaces > 100000 && (brighter > 100000) == host_state.torches_answered && uncleared == 0 && no_own;
     result.text += std::format("{}: {} pixels over 3 codes (at most {}), {} of {} surfaces' colours brighter by more than 12, {} as the memory was, {} left behind the present{}; ", frame, over, most, brighter,
                                surfaces, held, uncleared, (no_own ? "" : ", a texture of the group's own"));
   }
+  host_state.torches_answered = true;
   late_light::Release();
   return result;
 }
@@ -2478,6 +2490,7 @@ void Ropes() {
   rope_scene.first_cube = ropes[0].first_cube;
   Report("R9", "ropes on the campaign map", RopeOnMap(ropes[0]), false);
   Report("R10", "ropes, the light that bounces onto them", RopeBounced(ropes[0]), false);
+  Report("R10", "ropes, the path-traced torches on them", RopeBounced(ropes[0], true), false);
   Report("R3", "ropes, no answer in this frame", RopeNoAnswer(ropes[0], HostState::NONE), false);
   Report("R3", "ropes, an answer without a traced pixel", RopeNoAnswer(ropes[0], HostState::ALPHA_0), false);
   Report("R3", "ropes: an answer all in shadow taken for none", RopeNoAnswer(ropes[0], HostState::GIVEN), true);
@@ -2755,6 +2768,18 @@ void Faults() {
   plant("R10", "ropes: the bounce's strength left out", 47, [] { return RopeBounced(ropes[0]); });
   plant("R10", "ropes: the surface not cleared at the present", 51, [] { return RopeBounced(ropes[0]); });
   plant("R10", "ropes: the bridge's new textures not overwritten", 46, [] { return RopeBounced(ropes[0]); });
+  // The torches', each by the frame it spoils alone: the other one stays right, or nothing was judged.
+  const auto torches = [&plant](const char* cell, uint32_t fault, const char* right, const char* spoiled) {
+    plant("R10", cell, fault, [right, spoiled] {
+      auto result = RopeBounced(ropes[0], true);
+      const auto as_it_must = [&result](const char* frame) { return result.text.find(std::format("{}: 0 pixels over", frame)) != std::string::npos; };
+      result.pass = !as_it_must(right) || as_it_must(spoiled);
+      return result;
+    });
+  };
+  torches("ropes: the torches' last answer not cleared", 52, "the next", "one without the torches");
+  torches("ropes: the torches' flag left out", 53, "one without the torches", "the next");
+  torches("ropes: the torches' answer not handed to the mix", 54, "one without the torches", "the next");
   plant("R8", "ropes and water as one group", 41, [] { return RopesAndWater(true); });
   plant("R8", "the ropes' picture taken for the ships' bodies", 44, [] { return RopesAndWater(false); });
   for (size_t water = SEA; water < waters.size(); ++water) {
