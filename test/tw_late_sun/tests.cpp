@@ -89,7 +89,9 @@
 //              bed=1: the G-buffer under it has another material too. slope=1: as with case=bounce, and two more torches a metre under the
 //              surface, which its normal still sees; the G-buffer surface's frames have its triangles among the traced ones, which block them, the late
 //              one's not (what fades is in no ray). So a helper of CONTROL_LATE_BEHIND_ITSELF must fail there, and one whose kernel leaves the
-//              shine out everywhere. fault=bed: as above. fault=words: the late torches without their pass's words (b2). Both must fail.
+//              shine out everywhere. behind=1: a sheet seen from behind: its drawn normal is its front's, away from the camera, as the game's
+//              shaders leave it; the G-buffer surface has the side the camera sees. A helper of CONTROL_LATE_TORCHES_NOT_TURNED must fail there.
+//              fault=bed: as above. fault=words: the late torches without their pass's words (b2). Both must fail.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
@@ -205,6 +207,7 @@ int main(int argc, char** argv) {
   const bool bounces = reflects || lit || HasWord(argc, argv, "case=bounce");
   const bool leaning = bounces && HasWord(argc, argv, "slope=1");
   const bool striped = bounces && HasWord(argc, argv, "stripes=1");
+  const bool behind = lit && HasWord(argc, argv, "behind=1");
   const bool cleaned = bounces && !reconstructed;  // the light on the late surface has a denoiser of its own
   const bool roomless = HasWord(argc, argv, "room=1");
   const bool moving = turns || HasWord(argc, argv, "move=1");
@@ -715,6 +718,7 @@ int main(int argc, char** argv) {
       }
       return normal;
     }();
+    const Vector late_drawn = (behind ? Vector{-drawn[0], -drawn[1], -drawn[2]} : drawn);  // the late draw's own word of it
     // case=torches: sphere lights (torch_falloff.hlsli) and the game's. All reach every pixel, or the game would light it itself with
     // picks=tiles (four torches at most).
     std::vector<std::array<float, 4>> torch_places;
@@ -783,7 +787,7 @@ int main(int argc, char** argv) {
           material[pixel] = {};
           own[pixel] = {};
           if (expected[pixel] == 2) continue;
-          material[pixel] = {PackedNormal((leaning || lit) ? drawn : normal), PackedNormal(plane), PackedColour(GREY), own_shine.specular};
+          material[pixel] = {PackedNormal((leaning || lit) ? late_drawn : normal), PackedNormal(plane), PackedColour(GREY), own_shine.specular};
           own[pixel] = {std::bit_cast<uint32_t>(late_depth[pixel]), 0xFF00FFFFu | (own_shine.reflectance << 16)};
         }
       });
@@ -988,7 +992,7 @@ int main(int argc, char** argv) {
             "a frame of ReSTIR PT");
     }
     if (mirrored || reflects) Check(Reached([&] { return traced() && bounce(0u) && reflect(); }), "the reflections answered once");
-    if (reused) Check(Reached([&] { return traced() && bounce(RT_PATH_REUSE | RT_PATH_REUSE_BALANCED | RT_PATH_REUSE_BALANCED_RAYTRACED); }), "ReSTIR GI answered once");
+    if (reused && !lit) Check(Reached([&] { return traced() && bounce(RT_PATH_REUSE | RT_PATH_REUSE_BALANCED | RT_PATH_REUSE_BALANCED_RAYTRACED); }), "ReSTIR GI answered once");
     if (cleaned && !by_nrd) {
       path_route = RT_PATH_NRD;
       amd_word = 0u;

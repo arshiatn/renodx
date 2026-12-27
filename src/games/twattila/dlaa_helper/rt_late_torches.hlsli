@@ -23,20 +23,27 @@ uint PackRgba8(float4 value) {
 
 // The surface at `pixel`, or an empty one. Its material packed as the ground's light surface holds it: the picks, the target and the light
 // read one form [NV: RTXDI FullSample BrdfRayTracing.hlsl:272-275 packs the second surface for the same readers]. All 240 rows with a sun are
-// lit by the slm model's lobe (forward_rows.h). The game's light reads the drawn normal, not the one bent for a mirror's ray. No tile lists
-// its lights: every torch of the frame's list is its own to pick.
+// lit by the slm model's lobe (forward_rows.h). The light reads the drawn normal, not the one bent for a mirror's ray, but on the side the
+// camera sees: the game's shaders never turn it, so a cloak or a sail from behind holds its front's [NV: RTXDI FullSample
+// RasterizedGBuffer.hlsl:154-159 with Donut utils.hlsli:141-146; RTXPT 303b408 PathTracerSurfaceBridgeDonut.hlsli:365, N turned by
+// frontFacing]. By the bounce's rule (rt_late_bounce.hlsli, NrdNormal). CONTROL_LATE_TORCHES_NOT_TURNED (tests): the front's normal, which
+// must fail a sheet seen from behind. No tile lists its lights: every torch of the frame's list is its own to pick.
 RAB_Surface LateTorchSurface(uint2 pixel) {
   RAB_Surface surface = RAB_EmptySurface();
   const LateSurface late = LateSurfaceAt(int2(pixel));
   if (late.position.w <= 0.f || !DiShadedFrame()) return surface;
   const ForwardSurface own = UnpackForwardSurface(late_material[pixel], late_drawn[pixel]);
   surface.plane = normalize(late.normal);
+#if defined(CONTROL_LATE_TORCHES_NOT_TURNED)
   surface.normal = own.normal;
+#else
+  surface.normal = NrdNormal(own.normal, surface.plane, sun[uint2(1, 0)].xyz - late.position.xyz);
+#endif
   surface.position = late.position.xyz;
   surface.depth = late.position.w;
   // The ground's start (rt_di_initial.hlsl), whose plane is known here.
   surface.origin = StartPast(RayOrigin(late.position, surface.plane, true), late.position);
-  surface.texel = uint4(PackRgba8(float4(own.normal * 0.5f + 0.5f, 1.f - own.roughness)), PackRgba8(float4(sqrt(own.albedo), own.reflectance)),
+  surface.texel = uint4(PackRgba8(float4(surface.normal * 0.5f + 0.5f, 1.f - own.roughness)), PackRgba8(float4(sqrt(own.albedo), own.reflectance)),
                         PackRgba8(float4(own.specular, 0.f)), TW_POINT_LIGHT_SLM);
   surface.members = 0xFFFFFFFFu;
   return surface;
