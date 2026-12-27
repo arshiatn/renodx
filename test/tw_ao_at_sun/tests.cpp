@@ -32,7 +32,8 @@
 // T12 the cut-outs: each of the 93 G-buffer pixel shaders that clip a rigid mesh (54 of the game's, 39 of The Dawnless Days') notes the
 //    texture at t0 (rt_core.hpp CutOutTexture), as the shadow pass's does; CONTROL: another G-buffer pixel shader's draw does not.
 // T13 the rows against the bytes: each sun build's AO slot is where its s_ssao is bound (none where it has none or reads a
-//    multisampled G-buffer), each reader's too, and each cut-out shader samples s_diffuse_map at t0 and discards. And the other way
+//    multisampled G-buffer), its sky's cube where its s_environment is (12 builds; none in the mirror's view, under MSAA or without one;
+//    planted: run.ps1's `sky`), each reader's AO too, and each cut-out shader samples s_diffuse_map at t0 and discards. And the other way
 //    round over the whole dump: each single-sampled reader of s_ssao (50) is a sun row, a listed reader or one of the 20 torch and
 //    fire lights (left out on purpose: T14), and each rigid* ps30_gbuffer* shader that samples s_diffuse_map at t0 and discards is
 //    in the list (grass, branches, leaves and campaign plants are not: foliage has its own cut-outs).
@@ -206,7 +207,8 @@ Tables ReadTables(const std::string& path) {
                                 .gbuffer_slot = number(fields, "gbuffer_slot", 0),
                                 .camera_slot = number(fields, "camera_slot", 0),
                                 .lighting_slot = number(fields, "lighting_slot", 2),
-                                .ao_slot = number(fields, "ao_slot", UINT_MAX)});
+                                .ao_slot = number(fields, "ao_slot", UINT_MAX),
+                                .sky_slot = number(fields, "sky_slot", UINT_MAX)});
   }
   const std::string readers = Block(text, "AO_READERS", "}};");
   for (std::sregex_iterator row(readers.begin(), readers.end(), row_of); row != std::sregex_iterator(); ++row) {
@@ -1248,6 +1250,8 @@ void TestBytes(std::span<const char* const> folders) {
   size_t missing = 0;
   size_t wrong = 0;
   size_t with_ao = 0;
+  size_t wrong_sky = 0;
+  size_t with_sky = 0;
   for (const SunDraw& row : tables.sun_draws) {
     const GameBytes bytes = LoadBytes(folders, row.shader_hash);
     if (!bytes.reflection) {
@@ -1264,7 +1268,15 @@ void TestBytes(std::span<const char* const> folders) {
       ++wrong;
       if (wrong <= 3) std::printf("     %08X: the row's AO slot %d, its bytes' %d\n", row.shader_hash, static_cast<int>(row.ao_slot), static_cast<int>(expected));
     }
+    const auto sky = TextureOf(bytes, "s_environment");
+    const UINT sky_expected = (sky.has_value() && expected != UINT_MAX) ? sky->BindPoint : UINT_MAX;  // the mirror's view reads no s_ssao
+    with_sky += (sky_expected != UINT_MAX) ? 1 : 0;
+    if (row.sky_slot != sky_expected) {
+      ++wrong_sky;
+      if (wrong_sky <= 3) std::printf("     %08X: the row's sky slot %d, its bytes' %d\n", row.shader_hash, static_cast<int>(row.sky_slot), static_cast<int>(sky_expected));
+    }
   }
+  Check(wrong_sky == 0 && with_sky == 12, "T13 the sky's cube: %zu rows' slot is not their bytes' (bar 0), %zu builds read it in the main view (bar 12)", wrong_sky, with_sky);
   Check(tables.sun_draws.size() == 50 && missing == 0 && wrong == 0 && with_ao == 24, "T13 %zu sun builds: %zu rows' AO slot is not their bytes' (bar 0), %zu builds read an AO in a single-sampled view (bar 24)",
         tables.sun_draws.size(), wrong, with_ao);
   size_t readers_right = 0;

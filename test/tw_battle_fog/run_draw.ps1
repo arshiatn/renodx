@@ -29,7 +29,7 @@ if ($Step -ne 'run') {
       @('if (wanted && runtime.fog_numbers_frame != runtime.frame && ', 'if (wanted && '),
       @('runtime.settings.reflection_fog) || internal::TorchReal()', 'runtime.settings.reflection_fog)'),
       @('((runtime.settings.reflections || runtime.settings.light_bounce) && runtime.settings.reflection_fog)', '(runtime.settings.reflections && runtime.settings.reflection_fog)'),
-      @('? runtime.environment_size : BATTLE_SKY_SIDE);', '? runtime.environment_size : std::max(runtime.environment_size, 1u));'),
+      @('? runtime.environment_side : BATTLE_SKY_SIDE);', '? runtime.environment_side : std::max(runtime.environment_side, 1u));'),
       @('(objects.fog_sky_side < side || objects.fog_sky_side % side == 0)', 'objects.fog_sky_side % side == 0'),
       @('if (runtime.settings.reflection_fog && sky && bridge.options.fog_sky', 'if (sky && bridge.options.fog_sky'),
       @('{side, objects.fog_sky_side, 6, 1}', '{side, objects.fog_sky_side, 0, 1}'),

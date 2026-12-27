@@ -93,18 +93,17 @@ try {
     if ($ControlSkyHelper -ne '') {
       $controlRoot = (Resolve-Path -LiteralPath $ControlSkyHelper).Path
       Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
-      foreach ($sky in (1..5) + 10) {  # 6 to 9: the faults of the branches behind sky_map_1225; not $fault: that is the parameter -Fault, which takes its own names alone
-        $env:RENODX_TW_CONTROL_SKY_MAP = $sky
+      foreach ($planted in (1..6) + 10) {  # not $fault: the parameter's, whose ValidateSet refuses a number
+        $env:RENODX_TW_CONTROL_SKY_MAP = $planted
         $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'sky') 8)
         $code = $LASTEXITCODE
         $env:RENODX_TW_CONTROL_SKY_MAP = $null
         $output
-        $line = "FAIL: the open floor has this frame's sky"
-        if ($sky -eq 5) { $line = 'FAIL: the light cache starts empty at each new form' }
-        if ($sky -eq 10) { $line = "FAIL: the sky's map made once, its form said at each change" }
-        if ($code -eq 0) { throw "CONTROL_SKY_MAP ${sky}: the helper passed the sky map regression" }
-        if (-not @($output | Where-Object { $_.StartsWith($line) }).Count) { throw "CONTROL_SKY_MAP ${sky}: NOT PROVEN, the regression failed before its own check ('$line' missing)" }
-        "CONTROL_SKY_MAP ${sky}: the sky map regression failed on its own check, as it must"
+        $line = if ($planted -eq 5) { 'FAIL: the light cache starts empty at each new form' } else { "FAIL: the open floor has this frame's sky" }
+        if ($planted -eq 10) { $line = "FAIL: the sky's map made once, its form said at each change" }
+        if ($code -eq 0) { throw "CONTROL_SKY_MAP ${planted}: the helper passed the sky map regression" }
+        if (-not @($output | Where-Object { $_.StartsWith($line) }).Count) { throw "CONTROL_SKY_MAP ${planted}: NOT PROVEN, the regression failed before its own check ('$line' missing)" }
+        "CONTROL_SKY_MAP ${planted}: the sky map regression failed on its own check, as it must"
       }
     }
     if ($SkyMap) { exit 0 }  # the last fault ended its program with an error, as it must

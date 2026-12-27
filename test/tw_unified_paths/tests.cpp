@@ -57,6 +57,12 @@
 //    today's lobe and no marks; a helper that refuses is not asked again, one log line; the late guides leave the normals
 //    (normals_bent) only where the water was traced too: not with its row off, a depth no view can read, or a trace refused.
 //    And their paths' Bounces: the row's 0 to 4, ReSTIR PT's own to 2, none without the paths.
+// T30 (Attila 64) Sky Light (R-3362), by the Light Bounce's and the reflection pass's own calls: at Game's Look every request as before; at
+//    NVIDIA's the Light Bounce asks for that sky with the side and the copy count of the cube its own sun draw reads, copied in it and once
+//    a frame, from the row's first frame on, with new textures too, with and without a reflection pass, reflections off or on, at every
+//    traced place of the slider; at a sun draw without a cube (the pass has one all the same), on the campaign map (its cube is as good a
+//    picture, of another place), with a cube of 8 bits a colour, or with one larger than the textures (no cube and that one said once each
+//    in the log): Game's Look and the page's word for it in that frame alone. The row at 0, shown at the traced places alone, back at 0 by RT/PT and by Reset, as the page's other rows.
 // T25 (Attila 64) The Light Bounce alone by ReSTIR PT (the row ReSTIR PT with NRD, and its value 2, every denoiser): Ray Reconstruction / NRD /
 //    Built-in x a saved ReSTIR PT x Shadows, every row it takes over turned on: the settings, the trace's and the bounce's whole words;
 //    the first trace of a battle says that ReSTIR PT comes.
@@ -96,6 +102,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -126,6 +133,7 @@ static constexpr bool ATTILA64 = false;
 static std::map<std::pair<std::string, std::string>, std::string> config;  // ReShade.ini: section and key
 static std::atomic_int late_lines = 0;  // the log's lines that ReSTIR PT did not come
 static std::atomic_int split_lines = 0;  // the log's lines that the reflections stay on smooth surfaces
+static std::atomic_int cube_lines = 0;  // the log's lines that Sky Light does not take the game's cube
 
 extern "C" __declspec(dllexport) const char* const NAME = "ReSTIR PT request test";
 extern "C" {
@@ -134,6 +142,7 @@ __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* text) {
   late_lines += (std::string_view(text).find("path tracing goes on without it") != std::string_view::npos ? 1 : 0);
   split_lines += (std::string_view(text).find("on smooth surfaces alone") != std::string_view::npos ? 1 : 0);
+  cube_lines += (std::string_view(text).find("the game's sky cube is not taken") != std::string_view::npos ? 1 : 0);
 }
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value, size_t* size) {
   const auto found = config.find({section, key});
@@ -180,7 +189,7 @@ struct Words {
   uint32_t list = 0;         // the whole list's length
   uint32_t list_flags = 0;
   uint32_t cube = 0;         // the sky's cube, texels across
-  uint32_t cube_count = 0;   // its copies until then
+  uint32_t cube_count = 0;   // its copies until then: the Light Bounce's and the reflections'
   float range = 0.f;
   float ambient_range = 0.f;
   bool operator==(const Words&) const = default;
@@ -281,6 +290,7 @@ struct FrameIn {
   bool reconstructing = true;
   bool nrd = false;  // the present before it asks NRD (NrdAsked: no Ray Reconstruction, the row on)
   uint32_t scale = 1;  // the bounce's pixels a texel
+  ID3D11ShaderResourceView* sky = nullptr;  // the cube its sun draw reads
 };
 static Bounced BounceFrame(Scene* scene, const FrameIn& in) {
   if (in.nrd) {
@@ -295,7 +305,7 @@ static Bounced BounceFrame(Scene* scene, const FrameIn& in) {
     core::internal::runtime.sun_frame = core::internal::runtime.frame;
   }
   Bounced out = {.held = in.stands, .ambient_out_before = core::internal::PathsReplaceAmbientNow()};
-  core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH / in.scale, HEIGHT / in.scale, in.scale, scene->traced.Get(), in.stands, &out.held);
+  core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH / in.scale, HEIGHT / in.scale, in.scale, scene->traced.Get(), in.stands, &out.held, {.sky = in.sky});
   out.ambient_out_after = core::internal::PathsReplaceAmbientNow();
   refused_kind.store(0);
   bridge_api::bridge.reconstructing = true;
@@ -2053,6 +2063,158 @@ static bool RangeAsked(Scene* scene) {
   return ok;
 }
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+static bool SkyLight(Scene* scene) {
+  auto* device = scene->device.Get();
+  auto& bridge = bridge_api::bridge;
+  auto& host = core::internal::host;
+  constexpr UINT SIDE = 64;
+  const auto faces = [&](UINT side, DXGI_FORMAT format, UINT flags, UINT bind) {
+    const D3D11_TEXTURE2D_DESC desc = {side, side, 1, 6, format, {1, 0}, D3D11_USAGE_DEFAULT, bind, 0, flags};
+    ComPtr<ID3D11Texture2D> made;
+    device->CreateTexture2D(&desc, nullptr, &made);
+    return made;
+  };
+  const auto new_slices = [&] {
+    bridge.rt_environment = {.texture = faces(bridge_api::RT_ENVIRONMENT_SIZE, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)};
+    return bridge.rt_environment.texture && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav));
+  };
+  // The sun draw's cubes: a battle's; the campaign map's format at a side there is room for, so that the map's own draws alone keep it out;
+  // one of 8 bits a colour; the map's at its own side; none.
+  enum Cube : uint8_t { BATTLE, CAMPAIGN, EIGHT_BITS, LARGE, NO_CUBE };
+  std::array<ComPtr<ID3D11ShaderResourceView>, NO_CUBE + 1> cubes;
+  EXPECT(new_slices());
+  for (const auto [cube, side, format] : {std::tuple{BATTLE, SIDE, DXGI_FORMAT_R11G11B10_FLOAT}, std::tuple{CAMPAIGN, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT},
+                                          std::tuple{EIGHT_BITS, SIDE, DXGI_FORMAT_BC1_UNORM_SRGB}, std::tuple{LARGE, 1024u, DXGI_FORMAT_R16G16B16A16_FLOAT}}) {
+    const ComPtr<ID3D11Texture2D> texture = faces(side, format, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
+    EXPECT(texture && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &cubes[cube])));
+  }
+  bridge.rt_reflection = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  bridge.specular_f0 = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM);
+  const auto host_before = host;
+  host.environment_copy = __rt_environment_copy;
+  host.whole_blurs = [](ID3D11DeviceContext*) { return true; };
+  host.guides_written = [] { return true; };
+  host.rewrite_guides = [](ID3D11DeviceContext*) {};
+
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  aa_sliders.ray_reconstruction = 1.f;
+  core::Sliders sliders;
+  sliders.sun_shadows = 1.f;
+  sliders.light_bounce = 2.f;
+  struct FrameOut {
+    std::optional<Words> bounce;
+    std::optional<Words> reflections;
+    bool textures = false;    // the set is asked for the cube's slices
+    bool missing = false;     // the page's word
+    uint32_t copies = 0;      // before this frame
+    bool copied = false;      // once in it
+  };
+  const auto frame = [&](Cube cube, bool reflection_pass = true) {
+    scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    aa::Settings set;
+    set.ray_reconstruction = true;
+    core::Configure(scene->settings, &set);
+    FrameOut out = {.textures = set.sky_picture || set.whole_reflections, .copies = core::internal::runtime.environment_count};
+    history::campaign_frames.store((cube == CAMPAIGN) ? 1u : 0u);  // as the map's draws of the frame before left it: they say 2, the present takes 1
+    out.bounce = BounceFrame(scene, {.sky = cubes[cube].Get()}).bounce;
+    out.missing = core::internal::sky_picture_missing.load();
+    if (reflection_pass) {
+      core::Reflections(scene->context.Get(), nullptr, nullptr, cubes[(cube == NO_CUBE) ? BATTLE : cube].Get());
+    }
+    out.reflections = Asked(3);
+    out.copied = core::internal::runtime.environment_count == out.copies + 1;
+    return out;
+  };
+  const auto form = [](const FrameOut& out) { return out.bounce ? ((out.bounce->restir >> bridge_api::RT_RESTIR_SKY_FORM_SHIFT) & 3u) : 9u; };
+  const auto games_look = [&](const FrameOut& out, bool missing) { return form(out) == 1u && out.bounce->cube == 0u && out.bounce->cube_count == 0u && out.missing == missing; };
+  const auto nvidias = [&](const FrameOut& out) {
+    return form(out) == 2u && out.bounce->cube == SIDE && out.bounce->cube_count == out.copies + 1 && out.copied && !out.missing && out.textures;
+  };
+  const auto passes = [&]() -> bool {
+    core::internal::whole_ready.store(false);
+    core::internal::runtime.sky_cube_refused = {UINT32_MAX, 0};
+    cube_lines.store(0);
+    for (const bool reflections : {false, true}) {
+      sliders.reflections = reflections ? 1.f : 0.f;
+      sliders.sky_light = 0.f;
+      Restart(scene);
+      EXPECT(new_slices());
+      frame(BATTLE);  // the sky comes in the second
+      for (int again = 0; again < 3; ++again) {
+        const FrameOut out = frame(BATTLE);
+        EXPECT(games_look(out, false) && out.textures == reflections && out.copied == reflections);
+      }
+      // The row turned on in a running battle: that very frame has the sky its sun draw reads.
+      sliders.sky_light = 1.f;
+      EXPECT(new_slices());
+      for (int again = 0; again < 4; ++again) {
+        const FrameOut out = frame(BATTLE);
+        EXPECT(nvidias(out) && out.reflections.has_value() == reflections);
+        EXPECT(!reflections || out.reflections->cube == SIDE || again == 0);
+      }
+      // The game's Screen Space Reflections off: no reflection pass.
+      for (int again = 0; again < 3; ++again) {
+        EXPECT(nvidias(frame(BATTLE, false)));
+      }
+      EXPECT(new_slices());
+      EXPECT(nvidias(frame(BATTLE)));
+      for (const Cube no_light : {NO_CUBE, CAMPAIGN, EIGHT_BITS, LARGE}) {
+        EXPECT(games_look(frame(no_light), true));
+        EXPECT(games_look(frame(no_light), true));
+        EXPECT(nvidias(frame(BATTLE)));
+      }
+      EXPECT(cube_lines.load() == (reflections ? 4 : 2));  // no cube and the large one, once each
+      // Every traced place of the slider.
+      for (const auto [bounce, unified] : {std::pair{1.f, 0.f}, std::pair{2.f, 1.f}}) {
+        sliders.light_bounce = bounce;
+        sliders.unified = unified;
+        frame(BATTLE);
+        EXPECT(nvidias(frame(BATTLE)));
+      }
+      sliders.light_bounce = 0.f;
+      EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).sky_picture);
+      sliders.light_bounce = 2.f;
+      sliders.unified = 0.f;
+    }
+    return true;
+  };
+  const bool passed = passes();
+  core::internal::whole_ready.store(false);
+  core::internal::sky_picture_missing.store(false);
+  history::campaign_frames.store(0);
+  bridge.rt_reflection = {};
+  bridge.specular_f0 = {};
+  bridge.rt_environment = {};
+  host = host_before;
+  EXPECT(passed);
+
+  PageRows& rows = Page(true, true);
+  const auto row = std::ranges::find(rows.settings, std::string("PathTracedSkyLight"), &renodx::utils::settings::Setting::key);
+  EXPECT(row != rows.settings.end() && (*row)->default_value == 0.f && (*row)->labels.size() == 2 && rows.rays.sky_light == 0.f);
+  for (const int method : {page::GI_OFF, page::GI_GTVBGI, page::GI_RAYS, page::GI_PATHS, page::GI_UNIFIED}) {
+    page::ChooseGi(rows.bindings, method);
+    EXPECT((*row)->is_visible() == (method >= page::GI_RAYS) && (*row)->is_enabled());
+  }
+  renodx::utils::settings::settings = &rows.settings;
+  const auto press = [&](const char* label) {
+    rows.rays.sky_light = 1.f;
+    (*std::ranges::find_if(rows.settings, [label](const renodx::utils::settings::Setting* setting) {
+      return setting->value_type == renodx::utils::settings::SettingValueType::BUTTON && setting->label == label;
+    }))->on_change();
+    return rows.rays.sky_light;
+  };
+  const bool by_preset = press("RT/PT") == 0.f;
+  const bool by_reset = press("Reset") == 0.f;
+  renodx::utils::settings::settings = &Page().settings;
+  EXPECT(by_preset && by_reset);
+  return true;
+}
+#else
+static bool SkyLight(Scene* /*scene*/) { return true; }
+#endif
+
 static bool RangeRow(Scene* /*scene*/) {
   PageRows& rows = Page();
   const auto find = [&](const char* key) { return std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key); };
@@ -2872,7 +3034,7 @@ static bool MicromapBuilds(Scene* /*scene*/) {
   return true;
 }
 
-static constexpr std::array<Gate, 37> GATES = {{
+static constexpr std::array<Gate, 38> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -2910,6 +3072,7 @@ static constexpr std::array<Gate, 37> GATES = {{
     {"T29 their rows", ShineRows, ATTILA64},
     {"T31 who meets the smoke", SmokeMet},
     {"T32 ReSTIR PT's builds for micromaps", MicromapBuilds},
+    {"T30 the two forms of Sky Light", SkyLight, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {
@@ -2992,8 +3155,7 @@ int main(int count, char** /*arguments*/) {
                          .scale = (kind == 2) ? shared->rt_bounce_scale : 0u, .scene = shared->rt_scene_flags, .reflections = shared->rt_reflection_flags,
                          .sun_softness = shared->rt_sun_softness,
                          .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags, .cube = shared->rt_environment_size,
-                         .cube_count = shared->rt_environment_count,
-                         .range = shared->rt_bounce_range, .ambient_range = shared->rt_ambient_range, .strength = (kind == 2) ? shared->rt_bounce_strength : 0.f});
+                         .cube_count = (kind == 2 || kind == 3) ? shared->rt_environment_count : 0u, .range = shared->rt_bounce_range, .ambient_range = shared->rt_ambient_range, .strength = (kind == 2) ? shared->rt_bounce_strength : 0.f});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);

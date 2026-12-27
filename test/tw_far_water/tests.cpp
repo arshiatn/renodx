@@ -16,7 +16,8 @@
 // B16 the clouds' cover of the mirrored sky (rt_scene.hpp OnSkyDomeDraw, OnSkyCloudDraw), a cube drawn as the game draws it: the dome into each face, then
 //    as many clouds of alpha .5 as the face's number: the slices' alpha is .5 to that power, every texel, with every row off and `objects` empty while it is
 //    drawn. 0 for a cube nobody saw drawn and one with a face short; 1 where the fog reads the same cube; a dome on the screen changes nothing; the
-//    game's target and blend are back behind each cloud.
+//    game's target and blend are back behind each cloud. A cube is copied once a frame (the sun's draw), and once more at the reflection pass when the game
+//    drew it in between.
 // B14 the amount of reflection, through the add-on's own hooks of the reflection pass and of its half-size blur, rays of light 1: at a river's pixel
 //    ssr01's (o1.y) and reflections_blur_y_half's are the sum over the 25 slopes in double within .002, and on the mean within .01 of the sum over all
 //    slopes (121 x 121); where no river stands (the sky, a rectangle without the lobe) the bits they have without the lobe.
@@ -61,7 +62,8 @@
 // Planted faults, each must turn its bar red: P1 GGX's slopes in place of Beckmann's, P2 the root of 2 left out, P4 the normal map itself read as the moments
 // (B2) | P8 the clean dispatch left out, P13 it asks for the water's flag alone, P14 the hit distance by the waves' width (B8) | P9 Softer Water alone
 // asked (B9) | P15 the pass's cube not handed over (the add-on before), P16 one face in all six slices (B13) | P25 the clouds not drawn a second time, P26 the copy's
-// alpha always 1, P27 the first face's cover in all six (B16) | P17 the lobe not handed to the pass and
+// alpha always 1, P27 the first face's cover in all six, P38 the copy from before the
+// cube's drawing kept (B16) | P17 the lobe not handed to the pass and
 // its blur (the add-on before: the one wave's amount), P18 the pass's gloss as its roughness, P19 the blur's (B14) |
 // P20 the waves across the first axis left out of the likeness, P21 the lobe not handed to the blurs, P22 no blur on water (the add-on before), P23 the half-size
 // blur keeps all of the game's blur far away, P24 it lays the pass's occlusion on the rays' light too (the add-on before) (B15) |
@@ -2627,10 +2629,9 @@ void RequestTests() {
       }
       context->ClearState();
     };
-    // The six slices' alpha after a request with `cube`: texels that are not .5 to the power of `layers` of their face (none: 0).
-    const auto wrong_alpha = [&](const Drawn& cube, const std::array<std::optional<UINT>, 6>& layers) {
-      const Asked asked = ask_whole(true, cube.view.Get());
-      size_t wrong = asked.whole ? 0 : 1;
+    // The six slices' alpha: texels that are not .5 to the power of `layers` of their face (none: 0); `wrong_alpha`: after a request with `cube`.
+    const auto alpha_off = [&](const std::array<std::optional<UINT>, 6>& layers) {
+      size_t wrong = 0;
       for (UINT face = 0; face < 6; ++face) {
         const auto slice = Read<Half4>(bridge.rt_environment.uav.Get(), face);
         const float expected = layers[face] ? std::exp2(-static_cast<float>(*layers[face])) : 0.f;
@@ -2640,6 +2641,10 @@ void RequestTests() {
         }
       }
       return wrong;
+    };
+    const auto wrong_alpha = [&](const Drawn& cube, const std::array<std::optional<UINT>, 6>& layers) {
+      const Asked asked = ask_whole(true, cube.view.Get());
+      return alpha_off(layers) + (asked.whole ? 0 : 1);
     };
     constexpr std::array<std::optional<UINT>, 6> UNKNOWN = {};
     constexpr std::array<std::optional<UINT>, 6> BY_FACE = {0u, 1u, 2u, 3u, 4u, 5u};
@@ -2696,6 +2701,26 @@ void RequestTests() {
     draw_sky(once, 6, false);
     const size_t without_clouds = wrong_alpha(once, BY_FACE);
     Bar(without_clouds != 0, std::format("B16 planted fault P25 the clouds not drawn a second time, must be red: {} texels off", without_clouds));
+    // Drawn between the sun's draw, where the frame's copy is made, and the reflection pass. `kept`: as if the drawing said nothing.
+    const auto drawn_between = [&](bool kept) {
+      const Drawn late = drawn_cube();
+      NextFrame();
+      runtime.frame = frame.number;
+      const uint32_t before = runtime.environment_count;
+      const auto copy = [&] { return rt::internal::CopySkyCube(context.Get(), late.view.Get()) == SIDE; };
+      bool taken = copy() && copy();
+      const uint32_t at_sun = runtime.environment_count - before;
+      draw_sky(late, 6, true);
+      if (kept) {
+        bridge.rt_environment.frame = runtime.frame;
+      }
+      taken = copy() && taken;
+      return std::tuple{taken && at_sun == 1 && runtime.environment_count - before == 2, alpha_off(BY_FACE)};
+    };
+    const auto [copied_again, again_off] = drawn_between(false);
+    Bar(copied_again && again_off == 0, std::format("B16 drawn between the sun's draw and the reflection pass: {}, {} texels off", copied_again ? "one copy more" : "not one copy more", again_off));
+    const auto [kept_again, kept_off] = drawn_between(true);
+    Bar(!kept_again && kept_off != 0, std::format("B16 planted fault P38 the copy from before the cube's drawing kept, must be red: {} texels off", kept_off));
   }
   rt::internal::host.environment_copy = __rt_environment_copy;
   AmountTests(sky.Get());

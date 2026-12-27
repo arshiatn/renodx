@@ -1599,8 +1599,10 @@ float3 OpenSky(float3 normal) {
 
 // The game's ambient on a surface facing `normal`, in its place where Path-Traced Ambient took it away: OpenSky, of no view, as
 // KeptShade, which stands in without the game's cube [NV: RTXGI-DDGI ProbeTraceRGS.hlsl:199, the indirect light at a ray's hit
-// by the hit's own normal].
+// by the hit's own normal]. With NVIDIA's Sky Light that map's own light there (EnvPlane): one sky for the rays and for the places
+// that send none.
 float3 AmbientAt(float3 normal) {
+  if (env_fit[0].form == ENV_FORM_NVIDIA) return max(EnvPlane(normal), 0.f);
   return (sun[uint2(3, 0)].w != 0.f) ? OpenSky(normal) : KeptShade();
 }
 
@@ -2119,7 +2121,14 @@ bool EscapedSky(float3 throughput, uint vertex, float3 origin, float3 direction,
   const float mip = 0.f;
 #else
   // Every surface the path left sent it on diffusely but a reflection's first [NV: RTXPT PathTracer.hlsli:276-277].
-  const float mip = EnvMip(vertex + (((path_flags & PATH_REFLECTIONS) != 0u) ? 0u : 1u));
+  float mip = EnvMip(vertex + (((path_flags & PATH_REFLECTIONS) != 0u) ? 0u : 1u));
+#if defined(PATH_ROULETTE) && !defined(GI_RTXDI)
+  // The Rays step's one ray, and the one from its hit: RTXPT's own MIP for them [NV: RTXPT IntroSample\RTGI.hlsl:76, :149, :156,
+  // SampleUI.h:368].
+  if ((lights_in_bounce & LIGHTS_ONE_RAY) != 0u && env_fit[0].form == ENV_FORM_NVIDIA) {
+    mip = 5.f;
+  }
+#endif
 #endif
   if (vertex > 0u) {
     sky = throughput * SkyLight(direction, shade, mip) * SkyCalibration(leaving_normal);
@@ -4756,8 +4765,8 @@ float LobeMeanWeight(float n_dot_v, float alpha) {
 // view's part, her missed ray has none, dxvk-remix resolve.slangh:300-305 dims it; the game's screen does both;
 // fog_raymarch.comp.hlsl:165-171, a miss is marched to the far plane]. The game's cube is sky x (1 - cover) + cloud already, its a the
 // 1 - cover, fog_sky the bare sky: so only what the fog changes on the bare sky is added.
-// a 0 (rt_environment_copy.cs_5_0.hlsl: the cover is not known; the campaign map, whose cube is a photograph) and no fog: the cube, bit
-// for bit. Warhammer III's form: the cube too. Never on the matte sky light, the game's own ambient.
+// a 0 (rt_environment_copy.cs_5_0.hlsl: the cover is not known; the campaign map, whose cube is a picture) and no fog: the cube, bit
+// for bit. Warhammer III's form: the cube too. Never on the matte sky light: the game's own ambient, or NVIDIA's map of the cube without it.
 static const float SKY_FOG_DISTANCE = 13000.f;  // metres: the battles' far plane, where the game's fog draw finds the sky
 float3 SkyThroughFog(float3 start, float3 direction, bool seen) {
   const float3 upward = float3(direction.x, max(direction.y, 0.f), direction.z);
