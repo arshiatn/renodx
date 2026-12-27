@@ -1,7 +1,8 @@
 // A new scene's first pictures with rays (twattila/rt_core.hpp: PrepareClusterSet, Capture, Trace, ForgetScene; R-3130), on the graphics
 // card: the real InstallScene, Update, Capture and Trace, and a stand-in helper that takes every request, keeps the cluster sets' bytes and
-// answers with compact draws from its first scene on (rt_compact_ok). Every bar was written before its first run. m to o, r and v run with
-// SET_MAIN_MS, the limit by time; the others without it: a slow PC would change their counts of pictures.
+// answers with compact draws from its first scene on (rt_compact_ok). Every bar was written before its first run but k's limit: it said 4
+// requests, and that run showed 69 MB of sets, which do not fit into 4 of 16 MB. m to o, r and v run with SET_MAIN_MS, the limit by time; the
+// others without it: a slow PC would change their counts of pictures.
 // a. 600 new meshes in one picture (300 soldiers, 300 kinds of placed grass, 1 M triangles): every soldier in its small form in at most 6
 //    pictures. b. The grass's sets made in at most 8. (With 16 sets a picture, as before 12-25: 38 and more.)
 // c. 600 soldiers past a full share, never in: their sets made in at most 6 pictures.
@@ -15,7 +16,7 @@
 // u. A battle whose first two pictures have no soldier yet: the first that counts has them all, none loose.
 // j. The upscaler's history starts again once, with the first picture that counts.
 // k. 1,100 meshes, 20,000 clusters and more, 40 MB of set data and more, the first request with sets refused by the helper: every set
-//    arrives, whole, with at most 4 requests that were taken.
+//    arrives, whole, with no more taken requests than their bytes fill (RT_CLUSTER_DATA_BYTES each).
 // l. An index buffer written between the copy and its reading: the set of the new indices.
 // m. The game's thread's time for the new sets, 600 soldiers, 1 M triangles, three scenes: no mesh begun, read or taken once 20 ms of a
 //    picture are spent [NV: Donut TextureCache.cpp:688-705]; the worst picture's time is told. m, o and r only stand where every set was made
@@ -23,7 +24,7 @@
 // n. The same in a picture without a new mesh: at most .1 ms, and more with one new mesh (the clock runs).
 // o. Memory over what the process had before that scene, the most at any moment: at most 160 MB of private memory, at most 160 MB more of
 //    the card's shared system memory, and more than 0 and 16 MB (else the read-backs were not seen: nothing measured); r. of the latter at
-//    most 16 MB left once the sets are made (the read-backs given back).
+//    most 16 MB left once the sets are made and the driver has given back what nobody holds (the read-backs released).
 // p. One line in the log a scene, with the number of traced pictures. q. A picture that doesn't count says so to a host that asks
 //    (MasksOnTheirWay), one that counts does not.
 // v. 21 ms of a picture spent before its first draw: none of 20 new meshes begun in it; 10 ms: some; none spent: all.
@@ -202,6 +203,9 @@ class Game {
     const D3D11_TEXTURE2D_DESC depth_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_D32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0, 0};
     ComPtr<ID3D11Texture2D> depth;
     REQUIRE(SUCCEEDED(device_->CreateTexture2D(&depth_desc, nullptr, &depth)) && SUCCEEDED(device_->CreateDepthStencilView(depth.Get(), nullptr, &depth_)));
+    const D3D11_TEXTURE2D_DESC colour_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+    ComPtr<ID3D11Texture2D> colour;
+    REQUIRE(SUCCEEDED(device_->CreateTexture2D(&colour_desc, nullptr, &colour)) && SUCCEEDED(device_->CreateRenderTargetView(colour.Get(), nullptr, &colour_)));
     const std::vector<uint32_t> white(size_t{64} * 64, UINT32_MAX);
     const D3D11_TEXTURE2D_DESC mask_desc = {64, 64, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
     const D3D11_SUBRESOURCE_DATA mask_data = {.pSysMem = white.data(), .SysMemPitch = 64 * 4};
@@ -420,6 +424,13 @@ class Game {
     return info.CurrentUsage;
   }
 
+  // The driver keeps a released buffer's memory for the next one, through any number of flushes and hundreds of presents, until this.
+  void Trim() const {
+    ComPtr<IDXGIDevice3> dxgi_device;
+    REQUIRE(SUCCEEDED(device_.As(&dxgi_device)));
+    dxgi_device->Trim();
+  }
+
   // A scene until its first picture that counts, at most `limit` pictures: how many it took (0: none counted), that picture's loose
   // soldiers, the worst picture's time on the game's thread, and what the host and the upscaler were told meanwhile.
   struct Start {
@@ -477,6 +488,9 @@ class Game {
   void Draw(Shader shader, const Mesh& mesh) {
     constexpr UINT NO_OFFSET = 0;
     constexpr std::array<UINT, SHADERS> STRIDES = {16, GRASS_STRIDE};
+    if (shader == GRASS) {  // the G-buffer's draw: Capture leaves out placed grass without a colour target, the game's depth pre-pass
+      context_->OMSetRenderTargets(1, colour_.GetAddressOf(), depth_.Get());
+    }
     context_->IASetInputLayout(layouts_[shader].Get());
     context_->IASetVertexBuffers(0, 1, (shader == GRASS ? grass_buffer_ : vertices_).GetAddressOf(), &STRIDES[shader], &NO_OFFSET);
     context_->IASetIndexBuffer(mesh.buffer.Get(), DXGI_FORMAT_R32_UINT, 0);
@@ -522,6 +536,7 @@ class Game {
   std::array<ComPtr<ID3D11VertexShader>, SHADERS> vertex_shaders_;
   std::array<ComPtr<ID3D11InputLayout>, SHADERS> layouts_;
   ComPtr<ID3D11DepthStencilView> depth_;
+  ComPtr<ID3D11RenderTargetView> colour_;
   ComPtr<ID3D11ShaderResourceView> mask_;
   ComPtr<ID3D11Query> idle_;
   std::thread helper_;
@@ -578,8 +593,8 @@ int main(int argc, char** argv) {
         const auto over_before = [](uint64_t now, uint64_t before) { return (static_cast<double>(now) - static_cast<double>(before)) / MEGABYTE; };
         const double private_mb = over_before(private_most, private_before);
         const double shared_mb = over_before(shared_most, shared_before);
-        // D3D11 gives a released buffer back some presents later.
         for (int picture = 0; picture < 12; ++picture) game->Play(soldiers);
+        game->Trim();
         const double left_mb = over_before(game->SharedMemory(), shared_before);
         Row('o', whole && private_mb > 0. && private_mb <= 160. && shared_mb > 16. && shared_mb <= 160.,
             std::format("memory, 600 new meshes of 1 M triangles: at most {:.1f} MB more private memory, {:.1f} MB more of the card's in the system's", private_mb, shared_mb));
@@ -749,10 +764,12 @@ int main(int argc, char** argv) {
     const bool refused = !helper_state.refuse_first.exchange(false);
     const size_t right = game->Right(soldiers, meant, true);
     const uint32_t requests = helper_state.set_requests.load();
+    const size_t fewest = (bytes + bridge_api::RT_CLUSTER_DATA_BYTES - 1) / bridge_api::RT_CLUSTER_DATA_BYTES;
     Row('s', start.pictures > 1 && start.loose == 0,
         std::format("1,100 soldiers: picture {} is the first that counts, {} loose in it, {:.2f} ms on the game's thread in the worst", start.pictures, start.loose, start.worst_ms));
-    Row('k', refused && right == soldiers.size() && requests <= 4,
-        std::format("1,100 meshes, {} clusters, {:.1f} MB, one request refused: {} sets arrived whole, with {} requests", clusters, static_cast<double>(bytes) / MEGABYTE, right, requests));
+    Row('k', refused && right == soldiers.size() && requests <= fewest,
+        std::format("1,100 meshes, {} clusters, {:.1f} MB, one request refused: {} sets arrived whole, with {} requests ({} hold them)", clusters,
+                    static_cast<double>(bytes) / MEGABYTE, right, requests, fewest));
   }
 
   if (Asked("l")) {
