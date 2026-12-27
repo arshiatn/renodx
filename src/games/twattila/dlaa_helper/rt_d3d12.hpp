@@ -21636,7 +21636,7 @@ class RtScene12 {
         // Its clusters where it is cut into them (below): swaying grass, smoke and still meshes have none.
         const NeedSum need = {.draws = (triangles != 0) ? 1u : 0u, .triangles = triangles, .corners = uint64_t{triangles} * 3};
         need_.asked[need_kind(capture.flags)] += need;
-        if (triangles == 0 || capture.first_vertex + capture.vertex_count > TRANSFER_VERTICES) {
+        if (triangles == 0 || uint64_t{capture.first_vertex} + capture.vertex_count > TRANSFER_VERTICES) {
           need_missing(capture.flags, NEED_VERTICES, need);
           if (triangles != 0 && !dynamic) {
             RefuseStill(capture, frame);
