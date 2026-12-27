@@ -37,3 +37,13 @@ Checks:
 - The helper's end, from the watcher's thread (counted apart from the other lines): one line with the exit code and its meaning (`dlaa_bridge.h` `HelperExitMeaning`) for a helper that stopped at start, ended in Prepare, exited after its answer (its own code) or was ended by the watcher (its code, "ended by the watcher"); in the silent case the bridge's exit-code reads are faked: a helper still there 5 s after the watcher ended it is said as not ended, and the rescue's unread exit code as unread, not as the add-on's end. Answer's line tells a timeout ("did not answer ... in 200 ms") from a low answer ("answered a steady request with 3, wanted 4").
 
 Limits: the fake suite runs the fake helper, not the real one (its rescue mode in `dlaa_helper/main.cpp` is mirrored, only `SignalAbandoned` is shared code); no ReShade, so the add-on reference counting that the design avoids is not exercised. A helper ended with a set's fence open leaves that fence at all ones on the software adapter, so in the two cases that end a live helper the current set is freed by that, not by the recovery; the older set and the three exit cases are freed by the recovery's signals.
+
+## The whole set (`whole_set.ps1`)
+
+```powershell
+./test/tw_helper_lifetime/whole_set.ps1 -RealHelper <folder> -OutDir <folder> [-Sources <checkout>]
+```
+
+The real helper at 4K on D3D12's debug layer with every option of `PrepareOptions` on and each kind of request (`RequestKind`), in three rows with a helper of their own: FSR with DLSS Frame Generation, Ray Reconstruction with FSR's, XeSS with XeSS's. `test/tw_bridge_textures` opens the shared textures; the helper's own views on them are made here alone. The options are read out of the add-on (`tw_bridge_textures/everything.hpp`): a new switch is on by itself, a new kind of request stops the build until it is asked for. Red: any message of the layer outside the list `KNOWN` (each with its reason), more handles than `Bridge::published_handles` has room for, a texture missing in the whole set, a kind never answered, a pass that never ran, a refusal in the helper's log. Ray tracing's device writes the layer's messages into the helper's log; the other devices tell the debugger's output alone, which the test hears itself (nothing else may listen to it, such as DebugView, and Windows' optional feature Graphics Tools must be there). Everything runs on a desktop of its own. The rows measure the helper's memory, and one that takes more than the ticket asks for is red. The planted fault is one texture in another format than the helper's view of it.
+
+The folder holds what `-RealHelper` above needs and the DLLs of Streamline, FSR and XeSS; `whole_set.ps1` names what is missing before it waits for the card.
