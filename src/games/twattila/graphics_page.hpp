@@ -1193,7 +1193,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .tooltip = "For Smooth Battle Behind HUD: how see-through a panel counts.\n"
                      "NVIDIA: the game's own value, as NVIDIA's Unreal plugin does. In HDR, dark panels without text get worse.\n"
-                     "HDR-Matched: worked out for the HDR picture. Cleaner; plain strong blue or red panels can get a little worse in slow scenes.",
+                     "HDR-Matched: worked out for the HDR picture. Cleaner; plain strong blue or red panels can get a little worse in some scenes.",
           .labels = {"NVIDIA", "HDR-Matched"},
           .is_enabled = [b] { return b.aa->hud_recomposition != 0.f && b.aa->hud_layer != 0.f; },
           .is_visible = more(&more_aa, dlss_generation),

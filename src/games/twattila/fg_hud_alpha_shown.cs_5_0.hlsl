@@ -13,7 +13,7 @@
 // [OURS OP-581: the second pair is worked out from the game's own blend. Two real ones, the paper's other way, would be the last two
 // frames: worse with colours, and no answer where the HUD changed or the scene stands still.]
 // One number for three channels: behind strong blue or red panels without text the generated frames can be a little further off than with
-// the row off while the scene moves slowly (measured, 60 %: .4 and 1.3 of 1023 steps).
+// the row off in some scenes (measured over two moving walls, 60 %: up to 1.3 of 1023 steps, better in most cells).
 #include "./shared.h"
 
 #undef TW_SDR_LINEAR_OUTPUT  // frame generation gets the SDR signal on an scRGB chain too (fg_sdr.ps_5_0.hlsl)
