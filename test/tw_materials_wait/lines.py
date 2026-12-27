@@ -42,7 +42,8 @@ FIRST_ASK = "if (LacksFirstMaterials(std::min(FreeVideoRoom().bytes, video_room_
 LANDS = " || MaterialsGrow(grows, AskLastSceneBack(frame))) && MakeMaterialRoom("
 GROWS = "if (asks && !MaterialsGrow(grows) && !MaterialsGrow(grows, AskLastSceneBack(frame))) {"
 FRAME_ROOM = "const uint64_t frame_bytes = (wanted ? FrameBytesToCome(shared, version) : 0u);"
-FIRST_BOUNCE = "\n               && (frame_bytes == 0 || pt_unasked_ == 0)"
+SHOWN = "\n               && shown\n"
+PICTURE = "const bool shown = (paths_frame_ == last_scene_user_frame_ || di_frame_ == last_scene_user_frame_) && last_scene_user_frame_ + 1 == frame;"
 TO_COME = "const uint64_t to_come = frame_bytes + (materials_wait_.Waits() ? FirstMaterialBytes() : 0u);"
 COMES_BACK = "+ (to_come != 0 ? to_come + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {"
 BEGINS = "} else if (wanted && !asked_back && room.card && "
@@ -114,7 +115,11 @@ CHECKS = (
      (TO_COME, "const uint64_t to_come = frame_bytes;")),
     ("ReSTIR PT's room is left free by it with Hit Materials off too", SCENE, lambda text: FRAME_ROOM in body(text, "  [[nodiscard]] bool DecideLastScene("),
      (FRAME_ROOM, "const uint64_t frame_bytes = paths_room_;")),
-    ("it does not begin before the battle's first Light Bounce", SCENE, lambda text: FIRST_BOUNCE in body(text, "  [[nodiscard]] bool DecideLastScene("), (FIRST_BOUNCE, "")),
+    ("it does not begin before a battle's first picture", SCENE, lambda text: SHOWN in body(text, "  [[nodiscard]] bool DecideLastScene("), (SHOWN, "\n")),
+    ("that is a picture with a request behind its trace, whoever makes the Light Bounce", SCENE, lambda text: PICTURE in body(text, "  [[nodiscard]] bool DecideLastScene("),
+     (PICTURE, PICTURE.replace("(paths_frame_ == last_scene_user_frame_ || di_frame_ == last_scene_user_frame_)", "(frame_bytes == 0 || pt_unasked_ == 0)"))),
+    ("and the last trace's, not the last battle's", SCENE, lambda text: PICTURE in body(text, "  [[nodiscard]] bool DecideLastScene("),
+     (PICTURE, PICTURE.replace(" && last_scene_user_frame_ + 1 == frame", ""))),
     ("it does not wait with them", SCENE, lambda text: BEGINS in body(text, "  [[nodiscard]] bool DecideLastScene("),
      (BEGINS, BEGINS.replace("room.card", "!materials_wait_.Waits() && room.card"))),
     ("the first ones are asked for with the ground's levels", SCENE,

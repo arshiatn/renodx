@@ -16153,10 +16153,17 @@ class RtScene12 {
     // What comes before it and is still to come: the frame's own room, with Hit Materials off too, and, while they wait for that, the hits' first
     // materials. What they grow by asks for that room and 896 MB (MaterialsGrow): this begins with 384 MB more, OP-276's two limits, or it comes
     // and goes with each of their heaps. It does not wait with them (R-2987): where there is room for all of it, it is asked for in the
-    // trace behind the first Light Bounce (in the second trace where no ReSTIR PT is to come), and the temporal pass has it two traces later at
-    // the earliest [NV: RTXDI FullSample SampleScene.cpp:185-200, RTX Remix a437ee8 rtx_accel_manager.cpp:2551-2565].
+    // trace behind the first picture that is shown, and the temporal pass has it two traces later at the earliest [NV: RTXDI FullSample
+    // SampleScene.cpp:185-200, RTX Remix a437ee8 rtx_accel_manager.cpp:2551-2565: from the second picture on].
     const uint64_t frame_bytes = (wanted ? FrameBytesToCome(shared, version) : 0u);
     const uint64_t to_come = frame_bytes + (materials_wait_.Waits() ? FirstMaterialBytes() : 0u);
+    // The add-on showed the last trace's picture: more than its trace came (rt_core.hpp Trace `counts`), and with it the frame made its own
+    // buffers, 1.4 to 3.3 GB unasked, whoever makes the Light Bounce. Not the last battle's picture.
+#if defined(RENODX_RTXDI_DI)
+    const bool shown = (paths_frame_ == last_scene_user_frame_ || di_frame_ == last_scene_user_frame_) && last_scene_user_frame_ + 1 == frame;
+#else
+    constexpr bool shown = false;  // nobody reads that scene
+#endif
     bool goes = false;
     if (second.tlas) {
       const bool used = last_scene_user_frame_ != UINT32_MAX && last_scene_user_frame_ + HISTORY_FRAMES >= frame;
@@ -16189,10 +16196,9 @@ class RtScene12 {
       }
     } else if (wanted && !asked_back && room.card && !placed_growing_.valid() && !LastSceneLeaving()
                && (last_scene_failures_ == 0 || static_cast<int32_t>(last_scene_again_frame_ - frame) <= 0)
-               && (frame_bytes == 0 || pt_unasked_ == 0)
+               && shown
                && room.bytes >= LastSceneBytes() + VIDEO_ROOM_KEPT + (to_come != 0 ? to_come + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {
-      // Not while a placed room is on its way: begun with one top level it would land beside two. Nor before a battle's first Light Bounce, at
-      // most MaterialsWait::PT_AWAY traces: up to there the frame makes 1.4 to 3.3 GB unasked, in traces that the add-on does not show yet.
+      // Not while a placed room is on its way: begun with one top level it would land beside two.
       last_scene_unwanted_ = false;
       last_scene_making_ = std::async(std::launch::async, [this, capacity = placed_capacity_, bytes = scene_sets_[scene_turn_].tlas->GetDesc().Width]() -> std::unique_ptr<SceneSet> {
         auto made = std::make_unique<SceneSet>();
