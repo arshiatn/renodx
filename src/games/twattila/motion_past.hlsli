@@ -37,6 +37,10 @@ static const uint MOTION_GUESSES = 4u;
 // (tw_motion_rigid)]. A walk cut short is counted (motion_past.cs COUNT_CUT).
 static const uint MOTION_LIST_STEPS = 1024u;
 static bool motion_walk_cut = false;
+// How long the axes of the campaign map's sky are (the engine's own size of it), and how far their square may be off, 0.01 units of
+// the length (MotionPastRigidPlacement).
+static const float MOTION_SKY_AXIS = 37.5f;
+static const float MOTION_SKY_AXIS_REACH = 0.75f;
 
 // A record: rows 0-2, (mesh key, MOTION_TRUSTED, its draw's slot, guesses), (velocity per second, 0), and its guesses' velocities.
 static const uint MOTION_RECORD_TEXELS = 9u;
@@ -378,6 +382,24 @@ bool MotionPastDeformed(uint vertex, out float4 previous_world)
 bool MotionPastRigidPlacement(float4 rows[3], out float4 previous[3])
 {
   previous = rows;
+  // The campaign map's sky: a rigid mesh that hangs at a fixed step from the eye, so that only a turn of the camera moves it: its place
+  // last frame is as far from last frame's eye [NV: RTX Remix a437ee8 geometry_resolver.slangh:161 calcMotionVectorForRayMiss, a
+  // direction's motion; RtxOptions.md rtx.skyBoxGeometries, a sky's meshes named by a mark, "no parallax"]. [OURS OP-577: the mark is the
+  // length of all three axes, on the campaign map only (motion_unit.z): the D3D11 stream names no sky, NVIDIA's list of meshes would be
+  // filled by hand for each map, and its automatic signs are off by default because they take things of the world for a sky; no other
+  // of the 915,158 rigid rows of 27 recorded frames, 2 of them the campaign's, has it (tw_motion_rigid T-SKY)]. By its place it was
+  // lost where the camera travels more than MOTION_WIDE a frame or changes its speed by more than MOTION_OWN, and had the motion of a
+  // dome that stands in the world.
+  const float3 lengths = rows[0].xyz * rows[0].xyz + rows[1].xyz * rows[1].xyz + rows[2].xyz * rows[2].xyz;  // each axis' length, squared
+  [branch] if (motion_unit.y != 0u && motion_unit.z != 0u && all(abs(lengths - MOTION_SKY_AXIS * MOTION_SKY_AXIS) < MOTION_SKY_AXIS_REACH)) {
+    const float3 carried = motion_previous_eye.xyz - motion_eye.xyz;
+    previous[0].w += carried.x;
+    previous[1].w += carried.y;
+    previous[2].w += carried.z;
+    MotionSetKnown(true);
+    motion_stands = all(carried == 0.f);
+    return true;
+  }
   if (motion_unit.y != 0u) {
     // A time that stands or steps back: the places compared as they are (object_motion.hpp's time_step).
     const MotionPast past = MotionOwnPast(rows, motion_unit.x, motion_draw.x, max(motion_times.y - motion_times.x, 0.f), PlacementScale(motion_unit.z));
