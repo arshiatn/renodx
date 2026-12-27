@@ -3,7 +3,8 @@
 // (or of none) is cleared once from all three presets, so it is on; an Off chosen after that stays; Reset and both preset buttons turn it on. 32-bit: off,
 // a saved value stays, no revision is written, the buttons turn it off as before. run.ps1's controls, must fail: FAULT_NO_CLEAR (the clear left out),
 // FAULT_LATE_DEFAULT (the row's default raised after the page took its defaults, as Troy, Pharaoh and Warhammer did: the buttons write 0).
-// Smooth Battle Behind HUD (64-bit, R-2402): off for a new player, a saved On is kept, Reset turns it off, HUD Recomposition off takes it along.
+// Smooth Battle Behind HUD (64-bit, R-2402): off for a new player, a saved On is kept, HUD Recomposition off takes it along; the page's Reset leaves it as
+// the player set it, as every row of Anti-Aliasing and Upscaling (graphics_page.hpp ATTILA_TEXTS reset_tooltip, page_defaults).
 // The exit code is the failures' count.
 #define ImTextureID ImU64
 
@@ -182,7 +183,8 @@ int main() {
   settings::UpdateSetting("FrameGenerationHudRecomposition", 0.f);
   check(!feature::AaSettings(*anti_aliasing).hud_layer, "64-bit, Smooth Battle Behind HUD: not without HUD Recomposition");
   press("Reset");
-  check(anti_aliasing->hud_layer == 0.f, "64-bit, Smooth Battle Behind HUD: Reset turns it off");
+  check(anti_aliasing->hud_layer == 1.f && anti_aliasing->hud_recomposition == 0.f,
+        "64-bit, Smooth Battle Behind HUD: Reset leaves it and HUD Recomposition as the player set them");
 
   write_ini(nullptr, nullptr);
   Start(false);

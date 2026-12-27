@@ -8,7 +8,7 @@ cbuffer panel : register(b1) {
   float2 bottom_right;
   float level;      // the scene's middle, a share of the PQ signal
   uint as_game;     // blended as the game does, in the frame's gamma 2.2; 0: in the signal
-  uint planted;     // the opacity handed over: 1 turned round, 2 none
+  uint planted;     // the opacity handed over: 1 turned round, 2 none, 3 the one that holds in the signal (OpacityInSignal)
 }
 
 RWTexture2D<unorm float4> hudless : register(u4);
@@ -25,6 +25,19 @@ float3 SignalOfLight(float3 light) {
   return pow((0.8359375f + 18.8515625f * root) / (1.f + 18.6875f * root), 78.84375f);
 }
 
+// The opacity a with which NVIDIA's formula [ProgrammingGuideDLSS_G.md :269: Final = UI + (1 - alpha) x HUD-less] holds for a small
+// step of the scene when the panel was blended in gamma 2.2 and the pictures hold PQ: 1 - d(frame) / d(HUD-less), the channels' mean.
+float OpacityInSignal(float3 scene_signal, float alpha) {
+  const float3 scene_light = LightOfSignal(scene_signal);
+  const float3 scene_gamma = pow(scene_light, 1.f / 2.2f);
+  const float3 blended = lerp(scene_gamma, colour.rgb, alpha);
+  const float3 light = pow(blended, 2.2f);
+  const float3 slope = (SignalOfLight(light * 1.001f) - SignalOfLight(light * 0.999f)) / light;
+  const float3 scene_slope = (SignalOfLight(scene_light * 1.001f) - SignalOfLight(scene_light * 0.999f)) / scene_light;
+  const float3 kept = (1.f - alpha) * slope * pow(blended, 1.2f) / (scene_slope * pow(scene_gamma, 1.2f));
+  return clamp(1.f - dot(kept, 1.f / 3.f), 1.f / 255.f, 1.f);
+}
+
 [numthreads(8, 8, 1)]
 void Hud(uint3 id : SV_DispatchThreadID) {
   const float2 at = id.xy + 0.5f;
@@ -38,4 +51,5 @@ void Hud(uint3 id : SV_DispatchThreadID) {
   picture[id.xy] = float4(shown, 1.f);
   hudless[id.xy] = float4(scene_signal, 1.f);
   opacity[id.xy] = (planted == 1u ? 1.f - alpha : (planted == 2u ? 0.f : alpha));
+  if (planted == 3u && alpha != 0.f) opacity[id.xy] = OpacityInSignal(scene_signal, alpha);
 }

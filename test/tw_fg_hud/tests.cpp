@@ -13,7 +13,8 @@
 // Every frame a bar judges must be a generated one: where DLSS-G does not interpolate it copies the frame it got, which T3f could not tell
 // [NV: the same guide, NVSDK_NGX_DLSSG_Parameter_OutputDisableInterpolation: the first byte is 0]. The byte is set to 255 before each frame.
 // S1 the test's own wiring: the motion turned round gives at least 3 x E0.
-// Reported: black 80 % as the game, white 10 %, every arm once more (the answers are not the same bits twice).
+// Reported: black 80 % as the game, white 10 %, every arm once more (the answers are not the same bits twice); as the game, the opacity that
+// holds in the PQ signal (hud.hlsl OpacityInSignal; no add-on code makes it); T3f's scenes with no panel at all, DLSS-G's own steps.
 // T3a, T3b or T3f missed: no tuning; colour + alpha (NVIDIA's pUI) is then an open question again.
 // fg_hud.exe <repository> <folder of nvngx_dlssg.dll>: exit 0 PASS, 1 FAIL, 16 NGX did not make the feature (its code is said).
 #include <windows.h>
@@ -101,7 +102,7 @@ struct MaskConstants {
   uint32_t fill[2] = {};
 };
 
-enum class Arm : uint32_t { MASK, LAYER, TURNED, NONE };
+enum class Arm : uint32_t { MASK, LAYER, TURNED, NONE, SIGNAL };
 
 struct Cell {
   std::array<float, 4> colour = {};
@@ -117,6 +118,7 @@ using Picture = std::vector<uint32_t>;  // R10G10B10A2
 struct Answer {
   double middle = 0.;    // the mean difference to the exact middle picture inside the panel, parts of the signal
   uint32_t largest = 0;  // the largest to the frame itself, ten-bit steps
+  size_t over_two = 0;   // channels of the panel more than two steps from it
   bool generated = false;  // DLSS-G says so
 };
 
@@ -352,7 +354,7 @@ int main(int argc, char** argv) {
     SceneConstants scene = {.motion_scale = (cell.still ? 0.f : cell.motion_scale)};
     if (cell.still) scene.wall_step[0] = 0.f;
     const PanelConstants panel = {.colour = cell.colour, .level = cell.level, .as_game = (cell.as_game ? 1u : 0u),
-                                  .planted = (cell.arm == Arm::TURNED ? 1u : (cell.arm == Arm::NONE ? 2u : 0u))};
+                                  .planted = (cell.arm == Arm::TURNED ? 1u : (cell.arm == Arm::NONE ? 2u : (cell.arm == Arm::SIGNAL ? 3u : 0u)))};
     // The frame and what goes with it at `time`; its picture is left in UNORDERED_ACCESS.
     const auto draw = [&](float time) {
       scene.time = time;
@@ -411,7 +413,9 @@ int main(int argc, char** argv) {
         for (int shift = 0; shift < 30; shift += 10) {
           const auto channel = [&](const Picture& picture) { return static_cast<int>((picture[pixel] >> shift) & 1023u); };
           answer.middle += std::abs(channel(generated) - channel(middle));
-          answer.largest = std::max(answer.largest, static_cast<uint32_t>(std::abs(channel(generated) - channel(shown))));
+          const auto steps = static_cast<uint32_t>(std::abs(channel(generated) - channel(shown)));
+          answer.largest = std::max(answer.largest, steps);
+          answer.over_two += (steps > 2u ? 1u : 0u);
         }
       }
     }
@@ -454,6 +458,11 @@ int main(int argc, char** argv) {
       } else {
         std::printf("     %s%s\n", numbers.c_str(), (time == 0 ? "" : ", once more"));
       }
+      if (as_game && time == 0) {
+        const Answer signal = run({.colour = colour, .as_game = true, .arm = Arm::SIGNAL});
+        std::printf("     %s, the opacity that holds in the signal: %.6f, its part over E0 %.6f%s\n", text.c_str(), signal.middle, (signal.middle - bare) / (mask - bare),
+                    (signal.generated ? "" : " (not generated)"));
+      }
     }
   };
   compare("T3a brown 30 %", BROWN, false, 0.5);
@@ -477,12 +486,16 @@ int main(int argc, char** argv) {
   }
   // PQ of .05 and 1 nit.
   for (const auto& [level, nits] : {std::pair{0.0461f, ".05 nit"}, std::pair{0.1499f, "1 nit"}}) {
+    const Answer bare_still = run({.level = level, .still = true});
+    std::printf("     nothing moves, no panel, over %s: at most %u steps from the frame, %zu channels more than 2%s\n", nits, bare_still.largest, bare_still.over_two,
+                (bare_still.generated ? "" : " (not generated)"));
     for (const auto& [name, colour] : {std::pair{"brown 30 %", BROWN}, std::pair{"black 50 %", BLACK_HALF}, std::pair{"black 80 %", BLACK_DEEP}, std::pair{"solid", SOLID}, std::pair{"white 10 %", WHITE_THIN}}) {
       for (const bool as_game : {false, true}) {
         const Answer layer = run({.colour = colour, .as_game = as_game, .arm = Arm::LAYER, .level = level, .still = true});
-        const uint32_t masked = run({.colour = colour, .as_game = as_game, .level = level, .still = true}).largest;
+        const Answer masked = run({.colour = colour, .as_game = as_game, .level = level, .still = true});
         say(std::string("T3f nothing moves, ") + name + (as_game ? ", as the game" : ", in the signal") + ", over " + nits + ": at most " + std::to_string(layer.largest)
-                + " steps from the frame (2); the mask's " + std::to_string(masked),
+                + " steps from the frame (2); the mask's " + std::to_string(masked.largest) + "; channels more than 2: " + std::to_string(layer.over_two) + ", the mask's "
+                + std::to_string(masked.over_two),
             layer.generated && layer.largest <= 2);
       }
     }
