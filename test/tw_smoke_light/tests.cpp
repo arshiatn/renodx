@@ -2343,13 +2343,29 @@ int main(int argc, char** argv) {
   Report(from_world.wrong > STANDING, "fault, the torches' places taken from the world's middle: " + from_world.Words());
   {
     const Camera camera = town.CameraAt(0.);
+    constexpr std::array<std::array<double, 4>, 4> SIDES = {{{-0.3, 0.4, 0., 0.4}, {1.2, 0.6, 1., 0.6}, {0.45, -0.2, 0.45, 0.}, {0.3, 1.4, 0.3, 1.}}};
     std::vector<Vector> places;  // each side at four depths: past it, then on it
     for (const double depth : {30., 60., 120., 240.}) {
-      const std::array<std::array<double, 4>, 4> sides = {{{-0.3, 0.4, 0., 0.4}, {1.2, 0.6, 1., 0.6}, {0.45, -0.2, 0.45, 0.}, {0.3, 1.4, 0.3, 1.}}};
-      for (const auto& side : sides) {
+      for (const auto& side : SIDES) {
         places.push_back(camera.Place(side[0], side[1], depth));
         places.push_back(camera.Place(side[2], side[3], depth));
       }
+    }
+    // A town's own torches may light none of those: each side's place with the most light kept back by the wall, too.
+    for (const auto& side : SIDES) {
+      double most_hidden = 5.;
+      std::array<Vector, 2> best = {};
+      for (int step = 0; step < 64 * 19; ++step) {
+        const double depth = 20. * std::pow(25., (step / 19) / 64.);
+        const double along = 0.05 * ((step % 19) + 1);
+        const auto at = [&](double across, double down) { return (side[0] == side[2]) ? camera.Place(along, down, depth) : camera.Place(across, along, depth); };
+        const Vector edge = at(side[2], side[3]);
+        const double hidden = Luminance(town.Light(edge, 0, SIZE_MAX, false)) - Luminance(town.Light(edge));
+        if (hidden <= most_hidden) continue;
+        most_hidden = hidden;
+        best = {at(side[0], side[1]), edge};
+      }
+      if (most_hidden > 5.) places.insert(places.end(), best.begin(), best.end());
     }
     const std::vector<Four> ends = store.Smoke(places);
     double most = 0.;
