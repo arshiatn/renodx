@@ -1423,7 +1423,7 @@ static bool FullCard(Scene* scene) {
   bridge.memory_read_ms = UINT64_MAX;  // Windows is not asked
   const auto passes = [&]() -> bool {
     trace();
-    // A mutant before may have left its note standing (171: ten seconds), which would fail the next ones for it.
+    // A mutant before may have left its note standing (239: ten seconds), which would fail the next ones for it.
     for (const uint64_t begun = GetTickCount64(); bridge_api::MemoryShort() && GetTickCount64() - begun < 11000;) Sleep(50);
     EXPECT(!bridge_api::MemoryShort() && !bridge_api::LowMemory() && notes() == 0u);
     block->rt_di_ok = bridge_api::RT_DI_OK_MEMORY_SHORT;
@@ -1506,7 +1506,7 @@ static constexpr std::array<Gate, 23> GATES = {{
     {"T17 the torches for the paths alone", PathTorches, ATTILA64},
     {"T17 the other games' words of them", PathTorches, !ATTILA64},
     {"T18 the whole reflections from frame to frame", WholeReflections, ATTILA64},
-    {"T19 the graphics card's memory on the page", FullCard},
+    {"T34 the graphics card's memory on the page", FullCard},
 }};
 
 int main(int count, char** /*arguments*/) {
