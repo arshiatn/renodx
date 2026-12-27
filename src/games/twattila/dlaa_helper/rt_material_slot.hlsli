@@ -207,7 +207,10 @@ float3 SlotDraw(MaterialSlot slot, float3 view, float3 random, out float3 direct
       // The plain lobes are drawn as they are: what is kept is a side's whole light over its odds.
       density = SlotDensity(slot, view, direction);
       if (to_back) return slot.back / slot.behind;
-      return (slot.kind == SLOT_SOLID && dot(direction, slot.face) <= 0.f) ? 0.f : (slot.front / (1.f - slot.behind));
+      // precise, in a value of its own: else dxc 1.9.2609.5 marks one of its two copies of this dot product exact or not by chance, and the same
+      // file gives other bytes from one compile to the next.
+      precise const float face_side = dot(direction, slot.face);
+      return (slot.kind == SLOT_SOLID && face_side <= 0.f) ? 0.f : (slot.front / (1.f - slot.behind));
     }
   }
   density = SlotDensity(slot, view, direction);

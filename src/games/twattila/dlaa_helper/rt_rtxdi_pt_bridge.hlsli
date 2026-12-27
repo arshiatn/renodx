@@ -551,7 +551,9 @@ bool PtDraw(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 
 void PtWeigh(RAB_Surface surface, inout RTXDI_BrdfRaySample ray_sample) {
   const PtLobes lobes = PtLobesOf(surface);
   if (ray_sample.properties.IsDelta()) {
-    const bool sent = dot(ray_sample.outDirection, surface.shine_normal) > 0.f && PtShineClearOfFace(surface, ray_sample.outDirection);
+    // precise: else dxc 1.9.2609.5 now and then leaves the mark for exact sums out here, and the same file gives other bytes from one compile
+    // to the next.
+    precise const bool sent = dot(ray_sample.outDirection, surface.shine_normal) > 0.f && PtShineClearOfFace(surface, ray_sample.outDirection);
     ray_sample.outPdf = 1.f;
     ray_sample.brdfTimesNoL = sent ? lobes.mirrored / (1.f - lobes.matte) : 0.f;
     return;
