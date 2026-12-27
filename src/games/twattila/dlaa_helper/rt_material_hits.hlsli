@@ -116,8 +116,9 @@ float4 HitInputs::Sample(uint map, float3 place, float unit_level) {
   bool held = false;
   if (IS_HIT_TEXTURE(id)) held = HeldHitTexture(id, descriptor, size, mips, own_level);
   if (!held) return MaterialMissing(map, id != 0u, stand_in);
-  // A decal's slice has a texture of its own, and the add-on relates the first alone to the colour texture ReadHitMaterial counts.
-  if (map == MATERIAL_MAP_DECAL_DIFFUSES || map == MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);
+  // A decal's slice has a texture of its own, and the add-on relates the first alone to the colour texture ReadHitMaterial counts. The second
+  // colour map lies on a UV of its own: another level than the colour texture's.
+  if (map == MATERIAL_MAP_DECAL_DIFFUSES || map == MATERIAL_MAP_SECOND_COLOUR || map == MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);
   const uint word = hit_materials[material].textures[map];
   const uint2 address = uint2(word >> MATERIAL_ADDRESS_SHIFT, word >> (MATERIAL_ADDRESS_SHIFT + 2u)) & 3u;
   const float level = max(own_level + MaterialLimitLevel(unit_level, size, mips), 0.f);
@@ -273,7 +274,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
     const float2 second_uvs[2] = {uvs[1].zw - uvs[0].zw, uvs[2].zw - uvs[0].zw};
     const float2 grounds[2] = {edges[0].xz, edges[1].xz};
     hit.level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, first_uvs, bias);
-    if ((form & MATERIAL_TILED_DIRT) != 0u) hit.second_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, second_uvs, bias);
+    if ((form & (MATERIAL_TILED_DIRT | MATERIAL_SECOND_COLOUR)) != 0u) hit.second_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, second_uvs, bias);
     hit.world_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, grounds, bias);
 
     HitInputs inputs;
