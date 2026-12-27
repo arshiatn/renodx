@@ -1424,7 +1424,7 @@ void PartReflectionVotes(gpu::Device* gpu, const Paths& paths) {
   constexpr uint32_t PATH_REFLECT_MATERIAL = 134217728u;
   // PATH_REFLECTIONS, _GUIDES, _REFLECT_WHOLE, _LOCAL_LIGHTS, _REFLECT_ENVIRONMENT, _SQUARED_LOBE (rt_path.hlsli, rt_camera.hlsli).
   constexpr uint32_t REFLECTIONS = 2u | 64u | 2048u | 8192u | 65536u | 536870912u;
-  constexpr std::array<float, 4> ROUGHNESSES = {0.f, 0.3f, 0.6f, 1.f};  // a quarter of the picture each, the first a mirror
+  constexpr std::array<float, 4> ROUGHNESSES = {0.f, 0.3f, 0.6f, 1.f};  // by the columns in turn, the first a mirror
   constexpr std::array<float, 3> EYE = {6.4f, 2.f, 4.8f};
   const tw_ray_scene::Scene ceiling = tw_ray_scene::BuildScene(gpu, {{{{-50.f, 5.f, -50.f}, {50.f, 5.f, -50.f}, {50.f, 5.f, 50.f}}}, {{{-50.f, 5.f, -50.f}, {50.f, 5.f, 50.f}, {-50.f, 5.f, 50.f}}}});
   std::vector<std::array<float, 4>> positions;
@@ -1435,7 +1435,7 @@ void PartReflectionVotes(gpu::Device* gpu, const Paths& paths) {
     const float z = (pixel / W + 0.5f) * 0.1f;
     const double way = std::hypot(double{x} - EYE[0], double{EYE[1]}, double{z} - EYE[2]);
     positions.push_back({x, 0.f, z, static_cast<float>(way)});
-    roughness.push_back(ROUGHNESSES[(pixel % W) * ROUGHNESSES.size() / W]);
+    roughness.push_back(ROUGHNESSES[pixel % ROUGHNESSES.size()]);
     const double alpha = double{roughness.back()} * roughness.back();
     known.push_back(1. + std::lerp(0.2 * alpha, (0.32 * alpha) + (1.94 * alpha * alpha), EYE[1] / way));
   }
@@ -1443,10 +1443,10 @@ void PartReflectionVotes(gpu::Device* gpu, const Paths& paths) {
   sun[1] = {EYE[0], EYE[1], EYE[2], 1.f};
   std::mt19937 random(6);
   const auto number = [&random](float low, float high) { return std::uniform_real_distribution<float>(low, high)(random); };
-  std::vector<Torch> torches;
+  std::vector<Torch> torches;  // over all of the ceiling that a mirror shows here
   std::vector<std::array<float, 4>> listed;  // rt_scene.hlsli ListedLight: place and reach, colour and falloff (0 smooth)
   for (uint32_t light = 0; light < 40; ++light) {
-    const Torch& torch = torches.emplace_back(Torch{.light = {.place = {number(-2.f, 15.f), number(1.5f, 4.f), number(-2.f, 12.f)}, .reach = number(8.f, 16.f)}, .colour = {number(100.f, 400.f), number(50.f, 200.f), number(10.f, 80.f)}});
+    const Torch& torch = torches.emplace_back(Torch{.light = {.place = {number(-10.f, 23.f), number(1.5f, 4.f), number(-8.f, 18.f)}, .reach = number(8.f, 16.f)}, .colour = {number(10.f, 40.f), number(5.f, 20.f), number(1.f, 8.f)}});
     listed.push_back({torch.light.place[0], torch.light.place[1], torch.light.place[2], torch.light.reach});
     listed.push_back({torch.colour[0], torch.colour[1], torch.colour[2], 0.f});
   }
@@ -1508,19 +1508,26 @@ void PartReflectionVotes(gpu::Device* gpu, const Paths& paths) {
   const auto judge = [&](const Told& told, const std::string& fault) {
     std::array<uint32_t, ROUGHNESSES.size()> votes = {};
     std::array<double, ROUGHNESSES.size()> worst = {};
+    uint32_t none = 0;
+    uint32_t near_an_end = 0;  // of those NVIDIA cuts a vote's weight to
     uint32_t other_torch = 0;
+    uint32_t lit = 0;
     uint32_t other_light = 0;
     for (uint32_t pixel = 0; pixel < W * H; ++pixel) {
       other_torch += (told.torches[pixel] == plain.torches[pixel] && (told.weights[pixel] > 0.f) == (plain.weights[pixel] > 0.f)) ? 0 : 1;
+      lit += ((told.light[pixel] & 0xFFFFFFFFFFFFu) != 0) ? 1 : 0;  // its red, green and blue
       other_light += (told.light[pixel] == shipped.light[pixel]) ? 0 : 1;
-      if (plain.weights[pixel] < 1e-3f || plain.weights[pixel] > 1e4f) continue;  // none, or near NVIDIA's own ends of a vote's weight
-      const size_t band = (pixel % W) * ROUGHNESSES.size() / W;
+      if (plain.weights[pixel] < 1e-3f || plain.weights[pixel] > 1e4f) {
+        ++((plain.weights[pixel] == 0.f) ? none : near_an_end);
+        continue;
+      }
+      const size_t band = pixel % ROUGHNESSES.size();
       ++votes[band];
       worst[band] = std::max(worst[band], std::abs((told.weights[pixel] / plain.weights[pixel] / known[pixel]) - 1.));
     }
     const bool holds = std::ranges::max(worst) <= 1e-4;
-    Report(holds == fault.empty() && std::ranges::min(votes) >= 1000 && other_torch == 0 && other_light == 0,
-           std::format("6 {}a reflection's votes with NVIDIA's material: x her many bounces but for {:.4f} % (a mirror), {:.4f}, {:.4f}, {:.4f} % at worst (roughness 0.3, 0.6, 1); {} to {} votes each, {} for another torch; {} texels of other light", fault.empty() ? "" : "fault " + fault + ": ", 100. * worst[0], 100. * worst[1], 100. * worst[2], 100. * worst[3], std::ranges::min(votes), std::ranges::max(votes), other_torch, other_light));
+    Report(holds == fault.empty() && std::ranges::min(votes) >= 1000 && lit >= 4000 && other_torch == 0 && other_light == 0,
+           std::format("6 {}a reflection's votes with NVIDIA's material: x her many bounces but for {:.4f} % (a mirror), {:.4f}, {:.4f}, {:.4f} % at worst (roughness 0.3, 0.6, 1); {} to {} votes each, {} pixels without one, {} left out, {} for another torch; {} of {} lit texels of other light", fault.empty() ? "" : "fault " + fault + ": ", 100. * worst[0], 100. * worst[1], 100. * worst[2], 100. * worst[3], std::ranges::min(votes), std::ranges::max(votes), none, near_an_end, other_torch, other_light, lit));
   };
   judge(shipped, "");
   judge(tell(planted("votes_without_many_bounces", " * " + many_bounces, ""), true), "votes_without_many_bounces");
