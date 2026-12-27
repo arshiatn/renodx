@@ -1594,9 +1594,6 @@ class RtScene12 {
         allow_micromaps(false);
         clusters_ = size_clusters();
       }
-#if defined(RENODX_RECORDER)
-      if (clusters_) TestRunCounts();
-#endif
       if (clusters_) {
         cluster_most_blocks_ = static_cast<uint32_t>(ClusterBlocks(instance_info.resultDataMaxSizeInBytes));
         template_bytes_ = static_cast<uint32_t>(Align(template_info.resultDataMaxSizeInBytes, NVAPI_D3D12_RAYTRACING_CLUSTER_TEMPLATE_BYTE_ALIGNMENT));
@@ -2916,6 +2913,9 @@ class RtScene12 {
 #endif
     slow_report_ += (tiled_pools_ ? "; pools and the Mega Geometry room reserved, mapped by use."
                                   : "; pools and room committed (no tiled resources tier 2, or the committed pools' test).");
+#if defined(RENODX_RECORDER) && defined(RENODX_NVAPI_CLUSTERS)
+    if (clusters_) TestRunCounts();
+#endif
     if (TestPoolHeaps().ignored) {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_POOL_HEAPS ignored (not <first>[,<most>] in decimal, first <= 24, most <= 64).";
     }
