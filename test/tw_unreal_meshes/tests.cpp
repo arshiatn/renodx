@@ -565,9 +565,11 @@ class Game {
     auto& bridge = twattila::dlaa_bridge::bridge;
     auto textures = std::exchange(bridge.rt_vertices, {});
     const auto width = std::exchange(bridge.width, 0);
+    const auto input_width = std::exchange(bridge.input_width, 0);  // the bridge lets go of both sizes with its textures
     const bool traced = core::Trace(context_.Get(), nullptr, CameraOf(view, position));
     bridge.rt_vertices = std::move(textures);
     bridge.width = width;
+    bridge.input_width = input_width;
     Present();
     return traced;
   }
