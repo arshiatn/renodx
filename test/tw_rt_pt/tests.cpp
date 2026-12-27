@@ -377,11 +377,13 @@ void CheckArms() {
     const std::set<std::string> different = DifferentFields(constants, shipped);
     const PtPasses passes = PtPassesOf(constants.restirPT);
     const std::array<bool, 5> ran = {passes.select, passes.temporal, passes.spatial, passes.duplication_map, passes.smoothed_map};
-    Check(different == arm_case.fields && ran == arm_case.passes,
-          std::format("G-2b: arm {}: {} named fields, passes {:d}{:d}{:d}{:d}{:d}{}", static_cast<char>(arm_case.arm), different.size(), ran[0], ran[1], ran[2],
-                      ran[3], ran[4], (different == arm_case.fields ? "" : ":" + Joined(different))));
+    Check(different == arm_case.fields && ran == arm_case.passes && !passes.boiling_filter
+              && passes.firefly_test != arm_case.fields.contains(decorrelation + "fireflyReplacementFilterEnable"),
+          std::format("G-2b: arm {}: {} named fields, passes {:d}{:d}{:d}{:d}{:d}, boiling filter {:d}, firefly test {:d}{}", static_cast<char>(arm_case.arm), different.size(),
+                      ran[0], ran[1], ran[2], ran[3], ran[4], passes.boiling_filter, passes.firefly_test, (different == arm_case.fields ? "" : ":" + Joined(different))));
   }
-  // The rows' passes, Ray Reconstruction on and off: F's Render() (ReSTIRPTRenderPasses.cpp:95-144).
+  // The rows' passes, Ray Reconstruction on and off: F's Render() (ReSTIRPTRenderPasses.cpp:95-144). The boiling filter runs behind every temporal pass
+  // without Ray Reconstruction, the firefly test behind every spatial pass with it.
   struct RowPasses {
     size_t row;
     bool reconstructed;
@@ -394,8 +396,10 @@ void CheckArms() {
                                                              {3, true, {true, true, true, true, true}},
                                                              {6, true, {false, true, false, true, true}}})) {
     const PtPasses passes = PtPassesOf(MakePtConstants(FrameOf(ROWS[expected.row], expected.reconstructed, 1, 3)).restirPT);
-    Check(std::array<bool, 5>{passes.select, passes.temporal, passes.spatial, passes.duplication_map, passes.smoothed_map} == expected.passes,
-          std::format("G-2d: passes of row {} with Ray Reconstruction {}", ROWS[expected.row].name, (expected.reconstructed ? "on" : "off")));
+    Check(std::array<bool, 5>{passes.select, passes.temporal, passes.spatial, passes.duplication_map, passes.smoothed_map} == expected.passes
+              && passes.boiling_filter == (expected.passes[1] && !expected.reconstructed) && passes.firefly_test == (expected.passes[2] && expected.reconstructed),
+          std::format("G-2d: passes of row {} with Ray Reconstruction {}: boiling filter {:d}, firefly test {:d}", ROWS[expected.row].name, (expected.reconstructed ? "on" : "off"),
+                      passes.boiling_filter, passes.firefly_test));
   }
   // The third slot of the reservoirs: where a factor above 0 has the initial samples kept, whatever the denoiser.
   struct SlotRow {
