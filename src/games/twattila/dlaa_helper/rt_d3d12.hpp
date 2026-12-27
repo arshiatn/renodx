@@ -16038,6 +16038,20 @@ class RtScene12 {
     return last_scene_ended_ == scene_ || std::ranges::any_of(held_by_scene_, [](const SceneHold& hold) { return hold.release.last_scene; })
            || std::ranges::any_of(releases_, &Release::last_scene);
   }
+  // Last frame's scene is optional itself, made or on its way: it goes with the next trace, and counts as free until the card's number has it, else
+  // the materials would go for good because of it [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:122-141, :246-256: what is on its way out
+  // counts first]. Its bytes; 0: there is none.
+  [[nodiscard]] uint64_t AskLastSceneBack(uint32_t frame) {
+    last_scene_asked_back_frame_ = frame;
+    return ((scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLeaving()) ? LastSceneBytes() : 0u);
+  }
+  // Whether `room` is too little for the first of the hits' materials beside what ReSTIR PT may still take (another mode, a new set) and what stays
+  // free. Last frame's scene, which can come between the end of their wait and the add-on's answer, goes first.
+  [[nodiscard]] bool LacksFirstMaterials(uint64_t room, uint32_t frame) {
+    const uint64_t needed = FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT;
+    if (room >= needed) return false;
+    return room + AskLastSceneBack(frame) < needed;
+  }
   // The second set let go, once no request can ask a scene that points at it. What moves keeps the buffer written last.
   void GiveLastSceneBack() {
     SceneSet& second = scene_sets_[1];
@@ -16241,9 +16255,8 @@ class RtScene12 {
     }
 #endif
     if (!hit_materials_.Made()) {
-      // The smaller of now and the last frame's end [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-210], beside what stays free and what
-      // ReSTIR PT may still take (another mode, a new set).
-      if (std::min(FreeVideoRoom().bytes, video_room_before_) < FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT) {
+      // The smaller of now and the last frame's end [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-210].
+      if (LacksFirstMaterials(std::min(FreeVideoRoom().bytes, video_room_before_), shared.rt_frame)) {
         RefuseHitMaterials("too little video memory left free");
         return false;
       }
@@ -20255,6 +20268,7 @@ class RtScene12 {
     }
     if (pt_reservoirs_ && (pt_unasked_ >= 2 || pt_used_ + unused_frames < frame) && WaitFor(own_value_)) {
       DropPt();
+      materials_wait_.ForgetPaths();
       WritePtViews();
       slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT's memory given back.\n{}", (slow_report_.empty() ? "" : "\n"),
                                   MemoryLine(memory_adapter_.Get(), std::format("ReSTIR PT's memory given back at frame {}", frame)));
@@ -20659,7 +20673,9 @@ class RtScene12 {
       if (const std::unique_ptr<PlacedRoom> made = placed_growing_.get(); made) {
         if (hit_materials_.Made()) {
           // A room asked for before the first materials came has none for them. Without memory for it the materials go.
-          if ((made->materials.entries || (MaterialsGrow(HitMaterialData::RoomBytes(made->capacity)) && MakeMaterialRoom(made->capacity, &made->materials)))
+          const uint64_t grows = HitMaterialData::RoomBytes(made->capacity);
+          if ((made->materials.entries
+               || ((MaterialsGrow(grows) || MaterialsGrow(grows, AskLastSceneBack(frame))) && MakeMaterialRoom(made->capacity, &made->materials)))
               && WaitFor(own_value_)) {
             HitMaterialData::Room before = hit_materials_.UseRoom(list, std::move(made->materials), made->capacity, placed_last_);
             releases_.push_back({.value = own_value_ + 1, .resource = std::move(before.entries)});
@@ -20739,7 +20755,7 @@ class RtScene12 {
                                   (waited ? "" : std::format(" ({} for them, {} for it, {} stay free)", FirstMaterialBytes() >> 20, paths_room_ >> 20, VIDEO_ROOM_KEPT >> 20)));
       // No room for them beside it: said in the trace that ends the wait, or the add-on sends the whole scene again for nothing. By the card's
       // number of now alone: the last request may have been the one that took ReSTIR PT's memory and let ReSTIR GI's go.
-      if (waited && !hit_materials_refused_ && room < FirstMaterialBytes() + VIDEO_ROOM_KEPT) {
+      if (waited && !hit_materials_refused_ && LacksFirstMaterials(room, frame)) {
         RefuseHitMaterials("too little video memory left free");
       }
     }
@@ -24883,20 +24899,16 @@ class RtScene12 {
       // With the heap that MapPools starts ahead: growth in small steps never needs another one at once. While ReSTIR PT's room is to come,
       // without a new heap too: the rays' own pools start most of them, unasked, and what the materials take of those is gone for it.
       const uint32_t heaps = (tiles != 0 ? PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u);
+      const uint64_t grows = heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES);
       const bool asks = heaps != 0 || (tiles != 0 && paths_room_ != 0);
 #if defined(RENODX_RECORDER)
       if (asks && TestsVideoRoom()) {
         slow_report_ += std::format("{}[TW ray tracing] Test: the hits' materials asked for {} MB more at trace {}: {} MB are free.", (slow_report_.empty() ? "" : "\n"),
-                                    (heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES)) >> 20, scene_, std::min(FreeVideoRoom().bytes, video_room_before_) >> 20);
+                                    grows >> 20, scene_, std::min(FreeVideoRoom().bytes, video_room_before_) >> 20);
       }
 #endif
-      if (asks && !MaterialsGrow(heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES))) {
-        // Last frame's scene is optional itself, made or on its way: it goes with the next trace, and counts as free until the card's number has it,
-        // else the materials would go for good because of it [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:122-141, :246-256: what is on its
-        // way out counts first].
-        last_scene_asked_back_frame_ = frame;
-        no_material_room = no_material_room || !(scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLeaving())
-                           || !MaterialsGrow(heaps * (POOL_HEAP_TILES * POOL_TILE_BYTES), LastSceneBytes());
+      if (asks && !MaterialsGrow(grows) && !MaterialsGrow(grows, AskLastSceneBack(frame))) {
+        no_material_room = true;
       }
     }
     if (hit_materials_.Made() && (no_material_room || !MapPools(pools.last(MATERIAL_POOLS), "the hits' materials"))) {

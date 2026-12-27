@@ -59,7 +59,7 @@ struct World {
   bool torches = false;       // by night: some are sent, and the whole mode takes their memory in its first trace
   bool ground = false;        // a battle: the levels come behind the first materials
   int64_t ground_before = 0;  // what they would take at the side of the last battle's budget, if it still chose (GroundSize in the loading screen)
-  int64_t last_scene = 0;     // last frame's scene: it goes in the trace after it was asked back, or under the lower floor, and comes back (DecideLastScene)
+  int64_t last_scene = 0;     // last frame's scene, from the second trace on: it goes in the trace after it was asked back, or under the lower floor, and comes back (DecideLastScene)
   int64_t corners = 0;        // the corners' values that come over `growing` traces; the rays' own pools grow by 3 for 8 of theirs (36 and 96 bytes)
   int growing = 1;
   int64_t textures = 0;       // what the hits' textures take whole
@@ -106,9 +106,9 @@ Played Play(const World& world, int late) {
   int64_t ground = (tw_wait_mutant == 30 ? world.ground_before : 0);
   int64_t textures = 0;
   std::vector<int64_t> sides;  // the ground's levels by each trace's budget
-  bool last_scene = world.last_scene != 0;
+  bool last_scene = false;
   bool scene_asked_back = false;
-  int scene_gone_at = NEVER;  // the card's number has its bytes only SCENE_LEAVES traces later
+  int scene_gone_at = -SCENE_LEAVES;  // the card's number has its bytes only SCENE_LEAVES traces later
   int scene_comes_at = NEVER;  // it is being made, and takes its memory at once
   int64_t last_paths_room = 0;
   int64_t heaps = 0;           // made for the pools beside the first ones, or on their way
@@ -121,6 +121,11 @@ Played Play(const World& world, int late) {
     return world.free + ((trace >= world.more_at) ? world.more : 0) + (on ? 0 : VALUES) - (torches ? TORCHES : 0) - (played.paths ? world.paths - world.gi : 0)
            - frame_bytes - ((lit && trace < pt_made_at + GI_LEAVES) ? world.gi_own : 0) - ground - (played.materials ? MATERIALS + textures : 0)
            - (heaps * HEAP) - ((last_scene || scene_comes_at != NEVER || trace < scene_gone_at + SCENE_LEAVES) ? world.last_scene : 0);
+  };
+  // AskLastSceneBack: what it holds, or held.
+  const auto scene_goes = [&] {
+    scene_asked_back = true;
+    return ((last_scene || scene_comes_at != NEVER || trace < scene_gone_at + SCENE_LEAVES) ? world.last_scene : 0);
   };
   // MapPools: the heaps that `bytes` lack at once, then one ahead while less than one is free.
   const auto heaps_for = [&](int64_t bytes) { return (std::max<int64_t>(bytes - pool_free - (heap_coming ? HEAP : 0), 0) + HEAP - 1) / HEAP; };
@@ -157,7 +162,7 @@ Played Play(const World& world, int late) {
     } else if (trace == scene_comes_at) {
       last_scene = true;
       scene_comes_at = NEVER;
-    } else if (world.last_scene != 0 && !last_scene && scene_comes_at == NEVER && !scene_asked_back && trace >= scene_gone_at + SCENE_LEAVES && !wait.Waits()
+    } else if (world.last_scene != 0 && trace > 1 && !last_scene && scene_comes_at == NEVER && !scene_asked_back && trace >= scene_gone_at + SCENE_LEAVES && !wait.Waits()
                && left() >= world.last_scene + ((last_paths_room != 0 && tw_wait_mutant != 40) ? last_paths_room - FLOOR : 0)) {
       scene_comes_at = trace + 2;
     }
@@ -218,6 +223,9 @@ Played Play(const World& world, int late) {
     const int64_t steps = (world.corners / 2) * std::min(trace, world.growing) / world.growing;
     const int64_t asked_first = ASKED - (tw_wait_mutant == 22 ? GROUND.back() : std::min(ground, GROUND.back())) + (((steps * 2) + HEAP - 1) / HEAP * HEAP)
                                 + ((on || tw_wait_mutant == 46) ? 0 : VALUES);
+    const auto lacks_first = [&] {
+      return left() < asked_first + paths_room && (tw_wait_mutant == 43 || left() + scene_goes() < asked_first + paths_room);
+    };
     const bool waited = wait.Waits();
     bool paths_first = paths_room != 0 && (!played.materials || tw_wait_mutant == 38);
     if (tw_wait_mutant == 33 || tw_wait_mutant == 37) {
@@ -226,12 +234,12 @@ Played Play(const World& world, int late) {
       paths_first = paths_first && !stands;
     }
     played.waited += (wait.Decide(paths_first) ? 1 : 0);
-    if (waited && !wait.Waits() && left() < asked_first && tw_wait_mutant != 25) {
+    if (waited && !wait.Waits() && tw_wait_mutant != 25 && lacks_first()) {
       refused = true;
     }
     if (world.row && surfaces && !wait.Waits() && !played.materials && !refused) {
-      played.materials = left() >= asked_first + paths_room;
-      refused = !played.materials;
+      refused = lacks_first();
+      played.materials = !refused;
       played.materials_at = trace;
     }
     // The pools: the rays' own first, then the materials' two by themselves.
@@ -248,7 +256,7 @@ Played Play(const World& world, int late) {
       const int64_t more = heaps_for(bytes + (tw_wait_mutant == 23 ? 0 : HEAP)) * HEAP;
       const int64_t stays = ((paths_room != 0 && tw_wait_mutant != 26) ? paths_room : (tw_wait_mutant == 24 ? 0 : FLOOR));
       const bool lacks = (more != 0 || (paths_room != 0 && tw_wait_mutant != 27)) && left() < more + stays;
-      scene_asked_back = lacks;
+      scene_asked_back = scene_asked_back || lacks;
       const bool leaving = last_scene || scene_comes_at != NEVER || (trace < scene_gone_at + SCENE_LEAVES && tw_wait_mutant != 32);
       if (lacks && (!leaving || tw_wait_mutant == 31 || left() + world.last_scene < more + stays)) {
         played.materials = false;  // all of them, in the next trace
@@ -453,6 +461,16 @@ void Cells() {
        {.free = ASKED + SMALL + 600, .frame = clusters, .paths = SMALL, .bounced = FROM_TWELFTH, .made_at = 300}, BothFrom(301));
   Cell("ReSTIR GI's own memory goes behind ReSTIR PT's",
        {.free = ASKED + SMALL + 100, .paths = SMALL, .gi_own = 400, .bounced = FROM_TWELFTH, .made_at = 22}, BothFrom(23));
+  // Last frame's scene comes as soon as the wait is over, before the add-on's answer: it goes for the first materials, once.
+  Want scene_first = BothFrom(2);
+  scene_first.scenes_most = 1;
+  Cell("last frame's scene comes between the wait's end and the first materials", {.free = ASKED + SMALL + 100, .paths = SMALL, .last_scene = 200}, scene_first);
+  scene_first = BothFrom(20);
+  scene_first.materials_by = 60;
+  scene_first.scenes_most = 2;  // where the wait ends, and where the add-on brings them 30 traces behind its answer
+  Cell("the same scene stands where the wait ends", {.free = ASKED + SMALL + 100, .paths = SMALL, .asked = [](int trace) { return trace >= 20; }, .brings_after = 30, .last_scene = 200},
+       scene_first);
+  Cell("too little for them without that scene too", {.free = ASKED + SMALL - 60, .paths = SMALL, .last_scene = 50}, PATHS_FIRST);
   // The second battle of a session: the first one had room for levels of 2048 or 4096.
   for (const int64_t before : {GROUND[1], GROUND[0]}) {
     Cell("the last battle's side of the ground does not stand in this one's first trace",
@@ -549,6 +567,7 @@ int main() {
       {39, "they come at once behind ReSTIR PT's answer"},
       {40, "WIRING: that scene comes back into the room that ReSTIR PT waits for"},
       {41, "WIRING: the ground's side from the budget that leaves 896 MB more for a while"},
+      {43, "WIRING: the first ones are refused for last frame's scene"},
       {46, "the add-on's buffers are not counted where the wait ends"},
   };
   for (const auto& [number, what] : FAULTS) {

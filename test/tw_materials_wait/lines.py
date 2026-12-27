@@ -35,10 +35,13 @@ EXPECTED = "(di_flags & dlaa_bridge::RT_DI_UNIFIED_EXPECTED) != 0"
 ROOM_KEPT = "hit_textures_.SetRoomKept(paths_room_, (paths_room_ != 0 ? VIDEO_ROOM_KEPT : 0u));"
 TORCHES_NRD = "\n            || (shared.rt_di_flags & dlaa_bridge::RT_DI_NRD) != 0) {"
 TORCHES = "          paths_room_ += TorchBytesToCome(shared, version);\n"
-LEAVING = "|| !(scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLeaving())"
+LEAVING = "return ((scene_sets_[1].tlas || last_scene_making_.valid() || LastSceneLeaving()) ? LastSceneBytes() : 0u);"
+FIRST_ASK = "if (LacksFirstMaterials(std::min(FreeVideoRoom().bytes, video_room_before_), shared.rt_frame)) {"
+LANDS = " || MaterialsGrow(grows, AskLastSceneBack(frame))) && MakeMaterialRoom("
+GROWS = "if (asks && !MaterialsGrow(grows) && !MaterialsGrow(grows, AskLastSceneBack(frame))) {"
 COMES_BACK = "+ (paths_room_ != 0 ? paths_room_ + (VIDEO_ROOM_KEPT - VIDEO_ROOM_FLOOR) : 0u)) {"
 DECIDE = "materials_wait_.Decide(paths_room_ != 0 && !hit_materials_.Made()) != waited) {"
-WAIT_ENDS = "if (waited && !hit_materials_refused_ && room < FirstMaterialBytes() + VIDEO_ROOM_KEPT) {"
+WAIT_ENDS = "if (waited && !hit_materials_refused_ && LacksFirstMaterials(room, frame)) {"
 # What, the file, whether it holds, the fault: a line and what stands there instead.
 CHECKS = (
     ("the word for the materials goes out before each new scene's number", MAIN, told_first,
@@ -74,20 +77,30 @@ CHECKS = (
      lambda text: in_order(text, "paths_room_ = PtBytesToCome(", TORCHES_NRD, "          paths_room_ += PairBytesToCome();", ROOM_KEPT), (TORCHES_NRD, ") {")),
     ("the torches' memory is in that room, the whole mode's from the first trace on", SCENE,
      lambda text: in_order(text, "paths_room_ = PtBytesToCome(", "RT_DI_UNIFIED_EXPECTED) != 0 && !pt_asked_hybrid_)", TORCHES, ROOM_KEPT), (TORCHES, "")),
-    ("the first materials are asked for beside it", SCENE,
-     lambda text: "video_room_before_) < FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT) {" in body(text, "  bool OpenHitMaterials("),
-     ("FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT) {", "FirstMaterialBytes() + VIDEO_ROOM_KEPT) {")),
+    ("the first materials are asked for by the smaller of two numbers", SCENE, lambda text: FIRST_ASK in body(text, "  bool OpenHitMaterials("),
+     (FIRST_ASK, "if (LacksFirstMaterials(FreeVideoRoom().bytes, shared.rt_frame)) {")),
+    ("and beside it", SCENE,
+     lambda text: "= FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT;" in body(text, "  [[nodiscard]] bool LacksFirstMaterials("),
+     ("FirstMaterialBytes() + paths_room_ + VIDEO_ROOM_KEPT;", "FirstMaterialBytes() + VIDEO_ROOM_KEPT;")),
+    ("last frame's scene goes before they are refused", SCENE,
+     lambda text: "return room + AskLastSceneBack(frame) < needed;" in body(text, "  [[nodiscard]] bool LacksFirstMaterials("),
+     ("return room + AskLastSceneBack(frame) < needed;", "return true;")),
+    ("ReSTIR PT's memory gone after 600 frames unused, it is to come again", SCENE,
+     lambda text: "DropPt();\n      materials_wait_.ForgetPaths();" in body(text, "  void ExpireHistory("),
+     ("DropPt();\n      materials_wait_.ForgetPaths();", "DropPt();")),
     ("and what grows, else with the lower number", SCENE,
      lambda text: "paths_room_ != 0 ? paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR);" in body(text, "  [[nodiscard]] bool MaterialsGrow("),
      ("paths_room_ + VIDEO_ROOM_KEPT : VIDEO_ROOM_FLOOR", "VIDEO_ROOM_FLOOR : VIDEO_ROOM_FLOOR")),
-    ("what grows is asked for at four places", SCENE, lambda text: text.count("MaterialsGrow(") == 5,
+    ("what grows is asked for at three places, two of them without last frame's scene too", SCENE, lambda text: text.count("MaterialsGrow(") == 6,
      ("return MaterialsGrow(HitMaterialData::RoomBytes(capacity)", "return MaterialsFit(HitMaterialData::RoomBytes(capacity)")),
     ("a new heap for their corners is asked for with the one that comes ahead", SCENE, lambda text: "(tiles != 0 ? PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u);" in text,
      ("PoolHeapsFor(tiles + POOL_HEAP_TILES) : 0u", "PoolHeapsFor(tiles) : 0u")),
     ("while ReSTIR PT's room is to come, their part of a heap that stands too", SCENE, lambda text: "const bool asks = heaps != 0 || (tiles != 0 && paths_room_ != 0);" in text,
      ("asks = heaps != 0 || (tiles != 0 && paths_room_ != 0);", "asks = heaps != 0;")),
-    ("last frame's scene goes before they do, and counts as free while it leaves", SCENE,
-     lambda text: in_order(text.partition("const bool asks = ")[2], "last_scene_asked_back_frame_ = frame;", LEAVING, "LastSceneBytes());"), (LEAVING, "|| !false")),
+    ("last frame's scene goes before they do", SCENE, lambda text: GROWS in text, (GROWS, "if (asks && !MaterialsGrow(grows)) {")),
+    ("and where a grown room of theirs comes in", SCENE, lambda text: LANDS in text, (LANDS, ") && MakeMaterialRoom(")),
+    ("it is asked back, and counts as free while it leaves", SCENE,
+     lambda text: in_order(body(text, "  [[nodiscard]] uint64_t AskLastSceneBack("), "last_scene_asked_back_frame_ = frame;", LEAVING), (LEAVING, "return 0u;")),
     ("a scene on its way counts as well", SCENE, lambda text: LEAVING in text, (LEAVING, LEAVING.replace("last_scene_making_.valid() || ", ""))),
     ("last frame's scene comes back only beside ReSTIR PT's room", SCENE,
      lambda text: COMES_BACK in body(text, "  [[nodiscard]] bool DecideLastScene("), (COMES_BACK, ") {")),
