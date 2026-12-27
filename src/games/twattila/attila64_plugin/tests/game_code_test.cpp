@@ -26,7 +26,8 @@
 // answer is remembered where the environment variable RENODX_TEST_ANSWERS names a folder that is there: a file with the
 // hash of everything the answer depends on (sprite_long_runs.hpp). With the same hash and an answer of at most 30 days
 // the runs are not asked again, and a line says so; RENODX_TEST_ASK_ANEW=1 asks them all the same. Without the folder
-// they run always.
+// they run always. A pass that differs leaves a file <answer>.red there: no answer with its hash is read or written until
+// a person deletes it.
 // The maths kernels, in the block the DLL's init placed and through the call sites it wrote, against each window's own
 // x87 bytes: the sites' and the block's bytes, the Ziv leaf on made-up values around a float's midpoints, the state
 // contract at every site by every way through a kernel (registers, flags, MXCSR, the x87 control word, top and tags,
@@ -108,15 +109,9 @@ namespace {
 using namespace twattila::attila64_plugin;
 using namespace twattila::attila64_plugin::test;
 
-// The half's function is its whole held range; the region runs from the sprite rows' site to that stub's way on.
+// The sprite rows' own site, ranges and region stand in sprite_long_runs.hpp.
 inline constexpr const Site& HALF_SITE = SITES[LABEL_HALF_ENTRY];
-inline constexpr const Site& ROWS_SITE = SITES[LABEL_SPRITE_ROWS];
-inline constexpr const HeldRange& HALF_RANGE = *std::ranges::find(HELD_RANGES, LABEL_HALF_ENTRY, &HeldRange::label);
 inline constexpr const HeldRange& ROWS_RANGE = *std::ranges::find(HELD_RANGES, LABEL_SPRITE_ROWS, &HeldRange::label);
-inline constexpr uintptr_t HALF_ENTRY = HALF_RANGE.lo;
-inline constexpr size_t HALF_BYTES = HALF_RANGE.hi - HALF_RANGE.lo;
-inline constexpr uintptr_t ROWS_REGION = ROWS_SITE.address;
-inline constexpr uintptr_t ROWS_REGION_END = SPRITE_ROWS_DONE;
 inline constexpr size_t ROWS_CALLS = 20;
 inline constexpr uint32_t GAME_CODE = RowBit(ROW_GAME_CODE);
 // The row's refusal groups (sites.h Site::group: a group goes in whole or not at all), counted from the table.
@@ -274,8 +269,6 @@ __attribute__((target("avx512f"))) void StoreZmmHigh(ZmmHigh* values) {
       : "r"(values->data())
       : "memory");
 }
-// The sprite rows' site replaced one instruction; the game's next one, where the stub's second way out goes on.
-inline constexpr std::array<uint8_t, 9> ROWS_SCRATCH_STORE = {0xf3, 0x0f, 0x11, 0x84, 0x24, 0x94, 0x00, 0x00, 0x00};
 // The game's loop around the region: from its counter's reset to the function's epilogue.
 inline constexpr uintptr_t ROWS_LOOP = 0x32d9d3e;
 inline constexpr uintptr_t ROWS_LOOP_END = 0x32da020;
@@ -9787,9 +9780,8 @@ int wmain(int argc, wchar_t** argv) {
     return failures;
   }
 
-  // The long runs (sprite_long_runs.hpp), of every form of run_forms, on twelve threads (fewer where the machine has
-  // fewer; never more: the gate shares the PC with other builds). With -bench only the first 4096th of each share (about
-  // 2^20 inputs in all), so that the timing below does not wait; such a run says so and is no gate.
+  // The long runs (sprite_long_runs.hpp), of every form of run_forms. With -bench only the first 4096th of each share
+  // (about 2^20 inputs in all), so that the timing below does not wait; such a run says so and is no gate.
   const bool bench = (argc > 3 && std::wcscmp(argv[3], L"-bench") == 0);
   LongRunInputs long_runs = {.rows_runner = reinterpret_cast<RowsRunner>(rows_runner),
                              .rows_runner_next = rows_runner_next,
@@ -9797,7 +9789,10 @@ int wmain(int argc, wchar_t** argv) {
                              .target_slot = target_slot,
                              .exit_slot = exit_slot,
                              .fallback_slot = fallback_slot,
-                             .runner_end_slot = runner_end_slot};
+                             .runner_end_slot = runner_end_slot,
+                             .exit_pad = exit_pad,
+                             .fallback_pad = fallback_pad,
+                             .rows_runner_end = rows_runner_end};
   // This part's: each part_count-th from the part-th on.
   for (size_t index = part - 1; index < LONG_RUN_LANES.size(); index += part_count) {
     long_runs.run_lanes.push_back(LONG_RUN_LANES[index]);
@@ -9806,45 +9801,20 @@ int wmain(int argc, wchar_t** argv) {
   if (failures != 0) {
     std::printf("  the sprite rows' long runs are skipped: a check above failed\n");
   } else {
-    std::vector<KeyPiece> pieces = OwnKeyPieces();
-    const auto add_code = [&](std::string name, uintptr_t address, size_t size, std::vector<KeyPiece::Jump> jumps) {
-      pieces.push_back({.name = std::move(name), .bytes = {at(address), at(address) + size}, .address = address,
-                        .jumps = std::move(jumps)});
-    };
     // Where the runs enter each form of run_forms, in its order: the first form's stub behind its site's jump, each other
     // form's where its own site's jump leads (that jump was each case's way in above).
     put_site(site_jumps[run_forms.front()].data());
     std::string forms_words;
-    std::string entry_words;
     for (const game_code::StubForm form : run_forms) {
-      long_runs.row_entries.push_back((form == run_forms.front()) ? uintptr_t{ROWS_REGION} : stub_addresses[form]);
-      entry_words += ((long_runs.row_entries.back() == ROWS_REGION) ? ", by the region" : ", by its stub");
+      const game_code::Stub& stub = game_code::STUBS[form][LABEL_SPRITE_ROWS];
+      long_runs.forms.push_back({.entry = ((form == run_forms.front()) ? ROWS_REGION : stub_addresses[form]),
+                                 .name = STUB_FORM_WORDS[form],
+                                 .stub_bytes = stub.code.size(),
+                                 .exits = stub.exits});
       forms_words += (forms_words.empty() ? "" : ", ");
       forms_words += STUB_FORM_WORDS[form];
-      const game_code::Stub& stub = game_code::STUBS[form][LABEL_SPRITE_ROWS];
-      std::vector<KeyPiece::Jump> exits;
-      for (const game_code::StubExit& stub_exit : stub.exits) {
-        exits.push_back({.rel32_offset = stub_exit.rel32_offset, .target = stub_exit.target,
-                         .stands_for = stub_exit.target});
-      }
-      add_code(std::format("the {} stub", STUB_FORM_WORDS[form]), stub_addresses[form], stub.code.size(), std::move(exits));
     }
-    add_code("the game's region", ROWS_REGION, ROWS_REGION_END + trampoline::JUMP_BYTES - ROWS_REGION,
-             {{.rel32_offset = 1, .target = stub_addresses[run_forms.front()], .stands_for = 1},
-              {.rel32_offset = SPRITE_ROWS_FALLBACK + 1 - ROWS_REGION, .target = fallback_pad, .stands_for = 2},
-              {.rel32_offset = ROWS_REGION_END + 1 - ROWS_REGION, .target = exit_pad, .stands_for = 3}});
-    add_code("the game's half", HALF_ENTRY, HALF_BYTES, {});
-    add_code("the reference half", reinterpret_cast<uintptr_t>(reference_half), HALF_BYTES, {});
-    // The marked way out ends with its jump to the game's code; the runner follows it.
-    constexpr uint32_t BEHIND_FALLBACK = SPRITE_ROWS_FALLBACK + static_cast<uint32_t>(ROWS_SCRATCH_STORE.size());
-    add_code("the runner", exit_pad, rows_runner_end - exit_pad,
-             {{.rel32_offset = rows_runner - sizeof(int32_t) - exit_pad, .target = BEHIND_FALLBACK,
-               .stands_for = BEHIND_FALLBACK}});
-    const std::string places = std::format(
-        "slots {} {} {} {}, ways out +{}, runner +{}, next row +{}, region {:#x}, half {:#x}, forms{}", target_slot,
-        exit_slot, fallback_slot, runner_end_slot, fallback_pad - exit_pad, rows_runner - exit_pad,
-        rows_runner_next - exit_pad, ROWS_REGION, HALF_ENTRY, entry_words);
-    pieces.push_back({.name = "the places", .bytes = {places.begin(), places.end()}});
+    std::vector<KeyPiece> pieces = LongRunKeyPieces(long_runs);
     const std::string key = AnswerKey(pieces);
     bool each_byte_counts = !key.empty();
     for (KeyPiece& piece : pieces) {
@@ -9874,10 +9844,42 @@ int wmain(int argc, wchar_t** argv) {
                && !ReadAnswer(AnswerText(key, now - ANSWER_AGE_MAX - std::chrono::seconds(1)), key, now).right,
            "a remembered answer: refused with another key and past 30 days");
 
+    // What is kept of a pass, on made-up ones in a folder of the test's own.
+    {
+      const std::filesystem::path folder = std::filesystem::path(exe_dir) / "long_run_answers";
+      std::error_code error;
+      std::filesystem::remove_all(folder, error);
+      std::filesystem::create_directories(folder, error);
+      const LongRunPass whole = {.key = key, .whole_and_right = true};
+      const LongRunPass not_whole = {.key = key};
+      const LongRunPass differing = {.key = key, .differences = {"made-up stub differs"}};
+      // After the pass: how many files lie there, and whether an answer is found.
+      const auto keep = [&](const LongRunPass& pass) {
+        std::ignore = KeepAnswer(folder, pass, now);
+        return std::pair(std::distance(std::filesystem::directory_iterator(folder, error), std::filesystem::directory_iterator()),
+                         FindAnswer(folder, key, now).right);
+      };
+      Expect(keep(not_whole) == std::pair(std::ptrdiff_t{0}, false), "a pass that was not whole leaves no answer");
+      Expect(keep(whole) == std::pair(std::ptrdiff_t{1}, true), "a whole pass without a difference is remembered");
+      Expect(keep(differing) == std::pair(std::ptrdiff_t{1}, false) && RedIsThere(folder, key),
+             "a pass that differs takes the answer away and leaves its .red file");
+      Expect(keep(whole) == std::pair(std::ptrdiff_t{1}, false),
+             "a whole pass after one that differed under the same key is not remembered");
+      std::filesystem::remove(RedPath(folder, key), error);
+      Expect(keep(whole) == std::pair(std::ptrdiff_t{1}, true), "a deleted .red file lets the key's answers in again");
+      {
+        const std::ifstream reader(AnswerPath(folder, key), std::ios::binary);
+        Expect(keep(whole) == std::pair(std::ptrdiff_t{1}, true),
+               "an answer that cannot be put in place, another program reads the older one, leaves no file behind");
+        Expect(keep(differing) == std::pair(std::ptrdiff_t{2}, false),
+               "a pass that differs while another program reads the older answer: that answer is not found any more");
+      }
+      std::filesystem::remove_all(folder, error);
+    }
+
     const std::filesystem::path answers = EnvironmentWords(L"RENODX_TEST_ANSWERS");
-    const std::filesystem::path answer_path = answers / ("sprite_long_runs_" + key.substr(0, 32) + ".txt");
     std::error_code error;
-    const bool answers_there = !bench && !key.empty() && std::filesystem::is_directory(answers, error);
+    const bool answers_there = std::filesystem::is_directory(answers, error);
     RememberedAnswer remembered;
     if (bench) {
       remembered.why_not = "-bench";
@@ -9885,11 +9887,8 @@ int wmain(int argc, wchar_t** argv) {
       remembered.why_not = "RENODX_TEST_ANSWERS names no folder that is there, so no answer is remembered";
     } else if (!EnvironmentWords(L"RENODX_TEST_ASK_ANEW").empty()) {
       remembered.why_not = "RENODX_TEST_ASK_ANEW is set";
-    } else if (std::ifstream file(answer_path, std::ios::binary); file) {
-      remembered = ReadAnswer(std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()), key,
-                              now);
     } else {
-      remembered.why_not = "no answer with this key is remembered";
+      remembered = FindAnswer(answers, key, now);
     }
     std::printf("  the long runs' key: %s\n", key.c_str());
     if (remembered.right) {
@@ -9898,64 +9897,54 @@ int wmain(int argc, wchar_t** argv) {
                   "key (RENODX_TEST_ASK_ANEW=1 asks them anew)\n",
                   forms_words.c_str(), std::format("{:%Y-%m-%d %H:%M} UTC", remembered.asked).c_str());
     } else {
-      std::printf("  the sprite rows (%s): the long runs are asked: %s\n", forms_words.c_str(), remembered.why_not);
+      std::printf("  the sprite rows (%s): the long runs are asked: %s\n", forms_words.c_str(), remembered.why_not.c_str());
       std::fflush(stdout);
       // A run that ends red or not at all leaves no older answer behind.
-      if (answers_there) {
-        std::filesystem::remove(answer_path, error);
+      if (answers_there && !bench) {
+        std::filesystem::remove(AnswerPath(answers, key), error);
       }
-      std::vector<LongRunThread> shares;
+      LongRunPass pass = {.key = key};
       if (!long_runs.run_lanes.empty()) {
         const auto start = std::chrono::steady_clock::now();
-        // hardware_concurrency may say 0 (not known): one thread then.
-        shares = AskLongRunsOnThreads(long_runs, std::clamp<size_t>(std::thread::hardware_concurrency(), 1, 12),
-                                      (bench ? 12 : 0));
+        pass = AskLongRunsOnThreads(long_runs, (bench ? 12 : 0));
         const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
         std::printf("  the sprite rows (%s), %zu long runs in one pass: %zu threads, %s inputs in %.0f s\n",
-                    forms_words.c_str(), long_runs.run_lanes.size(), shares.size(),
+                    forms_words.c_str(), long_runs.run_lanes.size(), pass.shares.size(),
                     (bench ? "about 2^20 (-bench: not the full run)" : "all 2^32"), took.count());
       }
-      const auto run_words = [&](size_t run_index) {
-        const size_t lane = long_runs.run_lanes[run_index];
-        return ((lane == ROW_WORDS) ? std::string("every lane at once") : std::format("lane {} alone", lane));
-      };
-      uint64_t inputs_asked = 0;
-      std::vector<bool> run_differs(long_runs.run_lanes.size());
-      for (const LongRunThread& share : shares) {
-        inputs_asked += share.inputs_asked;
-        if (!share.differs) continue;
-        run_differs[share.run_index] = true;
-        std::printf("  the sprite rows' %s stub, %s, differs at input %#llx\n", STUB_FORM_WORDS[run_forms[share.entry]],
-                    run_words(share.run_index).c_str(), share.differs_at);
+      for (const std::string& difference : pass.differences) {
+        std::printf("  the sprite rows' %s\n", difference.c_str());
       }
-      const bool one_differs = std::ranges::find(run_differs, true) != run_differs.end();
+      const bool one_differs = !pass.differences.empty();
+      std::vector<bool> run_differs(long_runs.run_lanes.size());
+      for (const LongRunThread& share : pass.shares) {
+        if (share.differs) {
+          run_differs[share.run_index] = true;
+        }
+      }
       for (size_t run_index = 0; run_index < run_differs.size(); ++run_index) {
         // A run the pass left at another run's difference has no answer.
         if (one_differs && !run_differs[run_index]) {
           std::printf("  the sprite rows, %s: not asked to the end, another long run differs\n",
-                      run_words(run_index).c_str());
+                      LongRunWords(long_runs.run_lanes[run_index]).c_str());
           continue;
         }
         char check[192];
         std::snprintf(check, sizeof(check), "the sprite rows' stubs (%s) give the game's words for %s values in %s",
-                      forms_words.c_str(), (bench ? "2^20 (-bench)" : "all 2^32"), run_words(run_index).c_str());
+                      forms_words.c_str(), (bench ? "2^20 (-bench)" : "all 2^32"),
+                      LongRunWords(long_runs.run_lanes[run_index]).c_str());
         Expect(!run_differs[run_index], check);
       }
-      if (!bench && !shares.empty() && !one_differs) {
-        Expect(inputs_asked == LONG_RUN_INPUTS, "the long runs' threads asked 2^32 inputs together");
-      }
-      // Only a whole green answer: every long run of the test in this one process, and no failed check in it.
-      if (answers_there && part_count == 1 && failures == 0) {
-        const std::filesystem::path unfinished =
-            answers / std::format("sprite_long_runs_{}.unfinished", GetCurrentProcessId());
-        std::ofstream file(unfinished, std::ios::binary | std::ios::trunc);
-        file << AnswerText(key, std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
-        file.close();
-        if (file) {
-          std::filesystem::rename(unfinished, answer_path, error);
+      if (!bench && !pass.shares.empty() && !one_differs) {
+        Expect(pass.inputs_asked == LONG_RUN_INPUTS, "the long runs' threads asked 2^32 inputs together");
+        if (part_count == 1) {
+          Expect(pass.whole_and_right, "the long runs' pass is whole: every run, in every form's own stub");
         }
-        std::printf("  the long runs' answer is %s\n",
-                    ((file && !error) ? "remembered" : "not remembered: the file could not be written"));
+      }
+      // An answer only from a process without a failed check; a difference always.
+      if (answers_there && (failures == 0 || one_differs)) {
+        const auto ended = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+        std::printf("  the long runs' answer is %s\n", KeepAnswer(answers, pass, ended).c_str());
       }
     }
     std::printf("  part %u of %u: %zu of %zu long runs\n", part, part_count, long_runs.run_lanes.size(),

@@ -19,30 +19,49 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "../cpu_isa.hpp"
+#include "../game_code.hpp"
 #include "../loader_api.h"
+#include "../sites.h"
+#include "../trampoline.hpp"
 
 #pragma comment(lib, "bcrypt")
 
 // game_code_test's long runs (the sprite rows' stubs over every 2^32 inputs, over an hour of CPU time) and their
 // remembered answer: they are asked again only when something their answer depends on has changed.
 // This file is all that decides an answer besides what LongRunInputs points at, so nothing of the runs belongs outside
-// it. Their key is one hash over: this file's bytes (LANES, the classes, the loop, the key's own rules), the machine code
-// the compiler made of the loop, the compiler, the processor, and the test's own pieces (each form's stub, the game's
-// region and half in the image, the reference's copy of the half, the runner), as they stand in memory. A stub or the
+// it: neither how many threads ask how many inputs, nor whether a pass was whole, nor what is kept of it. Their key is
+// one hash over: this file's bytes (LANES, the classes, the loop, the key's own rules), the machine code the compiler made of
+// the loop, the compiler, the processor, and what the runs' own LongRunInputs lead to (each form's stub, the game's
+// region and half in the image, the reference's copy of the half, the runner), as it stands in memory. A stub or the
 // runner lies elsewhere when another row takes code near the game in front of it: a jump that leads where it has to
 // counts by where it leads, any other by its bytes.
+// A pass that differs under a key is kept beside the answers, as <answer>.red: a green pass with the same key before or
+// after it means that the key misses something or that the machine is not sound, so no answer with this key is read or
+// written until a person has deleted that file.
 namespace twattila::attila64_plugin::test {
+
+// The half's function is its whole held range; the region runs from the sprite rows' site to that stub's way on.
+inline constexpr const Site& ROWS_SITE = SITES[LABEL_SPRITE_ROWS];
+inline constexpr const HeldRange& HALF_RANGE = *std::ranges::find(HELD_RANGES, LABEL_HALF_ENTRY, &HeldRange::label);
+inline constexpr uintptr_t HALF_ENTRY = HALF_RANGE.lo;
+inline constexpr size_t HALF_BYTES = HALF_RANGE.hi - HALF_RANGE.lo;
+inline constexpr uintptr_t ROWS_REGION = ROWS_SITE.address;
+inline constexpr uintptr_t ROWS_REGION_END = SPRITE_ROWS_DONE;
+// The sprite rows' site replaced one instruction; the game's next one, where the stub's second way out goes on.
+inline constexpr std::array<uint8_t, 9> ROWS_SCRATCH_STORE = {0xf3, 0x0f, 0x11, 0x84, 0x24, 0x94, 0x00, 0x00, 0x00};
 
 // The row's 20 words in the row's order, [rbx + 0x10 + 2 x lane]: where each one's float comes from. A product is
 // [rsp + offset] x [rsp + second] in the game's operand order; both products share [rsp + 0x6c].
@@ -113,10 +132,18 @@ inline constexpr auto LONG_RUN_LANES = [] {
 }();
 static_assert(ZERO_LANE < ROW_WORDS && (2 * ROW_WORDS) % sizeof(uint64_t) == 0);
 
-// What the runs take from the test. The TLS functions come as pointers: AskLongRuns must hold no reference out of itself.
+// A form of the sprite rows' stub: where the runs enter it, either its own first byte or ROWS_REGION, whose site's jump
+// leads to it, and what the key needs to know of it.
+struct LongRunForm {
+  uintptr_t entry = 0;
+  const char* name = nullptr;
+  size_t stub_bytes = 0;
+  std::span<const game_code::StubExit> exits;
+};
+// What the runs take from the test.
 struct LongRunInputs {
-  std::vector<uintptr_t> row_entries;  // where the runs enter each form
-  std::vector<size_t> run_lanes;       // of LONG_RUN_LANES
+  std::vector<LongRunForm> forms;
+  std::vector<size_t> run_lanes;  // of LONG_RUN_LANES
   RowsRunner rows_runner = nullptr;
   uintptr_t rows_runner_next = 0;
   HalfCall reference_half = nullptr;
@@ -124,12 +151,34 @@ struct LongRunInputs {
   DWORD exit_slot = 0;
   DWORD fallback_slot = 0;
   DWORD runner_end_slot = 0;
-  decltype(&TlsSetValue) set_slot = &TlsSetValue;
-  decltype(&TlsGetValue) get_slot = &TlsGetValue;
+  // For the key: the runner's code from its first way out on, with the marked one and the runner behind it, to its end.
+  uintptr_t exit_pad = 0;
+  uintptr_t fallback_pad = 0;
+  uintptr_t rows_runner_end = 0;
 };
 
 // 32 rows a call of the runner: their memory fits a core's first cache.
 inline constexpr size_t LONG_RUN_BATCH = 32;
+// Never more threads: the gate shares the PC with other builds.
+inline constexpr size_t LONG_RUN_THREADS_MAX = 12;
+// A share starts at a multiple of 32, as the classes do: no call holds inputs of two classes, whose ways its one mark
+// could not tell apart, with any number of threads.
+[[nodiscard]] constexpr uint64_t LongRunShareFirst(size_t index, size_t thread_count) {
+  return (LONG_RUN_INPUTS / LONG_RUN_BATCH * index / thread_count) * LONG_RUN_BATCH;
+}
+static_assert(DENORMAL_HALF_FIRST % LONG_RUN_BATCH == 0 && NORMAL_HALF_FIRST % LONG_RUN_BATCH == 0);
+static_assert([] {
+  for (size_t thread_count = 1; thread_count <= LONG_RUN_THREADS_MAX; ++thread_count) {
+    if (LongRunShareFirst(0, thread_count) != 0 || LongRunShareFirst(thread_count, thread_count) != LONG_RUN_INPUTS) {
+      return false;
+    }
+    for (size_t index = 0; index < thread_count; ++index) {
+      if (LongRunShareFirst(index, thread_count) % LONG_RUN_BATCH != 0) return false;
+    }
+  }
+  return true;
+}());
+
 struct LongRunThread {
   std::array<LightRow, LONG_RUN_BATCH> rows;
   std::array<RowPointers, LONG_RUN_BATCH> pointers;
@@ -139,10 +188,13 @@ struct LongRunThread {
   std::array<std::array<uint16_t, ROW_WORDS>, LONG_RUN_BATCH> expected;
   std::array<uint16_t, LONG_RUN_BATCH> halves = {};
   std::array<uint8_t, 2 * ROW_WORDS> other_words;
+  // As pointers: AskLongRuns must hold no reference out of itself.
+  decltype(&TlsSetValue) set_slot = &TlsSetValue;
+  decltype(&TlsGetValue) get_slot = &TlsGetValue;
   uint64_t inputs_asked = 0;
   bool differs = false;
   size_t run_index = 0;
-  size_t entry = 0;
+  size_t form_index = 0;
   uint64_t differs_at = 0;
 };
 
@@ -153,7 +205,7 @@ struct LongRunThread {
 // memory, the stack cookie that safebuffers leaves out): that would make the key change with every other line of the test.
 __declspec(noinline, safebuffers) static void AskLongRuns(const LongRunInputs& inputs, uint64_t first, uint64_t last,
                                              std::atomic<bool>* one_differs, LongRunThread* thread) {
-  inputs.set_slot(inputs.exit_slot, reinterpret_cast<void*>(inputs.rows_runner_next));
+  thread->set_slot(inputs.exit_slot, reinterpret_cast<void*>(inputs.rows_runner_next));
   for (uint64_t input = first; input < last && !one_differs->load(std::memory_order_relaxed); input += LONG_RUN_BATCH) {
     const size_t count = static_cast<size_t>(std::min<uint64_t>(LONG_RUN_BATCH, last - input));
     bool denormal = false;
@@ -162,7 +214,7 @@ __declspec(noinline, safebuffers) static void AskLongRuns(const LongRunInputs& i
       denormal = denormal || ((x & 0x7fffffff) >= DENORMAL_HALF_FIRST && (x & 0x7fffffff) < NORMAL_HALF_FIRST);
       thread->halves[row] = static_cast<uint16_t>(inputs.reference_half(&x));
     }
-    inputs.set_slot(inputs.runner_end_slot, thread->pointers.data() + count);
+    thread->set_slot(inputs.runner_end_slot, thread->pointers.data() + count);
     for (size_t run_index = 0; run_index < inputs.run_lanes.size(); ++run_index) {
       const size_t lane = inputs.run_lanes[run_index];
       const size_t lanes_first = ((lane == ROW_WORDS) ? 0 : lane);
@@ -175,16 +227,16 @@ __declspec(noinline, safebuffers) static void AskLongRuns(const LongRunInputs& i
           thread->expected[row][index] = thread->halves[row];
         }
       }
-      for (size_t entry = 0; entry < inputs.row_entries.size(); ++entry) {
+      for (size_t form_index = 0; form_index < inputs.forms.size(); ++form_index) {
         for (size_t row = 0; row < count; ++row) {
           std::memcpy(reinterpret_cast<uint8_t*>(thread->pointers[row].rbx + ROW_WORDS_OFFSET), thread->other_words.data(),
                       2 * ROW_WORDS);
         }
-        inputs.set_slot(inputs.target_slot, reinterpret_cast<void*>(inputs.row_entries[entry]));
-        inputs.set_slot(inputs.fallback_slot, nullptr);
+        thread->set_slot(inputs.target_slot, reinterpret_cast<void*>(inputs.forms[form_index].entry));
+        thread->set_slot(inputs.fallback_slot, nullptr);
         inputs.rows_runner(thread->pointers.data());
         // The input that differs: the call's first for the way.
-        uint64_t differs_at = (((inputs.get_slot(inputs.fallback_slot) != nullptr) == denormal) ? last : input);
+        uint64_t differs_at = (((thread->get_slot(inputs.fallback_slot) != nullptr) == denormal) ? last : input);
         for (size_t row = 0; row < count && differs_at == last; ++row) {
           uint64_t differing_bits = 0;
           for (size_t offset = 0; offset < 2 * ROW_WORDS; offset += sizeof(uint64_t)) {
@@ -203,7 +255,7 @@ __declspec(noinline, safebuffers) static void AskLongRuns(const LongRunInputs& i
         if (differs_at == last) continue;
         thread->differs = true;
         thread->run_index = run_index;
-        thread->entry = entry;
+        thread->form_index = form_index;
         thread->differs_at = differs_at;
         *one_differs = true;
         return;
@@ -218,45 +270,6 @@ __declspec(noinline, safebuffers) static void AskLongRuns(const LongRunInputs& i
     }
     thread->inputs_asked += count;
   }
-}
-
-// The long runs in one pass over the 2^32 inputs, an equal share a thread. `share_shift`: only the first 2^-shift of each
-// share (the bench's, which is no gate). The first difference ends the pass on every thread. What each thread found.
-[[nodiscard]] static std::vector<LongRunThread> AskLongRunsOnThreads(const LongRunInputs& inputs, size_t thread_count,
-                                                                     uint32_t share_shift) {
-  std::vector<LongRunThread> shares(thread_count);
-  std::atomic<bool> one_differs = false;
-  // 2^32 need not be a multiple of the thread count, so the shares may differ by one input, and the last one ends at 2^32.
-  const auto share_first = [thread_count](size_t index) { return (LONG_RUN_INPUTS * index) / thread_count; };
-  std::vector<std::thread> threads;
-  for (size_t index = 0; index < thread_count; ++index) {
-    threads.emplace_back([&, index] {
-      LongRunThread& share = shares[index];
-      for (size_t row = 0; row < LONG_RUN_BATCH; ++row) {
-        for (size_t offset = 0; offset < share.rows[row].bytes.size(); offset += sizeof(FLOAT_ONE)) {
-          std::memcpy(share.rows[row].bytes.data() + offset, &FLOAT_ONE, sizeof(FLOAT_ONE));
-        }
-        const auto memory = reinterpret_cast<uintptr_t>(share.rows[row].bytes.data());
-        share.pointers[row] = {.rsp = memory + LIGHT_RSP, .rbx = memory + LIGHT_ROW, .r13 = memory + LIGHT_R13,
-                               .r15 = memory + LIGHT_R15};
-        for (size_t lane = 0; lane < ROW_WORDS; ++lane) {
-          share.sources[row][lane] = reinterpret_cast<uint8_t*>(
-              LaneSource(LANES[lane], memory + LIGHT_RSP, memory + LIGHT_R13, memory + LIGHT_R15));
-        }
-        share.expected[row].fill(HALF_ONE);
-        share.expected[row][ZERO_LANE] = 0;
-      }
-      share.other_words.fill(0xa5);
-      // Windows starts a thread with this value: every exception masked, to nearest, denormals as they are.
-      _mm_setcsr(0x1f80);
-      const uint64_t first = share_first(index);
-      AskLongRuns(inputs, first, first + ((share_first(index + 1) - first) >> share_shift), &one_differs, &share);
-    });
-  }
-  for (std::thread& thread : threads) {
-    thread.join();
-  }
-  return shares;
 }
 
 // One thing the answer depends on. A piece that is no code has address 0 and no jumps.
@@ -311,10 +324,23 @@ struct KeyPiece {
   return Sha256(all);
 }
 
-// The pieces that are the same for every caller: this file, the loop's machine code, the compiler, the processor.
-[[nodiscard]] static std::vector<KeyPiece> OwnKeyPieces() {
+// The first byte of the stub that `entry` leads to.
+[[nodiscard]] static uintptr_t StubBehind(uintptr_t entry) {
+  if (entry != ROWS_REGION) return entry;
+  int32_t displacement = 0;
+  std::memcpy(&displacement, reinterpret_cast<const uint8_t*>(entry + 1), sizeof(displacement));
+  return entry + trampoline::JUMP_BYTES + displacement;
+}
+
+// All that an answer depends on: this file, the loop's machine code, the compiler, the processor, and what the runs with
+// these `inputs` enter and call, read where they enter and call it.
+[[nodiscard]] static std::vector<KeyPiece> LongRunKeyPieces(const LongRunInputs& inputs) {
   const auto text_piece = [](const char* name, std::string_view text) {
     return KeyPiece{.name = name, .bytes = {text.begin(), text.end()}};
+  };
+  const auto code_piece = [](std::string name, uintptr_t address, size_t size, std::vector<KeyPiece::Jump> jumps) {
+    const auto* const code = reinterpret_cast<const uint8_t*>(address);
+    return KeyPiece{.name = std::move(name), .bytes = {code, code + size}, .address = address, .jumps = std::move(jumps)};
   };
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc23-extensions"
@@ -349,7 +375,7 @@ struct KeyPiece {
 #else
   constexpr const char* RUNTIME = "static";
 #endif
-  return {
+  std::vector<KeyPiece> pieces = {
       std::move(file),
       std::move(loop),
       text_piece("the compiler", std::format("clang {}, MSVC {}, library {}, C++ {}, C library {}", __clang_version__,
@@ -358,6 +384,107 @@ struct KeyPiece {
                                               brand_text.substr(0, brand_text.find('\0')), leaf1[0], cpu.leaf1_ecx,
                                               cpu.leaf7_ebx, cpu.enabled_state)),
   };
+
+  std::string entry_words;
+  for (const LongRunForm& form : inputs.forms) {
+    std::vector<KeyPiece::Jump> exits;
+    for (const game_code::StubExit& stub_exit : form.exits) {
+      exits.push_back(
+          {.rel32_offset = stub_exit.rel32_offset, .target = stub_exit.target, .stands_for = stub_exit.target});
+    }
+    pieces.push_back(
+        code_piece(std::format("the {} stub", form.name), StubBehind(form.entry), form.stub_bytes, std::move(exits)));
+    entry_words += ((form.entry == ROWS_REGION) ? ", by the region" : ", by its stub");
+  }
+  pieces.push_back(code_piece(
+      "the game's region", ROWS_REGION, ROWS_REGION_END + trampoline::JUMP_BYTES - ROWS_REGION,
+      {{.rel32_offset = 1, .target = StubBehind(ROWS_REGION), .stands_for = 1},
+       {.rel32_offset = SPRITE_ROWS_FALLBACK + 1 - ROWS_REGION, .target = inputs.fallback_pad, .stands_for = 2},
+       {.rel32_offset = ROWS_REGION_END + 1 - ROWS_REGION, .target = inputs.exit_pad, .stands_for = 3}}));
+  pieces.push_back(code_piece("the game's half", HALF_ENTRY, HALF_BYTES, {}));
+  pieces.push_back(code_piece("the reference half", reinterpret_cast<uintptr_t>(inputs.reference_half), HALF_BYTES, {}));
+  // The marked way out ends with its jump to the game's code; the runner follows it. What the runs enter must lie in the
+  // piece, else it has no bytes and there is no key.
+  constexpr uint32_t BEHIND_FALLBACK = SPRITE_ROWS_FALLBACK + static_cast<uint32_t>(ROWS_SCRATCH_STORE.size());
+  const auto rows_runner = reinterpret_cast<uintptr_t>(inputs.rows_runner);
+  const bool in_order = (inputs.exit_pad < inputs.fallback_pad && inputs.fallback_pad < rows_runner
+                         && rows_runner < inputs.rows_runner_next && inputs.rows_runner_next < inputs.rows_runner_end);
+  pieces.push_back(code_piece("the runner", inputs.exit_pad, (in_order ? inputs.rows_runner_end - inputs.exit_pad : 0),
+                              {{.rel32_offset = rows_runner - sizeof(int32_t) - inputs.exit_pad, .target = BEHIND_FALLBACK,
+                                .stands_for = BEHIND_FALLBACK}}));
+  pieces.push_back(text_piece(
+      "the places",
+      std::format("slots {} {} {} {}, ways out +{}, runner +{}, next row +{}, region {:#x}, half {:#x}, forms{}",
+                  inputs.target_slot, inputs.exit_slot, inputs.fallback_slot, inputs.runner_end_slot,
+                  inputs.fallback_pad - inputs.exit_pad, rows_runner - inputs.exit_pad,
+                  inputs.rows_runner_next - inputs.exit_pad, ROWS_REGION, HALF_ENTRY, entry_words)));
+  return pieces;
+}
+
+[[nodiscard]] static std::string LongRunWords(size_t lane) {
+  return ((lane == ROW_WORDS) ? std::string("every lane at once") : std::format("lane {} alone", lane));
+}
+
+// The long runs in one pass over the inputs, and what may be kept of it.
+struct LongRunPass {
+  std::string key;
+  std::vector<LongRunThread> shares;     // what each thread found
+  std::vector<std::string> differences;  // in words: the form's stub, the run, the input
+  uint64_t inputs_asked = 0;
+  // Every long run of LONG_RUN_LANES over every one of the 2^32 inputs in each form's own stub, and nothing differs.
+  bool whole_and_right = false;
+};
+
+// An equal share a thread, one thread where the machine does not say how many it has. `share_shift`: only the first
+// 2^-shift of each share (the bench's, which is no gate). The first difference ends the pass on every thread.
+[[nodiscard]] static LongRunPass AskLongRunsOnThreads(const LongRunInputs& inputs, uint32_t share_shift) {
+  const size_t thread_count = std::clamp<size_t>(std::thread::hardware_concurrency(), 1, LONG_RUN_THREADS_MAX);
+  LongRunPass pass = {.key = AnswerKey(LongRunKeyPieces(inputs)), .shares = std::vector<LongRunThread>(thread_count)};
+  std::atomic<bool> one_differs = false;
+  std::vector<std::thread> threads;
+  for (size_t index = 0; index < thread_count; ++index) {
+    threads.emplace_back([&, index] {
+      LongRunThread& share = pass.shares[index];
+      for (size_t row = 0; row < LONG_RUN_BATCH; ++row) {
+        for (size_t offset = 0; offset < share.rows[row].bytes.size(); offset += sizeof(FLOAT_ONE)) {
+          std::memcpy(share.rows[row].bytes.data() + offset, &FLOAT_ONE, sizeof(FLOAT_ONE));
+        }
+        const auto memory = reinterpret_cast<uintptr_t>(share.rows[row].bytes.data());
+        share.pointers[row] = {.rsp = memory + LIGHT_RSP, .rbx = memory + LIGHT_ROW, .r13 = memory + LIGHT_R13,
+                               .r15 = memory + LIGHT_R15};
+        for (size_t lane = 0; lane < ROW_WORDS; ++lane) {
+          share.sources[row][lane] = reinterpret_cast<uint8_t*>(
+              LaneSource(LANES[lane], memory + LIGHT_RSP, memory + LIGHT_R13, memory + LIGHT_R15));
+        }
+        share.expected[row].fill(HALF_ONE);
+        share.expected[row][ZERO_LANE] = 0;
+      }
+      share.other_words.fill(0xa5);
+      // Windows starts a thread with this value: every exception masked, to nearest, denormals as they are.
+      _mm_setcsr(0x1f80);
+      const uint64_t first = LongRunShareFirst(index, thread_count);
+      const uint64_t size = LongRunShareFirst(index + 1, thread_count) - first;
+      AskLongRuns(inputs, first, first + (size >> share_shift), &one_differs, &share);
+    });
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  for (const LongRunThread& share : pass.shares) {
+    pass.inputs_asked += share.inputs_asked;
+    if (!share.differs) continue;
+    pass.differences.push_back(std::format("{} stub, {}, differs at input {:#x}", inputs.forms[share.form_index].name,
+                                           LongRunWords(inputs.run_lanes[share.run_index]), share.differs_at));
+  }
+  std::vector<uintptr_t> stubs;
+  for (const LongRunForm& form : inputs.forms) {
+    stubs.push_back(StubBehind(form.entry));
+  }
+  std::ranges::sort(stubs);
+  const bool each_form_asked = (!stubs.empty() && std::ranges::adjacent_find(stubs) == stubs.end());
+  pass.whole_and_right = !pass.key.empty() && pass.differences.empty() && pass.inputs_asked == LONG_RUN_INPUTS && each_form_asked
+                         && std::ranges::equal(inputs.run_lanes, LONG_RUN_LANES);
+  return pass;
 }
 
 // The set variable's words, or nothing.
@@ -382,7 +509,7 @@ inline constexpr std::chrono::days ANSWER_AGE_MAX{30};
 struct RememberedAnswer {
   bool right = false;
   AnswerTime asked = {};
-  const char* why_not = nullptr;
+  std::string why_not;
 };
 // `text` counts only when it is byte for byte the answer this key would have got at the time it names.
 [[nodiscard]] static RememberedAnswer ReadAnswer(std::string_view text, std::string_view key, AnswerTime now) {
@@ -400,6 +527,68 @@ struct RememberedAnswer {
   if (text != AnswerText(key, asked)) return {.why_not = "the remembered answer is damaged or not of this key"};
   if (now - asked > ANSWER_AGE_MAX) return {.asked = asked, .why_not = "the remembered answer is over 30 days old"};
   return {.right = true, .asked = asked};
+}
+
+// Where the answer with this key lies in the answers' folder, and what a pass that differed under it left.
+[[nodiscard]] static std::filesystem::path AnswerPath(const std::filesystem::path& answers, std::string_view key) {
+  return answers / std::format("sprite_long_runs_{}.txt", key.substr(0, 32));
+}
+[[nodiscard]] static std::filesystem::path RedPath(const std::filesystem::path& answers, std::string_view key) {
+  std::filesystem::path red_path = AnswerPath(answers, key);
+  red_path += ".red";
+  return red_path;
+}
+// A red file that cannot be looked at counts as there.
+[[nodiscard]] static bool RedIsThere(const std::filesystem::path& answers, std::string_view key) {
+  std::error_code error;
+  return std::filesystem::status(RedPath(answers, key), error).type() != std::filesystem::file_type::not_found;
+}
+
+[[nodiscard]] static RememberedAnswer FindAnswer(const std::filesystem::path& answers, std::string_view key,
+                                                 AnswerTime now) {
+  if (RedIsThere(answers, key)) {
+    return {.why_not = std::format("a pass with this key differed, find the cause, then delete {}",
+                                   RedPath(answers, key).string())};
+  }
+  std::ifstream file(AnswerPath(answers, key), std::ios::binary);
+  if (!file) return {.why_not = "no answer with this key is remembered"};
+  return ReadAnswer(std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()), key, now);
+}
+
+// Keeps what may be kept of a pass in the answers' folder. Returns what it did, in words.
+[[nodiscard]] static std::string KeepAnswer(const std::filesystem::path& answers, const LongRunPass& pass,
+                                            AnswerTime now) {
+  const std::filesystem::path answer_path = AnswerPath(answers, pass.key);
+  std::error_code error;
+  if (!pass.differences.empty()) {
+    // First this file: the older answer may be held by a reader, and then it stays.
+    std::ofstream file(RedPath(answers, pass.key), std::ios::binary | std::ios::app);
+    file << std::format("key {}\nasked {:%Y-%m-%d %H:%M:%S} UTC\n", pass.key, now);
+    for (const std::string& difference : pass.differences) {
+      file << "the sprite rows' " << difference << "\n";
+    }
+    file.close();
+    std::filesystem::remove(answer_path, error);
+    return std::format("{} {}", (file ? "not remembered, and none with this key until a person deletes"
+                                      : "not remembered, BUT THE DIFFERENCE COULD NOT BE WRITTEN to"),
+                       RedPath(answers, pass.key).string());
+  }
+  if (!pass.whole_and_right) return "not remembered: the pass was not whole";
+  if (RedIsThere(answers, pass.key)) {
+    return std::format("not remembered: another pass with this key differed, find the cause, then delete {}",
+                       RedPath(answers, pass.key).string());
+  }
+  const std::filesystem::path unfinished =
+      answers / std::format("sprite_long_runs_{}.unfinished", GetCurrentProcessId());
+  std::ofstream file(unfinished, std::ios::binary | std::ios::trunc);
+  file << AnswerText(pass.key, now);
+  file.close();
+  if (file) {
+    std::filesystem::rename(unfinished, answer_path, error);
+    if (!error) return "remembered";
+  }
+  std::filesystem::remove(unfinished, error);
+  return "not remembered: the file could not be written";
 }
 
 }  // namespace twattila::attila64_plugin::test
