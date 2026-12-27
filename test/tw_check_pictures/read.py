@@ -84,7 +84,7 @@ def chunks(path, wanted):
             fmt, width, height, _slices, row_bytes, _first, rows, _mips = struct.unpack_from("<8I", data, start)
             kind_of, channels = FORMATS[fmt]
             texels = np.frombuffer(data, np.uint8, rows * row_bytes, start + 32).reshape(rows, row_bytes)[:height, :width * channels * np.dtype(kind_of).itemsize]
-            found[name] = unpacked(fmt, np.ascontiguousarray(texels).view(kind_of).reshape(height, width, channels))
+            found[name] = unpacked(fmt, texels.copy().view(kind_of).reshape(height, width, channels))  # its own: a view keeps the file open, which done() deletes
         at += size
     return found
 
@@ -183,7 +183,7 @@ def depth_colours(depth):
     return np.where(depth[..., None] >= SKY, np.array([1.0, 0.0, 0.0]), np.stack([np.zeros_like(near), near, np.zeros_like(near)], -1))
 
 
-def nrd_numbers(picture, view_z, normal_roughness, recorded_normals):
+def nrd_numbers(picture, view_z, normal_roughness, recorded_normals, matte_distance):
     """What the picture's fields hold; the fields' names and scales are left out. Field pixel p shows the picture's pixel 4 p + 2, or 4 p + 1
     where NRD's division and product of floats fell short before they were cut (REBLUR_Validation.cs.hlsl:49-56), each way for itself."""
     height, width = view_z.shape
@@ -237,6 +237,10 @@ def nrd_numbers(picture, view_z, normal_roughness, recorded_normals):
         distance = field(index)
         numbers[f"{name}_distance_white"] = share((distance == 255).all(-1))
         numbers[f"{name}_distance_none"] = share((distance[..., 0] == 255) & (distance[..., 1] == 0))
+    # Her form goes to 2 and her fields are white from 1 on [NV: NRD.hlsli REBLUR_FrontEnd_CompressHitDist]: 3 m + .1 of the depth and more. So
+    # the far ones are counted in what she was given: from there to 200 times as far. Metres in their place are nearly all cut to 2.
+    given = matte_distance[at]
+    numbers["matte_distance_far"] = share((given >= 1.0) & (given < 1.99))
     return numbers
 
 
@@ -263,14 +267,14 @@ def judge_nrd(numbers, still):
 
 def nrd(play, recording, still, keep):
     frame, files = last_dump(play)
-    data = chunks(files["bounce"], {"nrd_pair_validation", "nrd_pair_view_z", "nrd_pair_normal_roughness"})
+    data = chunks(files["bounce"], {"nrd_pair_validation", "nrd_pair_view_z", "nrd_pair_normal_roughness", "nrd_pair_diffuse"})
     if "nrd_pair_validation" not in data:
         say("there", False, "no nrd_pair_validation in the dump")
         return
     requests = sorted(pathlib.Path(recording).glob("request_*_1_bounce.bin"), key=lambda path: int(path.name.split("_")[1]))
     normals = chunks(requests[-1], {"normals"}).get("normals")
     picture = data["nrd_pair_validation"]
-    numbers = nrd_numbers(picture, data["nrd_pair_view_z"][..., 0], data["nrd_pair_normal_roughness"][..., 0], normals)
+    numbers = nrd_numbers(picture, data["nrd_pair_view_z"][..., 0], data["nrd_pair_normal_roughness"][..., 0], normals, data["nrd_pair_diffuse"][..., 3])
     numbers["frame"] = frame
     judge_nrd(numbers, still)
     Image.fromarray(picture[..., :3]).save(pathlib.Path(play, "nrd_validation.png"))
@@ -282,7 +286,7 @@ PLANTED = {
     "pair_matrix_jitter": lambda right, wrong: ("motion_magenta, jitter_red", wrong["motion_magenta"] >= 0.5 and (wrong["jitter_red"] > 0 or wrong["jitter_box_blank"])),
     "pair_depth_unit": lambda right, wrong: ("depth_right", wrong["depth_right"] < 0.5),
     "pair_no_guides": lambda right, wrong: ("normals_over_5_degrees", wrong["normals_over_5_degrees"] >= 10.0 * max(right["normals_over_5_degrees"], 1e-4)),
-    "pair_hit_metres": lambda right, wrong: ("matte_distance_white", wrong["matte_distance_white"] >= 5.0 * max(right["matte_distance_white"], 1e-3)),
+    "pair_hit_metres": lambda right, wrong: ("matte_distance_far", right["matte_distance_far"] >= 0.05 and wrong["matte_distance_far"] <= 0.5 * right["matte_distance_far"]),
     "pair_no_history": lambda right, wrong: ("empty", wrong["empty"]),
 }
 # The fields a fault does not reach: NRD draws them from other inputs alone. (A depth in another unit does reach the motion's, where the camera walks.)
@@ -317,7 +321,8 @@ def judge_half(name, half, raw, clean, numbers):
     middle = half.shape[1] // 2
     for side, there, whole in (("left", np.s_[:, :middle], raw), ("right", np.s_[:, middle + 64:], clean)):
         same = np.array_equal(half[there], whole[there])
-        apart = abs(float(half[there].mean(dtype=np.float64)) / max(float(whole[there].mean(dtype=np.float64)), 1e-9) - 1.0)
+        # The light alone: the bounce's fourth channel is the distance from the camera, hundreds of metres.
+        apart = abs(float(half[there][..., :3].mean(dtype=np.float64)) / max(float(whole[there][..., :3].mean(dtype=np.float64)), 1e-9) - 1.0)
         numbers[f"{name}_{side}_same_bytes"], numbers[f"{name}_{side}_mean_apart"] = same, apart
         say(f"half_{name}_{side}", same or apart <= 0.001, f"{'every byte' if same else 'NOT every byte, the mean'} of the {'raw' if side == 'left' else 'denoised'} play's{'' if same else f' within {apart:.5f}'}")
     luma = lambda light: light[..., :3].astype(np.float32) @ np.array([0.2126, 0.7152, 0.0722], np.float32)
@@ -647,7 +652,7 @@ def rr_faults():
 
 
 def made_nrd():
-    """The validation picture as REBLUR_Validation.cs.hlsl draws it for a ground, a sky and a camera whose motion is right: (picture, view depth, normals, the game's normals)."""
+    """The validation picture as REBLUR_Validation.cs.hlsl draws it for a ground, a sky and a camera whose motion is right: (picture, view depth, normals, the game's normals, the matte light's distance)."""
     height, width = 1080, 1920
     view_z = np.where(np.arange(height)[:, None] < 200, 1.0e7, 4000.0 / (np.arange(height)[:, None] - 180.0 + 1e-3)).repeat(width, 1).astype(np.float32)
     random = np.random.default_rng(1)
@@ -688,11 +693,11 @@ def made_nrd():
         put(index, np.where(land(index), colours[50], colours[0]))
     for index in (12, 15):
         put(index, np.full(3, 0.4) * land(index))
-    return np.clip(np.rint(picture * 255), 0, 255).astype(np.uint8), view_z, words, normals_of(words)[0]
+    return np.clip(np.rint(picture * 255), 0, 255).astype(np.uint8), view_z, words, normals_of(words)[0], random.uniform(0.2, 1.9, (height, width)).astype(np.float32)
 
 
-def nrd_faults(picture, words):
-    """What NRD's own shader draws for each planted wrong input: {fault: (picture, normals' texture)}."""
+def nrd_faults(picture, words, view_z, distance):
+    """What NRD's own shader draws for each planted wrong input: {fault: (picture, normals' texture, the matte light's distance)}."""
     height, width = picture.shape[:2]
     high, wide = height // 4, width // 4
     land = np.arange(high) * 4 + 2 >= 200
@@ -705,7 +710,8 @@ def nrd_faults(picture, words):
     pictures["pair_hit_metres"][place(12)][land] = 255
     pictures["pair_no_history"][:] = 0
     flat = np.full_like(words, 512 | (1023 << 10) | (900 << 20))
-    return {name: (made, flat if name == "pair_no_guides" else words) for name, made in pictures.items()}
+    metres = np.minimum(distance / (2.0 - distance) * (3.0 + 0.1 * view_z), 2.0)  # its front cuts them to her form's end
+    return {name: (made, flat if name == "pair_no_guides" else words, metres if name == "pair_hit_metres" else distance) for name, made in pictures.items()}
 
 
 def self_test(folder):
@@ -735,31 +741,32 @@ def self_test(folder):
         write_rr(folder / name.replace(" ", "_"), pictures)
         expect(f"Ray Reconstruction, {name}", row, rows_of(lambda: rr(folder / name.replace(" ", "_"), False)))
 
-    picture, view_z, words, normals = made_nrd()
-    right = nrd_numbers(picture, view_z, words, normals)
+    picture, view_z, words, normals, distance = made_nrd()
+    right = nrd_numbers(picture, view_z, words, normals, distance)
     for still in (False, True):
         expect(f"NRD's picture, right{', the camera stands' if still else ''}", None, rows_of(lambda: judge_nrd(right, still)))
-    for name, (made, given) in nrd_faults(picture, words).items():
-        numbers = nrd_numbers(made, view_z, given, normals)
+    for name, (made, given, given_distance) in nrd_faults(picture, words, view_z, distance).items():
+        numbers = nrd_numbers(made, view_z, given, normals, given_distance)
         seen = seen_alone(name, right, numbers)[1] and not PLANTED[name](right, right)[1]
         expect(f"NRD's picture, {name}, against the right one", None, [] if seen else [name])
-    spread = nrd_faults(picture, words)["pair_motion_sign"][0]
+    spread = nrd_faults(picture, words, view_z, distance)["pair_motion_sign"][0]
     spread[:270, 480:960, :3] = 0  # the roughness wrong too
-    _, seen, others = seen_alone("pair_motion_sign", right, nrd_numbers(spread, view_z, words, normals))
+    _, seen, others = seen_alone("pair_motion_sign", right, nrd_numbers(spread, view_z, words, normals, distance))
     expect("NRD's picture, pair_motion_sign in a second field", "roughness_off", [] if seen else others)
     aged = picture.copy()
     aged[540:810, :480, :3] = np.rint(frames_colours()[950])  # the matte light's history lost everywhere
-    expect("NRD's picture, no history on the ground", "history_matte", rows_of(lambda: judge_nrd(nrd_numbers(aged, view_z, words, normals), True)))
+    expect("NRD's picture, no history on the ground", "history_matte", rows_of(lambda: judge_nrd(nrd_numbers(aged, view_z, words, normals, distance), True)))
 
     random = np.random.default_rng(2)
     clean = np.full((360, 640, 3), 0.5, np.float32)
     raw = clean * random.uniform(0, 2, (360, 640, 1)).astype(np.float32)
     clean *= raw.mean() / 0.5
+    raw, clean = (np.concatenate([light, np.full((360, 640, 1), 150.0, np.float32)], -1) for light in (raw, clean))  # the bounce's fourth channel
     middle = 320
     joined = np.concatenate([raw[:, :middle], clean[:, middle:]], 1)
     expect("the half picture, right", None, rows_of(lambda: judge_half("matte", joined, raw, clean, {})))
     expect("the half picture, both halves raw", "grain_matte", rows_of(lambda: judge_half("matte", raw, raw, raw, {})))
-    expect("the half picture, the right half x .97", "half_matte_right", rows_of(lambda: judge_half("matte", np.concatenate([joined[:, :middle], joined[:, middle:] * 0.97], 1), raw, clean, {})))
+    expect("the half picture, the right half x .97", "half_matte_right", rows_of(lambda: judge_half("matte", np.concatenate([joined[:, :middle], joined[:, middle:] * np.array([0.97, 0.97, 0.97, 1.0], np.float32)], 1), raw, clean, {})))
     expect("the denoised play x .97", "energy_matte", rows_of(lambda: judge_half("matte", joined, raw, clean * 0.97, {})))
     print(f"SELF-TEST {'PASS' if not wrong else 'FAIL: ' + ', '.join(wrong)}")
     return bool(wrong)

@@ -32,7 +32,7 @@
 // - validation_roughness, validation_normals: the values handed over, within 2 / 255.
 // - validation_depth: green, z / (10 + z) within 2 / 255; the sky red.
 // - validation_motion: at most 5 % brighter than a tenth of a pixel; validation_magenta: at most 0.2 %.
-// - validation_history: under half of the full history on at most 1 % of the wall, both lobes.
+// - validation_history: under half of the full history on at most 1 % of the wall that was in sight in every frame, both lobes.
 // tests.exe <finish_pair.cso> half: the left half of both outputs is the input to the bit; in the right one, 64 pixels in from every side, the
 // root mean square off the light without its noise is at most 0.35 of the left one's.
 // tests.exe <finish_pair.cso> <pair_*>: one wrong input (nrd_d3d12.hpp AddTestSettings), which must fail the row run.ps1 names.
@@ -451,14 +451,14 @@ int main(int argc, char** argv) {
     constexpr uint32_t NAMES = 24;                      // the fields' rows with their names
     constexpr uint32_t BAR = FIELD_HEIGHT * 95 / 100;   // from here on fields 8 and 11 show their colours' scale
     constexpr uint32_t BOX = HEIGHT / 15;               // the jitter's small box, 16 rows down
-    // The share of a field's texels over the wall, or over the sky, for which `wrong` holds.
-    const auto share_of = [&](uint32_t field, bool sky, const auto& wrong) {
+    // The share of a field's texels over the wall (its columns before `wall_end`), or over the sky, for which `wrong` holds.
+    const auto share_of = [&](uint32_t field, bool sky, const auto& wrong, uint32_t wall_end = SKY_FROM - 8) {
       size_t count = 0;
       size_t found = 0;
       for (uint32_t y = NAMES; y < BAR; ++y) {
         for (uint32_t x = 0; x < FIELD_WIDTH; ++x) {
           const uint32_t source = (4 * x) + 2;  // the picture's column it shows
-          if (sky ? (source < SKY_FROM + 8) : (source >= SKY_FROM - 8)) continue;
+          if (sky ? (source < SKY_FROM + 8) : (source >= wall_end)) continue;
           ++count;
           found += wrong(shown[(size_t{(field / 4 * FIELD_HEIGHT) + y} * WIDTH) + (field % 4 * FIELD_WIDTH) + x]) ? 1 : 0;
         }
@@ -495,9 +495,11 @@ int main(int argc, char** argv) {
     row("validation_magenta", jittered <= 0.002, std::format("{:.4f} of the wall is moved by the jitter", jittered));
     const double normal = share_of(4, false, [&](const auto& texel) { return off(texel, {128, 128, 0}); });
     row("validation_normals", normal == 0.0, std::format("{:.4f} of the wall does not look at the camera", normal));
-    const auto red_side = [](const auto& texel) { return texel[0] > texel[2]; };  // NRD's colours: violet the full history, red none
-    const double matte_young = share_of(8, false, red_side);
-    const double shine_young = share_of(11, false, red_side);
+    const auto red_side = [](const auto& texel) { return texel[0] > texel[2]; };  // NRD's colours: nearly black the full history, then violet, blue, green, yellow; red none
+    // The wall comes out from behind the sky's edge: there its history is rightly young.
+    constexpr uint32_t ALWAYS_SEEN = SKY_FROM - 8 - static_cast<uint32_t>(MOVED * MOVING_FRAMES);
+    const double matte_young = share_of(8, false, red_side, ALWAYS_SEEN);
+    const double shine_young = share_of(11, false, red_side, ALWAYS_SEEN);
     row("validation_history", std::max(matte_young, shine_young) <= 0.01, std::format("{:.4f} of the wall's matte light and {:.4f} of its shine under half", matte_young, shine_young));
     std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
     return (failures == 0) ? 0 : 1;

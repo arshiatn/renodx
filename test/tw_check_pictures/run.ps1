@@ -106,7 +106,8 @@ try {
       '^still_half_not_denoised$' { Get-Verdict $name half, $dump, (Join-Path $Out 'still_raw'), (Join-Path $Out 'still') 'grain_matte'; Remove-Dump $name }
       '^still_half_pair_no_history$' {
         Get-Verdict "$name, the picture" nrd, $dump, $take, '--still', '--keep' 'there'
-        Get-Verdict "$name, the halves" half, $dump, (Join-Path $Out 'still_raw'), (Join-Path $Out 'still') 'grain_matte'
+        # Not the grain: without a history her blur alone cleans as well. Its light is another one than the denoised play's.
+        Get-Verdict "$name, the halves" half, $dump, (Join-Path $Out 'still_raw'), (Join-Path $Out 'still') 'half_shine_right'
         Remove-Dump $name, 'still', 'still_raw', 'still_half'
       }
     }
