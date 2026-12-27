@@ -41,6 +41,8 @@
 //            placement turns (a unit's, grass') is met a third time, on a second copy of the mesh that stands turned beside the first. How thick a leaf is: the alpha
 //            of its colour texture, 180 of 255 all over it, whatever the rain, the fire and the fade make of the alpha that cuts it.
 //            Faults (run.ps1's, in the helper): roles, address, corners, last_scene, opacity, placement.
+//   second   the second colour map (s_ambient_map) of a wall is read at the level of its own UV, and that mip is on the card.
+//            Faults (the helper's): second_level, second_count.
 //   counted  40 s of a still view: every texture the hits read keeps its finest mip. Faults: not_counted, slice.
 // The ground (rt_terrain_join.hlsli at a hit):
 //   ground   tiles of ground, one of the sea's bed and two squares that are neither (a wall whose word holds a mask's bits, a masked leaf), met
@@ -966,6 +968,7 @@ class SmoothMaps {
     }
   }
   [[nodiscard]] ID3D11ShaderResourceView* View(uint32_t map) const { return views_[map].Get(); }
+  void Put(uint32_t map, const ComPtr<ID3D11ShaderResourceView>& view) { views_[map] = view; }
   // At the slots where the writer reads each role; `turn` picks the address modes.
   void Bind(ID3D11DeviceContext* context, const material::Map& map, uint32_t turn) const {
     for (uint32_t role = 0; role < MATERIAL_MAPS; ++role) {
@@ -1186,6 +1189,8 @@ std::vector<helper::HitReadDecoded> TraceCase(Scene* scene, WriterCase* writer, 
   End(std::format("0x{:08X}: its textures never came", writer->given.hash));
 }
 
+constexpr uint32_t MIP_WAIT_FRAMES = 2000;  // every mip of the ground's 43 textures comes in steps
+
 // Whether each of the writers' surfaces reads at a path's hit as the game's own pixel shader draws it: tw_rt_material's bars (D1, D2), with
 // the words, textures, address modes and constants that came through the add-on, the bridge and the helper.
 int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
@@ -1349,6 +1354,108 @@ int CountedCell(Scene* scene, const std::filesystem::path& shaders) {
   std::printf("counted: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }
+// A wall of a writer with a second colour map (s_ambient_map) under cones of known width. That map has another brightness in each mip and lies four times as wide on the
+// wall as the colour map: the mip a hit reads, out of its brightness against the same wall with a white map there, is worked out here from the second UV
+// [RTXPT TexLODHelpers.hlsli:131-165]; the first UV's is two mips coarser.
+// Bar, written before the first run: BAR of a mip at every ray.
+int SecondCell(Scene* scene, const std::filesystem::path& shaders) {
+  constexpr double BAR = 0.1;
+  constexpr double LEVEL_BIAS = -2.;  // the textures', of the scene's request (Ground::Cones)
+  constexpr UINT SIDE = 256;
+  constexpr uint32_t MIPS = 9;
+  constexpr int BRIGHTEST = 240;
+  constexpr int STEP = 40;  // from one mip to the next, down to the fifth: no hit reads a coarser one
+  constexpr float WIDER = 0.25f;
+  decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
+  SmoothMaps maps;
+  maps.Make(scene->device.Get(), 64, 1);
+  scene->kept_frames = 1;
+  scene->keeps_undrawn = false;
+  WriterCase wall;
+  for (const auto& writer : material::WRITER_FORMS) {
+    if ((writer.form & MATERIAL_SECOND_COLOUR) == 0 || (writer.form & (MATERIAL_CUTS | MATERIAL_FIRE)) != 0) continue;
+    WriterCase one;
+    one.all_packs = true;
+    std::string error;
+    if (!one.Make(&bench, shaders, writer, decode_bench::RUNS[12], {}, &error)) End(error);  // dry, not burning
+    wall = std::move(one);
+    break;
+  }
+  if (wall.code.empty()) End("no opaque writer with a second colour map");
+  std::array<std::array<double, 2>, 3> uvs = {};
+  for (size_t corner = 0; corner < 3; ++corner) {
+    for (size_t axis = 0; axis < 2; ++axis) {
+      const float second = WIDER * std::bit_cast<float>(wall.given.corners[corner][axis]);
+      wall.given.corners[corner][2 + axis] = std::bit_cast<uint32_t>(second);
+      uvs[corner][axis] = second;
+    }
+  }
+  std::array<decode_bench::Vector, 2> edges = {};
+  for (size_t axis = 0; axis < 3; ++axis) {
+    edges[0][axis] = wall.made.places[1][axis] - wall.made.places[0][axis];
+    edges[1][axis] = wall.made.places[2][axis] - wall.made.places[0][axis];
+  }
+  const double area = std::hypot((edges[0][1] * edges[1][2]) - (edges[0][2] * edges[1][1]), (edges[0][2] * edges[1][0]) - (edges[0][0] * edges[1][2]),
+                                 (edges[0][0] * edges[1][1]) - (edges[0][1] * edges[1][0]));
+  const double texels = SIDE * double{SIDE} * std::abs(((uvs[1][0] - uvs[0][0]) * (uvs[2][1] - uvs[0][1])) - ((uvs[2][0] - uvs[0][0]) * (uvs[1][1] - uvs[0][1])));
+
+  const auto by_mip = [&](const std::function<uint8_t(uint32_t)>& brightness) {
+    std::vector<std::vector<uint32_t>> levels;
+    std::vector<D3D11_SUBRESOURCE_DATA> data;
+    for (uint32_t mip = 0; mip < MIPS; ++mip) {
+      const auto& level = levels.emplace_back(size_t{SIDE >> mip} * (SIDE >> mip), 0xFF000000u | (brightness(mip) * 0x010101u));
+      data.push_back({.pSysMem = level.data(), .SysMemPitch = (SIDE >> mip) * 4});
+    }
+    const D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = MIPS, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_IMMUTABLE,
+                                       .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> view;
+    Check(scene->device->CreateTexture2D(&desc, data.data(), &texture), "a second colour map");
+    Check(scene->device->CreateShaderResourceView(texture.Get(), nullptr, &view), "its view");
+    return view;
+  };
+  const auto white = by_mip([](uint32_t) { return uint8_t{255}; });
+  const auto stepped = by_mip([](uint32_t mip) { return static_cast<uint8_t>(BRIGHTEST - (STEP * std::min(static_cast<int>(mip), 5))); });
+  auto rays = wall.Rays();
+  uint32_t key = 20000;
+  bool passed = true;
+  for (const double level : {1.5, 2.5}) {
+    // The cone is half a metre long, straight onto the wall.
+    const double width = std::exp2(level - LEVEL_BIAS) / std::sqrt(texels / area);
+    for (auto& ray : rays) ray.ring = std::bit_cast<uint32_t>(static_cast<float>(width / 0.5));
+    Mesh white_wall = {.key = ++key, .given = &wall.given};
+    maps.Put(MATERIAL_MAP_SECOND_COLOUR, white);
+    wall.DrawGame(scene, &bench, maps, nullptr, nullptr);
+    const auto under_white = TraceCase(scene, &wall, &white_wall, &bench, maps, rays, true);
+    Mesh stepped_wall = {.key = ++key, .given = &wall.given};
+    maps.Put(MATERIAL_MAP_SECOND_COLOUR, stepped);
+    double worst = 0;
+    double mean = 0;
+    for (uint32_t frame = 0; frame < MIP_WAIT_FRAMES; ++frame) {
+      wall.DrawGame(scene, &bench, maps, nullptr, nullptr);
+      const auto answers = TraceCase(scene, &wall, &stepped_wall, &bench, maps, rays, frame == 0);
+      worst = 0;
+      mean = 0;
+      for (size_t ray = 0; ray < rays.size(); ++ray) {
+        const auto& plain = under_white[ray];
+        const auto channel = static_cast<size_t>(std::ranges::max_element(plain.result.begin(), plain.result.begin() + 3) - plain.result.begin());
+        const double brightness = 255. * answers[ray].result[channel] / plain.result[channel];
+        const double read = (BRIGHTEST - brightness) / STEP;
+        const double off = std::abs(read - level);
+        worst = (off <= worst ? worst : off);  // no number is the worst
+        mean += read / static_cast<double>(rays.size());
+        if ((plain.state & answers[ray].state & helper::HIT_READ_THERE) == 0) worst = MIPS;
+      }
+      if (worst <= BAR) break;
+      Sleep(5);
+    }
+    std::printf("  0x%08X: mip %.1f of the second colour map asked, %.3f read, %.3f off at the most of %zu rays\n", wall.given.hash, level, mean, worst, rays.size());
+    passed = passed && worst <= BAR;
+  }
+  std::printf("second: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
+
 // The ground's hits against the same join (rt_terrain_join.hlsli, whose formulas test\tw_terrain_bake holds against the game's own) run by D3D11
 // over the add-on's own sums, constants and textures at the same places: what came through the bridge and the helper reads the same.
 class Ground {
@@ -1755,7 +1862,6 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
   constexpr float GAME_VALUE_BAR = 2.f / 255.f;
   constexpr float GAME_NORMAL_BAR = 1.f;
   constexpr uint32_t WAIT_FRAMES = 400;
-  constexpr uint32_t MIP_WAIT_FRAMES = 2000;  // every mip of 43 textures comes in steps
   constexpr uint32_t SENT_AGAIN_FRAMES = bridge_api::GROUND_RESEND_FRAMES + 8;
   decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
   SmoothMaps maps;
@@ -2409,9 +2515,9 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 15> CELLS = {"decoded", "counted", "ground", "rock", "curved", "fade", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
+  constexpr std::array<std::string_view, 16> CELLS = {"decoded", "second", "counted", "ground", "rock", "curved", "fade", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | counted | ground | rock | curved | fade | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | second | counted | ground | rock | curved | fade | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth";
   const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
   const bool refuses = cell.starts_with("refused");
@@ -2444,8 +2550,8 @@ int main(int argc, char** arguments) {
     Sleep(20);
   }
   ++scene.frame;
-  if (cell == "decoded" || cell == "counted" || cell == "ground" || cell == "rock" || cell == "curved" || cell == "fade") {
-    const auto run = (cell == "decoded" ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : &FadeCell);
+  if (cell == "decoded" || cell == "second" || cell == "counted" || cell == "ground" || cell == "rock" || cell == "curved" || cell == "fade") {
+    const auto run = (cell == "decoded" ? &DecodedCell : cell == "second" ? &SecondCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : &FadeCell);
     const int code = run(&scene, arguments[1]);
     bridge_api::Shutdown();
     std::fflush(stdout);

@@ -10,6 +10,7 @@
 // D3 is RUNS: weather, snow, time, the editor's view without maps, fades.
 // D4 skin converts to metalness 0, F0 0.04 and its own gloss (roughness 1 - it as its map stores it, R-3030); grass and the floor to Remix's legacy surface.
 // D5 CONTROLS (Fault): each fails on every writer that has the part.
+//    The second colour map (s_ambient_map): all SECOND_WRITERS that read it have it in their form and no other, and each sees every fault of it.
 // D6 what the G-buffer does not show: FireWeight of the inputs a hit hands on is the glow in the colour of D1, within 2/255 of the
 //    brightest one's; the fire map is read where FireUv of the form it hands on says; an instance dissolves and fades by its words.
 // D7 a layer's map that is not on the card (MaterialMissing) leaves the layer out; grass whose writer binds no dissolve map is not
@@ -51,6 +52,8 @@ static std::vector<uint8_t> Load(const std::filesystem::path& path) {
 
 constexpr float LAYER_BAR = 1e-4f;  // D7
 constexpr float LEVEL_BAR = 0.05f;  // D8
+constexpr size_t SECOND_WRITERS = 32;  // rigidambientmap*'s: 16 of the game's, 16 of The Dawnless Days'
+constexpr size_t SECOND_FIRE_WRITERS = 16;
 enum class Fault : uint8_t {
   NONE,
   NO_FACTION,
@@ -69,12 +72,18 @@ enum class Fault : uint8_t {
   OTHER_INSTANCE,
   RAIN_WITH_ANY_WEATHER,
   WHOLE_FAR_TREES,
+  NO_SECOND_COLOUR,
+  SECOND_AT_FIRST_UV,
+  SECOND_BEHIND_SNOW,
+  SECOND_BEHIND_FIRE,
+  SECOND_SRGB,
   COUNT,
 };
 constexpr std::array<const char*, static_cast<size_t>(Fault::COUNT)> FAULT_NAMES = {
     "none", "no faction colours", "no decal", "no dirt", "no blood", "no fire", "no rain", "no snow", "reflectance 1", "F0 without the reflectance",
     "the other run's time", "a bitangent made of the other two", "the maps one off", "faction colours 0", "another instance's values",
-    "rain with any weather", "far trees whole beside the camera"};
+    "rain with any weather", "far trees whole beside the camera", "no second colour map", "the second colour map at the first UV", "the second colour map behind the snow",
+    "the second colour map behind the fire", "the second colour map read as sRGB"};
 
 // decode.hlsl's.
 constexpr uint32_t MUTANT_BITANGENT = 1;
@@ -83,6 +92,9 @@ constexpr uint32_t MUTANT_F0 = 3;
 constexpr uint32_t MUTANT_FIRE = 4;
 constexpr uint32_t MUTANT_HALF_FIRE = 5;
 constexpr uint32_t MUTANT_LEVELS = 6;
+constexpr uint32_t MUTANT_SECOND_AT_FIRST_UV = 7;
+constexpr uint32_t MUTANT_SECOND_LAST = 8;
+constexpr uint32_t MUTANT_SECOND_SRGB = 9;
 // Beside a map's number + 1: the game binds nothing to it, else it is not on the card; its texels are 0, whatever it is.
 constexpr uint32_t MISSING_UNBOUND = 0x100;
 constexpr uint32_t MISSING_ZERO = 0x200;
@@ -115,6 +127,11 @@ static bool Applies(Fault fault, const Shader& shader, const Run& run) {
     case Fault::MAPS_ONE_OFF:    return true;
     case Fault::RAIN_WITH_ANY_WEATHER: return run.other_weather && (has(MATERIAL_RAIN) || tree);
     case Fault::WHOLE_FAR_TREES: return has(MATERIAL_CAMERA_CUT);
+    case Fault::NO_SECOND_COLOUR:
+    case Fault::SECOND_AT_FIRST_UV:
+    case Fault::SECOND_SRGB:     return has(MATERIAL_SECOND_COLOUR);
+    case Fault::SECOND_BEHIND_SNOW: return has(MATERIAL_SECOND_COLOUR) && run.snow == 1.f && run.snows_on_it;
+    case Fault::SECOND_BEHIND_FIRE: return has(MATERIAL_SECOND_COLOUR) && has(MATERIAL_FIRE) && run.snow == 0.f && run.burn != 0.f;
     // (The unlit limbs and the texture-less plants, cloth, sails and imposters read none.)
     case Fault::OTHER_INSTANCE:  return lit && (object || tree || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_ROPE || kind == MATERIAL_KIND_BILLBOARD
                                                || kind == MATERIAL_KIND_BLEND || kind == MATERIAL_KIND_CAMPAIGN_TREE);
@@ -147,6 +164,11 @@ static Parameters Faulty(Fault fault, const Shader& shader, Parameters parameter
     case Fault::MAPS_ONE_OFF:           parameters.map_shift = 1; break;
     case Fault::BLACK_FACTIONS:         parameters.faction = {}; break;
     case Fault::OTHER_INSTANCE:         parameters.instance = other.instance; break;
+    case Fault::NO_SECOND_COLOUR:       parameters.form &= ~MATERIAL_SECOND_COLOUR; break;
+    case Fault::SECOND_AT_FIRST_UV:     parameters.mutant = MUTANT_SECOND_AT_FIRST_UV; break;
+    case Fault::SECOND_BEHIND_SNOW:
+    case Fault::SECOND_BEHIND_FIRE:     parameters.mutant = MUTANT_SECOND_LAST; break;
+    case Fault::SECOND_SRGB:            parameters.mutant = MUTANT_SECOND_SRGB; break;
     default: break;
   }
   return parameters;
@@ -192,10 +214,10 @@ static Parameters HiddenParameters(const Shader& shader, Parameters parameters, 
 
 // D7. The maps whose layer is out when they are not there, and the layer. (Not a unit's skin's faction mask: it has a fourth colour
 // over it.)
-constexpr std::array<std::pair<uint32_t, uint32_t>, 7> LAYER_MAPS = {{{MATERIAL_MAP_COLOUR_MASK, MATERIAL_FACTION}, {MATERIAL_MAP_DECAL_MASK, MATERIAL_DECAL},
+constexpr std::array<std::pair<uint32_t, uint32_t>, 8> LAYER_MAPS = {{{MATERIAL_MAP_COLOUR_MASK, MATERIAL_FACTION}, {MATERIAL_MAP_DECAL_MASK, MATERIAL_DECAL},
                                                                       {MATERIAL_MAP_DECAL_DIFFUSE, MATERIAL_DECAL}, {MATERIAL_MAP_DECAL_DIFFUSES, MATERIAL_DECAL},
                                                                       {MATERIAL_MAP_DIRT, MATERIAL_DIRT}, {MATERIAL_MAP_DIRT_MASK, MATERIAL_DIRT},
-                                                                      {MATERIAL_MAP_BLOOD, MATERIAL_BLOOD}}};
+                                                                      {MATERIAL_MAP_BLOOD, MATERIAL_BLOOD}, {MATERIAL_MAP_SECOND_COLOUR, MATERIAL_SECOND_COLOUR}}};
 // The largest difference of two decodes in what the lights read.
 static float Apart(const std::vector<Result>& a, const std::vector<Result>& b) {
   float largest = 0;
@@ -358,6 +380,8 @@ int main(int argc, char** argv) {
   const ULONGLONG start = GetTickCount64();
   size_t compared = 0;
   size_t floor = 0;
+  size_t second_writers = 0;  // that read a second colour map
+  size_t second_wrong = 0;    // and those whose form says otherwise
   size_t failed_bind = 0;
   size_t wrong_writers = 0;
   size_t cut_writers = 0;
@@ -407,6 +431,9 @@ int main(int argc, char** argv) {
       continue;
     }
     ++compared;
+    const bool reads_second = twattila::dxbc::ReadReflection(code)->FindBinding("s_ambient_map", twattila::dxbc::Reflection::KIND_TEXTURE) != nullptr;
+    second_writers += (reads_second ? 1 : 0);
+    second_wrong += (reads_second != ((form & MATERIAL_SECOND_COLOUR) != 0) ? 1 : 0);
     shader.cut_before = std::ranges::find(CUT_BEFORE, hash, &std::pair<uint32_t, uint32_t>::first) != CUT_BEFORE.end();
     float first_level_off = 0;
     Differences all;
@@ -648,6 +675,12 @@ int main(int argc, char** argv) {
   }
   Check(level_reads > 0 && level_off <= LEVEL_BAR, std::format("D8 {:.0f} reads at the level of their own place: {:.4f} off at most", level_reads, level_off));
   Check(unscaled_reads == 0, std::format("D8 control, the first UV's level for all maps: off in {} of {} writers with a scaled map", scaled_writers - unscaled_reads, scaled_writers));
+  const auto tried_of = [&](Fault fault) { return tried[static_cast<size_t>(fault)]; };
+  Check(second_wrong == 0 && (only != 0 || (second_writers == SECOND_WRITERS && tried_of(Fault::NO_SECOND_COLOUR) == SECOND_WRITERS && tried_of(Fault::SECOND_AT_FIRST_UV) == SECOND_WRITERS
+                                             && tried_of(Fault::SECOND_SRGB) == SECOND_WRITERS && tried_of(Fault::SECOND_BEHIND_SNOW) == SECOND_WRITERS
+                                             && tried_of(Fault::SECOND_BEHIND_FIRE) == SECOND_FIRE_WRITERS)),
+        std::format("D5 {} writers read a second colour map, {} have another form; its faults asked of {}, {} of them with a fire", second_writers, second_wrong,
+                    tried_of(Fault::NO_SECOND_COLOUR), tried_of(Fault::SECOND_BEHIND_FIRE)));
   Check(unnamed == 0, std::format("D writers: {} compared, {} of the game's debug views take the floor, {} neither", compared, floor, unnamed));
   for (size_t f = 1; f < missed.size(); ++f) {
     std::string which;

@@ -24,6 +24,8 @@
 //        Faults: packed_name, packed_format, not_asked.
 // holes  one draw with its colour map in each block format: only BC1, whose clear texels are black, has the record's flag MATERIAL_BLACK_HOLES.
 //        CONTROL: a writer that cuts nothing has it with BC1 neither. Fault: any_format.
+// second  a writer's second colour map (s_ambient_map) is the one that is bound when the draw's material is taken: the game's, another one that
+//        stands in its place by then, the game's again; an empty slot is 0, which a hit reads as the game does. Fault: second_kept.
 // full   more materials than the table has room for: the draws after them have record 0, whose colour map's word is 0xFFFF. Fault: black_record.
 // tests.exe [cell]: that cell's bars alone. Exit 1: a bar failed. 3: the test's own setup.
 
@@ -90,6 +92,7 @@ constexpr uint32_t KNOWN_WRITER = 0x05EB66BA;    // a rigid one of the game's
 constexpr uint32_t UNKNOWN_WRITER = 0x00000001;  // in no list
 constexpr uint32_t FORM_WRITER = 0x00000002;     // the known one's map with a rigid object's form
 constexpr uint32_t NO_MAP_WRITER = 0x00000003;   // a blend of textures' form without a colour map, drawn with a rigid mesh: the floor
+constexpr uint32_t SECOND_WRITER = 0x00000004;   // the form one's with a second colour map at t5, s6 (8F8DCCC5's)
 constexpr size_t PIXEL_STAGE = pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::pixel_shader);
 
 std::string_view asked_cell;
@@ -282,6 +285,11 @@ int main(int argc, char** arguments) {
     material::internal::maps.insert_or_assign(KNOWN_WRITER, map);
     map.form = MATERIAL_KIND_RIGID;
     material::internal::maps.insert_or_assign(FORM_WRITER, map);
+    material::Map second = map;
+    second.form = MATERIAL_KIND_RIGID | MATERIAL_SECOND_COLOUR;
+    second.textures[static_cast<size_t>(material::Role::DETAIL)] = 5;
+    second.samplers[static_cast<size_t>(material::Role::DETAIL)] = 6;
+    material::internal::maps.insert_or_assign(SECOND_WRITER, second);
     map.form = MATERIAL_KIND_BLEND;
     map.textures[static_cast<size_t>(material::Role::DIFFUSE)] = material::NO_SLOT;
     material::internal::maps.insert_or_assign(NO_MAP_WRITER, map);
@@ -397,6 +405,12 @@ int main(int argc, char** arguments) {
   present();
   REQUIRE(draw(warm_up, 0, &wrapped) == 1);
   trace();
+  // The stand-in helper never answers the textures' lists: the wait for the cut-outs' masks runs out before the first cell
+  // (hit_texture_pages.hpp MasksOnTheirWay; test/tw_rt_mesh_reuse M1 has its length).
+  for (uint32_t list = 0; list < twattila::hit_textures::PROBE_LISTS; ++list) {
+    present();
+    core::Trace(context.Get(), nullptr, core::Camera{});
+  }
   present();
   REQUIRE(material::surfaces.On());
 
@@ -551,6 +565,30 @@ int main(int argc, char** arguments) {
   trace();
   Bar("a draw with the game's layout has its writer's form", record_of(exact_house).form == MATERIAL_KIND_RIGID);
   Bar("CONTROL: with a normal in another format the floor's, and its colour map", record_of(inexact_house).form == MATERIAL_KIND_FLOOR && record_of(inexact_house).textures[MATERIAL_MAP_DIFFUSE] == wrapped.Word());
+
+  cell = "second";
+  {
+    present();
+    const std::unique_lock lock(runtime.mutex);
+    const Look white = look_of(D3D11_TEXTURE_ADDRESS_WRAP, 0xFFFFFFFFu);
+    context->IASetInputLayout(layout.Get());
+    context->PSSetShaderResources(0, 1, wrapped.view.GetAddressOf());
+    context->PSSetSamplers(0, 1, wrapped.sampler.GetAddressOf());
+    const auto taken = [&](const Look& second) {
+      context->PSSetShaderResources(5, 1, second.view.GetAddressOf());
+      context->PSSetSamplers(6, 1, second.sampler.GetAddressOf());
+      const auto draw_taken = material::surfaces.Take(context.Get(), SECOND_WRITER, material::Layout::RIGID);
+      REQUIRE(draw_taken.number != 0);
+      const auto& record = material::surfaces.Request().materials[draw_taken.material];
+      REQUIRE(record.form == (MATERIAL_KIND_RIGID | MATERIAL_SECOND_COLOUR) && record.textures[MATERIAL_MAP_DIFFUSE] == wrapped.Word());
+      return record.textures[MATERIAL_MAP_SECOND_COLOUR];
+    };
+    Bar("the game's own map", taken(mirrored) == mirrored.Word());
+    Bar("another one bound in its place before the material is taken: that one", taken(white) == white.Word() && white.Word() != mirrored.Word());
+    Bar("the game's own again", taken(mirrored) == mirrored.Word());
+    Bar("an empty slot: 0", taken(hollow) == 0u);
+    context->ClearState();
+  }
 
   cell = "full";
   if (asked_cell.empty() || asked_cell == cell) {

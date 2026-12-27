@@ -30,6 +30,8 @@ $Faults = @(
   @{ Name = 'black_floor'; Cell = 'grey'; File = 'rt_material_table.hpp'; From = 'if (floor && slot == NO_SLOT) {'; To = 'if (false) {' },
   # Every cut-out colour map taken for BC1.
   @{ Name = 'any_format'; Cell = 'holes'; File = 'rt_material_table.hpp'; From = 'if (view_desc.Format == DXGI_FORMAT_BC1_UNORM || view_desc.Format == DXGI_FORMAT_BC1_UNORM_SRGB) record.form'; To = 'record.form' },
+  # A writer's material stays the one of its first draw, whatever is bound at the next.
+  @{ Name = 'second_kept'; Cell = 'second'; File = 'rt_material_table.hpp'; From = 'const uint32_t material = MaterialOf(native, *writer, form);'; To = "static std::unordered_map<const Writer*, uint32_t> first;`n    const uint32_t material = first.try_emplace(writer, MaterialOf(native, *writer, form)).first->second;" },
   # The packed vectors: a wrong number of one of the game's inputs, a format of the game's missing, the draw's layout not asked.
   @{ Name = 'packed_name'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = '{Layout::LEAF, "POSITION", 7, HALF_FORMATS}'; To = '{Layout::LEAF, "POSITION", 8, HALF_FORMATS}' },
   @{ Name = 'packed_format'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = 'CODE_FORMATS = {28, 87, 88}'; To = 'CODE_FORMATS = {28, 28, 88}' },

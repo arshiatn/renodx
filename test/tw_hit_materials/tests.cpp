@@ -144,7 +144,6 @@ struct CensusShader {
 
 // Textures of writers that are no material of a hit, each with its reason.
 constexpr auto OTHER_TEXTURES = std::to_array<std::pair<std::string_view, std::string_view>>({
-    {"s_ambient_map", "baked light, not a material"},
     {"s_shroud", "the campaign's fog of war: the frame's overlay"},
     {"s_depth_map", "the frame's depth"},
     {"s_gbuffer_normal", "a projected decal reads the surface under it"},
