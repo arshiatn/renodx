@@ -161,7 +161,8 @@
 //    share's form and in the whole one, is (0.4 x (1 + 0.2) / 2) + 0.6 + 0.5 = 1.34 within 1 %; through a fog that leaves half of every way's
 //    light, its own 0.4, 0.85. Planted: the rays that met nothing without their smoke; the smoke's rays asked in the scene of solids.
 // 28. The same smoke in a reused reflection's light, on a floor of roughness 0.35, where nothing in it glows: every ray meets the wall, half of it black.
-//    Reflection Reuse from ReSTIR GI and Own ReSTIR with its history: 0.4 x 0.5 + 0.6 = 0.8 within 1 %, in the fog 0.6. The first with reservoirs that
+//    The smoke is twice as bright as the lit half: as bright, that half looks the same with it and without. Reflection Reuse from ReSTIR GI and
+//    Own ReSTIR with its history: 0.4 x 0.5 + 0.6 x 2 = 1.4 within 1 %, in the fog 0.9. The first with reservoirs that
 //    hold the light clear, with the smoke on its way, with haze and smoke, stored as it is and read again. Planted: the smoke not kept with the light;
 //    the fog paid twice; the way laid on again over a light that has it, or left out over one that has not; a black hit's share given to a reservoir
 //    that never saw the haze or the smoke before it.
@@ -6021,7 +6022,7 @@ int main(int argc, char** argv) {
       return made;
     };
     const Smoked half_wall = smoked(true);
-    const Smoked whole_wall = smoked(false);
+    const Smoked whole_wall = smoked(false, 2.f);  // as bright as the lit wall it would hide a light reused without it: 0.4 x 1 + 0.6 = 1
     const Smoked flame_wall = smoked(false, 40.f);
     const double FLAME = std::exp2(21.0 / 4.0);  // 40 in the words' steps
     const std::vector<tw_test::Planted> always = {{"rt_path.hlsli", "1.f - smoothstep(0.16f, 0.2f, sqrt(alpha))", "1.f"}};
@@ -6054,7 +6055,7 @@ int main(int argc, char** argv) {
       const auto kept = [&](double light) {
         const bool hazed = fog && (flags & PATH_REUSE_HAZE) != 0u;
         if (hazed) light = (0.5 * light) + 0.2;
-        if (smoke && (flags & PATH_REUSE_SMOKE) != 0u) light = (0.4 * light) + (hazed ? 0.42 : 0.6);
+        if (smoke && (flags & PATH_REUSE_SMOKE) != 0u) light = (0.4 * light) + (hazed ? 0.72 : 1.2);
         return static_cast<float>(light);
       };
       const std::array<float, 2> lights = {kept(0.0), kept(1.0)};
@@ -6250,10 +6251,10 @@ int main(int argc, char** argv) {
     for (const uint32_t way : {0u, PATH_REUSE_SMOKE, PATH_REUSE_SMOKE | PATH_REUSE_HAZE}) {
       for (const uint32_t flags : {REUSE, STORED}) {
         const std::string name = std::string(reuse_name) + ", light " + ((way == 0u) ? "clear" : (way == PATH_REUSE_SMOKE) ? "with its smoke" : "with its whole way") + ((flags == STORED) ? ", as stored" : ", read again");
-        for (const bool fog : {false, true}) expect(name.c_str(), &whole_form, nullptr, {.scene = &whole_wall, .flags = flags | way, .fog = fog}, fog ? 0.6 : 0.8);
+        for (const bool fog : {false, true}) expect(name.c_str(), &whole_form, nullptr, {.scene = &whole_wall, .flags = flags | way, .fog = fog}, fog ? 0.9 : 1.4);
       }
     }
-    expect(reuse_name, &whole_not_kept, nullptr, {.scene = &whole_wall, .flags = REUSE}, 0.8, "the light read again without its smoke");
+    expect(reuse_name, &whole_not_kept, nullptr, {.scene = &whole_wall, .flags = REUSE}, 1.4, "the light read again without its smoke");
     // Reservoirs of a Light Bounce without haze before a wall without smoke: black there, in this request's haze not.
     const SmokeRun haze_alone = {.scene = &whole_wall, .flags = STORED | PATH_REUSE_SMOKE, .fog = true, .smoke = false};
     expect("28 haze alone in Reflection Reuse, light without it", &whole_form, nullptr, haze_alone, 0.45);
@@ -6269,17 +6270,17 @@ int main(int argc, char** argv) {
     CHECK(build(&way_again, L"REFLECT_WHOLE_FORM", {{"rt_path.hlsli", "uint held = path_flags & (PATH_REUSE_SMOKE | PATH_REUSE_HAZE);", "uint held = 0u;"}}));
     CHECK(build(&haze_left_out, L"REFLECT_WHOLE_FORM", {{"rt_path.hlsli", "if ((held & PATH_REUSE_HAZE) == 0u) reused_light = ThroughFog(reused_light, origin, hit);", ""}}));
     CHECK(build(&support_by_shown, L"REFLECT_WHOLE_FORM", {{"rt_path.hlsli", "Luminance(((path_flags & PATH_REUSE_HAZE) != 0u) ? shown_light : (((path_flags & PATH_REUSE_SMOKE) != 0u) ? sample_light * smoke + smoke_light : sample_light)) > 0.f", "Luminance(shown_light) > 0.f"}}));
-    expect(reuse_name, &way_again, nullptr, {.scene = &whole_wall, .flags = STORED | PATH_REUSE_SMOKE | PATH_REUSE_HAZE}, 0.8, "the way laid on again");
+    expect(reuse_name, &way_again, nullptr, {.scene = &whole_wall, .flags = STORED | PATH_REUSE_SMOKE | PATH_REUSE_HAZE}, 1.4, "the way laid on again");
     Pass read_again_kept;
     CHECK(build(&read_again_kept, L"REFLECT_WHOLE_FORM", {{"rt_path.hlsli", "          held = 0u;\n", ""}}));
-    expect(reuse_name, &read_again_kept, nullptr, {.scene = &whole_wall, .flags = REUSE | PATH_REUSE_SMOKE | PATH_REUSE_HAZE}, 0.8, "a light read again taken for one that has its way");
-    expect(reuse_name, &haze_left_out, nullptr, {.scene = &whole_wall, .flags = STORED | PATH_REUSE_SMOKE, .fog = true}, 0.6, "the haze a light has not left out");
-    expect(reuse_name, &support_by_shown, nullptr, {.scene = &whole_wall, .flags = STORED}, 0.8, "a black hit's share given away behind smoke");
+    expect(reuse_name, &read_again_kept, nullptr, {.scene = &whole_wall, .flags = REUSE | PATH_REUSE_SMOKE | PATH_REUSE_HAZE}, 1.4, "a light read again taken for one that has its way");
+    expect(reuse_name, &haze_left_out, nullptr, {.scene = &whole_wall, .flags = STORED | PATH_REUSE_SMOKE, .fog = true}, 0.9, "the haze a light has not left out");
+    expect(reuse_name, &support_by_shown, nullptr, {.scene = &whole_wall, .flags = STORED}, 1.4, "a black hit's share given away behind smoke");
     expect("28 haze alone in Reflection Reuse, light without it", &support_by_shown, nullptr, haze_alone, 0.45, "a black hit's share given away behind haze");
-    expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 0.8);
-    expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.6);
-    expect(own_name, &share_form, &own_not_kept, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 0.8, "the smoke not kept with the sample");
-    expect(own_name, &own_fog_twice, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.6, "the fog paid twice");
+    expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 1.4);
+    expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.9);
+    expect(own_name, &share_form, &own_not_kept, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 1.4, "the smoke not kept with the sample");
+    expect(own_name, &own_fog_twice, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.9, "the fog paid twice");
     // No flame where a reservoir's light goes, neither its light nor its shade: the wall, half of it black, as without smoke.
     Pass flame_kept;
     CHECK(build(&flame_kept, L"REFLECT_RESERVOIR", {{"rt_smoke_rays.hlsli", "inout float3 smoke_light, float flames = 0.f) {", "inout float3 smoke_light, float flames = 1.f) {"}}));
