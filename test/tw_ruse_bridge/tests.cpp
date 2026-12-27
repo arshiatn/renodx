@@ -124,6 +124,8 @@
 #include "test/tw_ruse_bridge/scene.hpp"
 #include "test/tw_ruse_bridge/vbao_reference.hpp"
 
+#include <DirectXPackedVector.h>
+
 #include <numbers>
 #include <optional>
 
@@ -3007,11 +3009,17 @@ int main(int argc, char** argv) {
             ++pixels;
             taken_out += (Half(texels, ((static_cast<size_t>(y) * WIDTH) + x) * 4) == 0.f) ? 1 : 0;
             const size_t texel = ((static_cast<size_t>(y) * guide_desc.Width) + x) * 4;
+            DirectX::PackedVector::XMFLOAT3PK packed;
+            std::memcpy(&packed, &albedo[texel], sizeof(packed));
+            DirectX::XMFLOAT3 unpacked;
+            DirectX::XMStoreFloat3(&unpacked, DirectX::PackedVector::XMLoadFloat3PK(&packed));
             bool right = true;
             double along = 0;
             double squared = 0;
             for (size_t channel = 0; channel < 3; ++channel) {
-              right = right && std::abs(albedo[texel + channel] - (255.0 * std::pow(ALBEDO[channel] / 255.0, 2.2))) <= 1.0;
+              // Within 1/255 and one step of the guide's R11G11B10_FLOAT.
+              const double wanted = std::pow(ALBEDO[channel] / 255.0, 2.2);
+              right = right && std::abs((&unpacked.x)[channel] - wanted) <= (1.0 / 255.0) + (wanted / (channel == 2 ? 32.0 : 64.0));
               const auto read = static_cast<double>(Half(normals, texel + channel));
               along += read * NORMAL[channel];
               squared += read * read;
