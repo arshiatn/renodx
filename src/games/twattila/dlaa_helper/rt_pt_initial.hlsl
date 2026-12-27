@@ -23,7 +23,11 @@
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
 
+#if defined(CONTROL_LONE_PIXELS)
+[numthreads(1, 1, 1)]  // tests only: no pixel shares its bundle with another
+#else
 [numthreads(8, 8, 1)]
+#endif
 void main(uint2 pixel : SV_DispatchThreadID) {
   fade_pixel = pixel;
   if (any(pixel >= uint2(bounce_width, bounce_height))) return;

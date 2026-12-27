@@ -1198,8 +1198,18 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
   bool lone = false;  // every surface so far was a mirror without another lobe (pt_psr_picture)
 #endif
 #endif
+#if defined(CONTROL_WALK_UNCOUNTED)
   [loop]
-  while (ctx.GetBounceDepth() <= ctx.GetMaxPathBounce()) {
+  while (ctx.GetBounceDepth() <= ctx.GetMaxPathBounce()) {  // tests only: FullSample's own head, as before
+#else
+  // The loop's counter ends the path, as in NVIDIA's path tracers (spec:nrd-sample@6fac9cc:Shaders/TraceOpaque.cs.hlsl:143-144). It starts and
+  // ends where FullSample's head does (RAB_PathTracer.hlsli:511), which asks the library's depth. That one stays for what the library asks
+  // inside a round, and every round that comes back here has raised it once (IncreaseBounceDepth): the two are always the same number.
+  // With FullSample's head NVIDIA's driver 595.79 gets the spatial pass wrong where pixels share a group: some come out up to 1.9 times too
+  // bright, one read a hit's corners at a made-up address (a lost card). tw_rt_pt's part hits asks after every change here whether it is right.
+  [loop]
+  for (uint depth = ctx.GetBounceDepth(); depth <= ctx.GetMaxPathBounce(); ++depth) {
+#endif
     ctx.BeginPathState();
     const RAB_Surface from = ctx.GetIntersectionSurface();
     const bool primary = RAB_IsSurfaceValid(from);
