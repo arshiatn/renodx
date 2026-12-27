@@ -1486,7 +1486,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
         ;
 #endif
-    const bool last_hit = (initial || unlit_replay) && ctx.GetBounceDepth() == ctx.GetMaxPathBounce();
+    // Asked at each place anew: held over the material's read it changed the order of the first pass' code, which has no replay.
+#define LAST_HIT ((initial || unlit_replay) && ctx.GetBounceDepth() == ctx.GetMaxPathBounce())
     float3 sharp_colour = 0.f;
 #if defined(RT_HIT_MATERIALS)
     HitMaterial material = (HitMaterial)0;  // values before the branch: dxc carries the last ones round the loop (R-1952)
@@ -1497,9 +1498,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if defined(RT_HIT_MATERIALS)
     // Not at a last hit, which lights nothing, but for the mirror's record.
 #if defined(MUTANT_LAST_HIT_NO_RECORD)
-    [branch] if (!last_hit) {  // tests only
+    [branch] if (!LAST_HIT) {  // tests only
 #else
-    [branch] if (!last_hit || (user_data.psr.enabled && user_data.psr.active)) {
+    [branch] if (!LAST_HIT || (user_data.psr.enabled && user_data.psr.active)) {
 #endif
       material = READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
       BendHitNormal(material, -ray.Direction);
@@ -1558,9 +1559,10 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // The initial path's last ray brings only a sky: its context takes no light vertex past the last bounce
     // (InitialSamplingPathTracerContext.hlsli:203), and no next ray starts at its hit; nor at such a replay's (unlit_replay).
 #if defined(MUTANT_LAST_HIT_LIT)
-    if (last_hit && !initial) ctx.RecordEmissiveLightSample(1.f, from, random.initialRandomSamplerState);  // tests only: shows that a test has such hits
+    if (LAST_HIT && !initial) ctx.RecordEmissiveLightSample(1.f, from, random.initialRandomSamplerState);  // tests only: shows that a test has such hits
 #endif
-    if (last_hit) break;
+    if (LAST_HIT) break;
+#undef LAST_HIT
     RAB_Surface surface = RAB_EmptySurface();
     surface.position = surface_point.position;
     surface.origin = LeavingOrigin(surface_point.position, surface_point.face_normal, surface_point.error_scale);
