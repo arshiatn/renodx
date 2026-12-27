@@ -2220,9 +2220,10 @@ inline bool ListedWhole(const Settings& settings) {
   return settings.bounce_pt_full || (settings.local_lights ? settings.all_lights : settings.lights_collected);
 }
 
-// Whether the torches' picks come from the tiles' lists: only then does a pixel's count of torches decide between the memory and the game's own
-// light, and the trace needs the cloth's marks for it (dlaa_helper rt_lights_pixel.hlsli `sheet`).
-inline bool TilesPickTorches(const Settings& settings) { return settings.torch_di && settings.local_lights && !ListedWhole(settings); }
+// Whether the torches' picks can come from the tiles' lists: only there does a pixel's count of torches decide between the memory and the game's
+// own light, and the trace needs the cloth's marks for it (dlaa_helper rt_lights_pixel.hlsli `sheet`). Under Torch and Fire Lights "All" too: the
+// helper falls back to them in a frame whose whole list or its cells have no room (rt_d3d12.hpp `lights_all`), known there alone.
+inline bool TilesPickTorches(const Settings& settings) { return settings.torch_di && settings.local_lights; }
 
 inline float RangeScale() {
   return (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? host.campaign_metre : 1.f);
