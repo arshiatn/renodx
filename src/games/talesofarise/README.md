@@ -70,6 +70,8 @@ unchanged: Ray Reconstruction when it is on, NRD when it is off (row hidden).
 
 Broken pixels (2026-12-25; built, not run in game): one broken pixel could stay as a growing black or bright spot in Global
 Illumination and reflections. Fixed.
+- Fixed: with Ray-Traced Reflections or Specular Occlusion on, path-traced bounce light no longer loses the sun, the sky and surface
+  colours out of view (Ray Tracing in the Helper). (Not run in game.)
 
 ## Rendering modes
 
