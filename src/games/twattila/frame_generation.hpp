@@ -56,7 +56,7 @@ struct Settings {
   uint32_t preset = 0;       // NVIDIA's A-C as 1-3 (0: the driver's)
   bool hud_recomposition = true;
   bool hud_layer = false;   // the HUD's own opacity goes to frame generation (InstallHudLayer's games)
-  bool hud_layer_shown = false;  // as it holds in the shown picture; false: as its draws left it, NVIDIA's plugin's way (HudLayer)
+  bool hud_layer_shown = false;  // as it holds in the shown picture; false: as its draws left it (HudLayer)
   uint32_t debug_view = 0;  // what the helper presents: 1 the HUD-less image, 2 the UI layer tinted (0: the frame)
   bool sdr_output = false;  // the frames are SDR (gamma 2.2), whatever the swap chain's format
 };

@@ -4,10 +4,11 @@
  */
 
 // The HUD's opacity for frame generation as it holds in the picture that is shown: See-Through Panels at HDR-Matched
-// (frame_generation.hpp HudLayer). fg_hud_alpha.cs_5_0.hlsl, the default, hands the draws' own number on, as NVIDIA's Unreal plugin does
-// [NV: StreamlineCore 8.3.0 Shaders/Private/UIHintExtraction.usf]. The game blends its HUD in the frame's gamma, frame generation puts it
-// together in the shown picture's numbers [NV: ProgrammingGuideDLSS_G.md 5.1, Final = UI + (1 - alpha) x HUD-less; DLSS-FG Programming
-// Guide 310.7.0, UI Resources: "in the final display color space"], and PQ is another curve.
+// (frame_generation.hpp HudLayer). fg_hud_alpha.cs_5_0.hlsl, the default, hands the draws' own number on, which NVIDIA's Unreal plugin
+// passes on too [NV: StreamlineCore 8.3.0 and 8.5.0 Shaders/Private/UIHintExtraction.usf], but with the finished colours beside it and
+// without recomposition, which its Streamline (2.9.0, 2.10.3) did not have yet. The game blends its HUD in the frame's gamma, recomposition
+// puts it together in the shown picture's numbers [NV: ProgrammingGuideDLSS_G.md 5.1, Final = UI + (1 - alpha) x HUD-less; DLSS-FG
+// Programming Guide 310.7.0, UI Resources: "in the final display color space"], and PQ is another curve.
 // alpha = 1 - sum(dF x dB) / sum(dB x dB) over the three channels, F the same HUD over two pictures B [Smith and Blinn, Blue Screen
 // Matting, SIGGRAPH 1996, Theorem 4]. B is this frame's HUD-less picture and the same with .9 of its light.
 // [OURS OP-581: the second pair is worked out from the game's own blend. Two real ones, the paper's other way, would be the last two
