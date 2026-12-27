@@ -13332,9 +13332,9 @@ class RtScene12 {
   static_assert(TRANSFER_VERTICES * 4 == 1u << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP);
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 46;
+  static constexpr size_t TABLE_RANGES = 47;
 #else
-  static constexpr size_t TABLE_RANGES = 44;
+  static constexpr size_t TABLE_RANGES = 45;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
