@@ -25,6 +25,11 @@
 #include "./motion.hlsli"
 #include "./stored_float.hlsli"
 
+// 1: the sky is a direction from the eye, as aa_dlaa_prepare's. A game copy whose sky was not looked at defines 0 first.
+#ifndef TW_AA_SKY_AT_INFINITY
+#define TW_AA_SKY_AT_INFINITY 1
+#endif
+
 Texture2D<float4> t_current : register(t0);
 Texture2D<float4> t_history : register(t1);
 Texture2D<float> t_depth : register(t2);
@@ -129,6 +134,12 @@ void main(uint2 pixel : SV_DispatchThreadID)
   // (NVIDIA reprojects homogeneously: DLSS Programming Guide 310.9.16 3.6.1.1's ClipToPrevClip, Donut
   // motion_vectors_ps.hlsl; the ratios below are the same either way, and `expected` needs the distance where w is not 0).
   if (world.w != 0.f) world /= world.w;
+#if TW_AA_SKY_AT_INFINITY
+  [branch] if (nearest_depth == 1.f && world.w != 0.f) {
+    const float4 close = mul(float4(nearest_uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.f, 1.f), g_taa_inverse_view_projection);
+    world = float4(world.xyz - close.xyz / close.w, 0.f);
+  }
+#endif
   const float4 now = mul(world, g_taa_view_projection);
   const float4 before = mul(world, g_taa_previous_view_projection);
   const float2 pixel_uv = (float2(pixel) + 0.5f) * g_aa_metrics.xy;
@@ -155,7 +166,12 @@ void main(uint2 pixel : SV_DispatchThreadID)
   if (g_taa_reset != 0.f || any(history_uv < 0.f) || any(history_uv > 1.f)) weight = 0.f;
   // A surface that was not there last frame (more than 5% nearer or farther than expected): less history.
   const float previous_distance = t_previous_distance.Load(int3(clamp(int2(history_uv * float2(size)), 0, size - 1), 0));
+#if TW_AA_SKY_AT_INFINITY
+  // A direction has no distance: the sky stood where t_rw_distance keeps it (that formula at depth 1).
+  const float expected = (nearest_depth == 1.f) ? g_taa_projection_z.y / (1.f - g_taa_projection_z.x) : before.w;
+#else
   const float expected = before.w;
+#endif
   if (!object_moved && abs(previous_distance - expected) > 0.049998403f * expected) weight *= 0.5f;
 
   // The history inside this frame's colours (clipped towards their box's centre).
