@@ -122,6 +122,28 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     picture_normals[pixel] = float4(LeafNormal(uint(leaf.y), surface_point.face_normal, surface_point.face_normal), 2.f);
   }
 #endif
+#if defined(PICTURE_SHEETS)
+  // The card of two halves (sheets.hpp), six tiles of 0.9 m along its x: cloth that shines twice and matte cloth on its thin half, a wall of that
+  // one's colour, a leaf as the game draws it (65 % upright) and a branch on the solid one. PICTURE_SHEETS 0: no cloth is marked as a sheet.
+  picture_albedo[pixel] = float4((128.f / 255.f).xxx, 1.f);
+  picture_roughness[pixel] = 0.5f;
+  const int column = int(floor((place.x + 2.7f) / 0.9f));
+  if ((abs(position.y - 3.f) < 0.001f || abs(position.z - 4.f) < 0.001f) && column >= 0 && column < 6) {
+    if (column < 2) {
+      const uint cloth_codes[2][3] = {{77u, 59u, 128u}, {224u, 186u, 26u}};  // roughness, F0, base colour
+      picture_roughness[pixel] = float(cloth_codes[column][0]) / 255.f;
+      picture_f0[pixel] = float4((float(cloth_codes[column][1]) / 255.f).xxx, 0.f);
+      picture_albedo[pixel] = float4((float(cloth_codes[column][2]) / 255.f).xxx, 1.f);
+    }
+#if defined(PICTURE_BRANCH_MARKED)
+    const bool marked = column == 5;  // tests only
+#else
+    const bool marked = PICTURE_SHEETS != 0 && column < 3;
+#endif
+    const float3 face = surface_point.face_normal;
+    picture_normals[pixel] = float4((column == 4) ? normalize(0.35f * face + float3(0.f, 0.65f, 0.f)) : face, ((column == 3) ? 0.f : 2.f) + (marked ? GUIDE_SHEET : 0.f));
+  }
+#endif
 #if defined(PICTURE_WATER)
   // The water's strip on the ground (water.hpp), F0 0.02 and 0.15, over a smooth stone (2) or a black one (1); or in its place polished
   // metal (0). Behind it shiny land, the rest matte.
@@ -238,7 +260,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), (g_Const.flags & PT_HISTORY) != 0u);
   picture_rows[first * 6u] = float4(surface.position, surface.view_depth);
   picture_rows[first * 6u + 1u] = float4(surface.origin, surface.roughness);
-  picture_rows[first * 6u + 2u] = float4(surface.behind, 0.f);
+  picture_rows[first * 6u + 2u] = float4(surface.behind, surface.transmittance);
   picture_rows[first * 6u + 3u] = float4(surface.normal, any(surface.face_normal != 0.f) ? 1.f : 0.f);
   picture_rows[first * 6u + 4u] = float4(surface.view_direction, PtStrand(pixel) ? 1.f : 0.f);
   picture_rows[first * 6u + 5u] = float4(surface.albedo, 0.f);
@@ -247,5 +269,27 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), (g_Const.flags & PT_HISTORY) != 0u);
   picture_rows[first * 2u] = float4(surface.shine_normal, 0.f);
   picture_rows[first * 2u + 1u] = float4(surface.shine_plane, 0.f);
+#elif defined(PICTURE_DRAWS)
+  // 256 of a primary's draws: the mean of its cosine^2 over the draw's density, x in front of it, y behind it.
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
+  RTXDI_RandomSamplerState random = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, 7u);
+  float2 brought = 0.f;
+  [loop]
+  for (uint draw = 0u; draw < 256u; ++draw) {
+    float3 direction;
+    if (PT_SHINE_ON) {
+      RTXDI_BrdfRaySampleProperties properties;
+      PtDraw(surface, random, direction, properties);
+    } else {
+      RAB_SurfaceImportanceSampleBrdf(surface, random, direction);
+    }
+    const float cosine = dot(surface.normal, direction);
+    const float density = RAB_SurfaceEvaluateBrdfPdf(surface, direction);
+    if (density > 0.f) brought += ((cosine < 0.f) ? float2(0.f, 1.f) : float2(1.f, 0.f)) * (cosine * cosine / density);
+  }
+  picture_rows[first] = float4(brought / 256.f, 0.f, 0.f);
+#elif defined(PICTURE_STENCIL)
+  // Every byte of the game's stencil: whether it is a sheet's.
+  picture_rows[first] = MaterialIsSheet(first & 255u) ? 1.f : 0.f;
 #endif
 }

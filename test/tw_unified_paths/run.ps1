@@ -439,8 +439,8 @@ $mutants = @(
   # 188's edit is mutant 187's line.
   @{ N = 188; Gate = 33; File = 'rt_scene.hpp'; What = 'Own Pass does nothing'; Anchor = '(sliders.unified_reflections == 0.f || tw_unified_mutant == 188)'
      Edit = '(sliders.unified_reflections == 0.f || tw_unified_mutant == 188)' },
-  @{ N = 189; Gate = 33; File = 'rt_core.hpp'; What = 'the plants and the cloth not marked for the paths'; Anchor = '|| settings.reflections_unified);'
-     Edit = '|| (settings.reflections_unified && tw_unified_mutant != 189));' },
+  @{ N = 189; Gate = 33; File = 'rt_core.hpp'; What = 'the plants and the cloth not marked for the paths'; Anchor = '|| settings.unified || settings.bounce_pt);'
+     Edit = '|| (settings.unified && tw_unified_mutant != 189) || settings.bounce_pt);' },
   @{ N = 190; Gate = 33; File = 'addon.cpp water'; What = 'the row''s own guide under the paths'' water'; Anchor = 'aa_settings.water_guide = rt_settings.reflections_unified'
      Edit = 'aa_settings.water_guide = (rt_settings.reflections_unified && tw_unified_mutant != 190)' },
   # 191, 193 and 224: their edit is mutant 184's line; 192's is 170's, 222's 171's, 223's 172's.

@@ -126,6 +126,7 @@ struct Seen {
   const Row4& Position(size_t pixel) const { return rows[pixel * 6]; }  // w its view depth
   const Row4& Start(size_t pixel) const { return rows[(pixel * 6) + 1]; }  // where its rays leave
   float Roughness(size_t pixel) const { return rows[(pixel * 6) + 1][3]; }
+  float Transmittance(size_t pixel) const { return rows[(pixel * 6) + 2][3]; }
   const Row4& Normal(size_t pixel) const { return rows[(pixel * 6) + 3]; }
   bool HasFaceRule(size_t pixel) const { return rows[(pixel * 6) + 3][3] != 0.f; }
   bool Strand(size_t pixel) const { return rows[(pixel * 6) + 4][3] != 0.f; }

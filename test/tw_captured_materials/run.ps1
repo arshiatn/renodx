@@ -69,6 +69,9 @@ $Faults = @(
   @{ Name = 'black_floor'; Cell = 'grey'; File = 'rt_material_table.hpp'; From = 'if (floor && slot == NO_SLOT) {'; To = 'if (false) {' },
   # Every cut-out colour map taken for BC1.
   @{ Name = 'any_format'; Cell = 'holes'; File = 'rt_material_table.hpp'; From = 'if (view_desc.Format == DXGI_FORMAT_BC1_UNORM || view_desc.Format == DXGI_FORMAT_BC1_UNORM_SRGB) record.form'; To = 'record.form' },
+  # Every draw by a vertex shader with such a list is thin; the bound culling not asked.
+  @{ Name = 'every_shader'; Cell = 'sail'; From = '!= shader.thin_pixel_shaders.end());'; To = '!= shader.thin_pixel_shaders.end() || !shader.thin_pixel_shaders.empty());' },
+  @{ Name = 'one_side'; Cell = 'sail'; From = '((thin && BoundCullMode(native) != D3D11_CULL_NONE) ? dlaa_bridge::RT_THIN_TWICE : 0u)'; To = '0u' },
   # The packed vectors: a wrong number of one of the game's inputs, a format of the game's missing, the draw's layout not asked.
   @{ Name = 'packed_name'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = '{Layout::LEAF, "POSITION", 7, HALF_FORMATS}'; To = '{Layout::LEAF, "POSITION", 8, HALF_FORMATS}' },
   @{ Name = 'packed_format'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = 'CODE_FORMATS = {28, 87, 88}'; To = 'CODE_FORMATS = {28, 28, 88}' },

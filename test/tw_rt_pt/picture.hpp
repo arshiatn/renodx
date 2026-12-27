@@ -10,7 +10,7 @@
 // own, so that it can move between two frames; or there are more of it, each with a whole pose (PlaceBodies). HangSheet: a sheet of cloth (or sail) or of leaves, 1.2 m high along the
 // view between the two halves of the ground, through which a share of the paths passes; or leaves with holes, squares of
 // 0.3 m, solid or clear, which the kernels find by their alpha test or, in their _omm form, as known micromap states; or the same
-// squares with slanted holes, still or as clusters that move.
+// squares with slanted holes, still or as clusters that move. HalfThin: a card, cloth on its left half and solid on its right.
 // CreateUnderSky: the scenes whose light from the sky alone has a known answer (sky.hpp).
 
 #pragma once
@@ -122,6 +122,11 @@ inline constexpr uint32_t HOLED_LEAVES = 4;
 // pools, and four clusters that move, both read from the scene's vertices.
 inline constexpr uint32_t SLANTED_LEAVES = 8;
 inline constexpr uint32_t MOVING_LEAVES = 16;
+// A card of 10 x 6 m in place of a scene under the sky, or in the middle of the room: standing at z 4 or level at y 3. Its half at x under 0 is
+// cloth (CLOTH), the other one solid.
+enum class HalfThin : uint8_t { NONE,
+                                STANDING,
+                                LEVEL };
 // How the kernels see the holes. MICROMAPS_SOLID: every state solid, a control.
 enum class LeafForm : uint8_t { ALPHA_TESTED,
                                 MICROMAPS,
@@ -261,6 +266,7 @@ class Picture {
   bool lamps_lit = true;
   bool sun_up = true;
   bool leaf_card = false;  // a card of 10 x 5.8 m at z 4 (picture.hlsl PICTURE_LEAVES): in CreateRoom's room, alone under CreateUnderSky's
+  HalfThin half_thin = HalfThin::NONE;  // for CreateRoom and CreateUnderSky
   std::array<float, 3> sun_direction = {0.36f, 0.8f, 0.48f};
   // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
   // it the sky is the learned shade.
@@ -271,6 +277,8 @@ class Picture {
   // The module's passes are built with these too (not the picture's own).
   std::vector<std::string> module_defines;
   std::vector<TextChange> changes;    // and with these planted faults
+  bool changed_units = false;         // the picture's own units too
+  std::map<std::string, std::vector<uint8_t>> more_constants;  // a pass's own cbuffers by their names
   std::optional<tw_haze::Fog> haze;  // the game's battle fog on every part of the paths (its sky's share 0: a black cube is enough)
   float bare_sky = 0.f;               // of the fog's cube, which is the sky without its clouds; before Create*
   std::vector<uint8_t> hits_room;  // hits_room.hlsli's constants, for passes built with it
@@ -301,6 +309,9 @@ class Picture {
 
   Picture(Gpu* gpu, std::string repository, std::string include)
       : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
+
+  // The passes from here on are another tree's.
+  void TakePassesOf(const std::string& repository) { helper_ = repository + "\\src\\games\\twattila\\dlaa_helper\\"; }
 
   bool Create() {
     Quad({-60.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {120.f, 0.f, 0.f});
@@ -391,6 +402,7 @@ class Picture {
       HangLeafCard();
       return Fill();
     }
+    if (half_thin != HalfThin::NONE) return HangHalves();
     constexpr float FAR_AWAY = 3000.f;
     if (scene == SkyScene::RIDGE) {
       constexpr Vector DOWN = {0.92387953f * 60.f, -0.38268343f * 60.f, 0.f};
@@ -434,7 +446,7 @@ class Picture {
     for (const float height : {0.f, 6.f}) Quad({-8.f, height, -4.f}, {0.f, 0.f, 14.f}, {16.f, 0.f, 0.f});
     for (const float side : {-8.f, 8.f}) Quad({side, 0.f, -4.f}, {0.f, 6.f, 0.f}, {0.f, 0.f, 14.f});
     for (const float end : {-4.f, 10.f}) Quad({-8.f, 0.f, end}, {0.f, 6.f, 0.f}, {16.f, 0.f, 0.f});
-    return Fill();
+    return (half_thin != HalfThin::NONE) ? HangHalves() : Fill();
   }
 
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
@@ -454,7 +466,7 @@ class Picture {
     auto kernel = kernels_.find(name);
     if (kernel == kernels_.end()) {
       Kernel compiled;
-      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled, file.empty() ? std::vector<TextChange>{} : changes)) return false;
+      if (!gpu_->Compile(file.empty() ? units_ : helper_ + file, include_, defines, &compiled, (file.empty() && !changed_units) ? std::vector<TextChange>{} : changes)) return false;
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
@@ -610,7 +622,9 @@ class Picture {
     UINT group_z = 1;
     kernel->second.reflection->GetThreadGroupSize(&group_x, &group_y, &group_z);
     sent_dispatch = std::format("{} of frame {}", file.empty() ? "picture.hlsl" : file, constants.runtime.frameIndex);
-    return gpu_->Run(kernel->second, bound, {{"Settings", BytesOf(settings)}, {"Paths", path_bytes}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}, {"HitsRoom", hits_room}},
+    std::map<std::string, std::vector<uint8_t>> cbuffers = {{"Settings", BytesOf(settings)}, {"Paths", path_bytes}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}, {"HitsRoom", hits_room}};
+    cbuffers.insert(more_constants.begin(), more_constants.end());
+    return gpu_->Run(kernel->second, bound, cbuffers,
                      {(PICTURE_WIDTH + group_x - 1) / group_x, (PICTURE_HEIGHT + group_y - 1) / group_y, 1});
   }
 
@@ -626,6 +640,11 @@ class Picture {
     box.rows[0][3] = along_x;
     box.rows[2][3] = along_z;
     return PlaceBodies({box});
+  }
+  // HangHalves' card, alone under the sky, this far along x from where it was built.
+  bool SlideCard(float along_x) {
+    card_x_ = along_x;
+    return BuildTopLevel();
   }
   // These in the box's place, in this order.
   bool PlaceBodies(const std::vector<BodyPose>& bodies) {
@@ -645,19 +664,20 @@ class Picture {
     added["corners_last"] = {.resource = last_.moving_corners.Get(), .elements = static_cast<UINT>(std::max<size_t>(cluster_corners_.size(), 9))};
   }
   // The smoke's cards for the passes from here on: their boxes in a structure of their own, their corners and words behind the scene's in its
-  // pools. The scene is one mesh (CreateRoom, CreateUnderSky's OPEN): its record is the first there.
+  // pools. The scene is one mesh (CreateRoom, CreateUnderSky's OPEN), its record the first there, and a sheet, the third: no box.
   void PutSmoke(const std::vector<tw_test::SmokeCard>& cards) {
     std::vector<tw_test::Place> solids(corners_.size() / 3);
     std::memcpy(solids.data(), corners_.data(), corners_.size() * sizeof(float));
+    const std::array<std::array<uint32_t, 4>, 1> sheet = {{SheetRecord()}};
     smoke_ = tw_test::MakeSmokeScene(
         gpu_->Device(), gpu_->List(), solids, cards, sun_direction, [&](const void* data, size_t bytes) { return gpu_->Upload(data, bytes); },
         [&](uint64_t bytes, bool structure) {
           return structure ? gpu_->Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) : gpu_->Writable(bytes);
         },
-        [&] { gpu_->Execute(); });
+        [&] { gpu_->Execute(); }, sheet);
     const auto corners = static_cast<UINT>(solids.size() + (cards.size() * 6));
     added["smoke_scene"] = {.resource = smoke_.tlas.Get()};
-    added["records"] = {.resource = smoke_.records.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 2};
+    added["records"] = {.resource = smoke_.records.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 3};
     added["uv_pool"] = {.resource = smoke_.uv_pool.Get(), .elements = corners};
     added["position_pool"] = {.resource = smoke_.position_pool.Get(), .elements = corners * 3};
   }
@@ -795,6 +815,20 @@ class Picture {
   }
 
   void HangLeafCard() { Quad({-5.f, 0.1f, 4.f}, {0.f, 5.8f, 0.f}, {10.f, 0.f, 0.f}); }
+  bool HangHalves() {
+    const auto half = [this](float x) {
+      if (half_thin == HalfThin::LEVEL) {
+        Quad({x, 3.f, 1.f}, {0.f, 0.f, 6.f}, {5.f, 0.f, 0.f});
+      } else {
+        Quad({x, 0.f, 4.f}, {0.f, 6.f, 0.f}, {5.f, 0.f, 0.f});
+      }
+    };
+    half(0.f);
+    box_triangle_ = sheet_triangle_ = ClusterTriangle();
+    half(-5.f);
+    holed_triangle_ = ClusterTriangle();
+    return Fill() && HangSheet(CLOTH);
+  }
 
   // The scene's buffers and the picture's.
   bool Fill() {
@@ -863,10 +897,11 @@ class Picture {
   }
 
   static constexpr uint32_t HOLED_MASK = 1;  // the leaves with holes' mask: its id in the table of hit textures
+  std::array<uint32_t, 4> SheetRecord() const { return {0, sheet_triangle_, sheet_ << 16, 0}; }
   void SetRecords() {
     constexpr uint32_t HOLED = HOLED_MASK | (LEAVES << 16);
     const auto cutoff = std::bit_cast<uint32_t>(0.5f);
-    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{0, 0, thin ? CLOTH << 16 : 0u, 0}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED, cutoff}, {0, box_triangle_ + 1, 0, 0}, {slanted_uv_, holed_triangle_, HOLED, cutoff}}};
+    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{0, 0, thin ? CLOTH << 16 : 0u, 0}, {0, box_triangle_, 0, 0}, SheetRecord(), {0, holed_triangle_, HOLED, cutoff}, {0, box_triangle_ + 1, 0, 0}, {slanted_uv_, holed_triangle_, HOLED, cutoff}}};
     for (uint32_t row = 0; row < LEAF_ROWS; ++row) {
       records[MOVING_RECORD + row] = {0xFFFFFFFFu, twattila::dlaa_helper::CORNER_STATIC_TRIANGLES + (row * LEAF_COLUMNS * 2), HOLED, cutoff};
     }
@@ -942,6 +977,7 @@ class Picture {
           instances_.push_back(instance);
         }
       } else {
+        instance.Transform[0][3] = card_x_;
         instances_.push_back(instance);
       }
     }
@@ -992,6 +1028,7 @@ class Picture {
   uint32_t sheet_triangle_ = 0;  // the sheet's
   uint32_t holed_triangle_ = 0;  // the leaves with holes'
   uint32_t sheet_ = 0;           // HangSheet's; 0: not there
+  float card_x_ = 0.f;           // SlideCard's
   LeafForm form_ = LeafForm::ALPHA_TESTED;
   std::vector<BodyPose> bodies_ = {BodyPose{}};
   uint32_t body_mask_ = 1;  // which rays meet them: the solids'

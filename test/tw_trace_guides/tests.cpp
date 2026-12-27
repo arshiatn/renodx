@@ -897,6 +897,11 @@ int main(int argc, char** argv) {
     static constexpr Marked STRAND = {.mark = marks::MARK_STRAND};
     static constexpr Marked UNIT = {.mark = marks::MARK_UNIT};
     static constexpr Marked ONE_SIDED = {.mark = marks::MARK_STRAND_ONE_SIDED};
+    static constexpr Marked SHEET = {.mark = marks::MARK_SHEET};
+    static constexpr float LIGHT_THROUGH = 1.f;
+    static constexpr float NO_LIGHT_THROUGH = 0.f;
+    static constexpr Marked BANNER_LIT = {.mark = marks::MARK_STRAND_ONE_SIDED, .sheet_row = &LIGHT_THROUGH};
+    static constexpr Marked BANNER_SOLID = {.mark = marks::MARK_STRAND_ONE_SIDED, .sheet_row = &NO_LIGHT_THROUGH};
     constexpr char VERTEX[] = "float4 main(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * 2.f - 1.f, 0.5f, 1.f); }";
     ComPtr<ID3DBlob> code;
     ComPtr<ID3D11VertexShader> vertex_shader;
@@ -929,16 +934,24 @@ int main(int argc, char** argv) {
       uint8_t mark = 0;           // every asker's
       uint8_t backface_mark = 0;  // the Back-Face Rejection's alone
       bool skin = false;          // the game's own bits, marked or not
+      uint8_t lost = 0;           // those its mark takes out of the byte
     };
     const std::vector<Column> columns = {
         {"a solid", "S1", {{129, {}, writes.Get()}}, 0.f},
         {"a leaf", "S1", {{1, {&STRAND}, writes.Get()}}, 2.f, 0x10, 0x10},
         {"grass", "S1", {{65, {&STRAND}, writes.Get()}}, 2.f, 0x10, 0x10},
         {"a branch", "S1", {{1, {&ONE_SIDED}, writes.Get()}}, 2.f, 0x30, 0},
+        {"a branch on the grass' reference", "S1", {{65, {&ONE_SIDED}, writes.Get()}}, 2.f, 0x30, 0, false, 0x40},
         {"a soldier's skin", "S1", {{3, {&UNIT}, writes.Get()}}, 3.f, 0x20, 0, true},
         {"a soldier's cloth", "S1", {{1, {&UNIT}, writes.Get()}}, 3.f, 0x20, 0},
         {"a ship's skinned sail", "S1", {{1, {&UNIT, &ONE_SIDED}, writes.Get()}}, 2.f, 0x30, 0},
         {"the sail, its cloth's row first", "S1", {{1, {&ONE_SIDED, &UNIT}, writes.Get()}}, 2.f, 0x30, 0},
+        {"a sail light goes through", "S1", {{1, {&SHEET}, writes.Get()}}, 2.f, 0x70, 0},
+        {"a ship's such sail", "S1", {{1, {&UNIT, &SHEET}, writes.Get()}}, 2.f, 0x70, 0},
+        {"that sail, its cloth's row first", "S1", {{1, {&SHEET, &UNIT}, writes.Get()}}, 2.f, 0x70, 0},
+        {"a sail on the grass' reference", "S1", {{65, {&SHEET}, writes.Get()}}, 2.f, 0x70, 0},
+        {"a unit banner, its row on", "S1", {{1, {&BANNER_LIT}, writes.Get()}}, 2.f, 0x70, 0},
+        {"a unit banner, its row off", "S1", {{1, {&BANNER_SOLID}, writes.Get()}}, 2.f, 0x30, 0},
         {"a solid over a leaf", "S1", {{1, {&STRAND}, writes.Get()}, {1, {}, writes.Get()}}, 0.f},
         {"a leaf over a soldier", "S1", {{3, {&UNIT}, writes.Get()}, {1, {&STRAND}, writes.Get()}}, 2.f, 0x10, 0x10},
         {"cloth that takes decals", "S2", {{129, {&STRAND}, writes.Get()}}, 0.f},
@@ -963,7 +976,7 @@ int main(int argc, char** argv) {
       if (drawn) context->Draw(3, 0);
       for (auto result = results.rbegin(); result != results.rend(); ++result) {
         command.callback_data = result->second;
-        if (result->first.finalize_callback != nullptr) result->first.finalize_callback(command, nullptr);
+        if (result->first.finalize_callback != nullptr) result->first.finalize_callback(command, result->first.post_data);
       }
       ComPtr<ID3D11DepthStencilState> state;
       UINT reference = 0;
@@ -1022,9 +1035,11 @@ int main(int argc, char** argv) {
       const std::vector<uint8_t> normals = Texels(bridge.normals.texture.Get(), 8);
       for (size_t index = 0; index < columns.size(); ++index) {
         const uint8_t expected_mark = wanted ? (backface ? columns[index].backface_mark : columns[index].mark) : uint8_t{0};
+        const uint8_t lost = (expected_mark != 0) ? columns[index].lost : uint8_t{0};
         const float expected = (expected_mark != 0) ? columns[index].id : 0.f;
         const char* const bar = !wanted ? "S2" : (backface ? "S3" : columns[index].bar);
-        const uint16_t expected_half = columns[index].skin ? ((expected != 0.f) ? 0x4700 : HALF_GUIDE_LIT_BEHIND) : ((expected == 0.f) ? 0 : ((expected == 2.f) ? 0x4000 : 0x4200));
+        // 66 a sheet's: NRD's 2 and GUIDE_SHEET.
+        const uint16_t expected_half = (expected_mark == marks::MARK_SHEET) ? 0x5420 : columns[index].skin ? ((expected != 0.f) ? 0x4700 : HALF_GUIDE_LIT_BEHIND) : ((expected == 0.f) ? 0 : ((expected == 2.f) ? 0x4000 : 0x4200));
         size_t misses = 0;
         size_t changed = 0;
         size_t wrong_marks = 0;
@@ -1034,8 +1049,9 @@ int main(int argc, char** argv) {
             std::memcpy(&id, &normals[((y * W) + x) * 8 + 6], 2);
             misses += (id != expected_half) ? 1 : 0;
             const uint8_t byte = stencil[(((y * W) + x) * 4) + 3];
-            changed += (((byte ^ plain_stencil[(((y * W) + x) * 4) + 3]) & 0xCF) != 0) ? 1 : 0;
-            wrong_marks += ((byte & 0x30) != expected_mark) ? 1 : 0;
+            const uint8_t plain = plain_stencil[(((y * W) + x) * 4) + 3];
+            changed += (((byte ^ plain) & ~(expected_mark | lost)) != 0) ? 1 : 0;
+            wrong_marks += (byte != ((plain & ~lost) | expected_mark)) ? 1 : 0;
           }
         }
         std::printf("  %s %s, %s: id %.0f%s, %zu pixels miss, %zu with the game's bits changed; mark 0x%02X, %zu without it\n", bar, columns[index].name,

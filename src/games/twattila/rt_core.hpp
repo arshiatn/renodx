@@ -548,6 +548,8 @@ struct SceneShader {
   // have (its capture-point flag culled, by its alpha-tested G-buffer pixel shader).
   const float* thin_sheets_row = nullptr;
   std::span<const uint32_t> thin_sheets_pixel_shaders;
+  // Its draws with one of these pixel shaders are thin: the ships' sails and pennants among the soldiers' draws (Attila, Thrones).
+  std::span<const uint32_t> thin_pixel_shaders;
   bool sun_facing = false;  // sprite soldiers, far trees: never compact (a quad each), their capture version reads rt_sun at sun_slot
   // The capture version's rt_sun slot: past the game vertex shader's own textures, which its capture version reads as bound (Troy's
   // campaign billboards: their shroud at t0).
@@ -3714,7 +3716,12 @@ void Capture(Context& command, const SceneShader& shader) {
   // too, should the game prefill them: their texels paid twice for one sheet.
   if (shader.grass && !GrassMet()) return;
   if (shader.held_row != nullptr && *shader.held_row == 0.f) return;
-  bool thin = shader.thin || (shader.thin_row != nullptr && *shader.thin_row != 0.f);
+  bool thin = shader.thin || (shader.thin_row != nullptr && *shader.thin_row != 0.f)
+              || (!shader.thin_pixel_shaders.empty()
+                  && std::ranges::find(shader.thin_pixel_shaders,
+                                       renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader,
+                                                                                  &command.bound_state_cache))
+                         != shader.thin_pixel_shaders.end());
   const bool cascade_draw = !shader.cascade_keep.empty();
   if (cascade_draw && !(shader.terrain ? runtime.settings.terrain_outside_view : runtime.settings.casters_out_of_view)) return;
   if (traced && cascade_draw) {
@@ -4007,7 +4014,8 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // A leaf's opacity mask: its pixel shader's diffuse map; a rigid mesh's, when the game's shadow pass alpha-tests it.
   ComPtr<ID3D11ShaderResourceView> mask;
-  // A sheet made thin by its row stays whole (its holes let a sheet's share through) until the hits read its material (R-2386).
+  // A sheet made thin by its row or its pixel shader stays whole (its holes let a sheet's share through) until the hits read its material
+  // (R-2386, a torn sail R-2661).
   const bool sheet_by_row = thin && !shader.thin && shader.thin_row == nullptr;
   if ((shader.foliage || !shader.cut_out_shader.empty()) && !shader.clip_cut_outs && !sheet_by_row) native->PSGetShaderResources(shader.mask_slot, 1, mask.GetAddressOf());
   // The mask's texture, read once for every use (no reference kept: the view holds it while `mask` does).
@@ -8926,9 +8934,10 @@ inline void Update(const Settings& settings) {
   dlaa_bridge::bridge.nrd_ask_bounce = nrd && settings.light_bounce;
   dlaa_bridge::bridge.nrd_ask_reflections = nrd && settings.reflections;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  // The sun's denoiser asks no material. The shine in ReSTIR PT's paths asks for the plants and the cloth (dlaa_helper rt_rtxdi_pt_bridge.hlsli PtStrand).
+  // The sun's denoiser asks no material. ReSTIR PT's paths ask for the cloth that light goes through, their shine for the plants too
+  // (dlaa_helper rt_rtxdi_pt_bridge.hlsli PtSheet, PtStrand): the whole mode's and the Light Bounce's alone.
   material_id::SetMarks(material_id::MARKS_RAYS, (nrd && (settings.ambient_occlusion || settings.light_bounce || settings.reflections || settings.specular_occlusion))
-                                                     || settings.reflections_unified);
+                                                     || settings.unified || settings.bounce_pt);
 #endif
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;

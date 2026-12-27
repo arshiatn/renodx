@@ -356,7 +356,7 @@ void main(uint3 id : SV_DispatchThreadID)
   // material, without the factor of the game's second blur for its look. That factor (reflectance + a share of at least 0 of the way up
   // to saturate(60 x reflectance), x the specular colour, on skin too) is 0 only where one of the two is.
   const bool shines = colour.a > 0.f && ((skin && g_shine_marks == SHINE_MARKS_NVIDIA) || any(material.rgb > 0.f));
-  const float marks = MaterialId(game_stencil[id.xy].g) + (sun_lit_skin ? GUIDE_LIT_BEHIND : 0.f)
+  const float marks = MaterialId(game_stencil[id.xy].g) + (MaterialIsSheet(game_stencil[id.xy].g) ? GUIDE_SHEET : 0.f) + (sun_lit_skin ? GUIDE_LIT_BEHIND : 0.f)
                       + ((g_shine_marks != 0u && !sky && !shines) ? NO_SHINE_MARK : 0.f);
   normals[id.xy] = float4(guide_normal, (g_shine_marks != 0u && water) ? -1.f : marks);
 #else

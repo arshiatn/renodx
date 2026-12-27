@@ -149,7 +149,11 @@ $mutantList = @(
   @{ Name = 'M12'; File = 'anti_aliasing.hpp'; Kills = 'N1'; Old = 'material_id::Write(native, device.Get(), '
      New = 'material_id::Write(native, runtime.objects.device.Get(), ' },
   # The mark left bound after its draw: the next solid is a plant.
-  @{ Name = 'M13'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'marked_reference & ~drawn.template GetCallbackData<T>().mark'; New = 'marked_reference' },
+  @{ Name = 'M13'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'marked_reference & ~MARK_SHEET'; New = 'marked_reference' },
+  # Without the grass' own 0x40, which a sheet's mark holds too: the grass' reference comes back as 1.
+  @{ Name = 'M13b'; File = 'material_id.hpp'; Kills = 'S1'; Old = '& MARK_SHEET));'; New = '& 0x30));' },
+  # A branch's mark over the grass' own 0x40: a sheet's.
+  @{ Name = 'M13c'; File = 'material_id.hpp'; Kills = 'S1'; Old = '((mark == MARK_STRAND_ONE_SIDED) ? (reference & ~(MARK_SHEET ^ mark)) : reference) | mark'; New = 'reference | mark' },
   # A mark in the four bits the game's reflections ask for 1.
   @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' },
   # The guides without the skin bit: the sun's rays then skip skin turned away. Shader: the build that is made anew of the changed text.

@@ -1,0 +1,565 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// Cloth and sails the camera sees pass the share of the light that they pass where a path meets them (rt_rtxdi_pt_bridge.hlsli PtSheet,
+// PtMatteShare, PtDraw). The part `sheets`: a card, thin on its left half and solid on its right (picture.hlsl PICTURE_SHEETS), alone under
+// Attila's open sky: 1 on what faces up, 0.15 on what faces down, 0.575 to the sides. The paths' sky is calibrated to it, so the right light
+// is t x the far side's + (1 - t) x the near side's, without a sum.
+// C-1 the light, every reuse on: level from below and from above, standing, in the closed room (1 all round), with the shine and without its
+//   code's draw; the shine beside it as a solid's own (ShineTest's sums); the sky kept for the next frame's paths (own_sky); and the wall,
+//   whose paths the reuse mixes with the cloth's, as it is. In the room with smoke on every way behind the card, by paths that all join after
+//   their first hit: the last pass has to walk the way behind it for its length (rt_pt_final.hlsl SmokeOnShownWay).
+// C-2 the light with the reuse is the light without it; also where the card has slid by half its cloth's width since the last frame, with the
+//   game's motion of it and without: there last frame's pixel was the solid half's, whose paths never went through.
+// C-3 the draws: the mean of cosine^2 / density in front and behind, each 2 pi / 3.
+// C-4 the share this frame and read back as the last one's: 0.35 on cloth, 0 elsewhere; none while the direct light's memory brings the sky.
+// C-5 without a sheet in the picture every stored number is that of the kernels without the share (and of another tree's, where one is given).
+// C-6 the exact picture (REF_SHEET_SEEN) against the same light; without its switch every sum is as it was.
+// C-7 which of the 256 stencil bytes are a sheet's.
+// The planted faults stand beside what they must miss, by three times its limit.
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <format>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "./check.hpp"
+#include "./gpu.hpp"
+#include "./picture.hpp"
+#include "./shine.hpp"
+#include "./temporal.hpp"
+
+namespace tw_rt_pt {
+
+class SheetTest : private ShineTest {
+ public:
+  // `other_tree`: a repository whose passes know no sheet, or empty.
+  SheetTest(Gpu* gpu, std::string repository, std::string include, std::string other_tree) : ShineTest(gpu, std::move(repository), std::move(include), 0), other_tree_(std::move(other_tree)) {}
+
+  void Run() {
+    if (!Tables()) return Check(false, "Sheets: the cube");
+    StencilBytes();
+    for (const Fault& fault : {Fault{}, COIN_TURNED, FRONT_WHOLE, NEVER_THROUGH}) DrawsBothSides(fault, true);
+    DrawsBothSides({}, false);
+    for (const Fault& fault : {Fault{}, NOT_KEPT, WITH_THE_MEMORY}) KnowsItsShare(fault);
+    for (const View view : {View::BELOW, View::ABOVE}) KeepsTheOthers(view);
+    for (const View view : {View::BELOW, View::ABOVE, View::STANDING}) IsTheExactPictures(view);
+
+    for (const View view : {View::BELOW, View::ABOVE}) {
+      const std::vector<Tile> alone = SendsTheRightLight({.view = view, .reuse = false});
+      for (const Slide slide : {Slide::NONE, Slide::TOLD, Slide::UNTOLD}) {
+        if (slide != Slide::NONE && view != View::BELOW) continue;  // the light behind is four fifths of the cloth's there, an eighteenth from above
+        const std::vector<Tile> reused = SendsTheRightLight({.view = view, .slide = slide});
+        if (reused.empty() || alone.empty()) continue;
+        for (const size_t tile : {CLOTH_TILE, WALL_TILE}) {
+          const Mean with = MeanOf(reused[tile].light[MATTE]);
+          const Mean without = MeanOf(alone[tile].light[MATTE]);
+          const double error = std::hypot(with.error, without.error) / without.value;
+          const double off = (with.value / without.value) - 1.;
+          Check(std::abs(off) <= LIMIT / 2. && error * 3. <= LIMIT / 2., std::format("C-2 {}{}, {}: with the reuse {:+.3f} % +- {:.3f} of the light without it (limit {})", NameOf(view), NameOf(slide), TILES_AS[tile], 100. * off, 100. * error, 100. * LIMIT / 2.));
+        }
+      }
+      SendsTheRightLight({.view = view, .shine = false});
+    }
+    SendsTheRightLight({.view = View::STANDING});
+    SendsTheRightLight({.view = View::BELOW, .room = true});
+    SendsTheRightLight({.view = View::BELOW, .room = true, .smoke = true});
+    const auto cloth = [](size_t tile, size_t kind) { return tile == CLOTH_TILE && kind == MATTE; };
+    const auto shiny = [](size_t tile, size_t kind) { return tile < CLOTH_TILE && kind == MATTE; };
+    for (const View view : {View::BELOW, View::ABOVE}) {
+      SendsTheRightLight({.view = view, .fault = COIN_TURNED}, cloth);
+      SendsTheRightLight({.view = view, .fault = NEVER_THROUGH}, cloth);
+      SendsTheRightLight({.view = view, .fault = SKY_OF_THE_FRONT}, cloth);
+      SendsTheRightLight({.view = view, .fault = SHINYS_SKY_OF_THE_FRONT}, shiny);
+      SendsTheRightLight({.view = view, .fault = KEPT_SKY_OF_THE_FRONT}, [](size_t tile, size_t kind) { return tile <= CLOTH_TILE && kind == KEPT_SKY; });
+    }
+    SendsTheRightLight({.view = View::ABOVE, .fault = FRONT_WHOLE}, shiny);
+    SendsTheRightLight({.view = View::BELOW, .room = true, .smoke = true, .fault = SMOKE_FROM_THE_FRONT}, cloth);
+    // Untold: with the motion last frame's pixel is the same cloth's, and a wrong share there makes its light noisier, not another.
+    SendsTheRightLight({.view = View::BELOW, .slide = Slide::UNTOLD, .fault = LAST_SHARE_OF_TODAY}, cloth);
+    SendsTheRightLight({.view = View::BELOW, .fault = NOT_KEPT});  // reported: C-4 judges it
+  }
+
+ private:
+  enum class View : uint8_t { BELOW,
+                              ABOVE,
+                              STANDING };
+  static const char* NameOf(View view) { return (view == View::BELOW) ? "seen from below" : ((view == View::ABOVE) ? "seen from above" : "standing"); }
+  // The card in the frames before the last: where it is, or SLIDE metres to the left. TOLD: the game's motion says so.
+  enum class Slide : uint8_t { NONE,
+                               TOLD,
+                               UNTOLD };
+  static const char* NameOf(Slide slide) { return (slide == Slide::NONE) ? "" : ((slide == Slide::TOLD) ? ", the card slides" : ", the card slides untold"); }
+  static constexpr double SLIDE = 1.35;    // half of what the picture shows of the cloth
+  static constexpr double THROUGH = 0.35;  // rt_scene.hlsli THIN_TRANSMITTANCE
+  // The game's ambient cube, +x, -x, +y, -y, +z, -z.
+  static constexpr std::array<float, 6> OPEN_SKY = {0.575f, 0.575f, 1.f, 0.15f, 0.575f, 0.575f};
+
+  // picture.hlsl PICTURE_SHEETS' tiles along x.
+  static constexpr std::array<const char*, 6> TILES_AS = {"cloth of F0 0.04, roughness 0.3", "cloth of F0 0.5, roughness 0.88", "matte cloth", "the wall beside it", "a leaf", "a branch"};
+  static constexpr size_t CLOTH_TILE = 2;
+  static constexpr size_t WALL_TILE = 3;
+  static constexpr size_t LEAF_TILE = 4;  // its normal is not the card's: C-5 alone
+  static constexpr size_t NO_TILE = TILES_AS.size();
+  static bool IsCloth(size_t tile) { return tile <= CLOTH_TILE; }
+  static std::vector<size_t> TilesOf(const std::vector<Row4>& positions) {
+    std::vector<size_t> tiles(positions.size(), NO_TILE);
+    for (size_t pixel = 0; pixel < tiles.size(); ++pixel) {
+      const Row4& at = positions[pixel];
+      const double column = std::floor((at[0] + 2.7) / 0.9);
+      if (at[3] > 0.f && (std::abs(at[1] - 3.f) < 1e-3f || std::abs(at[2] - 4.f) < 1e-3f) && column >= 0. && column < static_cast<double>(NO_TILE)) {
+        tiles[pixel] = static_cast<size_t>(column);
+      }
+    }
+    return tiles;
+  }
+
+  static constexpr size_t MATTE = 0;
+  static constexpr size_t SHINE_LIGHT = 1;
+  static constexpr size_t KEPT_SKY = 2;
+  static constexpr std::array<const char*, 3> KINDS = {"matte light", "shine", "sky kept for the next frame"};
+  struct Tile {
+    size_t pixels = 0;
+    std::array<double, 3> expected = {};           // a pixel's
+    std::array<std::vector<double>, 3> light = {};  // a seed's
+  };
+
+  struct Fault {
+    std::string name;
+    std::vector<TextChange> changes;
+  };
+  inline static const std::string BRIDGE = "rt_rtxdi_pt_bridge.hlsli";
+  inline static const Fault COIN_TURNED = {"FAULT_SHEET_COIN_TURNED", {{BRIDGE, "pick < matte_odds * surface.transmittance;", "pick < matte_odds * (1.f - surface.transmittance);"}}};
+  inline static const Fault FRONT_WHOLE = {"FAULT_SHEET_FRONT_WHOLE", {{BRIDGE, "(1.f - surface.transmittance) * cosine", "cosine"}}};
+  inline static const Fault NEVER_THROUGH = {"FAULT_SHEET_NEVER_THROUGH", {{BRIDGE, "const bool through = pick < matte_odds * surface.transmittance;", "const bool through = false;"}}};
+  inline static const Fault SKY_OF_THE_FRONT = {"FAULT_SHEET_SKY_OF_THE_FRONT", {{BRIDGE, "ray.TMax, SkyCalibration(leaving_normal), leaving_normal", "ray.TMax, SkyCalibration(from.normal), leaving_normal"}}};
+  inline static const Fault SHINYS_SKY_OF_THE_FRONT = {"FAULT_SHINY_SHEET_SKY_OF_THE_FRONT", {{BRIDGE, "KeptShade(), 0.f) * SkyCalibration((dot(direction, surface.normal) < 0.f) ? -surface.normal : surface.normal) : 0.f;", "KeptShade(), 0.f) * SkyCalibration(surface.normal) : 0.f;"}}};
+  inline static const Fault KEPT_SKY_OF_THE_FRONT = {"FAULT_SHEET_KEPT_SKY_OF_THE_FRONT", {{BRIDGE, "FirstRange(), SkyCalibration(leaving_normal), leaving_normal", "FirstRange(), SkyCalibration(from.normal), leaving_normal"}}};
+  inline static const Fault NOT_KEPT = {"FAULT_SHEET_NOT_KEPT", {{"rt_pt_final.hlsl", "| ((surface.transmittance > 0.f) ? PT_SHEET : 0u)", ""}}};
+  inline static const Fault WITH_THE_MEMORY = {"FAULT_SHEET_WITH_THE_MEMORYS_SKY", {{BRIDGE, "(sheet && (g_Const.flags & PT_SKY_DIRECT) == 0u)", "sheet"}}};
+
+  inline static const Fault SMOKE_FROM_THE_FRONT = {"FAULT_SHEET_SMOKE_FROM_THE_FRONT", {{"rt_pt_final.hlsl", "ray.Origin = (dot(direction, PtSideNormal(surface)) < 0.f) ? surface.behind : surface.origin;", "ray.Origin = start;"}}};
+  inline static const Fault LAST_SHARE_OF_TODAY = {"FAULT_SHEET_LAST_SHARE_OF_TODAY", {{BRIDGE, "sheet = (words.x & PT_SHEET) != 0u;", "sheet = PtSheet(at);"}}};
+
+  struct Setup {
+    View view = View::BELOW;
+    bool room = false;   // closed, 1 all round
+    bool smoke = false;  // in the room, seen from below: a wall or a lid of it on every way from behind the card, and no path that joins at its first hit
+    Slide slide = Slide::NONE;  // not in the room
+    bool shine = true;   // PT_LOBES: the draw and the shares of the shine's code
+    bool reuse = true;
+    uint32_t sheets = 1;  // PICTURE_SHEETS
+    Fault fault = {};
+  };
+
+  static PictureCamera CameraOf(View view, uint32_t frame) {
+    const double turn = 4.096 / PICTURE_WIDTH * (static_cast<double>(frame) - (FRAMES - 1));
+    if (view == View::STANDING) return PictureCameraAt({0., 3., 1.2}, turn, 0.);
+    return (view == View::BELOW) ? PictureCameraAt({0., 0.2, 4.}, turn, 1.5) : PictureCameraAt({0., 5.8, 4.}, turn, -1.5);
+  }
+  // The light on a tile whose normal is its card's.
+  static double LightOn(View view, bool cloth) {
+    const double near_side = (view == View::BELOW) ? OPEN_SKY[3] : ((view == View::ABOVE) ? OPEN_SKY[2] : OPEN_SKY[4]);
+    const double far_side = (view == View::BELOW) ? OPEN_SKY[2] : ((view == View::ABOVE) ? OPEN_SKY[3] : OPEN_SKY[5]);
+    return cloth ? (THROUGH * far_side) + ((1. - THROUGH) * near_side) : near_side;
+  }
+
+  // The smoke stands 1.2 m inside the room: the last twentieth of a way, where it fades, is at most 1.1 m there.
+  static Case CaseOf(const Setup& at) {
+    return {.room = at.room, .mutant = at.fault.name, .changes = at.fault.changes, .cards = at.smoke ? BoxOf({-6.8f, 3.f, -2.8f}, {6.8f, 4.8f, 8.8f}) : std::vector<tw_test::SmokeCard>{}, .everywhere = at.smoke};
+  }
+  bool Hang(Picture* picture, const Setup& at) const {
+    picture->half_thin = (at.view == View::STANDING) ? HalfThin::STANDING : HalfThin::LEVEL;
+    if (!Fill(picture, CaseOf(at))) return false;
+    picture->more_defines = {"PICTURE_FLAT", std::format("PICTURE_SHEETS={}", at.sheets)};
+    if (!at.room) {
+      picture->sky_cube = OPEN_SKY;
+    }
+    return true;
+  }
+  static void SetFrame(const Setup& at, Chain* chain) {
+    Set({.room = at.room}, chain);
+    chain->frame.lobes = at.shine;
+    if (!at.reuse) {
+      chain->frame.arm = PtArm::INITIAL_ONLY;
+    }
+    if (at.smoke) {
+      chain->change = [](PtConstants* constants) { constants->restirPT.reconnection.minConnectionFootprint = 1000.f; };
+    }
+  }
+
+  // Where the last frame showed what each pixel shows of the card (Slide::TOLD).
+  static std::vector<Row4> SlidMotion(const std::vector<Row4>& positions, const Chain& chain) {
+    std::vector<Row4> motion(positions.size());
+    for (size_t pixel = 0; pixel < motion.size(); ++pixel) {
+      const Row4& at = positions[pixel];
+      if (!(at[3] > 0.f)) continue;
+      const std::array<double, 3> here = PixelOf(chain.Now(), {at[0], at[1], at[2]});
+      const std::array<double, 3> before = PixelOf(chain.Before(), {at[0] - SLIDE, at[1], at[2]});
+      motion[pixel] = {static_cast<float>(before[0] - here[0]), static_cast<float>(before[1] - here[1]), static_cast<float>(before[2] - here[2])};
+    }
+    return motion;
+  }
+
+  // C-1. `shown_in`: the tiles and kinds of light where a fault must be seen, in half of them at least. The seeds' light.
+  std::vector<Tile> SendsTheRightLight(const Setup& at, const std::function<bool(size_t, size_t)>& shown_in = nullptr) const {
+    const bool faulty = !at.fault.name.empty();
+    const std::string title = std::format("{}{} {}{}{}{}{}{}", faulty ? at.fault.name + ": " : "", "C-1", NameOf(at.view), NameOf(at.slide), at.room ? ", in the closed room" : "", at.smoke ? " with smoke behind it" : "", at.shine ? "" : ", without the shine", at.reuse ? "" : ", without the reuse");
+    Picture picture(gpu_, repository_, include_);
+    if (!Hang(&picture, at)) {
+      Check(false, title + ": the scene");
+      return {};
+    }
+    std::vector<Tile> tiles(NO_TILE);
+    std::vector<size_t> tile_of;
+    std::vector<Row4> motion;
+    // To a sixth of LIMIT: of a hundred sums measured to a third of it, one beyond it by chance is likely. C-2 asks half of LIMIT of the
+    // matte tiles' light, two of them against each other.
+    const auto measured = [&](size_t tile, size_t kind) {
+      const Mean mean = MeanOf(tiles[tile].light[kind]);
+      const bool compared = kind == MATTE && at.shine && !at.room && at.view != View::STANDING && (tile == CLOTH_TILE || tile == WALL_TILE);
+      return mean.error <= (compared ? LIMIT / 9. : LIMIT / 6.) * tiles[tile].expected[kind];
+    };
+    const auto judged = [&](size_t tile, size_t kind) { return tile != LEAF_TILE && (kind == MATTE || (kind == SHINE_LIGHT ? (at.shine && tile < CLOTH_TILE) : !at.room)); };
+    const uint32_t most = faulty ? 16 : 4096;
+    uint32_t seeds = 0;
+    while (seeds < most) {
+      Chain chain(&picture);
+      SetFrame(at, &chain);
+      chain.Restart(first_index_ + (seeds * 8) + (at.reuse ? 0 : 1'000'000));
+      for (uint32_t number = 0; number < FRAMES; ++number) {
+        const bool last = number + 1 == FRAMES;
+        chain.frame.game_motion = chain.frame.game_depth = last && at.slide == Slide::TOLD;
+        bool ran = at.slide == Slide::NONE || (number != 0 && !last) || picture.SlideCard(last ? 0.f : static_cast<float>(-SLIDE));
+        ran = ran && chain.Paths(CameraOf(at.view, number));
+        if (ran && chain.frame.game_motion) {
+          if (motion.empty()) {
+            motion = SlidMotion(picture.Positions(), chain);
+          }
+          ran = picture.SetMotion(motion);
+        }
+        if (!ran || !chain.AllPasses() || !chain.Show()) {
+          Check(false, title + ": the passes");
+          return {};
+        }
+      }
+      if (seeds == 0) {
+        const std::vector<Row4> positions = picture.Positions();
+        const std::vector<uint8_t> roughness = picture.Roughness();
+        const std::vector<std::array<uint8_t, 4>> strength = picture.SpecularF0();
+        tile_of = TilesOf(positions);
+        std::array<Sent, NO_TILE> sent;
+        std::array<double, NO_TILE> cosines = {};
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          const size_t tile = tile_of[pixel];
+          if (tile == NO_TILE) continue;
+          ++tiles[tile].pixels;
+          if (tile >= CLOTH_TILE) continue;
+          Vector view;
+          for (size_t axis = 0; axis < 3; ++axis) view[axis] = double{chain.Now().eye[axis]} - positions[pixel][axis];
+          const double cosine = std::abs(view[(at.view == View::STANDING) ? 2 : 1]) / std::sqrt(Dot(view, view));
+          // Seen from here the lobe's sum hangs on the angle alone; it is made anew where that has changed by a hundredth.
+          if (std::abs(cosine - cosines[tile]) > 0.002) {
+            sent[tile] = SentBy({0., 1., 0.}, {std::sqrt(1. - (cosine * cosine)), cosine, 0.}, roughness[pixel] / 255., std::pow(strength[pixel][0] / 255., 2.2), 100, [](const Vector&) { return 1.; });
+            cosines[tile] = cosine;
+          }
+          tiles[tile].expected[SHINE_LIGHT] += sent[tile].shine * (at.room ? 1. : SKY);
+        }
+        for (size_t tile = 0; tile < NO_TILE; ++tile) {
+          tiles[tile].expected[MATTE] = tiles[tile].expected[KEPT_SKY] = at.room ? 1. : LightOn(at.view, IsCloth(tile));
+          if (at.smoke && IsCloth(tile)) {
+            tiles[tile].expected[MATTE] = (1. - THROUGH) + (THROUGH * CaseOf(at).Smoked(1., 0.));
+          }
+          tiles[tile].expected[SHINE_LIGHT] /= static_cast<double>(std::max<size_t>(tiles[tile].pixels, 1));
+        }
+      }
+      const std::array<std::vector<Row4>, 3> shown = {picture.Bounce(), picture.Reflection(), picture.OwnSky()};
+      for (size_t kind = 0; kind < KINDS.size(); ++kind) {
+        std::array<double, NO_TILE> sums = {};
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          if (tile_of[pixel] != NO_TILE) {
+            sums[tile_of[pixel]] += shown[kind][pixel][1];
+          }
+        }
+        for (size_t tile = 0; tile < NO_TILE; ++tile) tiles[tile].light[kind].push_back(sums[tile] / static_cast<double>(std::max<size_t>(tiles[tile].pixels, 1)));
+      }
+      ++seeds;
+      if (faulty || seeds % 16 != 0) continue;
+      bool enough = true;
+      for (size_t tile = 0; tile < NO_TILE; ++tile) {
+        for (size_t kind = 0; kind < KINDS.size(); ++kind) enough = enough && (!judged(tile, kind) || measured(tile, kind));
+      }
+      if (enough) break;
+    }
+    size_t places = 0;
+    size_t caught = 0;
+    for (size_t tile = 0; tile < NO_TILE; ++tile) {
+      if (tiles[tile].pixels < 2000) {
+        Check(false, std::format("{}, {}: {} pixels", title, TILES_AS[tile], tiles[tile].pixels));
+        continue;
+      }
+      for (size_t kind = 0; kind < KINDS.size(); ++kind) {
+        if (!judged(tile, kind)) continue;
+        const Mean mean = MeanOf(tiles[tile].light[kind]);
+        const double off = (mean.value / tiles[tile].expected[kind]) - 1.;
+        const double error = mean.error / tiles[tile].expected[kind];
+        const std::string text = std::format("{}, {}: its {} is {:.4f} for {:.4f}, {:+.2f} % +- {:.2f} (limit {}; {} pixels, {} times)", title, TILES_AS[tile], KINDS[kind], mean.value, tiles[tile].expected[kind], 100. * off, 100. * error, 100. * LIMIT, tiles[tile].pixels, seeds);
+        if (!faulty) {
+          Check(std::abs(off) <= LIMIT && error * 3. <= LIMIT, text);
+          continue;
+        }
+        std::printf("     %s\n", text.c_str());
+        if (shown_in == nullptr || !shown_in(tile, kind)) continue;
+        ++places;
+        caught += (std::abs(off) > 3. * (LIMIT + error)) ? 1 : 0;
+      }
+    }
+    if (shown_in != nullptr) Check(places > 0 && caught * 2 >= places, std::format("{} is seen in {} of {} places: {}", at.fault.name, caught, places, NameOf(at.view)));
+    return tiles;
+  }
+
+  // C-3: over 36,864 pixels' 256 draws each.
+  void DrawsBothSides(const Fault& fault, bool shine) const {
+    const std::string title = std::format("{}C-3 the draws{}", fault.name.empty() ? "" : fault.name + ": ", shine ? "" : " without the shine");
+    Picture picture(gpu_, repository_, include_);
+    picture.changed_units = true;
+    const Setup at = {.view = View::ABOVE, .shine = shine, .fault = fault};
+    if (!Hang(&picture, at)) return Check(false, title + ": the scene");
+    Chain chain(&picture);
+    SetFrame(at, &chain);
+    if (!chain.Paths(CameraOf(at.view, 0)) || !chain.Pass("", {"PICTURE_DRAWS"})) return Check(false, title + ": the pass");
+    const std::vector<size_t> tile_of = TilesOf(picture.Positions());
+    const std::vector<Row4> rows = picture.Rows(PICTURE_PIXELS);
+    constexpr double RIGHT = 2. * 3.14159265358979 / 3.;  // the integral of cosine^2 over half the directions
+    constexpr double MOST = 0.005;
+    std::array<double, 2> worst = {};  // cloth's and the wall's
+    std::string text = title + ":";
+    for (const size_t tile : {CLOTH_TILE, WALL_TILE}) {
+      const bool cloth = tile == CLOTH_TILE;
+      for (size_t side = 0; side < 2; ++side) {
+        std::vector<double> means;
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          if (tile_of[pixel] == tile) means.push_back(rows[pixel][side]);
+        }
+        const Mean mean = MeanOf(means);
+        const double right = (cloth || side == 0) ? RIGHT : 0.;
+        const double off = std::abs(mean.value - right) / RIGHT;
+        worst[cloth ? 0 : 1] = std::max(worst[cloth ? 0 : 1], off);
+        text += std::format(" {} {} {:.4f} +- {:.4f} for {:.4f}{}", TILES_AS[tile], (side == 0) ? "in front" : "behind", mean.value, mean.error, right, (cloth || side == 0) ? "," : "");
+        if (fault.name.empty()) Check(mean.error * 3. <= MOST * RIGHT, std::format("{}: {}, side {}: measured to {:.5f}", title, TILES_AS[tile], side, mean.error));
+      }
+    }
+    Check(fault.name.empty() ? std::max(worst[0], worst[1]) <= MOST : worst[0] > 3. * MOST, text);
+  }
+
+  // C-4.
+  void KnowsItsShare(const Fault& fault) const {
+    const std::string title = std::format("{}C-4 the share", fault.name.empty() ? "" : fault.name + ": ");
+    Picture picture(gpu_, repository_, include_);
+    picture.changed_units = true;
+    if (!Hang(&picture, {.fault = fault})) return Check(false, title + ": the scene");
+    // The unit reads the bridge alone, so a fault of the last pass is none of its text.
+    Chain chain(&picture);
+    SetFrame({}, &chain);
+    if (!chain.Frame(CameraOf(View::BELOW, 0)) || !chain.Paths(CameraOf(View::BELOW, 0))) return Check(false, title + ": the passes");
+    const std::vector<size_t> tile_of = TilesOf(picture.Positions());
+    std::array<Seen, 3> seen = {Surfaces(&picture, chain, false, true), Surfaces(&picture, chain, true, true)};
+    PtConstants with_memory = chain.Constants();
+    with_memory.flags = twattila::dlaa_helper::PT_LOBES | twattila::dlaa_helper::PT_SKY_DIRECT;
+    if (!picture.Run("", {"PICTURE_SURFACE"}, with_memory, chain.Now(), chain.Before())) return Check(false, title + ": with the memory's sky");
+    seen[2].rows = picture.Rows(size_t{PICTURE_PIXELS} * 6);
+    std::array<size_t, 2> pixels = {};  // cloth's, the others'
+    std::array<size_t, 3> off = {};
+    for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      if (tile_of[pixel] == NO_TILE) continue;
+      const bool cloth = IsCloth(tile_of[pixel]);
+      ++pixels[cloth ? 0 : 1];
+      for (size_t which = 0; which < seen.size(); ++which) off[which] += (seen[which].Transmittance(pixel) == ((cloth && which < 2) ? 0.35f : 0.f)) ? 0 : 1;
+    }
+    const std::string text = std::format("{}: wrong on {} pixels of this frame, {} read back as the last one's, {} with the memory's sky, of {} of cloth and {} others", title, off[0], off[1], off[2], pixels[0], pixels[1]);
+    if (fault.name.empty()) {
+      Check(pixels[0] >= 6000 && pixels[1] >= 6000 && off == std::array<size_t, 3>{}, text);
+    } else {
+      Check(off[(fault.name == NOT_KEPT.name) ? 1 : 2] == pixels[0], text);
+    }
+  }
+
+  // How far two sets of numbers are from the same.
+  struct Apart {
+    size_t numbers = 0;
+    size_t bits = 0;   // other ones
+    size_t steps = 0;  // more than a step of a 16-bit float apart
+    double sum = 0.;
+    double known = 0.;
+    void Add(const std::vector<Row4>& a, const std::vector<Row4>& b) {
+      for (size_t row = 0; row < a.size(); ++row) {
+        for (size_t channel = 0; channel < 4; ++channel) {
+          const float was = b[row][channel];
+          const float is = a[row][channel];
+          ++numbers;
+          bits += (std::bit_cast<uint32_t>(is) != std::bit_cast<uint32_t>(was)) ? 1 : 0;
+          steps += (std::abs(is - was) <= std::max(std::abs(was), 6e-5f) / 1024.f) ? 0 : 1;
+          sum += is;
+          known += was;
+        }
+      }
+    }
+    bool Same() const { return numbers > 0 && (bits == 0 || (steps == 0 && std::abs((sum / known) - 1.) <= 1e-4)); }
+    std::string Text() const { return std::format("{} of {} numbers have other bits, {} by more than a step of 16-bit float, their sum {:+.5f} %", bits, numbers, steps, (known != 0.) ? 100. * ((sum / known) - 1.) : 0.); }
+  };
+
+  // C-5: leaf, branch, wall and cloth without its mark. Sums done one by one as written (TEST_STRICT_SUMS), so that two texts of the same
+  // sums give the same bits. A branch marked as a sheet must be seen.
+  void KeepsTheOthers(View view) const {
+    const Setup plain = {.view = view, .sheets = 0};
+    for (const std::string against : {"the kernels without the share", "the other tree's", "PICTURE_BRANCH_MARKED"}) {
+      const bool other = against == "the other tree's";
+      const bool marked = against == "PICTURE_BRANCH_MARKED";
+      if (other && other_tree_.empty()) {
+        std::printf("     C-5 against another tree: none was given\n");
+        continue;
+      }
+      std::array<Picture, 2> pictures = {Picture(gpu_, repository_, include_), Picture(gpu_, repository_, include_)};
+      for (Picture& picture : pictures) {
+        if (!Hang(&picture, plain)) return Check(false, "C-5: the scene");
+        picture.module_defines.emplace_back(STRICT_DEFINE);
+      }
+      if (marked) {
+        pictures[0].more_defines.emplace_back("PICTURE_BRANCH_MARKED");
+      }
+      if (other) {
+        pictures[1].TakePassesOf(other_tree_);
+      } else {
+        pictures[1].changes = {{BRIDGE, "return GuideHas(guide_normals[pixel].a, GUIDE_SHEET);", "return false;"}};
+      }
+      Apart words;  // the stored paths', a half of one a number
+      Apart paths;
+      Apart light;
+      for (uint32_t seed = 0; seed < 2; ++seed) {
+        std::array<std::vector<Row4>, 2> halves;
+        std::array<std::vector<Row4>, 2> stored;
+        std::array<std::vector<Row4>, 2> shown;
+        for (size_t which = 0; which < 2; ++which) {
+          Chain chain(&pictures[which]);
+          SetFrame(plain, &chain);
+          chain.Restart(first_index_ + (seed * 8));
+          for (uint32_t number = 0; number < FRAMES; ++number) {
+            if (!chain.WholeFrame(CameraOf(view, number))) return Check(false, "C-5: the passes");
+            for (uint32_t slot = 0; slot < 3; ++slot) {
+              for (const Stored& path : pictures[which].Reservoirs(slot)) {
+                stored[which].push_back({path.Weight(), path.Luminance(), path.Target()[0], path.Target()[2]});
+                for (size_t word = 0; word < path.words.size(); word += 2) {
+                  halves[which].push_back({static_cast<float>(path.words[word] & 0xFFFFu), static_cast<float>(path.words[word] >> 16), static_cast<float>(path.words[word + 1] & 0xFFFFu), static_cast<float>(path.words[word + 1] >> 16)});
+                }
+              }
+            }
+            for (const std::vector<Row4>& texels : {pictures[which].Bounce(), pictures[which].Reflection(), pictures[which].OwnSky()}) shown[which].insert(shown[which].end(), texels.begin(), texels.end());
+          }
+        }
+        words.Add(halves[0], halves[1]);
+        paths.Add(stored[0], stored[1]);
+        light.Add(shown[0], shown[1]);
+      }
+      const std::string text = std::format("C-5 {}, against {}: {} of the stored paths' {} half words are others, of their light {}; of the light shown {}", NameOf(view), marked ? "a build without the mark on a branch" : against, words.bits, words.numbers, paths.Text(), light.Text());
+      Check(marked ? words.bits != 0 && !light.Same() && light.steps >= 2000 : paths.Same() && light.Same(), (marked ? against + ": " : "") + text);
+    }
+  }
+
+  // The exact picture's sums over 256 paths a pixel, `word` its settings.
+  bool Exact(Picture* picture, View view, uint32_t word, std::vector<Row4>* sums) const {
+    constexpr uint32_t SAMPLES = 256;
+    const PictureCamera camera = CameraOf(view, FRAMES - 1);
+    const PtConstants constants = MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = 1, .eye = camera.eye});
+    const ComPtr<ID3D12Resource> sum = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    picture->added["ref_group_sum"] = {.resource = sum.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
+    // rt_reference.hlsli Reference: the word, a slice's samples, its first, the group, the group's samples, the seed, the grid.
+    picture->more_constants["Reference"] = BytesOf(std::array<uint32_t, 8>{word, SAMPLES, 0, 0, SAMPLES, 7, PICTURE_WIDTH, PICTURE_HEIGHT});
+    if (!picture->Run("", {"PICTURE_GBUFFER"}, constants, camera, camera) || !picture->Run("rt_reference.cs_6_5.hlsl", {"REF_PATHS"}, constants, camera, camera)) return false;
+    *sums = gpu_->ReadTexture<Row4>(sum.Get(), 16);
+    return true;
+  }
+  // C-6.
+  void IsTheExactPictures(View view) const {
+    constexpr uint32_t REF_SHEET_SEEN = 1u << 22;  // rt_reference.hlsli
+    const std::string kernel = "rt_reference.cs_6_5.hlsl";
+    for (const Fault& fault : {Fault{}, Fault{"FAULT_REF_SHEET_STARTS_IN_FRONT", {{kernel, "through ? origin_behind : origin", "origin"}}}}) {
+      const std::string title = std::format("{}C-6 the exact picture, {}", fault.name.empty() ? "" : fault.name + ": ", NameOf(view));
+      Picture picture(gpu_, repository_, include_);
+      std::vector<Row4> sums;
+      if (!Hang(&picture, {.view = view, .fault = fault}) || !Exact(&picture, view, REF_SHEET_SEEN, &sums)) return Check(false, title + ": the pass");
+      const std::vector<size_t> tile_of = TilesOf(picture.Positions());
+      for (const bool cloth : {true, false}) {
+        std::vector<double> light;
+        for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+          if (tile_of[pixel] != NO_TILE && IsCloth(tile_of[pixel]) == cloth) light.push_back(sums[pixel][1] / std::max(sums[pixel][3], 1.f));
+        }
+        const Mean mean = MeanOf(light);
+        const double right = LightOn(view, cloth);
+        const double off = (mean.value / right) - 1.;
+        const double error = mean.error / right;
+        const std::string text = std::format("{}, {}: {:.4f} for {:.4f}, {:+.2f} % +- {:.2f} (limit {}; {} pixels)", title, cloth ? "cloth" : "the solid half", mean.value, right, 100. * off, 100. * error, 100. * LIMIT, light.size());
+        if (fault.name.empty()) {
+          Check(light.size() >= 6000 && std::abs(off) <= LIMIT && error * 3. <= LIMIT, text);
+        } else if (cloth) {
+          Check(std::abs(off) > 3. * (LIMIT + error), text);
+        }
+      }
+    }
+    // Its switch off: the sums of the same kernel without the line that sets the share, and of the other tree's.
+    for (const bool other : {false, true}) {
+      if (other && other_tree_.empty()) continue;
+      std::array<std::vector<Row4>, 2> sums;
+      for (size_t which = 0; which < 2; ++which) {
+        Picture picture(gpu_, repository_, include_);
+        if (!Hang(&picture, {.view = view})) return Check(false, "C-6: the scene");
+        picture.module_defines.emplace_back(STRICT_DEFINE);
+        if (which == 1 && other) {
+          picture.TakePassesOf(other_tree_);
+        } else if (which == 1) {
+          picture.changes = {{"rt_reference.hlsli", "if ((ref_word & REF_SHEET_SEEN) != 0u && sheet) ref_seen_share = THIN_TRANSMITTANCE;", ""}};
+        }
+        if (!Exact(&picture, view, 0, &sums[which])) return Check(false, "C-6: the pass");
+      }
+      Apart apart;
+      apart.Add(sums[0], sums[1]);
+      Check(apart.numbers > 0 && apart.bits == 0, std::format("C-6 without its switch, {}, against {}: {}", NameOf(view), other ? "the other tree's" : "the kernel without the share", apart.Text()));
+    }
+  }
+
+  // C-7: cloth's mark (0x70) with any of the game's lowest two bits and with or without its decal bit. The ships' inside, 255, has every bit.
+  void StencilBytes() const {
+    for (const Fault& fault : {Fault{}, Fault{"FAULT_SHEET_OF_THREE_BITS", {{"material_id.hlsli", "(stencil & 0x7Cu) == 0x70u", "(stencil & 0x70u) == 0x70u"}}}}) {
+      Picture picture(gpu_, repository_, include_);
+      picture.changed_units = true;
+      if (!Hang(&picture, {.fault = fault}) || !picture.Run("", {"PICTURE_STENCIL"}, MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = 1}), CameraOf(View::BELOW, 0), CameraOf(View::BELOW, 0))) {
+        return Check(false, "C-7: the pass");
+      }
+      const std::vector<Row4> rows = picture.Rows(256);
+      size_t off = 0;
+      size_t sheets = 0;
+      for (uint32_t byte = 0; byte < 256; ++byte) {
+        const bool right = (byte >= 0x70 && byte <= 0x73) || (byte >= 0xF0 && byte <= 0xF3);
+        sheets += (rows[byte][0] != 0.f) ? 1 : 0;
+        off += ((rows[byte][0] != 0.f) == right) ? 0 : 1;
+      }
+      Check(fault.name.empty() ? off == 0 : off == 24, std::format("{}C-7 {} of the 256 stencil bytes are a sheet's, {} wrong", fault.name.empty() ? "" : fault.name + ": ", sheets, off));
+    }
+  }
+
+  std::string other_tree_;
+};
+
+}  // namespace tw_rt_pt

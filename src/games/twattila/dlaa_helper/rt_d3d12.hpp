@@ -2599,6 +2599,7 @@ class RtScene12 {
       reference_.no_end = number("RENODX_TW_REF_NO_END", 0) != 0;
       reference_.drawn_normal = number("RENODX_TW_REF_DRAWN_NORMAL", 0) != 0;
       reference_.unified_hits_asked = static_cast<int>(number("RENODX_TW_REF_UNIFIED_HITS", -1));
+      reference_.sheet_seen = number("RENODX_TW_REF_SHEET_SEEN", 0) != 0;
       // A value longer than its buffer (GetEnvironmentVariableA returns the size it needs, the buffer's bytes
       // undefined: its last one zeroed for the refusal's line) or not in its table reads as unknown (the table's
       // size): no run (ReferenceRequest).
@@ -17278,7 +17279,8 @@ class RtScene12 {
   // furnace, lout, contact, same_route, contact_sky, particle, particle_shadowed, first_sky, bounce, sun, torches:
   // rt_reference.hlsli REF_*), _NO_END (1: no ray ends, REF_NO_END; with same_route or the break range_half no run),
   // _DRAWN_NORMAL (1: around the drawn normal, REF_DRAWN_NORMAL), _UNIFIED_HITS (1 / 0: the hits' materials with or without their shine,
-  // REF_UNIFIED_HITS; not set: as the frozen frame's paths), _SCALE
+  // REF_UNIFIED_HITS; not set: as the frozen frame's paths), _SHEET_SEEN (1: a share of the light goes through the cloth
+  // and sails the camera sees, REF_SHEET_SEEN; with same_start, same_route, the particles or for reflections no run), _SCALE
   // (the synthetic control: the reference x it), _BREAK (the code-break control: the reference wrong in one known way,
   // REF_BREAKS; a name not there: no run), _INSIDE (count, the default: hits inside a solid counted; dark: they end
   // their paths too, REF_INSIDE_DARK; else no run), _MASK (no_grass; all: every ray meets the grass; all_still: the
@@ -17344,6 +17346,7 @@ class RtScene12 {
   static constexpr uint32_t REF_NO_END = 1u << 19;       // rt_reference.hlsli's
   static constexpr uint32_t REF_DRAWN_NORMAL = 1u << 20;  // rt_reference.hlsli's
   static constexpr uint32_t REF_UNIFIED_HITS = 1u << 21;  // rt_reference.hlsli's
+  static constexpr uint32_t REF_SHEET_SEEN = 1u << 22;    // rt_reference.hlsli's
   static constexpr std::array<std::string_view, 3> REF_INSIDE_MODES = {"", "count", "dark"};
   static constexpr uint32_t REF_SOURCE_BOUNCE = 0;
   static constexpr uint32_t REF_SOURCE_REFLECTION = 1;
@@ -17414,6 +17417,7 @@ class RtScene12 {
     bool drawn_normal = false;  // RENODX_TW_REF_DRAWN_NORMAL (REF_DRAWN_NORMAL)
     int unified_hits_asked = -1;  // RENODX_TW_REF_UNIFIED_HITS; under 0: the frame's own
     bool unified_hits = false;    // the frame's paths are the unified's with the shine; from the freeze on what the run takes (REF_UNIFIED_HITS)
+    bool sheet_seen = false;    // RENODX_TW_REF_SHEET_SEEN (REF_SHEET_SEEN)
     std::array<char, 32> candidate_asked = {};   // RENODX_TW_REF_CANDIDATE
     uint32_t candidate = 0;                      // its index in REF_CANDIDATES (REF_CANDIDATES.size(): unknown)
     std::array<char, 32> code_break_asked = {};  // RENODX_TW_REF_BREAK
@@ -17508,6 +17512,13 @@ class RtScene12 {
     if (run.no_end && (REF_VARIANTS[run.variant] == "same_route" || REF_BREAKS[run.code_break] == "range_half")) {
       run.phase = ReferencePhase::OFF;
       slow_report_ += "\n[TW reference] RENODX_TW_REF_NO_END with the variant same_route or the break range_half: off";
+      return;
+    }
+    // The share stands in the paths' own loop alone, on the surface the camera's traced ray meets: same_start and the particles trace none.
+    if (run.sheet_seen
+        && (REF_VARIANTS[run.variant].starts_with("same_") || REF_VARIANTS[run.variant].starts_with("particle") || run.effect == ReferenceEffect::REFLECT)) {
+      run.phase = ReferencePhase::OFF;
+      slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_SHEET_SEEN with the variant '{}' or for reflections: off", REF_VARIANTS[run.variant]);
       return;
     }
     // The grass-set census sums bits under 2^22 x the samples into ref_aux.y (32 bits): past 1024 samples a texel it
@@ -17671,7 +17682,7 @@ class RtScene12 {
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
           "  \"sharc_scene_scale\": {},\n"
           "  \"direct\": {},\n  \"light_disk\": {},\n  \"sun_share_unit\": 512,\n  \"light_set\": \"{}\",\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"census_built\": \"{}\",\n"
-          "  \"mask\": \"{}\",\n  \"grass_albedo\": \"guessed\",\n  \"off_pixel\": \"{}\",\n  \"no_end\": {},\n  \"drawn_normal\": {},\n  \"unified_hits\": {},\n{}{}"
+          "  \"mask\": \"{}\",\n  \"grass_albedo\": \"guessed\",\n  \"off_pixel\": \"{}\",\n  \"no_end\": {},\n  \"drawn_normal\": {},\n  \"unified_hits\": {},\n  \"sheet_seen\": {},\n{}{}"
           "  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
           "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n  \"bands\": {},\n"
           "  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
@@ -17686,7 +17697,7 @@ class RtScene12 {
           REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SPECULAR_OCCLUSION)],
           REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, (run.mask_mode != 0) ? REF_MASKS[run.mask_mode] : std::string_view("unset"),
           (run.mask_mode != 0 || REF_AUX_CENSUS == "grass_hits") ? "0.001 of the distance" : "not told apart",  // RefPrimary's 2 in ref_aux.x
-          run.no_end, run.drawn_normal, run.unified_hits, grass_hits, dropped, REF_BREAKS[run.code_break],
+          run.no_end, run.drawn_normal, run.unified_hits, run.sheet_seen, grass_hits, dropped, REF_BREAKS[run.code_break],
           (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
           run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.bands, run.settle, run.frames,
           REF_BATCH, run.seed, run.grid[0], run.grid[1], run.freeze_frame, settings, paths.flags,
@@ -18065,7 +18076,7 @@ class RtScene12 {
                    | (run.light_disk ? REF_LIGHT_DISK : 0u) | (run.light ? REF_REFLECT_LIGHT : 0u) | (run.code_break << REF_BREAK_SHIFT)
                    | (run.mask_mode << REF_MASK_SHIFT)
                    | ((REF_INSIDE_MODES[run.inside_mode] == "dark") ? REF_INSIDE_DARK : 0u) | (run.no_end ? REF_NO_END : 0u)
-                   | (run.drawn_normal ? REF_DRAWN_NORMAL : 0u) | (run.unified_hits ? REF_UNIFIED_HITS : 0u),
+                   | (run.drawn_normal ? REF_DRAWN_NORMAL : 0u) | (run.unified_hits ? REF_UNIFIED_HITS : 0u) | (run.sheet_seen ? REF_SHEET_SEEN : 0u),
                samples, first, group,
                per_group, run.seed, grid[0], band_rows});
     const bool group_done = band + 1 == run.bands && first + samples >= per_group;

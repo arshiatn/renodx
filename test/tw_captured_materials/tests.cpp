@@ -44,6 +44,9 @@
 // holes  one draw with its colour map in each block format: only BC1, whose clear texels are black, has the record's flag MATERIAL_BLACK_HOLES.
 //        CONTROL: a writer that cuts nothing has it with BC1 neither. Fault: any_format.
 // full   more materials than the table has room for: the draws after them have record 0, whose colour map's word is 0xFFFF. Fault: black_record.
+// sail   a sail among the soldiers' draws is known by its pixel shader: thin, each side its own triangles (RT_THIN, RT_THIN_TWICE), in the
+//        scene by its G-buffer draw alone. CONTROL: the ships' tackle, the same vertex shader with another pixel shader, stays solid.
+//        Faults: every_shader (the tackle is thin too), one_side (a ray through the sail pays its share twice).
 // tests.exe [cell]: that cell's bars alone. Exit 1: a bar failed. 3: the test's own setup.
 
 // As addon.cpp.
@@ -116,6 +119,7 @@ constexpr UINT MOST_CORNERS = 66;  // the longest rope's strip
 constexpr uint32_t KNOWN_WRITER = 0x05EB66BA;    // a rigid one of the game's
 constexpr uint32_t UNKNOWN_WRITER = 0x00000001;  // in no list
 constexpr uint32_t FORM_WRITER = 0x00000002;     // the known one's map with a rigid object's form
+constexpr uint32_t SAIL_WRITER = 0x00000005;
 constexpr uint32_t NO_MAP_WRITER = 0x00000003;   // a blend of textures' form without a colour map, drawn with a rigid mesh: the floor
 constexpr uint32_t OWN_CONSTANTS_WRITER = 0x00000004;  // a rope's with a register of its own
 constexpr size_t PIXEL_STAGE = pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::pixel_shader);
@@ -269,6 +273,8 @@ int main(int argc, char** arguments) {
       fleet.push_back({.vertices = fleet_buffer, .number = static_cast<float>(100 + number), .corners = corners, .first_vertex = static_cast<INT>(number * MOST_CORNERS)});
     }
   }
+  const Object sail = object_of(19.f, 33);
+  const Object tackle = object_of(20.f, 3);
   const Look wrapped = look_of(D3D11_TEXTURE_ADDRESS_WRAP, 0xFF102030u);
   const Look mirrored = look_of(D3D11_TEXTURE_ADDRESS_MIRROR, 0xFF405060u);
   const Look bordered = look_of(D3D11_TEXTURE_ADDRESS_BORDER, 0xFF708090u);
@@ -280,6 +286,12 @@ int main(int argc, char** arguments) {
                                            .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_DEPTH_STENCIL};
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&depth_desc, nullptr, &depth_texture)));
   REQUIRE(SUCCEEDED(device->CreateDepthStencilView(depth_texture.Get(), nullptr, &depth)));
+  ComPtr<ID3D11Texture2D> colour_texture;
+  ComPtr<ID3D11RenderTargetView> colour;
+  const D3D11_TEXTURE2D_DESC colour_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                            .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&colour_desc, nullptr, &colour_texture)));
+  REQUIRE(SUCCEEDED(device->CreateRenderTargetView(colour_texture.Get(), nullptr, &colour)));
 
   const auto game_code = Compile("float4 main(float4 p : POSITION) : SV_Position { return p; }", "vs_5_0");
   const auto capture_code = Compile("void main(float4 p : POSITION, out float4 o : SV_Position, out float4 w : TEXCOORD0) { o = 0.f; w = float4(p.xyz, 1.f); }", "vs_5_0");
@@ -359,7 +371,8 @@ int main(int argc, char** arguments) {
   constexpr uint32_t ROPE_SHADER = 0x57EA4ED4;
   constexpr uint32_t BARE_ROPE_SHADER = 0x57EA4ED5;
   constexpr uint32_t NET_SHADER = 0x57EA4ED6;
-  enum : size_t { FLAGS_AT = 3, ROPES_AT, BARE_ROPES_AT, NETS_AT, WIDE_NETS_AT, SHADER_COUNT };
+  enum : size_t { FLAGS_AT = 3, ROPES_AT, BARE_ROPES_AT, NETS_AT, WIDE_NETS_AT, SAILS_AT, SHADER_COUNT };
+  static constexpr std::array<uint32_t, 1> SAILS = {SAIL_WRITER};
   const std::array<core::SceneShader, SHADER_COUNT> shaders = {{
       {.hash = HOUSE_SHADER, .capture_shader = code_of(capture_code), .rows_shader = code_of(rows_code)},
       {.hash = 0x57EA4ED1, .capture_shader = code_of(capture_code), .dynamic = true, .sun_facing = true},
@@ -369,6 +382,7 @@ int main(int argc, char** arguments) {
       {.hash = BARE_ROPE_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .every_draw = true},
       {.hash = NET_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .foliage = true, .alpha_cutoff = 0.25f, .every_draw = true},
       {.hash = NET_SHADER, .capture_shader = code_of(capture_code), .dynamic = true, .foliage = true, .alpha_cutoff = 0.75f, .every_draw = true},
+      {.hash = 0x57EA4ED7, .capture_shader = code_of(capture_code), .dynamic = true, .thin_pixel_shaders = SAILS},
   }};
   const std::array<material::ValuesShaders, 5> values = {{
       {.hash = HOUSE_SHADER, .layout = material::Layout::RIGID, .capture = code_of(corner_values_code), .rows = code_of(row_values_code)},
@@ -385,20 +399,22 @@ int main(int argc, char** arguments) {
 
   // The bound pixel shader as ReShade's own list state has it.
   static state::internal::CommandListState<reshade::api::device_api::d3d11> bound;
-  static std::array<pipeline::PipelineInfo, 5> writers;
+  static std::array<pipeline::PipelineInfo, 6> writers;
   writers[0].shader_details.push_back({.shader_hash = UNKNOWN_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
   writers[1].shader_details.push_back({.shader_hash = KNOWN_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
   writers[2].shader_details.push_back({.shader_hash = FORM_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
   writers[3].shader_details.push_back({.shader_hash = NO_MAP_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
   writers[4].shader_details.push_back({.shader_hash = OWN_CONSTANTS_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
+  writers[5].shader_details.push_back({.shader_hash = SAIL_WRITER, .stage = reshade::api::pipeline_stage::pixel_shader});
 
   const auto present = [] { core::Update({.sun_shadows = true, .reflections = true, .sprite_shadows = true}); };
+  bool target = false;  // the draws are G-buffer draws, else depth draws
   // One draw of `object` by shaders[`shader`], with `look` and writers[`writer`] or (null) the unknown writer: the captures it added.
   const auto draw = [&](const Object& object, size_t shader, const Look* look, size_t writer = 1, ID3D11InputLayout* bound_layout = nullptr, UINT instances = 1,
                         D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3D11Buffer* bound_indices = nullptr) {
     constexpr UINT STRIDE = 16;
     constexpr UINT OFFSET = 0;
-    context->OMSetRenderTargets(0, nullptr, depth.Get());
+    context->OMSetRenderTargets(target ? 1 : 0, colour.GetAddressOf(), depth.Get());
     context->VSSetShader(vertex_shader.Get(), nullptr, 0);
     context->VSSetConstantBuffers(0, 1, camera_buffer.GetAddressOf());
     context->IASetInputLayout(bound_layout != nullptr ? bound_layout : layout.Get());
@@ -652,6 +668,20 @@ int main(int argc, char** arguments) {
   trace();
   Bar("a draw with the game's layout has its writer's form", record_of(exact_house).form == MATERIAL_KIND_RIGID);
   Bar("CONTROL: with a normal in another format the floor's, and its colour map", record_of(inexact_house).form == MATERIAL_KIND_FLOOR && record_of(inexact_house).textures[MATERIAL_MAP_DIFFUSE] == wrapped.Word());
+
+  cell = "sail";
+  present();
+  REQUIRE(draw(sail, SAILS_AT, &wrapped, 5) == 0);  // its depth draw: thin things come in by their G-buffer draw
+  target = true;
+  REQUIRE(draw(sail, SAILS_AT, &wrapped, 5) == 1);
+  REQUIRE(draw(card, 1, nullptr) == 1);  // between the two: under every_shader the tackle would join the sail's capture
+  REQUIRE(draw(tackle, SAILS_AT, &wrapped, 0) == 1);
+  target = false;
+  trace();
+  REQUIRE(shared.rt_capture_count == 3);
+  constexpr uint32_t SHEET = bridge_api::RT_THIN | bridge_api::RT_THIN_TWICE;
+  Bar("the sail is thin, each side its own triangles", (shared.rt_captures[capture_of(sail)].flags & SHEET) == SHEET);
+  Bar("CONTROL: the tackle is solid", (shared.rt_captures[capture_of(tackle)].flags & SHEET) == 0u);
 
   cell = "lost";
   present();
