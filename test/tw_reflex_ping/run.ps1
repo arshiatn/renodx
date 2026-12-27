@@ -4,6 +4,7 @@
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir, [string]$Before, [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoBuild)
 # build_cache: side by side
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_precompiled.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
@@ -53,7 +54,9 @@ function Copy-Header([string]$text, [string]$name) {
   [IO.File]::WriteAllText("$testBuild\$name\reflex_copy.hpp", $text.Replace('#include "./', '#include "src/games/twattila/').Replace('#include "../../', '#include "src/'))
 }
 if (-not $NoBuild -and $Step -ne 'run') {
-  & $clang @flags "$PSScriptRoot\tests.cpp" /Fe:reflex_ping.exe @libraries
+  # What reflex.hpp includes, without TraceLoggingProvider.h: tests.cpp sets its hooks before that one.
+  $once = @(New-PrecompiledPart @('windows.h', 'd3d11.h', 'include/reshade.hpp', 'src/utils/directx.hpp', 'src/utils/log.hpp', 'src/games/twattila/frame_generation.hpp', 'src/games/twattila/nvapi.hpp' | ForEach-Object { "#include <$_>" }) "$testBuild\part" $flags)
+  & $clang @flags @once "$PSScriptRoot\tests.cpp" /Fe:reflex_ping.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'Reflex ping test compile failed' }
   foreach ($module in @(@{ Name = 'reflex_unload'; Define = '/DREFLEX_PINNED' }, @{ Name = 'reflex_unload_unpinned'; Define = '/DCONTROL_REFLEX_UNPINNED' })) {
     & $clang @flags /LD $module.Define "$PSScriptRoot\unload.cpp" "/Fe:$($module.Name).dll" @libraries
@@ -69,12 +72,12 @@ if (-not $NoBuild -and $Step -ne 'run') {
     Copy-Header $text $name
     # The sender's faults (pings_*) are P3's, which the marker cases do not have.
     $defines = @('/DREFLEX_COPY') + @(if ($name -like 'pings_*') { '/DREFLEX_COPY_WINDOWS' })
-    & $clang @flags /I "$testBuild\$name" @defines "$PSScriptRoot\tests.cpp" "/Fe:fault_$name.exe" @libraries
+    & $clang @flags @once /I "$testBuild\$name" @defines "$PSScriptRoot\tests.cpp" "/Fe:fault_$name.exe" @libraries
     if ($LASTEXITCODE -ne 0) { throw "fault ${name}: compile failed" }
   }
   if ($Before) {
     Copy-Header ([IO.File]::ReadAllText($Before)) 'before'
-    & $clang @flags /I "$testBuild\before" /DREFLEX_COPY "$PSScriptRoot\tests.cpp" /Fe:reflex_before.exe @libraries
+    & $clang @flags @once /I "$testBuild\before" /DREFLEX_COPY "$PSScriptRoot\tests.cpp" /Fe:reflex_before.exe @libraries
     if ($LASTEXITCODE -ne 0) { throw 'the older reflex.hpp: compile failed' }
   }
 }
